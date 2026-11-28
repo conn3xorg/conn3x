@@ -1002,6 +1002,39 @@ func sameForAnyUser(mod string, args map[string]*yaml.Node) bool {
 	return false
 }
 
+// taskUser decides what a task's become_user means for its step. runAs is
+// true when the step is a command that runs as that user itself, with user;
+// otherwise the step converts as it is, or why says what's missing. As for a
+// play, become_user does nothing when become is plainly off, root is who
+// become runs as anyway, and some steps end the same for any user.
+func (c *converter) taskUser(t map[string]*yaml.Node, mod string, args map[string]*yaml.Node, playBecome bool) (runAs bool, why string) {
+	user := scalar(t["become_user"])
+	b, set := yamlBool(t["become"])
+	switch {
+	// known_hosts is the one that reads the play's user, for its default path.
+	case set && !b, user == "root", sameForAnyUser(mod, args) && mod != "known_hosts":
+		return false, ""
+	// The PostgreSQL steps run psql as postgres themselves, or keep the
+	// file's owner.
+	case user == "postgres" && runsAsPostgres(t):
+		return false, ""
+	case runsAsPostgres(t):
+		return false, "runs as " + user + " through become_user, and the PostgreSQL steps always run psql as postgres; set become_user: postgres if that's the user it means"
+	case modules[mod] == nil:
+		return false, "" // the module check after says more
+	case mod != "command" && mod != "shell":
+		return false, "runs as " + user + " through become_user, and only a command step can run as another user, with user; a " + mod + " task's step runs as the circuit's login, or as root under become. Set owner on the step, or log in as that user, and check the result"
+	// become comes from the play, or, in a role, from the play that runs it.
+	case !set && (c.role != nil || !playBecome):
+		where := "become is on elsewhere, such as in ansible.cfg; set become: true on the task or the play"
+		if c.role != nil {
+			where = "the play that runs the role turns become on; set become: true on the task"
+		}
+		return false, "sets become_user without become, so Ansible runs it as " + user + " only if " + where + " if it always should"
+	}
+	return true, ""
+}
+
 // keywords are task keys that are not the module.
 var keywords = map[string]bool{
 	"name": true, "notify": true, "become": true, "become_user": true, "when": true, "loop": true,
@@ -1264,9 +1297,8 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		if k == "when" && (familyCond || boolCond != "") {
 			continue
 		}
-		// The PostgreSQL steps run psql as postgres themselves, or keep the
-		// file's owner.
-		if k == "become_user" && scalar(t[k]) == "postgres" && runsAsPostgres(t) {
+		// Decided after the loop, once the module is known.
+		if k == "become_user" {
 			continue
 		}
 		if k == "register" && (c.unreadRegister[node] || c.changedOnly[scalar(t[k])]) {
@@ -1308,11 +1340,22 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		c.issue(body, name, node, why)
 		return
 	}
-	if t["become"] != nil && c.role != nil {
+	runAs := false
+	if t["become_user"] != nil {
+		m, a := moduleOf(t)
+		var why string
+		if runAs, why = c.taskUser(t, m, a, playBecome); why != "" {
+			c.issue(body, name, node, why)
+			return
+		}
+	}
+	// A command step with user switches to it itself, which is all become
+	// does there.
+	if t["become"] != nil && c.role != nil && !runAs {
 		c.issue(body, name, node, "sets become, which in a circuit the ssh block decides for every step; take it off the task, and log in as root or set ssh_become")
 		return
 	}
-	if b := t["become"]; b != nil && truthy(scalar(b)) != playBecome {
+	if b := t["become"]; b != nil && truthy(scalar(b)) != playBecome && c.role == nil {
 		c.issue(body, name, node, "sets become differently from its play; give it its own circuit with its own ssh block")
 		return
 	}
@@ -1325,6 +1368,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	if !ok {
 		c.issue(body, name, node, "uses the "+mod+" module, which has no Conn3x equivalent yet")
 		return
+	}
+	if runAs && args["become_user"] == nil {
+		args = maps.Clone(args)
+		args["become_user"] = t["become_user"]
 	}
 	run := func(vars map[string]string) (*input, []step, string) {
 		in := c.input(mod, args, vars, items)
@@ -1641,6 +1688,9 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		if onlyIf != "" && s.module == "command" && !s.has("creates", "removes", "unless") {
 			s.notes = append(s.notes, "TODO(convert): only_if gates this command, and a command that already ran doesn't run again when only_if turns true again; give it creates or removes if it should.")
+		}
+		if runAs && c.role != nil {
+			s.notes = append(s.notes, "TODO(convert): this command runs as "+scalar(t["become_user"])+", as become_user had it. Switching to that user needs root, as Ansible's become did, so set ssh_become unless the login is that user.")
 		}
 		if triggers != "" {
 			s.notes = append(s.notes, "TODO(convert): triggers runs this command when the step it reads changes, as Ansible's is changed does, and also on the first apply, as every new step does, where Ansible would skip it on a host already set up; check that's safe.")

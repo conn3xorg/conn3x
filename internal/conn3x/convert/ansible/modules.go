@@ -155,6 +155,8 @@ type input struct {
 // doesn't know.
 var verbatim = map[string][]string{
 	"copy":            {"content", "owner", "group"},
+	"command":         {"become_user"},
+	"shell":           {"become_user"},
 	"template":        {"owner", "group"},
 	"file":            {"owner", "group"},
 	"lineinfile":      {"line"},
@@ -3866,6 +3868,8 @@ func commandModule(in *input) ([]step, string) {
 		return nil, why
 	}
 	attrs := []attr{s("command", cmd)}
+	// The task's become_user, put here by task when it's on.
+	attrs = in.optional(attrs, "user", "become_user")
 	attrs = in.optional(attrs, "creates", "creates")
 	attrs = in.optional(attrs, "removes", "removes")
 	for _, k := range []string{"creates", "removes"} {

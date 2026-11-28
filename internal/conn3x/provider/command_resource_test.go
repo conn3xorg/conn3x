@@ -5,6 +5,7 @@ package provider
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -168,5 +169,32 @@ func TestCommandSecretInput(t *testing.T) {
 
 	if diags := validateCommand(c.obj(map[string]cty.Value{"command": cty.StringVal("true"), "stdin_wo": cty.StringVal("")})); !diags.HasErrors() {
 		t.Error("an empty stdin_wo was accepted")
+	}
+}
+
+// user runs the command through modules.AsUser; as the login itself, that
+// runs it as is, with its environment. An empty user is a config error.
+func TestCommandRunsAsUser(t *testing.T) {
+	c := commandTest{newFileTest(t)}
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(c.server.Dir, "who")
+	cfg := c.obj(map[string]cty.Value{
+		"command":     cty.StringVal(`printf '%s %s' "$(id -un)" "$GREETING" > ` + out),
+		"user":        cty.StringVal(me.Username),
+		"environment": cty.MapVal(map[string]cty.Value{"GREETING": cty.StringVal("hi")}),
+		"creates":     cty.StringVal(out),
+	})
+	if _, resp := c.cycle(cty.NullVal(cfg.Type()), cfg); resp.Diagnostics.HasErrors() {
+		t.Fatal(resp.Diagnostics.Err())
+	}
+	if got, _ := os.ReadFile(out); string(got) != me.Username+" hi" {
+		t.Fatalf("ran as %q", got)
+	}
+	empty := c.obj(map[string]cty.Value{"command": cty.StringVal("true"), "user": cty.StringVal("")})
+	if diags := validateCommand(empty); !diags.HasErrors() {
+		t.Fatal("an empty user was accepted")
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/opentofu/opentofu/internal/configs/configschema"
+	"github.com/opentofu/opentofu/internal/conn3x/modules"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/command"
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 	"github.com/opentofu/opentofu/internal/providers"
@@ -21,7 +22,7 @@ import (
 )
 
 // commandRerun lists the arguments whose change means "run it again".
-var commandRerun = []string{"command", "environment", "stdin_hmac", "creates", "removes", "unless", "triggers"}
+var commandRerun = []string{"command", "user", "environment", "stdin_hmac", "creates", "removes", "unless", "triggers"}
 
 func commandSchema() providers.Schema {
 	return providers.Schema{
@@ -31,6 +32,7 @@ func commandSchema() providers.Schema {
 				"id":       {Type: cty.String, Computed: true},
 				"revision": revisionAttr(),
 				"command":  {Type: cty.String, Required: true, Description: "Shell command, run with /bin/sh."},
+				"user":     {Type: cty.String, Optional: true, Description: "Run the command, with its environment and standard input, as this user, through runuser, which needs root: set become in the ssh block, unless the login is this user. The guards are still checked as the login."},
 				"environment": {
 					Type: cty.Map(cty.String), Optional: true,
 					Description: "Variables exported before command and unless run, such as { PREFIX = \"/usr/local\" }. Kept in state and shown in plans like command, so put secrets in stdin_wo instead.",
@@ -97,6 +99,9 @@ func validateCommand(cfg cty.Value) tfdiags.Diagnostics {
 	}
 	if c := cfg.GetAttr("command"); known(c) && c.AsString() == "" {
 		diags = diags.Append(attrError("command", "command must not be empty"))
+	}
+	if u := cfg.GetAttr("user"); known(u) && u.AsString() == "" {
+		diags = diags.Append(attrError("user", "user must not be empty; leave it out to run the command as the login"))
 	}
 	if s := cfg.GetAttr("stdin_wo"); known(s) && s.AsString() == "" {
 		diags = diags.Append(attrError("stdin_wo", "stdin_wo must not be empty; leave it out to give the command no input"))
@@ -249,7 +254,11 @@ func applyCommand(ctx context.Context, req providers.ApplyResourceChangeRequest)
 		stdout, stderr = req.PriorState.GetAttr("stdout"), req.PriorState.GetAttr("stderr")
 	}
 	if !done {
-		out, err := command.RunWithInput(ctx, host, commandExports(req.PlannedState)+req.PlannedState.GetAttr("command").AsString(), secret)
+		script := commandExports(req.PlannedState) + req.PlannedState.GetAttr("command").AsString()
+		if u := stringOr(req.PlannedState.GetAttr("user"), ""); u != "" {
+			script = modules.AsUser(u, script)
+		}
+		out, err := command.RunWithInput(ctx, host, script, secret)
 		if err != nil {
 			resp.Diagnostics = resp.Diagnostics.Append(err)
 			return resp
