@@ -144,6 +144,8 @@ type input struct {
 	// item.name: nil for a bare read, which needs the field, or the
 	// default a | default('x') gives it.
 	itemFields map[string]*string
+	// factLocals are the locals, name = HCL, of the facts the step reads.
+	factLocals []string
 }
 
 // verbatim lists, by module, the arguments Conn3x uses exactly as Ansible
@@ -505,6 +507,13 @@ func (in *input) render(key, s string) string {
 				in.commaFree = append(in.commaFree, in.itemVar)
 			}
 			return itemMark
+		}
+		if in.role != nil && in.role.factLeft[name] {
+			in.fail(fmt.Sprintf("%s reads %q after a set_fact of it that stays for review, so its value here isn't known", key, name))
+			return m
+		}
+		if mark, local, lits, ok := in.role.factExpr(name); ok {
+			return in.factRef(key, name, mark, local, lits, inPath, s, refs, ref, m)
 		}
 		if v, ok := in.vars[name]; ok {
 			return v

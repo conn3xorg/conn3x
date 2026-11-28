@@ -502,6 +502,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 	for _, t := range tasks {
 		c.file = t.file
 		if t.reason != "" {
+			c.role.leftFacts(t.node)
 			c.issue(cb, scalar(mapping(t.node)["name"]), t.node, t.reason)
 			if key.node != nil {
 				c.settleKey(cb, key, false)
@@ -522,6 +523,9 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		c.block = t
 		before := c.res.Converted
 		c.task(cb, t.node, become, vars, handlers, used)
+		if c.res.Converted == before {
+			c.role.leftFacts(t.node)
+		}
 		if key.node != nil {
 			c.settleKey(cb, key, c.res.Converted > before)
 			key = taskAt{}
@@ -1058,6 +1062,16 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		c.res.Converted++
 		return
 	}
+	if xs, ok := c.role.condFactTask(c.file, node); ok {
+		body.AppendNewline()
+		comment(body, fmt.Sprintf("Task %q (%s line %d) %s.", name, c.file, node.Line, c.role.factNote(xs, mapping(node)["when"] != nil)))
+		c.res.Converted++
+		return
+	}
+	if why := c.role.setFactWhy(c.file, node); why != "" {
+		c.issue(body, name, node, why)
+		return
+	}
 	if c.role.isFamilyInclude(node, c.file) {
 		body.AppendNewline()
 		by := "each host's family"
@@ -1523,6 +1537,14 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		for n, rules := range in.pathRules {
 			c.role.pathRules[n] = append(c.role.pathRules[n], rules...)
+		}
+		for _, l := range in.factLocals {
+			name, expr, _ := strings.Cut(l, " = ")
+			if c.role.factLocals == nil {
+				c.role.factLocals = map[string]string{}
+			}
+			c.role.factLocals[name] = l
+			c.role.whenUses(expr)
 		}
 		for n, allowed := range in.stateRules {
 			c.role.stateRules[n] = allowed

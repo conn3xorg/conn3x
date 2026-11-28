@@ -1,0 +1,9 @@
+---
+- name: Pick the tool.
+  set_fact:
+    setfact_tool: dnf
+
+- name: Record the tool.
+  copy:
+    dest: /etc/setfact-tool
+    content: "{{ setfact_tool }}\n"

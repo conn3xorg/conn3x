@@ -1359,8 +1359,9 @@ func TestRoleHandlerNamePerFamily(t *testing.T) {
 }
 
 // A set_fact of plain text with role defaults in it is written out where
-// it's used, so the default is held to the rules there; one set twice, or
-// under a when, stays for review.
+// it's used, so the default is held to the rules there. One set twice is
+// read as the last set_fact before the step; one nothing reads stays for
+// review.
 func TestRolePlainFacts(t *testing.T) {
 	res, err := ConvertRole(writeRole(t, map[string]string{
 		"defaults/main.yml": "app_dir: /opt/app\nflag: true\n",
@@ -1379,7 +1380,7 @@ func TestRolePlainFacts(t *testing.T) {
     maybe: "{{ app_dir }}/x"
   when: flag | bool
 - name: Script
-  copy: {dest: "{{ app_script }}", content: x}
+  copy: {dest: "{{ app_script }}", content: "{{ app_conf }}"}
 - name: Twice used
   copy: {dest: /etc/t, content: "{{ twice }}"}
 `,
@@ -1392,6 +1393,9 @@ func TestRolePlainFacts(t *testing.T) {
 		`names app_script and app_conf: the steps below write its text where they use it`,
 		`path    = "${var.app_dir}/run.sh"`,
 		`condition     = startswith(var.app_dir, "/")`,
+		// Set twice, the second wins for the step after both.
+		`content = local.twice`,
+		`twice = "b"`,
 	} {
 		if !strings.Contains(hcl+vars, want) {
 			t.Errorf("missing %s in\n%s\n%s", want, hcl, vars)
@@ -1401,7 +1405,7 @@ func TestRolePlainFacts(t *testing.T) {
 	for _, r := range res.Review {
 		reasons += r.Task + ": " + r.Reason + "\n"
 	}
-	if !strings.Contains(reasons, "Twice used: content refers to \"twice\"") || !strings.Contains(reasons, "Conditional:") {
+	if strings.Contains(reasons, "Twice") || !strings.Contains(reasons, "Conditional: sets maybe, which nothing in the role reads") {
 		t.Errorf("review:\n%s", reasons)
 	}
 }

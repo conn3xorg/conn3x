@@ -1,0 +1,18 @@
+---
+- name: Before the set_fact, the default.
+  file:
+    path: "{{ setfact_marker }}"
+    state: directory
+
+- name: Red Hat 10 and later pick their own.
+  set_fact:
+    setfact_marker: /srv/setfact-redhat10
+  when: ansible_facts.os_family == 'RedHat' and ansible_facts.distribution_major_version | int >= 10
+
+- name: After it, the set_fact's value where it held.
+  file:
+    path: "{{ setfact_marker }}-after"
+    state: directory
+
+- name: Per-family tasks.
+  include_tasks: "setup-{{ ansible_facts.os_family }}.yml"

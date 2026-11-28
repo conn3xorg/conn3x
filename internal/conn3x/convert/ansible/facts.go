@@ -136,14 +136,16 @@ func (r *role) factTask(node *yaml.Node) ([]string, bool) {
 	if sf == nil || sf.Kind != yaml.MappingNode {
 		return nil, false
 	}
+	_, when := m["when"]
 	for k := range m {
-		if k != "name" && k != "tags" && k != "set_fact" && k != "ansible.builtin.set_fact" {
+		if k != "name" && k != "tags" && k != "set_fact" && k != "ansible.builtin.set_fact" && k != "when" {
 			return nil, false
 		}
 	}
 	var names []string
 	for _, kv := range pairs(sf) {
-		if v, ok := r.facts[kv[0].Value]; !ok || v != kv[1].Value {
+		// A when here is the include's, which every reader shares.
+		if v, ok := r.facts[kv[0].Value]; !ok || v != kv[1].Value || when && !r.factSameFile[kv[0].Value] {
 			return nil, false
 		}
 		names = append(names, kv[0].Value)

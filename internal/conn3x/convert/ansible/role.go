@@ -65,8 +65,21 @@ type role struct {
 	defaultTasks map[string]string // by taskKey
 	// facts are the set_fact values render writes in place of their names;
 	// see plainFacts.
-	facts       map[string]string
-	defaultOf   map[string]string
+	facts     map[string]string
+	defaultOf map[string]string
+	// factSameFile are the plain facts whose task an include gave a when,
+	// all read in its file. condFacts are the names set_facts pick per
+	// host, by set_fact in order, and factPassed how many of those the
+	// steps so far are after; factWhy is why a set_fact stays for review,
+	// by taskKey. See conditionalFacts.
+	factSameFile map[string]bool
+	condFacts    map[string][]factSet
+	factPassed   map[string]int
+	factWhy      map[string]string
+	factLocals   map[string]string // by local name, the HCL
+	// factLeft are the names a set_fact the steps so far are after sets,
+	// where it stays for review: their value from there on isn't known.
+	factLeft    map[string]bool
 	defaultUsed map[string]bool
 	// defaultMissing are the axis entries, by id, whose vars file doesn't
 	// set a default's per-family value: hosts that load it, or nothing,
@@ -463,6 +476,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	}
 	r.listDefaults, r.listDefaultUsed = c.listDefaults(flat, vars), map[string]bool{}
 	r.facts = c.plainFacts()
+	c.conditionalFacts(flat, vars)
 	r.defaultUsed = map[string]bool{}
 	r.carried, r.secrets = map[string]bool{}, map[string]int{}
 	for _, k := range order {
@@ -476,6 +490,9 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 		}
 	}
 	for _, b := range r.probeBlocks {
+		body.AppendUnstructuredTokens(rawTokens(b))
+	}
+	if b := r.factLocalsBlock(); b != "" {
 		body.AppendUnstructuredTokens(rawTokens(b))
 	}
 	if r.packagesUsed {

@@ -207,16 +207,16 @@ func TestRoleFamilyDefaultsMore(t *testing.T) {
 		t.Errorf("one-item when: review %+v\n%s", res.Review, hcl)
 	}
 
-	// Anything else stays a set_fact, whose when goes to review.
-	for name, tasks := range map[string]string{
-		"two facts":       "- set_fact: {u: '{{ __u }}', g: '{{ __g }}'}\n  when: u is not defined\n",
-		"not a bare ref":  "- set_fact: {u: '{{ __u | upper }}'}\n  when: u is not defined\n",
-		"another when":    "- set_fact: {u: '{{ __u }}'}\n  when: u is defined\n",
-		"one family only": "- set_fact: {u: '{{ __x }}'}\n  when: u is not defined\n",
-		"a list value":    "- set_fact: {u: ['{{ __u }}']}\n  when: u is not defined\n",
+	// Anything else stays a set_fact, for review with the reason.
+	for name, tc := range map[string]struct{ tasks, why string }{
+		"two facts":       {"- set_fact: {u: '{{ __u }}', g: '{{ __g }}'}\n  when: u is not defined\n", "sets g, which nothing in the role reads"},
+		"not a bare ref":  {"- set_fact: {u: '{{ __u | upper }}'}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "sets u only where its when holds, and the converter can't work that when out at plan"},
+		"another when":    {"- set_fact: {u: '{{ __u }}'}\n  when: u is defined\n- debug: {msg: '{{ u }}'}\n", "sets u only where its when holds"},
+		"one family only": {"- set_fact: {u: '{{ __x }}'}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "sets u only where its when holds"},
+		"a list value":    {"- set_fact: {u: ['{{ __u }}']}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "sets u only where its when holds"},
 	} {
-		res := role(tasks)
-		if len(res.Review) != 1 || res.Review[0].Line != 3 || res.Review[0].Reason != "uses when, which the converter can't translate yet" {
+		res := role(tc.tasks)
+		if len(res.Review) == 0 || res.Review[0].Line != 3 || !strings.Contains(res.Review[0].Reason, tc.why) {
 			t.Errorf("%s: review %+v", name, res.Review)
 		}
 	}
