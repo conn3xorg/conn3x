@@ -110,7 +110,7 @@ func TestRoleProbeRefusals(t *testing.T) {
 		got = append(got, r.Task+": "+r.Reason)
 	}
 	for i, want := range []string{
-		"Shell probe: uses changed_when",
+		"Shell probe: runs on every play",
 		"Conditional probe: has a when, and Ansible stops the play when it exits non-zero",
 		"Not for failed_when false: uses when",
 		"Unreadable: uses when",

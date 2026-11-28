@@ -23,7 +23,8 @@ func cacheOnly(t map[string]*yaml.Node) bool {
 		return false
 	}
 	for k := range t {
-		if keywords[k] && k != "name" && k != "when" && k != "tags" {
+		// Without notify or register, nothing reads its changed_when.
+		if keywords[k] && k != "name" && k != "when" && k != "tags" && k != "changed_when" {
 			return false
 		}
 	}
@@ -85,6 +86,11 @@ func (c *converter) findUnreadRegisters(tasks []taskAt) {
 				reads -= len(word.FindAllStringIndex(nodeText(om["when"]), -1))
 				changed -= len(changedRead.FindAllStringIndex(nodeText(om["when"]), -1))
 			}
+		}
+		// Its own changed_when, until and failed_when read only this run's
+		// result, and each converts or stays for review by itself.
+		for _, k := range []string{"changed_when", "until", "failed_when"} {
+			reads -= len(word.FindAllStringIndex(nodeText(m[k]), -1))
 		}
 		if reads <= 0 {
 			c.unreadRegister[t.node] = true

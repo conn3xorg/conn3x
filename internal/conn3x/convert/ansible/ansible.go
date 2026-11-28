@@ -702,7 +702,9 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 		}
 	}
 	for _, k := range sortedKeys(t) {
-		if keywords[k] && !handlerKeys[k] && k != "when" {
+		// changed_when would only decide whether the handler's own notify
+		// fires, and a handler with one stays for review.
+		if keywords[k] && !handlerKeys[k] && k != "when" && k != "changed_when" {
 			c.issue(cb, hname, h, "is a handler that uses "+k+", which the converter can't translate yet")
 			return nil, "", ""
 		}
@@ -1025,6 +1027,33 @@ func runsAsPostgres(t map[string]*yaml.Node) bool {
 	return false
 }
 
+// changedWhenWhy says why a task's changed_when matters to a circuit, or ""
+// when it doesn't. changed_when only decides what Ansible reports, and so
+// whether notify and R is changed fire; the task runs either way. A Conn3x
+// step's revision changes each time it changes the host, whatever it
+// printed, so only a task nothing reads that way converts.
+func (c *converter) changedWhenWhy(t map[string]*yaml.Node, node *yaml.Node) string {
+	var readers []string
+	if t["notify"] != nil {
+		readers = append(readers, "its notify handlers")
+	}
+	if reg := scalar(t["register"]); reg != "" && !c.unreadRegister[node] {
+		readers = append(readers, "the tasks that read "+reg)
+	}
+	if len(readers) == 0 {
+		return ""
+	}
+	follow := ", and " + joinAnd(readers) + " follow that; "
+	if b, ok := yamlBool(t["changed_when"]); ok && b {
+		return "sets changed_when: true, so Ansible reports it changed every time it runs" + follow + "a Conn3x step's revision changes only when the step changes the host, so they wouldn't fire every time Ansible's do"
+	} else if ok {
+		return "sets changed_when: false, so Ansible never reports it changed" + follow + "a Conn3x step's revision changes whenever the step changes the host, so they would fire where Ansible's never do"
+	}
+	// A list of conditions is all of them.
+	cond := strings.ReplaceAll(strings.TrimSpace(nodeText(t["changed_when"])), "\n", " and ")
+	return "reports it changed only when " + cond + follow + "a Conn3x step's revision changes whenever the step changes the host, whatever it printed, so they would fire when Ansible's don't"
+}
+
 // translatable keywords are handled; the rest stop a task from converting.
 // no_log gets this far only when it is false.
 var harmless = map[string]bool{"name": true, "notify": true, "args": true, "tags": true, "no_log": true, "become": true}
@@ -1216,6 +1245,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	}
 	wait := uriRetry(t)
 	module, delegate := "", ""
+	droppedChanged := false
 	for _, k := range sortedKeys(t) {
 		if (k == "loop" || k == "with_items") && items != nil {
 			continue
@@ -1254,6 +1284,12 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 				return
 			}
 		}
+		// Checked after the loop: another keyword that stops the task says
+		// more about it.
+		if k == "changed_when" {
+			droppedChanged = true
+			continue
+		}
 		if keywords[k] && !harmless[k] {
 			c.issue(body, name, node, "uses "+k+", which the converter can't translate yet")
 			return
@@ -1267,6 +1303,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			return
 		}
 		module = k
+	}
+	if why := c.changedWhenWhy(t, node); droppedChanged && why != "" {
+		c.issue(body, name, node, why)
+		return
 	}
 	if t["become"] != nil && c.role != nil {
 		c.issue(body, name, node, "sets become, which in a circuit the ssh block decides for every step; take it off the task, and log in as root or set ssh_become")
@@ -1571,6 +1611,11 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	if triggers != "" && (len(steps) != 1 || steps[0].module != "command") {
 		c.issue(body, name, node, "reads whether a task changed, which a circuit follows only in one command step's triggers, and this task becomes something else")
 		return
+	}
+	if droppedChanged {
+		for i := range steps {
+			steps[i].notes = append(steps[i].notes, "Its changed_when only decides when Ansible reports it changed, and nothing reads that: it has no notify, and nothing reads its register.")
+		}
 	}
 	base := slug(firstNonEmpty(name, mod))
 	for i, s := range steps {
