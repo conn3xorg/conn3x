@@ -1776,6 +1776,14 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 					reason = fmt.Sprintf("renders a template that reads %q, which an include_vars the converter doesn't follow can also set, so its value on %s isn't known", n, f.hosts())
 					break
 				}
+				if before := c.role.unfollowedBefore(node); !tmplOnly[n] && len(before) > 0 && !c.role.gapTrusted(src) {
+					// The same for a task's argument: an include_vars the
+					// converter doesn't follow, such as one whose file name
+					// is templated, runs before the task and could set it
+					// after the vars file does.
+					reason = fmt.Sprintf("refers to %q, which an include_vars the converter doesn't follow (%s) can also set, so its value on %s isn't known", n, joinAnd(before), f.hosts())
+					break
+				}
 				if why, unusable := c.role.familyWhy[f.id()][src]; unusable {
 					reason = fmt.Sprintf("refers to %q, which %s sets to %s, which the converter can't use yet", n, f.where(), why)
 					break

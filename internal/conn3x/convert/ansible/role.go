@@ -95,6 +95,8 @@ type role struct {
 	// the role.
 	varsComplete    bool
 	unfollowedVars  []taskAt // the include_vars tasks it doesn't
+	unfollowedAt    []unfollowedInclude // include_vars tasks the converter doesn't follow
+	flatAt          map[*yaml.Node]int  // each task's position in the role's flattened order
 	familyLists     map[string]map[string][]string
 	listDefaults    map[string]listDefault
 	listDefaultUsed map[string]bool
@@ -484,10 +486,13 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	// geerlingguy.mysql's variables.yml.
 	flat := c.flatten(seq(tasks), tasksFile, []string{tasksFile})
 	r.varsComplete = r.varsIncludes != nil
-	for _, t := range flat {
+	r.flatAt = map[*yaml.Node]int{}
+	for i, t := range flat {
+		r.flatAt[t.node] = i
 		if _, is, ok := c.readInclude(t.node); is && !ok {
 			r.varsComplete = false
 			r.unfollowedVars = append(r.unfollowedVars, t)
+			r.unfollowedAt = append(r.unfollowedAt, unfollowedInclude{at: fmt.Sprintf("%s:%d", t.file, t.node.Line), pos: i})
 		}
 	}
 	for _, kv := range later {
@@ -851,6 +856,27 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 }
 
 var identifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// unfollowedInclude is an include_vars the converter doesn't follow: at is
+// file:line, and pos its place in the role's flattened task order.
+type unfollowedInclude struct {
+	at  string
+	pos int
+}
+
+// unfollowedBefore lists the unfollowed include_vars that run before task,
+// the only ones that can set a value the task reads. A task the flattened
+// order doesn't know gets all of them.
+func (r *role) unfollowedBefore(task *yaml.Node) []string {
+	pos, known := r.flatAt[task]
+	var out []string
+	for _, u := range r.unfollowedAt {
+		if !known || u.pos < pos {
+			out = append(out, u.at)
+		}
+	}
+	return out
+}
 
 // gapTrusted reports whether an axis entry without src means Ansible has no
 // value there: when the converter follows every include_vars, or else when
