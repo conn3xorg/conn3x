@@ -197,4 +197,11 @@ func TestCommandRunsAsUser(t *testing.T) {
 	if diags := validateCommand(empty); !diags.HasErrors() {
 		t.Fatal("an empty user was accepted")
 	}
+	// A leading - would reach su as an option (su -s/tmp/evil stays root).
+	for user, ok := range map[string]bool{"app": true, "www-data": true, "svc.app": true, "host$": true, "1001": true, "-s/tmp/evil": false, " app": false, "app user": false, "app\n": false, "a;b": false} {
+		cfg := c.obj(map[string]cty.Value{"command": cty.StringVal("true"), "user": cty.StringVal(user)})
+		if got := !validateCommand(cfg).HasErrors(); got != ok {
+			t.Errorf("user %q accepted = %v, want %v", user, got, ok)
+		}
+	}
 }

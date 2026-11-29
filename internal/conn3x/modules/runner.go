@@ -67,6 +67,6 @@ func AsUser(user, script string) string {
 elif command -v runuser >/dev/null 2>&1; then
   runuser -u %[1]s -- sh -c %[2]s
 else
-  su %[1]s -c %[2]s
+  su -- %[1]s -c %[2]s
 fi`, q, inner)
 }

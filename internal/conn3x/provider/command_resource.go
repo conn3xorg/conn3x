@@ -102,6 +102,9 @@ func validateCommand(cfg cty.Value) tfdiags.Diagnostics {
 	}
 	if u := cfg.GetAttr("user"); known(u) && u.AsString() == "" {
 		diags = diags.Append(attrError("user", "user must not be empty; leave it out to run the command as the login"))
+	} else if known(u) && !accountName.MatchString(u.AsString()) {
+		// A leading - would reach su as an option, and su would stay root.
+		diags = diags.Append(attrError("user", fmt.Sprintf("user %q must be an account name, such as app or www-data, or a numeric uid", u.AsString())))
 	}
 	if s := cfg.GetAttr("stdin_wo"); known(s) && s.AsString() == "" {
 		diags = diags.Append(attrError("stdin_wo", "stdin_wo must not be empty; leave it out to give the command no input"))
@@ -276,3 +279,7 @@ func applyCommand(ctx context.Context, req providers.ApplyResourceChangeRequest)
 	resp.NewState = cty.ObjectVal(vals)
 	return resp
 }
+
+// accountName is a user a command may run as: a POSIX-style account name
+// (a trailing $ is allowed, as for machine accounts) or a numeric uid.
+var accountName = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_.-]*\$?|[0-9]+)$`)
