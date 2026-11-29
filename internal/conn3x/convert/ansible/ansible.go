@@ -1108,6 +1108,14 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		c.issue(body, name, node, neverReason)
 		return
 	}
+	// A task whose when needs a name the role always defines undefined
+	// does nothing, unless it registers its skipped result.
+	if why := c.role.dropDefined(t); why != "" && t["register"] == nil {
+		body.AppendNewline()
+		comment(body, fmt.Sprintf("Task %q (%s line %d) %s, and converts to nothing.", name, c.file, node.Line, why))
+		c.res.Converted++
+		return
+	}
 	if why := c.dropRunConstants(t); why != "" {
 		c.issue(body, name, node, why)
 		return
@@ -1311,7 +1319,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			}
 		}
 		if k == "when" && c.role != nil {
-			if why := c.role.statWhy(t[k]); why != "" {
+			if why := firstOf(c.role.statWhy(t[k]), c.role.whenWhy(t[k])); why != "" {
 				c.issue(body, name, node, why)
 				return
 			}

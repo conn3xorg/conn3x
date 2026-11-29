@@ -1,0 +1,39 @@
+---
+- name: Default the marker when the caller sets none.
+  set_fact:
+    defined_marker: unset
+  when: defined_marker is not defined
+
+- name: Mark that the caller set a site.
+  copy:
+    dest: /etc/defined-site
+    content: "set\n"
+    mode: "0644"
+  when: defined_site is defined
+
+- name: Mark that no site was set.
+  copy:
+    dest: /etc/defined-nosite
+    content: "unset\n"
+    mode: "0644"
+  when: defined_site is not defined
+
+- name: Write the label if there is one.
+  copy:
+    dest: /etc/defined-label
+    content: "{{ defined_label }}\n"
+    mode: "0644"
+  when: defined_label is defined and defined_label != ""
+
+- name: Never runs, as the role always defines its default.
+  copy:
+    dest: /etc/defined-never
+    content: "never\n"
+    mode: "0644"
+  when: defined_dir is not defined
+
+- name: Write the marker.
+  copy:
+    dest: /etc/defined-marker
+    content: "{{ defined_marker }}\n"
+    mode: "0644"

@@ -80,7 +80,8 @@ func dropAnsibleVersion(t map[string]*yaml.Node) string {
 
 // dropRunConstants reads what a task's when tests about the Ansible run,
 // check mode and then ansible_version, as dropCheckMode and
-// dropAnsibleVersion do, and returns why the task stays, if it does. A
+// dropAnsibleVersion do, then whether names the role always defines are,
+// as dropDefined does, and returns why the task stays, if it does. A
 // role whose when read ansible_version says so in its README.
 func (c *converter) dropRunConstants(t map[string]*yaml.Node) string {
 	if why := dropCheckMode(t); why != "" {
@@ -91,13 +92,20 @@ func (c *converter) dropRunConstants(t map[string]*yaml.Node) string {
 	if why == "" && t["when"] != before && c.role != nil {
 		c.role.readsVersion = true
 	}
+	if why == "" {
+		why = c.role.dropDefined(t)
+	}
 	return why
 }
 
 // foldVersion reads the ansible_version tests in cond through and, or,
 // not and parentheses, which bind as they do in Jinja. v is 1 when cond
 // is true, -1 when false, else 0 with e what's left of cond.
-func foldVersion(cond string) (e string, v int) {
+func foldVersion(cond string) (e string, v int) { return fold(cond, versionLeaf) }
+
+// fold reads cond as foldVersion does, with leaf for each condition
+// and, or, not and parentheses leave.
+func fold(cond string, leaf func(string) (string, int)) (e string, v int) {
 	cond = strings.TrimSpace(cond)
 	for _, op := range []string{" or ", " and "} {
 		parts := splitTop(cond, op)
@@ -110,7 +118,7 @@ func foldVersion(cond string) (e string, v int) {
 		}
 		var left []string
 		for _, p := range parts {
-			pe, pv := foldVersion(p)
+			pe, pv := fold(p, leaf)
 			if pv == decides {
 				return "", decides
 			}
@@ -124,24 +132,29 @@ func foldVersion(cond string) (e string, v int) {
 		return strings.Join(left, op), 0
 	}
 	if inner, ok := unwrap(cond); ok {
-		e, v := foldVersion(inner)
+		e, v := fold(inner, leaf)
 		if v == 0 && (len(splitTop(e, " or ")) > 1 || len(splitTop(e, " and ")) > 1) {
 			e = "(" + e + ")"
 		}
 		return e, v
 	}
 	if rest, ok := strings.CutPrefix(cond, "not "); ok {
-		e, v := foldVersion(rest)
+		e, v := fold(rest, leaf)
 		if v == 0 {
 			e = "not " + e
 		}
 		return e, -v
 	}
+	return leaf(cond)
+}
+
+// versionLeaf reads one condition as a test of ansible_version, or leaves it.
+func versionLeaf(cond string) (string, int) {
 	m := versionTest.FindStringSubmatch(cond)
 	if m == nil {
 		return cond, 0
 	}
-	v = versionFrom(compareVersions(ansibleCoreFloor, m[2]), m[3])
+	v := versionFrom(compareVersions(ansibleCoreFloor, m[2]), m[3])
 	if m[1] != "" {
 		v = -v
 	}

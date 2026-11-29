@@ -132,6 +132,18 @@ type role struct {
 	// uses, and those become sensitive variables.
 	carried map[string]bool
 	secrets map[string]int
+	// What a when's test of whether a name is defined reads; see
+	// defined.go. callerCand are the names only a caller sets that a
+	// converted when tested, and callerUsed those a step or local reads,
+	// which become variables, null by default. selfFact is the set_fact
+	// whose when conditionalFacts is reading, by taskKey.
+	definedScan            bool
+	defaultNodes           map[string]*yaml.Node
+	varsKeys               map[string]bool
+	setters                map[string][]setter
+	unknownVars            string
+	selfFact               string
+	callerCand, callerUsed map[string]bool
 }
 
 type roleDefault struct {
@@ -286,6 +298,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	vf := hclwrite.NewEmptyFile()
 	vb := vf.Body()
 	defaultsNode, defaultsFile := c.main(body, "defaults")
+	c.scanDefined(defaultsNode, varsNode)
 	var order, listOrder []string
 	listWhere := map[string]string{}
 	var pending []pendingDefault
@@ -619,6 +632,15 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 		b.Body().SetAttributeRaw("type", rawTokens("string"))
 		b.Body().SetAttributeRaw("default", rawTokens("null"))
 		b.Body().SetAttributeValue("description", cty.StringVal(fmt.Sprintf("Set by the caller; otherwise %s from vars/<family>.yml, for each host's family.", r.defaultOf[x])))
+		vb.AppendNewline()
+		vb.AppendBlock(b)
+	}
+
+	for _, x := range sortedSet(r.callerUsed) {
+		b := hclwrite.NewBlock("variable", []string{x})
+		b.Body().SetAttributeRaw("type", rawTokens("any"))
+		b.Body().SetAttributeRaw("default", rawTokens("null"))
+		b.Body().SetAttributeValue("description", cty.StringVal("Set by the caller: the role has no default for it, and tests whether it's defined, which null reads as not."))
 		vb.AppendNewline()
 		vb.AppendBlock(b)
 	}
@@ -1255,6 +1277,7 @@ variable "ssh_become" {
 // whenUses notes what a converted when or argument reads, so the circuit declares it:
 // the installed packages, the family, or a list default.
 func (r *role) whenUses(cond string) {
+	r.callerUses(cond)
 	if strings.Contains(cond, "data.conn3x_packages.") {
 		r.packagesUsed = true
 	}
@@ -1271,8 +1294,10 @@ func (r *role) whenUses(cond string) {
 // boolWhen is a role task's when as a step's when, for the shapes a role
 // uses to switch a feature on a default that's true or false: the default
 // itself, through the bool filter, or either negated, as
-// apache_create_vhosts | bool or not (ntp_enabled | bool). It also takes
-// a text default compared to text, as docker_install_method == 'package'.
+// apache_create_vhosts | bool or not (ntp_enabled | bool), and a text or
+// number default through the bool filter, as php_opcache_enable | bool
+// with a default of "1". It also takes a text default compared to text, as
+// docker_install_method == 'package'.
 // A default can't change during a run, so either reads the same anywhere,
 // and neither can a probe's result, read once at plan time, so a when on
 // one converts here too. "" for any other when.
@@ -1300,10 +1325,28 @@ func (r *role) boolWhen(n *yaml.Node) string {
 		return ""
 	}
 	name := m[2] + m[3]
-	if d, ok := r.defaults[name]; !ok || !d.boolean {
+	d, ok := r.defaults[name]
+	if !ok {
 		return ""
 	}
-	if (m[1] != "") != (eq != nil && strings.EqualFold(eq[2], "false")) {
+	neg := (m[1] != "") != (eq != nil && strings.EqualFold(eq[2], "false"))
+	if !d.boolean {
+		// The bool filter, as ansible-core's to_bool reads text or a
+		// number: yes, on, true or 1 in any case, or the number 1, is
+		// true, and anything else false. A name alone isn't true or false.
+		if !strings.Contains(cond, "|") {
+			return ""
+		}
+		if d.number {
+			return fmt.Sprintf("%s %s 1", r.ref(name), map[bool]string{false: "==", true: "!="}[neg])
+		}
+		e := fmt.Sprintf(`contains(["1", "on", "true", "yes"], lower(%s))`, r.ref(name))
+		if neg {
+			e = "!" + e
+		}
+		return e
+	}
+	if neg {
 		return "!var." + name
 	}
 	return "var." + name

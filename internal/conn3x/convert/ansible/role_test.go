@@ -1240,7 +1240,7 @@ func TestRoleWhenCombinations(t *testing.T) {
   when: name_x | length == 0
 - name: Unknown part
   copy: {dest: /etc/e, content: x}
-  when: flag or nope is defined
+  when: flag or nope | int > 3
 `,
 	}))
 	if err != nil {
@@ -1304,7 +1304,7 @@ func TestRoleHandlerWhen(t *testing.T) {
   when: [php_fpm | bool, "php_mode == 'a' or php_mode == 'b'"]
 - name: restart odd
   service: {name: odd, state: restarted}
-  when: some_fact is defined
+  when: some_fact | int > 3
 `,
 	}))
 	if err != nil {

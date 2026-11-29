@@ -154,7 +154,7 @@ func TestRoleSetFact(t *testing.T) {
 		},
 		{
 			name:  "a when the plan can't know",
-			files: map[string]string{"tasks/main.yml": "- set_fact: {k: x}\n  when: other is defined\n- name: Use\n  copy: {dest: /etc/v, content: \"{{ k }}\"}\n"},
+			files: map[string]string{"tasks/main.yml": "- set_fact: {k: x}\n  when: other | int > 3\n- name: Use\n  copy: {dest: /etc/v, content: \"{{ k }}\"}\n"},
 			why:   []string{"sets k only where its when holds, and the converter can't work that when out at plan"},
 		},
 		{

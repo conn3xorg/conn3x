@@ -1,0 +1,401 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package ansible
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// A when that tests whether a name is defined reads, inside a role, from
+// where the name can be set:
+//
+//	- name: Set JAVA_HOME if configured.
+//	  template: {src: java_home.sh.j2, dest: /etc/profile.d/java_home.sh}
+//	  when: java_home is defined and java_home != ""
+//
+// A role default is always defined there: a caller can override it, but
+// nothing undefines it, so the test is true, and a task whose when needs it
+// undefined never runs. So is a name vars/main.yml sets, which Ansible
+// loads with the role. A name nothing in the role sets is defined only when
+// the caller sets it: a variable that's null by default, tested against
+// null. A name the role sets as it runs (set_fact, register, vars, a vars
+// file some hosts load) or Ansible sets itself (facts) stays for review,
+// unless it's a set_fact defaulting the name to a value when it isn't
+// defined, and the only thing in the role that sets it.
+
+// setter is a task that sets a name: where it is, by taskKey, and where to
+// say it is.
+type setter struct{ key, where string }
+
+// definedTest matches a test of whether a name is defined.
+var definedTest = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) is (not )?(defined|undefined)$`)
+
+// defaultFilter matches a name through the default filter, with no second
+// argument or a false one, so only an undefined name takes the value, and
+// what follows it, as in x | default("") | length > 0.
+var defaultFilter = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) ?\| ?default\((?:'[^']*'|"[^"]*"|-?[0-9.]+|true|false|True|False|\[\]|\{\})(?:, ?(?:false|False))?\)(.*)$`)
+
+// bareName matches a when that's a name alone, or not and a name.
+var bareName = regexp.MustCompile(`^(?:not )?([A-Za-z_][A-Za-z0-9_]*)$`)
+
+// magicVars are names Ansible sets for each host or play, beside the
+// ansible_ ones.
+var magicVars = map[string]bool{"hostvars": true, "groups": true, "group_names": true, "inventory_hostname": true, "inventory_hostname_short": true, "inventory_dir": true, "inventory_file": true, "omit": true, "play_hosts": true, "playbook_dir": true, "role_name": true, "role_names": true, "role_path": true, "item": true, "environment": true, "vars": true}
+
+const (
+	definedUnknown = iota
+	definedAlways
+	definedCaller
+)
+
+// scanDefined notes, for defined, every name the role's defaults and
+// vars/main.yml set and every task that sets one, in any file under tasks/
+// or handlers/.
+func (c *converter) scanDefined(defaults, vars *yaml.Node) {
+	r := c.role
+	r.definedScan = true
+	r.defaultNodes, r.varsKeys, r.setters = map[string]*yaml.Node{}, map[string]bool{}, map[string][]setter{}
+	r.callerCand, r.callerUsed = map[string]bool{}, map[string]bool{}
+	for _, kv := range pairs(defaults) {
+		r.defaultNodes[kv[0].Value] = kv[1]
+	}
+	for _, kv := range pairs(vars) {
+		r.varsKeys[kv[0].Value] = true
+	}
+	if meta, err := os.ReadFile(c.path("meta/main.yml")); err == nil {
+		var doc yaml.Node
+		if parse(meta, &doc) == nil && len(doc.Content) > 0 && len(seq(mapping(doc.Content[0])["dependencies"])) > 0 {
+			r.unknownVars = "the role has dependencies in meta/main.yml, whose defaults and vars Ansible reads too"
+		}
+	}
+	for _, dir := range []string{"tasks", "handlers"} {
+		_ = filepath.WalkDir(c.path(dir), func(p string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() {
+				return nil
+			}
+			src, err := os.ReadFile(p)
+			var doc yaml.Node
+			if err != nil || parse(src, &doc) != nil || len(doc.Content) == 0 {
+				return nil
+			}
+			rel, _ := filepath.Rel(c.path("."), p)
+			c.scanSetters(filepath.ToSlash(rel), doc.Content[0])
+			return nil
+		})
+	}
+}
+
+// scanSetters notes the names each mapping under n, in file, sets.
+func (c *converter) scanSetters(file string, n *yaml.Node) {
+	r := c.role
+	if n == nil {
+		return
+	}
+	for _, k := range n.Content {
+		c.scanSetters(file, k)
+	}
+	if n.Kind != yaml.MappingNode {
+		return
+	}
+	at := setter{taskKey(file, n), fmt.Sprintf("%s line %d", file, n.Line)}
+	add := func(x, how string) {
+		if x != "" {
+			r.setters[x] = append(r.setters[x], setter{at.key, at.where + ", " + how})
+		}
+	}
+	m := mapping(n)
+	add(scalar(m["register"]), "register")
+	add(scalar(mapping(m["loop_control"])["loop_var"]), "loop_var")
+	for _, kv := range pairs(m["vars"]) {
+		add(kv[0].Value, "vars")
+	}
+	switch mod, args := moduleOf(m); mod {
+	case "set_fact":
+		for x := range args {
+			if x != "_raw" && x != "cacheable" {
+				add(x, "set_fact")
+			}
+		}
+	case "include_vars":
+		file := firstNode(args["file"], args["_raw"])
+		if name := scalar(args["name"]); name != "" {
+			add(name, "include_vars")
+		} else if args["dir"] != nil || strings.Contains(scalar(file), "/") {
+			r.unknownVars = firstOf(r.unknownVars, at.where+" loads variables with include_vars from outside vars/, which the converter doesn't read")
+		}
+	case "include_role", "import_role":
+		r.unknownVars = firstOf(r.unknownVars, at.where+" runs another role, whose defaults and vars Ansible reads too")
+	}
+}
+
+// defined is whether x is always defined in the role, defined only where
+// the caller sets it, or neither, with why.
+func (r *role) defined(x string) (int, string) {
+	if r == nil || !r.definedScan {
+		return definedUnknown, "the converter reads whether a name is defined only in a role"
+	}
+	if d, ok := r.defaultNodes[x]; ok {
+		if strings.Contains(nodeText(d), "{{") || strings.Contains(nodeText(d), "{%") {
+			return definedUnknown, x + "'s role default is a template, and whether Ansible finds it defined turns on the names that template reads"
+		}
+		return definedAlways, ""
+	}
+	if r.varsKeys[x] || r.defaults[x] != nil {
+		return definedAlways, ""
+	}
+	sets := r.setters[x]
+	switch {
+	case strings.HasPrefix(x, "ansible_") || magicVars[x]:
+		return definedUnknown, x + " is a name Ansible sets itself"
+	case r.unknownVars != "":
+		return definedUnknown, r.unknownVars
+	case len(r.varFiles[x]) > 0:
+		return definedUnknown, fmt.Sprintf("%s sets %s, so whether it's defined turns on the vars file each host loads", joinAnd(r.varFiles[x]), x)
+	case reserved[x] || circuitLocals[x]:
+		return definedUnknown, x + " is a name the circuit can't use for a variable"
+	case len(sets) == 1 && sets[0].key == r.selfFact:
+	case len(sets) > 0:
+		i := slices.IndexFunc(sets, func(s setter) bool { return s.key != r.selfFact })
+		return definedUnknown, fmt.Sprintf("the role sets %s as it runs (%s), so whether it's defined turns on whether that ran", x, sets[i].where)
+	}
+	return definedCaller, ""
+}
+
+// definedLeaf reads a test of whether a name is defined as true or false,
+// where the name always is, noting the name in names.
+func (r *role) definedLeaf(names *[]string) func(string) (string, int) {
+	return func(cond string) (string, int) {
+		m := definedTest.FindStringSubmatch(cond)
+		if m == nil {
+			return cond, 0
+		}
+		if k, _ := r.defined(m[1]); k != definedAlways {
+			return cond, 0
+		}
+		if !slices.Contains(*names, m[1]) {
+			*names = append(*names, m[1])
+		}
+		if (m[2] != "") != (m[3] == "undefined") {
+			return "", -1
+		}
+		return "", 1
+	}
+}
+
+// foldDefined reads the tests in cond of names always defined: v is 1
+// when cond is true, -1 when false, else 0 with e what's left of it.
+func (r *role) foldDefined(cond string) (e string, v int, names []string) {
+	cond = strings.Join(strings.Fields(cond), " ")
+	if !strings.Contains(cond, "defined") {
+		return cond, 0, nil
+	}
+	e, v = fold(cond, r.definedLeaf(&names))
+	return e, v, names
+}
+
+// neverDefinedReason is why a task whose when needs one of names
+// undefined never runs.
+func neverDefinedReason(names []string) string {
+	return fmt.Sprintf("tests whether %s is defined, and inside the role it always is: a caller can override a role default but not undefine it, so the when is false and the task never runs", joinAnd(names))
+}
+
+// dropDefined folds the tests of names always defined out of a task's
+// when, as dropAnsibleVersion does ansible_version: a true one drops out,
+// and a false one means the task never runs, which it returns the reason
+// for.
+func (r *role) dropDefined(t map[string]*yaml.Node) string {
+	w := deref(t["when"])
+	if w == nil || r == nil {
+		return ""
+	}
+	conds := []*yaml.Node{w}
+	if w.Kind == yaml.SequenceNode {
+		conds = w.Content
+	}
+	var kept []*yaml.Node
+	changed := false
+	for _, c := range conds {
+		if c.Kind != yaml.ScalarNode {
+			kept = append(kept, c)
+			continue
+		}
+		e, v, names := r.foldDefined(c.Value)
+		switch {
+		case v < 0:
+			return neverDefinedReason(names)
+		case v > 0:
+			changed = true
+			continue
+		case len(names) == 0:
+			kept = append(kept, c)
+			continue
+		}
+		changed = true
+		for _, p := range splitTop(e, " and ") {
+			kept = append(kept, &yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimSpace(p), Line: c.Line, Column: c.Column})
+		}
+	}
+	switch {
+	case !changed:
+	case len(kept) == 0:
+		delete(t, "when")
+	case len(kept) == 1:
+		t["when"] = kept[0]
+	default:
+		t["when"] = &yaml.Node{Kind: yaml.SequenceNode, Content: kept}
+	}
+	return ""
+}
+
+// definedWhen is a step's when for a test of whether a name is defined:
+// true or false for one always defined, a test against null for one only
+// the caller sets. A name always defined through the default filter
+// reads as the name. "" for any other when.
+func (r *role) definedWhen(n *yaml.Node) string {
+	cond := strings.Join(strings.Fields(n.Value), " ")
+	if m := defaultFilter.FindStringSubmatch(cond); m != nil {
+		if k, _ := r.defined(m[1]); k == definedAlways {
+			return r.whenAtom(m[1] + m[2])
+		}
+		return ""
+	}
+	m := definedTest.FindStringSubmatch(cond)
+	if m == nil {
+		return ""
+	}
+	want := (m[2] != "") != (m[3] == "undefined") // true: x must be undefined
+	switch k, _ := r.defined(m[1]); k {
+	case definedAlways:
+		return fmt.Sprint(!want)
+	case definedCaller:
+		r.callerCand[m[1]] = true
+		if want {
+			return "var." + m[1] + " == null"
+		}
+		return "var." + m[1] + " != null"
+	}
+	return ""
+}
+
+// whenWhy is why the converter can't read a when through a test of
+// whether a name is defined, the default filter, or a name alone; "" when
+// none says why.
+func (r *role) whenWhy(n *yaml.Node) string {
+	if r == nil || n == nil {
+		return ""
+	}
+	conds := []*yaml.Node{n}
+	if n.Kind == yaml.SequenceNode {
+		conds = n.Content
+	}
+	for _, c := range conds {
+		if c.Kind != yaml.ScalarNode {
+			continue
+		}
+		for _, a := range whenAtoms(strings.Join(strings.Fields(c.Value), " ")) {
+			if why := r.atomWhy(a); why != "" {
+				return why
+			}
+		}
+	}
+	return ""
+}
+
+// atomWhy is why one condition doesn't convert, if whenWhy can say.
+func (r *role) atomWhy(a string) string {
+	if m := definedTest.FindStringSubmatch(a); m != nil {
+		if _, why := r.defined(m[1]); why != "" {
+			return fmt.Sprintf("tests whether %s is defined, and %s", m[1], why)
+		}
+		return ""
+	}
+	if m := defaultFilter.FindStringSubmatch(a); m != nil {
+		k, why := r.defined(m[1])
+		if k == definedAlways {
+			return r.atomWhy(m[1] + m[2])
+		}
+		if why == "" {
+			why = m[1] + " has no role default, and the caller's value could be of any type"
+		}
+		return fmt.Sprintf("reads %s through the default filter, and %s", m[1], why)
+	}
+	if m := bareName.FindStringSubmatch(a); m != nil {
+		what := ""
+		d := r.defaults[m[1]]
+		_, list := r.lists[m[1]]
+		switch {
+		case d != nil && d.number:
+			what = "a number"
+		case d != nil && !d.boolean:
+			what = "text"
+		case list || r.maps[m[1]] != nil:
+			what = "a list"
+		}
+		if what != "" {
+			return fmt.Sprintf("reads %s, whose role default is %s, as true or false: ansible-core 2.16 to 2.18 take any value but an empty or zero one as true, and 2.19 on stop the play, as a when must give true or false; test it with == or | length > 0", m[1], what)
+		}
+	}
+	return ""
+}
+
+// whenAtoms splits cond into the conditions and, or, not and parentheses
+// join.
+func whenAtoms(cond string) []string {
+	cond = strings.TrimSpace(cond)
+	for _, op := range []string{" or ", " and "} {
+		if parts := splitTop(cond, op); len(parts) > 1 {
+			var out []string
+			for _, p := range parts {
+				out = append(out, whenAtoms(p)...)
+			}
+			return out
+		}
+	}
+	if inner, ok := unwrap(cond); ok {
+		return whenAtoms(inner)
+	}
+	if rest, ok := strings.CutPrefix(cond, "not "); ok {
+		return whenAtoms(rest)
+	}
+	return []string{cond}
+}
+
+// withoutDefinedTest is a copy of the when n with each test of whether x
+// is defined taken out.
+func withoutDefinedTest(n *yaml.Node, x string) *yaml.Node {
+	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(x) + ` +is +(?:not +)?(?:un)?defined\b`)
+	out := *n
+	if n.Kind == yaml.ScalarNode {
+		out.Value = re.ReplaceAllString(n.Value, "true")
+	}
+	out.Content = nil
+	for _, c := range n.Content {
+		out.Content = append(out.Content, withoutDefinedTest(c, x))
+	}
+	return &out
+}
+
+// callerRef finds the variables only a caller sets that HCL reads.
+var callerRef = regexp.MustCompile(`var\.([A-Za-z_][A-Za-z0-9_]*)`)
+
+// callerUses notes the variables only a caller sets that expr reads, so
+// the circuit declares them.
+func (r *role) callerUses(expr string) {
+	if r == nil || len(r.callerCand) == 0 {
+		return
+	}
+	for _, m := range callerRef.FindAllStringSubmatch(expr, -1) {
+		if r.callerCand[m[1]] {
+			r.callerUsed[m[1]] = true
+		}
+	}
+}

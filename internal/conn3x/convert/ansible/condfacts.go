@@ -102,6 +102,9 @@ func (c *converter) conditionalFacts(flat []taskAt, vars map[string]string) {
 				read = read || bareMentions(v, x)
 			}
 			for k, v := range m {
+				if k == "when" && mod == "set_fact" && args[x] != nil {
+					v = withoutDefinedTest(v, x) // the default's own test; see defined
+				}
 				if (keywords[k] || strings.HasPrefix(k, "with_")) && k != "name" && k != "tags" && bareMentions(v, x) {
 					read = true
 					if readWhy[x] == "" {
@@ -182,25 +185,44 @@ func (c *converter) conditionalFacts(flat []taskAt, vars map[string]string) {
 		if s.args["cacheable"] != nil && taskWhy == "" {
 			taskWhy = "sets cacheable, which keeps the facts for later plays, and a circuit has no fact cache"
 		}
-		cond := ""
+		cond, never := "", false
 		if w := m["when"]; w != nil && taskWhy == "" {
 			conds := []*yaml.Node{w}
 			if w.Kind == yaml.SequenceNode {
 				conds = w.Content
 			}
 			var parts []string
+			// The set_fact's own when can test the name it defaults.
+			r.selfFact = key
 			for _, cn := range conds {
-				e := ""
+				e, v := "", 0
 				if cn.Kind == yaml.ScalarNode {
-					e = r.combined(strings.Join(strings.Fields(cn.Value), " "))
+					e, v, _ = r.foldDefined(cn.Value)
+				}
+				if v < 0 {
+					never = true // the task says so; see dropDefined
+					break
+				}
+				if v > 0 {
+					continue
+				}
+				if cn.Kind == yaml.ScalarNode {
+					e = r.combined(e)
 				}
 				if e == "" {
 					taskWhy = fmt.Sprintf("sets %s only where its when holds, and the converter can't work that when out at plan", joinAnd(sortedKeys(s.args)))
+					if why := r.whenWhy(cn); why != "" {
+						taskWhy = fmt.Sprintf("sets %s only where its when holds, which %s", joinAnd(sortedKeys(s.args)), why)
+					}
 					break
 				}
 				parts = append(parts, "("+e+")")
 			}
+			r.selfFact = ""
 			cond = strings.Join(parts, " && ")
+		}
+		if never {
+			continue
 		}
 		for _, x := range sortedKeys(s.args) {
 			if x == "cacheable" {
@@ -427,7 +449,7 @@ func (r *role) factExpr(x string) (ref, expr string, lits []string, ok bool) {
 	if len(sets) == 0 || n == 0 {
 		return "", "", nil, false
 	}
-	allLit := true
+	allLit, null := true, false
 	base, i := "", n-1
 	for ; i >= 0; i-- {
 		s := sets[i]
@@ -442,10 +464,14 @@ func (r *role) factExpr(x string) (ref, expr string, lits []string, ok bool) {
 		}
 	}
 	if base == "" {
-		if d := r.defaults[x]; d != nil {
+		switch d := r.defaults[x]; {
+		case d != nil:
 			base = r.ref(x)
 			lits = append(lits, d.value)
-		} else {
+		case r.callerCand[x]:
+			// Only the caller sets it, as the set_fact's own when tests.
+			base, allLit, null = "var."+x, false, true
+		default:
 			base = "null"
 		}
 		i = 0
@@ -460,7 +486,7 @@ func (r *role) factExpr(x string) (ref, expr string, lits []string, ok bool) {
 		lits = nil
 	}
 	// The reader quotes a ref that can be null; see factRef.
-	if base == "null" {
+	if base == "null" || null {
 		ref = "?"
 	}
 	// A step between two set_facts of x reads its own local.
@@ -468,7 +494,7 @@ func (r *role) factExpr(x string) (ref, expr string, lits []string, ok bool) {
 	if n < len(sets) {
 		name = fmt.Sprintf("%s_%d", x, n)
 	}
-	null := ref == "?"
+	null = ref == "?"
 	ref = "local." + name
 	if strings.Contains(expr, "[each.key]") {
 		expr = fmt.Sprintf("{ for name, h in var.hosts : name => %s }", strings.ReplaceAll(expr, "[each.key]", "[name]"))
@@ -489,6 +515,7 @@ func (r *role) factLocalsBlock() string {
 	var b strings.Builder
 	b.WriteString("\n# The values the role's set_facts give, for the steps after them that\n# read them. Null where none of them holds and the role has no default,\n# which stops the plan for a step that reads it there, as Ansible stops\n# on the undefined name.\nlocals {\n")
 	for _, name := range slices.Sorted(maps.Keys(r.factLocals)) {
+		r.callerUses(r.factLocals[name])
 		fmt.Fprintf(&b, "  %s\n", r.factLocals[name])
 	}
 	b.WriteString("}\n")
@@ -512,6 +539,10 @@ func (in *input) factRef(key, name, mark, local string, lits []string, inPath bo
 		return m
 	}
 	if packageModules[in.mod] {
+		if lits == nil && in.role.callerCand[name] {
+			in.fail(fmt.Sprintf("%s reads %q, which the caller can set, and Ansible reads a comma there as a list of packages", key, name))
+			return m
+		}
 		for _, v := range lits {
 			if strings.Contains(v, ",") {
 				in.fail(fmt.Sprintf("%s reads %q, which a set_fact can set to %q, and Ansible reads a comma there as a list of packages", key, name, v))
@@ -549,12 +580,21 @@ func (r *role) factNote(xs []string, when bool) string {
 		return fmt.Sprintf("sets %s: the steps after it that read %s use %s its value", joinAnd(xs), pronoun(xs), named)
 	}
 	var withDefault []string
+	caller := false
 	for _, x := range xs {
-		if r.defaults[x] != nil {
+		if r.defaults[x] != nil || r.callerCand[x] {
 			withDefault = append(withDefault, x)
+			caller = caller || r.callerCand[x]
 		}
 	}
 	rest := "else the role default"
+	if caller {
+		// Its when tests whether the caller set it; see defined.
+		rest = "else the role default or the caller's value"
+		if len(xs) == 1 {
+			rest = "else the caller's value"
+		}
+	}
 	switch {
 	case len(withDefault) == 0:
 		rest = "and a host none of them holds for stops at plan, as Ansible stops on the undefined name"

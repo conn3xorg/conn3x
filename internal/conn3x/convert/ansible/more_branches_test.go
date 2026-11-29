@@ -210,10 +210,10 @@ func TestRoleFamilyDefaultsMore(t *testing.T) {
 	// Anything else stays a set_fact, for review with the reason.
 	for name, tc := range map[string]struct{ tasks, why string }{
 		"two facts":       {"- set_fact: {u: '{{ __u }}', g: '{{ __g }}'}\n  when: u is not defined\n", "sets g, which nothing in the role reads"},
-		"not a bare ref":  {"- set_fact: {u: '{{ __u | upper }}'}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "sets u only where its when holds, and the converter can't work that when out at plan"},
-		"another when":    {"- set_fact: {u: '{{ __u }}'}\n  when: u is defined\n- debug: {msg: '{{ u }}'}\n", "sets u only where its when holds"},
-		"one family only": {"- set_fact: {u: '{{ __x }}'}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "sets u only where its when holds"},
-		"a list value":    {"- set_fact: {u: ['{{ __u }}']}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "sets u only where its when holds"},
+		"not a bare ref":  {"- set_fact: {u: '{{ __u | upper }}'}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "builds u with the upper filter"},
+		"another when":    {"- set_fact: {u: '{{ __u }}'}\n  when: u is defined\n- debug: {msg: '{{ u }}'}\n", `builds u from "__u", which isn't a role default the converter keeps`},
+		"one family only": {"- set_fact: {u: '{{ __x }}'}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", `builds u from "__x", which isn't a role default the converter keeps`},
+		"a list value":    {"- set_fact: {u: ['{{ __u }}']}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "sets u to a list, a map or an alias"},
 	} {
 		res := role(tc.tasks)
 		if len(res.Review) == 0 || res.Review[0].Line != 3 || !strings.Contains(res.Review[0].Reason, tc.why) {

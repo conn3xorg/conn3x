@@ -1,0 +1,13 @@
+module "defined" {
+  source = "./circuit-defined"
+
+  hosts                = { box = "127.0.0.1" }
+  ssh_port             = {{.Port}}
+  ssh_private_key_file = "{{.Key}}"
+  ssh_known_hosts_file = "{{.KnownHosts}}"
+{{- if .Set}}
+  defined_site         = "example.org"
+  defined_marker       = "caller"
+  defined_label        = "hi"
+{{- end}}
+}
