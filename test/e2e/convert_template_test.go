@@ -46,11 +46,12 @@ func TestConvertRoleTemplates(t *testing.T) {
 	// ansible-core 2.22 runs on Python 3.13 or later.
 	h.exec("", "dnf", "-y", "-q", "install", "python3.14", "python3.14-pip")
 	h.exec("", "python3.14", "-m", "venv", "/opt/ansible")
-	h.exec("", "/opt/ansible/bin/pip", "install", "-q", "ansible-core==2.22.0")
 	h.exec("", "mkdir", "/root/r")
-	for _, p := range []string{"jinja", "jinja.cases.json", "jinja.gen.py"} {
+	for _, p := range []string{"jinja", "jinja.cases.json", "jinja.gen.py", "ansible-requirements.txt"} {
 		run(t, "podman", "cp", filepath.Join(roles, p), h.container+":/root/r/"+p)
 	}
+	// Every package, ansible-core's dependencies too, is pinned by hash.
+	h.exec("", "/opt/ansible/bin/pip", "install", "-q", "--require-hashes", "-r", "/root/r/ansible-requirements.txt")
 	h.exec("", "env", "LC_ALL=C.UTF-8", "/opt/ansible/bin/python", "-I", "/root/r/jinja.gen.py", "/root/r/jinja", "/root/r/out", "--host-facts")
 	onHost := map[string]bool{"cpu": true, "nginx.conf": true}
 	type vars struct{ Port, Key, KnownHosts, Extra string }
