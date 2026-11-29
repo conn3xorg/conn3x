@@ -184,6 +184,7 @@ var pathArgs = map[string][]string{
 	"file":        {"path", "dest", "name"},
 	"lineinfile":  {"path", "dest", "name"},
 	"blockinfile": {"path", "dest", "name"},
+	"stat":        {"path", "dest", "name"},
 }
 
 // homePathArgs lists the arguments that, in any module, are a path Ansible
@@ -240,6 +241,9 @@ func (in *input) pathRef(s string, refs [][]int, i int, name string, values []st
 	if refs[i][1] == len(s) && (in.mod == "copy" || in.mod == "template") {
 		rules = append(rules, "noslash")
 	}
+	if in.mod == "stat" {
+		rules = append(rules, "novars", "nonul")
+	}
 	for _, v := range values {
 		if !pathOK(v, rules) {
 			return fmt.Sprintf("would be %q with the role's own value of %q, which Conn3x and Ansible read differently", s, name)
@@ -255,6 +259,9 @@ func (in *input) pathRef(s string, refs [][]int, i int, name string, values []st
 // pathOK reports whether v holds to rules.
 func pathOK(v string, rules []string) bool {
 	if slices.Contains(rules, "abs") && !strings.HasPrefix(v, "/") {
+		return false
+	}
+	if slices.Contains(rules, "novars") && strings.Contains(v, "$") || slices.Contains(rules, "nonul") && strings.Contains(v, "\x00") {
 		return false
 	}
 	return !slices.Contains(rules, "noslash") || !strings.HasSuffix(v, "/")

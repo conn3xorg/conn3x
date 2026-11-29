@@ -1,0 +1,27 @@
+- name: Check the path
+  ansible.builtin.stat:
+    path: "{{ stat_default_path }}"
+  register: early
+- name: Seen early
+  ansible.builtin.file:
+    path: /tmp/stat-default-early-seen
+    state: directory
+  when: early.stat.exists
+- name: Missing early
+  ansible.builtin.file:
+    path: /tmp/stat-default-early-missing
+    state: directory
+  when: not early.stat.exists
+- name: Change the host
+  ansible.builtin.file:
+    path: /tmp/stat-default-change
+    state: directory
+- name: Check the path again
+  ansible.builtin.stat:
+    path: "{{ stat_default_path }}"
+  register: late
+- name: Seen late
+  ansible.builtin.file:
+    path: /tmp/stat-default-late-seen
+    state: directory
+  when: late.stat.exists

@@ -187,6 +187,9 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 	if why != "" {
 		return why
 	}
+	for n, rules := range in.pathRules {
+		c.role.pathRules[n] = append(c.role.pathRules[n], rules...)
+	}
 	p := &probe{mayFail: m["failed_when"] != nil, stat: mod == "stat", late: late, guarded: m["when"] != nil, cmd: cmd}
 	c.role.probes[name] = p
 	if late {
@@ -212,7 +215,7 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 # when read %s test its result.
 data "conn3x_command" %q {
   for_each = var.hosts
-  command  = "%s"
+  command  = %s
 
   ssh {
     host             = try(each.value.address, each.value)
@@ -225,7 +228,7 @@ data "conn3x_command" %q {
     become           = var.ssh_become
   }
 %s}
-`, scalar(m["name"]), t.file, t.node.Line, name, name, quoted(cmd), post))
+`, scalar(m["name"]), t.file, t.node.Line, name, name, markTemplate(cmd), post))
 	return ""
 }
 
@@ -241,6 +244,10 @@ func statLine(in *input) (string, string) {
 		return "", "sets a path starting with ~, which Ansible expands to a home directory and a quoted path in a shell test doesn't"
 	case in.bool("follow", false):
 		return "", "sets follow: true, which tests where a link points, and the converter only tests whether the path itself exists"
+	case strings.Contains(marks.ReplaceAllString(path, ""), "$"):
+		return "", "sets a path with a $ in it, which Ansible's stat expands from the environment on the host and a quoted path in a shell test doesn't"
+	case len(in.factLocals) > 0:
+		return "", "reads a value a set_fact picks per host in its path, which the converter can't put in a probe yet"
 	}
 	// These only skip work stat would do on the file; none changes exists.
 	for _, k := range []string{"get_attributes", "get_checksum", "get_mime"} {
@@ -252,7 +259,11 @@ func statLine(in *input) (string, string) {
 		}
 		in.ignore(k)
 	}
-	q := shellQuote(path)
+	// A caller can set a role default to anything, ' and ; included, so
+	// its value is quoted for the shell when the plan has it.
+	q := marks.ReplaceAllStringFunc(shellQuote(path), func(m string) string {
+		return refMark("replace(" + m[1:len(m)-1] + `, "'", "'\\''")`)
+	})
 	return "[ -e " + q + " ] || [ -L " + q + " ]", ""
 }
 

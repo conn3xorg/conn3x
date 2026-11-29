@@ -4,9 +4,19 @@
 package ansible
 
 import (
+	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
+
+	"github.com/opentofu/opentofu/internal/lang/funcs"
 )
 
 // A stat probe becomes a conn3x_command data source testing the path the
@@ -88,7 +98,7 @@ func TestRoleStatProbeStays(t *testing.T) {
 		{"- stat: { path: /etc/x }\n  register: x\n- file: { path: /etc/y, state: directory }\n  when: x.stat.exists == 'true'\n", "uses when"},
 		{"- stat: { path: /etc/x }\n  register: x\n- file: { path: /etc/y, state: directory }\n  when: x.stat.exists == TRUE\n", "uses when"},
 		{"- stat: { path: /etc/x }\n  register: x\n- file: { path: /etc/y, state: directory }\n  when: x.stat.exists is True\n", "uses when"},
-		{"- stat: { path: \"{{ app_conf }}\" }\n  register: x\n", `path refers to the role default "app_conf"`},
+		{"- stat: { path: /etc/$HOME/x }\n  register: x\n", "sets a path with a $ in it"},
 		{"- stat: { path: ~/.bashrc }\n  register: x\n", "sets a path starting with ~"},
 		{"- stat: { path: /etc/x }\n  register: x\n- file: { path: /etc/y, state: directory }\n  when: x.stat.isdir\n", "reads x.stat.isdir, and the converted stat probe only tests whether the path exists"},
 		{"- stat: { path: /etc/x }\n  register: x\n- file: { path: /etc/y, state: directory }\n  when: x.stat.exists and x.stat.mode == '0644'\n", "reads x.stat.mode"},
@@ -104,6 +114,136 @@ func TestRoleStatProbeStays(t *testing.T) {
 		}
 		if len(got) != 1 || !strings.Contains(got[0], c.want) {
 			t.Errorf("%s: want one review with %q, got %q", c.tasks, c.want, got)
+		}
+	}
+}
+
+// A stat path that is, or holds, a role default tests the variable, quoted
+// for the shell when the plan has its value, with the validations a path
+// needs: absolute when it starts the path, and no $, which stat expands
+// from the environment, or NUL. The whens that read it convert too.
+func TestRoleStatDefaultPath(t *testing.T) {
+	r := func(v string) string { return `${replace(var.` + v + `, "'", "'\\''")}` }
+	for _, c := range []struct{ path, cmd, abs string }{
+		{`"{{ app_conf }}"`, "[ -e '" + r("app_conf") + "' ] || [ -L '" + r("app_conf") + "' ]", "app_conf"},
+		{`"{{ app_dir }}/PG_VERSION"`, "[ -e '" + r("app_dir") + "/PG_VERSION' ]", "app_dir"},
+		{`"/tmp/app-{{ app_version }}.rpm"`, "[ -e '/tmp/app-" + r("app_version") + ".rpm' ]", ""},
+	} {
+		tasks := "- stat: { path: " + c.path + " }\n  register: x\n- file: { path: /etc/y, state: directory }\n  when: not x.stat.exists\n"
+		res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": tasks, "defaults/main.yml": "app_conf: /etc/app.conf\napp_dir: /var/lib/app\napp_version: '1.2'\n"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hcl, vars := string(res.Files["main.circuit.hcl"]), string(res.Files["variables.tf"])
+		if !strings.Contains(hcl, "command  = \""+c.cmd) || !strings.Contains(hcl, "when = !(data.conn3x_command.x[each.key].exit_code == 0)\n") || len(res.Review) != 0 {
+			t.Errorf("%s: want command %s and the when, review %+v:\n%s", c.path, c.cmd, res.Review, hcl)
+		}
+		for _, v := range []string{"app_dir", "app_conf", "app_version"} {
+			if !strings.Contains(c.path, v) {
+				continue
+			}
+			for _, want := range []string{`!strcontains(var.` + v + `, "$")`, `!strcontains(var.` + v + `, "\u0000")`} {
+				if !strings.Contains(vars, want) {
+					t.Errorf("%s: want validation %s:\n%s", c.path, want, vars)
+				}
+			}
+			if abs := strings.Contains(vars, `startswith(var.`+v+`, "/")`); abs != (v == c.abs) {
+				t.Errorf("%s: absolute-path validation on %s is %v:\n%s", c.path, v, abs, vars)
+			}
+		}
+	}
+}
+
+// A caller can set the variable to anything, so a value holding ', ; and
+// a command substitution is still one word to the shell: the probe tests
+// that path and runs nothing in it.
+func TestRoleStatDefaultPathQuoting(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"tasks/main.yml":    "- stat: { path: \"{{ app_conf }}\" }\n  register: x\n",
+		"defaults/main.yml": "app_conf: /etc/app.conf\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, diags := hclsyntax.ParseConfig(res.Files["main.circuit.hcl"], "main.circuit.hcl", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	var expr hcl.Expression
+	for _, b := range f.Body.(*hclsyntax.Body).Blocks {
+		if b.Type == "data" && b.Labels[1] == "x" {
+			expr = b.Body.Attributes["command"].Expr
+		}
+	}
+	if expr == nil {
+		t.Fatalf("no probe:\n%s", res.Files["main.circuit.hcl"])
+	}
+	dir := t.TempDir()
+	for _, v := range []string{
+		dir + "/x'; touch " + dir + "/pwned; '",
+		dir + "/$(touch " + dir + "/pwned)\n`touch " + dir + "/pwned`",
+	} {
+		ctx := &hcl.EvalContext{
+			Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{"app_conf": cty.StringVal(v)})},
+			Functions: map[string]function.Function{"replace": funcs.ReplaceFunc},
+		}
+		cmd, diags := expr.Value(ctx)
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+		run := func() int {
+			err := exec.Command("sh", "-c", cmd.AsString()).Run()
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				return exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			return 0
+		}
+		if code := run(); code != 1 {
+			t.Errorf("%q: exit %d before the path exists, want 1", v, code)
+		}
+		if err := os.MkdirAll(filepath.Dir(v), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(v, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code := run(); code != 0 {
+			t.Errorf("%q: exit %d once the path exists, want 0", v, code)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+			t.Fatalf("%q ran a command: %s", v, cmd.AsString())
+		}
+	}
+}
+
+// What stays of a stat probe on a role default, each with a reason: a
+// value of its own that isn't absolute or Ansible would expand, a default
+// built from others, and a path under ~.
+func TestRoleStatDefaultPathStays(t *testing.T) {
+	for _, c := range []struct{ defaults, path, want string }{
+		{"app_conf: etc/app.conf\n", `"{{ app_conf }}"`, `would be "{{ app_conf }}" with the role's own value of "app_conf"`},
+		{"app_conf: /etc/$APP\n", `"{{ app_conf }}"`, "Conn3x and Ansible read differently"},
+		{"app_conf: ~/app.conf\n", `"{{ app_conf }}"`, `"app_conf"`},
+		{"app_conf: /etc/app.conf\n", `"etc/{{ app_conf }}"`, "isn't an absolute path"},
+		{"app_conf: /etc/app.conf\n", `"~/{{ app_conf }}"`, "starting with ~"},
+		{"app_dir: /etc/app\napp_conf: \"{{ app_dir }}/app.conf\"\n", `"{{ app_conf }}"`, "which is built from other defaults"},
+	} {
+		res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": "- stat: { path: " + c.path + " }\n  register: x\n", "defaults/main.yml": c.defaults}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range res.Review {
+			got = append(got, r.Reason)
+		}
+		if len(got) != 1 || !strings.Contains(got[0], c.want) {
+			t.Errorf("%s with %s: want one review with %q, got %q", c.path, c.defaults, c.want, got)
 		}
 	}
 }

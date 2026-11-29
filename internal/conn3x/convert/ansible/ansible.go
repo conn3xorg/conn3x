@@ -1164,7 +1164,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			if p.guarded {
 				comment(body, "It only reads, so it reads every host, where Ansible ran it only where its when held.")
 			}
-			body.AppendNewBlock("probe", []string{reg}).Body().SetAttributeRaw("command", rawTokens(`"`+quoted(p.cmd)+`"`))
+			body.AppendNewBlock("probe", []string{reg}).Body().SetAttributeRaw("command", rawTokens(markTemplate(p.cmd)))
 			c.res.Converted++
 			return
 		}

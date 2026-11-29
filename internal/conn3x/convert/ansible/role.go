@@ -1378,13 +1378,18 @@ func yamlBool(n *yaml.Node) (bool, bool) {
 // pathValidations adds the validations a default used in a path needs,
 // each item of it when list, or field of each item when field is set.
 func pathValidations(b *hclwrite.Body, k, field string, rules []string, list bool) {
-	for _, rule := range []string{"abs", "noslash"} {
+	for _, rule := range []string{"abs", "noslash", "novars", "nonul"} {
 		if !slices.Contains(rules, rule) {
 			continue
 		}
 		cond, msg := `startswith(%s, "/")`, "an absolute path, starting with /"
-		if rule == "noslash" {
+		switch rule {
+		case "noslash":
 			cond, msg = `!endswith(%s, "/")`, "a path that doesn't end in /, which Ansible reads as a directory to write into"
+		case "novars":
+			cond, msg = `!strcontains(%s, "$")`, "a path without a $, which Ansible's stat expands from the environment on the host"
+		case "nonul":
+			cond, msg = `!strcontains(%s, "\u0000")`, "a path without a NUL character, which no path can hold"
 		}
 		v := b.AppendNewBlock("validation", nil).Body()
 		if field != "" {
