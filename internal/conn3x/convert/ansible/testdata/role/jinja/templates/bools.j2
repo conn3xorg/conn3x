@@ -1,0 +1,4 @@
+on={{ jinja_on }} off={{ jinja_flag }}
+lower={{ jinja_on | lower }} {{ jinja_flag|lower }}
+sha={{ jinja_secret | hash('sha1') }}
+note={{ jinja_note }}

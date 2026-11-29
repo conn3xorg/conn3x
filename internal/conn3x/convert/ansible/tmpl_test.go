@@ -30,7 +30,7 @@ import (
 // testdata/role/README.md for how they were made).
 func TestTemplateMatchesAnsible(t *testing.T) {
 	res := goldenRole(t, "jinja")
-	if res.Converted != 8 || len(res.Review) != 0 {
+	if res.Converted != 12 || len(res.Review) != 0 {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 	dir := t.TempDir()
@@ -42,18 +42,19 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	defaults := map[string]cty.Value{}
+	defaults, types := map[string]cty.Value{}, map[string]cty.Type{}
 	for _, b := range parseHCL(t, res.Files["variables.tf"]).Blocks {
 		if a := b.Body.Attributes["default"]; b.Type == "variable" && a != nil {
 			v, diags := a.Expr.Value(nil)
-			typ, tdiags := typeexpr.TypeConstraint(b.Body.Attributes["type"].Expr)
+			// With optional attributes, which an item can leave out.
+			typ, _, tdiags := typeexpr.TypeConstraintWithDefaults(b.Body.Attributes["type"].Expr)
 			if diags = append(diags, tdiags...); diags.HasErrors() {
 				t.Fatal(diags)
 			}
 			if v, err := convert.Convert(v, typ); err != nil {
 				t.Fatal(err)
 			} else {
-				defaults[b.Labels[0]] = v
+				defaults[b.Labels[0]], types[b.Labels[0]] = v, typ
 			}
 		}
 	}
@@ -79,7 +80,7 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 	if err := json.Unmarshal(b, &cases); err != nil {
 		t.Fatal(err)
 	}
-	fns := map[string]function.Function{"length": funcs.LengthFunc, "contains": stdlib.ContainsFunc, "lower": stdlib.LowerFunc}
+	fns := map[string]function.Function{"length": funcs.LengthFunc, "contains": stdlib.ContainsFunc, "lower": stdlib.LowerFunc, "sha1": funcs.Sha1Func}
 	tmpl := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil })
 	for name, set := range cases {
 		vars := map[string]cty.Value{}
@@ -95,7 +96,7 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if vars[k], err = convert.Convert(v, defaults[k].Type()); err != nil {
+			if vars[k], err = convert.Convert(v, types[k]); err != nil {
 				t.Fatalf("%s: %s: %s", name, k, err)
 			}
 		}
@@ -123,7 +124,7 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 			}
 		}
 	}
-	if len(steps) != 7 {
+	if len(steps) != 11 {
 		t.Fatalf("found %d template steps", len(steps))
 	}
 }
@@ -166,7 +167,7 @@ func templateReason(t *testing.T, defaults, tmpl string) (string, string) {
 }
 
 func TestTemplateRefuses(t *testing.T) {
-	defaults := "name: web\nflag: true\nitems: [a, b]\nversion: \"1.2\"\n"
+	defaults := "name: web\nflag: true\nitems: [a, b]\nversion: \"1.2\"\nnote: \"x\\n\"\nsites: [{name: a, port: 80}, {alias: b, port: 81}]\nups: []\n"
 	for _, c := range []struct{ tmpl, want string }{
 		{"{% set x = 1 %}\n", "uses {% set %} (templates/t.j2 line 1)"},
 		{"a\n{% include 'b.j2' %}\n", "uses {% include %} (templates/t.j2 line 2)"},
@@ -185,11 +186,30 @@ func TestTemplateRefuses(t *testing.T) {
 		{"{% if flag %}x{% else %}y{% else %}z{% endif %}\n", "uses {% else %}"},
 		{"x {% if flag\n", "has a {% that doesn't close (templates/t.j2 line 1)"},
 		{"{{ name | upper }}\n", "uses a Jinja expression other than {{ name }}, {{ name | upper }} (templates/t.j2 line 1)"},
-		{"{{ flag }}\n", `prints "flag" (templates/t.j2 line 1), a true-or-false default`},
 		{"{% if missing %}x{% endif %}\n", `tests "missing" in an if`},
-		{"{% if flag %}{{ flag }}{% endif %}\n", `prints "flag" (templates/t.j2 line 1), a true-or-false default`},
 		{"#jinja2: trim_blocks: False\n{% if flag %}x{% endif %}\n", "changes Jinja's settings"},
 		{"a\n{% for i in items %}{{ i }}{% endfor %}\n", "ends in line breaks Ansible adds back"},
+		// Empty, name leaves a\n, which Ansible doesn't add to.
+		{"a\n{{ name }}\n", "ends in line breaks Ansible adds back"},
+		{"x={% for i in items %}{{ i }}{% endfor %}\n", "ends in line breaks Ansible adds back"},
+		{"x={{ note }}\n", `prints "note" last (templates/t.j2), where how many line breaks`},
+		{"{% for i in items %}{% block b %}{% endblock %}{% endfor %}\n", "uses {% block b %} (templates/t.j2 line 1) inside a for or twice"},
+		{"{% block b %}{% endblock %}{% block b %}{% endblock %}\n", "inside a for or twice"},
+		{"{% block b scoped %}{% endblock %}\n", "uses {% block %}"},
+		{"{% block b %}{% endblock c %}\n", "uses {% endblock %}"},
+		{"{% for i in items %}{{ i.x }}\n{% endfor %}", `reads i.x (templates/t.j2 line 1), where "items" isn't a list of maps`},
+		{"{% for s in sites %}{{ s.name }}\n{% endfor %}", `reads s.name (templates/t.j2 line 1), which item 2 of "sites" doesn't have`},
+		{"{% for s in sites %}{{ s.items }}\n{% endfor %}", "reads s.items (templates/t.j2 line 1), which Jinja finds as a method of the dict"},
+		{"{% for s in sites %}{{ s.port | upper }}\n{% endfor %}", "uses a Jinja expression other than {{ name }}, {{ s.port | upper }}"},
+		{"{% for s in sites %}{{ s.port | default(flag) }}\n{% endfor %}", "{{ s.port | default(flag) }}"},
+		{"{% for s in sites %}{{ s }}{{ s.port }}\n{% endfor %}", `prints the item of a loop over "sites" (templates/t.j2 line 1) whole`},
+		{"{% for s in sites %}{% if s.port %}x{% endif %}\n{% endfor %}", `tests "s.port" in an if (templates/t.j2 line 1), which reads the loop's item`},
+		{"{% for s in sites %}{% if s.alias is defined and flag %}x{% endif %}\n{% endfor %}", "which reads the loop's item"},
+		{"{% for s in sites %}x\n{% endfor %}", `loops over "sites" (templates/t.j2 line 1) without reading its items' fields`},
+		{"{% for s in ups %}{{ s.port }}\n{% endfor %}{% for s in ups %}x\n{% endfor %}", `loops over "ups" as plain values (templates/t.j2 line 2), where another loop reads fields`},
+		{"{{ name | lower }}\n", "{{ name | lower }}"},
+		{"{{ flag | hash('sha1') }}\n", "{{ flag | hash('sha1') }}"},
+		{"{{ name | hash('md5') }}\n", "{{ name | hash('md5') }}"},
 	} {
 		got, out := templateReason(t, defaults, c.tmpl)
 		if !strings.Contains(got, c.want) {
@@ -199,7 +219,7 @@ func TestTemplateRefuses(t *testing.T) {
 }
 
 func TestTemplateTranslates(t *testing.T) {
-	defaults := "name: web\nflag: true\nport: 80\nitems: [a, b]\nmode: \"\"\n"
+	defaults := "name: web\nflag: true\nport: 80\nitems: [a, b]\nmode: \"\"\nsites: [{port: 80}, {alias: b, port: 81}]\n"
 	for _, c := range []struct{ tmpl, want string }{
 		// trim_blocks drops the line break after a tag, ~} the one written after it.
 		{"{% if flag %}\nx\n{% endif %}\n", "%{ if flag ~}\nx\n%{ endif }"},
@@ -215,6 +235,14 @@ func TestTemplateTranslates(t *testing.T) {
 		{"$${{ name }}%{% if flag %}%{% endif %}\n", `${"$$"}${name}${"%"}%{ if flag ~}` + "\n" + `${"%"}%{ endif }` + "\n"},
 		{"{% if mode == '' %}\nx\n{% endif %}\n", "%{ if if_1 ~}\nx\n%{ endif }"},
 		{"{% if name is defined %}\nx\n{% endif %}\n", "%{ if if_1 ~}\nx\n%{ endif }"},
+		// A bool alone is its own value, which gets no line break back.
+		{"{{ flag }}\n", `${flag ? "True" : "False"}`},
+		{"{% if flag %}{{ flag }}{% endif %}\n", "%{ if flag ~}\n" + `${flag ? "True" : "False"}%{ endif }`},
+		{"{{ flag | lower }}\n", "${flag}\n"},
+		{"{{ name|hash(\"sha1\") }}\n", "${sha1_name}\n"},
+		{"x={{ name }}\n", "x=${name}\n"},
+		{"a\n{% block b %}\nx\n{% endblock b %}\n", "a\nx\n"},
+		{"{% for s in sites %}\n{% if s.alias is defined %}{{ s.alias }}{% endif %} {{ s.port }}\n{% endfor %}", "%{ for s in sites ~}\n%{ if s.alias != null ~}\n${s.alias}%{ endif } ${s.port}\n%{ endfor }"},
 	} {
 		got, out := templateReason(t, defaults, c.tmpl)
 		if got != "" || out != c.want {

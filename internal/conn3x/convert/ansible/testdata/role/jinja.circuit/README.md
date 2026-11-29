@@ -49,3 +49,6 @@ Then run `conn3x init` and `conn3x apply`.
 | `php_opcache_revalidate_freq` | `"2"` |
 | `php_opcache_max_file_size` | `"0"` |
 | `php_opcache_blacklist_filename` | `""` |
+| `jinja_on` | `true` |
+| `jinja_secret` | `"s3cret"` |
+| `jinja_note` | `"note"` |

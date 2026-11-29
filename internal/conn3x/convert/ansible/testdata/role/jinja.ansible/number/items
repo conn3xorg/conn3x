@@ -1,0 +1,9 @@
+server one
+  root /srv/one
+  alias db none
+  mode rw
+server two
+  # no root
+  alias www.two www.two
+  no mode, alias www.two
+end

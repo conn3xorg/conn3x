@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -16,16 +17,16 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-// tmplNode is one piece of a Jinja template: literal text, a name it
+// tmplNode is one piece of a Jinja template: literal text, a value it
 // prints, an if with its elif and else branches, or a for over a list.
 type tmplNode struct {
 	text     string
-	print    string     // the name in {{ name }}
-	kind     byte       // what print prints, as tmplShape reads it
-	branches []tmplCase // an if: each branch in order, an else with cond ""
-	loopVar  string     // a for: the name each item is bound to
-	list     string     // a for: the list default it walks
-	body     []tmplNode // a for: what each item prints
+	print    string      // what a {{ }} prints, as HCL in the template's scope
+	shapes   []tmplShape // what the print can render as
+	branches []tmplCase  // an if: each branch in order, an else with cond ""
+	loopVar  string      // a for: the name each item is bound to
+	list     string      // a for: the list default it walks
+	body     []tmplNode  // a for: what each item prints
 }
 
 type tmplCase struct {
@@ -36,11 +37,23 @@ type tmplCase struct {
 var (
 	tmplFor  = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) in ([A-Za-z_][A-Za-z0-9_]*)$`)
 	tmplName = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+	// tmplPrint is a {{ }} of a name or a loop item's field, and a filter.
+	tmplPrint = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?(?:\s*\|\s*(.+))?$`)
+	// tmplField is a test of a loop item's field: defined, not defined,
+	// true or equal to a string.
+	tmplField = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)(?: is (not )?(defined)|\s*(==|!=)\s*('[^'\\]*'|"[^"\\]*"))?$`)
+	tmplLit   = regexp.MustCompile(`^(?:'([^'\\]*)'|"([^"\\]*)")$`)
 )
 
+// dictAttrs are the names Jinja finds as methods on the dicts Ansible
+// hands a template (_AnsibleLazyTemplateDict, _AnsibleTaggedDict), which
+// win over a key of the same name in item.name.
+var dictAttrs = map[string]bool{"clear": true, "copy": true, "fromkeys": true, "get": true, "items": true, "keys": true, "pop": true, "popitem": true, "setdefault": true, "update": true, "values": true}
+
 // template rewrites a role's Jinja template in templatefile syntax. It
-// takes text, {{ name }} of a role variable, {# comments #}, if, elif,
-// else and for over a list default, with Jinja's whitespace control, and
+// takes text, {{ name }} of a role variable, a few filters, {# comments #},
+// if, elif, else, block and for over a list default, its items' fields
+// among them, with Jinja's whitespace control, and
 // lexes the template as Ansible's template action has Jinja do it:
 // trim_blocks on, lstrip_blocks off, the last line break dropped and the
 // trailing ones put back after (ansible-core's TemplateOverrides and
@@ -60,7 +73,7 @@ func (in *input) template(p string) (source, vars, why string) {
 	case strings.HasPrefix(text, "#jinja2:"):
 		return "", "", "changes Jinja's settings in its first line"
 	}
-	t := &tmplParse{in: in, path: p, src: strings.TrimSuffix(text, "\n"), names: map[string]string{}}
+	t := &tmplParse{in: in, path: p, src: strings.TrimSuffix(text, "\n"), names: map[string]string{}, mapUse: map[string]map[string]*string{}, blocks: map[string]bool{}}
 	nodes, why := t.parse()
 	if why != "" {
 		return "", "", why
@@ -68,9 +81,17 @@ func (in *input) template(p string) (source, vars, why string) {
 	// Ansible adds line breaks back until the output ends in as many as
 	// the template does.
 	want := len(text) - len(strings.TrimRight(text, "\n"))
-	nodes, ok := tmplEnd(nodes, want)
+	nodes, tails, ok := tmplEnd(nodes, want)
 	if !ok {
 		return "", "", fmt.Sprintf("ends in line breaks Ansible adds back only as far as the output it renders lacks them, which the converter can't work out for every branch (%s)", p)
+	}
+	// A value printed last, with only line breaks after it, sets how many
+	// Ansible adds back, so its variable can't end in one.
+	r := in.role
+	for _, n := range tails {
+		if r.computed[n] != "" || strings.HasSuffix(r.defaults[n].value, "\n") {
+			return "", "", fmt.Sprintf("prints %q last (%s), where how many line breaks Ansible adds back depends on whether the value ends in one, which the converter can't check for a default %s", n, p, map[bool]string{true: "built from others", false: "that does"}[r.computed[n] != ""])
+		}
 	}
 	var w tmplWriter
 	w.write(nodes)
@@ -90,7 +111,35 @@ func (in *input) template(p string) (source, vars, why string) {
 		in.out = map[string][]byte{}
 	}
 	in.out[source] = []byte(out)
+	// Carried only once the task converts, as tmplLists are.
+	in.tmplEnds = append(in.tmplEnds, tails...)
+	for list, fields := range t.mapUse {
+		in.tmplMaps = mergeMaps(in.tmplMaps, list, fields)
+	}
 	return source, vars, ""
+}
+
+// mergeFields adds the fields b reads to a, as role.mapFields keeps them:
+// a bare read anywhere makes a field required.
+func mergeFields(a, b map[string]*string) map[string]*string {
+	if a == nil {
+		a = map[string]*string{}
+	}
+	for f, d := range b {
+		if old, seen := a[f]; !seen || old != nil && d == nil {
+			a[f] = d
+		}
+	}
+	return a
+}
+
+// mergeMaps adds the fields read from the list of maps k to m.
+func mergeMaps(m map[string]map[string]*string, k string, fields map[string]*string) map[string]map[string]*string {
+	if m == nil {
+		m = map[string]map[string]*string{}
+	}
+	m[k] = mergeFields(m[k], fields)
+	return m
 }
 
 type tmplParse struct {
@@ -99,7 +148,31 @@ type tmplParse struct {
 	src   string
 	pos   int
 	names map[string]string // what the step passes the template, by name
-	loops []string          // the loop variables in scope
+	loops []*tmplLoop       // the loops in scope
+	// guards are the item fields an enclosing if tests are defined.
+	guards []string
+	// mapUse are the fields the template's loops read from each list of
+	// maps, as role.mapFields keeps them, applied once it converts.
+	mapUse map[string]map[string]*string
+	blocks map[string]bool
+}
+
+// tmplLoop is a for the parse is inside: its variable, its list, and the
+// fields read from the item, nil where a read makes one required, or
+// whether the item is printed whole.
+type tmplLoop struct {
+	name, list string
+	fields     map[string]*string
+	whole      bool
+}
+
+func (t *tmplParse) loopNamed(name string) *tmplLoop {
+	for _, l := range t.loops {
+		if l.name == name {
+			return l
+		}
+	}
+	return nil
 }
 
 func (t *tmplParse) used() map[string]bool {
@@ -207,22 +280,25 @@ func closeIndex(s, closer string) int {
 func (t *tmplParse) parse() ([]tmplNode, string) {
 	type frame struct {
 		node    *tmplNode
-		isFor   bool
+		kw      string // if, for or block
+		name    string // a block's
 		hasElse bool
 		start   int
 	}
 	var root []tmplNode
 	var stack []*frame
-	// target is the list the next piece goes into.
+	// target is the list the next piece goes into. A block renders in
+	// place, as it does without an extends, so it adds nothing.
 	target := func() *[]tmplNode {
-		if len(stack) == 0 {
-			return &root
+		for i := len(stack) - 1; i >= 0; i-- {
+			switch f := stack[i]; f.kw {
+			case "for":
+				return &f.node.body
+			case "if":
+				return &f.node.branches[len(f.node.branches)-1].body
+			}
 		}
-		f := stack[len(stack)-1]
-		if f.isFor {
-			return &f.node.body
-		}
-		return &f.node.branches[len(f.node.branches)-1].body
+		return &root
 	}
 	trim := trimNone
 	for {
@@ -238,17 +314,17 @@ func (t *tmplParse) parse() ([]tmplNode, string) {
 		case "":
 			if len(stack) > 0 {
 				f := stack[len(stack)-1]
-				return nil, fmt.Sprintf("has a {%% %s %%} that doesn't end (%s)", map[bool]string{false: "if", true: "for"}[f.isFor], t.at(f.start))
+				return nil, fmt.Sprintf("has a {%% %s %%} that doesn't end (%s)", f.kw, t.at(f.start))
 			}
 			return root, ""
 		case "{#":
 			continue
 		case "{{":
-			kind, why := t.print(body, start)
+			n, why := t.print(body, start)
 			if why != "" {
 				return nil, why
 			}
-			*target() = append(*target(), tmplNode{print: body, kind: kind})
+			*target() = append(*target(), n)
 			continue
 		}
 		kw, rest := body, ""
@@ -259,6 +335,7 @@ func (t *tmplParse) parse() ([]tmplNode, string) {
 		if len(stack) > 0 {
 			top = stack[len(stack)-1]
 		}
+		inIf := top != nil && top.kw == "if" && !top.hasElse
 		switch {
 		case kw == "if":
 			cond, why := t.cond(rest, start)
@@ -267,21 +344,38 @@ func (t *tmplParse) parse() ([]tmplNode, string) {
 			}
 			// A placeholder, which the if replaces at its endif.
 			*target() = append(*target(), tmplNode{})
-			stack = append(stack, &frame{node: &tmplNode{branches: []tmplCase{{cond: cond}}}, start: start})
-		case kw == "elif" && top != nil && !top.isFor && !top.hasElse:
+			stack = append(stack, &frame{node: &tmplNode{branches: []tmplCase{{cond: cond}}}, kw: "if", start: start})
+			t.guards = append(t.guards, t.guard(rest))
+		case kw == "elif" && inIf:
+			t.guards[len(t.guards)-1] = t.guard(rest)
 			cond, why := t.cond(rest, start)
 			if why != "" {
 				return nil, why
 			}
 			top.node.branches = append(top.node.branches, tmplCase{cond: cond})
-		case kw == "else" && rest == "" && top != nil && !top.isFor && !top.hasElse:
+		case kw == "else" && rest == "" && inIf:
+			t.guards[len(t.guards)-1] = ""
 			top.hasElse = true
 			top.node.branches = append(top.node.branches, tmplCase{})
-		case kw == "endif" && rest == "" && top != nil && !top.isFor,
-			kw == "endfor" && rest == "" && top != nil && top.isFor:
+		case kw == "block" && identifier.MatchString(rest):
+			// A block can't see a loop's variable, and a name twice is an error.
+			if len(t.loops) > 0 || t.blocks[rest] {
+				return nil, fmt.Sprintf("uses {%% block %s %%} (%s) inside a for or twice, which the converter can't translate", rest, t.at(start))
+			}
+			t.blocks[rest] = true
+			stack = append(stack, &frame{kw: "block", name: rest, start: start})
+		case kw == "endblock" && top != nil && top.kw == "block" && (rest == "" || rest == top.name):
 			stack = stack[:len(stack)-1]
-			if top.isFor {
+		case kw == "endif" && rest == "" && top != nil && top.kw == "if",
+			kw == "endfor" && rest == "" && top != nil && top.kw == "for":
+			stack = stack[:len(stack)-1]
+			if top.kw == "for" {
+				if why := t.endLoop(t.loops[len(t.loops)-1], top.start); why != "" {
+					return nil, why
+				}
 				t.loops = t.loops[:len(t.loops)-1]
+			} else {
+				t.guards = t.guards[:len(t.guards)-1]
 			}
 			list := target()
 			(*list)[len(*list)-1] = *top.node
@@ -291,50 +385,196 @@ func (t *tmplParse) parse() ([]tmplNode, string) {
 				return nil, why
 			}
 			*target() = append(*target(), tmplNode{})
-			stack = append(stack, &frame{node: n, isFor: true, start: start})
-			t.loops = append(t.loops, n.loopVar)
+			stack = append(stack, &frame{node: n, kw: "for", start: start})
+			t.loops = append(t.loops, &tmplLoop{name: n.loopVar, list: n.list, fields: map[string]*string{}})
 		default:
 			return nil, fmt.Sprintf("uses {%% %s %%} (%s), which the converter can't translate yet", kw, t.at(start))
 		}
 	}
 }
 
-// print checks a {{ }} prints a role variable as Ansible would, and notes
-// what the step passes for it.
-func (t *tmplParse) print(name string, start int) (kind byte, why string) {
-	if !identifier.MatchString(name) {
-		return 0, fmt.Sprintf("uses a Jinja expression other than {{ name }}, {{ %s }} (%s)", name, t.at(start))
+// print reads a {{ }}: a role variable, alone or through lower on a
+// true-or-false one or hash('sha1') on text, or a loop's item, alone or a
+// field of it, through default. It notes what the step passes for it.
+func (t *tmplParse) print(expr string, start int) (tmplNode, string) {
+	other := fmt.Sprintf("uses a Jinja expression other than {{ name }}, {{ %s }} (%s)", expr, t.at(start))
+	m := tmplPrint.FindStringSubmatch(expr)
+	if m == nil {
+		return tmplNode{}, other
 	}
-	for _, l := range t.loops {
-		if l == name {
-			return 'u', ""
+	name, field, filter := m[1], m[2], strings.TrimSpace(m[3])
+	// A value the converter can't see: text that may be empty or end in a
+	// line break.
+	unknown := []tmplShape{{chunks: 1, kind: 'u', tail: "?"}, {chunks: 1, kind: 'u', open: true}}
+	if l := t.loopNamed(name); l != nil {
+		if field == "" {
+			if filter != "" {
+				return tmplNode{}, other
+			}
+			l.whole = true
+			return tmplNode{print: name, shapes: unknown}, ""
 		}
+		out, why := t.field(l, field, filter, start)
+		if why == "" && out == "" {
+			why = other
+		}
+		return tmplNode{print: out, shapes: unknown}, why
+	}
+	sha1 := filter == "hash('sha1')" || filter == `hash("sha1")`
+	if field != "" || filter != "" && filter != "lower" && !sha1 {
+		return tmplNode{}, other
 	}
 	in := t.in
 	d := in.role.defaults[name]
-	var pass string
+	key, out, pass := name, name, in.role.ref(name)
+	var shapes []tmplShape
 	switch {
 	case has(in.vars, name):
-		// A vars file's value could be a number, which Ansible prints alone without the line break after it.
-		kind, pass = 'u', string(hclwrite.TokensForValue(cty.StringVal(in.vars[name])).Bytes())
-	case d != nil && d.boolean:
-		// Ansible prints a boolean the Python way, True or False.
-		return 0, fmt.Sprintf("prints %q (%s), a true-or-false default that Ansible writes as True or False and Conn3x as true or false", name, t.at(start))
-	case d != nil && d.number:
-		kind, pass = 'n', in.role.ref(name)
-	case d != nil:
-		kind, pass = 't', in.role.ref(name)
+		if filter != "" {
+			return tmplNode{}, other
+		}
+		// A vars file's value could be a number, which Ansible prints alone
+		// without the line break after it; its line breaks are known.
+		v := in.vars[name]
+		nl := len(v) - len(strings.TrimRight(v, "\n"))
+		pass, shapes = string(hclwrite.TokensForValue(cty.StringVal(v)).Bytes()), []tmplShape{{chunks: 1, kind: 'u', nl: nl, open: nl == len(v)}}
+	case d == nil:
+		return tmplNode{}, fmt.Sprintf("refers to %q (%s), which isn't a role variable the converter can fill in", name, t.at(start))
+	case filter == "lower" && d.boolean:
+		// lower makes True and False text, as HCL prints a bool.
+		shapes = []tmplShape{{chunks: 1, kind: 't'}}
+	case sha1 && !d.boolean && !d.number:
+		// get_hash: the hex digest of the text's UTF-8 bytes, as sha1 makes.
+		key = "sha1_" + name
+		out, pass, shapes = key, "sha1("+pass+")", []tmplShape{{chunks: 1, kind: 't'}}
+	case filter != "":
+		return tmplNode{}, other
+	case d.boolean:
+		// Ansible prints a bool the Python way, and alone as its own value.
+		out, shapes = name+` ? "True" : "False"`, []tmplShape{{chunks: 1, kind: 'n'}}
+	case d.number:
+		shapes = []tmplShape{{chunks: 1, kind: 'n'}}
 	default:
-		return 0, fmt.Sprintf("refers to %q (%s), which isn't a role variable the converter can fill in", name, t.at(start))
+		shapes = []tmplShape{{chunks: 1, kind: 't', tail: name}, {chunks: 1, kind: 't', open: true}}
 	}
-	if have := t.names[name]; have != "" && have != pass {
-		return 0, fmt.Sprintf("prints %q (%s), a name the converter already uses for an if", name, t.at(start))
+	if have := t.names[key]; have != "" && have != pass {
+		return tmplNode{}, fmt.Sprintf("prints %q (%s), a name the converter already uses for an if", key, t.at(start))
 	}
-	t.names[name] = pass
-	return kind, ""
+	t.names[key] = pass
+	return tmplNode{print: out, shapes: shapes}, ""
 }
 
-// loop reads a for over a list default of plain values.
+// field is the HCL for {{ item.f }} of a loop over a list of maps, alone
+// or through default of a string or a role variable, which takes over
+// only where the item has no f. It's "" with no why for any other filter.
+func (t *tmplParse) field(l *tmplLoop, f, filter string, start int) (string, string) {
+	if why := t.fieldOK(l, f, start); why != "" {
+		return "", why
+	}
+	ref := l.name + "." + f
+	if filter == "" {
+		t.read(l, f, false)
+		return ref, ""
+	}
+	arg, ok := strings.CutPrefix(filter, "default(")
+	arg, closed := strings.CutSuffix(arg, ")")
+	if !ok || !closed {
+		return "", ""
+	}
+	arg = strings.TrimSpace(arg)
+	var alt string
+	if m := tmplLit.FindStringSubmatch(arg); m != nil {
+		alt = hclString(m[1] + m[2])
+	} else if d := t.in.role.defaults[arg]; identifier.MatchString(arg) && d != nil && !d.boolean && !has(t.in.vars, arg) && t.loopNamed(arg) == nil {
+		if have := t.names[arg]; have != "" && have != t.in.role.ref(arg) {
+			return "", fmt.Sprintf("prints %q (%s), a name the converter already uses for an if", arg, t.at(start))
+		}
+		t.names[arg] = t.in.role.ref(arg)
+		alt = arg
+	} else {
+		return "", ""
+	}
+	t.read(l, f, true)
+	return fmt.Sprintf("%s != null ? %s : %s", ref, ref, alt), ""
+}
+
+// fieldOK says why item.f can't be read: the loop isn't over maps, or f is
+// a dict method Jinja would find first.
+func (t *tmplParse) fieldOK(l *tmplLoop, f string, start int) string {
+	r := t.in.role
+	if _, plain := r.lists[l.list]; (!plain || len(r.lists[l.list]) > 0) && r.maps[l.list] == nil {
+		return fmt.Sprintf("reads %s.%s (%s), where %q isn't a list of maps", l.name, f, t.at(start), l.list)
+	}
+	if dictAttrs[f] || strings.HasPrefix(f, "_") {
+		return fmt.Sprintf("reads %s.%s (%s), which Jinja finds as a method of the dict, not its key", l.name, f, t.at(start))
+	}
+	return ""
+}
+
+// read notes a field the loop reads: required unless optional or an
+// enclosing if tests it's defined.
+func (t *tmplParse) read(l *tmplLoop, f string, optional bool) {
+	var d *string
+	if optional || slices.Contains(t.guards, l.name+"."+f) {
+		d = new(string)
+		*d = omitted
+	}
+	if old, seen := l.fields[f]; !seen || old != nil && d == nil {
+		l.fields[f] = d
+	}
+}
+
+// guard is the field an if tests is defined, when that's all it tests.
+func (t *tmplParse) guard(cond string) string {
+	m := tmplField.FindStringSubmatch(strings.Join(strings.Fields(cond), " "))
+	if m == nil || m[4] == "" || m[3] != "" || t.loopNamed(m[1]) == nil {
+		return ""
+	}
+	return m[1] + "." + m[2]
+}
+
+// endLoop checks a for once its body is read: a loop over plain values
+// prints its item whole, and one over maps reads fields every item has
+// unless they're optional, read the same way as other steps read them.
+func (t *tmplParse) endLoop(l *tmplLoop, start int) string {
+	r := t.in.role
+	if len(l.fields) == 0 {
+		if _, ok := r.lists[l.list]; !ok {
+			return fmt.Sprintf("loops over %q (%s) without reading its items' fields, which the converter can't translate", l.list, t.at(start))
+		}
+		if t.mapUse[l.list] != nil {
+			return fmt.Sprintf("loops over %q as plain values (%s), where another loop reads fields from its items", l.list, t.at(start))
+		}
+		if why := r.checkLoop(l.list, nil); why != "" {
+			return why + " (" + t.at(start) + ")"
+		}
+		t.in.tmplLists = append(t.in.tmplLists, l.list)
+		return ""
+	}
+	if l.whole {
+		return fmt.Sprintf("prints the item of a loop over %q (%s) whole, a map Ansible writes the Python way", l.list, t.at(start))
+	}
+	if r.listUsed[l.list] || slices.Contains(t.in.tmplLists, l.list) {
+		return fmt.Sprintf("reads fields from the items of %q (%s), where another task loops over them as plain values", l.list, t.at(start))
+	}
+	for f, d := range l.fields {
+		if old, seen := r.mapFields[l.list][f]; seen && old != nil && d != nil && *old != *d {
+			return fmt.Sprintf("reads %s.%s (%s) with no default, where another task gives it %q", l.name, f, t.at(start), strings.ReplaceAll(*old, omitted, "omit"))
+		}
+		if d != nil {
+			continue
+		}
+		for i, it := range r.maps[l.list] {
+			if _, ok := it[f]; !ok {
+				return fmt.Sprintf("reads %s.%s (%s), which item %d of %q doesn't have, so Ansible would stop there", l.name, f, t.at(start), i+1, l.list)
+			}
+		}
+	}
+	t.mapUse[l.list] = mergeFields(t.mapUse[l.list], l.fields)
+	return ""
+}
+
+// loop reads a for over a list default of plain values or of maps.
 func (t *tmplParse) loop(head string, start int) (*tmplNode, string) {
 	r := t.in.role
 	m := tmplFor.FindStringSubmatch(head)
@@ -342,33 +582,29 @@ func (t *tmplParse) loop(head string, start int) (*tmplNode, string) {
 		return nil, fmt.Sprintf("uses {%% for %s %%} (%s), which the converter can't translate yet; it takes only for x in a list default", head, t.at(start))
 	}
 	v, list := m[1], m[2]
-	if _, ok := r.lists[list]; !ok || has(t.in.vars, list) {
-		return nil, fmt.Sprintf("loops over %q (%s), which isn't a list default of plain values", list, t.at(start))
+	if _, ok := r.lists[list]; !ok && r.maps[list] == nil || has(t.in.vars, list) {
+		return nil, fmt.Sprintf("loops over %q (%s), which isn't a list default of plain values or of maps of them", list, t.at(start))
 	}
-	if v == "loop" || has(t.in.vars, v) || r.defaults[v] != nil || r.lists[v] != nil || t.names[v] != "" || strings.HasPrefix(v, "if_") {
+	if v == "loop" || has(t.in.vars, v) || r.defaults[v] != nil || r.lists[v] != nil || r.maps[v] != nil || t.names[v] != "" || strings.HasPrefix(v, "if_") || strings.HasPrefix(v, "sha1_") || t.loopNamed(v) != nil {
 		return nil, fmt.Sprintf("loops with a variable named %q (%s), which hides another name", v, t.at(start))
 	}
-	for _, l := range t.loops {
-		if l == v {
-			return nil, fmt.Sprintf("loops with a variable named %q (%s), which hides another name", v, t.at(start))
-		}
-	}
-	t.in.tmplLists = append(t.in.tmplLists, list)
 	t.names[list] = r.ref(list)
 	return &tmplNode{loopVar: v, list: list}, ""
 }
 
 // cond is the name the template tests for an if, which the step sets to
 // the condition in HCL: a when's translation, and a name alone tested as
-// Jinja tests it, the Python way. A condition on a loop variable can't be
-// set from the step, so it stays.
+// Jinja tests it, the Python way. A condition on a loop's item can't be
+// set from the step, so it's written in the template's own scope.
 func (t *tmplParse) cond(cond string, start int) (string, string) {
 	cond = strings.Join(strings.Fields(cond), " ")
 	for _, n := range tmplName.FindAllString(cond, -1) {
-		for _, l := range t.loops {
-			if n == l {
+		if t.loopNamed(n) != nil {
+			e := t.in.role.combinedBy(cond, t.itemAtom)
+			if e == "" || strings.Contains(e, "local.") || strings.Contains(e, "each.") {
 				return "", fmt.Sprintf("tests %q in an if (%s), which reads the loop's item; the converter can't translate that yet", cond, t.at(start))
 			}
+			return e, ""
 		}
 	}
 	r := t.in.role
@@ -389,6 +625,36 @@ func (t *tmplParse) cond(cond string, start int) (string, string) {
 	}
 	t.names[name] = e
 	return name, ""
+}
+
+// itemAtom is one part of an if on a loop's item, in the template's
+// scope: a field defined or not, which an optional field is when it's
+// set, or a text field true, which is when it isn't empty, or equal to a
+// string. Text is what every item of the default has for the field, as a
+// number's truth and equality differ from its text's.
+func (t *tmplParse) itemAtom(cond string) string {
+	m := tmplField.FindStringSubmatch(cond)
+	if m == nil {
+		return ""
+	}
+	l := t.loopNamed(m[1])
+	if l == nil || t.fieldOK(l, m[2], 0) != "" {
+		return ""
+	}
+	ref := l.name + "." + m[2]
+	if m[4] != "" {
+		t.read(l, m[2], true)
+		return ref + map[bool]string{true: " == null", false: " != null"}[m[3] != ""]
+	}
+	if t.in.role.mapFieldNumber(l.list, m[2]) {
+		return ""
+	}
+	t.read(l, m[2], false)
+	if m[5] == "" {
+		return ref + ` != ""`
+	}
+	lit := tmplLit.FindStringSubmatch(m[6])
+	return ref + " " + m[5] + " " + hclString(lit[1]+lit[2])
 }
 
 // atom is one part of a template's if: a role default alone, true when
@@ -429,17 +695,20 @@ func (t *tmplParse) atom(cond string) string {
 // how many chunks Jinja yields, 0, 1 or 2 for more, which one when there's
 // one, and the line breaks it ends in; open is set while every chunk is
 // only line breaks. Ansible's concat hands back a lone chunk as its own
-// value, so a number printed alone gets no line break back, and no chunk
-// at all is an empty file.
+// value (_jinja_bits.py concat), so a number or a bool printed alone gets
+// no line break back, and no chunk at all is an empty file. tail is the
+// role variable printed last, with only line breaks after it, whose value
+// is taken not to end in one; "?" for a value that might.
 type tmplShape struct {
 	chunks int
-	kind   byte // with one chunk: 't' text, 'n' a number, 'u' a value of unknown type
+	kind   byte // with one chunk: 't' text, 'n' a number or a bool, 'u' a value of unknown type
 	nl     int
 	open   bool
+	tail   string
 }
 
 func (a tmplShape) then(b tmplShape) tmplShape {
-	c := tmplShape{chunks: min(2, a.chunks+b.chunks), nl: b.nl}
+	c := tmplShape{chunks: min(2, a.chunks+b.chunks), nl: b.nl, tail: b.tail}
 	switch {
 	case b.chunks == 0:
 		c.kind = a.kind
@@ -447,15 +716,16 @@ func (a tmplShape) then(b tmplShape) tmplShape {
 		c.kind = b.kind
 	}
 	if b.open {
-		c.nl, c.open = a.nl+b.nl, a.open
+		c.nl, c.open, c.tail = a.nl+b.nl, a.open, a.tail
 	}
 	return c
 }
 
 // tmplShapes are the shapes nodes can render as. A loop runs up to
 // limit+1 times, after which more line breaks change nothing. The ifs
-// are taken as independent, which only adds shapes.
-// shortcut: a printed value is taken to end in something other than a line break; model it if one turns up.
+// are taken as independent, which only adds shapes. A printed text value
+// is either empty or ends in something other than a line break, which a
+// validation on its variable keeps true where it counts (tmplPad).
 func tmplShapes(nodes []tmplNode, limit int) map[tmplShape]bool {
 	set := map[tmplShape]bool{{open: true}: true}
 	for _, n := range nodes {
@@ -478,7 +748,10 @@ func tmplShapes(nodes []tmplNode, limit int) map[tmplShape]bool {
 				}
 			}
 		case n.print != "":
-			next = map[tmplShape]bool{{chunks: 1, kind: n.kind}: true}
+			next = map[tmplShape]bool{}
+			for _, s := range n.shapes {
+				next[s] = true
+			}
 		default:
 			k := len(n.text) - len(strings.TrimRight(n.text, "\n"))
 			next = map[tmplShape]bool{{chunks: 1, kind: 't', nl: k, open: k == len(n.text)}: true}
@@ -501,23 +774,29 @@ func tmplJoin(a, b map[tmplShape]bool) map[tmplShape]bool {
 // tmplPad is how many line breaks to add after nodes so the file is the
 // one Ansible writes: Ansible adds them until the output ends in want,
 // when what it renders is text (_post_render_mutation), so every shape
-// has to need as many.
-func tmplPad(nodes []tmplNode, want int) (int, bool) {
+// has to need as many. tails are the variables printed last where some
+// are added, whose value then can't end in a line break.
+func tmplPad(nodes []tmplNode, want int) (int, []string, bool) {
 	pad := -1
+	var tails []string
 	for s := range tmplShapes(nodes, want) {
 		p := max(0, want-s.nl)
 		switch {
 		case s.chunks == 0, s.chunks == 1 && s.kind == 'n':
 			p = 0
-		case s.chunks == 1 && s.kind == 'u':
-			return 0, false
+		case s.chunks == 1 && s.kind == 'u', p > 0 && s.tail == "?":
+			return 0, nil, false
 		}
 		if pad >= 0 && p != pad {
-			return 0, false
+			return 0, nil, false
 		}
 		pad = p
+		if p > 0 && s.tail != "" && !slices.Contains(tails, s.tail) {
+			tails = append(tails, s.tail)
+		}
 	}
-	return pad, true
+	slices.Sort(tails)
+	return pad, tails, true
 }
 
 // withElse is an if's branches with an empty else when it has none.
@@ -532,23 +811,29 @@ func withElse(cases []tmplCase) []tmplCase {
 // tmplEnd adds the line breaks Ansible adds back to nodes: after them all
 // when every shape needs as many, and otherwise, where nodes end in an if
 // and line breaks, at the end of each of its branches.
-func tmplEnd(nodes []tmplNode, want int) ([]tmplNode, bool) {
-	if pad, ok := tmplPad(nodes, want); ok {
-		return append(nodes, tmplNode{text: strings.Repeat("\n", pad)}), true
+func tmplEnd(nodes []tmplNode, want int) ([]tmplNode, []string, bool) {
+	if pad, tails, ok := tmplPad(nodes, want); ok {
+		return append(nodes, tmplNode{text: strings.Repeat("\n", pad)}), tails, true
 	}
 	i := len(nodes) - 1
 	for i >= 0 && nodes[i].branches == nil && nodes[i].loopVar == "" && nodes[i].print == "" && strings.Trim(nodes[i].text, "\n") == "" {
 		i--
 	}
 	if i < 0 || nodes[i].branches == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	cases := withElse(nodes[i].branches)
+	var tails []string
 	for j, c := range cases {
 		path := append(append(append([]tmplNode{}, nodes[:i]...), tmplNode{branches: []tmplCase{{body: c.body}}}), nodes[i+1:]...)
-		pad, ok := tmplPad(path, want)
+		pad, more, ok := tmplPad(path, want)
 		if !ok {
-			return nil, false
+			return nil, nil, false
+		}
+		for _, n := range more {
+			if !slices.Contains(tails, n) {
+				tails = append(tails, n)
+			}
 		}
 		cases[j].body = append(append([]tmplNode{}, c.body...), tmplNode{text: strings.Repeat("\n", pad)})
 	}
@@ -557,7 +842,8 @@ func tmplEnd(nodes []tmplNode, want int) ([]tmplNode, bool) {
 	}
 	out := append([]tmplNode{}, nodes...)
 	out[i].branches = cases
-	return out, true
+	slices.Sort(tails)
+	return out, tails, true
 }
 
 // tmplWriter writes nodes in templatefile syntax. A directive that text

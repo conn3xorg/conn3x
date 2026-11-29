@@ -1,0 +1,16 @@
+server a
+  root /a
+  alias x x
+  mode ro
+  read-only
+server b
+  root /b
+  alias web none
+  read-only
+server c
+  # no root
+  alias y y
+  no mode, alias y
+upstream h1
+upstream h2
+end

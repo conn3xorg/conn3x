@@ -114,6 +114,10 @@ type input struct {
 	// tmplLists and tmplWhens are the list defaults and conditions a
 	// template reads, for the role to carry only if the task converts.
 	tmplLists, tmplWhens []string
+	// tmplMaps are the fields its loops read from each list of maps, and
+	// tmplEnds the text defaults it prints last; see tmplPad.
+	tmplMaps map[string]map[string]*string
+	tmplEnds []string
 	// out holds files a role's task adds to the circuit, kept only if the
 	// task converts.
 	out map[string][]byte

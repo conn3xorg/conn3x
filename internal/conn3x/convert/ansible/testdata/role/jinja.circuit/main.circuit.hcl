@@ -124,4 +124,54 @@ circuit "jinja" {
       }
     }
   }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "items_of_a_list_of_maps" {
+    template {
+      source      = "${path.module}/templates/items.tftpl"
+      destination = "/tmp/jinja/items"
+      vars = {
+        jinja_name  = var.jinja_name
+        jinja_sites = var.jinja_sites
+        jinja_ups   = var.jinja_ups
+      }
+    }
+  }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "blocks" {
+    template {
+      source      = "${path.module}/templates/blocks.tftpl"
+      destination = "/tmp/jinja/blocks"
+      vars = {
+        jinja_flag = var.jinja_flag
+        jinja_name = var.jinja_name
+      }
+    }
+  }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "bools_and_a_hash" {
+    template {
+      source      = "${path.module}/templates/bools.tftpl"
+      destination = "/tmp/jinja/bools"
+      vars = {
+        jinja_flag        = var.jinja_flag
+        jinja_note        = var.jinja_note
+        jinja_on          = var.jinja_on
+        sha1_jinja_secret = sha1(var.jinja_secret)
+      }
+    }
+  }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "a_bool_alone" {
+    template {
+      source      = "${path.module}/templates/lonebool.tftpl"
+      destination = "/tmp/jinja/lonebool"
+      vars = {
+        jinja_on = var.jinja_on
+      }
+    }
+  }
 }

@@ -1,0 +1,13 @@
+a
+{% block one %}
+b {{ jinja_name }}
+{% endblock %}
+  {% block two %}{% endblock two %}
+
+{% block three -%}
+  c
+{%- endblock %}
+{% if jinja_flag %}{% block four %}
+flag
+{% endblock %}{% endif %}
+z

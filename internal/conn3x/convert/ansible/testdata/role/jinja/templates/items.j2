@@ -1,0 +1,22 @@
+{% for site in jinja_sites %}
+server {{ site.name }}
+{% if site.root is defined %}
+  root {{ site.root }}
+{% endif %}
+{% if site.root is not defined %}
+  # no root
+{% endif %}
+  alias {{ site.alias | default(jinja_name) }} {{ site.alias|default("none") }}
+{% if site.mode %}
+  mode {{ site.mode }}
+{% elif site.alias is defined %}
+  no mode, alias {{ site.alias }}
+{% endif %}
+{% if site.mode == 'ro' or not site.mode and site.root is defined %}
+  read-only
+{% endif %}
+{% endfor %}
+{% for up in jinja_ups %}
+upstream {{ up.host }}
+{% endfor %}
+end

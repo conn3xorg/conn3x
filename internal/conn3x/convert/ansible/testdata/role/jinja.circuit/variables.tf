@@ -176,6 +176,28 @@ variable "php_opcache_blacklist_filename" {
   description = "From the role's defaults/main.yml."
 }
 
+variable "jinja_on" {
+  type        = bool
+  default     = true
+  description = "From the role's defaults/main.yml."
+}
+
+variable "jinja_secret" {
+  type        = string
+  default     = "s3cret"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "jinja_note" {
+  type        = string
+  default     = "note"
+  description = "From the role's defaults/main.yml."
+  validation {
+    condition     = !endswith(var.jinja_note, "\n")
+    error_message = "jinja_note can't end in a line break: a template prints it last, and Ansible adds the template's own line breaks back only as far as the file lacks them, which Conn3x doesn't."
+  }
+}
+
 variable "jinja_list" {
   type        = list(string)
   default     = ["one", "two"]
@@ -186,4 +208,24 @@ variable "nfs_exports" {
   type        = list(string)
   default     = []
   description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it, so the list can't hold the same value twice."
+}
+
+variable "jinja_sites" {
+  type = list(object({ alias = optional(string), mode = string, name = string, root = optional(string) }))
+  default = [{
+    mode = "rw"
+    name = "one"
+    root = "/srv/one"
+    }, {
+    alias = "www.two"
+    mode  = ""
+    name  = "two"
+  }]
+  description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it."
+}
+
+variable "jinja_ups" {
+  type        = list(object({ host = string }))
+  default     = []
+  description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it."
 }

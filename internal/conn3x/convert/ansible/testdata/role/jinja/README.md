@@ -8,7 +8,8 @@ action wrote for the same values, kept in `../jinja.ansible/<case>/`.
 
 ## Where the templates come from
 
-`templates/constructs.j2`, `ending.j2`, `only.j2` and `alone.j2` were written
+`templates/constructs.j2`, `ending.j2`, `only.j2`, `alone.j2`, `items.j2`,
+`blocks.j2`, `bools.j2` and `lonebool.j2` were written
 for these tests. The others are copied unchanged from roles by Jeff Geerling,
 under the MIT License (Copyright (c) 2017 Jeff Geerling):
 

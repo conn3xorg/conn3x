@@ -39,3 +39,23 @@
   template:
     src: alone.j2
     dest: /tmp/jinja/alone
+
+- name: Items of a list of maps
+  template:
+    src: items.j2
+    dest: /tmp/jinja/items
+
+- name: Blocks
+  template:
+    src: blocks.j2
+    dest: /tmp/jinja/blocks
+
+- name: Bools and a hash
+  template:
+    src: bools.j2
+    dest: /tmp/jinja/bools
+
+- name: A bool alone
+  template:
+    src: lonebool.j2
+    dest: /tmp/jinja/lonebool

@@ -1592,6 +1592,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 				}
 				in.tmplLists = append(in.tmplLists, fin.tmplLists...)
 				in.tmplWhens = append(in.tmplWhens, fin.tmplWhens...)
+				in.tmplEnds = append(in.tmplEnds, fin.tmplEnds...)
+				for k, fields := range fin.tmplMaps {
+					in.tmplMaps = mergeMaps(in.tmplMaps, k, fields)
+				}
 				for n, f := range fin.tmplSrc {
 					if in.tmplSrc == nil {
 						in.tmplSrc = map[string]string{}
@@ -1706,6 +1710,15 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		for _, e := range in.tmplWhens {
 			c.role.whenUses(e)
+		}
+		for _, n := range in.tmplEnds {
+			if c.role.endClean == nil {
+				c.role.endClean = map[string]bool{}
+			}
+			c.role.endClean[n] = true
+		}
+		for k, fields := range in.tmplMaps {
+			c.role.mapFields[k] = mergeFields(c.role.mapFields[k], fields)
 		}
 		for n, f := range in.tmplSrc {
 			if c.role.tmplSrc == nil {
