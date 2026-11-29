@@ -121,6 +121,11 @@ type input struct {
 	// tmplSeps are the text defaults it indents, which can't hold a line
 	// separator other than \n; see tmplIndent.
 	tmplSeps []string
+	// tmplFacts are the defaults built from host facts it prints, and
+	// tmplTypes the types of the list fields its nested loops walk, by
+	// list of maps and field.
+	tmplFacts []string
+	tmplTypes map[string]map[string]string
 	// famNames are the names vars holds a vars file's value for, in a
 	// conversion per family.
 	famNames map[string]bool

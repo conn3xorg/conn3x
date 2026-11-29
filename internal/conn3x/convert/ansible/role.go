@@ -120,6 +120,15 @@ type role struct {
 	maps      map[string][]map[string]string
 	mapFields map[string]map[string]*string
 	mapKeys   map[string][]string
+	// mapNested are, for each item of such a default, its fields that are
+	// lists, which only a template's nested for reads, and mapTypes the
+	// HCL types of those a converted template loops over; see tmplNested.
+	mapNested map[string][]map[string]*yaml.Node
+	mapTypes  map[string]map[string]string
+	// factDefaults are the defaults built from text and exact host facts,
+	// and factUsed those a converted template prints; see cpufacts.go.
+	factDefaults map[string]factDefault
+	factUsed     map[string]bool
 	// endClean are the text defaults a template prints last, with only
 	// line breaks after it, so a value can't end in one; see tmplPad.
 	endClean map[string]bool
@@ -294,7 +303,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	base := filepath.Base(abs)
 	// A Galaxy role installs as namespace.name.
 	name := slug(base[strings.LastIndex(base, ".")+1:])
-	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]string{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
+	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]string{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
 	c := &converter{dir: dir, role: r, depsCalled: depsCalled, entry: entry}
 	r.varFiles = c.otherVarFiles()
 
@@ -341,8 +350,11 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			listWhere[k] = where
 			return
 		}
-		if items, ok := mapList(kv[1]); ok && !has(vars, k) && len(files) == 0 && !reserved[k] && identifier.MatchString(k) {
+		if items, nested, ok := mapList(kv[1]); ok && !has(vars, k) && len(files) == 0 && !reserved[k] && identifier.MatchString(k) {
 			r.maps[k] = items
+			if slices.ContainsFunc(nested, func(m map[string]*yaml.Node) bool { return len(m) > 0 }) {
+				r.mapNested[k] = nested
+			}
 			listOrder = append(listOrder, k)
 			listWhere[k] = where
 			return
@@ -506,8 +518,14 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	for _, p := range pending {
 		if _, done := r.computed[p.kv[0].Value]; !done {
 			r.defaultWhy[p.kv[0].Value] = p.why
+			note := p.where + " " + p.why + ". Tasks that use it are marked TODO(convert)."
+			// One built from host facts waits to see whether a template prints it.
+			if e, cpu := factExpr(p.kv[1]); e != "" && p.ignored == "" {
+				r.factDefaults[p.kv[0].Value] = factDefault{expr: e, cpu: cpu, note: note}
+				continue
+			}
 			vb.AppendNewline()
-			comment(vb, p.where+" "+p.why+". Tasks that use it are marked TODO(convert).")
+			comment(vb, note)
 		}
 	}
 	r.defaultTasks, r.defaultOf, r.defaultMissing = c.familyDefaults(flat, vars)
@@ -531,6 +549,12 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	}
 	for _, b := range r.probeBlocks {
 		body.AppendUnstructuredTokens(rawTokens(b))
+	}
+	for k, f := range r.factDefaults {
+		if f.cpu && r.factUsed[k] {
+			body.AppendUnstructuredTokens(rawTokens(cpuinfoBlock()))
+			break
+		}
 	}
 	if b := r.factLocalsBlock(); b != "" {
 		body.AppendUnstructuredTokens(rawTokens(b))
@@ -616,6 +640,17 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 		vb.AppendNewline()
 		vb.AppendBlock(b)
 		r.computedLocal(vb, k)
+	}
+	for _, k := range slices.Sorted(maps.Keys(r.factDefaults)) {
+		vb.AppendNewline()
+		if !r.factUsed[k] {
+			comment(vb, r.factDefaults[k].note)
+			continue
+		}
+		b := vb.AppendNewBlock("variable", []string{k}).Body()
+		b.SetAttributeRaw("type", rawTokens("string"))
+		b.SetAttributeRaw("default", rawTokens("null"))
+		b.SetAttributeValue("description", cty.StringVal("From the role's "+defaultsFile+". Left null, each host gets the value Ansible builds from that host's facts."))
 	}
 
 	for _, k := range listOrder {
@@ -753,11 +788,18 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	for _, k := range slices.Sorted(maps.Keys(r.tmplSrc)) {
 		files["README.md"] = append(files["README.md"], "\n"+r.tmplSrcReadme(k)+"\n"...)
 	}
+	var facts []string
+	for _, k := range slices.Sorted(maps.Keys(r.factUsed)) {
+		facts = append(facts, "`"+k+"`")
+	}
+	if len(facts) > 0 {
+		files["README.md"] = append(files["README.md"], "\nThese are built on each host from its facts, as Ansible builds them, unless you set them: "+strings.Join(facts, ", ")+". processor_vcpus is counted from the host's /proc/cpuinfo at plan time, as Ansible counts it, so the host has to be up then.\n"...)
+	}
 	if r.readsVersion {
 		files["README.md"] = append(files["README.md"], "\nSome of the role's tasks test `ansible_version`, the version of Ansible running the play. A circuit has no Ansible, so each test is read as it comes out on every ansible-core from "+ansibleCoreFloor+" on; a test that comes out differently across those stays for review.\n"...)
 	}
 	c.res.Files = files
-	c.res.Variables = slices.Concat(order, used, looped)
+	c.res.Variables = slices.Concat(order, used, looped, slices.Sorted(maps.Keys(r.factUsed)))
 	return c.res, nil
 }
 
@@ -988,6 +1030,11 @@ func (r *role) checkLoop(k string, fields map[string]*string) string {
 	if r.listUsed[k] {
 		return fmt.Sprintf("reads fields from the items of %q, where another task loops over them as plain values", k)
 	}
+	for f := range fields {
+		if r.mapTypes[k][f] != "" {
+			return fmt.Sprintf("reads item.%s as text, where a template loops over it as a list", f)
+		}
+	}
 	if loopKey(fields) == "" {
 		return fmt.Sprintf("reads only fields with a default from the items of %q, so there's no field every item has to tell the steps apart by", k)
 	}
@@ -1026,27 +1073,98 @@ func (r *role) useMapLoop(k string, fields map[string]*string) string {
 }
 
 // mapList reads a default that's a list of maps whose values are plain,
-// as plainValue reads each.
-func mapList(n *yaml.Node) ([]map[string]string, bool) {
+// as plainValue reads each, or lists of plain values or of maps of plain
+// values, which only a template's nested for reads: those are in nested,
+// by item.
+func mapList(n *yaml.Node) (items []map[string]string, nested []map[string]*yaml.Node, ok bool) {
 	if n == nil || n.Kind != yaml.SequenceNode || len(n.Content) == 0 {
-		return nil, false
+		return nil, nil, false
 	}
-	var items []map[string]string
 	for _, e := range n.Content {
 		if e.Kind != yaml.MappingNode {
-			return nil, false
+			return nil, nil, false
 		}
-		item := map[string]string{}
+		item, lists := map[string]string{}, map[string]*yaml.Node{}
 		for _, kv := range pairs(e) {
+			if !identifier.MatchString(kv[0].Value) || yaml11NotText(kv[0]) {
+				return nil, nil, false
+			}
+			if kv[1].Kind == yaml.SequenceNode && nestedList(kv[1]) {
+				lists[kv[0].Value] = kv[1]
+				continue
+			}
 			v, _, why := plainValue(kv[1])
-			if why != "" || !identifier.MatchString(kv[0].Value) || yaml11NotText(kv[0]) {
-				return nil, false
+			if why != "" {
+				return nil, nil, false
 			}
 			item[kv[0].Value] = v
 		}
-		items = append(items, item)
+		items, nested = append(items, item), append(nested, lists)
 	}
-	return items, true
+	return items, nested, true
+}
+
+// nestedList reports whether n is a list of plain values, or of maps of
+// plain values with keys Ansible reads as the converter does.
+func nestedList(n *yaml.Node) bool {
+	for _, e := range n.Content {
+		if e.Kind != yaml.MappingNode {
+			if _, _, why := plainValue(e); why != "" {
+				return false
+			}
+			continue
+		}
+		for _, kv := range pairs(e) {
+			if _, _, why := plainValue(kv[1]); why != "" || !identifier.MatchString(kv[0].Value) || yaml11NotText(kv[0]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// nestedItems are the items of the field f of every item of the list of
+// maps k the role sets, or false when one of them has text there.
+func (r *role) nestedItems(k, f string) ([]*yaml.Node, bool) {
+	var out []*yaml.Node
+	for i, it := range r.maps[k] {
+		if _, text := it[f]; text {
+			return nil, false
+		}
+		if n := r.nestedAt(k, i)[f]; n != nil {
+			out = append(out, n.Content...)
+		}
+	}
+	return out, true
+}
+
+// nestedAt is item i's list fields in the list of maps k, nil for none.
+func (r *role) nestedAt(k string, i int) map[string]*yaml.Node {
+	if i < len(r.mapNested[k]) {
+		return r.mapNested[k][i]
+	}
+	return nil
+}
+
+// nestedValue is a list field's YAML as the value of its variable's
+// default: text for plain values, as plainValue reads them, and objects
+// of text for maps.
+func nestedValue(n *yaml.Node) cty.Value {
+	vals := make([]cty.Value, len(n.Content))
+	for i, e := range n.Content {
+		if e.Kind != yaml.MappingNode {
+			v, _, _ := plainValue(e)
+			vals[i] = cty.StringVal(v)
+			continue
+		}
+		obj := map[string]cty.Value{}
+		for _, kv := range pairs(e) {
+			v, _, _ := plainValue(kv[1])
+			obj[kv[0].Value] = cty.StringVal(v)
+		}
+		vals[i] = cty.ObjectVal(obj)
+	}
+	return cty.TupleVal(vals)
 }
 
 // yaml11NotText reports whether an unquoted key is one PyYAML, which
@@ -1086,7 +1204,12 @@ func (r *role) mapVariable(vb *hclwrite.Body, k, defaultsFile string) {
 	fields := slices.Sorted(maps.Keys(r.mapFields[k]))
 	var typ []string
 	for _, f := range fields {
-		if d := r.mapFields[k][f]; d != nil && *d == omitted {
+		if t := r.mapTypes[k][f]; t != "" {
+			if r.mapFields[k][f] != nil {
+				t = "optional(" + t + ")"
+			}
+			typ = append(typ, f+" = "+t)
+		} else if d := r.mapFields[k][f]; d != nil && *d == omitted {
 			typ = append(typ, f+" = optional(string)")
 		} else if d != nil {
 			typ = append(typ, fmt.Sprintf("%s = optional(string, \"%s\")", f, quoted(*d)))
@@ -1104,6 +1227,11 @@ func (r *role) mapVariable(vb *hclwrite.Body, k, defaultsFile string) {
 			obj := map[string]cty.Value{}
 			for f, v := range it {
 				obj[f] = cty.StringVal(v)
+			}
+			for f, n := range r.nestedAt(k, i) {
+				if r.mapTypes[k][f] != "" {
+					obj[f] = nestedValue(n)
+				}
 			}
 			items[i] = cty.ObjectVal(obj)
 		}

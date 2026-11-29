@@ -27,7 +27,7 @@ func TestMapListYAML11Keys(t *testing.T) {
 		if err := yaml.Unmarshal([]byte(src), &doc); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := mapList(doc.Content[0]); ok != want {
+		if _, _, ok := mapList(doc.Content[0]); ok != want {
 			t.Errorf("mapList(%s) = %v, want %v", src, ok, want)
 		}
 	}

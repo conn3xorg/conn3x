@@ -21,6 +21,7 @@ import (
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 
 	"github.com/opentofu/opentofu/internal/lang/funcs"
+	langmarks "github.com/opentofu/opentofu/internal/lang/marks"
 )
 
 // TestTemplateMatchesAnsible converts testdata/role/jinja, renders each
@@ -30,7 +31,7 @@ import (
 // testdata/role/README.md for how they were made).
 func TestTemplateMatchesAnsible(t *testing.T) {
 	res := goldenRole(t, "jinja")
-	if res.Converted != 16 || len(res.Review) != 0 {
+	if res.Converted != 20 || len(res.Review) != 0 {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 	dir := t.TempDir()
@@ -80,7 +81,12 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 	if err := json.Unmarshal(b, &cases); err != nil {
 		t.Fatal(err)
 	}
-	fns := map[string]function.Function{"length": funcs.LengthFunc, "contains": stdlib.ContainsFunc, "lower": stdlib.LowerFunc, "sha1": funcs.Sha1Func, "join": stdlib.JoinFunc, "split": stdlib.SplitFunc, "replace": funcs.ReplaceFunc}
+	fns := map[string]function.Function{"length": funcs.LengthFunc, "contains": stdlib.ContainsFunc, "lower": stdlib.LowerFunc, "sha1": funcs.Sha1Func, "join": stdlib.JoinFunc, "split": stdlib.SplitFunc, "replace": funcs.ReplaceFunc, "chomp": stdlib.ChompFunc, "nonsensitive": funcs.NonsensitiveFunc}
+	// The goldens set processor_vcpus to 6; the probe prints it, as stdout
+	// is, sensitive.
+	data := cty.ObjectVal(map[string]cty.Value{"conn3x_command": cty.ObjectVal(map[string]cty.Value{
+		"ansible_processor_vcpus": cty.MapVal(map[string]cty.Value{"h": cty.ObjectVal(map[string]cty.Value{"stdout": cty.StringVal("6\n").Mark(langmarks.Sensitive)})}),
+	})})
 	tmpl := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil })
 	for name, set := range cases {
 		vars := map[string]cty.Value{}
@@ -111,12 +117,13 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 					"var":   cty.ObjectVal(vars),
 					"local": cty.ObjectVal(map[string]cty.Value{"os_family": cty.MapVal(map[string]cty.Value{"h": cty.StringVal(fam)})}),
 					"each":  cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("h")}),
+					"data":  data,
 				}, Functions: fns}
 				renderMatches(t, tmpl, ctx, expr, name, s.source, s.name, suffix)
 			}
 		}
 	}
-	if len(steps) != 13 {
+	if len(steps) != 16 {
 		t.Fatalf("found %d template steps", len(steps))
 	}
 }
@@ -241,6 +248,54 @@ func TestTemplateRefuses(t *testing.T) {
 		if !strings.Contains(got, c.want) {
 			t.Errorf("%q: reason %q, want %q (template %q)", c.tmpl, got, c.want, out)
 		}
+	}
+}
+
+// TestTemplateNestedRefuses: a for over an item's field converts only
+// where the field is a list everywhere, of what the loop reads.
+func TestTemplateNestedRefuses(t *testing.T) {
+	defaults := "pools: [{name: a, hosts: [x, w], members: [{addr: m}]}, {name: b, hosts: z, members: []}]\n" +
+		"ups: [{name: a, hosts: [x], members: [{addr: m}, {port: \"1\"}]}]\n" +
+		"none: []\nflag: true\n" +
+		"cores: \"{{ ansible_facts.processor_cores }}\"\n"
+	for _, c := range []struct{ tmpl, want string }{
+		{"{% for p in pools %}{{ p.name }}{% for h in p.hosts %}{{ h }}{% endfor %}\n{% endfor %}", `loops over p.hosts (templates/t.j2 line 1), which an item of "pools" sets to something other than a list`},
+		{"{% for p in ups %}{{ p.name }}{% for h in p.hosts %}{{ h.x }}{% endfor %}\n{% endfor %}", `reads h.x (templates/t.j2 line 1), where an item of p.hosts in "ups" isn't a map`},
+		{"{% for p in ups %}{{ p.name }}{% for m in p.members %}{{ m.addr }}{% endfor %}\n{% endfor %}", `reads m.addr (templates/t.j2 line 1), which an item of p.members in "ups" doesn't have`},
+		{"{% for p in ups %}{{ p.name }}{% for m in p.members %}{{ m }}{% endfor %}\n{% endfor %}", `has a value in it that is a list, a map or an alias`},
+		{"{% for p in ups %}{{ p.hosts }}\n{% endfor %}", `reads p.hosts (templates/t.j2 line 1) as text, where an item of "ups" has a list there`},
+		{"{% for p in ups %}{% if p.hosts %}x{% endif %}\n{% endfor %}", `tests "p.hosts" in an if`},
+		{"{% for p in none %}{{ p.name }}{{ p.s }}{% for s in p.s %}{{ s }}{% endfor %}\n{% endfor %}", "reads p.s (templates/t.j2 line 1) both as text and as a list"},
+		{"{% for p in none %}{{ p.name }}{% for s in p.s %}{{ s }}{% endfor %}{% for s in p.s %}{{ s.x }}{% endfor %}\n{% endfor %}", "loops over p.s (templates/t.j2 line 1) reading other fields from its items than another loop does"},
+		{"{% for p in none %}{{ p.name }}{% for s in p.s %}{% for u in s.t %}{% endfor %}{% endfor %}\n{% endfor %}", "it takes a field only of the item of a loop over a list default"},
+		{"{% for s in flag.x %}{% endfor %}\n", "it takes a field only of the item of a loop over a list default"},
+		{"{% for p in none %}{{ p.name }}{% for s in p.items %}{% endfor %}\n{% endfor %}", "which Jinja finds as a method of the dict"},
+		{"{{ cores }}\n", `refers to "cores" (templates/t.j2 line 1), which isn't a role variable`},
+	} {
+		got, out := templateReason(t, defaults, c.tmpl)
+		if !strings.Contains(got, c.want) {
+			t.Errorf("%q: reason %q, want %q (template %q)", c.tmpl, got, c.want, out)
+		}
+	}
+	// A task loops over such a default only in a template.
+	dir := t.TempDir()
+	for p, s := range map[string]string{
+		"defaults/main.yml": "---\nups: [{name: a, hosts: [x]}]\n",
+		"tasks/main.yml":    "---\n- name: Each\n  file:\n    path: \"/srv/{{ item.name }}\"\n    state: directory\n  loop: \"{{ ups }}\"\n",
+	} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := ConvertRole(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, `loops over "ups", whose items have lists in them`) {
+		t.Errorf("review %+v", res.Review)
 	}
 }
 

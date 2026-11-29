@@ -1264,6 +1264,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		c.issue(body, name, node, "sets both loop and with_items, which Ansible refuses")
 		return
 	}
+	if listVar != "" && c.role.mapNested[listVar] != nil {
+		c.issue(body, name, node, fmt.Sprintf("loops over %q, whose items have lists in them, which the converter reads only in a template's nested for", listVar))
+		return
+	}
 	// A list per OS from vars/: for_each takes the caller's list or the
 	// host's, and hosts whose file sets none meet a precondition.
 	var listExpr string
@@ -1634,8 +1638,12 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 				in.tmplWhens = append(in.tmplWhens, fin.tmplWhens...)
 				in.tmplEnds = append(in.tmplEnds, fin.tmplEnds...)
 				in.tmplSeps = append(in.tmplSeps, fin.tmplSeps...)
+				in.tmplFacts = append(in.tmplFacts, fin.tmplFacts...)
 				for k, fields := range fin.tmplMaps {
 					in.tmplMaps = mergeMaps(in.tmplMaps, k, fields)
+				}
+				for k, types := range fin.tmplTypes {
+					in.tmplTypes = mergeTypes(in.tmplTypes, k, types)
 				}
 				for n, f := range fin.tmplSrc {
 					if in.tmplSrc == nil {
@@ -1772,6 +1780,12 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		for k, fields := range in.tmplMaps {
 			c.role.mapFields[k] = mergeFields(c.role.mapFields[k], fields)
+		}
+		for k, types := range in.tmplTypes {
+			c.role.mapTypes = mergeTypes(c.role.mapTypes, k, types)
+		}
+		for _, n := range in.tmplFacts {
+			c.role.factUsed[n] = true
 		}
 		for n, f := range in.tmplSrc {
 			if c.role.tmplSrc == nil {

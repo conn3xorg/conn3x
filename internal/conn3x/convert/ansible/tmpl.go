@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
+	"gopkg.in/yaml.v3"
 )
 
 // tmplNode is one piece of a Jinja template: literal text, a value it
@@ -36,7 +38,7 @@ type tmplCase struct {
 }
 
 var (
-	tmplFor  = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) in ([A-Za-z_][A-Za-z0-9_]*)$`)
+	tmplFor  = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) in ([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?$`)
 	tmplName = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 	// tmplPrint is a {{ }} of a name or a loop item's field, and a filter.
 	tmplPrint = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?(?:\s*\|\s*(.+))?$`)
@@ -117,6 +119,9 @@ func (in *input) template(p string) (source, vars, why string) {
 	for list, fields := range t.mapUse {
 		in.tmplMaps = mergeMaps(in.tmplMaps, list, fields)
 	}
+	for list, types := range t.mapTypes {
+		in.tmplTypes = mergeTypes(in.tmplTypes, list, types)
+	}
 	return source, vars, ""
 }
 
@@ -155,7 +160,9 @@ type tmplParse struct {
 	// mapUse are the fields the template's loops read from each list of
 	// maps, as role.mapFields keeps them, applied once it converts.
 	mapUse map[string]map[string]*string
-	blocks map[string]bool
+	// mapTypes are the types of the list fields its nested loops walk.
+	mapTypes map[string]map[string]string
+	blocks   map[string]bool
 }
 
 // tmplLoop is a for the parse is inside: its variable, its list, and the
@@ -165,6 +172,14 @@ type tmplLoop struct {
 	name, list string
 	fields     map[string]*string
 	whole      bool
+	// parent is the loop whose item's field this one walks, for
+	// {% for s in item.field %}; list is then "item.field".
+	parent *tmplLoop
+	field  string
+	// plain are the fields read as text, and types the HCL types of the
+	// list fields nested loops walk.
+	plain map[string]bool
+	types map[string]string
 }
 
 func (t *tmplParse) loopNamed(name string) *tmplLoop {
@@ -387,7 +402,11 @@ func (t *tmplParse) parse() ([]tmplNode, string) {
 			}
 			*target() = append(*target(), tmplNode{})
 			stack = append(stack, &frame{node: n, kw: "for", start: start})
-			t.loops = append(t.loops, &tmplLoop{name: n.loopVar, list: n.list, fields: map[string]*string{}})
+			l := &tmplLoop{name: n.loopVar, list: n.list, fields: map[string]*string{}, plain: map[string]bool{}, types: map[string]string{}}
+			if p, f, nested := strings.Cut(n.list, "."); nested {
+				l.parent, l.field = t.loopNamed(p), f
+			}
+			t.loops = append(t.loops, l)
 		default:
 			return nil, fmt.Sprintf("uses {%% %s %%} (%s), which the converter can't translate yet", kw, t.at(start))
 		}
@@ -445,6 +464,13 @@ func (t *tmplParse) print(expr string, start int) (tmplNode, string) {
 		// without the line break after it; its line breaks are known.
 		nl := len(v) - len(strings.TrimRight(v, "\n"))
 		pass, shapes = string(hclwrite.TokensForValue(cty.StringVal(v)).Bytes()), []tmplShape{{chunks: 1, kind: 'u', nl: nl, open: nl == len(v)}}
+	case d == nil && in.role.factDefaults[name].expr != "" && filter == "":
+		// Built from the step's host's facts unless the caller sets it.
+		if in.role.probes["ansible_processor_vcpus"] != nil {
+			return tmplNode{}, fmt.Sprintf("prints %q (%s), built from processor_vcpus, whose data source has the name of the role's own probe ansible_processor_vcpus", name, t.at(start))
+		}
+		pass, shapes = fmt.Sprintf("var.%s != null ? var.%s : %s", name, name, in.role.factDefaults[name].expr), unknown
+		in.tmplFacts = append(in.tmplFacts, name)
 	case d == nil:
 		return tmplNode{}, fmt.Sprintf("refers to %q (%s), which isn't a role variable the converter can fill in", name, t.at(start))
 	case filter == "lower" && d.boolean:
@@ -556,6 +582,9 @@ func (t *tmplParse) field(l *tmplLoop, f, filter string, start int) (string, str
 	if why := t.fieldOK(l, f, start); why != "" {
 		return "", why
 	}
+	if why := t.textRead(l, f, start); why != "" {
+		return "", why
+	}
 	ref := l.name + "." + f
 	if filter == "" {
 		t.read(l, f, false)
@@ -587,13 +616,52 @@ func (t *tmplParse) field(l *tmplLoop, f, filter string, start int) (string, str
 // a dict method Jinja would find first.
 func (t *tmplParse) fieldOK(l *tmplLoop, f string, start int) string {
 	r := t.in.role
-	if _, plain := r.lists[l.list]; (!plain || len(r.lists[l.list]) > 0) && r.maps[l.list] == nil {
+	if l.parent != nil {
+		items, _ := r.nestedItems(l.parent.list, l.field)
+		for _, it := range items {
+			if it.Kind != yaml.MappingNode {
+				return fmt.Sprintf("reads %s.%s (%s), where an item of %s in %q isn't a map", l.name, f, t.at(start), l.list, l.parent.list)
+			}
+		}
+	} else if _, plain := r.lists[l.list]; (!plain || len(r.lists[l.list]) > 0) && r.maps[l.list] == nil {
 		return fmt.Sprintf("reads %s.%s (%s), where %q isn't a list of maps", l.name, f, t.at(start), l.list)
 	}
 	if dictAttrs[f] || strings.HasPrefix(f, "_") {
 		return fmt.Sprintf("reads %s.%s (%s), which Jinja finds as a method of the dict, not its key", l.name, f, t.at(start))
 	}
 	return ""
+}
+
+// textRead notes that item.f is read as text, or says why it can't be:
+// an item the role sets has a list there, which Ansible prints the Python
+// way.
+func (t *tmplParse) textRead(l *tmplLoop, f string, start int) string {
+	if l.parent == nil {
+		for _, it := range t.in.role.mapNested[l.list] {
+			if it[f] != nil {
+				return fmt.Sprintf("reads %s.%s (%s) as text, where an item of %q has a list there", l.name, f, t.at(start), l.list)
+			}
+		}
+	}
+	l.plain[f] = true
+	return ""
+}
+
+// fieldNumber is whether an item the role sets has a number for item.f,
+// as YAML reads it.
+func (t *tmplParse) fieldNumber(l *tmplLoop, f string) bool {
+	if l.parent == nil {
+		return t.in.role.mapFieldNumber(l.list, f)
+	}
+	items, _ := t.in.role.nestedItems(l.parent.list, l.field)
+	for _, it := range items {
+		for _, kv := range pairs(it) {
+			if _, number, _ := plainValue(kv[1]); kv[0].Value == f && number {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // read notes a field the loop reads: required unless optional or an
@@ -623,6 +691,9 @@ func (t *tmplParse) guard(cond string) string {
 // unless they're optional, read the same way as other steps read them.
 func (t *tmplParse) endLoop(l *tmplLoop, start int) string {
 	r := t.in.role
+	if l.parent != nil {
+		return t.endNested(l, start)
+	}
 	if len(l.fields) == 0 {
 		if _, ok := r.lists[l.list]; !ok {
 			return fmt.Sprintf("loops over %q (%s) without reading its items' fields, which the converter can't translate", l.list, t.at(start))
@@ -650,13 +721,98 @@ func (t *tmplParse) endLoop(l *tmplLoop, start int) string {
 			continue
 		}
 		for i, it := range r.maps[l.list] {
-			if _, ok := it[f]; !ok {
+			if _, ok := it[f]; !ok && r.nestedAt(l.list, i)[f] == nil {
 				return fmt.Sprintf("reads %s.%s (%s), which item %d of %q doesn't have, so Ansible would stop there", l.name, f, t.at(start), i+1, l.list)
 			}
 		}
 	}
+	// A list field is a list everywhere: in this loop, in the steps that
+	// read the default, and in every other template.
+	for f, typ := range l.types {
+		_, read := r.mapFields[l.list][f]
+		have, other := r.mapTypes[l.list][f], t.mapTypes[l.list][f]
+		switch {
+		case l.plain[f]:
+			return fmt.Sprintf("reads %s.%s (%s) both as text and as a list", l.name, f, t.at(start))
+		case have != "" && have != typ, other != "" && other != typ:
+			return fmt.Sprintf("loops over %s.%s (%s) reading other fields from its items than another loop does", l.name, f, t.at(start))
+		case read && have == "":
+			return fmt.Sprintf("loops over %s.%s (%s), where another task reads it as text", l.name, f, t.at(start))
+		}
+	}
+	for f := range l.fields {
+		if l.types[f] == "" && (r.mapTypes[l.list][f] != "" || t.mapTypes[l.list][f] != "") {
+			return fmt.Sprintf("reads %s.%s (%s) as text, where another loop walks it as a list", l.name, f, t.at(start))
+		}
+	}
 	t.mapUse[l.list] = mergeFields(t.mapUse[l.list], l.fields)
+	t.mapTypes = mergeTypes(t.mapTypes, l.list, l.types)
 	return ""
+}
+
+// endNested checks {% for s in item.field %} once its body is read, as
+// endLoop does a loop over a default: in every item the role sets, field
+// has to be a list, of plain values when the loop prints s whole and of
+// maps when it reads s's fields, which every one of them has unless the
+// read is optional. field is then read like any other: every item needs
+// it unless an if tests it's defined. Its type goes to the parent, for
+// the default's variable. A list from a caller of another type, such as
+// text, which Jinja would walk letter by letter, fails the type.
+func (t *tmplParse) endNested(l *tmplLoop, start int) string {
+	r, p := t.in.role, l.parent
+	items, ok := r.nestedItems(p.list, l.field)
+	if !ok {
+		return fmt.Sprintf("loops over %s (%s), which an item of %q sets to something other than a list", l.list, t.at(start), p.list)
+	}
+	var typ string
+	switch {
+	case l.whole && len(l.fields) > 0:
+		return fmt.Sprintf("prints the item of a loop over %s (%s) whole and reads its fields", l.list, t.at(start))
+	case len(l.fields) == 0:
+		for _, it := range items {
+			if _, _, why := plainValue(it); why != "" {
+				return fmt.Sprintf("loops over %s (%s), where an item of %q has a value in it that is %s", l.list, t.at(start), p.list, why)
+			}
+		}
+		typ = "list(string)"
+	default:
+		var attrs []string
+		for _, f := range slices.Sorted(maps.Keys(l.fields)) {
+			if l.fields[f] != nil {
+				attrs = append(attrs, f+" = optional(string)")
+				continue
+			}
+			attrs = append(attrs, f+" = string")
+			for _, it := range items {
+				if mapping(it)[f] == nil {
+					return fmt.Sprintf("reads %s.%s (%s), which an item of %s in %q doesn't have, so Ansible would stop there", l.name, f, t.at(start), l.list, p.list)
+				}
+			}
+		}
+		typ = "list(object({ " + strings.Join(attrs, ", ") + " }))"
+	}
+	if old := p.types[l.field]; old != "" && old != typ {
+		return fmt.Sprintf("loops over %s (%s) reading other fields from its items than another loop does", l.list, t.at(start))
+	}
+	p.types[l.field] = typ
+	t.read(p, l.field, false)
+	return ""
+}
+
+// mergeTypes adds the types of the list fields read from the list of maps
+// k to m.
+func mergeTypes(m map[string]map[string]string, k string, types map[string]string) map[string]map[string]string {
+	if len(types) == 0 {
+		return m
+	}
+	if m == nil {
+		m = map[string]map[string]string{}
+	}
+	if m[k] == nil {
+		m[k] = map[string]string{}
+	}
+	maps.Copy(m[k], types)
+	return m
 }
 
 // loop reads a for over a list default of plain values or of maps.
@@ -666,12 +822,23 @@ func (t *tmplParse) loop(head string, start int) (*tmplNode, string) {
 	if m == nil {
 		return nil, fmt.Sprintf("uses {%% for %s %%} (%s), which the converter can't translate yet; it takes only for x in a list default", head, t.at(start))
 	}
-	v, list := m[1], m[2]
-	if _, ok := r.lists[list]; !ok && r.maps[list] == nil || has(t.in.vars, list) {
+	v, list, field := m[1], m[2], m[3]
+	if _, ok := r.lists[list]; field == "" && (!ok && r.maps[list] == nil || has(t.in.vars, list)) {
 		return nil, fmt.Sprintf("loops over %q (%s), which isn't a list default of plain values or of maps of them", list, t.at(start))
 	}
-	if v == "loop" || has(t.in.vars, v) || r.defaults[v] != nil || r.lists[v] != nil || r.maps[v] != nil || t.names[v] != "" || strings.HasPrefix(v, "if_") || strings.HasPrefix(v, "sha1_") || strings.HasPrefix(v, "indent_") || t.loopNamed(v) != nil {
+	if v == "loop" || has(t.in.vars, v) || r.defaults[v] != nil || r.lists[v] != nil || r.maps[v] != nil || r.factDefaults[v].expr != "" || t.names[v] != "" || strings.HasPrefix(v, "if_") || strings.HasPrefix(v, "sha1_") || strings.HasPrefix(v, "indent_") || t.loopNamed(v) != nil {
 		return nil, fmt.Sprintf("loops with a variable named %q (%s), which hides another name", v, t.at(start))
+	}
+	if field != "" {
+		// A field of an enclosing loop's item: see endNested.
+		p := t.loopNamed(list)
+		if p == nil || p.parent != nil {
+			return nil, fmt.Sprintf("uses {%% for %s %%} (%s), which the converter can't translate yet; it takes a field only of the item of a loop over a list default", head, t.at(start))
+		}
+		if why := t.fieldOK(p, field, start); why != "" {
+			return nil, why
+		}
+		return &tmplNode{loopVar: v, list: list + "." + field}, ""
 	}
 	t.names[list] = r.ref(list)
 	return &tmplNode{loopVar: v, list: list}, ""
@@ -731,7 +898,7 @@ func (t *tmplParse) itemAtom(cond string) string {
 		t.read(l, m[2], true)
 		return ref + map[bool]string{true: " == null", false: " != null"}[m[3] != ""]
 	}
-	if t.in.role.mapFieldNumber(l.list, m[2]) {
+	if t.fieldNumber(l, m[2]) || t.textRead(l, m[2], 0) != "" {
 		return ""
 	}
 	t.read(l, m[2], false)

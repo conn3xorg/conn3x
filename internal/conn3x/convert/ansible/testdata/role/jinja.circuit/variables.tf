@@ -215,6 +215,128 @@ variable "jinja_text" {
   }
 }
 
+variable "nginx_worker_connections" {
+  type        = string
+  default     = "1024"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_multi_accept" {
+  type        = string
+  default     = "off"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_error_log" {
+  type        = string
+  default     = "/var/log/nginx/error.log warn"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_access_log" {
+  type        = string
+  default     = "/var/log/nginx/access.log main buffer=16k flush=2m"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_sendfile" {
+  type        = string
+  default     = "on"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_tcp_nopush" {
+  type        = string
+  default     = "on"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_tcp_nodelay" {
+  type        = string
+  default     = "on"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_keepalive_timeout" {
+  type        = string
+  default     = "75"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_keepalive_requests" {
+  type        = string
+  default     = "600"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_server_tokens" {
+  type        = string
+  default     = "on"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_client_max_body_size" {
+  type        = string
+  default     = "64m"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_server_names_hash_bucket_size" {
+  type        = string
+  default     = "64"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_proxy_cache_path" {
+  type        = string
+  default     = ""
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_extra_conf_options" {
+  type        = string
+  default     = ""
+  description = "From the role's defaults/main.yml."
+}
+
+variable "nginx_extra_http_options" {
+  type        = string
+  default     = ""
+  description = "From the role's defaults/main.yml."
+  validation {
+    condition     = length(regexall("[\\r\\v\\f\\x1c-\\x1e\\x{85}\\x{2028}\\x{2029}]", var.nginx_extra_http_options)) == 0
+    error_message = "nginx_extra_http_options can't have a line separator other than \\n, such as \\r: a template indents it, and Jinja's indent starts a line at each of them, which Conn3x doesn't."
+  }
+}
+
+variable "nginx_log_format" {
+  type        = string
+  default     = "'$remote_addr - $remote_user [$time_local] \"$request\" '\n'$status $body_bytes_sent \"$http_referer\" '\n'\"$http_user_agent\" \"$http_x_forwarded_for\"'"
+  description = "From the role's defaults/main.yml."
+  validation {
+    condition     = length(regexall("[\\r\\v\\f\\x1c-\\x1e\\x{85}\\x{2028}\\x{2029}]", var.nginx_log_format)) == 0
+    error_message = "nginx_log_format can't have a line separator other than \\n, such as \\r: a template indents it, and Jinja's indent starts a line at each of them, which Conn3x doesn't."
+  }
+}
+
+variable "jinja_cpu_note" {
+  type        = string
+  default     = null
+  description = "From the role's defaults/main.yml. Left null, each host gets the value Ansible builds from that host's facts."
+}
+
+variable "jinja_cpus" {
+  type        = string
+  default     = null
+  description = "From the role's defaults/main.yml. Left null, each host gets the value Ansible builds from that host's facts."
+}
+
+variable "nginx_worker_processes" {
+  type        = string
+  default     = null
+  description = "From the role's defaults/main.yml. Left null, each host gets the value Ansible builds from that host's facts."
+}
+
 variable "jinja_list" {
   type        = list(string)
   default     = ["one", "two"]
@@ -247,8 +369,40 @@ variable "jinja_ups" {
   description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it."
 }
 
+variable "nginx_upstreams" {
+  type        = list(object({ keepalive = optional(string), name = string, servers = list(string), strategy = optional(string) }))
+  default     = []
+  description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it."
+}
+
+variable "jinja_pools" {
+  type = list(object({ hosts = list(string), members = list(object({ addr = string, port = optional(string) })), name = string, tags = optional(list(string)) }))
+  default = [{
+    hosts = ["a.example", "b.example weight=3", "8080"]
+    members = [{
+      addr = "10.0.0.1"
+      port = "80"
+      }, {
+      addr = "10.0.0.2"
+    }]
+    name = "one"
+    tags = ["x"]
+    }, {
+    hosts   = []
+    members = []
+    name    = "two"
+  }]
+  description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it."
+}
+
 variable "jinja_user" {
   type        = string
   default     = null
   description = "Set by the caller; otherwise __jinja_user from vars/<family>.yml, for each host's family."
+}
+
+variable "nginx_user" {
+  type        = string
+  default     = null
+  description = "Set by the caller; otherwise __nginx_user from vars/<family>.yml, for each host's family."
 }

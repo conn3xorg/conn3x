@@ -53,9 +53,28 @@ Then run `conn3x init` and `conn3x apply`.
 | `jinja_secret` | `"s3cret"` |
 | `jinja_note` | `"note"` |
 | `jinja_text` | `"'one' 'two'\n\n'three'"` |
+| `nginx_worker_connections` | `"1024"` |
+| `nginx_multi_accept` | `"off"` |
+| `nginx_error_log` | `"/var/log/nginx/error.log warn"` |
+| `nginx_access_log` | `"/var/log/nginx/access.log main buffer=16k flush=2m"` |
+| `nginx_sendfile` | `"on"` |
+| `nginx_tcp_nopush` | `"on"` |
+| `nginx_tcp_nodelay` | `"on"` |
+| `nginx_keepalive_timeout` | `"75"` |
+| `nginx_keepalive_requests` | `"600"` |
+| `nginx_server_tokens` | `"on"` |
+| `nginx_client_max_body_size` | `"64m"` |
+| `nginx_server_names_hash_bucket_size` | `"64"` |
+| `nginx_proxy_cache_path` | `""` |
+| `nginx_extra_conf_options` | `""` |
+| `nginx_extra_http_options` | `""` |
+| `nginx_log_format` | `"'$remote_addr - $remote_user [$time_local] \"$request\" '\n'$status $body_bytes_sent \"$http_referer\" '\n'\"$http_user_agent\" \"$http_x_forwarded_for\"'"` |
 
 These take each host's OS family's value from the role's `vars/` unless you set them:
 
 | Name | Debian and Ubuntu | Red Hat family |
 | --- | --- | --- |
 | `jinja_user` | `www-data` | `nginx` |
+| `nginx_user` | `www-data` | `nginx` |
+
+These are built on each host from its facts, as Ansible builds them, unless you set them: `jinja_cpu_note`, `jinja_cpus`, `nginx_worker_processes`. processor_vcpus is counted from the host's /proc/cpuinfo at plan time, as Ansible counts it, so the host has to be up then.

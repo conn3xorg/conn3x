@@ -1,0 +1,4 @@
+vendor_id       : IBM/S390
+# processors    : 4
+bogomips per cpu: 3241.00
+max thread id   : 1

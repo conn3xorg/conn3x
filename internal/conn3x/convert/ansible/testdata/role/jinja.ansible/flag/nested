@@ -1,0 +1,5 @@
+pool p
+  host h1;
+  member x:8000
+up app srv1.example.com srv2.example.com weight=3
+up b

@@ -1,0 +1,9 @@
+processor	: 0
+vendor_id	: GenuineIntel
+model name	: Example CPU
+physical id	: 0
+siblings	: 1
+core id		: 0
+cpu cores	: one
+flags		: fpu vme de
+

@@ -1,0 +1,8 @@
+pool one
+  host a.example;
+  host b.example weight=3;
+  host 8080;
+  member 10.0.0.1:80
+  member 10.0.0.2:8000
+  tag x
+pool two

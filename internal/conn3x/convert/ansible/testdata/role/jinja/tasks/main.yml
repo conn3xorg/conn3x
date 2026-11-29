@@ -7,6 +7,11 @@
     jinja_user: "{{ __jinja_user }}"
   when: jinja_user is not defined
 
+- name: Define nginx_user
+  set_fact:
+    nginx_user: "{{ __nginx_user }}"
+  when: nginx_user is not defined
+
 - name: Directory
   file:
     path: /tmp/jinja
@@ -77,3 +82,18 @@
   template:
     src: family.j2
     dest: /tmp/jinja/family
+
+- name: Facts
+  template:
+    src: cpu.j2
+    dest: /tmp/jinja/cpu
+
+- name: Nested loops
+  template:
+    src: nested.j2
+    dest: /tmp/jinja/nested
+
+- name: geerlingguy.nginx's nginx.conf
+  template:
+    src: nginx.conf.j2
+    dest: /tmp/jinja/nginx.conf

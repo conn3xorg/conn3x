@@ -16,6 +16,8 @@ circuit "jinja" {
 
   # Task "Define jinja_user" (tasks/main.yml line 5) defaults jinja_user to __jinja_user from vars/<family>.yml: it's a variable the caller can set, and the steps below use the family's value when it's null.
 
+  # Task "Define nginx_user" (tasks/main.yml line 10) defaults nginx_user to __nginx_user from vars/<family>.yml: it's a variable the caller can set, and the steps below use the family's value when it's null.
+
   step "directory" {
     directory {
       path = "/tmp/jinja"
@@ -209,6 +211,68 @@ circuit "jinja" {
       }
     }
   }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "facts" {
+    template {
+      source      = "${path.module}/templates/cpu.tftpl"
+      destination = "/tmp/jinja/cpu"
+      vars = {
+        jinja_cpu_note         = var.jinja_cpu_note != null ? var.jinja_cpu_note : "cpus ${nonsensitive(chomp(data.conn3x_command.ansible_processor_vcpus[each.key].stdout))} $${x} %%{y} \\ \"q\""
+        jinja_cpus             = var.jinja_cpus != null ? var.jinja_cpus : "${nonsensitive(chomp(data.conn3x_command.ansible_processor_vcpus[each.key].stdout))}"
+        nginx_worker_processes = var.nginx_worker_processes != null ? var.nginx_worker_processes : "\"${nonsensitive(chomp(data.conn3x_command.ansible_processor_vcpus[each.key].stdout))}\""
+      }
+    }
+  }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "nested_loops" {
+    template {
+      source      = "${path.module}/templates/nested.tftpl"
+      destination = "/tmp/jinja/nested"
+      vars = {
+        jinja_pools     = var.jinja_pools
+        nginx_upstreams = var.nginx_upstreams
+      }
+    }
+  }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "geerlingguy_nginx_s_nginx_conf" {
+    template {
+      source      = "${path.module}/templates/nginx.conf.tftpl"
+      destination = "/tmp/jinja/nginx.conf"
+      vars = {
+        if_10                               = var.nginx_extra_conf_options != ""
+        if_44                               = var.nginx_proxy_cache_path != ""
+        if_53                               = var.nginx_extra_http_options != ""
+        if_75                               = { debian = true, redhat = false }[local.os_family[each.key]]
+        indent_nginx_extra_http_options_4   = join("\n", [for i, l in split("\n", var.nginx_extra_http_options) : i > 0 && l != "" ? "    ${l}" : l])
+        indent_nginx_log_format_23          = join("\n", [for i, l in split("\n", var.nginx_log_format) : i > 0 && l != "" ? "                       ${l}" : l])
+        nginx_access_log                    = var.nginx_access_log
+        nginx_client_max_body_size          = var.nginx_client_max_body_size
+        nginx_conf_path                     = "/etc/nginx/conf.d"
+        nginx_error_log                     = var.nginx_error_log
+        nginx_extra_conf_options            = var.nginx_extra_conf_options
+        nginx_keepalive_requests            = var.nginx_keepalive_requests
+        nginx_keepalive_timeout             = var.nginx_keepalive_timeout
+        nginx_mime_file_path                = "/etc/nginx/mime.types"
+        nginx_multi_accept                  = var.nginx_multi_accept
+        nginx_pidfile                       = { debian = "/run/nginx.pid", redhat = "/var/run/nginx.pid" }[local.os_family[each.key]]
+        nginx_proxy_cache_path              = var.nginx_proxy_cache_path
+        nginx_sendfile                      = var.nginx_sendfile
+        nginx_server_names_hash_bucket_size = var.nginx_server_names_hash_bucket_size
+        nginx_server_tokens                 = var.nginx_server_tokens
+        nginx_tcp_nodelay                   = var.nginx_tcp_nodelay
+        nginx_tcp_nopush                    = var.nginx_tcp_nopush
+        nginx_upstreams                     = var.nginx_upstreams
+        nginx_user                          = var.nginx_user != null ? var.nginx_user : { debian = "www-data", redhat = "nginx" }[local.os_family[each.key]]
+        nginx_vhost_path                    = { debian = "/etc/nginx/sites-enabled", redhat = "/etc/nginx/conf.d" }[local.os_family[each.key]]
+        nginx_worker_connections            = var.nginx_worker_connections
+        nginx_worker_processes              = var.nginx_worker_processes != null ? var.nginx_worker_processes : "\"${nonsensitive(chomp(data.conn3x_command.ansible_processor_vcpus[each.key].stdout))}\""
+      }
+    }
+  }
 }
 
 # Each host's OS family, for the values the role loads per family. A host
@@ -242,4 +306,81 @@ locals {
     rhel   = "redhat", rocky = "redhat", almalinux = "redhat", fedora = "redhat",
   }
   os_family = { for name, h in var.hosts : name => try(local.os_families[h.os], data.conn3x_host.facts[name].os_family) }
+}
+
+# Each host's processor_vcpus, counted from /proc/cpuinfo as Ansible's
+# fact gathering counts it, which can differ from nproc. Read at plan time,
+# so the host has to be up then.
+data "conn3x_command" "ansible_processor_vcpus" {
+  for_each = var.hosts
+  command  = <<-EOT
+[ -r /proc/cpuinfo ] || { echo "/proc/cpuinfo can't be read, so Ansible has no processor_vcpus" >&2; exit 1; }
+xen=0
+if [ -e /proc/xen ]; then
+  xen=1
+elif [ -r /sys/hypervisor/type ]; then
+  if LC_ALL=C grep -q '[^[:print:][:blank:]]' /sys/hypervisor/type; then echo "/sys/hypervisor/type has bytes the probe doesn't read as Ansible does" >&2; exit 1; fi
+  if [ "$(LC_ALL=C awk 'NF { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); print; exit }' /sys/hypervisor/type)" = xen ]; then xen=1; fi
+fi
+if LC_ALL=C grep -q '[^[:print:][:blank:]]' /proc/cpuinfo; then echo "/proc/cpuinfo has bytes the probe doesn't read as Ansible does" >&2; exit 1; fi
+LC_ALL=C awk -v xen="$xen" -v arch="$(uname -m)" '
+function strip(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function num(s) { if (s !~ /^[0-9]+$/) { print "/proc/cpuinfo has " key ": " s ", which Ansible cannot read as a number" > "/dev/stderr"; bad = 1; exit 1 } return s + 0 }
+function pyround(a, b,   q, r) { q = int(a / b); r = a - q * b; if (2 * r > b || 2 * r == b && q % 2 == 1) q++; return q }
+BEGIN { physid = SUBSEP; coreid = SUBSEP }
+{
+  p = index($0, ":")
+  if (p) { key = strip(substr($0, 1, p - 1)); val = strip(substr($0, p + 1)) } else { key = strip($0); val = "" }
+  if (xen && key == "flags" && index(val, "vme") == 0) pv = 1
+  if (key == "model name" || key == "Processor" || key == "vendor_id" || key == "cpu" || key == "Vendor" || key == "processor") {
+    if (key == "vendor_id") vendor++
+    if (key == "model name") model++
+    if (key == "processor") proc++
+    i++
+  } else if (key == "physical id") {
+    physid = val
+    if (!(physid in sockets)) { sockets[physid] = 1; sorder[++ns] = physid }
+  } else if (key == "core id") {
+    coreid = val
+    if (!(coreid in sockets)) { if (!(coreid in cores)) corder[++nc] = coreid; cores[coreid] = 1 }
+  } else if (key == "cpu cores") {
+    if (!(physid in sockets)) sorder[++ns] = physid
+    sockets[physid] = num(val)
+  } else if (key == "siblings") {
+    if (!(coreid in cores)) corder[++nc] = coreid
+    cores[coreid] = num(val)
+  } else if (key == "# processors") zp = num(val)
+  else if (key == "max thread id") zmt = num(val) + 1
+  else if (key == "ncpus active") i = num(val)
+}
+END {
+  if (bad) exit 1
+  if (vendor > 0 && vendor == model) i = vendor
+  if (arch ~ /^(armv|aarch|ppc)/) i = proc
+  if (arch == "s390x") { if (zmt == 0) { print "/proc/cpuinfo has no max thread id, where Ansible divides by it" > "/dev/stderr"; exit 1 } print zp + 0; exit }
+  if (pv) { print i + 0; exit }
+  count = ns ? ns : i
+  c = ns && sockets[sorder[1]] ? sockets[sorder[1]] : 1
+  t = nc ? pyround(cores[corder[1]], c) : pyround(1, c)
+  print t * count * c
+}' /proc/cpuinfo
+EOT
+
+  ssh {
+    host             = try(each.value.address, each.value)
+    port             = try(each.value.port, var.ssh_port)
+    user             = try(each.value.user, var.ssh_user)
+    host_key         = try(each.value.host_key, null)
+    container        = try(each.value.container, null)
+    private_key_file = var.ssh_private_key_file
+    known_hosts_file = var.ssh_known_hosts_file
+    become           = var.ssh_become
+  }
+
+  lifecycle {
+    postcondition {
+      condition     = self.exit_code == 0
+      error_message = "Counting the CPUs in /proc/cpuinfo exited ${self.exit_code} on host ${each.key}, where Ansible would have no processor_vcpus."
+    }
+  }
 }

@@ -3,3 +3,8 @@ __jinja_user: www-data
 jinja_pid: /run/x.pid
 jinja_conf: /etc/x/conf.d
 jinja_vhost: /etc/x/sites-enabled
+nginx_conf_path: /etc/nginx/conf.d
+nginx_mime_file_path: /etc/nginx/mime.types
+nginx_pidfile: /run/nginx.pid
+nginx_vhost_path: /etc/nginx/sites-enabled
+__nginx_user: "www-data"

@@ -1,0 +1,18 @@
+{% for pool in jinja_pools %}
+pool {{ pool.name }}
+{% for h in pool.hosts %}
+  host {{ h }};
+{% endfor %}
+{% for m in pool.members %}
+  member {{ m.addr }}:{{ m.port | default('8000') }}
+{% endfor %}
+{% if pool.tags is defined %}
+{% for t in pool.tags %}
+  tag {{ t }}
+{% endfor %}
+{% endif %}
+{% endfor %}
+{% for up in nginx_upstreams %}
+up {{ up.name }}{% for s in up.servers %} {{ s }}{% endfor %}
+
+{% endfor %}

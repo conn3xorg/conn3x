@@ -1,0 +1,20 @@
+processor	: 0
+BogoMIPS	: 50.00
+Features	: fp asimd
+CPU implementer	: 0x61
+
+processor	: 1
+BogoMIPS	: 50.00
+Features	: fp asimd
+CPU implementer	: 0x61
+
+processor	: 2
+BogoMIPS	: 50.00
+Features	: fp asimd
+CPU implementer	: 0x61
+
+processor	: 3
+BogoMIPS	: 50.00
+Features	: fp asimd
+CPU implementer	: 0x61
+

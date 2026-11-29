@@ -1,0 +1,4 @@
+workers "6";
+cpus 6
+cpus 6 ${x} %{y} \ "q"
+end

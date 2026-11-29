@@ -19,17 +19,20 @@ import (
 )
 
 // Templates with Jinja's if, elif, else, for, block, comments, the fields of
-// a list of maps' items, printed bools, indent and values a vars file sets
-// per family, converted to
+// a list of maps' items, nested loops over their lists, printed bools,
+// indent, values a vars file sets per family and defaults built from
+// processor_vcpus, converted to
 // templatefile syntax, write on the host the bytes ansible-core's template
 // action writes for the same values, kept in testdata/role/jinja.ansible,
-// for each case in jinja.cases.json.
+// for each case in jinja.cases.json. cpu and nginx.conf, geerlingguy.nginx's,
+// print the host's processor_vcpus, so Ansible renders those on the host
+// itself, from the facts it gathers there.
 func TestConvertRoleTemplates(t *testing.T) {
 	_, here, _, _ := runtime.Caller(0)
 	roles := filepath.Join(filepath.Dir(here), "..", "..", "internal", "conn3x", "convert", "ansible", "testdata", "role")
 	h := startHost(t, "rocky10")
 	w := newWorkdir(t, "convert_template")
-	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 16 tasks.") {
+	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 20 tasks.") {
 		t.Fatalf("convert:\n%s", out)
 	}
 	b, err := os.ReadFile(filepath.Join(roles, "jinja.cases.json"))
@@ -40,6 +43,16 @@ func TestConvertRoleTemplates(t *testing.T) {
 	if err := json.Unmarshal(b, &cases); err != nil {
 		t.Fatal(err)
 	}
+	// ansible-core 2.22 runs on Python 3.13 or later.
+	h.exec("", "dnf", "-y", "-q", "install", "python3.14", "python3.14-pip")
+	h.exec("", "python3.14", "-m", "venv", "/opt/ansible")
+	h.exec("", "/opt/ansible/bin/pip", "install", "-q", "ansible-core==2.22.0")
+	h.exec("", "mkdir", "/root/r")
+	for _, p := range []string{"jinja", "jinja.cases.json", "jinja.gen.py"} {
+		run(t, "podman", "cp", filepath.Join(roles, p), h.container+":/root/r/"+p)
+	}
+	h.exec("", "env", "LC_ALL=C.UTF-8", "/opt/ansible/bin/python", "-I", "/root/r/jinja.gen.py", "/root/r/jinja", "/root/r/out", "--host-facts")
+	onHost := map[string]bool{"cpu": true, "nginx.conf": true}
 	type vars struct{ Port, Key, KnownHosts, Extra string }
 	initDone := false
 	for _, name := range slices.Sorted(func(yield func(string) bool) {
@@ -84,6 +97,9 @@ func TestConvertRoleTemplates(t *testing.T) {
 			want, err := os.ReadFile(filepath.Join(roles, "jinja.ansible", name, f.Name()))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if onHost[f.Name()] {
+				want = []byte(h.exec("", "cat", "/root/r/out/"+name+"/"+f.Name()))
 			}
 			if got := h.exec("", "cat", "/tmp/jinja/"+f.Name()); got != string(want) {
 				t.Errorf("case %s: /tmp/jinja/%s is\n%q\nAnsible wrote\n%q", name, f.Name(), got, want)

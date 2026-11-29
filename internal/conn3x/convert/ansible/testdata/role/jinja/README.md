@@ -9,10 +9,12 @@ action wrote for the same values, kept in `../jinja.ansible/<case>/`.
 ## Where the templates come from
 
 `templates/constructs.j2`, `ending.j2`, `only.j2`, `alone.j2`, `items.j2`,
-`blocks.j2`, `bools.j2`, `lonebool.j2`, `indent.j2` and `family.j2`, and
-`vars/`, were written for these tests. `family.j2` reads values that
+`blocks.j2`, `bools.j2`, `lonebool.j2`, `indent.j2`, `family.j2`, `cpu.j2`
+and `nested.j2`, and `vars/`, were written for these tests. `family.j2` reads values that
 `vars/<family>.yml` sets; the Ansible output has it rendered with each
-family's values, the Debian one as `family.debian`. The others are copied unchanged from roles by Jeff Geerling,
+family's values, the Debian one as `family.debian`. `cpu.j2` and
+`nginx.conf.j2` print defaults built from `processor_vcpus`, which the
+Ansible output has as 6. The others are copied unchanged from roles by Jeff Geerling,
 under the MIT License (Copyright (c) 2017 Jeff Geerling):
 
 | Template | Role | Commit |
@@ -20,8 +22,11 @@ under the MIT License (Copyright (c) 2017 Jeff Geerling):
 | `templates/exports.j2` | [geerlingguy/ansible-role-nfs](https://github.com/geerlingguy/ansible-role-nfs) | `10ad748c3141877b5ed43c7b4ee6322a83cff779` |
 | `templates/varnish.params.j2` | [geerlingguy/ansible-role-varnish](https://github.com/geerlingguy/ansible-role-varnish) | `b65e8a00338d3c8cc3d6d1af4ff9bb3783b7671c` |
 | `templates/opcache.ini.j2` | [geerlingguy/ansible-role-php](https://github.com/geerlingguy/ansible-role-php) | `a7e6e363d3541726458494335f5a8087e3647f98` |
+| `templates/nginx.conf.j2` | [geerlingguy/ansible-role-nginx](https://github.com/geerlingguy/ansible-role-nginx) | `5ff0b235006390a0d5666fd4cce7477410982cdf` |
 
-The defaults for them in `defaults/main.yml` are those roles' defaults.
+The defaults for them in `defaults/main.yml` are those roles' defaults, and
+the nginx values in `vars/` and the task that sets `nginx_user` are that
+role's too.
 
 ## Making the Ansible output again
 
@@ -33,7 +38,9 @@ python3 -I jinja.gen.py "$PWD/jinja" "$PWD/jinja.ansible"
 ```
 
 It runs `ansible-playbook` against localhost with a local connection and
-writes only under `jinja.ansible/`.
+writes only under `jinja.ansible/`. With `--host-facts` after the two
+paths, it gathers the host's facts instead of setting `processor_vcpus` to
+6; the e2e test runs it that way on its host.
 
 ## The MIT License
 

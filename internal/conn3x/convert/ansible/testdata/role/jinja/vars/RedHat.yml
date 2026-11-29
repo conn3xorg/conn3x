@@ -4,3 +4,8 @@ jinja_pid: /var/run/x.pid
 jinja_conf: /etc/x/conf.d
 jinja_vhost: /etc/x/conf.d
 jinja_zend: ""
+nginx_conf_path: /etc/nginx/conf.d
+nginx_mime_file_path: /etc/nginx/mime.types
+nginx_pidfile: /var/run/nginx.pid
+nginx_vhost_path: /etc/nginx/conf.d
+__nginx_user: "nginx"
