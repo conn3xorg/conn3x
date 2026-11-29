@@ -55,3 +55,5 @@ When you delete a `download` step, `on_remove` decides what happens on the host.
 ## From Ansible
 
 `conn3x convert ansible` turns `get_url` tasks with a `sha256:` checksum into `download` steps, with `mode`, `owner` and `group`. A task without a SHA-256 checksum stays a TODO, since Conn3x downloads only what it can verify. `headers` carry over, except a credential such as `Authorization`, `Cookie` or a header named like a token or key: that gets a TODO to set it in `headers_wo` from a secret, and its value isn't copied. `unredirected_headers` is dropped with a note, since a download step never sends its headers to another origin.
+
+In Ansible, `get_url` with a `dest` that is an existing directory on the host saves the file inside it, under the name the server gives, or else the one in the URL. A `download` step always writes the file at `dest` itself, so give a converted task's `dest` as the file's full path. A later task that reads the registered `.dest` gets that same path, and a `dest` ending in `/` stays a TODO.

@@ -82,6 +82,24 @@ func TestRegisterReads(t *testing.T) {
 			review: map[string]string{"Install.": "registers pkg_result, which tasks/main.yml line 8 reads as pkg_result is defined and pkg_result.changed inside a set_fact; a set_fact's value is fixed when Conn3x plans"},
 		},
 		{
+			// A debug: var= read doesn't count, so the reason names the
+			// set_fact after it, not the debug.
+			name: "debug read before a read the converter can't follow",
+			files: map[string]string{"tasks/main.yml": `
+- name: Install.
+  package:
+    name: example
+  register: pkg_result
+- name: Show.
+  debug:
+    var: pkg_result
+- name: Remember.
+  set_fact:
+    installed_now: "{{ pkg_result is defined and pkg_result.changed }}"
+`},
+			review: map[string]string{"Install.": "registers pkg_result, which tasks/main.yml line 11 reads as pkg_result is defined and pkg_result.changed inside a set_fact"},
+		},
+		{
 			name: "find register looped over",
 			files: map[string]string{"tasks/main.yml": `
 - name: Find.
