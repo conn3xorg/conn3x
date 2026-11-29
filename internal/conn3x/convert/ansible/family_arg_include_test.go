@@ -52,3 +52,113 @@ func TestFamilyArgUnfollowedIncludeSetsName(t *testing.T) {
 		}
 	})
 }
+
+func TestFamilyArgLiteralIncludeOnlyBlocksChangedValue(t *testing.T) {
+	const tasks = `- name: Load OS vars
+  include_vars: "{{ ansible_os_family }}.yml"
+- name: Load literal override
+  include_vars: custom.yml
+  when: site_condition
+- name: Install
+  package: {name: "{{ web_pkg }}"}
+`
+	base := map[string]string{
+		"defaults/main.yml": "",
+		"vars/main.yml":     "",
+		"vars/Debian.yml":   "web_pkg: shared\n",
+		"vars/RedHat.yml":   "web_pkg: shared\n",
+		"tasks/main.yml":    tasks,
+	}
+
+	t.Run("same value is safe", func(t *testing.T) {
+		files := map[string]string{}
+		for k, v := range base {
+			files[k] = v
+		}
+		files["vars/custom.yml"] = "web_pkg: shared\n"
+		res, err := ConvertRole(writeRole(t, files))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, review := range res.Review {
+			if review.Task == "Install" {
+				t.Errorf("review %+v, want Install converted when the include preserves the value", res.Review)
+			}
+		}
+		if !strings.Contains(string(res.Files["main.circuit.hcl"]), "shared") {
+			t.Errorf("review %+v, want package name to convert:\n%s", res.Review, res.Files["main.circuit.hcl"])
+		}
+	})
+
+	t.Run("different value is refused", func(t *testing.T) {
+		files := map[string]string{}
+		for k, v := range base {
+			files[k] = v
+		}
+		files["vars/Debian.yml"] = "web_pkg: apache2\n"
+		files["vars/RedHat.yml"] = "web_pkg: httpd\n"
+		files["vars/custom.yml"] = "web_pkg: nginx\n"
+		res, err := ConvertRole(writeRole(t, files))
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := false
+		for _, review := range res.Review {
+			refused = refused || (review.Task == "Install" && strings.Contains(review.Reason, "tasks/main.yml:3"))
+		}
+		if !refused {
+			t.Errorf("review %+v, want Install refused for custom.yml", res.Review)
+		}
+	})
+
+	t.Run("known condition limits the applicable distributions", func(t *testing.T) {
+		files := map[string]string{}
+		for k, v := range base {
+			files[k] = v
+		}
+		files["tasks/main.yml"] = strings.Replace(tasks,
+			"  when: site_condition\n", "  when:\n    - ansible_facts.distribution == 'Amazon'\n    - ansible_facts.distribution_major_version == 'NA'\n  tags: always\n", 1)
+		files["vars/Debian.yml"] = "web_pkg: apache2\n"
+		files["vars/RedHat.yml"] = "web_pkg: httpd\n"
+		files["vars/AmazonLinux.yml"] = "web_pkg: httpd\n"
+		res, err := ConvertRole(writeRole(t, files))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, review := range res.Review {
+			if review.Task == "Install" {
+				t.Errorf("review %+v, want unsupported Amazon condition to leave Debian and Red Hat values unchanged", res.Review)
+			}
+		}
+	})
+}
+
+func TestHandlerChecksIncludesAfterNotifyingTask(t *testing.T) {
+	files := map[string]string{
+		"defaults/main.yml": "",
+		"vars/main.yml":     "",
+		"vars/Debian.yml":   "web_service: apache2\n",
+		"vars/RedHat.yml":   "web_service: httpd\n",
+		"tasks/main.yml": `- name: Load OS vars
+  include_vars: "{{ ansible_os_family }}.yml"
+- name: Run check
+  copy: {dest: /tmp/checked, content: ready}
+  notify: Restart web
+- name: Load runtime vars
+  include_vars: "{{ selected }}.yml"
+`,
+		"handlers/main.yml": `- name: Restart web
+  service: {name: "{{ web_service }}", state: restarted}
+`,
+	}
+	res, err := ConvertRole(writeRole(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, review := range res.Review {
+		if review.Task == "Restart web" && strings.Contains(review.Reason, "tasks/main.yml:6") {
+			return
+		}
+	}
+	t.Errorf("review %+v, want handler refused for the later include_vars", res.Review)
+}

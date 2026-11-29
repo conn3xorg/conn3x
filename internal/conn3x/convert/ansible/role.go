@@ -492,7 +492,10 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 		if _, is, ok := c.readInclude(t.node); is && !ok {
 			r.varsComplete = false
 			r.unfollowedVars = append(r.unfollowedVars, t)
-			r.unfollowedAt = append(r.unfollowedAt, unfollowedInclude{at: fmt.Sprintf("%s:%d", t.file, t.node.Line), pos: i})
+			unfollowed := c.unfollowedInclude(t.node)
+			unfollowed.at = fmt.Sprintf("%s:%d", t.file, t.node.Line)
+			unfollowed.pos = i
+			r.unfollowedAt = append(r.unfollowedAt, unfollowed)
 		}
 	}
 	for _, kv := range later {
@@ -860,22 +863,63 @@ var identifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // unfollowedInclude is an include_vars the converter doesn't follow: at is
 // file:line, and pos its place in the role's flattened task order.
 type unfollowedInclude struct {
-	at  string
-	pos int
+	at        string
+	pos       int
+	values    map[string]includeValue
+	knownFile bool
+	when      []hostTest
+	whenKnown bool
+}
+
+type includeValue struct {
+	value string
+	ok    bool
 }
 
 // unfollowedBefore lists the unfollowed include_vars that run before task,
 // the only ones that can set a value the task reads. A task the flattened
 // order doesn't know gets all of them.
-func (r *role) unfollowedBefore(task *yaml.Node) []string {
+func (r *role) unfollowedValueChanges(task *yaml.Node, family osFamily, name, value string) []string {
 	pos, known := r.flatAt[task]
 	var out []string
 	for _, u := range r.unfollowedAt {
-		if !known || u.pos < pos {
-			out = append(out, u.at)
+		if known && u.pos >= pos || !u.appliesTo(family) {
+			continue
 		}
+		if task != nil && !u.knownFile && r.gapTrusted(name) {
+			continue
+		}
+		if u.knownFile {
+			if loaded, sets := u.values[name]; !sets {
+				continue
+			} else if loaded.ok && loaded.value == value {
+				continue
+			}
+		}
+		out = append(out, u.at)
 	}
 	return out
+}
+
+func (u unfollowedInclude) appliesTo(family osFamily) bool {
+	if !u.whenKnown {
+		return true
+	}
+	for _, distribution := range familyDistributions[family.ansible] {
+		for _, version := range osVersions[distribution] {
+			applies := true
+			for _, test := range u.when {
+				if !test.holds(family.ansible, distribution, version) {
+					applies = false
+					break
+				}
+			}
+			if applies {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // gapTrusted reports whether an axis entry without src means Ansible has no
