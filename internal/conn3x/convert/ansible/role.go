@@ -1023,7 +1023,7 @@ func mapList(n *yaml.Node) ([]map[string]string, bool) {
 		item := map[string]string{}
 		for _, kv := range pairs(e) {
 			v, _, why := plainValue(kv[1])
-			if why != "" || !identifier.MatchString(kv[0].Value) {
+			if why != "" || !identifier.MatchString(kv[0].Value) || yaml11NotText(kv[0]) {
 				return nil, false
 			}
 			item[kv[0].Value] = v
@@ -1031,6 +1031,23 @@ func mapList(n *yaml.Node) ([]map[string]string, bool) {
 		items = append(items, item)
 	}
 	return items, true
+}
+
+// yaml11NotText reports whether an unquoted key is one PyYAML, which
+// Ansible loads YAML with, resolves to a bool or null under YAML 1.1, as
+// on: becomes True. The converter reads YAML 1.2, where it stays text, so
+// item.on would read a field that, in Ansible, isn't there. y and n go
+// further than PyYAML's resolver, which leaves them text; refusing them
+// is the safe side.
+func yaml11NotText(k *yaml.Node) bool {
+	if k.Style != 0 {
+		return false
+	}
+	switch strings.ToLower(k.Value) {
+	case "y", "n", "yes", "no", "true", "false", "on", "off", "null", "~":
+		return true
+	}
+	return false
 }
 
 // mapFieldNumber is whether an item of the list of maps k has a number

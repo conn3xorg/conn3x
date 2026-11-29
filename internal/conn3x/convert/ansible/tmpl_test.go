@@ -167,7 +167,7 @@ func templateReason(t *testing.T, defaults, tmpl string) (string, string) {
 }
 
 func TestTemplateRefuses(t *testing.T) {
-	defaults := "name: web\nflag: true\nitems: [a, b]\nversion: \"1.2\"\nnote: \"x\\n\"\nsites: [{name: a, port: 80}, {alias: b, port: 81}]\nups: []\n"
+	defaults := "name: web\nflag: true\nitems: [a, b]\nversion: \"1.2\"\nnote: \"x\\n\"\nsites: [{name: a, port: 80}, {alias: b, port: 81}]\nups: []\nonitems: [{on: a}, {on: b}]\nquoted: [{\"on\": a}]\n"
 	for _, c := range []struct{ tmpl, want string }{
 		{"{% set x = 1 %}\n", "uses {% set %} (templates/t.j2 line 1)"},
 		{"a\n{% include 'b.j2' %}\n", "uses {% include %} (templates/t.j2 line 2)"},
@@ -179,6 +179,8 @@ func TestTemplateRefuses(t *testing.T) {
 		{"{% for i in items %}x{% else %}y{% endfor %}\n", "uses {% else %}"},
 		{"{% for name in items %}{% endfor %}\n", `loops with a variable named "name"`},
 		{"{% for i in name %}{% endfor %}\n", `loops over "name" (templates/t.j2 line 1), which isn't a list default`},
+		// PyYAML loads the key on as True, so Ansible has no i.on to read.
+		{"{% for i in onitems %}{{ i.on }}\n{% endfor %}x\n", `loops over "onitems" (templates/t.j2 line 1), which isn't a list default`},
 		{"\n\n{% if version is version('1.0', '>=') %}x{% endif %}\n", `tests "version is version('1.0', '>=')" in an if (templates/t.j2 line 3)`},
 		{"{% if name %}x{% elif other %}y{% endif %}\n", `tests "other" in an if`},
 		{"{% if flag %}x\n", "has a {% if %} that doesn't end (templates/t.j2 line 1)"},
