@@ -1,0 +1,14 @@
+---
+- name: Unit that restarts.
+  copy:
+    dest: /etc/systemd/system/hw-on.service
+    content: "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\n"
+    mode: "0644"
+  notify: restart hw-on
+
+- name: Unit whose handler is off.
+  copy:
+    dest: /etc/systemd/system/hw-off.service
+    content: "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\n"
+    mode: "0644"
+  notify: restart hw-off

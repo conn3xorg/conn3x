@@ -429,6 +429,9 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		if when != "" {
 			hb.Body().SetAttributeRaw("when", rawTokens(when))
 		}
+		if mod, args := moduleOf(mapping(h)); droppedSleep(mod, args) {
+			comment(hb.Body(), "Ansible's sleep is dropped: under systemd, which Conn3x acts through, Ansible ignores it too.")
+		}
 		sb := hb.Body().AppendNewBlock("service", nil).Body()
 		for _, a := range attrs {
 			if a.raw != "" {
@@ -669,10 +672,15 @@ func daemonReloadOnly(h *yaml.Node) (string, bool) {
 		}
 	}
 	mod, args := moduleOf(t)
+	delete(args, "_raw") // daemon-reload=true text, read into args too
 	if mod != "systemd" && mod != "systemd_service" || len(args) != 1 {
 		return "", false
 	}
-	v, ok := yamlBool(args["daemon_reload"])
+	d := args["daemon_reload"]
+	if d == nil {
+		d = args["daemon-reload"] // the option's alias
+	}
+	v, ok := yamlBool(d)
 	return scalar(t["name"]), ok && v && scalar(t["name"]) != ""
 }
 
@@ -724,8 +732,13 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 	if _, raw := args["_raw"]; raw {
 		n--
 	}
-	if (mod != "service" && mod != "systemd" && mod != "systemd_service") || action == "" || n != 2 || scalar(args["name"]) == "" {
-		c.issue(cb, hname, h, "is a handler that doesn't restart or reload a service; Conn3x handlers do only that")
+	// The service action hands a systemd host to the systemd module and
+	// drops sleep first, and Conn3x acts only through systemd.
+	if droppedSleep(mod, args) {
+		n--
+	}
+	if why := handlerRefusal(mod, args, action, n); why != "" {
+		c.issue(cb, hname, h, why)
 		return nil, "", ""
 	}
 	act := s("action", action)
@@ -735,6 +748,7 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 	convert := func(vars map[string]string) ([]step, string) {
 		in := c.input(mod, args, vars, nil)
 		in.ignore("state")
+		in.ignore("sleep")
 		svc := []step{{attrs: []attr{s("name", in.str("name")), act}}}
 		if in.problem != "" {
 			return nil, in.problem
@@ -800,6 +814,41 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 		}
 	}
 	return svc[0].attrs, hname, when
+}
+
+// droppedSleep reports whether a handler's sleep is one the service
+// action drops on a systemd host (plugins/action/service.py UNUSED_PARAMS).
+// Ansible templates a task's args before its action runs, so a Jinja one
+// isn't: it could still stop on an undefined name. The systemd module
+// itself refuses sleep.
+func droppedSleep(mod string, args map[string]*yaml.Node) bool {
+	v := args["sleep"]
+	return mod == "service" && v != nil && v.Kind == yaml.ScalarNode && !strings.Contains(v.Value, "{{")
+}
+
+// handlerRefusal is why a handler running mod with args, n of them read,
+// isn't a service restart or reload a Conn3x handler can do, or "".
+func handlerRefusal(mod string, args map[string]*yaml.Node, action string, n int) string {
+	const only = "; Conn3x handlers only restart or reload a service"
+	switch {
+	case mod == "include_tasks" || mod == "import_tasks":
+		return "is a handler that runs other tasks, from " + scalar(args["_raw"]) + scalar(args["file"]) + only
+	case mod != "service" && mod != "systemd" && mod != "systemd_service":
+		return "is a handler that runs " + mod + " rather than restarting or reloading a service" + only
+	case scalar(args["name"]) == "":
+		return "is a handler without a service name" + only
+	case action == "":
+		return fmt.Sprintf("is a handler that sets state to %q rather than restarted or reloaded%s", scalar(args["state"]), only)
+	case n != 2:
+		var extra []string
+		for _, k := range sortedKeys(args) {
+			if k != "name" && k != "state" && k != "_raw" && (k != "sleep" || !droppedSleep(mod, args)) {
+				extra = append(extra, k)
+			}
+		}
+		return "is a handler that also sets " + strings.Join(extra, ", ") + ", which a Conn3x handler can't carry" + only
+	}
+	return ""
 }
 
 // handlerWhen is a role handler's when as a Conn3x handler's: one

@@ -1285,7 +1285,7 @@ func TestRoleHandlerStateFromDefault(t *testing.T) {
 		}
 	}
 	// started isn't something a handler does, so that one stays for review.
-	if !strings.Contains(hcl, `Task "odd" (handlers/main.yml line 3) is a handler that doesn't restart or reload a service`) || strings.Contains(vars, "var.app_odd_state)") {
+	if !strings.Contains(hcl, `Task "odd" (handlers/main.yml line 3) is a handler that sets state to "{{ app_odd_state }}" rather than restarted or reloaded`) || strings.Contains(vars, "var.app_odd_state)") {
 		t.Errorf("odd:\n%s\n%s", hcl, vars)
 	}
 }

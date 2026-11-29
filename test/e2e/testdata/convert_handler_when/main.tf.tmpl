@@ -1,0 +1,7 @@
+module "handlerwhen" {
+  source = "./circuit-handlerwhen"
+
+  hosts                = { box = { address = "127.0.0.1", port = {{.Port}} } }
+  ssh_private_key_file = "{{.Key}}"
+  ssh_known_hosts_file = "{{.KnownHosts}}"
+}

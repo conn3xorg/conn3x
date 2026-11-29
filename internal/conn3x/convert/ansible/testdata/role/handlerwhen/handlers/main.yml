@@ -1,0 +1,17 @@
+---
+- name: reload systemd
+  systemd: daemon-reload=true
+
+- name: restart hw-on
+  service:
+    name: hw-on
+    state: restarted
+    sleep: 5
+  when: hw_on_enabled
+
+- name: restart hw-off
+  service:
+    name: hw-off
+    state: restarted
+    sleep: 5
+  when: hw_off_enabled
