@@ -257,8 +257,7 @@ func (r *role) dropDefined(t map[string]*yaml.Node) string {
 }
 
 // definedWhen is a step's when for a test of whether a name is defined:
-// true or false for one always defined, a test against null for one only
-// the caller sets. A name always defined through the default filter
+// a test against null for one only the caller sets. A name always defined through the default filter
 // reads as the name. "" for any other when.
 func (r *role) definedWhen(n *yaml.Node) string {
 	cond := strings.Join(strings.Fields(n.Value), " ")
@@ -273,9 +272,9 @@ func (r *role) definedWhen(n *yaml.Node) string {
 		return ""
 	}
 	want := (m[2] != "") != (m[3] == "undefined") // true: x must be undefined
+	// A name always defined is settled before a when gets here (see
+	// dropDefined), so only one the caller sets is left to translate.
 	switch k, _ := r.defined(m[1]); k {
-	case definedAlways:
-		return fmt.Sprint(!want)
 	case definedCaller:
 		r.callerCand[m[1]] = true
 		if want {

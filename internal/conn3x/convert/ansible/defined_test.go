@@ -44,6 +44,19 @@ func TestRoleDefinedWhen(t *testing.T) {
 			not:   []string{`step "t"`},
 		},
 		{
+			// It registers its skipped result, which a later task may read,
+			// so it isn't dropped.
+			name:  "a never-running task that registers stays",
+			files: map[string]string{"defaults/main.yml": "home: /opt\n", "tasks/main.yml": "- name: T\n  command: /bin/true\n  register: out\n  when: home is not defined\n"},
+			why:   "home",
+		},
+		{
+			name:  "a default is defined, alone",
+			files: map[string]string{"defaults/main.yml": "home: /opt\n", "tasks/main.yml": task("home is defined")},
+			want:  []string{`step "t"`},
+			not:   []string{"when = false", "converts to nothing"},
+		},
+		{
 			// Precedence: the caller's value beats a role default, but
 			// none undefines it, so is undefined reads false too.
 			name:  "undefined, or not, of a default",
