@@ -258,16 +258,17 @@ func literalIncludeWhen(w *yaml.Node) ([]hostTest, bool) {
 		return nil, true
 	}
 	var parts []string
-	if w.Kind == yaml.SequenceNode {
+	switch w.Kind {
+	case yaml.SequenceNode:
 		for _, item := range w.Content {
 			if item.Kind != yaml.ScalarNode {
 				return nil, false
 			}
 			parts = append(parts, strings.TrimSpace(item.Value))
 		}
-	} else if w.Kind == yaml.ScalarNode {
+	case yaml.ScalarNode:
 		parts = strings.Split(w.Value, " and ")
-	} else {
+	default:
 		return nil, false
 	}
 	var tests []hostTest

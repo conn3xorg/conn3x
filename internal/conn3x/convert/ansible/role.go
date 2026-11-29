@@ -94,7 +94,7 @@ type role struct {
 	// varsComplete is whether the converter follows every include_vars in
 	// the role.
 	varsComplete    bool
-	unfollowedVars  []taskAt // the include_vars tasks it doesn't
+	unfollowedVars  []taskAt            // the include_vars tasks it doesn't
 	unfollowedAt    []unfollowedInclude // include_vars tasks the converter doesn't follow
 	flatAt          map[*yaml.Node]int  // each task's position in the role's flattened order
 	familyLists     map[string]map[string][]string
