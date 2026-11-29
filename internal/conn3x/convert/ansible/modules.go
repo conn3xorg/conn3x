@@ -241,9 +241,10 @@ func (in *input) pathRef(s string, refs [][]int, i int, name string, values []st
 	if refs[i][1] == len(s) && (in.mod == "copy" || in.mod == "template") {
 		rules = append(rules, "noslash")
 	}
-	if in.mod == "stat" {
-		rules = append(rules, "novars", "nonul")
-	}
+	// Each is a type='path' argument, which Ansible runs through
+	// expandvars on the host (module_utils/common/validation.py,
+	// check_type_path); Conn3x writes the value as it is.
+	rules = append(rules, "novars", "nonul")
 	for _, v := range values {
 		if !pathOK(v, rules) {
 			return fmt.Sprintf("would be %q with the role's own value of %q, which Conn3x and Ansible read differently", s, name)
@@ -322,6 +323,9 @@ func (in *input) str(keys ...string) string {
 		// A bare ~ is YAML's null, not a path.
 		if n.Tag != "!!null" && in.underHome(k, v) {
 			in.fail("uses a path under ~, which depends on the user the task runs as; write the absolute path")
+		}
+		if slices.Contains(pathArgs[in.mod], k) && strings.Contains(marks.ReplaceAllString(v, ""), "$") {
+			in.fail(k + " has a $ in it, which Ansible expands from the environment on the host and Conn3x writes as it is; write the path it means")
 		}
 		return v
 	}

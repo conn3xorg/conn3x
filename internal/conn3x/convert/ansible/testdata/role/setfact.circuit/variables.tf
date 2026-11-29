@@ -51,4 +51,12 @@ variable "setfact_marker" {
     condition     = startswith(var.setfact_marker, "/")
     error_message = "setfact_marker goes in a path, so it must be an absolute path, starting with /."
   }
+  validation {
+    condition     = !strcontains(var.setfact_marker, "$")
+    error_message = "setfact_marker goes in a path, so it must be a path without a $, which Ansible expands from the environment on the host."
+  }
+  validation {
+    condition     = !strcontains(var.setfact_marker, "\u0000")
+    error_message = "setfact_marker goes in a path, so it must be a path without a NUL character, which no path can hold."
+  }
 }

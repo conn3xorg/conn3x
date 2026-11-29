@@ -1387,7 +1387,7 @@ func pathValidations(b *hclwrite.Body, k, field string, rules []string, list boo
 		case "noslash":
 			cond, msg = `!endswith(%s, "/")`, "a path that doesn't end in /, which Ansible reads as a directory to write into"
 		case "novars":
-			cond, msg = `!strcontains(%s, "$")`, "a path without a $, which Ansible's stat expands from the environment on the host"
+			cond, msg = `!strcontains(%s, "$")`, "a path without a $, which Ansible expands from the environment on the host"
 		case "nonul":
 			cond, msg = `!strcontains(%s, "\u0000")`, "a path without a NUL character, which no path can hold"
 		}

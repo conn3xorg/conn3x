@@ -65,6 +65,14 @@ variable "mixed_conf_dir" {
     condition     = startswith(var.mixed_conf_dir, "/")
     error_message = "mixed_conf_dir goes in a path, so it must be an absolute path, starting with /."
   }
+  validation {
+    condition     = !strcontains(var.mixed_conf_dir, "$")
+    error_message = "mixed_conf_dir goes in a path, so it must be a path without a $, which Ansible expands from the environment on the host."
+  }
+  validation {
+    condition     = !strcontains(var.mixed_conf_dir, "\u0000")
+    error_message = "mixed_conf_dir goes in a path, so it must be a path without a NUL character, which no path can hold."
+  }
 }
 
 variable "mixed_conf" {
