@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -89,7 +90,7 @@ func (in *input) template(p string) (source, vars, why string) {
 	// Ansible adds back, so its variable can't end in one.
 	r := in.role
 	for _, n := range tails {
-		if r.computed[n] != "" || strings.HasSuffix(r.defaults[n].value, "\n") {
+		if d := r.defaults[n]; r.computed[n] != "" || d != nil && strings.HasSuffix(d.value, "\n") {
 			return "", "", fmt.Sprintf("prints %q last (%s), where how many line breaks Ansible adds back depends on whether the value ends in one, which the converter can't check for a default %s", n, p, map[bool]string{true: "built from others", false: "that does"}[r.computed[n] != ""])
 		}
 	}
@@ -421,7 +422,8 @@ func (t *tmplParse) print(expr string, start int) (tmplNode, string) {
 		return tmplNode{print: out, shapes: unknown}, why
 	}
 	sha1 := filter == "hash('sha1')" || filter == `hash("sha1")`
-	if field != "" || filter != "" && filter != "lower" && !sha1 {
+	ind, indent := tmplIndent(filter)
+	if field != "" || filter != "" && filter != "lower" && !sha1 && !indent {
 		return tmplNode{}, other
 	}
 	in := t.in
@@ -433,9 +435,14 @@ func (t *tmplParse) print(expr string, start int) (tmplNode, string) {
 		if filter != "" {
 			return tmplNode{}, other
 		}
+		v := in.vars[name]
+		if m := marks.FindStringSubmatch(v); m != nil && m[0] == v {
+			// A value the caller sets, text that may be empty.
+			pass, shapes = m[1], []tmplShape{{chunks: 1, kind: 't', tail: name}, {chunks: 1, kind: 't', open: true}}
+			break
+		}
 		// A vars file's value could be a number, which Ansible prints alone
 		// without the line break after it; its line breaks are known.
-		v := in.vars[name]
 		nl := len(v) - len(strings.TrimRight(v, "\n"))
 		pass, shapes = string(hclwrite.TokensForValue(cty.StringVal(v)).Bytes()), []tmplShape{{chunks: 1, kind: 'u', nl: nl, open: nl == len(v)}}
 	case d == nil:
@@ -447,6 +454,13 @@ func (t *tmplParse) print(expr string, start int) (tmplNode, string) {
 		// get_hash: the hex digest of the text's UTF-8 bytes, as sha1 makes.
 		key = "sha1_" + name
 		out, pass, shapes = key, "sha1("+pass+")", []tmplShape{{chunks: 1, kind: 't'}}
+	case indent && !d.boolean && !d.number && in.role.computed[name] == "":
+		// The step indents it; every line break in the value is a \n,
+		// which the variable's validation keeps true.
+		key = fmt.Sprintf("indent_%s_%s", name, ind.key)
+		out, pass = key, ind.expr(pass)
+		shapes = []tmplShape{{chunks: 1, kind: 't', tail: name}, {chunks: 1, kind: 't', open: true}}
+		in.tmplSeps = append(in.tmplSeps, name)
 	case filter != "":
 		return tmplNode{}, other
 	case d.boolean:
@@ -462,6 +476,77 @@ func (t *tmplParse) print(expr string, start int) (tmplNode, string) {
 	}
 	t.names[key] = pass
 	return tmplNode{print: out, shapes: shapes}, ""
+}
+
+// tmplIndentArgs are Jinja's indent(width=4, first=False, blank=False),
+// with width a number of spaces.
+type tmplIndentArgs struct {
+	width        int
+	first, blank bool
+	key          string // names the form in the step's vars
+}
+
+var tmplIndentFilter = regexp.MustCompile(`^indent(?:\((.*)\))?$`)
+
+// tmplIndent reads an indent filter's arguments, given as literals by
+// position or keyword.
+func tmplIndent(filter string) (tmplIndentArgs, bool) {
+	m := tmplIndentFilter.FindStringSubmatch(filter)
+	if m == nil {
+		return tmplIndentArgs{}, false
+	}
+	vals := []string{"4", "False", "False"}
+	set := []bool{false, false, false}
+	keyword := false
+	if args := strings.TrimSpace(m[1]); args != "" {
+		parts := strings.Split(args, ",")
+		if len(parts) > 3 {
+			return tmplIndentArgs{}, false
+		}
+		for i, p := range parts {
+			p = strings.TrimSpace(p)
+			j := i
+			if k, v, ok := strings.Cut(p, "="); ok {
+				j, keyword, p = slices.Index([]string{"width", "first", "blank"}, strings.TrimSpace(k)), true, strings.TrimSpace(v)
+			} else if keyword {
+				return tmplIndentArgs{}, false // a positional after a keyword is an error
+			}
+			if j < 0 || set[j] {
+				return tmplIndentArgs{}, false
+			}
+			vals[j], set[j] = p, true
+		}
+	}
+	bools := map[string]bool{"True": true, "true": true, "False": false, "false": false}
+	first, okF := bools[vals[1]]
+	blank, okB := bools[vals[2]]
+	w, err := strconv.Atoi(vals[0])
+	if err != nil || w < 0 || w > 999 || vals[0] != strconv.Itoa(w) || !okF || !okB {
+		return tmplIndentArgs{}, false
+	}
+	a := tmplIndentArgs{width: w, first: first, blank: blank, key: fmt.Sprint(w)}
+	if first {
+		a.key += "_first"
+	}
+	if blank {
+		a.key += "_blank"
+	}
+	return a, true
+}
+
+// expr is the HCL for do_indent (jinja2/filters.py) on the text v, whose
+// lines end only in \n: each line after the first gets the indent, an
+// empty one only with blank, and the first too with first.
+func (a tmplIndentArgs) expr(v string) string {
+	ind := strings.Repeat(" ", a.width)
+	e := fmt.Sprintf(`join("\n", [for i, l in split("\n", %s) : i > 0 && l != "" ? "%s${l}" : l])`, v, ind)
+	if a.blank {
+		e = fmt.Sprintf(`replace(%s, "\n", "\n%s")`, v, ind)
+	}
+	if a.first {
+		e = fmt.Sprintf(`"%s${%s}"`, ind, e)
+	}
+	return e
 }
 
 // field is the HCL for {{ item.f }} of a loop over a list of maps, alone
@@ -585,7 +670,7 @@ func (t *tmplParse) loop(head string, start int) (*tmplNode, string) {
 	if _, ok := r.lists[list]; !ok && r.maps[list] == nil || has(t.in.vars, list) {
 		return nil, fmt.Sprintf("loops over %q (%s), which isn't a list default of plain values or of maps of them", list, t.at(start))
 	}
-	if v == "loop" || has(t.in.vars, v) || r.defaults[v] != nil || r.lists[v] != nil || r.maps[v] != nil || t.names[v] != "" || strings.HasPrefix(v, "if_") || strings.HasPrefix(v, "sha1_") || t.loopNamed(v) != nil {
+	if v == "loop" || has(t.in.vars, v) || r.defaults[v] != nil || r.lists[v] != nil || r.maps[v] != nil || t.names[v] != "" || strings.HasPrefix(v, "if_") || strings.HasPrefix(v, "sha1_") || strings.HasPrefix(v, "indent_") || t.loopNamed(v) != nil {
 		return nil, fmt.Sprintf("loops with a variable named %q (%s), which hides another name", v, t.at(start))
 	}
 	t.names[list] = r.ref(list)
@@ -666,7 +751,7 @@ func (t *tmplParse) atom(cond string) string {
 	in, r := t.in, t.in.role
 	for _, n := range tmplName.FindAllString(cond, -1) {
 		if has(in.vars, n) {
-			return ""
+			return t.famAtom(cond)
 		}
 	}
 	if m := definedTest.FindStringSubmatch(cond); m != nil {
@@ -689,6 +774,43 @@ func (t *tmplParse) atom(cond string) string {
 		}
 	}
 	return r.whenAtom(cond)
+}
+
+var tmplCompare = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*|'[^'\\]*'|"[^"\\]*")\s*(==|!=)\s*([A-Za-z_][A-Za-z0-9_]*|'[^'\\]*'|"[^"\\]*")$`)
+
+// famAtom is an if's test of the text a vars file sets for the hosts at
+// hand, alone or compared with == or != to a string or another such value,
+// worked out now: true or false, which the step passes per family. A value
+// that could be a number, whose truth and equality differ from its
+// text's, or one the caller sets, stays.
+func (t *tmplParse) famAtom(cond string) string {
+	val := func(x string) (string, bool) {
+		if m := tmplLit.FindStringSubmatch(x); m != nil {
+			return m[1] + m[2], true
+		}
+		v, ok := t.in.vars[x]
+		if !ok || !t.in.famNames[x] || wholeNumber.MatchString(v) || strings.ContainsAny(v, "\x00{") {
+			return "", false
+		}
+		return v, true
+	}
+	if identifier.MatchString(cond) {
+		v, ok := val(cond)
+		if !ok {
+			return ""
+		}
+		return fmt.Sprint(v != "")
+	}
+	m := tmplCompare.FindStringSubmatch(cond)
+	if m == nil {
+		return ""
+	}
+	a, okA := val(m[1])
+	b, okB := val(m[3])
+	if !okA || !okB {
+		return ""
+	}
+	return fmt.Sprint((a == b) == (m[2] == "=="))
 }
 
 // tmplShape is what the converter knows of one way a template can render:

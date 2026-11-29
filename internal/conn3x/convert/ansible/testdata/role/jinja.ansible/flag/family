@@ -1,0 +1,3 @@
+user www;
+pid  /var/run/x.pid;
+plain

@@ -30,7 +30,7 @@ import (
 // testdata/role/README.md for how they were made).
 func TestTemplateMatchesAnsible(t *testing.T) {
 	res := goldenRole(t, "jinja")
-	if res.Converted != 12 || len(res.Review) != 0 {
+	if res.Converted != 16 || len(res.Review) != 0 {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 	dir := t.TempDir()
@@ -80,7 +80,7 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 	if err := json.Unmarshal(b, &cases); err != nil {
 		t.Fatal(err)
 	}
-	fns := map[string]function.Function{"length": funcs.LengthFunc, "contains": stdlib.ContainsFunc, "lower": stdlib.LowerFunc, "sha1": funcs.Sha1Func}
+	fns := map[string]function.Function{"length": funcs.LengthFunc, "contains": stdlib.ContainsFunc, "lower": stdlib.LowerFunc, "sha1": funcs.Sha1Func, "join": stdlib.JoinFunc, "split": stdlib.SplitFunc, "replace": funcs.ReplaceFunc}
 	tmpl := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil })
 	for name, set := range cases {
 		vars := map[string]cty.Value{}
@@ -100,32 +100,50 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 				t.Fatalf("%s: %s: %s", name, k, err)
 			}
 		}
-		ctx := &hcl.EvalContext{Variables: map[string]cty.Value{"var": cty.ObjectVal(vars)}, Functions: fns}
 		for s, expr := range steps {
-			args, diags := expr.Value(ctx)
-			if diags.HasErrors() {
-				t.Fatalf("%s %s: %s", name, s.name, diags)
+			// family.j2 reads values per family: the goldens have both.
+			fams := map[string]string{"redhat": ""}
+			if s.source == "templates/family.tftpl" {
+				fams["debian"] = ".debian"
 			}
-			got, err := tmpl.Call([]cty.Value{cty.StringVal(s.source), args})
-			if err == nil {
-				// A template of one interpolation is its value, which the
-				// file's content takes as text.
-				got, err = convert.Convert(got, cty.String)
-			}
-			if err != nil {
-				t.Fatalf("%s %s: %s", name, s.name, err)
-			}
-			want, err := os.ReadFile(filepath.Join("testdata", "role", "jinja.ansible", name, strings.TrimSuffix(path.Base(s.source), ".tftpl")))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.AsString() != string(want) {
-				t.Errorf("case %s, %s: templatefile wrote\n%q\nAnsible wrote\n%q", name, s.source, got.AsString(), want)
+			for fam, suffix := range fams {
+				ctx := &hcl.EvalContext{Variables: map[string]cty.Value{
+					"var":   cty.ObjectVal(vars),
+					"local": cty.ObjectVal(map[string]cty.Value{"os_family": cty.MapVal(map[string]cty.Value{"h": cty.StringVal(fam)})}),
+					"each":  cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("h")}),
+				}, Functions: fns}
+				renderMatches(t, tmpl, ctx, expr, name, s.source, s.name, suffix)
 			}
 		}
 	}
-	if len(steps) != 11 {
+	if len(steps) != 13 {
 		t.Fatalf("found %d template steps", len(steps))
+	}
+}
+
+// renderMatches renders the template step's source with its vars and
+// compares the bytes with Ansible's for the case.
+func renderMatches(t *testing.T, tmpl function.Function, ctx *hcl.EvalContext, expr hcl.Expression, name, source, step, suffix string) {
+	t.Helper()
+	args, diags := expr.Value(ctx)
+	if diags.HasErrors() {
+		t.Fatalf("%s %s: %s", name, step, diags)
+	}
+	got, err := tmpl.Call([]cty.Value{cty.StringVal(source), args})
+	if err == nil {
+		// A template of one interpolation is its value, which the
+		// file's content takes as text.
+		got, err = convert.Convert(got, cty.String)
+	}
+	if err != nil {
+		t.Fatalf("%s %s: %s", name, step, err)
+	}
+	want, err := os.ReadFile(filepath.Join("testdata", "role", "jinja.ansible", name, strings.TrimSuffix(path.Base(source), ".tftpl")+suffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AsString() != string(want) {
+		t.Errorf("case %s, %s%s: templatefile wrote\n%q\nAnsible wrote\n%q", name, source, suffix, got.AsString(), want)
 	}
 }
 
@@ -212,6 +230,12 @@ func TestTemplateRefuses(t *testing.T) {
 		{"{{ name | lower }}\n", "{{ name | lower }}"},
 		{"{{ flag | hash('sha1') }}\n", "{{ flag | hash('sha1') }}"},
 		{"{{ name | hash('md5') }}\n", "{{ name | hash('md5') }}"},
+		{"{{ flag | indent(2) }}\n", "{{ flag | indent(2) }}"},
+		{"{{ name | indent('  ') }}\n", "{{ name | indent('  ') }}"},
+		{"{{ name | indent(width=2, 4) }}\n", "{{ name | indent(width=2, 4) }}"},
+		{"{{ name | indent(2, first=1) }}\n", "{{ name | indent(2, first=1) }}"},
+		{"{{ name | indent(2, 3, 4, 5) }}\n", "{{ name | indent(2, 3, 4, 5) }}"},
+		{"{% for s in sites %}{{ s.alias | indent(2) }}\n{% endfor %}", "{{ s.alias | indent(2) }}"},
 	} {
 		got, out := templateReason(t, defaults, c.tmpl)
 		if !strings.Contains(got, c.want) {
@@ -245,10 +269,43 @@ func TestTemplateTranslates(t *testing.T) {
 		{"x={{ name }}\n", "x=${name}\n"},
 		{"a\n{% block b %}\nx\n{% endblock b %}\n", "a\nx\n"},
 		{"{% for s in sites %}\n{% if s.alias is defined %}{{ s.alias }}{% endif %} {{ s.port }}\n{% endfor %}", "%{ for s in sites ~}\n%{ if s.alias != null ~}\n${s.alias}%{ endif } ${s.port}\n%{ endfor }"},
+		{"a {{ name|indent }}\n", "a ${indent_name_4}\n"},
+		{"a {{ name | indent(first=true, width=0) }}\n", "a ${indent_name_0_first}\n"},
 	} {
 		got, out := templateReason(t, defaults, c.tmpl)
 		if got != "" || out != c.want {
 			t.Errorf("%q: reason %q, template\n%q\nwant\n%q", c.tmpl, got, out, c.want)
+		}
+	}
+}
+
+// TestIndentSeparators checks the validation on a variable a template
+// indents: Python's splitlines starts a line at each of these, which
+// Jinja's indent then indents, and the step splits only at \n.
+func TestIndentSeparators(t *testing.T) {
+	res := goldenRole(t, "jinja")
+	var cond hcl.Expression
+	for _, b := range parseHCL(t, res.Files["variables.tf"]).Blocks {
+		if b.Type == "variable" && b.Labels[0] == "jinja_text" {
+			cond = b.Body.Blocks[0].Body.Attributes["condition"].Expr
+		}
+	}
+	if cond == nil {
+		t.Fatal("no validation on jinja_text")
+	}
+	fns := map[string]function.Function{"length": funcs.LengthFunc, "regexall": stdlib.RegexAllFunc}
+	for v, ok := range map[string]bool{
+		"a\nb\tc é": true, "": true,
+		"a\rb": false, "a\r\nb": false, "a\vb": false, "a\fb": false, "a\x1cb": false, "a\x1db": false,
+		"a\x1eb": false, "a\u0085b": false, "a\u2028b": false, "a\u2029b": false,
+	} {
+		ctx := &hcl.EvalContext{Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{"jinja_text": cty.StringVal(v)})}, Functions: fns}
+		got, diags := cond.Value(ctx)
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+		if got.True() != ok {
+			t.Errorf("%q: condition %v, want %v", v, got.True(), ok)
 		}
 	}
 }

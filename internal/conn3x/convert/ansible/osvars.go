@@ -5,7 +5,9 @@ package ansible
 
 import (
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -106,20 +108,8 @@ func (c *converter) familyNames(args map[string]*yaml.Node, vars map[string]stri
 		}
 		if n.Kind == yaml.ScalarNode {
 			for _, m := range jinja.FindAllStringSubmatch(n.Value, -1) {
-				name := m[1]
-				if _, set := vars[name]; set || c.role.defaults[name] != nil {
-					continue
-				}
-				if _, isDefault := c.role.defaultOf[name]; isDefault {
-					seen[name] = true
-					continue
-				}
-				for _, f := range c.axisFor(osFamilies) {
-					_, ok := c.role.familyVars[f.id()][name]
-					_, unusable := c.role.familyWhy[f.id()][name]
-					if ok || unusable {
-						seen[name] = true
-					}
+				if c.familyName(m[1], vars) {
+					seen[m[1]] = true
 				}
 			}
 		}
@@ -133,6 +123,60 @@ func (c *converter) familyNames(args map[string]*yaml.Node, vars map[string]stri
 	names := make([]string, 0, len(seen))
 	for n := range seen {
 		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// familyName reports whether name is one a vars file sets per family, or
+// a variable defaulted to one, and not a role default or a task's var.
+func (c *converter) familyName(name string, vars map[string]string) bool {
+	if _, set := vars[name]; set || c.role.defaults[name] != nil {
+		return false
+	}
+	if _, isDefault := c.role.defaultOf[name]; isDefault {
+		return true
+	}
+	for _, f := range c.axisFor(osFamilies) {
+		_, ok := c.role.familyVars[f.id()][name]
+		_, unusable := c.role.familyWhy[f.id()][name]
+		if ok || unusable {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	tmplTag    = regexp.MustCompile(`(?s)\{[{%](.*?)[}%]\}`)
+	tmplQuoted = regexp.MustCompile(`'[^']*'|"[^"]*"|\.[A-Za-z_][A-Za-z0-9_]*`)
+)
+
+// templateNames adds to names the per-family variables a template task's
+// role template reads in its tags, so the template gets each family's
+// value as an argument would. Text in quotes and a field after a dot
+// aren't names.
+func (c *converter) templateNames(names []string, args map[string]*yaml.Node, vars map[string]string) []string {
+	if c.role == nil || c.role.familyVars == nil {
+		return names
+	}
+	src := scalar(args["src"])
+	if m := bareRef.FindStringSubmatch(src); m != nil && c.role.defaults[m[1]] != nil {
+		src = c.role.defaults[m[1]].value
+	}
+	if strings.Contains(src, "{") || !filepath.IsLocal(src) {
+		return names
+	}
+	b, err := os.ReadFile(filepath.Join(c.dir, "templates", src))
+	if err != nil {
+		return names // the template step says why
+	}
+	for _, tag := range tmplTag.FindAllStringSubmatch(string(b), -1) {
+		for _, n := range tmplName.FindAllString(tmplQuoted.ReplaceAllString(tag[1], " "), -1) {
+			if !slices.Contains(names, n) && c.familyName(n, vars) {
+				names = append(names, n)
+			}
+		}
 	}
 	sort.Strings(names)
 	return names
@@ -165,6 +209,18 @@ func mergeFamilies(byFamily map[string][]step, fams []osFamily, expr string) ([]
 		for j, a := range s.attrs {
 			vals := map[string]cty.Value{}
 			same := true
+			if a.key == "vars" && a.raw != "" && s.module == "template" {
+				raws := map[string]string{}
+				for _, f := range fams {
+					raws[f.id()] = byFamily[f.id()][i].attrs[j].raw
+				}
+				merged, ok := mergeVarsLines(raws, fams, expr)
+				if !ok {
+					return nil, differs
+				}
+				out[i].attrs[j] = attr{key: a.key, raw: merged}
+				continue
+			}
 			for _, f := range fams {
 				o := byFamily[f.id()][i].attrs[j]
 				if o.key != a.key || o.raw != a.raw {
@@ -179,18 +235,79 @@ func mergeFamilies(byFamily map[string][]step, fams []osFamily, expr string) ([]
 			if a.raw != "" || a.val.Type() != cty.String {
 				return nil, differs
 			}
-			var parts []string
+			exprs := map[string]string{}
 			for _, f := range fams {
-				k := f.id()
-				if !hclsyntax.ValidIdentifier(k) {
-					k = hclString(k)
-				}
-				parts = append(parts, k+" = "+string(hclwrite.TokensForValue(vals[f.id()]).Bytes()))
+				exprs[f.id()] = string(hclwrite.TokensForValue(vals[f.id()]).Bytes())
 			}
-			out[i].attrs[j] = attr{key: a.key, raw: "{ " + strings.Join(parts, ", ") + " }[" + expr + "]"}
+			out[i].attrs[j] = attr{key: a.key, raw: familyLookup(exprs, fams, expr)}
 		}
 	}
 	return out, ""
+}
+
+// familyLookup is the HCL that picks each entry's expression with expr.
+func familyLookup(exprs map[string]string, fams []osFamily, expr string) string {
+	var parts []string
+	for _, f := range fams {
+		k := f.id()
+		if !hclsyntax.ValidIdentifier(k) {
+			k = hclString(k)
+		}
+		parts = append(parts, k+" = "+exprs[f.id()])
+	}
+	return "{ " + strings.Join(parts, ", ") + " }[" + expr + "]"
+}
+
+// varsLines splits a template step's vars, one name = expr line each, as
+// the template writes them.
+func varsLines(raw string) ([]string, []string, bool) {
+	body, ok := strings.CutPrefix(raw, "{\n")
+	body, closed := strings.CutSuffix(body, "\n}")
+	if !ok || !closed {
+		return nil, nil, false
+	}
+	var names, exprs []string
+	for _, l := range strings.Split(body, "\n") {
+		n, e, ok := strings.Cut(l, " = ")
+		if !ok || !identifier.MatchString(n) {
+			return nil, nil, false
+		}
+		names, exprs = append(names, n), append(exprs, e)
+	}
+	return names, exprs, true
+}
+
+// mergeVarsLines joins a template step's vars that differ by entry, which
+// a vars file's value read in the template makes them: each name whose
+// value differs is looked up with expr.
+func mergeVarsLines(raws map[string]string, fams []osFamily, expr string) (string, bool) {
+	names, first, ok := varsLines(raws[fams[0].id()])
+	if !ok {
+		return "", false
+	}
+	all := map[string][]string{}
+	for _, f := range fams {
+		n, e, ok := varsLines(raws[f.id()])
+		if !ok || !slices.Equal(n, names) {
+			return "", false
+		}
+		all[f.id()] = e
+	}
+	lines := make([]string, len(names))
+	for i, n := range names {
+		lines[i] = n + " = " + first[i]
+		exprs := map[string]string{}
+		for _, f := range fams {
+			exprs[f.id()] = all[f.id()][i]
+		}
+		for _, f := range fams {
+			if exprs[f.id()] != first[i] {
+				lines[i] = n + " = " + familyLookup(exprs, fams, expr)
+				break
+			}
+		}
+	}
+	return "{\n" + strings.Join(lines, "\n") + "\n}", true
 }
 
 // familyHostsValidation checks os in host objects, as the official

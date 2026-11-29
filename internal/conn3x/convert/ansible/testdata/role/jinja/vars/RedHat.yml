@@ -1,0 +1,6 @@
+---
+__jinja_user: nginx
+jinja_pid: /var/run/x.pid
+jinja_conf: /etc/x/conf.d
+jinja_vhost: /etc/x/conf.d
+jinja_zend: ""

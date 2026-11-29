@@ -123,6 +123,9 @@ type role struct {
 	// endClean are the text defaults a template prints last, with only
 	// line breaks after it, so a value can't end in one; see tmplPad.
 	endClean map[string]bool
+	// lineSeps are the text defaults a template indents, which Jinja
+	// splits at every line separator Python's splitlines knows.
+	lineSeps map[string]bool
 	// probes are the register names of probes converted to data sources,
 	// and probeBlocks those blocks, written after the circuit.
 	probes      map[string]*probe
@@ -585,6 +588,11 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`!endswith(var.%s, "\n")`, k)))
 			v.SetAttributeValue("error_message", cty.StringVal(k+" can't end in a line break: a template prints it last, and Ansible adds the template's own line breaks back only as far as the file lacks them, which Conn3x doesn't."))
 		}
+		if r.lineSeps[k] {
+			v := b.Body().AppendNewBlock("validation", nil).Body()
+			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(guard+`length(regexall("[\\r\\v\\f\\x1c-\\x1e\\x{85}\\x{2028}\\x{2029}]", var.%s)) == 0`, k)))
+			v.SetAttributeValue("error_message", cty.StringVal(k+" can't have a line separator other than \\n, such as \\r: a template indents it, and Jinja's indent starts a line at each of them, which Conn3x doesn't."))
+		}
 		if r.handlerState[k] {
 			v := b.Body().AppendNewBlock("validation", nil).Body()
 			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`contains(["restarted", "reloaded"], var.%s)`, k)))
@@ -666,6 +674,11 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 		b.Body().SetAttributeRaw("type", rawTokens("string"))
 		b.Body().SetAttributeRaw("default", rawTokens("null"))
 		b.Body().SetAttributeValue("description", cty.StringVal(fmt.Sprintf("Set by the caller; otherwise %s from vars/<family>.yml, for each host's family.", r.defaultOf[x])))
+		if r.endClean[x] {
+			v := b.Body().AppendNewBlock("validation", nil).Body()
+			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`var.%s == null || !endswith(var.%s, "\n")`, x, x)))
+			v.SetAttributeValue("error_message", cty.StringVal(x+" can't end in a line break: a template prints it last, and Ansible adds the template's own line breaks back only as far as the file lacks them, which Conn3x doesn't."))
+		}
 		vb.AppendNewline()
 		vb.AppendBlock(b)
 	}

@@ -1,0 +1,4 @@
+user www-data;
+pid  /run/x.pid;
+include /etc/x/sites-enabled/*;
+zend_extension=opcache.so

@@ -52,3 +52,10 @@ Then run `conn3x init` and `conn3x apply`.
 | `jinja_on` | `true` |
 | `jinja_secret` | `"s3cret"` |
 | `jinja_note` | `"note"` |
+| `jinja_text` | `"'one' 'two'\n\n'three'"` |
+
+These take each host's OS family's value from the role's `vars/` unless you set them:
+
+| Name | Debian and Ubuntu | Red Hat family |
+| --- | --- | --- |
+| `jinja_user` | `www-data` | `nginx` |

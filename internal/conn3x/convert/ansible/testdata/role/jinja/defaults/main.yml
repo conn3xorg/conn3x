@@ -41,3 +41,9 @@ jinja_sites:
     alias: www.two
     mode: ""
 jinja_ups: []
+
+jinja_text: |-
+  'one' 'two'
+
+  'three'
+jinja_zend: "opcache.so"

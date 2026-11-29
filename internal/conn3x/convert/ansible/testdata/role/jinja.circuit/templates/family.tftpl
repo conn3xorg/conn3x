@@ -1,0 +1,11 @@
+user ${jinja_user};
+pid  ${jinja_pid};
+%{ if if_3 ~}
+include ${jinja_vhost}/*;
+%{ endif ~}
+%{ if if_6 ~}
+zend_extension=${jinja_zend}
+%{ endif ~}
+%{ if if_9 ~}
+plain
+%{ endif }

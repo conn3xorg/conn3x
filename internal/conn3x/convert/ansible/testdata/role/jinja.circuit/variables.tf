@@ -1,10 +1,15 @@
 variable "hosts" {
   type        = any
-  description = "The hosts to configure: a map of names to addresses, or to host objects with an address and settings such as host_key."
+  description = "The hosts to configure: a map of names to addresses, or to host objects with an address and settings such as host_key, and os (debian, ubuntu, rocky, almalinux, rhel or fedora) for a host whose facts can't be read yet."
 
   validation {
     condition     = can(keys(var.hosts)) && alltrue([for v in values(var.hosts) : can(tostring(v)) || can(tostring(v.address))])
     error_message = "hosts must be a map whose values are addresses, or objects with an address."
+  }
+
+  validation {
+    condition     = alltrue([for h in var.hosts : contains(["debian", "ubuntu", "rocky", "almalinux", "rhel", "fedora"], try(h.os, "debian"))])
+    error_message = "A host object's os must be one of debian, ubuntu, rocky, almalinux, rhel or fedora. CentOS Linux reached end of life on 30 June 2024: use Rocky Linux."
   }
 }
 
@@ -37,6 +42,8 @@ variable "ssh_become" {
   default     = false
   description = "Run every command as root through sudo. Set this when ssh_user isn't root."
 }
+
+# Default "jinja_zend" (defaults/main.yml line 49) is also set in vars/RedHat.yml, which wins in Ansible once an include_vars loads it, so tasks use the value from there. Tasks that use it are marked TODO(convert).
 
 variable "jinja_flag" {
   type        = bool
@@ -198,6 +205,16 @@ variable "jinja_note" {
   }
 }
 
+variable "jinja_text" {
+  type        = string
+  default     = "'one' 'two'\n\n'three'"
+  description = "From the role's defaults/main.yml."
+  validation {
+    condition     = length(regexall("[\\r\\v\\f\\x1c-\\x1e\\x{85}\\x{2028}\\x{2029}]", var.jinja_text)) == 0
+    error_message = "jinja_text can't have a line separator other than \\n, such as \\r: a template indents it, and Jinja's indent starts a line at each of them, which Conn3x doesn't."
+  }
+}
+
 variable "jinja_list" {
   type        = list(string)
   default     = ["one", "two"]
@@ -228,4 +245,10 @@ variable "jinja_ups" {
   type        = list(object({ host = string }))
   default     = []
   description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it."
+}
+
+variable "jinja_user" {
+  type        = string
+  default     = null
+  description = "Set by the caller; otherwise __jinja_user from vars/<family>.yml, for each host's family."
 }

@@ -1,0 +1,7 @@
+format  {{ jinja_text|indent(23) }};
+extra {{ jinja_text|indent(4, False) }}
+plain {{ jinja_text|indent(4) }}
+first
+{{ jinja_text | indent(width=2, first=True) }}
+blank {{ jinja_text|indent(2, true, true) }}
+end

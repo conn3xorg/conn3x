@@ -19,7 +19,8 @@ import (
 )
 
 // Templates with Jinja's if, elif, else, for, block, comments, the fields of
-// a list of maps' items and printed bools, converted to
+// a list of maps' items, printed bools, indent and values a vars file sets
+// per family, converted to
 // templatefile syntax, write on the host the bytes ansible-core's template
 // action writes for the same values, kept in testdata/role/jinja.ansible,
 // for each case in jinja.cases.json.
@@ -28,7 +29,7 @@ func TestConvertRoleTemplates(t *testing.T) {
 	roles := filepath.Join(filepath.Dir(here), "..", "..", "internal", "conn3x", "convert", "ansible", "testdata", "role")
 	h := startHost(t, "rocky10")
 	w := newWorkdir(t, "convert_template")
-	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 12 tasks.") {
+	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 16 tasks.") {
 		t.Fatalf("convert:\n%s", out)
 	}
 	b, err := os.ReadFile(filepath.Join(roles, "jinja.cases.json"))
@@ -77,6 +78,9 @@ func TestConvertRoleTemplates(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, f := range files {
+			if strings.HasSuffix(f.Name(), ".debian") {
+				continue // the host is Red Hat family
+			}
 			want, err := os.ReadFile(filepath.Join(roles, "jinja.ansible", name, f.Name()))
 			if err != nil {
 				t.Fatal(err)

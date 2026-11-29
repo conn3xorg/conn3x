@@ -12,6 +12,10 @@ circuit "jinja" {
     become           = var.ssh_become
   }
 
+  # Task "Include OS-specific variables" (tasks/main.yml line 2) loads per-OS values from vars/: the steps below that use those values look them up by each host's family.
+
+  # Task "Define jinja_user" (tasks/main.yml line 5) defaults jinja_user to __jinja_user from vars/<family>.yml: it's a variable the caller can set, and the steps below use the family's value when it's null.
+
   step "directory" {
     directory {
       path = "/tmp/jinja"
@@ -174,4 +178,68 @@ circuit "jinja" {
       }
     }
   }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "indent" {
+    template {
+      source      = "${path.module}/templates/indent.tftpl"
+      destination = "/tmp/jinja/indent"
+      vars = {
+        indent_jinja_text_23            = join("\n", [for i, l in split("\n", var.jinja_text) : i > 0 && l != "" ? "                       ${l}" : l])
+        indent_jinja_text_2_first       = "  ${join("\n", [for i, l in split("\n", var.jinja_text) : i > 0 && l != "" ? "  ${l}" : l])}"
+        indent_jinja_text_2_first_blank = "  ${replace(var.jinja_text, "\n", "\n  ")}"
+        indent_jinja_text_4             = join("\n", [for i, l in split("\n", var.jinja_text) : i > 0 && l != "" ? "    ${l}" : l])
+      }
+    }
+  }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "values_per_family" {
+    template {
+      source      = "${path.module}/templates/family.tftpl"
+      destination = "/tmp/jinja/family"
+      vars = {
+        if_3        = { debian = true, redhat = false }[local.os_family[each.key]]
+        if_6        = { debian = true, redhat = false }[local.os_family[each.key]]
+        if_9        = { debian = (true) && (!(true)), redhat = (true) && (!(false)) }[local.os_family[each.key]]
+        jinja_pid   = { debian = "/run/x.pid", redhat = "/var/run/x.pid" }[local.os_family[each.key]]
+        jinja_user  = var.jinja_user != null ? var.jinja_user : { debian = "www-data", redhat = "nginx" }[local.os_family[each.key]]
+        jinja_vhost = { debian = "/etc/x/sites-enabled", redhat = "/etc/x/conf.d" }[local.os_family[each.key]]
+        jinja_zend  = { debian = "opcache.so", redhat = "" }[local.os_family[each.key]]
+      }
+    }
+  }
+}
+
+# Each host's OS family, for the values the role loads per family. A host
+# object's os, such as "ubuntu", is used when given, as for a host this
+# plan creates; otherwise its facts are read.
+data "conn3x_host" "facts" {
+  for_each = var.hosts
+
+  ssh {
+    host             = try(each.value.address, each.value)
+    port             = try(each.value.port, var.ssh_port)
+    user             = try(each.value.user, var.ssh_user)
+    host_key         = try(each.value.host_key, null)
+    container        = try(each.value.container, null)
+    private_key_file = var.ssh_private_key_file
+    known_hosts_file = var.ssh_known_hosts_file
+    become           = var.ssh_become
+  }
+
+  lifecycle {
+    postcondition {
+      condition     = try(local.os_families[each.value.os], self.os_family) == self.os_family
+      error_message = "Host ${each.key} is ${self.os_family} family, not what its os says."
+    }
+  }
+}
+
+locals {
+  os_families = {
+    debian = "debian", ubuntu = "debian",
+    rhel   = "redhat", rocky = "redhat", almalinux = "redhat", fedora = "redhat",
+  }
+  os_family = { for name, h in var.hosts : name => try(local.os_families[h.os], data.conn3x_host.facts[name].os_family) }
 }

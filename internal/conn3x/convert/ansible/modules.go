@@ -118,6 +118,12 @@ type input struct {
 	// tmplEnds the text defaults it prints last; see tmplPad.
 	tmplMaps map[string]map[string]*string
 	tmplEnds []string
+	// tmplSeps are the text defaults it indents, which can't hold a line
+	// separator other than \n; see tmplIndent.
+	tmplSeps []string
+	// famNames are the names vars holds a vars file's value for, in a
+	// conversion per family.
+	famNames map[string]bool
 	// out holds files a role's task adds to the circuit, kept only if the
 	// task converts.
 	out map[string][]byte

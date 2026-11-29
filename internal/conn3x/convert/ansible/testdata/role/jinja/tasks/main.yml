@@ -1,4 +1,12 @@
 ---
+- name: Include OS-specific variables
+  include_vars: "{{ ansible_facts.os_family }}.yml"
+
+- name: Define jinja_user
+  set_fact:
+    jinja_user: "{{ __jinja_user }}"
+  when: jinja_user is not defined
+
 - name: Directory
   file:
     path: /tmp/jinja
@@ -59,3 +67,13 @@
   template:
     src: lonebool.j2
     dest: /tmp/jinja/lonebool
+
+- name: Indent
+  template:
+    src: indent.j2
+    dest: /tmp/jinja/indent
+
+- name: Values per family
+  template:
+    src: family.j2
+    dest: /tmp/jinja/family

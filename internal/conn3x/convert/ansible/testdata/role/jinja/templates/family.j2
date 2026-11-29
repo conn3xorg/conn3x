@@ -1,0 +1,11 @@
+user {{ jinja_user }};
+pid  {{ jinja_pid }};
+{% if jinja_conf != jinja_vhost %}
+include {{ jinja_vhost }}/*;
+{% endif %}
+{% if jinja_zend %}
+zend_extension={{ jinja_zend }}
+{% endif %}
+{% if jinja_conf == "/etc/x/conf.d" and not jinja_zend %}
+plain
+{% endif %}

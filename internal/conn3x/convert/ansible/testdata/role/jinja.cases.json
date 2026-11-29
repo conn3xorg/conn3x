@@ -1,7 +1,7 @@
 {
   "defaults": {},
-  "flag": {"jinja_flag": true, "jinja_list": ["a"], "nfs_exports": ["/srv/a a(rw)", "/srv/b b(ro)"], "varnishd_extra_options": "-p x=1", "php_opcache_blacklist_filename": "/etc/php.d/bl.txt", "jinja_on": false, "jinja_sites": [{"name": "a", "root": "/a", "alias": "x", "mode": "ro"}, {"name": "b", "root": "/b", "mode": ""}, {"name": "c", "alias": "y", "mode": ""}], "jinja_ups": [{"host": "h1"}, {"host": "h2"}]},
-  "number": {"jinja_name": "db", "jinja_number": 3, "jinja_list": [], "php_opcache_zend_extension": "", "jinja_secret": "héllo ü", "jinja_note": "note\ttab"},
-  "empty": {"jinja_name": "", "jinja_switch": "no", "jinja_list": [], "nfs_exports": ["one"], "jinja_secret": "", "jinja_note": "", "jinja_sites": []},
-  "switch": {"jinja_name": "", "jinja_switch": "On", "jinja_number": 1.5, "jinja_ups": [{"host": ""}]}
+  "flag": {"jinja_flag": true, "jinja_list": ["a"], "nfs_exports": ["/srv/a a(rw)", "/srv/b b(ro)"], "varnishd_extra_options": "-p x=1", "php_opcache_blacklist_filename": "/etc/php.d/bl.txt", "jinja_on": false, "jinja_sites": [{"name": "a", "root": "/a", "alias": "x", "mode": "ro"}, {"name": "b", "root": "/b", "mode": ""}, {"name": "c", "alias": "y", "mode": ""}], "jinja_ups": [{"host": "h1"}, {"host": "h2"}], "jinja_user": "www", "jinja_text": "a\n\n  b\n"},
+  "number": {"jinja_name": "db", "jinja_number": 3, "jinja_list": [], "php_opcache_zend_extension": "", "jinja_secret": "héllo ü", "jinja_note": "note\ttab", "jinja_text": "\nhéllo ü"},
+  "empty": {"jinja_name": "", "jinja_switch": "no", "jinja_list": [], "nfs_exports": ["one"], "jinja_secret": "", "jinja_note": "", "jinja_sites": [], "jinja_text": ""},
+  "switch": {"jinja_name": "", "jinja_switch": "On", "jinja_number": 1.5, "jinja_ups": [{"host": ""}], "jinja_text": "x\ty\n\n\nz"}
 }

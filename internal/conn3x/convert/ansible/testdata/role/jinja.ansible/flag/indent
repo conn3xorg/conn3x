@@ -1,0 +1,22 @@
+format  a
+
+                         b
+;
+extra a
+
+      b
+
+plain a
+
+      b
+
+first
+  a
+
+    b
+
+blank   a
+  
+    b
+  
+end

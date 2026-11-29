@@ -1,0 +1,17 @@
+format  'one' 'two'
+
+                       'three';
+extra 'one' 'two'
+
+    'three'
+plain 'one' 'two'
+
+    'three'
+first
+  'one' 'two'
+
+  'three'
+blank   'one' 'two'
+  
+  'three'
+end

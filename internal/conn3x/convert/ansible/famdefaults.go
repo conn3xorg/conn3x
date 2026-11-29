@@ -157,6 +157,14 @@ func withCaller(merged []step, callerByFamily map[string][]step, alias map[strin
 			if len(used) == 0 {
 				continue
 			}
+			if a.key == "vars" && merged[i].module == "template" {
+				raw, why := callerVarsLines(merged[i].attrs[j].raw, callerByFamily, i, j, alias, fams)
+				if why != "" {
+					return nil, why
+				}
+				merged[i].attrs[j].raw = raw
+				continue
+			}
 			if len(used) > 1 {
 				return nil, a.key + " combines several values the caller can set, which the converter can't write yet"
 			}
@@ -174,4 +182,43 @@ func withCaller(merged []step, callerByFamily map[string][]step, alias map[strin
 		}
 	}
 	return merged, ""
+}
+
+// callerVarsLines is withCaller for a template step's vars, a line for
+// each name: a line that carries a caller-set variable picks the caller's
+// value when set, else the family's line in merged.
+func callerVarsLines(merged string, callerByFamily map[string][]step, i, j int, alias map[string]string, fams []osFamily) (string, string) {
+	names, famExprs, ok := varsLines(merged)
+	differs := "converts to a template step whose vars differ when the caller sets a value, which the converter can't write yet"
+	if !ok {
+		return "", differs
+	}
+	_, callerExprs, ok := varsLines(callerByFamily[fams[0].id()][i].attrs[j].raw)
+	if !ok || len(callerExprs) != len(names) {
+		return "", differs
+	}
+	lines := make([]string, len(names))
+	for k, n := range names {
+		lines[k] = n + " = " + famExprs[k]
+		var used []string
+		for x := range alias {
+			if regexp.MustCompile(`\bvar\.` + regexp.QuoteMeta(x) + `\b`).MatchString(callerExprs[k]) {
+				used = append(used, x)
+			}
+		}
+		if len(used) == 0 {
+			continue
+		}
+		if len(used) > 1 {
+			return "", n + " in vars combines several values the caller can set, which the converter can't write yet"
+		}
+		for _, f := range fams[1:] {
+			_, e, ok := varsLines(callerByFamily[f.id()][i].attrs[j].raw)
+			if !ok || len(e) != len(names) || e[k] != callerExprs[k] {
+				return "", n + " in vars mixes a value the caller can set with ones that differ by family, which the converter can't write yet"
+			}
+		}
+		lines[k] = fmt.Sprintf("%s = var.%s != null ? %s : %s", n, used[0], callerExprs[k], famExprs[k])
+	}
+	return "{\n" + strings.Join(lines, "\n") + "\n}", ""
 }

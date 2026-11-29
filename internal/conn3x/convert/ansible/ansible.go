@@ -1446,8 +1446,11 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		args = maps.Clone(args)
 		args["become_user"] = t["become_user"]
 	}
+	// famSet are the names run's vars hold a vars file's value for.
+	var famSet map[string]bool
 	run := func(vars map[string]string) (*input, []step, string) {
 		in := c.input(mod, args, vars, items)
+		in.famNames = famSet
 		in.itemVar, in.itemMaps = listVar, itemMaps
 		if len(fams) == 1 {
 			in.family = fams[0].ansible
@@ -1546,9 +1549,24 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	var reason string
 	var gapNames []string // defaults some hosts' vars file doesn't set
 	var gapPresent []osFamily
-	if names := c.familyNames(args, vars); len(names) == 0 {
+	names := c.familyNames(args, vars)
+	tmplOnly := map[string]bool{}
+	if mod == "template" {
+		for _, n := range c.templateNames(slices.Clone(names), args, vars) {
+			if !slices.Contains(names, n) {
+				tmplOnly[n] = true
+				names = append(names, n)
+			}
+		}
+		sort.Strings(names)
+	}
+	if len(names) == 0 {
 		in, steps, reason = run(vars)
 	} else {
+		famSet = map[string]bool{}
+		for _, n := range names {
+			famSet[n] = true
+		}
 		// Convert once per family with its values, then join the steps.
 		// An entry whose file doesn't set a default the task reads is left
 		// out; its hosts meet the step's precondition instead.
@@ -1575,6 +1593,12 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 				if !ok && c.role.defaultMissing[n][f.id()] {
 					gapNames = appendNew(gapNames, n)
 					continue entries
+				}
+				if tmplOnly[n] && !c.role.gapTrusted(src) {
+					// An include_vars the converter doesn't follow, such as
+					// one with a when on a registered result, could set it.
+					reason = fmt.Sprintf("renders a template that reads %q, which an include_vars the converter doesn't follow can also set, so its value on %s isn't known", n, f.hosts())
+					break
 				}
 				if why, unusable := c.role.familyWhy[f.id()][src]; unusable {
 					reason = fmt.Sprintf("refers to %q, which %s sets to %s, which the converter can't use yet", n, f.where(), why)
@@ -1609,6 +1633,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 				in.tmplLists = append(in.tmplLists, fin.tmplLists...)
 				in.tmplWhens = append(in.tmplWhens, fin.tmplWhens...)
 				in.tmplEnds = append(in.tmplEnds, fin.tmplEnds...)
+				in.tmplSeps = append(in.tmplSeps, fin.tmplSeps...)
 				for k, fields := range fin.tmplMaps {
 					in.tmplMaps = mergeMaps(in.tmplMaps, k, fields)
 				}
@@ -1654,11 +1679,17 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 						fv[n] = c.role.familyVars[f.id()][n]
 					}
 				}
-				_, csteps, creason := run(fv)
+				cin, csteps, creason := run(fv)
 				if creason != "" {
 					reason = creason + " (with a value the caller sets)"
 					break
 				}
+				for p, b := range cin.out {
+					if string(in.out[p]) != string(b) {
+						reason = "writes a different " + p + " when the caller sets a value, which the converter can't write as one step yet"
+					}
+				}
+				in.tmplEnds = append(in.tmplEnds, cin.tmplEnds...)
 				callerByFamily[f.id()] = csteps
 			}
 			if reason == "" {
@@ -1732,6 +1763,12 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 				c.role.endClean = map[string]bool{}
 			}
 			c.role.endClean[n] = true
+		}
+		for _, n := range in.tmplSeps {
+			if c.role.lineSeps == nil {
+				c.role.lineSeps = map[string]bool{}
+			}
+			c.role.lineSeps[n] = true
 		}
 		for k, fields := range in.tmplMaps {
 			c.role.mapFields[k] = mergeFields(c.role.mapFields[k], fields)

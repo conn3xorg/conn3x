@@ -1,0 +1,5 @@
+---
+__jinja_user: www-data
+jinja_pid: /run/x.pid
+jinja_conf: /etc/x/conf.d
+jinja_vhost: /etc/x/sites-enabled
