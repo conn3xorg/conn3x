@@ -85,7 +85,7 @@ func TestConvertRoleRefuses(t *testing.T) {
 		"uses include_role",
 		"sets become, which in a circuit the ssh block decides",
 		`mode refers to the role default "mixed_mode"`,
-		"uses Jinja statements",
+		"uses {% set %} (templates/logic.conf.j2 line 4)",
 		"is outside the role's files/",
 	} {
 		found := false

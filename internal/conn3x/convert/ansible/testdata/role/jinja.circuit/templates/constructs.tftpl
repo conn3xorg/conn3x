@@ -1,0 +1,33 @@
+# price: ${"$"}${jinja_name} and 100%${jinja_number}, literal $${HOME} and %%{x}
+%{ if jinja_flag ~}
+flag on
+%{ else ~}
+%{ if if_5 ~}
+name is web
+%{ else ~}
+%{ if if_7 ~}
+number isn't 0
+%{ else ~}
+none
+%{ endif ~}
+%{ endif ~}
+%{ endif }
+%{ if if_13 ~}
+switch
+%{ endif ~}
+%{ if if_16 ~}
+items:
+%{ for item in jinja_list ~}
+%{ if jinja_flag }  - ${item} (flagged)
+%{ else }  - ${item}
+%{ endif ~}
+%{ endfor ~}
+%{ endif ~}
+%{ if if_26 ~}
+list has items%{ endif ~}
+%{ if if_28 ~}
+trimmed${jinja_name}%{ endif ~}
+end ${jinja_name}
+%{ if jinja_flag ~}
+last
+%{ endif }

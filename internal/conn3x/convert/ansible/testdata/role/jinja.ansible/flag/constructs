@@ -1,0 +1,7 @@
+# price: $web and 100%0, literal ${HOME} and %{x}
+flag on
+
+items:
+  - a (flagged)
+list has itemstrimmedwebend web
+last

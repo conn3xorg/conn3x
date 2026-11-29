@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -1107,72 +1106,6 @@ func (in *input) copy(p string) {
 		in.out = map[string][]byte{}
 	}
 	in.out[p] = b
-}
-
-// template rewrites a role's Jinja template in templatefile syntax, which
-// works only when the template does nothing but print role variables with
-// {{ name }}. It returns the new file's path in the circuit and the vars
-// the template step passes it.
-func (in *input) template(p string) (source, vars, why string) {
-	b, err := os.ReadFile(filepath.Join(in.dir, p))
-	if err != nil {
-		return "", "", "can't be read: " + err.Error()
-	}
-	text := string(b)
-	switch {
-	case !utf8.ValidString(text):
-		return "", "", "isn't UTF-8 text"
-	case strings.Contains(text, "\r"):
-		return "", "", "has Windows line endings, which Ansible writes as \\n"
-	case strings.HasPrefix(text, "#jinja2:"):
-		return "", "", "changes Jinja's settings in its first line"
-	case strings.Contains(text, "{%") || strings.Contains(text, "{#"):
-		return "", "", "uses Jinja statements or comments, {% %} or {# #}"
-	}
-	escape := strings.NewReplacer("${", "$${", "%{", "%%{")
-	var out strings.Builder
-	names := map[string]bool{}
-	last := 0
-	for _, m := range append(jinja.FindAllStringSubmatchIndex(text, -1), []int{len(text), len(text), 0, 0}) {
-		lit := text[last:m[0]]
-		if strings.Contains(lit, "{{") {
-			return "", "", "uses a Jinja expression other than {{ name }}"
-		}
-		out.WriteString(escape.Replace(lit))
-		if m[0] == len(text) {
-			break
-		}
-		name := text[m[2]:m[3]]
-		names[name] = true
-		out.WriteString("${" + name + "}")
-		last = m[1]
-	}
-	var lines []string
-	for _, name := range sortedSet(names) {
-		switch {
-		case has(in.vars, name):
-			lines = append(lines, name+" = "+string(hclwrite.TokensForValue(cty.StringVal(in.vars[name])).Bytes()))
-		case in.role.defaults[name] != nil && in.role.defaults[name].boolean:
-			// Ansible prints a boolean the Python way, True or False.
-			return "", "", fmt.Sprintf("prints %q, a true-or-false default that Ansible writes as True or False and Conn3x as true or false", name)
-		case in.role.defaults[name] != nil:
-			lines = append(lines, name+" = "+in.role.ref(name))
-		default:
-			return "", "", fmt.Sprintf("refers to %q, which isn't a role variable the converter can fill in", name)
-		}
-	}
-	if len(lines) > 0 {
-		vars = "{\n" + strings.Join(lines, "\n") + "\n}"
-	}
-	source = strings.TrimSuffix(p, ".j2") + ".tftpl"
-	if have, ok := in.role.files[source]; ok && string(have) != out.String() {
-		return "", "", "would be written to " + source + ", where another template already is"
-	}
-	if in.out == nil {
-		in.out = map[string][]byte{}
-	}
-	in.out[source] = []byte(out.String())
-	return source, vars, ""
 }
 
 // pairs lists a mapping's keys and values in the order they're written.

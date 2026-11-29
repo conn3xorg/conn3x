@@ -58,7 +58,7 @@ circuit "mixed" {
     }
   }
 
-  # TODO(convert): Task "Templated config" (tasks/main.yml line 34) renders a template that uses Jinja statements or comments, {% %} or {# #}; rewrite it in templatefile syntax (${var}, %{ if }) and use a template step.
+  # TODO(convert): Task "Templated config" (tasks/main.yml line 34) renders a template that uses {% set %} (templates/logic.conf.j2 line 4), which the converter can't translate yet; rewrite it in templatefile syntax (${var}, %{ if }) and use a template step.
   #   - name: Templated config
   #     template:
   #       src: logic.conf.j2

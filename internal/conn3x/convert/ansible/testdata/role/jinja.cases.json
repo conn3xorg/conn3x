@@ -1,0 +1,7 @@
+{
+  "defaults": {},
+  "flag": {"jinja_flag": true, "jinja_list": ["a"], "nfs_exports": ["/srv/a a(rw)", "/srv/b b(ro)"], "varnishd_extra_options": "-p x=1", "php_opcache_blacklist_filename": "/etc/php.d/bl.txt"},
+  "number": {"jinja_name": "db", "jinja_number": 3, "jinja_list": [], "php_opcache_zend_extension": ""},
+  "empty": {"jinja_name": "", "jinja_switch": "no", "jinja_list": [], "nfs_exports": ["one"]},
+  "switch": {"jinja_name": "", "jinja_switch": "On", "jinja_number": 1.5}
+}

@@ -1,0 +1,8 @@
+# price: $web and 100%0, literal ${HOME} and %{x}
+name is web
+
+switch
+items:
+  - one
+  - two
+list has itemstrimmedwebend web

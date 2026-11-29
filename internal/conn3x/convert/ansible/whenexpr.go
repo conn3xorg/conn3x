@@ -43,13 +43,16 @@ func (r *role) whenExpr(n *yaml.Node) string {
 	return r.combined(cond)
 }
 
-func (r *role) combined(cond string) string {
+func (r *role) combined(cond string) string { return r.combinedBy(cond, r.whenAtom) }
+
+// combinedBy is combined with atom reading each part.
+func (r *role) combinedBy(cond string, atom func(string) string) string {
 	cond = strings.TrimSpace(cond)
 	for _, op := range []struct{ jinja, hcl string }{{" or ", " || "}, {" and ", " && "}} {
 		if parts := splitTop(cond, op.jinja); len(parts) > 1 {
 			out := make([]string, len(parts))
 			for i, p := range parts {
-				if out[i] = r.combined(p); out[i] == "" {
+				if out[i] = r.combinedBy(p, atom); out[i] == "" {
 					return ""
 				}
 				out[i] = "(" + out[i] + ")"
@@ -58,15 +61,15 @@ func (r *role) combined(cond string) string {
 		}
 	}
 	if inner, ok := unwrap(cond); ok {
-		return r.combined(inner)
+		return r.combinedBy(inner, atom)
 	}
 	if rest, ok := strings.CutPrefix(cond, "not "); ok {
-		if e := r.combined(rest); e != "" {
+		if e := r.combinedBy(rest, atom); e != "" {
 			return "!(" + e + ")"
 		}
 		return ""
 	}
-	if e := r.whenAtom(cond); e != "" {
+	if e := atom(cond); e != "" {
 		return e
 	}
 	if m := familyCompare.FindStringSubmatch(cond); m != nil {

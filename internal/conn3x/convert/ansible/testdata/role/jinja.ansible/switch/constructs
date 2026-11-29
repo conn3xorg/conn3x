@@ -1,0 +1,8 @@
+# price: $ and 100%1.5, literal ${HOME} and %{x}
+number isn't 0
+
+switch
+items:
+  - one
+  - two
+list has itemstrimmedend 

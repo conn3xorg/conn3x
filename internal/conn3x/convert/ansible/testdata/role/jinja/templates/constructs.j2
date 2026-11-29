@@ -1,0 +1,37 @@
+{# Every construct the converter translates. #}
+# price: ${{ jinja_name }} and 100%{{ jinja_number }}, literal ${HOME} and %{x}
+{% if jinja_flag %}
+flag on
+{% elif jinja_name == 'web' %}
+name is web
+{% elif jinja_number %}
+number isn't 0
+{% else %}
+none
+{% endif %}
+
+{% if not jinja_flag and (jinja_name != '' or jinja_switch | bool) %}
+switch
+{% endif %}
+{% if jinja_list | length > 0 %}
+items:
+{% for item in jinja_list %}
+{% if jinja_flag %}
+  - {{ item }} (flagged)
+{% else %}
+  - {{ item }}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% if jinja_list %}list has items{% endif %}
+
+{%- if jinja_name is defined -%}
+  trimmed {{- jinja_name -}}  
+{%- endif %}
+
+{#- a comment that eats the space around it -#}
+
+end {{ jinja_name }}
+{% if jinja_flag %}
+last
+{% endif %}

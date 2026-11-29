@@ -1,0 +1,41 @@
+---
+- name: Directory
+  file:
+    path: /tmp/jinja
+    state: directory
+    mode: "0755"
+
+- name: Every construct
+  template:
+    src: constructs.j2
+    dest: /tmp/jinja/constructs
+
+- name: Exports
+  template:
+    src: exports.j2
+    dest: /tmp/jinja/exports
+
+- name: Varnish params
+  template:
+    src: varnish.params.j2
+    dest: /tmp/jinja/varnish.params
+
+- name: OpCache
+  template:
+    src: opcache.ini.j2
+    dest: /tmp/jinja/opcache.ini
+
+- name: Ending
+  template:
+    src: ending.j2
+    dest: /tmp/jinja/ending
+
+- name: Only an if
+  template:
+    src: only.j2
+    dest: /tmp/jinja/only
+
+- name: A number alone
+  template:
+    src: alone.j2
+    dest: /tmp/jinja/alone
