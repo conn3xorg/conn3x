@@ -259,6 +259,13 @@ jobs:
             sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.mysqld
           fi
           sudo aa-status 2>/dev/null | grep mysqld || echo "no mysqld profile loaded"
+      # The test hosts pull through mirror.gcr.io (#1490), but their images
+      # are built here, and podman build fetched each base image from
+      # Docker Hub, whose 502s and rate limits failed whole shards.
+      - name: Pull base images through mirror.gcr.io
+        run: |
+          sudo mkdir -p /etc/containers/registries.conf.d
+          printf '[[registry]]\nprefix = "docker.io"\nlocation = "docker.io"\n\n[[registry.mirror]]\nlocation = "mirror.gcr.io"\n' | sudo tee /etc/containers/registries.conf.d/99-mirror.conf
       # "require" fails an apply that can't use the agent, so the on leg
       # proves every non-become host ran its commands through it.
       - name: End-to-end tests against Podman hosts
