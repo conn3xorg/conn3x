@@ -146,6 +146,14 @@ type converter struct {
 	// findUnreadRegisters.
 	unreadRegister map[*yaml.Node]bool
 	changedOnly    map[string]bool
+	// registerWhy says, by task, where its register is read and why that
+	// stops the task; neverRun holds the task files only an include no
+	// Debian or Red Hat family host meets names; files caches the role's
+	// files, for findUnreadRegisters.
+	registerWhy map[*yaml.Node]string
+	neverRun    map[string]bool
+	files       []roleFile
+	filesRead   bool
 	// block is the task being converted's place in a block with rescue or
 	// always, if it has one.
 	block taskAt
@@ -713,6 +721,10 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 		// changed_when would only decide whether the handler's own notify
 		// fires, and a handler with one stays for review.
 		if keywords[k] && !handlerKeys[k] && k != "when" && k != "changed_when" {
+			if why := c.readsWhy(scalar(t[k]), c.file, h.Line); k == "register" && why != "" {
+				c.issue(cb, hname, h, "is a handler that "+why)
+				return nil, "", ""
+			}
 			c.issue(cb, hname, h, "is a handler that uses "+k+", which the converter can't translate yet")
 			return nil, "", ""
 		}
@@ -1360,6 +1372,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		if k == "register" && (c.unreadRegister[node] || c.changedOnly[scalar(t[k])]) {
 			continue
+		}
+		if why := c.registerWhy[node]; k == "register" && why != "" {
+			c.issue(body, name, node, why)
+			return
 		}
 		// A command or shell task's environment becomes the step's own.
 		if k == "environment" && t[k].Kind == yaml.MappingNode {

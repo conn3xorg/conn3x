@@ -129,6 +129,9 @@ type role struct {
 	// R is changed reads, once it has converted.
 	circuit     string
 	changedStep map[string]string
+	// dests are the {{ R.dest }} reads of a get_url's register, each with
+	// the dest it stands for; see destRead.
+	dests map[*regexp.Regexp]string
 	// carried are the defaults kept as plain variables, which a no_log
 	// task's secrets may come from; secrets counts each one's write-only
 	// uses, and those become sensitive variables.

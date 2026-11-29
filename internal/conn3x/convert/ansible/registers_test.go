@@ -43,7 +43,7 @@ func TestUnreadRegisterConverts(t *testing.T) {
 		t.Errorf("converted %d, want 3", res.Converted)
 	}
 	// The template stays too, for its own reason.
-	if len(res.Review) != 2 || res.Review[0].Task != "Look for the config." || !strings.Contains(res.Review[0].Reason, "uses register") {
+	if len(res.Review) != 2 || res.Review[0].Task != "Look for the config." || !strings.Contains(res.Review[0].Reason, "registers tools, which templates/example.conf.j2 line 1 reads as tools.changed in a template") {
 		t.Fatalf("review %+v", res.Review)
 	}
 	if !strings.Contains(string(res.Files["main.circuit.hcl"]), "only refreshes the package lists") {

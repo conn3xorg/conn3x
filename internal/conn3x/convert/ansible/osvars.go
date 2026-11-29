@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -544,6 +545,10 @@ func (c *converter) familyInclude(n *yaml.Node, args map[string]*yaml.Node, file
 			return nil, false
 		}
 		if len(allowed) == 0 {
+			if c.neverRun == nil {
+				c.neverRun = map[string]bool{}
+			}
+			c.neverRun[path.Join(path.Dir(file), name)] = true
 			return []taskAt{{node: n, file: file, reason: "includes " + name + " with a when no Debian or Red Hat family host meets, so none of it would run"}}, true
 		}
 		conds := []*yaml.Node{w}

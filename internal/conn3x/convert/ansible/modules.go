@@ -442,6 +442,11 @@ func itemDefault(sub []string) (string, bool) {
 }
 
 func (in *input) render(key, s string) string {
+	if in.role != nil {
+		for re, dest := range in.role.dests {
+			s = re.ReplaceAllLiteralString(s, dest)
+		}
+	}
 	s = in.role.expandFacts(s)
 	s = factSpelling.ReplaceAllStringFunc(s, func(m string) string {
 		sub := factSpelling.FindStringSubmatch(m)
