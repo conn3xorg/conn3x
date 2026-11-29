@@ -353,7 +353,7 @@ func (t *tmplParse) loop(head string, start int) (*tmplNode, string) {
 			return nil, fmt.Sprintf("loops with a variable named %q (%s), which hides another name", v, t.at(start))
 		}
 	}
-	r.listUsed[list] = true
+	t.in.tmplLists = append(t.in.tmplLists, list)
 	t.names[list] = r.ref(list)
 	return &tmplNode{loopVar: v, list: list}, ""
 }
@@ -376,7 +376,7 @@ func (t *tmplParse) cond(cond string, start int) (string, string) {
 	if e == "" {
 		return "", fmt.Sprintf("tests %q in an if (%s), which the converter can't translate yet", cond, t.at(start))
 	}
-	r.whenUses(e)
+	t.in.tmplWhens = append(t.in.tmplWhens, e)
 	// A default alone, or negated, the template tests by its own name.
 	base := strings.TrimPrefix(e, "!")
 	if n, ok := strings.CutPrefix(base, "var."); ok && identifier.MatchString(n) && (t.names[n] == "" || t.names[n] == base) {
@@ -410,7 +410,7 @@ func (t *tmplParse) atom(cond string) string {
 	}
 	if identifier.MatchString(cond) {
 		if _, ok := r.lists[cond]; ok {
-			r.listUsed[cond] = true
+			t.in.tmplLists = append(t.in.tmplLists, cond)
 			return "length(" + r.ref(cond) + ") > 0"
 		}
 		switch d := r.defaults[cond]; {

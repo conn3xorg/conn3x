@@ -108,6 +108,12 @@ type input struct {
 	// stateRules are role defaults a step's state follows, by the values
 	// a validation keeps them to; see stateDefault.
 	stateRules map[string][]string
+	// tmplSrc is a role default a template's src is the whole of, by the
+	// converted file its own value names; see templateModule.
+	tmplSrc map[string]string
+	// tmplLists and tmplWhens are the list defaults and conditions a
+	// template reads, for the role to carry only if the task converts.
+	tmplLists, tmplWhens []string
 	// out holds files a role's task adds to the circuit, kept only if the
 	// task converts.
 	out map[string][]byte
@@ -1287,7 +1293,21 @@ func templateModule(in *input) ([]step, string) {
 		return nil, "renders a Jinja template; rewrite it in templatefile syntax (${var}, %{ if }) and use a template step"
 	}
 	attrs := []attr{s("destination", in.str("dest"))}
-	p := in.local("templates", in.str("src"))
+	// src: "{{ x }}" of a role default lets a caller swap in their own
+	// template. The role's own value still names the role's file, now in
+	// templatefile syntax, and any other value must be one in that syntax
+	// too, which the variable's validation says.
+	name, d := in.defaultArg("src")
+	if d == nil || d.boolean || d.number || in.role.computed[name] != "" || strings.ContainsAny(d.value, "{}~") {
+		name = ""
+	}
+	var p string
+	if name != "" {
+		in.used["src"] = true
+		p = in.local("templates", d.value)
+	} else {
+		p = in.local("templates", in.str("src"))
+	}
 	if p == "" {
 		return nil, in.problem
 	}
@@ -1295,7 +1315,12 @@ func templateModule(in *input) ([]step, string) {
 	if why != "" {
 		return nil, "renders a template that " + why + "; rewrite it in templatefile syntax (${var}, %{ if }) and use a template step"
 	}
-	attrs = append([]attr{{key: "source", raw: moduleFile(source)}}, attrs...)
+	src := moduleFile(source)
+	if name != "" {
+		src = fmt.Sprintf(`var.%s == "%s" ? %s : var.%s`, name, quoted(d.value), src, name)
+		in.tmplSrc = map[string]string{name: source}
+	}
+	attrs = append([]attr{{key: "source", raw: src}}, attrs...)
 	if vars != "" {
 		attrs = append(attrs, attr{key: "vars", raw: vars})
 	}

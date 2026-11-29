@@ -1,0 +1,12 @@
+---
+- name: Directory
+  file:
+    path: "{{ swap_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Copy jail custom configuration file into place.
+  template:
+    src: "{{ security_fail2ban_custom_configuration_template }}"
+    dest: "{{ swap_dir }}/jail.local"
+    mode: "0644"

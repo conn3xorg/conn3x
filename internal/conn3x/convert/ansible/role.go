@@ -36,6 +36,9 @@ type role struct {
 	// stateRules are defaults a step's state follows, by the values they
 	// must stay; see input.stateRules.
 	stateRules map[string][]string
+	// tmplSrc are defaults that name the template a step renders, by the
+	// converted file their own value names; see input.tmplSrc.
+	tmplSrc map[string]string
 	// varFiles are the files under vars/ other than main that set each
 	// variable, such as vars/Debian.yml: what an include_vars loads.
 	varFiles map[string][]string
@@ -211,6 +214,22 @@ func (r *role) computedNote(k string) string {
 		return ""
 	}
 	return " Left null, it's built from " + joinAnd(r.computedRefs[k]) + " as the role builds it, in local." + k + "."
+}
+
+// tmplSrcNote ends the description of a variable that names the
+// template a step renders; "" for any other.
+func (r *role) tmplSrcNote(k string) string {
+	if r.tmplSrc[k] == "" {
+		return ""
+	}
+	return " " + strings.ReplaceAll(r.tmplSrcReadme(k), "`", "")
+}
+
+// tmplSrcReadme says what a variable naming a template takes. Ansible
+// looks for a caller's template in the role's templates/ and then the
+// playbook's; a template step's source is a path as templatefile reads it.
+func (r *role) tmplSrcReadme(k string) string {
+	return fmt.Sprintf("`%s` names the template the role renders. Left as %q, that's the role's own, converted to `%s`. Conn3x doesn't render Jinja, so to swap in your own, write it in templatefile syntax (${var}, %%{ if }) in a file ending in .tftpl and set `%s` to its path, absolute or relative to the directory conn3x runs in, such as \"${path.module}/templates/my.tftpl\" from the root module. It gets the same vars the role's own does, in the step's vars.", k, r.defaults[k].value, r.tmplSrc[k], k)
 }
 
 // computedLocal writes the local a default built from others is read
@@ -542,7 +561,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			b.Body().SetAttributeRaw("type", rawTokens("string"))
 			b.Body().SetAttributeValue("default", cty.StringVal(d.value))
 		}
-		b.Body().SetAttributeValue("description", cty.StringVal("From the role's "+defaultsFile+"."+r.computedNote(k)))
+		b.Body().SetAttributeValue("description", cty.StringVal("From the role's "+defaultsFile+"."+r.computedNote(k)+r.tmplSrcNote(k)))
 		if r.secrets[k] > 0 {
 			// A no_log task passes it to a write-only argument.
 			b.Body().SetAttributeRaw("sensitive", rawTokens("true"))
@@ -568,6 +587,11 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 				msg = k + " is a service step's state, so it must be started or stopped; restarted and reloaded are handler actions in Conn3x."
 			}
 			v.SetAttributeValue("error_message", cty.StringVal(msg))
+		}
+		if f := r.tmplSrc[k]; f != "" {
+			v := b.Body().AppendNewBlock("validation", nil).Body()
+			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`var.%s == "%s" || endswith(var.%s, ".tftpl")`, k, quoted(d.value), k)))
+			v.SetAttributeValue("error_message", cty.StringVal(fmt.Sprintf("%s names a Jinja template in Ansible, and Conn3x renders templatefile syntax: leave it as %q for the role's own, converted to %s, or set it to the path of a .tftpl file you've written in that syntax.", k, d.value, f)))
 		}
 		pathValidations(b.Body(), k, "", r.pathRules[k], false)
 		vb.AppendNewline()
@@ -701,6 +725,9 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			b.WriteString("\n")
 		}
 		files["README.md"] = append(files["README.md"], b.String()...)
+	}
+	for _, k := range slices.Sorted(maps.Keys(r.tmplSrc)) {
+		files["README.md"] = append(files["README.md"], "\n"+r.tmplSrcReadme(k)+"\n"...)
 	}
 	if r.readsVersion {
 		files["README.md"] = append(files["README.md"], "\nSome of the role's tasks test `ansible_version`, the version of Ansible running the play. A circuit has no Ansible, so each test is read as it comes out on every ansible-core from "+ansibleCoreFloor+" on; a test that comes out differently across those stays for review.\n"...)

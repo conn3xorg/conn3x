@@ -1590,6 +1590,14 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 					}
 					in.out[p] = b
 				}
+				in.tmplLists = append(in.tmplLists, fin.tmplLists...)
+				in.tmplWhens = append(in.tmplWhens, fin.tmplWhens...)
+				for n, f := range fin.tmplSrc {
+					if in.tmplSrc == nil {
+						in.tmplSrc = map[string]string{}
+					}
+					in.tmplSrc[n] = f
+				}
 			}
 			byFamily[f.id()] = fsteps
 			present = append(present, f)
@@ -1692,6 +1700,18 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		for n, allowed := range in.stateRules {
 			c.role.stateRules[n] = allowed
+		}
+		for _, l := range in.tmplLists {
+			c.role.listUsed[l] = true
+		}
+		for _, e := range in.tmplWhens {
+			c.role.whenUses(e)
+		}
+		for n, f := range in.tmplSrc {
+			if c.role.tmplSrc == nil {
+				c.role.tmplSrc = map[string]string{}
+			}
+			c.role.tmplSrc[n] = f
 		}
 		for p, b := range in.out {
 			c.role.files[p] = b
