@@ -129,3 +129,93 @@ func commandArgs(v *yaml.Node) (*yaml.Node, map[string]*yaml.Node) {
 	raw.Style = yaml.DoubleQuotedStyle
 	return &raw, opts
 }
+
+// shlexWord is one argument of a command line as Python's shlex.split
+// gives it: its text, with any marks in it, and what surrounds each mark.
+type shlexWord struct {
+	text   []byte
+	marks  []shlexMark
+	quoted bool // a quote opened in it, so it stands even when empty
+	lit    bool // it has a character that isn't a mark's
+}
+
+// shlexMark is a mark in a shlexWord: the quote it's inside, 0 for none,
+// and whether only marks come before it in the argument.
+type shlexMark struct {
+	quote byte
+	first bool
+}
+
+func (w *shlexWord) add(c byte) { w.text, w.lit = append(w.text, c), true }
+
+// shlexSplit splits s as Python's shlex.split(s) does, which is how
+// Ansible's command module reads a free-form command: POSIX mode, no
+// comments, so # is plain text. A mark in s is read as one piece of text
+// whose characters it can't see. why is Python's error, or says a
+// backslash escapes a mark, which depends on the value's first character.
+func shlexSplit(s string) (words []shlexWord, why string) {
+	const escape = '\\'
+	var w shlexWord
+	state, esc := byte(' '), byte(0)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == 0 {
+			if state == escape {
+				return nil, "has a backslash before a variable, which escapes the first character of its value"
+			}
+			j := i + 1 + strings.IndexByte(s[i+1:], 0)
+			m := shlexMark{first: !w.lit}
+			if state == '\'' || state == '"' {
+				m.quote = state
+			} else {
+				state = 'a'
+			}
+			w.marks = append(w.marks, m)
+			w.text = append(w.text, s[i:j+1]...)
+			i = j
+			continue
+		}
+		switch state {
+		case ' ', 'a':
+			switch {
+			case strings.IndexByte(" \t\r\n", c) >= 0:
+				if state == 'a' {
+					words, w, state = append(words, w), shlexWord{}, ' '
+				}
+			case c == '\'' || c == '"':
+				state, w.quoted = c, true
+			case c == escape:
+				state, esc = escape, 'a'
+			default:
+				w.add(c)
+				state = 'a'
+			}
+		case '\'', '"':
+			switch {
+			case c == state:
+				state = 'a'
+			case c == escape && state == '"':
+				state, esc = escape, '"'
+			default:
+				w.add(c)
+			}
+		case escape:
+			// Inside double quotes only " and \ are escaped; the
+			// backslash stays before anything else.
+			if esc == '"' && c != escape && c != '"' {
+				w.add(escape)
+			}
+			w.add(c)
+			state = esc
+		}
+	}
+	switch state {
+	case '\'', '"':
+		return nil, "has a quote left open, so Ansible's command module stops with No closing quotation"
+	case escape:
+		return nil, "ends in a backslash, so Ansible's command module stops with No escaped character"
+	case 'a':
+		words = append(words, w)
+	}
+	return words, ""
+}

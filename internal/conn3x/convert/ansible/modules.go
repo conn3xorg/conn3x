@@ -105,6 +105,10 @@ type input struct {
 	// path, "noslash" when it ends a copy or template's dest, where Ansible
 	// reads a trailing / as a directory to write into.
 	pathRules map[string][]string
+	// words is set while a command task's free-form line renders: a role
+	// default can stay a variable there, and commandWordsLine then checks
+	// it and gives it the rules Ansible's split needs; see cmdRules.
+	words bool
 	// stateRules are role defaults a step's state follows, by the values
 	// a validation keeps them to; see stateDefault.
 	stateRules map[string][]string
@@ -577,7 +581,7 @@ func (in *input) render(key, s string) string {
 			return refMark("var." + name)
 		}
 		if in.role != nil && in.role.defaults[name] != nil {
-			if !slices.Contains(verbatim[in.mod], key) {
+			if !slices.Contains(verbatim[in.mod], key) && !in.words {
 				in.fail(fmt.Sprintf("%s refers to the role default %q, and the converter keeps a default as a variable only where Conn3x uses its value exactly as Ansible does, whatever it is set to; here it would have to check the value first", key, name))
 				return m
 			}
@@ -3837,6 +3841,15 @@ func commandLine(in *input) (string, string) {
 	if in.has("argv") {
 		return commandArgvLine(in)
 	}
+	if in.mod == "command" {
+		if n := in.args["cmd"]; n != nil && strings.Contains(n.Value, "\x00") {
+			return "", "has a NUL character in the command, which no argument can hold"
+		}
+		if n := in.args["_raw"]; n != nil && strings.Contains(n.Value, "\x00") {
+			return "", "has a NUL character in the command, which no argument can hold"
+		}
+		in.words = true
+	}
 	cmd := in.str("cmd")
 	if n, ok := in.args["_raw"]; ok {
 		// moduleOf has taken the options out of a line commandWords splits.
@@ -3849,11 +3862,18 @@ func commandLine(in *input) (string, string) {
 		}
 		cmd = in.render("command", n.Value)
 	}
+	in.words = false
+	if in.problem != "" {
+		return "", in.problem
+	}
 	if cmd == "" {
 		return "", "has no command"
 	}
-	if in.mod == "command" && shellSyntax.MatchString(cmd) {
-		return "", "uses characters a shell reads, such as ; | $ * or >, which Ansible's command module hands to the program as plain text and a command step would run through /bin/sh; write it as you mean the shell to read it, in a command step"
+	if in.mod == "command" {
+		var why string
+		if cmd, why = in.commandWordsLine(cmd); why != "" {
+			return "", why
+		}
 	}
 	if in.has("chdir") {
 		cmd = "cd " + shellQuote(in.str("chdir")) + " && " + cmd
@@ -3907,15 +3927,167 @@ func commandArgvLine(in *input) (string, string) {
 	return line, ""
 }
 
-// argVar matches what os.path.expandvars replaces in Ansible's argv: $NAME
-// and ${NAME}. A $ that starts neither is left as it is, so a quoted argument
-// and Ansible agree on it.
-var argVar = regexp.MustCompile(`\$[A-Za-z_{]`)
+// argVar matches what os.path.expandvars replaces in Ansible's argv: $NAME,
+// where NAME is ASCII letters, digits and _, and ${NAME}. A $ that starts
+// neither is left as it is, so a quoted argument and Ansible agree on it.
+var argVar = regexp.MustCompile(`\$[A-Za-z0-9_{]`)
 
 // expandsInArgv reports whether Ansible's command module would change an
 // argument before running it.
 func expandsInArgv(s string) bool {
 	return strings.HasPrefix(s, "~") || argVar.MatchString(s)
+}
+
+// commandWordsLine is a command task's free-form line as /bin/sh runs it:
+// split into arguments as Ansible's command module splits it, with
+// shlex.split, each argument single-quoted so the shell hands the program
+// the same argv. Ansible then passes each argument through expandvars and
+// expanduser unless expand_argument_vars is false; one that would change
+// stays for review. A role default in the line stays a variable, quoted
+// when the plan has its value, with the validations that keep Ansible's
+// split of it the converted one; see cmdRules. An item of a written loop
+// is left to the check of each item, which proves the same.
+func (in *input) commandWordsLine(cmd string) (string, string) {
+	words, why := shlexSplit(cmd)
+	if why != "" {
+		return "", why
+	}
+	if len(words) == 0 {
+		return "", "has no command"
+	}
+	expand := in.bool("expand_argument_vars", true)
+	quotedWords := make([]string, len(words))
+	for i, w := range words {
+		segs := marks.Split(string(w.text), -1)
+		if expand && strings.HasPrefix(segs[0], "~") {
+			return "", "has an argument starting with ~, " + string(w.text) + ", which Ansible's command module expands to a home directory and a quoted argument wouldn't; write the path out, or set expand_argument_vars: false"
+		}
+		for j, seg := range segs {
+			if expand && (argVar.MatchString(seg) || j < len(w.marks) && strings.HasSuffix(seg, "$")) {
+				return "", "has a $ in an argument, " + marks.ReplaceAllString(string(w.text), "{{ … }}") + ", which Ansible's command module expands from the environment on the host and a quoted argument wouldn't; write the value out, or set expand_argument_vars: false"
+			}
+		}
+		if len(w.marks) == 0 {
+			quotedWords[i] = shellWord(string(w.text), i == 0)
+			continue
+		}
+		exprs := marks.FindAllStringSubmatch(string(w.text), -1)
+		var b strings.Builder
+		b.WriteString("'")
+		for j, seg := range segs {
+			b.WriteString(strings.ReplaceAll(seg, "'", `'\''`))
+			if j == len(w.marks) {
+				break
+			}
+			expr, why := in.cmdMark(exprs[j][1], w, w.marks[j], expand)
+			if why != "" {
+				return "", why
+			}
+			b.WriteString(refMark(expr))
+		}
+		b.WriteString("'")
+		quotedWords[i] = b.String()
+	}
+	return strings.Join(quotedWords, " "), ""
+}
+
+// plainWord is a word /bin/sh reads as itself: no quote, expansion, glob,
+// tilde or separator in it.
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./,:@%+=-]+$`)
+
+// shReserved are the words sh reads as syntax at the start of a command.
+var shReserved = map[string]bool{"case": true, "do": true, "done": true, "elif": true, "else": true, "esac": true, "fi": true, "for": true, "function": true, "if": true, "in": true, "select": true, "then": true, "time": true, "until": true, "while": true}
+
+// shellWord is the argument w as /bin/sh reads it back: as it is when
+// plain, single-quoted otherwise. The first word, the program, is quoted
+// too when sh would read it as a reserved word or, with an =, as setting a
+// variable.
+func shellWord(w string, first bool) string {
+	if plainWord.MatchString(w) && (!first || !strings.Contains(w, "=") && !shReserved[w]) {
+		return w
+	}
+	return shellQuote(w)
+}
+
+// cmdMark is the expression for a mark in a command's argument w, or why
+// it stays for review.
+func (in *input) cmdMark(expr string, w shlexWord, m shlexMark, expand bool) (string, string) {
+	if expr == "item.value" || strings.HasPrefix(expr, "item.value.") {
+		return expr, ""
+	}
+	name, ok := strings.CutPrefix(expr, "var.")
+	d := in.role.defaultOrNil(name)
+	switch local, built := strings.CutPrefix(expr, "local."); {
+	case built && in.role.computed[local] != "":
+		return "", fmt.Sprintf("puts the role default %q in its command, which is built from other defaults, so a validation can't check how Ansible's command module splits it", local)
+	case !ok || d == nil:
+		return "", "fills a value in its command that the plan or the host picks, and Ansible's command module splits the line after filling values in, which the converter can check only for a role default"
+	case d.number:
+		return "", fmt.Sprintf("puts the number role default %q in its command, which Ansible prints the Python way and Conn3x the HCL way", name)
+	}
+	rules := []string{"cmdnul"}
+	if expand {
+		rules = append(rules, "cmdvars")
+		if m.first {
+			rules = append(rules, "cmdtilde")
+		}
+	}
+	switch m.quote {
+	case 0:
+		rules = append(rules, "cmdword")
+		if !w.lit && !w.quoted {
+			rules = append(rules, "cmdset")
+		}
+	case '"':
+		rules = append(rules, "cmddq")
+	default:
+		rules = append(rules, "cmdsq")
+	}
+	for _, r := range rules {
+		if !cmdRuleOK(d.value, r) {
+			return "", fmt.Sprintf("puts the role default %q in its command, and with the role's own value, %q, Ansible's command module would %s; Conn3x keeps a default as one piece of one argument", name, d.value, cmdRules[r][1])
+		}
+	}
+	if in.pathRules == nil {
+		in.pathRules = map[string][]string{}
+	}
+	in.pathRules[name] = append(in.pathRules[name], rules...)
+	// A caller can set it to anything, ' included, so it's quoted for the
+	// single quotes around it when the plan has the value.
+	return "replace(" + expr + `, "'", "'\\''")`, ""
+}
+
+// cmdRules are what a role default in a command's argument must hold to
+// for Ansible's command module to read it as Conn3x passes it: the
+// validation's condition, what Ansible would do otherwise, and the rule as
+// the validation's message says it.
+var cmdRules = map[string][3]string{
+	"cmdnul":   {`!strcontains(%s, "\u0000")`, "stop at its NUL character", "free of NUL characters, which no argument can hold"},
+	"cmdvars":  {`!strcontains(%s, "$")`, "expand its $ from the environment on the host", "free of $, which Ansible's command module expands from the environment on the host"},
+	"cmdtilde": {`!startswith(%s, "~")`, "expand its ~ to a home directory", "a value that doesn't start with ~, which Ansible's command module expands to a home directory"},
+	"cmdword":  {`!can(regex("[ \\t\\r\\n'\"\\\\]", %s))`, "split it into other arguments or take its quotes and backslashes out", "one word, without spaces, quotes or backslashes, which Ansible's command module splits at and takes out"},
+	"cmddq":    {`!can(regex("[\"\\\\]", %s))`, "end or escape the double quotes around it", `free of " and \, which end or escape the double quotes around it in Ansible's command line`},
+	"cmdsq":    {`!strcontains(%s, "'")`, "end the single quotes around it", "free of ', which ends the single quotes around it in Ansible's command line"},
+	"cmdset":   {`%s != ""`, "leave the argument out, since it's empty", "set, since Ansible's command module leaves an empty argument out"},
+}
+
+// cmdRuleOK reports whether v holds to the cmdRules rule.
+func cmdRuleOK(v, rule string) bool {
+	switch rule {
+	case "cmdnul":
+		return !strings.Contains(v, "\x00")
+	case "cmdvars":
+		return !strings.Contains(v, "$")
+	case "cmdtilde":
+		return !strings.HasPrefix(v, "~")
+	case "cmdword":
+		return !strings.ContainsAny(v, " \t\r\n'\"\\")
+	case "cmddq":
+		return !strings.ContainsAny(v, `"\\`)
+	case "cmdsq":
+		return !strings.Contains(v, "'")
+	}
+	return v != ""
 }
 
 func commandModule(in *input) ([]step, string) {

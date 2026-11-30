@@ -130,13 +130,13 @@ func TestRoleProbeRefusals(t *testing.T) {
 	}
 }
 
-// A probe whose command a shell would read, or that fails other than as
+// A probe whose command Ansible would expand from the environment, or that fails other than as
 // Ansible's false or true, or sets a keyword a data source can't carry,
 // stays for review and says why.
 func TestRoleProbeStays(t *testing.T) {
 	res, err := ConvertRole(writeRole(t, map[string]string{
 		"tasks/main.yml": `- name: Piped
-  command: php -v | head -n 1
+  command: php -v $PHPRC
   changed_when: false
   register: php_v
 - name: Fails on text
@@ -167,7 +167,7 @@ func TestRoleProbeStays(t *testing.T) {
 		got = append(got, r.Task+": "+r.Reason)
 	}
 	for i, want := range []string{
-		"Piped: uses characters a shell reads",
+		"Piped: has a $ in an argument, $PHPRC",
 		"Fails on text: uses a failed_when other than false",
 		"Errors not ignored: sets ignore_errors to something other than true",
 		"Becomes: sets become on a probe, which the converter can't carry to a data source yet",

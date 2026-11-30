@@ -1,0 +1,3 @@
+command_words_word: plain-word
+command_words_phrase: a phrase
+command_words_quoted: "it is \"quoted\""

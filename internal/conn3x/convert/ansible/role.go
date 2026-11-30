@@ -1570,6 +1570,15 @@ func pathValidations(b *hclwrite.Body, k, field string, rules []string, list boo
 			v.SetAttributeValue("error_message", cty.StringVal(k+" goes in a path, so it must be "+msg+"."))
 		}
 	}
+	// A default in a command's argument is only ever a plain variable.
+	for _, rule := range []string{"cmdnul", "cmdvars", "cmdtilde", "cmdword", "cmddq", "cmdsq", "cmdset"} {
+		if field != "" || list || !slices.Contains(rules, rule) {
+			continue
+		}
+		v := b.AppendNewBlock("validation", nil).Body()
+		v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(cmdRules[rule][0], "var."+k)))
+		v.SetAttributeValue("error_message", cty.StringVal(k+" goes in a command's argument, so it must be "+cmdRules[rule][2]+"."))
+	}
 }
 
 // isFamilyInclude reports whether node, in file, is the role's include of its

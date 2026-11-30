@@ -260,15 +260,32 @@ func TestImportFanOutStops(t *testing.T) {
 	}
 }
 
-// Ansible's command module runs a program with plain arguments; a command
-// step runs its text through /bin/sh.
-func TestCommandWithShellSyntaxStaysForReview(t *testing.T) {
-	for _, cmd := range []string{"echo one ; echo two", "echo $HOME", "ls *.conf", "echo a > /etc/b", "echo a | tee b", "echo `id`", "a && b", "echo ~root", "echo a\\ b"} {
+// Ansible's command module runs a program with the arguments shlex.split
+// gives, so what a shell would read is plain text to it; a command step
+// runs its text through /bin/sh, so each such argument is single-quoted.
+// A $NAME or a leading ~, which the module expands, stays for review.
+func TestCommandWithShellSyntaxKeepsArguments(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"echo one ; echo two": `echo one ';' echo two`,
+		"ls *.conf":           `ls '*.conf'`,
+		"echo a > /etc/b":     `echo a '>' /etc/b`,
+		"echo a | tee b":      `echo a '|' tee b`,
+		"echo `id`":           "echo '`id`'",
+		"a && b":              `a '&&' b`,
+		"echo a\\ b":          `echo 'a b'`,
+		"echo $ x":            `echo '$' x`,
+	} {
 		for _, form := range []string{"command: " + yamlQuote(cmd) + "\n      args: {creates: /etc/done}", "command: {cmd: " + yamlQuote(cmd) + ", creates: /etc/done}", "ansible.builtin.command: {cmd: " + yamlQuote(cmd) + ", creates: /etc/done}"} {
 			res := convertString(t, "- hosts: all\n  tasks:\n    - name: x\n      "+form+"\n")
-			if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "/bin/sh") {
-				t.Errorf("%s: converted %d, review %v", form, res.Converted, res.Review)
+			if res.Converted != 1 || !strings.Contains(string(res.HCL), "command = "+hclString(want)+"\n") {
+				t.Errorf("%s: converted %d, review %v, want command %s in:\n%s", form, res.Converted, res.Review, want, res.HCL)
 			}
+		}
+	}
+	for _, cmd := range []string{"echo $HOME", "echo ${HOME}", "echo a$1", "echo ~root", "echo '~'/x"} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - name: x\n      command: {cmd: "+yamlQuote(cmd)+", creates: /etc/done}\n")
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "expand_argument_vars: false") {
+			t.Errorf("%s: converted %d, review %v", cmd, res.Converted, res.Review)
 		}
 	}
 	res := convertString(t, "- hosts: all\n  tasks:\n"+

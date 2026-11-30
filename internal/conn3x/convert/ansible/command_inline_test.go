@@ -28,7 +28,7 @@ func TestConvertCommandInlineArgs(t *testing.T) {
 		{task: "shell: true creates=/x executable=/bin/bash", want: []string{`command = "'/bin/bash' -c 'true'"`}},
 		{task: "command: make creates=~/out", review: "uses a path under ~"},
 		{task: "command: make creates=/x/*", review: "creates is a glob pattern"},
-		{task: "command: ls | wc creates=/x", review: "uses characters a shell reads"},
+		{task: "command: ls | wc creates=/x", want: []string{`command = "ls '|' wc"`, `creates = "/x"`}},
 		{task: "command: make creates=/x strip_empty_ends=no", review: "strip_empty_ends"},
 		{task: "command: \"make\\tcreates=/x\"", review: "sets creates inside the command line"},
 	} {

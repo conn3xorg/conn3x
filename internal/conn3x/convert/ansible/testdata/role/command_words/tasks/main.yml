@@ -1,0 +1,13 @@
+- name: Install a program that writes its arguments
+  ansible.builtin.copy:
+    dest: /usr/local/bin/command-words-args
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      printf '%s\0' "$@" > /tmp/command-words-args
+- name: Run it with what a shell would read
+  ansible.builtin.command: >-
+    /usr/local/bin/command-words-args a "b  c" 'd;e' *.conf | > $ x\ y "q\"uo\\te" # if
+    {{ command_words_word }} "{{ command_words_phrase }}" '{{ command_words_quoted }}'
+  args:
+    creates: /tmp/command-words-args
