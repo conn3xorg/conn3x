@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -118,5 +119,54 @@ func TestApplyRetryingStops(t *testing.T) {
 	resp := (&Provider{}).applyRetrying(ctx, rt, providers.ApplyResourceChangeRequest{PlannedState: planned}, planned)
 	if calls != 1 || !resp.Diagnostics.HasErrors() {
 		t.Fatalf("%d calls, error %v; want 1 call and its error", calls, resp.Diagnostics.HasErrors())
+	}
+}
+
+// A try that can't connect isn't retried, as Ansible's until doesn't
+// retry an unreachable host; one whose command fails is.
+func TestApplyRetryingSkipsConnectFailures(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close() // nothing answers there now
+	down := map[string]cty.Value{"host": cty.StringVal("127.0.0.1"), "port": cty.NumberIntVal(int64(port)),
+		"user": cty.StringVal("x"), "timeout": cty.StringVal("10ms"), "retry_attempts": cty.NumberIntVal(3), "retry_delay": cty.StringVal("1ms")}
+	for name, a := range connectionBlock().Block.Attributes {
+		if _, ok := down[name]; !ok {
+			down[name] = cty.NullVal(a.Type)
+		}
+	}
+	conn := cty.ObjectVal(down)
+	planned := cty.ObjectVal(map[string]cty.Value{"ssh": conn})
+	for name, tc := range map[string]struct {
+		connect   bool
+		wantCalls int
+	}{
+		"connection failure": {true, 1},
+		"command failure":    {false, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			rt := resourceType{apply: func(ctx context.Context, _ providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
+				calls++
+				var resp providers.ApplyResourceChangeResponse
+				if tc.connect {
+					_, err := pooled(ctx, conn, 0)
+					if err == nil {
+						t.Fatal("connected to a closed port")
+					}
+					resp.Diagnostics = resp.Diagnostics.Append(err)
+				} else {
+					resp.Diagnostics = resp.Diagnostics.Append(errors.New("exit status 1"))
+				}
+				return resp
+			}}
+			resp := (&Provider{}).applyRetrying(context.Background(), rt, providers.ApplyResourceChangeRequest{PlannedState: planned}, planned)
+			if calls != tc.wantCalls || !resp.Diagnostics.HasErrors() {
+				t.Fatalf("%d tries, error %v; want %d and an error", calls, resp.Diagnostics.HasErrors(), tc.wantCalls)
+			}
+		})
 	}
 }

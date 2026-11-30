@@ -158,7 +158,7 @@ const onlyIfSection = "## Deciding at apply\n\n" +
 const retrySection = "## Retrying\n\n" +
 	"A `%s` step takes a `retry` block beside its module block. When an apply fails, Conn3x tries the step again, up to `attempts` times in all, " +
 	"waiting `delay` (default `\"5s\"`) between tries; the first success ends it, and the error from the last try fails the apply. " +
-	"Use it for what fails now and then and works on the next try, such as a download from a busy mirror. Plans never retry. " +
+	"Use it for what fails now and then and works on the next try, such as a download from a busy mirror. Plans never retry, and neither does a try that can't connect to the host or log in, as Ansible's `until` doesn't retry a host it can't reach. " +
 	"`attempts` counts the first try, so Ansible's `retries: 5` is `attempts = 6`. " +
 	"The plan shows the setting as `retry_attempts` and `retry_delay` in the step's `ssh` block. " +
 	"Only that step retries: the circuit's other steps keep their own setting. " +

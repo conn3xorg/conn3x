@@ -554,17 +554,21 @@ func (p *Provider) applyStep(ctx context.Context, rt resourceType, req providers
 // runs again, as Ansible's does.
 func (p *Provider) applyRetrying(ctx context.Context, rt resourceType, req providers.ApplyResourceChangeRequest, named cty.Value) providers.ApplyResourceChangeResponse {
 	attempts, delay, _ := stepRetry(priorSSH(named)) // validate already refused a bad one
-	resp := rt.apply(ctx, req)
-	for try := 1; try < attempts && resp.Diagnostics.HasErrors(); try++ {
+	// As Ansible's until doesn't retry a host it can't reach, a try
+	// that couldn't connect or log in isn't retried.
+	connectFailed := &atomic.Bool{}
+	tryCtx := context.WithValue(ctx, connectFailedKey{}, connectFailed)
+	resp := rt.apply(tryCtx, req)
+	for try := 1; try < attempts && resp.Diagnostics.HasErrors() && !connectFailed.Load(); try++ {
 		log.Printf("[WARN] conn3x: %s try %d of %d failed: %s; trying again in %s", req.TypeName, try, attempts, resp.Diagnostics.Err(), delay)
 		select {
 		case <-ctx.Done():
 			return resp
 		case <-time.After(delay):
 		}
-		resp = rt.apply(ctx, req)
+		resp = rt.apply(tryCtx, req)
 	}
-	if attempts > 1 && resp.Diagnostics.HasErrors() {
+	if attempts > 1 && resp.Diagnostics.HasErrors() && !connectFailed.Load() {
 		resp.Diagnostics = resp.Diagnostics.Append(tfdiags.Sourceless(tfdiags.Warning, "Step failed every try",
 			fmt.Sprintf("The step failed %d times, %s apart, and the error above is from the last try.", attempts, delay)))
 	}

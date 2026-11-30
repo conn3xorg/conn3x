@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	sshconfig "github.com/kevinburke/ssh_config"
@@ -434,8 +435,23 @@ func dial(ctx context.Context, conn cty.Value, upload bool) (*hostConn, error) {
 
 // pooled returns the pooled connection for conn, dialing it if need be.
 // A dial waits for the host as long as conn's timeout says, or maxWait
-// when that is shorter and not zero.
+// when that is shorter and not zero. A failure is noted in ctx for
+// applyRetrying, which doesn't retry a step that couldn't connect.
 func pooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*hostConn, error) {
+	h, err := dialPooled(ctx, conn, maxWait)
+	if err != nil {
+		if failed, ok := ctx.Value(connectFailedKey{}).(*atomic.Bool); ok {
+			failed.Store(true)
+		}
+	}
+	return h, err
+}
+
+// connectFailedKey holds, in an apply's context, an *atomic.Bool that
+// pooled sets when it can't connect or log in.
+type connectFailedKey struct{}
+
+func dialPooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*hostConn, error) {
 	if onController(conn) {
 		return controller(), nil
 	}

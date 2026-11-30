@@ -16,6 +16,7 @@ type retryVars struct {
 	Port, KeyFile, KnownHosts string
 	Broken                    bool
 	Attempts                  int
+	Timeout                   string
 }
 
 // A step with retry tries again after a failure: one that fails twice
@@ -79,5 +80,20 @@ func TestStepRetry(t *testing.T) {
 	}
 	if got := tries("flaky"); got != "3" {
 		t.Fatalf("flaky ran again (%s tries) though it had converged", got)
+	}
+
+	// A host that can't be reached isn't retried, as Ansible's until
+	// doesn't retry one. broken is created again, since its failed create
+	// left nothing: three tries 2s apart, each waiting 8s to connect,
+	// would take 28s on top of the refresh's 10s.
+	vars.Timeout = "8s"
+	w.writeAs("main.circuit.hcl", vars)
+	h.exec("", "systemctl", "stop", "sshd")
+	start = time.Now()
+	out, code = w.conn3x("apply", "-auto-approve", "-no-color")
+	took = time.Since(start)
+	t.Logf("an apply with sshd stopped took %s", took)
+	if code == 0 || strings.Contains(out, "failed every try") || took > 30*time.Second {
+		t.Fatalf("with sshd stopped: exit %d after %s, want one failed try:\n%s", code, took, out)
 	}
 }
