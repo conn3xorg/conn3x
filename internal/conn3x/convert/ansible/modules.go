@@ -1070,7 +1070,7 @@ func copyModule(in *input) ([]step, string) {
 		}
 		attrs = append(attrs, s("source_path", src))
 	case in.has("src"):
-		if p := in.local("files", in.str("src")); p != "" {
+		if p := in.local("files", in.str("src")); p != "" && in.nfcFile("src", p) {
 			attrs = append(attrs, attr{key: "content", raw: "file(" + moduleFile(p) + ")"})
 			if in.role != nil {
 				in.copy(p)
@@ -1606,7 +1606,7 @@ func patchModule(in *input) ([]step, string) {
 		p.Src = src
 	} else {
 		local := in.local("files", src)
-		if local == "" {
+		if local == "" || !in.nfcFile("src", local) {
 			return nil, in.problem
 		}
 		if in.role != nil {

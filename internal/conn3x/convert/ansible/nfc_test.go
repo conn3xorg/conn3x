@@ -65,3 +65,24 @@ func TestNotNFCInAPlaybookOrInventoryIsRefused(t *testing.T) {
 		t.Errorf("INI inventory: %v", err)
 	}
 }
+
+// A file a step reads with file() is composed by OpenTofu too, so a role
+// file that isn't NFC is refused where copy or patch would read it.
+func TestNotNFCFileIsRefused(t *testing.T) {
+	for name, tc := range map[string]struct{ task, file, text string }{
+		"copy src":     {"- name: c\n  copy: {src: d.txt, dest: /tmp/d, mode: \"0644\"}\n", "files/d.txt", "cafe\u0301\n"},
+		"patch src":    {"- name: p\n  patch: {src: d.patch, dest: /tmp/d}\n", "files/d.patch", "--- a\n+++ b\n@@ -1 +1 @@\n-x\n+cafe\u0301\n"},
+		"composed src": {"- name: c\n  copy: {src: d.txt, dest: /tmp/d, mode: \"0644\"}\n", "files/d.txt", "caf\u00e9\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": tc.task, tc.file: tc.text}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := strings.Contains(reasons(res), "isn't in Unicode NFC")
+			if want := strings.Contains(tc.text, "e\u0301"); refused != want {
+				t.Fatalf("refused %v, want %v:\n%s", refused, want, reasons(res))
+			}
+		})
+	}
+}
