@@ -86,6 +86,12 @@ func (c *converter) findUnreadRegisters(tasks []taskAt) {
 	c.unreadRegister = map[*yaml.Node]bool{}
 	c.changedOnly = map[string]bool{}
 	c.registerWhy = map[*yaml.Node]string{}
+	c.registeredAt = map[string]string{}
+	for _, t := range tasks {
+		if name := scalar(mapping(t.node)["register"]); name != "" && c.registeredAt[name] == "" {
+			c.registeredAt[name] = fmt.Sprintf("%s line %d", t.file, t.node.Line)
+		}
+	}
 	if c.role == nil {
 		return
 	}

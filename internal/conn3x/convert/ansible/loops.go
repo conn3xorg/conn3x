@@ -320,3 +320,157 @@ func sameWith(marked, got []step, repl *strings.Replacer) bool {
 	}
 	return true
 }
+
+// defaultedRef matches {{ name | default([]) }}.
+var defaultedRef = regexp.MustCompile(`^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|\s*default\(\s*\[\s*\]\s*\)\s*\}\}$`)
+
+// loopList is the role list a loop or with_items runs over, or "". A
+// default([]) on a list from defaults/ changes nothing: the role always
+// defines it. with_items flattens one level, which a list of plain values,
+// or of maps, doesn't have.
+func (r *role) loopList(v string) string {
+	if m := bareRef.FindStringSubmatch(v); m != nil && (r.lists[m[1]] != nil || r.maps[m[1]] != nil || r.listDefaults[m[1]].src != "") {
+		return m[1]
+	}
+	if m := defaultedRef.FindStringSubmatch(v); m != nil && (r.lists[m[1]] != nil || r.maps[m[1]] != nil) {
+		return m[1]
+	}
+	return ""
+}
+
+var (
+	loopRoot   = regexp.MustCompile(`^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)(.*?)\s*\}\}$`)
+	loopFilter = regexp.MustCompile(`\|\s*([A-Za-z_][A-Za-z0-9_.]*(?:\([^)]*\))?)`)
+	// The play's inventory, which only Ansible's run has.
+	inventoryVars = map[string]bool{"groups": true, "hostvars": true, "play_hosts": true, "ansible_play_hosts": true, "ansible_play_hosts_all": true, "ansible_play_batch": true, "inventory_hostname": true}
+)
+
+// loopWhy is why a task's loop, other than one over a written list or a
+// role list, stays for review. k is loop or the with_ keyword. "" for a
+// loop over a variable leaves the reason to literalLoop.
+func (c *converter) loopWhy(k string, t map[string]*yaml.Node, node *yaml.Node) string {
+	mod, _ := moduleOf(t)
+	switch k {
+	case "loop", "with_items":
+		if why := c.loopOverWhy(scalar(t[k])); why != "" || k == "loop" {
+			return why
+		}
+		_, why := literalLoop(t[k])
+		return why
+	case "with_subelements":
+		terms := seq(t[k])
+		if len(terms) >= 2 {
+			if why := c.loopOverWhy(scalar(terms[0])); strings.Contains(why, "registers") {
+				return why
+			}
+			return fmt.Sprintf("uses with_subelements, which pairs each item with each entry of its %s, and the converter loops over one list", scalar(terms[1]))
+		}
+	case "with_dict":
+		if mod == "set_fact" && t[k].Kind == yaml.MappingNode {
+			var keys []string
+			for _, kv := range pairs(t[k]) {
+				keys = append(keys, kv[0].Value)
+			}
+			if c.role != nil && !c.readElsewhere(keys, node) {
+				return fmt.Sprintf("sets %s, named by item.key, which nothing in the role reads: they're for a role later in the play, and a circuit doesn't hand facts to another. Set the values where you call the circuit that reads them", someOf(keys))
+			}
+			return "sets facts named by item.key, and the converter reads a fact's name only where it's written in the task"
+		}
+		return "uses with_dict, whose items are item.key and item.value, and the converter's loops are over lists"
+	case "with_first_found":
+		if mod != "include_vars" {
+			return "uses with_first_found on a " + mod + " task; the converter follows it only on include_vars"
+		}
+		for _, f := range firstFoundNames(t[k]) {
+			for _, m := range jinjaExpr.FindAllStringSubmatch(f, -1) {
+				if _, ok := nameTemplate(m[0]); !ok {
+					return fmt.Sprintf("loads the first vars file it finds of names built from %s, which isn't a host fact, so which file a host loads isn't known when the circuit is written", m[1])
+				}
+			}
+		}
+		return "picks a vars file with with_first_found that the converter couldn't match to every host it configures"
+	case "with_fileglob":
+		if mod != "include_vars" {
+			return "uses with_fileglob on a " + mod + " task; the converter follows it only on include_vars over the role's vars/"
+		}
+		if _, why := c.globTemplates(t[k]); why != "" {
+			return why
+		}
+		return "loads vars files with with_fileglob that the converter couldn't match to every host it configures"
+	}
+	return fmt.Sprintf("uses %s, Ansible's %s lookup, which the converter doesn't translate", k, strings.TrimPrefix(k, "with_"))
+}
+
+// loopOverWhy says why a loop over the expression v can't become for_each,
+// or "" when the converter has nothing more to say than literalLoop.
+func (c *converter) loopOverWhy(v string) string {
+	m := loopRoot.FindStringSubmatch(v)
+	if m == nil {
+		return ""
+	}
+	x, rest := m[1], m[2]
+	what := strings.TrimSpace(v[2 : len(v)-2])
+	switch {
+	case c.registeredAt[x] != "":
+		return fmt.Sprintf("loops over %s, which %s registers on the host as the play runs, and the converter doesn't read a register as a loop's items", what, c.registeredAt[x])
+	case inventoryVars[x]:
+		return fmt.Sprintf("loops over %s, the play's inventory, which the converter doesn't read as a loop's items", what)
+	}
+	if fs := loopFilter.FindAllStringSubmatch(rest, -1); len(fs) > 0 {
+		var names []string
+		for _, f := range fs {
+			names = append(names, f[1])
+		}
+		return fmt.Sprintf("loops over %s through %s, which the converter doesn't write as for_each", x, joinAnd(names))
+	}
+	if strings.TrimSpace(rest) != "" || c.role == nil {
+		return ""
+	}
+	if why := c.role.defaultWhy[x]; why != "" {
+		if j := jinjaItem(c.role.defaultNodes[x]); j != "" {
+			return fmt.Sprintf("loops over %s, a role default whose items are maps with Jinja in them, such as %q, and the converter builds a default from others only as text or a list of text", x, j)
+		}
+		return fmt.Sprintf("loops over %s, a role default that %s", x, why)
+	}
+	if files := c.role.varFiles[x]; len(files) > 0 {
+		return fmt.Sprintf("loops over %s, a list from %s, and the converter loops over a list from vars/ only when its items are plain values and a set_fact defaults a variable to it", x, someOf(files))
+	}
+	return ""
+}
+
+// someOf is names, or the first and how many more.
+func someOf(names []string) string {
+	if len(names) > 3 {
+		return fmt.Sprintf("%s and %d more", names[0], len(names)-1)
+	}
+	return joinAnd(names)
+}
+
+// jinjaItem is the first value with Jinja in it in a list of maps, or "".
+func jinjaItem(n *yaml.Node) string {
+	for _, e := range seq(n) {
+		for _, kv := range pairs(e) {
+			if kv[1].Kind == yaml.ScalarNode && strings.Contains(kv[1].Value, "{{") {
+				return kv[1].Value
+			}
+		}
+	}
+	return ""
+}
+
+// readElsewhere reports whether any of names appears in the role's files
+// outside the task node.
+func (c *converter) readElsewhere(names []string, node *yaml.Node) bool {
+	var all strings.Builder
+	for _, f := range c.roleFiles() {
+		all.WriteString(f.text + "\n")
+	}
+	own := nodeText(node)
+	for _, x := range names {
+		word := regexp.MustCompile(`\b` + regexp.QuoteMeta(x) + `\b`)
+		if len(word.FindAllStringIndex(all.String(), -1)) > len(word.FindAllStringIndex(own, -1)) {
+			return true
+		}
+	}
+	return false
+}

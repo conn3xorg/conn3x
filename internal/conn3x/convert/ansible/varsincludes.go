@@ -143,7 +143,7 @@ func (c *converter) readInclude(n *yaml.Node) (inc varsInclude, is, ok bool) {
 		return inc, false, false
 	}
 	for k := range t {
-		if k != "name" && k != "include_vars" && k != "ansible.builtin.include_vars" && k != "with_first_found" && k != "when" && k != "vars" {
+		if k != "name" && k != "include_vars" && k != "ansible.builtin.include_vars" && k != "with_first_found" && k != "with_fileglob" && k != "when" && k != "vars" {
 			return inc, true, false
 		}
 	}
@@ -164,6 +164,13 @@ func (c *converter) readInclude(n *yaml.Node) (inc varsInclude, is, ok bool) {
 		}
 		inc.templates, inc.skip, ok = firstFoundEntries(ff)
 		return inc, true, ok && !inc.skip
+	}
+	if fg := t["with_fileglob"]; fg != nil {
+		var why string
+		inc.templates, why = c.globTemplates(fg)
+		inc.skip = true // a pattern that matches nothing loads nothing
+		m := bareRef.FindStringSubmatch(arg.Value)
+		return inc, true, why == "" && m != nil && m[1] == "item" && t["with_first_found"] == nil
 	}
 	if ff := t["with_first_found"]; ff != nil {
 		if m := bareRef.FindStringSubmatch(arg.Value); m == nil || m[1] != "item" {
@@ -326,4 +333,94 @@ func (c *converter) loadFamilyFiles(axis []osFamily) (map[string]map[string]stri
 		}
 	}
 	return vals, whys, true
+}
+
+// rolePathVars matches the start of a with_fileglob pattern under the
+// role's vars/.
+var rolePathVars = regexp.MustCompile(`^\{\{\s*role_path\s*\}\}/vars/`)
+
+// globTemplates reads an include_vars with_fileglob over the role's vars/
+// as the one name a host can load, like with_first_found with skip.
+// fileglob runs on the controller, so the converter sees the same files
+// Ansible would. A pattern built from a role default rather than a fact
+// loads nothing when no file under vars/ starts with the text before it,
+// whatever the caller sets: the glob can't reach anything else. why says
+// what stops it.
+func (c *converter) globTemplates(n *yaml.Node) ([][]namePart, string) {
+	terms := seq(n)
+	if n.Kind == yaml.ScalarNode {
+		terms = []*yaml.Node{n}
+	}
+	var entries []string
+	if des, err := os.ReadDir(c.path("vars")); err == nil {
+		for _, e := range des {
+			entries = append(entries, e.Name())
+		}
+	}
+	var live [][]namePart
+	for _, term := range terms {
+		loc := rolePathVars.FindStringIndex(scalar(term))
+		if term.Kind != yaml.ScalarNode || loc == nil {
+			return nil, fmt.Sprintf("loads files with_fileglob finds as %q, and the converter follows it only under {{ role_path }}/vars/", scalar(term))
+		}
+		rest := term.Value[loc[1]:]
+		if strings.ContainsAny(jinjaExpr.ReplaceAllString(rest, ""), "/*?[") {
+			return nil, fmt.Sprintf("loads files with_fileglob matches with %q, and the converter follows it only over plain file names", term.Value)
+		}
+		if segs, ok := nameTemplate(rest); ok {
+			live = append(live, segs)
+			continue
+		}
+		// The first name that isn't a fact must be a role default, so
+		// Ansible fills it in rather than failing, and nothing may start
+		// with the text before it.
+		at := jinjaExpr.FindAllStringSubmatchIndex(rest, -1)
+		var cut []int
+		for _, m := range at {
+			if _, ok := nameTemplate(rest[m[0]:m[1]]); !ok {
+				cut = m
+				break
+			}
+		}
+		if cut == nil {
+			return nil, fmt.Sprintf("loads files with_fileglob matches with %q, a name the converter can't read", term.Value)
+		}
+		x := bareRef.FindStringSubmatch(rest[cut[0]:cut[1]])
+		if x == nil || c.role == nil || c.role.defaults[x[1]] == nil && c.role.defaultWhy[x[1]] == "" {
+			return nil, fmt.Sprintf("loads files with_fileglob matches with %s, which neither a host fact nor a role default fills in", rest[cut[0]:cut[1]])
+		}
+		pre, _ := nameTemplate(rest[:cut[0]])
+		for _, f := range osFamilies {
+			for _, d := range familyDistributions[f.ansible] {
+				for _, v := range osVersions[d] {
+					name, pattern := fill(pre, f.ansible, d, v)
+					for _, e := range entries {
+						if pattern || strings.HasPrefix(e, name) {
+							return nil, fmt.Sprintf("loads files with_fileglob matches with %s, and which of the role's vars files that loads turns on the value the caller sets", x[1])
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(live) != 1 {
+		return nil, fmt.Sprintf("loads every vars file its %d with_fileglob patterns match, and the converter follows an include_vars that loads one file per host", len(live))
+	}
+	return live, ""
+}
+
+// firstFoundNames are the file names a with_first_found list tries.
+func firstFoundNames(n *yaml.Node) []string {
+	var out []string
+	for _, e := range append(seq(n), n) {
+		switch e.Kind {
+		case yaml.ScalarNode:
+			out = append(out, e.Value)
+		case yaml.MappingNode:
+			for _, f := range seq(mapping(e)["files"]) {
+				out = append(out, scalar(f))
+			}
+		}
+	}
+	return out
 }

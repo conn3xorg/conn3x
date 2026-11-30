@@ -152,8 +152,10 @@ type converter struct {
 	// files, for findUnreadRegisters.
 	registerWhy map[*yaml.Node]string
 	neverRun    map[string]bool
-	files       []roleFile
-	filesRead   bool
+	// registeredAt says where each name is registered, as file line N.
+	registeredAt map[string]string
+	files        []roleFile
+	filesRead    bool
 	// block is the task being converted's place in a block with rescue or
 	// always, if it has one.
 	block taskAt
@@ -1246,8 +1248,8 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	listVar := ""
 	for k := range t {
 		if (k == "loop" || k == "with_items") && c.role != nil {
-			if m := bareRef.FindStringSubmatch(scalar(t[k])); m != nil && (c.role.lists[m[1]] != nil || c.role.maps[m[1]] != nil || c.role.listDefaults[m[1]].src != "") {
-				listVar = m[1]
+			if x := c.role.loopList(scalar(t[k])); x != "" {
+				listVar = x
 				continue
 			}
 		}
@@ -1255,9 +1257,11 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		if k == "with_items" && t[k].Kind == yaml.SequenceNode {
 			continue
 		}
-		if strings.HasPrefix(k, "with_") {
-			c.issue(body, name, node, "uses "+k+", a loop, which the converter can't translate yet")
-			return
+		if strings.HasPrefix(k, "with_") || k == "loop" && t[k].Kind == yaml.ScalarNode {
+			if why := c.loopWhy(k, t, node); why != "" {
+				c.issue(body, name, node, why)
+				return
+			}
 		}
 	}
 	if t["loop"] != nil && t["with_items"] != nil {
