@@ -142,6 +142,9 @@ type role struct {
 	// and probeBlocks those blocks, written after the circuit.
 	probes      map[string]*probe
 	probeBlocks []string
+	// probeLeft are, by register name, where each probe-shaped task that
+	// stays for review is, for the whens that read it.
+	probeLeft map[string][]string
 	// circuit is the circuit's name, which a probe block's data source
 	// starts with; changedStep is the revision of the step each register
 	// R is changed reads, once it has converted.

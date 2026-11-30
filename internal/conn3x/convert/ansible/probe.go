@@ -6,6 +6,7 @@ package ansible
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -123,6 +124,15 @@ func (c *converter) findProbes(tasks []taskAt, vars map[string]string) {
 				why = c.probe(t, m, vars, !clean)
 			}
 			c.probeWhy[t.node] = why
+		}
+		if firstOf(t.reason, c.probeWhy[t.node]) != "" && probeShaped(m) {
+			if c.role.probeLeft == nil {
+				c.role.probeLeft = map[string][]string{}
+			}
+			x, at := scalar(m["register"]), fmt.Sprintf("%s line %d", t.file, t.node.Line)
+			if !slices.Contains(c.role.probeLeft[x], at) {
+				c.role.probeLeft[x] = append(c.role.probeLeft[x], at)
+			}
 		}
 		clean = clean && c.readOnly(t)
 	}
@@ -274,6 +284,7 @@ var (
 	probeStatus = regexp.MustCompile(`^` + probeName + ` is (succeeded|success|failed|failure)$`)
 	probeOut    = regexp.MustCompile(`^` + probeName + `\.stdout (==|!=) ` + probeLit + `$`)
 	probeIn     = regexp.MustCompile(`^` + probeLit + ` (in|not in) ` + probeName + `\.stdout$`)
+	probeNameIn = regexp.MustCompile(`^` + probeName + ` (in|not in) ` + probeName + `\.stdout$`)
 	// Jinja reads true and True alike, and | bool on a bool is the bool.
 	probeExists = regexp.MustCompile(`^` + probeName + `\.stat\.exists(?: ?\| ?bool| ?(==|!=) ?(true|True|false|False)| is (not )?(true|false))?$`)
 	statField   = regexp.MustCompile(`\b` + probeName + `\.stat\.([A-Za-z_]+)`)
@@ -292,7 +303,8 @@ func (r *role) statWhy(n *yaml.Node) string {
 
 // probeWhen is a when on a converted probe's result as an expression on
 // its data source for the step's host: X.rc == 0, X is failed, X.stdout ==
-// 'text' or 'text' in X.stdout. Ansible strips the trailing newlines from
+// 'text', or 'text' or a text default in X.stdout, a substring test as
+// Python's in on two strings. Ansible strips the trailing newlines from
 // stdout, so chomp does here. "" for anything else, and for "is failed" or
 // "is succeeded" on a probe with failed_when: false, which Ansible never
 // marked failed, whatever its exit code.
@@ -342,6 +354,17 @@ func (r *role) probeWhen(cond string) string {
 				not = "!"
 			}
 			return fmt.Sprintf("%snonsensitive(strcontains(%s.stdout, \"%s\"))", not, d, quoted(m[1]+m[2]))
+		}
+	}
+	// A text default's value can end in a line break, which Ansible's
+	// stdout has stripped, as chomp does.
+	if m := probeNameIn.FindStringSubmatch(cond); m != nil {
+		if d, x := ref(m[3]), r.defaults[m[1]]; d != "" && x != nil && !x.boolean && !x.number {
+			not := ""
+			if m[2] == "not in" {
+				not = "!"
+			}
+			return fmt.Sprintf("%snonsensitive(strcontains(chomp(%s.stdout), %s))", not, d, r.ref(m[1]))
 		}
 	}
 	return ""

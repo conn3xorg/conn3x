@@ -1161,7 +1161,7 @@ func TestRoleDistributionWhen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Converted != 5 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "uses when") {
+	if res.Converted != 5 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "reads the host fact distribution, and the converter reads it only compared with == or != to a name it knows the os-release ID of") {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 	hcl := string(res.Files["main.circuit.hcl"])

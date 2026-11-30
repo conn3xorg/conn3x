@@ -1,0 +1,37 @@
+---
+- name: Read the installed version.
+  command: cat /etc/whentail-version
+  ignore_errors: true
+  changed_when: false
+  register: whentail_installed
+
+- name: Mark that the system is Linux.
+  copy:
+    dest: /etc/whentail-linux
+    content: "linux\n"
+    mode: "0644"
+  when: ansible_facts.system == "Linux"
+
+- name: Mark an installed version that isn't the one wanted.
+  copy:
+    dest: /etc/whentail-stale
+    content: "stale\n"
+    mode: "0644"
+  when:
+    - whentail_installed is succeeded
+    - whentail_version not in whentail_installed.stdout
+
+- name: Mark a version to install.
+  copy:
+    dest: /etc/whentail-install
+    content: "install\n"
+    mode: "0644"
+  when: whentail_installed is failed
+        or whentail_version not in whentail_installed.stdout
+
+- name: Mark exactly one file.
+  copy:
+    dest: /etc/whentail-one
+    content: "one\n"
+    mode: "0644"
+  when: whentail_files | length | bool

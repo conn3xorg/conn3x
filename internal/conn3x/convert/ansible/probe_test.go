@@ -112,10 +112,10 @@ func TestRoleProbeRefusals(t *testing.T) {
 	for i, want := range []string{
 		"Shell probe: runs on every play",
 		"Conditional probe: has a when, and Ansible stops the play when it exits non-zero",
-		"Not for failed_when false: uses when",
-		"Unreadable: uses when",
+		"Not for failed_when false: tests whether php failed, and its probe sets failed_when: false",
+		"Unreadable: reads php, and the converter reads a probe's result only as php.rc",
 		"Same name: registers dup, which an earlier probe already registers",
-		"Reads the second: uses when",
+		"Reads the second: reads dup, the result of the probe at tasks/main.yml line 46, which stays for review",
 		"Late probe: probes the host after tasks that change it, and Ansible stops the play when it exits non-zero",
 	} {
 		if i >= len(got) || !strings.Contains(got[i], want) {
@@ -249,7 +249,7 @@ func TestRoleProbeAfterChanges(t *testing.T) {
 	got := reasons(res)
 	for _, want := range []string{
 		"is a handler with a when the converter can't translate yet",
-		"uses when, which the converter can't translate yet",
+		"tests whether php failed, and its probe sets failed_when: false",
 		"reads whether made changed, which a circuit follows only in a command step's triggers",
 	} {
 		if !strings.Contains(got, want) {

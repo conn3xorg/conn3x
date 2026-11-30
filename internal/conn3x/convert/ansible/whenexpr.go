@@ -128,12 +128,16 @@ func unwrap(s string) (string, bool) {
 	return s[1 : len(s)-1], true
 }
 
-var lengthWhenRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) ?\| ?length ?(==|!=|>=|<=|>|<) ?(\d+)$`)
+var lengthWhenRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) ?\| ?length ?(?:(==|!=|>=|<=|>|<) ?(\d+)|\| ?bool)$`)
 
 // lengthWhen reads a list or text default's length compared to a number,
-// as security_sudoers_passwordless | length > 0. A list becomes a
-// variable for it once the task converts, as for a loop over one; see
-// whenListRe. "" for any other when.
+// as security_sudoers_passwordless | length > 0, or a list's through the
+// bool filter, which ansible-core's to_bool finds true for 1 alone: 0 is
+// false, and any other number false with a deprecation warning. A list
+// becomes a variable for it once the task converts, as for a loop over
+// one; see whenListRe. Python counts a text's code points and HCL its
+// characters once it has normalized the text to NFC, so a text converts
+// only compared with being empty. "" for any other when.
 func (r *role) lengthWhen(n *yaml.Node) string {
 	m := lengthWhenRe.FindStringSubmatch(strings.Join(strings.Fields(n.Value), " "))
 	if m == nil {
@@ -144,10 +148,20 @@ func (r *role) lengthWhen(n *yaml.Node) string {
 	d := r.defaults[name]
 	list := isList && r.maps[name] == nil || r.mapFields[name] != nil
 	text := d != nil && !d.boolean && !d.number
-	if !list && !text {
+	switch {
+	case list && m[2] == "":
+		return fmt.Sprintf("length(%s) == 1", r.ref(name))
+	case list:
+	case !text || !emptinessTest(m[2], m[3]):
 		return ""
 	}
 	return fmt.Sprintf("length(%s) %s %s", r.ref(name), m[2], m[3])
+}
+
+// emptinessTest reports whether a length compared with op and n only
+// tells whether it's 0.
+func emptinessTest(op, n string) bool {
+	return n == "0" && op != "" || n == "1" && (op == ">=" || op == "<")
 }
 
 // whenListRe finds the lists a converted step's when reads the length of.

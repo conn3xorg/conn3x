@@ -432,6 +432,10 @@ var (
 	majorCompare        = regexp.MustCompile(`^` + majorFact + `\s*\|\s*int\s*(==|!=|>=|<=|>|<)\s*(\d+)$`)
 	releaseCompare      = regexp.MustCompile(`^` + releaseFact + `\s*(==|!=)\s*["']([\w.-]+)["']$`)
 	serviceMgrCompare   = regexp.MustCompile(`^` + serviceMgrFact + `\s*(==|!=)\s*["']([\w.-]+)["']$`)
+	// system is platform.system(), the kernel's name: Linux on every host
+	// a role's circuit runs on, as its conn3x_host read stops at plan on
+	// Windows, and its family is Debian or Red Hat.
+	systemLinux = regexp.MustCompile(`^ansible_(?:facts\.system|facts\[["']system["']\]|system)\s*==\s*["']Linux["']$`)
 )
 
 // hostFacts are the facts a role task's argument can read, by Ansible's
@@ -493,8 +497,9 @@ const (
 
 // distributionWhen reads a when that compares the host's distribution to a
 // name, its major version as a number, or its release codename or service
-// manager to a name, as a step's when over the conn3x_host data source. "" for any other
-// when, or a distribution name it doesn't know.
+// manager to a name, as a step's when over the conn3x_host data source, and
+// a test that the system is Linux as true. "" for any other when, or a
+// distribution name it doesn't know.
 func distributionWhen(n *yaml.Node) string {
 	if n == nil || n.Kind != yaml.ScalarNode {
 		return ""
@@ -515,6 +520,9 @@ func distributionWhen(n *yaml.Node) string {
 	}
 	if m := serviceMgrCompare.FindStringSubmatch(cond); m != nil {
 		return fmt.Sprintf(`data.conn3x_host.facts[each.key].service_manager %s "%s"`, m[1], m[2])
+	}
+	if systemLinux.MatchString(cond) {
+		return "true"
 	}
 	return ""
 }

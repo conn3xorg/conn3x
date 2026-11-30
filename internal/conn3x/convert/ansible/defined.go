@@ -301,6 +301,9 @@ func (r *role) whenWhy(n *yaml.Node) string {
 			continue
 		}
 		for _, a := range whenAtoms(strings.Join(strings.Fields(c.Value), " ")) {
+			if r.combined(a) != "" {
+				continue
+			}
 			if why := r.atomWhy(a); why != "" {
 				return why
 			}
@@ -342,6 +345,78 @@ func (r *role) atomWhy(a string) string {
 		if what != "" {
 			return fmt.Sprintf("reads %s, whose role default is %s, as true or false: ansible-core 2.16 to 2.18 take any value but an empty or zero one as true, and 2.19 on stop the play, as a when must give true or false; test it with == or | length > 0", m[1], what)
 		}
+	}
+	return r.readsWhy(a)
+}
+
+var (
+	quotedText = regexp.MustCompile(`'[^']*'|"[^"]*"`)
+	// nameRead finds the names a condition reads: not a field after a dot.
+	nameRead = regexp.MustCompile(`(?:^|[^.\w])([A-Za-z_]\w*)`)
+	factRead = regexp.MustCompile(`\bansible_facts(?:\.(\w+)|\[["'](\w+)["']\])|\bansible_(\w+)`)
+	itemRead = regexp.MustCompile(`\bitem\.(\w+)`)
+	textPart = regexp.MustCompile(`^([A-Za-z_]\w*)(?:\[|\.split\()`)
+	textLen  = regexp.MustCompile(`^\(?([A-Za-z_]\w*) ?\| ?length\b`)
+)
+
+// factWhys are why a when on a host fact stays, by Ansible's name for it.
+var factWhys = map[string]string{
+	"pkg_mgr":                    "which ansible-core works out on a Red Hat family host from /run/ostree-booted and whether /usr/bin/dnf or /usr/bin/microdnf leads to /usr/bin/dnf5, and conn3x_host has no such fact; test what the task needs in a probe, a command with changed_when: false",
+	"virtualization_type":        "which ansible-core works out from markers such as /.dockerenv and /proc/1/cgroup, and conn3x_host has no such fact",
+	"services":                   "which service_facts gathers on the host as the play runs, and conn3x_host has no such fact; test the service in a probe, a command with changed_when: false",
+	"getent_group":               "which a getent task sets as the play runs",
+	"getent_passwd":              "which a getent task sets as the play runs",
+	"distribution_version":       hostFacts["ansible_distribution_version"].why,
+	"distribution_major_version": "and the converter reads it only through | int, compared with a number",
+	"distribution":               "and the converter reads it only compared with == or != to a name it knows the os-release ID of, such as Ubuntu or Rocky",
+	"system":                     `which is Linux on every host a role's circuit runs on; only == "Linux" converts, as true`,
+}
+
+// readsWhy is why condition a stays, from what it reads: a name the role
+// sets as it runs, a default the circuit doesn't keep, a host fact, a loop
+// item's field, or part or the length of a text. "" when none says why.
+func (r *role) readsWhy(a string) string {
+	bare := quotedText.ReplaceAllString(a, `""`)
+	for _, m := range nameRead.FindAllStringSubmatch(bare, -1) {
+		x := m[1]
+		sets := r.setters[x]
+		switch {
+		case r.factLeft[x]:
+			return fmt.Sprintf("reads %s after a set_fact of it that stays for review, so its value here isn't known", x)
+		case len(r.probeLeft[x]) == 1 && (r.probes[x] == nil || r.stale(x)):
+			return fmt.Sprintf("reads %s, the result of the probe at %s, which stays for review, so it isn't known here", x, r.probeLeft[x][0])
+		case len(r.probeLeft[x]) > 1 && r.probes[x] == nil:
+			return fmt.Sprintf("reads %s, the result of the probes at %s, which stay for review, so it isn't known here", x, joinAnd(r.probeLeft[x]))
+		case len(sets) > 0 && r.probes[x] == nil && strings.HasSuffix(sets[0].where, ", register"):
+			return fmt.Sprintf("reads %s, which %s registers, and the converter reads a registered result in a when only from a probe: a stat, or a command with changed_when: false", x, strings.TrimSuffix(sets[0].where, ", register"))
+		case r.probes[x] != nil && !r.stale(x) && probeStatus.MatchString(a) && r.probes[x].mayFail:
+			return fmt.Sprintf("tests whether %s failed, and its probe sets failed_when: false, so Ansible never marks it failed; test %s.rc", x, x)
+		case r.probes[x] != nil && !r.stale(x) && probeStatus.MatchString(a) && r.probes[x].guarded:
+			return fmt.Sprintf("tests whether %s failed, and its probe has a when: where that's false Ansible skips it, and a skipped task counts as succeeded", x)
+		case r.probes[x] != nil && !r.stale(x) && !r.probes[x].stat:
+			return fmt.Sprintf("reads %s, and the converter reads a probe's result only as %s.rc compared with a number, %s.stdout compared with or holding text, or %s is failed or succeeded", x, x, x, x)
+		case r.defaultWhy[x] != "":
+			return fmt.Sprintf("reads the role default %s; it %s", x, r.defaultWhy[x])
+		}
+	}
+	for _, m := range factRead.FindAllStringSubmatch(a, -1) {
+		x := m[1] + m[2] + m[3]
+		if why := factWhys[x]; why != "" {
+			return fmt.Sprintf("reads the host fact %s, %s", x, why)
+		}
+		if m[3] == "" {
+			return fmt.Sprintf("reads the host fact %s, which conn3x_host has no exact match for", x)
+		}
+	}
+	if m := itemRead.FindStringSubmatch(bare); m != nil {
+		return fmt.Sprintf("reads item.%s, a field of each loop item, and a step's when is one for the whole loop", m[1])
+	}
+	d := func(x string) bool { d := r.defaults[x]; return d != nil && !d.boolean && !d.number }
+	if m := textPart.FindStringSubmatch(bare); m != nil && d(m[1]) {
+		return fmt.Sprintf("reads part of %s, a text default, by index or Python's split, which the converter doesn't translate in a when yet", m[1])
+	}
+	if m := textLen.FindStringSubmatch(bare); m != nil && d(m[1]) {
+		return fmt.Sprintf("counts the characters of %s, a text default: Python counts its code points, and HCL its characters once it has normalized the text to NFC, so only a test against 0 converts", m[1])
 	}
 	return ""
 }
