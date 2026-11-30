@@ -4,6 +4,8 @@
 package ansible
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -290,12 +292,46 @@ func TestRoleFamilySetFactForms(t *testing.T) {
 		}
 	}
 
+	// Debian's vars file sets u as Jinja: the step stops the plan there
+	// unless the caller sets u, and says why, not that Ansible would stop.
+	res = role(map[string]string{"tasks/main.yml": fam + sets, "vars/Debian.yml": "__u: \"{{ flavour }}\"\n__p: [a]\n"})
+	hcl = string(res.Files["main.circuit.hcl"])
+	if !strings.Contains(hcl, `var.u != null || contains(["redhat"], local.os_family[each.key])`) || !strings.Contains(hcl, "sets __u to a value the converter can't carry over") || strings.Contains(hcl, "Ansible would stop here too") {
+		t.Errorf("unreadable entry: review %+v\n%s", res.Review, hcl)
+	}
+
 	// A role default makes u always defined, so the set_fact never runs
 	// and the default is the value, unless the caller sets one.
 	res = role(map[string]string{"tasks/main.yml": fam + sets, "defaults/main.yml": "u: www\n"})
 	hcl = string(res.Files["main.circuit.hcl"])
 	if strings.Contains(reasons(res), "builds u") || !strings.Contains(hcl, "owner = var.u") {
 		t.Errorf("role default: review %+v\n%s", res.Review, hcl)
+	}
+}
+
+// testdata/role/famfact with no famfact_dirs list for Red Hat: Ansible
+// skips the include where famfact_enabled is false, so nothing reads it,
+// but a step's loop reads its items on every host before its when skips
+// any. The list default stays for review.
+func TestRoleFamilySetFactListGap(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(filepath.Join("testdata", "role", "famfact"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "vars", "RedHat.yml"), []byte("__famfact_file: 50-famfact.conf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ConvertRole(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := reasons(res)
+	if !strings.Contains(why, `builds famfact_dirs from "__famfact_dirs", a list some hosts' vars files don't set, under a when with more conditions`) || strings.Contains(string(res.Files["main.circuit.hcl"]), "for_each = var.famfact_dirs") {
+		t.Errorf("review:\n%s\n%s", why, res.Files["main.circuit.hcl"])
+	}
+	// The file default, read by no loop, still converts.
+	if !strings.Contains(string(res.Files["main.circuit.hcl"]), `content = var.famfact_file != null ? var.famfact_file : { debian = "20-famfact.conf", redhat = "50-famfact.conf" }`) {
+		t.Errorf("famfact_file:\n%s", res.Files["main.circuit.hcl"])
 	}
 }
 

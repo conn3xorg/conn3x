@@ -61,7 +61,7 @@ func (c *converter) familyDefaults(tasks []taskAt, vars map[string]string) (map[
 		if m == nil || !identifier.MatchString(x) || reserved[x] || r.defaults[x] != nil || has(vars, x) {
 			continue
 		}
-		if !c.defaultWhen(ta, x, tasks) {
+		if ok, _ := c.defaultWhen(ta, x, tasks); !ok {
 			continue
 		}
 		// An entry whose file doesn't set it is a host Ansible stops on
@@ -92,8 +92,8 @@ func (c *converter) familyDefaults(tasks []taskAt, vars map[string]string) (map[
 // x is not defined, perhaps with other conditions every other task that
 // reads x has too, as the when an include gives each task in its file:
 // where those don't hold, nothing reads x, so its value there doesn't
-// matter.
-func (c *converter) defaultWhen(ta taskAt, x string, tasks []taskAt) bool {
+// matter. more is set when the when has such conditions.
+func (c *converter) defaultWhen(ta taskAt, x string, tasks []taskAt) (ok, more bool) {
 	whens := func(n *yaml.Node) []*yaml.Node {
 		if w := mapping(n)["when"]; w == nil || w.Kind == yaml.SequenceNode {
 			return seq(w)
@@ -111,14 +111,14 @@ func (c *converter) defaultWhen(ta taskAt, x string, tasks []taskAt) bool {
 		}
 	}
 	if !own || len(extra) == 0 {
-		return own
+		return own, false
 	}
 	followed := map[string]bool{}
 	for _, t := range tasks {
 		followed[t.file] = true
 	}
 	if len(c.mentioningFiles(x, followed)) > 0 {
-		return false // a template, handler or vars file reads it
+		return false, true // a template, handler or vars file reads it
 	}
 	for _, t := range tasks {
 		if t.node == ta.node || !bareMentions(t.node, x) {
@@ -130,11 +130,11 @@ func (c *converter) defaultWhen(ta taskAt, x string, tasks []taskAt) bool {
 		}
 		for _, e := range extra {
 			if !has[e] {
-				return false
+				return false, true
 			}
 		}
 	}
-	return true
+	return true, true
 }
 
 // familyValueWhy says why a set_fact of x from src, a value the role's vars
@@ -155,6 +155,11 @@ func (r *role) familyValueWhy(x, src string) string {
 	}
 	if gap && !r.gapTrusted(src) {
 		return fmt.Sprintf("builds %s from %q, which some hosts' vars files don't set, and an include_vars the converter doesn't follow could set it there", x, src)
+	}
+	for _, f := range r.axis {
+		if _, list := r.familyLists[f.id()][src]; list && gap {
+			return fmt.Sprintf("builds %s from %q, a list some hosts' vars files don't set, under a when with more conditions; a step's loop reads its items on every host before its when skips any, so the plan would stop where Ansible skips the read", x, src)
+		}
 	}
 	return fmt.Sprintf("builds %s from %q, a value from the role's vars files, and the converter keeps one only where the set_fact's when is %s is not defined, plus conditions every task that reads %s has too", x, src, x, x)
 }

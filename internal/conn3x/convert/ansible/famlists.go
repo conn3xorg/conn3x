@@ -86,7 +86,8 @@ func (c *converter) listDefaults(tasks []taskAt, vars map[string]string) map[str
 		if m == nil || !identifier.MatchString(x) || reserved[x] || r.defaults[x] != nil || has(vars, x) {
 			continue
 		}
-		if !c.defaultWhen(ta, x, tasks) {
+		ok, extra := c.defaultWhen(ta, x, tasks)
+		if !ok {
 			continue
 		}
 		d := listDefault{src: m[1], gaps: map[string]bool{}}
@@ -98,7 +99,9 @@ func (c *converter) listDefaults(tasks []taskAt, vars map[string]string) map[str
 				d.gaps[f.id()] = true
 			}
 		}
-		if !some || (len(d.gaps) > 0 && !r.gapTrusted(m[1])) {
+		// A loop reads its items on every host before its when drops any, so
+		// a gap where the extra conditions would skip the read fails anyway.
+		if !some || (len(d.gaps) > 0 && (extra || !r.gapTrusted(m[1]))) {
 			continue
 		}
 		out[x] = d

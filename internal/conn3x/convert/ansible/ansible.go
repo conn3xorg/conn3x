@@ -632,13 +632,33 @@ type gap struct {
 func (c *converter) gapPreconditions(sb *hclwrite.Body, gaps []gap) {
 	lb := sb.AppendNewBlock("lifecycle", nil).Body()
 	for _, g := range gaps {
-		ids := make([]string, len(g.present))
-		for i, f := range g.present {
-			ids[i] = hclString(f.id())
+		// An entry whose file sets the value in a form the converter can't
+		// read isn't one Ansible stops on, so it gets its own message.
+		src := firstOf(c.role.defaultOf[g.name], c.role.listDefaults[g.name].src)
+		var present, missing, unread []string
+		for _, f := range g.present {
+			present = append(present, hclString(f.id()))
 		}
-		pb := lb.AppendNewBlock("precondition", nil).Body()
-		pb.SetAttributeRaw("condition", rawTokens(fmt.Sprintf("var.%s != null || contains([%s], %s)", g.name, strings.Join(ids, ", "), c.axisExpr())))
-		pb.SetAttributeRaw("error_message", rawTokens(fmt.Sprintf(`"${each.key} loads none of the role's vars files that set %s, so Ansible would stop here too. Set var.%s for it."`, g.name, g.name)))
+		for _, f := range c.axisFor(osFamilies) {
+			switch {
+			case slices.ContainsFunc(g.present, func(p osFamily) bool { return p.id() == f.id() }):
+			case c.role.familyWhy[f.id()][src] != "":
+				unread = append(unread, hclString(f.id()))
+			default:
+				missing = append(missing, hclString(f.id()))
+			}
+		}
+		add := func(others []string, msg string) {
+			pb := lb.AppendNewBlock("precondition", nil).Body()
+			pb.SetAttributeRaw("condition", rawTokens(fmt.Sprintf("var.%s != null || contains([%s], %s)", g.name, strings.Join(slices.Concat(present, others), ", "), c.axisExpr())))
+			pb.SetAttributeRaw("error_message", rawTokens(msg))
+		}
+		if len(missing) > 0 {
+			add(unread, fmt.Sprintf(`"${each.key} loads none of the role's vars files that set %s, so Ansible would stop here too. Set var.%s for it."`, g.name, g.name))
+		}
+		if len(unread) > 0 {
+			add(missing, fmt.Sprintf(`"${each.key} loads a vars file that sets %s to a value the converter can't carry over, such as Jinja or true or false. Set var.%s for it."`, src, g.name))
+		}
 	}
 }
 
