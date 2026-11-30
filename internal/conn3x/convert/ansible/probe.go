@@ -418,25 +418,52 @@ func (r *role) lateRef(expr string) bool {
 
 var changedRe = regexp.MustCompile(`^` + probeName + `(?: is changed|\.changed(?: ?\| ?bool)?)$`)
 
+// changedSource is the step a register that only R is changed reads
+// became: the revision R is changed follows, and the conditions of its
+// when, which a reader takes too. why is set when there's no one step per
+// host to read.
+type changedSource struct {
+	at, rev, why string
+	conds        []string
+}
+
+// revisionIsChanged reports whether a step's revision changes exactly when
+// Ansible reports the task it came from changed. A command runs, and
+// Ansible's command reports changed, unless a guard holds; apt, dnf and
+// dnf5 report changed when the transaction installs, upgrades or removes a
+// package, which is when a package step's refresh plans a change.
+func revisionIsChanged(mod, step string) bool {
+	switch mod {
+	case "command", "shell":
+		return step == "command"
+	case "package", "apt", "dnf", "yum":
+		return step == "package"
+	}
+	return false
+}
+
 // applyTimeWhen takes out of a role task's when the conditions only the
 // apply answers, ANDed at the top: one on a late probe goes to only_if, and
 // R is changed, for a task whose register only that reads, becomes
 // triggers on R's step's revision, which changes exactly when that step
-// changes the host. Only a command step has triggers. The rest stays in t's
-// when for the step's when. why is set when R is changed can't convert.
-func (c *converter) applyTimeWhen(t map[string]*yaml.Node) (onlyIf, triggers, why string) {
+// changes the host. Only a command step has triggers. conds are the
+// conditions of the when of each step read, which the reader takes too:
+// Ansible's R is changed is false where R's task was skipped. The rest
+// stays in t's when for the step's when. why is set when R is changed
+// can't convert.
+func (c *converter) applyTimeWhen(t map[string]*yaml.Node) (onlyIf, triggers string, conds []string, why string) {
 	w := deref(t["when"])
 	if c.role == nil || w == nil {
-		return "", "", ""
+		return "", "", nil, ""
 	}
-	conds := []*yaml.Node{w}
+	cs := []*yaml.Node{w}
 	if w.Kind == yaml.SequenceNode {
-		conds = w.Content
+		cs = w.Content
 	}
 	mod, _ := moduleOf(t)
 	var kept []*yaml.Node
 	var gates, trig []string
-	for _, cn := range conds {
+	for _, cn := range cs {
 		if cn.Kind != yaml.ScalarNode {
 			kept = append(kept, cn)
 			continue
@@ -444,14 +471,21 @@ func (c *converter) applyTimeWhen(t map[string]*yaml.Node) (onlyIf, triggers, wh
 		for _, p := range splitTop(strings.Join(strings.Fields(cn.Value), " "), " and ") {
 			p = strings.TrimSpace(p)
 			if m := changedRe.FindStringSubmatch(p); m != nil && c.changedOnly[m[1]] {
-				rev, ok := c.role.changedStep[m[1]]
+				src, ok := c.role.changedStep[m[1]]
 				switch {
-				case mod != "command" && mod != "shell":
-					return "", "", fmt.Sprintf("reads whether %s changed, which a circuit follows only in a command step's triggers, on that step's revision; for a restart or reload, notify a handler from the task that registers %s", m[1], m[1])
 				case !ok:
-					return "", "", fmt.Sprintf("reads whether %s changed, and the task that registers it didn't become one step on every host, whose revision triggers could read", m[1])
+					return "", "", nil, fmt.Sprintf("reads whether %s changed, and the task that registers it, at %s, became no step before this one, whose revision triggers could read", m[1], c.registeredAt[m[1]])
+				case src.why != "":
+					return "", "", nil, fmt.Sprintf("reads whether %s changed, and the task that registers it, at %s, %s", m[1], src.at, src.why)
+				case mod != "command" && mod != "shell":
+					return "", "", nil, fmt.Sprintf("reads whether %s changed, and this %s task takes no triggers: a circuit reruns a step when another changed only as a command step's triggers on that step's revision; for a restart or reload, notify a handler from the task that registers %s", m[1], mod, m[1])
 				}
-				trig = append(trig, rev)
+				trig = append(trig, src.rev)
+				for _, x := range src.conds {
+					if !slices.Contains(conds, x) {
+						conds = append(conds, x)
+					}
+				}
 				continue
 			}
 			if e := c.role.whenExpr(&yaml.Node{Kind: yaml.ScalarNode, Value: p}); e != "" && c.role.lateRef(e) {
@@ -462,7 +496,7 @@ func (c *converter) applyTimeWhen(t map[string]*yaml.Node) (onlyIf, triggers, wh
 		}
 	}
 	if len(gates) == 0 && len(trig) == 0 {
-		return "", "", ""
+		return "", "", nil, ""
 	}
 	switch len(kept) {
 	case 0:
@@ -475,5 +509,5 @@ func (c *converter) applyTimeWhen(t map[string]*yaml.Node) (onlyIf, triggers, wh
 	if len(gates) > 0 {
 		onlyIf = andAll(gates)
 	}
-	return onlyIf, strings.Join(trig, ", "), ""
+	return onlyIf, strings.Join(trig, ", "), conds, ""
 }

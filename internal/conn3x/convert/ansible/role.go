@@ -149,10 +149,10 @@ type role struct {
 	// stays for review is, for the whens that read it.
 	probeLeft map[string][]string
 	// circuit is the circuit's name, which a probe block's data source
-	// starts with; changedStep is the revision of the step each register
-	// R is changed reads, once it has converted.
+	// starts with; changedStep is, for each register R is changed reads,
+	// the step its task became, or why there's none to read.
 	circuit     string
-	changedStep map[string]string
+	changedStep map[string]changedSource
 	// dests are the {{ R.dest }} reads of a get_url's register, each with
 	// the dest it stands for; see destRead.
 	dests map[*regexp.Regexp]string
@@ -312,7 +312,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	base := filepath.Base(abs)
 	// A Galaxy role installs as namespace.name.
 	name := slug(base[strings.LastIndex(base, ".")+1:])
-	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]string{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
+	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
 	c := &converter{dir: dir, role: r, depsCalled: depsCalled, entry: entry}
 	r.varFiles = c.otherVarFiles()
 

@@ -1,0 +1,11 @@
+---
+- name: Install tree.
+  package:
+    name: tree
+    state: present
+  register: tree_install
+  when: reader_tools | bool
+
+- name: Log the install.
+  shell: echo x >> /var/log/reader.installs
+  when: tree_install is changed

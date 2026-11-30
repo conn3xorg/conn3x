@@ -1304,7 +1304,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	// A list of conditions, which Ansible ANDs, splits into the ones that
 	// switch a role default and the rest, which must all test the family.
 	// What only the apply knows leaves the when for only_if and triggers.
-	onlyIf, triggers, why := c.applyTimeWhen(t)
+	onlyIf, triggers, srcConds, why := c.applyTimeWhen(t)
 	if why != "" {
 		c.issue(body, name, node, why)
 		return
@@ -1826,6 +1826,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 	}
 	base := slug(firstNonEmpty(name, mod))
+	recorded := false
 	for i, s := range steps {
 		if s.module == "" {
 			body.AppendNewline()
@@ -1914,6 +1915,11 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			conds = append(conds, boolCond)
 			c.role.whenUses(boolCond)
 		}
+		for _, x := range srcConds {
+			if !slices.Contains(conds, x) {
+				conds = append(conds, x)
+			}
+		}
 		if len(conds) > 0 {
 			sb.SetAttributeRaw("when", rawTokens(strings.Join(conds, " && ")))
 		}
@@ -1922,10 +1928,26 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			c.role.whenUses(onlyIf)
 		}
 		// Its revision is what a later R is changed follows; see
-		// applyTimeWhen. A step that's on some hosts only, or loops, has
-		// no one instance per host to read.
-		if reg := scalar(t["register"]); c.changedOnly[reg] && len(steps) == 1 && len(conds) == 0 && onlyIf == "" && c.block.kind == "" && c.block.group == nil && delegate == "" && sb.GetAttribute("for_each") == nil {
-			c.role.changedStep[reg] = fmt.Sprintf("%s.%s__%s[each.key].revision", configs.Conn3xStepModules()[s.module], c.role.circuit, stepName)
+		// applyTimeWhen. A step on some hosts only is read with its when.
+		if reg := scalar(t["register"]); c.changedOnly[reg] && !recorded {
+			recorded = true
+			src := changedSource{at: fmt.Sprintf("%s line %d", c.file, node.Line), conds: conds}
+			switch {
+			case len(steps) != 1:
+				src.why = fmt.Sprintf("becomes %d steps", len(steps))
+			case !revisionIsChanged(mod, s.module):
+				src.why = "runs " + mod + ", and the converter reads a step's revision as Ansible's changed only for command, shell, package, apt, dnf and yum, where it's checked that the two match"
+			case sb.GetAttribute("for_each") != nil:
+				src.why = "loops, so it becomes a step per item, where Ansible's changed holds when any item changed"
+			case onlyIf != "":
+				src.why = "runs only where its only_if holds, and the converter doesn't read a gated step's revision yet"
+			case c.block.kind != "" || c.block.group != nil:
+				src.why = "is in a block, whose steps the converter doesn't read revisions from yet"
+			case delegate != "":
+				src.why = "delegates to " + delegate + ", so its step isn't each host's own"
+			}
+			src.rev = fmt.Sprintf("%s.%s__%s[each.key].revision", configs.Conn3xStepModules()[s.module], c.role.circuit, stepName)
+			c.role.changedStep[reg] = src
 		}
 		mb := sb.AppendNewBlock(s.module, nil).Body()
 		for _, a := range s.attrs {
@@ -1992,6 +2014,9 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 		reason = noLogReason
 	}
 	c.res.Review = append(c.res.Review, Issue{Task: name, File: c.file, Line: node.Line, Reason: reason})
+	if reg := scalar(mapping(node)["register"]); c.role != nil && c.changedOnly[reg] {
+		c.role.changedStep[reg] = changedSource{at: fmt.Sprintf("%s line %d", c.file, node.Line), why: "stays for review, so there's no step whose revision says whether it changed"}
+	}
 	body.AppendNewline()
 	what := "This task"
 	if name != "" {

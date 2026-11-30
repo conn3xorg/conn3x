@@ -187,11 +187,8 @@ func TestRegisterReads(t *testing.T) {
   when: setup_result.changed
 `,
 			},
-			review: map[string]string{
-				"":       "none of it would run",
-				"After.": "reads whether setup_result changed, and the task that registers it didn't become one step on every host",
-			},
-			hcl: []string{`step "init" {`},
+			review: map[string]string{"": "none of it would run"},
+			hcl:    []string{`step "init" {`, "when = local.os_family[each.key] == \"debian\"\n    command {\n      command  = \"/usr/bin/example-after\"\n      triggers = [conn3x_command.n_"},
 		},
 	}
 	for _, tc := range cases {

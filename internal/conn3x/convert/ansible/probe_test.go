@@ -250,7 +250,7 @@ func TestRoleProbeAfterChanges(t *testing.T) {
 	for _, want := range []string{
 		"is a handler with a when the converter can't translate yet",
 		"tests whether php failed, and its probe sets failed_when: false",
-		"reads whether made changed, which a circuit follows only in a command step's triggers",
+		"reads whether made changed, and this file task takes no triggers",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("review: want %q in %q", want, got)
