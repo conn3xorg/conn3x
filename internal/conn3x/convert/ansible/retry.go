@@ -73,7 +73,11 @@ func untilWhy(until *yaml.Node, reg string) string {
 	if until.Kind == yaml.SequenceNode {
 		conds = until.Content
 	}
-	for _, c := range conds {
+	for i, c := range conds {
+		if until.Kind == yaml.SequenceNode && c.Kind != yaml.ScalarNode {
+			// TemplateEngine.evaluate_conditional raises on anything but a string.
+			return fmt.Sprintf("retries until a list whose item %d is itself a list or map, not a condition, and ansible-core fails the task after its first try with \"Conditional expressions must be strings.\"", i+1)
+		}
 		m := untilFailed.FindStringSubmatch(strings.TrimSpace(scalar(c)))
 		if m != nil && m[1] == reg {
 			continue

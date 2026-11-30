@@ -43,7 +43,8 @@ func TestUntilRetries(t *testing.T) {
 		"an empty list alone is one try":  {keys: "register: r\n  until: []", noRetry: true},
 		"a list with another condition":   {keys: "register: r\n  until: [r is succeeded, \"'go' in r.stdout\"]\n  retries: 5", reason: `retries until "'go' in r.stdout", one of 2 conditions that must all hold`},
 		"a list with another register":    {keys: "register: r\n  until: [r is succeeded, other is succeeded]\n  retries: 5", reason: `retries until "other is succeeded", one of 2`},
-		"a list holding a list":           {keys: "register: r\n  until: [[r is succeeded]]\n  retries: 5", reason: `retries until "r is succeeded"`},
+		"a list holding a list":           {keys: "register: r\n  until: [[r is succeeded]]\n  retries: 5", reason: "item 1 is itself a list or map, not a condition, and ansible-core fails the task after its first try"},
+		"a list holding a list second":    {keys: "register: r\n  until: [r is succeeded, [r is succeeded]]\n  retries: 5", reason: "item 2 is itself a list or map"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeRole(t, map[string]string{"tasks/main.yml": "- name: Key\n  command: curl -fsSLo /etc/key https://example.com/key\n  args:\n    creates: /etc/key\n  " + tc.keys + "\n"})
