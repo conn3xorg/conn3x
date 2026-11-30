@@ -423,7 +423,7 @@ func (r *role) readsWhy(a string) string {
 		}
 	}
 	if m := itemRead.FindStringSubmatch(bare); m != nil {
-		return fmt.Sprintf("reads item.%s, a field of each loop item, and a step's when is one for the whole loop", m[1])
+		return fmt.Sprintf("reads item.%s, a field of each loop item: a step's when can test it item by item, but an item it turns false for on a later run leaves the step's for_each, and Conn3x removes that instance, as its module's on_remove says, and runs the handlers the step notifies, where Ansible skips the item and leaves the host as it is", m[1])
 	}
 	d := func(x string) bool { d := r.defaults[x]; return d != nil && !d.boolean && !d.number }
 	if m := textPart.FindStringSubmatch(bare); m != nil && d(m[1]) {
