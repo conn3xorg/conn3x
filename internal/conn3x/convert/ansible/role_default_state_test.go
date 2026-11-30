@@ -22,7 +22,7 @@ func TestRoleDefaultStateAndEnabled(t *testing.T) {
 		{name: "service stopped", defaults: "x: stopped", task: `service: {name: nginx, state: "{{ x }}"}`, want: []string{"state = var.x"}},
 		{name: "service restarted", defaults: "x: restarted", task: `service: {name: nginx, state: "{{ x }}"}`, review: "state " + checkFirst},
 		{name: "service reloaded", defaults: "x: reloaded", task: `systemd: {name: nginx, state: "{{ x }}"}`, review: "state " + checkFirst},
-		{name: "service expression", defaults: "x: started", task: `service: {name: nginx, state: "{{ x | lower }}"}`, review: "state uses a Jinja expression"},
+		{name: "service expression", defaults: "x: started", task: `service: {name: nginx, state: "{{ x | upper }}"}`, review: "state uses a Jinja expression"},
 		{name: "service set in vars", defaults: "x: started", vars: "x: stopped", task: `service: {name: nginx, state: "{{ x }}"}`, want: []string{`state = "stopped"`}},
 		{name: "enabled bool", defaults: "x: yes", task: `service: {name: nginx, enabled: "{{ x }}"}`, want: []string{"enabled = var.x"}},
 		{name: "enabled string", defaults: `x: "yes"`, task: `service: {name: nginx, enabled: "{{ x }}"}`, review: "enabled " + checkFirst},

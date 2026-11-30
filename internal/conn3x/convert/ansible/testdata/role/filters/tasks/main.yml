@@ -1,0 +1,12 @@
+- name: Make the config's directory
+  ansible.builtin.file:
+    path: "{{ filters_conf | dirname }}"
+    state: directory
+- name: Write the list
+  ansible.builtin.copy:
+    content: "list\n"
+    dest: "/opt/filters/{{ filters_distro | lower }}.list"
+- name: Write the config by name
+  ansible.builtin.copy:
+    content: "conf\n"
+    dest: "/opt/filters/{{ filters_conf | basename }}"

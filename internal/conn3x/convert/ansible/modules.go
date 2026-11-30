@@ -305,8 +305,9 @@ func (in *input) defaultArg(key string) (string, *roleDefault) {
 	if in.role == nil || n == nil || n.Kind != yaml.ScalarNode {
 		return "", nil
 	}
-	m := jinja.FindStringSubmatch(n.Value)
-	if m == nil || m[0] != strings.TrimSpace(n.Value) {
+	v := foldSameDefault(n.Value)
+	m := jinja.FindStringSubmatch(v)
+	if m == nil || m[0] != strings.TrimSpace(v) {
 		return "", nil
 	}
 	if _, ok := in.vars[m[1]]; ok {
@@ -461,6 +462,12 @@ func itemDefault(sub []string) (string, bool) {
 }
 
 func (in *input) render(key, s string) string {
+	s = foldSameDefault(s)
+	if in.loop && (in.itemMaps != nil || in.role != nil && in.role.maps[in.itemVar] != nil) {
+		// A field the loop reads is one every item has, which the map
+		// variable's type makes sure of, so default(item) never applies.
+		s = itemOrItem.ReplaceAllString(s, "{{ item.$1 }}")
+	}
 	if in.role != nil {
 		for re, dest := range in.role.dests {
 			s = re.ReplaceAllLiteralString(s, dest)
@@ -516,9 +523,9 @@ func (in *input) render(key, s string) string {
 			return m
 		})
 	}
+	s, filters := splitFilters(s)
 	refs, ref := jinja.FindAllStringIndex(s, -1), -1
-	out := jinja.ReplaceAllStringFunc(s, func(m string) string {
-		ref++
+	resolve := func(m string) string {
 		name := jinja.FindStringSubmatch(m)[1]
 		if name == "item" && in.loop && inPath && in.itemVar != "" && in.role.maps[in.itemVar] == nil {
 			in.itemUsed = true
@@ -615,12 +622,22 @@ func (in *input) render(key, s string) string {
 		}
 		in.fail(fmt.Sprintf("%s refers to %q, which isn't %s the converter can fill in", key, name, what))
 		return m
+	}
+	out := jinja.ReplaceAllStringFunc(s, func(m string) string {
+		ref++
+		v := resolve(m)
+		if filters[ref] == "" || v == m {
+			return v
+		}
+		return in.filter(key, filters[ref], v, m, inPath, refs[ref][0] == 0, refs[ref][1] == len(s))
 	})
 	if strings.Contains(out, vaultMark) {
 		in.fail(key + " is encrypted with Ansible Vault, which the converter can't read. Move the secret to a SOPS file, such as with ansible-vault view <file> | sops -e --input-type yaml --output-type yaml --age <recipient> /dev/stdin > secrets.sops.yaml, and read it with ephemeral \"conn3x_secrets\" into a write-only argument")
 	}
 	if strings.Contains(out, "{{") || strings.Contains(out, "{%") {
-		in.fail(key + " uses a Jinja expression the converter can't translate")
+		in.fail(key + " uses a Jinja expression the converter can't translate" + jinjaWhy(out))
+		// It reads item, so that, and not the loop, is what stops it.
+		in.itemUsed = in.itemUsed || in.loop && readsItem.MatchString(out)
 	}
 	return out
 }

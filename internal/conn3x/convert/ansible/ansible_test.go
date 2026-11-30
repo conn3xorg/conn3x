@@ -164,7 +164,7 @@ func TestHandlerWrittenAsKeyValueText(t *testing.T) {
 		}
 	}
 	// A reason about an argument reads as it does for a task.
-	res = convertString(t, "- hosts: all\n  tasks: []\n  handlers:\n    - name: r\n      service: {name: '{{ svc | lower }}', state: restarted}\n")
+	res = convertString(t, "- hosts: all\n  tasks: []\n  handlers:\n    - name: r\n      service: {name: '{{ svc | upper }}', state: restarted}\n")
 	if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, "name uses a Jinja expression") {
 		t.Fatalf("review %+v", res.Review)
 	}

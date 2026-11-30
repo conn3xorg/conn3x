@@ -1570,6 +1570,11 @@ func pathValidations(b *hclwrite.Body, k, field string, rules []string, list boo
 			v.SetAttributeValue("error_message", cty.StringVal(k+" goes in a path, so it must be "+msg+"."))
 		}
 	}
+	if field == "" && !list && slices.Contains(rules, "ascii") {
+		v := b.AppendNewBlock("validation", nil).Body()
+		v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`!can(regex("[^\\x00-\\x7f]", var.%s))`, k)))
+		v.SetAttributeValue("error_message", cty.StringVal(k+" goes through the lower filter, so it must be ASCII: Python and Conn3x lowercase some other letters differently, such as İ."))
+	}
 	// A default in a command's argument is only ever a plain variable.
 	for _, rule := range []string{"cmdnul", "cmdvars", "cmdtilde", "cmdword", "cmddq", "cmdsq", "cmdset"} {
 		if field != "" || list || !slices.Contains(rules, rule) {

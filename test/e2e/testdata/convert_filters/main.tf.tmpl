@@ -1,0 +1,14 @@
+module "filters" {
+  source = "./circuit-filters"
+
+  hosts                = { box = "127.0.0.1" }
+  ssh_port             = {{.Port}}
+  ssh_private_key_file = "{{.Key}}"
+  ssh_known_hosts_file = "{{.KnownHosts}}"
+{{- if .Conf}}
+  filters_conf         = "{{.Conf}}"
+{{- end}}
+{{- if .Distro}}
+  filters_distro       = "{{.Distro}}"
+{{- end}}
+}
