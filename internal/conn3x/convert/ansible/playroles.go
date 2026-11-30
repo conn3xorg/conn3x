@@ -257,8 +257,9 @@ func (c *converter) includeRole(n *yaml.Node, mod string, args map[string]*yaml.
 		case k == "loop" && mod == "import_role":
 			why = firstNonEmpty(why, "sets loop on import_role, which Ansible doesn't allow; use include_role")
 		case k == "loop":
-			if _, w := literalLoop(m[k]); w != "" {
-				why = firstNonEmpty(why, w)
+			// Items with Jinja are lowered only for a task's for_each.
+			if items, w := literalLoop(m[k]); w != "" || slices.ContainsFunc(items, templated) {
+				why = firstNonEmpty(why, w, notDistinct)
 			} else if call.items = m[k].Content; len(call.items) == 0 {
 				why = firstNonEmpty(why, "loops over no items, so it never runs")
 			}

@@ -1524,7 +1524,11 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			}
 			fv := maps.Clone(vars)
 			fv["item"] = it
-			one := c.input(mod, args, fv, nil)
+			a := args
+			if templated(it) {
+				a = itemText(args, it)
+			}
+			one := c.input(mod, a, fv, nil)
 			one.factsLater, one.wait, one.triggers, one.gated = in.factsLater, in.wait, in.triggers, in.gated
 			one.jsonEdits, one.jsonWhy = in.jsonEdits, in.jsonWhy
 			got, why := m(one)
@@ -1534,7 +1538,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			switch {
 			case why != "":
 				reason = fmt.Sprintf("loops over %q, and for that item: %s", it, why)
-			case !sameForItem(steps, got, it):
+			case !sameForItem(steps, got, markRefs(it, vars, c.role)):
 				reason = fmt.Sprintf("loops over %q, which Ansible reads differently from the other items, such as a package name it splits at a comma; write the task once per item", it)
 			}
 		}
@@ -1940,6 +1944,12 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			} else {
 				sb.SetAttributeValue("for_each", v)
 			}
+		} else if slices.ContainsFunc(items, templated) {
+			raw := make([]string, len(items))
+			for i, it := range items {
+				raw[i] = markTemplate(markRefs(it, vars, c.role))
+			}
+			sb.SetAttributeRaw("for_each", rawTokens("["+strings.Join(raw, ", ")+"]"))
 		} else if items != nil {
 			vals := make([]cty.Value, len(items))
 			for i, it := range items {

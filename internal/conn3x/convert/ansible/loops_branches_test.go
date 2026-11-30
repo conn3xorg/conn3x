@@ -13,16 +13,32 @@ import (
 func TestLiteralLoop(t *testing.T) {
 	for src, want := range map[string]string{
 		"[a, a]":       "can't prove are distinct plain values",
-		"['{{ x }}']":  "can't prove are distinct plain values",
 		"'{{ list }}'": "uses a loop over a variable",
 		"[{a: 1}]":     "loops over items with fields",
+		// The same length around the same names can render the same.
+		"['{{ a }}x', 'x{{ a }}']":              notDistinct,
+		"['{{ a }}', '{{ b }}']":                notDistinct,
+		"['{{ a }}', '{{ a }}{{ a }}']":         notDistinct,
+		"['{{ a }}', 'x']":                      notDistinct,
+		"['{{ a | lower }}', '{{ a }}/x']":      notDistinct,
+		"['{{ a }}', '{{ a }}/é']":              notDistinct,
+		"['{{ a }}', \"{{ a }}\\n\"]":           notDistinct,
+		"['{{ a }}', '{{ a }}{% raw %}']":       notDistinct,
+		"['{{ a }}', '{{ a }}/x', 'xy{{ a }}']": notDistinct,
 	} {
 		if _, why := literalLoop(parseTask(t, src)); !strings.Contains(why, want) {
 			t.Errorf("%s: %q, want %q", src, why, want)
 		}
 	}
-	if items, why := literalLoop(parseTask(t, "[a, b]")); why != "" || strings.Join(items, ",") != "a,b" {
-		t.Errorf("got %v, %s", items, why)
+	for src, want := range map[string]string{
+		"[a, b]":                   "a,b",
+		"['{{ x }}']":              "{{ x }}",
+		"['{{ a }}', '{{ a }}/x']": "{{ a }},{{ a }}/x",
+		"['{{ a }}/{{ b }}.tgz', '{{ b }}/{{ a }}']": "{{ a }}/{{ b }}.tgz,{{ b }}/{{ a }}",
+	} {
+		if items, why := literalLoop(parseTask(t, src)); why != "" || strings.Join(items, ",") != want {
+			t.Errorf("%s: got %v, %s", src, items, why)
+		}
 	}
 }
 
@@ -79,5 +95,52 @@ func TestSameForItem(t *testing.T) {
 	}
 	if sameForItem(marked, nil, "alice") {
 		t.Error("no steps are the same as one")
+	}
+}
+
+// Written items with role defaults in them become for_each over templates,
+// each checked by itself as Ansible renders it.
+func TestTemplatedLoop(t *testing.T) {
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"defaults/main.yml": "conf_path: /etc/sup\nwork: /tmp/w\n",
+		"tasks/main.yml": `- name: Conf dirs
+  file: {path: "{{ item }}", state: directory, mode: "0755"}
+  loop: ["{{ conf_path }}", "{{ conf_path }}/conf.d"]
+- name: Trim
+  file: {path: "{{ item }}", state: absent}
+  with_items: ["{{ work }}/solr.tgz", "{{ work }}/solr"]
+- name: One
+  file: {path: "{{ item }}", state: directory, mode: "0755"}
+  with_items: ["{{ work }}/one"]
+- name: Same length
+  file: {path: "{{ item }}", state: directory, mode: "0755"}
+  loop: ["{{ conf_path }}x", "x{{ conf_path }}"]
+- name: Registered
+  file: {path: "{{ item }}", state: directory, mode: "0755"}
+  with_items: ["{{ out.stdout }}"]
+`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcl := strings.Join(strings.Fields(string(res.Files["main.circuit.hcl"])), " ")
+	for _, want := range []string{
+		`for_each = [var.conf_path, "${var.conf_path}/conf.d"]`,
+		`for_each = ["${var.work}/solr.tgz", "${var.work}/solr"]`,
+		`for_each = ["${var.work}/one"]`,
+		`path = item.value`,
+	} {
+		if !strings.Contains(hcl, want) {
+			t.Errorf("no %s in:\n%s", want, res.Files["main.circuit.hcl"])
+		}
+	}
+	want := map[string]string{"Same length": notDistinct, "Registered": `loops over "{{ out.stdout }}", and for that item`}
+	if res.Converted != 3 || len(res.Review) != len(want) {
+		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+	}
+	for _, r := range res.Review {
+		if !strings.Contains(r.Reason, want[r.Task]) {
+			t.Errorf("%s: %q, want %q", r.Task, r.Reason, want[r.Task])
+		}
 	}
 }

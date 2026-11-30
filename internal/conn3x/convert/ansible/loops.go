@@ -28,7 +28,9 @@ func refMark(expr string) string { return "\x00" + expr + "\x00" }
 var marks = regexp.MustCompile("\x00([^\x00]*)\x00")
 
 // literalLoop reads loop: [a, b, ...]. It returns the reason when the loop
-// isn't a list of plain values written in the playbook.
+// isn't a list of values written in the playbook that are sure to differ:
+// for_each keys a step by them, and Ansible runs an item twice. Items with
+// Jinja in them differ when there's one, or by distinctTemplates.
 func literalLoop(n *yaml.Node) ([]string, string) {
 	if n.Kind != yaml.SequenceNode {
 		return nil, "uses a loop over a variable, which the converter can't translate yet; list the items in the playbook or write for_each by hand"
@@ -39,13 +41,78 @@ func literalLoop(n *yaml.Node) ([]string, string) {
 		if e.Kind != yaml.ScalarNode {
 			return nil, "loops over items with fields such as item.name, which the converter can't translate yet; use a map in for_each by hand"
 		}
-		if strings.Contains(e.Value, "{{") || seen[e.Value] {
-			return nil, "loops over items the converter can't prove are distinct plain values"
+		if seen[e.Value] {
+			return nil, notDistinct
 		}
 		seen[e.Value] = true
 		items = append(items, e.Value)
 	}
+	if len(items) > 1 && slices.ContainsFunc(items, templated) && !distinctTemplates(items) {
+		return nil, notDistinct
+	}
 	return items, ""
+}
+
+const notDistinct = "loops over items the converter can't prove are distinct plain values"
+
+func templated(v string) bool { return strings.Contains(v, "{{") }
+
+// distinctTemplates reports whether items, each printable ASCII text and
+// {{ name }} references, are sure to render differently: every one reads
+// the same names as often, so the values add the same to each, and the
+// text around them is a different length in each. Lengths of NFD forms add
+// up, and ASCII is its own NFD, so Conn3x's NFC can't make two equal.
+func distinctTemplates(items []string) bool {
+	var names string
+	lengths := map[int]bool{}
+	for i, it := range items {
+		var refs []string
+		for _, m := range jinja.FindAllStringSubmatch(it, -1) {
+			refs = append(refs, m[1])
+		}
+		slices.Sort(refs)
+		text := jinja.ReplaceAllString(it, "")
+		if strings.Contains(text, "{{") || strings.Contains(text, "{%") || strings.Contains(text, "{#") ||
+			strings.ContainsFunc(text, func(r rune) bool { return r < ' ' || r > '~' }) {
+			return false
+		}
+		if i == 0 {
+			names = strings.Join(refs, " ")
+		}
+		if strings.Join(refs, " ") != names || lengths[len(text)] {
+			return false
+		}
+		lengths[len(text)] = true
+	}
+	return true
+}
+
+// itemText is args with each {{ item }} written as item's own text, which
+// Ansible renders before the task sees it.
+func itemText(args map[string]*yaml.Node, item string) map[string]*yaml.Node {
+	var fill func(n *yaml.Node) *yaml.Node
+	fill = func(n *yaml.Node) *yaml.Node {
+		c := *n
+		if n.Kind == yaml.ScalarNode {
+			c.Value = jinja.ReplaceAllStringFunc(n.Value, func(m string) string {
+				if jinja.FindStringSubmatch(m)[1] == "item" {
+					return item
+				}
+				return m
+			})
+			return &c
+		}
+		c.Content = make([]*yaml.Node, len(n.Content))
+		for i, e := range n.Content {
+			c.Content[i] = fill(e)
+		}
+		return &c
+	}
+	out := map[string]*yaml.Node{}
+	for k, v := range args {
+		out[k] = fill(v)
+	}
+	return out
 }
 
 // mapLoop reads loop: [{name: a, port: "80"}, ...], a list of maps
