@@ -34,6 +34,16 @@ func TestUntilRetries(t *testing.T) {
 		"is failed":                               {keys: "register: r\n  until: r is failed\n  retries: 2", reason: "tries again only after a failure"},
 		"retries from a variable":                 {keys: "register: r\n  until: r is succeeded\n  retries: \"{{ n }}\"", reason: `sets retries to "{{ n }}"`},
 		"delay from a variable":                   {keys: "register: r\n  until: r is succeeded\n  retries: 2\n  delay: \"{{ d }}\"", reason: `sets delay to "{{ d }}"`},
+		// ansible-core holds until as a list, a scalar as a list of one, and
+		// stops retrying when every item holds.
+		"a list of one":                   {keys: "register: r\n  until: [r is succeeded]\n  retries: 5\n  delay: 10", want: "attempts = 6\n      delay    = \"10s\""},
+		"a block list of one, no retries": {keys: "register: r\n  until:\n    - r is not failed", want: "attempts = 4\n      delay    = \"5s\""},
+		"a list of the same test":         {keys: "register: r\n  until: [r is succeeded, r is not failed]\n  retries: 2", want: "attempts = 3"},
+		"an empty list with retries":      {keys: "register: r\n  until: []\n  retries: 4\n  delay: 0", want: "attempts = 5\n      delay    = \"0s\""},
+		"an empty list alone is one try":  {keys: "register: r\n  until: []", noRetry: true},
+		"a list with another condition":   {keys: "register: r\n  until: [r is succeeded, \"'go' in r.stdout\"]\n  retries: 5", reason: `retries until "'go' in r.stdout", one of 2 conditions that must all hold`},
+		"a list with another register":    {keys: "register: r\n  until: [r is succeeded, other is succeeded]\n  retries: 5", reason: `retries until "other is succeeded", one of 2`},
+		"a list holding a list":           {keys: "register: r\n  until: [[r is succeeded]]\n  retries: 5", reason: `retries until "r is succeeded"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeRole(t, map[string]string{"tasks/main.yml": "- name: Key\n  command: curl -fsSLo /etc/key https://example.com/key\n  args:\n    creates: /etc/key\n  " + tc.keys + "\n"})

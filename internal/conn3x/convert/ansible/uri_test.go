@@ -18,6 +18,7 @@ func TestConvertURIWait(t *testing.T) {
 		wait("health.status in [200, 204]", ""):                          {"status_codes = [200, 204]"},
 		wait("health is succeeded", "        status_code: [200, 401]\n"): {"status_codes = [200, 401]"},
 		wait("health.status == 200", "        validate_certs: false\n"):  {"skip_tls_verify = true"},
+		wait("[health.status == 200]", ""):                               {"wait_for {", `timeout = "60s"`},
 	} {
 		res := convertString(t, play)
 		if res.Converted != 1 || len(res.Review) != 0 {

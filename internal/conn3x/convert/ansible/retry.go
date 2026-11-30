@@ -30,14 +30,15 @@ var untilFailed = regexp.MustCompile(`^(\w+)\s+is\s+(?:succeeded|success|success
 // is slept after a failed try with another to come; below 0 it's 1.
 func taskRetry(t map[string]*yaml.Node) (tries int, delay string, why string) {
 	until, retries, wait := t["until"], t["retries"], t["delay"]
+	if until != nil && until.Kind == yaml.SequenceNode && len(until.Content) == 0 {
+		until = nil // ansible-core tests the list's truth, so until: [] is no until
+	}
 	if until == nil && retries == nil {
 		return 1, "", "" // delay alone waits for nothing
 	}
 	if until != nil {
-		reg := scalar(t["register"])
-		m := untilFailed.FindStringSubmatch(strings.TrimSpace(scalar(until)))
-		if until.Kind != yaml.ScalarNode || m == nil || m[1] != reg {
-			return 0, "", fmt.Sprintf("retries until %q, and a step's retry tries again only after a failure; only an until that reads the task's own register as R is succeeded, success, successful, not failed or not failure converts", strings.TrimSpace(nodeText(until)))
+		if why := untilWhy(until, scalar(t["register"])); why != "" {
+			return 0, "", why
 		}
 	}
 	tries = 1 + 3
@@ -60,4 +61,28 @@ func taskRetry(t map[string]*yaml.Node) (tries int, delay string, why string) {
 		secs = 1
 	}
 	return tries, (time.Duration(secs * float64(time.Second))).String(), ""
+}
+
+// untilWhy says why an until doesn't hold just when the task's own result
+// didn't fail, or "" when it does. ansible-core holds until as a list, a
+// scalar as a list of one (playbook/base.py), and ends the retries only when
+// every item holds (Task._resolve_conditional), so a list converts when each
+// item is that same test on the task's own register.
+func untilWhy(until *yaml.Node, reg string) string {
+	conds := []*yaml.Node{until}
+	if until.Kind == yaml.SequenceNode {
+		conds = until.Content
+	}
+	for _, c := range conds {
+		m := untilFailed.FindStringSubmatch(strings.TrimSpace(scalar(c)))
+		if m != nil && m[1] == reg {
+			continue
+		}
+		all := ""
+		if len(conds) > 1 {
+			all = fmt.Sprintf(", one of %d conditions that must all hold", len(conds))
+		}
+		return fmt.Sprintf("retries until %q%s, and a step's retry tries again only after a failure; only an until that reads the task's own register as R is succeeded, success, successful, not failed or not failure converts", strings.TrimSpace(nodeText(c)), all)
+	}
+	return ""
 }

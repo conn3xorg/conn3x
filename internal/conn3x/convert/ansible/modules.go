@@ -4375,10 +4375,14 @@ var (
 // uriRetry reads a uri task that polls a URL: until on the registered
 // result's status, with retries and delay given as numbers.
 func uriRetry(t map[string]*yaml.Node) *uriWait {
-	if mod, _ := moduleOf(t); mod != "uri" || t["until"] == nil || t["until"].Kind != yaml.ScalarNode {
+	cond := t["until"]
+	if cond != nil && cond.Kind == yaml.SequenceNode && len(cond.Content) == 1 {
+		cond = cond.Content[0] // ansible-core holds a scalar until as a list of one
+	}
+	if mod, _ := moduleOf(t); mod != "uri" || cond == nil || cond.Kind != yaml.ScalarNode {
 		return nil
 	}
-	reg, until := scalar(t["register"]), strings.TrimSpace(scalar(t["until"]))
+	reg, until := scalar(t["register"]), strings.TrimSpace(scalar(cond))
 	retries, err1 := strconv.Atoi(scalar(t["retries"]))
 	delay, err2 := strconv.Atoi(scalar(t["delay"]))
 	// With delay 0, Ansible retries back to back, and how long that takes
