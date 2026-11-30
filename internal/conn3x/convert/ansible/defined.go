@@ -397,6 +397,8 @@ func (r *role) readsWhy(a string) string {
 			return fmt.Sprintf("looks for %s in %s.stdout, and its value isn't ASCII: Conn3x compares text after Unicode normalization and Ansible doesn't, so the two could disagree", nonASCIIIn(r, a), x)
 		case r.probes[x] != nil && !r.stale(x) && !r.probes[x].stat:
 			return fmt.Sprintf("reads %s, and the converter reads a probe's result only as %s.rc compared with a number, %s.stdout compared with or holding text, or %s is failed or succeeded", x, x, x, x)
+		case r.objects[x] != nil:
+			return r.objectAtomWhy(x, a)
 		case r.defaultWhy[x] != "":
 			return fmt.Sprintf("reads the role default %s; it %s", x, r.defaultWhy[x])
 		}

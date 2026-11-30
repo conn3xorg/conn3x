@@ -1,0 +1,7 @@
+---
+mapdef_net:
+  cni: 'flannel'
+  cidr: '10.244.0.0/16'
+mapdef_opts: {}
+mapdef_hba:
+  - {type: local, user: all}

@@ -127,6 +127,12 @@ type role struct {
 	// HCL types of those a converted template loops over; see tmplNested.
 	mapNested map[string][]map[string]*yaml.Node
 	mapTypes  map[string]map[string]string
+	// mapLenUsed are the lists of maps a converted when reads only the
+	// length of, as list(map(string)) unless a loop types their fields.
+	mapLenUsed map[string]bool
+	// objects are the defaults that are maps of plain values; see
+	// mapdefaults.go.
+	objects map[string]*objectDefault
 	// factDefaults are the defaults built from text and exact host facts,
 	// and factUsed those a converted template prints; see cpufacts.go.
 	factDefaults map[string]factDefault
@@ -314,7 +320,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	base := filepath.Base(abs)
 	// A Galaxy role installs as namespace.name.
 	name := slug(base[strings.LastIndex(base, ".")+1:])
-	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
+	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
 	c := &converter{dir: dir, role: r, depsCalled: depsCalled, entry: entry}
 	r.varFiles = c.otherVarFiles()
 
@@ -336,7 +342,9 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 
 	vars := map[string]string{}
 	varsNode, varsFile := c.main(body, "vars")
+	inVars := map[string]bool{}
 	for _, kv := range pairs(varsNode) {
+		inVars[kv[0].Value] = true
 		if v, _, why := plainValue(kv[1]); why == "" {
 			vars[kv[0].Value] = v
 		}
@@ -370,6 +378,12 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			listWhere[k] = where
 			return
 		}
+		if o, ok := objectMap(kv[1]); ok && !inVars[k] && len(files) == 0 && !reserved[k] && identifier.MatchString(k) {
+			o.where = where
+			r.objects[k] = o
+			r.defaultWhy[k] = objectWhy
+			return
+		}
 		v, number, why := plainValue(kv[1])
 		boolean := false
 		if b, ok := yamlBool(kv[1]); ok {
@@ -380,6 +394,10 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			for _, e := range kv[1].Content {
 				if _, _, w := plainValue(e); w == "a Jinja expression" {
 					why = fmt.Sprintf("a list whose items use Jinja, such as %q", e.Value)
+					break
+				}
+				if j := mapJinja(e); j != "" {
+					why = fmt.Sprintf("a list of maps whose values use Jinja, such as %q", j)
 					break
 				}
 			}
@@ -681,6 +699,10 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			r.mapVariable(vb, k, defaultsFile)
 			continue
 		}
+		if r.mapLenUsed[k] {
+			r.mapLenVariable(vb, k, defaultsFile)
+			continue
+		}
 		if !r.listUsed[k] {
 			comment(vb, listWhere[k]+" is a list, which the converter carries over as a variable only for a loop over it. Tasks that use it are marked TODO(convert).")
 			continue
@@ -710,6 +732,8 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 		pathValidations(b, k, "", r.pathRules[k], true)
 		r.computedLocal(vb, k)
 	}
+
+	r.objectVariables(vb, defaultsFile)
 
 	var looped []string
 	if loopVar != "" {
@@ -1528,8 +1552,11 @@ func (r *role) whenUses(cond string) {
 	for _, m := range whenListRe.FindAllStringSubmatch(cond, -1) {
 		if _, ok := r.lists[m[1]]; ok {
 			r.listUsed[m[1]] = true
+		} else if r.maps[m[1]] != nil {
+			r.mapLenUsed[m[1]] = true
 		}
 	}
+	r.objectUses(cond)
 	for _, m := range versionUseRe.FindAllStringSubmatch(cond, -1) {
 		if r.versions == nil {
 			r.versions = map[string]bool{}

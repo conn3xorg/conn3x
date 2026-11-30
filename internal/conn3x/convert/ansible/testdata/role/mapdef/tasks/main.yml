@@ -1,0 +1,28 @@
+---
+- name: Mark the flannel network.
+  copy:
+    dest: /etc/mapdef-flannel
+    content: "flannel\n"
+    mode: "0644"
+  when: mapdef_net.cni == 'flannel'
+
+- name: Mark another network.
+  copy:
+    dest: /etc/mapdef-other
+    content: "other\n"
+    mode: "0644"
+  when: mapdef_net.cni != 'flannel'
+
+- name: Mark options set.
+  copy:
+    dest: /etc/mapdef-opts
+    content: "opts\n"
+    mode: "0644"
+  when: mapdef_opts.keys() | length > 0
+
+- name: Mark entries set.
+  copy:
+    dest: /etc/mapdef-hba
+    content: "hba\n"
+    mode: "0644"
+  when: mapdef_hba | length > 0

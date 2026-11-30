@@ -149,6 +149,9 @@ func jinjaWhy(out string) string {
 		switch f {
 		case "dirname", "basename", "lower":
 			return fmt.Sprintf(": the filter %s, in %s, which the converter translates only on a role default or a value it knows when it converts", f, e)
+		case "to_nice_json":
+			// ansible-core 2.22.0 prints {"a": "é"} as {\n    "a": "é"\n}.
+			return fmt.Sprintf(": the filter to_nice_json, in %s, which writes JSON over several lines indented by 4, with keys sorted and non-ASCII escaped, and HCL's jsonencode writes it on one line", e)
 		}
 		return fmt.Sprintf(": the filter %s, in %s", f, e)
 	}

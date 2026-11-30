@@ -17,7 +17,7 @@ import (
 // manager, a list's length or whether a name is defined. "" for any other.
 func (r *role) whenAtom(cond string) string {
 	n := &yaml.Node{Kind: yaml.ScalarNode, Value: cond}
-	for _, f := range []func(*yaml.Node) string{r.boolWhen, packagesWhen, distributionWhen, r.lengthWhen, r.definedWhen, r.versionWhen} {
+	for _, f := range []func(*yaml.Node) string{r.boolWhen, packagesWhen, distributionWhen, r.lengthWhen, r.definedWhen, r.versionWhen, r.objectWhen} {
 		if e := f(n); e != "" {
 			return e
 		}
@@ -146,7 +146,8 @@ func (r *role) lengthWhen(n *yaml.Node) string {
 	name := m[1]
 	_, isList := r.lists[name]
 	d := r.defaults[name]
-	list := isList && r.maps[name] == nil || r.mapFields[name] != nil
+	// A list of maps with list fields has no map(string) variable.
+	list := isList && r.maps[name] == nil || r.mapFields[name] != nil || r.maps[name] != nil && r.mapNested[name] == nil
 	text := d != nil && !d.boolean && !d.number
 	switch {
 	case list && m[2] == "":

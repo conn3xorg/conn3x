@@ -120,7 +120,7 @@ func TestRoleWhenTail(t *testing.T) {
 		},
 		{
 			name:  "a map default the circuit doesn't keep",
-			files: map[string]string{"defaults/main.yml": "opts: {}\n", "tasks/main.yml": task("opts.keys() | length > 0")},
+			files: map[string]string{"defaults/main.yml": "opts: {a: {b: c}}\n", "tasks/main.yml": task("opts.keys() | length > 0")},
 			why:   "reads the role default opts; it is a list, a map or an alias",
 		},
 		{
