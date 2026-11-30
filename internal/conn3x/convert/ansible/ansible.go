@@ -1487,6 +1487,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		return
 	}
 	m, ok := modules[mod]
+	if !ok && mod == "meta" && scalar(firstNode(t["meta"], t["ansible.builtin.meta"], t["ansible.legacy.meta"])) == "flush_handlers" {
+		c.issue(body, name, node, flushHandlersWhy)
+		return
+	}
 	if !ok {
 		c.issue(body, name, node, "uses the "+mod+" module, which has no Conn3x equivalent yet")
 		return
@@ -2422,6 +2426,12 @@ func seq(n *yaml.Node) []*yaml.Node {
 	}
 	return n.Content
 }
+
+// flushHandlersWhy is why meta: flush_handlers stays for review. Ansible
+// runs the handlers notified so far there, in handler order, and again at the
+// end of the play for any notified after; a Conn3x handler lowers to one
+// conn3x_service_action per host that waits for every step in the circuit.
+const flushHandlersWhy = "runs meta: flush_handlers, which runs the handlers notified so far here, before the tasks below it, and a Conn3x handler runs once, after every step in the circuit, and no step can wait for one; to keep the order, write each flushed handler here as a service_action step whose triggers are the steps above that notify it"
 
 // firstNode is the first of nodes that's set.
 func firstNode(nodes ...*yaml.Node) *yaml.Node {
