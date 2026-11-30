@@ -136,7 +136,7 @@ func (call *roleCall) setBecome(n *yaml.Node) string {
 func (c *converter) segments(p map[string]*yaml.Node) []segment {
 	var segs []segment
 	var tasks []taskAt
-	for _, key := range []string{"pre_tasks", "roles", "tasks", "post_tasks"} {
+	for i, key := range []string{"pre_tasks", "roles", "tasks", "post_tasks"} {
 		var items []segItem
 		if key == "roles" {
 			for _, n := range seq(p[key]) {
@@ -147,6 +147,7 @@ func (c *converter) segments(p map[string]*yaml.Node) []segment {
 		}
 		for _, it := range items {
 			if it.call == nil {
+				it.task.section = []int{0, 1, 1, 2}[i] // roles and tasks share a section
 				tasks = append(tasks, it.task)
 				continue
 			}

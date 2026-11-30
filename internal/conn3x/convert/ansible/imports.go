@@ -26,6 +26,12 @@ type taskAt struct {
 	stack  []string
 	kind   string
 	group  *blockGroup
+	// section is the play section the task is in: 0 for pre_tasks, 1 for
+	// roles and tasks, 2 for post_tasks. Ansible runs the handlers notified
+	// in a section at its end, and flushAt names the section when a step in
+	// a later one follows in the same circuit.
+	section int
+	flushAt string
 }
 
 // blockGroup collects the steps a block's tasks became, for its rescue and

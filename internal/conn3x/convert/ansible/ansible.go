@@ -341,11 +341,14 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		if p["roles"] != nil {
 			c.issue(cb, name, p["roles"], "uses roles; convert with -out and each role's circuit is written beside the playbook's and called as a module, or convert each with -role")
 		}
-		var tasks []*yaml.Node
-		for _, key := range []string{"pre_tasks", "tasks", "post_tasks"} {
-			tasks = append(tasks, seq(p[key])...)
+		var tasks []taskAt
+		for i, key := range []string{"pre_tasks", "tasks", "post_tasks"} {
+			for _, t := range at(seq(p[key]), c.file) {
+				t.section = i
+				tasks = append(tasks, t)
+			}
 		}
-		c.steps(cb, at(tasks, c.file), seq(p["handlers"]), c.file, become, vars)
+		c.steps(cb, tasks, seq(p["handlers"]), c.file, become, vars)
 		return []*hclwrite.Block{circuit}
 	}
 
@@ -462,7 +465,10 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		c.imports = imports
 		var tasks []taskAt
 		for _, t := range taskNodes {
-			tasks = append(tasks, c.flatten([]*yaml.Node{t.node}, t.file, t.stack)...)
+			for _, f := range c.flatten([]*yaml.Node{t.node}, t.file, t.stack) {
+				f.section = t.section
+				tasks = append(tasks, f)
+			}
 		}
 		return tasks
 	}
@@ -478,6 +484,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		c.role.probes, c.role.probeBlocks = map[string]*probe{}, nil
 		c.findProbes(tasks, vars)
 	}
+	markFlushes(tasks)
 	// Handlers run after every task, so they count as later for all of them.
 	c.factsAfter = map[*yaml.Node]bool{}
 	later := c.factsTail
@@ -1780,6 +1787,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			c.issue(body, name, node, fmt.Sprintf("notifies %q, which could not be converted", n))
 			return
 		}
+		if h != "" && c.block.flushAt != "" {
+			c.issue(body, name, node, fmt.Sprintf("notifies %q in %s, and Ansible runs that handler at the end of %s, before the steps in the play's later sections, and "+handlerRunsLast+"; to keep the order, write the handler as a service_action step after the last task of %s, whose triggers are the steps there that notify it", n, c.block.flushAt, c.block.flushAt, c.block.flushAt))
+			return
+		}
 		if h != "" {
 			notify = append(notify, "handler."+h)
 		}
@@ -2441,7 +2452,31 @@ func seq(n *yaml.Node) []*yaml.Node {
 // runs the handlers notified so far there, in handler order, and again at the
 // end of the play for any notified after; a Conn3x handler lowers to one
 // conn3x_service_action per host that waits for every step in the circuit.
-const flushHandlersWhy = "runs meta: flush_handlers, which runs the handlers notified so far here, before the tasks below it, and a Conn3x handler runs once, after every step in the circuit, and no step can wait for one; to keep the order, write each flushed handler here as a service_action step whose triggers are the steps above that notify it"
+const flushHandlersWhy = "runs meta: flush_handlers, which runs the handlers notified so far here, before the tasks below it, and " + handlerRunsLast + "; to keep the order, write each flushed handler here as a service_action step whose triggers are the steps above that notify it"
+
+// handlerRunsLast is why a handler can't run where Ansible flushes it.
+const handlerRunsLast = "a Conn3x handler runs once, after every step in the circuit, and no step can wait for one"
+
+// markFlushes sets flushAt on each task with a step from a later play
+// section still to come after it. A module that only prints or reads facts
+// becomes no step.
+func markFlushes(tasks []taskAt) {
+	names := []string{"pre_tasks", "the roles and tasks", "post_tasks"}
+	acting := -1 // the last section with a step still to come
+	for i := len(tasks) - 1; i >= 0; i-- {
+		if acting > tasks[i].section {
+			tasks[i].flushAt = names[tasks[i].section]
+		}
+		mod, _ := moduleOf(mapping(tasks[i].node))
+		switch mod {
+		case "debug", "ping", "win_ping", "setup", "service_facts", "package_facts":
+		default:
+			if tasks[i].reason == "" && modules[mod] != nil {
+				acting = max(acting, tasks[i].section)
+			}
+		}
+	}
+}
 
 // firstNode is the first of nodes that's set.
 func firstNode(nodes ...*yaml.Node) *yaml.Node {
