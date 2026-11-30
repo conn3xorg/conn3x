@@ -1579,7 +1579,10 @@ func (r *role) boolWhen(n *yaml.Node) string {
 	if n.Kind != yaml.ScalarNode {
 		return ""
 	}
-	cond := strings.Join(strings.Fields(n.Value), " ")
+	cond, ok := squash(n.Value)
+	if !ok {
+		return ""
+	}
 	if p := r.probeWhen(cond); p != "" {
 		return p
 	}

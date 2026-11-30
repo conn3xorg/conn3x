@@ -395,7 +395,10 @@ func packagesWhen(n *yaml.Node) string {
 	if n == nil || n.Kind != yaml.ScalarNode {
 		return ""
 	}
-	cond := strings.Join(strings.Fields(n.Value), " ")
+	cond, ok := squash(n.Value)
+	if !ok {
+		return ""
+	}
 	name, not := "", false
 	if m := packageIn.FindStringSubmatch(cond); m != nil {
 		name, not = m[1], m[2] == "not in"
@@ -504,7 +507,10 @@ func distributionWhen(n *yaml.Node) string {
 	if n == nil || n.Kind != yaml.ScalarNode {
 		return ""
 	}
-	cond := strings.Join(strings.Fields(n.Value), " ")
+	cond, ok := squash(n.Value)
+	if !ok {
+		return ""
+	}
 	if m := distributionCompare.FindStringSubmatch(cond); m != nil {
 		id, ok := distributionIDs[m[2]]
 		if !ok {
@@ -595,7 +601,10 @@ func familyWhen(n *yaml.Node) (allowed []osFamily, reason string, ok bool) {
 		known[f.ansible] = f.conn3x
 	}
 	for _, c := range conds {
-		c = strings.Join(strings.Fields(c), " ")
+		c, sq := squash(c)
+		if !sq {
+			return nil, "", false
+		}
 		var op string
 		var names []string
 		if m := familyCompare.FindStringSubmatch(c); m != nil {

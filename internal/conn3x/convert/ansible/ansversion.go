@@ -51,8 +51,13 @@ func dropAnsibleVersion(t map[string]*yaml.Node) string {
 			kept = append(kept, c)
 			continue
 		}
+		cond, ok := squash(c.Value)
+		if !ok {
+			kept = append(kept, c)
+			continue
+		}
 		changed = true
-		e, v := foldVersion(strings.Join(strings.Fields(c.Value), " "))
+		e, v := foldVersion(cond)
 		switch {
 		case v < 0:
 			return versionFalseReason

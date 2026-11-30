@@ -194,7 +194,10 @@ func (r *role) definedLeaf(names *[]string) func(string) (string, int) {
 // foldDefined reads the tests in cond of names always defined: v is 1
 // when cond is true, -1 when false, else 0 with e what's left of it.
 func (r *role) foldDefined(cond string) (e string, v int, names []string) {
-	cond = strings.Join(strings.Fields(cond), " ")
+	cond, ok := squash(cond)
+	if !ok {
+		return "", 0, nil
+	}
 	if !strings.Contains(cond, "defined") {
 		return cond, 0, nil
 	}
@@ -260,7 +263,10 @@ func (r *role) dropDefined(t map[string]*yaml.Node) string {
 // a test against null for one only the caller sets. A name always defined through the default filter
 // reads as the name. "" for any other when.
 func (r *role) definedWhen(n *yaml.Node) string {
-	cond := strings.Join(strings.Fields(n.Value), " ")
+	cond, ok := squash(n.Value)
+	if !ok {
+		return ""
+	}
 	if m := defaultFilter.FindStringSubmatch(cond); m != nil {
 		if k, _ := r.defined(m[1]); k == definedAlways {
 			return r.whenAtom(m[1] + m[2])
@@ -300,7 +306,11 @@ func (r *role) whenWhy(n *yaml.Node) string {
 		if c.Kind != yaml.ScalarNode {
 			continue
 		}
-		for _, a := range whenAtoms(strings.Join(strings.Fields(c.Value), " ")) {
+		cond, ok := squash(c.Value)
+		if !ok {
+			return "leaves a quote open, which Jinja can't read"
+		}
+		for _, a := range whenAtoms(cond) {
 			if r.combined(a) != "" {
 				continue
 			}

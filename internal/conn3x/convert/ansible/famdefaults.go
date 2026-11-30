@@ -100,7 +100,8 @@ func (c *converter) defaultWhen(ta taskAt, x string, tasks []taskAt) (ok, more b
 		}
 		return []*yaml.Node{mapping(n)["when"]}
 	}
-	norm := func(n *yaml.Node) string { return strings.Join(strings.Fields(scalar(n)), " ") }
+	// A quote left open keeps its text, which matches only itself.
+	norm := func(n *yaml.Node) string { s, _ := squash(scalar(n)); return s }
 	var extra []string
 	own := false
 	for _, cn := range whens(ta.node) {

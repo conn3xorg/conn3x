@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -34,7 +35,10 @@ func (r *role) whenExpr(n *yaml.Node) string {
 	if n == nil || n.Kind != yaml.ScalarNode {
 		return ""
 	}
-	cond := strings.Join(strings.Fields(n.Value), " ")
+	cond, ok := squash(n.Value)
+	if !ok {
+		return ""
+	}
 	if e := r.whenAtom(cond); e != "" {
 		return e
 	}
@@ -83,6 +87,42 @@ func (r *role) combinedBy(cond string, atom func(string) string) string {
 	return ""
 }
 
+// squash evens out the spacing of a Jinja expression: each run of
+// whitespace outside a string literal becomes one space, and the ends lose
+// theirs. A literal keeps its text byte for byte. It reads one as Jinja's
+// lexer does (string_re in jinja2/lexer.py): in ' or ", where \ escapes
+// the character after it. ok is false, with s as it was, for a literal
+// left open, which Jinja refuses to read.
+func squash(s string) (out string, ok bool) {
+	var b strings.Builder
+	quote, esc, space := rune(0), false, false
+	for _, c := range s {
+		switch {
+		case esc:
+			esc = false
+		case quote != 0 && c == '\\':
+			esc = true
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote != 0:
+		case unicode.IsSpace(c):
+			space = true
+			continue
+		case c == '\'' || c == '"':
+			quote = c
+		}
+		if space && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		space = false
+		b.WriteRune(c)
+	}
+	if quote != 0 {
+		return s, false
+	}
+	return b.String(), true
+}
+
 // splitTop splits s at sep where sep is outside quotes and parentheses.
 func splitTop(s, sep string) []string {
 	var parts []string
@@ -90,7 +130,10 @@ func splitTop(s, sep string) []string {
 	for i := 0; i < len(s); i++ {
 		switch ch := s[i]; {
 		case quote != 0:
-			if ch == quote {
+			switch ch {
+			case '\\':
+				i++ // an escaped character, as Jinja reads one
+			case quote:
 				quote = 0
 			}
 		case ch == '\'' || ch == '"':
@@ -139,8 +182,9 @@ var lengthWhenRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) ?\| ?length ?(?
 // characters once it has normalized the text to NFC, so a text converts
 // only compared with being empty. "" for any other when.
 func (r *role) lengthWhen(n *yaml.Node) string {
-	m := lengthWhenRe.FindStringSubmatch(strings.Join(strings.Fields(n.Value), " "))
-	if m == nil {
+	cond, ok := squash(n.Value)
+	m := lengthWhenRe.FindStringSubmatch(cond)
+	if !ok || m == nil {
 		return ""
 	}
 	name := m[1]
@@ -196,8 +240,13 @@ func dropCheckMode(t map[string]*yaml.Node) string {
 			kept = append(kept, c)
 			continue
 		}
+		cond, ok := squash(c.Value)
+		if !ok {
+			kept = append(kept, c)
+			continue
+		}
 		var parts []string
-		for _, p := range splitTop(strings.Join(strings.Fields(c.Value), " "), " and ") {
+		for _, p := range splitTop(cond, " and ") {
 			switch p = strings.TrimSpace(p); {
 			case p == "ansible_check_mode":
 				return checkModeReason

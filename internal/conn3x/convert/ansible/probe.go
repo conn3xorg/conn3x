@@ -472,7 +472,12 @@ func (c *converter) applyTimeWhen(t map[string]*yaml.Node) (onlyIf, triggers str
 			kept = append(kept, cn)
 			continue
 		}
-		for _, p := range splitTop(strings.Join(strings.Fields(cn.Value), " "), " and ") {
+		cond, ok := squash(cn.Value)
+		if !ok {
+			kept = append(kept, cn)
+			continue
+		}
+		for _, p := range splitTop(cond, " and ") {
 			p = strings.TrimSpace(p)
 			if m := changedRe.FindStringSubmatch(p); m != nil && c.changedOnly[m[1]] {
 				src, ok := c.role.changedStep[m[1]]

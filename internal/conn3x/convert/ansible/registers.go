@@ -226,12 +226,15 @@ func (c *converter) destRead(t taskAt, tasks []taskAt, name string, reads, regis
 	return true, ""
 }
 
-// whenConds is a when's conditions, each with its spacing evened out.
+// whenConds is a when's conditions, each with its spacing evened out. A
+// quote left open keeps its text, which matches only itself.
 func whenConds(w *yaml.Node) []string {
 	var out []string
-	for _, l := range strings.Split(strings.TrimSpace(nodeText(w)), "\n") {
-		if l = strings.Join(strings.Fields(l), " "); l != "" {
-			out = append(out, l)
+	for _, c := range append(seq(w), w) {
+		if c != nil && c.Kind == yaml.ScalarNode {
+			if s, _ := squash(c.Value); s != "" {
+				out = append(out, s)
+			}
 		}
 	}
 	return out

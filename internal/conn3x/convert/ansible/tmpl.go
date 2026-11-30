@@ -682,8 +682,9 @@ func (t *tmplParse) read(l *tmplLoop, f string, optional bool) {
 
 // guard is the field an if tests is defined, when that's all it tests.
 func (t *tmplParse) guard(cond string) string {
-	m := tmplField.FindStringSubmatch(strings.Join(strings.Fields(cond), " "))
-	if m == nil || m[4] == "" || m[3] != "" || t.loopNamed(m[1]) == nil {
+	cond, ok := squash(cond)
+	m := tmplField.FindStringSubmatch(cond)
+	if !ok || m == nil || m[4] == "" || m[3] != "" || t.loopNamed(m[1]) == nil {
 		return ""
 	}
 	return m[1] + "." + m[2]
@@ -852,7 +853,10 @@ func (t *tmplParse) loop(head string, start int) (*tmplNode, string) {
 // Jinja tests it, the Python way. A condition on a loop's item can't be
 // set from the step, so it's written in the template's own scope.
 func (t *tmplParse) cond(cond string, start int) (string, string) {
-	cond = strings.Join(strings.Fields(cond), " ")
+	cond, ok := squash(cond)
+	if !ok {
+		return "", fmt.Sprintf("leaves a quote open in an if (%s), which Jinja can't read", t.at(start))
+	}
 	for _, n := range tmplName.FindAllString(cond, -1) {
 		if t.loopNamed(n) != nil {
 			e := t.in.role.combinedBy(cond, t.itemAtom)

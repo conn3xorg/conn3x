@@ -105,7 +105,10 @@ func hostTests(w *yaml.Node) ([]hostTest, bool) {
 	}
 	var tests []hostTest
 	for _, c := range conds {
-		c = strings.Join(strings.Fields(c), " ")
+		c, ok := squash(c)
+		if !ok {
+			return nil, false
+		}
 		if m := familyCompare.FindStringSubmatch(c); m != nil {
 			tests = append(tests, hostTest{fact: "family", not: m[1] == "!=", names: []string{m[2]}})
 			continue
