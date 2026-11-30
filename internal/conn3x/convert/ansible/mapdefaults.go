@@ -60,7 +60,10 @@ var (
 // missing one; or the count of keys of an empty one, typed map(string) so
 // a caller's keys all count. "" for any other when.
 func (r *role) objectWhen(n *yaml.Node) string {
-	cond := strings.Join(strings.Fields(n.Value), " ")
+	cond, ok := squash(n.Value)
+	if !ok {
+		return ""
+	}
 	if m := objectFieldRe.FindStringSubmatch(cond); m != nil {
 		if r.objects[m[1]] == nil || r.objectFieldWhy(m[1], m[2]) != "" {
 			return ""

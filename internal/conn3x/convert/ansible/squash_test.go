@@ -35,12 +35,13 @@ func TestSquashKeepsQuotedText(t *testing.T) {
 
 // A when's quoted text converts as written, as Ansible compares it: two
 // spaces, a tab or a double-quoted text stay, a folded when reads as YAML
-// folds it, and a quote left open, which Ansible refuses, stays for
-// review. Each case was run against ansible-core 2.22.0, with the
-// defaults below and with others that make every when false.
+// folds it, a map default's key reads the same, and a quote left open,
+// which Ansible refuses, stays for review. Each case was run against
+// ansible-core 2.22.0, with the defaults below and with others that make
+// every when false.
 func TestWhenKeepsQuotedSpacing(t *testing.T) {
 	dir := writeRole(t, map[string]string{
-		"defaults/main.yml": "plain_mode: \"a  b\"\ntab_mode: \"a\\tb\"\nquote_mode: \"it's\"\nfold_mode: \"a b\"\n",
+		"defaults/main.yml": "plain_mode: \"a  b\"\ntab_mode: \"a\\tb\"\nquote_mode: \"it's\"\nfold_mode: \"a b\"\nnet:\n  mode: \"a  b\"\n",
 		"templates/t.j2":    "{% if plain_mode == 'a  b' %}yes{% endif %}\n",
 		"tasks/main.yml": `- name: Read the mode.
   command: cat /etc/mode
@@ -71,6 +72,9 @@ func TestWhenKeepsQuotedSpacing(t *testing.T) {
   when: mode_out.stdout == 'a  b'
 - name: tmpl
   template: {src: t.j2, dest: /tmp/qs8, mode: "0644"}
+- name: map
+  file: {path: /tmp/qs9, state: directory}
+  when: net.mode == 'a  b'
 `,
 	})
 	res, err := ConvertRole(dir)
@@ -84,6 +88,7 @@ func TestWhenKeepsQuotedSpacing(t *testing.T) {
 		`when = var.fold_mode == "a b"`,
 		`when = nonsensitive(chomp(data.conn3x_command.mode_out[each.key].stdout) == "a  b")`,
 		`if_1 = var.plain_mode == "a  b"`,
+		`when = var.net.mode == "a  b"`,
 		`Task "open" (tasks/main.yml line 22) leaves a quote open, which Jinja can't read.`,
 		// Converting a text with an escape in it is left for later.
 		`TODO(convert): Task "escape" (tasks/main.yml line 14)`,
@@ -92,7 +97,7 @@ func TestWhenKeepsQuotedSpacing(t *testing.T) {
 			t.Errorf("no %s in:\n%s", want, main)
 		}
 	}
-	if strings.Count(main, `== "a  b"`) != 4 || strings.Count(main, `"a b"`) != 1 {
+	if strings.Count(main, `== "a  b"`) != 5 || strings.Count(main, `"a b"`) != 1 {
 		t.Errorf("a quoted text lost its spacing:\n%s", main)
 	}
 }
