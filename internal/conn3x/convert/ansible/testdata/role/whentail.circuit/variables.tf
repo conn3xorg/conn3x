@@ -42,6 +42,10 @@ variable "whentail_version" {
   type        = string
   default     = "1.2.3"
   description = "From the role's defaults/main.yml."
+  validation {
+    condition     = !can(regex("[^\\x00-\\x7f]", var.whentail_version))
+    error_message = "whentail_version must be ASCII: a when looks for it in a command's output, and Conn3x compares text after Unicode normalization, where Ansible doesn't."
+  }
 }
 
 variable "whentail_files" {

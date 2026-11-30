@@ -393,6 +393,8 @@ func (r *role) readsWhy(a string) string {
 			return fmt.Sprintf("tests whether %s failed, and its probe sets failed_when: false, so Ansible never marks it failed; test %s.rc", x, x)
 		case r.probes[x] != nil && !r.stale(x) && probeStatus.MatchString(a) && r.probes[x].guarded:
 			return fmt.Sprintf("tests whether %s failed, and its probe has a when: where that's false Ansible skips it, and a skipped task counts as succeeded", x)
+		case r.probes[x] != nil && !r.stale(x) && !r.probes[x].stat && nonASCIIIn(r, a) != "":
+			return fmt.Sprintf("looks for %s in %s.stdout, and its value isn't ASCII: Conn3x compares text after Unicode normalization and Ansible doesn't, so the two could disagree", nonASCIIIn(r, a), x)
 		case r.probes[x] != nil && !r.stale(x) && !r.probes[x].stat:
 			return fmt.Sprintf("reads %s, and the converter reads a probe's result only as %s.rc compared with a number, %s.stdout compared with or holding text, or %s is failed or succeeded", x, x, x, x)
 		case r.defaultWhy[x] != "":

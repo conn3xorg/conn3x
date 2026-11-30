@@ -132,6 +132,9 @@ type role struct {
 	// endClean are the text defaults a template prints last, with only
 	// line breaks after it, so a value can't end in one; see tmplPad.
 	endClean map[string]bool
+	// asciiOnly are the text defaults a when looks for in a probe's
+	// stdout; HCL compares strings after NFC and Python doesn't.
+	asciiOnly map[string]bool
 	// lineSeps are the text defaults a template indents, which Jinja
 	// splits at every line separator Python's splitlines knows.
 	lineSeps map[string]bool
@@ -612,6 +615,11 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			v := b.Body().AppendNewBlock("validation", nil).Body()
 			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(guard+`!strcontains(var.%s, ",")`, k)))
 			v.SetAttributeValue("error_message", cty.StringVal(k+" names one package, so it can't have a comma; Ansible would read one as a list."))
+		}
+		if r.asciiOnly[k] {
+			v := b.Body().AppendNewBlock("validation", nil).Body()
+			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`!can(regex("[^\\x00-\\x7f]", var.%s))`, k)))
+			v.SetAttributeValue("error_message", cty.StringVal(k+" must be ASCII: a when looks for it in a command's output, and Conn3x compares text after Unicode normalization, where Ansible doesn't."))
 		}
 		if r.endClean[k] {
 			v := b.Body().AppendNewBlock("validation", nil).Body()

@@ -359,15 +359,46 @@ func (r *role) probeWhen(cond string) string {
 	// A text default's value can end in a line break, which Ansible's
 	// stdout has stripped, as chomp does.
 	if m := probeNameIn.FindStringSubmatch(cond); m != nil {
-		if d, x := ref(m[3]), r.defaults[m[1]]; d != "" && x != nil && !x.boolean && !x.number {
+		// The default is held to ASCII, where NFC changes nothing.
+		// shortcut: stdout is still normalized before strcontains, so a
+		// combining mark after a match in it can hide the match; Python
+		// would find it. Rare in command output; refuse if it shows up.
+		if d, x := ref(m[3]), r.defaults[m[1]]; d != "" && x != nil && !x.boolean && !x.number && isASCII(x.value) {
 			not := ""
 			if m[2] == "not in" {
 				not = "!"
 			}
+			if r.asciiOnly == nil {
+				r.asciiOnly = map[string]bool{}
+			}
+			r.asciiOnly[m[1]] = true
 			return fmt.Sprintf("%snonsensitive(strcontains(chomp(%s.stdout), %s))", not, d, r.ref(m[1]))
 		}
 	}
 	return ""
+}
+
+// nonASCIIIn is the text default that cond looks for in a probe's stdout
+// when its value isn't ASCII, or "".
+func nonASCIIIn(r *role, cond string) string {
+	m := probeNameIn.FindStringSubmatch(cond)
+	if m == nil {
+		return ""
+	}
+	if x := r.defaults[m[1]]; x != nil && !x.boolean && !x.number && !isASCII(x.value) {
+		return m[1]
+	}
+	return ""
+}
+
+// isASCII reports whether s has only ASCII characters.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // probeRef is a converted probe's data source for the step's host: a late

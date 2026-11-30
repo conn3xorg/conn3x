@@ -68,7 +68,13 @@ func TestRoleWhenTail(t *testing.T) {
 			// Python's in on two strings, against the stripped stdout.
 			name:  "a text default in a probe's stdout",
 			files: map[string]string{"defaults/main.yml": "go_version: '1.17.3'\n", "tasks/main.yml": probe + task("out is failed or go_version not in out.stdout")},
-			want:  []string{"when = (data.conn3x_command.out[each.key].exit_code != 0) || (!nonsensitive(strcontains(chomp(data.conn3x_command.out[each.key].stdout), var.go_version)))\n"},
+			want:  []string{"when = (data.conn3x_command.out[each.key].exit_code != 0) || (!nonsensitive(strcontains(chomp(data.conn3x_command.out[each.key].stdout), var.go_version)))\n", `!can(regex("[^\\x00-\\x7f]", var.go_version))`},
+		},
+		{
+			// HCL compares after NFC, Python doesn't, so only ASCII matches alike.
+			name:  "a non-ASCII text default in a probe's stdout",
+			files: map[string]string{"defaults/main.yml": "go_version: 'café'\n", "tasks/main.yml": probe + task("go_version in out.stdout")},
+			why:   "looks for go_version in out.stdout, and its value isn't ASCII",
 		},
 		{
 			// 5 in a string raises in Python.
