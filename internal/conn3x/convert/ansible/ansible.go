@@ -672,7 +672,16 @@ func (c *converter) packageListAsLoop(t map[string]*yaml.Node) {
 		return
 	}
 	for k, v := range t {
-		if keywords[k] || !packageModules[k[strings.LastIndex(k, ".")+1:]] || v.Kind != yaml.MappingNode {
+		if keywords[k] || !packageModules[k[strings.LastIndex(k, ".")+1:]] {
+			continue
+		}
+		// name={{ php_packages }} text: parse_kv gives name the same
+		// "{{ php_packages }}" the mapping form does, and the list templates
+		// to a list either way.
+		if v.Kind == yaml.ScalarNode && t["args"] == nil {
+			v = kvMapping(v)
+		}
+		if v == nil || v.Kind != yaml.MappingNode {
 			continue
 		}
 		args := mapping(v)
@@ -691,6 +700,27 @@ func (c *converter) packageListAsLoop(t map[string]*yaml.Node) {
 		t["loop"] = &yaml.Node{Kind: yaml.ScalarNode, Value: "{{ " + m[1] + " }}", Line: v.Line, Column: v.Column}
 		return
 	}
+}
+
+// kvMapping reads key=value text the way moduleOf does, as a mapping node,
+// or nil when a word has no = or the line doesn't split, which Ansible
+// passes on as _raw_params.
+func kvMapping(v *yaml.Node) *yaml.Node {
+	words, ok := splitArgs(v.Value)
+	if !ok {
+		return nil
+	}
+	out := &yaml.Node{Kind: yaml.MappingNode, Line: v.Line, Column: v.Column}
+	for _, w := range words {
+		key, val, ok := strings.Cut(w, "=")
+		if !ok {
+			return nil
+		}
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimSpace(key), Line: v.Line, Column: v.Column},
+			&yaml.Node{Kind: yaml.ScalarNode, Value: unquoteArg(strings.TrimSpace(val)), Line: v.Line, Column: v.Column})
+	}
+	return out
 }
 
 // daemonReloadOnly reports whether handler h does nothing but reload

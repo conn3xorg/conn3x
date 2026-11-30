@@ -74,3 +74,47 @@ func TestFamilyListDefaultUnfollowedInclude(t *testing.T) {
 		t.Errorf("a gap trusted despite an include the converter doesn't follow:\n%s", res.Files["main.circuit.hcl"])
 	}
 }
+
+// apt: "name={{ app_packages }}" text reads as the mapping form does:
+// Ansible's parse_kv gives name the same "{{ app_packages }}", which
+// templates to the list, so the step loops over it too.
+func TestFamilyListDefaultKeyValue(t *testing.T) {
+	dir := writeRole(t, map[string]string{
+		"vars/Debian.yml": "__app_packages:\n  - app\n  - app-doc\n",
+		"tasks/main.yml": strings.Replace(familyListInclude, "  package:\n    name: \"{{ app_packages }}\"\n",
+			"  apt: \"name={{ app_packages }} state=present\"\n", 1),
+	})
+	res, err := ConvertRole(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := strings.Join(strings.Fields(string(res.Files["main.circuit.hcl"])), " ")
+	if len(res.Review) != 0 {
+		t.Fatalf("review %+v\n%s", res.Review, main)
+	}
+	for _, want := range []string{
+		`for_each = var.app_packages != null ? var.app_packages : { "debian" = ["app", "app-doc"] }[local.os_family[each.key]]`,
+		`name = item.value`,
+	} {
+		if !strings.Contains(main, want) {
+			t.Errorf("no %s in:\n%s", want, main)
+		}
+	}
+}
+
+// A word without = is passed on as _raw_params, so the line isn't read as
+// the list loop.
+func TestFamilyListDefaultKeyValueRaw(t *testing.T) {
+	dir := writeRole(t, map[string]string{
+		"vars/Debian.yml": "__app_packages:\n  - app\n",
+		"tasks/main.yml": strings.Replace(familyListInclude, "  package:\n    name: \"{{ app_packages }}\"\n",
+			"  apt: \"name={{ app_packages }} extra\"\n", 1),
+	})
+	res, err := ConvertRole(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(res.Files["main.circuit.hcl"]), "for_each = var.app_packages") {
+		t.Errorf("loops over a line with a bare word:\n%s", res.Files["main.circuit.hcl"])
+	}
+}
