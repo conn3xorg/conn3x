@@ -109,6 +109,74 @@ func TestServiceActionUpgradeDoesNotFire(t *testing.T) {
 	}
 }
 
+// A looping step's instance fires its handler when it's added or its
+// revision changes, and when it leaves for_each only if its removal
+// deleted something (#1570).
+func TestServiceActionRemovedInstance(t *testing.T) {
+	inst := func(rev, onRemove string) cty.Value {
+		return cty.ObjectVal(map[string]cty.Value{"revision": cty.StringVal(rev), "on_remove": cty.StringVal(onRemove)})
+	}
+	triggers := func(insts map[string]cty.Value) cty.Value {
+		// A plain step's revision sits beside the looping step's instances.
+		return cty.TupleVal([]cty.Value{cty.StringVal("plain"), cty.ObjectVal(insts)})
+	}
+	prior := map[string]cty.Value{"h/a": inst("1", "forget"), "h/b": inst("2", "forget"), "h/c": inst("3", "delete")}
+	without := func(k string) map[string]cty.Value {
+		m := map[string]cty.Value{}
+		for key, v := range prior {
+			if key != k {
+				m[key] = v
+			}
+		}
+		return m
+	}
+	with := func(k string, v cty.Value) map[string]cty.Value {
+		m := without(k)
+		m[k] = v
+		return m
+	}
+	for name, c := range map[string]struct {
+		prior, now cty.Value
+		fire       bool
+	}{
+		"unchanged":              {triggers(prior), triggers(prior), false},
+		"forget removed":         {triggers(prior), triggers(without("h/b")), false},
+		"delete removed":         {triggers(prior), triggers(without("h/c")), true},
+		"revision changed":       {triggers(prior), triggers(with("h/a", inst("9", "forget"))), true},
+		"added":                  {triggers(prior), triggers(with("h/d", inst("4", "forget"))), true},
+		"plain step changed":     {triggers(prior), cty.TupleVal([]cty.Value{cty.StringVal("other"), cty.ObjectVal(prior)}), true},
+		"on_remove alone":        {triggers(prior), triggers(with("h/b", inst("2", "delete"))), false},
+		"when false, forget":     {triggers(map[string]cty.Value{"h": inst("1", "forget")}), triggers(map[string]cty.Value{}), false},
+		"when false, delete":     {triggers(map[string]cty.Value{"h": inst("1", "delete")}), triggers(map[string]cty.Value{}), true},
+		"bare revisions, same":   {triggers(map[string]cty.Value{"h/a": cty.StringVal("1")}), triggers(map[string]cty.Value{"h/a": inst("1", "delete")}), false},
+		"bare revision removed":  {triggers(map[string]cty.Value{"h/a": cty.StringVal("1"), "h/b": cty.StringVal("2")}), triggers(map[string]cty.Value{"h/a": inst("1", "forget")}), true},
+		"bare revision changed":  {triggers(map[string]cty.Value{"h/a": cty.StringVal("1")}), triggers(map[string]cty.Value{"h/a": inst("2", "forget")}), true},
+		"unknown revision added": {triggers(prior), triggers(with("h/d", cty.ObjectVal(map[string]cty.Value{"revision": cty.UnknownVal(cty.String), "on_remove": cty.StringVal("forget")}))), true},
+	} {
+		p := actionObj(map[string]cty.Value{"id": cty.StringVal("x"), "name": cty.StringVal("nginx"), "action": cty.StringVal("reload"), "triggers": c.prior})
+		resp := planAction(p, actionObj(map[string]cty.Value{"name": cty.StringVal("nginx"), "triggers": c.now}))
+		if got := len(resp.RequiresReplace) == 1; got != c.fire {
+			t.Errorf("%s: replace = %v, want %v", name, got, c.fire)
+		}
+	}
+}
+
+// State from before revisions existed holds whole step objects; against
+// instances that record on_remove and have no revision yet, the first plan
+// after upgrading must still not fire.
+func TestServiceActionUpgradeToRemovalDoesNotFire(t *testing.T) {
+	step := cty.ObjectVal(map[string]cty.Value{"id": cty.StringVal("h:/etc/a"), "sha256": cty.StringVal("x")})
+	prior := actionObj(map[string]cty.Value{
+		"id": cty.StringVal("x"), "name": cty.StringVal("nginx"), "action": cty.StringVal("restart"),
+		"triggers": cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"h/one": step})}),
+	})
+	inst := cty.ObjectVal(map[string]cty.Value{"revision": cty.NullVal(cty.String), "on_remove": cty.StringVal("forget")})
+	now := cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"h/one": inst})})
+	if resp := planAction(prior, actionObj(map[string]cty.Value{"name": cty.StringVal("nginx"), "triggers": now})); len(resp.RequiresReplace) != 0 {
+		t.Fatalf("upgrade planned a replace: %v", resp.RequiresReplace)
+	}
+}
+
 // Only a create or a replace runs the action; an in-place update records
 // state without touching the host.
 func TestServiceActionInPlaceUpdateRunsNothing(t *testing.T) {

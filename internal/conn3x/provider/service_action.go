@@ -89,7 +89,7 @@ func planServiceAction(req providers.PlanResourceChangeRequest) providers.PlanRe
 	resp.PlannedState = cty.ObjectVal(vals)
 	if !req.PriorState.IsNull() {
 		prior, now := req.PriorState.GetAttr("triggers"), vals["triggers"]
-		if !now.IsWhollyKnown() || (!prior.RawEquals(now) && !upgradedTriggers(prior, now)) {
+		if !now.IsWhollyKnown() || (triggersFire(prior, now) && !upgradedTriggers(prior, now)) {
 			resp.RequiresReplace = append(resp.RequiresReplace, cty.GetAttrPath("triggers"))
 		}
 	}
@@ -166,6 +166,59 @@ func serialLock(unit string) *sync.Mutex {
 	return mu.(*sync.Mutex)
 }
 
+// triggersFire reports whether a handler's triggers changed in a way that
+// means its steps changed the host. A looping or when-filtered step's
+// instances record their revision and on_remove (see hostInstances in
+// internal/configs): an added instance or a new revision fires, and a
+// removed one fires only if its removal deleted something. An instance
+// recorded as a bare revision, before on_remove was, fires as it always did.
+func triggersFire(prior, now cty.Value) bool {
+	if prior.IsNull() || now.IsNull() {
+		return !prior.RawEquals(now)
+	}
+	pr, pInst := instanceRevision(prior)
+	nr, nInst := instanceRevision(now)
+	if pInst || nInst {
+		return !pr.RawEquals(nr) // on_remove alone changes nothing on the host
+	}
+	pt, nt := prior.Type(), now.Type()
+	switch {
+	case pt.IsTupleType() && nt.IsTupleType() && prior.LengthInt() == now.LengthInt():
+		for i := 0; i < now.LengthInt(); i++ {
+			if triggersFire(prior.Index(cty.NumberIntVal(int64(i))), now.Index(cty.NumberIntVal(int64(i)))) {
+				return true
+			}
+		}
+		return false
+	case pt.IsObjectType() && nt.IsObjectType():
+		was, is := prior.AsValueMap(), now.AsValueMap()
+		for k, v := range is {
+			if p, ok := was[k]; !ok || triggersFire(p, v) {
+				return true
+			}
+		}
+		for k, p := range was {
+			if _, ok := is[k]; !ok {
+				if _, inst := instanceRevision(p); !inst || p.GetAttr("on_remove").RawEquals(cty.StringVal(onRemoveDelete)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return !prior.RawEquals(now)
+}
+
+// instanceRevision returns the revision of an instance a handler watches
+// with its on_remove, and the value itself for anything else.
+func instanceRevision(v cty.Value) (cty.Value, bool) {
+	ty := v.Type()
+	if v.IsNull() || !ty.IsObjectType() || len(ty.AttributeTypes()) != 2 || !ty.HasAttribute("revision") || !ty.HasAttribute("on_remove") {
+		return v, false
+	}
+	return v.GetAttr("revision"), true
+}
+
 // upgradedTriggers reports the first plan after upgrading: handlers used to
 // watch whole step objects and now watch their revisions, which state from
 // before doesn't have yet. Old objects against nothing but null revisions
@@ -197,6 +250,9 @@ func hasObjects(v cty.Value) bool {
 func onlyNulls(v cty.Value) bool {
 	if v.IsNull() {
 		return true
+	}
+	if r, ok := instanceRevision(v); ok {
+		return r.IsNull()
 	}
 	ty := v.Type()
 	if !ty.IsTupleType() && !ty.IsListType() && !ty.IsObjectType() && !ty.IsMapType() {

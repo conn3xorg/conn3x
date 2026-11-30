@@ -871,7 +871,7 @@ circuit "app" {
 		},
 	})
 	inst := func(rev string) cty.Value {
-		return cty.ObjectVal(map[string]cty.Value{"revision": cty.StringVal(rev), "sha256": cty.StringVal("same")})
+		return cty.ObjectVal(map[string]cty.Value{"revision": cty.StringVal(rev), "sha256": cty.StringVal("same"), "on_remove": cty.StringVal("forget")})
 	}
 	ctx := &hcl.EvalContext{
 		Variables: map[string]cty.Value{
@@ -879,8 +879,12 @@ circuit "app" {
 			"conn3x_file": cty.ObjectVal(map[string]cty.Value{"app__conf": cty.ObjectVal(map[string]cty.Value{
 				"a/one": inst("1"), "a/two": inst("2"), "b/one": inst("3"), "b/two": inst("4"),
 			})}),
+			// A step type with no on_remove only forgets on removal.
+			"conn3x_command": cty.ObjectVal(map[string]cty.Value{"app__conf": cty.ObjectVal(map[string]cty.Value{
+				"a/one": cty.ObjectVal(map[string]cty.Value{"revision": cty.StringVal("5")}),
+			})}),
 		},
-		Functions: map[string]function.Function{"startswith": startswith},
+		Functions: map[string]function.Function{"startswith": startswith, "try": tryfunc.TryFunc},
 	}
 	got, d := attrs["triggers"].Expr.Value(ctx)
 	if d.HasErrors() {
@@ -888,11 +892,24 @@ circuit "app" {
 	}
 	watched := map[string]string{}
 	for k, v := range got.Index(cty.NumberIntVal(0)).AsValueMap() {
-		watched[k] = v.AsString()
+		watched[k] = v.GetAttr("revision").AsString() + "/" + v.GetAttr("on_remove").AsString()
 	}
-	// Handlers watch revisions, which change whenever Conn3x changes the host.
-	if fmt.Sprint(watched) != "map[a/one:1 a/two:2]" {
+	// Handlers watch revisions, which change whenever Conn3x changes the
+	// host, and on_remove, which says whether an instance's removal does.
+	if fmt.Sprint(watched) != "map[a/one:1/forget a/two:2/forget]" {
 		t.Fatalf("host a's handler watches %v, want host a's revisions", watched)
+	}
+
+	// The same expression over a step type that has no on_remove.
+	cmd := &hclsyntax.ForExpr{}
+	*cmd = *attrs["triggers"].Expr.(*hclsyntax.TupleConsExpr).Exprs[0].(*hclsyntax.ForExpr)
+	cmd.CollExpr = &hclsyntax.ScopeTraversalExpr{Traversal: hcl.Traversal{hcl.TraverseRoot{Name: "conn3x_command"}, hcl.TraverseAttr{Name: "app__conf"}}}
+	got, d = cmd.Value(ctx)
+	if d.HasErrors() {
+		t.Fatal(d.Error())
+	}
+	if v := got.GetAttr("a/one"); !v.GetAttr("on_remove").RawEquals(cty.StringVal("forget")) {
+		t.Fatalf("a step type without on_remove records %#v, want forget", v)
 	}
 }
 

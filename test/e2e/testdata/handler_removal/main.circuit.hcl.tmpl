@@ -1,0 +1,42 @@
+circuit "app" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  step "unit" {
+    file {
+      path    = "/etc/systemd/system/conn3x-demo.service"
+      content = "[Service]\nExecStart=/bin/sleep infinity\nExecReload=/bin/sh -c 'echo reload >> /var/log/conn3x-demo-reloads'\n\n[Install]\nWantedBy=multi-user.target\n"
+    }
+  }
+
+  step "run" {
+    service {
+      name    = "conn3x-demo"
+      state   = "started"
+      enabled = true
+    }
+  }
+
+  step "vhosts" {
+    for_each = [{{range $i, $v := .Vhosts}}{{if $i}}, {{end}}"{{$v}}"{{end}}]
+    file {
+      path      = "/etc/conn3x-vhosts/${item.value}.conf"
+      content   = "server_name ${item.value};\n"
+      on_remove = "{{.OnRemove}}"
+    }
+    notify = [handler.reload]
+  }
+
+  handler "reload" {
+    service {
+      name   = "conn3x-demo"
+      action = "reload"
+    }
+  }
+}

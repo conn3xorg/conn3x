@@ -221,7 +221,13 @@ func (p *hostItemProduct) StartRange() hcl.Range { return p.items.StartRange() }
 // the step's instances on the handler's host.
 //
 //	{ for k, v in STEP : k => v.revision if startswith(k, "${each.key}/") }
-func hostInstances(step hclsyntax.Expression, rng hcl.Range) hclsyntax.Expression {
+//
+// withRemoval adds what each instance's removal does on the host, so a
+// handler fires on an item leaving for_each only when that removal deletes
+// something:
+//
+//	k => { revision = v.revision, on_remove = try(v.on_remove, "forget") }
+func hostInstances(step hclsyntax.Expression, rng hcl.Range, withRemoval bool) hclsyntax.Expression {
 	local := func(name string) *hclsyntax.ScopeTraversalExpr {
 		return &hclsyntax.ScopeTraversalExpr{Traversal: hcl.Traversal{hcl.TraverseRoot{Name: name, SrcRange: rng}}, SrcRange: rng}
 	}
@@ -233,12 +239,33 @@ func hostInstances(step hclsyntax.Expression, rng hcl.Range) hclsyntax.Expressio
 		Traversal: hcl.Traversal{hcl.TraverseRoot{Name: "v", SrcRange: rng}, hcl.TraverseAttr{Name: "revision", SrcRange: rng}},
 		SrcRange:  rng,
 	}
+	var val hclsyntax.Expression = revision
+	if withRemoval {
+		lit := func(s string) *hclsyntax.LiteralValueExpr {
+			return &hclsyntax.LiteralValueExpr{Val: cty.StringVal(s), SrcRange: rng}
+		}
+		onRemove := &hclsyntax.ScopeTraversalExpr{
+			Traversal: hcl.Traversal{hcl.TraverseRoot{Name: "v", SrcRange: rng}, hcl.TraverseAttr{Name: "on_remove", SrcRange: rng}},
+			SrcRange:  rng,
+		}
+		val = &hclsyntax.ObjectConsExpr{
+			Items: []hclsyntax.ObjectConsItem{
+				{KeyExpr: lit("revision"), ValueExpr: revision},
+				// A step type without on_remove only forgets.
+				{KeyExpr: lit("on_remove"), ValueExpr: &hclsyntax.FunctionCallExpr{
+					Name: "try", Args: []hclsyntax.Expression{onRemove, lit("forget")},
+					NameRange: rng, OpenParenRange: rng, CloseParenRange: rng,
+				}},
+			},
+			SrcRange: rng, OpenRange: rng,
+		}
+	}
 	return &hclsyntax.ForExpr{
 		KeyVar:   "k",
 		ValVar:   "v",
 		CollExpr: step,
 		KeyExpr:  local("k"),
-		ValExpr:  revision,
+		ValExpr:  val,
 		CondExpr: &hclsyntax.FunctionCallExpr{
 			Name: "startswith", Args: []hclsyntax.Expression{local("k"), prefix},
 			NameRange: rng, OpenParenRange: rng, CloseParenRange: rng,
@@ -251,8 +278,11 @@ func hostInstances(step hclsyntax.Expression, rng hcl.Range) hclsyntax.Expressio
 // revision on the handler's host, or nothing where when skipped it.
 //
 //	{ for k, v in STEP : k => v.revision if k == each.key }
-func hostInstance(step hclsyntax.Expression, rng hcl.Range) hclsyntax.Expression {
-	e := hostInstances(step, rng).(*hclsyntax.ForExpr)
+//
+// withRemoval is as for hostInstances: when turning false removes the
+// instance, and that fires a handler only if the removal deletes something.
+func hostInstance(step hclsyntax.Expression, rng hcl.Range, withRemoval bool) hclsyntax.Expression {
+	e := hostInstances(step, rng, withRemoval).(*hclsyntax.ForExpr)
 	e.CondExpr = &hclsyntax.BinaryOpExpr{
 		LHS:      &hclsyntax.ScopeTraversalExpr{Traversal: hcl.Traversal{hcl.TraverseRoot{Name: "k", SrcRange: rng}}, SrcRange: rng},
 		Op:       hclsyntax.OpEqual,

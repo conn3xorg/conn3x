@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/ext/tryfunc"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
 )
 
 func whenCircuit(step string) string {
@@ -168,18 +170,27 @@ func TestStepWhenHandlerTrigger(t *testing.T) {
 	}
 	h := mod.ManagedResources["conn3x_service_action.web__restart"]
 	attrs, _ := h.Config.JustAttributes()
-	steps := cty.ObjectVal(map[string]cty.Value{"web1": cty.ObjectVal(map[string]cty.Value{"revision": cty.StringVal("r1")})})
+	steps := cty.ObjectVal(map[string]cty.Value{"web1": cty.ObjectVal(map[string]cty.Value{"revision": cty.StringVal("r1"), "on_remove": cty.StringVal("delete")})})
 	for host, want := range map[string]int{"web1": 1, "web2": 0} {
-		ctx := &hcl.EvalContext{Variables: map[string]cty.Value{
-			"conn3x_file": cty.ObjectVal(map[string]cty.Value{"web__conf": steps}),
-			"each":        cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal(host)}),
-		}}
+		ctx := &hcl.EvalContext{
+			Variables: map[string]cty.Value{
+				"conn3x_file": cty.ObjectVal(map[string]cty.Value{"web__conf": steps}),
+				"each":        cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal(host)}),
+			},
+			Functions: map[string]function.Function{"try": tryfunc.TryFunc},
+		}
 		v, d := attrs["triggers"].Expr.Value(ctx)
 		if d.HasErrors() {
 			t.Fatalf("%s: %s", host, d.Error())
 		}
-		if n := v.Index(cty.NumberIntVal(0)).LengthInt(); n != want {
+		m := v.Index(cty.NumberIntVal(0))
+		if n := m.LengthInt(); n != want {
 			t.Errorf("%s: trigger has %d entries, want %d", host, n, want)
+		}
+		// when turning false removes the instance; on_remove says whether
+		// that changes the host, and so whether the handler fires.
+		if want == 1 && !m.GetAttr(host).RawEquals(cty.ObjectVal(map[string]cty.Value{"revision": cty.StringVal("r1"), "on_remove": cty.StringVal("delete")})) {
+			t.Errorf("%s: trigger = %#v", host, m)
 		}
 	}
 }

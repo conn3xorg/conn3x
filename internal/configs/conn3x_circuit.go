@@ -437,7 +437,7 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 			// earlier step can write.
 			if body, ok := r.Config.(*hclsyntax.Body); ok && len(earlier) > 0 && (r.Type == "conn3x_windows_reboot" || r.Type == "conn3x_fetch" || r.Type == "conn3x_filesystem" && body.Attributes["resize"] != nil) {
 				rng := step.DefRange
-				body.Attributes["earlier_revisions"] = &hclsyntax.Attribute{Name: "earlier_revisions", Expr: hostRevisions(earlier, rng), SrcRange: rng, NameRange: rng, EqualsRange: rng}
+				body.Attributes["earlier_revisions"] = &hclsyntax.Attribute{Name: "earlier_revisions", Expr: hostRevisions(earlier, rng, false), SrcRange: rng, NameRange: rng, EqualsRange: rng}
 			}
 			earlier = append(earlier, r)
 			resources = append(resources, r)
@@ -939,7 +939,7 @@ func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs h
 	}
 
 	rng := chainRange(h, perHost)
-	triggers := hostRevisions(notifiers, rng)
+	triggers := hostRevisions(notifiers, rng, true)
 	attrs := hclsyntax.Attributes{}
 	for k, v := range svc.Body.Attributes {
 		attrs[k] = v
@@ -973,8 +973,9 @@ func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs h
 
 // hostRevisions is the revisions of steps on this host, each.key: what a
 // handler or an EOS commit watches, since a step's revision changes whenever
-// Conn3x changes something there.
-func hostRevisions(steps []*Resource, rng hcl.Range) *hclsyntax.TupleConsExpr {
+// Conn3x changes something there. withRemoval, for a handler, adds what
+// removing a looping or when-filtered instance does; see hostInstances.
+func hostRevisions(steps []*Resource, rng hcl.Range, withRemoval bool) *hclsyntax.TupleConsExpr {
 	var revisions []hclsyntax.Expression
 	for _, n := range steps {
 		step := &hclsyntax.ScopeTraversalExpr{
@@ -984,11 +985,11 @@ func hostRevisions(steps []*Resource, rng hcl.Range) *hclsyntax.TupleConsExpr {
 		// A step that loops, or has when, may have no instance on this
 		// host, so it's read through a filter rather than indexed by the host.
 		if stepLoops(n.ForEach) {
-			revisions = append(revisions, hostInstances(step, rng))
+			revisions = append(revisions, hostInstances(step, rng, withRemoval))
 			continue
 		}
 		if stepFiltered(n.ForEach) {
-			revisions = append(revisions, hostInstance(step, rng))
+			revisions = append(revisions, hostInstance(step, rng, withRemoval))
 			continue
 		}
 		revisions = append(revisions, &hclsyntax.RelativeTraversalExpr{
@@ -1036,7 +1037,7 @@ func lowerEOSCommit(kind, circuit string, block *hcl.Block, hosts hcl.Expression
 		Name: circuit + "__commit", // the type keeps it apart from a step named commit
 		Config: &hclsyntax.Body{
 			Attributes: hclsyntax.Attributes{
-				"triggers": {Name: "triggers", Expr: hostRevisions(eosSteps, rng), SrcRange: rng, NameRange: rng},
+				"triggers": {Name: "triggers", Expr: hostRevisions(eosSteps, rng, false), SrcRange: rng, NameRange: rng},
 				"removals": {Name: "removals", Expr: removalsID, SrcRange: rng, NameRange: rng},
 				"circuit":  eosCircuitAttr(circuit, rng),
 			},
