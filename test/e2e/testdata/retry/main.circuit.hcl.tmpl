@@ -12,7 +12,7 @@ circuit "retry" {
   # still coming up, and succeeds on the third.
   step "flaky" {
     retry {
-      attempts = 3
+      attempts = {{.Attempts}}
       delay    = "1s"
     }
     command {

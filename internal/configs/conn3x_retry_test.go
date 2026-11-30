@@ -24,6 +24,11 @@ circuit "a" {
       command = "true"
     }
   }
+  step "other" {
+    command {
+      command = "true"
+    }
+  }
 }
 `
 }
@@ -49,6 +54,10 @@ func TestStepRetryLowersToSSH(t *testing.T) {
 			attrs, _ := ssh.Blocks[0].Body.JustAttributes()
 			if got, _ := attrs["retry_attempts"].Expr.Value(nil); !got.RawEquals(tc.attempts) {
 				t.Errorf("retry_attempts = %#v, want %#v", got, tc.attempts)
+			}
+			other, _, _ := mod.ManagedResources["conn3x_command.a__other"].Config.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "ssh"}}})
+			if otherAttrs, _ := other.Blocks[0].Body.JustAttributes(); otherAttrs["retry_attempts"] != nil || otherAttrs["retry_delay"] != nil {
+				t.Error("a step without a retry block got one")
 			}
 			d, ok := attrs["retry_delay"]
 			if tc.wantNoDelaySet {

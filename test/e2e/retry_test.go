@@ -15,6 +15,7 @@ import (
 type retryVars struct {
 	Port, KeyFile, KnownHosts string
 	Broken                    bool
+	Attempts                  int
 }
 
 // A step with retry tries again after a failure: one that fails twice
@@ -23,7 +24,7 @@ type retryVars struct {
 func TestStepRetry(t *testing.T) {
 	h := startHost(t, "rocky10")
 	w := newWorkdir(t, "retry")
-	vars := retryVars{Port: h.port, KeyFile: h.keyFile, KnownHosts: h.knownHosts}
+	vars := retryVars{Port: h.port, KeyFile: h.keyFile, KnownHosts: h.knownHosts, Attempts: 3}
 	tries := func(name string) string {
 		return strings.TrimSpace(h.exec("", "sh", "-c", "cat /var/tmp/"+name+".tries 2>/dev/null | wc -l"))
 	}
@@ -42,6 +43,20 @@ func TestStepRetry(t *testing.T) {
 	}
 	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
 		t.Fatalf("plan after the flaky step converged isn't clean:\n%s", out)
+	}
+
+	// Changing retry is an in-place update that changes nothing on the host.
+	vars.Attempts = 5
+	w.writeAs("main.circuit.hcl", vars)
+	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "will be updated in-place") || !strings.Contains(out, "1 to change") {
+		t.Fatalf("a new retry isn't one in-place update:\n%s", out)
+	}
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := tries("flaky"); got != "3" {
+		t.Fatalf("changing retry ran the command again (%s tries)", got)
+	}
+	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+		t.Fatalf("plan after changing retry isn't clean:\n%s", out)
 	}
 
 	vars.Broken = true
