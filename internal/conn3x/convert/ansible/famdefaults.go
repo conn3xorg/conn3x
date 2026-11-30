@@ -61,11 +61,7 @@ func (c *converter) familyDefaults(tasks []taskAt, vars map[string]string) (map[
 		if m == nil || !identifier.MatchString(x) || reserved[x] || r.defaults[x] != nil || has(vars, x) {
 			continue
 		}
-		cond := scalar(when)
-		if when.Kind == yaml.SequenceNode && len(when.Content) == 1 {
-			cond = scalar(when.Content[0])
-		}
-		if strings.Join(strings.Fields(cond), " ") != x+" is not defined" {
+		if !c.defaultWhen(ta, x, tasks) {
 			continue
 		}
 		// An entry whose file doesn't set it is a host Ansible stops on
@@ -90,6 +86,77 @@ func (c *converter) familyDefaults(tasks []taskAt, vars map[string]string) (map[
 		}
 	}
 	return nodes, alias, missing
+}
+
+// defaultWhen reports whether the when of ta, a set_fact of x, is
+// x is not defined, perhaps with other conditions every other task that
+// reads x has too, as the when an include gives each task in its file:
+// where those don't hold, nothing reads x, so its value there doesn't
+// matter.
+func (c *converter) defaultWhen(ta taskAt, x string, tasks []taskAt) bool {
+	whens := func(n *yaml.Node) []*yaml.Node {
+		if w := mapping(n)["when"]; w == nil || w.Kind == yaml.SequenceNode {
+			return seq(w)
+		}
+		return []*yaml.Node{mapping(n)["when"]}
+	}
+	norm := func(n *yaml.Node) string { return strings.Join(strings.Fields(scalar(n)), " ") }
+	var extra []string
+	own := false
+	for _, cn := range whens(ta.node) {
+		if s := norm(cn); s == x+" is not defined" && !own {
+			own = true
+		} else {
+			extra = append(extra, s)
+		}
+	}
+	if !own || len(extra) == 0 {
+		return own
+	}
+	followed := map[string]bool{}
+	for _, t := range tasks {
+		followed[t.file] = true
+	}
+	if len(c.mentioningFiles(x, followed)) > 0 {
+		return false // a template, handler or vars file reads it
+	}
+	for _, t := range tasks {
+		if t.node == ta.node || !bareMentions(t.node, x) {
+			continue
+		}
+		has := map[string]bool{}
+		for _, cn := range whens(t.node) {
+			has[norm(cn)] = true
+		}
+		for _, e := range extra {
+			if !has[e] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// familyValueWhy says why a set_fact of x from src, a value the role's vars
+// files set, isn't a default the converter keeps, or "" when src isn't one
+// it reads.
+func (r *role) familyValueWhy(x, src string) string {
+	if r.familyVars == nil || len(r.varFiles[src]) == 0 {
+		return ""
+	}
+	gap := false
+	for _, f := range r.axis {
+		_, list := r.familyLists[f.id()][src]
+		if why := r.familyWhy[f.id()][src]; why != "" && !list {
+			return fmt.Sprintf("builds %s from %q, which %s sets to %s, and the converter carries a vars/ value over only as plain text or a list of it", x, src, f.where(), why)
+		}
+		_, ok := r.familyVars[f.id()][src]
+		gap = gap || !ok && !list
+	}
+	if gap && !r.gapTrusted(src) {
+		return fmt.Sprintf("builds %s from %q, which some hosts' vars files don't set, and an include_vars the converter doesn't follow could set it there", x, src)
+	}
+	return fmt.Sprintf("builds %s from %q, a value from the role's vars files, and the converter keeps one only where the set_fact's when is %s is not defined, plus conditions every task that reads %s has too", x, src, x, x)
 }
 
 // callerKeys checks that a task uses a caller-set variable only where its

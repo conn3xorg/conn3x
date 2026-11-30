@@ -1,0 +1,22 @@
+---
+- name: Define famfact_file.
+  set_fact:
+    famfact_file: "{{ __famfact_file }}"
+  when: famfact_file is not defined
+
+- name: Define famfact_dirs.
+  set_fact:
+    famfact_dirs: "{{ __famfact_dirs }}"
+  when: famfact_dirs is not defined
+
+- name: Write the config file.
+  copy:
+    dest: /etc/famfact.conf
+    content: "{{ famfact_file }}"
+    mode: "0644"
+
+- name: Make the directories.
+  file:
+    path: "/srv/{{ item }}"
+    state: directory
+  with_items: "{{ famfact_dirs }}"

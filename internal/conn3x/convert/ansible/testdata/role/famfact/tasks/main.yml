@@ -1,0 +1,6 @@
+---
+- name: Include OS-specific variables.
+  include_vars: "{{ ansible_facts.os_family }}.yml"
+
+- include_tasks: setup.yml
+  when: famfact_enabled | bool

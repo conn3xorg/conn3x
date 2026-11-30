@@ -1,0 +1,5 @@
+---
+__famfact_file: 20-famfact.conf
+__famfact_dirs:
+  - famfact-deb-a
+  - famfact-deb-b

@@ -86,7 +86,7 @@ func (c *converter) listDefaults(tasks []taskAt, vars map[string]string) map[str
 		if m == nil || !identifier.MatchString(x) || reserved[x] || r.defaults[x] != nil || has(vars, x) {
 			continue
 		}
-		if strings.Join(strings.Fields(scalar(t["when"])), " ") != x+" is not defined" {
+		if !c.defaultWhen(ta, x, tasks) {
 			continue
 		}
 		d := listDefault{src: m[1], gaps: map[string]bool{}}

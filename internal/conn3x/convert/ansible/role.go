@@ -94,6 +94,7 @@ type role struct {
 	// varsComplete is whether the converter follows every include_vars in
 	// the role.
 	varsComplete    bool
+	unfollowedVars  []*yaml.Node // the include_vars tasks it doesn't
 	familyLists     map[string]map[string][]string
 	listDefaults    map[string]listDefault
 	listDefaultUsed map[string]bool
@@ -468,6 +469,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	for _, t := range flat {
 		if _, is, ok := c.readInclude(t.node); is && !ok {
 			r.varsComplete = false
+			r.unfollowedVars = append(r.unfollowedVars, t.node)
 		}
 	}
 	for _, kv := range later {
@@ -841,11 +843,66 @@ func (r *role) gapTrusted(src string) bool {
 				covered = covered || templateMatches(t, file)
 			}
 		}
-		if !covered {
+		if !covered && r.mayLoad(file) {
 			return false
 		}
 	}
 	return true
+}
+
+// mayLoad reports whether an include_vars the converter doesn't follow
+// could load file: whether a name it tries matches, with each Jinja
+// expression that isn't a host fact read as any text. A name it can't read
+// could be any file.
+func (r *role) mayLoad(file string) bool {
+	for _, n := range r.unfollowedVars {
+		t := mapping(n)
+		arg := firstNode(t["include_vars"], t["ansible.builtin.include_vars"])
+		if arg.Kind == yaml.MappingNode && len(arg.Content) == 2 && arg.Content[0].Value == "file" {
+			arg = arg.Content[1]
+		}
+		names := []*yaml.Node{arg}
+		if m := bareRef.FindStringSubmatch(arg.Value); m != nil && m[1] == "item" {
+			names = nil
+			ff := t["with_first_found"]
+			entries := seq(ff)
+			if ff == nil || ff.Kind != yaml.SequenceNode {
+				entries = []*yaml.Node{ff}
+			}
+			for _, e := range entries {
+				if e != nil && e.Kind == yaml.MappingNode && mapping(e)["paths"] == nil {
+					e = mapping(e)["files"]
+				}
+				if e != nil && e.Kind == yaml.SequenceNode {
+					names = append(names, e.Content...)
+				} else {
+					names = append(names, e)
+				}
+			}
+		}
+		for _, name := range names {
+			if name == nil || name.Kind != yaml.ScalarNode {
+				return true
+			}
+			var b strings.Builder
+			b.WriteString("^")
+			v, rest := strings.TrimPrefix(name.Value, "vars/"), 0
+			for _, loc := range jinjaExpr.FindAllStringIndex(v, -1) {
+				b.WriteString(regexp.QuoteMeta(v[rest:loc[0]]))
+				rest = loc[1]
+				if segs, ok := nameTemplate(v[loc[0]:loc[1]]); ok && len(segs) == 3 && segs[1].fact != "" {
+					b.WriteString(factPattern[segs[1].fact])
+				} else {
+					b.WriteString(".*")
+				}
+			}
+			b.WriteString(regexp.QuoteMeta(v[rest:]) + "$")
+			if re, err := regexp.Compile(b.String()); err != nil || re.MatchString(strings.TrimPrefix(file, "vars/")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // factPattern is what each fact can put in a file name. os_family takes
@@ -1313,7 +1370,7 @@ func plainValue(n *yaml.Node) (val string, number bool, why string) {
 	case "", "~", "null", "yes", "no", "true", "false", "on", "off":
 		return "", false, "true, false or empty"
 	}
-	if !textStart.MatchString(v) {
+	if !textStart.MatchString(v) && !digitText.MatchString(v) {
 		return "", false, "a value YAML could read as a number or a date"
 	}
 	return v, false, ""
@@ -1322,6 +1379,10 @@ func plainValue(n *yaml.Node) (val string, number bool, why string) {
 var (
 	wholeNumber = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
 	textStart   = regexp.MustCompile(`^[A-Za-z/]`)
+	// digitText is text that starts with a digit, as 20-apcu.ini, yet has a
+	// letter no YAML 1.1 number or date, and no Python literal, can hold:
+	// they use only a to f, j, o, t, x and z.
+	digitText = regexp.MustCompile(`^[0-9].*[g-ik-np-suvwyG-IK-NP-SUVWY]`)
 )
 
 // copy adds a file a task copies from the role to the circuit.

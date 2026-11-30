@@ -211,7 +211,7 @@ func TestRoleFamilyDefaultsMore(t *testing.T) {
 	for name, tc := range map[string]struct{ tasks, why string }{
 		"two facts":       {"- set_fact: {u: '{{ __u }}', g: '{{ __g }}'}\n  when: u is not defined\n", "sets g, which nothing in the role reads"},
 		"not a bare ref":  {"- set_fact: {u: '{{ __u | upper }}'}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "builds u with the upper filter"},
-		"another when":    {"- set_fact: {u: '{{ __u }}'}\n  when: u is defined\n- debug: {msg: '{{ u }}'}\n", `builds u from "__u", which isn't a role default the converter keeps`},
+		"another when":    {"- set_fact: {u: '{{ __u }}'}\n  when: u is defined\n- debug: {msg: '{{ u }}'}\n", `builds u from "__u", a value from the role's vars files, and the converter keeps one only where the set_fact's when is u is not defined`},
 		"one family only": {"- set_fact: {u: '{{ __x }}'}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", `builds u from "__x", which isn't a role default the converter keeps`},
 		"a list value":    {"- set_fact: {u: ['{{ __u }}']}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "sets u to a list, a map or an alias"},
 	} {
@@ -224,6 +224,78 @@ func TestRoleFamilyDefaultsMore(t *testing.T) {
 	both := "- set_fact: {u: '{{ __u }}'}\n  when: u is not defined\n- set_fact: {g: '{{ __g }}'}\n  when: g is not defined\n"
 	if res := role(both + "- name: C\n  copy: {dest: /etc/a, content: '{{ u }}:{{ g }}'}\n"); !strings.Contains(reasons(res), "content combines several values the caller can set") {
 		t.Errorf("two caller values: review %+v", res.Review)
+	}
+}
+
+// The caller-or-family default where its when has more conditions, its
+// value starts with a digit, or a vars file no host loads sets it; and why
+// the rest stay.
+func TestRoleFamilySetFactForms(t *testing.T) {
+	fam := "- include_vars: \"{{ ansible_facts.os_family }}.yml\"\n"
+	sets := "- set_fact: {u: '{{ __u }}'}\n  when: u is not defined\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n" +
+		"- set_fact: {p: '{{ __p }}'}\n  when: p is not defined\n- name: P\n  package: {name: '{{ p }}'}\n"
+	role := func(files map[string]string) Result {
+		t.Helper()
+		all := map[string]string{"defaults/main.yml": "build: true\nflavour: x\n", "vars/Debian.yml": "__u: 20-www.conf\n__p: [a, b]\n", "vars/RedHat.yml": "__u: nginx\n__p: [c]\n"}
+		for k, v := range files {
+			all[k] = v
+		}
+		res, err := ConvertRole(writeRole(t, all))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	// An include's when reaches each task in its file, readers too.
+	res := role(map[string]string{"tasks/main.yml": fam + "- include_tasks: src.yml\n  when: build | bool\n", "tasks/src.yml": sets})
+	hcl := string(res.Files["main.circuit.hcl"])
+	for _, want := range []string{
+		`owner = var.u != null ? var.u : { debian = "20-www.conf", redhat = "nginx" }[local.os_family[each.key]]`,
+		`for_each = var.p != null ? var.p : { "debian" = ["a", "b"], "redhat" = ["c"] }[local.os_family[each.key]]`,
+		"defaults p to __p from vars/<family>.yml",
+	} {
+		if len(res.Review) != 0 || !strings.Contains(hcl, want) {
+			t.Errorf("include when: want %s\nreview %+v\n%s", want, res.Review, hcl)
+		}
+	}
+
+	// vars/Ubuntu.yml sets __u, but neither include could load it, so a
+	// Red Hat host has no value, as in Ansible, unless the caller sets u.
+	dead := map[string]string{
+		"tasks/main.yml":  fam + "- include_vars: \"{{ ansible_facts.distribution }}-{{ flavour }}.yml\"\n" + sets[:strings.Index(sets, "- set_fact: {p")],
+		"vars/RedHat.yml": "other: x\n",
+		"vars/Ubuntu.yml": "__u: www\n",
+	}
+	res = role(dead)
+	hcl = string(res.Files["main.circuit.hcl"])
+	if strings.Contains(reasons(res), "builds u") || !strings.Contains(hcl, `var.u != null || contains(["debian"], local.os_family[each.key])`) {
+		t.Errorf("dead vars file: review %+v\n%s", res.Review, hcl)
+	}
+
+	for name, tc := range map[string]struct {
+		files map[string]string
+		why   string
+	}{
+		"a reader without the when": {map[string]string{"tasks/main.yml": fam + "- include_tasks: src.yml\n  when: build | bool\n- debug: {msg: '{{ u }}'}\n", "tasks/src.yml": sets}, "the converter keeps one only where the set_fact's when is u is not defined"},
+		"a template reads it":       {map[string]string{"tasks/main.yml": fam + "- include_tasks: src.yml\n  when: build | bool\n", "tasks/src.yml": sets, "templates/a.j2": "{{ u }}\n"}, "the converter keeps one only where"},
+		"Jinja in the vars file":    {map[string]string{"tasks/main.yml": fam + sets, "vars/Debian.yml": "__u: \"{{ flavour }}-www\"\n__p: [a]\n", "vars/RedHat.yml": "__u: \"{{ flavour }}\"\n__p: [c]\n"}, `which vars/Debian.yml sets to a Jinja expression, and the converter carries a vars/ value over only as plain text or a list of it`},
+		"a list of maps":            {map[string]string{"tasks/main.yml": fam + sets, "vars/Debian.yml": "__u: www\n__p: [{a: b}]\n", "vars/RedHat.yml": "__u: www\n__p: [{c: d}]\n"}, `builds p from "__p", which vars/Debian.yml sets to a list, a map or an alias`},
+		"true or false":             {map[string]string{"tasks/main.yml": fam + sets, "vars/Debian.yml": "__u: true\n__p: [a]\n", "vars/RedHat.yml": "__u: false\n__p: [c]\n"}, "sets to true, false or empty"},
+		"a number or a date":        {map[string]string{"tasks/main.yml": fam + sets, "vars/Debian.yml": "__u: 1e3\n__p: [a]\n", "vars/RedHat.yml": "__u: 2026-11-30\n__p: [c]\n"}, "sets to a value YAML could read as a number or a date"},
+		"an include could load it":  {map[string]string{"tasks/main.yml": fam + "- include_vars: \"{{ flavour }}.yml\"\n" + sets, "vars/RedHat.yml": "__p: [c]\n", "vars/Ubuntu.yml": "__u: www\n"}, "which some hosts' vars files don't set, and an include_vars the converter doesn't follow could set it there"},
+	} {
+		if why := reasons(role(tc.files)); !strings.Contains(why, tc.why) {
+			t.Errorf("%s: want %q in\n%s", name, tc.why, why)
+		}
+	}
+
+	// A role default makes u always defined, so the set_fact never runs
+	// and the default is the value, unless the caller sets one.
+	res = role(map[string]string{"tasks/main.yml": fam + sets, "defaults/main.yml": "u: www\n"})
+	hcl = string(res.Files["main.circuit.hcl"])
+	if strings.Contains(reasons(res), "builds u") || !strings.Contains(hcl, "owner = var.u") {
+		t.Errorf("role default: review %+v\n%s", res.Review, hcl)
 	}
 }
 

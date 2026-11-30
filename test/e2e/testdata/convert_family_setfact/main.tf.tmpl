@@ -1,0 +1,14 @@
+module "famfact" {
+  source = "./circuit-famfact"
+
+  hosts = {
+    rh  = { address = "127.0.0.1", port = {{.RHPort}} }
+    deb = { address = "127.0.0.1", port = {{.DebPort}} }
+  }
+  ssh_private_key_file = "{{.Key}}"
+  ssh_known_hosts_file = "{{.KnownHosts}}"
+{{- if .Caller}}
+  famfact_file         = "99-caller.conf"
+  famfact_dirs         = ["famfact-caller"]
+{{- end}}
+}

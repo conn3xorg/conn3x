@@ -17,6 +17,16 @@ func TestRoleSetFactGolden(t *testing.T) {
 	}
 }
 
+// The role in testdata/role/famfact, which the e2e test applies: defaults
+// from vars/<family>.yml under an include's when, one starting with a
+// digit, convert in full, and the same each time.
+func TestRoleFamilySetFactGolden(t *testing.T) {
+	res := goldenRole(t, "famfact")
+	if len(res.Review) != 0 || res.Converted != 5 {
+		t.Errorf("converted %d, review %+v", res.Converted, res.Review)
+	}
+}
+
 // A set_fact whose values and when the plan can know becomes a local the
 // steps after it read; each reason it can't stays for review.
 func TestRoleSetFact(t *testing.T) {

@@ -322,6 +322,8 @@ func (r *role) factValue(x string, n *yaml.Node, registered map[string]bool) (fa
 		switch {
 		case m[1] == x:
 			return factSet{}, fmt.Sprintf("builds %s from itself", x)
+		case d == nil && r.familyValueWhy(x, m[1]) != "":
+			return factSet{}, r.familyValueWhy(x, m[1])
 		case d == nil:
 			return factSet{}, fmt.Sprintf("builds %s from %q, which isn't a role default the converter keeps", x, m[1])
 		case d.boolean:

@@ -123,8 +123,15 @@ jinja: "{{ x }}"
 lit: |
   two
   lines
+ini: 20-apcu.ini
+heap: 1g
+exp: 1e3
+cplx: 20j
+hex: 0x1F
+time: 12:30
+stamp: 2026-11-07t10:00:00z
 `
-	want := map[string]string{"s": "hello", "q": "yes", "p": "/opt/app", "i": "8080#", "neg": "-1#", "lit": "two\nlines\n"}
+	want := map[string]string{"s": "hello", "q": "yes", "p": "/opt/app", "i": "8080#", "neg": "-1#", "lit": "two\nlines\n", "ini": "20-apcu.ini", "heap": "1g"}
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(src), &doc); err != nil {
 		t.Fatal(err)
