@@ -20,11 +20,11 @@ func TestConvertRoleProbeGolden(t *testing.T) {
 	}
 }
 
-// What stays: a probe that can fail after a task that changes the host,
-// one with a when, a shell probe, a second probe registering the same name
+// What stays: a probe with a when, a shell probe, a second probe registering the same name
 // and the whens after it, though not those before, "is failed" on a probe with failed_when: false,
 // and a when the converter can't read. A looped step's when still indexes
-// the data source by the host.
+// the data source by the host. A probe that can fail after a task that
+// changes the host converts, and stops the run where it fails.
 func TestRoleProbeRefusals(t *testing.T) {
 	res, err := ConvertRole(writeRole(t, map[string]string{
 		"tasks/main.yml": `- name: Which php
@@ -86,6 +86,11 @@ func TestRoleProbeRefusals(t *testing.T) {
   command: which curl
   changed_when: false
   register: curl
+- name: Late conditional
+  command: which wget
+  changed_when: false
+  register: wget
+  when: ansible_facts.os_family == 'Debian'
 `,
 	}))
 	if err != nil {
@@ -102,8 +107,15 @@ func TestRoleProbeRefusals(t *testing.T) {
 			t.Errorf("missing %q:\n%s", want, hcl)
 		}
 	}
-	if strings.Count(hcl, "postcondition") != 0 || strings.Contains(hcl, `"curl"`) && strings.Contains(hcl, "data \"conn3x_command\" \"curl\"") {
-		t.Errorf("php and nginx allow a failure, and curl stays:\n%s", hcl)
+	// php and nginx allow a failure; curl, after a change, becomes the
+	// circuit's probe, which stops the run where it exits non-zero.
+	if strings.Count(hcl, "postcondition") != 1 || !strings.Contains(hcl, `probe "curl" {
+    command = "exec which curl"
+    lifecycle {
+      postcondition {
+        condition     = self.exit_code == 0
+        error_message = "curl exited ${self.exit_code} on host ${each.key}, where Ansible would have stopped the play."`) {
+		t.Errorf("want one postcondition, on the curl probe:\n%s", hcl)
 	}
 	var got []string
 	for _, r := range res.Review {
@@ -116,7 +128,7 @@ func TestRoleProbeRefusals(t *testing.T) {
 		"Unreadable: reads php, and the converter reads a probe's result only as php.rc",
 		"Same name: registers dup, which an earlier probe already registers",
 		"Reads the second: reads dup, the result of the probe at tasks/main.yml line 46, which stays for review",
-		"Late probe: probes the host after tasks that change it, and Ansible stops the play when it exits non-zero",
+		"Late conditional: has a when, and Ansible stops the play when it exits non-zero",
 	} {
 		if i >= len(got) || !strings.Contains(got[i], want) {
 			t.Errorf("review %d: want %q in %q", i, want, got)
@@ -125,7 +137,7 @@ func TestRoleProbeRefusals(t *testing.T) {
 	if !strings.Contains(hcl, "only_if = data.conn3x_command.n_") || strings.Count(hcl, "__dup[each.key].exit_code != 0") != 1 {
 		t.Errorf("the when before the second dup reads the first, and none after it:\n%s", hcl)
 	}
-	if res.Converted != 8 || len(res.Review) != 7 {
+	if res.Converted != 9 || len(res.Review) != 7 {
 		t.Errorf("converted %d, review %+v", res.Converted, res.Review)
 	}
 }

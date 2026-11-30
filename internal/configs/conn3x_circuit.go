@@ -373,6 +373,9 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 			diags = append(diags, probeDiags...)
 			if r != nil {
 				resources = append(resources, r)
+				// The steps after it wait for it, as Ansible runs the tasks
+				// after a command once it has returned, and not if it failed.
+				chain = chainAfter(chain, r, perHost)
 			}
 			continue
 		}
@@ -401,7 +404,7 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 		steps[stepName] = step.DefRange
 
 		stepHosts := hosts
-		if len(chain) == 0 {
+		if len(earlier) == 0 {
 			// Checked on the first step only, so a bad host is reported once.
 			stepHosts = &checkedHosts{hosts}
 		}
@@ -721,10 +724,7 @@ func lowerStep(circuit string, step *hcl.Block, hosts hcl.Expression, sshAttrs h
 			// and it waits for every host, as Ansible's does.
 			rng = step.TypeRange
 		}
-		r.DependsOn = append(r.DependsOn, hcl.Traversal{
-			hcl.TraverseRoot{Name: previous.Type, SrcRange: rng},
-			hcl.TraverseAttr{Name: previous.Name, SrcRange: rng},
-		})
+		r.DependsOn = append(r.DependsOn, waitOn(previous, rng))
 	}
 	if len(lifecycles) > 0 {
 		diags = append(diags, stepLifecycle(r, module, lifecycles, looping)...)
@@ -944,10 +944,7 @@ func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs h
 		if stepOnce(last.ForEach) {
 			lrng = h.TypeRange // every host's handler waits for the one
 		}
-		r.DependsOn = append(r.DependsOn, hcl.Traversal{
-			hcl.TraverseRoot{Name: last.Type, SrcRange: lrng},
-			hcl.TraverseAttr{Name: last.Name, SrcRange: lrng},
-		})
+		r.DependsOn = append(r.DependsOn, waitOn(last, lrng))
 	}
 	return r, diags
 }
@@ -1031,10 +1028,7 @@ func lowerEOSCommit(kind, circuit string, block *hcl.Block, hosts hcl.Expression
 		Managed:   &ManagedResource{},
 	}
 	for _, last := range chain {
-		r.DependsOn = append(r.DependsOn, hcl.Traversal{
-			hcl.TraverseRoot{Name: last.Type, SrcRange: rng},
-			hcl.TraverseAttr{Name: last.Name, SrcRange: rng},
-		})
+		r.DependsOn = append(r.DependsOn, waitOn(last, rng))
 	}
 	return r
 }

@@ -64,7 +64,11 @@ circuit "web" {
 func dependsOn(r *Resource) []string {
 	var out []string
 	for _, d := range r.DependsOn {
-		out = append(out, d.RootName()+"."+d[1].(hcl.TraverseAttr).Name)
+		s := d.RootName()
+		for _, step := range d[1:] {
+			s += "." + step.(hcl.TraverseAttr).Name
+		}
+		out = append(out, s)
 	}
 	return out
 }
@@ -97,10 +101,43 @@ func TestProbeWaitsForEveryEarlierStep(t *testing.T) {
 	if !Conn3xCircuitResource(later) {
 		t.Error("a probe isn't a circuit resource, so per_host can't keep its edges to its host")
 	}
-	// The steps after it don't wait for it unless they read it.
-	init := mod.ManagedResources["conn3x_command.web__init"]
-	if slices.Contains(dependsOn(init), "conn3x_command.web__conf_there") {
-		t.Error("a step waits for the probe through depends_on")
+	// The steps after a probe wait for it, as Ansible's tasks after a
+	// command wait for it to return, and the first step for the probe at
+	// the top.
+	for step, want := range map[string]string{
+		"conn3x_command.web__init": "data.conn3x_command.web__conf_there",
+		"conn3x_file.web__conf":    "data.conn3x_command.web__first",
+	} {
+		if got := dependsOn(mod.ManagedResources[step]); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s depends on %v, want %s", step, got, want)
+		}
+	}
+}
+
+// A probe's postcondition goes to its data source, where OpenTofu checks
+// it when the probe reads: a failing one stops the run there, and the
+// steps after it, which wait for it, don't run.
+func TestProbePostcondition(t *testing.T) {
+	src := strings.Replace(probeCircuit, `command = "test -f /etc/app.conf"`, `command = "test -f /etc/app.conf"
+    lifecycle {
+      postcondition {
+        condition     = self.exit_code == 0
+        error_message = "conf_there exited ${self.exit_code} on host ${each.key}."
+      }
+    }`, 1)
+	mod, diags := loadCircuitModule(t, map[string]string{"main.tf": src})
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+	p := mod.DataResources["data.conn3x_command.web__conf_there"]
+	if len(p.Postconditions) != 1 || len(p.Preconditions) != 0 {
+		t.Fatalf("probe has %d postconditions, %d preconditions", len(p.Postconditions), len(p.Preconditions))
+	}
+	if got := p.Postconditions[0].Condition.Variables(); len(got) != 1 || got[0].RootName() != "self" {
+		t.Errorf("condition reads %v", got)
+	}
+	if first := mod.DataResources["data.conn3x_command.web__first"]; len(first.Postconditions) != 0 {
+		t.Error("a probe without lifecycle got a postcondition")
 	}
 }
 
@@ -115,6 +152,12 @@ func TestProbePerHostEdges(t *testing.T) {
 	for _, d := range p.DependsOn {
 		if !Conn3xHostEdge(p, d.SourceRange()) {
 			t.Errorf("per host, the probe's wait for %s isn't kept to its host", d.RootName())
+		}
+	}
+	init := mod.ManagedResources["conn3x_command.web__init"]
+	for _, d := range init.DependsOn {
+		if !Conn3xHostEdge(init, d.SourceRange()) {
+			t.Error("per host, the step's wait for the probe isn't kept to its host")
 		}
 	}
 }
@@ -169,7 +212,16 @@ func TestOnlyIfErrors(t *testing.T) {
 		"probe with more than command": {`probe "a" {
     command = "true"
     when    = true
-  }`, "A probe takes only command"},
+  }`, "A probe takes only command and a lifecycle block"},
+		"probe with a precondition": {`probe "a" {
+    command = "true"
+    lifecycle {
+      precondition {
+        condition     = true
+        error_message = "x"
+      }
+    }
+  }`, "A probe takes only command and a lifecycle block"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			src := "circuit \"web\" {\n  hosts = { web1 = \"203.0.113.10\" }\n  ssh {\n    user = \"root\"\n  }\n  " + c.step + "\n}\n"

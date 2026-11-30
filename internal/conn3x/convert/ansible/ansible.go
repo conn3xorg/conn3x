@@ -1245,10 +1245,19 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		body.AppendNewline()
 		if p := c.role.probes[reg]; p.late {
 			comment(body, fmt.Sprintf("Task %q (%s line %d) probes each host after the steps above it: probe %q reads during the apply when one of them has a change pending, and the steps whose when read %s test its result in only_if.", name, c.file, node.Line, reg, reg))
+			if p.stops {
+				comment(body, "A non-zero exit stops the run here, before the steps below, as Ansible stops the play.")
+			}
 			if p.guarded {
 				comment(body, "It only reads, so it reads every host, where Ansible ran it only where its when held.")
 			}
-			body.AppendNewBlock("probe", []string{reg}).Body().SetAttributeRaw("command", rawTokens(markTemplate(p.cmd)))
+			pb := body.AppendNewBlock("probe", []string{reg}).Body()
+			pb.SetAttributeRaw("command", rawTokens(markTemplate(p.cmd)))
+			if p.stops {
+				pc := pb.AppendNewBlock("lifecycle", nil).Body().AppendNewBlock("postcondition", nil).Body()
+				pc.SetAttributeRaw("condition", rawTokens("self.exit_code == 0"))
+				pc.SetAttributeRaw("error_message", rawTokens(stopMessage(reg)))
+			}
 			c.res.Converted++
 			return
 		}

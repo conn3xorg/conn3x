@@ -43,9 +43,16 @@ func stepOnlyIf(cond *hclsyntax.Attribute, module *hclsyntax.Block, resourceType
 	return loopRefs(hclsyntax.Attributes{"only_if": cond}, nil, looping)
 }
 
-// probeSchema is what a probe block takes: the command it runs.
+// probeSchema is what a probe block takes: the command it runs, and a
+// lifecycle block whose postconditions stop the run where they fail, as
+// Ansible stops the play on a command that exits non-zero.
 var probeSchema = &hcl.BodySchema{
 	Attributes: []hcl.AttributeSchema{{Name: "command", Required: true}},
+	Blocks:     []hcl.BlockHeaderSchema{{Type: "lifecycle"}},
+}
+
+var probeLifecycleSchema = &hcl.BodySchema{
+	Blocks: []hcl.BlockHeaderSchema{{Type: "postcondition"}},
 }
 
 // lowerProbe lowers a circuit's probe to a conn3x_command data source,
@@ -55,16 +62,30 @@ var probeSchema = &hcl.BodySchema{
 // it. Listing them all matters: a data source's depends_on isn't
 // transitive, so naming only the last step would let a change two steps
 // back be read at plan, stale. A probe with no steps before it reads at
-// plan.
+// plan. The steps after it wait for it too (see chainAfter), so a
+// postcondition that fails stops the run there: during the apply when the
+// read waits for it, and at plan when nothing before it has a change
+// pending, as the host then already is what the apply would leave.
 func lowerProbe(circuit string, probe *hcl.Block, hosts hcl.Expression, sshAttrs hclsyntax.Attributes, sshRange hcl.Range, earlier []*Resource, perHost bool) (*Resource, hcl.Diagnostics) {
 	body, ok := probe.Body.(*hclsyntax.Body)
 	if !ok {
 		return nil, hcl.Diagnostics{nativeSyntaxRequired(probe.DefRange)}
 	}
-	if _, diags := probe.Body.Content(probeSchema); diags.HasErrors() {
+	content, diags := probe.Body.Content(probeSchema)
+	var post []*CheckRule
+	for _, lc := range content.Blocks {
+		lcContent, lcDiags := lc.Body.Content(probeLifecycleSchema)
+		diags = append(diags, lcDiags...)
+		for _, b := range lcContent.Blocks {
+			cr, crDiags := decodeCheckRuleBlock(b, false)
+			diags = append(diags, crDiags...)
+			post = append(post, cr)
+		}
+	}
+	if diags.HasErrors() {
 		for _, d := range diags {
 			if d.Summary == "Unsupported argument" || d.Summary == "Unsupported block type" {
-				d.Detail = "A probe takes only command: the circuit's ssh block says how it reaches each host, and it reads every host in hosts."
+				d.Detail = "A probe takes only command and a lifecycle block with postcondition: the circuit's ssh block says how it reaches each host, and it reads every host in hosts."
 			}
 		}
 		return nil, diags
@@ -83,9 +104,10 @@ func lowerProbe(circuit string, probe *hcl.Block, hosts hcl.Expression, sshAttrs
 			SrcRange:   body.SrcRange,
 			EndRange:   body.EndRange,
 		},
-		ForEach:   hosts,
-		DeclRange: probe.DefRange,
-		TypeRange: probe.TypeRange,
+		ForEach:        hosts,
+		Postconditions: post,
+		DeclRange:      probe.DefRange,
+		TypeRange:      probe.TypeRange,
 	}
 	rng := chainRange(probe, perHost) // per host, Conn3xHostEdge keeps each edge to its host
 	for _, step := range earlier {
@@ -98,5 +120,5 @@ func lowerProbe(circuit string, probe *hcl.Block, hosts hcl.Expression, sshAttrs
 			hcl.TraverseAttr{Name: step.Name, SrcRange: rng},
 		})
 	}
-	return r, nil
+	return r, diags
 }

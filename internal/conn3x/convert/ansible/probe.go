@@ -33,9 +33,11 @@ import (
 // probe, a fact read or a set_fact. A later probe becomes the circuit's
 // probe "name" block instead, which reads after every step above it, during
 // the apply when one of them has a change pending, and the steps that read
-// it test it in only_if, which waits for the apply too. A circuit probe
-// hands its exit code over and never fails, so a command probe after
-// changes converts only with failed_when: false or ignore_errors: true.
+// it test it in only_if, which waits for the apply too. A command probe
+// without failed_when: false or ignore_errors: true gets a postcondition on
+// its exit code, as the early one does; the steps after a circuit probe
+// wait for it, so a non-zero exit stops the run there, as Ansible stops the
+// play.
 //
 // A probe with a when reads every host, as it only reads. Ansible skipped
 // it where the when was false, and a later when on its rc, stdout or stat
@@ -59,6 +61,7 @@ type probe struct {
 	// probe block, running cmd, which its readers test in only_if.
 	late    bool
 	guarded bool // the task has a when
+	stops   bool // a non-zero exit stops the run, as it stopped the play
 	cmd     string
 	// shadowedBy is a later task registering the same name: a when after
 	// it reads that task's result, not this probe's. passed is set once
@@ -161,10 +164,7 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 	}
 	mod, args := moduleOf(m)
 	quiet := mod == "stat" || m["failed_when"] != nil || m["ignore_errors"] != nil
-	switch {
-	case late && !quiet:
-		return "probes the host after tasks that change it, and Ansible stops the play when it exits non-zero, where a circuit probe hands the exit code to the steps that read it; add failed_when: false if the exit code is the answer"
-	case m["when"] != nil && !quiet:
+	if m["when"] != nil && !quiet {
 		return "has a when, and Ansible stops the play when it exits non-zero, which a data source reading every host would do where the when is false; add failed_when: false if the exit code is the answer"
 	}
 	name := scalar(m["register"])
@@ -200,24 +200,17 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 	for n, rules := range in.pathRules {
 		c.role.pathRules[n] = append(c.role.pathRules[n], rules...)
 	}
-	p := &probe{mayFail: m["failed_when"] != nil, stat: mod == "stat", late: late, guarded: m["when"] != nil, cmd: cmd}
+	// Ansible stops the play on a non-zero exit unless the task says
+	// otherwise; the data source doesn't, so a postcondition does.
+	// A stat probe's test exits 1 for a missing path, which isn't a failure.
+	p := &probe{mayFail: m["failed_when"] != nil, stat: mod == "stat", late: late, guarded: m["when"] != nil, cmd: cmd, stops: !quiet}
 	c.role.probes[name] = p
 	if late {
 		return ""
 	}
-	// Ansible stops the play on a non-zero exit unless the task says
-	// otherwise; the data source doesn't, so a postcondition does.
-	// A stat probe's test exits 1 for a missing path, which isn't a failure.
 	post := ""
-	if mod == "command" && m["failed_when"] == nil && m["ignore_errors"] == nil {
-		post = fmt.Sprintf(`
-  lifecycle {
-    postcondition {
-      condition     = self.exit_code == 0
-      error_message = "%s exited ${self.exit_code} on host ${each.key}, where Ansible would have stopped the play."
-    }
-  }
-`, name)
+	if p.stops {
+		post = "\n  lifecycle {\n" + stopCheck(name, "    ") + "  }\n"
 	}
 	c.role.probeBlocks = append(c.role.probeBlocks, fmt.Sprintf(`
 # Task %q (%s line %d) probes each host at plan time,
@@ -240,6 +233,17 @@ data "conn3x_command" %q {
 %s}
 `, scalar(m["name"]), t.file, t.node.Line, name, name, markTemplate(cmd), post))
 	return ""
+}
+
+// stopCheck is the postcondition that stops the run where probe name
+// exits non-zero, indented by in.
+func stopCheck(name, in string) string {
+	return fmt.Sprintf("%[2]spostcondition {\n%[2]s  condition     = self.exit_code == 0\n%[2]s  error_message = %[1]s\n%[2]s}\n", stopMessage(name), in)
+}
+
+// stopMessage is stopCheck's error message, an HCL string.
+func stopMessage(name string) string {
+	return `"` + name + ` exited ${self.exit_code} on host ${each.key}, where Ansible would have stopped the play."`
 }
 
 // statLine is a stat probe's test of its path. stat with follow: true

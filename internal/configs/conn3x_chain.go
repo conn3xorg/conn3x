@@ -100,6 +100,15 @@ func chainRange(b *hcl.Block, perHost bool) hcl.Range {
 	return b.TypeRange
 }
 
+// waitOn is the depends_on entry for r, which may be a probe's data source.
+func waitOn(r *Resource, rng hcl.Range) hcl.Traversal {
+	name := hcl.TraverseAttr{Name: r.Name, SrcRange: rng}
+	if r.Mode == addrs.DataResourceMode {
+		return hcl.Traversal{hcl.TraverseRoot{Name: "data", SrcRange: rng}, hcl.TraverseAttr{Name: r.Type, SrcRange: rng}, name}
+	}
+	return hcl.Traversal{hcl.TraverseRoot{Name: r.Type, SrcRange: rng}, name}
+}
+
 // chainAfter is what the step after r waits for. In lockstep that's r. Per
 // host, a looping r may have no items on a host, and an r with when may
 // skip it, and then nothing of r on that host would carry the wait for the
