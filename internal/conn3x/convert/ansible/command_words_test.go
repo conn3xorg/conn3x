@@ -67,6 +67,7 @@ func TestCommandWordsFirstWord(t *testing.T) {
 	for cmd, want := range map[string]string{
 		"FOO=bar make":    `'FOO=bar' make`,
 		"if true":         `'if' true`,
+		"coproc cat":      `'coproc' cat`,
 		"make DESTDIR=/x": `make DESTDIR=/x`,
 		"make if":         `make if`,
 		`'' x`:            `'' x`,

@@ -3996,7 +3996,7 @@ func (in *input) commandWordsLine(cmd string) (string, string) {
 var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./,:@%+=-]+$`)
 
 // shReserved are the words sh reads as syntax at the start of a command.
-var shReserved = map[string]bool{"case": true, "do": true, "done": true, "elif": true, "else": true, "esac": true, "fi": true, "for": true, "function": true, "if": true, "in": true, "select": true, "then": true, "time": true, "until": true, "while": true}
+var shReserved = map[string]bool{"case": true, "coproc": true, "do": true, "done": true, "elif": true, "else": true, "esac": true, "fi": true, "for": true, "function": true, "if": true, "in": true, "select": true, "then": true, "time": true, "until": true, "while": true}
 
 // shellWord is the argument w as /bin/sh reads it back: as it is when
 // plain, single-quoted otherwise. The first word, the program, is quoted
