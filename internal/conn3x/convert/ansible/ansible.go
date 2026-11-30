@@ -1384,6 +1384,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		boolCond = c.role.whenExpr(w)
 	}
 	wait := uriRetry(t)
+	tries, retryDelay, retryWhy := 1, "", ""
+	if wait == nil {
+		tries, retryDelay, retryWhy = taskRetry(t)
+	}
 	module, delegate := "", ""
 	droppedChanged := false
 	for _, k := range sortedKeys(t) {
@@ -1391,6 +1395,13 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			continue
 		}
 		if wait != nil && (k == "until" || k == "retries" || k == "delay" || k == "register") {
+			continue
+		}
+		if k == "until" || k == "retries" || k == "delay" {
+			if retryWhy != "" {
+				c.issue(body, name, node, retryWhy)
+				return
+			}
 			continue
 		}
 		if k == "delegate_to" {
@@ -1978,6 +1989,11 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			}
 			src.rev = fmt.Sprintf("%s.%s__%s[each.key].revision", configs.Conn3xStepModules()[s.module], c.role.circuit, stepName)
 			c.role.changedStep[reg] = src
+		}
+		if tries > 1 {
+			rb := sb.AppendNewBlock("retry", nil).Body()
+			rb.SetAttributeValue("attempts", cty.NumberIntVal(int64(tries)))
+			rb.SetAttributeValue("delay", cty.StringVal(retryDelay))
 		}
 		mb := sb.AppendNewBlock(s.module, nil).Body()
 		for _, a := range s.attrs {

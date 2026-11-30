@@ -112,11 +112,11 @@ func TestChangedWhen(t *testing.T) {
   command: /usr/bin/apply-manifest
   register: applied
   changed_when: "'created' in applied.stdout"
-  until: applied is not failed
+  until: "'done' in applied.stdout"
   retries: 3
   delay: 5
 `,
-			review: "uses delay",
+			review: "retries until",
 		},
 		{
 			name: "a handler's changed_when",

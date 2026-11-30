@@ -132,11 +132,14 @@ func (c *converter) findUnreadRegisters(tasks []taskAt) {
 			if mod, args := moduleOf(om); mod == "debug" && o.reason == "" {
 				reads -= len(word.FindAllStringIndex(nodeText(args["var"]), -1))
 			}
-		}
-		// Its own changed_when, until and failed_when read only this run's
-		// result, and each converts or stays for review by itself.
-		for _, k := range []string{"changed_when", "until", "failed_when"} {
-			reads -= len(word.FindAllStringIndex(nodeText(m[k]), -1))
+			// A task's own changed_when, until and failed_when read only
+			// its own result, and each converts or stays for review by
+			// itself; that holds for every task that registers the name.
+			if scalar(om["register"]) == name {
+				for _, k := range []string{"changed_when", "until", "failed_when"} {
+					reads -= len(word.FindAllStringIndex(nodeText(om[k]), -1))
+				}
+			}
 		}
 		switch {
 		case reads <= 0:

@@ -4370,7 +4370,6 @@ type uriWait struct {
 
 var (
 	untilStatus = regexp.MustCompile(`^(\w+)\.status\s*(?:==\s*(\d{3})|in\s*\[\s*(\d{3}(?:\s*,\s*\d{3})*)\s*\])$`)
-	untilOK     = regexp.MustCompile(`^(\w+)\s+is\s+(?:succeeded|success|successful|not\s+failed)$`)
 )
 
 // uriRetry reads a uri task that polls a URL: until on the registered
@@ -4395,7 +4394,7 @@ func uriRetry(t map[string]*yaml.Node) *uriWait {
 		}
 		return w
 	}
-	if m := untilOK.FindStringSubmatch(until); m != nil && m[1] == reg {
+	if m := untilFailed.FindStringSubmatch(until); m != nil && m[1] == reg {
 		return w
 	}
 	return nil
