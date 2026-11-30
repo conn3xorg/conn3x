@@ -277,7 +277,7 @@ func TestCommandWithShellSyntaxKeepsArguments(t *testing.T) {
 	} {
 		for _, form := range []string{"command: " + yamlQuote(cmd) + "\n      args: {creates: /etc/done}", "command: {cmd: " + yamlQuote(cmd) + ", creates: /etc/done}", "ansible.builtin.command: {cmd: " + yamlQuote(cmd) + ", creates: /etc/done}"} {
 			res := convertString(t, "- hosts: all\n  tasks:\n    - name: x\n      "+form+"\n")
-			if res.Converted != 1 || !strings.Contains(string(res.HCL), "command = "+hclString(want)+"\n") {
+			if res.Converted != 1 || !strings.Contains(string(res.HCL), "command = "+hclString("exec "+want)+"\n") {
 				t.Errorf("%s: converted %d, review %v, want command %s in:\n%s", form, res.Converted, res.Review, want, res.HCL)
 			}
 		}

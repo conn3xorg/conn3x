@@ -16,10 +16,10 @@ func TestConvertCommandInlineArgs(t *testing.T) {
 		task, review string
 		want         []string
 	}{
-		{task: "command: make install creates=/usr/local/bin/x", want: []string{`command = "make install"`, `creates = "/usr/local/bin/x"`}},
-		{task: "command: make install chdir=/src\n      args: { creates: /x }", want: []string{`command = "cd '/src' && make install"`, `creates = "/x"`}},
-		{task: "command: make install creates=/usr/local/bin/x chdir=/src", want: []string{`command = "cd '/src' && make install"`, `creates = "/usr/local/bin/x"`}},
-		{task: "ansible.builtin.command: tar xf a.tgz chdir=/opt removes=/opt/a.tgz", want: []string{`command = "cd '/opt' && tar xf a.tgz"`, `removes = "/opt/a.tgz"`}},
+		{task: "command: make install creates=/usr/local/bin/x", want: []string{`command = "exec make install"`, `creates = "/usr/local/bin/x"`}},
+		{task: "command: make install chdir=/src\n      args: { creates: /x }", want: []string{`command = "cd '/src' && exec make install"`, `creates = "/x"`}},
+		{task: "command: make install creates=/usr/local/bin/x chdir=/src", want: []string{`command = "cd '/src' && exec make install"`, `creates = "/usr/local/bin/x"`}},
+		{task: "ansible.builtin.command: tar xf a.tgz chdir=/opt removes=/opt/a.tgz", want: []string{`command = "cd '/opt' && exec tar xf a.tgz"`, `removes = "/opt/a.tgz"`}},
 		{task: "shell: echo a=b creates=/x", want: []string{`command = "echo a=b"`, `creates = "/x"`}},
 		{task: `shell: echo "creates=/y" > /x creates=/x`, want: []string{`command = "echo \"creates=/y\" > /x"`, `creates = "/x"`}},
 		{task: `ansible.builtin.shell: make creates="/opt/my app/x" chdir='/src dir'`, want: []string{`command = "cd '/src dir' && make"`, `creates = "/opt/my app/x"`}},
@@ -28,7 +28,7 @@ func TestConvertCommandInlineArgs(t *testing.T) {
 		{task: "shell: true creates=/x executable=/bin/bash", want: []string{`command = "'/bin/bash' -c 'true'"`}},
 		{task: "command: make creates=~/out", review: "uses a path under ~"},
 		{task: "command: make creates=/x/*", review: "creates is a glob pattern"},
-		{task: "command: ls | wc creates=/x", want: []string{`command = "ls '|' wc"`, `creates = "/x"`}},
+		{task: "command: ls | wc creates=/x", want: []string{`command = "exec ls '|' wc"`, `creates = "/x"`}},
 		{task: "command: make creates=/x strip_empty_ends=no", review: "strip_empty_ends"},
 		{task: "command: \"make\\tcreates=/x\"", review: "sets creates inside the command line"},
 	} {

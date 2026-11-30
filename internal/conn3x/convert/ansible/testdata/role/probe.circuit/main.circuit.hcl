@@ -49,7 +49,7 @@ circuit "probe" {
 # when read marker test its result.
 data "conn3x_command" "marker" {
   for_each = var.hosts
-  command  = "test -e /etc/probe-marker"
+  command  = "exec test -e /etc/probe-marker"
 
   ssh {
     host             = try(each.value.address, each.value)
@@ -68,7 +68,7 @@ data "conn3x_command" "marker" {
 # when read kernel test its result.
 data "conn3x_command" "kernel" {
   for_each = var.hosts
-  command  = "uname -s"
+  command  = "exec uname -s"
 
   ssh {
     host             = try(each.value.address, each.value)

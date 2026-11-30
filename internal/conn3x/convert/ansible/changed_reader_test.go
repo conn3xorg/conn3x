@@ -29,7 +29,7 @@ func TestRoleChangedReaders(t *testing.T) {
   register: src
   when: flag | bool
 ` + reader,
-			hcl: []string{"step \"after\" {\n    when = var.flag\n    command {\n      command  = \"/usr/bin/after\"\n      triggers = [conn3x_package.n_"},
+			hcl: []string{"step \"after\" {\n    when = var.flag\n    command {\n      command  = \"exec /usr/bin/after\"\n      triggers = [conn3x_package.n_"},
 		},
 		{
 			name: "apt on one family, read by a command with its own when",

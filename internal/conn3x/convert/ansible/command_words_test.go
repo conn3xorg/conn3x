@@ -110,7 +110,7 @@ func TestCommandWordsRoleDefault(t *testing.T) {
 			continue
 		}
 		hclText, vars := string(res.Files["main.circuit.hcl"]), string(res.Files["variables.tf"])
-		if len(res.Review) != 0 || !strings.Contains(hclText, "command = \""+c.cmd+"\"") {
+		if len(res.Review) != 0 || !strings.Contains(hclText, "command = \"exec "+c.cmd+"\"") {
 			t.Errorf("%s: review %+v, want command %s in:\n%s", c.task, res.Review, c.cmd, hclText)
 		}
 		name := "dest"
@@ -156,11 +156,12 @@ func TestCommandWordsRoleDefaultStays(t *testing.T) {
 	}
 }
 
-// printArgs is sh running line with a function in place of its program, so
+// printArgs is sh running line with a function in place of its program,
+// and without a step's exec, which would look the function up on PATH, so
 // it prints the argv the program would get, each argument ended by NUL.
 func printArgs(t *testing.T, line string) []byte {
 	t.Helper()
-	out, err := exec.Command("sh", "-c", `f() { printf '%s\0' "$@"; }; f `+line).Output()
+	out, err := exec.Command("sh", "-c", `f() { printf '%s\0' "$@"; }; f `+strings.TrimPrefix(line, "exec ")).Output()
 	if err != nil {
 		t.Fatalf("sh -c %q: %v", line, err)
 	}

@@ -188,7 +188,7 @@ func TestRegisterReads(t *testing.T) {
 `,
 			},
 			review: map[string]string{"": "none of it would run"},
-			hcl:    []string{`step "init" {`, "when = local.os_family[each.key] == \"debian\"\n    command {\n      command  = \"/usr/bin/example-after\"\n      triggers = [conn3x_command.n_"},
+			hcl:    []string{`step "init" {`, "when = local.os_family[each.key] == \"debian\"\n    command {\n      command  = \"exec /usr/bin/example-after\"\n      triggers = [conn3x_command.n_"},
 		},
 	}
 	for _, tc := range cases {

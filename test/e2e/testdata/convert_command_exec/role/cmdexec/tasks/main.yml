@@ -1,0 +1,12 @@
+- name: Mark the first run
+  ansible.builtin.shell: touch /tmp/cmdexec-ran
+  args:
+    creates: /tmp/cmdexec-ran
+  register: cmdexec_ran
+- name: Print a backslash and n, as GNU echo does
+  ansible.builtin.command: echo 'a\nb'
+  when: cmdexec_ran is changed
+- name: Print a backslash and t from argv
+  ansible.builtin.command:
+    argv: [echo, 'c\td']
+  when: cmdexec_ran is changed

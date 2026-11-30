@@ -56,7 +56,7 @@ circuit "whentail" {
 # when read whentail_installed test its result.
 data "conn3x_command" "whentail_installed" {
   for_each = var.hosts
-  command  = "cat /etc/whentail-version"
+  command  = "exec cat /etc/whentail-version"
 
   ssh {
     host             = try(each.value.address, each.value)

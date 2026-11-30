@@ -96,7 +96,7 @@ circuit "web_servers" {
 
   step "build_the_site" {
     command {
-      command = "make -C /srv/site"
+      command = "exec make -C /srv/site"
       creates = "/srv/site/public"
     }
   }

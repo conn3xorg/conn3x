@@ -22,8 +22,8 @@ func TestConvertTaskBecomeUser(t *testing.T) {
 		{"command under the play's become", "  become: true\n", cmd + "      become_user: app\n", `user    = "app"`, ""},
 		{"shell with its own become", "  become: true\n", "    - shell: {cmd: make, creates: /x}\n      become: true\n      become_user: app\n", `user    = "app"`, ""},
 		{"templated user", "  become: true\n  vars: {owner: app}\n", cmd + "      become_user: '{{ owner }}'\n", `user    = "app"`, ""},
-		{"root is who become runs as", "  become: true\n", cmd + "      become_user: root\n", `command = "make install"`, ""},
-		{"become off does nothing", "", cmd + "      become: false\n      become_user: app\n", `command = "make install"`, ""},
+		{"root is who become runs as", "  become: true\n", cmd + "      become_user: root\n", `command = "exec make install"`, ""},
+		{"become off does nothing", "", cmd + "      become: false\n      become_user: app\n", `command = "exec make install"`, ""},
 		{"a step any user ends the same", "  become: true\n", "    - package: {name: tree}\n      become_user: app\n", `name = "tree"`, ""},
 		{"postgres steps run as postgres", "  become: true\n", "    - postgresql_db: {name: shop}\n      become_user: postgres\n", `name = "shop"`, ""},
 

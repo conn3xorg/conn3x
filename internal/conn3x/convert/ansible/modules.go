@@ -3836,7 +3836,12 @@ func composeModule(in *input) ([]step, string) {
 }
 
 // commandLine is a command or shell task's command as /bin/sh runs it, in
-// its chdir, or why the converter can't read it as one.
+// its chdir, or why the converter can't read it as one. A command task's
+// line starts with exec: Ansible's command module runs the program from
+// PATH, never a shell builtin, and exec makes sh look it up the same way:
+// dash's echo turns \n into a newline, and GNU echo prints it as written.
+// A program no PATH holds, such as cd on Debian, fails as it does in
+// Ansible.
 func commandLine(in *input) (string, string) {
 	if in.has("argv") {
 		return commandArgvLine(in)
@@ -3874,6 +3879,7 @@ func commandLine(in *input) (string, string) {
 		if cmd, why = in.commandWordsLine(cmd); why != "" {
 			return "", why
 		}
+		cmd = "exec " + cmd
 	}
 	if in.has("chdir") {
 		cmd = "cd " + shellQuote(in.str("chdir")) + " && " + cmd
@@ -3920,6 +3926,9 @@ func commandArgvLine(in *input) (string, string) {
 		words = append(words, shellQuote(w))
 	}
 	line := strings.Join(words, " ")
+	if in.mod == "command" {
+		line = "exec " + line
+	}
 	if in.has("chdir") {
 		line = "cd " + shellQuote(in.str("chdir")) + " && " + line
 	}

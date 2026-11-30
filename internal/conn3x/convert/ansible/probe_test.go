@@ -232,12 +232,12 @@ func TestRoleProbeAfterChanges(t *testing.T) {
 	}
 	hcl := string(res.Files["main.circuit.hcl"])
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`probe "php" \{\n    command = "which php"\n  \}`),
+		regexp.MustCompile(`probe "php" \{\n    command = "exec which php"\n  \}`),
 		regexp.MustCompile(`probe "conf" \{\n    command = "\[ -e '/etc/app.conf' \] \|\| \[ -L '/etc/app.conf' \]"\n  \}`),
-		regexp.MustCompile(`only_if gates this command.*\n  step "gated_build" \{\n    when    = var.flag\n    only_if = data.conn3x_command.n_\d+__php\[each.key\].exit_code != 0\n    command \{\n      command = "/usr/local/bin/build"\n    \}`),
+		regexp.MustCompile(`only_if gates this command.*\n  step "gated_build" \{\n    when    = var.flag\n    only_if = data.conn3x_command.n_\d+__php\[each.key\].exit_code != 0\n    command \{\n      command = "exec /usr/local/bin/build"\n    \}`),
 		regexp.MustCompile(`step "guarded_build" \{\n    when    = local.os_family\[each.key\] == "debian"\n    only_if = data.conn3x_command.n_\d+__php\[each.key\].exit_code != 0\n`),
 		regexp.MustCompile(`only_if = \(!\(data.conn3x_command.n_\d+__conf\[each.key\].exit_code == 0\)\) \|\| \(var.flag\)`),
-		regexp.MustCompile(`triggers runs this command.*\n  step "format_it" \{\n    command \{\n      command  = "mkswap /swapfile"\n      triggers = \[conn3x_command.n_\d+__make_it\[each.key\].revision\]`),
+		regexp.MustCompile(`triggers runs this command.*\n  step "format_it" \{\n    command \{\n      command  = "exec mkswap /swapfile"\n      triggers = \[conn3x_command.n_\d+__make_it\[each.key\].revision\]`),
 	} {
 		if !want.MatchString(hcl) {
 			t.Errorf("missing %s:\n%s", want, hcl)
