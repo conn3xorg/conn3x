@@ -538,12 +538,36 @@ func (p *Provider) applyStep(ctx context.Context, rt resourceType, req providers
 	if req.TypeName == "conn3x_service_action" && p.onlySkipped(req) {
 		resp.NewState = req.PlannedState // see onlySkipped: nothing it watches ran
 	} else {
-		resp = rt.apply(ctx, req)
+		resp = p.applyRetrying(ctx, rt, req, named)
 	}
 	resp.NewState = applyRevision(req.PlannedState, resp.NewState)
 	p.minted(req.PlannedState, resp.NewState)
 	resp.NewState = applyBackupFile(req.PriorState, resp.NewState)
 	resp.Diagnostics = locateApplyErrors(rt.schema().Block, resp.Diagnostics)
+	return resp
+}
+
+// applyRetrying applies a step, and, while it fails, again, up to its
+// retry attempts with its retry delay between tries, as Ansible's until,
+// retries and delay do. Each try starts from the same plan: a step whose
+// first try changed part of the host converges from there, and a command
+// runs again, as Ansible's does.
+func (p *Provider) applyRetrying(ctx context.Context, rt resourceType, req providers.ApplyResourceChangeRequest, named cty.Value) providers.ApplyResourceChangeResponse {
+	attempts, delay, _ := stepRetry(priorSSH(named)) // validate already refused a bad one
+	resp := rt.apply(ctx, req)
+	for try := 1; try < attempts && resp.Diagnostics.HasErrors(); try++ {
+		log.Printf("[WARN] conn3x: %s try %d of %d failed: %s; trying again in %s", req.TypeName, try, attempts, resp.Diagnostics.Err(), delay)
+		select {
+		case <-ctx.Done():
+			return resp
+		case <-time.After(delay):
+		}
+		resp = rt.apply(ctx, req)
+	}
+	if attempts > 1 && resp.Diagnostics.HasErrors() {
+		resp.Diagnostics = resp.Diagnostics.Append(tfdiags.Sourceless(tfdiags.Warning, "Step failed every try",
+			fmt.Sprintf("The step failed %d times, %s apart, and the error above is from the last try.", attempts, delay)))
+	}
 	return resp
 }
 

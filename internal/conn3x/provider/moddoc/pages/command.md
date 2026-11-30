@@ -24,6 +24,21 @@ step "swap" {
 }
 ```
 
+Try a download up to six times, ten seconds apart, before the apply fails:
+
+```hcl
+step "epel_key" {
+  retry {
+    attempts = 6
+    delay    = "10s"
+  }
+  command {
+    command = "curl -fsSLo /etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-10 https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-10"
+    creates = "/etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-10"
+  }
+}
+```
+
 Run a command again whenever a value changes:
 
 ```hcl
@@ -117,6 +132,8 @@ circuit "web" {
 **With only_if.** A step's [`only_if`](/reference/circuits/steps#only_if) decides at apply whether the command may run. It doesn't make it run: a command that already ran doesn't run again because `only_if` is true again. It runs when a command step always runs, when it's created, when its guards stop holding, or when `command` or `triggers` changes. So if it should run again once what it did is undone, give it a guard that sees that, such as `creates` above. While `only_if` is false it doesn't run at all, guards or not.
 
 **Changes.** Changing `command`, `user`, `stdin_wo`, `creates`, `removes`, `unless` or `triggers` runs the command again, subject to its guards.
+
+**With retry.** Each try runs the command again, as Ansible's `until` does, after checking the guards once more. A command that did part of its work before it failed starts over, so give it a guard or make it safe to repeat.
 
 **Output.** `stdout` and `stderr` keep the output of the last run, up to 4 KiB each. Both are sensitive, so the plan doesn't print them.
 

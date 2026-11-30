@@ -1,0 +1,33 @@
+circuit "retry" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  # Fails on its first two tries, like a download from a mirror that's
+  # still coming up, and succeeds on the third.
+  step "flaky" {
+    retry {
+      attempts = 3
+      delay    = "1s"
+    }
+    command {
+      command = "echo x >> /var/tmp/flaky.tries && test $(wc -l < /var/tmp/flaky.tries) -ge 3"
+    }
+  }
+{{if .Broken}}
+  step "broken" {
+    retry {
+      attempts = 3
+      delay    = "2s"
+    }
+    command {
+      command = "echo x >> /var/tmp/broken.tries && false"
+    }
+  }
+{{end}}
+}

@@ -102,6 +102,16 @@ func connectionBlock() *configschema.NestedBlock {
 					Optional:    true,
 					Description: "File holding the sudo password, when sudo needs one. The password itself never goes into configuration or state.",
 				},
+				"retry_attempts": {
+					Type:        cty.Number,
+					Optional:    true,
+					Description: "Set by the circuit from the step's retry block: how many times an apply tries the step before it fails. Plans never retry. Defaults to 1.",
+				},
+				"retry_delay": {
+					Type:        cty.String,
+					Optional:    true,
+					Description: "Set by the circuit from the step's retry block: how long to wait after a failed try before the next. Defaults to \"5s\".",
+				},
 			},
 		},
 	}
@@ -771,7 +781,39 @@ func validateSSH(cfg cty.Value) tfdiags.Diagnostics {
 				cty.GetAttrPath("ssh").GetAttr("timeout")))
 		}
 	}
+	if _, _, err := stepRetry(conn); err != nil {
+		diags = diags.Append(tfdiags.AttributeValue(tfdiags.Error, "Invalid retry", err.Error(), cty.GetAttrPath("ssh")))
+	}
 	return diags
+}
+
+// defaultRetryDelay is Ansible's delay default, so a converted retries
+// without delay waits as long as it did.
+const defaultRetryDelay = 5 * time.Second
+
+// stepRetry is how many tries an apply gives a step, and the wait between
+// them, from its ssh block's retry_attempts and retry_delay. A value not
+// known yet counts as unset.
+func stepRetry(conn cty.Value) (int, time.Duration, error) {
+	attempts, delay := 1, defaultRetryDelay
+	if conn.IsNull() || !conn.IsKnown() || !conn.Type().IsObjectType() {
+		return attempts, delay, nil
+	}
+	if v := optional(conn, "retry_attempts"); known(v) && v.Type() == cty.Number {
+		n, acc := v.AsBigFloat().Int64()
+		if acc != big.Exact || n < 1 {
+			return attempts, delay, fmt.Errorf("retry attempts must be a whole number of at least 1, not %s", v.AsBigFloat().Text('g', -1))
+		}
+		attempts = int(n)
+	}
+	if v := optional(conn, "retry_delay"); known(v) && v.Type() == cty.String {
+		d, err := time.ParseDuration(v.AsString())
+		if err != nil || d < 0 {
+			return attempts, delay, fmt.Errorf("retry delay must be a duration such as \"10s\", not %q", v.AsString())
+		}
+		delay = d
+	}
+	return attempts, delay, nil
 }
 
 // planID is a host resource's id: the host, its port when that isn't 22, then

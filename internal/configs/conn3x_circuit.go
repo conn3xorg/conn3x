@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -332,6 +333,17 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 			})
 			return nil, nil, diags
 		}
+		for _, name := range []string{"retry_attempts", "retry_delay"} {
+			if attr, ok := body.Attributes[name]; ok {
+				diags = append(diags, &hcl.Diagnostic{
+					Severity: hcl.DiagError,
+					Summary:  "Unexpected " + name + " in a circuit's ssh block",
+					Detail:   "A step retries with a retry block of its own, such as retry { attempts = 3, delay = \"10s\" }, not through the circuit's ssh block.",
+					Subject:  attr.SrcRange.Ptr(),
+				})
+				return nil, nil, diags
+			}
+		}
 		sshAttrs = body.Attributes
 	}
 
@@ -563,16 +575,19 @@ func lowerStep(circuit string, step *hcl.Block, hosts hcl.Expression, sshAttrs h
 			diags = append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError,
 				Summary:  "Unsupported argument in step",
-				Detail:   fmt.Sprintf("A step takes only for_each, when, only_if, run_once, on, depends_on, notify, import, one module block and a lifecycle block, not %q.", attrName),
+				Detail:   fmt.Sprintf("A step takes only for_each, when, only_if, run_once, on, depends_on, notify, import, one module block, a retry block and a lifecycle block, not %q.", attrName),
 				Subject:  &rng,
 			})
 		}
 	}
-	var modules, lifecycles hclsyntax.Blocks
+	var modules, lifecycles, retries hclsyntax.Blocks
 	for _, block := range body.Blocks {
-		if block.Type == "lifecycle" {
+		switch block.Type {
+		case "lifecycle":
 			lifecycles = append(lifecycles, block)
-		} else {
+		case "retry":
+			retries = append(retries, block)
+		default:
 			modules = append(modules, block)
 		}
 	}
@@ -587,7 +602,7 @@ func lowerStep(circuit string, step *hcl.Block, hosts hcl.Expression, sshAttrs h
 			diags = append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError,
 				Summary:  "Unsupported block in step",
-				Detail:   fmt.Sprintf("A step takes only for_each, when, only_if, run_once, on, depends_on, notify, import, one module block and a lifecycle block, not %q.", block.Type),
+				Detail:   fmt.Sprintf("A step takes only for_each, when, only_if, run_once, on, depends_on, notify, import, one module block, a retry block and a lifecycle block, not %q.", block.Type),
 				Subject:  &rng,
 			})
 		}
@@ -673,6 +688,13 @@ func lowerStep(circuit string, step *hcl.Block, hosts hcl.Expression, sshAttrs h
 		}
 		ssh = block
 	}
+	if len(retries) > 0 {
+		retryDiags := stepRetry(ssh, retries)
+		diags = append(diags, retryDiags...)
+		if retryDiags.HasErrors() {
+			return nil, nil, diags
+		}
+	}
 	if a, ok := moduleAttrs["only_if"]; ok {
 		return nil, nil, append(diags, &hcl.Diagnostic{
 			Severity: hcl.DiagError,
@@ -747,7 +769,7 @@ var hostOverrides = []string{"user", "port", "private_key_file", "host_key", "ju
 // sshOnly are the ssh settings a host object can't set. Naming one in a host
 // object is an error, because it would otherwise do nothing; any other field
 // is the user's own data, read with each.value.
-var sshOnly = []string{"host", "controller", "ssh_config_file", "proxy_command", "known_hosts_file", "become", "become_password_file", "agent", "timeout", "confirm_after", "container_engine", "kube_namespace", "kube_context"}
+var sshOnly = []string{"host", "controller", "ssh_config_file", "proxy_command", "known_hosts_file", "become", "become_password_file", "agent", "timeout", "confirm_after", "container_engine", "kube_namespace", "kube_context", "retry_attempts", "retry_delay"}
 
 // Conn3xSSHSettings lists every ssh setting circuits know about, so the
 // provider can check it against its schema.
@@ -1197,7 +1219,7 @@ func warnOnConflictingEdits(steps hcl.Blocks) hcl.Diagnostics {
 		}
 		var module *hclsyntax.Block
 		for _, b := range body.Blocks {
-			if b.Type != "lifecycle" {
+			if b.Type != "lifecycle" && b.Type != "retry" {
 				if module != nil {
 					module = nil
 					break
@@ -1479,4 +1501,50 @@ func ownerClash(steps hcl.Blocks, module string) hcl.Diagnostics {
 		}
 	}
 	return diags
+}
+
+var retrySchema = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "attempts", Required: true}, {Name: "delay"}}}
+
+// stepRetry puts a step's retry block on its ssh block, as retry_attempts
+// and retry_delay, which the provider reads at apply: every module gets it
+// that way. attempts counts every try, the first included, so Ansible's
+// retries: 5 is attempts = 6. Values known here are checked here; the
+// provider checks the rest.
+func stepRetry(ssh *hclsyntax.Block, retries hclsyntax.Blocks) hcl.Diagnostics {
+	if len(retries) > 1 {
+		return hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Duplicate retry block",
+			Detail: "A step has one retry block.", Subject: retries[1].TypeRange.Ptr()}}
+	}
+	content, diags := retries[0].Body.Content(retrySchema)
+	if diags.HasErrors() {
+		return diags
+	}
+	bad := func(a *hcl.Attribute, summary, detail string) hcl.Diagnostics {
+		return append(diags, &hcl.Diagnostic{Severity: hcl.DiagError, Summary: summary, Detail: detail, Subject: a.Expr.Range().Ptr()})
+	}
+	if a := content.Attributes["attempts"]; a != nil {
+		if v, vd := a.Expr.Value(nil); !vd.HasErrors() && v.IsWhollyKnown() &&
+			(v.Type() != cty.Number || v.IsNull() || !v.AsBigFloat().IsInt() || v.AsBigFloat().Sign() <= 0) {
+			return bad(a, "Invalid retry attempts", "attempts is how many times an apply tries the step, the first try included: a whole number of at least 1.")
+		}
+	}
+	if a := content.Attributes["delay"]; a != nil {
+		if v, vd := a.Expr.Value(nil); !vd.HasErrors() && v.IsWhollyKnown() {
+			if d, err := time.ParseDuration(stringOrEmpty(v)); err != nil || d < 0 {
+				return bad(a, "Invalid retry delay", "delay is how long to wait between tries, as a duration such as \"10s\" or \"1m\".")
+			}
+		}
+	}
+	for name, a := range content.Attributes {
+		ssh.Body.Attributes["retry_"+name] = &hclsyntax.Attribute{Name: "retry_" + name, Expr: a.Expr.(hclsyntax.Expression), SrcRange: a.Range, NameRange: a.NameRange}
+	}
+	return diags
+}
+
+// stringOrEmpty is v as a string, or "" for anything else.
+func stringOrEmpty(v cty.Value) string {
+	if v.Type() != cty.String || v.IsNull() {
+		return ""
+	}
+	return v.AsString()
 }

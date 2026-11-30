@@ -139,6 +139,7 @@ func page(name, rt string, b *configschema.Block) string {
 	if _, gated := b.Attributes["only_if"]; gated {
 		fmt.Fprintf(&out, onlyIfSection, name)
 	}
+	fmt.Fprintf(&out, retrySection, name)
 	fmt.Fprintf(&out, "A step lowers to the `%s` resource, one instance per host, and connects with its circuit's `ssh` block.\n", rt)
 	return out.String()
 }
@@ -152,6 +153,15 @@ const onlyIfSection = "## Deciding at apply\n\n" +
 	"records `skipped = true` and manages nothing until `only_if` is true again. " +
 	"While the answer isn't known, the plan shows the step as one that may change. " +
 	"See [Steps that depend on what an earlier step found](/reference/circuits/steps#steps-that-depend-on-what-an-earlier-step-found).\n\n"
+
+// retrySection is on every module's page: any step takes a retry block.
+const retrySection = "## Retrying\n\n" +
+	"A `%s` step takes a `retry` block beside its module block. When an apply fails, Conn3x tries the step again, up to `attempts` times in all, " +
+	"waiting `delay` (default `\"5s\"`) between tries; the first success ends it, and the error from the last try fails the apply. " +
+	"Use it for what fails now and then and works on the next try, such as a download from a busy mirror. Plans never retry. " +
+	"`attempts` counts the first try, so Ansible's `retries: 5` is `attempts = 6`. " +
+	"The plan shows the setting as `retry_attempts` and `retry_delay` in the step's `ssh` block.\n\n" +
+	"```hcl\nretry {\n  attempts = 6\n  delay    = \"10s\"\n}\n```\n\n"
 
 func sortedAttrs(b *configschema.Block) []string {
 	names := make([]string, 0, len(b.Attributes))
