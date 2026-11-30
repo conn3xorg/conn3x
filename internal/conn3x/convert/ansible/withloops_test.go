@@ -101,6 +101,9 @@ func TestWithLoopReasons(t *testing.T) {
 			"loops over ports, a list from vars/Debian.yml, and the converter loops over a list from vars/ only when its items are plain values"},
 		"unknown": {map[string]string{"tasks/main.yml": "- file: {path: \"{{ item }}\", state: directory}\n  with_items: \"{{ dirs }}\"\n"},
 			"uses a loop over a variable"},
+		// default([]) is a no-op only for a list the role always defines.
+		"default over an unset name": {map[string]string{"tasks/main.yml": "- package: {name: \"{{ item }}\"}\n  with_items: \"{{ extra_pkgs | default([]) }}\"\n"},
+			"loops over extra_pkgs through default([])"},
 		"subelements register": {map[string]string{"tasks/main.yml": "- find: {paths: /etc}\n  register: confs\n- file: {path: \"{{ item.1.path }}\", state: absent}\n  with_subelements:\n    - \"{{ confs.results }}\"\n    - files\n"},
 			"loops over confs.results, which tasks/main.yml line 1 registers"},
 		"subelements": {map[string]string{"defaults/main.yml": "users: []\n", "tasks/main.yml": "- file: {path: \"{{ item.1 }}\", state: directory}\n  with_subelements:\n    - \"{{ users }}\"\n    - dirs\n"},
