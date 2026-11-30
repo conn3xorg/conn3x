@@ -30,3 +30,5 @@ Then run `conn3x init` and `conn3x apply`.
 | `app_user` | `"app"` |
 | `app_port` | `8080` |
 | `app_greeting` | `"Hello from a role"` |
+
+OpenTofu stores every string in Unicode NFC, so a value you pass with `e` followed by U+0301 reaches the host as `é`, U+00E9, where Ansible writes it as given.

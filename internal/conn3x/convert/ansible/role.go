@@ -1389,6 +1389,8 @@ func readme(base, name string, review int, order []string, defaults map[string]*
 		}
 		fmt.Fprintf(&b, "| `%s` | `%s` |\n", k, strings.ReplaceAll(v, "|", `\|`))
 	}
+	// The converter refuses the role's own text that isn't NFC; a caller's can't be caught (#1550).
+	b.WriteString("\nOpenTofu stores every string in Unicode NFC, so a value you pass with `e` followed by U+0301 reaches the host as `é`, U+00E9, where Ansible writes it as given.\n")
 	return []byte(b.String())
 }
 

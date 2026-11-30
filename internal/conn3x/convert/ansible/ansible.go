@@ -20,6 +20,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/opentofu/opentofu/internal/configs"
+	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
 )
 
@@ -2321,6 +2322,10 @@ func moduleOf(t map[string]*yaml.Node) (string, map[string]*yaml.Node) {
 
 // YAML helpers.
 
+// notNFC is why the converter refuses text that isn't Unicode NFC. Ansible
+// writes text as given, and cty, under every OpenTofu string, composes it.
+const notNFC = "has text that isn't in Unicode NFC, such as e followed by U+0301, which OpenTofu would write composed, as U+00E9, where Ansible writes it as given; compose it and convert again"
+
 // vaultMark stands in for a value encrypted with Ansible Vault, which the
 // converter can't read. It's a Jinja expression nothing fills in, so whatever
 // uses the value stays for review, and the ciphertext isn't taken for text.
@@ -2329,6 +2334,7 @@ const vaultMark = "{{ encrypted with Ansible Vault }}"
 // parse reads YAML for the converter: every file it converts goes through
 // here. A NUL byte is refused, since the converter marks its own references
 // with them inside strings and must be able to tell those from the input.
+// So is text that isn't Unicode NFC, which OpenTofu would change (notNFC).
 func parse(src []byte, doc *yaml.Node) error {
 	if err := yaml.Unmarshal(src, doc); err != nil {
 		return err
@@ -2339,6 +2345,9 @@ func parse(src []byte, doc *yaml.Node) error {
 func vet(n *yaml.Node) error {
 	if strings.Contains(n.Value, "\x00") {
 		return fmt.Errorf("line %d has a NUL byte, which the converter doesn't accept anywhere in a file it reads", n.Line)
+	}
+	if !norm.NFC.IsNormalString(n.Value) {
+		return fmt.Errorf("line %d %s", n.Line, notNFC)
 	}
 	if n.Kind == yaml.ScalarNode && strings.HasPrefix(n.Tag, "!vault") {
 		n.Value = vaultMark

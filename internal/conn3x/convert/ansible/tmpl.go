@@ -17,6 +17,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
+	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
 )
 
@@ -71,6 +72,8 @@ func (in *input) template(p string) (source, vars, why string) {
 	switch {
 	case !utf8.ValidString(text):
 		return "", "", "isn't UTF-8 text"
+	case !norm.NFC.IsNormalString(text):
+		return "", "", notNFC
 	case strings.Contains(text, "\r"):
 		return "", "", "has Windows line endings, which Ansible writes as \\n"
 	case strings.HasPrefix(text, "#jinja2:"):

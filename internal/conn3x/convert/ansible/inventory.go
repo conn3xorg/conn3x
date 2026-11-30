@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	shellwords "github.com/mattn/go-shellwords"
+	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
 )
 
@@ -44,6 +45,9 @@ func ReadInventory(path string) (*Inventory, error) {
 	// An INI file doesn't go through parse, so the NUL check is repeated here.
 	if strings.Contains(string(src), "\x00") {
 		return nil, fmt.Errorf("%s has a NUL byte, which the converter doesn't accept anywhere in a file it reads", path)
+	}
+	if !norm.NFC.IsNormalString(string(src)) {
+		return nil, fmt.Errorf("%s %s", path, notNFC)
 	}
 	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}}
 	if strings.HasSuffix(path, ".yml") || strings.HasSuffix(path, ".yaml") {
