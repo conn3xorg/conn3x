@@ -97,3 +97,8 @@
   template:
     src: nginx.conf.j2
     dest: /tmp/jinja/nginx.conf
+
+- name: Version tests
+  template:
+    src: version.j2
+    dest: /tmp/jinja/version

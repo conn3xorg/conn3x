@@ -319,6 +319,16 @@ variable "nginx_log_format" {
   }
 }
 
+variable "jinja_version" {
+  type        = string
+  default     = "3.12.2"
+  description = "From the role's defaults/main.yml."
+  validation {
+    condition     = can(regex("^[0-9]{1,100}(?:\\.[0-9]{1,100})*$", var.jinja_version))
+    error_message = "jinja_version must be numbers of up to 100 digits separated by dots, such as 3.12.2: Ansible's version test compares it, and Conn3x compares only that form the same way."
+  }
+}
+
 variable "jinja_cpu_note" {
   type        = string
   default     = null

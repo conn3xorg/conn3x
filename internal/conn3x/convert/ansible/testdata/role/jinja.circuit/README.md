@@ -69,6 +69,7 @@ Then run `conn3x init` and `conn3x apply`.
 | `nginx_extra_conf_options` | `""` |
 | `nginx_extra_http_options` | `""` |
 | `nginx_log_format` | `"'$remote_addr - $remote_user [$time_local] \"$request\" '\n'$status $body_bytes_sent \"$http_referer\" '\n'\"$http_user_agent\" \"$http_x_forwarded_for\"'"` |
+| `jinja_version` | `"3.12.2"` |
 
 These take each host's OS family's value from the role's `vars/` unless you set them:
 

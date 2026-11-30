@@ -32,7 +32,7 @@ func TestConvertRoleTemplates(t *testing.T) {
 	roles := filepath.Join(filepath.Dir(here), "..", "..", "internal", "conn3x", "convert", "ansible", "testdata", "role")
 	h := startHost(t, "rocky10")
 	w := newWorkdir(t, "convert_template")
-	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 20 tasks.") {
+	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 21 tasks.") {
 		t.Fatalf("convert:\n%s", out)
 	}
 	b, err := os.ReadFile(filepath.Join(roles, "jinja.cases.json"))
@@ -109,5 +109,10 @@ func TestConvertRoleTemplates(t *testing.T) {
 		if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
 			t.Fatalf("case %s: plan after apply:\n%s", name, out)
 		}
+	}
+	// A version Conn3x can't compare as LooseVersion does stops the plan.
+	w.write(vars{h.port, h.keyFile, h.knownHosts, `  jinja_version = "3.12b"` + "\n"})
+	if out, _ := w.conn3x("plan", "-no-color"); !strings.Contains(out, "jinja_version must be numbers") {
+		t.Fatalf("plan with jinja_version 3.12b:\n%s", out)
 	}
 }

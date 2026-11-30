@@ -946,8 +946,8 @@ func (t *tmplParse) atom(cond string) string {
 var tmplCompare = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*|'[^'\\]*'|"[^"\\]*")\s*(==|!=)\s*([A-Za-z_][A-Za-z0-9_]*|'[^'\\]*'|"[^"\\]*")$`)
 
 // famAtom is an if's test of the text a vars file sets for the hosts at
-// hand, alone or compared with == or != to a string or another such value,
-// worked out now: true or false, which the step passes per family. A value
+// hand, alone, compared with == or != to a string or another such value,
+// or by a version test, worked out now: true or false, which the step passes per family. A value
 // that could be a number, whose truth and equality differ from its
 // text's, or one the caller sets, stays.
 func (t *tmplParse) famAtom(cond string) string {
@@ -967,6 +967,17 @@ func (t *tmplParse) famAtom(cond string) string {
 			return ""
 		}
 		return fmt.Sprint(v != "")
+	}
+	// A version test, as versionWhen reads one, worked out now.
+	if m := versionOf.FindStringSubmatch(cond); m != nil {
+		v, ok := val(m[1])
+		lit, op, args := versionArgs(m[3])
+		if !ok || !args || !looseDotted.MatchString(v) {
+			return ""
+		}
+		c := compareVersions(v, lit)
+		holds := map[string]bool{"==": c == 0, "!=": c != 0, "<": c < 0, "<=": c <= 0, ">": c > 0, ">=": c >= 0}[op]
+		return fmt.Sprint(holds != (m[2] != ""))
 	}
 	m := tmplCompare.FindStringSubmatch(cond)
 	if m == nil {

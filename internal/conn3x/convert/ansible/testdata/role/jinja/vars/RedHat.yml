@@ -9,3 +9,4 @@ nginx_mime_file_path: /etc/nginx/mime.types
 nginx_pidfile: /var/run/nginx.pid
 nginx_vhost_path: /etc/nginx/conf.d
 __nginx_user: "nginx"
+jinja_fam_version: "8.0"

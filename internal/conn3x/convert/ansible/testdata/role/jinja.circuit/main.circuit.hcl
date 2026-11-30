@@ -201,6 +201,7 @@ circuit "jinja" {
       source      = "${path.module}/templates/family.tftpl"
       destination = "/tmp/jinja/family"
       vars = {
+        if_12       = { debian = true, redhat = false }[local.os_family[each.key]]
         if_3        = { debian = true, redhat = false }[local.os_family[each.key]]
         if_6        = { debian = true, redhat = false }[local.os_family[each.key]]
         if_9        = { debian = (true) && (!(true)), redhat = (true) && (!(false)) }[local.os_family[each.key]]
@@ -270,6 +271,20 @@ circuit "jinja" {
         nginx_vhost_path                    = { debian = "/etc/nginx/sites-enabled", redhat = "/etc/nginx/conf.d" }[local.os_family[each.key]]
         nginx_worker_connections            = var.nginx_worker_connections
         nginx_worker_processes              = var.nginx_worker_processes != null ? var.nginx_worker_processes : "\"${nonsensitive(chomp(data.conn3x_command.ansible_processor_vcpus[each.key].stdout))}\""
+      }
+    }
+  }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "version_tests" {
+    template {
+      source      = "${path.module}/templates/version.tftpl"
+      destination = "/tmp/jinja/version"
+      vars = {
+        if_1  = concat([for d in concat([for i, c in split(".", var.jinja_version) : tonumber(c) - [3, 12, 10][i] if i < 3], [length(split(".", var.jinja_version)) - 3]) : d if d != 0], [0])[0] >= 0
+        if_12 = (!(concat([for d in concat([for i, c in split(".", var.jinja_version) : tonumber(c) - [1, 4][i] if i < 2], [length(split(".", var.jinja_version)) - 2]) : d if d != 0], [0])[0] <= 0)) && (var.jinja_name == "web")
+        if_6  = concat([for d in concat([for i, c in split(".", var.jinja_version) : tonumber(c) - [4, 1][i] if i < 2], [length(split(".", var.jinja_version)) - 2]) : d if d != 0], [0])[0] < 0
+        if_9  = (concat([for d in concat([for i, c in split(".", var.jinja_version) : tonumber(c) - [3, 12][i] if i < 2], [length(split(".", var.jinja_version)) - 2]) : d if d != 0], [0])[0] == 0) || (concat([for d in concat([for i, c in split(".", var.jinja_version) : tonumber(c) - [3, 12, 0][i] if i < 3], [length(split(".", var.jinja_version)) - 3]) : d if d != 0], [0])[0] == 0)
       }
     }
   }

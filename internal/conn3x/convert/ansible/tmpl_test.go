@@ -31,7 +31,7 @@ import (
 // testdata/role/README.md for how they were made).
 func TestTemplateMatchesAnsible(t *testing.T) {
 	res := goldenRole(t, "jinja")
-	if res.Converted != 20 || len(res.Review) != 0 {
+	if res.Converted != 21 || len(res.Review) != 0 {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 	dir := t.TempDir()
@@ -81,7 +81,7 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 	if err := json.Unmarshal(b, &cases); err != nil {
 		t.Fatal(err)
 	}
-	fns := map[string]function.Function{"length": funcs.LengthFunc, "contains": stdlib.ContainsFunc, "lower": stdlib.LowerFunc, "sha1": funcs.Sha1Func, "join": stdlib.JoinFunc, "split": stdlib.SplitFunc, "replace": funcs.ReplaceFunc, "chomp": stdlib.ChompFunc, "nonsensitive": funcs.NonsensitiveFunc}
+	fns := map[string]function.Function{"concat": stdlib.ConcatFunc, "tonumber": funcs.MakeToFunc(cty.Number), "length": funcs.LengthFunc, "contains": stdlib.ContainsFunc, "lower": stdlib.LowerFunc, "sha1": funcs.Sha1Func, "join": stdlib.JoinFunc, "split": stdlib.SplitFunc, "replace": funcs.ReplaceFunc, "chomp": stdlib.ChompFunc, "nonsensitive": funcs.NonsensitiveFunc}
 	// The goldens set processor_vcpus to 6; the probe prints it, as stdout
 	// is, sensitive.
 	data := cty.ObjectVal(map[string]cty.Value{"conn3x_command": cty.ObjectVal(map[string]cty.Value{
@@ -123,7 +123,7 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 			}
 		}
 	}
-	if len(steps) != 16 {
+	if len(steps) != 17 {
 		t.Fatalf("found %d template steps", len(steps))
 	}
 }
@@ -348,7 +348,7 @@ func TestIndentSeparators(t *testing.T) {
 	if cond == nil {
 		t.Fatal("no validation on jinja_text")
 	}
-	fns := map[string]function.Function{"length": funcs.LengthFunc, "regexall": stdlib.RegexAllFunc}
+	fns := map[string]function.Function{"concat": stdlib.ConcatFunc, "tonumber": funcs.MakeToFunc(cty.Number), "length": funcs.LengthFunc, "regexall": stdlib.RegexAllFunc}
 	for v, ok := range map[string]bool{
 		"a\nb\tc é": true, "": true,
 		"a\rb": false, "a\r\nb": false, "a\vb": false, "a\fb": false, "a\x1cb": false, "a\x1db": false,

@@ -135,6 +135,9 @@ type role struct {
 	// lineSeps are the text defaults a template indents, which Jinja
 	// splits at every line separator Python's splitlines knows.
 	lineSeps map[string]bool
+	// versions are the text defaults a version test reads, which have to
+	// be numbers and dots for the step's compare to be LooseVersion's.
+	versions map[string]bool
 	// probes are the register names of probes converted to data sources,
 	// and probeBlocks those blocks, written after the circuit.
 	probes      map[string]*probe
@@ -616,6 +619,11 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			v := b.Body().AppendNewBlock("validation", nil).Body()
 			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(guard+`length(regexall("[\\r\\v\\f\\x1c-\\x1e\\x{85}\\x{2028}\\x{2029}]", var.%s)) == 0`, k)))
 			v.SetAttributeValue("error_message", cty.StringVal(k+" can't have a line separator other than \\n, such as \\r: a template indents it, and Jinja's indent starts a line at each of them, which Conn3x doesn't."))
+		}
+		if r.versions[k] {
+			v := b.Body().AppendNewBlock("validation", nil).Body()
+			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`can(regex(%s, var.%s))`, hclString(looseDotted.String()), k)))
+			v.SetAttributeValue("error_message", cty.StringVal(k+" must be numbers of up to 100 digits separated by dots, such as 3.12.2: Ansible's version test compares it, and Conn3x compares only that form the same way."))
 		}
 		if r.handlerState[k] {
 			v := b.Body().AppendNewBlock("validation", nil).Body()
@@ -1430,6 +1438,12 @@ func (r *role) whenUses(cond string) {
 		if _, ok := r.lists[m[1]]; ok {
 			r.listUsed[m[1]] = true
 		}
+	}
+	for _, m := range versionUseRe.FindAllStringSubmatch(cond, -1) {
+		if r.versions == nil {
+			r.versions = map[string]bool{}
+		}
+		r.versions[m[1]] = true
 	}
 }
 

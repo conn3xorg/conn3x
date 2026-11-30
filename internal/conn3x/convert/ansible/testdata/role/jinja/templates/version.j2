@@ -1,0 +1,14 @@
+{% if jinja_version is version('3.12.10', '>=') %}
+new
+{% else %}
+old
+{% endif %}
+{% if jinja_version is version('4.1', '<') %}
+below 4.1
+{% endif %}
+{% if jinja_version is version_compare('3.12', operator='==') or jinja_version is version('3.12.0', 'eq') %}
+three twelve
+{% endif %}
+{% if jinja_version is not version('1.4', 'le') and jinja_name == 'web' %}
+above 1.4
+{% endif %}

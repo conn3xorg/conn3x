@@ -97,3 +97,5 @@ jinja_pools:
   - name: two
     hosts: []
     members: []
+
+jinja_version: "3.12.2"

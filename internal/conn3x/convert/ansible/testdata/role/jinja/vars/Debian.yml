@@ -8,3 +8,4 @@ nginx_mime_file_path: /etc/nginx/mime.types
 nginx_pidfile: /run/nginx.pid
 nginx_vhost_path: /etc/nginx/sites-enabled
 __nginx_user: "www-data"
+jinja_fam_version: "10.6"

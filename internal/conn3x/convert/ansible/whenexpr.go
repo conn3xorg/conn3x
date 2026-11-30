@@ -6,6 +6,7 @@ package ansible
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -16,7 +17,7 @@ import (
 // manager, a list's length or whether a name is defined. "" for any other.
 func (r *role) whenAtom(cond string) string {
 	n := &yaml.Node{Kind: yaml.ScalarNode, Value: cond}
-	for _, f := range []func(*yaml.Node) string{r.boolWhen, packagesWhen, distributionWhen, r.lengthWhen, r.definedWhen} {
+	for _, f := range []func(*yaml.Node) string{r.boolWhen, packagesWhen, distributionWhen, r.lengthWhen, r.definedWhen, r.versionWhen} {
 		if e := f(n); e != "" {
 			return e
 		}
@@ -208,3 +209,98 @@ func dropCheckMode(t map[string]*yaml.Node) string {
 func isCheckMode(v string) bool {
 	return strings.Join(strings.Fields(v), "") == "{{ansible_check_mode}}"
 }
+
+// versionOf is name is version(...), or version_compare, or either
+// negated with is not.
+var versionOf = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) is (not )?version(?:_compare)?\((.*)\)$`)
+
+// looseDotted is the form of version both sides of a version test must
+// have to convert: numbers separated by dots, which LooseVersion
+// (ansible.module_utils.compat.version) reads as a list of ints, compared
+// the Python way. Its other forms mix in text, and an int against text
+// raises in Python 3. 100 digits fit exactly in an HCL number.
+var looseDotted = regexp.MustCompile(`^[0-9]{1,100}(?:\.[0-9]{1,100})*$`)
+
+// versionOps are the operators version_compare takes, as HCL compares.
+var versionOps = map[string]string{"==": "==", "=": "==", "eq": "==", "<": "<", "lt": "<", "<=": "<=", "le": "<=", ">": ">", "gt": ">", ">=": ">=", "ge": ">=", "!=": "!=", "<>": "!=", "ne": "!="}
+
+// versionArgs reads version_compare's arguments (lib/ansible/plugins/test/
+// core.py): the version, then the operator, eq unless given, by position
+// or keyword, and strict=False or version_type='loose', which keep
+// LooseVersion. ok is false for anything else, such as another
+// version_type, a version that isn't a string literal of the looseDotted
+// form, or both strict and version_type, which Ansible refuses.
+func versionArgs(args string) (lit, op string, ok bool) {
+	op = "=="
+	var seen []string
+	keyword := false
+	for i, p := range splitTop(args, ",") {
+		p = strings.TrimSpace(p)
+		key, val, kw := strings.Cut(p, "=")
+		if kw = kw && identifier.MatchString(strings.TrimSpace(key)); kw {
+			key, val = strings.TrimSpace(key), strings.TrimSpace(val)
+		} else if keyword || i > 1 {
+			return "", "", false // a positional after a keyword, or a third
+		} else {
+			key, val = []string{"version", "operator"}[i], p
+		}
+		keyword = keyword || kw
+		if slices.Contains(seen, key) {
+			return "", "", false
+		}
+		seen = append(seen, key)
+		s := tmplLit.FindStringSubmatch(val)
+		switch {
+		case key == "strict" && (val == "False" || val == "false"):
+		case s == nil:
+			return "", "", false
+		case key == "version":
+			lit = s[1] + s[2]
+		case key == "operator":
+			if op, ok = versionOps[s[1]+s[2]]; !ok {
+				return "", "", false
+			}
+		case key == "version_type" && s[1]+s[2] == "loose":
+		default:
+			return "", "", false
+		}
+	}
+	if !looseDotted.MatchString(lit) || slices.Contains(seen, "strict") && slices.Contains(seen, "version_type") {
+		return "", "", false
+	}
+	return lit, op, true
+}
+
+// versionWhen is a version test of a text default, as a compare in HCL
+// that a validation on its variable keeps exact: the first difference
+// between the components, as numbers, or else between their counts, so
+// 1.2 is less than 1.2.0, as LooseVersion has it.
+func (r *role) versionWhen(n *yaml.Node) string {
+	m := versionOf.FindStringSubmatch(n.Value)
+	if m == nil {
+		return ""
+	}
+	d := r.defaults[m[1]]
+	if d == nil || d.boolean || d.number || r.computed[m[1]] != "" || !looseDotted.MatchString(d.value) {
+		return ""
+	}
+	lit, op, ok := versionArgs(m[3])
+	if !ok {
+		return ""
+	}
+	parts := strings.Split(lit, ".")
+	for i, p := range parts {
+		if parts[i] = strings.TrimLeft(p, "0"); parts[i] == "" {
+			parts[i] = "0"
+		}
+	}
+	v := fmt.Sprintf(`split(".", var.%s)`, m[1])
+	e := fmt.Sprintf(`concat([for d in concat([for i, c in %s : tonumber(c) - [%s][i] if i < %d], [length(%s) - %d]) : d if d != 0], [0])[0] %s 0`, v, strings.Join(parts, ", "), len(parts), v, len(parts), op)
+	if m[2] != "" {
+		e = "!(" + e + ")"
+	}
+	return e
+}
+
+// versionUseRe finds the defaults versionWhen compares.
+var versionUseRe = regexp.MustCompile(`split\("\.", var\.([A-Za-z_][A-Za-z0-9_]*)\)`)

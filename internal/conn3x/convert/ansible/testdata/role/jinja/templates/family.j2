@@ -9,3 +9,6 @@ zend_extension={{ jinja_zend }}
 {% if jinja_conf == "/etc/x/conf.d" and not jinja_zend %}
 plain
 {% endif %}
+{% if jinja_fam_version is version('8.4', '>=') %}
+new client
+{% endif %}

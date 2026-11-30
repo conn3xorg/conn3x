@@ -6,7 +6,6 @@ package ansible
 import (
 	"cmp"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -199,13 +198,14 @@ func versionFrom(c int, op string) int {
 
 // compareVersions compares dotted numbers as Python compares the lists
 // LooseVersion splits them into: part by part, and a prefix is smaller.
+// A part is compared without its leading zeros by length, then by digit,
+// so it can be any size, as a Python int can.
 func compareVersions(a, b string) int {
 	as, bs := strings.Split(a, "."), strings.Split(b, ".")
 	for i := 0; i < len(as) && i < len(bs); i++ {
-		x, _ := strconv.Atoi(as[i])
-		y, _ := strconv.Atoi(bs[i])
-		if x != y {
-			return cmp.Compare(x, y)
+		x, y := strings.TrimLeft(as[i], "0"), strings.TrimLeft(bs[i], "0")
+		if c := cmp.Or(cmp.Compare(len(x), len(y)), strings.Compare(x, y)); c != 0 {
+			return c
 		}
 	}
 	return cmp.Compare(len(as), len(bs))
