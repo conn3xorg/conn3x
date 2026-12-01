@@ -493,6 +493,10 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 	}
 
 	handlers := map[string]bool{}
+	// Handlers run in the order written, as Ansible runs them in definition
+	// order: each waits for the handler before it on the same host, so one
+	// that fails, such as a config check, stops the ones after it there.
+	var handlerChain []*Resource
 	for _, h := range content.Blocks.OfType("handler") {
 		hName := h.Labels[0]
 		if !validCircuitName(hName) {
@@ -535,6 +539,10 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 		r, hDiags := lowerHandler(name, h, hosts, sshAttrs, sshRange, notifiers[hName], chain, perHost)
 		diags = append(diags, hDiags...)
 		if r != nil {
+			for _, prev := range handlerChain {
+				r.DependsOn = append(r.DependsOn, waitOn(prev, chainRange(h, perHost)))
+			}
+			handlerChain = chainAfter(handlerChain, r, perHost)
 			resources = append(resources, r)
 		}
 	}

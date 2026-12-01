@@ -597,6 +597,55 @@ func TestCommandHandlerLowersToCommandAction(t *testing.T) {
 	}
 }
 
+// Handlers run in the order written: each waits for the handler before it,
+// so a failed check stops the reload after it. Per host, a handler with
+// when may have no instance on a host, so the next one also waits for the
+// handler before that.
+func TestHandlersRunInTheOrderWritten(t *testing.T) {
+	for strategy, wantThird := range map[string]string{
+		"":                      "conn3x_service_action.web__reload",
+		`strategy = "per_host"`: "conn3x_command_action.web__check,conn3x_service_action.web__reload",
+	} {
+		src := strings.Replace(handlerCircuit, "notify = [handler.restart_nginx]\n  }\n  step \"site\"", "notify = [handler.check, handler.reload, handler.restart_nginx]\n  }\n  step \"site\"", 1)
+		src = strings.Replace(src, "  ssh {\n", "  "+strategy+"\n  ssh {\n", 1)
+		src = strings.Replace(src, `  handler "restart_nginx" {`, `  handler "check" {
+    command {
+      command = "nginx -t"
+    }
+  }
+  handler "reload" {
+    when = true
+    service {
+      name   = "nginx"
+      action = "reload"
+    }
+  }
+  handler "restart_nginx" {`, 1)
+		mod, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": src})
+		if diags.HasErrors() {
+			t.Fatal(diags.Error())
+		}
+		deps := func(addr string) string {
+			var out []string
+			for _, d := range mod.ManagedResources[addr].DependsOn {
+				if s := traversalString(d); s != "conn3x_file.web__site" {
+					out = append(out, s)
+				}
+			}
+			return strings.Join(out, ",")
+		}
+		if got := deps("conn3x_command_action.web__check"); got != "" {
+			t.Errorf("%q: the first handler waits for %s", strategy, got)
+		}
+		if got := deps("conn3x_service_action.web__reload"); got != "conn3x_command_action.web__check" {
+			t.Errorf("%q: the second handler waits for %q", strategy, got)
+		}
+		if got := deps("conn3x_service_action.web__restart_nginx"); got != wantThird {
+			t.Errorf("%q: the third handler waits for %q, want %q", strategy, got, wantThird)
+		}
+	}
+}
+
 func TestCommandHandlerErrors(t *testing.T) {
 	svc := "service {\n      name = \"nginx\"\n    }"
 	for name, tc := range map[string]struct{ block, want string }{

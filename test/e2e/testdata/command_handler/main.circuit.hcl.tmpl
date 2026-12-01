@@ -15,7 +15,13 @@ circuit "app" {
       content   = "/srv/${item.value} *(ro) # {{.Rev}}\n"
       on_remove = "forget"
     }
-    notify = [handler.reexport]
+    notify = [handler.check, handler.reexport]
+  }
+
+  handler "check" {
+    command {
+      command = "if test -e /etc/conn3x-bad; then echo 'bad exports' >&2; exit 1; fi"
+    }
   }
 
   handler "reexport" {

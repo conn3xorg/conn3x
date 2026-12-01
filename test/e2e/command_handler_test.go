@@ -18,8 +18,9 @@ type commandHandlerVars struct {
 // A handler with a command block runs once per host when a step that
 // notifies it changed something, and not otherwise: not on a plan with no
 // changes, and not when an item leaves the step with on_remove = "forget"
-// (#1577). A run that fails fails the apply with the command's output, and
-// runs again on the next apply.
+// (#1577). Handlers run in the order written, so a failing check stops the
+// one after it. A run that fails fails the apply with the command's output,
+// and runs again on the next apply.
 func TestCommandHandler(t *testing.T) {
 	h := startHost(t, "rocky10")
 	w := newWorkdir(t, "command_handler")
@@ -70,6 +71,24 @@ func TestCommandHandler(t *testing.T) {
 	}
 	noChanges("after forgetting b")
 
+	// Handlers run in the order written: a failed check stops the
+	// reexport after it, which runs once the check passes.
+	h.exec("", "touch", "/etc/conn3x-bad")
+	vars.Rev = "2b"
+	w.writeAs("main.circuit.hcl", vars)
+	if out, code := w.conn3x("apply", "-auto-approve", "-no-color"); code == 0 || !strings.Contains(out, "bad exports") {
+		t.Fatalf("a failing check didn't fail the apply (exit %d):\n%s", code, out)
+	}
+	if got := runs(); got != 2 {
+		t.Fatalf("the reexport ran after its check failed: runs = %d", got)
+	}
+	h.exec("", "rm", "/etc/conn3x-bad")
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := runs(); got != 3 {
+		t.Fatalf("runs once the check passed = %d, want 3", got)
+	}
+	noChanges("after the check passed")
+
 	// A failed run fails the apply with its output, and runs again next time.
 	h.exec("", "touch", "/etc/conn3x-fail")
 	vars.Rev = "3"
@@ -78,16 +97,16 @@ func TestCommandHandler(t *testing.T) {
 	if code == 0 || !strings.Contains(out, "command failed with exit status 1") {
 		t.Fatalf("a failing handler didn't fail the apply (exit %d):\n%s", code, out)
 	}
-	if got := runs(); got != 3 {
-		t.Fatalf("runs after the failed apply = %d, want 3", got)
+	if got := runs(); got != 4 {
+		t.Fatalf("runs after the failed apply = %d, want 4", got)
 	}
 	h.exec("", "rm", "/etc/conn3x-fail")
 	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, `conn3x_command_action.app__reexport["box"] is tainted, so it must be replaced`) {
 		t.Fatalf("plan after the failure:\n%s", out)
 	}
 	w.mustConn3x("apply", "-auto-approve", "-no-color")
-	if got := runs(); got != 4 {
-		t.Fatalf("runs after the retry apply = %d, want 4", got)
+	if got := runs(); got != 5 {
+		t.Fatalf("runs after the retry apply = %d, want 5", got)
 	}
 	noChanges("after the handler succeeded")
 }
