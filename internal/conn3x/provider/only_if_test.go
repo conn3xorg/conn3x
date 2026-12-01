@@ -339,11 +339,11 @@ func TestOnlyIfNeverRanSkipHasOwnRevision(t *testing.T) {
 	p := &Provider{}
 	p.ran.skip(a)
 	handler := cty.ObjectVal(map[string]cty.Value{"triggers": cty.MapVal(map[string]cty.Value{"cert": cty.StringVal("")})})
-	if p.onlySkipped(providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(handler.Type()), PlannedState: handler}) {
+	if p.holdBack(providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(handler.Type()), PlannedState: handler}) {
 		t.Fatal("a handler whose triggers hold \"\" was held back by an unrelated skip")
 	}
 	watching := cty.ObjectVal(map[string]cty.Value{"triggers": cty.MapVal(map[string]cty.Value{"step": a})})
-	if !p.onlySkipped(providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(watching.Type()), PlannedState: watching}) {
+	if !p.holdBack(providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(watching.Type()), PlannedState: watching}) {
 		t.Fatal("a handler watching only the skipped step acted")
 	}
 }

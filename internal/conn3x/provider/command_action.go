@@ -35,6 +35,7 @@ func commandActionSchema() providers.Schema {
 					Description: "Variables exported before command runs, such as { PREFIX = \"/usr/local\" }.",
 				},
 				"triggers": {Type: cty.DynamicPseudoType, Optional: true, Description: "Any value; the command runs again whenever it changes."},
+				"handler":  handlerAttr(),
 			},
 			BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
 		},
@@ -56,6 +57,7 @@ func planCommandAction(req providers.PlanResourceChangeRequest) providers.PlanRe
 	}
 	vals := req.ProposedNewState.AsValueMap()
 	vals["id"] = planID(req, "command-action")
+	vals["handler"] = cty.NullVal(cty.Bool) // write-only
 	resp.PlannedState = cty.ObjectVal(vals)
 	resp.RequiresReplace = replaceOnTriggers(req.PriorState, vals["triggers"])
 	return resp

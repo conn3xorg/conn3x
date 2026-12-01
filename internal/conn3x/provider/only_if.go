@@ -315,12 +315,14 @@ func upgradeGated(rt resourceType, req providers.UpgradeResourceStateRequest) pr
 }
 
 // applyLog is what one apply did: the revisions it gave steps that changed
-// their host, and the revisions of steps it skipped. A Provider lives for
+// their host, the revisions of steps it skipped, and the actions it
+// destroyed. A Provider lives for
 // one walk of the graph, so this is one apply's.
 type applyLog struct {
 	mu      sync.Mutex
 	changed map[string]bool
 	skipped map[string]bool
+	removed map[string]bool // actions destroyed, by actionKey
 }
 
 func (l *applyLog) skip(rev cty.Value) {
@@ -352,13 +354,24 @@ func (p *Provider) minted(planned, state cty.Value) {
 	p.ran.changed[rev.AsString()] = true
 }
 
-// onlySkipped reports whether a handler being created, or replaced, in
-// this apply watches nothing that changed its host in it, and at least one
-// step that only_if skipped in it. The plan replaced the handler because
-// that step's revision wasn't known yet; it turned out the step didn't run,
-// so the handler mustn't act. Any other create acts, as it always has:
-// this only holds back an action a skip alone caused.
-func (p *Provider) onlySkipped(req providers.ApplyResourceChangeRequest) bool {
+// holdBack reports whether an action being created, or replaced, in this
+// apply mustn't act, since nothing it watches changed the host in it.
+//
+// One that watches a step only_if skipped, and nothing that changed, is
+// held back: the plan replaced it because that step's revision wasn't known
+// yet, and it turned out the step didn't run.
+//
+// A circuit's handler that's new is held back too unless a step it watches
+// changed in this apply, so adding a handler, or a notify to one, runs
+// nothing until a notifier changes, as in Ansible (#1579). A new notifier
+// changes the host as it's created, so on a circuit's first apply the
+// handler runs. OpenTofu plans an action again at apply, after its
+// notifiers, and sends a replace as a create once it has destroyed the old
+// object, so a plan-time flag can't reach apply; the apply's own record of
+// what changed decides it. A replace, which shows as the same host's action
+// destroyed earlier in this apply, acts as it always has: its triggers
+// changed, or its last run failed and left it tainted.
+func (p *Provider) holdBack(req providers.ApplyResourceChangeRequest) bool {
 	if !req.PriorState.IsNull() || req.PlannedState.IsNull() || !req.PlannedState.Type().HasAttribute("triggers") {
 		return false
 	}
@@ -368,9 +381,6 @@ func (p *Provider) onlySkipped(req providers.ApplyResourceChangeRequest) bool {
 	}
 	p.ran.mu.Lock()
 	defer p.ran.mu.Unlock()
-	if len(p.ran.skipped) == 0 {
-		return false
-	}
 	skipped := false
 	changed := false
 	_ = cty.Walk(triggers, func(_ cty.Path, v cty.Value) (bool, error) {
@@ -381,5 +391,44 @@ func (p *Provider) onlySkipped(req providers.ApplyResourceChangeRequest) bool {
 		skipped = skipped || p.ran.skipped[v.AsString()]
 		return true, nil
 	})
-	return skipped && !changed
+	switch {
+	case changed:
+		return false
+	case skipped:
+		return true
+	}
+	return isHandler(req.Config) && !p.ran.removed[actionKey(req.TypeName, req.PlannedState)]
+}
+
+// isHandler reports whether cfg is an action a circuit's handler lowered to.
+func isHandler(cfg cty.Value) bool {
+	if cfg == cty.NilVal || cfg.IsNull() || !cfg.IsKnown() || !cfg.Type().IsObjectType() || !cfg.Type().HasAttribute("handler") {
+		return false
+	}
+	h := cfg.GetAttr("handler")
+	return h.IsKnown() && !h.IsNull() && h.True()
+}
+
+// actionKey names the host an action acts on. Several handlers on one host
+// share it, so a replace of one lets a new one there act too, as before.
+func actionKey(typeName string, v cty.Value) string {
+	conn := priorSSH(v)
+	if conn.IsNull() {
+		return typeName
+	}
+	return typeName + " " + hostPort(conn)
+}
+
+// remove records an action destroyed in this apply, as a replace does
+// before it creates the new one.
+func (l *applyLog) remove(typeName string, prior cty.Value) {
+	if prior.IsNull() || !prior.IsKnown() {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.removed == nil {
+		l.removed = map[string]bool{}
+	}
+	l.removed[actionKey(typeName, prior)] = true
 }

@@ -513,11 +513,15 @@ func TestHandlerLowersToServiceAction(t *testing.T) {
 		t.Fatal("handler not repeated over hosts")
 	}
 	content, diags := h.Config.Content(&hcl.BodySchema{
-		Attributes: []hcl.AttributeSchema{{Name: "name", Required: true}, {Name: "action"}, {Name: "triggers", Required: true}},
+		Attributes: []hcl.AttributeSchema{{Name: "name", Required: true}, {Name: "action"}, {Name: "triggers", Required: true}, {Name: "handler", Required: true}},
 		Blocks:     []hcl.BlockHeaderSchema{{Type: "ssh"}},
 	})
 	if diags.HasErrors() {
 		t.Fatal(diags.Error())
+	}
+	// A new handler waits for a notifier to change (#1579).
+	if v, _ := content.Attributes["handler"].Expr.Value(nil); !v.RawEquals(cty.True) {
+		t.Fatalf("handler = %#v", v)
 	}
 	var refs []string
 	for _, tr := range content.Attributes["triggers"].Expr.Variables() {
@@ -570,7 +574,7 @@ func TestCommandHandlerLowersToCommandAction(t *testing.T) {
 		t.Fatalf("no command action; have %v", keys(mod.ManagedResources))
 	}
 	content, diags := h.Config.Content(&hcl.BodySchema{
-		Attributes: []hcl.AttributeSchema{{Name: "command", Required: true}, {Name: "user", Required: true}, {Name: "triggers", Required: true}},
+		Attributes: []hcl.AttributeSchema{{Name: "command", Required: true}, {Name: "user", Required: true}, {Name: "triggers", Required: true}, {Name: "handler", Required: true}},
 		Blocks:     []hcl.BlockHeaderSchema{{Type: "ssh"}},
 	})
 	if diags.HasErrors() {

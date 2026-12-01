@@ -1002,6 +1002,13 @@ func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs h
 		SrcRange:  rng,
 		NameRange: rng,
 	}
+	// A new handler then waits for a notifier to change (#1579).
+	attrs["handler"] = &hclsyntax.Attribute{
+		Name:      "handler",
+		Expr:      &hclsyntax.LiteralValueExpr{Val: cty.True, SrcRange: rng},
+		SrcRange:  rng,
+		NameRange: rng,
+	}
 	ssh := sshBlockFor(sshAttrs, sshRange, []string{"value"})
 	if len(retries) > 0 {
 		if retryDiags := stepRetry(ssh, retries); retryDiags.HasErrors() {

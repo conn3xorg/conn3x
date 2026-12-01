@@ -34,6 +34,7 @@ func serviceActionSchema() providers.Schema {
 				"triggers":     {Type: cty.DynamicPseudoType, Optional: true, Description: "Any value; the action runs again whenever it changes."},
 				"serial":       {Type: cty.Bool, Optional: true, Description: "Act on one host at a time, waiting for systemctl to return before the next."},
 				"reset_failed": {Type: cty.Bool, Optional: true, Description: "With action = \"restart\" or \"start\": clear the unit's failed state and start limit first, so a unit that systemd refuses with \"start request repeated too quickly\" starts."},
+				"handler":      handlerAttr(),
 			},
 			BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
 		},
@@ -79,6 +80,7 @@ func planServiceAction(req providers.PlanResourceChangeRequest) providers.PlanRe
 	if vals["action"].IsNull() {
 		vals["action"] = cty.StringVal("restart")
 	}
+	vals["handler"] = cty.NullVal(cty.Bool) // write-only
 	if name := vals["name"]; name.IsNull() {
 		vals["id"] = planID(req, "service-action", "daemon-reload")
 	} else if name.IsKnown() {
@@ -101,6 +103,15 @@ func replaceOnTriggers(prior, now cty.Value) []cty.Path {
 		return []cty.Path{cty.GetAttrPath("triggers")}
 	}
 	return nil
+}
+
+// handlerAttr marks an action a circuit's handler lowered to. It's
+// write-only, so state never holds it and an upgrade shows no change.
+func handlerAttr() *configschema.Attribute {
+	return &configschema.Attribute{
+		Type: cty.Bool, Optional: true, WriteOnly: true,
+		Description: "Set by the circuit for a handler, so leave it unset. When the handler is first created, it runs only if a step it watches changed the host in the same apply.",
+	}
 }
 
 // readServiceAction keeps state as it is: an action has nothing on the

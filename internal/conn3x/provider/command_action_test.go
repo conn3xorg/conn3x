@@ -145,3 +145,61 @@ func TestCommandActionValidate(t *testing.T) {
 		}
 	}
 }
+
+// A new handler runs only if a step it watches changed the host in the same
+// apply (#1579): adding a handler, or a notify to one, to a circuit already
+// applied runs nothing. A replace, which destroys the old one first in the
+// same apply, runs as before, and so does an action that isn't a handler.
+func TestCommandActionNewHandlerWaitsForAChange(t *testing.T) {
+	c := commandTest{newFileTest(t)}
+	log := filepath.Join(c.server.Dir, "runs.log")
+	runs := func() int {
+		b, _ := os.ReadFile(log)
+		return strings.Count(string(b), "ran")
+	}
+	cmd := cty.StringVal("echo ran >> " + log)
+	create := func(p *Provider, triggers, handler cty.Value) {
+		t.Helper()
+		cfg := c.actionObj(map[string]cty.Value{"command": cmd, "triggers": triggers, "handler": handler})
+		plan := planCommandAction(providers.PlanResourceChangeRequest{PriorState: cty.NullVal(cfg.Type()), ProposedNewState: cfg, Config: cfg})
+		resp := p.ApplyResourceChange(ctx, providers.ApplyResourceChangeRequest{TypeName: "conn3x_command_action", PriorState: cty.NullVal(cfg.Type()), PlannedState: plan.PlannedState, Config: cfg})
+		if resp.Diagnostics.HasErrors() {
+			t.Fatal(resp.Diagnostics.Err())
+		}
+	}
+	unchanged := cty.TupleVal([]cty.Value{cty.StringVal("from-an-earlier-apply")})
+
+	// Every trigger was known at plan: nothing it watches changes.
+	create(&Provider{}, unchanged, cty.True)
+	if runs() != 0 {
+		t.Fatalf("a new handler watching unchanged steps ran: runs = %d", runs())
+	}
+
+	// A notifier's revision was unknown at plan, and the apply gave it one.
+	p := &Provider{}
+	step := cty.ObjectVal(map[string]cty.Value{"revision": cty.UnknownVal(cty.String)})
+	applied := cty.ObjectVal(map[string]cty.Value{"revision": cty.StringVal("minted")})
+	p.minted(step, applied)
+	create(p, cty.TupleVal([]cty.Value{unchanged.Index(cty.NumberIntVal(0)), cty.StringVal("minted")}), cty.True)
+	if runs() != 1 {
+		t.Fatalf("a new handler watching a step that changed didn't run: runs = %d", runs())
+	}
+
+	// A replace, such as a tainted handler's retry, destroys the old one
+	// first, then creates it with triggers known: it runs.
+	p = &Provider{}
+	old := c.actionObj(map[string]cty.Value{"id": cty.StringVal("x"), "command": cmd, "triggers": unchanged})
+	if resp := p.ApplyResourceChange(ctx, providers.ApplyResourceChangeRequest{TypeName: "conn3x_command_action", PriorState: old, PlannedState: cty.NullVal(old.Type())}); resp.Diagnostics.HasErrors() {
+		t.Fatal(resp.Diagnostics.Err())
+	}
+	create(p, unchanged, cty.True)
+	if runs() != 2 {
+		t.Fatalf("a replaced handler didn't run: runs = %d", runs())
+	}
+
+	// An action a circuit's handler didn't lower to runs on create.
+	create(&Provider{}, unchanged, cty.NullVal(cty.Bool))
+	if runs() != 3 {
+		t.Fatalf("a new command action that isn't a handler didn't run: runs = %d", runs())
+	}
+}
