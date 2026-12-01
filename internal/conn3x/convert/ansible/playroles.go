@@ -620,42 +620,60 @@ func (c *converter) factsBlock(head *hclwrite.Body) *hclwrite.Block {
 }
 
 // finished is what to wait for so a circuit is done: its last step, which
-// every step before it runs ahead of, and its notified handlers, which
-// Ansible runs before the play's next section. A handler no step notifies
-// has no resource to wait for. Empty when it has no steps.
+// every step before it runs ahead of, and its handlers' runs after it,
+// which Ansible runs before the play's next section: at a flush below the
+// last step, and at the end for those notified after the last flush. A
+// handler with nothing to run for has no resource to wait for. Empty when
+// it has no steps.
 func finished(circuit *hclwrite.Block) string {
 	name := circuit.Labels()[0]
+	types := map[string]string{}
+	for _, blk := range circuit.Body().Blocks() {
+		if blk.Type() == "handler" {
+			types[blk.Labels()[0]] = "conn3x_service_action"
+			if blk.Body().FirstMatchingBlock("command", nil) != nil {
+				types[blk.Labels()[0]] = "conn3x_command_action"
+			}
+		}
+	}
 	last := ""
-	var handlers []string
-	notified := map[string]bool{}
+	var runs []string
+	pending := map[string]bool{}
 	for _, blk := range circuit.Body().Blocks() {
 		switch blk.Type() {
 		case "step":
 			for _, inner := range blk.Body().Blocks() {
 				if t, ok := configs.CircuitStepType(inner.Type()); ok {
 					last = t + "." + name + "__" + blk.Labels()[0]
+					runs = nil
 				}
 			}
 			if n := blk.Body().GetAttribute("notify"); n != nil {
 				for _, ref := range strings.FieldsFunc(string(n.Expr().BuildTokens(nil).Bytes()), func(r rune) bool { return strings.ContainsRune("[], \n", r) }) {
-					notified[strings.TrimPrefix(ref, "handler.")] = true
+					pending[strings.TrimPrefix(ref, "handler.")] = true
 				}
 			}
+		case "flush":
+			for _, h := range circuit.Body().Blocks() {
+				if h.Type() == "handler" && pending[h.Labels()[0]] {
+					runs = append(runs, types[h.Labels()[0]]+"."+name+"__"+h.Labels()[0]+"__"+blk.Labels()[0])
+				}
+			}
+			// With when, a flush passes over some hosts, whose
+			// notifications wait for the end.
+			if blk.Body().GetAttribute("when") == nil {
+				pending = map[string]bool{}
+			}
 		case "handler":
-			if !notified[blk.Labels()[0]] {
-				continue
+			if pending[blk.Labels()[0]] {
+				runs = append(runs, types[blk.Labels()[0]]+"."+name+"__"+blk.Labels()[0])
 			}
-			typ := "conn3x_service_action"
-			if blk.Body().FirstMatchingBlock("command", nil) != nil {
-				typ = "conn3x_command_action"
-			}
-			handlers = append(handlers, typ+"."+name+"__"+blk.Labels()[0])
 		}
 	}
 	if last == "" {
 		return ""
 	}
-	return strings.Join(append([]string{last}, handlers...), ", ")
+	return strings.Join(append([]string{last}, runs...), ", ")
 }
 
 // waitFor makes a circuit's first step wait for addr, so the circuit runs

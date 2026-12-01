@@ -520,9 +520,23 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 	}
 	c.findUnreadRegisters(tasks)
 	var key taskAt // a key task waiting on the repository task after it
+	// Since the last flush: a notifier converted, and one left for review.
+	notified, reviewed := false, false
+	section, flushAt := 0, ""
 	for _, t := range tasks {
 		c.file = t.file
+		// Ansible flushes the handlers at the end of each play section.
+		// The flush matters only with a step from a later section below.
+		if t.section != section && flushAt != "" && (notified || reviewed) {
+			cb.AppendNewline()
+			comment(cb, fmt.Sprintf("Ansible runs the handlers notified so far at the end of %s.", flushAt))
+			cb.AppendNewBlock("flush", []string{unique([]string{"pre_tasks", "tasks"}[section]+"_end", used)})
+			notified, reviewed = false, false
+		}
+		section, flushAt = t.section, t.flushAt
+		notifies := len(listOf(mapping(t.node)["notify"])) > 0
 		if t.reason != "" {
+			reviewed = reviewed || notifies
 			c.role.leftFacts(t.node)
 			c.issue(cb, scalar(mapping(t.node)["name"]), t.node, t.reason)
 			if key.node != nil {
@@ -541,11 +555,19 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 			key = t // settled by the repository task after it
 			continue
 		}
+		if isFlushHandlers(t.node) {
+			c.flushHandlers(cb, t, reviewed, used)
+			notified, reviewed = false, false
+			continue
+		}
 		c.block = t
 		before := c.res.Converted
 		c.task(cb, t.node, become, vars, handlers, used)
 		if c.res.Converted == before {
 			c.role.leftFacts(t.node)
+			reviewed = reviewed || notifies
+		} else {
+			notified = notified || notifies
 		}
 		if key.node != nil {
 			c.settleKey(cb, key, c.res.Converted > before)
@@ -1571,10 +1593,6 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		return
 	}
 	m, ok := modules[mod]
-	if !ok && mod == "meta" && scalar(firstNode(t["meta"], t["ansible.builtin.meta"], t["ansible.legacy.meta"])) == "flush_handlers" {
-		c.issue(body, name, node, flushHandlersWhy)
-		return
-	}
 	if !ok {
 		c.issue(body, name, node, "uses the "+mod+" module, which has no Conn3x equivalent yet")
 		return
@@ -1862,10 +1880,6 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		h, ok := handlers[n]
 		if !ok {
 			c.issue(body, name, node, fmt.Sprintf("notifies %q, which could not be converted", n))
-			return
-		}
-		if h != "" && c.block.flushAt != "" {
-			c.issue(body, name, node, fmt.Sprintf("notifies %q in %s, and Ansible runs that handler at the end of %s, before the steps in the play's later sections, and "+handlerRunsLast+"; to keep the order, write the handler as a service_action step after the last task of %s, whose triggers are the steps there that notify it", n, c.block.flushAt, c.block.flushAt, c.block.flushAt))
 			return
 		}
 		if h != "" {
@@ -2525,14 +2539,57 @@ func seq(n *yaml.Node) []*yaml.Node {
 	return n.Content
 }
 
-// flushHandlersWhy is why meta: flush_handlers stays for review. Ansible
-// runs the handlers notified so far there, in handler order, and again at the
-// end of the play for any notified after; a Conn3x handler lowers to one
-// conn3x_service_action per host that waits for every step in the circuit.
-const flushHandlersWhy = "runs meta: flush_handlers, which runs the handlers notified so far here, before the tasks below it, and " + handlerRunsLast + "; to keep the order, write each flushed handler here as a service_action step whose triggers are the steps above that notify it"
+// isFlushHandlers reports whether a task is meta: flush_handlers.
+func isFlushHandlers(node *yaml.Node) bool {
+	t := mapping(node)
+	return scalar(firstNode(t["meta"], t["ansible.builtin.meta"], t["ansible.legacy.meta"])) == "flush_handlers"
+}
 
-// handlerRunsLast is why a handler can't run where Ansible flushes it.
-const handlerRunsLast = "a Conn3x handler runs once, after every step in the circuit, and no step can wait for one"
+// flushKeys are what meta: flush_handlers may set and become a flush.
+var flushKeys = map[string]bool{"name": true, "meta": true, "ansible.builtin.meta": true, "ansible.legacy.meta": true, "when": true, "tags": true}
+
+// flushHandlers converts meta: flush_handlers into a flush, which runs the
+// handlers notified above it there, as Ansible does, honouring its when.
+// It stays for review below a notifier that did, whose step the flush has
+// to follow, which also covers a notify of a handler that notifies another
+// or of a listen topic: neither converts.
+func (c *converter) flushHandlers(cb *hclwrite.Body, t taskAt, reviewed bool, used map[string]int) {
+	task := mapping(t.node)
+	name := scalar(task["name"])
+	for _, k := range sortedKeys(task) {
+		if !flushKeys[k] {
+			c.issue(cb, name, t.node, "runs meta: flush_handlers with "+k+", which the converter can't translate yet")
+			return
+		}
+	}
+	when := ""
+	switch {
+	case neverTagged(task["tags"]):
+		c.issue(cb, name, t.node, neverReason)
+		return
+	case t.kind != "":
+		c.issue(cb, name, t.node, "runs meta: flush_handlers in a block's "+t.kind+", which Conn3x can't do yet")
+		return
+	case reviewed:
+		c.issue(cb, name, t.node, "runs meta: flush_handlers below a task that notifies a handler and stays for review; write that task's step above this flush, then the flush as flush \"name\" {}, which runs the handlers notified above it there")
+		return
+	case task["when"] != nil:
+		if when = c.handlerWhen(task["when"]); when == "" {
+			c.issue(cb, name, t.node, "runs meta: flush_handlers with a when the converter can't translate yet")
+			return
+		}
+	}
+	label := "flush"
+	if name != "" {
+		label = slug(name)
+	}
+	cb.AppendNewline()
+	fb := cb.AppendNewBlock("flush", []string{unique(label, used)})
+	if when != "" {
+		fb.Body().SetAttributeRaw("when", rawTokens(when))
+	}
+	c.res.Converted++
+}
 
 // markFlushes sets flushAt on each task with a step from a later play
 // section still to come after it. A module that only prints or reads facts
