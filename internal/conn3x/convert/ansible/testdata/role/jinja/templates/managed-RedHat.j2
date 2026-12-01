@@ -1,0 +1,15 @@
+{{ ansible_managed | comment }}
+# {{ ansible_managed }}
+name = {{ jinja_name }}
+{{ ansible_managed | comment('c') }}
+{{ ansible_managed | comment('cblock') }}
+{{ ansible_managed | comment("xml") }}
+{{ ansible_managed | comment(style='erlang') }}
+{{ ansible_managed | comment(decoration='; ') }}
+{{ ansible_managed | comment(decoration='') }}
+{{ ansible_managed | comment('plain', prefix='', postfix='') }}
+{{ ansible_managed | comment(beginning='<<', end='>>', decoration='-- ') }}
+{{ ansible_managed | comment(newline='#', prefix='#') }}
+{{ ansible_managed | comment(newline=' ', decoration='x ') }}
+{%- if jinja_flag %} {{ ansible_managed|comment() }}{% endif %}
+${x} %{y}

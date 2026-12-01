@@ -31,7 +31,7 @@ import (
 // testdata/role/README.md for how they were made).
 func TestTemplateMatchesAnsible(t *testing.T) {
 	res := goldenRole(t, "jinja")
-	if res.Converted != 21 || len(res.Review) != 0 {
+	if res.Converted != 22 || len(res.Review) != 0 {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 	dir := t.TempDir()
@@ -59,17 +59,17 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 			}
 		}
 	}
-	type step struct{ source, name string }
-	steps := map[step]hcl.Expression{}
+	type step struct {
+		name         string
+		source, vars hcl.Expression
+	}
+	var steps []step
 	for _, c := range parseHCL(t, res.Files["main.circuit.hcl"]).Blocks {
 		for _, s := range c.Body.Blocks {
 			for _, tb := range s.Body.Blocks {
-				if tb.Type != "template" {
-					continue
+				if tb.Type == "template" {
+					steps = append(steps, step{s.Labels[0], tb.Body.Attributes["source"].Expr, tb.Body.Attributes["vars"].Expr})
 				}
-				src, _ := tb.Body.Attributes["source"].Expr.(*hclsyntax.TemplateExpr)
-				lit := src.Parts[len(src.Parts)-1].(*hclsyntax.LiteralValueExpr).Val.AsString()
-				steps[step{strings.TrimPrefix(lit, "/"), s.Labels[0]}] = tb.Body.Attributes["vars"].Expr
 			}
 		}
 	}
@@ -106,24 +106,33 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 				t.Fatalf("%s: %s: %s", name, k, err)
 			}
 		}
-		for s, expr := range steps {
-			// family.j2 reads values per family: the goldens have both.
-			fams := map[string]string{"redhat": ""}
-			if s.source == "templates/family.tftpl" {
-				fams["debian"] = ".debian"
-			}
-			for fam, suffix := range fams {
+		for _, s := range steps {
+			// family.j2 reads values per family, and managed-*.j2 is
+			// picked by it: the goldens have both.
+			for _, fam := range []string{"redhat", "debian"} {
 				ctx := &hcl.EvalContext{Variables: map[string]cty.Value{
 					"var":   cty.ObjectVal(vars),
 					"local": cty.ObjectVal(map[string]cty.Value{"os_family": cty.MapVal(map[string]cty.Value{"h": cty.StringVal(fam)})}),
 					"each":  cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("h")}),
+					"path":  cty.ObjectVal(map[string]cty.Value{"module": cty.StringVal("")}),
 					"data":  data,
 				}, Functions: fns}
-				renderMatches(t, tmpl, ctx, expr, name, s.source, s.name, suffix)
+				src, diags := s.source.Value(ctx)
+				if diags.HasErrors() {
+					t.Fatalf("%s: %s", s.name, diags)
+				}
+				source, suffix := strings.TrimPrefix(src.AsString(), "/"), ""
+				switch {
+				case source == "templates/family.tftpl" && fam == "debian":
+					suffix = ".debian"
+				case fam == "debian" && !strings.HasSuffix(source, "-Debian.tftpl"):
+					continue // the same file and values as on Red Hat
+				}
+				renderMatches(t, tmpl, ctx, s.vars, name, source, s.name, suffix)
 			}
 		}
 	}
-	if len(steps) != 17 {
+	if len(steps) != 18 {
 		t.Fatalf("found %d template steps", len(steps))
 	}
 }
@@ -213,6 +222,13 @@ func TestTemplateRefuses(t *testing.T) {
 		{"{% if flag %}x{% else %}y{% else %}z{% endif %}\n", "uses {% else %}"},
 		{"x {% if flag\n", "has a {% that doesn't close (templates/t.j2 line 1)"},
 		{"{{ name | upper }}\n", "uses a Jinja expression other than {{ name }}, {{ name | upper }} (templates/t.j2 line 1)"},
+		{"{{ ansible_managed | comment('nope') }}\n", "uses a Jinja expression other than {{ name }}, {{ ansible_managed | comment('nope') }}"},
+		{"{{ ansible_managed | comment('c', 'x') }}\n", "other than {{ name }}, {{ ansible_managed | comment('c', 'x') }}"},
+		{"{{ ansible_managed | comment(decoration='a', 'c') }}\n", "other than {{ name }}"},
+		{"{{ ansible_managed | comment(newline='') }}\n", "other than {{ name }}"},
+		{"{{ ansible_managed | comment(prefix_count=2) }}\n", "other than {{ name }}"},
+		{"{{ ansible_managed | upper }}\n", "other than {{ name }}"},
+		{"{{ ansible_managed.x }}\n", "other than {{ name }}, {{ ansible_managed.x }}"},
 		{"{% if missing %}x{% endif %}\n", `tests "missing" in an if`},
 		{"#jinja2: trim_blocks: False\n{% if flag %}x{% endif %}\n", "changes Jinja's settings"},
 		{"a\n{% for i in items %}{{ i }}{% endfor %}\n", "ends in line breaks Ansible adds back"},
@@ -325,6 +341,8 @@ func TestTemplateTranslates(t *testing.T) {
 		{"a\n{% block b %}\nx\n{% endblock b %}\n", "a\nx\n"},
 		{"{% for s in sites %}\n{% if s.alias is defined %}{{ s.alias }}{% endif %} {{ s.port }}\n{% endfor %}", "%{ for s in sites ~}\n%{ if s.alias != null ~}\n${s.alias}%{ endif } ${s.port}\n%{ endfor }"},
 		{"a {{ name|indent }}\n", "a ${indent_name_4}\n"},
+		{"{{ ansible_managed | comment }}\n{{ name }} ${x}\n", "#\n# Ansible managed\n#\n${name} $${x}\n"},
+		{"{{ ansible_managed }}", "Ansible managed"},
 		{"a {{ name | indent(first=true, width=0) }}\n", "a ${indent_name_0_first}\n"},
 	} {
 		got, out := templateReason(t, defaults, c.tmpl)
@@ -361,6 +379,62 @@ func TestIndentSeparators(t *testing.T) {
 		}
 		if got.True() != ok {
 			t.Errorf("%q: condition %v, want %v", v, got.True(), ok)
+		}
+	}
+}
+
+// convertFiles converts a role of files.
+func convertFiles(t *testing.T, files map[string]string) Result {
+	t.Helper()
+	res, err := ConvertRole(writeRole(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// TestTemplateManaged checks ansible_managed: ansible-core's default,
+// with a note to change it where ansible.cfg does, unless the role sets
+// it, which Ansible then leaves alone.
+func TestTemplateManaged(t *testing.T) {
+	task := "---\n- name: Render\n  template:\n    src: t.j2\n    dest: /etc/t.conf\n    mode: \"0644\"\n"
+	res := convertFiles(t, map[string]string{"tasks/main.yml": task, "templates/t.j2": "{{ ansible_managed | comment }}\n"})
+	if len(res.Review) != 0 || !strings.Contains(string(res.Files["main.circuit.hcl"]), `TODO(convert): Change the "Ansible managed" text`) {
+		t.Fatalf("review %+v, circuit\n%s", res.Review, res.Files["main.circuit.hcl"])
+	}
+	res = convertFiles(t, map[string]string{"defaults/main.yml": "---\nansible_managed: mine\n", "tasks/main.yml": task, "templates/t.j2": "{{ ansible_managed | comment }}\n"})
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "{{ ansible_managed | comment }}") {
+		t.Fatalf("review %+v", res.Review)
+	}
+}
+
+// TestTemplateFamilySrc checks a src named by the host's family: one
+// template per family the task runs on, and a refusal when one is missing.
+func TestTemplateFamilySrc(t *testing.T) {
+	for _, c := range []struct{ when, files, want string }{
+		{"", "Debian RedHat", `source      = local.os_family[each.key] == "redhat" ? "${path.module}/templates/t-RedHat.tftpl" : "${path.module}/templates/t-Debian.tftpl"`},
+		{"ansible_facts.os_family == 'Debian'", "Debian", `source      = "${path.module}/templates/t-Debian.tftpl"`},
+		{"", "Debian", "t-RedHat.j2 was not found in the role's templates/"},
+		{"", "Debian RedHat Suse", "templates/t-RedHat.tftpl"},
+	} {
+		task := "---\n- name: Render\n  template:\n    src: \"t-{{ ansible_facts['os_family'] }}.j2\"\n    dest: /etc/t.conf\n    mode: \"0644\"\n"
+		if c.when != "" {
+			task += "  when: " + c.when + "\n"
+		}
+		files := map[string]string{"defaults/main.yml": "---\nname: web\n", "tasks/main.yml": task}
+		for _, f := range strings.Fields(c.files) {
+			files["templates/t-"+f+".j2"] = f + " {{ name }}\n"
+		}
+		res := convertFiles(t, files)
+		got := string(res.Files["main.circuit.hcl"])
+		if len(res.Review) > 0 {
+			got = res.Review[0].Reason
+		}
+		if !strings.Contains(got, c.want) {
+			t.Errorf("%q %q: got\n%s\nwant %q", c.when, c.files, got, c.want)
+		}
+		if c.files == "Debian RedHat" && string(res.Files["templates/t-RedHat.tftpl"]) != "RedHat ${name}\n" {
+			t.Errorf("t-RedHat.tftpl is %q", res.Files["templates/t-RedHat.tftpl"])
 		}
 	}
 }

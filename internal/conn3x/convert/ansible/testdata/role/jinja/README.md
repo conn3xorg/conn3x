@@ -9,8 +9,10 @@ action wrote for the same values, kept in `../jinja.ansible/<case>/`.
 ## Where the templates come from
 
 `templates/constructs.j2`, `ending.j2`, `only.j2`, `alone.j2`, `items.j2`,
-`blocks.j2`, `bools.j2`, `lonebool.j2`, `indent.j2`, `family.j2`, `cpu.j2`, `version.j2`
-and `nested.j2`, and `vars/`, were written for these tests. `family.j2` reads values that
+`blocks.j2`, `bools.j2`, `lonebool.j2`, `indent.j2`, `family.j2`, `cpu.j2`, `version.j2`,
+`nested.j2` and `managed-<family>.j2`, and `vars/`, were written for these tests.
+`managed-<family>.j2` is picked by the host's family; the Ansible output has
+both, rendered with Red Hat's values. `family.j2` reads values that
 `vars/<family>.yml` sets; the Ansible output has it rendered with each
 family's values, the Debian one as `family.debian`. `cpu.j2` and
 `nginx.conf.j2` print defaults built from `processor_vcpus`, which the

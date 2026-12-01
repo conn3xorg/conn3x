@@ -1,0 +1,35 @@
+#
+# Ansible managed
+#
+# Ansible managed
+name = web
+//
+// Ansible managed
+//
+/*
+ *
+ * Ansible managed
+ *
+ */
+<!--
+ -
+ - Ansible managed
+ -
+-->
+%
+% Ansible managed
+%
+;
+; Ansible managed
+;
+Ansible managed
+
+# Ansible managed
+
+<<
+--
+-- Ansible managed
+--
+>>
+## Ansible managed##
+x x Ansible x managed x${x} %{y}

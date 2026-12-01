@@ -102,3 +102,10 @@
   template:
     src: version.j2
     dest: /tmp/jinja/version
+
+# src names the template by the host's family. The e2e host is Red Hat
+# family, and the file it compares is the one named after it.
+- name: Template by family
+  template:
+    src: managed-{{ ansible_facts.os_family }}.j2
+    dest: /tmp/jinja/managed-RedHat

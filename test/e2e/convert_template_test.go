@@ -32,7 +32,7 @@ func TestConvertRoleTemplates(t *testing.T) {
 	roles := filepath.Join(filepath.Dir(here), "..", "..", "internal", "conn3x", "convert", "ansible", "testdata", "role")
 	h := startHost(t, "rocky10")
 	w := newWorkdir(t, "convert_template")
-	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 21 tasks.") {
+	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 22 tasks.") {
 		t.Fatalf("convert:\n%s", out)
 	}
 	b, err := os.ReadFile(filepath.Join(roles, "jinja.cases.json"))
@@ -92,7 +92,7 @@ func TestConvertRoleTemplates(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, f := range files {
-			if strings.HasSuffix(f.Name(), ".debian") {
+			if strings.HasSuffix(f.Name(), ".debian") || strings.HasSuffix(f.Name(), "-Debian") {
 				continue // the host is Red Hat family
 			}
 			want, err := os.ReadFile(filepath.Join(roles, "jinja.ansible", name, f.Name()))

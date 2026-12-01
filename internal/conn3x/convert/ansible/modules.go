@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"net/url"
 	"os"
@@ -130,6 +131,8 @@ type input struct {
 	// list of maps and field.
 	tmplFacts []string
 	tmplTypes map[string]map[string]string
+	// tmplManaged is set when it prints ansible_managed, as its default.
+	tmplManaged bool
 	// famNames are the names vars holds a vars file's value for, in a
 	// conversion per family.
 	famNames map[string]bool
@@ -1328,6 +1331,26 @@ func blockModule(in *input) ([]step, string) {
 	return one("block", attrs, "Keeps Ansible's marker, so the block it already wrote is the one Conn3x manages.")
 }
 
+// familySrc is a template's src that names it by the host's family.
+var familySrc = regexp.MustCompile(`^([^{}]*)\{\{\s*ansible_(?:facts\.os_family|facts\[["']os_family["']\]|os_family)\s*\}\}([^{}]*)$`)
+
+// familySrcs are the templates src names for the families at hand,
+// Debian's first, which are the only families a role's circuit runs on.
+// nil when src doesn't name its template by family.
+func familySrcs(src, family string) []string {
+	m := familySrc.FindStringSubmatch(src)
+	if m == nil {
+		return nil
+	}
+	var out []string
+	for _, f := range []string{"Debian", "RedHat"} {
+		if family == "" || family == f {
+			out = append(out, m[1]+f+m[2])
+		}
+	}
+	return out
+}
+
 func templateModule(in *input) ([]step, string) {
 	if in.role == nil {
 		in.ignore("src", "dest", "mode", "owner", "group")
@@ -1342,28 +1365,54 @@ func templateModule(in *input) ([]step, string) {
 	if d == nil || d.boolean || d.number || in.role.computed[name] != "" || strings.ContainsAny(d.value, "{}~") {
 		name = ""
 	}
-	var p string
-	if name != "" {
+	// src named by the host's family, as memcached-{{ ansible_facts.os_family }}.conf.j2,
+	// is one template per family, each converted, and the step picks by family.
+	files := familySrcs(scalar(in.args["src"]), in.family)
+	switch {
+	case name != "":
 		in.used["src"] = true
-		p = in.local("templates", d.value)
-	} else {
-		p = in.local("templates", in.str("src"))
+		files = []string{d.value}
+	case files != nil:
+		in.used["src"] = true
+	default:
+		files = []string{in.str("src")}
 	}
-	if p == "" {
-		return nil, in.problem
+	var srcs []string
+	vars := map[string]string{}
+	for _, f := range files {
+		p := in.local("templates", f)
+		if p == "" {
+			return nil, in.problem
+		}
+		source, names, why := in.template(p)
+		if why != "" {
+			return nil, "renders a template that " + why + "; rewrite it in templatefile syntax (${var}, %{ if }) and use a template step"
+		}
+		for k, v := range names {
+			if have, ok := vars[k]; ok && have != v {
+				return nil, fmt.Sprintf("renders a template for each family, and both pass %q, each a different value, which the converter can't write as one step's vars yet", k)
+			}
+			vars[k] = v
+		}
+		srcs = append(srcs, moduleFile(source))
+		if name != "" {
+			in.tmplSrc = map[string]string{name: source}
+		}
 	}
-	source, vars, why := in.template(p)
-	if why != "" {
-		return nil, "renders a template that " + why + "; rewrite it in templatefile syntax (${var}, %{ if }) and use a template step"
-	}
-	src := moduleFile(source)
-	if name != "" {
+	src := srcs[0]
+	switch {
+	case name != "":
 		src = fmt.Sprintf(`var.%s == "%s" ? %s : var.%s`, name, quoted(d.value), src, name)
-		in.tmplSrc = map[string]string{name: source}
+	case len(srcs) == 2:
+		src = fmt.Sprintf(`local.os_family[each.key] == "redhat" ? %s : %s`, srcs[1], srcs[0])
 	}
 	attrs = append([]attr{{key: "source", raw: src}}, attrs...)
-	if vars != "" {
-		attrs = append(attrs, attr{key: "vars", raw: vars})
+	if len(vars) > 0 {
+		var lines []string
+		for _, k := range slices.Sorted(maps.Keys(vars)) {
+			lines = append(lines, k+" = "+vars[k])
+		}
+		attrs = append(attrs, attr{key: "vars", raw: "{\n" + strings.Join(lines, "\n") + "\n}"})
 	}
 	if m, ok := in.mode("mode"); ok {
 		attrs = append(attrs, m)
@@ -1381,7 +1430,11 @@ func templateModule(in *input) ([]step, string) {
 	if in.bool("backup", false) {
 		attrs = append(attrs, attr{key: "backup", val: cty.True})
 	}
-	return one("template", in.owners(attrs), in.modeNote()...)
+	notes := in.modeNote()
+	if in.tmplManaged {
+		notes = append(notes, `TODO(convert): Change the "Ansible managed" text in this step's templates if your ansible.cfg sets ansible_managed. The converter writes ansible-core's default, which is what {{ ansible_managed }} renders when ansible.cfg doesn't set it.`)
+	}
+	return one("template", in.owners(attrs), notes...)
 }
 
 // fetchModule turns fetch into a fetch step. Without flat, Ansible puts

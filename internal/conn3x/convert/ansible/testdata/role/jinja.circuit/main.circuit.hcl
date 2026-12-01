@@ -288,6 +288,19 @@ circuit "jinja" {
       }
     }
   }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  # TODO(convert): Change the "Ansible managed" text in this step's templates if your ansible.cfg sets ansible_managed. The converter writes ansible-core's default, which is what {{ ansible_managed }} renders when ansible.cfg doesn't set it.
+  step "template_by_family" {
+    template {
+      source      = local.os_family[each.key] == "redhat" ? "${path.module}/templates/managed-RedHat.tftpl" : "${path.module}/templates/managed-Debian.tftpl"
+      destination = "/tmp/jinja/managed-RedHat"
+      vars = {
+        jinja_flag = var.jinja_flag
+        jinja_name = var.jinja_name
+      }
+    }
+  }
 }
 
 # Each host's OS family, for the values the role loads per family. A host

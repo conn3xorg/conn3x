@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -62,56 +63,49 @@ var dictAttrs = map[string]bool{"clear": true, "copy": true, "fromkeys": true, "
 // trim_blocks on, lstrip_blocks off, the last line break dropped and the
 // trailing ones put back after (ansible-core's TemplateOverrides and
 // _post_render_mutation). It returns the new file's path in the circuit
-// and the vars the template step passes it.
-func (in *input) template(p string) (source, vars, why string) {
+// and the vars the template step passes it, by name.
+func (in *input) template(p string) (source string, vars map[string]string, why string) {
 	b, err := os.ReadFile(filepath.Join(in.dir, p))
 	if err != nil {
-		return "", "", "can't be read: " + err.Error()
+		return "", nil, "can't be read: " + err.Error()
 	}
 	text := string(b)
 	switch {
 	case !utf8.ValidString(text):
-		return "", "", "isn't UTF-8 text"
+		return "", nil, "isn't UTF-8 text"
 	case !norm.NFC.IsNormalString(text):
-		return "", "", notNFC
+		return "", nil, notNFC
 	case strings.Contains(text, "\r"):
-		return "", "", "has Windows line endings, which Ansible writes as \\n"
+		return "", nil, "has Windows line endings, which Ansible writes as \\n"
 	case strings.HasPrefix(text, "#jinja2:"):
-		return "", "", "changes Jinja's settings in its first line"
+		return "", nil, "changes Jinja's settings in its first line"
 	}
 	t := &tmplParse{in: in, path: p, src: strings.TrimSuffix(text, "\n"), names: map[string]string{}, mapUse: map[string]map[string]*string{}, blocks: map[string]bool{}}
 	nodes, why := t.parse()
 	if why != "" {
-		return "", "", why
+		return "", nil, why
 	}
 	// Ansible adds line breaks back until the output ends in as many as
 	// the template does.
 	want := len(text) - len(strings.TrimRight(text, "\n"))
 	nodes, tails, ok := tmplEnd(nodes, want)
 	if !ok {
-		return "", "", fmt.Sprintf("ends in line breaks Ansible adds back only as far as the output it renders lacks them, which the converter can't work out for every branch (%s)", p)
+		return "", nil, fmt.Sprintf("ends in line breaks Ansible adds back only as far as the output it renders lacks them, which the converter can't work out for every branch (%s)", p)
 	}
 	// A value printed last, with only line breaks after it, sets how many
 	// Ansible adds back, so its variable can't end in one.
 	r := in.role
 	for _, n := range tails {
 		if d := r.defaults[n]; r.computed[n] != "" || d != nil && strings.HasSuffix(d.value, "\n") {
-			return "", "", fmt.Sprintf("prints %q last (%s), where how many line breaks Ansible adds back depends on whether the value ends in one, which the converter can't check for a default %s", n, p, map[bool]string{true: "built from others", false: "that does"}[r.computed[n] != ""])
+			return "", nil, fmt.Sprintf("prints %q last (%s), where how many line breaks Ansible adds back depends on whether the value ends in one, which the converter can't check for a default %s", n, p, map[bool]string{true: "built from others", false: "that does"}[r.computed[n] != ""])
 		}
 	}
 	var w tmplWriter
 	w.write(nodes)
 	out := string(w.out)
-	var lines []string
-	for _, name := range sortedSet(t.used()) {
-		lines = append(lines, name+" = "+t.names[name])
-	}
-	if len(lines) > 0 {
-		vars = "{\n" + strings.Join(lines, "\n") + "\n}"
-	}
 	source = strings.TrimSuffix(p, ".j2") + ".tftpl"
 	if have, ok := in.role.files[source]; ok && string(have) != out {
-		return "", "", "would be written to " + source + ", where another template already is"
+		return "", nil, "would be written to " + source + ", where another template already is"
 	}
 	if in.out == nil {
 		in.out = map[string][]byte{}
@@ -125,7 +119,7 @@ func (in *input) template(p string) (source, vars, why string) {
 	for list, types := range t.mapTypes {
 		in.tmplTypes = mergeTypes(in.tmplTypes, list, types)
 	}
-	return source, vars, ""
+	return source, t.names, ""
 }
 
 // mergeFields adds the fields b reads to a, as role.mapFields keeps them:
@@ -192,14 +186,6 @@ func (t *tmplParse) loopNamed(name string) *tmplLoop {
 		}
 	}
 	return nil
-}
-
-func (t *tmplParse) used() map[string]bool {
-	m := map[string]bool{}
-	for k := range t.names {
-		m[k] = true
-	}
-	return m
 }
 
 func (t *tmplParse) at(i int) string {
@@ -443,6 +429,22 @@ func (t *tmplParse) print(expr string, start int) (tmplNode, string) {
 		}
 		return tmplNode{print: out, shapes: unknown}, why
 	}
+	if name == "ansible_managed" && field == "" && !has(t.in.vars, name) && !namesManaged(t.in.dir) {
+		// The template action sets it, when nothing else has, from
+		// ansible.cfg's ansible_managed (plugins/action/template.py:125),
+		// "Ansible managed" by default (config/base.yml:940-942 in
+		// ansible-core 2.22.0). The step notes that ansible.cfg can change it.
+		text := "Ansible managed"
+		if filter != "" {
+			c, ok := tmplComment(filter, text)
+			if !ok {
+				return tmplNode{}, other
+			}
+			text = c
+		}
+		t.in.tmplManaged = true
+		return tmplNode{text: text}, ""
+	}
 	sha1 := filter == "hash('sha1')" || filter == `hash("sha1")`
 	ind, indent := tmplIndent(filter)
 	if field != "" || filter != "" && filter != "lower" && !sha1 && !indent {
@@ -505,6 +507,101 @@ func (t *tmplParse) print(expr string, start int) (tmplNode, string) {
 	}
 	t.names[key] = pass
 	return tmplNode{print: out, shapes: shapes}, ""
+}
+
+// namesManaged reports whether a file of the role outside templates/
+// names ansible_managed, where a default, a vars file or a set_fact could
+// set it in place of the template action's.
+func namesManaged(dir string) bool {
+	found := false
+	_ = filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		switch {
+		case err != nil || found:
+			return filepath.SkipAll
+		case e.IsDir() && p == filepath.Join(dir, "templates"):
+			return filepath.SkipDir
+		case e.IsDir():
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		found = err != nil || strings.Contains(string(b), "ansible_managed")
+		return nil
+	})
+	return found
+}
+
+var (
+	tmplCommentFilter = regexp.MustCompile(`^comment(?:\((.*)\))?$`)
+	tmplArg           = regexp.MustCompile(`^\s*(?:([A-Za-z_]+)\s*=\s*)?(?:'([^'\\]*)'|"([^"\\]*)")\s*(?:,|$)`)
+)
+
+// tmplComment is Ansible's comment filter (plugins/filter/core.py:440) on
+// text, with a style and its text options given as literals.
+func tmplComment(filter, text string) (string, bool) {
+	m := tmplCommentFilter.FindStringSubmatch(filter)
+	if m == nil {
+		return "", false
+	}
+	style, styled := "plain", false
+	kw := map[string]string{}
+	for args := strings.TrimSpace(m[1]); args != ""; {
+		a := tmplArg.FindStringSubmatch(args)
+		if a == nil {
+			return "", false
+		}
+		args = strings.TrimSpace(args[len(a[0]):])
+		v := a[2] + a[3]
+		switch k := a[1]; {
+		case (k == "" && len(kw) == 0 || k == "style") && !styled:
+			style, styled = v, true
+		case slices.Contains([]string{"newline", "beginning", "prefix", "decoration", "postfix", "end"}, k) && !has(kw, k):
+			kw[k] = v
+		default:
+			return "", false
+		}
+	}
+	styles := map[string]map[string]string{
+		"plain":  {"decoration": "# "},
+		"erlang": {"decoration": "% "},
+		"c":      {"decoration": "// "},
+		"cblock": {"beginning": "/*", "decoration": " * ", "end": " */"},
+		"xml":    {"beginning": "<!--", "decoration": " - ", "end": "-->"},
+	}
+	sp, ok := styles[style]
+	if !ok {
+		return "", false
+	}
+	prepost := sp["decoration"]
+	if d, ok := kw["decoration"]; ok {
+		prepost = d
+	}
+	pyRstrip := func(s string) string { return strings.TrimRightFunc(s, pySpace) }
+	p := map[string]string{"newline": "\n", "prefix": pyRstrip(prepost), "postfix": pyRstrip(prepost)}
+	maps.Copy(p, sp)
+	maps.Copy(p, kw)
+	nl := p["newline"]
+	if nl == "" {
+		return "", false // Python's replace inserts between every character
+	}
+	var b strings.Builder
+	if p["beginning"] != "" {
+		b.WriteString(p["beginning"] + nl)
+	}
+	if p["prefix"] != "" {
+		if p["prefix"] != nl {
+			b.WriteString(p["prefix"] + nl)
+		} else {
+			b.WriteString(nl)
+		}
+	}
+	dec := p["decoration"]
+	body := dec + strings.ReplaceAll(text, nl, nl+dec)
+	b.WriteString(strings.ReplaceAll(body, dec+nl, pyRstrip(dec)+nl))
+	b.WriteString(nl + p["postfix"])
+	if p["end"] != "" {
+		b.WriteString(nl + p["end"])
+	}
+	return b.String(), true
 }
 
 // tmplIndentArgs are Jinja's indent(width=4, first=False, blank=False),

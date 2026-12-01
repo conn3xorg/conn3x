@@ -55,6 +55,10 @@ variable "jinja_name" {
   type        = string
   default     = "web"
   description = "From the role's defaults/main.yml."
+  validation {
+    condition     = !endswith(var.jinja_name, "\n")
+    error_message = "jinja_name can't end in a line break: a template prints it last, and Ansible adds the template's own line breaks back only as far as the file lacks them, which Conn3x doesn't."
+  }
 }
 
 variable "jinja_number" {

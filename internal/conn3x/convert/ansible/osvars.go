@@ -164,17 +164,23 @@ func (c *converter) templateNames(names []string, args map[string]*yaml.Node, va
 	if m := bareRef.FindStringSubmatch(src); m != nil && c.role.defaults[m[1]] != nil {
 		src = c.role.defaults[m[1]].value
 	}
-	if strings.Contains(src, "{") || !filepath.IsLocal(src) {
-		return names
+	srcs := familySrcs(src, "")
+	if srcs == nil {
+		srcs = []string{src}
 	}
-	b, err := os.ReadFile(filepath.Join(c.dir, "templates", src))
-	if err != nil {
-		return names // the template step says why
-	}
-	for _, tag := range tmplTag.FindAllStringSubmatch(string(b), -1) {
-		for _, n := range tmplName.FindAllString(tmplQuoted.ReplaceAllString(tag[1], " "), -1) {
-			if !slices.Contains(names, n) && c.familyName(n, vars) {
-				names = append(names, n)
+	for _, src := range srcs {
+		if strings.Contains(src, "{") || !filepath.IsLocal(src) {
+			return names
+		}
+		b, err := os.ReadFile(filepath.Join(c.dir, "templates", src))
+		if err != nil {
+			return names // the template step says why
+		}
+		for _, tag := range tmplTag.FindAllStringSubmatch(string(b), -1) {
+			for _, n := range tmplName.FindAllString(tmplQuoted.ReplaceAllString(tag[1], " "), -1) {
+				if !slices.Contains(names, n) && c.familyName(n, vars) {
+					names = append(names, n)
+				}
 			}
 		}
 	}
