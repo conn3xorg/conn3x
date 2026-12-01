@@ -290,6 +290,25 @@ circuit "jinja" {
   }
 
   # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "the_string_and_sameas_tests" {
+    template {
+      source      = "${path.module}/templates/types.tftpl"
+      destination = "/tmp/jinja/types"
+      vars = {
+        if_13         = true
+        if_2          = true
+        if_28         = (var.jinja_panic) && (var.jinja_name != "")
+        if_30         = !(var.jinja_awake)
+        if_9          = true
+        jinja_listen  = var.jinja_listen
+        jinja_listens = var.jinja_listens
+        jinja_name    = var.jinja_name
+        jinja_panic   = var.jinja_panic
+      }
+    }
+  }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
   # TODO(convert): Change the "Ansible managed" text in this step's templates if your ansible.cfg sets ansible_managed. The converter writes ansible-core's default, which is what {{ ansible_managed }} renders when ansible.cfg doesn't set it.
   step "template_by_family" {
     template {

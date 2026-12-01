@@ -187,6 +187,7 @@ type roleDefault struct {
 	value   string
 	number  bool
 	boolean bool // yes, no, true, false, on or off, as YAML 1.1 reads them
+	item    bool // a looped call's item, which can be of any type
 }
 
 // pendingDefault is a default with Jinja that waits until every default
@@ -447,7 +448,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	if loopVar != "" {
 		delete(vars, loopVar)
 		order = slices.DeleteFunc(order, func(k string) bool { return k == loopVar })
-		r.defaults[loopVar] = &roleDefault{}
+		r.defaults[loopVar] = &roleDefault{item: true}
 	}
 
 	tasks, tasksFile := c.main(body, "tasks")
@@ -1415,7 +1416,7 @@ func plainValue(n *yaml.Node) (val string, number bool, why string) {
 	case "", "~", "null", "yes", "no", "true", "false", "on", "off":
 		return "", false, "true, false or empty"
 	}
-	if !textStart.MatchString(v) && !digitText.MatchString(v) {
+	if !textStart.MatchString(v) && !digitText.MatchString(v) && !dottedDigits.MatchString(v) {
 		return "", false, "a value YAML could read as a number or a date"
 	}
 	return v, false, ""
@@ -1428,6 +1429,9 @@ var (
 	// letter no YAML 1.1 number or date, and no Python literal, can hold:
 	// they use only a to f, j, o, t, x and z.
 	digitText = regexp.MustCompile(`^[0-9].*[g-ik-np-suvwyG-IK-NP-SUVWY]`)
+	// dottedDigits is text such as 127.0.0.1 or 1.2.3: PyYAML's float
+	// takes one dot (yaml/resolver.py), and no other implicit type a dot.
+	dottedDigits = regexp.MustCompile(`^[0-9]+(\.[0-9]+){2,}$`)
 )
 
 // copy adds a file a task copies from the role to the circuit.

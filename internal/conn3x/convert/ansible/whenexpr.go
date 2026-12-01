@@ -18,7 +18,7 @@ import (
 // manager, a list's length or whether a name is defined. "" for any other.
 func (r *role) whenAtom(cond string) string {
 	n := &yaml.Node{Kind: yaml.ScalarNode, Value: cond}
-	for _, f := range []func(*yaml.Node) string{r.boolWhen, packagesWhen, distributionWhen, r.lengthWhen, r.definedWhen, r.versionWhen, r.objectWhen} {
+	for _, f := range []func(*yaml.Node) string{r.boolWhen, packagesWhen, distributionWhen, r.lengthWhen, r.definedWhen, r.versionWhen, r.objectWhen, r.typeWhen} {
 		if e := f(n); e != "" {
 			return e
 		}
@@ -364,6 +364,39 @@ func (r *role) versionWhen(n *yaml.Node) string {
 		e = "!(" + e + ")"
 	}
 	return e
+}
+
+var (
+	sameasRe   = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) is (not )?sameas(?: (true|True|false|False)| ?\( ?(true|True|false|False) ?\))$`)
+	isStringRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) is (not )?string$`)
+)
+
+// typeWhen is Jinja's sameas test of a true-or-false default against true
+// or false, which is Python's is (jinja2/tests.py test_sameas): the
+// variable, whose bool type keeps the caller's value True or False. And
+// Jinja's string test, isinstance(value, str) (test_string), of a text
+// default or a list one, which the variable's type settles now: a string
+// is text, a list never is. A default built from others stays, as Ansible
+// could make it any type.
+func (r *role) typeWhen(n *yaml.Node) string {
+	if m := sameasRe.FindStringSubmatch(n.Value); m != nil {
+		if d := r.defaults[m[1]]; d == nil || !d.boolean {
+			return ""
+		}
+		neg := (m[2] != "") != strings.EqualFold(m[3]+m[4], "false")
+		return map[bool]string{false: "", true: "!"}[neg] + r.ref(m[1])
+	}
+	m := isStringRe.FindStringSubmatch(n.Value)
+	if m == nil {
+		return ""
+	}
+	text := false
+	if d := r.defaults[m[1]]; d != nil && !d.boolean && !d.number && !d.item && r.computed[m[1]] == "" {
+		text = true
+	} else if _, ok := r.lists[m[1]]; !ok && r.maps[m[1]] == nil {
+		return ""
+	}
+	return fmt.Sprint(text != (m[2] != ""))
 }
 
 // versionUseRe finds the defaults versionWhen compares.

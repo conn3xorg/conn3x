@@ -1,0 +1,8 @@
+# geerlingguy.memcached's two forms, on a text default.
+-l 
+OPTIONS="-l  -t 4"
+# On a list default, the other way round.
+# geerlingguy.ntp's, and the other spellings.
+tinker panic 0
+panic and web
+end

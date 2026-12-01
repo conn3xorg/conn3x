@@ -31,7 +31,7 @@ import (
 // testdata/role/README.md for how they were made).
 func TestTemplateMatchesAnsible(t *testing.T) {
 	res := goldenRole(t, "jinja")
-	if res.Converted != 22 || len(res.Review) != 0 {
+	if res.Converted != 23 || len(res.Review) != 0 {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 	dir := t.TempDir()
@@ -132,7 +132,7 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 			}
 		}
 	}
-	if len(steps) != 18 {
+	if len(steps) != 19 {
 		t.Fatalf("found %d template steps", len(steps))
 	}
 }

@@ -32,7 +32,7 @@ func TestConvertRoleTemplates(t *testing.T) {
 	roles := filepath.Join(filepath.Dir(here), "..", "..", "internal", "conn3x", "convert", "ansible", "testdata", "role")
 	h := startHost(t, "rocky10")
 	w := newWorkdir(t, "convert_template")
-	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 22 tasks.") {
+	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 23 tasks.") {
 		t.Fatalf("convert:\n%s", out)
 	}
 	b, err := os.ReadFile(filepath.Join(roles, "jinja.cases.json"))

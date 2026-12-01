@@ -1,0 +1,33 @@
+# geerlingguy.memcached's two forms, on a text default.
+{% if jinja_listen is string %}
+-l {{ jinja_listen }}
+{% else %}
+{% for ip in jinja_listen %}
+-l {{ ip }}
+{% endfor %}
+{% endif %}
+OPTIONS="{% if jinja_listen is string %}-l {{ jinja_listen }} {% else %}{% for ip in jinja_listen %}-l {{ ip }} {% endfor %}{% endif %}-t 4"
+# On a list default, the other way round.
+{% if jinja_listens is string %}
+-l {{ jinja_listens }}
+{% elif jinja_listens is not string %}
+{% for ip in jinja_listens %}
+-l {{ ip }}
+{% endfor %}
+{% else %}
+never {{ jinja_listens.x }}
+{% endif %}
+{% if jinja_listen is not string %}never{% endif %}
+# geerlingguy.ntp's, and the other spellings.
+{% if jinja_panic is sameas true %}
+tinker panic 0
+{% endif %}
+{% if jinja_panic is sameas(False) %}
+panic off
+{% endif %}
+{% if jinja_panic is not sameas False and jinja_name %}
+panic and {{ jinja_name }}
+{% elif not jinja_awake is sameas True %}
+off
+{% endif %}
+end

@@ -1,0 +1,9 @@
+# geerlingguy.memcached's two forms, on a text default.
+-l 127.0.0.1
+OPTIONS="-l 127.0.0.1 -t 4"
+# On a list default, the other way round.
+-l 10.0.0.1
+-l 10.0.0.2
+# geerlingguy.ntp's, and the other spellings.
+panic off
+end
