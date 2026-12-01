@@ -162,15 +162,19 @@ func TestCommandActionNewHandlerWaitsForAChange(t *testing.T) {
 		t.Helper()
 		cfg := c.actionObj(map[string]cty.Value{"command": cmd, "triggers": triggers, "handler": handler})
 		plan := planCommandAction(providers.PlanResourceChangeRequest{PriorState: cty.NullVal(cfg.Type()), ProposedNewState: cfg, Config: cfg})
+		if want := handlerName(cfg); string(plan.PlannedPrivate) != want || !plan.PlannedState.GetAttr("handler").IsNull() {
+			t.Fatalf("plan: private %q, want %q; planned handler %#v, want null", plan.PlannedPrivate, want, plan.PlannedState.GetAttr("handler"))
+		}
 		resp := p.ApplyResourceChange(ctx, providers.ApplyResourceChangeRequest{TypeName: "conn3x_command_action", PriorState: cty.NullVal(cfg.Type()), PlannedState: plan.PlannedState, Config: cfg})
 		if resp.Diagnostics.HasErrors() {
 			t.Fatal(resp.Diagnostics.Err())
 		}
 	}
 	unchanged := cty.TupleVal([]cty.Value{cty.StringVal("from-an-earlier-apply")})
+	cmdName := cty.StringVal("app__cmd")
 
 	// Every trigger was known at plan: nothing it watches changes.
-	create(&Provider{}, unchanged, cty.True)
+	create(&Provider{}, unchanged, cmdName)
 	if runs() != 0 {
 		t.Fatalf("a new handler watching unchanged steps ran: runs = %d", runs())
 	}
@@ -180,26 +184,116 @@ func TestCommandActionNewHandlerWaitsForAChange(t *testing.T) {
 	step := cty.ObjectVal(map[string]cty.Value{"revision": cty.UnknownVal(cty.String)})
 	applied := cty.ObjectVal(map[string]cty.Value{"revision": cty.StringVal("minted")})
 	p.minted(step, applied)
-	create(p, cty.TupleVal([]cty.Value{unchanged.Index(cty.NumberIntVal(0)), cty.StringVal("minted")}), cty.True)
+	create(p, cty.TupleVal([]cty.Value{unchanged.Index(cty.NumberIntVal(0)), cty.StringVal("minted")}), cmdName)
 	if runs() != 1 {
 		t.Fatalf("a new handler watching a step that changed didn't run: runs = %d", runs())
 	}
 
 	// A replace, such as a tainted handler's retry, destroys the old one
-	// first, then creates it with triggers known: it runs.
-	p = &Provider{}
-	old := c.actionObj(map[string]cty.Value{"id": cty.StringVal("x"), "command": cmd, "triggers": unchanged})
-	if resp := p.ApplyResourceChange(ctx, providers.ApplyResourceChangeRequest{TypeName: "conn3x_command_action", PriorState: old, PlannedState: cty.NullVal(old.Type())}); resp.Diagnostics.HasErrors() {
-		t.Fatal(resp.Diagnostics.Err())
+	// first, its plan naming the handler in private data, then creates it
+	// with triggers known: it runs. Another handler's destroy on the same
+	// host, as a replace or a rename, doesn't let a new one through.
+	destroy := func(p *Provider, name string) {
+		t.Helper()
+		old := c.actionObj(map[string]cty.Value{"id": cty.StringVal("x"), "command": cmd, "triggers": unchanged})
+		if resp := p.ApplyResourceChange(ctx, providers.ApplyResourceChangeRequest{TypeName: "conn3x_command_action", PriorState: old, PlannedState: cty.NullVal(old.Type()), PlannedPrivate: []byte(name)}); resp.Diagnostics.HasErrors() {
+			t.Fatal(resp.Diagnostics.Err())
+		}
 	}
-	create(p, unchanged, cty.True)
+	p = &Provider{}
+	destroy(p, "app__other")
+	create(p, unchanged, cmdName)
+	if runs() != 1 {
+		t.Fatalf("another handler's replace let a new one run: runs = %d", runs())
+	}
+	p = &Provider{}
+	destroy(p, "")
+	create(p, unchanged, cmdName)
+	if runs() != 1 {
+		t.Fatalf("a removed handler let a new one run: runs = %d", runs())
+	}
+	p = &Provider{}
+	destroy(p, cmdName.AsString())
+	create(p, unchanged, cmdName)
 	if runs() != 2 {
 		t.Fatalf("a replaced handler didn't run: runs = %d", runs())
 	}
 
 	// An action a circuit's handler didn't lower to runs on create.
-	create(&Provider{}, unchanged, cty.NullVal(cty.Bool))
+	create(&Provider{}, unchanged, cty.NullVal(cty.String))
 	if runs() != 3 {
 		t.Fatalf("a new command action that isn't a handler didn't run: runs = %d", runs())
+	}
+}
+
+// A handler isn't replaced when its triggers fire: it plans an update, which
+// runs it. State takes the new triggers only after a run succeeds, so a run
+// that fails fires again on the next plan, as one an earlier handler's
+// failure kept from happening does, its update never applied.
+func TestCommandActionHandlerRunsInPlace(t *testing.T) {
+	c := commandTest{newFileTest(t)}
+	log := filepath.Join(c.server.Dir, "runs.log")
+	runs := func() int {
+		b, _ := os.ReadFile(log)
+		return strings.Count(string(b), "ran")
+	}
+	name := cty.StringVal("app__cmd")
+	cfgWith := func(command string, triggers ...string) cty.Value {
+		var vals []cty.Value
+		for _, tr := range triggers {
+			vals = append(vals, cty.StringVal(tr))
+		}
+		return c.actionObj(map[string]cty.Value{"command": cty.StringVal(command), "triggers": cty.TupleVal(vals), "handler": name})
+	}
+	ok := "echo ran >> " + log
+	prior := cfgWith(ok, "r1")
+	vals := prior.AsValueMap()
+	created := planCommandAction(providers.PlanResourceChangeRequest{PriorState: cty.NullVal(prior.Type()), ProposedNewState: prior, Config: prior})
+	vals["id"], vals["revision"], vals["handler"] = created.PlannedState.GetAttr("id"), cty.StringVal("h1"), cty.NullVal(cty.String)
+	prior = cty.ObjectVal(vals)
+	update := func(p *Provider, cfg cty.Value) providers.ApplyResourceChangeResponse {
+		t.Helper()
+		proposed := cfg.AsValueMap()
+		proposed["id"], proposed["revision"] = prior.GetAttr("id"), prior.GetAttr("revision")
+		plan := p.PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: "conn3x_command_action", PriorState: prior, ProposedNewState: cty.ObjectVal(proposed), Config: cfg})
+		if plan.Diagnostics.HasErrors() || len(plan.RequiresReplace) != 0 {
+			t.Fatalf("plan: replace %v, %v", plan.RequiresReplace, plan.Diagnostics.Err())
+		}
+		return p.ApplyResourceChange(ctx, providers.ApplyResourceChangeRequest{TypeName: "conn3x_command_action", PriorState: prior, PlannedState: plan.PlannedState, Config: cfg})
+	}
+
+	// State from before, when handlers were replaced to run, plans no
+	// change: handler is write-only, so neither side holds it.
+	same := cfgWith(ok, "r1")
+	proposed := same.AsValueMap()
+	proposed["id"], proposed["revision"] = prior.GetAttr("id"), prior.GetAttr("revision")
+	if plan := (&Provider{}).PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: "conn3x_command_action", PriorState: prior, ProposedNewState: cty.ObjectVal(proposed), Config: same}); !plan.PlannedState.RawEquals(prior) {
+		t.Fatalf("an unchanged handler plans %#v, want its prior state", plan.PlannedState)
+	}
+
+	// Editing the command alone records it and runs nothing.
+	if resp := update(&Provider{}, cfgWith("echo ran edited >> "+log, "r1")); resp.Diagnostics.HasErrors() || runs() != 0 {
+		t.Fatalf("command edit: runs %d, %v", runs(), resp.Diagnostics.Err())
+	}
+	// A trigger that differs from what state recorded fires, though nothing
+	// changed in this apply: a run an earlier apply never got to.
+	if resp := update(&Provider{}, cfgWith(ok, "r2")); resp.Diagnostics.HasErrors() || runs() != 1 {
+		t.Fatalf("fired update: runs %d, %v", runs(), resp.Diagnostics.Err())
+	} else if !resp.NewState.GetAttr("triggers").RawEquals(cty.TupleVal([]cty.Value{cty.StringVal("r2")})) {
+		t.Fatalf("a run that succeeded didn't record its triggers: %#v", resp.NewState.GetAttr("triggers"))
+	}
+	// A step only_if skipped fires nothing.
+	p := &Provider{}
+	p.ran.skip(cty.StringVal("skip:1"))
+	if update(p, cfgWith(ok, "r1", "skip:1")); runs() != 1 {
+		t.Fatalf("a skipped step ran the handler: runs %d", runs())
+	}
+	// A run that fails keeps the triggers it last ran for.
+	resp := update(&Provider{}, cfgWith("echo ran >> "+log+"; exit 1", "r3"))
+	if !resp.Diagnostics.HasErrors() || runs() != 2 {
+		t.Fatalf("failing update: runs %d, %v", runs(), resp.Diagnostics.Err())
+	}
+	if !resp.NewState.RawEquals(prior) {
+		t.Fatalf("a failed run's state = %#v, want the prior state", resp.NewState)
 	}
 }

@@ -41,8 +41,10 @@ func TestHandlerOnItemRemoval(t *testing.T) {
 			if !strings.Contains(out, `conn3x_file.app__vhosts["box/b"] will be destroyed`) {
 				t.Fatalf("dropping b:\n%s", out)
 			}
-			if got := strings.Contains(out, `conn3x_service_action.app__reload["box"] must be replaced`); got != fires {
-				t.Fatalf("handler replaced = %v, want %v:\n%s", got, fires, out)
+			// The handler records its new triggers in place either way; the
+			// reloads below say whether it ran.
+			if !strings.Contains(out, `conn3x_service_action.app__reload["box"] will be updated in-place`) {
+				t.Fatalf("dropping b doesn't update the handler:\n%s", out)
 			}
 			w.mustConn3x("apply", "-auto-approve", "-no-color")
 			want := before

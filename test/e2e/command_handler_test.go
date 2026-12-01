@@ -27,7 +27,7 @@ func TestCommandHandler(t *testing.T) {
 	runs := func() int {
 		return strings.Count(h.exec("", "sh", "-c", "cat /var/log/conn3x-reexport 2>/dev/null || true"), "ran exportfs")
 	}
-	replaced := `conn3x_command_action.app__reexport["box"] must be replaced`
+	updated := `conn3x_command_action.app__reexport["box"] will be updated in-place`
 	noChanges := func(when string) {
 		t.Helper()
 		if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
@@ -49,7 +49,7 @@ func TestCommandHandler(t *testing.T) {
 	// Both files change: the handler runs once on the host, not per file.
 	vars.Rev = "2"
 	w.writeAs("main.circuit.hcl", vars)
-	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, replaced) {
+	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, updated) {
 		t.Fatalf("changing the files:\n%s", out)
 	}
 	w.mustConn3x("apply", "-auto-approve", "-no-color")
@@ -58,11 +58,12 @@ func TestCommandHandler(t *testing.T) {
 	}
 	noChanges("after changing the files")
 
-	// b leaves with on_remove = "forget", which leaves the host alone.
+	// b leaves with on_remove = "forget", which leaves the host alone. The
+	// handler records its new triggers in place and runs nothing.
 	vars.Items = []string{"a"}
 	w.writeAs("main.circuit.hcl", vars)
 	out := w.mustConn3x("plan", "-no-color")
-	if !strings.Contains(out, `conn3x_file.app__exports["box/b"] will be destroyed`) || strings.Contains(out, replaced) {
+	if !strings.Contains(out, `conn3x_file.app__exports["box/b"] will be destroyed`) || strings.Contains(out, "must be replaced") {
 		t.Fatalf("forgetting b:\n%s", out)
 	}
 	w.mustConn3x("apply", "-auto-approve", "-no-color")
@@ -89,7 +90,8 @@ func TestCommandHandler(t *testing.T) {
 	}
 	noChanges("after the check passed")
 
-	// A failed run fails the apply with its output, and runs again next time.
+	// A failed run fails the apply with its output and keeps the triggers it
+	// last ran for, so it runs again next time.
 	h.exec("", "touch", "/etc/conn3x-fail")
 	vars.Rev = "3"
 	w.writeAs("main.circuit.hcl", vars)
@@ -101,7 +103,7 @@ func TestCommandHandler(t *testing.T) {
 		t.Fatalf("runs after the failed apply = %d, want 4", got)
 	}
 	h.exec("", "rm", "/etc/conn3x-fail")
-	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, `conn3x_command_action.app__reexport["box"] is tainted, so it must be replaced`) {
+	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, updated) {
 		t.Fatalf("plan after the failure:\n%s", out)
 	}
 	w.mustConn3x("apply", "-auto-approve", "-no-color")

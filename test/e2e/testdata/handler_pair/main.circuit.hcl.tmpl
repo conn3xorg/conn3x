@@ -1,0 +1,42 @@
+circuit "app" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  step "s1" {
+    file {
+      path    = "/etc/conn3x-s1.conf"
+      content = "rev = {{.S1}}\n"
+    }
+    notify = [handler.{{.A}}]
+  }
+
+  step "s2" {
+    file {
+      path    = "/etc/conn3x-s2.conf"
+      content = "rev = 1\n"
+    }
+{{- if .B}}
+    notify = [handler.{{.B}}]
+{{- end}}
+  }
+
+  handler "{{.A}}" {
+    command {
+      command = "echo {{.A}} >> /var/log/zz-pair"
+    }
+  }
+{{- if .B}}
+
+  handler "{{.B}}" {
+    command {
+      command = "echo {{.B}} >> /var/log/zz-pair"
+    }
+  }
+{{- end}}
+}

@@ -38,7 +38,7 @@ func TestHandlerRunsOnlyOnChange(t *testing.T) {
 	// The notifying step changes: the handler restarts the service.
 	w.writeAs("main.circuit.hcl", handlerVars{h.port, h.keyFile, h.knownHosts, "goodbye"})
 	out := w.mustConn3x("plan", "-no-color")
-	if !strings.Contains(out, `conn3x_service_action.app__restart["box"] must be replaced`) {
+	if !strings.Contains(out, `conn3x_service_action.app__restart["box"] will be updated in-place`) {
 		t.Fatalf("plan does not show the handler running:\n%s", out)
 	}
 	w.mustConn3x("apply", "-auto-approve", "-no-color")
@@ -51,7 +51,7 @@ func TestHandlerRunsOnlyOnChange(t *testing.T) {
 	// host too, so the service restarts with the right config.
 	h.exec("", "sh", "-c", "echo 'greeting = hacked' > /etc/conn3x-demo.conf")
 	out = w.mustConn3x("plan", "-no-color")
-	if !strings.Contains(out, `conn3x_service_action.app__restart["box"] must be replaced`) {
+	if !strings.Contains(out, `conn3x_service_action.app__restart["box"] will be updated in-place`) {
 		t.Fatalf("putting back a hand edit doesn't run the handler:\n%s", out)
 	}
 	w.mustConn3x("apply", "-auto-approve", "-no-color")

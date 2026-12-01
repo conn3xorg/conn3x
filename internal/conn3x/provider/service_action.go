@@ -80,7 +80,8 @@ func planServiceAction(req providers.PlanResourceChangeRequest) providers.PlanRe
 	if vals["action"].IsNull() {
 		vals["action"] = cty.StringVal("restart")
 	}
-	vals["handler"] = cty.NullVal(cty.Bool) // write-only
+	vals["handler"] = cty.NullVal(cty.String) // write-only
+	resp.PlannedPrivate = handlerPrivate(req.Config)
 	if name := vals["name"]; name.IsNull() {
 		vals["id"] = planID(req, "service-action", "daemon-reload")
 	} else if name.IsKnown() {
@@ -89,14 +90,18 @@ func planServiceAction(req providers.PlanResourceChangeRequest) providers.PlanRe
 		vals["id"] = cty.UnknownVal(cty.String)
 	}
 	resp.PlannedState = cty.ObjectVal(vals)
-	resp.RequiresReplace = replaceOnTriggers(req.PriorState, vals["triggers"])
+	resp.RequiresReplace = replaceOnTriggers(req.Config, req.PriorState, vals["triggers"])
 	return resp
 }
 
-// replaceOnTriggers is what an action's plan replaces it for, so that it
-// runs again: its triggers, when they fired. Nothing else does.
-func replaceOnTriggers(prior, now cty.Value) []cty.Path {
-	if prior.IsNull() {
+// replaceOnTriggers is what a service_action step's plan replaces it for,
+// so that it runs again: its triggers, when they fired. Nothing else does.
+// A circuit's handler is never replaced for them. It plans an update, which
+// runs it when they fired (see holdBack), so state keeps the triggers it
+// last ran for until a run succeeds: a run that fails, or that an earlier
+// handler's failure kept from happening, fires again on the next plan.
+func replaceOnTriggers(cfg, prior, now cty.Value) []cty.Path {
+	if prior.IsNull() || handlerName(cfg) != "" {
 		return nil
 	}
 	if was := prior.GetAttr("triggers"); !now.IsWhollyKnown() || (triggersFire(was, now) && !upgradedTriggers(was, now)) {
@@ -105,13 +110,23 @@ func replaceOnTriggers(prior, now cty.Value) []cty.Path {
 	return nil
 }
 
-// handlerAttr marks an action a circuit's handler lowered to. It's
-// write-only, so state never holds it and an upgrade shows no change.
+// handlerAttr names the circuit's handler an action lowered to, as
+// CIRCUIT__NAME. It's write-only, so state never holds it and an upgrade
+// shows no change; the plan carries it in private data instead, which is
+// all a replace's destroy gets (see holdBack).
 func handlerAttr() *configschema.Attribute {
 	return &configschema.Attribute{
-		Type: cty.Bool, Optional: true, WriteOnly: true,
-		Description: "Set by the circuit for a handler, so leave it unset. When the handler is first created, it runs only if a step it watches changed the host in the same apply.",
+		Type: cty.String, Optional: true, WriteOnly: true,
+		Description: "Set by the circuit to the handler's name, so leave it unset. When the handler is first created, it runs only if a step it watches changed the host in the same apply.",
 	}
+}
+
+// actionRuns reports whether an apply runs the action: a create, which for
+// a service_action step a change of triggers forces too, or a handler's
+// update, which applyStep sends only when its triggers fired. Any other
+// update only records the new settings.
+func actionRuns(req providers.ApplyResourceChangeRequest) bool {
+	return !req.PlannedState.IsNull() && (req.PriorState.IsNull() || handlerName(req.Config) != "")
 }
 
 // readServiceAction keeps state as it is: an action has nothing on the
@@ -123,9 +138,7 @@ func readServiceAction(_ context.Context, req providers.ReadResourceRequest) pro
 func applyServiceAction(ctx context.Context, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
 	var resp providers.ApplyResourceChangeResponse
 	resp.NewState = req.PlannedState
-	// Only a create, which a change of triggers forces, runs the action. An
-	// in-place update only records the new settings.
-	if req.PlannedState.IsNull() || !req.PriorState.IsNull() {
+	if !actionRuns(req) {
 		return resp
 	}
 	host, err := dialForApply(ctx, req.PlannedState.GetAttr("ssh"))

@@ -58,7 +58,7 @@ func TestStepLoops(t *testing.T) {
 	if !strings.Contains(out, `conn3x_file.app__conf["a/motd"] will be updated`) || strings.Contains(out, `conn3x_file.app__conf["b/motd"] will be`) {
 		t.Fatalf("change for host a planned:\n%s", out)
 	}
-	if !strings.Contains(out, `conn3x_service_action.app__reload["a"] must be replaced`) || strings.Contains(out, `conn3x_service_action.app__reload["b"] must be`) {
+	if !strings.Contains(out, `conn3x_service_action.app__reload["a"] will be updated in-place`) || strings.Contains(out, `conn3x_service_action.app__reload["b"] will be`) {
 		t.Fatalf("handler should follow host a only:\n%s", out)
 	}
 	w.mustConn3x("apply", "-auto-approve", "-no-color")

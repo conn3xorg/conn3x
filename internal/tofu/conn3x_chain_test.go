@@ -110,6 +110,7 @@ func newChainProvider() *chainProvider {
 				"action":   {Type: cty.String, Optional: true},
 				"serial":   {Type: cty.Bool, Optional: true},
 				"triggers": {Type: cty.DynamicPseudoType, Optional: true},
+				"handler":  {Type: cty.String, Optional: true, WriteOnly: true},
 			}),
 		},
 	})}

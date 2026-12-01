@@ -520,7 +520,7 @@ func TestHandlerLowersToServiceAction(t *testing.T) {
 		t.Fatal(diags.Error())
 	}
 	// A new handler waits for a notifier to change (#1579).
-	if v, _ := content.Attributes["handler"].Expr.Value(nil); !v.RawEquals(cty.True) {
+	if v, _ := content.Attributes["handler"].Expr.Value(nil); !v.RawEquals(cty.StringVal("web__restart_nginx")) {
 		t.Fatalf("handler = %#v", v)
 	}
 	var refs []string

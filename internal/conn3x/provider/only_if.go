@@ -354,29 +354,44 @@ func (p *Provider) minted(planned, state cty.Value) {
 	p.ran.changed[rev.AsString()] = true
 }
 
-// holdBack reports whether an action being created, or replaced, in this
-// apply mustn't act, since nothing it watches changed the host in it.
+// holdBack reports whether an action being created, replaced, or for a
+// circuit's handler updated, in this apply mustn't act.
+//
+// A handler's update acts only when its triggers fired: compared with what
+// it last ran for, a step it watches has a new revision, an instance was
+// added, or one left whose removal deleted something. The first update
+// after upgrading from whole step objects to revisions doesn't act.
 //
 // One that watches a step only_if skipped, and nothing that changed, is
-// held back: the plan replaced it because that step's revision wasn't known
+// held back: the plan fired it because that step's revision wasn't known
 // yet, and it turned out the step didn't run.
 //
 // A circuit's handler that's new is held back too unless a step it watches
 // changed in this apply, so adding a handler, or a notify to one, runs
 // nothing until a notifier changes, as in Ansible (#1579). A new notifier
 // changes the host as it's created, so on a circuit's first apply the
-// handler runs. OpenTofu plans an action again at apply, after its
-// notifiers, and sends a replace as a create once it has destroyed the old
-// object, so a plan-time flag can't reach apply; the apply's own record of
-// what changed decides it. A replace, which shows as the same host's action
-// destroyed earlier in this apply, acts as it always has: its triggers
-// changed, or its last run failed and left it tainted.
+// handler runs. A create can't see the plan: OpenTofu plans again at apply
+// with every trigger known, so the apply's own record of what changed
+// decides it. The one create of an existing handler is a replace, which
+// a run that failed on its first apply (leaving it tainted), conn3x taint
+// or -replace asks for: its destroy, earlier in this apply, names it, and
+// it acts once.
 func (p *Provider) holdBack(req providers.ApplyResourceChangeRequest) bool {
-	if !req.PriorState.IsNull() || req.PlannedState.IsNull() || !req.PlannedState.Type().HasAttribute("triggers") {
+	if req.PlannedState.IsNull() || !req.PlannedState.Type().HasAttribute("triggers") {
 		return false
 	}
+	name := handlerName(req.Config)
+	update := !req.PriorState.IsNull()
+	if update && name == "" {
+		return false // the action records the new settings and runs nothing
+	}
 	triggers := req.PlannedState.GetAttr("triggers")
-	if !triggers.IsWhollyKnown() {
+	if update {
+		was := req.PriorState.GetAttr("triggers")
+		if !triggers.IsWhollyKnown() || !triggersFire(was, triggers) || upgradedTriggers(was, triggers) {
+			return true
+		}
+	} else if !triggers.IsWhollyKnown() {
 		return false
 	}
 	p.ran.mu.Lock()
@@ -396,33 +411,52 @@ func (p *Provider) holdBack(req providers.ApplyResourceChangeRequest) bool {
 		return false
 	case skipped:
 		return true
-	}
-	return isHandler(req.Config) && !p.ran.removed[actionKey(req.TypeName, req.PlannedState)]
-}
-
-// isHandler reports whether cfg is an action a circuit's handler lowered to.
-func isHandler(cfg cty.Value) bool {
-	if cfg == cty.NilVal || cfg.IsNull() || !cfg.IsKnown() || !cfg.Type().IsObjectType() || !cfg.Type().HasAttribute("handler") {
+	case update:
 		return false
 	}
-	h := cfg.GetAttr("handler")
-	return h.IsKnown() && !h.IsNull() && h.True()
+	return name != "" && !p.ran.removed[actionKey(req.TypeName, req.PlannedState, name)]
 }
 
-// actionKey names the host an action acts on. Several handlers on one host
-// share it, so a replace of one lets a new one there act too, as before.
-func actionKey(typeName string, v cty.Value) string {
-	conn := priorSSH(v)
-	if conn.IsNull() {
-		return typeName
+// handlerName is the handler an action's config says it lowered to, or ""
+// for an action that isn't a circuit's handler.
+func handlerName(cfg cty.Value) string {
+	if cfg == cty.NilVal || cfg.IsNull() || !cfg.IsKnown() || !cfg.Type().IsObjectType() || !cfg.Type().HasAttribute("handler") {
+		return ""
 	}
-	return typeName + " " + hostPort(conn)
+	h := cfg.GetAttr("handler")
+	if !h.IsKnown() || h.IsNull() || h.Type() != cty.String {
+		return ""
+	}
+	return h.AsString()
 }
 
-// remove records an action destroyed in this apply, as a replace does
-// before it creates the new one.
-func (l *applyLog) remove(typeName string, prior cty.Value) {
-	if prior.IsNull() || !prior.IsKnown() {
+// handlerPrivate is the private data an action's plan carries: its
+// handler's name. A replace's destroy gets the plan's private data but no
+// config, so this is how it names the handler it destroys; a removal's
+// plan has no config, so it names none.
+func handlerPrivate(cfg cty.Value) []byte {
+	if name := handlerName(cfg); name != "" {
+		return []byte(name)
+	}
+	return nil
+}
+
+// actionKey names a handler on a host, so a replace matches only its own
+// destroy. Two handlers share a key only if they have the same circuit and
+// name on the same host, in different modules.
+func actionKey(typeName string, v cty.Value, name string) string {
+	key := typeName + " " + name
+	if conn := priorSSH(v); !conn.IsNull() {
+		key += " " + hostPort(conn)
+	}
+	return key
+}
+
+// remove records a handler destroyed in this apply, as a replace does
+// before it creates the new one. name is from the plan's private data:
+// empty for a handler being removed, which nothing then matches.
+func (l *applyLog) remove(typeName string, prior cty.Value, name string) {
+	if prior.IsNull() || !prior.IsKnown() || name == "" {
 		return
 	}
 	l.mu.Lock()
@@ -430,5 +464,5 @@ func (l *applyLog) remove(typeName string, prior cty.Value) {
 	if l.removed == nil {
 		l.removed = map[string]bool{}
 	}
-	l.removed[actionKey(typeName, prior)] = true
+	l.removed[actionKey(typeName, prior, name)] = true
 }

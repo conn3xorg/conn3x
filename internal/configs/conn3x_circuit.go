@@ -1002,10 +1002,11 @@ func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs h
 		SrcRange:  rng,
 		NameRange: rng,
 	}
-	// A new handler then waits for a notifier to change (#1579).
+	// A new handler then waits for a notifier to change (#1579). Its name
+	// tells its own replace from another handler's on the same host.
 	attrs["handler"] = &hclsyntax.Attribute{
 		Name:      "handler",
-		Expr:      &hclsyntax.LiteralValueExpr{Val: cty.True, SrcRange: rng},
+		Expr:      &hclsyntax.LiteralValueExpr{Val: cty.StringVal(circuit + "__" + h.Labels[0]), SrcRange: rng},
 		SrcRange:  rng,
 		NameRange: rng,
 	}

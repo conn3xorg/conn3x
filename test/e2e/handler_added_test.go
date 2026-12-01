@@ -10,6 +10,8 @@ import (
 	"testing"
 )
 
+type handlerPairVars struct{ Port, KeyFile, KnownHosts, S1, A, B string }
+
 type handlerAddedVars struct {
 	Port, KeyFile, KnownHosts, Greeting string
 	Handlers                            bool
@@ -18,7 +20,8 @@ type handlerAddedVars struct {
 // Adding handlers, and a notify to them, to a circuit already applied runs
 // nothing while the notifier is unchanged, as in Ansible; they run once it
 // changes (#1579). On a circuit's first apply the notifier is created, so
-// they run, even where the host already had the file.
+// they run, even where the host already had the file. Another handler's
+// replace, or a rename, in the same apply doesn't let a new one run.
 func TestHandlerAddedRunsOnlyAfterAChange(t *testing.T) {
 	h := startHost(t, "rocky10")
 	cmdRuns := func() int {
@@ -78,5 +81,45 @@ func TestHandlerAddedRunsOnlyAfterAChange(t *testing.T) {
 	}
 	if got := invocation(); got == second || got == "" {
 		t.Fatalf("a new circuit's first apply didn't restart the service (invocation %q -> %q)", second, got)
+	}
+
+	// Foothills's pair: a's replace in the same apply doesn't let b, new
+	// on an unchanged step, through. Each handler logs its own name.
+	pairLog := func() string {
+		return strings.Join(strings.Fields(h.exec("", "sh", "-c", "cat /var/log/zz-pair 2>/dev/null || true")), " ")
+	}
+	pair := newWorkdir(t, "handler_pair")
+	pv := handlerPairVars{h.port, h.keyFile, h.knownHosts, "1", "a", ""}
+	pair.writeAs("main.circuit.hcl", pv)
+	pair.mustConn3x("init", "-no-color")
+	pair.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := pairLog(); got != "a" {
+		t.Fatalf("pair log after the first apply = %q, want \"a\"", got)
+	}
+	pv.S1, pv.B = "2", "b"
+	pair.writeAs("main.circuit.hcl", pv)
+	pair.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := pairLog(); got != "a a" {
+		t.Fatalf("pair log after a's replace with b added = %q, want \"a a\"", got)
+	}
+	pv.S1 = "3"
+	pair.writeAs("main.circuit.hcl", pv)
+	pair.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := pairLog(); got != "a a a" {
+		t.Fatalf("pair log after s1 changed again = %q, want \"a a a\"", got)
+	}
+
+	// A rename removes a and adds c, with s1 unchanged: nothing runs.
+	pv.A = "c"
+	pair.writeAs("main.circuit.hcl", pv)
+	pair.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := pairLog(); got != "a a a" {
+		t.Fatalf("pair log after renaming a to c = %q, want \"a a a\"", got)
+	}
+
+	// -replace asks for a run: the handler runs once, and b doesn't.
+	pair.mustConn3x("apply", "-auto-approve", "-no-color", `-replace=conn3x_command_action.app__c["box"]`)
+	if got := pairLog(); got != "a a a c" {
+		t.Fatalf("pair log after -replace of c = %q, want \"a a a c\"", got)
 	}
 }

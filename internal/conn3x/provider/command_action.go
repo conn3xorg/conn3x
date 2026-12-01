@@ -18,8 +18,8 @@ import (
 // conn3x_command_action runs a command whenever its triggers change. A
 // circuit's handler with a command block lowers to it, as one with a
 // service block lowers to conn3x_service_action, and it plans the same way:
-// only its triggers firing replace it, so editing the command waits for
-// the next change it watches.
+// only its triggers firing run it, so editing the command waits for the
+// next change it watches.
 
 func commandActionSchema() providers.Schema {
 	return providers.Schema{
@@ -57,20 +57,19 @@ func planCommandAction(req providers.PlanResourceChangeRequest) providers.PlanRe
 	}
 	vals := req.ProposedNewState.AsValueMap()
 	vals["id"] = planID(req, "command-action")
-	vals["handler"] = cty.NullVal(cty.Bool) // write-only
+	vals["handler"] = cty.NullVal(cty.String) // write-only
+	resp.PlannedPrivate = handlerPrivate(req.Config)
 	resp.PlannedState = cty.ObjectVal(vals)
-	resp.RequiresReplace = replaceOnTriggers(req.PriorState, vals["triggers"])
+	resp.RequiresReplace = replaceOnTriggers(req.Config, req.PriorState, vals["triggers"])
 	return resp
 }
 
-// applyCommandAction runs the command on a create, which a change of
-// triggers forces; an in-place update only records the new settings. A
-// failure fails the apply with what the command printed, and keeps the
-// planned state, so the handler is tainted and runs again next apply, as
-// a service handler does.
+// applyCommandAction runs the command as actionRuns says. A failure fails
+// the apply with what the command printed; see applyStep for what state
+// keeps then.
 func applyCommandAction(ctx context.Context, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
 	resp := providers.ApplyResourceChangeResponse{NewState: req.PlannedState}
-	if req.PlannedState.IsNull() || !req.PriorState.IsNull() {
+	if !actionRuns(req) {
 		return resp
 	}
 	host, err := dialForApply(ctx, req.PlannedState.GetAttr("ssh"))
