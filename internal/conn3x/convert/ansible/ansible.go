@@ -430,7 +430,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 			c.res.Notes = append(c.res.Notes, Issue{Task: hname, File: c.file, Line: h.Line, Reason: why})
 			continue
 		}
-		attrs, hname, when := c.handler(cb, h, vars)
+		kind, attrs, hname, when := c.handler(cb, h, vars)
 		if attrs == nil {
 			continue
 		}
@@ -443,7 +443,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		if mod, args := moduleOf(mapping(h)); droppedSleep(mod, args) {
 			comment(hb.Body(), "Ansible's sleep is dropped: under systemd, which Conn3x acts through, Ansible ignores it too.")
 		}
-		sb := hb.Body().AppendNewBlock("service", nil).Body()
+		sb := hb.Body().AppendNewBlock(kind, nil).Body()
 		for _, a := range attrs {
 			if a.raw != "" {
 				sb.SetAttributeRaw(a.key, rawTokens(a.raw))
@@ -715,29 +715,30 @@ func daemonReloadOnly(h *yaml.Node) (string, bool) {
 	return scalar(t["name"]), ok && v && scalar(t["name"]) != ""
 }
 
-// handler converts a handler that restarts or reloads a service into its
-// service block's attributes, returned with its Ansible name, or leaves it
-// for review.
-func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]string) ([]attr, string, string) {
+// handler converts a handler that restarts or reloads a service, or runs a
+// command, into its service or command block: the block's type and
+// attributes, returned with its Ansible name and when, or leaves it for
+// review.
+func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]string) (string, []attr, string, string) {
 	t := mapping(h)
 	hname := scalar(t["name"])
 	if c.hidesValues(h) {
 		c.issue(cb, hname, h, noLogReason)
-		return nil, "", ""
+		return "", nil, "", ""
 	}
 	if c.playNever || neverTagged(t["tags"]) {
 		c.issue(cb, hname, h, neverReason)
-		return nil, "", ""
+		return "", nil, "", ""
 	}
 	if why := c.dropRunConstants(t); why != "" {
 		c.issue(cb, hname, h, why)
-		return nil, "", ""
+		return "", nil, "", ""
 	}
 	var when string
 	if w := t["when"]; w != nil {
 		if when = c.handlerWhen(w); when == "" {
 			c.issue(cb, hname, h, "is a handler with a when the converter can't translate yet")
-			return nil, "", ""
+			return "", nil, "", ""
 		}
 	}
 	for _, k := range sortedKeys(t) {
@@ -746,13 +747,16 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 		if keywords[k] && !handlerKeys[k] && k != "when" && k != "changed_when" {
 			if why := c.readsWhy(scalar(t[k]), c.file, h.Line); k == "register" && why != "" {
 				c.issue(cb, hname, h, "is a handler that "+why)
-				return nil, "", ""
+				return "", nil, "", ""
 			}
 			c.issue(cb, hname, h, "is a handler that uses "+k+", which the converter can't translate yet")
-			return nil, "", ""
+			return "", nil, "", ""
 		}
 	}
 	mod, args := moduleOf(t)
+	if mod == "command" || mod == "shell" {
+		return c.commandHandler(cb, h, hname, when, mod, args, vars)
+	}
 	action := map[string]string{"restarted": "restart", "reloaded": "reload"}[scalar(args["state"])]
 	// A state from a role default, restarted or reloaded in the role,
 	// follows the variable, which is checked to stay one of the two.
@@ -774,7 +778,7 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 	}
 	if why := handlerRefusal(mod, args, action, n); why != "" {
 		c.issue(cb, hname, h, why)
-		return nil, "", ""
+		return "", nil, "", ""
 	}
 	act := s("action", action)
 	if stateVar != "" {
@@ -835,7 +839,7 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 		// These start with the argument, such as "name uses a Jinja
 		// expression ...", and read as they do for a task.
 		c.issue(cb, hname, h, reason)
-		return nil, "", ""
+		return "", nil, "", ""
 	}
 	if stateVar != "" {
 		c.role.handlerState[stateVar] = true
@@ -848,7 +852,50 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 			c.role.whenUses(a.raw)
 		}
 	}
-	return svc[0].attrs, hname, when
+	return "service", svc[0].attrs, hname, when
+}
+
+// commandHandler converts a handler that runs command or shell into a
+// command block, read exactly as a command task is: the same shlex split,
+// expand_argument_vars and exec prefix. The guards and stdin a command
+// task carries stay for review, since a command handler has neither: when
+// it runs is when its notifiers changed. Ansible's command module always
+// reports changed, which only matters to a handler's own notify, and that
+// stays for review in any handler.
+func (c *converter) commandHandler(cb *hclwrite.Body, h *yaml.Node, hname, when, mod string, args map[string]*yaml.Node, vars map[string]string) (string, []attr, string, string) {
+	for _, k := range []string{"creates", "removes", "stdin"} {
+		if args[k] != nil {
+			c.issue(cb, hname, h, "is a handler that runs "+mod+" with "+k+", which a Conn3x command handler doesn't have; it runs when a step that notifies it changed something")
+			return "", nil, "", ""
+		}
+	}
+	in := c.input(mod, args, vars, nil)
+	in.gated = true // a handler runs only when notified, which is its guard
+	steps, reason := commandModule(in)
+	if reason == "" {
+		reason = in.problem
+	}
+	if reason == "" {
+		if extra := in.unused(); len(extra) > 0 {
+			reason = "sets " + strings.Join(extra, ", ") + ", which the converter can't translate yet"
+		}
+	}
+	if reason == "" {
+		reason = resolveMarks(steps)
+	}
+	if reason != "" {
+		c.issue(cb, hname, h, reason)
+		return "", nil, "", ""
+	}
+	if when != "" {
+		c.role.whenUses(when)
+	}
+	for _, a := range steps[0].attrs {
+		if c.role != nil {
+			c.role.whenUses(a.raw)
+		}
+	}
+	return "command", steps[0].attrs, hname, when
 }
 
 // droppedSleep reports whether a handler's sleep is one the service
@@ -864,7 +911,7 @@ func droppedSleep(mod string, args map[string]*yaml.Node) bool {
 // handlerRefusal is why a handler running mod with args, n of them read,
 // isn't a service restart or reload a Conn3x handler can do, or "".
 func handlerRefusal(mod string, args map[string]*yaml.Node, action string, n int) string {
-	const only = "; Conn3x handlers only restart or reload a service"
+	const only = "; Conn3x handlers restart or reload a service, or run a command"
 	switch {
 	case mod == "include_tasks" || mod == "import_tasks":
 		return "is a handler that runs other tasks, from " + scalar(args["_raw"]) + scalar(args["file"]) + only

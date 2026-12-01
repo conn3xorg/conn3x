@@ -231,7 +231,7 @@ func TestHandlerWhen(t *testing.T) {
 	}
 	for attrs, want := range map[string]string{
 		`when = item.key == "a"`:         "item.key and item.value only exist",
-		"when = true\n    serial = true": "A handler needs exactly one service block",
+		"when = true\n    serial = true": "A handler needs exactly one service or command block",
 	} {
 		_, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": handler(attrs)})
 		if !diags.HasErrors() || !strings.Contains(diags.Error(), want) {

@@ -86,10 +86,28 @@ func commandExports(v cty.Value) string {
 }
 
 func validateCommand(cfg cty.Value) tfdiags.Diagnostics {
-	var diags tfdiags.Diagnostics
 	if cfg.IsNull() {
-		return diags
+		return nil
 	}
+	diags := validateRun(cfg)
+	if s := cfg.GetAttr("stdin_wo"); known(s) && s.AsString() == "" {
+		diags = diags.Append(attrError("stdin_wo", "stdin_wo must not be empty; leave it out to give the command no input"))
+	}
+	for _, a := range []string{"creates", "removes", "unless"} {
+		if !cfg.GetAttr(a).IsKnown() {
+			return diags
+		}
+	}
+	if err := commandGuards(cfg).Validate(); err != nil {
+		diags = diags.Append(attrError("creates", err.Error()))
+	}
+	return diags
+}
+
+// validateRun checks what a command step and a command handler share:
+// command, user and environment.
+func validateRun(cfg cty.Value) tfdiags.Diagnostics {
+	var diags tfdiags.Diagnostics
 	if env := cfg.GetAttr("environment"); known(env) {
 		for k := range env.AsValueMap() {
 			if !envName.MatchString(k) {
@@ -105,17 +123,6 @@ func validateCommand(cfg cty.Value) tfdiags.Diagnostics {
 	} else if known(u) && !accountName.MatchString(u.AsString()) {
 		// A leading - would reach su as an option, and su would stay root.
 		diags = diags.Append(attrError("user", fmt.Sprintf("user %q must be an account name, such as app or www-data, or a numeric uid", u.AsString())))
-	}
-	if s := cfg.GetAttr("stdin_wo"); known(s) && s.AsString() == "" {
-		diags = diags.Append(attrError("stdin_wo", "stdin_wo must not be empty; leave it out to give the command no input"))
-	}
-	for _, a := range []string{"creates", "removes", "unless"} {
-		if !cfg.GetAttr(a).IsKnown() {
-			return diags
-		}
-	}
-	if err := commandGuards(cfg).Validate(); err != nil {
-		diags = diags.Append(attrError("creates", err.Error()))
 	}
 	return diags
 }

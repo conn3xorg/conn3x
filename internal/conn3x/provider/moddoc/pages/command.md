@@ -114,6 +114,30 @@ circuit "web" {
   }
 }
 ```
+Re-export NFS shares once after `/etc/exports` changes, from a handler rather than a step. The handler runs only when a step that notifies it changed something, so it needs no guard:
+
+```hcl
+circuit "nfs" {
+  hosts = { files1 = "203.0.113.20" }
+  ssh {
+    user = "root"
+  }
+
+  step "exports" {
+    file {
+      path    = "/etc/exports"
+      content = "/srv/share 192.0.2.0/24(rw,sync)\n"
+    }
+    notify = [handler.reexport]
+  }
+
+  handler "reexport" {
+    command {
+      command = "exportfs -ra"
+    }
+  }
+}
+```
 <!-- reference -->
 ## How it works
 
@@ -139,6 +163,8 @@ circuit "web" {
 
 Sensitive hides them from the plan, not from state: the state file keeps both in plain text, so anyone who can read your state can read them. When a command fails, the last ten lines it printed are also in the error, which goes to the terminal, to `-json` output and to a `-report` file. Don't print a secret from a command step. If a command has to produce one, such as a join token, have it write the secret to a file on the host with mode `0600`, and read it there.
 
+**From a handler.** A [handler](/concepts#handlers) with a `command` block runs its command where a service handler would restart a unit: once per host, after every step in the circuit, and only when a step that notifies it changed something there. It takes `command`, `user` and `environment`, which work as they do on a step, and no guards, `stdin_wo` or `triggers`: its notifiers say when it runs. It follows a service handler's rules, `when`, `retry` and removal included, so an item leaving a looping step's `for_each` runs it only when `on_remove = "delete"` removed something. Editing the command alone runs nothing; the new command runs the next time a notifier changes. The plan shows the handler as `conn3x_command_action.CIRCUIT__NAME` and replaces it when it will run. A failure fails the apply with the last lines the command printed and taints the handler, so the next apply runs it again even if nothing it watches changed, as a failed service handler does. Ansible doesn't: there, a failed handler runs again only if a task notifies it again.
+
 ## Removal
 
 Deleting a `command` step changes nothing on the host. To undo what a command did, add a step that does that.
@@ -154,6 +180,8 @@ In a role, a `stat` task with `path` and `register` becomes `data "conn3x_comman
 A probe that runs after tasks that change the host, a `stat` or a `command` with `register` and `changed_when: false`, becomes the circuit's `probe` block instead, at the task's place, so it reads after every step above it. The tasks whose `when` reads it get `only_if` on the probe, such as `only_if = data.conn3x_command.php__php_installed[each.key].exit_code != 0`, and keep the rest of the `when`, on role defaults and facts, as their `when`. A probe with a `when` reads every host, since it only reads. A `command` probe without `failed_when: false` or `ignore_errors: true` gets `lifecycle { postcondition { condition = self.exit_code == 0 } }`, as Ansible stops the play when it exits non-zero. The steps after a probe wait for it, so a non-zero exit stops the apply there and the steps below don't run. While a step above it has a change pending the plan doesn't run the probe, so it can't fail on a host those steps haven't changed yet. With a `when`, such a probe stays for review, since it would read, and stop, every host. A gated `command` without `creates` or `removes` converts with a TODO(convert) note, since it won't run again when `only_if` turns true again.
 
 `when: x is changed`, where nothing else reads `x`, becomes `triggers = [<x's step>[each.key].revision]` on a `command` step, when the task that registers `x` became one step on every host. It runs on the first apply too, which the step's TODO(convert) note points out. On any other module it stays a TODO: notify a handler from `x` for a restart or a reload.
+
+A handler that runs `command` or `shell` becomes a handler with a `command` block, read the same way as a task: the same split into words, `exec` and `expand_argument_vars`, `chdir` and `executable`, and a `when` as on a service handler. One with `creates`, `removes` or `stdin` stays a TODO, since a command handler has no guards or standard input, and so does one with its own `notify`, which Ansible fires because the `command` module always reports a change.
 
 `community.general.apache2_module` becomes a `command` step too, as circuit-apache writes it: `a2enmod -q NAME` with `unless = "test -e /etc/apache2/mods-enabled/NAME.load"`, or `a2dismod -q NAME` (with `-f` for `force`) when `state: absent`. Like Ansible's module, it works only on Debian and Ubuntu. A loop, a name that isn't a plain module name, and `ignore_configcheck` stay TODOs.
 

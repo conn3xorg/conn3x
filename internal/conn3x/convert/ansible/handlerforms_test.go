@@ -22,7 +22,18 @@ func TestHandlerForms(t *testing.T) {
 		{handler: "service: {name: app, state: started}", review: `sets state to "started" rather than restarted or reloaded`},
 		{handler: "service: {state: restarted}", review: "without a service name"},
 		{handler: "apt: {update_cache: true}", review: "runs apt rather than restarting or reloading a service"},
-		{handler: "command: exportfs -ra", review: "runs command rather than restarting"},
+		{handler: "command: exportfs -ra", hcl: "command {\n      command = \"exec exportfs -ra\"\n    }"},
+		{handler: "ansible.builtin.command: 'exportfs -ra'", hcl: `command = "exec exportfs -ra"`},
+		{handler: "ansible.builtin.shell: newaliases && postmap /etc/postfix/virtual", hcl: `command = "newaliases && postmap /etc/postfix/virtual"`},
+		{handler: "command: {argv: [exportfs, -r, -a]}", hcl: `command = "exec 'exportfs' '-r' '-a'"`},
+		{handler: "command: {cmd: exportfs -ra, chdir: /etc}", hcl: `command = "cd '/etc' && exec exportfs -ra"`},
+		{handler: "command: {cmd: echo $HOME, expand_argument_vars: false}", hcl: `command = "exec echo '$HOME'"`},
+		{handler: "command: echo $HOME", review: "has a $ in an argument"},
+		{handler: "command: {cmd: newaliases, creates: /etc/aliases.db}", review: "runs command with creates, which a Conn3x command handler doesn't have"},
+		{handler: "shell: {cmd: newaliases, removes: /etc/aliases}", review: "runs shell with removes"},
+		{handler: "command: {cmd: cat, stdin: x}", review: "runs command with stdin"},
+		{handler: "command: {cmd: exportfs -ra, strip_empty_ends: false}", review: "sets strip_empty_ends"},
+		{handler: "raw: exportfs -ra", review: "runs raw rather than restarting or reloading a service; Conn3x handlers restart or reload a service, or run a command"},
 		{handler: "include_tasks: tasks/restart.yml", review: "runs other tasks, from tasks/restart.yml"},
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: x, mode: '0644'}\n      notify: h\n  handlers:\n    - name: h\n      "+tc.handler+"\n")
@@ -58,6 +69,28 @@ func TestRoleHandlerWhenAndSleep(t *testing.T) {
 	}
 	hcl := string(res.Files["main.circuit.hcl"])
 	for _, want := range []string{"when = var.solr_restart_handler_enabled", "Ansible's sleep is dropped", "name   = var.solr_service_name", "handler.restart_solr"} {
+		if !strings.Contains(hcl, want) {
+			t.Errorf("missing %s in\n%s", want, hcl)
+		}
+	}
+	if len(res.Review) != 0 {
+		t.Errorf("review %+v", res.Review)
+	}
+}
+
+// geerlingguy.nfs's reload nfs runs exportfs -ra when /etc/exports
+// changes: a command handler, here with a when on a role default.
+func TestRoleCommandHandler(t *testing.T) {
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"defaults/main.yml": "nfs_reload: true\n",
+		"tasks/main.yml":    "- name: Copy exports file.\n  copy: {dest: /etc/exports, content: \"/srv *(rw)\\n\", mode: '0644'}\n  notify: reload nfs\n",
+		"handlers/main.yml": "- name: reload nfs\n  command: 'exportfs -ra'\n  when: nfs_reload\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcl := string(res.Files["main.circuit.hcl"])
+	for _, want := range []string{"notify = [handler.reload_nfs]", "handler \"reload_nfs\" {\n    when = var.nfs_reload\n    command {\n      command = \"exec exportfs -ra\"\n    }"} {
 		if !strings.Contains(hcl, want) {
 			t.Errorf("missing %s in\n%s", want, hcl)
 		}

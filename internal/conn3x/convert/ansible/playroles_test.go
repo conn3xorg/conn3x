@@ -222,13 +222,14 @@ func TestConvertPlayRolesNamesDontCollide(t *testing.T) {
 }
 
 // A circuit after a role waits for it, and the role waits for the circuit
-// before it, handlers included, as Ansible flushes them between sections.
+// before it, its notified handlers included, as Ansible flushes them between sections.
 // A handler that can't convert is listed for review once, though each
 // circuit carries the play's handlers.
 func TestConvertPlayRolesWaitsForHandlers(t *testing.T) {
-	res := convertPlay(t, "- hosts: web\n  pre_tasks:\n    - name: Conf\n      copy:\n        content: x\n        dest: /etc/x\n      notify: Restart x\n  roles:\n    - web\n  tasks:\n    - name: After\n      package:\n        name: curl\n  handlers:\n    - name: Restart x\n      service:\n        name: x\n        state: restarted\n    - name: Odd\n      command: /bin/true\n")
+	res := convertPlay(t, "- hosts: web\n  pre_tasks:\n    - name: Conf\n      copy:\n        content: x\n        dest: /etc/x\n      notify: [Restart x, Reexport]\n  roles:\n    - web\n  tasks:\n    - name: After\n      package:\n        name: curl\n  handlers:\n    - name: Restart x\n      service:\n        name: x\n        state: restarted\n    - name: Reexport\n      command: exportfs -ra\n    - name: Unused\n      command: exportfs -r\n    - name: Odd\n      raw: /bin/true\n")
 	hcl := string(res.HCL)
-	if !strings.Contains(hcl, "depends_on = [conn3x_file.web__conf, conn3x_service_action.web__restart_x]") || !strings.Contains(hcl, "depends_on = [module.web]") {
+	// Unused converts, but no step notifies it, so it has no resource to wait for.
+	if !strings.Contains(hcl, "depends_on = [conn3x_file.web__conf, conn3x_service_action.web__restart_x, conn3x_command_action.web__reexport]") || !strings.Contains(hcl, "depends_on = [module.web]") {
 		t.Errorf("waits:\n%s", hcl)
 	}
 	odd := 0

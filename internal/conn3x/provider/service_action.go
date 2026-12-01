@@ -87,13 +87,20 @@ func planServiceAction(req providers.PlanResourceChangeRequest) providers.PlanRe
 		vals["id"] = cty.UnknownVal(cty.String)
 	}
 	resp.PlannedState = cty.ObjectVal(vals)
-	if !req.PriorState.IsNull() {
-		prior, now := req.PriorState.GetAttr("triggers"), vals["triggers"]
-		if !now.IsWhollyKnown() || (triggersFire(prior, now) && !upgradedTriggers(prior, now)) {
-			resp.RequiresReplace = append(resp.RequiresReplace, cty.GetAttrPath("triggers"))
-		}
-	}
+	resp.RequiresReplace = replaceOnTriggers(req.PriorState, vals["triggers"])
 	return resp
+}
+
+// replaceOnTriggers is what an action's plan replaces it for, so that it
+// runs again: its triggers, when they fired. Nothing else does.
+func replaceOnTriggers(prior, now cty.Value) []cty.Path {
+	if prior.IsNull() {
+		return nil
+	}
+	if was := prior.GetAttr("triggers"); !now.IsWhollyKnown() || (triggersFire(was, now) && !upgradedTriggers(was, now)) {
+		return []cty.Path{cty.GetAttrPath("triggers")}
+	}
+	return nil
 }
 
 // readServiceAction keeps state as it is: an action has nothing on the

@@ -136,7 +136,7 @@ func TestHandlerThatIsNotAServiceIsLeft(t *testing.T) {
       notify: rebuild
   handlers:
     - name: rebuild
-      command: make
+      ansible.builtin.raw: make
 `)
 	if res.Converted != 0 || len(res.Review) != 2 {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)

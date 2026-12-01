@@ -53,6 +53,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_service":              {serviceSchema, validateService, planService, readService, applyService, upgradeService},
 	"conn3x_user":                 {userSchema, validateUser, planUser, readUser, applyUser, upgradeWith(userSchema)},
 	"conn3x_service_action":       {serviceActionSchema, validateServiceAction, planServiceAction, readServiceAction, applyServiceAction, upgradeWith(serviceActionSchema)},
+	"conn3x_command_action":       {commandActionSchema, validateCommandAction, planCommandAction, readServiceAction, applyCommandAction, upgradeWith(commandActionSchema)},
 	"conn3x_command":              {commandSchema, validateCommand, planCommand, readCommand, applyCommand, upgradeWith(commandSchema)},
 	"conn3x_directory":            {directorySchema, validateDirectory, planDirectory, readDirectory, applyDirectory, upgradeWith(directorySchema)},
 	"conn3x_link":                 {linkSchema, validateLink, planLink, readLink, applyLink, upgradeWith(linkSchema)},
@@ -535,7 +536,7 @@ func (p *Provider) applyStep(ctx context.Context, rt resourceType, req providers
 	}
 	defer logStep("apply", req.TypeName, named, start, locked)
 	var resp providers.ApplyResourceChangeResponse
-	if req.TypeName == "conn3x_service_action" && p.onlySkipped(req) {
+	if (req.TypeName == "conn3x_service_action" || req.TypeName == "conn3x_command_action") && p.onlySkipped(req) {
 		resp.NewState = req.PlannedState // see onlySkipped: nothing it watches ran
 	} else {
 		resp = p.applyRetrying(ctx, rt, req, named)

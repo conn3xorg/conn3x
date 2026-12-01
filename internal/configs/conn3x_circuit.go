@@ -5,6 +5,7 @@ package configs
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -513,7 +514,7 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 			continue
 		}
 		handlers[hName] = true
-		if prev, clash := actionSteps[hName]; clash {
+		if prev, clash := actionSteps[hName]; clash && !handlerCommand(h) {
 			diags = append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError,
 				Summary:  "Handler and step share a name",
@@ -901,9 +902,28 @@ var handlerServiceSchema = &hcl.BodySchema{
 	Attributes: []hcl.AttributeSchema{{Name: "name", Required: true}, {Name: "action"}, {Name: "serial"}},
 }
 
-// lowerHandler turns a handler into a conn3x_service_action whose triggers
-// are the notifying steps on the same host, so it runs only after one of
-// them changed, and always after them.
+// handlerCommandSchema is a command handler's command block: a command
+// step's command, user and environment. It has no guards, since its
+// notifiers say when it runs, and no stdin_wo.
+var handlerCommandSchema = &hcl.BodySchema{
+	Attributes: []hcl.AttributeSchema{{Name: "command", Required: true}, {Name: "user"}, {Name: "environment"}},
+}
+
+// handlerActionTypes are the resource types a handler's block lowers to.
+var handlerActionTypes = map[string]string{"service": "conn3x_service_action", "command": "conn3x_command_action"}
+
+const handlerForms = "A handler restarts or reloads a service, handler \"name\" { service { name = \"nginx\" } }, with an optional action = \"reload\" and serial = true, or runs a command, handler \"name\" { command { command = \"exportfs -ra\" } }. Beside the block it takes an optional when and retry block."
+
+// handlerCommand reports whether h is a handler that runs a command.
+func handlerCommand(h *hcl.Block) bool {
+	body, ok := h.Body.(*hclsyntax.Body)
+	return ok && slices.ContainsFunc(body.Blocks, func(b *hclsyntax.Block) bool { return b.Type == "command" })
+}
+
+// lowerHandler turns a handler into a conn3x_service_action, or for a
+// command block a conn3x_command_action, whose triggers are the notifying
+// steps on the same host, so it runs only after one of them changed, and
+// always after them.
 func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs hclsyntax.Attributes, sshRange hcl.Range, notifiers []*Resource, chain []*Resource, perHost bool) (*Resource, hcl.Diagnostics) {
 	var diags hcl.Diagnostics
 	body, ok := h.Body.(*hclsyntax.Body)
@@ -915,23 +935,47 @@ func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs h
 	if hasWhen {
 		others--
 	}
-	if others != 0 || len(body.Blocks) != 1 || body.Blocks[0].Type != "service" {
+	var action *hclsyntax.Block
+	var retries hclsyntax.Blocks
+	bad := others != 0
+	for _, b := range body.Blocks {
+		switch {
+		case b.Type == "retry":
+			retries = append(retries, b)
+		case handlerActionTypes[b.Type] != "" && action != nil && action.Type != b.Type:
+			rng := b.TypeRange
+			return nil, append(diags, &hcl.Diagnostic{
+				Severity: hcl.DiagError,
+				Summary:  "A handler has a service block or a command block, not both",
+				Detail:   handlerForms + " To do both, write two handlers and notify each.",
+				Subject:  &rng,
+			})
+		case handlerActionTypes[b.Type] != "" && action == nil:
+			action = b
+		default:
+			bad = true
+		}
+	}
+	if bad || action == nil {
 		rng := h.DefRange
 		return nil, append(diags, &hcl.Diagnostic{
 			Severity: hcl.DiagError,
-			Summary:  "A handler needs exactly one service block",
-			Detail:   "Handlers restart or reload a service: handler \"name\" { service { name = \"nginx\" } }, with an optional action = \"reload\" and serial = true, and an optional when beside the service block.",
+			Summary:  "A handler needs exactly one service or command block",
+			Detail:   handlerForms,
 			Subject:  &rng,
 		})
 	}
-	svc := body.Blocks[0]
-	if _, contentDiags := svc.Body.Content(handlerServiceSchema); contentDiags.HasErrors() {
+	schema := handlerServiceSchema
+	if action.Type == "command" {
+		schema = handlerCommandSchema
+	}
+	if _, contentDiags := action.Body.Content(schema); contentDiags.HasErrors() {
 		return nil, append(diags, contentDiags...)
 	}
 	forEach := hosts
 	if hasWhen {
 		// A handler's when picks hosts as a step's does. Where it's false
-		// the handler has no instance, so nothing restarts there.
+		// the handler has no instance, so nothing runs there.
 		if whenDiags := loopRefs(hclsyntax.Attributes{"when": when}, nil, false); whenDiags.HasErrors() {
 			return nil, append(diags, whenDiags...)
 		}
@@ -941,7 +985,7 @@ func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs h
 	rng := chainRange(h, perHost)
 	triggers := hostRevisions(notifiers, rng, true)
 	attrs := hclsyntax.Attributes{}
-	for k, v := range svc.Body.Attributes {
+	for k, v := range action.Body.Attributes {
 		attrs[k] = v
 	}
 	attrs["triggers"] = &hclsyntax.Attribute{
@@ -950,14 +994,20 @@ func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs h
 		SrcRange:  rng,
 		NameRange: rng,
 	}
+	ssh := sshBlockFor(sshAttrs, sshRange, []string{"value"})
+	if len(retries) > 0 {
+		if retryDiags := stepRetry(ssh, retries); retryDiags.HasErrors() {
+			return nil, append(diags, retryDiags...)
+		}
+	}
 	r := &Resource{
 		Mode:      addrs.ManagedResourceMode,
-		Type:      "conn3x_service_action",
+		Type:      handlerActionTypes[action.Type],
 		Name:      circuit + "__" + h.Labels[0],
-		Config:    &hclsyntax.Body{Attributes: attrs, Blocks: hclsyntax.Blocks{sshBlockFor(sshAttrs, sshRange, []string{"value"})}, SrcRange: svc.Body.SrcRange, EndRange: svc.Body.EndRange},
+		Config:    &hclsyntax.Body{Attributes: attrs, Blocks: hclsyntax.Blocks{ssh}, SrcRange: action.Body.SrcRange, EndRange: action.Body.EndRange},
 		ForEach:   forEach,
 		DeclRange: h.DefRange,
-		TypeRange: svc.TypeRange,
+		TypeRange: action.TypeRange,
 		Managed:   &ManagedResource{},
 	}
 	// Like Ansible, handlers run after every step in the circuit.

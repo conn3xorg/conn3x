@@ -619,12 +619,14 @@ func (c *converter) factsBlock(head *hclwrite.Body) *hclwrite.Block {
 }
 
 // finished is what to wait for so a circuit is done: its last step, which
-// every step before it runs ahead of, and its handlers, which Ansible runs
-// before the play's next section. Empty when it has no steps.
+// every step before it runs ahead of, and its notified handlers, which
+// Ansible runs before the play's next section. A handler no step notifies
+// has no resource to wait for. Empty when it has no steps.
 func finished(circuit *hclwrite.Block) string {
 	name := circuit.Labels()[0]
 	last := ""
 	var handlers []string
+	notified := map[string]bool{}
 	for _, blk := range circuit.Body().Blocks() {
 		switch blk.Type() {
 		case "step":
@@ -633,8 +635,20 @@ func finished(circuit *hclwrite.Block) string {
 					last = t + "." + name + "__" + blk.Labels()[0]
 				}
 			}
+			if n := blk.Body().GetAttribute("notify"); n != nil {
+				for _, ref := range strings.FieldsFunc(string(n.Expr().BuildTokens(nil).Bytes()), func(r rune) bool { return strings.ContainsRune("[], \n", r) }) {
+					notified[strings.TrimPrefix(ref, "handler.")] = true
+				}
+			}
 		case "handler":
-			handlers = append(handlers, "conn3x_service_action."+name+"__"+blk.Labels()[0])
+			if !notified[blk.Labels()[0]] {
+				continue
+			}
+			typ := "conn3x_service_action"
+			if blk.Body().FirstMatchingBlock("command", nil) != nil {
+				typ = "conn3x_command_action"
+			}
+			handlers = append(handlers, typ+"."+name+"__"+blk.Labels()[0])
 		}
 	}
 	if last == "" {

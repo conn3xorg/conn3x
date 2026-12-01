@@ -543,10 +543,71 @@ func TestHandlerErrors(t *testing.T) {
 	for name, tc := range map[string]struct{ src, want string }{
 		"unknown handler": {strings.Replace(handlerCircuit, "handler.restart_nginx]\n  }\n  step \"site\"", "handler.restart_apache]\n  }\n  step \"site\"", 1), `No handler "restart_apache"`},
 		"bad reference":   {strings.Replace(handlerCircuit, "notify = [handler.restart_nginx]\n  }\n  step \"site\"", "notify = [step.site]\n  }\n  step \"site\"", 1), "handler.<name>"},
-		"handler module":  {strings.Replace(handlerCircuit, "service {\n      name = \"nginx\"", "file {\n      name = \"nginx\"", 1), "service block"},
+		"handler module":  {strings.Replace(handlerCircuit, "service {\n      name = \"nginx\"", "file {\n      name = \"nginx\"", 1), "service or command block"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": tc.src})
+			if !diags.HasErrors() || !strings.Contains(diags.Error(), tc.want) {
+				t.Fatalf("diags = %v, want %q", diags.Error(), tc.want)
+			}
+		})
+	}
+}
+
+// A handler with a command block lowers to conn3x_command_action, with the
+// same triggers, ordering and retry as a service handler.
+func TestCommandHandlerLowersToCommandAction(t *testing.T) {
+	src := strings.Replace(handlerCircuit, "service {\n      name = \"nginx\"\n    }", "command {\n      command = \"exportfs -ra\"\n      user    = \"nfs\"\n    }\n    retry {\n      attempts = 3\n    }", 1)
+	mod, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": src})
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+	if _, ok := mod.ManagedResources["conn3x_service_action.web__restart_nginx"]; ok {
+		t.Fatal("a command handler also became a service action")
+	}
+	h, ok := mod.ManagedResources["conn3x_command_action.web__restart_nginx"]
+	if !ok {
+		t.Fatalf("no command action; have %v", keys(mod.ManagedResources))
+	}
+	content, diags := h.Config.Content(&hcl.BodySchema{
+		Attributes: []hcl.AttributeSchema{{Name: "command", Required: true}, {Name: "user", Required: true}, {Name: "triggers", Required: true}},
+		Blocks:     []hcl.BlockHeaderSchema{{Type: "ssh"}},
+	})
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+	if v, _ := content.Attributes["command"].Expr.Value(nil); !v.RawEquals(cty.StringVal("exportfs -ra")) {
+		t.Fatalf("command = %#v", v)
+	}
+	var refs []string
+	for _, tr := range content.Attributes["triggers"].Expr.Variables() {
+		refs = append(refs, traversalString(tr))
+	}
+	for _, want := range []string{"conn3x_file.web__conf", "conn3x_file.web__site"} {
+		if !strings.Contains(strings.Join(refs, ","), want) {
+			t.Fatalf("triggers reference %v, missing %q", refs, want)
+		}
+	}
+	if len(h.DependsOn) != 1 || traversalString(h.DependsOn[0]) != "conn3x_file.web__site" {
+		t.Fatalf("handler should wait for the circuit's last step, depends_on = %v", h.DependsOn)
+	}
+	ssh, _ := content.Blocks[0].Body.JustAttributes()
+	if v, _ := ssh["retry_attempts"].Expr.Value(nil); !v.RawEquals(cty.NumberIntVal(3)) {
+		t.Fatalf("retry_attempts = %#v", v)
+	}
+}
+
+func TestCommandHandlerErrors(t *testing.T) {
+	svc := "service {\n      name = \"nginx\"\n    }"
+	for name, tc := range map[string]struct{ block, want string }{
+		"both":        {svc + "\n    command {\n      command = \"true\"\n    }", "not both"},
+		"neither":     {"when = true", "service or command block"},
+		"guard":       {"command {\n      command = \"true\"\n      creates = \"/x\"\n    }", `"creates" is not expected here`},
+		"no command":  {"command {\n      user = \"nfs\"\n    }", `"command" is required`},
+		"two retries": {"command {\n      command = \"true\"\n    }\n    retry { attempts = 2 }\n    retry { attempts = 3 }", "Duplicate retry block"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": strings.Replace(handlerCircuit, svc, tc.block, 1)})
 			if !diags.HasErrors() || !strings.Contains(diags.Error(), tc.want) {
 				t.Fatalf("diags = %v, want %q", diags.Error(), tc.want)
 			}
@@ -1498,6 +1559,23 @@ func TestServiceActionStep(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("the step after doesn't depend on the restart: %v", after.DependsOn)
+	}
+}
+
+// A command handler lowers to another type, so it can share a
+// service_action step's name.
+func TestServiceActionStepAndCommandHandlerShareAName(t *testing.T) {
+	src := strings.Replace(serviceActionStepCircuit, `content = "[mysqld]"
+    }`, `content = "[mysqld]"
+    }
+    notify = [handler.restart]`, 1)
+	src = strings.Replace(src, "\n}\n", "\n  handler \"restart\" {\n    command {\n      command = \"true\"\n    }\n  }\n}\n", 1)
+	mod, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": src})
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+	if _, ok := mod.ManagedResources["conn3x_command_action.db__restart"]; !ok {
+		t.Fatalf("no command action; have %v", keys(mod.ManagedResources))
 	}
 }
 

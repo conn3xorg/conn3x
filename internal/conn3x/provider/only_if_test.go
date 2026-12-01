@@ -256,6 +256,21 @@ func TestOnlyIfUpgradeKeepsSkipped(t *testing.T) {
 // while its only_if isn't; when the apply then skips it, the handler is
 // still replaced, as planned, but mustn't act.
 func TestHandlerDoesNotActForASkippedStep(t *testing.T) {
+	for _, kind := range []struct {
+		typ, marker string
+		schema      func() providers.Schema
+		attrs       map[string]cty.Value
+	}{
+		{"conn3x_service_action", "systemctl", serviceActionSchema, map[string]cty.Value{"name": cty.StringVal("dummy")}},
+		{"conn3x_command_action", "handler-acted", commandActionSchema, map[string]cty.Value{"command": cty.StringVal("echo handler-acted")}},
+	} {
+		t.Run(kind.typ, func(t *testing.T) {
+			handlerSkipCase(t, kind.typ, kind.marker, kind.schema, kind.attrs)
+		})
+	}
+}
+
+func handlerSkipCase(t *testing.T, typ, marker string, schema func() providers.Schema, attrs map[string]cty.Value) {
 	f := newFileTest(t)
 	p := f.p.(*Provider)
 	null := cty.NullVal(gatedFile.ImpliedType())
@@ -265,23 +280,27 @@ func TestHandlerDoesNotActForASkippedStep(t *testing.T) {
 	action := func(triggers cty.Value) []string {
 		t.Helper()
 		before := len(f.server.Commands())
-		cfg := dressGate(actionObj(map[string]cty.Value{"name": cty.StringVal("dummy"), "triggers": triggers}), cty.NullVal(cty.Bool), withOnlyIf(serviceActionSchema()).Block.ImpliedType())
-		vals := cfg.AsValueMap()
-		vals["ssh"] = f.connFor(vals["ssh"])
-		cfg, err := withOnlyIf(serviceActionSchema()).Block.CoerceValue(cty.ObjectVal(vals))
+		block := withOnlyIf(schema()).Block
+		vals := block.EmptyValue().AsValueMap()
+		for k, v := range attrs {
+			vals[k] = v
+		}
+		vals["triggers"] = triggers
+		vals["ssh"] = f.connFor(block.BlockTypes["ssh"].Block.EmptyValue())
+		cfg, err := block.CoerceValue(cty.ObjectVal(vals))
 		if err != nil {
 			t.Fatal(err)
 		}
 		prior := cty.NullVal(cfg.Type())
-		plan := p.PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: "conn3x_service_action", PriorState: prior, Config: cfg, ProposedNewState: objchange.ProposedNew(withOnlyIf(serviceActionSchema()).Block, prior, cfg)})
+		plan := p.PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: typ, PriorState: prior, Config: cfg, ProposedNewState: objchange.ProposedNew(block, prior, cfg)})
 		if err := plan.Diagnostics.Err(); err != nil {
 			t.Fatal(err)
 		}
-		p.ApplyResourceChange(ctx, providers.ApplyResourceChangeRequest{TypeName: "conn3x_service_action", PriorState: prior, PlannedState: plan.PlannedState, Config: cfg})
+		p.ApplyResourceChange(ctx, providers.ApplyResourceChangeRequest{TypeName: typ, PriorState: prior, PlannedState: plan.PlannedState, Config: cfg})
 		return slices.Clone(f.commands()[before:])
 	}
 	ran := func(cmds []string) bool {
-		return slices.ContainsFunc(cmds, func(c string) bool { return strings.Contains(c, "systemctl") })
+		return slices.ContainsFunc(cmds, func(c string) bool { return strings.Contains(c, marker) })
 	}
 
 	if cmds := action(cty.TupleVal([]cty.Value{skipped.GetAttr("revision")})); ran(cmds) {
