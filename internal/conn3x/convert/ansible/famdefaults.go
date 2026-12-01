@@ -295,3 +295,31 @@ func callerVarsLines(merged string, callerByFamily map[string][]step, i, j int, 
 	}
 	return "{\n" + strings.Join(lines, "\n") + "\n}", ""
 }
+
+// srcNames is templateNames for a src built from per-family values, as
+// geerlingguy.ntp's "{{ ntp_config_file | basename }}.j2": each axis
+// entry's values fill src in, and the template it names adds the names it
+// reads, such as ntp_driftfile, so each entry's run has their values.
+func (c *converter) srcNames(names []string, args map[string]*yaml.Node, vars map[string]string) []string {
+	if c.role == nil || c.role.familyVars == nil || !strings.Contains(scalar(args["src"]), "{") {
+		return names
+	}
+	for _, f := range c.axisFor(osFamilies) {
+		fv := map[string]string{}
+		for k, v := range vars {
+			fv[k] = v
+		}
+		for _, n := range names {
+			src := n
+			if y, isDefault := c.role.defaultOf[n]; isDefault {
+				src = y
+			}
+			if v, ok := c.role.familyVars[f.id()][src]; ok {
+				fv[n] = v
+			}
+		}
+		src := c.input("template", args, fv, nil).str("src")
+		names = c.templateNames(names, map[string]*yaml.Node{"src": {Kind: yaml.ScalarNode, Value: src}}, vars)
+	}
+	return names
+}

@@ -474,6 +474,8 @@ func (t *tmplParse) print(expr string, start int) (tmplNode, string) {
 		}
 		pass, shapes = fmt.Sprintf("var.%s != null ? var.%s : %s", name, name, in.role.factDefaults[name].expr), unknown
 		in.tmplFacts = append(in.tmplFacts, name)
+	case d == nil && in.role.unfollowedWhy(name) != "":
+		return tmplNode{}, fmt.Sprintf("refers to %q (%s), which is set in %s", name, t.at(start), in.role.unfollowedWhy(name))
 	case d == nil:
 		return tmplNode{}, fmt.Sprintf("refers to %q (%s), which isn't a role variable the converter can fill in", name, t.at(start))
 	case filter == "lower" && d.boolean:

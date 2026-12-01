@@ -94,7 +94,7 @@ type role struct {
 	// varsComplete is whether the converter follows every include_vars in
 	// the role.
 	varsComplete    bool
-	unfollowedVars  []*yaml.Node // the include_vars tasks it doesn't
+	unfollowedVars  []taskAt // the include_vars tasks it doesn't
 	familyLists     map[string]map[string][]string
 	listDefaults    map[string]listDefault
 	listDefaultUsed map[string]bool
@@ -487,7 +487,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	for _, t := range flat {
 		if _, is, ok := c.readInclude(t.node); is && !ok {
 			r.varsComplete = false
-			r.unfollowedVars = append(r.unfollowedVars, t.node)
+			r.unfollowedVars = append(r.unfollowedVars, t)
 		}
 	}
 	for _, kv := range later {
@@ -867,20 +867,36 @@ func (r *role) gapTrusted(src string) bool {
 				covered = covered || templateMatches(t, file)
 			}
 		}
-		if !covered && r.mayLoad(file) {
+		if ta, _ := r.mayLoad(file); !covered && ta != nil {
 			return false
 		}
 	}
 	return true
 }
 
-// mayLoad reports whether an include_vars the converter doesn't follow
-// could load file: whether a name it tries matches, with each Jinja
-// expression that isn't a host fact read as any text. A name it can't read
-// could be any file.
-func (r *role) mayLoad(file string) bool {
-	for _, n := range r.unfollowedVars {
-		t := mapping(n)
+// unfollowedWhy says, after "which is set in", where name is set and which
+// include_vars the converter doesn't follow loads one of those files by a
+// name built from something other than host facts; "" when none does.
+func (r *role) unfollowedWhy(name string) string {
+	files := r.varFiles[name]
+	for _, file := range files {
+		if ta, free := r.mayLoad(file); ta != nil && free != "" {
+			if len(files) == 1 {
+				file = "that file"
+			}
+			return fmt.Sprintf("%s; the include_vars at %s line %d loads %s by a name built from %s, not a host fact, so which hosts load it isn't known when the circuit is written", joinAnd(files), ta.file, ta.node.Line, file, free)
+		}
+	}
+	return ""
+}
+
+// mayLoad returns the include_vars the converter doesn't follow that could
+// load file, or nil: one a name it tries matches, with each Jinja
+// expression that isn't a host fact read as any text, the first such
+// expression given as free. A name it can't read could be any file.
+func (r *role) mayLoad(file string) (ta *taskAt, free string) {
+	for i, u := range r.unfollowedVars {
+		t := mapping(u.node)
 		arg := firstNode(t["include_vars"], t["ansible.builtin.include_vars"])
 		if arg.Kind == yaml.MappingNode && len(arg.Content) == 2 && arg.Content[0].Value == "file" {
 			arg = arg.Content[1]
@@ -906,27 +922,31 @@ func (r *role) mayLoad(file string) bool {
 		}
 		for _, name := range names {
 			if name == nil || name.Kind != yaml.ScalarNode {
-				return true
+				return &r.unfollowedVars[i], ""
 			}
 			var b strings.Builder
 			b.WriteString("^")
-			v, rest := strings.TrimPrefix(name.Value, "vars/"), 0
-			for _, loc := range jinjaExpr.FindAllStringIndex(v, -1) {
+			v, rest, free := strings.TrimPrefix(name.Value, "vars/"), 0, ""
+			for _, loc := range jinjaExpr.FindAllStringSubmatchIndex(v, -1) {
 				b.WriteString(regexp.QuoteMeta(v[rest:loc[0]]))
 				rest = loc[1]
-				if segs, ok := nameTemplate(v[loc[0]:loc[1]]); ok && len(segs) == 3 && segs[1].fact != "" {
+				segs, ok := nameTemplate(v[loc[0]:loc[1]])
+				if ok && len(segs) == 3 && segs[1].fact != "" {
 					b.WriteString(factPattern[segs[1].fact])
 				} else {
 					b.WriteString(".*")
+					if !ok && free == "" {
+						free = v[loc[2]:loc[3]]
+					}
 				}
 			}
 			b.WriteString(regexp.QuoteMeta(v[rest:]) + "$")
 			if re, err := regexp.Compile(b.String()); err != nil || re.MatchString(strings.TrimPrefix(file, "vars/")) {
-				return true
+				return &r.unfollowedVars[i], free
 			}
 		}
 	}
-	return false
+	return nil, ""
 }
 
 // factPattern is what each fact can put in a file name. os_family takes

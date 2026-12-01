@@ -1711,7 +1711,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	names := c.familyNames(args, vars)
 	tmplOnly := map[string]bool{}
 	if mod == "template" {
-		for _, n := range c.templateNames(slices.Clone(names), args, vars) {
+		for _, n := range c.srcNames(c.templateNames(slices.Clone(names), args, vars), args, vars) {
 			if !slices.Contains(names, n) {
 				tmplOnly[n] = true
 				names = append(names, n)
