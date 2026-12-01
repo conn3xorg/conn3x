@@ -234,6 +234,8 @@ func (p *Provider) planGated(ctx context.Context, rt resourceType, req providers
 		resp.PlannedState = dressGate(planned, gatedSkipped(prior), full)
 	case !cond.IsKnown():
 		resp.PlannedState = dressGate(mayRun(block, planned), cty.UnknownVal(cty.Bool), full)
+		// The apply may skip it, keeping this revision: see handlerRuns.
+		p.ran.note(&p.ran.undecided, resp.PlannedState.GetAttr("revision"))
 	default: // false, and running it would change something: leave the host alone
 		resp.RequiresReplace = nil
 		resp.PlannedState = dressGate(skippedState(block, planned, skipRevision(prior)), cty.True, full)
@@ -319,22 +321,26 @@ func upgradeGated(rt resourceType, req providers.UpgradeResourceStateRequest) pr
 // destroyed. A Provider lives for
 // one walk of the graph, so this is one apply's.
 type applyLog struct {
-	mu      sync.Mutex
-	changed map[string]bool
-	skipped map[string]bool
-	removed map[string]bool // actions destroyed, by actionKey
+	mu        sync.Mutex
+	changed   map[string]bool
+	skipped   map[string]bool
+	undecided map[string]bool // revisions of steps a plan didn't know only_if for
+	removed   map[string]bool // actions destroyed, by actionKey
 }
 
-func (l *applyLog) skip(rev cty.Value) {
+func (l *applyLog) skip(rev cty.Value) { l.note(&l.skipped, rev) }
+
+// note adds a known revision to one of the log's sets.
+func (l *applyLog) note(set *map[string]bool, rev cty.Value) {
 	if !rev.IsKnown() || rev.IsNull() || rev.Type() != cty.String {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.skipped == nil {
-		l.skipped = map[string]bool{}
+	if *set == nil {
+		*set = map[string]bool{}
 	}
-	l.skipped[rev.AsString()] = true
+	(*set)[rev.AsString()] = true
 }
 
 // minted records the revision an apply gave a step that changed its host.
@@ -364,7 +370,8 @@ func (p *Provider) minted(planned, state cty.Value) {
 //
 // One that watches a step only_if skipped, and nothing that changed, is
 // held back: the plan fired it because that step's revision wasn't known
-// yet, and it turned out the step didn't run.
+// yet, and it turned out the step didn't run. handlerRuns decides an
+// update, and its plan shows the answer as runs.
 //
 // A circuit's handler that's new is held back too unless a step it watches
 // changed in this apply, so adding a handler, or a notify to one, runs
@@ -381,17 +388,24 @@ func (p *Provider) holdBack(req providers.ApplyResourceChangeRequest) bool {
 		return false
 	}
 	name := handlerName(req.Config)
-	update := !req.PriorState.IsNull()
-	if update && name == "" {
-		return false // the action records the new settings and runs nothing
-	}
 	triggers := req.PlannedState.GetAttr("triggers")
-	if update {
-		was := req.PriorState.GetAttr("triggers")
-		if !triggers.IsWhollyKnown() || !p.handlerFires(was, triggers) || upgradedTriggers(was, triggers) {
-			return true
+	if !req.PriorState.IsNull() {
+		if name == "" {
+			return false // the action records the new settings and runs nothing
 		}
-	} else if !triggers.IsWhollyKnown() {
+		// OpenTofu plans again at apply, with this apply's evidence, and
+		// fails the apply if that contradicts a runs the plan knew, so a
+		// plan that said false never runs.
+		runs := cty.UnknownVal(cty.Bool)
+		if req.PlannedState.Type().HasAttribute("runs") {
+			runs = req.PlannedState.GetAttr("runs")
+		}
+		if !runs.IsKnown() || runs.IsNull() {
+			runs = p.handlerRuns(req.PriorState, req.Config, triggers)
+		}
+		return !runs.RawEquals(cty.True)
+	}
+	if !triggers.IsWhollyKnown() {
 		return false
 	}
 	p.ran.mu.Lock()
@@ -411,10 +425,89 @@ func (p *Provider) holdBack(req providers.ApplyResourceChangeRequest) bool {
 		return false
 	case skipped:
 		return true
-	case update:
-		return false
 	}
 	return name != "" && !p.ran.removed[actionKey(req.TypeName, req.PlannedState, name)]
+}
+
+// handlerRuns is the runs an action's update plans, from what is known so
+// far: true when its triggers fired with known values, false when nothing
+// that fires changed, and unknown while the answer rests on what this
+// apply does first, a notifier's new revision or a step only_if may skip.
+// A create is unknown too: holdBack decides it at apply, from a replace's
+// destroy that the plan can't see. An action that isn't a circuit's
+// handler runs only on create. holdBack asks the same at apply, where
+// every trigger is known.
+func (p *Provider) handlerRuns(prior, cfg, triggers cty.Value) cty.Value {
+	switch {
+	case prior.IsNull():
+		return cty.UnknownVal(cty.Bool)
+	case handlerName(cfg) == "":
+		return cty.False
+	case !triggers.IsWhollyKnown():
+		return cty.UnknownVal(cty.Bool)
+	}
+	was := prior.GetAttr("triggers")
+	if !p.handlerFires(was, triggers) || upgradedTriggers(was, triggers) {
+		return cty.False
+	}
+	p.ran.mu.Lock()
+	defer p.ran.mu.Unlock()
+	changed, skipped, undecided := false, false, false
+	_ = cty.Walk(triggers, func(_ cty.Path, v cty.Value) (bool, error) {
+		if !v.IsNull() && v.Type() == cty.String {
+			r := v.AsString()
+			changed = changed || p.ran.changed[r]
+			skipped = skipped || p.ran.skipped[r]
+			undecided = undecided || p.ran.undecided[r]
+		}
+		return true, nil
+	})
+	switch {
+	case changed:
+		return cty.True
+	case skipped:
+		// The plan fired it for a step that turned out not to run.
+		return cty.False
+	case undecided:
+		return cty.UnknownVal(cty.Bool)
+	}
+	return cty.True
+}
+
+// planRuns puts in an action's plan whether applying it runs the action,
+// as handlerRuns says (#1581). A plan that changes nothing else keeps the
+// runs state holds, so it plans no change; readServiceAction sets that to
+// false, so a run shows as false -> true. A change that runs nothing keeps
+// the revision as well: it changes nothing on the host.
+func (p *Provider) planRuns(prior, cfg, planned cty.Value) cty.Value {
+	if planned.IsNull() || !planned.IsKnown() || !planned.Type().HasAttribute("runs") {
+		return planned
+	}
+	vals := planned.AsValueMap()
+	if !prior.IsNull() {
+		// Revision too: planRevision counts a runs that differs as a change.
+		same := planned.AsValueMap()
+		same["runs"], same["revision"] = prior.GetAttr("runs"), prior.GetAttr("revision")
+		if cty.ObjectVal(same).RawEquals(prior) {
+			return prior
+		}
+	}
+	vals["runs"] = p.handlerRuns(prior, cfg, vals["triggers"])
+	if !prior.IsNull() && vals["runs"].RawEquals(cty.False) {
+		vals["revision"] = prior.GetAttr("revision")
+	}
+	return cty.ObjectVal(vals)
+}
+
+// settleRuns records, for an action the plan didn't know would run,
+// whether it ran.
+func settleRuns(state cty.Value, ran bool) cty.Value {
+	if state.IsNull() || !state.IsKnown() || !state.Type().HasAttribute("runs") || state.GetAttr("runs").IsKnown() {
+		return state
+	}
+	vals := state.AsValueMap()
+	vals["runs"] = cty.BoolVal(ran)
+	return cty.ObjectVal(vals)
 }
 
 // handlerFires reports whether a handler's update acts, from the triggers

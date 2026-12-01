@@ -36,6 +36,7 @@ func commandActionSchema() providers.Schema {
 				},
 				"triggers": {Type: cty.DynamicPseudoType, Optional: true, Description: "Any value; the command runs again whenever it changes."},
 				"handler":  handlerAttr(),
+				"runs":     runsAttr(),
 			},
 			BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
 		},

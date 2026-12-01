@@ -35,6 +35,7 @@ func serviceActionSchema() providers.Schema {
 				"serial":       {Type: cty.Bool, Optional: true, Description: "Act on one host at a time, waiting for systemctl to return before the next."},
 				"reset_failed": {Type: cty.Bool, Optional: true, Description: "With action = \"restart\" or \"start\": clear the unit's failed state and start limit first, so a unit that systemd refuses with \"start request repeated too quickly\" starts."},
 				"handler":      handlerAttr(),
+				"runs":         runsAttr(),
 			},
 			BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
 		},
@@ -121,6 +122,14 @@ func handlerAttr() *configschema.Attribute {
 	}
 }
 
+// runsAttr is what the plan says about running the action (see planRuns).
+func runsAttr() *configschema.Attribute {
+	return &configschema.Attribute{
+		Type: cty.Bool, Computed: true,
+		Description: "Whether applying the plan runs the action: true, false, or unknown until the steps it watches have applied. After an apply, whether that apply ran it.",
+	}
+}
+
 // actionRuns reports whether an apply runs the action: a create, which for
 // a service_action step a change of triggers forces too, or a handler's
 // update, which applyStep sends only when its triggers fired. Any other
@@ -129,10 +138,17 @@ func actionRuns(req providers.ApplyResourceChangeRequest) bool {
 	return !req.PlannedState.IsNull() && (req.PriorState.IsNull() || handlerName(req.Config) != "")
 }
 
-// readServiceAction keeps state as it is: an action has nothing on the
-// host to drift.
+// readServiceAction keeps state as it is, since an action has nothing on
+// the host to drift, but for runs: false, so the next plan shows a run as
+// false -> true rather than hiding one that runs again.
 func readServiceAction(_ context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {
-	return providers.ReadResourceResponse{NewState: req.PriorState}
+	state := req.PriorState
+	if !state.IsNull() && state.IsKnown() && state.Type().HasAttribute("runs") && !state.GetAttr("runs").RawEquals(cty.False) {
+		vals := state.AsValueMap()
+		vals["runs"] = cty.False
+		state = cty.ObjectVal(vals)
+	}
+	return providers.ReadResourceResponse{NewState: state}
 }
 
 func applyServiceAction(ctx context.Context, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {

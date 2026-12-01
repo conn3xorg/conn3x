@@ -506,10 +506,18 @@ func (p *Provider) planStep(ctx context.Context, rt resourceType, req providers.
 	}
 	resp.PlannedState = planBackupFile(req.PriorState, resp.PlannedState)
 	resp.PlannedState = planRevision(req.PriorState, resp.PlannedState)
+	if isAction(req.TypeName) && !resp.Diagnostics.HasErrors() {
+		resp.PlannedState = p.planRuns(req.PriorState, req.Config, resp.PlannedState)
+	}
 	if anotherMachine(req.PriorState, resp.PlannedState) {
 		resp.RequiresReplace = append(resp.RequiresReplace, cty.GetAttrPath("ssh").GetAttr("port"))
 	}
 	return resp
+}
+
+// isAction reports the types a circuit's handler lowers to.
+func isAction(typeName string) bool {
+	return typeName == "conn3x_service_action" || typeName == "conn3x_command_action"
 }
 
 func (p *Provider) ApplyResourceChange(ctx context.Context, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
@@ -536,14 +544,18 @@ func (p *Provider) applyStep(ctx context.Context, rt resourceType, req providers
 	}
 	defer logStep("apply", req.TypeName, named, start, locked)
 	var resp providers.ApplyResourceChangeResponse
-	action := req.TypeName == "conn3x_service_action" || req.TypeName == "conn3x_command_action"
+	action := isAction(req.TypeName)
 	if action && req.PlannedState.IsNull() {
 		p.ran.remove(req.TypeName, req.PriorState, string(req.PlannedPrivate))
 	}
-	if action && p.holdBack(req) {
+	held := action && p.holdBack(req)
+	if held {
 		resp.NewState = req.PlannedState // see holdBack: nothing it watches ran
 	} else {
 		resp = p.applyRetrying(ctx, rt, req, named)
+	}
+	if action {
+		resp.NewState = settleRuns(resp.NewState, !held && actionRuns(req))
 	}
 	if action && resp.Diagnostics.HasErrors() && !req.PriorState.IsNull() && !req.PlannedState.IsNull() {
 		// A handler's update that failed keeps the triggers it last ran

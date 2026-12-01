@@ -256,3 +256,99 @@ func TestHandlerFiresPerNotifier(t *testing.T) {
 		}
 	}
 }
+
+// The plan says whether a handler runs (#1581): runs is true when a
+// trigger fired with a known value, unknown while a notifier's revision
+// is, and false when nothing that fires changed. A plan that says false
+// never runs, whatever the apply then sees.
+func TestHandlerPlanRuns(t *testing.T) {
+	str := cty.StringVal
+	inst := func(rev, onRemove string) cty.Value {
+		return cty.ObjectVal(map[string]cty.Value{"revision": str(rev), "on_remove": str(onRemove)})
+	}
+	obj := func(kv ...any) cty.Value {
+		m := map[string]cty.Value{}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1].(cty.Value)
+		}
+		return cty.ObjectVal(m)
+	}
+	const s1, s2, loop = "conn3x_file.app__s1", "conn3x_file.app__s2", "conn3x_file.app__loop"
+	unknown := cty.UnknownVal(cty.Bool)
+	handler := str("app__h")
+	for name, tc := range map[string]struct {
+		prior, now cty.Value // triggers; a null prior is a create
+		handler    cty.Value
+		skipped    string // a revision a step only_if skips keeps
+		undecided  string // a revision a step whose only_if isn't known keeps
+		want       cty.Value
+	}{
+		"a notifier changes in this apply": {obj(s1, str("r1")), obj(s1, cty.UnknownVal(cty.String)), handler, "", "", unknown},
+		"a deleting instance removed":      {obj(loop, obj("box/a", inst("r1", "forget"), "box/b", inst("r2", "delete"))), obj(loop, obj("box/a", inst("r1", "forget"))), handler, "", "", cty.True},
+		"a re-run a failed apply left":     {obj(s1, str("r1")), obj(s1, str("r2")), handler, "", "", cty.True},
+		"a forgotten instance removed":     {obj(loop, obj("box/a", inst("r1", "forget"), "box/b", inst("r2", "forget"))), obj(loop, obj("box/a", inst("r1", "forget"))), handler, "", "", cty.False},
+		"a notifier moved behind a flush":  {obj(s1, str("r1"), s2, str("r2")), obj(s2, str("r2")), handler, "", "", cty.False},
+		"a notify added, step unchanged":   {obj(s1, str("r1")), obj(s1, str("r1"), s2, str("r2")), handler, "", "", cty.False},
+		"a fired step only_if skips":       {obj(s1, str("r1")), obj(s1, str("r2")), handler, "r2", "", cty.False},
+		"a fired step only_if may skip":    {obj(s1, str("r1")), obj(s1, str("r2")), handler, "", "r2", unknown},
+		"upgrade from a tuple":             {cty.TupleVal([]cty.Value{str("r1")}), obj(s1, str("r1")), handler, "", "", cty.False},
+		"an action that isn't a handler":   {obj(s1, str("r1")), obj(s1, str("r1")), cty.NullVal(cty.String), "", "", cty.False},
+		"a create":                         {cty.NilVal, obj(s1, str("r1")), handler, "", "", unknown},
+	} {
+		p := &Provider{}
+		p.ran.skip(str(tc.skipped))
+		p.ran.note(&p.ran.undecided, str(tc.undecided))
+		cfg := actionObj(map[string]cty.Value{"name": str("app"), "triggers": tc.now, "handler": tc.handler})
+		prior := cty.NullVal(cfg.Type())
+		if tc.prior != cty.NilVal {
+			prior = actionObj(map[string]cty.Value{"id": str("x"), "revision": str("h1"), "name": str("app"), "action": str("restart"), "triggers": tc.prior, "runs": cty.False})
+		}
+		plan := p.PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: "conn3x_service_action", PriorState: prior, ProposedNewState: planAction(prior, cfg).PlannedState, Config: cfg})
+		if plan.Diagnostics.HasErrors() {
+			t.Fatalf("%s: %v", name, plan.Diagnostics.Err())
+		}
+		runs := plan.PlannedState.GetAttr("runs")
+		if !runs.RawEquals(tc.want) {
+			t.Errorf("%s: runs = %#v, want %#v", name, runs, tc.want)
+		}
+		if rev := plan.PlannedState.GetAttr("revision"); runs.RawEquals(cty.False) && !rev.RawEquals(str("h1")) {
+			t.Errorf("%s: a change that runs nothing plans revision %#v, want h1 kept", name, rev)
+		}
+		if prior.IsNull() {
+			continue
+		}
+		// Apply with the plan: false holds it back, even where the apply
+		// saw the step change; true runs it.
+		p.minted(obj("revision", cty.UnknownVal(cty.String)), obj("revision", str("r2")))
+		req := providers.ApplyResourceChangeRequest{TypeName: "conn3x_service_action", PriorState: prior, PlannedState: plan.PlannedState, Config: cfg}
+		if ran := !p.holdBack(req) && actionRuns(req); runs.RawEquals(cty.False) && ran || runs.RawEquals(cty.True) && !ran {
+			t.Errorf("%s: plan says runs = %#v, apply runs = %v", name, runs, ran)
+		}
+	}
+}
+
+// A plan that changes nothing keeps runs as state has it, so it shows no
+// change; refresh sets it to false, so a run shows as false -> true.
+func TestHandlerRunsStateAndRefresh(t *testing.T) {
+	cfg := actionObj(map[string]cty.Value{"name": cty.StringVal("app"), "triggers": cty.StringVal("r1"), "handler": cty.StringVal("app__h")})
+	for _, was := range []cty.Value{cty.True, cty.False, cty.NullVal(cty.Bool)} {
+		prior := actionObj(map[string]cty.Value{"id": cty.StringVal("203.0.113.10:service-action:app.service"), "revision": cty.StringVal("h1"), "name": cty.StringVal("app"), "action": cty.StringVal("restart"), "triggers": cty.StringVal("r1"), "runs": was})
+		plan := (&Provider{}).PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: "conn3x_service_action", PriorState: prior, ProposedNewState: planAction(prior, cfg).PlannedState, Config: cfg})
+		if !plan.PlannedState.RawEquals(prior) {
+			t.Errorf("runs %#v: an unchanged handler plans %#v, want its prior state", was, plan.PlannedState)
+		}
+		if got := readServiceAction(ctx, providers.ReadResourceRequest{PriorState: prior}).NewState.GetAttr("runs"); !got.RawEquals(cty.False) {
+			t.Errorf("runs %#v: refresh gives %#v, want false", was, got)
+		}
+	}
+
+	// A new handler held back records that it didn't run.
+	created := (&Provider{}).PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: "conn3x_service_action", PriorState: cty.NullVal(cfg.Type()), ProposedNewState: cfg, Config: cfg})
+	if runs := created.PlannedState.GetAttr("runs"); runs.IsKnown() {
+		t.Fatalf("a create plans runs = %#v, want unknown", runs)
+	}
+	resp := (&Provider{}).ApplyResourceChange(ctx, providers.ApplyResourceChangeRequest{TypeName: "conn3x_service_action", PriorState: cty.NullVal(cfg.Type()), PlannedState: created.PlannedState, Config: cfg})
+	if resp.Diagnostics.HasErrors() || !resp.NewState.GetAttr("runs").RawEquals(cty.False) {
+		t.Fatalf("held-back create: runs = %#v, %v", resp.NewState.GetAttr("runs"), resp.Diagnostics.Err())
+	}
+}
