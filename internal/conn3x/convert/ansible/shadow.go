@@ -36,24 +36,31 @@ func handlersOf(nodes []*yaml.Node) handlerSet {
 	return s
 }
 
-// notifiesIn adds what the tasks in n, blocks included, notify.
-// shortcut: tasks an import_tasks file holds aren't read; read them through
-// c.flatten if a playbook needs it.
-func notifiesIn(n *yaml.Node, into map[string]bool) {
-	if n == nil {
-		return
-	}
-	if n.Kind == yaml.MappingNode {
-		for k, v := range mapping(n) {
-			if k == "notify" {
-				for _, name := range listOf(v) {
-					into[name] = true
-				}
-			}
+// notifiesIn adds what tasks written in file notify to c.playNotifies,
+// those in blocks and in the files import_tasks and include_tasks read
+// included. A file it can't read before the run goes in c.playUnread, as
+// one that may notify anything.
+func (c *converter) notifiesIn(nodes []*yaml.Node, file string, stack []string) {
+	for _, n := range nodes {
+		m := mapping(n)
+		for _, k := range []string{"block", "rescue", "always"} {
+			c.notifiesIn(seq(m[k]), file, stack)
 		}
-	}
-	for _, e := range n.Content {
-		notifiesIn(e, into)
+		for _, name := range listOf(m["notify"]) {
+			c.playNotifies[name] = true
+		}
+		switch mod, args := moduleOf(m); mod {
+		case "import_tasks", "include_tasks", "include":
+			// Only the file matters here, not what the task sets on it.
+			sub, tasks, why := c.importFile(&yaml.Node{Kind: yaml.MappingNode}, args, file, stack)
+			if why != "" {
+				if c.playUnread == "" {
+					c.playUnread = fmt.Sprintf("%s line %d", file, n.Line)
+				}
+				continue
+			}
+			c.notifiesIn(tasks, sub, append(slices.Clone(stack), sub))
+		}
 	}
 }
 
@@ -82,6 +89,19 @@ func (c *converter) shadowWhy(call *roleCall, r *convertedRole) string {
 		case r.handlers.listens[n]:
 			return fmt.Sprintf("runs the role %s %s, and the play notifies %q, which a handler of the role listens for: Ansible runs that handler too, and the play's circuit can't notify it", call.role, how, n)
 		}
+	}
+	if c.playUnread == "" {
+		return ""
+	}
+	// A needless refusal is safe; a wrong handler isn't.
+	for _, n := range slices.Sorted(maps.Keys(r.handlers.names)) {
+		if call.task && c.playHandlers.names[n] {
+			return fmt.Sprintf("runs the role %s %s, and the play includes tasks at %s that can't be read before the run, so they may notify %q, a handler the role defines too: Ansible would run the role's %q, loaded after the play's, and the play's circuit the play's", call.role, how, c.playUnread, n, n)
+		}
+	}
+	if l := slices.Sorted(maps.Keys(r.handlers.listens)); len(l) > 0 {
+		n := l[0]
+		return fmt.Sprintf("runs the role %s %s, and the play includes tasks at %s that can't be read before the run, so they may notify %q, which a handler of the role listens for: Ansible would run that handler too, and the play's circuit can't notify it", call.role, how, c.playUnread, n)
 	}
 	return ""
 }

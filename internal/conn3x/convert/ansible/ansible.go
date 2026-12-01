@@ -144,6 +144,7 @@ type converter struct {
 	// its tasks notify; notified is what a role's converted tasks notify.
 	playHandlers handlerSet
 	playNotifies map[string]bool
+	playUnread   string // a task file the play includes that can't be read before the run
 	notified     map[string]bool
 	// factsAfter marks the current play's tasks that a later task or handler
 	// reads facts after.
@@ -367,10 +368,12 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	var blocks []*hclwrite.Block
 	after := ""
 	commented := len(c.res.Review) > review
-	c.playHandlers, c.playNotifies = handlersOf(seq(p["handlers"])), map[string]bool{}
+	c.playHandlers, c.playNotifies, c.playUnread = handlersOf(seq(p["handlers"])), map[string]bool{}, ""
+	imports := c.imports
 	for _, key := range []string{"pre_tasks", "tasks", "post_tasks"} {
-		notifiesIn(p[key], c.playNotifies)
+		c.notifiesIn(seq(p[key]), c.file, []string{c.file})
 	}
+	c.imports = imports
 	segs := c.segments(p)
 	for i, seg := range segs {
 		// A task reading facts in a later part still counts as later.
