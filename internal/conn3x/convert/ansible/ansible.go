@@ -49,6 +49,10 @@ type Result struct {
 	// Variables are what a converted role's circuit takes besides its hosts
 	// and login.
 	Variables []string
+	// handlers and notified are a converted role's handlers and what its
+	// converted tasks notify.
+	handlers handlerSet
+	notified map[string]bool
 }
 
 // Options change how a playbook converts.
@@ -136,6 +140,11 @@ type converter struct {
 	playNever  bool   // the current play is tagged never
 	runAs      string // who the current play's tasks run as, as an expression; empty when it's open
 	otherUser  string // what in the current play makes Ansible run as someone a circuit wouldn't
+	// playHandlers and playNotifies are the current play's handlers and what
+	// its tasks notify; notified is what a role's converted tasks notify.
+	playHandlers handlerSet
+	playNotifies map[string]bool
+	notified     map[string]bool
 	// factsAfter marks the current play's tasks that a later task or handler
 	// reads facts after.
 	factsAfter map[*yaml.Node]bool
@@ -358,6 +367,10 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	var blocks []*hclwrite.Block
 	after := ""
 	commented := len(c.res.Review) > review
+	c.playHandlers, c.playNotifies = handlersOf(seq(p["handlers"])), map[string]bool{}
+	for _, key := range []string{"pre_tasks", "tasks", "post_tasks"} {
+		notifiesIn(p[key], c.playNotifies)
+	}
 	segs := c.segments(p)
 	for i, seg := range segs {
 		// A task reading facts in a later part still counts as later.
@@ -1881,6 +1894,9 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		if !ok {
 			c.issue(body, name, node, fmt.Sprintf("notifies %q, which could not be converted", n))
 			return
+		}
+		if c.notified != nil {
+			c.notified[n] = true
 		}
 		if h != "" {
 			notify = append(notify, "handler."+h)

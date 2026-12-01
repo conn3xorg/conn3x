@@ -321,7 +321,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	// A Galaxy role installs as namespace.name.
 	name := slug(base[strings.LastIndex(base, ".")+1:])
 	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
-	c := &converter{dir: dir, role: r, depsCalled: depsCalled, entry: entry}
+	c := &converter{dir: dir, role: r, depsCalled: depsCalled, entry: entry, notified: map[string]bool{}}
 	r.varFiles = c.otherVarFiles()
 
 	f := hclwrite.NewEmptyFile()
@@ -571,6 +571,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 		r.carried[k] = r.computed[k] == ""
 	}
 	c.steps(cb, at(seq(tasks), c.file), seq(handlers), handlersFile, false, vars)
+	c.res.handlers, c.res.notified = handlersOf(seq(handlers)), c.notified
 	if r.familyUsed {
 		body.AppendUnstructuredTokens(rawTokens(familyBlocks))
 		if r.versioned {

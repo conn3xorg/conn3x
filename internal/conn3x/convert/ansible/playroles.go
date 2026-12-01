@@ -64,6 +64,9 @@ type convertedRole struct {
 	// result when nothing calls it.
 	from      string
 	converted int
+	// handlers and notified are its handlers and what its tasks notify.
+	handlers handlerSet
+	notified map[string]bool
 }
 
 // includeRoleOptions are include_role's own arguments, which a roles entry
@@ -317,7 +320,10 @@ func (c *converter) checkCall(call *roleCall, why string) *roleCall {
 	case c.otherUser != "":
 		why = "runs a role in a play where " + c.otherUser + ", which its circuit wouldn't keep; convert the role with -role and set who it runs as"
 	default:
-		_, why = c.convertRole(call.role, call.entry, call.loopVar)
+		var r *convertedRole
+		if r, why = c.convertRole(call.role, call.entry, call.loopVar); why == "" {
+			why = c.shadowWhy(call, r)
+		}
 	}
 	if why != "" {
 		c.callWhy[call.node] = why
@@ -413,7 +419,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 	}
 	c.res.Converted += res.Converted
 	r := &convertedRole{dir: dir, vars: map[string]bool{}, deps: deps, again: truthy(scalar(mapping(meta)["allow_duplicates"])),
-		from: from, converted: res.Converted}
+		from: from, converted: res.Converted, handlers: res.handlers, notified: res.notified}
 	for _, v := range res.Variables {
 		r.vars[v] = true
 	}
