@@ -20,7 +20,8 @@ type commandHandlerVars struct {
 // changes, and not when an item leaves the step with on_remove = "forget"
 // (#1577). Handlers run in the order written, so a failing check stops the
 // one after it. A run that fails fails the apply with the command's output,
-// and runs again on the next apply.
+// and runs again on the next apply. Drift doesn't count a handler that ran
+// (#1596).
 func TestCommandHandler(t *testing.T) {
 	h := startHost(t, "rocky10")
 	w := newWorkdir(t, "command_handler")
@@ -55,6 +56,11 @@ func TestCommandHandler(t *testing.T) {
 	w.mustConn3x("apply", "-auto-approve", "-no-color")
 	if got := runs(); got != 2 {
 		t.Fatalf("runs after changing the files = %d, want 2", got)
+	}
+	// The apply ran the handler, and the refresh sets its runs back to
+	// false. That isn't drift (#1596).
+	if out, code := w.conn3x("drift", "-no-color"); code != 0 {
+		t.Fatalf("drift after a handler ran exited %d:\n%s", code, out)
 	}
 	noChanges("after changing the files")
 

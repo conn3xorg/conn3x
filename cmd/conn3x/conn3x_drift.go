@@ -123,6 +123,10 @@ func runPlan(plan *exec.Cmd, errOut io.Writer) (driftReport, int, error) {
 	if readErr != nil {
 		return r, 1, fmt.Errorf("reading the plan: %w", readErr)
 	}
+	// The plan exits 2 for a handler's runs alone, which isn't drift (#1596).
+	if code == 2 && r.actionRuns && len(r.cloud)+len(r.hosts) == 0 && !r.outputsChanged {
+		code = 0
+	}
 	return r, code, nil
 }
 
@@ -175,9 +179,15 @@ func driftExit(r driftReport, planCode int) int {
 	return 0
 }
 
+// actionTypes are the handler resources, whose refresh changes only runs.
+var actionTypes = map[string]bool{"conn3x_service_action": true, "conn3x_command_action": true}
+
 type driftReport struct {
 	cloud, hosts, errors []string
 	outputsOnly          bool
+	// actionRuns is set when the refresh reset a handler's runs, and
+	// outputsChanged when an output changed.
+	actionRuns, outputsChanged bool
 	// changedCloud holds the addresses in cloud reported as changed rather
 	// than gone; notes holds those the config wouldn't change back.
 	changedCloud []string
@@ -221,6 +231,9 @@ func readDrift(r io.Reader) (driftReport, error) {
 				} `json:"resource"`
 				Action string `json:"action"`
 			} `json:"change"`
+			Outputs map[string]struct {
+				Action string `json:"action"`
+			} `json:"outputs"`
 			Diagnostic struct {
 				Severity, Summary, Detail string
 			} `json:"diagnostic"`
@@ -230,6 +243,12 @@ func readDrift(r io.Reader) (driftReport, error) {
 		}
 		switch msg.Type {
 		case "resource_drift":
+			// A handler has nothing on the host to drift. All a refresh
+			// changes on one is runs, back to false after an apply ran it.
+			if actionTypes[msg.Change.Resource.Type] {
+				rep.actionRuns = true
+				return
+			}
 			line := "  ~ " + msg.Change.Resource.Addr + "  changed"
 			if msg.Change.Action == "delete" {
 				line = "  - " + msg.Change.Resource.Addr + "  gone"
@@ -240,6 +259,12 @@ func readDrift(r io.Reader) (driftReport, error) {
 				rep.cloud = append(rep.cloud, line)
 				if msg.Change.Action != "delete" {
 					rep.changedCloud = append(rep.changedCloud, msg.Change.Resource.Addr)
+				}
+			}
+		case "outputs":
+			for _, o := range msg.Outputs {
+				if o.Action != "noop" {
+					rep.outputsChanged = true
 				}
 			}
 		case "planned_change":
