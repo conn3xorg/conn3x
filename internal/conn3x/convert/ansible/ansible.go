@@ -119,6 +119,7 @@ type converter struct {
 	roleDirs  map[string]int
 	modules   map[string]int
 	callWhy   map[*yaml.Node]string
+	earlyWhy  map[string]string // role calls refuseEarlyRuns refused, by callSite
 	// facts names the conn3x_host data source written for each hosts
 	// expression a role call filters by family, and factsNames the names used.
 	facts      map[string]string
@@ -2620,15 +2621,21 @@ func markFlushes(tasks []taskAt) {
 		if acting > tasks[i].section {
 			tasks[i].flushAt = names[tasks[i].section]
 		}
-		mod, _ := moduleOf(mapping(tasks[i].node))
-		switch mod {
-		case "debug", "ping", "win_ping", "setup", "service_facts", "package_facts":
-		default:
-			if tasks[i].reason == "" && modules[mod] != nil {
-				acting = max(acting, tasks[i].section)
-			}
+		if acts(tasks[i]) {
+			acting = max(acting, tasks[i].section)
 		}
 	}
+}
+
+// acts reports whether a task becomes a step, as far as can be told before
+// it converts: not one that only prints or reads facts.
+func acts(t taskAt) bool {
+	mod, _ := moduleOf(mapping(t.node))
+	switch mod {
+	case "debug", "ping", "win_ping", "setup", "service_facts", "package_facts":
+		return false
+	}
+	return t.reason == "" && modules[mod] != nil
 }
 
 // firstNode is the first of nodes that's set.

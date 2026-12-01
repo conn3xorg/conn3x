@@ -73,7 +73,8 @@ func (c *converter) flatten(nodes []*yaml.Node, file string, stack []string) []t
 func (c *converter) flattenIn(nodes []*yaml.Node, file string, stack []string, kind string, group *blockGroup) []taskAt {
 	var out []taskAt
 	for _, n := range nodes {
-		if why, ok := c.callWhy[n]; ok {
+		if why, ok := c.callWhy[n]; ok || c.earlyWhy[callSite(file, n)] != "" {
+			why = firstNonEmpty(why, c.earlyWhy[callSite(file, n)])
 			out = append(out, taskAt{node: n, file: file, reason: why, kind: kind, group: group})
 			continue
 		}

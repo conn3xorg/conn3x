@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 	"gopkg.in/yaml.v3"
@@ -27,8 +28,9 @@ import (
 
 // segment is a run of tasks, or one role call.
 type segment struct {
-	tasks []taskAt
-	call  *roleCall
+	tasks   []taskAt
+	call    *roleCall
+	section int // a call's play section, as taskAt's
 }
 
 // roleCall is a role a play runs, with what it passes in.
@@ -67,6 +69,8 @@ type convertedRole struct {
 	// handlers and notified are its handlers and what its tasks notify.
 	handlers handlerSet
 	notified map[string]bool
+	// events are what its circuit does, in order, for refuseEarlyRuns.
+	events []runEvent
 }
 
 // includeRoleOptions are include_role's own arguments, which a roles entry
@@ -135,15 +139,28 @@ func (call *roleCall) setBecome(n *yaml.Node) string {
 
 // segments splits a play's tasks around the roles it runs, in the order
 // Ansible runs them: pre_tasks, roles, tasks, post_tasks. A call that can't
-// convert stays among the tasks, and flatten leaves it for review.
+// convert stays among the tasks, and flatten leaves it for review, as does
+// one refuseEarlyRuns refuses, after which the play splits again.
 func (c *converter) segments(p map[string]*yaml.Node) []segment {
+	imports := c.imports
+	for {
+		c.imports = imports
+		segs := c.split(p)
+		if !c.refuseEarlyRuns(segs, seq(p["handlers"])) {
+			return segs
+		}
+	}
+}
+
+// split is segments, before refuseEarlyRuns.
+func (c *converter) split(p map[string]*yaml.Node) []segment {
 	var segs []segment
 	var tasks []taskAt
 	for i, key := range []string{"pre_tasks", "roles", "tasks", "post_tasks"} {
 		var items []segItem
 		if key == "roles" {
 			for _, n := range seq(p[key]) {
-				items = append(items, segItem{task: taskAt{node: n, file: c.file, stack: []string{c.file}}, call: c.playRole(n)})
+				items = append(items, segItem{task: taskAt{node: n, file: c.file, stack: []string{c.file}}, call: c.early(c.file, n, c.playRole(n))})
 			}
 		} else {
 			items = c.splitCalls(seq(p[key]), c.file, []string{c.file})
@@ -158,7 +175,7 @@ func (c *converter) segments(p map[string]*yaml.Node) []segment {
 				segs = append(segs, segment{tasks: tasks})
 				tasks = nil
 			}
-			segs = append(segs, segment{call: it.call})
+			segs = append(segs, segment{call: it.call, section: []int{0, 1, 1, 2}[i]})
 		}
 	}
 	if len(tasks) > 0 || len(segs) == 0 {
@@ -185,7 +202,7 @@ func (c *converter) splitCalls(nodes []*yaml.Node, file string, stack []string) 
 		mod, args := moduleOf(mapping(n))
 		switch mod {
 		case "include_role", "import_role":
-			call := c.includeRole(n, mod, args)
+			call := c.early(file, n, c.includeRole(n, mod, args))
 			if call != nil && file != c.file {
 				call.file = file
 			}
@@ -419,7 +436,8 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 	}
 	c.res.Converted += res.Converted
 	r := &convertedRole{dir: dir, vars: map[string]bool{}, deps: deps, again: truthy(scalar(mapping(meta)["allow_duplicates"])),
-		from: from, converted: res.Converted, handlers: res.handlers, notified: res.notified}
+		from: from, converted: res.Converted, handlers: res.handlers, notified: res.notified,
+		events: roleEvents(res.Files["main.circuit.hcl"])}
 	for _, v := range res.Variables {
 		r.vars[v] = true
 	}
@@ -654,10 +672,8 @@ func finished(circuit *hclwrite.Block) string {
 					runs = nil
 				}
 			}
-			if n := blk.Body().GetAttribute("notify"); n != nil {
-				for _, ref := range strings.FieldsFunc(string(n.Expr().BuildTokens(nil).Bytes()), func(r rune) bool { return strings.ContainsRune("[], \n", r) }) {
-					pending[strings.TrimPrefix(ref, "handler.")] = true
-				}
+			for _, h := range notified(blk) {
+				pending[h] = true
 			}
 		case "flush":
 			for _, h := range circuit.Body().Blocks() {
@@ -691,4 +707,204 @@ func waitFor(circuit *hclwrite.Block, addr string) {
 			return
 		}
 	}
+}
+
+// notified is the handlers a circuit's step notifies, by name.
+func notified(step *hclwrite.Block) []string {
+	n := step.Body().GetAttribute("notify")
+	if n == nil {
+		return nil
+	}
+	var out []string
+	for _, ref := range strings.FieldsFunc(string(n.Expr().BuildTokens(nil).Bytes()), func(r rune) bool { return strings.ContainsRune("[], \n", r) }) {
+		out = append(out, strings.TrimPrefix(ref, "handler."))
+	}
+	return out
+}
+
+// runEvent is something a part of a play does, in the order Conn3x runs
+// it: a step, a flush that runs every handler notified so far, or the
+// handler runs a circuit has at its end.
+type runEvent struct {
+	kind    int
+	section int
+}
+
+const (
+	runStep = iota
+	runFlush
+	runAtEnd
+)
+
+// roleEvents reads a role's converted circuit, src, into what it does.
+func roleEvents(src []byte) []runEvent {
+	f, diags := hclwrite.ParseConfig(src, "main.circuit.hcl", hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil
+	}
+	var out []runEvent
+	pending := false
+	for _, circuit := range f.Body().Blocks() {
+		for _, blk := range circuit.Body().Blocks() {
+			switch blk.Type() {
+			case "step", "probe", "rescue", "always", "prereq":
+				out = append(out, runEvent{kind: runStep})
+				pending = pending || len(notified(blk)) > 0
+			case "flush":
+				// One with when passes over some hosts.
+				if blk.Body().GetAttribute("when") == nil {
+					out = append(out, runEvent{kind: runFlush})
+					pending = false
+				}
+			}
+		}
+	}
+	if pending {
+		out = append(out, runEvent{kind: runAtEnd})
+	}
+	return out
+}
+
+// taskEvents is what a run of a play's tasks does, read before they
+// convert: handlers is the play's handlers that convert to one, by name.
+// A notifier counts if it has no reason to stay for review yet, so one
+// that stays later still counts.
+func (c *converter) taskEvents(tasks []taskAt, handlers map[string]bool) []runEvent {
+	imports := c.imports
+	defer func() { c.imports = imports }()
+	var flat []taskAt
+	for _, t := range tasks {
+		for _, f := range c.flatten([]*yaml.Node{t.node}, t.file, t.stack) {
+			f.section = t.section
+			flat = append(flat, f)
+		}
+	}
+	markFlushes(flat)
+	var out []runEvent
+	pending := -1 // the section of the last notifier no flush has run for
+	for i, t := range flat {
+		if i > 0 && t.section != flat[i-1].section && flat[i-1].flushAt != "" {
+			pending = -1 // steps writes a flush at the section's end
+		}
+		switch {
+		case isFlushHandlers(t.node) && t.reason == "" && t.kind == "" && mapping(t.node)["when"] == nil:
+			out = append(out, runEvent{kind: runFlush, section: t.section})
+			pending = -1
+		case acts(t):
+			out = append(out, runEvent{kind: runStep, section: t.section})
+			if slices.ContainsFunc(listOf(mapping(t.node)["notify"]), func(n string) bool { return handlers[n] }) {
+				pending = t.section
+			}
+		}
+	}
+	if pending >= 0 {
+		out = append(out, runEvent{kind: runAtEnd, section: pending})
+	}
+	return out
+}
+
+// callEvents is what a role call does: its dependencies, then the role,
+// once or for each item, as calls writes them. ran is calls' c.ran.
+func (c *converter) callEvents(call *roleCall, ran map[string]bool) []runEvent {
+	r, _ := c.convertRole(call.role, call.entry, call.loopVar)
+	if !call.task && !r.again {
+		key := r.dir + " " + callKey(call)
+		if ran[key] {
+			return nil
+		}
+		ran[key] = true
+	}
+	var out []runEvent
+	for _, dep := range r.deps {
+		if call.family != "" {
+			if dep.family != "" && dep.family != call.family {
+				continue
+			}
+			d := *dep
+			d.family = call.family
+			dep = &d
+		}
+		out = append(out, c.callEvents(dep, ran)...)
+	}
+	for range max(len(call.items), 1) {
+		out = append(out, r.events...)
+	}
+	return out
+}
+
+// refuseEarlyRuns finds a circuit that runs handlers at its end which
+// Ansible runs later, at the end of the play section, after a step that
+// follows in another circuit; Conn3x would run them before that step, and
+// twice if it notifies the same handler. It refuses the role call that
+// splits them apart, and reports whether it did. handlerNodes are the
+// play's handlers.
+func (c *converter) refuseEarlyRuns(segs []segment, handlerNodes []*yaml.Node) bool {
+	handlers := map[string]bool{}
+	for _, h := range handlerNodes {
+		if _, ok := daemonReloadOnly(h); !ok {
+			handlers[scalar(mapping(h)["name"])] = true
+		}
+	}
+	type owned struct {
+		runEvent
+		seg int
+	}
+	var events []owned
+	ran := maps.Clone(c.ran)
+	for i, seg := range segs {
+		es := c.taskEvents(seg.tasks, handlers)
+		if seg.call != nil {
+			es = c.callEvents(seg.call, ran)
+		}
+		for _, e := range es {
+			if seg.call != nil {
+				e.section = seg.section
+			}
+			events = append(events, owned{e, i})
+		}
+	}
+	section := []string{"pre_tasks", "the roles and tasks", "post_tasks"}
+	if c.earlyWhy == nil {
+		c.earlyWhy = map[string]string{}
+	}
+	for k, e := range events {
+		if e.kind != runAtEnd {
+			continue
+		}
+		for _, later := range events[k+1:] {
+			if later.section > e.section || later.kind == runFlush {
+				break
+			}
+			if later.kind != runStep {
+				continue
+			}
+			call, why := segs[e.seg].call, "runs a role whose handlers Ansible runs at the end of %s, after what the play runs next; its circuit would run them first, and again if what follows notifies one of the same name. If they can run right after the role, add meta: flush_handlers after it and convert again"
+			if call == nil {
+				call, why = segs[e.seg+1].call, "runs a role after tasks that notify handlers, which Ansible runs at the end of %s, after the role; the tasks' circuit would run them before it. If the handlers can run before the role, add meta: flush_handlers above this call and convert again"
+			}
+			site := callSite(firstNonEmpty(call.file, c.file), call.node)
+			if c.earlyWhy[site] != "" {
+				return false // refused already: splitting again wouldn't change it
+			}
+			c.earlyWhy[site] = fmt.Sprintf(why, section[e.section])
+			return true
+		}
+	}
+	return false
+}
+
+// callSite is where a role call is written, by file, line and column: an
+// imported file's nodes are read again each time the play splits.
+func callSite(file string, n *yaml.Node) string {
+	return fmt.Sprintf("%s:%d:%d", file, n.Line, n.Column)
+}
+
+// early returns call, or nil if refuseEarlyRuns refused the call written
+// at n in file, whose reason flatten then gives.
+func (c *converter) early(file string, n *yaml.Node, call *roleCall) *roleCall {
+	if why := c.earlyWhy[callSite(file, n)]; why != "" {
+		c.callWhy[n] = why
+		return nil
+	}
+	return call
 }

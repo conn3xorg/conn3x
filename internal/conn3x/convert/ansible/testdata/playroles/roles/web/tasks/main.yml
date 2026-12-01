@@ -6,3 +6,5 @@
     content: "port {{ web_port }}\n"
     dest: /etc/nginx/port.conf
   notify: Restart nginx
+- name: Restart now
+  meta: flush_handlers

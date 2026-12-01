@@ -63,7 +63,7 @@ func TestSectionFlushRoleCalls(t *testing.T) {
 		for _, f := range res.Files {
 			all += string(f)
 		}
-		if len(res.Review) != 0 || tc.want != "" && !strings.Contains(all, tc.want) || tc.want == "" && strings.Contains(all, "flush \"") {
+		if len(res.Review) != 0 || tc.want != "" && !strings.Contains(all, tc.want) || tc.want == "" && strings.Contains(string(res.HCL), "flush \"") {
 			t.Errorf("%s: want %q, review %+v\n%s", tc.name, tc.want, res.Review, all)
 		}
 	}
