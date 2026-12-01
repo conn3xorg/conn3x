@@ -1005,7 +1005,7 @@ circuit "app" {
 		t.Fatal(d.Error())
 	}
 	watched := map[string]string{}
-	for k, v := range got.Index(cty.NumberIntVal(0)).AsValueMap() {
+	for k, v := range got.GetAttr("conn3x_file.app__conf").AsValueMap() {
 		watched[k] = v.GetAttr("revision").AsString() + "/" + v.GetAttr("on_remove").AsString()
 	}
 	// Handlers watch revisions, which change whenever Conn3x changes the
@@ -1016,7 +1016,7 @@ circuit "app" {
 
 	// The same expression over a step type that has no on_remove.
 	cmd := &hclsyntax.ForExpr{}
-	*cmd = *attrs["triggers"].Expr.(*hclsyntax.TupleConsExpr).Exprs[0].(*hclsyntax.ForExpr)
+	*cmd = *attrs["triggers"].Expr.(*hclsyntax.ObjectConsExpr).Items[0].ValueExpr.(*hclsyntax.ForExpr)
 	cmd.CollExpr = &hclsyntax.ScopeTraversalExpr{Traversal: hcl.Traversal{hcl.TraverseRoot{Name: "conn3x_command"}, hcl.TraverseAttr{Name: "app__conf"}}}
 	got, d = cmd.Value(ctx)
 	if d.HasErrors() {

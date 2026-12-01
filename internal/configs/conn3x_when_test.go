@@ -183,7 +183,7 @@ func TestStepWhenHandlerTrigger(t *testing.T) {
 		if d.HasErrors() {
 			t.Fatalf("%s: %s", host, d.Error())
 		}
-		m := v.Index(cty.NumberIntVal(0))
+		m := v.GetAttr("conn3x_file.web__conf")
 		if n := m.LengthInt(); n != want {
 			t.Errorf("%s: trigger has %d entries, want %d", host, n, want)
 		}

@@ -388,7 +388,7 @@ func (p *Provider) holdBack(req providers.ApplyResourceChangeRequest) bool {
 	triggers := req.PlannedState.GetAttr("triggers")
 	if update {
 		was := req.PriorState.GetAttr("triggers")
-		if !triggers.IsWhollyKnown() || !triggersFire(was, triggers) || upgradedTriggers(was, triggers) {
+		if !triggers.IsWhollyKnown() || !p.handlerFires(was, triggers) || upgradedTriggers(was, triggers) {
 			return true
 		}
 	} else if !triggers.IsWhollyKnown() {
@@ -415,6 +415,81 @@ func (p *Provider) holdBack(req providers.ApplyResourceChangeRequest) bool {
 		return false
 	}
 	return name != "" && !p.ran.removed[actionKey(req.TypeName, req.PlannedState, name)]
+}
+
+// handlerFires reports whether a handler's update acts, from the triggers
+// it last ran for and its triggers now, keyed by notifier (see
+// notifyTriggers in internal/configs). A notifier in both fires as
+// triggersFire says: a new revision, or an instance added, or one
+// removed whose removal deleted something. A notifier that's new, by a
+// notify added or from a flush above it whose when stopped holding,
+// fires only if this apply changed the host for it: its revision is one
+// this apply gave it, as a new handler's is (#1579). A notifier that left,
+// to a flush or with its notify, fires only if one of its instances
+// deletes on removal. Triggers from before they were keyed, a tuple, fire
+// only for a step this apply changed, so upgrading runs nothing.
+func (p *Provider) handlerFires(prior, now cty.Value) bool {
+	keyed := func(v cty.Value) bool { return !v.IsNull() && v.Type().IsObjectType() }
+	if !keyed(now) {
+		return triggersFire(prior, now)
+	}
+	if !keyed(prior) {
+		return p.changedIn(now)
+	}
+	was, is := prior.AsValueMap(), now.AsValueMap()
+	for k, v := range is {
+		pv, ok := was[k]
+		switch {
+		case !ok || pv.IsNull():
+			if p.changedIn(v) {
+				return true
+			}
+		case v.IsNull():
+			// a flush with when ran it for this notifier
+		case triggersFire(pv, v):
+			return true
+		}
+	}
+	for k, pv := range was {
+		if _, ok := is[k]; !ok && deletesOnRemoval(pv) {
+			return true
+		}
+	}
+	return false
+}
+
+// changedIn reports whether v holds a revision this apply gave a step
+// that changed its host.
+func (p *Provider) changedIn(v cty.Value) bool {
+	p.ran.mu.Lock()
+	defer p.ran.mu.Unlock()
+	changed := false
+	_ = cty.Walk(v, func(_ cty.Path, e cty.Value) (bool, error) {
+		if !e.IsNull() && e.IsKnown() && e.Type() == cty.String {
+			changed = changed || p.ran.changed[e.AsString()]
+		}
+		return true, nil
+	})
+	return changed
+}
+
+// deletesOnRemoval reports whether a notifier's recorded instances hold one
+// whose removal deletes something.
+func deletesOnRemoval(v cty.Value) bool {
+	if v.IsNull() || !v.IsKnown() {
+		return false
+	}
+	if _, inst := instanceRevision(v); inst {
+		return v.GetAttr("on_remove").RawEquals(cty.StringVal(onRemoveDelete))
+	}
+	if ty := v.Type(); ty.IsObjectType() || ty.IsMapType() {
+		for it := v.ElementIterator(); it.Next(); {
+			if _, e := it.Element(); deletesOnRemoval(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // handlerName is the handler an action's config says it lowered to, or ""

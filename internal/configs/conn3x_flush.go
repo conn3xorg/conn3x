@@ -49,30 +49,39 @@ var flushSchema = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "when
 
 // notifyTriggers is what a handler's run watches: the revisions of the
 // steps that notified it on this host, with removals as hostRevisions
-// gives them. A step a flush with when passed over counts only on the
-// hosts where no such when held.
-func notifyTriggers(pending []pendingNotify, rng hcl.Range) *hclsyntax.TupleConsExpr {
-	steps := make([]*Resource, len(pending))
-	for i, p := range pending {
-		steps[i] = p.step
+// gives them, keyed by each step's address. Keyed, a notifier that moves
+// to a flush, or a notify that's added or taken away, changes one key and
+// leaves the rest as they were, so the provider can tell it from a step
+// that changed. A step a flush with when passed over counts only on the
+// hosts where no such when held, and is null where one did.
+func notifyTriggers(pending []pendingNotify, rng hcl.Range) *hclsyntax.ObjectConsExpr {
+	out := &hclsyntax.ObjectConsExpr{SrcRange: rng, OpenRange: rng}
+	seen := map[string]bool{}
+	for _, p := range pending {
+		addr := p.step.Type + "." + p.step.Name
+		if seen[addr] {
+			continue // notify named the handler twice
+		}
+		seen[addr] = true
+		val := hostRevisions([]*Resource{p.step}, rng, true).Exprs[0]
+		if len(p.skip) > 0 {
+			cond := p.skip[0]
+			for _, s := range p.skip[1:] {
+				cond = &hclsyntax.BinaryOpExpr{LHS: cond, Op: hclsyntax.OpLogicalOr, RHS: s, SrcRange: rng}
+			}
+			val = &hclsyntax.ConditionalExpr{
+				Condition:   cond,
+				TrueResult:  &hclsyntax.LiteralValueExpr{Val: cty.NullVal(cty.DynamicPseudoType), SrcRange: rng},
+				FalseResult: val,
+				SrcRange:    rng,
+			}
+		}
+		out.Items = append(out.Items, hclsyntax.ObjectConsItem{
+			KeyExpr:   &hclsyntax.LiteralValueExpr{Val: cty.StringVal(addr), SrcRange: rng},
+			ValueExpr: val,
+		})
 	}
-	t := hostRevisions(steps, rng, true)
-	for i, p := range pending {
-		if len(p.skip) == 0 {
-			continue
-		}
-		cond := p.skip[0]
-		for _, s := range p.skip[1:] {
-			cond = &hclsyntax.BinaryOpExpr{LHS: cond, Op: hclsyntax.OpLogicalOr, RHS: s, SrcRange: rng}
-		}
-		t.Exprs[i] = &hclsyntax.ConditionalExpr{
-			Condition:   cond,
-			TrueResult:  &hclsyntax.LiteralValueExpr{Val: cty.NullVal(cty.DynamicPseudoType), SrcRange: rng},
-			FalseResult: t.Exprs[i],
-			SrcRange:    rng,
-		}
-	}
-	return t
+	return out
 }
 
 // lowerFlush lowers a flush: a run of each handler with notifiers pending,

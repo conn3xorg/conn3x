@@ -200,21 +200,59 @@ func TestServiceActionSerialLockIsPerUnit(t *testing.T) {
 	}
 }
 
-// A step a flush with when passed over counts in the handler's next run
-// as null where the flush ran it: the null alone, unchanged, fires
-// nothing, and the handler's hold-back on create reads past it.
-func TestTriggersWithAFlushedNotifier(t *testing.T) {
-	flushed := cty.TupleVal([]cty.Value{cty.NullVal(cty.String), cty.StringVal("r2")})
-	if triggersFire(flushed, flushed) {
-		t.Error("unchanged triggers with a flushed notifier fired")
+// A handler's triggers are keyed by notifier. Only a notifier whose
+// revision changed fires, or one that's new or comes back from a flush's
+// when with a revision this apply gave it. One that leaves, to a flush or
+// with its notify, fires only if its removal deletes something. Triggers
+// recorded before they were keyed fire only for a step this apply changed.
+func TestHandlerFiresPerNotifier(t *testing.T) {
+	str := cty.StringVal
+	inst := func(rev, onRemove string) cty.Value {
+		return cty.ObjectVal(map[string]cty.Value{"revision": str(rev), "on_remove": str(onRemove)})
 	}
-	if !triggersFire(flushed, cty.TupleVal([]cty.Value{cty.NullVal(cty.String), cty.StringVal("r3")})) {
-		t.Error("a notifier below the flush changed and nothing fired")
+	obj := func(kv ...any) cty.Value {
+		m := map[string]cty.Value{}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1].(cty.Value)
+		}
+		return cty.ObjectVal(m)
 	}
-	p := &Provider{}
-	p.minted(cty.ObjectVal(map[string]cty.Value{"revision": cty.UnknownVal(cty.String)}), cty.ObjectVal(map[string]cty.Value{"revision": cty.StringVal("r2")}))
-	cfg := cty.ObjectVal(map[string]cty.Value{"triggers": flushed, "handler": cty.StringVal("app__restart")})
-	if p.holdBack(providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(cfg.Type()), PlannedState: cfg, Config: cfg}) {
-		t.Error("a new handler whose notifier changed was held back")
+	const s1, s2, loop = "conn3x_file.app__s1", "conn3x_file.app__s2", "conn3x_file.app__loop"
+	null := cty.NullVal(cty.String)
+	for name, tc := range map[string]struct {
+		prior, now cty.Value
+		minted     string // a revision this apply gave a step
+		want       bool
+	}{
+		"unchanged":                            {obj(s1, str("r1"), s2, str("r2")), obj(s1, str("r1"), s2, str("r2")), "", false},
+		"a revision changed":                   {obj(s1, str("r1"), s2, str("r2")), obj(s1, str("r1"), s2, str("r3")), "r3", true},
+		"a notifier left for a flush":          {obj(s1, str("r1"), s2, str("r2")), obj(s2, str("r2")), "", false},
+		"a notify added, step unchanged":       {obj(s1, str("r1")), obj(s1, str("r1"), s2, str("r2")), "", false},
+		"a notify added, step changed":         {obj(s1, str("r1")), obj(s1, str("r1"), s2, str("r2")), "r2", true},
+		"a flush's when turned false":          {obj(s1, null), obj(s1, str("r1")), "", false},
+		"a flush's when turned true":           {obj(s1, str("r1")), obj(s1, null), "", false},
+		"an instance added":                    {obj(loop, obj("box/a", inst("r1", "forget"))), obj(loop, obj("box/a", inst("r1", "forget"), "box/b", inst("r2", "forget"))), "r2", true},
+		"an instance forgotten":                {obj(loop, obj("box/a", inst("r1", "forget"), "box/b", inst("r2", "forget"))), obj(loop, obj("box/a", inst("r1", "forget"))), "", false},
+		"an instance deleted":                  {obj(loop, obj("box/a", inst("r1", "forget"), "box/b", inst("r2", "delete"))), obj(loop, obj("box/a", inst("r1", "forget"))), "", true},
+		"a deleting notifier left":             {obj(s1, str("r1"), loop, obj("box/b", inst("r2", "delete"))), obj(s1, str("r1")), "", true},
+		"upgrade from a tuple":                 {cty.TupleVal([]cty.Value{str("r1"), str("r2")}), obj(s1, str("r1"), s2, str("r2")), "", false},
+		"upgrade from a tuple, step changed":   {cty.TupleVal([]cty.Value{str("r1"), str("r2")}), obj(s1, str("r1"), s2, str("r3")), "r3", true},
+		"upgrade from instance maps":           {cty.TupleVal([]cty.Value{obj("box/a", inst("r1", "forget"))}), obj(loop, obj("box/a", inst("r1", "forget"))), "", false},
+		"upgrade from bare instance revisions": {cty.TupleVal([]cty.Value{obj("box/a", str("r1"))}), obj(loop, obj("box/a", inst("r1", "forget"))), "", false},
+		"upgrade from whole step objects":      {cty.TupleVal([]cty.Value{obj("id", str("x"))}), obj(s1, str("r1")), "", false},
+	} {
+		p := &Provider{}
+		if tc.minted != "" {
+			p.minted(obj("revision", cty.UnknownVal(cty.String)), obj("revision", str(tc.minted)))
+		}
+		if got := p.handlerFires(tc.prior, tc.now); got != tc.want {
+			t.Errorf("%s: fires = %v, want %v", name, got, tc.want)
+		}
+		// The same through holdBack, as an update of a handler.
+		cfg := func(tr cty.Value) cty.Value { return obj("triggers", tr, "handler", str("app__h")) }
+		held := p.holdBack(providers.ApplyResourceChangeRequest{PriorState: cfg(tc.prior), PlannedState: cfg(tc.now), Config: cfg(tc.now)})
+		if held == tc.want {
+			t.Errorf("%s: held back = %v", name, held)
+		}
 	}
 }

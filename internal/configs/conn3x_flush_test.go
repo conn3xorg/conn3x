@@ -91,6 +91,14 @@ func TestFlushRunsHandlersWhereWritten(t *testing.T) {
 	if got := resourceRefs(t, end, "triggers"); !strings.Contains(got, "conn3x_file.web__site") || strings.Contains(got, "web__conf") {
 		t.Errorf("the end's restart watches %q, want site alone", got)
 	}
+	// Triggers are keyed by the notifier's address, so a notifier that
+	// moves to a flush leaves the others' keys as they were.
+	for r, want := range map[*Resource]string{restart: "conn3x_file.web__conf", end: "conn3x_file.web__site"} {
+		items := r.Config.(*hclsyntax.Body).Attributes["triggers"].Expr.(*hclsyntax.ObjectConsExpr).Items
+		if k, _ := items[0].KeyExpr.Value(nil); len(items) != 1 || !k.RawEquals(cty.StringVal(want)) {
+			t.Errorf("%s: triggers keyed %#v, want %q", r.Name, k, want)
+		}
+	}
 	// Each run has a name of its own, for its hold-back on create.
 	for r, want := range map[*Resource]string{restart: "web__restart_nginx@ready", end: "web__restart_nginx", check: "web__check@ready"} {
 		if v, _ := r.Config.(*hclsyntax.Body).Attributes["handler"].Expr.Value(nil); !v.RawEquals(cty.StringVal(want)) {
@@ -122,7 +130,10 @@ func TestFlushWhenCarriesNotifications(t *testing.T) {
 	if got := resourceRefs(t, end, "triggers"); !strings.Contains(got, "web__conf") || !strings.Contains(got, "web__site") {
 		t.Errorf("the end's restart watches %q, want conf and site", got)
 	}
-	exprs := end.Config.(*hclsyntax.Body).Attributes["triggers"].Expr.(*hclsyntax.TupleConsExpr).Exprs
+	var exprs []hclsyntax.Expression
+	for _, it := range end.Config.(*hclsyntax.Body).Attributes["triggers"].Expr.(*hclsyntax.ObjectConsExpr).Items {
+		exprs = append(exprs, it.ValueExpr)
+	}
 	if _, ok := exprs[0].(*hclsyntax.ConditionalExpr); !ok {
 		t.Errorf("conf counts at the end on every host: %T", exprs[0])
 	}
