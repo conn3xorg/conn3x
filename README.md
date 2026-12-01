@@ -37,7 +37,7 @@ Somebody changed nginx's port by hand on `web1`. The next `conn3x plan` reads th
 ```text
   # conn3x_file.web__config["web1"] will be updated in-place
   ~ resource "conn3x_file" "web__config" {
-      ~ content    = <<-EOT
+      ~ content   = <<-EOT
             server {
           -   listen 8080;
           +   listen 80;
@@ -45,12 +45,16 @@ Somebody changed nginx's port by hand on `web1`. The next `conn3x plan` reads th
               root /var/www/html;
             }
         EOT
-        id         = "127.0.0.1:40477:/etc/nginx/conf.d/web.conf"
+        id        = "127.0.0.1:38587:/etc/nginx/conf.d/web.conf"
 
-Plan: 1 to add, 1 to change, 1 to destroy.
+  # conn3x_service_action.web__reload["web1"] will be updated in-place
+  ~ resource "conn3x_service_action" "web__reload" {
+      ~ runs     = false -> (known after apply)
+
+Plan: 0 to add, 2 to change, 0 to destroy.
 ```
 
-That's a real run, trimmed, of a circuit like the [quick start](#quick-start) below. The add and destroy are the `reload` handler: it's replaced so it runs once the file it watches has changed. Nothing touches the server until you run `conn3x apply`.
+That's a real run, trimmed, of a circuit like the [quick start](#quick-start) below. The second change is the `reload` handler, and `runs = false -> (known after apply)` means it reloads nginx once the file it watches has changed. Nothing touches the server until you run `conn3x apply`.
 
 ## Install
 
@@ -68,7 +72,7 @@ To take a release only once it has been out for a week, use `conn3xorg/tap/conn3
 Or download a release:
 
 ```sh
-VERSION=0.47.0 OS=linux ARCH=amd64   # or darwin / arm64
+VERSION=0.48.0 OS=linux ARCH=amd64   # or darwin / arm64
 curl -fsSLO "https://github.com/conn3xorg/conn3x/releases/download/v${VERSION}/conn3x_${VERSION}_${OS}_${ARCH}.tar.gz"
 tar -xzf "conn3x_${VERSION}_${OS}_${ARCH}.tar.gz" conn3x && sudo install conn3x /usr/local/bin/
 ```
@@ -85,7 +89,7 @@ scoop install conn3x/conn3x
 Or take the zip, which holds `conn3x.exe`, and put it somewhere on your `PATH`:
 
 ```powershell
-$v = "0.47.0"
+$v = "0.48.0"
 Invoke-WebRequest "https://github.com/conn3xorg/conn3x/releases/download/v$v/conn3x_${v}_windows_amd64.zip" -OutFile conn3x.zip
 Expand-Archive conn3x.zip -DestinationPath conn3x
 ```
