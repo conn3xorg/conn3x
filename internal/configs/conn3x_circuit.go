@@ -212,6 +212,7 @@ var circuitSchema = &hcl.BodySchema{
 		{Type: "step", LabelNames: []string{"name"}},
 		{Type: "probe", LabelNames: []string{"name"}},
 		{Type: "handler", LabelNames: []string{"name"}},
+		{Type: "flush", LabelNames: []string{"name"}},
 		{Type: "rescue", LabelNames: []string{"name"}},
 		{Type: "always", LabelNames: []string{"name"}},
 		{Type: "prereq", LabelNames: []string{"name"}},
@@ -358,9 +359,21 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 	var earlier []*Resource               // every step so far, for a reboot that watches them
 	notifiers := map[string][]*Resource{} // handler name => steps that notify it
 	notifyRefs := map[string][]hcl.Range{}
+	// pending is what each handler's next run watches: the steps that
+	// notified it since a flush last ran it.
+	pending := map[string][]pendingNotify{}
+	flushes := map[string]hcl.Range{}
+	reported := map[string]bool{} // handlers whose errors are already in diags
 	probes := map[string]hcl.Range{}
 	diags = append(diags, exclusiveKeyClash(content.Blocks.OfType("step"))...)
 	for _, step := range content.Blocks {
+		if step.Type == "flush" {
+			rs, next, fDiags := lowerFlush(name, step, flushes, content.Blocks.OfType("handler"), pending, reported, hosts, sshAttrs, sshRange, chain, perHost)
+			diags = append(diags, fDiags...)
+			resources = append(resources, rs...)
+			chain = next
+			continue
+		}
 		if step.Type == "probe" {
 			pName := step.Labels[0]
 			if !validCircuitName(pName) {
@@ -447,6 +460,7 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 			diags = append(diags, notifyDiags...)
 			for _, n := range notified {
 				notifiers[n.name] = append(notifiers[n.name], r)
+				pending[n.name] = append(pending[n.name], pendingNotify{step: r})
 				notifyRefs[n.name] = append(notifyRefs[n.name], n.rng)
 			}
 		}
@@ -536,8 +550,13 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 			})
 			continue
 		}
-		r, hDiags := lowerHandler(name, h, hosts, sshAttrs, sshRange, notifiers[hName], chain, perHost)
-		diags = append(diags, hDiags...)
+		if len(pending[hName]) == 0 {
+			continue // a flush ran it after its last notifier
+		}
+		r, hDiags := lowerHandler(name, h, hosts, sshAttrs, sshRange, pending[hName], "", chain, perHost)
+		if !reported[hName] {
+			diags = append(diags, hDiags...)
+		}
 		if r != nil {
 			for _, prev := range handlerChain {
 				r.DependsOn = append(r.DependsOn, waitOn(prev, chainRange(h, perHost)))
@@ -931,8 +950,9 @@ func handlerCommand(h *hcl.Block) bool {
 // lowerHandler turns a handler into a conn3x_service_action, or for a
 // command block a conn3x_command_action, whose triggers are the notifying
 // steps on the same host, so it runs only after one of them changed, and
-// always after them.
-func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs hclsyntax.Attributes, sshRange hcl.Range, notifiers []*Resource, chain []*Resource, perHost bool) (*Resource, hcl.Diagnostics) {
+// always after them. at names the flush it runs at, or is "" for its run
+// at the end of the circuit.
+func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs hclsyntax.Attributes, sshRange hcl.Range, notifiers []pendingNotify, at string, chain []*Resource, perHost bool) (*Resource, hcl.Diagnostics) {
 	var diags hcl.Diagnostics
 	body, ok := h.Body.(*hclsyntax.Body)
 	if !ok {
@@ -991,7 +1011,11 @@ func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs h
 	}
 
 	rng := chainRange(h, perHost)
-	triggers := hostRevisions(notifiers, rng, true)
+	triggers := notifyTriggers(notifiers, rng)
+	name, key := circuit+"__"+h.Labels[0], circuit+"__"+h.Labels[0]
+	if at != "" {
+		name, key = name+"__"+at, key+"@"+at
+	}
 	attrs := hclsyntax.Attributes{}
 	for k, v := range action.Body.Attributes {
 		attrs[k] = v
@@ -1003,10 +1027,11 @@ func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs h
 		NameRange: rng,
 	}
 	// A new handler then waits for a notifier to change (#1579). Its name
-	// tells its own replace from another handler's on the same host.
+	// tells its own replace from another handler's, or another run of
+	// this one at a flush, on the same host.
 	attrs["handler"] = &hclsyntax.Attribute{
 		Name:      "handler",
-		Expr:      &hclsyntax.LiteralValueExpr{Val: cty.StringVal(circuit + "__" + h.Labels[0]), SrcRange: rng},
+		Expr:      &hclsyntax.LiteralValueExpr{Val: cty.StringVal(key), SrcRange: rng},
 		SrcRange:  rng,
 		NameRange: rng,
 	}
@@ -1019,14 +1044,15 @@ func lowerHandler(circuit string, h *hcl.Block, hosts hcl.Expression, sshAttrs h
 	r := &Resource{
 		Mode:      addrs.ManagedResourceMode,
 		Type:      handlerActionTypes[action.Type],
-		Name:      circuit + "__" + h.Labels[0],
+		Name:      name,
 		Config:    &hclsyntax.Body{Attributes: attrs, Blocks: hclsyntax.Blocks{ssh}, SrcRange: action.Body.SrcRange, EndRange: action.Body.EndRange},
 		ForEach:   forEach,
 		DeclRange: h.DefRange,
 		TypeRange: action.TypeRange,
 		Managed:   &ManagedResource{},
 	}
-	// Like Ansible, handlers run after every step in the circuit.
+	// Like Ansible, handlers run after every step above them: in the
+	// circuit, or above the flush.
 	for _, last := range chain {
 		lrng := rng
 		if stepOnce(last.ForEach) {

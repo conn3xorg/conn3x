@@ -138,6 +138,39 @@ circuit "nfs" {
   }
 }
 ```
+Re-export before a later step mounts the share. A `flush` runs the handlers notified above it where it's written, as Ansible's `meta: flush_handlers` does, so the step below finds the new export:
+
+```hcl
+circuit "nfs" {
+  hosts = { files1 = "203.0.113.20" }
+  ssh {
+    user = "root"
+  }
+
+  step "exports" {
+    file {
+      path    = "/etc/exports"
+      content = "/srv/share 127.0.0.1(rw,sync)\n"
+    }
+    notify = [handler.reexport]
+  }
+
+  flush "exported" {}
+
+  step "mount" {
+    command {
+      command = "mount -t nfs 127.0.0.1:/srv/share /mnt"
+      unless  = "mountpoint -q /mnt"
+    }
+  }
+
+  handler "reexport" {
+    command {
+      command = "exportfs -ra"
+    }
+  }
+}
+```
 <!-- reference -->
 ## How it works
 
@@ -163,7 +196,7 @@ circuit "nfs" {
 
 Sensitive hides them from the plan, not from state: the state file keeps both in plain text, so anyone who can read your state can read them. When a command fails, the last ten lines it printed are also in the error, which goes to the terminal, to `-json` output and to a `-report` file. Don't print a secret from a command step. If a command has to produce one, such as a join token, have it write the secret to a file on the host with mode `0600`, and read it there.
 
-**From a handler.** A [handler](/concepts#handlers) with a `command` block runs its command where a service handler would restart a unit: once per host, after every step in the circuit, and only when a step that notifies it changed something there. A handler you add to a circuit that's already applied, or a `notify` you add to one, runs nothing until a notifier changes, as in Ansible; the plan shows it created all the same. A notifier that's new in the same apply counts as a change, even where the host already matched it, so a circuit's first apply runs its handlers. If an apply fails before a new handler's turn, it waits for the next change too. It takes `command`, `user` and `environment`, which work as they do on a step, and no guards, `stdin_wo` or `triggers`: its notifiers say when it runs. It follows a service handler's rules, `when`, `retry` and removal included, so an item leaving a looping step's `for_each` runs it only when `on_remove = "delete"` removed something. Editing the command alone runs nothing; the new command runs the next time a notifier changes. A circuit's handlers run in the order they're written, each after the one before it on the same host, so a check such as `nginx -t` written before a reload handler stops the reload when it fails, as in Ansible. The plan shows the handler as `conn3x_command_action.CIRCUIT__NAME` updated in place whenever what it watches changes, and the apply runs it only if a notifier changed the host or an item's removal deleted something. State keeps what the handler last ran for until a run succeeds. So a failure, which fails the apply with the last lines the command printed, or a failed handler before it that stopped it, leaves it to run on the next apply, even if nothing it watches changed since, as a service handler does. Ansible doesn't: there, a failed handler runs again only if a task notifies it again. To run a handler once by hand, apply with `-replace` on its address.
+**From a handler.** A [handler](/concepts#handlers) with a `command` block runs its command where a service handler would restart a unit: once per host, after every step in the circuit, and only when a step that notifies it changed something there. A handler you add to a circuit that's already applied, or a `notify` you add to one, runs nothing until a notifier changes, as in Ansible; the plan shows it created all the same. A notifier that's new in the same apply counts as a change, even where the host already matched it, so a circuit's first apply runs its handlers. If an apply fails before a new handler's turn, it waits for the next change too. It takes `command`, `user` and `environment`, which work as they do on a step, and no guards, `stdin_wo` or `triggers`: its notifiers say when it runs. It follows a service handler's rules, `when`, `retry` and removal included, so an item leaving a looping step's `for_each` runs it only when `on_remove = "delete"` removed something. Editing the command alone runs nothing; the new command runs the next time a notifier changes. A circuit's handlers run in the order they're written, each after the one before it on the same host, so a check such as `nginx -t` written before a reload handler stops the reload when it fails, as in Ansible. A `flush "name" {}` between steps runs, there, each handler a step above it notified since the last flush, in the same order, and the steps below wait for it. A step below that notifies the handler again runs it again, at the next flush or at the end, so a handler can run twice in one apply, as in Ansible. A flush's `when` picks hosts as a step's does; where it's false, the handlers wait for the next flush or the end. A handler's run at a flush is its own resource, `CIRCUIT__NAME__FLUSH`, with the same rules: it's updated in place, keeps what it last ran for until a run succeeds, and a new one runs only if a notifier above the flush changed in the same apply. When it fails, the steps below the flush don't run on that host, as Ansible stops a host whose handler failed. The plan shows the handler as `conn3x_command_action.CIRCUIT__NAME` updated in place whenever what it watches changes, and the apply runs it only if a notifier changed the host or an item's removal deleted something. State keeps what the handler last ran for until a run succeeds. So a failure, which fails the apply with the last lines the command printed, or a failed handler before it that stopped it, leaves it to run on the next apply, even if nothing it watches changed since, as a service handler does. Ansible doesn't: there, a failed handler runs again only if a task notifies it again. To run a handler once by hand, apply with `-replace` on its address.
 
 ## Removal
 

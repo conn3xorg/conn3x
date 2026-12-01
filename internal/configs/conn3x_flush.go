@@ -1,0 +1,149 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package configs
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+)
+
+// A flush runs, where it's written, each handler a step above it notified
+// since the flush before, as Ansible's meta: flush_handlers does:
+//
+//	step "repo" {
+//	  apt_repository { ... }
+//	  notify = [handler.apt_update]
+//	}
+//
+//	flush "repo_ready" {}
+//
+//	step "docker" { ... }
+//
+// The handlers run there in the order written, each once, and the steps
+// below wait for them. A step below that notifies a handler again runs it
+// again, at the next flush or at the end of the circuit. A flush's when
+// picks hosts as a step's does; where it's false, the handlers notified
+// above it wait for the next flush or the end, as Ansible keeps their
+// notifications.
+//
+// Each run is a resource of its own, CIRCUIT__HANDLER__FLUSH, whose
+// handler name is CIRCUIT__HANDLER@FLUSH, so it's updated in place, keeps
+// the triggers it last ran for until a run succeeds, and is held back on
+// create, as the handler's run at the end is.
+
+// pendingNotify is a step that notified a handler the handler hasn't run
+// for yet.
+type pendingNotify struct {
+	step *Resource
+	// skip are the whens of flushes that passed it over: where one is
+	// true, that flush ran the handler for it.
+	skip []hclsyntax.Expression
+}
+
+var flushSchema = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "when"}}}
+
+// notifyTriggers is what a handler's run watches: the revisions of the
+// steps that notified it on this host, with removals as hostRevisions
+// gives them. A step a flush with when passed over counts only on the
+// hosts where no such when held.
+func notifyTriggers(pending []pendingNotify, rng hcl.Range) *hclsyntax.TupleConsExpr {
+	steps := make([]*Resource, len(pending))
+	for i, p := range pending {
+		steps[i] = p.step
+	}
+	t := hostRevisions(steps, rng, true)
+	for i, p := range pending {
+		if len(p.skip) == 0 {
+			continue
+		}
+		cond := p.skip[0]
+		for _, s := range p.skip[1:] {
+			cond = &hclsyntax.BinaryOpExpr{LHS: cond, Op: hclsyntax.OpLogicalOr, RHS: s, SrcRange: rng}
+		}
+		t.Exprs[i] = &hclsyntax.ConditionalExpr{
+			Condition:   cond,
+			TrueResult:  &hclsyntax.LiteralValueExpr{Val: cty.NullVal(cty.DynamicPseudoType), SrcRange: rng},
+			FalseResult: t.Exprs[i],
+			SrcRange:    rng,
+		}
+	}
+	return t
+}
+
+// lowerFlush lowers a flush: a run of each handler with notifiers pending,
+// in the order the handlers are written, each waiting for the one before
+// and the steps above. It returns those runs and what the step after the
+// flush waits for. It clears pending, or with when marks it passed over.
+func lowerFlush(circuit string, flush *hcl.Block, seen map[string]hcl.Range, handlers hcl.Blocks, pending map[string][]pendingNotify, reported map[string]bool, hosts hcl.Expression, sshAttrs hclsyntax.Attributes, sshRange hcl.Range, chain []*Resource, perHost bool) ([]*Resource, []*Resource, hcl.Diagnostics) {
+	var diags hcl.Diagnostics
+	fName := flush.Labels[0]
+	if !validCircuitName(fName) {
+		return nil, chain, append(diags, &hcl.Diagnostic{
+			Severity: hcl.DiagError,
+			Summary:  "Invalid flush name",
+			Detail:   "A flush name must be a valid identifier without a double underscore.",
+			Subject:  &flush.LabelRanges[0],
+		})
+	}
+	if prev, dup := seen[fName]; dup {
+		return nil, chain, append(diags, &hcl.Diagnostic{
+			Severity: hcl.DiagError,
+			Summary:  "Duplicate flush",
+			Detail:   fmt.Sprintf("Circuit %q already has a flush named %q, declared at %s.", circuit, fName, prev),
+			Subject:  &flush.DefRange,
+		})
+	}
+	seen[fName] = flush.DefRange
+	body, ok := flush.Body.(*hclsyntax.Body)
+	if !ok {
+		return nil, chain, append(diags, nativeSyntaxRequired(flush.DefRange))
+	}
+	if _, cDiags := flush.Body.Content(flushSchema); cDiags.HasErrors() {
+		return nil, chain, append(diags, cDiags...)
+	}
+	when := body.Attributes["when"]
+	forEach := hosts
+	if when != nil {
+		if whenDiags := loopRefs(hclsyntax.Attributes{"when": when}, nil, false); whenDiags.HasErrors() {
+			return nil, chain, append(diags, whenDiags...)
+		}
+		forEach = &whenFilter{instances: hosts, cond: when.Expr}
+	}
+
+	var runs []*Resource
+	next := chain
+	ran := map[string]bool{}
+	for _, h := range handlers {
+		hName := h.Labels[0]
+		// A bad or repeated handler is reported where the handlers lower.
+		if !validCircuitName(hName) || ran[hName] || len(pending[hName]) == 0 {
+			continue
+		}
+		ran[hName] = true
+		r, hDiags := lowerHandler(circuit, h, forEach, sshAttrs, sshRange, pending[hName], fName, next, perHost)
+		if !reported[hName] {
+			diags = append(diags, hDiags...)
+			reported[hName] = len(hDiags) > 0
+		}
+		if r == nil {
+			continue
+		}
+		runs = append(runs, r)
+		next = chainAfter(next, r, perHost)
+	}
+	for hName, ps := range pending {
+		if when == nil {
+			delete(pending, hName)
+			continue
+		}
+		for i := range ps {
+			ps[i].skip = append(slices.Clip(ps[i].skip), when.Expr)
+		}
+	}
+	return runs, next, diags
+}

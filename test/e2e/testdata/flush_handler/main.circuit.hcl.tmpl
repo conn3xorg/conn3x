@@ -1,0 +1,42 @@
+circuit "app" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  step "conf" {
+    file {
+      path    = "/etc/conn3x-flush.conf"
+      content = "{{.Conf}}\n"
+    }
+    notify = [handler.reload]
+  }
+
+  flush "conf_loaded" {}
+
+  # Reads what the reload above loaded, so it runs after the flush.
+  step "read" {
+    command {
+      command  = "tail -n 1 /var/log/conn3x-flush >> /var/log/conn3x-flush-seen"
+      triggers = "{{.Conf}}"
+    }
+  }
+
+  step "site" {
+    file {
+      path    = "/etc/conn3x-flush.site"
+      content = "{{.Site}}\n"
+    }
+    notify = [handler.reload]
+  }
+
+  handler "reload" {
+    command {
+      command = "echo \"reload $(cat /etc/conn3x-flush.conf) $(cat /etc/conn3x-flush.site 2>/dev/null)\" >> /var/log/conn3x-flush && test ! -e /etc/conn3x-fail"
+    }
+  }
+}

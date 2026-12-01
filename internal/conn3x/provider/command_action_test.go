@@ -212,6 +212,13 @@ func TestCommandActionNewHandlerWaitsForAChange(t *testing.T) {
 	if runs() != 1 {
 		t.Fatalf("a removed handler let a new one run: runs = %d", runs())
 	}
+	// The same handler's run at a flush has a name of its own.
+	p = &Provider{}
+	destroy(p, cmdName.AsString()+"@ready")
+	create(p, unchanged, cmdName)
+	if runs() != 1 {
+		t.Fatalf("the replace of a run at a flush let the run at the end through: runs = %d", runs())
+	}
 	p = &Provider{}
 	destroy(p, cmdName.AsString())
 	create(p, unchanged, cmdName)

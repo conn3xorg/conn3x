@@ -199,3 +199,22 @@ func TestServiceActionSerialLockIsPerUnit(t *testing.T) {
 		t.Error("different units share a lock")
 	}
 }
+
+// A step a flush with when passed over counts in the handler's next run
+// as null where the flush ran it: the null alone, unchanged, fires
+// nothing, and the handler's hold-back on create reads past it.
+func TestTriggersWithAFlushedNotifier(t *testing.T) {
+	flushed := cty.TupleVal([]cty.Value{cty.NullVal(cty.String), cty.StringVal("r2")})
+	if triggersFire(flushed, flushed) {
+		t.Error("unchanged triggers with a flushed notifier fired")
+	}
+	if !triggersFire(flushed, cty.TupleVal([]cty.Value{cty.NullVal(cty.String), cty.StringVal("r3")})) {
+		t.Error("a notifier below the flush changed and nothing fired")
+	}
+	p := &Provider{}
+	p.minted(cty.ObjectVal(map[string]cty.Value{"revision": cty.UnknownVal(cty.String)}), cty.ObjectVal(map[string]cty.Value{"revision": cty.StringVal("r2")}))
+	cfg := cty.ObjectVal(map[string]cty.Value{"triggers": flushed, "handler": cty.StringVal("app__restart")})
+	if p.holdBack(providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(cfg.Type()), PlannedState: cfg, Config: cfg}) {
+		t.Error("a new handler whose notifier changed was held back")
+	}
+}

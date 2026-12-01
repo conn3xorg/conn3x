@@ -19,6 +19,8 @@ func TestRescueHosts(t *testing.T) {
 		`{"type":"apply_errored","hook":{"resource":{"addr":"conn3x_file.app__config[\"web10\"]"}}}`,
 		`{"type":"apply_errored","hook":{"resource":{"addr":"conn3x_file.app__config[\"web2\"]"}}}`,
 		`{"type":"apply_errored","hook":{"resource":{"addr":"conn3x_service_action.app__restart[\"web3\"]"}}}`,
+		// The restart's run at flush "ready" goes with the restart.
+		`{"type":"apply_errored","hook":{"resource":{"addr":"conn3x_service_action.app__restart__ready[\"web5\"]"}}}`,
 		`{"type":"apply_complete","hook":{"resource":{"addr":"conn3x_file.app__config[\"web1\"]"}}}`,
 		`{"type":"apply_errored","hook":{"resource":{"addr":"conn3x_file.db__config[\"db1\"]"}}}`,
 		`{"type":"apply_errored","hook":{"resource":{"addr":"module.m.conn3x_file.app__config[\"web4\"]"}}}`,
@@ -34,7 +36,7 @@ func TestRescueHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(ph.all, []string{"web2", "web3", "web10"}) || !slices.Equal(ph.byBlock["app__restore"], ph.all) || !slices.Equal(ph.byBlock["app__page"], []string{"web3"}) || len(ph.byBlock) != 2 {
+	if !slices.Equal(ph.all, []string{"web2", "web3", "web5", "web10"}) || !slices.Equal(ph.byBlock["app__restore"], ph.all) || !slices.Equal(ph.byBlock["app__page"], []string{"web3", "web5"}) || len(ph.byBlock) != 2 {
 		t.Errorf("got %+v", ph)
 	}
 	r.rescues = append(r.rescues, configs.Conn3xRescue{Circuit: "app", Name: "lb", Kind: "always", Watches: []string{"config"}})

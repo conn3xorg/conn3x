@@ -64,6 +64,8 @@ type phaseHosts struct {
 // add records that circuit's step ran, or will, on host, for every block
 // of kind that goes with it.
 func (r *batchRun) add(ph *phaseHosts, kind, circuit, step, host string) {
+	// A handler's run at a flush is HANDLER__FLUSH, and goes with the handler.
+	step, _, _ = strings.Cut(step, "__")
 	for _, rs := range r.rescues {
 		if rs.Kind != kind || rs.Circuit != circuit || !slices.Contains(rs.Watches, step) || slices.Contains(ph.byBlock[rs.Resource()], host) {
 			continue
