@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -67,5 +69,43 @@ func TestRunListHosts(t *testing.T) {
 	}
 	if err := json.Unmarshal(out.Bytes(), &runs); err != nil || len(runs) != 2 || runs[0].Run != "app" || len(runs[0].Hosts) != 2 || runs[1].Hosts[0] != "db1" {
 		t.Errorf("plan, json: %v %+v:\n%s", err, runs, out.String())
+	}
+}
+
+// -i takes a host list as Ansible's host_list plugin does: a port after the
+// name, or after a bracketed IPv6 address, and a bare IPv6 address as is.
+func TestInventoryHostList(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want []listedHost
+	}{
+		{"web1,web2,", []listedHost{{name: "web1"}, {name: "web2"}}},
+		{" web1 , ,web1,", []listedHost{{name: "web1"}}},
+		{"web1:2222,", []listedHost{{name: "web1", port: "2222"}}},
+		{"[2001:db8::1]:2222,web2", []listedHost{{name: "2001:db8::1", port: "2222"}, {name: "web2"}}},
+		{"[2001:db8::1],", []listedHost{{name: "2001:db8::1"}}},
+		{"2001:db8::1,", []listedHost{{name: "2001:db8::1"}}},
+	} {
+		got, ok, err := inventoryHostList(c.in)
+		if err != nil || !ok || !slices.Equal(got, c.want) {
+			t.Errorf("%q: %v %v %v, want %v", c.in, got, ok, err, c.want)
+		}
+	}
+	for _, in := range []string{"inventory.ini", ""} {
+		if got, ok, err := inventoryHostList(in); ok || err != nil || got != nil {
+			t.Errorf("%q is not a list: %v %v %v", in, got, ok, err)
+		}
+	}
+	for in, want := range map[string]string{
+		"web1:ssh,":          "isn't a number from 1 to 65535",
+		"web1:0,":            "isn't a number from 1 to 65535",
+		"web1:70000,":        "isn't a number from 1 to 65535",
+		"[2001:db8::1:2222,": "opens [ without closing it",
+		"[2001:db8::1]2222,": "only :PORT can go",
+		":2222,":             "has a port but no host",
+	} {
+		if _, _, err := inventoryHostList(in); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", in, err, want)
+		}
 	}
 }

@@ -52,7 +52,7 @@ func runCommand() command.Command {
   conn3x run -i inventory.ini all -m package -a 'name=htop' -check
   conn3x run -circuits . web -a uptime
 
-Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, ansible_port, ansible_user and ansible_ssh_private_key_file, or the older ansible_ssh_host, ansible_ssh_port, ansible_ssh_user and ansible_private_key_file, and the group_vars and host_vars beside it. As with ansible -i, -i also takes a comma-separated list of hosts instead of a file, such as -i web1,web2, or -i web1, for one host; -user, -port and -private-key-file then give the connection. Or, with -circuits DIR, from the circuits in DIR's .tf, .tofu and .circuit.hcl files: each circuit is a group named after it, and its hosts keep its ssh settings and their own host objects', written out in full. The pattern is -limit's: names and globs split by "," or ":", "!" to leave out, "&" to narrow, "~" for a regular expression, and it matches group names as well as host names, except a "=" term, which is one host by its exact name. -list-hosts prints the hosts it matches, as ansible --list-hosts does, and connects to none of them.
+Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, ansible_port, ansible_user and ansible_ssh_private_key_file, or the older ansible_ssh_host, ansible_ssh_port, ansible_ssh_user and ansible_private_key_file, and the group_vars and host_vars beside it. As with ansible -i, -i also takes a comma-separated list of hosts instead of a file, such as -i web1,web2, or -i web1, for one host, where web1:2222 or [2001:db8::1]:2222 also gives the port; -user, -port and -private-key-file then give the rest of the connection. Or, with -circuits DIR, from the circuits in DIR's .tf, .tofu and .circuit.hcl files: each circuit is a group named after it, and its hosts keep its ssh settings and their own host objects', written out in full. The pattern is -limit's: names and globs split by "," or ":", "!" to leave out, "&" to narrow, "~" for a regular expression, and it matches group names as well as host names, except a "=" term, which is one host by its exact name. -list-hosts prints the hosts it matches, as ansible --list-hosts does, and connects to none of them.
 
 -m facts reads each host's facts, the ones a conn3x_host data source reads, as ansible -m setup does, and prints them on one line per host; -a 'filter=os_*,arch' keeps the ones matching those globs. -a without -m runs a command through the host's shell. With -m, it's a module a step can use, and -a holds its arguments as NAME=VALUE, quoted as a shell would. -m file takes src=PATH too, a text file on this machine to send as the content, as Ansible's copy does. A module does what it does in a step: on a host that's already in line it changes nothing and says ok. -check stops before changing anything.
 
@@ -93,7 +93,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	}
 	c.CommandLine.PositionalArg(&o.pattern, "PATTERN", true)
 	c.UsageOverride.Usage = "conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -a <COMMAND>\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -m <MODULE> -a <NAME=VALUE ...>\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -task <FILE> [-a <NAME=VALUE ...>]\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -plan <FILE> [-a <NAME=VALUE ...>]\n       conn3x [global options] run -circuits <DIR> [options] <PATTERN> ..."
-	c.CommandLine.StringVar(&o.inventory, "i", "", "Inventory file (INI, YAML or JSON) to take hosts from, or a comma-separated list of hosts, such as web1,web2 or web1, for one.")
+	c.CommandLine.StringVar(&o.inventory, "i", "", "Inventory file (INI, YAML or JSON) to take hosts from, or a comma-separated list of hosts, such as web1,web2, web1:2222, or web1, for one.")
 	c.CommandLine.StringVar(&o.inventory, "inventory", "", "Same as -i.")
 	c.CommandLine.StringVar(&o.circuits, "circuits", "", "Directory whose circuits to take hosts from, instead of an inventory: each circuit is a group of its hosts, with its ssh settings.")
 	c.CommandLine.StringVar(&o.module, "m", "", "Module to run, such as service or package. Without it, -a is a command.")
@@ -224,10 +224,19 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		}
 		inv, err = circuitInventory(o.circuits)
 		source = "the circuits in " + o.circuits
-	} else if names, ok := inventoryHostList(o.inventory); ok {
+	} else if listed, ok, lerr := inventoryHostList(o.inventory); ok || lerr != nil {
+		if lerr != nil {
+			return fail("%s", lerr)
+		}
 		inv = ansible.NewInventory()
-		for _, name := range names {
-			inv.AddHost("ungrouped", name, nil)
+		names := make([]string, len(listed))
+		for i, h := range listed {
+			var vars map[string]string
+			if h.port != "" {
+				vars = map[string]string{"ansible_port": h.port}
+			}
+			inv.AddHost("ungrouped", h.name, vars)
+			names[i] = h.name
 		}
 		source = "the hosts " + strings.Join(names, ", ")
 	} else {
@@ -445,23 +454,61 @@ func connectionOf(vars map[string]string) (string, error) {
 	}
 }
 
+// listedHost is one entry of a host list given to -i: a name, and the port
+// when the entry names one.
+type listedHost struct {
+	name, port string
+}
+
 // inventoryHostList reads -i as Ansible does when it is a comma-separated list
 // of hosts rather than a file: "web1,web2" or, for one host, "web1,". A value
-// that names an existing file is always read as an inventory file.
-func inventoryHostList(inventory string) ([]string, bool) {
+// that names an existing file is always read as an inventory file. As
+// Ansible's host_list plugin parses them, "web1:2222" is web1 on port 2222,
+// "[2001:db8::1]:2222" an IPv6 address with a port, and a bare IPv6 address
+// has none.
+func inventoryHostList(inventory string) ([]listedHost, bool, error) {
 	if !strings.Contains(inventory, ",") {
-		return nil, false
+		return nil, false, nil
 	}
 	if _, err := os.Stat(inventory); err == nil {
-		return nil, false
+		return nil, false, nil
 	}
-	var names []string
-	for _, name := range strings.Split(inventory, ",") {
-		if name = strings.TrimSpace(name); name != "" && !slices.Contains(names, name) {
-			names = append(names, name)
+	var hosts []listedHost
+	for _, entry := range strings.Split(inventory, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		h := listedHost{name: entry}
+		if rest, ok := strings.CutPrefix(entry, "["); ok {
+			addr, port, found := strings.Cut(rest, "]")
+			if !found || addr == "" {
+				return nil, true, fmt.Errorf("-i: %q opens [ without closing it, as in [2001:db8::1]:2222", entry)
+			}
+			h.name = addr
+			if port != "" {
+				p, ok := strings.CutPrefix(port, ":")
+				if !ok {
+					return nil, true, fmt.Errorf("-i: %q has text after ], where only :PORT can go", entry)
+				}
+				h.port = p
+			}
+		} else if strings.Count(entry, ":") == 1 {
+			h.name, h.port, _ = strings.Cut(entry, ":")
+		}
+		if h.port != "" {
+			if n, err := strconv.Atoi(h.port); err != nil || n < 1 || n > 65535 {
+				return nil, true, fmt.Errorf("-i: %q has port %q, which isn't a number from 1 to 65535", entry, h.port)
+			}
+		}
+		if h.name == "" {
+			return nil, true, fmt.Errorf("-i: %q has a port but no host", entry)
+		}
+		if !slices.ContainsFunc(hosts, func(x listedHost) bool { return x.name == h.name }) {
+			hosts = append(hosts, h)
 		}
 	}
-	return names, len(names) > 0
+	return hosts, len(hosts) > 0, nil
 }
 
 // sshFor is a host's ssh block: the inventory's settings for it, then the

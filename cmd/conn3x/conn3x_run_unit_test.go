@@ -46,6 +46,7 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		"did you mean \"package\"":           {inventory: inv, module: "pacakge", args: "name=htop", pattern: "all"},
 		"only runs in a circuit":             {inventory: inv, module: "eos_vlan", args: "vlan_id=10", pattern: "all"},
 		"service has no argument":            {inventory: inv, module: "service", args: "colour=red", pattern: "all"},
+		"isn't a number from 1 to 65535":     {inventory: "web1:ssh,", args: "true", pattern: "all"},
 		"did you mean \"name\"":              {inventory: inv, module: "package", args: "nme=htop", pattern: "all"},
 		"isn't a directory":                  {circuits: notDir, args: "uptime", pattern: "all"},
 		"missing.ini":                        {inventory: filepath.Join(dir, "missing.ini"), args: "uptime", pattern: "all"},
