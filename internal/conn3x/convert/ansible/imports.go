@@ -41,7 +41,8 @@ type blockGroup struct {
 }
 
 // blockKeys are what a block may set and still be flattened. Any other
-// keyword, such as when or become, would apply to every task inside it.
+// keyword, such as become, would apply to every task inside it; a when
+// goes onto each task (see flattenBlock).
 var blockKeys = map[string]bool{"name": true, "tags": true, "block": true, "rescue": true, "always": true}
 
 // at gives each of nodes, written in file, as a task still to flatten.
@@ -248,18 +249,31 @@ func staticInclude(n *yaml.Node, args map[string]*yaml.Node) bool {
 // it's inside another.
 func (c *converter) flattenBlock(n *yaml.Node, file string, stack []string, kind string, group *blockGroup) []taskAt {
 	t := mapping(n)
+	_, rescue := t["rescue"]
+	_, always := t["always"]
 	for _, k := range sortedKeys(t) {
-		if !blockKeys[k] {
+		switch {
+		case k == "when" && (rescue || always):
+			return []taskAt{{node: n, file: file, reason: "sets when on a block with rescue or always, which the converter can't translate yet"}}
+		case !blockKeys[k] && k != "when":
 			return []taskAt{{node: n, file: file, reason: "sets " + k + " on a block, which applies it to every task inside; the converter can't translate that yet"}}
 		}
 	}
 	if neverTagged(t["tags"]) {
 		return []taskAt{{node: n, file: file, reason: neverReason}}
 	}
-	_, rescue := t["rescue"]
-	_, always := t["always"]
 	if !rescue && !always {
-		return c.flattenIn(seq(t["block"]), file, stack, kind, group)
+		tasks := seq(t["block"])
+		if w := t["when"]; w != nil {
+			// ansible-core tests a block's when on each task inside it,
+			// before the task's own (Conditional.when is extend=True,
+			// prepend=True), so each task converts with both.
+			tasks = slices.Clone(tasks)
+			for i := range tasks {
+				tasks[i] = withWhenFirst(tasks[i], w)
+			}
+		}
+		return c.flattenIn(tasks, file, stack, kind, group)
 	}
 	if group != nil {
 		return []taskAt{{node: n, file: file, reason: "has a block with rescue or always inside another block's, which the converter can't translate yet"}}
@@ -268,6 +282,39 @@ func (c *converter) flattenBlock(n *yaml.Node, file string, stack []string, kind
 	out := c.flattenIn(seq(t["block"]), file, stack, "", g)
 	out = append(out, c.flattenIn(seq(t["rescue"]), file, stack, "rescue", g)...)
 	return append(out, c.flattenIn(seq(t["always"]), file, stack, "always", g)...)
+}
+
+// withWhenFirst is a copy of task whose when holds the conditions of w,
+// then its own.
+func withWhenFirst(task, w *yaml.Node) *yaml.Node {
+	if task.Kind != yaml.MappingNode {
+		return task // not a task; flatten says so as for any
+	}
+	list := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Line: w.Line, Column: w.Column}
+	if w.Kind == yaml.SequenceNode {
+		list.Content = append(list.Content, w.Content...)
+	} else {
+		list.Content = append(list.Content, w)
+	}
+	out := *task
+	out.Content = nil
+	added := false
+	for i := 0; i+1 < len(task.Content); i += 2 {
+		k, v := task.Content[i], task.Content[i+1]
+		if k.Value == "when" {
+			if v.Kind == yaml.SequenceNode {
+				list.Content = append(list.Content, v.Content...)
+			} else {
+				list.Content = append(list.Content, v)
+			}
+			v, added = list, true
+		}
+		out.Content = append(out.Content, k, v)
+	}
+	if !added {
+		out.Content = append(out.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "when"}, list)
+	}
+	return &out
 }
 
 // holds reports whether any scalar in n holds s, in Jinja or out of it, as

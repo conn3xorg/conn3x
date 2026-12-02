@@ -1,0 +1,62 @@
+---
+- name: Directory
+  file:
+    path: "{{ blockwhen_dir }}"
+    state: directory
+    mode: "0755"
+
+# geerlingguy.munin's shape: the family and a lowest major version.
+- name: Red Hat 8 or later
+  block:
+    - name: Mark el8plus
+      copy:
+        dest: "{{ blockwhen_dir }}/el8plus"
+        content: "x\n"
+        mode: "0644"
+  when:
+    - ansible_facts.os_family == 'RedHat'
+    - ansible_facts.distribution_major_version | int >= 8
+
+# geerlingguy.docker's: one major version.
+- name: Red Hat 8 only
+  block:
+    - name: Mark el8
+      copy:
+        dest: "{{ blockwhen_dir }}/el8"
+        content: "x\n"
+        mode: "0644"
+  when: ansible_facts.distribution_major_version | int == 8
+
+- name: Debian family
+  when: ansible_facts.os_family == 'Debian'
+  block:
+    - name: Mark debian
+      copy:
+        dest: "{{ blockwhen_dir }}/debian"
+        content: "x\n"
+        mode: "0644"
+
+# geerlingguy.varnish's: a switch default, here with a task's own when and
+# a block inside with its own.
+- name: Switched
+  when: blockwhen_on
+  block:
+    - name: Mark on
+      copy:
+        dest: "{{ blockwhen_dir }}/on"
+        content: "x\n"
+        mode: "0644"
+    - name: Mark extra
+      copy:
+        dest: "{{ blockwhen_dir }}/extra"
+        content: "x\n"
+        mode: "0644"
+      when: blockwhen_extra
+    - name: Inner
+      when: [blockwhen_inner, "not blockwhen_extra"]
+      block:
+        - name: Mark inner
+          copy:
+            dest: "{{ blockwhen_dir }}/inner"
+            content: "x\n"
+            mode: "0644"

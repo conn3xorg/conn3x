@@ -1,0 +1,5 @@
+---
+blockwhen_dir: /tmp/blockwhen
+blockwhen_on: true
+blockwhen_extra: false
+blockwhen_inner: true

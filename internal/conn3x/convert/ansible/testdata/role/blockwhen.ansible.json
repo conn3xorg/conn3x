@@ -1,0 +1,40 @@
+{
+ "ansible": "2.22.0",
+ "cases": {
+  "defaults": {
+   "files": [
+    "el8plus",
+    "inner",
+    "on"
+   ],
+   "vars": {}
+  },
+  "extra": {
+   "files": [
+    "el8plus",
+    "extra",
+    "on"
+   ],
+   "vars": {
+    "blockwhen_extra": true
+   }
+  },
+  "noinner": {
+   "files": [
+    "el8plus",
+    "on"
+   ],
+   "vars": {
+    "blockwhen_inner": false
+   }
+  },
+  "off": {
+   "files": [
+    "el8plus"
+   ],
+   "vars": {
+    "blockwhen_on": false
+   }
+  }
+ }
+}

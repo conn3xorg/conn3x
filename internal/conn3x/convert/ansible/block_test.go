@@ -59,10 +59,10 @@ func TestConvertBlockRescueAlways(t *testing.T) {
 func TestConvertBlockLeftForReview(t *testing.T) {
 	const copyTask = "copy: { dest: /etc/app.conf, content: \"x\\n\" }"
 	for want, tasks := range map[string]string{
-		"sets when on a block":    "    - when: x\n      block:\n        - " + copyTask + "\n",
-		"ansible_failed_task":     "    - block:\n        - " + copyTask + "\n      rescue:\n        - debug: { msg: \"{{ ansible_failed_task.name }}\" }\n",
-		"inside another block":    "    - block:\n        - block:\n            - " + copyTask + "\n          rescue:\n            - " + copyTask + "\n      rescue:\n        - " + copyTask + "\n",
-		"nothing for it to watch": "    - block:\n        - command: /bin/true\n      rescue:\n        - " + copyTask + "\n",
+		"sets when on a block with rescue or always": "    - when: x\n      block:\n        - " + copyTask + "\n      always:\n        - " + copyTask + "\n",
+		"ansible_failed_task":                        "    - block:\n        - " + copyTask + "\n      rescue:\n        - debug: { msg: \"{{ ansible_failed_task.name }}\" }\n",
+		"inside another block":                       "    - block:\n        - block:\n            - " + copyTask + "\n          rescue:\n            - " + copyTask + "\n      rescue:\n        - " + copyTask + "\n",
+		"nothing for it to watch":                    "    - block:\n        - command: /bin/true\n      rescue:\n        - " + copyTask + "\n",
 	} {
 		res := convertString(t, "- hosts: web\n  tasks:\n"+tasks)
 		var reasons []string
@@ -71,6 +71,44 @@ func TestConvertBlockLeftForReview(t *testing.T) {
 		}
 		if !strings.Contains(strings.Join(reasons, "\n"), want) {
 			t.Errorf("%s: review %v\n%s", want, reasons, res.HCL)
+		}
+	}
+}
+
+// A block's when goes onto each task inside it, before the task's own, as
+// ansible-core tests it; a block inside adds its when after the outer one.
+func TestConvertBlockWhen(t *testing.T) {
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"defaults/main.yml": "app_on: true\napp_b: false\napp_c: true\n",
+		"tasks/main.yml": `- name: outer
+  when: app_on
+  block:
+    - name: write a
+      copy: { dest: /etc/a, content: "a\n" }
+    - name: write b
+      copy: { dest: /etc/b, content: "b\n" }
+      when: app_b
+    - name: inner
+      when: [app_c, "not app_b"]
+      block:
+        - name: write c
+          copy: { dest: /etc/c, content: "c\n" }
+`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcl := string(res.Files["main.circuit.hcl"])
+	if res.Converted != 3 || len(res.Review) != 0 {
+		t.Fatalf("converted %d, review %v\n%s", res.Converted, res.Review, hcl)
+	}
+	for _, want := range []string{
+		"step \"write_a\" {\n    when = var.app_on\n",
+		"step \"write_b\" {\n    when = var.app_on && var.app_b\n",
+		"step \"write_c\" {\n    when = var.app_on && var.app_c && !var.app_b\n",
+	} {
+		if !strings.Contains(hcl, want) {
+			t.Errorf("missing %q:\n%s", want, hcl)
 		}
 	}
 }
