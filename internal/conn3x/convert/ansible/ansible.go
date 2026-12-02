@@ -880,25 +880,8 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 		// task does. A handler runs on each host, so each.key is the host.
 		byFamily := map[string][]step{}
 		for _, f := range c.axisFor(osFamilies) {
-			fv := map[string]string{}
-			for k, v := range vars {
-				fv[k] = v
-			}
-			for _, n := range names {
-				v, ok := c.role.familyVars[f.id()][n]
-				_, unusable := c.role.familyWhy[f.id()][n]
-				_, isDefault := c.role.defaultOf[n]
-				if !ok || unusable || isDefault {
-					reason = fmt.Sprintf("refers to %q, which %s doesn't set as plain text, and a handler needs it for every family", n, f.where())
-					break
-				}
-				if includes := c.role.unfollowedValueChanges(nil, f, n, v); len(includes) > 0 {
-					reason = fmt.Sprintf("refers to %q, which an include_vars the converter doesn't follow (%s) can set to a different value, so its value isn't known until the play runs", n, joinAnd(includes))
-					break
-				}
-				fv[n] = v
-			}
-			if reason != "" {
+			var fv map[string]string
+			if fv, reason = c.familyValues(nil, f, names, vars, "a handler"); reason != "" {
 				break
 			}
 			fsvc, freason := convert(fv)

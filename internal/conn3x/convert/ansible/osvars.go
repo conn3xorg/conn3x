@@ -188,6 +188,34 @@ func (c *converter) templateNames(names []string, args map[string]*yaml.Node, va
 	return names
 }
 
+// familyValues is vars with each of names set to its value for axis entry
+// f, for what runs on every host whatever its family, a handler or a
+// probe, and so needs each name as plain text in every family's file.
+// task is where it runs, for the include_vars before it; nil for any.
+func (c *converter) familyValues(task *yaml.Node, f osFamily, names []string, vars map[string]string, what string) (map[string]string, string) {
+	fv := map[string]string{}
+	for k, v := range vars {
+		fv[k] = v
+	}
+	for _, n := range names {
+		v, ok := c.role.familyVars[f.id()][n]
+		if src, isDefault := c.role.defaultOf[n]; isDefault {
+			return nil, fmt.Sprintf("refers to %q, which a set_fact defaults to %s from vars/<family>.yml, so the caller can set it, and %s takes only the vars file's own value yet", n, src, what)
+		}
+		if why, unusable := c.role.familyWhy[f.id()][n]; unusable {
+			return nil, fmt.Sprintf("refers to %q, which %s sets to %s, and %s needs it as plain text for every family", n, f.where(), why, what)
+		}
+		if !ok {
+			return nil, fmt.Sprintf("refers to %q, which %s doesn't set as plain text, and %s needs it for every family", n, f.where(), what)
+		}
+		if includes := c.role.unfollowedValueChanges(task, f, n, v); len(includes) > 0 {
+			return nil, fmt.Sprintf("refers to %q, which an include_vars the converter doesn't follow (%s) can set to a different value, so its value isn't known until the play runs", n, joinAnd(includes))
+		}
+		fv[n] = v
+	}
+	return fv, ""
+}
+
 // mergeFamilies joins one task's steps converted for each of fams, axis
 // entries, into steps whose differing string values are looked up with
 // expr, by the host's family or the vars file it loads. It returns a

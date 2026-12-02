@@ -247,3 +247,71 @@ func TestRoleStatDefaultPathStays(t *testing.T) {
 		}
 	}
 }
+
+// A probe that reads a value from vars/<family>.yml looks it up by the
+// host's family, as a step's argument does, both early and after a
+// change. A family whose file doesn't set it, or sets it with Jinja,
+// stays, each with its own reason (#1522).
+func TestRoleProbeFamilyValue(t *testing.T) {
+	include := "- include_vars: \"{{ ansible_facts.os_family }}.yml\"\n"
+	probes := "- stat: { path: \"{{ env_file }}\" }\n  register: x\n- command: \"{{ daemon_dir }}{{ daemon }} -v\"\n  changed_when: false\n  register: v\n- file: { path: /etc/y, state: directory }\n  when: [x.stat.exists, v.rc == 0]\n"
+	debian := "env_file: /etc/default/app\ndaemon_dir: /usr/sbin/\ndaemon: apache2\n"
+	redhat := "env_file: /etc/sysconfig/app\ndaemon_dir: /usr/sbin/\ndaemon: httpd\n"
+	for _, before := range []string{"", "- file: { path: /etc/z, state: directory }\n"} {
+		res, err := ConvertRole(writeRole(t, map[string]string{
+			"tasks/main.yml":  include + before + probes,
+			"vars/Debian.yml": debian,
+			"vars/RedHat.yml": redhat,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hcl := string(res.Files["main.circuit.hcl"])
+		for _, want := range []string{
+			`{ debian = "[ -e '/etc/default/app' ] || [ -L '/etc/default/app' ]", redhat = "[ -e '/etc/sysconfig/app' ] || [ -L '/etc/sysconfig/app' ]" }[local.os_family[each.key]]`,
+			`{ debian = "exec /usr/sbin/apache2 -v", redhat = "exec /usr/sbin/httpd -v" }[local.os_family[each.key]]`,
+			`data "conn3x_host" "facts"`,
+		} {
+			if !strings.Contains(hcl, want) {
+				t.Errorf("after %q: missing %s in\n%s", before, want, hcl)
+			}
+		}
+		if len(res.Review) != 0 {
+			t.Errorf("after %q: review %+v", before, res.Review)
+		}
+	}
+	for redhat, want := range map[string]string{
+		"daemon_dir: /usr/sbin/\ndaemon: httpd\n":                                 `refers to "env_file", which vars/RedHat.yml doesn't set as plain text, and a probe needs it for every family`,
+		"env_file: \"/etc/{{ d }}/app\"\ndaemon_dir: /usr/sbin/\ndaemon: httpd\n": `refers to "env_file", which vars/RedHat.yml sets to a Jinja expression, and a probe needs it as plain text for every family`,
+	} {
+		res, err := ConvertRole(writeRole(t, map[string]string{
+			"tasks/main.yml":  include + probes,
+			"vars/Debian.yml": debian,
+			"vars/RedHat.yml": redhat,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range res.Review {
+			got = append(got, r.Reason)
+		}
+		if len(got) < 1 || !strings.Contains(got[0], want) {
+			t.Errorf("%s: want %q first, got %q", redhat, want, got)
+		}
+	}
+	// A variable a set_fact defaults to the file's value, which the caller
+	// can set, stays too.
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"tasks/main.yml":  include + "- set_fact: { env_file: \"{{ __env_file }}\" }\n  when: env_file is not defined\n" + probes,
+		"vars/Debian.yml": "__" + debian,
+		"vars/RedHat.yml": "__" + redhat,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `refers to "env_file", which a set_fact defaults to __env_file from vars/<family>.yml, so the caller can set it, and a probe takes only the vars file's own value yet`
+	if len(res.Review) < 1 || !strings.Contains(res.Review[0].Reason, want) {
+		t.Errorf("want %q first, got %+v", want, res.Review)
+	}
+}

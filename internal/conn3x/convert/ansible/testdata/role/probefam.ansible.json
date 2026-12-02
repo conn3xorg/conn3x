@@ -1,0 +1,13 @@
+{
+ "ansible": "2.22.0",
+ "families": {
+  "Debian": [
+   "stat-missing",
+   "test-missing"
+  ],
+  "RedHat": [
+   "stat-found",
+   "test-found"
+  ]
+ }
+}

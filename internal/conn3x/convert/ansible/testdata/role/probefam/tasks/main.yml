@@ -1,0 +1,48 @@
+---
+- name: Load the family's path.
+  include_vars: "{{ ansible_facts.os_family }}.yml"
+
+- name: Check for the family's path.
+  stat:
+    path: "{{ probefam_path }}"
+  register: fam_stat
+
+- name: Make the directory.
+  file:
+    path: "{{ probefam_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Test for the family's path.
+  command: "test -e {{ probefam_path }}"
+  changed_when: false
+  failed_when: false
+  register: fam_test
+
+- name: Say stat found it.
+  copy:
+    dest: "{{ probefam_dir }}/stat-found"
+    content: "found\n"
+    mode: "0644"
+  when: fam_stat.stat.exists
+
+- name: Say stat missed it.
+  copy:
+    dest: "{{ probefam_dir }}/stat-missing"
+    content: "missing\n"
+    mode: "0644"
+  when: not fam_stat.stat.exists
+
+- name: Say test found it.
+  copy:
+    dest: "{{ probefam_dir }}/test-found"
+    content: "found\n"
+    mode: "0644"
+  when: fam_test.rc == 0
+
+- name: Say test missed it.
+  copy:
+    dest: "{{ probefam_dir }}/test-missing"
+    content: "missing\n"
+    mode: "0644"
+  when: fam_test.rc != 0

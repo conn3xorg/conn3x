@@ -174,31 +174,53 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 	if c.role.probes[name] != nil {
 		return fmt.Sprintf("registers %s, which an earlier probe already registers, so the two would be one data source", name)
 	}
-	if len(c.familyNames(args, vars)) > 0 {
-		what := "command"
+	line := func(vars map[string]string) (*input, string, string) {
+		in := c.input(mod, args, vars, nil)
+		var cmd, why string
 		if mod == "stat" {
-			what = "path"
+			cmd, why = statLine(in)
+		} else {
+			cmd, why = commandLine(in)
 		}
-		return "reads a value from vars/<family>.yml in its " + what + ", which the converter can't put in a probe yet"
+		if why == "" {
+			why = in.problem
+		}
+		if extra := in.unused(); why == "" && len(extra) > 0 {
+			why = "sets " + strings.Join(extra, ", ") + ", which the converter can't translate yet"
+		}
+		return in, cmd, why
 	}
-	in := c.input(mod, args, vars, nil)
-	var cmd, why string
-	if mod == "stat" {
-		cmd, why = statLine(in)
+	var cmd string
+	var ins []*input
+	if names := c.familyNames(args, vars); len(names) == 0 {
+		in, l, why := line(vars)
+		if why != "" {
+			return why
+		}
+		cmd, ins = l, []*input{in}
 	} else {
-		cmd, why = commandLine(in)
+		// A value from vars/<family>.yml: the command for each family,
+		// looked up by the host's, as a step's argument is.
+		fams := c.axisFor(osFamilies)
+		exprs := map[string]string{}
+		for _, f := range fams {
+			fv, why := c.familyValues(t.node, f, names, vars, "a probe")
+			if why != "" {
+				return why
+			}
+			in, l, why := line(fv)
+			if why != "" {
+				return why + " (with the values for " + f.hosts() + ")"
+			}
+			exprs[f.id()], ins = markTemplate(l), append(ins, in)
+		}
+		cmd = refMark(familyLookup(exprs, fams, c.axisExpr()))
+		c.role.familyUsed = true
 	}
-	if why == "" {
-		why = in.problem
-	}
-	if extra := in.unused(); why == "" && len(extra) > 0 {
-		why = "sets " + strings.Join(extra, ", ") + ", which the converter can't translate yet"
-	}
-	if why != "" {
-		return why
-	}
-	for n, rules := range in.pathRules {
-		c.role.pathRules[n] = append(c.role.pathRules[n], rules...)
+	for _, in := range ins {
+		for n, rules := range in.pathRules {
+			c.role.pathRules[n] = append(c.role.pathRules[n], rules...)
+		}
 	}
 	// Ansible stops the play on a non-zero exit unless the task says
 	// otherwise; the data source doesn't, so a postcondition does.
