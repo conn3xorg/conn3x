@@ -4,6 +4,7 @@
 package provider
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,5 +48,52 @@ func TestInventoryFunction(t *testing.T) {
 	}
 	if resp := call("does-not-exist.ini", "all"); resp.Error == nil {
 		t.Error("a missing file should be an error")
+	}
+}
+
+// TestInventoryFunctionOlderSSHNames checks that the older ansible_ssh_*
+// names count, and that when a host sets both names of a pair the later
+// one wins, as conn3x run reads them.
+func TestInventoryFunctionOlderSSHNames(t *testing.T) {
+	ini := `[prod]
+web1 ansible_ssh_host=10.0.0.5 ansible_ssh_user=ops ansible_ssh_port=2200 ansible_ssh_private_key_file=/keys/old
+web2 ansible_host=10.0.0.6 ansible_ssh_host=10.0.0.9 ansible_user=a ansible_ssh_user=b ansible_port=2201 ansible_ssh_port=2202
+`
+	path := filepath.Join(t.TempDir(), "hosts.ini")
+	if err := os.WriteFile(path, []byte(ini), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := New()
+	resp := p.CallFunction(ctx, providers.CallFunctionRequest{Name: "inventory", Arguments: []cty.Value{cty.StringVal(path), cty.StringVal("prod")}})
+	if resp.Error != nil {
+		t.Fatal(resp.Error)
+	}
+	str := func(v cty.Value, k string) string {
+		if !v.Type().HasAttribute(k) {
+			return "<unset>"
+		}
+		return v.GetAttr(k).AsString()
+	}
+	web1, web2 := resp.Result.GetAttr("web1"), resp.Result.GetAttr("web2")
+	if got := str(web1, "address"); got != "10.0.0.5" {
+		t.Errorf("web1 address = %q, want \"10.0.0.5\"", got)
+	}
+	if got := str(web1, "user"); got != "ops" {
+		t.Errorf("web1 user = %q, want \"ops\"", got)
+	}
+	if got := str(web1, "private_key_file"); got != "/keys/old" {
+		t.Errorf("web1 private_key_file = %q, want \"/keys/old\"", got)
+	}
+	if !web1.Type().HasAttribute("port") || !web1.GetAttr("port").Equals(cty.NumberIntVal(2200)).True() {
+		t.Errorf("web1 port is not 2200")
+	}
+	if got := str(web2, "address"); got != "10.0.0.9" {
+		t.Errorf("web2 address = %q, want \"10.0.0.9\" (ansible_ssh_host is read last)", got)
+	}
+	if got := str(web2, "user"); got != "b" {
+		t.Errorf("web2 user = %q, want \"b\" (ansible_ssh_user is read last)", got)
+	}
+	if !web2.Type().HasAttribute("port") || !web2.GetAttr("port").Equals(cty.NumberIntVal(2202)).True() {
+		t.Errorf("web2 port is not 2202 (ansible_ssh_port is read last)")
 	}
 }

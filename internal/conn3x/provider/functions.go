@@ -40,8 +40,8 @@ var functions = map[string]providers.FunctionSpec{
 		},
 		Return:  cty.DynamicPseudoType,
 		Summary: "A group's hosts from an Ansible inventory, as a circuit's hosts.",
-		Description: "Each host's key is its inventory name. Its address is ansible_host, or the name. " +
-			"ansible_port, ansible_user and ansible_ssh_private_key_file become port, user and private_key_file, where they're set. " +
+		Description: "Each host's key is its inventory name. Its address is ansible_host or ansible_ssh_host, or the name. " +
+			"ansible_port, ansible_user and ansible_private_key_file (or their ansible_ssh_ names) become port, user and private_key_file, where they're set. Where a host sets both names of a pair, the later one wins, as conn3x run reads them. " +
 			"vars holds every plain variable the host has, from the inventory file and the group_vars and host_vars directories beside it, resolved as Ansible resolves them.",
 	},
 	"hostdata": {
@@ -94,8 +94,30 @@ func (p *Provider) CallFunction(_ context.Context, req providers.CallFunctionReq
 }
 
 // sshVars are the inventory variables a host object carries as its own
-// connection settings.
-var sshVars = map[string]string{"ansible_port": "port", "ansible_user": "user", "ansible_ssh_private_key_file": "private_key_file"}
+// connection settings, each with the older ansible_ssh_ name.
+var sshVars = []struct {
+	names []string
+	to    string
+}{
+	{[]string{"ansible_user", "ansible_ssh_user"}, "user"},
+	{[]string{"ansible_port", "ansible_ssh_port"}, "port"},
+	{[]string{"ansible_private_key_file", "ansible_ssh_private_key_file"}, "private_key_file"},
+}
+
+// lastVar is the value of the last of names a host sets, as the ssh
+// connection plugin reads its vars lists: when an inventory sets both
+// ansible_user and the older ansible_ssh_user, the later name wins. A
+// vault-encrypted value counts as unset, since run can't decrypt it.
+// It matches lastVar in cmd/conn3x, which reads the same settings for run.
+func lastVar(vars map[string]string, names ...string) string {
+	v := ""
+	for _, n := range names {
+		if s := vars[n]; s != "" && !ansible.Encrypted(s) {
+			v = s
+		}
+	}
+	return v
+}
 
 func inventory(args []cty.Value) providers.CallFunctionResponse {
 	if len(args) != 2 {
@@ -122,21 +144,21 @@ func inventory(args []cty.Value) providers.CallFunctionResponse {
 	for _, h := range g.Names() {
 		vars := g.Vars(h)
 		obj := map[string]cty.Value{"address": cty.StringVal(h)}
-		if a := vars["ansible_host"]; a != "" && !ansible.Encrypted(a) {
+		if a := lastVar(vars, "ansible_host", "ansible_ssh_host"); a != "" {
 			obj["address"] = cty.StringVal(a)
 		}
-		for from, to := range sshVars {
-			v, ok := vars[from]
-			if !ok || v == "" || ansible.Encrypted(v) {
+		for _, s := range sshVars {
+			v := lastVar(vars, s.names...)
+			if v == "" {
 				continue
 			}
-			obj[to] = cty.StringVal(v)
-			if to == "port" {
+			obj[s.to] = cty.StringVal(v)
+			if s.to == "port" {
 				n, err := strconv.Atoi(v)
 				if err != nil || n < 1 || n > 65535 {
 					return providers.CallFunctionResponse{Error: fmt.Errorf("inventory: %s sets ansible_port for %s to %q, which isn't a port number", path, h, v)}
 				}
-				obj[to] = cty.NumberIntVal(int64(n))
+				obj[s.to] = cty.NumberIntVal(int64(n))
 			}
 		}
 		vm := map[string]cty.Value{}
