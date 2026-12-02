@@ -9,6 +9,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
@@ -150,11 +151,22 @@ func startHostWith(t *testing.T, image string, podmanArgs ...string) *host {
 	return h
 }
 
+// hostExecTimeout bounds one command on a test host, well inside go test's
+// own timeout, so a hang fails with the command's output so far instead of
+// a goroutine dump with none (#1593's apt-get hung 36 minutes unseen).
+var hostExecTimeout = 15 * time.Minute
+
 func (h *host) exec(stdin string, args ...string) string {
 	h.t.Helper()
-	cmd := exec.Command("podman", append([]string{"exec", "-i", h.container}, args...)...)
+	ctx, cancel := context.WithTimeout(context.Background(), hostExecTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "podman", append([]string{"exec", "-i", h.container}, args...)...)
 	cmd.Stdin = strings.NewReader(stdin)
+	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		h.t.Fatalf("podman exec %v: still running after %s; output so far:\n%s", args, hostExecTimeout, out)
+	}
 	if err != nil {
 		h.t.Fatalf("podman exec %v: %v\n%s", args, err, out)
 	}
