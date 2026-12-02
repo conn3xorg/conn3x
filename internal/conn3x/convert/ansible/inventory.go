@@ -36,7 +36,8 @@ type groupDef struct {
 	vars     map[string]string
 }
 
-// ReadInventory reads an INI or YAML inventory file.
+// ReadInventory reads an INI, YAML or JSON inventory file.
+// Files with no extension use YAML if the document starts with a mapping.
 func ReadInventory(path string) (*Inventory, error) {
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -50,9 +51,18 @@ func ReadInventory(path string) (*Inventory, error) {
 		return nil, fmt.Errorf("%s %s", path, notNFC)
 	}
 	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}}
-	if strings.HasSuffix(path, ".yml") || strings.HasSuffix(path, ".yaml") {
-		err = inv.readYAML(src)
-	} else {
+	ext := filepath.Ext(path)
+	switch ext {
+	case "", ".yml", ".yaml", ".json":
+		var doc yaml.Node
+		err = parse(src, &doc)
+		// Keep validation errors when YAML has a root mapping.
+		if ext == "" && (len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode) {
+			err = inv.readINI(string(src))
+		} else if err == nil && len(doc.Content) != 0 {
+			err = inv.readYAML(doc.Content[0])
+		}
+	default:
 		err = inv.readINI(string(src))
 	}
 	if err != nil {
@@ -311,15 +321,8 @@ func (inv *Inventory) readINI(src string) error {
 
 func unquote(s string) string { return strings.Trim(s, `"'`) }
 
-func (inv *Inventory) readYAML(src []byte) error {
-	var doc yaml.Node
-	if err := parse(src, &doc); err != nil {
-		return err
-	}
-	if len(doc.Content) == 0 {
-		return nil
-	}
-	for name, g := range mapping(doc.Content[0]) {
+func (inv *Inventory) readYAML(root *yaml.Node) error {
+	for name, g := range mapping(root) {
 		if err := inv.yamlGroup(name, g); err != nil {
 			return err
 		}
