@@ -647,6 +647,13 @@ var ansibleModuleHints = map[string]string{
 	"systemd_service": "it's -m service",
 	"lineinfile":      "it's -m line",
 	"ping":            "run -a true, which checks the login and, with -become, sudo",
+	"get_url":         "it's -m download, with url, dest and the file's sha256; the host fetches the file itself",
+	"unarchive":       "it's -m archive, which unpacks a tar or zip file already on the host; fetch it first with -m download",
+	"win_service":     "it's -m windows_service, which sets how an existing service starts and whether it runs",
+	"win_feature":     "it's -m windows_feature, which never reboots the host; -m windows_reboot does that",
+	"win_copy":        "it's -m windows_file, with content=..., or source_path=... for a file already on the host",
+	"win_shell":       "it's -m windows_powershell, with the script in script=...",
+	"win_command":     "it's -m windows_powershell, with the script in script=...",
 }
 
 // serviceAction turns -m service with state=restarted or reloaded, the
