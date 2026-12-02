@@ -895,15 +895,16 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 		vb.AppendBlock(b)
 	}
 
-	for _, x := range sortedSet(r.listDefaultUsed) {
+	for _, lx := range sortedSet(r.listDefaultUsed) {
+		x := r.listDefaults[lx].callerVar(lx)
 		b := hclwrite.NewBlock("variable", []string{x})
 		b.Body().SetAttributeRaw("type", rawTokens("list(string)"))
 		b.Body().SetAttributeRaw("default", rawTokens("null"))
-		b.Body().SetAttributeValue("description", cty.StringVal(fmt.Sprintf("Set by the caller; otherwise the list %s sets in the vars/ file each host loads. Each item is one pass of the loop that uses it.", r.listDefaults[x].src)))
+		b.Body().SetAttributeValue("description", cty.StringVal(fmt.Sprintf("Set by the caller; otherwise the list %s sets in the vars/ file each host loads. Each item is one pass of the loop that uses it.", r.listDefaults[lx].src)))
 		v := b.Body().AppendNewBlock("validation", nil).Body()
 		v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf("var.%s == null || length(distinct(var.%s)) == length(var.%s)", x, x, x)))
 		v.SetAttributeValue("error_message", cty.StringVal(x+" can't hold the same value twice: a step runs once per item."))
-		if r.commaFree[x] {
+		if r.commaFree[lx] {
 			v := b.Body().AppendNewBlock("validation", nil).Body()
 			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`var.%s == null || alltrue([for p in var.%s : !strcontains(p, ",")])`, x, x)))
 			v.SetAttributeValue("error_message", cty.StringVal("Each item of "+x+" names one package, so it can't have a comma; Ansible would read one as a list."))

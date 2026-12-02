@@ -19,7 +19,7 @@ func startNodeHost(t *testing.T, image string) *host {
 	h := startHost(t, image)
 	install := "dnf -y -q install nodejs npm"
 	if !rpmImage(image) {
-		install = "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -q nodejs npm"
+		install = "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q nodejs npm"
 	}
 	h.exec("", "sh", "-c", install)
 	return h

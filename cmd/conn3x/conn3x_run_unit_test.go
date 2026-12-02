@@ -48,6 +48,7 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		"-m service, with its own arguments": {inventory: inv, module: "ansible.builtin.service", args: "name=nginx", pattern: "all"},
 		"-m command, with its own arguments": {inventory: inv, module: "ansible.builtin.command", args: "uptime", pattern: "all"},
 		"\"community.general.apt\" isn't":    {inventory: inv, module: "community.general.apt", args: "name=htop", pattern: "all"},
+		"did you mean \"package\"":           {inventory: inv, module: "pacakge", args: "name=htop", pattern: "all"},
 		"only runs in a circuit":             {inventory: inv, module: "eos_vlan", args: "vlan_id=10", pattern: "all"},
 		"service has no argument":            {inventory: inv, module: "service", args: "colour=red", pattern: "all"},
 		"isn't a directory":                  {circuits: notDir, args: "uptime", pattern: "all"},

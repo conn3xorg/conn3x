@@ -19,12 +19,17 @@ func writeFile(t *testing.T, path, content string) {
 }
 
 func TestReadInventory(t *testing.T) {
-	for _, file := range []string{"hosts.ini", "hosts.yml"} {
+	for _, file := range []string{"hosts.ini", "hosts.yml", "hosts.json", "hosts-yaml", "hosts-ini"} {
 		inv, err := ReadInventory(filepath.Join("testdata", "inv", file))
 		if err != nil {
-			t.Fatalf("%s: %v", file, err)
+			t.Errorf("%s: %v", file, err)
+			continue
 		}
 		web := inv.Group("web")
+		if web == nil {
+			t.Errorf("%s: missing web group, got %v", file, inv.GroupNames())
+			continue
+		}
 		if want := map[string]string{"web1": "203.0.113.10", "web2": "203.0.113.11"}; !reflect.DeepEqual(web.Addresses(), want) {
 			t.Errorf("%s: web = %v", file, web.Addresses())
 		}
@@ -44,6 +49,18 @@ func TestReadInventory(t *testing.T) {
 		if inv.Group("nope") != nil {
 			t.Errorf("%s: found a group that isn't there", file)
 		}
+	}
+}
+
+func TestReadInventoryExtensionlessHost(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	writeFile(t, path, "web1\n")
+	inv, err := ReadInventory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := inv.Ordered("all"); !reflect.DeepEqual(got, []string{"web1"}) {
+		t.Errorf("hosts = %v, want [web1]", got)
 	}
 }
 

@@ -5,8 +5,11 @@ package ansible
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -25,6 +28,13 @@ import (
 
 // listRef matches {{ name }} or {{ name | list }}.
 var listRef = regexp.MustCompile(`^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\|\s*list\s*)?\}\}$`)
+
+// listOrDefault matches {{ y | default(name) }}, a set_fact value with no
+// when, as in geerlingguy.munin's set_fact of munin_required_packages to
+// "{{ munin_packages | default(munin_default_packages) }}": the caller's y
+// if it's defined, else the list. With no second argument, default
+// replaces only an undefined y, not an empty one.
+var listOrDefault = regexp.MustCompile(`^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|\s*default\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\}\}$`)
 
 // familyLists reads the lists of plain values each axis entry's vars files
 // set, a later file's keys winning, by entry.
@@ -52,9 +62,13 @@ func (c *converter) familyLists(axis []osFamily) map[string]map[string][]string 
 // listDefault is a variable the caller can set to a list, else the list
 // the host's vars file sets as src.
 type listDefault struct {
-	src  string
-	gaps map[string]bool // axis entries whose files set no such list
+	src    string
+	caller string          // the variable the caller sets, when it isn't the name itself
+	gaps   map[string]bool // axis entries whose files set no such list
 }
+
+// callerVar is the variable the caller sets to replace the list x.
+func (d listDefault) callerVar(x string) string { return firstOf(d.caller, x) }
 
 // listDefaults finds the set_fact tasks that default a variable to a list
 // from vars/, and records them as defaults.
@@ -64,17 +78,20 @@ func (c *converter) listDefaults(tasks []taskAt, vars map[string]string) map[str
 	if r == nil || r.familyLists == nil {
 		return out
 	}
-	for _, ta := range tasks {
+	for i, ta := range tasks {
 		t := mapping(ta.node)
-		want := 2
+		want := 1
 		if t["name"] != nil {
-			want = 3
+			want = 2
+		}
+		if t["when"] != nil {
+			want++
 		}
 		sf := t["set_fact"]
 		if sf == nil {
 			sf = t["ansible.builtin.set_fact"]
 		}
-		if len(t) != want || sf == nil || t["when"] == nil {
+		if len(t) != want || sf == nil {
 			continue
 		}
 		kv := pairs(sf)
@@ -82,15 +99,24 @@ func (c *converter) listDefaults(tasks []taskAt, vars map[string]string) map[str
 			continue
 		}
 		x := kv[0][0].Value
-		m := listRef.FindStringSubmatch(strings.TrimSpace(kv[0][1].Value))
-		if m == nil || !identifier.MatchString(x) || reserved[x] || r.defaults[x] != nil || has(vars, x) {
+		if !identifier.MatchString(x) || reserved[x] || r.defaults[x] != nil || has(vars, x) {
 			continue
 		}
-		ok, extra := c.defaultWhen(ta, x, tasks)
-		if !ok {
+		var m []string
+		var caller string
+		extra := false
+		if t["when"] != nil {
+			m = listRef.FindStringSubmatch(strings.TrimSpace(kv[0][1].Value))
+			var ok bool
+			if ok, extra = c.defaultWhen(ta, x, tasks); m == nil || !ok {
+				continue
+			}
+		} else if m = listOrDefault.FindStringSubmatch(strings.TrimSpace(kv[0][1].Value)); m == nil || !c.callerList(x, m[1], tasks, i) {
 			continue
+		} else {
+			caller, m = m[1], m[1:]
 		}
-		d := listDefault{src: m[1], gaps: map[string]bool{}}
+		d := listDefault{src: m[1], caller: caller, gaps: map[string]bool{}}
 		some := false
 		for _, f := range c.axisFor(osFamilies) {
 			if _, ok := r.familyLists[f.id()][m[1]]; ok {
@@ -101,13 +127,56 @@ func (c *converter) listDefaults(tasks []taskAt, vars map[string]string) map[str
 		}
 		// A loop reads its items on every host before its when drops any, so
 		// a gap where the extra conditions would skip the read fails anyway.
-		if !some || (len(d.gaps) > 0 && (extra || !r.gapTrusted(m[1]))) {
+		// A gap with a caller's y is left out: default's argument is read
+		// even when y is defined, which the converter hasn't checked.
+		if !some || (len(d.gaps) > 0 && (extra || caller != "" || !r.gapTrusted(m[1]))) {
 			continue
 		}
 		out[x] = d
 		r.defaultTasks[taskKey(ta.file, ta.node)] = x
 	}
 	return out
+}
+
+// callerList reports whether y, of a set_fact x: "{{ y | default(list) }}"
+// with no when, is a name only the caller can define, x is set by that
+// set_fact alone, and none of the tasks ahead of it, tasks[:i], reads x,
+// which Ansible would find undefined there. Nothing but this set_fact may
+// mention y: a when testing it elsewhere declares it as an any variable
+// too, and the circuit wouldn't load with two.
+func (c *converter) callerList(x, y string, tasks []taskAt, i int) bool {
+	r := c.role
+	if k, _ := r.defined(y); k != definedCaller || len(r.setters[x]) != 1 || len(r.varFiles[x]) > 0 || r.varsKeys[x] {
+		return false
+	}
+	if slices.ContainsFunc(tasks[:i], func(t taskAt) bool { return bareMentions(t.node, x) }) {
+		return false
+	}
+	for j, t := range tasks {
+		if j != i && bareMentions(t.node, y) {
+			return false
+		}
+	}
+	return !c.mentionedOutsideTasks(y)
+}
+
+// mentionedOutsideTasks reports whether any file under handlers/ or
+// templates/ names y as a whole word.
+func (c *converter) mentionedOutsideTasks(y string) bool {
+	word := regexp.MustCompile(`\b` + regexp.QuoteMeta(y) + `\b`)
+	found := false
+	for _, dir := range []string{"handlers", "templates"} {
+		_ = filepath.WalkDir(c.path(dir), func(p string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() || found {
+				return nil
+			}
+			if src, err := os.ReadFile(p); err == nil && word.Match(src) {
+				found = true
+			}
+			return nil
+		})
+	}
+	return found
 }
 
 // listForEach is the for_each of a step looping over the list default x:
@@ -133,5 +202,6 @@ func (c *converter) listForEach(x string) (expr string, present []osFamily, why 
 		parts = append(parts, fmt.Sprintf("%s = [%s]", hclString(f.id()), strings.Join(quoted, ", ")))
 		present = append(present, f)
 	}
-	return fmt.Sprintf("var.%s != null ? var.%s : { %s }[%s]", x, x, strings.Join(parts, ", "), c.axisExpr()), present, ""
+	v := d.callerVar(x)
+	return fmt.Sprintf("var.%s != null ? var.%s : { %s }[%s]", v, v, strings.Join(parts, ", "), c.axisExpr()), present, ""
 }

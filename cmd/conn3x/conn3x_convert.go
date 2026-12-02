@@ -41,7 +41,7 @@ Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 	ans.UsageOverride.Usage = "conn3x [global options] convert ansible [options] <PLAYBOOK>\n       conn3x [global options] convert ansible -role <ROLE> -out <DIR>"
 	ans.CommandLine.StringVar(&out, "out", "", "Write the circuits to this file instead of standard output, and the circuits of the roles the playbook runs beside it. With -role, the new directory to write the circuit to.")
 	ans.CommandLine.StringVar(&role, "role", "", "Convert the Ansible role in this directory, or this Galaxy role, such as geerlingguy.nginx or geerlingguy.nginx,3.3.1, into a circuit directory.")
-	ans.CommandLine.StringVar(&inventory, "i", "", "Inventory file (INI or YAML) to fill in each play's hosts and login from.")
+	ans.CommandLine.StringVar(&inventory, "i", "", "Inventory file (INI, YAML or JSON) to fill in each play's hosts and login from.")
 	ans.CommandLine.StringVar(&inventory, "inventory", "", "Same as -i.")
 	ans.Run = func(command.Meta) int {
 		if role != "" {

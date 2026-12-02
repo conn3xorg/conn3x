@@ -1,0 +1,25 @@
+---
+- name: Load the family's list.
+  include_vars: "{{ item }}"
+  with_first_found:
+    - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+    - "{{ ansible_facts.os_family }}.yml"
+
+# geerlingguy.munin's form: the caller's list if it set one, else the
+# family's.
+- name: Pick the files.
+  set_fact:
+    setfactdef_wanted: "{{ setfactdef_files | default(__setfactdef_files) }}"
+
+- name: Make the directory.
+  file:
+    path: /tmp/setfactdef
+    state: directory
+    mode: "0755"
+
+- name: Write one file per name.
+  copy:
+    dest: "/tmp/setfactdef/{{ item }}"
+    content: "x\n"
+    mode: "0644"
+  loop: "{{ setfactdef_wanted }}"
