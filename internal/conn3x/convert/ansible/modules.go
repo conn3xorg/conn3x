@@ -399,7 +399,8 @@ func (in *input) ignore(keys ...string) {
 
 func (in *input) fail(reason string) {
 	if in.problem == "" {
-		in.problem = reason
+		// A reason built from an argument may hold an item or ref mark.
+		in.problem = marks.ReplaceAllString(reason, "{{ … }}")
 	}
 }
 
