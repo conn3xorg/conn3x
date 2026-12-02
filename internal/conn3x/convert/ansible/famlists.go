@@ -5,7 +5,9 @@ package ansible
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -109,7 +111,7 @@ func (c *converter) listDefaults(tasks []taskAt, vars map[string]string) map[str
 			if ok, extra = c.defaultWhen(ta, x, tasks); m == nil || !ok {
 				continue
 			}
-		} else if m = listOrDefault.FindStringSubmatch(strings.TrimSpace(kv[0][1].Value)); m == nil || !c.callerList(x, m[1], tasks[:i]) {
+		} else if m = listOrDefault.FindStringSubmatch(strings.TrimSpace(kv[0][1].Value)); m == nil || !c.callerList(x, m[1], tasks, i) {
 			continue
 		} else {
 			caller, m = m[1], m[1:]
@@ -138,14 +140,43 @@ func (c *converter) listDefaults(tasks []taskAt, vars map[string]string) map[str
 
 // callerList reports whether y, of a set_fact x: "{{ y | default(list) }}"
 // with no when, is a name only the caller can define, x is set by that
-// set_fact alone, and none of before, the tasks ahead of it, reads x, which
-// Ansible would find undefined there.
-func (c *converter) callerList(x, y string, before []taskAt) bool {
+// set_fact alone, and none of the tasks ahead of it, tasks[:i], reads x,
+// which Ansible would find undefined there. Nothing but this set_fact may
+// mention y: a when testing it elsewhere declares it as an any variable
+// too, and the circuit wouldn't load with two.
+func (c *converter) callerList(x, y string, tasks []taskAt, i int) bool {
 	r := c.role
 	if k, _ := r.defined(y); k != definedCaller || len(r.setters[x]) != 1 || len(r.varFiles[x]) > 0 || r.varsKeys[x] {
 		return false
 	}
-	return !slices.ContainsFunc(before, func(t taskAt) bool { return bareMentions(t.node, x) })
+	if slices.ContainsFunc(tasks[:i], func(t taskAt) bool { return bareMentions(t.node, x) }) {
+		return false
+	}
+	for j, t := range tasks {
+		if j != i && bareMentions(t.node, y) {
+			return false
+		}
+	}
+	return !c.mentionedOutsideTasks(y)
+}
+
+// mentionedOutsideTasks reports whether any file under handlers/ or
+// templates/ names y as a whole word.
+func (c *converter) mentionedOutsideTasks(y string) bool {
+	word := regexp.MustCompile(`\b` + regexp.QuoteMeta(y) + `\b`)
+	found := false
+	for _, dir := range []string{"handlers", "templates"} {
+		_ = filepath.WalkDir(c.path(dir), func(p string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() || found {
+				return nil
+			}
+			if src, err := os.ReadFile(p); err == nil && word.Match(src) {
+				found = true
+			}
+			return nil
+		})
+	}
+	return found
 }
 
 // listForEach is the for_each of a step looping over the list default x:

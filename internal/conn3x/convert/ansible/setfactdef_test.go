@@ -63,14 +63,18 @@ func TestSetFactListOrDefault(t *testing.T) {
 
 // Each change keeps the set_fact for review: a name the role defines, a
 // default that also replaces an empty list, a set_fact with a when, a read
-// before the set_fact, and a family with no list.
+// before the set_fact, a family with no list, and the caller's name used
+// anywhere else, which would declare it a second time.
 func TestSetFactListOrDefaultStays(t *testing.T) {
 	for name, files := range map[string]map[string]string{
-		"role default": {"defaults/main.yml": "munin_packages: [munin]\n"},
-		"boolean":      {"tasks/main.yml": strings.Replace(muninPackages, "default(munin_default_packages)", "default(munin_default_packages, true)", 1)},
-		"when":         {"tasks/main.yml": strings.Replace(muninPackages, "\n- name: Install", "\n  when: munin_packages is not defined\n- name: Install", 1)},
-		"read before":  {"tasks/main.yml": strings.Replace(muninPackages, "- name: gather", "- debug:\n    msg: \"{{ munin_required_packages }}\"\n- name: gather", 1)},
-		"gap":          {"vars/RedHat.yml": "other: x\n"},
+		"role default":     {"defaults/main.yml": "munin_packages: [munin]\n"},
+		"boolean":          {"tasks/main.yml": strings.Replace(muninPackages, "default(munin_default_packages)", "default(munin_default_packages, true)", 1)},
+		"when":             {"tasks/main.yml": strings.Replace(muninPackages, "\n- name: Install", "\n  when: munin_packages is not defined\n- name: Install", 1)},
+		"read before":      {"tasks/main.yml": strings.Replace(muninPackages, "- name: gather", "- debug:\n    msg: \"{{ munin_required_packages }}\"\n- name: gather", 1)},
+		"gap":              {"vars/RedHat.yml": "other: x\n"},
+		"tested elsewhere": {"tasks/main.yml": muninPackages + "- package:\n    name: foo\n  when: munin_packages is defined\n"},
+		"in a handler":     {"handlers/main.yml": "- name: h\n  debug:\n    msg: \"{{ munin_packages }}\"\n"},
+		"in a template":    {"templates/t.j2": "{{ munin_packages | join(' ') }}\n"},
 	} {
 		all := map[string]string{
 			"vars/Debian.yml": "munin_default_packages:\n  - munin\n",
@@ -86,6 +90,9 @@ func TestSetFactListOrDefaultStays(t *testing.T) {
 		}
 		if !slices.ContainsFunc(res.Review, func(r Issue) bool { return strings.Contains(r.Task, "gather required munin packages") }) {
 			t.Errorf("%s: the set_fact converted:\n%s", name, res.Files["main.circuit.hcl"])
+		}
+		if n := strings.Count(string(res.Files["variables.tf"]), `variable "munin_packages"`); n > 1 {
+			t.Errorf("%s: munin_packages declared %d times:\n%s", name, n, res.Files["variables.tf"])
 		}
 	}
 }
