@@ -196,6 +196,16 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 			if hint, ok := ansibleModuleHints[module]; ok {
 				return fail("%q is Ansible's name; in conn3x run, %s", module, hint)
 			}
+			// ansible.builtin.apt and friends: answer with the short name, but
+			// don't run it, since the arguments differ (see ansibleModuleHints).
+			if short, ok := ansibleBuiltinName(module); ok {
+				if hint, ok := ansibleModuleHints[short]; ok {
+					return fail("%q is Ansible's name; in conn3x run, %s", module, hint)
+				}
+				if _, ok := configs.Conn3xStepModules()[short]; ok {
+					return fail("%q is Ansible's name; in conn3x run, it's -m %s, with its own arguments", module, short)
+				}
+			}
 			return fail("%q isn't a module conn3x run can run; -m takes the step modules listed under Modules at https://docs.conn3x.org", module)
 		}
 		if strings.HasPrefix(typ, "conn3x_eos_") {
@@ -640,6 +650,18 @@ var ansibleModuleHints = map[string]string{
 	"systemd_service": "it's -m service",
 	"lineinfile":      "it's -m line",
 	"ping":            "run -a true, which checks the login and, with -become, sudo",
+}
+
+// ansibleBuiltinName returns the short module name of a full Ansible name in
+// the ansible.builtin or ansible.legacy collections, such as apt for
+// ansible.builtin.apt. Other collections are left alone.
+func ansibleBuiltinName(module string) (string, bool) {
+	for _, prefix := range []string{"ansible.builtin.", "ansible.legacy."} {
+		if short, ok := strings.CutPrefix(module, prefix); ok && short != "" && !strings.Contains(short, ".") {
+			return short, true
+		}
+	}
+	return "", false
 }
 
 // serviceAction turns -m service with state=restarted or reloaded, the
