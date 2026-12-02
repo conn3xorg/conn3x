@@ -11,11 +11,14 @@ RUN printf 'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire
 # that file. Two hosts weren't enough: on 1 Dec, IPv4 to both
 # archive.ubuntu.com and mirrors.edge.kernel.org timed out for minutes from
 # the runner (IPv6 has no route there, but that fails at once), and the
-# old two-URI line failed TestACL and others. Azure's mirror goes first
-# because GitHub's runners sit on Azure's network; a 403 from it (20 Nov,
-# #1153) now falls through instead of failing apt-get update.
-# security.ubuntu.com stays first for the security pocket. arm64 images
-# use ports.ubuntu.com, which this leaves alone.
+# old two-URI line failed TestACL and others. With no priority tags, apt
+# picks a mirror at random for each file (apt-transport-mirror(1),
+# "Fallback order for mirrors"), so the list order doesn't matter, and a
+# dead mirror costs one timeout and the retry delays, about 30s, not 30s
+# a file. A 403 from Azure's mirror (20 Nov, #1153) falls through, not
+# failing apt-get update. The security pocket has its own list, with
+# security.ubuntu.com in it. arm64 images use ports.ubuntu.com, which
+# this leaves alone.
 # A mirror can still answer an error, a 520 from archive.ubuntu.com on
 # 20 Nov, and apt-get update then fails as a whole, so it's tried up to
 # five times, as the package step does (#1154).
