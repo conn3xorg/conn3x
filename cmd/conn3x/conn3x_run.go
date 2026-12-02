@@ -280,6 +280,9 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 	if len(hosts) == 0 {
 		return fail("%q matches no host in %s", o.pattern, source)
 	}
+	if name := hostWithoutUser(hosts); name != "" {
+		return fail("host %s has no user to log in as: set ansible_user in the inventory, or pass -user", name)
+	}
 	o.runOn(ctx, hosts, task, params, typ, args)
 	return o.report(stdout, "", hosts, task != nil)
 }
@@ -437,6 +440,21 @@ func connectionOf(vars map[string]string) (string, error) {
 	default:
 		return "", fmt.Errorf("ansible_connection=%s isn't one conn3x run can use: it reaches hosts over SSH, local, docker or podman", c)
 	}
+}
+
+// hostWithoutUser is the first of hosts that would log in over SSH with no
+// user, from neither the inventory nor -user. The provider's own message for
+// that is written for circuits, which have an ssh block, so conn3x run checks
+// first. Containers and the controller itself need no user.
+func hostWithoutUser(hosts []*runHost) string {
+	for _, h := range hosts {
+		_, container := h.ssh["container"]
+		_, controller := h.ssh["controller"]
+		if _, ok := h.ssh["user"]; !ok && !container && !controller {
+			return h.name
+		}
+	}
+	return ""
 }
 
 // sshFor is a host's ssh block: the inventory's settings for it, then the

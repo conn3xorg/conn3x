@@ -46,6 +46,7 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		"did you mean \"package\"":           {inventory: inv, module: "pacakge", args: "name=htop", pattern: "all"},
 		"only runs in a circuit":             {inventory: inv, module: "eos_vlan", args: "vlan_id=10", pattern: "all"},
 		"service has no argument":            {inventory: inv, module: "service", args: "colour=red", pattern: "all"},
+		"has no user to log in as":           {inventory: inv, args: "true", pattern: "all"},
 		"did you mean \"name\"":              {inventory: inv, module: "package", args: "nme=htop", pattern: "all"},
 		"isn't a directory":                  {circuits: notDir, args: "uptime", pattern: "all"},
 		"missing.ini":                        {inventory: filepath.Join(dir, "missing.ini"), args: "uptime", pattern: "all"},
@@ -142,7 +143,7 @@ func TestRunPlanStopsAtAFailedRun(t *testing.T) {
 	plan := write("p.plan.hcl", "plan \"p\" {\n  run \"a\" {\n    task  = \"t.task.hcl\"\n    hosts = \"all\"\n  }\n  run \"b\" {\n    task  = \"t.task.hcl\"\n    hosts = \"all\"\n  }\n}\n")
 	known := filepath.Join(dir, "known_hosts") // not there, so the host fails before it's dialed
 	var out, errOut bytes.Buffer
-	if code := runRun(context.Background(), runOptions{inventory: inv, plan: plan, pattern: "all", json: true, forks: 1, knownHosts: known}, &out, &errOut); code != 2 {
+	if code := runRun(context.Background(), runOptions{inventory: inv, plan: plan, pattern: "all", json: true, forks: 1, user: "u", knownHosts: known}, &out, &errOut); code != 2 {
 		t.Fatalf("exit %d, out %q, err %q", code, out.String(), errOut.String())
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")

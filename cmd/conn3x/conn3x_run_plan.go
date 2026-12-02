@@ -174,6 +174,11 @@ func (o runOptions) runPlanOn(ctx context.Context, plan *taskPlan, params cty.Va
 	if o.listHosts {
 		return o.listPlanHosts(stdout, steps)
 	}
+	for _, s := range steps {
+		if name := hostWithoutUser(s.hosts); name != "" {
+			return fail("run %s: host %s has no user to log in as: set ansible_user in the inventory, or pass -user", s.run.name, name)
+		}
+	}
 
 	done := map[string]cty.Value{}
 	for i, s := range steps {
