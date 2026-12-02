@@ -1,0 +1,6 @@
+pool 0.a${b}%{c} é.pool.ntp.org iburst
+pool 1.a${b}%{c} é.pool.ntp.org iburst
+host a${b}%{c} é.example
+host x:note
+greeting nobody
+end

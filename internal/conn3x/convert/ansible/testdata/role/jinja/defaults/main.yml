@@ -107,3 +107,14 @@ jinja_listens:
   - 10.0.0.2
 jinja_panic: false
 jinja_awake: yes
+
+# Lists and text built with Jinja, for servers.j2: geerlingguy.ntp's
+# ntp_servers, and the other forms.
+jinja_area: ''
+jinja_servers:
+  - "0{{ '.' + jinja_area if jinja_area else '' }}.pool.ntp.org iburst"
+  - "1{{ '.' + jinja_area if jinja_area else '' }}.pool.ntp.org iburst"
+jinja_hosts:
+  - "{{ jinja_name ~ '-' ~ jinja_area if not jinja_area else jinja_area }}.example"
+  - "{{ \"x\" }}:{{ jinja_note }}"
+jinja_greeting: "{{ 'hi ' + jinja_name if jinja_name else 'nobody' }}"

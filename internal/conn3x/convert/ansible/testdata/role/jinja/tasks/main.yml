@@ -108,6 +108,11 @@
     src: types.j2
     dest: /tmp/jinja/types
 
+- name: Lists and text built with Jinja
+  template:
+    src: servers.j2
+    dest: /tmp/jinja/servers
+
 # src names the template by the host's family. The e2e host is Red Hat
 # family, and the file it compares is the one named after it.
 - name: Template by family

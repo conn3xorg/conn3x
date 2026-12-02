@@ -309,6 +309,19 @@ circuit "jinja" {
   }
 
   # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
+  step "lists_and_text_built_with_jinja" {
+    template {
+      source      = "${path.module}/templates/servers.tftpl"
+      destination = "/tmp/jinja/servers"
+      vars = {
+        jinja_greeting = local.jinja_greeting
+        jinja_hosts    = local.jinja_hosts
+        jinja_servers  = local.jinja_servers
+      }
+    }
+  }
+
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
   # TODO(convert): Change the "Ansible managed" text in this step's templates if your ansible.cfg sets ansible_managed. The converter writes ansible-core's default, which is what {{ ansible_managed }} renders when ansible.cfg doesn't set it.
   step "template_by_family" {
     template {

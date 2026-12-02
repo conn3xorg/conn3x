@@ -10,13 +10,14 @@ action wrote for the same values, kept in `../jinja.ansible/<case>/`.
 
 `templates/constructs.j2`, `ending.j2`, `only.j2`, `alone.j2`, `items.j2`,
 `blocks.j2`, `bools.j2`, `lonebool.j2`, `indent.j2`, `family.j2`, `cpu.j2`, `version.j2`,
-`nested.j2` and `managed-<family>.j2`, and `vars/`, were written for these tests.
+`nested.j2`, `servers.j2` and `managed-<family>.j2`, and `vars/`, were written for these tests.
 `managed-<family>.j2` is picked by the host's family; the Ansible output has
 both, rendered with Red Hat's values. `family.j2` reads values that
 `vars/<family>.yml` sets; the Ansible output has it rendered with each
 family's values, the Debian one as `family.debian`. `cpu.j2` and
 `nginx.conf.j2` print defaults built from `processor_vcpus`, which the
-Ansible output has as 6. The others are copied unchanged from roles by Jeff Geerling,
+Ansible output has as 6. `servers.j2` loops over lists built with Jinja
+the way geerlingguy.ntp's `ntp_servers` is. The others are copied unchanged from roles by Jeff Geerling,
 under the MIT License (Copyright (c) 2017 Jeff Geerling):
 
 | Template | Role | Commit |

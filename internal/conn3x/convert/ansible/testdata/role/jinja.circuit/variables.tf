@@ -351,6 +351,22 @@ variable "jinja_awake" {
   description = "From the role's defaults/main.yml."
 }
 
+variable "jinja_area" {
+  type        = string
+  default     = ""
+  description = "From the role's defaults/main.yml."
+}
+
+variable "jinja_greeting" {
+  type        = string
+  default     = null
+  description = "From the role's defaults/main.yml. Left null, it's built from jinja_name as the role builds it, in local.jinja_greeting."
+}
+
+locals {
+  jinja_greeting = var.jinja_greeting != null ? var.jinja_greeting : var.jinja_name != "" ? "hi ${var.jinja_name}" : "nobody"
+}
+
 variable "jinja_cpu_note" {
   type        = string
   default     = null
@@ -431,6 +447,32 @@ variable "jinja_listens" {
   type        = list(string)
   default     = ["10.0.0.1", "10.0.0.2"]
   description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it, so the list can't hold the same value twice."
+}
+
+variable "jinja_servers" {
+  type        = list(string)
+  default     = null
+  description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it, so the list can't hold the same value twice. Left null, it's built from jinja_area as the role builds it, in local.jinja_servers."
+}
+
+locals {
+  jinja_servers = var.jinja_servers != null ? var.jinja_servers : [
+    "0${var.jinja_area != "" ? ".${var.jinja_area}" : ""}.pool.ntp.org iburst",
+    "1${var.jinja_area != "" ? ".${var.jinja_area}" : ""}.pool.ntp.org iburst",
+  ]
+}
+
+variable "jinja_hosts" {
+  type        = list(string)
+  default     = null
+  description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it, so the list can't hold the same value twice. Left null, it's built from jinja_area, jinja_name and jinja_note as the role builds it, in local.jinja_hosts."
+}
+
+locals {
+  jinja_hosts = var.jinja_hosts != null ? var.jinja_hosts : [
+    "${var.jinja_area == "" ? "${var.jinja_name}-${var.jinja_area}" : var.jinja_area}.example",
+    "x:${var.jinja_note}",
+  ]
 }
 
 variable "jinja_user" {

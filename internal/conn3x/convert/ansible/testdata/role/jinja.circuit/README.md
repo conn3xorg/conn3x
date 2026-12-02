@@ -73,6 +73,8 @@ Then run `conn3x init` and `conn3x apply`.
 | `jinja_listen` | `"127.0.0.1"` |
 | `jinja_panic` | `false` |
 | `jinja_awake` | `true` |
+| `jinja_area` | `""` |
+| `jinja_greeting` | `var.jinja_name != "" ? "hi ${var.jinja_name}" : "nobody"` |
 
 OpenTofu stores every string in Unicode NFC, so a value you pass with `e` followed by U+0301 reaches the host as `é`, U+00E9, where Ansible writes it as given.
 

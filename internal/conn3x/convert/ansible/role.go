@@ -206,9 +206,9 @@ type pendingDefault struct {
 var circuitLocals = map[string]bool{"os_family": true, "os_families": true, "os_family_name": true, "os_distribution": true, "os_version": true, "vars_file": true, "vars_files": true}
 
 // interpolate reads a default k's items as Ansible prints them, when each
-// is plain or uses only {{ name }} of another text default kept as a
-// variable, not loopVar: the values with the role's defaults, each item
-// as HCL, and the names read. ok is false for anything else.
+// is plain or each {{ }} in it is text only (see textExpr): the values
+// with the role's defaults, each item as HCL, and the names read. ok is
+// false for anything else.
 func (r *role) interpolate(k, loopVar string, items []*yaml.Node) (vals, exprs, refs []string, ok bool) {
 	if circuitLocals[k] {
 		return nil, nil, nil, false
@@ -220,29 +220,135 @@ func (r *role) interpolate(k, loopVar string, items []*yaml.Node) (vals, exprs, 
 			continue
 		}
 		// A comma could split a package name.
-		lit := jinja.ReplaceAllString(e.Value, "")
+		lit := jinjaBlock.ReplaceAllString(e.Value, "")
 		if why != "a Jinja expression" || strings.Contains(lit, "{{") || strings.Contains(lit, "{%") || strings.Contains(lit, "{#") || strings.Contains(lit, ",") {
 			return nil, nil, nil, false
 		}
-		for _, m := range jinja.FindAllStringSubmatch(e.Value, -1) {
-			d := r.defaults[m[1]]
-			if m[1] == k || m[1] == loopVar || d == nil || d.boolean || d.number {
+		var val, expr strings.Builder
+		last := 0
+		for _, m := range jinjaBlock.FindAllStringSubmatchIndex(e.Value, -1) {
+			h, x, names, ok := r.textExpr(e.Value[m[2]:m[3]], k, loopVar)
+			if !ok {
 				return nil, nil, nil, false
 			}
-			if !slices.Contains(refs, m[1]) {
-				refs = append(refs, m[1])
+			for _, n := range names {
+				if !slices.Contains(refs, n) {
+					refs = append(refs, n)
+				}
 			}
+			val.WriteString(e.Value[last:m[0]] + x)
+			if len(names) > 0 {
+				x = refMark(h) // otherwise it's text only, written as it is
+			}
+			expr.WriteString(e.Value[last:m[0]] + x)
+			last = m[1]
 		}
-		name := func(m string) string { return jinja.FindStringSubmatch(m)[1] }
-		v = jinja.ReplaceAllStringFunc(e.Value, func(m string) string { return r.defaults[name(m)].value })
+		v = val.String() + e.Value[last:]
 		// Ansible could read text like [x] back as a list.
 		if t := strings.TrimSpace(v); strings.HasPrefix(t, "[") || strings.HasPrefix(t, "{") {
 			return nil, nil, nil, false
 		}
 		vals = append(vals, v)
-		exprs = append(exprs, markTemplate(jinja.ReplaceAllStringFunc(e.Value, func(m string) string { return refMark(r.ref(name(m))) })))
+		exprs = append(exprs, markTemplate(expr.String()+e.Value[last:]))
 	}
 	return vals, exprs, refs, true
+}
+
+var (
+	jinjaBlock = regexp.MustCompile(`(?s)\{\{(.*?)\}\}`)
+	textToken  = regexp.MustCompile(`^\s*('[^'\\]*'|"[^"\\]*"|[A-Za-z_][A-Za-z0-9_]*|\+|~)\s*`)
+)
+
+// textExpr reads the inside of a {{ }} in a default k when it's text
+// only, as each of ntp's ntp_servers is ({{ '.' + ntp_area if ntp_area
+// else "" }}): quoted text and text defaults kept as variables, not loopVar,
+// joined by + or ~, and at most one inline if with an else whose test is
+// such a default, or not one, true when it isn't empty. Jinja compiles
+// the if to Python's (jinja2/compiler.py visit_CondExpr), so its test is
+// Python's truth, and + and ~ on text are Python's str join. It returns
+// the HCL, the value with the role's defaults and the names read.
+func (r *role) textExpr(e, k, loopVar string) (hcl, val string, refs []string, ok bool) {
+	var toks []string
+	for rest := e; strings.TrimSpace(rest) != ""; {
+		m := textToken.FindStringSubmatch(rest)
+		if m == nil {
+			return "", "", nil, false
+		}
+		toks, rest = append(toks, m[1]), rest[len(m[0]):]
+	}
+	text := func(n string) *roleDefault {
+		d := r.defaults[n]
+		if n == k || n == loopVar || d == nil || d.boolean || d.number || d.item {
+			return nil
+		}
+		if !slices.Contains(refs, n) {
+			refs = append(refs, n)
+		}
+		return d
+	}
+	// join reads operands joined by + or ~.
+	join := func(toks []string) (string, string, bool) {
+		if len(toks)%2 == 0 {
+			return "", "", false
+		}
+		var h, v strings.Builder
+		for i, t := range toks {
+			switch {
+			case i%2 == 1:
+				if t != "+" && t != "~" {
+					return "", "", false
+				}
+			case t[0] == '\'' || t[0] == '"':
+				// Jinja may render a template-looking constant, and a comma
+				// could split a package name.
+				lit := t[1 : len(t)-1]
+				if strings.Contains(lit, "{") || strings.Contains(lit, ",") {
+					return "", "", false
+				}
+				h.WriteString(quoted(lit))
+				v.WriteString(lit)
+			default:
+				d := text(t)
+				if d == nil {
+					return "", "", false
+				}
+				h.WriteString("${" + r.ref(t) + "}")
+				v.WriteString(d.value)
+			}
+		}
+		if len(toks) == 1 && toks[0][0] != '\'' && toks[0][0] != '"' {
+			return r.ref(toks[0]), v.String(), true
+		}
+		return `"` + h.String() + `"`, v.String(), true
+	}
+	i, j := slices.Index(toks, "if"), slices.Index(toks, "else")
+	if i < 0 && j < 0 {
+		hcl, val, ok = join(toks)
+		return hcl, val, refs, ok
+	}
+	if i < 1 || j < i+2 || slices.Contains(toks[j+1:], "if") || slices.Contains(toks[j+1:], "else") {
+		return "", "", nil, false
+	}
+	test := toks[i+1 : j]
+	neg := len(test) == 2 && test[0] == "not"
+	if neg {
+		test = test[1:]
+	}
+	var d *roleDefault
+	if len(test) == 1 {
+		d = text(test[0])
+	}
+	a, av, aok := join(toks[:i])
+	b, bv, bok := join(toks[j+1:])
+	if d == nil || !aok || !bok {
+		return "", "", nil, false
+	}
+	cmp := map[bool]string{false: " != ", true: " == "}[neg]
+	hcl, val = r.ref(test[0])+cmp+`"" ? `+a+" : "+b, bv
+	if (d.value != "") != neg {
+		val = av
+	}
+	return hcl, val, refs, true
 }
 
 // computedNote ends the description of a variable whose default is

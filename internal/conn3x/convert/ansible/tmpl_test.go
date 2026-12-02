@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -31,7 +32,7 @@ import (
 // testdata/role/README.md for how they were made).
 func TestTemplateMatchesAnsible(t *testing.T) {
 	res := goldenRole(t, "jinja")
-	if res.Converted != 23 || len(res.Review) != 0 {
+	if res.Converted != 24 || len(res.Review) != 0 {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 	dir := t.TempDir()
@@ -106,13 +107,27 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 				t.Fatalf("%s: %s: %s", name, k, err)
 			}
 		}
+		// A default built from others is a local, from var only.
+		locals := map[string]cty.Value{}
+		for _, b := range parseHCL(t, res.Files["variables.tf"]).Blocks {
+			for k, a := range b.Body.Attributes {
+				if b.Type != "locals" {
+					break
+				}
+				v, diags := a.Expr.Value(&hcl.EvalContext{Variables: map[string]cty.Value{"var": cty.ObjectVal(vars)}})
+				if diags.HasErrors() {
+					t.Fatalf("local.%s: %s", k, diags)
+				}
+				locals[k] = v
+			}
+		}
 		for _, s := range steps {
 			// family.j2 reads values per family, and managed-*.j2 is
 			// picked by it: the goldens have both.
 			for _, fam := range []string{"redhat", "debian"} {
 				ctx := &hcl.EvalContext{Variables: map[string]cty.Value{
 					"var":   cty.ObjectVal(vars),
-					"local": cty.ObjectVal(map[string]cty.Value{"os_family": cty.MapVal(map[string]cty.Value{"h": cty.StringVal(fam)})}),
+					"local": cty.ObjectVal(withLocal(locals, "os_family", cty.MapVal(map[string]cty.Value{"h": cty.StringVal(fam)}))),
 					"each":  cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("h")}),
 					"path":  cty.ObjectVal(map[string]cty.Value{"module": cty.StringVal("")}),
 					"data":  data,
@@ -132,9 +147,16 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 			}
 		}
 	}
-	if len(steps) != 19 {
+	if len(steps) != 20 {
 		t.Fatalf("found %d template steps", len(steps))
 	}
+}
+
+// withLocal is locals with k set to v.
+func withLocal(locals map[string]cty.Value, k string, v cty.Value) map[string]cty.Value {
+	m := maps.Clone(locals)
+	m[k] = v
+	return m
 }
 
 // renderMatches renders the template step's source with its vars and

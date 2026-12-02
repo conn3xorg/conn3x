@@ -20,8 +20,8 @@ import (
 
 // Templates with Jinja's if, elif, else, for, block, comments, the fields of
 // a list of maps' items, nested loops over their lists, printed bools,
-// indent, values a vars file sets per family and defaults built from
-// processor_vcpus, converted to
+// indent, values a vars file sets per family, defaults built from
+// processor_vcpus and lists and text built with Jinja, converted to
 // templatefile syntax, write on the host the bytes ansible-core's template
 // action writes for the same values, kept in testdata/role/jinja.ansible,
 // for each case in jinja.cases.json. cpu and nginx.conf, geerlingguy.nginx's,
@@ -32,7 +32,7 @@ func TestConvertRoleTemplates(t *testing.T) {
 	roles := filepath.Join(filepath.Dir(here), "..", "..", "internal", "conn3x", "convert", "ansible", "testdata", "role")
 	h := startHost(t, "rocky10")
 	w := newWorkdir(t, "convert_template")
-	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 23 tasks.") {
+	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 24 tasks.") {
 		t.Fatalf("convert:\n%s", out)
 	}
 	b, err := os.ReadFile(filepath.Join(roles, "jinja.cases.json"))

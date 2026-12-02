@@ -1,0 +1,8 @@
+%{ for item in jinja_servers ~}
+pool ${item}
+%{ endfor ~}
+%{ for h in jinja_hosts ~}
+host ${h}
+%{ endfor ~}
+greeting ${jinja_greeting}
+end

@@ -1,0 +1,6 @@
+pool 0.de.pool.ntp.org iburst
+pool 1.de.pool.ntp.org iburst
+host de.example
+host x:
+greeting nobody
+end

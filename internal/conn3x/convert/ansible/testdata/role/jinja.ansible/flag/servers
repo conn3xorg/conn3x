@@ -1,0 +1,6 @@
+pool 0.europe.pool.ntp.org iburst
+pool 1.europe.pool.ntp.org iburst
+host europe.example
+host x:note
+greeting hi web
+end
