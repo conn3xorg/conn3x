@@ -112,3 +112,24 @@ func TestConvertBlockWhen(t *testing.T) {
 		}
 	}
 }
+
+// An import's when goes onto each task it imports, before the task's own,
+// as a block's does: ansible-core gives the task's parent's when first and
+// stops at the first false one, so a guard like "x is defined" stays first.
+func TestConvertImportWhenFirst(t *testing.T) {
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"defaults/main.yml": "app_on: true\napp_b: false\n",
+		"tasks/main.yml":    "- import_tasks: inner.yml\n  when: app_on\n",
+		"tasks/inner.yml": `- name: write b
+  copy: { dest: /etc/b, content: "b\n" }
+  when: [app_b, "not app_on"]
+`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcl := string(res.Files["main.circuit.hcl"])
+	if want := "when = var.app_on && var.app_b && !var.app_on\n"; !strings.Contains(hcl, want) {
+		t.Errorf("missing %q:\n%s", want, hcl)
+	}
+}

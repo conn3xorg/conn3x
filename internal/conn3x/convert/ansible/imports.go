@@ -139,7 +139,7 @@ func (c *converter) flattenIn(nodes []*yaml.Node, file string, stack []string, k
 }
 
 // inlineWhen inlines the file an import or include names, each of its
-// tasks given the when w, after any when of its own.
+// tasks given the when w, before any when of its own.
 func (c *converter) inlineWhen(n *yaml.Node, args map[string]*yaml.Node, file string, stack []string, kind string, group *blockGroup, w *yaml.Node) []taskAt {
 	sub, tasks, why := c.importFile(withoutWhen(n), args, file, stack)
 	if why != "" {
@@ -158,13 +158,12 @@ func (c *converter) inlineWhen(n *yaml.Node, args map[string]*yaml.Node, file st
 		if out[i].reason != "" {
 			continue
 		}
-		for _, cnd := range conds {
-			if cnd.Kind != yaml.ScalarNode {
-				out[i].reason = "is imported with a when the converter can't read"
-				break
-			}
-			out[i].node = withWhen(out[i].node, cnd.Value)
+		if slices.ContainsFunc(conds, func(cnd *yaml.Node) bool { return cnd.Kind != yaml.ScalarNode }) {
+			out[i].reason = "is imported with a when the converter can't read"
+			continue
 		}
+		// ansible-core tests the import's when first, as a block's.
+		out[i].node = withWhenFirst(out[i].node, w)
 	}
 	return out
 }

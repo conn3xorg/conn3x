@@ -28,7 +28,7 @@ func TestIncludeTasksWhen(t *testing.T) {
 		"service mgr":   {when: "ansible_facts.service_mgr == 'systemd'", want: `when = data.conn3x_host.facts[each.key].service_manager == "systemd"`},
 		"text default":  {when: "method == 'pkg'", want: `when = var.method == "pkg"`},
 		"list":          {when: "\n    - a | bool\n    - lst | length > 0", want: "when = var.a && length(var.lst) > 0"},
-		"ANDs own when": {when: "a | bool", inner: "  when: not b\n", want: "when = !var.b && var.a"},
+		"ANDs own when": {when: "a | bool", inner: "  when: not b\n", want: "when = var.a && !var.b"},
 		"unreadable":    {when: "a is version('1', '>')"},
 		"set_fact":      {when: "a | bool", inner: "- set_fact: {a: false}\n"},
 		"probe":         {when: "p.rc != 0", before: probe, want: "when = data.conn3x_command.p[each.key].exit_code != 0"},
