@@ -104,19 +104,18 @@ var sshVars = []struct {
 	{[]string{"ansible_private_key_file", "ansible_ssh_private_key_file"}, "private_key_file"},
 }
 
-// lastVar is the value of the last of names a host sets, as the ssh
-// connection plugin reads its vars lists: when an inventory sets both
-// ansible_user and the older ansible_ssh_user, the later name wins. A
-// vault-encrypted value counts as unset, since run can't decrypt it.
-// It matches lastVar in cmd/conn3x, which reads the same settings for run.
-func lastVar(vars map[string]string, names ...string) string {
-	v := ""
+// lastVar returns the value and name of the last configured name in the order
+// read by the ssh connection plugin. When an inventory sets both ansible_user
+// and the older ansible_ssh_user, the later name wins. A vault-encrypted value
+// counts as unset, since run can't decrypt it. The value follows lastVar in
+// cmd/conn3x, which reads the same settings for run.
+func lastVar(vars map[string]string, names ...string) (value, name string) {
 	for _, n := range names {
 		if s := vars[n]; s != "" && !ansible.Encrypted(s) {
-			v = s
+			value, name = s, n
 		}
 	}
-	return v
+	return value, name
 }
 
 func inventory(args []cty.Value) providers.CallFunctionResponse {
@@ -144,11 +143,11 @@ func inventory(args []cty.Value) providers.CallFunctionResponse {
 	for _, h := range g.Names() {
 		vars := g.Vars(h)
 		obj := map[string]cty.Value{"address": cty.StringVal(h)}
-		if a := lastVar(vars, "ansible_host", "ansible_ssh_host"); a != "" {
+		if a, _ := lastVar(vars, "ansible_host", "ansible_ssh_host"); a != "" {
 			obj["address"] = cty.StringVal(a)
 		}
 		for _, s := range sshVars {
-			v := lastVar(vars, s.names...)
+			v, varName := lastVar(vars, s.names...)
 			if v == "" {
 				continue
 			}
@@ -156,7 +155,7 @@ func inventory(args []cty.Value) providers.CallFunctionResponse {
 			if s.to == "port" {
 				n, err := strconv.Atoi(v)
 				if err != nil || n < 1 || n > 65535 {
-					return providers.CallFunctionResponse{Error: fmt.Errorf("inventory: %s sets ansible_port for %s to %q, which isn't a port number", path, h, v)}
+					return providers.CallFunctionResponse{Error: fmt.Errorf("inventory: %s sets %s for %s to %q, which isn't a port number", path, varName, h, v)}
 				}
 				obj[s.to] = cty.NumberIntVal(int64(n))
 			}

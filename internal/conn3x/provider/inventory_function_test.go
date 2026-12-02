@@ -97,3 +97,28 @@ web2 ansible_host=10.0.0.6 ansible_ssh_host=10.0.0.9 ansible_user=a ansible_ssh_
 		t.Errorf("web2 port is not 2202 (ansible_ssh_port is read last)")
 	}
 }
+
+func TestInventoryFunctionInvalidPortNamesVariable(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		vars string
+		want string
+	}{
+		{name: "new name", vars: "ansible_port=abc", want: "ansible_port"},
+		{name: "older name", vars: "ansible_ssh_port=abc", want: "ansible_ssh_port"},
+		{name: "later alias wins", vars: "ansible_port=2200 ansible_ssh_port=abc", want: "ansible_ssh_port"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hosts.ini")
+			ini := "[prod]\nweb1 " + tc.vars + "\n"
+			if err := os.WriteFile(path, []byte(ini), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			p, _ := New()
+			resp := p.CallFunction(ctx, providers.CallFunctionRequest{Name: "inventory", Arguments: []cty.Value{cty.StringVal(path), cty.StringVal("prod")}})
+			if resp.Error == nil || !strings.Contains(resp.Error.Error(), "sets "+tc.want+" for web1") {
+				t.Fatalf("error = %v, want port error naming %q", resp.Error, tc.want)
+			}
+		})
+	}
+}
