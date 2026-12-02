@@ -43,6 +43,7 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		"-a: \"x\" isn't NAME=VALUE":         {inventory: inv, task: task, args: "x", pattern: "all"},
 		"missing.task.hcl":                   {inventory: inv, task: filepath.Join(dir, "missing.task.hcl"), pattern: "all"},
 		"\"nope\" isn't a module":            {inventory: inv, module: "nope", args: "x=1", pattern: "all"},
+		"did you mean \"package\"":           {inventory: inv, module: "pacakge", args: "name=htop", pattern: "all"},
 		"only runs in a circuit":             {inventory: inv, module: "eos_vlan", args: "vlan_id=10", pattern: "all"},
 		"service has no argument":            {inventory: inv, module: "service", args: "colour=red", pattern: "all"},
 		"isn't a directory":                  {circuits: notDir, args: "uptime", pattern: "all"},

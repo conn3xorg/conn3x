@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -27,6 +28,7 @@ import (
 	"github.com/opentofu/opentofu/internal/conn3x/provider"
 	"github.com/opentofu/opentofu/internal/conn3x/termsafe"
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
+	"github.com/opentofu/opentofu/internal/didyoumean"
 )
 
 type runOptions struct {
@@ -195,6 +197,10 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		if !ok {
 			if hint, ok := ansibleModuleHints[module]; ok {
 				return fail("%q is Ansible's name; in conn3x run, %s", module, hint)
+			}
+			names := append(slices.Sorted(maps.Keys(configs.Conn3xStepModules())), "facts")
+			if suggestion := didyoumean.NameSuggestion(module, names); suggestion != "" {
+				return fail("%q isn't a module conn3x run can run; did you mean %q?", module, suggestion)
 			}
 			return fail("%q isn't a module conn3x run can run; -m takes the step modules listed under Modules at https://docs.conn3x.org", module)
 		}
