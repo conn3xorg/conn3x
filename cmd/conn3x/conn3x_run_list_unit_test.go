@@ -23,6 +23,7 @@ func TestRunListHosts(t *testing.T) {
 		}
 		return p
 	}
+	unsorted := write("unsorted.ini", "[web]\nweb[01:03].example.com\ndb-[a:c]\nweb0 ansible_host=192.0.2.9\n")
 	inv := write("inventory.ini", "[web]\nweb1 ansible_host=192.0.2.1\nweb2 ansible_host=192.0.2.2\nweb3 ansible_host=192.0.2.3\n[db]\ndb1 ansible_host=192.0.2.9\n")
 	write("t.task.hcl", "task \"t\" {\n  step \"s\" {\n    command {\n      command = \"true\"\n    }\n  }\n}\n")
 	plan := write("p.plan.hcl", "plan \"p\" {\n  run \"app\" {\n    task  = \"t.task.hcl\"\n    hosts = \"web*:!web3\"\n  }\n  run \"data\" {\n    task  = \"t.task.hcl\"\n    hosts = \"db\"\n  }\n}\n")
@@ -46,6 +47,8 @@ func TestRunListHosts(t *testing.T) {
 		{"circuits", runOptions{circuits: circuits, pattern: "web"}, "  hosts (2):\n    w1\n    w2\n"},
 		{"plan", runOptions{inventory: inv, plan: plan, pattern: "all"}, "run app, task t:\n  hosts (2):\n    web1\n    web2\nrun data, task t:\n  hosts (1):\n    db1\n"},
 		{"-a is ignored", runOptions{inventory: inv, pattern: "db", args: "uptime"}, "  hosts (1):\n    db1\n"},
+		{"inventory order", runOptions{inventory: unsorted, pattern: "all"}, "  hosts (7):\n    web01.example.com\n    web02.example.com\n    web03.example.com\n    db-a\n    db-b\n    db-c\n    web0\n"},
+		{"inventory order, pattern", runOptions{inventory: unsorted, pattern: "web0:db-b:web02.example.com"}, "  hosts (3):\n    web02.example.com\n    db-b\n    web0\n"},
 	} {
 		c.o.listHosts = true
 		var out, errOut bytes.Buffer

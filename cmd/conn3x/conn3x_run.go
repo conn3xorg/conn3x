@@ -260,9 +260,11 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 			return fail("host %s uses ansible_connection=local, which conn3x run runs as you, on this machine, so it can't become root; leave it out of the pattern, or give it an address and a user", h)
 		}
 	}
+	// Hosts run in inventory order, as Ansible runs them, so -batch-size's
+	// first batch is the hosts the file names first.
 	hostsFor := func(p *hostpattern.Pattern) []*runHost {
 		var hosts []*runHost
-		for _, h := range all.Names() {
+		for _, h := range inv.Ordered("all") {
 			if pattern.MatchIn(h, groups[h]) && (p == nil || p.MatchIn(h, groups[h])) {
 				hosts = append(hosts, &runHost{name: h, ssh: o.sshFor(h, all.Vars(h)), vars: all.Vars(h)})
 			}
