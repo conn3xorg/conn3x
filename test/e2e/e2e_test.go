@@ -151,7 +151,7 @@ func startHostWith(t *testing.T, image string, podmanArgs ...string) *host {
 	return h
 }
 
-// hostExecTimeout bounds one command on a test host, well inside go test's
+// hostExecTimeout bounds one command on a test host, and one conn3x run, well inside go test's
 // own timeout, so a hang fails with the command's output so far instead of
 // a goroutine dump with none (#1593's apt-get hung 36 minutes unseen).
 var hostExecTimeout = 15 * time.Minute
@@ -222,11 +222,19 @@ func (w *workdir) conn3x(args ...string) (string, int) {
 	if w.bin != "" {
 		bin = w.bin
 	}
-	cmd := exec.Command(bin, args...)
+	// Bounded like h.exec: an apply whose package step hung on apt ran
+	// 33 minutes into go test's timeout with no output (#1651's e2e).
+	ctx, cancel := context.WithTimeout(context.Background(), hostExecTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = w.dir
 	cmd.Env = append(os.Environ(), "TF_IN_AUTOMATION=1", "CHECKPOINT_DISABLE=1", "TF_CLI_CONFIG_FILE=")
 	cmd.Env = append(cmd.Env, w.env...)
+	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		w.t.Fatalf("conn3x %v: still running after %s; output so far:\n%s", args, hostExecTimeout, out)
+	}
 	code := 0
 	if exit, ok := err.(*exec.ExitError); ok {
 		code = exit.ExitCode()
