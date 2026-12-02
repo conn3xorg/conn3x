@@ -1,0 +1,13 @@
+---
+join_dir: /tmp/join
+# geerlingguy.security's AllowUsers and AllowGroups lists.
+join_users: []
+join_groups:
+  - wheel
+  - adm
+join_ports:
+  - 80
+  - 443
+join_words:
+  - "a b"
+  - "é"

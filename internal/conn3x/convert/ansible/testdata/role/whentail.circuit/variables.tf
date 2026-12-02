@@ -51,5 +51,5 @@ variable "whentail_version" {
 variable "whentail_files" {
   type        = list(string)
   default     = []
-  description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it, so the list can't hold the same value twice."
+  description = "From the role's defaults/main.yml."
 }

@@ -113,10 +113,12 @@ type role struct {
 	computed     map[string]string
 	computedRefs map[string][]string
 	// lists are the defaults that are lists of plain values, kept apart
-	// so only a loop over one uses them; listUsed are those a loop reads,
-	// which become variables.
+	// so only a loop over one uses them; listUsed are those a loop, a
+	// when's length or an argument's join reads, which become variables,
+	// and listLoop those a loop reads.
 	lists    map[string][]string
 	listUsed map[string]bool
+	listLoop map[string]bool
 	// maps are the defaults that are lists of maps of plain values. An
 	// empty list in lists can be read either way. mapFields are the fields
 	// loops read from each, nil where a bare read makes one required and
@@ -429,7 +431,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	base := filepath.Base(abs)
 	// A Galaxy role installs as namespace.name.
 	name := slug(base[strings.LastIndex(base, ".")+1:])
-	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
+	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, listLoop: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
 	c := &converter{dir: dir, role: r, depsCalled: depsCalled, entry: entry, notified: map[string]bool{}}
 	r.varFiles = c.otherVarFiles()
 
@@ -839,7 +841,11 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 		default:
 			b.SetAttributeValue("default", cty.ListVal(vals))
 		}
-		b.SetAttributeValue("description", cty.StringVal("From the role's "+defaultsFile+". Each item is one pass of the loop that uses it, so the list can't hold the same value twice."+r.computedNote(k)))
+		desc := "From the role's " + defaultsFile + "."
+		if r.listLoop[k] {
+			desc += " Each item is one pass of the loop that uses it, so the list can't hold the same value twice."
+		}
+		b.SetAttributeValue("description", cty.StringVal(desc+r.computedNote(k)))
 		if r.commaFree[k] {
 			v := b.AppendNewBlock("validation", nil).Body()
 			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(guard+`alltrue([for p in var.%s : !strcontains(p, ",")])`, k)))

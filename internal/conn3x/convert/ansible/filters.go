@@ -6,6 +6,7 @@ package ansible
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -29,8 +30,9 @@ func foldSameDefault(s string) string {
 var itemOrItem = regexp.MustCompile(`\{\{\s*item\.([A-Za-z_][A-Za-z0-9_]*)\s*\|\s*default\(\s*item\s*\)\s*\}\}`)
 
 // filtered matches {{ name }} and {{ name | f }} for the filters Conn3x
-// can match exactly.
-var filtered = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\|\s*(dirname|basename|lower)\s*)?\}\}`)
+// can match exactly. A join's separator is quoted text with no backslash
+// or line break, so Jinja reads it as it's written.
+var filtered = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\|\s*(dirname|basename|lower|join(?:\(\s*(?:'[^'\\\r\n]*'|"[^"\\\r\n]*")?\s*\))?)\s*)?\}\}`)
 
 // splitFilters writes each {{ name | f }} in s as {{ name }}, and returns
 // the filter of each {{ name }} in s in turn, "" for none.
@@ -114,6 +116,32 @@ func (in *input) filter(key, f, v, m string, inPath, atStart, atEnd bool) string
 	}
 	in.pathRules[name] = append(in.pathRules[name], "ascii")
 	return refMark("lower(var." + name + ")")
+}
+
+// join writes {{ name | join(sep) }}, match m, in argument key, as HCL's
+// join(sep, var.name), where name is a role default that's a list of
+// plain values. Ansible's join is Jinja's (jinja2/filters.py:611, with
+// autoescape off): str(sep).join(map(str, value)), sep "" when it's left
+// out. Each item of a list(string) is text, so str changes nothing.
+func (in *input) join(key, f, m string) string {
+	name := jinja.FindStringSubmatch(m)[1]
+	expr := "{{ " + name + " | " + f + " }}"
+	_, list := in.role.lists[name]
+	_, known := in.vars[name]
+	_, _, _, fact := in.role.factExpr(name)
+	switch {
+	case !list || known || fact || in.role.factLeft[name] || in.role.mapFields[name] != nil:
+		in.fail(fmt.Sprintf("%s uses %s, and the converter translates join only on a role default that's a list of plain values", key, expr))
+		return m
+	case in.words || packageModules[in.mod] || !slices.Contains(verbatim[in.mod], key):
+		in.fail(fmt.Sprintf("%s uses %s, and the converter keeps a list default as a variable only where Conn3x uses its joined text exactly as Ansible does, whatever it's set to", key, expr))
+		return m
+	}
+	sep := ""
+	if i := strings.IndexAny(f, `'"`); i >= 0 {
+		sep = f[i+1 : strings.LastIndexAny(f, `'"`)]
+	}
+	return refMark(fmt.Sprintf("join(%s, %s)", hclString(sep), in.role.ref(name)))
 }
 
 var (

@@ -209,8 +209,9 @@ func emptinessTest(op, n string) bool {
 	return n == "0" && op != "" || n == "1" && (op == ">=" || op == "<")
 }
 
-// whenListRe finds the lists a converted step's when reads the length of.
-var whenListRe = regexp.MustCompile(`length\((?:var|local)\.([A-Za-z_][A-Za-z0-9_]*)\)`)
+// whenListRe finds the lists a converted step reads the length of in its
+// when, or joins in an argument.
+var whenListRe = regexp.MustCompile(`(?:length\(|join\("(?:[^"\\]|\\.)*", )(?:var|local)\.([A-Za-z_][A-Za-z0-9_]*)\)`)
 
 // checkModeReason is why a task that runs only in check mode stays for
 // review.

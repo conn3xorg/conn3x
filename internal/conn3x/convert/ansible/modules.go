@@ -630,6 +630,9 @@ func (in *input) render(key, s string) string {
 	}
 	out := jinja.ReplaceAllStringFunc(s, func(m string) string {
 		ref++
+		if strings.HasPrefix(filters[ref], "join") && in.role != nil {
+			return in.join(key, filters[ref], m)
+		}
 		v := resolve(m)
 		if filters[ref] == "" || v == m {
 			return v

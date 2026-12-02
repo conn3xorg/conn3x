@@ -1,0 +1,51 @@
+---
+- name: Directory
+  file:
+    path: "{{ join_dir }}"
+    state: directory
+    mode: "0755"
+
+# geerlingguy.security's form.
+- name: Allow users
+  lineinfile:
+    dest: "{{ join_dir }}/sshd_config"
+    regexp: '^AllowUsers'
+    line: "AllowUsers {{ join_users | join(' ') }}"
+    create: true
+    mode: "0644"
+  when: join_users | length > 0
+
+- name: Allow groups
+  lineinfile:
+    dest: "{{ join_dir }}/sshd_config"
+    regexp: '^AllowGroups'
+    line: "AllowGroups {{ join_groups | join(' ') }}"
+    create: true
+    mode: "0644"
+  when: join_groups | length > 0
+
+# Numbers, no space around the bar, an empty list, double quotes, join
+# with no separator or (), and a separator HCL would read as a template.
+- name: Ports
+  lineinfile:
+    dest: "{{ join_dir }}/list"
+    regexp: '^ports='
+    line: "ports={{ join_ports|join(',') }}"
+    create: true
+    mode: "0644"
+
+- name: Users even when empty
+  lineinfile:
+    dest: "{{ join_dir }}/list"
+    regexp: '^users='
+    line: "users=[{{ join_users | join(\", \") }}]"
+    create: true
+    mode: "0644"
+
+- name: Words
+  lineinfile:
+    dest: "{{ join_dir }}/list"
+    regexp: '^words='
+    line: "words={{ join_words | join }}|{{ join_words | join() }}|{{ join_words | join('${x}%{') }}"
+    create: true
+    mode: "0644"

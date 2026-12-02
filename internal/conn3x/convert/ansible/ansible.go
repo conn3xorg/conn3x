@@ -1953,6 +1953,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		for _, l := range in.tmplLists {
 			c.role.listUsed[l] = true
+			c.role.listLoop[l] = true
 		}
 		for _, e := range in.tmplWhens {
 			c.role.whenUses(e)
@@ -2079,6 +2080,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		} else if listVar != "" {
 			sb.SetAttributeRaw("for_each", rawTokens(c.role.ref(listVar)))
 			c.role.listUsed[listVar] = true
+			c.role.listLoop[listVar] = true
 		} else if itemMaps != nil {
 			key, _ := mapLoopKey(itemMaps, in.itemFields)
 			if v, raw := mapLoopObject(itemMaps, in.itemFields, key, vars, c.role); raw != "" {

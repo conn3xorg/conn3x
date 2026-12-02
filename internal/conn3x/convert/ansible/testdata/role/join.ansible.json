@@ -1,0 +1,61 @@
+{
+ "ansible": "2.22.0",
+ "cases": {
+  "defaults": {
+   "files": {
+    "list": "ports=80,443\nusers=[]\nwords=a bé|a bé|a b${x}%{é\n",
+    "sshd_config": "AllowGroups wheel adm\n"
+   },
+   "vars": {}
+  },
+  "repeats": {
+   "files": {
+    "list": "ports=8080\nusers=[a]\nwords=xx|xx|x${x}%{x${x}%{\n",
+    "sshd_config": "AllowUsers a\nAllowGroups wheel adm\n"
+   },
+   "vars": {
+    "join_ports": [
+     "8080"
+    ],
+    "join_users": [
+     "a"
+    ],
+    "join_words": [
+     "x",
+     "x",
+     ""
+    ]
+   }
+  },
+  "templates": {
+   "files": {
+    "list": "ports=80,443\nusers=[]\nwords=\"q\"\\é|\"q\"\\é|\"q\"${x}%{\\${x}%{é\n",
+    "sshd_config": "AllowGroups ${y} %{ if }\n"
+   },
+   "vars": {
+    "join_groups": [
+     "${y}",
+     "%{ if }"
+    ],
+    "join_words": [
+     "\"q\"",
+     "\\",
+     "é"
+    ]
+   }
+  },
+  "users": {
+   "files": {
+    "list": "ports=80,443\nusers=[alice, bob]\nwords=a bé|a bé|a b${x}%{é\n",
+    "sshd_config": "AllowUsers alice bob\n"
+   },
+   "vars": {
+    "join_groups": [],
+    "join_users": [
+     "alice",
+     "bob"
+    ]
+   }
+  }
+ }
+}
