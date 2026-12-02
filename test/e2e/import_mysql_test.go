@@ -27,10 +27,10 @@ func TestImportMySQL(t *testing.T) {
 		t.Run(image, func(t *testing.T) {
 			h := startHost(t, image)
 			addDeploy(h, "", "")
-			install := `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mariadb-server && systemctl enable --now mariadb`
+			install := `apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q mariadb-server && systemctl enable --now mariadb`
 			switch {
 			case image == "ubuntu2404":
-				install = `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mysql-server && systemctl enable --now mysql`
+				install = `apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q mysql-server && systemctl enable --now mysql`
 			case rpmImage(image):
 				install = "dnf install -y -q mariadb-server && systemctl enable --now mariadb"
 			}

@@ -25,11 +25,11 @@ func TestMySQLVariable(t *testing.T) {
 	for _, image := range linuxImages {
 		t.Run(image, func(t *testing.T) {
 			h := startHost(t, image)
-			install := `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mariadb-server && systemctl enable --now mariadb`
+			install := `apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q mariadb-server && systemctl enable --now mariadb`
 			mysql8 := image == "ubuntu2404"
 			switch {
 			case mysql8:
-				install = `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mysql-server && systemctl enable --now mysql`
+				install = `apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q mysql-server && systemctl enable --now mysql`
 			case rpmImage(image):
 				install = "dnf install -y -q mariadb-server && systemctl enable --now mariadb"
 			}

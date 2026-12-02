@@ -26,7 +26,7 @@ func TestImportPostgreSQL(t *testing.T) {
 		t.Run(image, func(t *testing.T) {
 			h := startHost(t, image)
 			addDeploy(h, "", "")
-			install := `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql >/dev/null &&
+			install := `apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q postgresql &&
 				v=$(ls /usr/lib/postgresql) && { [ -d /etc/postgresql/$v/main ] || pg_createcluster $v main >/dev/null; } &&
 				systemctl enable --now postgresql@$v-main`
 			if rpmImage(image) {

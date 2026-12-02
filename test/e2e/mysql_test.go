@@ -30,13 +30,13 @@ func TestMySQL(t *testing.T) {
 		t.Run(image, func(t *testing.T) {
 			h := startHost(t, image)
 			// The test images keep services from starting at install.
-			install := `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mariadb-server >/dev/null && systemctl enable --now mariadb`
+			install := `apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q mariadb-server && systemctl enable --now mariadb`
 			switch {
 			case image == "ubuntu2404":
 				// On a host with its own MySQL AppArmor profile loaded, as CI's
 				// runner has, the postinst can't stop its temporary mysqld and
 				// the install hangs. ci.yml unloads that profile first.
-				install = `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mysql-server >/dev/null && systemctl enable --now mysql`
+				install = `apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q mysql-server && systemctl enable --now mysql`
 			case rpmImage(image):
 				install = "dnf install -y -q mariadb-server >/dev/null && systemctl enable --now mariadb"
 			}

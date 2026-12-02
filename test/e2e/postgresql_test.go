@@ -67,7 +67,7 @@ func installPostgreSQL(t *testing.T, h *host, image string) func(db, sql string)
 	t.Helper()
 	// The test images keep services from starting at install, so the
 	// cluster is made and started here.
-	install := `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql >/dev/null &&
+	install := `apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q postgresql &&
 		v=$(ls /usr/lib/postgresql) && { [ -d /etc/postgresql/$v/main ] || pg_createcluster $v main >/dev/null; } &&
 		systemctl enable --now postgresql@$v-main`
 	if rpmImage(image) {
