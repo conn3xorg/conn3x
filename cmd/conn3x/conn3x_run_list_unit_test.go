@@ -46,6 +46,9 @@ func TestRunListHosts(t *testing.T) {
 		{"circuits", runOptions{circuits: circuits, pattern: "web"}, "  hosts (2):\n    w1\n    w2\n"},
 		{"plan", runOptions{inventory: inv, plan: plan, pattern: "all"}, "run app, task t:\n  hosts (2):\n    web1\n    web2\nrun data, task t:\n  hosts (1):\n    db1\n"},
 		{"-a is ignored", runOptions{inventory: inv, pattern: "db", args: "uptime"}, "  hosts (1):\n    db1\n"},
+		{"host list", runOptions{inventory: "192.0.2.1,192.0.2.2,", pattern: "all"}, "  hosts (2):\n    192.0.2.1\n    192.0.2.2\n"},
+		{"one host, trailing comma", runOptions{inventory: "192.0.2.1,", pattern: "all"}, "  hosts (1):\n    192.0.2.1\n"},
+		{"host list, pattern", runOptions{inventory: "web1, web2,,web1", pattern: "web2"}, "  hosts (1):\n    web2\n"},
 	} {
 		c.o.listHosts = true
 		var out, errOut bytes.Buffer
