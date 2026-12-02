@@ -21,7 +21,7 @@ type importUFWVars struct {
 // runs in a container, as ufw_test.go does.
 func TestStepImportUFWRules(t *testing.T) {
 	h := startHost(t, "ubuntu2404")
-	h.exec("", "sh", "-c", "DEBIAN_FRONTEND=noninteractive apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ufw")
+	h.exec("", "sh", "-c", "DEBIAN_FRONTEND=noninteractive apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ufw")
 	h.exec("", "ufw", "allow", "22/tcp")
 	h.exec("", "ufw", "deny", "from", "10.0.0.0/8", "to", "any", "port", "6000:6007", "proto", "tcp")
 

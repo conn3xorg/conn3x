@@ -17,7 +17,7 @@ type htpasswdVars struct{ Port, KeyFile, KnownHosts, Password, Name string }
 // takes its line out when the step goes.
 func TestHtpasswd(t *testing.T) {
 	h := startHost(t, "debian13")
-	h.exec("", "sh", "-c", "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2-utils >/dev/null")
+	h.exec("", "sh", "-c", "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2-utils >/dev/null")
 	verifyAs := func(user, pw string) bool {
 		return strings.TrimSpace(h.exec("", "sh", "-c", `htpasswd -vb /etc/conn3x-htpasswd "$1" "$2" >/dev/null 2>&1 && echo ok || echo no`, "sh", user, pw)) == "ok"
 	}

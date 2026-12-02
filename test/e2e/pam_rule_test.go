@@ -39,7 +39,7 @@ func TestPAMRule(t *testing.T) {
 				h.exec("auth substack c3x-demo\naccount include c3x-demo\n", "sh", "-c", "cat > /etc/pam.d/c3x-login")
 				h.exec("", "sh", "-c", "dnf -y -q install epel-release && dnf -y -q install pamtester")
 			} else {
-				h.exec("", "sh", "-c", "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq pamtester")
+				h.exec("", "sh", "-c", "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq pamtester")
 			}
 			h.exec("c3xpam:Pw-c3x-12345\n", "sh", "-c", "useradd c3xpam && chpasswd")
 			pamtester := func(pw string) ([]byte, error) {

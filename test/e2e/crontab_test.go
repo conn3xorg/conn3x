@@ -30,7 +30,7 @@ func TestCrontab(t *testing.T) {
 			w.mustConn3x("init", "-no-color")
 			h.exec("", "sh", "-c", "id deploy >/dev/null 2>&1 || useradd -m deploy")
 
-			pkg := "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cron >/dev/null"
+			pkg := "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cron >/dev/null"
 			if rpmImage(image) {
 				pkg = "dnf install -y -q cronie >/dev/null"
 			}

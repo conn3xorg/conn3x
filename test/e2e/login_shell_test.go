@@ -19,7 +19,7 @@ import (
 func TestFishLoginShell(t *testing.T) {
 	h := startHost(t, "debian13")
 	if err := exec.Command("podman", "exec", h.container, "sh", "-c",
-		"apt-get -qq update && apt-get -qq install -y fish").Run(); err != nil {
+		"apt-get -q update && apt-get -qq install -y fish").Run(); err != nil {
 		t.Skipf("can't install fish in the container: %v", err)
 	}
 	// sshd skips PAM so a non-root login works in rootless containers, and a
@@ -67,7 +67,7 @@ echo 'UsePAM no' > /etc/ssh/sshd_config.d/00-conn3x-test.conf && systemctl resta
 func TestTcshLoginShell(t *testing.T) {
 	h := startHost(t, "debian13")
 	if err := exec.Command("podman", "exec", h.container, "sh", "-c",
-		"apt-get -qq update && apt-get -qq install -y tcsh").Run(); err != nil {
+		"apt-get -q update && apt-get -qq install -y tcsh").Run(); err != nil {
 		t.Skipf("can't install tcsh in the container: %v", err)
 	}
 	h.exec("", "sh", "-c", `useradd -m -s /usr/bin/tcsh deploy && echo 'deploy:Deploy-Pass-123' | chpasswd &&
