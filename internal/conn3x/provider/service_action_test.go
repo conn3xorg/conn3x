@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
 
 	"github.com/opentofu/opentofu/internal/providers"
 )
@@ -337,8 +338,32 @@ func TestHandlerRunsStateAndRefresh(t *testing.T) {
 		if !plan.PlannedState.RawEquals(prior) {
 			t.Errorf("runs %#v: an unchanged handler plans %#v, want its prior state", was, plan.PlannedState)
 		}
-		if got := readServiceAction(ctx, providers.ReadResourceRequest{PriorState: prior}).NewState.GetAttr("runs"); !got.RawEquals(cty.False) {
-			t.Errorf("runs %#v: refresh gives %#v, want false", was, got)
+		// The upgrade, not the refresh, clears runs, so a refresh-only plan
+		// finds no drift (#1602).
+		if got := readServiceAction(ctx, providers.ReadResourceRequest{PriorState: prior}).NewState; !got.RawEquals(prior) {
+			t.Errorf("runs %#v: refresh gives %#v, want state as it was", was, got)
+		}
+		for _, typ := range []string{"conn3x_service_action", "conn3x_command_action"} {
+			schema := (&Provider{}).GetProviderSchema(ctx).ResourceTypes[typ].Block.ImpliedType()
+			vals := map[string]cty.Value{}
+			for name, at := range schema.AttributeTypes() {
+				vals[name] = cty.NullVal(at)
+			}
+			vals["id"], vals["runs"] = cty.StringVal("203.0.113.10:action"), was
+			raw, err := ctyjson.Marshal(cty.ObjectVal(vals), schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			up := (&Provider{}).UpgradeResourceState(ctx, providers.UpgradeResourceStateRequest{TypeName: typ, RawStateJSON: raw})
+			if up.Diagnostics.HasErrors() {
+				t.Fatalf("%s: %v", typ, up.Diagnostics.Err())
+			}
+			if got := up.UpgradedState.GetAttr("runs"); !got.RawEquals(cty.False) {
+				t.Errorf("%s runs %#v: upgrade gives %#v, want false", typ, was, got)
+			}
+			if got := up.UpgradedState.GetAttr("id"); !got.RawEquals(vals["id"]) {
+				t.Errorf("%s: upgrade lost id: %#v", typ, got)
+			}
 		}
 	}
 

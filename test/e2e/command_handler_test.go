@@ -6,6 +6,7 @@
 package e2e
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -20,8 +21,8 @@ type commandHandlerVars struct {
 // changes, and not when an item leaves the step with on_remove = "forget"
 // (#1577). Handlers run in the order written, so a failing check stops the
 // one after it. A run that fails fails the apply with the command's output,
-// and runs again on the next apply. Drift doesn't count a handler that ran
-// (#1596).
+// and runs again on the next apply. Neither drift nor a refresh-only plan
+// counts a handler that ran (#1596, #1602).
 func TestCommandHandler(t *testing.T) {
 	h := startHost(t, "rocky10")
 	w := newWorkdir(t, "command_handler")
@@ -50,7 +51,9 @@ func TestCommandHandler(t *testing.T) {
 	// Both files change: the handler runs once on the host, not per file.
 	vars.Rev = "2"
 	w.writeAs("main.circuit.hcl", vars)
-	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, updated) {
+	// The first apply ran the handler and state says runs = true, but the
+	// plan still shows this run starting from false.
+	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, updated) || !runsFromFalse.MatchString(out) {
 		t.Fatalf("changing the files:\n%s", out)
 	}
 	w.mustConn3x("apply", "-auto-approve", "-no-color")
@@ -61,6 +64,10 @@ func TestCommandHandler(t *testing.T) {
 	// false. That isn't drift (#1596).
 	if out, code := w.conn3x("drift", "-no-color"); code != 0 {
 		t.Fatalf("drift after a handler ran exited %d:\n%s", code, out)
+	}
+	// Nor is it to a refresh-only plan (#1602).
+	if out, code := w.conn3x("plan", "-refresh-only", "-detailed-exitcode", "-no-color"); code != 0 {
+		t.Fatalf("refresh-only plan after a handler ran exited %d:\n%s", code, out)
 	}
 	noChanges("after changing the files")
 
@@ -117,4 +124,13 @@ func TestCommandHandler(t *testing.T) {
 		t.Fatalf("runs after the retry apply = %d, want 5", got)
 	}
 	noChanges("after the handler succeeded")
+
+	// A hand edit is still drift to a refresh-only plan.
+	h.exec("", "sh", "-c", "echo '/srv/x *(rw)' >> /etc/exports.d/a.exports")
+	if out, code := w.conn3x("plan", "-refresh-only", "-detailed-exitcode", "-no-color"); code != 2 {
+		t.Fatalf("refresh-only plan after a hand edit exited %d, want 2:\n%s", code, out)
+	}
 }
+
+// runsFromFalse matches a handler's plan line for a run.
+var runsFromFalse = regexp.MustCompile(`~ runs\s+= false -> `)

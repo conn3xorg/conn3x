@@ -179,13 +179,13 @@ func driftExit(r driftReport, planCode int) int {
 	return 0
 }
 
-// actionTypes are the handler resources, whose refresh changes only runs.
+// actionTypes are the handler resources, which have nothing to drift.
 var actionTypes = map[string]bool{"conn3x_service_action": true, "conn3x_command_action": true}
 
 type driftReport struct {
 	cloud, hosts, errors []string
 	outputsOnly          bool
-	// actionRuns is set when the refresh reset a handler's runs, and
+	// actionRuns is set when the plan reported drift on a handler, and
 	// outputsChanged when an output changed.
 	actionRuns, outputsChanged bool
 	// changedCloud holds the addresses in cloud reported as changed rather
@@ -243,8 +243,8 @@ func readDrift(r io.Reader) (driftReport, error) {
 		}
 		switch msg.Type {
 		case "resource_drift":
-			// A handler has nothing on the host to drift. All a refresh
-			// changes on one is runs, back to false after an apply ran it.
+			// A handler has nothing on the host to drift. Since #1602 a
+			// refresh changes nothing on one; this stays as a guard.
 			if actionTypes[msg.Change.Resource.Type] {
 				rep.actionRuns = true
 				return
