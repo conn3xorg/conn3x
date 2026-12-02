@@ -333,6 +333,24 @@ variable "jinja_version" {
   }
 }
 
+variable "jinja_listen" {
+  type        = string
+  default     = "127.0.0.1"
+  description = "From the role's defaults/main.yml."
+}
+
+variable "jinja_panic" {
+  type        = bool
+  default     = false
+  description = "From the role's defaults/main.yml."
+}
+
+variable "jinja_awake" {
+  type        = bool
+  default     = true
+  description = "From the role's defaults/main.yml."
+}
+
 variable "jinja_cpu_note" {
   type        = string
   default     = null
@@ -407,6 +425,12 @@ variable "jinja_pools" {
     name    = "two"
   }]
   description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it."
+}
+
+variable "jinja_listens" {
+  type        = list(string)
+  default     = ["10.0.0.1", "10.0.0.2"]
+  description = "From the role's defaults/main.yml. Each item is one pass of the loop that uses it, so the list can't hold the same value twice."
 }
 
 variable "jinja_user" {

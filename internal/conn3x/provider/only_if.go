@@ -476,7 +476,7 @@ func (p *Provider) handlerRuns(prior, cfg, triggers cty.Value) cty.Value {
 
 // planRuns puts in an action's plan whether applying it runs the action,
 // as handlerRuns says (#1581). A plan that changes nothing else keeps the
-// runs state holds, so it plans no change; readServiceAction sets that to
+// runs state holds, so it plans no change; clearRuns sets that to
 // false, so a run shows as false -> true. A change that runs nothing keeps
 // the revision as well: it changes nothing on the host.
 func (p *Provider) planRuns(prior, cfg, planned cty.Value) cty.Value {

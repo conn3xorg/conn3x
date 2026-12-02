@@ -39,9 +39,10 @@ func TestConvertPlayRoles(t *testing.T) {
 	if len(res.Files) != 4 {
 		t.Errorf("wrote %d files, want the role's 4 once", len(res.Files))
 	}
-	// curl, the motd and the include_role, then the role's two tasks.
-	if res.Converted != 5 {
-		t.Errorf("converted %d, want 5", res.Converted)
+	// curl, the motd and the include_role, then the role's two tasks and
+	// its flush.
+	if res.Converted != 6 {
+		t.Errorf("converted %d, want 6", res.Converted)
 	}
 	if len(res.Review) != 2 || !strings.Contains(res.Review[0].Reason, "passes web_extra") || !strings.Contains(res.Review[1].Reason, "isn't at roles/missing") {
 		t.Errorf("review: %+v", res.Review)
@@ -453,6 +454,7 @@ func TestConvertPlayRolesInImports(t *testing.T) {
 		"more.yml": `- name: In the import
   copy: {content: "b\n", dest: /etc/b}
   notify: Reload app
+- meta: flush_handlers
 - import_tasks: deeper.yml
 - name: Odd one
   community.example.nothing: {}
@@ -492,8 +494,8 @@ func TestConvertPlayRolesInImports(t *testing.T) {
 	if call := strings.Index(hcl, `module "web"`); !strings.Contains(hcl[:call], "notify = [handler.reload_app]") || !strings.Contains(hcl[:call], `handler "reload_app"`) {
 		t.Errorf("the task in the import should notify the play's handler in its own part:\n%s", hcl)
 	}
-	if r := res.Review[0]; r.File != "more.yml" || r.Line != 5 {
-		t.Errorf("the task left in the import is reported at %s line %d, want more.yml line 5: %+v", r.File, r.Line, r)
+	if r := res.Review[0]; r.File != "more.yml" || r.Line != 6 {
+		t.Errorf("the task left in the import is reported at %s line %d, want more.yml line 6: %+v", r.File, r.Line, r)
 	}
 	if r := res.Review[1]; r.File != "deeper.yml" || !strings.Contains(r.Reason, "imported with a when") {
 		t.Errorf("the import behind when: %+v", r)

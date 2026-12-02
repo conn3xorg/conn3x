@@ -1,0 +1,28 @@
+# geerlingguy.memcached's two forms, on a text default.
+%{ if if_2 ~}
+-l ${jinja_listen}
+%{ endif ~}
+OPTIONS="%{ if if_9 ~}
+-l ${jinja_listen} %{ endif ~}
+-t 4"
+# On a list default, the other way round.
+%{ if if_13 ~}
+%{ for ip in jinja_listens ~}
+-l ${ip}
+%{ endfor ~}
+%{ endif ~}
+# geerlingguy.ntp's, and the other spellings.
+%{ if jinja_panic ~}
+tinker panic 0
+%{ endif ~}
+%{ if !jinja_panic ~}
+panic off
+%{ endif ~}
+%{ if if_28 ~}
+panic and ${jinja_name}
+%{ else ~}
+%{ if if_30 ~}
+off
+%{ endif ~}
+%{ endif ~}
+end

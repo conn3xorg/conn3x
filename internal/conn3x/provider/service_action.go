@@ -139,16 +139,26 @@ func actionRuns(req providers.ApplyResourceChangeRequest) bool {
 }
 
 // readServiceAction keeps state as it is, since an action has nothing on
-// the host to drift, but for runs: false, so the next plan shows a run as
-// false -> true rather than hiding one that runs again.
+// the host to drift. Not even runs: clearRuns resets that before the
+// refresh, so a refresh-only plan finds no drift (#1602).
 func readServiceAction(_ context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {
-	state := req.PriorState
-	if !state.IsNull() && state.IsKnown() && state.Type().HasAttribute("runs") && !state.GetAttr("runs").RawEquals(cty.False) {
-		vals := state.AsValueMap()
-		vals["runs"] = cty.False
-		state = cty.ObjectVal(vals)
+	return providers.ReadResourceResponse{NewState: req.PriorState}
+}
+
+// clearRuns sets an action's runs from state to false as OpenTofu reads
+// the state for a plan, so the next plan shows a run as false -> true
+// rather than hiding one that runs again. State keeps the true an apply
+// that ran it stored, as the plan said it would. Doing it in the upgrade,
+// not the refresh, puts false in the plan's previous-run state as well,
+// so it isn't a change outside Conn3x (#1602), and a -refresh=false plan
+// sees it too.
+func clearRuns(state cty.Value) cty.Value {
+	if state == cty.NilVal || state.IsNull() || !state.IsKnown() || !state.Type().HasAttribute("runs") || state.GetAttr("runs").RawEquals(cty.False) {
+		return state
 	}
-	return providers.ReadResourceResponse{NewState: state}
+	vals := state.AsValueMap()
+	vals["runs"] = cty.False
+	return cty.ObjectVal(vals)
 }
 
 func applyServiceAction(ctx context.Context, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {

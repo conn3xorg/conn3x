@@ -6,6 +6,7 @@ package ansible
 import (
 	"fmt"
 	"os"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -46,10 +47,12 @@ type hostTest struct {
 	names []string
 }
 
-func (t hostTest) holds(fam, d string) bool {
+func (t hostTest) holds(fam, d string, versions ...string) bool {
 	v := fam
 	if t.fact == "distribution" {
 		v = d
+	} else if t.fact == "major" && len(versions) > 0 {
+		v = strings.SplitN(versions[0], ".", 2)[0]
 	}
 	in := false
 	for _, n := range t.names {
@@ -189,6 +192,103 @@ func (c *converter) readInclude(n *yaml.Node) (inc varsInclude, is, ok bool) {
 	inc.templates = [][]namePart{segs}
 	return inc, true, true
 }
+
+func (c *converter) unfollowedInclude(n *yaml.Node) unfollowedInclude {
+	u := unfollowedInclude{}
+	t := mapping(n)
+	u.when, u.whenKnown = literalIncludeWhen(t["when"])
+	file, ok := literalVarsFile(t)
+	if !ok {
+		return u
+	}
+	src, err := os.ReadFile(c.path(file))
+	var doc yaml.Node
+	if err != nil || parse(src, &doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return u
+	}
+	u.knownFile = true
+	u.values = map[string]includeValue{}
+	for _, kv := range pairs(doc.Content[0]) {
+		value, _, why := plainValue(kv[1])
+		u.values[kv[0].Value] = includeValue{value: value, ok: why == ""}
+	}
+	return u
+}
+
+func literalVarsFile(task map[string]*yaml.Node) (string, bool) {
+	arg := task["include_vars"]
+	if arg == nil {
+		arg = task["ansible.builtin.include_vars"]
+	}
+	if arg != nil && arg.Kind == yaml.MappingNode {
+		fields := pairs(arg)
+		if len(fields) != 1 || fields[0][0].Value != "file" {
+			return "", false
+		}
+		arg = fields[0][1]
+	}
+	if arg == nil || arg.Kind != yaml.ScalarNode {
+		return "", false
+	}
+	name := strings.TrimSpace(arg.Value)
+	if name == "" || strings.ContainsAny(name, "{}*$") || strings.Contains(name, "{{") || strings.Contains(name, "{%") || path.IsAbs(name) {
+		return "", false
+	}
+	name = strings.TrimPrefix(strings.ReplaceAll(name, "\\", "/"), "./")
+	for _, part := range strings.Split(name, "/") {
+		if part == ".." {
+			return "", false
+		}
+	}
+	name = path.Clean(name)
+	if !strings.HasPrefix(name, "vars/") {
+		if strings.Contains(name, "/") {
+			return "", false
+		}
+		name = path.Join("vars", name)
+	}
+	if name == "vars" || strings.HasPrefix(name, "vars/../") || (path.Ext(name) != ".yml" && path.Ext(name) != ".yaml") {
+		return "", false
+	}
+	return name, true
+}
+
+func literalIncludeWhen(w *yaml.Node) ([]hostTest, bool) {
+	if w == nil {
+		return nil, true
+	}
+	var parts []string
+	switch w.Kind {
+	case yaml.SequenceNode:
+		for _, item := range w.Content {
+			if item.Kind != yaml.ScalarNode {
+				return nil, false
+			}
+			parts = append(parts, strings.TrimSpace(item.Value))
+		}
+	case yaml.ScalarNode:
+		parts = strings.Split(w.Value, " and ")
+	default:
+		return nil, false
+	}
+	var tests []hostTest
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if m := majorVersionStringCompare.FindStringSubmatch(part); m != nil {
+			tests = append(tests, hostTest{fact: "major", not: m[1] == "!=", names: []string{m[2]}})
+			continue
+		}
+		item := &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{{Kind: yaml.ScalarNode, Value: part}}}
+		parsed, ok := hostTests(item)
+		if !ok {
+			return nil, false
+		}
+		tests = append(tests, parsed...)
+	}
+	return tests, true
+}
+
+var majorVersionStringCompare = regexp.MustCompile(`^` + majorFact + `\s*(==|!=)\s*["']([^"']+)["']$`)
 
 var firstFoundLookup = regexp.MustCompile(`^\{\{\s*lookup\(\s*['"](?:ansible\.builtin\.)?first_found['"]\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\}\}$`)
 

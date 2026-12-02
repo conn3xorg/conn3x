@@ -94,7 +94,9 @@ type role struct {
 	// varsComplete is whether the converter follows every include_vars in
 	// the role.
 	varsComplete    bool
-	unfollowedVars  []taskAt // the include_vars tasks it doesn't
+	unfollowedVars  []taskAt            // the include_vars tasks it doesn't
+	unfollowedAt    []unfollowedInclude // include_vars tasks the converter doesn't follow
+	flatAt          map[*yaml.Node]int  // each task's position in the role's flattened order
 	familyLists     map[string]map[string][]string
 	listDefaults    map[string]listDefault
 	listDefaultUsed map[string]bool
@@ -187,6 +189,7 @@ type roleDefault struct {
 	value   string
 	number  bool
 	boolean bool // yes, no, true, false, on or off, as YAML 1.1 reads them
+	item    bool // a looped call's item, which can be of any type
 }
 
 // pendingDefault is a default with Jinja that waits until every default
@@ -447,7 +450,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	if loopVar != "" {
 		delete(vars, loopVar)
 		order = slices.DeleteFunc(order, func(k string) bool { return k == loopVar })
-		r.defaults[loopVar] = &roleDefault{}
+		r.defaults[loopVar] = &roleDefault{item: true}
 	}
 
 	tasks, tasksFile := c.main(body, "tasks")
@@ -484,10 +487,16 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	// geerlingguy.mysql's variables.yml.
 	flat := c.flatten(seq(tasks), tasksFile, []string{tasksFile})
 	r.varsComplete = r.varsIncludes != nil
-	for _, t := range flat {
+	r.flatAt = map[*yaml.Node]int{}
+	for i, t := range flat {
+		r.flatAt[t.node] = i
 		if _, is, ok := c.readInclude(t.node); is && !ok {
 			r.varsComplete = false
 			r.unfollowedVars = append(r.unfollowedVars, t)
+			unfollowed := c.unfollowedInclude(t.node)
+			unfollowed.at = fmt.Sprintf("%s:%d", t.file, t.node.Line)
+			unfollowed.pos = i
+			r.unfollowedAt = append(r.unfollowedAt, unfollowed)
 		}
 	}
 	for _, kv := range later {
@@ -852,15 +861,85 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 
 var identifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// unfollowedInclude is an include_vars the converter doesn't follow: at is
+// file:line, and pos its place in the role's flattened task order.
+type unfollowedInclude struct {
+	at        string
+	pos       int
+	values    map[string]includeValue
+	knownFile bool
+	when      []hostTest
+	whenKnown bool
+}
+
+type includeValue struct {
+	value string
+	ok    bool
+}
+
+// unfollowedBefore lists the unfollowed include_vars that run before task,
+// the only ones that can set a value the task reads. A task the flattened
+// order doesn't know gets all of them.
+func (r *role) unfollowedValueChanges(task *yaml.Node, family osFamily, name, value string) []string {
+	pos, known := r.flatAt[task]
+	var out []string
+	for _, u := range r.unfollowedAt {
+		if known && u.pos >= pos || !u.appliesTo(family) {
+			continue
+		}
+		if task != nil && !u.knownFile && r.gapTrusted(name) {
+			continue
+		}
+		if u.knownFile {
+			if loaded, sets := u.values[name]; !sets {
+				continue
+			} else if loaded.ok && loaded.value == value {
+				continue
+			}
+		}
+		out = append(out, u.at)
+	}
+	return out
+}
+
+func (u unfollowedInclude) appliesTo(family osFamily) bool {
+	if !u.whenKnown {
+		return true
+	}
+	for _, distribution := range familyDistributions[family.ansible] {
+		for _, version := range osVersions[distribution] {
+			applies := true
+			for _, test := range u.when {
+				if !test.holds(family.ansible, distribution, version) {
+					applies = false
+					break
+				}
+			}
+			if applies {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // gapTrusted reports whether an axis entry without src means Ansible has no
 // value there: when the converter follows every include_vars, or else when
 // each vars file that sets src is one a followed include could load, for
 // some OS, Conn3x's or not. Otherwise an include it doesn't follow could
 // supply the value.
 func (r *role) gapTrusted(src string) bool {
+	return len(r.unfollowedLoaders(src)) == 0
+}
+
+// unfollowedLoaders lists, as file:line in task order, each include_vars
+// the converter doesn't follow that could load a vars file setting src that
+// no followed include could load: the includes that make gapTrusted false.
+func (r *role) unfollowedLoaders(src string) []string {
 	if r.varsComplete {
-		return true // nothing the converter doesn't follow loads a file
+		return nil // nothing the converter doesn't follow loads a file
 	}
+	var files []string
 	for _, file := range r.varFiles[src] {
 		covered := false
 		for _, inc := range r.varsIncludes {
@@ -868,11 +947,20 @@ func (r *role) gapTrusted(src string) bool {
 				covered = covered || templateMatches(t, file)
 			}
 		}
-		if ta, _ := r.mayLoad(file); !covered && ta != nil {
-			return false
+		if !covered {
+			files = append(files, file)
 		}
 	}
-	return true
+	var out []string
+	for i, u := range r.unfollowedVars {
+		for _, file := range files {
+			if loads, _ := includeMayLoad(u, file); loads {
+				out = append(out, r.unfollowedAt[i].at)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // unfollowedWhy says, after "which is set in", where name is set and which
@@ -896,58 +984,68 @@ func (r *role) unfollowedWhy(name string) string {
 // expression that isn't a host fact read as any text, the first such
 // expression given as free. A name it can't read could be any file.
 func (r *role) mayLoad(file string) (ta *taskAt, free string) {
-	for i, u := range r.unfollowedVars {
-		t := mapping(u.node)
-		arg := firstNode(t["include_vars"], t["ansible.builtin.include_vars"])
-		if arg.Kind == yaml.MappingNode && len(arg.Content) == 2 && arg.Content[0].Value == "file" {
-			arg = arg.Content[1]
-		}
-		names := []*yaml.Node{arg}
-		if m := bareRef.FindStringSubmatch(arg.Value); m != nil && m[1] == "item" {
-			names = nil
-			ff := t["with_first_found"]
-			entries := seq(ff)
-			if ff == nil || ff.Kind != yaml.SequenceNode {
-				entries = []*yaml.Node{ff}
-			}
-			for _, e := range entries {
-				if e != nil && e.Kind == yaml.MappingNode && mapping(e)["paths"] == nil {
-					e = mapping(e)["files"]
-				}
-				if e != nil && e.Kind == yaml.SequenceNode {
-					names = append(names, e.Content...)
-				} else {
-					names = append(names, e)
-				}
-			}
-		}
-		for _, name := range names {
-			if name == nil || name.Kind != yaml.ScalarNode {
-				return &r.unfollowedVars[i], ""
-			}
-			var b strings.Builder
-			b.WriteString("^")
-			v, rest, free := strings.TrimPrefix(name.Value, "vars/"), 0, ""
-			for _, loc := range jinjaExpr.FindAllStringSubmatchIndex(v, -1) {
-				b.WriteString(regexp.QuoteMeta(v[rest:loc[0]]))
-				rest = loc[1]
-				segs, ok := nameTemplate(v[loc[0]:loc[1]])
-				if ok && len(segs) == 3 && segs[1].fact != "" {
-					b.WriteString(factPattern[segs[1].fact])
-				} else {
-					b.WriteString(".*")
-					if !ok && free == "" {
-						free = v[loc[2]:loc[3]]
-					}
-				}
-			}
-			b.WriteString(regexp.QuoteMeta(v[rest:]) + "$")
-			if re, err := regexp.Compile(b.String()); err != nil || re.MatchString(strings.TrimPrefix(file, "vars/")) {
-				return &r.unfollowedVars[i], free
-			}
+	for i := range r.unfollowedVars {
+		if loads, free := includeMayLoad(r.unfollowedVars[i], file); loads {
+			return &r.unfollowedVars[i], free
 		}
 	}
 	return nil, ""
+}
+
+// includeMayLoad reports whether the include_vars u could load file, as
+// mayLoad reads it, and the first Jinja expression in the matching name
+// that isn't a host fact.
+func includeMayLoad(u taskAt, file string) (bool, string) {
+	t := mapping(u.node)
+	arg := firstNode(t["include_vars"], t["ansible.builtin.include_vars"])
+	if arg.Kind == yaml.MappingNode && len(arg.Content) == 2 && arg.Content[0].Value == "file" {
+		arg = arg.Content[1]
+	}
+	names := []*yaml.Node{arg}
+	if m := bareRef.FindStringSubmatch(arg.Value); m != nil && m[1] == "item" {
+		names = nil
+		ff := t["with_first_found"]
+		entries := seq(ff)
+		if ff == nil || ff.Kind != yaml.SequenceNode {
+			entries = []*yaml.Node{ff}
+		}
+		for _, e := range entries {
+			if e != nil && e.Kind == yaml.MappingNode && mapping(e)["paths"] == nil {
+				e = mapping(e)["files"]
+			}
+			if e != nil && e.Kind == yaml.SequenceNode {
+				names = append(names, e.Content...)
+			} else {
+				names = append(names, e)
+			}
+		}
+	}
+	for _, name := range names {
+		if name == nil || name.Kind != yaml.ScalarNode {
+			return true, ""
+		}
+		var b strings.Builder
+		b.WriteString("^")
+		v, rest, free := strings.TrimPrefix(name.Value, "vars/"), 0, ""
+		for _, loc := range jinjaExpr.FindAllStringSubmatchIndex(v, -1) {
+			b.WriteString(regexp.QuoteMeta(v[rest:loc[0]]))
+			rest = loc[1]
+			segs, ok := nameTemplate(v[loc[0]:loc[1]])
+			if ok && len(segs) == 3 && segs[1].fact != "" {
+				b.WriteString(factPattern[segs[1].fact])
+			} else {
+				b.WriteString(".*")
+				if !ok && free == "" {
+					free = v[loc[2]:loc[3]]
+				}
+			}
+		}
+		b.WriteString(regexp.QuoteMeta(v[rest:]) + "$")
+		if re, err := regexp.Compile(b.String()); err != nil || re.MatchString(strings.TrimPrefix(file, "vars/")) {
+			return true, free
+		}
+	}
+	return false, ""
 }
 
 // factPattern is what each fact can put in a file name. os_family takes
@@ -1415,7 +1513,7 @@ func plainValue(n *yaml.Node) (val string, number bool, why string) {
 	case "", "~", "null", "yes", "no", "true", "false", "on", "off":
 		return "", false, "true, false or empty"
 	}
-	if !textStart.MatchString(v) && !digitText.MatchString(v) {
+	if !textStart.MatchString(v) && !digitText.MatchString(v) && !dottedDigits.MatchString(v) {
 		return "", false, "a value YAML could read as a number or a date"
 	}
 	return v, false, ""
@@ -1428,6 +1526,9 @@ var (
 	// letter no YAML 1.1 number or date, and no Python literal, can hold:
 	// they use only a to f, j, o, t, x and z.
 	digitText = regexp.MustCompile(`^[0-9].*[g-ik-np-suvwyG-IK-NP-SUVWY]`)
+	// dottedDigits is text such as 127.0.0.1 or 1.2.3: PyYAML's float
+	// takes one dot (yaml/resolver.py), and no other implicit type a dot.
+	dottedDigits = regexp.MustCompile(`^[0-9]+(\.[0-9]+){2,}$`)
 )
 
 // copy adds a file a task copies from the role to the circuit.

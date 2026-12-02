@@ -119,6 +119,7 @@ type converter struct {
 	roleDirs  map[string]int
 	modules   map[string]int
 	callWhy   map[*yaml.Node]string
+	earlyWhy  map[string]string // role calls refuseEarlyRuns refused, by callSite
 	// facts names the conn3x_host data source written for each hosts
 	// expression a role call filters by family, and factsNames the names used.
 	facts      map[string]string
@@ -889,6 +890,10 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 				_, isDefault := c.role.defaultOf[n]
 				if !ok || unusable || isDefault {
 					reason = fmt.Sprintf("refers to %q, which %s doesn't set as plain text, and a handler needs it for every family", n, f.where())
+					break
+				}
+				if includes := c.role.unfollowedValueChanges(nil, f, n, v); len(includes) > 0 {
+					reason = fmt.Sprintf("refers to %q, which an include_vars the converter doesn't follow (%s) can set to a different value, so its value isn't known until the play runs", n, joinAnd(includes))
 					break
 				}
 				fv[n] = v
@@ -1769,11 +1774,23 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 					gapNames = appendNew(gapNames, n)
 					continue entries
 				}
-				if tmplOnly[n] && !c.role.gapTrusted(src) {
+				if tmplOnly[n] {
 					// An include_vars the converter doesn't follow, such as
 					// one with a when on a registered result, could set it.
-					reason = fmt.Sprintf("renders a template that reads %q, which an include_vars the converter doesn't follow can also set, so its value on %s isn't known", n, f.hosts())
-					break
+					if includes := c.role.unfollowedLoaders(src); len(includes) > 0 {
+						reason = fmt.Sprintf("renders a template that reads %q, which an include_vars the converter doesn't follow (%s) can also set, so its value isn't known until the play runs", n, joinAnd(includes))
+						break
+					}
+				}
+				if !tmplOnly[n] {
+					includes := c.role.unfollowedValueChanges(node, f, src, v)
+					if src != n {
+						includes = append(includes, c.role.unfollowedValueChanges(node, f, n, v)...)
+					}
+					if len(includes) > 0 {
+						reason = fmt.Sprintf("refers to %q, which an include_vars the converter doesn't follow (%s) can set to a different value, so its value isn't known until the play runs", n, joinAnd(slices.Compact(includes)))
+						break
+					}
 				}
 				if why, unusable := c.role.familyWhy[f.id()][src]; unusable {
 					reason = fmt.Sprintf("refers to %q, which %s sets to %s, which the converter can't use yet", n, f.where(), why)
@@ -2620,15 +2637,21 @@ func markFlushes(tasks []taskAt) {
 		if acting > tasks[i].section {
 			tasks[i].flushAt = names[tasks[i].section]
 		}
-		mod, _ := moduleOf(mapping(tasks[i].node))
-		switch mod {
-		case "debug", "ping", "win_ping", "setup", "service_facts", "package_facts":
-		default:
-			if tasks[i].reason == "" && modules[mod] != nil {
-				acting = max(acting, tasks[i].section)
-			}
+		if acts(tasks[i]) {
+			acting = max(acting, tasks[i].section)
 		}
 	}
+}
+
+// acts reports whether a task becomes a step, as far as can be told before
+// it converts: not one that only prints or reads facts.
+func acts(t taskAt) bool {
+	mod, _ := moduleOf(mapping(t.node))
+	switch mod {
+	case "debug", "ping", "win_ping", "setup", "service_facts", "package_facts":
+		return false
+	}
+	return t.reason == "" && modules[mod] != nil
 }
 
 // firstNode is the first of nodes that's set.

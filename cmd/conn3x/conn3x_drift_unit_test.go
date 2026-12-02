@@ -62,3 +62,36 @@ func TestReadDriftKeepsOnlyErrors(t *testing.T) {
 		t.Errorf("report %+v", r)
 	}
 }
+
+// A refresh that only sets a handler's runs back to false isn't drift, so
+// the plan's exit 2 for it becomes 0 (#1596); anything else still counts.
+func TestRunPlanIgnoresAHandlerRunsReset(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the plan here is a sh script")
+	}
+	handler := `{"type":"resource_drift","change":{"resource":{"addr":"conn3x_service_action.web__reload[\"web1\"]","resource_type":"conn3x_service_action"},"action":"update"}}`
+	command := `{"type":"resource_drift","change":{"resource":{"addr":"conn3x_command_action.nfs__reexport[\"files\"]","resource_type":"conn3x_command_action"},"action":"update"}}`
+	file := `{"type":"resource_drift","change":{"resource":{"addr":"conn3x_file.a","resource_type":"conn3x_file"},"action":"update"}}`
+	output := `{"type":"outputs","outputs":{"ip":{"sensitive":false,"action":"update"}}}`
+	same := `{"type":"outputs","outputs":{"ip":{"sensitive":false,"action":"noop"}}}`
+	for _, c := range []struct {
+		name  string
+		lines []string
+		code  int
+		hosts int
+	}{
+		{"handlers only", []string{handler, command, same}, 0, 0},
+		{"and a file", []string{handler, file}, 2, 1},
+		{"and an output", []string{handler, output}, 2, 0},
+		{"an output alone", []string{output}, 2, 0},
+	} {
+		var echo []string
+		for _, l := range c.lines {
+			echo = append(echo, "echo '"+l+"'")
+		}
+		r, code, err := runPlan(exec.Command("sh", "-c", strings.Join(echo, "; ")+"; exit 2"), &strings.Builder{})
+		if err != nil || code != c.code || len(r.hosts) != c.hosts {
+			t.Errorf("%s: exit %d, %+v, %v", c.name, code, r, err)
+		}
+	}
+}

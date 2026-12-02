@@ -109,8 +109,7 @@
     {
       "name": "authentik",
       "circuits": [
-        "circuit-authentik",
-        "circuit-lempa-homelab"
+        "circuit-authentik"
       ],
       "packages": [],
       "osv": [
@@ -136,8 +135,7 @@
     {
       "name": "bind9",
       "circuits": [
-        "circuit-bind",
-        "circuit-lempa-homelab"
+        "circuit-bind"
       ],
       "packages": [
         "bind",
@@ -805,8 +803,7 @@
     {
       "name": "dockge",
       "circuits": [
-        "circuit-dockge",
-        "circuit-lempa-homelab"
+        "circuit-dockge"
       ],
       "packages": [],
       "osv": [],
@@ -1208,8 +1205,7 @@
     {
       "name": "gitlab-ce",
       "circuits": [
-        "circuit-gitlab",
-        "circuit-lempa-homelab"
+        "circuit-gitlab"
       ],
       "packages": [
         "gitlab-ce"
@@ -1228,8 +1224,7 @@
     {
       "name": "gitlab-runner",
       "circuits": [
-        "circuit-gitlab-runner",
-        "circuit-lempa-homelab"
+        "circuit-gitlab-runner"
       ],
       "packages": [
         "gitlab-runner"
@@ -1294,7 +1289,6 @@
       "name": "grafana",
       "circuits": [
         "circuit-grafana",
-        "circuit-lempa-homelab",
         "circuit-monitoring"
       ],
       "packages": [
@@ -1410,8 +1404,7 @@
     {
       "name": "home-assistant",
       "circuits": [
-        "circuit-homeassistant",
-        "circuit-lempa-homelab"
+        "circuit-homeassistant"
       ],
       "packages": [],
       "osv": [
@@ -1438,7 +1431,6 @@
       "name": "homepage",
       "circuits": [
         "circuit-homepage",
-        "circuit-lempa-homelab",
         "circuit-mini-homelab"
       ],
       "packages": [],
@@ -1519,8 +1511,7 @@
     {
       "name": "influxdb3-core",
       "circuits": [
-        "circuit-influxdb",
-        "circuit-lempa-homelab"
+        "circuit-influxdb"
       ],
       "packages": [
         "influxdb3-core"
@@ -1733,8 +1724,7 @@
     {
       "name": "kestra",
       "circuits": [
-        "circuit-kestra",
-        "circuit-lempa-homelab"
+        "circuit-kestra"
       ],
       "packages": [],
       "osv": [
@@ -1986,7 +1976,6 @@
     {
       "name": "mariadb",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-mariadb",
         "circuit-passbolt"
       ],
@@ -2353,7 +2342,6 @@
     {
       "name": "ollama",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-ollama"
       ],
       "packages": [],
@@ -2393,7 +2381,6 @@
     {
       "name": "open-webui",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-openwebui"
       ],
       "packages": [],
@@ -2803,7 +2790,6 @@
         "circuit-dockge",
         "circuit-homeassistant",
         "circuit-kestra",
-        "circuit-lempa-homelab",
         "circuit-podman",
         "circuit-portainer",
         "circuit-renovate",
@@ -2850,7 +2836,6 @@
     {
       "name": "portainer",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-portainer"
       ],
       "packages": [],
@@ -2892,7 +2877,6 @@
     {
       "name": "postgresql",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-postgres",
         "circuit-zabbix"
       ],
@@ -2966,7 +2950,6 @@
     {
       "name": "prometheus",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-monitoring",
         "circuit-prometheus"
       ],
@@ -3080,7 +3063,6 @@
     {
       "name": "renovate",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-renovate"
       ],
       "packages": [],
@@ -3286,7 +3268,6 @@
     {
       "name": "semaphore",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-semaphore"
       ],
       "packages": [],
@@ -3348,7 +3329,6 @@
     {
       "name": "suricata",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-suricata"
       ],
       "packages": [
@@ -3497,7 +3477,6 @@
     {
       "name": "traefik",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-traefik"
       ],
       "packages": [],
@@ -3661,7 +3640,6 @@
     {
       "name": "uptime-kuma",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-mini-homelab",
         "circuit-uptimekuma"
       ],
@@ -3724,7 +3702,6 @@
     {
       "name": "wazuh",
       "circuits": [
-        "circuit-lempa-homelab",
         "circuit-wazuh"
       ],
       "packages": [
@@ -3911,11 +3888,6 @@
       "circuit": "circuit-conn3x-ui",
       "what": "conn3x-ui and conn3x release binaries",
       "why": "First-party Conn3x software, not third-party, so left out; the circuit's curl, git, tar, gzip and openssh-client are listed."
-    },
-    {
-      "circuit": "circuit-lempa-homelab",
-      "what": "composed circuits",
-      "why": "Composes 23 other circuits at older module tags (e.g. circuit-homepage?ref=v0.1.0, circuit-wazuh?ref=v0.2.0). Its circuits are listed under each main piece of software, but pinned defaults are each source circuit's latest tag, not those tags."
     },
     {
       "circuit": "circuit-mini-homelab",

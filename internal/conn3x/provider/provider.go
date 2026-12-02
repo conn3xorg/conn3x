@@ -409,10 +409,14 @@ func (p *Provider) Stop(context.Context) error {
 
 func (p *Provider) UpgradeResourceState(_ context.Context, req providers.UpgradeResourceStateRequest) providers.UpgradeResourceStateResponse {
 	if rt, ok := resourceTypes[req.TypeName]; ok {
-		if gatedType(req.TypeName) {
-			return upgradeGated(rt, req)
+		if !gatedType(req.TypeName) {
+			return rt.upgrade(req)
 		}
-		return rt.upgrade(req)
+		resp := upgradeGated(rt, req)
+		if isAction(req.TypeName) && !resp.Diagnostics.HasErrors() {
+			resp.UpgradedState = clearRuns(resp.UpgradedState)
+		}
+		return resp
 	}
 	return providers.UpgradeResourceStateResponse{Diagnostics: unsupported("resource type " + req.TypeName)}
 }

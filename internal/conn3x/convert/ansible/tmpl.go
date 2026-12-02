@@ -160,6 +160,10 @@ type tmplParse struct {
 	// mapTypes are the types of the list fields its nested loops walk.
 	mapTypes map[string]map[string]string
 	blocks   map[string]bool
+	// fixed are the ifs whose test is true or false for every host, by
+	// name, and fam whether the test being read takes a value per family.
+	fixed map[string]bool
+	fam   bool
 }
 
 // tmplLoop is a for the parse is inside: its variable, its list, and the
@@ -289,6 +293,11 @@ func (t *tmplParse) parse() ([]tmplNode, string) {
 		name    string // a block's
 		hasElse bool
 		start   int
+		// An if whose test the converter works out now: dead while the
+		// branch read is one Jinja can't take, its nodes going to sink,
+		// and taken once a branch always is.
+		dead, taken bool
+		sink        []tmplNode
 	}
 	var root []tmplNode
 	var stack []*frame
@@ -296,14 +305,30 @@ func (t *tmplParse) parse() ([]tmplNode, string) {
 	// place, as it does without an extends, so it adds nothing.
 	target := func() *[]tmplNode {
 		for i := len(stack) - 1; i >= 0; i-- {
-			switch f := stack[i]; f.kw {
-			case "for":
+			switch f := stack[i]; {
+			case f.dead:
+				return &f.sink
+			case f.kw == "for":
 				return &f.node.body
-			case "if":
+			case f.kw == "if":
 				return &f.node.branches[len(f.node.branches)-1].body
 			}
 		}
 		return &root
+	}
+	// branch starts an if's branch: dead after one that's always taken or
+	// when its test is always false, so it's left out and its name not
+	// passed.
+	branch := func(f *frame, cond string) {
+		val, fixed := t.fixed[cond]
+		if f.dead = f.taken || fixed && !val; f.dead {
+			if fixed {
+				delete(t.names, cond)
+			}
+			return
+		}
+		f.taken = fixed && val
+		f.node.branches = append(f.node.branches, tmplCase{cond: cond})
 	}
 	trim := trimNone
 	for {
@@ -314,6 +339,30 @@ func (t *tmplParse) parse() ([]tmplNode, string) {
 		trim = next
 		if lit != "" {
 			*target() = append(*target(), tmplNode{text: lit})
+		}
+		dead := false
+		for _, f := range stack {
+			dead = dead || f.dead
+		}
+		if dead && kind != "" && kind != "{#" {
+			// Jinja compiles a branch that never runs, so it has to be one
+			// it can, which these plain forms are.
+			kw, rest, _ := strings.Cut(body, " ")
+			top := stack[len(stack)-1]
+			switch {
+			case kind == "{{" && tmplPrint.MatchString(body) && !strings.Contains(body, "|"):
+				continue
+			case kind == "{%" && kw == "for" && tmplFor.MatchString(strings.TrimSpace(rest)):
+				stack = append(stack, &frame{node: &tmplNode{}, kw: "for", start: start, dead: true})
+				continue
+			case kind == "{%" && body == "endfor" && top.kw == "for":
+				stack = stack[:len(stack)-1]
+				continue
+			case kind == "{%" && top.kw == "if" && (kw == "elif" || body == "else" || body == "endif"):
+				// The dead if's own next branch or end.
+			default:
+				return nil, fmt.Sprintf("uses %s %s %s in a branch that never runs (%s), which the converter can't check Jinja would compile", kind, body, map[string]string{"{{": "}}", "{%": "%}"}[kind], t.at(start))
+			}
 		}
 		switch kind {
 		case "":
@@ -349,7 +398,9 @@ func (t *tmplParse) parse() ([]tmplNode, string) {
 			}
 			// A placeholder, which the if replaces at its endif.
 			*target() = append(*target(), tmplNode{})
-			stack = append(stack, &frame{node: &tmplNode{branches: []tmplCase{{cond: cond}}}, kw: "if", start: start})
+			f := &frame{node: &tmplNode{}, kw: "if", start: start}
+			branch(f, cond)
+			stack = append(stack, f)
 			t.guards = append(t.guards, t.guard(rest))
 		case kw == "elif" && inIf:
 			t.guards[len(t.guards)-1] = t.guard(rest)
@@ -357,11 +408,11 @@ func (t *tmplParse) parse() ([]tmplNode, string) {
 			if why != "" {
 				return nil, why
 			}
-			top.node.branches = append(top.node.branches, tmplCase{cond: cond})
+			branch(top, cond)
 		case kw == "else" && rest == "" && inIf:
 			t.guards[len(t.guards)-1] = ""
 			top.hasElse = true
-			top.node.branches = append(top.node.branches, tmplCase{})
+			branch(top, "")
 		case kw == "block" && identifier.MatchString(rest):
 			// A block can't see a loop's variable, and a name twice is an error.
 			if len(t.loops) > 0 || t.blocks[rest] {
@@ -383,7 +434,15 @@ func (t *tmplParse) parse() ([]tmplNode, string) {
 				t.guards = t.guards[:len(t.guards)-1]
 			}
 			list := target()
-			(*list)[len(*list)-1] = *top.node
+			switch b := top.node.branches; {
+			case top.kw == "if" && len(b) == 0:
+				*list = (*list)[:len(*list)-1]
+			case top.kw == "if" && b[0].cond == "":
+				// Only the else is left, which always renders.
+				*list = append((*list)[:len(*list)-1], b[0].body...)
+			default:
+				(*list)[len(*list)-1] = *top.node
+			}
 		case kw == "for":
 			n, why := t.loop(rest, start)
 			if why != "" {
@@ -966,6 +1025,7 @@ func (t *tmplParse) cond(cond string, start int) (string, string) {
 		}
 	}
 	r := t.in.role
+	t.fam = false
 	e := r.combinedBy(cond, t.atom)
 	if e == "" {
 		return "", fmt.Sprintf("tests %q in an if (%s), which the converter can't translate yet", cond, t.at(start))
@@ -982,6 +1042,12 @@ func (t *tmplParse) cond(cond string, start int) (string, string) {
 		name = fmt.Sprintf("if_%d_%d", 1+strings.Count(t.src[:start], "\n"), i)
 	}
 	t.names[name] = e
+	if (e == "true" || e == "false") && !t.fam {
+		if t.fixed == nil {
+			t.fixed = map[string]bool{}
+		}
+		t.fixed[name] = e == "true"
+	}
 	return name, ""
 }
 
@@ -1024,6 +1090,7 @@ func (t *tmplParse) atom(cond string) string {
 	in, r := t.in, t.in.role
 	for _, n := range tmplName.FindAllString(cond, -1) {
 		if has(in.vars, n) {
+			t.fam = true
 			return t.famAtom(cond)
 		}
 	}
