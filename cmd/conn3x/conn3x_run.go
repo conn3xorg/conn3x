@@ -22,11 +22,13 @@ import (
 
 	"github.com/opentofu/opentofu/internal/command"
 	"github.com/opentofu/opentofu/internal/configs"
+	"github.com/opentofu/opentofu/internal/configs/configschema"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/ansible"
 	"github.com/opentofu/opentofu/internal/conn3x/hostpattern"
 	"github.com/opentofu/opentofu/internal/conn3x/provider"
 	"github.com/opentofu/opentofu/internal/conn3x/termsafe"
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
+	"github.com/opentofu/opentofu/internal/didyoumean"
 )
 
 type runOptions struct {
@@ -663,6 +665,23 @@ func serviceAction(module, typ string, args map[string]cty.Value) (string, map[s
 	return "conn3x_service_action", map[string]cty.Value{"name": args["name"], "action": cty.StringVal(action)}, nil
 }
 
+// refusedRunArgs are step arguments -a never sets, even though the schema has them.
+var refusedRunArgs = []string{"id", "revision", "in_sync", "on_remove"}
+
+// runArgNames lists the arguments -a accepts for a module, sorted, to suggest one
+// when a name is mistyped. It leaves out the names runArgs refuses.
+func runArgNames(block *configschema.Block) []string {
+	var names []string
+	for name, attr := range block.Attributes {
+		if (attr.Computed && !attr.Optional) || slices.Contains(refusedRunArgs, name) {
+			continue
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 // runArgs reads -a: the command itself, or a module's NAME=VALUE pairs,
 // split as a shell would split them.
 func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[string]cty.Value, error) {
@@ -698,7 +717,10 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 		switch {
 		case !ok:
 			return nil, fmt.Errorf("-a: %q isn't NAME=VALUE", w)
-		case attr == nil || (attr.Computed && !attr.Optional) || slices.Contains([]string{"id", "revision", "in_sync", "on_remove"}, name):
+		case attr == nil || (attr.Computed && !attr.Optional) || slices.Contains(refusedRunArgs, name):
+			if suggestion := didyoumean.NameSuggestion(name, runArgNames(block)); suggestion != "" {
+				return nil, fmt.Errorf("-a: %s has no argument %q; did you mean %q?", module, name, suggestion)
+			}
 			return nil, fmt.Errorf("-a: %s has no argument %q", module, name)
 		}
 		if _, dup := out[name]; dup {
