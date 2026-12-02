@@ -52,7 +52,9 @@ func brInventory(t *testing.T, answers ...func(string, []byte) (string, int)) st
 	for i, a := range answers {
 		s := sshtest.New(t)
 		s.SetExec(a)
-		lines = append(lines, fmt.Sprintf("web%d ansible_host=%s ansible_port=%d ansible_user=root ansible_ssh_private_key_file=%s conn3x_ssh_known_hosts_file=%s", i+1, s.Host, s.Port, s.KeyFile(t), s.KnownHosts(t)))
+		// Quoted, since a host line splits as a shell would and a Windows
+		// temp path's backslashes would otherwise be read as escapes.
+		lines = append(lines, fmt.Sprintf("web%d ansible_host=%s ansible_port=%d ansible_user=root ansible_ssh_private_key_file='%s' conn3x_ssh_known_hosts_file='%s'", i+1, s.Host, s.Port, s.KeyFile(t), s.KnownHosts(t)))
 	}
 	p := filepath.Join(t.TempDir(), "inventory.ini")
 	if err := os.WriteFile(p, []byte("[web]\n"+strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
