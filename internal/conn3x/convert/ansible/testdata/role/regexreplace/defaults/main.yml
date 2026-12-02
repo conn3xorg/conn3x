@@ -1,0 +1,5 @@
+---
+regexreplace_dir: /tmp/regexreplace
+# geerlingguy.nodejs's nodejs_version.
+regexreplace_version: "16.x"
+regexreplace_text: "a-b-a"

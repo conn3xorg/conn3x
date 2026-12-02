@@ -30,9 +30,16 @@ func foldSameDefault(s string) string {
 var itemOrItem = regexp.MustCompile(`\{\{\s*item\.([A-Za-z_][A-Za-z0-9_]*)\s*\|\s*default\(\s*item\s*\)\s*\}\}`)
 
 // filtered matches {{ name }} and {{ name | f }} for the filters Conn3x
-// can match exactly. A join's separator is quoted text with no backslash
-// or line break, so Jinja reads it as it's written.
-var filtered = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\|\s*(dirname|basename|lower|join(?:\(\s*(?:'[^'\\\r\n]*'|"[^"\\\r\n]*")?\s*\))?)\s*)?\}\}`)
+// can match exactly. A join's separator and regex_replace's two arguments
+// are quoted text with no backslash or line break, so Jinja reads them as
+// they're written.
+var filtered = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\|\s*(dirname|basename|lower|join(?:\(\s*` + jinjaText + `?\s*\))?|regex_replace\(\s*` + jinjaText + `\s*,\s*` + jinjaText + `\s*\))\s*)?\}\}`)
+
+// jinjaText is a quoted Jinja string with no backslash or line break, and
+// jinjaTexts finds each in a filter's arguments.
+const jinjaText = `(?:'[^'\\\r\n]*'|"[^"\\\r\n]*")`
+
+var jinjaTexts = regexp.MustCompile(jinjaText)
 
 // splitFilters writes each {{ name | f }} in s as {{ name }}, and returns
 // the filter of each {{ name }} in s in turn, "" for none.
@@ -75,6 +82,9 @@ func hclDirname(e string) string {
 // or fails. A value known now is filtered now; a role default is filtered
 // in HCL. atStart and atEnd say where in the argument it is.
 func (in *input) filter(key, f, v, m string, inPath, atStart, atEnd bool) string {
+	if strings.HasPrefix(f, "regex_replace") {
+		return in.regexReplace(key, f, v, m, inPath)
+	}
 	name := jinja.FindStringSubmatch(m)[1]
 	expr := "{{ " + name + " | " + f + " }}"
 	if !strings.Contains(v, "\x00") {
@@ -142,6 +152,41 @@ func (in *input) join(key, f, m string) string {
 		sep = f[i+1 : strings.LastIndexAny(f, `'"`)]
 	}
 	return refMark(fmt.Sprintf("join(%s, %s)", hclString(sep), in.role.ref(name)))
+}
+
+// regexReplace applies {{ name | regex_replace(pattern, replacement) }},
+// match m, to v, what {{ name }} became in argument key, or fails.
+// ansible-core 2.22.0's regex_replace (plugins/filter/core.py:205) is
+// re.compile(pattern).subn(replacement, value). A pattern with none of
+// Python's special characters matches only itself, and a replacement with
+// no backslash is put in as it is, so that's strings.ReplaceAll, which is
+// HCL's replace where the pattern isn't wrapped in slashes.
+func (in *input) regexReplace(key, f, v, m string, inPath bool) string {
+	name := jinja.FindStringSubmatch(m)[1]
+	expr := "{{ " + name + " | " + f + " }}"
+	args := jinjaTexts.FindAllString(f, 2)
+	pat, rep := args[0][1:len(args[0])-1], args[1][1:len(args[1])-1]
+	if pat == "" || strings.ContainsAny(pat, `.^$*+?{}[]|()`) {
+		in.fail(fmt.Sprintf("%s uses %s, and the converter translates regex_replace only with a pattern of plain text: Python's re and HCL's regex read some patterns differently", key, expr))
+		return m
+	}
+	if !strings.Contains(v, "\x00") {
+		return strings.ReplaceAll(v, pat, rep)
+	}
+	d := in.role.defaultOrNil(name)
+	switch {
+	case d == nil || d.boolean || d.number || in.role.computed[name] != "" || v != refMark("var."+name):
+		in.fail(fmt.Sprintf("%s uses %s, and the converter translates the filter regex_replace only on a role default or a value it knows when it converts", key, expr))
+	case inPath:
+		in.fail(fmt.Sprintf("%s uses %s in a path, and the converter checks a role default goes in a path before regex_replace changes it, not after", key, expr))
+	case len(pat) > 1 && pat[0] == '/' && pat[len(pat)-1] == '/':
+		in.fail(fmt.Sprintf("%s uses %s, and HCL's replace reads a pattern wrapped in slashes as a regular expression", key, expr))
+	case packageModules[in.mod] && strings.Contains(rep, ","):
+		in.fail(fmt.Sprintf("%s uses %s, whose comma Ansible would read as a second package", key, expr))
+	default:
+		return refMark(fmt.Sprintf("replace(var.%s, %s, %s)", name, hclString(pat), hclString(rep)))
+	}
+	return m
 }
 
 var (

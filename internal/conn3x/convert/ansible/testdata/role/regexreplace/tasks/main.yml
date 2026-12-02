@@ -1,0 +1,25 @@
+---
+- name: Directory
+  file:
+    path: "{{ regexreplace_dir }}"
+    state: directory
+    mode: "0755"
+
+# geerlingguy.nodejs's form, as in its package names.
+- name: Version
+  lineinfile:
+    dest: "{{ regexreplace_dir }}/out"
+    regexp: '^version='
+    line: "version=nodejs-{{ regexreplace_version | regex_replace('x', '') }}*"
+    create: true
+    mode: "0644"
+
+# No space around the bar, double quotes, a pattern found more than once
+# or next to itself, and a replacement HCL would read as a template.
+- name: Text
+  lineinfile:
+    dest: "{{ regexreplace_dir }}/out"
+    regexp: '^text='
+    line: "text={{ regexreplace_text|regex_replace(\"-\", '${x}%{') }}|{{ regexreplace_text | regex_replace('a', '') }}|{{ regexreplace_text | regex_replace(\"a-\", \"é\") }}"
+    create: true
+    mode: "0644"

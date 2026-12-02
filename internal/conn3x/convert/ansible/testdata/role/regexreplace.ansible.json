@@ -1,0 +1,37 @@
+{
+ "ansible": "2.22.0",
+ "cases": {
+  "defaults": {
+   "files": {
+    "out": "version=nodejs-16.*\ntext=a${x}%{b${x}%{a|-b-|éb-a\n"
+   },
+   "vars": {}
+  },
+  "gone": {
+   "files": {
+    "out": "version=nodejs-.*\ntext=aaa||aaa\n"
+   },
+   "vars": {
+    "regexreplace_text": "aaa",
+    "regexreplace_version": "xx.x"
+   }
+  },
+  "nodejs": {
+   "files": {
+    "out": "version=nodejs-18.*\ntext=a${x}%{b${x}%{a|-b-|éb-a\n"
+   },
+   "vars": {
+    "regexreplace_version": "18.x"
+   }
+  },
+  "templates": {
+   "files": {
+    "out": "version=nodejs-${y}%{ if }*\ntext=é${x}%{a${x}%{${x}%{a${x}%{|é----|é-é-é\n"
+   },
+   "vars": {
+    "regexreplace_text": "é-a--a-",
+    "regexreplace_version": "${y}%{ if }"
+   }
+  }
+ }
+}

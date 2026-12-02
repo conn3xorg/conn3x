@@ -369,8 +369,9 @@ func (in *input) list(key string) []string {
 	in.used[key] = true
 	var out []string
 	if n.Kind == yaml.ScalarNode {
-		// Ansible fills in variables first, then splits at commas.
-		for _, s := range strings.Split(in.render(key, n.Value), ",") {
+		// Ansible fills in variables first, then splits at commas. A comma
+		// inside a mark is HCL's, such as replace's, not the value's.
+		for _, s := range splitOutsideMarks(in.render(key, n.Value)) {
 			if s = strings.TrimSpace(s); s != "" {
 				out = append(out, s)
 			}
@@ -381,6 +382,21 @@ func (in *input) list(key string) []string {
 		out = append(out, in.render(key, scalar(e)))
 	}
 	return out
+}
+
+// splitOutsideMarks splits s at each comma that isn't inside a mark.
+func splitOutsideMarks(s string) []string {
+	var out []string
+	inMark, start := false, 0
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == 0:
+			inMark = !inMark
+		case s[i] == ',' && !inMark:
+			out, start = append(out, s[start:i]), i+1
+		}
+	}
+	return append(out, s[start:])
 }
 
 func (in *input) bool(key string, def bool) bool {
