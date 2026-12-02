@@ -2209,6 +2209,8 @@ func (c *converter) playIssue(body *hclwrite.Body, play string, node *yaml.Node,
 
 // issue records a task for review and leaves it in the output as comments.
 func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, reason string) {
+	// A module's reason may quote an argument holding item or ref marks.
+	reason = marks.ReplaceAllString(reason, "{{ … }}")
 	// Another reason could quote one of the values no_log hides.
 	if c.hidesValues(node) && !strings.HasPrefix(reason, "sets no_log") {
 		reason = noLogReason
