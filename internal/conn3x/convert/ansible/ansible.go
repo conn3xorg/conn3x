@@ -1316,6 +1316,11 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	}
 	if x, ok := c.role.defaultTask(c.file, node); ok {
 		body.AppendNewline()
+		if y := c.role.listDefaults[x].caller; y != "" {
+			comment(body, fmt.Sprintf("Task %q (%s line %d) sets %s to %s when the caller defines it, else to %s from vars/<family>.yml: the steps below use the caller's %s, or the family's list when it's null.", name, c.file, node.Line, x, y, c.role.listDefaults[x].src, y))
+			c.res.Converted++
+			return
+		}
 		comment(body, fmt.Sprintf("Task %q (%s line %d) defaults %s to %s from vars/<family>.yml: it's a variable the caller can set, and the steps below use the family's value when it's null.", name, c.file, node.Line, x, firstOf(c.role.defaultOf[x], c.role.listDefaults[x].src)))
 		c.res.Converted++
 		return

@@ -15,7 +15,7 @@ import (
 // empty and plans clean (#1348).
 func TestGitSubmodules(t *testing.T) {
 	h := startHost(t, "ubuntu2404")
-	h.exec("", "sh", "-c", "apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq -y install git >/dev/null")
+	h.exec("", "sh", "-c", "apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get -qq -y install git >/dev/null")
 	// git refuses file:// submodules by default (CVE-2022-39253); these are
 	// the test's own repositories.
 	h.exec("", "sh", "-c", `set -e

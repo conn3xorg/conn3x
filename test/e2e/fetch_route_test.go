@@ -87,7 +87,7 @@ func TestArchiveStaysInDest(t *testing.T) {
 			if rpmImage(image) {
 				h.exec("", "dnf", "-q", "-y", "install", "unzip")
 			} else {
-				h.exec("", "sh", "-c", "apt-get -qq update && apt-get -qq -y install unzip")
+				h.exec("", "sh", "-c", "apt-get -q update && apt-get -qq -y install unzip")
 			}
 			want := guard()
 			step := func(src, dest, creates string) string {
@@ -145,7 +145,7 @@ func TestGitInAUsersDirectory(t *testing.T) {
 			if rpmImage(image) {
 				h.exec("", "dnf", "-q", "-y", "install", "git-core")
 			} else {
-				h.exec("", "sh", "-c", "apt-get -qq update && apt-get -qq -y install git")
+				h.exec("", "sh", "-c", "apt-get -q update && apt-get -qq -y install git")
 			}
 			commit := strings.TrimSpace(h.exec("", "su", "alice", "-c", `set -e
 cd /home/alice

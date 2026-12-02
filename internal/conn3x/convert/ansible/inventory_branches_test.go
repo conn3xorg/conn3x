@@ -23,6 +23,8 @@ func TestReadInventoryRefuses(t *testing.T) {
 		"range.ini":   {"web[1:x]\n", `line 1: host pattern "web[1:x]"`},
 		"loop.ini":    {"[a:children]\nb\n[b:children]\na\n", "is a child of itself"},
 		"bad.yml":     {"all: [\n", "bad.yml:"},
+		"bad.json":    {"all: [\n", "bad.json:"},
+		"range":       {"all:\n  hosts:\n    'web[3:1]': {}\n", `host pattern "web[3:1]"`},
 		"range.yml":   {"all:\n  hosts:\n    'web[3:1]': {}\n", `host pattern "web[3:1]"`},
 		"child.yml":   {"all:\n  children:\n    web:\n      hosts:\n        'x]': {}\n", "a ] without a ["},
 		"toomany.ini": {"h[0:99][0:999]\n", "it makes more than 10000 hosts"},

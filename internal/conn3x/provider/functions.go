@@ -35,7 +35,7 @@ import (
 var functions = map[string]providers.FunctionSpec{
 	"inventory": {
 		Parameters: []providers.FunctionParameterSpec{
-			{Name: "path", Type: cty.String, Description: "The inventory file, INI or YAML. A relative path is relative to where conn3x runs; start it with path.module to make it relative to the configuration."},
+			{Name: "path", Type: cty.String, Description: "The inventory file (INI, YAML or JSON). A relative path is relative to where conn3x runs; start it with path.module to make it relative to the configuration."},
 			{Name: "group", Type: cty.String, Description: "The group whose hosts to return, with its child groups' hosts, or \"all\"."},
 		},
 		Return:  cty.DynamicPseudoType,

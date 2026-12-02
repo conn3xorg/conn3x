@@ -1,0 +1,60 @@
+{
+ "ansible": "2.22.0",
+ "cases": {
+  "Debian/empty": {
+   "family": "Debian",
+   "files": [],
+   "vars": {
+    "setfactdef_files": []
+   }
+  },
+  "Debian/list": {
+   "family": "Debian",
+   "files": [
+    "c-one",
+    "c-two"
+   ],
+   "vars": {
+    "setfactdef_files": [
+     "c-one",
+     "c-two"
+    ]
+   }
+  },
+  "Debian/unset": {
+   "family": "Debian",
+   "files": [
+    "deb-a",
+    "deb-b"
+   ],
+   "vars": {}
+  },
+  "RedHat/empty": {
+   "family": "RedHat",
+   "files": [],
+   "vars": {
+    "setfactdef_files": []
+   }
+  },
+  "RedHat/list": {
+   "family": "RedHat",
+   "files": [
+    "c-one",
+    "c-two"
+   ],
+   "vars": {
+    "setfactdef_files": [
+     "c-one",
+     "c-two"
+    ]
+   }
+  },
+  "RedHat/unset": {
+   "family": "RedHat",
+   "files": [
+    "rh-a"
+   ],
+   "vars": {}
+  }
+ }
+}
