@@ -16,24 +16,45 @@ func TestReadInventoryRefuses(t *testing.T) {
 		t.Errorf("missing: %v", err)
 	}
 	for name, c := range map[string]struct{ src, want string }{
-		"nul.ini":     {"web1\x00\n", "has a NUL byte"},
-		"vars.ini":    {"[web:vars]\nnovalue\n", "line 2: expected key=value"},
-		"kind.ini":    {"[web:other]\nx\n", `line 2: unknown section kind "other"`},
-		"quote.ini":   {"web1 a='open\n", "line 1:"},
-		"range.ini":   {"web[1:x]\n", `line 1: host pattern "web[1:x]"`},
-		"loop.ini":    {"[a:children]\nb\n[b:children]\na\n", "is a child of itself"},
-		"bad.yml":     {"all: [\n", "bad.yml:"},
-		"bad.json":    {"all: [\n", "bad.json:"},
-		"range":       {"all:\n  hosts:\n    'web[3:1]': {}\n", `host pattern "web[3:1]"`},
-		"range.yml":   {"all:\n  hosts:\n    'web[3:1]': {}\n", `host pattern "web[3:1]"`},
-		"child.yml":   {"all:\n  children:\n    web:\n      hosts:\n        'x]': {}\n", "a ] without a ["},
-		"toomany.ini": {"h[0:99][0:999]\n", "it makes more than 10000 hosts"},
+		"nul.ini":       {"web1\x00\n", "has a NUL byte"},
+		"vars.ini":      {"[web:vars]\nnovalue\n", "line 2: expected key=value"},
+		"kind.ini":      {"[web:other]\nx\n", `line 2: unknown section kind "other"`},
+		"quote.ini":     {"web1 a='open\n", "line 1:"},
+		"range.ini":     {"web[1:x]\n", `line 1: host pattern "web[1:x]"`},
+		"loop.ini":      {"[a:children]\nb\n[b:children]\na\n", "is a child of itself"},
+		"bad.yml":       {"all: [\n", "bad.yml:"},
+		"bad.json":      {"all: [\n", "bad.json:"},
+		"range":         {"all:\n  hosts:\n    'web[3:1]': {}\n", `host pattern "web[3:1]"`},
+		"range.yml":     {"all:\n  hosts:\n    'web[3:1]': {}\n", `host pattern "web[3:1]"`},
+		"child.yml":     {"all:\n  children:\n    web:\n      hosts:\n        'x]': {}\n", "a ] without a ["},
+		"toomany.ini":   {"h[0:99][0:999]\n", "it makes more than 10000 hosts"},
+		"varsgroup.ini": {"[web]\nweb1\n\n[wbe:vars]\nhttp_port=8080\n", `line 4: [wbe:vars] is for group "wbe", which the file doesn't define`},
+		"child.ini":     {"[web]\nweb1\n\n[prod:children]\nweb\ndbs\n", `line 6: [prod:children] names group "dbs", which the file doesn't define`},
 	} {
 		p := filepath.Join(t.TempDir(), name)
 		writeFile(t, p, c.src)
 		if _, err := ReadInventory(p); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
+	}
+}
+
+// A group counts as defined by a [name] or [name:children] section
+// anywhere in the file, as Ansible reads it: before or after the [name:vars]
+// section, or the [x:children] section that names it. all and ungrouped
+// always exist.
+func TestReadInventoryGroupsDefinedLater(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "hosts.ini")
+	writeFile(t, p, "[all:vars]\nregion=eu\n\n[web:vars]\nhttp_port=8080\n\n[prod:children]\nweb\nedge\n\n[web]\nweb1\n\n[edge:children]\nweb\n")
+	inv, err := ReadInventory(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := inv.Group("web").Vars("web1"); got["http_port"] != "8080" || got["region"] != "eu" {
+		t.Errorf("web1 vars %v", got)
+	}
+	if got := inv.Group("prod").Names(); !slices.Equal(got, []string{"web1"}) {
+		t.Errorf("prod %v", got)
 	}
 }
 

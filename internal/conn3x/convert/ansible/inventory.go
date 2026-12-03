@@ -270,6 +270,16 @@ func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 
 func (inv *Inventory) readINI(src string) error {
 	section, kind := "ungrouped", ""
+	// As Ansible's ini plugin does, a group is defined by a [name] or
+	// [name:children] section anywhere in the file, and a [name:vars]
+	// section or a child named for a group the file never defines is an
+	// error once the whole file is read.
+	defined := map[string]bool{"all": true, "ungrouped": true}
+	type groupRef struct {
+		line         int
+		group, error string
+	}
+	var refs []groupRef
 	sc := bufio.NewScanner(strings.NewReader(src))
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
@@ -279,6 +289,12 @@ func (inv *Inventory) readINI(src string) error {
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			section, kind, _ = strings.Cut(strings.Trim(line, "[]"), ":")
 			inv.group(section)
+			switch kind {
+			case "", "children":
+				defined[section] = true
+			case "vars":
+				refs = append(refs, groupRef{n, section, fmt.Sprintf("[%s:vars] is for group %q, which the file doesn't define", section, section)})
+			}
 			continue
 		}
 		fields := strings.Fields(line)
@@ -292,6 +308,7 @@ func (inv *Inventory) readINI(src string) error {
 		case "children":
 			inv.group(section).children = append(inv.group(section).children, fields[0])
 			inv.group(fields[0])
+			refs = append(refs, groupRef{n, fields[0], fmt.Sprintf("[%s:children] names group %q, which the file doesn't define", section, fields[0])})
 		case "":
 			// A host line splits as a shell would, as Ansible's shlex does,
 			// so a quoted value keeps its spaces:
@@ -316,7 +333,15 @@ func (inv *Inventory) readINI(src string) error {
 			return fmt.Errorf("line %d: unknown section kind %q", n, kind)
 		}
 	}
-	return sc.Err()
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	for _, r := range refs {
+		if !defined[r.group] {
+			return fmt.Errorf("line %d: %s", r.line, r.error)
+		}
+	}
+	return nil
 }
 
 func unquote(s string) string { return strings.Trim(s, `"'`) }
