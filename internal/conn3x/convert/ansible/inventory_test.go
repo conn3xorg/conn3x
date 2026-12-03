@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -163,6 +164,68 @@ func TestInventoryHostRanges(t *testing.T) {
 	}
 	if got := inv.Group("web").Names(); strings.Join(got, ",") != "web1,web2" || inv.Group("web").Vars("web2")["ansible_user"] != "deploy" {
 		t.Errorf("web = %v", got)
+	}
+}
+
+// A host pattern's :port sets the host's ansible_port, as Ansible's
+// parse_address reads it, in an INI inventory and in a YAML one. The line's
+// own ansible_port wins.
+func TestInventoryHostPort(t *testing.T) {
+	want := map[string]string{ // host: ansible_port
+		"web2":        "2222",
+		"192.0.2.5":   "2222",
+		"app01":       "2222",
+		"app02":       "2222",
+		"app03":       "2222",
+		"2001:db8::1": "",
+		"2001:db8::2": "2222",
+		"web4:abc":    "",
+		"web3":        "22",
+	}
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "hosts.ini"), `[web]
+web2:2222 ansible_host=192.0.2.2
+192.0.2.5:2222
+app[01:03]:2222
+2001:db8::1
+[2001:db8::2]:2222
+web4:abc
+web3:2222 ansible_port=22
+`)
+	writeFile(t, filepath.Join(dir, "hosts.yml"), `all:
+  children:
+    web:
+      hosts:
+        "web2:2222": { ansible_host: 192.0.2.2 }
+        "192.0.2.5:2222": {}
+        "app[01:03]:2222": {}
+        "2001:db8::1": {}
+        "[2001:db8::2]:2222": {}
+        "web4:abc": {}
+        "web3:2222": { ansible_port: 22 }
+`)
+	for _, file := range []string{"hosts.ini", "hosts.yml"} {
+		inv, err := ReadInventory(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		web := inv.Group("web")
+		names := web.Names()
+		if len(names) != len(want) {
+			t.Errorf("%s: hosts %v, want %d", file, names, len(want))
+		}
+		for host, port := range want {
+			if !slices.Contains(names, host) {
+				t.Errorf("%s: no host %q in %v", file, host, names)
+				continue
+			}
+			if got := web.Vars(host)["ansible_port"]; got != port {
+				t.Errorf("%s: %s ansible_port = %q, want %q", file, host, got, port)
+			}
+		}
+		if got := web.Vars("web2")["ansible_host"]; got != "192.0.2.2" {
+			t.Errorf("%s: web2 ansible_host = %q", file, got)
+		}
 	}
 }
 

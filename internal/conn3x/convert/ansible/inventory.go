@@ -6,6 +6,7 @@ package ansible
 import (
 	"bufio"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -177,6 +178,7 @@ func (inv *Inventory) group(name string) *groupDef {
 }
 
 func (inv *Inventory) addHost(group, pattern string, vars map[string]string) error {
+	pattern, port := splitHostPort(pattern)
 	names, err := expandRange(pattern)
 	if err != nil {
 		return fmt.Errorf("host pattern %q: %w", pattern, err)
@@ -190,11 +192,55 @@ func (inv *Inventory) addHost(group, pattern string, vars map[string]string) err
 			inv.hostVars[name] = hv
 			inv.order = append(inv.order, name)
 		}
+		// As Ansible's _populate_host_vars does, the port from the pattern
+		// is set first and the line's own variables after it.
+		if port != "" {
+			hv["ansible_port"] = port
+		}
 		for k, v := range vars {
 			hv[k] = v
 		}
 	}
 	return nil
+}
+
+// splitHostPort splits a port off a host pattern as Ansible's parse_address
+// does with allow_ranges: web2:2222 and web[01:03]:2222 have port 2222, and
+// [2001:db8::1]:2222 is the IPv6 address with port 2222. A bare IPv6
+// address, a : inside a range and a port that isn't digits (web2:abc) stay
+// part of the name.
+func splitHostPort(pattern string) (name, port string) {
+	i := strings.LastIndex(pattern, ":")
+	if i < 0 || i == len(pattern)-1 {
+		return pattern, ""
+	}
+	rest, digits := pattern[:i], pattern[i+1:]
+	if strings.Trim(digits, "0123456789") != "" {
+		return pattern, ""
+	}
+	if inner, ok := strings.CutPrefix(rest, "["); ok && strings.HasSuffix(inner, "]") {
+		addr := strings.TrimSuffix(inner, "]")
+		if ip := net.ParseIP(addr); ip != nil && strings.Contains(addr, ":") {
+			return addr, digits
+		}
+	}
+	depth := 0
+	for _, r := range rest {
+		switch r {
+		case '[':
+			depth++
+		case ']':
+			depth--
+		case ':':
+			if depth == 0 {
+				return pattern, ""
+			}
+		}
+	}
+	if rest == "" {
+		return pattern, ""
+	}
+	return rest, digits
 }
 
 // maxRange is how many hosts one pattern may expand to.
