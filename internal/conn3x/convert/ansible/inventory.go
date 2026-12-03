@@ -56,7 +56,7 @@ func ReadInventory(path string) (*Inventory, error) {
 	dir := filepath.Dir(path)
 	if info.IsDir() {
 		dir = path
-		err = inv.readDir(path)
+		err = inv.readDir(path, map[string]bool{})
 	} else {
 		err = inv.readFile(path)
 	}
@@ -83,9 +83,19 @@ func ReadInventory(path string) (*Inventory, error) {
 var inventoryIgnoredExts = []string{".pyc", ".pyo", ".swp", ".bak", "~", ".rpm", ".md", ".txt", ".rst", ".orig", ".cfg", ".retry"}
 
 // readDir reads each inventory file under dir into inv, as Ansible's
-// inventory manager walks a directory source: sorted, recursing, and
-// passing over what it always ignores.
-func (inv *Inventory) readDir(dir string) error {
+// inventory manager walks a directory source: sorted, recursing, following
+// links as os.path.isdir does, and passing over what it always ignores.
+// seen holds the real paths of the directories read so far, so a link back
+// up the tree is read once rather than forever.
+func (inv *Inventory) readDir(dir string, seen map[string]bool) error {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	if seen[real] {
+		return nil
+	}
+	seen[real] = true
 	entries, err := os.ReadDir(dir) // sorted by name, as Ansible sorts
 	if err != nil {
 		return err
@@ -97,8 +107,15 @@ func (inv *Inventory) readDir(dir string) error {
 			continue
 		}
 		p := filepath.Join(dir, name)
-		if e.IsDir() {
-			err = inv.readDir(p)
+		isDir := e.IsDir()
+		if e.Type()&os.ModeSymlink != 0 {
+			// A linked shared directory, such as inv/prod/common -> ../common.
+			if st, err := os.Stat(p); err == nil {
+				isDir = st.IsDir()
+			}
+		}
+		if isDir {
+			err = inv.readDir(p, seen)
 		} else {
 			err = inv.readFile(p)
 		}
@@ -138,6 +155,12 @@ func (inv *Inventory) readFile(path string) error {
 		err = inv.readINI(string(src))
 	}
 	if err != nil {
+		// Ansible runs an executable file as an inventory script, and only
+		// reads it as INI or YAML when that fails. Conn3x doesn't run it, so
+		// say why a script didn't read rather than only how it didn't parse.
+		if st, serr := os.Stat(path); strings.HasPrefix(string(src), "#!") || (serr == nil && st.Mode()&0o111 != 0) {
+			return fmt.Errorf("%s looks like an executable inventory script, which Conn3x can't run; list the hosts in an INI or YAML file instead (reading it as one: %w)", path, err)
+		}
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil

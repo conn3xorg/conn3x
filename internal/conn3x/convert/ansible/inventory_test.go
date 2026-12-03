@@ -446,3 +446,38 @@ func TestReadInventoryDirectory(t *testing.T) {
 		t.Errorf("bad file: %v", err)
 	}
 }
+
+// A linked directory is read, as Ansible's os.path.isdir follows it, and
+// a link back up the tree is read once rather than forever. An executable
+// INI file still reads, as Ansible falls back to INI when running it fails,
+// but a script that isn't INI says it's a script (#1739 review).
+func TestReadInventoryDirectoryLinksAndScripts(t *testing.T) {
+	root := t.TempDir()
+	env, shared := filepath.Join(root, "env"), filepath.Join(root, "shared")
+	for _, d := range []string{env, shared} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(env, "a.ini"), "[web]\nweb1\n")
+	if err := os.Chmod(filepath.Join(env, "a.ini"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(shared, "s.ini"), "[db]\ndb1\n")
+	for link, target := range map[string]string{filepath.Join(env, "common"): "../shared", filepath.Join(shared, "loop"): ".."} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Skip("can't make links here:", err)
+		}
+	}
+	inv, err := ReadInventory(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := inv.Group("all").Names(); !reflect.DeepEqual(got, []string{"db1", "web1"}) {
+		t.Errorf("all = %v", got)
+	}
+	writeFile(t, filepath.Join(env, "ec2.py"), "#!/usr/bin/env python3\nimport json\n")
+	if _, err := ReadInventory(env); err == nil || !strings.Contains(err.Error(), "ec2.py looks like an executable inventory script") {
+		t.Errorf("script: %v", err)
+	}
+}
