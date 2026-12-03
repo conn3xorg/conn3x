@@ -34,6 +34,7 @@ import (
 
 type runOptions struct {
 	inventory, circuits, module, task, plan, args, user, keyFile, knownHosts, batchSize string
+	becomePasswordFile                                                                  string
 	port, forks, maxFailures                                                            int
 	become, check, json, listHosts                                                      bool
 	pattern                                                                             string
@@ -105,6 +106,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
+	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
 	c.CommandLine.BoolVar(&o.check, "check", false, "Say what would change, and change nothing.")
 	c.CommandLine.BoolVar(&o.json, "json", false, "Print one JSON object per host instead of lines for people.")
 	c.CommandLine.BoolVar(&o.listHosts, "list-hosts", false, "Print the hosts the pattern matches, or with -plan each run's hosts, and run nothing. With -json, a JSON array of names.")
@@ -512,6 +514,9 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	}
 	if o.become {
 		ssh["become"] = cty.True
+	}
+	if o.becomePasswordFile != "" {
+		ssh["become_password_file"] = cty.StringVal(o.becomePasswordFile)
 	}
 	return ssh
 }

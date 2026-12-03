@@ -47,3 +47,26 @@ func TestRunAnsibleSSHAliases(t *testing.T) {
 		t.Errorf("-user with no inventory user: %#v", got)
 	}
 }
+
+// -become-password-file gives sudo its password, as a circuit's
+// become_password_file does, on the SSH path only: a container or the
+// controller has no sudo to ask.
+func TestRunBecomePasswordFile(t *testing.T) {
+	o := runOptions{become: true, becomePasswordFile: "/run/secrets/sudo"}
+	ssh := o.sshFor("web1", map[string]string{"ansible_host": "192.0.2.1"})
+	if ssh["become"] != cty.True || ssh["become_password_file"] != cty.StringVal("/run/secrets/sudo") {
+		t.Errorf("-become with -become-password-file: %v", ssh)
+	}
+	ssh = (runOptions{becomePasswordFile: "/run/secrets/sudo"}).sshFor("web1", map[string]string{"ansible_become": "true"})
+	if ssh["become"] != cty.True || ssh["become_password_file"] != cty.StringVal("/run/secrets/sudo") {
+		t.Errorf("ansible_become with -become-password-file: %v", ssh)
+	}
+	if _, ok := (runOptions{become: true}).sshFor("web1", nil)["become_password_file"]; ok {
+		t.Error("become_password_file set without the flag")
+	}
+	for _, vars := range []map[string]string{{"ansible_connection": "docker"}, {"ansible_connection": "local"}} {
+		if _, ok := o.sshFor("web1", vars)["become_password_file"]; ok {
+			t.Errorf("%v: become_password_file set off the SSH path", vars)
+		}
+	}
+}
