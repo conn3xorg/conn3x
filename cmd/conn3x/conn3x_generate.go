@@ -321,6 +321,14 @@ func runGenerateStep(ctx context.Context, o generateOptions, stdout, stderr io.W
 		case !ok:
 			return fail("%q isn't NAME=VALUE", arg)
 		case attr == nil || (attr.Computed && !attr.Optional):
+			// Suggest only the names generate would take, so a typo isn't
+			// pointed at an argument that is refused next.
+			names := slices.DeleteFunc(runArgNames(block), func(n string) bool {
+				return generateSkip[n] || importid.LeftOut(n)
+			})
+			if suggestion := didyoumean.NameSuggestion(name, names); suggestion != "" {
+				return fail("%s has no argument %q; did you mean %q?", o.module, name, suggestion)
+			}
 			return fail("%s has no argument %q", o.module, name)
 		case generateSkip[name] || importid.LeftOut(name):
 			return fail("%s isn't read from the host, so generate doesn't take it", name)

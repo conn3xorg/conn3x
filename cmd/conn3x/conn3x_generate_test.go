@@ -105,6 +105,7 @@ func TestGenerateRefusesBeforeReadingTheHost(t *testing.T) {
 		`did you mean "package"?`:      {host: "h", module: "pakage"},
 		"-write-only is for file":      {host: "h", module: "package", writeOnly: true, args: []string{"name=x"}},
 		`file has no argument "nope"`:  {host: "h", module: "file", args: []string{"nope=1"}},
+		`did you mean "name"?`:         {host: "h", module: "service", args: []string{"nme=nginx"}},
 		"content isn't read":           {host: "h", module: "file", args: []string{"content=x"}},
 		`"path" isn't NAME=VALUE`:      {host: "h", module: "file", args: []string{"path"}},
 		"doesn't read Windows hosts":   {host: "h", module: "windows_service", args: []string{"name=Spooler"}},
@@ -115,6 +116,13 @@ func TestGenerateRefusesBeforeReadingTheHost(t *testing.T) {
 		if code := runGenerateStep(context.Background(), o, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), want) {
 			t.Errorf("%+v: exit %d, %q, want %q", o, code, errOut.String(), want)
 		}
+	}
+	// A typo is never pointed at an argument generate refuses next:
+	// content is read from the host, so contnt gets no suggestion.
+	var out0, errOut0 bytes.Buffer
+	runGenerateStep(context.Background(), generateOptions{host: "h", module: "file", args: []string{"contnt=x"}}, &out0, &errOut0)
+	if msg := errOut0.String(); !strings.Contains(msg, `file has no argument "contnt"`) || strings.Contains(msg, "did you mean") {
+		t.Errorf("contnt: %q", msg)
 	}
 	// A module that's not close to any lists the ones generate step takes,
 	// leaving out the Windows ones it refuses anyway.
