@@ -54,7 +54,7 @@ var (
 // all share its file, which expand as before.
 func (c *converter) conditionalFacts(flat []taskAt, vars map[string]string) {
 	r := c.role
-	r.condFacts, r.factPassed, r.factWhy, r.factSameFile = map[string][]factSet{}, map[string]int{}, map[string]string{}, map[string]bool{}
+	r.condFacts, r.factPassed, r.factWhy, r.factSameFile, r.factWhen = map[string][]factSet{}, map[string]int{}, map[string]string{}, map[string]bool{}, map[string]*yaml.Node{}
 	registered := map[string]bool{}
 	for _, t := range flat {
 		if reg := scalar(mapping(t.node)["register"]); reg != "" {
@@ -167,6 +167,7 @@ func (c *converter) conditionalFacts(flat []taskAt, vars map[string]string) {
 	byName := map[string][]factSet{}
 	nameWhy := map[string]string{}
 	taskNames := map[string][]string{}
+	whenWhy, whenOf := map[string]string{}, map[string]*yaml.Node{}
 	for _, s := range sets {
 		key := taskKey(s.ta.file, s.ta.node)
 		if _, ok := r.defaultTasks[key]; ok {
@@ -214,6 +215,7 @@ func (c *converter) conditionalFacts(flat []taskAt, vars map[string]string) {
 					if why := r.whenWhy(cn); why != "" {
 						taskWhy = fmt.Sprintf("sets %s only where its when holds, which %s", joinAnd(sortedKeys(s.args)), why)
 					}
+					whenWhy[key], whenOf[key] = taskWhy, cn
 					break
 				}
 				parts = append(parts, "("+e+")")
@@ -281,6 +283,9 @@ func (c *converter) conditionalFacts(flat []taskAt, vars map[string]string) {
 			if why := nameWhy[x]; why != "" {
 				if why != "-" {
 					r.factWhy[key] = why
+				}
+				if why == whenWhy[key] {
+					r.factWhen[key] = whenOf[key]
 				}
 				break
 			}
@@ -564,12 +569,49 @@ func (in *input) factRef(key, name, mark, local string, lits []string, inPath bo
 	return refMark(strings.TrimPrefix(mark, "?"))
 }
 
-// setFactWhy is why the set_fact node stays for review, or "".
+// setFactWhy is why the set_fact node stays for review, or "". A reason
+// from its own when is worked out again here, where the probes are known:
+// conditionalFacts runs before steps finds them.
 func (r *role) setFactWhy(file string, node *yaml.Node) string {
 	if r == nil {
 		return ""
 	}
-	return r.factWhy[taskKey(file, node)]
+	key := taskKey(file, node)
+	cn := r.factWhen[key]
+	if cn == nil {
+		return r.factWhy[key]
+	}
+	_, args := moduleOf(mapping(node))
+	delete(args, "_raw")
+	delete(args, "cacheable")
+	xs := joinAnd(sortedKeys(args))
+	r.selfFact = key // as conditionalFacts read it
+	why := r.whenWhy(cn)
+	r.selfFact = ""
+	if why != "" {
+		return fmt.Sprintf("sets %s only where its when holds, which %s", xs, why)
+	}
+	cond, _ := squash(cn.Value)
+	for _, a := range whenAtoms(cond) {
+		for _, m := range nameRead.FindAllStringSubmatch(quotedText.ReplaceAllString(a, `""`), -1) {
+			p := r.probes[m[1]]
+			if p == nil {
+				continue
+			}
+			at := m[1]
+			if sets := r.setters[m[1]]; len(sets) > 0 {
+				at += ", the result of the probe at " + strings.TrimSuffix(sets[0].where, ", register")
+			}
+			if r.stale(m[1]) {
+				return fmt.Sprintf("sets %s only where its when holds, which reads %s; a task after that probe registers %s again, and the converter reads a registered result in a when only from a probe: a stat, or a command with changed_when: false", xs, strings.Replace(at, ", the result of", ", not the result of", 1), m[1])
+			}
+			if p.late {
+				return fmt.Sprintf("sets %s only where its when holds, which reads %s: that probe runs during the apply, and a set_fact the converter keeps picks its value when Conn3x plans, so only a step's when or only_if can test that probe", xs, at)
+			}
+			return fmt.Sprintf("sets %s only where its when holds, which reads %s, and the converter reads a probe's result only in a step's when, not in a set_fact's yet", xs, at)
+		}
+	}
+	return r.factWhy[key]
 }
 
 // factNote says what the set_fact of xs became, for its comment.

@@ -1,0 +1,33 @@
+#!/bin/sh
+# Copyright (c) The Conn3x Authors
+# SPDX-License-Identifier: MPL-2.0
+#
+# Stands in for apt-get on the ubuntu2404 e2e host, ahead of /usr/bin in
+# PATH, so the image build, the tests' own installs and Conn3x's package
+# step all go through it (#1661). Only update is changed: when it fails,
+# the sources move to the next mirror in /etc/apt/conn3x-mirrors.txt and
+# it runs again, once per mirror. Every other command passes straight
+# through, and so does update where the list is missing (arm64).
+case " $* " in
+*" update "*) ;;
+*) exec /usr/bin/apt-get "$@" ;;
+esac
+list=/etc/apt/conn3x-mirrors.txt
+src=/etc/apt/sources.list.d/ubuntu.sources
+[ -r "$list" ] || exec /usr/bin/apt-get "$@"
+n=$(wc -l <"$list")
+while :; do
+	# By default a timeout or a refused connection is only a warning, and
+	# update exits 0 with old lists or none. "any" makes it fail.
+	/usr/bin/apt-get -o APT::Update::Error-Mode=any "$@" && exit 0
+	status=$?
+	n=$((n - 1))
+	[ "$n" -gt 0 ] || exit "$status"
+	cur=$(sed -n 's/^URIs: //p' "$src" | head -n 1)
+	grep -qxF "$cur" "$list" || exit "$status"
+	# The line after the current one, wrapping round to the first.
+	next=$(grep -A1 -xF "$cur" "$list" | sed -n 2p)
+	[ -n "$next" ] || next=$(head -n 1 "$list")
+	echo "apt-get update failed against $cur, switching to $next" >&2
+	sed -i "s#^URIs: .*#URIs: $next#" "$src"
+done

@@ -5,23 +5,22 @@ FROM docker.io/library/ubuntu:24.04
 # holding apt, and the test that called it, until the test's own timeout.
 RUN printf 'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire::Retries "3";\n' > /etc/apt/apt.conf.d/80conn3x-e2e-timeouts
 
-# amd64 images fetch through apt's mirror method from a list of three
-# mirrors run by three different hosts. When one fails a file, whether it
-# times out, refuses or answers a 4xx, apt moves on to the next one for
-# that file. Two hosts weren't enough: on 1 Dec, IPv4 to both
-# archive.ubuntu.com and mirrors.edge.kernel.org timed out for minutes from
-# the runner (IPv6 has no route there, but that fails at once), and the
-# old two-URI line failed TestACL and others. With no priority tags, apt
-# picks a mirror at random for each file (apt-transport-mirror(1),
-# "Fallback order for mirrors"), so the list order doesn't matter, and a
-# dead mirror costs one timeout and the retry delays, about 30s, not 30s
-# a file. A 403 from Azure's mirror (20 Nov, #1153) falls through, not
-# failing apt-get update. The security pocket has its own list, with
-# security.ubuntu.com in it. arm64 images use ports.ubuntu.com, which
-# this leaves alone.
-# A mirror can still answer an error, a 520 from archive.ubuntu.com on
-# 20 Nov, and apt-get update then fails as a whole, so it's tried up to
-# five times, as the package step does (#1154).
+# amd64 images fetch from one mirror at a time, from a list of three run
+# by three different hosts: Azure's, on the runners' own network, then
+# Canonical's, then kernel.org's. Both pockets, security included, use the
+# same one. The apt-get below stands in for /usr/bin/apt-get: when update
+# fails against a mirror, it moves the sources to the next one and runs
+# again. The switch sticks, so later installs use the mirror that worked.
+# Two hosts weren't enough: on 1 Dec, IPv4 to both archive.ubuntu.com and
+# mirrors.edge.kernel.org timed out for minutes from the runner, and on
+# 20 Nov Azure's mirror answered a 403 (#1153).
+# apt's own mirror+file: method handled a dead mirror inside one apt-get,
+# but with it apt-get spun on the CPU for minutes once its download
+# methods had exited, mid-install (#1661). Debian, Rocky and Fedora never
+# used it and never hung that way. arm64 images use ports.ubuntu.com,
+# which this leaves alone, and the wrapper passes straight through there.
+# All three can still fail at once for a moment, so the image's update
+# is tried up to five times, as the package step does (#1154).
 #
 # The base image lags the archive. An upgrade during an apply that brings a
 # new libc6, as installing postgresql-18 from pgdg does through locales,
@@ -29,11 +28,11 @@ RUN printf 'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire
 # still waiting on a job ("D-Bus connection terminated", circuit-litellm's
 # ubuntu2404 e2e, 20 Nov). So the image is brought up to date first, as a
 # patched host is.
-RUN printf 'http://azure.archive.ubuntu.com/ubuntu/\nhttp://archive.ubuntu.com/ubuntu/\nhttp://mirrors.edge.kernel.org/ubuntu/\n' > /etc/apt/conn3x-mirrors.txt \
- && printf 'http://security.ubuntu.com/ubuntu/\nhttp://azure.archive.ubuntu.com/ubuntu/\nhttp://mirrors.edge.kernel.org/ubuntu/\n' > /etc/apt/conn3x-security-mirrors.txt \
- && sed -i -e 's#^URIs: http://archive.ubuntu.com/ubuntu/$#URIs: mirror+file:/etc/apt/conn3x-mirrors.txt#' \
-           -e 's#^URIs: http://security.ubuntu.com/ubuntu/$#URIs: mirror+file:/etc/apt/conn3x-security-mirrors.txt#' \
-           /etc/apt/sources.list.d/ubuntu.sources \
+COPY --chmod=0755 apt-get /usr/local/bin/apt-get
+RUN if grep -q '^URIs: http://archive.ubuntu.com/ubuntu/$' /etc/apt/sources.list.d/ubuntu.sources; then \
+      printf 'http://azure.archive.ubuntu.com/ubuntu/\nhttp://archive.ubuntu.com/ubuntu/\nhttp://mirrors.edge.kernel.org/ubuntu/\n' > /etc/apt/conn3x-mirrors.txt \
+      && sed -i 's#^URIs: .*#URIs: http://azure.archive.ubuntu.com/ubuntu/#' /etc/apt/sources.list.d/ubuntu.sources; \
+    fi \
  && { for wait in 1 2 4 8 -; do apt-get update && break; [ "$wait" = - ] && exit 100; sleep "$wait"; done; } \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv dbus openssh-server sudo ca-certificates \

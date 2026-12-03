@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/opentofu/opentofu/internal/configs"
 )
 
 // Each mistake on the command line is refused with exit 1, before any host
@@ -43,10 +45,16 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		"-a: \"x\" isn't NAME=VALUE":         {inventory: inv, task: task, args: "x", pattern: "all"},
 		"missing.task.hcl":                   {inventory: inv, task: filepath.Join(dir, "missing.task.hcl"), pattern: "all"},
 		"\"nope\" isn't a module":            {inventory: inv, module: "nope", args: "x=1", pattern: "all"},
+		"conn3x run, it's -m package":        {inventory: inv, module: "ansible.builtin.apt", args: "name=htop", pattern: "all"},
+		"conn3x run, it's -m facts":          {inventory: inv, module: "ansible.legacy.setup", pattern: "all"},
+		"-m service, with its own arguments": {inventory: inv, module: "ansible.builtin.service", args: "name=nginx", pattern: "all"},
+		"-m command, with its own arguments": {inventory: inv, module: "ansible.builtin.command", args: "uptime", pattern: "all"},
+		"\"community.general.apt\" isn't":    {inventory: inv, module: "community.general.apt", args: "name=htop", pattern: "all"},
 		"did you mean \"package\"":           {inventory: inv, module: "pacakge", args: "name=htop", pattern: "all"},
 		"only runs in a circuit":             {inventory: inv, module: "eos_vlan", args: "vlan_id=10", pattern: "all"},
 		"service has no argument":            {inventory: inv, module: "service", args: "colour=red", pattern: "all"},
 		"isn't a number from 1 to 65535":     {inventory: "web1:ssh,", args: "true", pattern: "all"},
+		"has no user to log in as":           {inventory: inv, args: "true", pattern: "all"},
 		"did you mean \"name\"":              {inventory: inv, module: "package", args: "nme=htop", pattern: "all"},
 		"isn't a directory":                  {circuits: notDir, args: "uptime", pattern: "all"},
 		"missing.ini":                        {inventory: filepath.Join(dir, "missing.ini"), args: "uptime", pattern: "all"},
@@ -143,7 +151,7 @@ func TestRunPlanStopsAtAFailedRun(t *testing.T) {
 	plan := write("p.plan.hcl", "plan \"p\" {\n  run \"a\" {\n    task  = \"t.task.hcl\"\n    hosts = \"all\"\n  }\n  run \"b\" {\n    task  = \"t.task.hcl\"\n    hosts = \"all\"\n  }\n}\n")
 	known := filepath.Join(dir, "known_hosts") // not there, so the host fails before it's dialed
 	var out, errOut bytes.Buffer
-	if code := runRun(context.Background(), runOptions{inventory: inv, plan: plan, pattern: "all", json: true, forks: 1, knownHosts: known}, &out, &errOut); code != 2 {
+	if code := runRun(context.Background(), runOptions{inventory: inv, plan: plan, pattern: "all", json: true, forks: 1, user: "u", knownHosts: known}, &out, &errOut); code != 2 {
 		t.Fatalf("exit %d, out %q, err %q", code, out.String(), errOut.String())
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -153,5 +161,30 @@ func TestRunPlanStopsAtAFailedRun(t *testing.T) {
 	}
 	if first["run"] != "a" || first["status"] != "failed" || last["run"] != "b" || last["status"] != "skipped" {
 		t.Errorf("lines %v, %v", first, last)
+	}
+}
+
+// The circuit-only EOS modules are never suggested, by name or for an
+// ansible.builtin. name, since conn3x run would refuse them right after.
+func TestRunSuggestsNoCircuitOnlyModule(t *testing.T) {
+	inv := filepath.Join(t.TempDir(), "inventory.ini")
+	if err := os.WriteFile(inv, []byte("web1 ansible_host=127.0.0.1 ansible_user=u\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for module, want := range map[string]string{
+		"eos_vlna":                 `"eos_vlna" isn't a module conn3x run can run; -m takes the step modules`,
+		"ansible.builtin.eos_vlan": `"ansible.builtin.eos_vlan" isn't a module conn3x run can run; -m takes the step modules`,
+		"servce":                   `did you mean "service"?`,
+	} {
+		var out, errOut bytes.Buffer
+		o := runOptions{inventory: inv, module: module, args: "name=x", pattern: "all"}
+		if code := runRun(context.Background(), o, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), want) {
+			t.Errorf("-m %s: exit %d, %q, want %q", module, code, errOut.String(), want)
+		}
+	}
+	for _, name := range runnableModules() {
+		if typ := configs.Conn3xStepModules()[name]; strings.HasPrefix(typ, "conn3x_eos_") {
+			t.Errorf("%s (%s) is circuit-only but offered as a suggestion", name, typ)
+		}
 	}
 }

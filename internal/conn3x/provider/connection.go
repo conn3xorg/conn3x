@@ -468,7 +468,7 @@ func dialPooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*ho
 	if file := stringOr(conn.GetAttr("become_password_file"), ""); useSudo && file != "" {
 		raw, err := os.ReadFile(expandHome(file))
 		if err != nil {
-			return nil, fmt.Errorf("reading become_password_file: %w", err)
+			return nil, fmt.Errorf("reading become_password_file or -become-password-file: %w", err)
 		}
 		password = []byte(strings.TrimRight(string(raw), "\r\n"))
 	}

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -34,6 +33,7 @@ import (
 
 type runOptions struct {
 	inventory, circuits, module, task, plan, args, user, keyFile, knownHosts, batchSize string
+	becomePasswordFile                                                                  string
 	port, forks, maxFailures                                                            int
 	become, check, json, listHosts                                                      bool
 	pattern                                                                             string
@@ -105,6 +105,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
+	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
 	c.CommandLine.BoolVar(&o.check, "check", false, "Say what would change, and change nothing.")
 	c.CommandLine.BoolVar(&o.json, "json", false, "Print one JSON object per host instead of lines for people.")
 	c.CommandLine.BoolVar(&o.listHosts, "list-hosts", false, "Print the hosts the pattern matches, or with -plan each run's hosts, and run nothing. With -json, a JSON array of names.")
@@ -199,8 +200,17 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 			if hint, ok := ansibleModuleHints[module]; ok {
 				return fail("%q is Ansible's name; in conn3x run, %s", module, hint)
 			}
-			names := append(slices.Sorted(maps.Keys(configs.Conn3xStepModules())), "facts")
-			if suggestion := didyoumean.NameSuggestion(module, names); suggestion != "" {
+			// ansible.builtin.apt and friends: answer with the short name, but
+			// don't run it, since the arguments differ (see ansibleModuleHints).
+			if short, ok := ansibleBuiltinName(module); ok {
+				if hint, ok := ansibleModuleHints[short]; ok {
+					return fail("%q is Ansible's name; in conn3x run, %s", module, hint)
+				}
+				if slices.Contains(runnableModules(), short) {
+					return fail("%q is Ansible's name; in conn3x run, it's -m %s, with its own arguments", module, short)
+				}
+			}
+			if suggestion := didyoumean.NameSuggestion(module, runnableModules()); suggestion != "" {
 				return fail("%q isn't a module conn3x run can run; did you mean %q?", module, suggestion)
 			}
 			return fail("%q isn't a module conn3x run can run; -m takes the step modules listed under Modules at https://docs.conn3x.org", module)
@@ -275,9 +285,11 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 			return fail("host %s uses ansible_connection=local, which conn3x run runs as you, on this machine, so it can't become root; leave it out of the pattern, or give it an address and a user", h)
 		}
 	}
+	// Hosts run in inventory order, as Ansible runs them, so -batch-size's
+	// first batch is the hosts the file names first.
 	hostsFor := func(p *hostpattern.Pattern) []*runHost {
 		var hosts []*runHost
-		for _, h := range all.Names() {
+		for _, h := range inv.Ordered("all") {
 			if pattern.MatchIn(h, groups[h]) && (p == nil || p.MatchIn(h, groups[h])) {
 				hosts = append(hosts, &runHost{name: h, ssh: o.sshFor(h, all.Vars(h)), vars: all.Vars(h)})
 			}
@@ -294,6 +306,9 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 	}
 	if len(hosts) == 0 {
 		return fail("%q matches no host in %s", o.pattern, source)
+	}
+	if name := hostWithoutUser(hosts); name != "" {
+		return fail("host %s has no user to log in as: set ansible_user in the inventory, or pass -user", name)
 	}
 	o.runOn(ctx, hosts, task, params, typ, args)
 	return o.report(stdout, "", hosts, task != nil)
@@ -511,6 +526,21 @@ func inventoryHostList(inventory string) ([]listedHost, bool, error) {
 	return hosts, len(hosts) > 0, nil
 }
 
+// hostWithoutUser is the first of hosts that would log in over SSH with no
+// user, from neither the inventory nor -user. The provider's own message for
+// that is written for circuits, which have an ssh block, so conn3x run checks
+// first. Containers and the controller itself need no user.
+func hostWithoutUser(hosts []*runHost) string {
+	for _, h := range hosts {
+		_, container := h.ssh["container"]
+		_, controller := h.ssh["controller"]
+		if _, ok := h.ssh["user"]; !ok && !container && !controller {
+			return h.name
+		}
+	}
+	return ""
+}
+
 // sshFor is a host's ssh block: the inventory's settings for it, then the
 // flags.
 func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.Value {
@@ -562,7 +592,7 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 		ssh["known_hosts_file"] = cty.StringVal(v)
 	}
 	// What -circuits carries over from a circuit's ssh block.
-	for _, key := range []string{"host_key", "timeout"} {
+	for _, key := range []string{"host_key", "timeout", "become_password_file"} {
 		if v := vars["conn3x_ssh_"+key]; v != "" {
 			ssh[key] = cty.StringVal(v)
 		}
@@ -584,6 +614,9 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	}
 	if o.become {
 		ssh["become"] = cty.True
+	}
+	if o.becomePasswordFile != "" {
+		ssh["become_password_file"] = cty.StringVal(o.becomePasswordFile)
 	}
 	return ssh
 }
@@ -719,6 +752,39 @@ var ansibleModuleHints = map[string]string{
 	"systemd_service": "it's -m service",
 	"lineinfile":      "it's -m line",
 	"ping":            "run -a true, which checks the login and, with -become, sudo",
+	"get_url":         "it's -m download, with url, dest and the file's sha256; the host fetches the file itself",
+	"unarchive":       "it's -m archive, which unpacks a tar or zip file already on the host; fetch it first with -m download",
+	"win_service":     "it's -m windows_service, which sets how an existing service starts and whether it runs",
+	"win_feature":     "it's -m windows_feature, which never reboots the host; -m windows_reboot does that",
+	"win_copy":        "it's -m windows_file, with content=..., or source_path=... for a file already on the host",
+	"win_shell":       "it's -m windows_powershell, with the script in script=...",
+	"win_command":     "it's -m windows_powershell, with the script in script=...",
+}
+
+// runnableModules are the module names -m takes on its own, sorted, for the
+// suggestions above: the step modules and facts, without the circuit-only
+// EOS modules, which conn3x run would refuse right after suggesting one.
+func runnableModules() []string {
+	var names []string
+	for name, typ := range configs.Conn3xStepModules() {
+		if !strings.HasPrefix(typ, "conn3x_eos_") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return append(names, "facts")
+}
+
+// ansibleBuiltinName returns the short module name of a full Ansible name in
+// the ansible.builtin or ansible.legacy collections, such as apt for
+// ansible.builtin.apt. Other collections are left alone.
+func ansibleBuiltinName(module string) (string, bool) {
+	for _, prefix := range []string{"ansible.builtin.", "ansible.legacy."} {
+		if short, ok := strings.CutPrefix(module, prefix); ok && short != "" && !strings.Contains(short, ".") {
+			return short, true
+		}
+	}
+	return "", false
 }
 
 // serviceAction turns -m service with state=restarted or reloaded, the

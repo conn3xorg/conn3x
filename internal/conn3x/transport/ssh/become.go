@@ -227,13 +227,13 @@ func SudoFailure(stderr []byte, addr string) error {
 	msg := strings.TrimSpace(string(stderr))
 	switch {
 	case strings.Contains(msg, "incorrect password"):
-		return fmt.Errorf("%w on %s: sudo rejected the password from become_password_file (incorrect password)", ErrBecome, addr)
+		return fmt.Errorf("%w on %s: sudo rejected the password from become_password_file or -become-password-file (incorrect password)", ErrBecome, addr)
 	case strings.Contains(msg, "must have a tty"):
 		return fmt.Errorf("%w on %s: sudo is set to requiretty; allow this user to run sudo without a terminal (Defaults:<user> !requiretty)", ErrBecome, addr)
 	case strings.Contains(msg, "is not in the sudoers") || strings.Contains(msg, "not allowed to run sudo"):
 		return fmt.Errorf("%w on %s: %s", ErrBecome, addr, msg)
 	case strings.Contains(msg, "password is required"):
-		return fmt.Errorf("%w on %s: sudo needs a password; set become_password_file in the ssh block", ErrBecome, addr)
+		return fmt.Errorf("%w on %s: sudo needs a password; set become_password_file in the ssh block, or pass -become-password-file to conn3x run", ErrBecome, addr)
 	}
 	return nil
 }
