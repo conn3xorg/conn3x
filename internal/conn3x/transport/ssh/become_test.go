@@ -191,3 +191,22 @@ func TestBecomeWithPasswordStopsAtTheOutputLimit(t *testing.T) {
 		t.Fatalf("output at the limit: %d bytes, err = %v", len(res.Stdout), err)
 	}
 }
+
+// conn3x run has no ssh block, so sudo's password errors name its flag as
+// well as the circuit setting.
+func TestSudoFailureNamesTheFlag(t *testing.T) {
+	for stderr, want := range map[string][]string{
+		"sudo: a password is required":       {"set become_password_file in the ssh block", "pass -become-password-file to conn3x run"},
+		"sudo: 1 incorrect password attempt": {"become_password_file or -become-password-file", "incorrect password"},
+	} {
+		err := SudoFailure([]byte(stderr), "web1:22")
+		if !errors.Is(err, ErrBecome) {
+			t.Fatalf("%q: err = %v, want ErrBecome", stderr, err)
+		}
+		for _, w := range want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%q: err = %v, want it to say %q", stderr, err, w)
+			}
+		}
+	}
+}
