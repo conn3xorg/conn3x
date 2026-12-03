@@ -20,6 +20,7 @@ func TestReadInventoryRefuses(t *testing.T) {
 		"vars.ini":    {"[web:vars]\nnovalue\n", "line 2: expected key=value"},
 		"kind.ini":    {"[web:other]\nx\n", `line 2: unknown section kind "other"`},
 		"quote.ini":   {"web1 a='open\n", "line 1:"},
+		"nokv.ini":    {"[web]\nweb1 ansible_user ops\n", `line 2: "ansible_user" isn't key=value`},
 		"range.ini":   {"web[1:x]\n", `line 1: host pattern "web[1:x]"`},
 		"loop.ini":    {"[a:children]\nb\n[b:children]\na\n", "is a child of itself"},
 		"bad.yml":     {"all: [\n", "bad.yml:"},

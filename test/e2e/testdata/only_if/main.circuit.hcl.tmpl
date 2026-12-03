@@ -46,6 +46,17 @@ circuit "app" {
     }
   }
 
+  # A service_action skipped on the first apply: the next plan is still
+  # clean (#1702). The handler below starts the service again.
+  step "stop" {
+    only_if = data.conn3x_command.app__conf_there[each.key].exit_code != 0
+    service_action {
+      name     = "conn3x-demo"
+      action   = "stop"
+      triggers = { conf = "gone" }
+    }
+  }
+
   step "fallback" {
     only_if = data.conn3x_command.app__conf_there[each.key].exit_code != 0
     notify  = [handler.restart]
