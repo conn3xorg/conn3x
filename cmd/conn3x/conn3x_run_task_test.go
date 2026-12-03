@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/opentofu/opentofu/internal/configs"
 )
 
 func TestLoadTask(t *testing.T) {
@@ -100,8 +102,9 @@ func TestLoadTask(t *testing.T) {
 		"task \"a\" {\n" + cmd("x") + "}\ntask \"b\" {\n" + cmd("x") + "}\n":               "one task block",
 		"task \"a\" {\n":     "Unclosed configuration block",
 		"colour = \"red\"\n": "Unsupported argument",
-		"task \"a\" {\n  colour = \"red\"\n" + cmd("x") + "}\n":                         "Unsupported argument",
-		"task \"a\" {\n  param \"p\" {\n    default = nope.x\n  }\n" + cmd("x") + "}\n": "Variables not allowed",
+		"task \"a\" {\n  colour = \"red\"\n" + cmd("x") + "}\n":                             "Unsupported argument",
+		"task \"a\" {\n  param \"p\" {\n    default = nope.x\n  }\n" + cmd("x") + "}\n":     "Variables not allowed",
+		"task \"a\" {\n  step \"pkg\" {\n    apt {\n      name = \"htop\"\n    }\n  }\n}\n": `step pkg: "apt" is Ansible's name; in a task, it's a package block, with its own arguments`,
 	} {
 		if _, err := loadTask(write(body)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", body, err, want)
@@ -111,6 +114,20 @@ func TestLoadTask(t *testing.T) {
 	for _, mod := range []string{"junos_vlan", "vyos_hostname"} {
 		if _, err := loadTask(write("task \"a\" {\n  step \"x\" {\n    " + mod + " {\n    }\n  }\n}\n")); err != nil {
 			t.Errorf("%s: %v", mod, err)
+		}
+	}
+}
+
+// Each Ansible name a task file may use points at a Conn3x step module,
+// and none is a Conn3x module itself, or its hint would never show.
+func TestTaskAnsibleModules(t *testing.T) {
+	modules := configs.Conn3xStepModules()
+	for name, conn3x := range taskAnsibleModules {
+		if _, ok := modules[name]; ok {
+			t.Errorf("%q is a Conn3x module, so its hint would never show", name)
+		}
+		if _, ok := modules[conn3x]; !ok {
+			t.Errorf("%q points at %q, which isn't a module", name, conn3x)
 		}
 	}
 }

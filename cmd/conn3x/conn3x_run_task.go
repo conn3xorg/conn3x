@@ -87,6 +87,9 @@ func loadTask(path string) (*runTask, error) {
 			mod := blocks.Type
 			typ, ok := modules[mod]
 			if !ok {
+				if conn3x, ok := taskAnsibleModules[mod]; ok {
+					return nil, fmt.Errorf("step %s: %q is Ansible's name; in a task, it's a %s block, with its own arguments", name, mod, conn3x)
+				}
 				return nil, fmt.Errorf("step %s: %q isn't a module a task can run", name, mod)
 			}
 			// Junos and VyOS steps outside a circuit commit on their own.
@@ -120,10 +123,27 @@ func paramDefault(b *hcl.Block) (*cty.Value, error) {
 	return &v, nil
 }
 
+// taskAnsibleModules are Ansible module names that have a Conn3x step module
+// under another name, for a task file. HCL lets them through as block types,
+// so loadTask can name the module to use instead of HCL's closest guess.
+var taskAnsibleModules = map[string]string{
+	"apt":             "package",
+	"dnf":             "package",
+	"yum":             "package",
+	"systemd":         "service",
+	"systemd_service": "service",
+	"lineinfile":      "line",
+	"shell":           "command",
+	"get_url":         "download",
+}
+
 // stepModuleBlock is a step's one module block, whatever its type.
 func stepModuleBlock(body hcl.Body) (*hcl.Block, hcl.Diagnostics) {
 	var schema hcl.BodySchema
 	for name := range configs.Conn3xStepModules() {
+		schema.Blocks = append(schema.Blocks, hcl.BlockHeaderSchema{Type: name})
+	}
+	for name := range taskAnsibleModules {
 		schema.Blocks = append(schema.Blocks, hcl.BlockHeaderSchema{Type: name})
 	}
 	content, diags := body.Content(&schema)
