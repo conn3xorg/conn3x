@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -205,12 +204,11 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 				if hint, ok := ansibleModuleHints[short]; ok {
 					return fail("%q is Ansible's name; in conn3x run, %s", module, hint)
 				}
-				if _, ok := configs.Conn3xStepModules()[short]; ok {
+				if slices.Contains(runnableModules(), short) {
 					return fail("%q is Ansible's name; in conn3x run, it's -m %s, with its own arguments", module, short)
 				}
 			}
-			names := append(slices.Sorted(maps.Keys(configs.Conn3xStepModules())), "facts")
-			if suggestion := didyoumean.NameSuggestion(module, names); suggestion != "" {
+			if suggestion := didyoumean.NameSuggestion(module, runnableModules()); suggestion != "" {
 				return fail("%q isn't a module conn3x run can run; did you mean %q?", module, suggestion)
 			}
 			return fail("%q isn't a module conn3x run can run; -m takes the step modules listed under Modules at https://docs.conn3x.org", module)
@@ -657,6 +655,20 @@ var ansibleModuleHints = map[string]string{
 	"systemd_service": "it's -m service",
 	"lineinfile":      "it's -m line",
 	"ping":            "run -a true, which checks the login and, with -become, sudo",
+}
+
+// runnableModules are the module names -m takes on its own, sorted, for the
+// suggestions above: the step modules and facts, without the circuit-only
+// EOS modules, which conn3x run would refuse right after suggesting one.
+func runnableModules() []string {
+	var names []string
+	for name, typ := range configs.Conn3xStepModules() {
+		if !strings.HasPrefix(typ, "conn3x_eos_") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return append(names, "facts")
 }
 
 // ansibleBuiltinName returns the short module name of a full Ansible name in

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/opentofu/opentofu/internal/configs"
 )
 
 // Each mistake on the command line is refused with exit 1, before any host
@@ -157,5 +159,30 @@ func TestRunPlanStopsAtAFailedRun(t *testing.T) {
 	}
 	if first["run"] != "a" || first["status"] != "failed" || last["run"] != "b" || last["status"] != "skipped" {
 		t.Errorf("lines %v, %v", first, last)
+	}
+}
+
+// The circuit-only EOS modules are never suggested, by name or for an
+// ansible.builtin. name, since conn3x run would refuse them right after.
+func TestRunSuggestsNoCircuitOnlyModule(t *testing.T) {
+	inv := filepath.Join(t.TempDir(), "inventory.ini")
+	if err := os.WriteFile(inv, []byte("web1 ansible_host=127.0.0.1 ansible_user=u\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for module, want := range map[string]string{
+		"eos_vlna":                 `"eos_vlna" isn't a module conn3x run can run; -m takes the step modules`,
+		"ansible.builtin.eos_vlan": `"ansible.builtin.eos_vlan" isn't a module conn3x run can run; -m takes the step modules`,
+		"servce":                   `did you mean "service"?`,
+	} {
+		var out, errOut bytes.Buffer
+		o := runOptions{inventory: inv, module: module, args: "name=x", pattern: "all"}
+		if code := runRun(context.Background(), o, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), want) {
+			t.Errorf("-m %s: exit %d, %q, want %q", module, code, errOut.String(), want)
+		}
+	}
+	for _, name := range runnableModules() {
+		if typ := configs.Conn3xStepModules()[name]; strings.HasPrefix(typ, "conn3x_eos_") {
+			t.Errorf("%s (%s) is circuit-only but offered as a suggestion", name, typ)
+		}
 	}
 }
