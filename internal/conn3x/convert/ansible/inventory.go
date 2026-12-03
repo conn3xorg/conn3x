@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -38,6 +39,7 @@ type groupDef struct {
 }
 
 // ReadInventory reads an INI, YAML or JSON inventory file.
+// INI section headers can include a trailing # comment.
 // Files with no extension use YAML if the document starts with a mapping.
 // A recognizable YAML header also preserves syntax errors in malformed files.
 func ReadInventory(path string) (*Inventory, error) {
@@ -348,6 +350,8 @@ func expandRange(pattern string) ([]string, error) {
 
 func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
+var iniSectionHeader = regexp.MustCompile(`^\[([^:\]\s]+)(?::(\w+))?\]\s*(?:#.*)?$`)
+
 func (inv *Inventory) readINI(src string) error {
 	section, kind := "ungrouped", ""
 	// As Ansible's ini plugin does, a group is defined by a [name] or
@@ -366,8 +370,8 @@ func (inv *Inventory) readINI(src string) error {
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section, kind, _ = strings.Cut(strings.Trim(line, "[]"), ":")
+		if header := iniSectionHeader.FindStringSubmatch(line); header != nil {
+			section, kind = header[1], header[2]
 			inv.group(section)
 			switch kind {
 			case "", "children":
@@ -376,6 +380,9 @@ func (inv *Inventory) readINI(src string) error {
 				refs = append(refs, groupRef{n, section, fmt.Sprintf("[%s:vars] is for group %q, which the file doesn't define", section, section)})
 			}
 			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			return fmt.Errorf("line %d: %q isn't a section header: a group name can't hold spaces, %q or %q", n, line, ":", "]")
 		}
 		fields := strings.Fields(line)
 		switch kind {

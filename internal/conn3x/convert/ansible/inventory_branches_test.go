@@ -23,6 +23,7 @@ func TestReadInventoryRefuses(t *testing.T) {
 		"nokv.ini":      {"[web]\nweb1 ansible_user ops\n", `line 2: "ansible_user" isn't key=value`},
 		"range.ini":     {"web[1:x]\n", `line 1: host pattern "web[1:x]"`},
 		"loop.ini":      {"[a:children]\nb\n[b:children]\na\n", "is a child of itself"},
+		"space.ini":     {"[ web ]\nweb1\n", `line 1: "[ web ]" isn't a section header`},
 		"bad.yml":       {"all: [\n", "bad.yml:"},
 		"bad.json":      {"all: [\n", "bad.json:"},
 		"range":         {"all:\n  hosts:\n    'web[3:1]': {}\n", `host pattern "web[3:1]"`},
@@ -40,6 +41,31 @@ func TestReadInventoryRefuses(t *testing.T) {
 		if _, err := ReadInventory(p); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
+	}
+}
+
+func TestReadInventorySectionComment(t *testing.T) {
+	src := "[web]  # front ends\nweb1 ansible_host=192.0.2.10\n" +
+		"[web:vars]  # shared\nhttp_port=80\n" +
+		"[edge:children] # all front ends\nweb\n"
+	for _, name := range []string{"hosts.ini", "hosts"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), name)
+			writeFile(t, path, src)
+			inv, err := ReadInventory(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, group := range []string{"web", "edge"} {
+				g := inv.Group(group)
+				if g == nil || !slices.Equal(g.Names(), []string{"web1"}) {
+					t.Fatalf("group %s = %v, want web1", group, g)
+				}
+				if got := g.Vars("web1"); got["ansible_host"] != "192.0.2.10" || got["http_port"] != "80" {
+					t.Errorf("group %s variables for web1 = %v", group, got)
+				}
+			}
+		})
 	}
 }
 
