@@ -34,7 +34,7 @@ import (
 type runOptions struct {
 	inventory, circuits, module, task, plan, args, user, keyFile, knownHosts, batchSize string
 	becomePasswordFile                                                                  string
-	port, forks, maxFailures                                                            int
+	port, forks, maxFailures, timeout                                                   int
 	become, check, json, listHosts                                                      bool
 	pattern                                                                             string
 	factFilter                                                                          []string // -m facts -a 'filter=...'
@@ -104,6 +104,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.args, "a", "", "The command, or the module's arguments as NAME=VALUE.")
 	c.CommandLine.StringVar(&o.user, "user", "", "User to log in as, where the inventory doesn't set ansible_user.")
 	c.CommandLine.IntVar(&o.port, "port", 0, "SSH port, where the inventory doesn't set ansible_port. Defaults to 22.")
+	c.CommandLine.IntVar(&o.timeout, "timeout", 0, "Seconds to keep trying a host that isn't answering, where the inventory doesn't set ansible_ssh_timeout. Defaults to 10, or with -circuits to the circuit's own timeout.")
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
@@ -133,6 +134,7 @@ var ansibleRunFlags = map[string]string{
 	"C":                "-check",
 	"f":                "-forks",
 	"u":                "-user",
+	"T":                "-timeout",
 	"private-key":      "-private-key-file",
 	"key-file":         "-private-key-file",
 	"become-pass-file": "-become-password-file",
@@ -166,6 +168,9 @@ func checkRunFlags(o runOptions) error {
 	}
 	if o.port < 0 || o.port > 65535 {
 		return errors.New("-port must be between 1 and 65535")
+	}
+	if o.timeout < 0 {
+		return errors.New("-timeout must be at least 1 second")
 	}
 	return nil
 }
@@ -648,6 +653,20 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	for _, key := range []string{"host_key", "timeout", "become_password_file"} {
 		if v := vars["conn3x_ssh_"+key]; v != "" {
 			ssh[key] = cty.StringVal(v)
+		}
+	}
+	// How long to keep trying a host that isn't answering. The ssh block's
+	// 3m suits a server that's still booting, not an ad-hoc run where one
+	// dead host held up the report (#1639), so run's own default is
+	// Ansible's 10 seconds. A circuit's timeout, or its 3m, still holds
+	// under -circuits unless -timeout is given.
+	if _, ok := ssh["timeout"]; !ok {
+		if t, err := strconv.Atoi(lastVar(vars, "ansible_ssh_timeout")); err == nil && t > 0 {
+			ssh["timeout"] = cty.StringVal(strconv.Itoa(t) + "s")
+		} else if o.timeout > 0 {
+			ssh["timeout"] = cty.StringVal(strconv.Itoa(o.timeout) + "s")
+		} else if o.circuits == "" {
+			ssh["timeout"] = cty.StringVal("10s")
 		}
 	}
 	if args, _ := proxyCommandOf(vars); len(args) > 0 {

@@ -70,3 +70,42 @@ func TestRunBecomePasswordFile(t *testing.T) {
 		}
 	}
 }
+
+// run gives up on a host that isn't answering after Ansible's 10 seconds,
+// not the ssh block's 3 minutes (#1639). ansible_ssh_timeout beats -timeout,
+// as the ssh plugin's vars beat its --timeout; under -circuits the
+// circuit's own timeout, or its default, holds unless -timeout is given.
+func TestRunSSHTimeout(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		o    runOptions
+		vars map[string]string
+		want string // "" for unset: the ssh block's own default
+	}{
+		{"default", runOptions{}, nil, "10s"},
+		{"flag", runOptions{timeout: 30}, nil, "30s"},
+		{"inventory", runOptions{}, map[string]string{"ansible_ssh_timeout": "5"}, "5s"},
+		{"inventory beats flag", runOptions{timeout: 30}, map[string]string{"ansible_ssh_timeout": "5"}, "5s"},
+		{"not a number", runOptions{timeout: 30}, map[string]string{"ansible_ssh_timeout": "{{ t }}"}, "30s"},
+		{"zero", runOptions{}, map[string]string{"ansible_ssh_timeout": "0"}, "10s"},
+		{"circuit", runOptions{circuits: "."}, map[string]string{"conn3x_ssh_timeout": "5m"}, "5m"},
+		{"circuit beats flag", runOptions{circuits: ".", timeout: 30}, map[string]string{"conn3x_ssh_timeout": "5m"}, "5m"},
+		{"circuit default", runOptions{circuits: "."}, nil, ""},
+		{"circuit default with flag", runOptions{circuits: ".", timeout: 30}, nil, "30s"},
+	} {
+		got, ok := c.o.sshFor("web1", c.vars)["timeout"]
+		if c.want == "" {
+			if ok {
+				t.Errorf("%s: timeout %v, want unset", c.name, got)
+			}
+		} else if !got.RawEquals(cty.StringVal(c.want)) {
+			t.Errorf("%s: timeout %v, want %s", c.name, got, c.want)
+		}
+	}
+	if err := checkRunFlags(runOptions{forks: 1, timeout: -1}); err == nil {
+		t.Error("-timeout -1 accepted")
+	}
+	if got := runFlagHint("T"); got != "conn3x run spells Ansible's -T as -timeout." {
+		t.Errorf("hint for -T: %q", got)
+	}
+}
