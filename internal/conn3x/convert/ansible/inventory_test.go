@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -383,5 +384,56 @@ web2 note="x # y" #ansible_host=192.0.2.99
 	w2 := inv.Group("all").Vars("web2")
 	if w2["note"] != "x # y" || w2["ansible_host"] != "" {
 		t.Errorf("web2 = %v, want note %q and no ansible_host", w2, "x # y")
+	}
+}
+
+// A directory reads as ansible -i reads one (#1637): every file in it and
+// under it, by name, adds to one inventory, and group_vars/ is read from
+// inside it. Hidden files, *.md, *~ and the like are passed over. What
+// ansible-inventory 2.21.3 lists for the same tree: web has web1 and web2,
+// web1's a is b.yml's 2, and both web hosts get x, y and z.
+func TestReadInventoryDirectory(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"sub", "group_vars"} {
+		if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(dir, "a.ini"), "[web]\nweb1 a=1\n\n[web:vars]\nx=1\n")
+	writeFile(t, filepath.Join(dir, "b.yml"), "web:\n  hosts:\n    web2:\n    web1:\n      a: 2\n  vars:\n    y: \"2\"\n")
+	writeFile(t, filepath.Join(dir, "sub", "d.ini"), "[db]\ndb1\n")
+	writeFile(t, filepath.Join(dir, "group_vars", "web.yml"), "z: \"3\"\n")
+	for i, ignored := range []string{"notes.md", ".hidden", "a.ini~", "old.retry", "x.cfg"} {
+		writeFile(t, filepath.Join(dir, ignored), fmt.Sprintf("[nope]\nghost%d\n", i))
+	}
+	inv, err := ReadInventory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := inv.Group("all").Names(); !reflect.DeepEqual(got, []string{"db1", "web1", "web2"}) {
+		t.Errorf("all = %v", got)
+	}
+	web := inv.Group("web")
+	if got := web.Names(); !reflect.DeepEqual(got, []string{"web1", "web2"}) {
+		t.Errorf("web = %v", got)
+	}
+	for host, want := range map[string]map[string]string{
+		"web1": {"a": "2", "x": "1", "y": "2", "z": "3"},
+		"web2": {"x": "1", "y": "2", "z": "3"},
+	} {
+		got := web.Vars(host)
+		for k, v := range want {
+			if got[k] != v {
+				t.Errorf("%s: %s = %q, want %q (all: %v)", host, k, got[k], v, got)
+			}
+		}
+		if _, ok := got["a"]; host == "web2" && ok {
+			t.Errorf("web2 got web1's a: %v", got)
+		}
+	}
+	// A file that isn't an inventory names itself, as a single file does.
+	writeFile(t, filepath.Join(dir, "c.yml"), "web: [oops\n")
+	if _, err := ReadInventory(dir); err == nil || !strings.Contains(err.Error(), "c.yml") {
+		t.Errorf("bad file: %v", err)
 	}
 }

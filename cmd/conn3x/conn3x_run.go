@@ -95,7 +95,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	}
 	c.CommandLine.PositionalArg(&o.pattern, "PATTERN", true)
 	c.UsageOverride.Usage = "conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -a <COMMAND>\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -m <MODULE> -a <NAME=VALUE ...>\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -task <FILE> [-a <NAME=VALUE ...>]\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -plan <FILE> [-a <NAME=VALUE ...>]\n       conn3x [global options] run -circuits <DIR> [options] <PATTERN> ..."
-	c.CommandLine.StringVar(&o.inventory, "i", "", "Inventory file (INI, YAML or JSON) to take hosts from, or a comma-separated list of hosts, such as web1,web2, web1:2222, or web1, for one.")
+	c.CommandLine.StringVar(&o.inventory, "i", "", "Inventory file (INI, YAML or JSON), or a directory of them, to take hosts from, or a comma-separated list of hosts, such as web1,web2, web1:2222, or web1, for one.")
 	c.CommandLine.StringVar(&o.inventory, "inventory", "", "Same as -i.")
 	c.CommandLine.StringVar(&o.circuits, "circuits", "", "Directory whose circuits to take hosts from, instead of an inventory: each circuit is a group of its hosts, with its ssh settings.")
 	c.CommandLine.StringVar(&o.module, "m", "", "Module to run, such as service or package. Without it, -a is a command.")
