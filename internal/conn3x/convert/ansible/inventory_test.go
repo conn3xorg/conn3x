@@ -245,6 +245,8 @@ func TestReadInventoryQuotedHostVars(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hosts.ini")
 	src := `[edge]
 iap1 ansible_user=deploy ansible_ssh_common_args='-o ProxyCommand="gcloud compute start-iap-tunnel %h %p --listen-on-stdin"' motd="hello there"
+web1 ansible_host=192.0.2.10  # moved from ansible_host=192.0.2.99
+web2 note="x # y" #ansible_host=192.0.2.99
 `
 	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
@@ -263,5 +265,14 @@ iap1 ansible_user=deploy ansible_ssh_common_args='-o ProxyCommand="gcloud comput
 		if v[k] != w {
 			t.Errorf("%s = %q, want %q", k, v[k], w)
 		}
+	}
+	// A # that starts a word ends the line, as Ansible's shlex comments=True
+	// does; a # inside a quoted value stays part of it.
+	if got := inv.Group("all").Vars("web1")["ansible_host"]; got != "192.0.2.10" {
+		t.Errorf("web1 ansible_host = %q, want the value before the comment", got)
+	}
+	w2 := inv.Group("all").Vars("web2")
+	if w2["note"] != "x # y" || w2["ansible_host"] != "" {
+		t.Errorf("web2 = %v, want note %q and no ansible_host", w2, "x # y")
 	}
 }

@@ -295,8 +295,11 @@ func (inv *Inventory) readINI(src string) error {
 		case "":
 			// A host line splits as a shell would, as Ansible's shlex does,
 			// so a quoted value keeps its spaces:
-			// ansible_ssh_common_args='-o ProxyCommand="..."'.
-			fields, err := shellwords.Parse(line)
+			// ansible_ssh_common_args='-o ProxyCommand="..."'. As with
+			// shlex's comments=True, a # that starts a word ends the line.
+			p := shellwords.NewParser()
+			p.ParseComment = true
+			fields, err := p.Parse(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", n, err)
 			}
@@ -305,9 +308,11 @@ func (inv *Inventory) readINI(src string) error {
 			}
 			vars := map[string]string{}
 			for _, kv := range fields[1:] {
-				if k, v, ok := strings.Cut(kv, "="); ok {
-					vars[k] = v
+				k, v, ok := strings.Cut(kv, "=")
+				if !ok {
+					return fmt.Errorf("line %d: %q isn't key=value", n, kv)
 				}
+				vars[k] = v
 			}
 			if err := inv.addHost(section, fields[0], vars); err != nil {
 				return fmt.Errorf("line %d: %w", n, err)
