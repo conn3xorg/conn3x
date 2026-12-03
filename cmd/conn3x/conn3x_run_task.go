@@ -136,6 +136,19 @@ func stepModuleBlock(body hcl.Body) (*hcl.Block, hcl.Diagnostics) {
 	return content.Blocks[0], nil
 }
 
+// diagsText is every error in diags, joined with "; ". hcl.Diagnostics'
+// own Error gives only the first and counts the rest, which can hide the
+// one that names the typo.
+func diagsText(diags hcl.Diagnostics) string {
+	var errs []string
+	for _, d := range diags {
+		if d.Severity == hcl.DiagError {
+			errs = append(errs, d.Error())
+		}
+	}
+	return strings.Join(errs, "; ")
+}
+
 // paramValues are a task's or a plan's params, from what was given, with
 // defaults for the rest. what names it in errors, as in "task deploy".
 func paramValues(what string, declared map[string]*cty.Value, given map[string]cty.Value) (cty.Value, error) {
@@ -173,7 +186,7 @@ func (s taskStep) args(ctx context.Context, params, host cty.Value) (map[string]
 	delete(noSSH.BlockTypes, "ssh")
 	val, diags := hcldec.Decode(s.body, noSSH.DecoderSpec(), ectx)
 	if diags.HasErrors() {
-		return nil, fmt.Errorf("step %s: %s", s.name, diags.Error())
+		return nil, fmt.Errorf("step %s: %s", s.name, diagsText(diags))
 	}
 	out := map[string]cty.Value{}
 	for name, v := range val.AsValueMap() {

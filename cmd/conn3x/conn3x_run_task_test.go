@@ -78,6 +78,15 @@ func TestLoadTask(t *testing.T) {
 	if _, err := bad.steps[0].args(context.Background(), params, host); err == nil || !strings.Contains(err.Error(), `no argument "id"`) {
 		t.Errorf("a computed argument: %v", err)
 	}
+	// Every problem in a step is shown, not the first and a count of the rest.
+	bad, err = loadTask(write("task \"a\" {\n  step \"pkg\" {\n    package {\n      nam = \"x\"\n    }\n  }\n}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = bad.steps[0].args(context.Background(), params, host)
+	if err == nil || !strings.Contains(err.Error(), `"name" is required`) || !strings.Contains(err.Error(), `Did you mean "name"`) || strings.Contains(err.Error(), "other diagnostic") {
+		t.Errorf("a step with two problems: %v", err)
+	}
 	bad, err = loadTask(write("task \"a\" {\n  step \"x\" {\n    file {\n      path = \"/x\"\n      ssh {\n        host = \"h\"\n      }\n    }\n  }\n}\n"))
 	if err != nil {
 		t.Fatal(err)

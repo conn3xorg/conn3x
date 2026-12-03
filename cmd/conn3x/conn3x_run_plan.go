@@ -138,7 +138,7 @@ func (o runOptions) runPlanOn(ctx context.Context, plan *taskPlan, params cty.Va
 	for _, r := range plan.runs {
 		hv, diags := r.hosts.Value(ectx)
 		if diags.HasErrors() {
-			return fail("run %s: hosts: %s", r.name, diags.Error())
+			return fail("run %s: hosts: %s", r.name, diagsText(diags))
 		}
 		hv, err := convert.Convert(hv, cty.String)
 		if err != nil || hv.IsNull() || !hv.IsKnown() {
@@ -158,7 +158,7 @@ func (o runOptions) runPlanOn(ctx context.Context, plan *taskPlan, params cty.Va
 		if r.params != nil {
 			pv, diags := r.params.Value(ectx)
 			if diags.HasErrors() {
-				return fail("run %s: params: %s", r.name, diags.Error())
+				return fail("run %s: params: %s", r.name, diagsText(diags))
 			}
 			if pv.IsNull() || !pv.Type().IsObjectType() && !pv.Type().IsMapType() {
 				return fail("run %s: params must be an object, such as { version = param.version }", r.name)
@@ -186,7 +186,7 @@ func (o runOptions) runPlanOn(ctx context.Context, plan *taskPlan, params cty.Va
 			ectx.Variables["run"] = cty.ObjectVal(done)
 			pv, diags := s.run.params.Value(ectx)
 			if diags.HasErrors() {
-				return fail("run %s: params: %s", s.run.name, diags.Error())
+				return fail("run %s: params: %s", s.run.name, diagsText(diags))
 			}
 			tp, err := paramValues("run "+s.run.name+": task "+s.run.task.name, s.run.task.params, pv.AsValueMap())
 			if err != nil {
