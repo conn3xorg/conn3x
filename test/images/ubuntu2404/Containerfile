@@ -3,7 +3,11 @@ FROM docker.io/library/ubuntu:24.04
 
 # A fetch that stalls fails after 20s and is tried again, rather than
 # holding apt, and the test that called it, until the test's own timeout.
-RUN printf 'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire::Retries "3";\n' > /etc/apt/apt.conf.d/80conn3x-e2e-timeouts
+# No HTTP pipelining, as an experiment for #1661: apt-get kept spinning
+# with its http method dead mid-download, and pipelined requests are one
+# place apt's queue can stall. Requests then go one at a time on each
+# connection, which costs a little speed and nothing else.
+RUN printf 'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire::Retries "3";\nAcquire::http::Pipeline-Depth "0";\n' > /etc/apt/apt.conf.d/80conn3x-e2e-timeouts
 
 # amd64 images fetch from one mirror at a time, from a list of three run
 # by three different hosts: Azure's, on the runners' own network, then
