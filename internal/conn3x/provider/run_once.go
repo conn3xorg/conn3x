@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/zclconf/go-cty/cty"
 
@@ -128,4 +129,33 @@ func HostFacts(ctx context.Context, ssh map[string]cty.Value) (cty.Value, error)
 		return cty.NilVal, err
 	}
 	return read.State, nil
+}
+
+// Reach connects to the host an ssh block describes, through the pool a
+// step's connection comes from, so the step that follows reuses it. It
+// returns the error when the connection or the login failed, which is
+// what Ansible calls unreachable, and nil otherwise: when it connected, or
+// when the ssh block itself is wrong, which the step reports as it always
+// has. A controller or container host has nothing to reach.
+func Reach(ctx context.Context, ssh map[string]cty.Value) error {
+	block := connectionBlock().Block
+	vals := block.EmptyValue().AsValueMap()
+	for k, v := range ssh {
+		vals[k] = v
+	}
+	conn, err := block.CoerceValue(cty.ObjectVal(vals))
+	if err != nil || onController(conn) || inContainer(conn) {
+		return nil
+	}
+	if _, err := sshConfig(conn); err != nil {
+		return nil
+	}
+	// Nor is a sudo password file this machine can't read.
+	if file := stringOr(conn.GetAttr("become_password_file"), ""); file != "" {
+		if _, err := os.Stat(expandHome(file)); err != nil {
+			return nil
+		}
+	}
+	_, err = pooled(ctx, conn, 0)
+	return err
 }

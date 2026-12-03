@@ -91,7 +91,7 @@ A step's arguments can use param.NAME, host.name and host.vars, the inventory's 
     }
   }
 
-Each host is checked against known_hosts, as a plan checks it. Exits 0 when every host succeeded, 2 when any failed, and 1 on errors before any host ran.`,
+Each host is checked against known_hosts, as a plan checks it. Exits 0 when every host succeeded, 2 when any failed, 4 when any couldn't be connected to or logged in to, which it reports as unreachable, as ansible does, and 1 on errors before any host ran.`,
 	}
 	c.CommandLine.PositionalArg(&o.pattern, "PATTERN", true)
 	c.UsageOverride.Usage = "conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -a <COMMAND>\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -m <MODULE> -a <NAME=VALUE ...>\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -task <FILE> [-a <NAME=VALUE ...>]\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -plan <FILE> [-a <NAME=VALUE ...>]\n       conn3x [global options] run -circuits <DIR> [options] <PATTERN> ..."
@@ -173,7 +173,7 @@ func checkRunFlags(o runOptions) error {
 type runHost struct {
 	name    string
 	ssh     map[string]cty.Value
-	status  string // ok, changed, failed
+	status  string // ok, changed, would change, failed, unreachable, skipped
 	message string
 	result  provider.RunResult
 	vars    map[string]string
@@ -384,7 +384,7 @@ func (o runOptions) runOn(ctx context.Context, hosts []*runHost, task *runTask, 
 		}
 		o.runBatch(ctx, batch, task, params, typ, args)
 		for _, h := range batch {
-			if h.status == "failed" {
+			if h.status == "failed" || h.status == "unreachable" {
 				failed++
 			}
 		}
@@ -414,6 +414,12 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			// A host that can't be connected to or logged in to is
+			// unreachable, as Ansible says, rather than failed (#1639).
+			if err := provider.Reach(ctx, h.ssh); err != nil {
+				h.status, h.message = "unreachable", err.Error()
+				return
+			}
 			if task != nil {
 				h.status, h.steps = runTaskOn(ctx, task, params, h.name, h.vars, h.ssh, o.check)
 				return
@@ -445,13 +451,17 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 	wg.Wait()
 }
 
-// report prints each host's outcome, and returns 2 when any failed. run
+// report prints each host's outcome, and returns 4 when any was
+// unreachable, else 2 when any failed or was skipped, as ansible does. run
 // names the plan's run the hosts belong to, if any.
 func (o runOptions) report(stdout io.Writer, run string, hosts []*runHost, isTask bool) int {
 	code := 0
 	for _, h := range hosts {
-		if h.status == "failed" || h.status == "skipped" {
-			code = 2
+		switch h.status {
+		case "unreachable":
+			code = 4
+		case "failed", "skipped":
+			code = max(code, 2)
 		}
 		if o.json {
 			obj := map[string]any{"host": h.name, "status": h.status, "error": h.message, "stdout": h.result.Stdout, "stderr": h.result.Stderr}
