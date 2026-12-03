@@ -251,3 +251,62 @@ func TestRoleSetFact(t *testing.T) {
 		})
 	}
 }
+
+// A set_fact whose when reads a probe's result stays, and says why: the
+// probe, not "a registered result that isn't from a probe". The late case
+// is geerlingguy.kubernetes' kubelet-setup.yml.
+func TestSetFactWhenReadsProbe(t *testing.T) {
+	stat := "- name: S\n  stat: {path: /etc/default/kubelet}\n  register: env\n"
+	facts := "- set_fact: {args_path: /etc/default/kubelet}\n  when: env.stat.exists\n" +
+		"- set_fact: {args_path: /etc/k.conf}\n  when: not env.stat.exists\n" +
+		"- name: L\n  lineinfile: {path: \"{{ args_path }}\", line: x}\n"
+	for _, tc := range []struct {
+		name, before, why string
+	}{
+		{
+			name:   "a late probe",
+			before: "- name: P\n  package: {name: curl}\n" + stat,
+			why:    "sets args_path only where its when holds, which reads env, the result of the probe at tasks/main.yml line 3: that probe runs during the apply, and a set_fact the converter keeps picks its value when Conn3x plans",
+		},
+		{
+			name:   "an early probe",
+			before: stat,
+			why:    "sets args_path only where its when holds, which reads env, the result of the probe at tasks/main.yml line 1, and the converter reads a probe's result only in a step's when, not in a set_fact's yet",
+		},
+		{
+			name:   "a probe that stays",
+			before: "- name: S\n  stat: {path: ~/k}\n  register: env\n",
+			why:    "sets args_path only where its when holds, which reads env, the result of the probe at tasks/main.yml line 1, which stays for review",
+		},
+		{
+			// The set_fact reads the later task's result, not the probe's.
+			name:   "a probe a later task registers over",
+			before: stat + "- name: R\n  command: /bin/true\n  register: env\n",
+			why:    "which reads env, not the result of the probe at tasks/main.yml line 1; a task after that probe registers env again, and the converter reads a registered result in a when only from a probe",
+		},
+		{
+			name:   "a register that isn't a probe",
+			before: "- name: R\n  command: /bin/true\n  register: env\n",
+			why:    "which reads env, which tasks/main.yml line 1 registers, and the converter reads a registered result in a when only from a probe",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": tc.before + facts}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, rv := range res.Review {
+				if strings.HasPrefix(rv.Reason, "sets args_path") {
+					n++
+					if !strings.Contains(rv.Reason, tc.why) {
+						t.Errorf("review is %q, want %q", rv.Reason, tc.why)
+					}
+				}
+			}
+			if n != 2 {
+				t.Errorf("%d set_facts in review, want 2:\n%s", n, reasons(res))
+			}
+		})
+	}
+}

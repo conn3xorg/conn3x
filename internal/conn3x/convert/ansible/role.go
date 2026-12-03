@@ -74,8 +74,11 @@ type role struct {
 	// all read in its file. condFacts are the names set_facts pick per
 	// host, by set_fact in order, and factPassed how many of those the
 	// steps so far are after; factWhy is why a set_fact stays for review,
-	// by taskKey. See conditionalFacts.
+	// by taskKey, and factWhen the when that reason comes from, which
+	// setFactWhy reads again once the probes are known. See
+	// conditionalFacts.
 	factSameFile map[string]bool
+	factWhen     map[string]*yaml.Node
 	condFacts    map[string][]factSet
 	factPassed   map[string]int
 	factWhy      map[string]string
