@@ -56,6 +56,17 @@ type metadata struct {
 	UnencryptedCommentRegex string `yaml:"unencrypted_comment_regex"`
 	EncryptedCommentRegex   string `yaml:"encrypted_comment_regex"`
 	MACOnlyEncrypted        bool   `yaml:"mac_only_encrypted"`
+
+	// The other kinds of key sops can encrypt the data key to, named as
+	// getsops/sops stores/stores.go names them. Only whether each is there
+	// matters, to say what a file without an age recipient is encrypted to.
+	KMS       []yaml.Node `yaml:"kms"`
+	GCPKMS    []yaml.Node `yaml:"gcp_kms"`
+	HCKMS     []yaml.Node `yaml:"hckms"`
+	AzureKV   []yaml.Node `yaml:"azure_kv"`
+	HCVault   []yaml.Node `yaml:"hc_vault"`
+	PGP       []yaml.Node `yaml:"pgp"`
+	KeyGroups []yaml.Node `yaml:"key_groups"`
 }
 
 // Identities finds the age keys sops would: SOPS_AGE_KEY, the file
@@ -130,7 +141,7 @@ func Decrypt(src []byte, ids []age.Identity) (map[string]string, error) {
 		return nil, errors.New("it chooses what to encrypt by comment, with encrypted_comment_regex or unencrypted_comment_regex, which Conn3x can't read yet")
 	}
 	if len(meta.Age) == 0 {
-		return nil, errors.New("it has no age recipient; Conn3x reads SOPS files encrypted to age keys")
+		return nil, noAgeRecipient(meta)
 	}
 	if len(ids) == 0 {
 		return nil, errors.New("no age key found: set SOPS_AGE_KEY or SOPS_AGE_KEY_FILE, or put one in sops/age/keys.txt in your config directory, as sops does")
@@ -397,4 +408,32 @@ func ReadFile(path string) (map[string]string, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return out, nil
+}
+
+// noAgeRecipient says what a file without an age recipient is encrypted to,
+// so the reader knows whether adding one with sops updatekeys is the fix.
+func noAgeRecipient(meta *metadata) error {
+	if len(meta.KeyGroups) > 0 {
+		return errors.New("it has no age recipient of its own: it uses key groups (key_groups), which Conn3x can't read; Conn3x reads SOPS files encrypted to age keys")
+	}
+	var kinds []string
+	for _, k := range []struct {
+		name string
+		keys []yaml.Node
+	}{
+		{"kms", meta.KMS}, {"gcp_kms", meta.GCPKMS}, {"hckms", meta.HCKMS},
+		{"azure_kv", meta.AzureKV}, {"hc_vault", meta.HCVault}, {"pgp", meta.PGP},
+	} {
+		if len(k.keys) > 0 {
+			kinds = append(kinds, k.name)
+		}
+	}
+	if len(kinds) == 0 {
+		return errors.New("it has no age recipient; Conn3x reads SOPS files encrypted to age keys")
+	}
+	only := kinds[len(kinds)-1]
+	if len(kinds) > 1 {
+		only = strings.Join(kinds[:len(kinds)-1], ", ") + " and " + only
+	}
+	return fmt.Errorf("it has no age recipient, only %s; Conn3x reads SOPS files encrypted to age keys, so add one with sops updatekeys", only)
 }
