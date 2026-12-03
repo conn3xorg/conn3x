@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
 
 	"github.com/opentofu/opentofu/internal/plans/objchange"
 	"github.com/opentofu/opentofu/internal/providers"
@@ -345,5 +346,70 @@ func TestOnlyIfNeverRanSkipHasOwnRevision(t *testing.T) {
 	watching := cty.ObjectVal(map[string]cty.Value{"triggers": cty.MapVal(map[string]cty.Value{"step": a})})
 	if !p.holdBack(providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(watching.Type()), PlannedState: watching}) {
 		t.Fatal("a handler watching only the skipped step acted")
+	}
+}
+
+// A service_action that only_if skipped keeps runs null, and the next plan,
+// from state as OpenTofu reads it back, agrees: no runs = false -> null
+// (#1702). Whether only_if was known at plan or only at apply.
+func TestOnlyIfSkippedActionPlansCleanAgain(t *testing.T) {
+	const typ = "conn3x_service_action"
+	block := withOnlyIf(serviceActionSchema()).Block
+	ty := block.ImpliedType()
+	cfgFor := func(cond cty.Value) cty.Value {
+		vals := actionObj(map[string]cty.Value{
+			"name": cty.StringVal("zeek"), "action": cty.StringVal("stop"),
+			"triggers": cty.ObjectVal(map[string]cty.Value{"series": cty.StringVal("8.0")}),
+		}).AsValueMap()
+		vals["only_if"], vals["skipped"] = cond, cty.NullVal(cty.Bool)
+		cfg, err := block.CoerceValue(cty.ObjectVal(vals))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	null := cty.NullVal(ty)
+	for name, atPlan := range map[string]cty.Value{"false at plan": cty.False, "unknown at plan": cty.UnknownVal(cty.Bool)} {
+		t.Run(name, func(t *testing.T) {
+			p := &Provider{}
+			plan := func(prior, cfg cty.Value) cty.Value {
+				t.Helper()
+				resp := p.PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: typ, PriorState: prior, Config: cfg, ProposedNewState: objchange.ProposedNew(block, prior, cfg)})
+				if err := resp.Diagnostics.Err(); err != nil {
+					t.Fatal(err)
+				}
+				return resp.PlannedState
+			}
+			planned := plan(null, cfgFor(atPlan))
+			final := plan(null, cfgFor(cty.False)) // OpenTofu plans again at apply
+			for _, err := range objchange.AssertObjectCompatible(block, planned, final) {
+				t.Fatalf("final plan doesn't match the plan: %s", err)
+			}
+			applied := p.ApplyResourceChange(ctx, providers.ApplyResourceChangeRequest{TypeName: typ, PriorState: null, PlannedState: final, Config: cfgFor(cty.False)})
+			if err := applied.Diagnostics.Err(); err != nil {
+				t.Fatal(err)
+			}
+			state := applied.NewState
+			if !wasSkipped(state) || !state.GetAttr("runs").IsNull() {
+				t.Fatalf("skipped = %#v, runs = %#v", state.GetAttr("skipped"), state.GetAttr("runs"))
+			}
+			// The next run reads state back through the upgrade, and a release
+			// before the fix saved false there (#1702): both plan clean.
+			stale := state.AsValueMap()
+			stale["runs"] = cty.False
+			for _, saved := range []cty.Value{state, cty.ObjectVal(stale)} {
+				raw, err := ctyjson.Marshal(saved, ty)
+				if err != nil {
+					t.Fatal(err)
+				}
+				up := (&Provider{}).UpgradeResourceState(ctx, providers.UpgradeResourceStateRequest{TypeName: typ, RawStateJSON: raw})
+				if err := up.Diagnostics.Err(); err != nil {
+					t.Fatal(err)
+				}
+				if again := (&Provider{}).PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: typ, PriorState: up.UpgradedState, Config: cfgFor(cty.False), ProposedNewState: objchange.ProposedNew(block, up.UpgradedState, cfgFor(cty.False))}); !again.PlannedState.RawEquals(up.UpgradedState) {
+					t.Fatalf("second plan isn't clean:\n%#v\nstate\n%#v", again.PlannedState, up.UpgradedState)
+				}
+			}
+		})
 	}
 }

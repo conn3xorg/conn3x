@@ -188,3 +188,29 @@ func TestRunSuggestsNoCircuitOnlyModule(t *testing.T) {
 		}
 	}
 }
+
+// -forks below 1 and a -port outside 1-65535 are refused before any host
+// runs; -port 0 is -port not given.
+func TestRunFlagChecks(t *testing.T) {
+	for _, c := range []struct {
+		forks, port int
+		want        string
+	}{
+		{0, 0, "-forks must be at least 1"},
+		{-3, 22, "-forks must be at least 1"},
+		{10, -1, "-port must be between 1 and 65535"},
+		{10, 65536, "-port must be between 1 and 65535"},
+		{10, 0, ""},
+		{10, 22, ""},
+		{1, 65535, ""},
+	} {
+		err := checkRunFlags(runOptions{forks: c.forks, port: c.port})
+		got := ""
+		if err != nil {
+			got = err.Error()
+		}
+		if got != c.want {
+			t.Errorf("forks %d, port %d: %q, want %q", c.forks, c.port, got, c.want)
+		}
+	}
+}
