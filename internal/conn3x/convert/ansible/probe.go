@@ -204,7 +204,7 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 		fams := c.axisFor(osFamilies)
 		exprs := map[string]string{}
 		for _, f := range fams {
-			fv, why := c.familyValues(t.node, f, names, vars, "a probe")
+			fv, _, why := c.familyValues(t.node, f, names, vars, "a probe")
 			if why != "" {
 				return why
 			}
@@ -213,6 +213,14 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 				return why + " (with the values for " + f.hosts() + ")"
 			}
 			exprs[f.id()], ins = markTemplate(l), append(ins, in)
+		}
+		// shortcut: a caller's value in a probe would need the command and
+		// path checks a role default gets; no corpus probe that reads one
+		// would convert with them yet (#1522).
+		for _, n := range names {
+			if src, isDefault := c.role.defaultOf[n]; isDefault {
+				return fmt.Sprintf("refers to %q, which a set_fact defaults to %s from vars/<family>.yml, so the caller can set it, and a probe takes only the vars file's own value yet", n, src)
+			}
 		}
 		cmd = refMark(familyLookup(exprs, fams, c.axisExpr()))
 		c.role.familyUsed = true

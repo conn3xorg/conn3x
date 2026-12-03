@@ -1,0 +1,37 @@
+{
+ "ansible": "2.22.0",
+ "cases": {
+  "Debian/caller": {
+   "family": "Debian",
+   "restarted": [
+    "fh-caller"
+   ],
+   "vars": {
+    "famhandler_daemon": "fh-caller"
+   }
+  },
+  "Debian/unset": {
+   "family": "Debian",
+   "restarted": [
+    "fh-deb"
+   ],
+   "vars": {}
+  },
+  "RedHat/caller": {
+   "family": "RedHat",
+   "restarted": [
+    "fh-caller"
+   ],
+   "vars": {
+    "famhandler_daemon": "fh-caller"
+   }
+  },
+  "RedHat/unset": {
+   "family": "RedHat",
+   "restarted": [
+    "fh-rh"
+   ],
+   "vars": {}
+  }
+ }
+}

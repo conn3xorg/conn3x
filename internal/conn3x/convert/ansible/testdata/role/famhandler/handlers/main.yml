@@ -1,0 +1,5 @@
+---
+- name: restart famhandler
+  service:
+    name: "{{ famhandler_daemon }}"
+    state: restarted

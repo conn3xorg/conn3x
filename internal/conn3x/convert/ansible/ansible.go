@@ -878,10 +878,13 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 		// A service named per family in vars/, as apache2 or httpd: convert
 		// once per family and look the name up by the host's family, as a
 		// task does. A handler runs on each host, so each.key is the host.
-		byFamily := map[string][]step{}
+		// A name a set_fact defaults to a family's value, which the caller
+		// can set instead, takes the caller's value when set, as a task's
+		// argument does.
+		byFamily, callerByFamily := map[string][]step{}, map[string][]step{}
 		for _, f := range c.axisFor(osFamilies) {
-			var fv map[string]string
-			if fv, reason = c.familyValues(nil, f, names, vars, "a handler"); reason != "" {
+			var fv, cv map[string]string
+			if fv, cv, reason = c.familyValues(nil, f, names, vars, "a handler"); reason != "" {
 				break
 			}
 			fsvc, freason := convert(fv)
@@ -890,9 +893,28 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 				break
 			}
 			byFamily[f.id()] = fsvc
+			if cv == nil {
+				continue
+			}
+			if reason = callerKeys(mod, args, names, c.role.defaultOf); reason != "" {
+				break
+			}
+			if callerByFamily[f.id()], freason = convert(cv); freason != "" {
+				reason = freason + " (with a value the caller sets)"
+				break
+			}
 		}
 		if reason == "" {
 			svc, reason = mergeFamilies(byFamily, c.axisFor(osFamilies), c.axisExpr())
+		}
+		if reason == "" && len(callerByFamily) > 0 {
+			if svc, reason = withCaller(svc, callerByFamily, c.role.defaultOf, c.axisFor(osFamilies)); reason == "" {
+				for _, n := range names {
+					if _, isDefault := c.role.defaultOf[n]; isDefault {
+						c.role.defaultUsed[n] = true
+					}
+				}
+			}
 		}
 		if reason == "" {
 			c.role.familyUsed = true

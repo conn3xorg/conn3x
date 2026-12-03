@@ -1,0 +1,25 @@
+---
+- name: Include OS-specific variables.
+  include_vars: "{{ ansible_facts.os_family }}.yml"
+
+- name: Define famhandler_daemon.
+  set_fact:
+    famhandler_daemon: "{{ __famhandler_daemon }}"
+  when: famhandler_daemon is not defined
+
+- name: Write the units.
+  copy:
+    dest: "{{ famhandler_dir }}/{{ item }}.service"
+    content: "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\n"
+    mode: "0644"
+  loop:
+    - fh-deb
+    - fh-rh
+    - fh-caller
+
+- name: Write the config.
+  copy:
+    dest: "{{ famhandler_dir }}/famhandler.conf"
+    content: "famhandler\n"
+    mode: "0644"
+  notify: restart famhandler

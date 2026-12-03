@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -192,28 +193,48 @@ func (c *converter) templateNames(names []string, args map[string]*yaml.Node, va
 // f, for what runs on every host whatever its family, a handler or a
 // probe, and so needs each name as plain text in every family's file.
 // task is where it runs, for the include_vars before it; nil for any.
-func (c *converter) familyValues(task *yaml.Node, f osFamily, names []string, vars map[string]string, what string) (map[string]string, string) {
-	fv := map[string]string{}
+// A name a set_fact defaults to a vars/ value takes that value; caller is
+// then vars with each such name set to the caller's variable instead, and
+// the rest as in fv. caller is nil when no name is one.
+func (c *converter) familyValues(task *yaml.Node, f osFamily, names []string, vars map[string]string, what string) (fv, caller map[string]string, why string) {
+	fv = map[string]string{}
 	for k, v := range vars {
 		fv[k] = v
 	}
+	var defaults []string
 	for _, n := range names {
-		v, ok := c.role.familyVars[f.id()][n]
-		if src, isDefault := c.role.defaultOf[n]; isDefault {
-			return nil, fmt.Sprintf("refers to %q, which a set_fact defaults to %s from vars/<family>.yml, so the caller can set it, and %s takes only the vars file's own value yet", n, src, what)
+		src, ref := n, fmt.Sprintf("%q,", n)
+		if y, isDefault := c.role.defaultOf[n]; isDefault {
+			src, ref = y, fmt.Sprintf("%q, defaulted by a set_fact to %s,", n, y)
+			defaults = append(defaults, n)
 		}
-		if why, unusable := c.role.familyWhy[f.id()][n]; unusable {
-			return nil, fmt.Sprintf("refers to %q, which %s sets to %s, and %s needs it as plain text for every family", n, f.where(), why, what)
+		v, ok := c.role.familyVars[f.id()][src]
+		if why, unusable := c.role.familyWhy[f.id()][src]; unusable {
+			return nil, nil, fmt.Sprintf("refers to %s which %s sets to %s, and %s needs it as plain text for every family", ref, f.where(), why, what)
+		}
+		if !ok && c.role.defaultMissing[n][f.id()] {
+			return nil, nil, fmt.Sprintf("refers to %s which some %s hosts load no vars file to set, so Ansible would stop on them unless the caller sets it, and %s can't stop there yet", ref, f.ansible, what)
 		}
 		if !ok {
-			return nil, fmt.Sprintf("refers to %q, which %s doesn't set as plain text, and %s needs it for every family", n, f.where(), what)
+			return nil, nil, fmt.Sprintf("refers to %s which %s doesn't set as plain text, and %s needs it for every family", ref, f.where(), what)
 		}
-		if includes := c.role.unfollowedValueChanges(task, f, n, v); len(includes) > 0 {
-			return nil, fmt.Sprintf("refers to %q, which an include_vars the converter doesn't follow (%s) can set to a different value, so its value isn't known until the play runs", n, joinAnd(includes))
+		includes := c.role.unfollowedValueChanges(task, f, n, v)
+		if src != n {
+			includes = append(includes, c.role.unfollowedValueChanges(task, f, src, v)...)
+		}
+		if len(includes) > 0 {
+			return nil, nil, fmt.Sprintf("refers to %q, which an include_vars the converter doesn't follow (%s) can set to a different value, so its value isn't known until the play runs", n, joinAnd(slices.Compact(slices.Sorted(slices.Values(includes)))))
 		}
 		fv[n] = v
 	}
-	return fv, ""
+	if len(defaults) == 0 {
+		return fv, nil, ""
+	}
+	caller = maps.Clone(fv)
+	for _, n := range defaults {
+		caller[n] = refMark("var." + n)
+	}
+	return fv, caller, ""
 }
 
 // mergeFamilies joins one task's steps converted for each of fams, axis
