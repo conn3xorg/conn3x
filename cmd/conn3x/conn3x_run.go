@@ -113,7 +113,6 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.batchSize, "batch-size", "", "Run on this many hosts at a time, or a percentage such as 20%, starting the next batch only once a batch is done.")
 	c.CommandLine.IntVar(&o.maxFailures, "max-failures", 0, "With -batch-size, how many hosts may fail before no more batches start.")
 	c.Run = func(command.Meta) int { return runRun(context.Background(), o, stdout, os.Stderr) }
-	c.FlagHint = runFlagHint
 	c.GroupID = command.OtherCommandGroup.ID
 	return c
 }

@@ -124,10 +124,6 @@ type Command struct {
 	// Run is the action that will be executed if this command is selected.
 	Run              func(Meta) int
 	AutocompleteArgs func(Meta) func(nargs int) []string
-	// FlagHint, if set, returns words to add to the error for a flag the
-	// command doesn't define, given its name without the leading dashes,
-	// or "" when it has none.
-	FlagHint func(name string) string
 
 	// A legacy option that will be removed at some point
 	// This was introduced during the migration to proper

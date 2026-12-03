@@ -143,6 +143,14 @@ func commandMain(
 	return 0
 }
 
+// flagHints, by command name, return words to add to the error for a flag
+// the command doesn't define, given its name without the leading dashes,
+// or "" when there are none. They live here rather than on command.Command
+// to keep upstream's files as they are.
+var flagHints = map[string]func(name string) string{
+	"run": runFlagHint,
+}
+
 func commandToCli(namespace string, cmd command.Command, meta func() (command.Meta, int)) *cli.Command {
 	cc := &cli.Command{
 		Name:        cmd.Name,
@@ -224,8 +232,8 @@ func commandToCli(namespace string, cmd command.Command, meta func() (command.Me
 		}
 
 		detail := err.Error()
-		if name, ok := strings.CutPrefix(detail, "flag provided but not defined: -"); ok && cmd.FlagHint != nil {
-			if hint := cmd.FlagHint(strings.TrimLeft(name, "-")); hint != "" {
+		if name, ok := strings.CutPrefix(detail, "flag provided but not defined: -"); ok && flagHints[cmd.Name] != nil {
+			if hint := flagHints[cmd.Name](strings.TrimLeft(name, "-")); hint != "" {
 				detail += "\n\n" + hint
 			}
 		}
