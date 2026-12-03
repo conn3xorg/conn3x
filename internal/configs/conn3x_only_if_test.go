@@ -114,6 +114,34 @@ func TestProbeWaitsForEveryEarlierStep(t *testing.T) {
 	}
 }
 
+// A probe's precondition goes to its data source too, where OpenTofu
+// checks it before the probe reads: a host it rules out stops the run
+// there, before the command runs (#1690).
+func TestProbePrecondition(t *testing.T) {
+	src := strings.Replace(probeCircuit, `command = "test -f /etc/app.conf"`, `command = "test -f /etc/app.conf"
+    lifecycle {
+      precondition {
+        condition     = each.key != "skip"
+        error_message = "conf_there doesn't run on ${each.key}."
+      }
+      postcondition {
+        condition     = self.exit_code == 0
+        error_message = "conf_there exited ${self.exit_code}."
+      }
+    }`, 1)
+	mod, diags := loadCircuitModule(t, map[string]string{"main.tf": src})
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+	p := mod.DataResources["data.conn3x_command.web__conf_there"]
+	if len(p.Preconditions) != 1 || len(p.Postconditions) != 1 {
+		t.Fatalf("probe has %d preconditions, %d postconditions", len(p.Preconditions), len(p.Postconditions))
+	}
+	if got := p.Preconditions[0].Condition.Variables(); len(got) != 1 || got[0].RootName() != "each" {
+		t.Errorf("precondition reads %v", got)
+	}
+}
+
 // A probe's postcondition goes to its data source, where OpenTofu checks
 // it when the probe reads: a failing one stops the run there, and the
 // steps after it, which wait for it, don't run.
@@ -213,15 +241,12 @@ func TestOnlyIfErrors(t *testing.T) {
     command = "true"
     when    = true
   }`, "A probe takes only command and a lifecycle block"},
-		"probe with a precondition": {`probe "a" {
+		"probe with another lifecycle setting": {`probe "a" {
     command = "true"
     lifecycle {
-      precondition {
-        condition     = true
-        error_message = "x"
-      }
+      create_before_destroy = true
     }
-  }`, "A probe takes only command and a lifecycle block"},
+  }`, "A probe takes only command and a lifecycle block with precondition and postcondition"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			src := "circuit \"web\" {\n  hosts = { web1 = \"203.0.113.10\" }\n  ssh {\n    user = \"root\"\n  }\n  " + c.step + "\n}\n"

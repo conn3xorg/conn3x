@@ -52,7 +52,7 @@ var probeSchema = &hcl.BodySchema{
 }
 
 var probeLifecycleSchema = &hcl.BodySchema{
-	Blocks: []hcl.BlockHeaderSchema{{Type: "postcondition"}},
+	Blocks: []hcl.BlockHeaderSchema{{Type: "precondition"}, {Type: "postcondition"}},
 }
 
 // lowerProbe lowers a circuit's probe to a conn3x_command data source,
@@ -72,20 +72,24 @@ func lowerProbe(circuit string, probe *hcl.Block, hosts hcl.Expression, sshAttrs
 		return nil, hcl.Diagnostics{nativeSyntaxRequired(probe.DefRange)}
 	}
 	content, diags := probe.Body.Content(probeSchema)
-	var post []*CheckRule
+	var pre, post []*CheckRule
 	for _, lc := range content.Blocks {
 		lcContent, lcDiags := lc.Body.Content(probeLifecycleSchema)
 		diags = append(diags, lcDiags...)
 		for _, b := range lcContent.Blocks {
 			cr, crDiags := decodeCheckRuleBlock(b, false)
 			diags = append(diags, crDiags...)
-			post = append(post, cr)
+			if b.Type == "precondition" {
+				pre = append(pre, cr)
+			} else {
+				post = append(post, cr)
+			}
 		}
 	}
 	if diags.HasErrors() {
 		for _, d := range diags {
 			if d.Summary == "Unsupported argument" || d.Summary == "Unsupported block type" {
-				d.Detail = "A probe takes only command and a lifecycle block with postcondition: the circuit's ssh block says how it reaches each host, and it reads every host in hosts."
+				d.Detail = "A probe takes only command and a lifecycle block with precondition and postcondition: the circuit's ssh block says how it reaches each host, and it reads every host in hosts."
 			}
 		}
 		return nil, diags
@@ -105,6 +109,7 @@ func lowerProbe(circuit string, probe *hcl.Block, hosts hcl.Expression, sshAttrs
 			EndRange:   body.EndRange,
 		},
 		ForEach:        hosts,
+		Preconditions:  pre,
 		Postconditions: post,
 		DeclRange:      probe.DefRange,
 		TypeRange:      probe.TypeRange,
