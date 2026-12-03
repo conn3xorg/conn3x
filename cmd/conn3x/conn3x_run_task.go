@@ -20,6 +20,7 @@ import (
 	"github.com/opentofu/opentofu/internal/configs"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/ansible"
 	"github.com/opentofu/opentofu/internal/conn3x/provider"
+	"github.com/opentofu/opentofu/internal/didyoumean"
 )
 
 // runTask is a task file: steps run in order on each host, without state,
@@ -139,6 +140,16 @@ func stepModuleBlock(body hcl.Body) (*hcl.Block, hcl.Diagnostics) {
 // paramValues are a task's or a plan's params, from what was given, with
 // defaults for the rest. what names it in errors, as in "task deploy".
 func paramValues(what string, declared map[string]*cty.Value, given map[string]cty.Value) (cty.Value, error) {
+	// A name that isn't declared comes first, as it's often the misspelling
+	// of one that's then missing.
+	for _, name := range slices.Sorted(maps.Keys(given)) {
+		if _, ok := declared[name]; !ok {
+			if suggestion := didyoumean.NameSuggestion(name, slices.Sorted(maps.Keys(declared))); suggestion != "" {
+				return cty.NilVal, fmt.Errorf("%s has no param %q; did you mean %q?", what, name, suggestion)
+			}
+			return cty.NilVal, fmt.Errorf("%s has no param %q", what, name)
+		}
+	}
 	vals := map[string]cty.Value{}
 	for name, def := range declared {
 		switch v, ok := given[name]; {
@@ -148,11 +159,6 @@ func paramValues(what string, declared map[string]*cty.Value, given map[string]c
 			vals[name] = *def
 		default:
 			return cty.NilVal, fmt.Errorf("%s needs param %s: give it with -a '%s=...'", what, name, name)
-		}
-	}
-	for name := range given {
-		if _, ok := declared[name]; !ok {
-			return cty.NilVal, fmt.Errorf("%s has no param %q", what, name)
 		}
 	}
 	return cty.ObjectVal(vals), nil
