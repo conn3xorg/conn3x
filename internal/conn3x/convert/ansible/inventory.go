@@ -333,7 +333,19 @@ func (inv *Inventory) readYAML(root *yaml.Node) error {
 func (inv *Inventory) yamlGroup(name string, node *yaml.Node) error {
 	g := inv.group(name)
 	m := mapping(node)
-	for host, hv := range mapping(m["hosts"]) {
+	hosts, err := yamlGroupEntries(name, "hosts", m["hosts"])
+	if err != nil {
+		return err
+	}
+	groupVars, err := yamlGroupEntries(name, "vars", m["vars"])
+	if err != nil {
+		return err
+	}
+	children, err := yamlGroupEntries(name, "children", m["children"])
+	if err != nil {
+		return err
+	}
+	for host, hv := range hosts {
 		vars := map[string]string{}
 		for k, v := range mapping(hv) {
 			vars[k] = scalar(v)
@@ -342,16 +354,43 @@ func (inv *Inventory) yamlGroup(name string, node *yaml.Node) error {
 			return err
 		}
 	}
-	for k, v := range mapping(m["vars"]) {
+	for k, v := range groupVars {
 		g.vars[k] = scalar(v)
 	}
-	for child, cn := range mapping(m["children"]) {
+	for child, cn := range children {
 		g.children = append(g.children, child)
 		if err := inv.yamlGroup(child, cn); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// yamlGroupEntries reads a group's hosts, vars or children as Ansible's yaml
+// inventory plugin does (_parse_group): a mapping, or, for hosts and
+// children, one name written as a plain string. An empty or null value is
+// nothing; a list, or a string under vars, is an error.
+func yamlGroupEntries(group, key string, n *yaml.Node) (map[string]*yaml.Node, error) {
+	if n == nil {
+		return nil, nil
+	}
+	if n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = n.Alias
+	}
+	switch {
+	case n.Kind == yaml.MappingNode:
+		return mapping(n), nil
+	case n.Kind == yaml.ScalarNode && (n.Tag == "!!null" || n.Value == ""):
+		return nil, nil
+	case n.Kind == yaml.ScalarNode && key != "vars":
+		return map[string]*yaml.Node{n.Value: nil}, nil
+	}
+	what := map[string]string{"hosts": "host names", "vars": "variables", "children": "group names"}[key]
+	found := "a string"
+	if n.Kind == yaml.SequenceNode {
+		found = "a list"
+	}
+	return nil, fmt.Errorf("line %d: group %q: %s must be a mapping of %s, not %s", n.Line, group, key, what, found)
 }
 
 // members collects the hosts in a group and its children.
