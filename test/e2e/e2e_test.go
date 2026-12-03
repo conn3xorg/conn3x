@@ -41,12 +41,42 @@ func rpmImage(image string) bool { return image == "rocky10" || image == "fedora
 // mirror has answered mid-sync, where a second try gets through (#1427).
 // SIGKILL goes to timeout's whole process group, apt-get included, which
 // had outlived a SIGTERM; dpkg then finishes whatever the kill cut short.
-const tryInstall = `try_install() {
-	timeout -s KILL 150 sh -c "$1" && return
+//
+// An attempt still running at 140 s gets hang_report first, while the
+// processes are still there to look at: what each running one is doing,
+// and how each exited child died (#1661). It writes to fd 3, the script's
+// own stdout, so callers that send the install's output to a log still
+// show it.
+const tryInstall = `exec 3>&1
+hang_report() {
+	echo "--- install still running after 140 s:"
+	ps -eo pid,ppid,stat,etime,wchan:20,args | cut -c1-200
+	ps -eo pid=,stat= | while read -r p s; do
+		[ -d /proc/$p ] && [ "$p" != $$ ] || continue
+		case $s in
+		Z*) awk -v p="$p" '{ c = $NF; printf "pid %s exited: status %d, signal %d\n", p, int(c / 256) % 256, c % 128 }' /proc/$p/stat ;;
+		R*) { echo "pid $p wchan: $(cat /proc/$p/wchan) syscall: $(cat /proc/$p/syscall)"; cat /proc/$p/stack; ls -l /proc/$p/fd; } 2>&1 ;;
+		esac
+	done
+	dmesg 2>&1 | tail -n 20
+}
+try_once() {
+	timeout -s KILL 150 sh -c "$1" 3>&- & t=$!
+	{
+		i=0
+		while [ $i -lt 140 ] && kill -0 $t 2>/dev/null; do sleep 1; i=$((i + 1)); done
+		! kill -0 $t 2>/dev/null || hang_report >&3 2>&1
+	} & w=$!
+	wait $t; s=$?
+	wait $w
+	return $s
+}
+try_install() {
+	try_once "$1" && return
 	echo "install failed or hung ($?), trying once more"
 	sleep 10
 	! command -v dpkg >/dev/null || dpkg --configure -a
-	timeout -s KILL 150 sh -c "$1"
+	try_once "$1"
 }
 `
 
@@ -165,12 +195,24 @@ func (h *host) exec(stdin string, args ...string) string {
 	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
-		h.t.Fatalf("podman exec %v: still running after %s; output so far:\n%s", args, hostExecTimeout, out)
+		h.t.Fatalf("podman exec %v: still running after %s; output so far:\n%s%s", args, hostExecTimeout, out, runnerKernelLog())
 	}
 	if err != nil {
-		h.t.Fatalf("podman exec %v: %v\n%s", args, err, out)
+		h.t.Fatalf("podman exec %v: %v\n%s%s", args, err, out, runnerKernelLog())
 	}
 	return string(out)
+}
+
+// runnerKernelLog returns the runner's kernel messages about processes
+// that were killed or crashed, such as a seccomp kill (audit type=1326) or
+// the OOM killer, which a container can't read for itself (#1661). It
+// needs Linux and passwordless sudo, as GitHub's runners have.
+func runnerKernelLog() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	out, _ := exec.Command("sh", "-c", `sudo -n dmesg --ctime 2>&1 | grep -iE 'type=1326|killed process|out of memory|oom-kill|segfault|traps:|general protection|apt-get|http' | tail -n 40`).CombinedOutput()
+	return "\nrunner kernel log, filtered:\n" + string(out)
 }
 
 func run(t *testing.T, name string, args ...string) string {
