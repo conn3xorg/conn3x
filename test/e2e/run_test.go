@@ -31,6 +31,14 @@ func TestConn3xRun(t *testing.T) {
 		t.Errorf("a command on group eu (exit %d):\n%s", code, out)
 	}
 
+	// -become-user runs the command as that user, as ansible --become-user
+	// does, through runuser (#1640).
+	web1.exec("", "useradd", "-m", "app")
+	out, code = run("web", "-become-user", "app", "-a", "id -un")
+	if code != 0 || !strings.Contains(out, "\n  app\n") {
+		t.Errorf("-become-user app (exit %d):\n%s", code, out)
+	}
+
 	out, code = run("eu:&web", "-m", "file", "-a", "path=/tmp/motd content='hello there\n'")
 	if code != 0 || !strings.Contains(out, "web1 | changed") || strings.Contains(out, "db1") {
 		t.Errorf("a file on eu:&web (exit %d):\n%s", code, out)

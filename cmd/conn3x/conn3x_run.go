@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -33,7 +34,7 @@ import (
 
 type runOptions struct {
 	inventory, circuits, module, task, plan, args, user, keyFile, knownHosts, batchSize string
-	becomePasswordFile                                                                  string
+	becomePasswordFile, becomeUser                                                      string
 	port, forks, maxFailures, timeout                                                   int
 	become, check, json, listHosts                                                      bool
 	pattern                                                                             string
@@ -108,6 +109,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
+	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command as this user, through runuser, where the inventory doesn't set ansible_become_user. Implies -become. Not yet with -m, -task or -plan.")
 	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
 	c.CommandLine.BoolVar(&o.check, "check", false, "Say what would change, and change nothing.")
 	c.CommandLine.BoolVar(&o.json, "json", false, "Print one JSON object per host instead of lines for people.")
@@ -171,6 +173,9 @@ func checkRunFlags(o runOptions) error {
 	}
 	if o.timeout < 0 {
 		return errors.New("-timeout must be at least 1 second")
+	}
+	if o.becomeUser != "" && !o.commandOnly() {
+		return errors.New("-become-user runs -a's command as another user, and doesn't apply to -m, -task or -plan yet")
 	}
 	return nil
 }
@@ -332,14 +337,17 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		}
 		// -become decides for every host, so the inventory's setting doesn't matter.
 		b, err := becomeOf(all.Vars(h))
-		if err != nil && !o.become {
+		if err != nil && !o.become && o.becomeUser == "" {
 			return fail("host %s: %s", h, err)
 		}
 		conn, err := connectionOf(all.Vars(h))
 		if err != nil {
 			return fail("host %s: %s", h, err)
 		}
-		if conn == "controller" && (b || o.become) {
+		if u := o.becomeUserOf(all.Vars(h)); u != "" && !o.commandOnly() {
+			return fail("host %s: ansible_become_user is %s, but conn3x run runs -m, -task and -plan as root only; -a's command can run as %s", h, u, u)
+		}
+		if conn == "controller" && (b || o.become || o.becomeUser != "") {
 			return fail("host %s uses ansible_connection=local, which conn3x run runs as you, on this machine, so it can't become root; leave it out of the pattern, or give it an address and a user", h)
 		}
 	}
@@ -439,7 +447,12 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 				h.status, h.facts = "ok", hostFacts(state, o.factFilter)
 				return
 			}
-			res, err := provider.RunOnce(ctx, typ, args, h.ssh, o.check)
+			hostArgs := args
+			if u := o.becomeUserOf(h.vars); u != "" {
+				hostArgs = maps.Clone(args)
+				hostArgs["user"] = cty.StringVal(u)
+			}
+			res, err := provider.RunOnce(ctx, typ, hostArgs, h.ssh, o.check)
 			h.result = res
 			switch {
 			case err != nil:
@@ -636,7 +649,7 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 		if _, ok := ssh["user"]; !ok && o.user != "" {
 			ssh["user"] = cty.StringVal(o.user)
 		}
-		if b, _ := becomeOf(vars); b || o.become {
+		if b, _ := becomeOf(vars); b || o.become || o.becomeUser != "" {
 			ssh["become"] = cty.True
 		}
 		return ssh
@@ -694,7 +707,7 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	} else if o.port != 0 {
 		ssh["port"] = cty.NumberIntVal(int64(o.port))
 	}
-	if o.become {
+	if o.become || o.becomeUser != "" {
 		ssh["become"] = cty.True
 	}
 	if o.becomePasswordFile != "" {
@@ -720,8 +733,8 @@ func lastVar(vars map[string]string, names ...string) string {
 // becomeOf reports whether a host's commands run as root: -circuits'
 // conn3x_ssh_become, or the inventory's ansible_become, which takes
 // Ansible's true values. Become goes to root with sudo only, so another
-// ansible_become_user or ansible_become_method is an error rather than a
-// run as the wrong user, or sudo's own refusal on a host without it.
+// ansible_become_method is an error rather than sudo's own refusal on a
+// host without it. ansible_become_user is becomeUserOf's.
 func becomeOf(vars map[string]string) (bool, error) {
 	if vars["conn3x_ssh_become"] == "true" {
 		return true, nil
@@ -735,14 +748,32 @@ func becomeOf(vars map[string]string) (bool, error) {
 		// it as false would run as the login user without a word.
 		return false, fmt.Errorf("ansible_become is %q, which isn't true or false; conn3x run doesn't evaluate templates, so set it to true or false, or pass -become", v)
 	}
-	if u := vars["ansible_become_user"]; u != "" && u != "root" {
-		return false, fmt.Errorf("ansible_become_user is %s, but conn3x run only becomes root", u)
-	}
 	if m := vars["ansible_become_method"]; m != "" && m != "sudo" {
 		return false, fmt.Errorf("ansible_become_method is %s, but conn3x run becomes root with sudo", m)
 	}
 	return true, nil
 }
+
+// becomeUserOf is the user a host's command runs as once it becomes root,
+// "" for root itself: the inventory's ansible_become_user, which beats
+// -become-user as Ansible's vars beat its flags. As in Ansible, it only
+// counts on a host that becomes.
+func (o runOptions) becomeUserOf(vars map[string]string) string {
+	if b, _ := becomeOf(vars); !b && !o.become && o.becomeUser == "" {
+		return ""
+	}
+	u := lastVar(vars, "ansible_become_user")
+	if u == "" {
+		u = o.becomeUser
+	}
+	if u == "root" {
+		return ""
+	}
+	return u
+}
+
+// commandOnly is a run of -a's command, with no -m, -task or -plan.
+func (o runOptions) commandOnly() bool { return o.module == "" && o.task == "" && o.plan == "" }
 
 // proxyCommandOf is a host's proxy command: the list -circuits carries
 // over, or the ProxyCommand in Ansible's ssh args variables, which is how
