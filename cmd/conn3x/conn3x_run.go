@@ -490,7 +490,7 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 		ssh["known_hosts_file"] = cty.StringVal(v)
 	}
 	// What -circuits carries over from a circuit's ssh block.
-	for _, key := range []string{"host_key", "timeout"} {
+	for _, key := range []string{"host_key", "timeout", "become_password_file"} {
 		if v := vars["conn3x_ssh_"+key]; v != "" {
 			ssh[key] = cty.StringVal(v)
 		}

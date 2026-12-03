@@ -120,7 +120,7 @@ circuit "db" {
 // directory, so -circuits infra from the repository root finds them.
 func TestCircuitInventoryRelativePaths(t *testing.T) {
 	dir := t.TempDir()
-	src := "circuit \"web\" {\n  hosts = {\n    web1 = \"192.0.2.11\"\n    web2 = { address = \"192.0.2.12\", private_key_file = \"keys/web2\" }\n    web3 = { address = \"192.0.2.13\", private_key_file = \"/etc/conn3x/web3\" }\n  }\n  ssh {\n    private_key_file = \"./id_ed25519\"\n    known_hosts_file = \"known_hosts\"\n  }\n}\n"
+	src := "circuit \"web\" {\n  hosts = {\n    web1 = \"192.0.2.11\"\n    web2 = { address = \"192.0.2.12\", private_key_file = \"keys/web2\" }\n    web3 = { address = \"192.0.2.13\", private_key_file = \"/etc/conn3x/web3\" }\n  }\n  ssh {\n    private_key_file = \"./id_ed25519\"\n    known_hosts_file = \"known_hosts\"\n    become = true\n    become_password_file = \"sudo.txt\"\n  }\n}\n"
 	if err := os.WriteFile(filepath.Join(dir, "main.circuit.hcl"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +141,12 @@ func TestCircuitInventoryRelativePaths(t *testing.T) {
 		}
 		if got := ssh["known_hosts_file"]; !got.RawEquals(cty.StringVal(want[1])) {
 			t.Errorf("%s known_hosts_file = %#v, want %q", host, got, want[1])
+		}
+		if got, want := ssh["become_password_file"], filepath.Join(dir, "sudo.txt"); !got.RawEquals(cty.StringVal(want)) {
+			t.Errorf("%s become_password_file = %#v, want %q", host, got, want)
+		}
+		if ssh["become"] != cty.True {
+			t.Errorf("%s become = %#v", host, ssh["become"])
 		}
 	}
 }

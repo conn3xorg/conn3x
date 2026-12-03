@@ -24,13 +24,14 @@ import (
 // circuitSSHVars maps the circuit ssh settings -circuits carries over to
 // the inventory variables sshFor reads.
 var circuitSSHVars = map[string]string{
-	"user":             "ansible_user",
-	"port":             "ansible_port",
-	"private_key_file": "ansible_ssh_private_key_file",
-	"known_hosts_file": "conn3x_ssh_known_hosts_file",
-	"host_key":         "conn3x_ssh_host_key",
-	"become":           "conn3x_ssh_become",
-	"timeout":          "conn3x_ssh_timeout",
+	"user":                 "ansible_user",
+	"port":                 "ansible_port",
+	"private_key_file":     "ansible_ssh_private_key_file",
+	"known_hosts_file":     "conn3x_ssh_known_hosts_file",
+	"host_key":             "conn3x_ssh_host_key",
+	"become":               "conn3x_ssh_become",
+	"timeout":              "conn3x_ssh_timeout",
+	"become_password_file": "conn3x_ssh_become_password_file",
 }
 
 // circuitInventory reads the circuits in dir's .tf, .tofu and .circuit.hcl
@@ -171,7 +172,7 @@ func addCircuit(inv *ansible.Inventory, b *hcl.Block, dir string) error {
 		}
 		// A relative path in a circuit is relative to its configuration, as
 		// when OpenTofu runs there, not to wherever conn3x run is started.
-		for _, k := range []string{"ansible_ssh_private_key_file", "conn3x_ssh_known_hosts_file"} {
+		for _, k := range []string{"ansible_ssh_private_key_file", "conn3x_ssh_known_hosts_file", "conn3x_ssh_become_password_file"} {
 			if p := vars[k]; p != "" && !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") {
 				vars[k] = filepath.Join(dir, p)
 			}
