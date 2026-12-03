@@ -367,9 +367,9 @@ func (inv *Inventory) yamlGroup(name string, node *yaml.Node) error {
 }
 
 // yamlGroupEntries reads a group's hosts, vars or children as Ansible's yaml
-// inventory plugin does (_parse_group): a mapping, or, for hosts and
-// children, one name written as a plain string. An empty or null value is
-// nothing; a list, or a string under vars, is an error.
+// inventory plugin does (_parse_group): a mapping, or one name written as a
+// plain string, which under vars is a variable with a null value. An empty
+// or null value is nothing; a list is an error.
 func yamlGroupEntries(group, key string, n *yaml.Node) (map[string]*yaml.Node, error) {
 	if n == nil {
 		return nil, nil
@@ -382,15 +382,11 @@ func yamlGroupEntries(group, key string, n *yaml.Node) (map[string]*yaml.Node, e
 		return mapping(n), nil
 	case n.Kind == yaml.ScalarNode && (n.Tag == "!!null" || n.Value == ""):
 		return nil, nil
-	case n.Kind == yaml.ScalarNode && key != "vars":
+	case n.Kind == yaml.ScalarNode:
 		return map[string]*yaml.Node{n.Value: nil}, nil
 	}
 	what := map[string]string{"hosts": "host names", "vars": "variables", "children": "group names"}[key]
-	found := "a string"
-	if n.Kind == yaml.SequenceNode {
-		found = "a list"
-	}
-	return nil, fmt.Errorf("line %d: group %q: %s must be a mapping of %s, not %s", n.Line, group, key, what, found)
+	return nil, fmt.Errorf("line %d: group %q: %s must be a mapping of %s, not a list", n.Line, group, key, what)
 }
 
 // members collects the hosts in a group and its children.

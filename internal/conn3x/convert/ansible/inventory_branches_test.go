@@ -30,7 +30,6 @@ func TestReadInventoryRefuses(t *testing.T) {
 		"toomany.ini":  {"h[0:99][0:999]\n", "it makes more than 10000 hosts"},
 		"hostlist.yml": {"all:\n  children:\n    web:\n      hosts:\n        - web1\n        - web2\n", `line 5: group "web": hosts must be a mapping of host names, not a list`},
 		"varslist.yml": {"all:\n  vars:\n    - a=1\n", `line 3: group "all": vars must be a mapping of variables, not a list`},
-		"varsstr.yml":  {"all:\n  vars: a=1\n", `line 2: group "all": vars must be a mapping of variables, not a string`},
 		"kids.json":    {"{\"all\": {\"children\": [\"web\"]}}\n", `group "all": children must be a mapping of group names, not a list`},
 	} {
 		p := filepath.Join(t.TempDir(), name)
@@ -41,17 +40,21 @@ func TestReadInventoryRefuses(t *testing.T) {
 	}
 }
 
-// As Ansible's yaml plugin reads them, hosts or children written as one
-// plain string are that one name, and an empty value is none.
+// As Ansible's yaml plugin reads them, hosts, children or vars written as
+// one plain string are that one name (a var with a null value), and an
+// empty value is none.
 func TestReadInventoryYAMLStringEntries(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "hosts.yml")
-	writeFile(t, p, "all:\n  children:\n    web:\n      hosts: web1\n    app:\n      children: web\n    db:\n      hosts:\n      vars:\n")
+	writeFile(t, p, "all:\n  children:\n    web:\n      hosts: web1\n      vars: tier\n    app:\n      children: web\n    db:\n      hosts:\n      vars:\n")
 	inv, err := ReadInventory(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := inv.Group("web").Names(); !slices.Equal(got, []string{"web1"}) {
 		t.Errorf("web %v", got)
+	}
+	if v, ok := inv.Group("web").Vars("web1")["tier"]; !ok || v != "" {
+		t.Errorf("web1 tier = %q, %v; want the var, empty", v, ok)
 	}
 	if got := inv.Group("app").Names(); !slices.Equal(got, []string{"web1"}) {
 		t.Errorf("app %v", got)
