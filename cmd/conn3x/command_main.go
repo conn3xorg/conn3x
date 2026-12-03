@@ -143,6 +143,14 @@ func commandMain(
 	return 0
 }
 
+// flagHints, by command name, return words to add to the error for a flag
+// the command doesn't define, given its name without the leading dashes,
+// or "" when there are none. They live here rather than on command.Command
+// to keep upstream's files as they are.
+var flagHints = map[string]func(name string) string{
+	"run": runFlagHint,
+}
+
 func commandToCli(namespace string, cmd command.Command, meta func() (command.Meta, int)) *cli.Command {
 	cc := &cli.Command{
 		Name:        cmd.Name,
@@ -223,10 +231,16 @@ func commandToCli(namespace string, cmd command.Command, meta func() (command.Me
 			return ExitCodeError(ec)
 		}
 
+		detail := err.Error()
+		if name, ok := strings.CutPrefix(detail, "flag provided but not defined: -"); ok && flagHints[cmd.Name] != nil {
+			if hint := flagHints[cmd.Name](strings.TrimLeft(name, "-")); hint != "" {
+				detail += "\n\n" + hint
+			}
+		}
 		diags := tfdiags.New(tfdiags.Sourceless(
 			tfdiags.Error,
 			"Failed to parse command-line options",
-			err.Error(),
+			detail,
 		))
 		command.RunCli(namespace, cmd, m, diags)
 		command.CommandUsage(namespace, cmd, brandWriter{os.Stdout}) // CONN3X

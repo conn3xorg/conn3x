@@ -103,6 +103,17 @@ func ImportableType(module string) (string, bool) {
 	return "", false
 }
 
+// ImportableModules are the modules a step can import, and so the ones
+// conn3x generate step takes, sorted.
+func ImportableModules() []string {
+	names := make([]string, 0, len(importModules))
+	for _, m := range importModules {
+		names = append(names, m)
+	}
+	sort.Strings(names)
+	return names
+}
+
 func stepImport(r *Resource, attr *hclsyntax.Attribute, moduleAttrs hclsyntax.Attributes, moduleBlocks hclsyntax.Blocks, ssh *hclsyntax.Block) (*Import, hcl.Diagnostics) {
 	rng := attr.SrcRange
 	if _, ok := importModules[r.Type]; !ok {

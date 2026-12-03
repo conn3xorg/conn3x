@@ -123,6 +123,38 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	return c
 }
 
+// ansibleRunFlags are ansible's ad-hoc flags (ansible-core 2.22,
+// cli/arguments/option_helpers.py) that conn3x run has a flag for, keyed
+// without their dashes, as the flag package reports them.
+var ansibleRunFlags = map[string]string{
+	"b":                "-become",
+	"C":                "-check",
+	"f":                "-forks",
+	"u":                "-user",
+	"private-key":      "-private-key-file",
+	"key-file":         "-private-key-file",
+	"become-pass-file": "-become-password-file",
+}
+
+// runFlagHint says which conn3x run flag does the job of an ansible flag
+// it doesn't define, or "" for a flag it knows nothing about.
+func runFlagHint(name string) string {
+	dashes := "--"
+	if len(name) == 1 {
+		dashes = "-"
+	}
+	switch name {
+	case "K", "ask-become-pass":
+		return fmt.Sprintf("conn3x run has no %s%s: it reads sudo's password from a file, with -become-password-file.", dashes, name)
+	case "l", "limit":
+		return fmt.Sprintf("conn3x run has no %s%s: narrow the pattern itself, such as 'web:&eu'.", dashes, name)
+	}
+	if flag, ok := ansibleRunFlags[name]; ok {
+		return fmt.Sprintf("conn3x run spells Ansible's %s%s as %s.", dashes, name, flag)
+	}
+	return ""
+}
+
 // checkRunFlags refuses a -forks or -port that can't work before any host
 // runs, as ansible refuses --forks below 1. It runs where the flag defaults
 // have been applied, so -port 0 means -port wasn't given.

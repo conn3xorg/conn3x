@@ -102,6 +102,7 @@ func TestGenerateRefusesBeforeReadingTheHost(t *testing.T) {
 	for want, o := range map[string]generateOptions{
 		"-host is required":            {module: "file", args: []string{"path=/x"}},
 		`"command" can't be generated`: {host: "h", module: "command"},
+		`did you mean "package"?`:      {host: "h", module: "pakage"},
 		"-write-only is for file":      {host: "h", module: "package", writeOnly: true, args: []string{"name=x"}},
 		`file has no argument "nope"`:  {host: "h", module: "file", args: []string{"nope=1"}},
 		"content isn't read":           {host: "h", module: "file", args: []string{"content=x"}},
@@ -114,6 +115,13 @@ func TestGenerateRefusesBeforeReadingTheHost(t *testing.T) {
 		if code := runGenerateStep(context.Background(), o, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), want) {
 			t.Errorf("%+v: exit %d, %q, want %q", o, code, errOut.String(), want)
 		}
+	}
+	// A module that's not close to any lists the ones generate step takes,
+	// leaving out the Windows ones it refuses anyway.
+	var out, errOut bytes.Buffer
+	runGenerateStep(context.Background(), generateOptions{host: "h", module: "command"}, &out, &errOut)
+	if msg := errOut.String(); !strings.Contains(msg, "file, ") || !strings.Contains(msg, "package, ") || !strings.Contains(msg, " or user") || strings.Contains(msg, "windows_") {
+		t.Errorf("command: %q", msg)
 	}
 }
 

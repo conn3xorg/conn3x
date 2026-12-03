@@ -189,6 +189,29 @@ func TestRunSuggestsNoCircuitOnlyModule(t *testing.T) {
 	}
 }
 
+// An ansible flag that conn3x run spells differently gets a hint naming
+// conn3x run's flag; an unknown flag gets none.
+func TestRunFlagHint(t *testing.T) {
+	for name, want := range map[string]string{
+		"b":                "conn3x run spells Ansible's -b as -become.",
+		"C":                "conn3x run spells Ansible's -C as -check.",
+		"f":                "conn3x run spells Ansible's -f as -forks.",
+		"u":                "conn3x run spells Ansible's -u as -user.",
+		"private-key":      "conn3x run spells Ansible's --private-key as -private-key-file.",
+		"key-file":         "conn3x run spells Ansible's --key-file as -private-key-file.",
+		"become-pass-file": "conn3x run spells Ansible's --become-pass-file as -become-password-file.",
+		"K":                "conn3x run has no -K: it reads sudo's password from a file, with -become-password-file.",
+		"ask-become-pass":  "conn3x run has no --ask-become-pass: it reads sudo's password from a file, with -become-password-file.",
+		"l":                "conn3x run has no -l: narrow the pattern itself, such as 'web:&eu'.",
+		"limit":            "conn3x run has no --limit: narrow the pattern itself, such as 'web:&eu'.",
+		"z":                "",
+	} {
+		if got := runFlagHint(name); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+}
+
 // -forks below 1 and a -port outside 1-65535 are refused before any host
 // runs; -port 0 is -port not given.
 func TestRunFlagChecks(t *testing.T) {

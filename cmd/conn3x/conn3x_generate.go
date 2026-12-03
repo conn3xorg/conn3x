@@ -31,6 +31,7 @@ import (
 	"github.com/opentofu/opentofu/internal/conn3x/importid"
 	"github.com/opentofu/opentofu/internal/conn3x/provider"
 	"github.com/opentofu/opentofu/internal/conn3x/termsafe"
+	"github.com/opentofu/opentofu/internal/didyoumean"
 )
 
 // maxContent is the largest file content generate prints; past it, or when
@@ -289,7 +290,17 @@ func runGenerateStep(ctx context.Context, o generateOptions, stdout, stderr io.W
 	}
 	typ, ok := configs.ImportableType(o.module)
 	if !ok {
-		return fail("%q can't be generated: generate covers the modules a step can import", o.module)
+		// Windows modules are refused below anyway, so they're left out.
+		var names []string
+		for _, m := range configs.ImportableModules() {
+			if t, _ := configs.ImportableType(m); !strings.HasPrefix(t, "conn3x_windows_") {
+				names = append(names, m)
+			}
+		}
+		if suggestion := didyoumean.NameSuggestion(o.module, names); suggestion != "" {
+			return fail("%q can't be generated; did you mean %q?", o.module, suggestion)
+		}
+		return fail("%q can't be generated; generate step takes %s or %s", o.module, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 	}
 	if strings.HasPrefix(typ, "conn3x_windows_") {
 		// A Windows read only says whether the host matches, so there'd be

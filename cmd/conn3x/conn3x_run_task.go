@@ -87,6 +87,9 @@ func loadTask(path string) (*runTask, error) {
 			mod := blocks.Type
 			typ, ok := modules[mod]
 			if !ok {
+				if conn3x, ok := taskAnsibleModules[mod]; ok {
+					return nil, fmt.Errorf("step %s: %q is Ansible's name; in a task, it's a %s block, with its own arguments", name, mod, conn3x)
+				}
 				return nil, fmt.Errorf("step %s: %q isn't a module a task can run", name, mod)
 			}
 			// Junos and VyOS steps outside a circuit commit on their own.
@@ -120,10 +123,27 @@ func paramDefault(b *hcl.Block) (*cty.Value, error) {
 	return &v, nil
 }
 
+// taskAnsibleModules are Ansible module names that have a Conn3x step module
+// under another name, for a task file. HCL lets them through as block types,
+// so loadTask can name the module to use instead of HCL's closest guess.
+var taskAnsibleModules = map[string]string{
+	"apt":             "package",
+	"dnf":             "package",
+	"yum":             "package",
+	"systemd":         "service",
+	"systemd_service": "service",
+	"lineinfile":      "line",
+	"shell":           "command",
+	"get_url":         "download",
+}
+
 // stepModuleBlock is a step's one module block, whatever its type.
 func stepModuleBlock(body hcl.Body) (*hcl.Block, hcl.Diagnostics) {
 	var schema hcl.BodySchema
 	for name := range configs.Conn3xStepModules() {
+		schema.Blocks = append(schema.Blocks, hcl.BlockHeaderSchema{Type: name})
+	}
+	for name := range taskAnsibleModules {
 		schema.Blocks = append(schema.Blocks, hcl.BlockHeaderSchema{Type: name})
 	}
 	content, diags := body.Content(&schema)
@@ -134,6 +154,19 @@ func stepModuleBlock(body hcl.Body) (*hcl.Block, hcl.Diagnostics) {
 		return nil, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "A task step holds one module block", Detail: fmt.Sprintf("This step has %d.", len(content.Blocks)), Subject: body.MissingItemRange().Ptr()}}
 	}
 	return content.Blocks[0], nil
+}
+
+// diagsText is every error in diags, joined with "; ". hcl.Diagnostics'
+// own Error gives only the first and counts the rest, which can hide the
+// one that names the typo.
+func diagsText(diags hcl.Diagnostics) string {
+	var errs []string
+	for _, d := range diags {
+		if d.Severity == hcl.DiagError {
+			errs = append(errs, d.Error())
+		}
+	}
+	return strings.Join(errs, "; ")
 }
 
 // paramValues are a task's or a plan's params, from what was given, with
@@ -173,7 +206,7 @@ func (s taskStep) args(ctx context.Context, params, host cty.Value) (map[string]
 	delete(noSSH.BlockTypes, "ssh")
 	val, diags := hcldec.Decode(s.body, noSSH.DecoderSpec(), ectx)
 	if diags.HasErrors() {
-		return nil, fmt.Errorf("step %s: %s", s.name, diags.Error())
+		return nil, fmt.Errorf("step %s: %s", s.name, diagsText(diags))
 	}
 	out := map[string]cty.Value{}
 	for name, v := range val.AsValueMap() {
