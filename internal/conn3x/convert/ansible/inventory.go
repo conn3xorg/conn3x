@@ -29,6 +29,7 @@ type Inventory struct {
 	dirGroupVars map[string]map[string]string
 	dirHostVars  map[string]map[string]string
 	order        []string // hosts in the order the file first names them
+	vaultFiles   []string // group_vars and host_vars files encrypted whole
 }
 
 type groupDef struct {
@@ -69,10 +70,10 @@ func ReadInventory(path string) (*Inventory, error) {
 			return nil, fmt.Errorf("%s: group %q is a child of itself", path, name)
 		}
 	}
-	if inv.dirGroupVars, err = readVarsDir(filepath.Join(dir, "group_vars")); err != nil {
+	if inv.dirGroupVars, err = inv.readVarsDir(filepath.Join(dir, "group_vars")); err != nil {
 		return nil, err
 	}
-	if inv.dirHostVars, err = readVarsDir(filepath.Join(dir, "host_vars")); err != nil {
+	if inv.dirHostVars, err = inv.readVarsDir(filepath.Join(dir, "host_vars")); err != nil {
 		return nil, err
 	}
 	return inv, nil
@@ -202,9 +203,11 @@ func startsYAMLMapping(src []byte) bool {
 // for each name, a file called name, name.yml, name.yaml or name.json, or
 // every such file under a directory called name, in lexical order, later
 // files winning. Only plain values are kept: a list or a map isn't, and
-// neither is a value encrypted with Ansible Vault, which a whole encrypted
-// file stops on.
-func readVarsDir(dir string) (map[string]map[string]string, error) {
+// neither is a value encrypted with Ansible Vault. A whole encrypted file
+// is passed over too, as such a value is, and noted for VaultFiles: the
+// usual layout keeps one beside the plain vars, and it shouldn't stop a
+// listing, or a run that doesn't need its values (#1641).
+func (inv *Inventory) readVarsDir(dir string) (map[string]map[string]string, error) {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -223,7 +226,8 @@ func readVarsDir(dir string) (map[string]map[string]string, error) {
 			return err
 		}
 		if strings.HasPrefix(string(src), "$ANSIBLE_VAULT") {
-			return fmt.Errorf("%s is encrypted with Ansible Vault, which Conn3x can't read", path)
+			inv.vaultFiles = append(inv.vaultFiles, path)
+			return nil
 		}
 		var doc yaml.Node
 		if err := parse(src, &doc); err != nil {
@@ -266,6 +270,10 @@ func readVarsDir(dir string) (map[string]map[string]string, error) {
 	}
 	return out, nil
 }
+
+// VaultFiles are the group_vars and host_vars files encrypted whole with
+// Ansible Vault, whose values the inventory leaves unset.
+func (inv *Inventory) VaultFiles() []string { return inv.vaultFiles }
 
 // descends reports whether target is below name in the group tree.
 func (inv *Inventory) descends(name, target string, seen map[string]bool) bool {

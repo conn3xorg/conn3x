@@ -177,7 +177,7 @@ func TestReadInventoryVarsDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "group_vars", "web.yml"), "$ANSIBLE_VAULT;1.1;AES256\n3132\n")
-	if _, err := ReadInventory(filepath.Join(dir, "hosts.ini")); err == nil || !strings.Contains(err.Error(), "encrypted with Ansible Vault") {
+	if inv, err := ReadInventory(filepath.Join(dir, "hosts.ini")); err != nil || len(inv.VaultFiles()) != 1 {
 		t.Errorf("an encrypted group_vars file: %v", err)
 	}
 }
@@ -479,5 +479,28 @@ func TestReadInventoryDirectoryLinksAndScripts(t *testing.T) {
 	writeFile(t, filepath.Join(env, "ec2.py"), "#!/usr/bin/env python3\nimport json\n")
 	if _, err := ReadInventory(env); err == nil || !strings.Contains(err.Error(), "ec2.py looks like an executable inventory script") {
 		t.Errorf("script: %v", err)
+	}
+}
+
+// The usual layout keeps secrets in group_vars/all/vault.yml, encrypted
+// whole with ansible-vault, beside a plain vars.yml. The encrypted file's
+// values are left unset, as an inline !vault value's are, rather than
+// stopping the read, and VaultFiles names it (#1641). testdata/vaultinv's
+// vault.yml was made with ansible-vault 2.21.3 encrypt, password "testpw",
+// from "vault_db_password: s3cret".
+func TestReadInventoryVaultFile(t *testing.T) {
+	inv, err := ReadInventory(filepath.Join("testdata", "vaultinv", "inv.ini"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := inv.Group("all").Vars("h")
+	if vars["ansible_user"] != "deploy" || vars["app_port"] != "8080" {
+		t.Errorf("vars.yml's values: %v", vars)
+	}
+	if _, ok := vars["vault_db_password"]; ok {
+		t.Errorf("an encrypted file's value came through: %v", vars)
+	}
+	if got, want := inv.VaultFiles(), []string{filepath.Join("testdata", "vaultinv", "group_vars", "all", "vault.yml")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("VaultFiles = %v, want %v", got, want)
 	}
 }

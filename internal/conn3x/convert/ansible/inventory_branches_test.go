@@ -130,9 +130,9 @@ func TestReadInventoryYAMLAndVarsDirs(t *testing.T) {
 		t.Errorf("groups %v", inv.GroupNames())
 	}
 
-	// A vault file in group_vars stops the read.
+	// A vault file in group_vars is passed over and named (#1641).
 	writeFile(t, filepath.Join(dir, "group_vars", "web", "c.yml"), "$ANSIBLE_VAULT;1.1;AES256\n00\n")
-	if _, err := ReadInventory(filepath.Join(dir, "hosts.yml")); err == nil || !strings.Contains(err.Error(), "encrypted with Ansible Vault") {
+	if inv, err := ReadInventory(filepath.Join(dir, "hosts.yml")); err != nil || len(inv.VaultFiles()) != 1 || !strings.HasSuffix(inv.VaultFiles()[0], "c.yml") {
 		t.Errorf("vault: %v", err)
 	}
 	writeFile(t, filepath.Join(dir, "group_vars", "web", "c.yml"), "- [\n")

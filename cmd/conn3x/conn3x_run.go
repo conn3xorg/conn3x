@@ -313,6 +313,11 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail("%s", err)
 	}
+	// As inline !vault values are, a vars file encrypted whole is left
+	// unset, so a listing, or a run that doesn't need it, still works (#1641).
+	for _, f := range inv.VaultFiles() {
+		fmt.Fprintf(stderr, "Warning: %s is encrypted with Ansible Vault, which conn3x run can't read yet, so its variables are left unset.\n", f)
+	}
 	groups := map[string][]string{}
 	for _, g := range inv.GroupNames() {
 		for _, h := range inv.Group(g).Names() {
@@ -366,7 +371,7 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		return fail("%q matches no host in %s", o.pattern, source)
 	}
 	if name := hostWithoutUser(hosts); name != "" {
-		return fail("host %s has no user to log in as: set ansible_user in the inventory, or pass -user", name)
+		return fail("%s", noUser(name, inv.VaultFiles()))
 	}
 	o.runOn(ctx, hosts, task, params, typ, args)
 	return o.report(stdout, "", hosts, task != nil)
@@ -607,6 +612,16 @@ func hostWithoutUser(hosts []*runHost) string {
 		}
 	}
 	return ""
+}
+
+// noUser says a host has no user to log in as, and where an encrypted
+// vars file might have set one.
+func noUser(host string, vaultFiles []string) string {
+	msg := "host " + host + " has no user to log in as: set ansible_user in the inventory, or pass -user"
+	if len(vaultFiles) > 0 {
+		msg += "; " + strings.Join(vaultFiles, ", ") + " may set it, but it's encrypted with Ansible Vault, which conn3x run can't read yet"
+	}
+	return msg
 }
 
 // sshFor is a host's ssh block: the inventory's settings for it, then the

@@ -1,0 +1,2 @@
+ansible_user: deploy
+app_port: "8080"
