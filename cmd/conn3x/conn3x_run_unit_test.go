@@ -68,28 +68,40 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 	}
 }
 
-// A host that fails, here before it is dialed, for want of its known_hosts
-// file, gets its own line, and the run exits 2.
+// A host that fails gets its own line, and the run exits 2. One that
+// can't be connected to, here for want of its known_hosts file, is
+// unreachable, as Ansible says, and the run exits 4, as ansible does,
+// even with a failed host beside it (#1639).
 func TestRunReportsAFailedHost(t *testing.T) {
 	inv := filepath.Join(t.TempDir(), "inventory.ini")
-	if err := os.WriteFile(inv, []byte("web1 ansible_host=127.0.0.1 ansible_port=1 conn3x_ssh_become=true\n"), 0o644); err != nil {
+	if err := os.WriteFile(inv, []byte("web1 ansible_host=127.0.0.1 ansible_port=1 conn3x_ssh_become=true\nlocal ansible_connection=local\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, asJSON := range []bool{false, true} {
-		var out, errOut bytes.Buffer
-		o := runOptions{inventory: inv, args: "uptime", pattern: "all", forks: 1, json: asJSON, user: "u", knownHosts: filepath.Join(t.TempDir(), "known_hosts")}
-		if code := runRun(context.Background(), o, &out, &errOut); code != 2 {
-			t.Fatalf("json %v: exit %d, out %q, err %q", asJSON, code, out.String(), errOut.String())
-		}
-		if !asJSON {
-			if !strings.HasPrefix(out.String(), "web1 | failed: ") {
-				t.Errorf("out %q", out.String())
+	for _, c := range []struct {
+		pattern, status string
+		code            int
+	}{
+		{"web1", "unreachable", 4},
+		{"local", "failed", 2},
+		{"all", "unreachable", 4},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			var out, errOut bytes.Buffer
+			o := runOptions{inventory: inv, args: "false", pattern: c.pattern, forks: 1, json: asJSON, user: "u", knownHosts: filepath.Join(t.TempDir(), "known_hosts")}
+			if code := runRun(context.Background(), o, &out, &errOut); code != c.code {
+				t.Fatalf("%s, json %v: exit %d, out %q, err %q", c.pattern, asJSON, code, out.String(), errOut.String())
 			}
-			continue
-		}
-		var line map[string]any
-		if err := json.Unmarshal(out.Bytes(), &line); err != nil || line["host"] != "web1" || line["status"] != "failed" || line["error"] == "" {
-			t.Errorf("json line %q: %v", out.String(), err)
+			first, _, _ := strings.Cut(out.String(), "\n")
+			if !asJSON {
+				if !strings.Contains(first, " | "+c.status+": ") {
+					t.Errorf("%s: out %q", c.pattern, out.String())
+				}
+				continue
+			}
+			var line map[string]any
+			if err := json.Unmarshal([]byte(first), &line); err != nil || line["status"] != c.status || line["error"] == "" {
+				t.Errorf("%s: json line %q: %v", c.pattern, first, err)
+			}
 		}
 	}
 }
@@ -146,12 +158,11 @@ func TestRunPlanStopsAtAFailedRun(t *testing.T) {
 		}
 		return p
 	}
-	inv := write("inventory.ini", "web1 ansible_host=127.0.0.1 ansible_port=1\n")
-	write("t.task.hcl", "task \"t\" {\n  step \"s\" {\n    command {\n      command = \"true\"\n    }\n  }\n}\n")
+	inv := write("inventory.ini", "web1 ansible_connection=local\n")
+	write("t.task.hcl", "task \"t\" {\n  step \"s\" {\n    command {\n      command = \"false\"\n    }\n  }\n}\n")
 	plan := write("p.plan.hcl", "plan \"p\" {\n  run \"a\" {\n    task  = \"t.task.hcl\"\n    hosts = \"all\"\n  }\n  run \"b\" {\n    task  = \"t.task.hcl\"\n    hosts = \"all\"\n  }\n}\n")
-	known := filepath.Join(dir, "known_hosts") // not there, so the host fails before it's dialed
 	var out, errOut bytes.Buffer
-	if code := runRun(context.Background(), runOptions{inventory: inv, plan: plan, pattern: "all", json: true, forks: 1, user: "u", knownHosts: known}, &out, &errOut); code != 2 {
+	if code := runRun(context.Background(), runOptions{inventory: inv, plan: plan, pattern: "all", json: true, forks: 1, user: "u"}, &out, &errOut); code != 2 {
 		t.Fatalf("exit %d, out %q, err %q", code, out.String(), errOut.String())
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")

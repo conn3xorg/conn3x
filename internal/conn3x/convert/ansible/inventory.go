@@ -39,6 +39,7 @@ type groupDef struct {
 
 // ReadInventory reads an INI, YAML or JSON inventory file.
 // Files with no extension use YAML if the document starts with a mapping.
+// A recognizable YAML header also preserves syntax errors in malformed files.
 func ReadInventory(path string) (*Inventory, error) {
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -57,8 +58,9 @@ func ReadInventory(path string) (*Inventory, error) {
 	case "", ".yml", ".yaml", ".json":
 		var doc yaml.Node
 		err = parse(src, &doc)
-		// Keep validation errors when YAML has a root mapping.
-		if ext == "" && (len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode) {
+		// Keep YAML errors when the root or the first group header identifies YAML.
+		if ext == "" && (len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode) &&
+			(err == nil || !startsYAMLMapping(src)) {
 			err = inv.readINI(string(src))
 		} else if err == nil && len(doc.Content) != 0 {
 			err = inv.readYAML(doc.Content[0])
@@ -83,6 +85,38 @@ func ReadInventory(path string) (*Inventory, error) {
 		return nil, err
 	}
 	return inv, nil
+}
+
+// startsYAMLMapping recognizes opening syntax that identifies a YAML inventory.
+func startsYAMLMapping(src []byte) bool {
+	for line := range strings.Lines(strings.TrimPrefix(string(src), "\ufeff")) {
+		line = strings.TrimSpace(line)
+		fields := strings.Fields(line)
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		if fields[0] == "---" && (len(fields) == 1 || strings.HasPrefix(fields[1], "#")) {
+			continue
+		}
+		if len(fields) > 1 && (fields[0] == "%YAML" || fields[0] == "%TAG") {
+			return true
+		}
+		if line[0] == '{' {
+			return strings.ContainsRune(line, ':')
+		}
+
+		key, value, ok := strings.Cut(line, ":")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" || strings.ContainsAny(key, " \t[]{}=") {
+			return false
+		}
+		if value != "" && value[0] != ' ' && value[0] != '\t' {
+			return false
+		}
+		value = strings.TrimSpace(value)
+		return value == "" || strings.ContainsRune("#[{&!", rune(value[0]))
+	}
+	return false
 }
 
 // readVarsDir reads a group_vars or host_vars directory as Ansible does:

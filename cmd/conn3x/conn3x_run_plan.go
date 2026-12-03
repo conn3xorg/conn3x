@@ -199,7 +199,8 @@ func (o runOptions) runPlanOn(ctx context.Context, plan *taskPlan, params cty.Va
 		}
 		o.runOn(ctx, s.hosts, s.run.task, s.params, "", nil)
 		done[s.run.name] = runOutputs(s.hosts)
-		if o.report(stdout, s.run.name, s.hosts, true) == 0 {
+		code := o.report(stdout, s.run.name, s.hosts, true)
+		if code == 0 {
 			continue
 		}
 		for _, rest := range steps[i+1:] {
@@ -210,7 +211,7 @@ func (o runOptions) runPlanOn(ctx context.Context, plan *taskPlan, params cty.Va
 			}
 			fmt.Fprintln(stdout, termsafe.Escape(fmt.Sprintf("== %s: skipped, since %s failed", rest.run.name, s.run.name)))
 		}
-		return 2
+		return code
 	}
 	return 0
 }

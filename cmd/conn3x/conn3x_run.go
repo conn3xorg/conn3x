@@ -34,7 +34,7 @@ import (
 type runOptions struct {
 	inventory, circuits, module, task, plan, args, user, keyFile, knownHosts, batchSize string
 	becomePasswordFile                                                                  string
-	port, forks, maxFailures                                                            int
+	port, forks, maxFailures, timeout                                                   int
 	become, check, json, listHosts                                                      bool
 	pattern                                                                             string
 	factFilter                                                                          []string // -m facts -a 'filter=...'
@@ -53,6 +53,8 @@ func runCommand() command.Command {
   conn3x run -circuits . web -a uptime
 
 Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, ansible_port, ansible_user and ansible_ssh_private_key_file, or the older ansible_ssh_host, ansible_ssh_port, ansible_ssh_user and ansible_private_key_file, and the group_vars and host_vars beside it. As with ansible -i, -i also takes a comma-separated list of hosts instead of a file, such as -i web1,web2, or -i web1, for one host, where web1:2222 or [2001:db8::1]:2222 also gives the port; -user, -port and -private-key-file then give the rest of the connection. Or, with -circuits DIR, from the circuits in DIR's .tf, .tofu and .circuit.hcl files: each circuit is a group named after it, and its hosts keep its ssh settings and their own host objects', written out in full. The pattern is -limit's: names and globs split by "," or ":", "!" to leave out, "&" to narrow, "~" for a regular expression, and it matches group names as well as host names, except a "=" term, which is one host by its exact name. -list-hosts prints the hosts it matches, as ansible --list-hosts does, and connects to none of them.
+
+Conn3x reports YAML syntax errors in extensionless inventories whose opening syntax identifies YAML.
 
 -m facts reads each host's facts, the ones a conn3x_host data source reads, as ansible -m setup does, and prints them on one line per host; -a 'filter=os_*,arch' keeps the ones matching those globs. -a without -m runs a command through the host's shell. With -m, it's a module a step can use, and -a holds its arguments as NAME=VALUE, quoted as a shell would. -m file takes src=PATH too, a text file on this machine to send as the content, as Ansible's copy does. A module does what it does in a step: on a host that's already in line it changes nothing and says ok. -check stops before changing anything.
 
@@ -89,7 +91,7 @@ A step's arguments can use param.NAME, host.name and host.vars, the inventory's 
     }
   }
 
-Each host is checked against known_hosts, as a plan checks it. Exits 0 when every host succeeded, 2 when any failed, and 1 on errors before any host ran.`,
+Each host is checked against known_hosts, as a plan checks it. Exits 0 when every host succeeded, 2 when any failed, 4 when any couldn't be connected to or logged in to, which it reports as unreachable, as ansible does, and 1 on errors before any host ran.`,
 	}
 	c.CommandLine.PositionalArg(&o.pattern, "PATTERN", true)
 	c.UsageOverride.Usage = "conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -a <COMMAND>\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -m <MODULE> -a <NAME=VALUE ...>\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -task <FILE> [-a <NAME=VALUE ...>]\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -plan <FILE> [-a <NAME=VALUE ...>]\n       conn3x [global options] run -circuits <DIR> [options] <PATTERN> ..."
@@ -102,6 +104,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.args, "a", "", "The command, or the module's arguments as NAME=VALUE.")
 	c.CommandLine.StringVar(&o.user, "user", "", "User to log in as, where the inventory doesn't set ansible_user.")
 	c.CommandLine.IntVar(&o.port, "port", 0, "SSH port, where the inventory doesn't set ansible_port. Defaults to 22.")
+	c.CommandLine.IntVar(&o.timeout, "timeout", 0, "Seconds to keep trying a host that isn't answering, where the inventory doesn't set ansible_ssh_timeout. Defaults to 10, or with -circuits to the circuit's own timeout.")
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
@@ -131,6 +134,7 @@ var ansibleRunFlags = map[string]string{
 	"C":                "-check",
 	"f":                "-forks",
 	"u":                "-user",
+	"T":                "-timeout",
 	"private-key":      "-private-key-file",
 	"key-file":         "-private-key-file",
 	"become-pass-file": "-become-password-file",
@@ -165,13 +169,16 @@ func checkRunFlags(o runOptions) error {
 	if o.port < 0 || o.port > 65535 {
 		return errors.New("-port must be between 1 and 65535")
 	}
+	if o.timeout < 0 {
+		return errors.New("-timeout must be at least 1 second")
+	}
 	return nil
 }
 
 type runHost struct {
 	name    string
 	ssh     map[string]cty.Value
-	status  string // ok, changed, failed
+	status  string // ok, changed, would change, failed, unreachable, skipped
 	message string
 	result  provider.RunResult
 	vars    map[string]string
@@ -382,7 +389,7 @@ func (o runOptions) runOn(ctx context.Context, hosts []*runHost, task *runTask, 
 		}
 		o.runBatch(ctx, batch, task, params, typ, args)
 		for _, h := range batch {
-			if h.status == "failed" {
+			if h.status == "failed" || h.status == "unreachable" {
 				failed++
 			}
 		}
@@ -412,6 +419,12 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			// A host that can't be connected to or logged in to is
+			// unreachable, as Ansible says, rather than failed (#1639).
+			if err := provider.Reach(ctx, h.ssh); err != nil {
+				h.status, h.message = "unreachable", err.Error()
+				return
+			}
 			if task != nil {
 				h.status, h.steps = runTaskOn(ctx, task, params, h.name, h.vars, h.ssh, o.check)
 				return
@@ -443,13 +456,17 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 	wg.Wait()
 }
 
-// report prints each host's outcome, and returns 2 when any failed. run
+// report prints each host's outcome, and returns 4 when any was
+// unreachable, else 2 when any failed or was skipped, as ansible does. run
 // names the plan's run the hosts belong to, if any.
 func (o runOptions) report(stdout io.Writer, run string, hosts []*runHost, isTask bool) int {
 	code := 0
 	for _, h := range hosts {
-		if h.status == "failed" || h.status == "skipped" {
-			code = 2
+		switch h.status {
+		case "unreachable":
+			code = 4
+		case "failed", "skipped":
+			code = max(code, 2)
 		}
 		if o.json {
 			obj := map[string]any{"host": h.name, "status": h.status, "error": h.message, "stdout": h.result.Stdout, "stderr": h.result.Stderr}
@@ -646,6 +663,20 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	for _, key := range []string{"host_key", "timeout", "become_password_file"} {
 		if v := vars["conn3x_ssh_"+key]; v != "" {
 			ssh[key] = cty.StringVal(v)
+		}
+	}
+	// How long to keep trying a host that isn't answering. The ssh block's
+	// 3m suits a server that's still booting, not an ad-hoc run where one
+	// dead host held up the report (#1639), so run's own default is
+	// Ansible's 10 seconds. A circuit's timeout, or its 3m, still holds
+	// under -circuits unless -timeout is given.
+	if _, ok := ssh["timeout"]; !ok {
+		if t, err := strconv.Atoi(lastVar(vars, "ansible_ssh_timeout")); err == nil && t > 0 {
+			ssh["timeout"] = cty.StringVal(strconv.Itoa(t) + "s")
+		} else if o.timeout > 0 {
+			ssh["timeout"] = cty.StringVal(strconv.Itoa(o.timeout) + "s")
+		} else if o.circuits == "" {
+			ssh["timeout"] = cty.StringVal("10s")
 		}
 	}
 	if args, _ := proxyCommandOf(vars); len(args) > 0 {
