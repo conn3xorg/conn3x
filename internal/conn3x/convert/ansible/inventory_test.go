@@ -65,6 +65,52 @@ func TestReadInventoryExtensionlessHost(t *testing.T) {
 	}
 }
 
+func TestReadInventoryExtensionlessYAMLError(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"invalid indentation", "all:\n    hosts:\n  children:\n"},
+		{"preamble", "# generated\r\n--- # inventory\r\nall: # group\r\n    hosts:\r\n  children:\r\n"},
+		{"invalid flow mapping", "all: {\n"},
+		{"root flow mapping", "{all: {\n"},
+		{"root JSON mapping", "{\"all\":{\n"},
+		{"anchor", "all: &inventory\n    hosts:\n  children:\n"},
+		{"YAML directive", "%YAML 1.1\n---\nall:\n    hosts:\n  children:\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hosts")
+			writeFile(t, path, tc.body)
+			inv, err := ReadInventory(path)
+			if err == nil || !strings.Contains(err.Error(), "yaml:") {
+				t.Fatalf("ReadInventory returned %v, %v, want a YAML syntax error", inv, err)
+			}
+		})
+	}
+}
+
+func TestReadInventoryExtensionlessINIWithColon(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"port", "# inventory: local\nlegacy01:2222\nlegacy02\n", []string{"legacy01", "legacy02"}},
+		{"IPv6", "2001:db8::\nlegacy01\n", []string{"2001:db8::", "legacy01"}},
+		{"host variable", "legacy01 ansible_user='a: b'\nlegacy02\n", []string{"legacy01", "legacy02"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hosts")
+			writeFile(t, path, tc.body)
+			inv, err := ReadInventory(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := inv.Ordered("all"); !slices.Equal(got, tc.want) {
+				t.Errorf("hosts = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConvertWithInventory(t *testing.T) {
 	inv, err := ReadInventory(filepath.Join("testdata", "inv", "hosts.ini"))
 	if err != nil {
