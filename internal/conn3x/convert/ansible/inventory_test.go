@@ -431,6 +431,15 @@ func TestReadInventoryDirectory(t *testing.T) {
 			t.Errorf("web2 got web1's a: %v", got)
 		}
 	}
+	// A plugin config is refused, naming the file, as Ansible's yaml
+	// plugin refuses one, rather than read as an empty group.
+	writeFile(t, filepath.Join(dir, "aws_ec2.yml"), "plugin: amazon.aws.aws_ec2\nregions:\n  - us-east-1\n")
+	if _, err := ReadInventory(dir); err == nil || !strings.Contains(err.Error(), "aws_ec2.yml: this is a config for the amazon.aws.aws_ec2 inventory plugin") {
+		t.Errorf("plugin config: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, "aws_ec2.yml")); err != nil {
+		t.Fatal(err)
+	}
 	// A file that isn't an inventory names itself, as a single file does.
 	writeFile(t, filepath.Join(dir, "c.yml"), "web: [oops\n")
 	if _, err := ReadInventory(dir); err == nil || !strings.Contains(err.Error(), "c.yml") {

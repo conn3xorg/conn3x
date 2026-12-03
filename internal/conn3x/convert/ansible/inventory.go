@@ -488,7 +488,14 @@ func (inv *Inventory) readINI(src string) error {
 func unquote(s string) string { return strings.Trim(s, `"'`) }
 
 func (inv *Inventory) readYAML(root *yaml.Node) error {
-	for name, g := range mapping(root) {
+	m := mapping(root)
+	// A plugin config, such as amazon.aws.aws_ec2's, is a program for
+	// Ansible to run, not hosts, so its keys would read as empty groups.
+	// Ansible's yaml plugin refuses one the same way.
+	if p := m["plugin"]; p != nil && p.Kind == yaml.ScalarNode && !slices.Contains([]string{"", "~", "null", "false", "0"}, p.Value) {
+		return fmt.Errorf("this is a config for the %s inventory plugin, not an inventory; Conn3x can't run inventory plugins, so list the hosts in an INI or YAML file instead", p.Value)
+	}
+	for name, g := range m {
 		if err := inv.yamlGroup(name, g); err != nil {
 			return err
 		}
