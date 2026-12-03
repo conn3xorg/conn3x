@@ -151,13 +151,21 @@ func readServiceAction(_ context.Context, req providers.ReadResourceRequest) pro
 // that ran it stored, as the plan said it would. Doing it in the upgrade,
 // not the refresh, puts false in the plan's previous-run state as well,
 // so it isn't a change outside Conn3x (#1602), and a -refresh=false plan
-// sees it too.
+// sees it too. A step only_if skipped gets null instead, as skippedState
+// plans it, or every plan shows false -> null (#1702).
 func clearRuns(state cty.Value) cty.Value {
-	if state == cty.NilVal || state.IsNull() || !state.IsKnown() || !state.Type().HasAttribute("runs") || state.GetAttr("runs").RawEquals(cty.False) {
+	if state == cty.NilVal || state.IsNull() || !state.IsKnown() || !state.Type().HasAttribute("runs") {
+		return state
+	}
+	runs := cty.False
+	if wasSkipped(state) {
+		runs = cty.NullVal(cty.Bool)
+	}
+	if state.GetAttr("runs").RawEquals(runs) {
 		return state
 	}
 	vals := state.AsValueMap()
-	vals["runs"] = cty.False
+	vals["runs"] = runs
 	return cty.ObjectVal(vals)
 }
 
