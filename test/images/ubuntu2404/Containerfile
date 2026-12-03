@@ -6,9 +6,9 @@ FROM docker.io/library/ubuntu:24.04
 RUN printf 'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire::Retries "3";\n' > /etc/apt/apt.conf.d/80conn3x-e2e-timeouts
 
 # amd64 images fetch from one mirror at a time, from a list of three run
-# by three different hosts: Azure's, on the runners' own network, then
-# Canonical's, then kernel.org's. Both pockets, security included, use the
-# same one. The apt-get below stands in for /usr/bin/apt-get: when update
+# by three different hosts: Canonical's, then kernel.org's, then Azure's.
+# Both pockets, security included, use the same one. The apt-get below
+# stands in for /usr/bin/apt-get: when update
 # fails against a mirror, it moves the sources to the next one and runs
 # again. The switch sticks, so later installs use the mirror that worked.
 # Two hosts weren't enough: on 1 Dec, IPv4 to both archive.ubuntu.com and
@@ -28,14 +28,30 @@ RUN printf 'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire
 # still waiting on a job ("D-Bus connection terminated", circuit-litellm's
 # ubuntu2404 e2e, 20 Nov). So the image is brought up to date first, as a
 # patched host is.
+#
+# libicu74, libllvm17t64 and perl-modules-5.38, which the PostgreSQL and
+# MySQL tests pull in, are installed here so no test downloads them. Four
+# e2e hangs in a row stopped on libicu74's 10.9 MB .deb from Azure's
+# mirror, with apt and its http method alive and asleep: a transfer that
+# stalled without ever going idle long enough for the 20s timeout (#1661).
+# Here a stall is cut off at 5 minutes and tried again on a new
+# connection, which resumes the partial file, rather than holding the
+# build until the job's own timeout.
+# With libicu74 in the image, the next hang stopped on locales' 4.2 MB
+# .deb, from Azure's mirror again (run 47197742503). A mirror that's down
+# fails update, and the wrapper moves on; one that stalls mid-file fails
+# nothing, so Azure's, the only one seen stalling, comes last.
 COPY --chmod=0755 apt-get /usr/local/bin/apt-get
 RUN if grep -q '^URIs: http://archive.ubuntu.com/ubuntu/$' /etc/apt/sources.list.d/ubuntu.sources; then \
-      printf 'http://azure.archive.ubuntu.com/ubuntu/\nhttp://archive.ubuntu.com/ubuntu/\nhttp://mirrors.edge.kernel.org/ubuntu/\n' > /etc/apt/conn3x-mirrors.txt \
-      && sed -i 's#^URIs: .*#URIs: http://azure.archive.ubuntu.com/ubuntu/#' /etc/apt/sources.list.d/ubuntu.sources; \
+      printf 'http://archive.ubuntu.com/ubuntu/\nhttp://mirrors.edge.kernel.org/ubuntu/\nhttp://azure.archive.ubuntu.com/ubuntu/\n' > /etc/apt/conn3x-mirrors.txt \
+      && sed -i 's#^URIs: .*#URIs: http://archive.ubuntu.com/ubuntu/#' /etc/apt/sources.list.d/ubuntu.sources; \
     fi \
  && { for wait in 1 2 4 8 -; do apt-get update && break; [ "$wait" = - ] && exit 100; sleep "$wait"; done; } \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv dbus openssh-server sudo ca-certificates \
+ && { for try in 1 2 3; do \
+        timeout 300 env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          systemd systemd-sysv dbus openssh-server sudo ca-certificates libicu74 libllvm17t64 perl-modules-5.38 \
+        && break; [ "$try" = 3 ] && exit 100; dpkg --configure -a; done; } \
  && rm -rf /var/lib/apt/lists/* \
  && systemctl enable ssh \
  && systemctl mask systemd-firstboot.service \
