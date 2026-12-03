@@ -79,7 +79,7 @@ func TestDecryptRefuses(t *testing.T) {
 		"by comment":              "a: 1\nsops:\n  encrypted_comment_regex: secret\n",
 		"no age recipient":        "a: 1\nsops:\n  version: 3.13.3\n",
 		"only kms; Conn3x":        "a: 1\nsops:\n  kms:\n    - arn: arn:aws:kms:eu-west-1:111122223333:key/example\n  version: 3.13.3\n",
-		"with sops updatekeys":    "a: 1\nsops:\n  pgp:\n    - fp: 0000000000000000000000000000000000000000\n  version: 3.13.3\n",
+		"only pgp; Conn3x":        "a: 1\nsops:\n  pgp:\n    - fp: 0000000000000000000000000000000000000000\n  version: 3.13.3\n",
 		"kms, azure_kv and pgp;":  "a: 1\nsops:\n  pgp:\n    - fp: 0000000000000000000000000000000000000000\n  kms:\n    - arn: example\n  azure_kv:\n    - vault_url: https://example.vault.azure.net\n  age: []\n  version: 3.13.3\n",
 		"uses key groups":         "a: 1\nsops:\n  key_groups:\n    - age:\n        - recipient: age1example\n  version: 3.13.3\n",
 		"isn't base64":            strings.Replace(src, "data:uhVp67886g==", "data:!!", 1),
