@@ -403,6 +403,9 @@ func (inv *Inventory) readINI(src string) error {
 			if len(fields) == 0 {
 				continue
 			}
+			if strings.HasSuffix(strings.TrimSpace(fields[0]), ":") {
+				return fmt.Errorf("line %d: invalid host pattern %q supplied, ending in ':' is not allowed, this character is reserved to provide a port", n, fields[0])
+			}
 			vars := map[string]string{}
 			for _, kv := range fields[1:] {
 				k, v, ok := strings.Cut(kv, "=")

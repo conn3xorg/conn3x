@@ -94,7 +94,8 @@ func TestReadInventoryExtensionlessINIWithColon(t *testing.T) {
 		want       []string
 	}{
 		{"port", "# inventory: local\nlegacy01:2222\nlegacy02\n", []string{"legacy01", "legacy02"}},
-		{"IPv6", "2001:db8::\nlegacy01\n", []string{"2001:db8::", "legacy01"}},
+		{"IPv6", "2001:db8::1\nlegacy01\n", []string{"2001:db8::1", "legacy01"}},
+		{"IPv6 with port", "[2001:db8::]:2222\nlegacy01\n", []string{"2001:db8::", "legacy01"}},
 		{"host variable", "legacy01 ansible_user='a: b'\nlegacy02\n", []string{"legacy01", "legacy02"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
