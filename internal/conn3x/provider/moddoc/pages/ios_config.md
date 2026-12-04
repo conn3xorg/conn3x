@@ -102,7 +102,7 @@ A prefix owns every line under the parents that starts with it. A number before 
 
 `snmp-server community` lines are refused, since the community is both its name and its secret. Use an SNMPv3 user instead. A line in `lines_wo` must hold a secret Conn3x knows, a key, secret or password; other lines belong in `lines`. Planning `lines_wo` needs the HMAC key, `CONN3X_HMAC_KEY` or `~/.config/conn3x/hmac.key`. Pass the secret through a variable file or `TF_VAR_`, not `-var`, since OpenTofu logs its command line.
 
-Secrets have been tested against parsed configurations only so far, not yet on a lab device with and without `service password-encryption`.
+Tested on IOL-XE 26.02, with and without `service password-encryption`: a TACACS server key sets, plans clean, rotates in place and comes off on removal, and never lands in state.
 
 ## Removal
 
