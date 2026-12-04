@@ -58,7 +58,7 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		"conn3x run, it's -m package":        {inventory: inv, module: "ansible.builtin.apt", args: "name=htop", pattern: "all"},
 		"conn3x run, it's -m facts":          {inventory: inv, module: "ansible.legacy.setup", pattern: "all"},
 		"-m service, with its own arguments": {inventory: inv, module: "ansible.builtin.service", args: "name=nginx", pattern: "all"},
-		"-m command, with its own arguments": {inventory: inv, module: "ansible.builtin.command", args: "uptime", pattern: "all"},
+		"give command= or a free-form":       {inventory: inv, module: "command", args: "command=true true", pattern: "all"},
 		"\"community.general.apt\" isn't":    {inventory: inv, module: "community.general.apt", args: "name=htop", pattern: "all"},
 		"did you mean \"package\"":           {inventory: inv, module: "pacakge", args: "name=htop", pattern: "all"},
 		"only runs in a circuit":             {inventory: inv, module: "eos_vlan", args: "vlan_id=10", pattern: "all"},
@@ -95,6 +95,87 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 	o := runOptions{inventory: inv, pattern: "wbe", listHosts: true}
 	if code := runRun(context.Background(), o, &out, &errOut); code != 0 || !strings.Contains(out.String(), "hosts (0)") || errOut.Len() != 0 {
 		t.Errorf("list hosts: exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+}
+
+// -m command takes the whole of -a as the command, as ansible does, and
+// Ansible's full name for the module is the same run rather than a hint.
+func TestRunCommandModuleTakesAFreeFormCommand(t *testing.T) {
+	inv := filepath.Join(t.TempDir(), "inventory.ini")
+	if err := os.WriteFile(inv, []byte("web1 ansible_connection=local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, module := range []string{"command", "ansible.builtin.command", "ansible.legacy.command"} {
+		var out, errOut bytes.Buffer
+		o := runOptions{inventory: inv, module: module, args: "echo hi", pattern: "all", forks: 1, user: "u"}
+		if code := runRun(context.Background(), o, &out, &errOut); code != 0 || !strings.Contains(out.String(), "hi") {
+			t.Errorf("-m %s: exit %d, out %q, err %q", module, code, out.String(), errOut.String())
+		}
+	}
+}
+
+// -m command keeps reading -a as NAME=VALUE pairs when every word is one, so
+// command= and creates= still work with the module named.
+func TestRunCommandModuleKeepsNameValueArguments(t *testing.T) {
+	dir := t.TempDir()
+	inv := filepath.Join(dir, "inventory.ini")
+	if err := os.WriteFile(inv, []byte("web1 ansible_connection=local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := `command="touch ` + filepath.Join(dir, "created") + `" creates=` + filepath.Join(dir, "created")
+	var out, errOut bytes.Buffer
+	o := runOptions{inventory: inv, module: "command", args: args, pattern: "all", forks: 1, user: "u"}
+	if code := runRun(context.Background(), o, &out, &errOut); code != 0 {
+		t.Errorf("exit %d, out %q, err %q", code, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "created")); err != nil {
+		t.Errorf("the command in command= did not run: %v", err)
+	}
+}
+
+// -m command mixes its options and the command, as ansible does: the words
+// that are NAME=VALUE are the module's, and the rest is the command.
+func TestRunCommandModuleMixesOptionsAndCommand(t *testing.T) {
+	dir := t.TempDir()
+	inv := filepath.Join(dir, "inventory.ini")
+	if err := os.WriteFile(inv, []byte("web1 ansible_connection=local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	created := filepath.Join(dir, "created")
+	var out, errOut bytes.Buffer
+	o := runOptions{inventory: inv, module: "command", args: "creates=" + created + " touch " + created, pattern: "all", forks: 1, user: "u"}
+	if code := runRun(context.Background(), o, &out, &errOut); code != 0 {
+		t.Errorf("exit %d, out %q, err %q", code, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(created); err != nil {
+		t.Errorf("the free-form part of -a did not run: %v", err)
+	}
+}
+
+// A word that isn't one of the command module's own arguments is part of the
+// command even when it holds '=', as ansible reads -a 'echo a=b'.
+func TestRunCommandModuleKeepsCommandWordsWithEquals(t *testing.T) {
+	inv := filepath.Join(t.TempDir(), "inventory.ini")
+	if err := os.WriteFile(inv, []byte("web1 ansible_connection=local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	o := runOptions{inventory: inv, module: "command", args: "echo a=b", pattern: "all", forks: 1, user: "u"}
+	if code := runRun(context.Background(), o, &out, &errOut); code != 0 || !strings.Contains(out.String(), "a=b") {
+		t.Errorf("exit %d, out %q, err %q", code, out.String(), errOut.String())
+	}
+}
+
+// A free-form -m command is the same run as leaving -m out, so -become-user
+// takes it instead of refusing every -m. The refusal stays for other modules.
+func TestRunCommandModuleAllowsBecomeUser(t *testing.T) {
+	for _, module := range []string{"command", "ansible.builtin.command", "ansible.legacy.command"} {
+		if err := checkRunFlags(runOptions{module: module, forks: 1, becomeUser: "postgres"}); err != nil {
+			t.Errorf("-m %s: %v", module, err)
+		}
+	}
+	if err := checkRunFlags(runOptions{module: "service", forks: 1, becomeUser: "postgres"}); err == nil {
+		t.Error("-m service: -become-user was not refused")
 	}
 }
 

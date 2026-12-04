@@ -57,13 +57,14 @@ func runCommand() command.Command {
   conn3x run -i inventory.ini 'web*:!web3' -a 'systemctl status nginx'
   conn3x run -i inventory.ini webservers -m service -a 'name=nginx state=started enabled=true' -become
   conn3x run -i inventory.ini all -m package -a 'name=htop' -check
+  conn3x run -i inventory.ini all -m command -a 'uptime'
   conn3x run -circuits . web -a uptime
 
 Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, ansible_port, ansible_user and ansible_ssh_private_key_file, or the older ansible_ssh_host, ansible_ssh_port, ansible_ssh_user and ansible_private_key_file, and the group_vars and host_vars beside it. Inventory SSH ports must be whole numbers from 1 to 65535. Conn3x prints a warning for unknown YAML group keys. An INI host pattern ending in a colon is invalid. For an IPv6 address ending in ::, give a bracketed address and port, such as [2001:db8::]:2222. As with ansible -i, -i also takes a comma-separated list of hosts instead of a file, such as -i web1,web2, or -i web1, for one host, where web1:2222 or [2001:db8::1]:2222 also gives the port; -user, -port and -private-key-file then give the rest of the connection. Or, with -circuits DIR, from the circuits in DIR's .tf, .tofu and .circuit.hcl files: each circuit is a group named after it, and its hosts keep its ssh settings and their own host objects', written out in full. The pattern is -limit's: names and globs split by "," or ":", "!" to leave out, "&" to narrow, "~" for a regular expression, and it matches group names as well as host names, except a "=" term, which is one host by its exact name. -list-hosts prints the hosts it matches, as ansible --list-hosts does, and connects to none of them. If a plain name matches no host, a run suggests a nearby inventory group or host when one is available.
 
 Conn3x reports YAML syntax errors in extensionless inventories whose opening syntax identifies YAML.
 
--m facts reads each host's facts, the ones a conn3x_host data source reads, as ansible -m setup does, and prints them on one line per host; -a 'filter=os_*,arch' keeps the ones matching those globs. -a without -m runs a command through the host's shell. With -m, it's a module a step can use, and -a holds its arguments as NAME=VALUE, quoted as a shell would. -m file takes src=PATH too, a text file on this machine to send as the content, as Ansible's copy does. A module does what it does in a step: on a host that's already in line it changes nothing and says ok. -check stops before changing anything.
+-m facts reads each host's facts, the ones a conn3x_host data source reads, as ansible -m setup does, and prints them on one line per host; -a 'filter=os_*,arch' keeps the ones matching those globs. -a without -m runs a command through the host's shell. With -m, it's a module a step can use, and -a holds its arguments as NAME=VALUE, quoted as a shell would. -m command is the exception: its own arguments (command=, creates=, removes=, unless=, user=, environment=, triggers=) are read as NAME=VALUE wherever they appear in -a, and every other word, '=' or not, is the command, as ansible reads -a 'creates=/tmp/x touch /tmp/x' and -a 'echo a=b'; Ansible's full name for it runs the same way. -m file takes src=PATH too, a text file on this machine to send as the content, as Ansible's copy does. A module does what it does in a step: on a host that's already in line it changes nothing and says ok. -check stops before changing anything.
 
 -task runs a task file instead: named steps, in order, on each host, stopping a host at its first failure. -a then holds the task's params as NAME=VALUE.
 
@@ -116,7 +117,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
-	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command as this user, through runuser, where the inventory doesn't set ansible_become_user. Implies -become. Not yet with -m, -task or -plan.")
+	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command as this user, through runuser, where the inventory doesn't set ansible_become_user. Implies -become. Not yet with -task, -plan, or a module other than command.")
 	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
 	c.CommandLine.StringArrayVar(&o.extraVars, "e", nil, "A variable for every host, above what the inventory sets, as NAME=VALUE, @FILE of YAML or JSON, or a JSON object. Repeat it for more; a later one wins.")
 	c.CommandLine.StringArrayVar(&o.extraVars, "extra-vars", nil, "Same as -e.")
@@ -272,6 +273,12 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		module := o.module
 		if module == "" {
 			module = "command"
+		}
+		// command is Ansible's default module, and its full name means the same
+		// free-form run here, so it resolves to the step module rather than the
+		// "Ansible's name" hint the other collections get.
+		if short, ok := ansibleBuiltinName(module); ok && short == "command" {
+			module = short
 		}
 		var ok bool
 		typ, ok = configs.Conn3xStepModules()[module]
@@ -920,8 +927,15 @@ func (o runOptions) becomeUserOf(vars map[string]string) string {
 	return u
 }
 
-// commandOnly is a run of -a's command, with no -m, -task or -plan.
-func (o runOptions) commandOnly() bool { return o.module == "" && o.task == "" && o.plan == "" }
+// commandOnly is a run of -a's command, with no -task or -plan: no -m, or
+// -m command, whose free-form -a is the same run.
+func (o runOptions) commandOnly() bool {
+	module := o.module
+	if short, ok := ansibleBuiltinName(module); ok {
+		module = short
+	}
+	return (module == "" || module == "command") && o.task == "" && o.plan == ""
+}
 
 // proxyCommandOf is a host's proxy command: the list -circuits carries
 // over, or the ProxyCommand in Ansible's ssh args variables, which is how
@@ -1100,6 +1114,7 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 	p, _ := provider.New()
 	block := p.GetProviderSchema(ctx).ResourceTypes[typ].Block
 	out := map[string]cty.Value{}
+	var commandWords []string
 	for _, w := range words {
 		name, text, ok := strings.Cut(w, "=")
 		// src is Ansible's copy: a file here, sent as the step's content.
@@ -1119,6 +1134,15 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 			continue
 		}
 		attr := block.Attributes[name]
+		if module == "command" && (!ok || attr == nil || (attr.Computed && !attr.Optional) || slices.Contains(refusedRunArgs, name)) {
+			// Ansible's command module mixes its own options with the command
+			// in -a, as in 'creates=/tmp/x touch /tmp/x', and reads every
+			// other word, '=' or not, as the command: ansible-core 2.19 runs
+			// -a 'echo a=b' as echo, with a=b as text. Do the same, so a word
+			// like a=b in a real command isn't taken for an argument.
+			commandWords = append(commandWords, w)
+			continue
+		}
 		switch {
 		case !ok:
 			return nil, fmt.Errorf("-a: %q isn't NAME=VALUE", w)
@@ -1140,6 +1164,22 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 			return nil, fmt.Errorf("-a: %s: %w", name, err)
 		}
 		out[name] = v
+	}
+	if len(commandWords) > 0 {
+		if _, dup := out["command"]; dup {
+			return nil, errors.New("-a: give command= or a free-form command, not both")
+		}
+		command := raw
+		if len(commandWords) != len(words) {
+			// Options and the command were mixed, so the command is only its
+			// own words, quoted for the /bin/sh the command runs under.
+			quoted := make([]string, 0, len(commandWords))
+			for _, w := range commandWords {
+				quoted = append(quoted, "'"+strings.ReplaceAll(w, "'", `'\''`)+"'")
+			}
+			command = strings.Join(quoted, " ")
+		}
+		out["command"] = cty.StringVal(command)
 	}
 	return out, nil
 }
