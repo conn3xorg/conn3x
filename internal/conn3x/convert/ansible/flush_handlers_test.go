@@ -41,7 +41,8 @@ func TestFlushHandlers(t *testing.T) {
 		{"run_once", "    - meta: flush_handlers\n      run_once: true\n", "", "with run_once"},
 		{"play when", "    - meta: flush_handlers\n      when: x | bool\n", "", "a when the converter can't translate"},
 		{"notifier for review", "    - mystery_module: {a: b}\n      notify: h\n    - meta: flush_handlers\n", "", "below a task that notifies a handler and stays for review"},
-		{"listen topic", "    - copy: {dest: /etc/b, content: y, mode: '0644'}\n      notify: topic\n    - meta: flush_handlers\n", "", "below a task that notifies a handler and stays for review"},
+		// A notify of a listen topic converts, so the flush below it does too.
+		{"listen topic", "    - copy: {dest: /etc/b, content: y, mode: '0644'}\n      notify: topic\n    - meta: flush_handlers\n", "flush \"flush\" {", ""},
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n"+notify+tc.meta+"    - copy: {dest: /etc/c, content: z, mode: '0644'}\n"+handler)
 		hcl := string(res.HCL)

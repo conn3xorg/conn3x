@@ -159,6 +159,7 @@ type converter struct {
 	playNotifies map[string]bool
 	playUnread   string // a task file the play includes that can't be read before the run
 	notified     map[string]bool
+	listens      map[string][]listener // listen topic => the handlers listening, in file order
 	// factsAfter marks the current play's tasks that a later task or handler
 	// reads facts after.
 	factsAfter map[*yaml.Node]bool
@@ -483,9 +484,17 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 	handlers := map[string]string{} // Ansible handler name => Conn3x handler name
 	var handlerBlocks []*hclwrite.Block
 	usedH := map[string]int{}
+	listens := c.listens
+	defer func() { c.listens = listens }()
+	c.listens = map[string][]listener{}
 	for _, h := range handlerNodes {
+		hn := scalar(mapping(h)["name"])
+		for _, topic := range listOf(mapping(h)["listen"]) {
+			c.listens[topic] = append(c.listens[topic], listener{name: hn})
+		}
 		if hname, ok := daemonReloadOnly(h); ok {
 			handlers[hname] = "" // notified, but nothing to run
+			c.listening(hname, "")
 			why := "only runs systemctl daemon-reload, which Conn3x does itself before a service step or handler acts on a unit whose file changed, so it has no handler here. If it was for a unit nothing restarts, such as a timer, add a command step that runs systemctl daemon-reload"
 			cb.AppendNewline()
 			comment(cb, fmt.Sprintf("TODO(convert): Handler %q (%s line %d) %s.", hname, c.file, h.Line, why))
@@ -498,6 +507,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		}
 		id := unique(slug(hname), usedH)
 		handlers[hname] = id
+		c.listening(hname, id)
 		hb := hclwrite.NewBlock("handler", []string{id})
 		if when != "" {
 			hb.Body().SetAttributeRaw("when", rawTokens(when))
@@ -702,8 +712,8 @@ func neverTagged(n *yaml.Node) bool {
 	return false
 }
 
-// handlerKeys are what a handler may set besides its module. A notify only
-// finds a handler by its name, so listen changes nothing.
+// handlerKeys are what a handler may set besides its module. listen is read
+// where handlers are listed, for notifyTargets.
 var handlerKeys = map[string]bool{"name": true, "listen": true, "tags": true, "no_log": true}
 
 // gap is a default the step reads that some hosts' vars files don't set,
@@ -1982,16 +1992,15 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	}
 	var notify []string
 	for _, n := range listOf(t["notify"]) {
-		h, ok := handlers[n]
+		ids, ok := c.notifyTargets(handlers, n)
 		if !ok {
 			c.issue(body, name, node, fmt.Sprintf("notifies %q, which could not be converted", n))
 			return
 		}
-		if c.notified != nil {
-			c.notified[n] = true
-		}
-		if h != "" {
-			notify = append(notify, "handler."+h)
+		for _, h := range ids {
+			if h != "" && !slices.Contains(notify, "handler."+h) {
+				notify = append(notify, "handler."+h)
+			}
 		}
 	}
 	if kind := c.block.kind; kind != "" {
@@ -2671,8 +2680,8 @@ var flushKeys = map[string]bool{"name": true, "meta": true, "ansible.builtin.met
 // flushHandlers converts meta: flush_handlers into a flush, which runs the
 // handlers notified above it there, as Ansible does, honouring its when.
 // It stays for review below a notifier that did, whose step the flush has
-// to follow, which also covers a notify of a handler that notifies another
-// or of a listen topic: neither converts.
+// to follow, which also covers a notify of a handler that notifies another,
+// which doesn't convert.
 func (c *converter) flushHandlers(cb *hclwrite.Body, t taskAt, reviewed bool, used map[string]int) {
 	task := mapping(t.node)
 	name := scalar(task["name"])
@@ -3004,4 +3013,59 @@ func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
 		out = append(out, doc.Content[0])
 	}
 	return out, ""
+}
+
+// listener is a handler listening on a topic: its name, and its Conn3x
+// handler, "" for one with nothing to run; converted is false for one that
+// stays for review.
+type listener struct {
+	name, id  string
+	converted bool
+}
+
+// listening records that the handler called name converted, as id, on each
+// topic it listens on.
+func (c *converter) listening(name, id string) {
+	for topic, ls := range c.listens {
+		for i := range ls {
+			if ls[i].name == name && !ls[i].converted {
+				ls[i].id, ls[i].converted = id, true
+			}
+		}
+		c.listens[topic] = ls
+	}
+}
+
+// notifyTargets is the Conn3x handlers a notify of n runs, as Ansible finds
+// them (search_handlers_by_notification in ansible/plugins/strategy): the
+// handler called n, then every handler that listens on n, once per name.
+// ok is false when nothing has that name or topic, or when a handler
+// listening on it stays for review. Each one found is marked notified, by
+// its own name, and the topic too.
+func (c *converter) notifyTargets(handlers map[string]string, n string) (ids []string, ok bool) {
+	var names []string
+	if h, found := handlers[n]; found {
+		ids, names = append(ids, h), append(names, n)
+	}
+	seen := map[string]bool{}
+	for _, l := range c.listens[n] {
+		if l.name != "" && seen[l.name] {
+			continue
+		}
+		seen[l.name] = true
+		if !l.converted {
+			return nil, false
+		}
+		ids, names = append(ids, l.id), append(names, l.name)
+	}
+	if len(names) == 0 {
+		return nil, false
+	}
+	if c.notified != nil {
+		c.notified[n] = true
+		for _, name := range names {
+			c.notified[name] = true
+		}
+	}
+	return ids, true
 }
