@@ -429,5 +429,6 @@ func (r *role) intWhen(n *yaml.Node) string {
 		s = fmt.Sprintf(`split("%s", %s)[0]`, quoted(sep), s)
 	}
 	s = "trimspace(" + s + ")"
-	return fmt.Sprintf(`try(signum(tonumber(%s)) * floor(abs(tonumber(%s))), 0) %s %s`, s, s, m[6], m[7])
+	num := "tonumber(" + s + ")"
+	return fmt.Sprintf(`try(%s < 0 ? ceil(%s) : floor(%s), 0) %s %s`, num, num, num, m[6], m[7])
 }
