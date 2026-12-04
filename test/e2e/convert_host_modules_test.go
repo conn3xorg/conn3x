@@ -22,7 +22,7 @@ func TestConvertHostModules(t *testing.T) {
 		t.Skip("set CONN3X_E2E_ANSIBLE=1 to run: it downloads ansible-core and community.general")
 	}
 	h := startHost(t, "rocky10")
-	h.exec("", "sh", "-c", "dnf -y -q install python3-pip attr && python3 -m pip install -q ansible-core && ansible-galaxy collection install community.general >/dev/null && mkdir -p /srv && touch /srv/report.csv")
+	h.exec("", "sh", "-c", "dnf -y -q --setopt=best=False install python3-pip attr && python3 -m pip install -q ansible-core && ansible-galaxy collection install community.general >/dev/null && mkdir -p /srv && touch /srv/report.csv")
 
 	// The playbook says xattr, which isn't a builtin: the program follows
 	// the installed ansible-core's routing to community.general.xattr.
