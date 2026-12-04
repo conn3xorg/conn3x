@@ -64,6 +64,10 @@ type Options struct {
 	// in Result.Files, and calls it as a module. Without it, role calls are
 	// left for review.
 	Roles bool
+	// HostModules turns a task whose module has no Conn3x step into a
+	// script step that runs the module installed on the host, through
+	// HostModuleFile, which is then in Result.Files.
+	HostModules bool
 }
 
 // Convert reads the playbook at path and translates it.
@@ -82,7 +86,7 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.SequenceNode {
 		return Result{}, fmt.Errorf("%s: a playbook is a list of plays", path)
 	}
-	c := &converter{dir: filepath.Dir(path), file: filepath.Base(path), inv: opts.Inventory, roleCalls: opts.Roles,
+	c := &converter{dir: filepath.Dir(path), file: filepath.Base(path), inv: opts.Inventory, roleCalls: opts.Roles, hostModules: opts.HostModules,
 		roles: map[string]*convertedRole{}, roleDirs: map[string]int{}, converting: map[string]bool{}, called: map[string]bool{}, modules: map[string]int{}, callWhy: map[*yaml.Node]string{},
 		facts: map[string]string{}, factsNames: map[string]int{}}
 	return c.run(doc.Content[0]), nil
@@ -115,11 +119,13 @@ type converter struct {
 	// their path, roleDirs and modules the names used, and callWhy why a
 	// role call couldn't convert, for flatten to leave it for review.
 	roleCalls bool
-	roles     map[string]*convertedRole
-	roleDirs  map[string]int
-	modules   map[string]int
-	callWhy   map[*yaml.Node]string
-	earlyWhy  map[string]string // role calls refuseEarlyRuns refused, by callSite
+	// hostModules is Options.HostModules.
+	hostModules bool
+	roles       map[string]*convertedRole
+	roleDirs    map[string]int
+	modules     map[string]int
+	callWhy     map[*yaml.Node]string
+	earlyWhy    map[string]string // role calls refuseEarlyRuns refused, by callSite
 	// facts names the conn3x_host data source written for each hosts
 	// expression a role call filters by family, and factsNames the names used.
 	facts      map[string]string
@@ -1641,6 +1647,22 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		return
 	}
 	m, ok := modules[mod]
+	hosted := !ok && c.hostModules
+	if hosted {
+		full, why := hostModuleName(module)
+		switch {
+		case why != "":
+		case noLog:
+			why = "sets no_log, and a script step's args are in the plan and state; -host-modules can't pass a secret to check mode yet"
+		case t["become_user"] != nil && scalar(t["become_user"]) != "root":
+			why = "runs as " + scalar(t["become_user"]) + " through become_user, and a script step runs as the circuit's login, or as root under become"
+		}
+		if why != "" {
+			c.issue(body, name, node, why)
+			return
+		}
+		m, ok = hostModule(full, module), true
+	}
 	if !ok {
 		c.issue(body, name, node, "uses the "+mod+" module, which has no Conn3x equivalent yet")
 		return
@@ -2210,6 +2232,14 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		if len(notify) > 0 && i == len(steps)-1 {
 			sb.SetAttributeRaw("notify", rawTokens("["+strings.Join(notify, ", ")+"]"))
 		}
+	}
+	if hosted && c.role != nil {
+		c.role.files[HostModuleFile] = hostModuleSource
+	} else if hosted {
+		if c.res.Files == nil {
+			c.res.Files = map[string][]byte{}
+		}
+		c.res.Files[HostModuleFile] = hostModuleSource
 	}
 	c.res.Converted++
 }

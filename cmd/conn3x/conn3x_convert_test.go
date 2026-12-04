@@ -15,7 +15,7 @@ func TestConvertRoleWritesANewDirectory(t *testing.T) {
 	role := "../../internal/conn3x/convert/ansible/testdata/role/app"
 	out := filepath.Join(t.TempDir(), "circuit-app")
 	var errOut bytes.Buffer
-	if code := runConvertRole(role, out, "", "", &errOut); code != 0 || !strings.Contains(errOut.String(), "Converted all 7 tasks.") {
+	if code := runConvertRole(role, out, "", "", false, &errOut); code != 0 || !strings.Contains(errOut.String(), "Converted all 7 tasks.") {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 	for _, f := range []string{"main.circuit.hcl", "variables.tf", "outputs.tf", "README.md", "files/app.service", "templates/app.conf.tftpl"} {
@@ -25,7 +25,7 @@ func TestConvertRoleWritesANewDirectory(t *testing.T) {
 	}
 	// Converting again would replace what's there, so it refuses.
 	errOut.Reset()
-	if code := runConvertRole(role, out, "", "", &errOut); code != 1 || !strings.Contains(errOut.String(), "already has files") {
+	if code := runConvertRole(role, out, "", "", false, &errOut); code != 1 || !strings.Contains(errOut.String(), "already has files") {
 		t.Fatalf("second run exited %d: %s", code, errOut.String())
 	}
 	for args, want := range map[[3]string]string{
@@ -34,14 +34,14 @@ func TestConvertRoleWritesANewDirectory(t *testing.T) {
 		{out, "", "hosts.ini"}: "-i doesn't go with -role",
 	} {
 		errOut.Reset()
-		if code := runConvertRole(role, args[0], args[1], args[2], &errOut); code != 1 || !strings.Contains(errOut.String(), want) {
+		if code := runConvertRole(role, args[0], args[1], args[2], false, &errOut); code != 1 || !strings.Contains(errOut.String(), want) {
 			t.Errorf("%v: exited %d: %s", args, code, errOut.String())
 		}
 	}
 	// A role that isn't one, and an -out that can't be made, are errors.
 	notRole := t.TempDir()
 	errOut.Reset()
-	if code := runConvertRole(notRole, filepath.Join(t.TempDir(), "c"), "", "", &errOut); code != 1 || !strings.HasPrefix(errOut.String(), "Error: ") {
+	if code := runConvertRole(notRole, filepath.Join(t.TempDir(), "c"), "", "", false, &errOut); code != 1 || !strings.HasPrefix(errOut.String(), "Error: ") {
 		t.Errorf("not a role: exited %d: %s", code, errOut.String())
 	}
 	file := filepath.Join(t.TempDir(), "file")
@@ -49,7 +49,7 @@ func TestConvertRoleWritesANewDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	errOut.Reset()
-	if code := runConvertRole(role, filepath.Join(file, "c"), "", "", &errOut); code != 1 || !strings.HasPrefix(errOut.String(), "Error: ") {
+	if code := runConvertRole(role, filepath.Join(file, "c"), "", "", false, &errOut); code != 1 || !strings.HasPrefix(errOut.String(), "Error: ") {
 		t.Errorf("-out under a file: exited %d: %s", code, errOut.String())
 	}
 }
@@ -63,7 +63,7 @@ func TestConvertListsNotesOnConvertedSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	code := runConvert(playbook, "", "", &out, &errOut)
+	code := runConvert(playbook, "", "", false, &out, &errOut)
 	want := "Converted the 1 task.\n1 converted step has a note to act on once, also marked TODO(convert):\n  line 3, Nightly: Delete the \"#Ansible: x\" job Ansible left in the user's crontab, or it runs twice.\n"
 	if code != 0 || errOut.String() != want {
 		t.Fatalf("exited %d:\n%s", code, errOut.String())
@@ -78,7 +78,7 @@ func TestConvertSummaryShowsControlCharactersAsEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	if code := runConvert(playbook, "", "", &out, &errOut); code != 3 {
+	if code := runConvert(playbook, "", "", false, &out, &errOut); code != 3 {
 		t.Fatalf("exited %d:\n%s", code, errOut.String())
 	}
 	got := errOut.String()
@@ -114,7 +114,7 @@ func TestConvertOutKeepsWhatItDidNotWriteInSight(t *testing.T) {
 		t.Skip(err)
 	}
 	var stdout, errOut bytes.Buffer
-	if code := runConvert(filepath.Join(dir, "site.yml"), "", out, &stdout, &errOut); code != 0 {
+	if code := runConvert(filepath.Join(dir, "site.yml"), "", out, false, &stdout, &errOut); code != 0 {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "elsewhere.txt")); string(b) != "keep me\n" {
@@ -146,10 +146,40 @@ func TestConvertOutKeepsWhatItDidNotWriteInSight(t *testing.T) {
 		t.Fatal(err)
 	}
 	errOut.Reset()
-	if code := runConvert(filepath.Join(dir, "site.yml"), "", out, &stdout, &errOut); code != 1 || !strings.Contains(errOut.String(), "is a link") {
+	if code := runConvert(filepath.Join(dir, "site.yml"), "", out, false, &stdout, &errOut); code != 1 || !strings.Contains(errOut.String(), "is a link") {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 	if entries, _ := os.ReadDir(filepath.Join(dir, "empty")); len(entries) != 0 {
 		t.Errorf("wrote through the link: %v", entries)
+	}
+}
+
+// -host-modules needs -out, and with it writes the program beside the
+// output and into each role's circuit that uses it (#1770).
+func TestConvertHostModules(t *testing.T) {
+	dir := t.TempDir()
+	for p, s := range map[string]string{
+		"site.yml":                 "- hosts: all\n  roles: [web]\n  tasks:\n    - community.general.xattr: { path: /srv/a, key: k, value: v }\n",
+		"roles/web/tasks/main.yml": "- community.general.xattr: { path: /srv/b, key: k, value: v }\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stdout, errOut bytes.Buffer
+	if code := runConvert(filepath.Join(dir, "site.yml"), "", "", true, &stdout, &errOut); code != 1 || !strings.Contains(errOut.String(), "-host-modules needs -out") {
+		t.Fatalf("without -out: exited %d: %s", code, errOut.String())
+	}
+	errOut.Reset()
+	if code := runConvert(filepath.Join(dir, "site.yml"), "", filepath.Join(dir, "site.tf"), true, &stdout, &errOut); code != 0 {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	for _, p := range []string{"conn3x_ansible_module.py", "circuit-web/conn3x_ansible_module.py"} {
+		if b, err := os.ReadFile(filepath.Join(dir, p)); err != nil || !strings.Contains(string(b), "runs an Ansible module already installed on the host") {
+			t.Errorf("%s: %v", p, err)
+		}
 	}
 }

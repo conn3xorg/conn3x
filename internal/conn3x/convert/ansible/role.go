@@ -416,14 +416,19 @@ var reserved = map[string]bool{
 
 // ConvertRole reads the Ansible role in dir and translates it into the files
 // of a circuit directory.
-func ConvertRole(dir string) (Result, error) { return convertRoleDir(dir, false, nil, "") }
+func ConvertRole(dir string) (Result, error) { return ConvertRoleWith(dir, Options{}) }
+
+// ConvertRoleWith is ConvertRole with options; only HostModules applies.
+func ConvertRoleWith(dir string, opts Options) (Result, error) {
+	return convertRoleDir(dir, false, nil, "", opts.HostModules)
+}
 
 // convertRoleDir is ConvertRole. depsCalled says the caller calls the role's
 // meta/ dependencies itself, so they aren't left for review. entry names
 // the files to start from instead of main, as include_role's tasks_from does.
 // loopVar is the variable a looped call sets for each item, which the
-// circuit then requires.
-func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVar string) (Result, error) {
+// circuit then requires. hostModules is Options.HostModules.
+func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVar string, hostModules bool) (Result, error) {
 	if st, err := os.Stat(filepath.Join(dir, "tasks")); err != nil || !st.IsDir() {
 		return Result{}, fmt.Errorf("%s has no tasks/ directory, so it isn't a role; point -role at the role's own directory", dir)
 	}
@@ -435,7 +440,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	// A Galaxy role installs as namespace.name.
 	name := slug(base[strings.LastIndex(base, ".")+1:])
 	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, listLoop: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
-	c := &converter{dir: dir, role: r, depsCalled: depsCalled, entry: entry, notified: map[string]bool{}}
+	c := &converter{dir: dir, role: r, depsCalled: depsCalled, entry: entry, notified: map[string]bool{}, hostModules: hostModules}
 	r.varFiles = c.otherVarFiles()
 
 	f := hclwrite.NewEmptyFile()

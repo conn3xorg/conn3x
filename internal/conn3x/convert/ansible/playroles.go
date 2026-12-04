@@ -413,7 +413,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 		dep.file = filepath.ToSlash(filepath.Join(rel, metaFile))
 		deps = append(deps, dep)
 	}
-	res, err := convertRoleDir(c.path(rel), true, entry, loopVar)
+	res, err := convertRoleDir(c.path(rel), true, entry, loopVar, c.hostModules)
 	if err != nil {
 		return nil, fmt.Sprintf("runs the role %s, which can't be converted: %s", name, err)
 	}

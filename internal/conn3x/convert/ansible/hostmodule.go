@@ -1,0 +1,173 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package ansible
+
+import (
+	_ "embed"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/zclconf/go-cty/cty"
+	"gopkg.in/yaml.v3"
+)
+
+// With Options.HostModules, a task whose module has no Conn3x step becomes
+// a script step that runs the module the user installed on the host,
+// through HostModuleFile, our own program. Nothing from Ansible is copied.
+
+// HostModuleFile is the name of the program written beside the circuits.
+const HostModuleFile = "conn3x_ansible_module.py"
+
+//go:embed hostmodule.py
+var hostModuleSource []byte
+
+// controllerSide are builtin names Ansible runs on the controller, as action
+// plugins, so the host has no module of that name to run.
+var controllerSide = map[string]bool{
+	"add_host": true, "assert": true, "fail": true, "group_by": true, "meta": true, "pause": true,
+	"set_stats": true, "wait_for_connection": true, "reboot": true, "async_status": true,
+	"include": true, "include_tasks": true, "import_tasks": true, "include_role": true, "import_role": true,
+	"import_playbook": true, "include_vars": true, "set_fact": true, "gather_facts": true,
+}
+
+// controllerCollections are collections whose modules don't run as Python
+// on the host: PowerShell ones for Windows, and network ones Ansible runs
+// from the controller over the device's CLI.
+var controllerCollections = []string{
+	"ansible.windows.", "community.windows.", "microsoft.", "chocolatey.",
+	"ansible.netcommon.", "cisco.", "arista.", "junipernetworks.", "vyos.", "community.network.",
+}
+
+// hostModuleName is the full name the program runs for the task's module
+// key, or why it can't run it.
+func hostModuleName(key string) (string, string) {
+	short := key[strings.LastIndex(key, ".")+1:]
+	full := key
+	switch parts := strings.Split(key, "."); {
+	case len(parts) == 1:
+		full = "ansible.builtin." + key
+	case len(parts) == 3 && parts[0] == "ansible" && (parts[1] == "builtin" || parts[1] == "legacy"):
+		full = "ansible.builtin." + short
+	case len(parts) != 3:
+		return "", "uses the " + key + " module, which isn't NAME or NAMESPACE.COLLECTION.NAME, so -host-modules can't find it"
+	}
+	if strings.HasPrefix(short, "win_") || strings.HasPrefix(full, "ansible.builtin.") && controllerSide[short] {
+		return "", "uses the " + key + " module, which Ansible runs on the controller or as PowerShell, so there's no Python module on the host for -host-modules to run"
+	}
+	for _, p := range controllerCollections {
+		if strings.HasPrefix(full, p) {
+			return "", "uses the " + key + " module, which Ansible runs on the controller or as PowerShell, so there's no Python module on the host for -host-modules to run"
+		}
+	}
+	return full, ""
+}
+
+// hostModule converts a task to a script step that runs the module full
+// names on the host, with its arguments as they are.
+func hostModule(full, key string) func(*input) ([]step, string) {
+	return func(in *input) ([]step, string) {
+		if in.loop {
+			return nil, "loops, and the converter doesn't loop a module run by -host-modules yet; write the task once per item"
+		}
+		in.passThrough = true
+		if raw := in.args["_raw"]; raw != nil {
+			// key=value text: every word must have been read as one.
+			words, split := splitArgs(raw.Value)
+			for _, w := range words {
+				if !split || !strings.Contains(w, "=") {
+					return nil, "writes its arguments as a line the converter can't split into key=value pairs; write them as a map"
+				}
+			}
+			in.used["_raw"] = true
+		}
+		var params []string
+		for _, k := range sortedKeys(in.args) {
+			if k == "_raw" {
+				continue
+			}
+			in.used[k] = true
+			v, why := in.hostValue(k, in.args[k])
+			if why == "" {
+				why = in.problem
+			}
+			if why != "" {
+				return nil, why
+			}
+			params = append(params, hclKey(k)+" = "+v)
+		}
+		args := "{\n module = " + hclString(full) + "\n params = {\n" + strings.Join(params, "\n") + "\n}\n}"
+		note := fmt.Sprintf("TODO(convert): This runs %s on the host through %s, so each host needs ansible-core and the collection the module is in, with any Python library the module needs. Drift is only what the module's check mode can see.", full, HostModuleFile)
+		if !strings.Contains(key, ".") {
+			note += fmt.Sprintf(" The task names %s without its collection, so this runs %s; give its full name in module if it's from a collection.", key, full)
+		}
+		return one("script", []attr{
+			{key: "source", raw: `"${path.module}/` + HostModuleFile + `"`},
+			{key: "interpreter", val: cty.ListVal([]cty.Value{cty.StringVal("python3")})},
+			{key: "args", raw: args},
+		}, note)
+	}
+}
+
+// hostValue writes an argument's YAML value as HCL, typed as Ansible's
+// YAML 1.1 reads it, or says why it can't.
+func (in *input) hostValue(key string, n *yaml.Node) (string, string) {
+	if secretKey.MatchString(key) {
+		return "", "passes " + key + ", which looks like a secret, and a script step's args are in the plan and state; -host-modules can't pass a secret to check mode yet"
+	}
+	switch n.Kind {
+	case yaml.SequenceNode:
+		items := make([]string, 0, len(n.Content))
+		for _, e := range n.Content {
+			v, why := in.hostValue(key, e)
+			if why != "" {
+				return "", why
+			}
+			items = append(items, v)
+		}
+		return "[" + strings.Join(items, ", ") + "]", ""
+	case yaml.MappingNode:
+		var fields []string
+		for _, kv := range pairs(n) {
+			if kv[0].Kind != yaml.ScalarNode || kv[0].Value == "<<" {
+				return "", key + " merges in or builds keys, which the converter can't write out"
+			}
+			v, why := in.hostValue(kv[0].Value, kv[1])
+			if why != "" {
+				return "", why
+			}
+			fields = append(fields, hclKey(kv[0].Value)+" = "+v)
+		}
+		return "{ " + strings.Join(fields, ", ") + " }", ""
+	case yaml.ScalarNode:
+	default:
+		return "", key + " uses a YAML anchor or alias, which the converter can't write out"
+	}
+	if n.Style == 0 && n.Tag != "" && !strings.Contains(n.Value, "{{") {
+		switch kind, passed := yaml11Scalar(n.Value); kind {
+		case "bool":
+			return strconv.FormatBool(passed == "True"), ""
+		case "int":
+			return passed, ""
+		case "float":
+			if f, err := strconv.ParseFloat(passed, 64); err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
+				return "", key + " is " + n.Value + ", a number HCL can't write"
+			}
+			return passed, ""
+		case "null":
+			return "null", ""
+		}
+	}
+	return markTemplate(in.render(key, n.Value)), ""
+}
+
+// hclKey is k as an object key: bare when it's an identifier HCL doesn't
+// read as something else, such as the for of a for expression.
+func hclKey(k string) string {
+	if identifier.MatchString(k) && k != "for" && k != "true" && k != "false" && k != "null" {
+		return k
+	}
+	return hclString(k)
+}

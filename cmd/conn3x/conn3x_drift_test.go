@@ -125,24 +125,24 @@ func TestConvertIsACommand(t *testing.T) {
 
 func TestRunConvertExitCodes(t *testing.T) {
 	var out, errOut strings.Builder
-	if code := runConvert("../../internal/conn3x/convert/ansible/testdata/web/site.yml", "", "", &out, &errOut); code != 3 {
+	if code := runConvert("../../internal/conn3x/convert/ansible/testdata/web/site.yml", "", "", false, &out, &errOut); code != 3 {
 		t.Fatalf("exit %d, want 3:\n%s", code, errOut.String())
 	}
 	if !strings.Contains(errOut.String(), "Converted 11 tasks. 1 thing needs you") || !strings.Contains(out.String(), `circuit "web_servers"`) {
 		t.Fatalf("stdout:\n%s\nstderr:\n%s", out.String(), errOut.String())
 	}
-	if code := runConvert("nope.yml", "", "", &out, &errOut); code != 1 {
+	if code := runConvert("nope.yml", "", "", false, &out, &errOut); code != 1 {
 		t.Fatalf("missing playbook exited %d", code)
 	}
 }
 
 func TestRunConvertWithInventory(t *testing.T) {
 	var out, errOut strings.Builder
-	runConvert("../../internal/conn3x/convert/ansible/testdata/web/site.yml", "../../internal/conn3x/convert/ansible/testdata/inv/hosts.ini", "", &out, &errOut)
+	runConvert("../../internal/conn3x/convert/ansible/testdata/web/site.yml", "../../internal/conn3x/convert/ansible/testdata/inv/hosts.ini", "", false, &out, &errOut)
 	if !strings.Contains(out.String(), `web1 = "203.0.113.10"`) {
 		t.Fatalf("inventory not used:\n%s\n%s", out.String(), errOut.String())
 	}
-	if code := runConvert("../../internal/conn3x/convert/ansible/testdata/web/site.yml", "missing.ini", "", &out, &errOut); code != 1 {
+	if code := runConvert("../../internal/conn3x/convert/ansible/testdata/web/site.yml", "missing.ini", "", false, &out, &errOut); code != 1 {
 		t.Fatalf("missing inventory exited %d", code)
 	}
 }
@@ -235,7 +235,7 @@ func TestConvertNeedsPlaybook(t *testing.T) {
 		t.Fatalf("usage:\n%s", u)
 	}
 	var out, errOut strings.Builder
-	if code := runConvert("", "", "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "playbook path is required") {
+	if code := runConvert("", "", "", false, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "playbook path is required") {
 		t.Fatalf("exit %d: %q", code, errOut.String())
 	}
 }

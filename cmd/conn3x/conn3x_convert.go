@@ -22,6 +22,7 @@ import (
 // convertCommand groups the converters from other tools.
 func convertCommand() command.Command {
 	var playbook, out, inventory, role string
+	var hostModules bool
 	ans := command.Command{
 		Name:  "ansible",
 		Short: "Convert an Ansible playbook into circuits",
@@ -33,6 +34,8 @@ With -out, each role a play runs, from its roles list or an include_role or impo
 
 With -role, converts one role's directory instead, such as one ansible-galaxy installed, into a new circuit directory named by -out. -role also takes a role on Galaxy, as namespace.name or namespace.name,version, such as geerlingguy.nginx,3.3.1: Conn3x downloads it from GitHub, as ansible-galaxy does, into a temporary directory, and the circuit's README says where it came from. A directory of that name on disk is used instead.
 
+With -host-modules, a task whose module has no Conn3x step becomes a script step that runs that module from the ansible-core or collection installed on the host, through ` + ansible.HostModuleFile + `, a program written beside the output. Each host then needs ansible-core, the collection and the module's own Python libraries, and the plan sees only what the module's check mode does. A module without check mode fails the plan.
+
 Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 	}
 	// Optional to the parser so runConvert can say what's missing; the
@@ -43,11 +46,12 @@ Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 	ans.CommandLine.StringVar(&role, "role", "", "Convert the Ansible role in this directory, or this Galaxy role, such as geerlingguy.nginx or geerlingguy.nginx,3.3.1, into a circuit directory.")
 	ans.CommandLine.StringVar(&inventory, "i", "", "Inventory file (INI, YAML or JSON), or a directory of them, to fill in each play's hosts and login from.")
 	ans.CommandLine.StringVar(&inventory, "inventory", "", "Same as -i.")
+	ans.CommandLine.BoolVar(&hostModules, "host-modules", false, "Run each module Conn3x has no step for from the Ansible installed on the host, through a script step, instead of leaving the task for review. Needs -out.")
 	ans.Run = func(command.Meta) int {
 		if role != "" {
-			return runConvertRole(role, out, playbook, inventory, os.Stderr)
+			return runConvertRole(role, out, playbook, inventory, hostModules, os.Stderr)
 		}
-		return runConvert(playbook, inventory, out, stdout, os.Stderr)
+		return runConvert(playbook, inventory, out, hostModules, stdout, os.Stderr)
 	}
 	return command.Command{
 		Name:     "convert",
@@ -58,13 +62,17 @@ Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 	}
 }
 
-func runConvert(playbook, inventory, out string, stdout, stderr io.Writer) int {
+func runConvert(playbook, inventory, out string, hostModules bool, stdout, stderr io.Writer) int {
 	if playbook == "" {
 		fmt.Fprintln(stderr, "Error: a playbook path is required, as in: conn3x convert ansible site.yml")
 		return 1
 	}
+	if hostModules && out == "" {
+		fmt.Fprintln(stderr, "Error: -host-modules needs -out: the program its steps run is written beside the output, as in: conn3x convert ansible -host-modules -out site.tf site.yml")
+		return 1
+	}
 	// Role directories go beside the file, so they need one.
-	opts := ansible.Options{Roles: out != ""}
+	opts := ansible.Options{Roles: out != "", HostModules: hostModules}
 	if inventory != "" {
 		inv, err := ansible.ReadInventory(inventory)
 		if err != nil {
@@ -166,7 +174,7 @@ func writeRoles(files map[string][]byte, dir string, stderr io.Writer) ([]string
 
 // runConvertRole converts a role into a new circuit directory. It never
 // writes into a directory that already has files, so nothing is replaced.
-func runConvertRole(role, out, playbook, inventory string, stderr io.Writer) int {
+func runConvertRole(role, out, playbook, inventory string, hostModules bool, stderr io.Writer) int {
 	switch {
 	case playbook != "":
 		fmt.Fprintln(stderr, "Error: give a playbook or -role, not both")
@@ -198,7 +206,7 @@ func runConvertRole(role, out, playbook, inventory string, stderr io.Writer) int
 		fmt.Fprintf(stderr, "Downloaded %s %s from %s.\n", g.Name, g.Version, g.Repo)
 		galaxy, role = &g, g.Dir
 	}
-	res, err := ansible.ConvertRole(role)
+	res, err := ansible.ConvertRoleWith(role, ansible.Options{HostModules: hostModules})
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %s\n", err)
 		return 1

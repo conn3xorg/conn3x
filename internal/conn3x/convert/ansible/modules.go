@@ -175,6 +175,9 @@ type input struct {
 	itemFields map[string]*string
 	// factLocals are the locals, name = HCL, of the facts the step reads.
 	factLocals []string
+	// passThrough is set for a module run by -host-modules, which gets
+	// every argument as it is, so a role default can stay a variable.
+	passThrough bool
 }
 
 // verbatim lists, by module, the arguments Conn3x uses exactly as Ansible
@@ -609,7 +612,7 @@ func (in *input) render(key, s string) string {
 			return refMark("var." + name)
 		}
 		if in.role != nil && in.role.defaults[name] != nil {
-			if !slices.Contains(verbatim[in.mod], key) && !in.words {
+			if !slices.Contains(verbatim[in.mod], key) && !in.words && !in.passThrough {
 				in.fail(fmt.Sprintf("%s refers to the role default %q, and the converter keeps a default as a variable only where Conn3x uses its value exactly as Ansible does, whatever it is set to; here it would have to check the value first", key, name))
 				return m
 			}
