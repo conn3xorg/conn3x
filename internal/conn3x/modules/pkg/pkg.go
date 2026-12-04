@@ -225,6 +225,18 @@ func ReadFor(ctx context.Context, r modules.Runner, family Family, d Desired) (A
 	return read(ctx, r, family, d.Name, d.State == Latest, d.repoOptions(family))
 }
 
+// refreshLimit bounds the metadata refresh a latest read starts with.
+const refreshLimit = "120"
+
+// boundedRefresh is cmd, a best-effort metadata refresh whose output is
+// thrown away, cut off after refreshLimit seconds where the host has
+// timeout, then a ;. A mirror that stalls rather than fails held a plan
+// at "Refreshing state" until the run's own limit (zypper on Leap, #1661);
+// stopped, the read goes on with the metadata the host already has.
+func boundedRefresh(cmd string) string {
+	return "if command -v timeout >/dev/null 2>&1; then timeout " + refreshLimit + " " + cmd + "; else " + cmd + "; fi >/dev/null 2>&1; "
+}
+
 func read(ctx context.Context, r modules.Runner, family Family, name string, candidate bool, opts string) (Actual, error) {
 	if !namePattern.MatchString(name) {
 		return Actual{}, fmt.Errorf("package name %q is not valid", name)
@@ -254,7 +266,7 @@ func read(ctx context.Context, r modules.Runner, family Family, name string, can
 			}
 		}
 		if candidate && family == SUSE {
-			res, err := r.Run(ctx, "zypper -n -q refresh >/dev/null 2>&1; zypper -n -q -x search -s --match-exact -t package "+q, nil)
+			res, err := r.Run(ctx, boundedRefresh("zypper -n -q refresh")+"zypper -n -q -x search -s --match-exact -t package "+q, nil)
 			if err != nil {
 				return a, err
 			}
@@ -308,7 +320,7 @@ func read(ctx context.Context, r modules.Runner, family Family, name string, can
 		}
 		if candidate {
 			// apk list reads the index, which a fresh host hasn't fetched.
-			res, err := r.Run(ctx, "apk update -q >/dev/null 2>&1; apk list "+q, nil)
+			res, err := r.Run(ctx, boundedRefresh("apk update -q")+"apk list "+q, nil)
 			if err != nil {
 				return a, err
 			}
