@@ -32,7 +32,10 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 	task := write("t.task.hcl", "task \"t\" {\n  param \"v\" {}\n  step \"s\" {\n    command {\n      command = \"true\"\n    }\n  }\n}\n")
 	plan := write("p.plan.hcl", "plan \"p\" {\n  param \"v\" {}\n  run \"a\" {\n    task  = \"t.task.hcl\"\n    hosts = \"all\"\n  }\n}\n")
 	notDir := write("file", "")
+	hostInv := write("single.ini", "app01 ansible_host=192.0.2.10\n")
 	for want, o := range map[string]runOptions{
+		"did you mean \"web\"?":              {inventory: inv, args: "uptime", pattern: "wbe"},
+		"did you mean \"app01\"?":            {inventory: hostInv, args: "uptime", pattern: "app10"},
 		"-i or -circuits is required":        {args: "uptime", pattern: "all"},
 		"give -i or -circuits, not both":     {inventory: inv, circuits: dir, args: "uptime", pattern: "all"},
 		"give -a with a command":             {inventory: inv, pattern: "all"},
@@ -66,6 +69,20 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		if code := runRun(context.Background(), o, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), want) {
 			t.Errorf("%+v: exit %d, %q, want %q", o, code, errOut.String(), want)
 		}
+	}
+
+	for _, pattern := range []string{"wbe:db", "al", "ungroupd"} {
+		var out, errOut bytes.Buffer
+		o := runOptions{inventory: inv, args: "uptime", pattern: pattern}
+		if code := runRun(context.Background(), o, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "matches no host") || strings.Contains(errOut.String(), "did you mean") {
+			t.Errorf("%q: exit %d, stderr %q, want a plain no-match error", pattern, code, errOut.String())
+		}
+	}
+
+	var out, errOut bytes.Buffer
+	o := runOptions{inventory: inv, pattern: "wbe", listHosts: true}
+	if code := runRun(context.Background(), o, &out, &errOut); code != 0 || !strings.Contains(out.String(), "hosts (0)") || errOut.Len() != 0 {
+		t.Errorf("list hosts: exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
 	}
 }
 
