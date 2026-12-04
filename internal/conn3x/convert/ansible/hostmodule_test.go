@@ -93,11 +93,11 @@ func TestHostModulesPlayCollections(t *testing.T) {
 	res := convertHostModules(t, `- hosts: box
   collections: [my.coll, community.general]
   tasks:
-    - gem: { name: rake }
+    - ssh_config: { host: web, hostname: 192.0.2.1, ssh_config_file: /etc/ssh/ssh_config }
     - community.general.xattr: { path: /a, key: k }
 `)
 	out := string(res.HCL)
-	if len(res.Review) != 0 || strings.Count(out, `collections = ["my.coll", "community.general"]`) != 1 || !strings.Contains(out, `module      = "gem"`) {
+	if len(res.Review) != 0 || strings.Count(out, `collections = ["my.coll", "community.general"]`) != 1 || !strings.Contains(out, `module      = "ssh_config"`) {
 		t.Fatalf("review %+v:\n%s", res.Review, out)
 	}
 }
