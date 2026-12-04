@@ -39,7 +39,8 @@ type runOptions struct {
 	port, forks, maxFailures, timeout                                                   int
 	become, check, json, listHosts                                                      bool
 	pattern                                                                             string
-	factFilter                                                                          []string // -m facts -a 'filter=...'
+	factFilter                                                                          []string                  // -m facts -a 'filter=...'
+	tmpl                                                                                map[string][]templatePart // -a's {{ name }}s, by argument
 	vaultPasswordFile                                                                   string
 }
 
@@ -293,6 +294,9 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		if typ, args, err = serviceAction(module, typ, args); err != nil {
 			return fail("%s", err)
 		}
+		if o.tmpl, err = templatedArgs(args); err != nil {
+			return fail("%s", err)
+		}
 	}
 
 	var inv *ansible.Inventory
@@ -475,6 +479,11 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 			if u := o.becomeUserOf(h.vars); u != "" {
 				hostArgs = maps.Clone(args)
 				hostArgs["user"] = cty.StringVal(u)
+			}
+			hostArgs, err := argsFor(hostArgs, o.tmpl, h.name, h.vars)
+			if err != nil {
+				h.status, h.message = "failed", err.Error()
+				return
 			}
 			res, err := provider.RunOnce(ctx, typ, hostArgs, h.ssh, o.check)
 			h.result = res
@@ -1004,7 +1013,8 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 	if asCommand {
 		return map[string]cty.Value{"command": cty.StringVal(raw)}, nil
 	}
-	words, err := shellwords.Parse(raw)
+	// A {{ name }} with spaces inside is one word, as Ansible splits -a.
+	words, err := shellwords.Parse(tightNames.ReplaceAllString(raw, "{{$1}}"))
 	if err != nil {
 		return nil, fmt.Errorf("-a: %w", err)
 	}
