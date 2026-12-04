@@ -50,6 +50,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_package":              {packageSchema, validatePackage, planPackage, readPackage, applyPackage, upgradePackage},
 	"conn3x_pip":                  {pipSchema, validatePip, planPip, readPip, applyPip, upgradeWith(pipSchema)},
 	"conn3x_npm":                  {npmSchema, validateNpm, planNpm, readNpm, applyNpm, upgradeWith(npmSchema)},
+	"conn3x_gem":                  {gemSchema, validateGem, planGem, readGem, applyGem, upgradeWith(gemSchema)},
 	"conn3x_service":              {serviceSchema, validateService, planService, readService, applyService, upgradeService},
 	"conn3x_user":                 {userSchema, validateUser, planUser, readUser, applyUser, upgradeWith(userSchema)},
 	"conn3x_service_action":       {serviceActionSchema, validateServiceAction, planServiceAction, readServiceAction, applyServiceAction, upgradeWith(serviceActionSchema)},

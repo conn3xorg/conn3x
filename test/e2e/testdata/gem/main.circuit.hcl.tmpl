@@ -1,0 +1,41 @@
+circuit "rb" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+{{if .Colorize}}
+  step "pin" {
+    gem {
+      name      = "colorize"
+      version   = "{{.Colorize}}"
+      on_remove = "delete"
+    }
+  }
+{{end}}
+  step "user_pin" {
+    gem {
+      name         = "ansi"
+      version      = "1.5"
+      user_install = true
+      user         = "rb"
+    }
+  }
+
+  step "newest" {
+    gem {
+      name  = "rainbow"
+      state = "latest"
+    }
+  }
+
+  step "gone" {
+    gem {
+      name  = "hashie"
+      state = "absent"
+    }
+  }
+}

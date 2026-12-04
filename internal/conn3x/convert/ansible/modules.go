@@ -901,6 +901,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"zypper":                  packageModule,
 	"pip":                     pipModule,
 	"npm":                     npmModule,
+	"gem":                     gemModule,
 	"service":                 serviceModule,
 	"systemd":                 serviceModule,
 	"systemd_service":         serviceModule,
