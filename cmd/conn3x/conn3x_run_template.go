@@ -21,14 +21,16 @@ import (
 var (
 	rawBlock    = regexp.MustCompile(`(?s)\{%-?\s*raw\s*-?%\}(.*?)\{%-?\s*endraw\s*-?%\}`)
 	templateRef = regexp.MustCompile(`\{\{(.*?)\}\}`)
-	plainName   = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*$`)
-	tightNames  = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
+	plainName   = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\|\s*quote\s*)?$`)
+	tightNames  = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\|\s*(quote)\s*)?\}\}`)
+	shellSafe   = regexp.MustCompile(`^[\w@%+=:,./-]+$`)
 )
 
 // templatePart is a piece of a templated text: literal text, or a name to
 // fill in.
 type templatePart struct {
 	text, name string
+	quote      bool // {{ name | quote }}: quoted for the shell, as Ansible's quote filter does
 }
 
 // parseTemplate splits s into text and names, or says why it can't.
@@ -50,9 +52,9 @@ func parseTemplate(s string) ([]templatePart, error) {
 			}
 			m := plainName.FindStringSubmatch(s[ref[2]:ref[3]])
 			if m == nil {
-				return nil, fmt.Errorf("%s isn't a plain variable name; conn3x run fills in {{ name }} only, so write the value out, or wrap text meant for the host in {%% raw %%}...{%% endraw %%}", s[ref[0]:ref[1]])
+				return nil, fmt.Errorf("%s isn't a plain variable name; conn3x run fills in {{ name }} and {{ name | quote }} only, so write the value out, or wrap text meant for the host in {%% raw %%}...{%% endraw %%}", s[ref[0]:ref[1]])
 			}
-			parts = append(parts, templatePart{text: s[:ref[0]]}, templatePart{name: m[1]})
+			parts = append(parts, templatePart{text: s[:ref[0]]}, templatePart{name: m[1], quote: m[2] != ""})
 			s = s[ref[1]:]
 		default:
 			if err := checkPlain(s); err != nil {
@@ -70,7 +72,7 @@ func parseTemplate(s string) ([]templatePart, error) {
 func checkPlain(s string) error {
 	for _, open := range []string{"{%", "{#", "{{"} {
 		if i := strings.Index(s, open); i >= 0 {
-			return fmt.Errorf("%q holds %s, which conn3x run doesn't evaluate; it fills in {{ name }} only, so wrap text meant for the host in {%% raw %%}...{%% endraw %%}", s, open)
+			return fmt.Errorf("%q holds %s, which conn3x run doesn't evaluate; it fills in {{ name }} and {{ name | quote }} only, so wrap text meant for the host in {%% raw %%}...{%% endraw %%}", s, open)
 		}
 	}
 	return nil
@@ -95,9 +97,35 @@ func fillTemplate(parts []templatePart, host string, vars map[string]string) (st
 		if !ok {
 			return "", fmt.Errorf("%s is undefined", p.name)
 		}
+		if p.quote {
+			v = shellQuote(v)
+		}
 		b.WriteString(v)
 	}
 	return b.String(), nil
+}
+
+// tighten writes a {{ name }} or {{ name | quote }} without spaces, so a
+// module's -a split as a shell would keeps it one word.
+func tighten(ref string) string {
+	m := tightNames.FindStringSubmatch(ref)
+	if m[2] != "" {
+		return "{{" + m[1] + "|quote}}"
+	}
+	return "{{" + m[1] + "}}"
+}
+
+// shellQuote quotes s for a POSIX shell as Ansible's quote filter does,
+// which is Python's shlex.quote: ” for nothing, s itself when every
+// character is safe, else s in single quotes, each ' written '"'"'.
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
 
 // templatedArgs parses every string argument, so a bad template stops the

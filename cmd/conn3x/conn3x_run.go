@@ -1056,7 +1056,7 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 		return map[string]cty.Value{"command": cty.StringVal(raw)}, nil
 	}
 	// A {{ name }} with spaces inside is one word, as Ansible splits -a.
-	words, err := shellwords.Parse(tightNames.ReplaceAllString(raw, "{{$1}}"))
+	words, err := shellwords.Parse(tightNames.ReplaceAllStringFunc(raw, tighten))
 	if err != nil {
 		return nil, fmt.Errorf("-a: %w", err)
 	}

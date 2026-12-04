@@ -55,3 +55,26 @@ func TestRunFillsInVariables(t *testing.T) {
 		t.Errorf("%s is still there: %v", target, err)
 	}
 }
+
+// {{ name | quote }} quotes the value for the host's shell, as Ansible's
+// quote filter (Python's shlex.quote) does: a value with a ; or a space
+// stays one word (ansible-core 2.21.3 prints a b; c'd for the first case).
+func TestRunQuoteFilter(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "''", "plain": "plain", "a/b.c-1@x": "a/b.c-1@x", "a b; c'd": `'a b; c'"'"'d'`,
+	} {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
+		}
+	}
+	dir := t.TempDir()
+	inv := filepath.Join(dir, "inventory.ini")
+	if err := os.WriteFile(inv, []byte("lh ansible_connection=local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	o := runOptions{inventory: inv, pattern: "lh", args: "printf '%s|' {{ x | quote }}", forks: 1, extraVars: []string{"x=\"a b; c'd\""}}
+	if code := runRun(context.Background(), o, &out, &errOut); code != 0 || !strings.Contains(out.String(), "  a b; c'd|") {
+		t.Errorf("exit %d, %q, %q", code, out.String(), errOut.String())
+	}
+}
