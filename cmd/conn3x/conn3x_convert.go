@@ -92,6 +92,14 @@ func runConvert(playbook, inventory, out string, hostModules bool, stdout, stder
 	if out == "" {
 		_, err = stdout.Write(res.HCL)
 	} else {
+		// Another program of that name may be someone's own: never replace it.
+		if ours, ok := res.Files[ansible.HostModuleFile]; ok {
+			path := filepath.Join(filepath.Dir(out), ansible.HostModuleFile)
+			if have, rerr := os.ReadFile(path); rerr == nil && !bytes.Equal(have, ours) {
+				fmt.Fprintf(stderr, "Error: %s already exists and isn't the program this version of Conn3x writes; move it aside, or convert into another directory\n", path)
+				return 1
+			}
+		}
 		var kept []string
 		kept, err = writeRoles(res.Files, filepath.Dir(out), stderr)
 		// Said in the file too: a module block there calls a directory this

@@ -4,7 +4,7 @@
     report_owner: finance
   tasks:
     - name: Tag the report
-      community.general.xattr:
+      xattr:
         path: /srv/report.csv
         key: owner
         value: "{{"{{"}} report_owner {{"}}"}}"

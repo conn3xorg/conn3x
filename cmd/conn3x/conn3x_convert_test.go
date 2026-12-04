@@ -182,4 +182,20 @@ func TestConvertHostModules(t *testing.T) {
 			t.Errorf("%s: %v", p, err)
 		}
 	}
+
+	// Ours again is fine; someone else's program of that name is kept.
+	if code := runConvert(filepath.Join(dir, "site.yml"), "", filepath.Join(dir, "site.tf"), true, &stdout, &errOut); code != 0 {
+		t.Fatalf("second run exited %d: %s", code, errOut.String())
+	}
+	mine := filepath.Join(dir, "conn3x_ansible_module.py")
+	if err := os.WriteFile(mine, []byte("print('mine')\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	errOut.Reset()
+	if code := runConvert(filepath.Join(dir, "site.yml"), "", filepath.Join(dir, "site.tf"), true, &stdout, &errOut); code != 1 || !strings.Contains(errOut.String(), "already exists and isn't the program") {
+		t.Fatalf("over another program: exited %d: %s", code, errOut.String())
+	}
+	if b, _ := os.ReadFile(mine); string(b) != "print('mine')\n" {
+		t.Errorf("replaced someone's program: %q", b)
+	}
 }

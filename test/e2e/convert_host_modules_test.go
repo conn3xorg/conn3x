@@ -24,6 +24,13 @@ func TestConvertHostModules(t *testing.T) {
 	h := startHost(t, "rocky10")
 	h.exec("", "sh", "-c", "dnf -y -q install python3-pip attr && python3 -m pip install -q ansible-core && ansible-galaxy collection install community.general >/dev/null && mkdir -p /srv && touch /srv/report.csv")
 
+	// The playbook says xattr, which isn't a builtin: the program follows
+	// the installed ansible-core's routing to community.general.xattr.
+	route := h.exec("", "python3", "-c", "import ansible, os, yaml; print(yaml.safe_load(open(os.path.join(os.path.dirname(ansible.__file__), 'config', 'ansible_builtin_runtime.yml')))['plugin_routing']['modules']['xattr']['redirect'])")
+	if strings.TrimSpace(route) != "community.general.xattr" {
+		t.Fatalf("this ansible-core routes xattr to %q; pick another short name that redirects", route)
+	}
+
 	w := newWorkdir(t, "convert_host_modules")
 	w.writeAs("play.yml", nil)
 	if out, code := w.conn3x("convert", "ansible", "-host-modules", "-out", "play.tf", "play.yml"); code != 0 || !strings.Contains(out, "Converted the 1 task.") {
@@ -35,6 +42,9 @@ func TestConvertHostModules(t *testing.T) {
 	tf, err := os.ReadFile(filepath.Join(w.dir, "play.tf"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(tf), `module = "xattr"`) {
+		t.Fatalf("want the short name kept for the host to route:\n%s", tf)
 	}
 	patched := strings.Replace(string(tf), "private_key_file = var.ssh_private_key_file",
 		fmt.Sprintf("private_key_file = var.ssh_private_key_file\n    port = %s\n    known_hosts_file = %q", h.port, h.knownHosts), 1)

@@ -41,20 +41,21 @@ var controllerCollections = []string{
 	"ansible.netcommon.", "cisco.", "arista.", "junipernetworks.", "vyos.", "community.network.",
 }
 
-// hostModuleName is the full name the program runs for the task's module
-// key, or why it can't run it.
+// hostModuleName is the name the program runs for the task's module key,
+// or why it can't run it. A short name stays short: which collection
+// Ansible routes it to depends on the ansible-core installed, so the
+// program resolves it on the host.
 func hostModuleName(key string) (string, string) {
 	short := key[strings.LastIndex(key, ".")+1:]
 	full := key
 	switch parts := strings.Split(key, "."); {
 	case len(parts) == 1:
-		full = "ansible.builtin." + key
 	case len(parts) == 3 && parts[0] == "ansible" && (parts[1] == "builtin" || parts[1] == "legacy"):
 		full = "ansible.builtin." + short
 	case len(parts) != 3:
 		return "", "uses the " + key + " module, which isn't NAME or NAMESPACE.COLLECTION.NAME, so -host-modules can't find it"
 	}
-	if strings.HasPrefix(short, "win_") || strings.HasPrefix(full, "ansible.builtin.") && controllerSide[short] {
+	if strings.HasPrefix(short, "win_") || (full == short || strings.HasPrefix(full, "ansible.builtin.")) && controllerSide[short] {
 		return "", "uses the " + key + " module, which Ansible runs on the controller or as PowerShell, so there's no Python module on the host for -host-modules to run"
 	}
 	for _, p := range controllerCollections {
@@ -66,8 +67,10 @@ func hostModuleName(key string) (string, string) {
 }
 
 // hostModule converts a task to a script step that runs the module full
-// names on the host, with its arguments as they are.
-func hostModule(full, key string) func(*input) ([]step, string) {
+// names on the host, with its arguments as they are. collections are the
+// play's collections keyword, which the program searches first for a
+// short name, as Ansible does.
+func hostModule(full string, collections []string) func(*input) ([]step, string) {
 	return func(in *input) ([]step, string) {
 		if in.loop {
 			return nil, "loops, and the converter doesn't loop a module run by -host-modules yet; write the task once per item"
@@ -98,11 +101,19 @@ func hostModule(full, key string) func(*input) ([]step, string) {
 			}
 			params = append(params, hclKey(k)+" = "+v)
 		}
-		args := "{\n module = " + hclString(full) + "\n params = {\n" + strings.Join(params, "\n") + "\n}\n}"
+		args := "{\n module = " + hclString(full) + "\n"
 		note := fmt.Sprintf("TODO(convert): This runs %s on the host through %s, so each host needs ansible-core and the collection the module is in, with any Python library the module needs. Drift is only what the module's check mode can see.", full, HostModuleFile)
-		if !strings.Contains(key, ".") {
-			note += fmt.Sprintf(" The task names %s without its collection, so this runs %s; give its full name in module if it's from a collection.", key, full)
+		if !strings.Contains(full, ".") {
+			if len(collections) > 0 {
+				quoted := make([]string, len(collections))
+				for i, c := range collections {
+					quoted[i] = hclString(c)
+				}
+				args += " collections = [" + strings.Join(quoted, ", ") + "]\n"
+			}
+			note += fmt.Sprintf(" The task names %s without its collection, so the program finds it on the host as Ansible does: in any collections the play lists, then in ansible-core, then where ansible-core's routing sends the name.", full)
 		}
+		args += " params = {\n" + strings.Join(params, "\n") + "\n}\n}"
 		return one("script", []attr{
 			{key: "source", raw: `"${path.module}/` + HostModuleFile + `"`},
 			{key: "interpreter", val: cty.ListVal([]cty.Value{cty.StringVal("python3")})},

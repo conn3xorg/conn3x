@@ -119,13 +119,16 @@ type converter struct {
 	// their path, roleDirs and modules the names used, and callWhy why a
 	// role call couldn't convert, for flatten to leave it for review.
 	roleCalls bool
-	// hostModules is Options.HostModules.
-	hostModules bool
-	roles       map[string]*convertedRole
-	roleDirs    map[string]int
-	modules     map[string]int
-	callWhy     map[*yaml.Node]string
-	earlyWhy    map[string]string // role calls refuseEarlyRuns refused, by callSite
+	// hostModules is Options.HostModules; playCollections the current
+	// play's collections keyword, which a short module name is looked up
+	// in first. A role's tasks don't see it, as in Ansible.
+	hostModules     bool
+	playCollections []string
+	roles           map[string]*convertedRole
+	roleDirs        map[string]int
+	modules         map[string]int
+	callWhy         map[*yaml.Node]string
+	earlyWhy        map[string]string // role calls refuseEarlyRuns refused, by callSite
 	// facts names the conn3x_host data source written for each hosts
 	// expression a role call filters by family, and factsNames the names used.
 	facts      map[string]string
@@ -293,6 +296,10 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	c.ran = map[string]bool{}
 	n := noLogOf(node)
 	c.playNoLog = n != nil && !noLogOff(n)
+	c.playCollections = nil
+	for _, e := range seq(p["collections"]) {
+		c.playCollections = append(c.playCollections, scalar(e))
+	}
 	circuit := hclwrite.NewBlock("circuit", []string{name})
 	cb := circuit.Body()
 	c.playNever = neverTagged(p["tags"])
@@ -1661,7 +1668,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			c.issue(body, name, node, why)
 			return
 		}
-		m, ok = hostModule(full, module), true
+		m, ok = hostModule(full, c.playCollections), true
 	}
 	if !ok {
 		c.issue(body, name, node, "uses the "+mod+" module, which has no Conn3x equivalent yet")

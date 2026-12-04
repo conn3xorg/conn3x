@@ -17,6 +17,11 @@
 # check mode can't be planned, so it's refused.
 #
 # args: {"module": "community.general.xattr", "params": {...}}
+#   module may be a short name, such as xattr. It's then looked for as
+#   Ansible does, on the host: in "collections" (a play's collections
+#   keyword) if given, then in ansible-core, then where the installed
+#   ansible-core's routing table, config/ansible_builtin_runtime.yml,
+#   redirects it.
 import importlib.util
 import json
 import os
@@ -49,53 +54,105 @@ def collection_paths():
 
 
 def target(name):
-    """The Python module path of an Ansible module name."""
+    """The Python module path of a full module name, and its collection."""
     parts = name.split(".")
-    if len(parts) == 1:
-        return "ansible.modules." + name, None
-    if len(parts) == 3 and parts[0] == "ansible" and parts[1] in ("builtin", "legacy"):
-        return "ansible.modules." + parts[2], None
     if len(parts) != 3 or not all(parts):
         raise ValueError("module %r isn't NAME or NAMESPACE.COLLECTION.NAME" % name)
+    if parts[0] == "ansible" and parts[1] in ("builtin", "legacy"):
+        return "ansible.modules." + parts[2], None
     ns, coll, mod = parts
     return "ansible_collections.%s.%s.plugins.modules.%s" % (ns, coll, mod), ns + "." + coll
 
 
-def find(name):
-    """Checks the module is on the host and returns how to run it."""
-    py, coll = target(name)
+def spec(n):
+    try:
+        return importlib.util.find_spec(n)
+    except (ImportError, ValueError):
+        return None
+
+
+def package_dir(n):
+    s = spec(n)
+    locs = list(s.submodule_search_locations or []) if s else []
+    return locs[0] if locs else None
+
+
+def routing(table, name):
+    """What a runtime.yml routing table on the host says of module name."""
+    if not table:
+        return {}
+    try:
+        import yaml  # ansible-core depends on PyYAML
+        with open(table) as f:
+            data = yaml.safe_load(f) or {}
+        entry = ((data.get("plugin_routing") or {}).get("modules") or {}).get(name)
+    except Exception:  # no table, or one that won't parse: no routing
+        return {}
+    return entry if isinstance(entry, dict) else {}
+
+
+def find(name, collections):
+    """Finds the module on the host as Ansible would, and how to run it.
+
+    A short name is looked for in the play's collections, then in
+    ansible-core, then wherever the installed ansible-core's own routing
+    table redirects it. A collection's meta/runtime.yml can redirect too.
+    """
     paths = collection_paths()
     sys.path[:0] = paths  # so find_spec looks where the module run will
-
-    def spec(n):
-        try:
-            return importlib.util.find_spec(n)
-        except (ImportError, ValueError):
-            return None
-
     if spec("ansible.module_utils.basic") is None:
         raise RuntimeError(
             "ansible-core isn't installed for %s on this host, and %s needs it; "
             "install it, such as with: %s -m pip install ansible-core, or dnf install ansible-core"
             % (sys.executable, name, sys.executable))
-    if coll and spec("ansible_collections." + coll) is None:
-        raise RuntimeError(
-            "the collection %s isn't installed on this host (looked in %s and Python's own path); "
-            "install it, such as with: ansible-galaxy collection install %s"
-            % (coll, ", ".join(paths) or "no collection directories", coll))
-    if spec(py) is None:
-        where = "the collection " + coll if coll else "ansible-core"
-        raise RuntimeError(
-            "%s on this host has no module %s; check its name, or install a version that has it"
-            % (where, name.split(".")[-1]))
-    return py, paths
+    short = "." not in name
+    if short:
+        for c in collections or []:
+            py, _ = target(c + "." + name)
+            if spec(py) is not None:
+                return py, paths
+    cand = "ansible.builtin." + name if short else name
+    seen = []
+    while True:
+        if cand in seen:
+            raise RuntimeError("%s redirects in a loop: %s" % (name, " -> ".join(seen + [cand])))
+        seen.append(cand)
+        py, coll = target(cand)
+        via = "" if len(seen) == 1 else " (ansible routes %s to %s)" % (name, cand)
+        if coll and spec("ansible_collections." + coll) is None:
+            raise RuntimeError(
+                "the collection %s isn't installed on this host%s (looked in %s and Python's own path); "
+                "install it, such as with: ansible-galaxy collection install %s"
+                % (coll, via, ", ".join(paths) or "no collection directories", coll))
+        if spec(py) is not None:
+            return py, paths
+        if coll:
+            base = package_dir("ansible_collections." + coll)
+            table = os.path.join(base, "meta", "runtime.yml") if base else None
+        else:
+            base = package_dir("ansible")
+            table = os.path.join(base, "config", "ansible_builtin_runtime.yml") if base else None
+        entry = routing(table, cand.split(".")[-1])
+        if isinstance(entry.get("tombstone"), dict):
+            raise RuntimeError("%s was removed%s: %s" % (
+                cand, via, entry["tombstone"].get("warning_text") or "see its collection's changelog"))
+        red = entry.get("redirect")
+        if isinstance(red, str) and red.startswith("ansible.legacy."):
+            red = "ansible.builtin." + red.split(".", 2)[2]
+        if not isinstance(red, str) or red.count(".") != 2:
+            where = "the collection " + coll if coll else "ansible-core"
+            hint = ("; if it comes from a collection, write its full name, such as namespace.collection.%s"
+                    % cand.split(".")[-1]) if short else "; check its name, or install a version that has it"
+            raise RuntimeError("%s on this host has no module %s, and its routing doesn't send it anywhere%s"
+                               % (where, cand.split(".")[-1], hint))
+        cand = red
 
 
 def run(a, check):
     name = a.get("module")
     if not isinstance(name, str) or not name:
         raise ValueError("args.module must name the Ansible module to run")
-    py, paths = find(name)
+    py, paths = find(name, a.get("collections"))
     params = dict(a.get("params") or {})
     params.update(_ansible_check_mode=check, _ansible_diff=True)
     env = dict(os.environ)

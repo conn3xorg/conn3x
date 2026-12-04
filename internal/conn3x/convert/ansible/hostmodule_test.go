@@ -69,8 +69,11 @@ func TestHostModules(t *testing.T) {
 		`module = "ansible.builtin.wait_for_x"`,
 		`delay = "1"`,
 		`port = "22"`,
+		// A short name stays as written, for the program to route on the
+		// host: gem is community.general.gem, not a builtin.
+		`module = "wait_for_x"`,
 		"TODO(convert): This runs community.general.xattr on the host through conn3x_ansible_module.py",
-		"The task names wait_for_x without its collection, so this runs ansible.builtin.wait_for_x",
+		"The task names wait_for_x without its collection, so the program finds it on the host as Ansible does",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
@@ -81,6 +84,21 @@ func TestHostModules(t *testing.T) {
 	}
 	if len(res.Files) != 1 || string(res.Files[HostModuleFile]) != string(hostModuleSource) {
 		t.Fatalf("want the program once in Files, got %d files", len(res.Files))
+	}
+}
+
+// A play's collections go to the program, which looks a short name up in
+// them first; a full name doesn't need them, and a role doesn't see them.
+func TestHostModulesPlayCollections(t *testing.T) {
+	res := convertHostModules(t, `- hosts: box
+  collections: [my.coll, community.general]
+  tasks:
+    - gem: { name: rake }
+    - community.general.xattr: { path: /a, key: k }
+`)
+	out := string(res.HCL)
+	if len(res.Review) != 0 || strings.Count(out, `collections = ["my.coll", "community.general"]`) != 1 || !strings.Contains(out, `module      = "gem"`) {
+		t.Fatalf("review %+v:\n%s", res.Review, out)
 	}
 }
 
