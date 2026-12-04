@@ -56,11 +56,26 @@ type ActualCertificate struct {
 	HasKey     bool
 	FileExists bool
 	FileSHA256 string
+	Thumbprint string // the one looked for in the store
 }
 
 // ReadCertificate looks for thumbprint in the store and hashes the file.
 func ReadCertificate(ctx context.Context, r ps.Runner, c Certificate, thumbprint string) (ActualCertificate, error) {
-	res, err := ps.Read(ctx, r, script("read_certificate.ps1"), map[string]any{"path": c.Path, "location": c.Location, "store": c.Store, "thumbprint": thumbprint})
+	return readCertificate(ctx, r, c, thumbprint, false)
+}
+
+// ReadCertificateFile looks in the store for the certificate the file
+// holds, by the file's own thumbprint, for an import, which has no recorded
+// one. Not for a .pfx or .p12, whose certificate is behind its password.
+func ReadCertificateFile(ctx context.Context, r ps.Runner, c Certificate) (ActualCertificate, error) {
+	if c.PFX() {
+		return ActualCertificate{}, errors.New("a .pfx or .p12's certificate can't be read without its password")
+	}
+	return readCertificate(ctx, r, c, "", true)
+}
+
+func readCertificate(ctx context.Context, r ps.Runner, c Certificate, thumbprint string, fromFile bool) (ActualCertificate, error) {
+	res, err := ps.Read(ctx, r, script("read_certificate.ps1"), map[string]any{"path": c.Path, "location": c.Location, "store": c.Store, "thumbprint": thumbprint, "from_file": fromFile})
 	if err != nil {
 		return ActualCertificate{}, err
 	}
@@ -69,6 +84,7 @@ func ReadCertificate(ctx context.Context, r ps.Runner, c Certificate, thumbprint
 		HasKey     bool   `json:"has_key"`
 		FileExists bool   `json:"file_exists"`
 		FileSHA256 string `json:"file_sha256"`
+		Thumbprint string `json:"thumbprint"`
 	}
 	if err := json.Unmarshal(res.Value, &raw); err != nil {
 		return ActualCertificate{}, errors.New("reading a certificate: the host's answer wasn't valid")

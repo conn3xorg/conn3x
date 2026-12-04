@@ -90,6 +90,27 @@ var importModules = map[string]string{
 	"conn3x_windows_ad_domain":            "windows_ad_domain",
 	"conn3x_windows_ad_domain_controller": "windows_ad_domain_controller",
 	"conn3x_windows_domain_membership":    "windows_domain_membership",
+
+	"conn3x_windows_environment":      "windows_environment",
+	"conn3x_windows_path":             "windows_path",
+	"conn3x_windows_share":            "windows_share",
+	"conn3x_windows_certificate":      "windows_certificate",
+	"conn3x_windows_dns_record":       "windows_dns_record",
+	"conn3x_windows_choco_package":    "windows_choco_package",
+	"conn3x_windows_optional_feature": "windows_optional_feature",
+	"conn3x_windows_hostname":         "windows_hostname",
+	"conn3x_windows_timezone":         "windows_timezone",
+	"conn3x_windows_firewall_profile": "windows_firewall_profile",
+	"conn3x_windows_user_right":       "windows_user_right",
+}
+
+// importRefused says why a module that holds state still can't import.
+const lineNoImport = "A %s step owns one line in a file, not the file, so there's nothing to adopt: " +
+	"when the line is already there, the step's first apply leaves the file as it is. Remove import from the step."
+
+var importRefused = map[string]string{
+	"conn3x_line":         fmt.Sprintf(lineNoImport, "line"),
+	"conn3x_windows_line": fmt.Sprintf(lineNoImport, "windows_line"),
 }
 
 // ImportableType is the resource type a module's step lowers to, when the
@@ -116,6 +137,9 @@ func ImportableModules() []string {
 
 func stepImport(r *Resource, attr *hclsyntax.Attribute, moduleAttrs hclsyntax.Attributes, moduleBlocks hclsyntax.Blocks, ssh *hclsyntax.Block) (*Import, hcl.Diagnostics) {
 	rng := attr.SrcRange
+	if why, ok := importRefused[r.Type]; ok {
+		return nil, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Step can't import", Detail: why, Subject: attr.NameRange.Ptr()}}
+	}
 	if _, ok := importModules[r.Type]; !ok {
 		var names []string
 		for _, m := range importModules {

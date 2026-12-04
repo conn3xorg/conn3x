@@ -240,6 +240,47 @@ func TestStepImportSyncedModules(t *testing.T) {
       domain   = "lab.example.com"
       username = "LAB\\joiner"
     }`,
+		"conn3x_windows_environment": `windows_environment {
+      name  = "JAVA_HOME"
+      value = "C:\\jdk"
+    }`,
+		"conn3x_windows_path": `windows_path {
+      element = "C:\\jdk\\bin"
+    }`,
+		"conn3x_windows_share": `windows_share {
+      name = "Finance"
+      path = "D:\\Shares\\Finance"
+    }`,
+		"conn3x_windows_certificate": `windows_certificate {
+      path       = "C:\\certs\\ca.cer"
+      store_name = "Root"
+    }`,
+		"conn3x_windows_dns_record": `windows_dns_record {
+      zone   = "corp.example.com"
+      name   = "www"
+      type   = "A"
+      values = ["192.0.2.10"]
+    }`,
+		"conn3x_windows_choco_package": `windows_choco_package {
+      name = "git"
+    }`,
+		"conn3x_windows_optional_feature": `windows_optional_feature {
+      name = "TelnetClient"
+    }`,
+		"conn3x_windows_hostname": `windows_hostname {
+      name = "WEB01"
+    }`,
+		"conn3x_windows_timezone": `windows_timezone {
+      name = "UTC"
+    }`,
+		"conn3x_windows_firewall_profile": `windows_firewall_profile {
+      name    = "public"
+      enabled = true
+    }`,
+		"conn3x_windows_user_right": `windows_user_right {
+      name       = "SeServiceLogonRight"
+      principals = [".\\svc_app"]
+    }`,
 	} {
 		mod, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": importCircuit("step \"s\" {\n    import = true\n    " + step + "\n  }")})
 		if diags.HasErrors() {
@@ -433,5 +474,21 @@ func TestStepImportUnsupportedModule(t *testing.T) {
   }`)})
 	if !diags.HasErrors() || !strings.Contains(diags.Error(), "import works on steps using") {
 		t.Fatalf("diags = %v", diags)
+	}
+}
+
+// A line step owns a line, not the file, so import says why it can't.
+func TestStepImportLineRefused(t *testing.T) {
+	for _, mod := range []string{"line", "windows_line"} {
+		_, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": importCircuit(`step "l" {
+    import = true
+    ` + mod + ` {
+      path = "C:/app/app.ini"
+      line = "level=info"
+    }
+  }`)})
+		if !diags.HasErrors() || !strings.Contains(diags.Error(), "A "+mod+" step owns one line in a file") || !strings.Contains(diags.Error(), "Remove import") {
+			t.Errorf("%s: diags = %v", mod, diags)
+		}
 	}
 }

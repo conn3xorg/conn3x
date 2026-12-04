@@ -30,10 +30,12 @@ $readImports = 'ActiveDirectory', 'CimCmdlets', 'DnsClient', 'NetConnection', 'M
 # DirectorySearcher only searches; read_ad_group.ps1 pages through a big
 # group's members with it, and sets its PageSize and Filter, as on any search
 # it makes. NTAccount only names an account: Translate asks LSA for its SID.
-$readStatic = 'BitConverter::GetBytes', 'BitConverter::ToString', 'BitConverter::ToUInt32', 'BitConverter::ToUInt64', 'Convert::ToBase64String',
+# X509Certificate2's file constructor reads a certificate's thumbprint: read_certificate.ps1
+# never passes it a .pfx or .p12, and asks for EphemeralKeySet, so no key is saved either way.
+$readStatic ='BitConverter::GetBytes', 'BitConverter::ToString', 'BitConverter::ToUInt32', 'BitConverter::ToUInt64', 'Convert::ToBase64String',
   'DirectoryServices.DirectorySearcher::new',
   'Environment::ExpandEnvironmentVariables', 'IO.File::ReadAllBytes', 'IO.Path::GetDirectoryName', 'Microsoft.Web.Administration.ServerManager::new', 'Reflection.Assembly::Load',
-  'Security.Cryptography.SHA256::Create', 'Security.Principal.NTAccount::new', 'Security.Principal.SecurityIdentifier::new', 'Security.Principal.WindowsIdentity::GetCurrent',
+  'Security.Cryptography.SHA256::Create', 'Security.Cryptography.X509Certificates.X509Certificate2::new','Security.Principal.NTAccount::new', 'Security.Principal.SecurityIdentifier::new', 'Security.Principal.WindowsIdentity::GetCurrent',
   'string::Join', 'Conn3xLsaRead::Accounts', 'Environment::GetEnvironmentVariable', 'Xml.XmlReader::Create'
 $readInstance = 'Close', 'ComputeHash', 'CreateUpdateSearcher', 'Dispose', 'FindAll', 'Search', 'GetAccessRules', 'GetBytes', 'GetOwner', 'GetType', 'GetValue', 'GetValueKind', 'Invoke', 'InvokeMember', 'IsInRole', 'OpenSubKey',
   'Replace', 'ToLowerInvariant', 'ToString', 'Translate', 'ReadToFollowing', 'ReadElementContentAsString'

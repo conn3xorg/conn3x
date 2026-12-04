@@ -38,11 +38,11 @@ A module drops the experimental label when all of these hold:
 | `windows_powershell` | yes | yes | yes | n/a | |
 | `windows_reboot` | yes | yes | yes | n/a | |
 | `windows_registry_value` | yes | yes | yes | yes | |
-| `windows_environment` | no | yes | no | no | an Azure run; `import` (#417) |
-| `windows_path` | no | yes | no | no | an Azure run; `import` (#417) |
-| `windows_share` | no | yes | no | no | an Azure run; `import` (#417) |
-| `windows_certificate` | no | yes | no | no | an Azure run; `import` (#417) |
-| `windows_dns_record` | no | yes | no | no | a run on the Azure domain controller; `import` (#417) |
+| `windows_environment` | no | yes | no | yes | an Azure run |
+| `windows_path` | no | yes | no | yes | an Azure run |
+| `windows_share` | no | yes | no | yes | an Azure run |
+| `windows_certificate` | no | yes | no | yes, for a .cer, .crt or .der; a .pfx refuses, since its password stays out of state | an Azure run |
+| `windows_dns_record` | no | yes | no | yes | a run on the Azure domain controller |
 | `windows_scheduled_task` | yes | yes | yes, through `azure-windows-fleet` | yes | |
 | `windows_service` | yes | yes | yes | yes | |
 | `windows_update` | yes | reads only: an install on the runner is slow and pointless | yes, and an 8-month-behind Windows Server 2022 brought current with its cumulative and .NET updates (#583) | n/a | |
@@ -53,7 +53,7 @@ A module drops the experimental label when all of these hold:
 
 ## What's left across the board
 
-- **`import`**: twenty-one modules import now, every one that owns something. `windows_ad_domain`'s has been tried only in unit tests, not on a real child domain.
+- **`import`**: thirty-two modules import now, every one that owns something but `windows_line`, which owns one line rather than the file, so there's nothing to adopt, and a `windows_certificate` step for a `.pfx`, whose certificate can only be read with its password (#1782). `windows_ad_domain`'s has been tried only in unit tests, not on a real child domain.
 
 Windows Server 2022 runs in CI since #568, on the first try for every runner test.
 

@@ -5,7 +5,8 @@ $store = 'Cert:\' + $A.location + '\' + $A.store
 if ($A.drop) {
   $thumb = [string]$A.thumbprint
   if (-not $thumb -and (Test-Path -LiteralPath $A.path -PathType Leaf) -and -not $A.pfx) {
-    $thumb = ([Security.Cryptography.X509Certificates.X509Certificate2]::new([string]$A.path)).Thumbprint
+    # Only the thumbprint: EphemeralKeySet keeps a key in memory if the file has one.
+    $thumb = ([Security.Cryptography.X509Certificates.X509Certificate2]::new([string]$A.path, [string]$null, [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)).Thumbprint
   }
   if ($thumb -and (Test-Path -LiteralPath "$store\$thumb")) { Remove-Item -LiteralPath "$store\$thumb" -Force -ErrorAction Stop }
   return @{ thumbprint = $thumb }

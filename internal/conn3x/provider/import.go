@@ -117,6 +117,22 @@ var importable = map[string]struct {
 	"conn3x_windows_ad_domain_controller": {keysID("windows_ad_domain_controller", "domain_name"), notNull, "domain controller in %s", hasWinDC},
 	"conn3x_windows_domain_membership":    {keysID("windows_domain_membership", "domain"), notNull, "membership of domain %s", hasWinMembership},
 
+	"conn3x_windows_environment":      {keysID("windows_environment", "name", "level"), notNull, "", hasWinEnv},
+	"conn3x_windows_path":             {keysID("windows_path", "element", "scope"), notNull, "", hasWinPathEntry},
+	"conn3x_windows_share":            {keysID("windows_share", "name", "path"), notNull, "", hasWinShare},
+	"conn3x_windows_certificate":      {keysID("windows_certificate", "path", "store_location", "store_name"), notNull, "", hasWinCert},
+	"conn3x_windows_dns_record":       {keysID("windows_dns_record", "zone", "name", "type"), notNull, "", hasWinDNSRecord},
+	"conn3x_windows_choco_package":    {nameID("windows_choco_package", nil), notNull, "Chocolatey package %s", hasWinChoco},
+	"conn3x_windows_optional_feature": {nameID("windows_optional_feature", nil), notNull, "optional feature %s enabled", hasWinOptionalFeature},
+
+	// Like the hostname: a host always has each firewall profile, a time
+	// zone and every user right, so a different one imports and plans an
+	// update. A right Windows doesn't know fails the read.
+	"conn3x_windows_hostname":         {singleID("windows_hostname"), notNull, "%s", nil},
+	"conn3x_windows_timezone":         {singleID("windows_timezone"), notNull, "%s", nil},
+	"conn3x_windows_firewall_profile": {keysID("windows_firewall_profile", "name"), notNull, "firewall profile %s", nil},
+	"conn3x_windows_user_right":       {keysID("windows_user_right", "name"), notNull, "user right %s", nil},
+
 	// A host always has a hostname, time zone and locale, so there's
 	// nothing to find first: a different one imports and plans an update.
 	"conn3x_hostname": {singleID("hostname"), notNull, "%s", nil},
@@ -133,7 +149,8 @@ var importable = map[string]struct {
 // importDeletes are the types whose on_remove defaults to delete at plan
 // time (deleteByDefault), so an import must default it the same way.
 var importDeletes = map[string]bool{"conn3x_authorized_key": true, "conn3x_cron": true, "conn3x_timer": true, "conn3x_firewalld": true, "conn3x_ufw_rule": true,
-	"conn3x_windows_firewall_rule": true, "conn3x_windows_scheduled_task": true, "conn3x_windows_iis_app_pool": true, "conn3x_windows_iis_site": true}
+	"conn3x_windows_firewall_rule": true, "conn3x_windows_scheduled_task": true, "conn3x_windows_iis_app_pool": true, "conn3x_windows_iis_site": true,
+	"conn3x_windows_share": true}
 
 // ruleWhat says which rule a missing-object error is about, since no one
 // part of a rule's id names it.
@@ -155,6 +172,21 @@ var ruleWhat = map[string]func(cty.Value) string{
 			what += " from " + from
 		}
 		return what
+	},
+	"conn3x_windows_environment": func(v cty.Value) string {
+		return fmt.Sprintf("the %s environment variable %s", stringOr(v.GetAttr("level"), "machine"), v.GetAttr("name").AsString())
+	},
+	"conn3x_windows_path": func(v cty.Value) string {
+		return fmt.Sprintf("%s in the %s Path", v.GetAttr("element").AsString(), stringOr(v.GetAttr("scope"), "machine"))
+	},
+	"conn3x_windows_share": func(v cty.Value) string { return "share " + v.GetAttr("name").AsString() },
+	"conn3x_windows_certificate": func(v cty.Value) string {
+		c := winCertFrom(v)
+		return fmt.Sprintf("the certificate in %s in its %s\\%s store", c.Path, c.Location, c.Store)
+	},
+	"conn3x_windows_dns_record": func(v cty.Value) string {
+		d := winDNSRecordFrom(v)
+		return fmt.Sprintf("%s records for %s in zone %s", d.Type, d.Name, d.Zone)
 	},
 }
 
