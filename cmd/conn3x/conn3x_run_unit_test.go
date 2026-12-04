@@ -226,6 +226,8 @@ func TestRunFlagHint(t *testing.T) {
 		"C":                "conn3x run spells Ansible's -C as -check.",
 		"f":                "conn3x run spells Ansible's -f as -forks.",
 		"u":                "conn3x run spells Ansible's -u as -user.",
+		"c":                "conn3x run spells Ansible's -c as -connection.",
+		"connection":       "conn3x run spells Ansible's --connection as -connection.",
 		"private-key":      "conn3x run spells Ansible's --private-key as -private-key-file.",
 		"key-file":         "conn3x run spells Ansible's --key-file as -private-key-file.",
 		"become-pass-file": "conn3x run spells Ansible's --become-pass-file as -become-password-file.",

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
@@ -36,5 +37,23 @@ func TestRunAnsibleConnection(t *testing.T) {
 	}
 	if c, err := connectionOf(map[string]string{"ansible_connection": "ssh"}); err != nil || c != "" {
 		t.Errorf("ssh: %q %v", c, err)
+	}
+}
+
+// -connection fills in a host the inventory doesn't give an
+// ansible_connection, as -user does for ansible_user. The inventory wins.
+func TestRunConnectionFlag(t *testing.T) {
+	o := runOptions{connection: "local"}
+	if _, ok := o.sshFor("lh", map[string]string{"ansible_connection": "ssh", "ansible_user": "ops"})["controller"]; ok {
+		t.Fatal("ansible_connection=ssh lost to -connection local")
+	}
+	if got := o.sshFor("here", nil)["controller"]; got != cty.True {
+		t.Fatalf("-connection local with no inventory connection: %#v", got)
+	}
+	if _, err := connectionOf(map[string]string{"ansible_connection": "winrm"}); err == nil || !strings.Contains(err.Error(), "ansible_connection=winrm") {
+		t.Fatalf("unknown inventory connection: %v", err)
+	}
+	if _, err := connectionOf((runOptions{connection: "winrm"}).connectionVars(nil)); err == nil || !strings.Contains(err.Error(), "ansible_connection=winrm") {
+		t.Fatalf("unknown -connection: %v", err)
 	}
 }

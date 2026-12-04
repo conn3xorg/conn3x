@@ -36,15 +36,15 @@ import (
 )
 
 type runOptions struct {
-	inventory, circuits, module, task, plan, args, user, keyFile, knownHosts, batchSize string
-	becomePasswordFile, becomeUser                                                      string
-	port, forks, maxFailures, timeout, taskTimeout                                      int
-	become, check, json, listHosts                                                      bool
-	pattern                                                                             string
-	factFilter                                                                          []string                  // -m facts -a 'filter=...'
-	tmpl                                                                                map[string][]templatePart // -a's {{ name }}s, by argument
-	vaultPasswordFile                                                                   string
-	extraVars                                                                           []string // -e, in order
+	inventory, circuits, module, task, plan, args, user, connection, keyFile, knownHosts, batchSize string
+	becomePasswordFile, becomeUser                                                                  string
+	port, forks, maxFailures, timeout, taskTimeout                                                  int
+	become, check, json, listHosts                                                                  bool
+	pattern                                                                                         string
+	factFilter                                                                                      []string                  // -m facts -a 'filter=...'
+	tmpl                                                                                            map[string][]templatePart // -a's {{ name }}s, by argument
+	vaultPasswordFile                                                                               string
+	extraVars                                                                                       []string // -e, in order
 }
 
 func runCommand() command.Command {
@@ -59,7 +59,7 @@ func runCommand() command.Command {
   conn3x run -i inventory.ini all -m package -a 'name=htop' -check
   conn3x run -circuits . web -a uptime
 
-Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, ansible_port, ansible_user and ansible_ssh_private_key_file, or the older ansible_ssh_host, ansible_ssh_port, ansible_ssh_user and ansible_private_key_file, and the group_vars and host_vars beside it. An INI host pattern ending in a colon is invalid. For an IPv6 address ending in ::, give a bracketed address and port, such as [2001:db8::]:2222. As with ansible -i, -i also takes a comma-separated list of hosts instead of a file, such as -i web1,web2, or -i web1, for one host, where web1:2222 or [2001:db8::1]:2222 also gives the port; -user, -port and -private-key-file then give the rest of the connection. Or, with -circuits DIR, from the circuits in DIR's .tf, .tofu and .circuit.hcl files: each circuit is a group named after it, and its hosts keep its ssh settings and their own host objects', written out in full. The pattern is -limit's: names and globs split by "," or ":", "!" to leave out, "&" to narrow, "~" for a regular expression, and it matches group names as well as host names, except a "=" term, which is one host by its exact name. -list-hosts prints the hosts it matches, as ansible --list-hosts does, and connects to none of them. If a plain name matches no host, a run suggests a nearby inventory group or host when one is available.
+Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, ansible_port, ansible_user and ansible_ssh_private_key_file, or the older ansible_ssh_host, ansible_ssh_port, ansible_ssh_user and ansible_private_key_file, and the group_vars and host_vars beside it. An INI host pattern ending in a colon is invalid. For an IPv6 address ending in ::, give a bracketed address and port, such as [2001:db8::]:2222. As with ansible -i, -i also takes a comma-separated list of hosts instead of a file, such as -i web1,web2, or -i web1, for one host, where web1:2222 or [2001:db8::1]:2222 also gives the port; -user, -port, -connection and -private-key-file then give the rest of the connection. Or, with -circuits DIR, from the circuits in DIR's .tf, .tofu and .circuit.hcl files: each circuit is a group named after it, and its hosts keep its ssh settings and their own host objects', written out in full. The pattern is -limit's: names and globs split by "," or ":", "!" to leave out, "&" to narrow, "~" for a regular expression, and it matches group names as well as host names, except a "=" term, which is one host by its exact name. -list-hosts prints the hosts it matches, as ansible --list-hosts does, and connects to none of them. If a plain name matches no host, a run suggests a nearby inventory group or host when one is available.
 
 Conn3x reports YAML syntax errors in extensionless inventories whose opening syntax identifies YAML.
 
@@ -110,6 +110,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.plan, "plan", "", "Plan file to run: tasks, in order, each on its own hosts.")
 	c.CommandLine.StringVar(&o.args, "a", "", "The command, or the module's arguments as NAME=VALUE.")
 	c.CommandLine.StringVar(&o.user, "user", "", "User to log in as, where the inventory doesn't set ansible_user.")
+	c.CommandLine.StringVar(&o.connection, "connection", "", "How to reach a host, where the inventory doesn't set ansible_connection: ssh, local, docker or podman.")
 	c.CommandLine.IntVar(&o.port, "port", 0, "SSH port, where the inventory doesn't set ansible_port. Defaults to 22.")
 	c.CommandLine.IntVar(&o.taskTimeout, "task-timeout", 0, "Seconds a host's command, module or task may run before that host fails, as ansible --task-timeout. 0, the default, means no limit.")
 	c.CommandLine.IntVar(&o.timeout, "timeout", 0, "Seconds to keep trying a host that isn't answering, where the inventory doesn't set ansible_ssh_timeout. Defaults to 10, or with -circuits to the circuit's own timeout.")
@@ -146,6 +147,8 @@ var ansibleRunFlags = map[string]string{
 	"C":                "-check",
 	"f":                "-forks",
 	"u":                "-user",
+	"c":                "-connection",
+	"connection":       "-connection",
 	"T":                "-timeout",
 	"private-key":      "-private-key-file",
 	"key-file":         "-private-key-file",
@@ -370,7 +373,7 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 			v = map[string]string{}
 		}
 		maps.Copy(v, extra)
-		return v
+		return o.connectionVars(v)
 	}
 	for _, h := range all.Names() {
 		if _, err := proxyCommandOf(hostVars(h)); err != nil {
@@ -620,6 +623,20 @@ func (o runOptions) report(stdout io.Writer, run string, hosts []*runHost, isTas
 	return code
 }
 
+// connectionVars is vars with -connection filled in where the host sets no
+// ansible_connection. The inventory, and -e above it, keep their own value.
+func (o runOptions) connectionVars(vars map[string]string) map[string]string {
+	if o.connection == "" || vars["ansible_connection"] != "" {
+		return vars
+	}
+	out := maps.Clone(vars)
+	if out == nil {
+		out = map[string]string{}
+	}
+	out["ansible_connection"] = o.connection
+	return out
+}
+
 // connectionOf reads a host's ansible_connection: "" for SSH, "controller"
 // for local, or the engine that reaches a container.
 func connectionOf(vars map[string]string) (string, error) {
@@ -748,6 +765,7 @@ func vaultPassword(file string) ([]byte, error) {
 // sshFor is a host's ssh block: the inventory's settings for it, then the
 // flags.
 func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.Value {
+	vars = o.connectionVars(vars)
 	switch conn, _ := connectionOf(vars); conn {
 	case "controller":
 		return map[string]cty.Value{"host": cty.StringVal(host), "controller": cty.True}
