@@ -53,13 +53,14 @@ func runCommand() command.Command {
   conn3x run -i inventory.ini 'web*:!web3' -a 'systemctl status nginx'
   conn3x run -i inventory.ini webservers -m service -a 'name=nginx state=started enabled=true' -become
   conn3x run -i inventory.ini all -m package -a 'name=htop' -check
+  conn3x run -i inventory.ini all -m command -a 'uptime'
   conn3x run -circuits . web -a uptime
 
 Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, ansible_port, ansible_user and ansible_ssh_private_key_file, or the older ansible_ssh_host, ansible_ssh_port, ansible_ssh_user and ansible_private_key_file, and the group_vars and host_vars beside it. An INI host pattern ending in a colon is invalid. For an IPv6 address ending in ::, give a bracketed address and port, such as [2001:db8::]:2222. As with ansible -i, -i also takes a comma-separated list of hosts instead of a file, such as -i web1,web2, or -i web1, for one host, where web1:2222 or [2001:db8::1]:2222 also gives the port; -user, -port and -private-key-file then give the rest of the connection. Or, with -circuits DIR, from the circuits in DIR's .tf, .tofu and .circuit.hcl files: each circuit is a group named after it, and its hosts keep its ssh settings and their own host objects', written out in full. The pattern is -limit's: names and globs split by "," or ":", "!" to leave out, "&" to narrow, "~" for a regular expression, and it matches group names as well as host names, except a "=" term, which is one host by its exact name. -list-hosts prints the hosts it matches, as ansible --list-hosts does, and connects to none of them.
 
 Conn3x reports YAML syntax errors in extensionless inventories whose opening syntax identifies YAML.
 
--m facts reads each host's facts, the ones a conn3x_host data source reads, as ansible -m setup does, and prints them on one line per host; -a 'filter=os_*,arch' keeps the ones matching those globs. -a without -m runs a command through the host's shell. With -m, it's a module a step can use, and -a holds its arguments as NAME=VALUE, quoted as a shell would. -m file takes src=PATH too, a text file on this machine to send as the content, as Ansible's copy does. A module does what it does in a step: on a host that's already in line it changes nothing and says ok. -check stops before changing anything.
+-m facts reads each host's facts, the ones a conn3x_host data source reads, as ansible -m setup does, and prints them on one line per host; -a 'filter=os_*,arch' keeps the ones matching those globs. -a without -m runs a command through the host's shell. With -m, it's a module a step can use, and -a holds its arguments as NAME=VALUE, quoted as a shell would. -m command is the exception: it takes the whole of -a as the command, as leaving -m out does, unless every word is NAME=VALUE, as in -a 'command=uptime creates=/var/run/up'; Ansible's full name for it runs the same way. -m file takes src=PATH too, a text file on this machine to send as the content, as Ansible's copy does. A module does what it does in a step: on a host that's already in line it changes nothing and says ok. -check stops before changing anything.
 
 -task runs a task file instead: named steps, in order, on each host, stopping a host at its first failure. -a then holds the task's params as NAME=VALUE.
 
@@ -111,7 +112,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
-	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command as this user, through runuser, where the inventory doesn't set ansible_become_user. Implies -become. Not yet with -m, -task or -plan.")
+	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command as this user, through runuser, where the inventory doesn't set ansible_become_user. Implies -become. Not yet with -task, -plan, or a module other than command.")
 	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
 	c.CommandLine.StringVar(&o.vaultPasswordFile, "vault-password-file", "", "File holding the Ansible Vault password, to decrypt the inventory's encrypted vars files and !vault values. Defaults to $ANSIBLE_VAULT_PASSWORD_FILE.")
 	c.CommandLine.BoolVar(&o.check, "check", false, "Say what would change, and change nothing.")
@@ -263,6 +264,12 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		if module == "" {
 			module = "command"
 		}
+		// command is Ansible's default module, and its full name means the same
+		// free-form run here, so it resolves to the step module rather than the
+		// "Ansible's name" hint the other collections get.
+		if short, ok := ansibleBuiltinName(module); ok && short == "command" {
+			module = short
+		}
 		var ok bool
 		typ, ok = configs.Conn3xStepModules()[module]
 		if !ok {
@@ -287,7 +294,7 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		if strings.HasPrefix(typ, "conn3x_eos_") {
 			return fail("%q only runs in a circuit, which commits a switch's EOS steps together", module)
 		}
-		if args, err = runArgs(ctx, module, typ, o.args, o.module == ""); err != nil {
+		if args, err = runArgs(ctx, module, typ, o.args, o.module == "" || freeFormCommand(module, o.args)); err != nil {
 			return fail("%s", err)
 		}
 		if typ, args, err = serviceAction(module, typ, args); err != nil {
@@ -822,8 +829,15 @@ func (o runOptions) becomeUserOf(vars map[string]string) string {
 	return u
 }
 
-// commandOnly is a run of -a's command, with no -m, -task or -plan.
-func (o runOptions) commandOnly() bool { return o.module == "" && o.task == "" && o.plan == "" }
+// commandOnly is a run of -a's command, with no -task or -plan: no -m, or
+// -m command, whose free-form -a is the same run.
+func (o runOptions) commandOnly() bool {
+	module := o.module
+	if short, ok := ansibleBuiltinName(module); ok {
+		module = short
+	}
+	return (module == "" || module == "command") && o.task == "" && o.plan == ""
+}
 
 // proxyCommandOf is a host's proxy command: the list -circuits carries
 // over, or the ProxyCommand in Ansible's ssh args variables, which is how
@@ -986,6 +1000,29 @@ func runArgNames(block *configschema.Block) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// freeFormCommand reports whether -a is a command rather than NAME=VALUE
+// pairs: -m command takes the whole of -a as the command unless every word is
+// one, as ansible's command module reads it. A value that doesn't split is left
+// to runArgs, which reports the split error.
+func freeFormCommand(module, raw string) bool {
+	if module != "command" {
+		return false
+	}
+	words, err := shellwords.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if len(words) == 0 {
+		return true
+	}
+	for _, w := range words {
+		if !strings.Contains(w, "=") {
+			return true
+		}
+	}
+	return false
 }
 
 // runArgs reads -a: the command itself, or a module's NAME=VALUE pairs,
