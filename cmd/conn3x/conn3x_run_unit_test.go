@@ -48,7 +48,7 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		"conn3x run, it's -m package":        {inventory: inv, module: "ansible.builtin.apt", args: "name=htop", pattern: "all"},
 		"conn3x run, it's -m facts":          {inventory: inv, module: "ansible.legacy.setup", pattern: "all"},
 		"-m service, with its own arguments": {inventory: inv, module: "ansible.builtin.service", args: "name=nginx", pattern: "all"},
-		"command has no argument":            {inventory: inv, module: "command", args: "colour=red", pattern: "all"},
+		"give command= or a free-form":       {inventory: inv, module: "command", args: "command=true true", pattern: "all"},
 		"\"community.general.apt\" isn't":    {inventory: inv, module: "community.general.apt", args: "name=htop", pattern: "all"},
 		"did you mean \"package\"":           {inventory: inv, module: "pacakge", args: "name=htop", pattern: "all"},
 		"only runs in a circuit":             {inventory: inv, module: "eos_vlan", args: "vlan_id=10", pattern: "all"},
@@ -100,6 +100,39 @@ func TestRunCommandModuleKeepsNameValueArguments(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "created")); err != nil {
 		t.Errorf("the command in command= did not run: %v", err)
+	}
+}
+
+// -m command mixes its options and the command, as ansible does: the words
+// that are NAME=VALUE are the module's, and the rest is the command.
+func TestRunCommandModuleMixesOptionsAndCommand(t *testing.T) {
+	dir := t.TempDir()
+	inv := filepath.Join(dir, "inventory.ini")
+	if err := os.WriteFile(inv, []byte("web1 ansible_connection=local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	created := filepath.Join(dir, "created")
+	var out, errOut bytes.Buffer
+	o := runOptions{inventory: inv, module: "command", args: "creates=" + created + " touch " + created, pattern: "all", forks: 1, user: "u"}
+	if code := runRun(context.Background(), o, &out, &errOut); code != 0 {
+		t.Errorf("exit %d, out %q, err %q", code, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(created); err != nil {
+		t.Errorf("the free-form part of -a did not run: %v", err)
+	}
+}
+
+// A word that isn't one of the command module's own arguments is part of the
+// command even when it holds '=', as ansible reads -a 'echo a=b'.
+func TestRunCommandModuleKeepsCommandWordsWithEquals(t *testing.T) {
+	inv := filepath.Join(t.TempDir(), "inventory.ini")
+	if err := os.WriteFile(inv, []byte("web1 ansible_connection=local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	o := runOptions{inventory: inv, module: "command", args: "echo a=b", pattern: "all", forks: 1, user: "u"}
+	if code := runRun(context.Background(), o, &out, &errOut); code != 0 || !strings.Contains(out.String(), "a=b") {
+		t.Errorf("exit %d, out %q, err %q", code, out.String(), errOut.String())
 	}
 }
 

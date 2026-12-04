@@ -60,7 +60,7 @@ Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, an
 
 Conn3x reports YAML syntax errors in extensionless inventories whose opening syntax identifies YAML.
 
--m facts reads each host's facts, the ones a conn3x_host data source reads, as ansible -m setup does, and prints them on one line per host; -a 'filter=os_*,arch' keeps the ones matching those globs. -a without -m runs a command through the host's shell. With -m, it's a module a step can use, and -a holds its arguments as NAME=VALUE, quoted as a shell would. -m command is the exception: it takes the whole of -a as the command, as leaving -m out does, unless every word is NAME=VALUE, as in -a 'command=uptime creates=/var/run/up'; Ansible's full name for it runs the same way. -m file takes src=PATH too, a text file on this machine to send as the content, as Ansible's copy does. A module does what it does in a step: on a host that's already in line it changes nothing and says ok. -check stops before changing anything.
+-m facts reads each host's facts, the ones a conn3x_host data source reads, as ansible -m setup does, and prints them on one line per host; -a 'filter=os_*,arch' keeps the ones matching those globs. -a without -m runs a command through the host's shell. With -m, it's a module a step can use, and -a holds its arguments as NAME=VALUE, quoted as a shell would. -m command is the exception: its own arguments (command=, creates=, removes=, unless=, user=, environment=, triggers=) are read as NAME=VALUE wherever they appear in -a, and every other word, '=' or not, is the command, as ansible reads -a 'creates=/tmp/x touch /tmp/x' and -a 'echo a=b'; Ansible's full name for it runs the same way. -m file takes src=PATH too, a text file on this machine to send as the content, as Ansible's copy does. A module does what it does in a step: on a host that's already in line it changes nothing and says ok. -check stops before changing anything.
 
 -task runs a task file instead: named steps, in order, on each host, stopping a host at its first failure. -a then holds the task's params as NAME=VALUE.
 
@@ -294,7 +294,7 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		if strings.HasPrefix(typ, "conn3x_eos_") {
 			return fail("%q only runs in a circuit, which commits a switch's EOS steps together", module)
 		}
-		if args, err = runArgs(ctx, module, typ, o.args, o.module == "" || freeFormCommand(module, o.args)); err != nil {
+		if args, err = runArgs(ctx, module, typ, o.args, o.module == ""); err != nil {
 			return fail("%s", err)
 		}
 		if typ, args, err = serviceAction(module, typ, args); err != nil {
@@ -1002,29 +1002,6 @@ func runArgNames(block *configschema.Block) []string {
 	return names
 }
 
-// freeFormCommand reports whether -a is a command rather than NAME=VALUE
-// pairs: -m command takes the whole of -a as the command unless every word is
-// one, as ansible's command module reads it. A value that doesn't split is left
-// to runArgs, which reports the split error.
-func freeFormCommand(module, raw string) bool {
-	if module != "command" {
-		return false
-	}
-	words, err := shellwords.Parse(raw)
-	if err != nil {
-		return false
-	}
-	if len(words) == 0 {
-		return true
-	}
-	for _, w := range words {
-		if !strings.Contains(w, "=") {
-			return true
-		}
-	}
-	return false
-}
-
 // runArgs reads -a: the command itself, or a module's NAME=VALUE pairs,
 // split as a shell would split them.
 func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[string]cty.Value, error) {
@@ -1038,6 +1015,7 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 	p, _ := provider.New()
 	block := p.GetProviderSchema(ctx).ResourceTypes[typ].Block
 	out := map[string]cty.Value{}
+	var commandWords []string
 	for _, w := range words {
 		name, text, ok := strings.Cut(w, "=")
 		// src is Ansible's copy: a file here, sent as the step's content.
@@ -1057,6 +1035,15 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 			continue
 		}
 		attr := block.Attributes[name]
+		if module == "command" && (!ok || attr == nil || (attr.Computed && !attr.Optional) || slices.Contains(refusedRunArgs, name)) {
+			// Ansible's command module mixes its own options with the command
+			// in -a, as in 'creates=/tmp/x touch /tmp/x', and reads every
+			// other word, '=' or not, as the command: ansible-core 2.19 runs
+			// -a 'echo a=b' as echo, with a=b as text. Do the same, so a word
+			// like a=b in a real command isn't taken for an argument.
+			commandWords = append(commandWords, w)
+			continue
+		}
 		switch {
 		case !ok:
 			return nil, fmt.Errorf("-a: %q isn't NAME=VALUE", w)
@@ -1074,6 +1061,22 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 			return nil, fmt.Errorf("-a: %s: %w", name, err)
 		}
 		out[name] = v
+	}
+	if len(commandWords) > 0 {
+		if _, dup := out["command"]; dup {
+			return nil, errors.New("-a: give command= or a free-form command, not both")
+		}
+		command := raw
+		if len(commandWords) != len(words) {
+			// Options and the command were mixed, so the command is only its
+			// own words, quoted for the /bin/sh the command runs under.
+			quoted := make([]string, 0, len(commandWords))
+			for _, w := range commandWords {
+				quoted = append(quoted, "'"+strings.ReplaceAll(w, "'", `'\''`)+"'")
+			}
+			command = strings.Join(quoted, " ")
+		}
+		out["command"] = cty.StringVal(command)
 	}
 	return out, nil
 }
