@@ -29,7 +29,8 @@ type Inventory struct {
 	dirGroupVars map[string]map[string]string
 	dirHostVars  map[string]map[string]string
 	order        []string // hosts in the order the file first names them
-	vaultFiles   []string // group_vars and host_vars files encrypted whole
+	vaultFiles   []string // group_vars and host_vars files encrypted whole, left unread
+	vaultPass    []byte   // decrypts Ansible Vault data, when set
 }
 
 type groupDef struct {
@@ -49,11 +50,19 @@ type groupDef struct {
 // Files with no extension use YAML if the document starts with a mapping.
 // A recognizable YAML header also preserves syntax errors in malformed files.
 func ReadInventory(path string) (*Inventory, error) {
+	return ReadInventoryWithVaultPassword(path, nil)
+}
+
+// ReadInventoryWithVaultPassword is ReadInventory with a password for
+// Ansible Vault: vars files and inventory files encrypted whole, and
+// inline !vault values, are decrypted with it rather than left unset.
+// A wrong password is an error that names the file (#1641).
+func ReadInventoryWithVaultPassword(path string, password []byte) (*Inventory, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}}
+	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}, vaultPass: password}
 	dir := filepath.Dir(path)
 	if info.IsDir() {
 		dir = path
@@ -133,6 +142,15 @@ func (inv *Inventory) readFile(path string) error {
 	if err != nil {
 		return err
 	}
+	if isVault(src) {
+		// Ansible reads an inventory file encrypted whole, given the password.
+		if inv.vaultPass == nil {
+			return fmt.Errorf("%s is encrypted with Ansible Vault; give its password with -vault-password-file", path)
+		}
+		if src, err = DecryptVault(src, inv.vaultPass); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	}
 	// An INI file doesn't go through parse, so the NUL check is repeated here.
 	if strings.Contains(string(src), "\x00") {
 		return fmt.Errorf("%s has a NUL byte, which the converter doesn't accept anywhere in a file it reads", path)
@@ -144,7 +162,7 @@ func (inv *Inventory) readFile(path string) error {
 	switch ext {
 	case "", ".yml", ".yaml", ".json":
 		var doc yaml.Node
-		err = parse(src, &doc)
+		err = inv.parse(src, &doc)
 		// Keep YAML errors when the root or the first group header identifies YAML.
 		if ext == "" && (len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode) &&
 			(err == nil || !startsYAMLMapping(src)) {
@@ -225,12 +243,17 @@ func (inv *Inventory) readVarsDir(dir string) (map[string]map[string]string, err
 		if err != nil {
 			return err
 		}
-		if strings.HasPrefix(string(src), "$ANSIBLE_VAULT") {
-			inv.vaultFiles = append(inv.vaultFiles, path)
-			return nil
+		if isVault(src) {
+			if inv.vaultPass == nil {
+				inv.vaultFiles = append(inv.vaultFiles, path)
+				return nil
+			}
+			if src, err = DecryptVault(src, inv.vaultPass); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
 		}
 		var doc yaml.Node
-		if err := parse(src, &doc); err != nil {
+		if err := inv.parse(src, &doc); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		if out[name] == nil {
@@ -269,6 +292,40 @@ func (inv *Inventory) readVarsDir(dir string) (map[string]map[string]string, err
 		}
 	}
 	return out, nil
+}
+
+// isVault reports whether src is an Ansible Vault envelope.
+func isVault(src []byte) bool { return strings.HasPrefix(string(src), "$ANSIBLE_VAULT") }
+
+// parse is the converter's parse, but with a vault password it decrypts
+// each inline !vault value first, where parse would leave vaultMark.
+func (inv *Inventory) parse(src []byte, doc *yaml.Node) error {
+	if inv.vaultPass == nil {
+		return parse(src, doc)
+	}
+	if err := yaml.Unmarshal(src, doc); err != nil {
+		return err
+	}
+	if err := inv.decryptInline(doc); err != nil {
+		return err
+	}
+	return vet(doc)
+}
+
+func (inv *Inventory) decryptInline(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode && strings.HasPrefix(n.Tag, "!vault") {
+		plain, err := DecryptVault([]byte(n.Value), inv.vaultPass)
+		if err != nil {
+			return fmt.Errorf("line %d: !vault value: %w", n.Line, err)
+		}
+		n.Value, n.Tag = string(plain), "!!str"
+	}
+	for _, c := range n.Content {
+		if err := inv.decryptInline(c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // VaultFiles are the group_vars and host_vars files encrypted whole with

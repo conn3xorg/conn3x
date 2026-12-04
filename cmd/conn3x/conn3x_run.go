@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,7 @@ type runOptions struct {
 	become, check, json, listHosts                                                      bool
 	pattern                                                                             string
 	factFilter                                                                          []string // -m facts -a 'filter=...'
+	vaultPasswordFile                                                                   string
 }
 
 func runCommand() command.Command {
@@ -109,6 +111,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
 	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
+	c.CommandLine.StringVar(&o.vaultPasswordFile, "vault-password-file", "", "File holding the Ansible Vault password, to decrypt the inventory's encrypted vars files and !vault values. Defaults to $ANSIBLE_VAULT_PASSWORD_FILE.")
 	c.CommandLine.BoolVar(&o.check, "check", false, "Say what would change, and change nothing.")
 	c.CommandLine.BoolVar(&o.json, "json", false, "Print one JSON object per host instead of lines for people.")
 	c.CommandLine.BoolVar(&o.listHosts, "list-hosts", false, "Print the hosts the pattern matches, or with -plan each run's hosts, and run nothing. With -json, a JSON array of names.")
@@ -138,6 +141,7 @@ var ansibleRunFlags = map[string]string{
 	"private-key":      "-private-key-file",
 	"key-file":         "-private-key-file",
 	"become-pass-file": "-become-password-file",
+	"vault-pass-file":  "-vault-password-file",
 }
 
 // runFlagHint says which conn3x run flag does the job of an ansible flag
@@ -148,6 +152,8 @@ func runFlagHint(name string) string {
 		dashes = "-"
 	}
 	switch name {
+	case "J", "ask-vault-pass", "ask-vault-password":
+		return fmt.Sprintf("conn3x run has no %s%s: it reads the vault password from a file, with -vault-password-file.", dashes, name)
 	case "K", "ask-become-pass":
 		return fmt.Sprintf("conn3x run has no %s%s: it reads sudo's password from a file, with -become-password-file.", dashes, name)
 	case "l", "limit":
@@ -308,7 +314,10 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		}
 		source = "the hosts " + strings.Join(names, ", ")
 	} else {
-		inv, err = ansible.ReadInventory(o.inventory)
+		var pass []byte
+		if pass, err = vaultPassword(o.vaultPasswordFile); err == nil {
+			inv, err = ansible.ReadInventoryWithVaultPassword(o.inventory, pass)
+		}
 	}
 	if err != nil {
 		return fail("%s", err)
@@ -316,7 +325,7 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 	// As inline !vault values are, a vars file encrypted whole is left
 	// unset, so a listing, or a run that doesn't need it, still works (#1641).
 	for _, f := range inv.VaultFiles() {
-		fmt.Fprintf(stderr, "Warning: %s is encrypted with Ansible Vault, which conn3x run can't read yet, so its variables are left unset.\n", f)
+		fmt.Fprintf(stderr, "Warning: %s is encrypted with Ansible Vault, so its variables are left unset; give its password with -vault-password-file.\n", f)
 	}
 	groups := map[string][]string{}
 	for _, g := range inv.GroupNames() {
@@ -619,9 +628,35 @@ func hostWithoutUser(hosts []*runHost) string {
 func noUser(host string, vaultFiles []string) string {
 	msg := "host " + host + " has no user to log in as: set ansible_user in the inventory, or pass -user"
 	if len(vaultFiles) > 0 {
-		msg += "; " + strings.Join(vaultFiles, ", ") + " may set it, but it's encrypted with Ansible Vault, which conn3x run can't read yet"
+		msg += "; " + strings.Join(vaultFiles, ", ") + " may set it, but it's encrypted with Ansible Vault: give its password with -vault-password-file"
 	}
 	return msg
+}
+
+// vaultPassword reads the Ansible Vault password from file, or from
+// $ANSIBLE_VAULT_PASSWORD_FILE when file is "", as Ansible's
+// FileVaultSecret reads one: the whole file, whitespace trimmed from both
+// ends, and not empty. nil when neither is set. Ansible runs an executable
+// file as a script to get the password; run refuses one rather than run it.
+func vaultPassword(file string) ([]byte, error) {
+	if file == "" {
+		file = os.Getenv("ANSIBLE_VAULT_PASSWORD_FILE")
+	}
+	if file == "" {
+		return nil, nil
+	}
+	if st, err := os.Stat(file); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+		return nil, fmt.Errorf("vault password file %s is executable, which Ansible runs as a script; conn3x run reads the password from a plain file instead", file)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("vault password file: %w", err)
+	}
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 {
+		return nil, fmt.Errorf("vault password file %s is empty", file)
+	}
+	return b, nil
 }
 
 // sshFor is a host's ssh block: the inventory's settings for it, then the
