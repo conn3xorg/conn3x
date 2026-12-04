@@ -57,10 +57,12 @@ type metadata struct {
 	EncryptedCommentRegex   string `yaml:"encrypted_comment_regex"`
 	MACOnlyEncrypted        bool   `yaml:"mac_only_encrypted"`
 
+	// AWS KMS keys, as getsops/sops stores/stores.go's kmskey stores them.
+	KMS []kmsKey `yaml:"kms"`
+
 	// The other kinds of key sops can encrypt the data key to, named as
 	// getsops/sops stores/stores.go names them. Only whether each is there
 	// matters, to say what a file without an age recipient is encrypted to.
-	KMS       []yaml.Node `yaml:"kms"`
 	GCPKMS    []yaml.Node `yaml:"gcp_kms"`
 	HCKMS     []yaml.Node `yaml:"hckms"`
 	AzureKV   []yaml.Node `yaml:"azure_kv"`
@@ -140,10 +142,10 @@ func Decrypt(src []byte, ids []age.Identity) (map[string]string, error) {
 	if meta.UnencryptedCommentRegex != "" || meta.EncryptedCommentRegex != "" {
 		return nil, errors.New("it chooses what to encrypt by comment, with encrypted_comment_regex or unencrypted_comment_regex, which Conn3x can't read yet")
 	}
-	if len(meta.Age) == 0 {
+	if len(meta.Age) == 0 && len(meta.KMS) == 0 {
 		return nil, noAgeRecipient(meta)
 	}
-	if len(ids) == 0 {
+	if len(meta.KMS) == 0 && len(ids) == 0 {
 		return nil, errors.New("no age key found: set SOPS_AGE_KEY or SOPS_AGE_KEY_FILE, or put one in sops/age/keys.txt in your config directory, as sops does")
 	}
 	key, err := dataKey(meta, ids)
@@ -177,8 +179,36 @@ func Decrypt(src []byte, ids []age.Identity) (map[string]string, error) {
 	return r.out, nil
 }
 
-// dataKey unwraps the data key with whichever identity a recipient has.
+// dataKey unwraps the data key with whichever identity a recipient has,
+// age first, so a file with both opens without an AWS call, then each AWS
+// KMS key in turn, as sops tries its key sources (#1642).
 func dataKey(meta *metadata, ids []age.Identity) ([]byte, error) {
+	ageKey, ageErr := ageDataKey(meta, ids)
+	if ageErr == nil || len(meta.KMS) == 0 {
+		return ageKey, ageErr
+	}
+	var errs []string
+	if len(meta.Age) > 0 {
+		errs = append(errs, "age: "+ageErr.Error())
+	}
+	for _, k := range meta.KMS {
+		key, err := k.dataKey()
+		if err == nil {
+			return key, nil
+		}
+		errs = append(errs, err.Error())
+	}
+	return nil, errors.New("no key unwraps its data key: " + strings.Join(errs, "; "))
+}
+
+// ageDataKey unwraps the data key with an age identity.
+func ageDataKey(meta *metadata, ids []age.Identity) ([]byte, error) {
+	if len(meta.Age) == 0 {
+		return nil, errors.New("it has no age recipient")
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("no age key found: set SOPS_AGE_KEY or SOPS_AGE_KEY_FILE, or put one in sops/age/keys.txt in your config directory, as sops does")
+	}
 	var last error
 	for _, a := range meta.Age {
 		rd, err := age.Decrypt(armor.NewReader(strings.NewReader(a.Enc)), ids...)
@@ -421,7 +451,7 @@ func noAgeRecipient(meta *metadata) error {
 		name string
 		keys []yaml.Node
 	}{
-		{"kms", meta.KMS}, {"gcp_kms", meta.GCPKMS}, {"hckms", meta.HCKMS},
+		{"gcp_kms", meta.GCPKMS}, {"hckms", meta.HCKMS},
 		{"azure_kv", meta.AzureKV}, {"hc_vault", meta.HCVault}, {"pgp", meta.PGP},
 	} {
 		if len(k.keys) > 0 {
@@ -429,11 +459,11 @@ func noAgeRecipient(meta *metadata) error {
 		}
 	}
 	if len(kinds) == 0 {
-		return errors.New("it has no age recipient; Conn3x reads SOPS files encrypted to age keys")
+		return errors.New("it has no age recipient; Conn3x reads SOPS files encrypted to age keys or AWS KMS keys")
 	}
 	only := kinds[len(kinds)-1]
 	if len(kinds) > 1 {
 		only = strings.Join(kinds[:len(kinds)-1], ", ") + " and " + only
 	}
-	return fmt.Errorf("it has no age recipient, only %s; Conn3x reads SOPS files encrypted to age keys, so add one with sops updatekeys", only)
+	return fmt.Errorf("it has no age recipient, only %s; Conn3x reads SOPS files encrypted to age keys or AWS KMS keys, so add one with sops updatekeys", only)
 }
