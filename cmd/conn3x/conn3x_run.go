@@ -1045,7 +1045,7 @@ func serviceAction(module, typ string, args map[string]cty.Value) (string, map[s
 }
 
 // refusedRunArgs are step arguments -a never sets, even though the schema has them.
-var refusedRunArgs = []string{"id", "revision", "in_sync", "on_remove"}
+var refusedRunArgs = []string{"id", "revision", "in_sync", "on_remove", "only_if"}
 
 // runArgNames lists the arguments -a accepts for a module, sorted. It
 // leaves out the names runArgs refuses.
