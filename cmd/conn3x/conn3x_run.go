@@ -381,6 +381,16 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		return o.runPlanOn(ctx, plan, params, inv, hostsFor, stdout, stderr)
 	}
 	hosts := hostsFor(nil)
+	// As ansible does, a pattern that's exactly localhost, 127.0.0.1 or ::1
+	// and matches no host runs on a made-up host of that name on this
+	// machine, outside all (ansible-core's inventory, C.LOCALHOST) (#1747).
+	if len(hosts) == 0 && slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, o.pattern) {
+		if o.become || o.becomeUser != "" {
+			return fail("%s runs as you, on this machine, so it can't become root; leave out -become and -become-user", o.pattern)
+		}
+		vars := map[string]string{"ansible_connection": "local"}
+		hosts = []*runHost{{name: o.pattern, ssh: o.sshFor(o.pattern, vars), vars: vars}}
+	}
 	if o.listHosts {
 		return o.listHostsOf(stdout, hosts)
 	}

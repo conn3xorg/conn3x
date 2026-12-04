@@ -248,3 +248,47 @@ func TestRunFlagChecks(t *testing.T) {
 		}
 	}
 }
+
+// localhost, 127.0.0.1 and ::1, matching no host, run on a made-up local
+// host, as ansible's implicit localhost does; it stays out of all, and an
+// inventory that names localhost itself is used as written (#1747).
+func TestRunImplicitLocalhost(t *testing.T) {
+	dir := t.TempDir()
+	inv := filepath.Join(dir, "inventory.ini")
+	if err := os.WriteFile(inv, []byte("[web]\nweb1 ansible_host=192.0.2.1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"localhost", "127.0.0.1", "::1"} {
+		var out, errOut bytes.Buffer
+		o := runOptions{inventory: inv, args: "echo hi", pattern: name, forks: 1}
+		if code := runRun(context.Background(), o, &out, &errOut); code != 0 || out.String() != name+" | changed\n  hi\n" {
+			t.Errorf("%s: exit %d, %q, %q", name, code, out.String(), errOut.String())
+		}
+	}
+	list := func(pattern, file string) string {
+		var out, errOut bytes.Buffer
+		runRun(context.Background(), runOptions{inventory: file, pattern: pattern, listHosts: true, json: true, forks: 1}, &out, &errOut)
+		return strings.TrimSpace(out.String())
+	}
+	if got := list("all", inv); got != `["web1"]` {
+		t.Errorf("all = %s", got)
+	}
+	var out, errOut bytes.Buffer
+	if code := runRun(context.Background(), runOptions{inventory: inv, args: "true", pattern: "localhost", become: true, forks: 1}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "can't become root") {
+		t.Errorf("-become: exit %d, %q", code, errOut.String())
+	}
+	// Named in the inventory, with an address: as written, over SSH.
+	named := filepath.Join(dir, "named.ini")
+	if err := os.WriteFile(named, []byte("localhost ansible_host=192.0.2.9\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := list("localhost", named); got != `["localhost"]` {
+		t.Errorf("named localhost = %s", got)
+	}
+	out.Reset()
+	errOut.Reset()
+	o := runOptions{inventory: named, args: "true", pattern: "localhost", user: "u", timeout: 1, forks: 1, knownHosts: filepath.Join(dir, "known_hosts")}
+	if code := runRun(context.Background(), o, &out, &errOut); code != 4 || !strings.HasPrefix(out.String(), "localhost | unreachable") {
+		t.Errorf("named localhost should go over SSH: exit %d, %q", code, out.String())
+	}
+}
