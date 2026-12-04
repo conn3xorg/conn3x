@@ -21,6 +21,7 @@ import (
 	shellwords "github.com/mattn/go-shellwords"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
+	"gopkg.in/yaml.v3"
 
 	"github.com/opentofu/opentofu/internal/command"
 	"github.com/opentofu/opentofu/internal/configs"
@@ -41,6 +42,7 @@ type runOptions struct {
 	pattern                                                                             string
 	factFilter                                                                          []string // -m facts -a 'filter=...'
 	vaultPasswordFile                                                                   string
+	extraVars                                                                           []string // -e, in order
 }
 
 func runCommand() command.Command {
@@ -113,6 +115,8 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
 	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command as this user, through runuser, where the inventory doesn't set ansible_become_user. Implies -become. Not yet with -m, -task or -plan.")
 	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
+	c.CommandLine.StringArrayVar(&o.extraVars, "e", nil, "A variable for every host, above what the inventory sets, as NAME=VALUE, @FILE of YAML or JSON, or a JSON object. Repeat it for more; a later one wins.")
+	c.CommandLine.StringArrayVar(&o.extraVars, "extra-vars", nil, "Same as -e.")
 	c.CommandLine.StringVar(&o.vaultPasswordFile, "vault-password-file", "", "File holding the Ansible Vault password, to decrypt the inventory's encrypted vars files and !vault values. Defaults to $ANSIBLE_VAULT_PASSWORD_FILE.")
 	c.CommandLine.BoolVar(&o.check, "check", false, "Say what would change, and change nothing.")
 	c.CommandLine.BoolVar(&o.json, "json", false, "Print one JSON object per host instead of lines for people.")
@@ -344,21 +348,35 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		}
 		return inv.Ordered(g)
 	})
+	// -e sits above everything the inventory sets, as Ansible's extra vars
+	// do, so it can log in as someone else for one run (#1746).
+	extra, err := extraVars(o.extraVars)
+	if err != nil {
+		return fail("%s", err)
+	}
 	all := inv.Group("all")
+	hostVars := func(h string) map[string]string {
+		v := maps.Clone(all.Vars(h))
+		if v == nil {
+			v = map[string]string{}
+		}
+		maps.Copy(v, extra)
+		return v
+	}
 	for _, h := range all.Names() {
-		if _, err := proxyCommandOf(all.Vars(h)); err != nil {
+		if _, err := proxyCommandOf(hostVars(h)); err != nil {
 			return fail("host %s: %s", h, err)
 		}
 		// -become decides for every host, so the inventory's setting doesn't matter.
-		b, err := becomeOf(all.Vars(h))
+		b, err := becomeOf(hostVars(h))
 		if err != nil && !o.become && o.becomeUser == "" {
 			return fail("host %s: %s", h, err)
 		}
-		conn, err := connectionOf(all.Vars(h))
+		conn, err := connectionOf(hostVars(h))
 		if err != nil {
 			return fail("host %s: %s", h, err)
 		}
-		if u := o.becomeUserOf(all.Vars(h)); u != "" && !o.commandOnly() {
+		if u := o.becomeUserOf(hostVars(h)); u != "" && !o.commandOnly() {
 			return fail("host %s: ansible_become_user is %s, but conn3x run runs -m, -task and -plan as root only; -a's command can run as %s", h, u, u)
 		}
 		if conn == "controller" && (b || o.become || o.becomeUser != "") {
@@ -371,7 +389,7 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		var hosts []*runHost
 		for _, h := range inv.Ordered("all") {
 			if pattern.MatchIn(h, groups[h]) && (p == nil || p.MatchIn(h, groups[h])) {
-				hosts = append(hosts, &runHost{name: h, ssh: o.sshFor(h, all.Vars(h)), vars: all.Vars(h)})
+				hosts = append(hosts, &runHost{name: h, ssh: o.sshFor(h, hostVars(h)), vars: hostVars(h)})
 			}
 		}
 		return hosts
@@ -389,6 +407,7 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 			return fail("%s runs as you, on this machine, so it can't become root; leave out -become and -become-user", o.pattern)
 		}
 		vars := map[string]string{"ansible_connection": "local"}
+		maps.Copy(vars, extra)
 		hosts = []*runHost{{name: o.pattern, ssh: o.sshFor(o.pattern, vars), vars: vars}}
 	}
 	if o.listHosts {
@@ -1047,6 +1066,63 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 			return nil, fmt.Errorf("-a: %s: %w", name, err)
 		}
 		out[name] = v
+	}
+	return out, nil
+}
+
+// extraVars reads -e as Ansible's load_extra_vars does: @FILE for a YAML or
+// JSON file, a value starting with { or [ as YAML, else NAME=VALUE pairs
+// split as a shell would; later ones win. Each value must be a single
+// value, since a host's variables here are text.
+func extraVars(opts []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, opt := range opts {
+		if opt == "" {
+			continue
+		}
+		var src []byte
+		switch {
+		case strings.HasPrefix(opt, "@"):
+			b, err := os.ReadFile(opt[1:])
+			if err != nil {
+				return nil, fmt.Errorf("-e: %w", err)
+			}
+			src = b
+		case opt[0] == '/' || opt[0] == '.':
+			return nil, fmt.Errorf("-e %s: a file of variables starts with @, as in -e @%s", opt, opt)
+		case opt[0] == '{' || opt[0] == '[':
+			src = []byte(opt)
+		default:
+			words, err := shellwords.Parse(opt)
+			if err != nil {
+				return nil, fmt.Errorf("-e: %w", err)
+			}
+			for _, w := range words {
+				k, v, ok := strings.Cut(w, "=")
+				if !ok || k == "" {
+					return nil, fmt.Errorf("-e: %q isn't NAME=VALUE", w)
+				}
+				out[k] = v
+			}
+			continue
+		}
+		var doc yaml.Node
+		if err := yaml.Unmarshal(src, &doc); err != nil {
+			return nil, fmt.Errorf("-e %s: %w", opt, err)
+		}
+		if len(doc.Content) == 0 {
+			continue
+		}
+		if doc.Content[0].Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("-e %s: isn't a mapping of variables", opt)
+		}
+		m := doc.Content[0].Content
+		for i := 0; i+1 < len(m); i += 2 {
+			if m[i+1].Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("-e %s: %s isn't a single value; conn3x run takes text, numbers and true or false", opt, m[i].Value)
+			}
+			out[m[i].Value] = m[i+1].Value
+		}
 	}
 	return out, nil
 }
