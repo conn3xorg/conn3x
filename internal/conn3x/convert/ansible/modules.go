@@ -86,7 +86,8 @@ type attr struct {
 // didn't stop the conversion.
 type input struct {
 	mod      string
-	role     *role // set while converting a role
+	modDir   string // the playbook's directory from the output's, for an imported playbook's files
+	role     *role  // set while converting a role
 	args     map[string]*yaml.Node
 	vars     map[string]string
 	dir      string
@@ -783,7 +784,9 @@ func (in *input) number(key string) attr {
 }
 
 // moduleFile is the expression for the path of a file beside the circuit.
-func moduleFile(p string) string { return `"${path.module}/` + quoted(p) + `"` }
+func moduleFile(in *input, p string) string {
+	return `"${path.module}/` + quoted(path.Join(in.modDir, filepath.ToSlash(p))) + `"`
+}
 
 // modeNote is the note for a copy or template task without mode. Ansible
 // then leaves the mode of a file that's already there; the step sets its
@@ -1113,7 +1116,7 @@ func copyModule(in *input) ([]step, string) {
 		attrs = append(attrs, s("source_path", src))
 	case in.has("src"):
 		if p := in.local("files", in.str("src")); p != "" && in.nfcFile("src", p) {
-			attrs = append(attrs, attr{key: "content", raw: "file(" + moduleFile(p) + ")"})
+			attrs = append(attrs, attr{key: "content", raw: "file(" + moduleFile(in, p) + ")"})
 			if in.role != nil {
 				in.copy(p)
 			}
@@ -1184,7 +1187,7 @@ func synchronizeModule(in *input) ([]step, string) {
 	if !strings.HasSuffix(src, "/") {
 		dest = strings.TrimSuffix(dest, "/") + "/" + filepath.Base(local)
 	}
-	attrs := []attr{{key: "source", raw: moduleFile(local)}, s("destination", strings.TrimSuffix(dest, "/"))}
+	attrs := []attr{{key: "source", raw: moduleFile(in, local)}, s("destination", strings.TrimSuffix(dest, "/"))}
 	if in.bool("delete", false) {
 		attrs = append(attrs, attr{key: "delete", val: cty.True})
 	}
@@ -1416,7 +1419,7 @@ func templateModule(in *input) ([]step, string) {
 			}
 			vars[k] = v
 		}
-		srcs = append(srcs, moduleFile(source))
+		srcs = append(srcs, moduleFile(in, source))
 		if name != "" {
 			in.tmplSrc = map[string]string{name: source}
 		}
@@ -1706,7 +1709,7 @@ func patchModule(in *input) ([]step, string) {
 		}
 		// Validate needs to know there's content; file() reads it at plan.
 		p.Content = "file"
-		attrs = append(attrs, attr{key: "content", raw: "file(" + moduleFile(local) + ")"})
+		attrs = append(attrs, attr{key: "content", raw: "file(" + moduleFile(in, local) + ")"})
 	}
 	if err := p.Validate(); err != nil {
 		return nil, "can't be a patch step: " + err.Error()
@@ -4300,7 +4303,7 @@ func scriptModule(in *input) ([]step, string) {
 	if !in.has("creates") && !in.has("removes") {
 		return nil, "runs on every play; give it a creates, removes or unless guard, or triggers, so Conn3x knows when it's done"
 	}
-	attrs = append(attrs, attr{key: "stdin_wo", raw: "file(" + moduleFile(p) + ")"})
+	attrs = append(attrs, attr{key: "stdin_wo", raw: "file(" + moduleFile(in, p) + ")"})
 	return one("command", attrs, "Conn3x sends the script on stdin and keeps only its HMAC in state. A changed script plans this step again, but creates and removes still hold it off, as in Ansible.")
 }
 
@@ -4603,7 +4606,7 @@ func aptRepositoryModule(in *input) ([]step, string) {
 	if err := (repo.Repo{Name: name, URL: source, Key: key, Suites: []string{suite}, Components: components}).Validate(pkg.Deb); err != nil {
 		return nil, "can't be a repository step: " + err.Error()
 	}
-	attrs := []attr{s("name", name), s("url", source), {key: "key", raw: "file(" + moduleFile(keyFile) + ")"}, {key: "suites", val: stringList([]string{suite})}}
+	attrs := []attr{s("name", name), s("url", source), {key: "key", raw: "file(" + moduleFile(in, keyFile) + ")"}, {key: "suites", val: stringList([]string{suite})}}
 	if len(components) > 0 {
 		attrs = append(attrs, attr{key: "components", val: stringList(components)})
 	}
@@ -4654,7 +4657,7 @@ func yumRepositoryModule(in *input) ([]step, string) {
 		in.ignore("description")
 		notes = append(notes, "description dropped: Conn3x labels the repository with its name.")
 	}
-	attrs := []attr{s("name", name), s("url", urls[0]), {key: "key", raw: "file(" + moduleFile(keyFile) + ")"}}
+	attrs := []attr{s("name", name), s("url", urls[0]), {key: "key", raw: "file(" + moduleFile(in, keyFile) + ")"}}
 	if priority != 0 {
 		attrs = append(attrs, attr{key: "priority", val: cty.NumberIntVal(priority)})
 	}
@@ -4718,7 +4721,7 @@ func zypperRepositoryModule(in *input) ([]step, string) {
 	if err := (repo.Repo{Name: name, URL: source, Key: key, Priority: int(priority)}).Validate(pkg.SUSE); err != nil {
 		return nil, "can't be a repository step: " + err.Error()
 	}
-	attrs := []attr{s("name", name), s("url", source), {key: "key", raw: "file(" + moduleFile(keyFile) + ")"}}
+	attrs := []attr{s("name", name), s("url", source), {key: "key", raw: "file(" + moduleFile(in, keyFile) + ")"}}
 	if priority != 0 {
 		attrs = append(attrs, attr{key: "priority", val: cty.NumberIntVal(priority)})
 	}

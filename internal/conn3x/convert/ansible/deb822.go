@@ -65,7 +65,7 @@ func deb822RepositoryModule(in *input) ([]step, string) {
 			return nil, reason
 		}
 		signedBy = key
-		keyAttr = attr{key: "key", raw: "file(" + moduleFile(file) + ")"}
+		keyAttr = attr{key: "key", raw: "file(" + moduleFile(in, file) + ")"}
 		note = fmt.Sprintf("Check that %s is the key at %s.", file, in.str("signed_by"))
 	case keyFingerprints.MatchString(signedBy):
 		return nil, "names its key by fingerprint; a repository step needs the armored key itself, so save it as files/NAME.asc and set signed_by to the path it has on the host, such as /etc/apt/keyrings/NAME.asc"

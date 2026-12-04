@@ -140,6 +140,7 @@ type converter struct {
 	playNoLog  bool       // the current play sets no_log to anything but false
 	playNever  bool       // the current play is tagged never
 	playEnv    *yaml.Node // the current play's environment, a mapping of plain strings, or nil
+	modDir     string     // an imported playbook's directory from the first one's, "" for the first
 	runAs      string     // who the current play's tasks run as, as an expression; empty when it's open
 	otherUser  string     // what in the current play makes Ansible run as someone a circuit wouldn't
 	// playHandlers and playNotifies are the current play's handlers and what
@@ -184,13 +185,24 @@ func (c *converter) run(plays *yaml.Node) Result {
 	c.hostVars = map[string]bool{}
 	var circuits []*hclwrite.Block
 	used := map[string]int{}
-	for i, play := range plays.Content {
-		p := mapping(play)
+	topDir, topFile := c.dir, c.file
+	var all []playAt
+	c.expandPlays(body, plays, topDir, map[string]bool{filepath.Join(c.dir, c.file): true}, &all)
+	for i, at := range all {
+		// An imported playbook's paths resolve from its own directory, as
+		// Ansible resolves them.
+		c.dir, c.file = at.dir, at.file
+		c.modDir = ""
+		if rel, err := filepath.Rel(topDir, at.dir); err == nil && rel != "." {
+			c.modDir = filepath.ToSlash(rel)
+		}
+		p := mapping(at.node)
 		hosts := scalar(p["hosts"])
 		name := slug(firstNonEmpty(scalar(p["name"]), hosts, fmt.Sprintf("play_%d", i+1)))
 		name = unique(name, used)
-		circuits = append(circuits, c.play(name, hosts, p, play, used)...)
+		circuits = append(circuits, c.play(name, hosts, p, at.node, used)...)
 	}
+	c.dir, c.file, c.modDir = topDir, topFile, ""
 
 	groups := make([]string, 0, len(c.hostVars))
 	for g := range c.hostVars {
@@ -1071,6 +1083,9 @@ func (c *converter) roleDefault(name string) *roleDefault {
 // input is what a module reads a task's arguments through.
 func (c *converter) input(mod string, args map[string]*yaml.Node, vars map[string]string, items []string) *input {
 	in := &input{mod: mod, role: c.role, args: args, vars: vars, dir: c.dir, used: map[string]bool{}, loop: items != nil, runAs: c.runAs, retypedVars: c.retypedVars}
+	if c.role == nil { // a role's circuit is written in its own directory
+		in.modDir = c.modDir
+	}
 	in.checkFreeText()
 	return in
 }
@@ -2824,4 +2839,73 @@ func mergeEnv(play, task *yaml.Node) *yaml.Node {
 	}
 	out.Content = append(out.Content, task.Content...)
 	return out
+}
+
+// playAt is a play, and the playbook it was read from: file in dir.
+type playAt struct {
+	node      *yaml.Node
+	dir, file string
+}
+
+// importPlaybookKeys are what an import_playbook may set and still be read
+// in place. when, vars and tags would apply to every play it imports.
+var importPlaybookKeys = map[string]bool{"import_playbook": true, "ansible.builtin.import_playbook": true, "name": true}
+
+// expandPlays lists a playbook's plays, each import_playbook replaced by
+// the plays of the file it names, as Ansible runs them in its place, and
+// nested imports likewise (#1751). An import the converter can't follow
+// stays for review: one with when, vars or tags, one named by Jinja, one
+// outside top (the first playbook's directory) or that's a link, a missing
+// file, or a file that imports itself.
+func (c *converter) expandPlays(body *hclwrite.Body, plays *yaml.Node, top string, reading map[string]bool, out *[]playAt) {
+	for _, play := range plays.Content {
+		p := mapping(play)
+		target := firstNonEmpty(scalar(p["import_playbook"]), scalar(p["ansible.builtin.import_playbook"]))
+		if p["import_playbook"] == nil && p["ansible.builtin.import_playbook"] == nil {
+			*out = append(*out, playAt{play, c.dir, c.file})
+			continue
+		}
+		why := ""
+		for _, k := range sortedKeys(p) {
+			if !importPlaybookKeys[k] {
+				why = "sets " + k + " on import_playbook, which would apply to every play it imports"
+				break
+			}
+		}
+		path := filepath.Join(c.dir, target)
+		rel, err := filepath.Rel(top, path)
+		switch {
+		case why != "":
+		case target == "" || strings.Contains(target, "{{"):
+			why = "imports a playbook named by a Jinja expression, which the converter can't read"
+		case err != nil || !filepath.IsLocal(rel):
+			why = "imports " + target + ", outside the playbook's directory, which the converter doesn't read"
+		case reading[path]:
+			why = "imports " + target + ", which is already being read, so it would import itself"
+		}
+		var doc yaml.Node
+		if why == "" {
+			// Every link on the way, a directory's too, must lead inside the
+			// first playbook's directory, as for a copy's src.
+			if _, err := os.Lstat(path); err == nil && !linksStayInside(top, rel) {
+				why = "imports " + target + ", which leads outside the playbook's directory through a link, which the converter doesn't follow"
+			} else if src, err := os.ReadFile(path); err != nil {
+				why = "imports " + target + ", which can't be read"
+			} else if err := parse(src, &doc); err != nil {
+				why = "imports " + target + ", which doesn't parse: " + err.Error()
+			} else if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.SequenceNode {
+				why = "imports " + target + ", which isn't a list of plays"
+			}
+		}
+		if why != "" {
+			c.issue(body, "import_playbook", play, why)
+			continue
+		}
+		dir, file := c.dir, c.file
+		c.dir, c.file = filepath.Dir(path), filepath.Base(path)
+		reading[path] = true
+		c.expandPlays(body, doc.Content[0], top, reading, out)
+		delete(reading, path)
+		c.dir, c.file = dir, file
+	}
 }
