@@ -20,7 +20,10 @@ type pipGuardVars struct{ Port, KeyFile, KnownHosts, Venv, User string }
 func startPythonHost(t *testing.T, image string) *host {
 	t.Helper()
 	h := startHost(t, image)
-	install := "dnf -y -q install python3"
+	// The image has python3. Installing it anyway asks dnf for the newest
+	// build, which fails while Rocky's baseos and appstream are out of step
+	// mid-update (#1661), so check first, and don't insist on the newest.
+	install := "rpm -q python3 >/dev/null || dnf -y -q --setopt=best=False install python3"
 	if !rpmImage(image) {
 		install = "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-venv"
 	}
