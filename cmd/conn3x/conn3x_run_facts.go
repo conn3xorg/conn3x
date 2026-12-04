@@ -10,7 +10,10 @@ import (
 	"strconv"
 	"strings"
 
+	shellwords "github.com/mattn/go-shellwords"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
 
 // factsModule is -m facts, which reads what a conn3x_host data source
@@ -30,6 +33,19 @@ type fact struct {
 func factFilter(raw string) ([]string, error) {
 	if raw == "" {
 		return nil, nil
+	}
+	if words, err := shellwords.Parse(raw); err == nil {
+		for _, word := range words {
+			if strings.ContainsRune(word, '=') {
+				continue
+			}
+			example := "filter=" + word
+			// Preserve one assignment through both layers of argument parsing.
+			if parts, err := shellwords.Parse(example); err != nil || len(parts) != 1 || parts[0] != example {
+				example = "filter=" + ssh.Quote(word)
+			}
+			return nil, fmt.Errorf("-m facts takes its globs as filter=..., such as -a %s, not %q", ssh.Quote(example), word)
+		}
 	}
 	params, err := taskParams(raw)
 	if err != nil {

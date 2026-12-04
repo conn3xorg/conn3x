@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	shellwords "github.com/mattn/go-shellwords"
 )
 
 // osRelease answers the facts script as a host with this os-release would.
@@ -54,6 +56,8 @@ func TestRunFacts(t *testing.T) {
 func TestRunFactsRefuses(t *testing.T) {
 	inv := brInventory(t, osRelease("rocky", "10.0", "rhel"))
 	for args, want := range map[string]string{
+		"os_*":        `such as -a 'filter=os_*', not "os_*"`,
+		"memory_*":    `such as -a 'filter=memory_*', not "memory_*"`,
 		"path=/etc":   "-m facts takes only filter",
 		"filter=[":    "isn't a glob",
 		"filter='a b": "-a:",
@@ -66,5 +70,28 @@ func TestRunFactsRefuses(t *testing.T) {
 		if code, _, errOut := brRun(runOptions{inventory: inv, module: m}); code != 1 || !strings.Contains(errOut, "it's -m facts") {
 			t.Errorf("-m %s: exit %d, %q", m, code, errOut)
 		}
+	}
+}
+
+func TestFactFilterQuotesMissingNameHint(t *testing.T) {
+	_, err := factFilter(`"os 'family"`)
+	if err == nil {
+		t.Fatal("expected a missing filter name error")
+	}
+	_, example, ok := strings.Cut(err.Error(), "such as -a ")
+	if !ok {
+		t.Fatalf("missing filter example in %q", err)
+	}
+	quoted, _, ok := strings.Cut(example, ", not ")
+	if !ok {
+		t.Fatalf("missing rejected glob in %q", err)
+	}
+	words, err := shellwords.Parse(quoted)
+	if err != nil || len(words) != 1 {
+		t.Fatalf("example %q parses as %q: %v", quoted, words, err)
+	}
+	globs, err := factFilter(words[0])
+	if err != nil || len(globs) != 1 || globs[0] != "os 'family" {
+		t.Fatalf("example %q produces %q: %v", words[0], globs, err)
 	}
 }
