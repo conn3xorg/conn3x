@@ -241,3 +241,16 @@ func (l *limitedWriter) Write(b []byte) (int, error) {
 	}
 	return len(b), nil
 }
+
+// KillTreeOnCancel makes cmd, started with exec.CommandContext, end the
+// processes it starts too when its context ends, not only itself: a shell
+// whose child holds the output open would otherwise keep Wait from
+// returning until the child exits on its own (#1750).
+func KillTreeOnCancel(cmd *exec.Cmd) {
+	ownGroup(cmd)
+	cmd.Cancel = func() error {
+		killTree(cmd)
+		return nil
+	}
+	cmd.WaitDelay = time.Second
+}

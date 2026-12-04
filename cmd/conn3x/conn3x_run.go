@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	shellwords "github.com/mattn/go-shellwords"
@@ -36,7 +37,7 @@ import (
 type runOptions struct {
 	inventory, circuits, module, task, plan, args, user, keyFile, knownHosts, batchSize string
 	becomePasswordFile, becomeUser                                                      string
-	port, forks, maxFailures, timeout                                                   int
+	port, forks, maxFailures, timeout, taskTimeout                                      int
 	become, check, json, listHosts                                                      bool
 	pattern                                                                             string
 	factFilter                                                                          []string // -m facts -a 'filter=...'
@@ -107,6 +108,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.args, "a", "", "The command, or the module's arguments as NAME=VALUE.")
 	c.CommandLine.StringVar(&o.user, "user", "", "User to log in as, where the inventory doesn't set ansible_user.")
 	c.CommandLine.IntVar(&o.port, "port", 0, "SSH port, where the inventory doesn't set ansible_port. Defaults to 22.")
+	c.CommandLine.IntVar(&o.taskTimeout, "task-timeout", 0, "Seconds a host's command, module or task may run before that host fails, as ansible --task-timeout. 0, the default, means no limit.")
 	c.CommandLine.IntVar(&o.timeout, "timeout", 0, "Seconds to keep trying a host that isn't answering, where the inventory doesn't set ansible_ssh_timeout. Defaults to 10, or with -circuits to the circuit's own timeout.")
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
@@ -179,6 +181,9 @@ func checkRunFlags(o runOptions) error {
 	}
 	if o.timeout < 0 {
 		return errors.New("-timeout must be at least 1 second")
+	}
+	if o.taskTimeout < 0 {
+		return errors.New("-task-timeout must be 0, for no limit, or more")
 	}
 	if o.becomeUser != "" && !o.commandOnly() {
 		return errors.New("-become-user runs -a's command as another user, and doesn't apply to -m, -task or -plan yet")
@@ -456,6 +461,24 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 			if err := provider.Reach(ctx, h.ssh); err != nil {
 				h.status, h.message = "unreachable", err.Error()
 				return
+			}
+			// -task-timeout limits the work on the host, not the connecting,
+			// which -timeout covers. A host that runs out fails, keeping
+			// whatever output came back (#1750).
+			ctx := ctx
+			if o.taskTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, time.Duration(o.taskTimeout)*time.Second)
+				defer cancel()
+				defer func() {
+					if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+						unit := "seconds"
+						if o.taskTimeout == 1 {
+							unit = "second"
+						}
+						h.status, h.message = "failed", fmt.Sprintf("timed out after %d %s", o.taskTimeout, unit)
+					}
+				}()
 			}
 			if task != nil {
 				h.status, h.steps = runTaskOn(ctx, task, params, h.name, h.vars, h.ssh, o.check)

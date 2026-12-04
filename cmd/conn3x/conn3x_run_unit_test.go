@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/opentofu/opentofu/internal/configs"
 )
@@ -290,5 +291,29 @@ func TestRunImplicitLocalhost(t *testing.T) {
 	o := runOptions{inventory: named, args: "true", pattern: "localhost", user: "u", timeout: 1, forks: 1, knownHosts: filepath.Join(dir, "known_hosts")}
 	if code := runRun(context.Background(), o, &out, &errOut); code != 4 || !strings.HasPrefix(out.String(), "localhost | unreachable") {
 		t.Errorf("named localhost should go over SSH: exit %d, %q", code, out.String())
+	}
+}
+
+// -task-timeout fails a host whose command runs too long, after about that
+// long, as ansible --task-timeout does, and ends the command's children
+// too, so a shell's sleep can't hold the run open (#1750).
+func TestRunTaskTimeout(t *testing.T) {
+	dir := t.TempDir()
+	inv := filepath.Join(dir, "inventory.ini")
+	if err := os.WriteFile(inv, []byte("lh ansible_connection=local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "ran-on")
+	var out, errOut bytes.Buffer
+	o := runOptions{inventory: inv, pattern: "lh", args: "sleep 10; touch " + marker, taskTimeout: 1, forks: 1}
+	start := time.Now()
+	if code := runRun(context.Background(), o, &out, &errOut); code != 2 || out.String() != "lh | failed: timed out after 1 second\n" {
+		t.Fatalf("exit %d, %q, %q", code, out.String(), errOut.String())
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %s, want about 1s", took)
+	}
+	if err := checkRunFlags(runOptions{forks: 1, taskTimeout: -1}); err == nil {
+		t.Error("-task-timeout -1 accepted")
 	}
 }
