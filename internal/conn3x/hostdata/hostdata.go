@@ -106,7 +106,8 @@ type layer struct {
 // unless a layer's lookup_options asks for another merge, as Hiera's does:
 // unique combines lists and single values into one list, highest priority
 // first, without duplicates; hash combines maps, the higher-priority layer
-// winning a key. A key's setting comes from the highest-priority layer
+// winning a key; deep merges maps all the way down, combining lists, lowest
+// priority first, without duplicates. A key's setting comes from the highest-priority layer
 // that has one. lookup_options itself isn't returned (#1638).
 func merge(layers []layer) (Result, error) {
 	strategy, setIn := map[string]string{}, map[string]string{}
@@ -146,26 +147,75 @@ func merge(layers []layer) (Result, error) {
 }
 
 // mergeOf reads one key's lookup_options: { merge: NAME }, where NAME is
-// first, unique or hash, or { merge: { strategy: NAME } }.
+// first, unique, hash or deep, or { merge: { strategy: NAME } }. deep's
+// options, such as knockout_prefix, aren't supported, so they're refused
+// rather than ignored.
 func mergeOf(o cty.Value) (string, error) {
 	if !o.Type().IsObjectType() && !o.Type().IsMapType() {
 		return "", errors.New("must be a mapping with merge")
 	}
 	m, ok := o.AsValueMap()["merge"]
 	if ok && (m.Type().IsObjectType() || m.Type().IsMapType()) {
-		m, ok = m.AsValueMap()["strategy"]
+		long := m.AsValueMap()
+		for opt := range long {
+			if opt != "strategy" {
+				return "", fmt.Errorf("merge option %s isn't supported; only strategy is", opt)
+			}
+		}
+		m, ok = long["strategy"]
 	}
 	if !ok || m.Type() != cty.String || m.IsNull() {
-		return "", errors.New("must set merge to first, unique or hash")
+		return "", errors.New("must set merge to first, unique, hash or deep")
 	}
 	switch name := m.AsString(); name {
-	case "first", "unique", "hash":
+	case "first", "unique", "hash", "deep":
 		return name, nil
-	case "deep":
-		return "", errors.New("merge deep isn't supported yet; unique and hash are")
 	default:
-		return "", fmt.Errorf("merge %q isn't first, unique or hash", name)
+		return "", fmt.Errorf("merge %q isn't first, unique, hash or deep", name)
 	}
+}
+
+// deepMerge merges higher over lower as Puppet's deep merge does: maps key
+// by key, all the way down; lists combined, lower's items first, then
+// higher's that lower doesn't have, not flattened; anything else, or two
+// values of different kinds, the higher one.
+func deepMerge(lower, higher cty.Value) cty.Value {
+	switch {
+	case lower.IsNull():
+		return higher
+	case higher.IsNull():
+		return lower
+	case isMap(lower) && isMap(higher):
+		out := lower.AsValueMap()
+		if out == nil {
+			out = map[string]cty.Value{}
+		}
+		for k, v := range higher.AsValueMap() {
+			if l, ok := out[k]; ok {
+				v = deepMerge(l, v)
+			}
+			out[k] = v
+		}
+		return cty.ObjectVal(out)
+	case isList(lower) && isList(higher):
+		out := lower.AsValueSlice()
+		for _, v := range higher.AsValueSlice() {
+			if !slices.ContainsFunc(out, v.RawEquals) {
+				out = append(out, v)
+			}
+		}
+		if len(out) == 0 {
+			return cty.EmptyTupleVal
+		}
+		return cty.TupleVal(out)
+	}
+	return higher
+}
+
+func isMap(v cty.Value) bool { return v.Type().IsObjectType() || v.Type().IsMapType() }
+
+func isList(v cty.Value) bool {
+	return v.Type().IsTupleType() || v.Type().IsListType() || v.Type().IsSetType()
 }
 
 // mergeKey is key k across the layers that set it, by strategy, which
@@ -215,6 +265,12 @@ func mergeKey(k, strategy, optsFile string, layers []layer) (cty.Value, string, 
 			return cty.EmptyTupleVal, from, nil
 		}
 		return cty.TupleVal(out), from, nil
+	case "deep":
+		out := cty.NullVal(cty.DynamicPseudoType)
+		for i := len(set) - 1; i >= 0; i-- { // lowest priority first
+			out = deepMerge(out, set[i].values[k])
+		}
+		return out, from, nil
 	default: // hash
 		out := map[string]cty.Value{}
 		for i := len(set) - 1; i >= 0; i-- { // lowest priority first, so higher wins

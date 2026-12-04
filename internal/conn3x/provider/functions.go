@@ -51,7 +51,7 @@ var functions = map[string]providers.FunctionSpec{
 		},
 		Return:  cty.DynamicPseudoType,
 		Summary: "Layered host data, as Hiera reads it: each key from the first layer that sets it, or merged as lookup_options asks.",
-		Description: "values holds every top-level key, each from the highest-priority layer that sets it, as YAML types, unless a layer's lookup_options sets merge: unique or merge: hash for it, as Hiera's does. lookup_options itself isn't returned. " +
+		Description: "values holds every top-level key, each from the highest-priority layer that sets it, as YAML types, unless a layer's lookup_options sets merge: unique, hash or deep for it, as Hiera's does. lookup_options itself isn't returned. " +
 			"from maps each key to the file it came from, or for a key lookup_options merges, its files, highest priority first, joined by \", \", so a plan or an output can say why a host got a value.",
 	},
 	"import_id": {
