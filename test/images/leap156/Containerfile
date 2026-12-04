@@ -6,13 +6,16 @@ FROM registry.opensuse.org/opensuse/leap:15.6
 # A mirror that stalls mid-download held zypper for 15 minutes, the
 # default 180-second transfer limit tried five times (#1661). Give up on a
 # transfer after 60 seconds and try it twice; past that, the loop below
-# starts zypper over, and timeout bounds each attempt.
+# starts zypper over, and timeout bounds each attempt. Each zypper gets its
+# own timeout: wrapping them in sh -c would signal the sh, leave zypper
+# running with the package lock, and stop every later attempt (#1661).
 RUN printf 'download.transfer_timeout = 60\ndownload.connect_timeout = 20\ndownload.max_silent_tries = 2\n' >> /etc/zypp/zypp.conf
 
 # rpm-build is here for TestPackageSource, so the test doesn't fetch it
 # from a mirror at run time.
 RUN for i in 1 2 3; do \
-      timeout 300 sh -c 'zypper -n -q refresh && zypper -n -q install openssh rpm-build' && break; \
+      timeout -k 10 300 zypper -n -q refresh \
+        && timeout -k 10 300 zypper -n -q install openssh rpm-build && break; \
       [ "$i" = 3 ] && exit 1; zypper -n -q clean -a; sleep 5; \
     done \
  && zypper -n -q clean -a \
