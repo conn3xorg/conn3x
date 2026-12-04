@@ -75,6 +75,22 @@ func TestRunListHosts(t *testing.T) {
 	}
 }
 
+func TestRunListHostsWarnsAboutUnknownInventoryKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.yml")
+	if err := os.WriteFile(path, []byte("web:\n  hosts:\n    web1: {}\n  host: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	o := runOptions{inventory: path, pattern: "web", json: true, listHosts: true}
+	if code := runRun(context.Background(), o, &out, &errOut); code != 0 || out.String() != "[\"web1\"]\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+	want := "Warning: " + path + `: group "web" has key "host", which was skipped: a group takes hosts, vars and children; did you mean "hosts"?` + "\n"
+	if errOut.String() != want {
+		t.Errorf("stderr = %q, want %q", errOut.String(), want)
+	}
+}
+
 // -i takes a host list as Ansible's host_list plugin does: a port after the
 // name, or after a bracketed IPv6 address, and a bare IPv6 address as is.
 func TestInventoryHostList(t *testing.T) {

@@ -74,6 +74,52 @@ func TestReadInventorySectionComment(t *testing.T) {
 	}
 }
 
+func TestReadInventoryYAMLUnknownKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.yml")
+	writeFile(t, path, "web:\n  host:\n    ignored: {}\n")
+	inv, err := ReadInventory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{path + `: group "web" has key "host", which was skipped: a group takes hosts, vars and children; did you mean "hosts"?`}
+	if !slices.Equal(inv.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", inv.Warnings, want)
+	}
+	if got := inv.Ordered("all"); len(got) != 0 {
+		t.Errorf("hosts = %v, want none from the skipped key", got)
+	}
+
+	writeFile(t, path, "web:\n  hosts:\n    web1: {}\n  vars:\n    tier: frontend\n  children:\n    edge: {}\n")
+	valid, err := ReadInventory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(valid.Warnings) != 0 {
+		t.Errorf("valid group warns: %q", valid.Warnings)
+	}
+}
+
+func TestReadInventoryDirectoryYAMLWarnings(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "a.yml")
+	second := filepath.Join(dir, "b.yml")
+	writeFile(t, first, "zed:\n  zoo: {}\nalpha:\n  vras: {}\n  host: {}\n")
+	writeFile(t, second, "web:\n  host: {}\n")
+	inv, err := ReadInventory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		first + `: group "alpha" has key "host", which was skipped: a group takes hosts, vars and children; did you mean "hosts"?`,
+		first + `: group "alpha" has key "vras", which was skipped: a group takes hosts, vars and children; did you mean "vars"?`,
+		first + `: group "zed" has key "zoo", which was skipped: a group takes hosts, vars and children`,
+		second + `: group "web" has key "host", which was skipped: a group takes hosts, vars and children; did you mean "hosts"?`,
+	}
+	if !slices.Equal(inv.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", inv.Warnings, want)
+	}
+}
+
 // As Ansible's yaml plugin reads them, hosts, children or vars written as
 // one plain string are that one name (a var with a null value), and an
 // empty value is none.

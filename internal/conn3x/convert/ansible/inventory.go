@@ -6,6 +6,7 @@ package ansible
 import (
 	"bufio"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,11 +19,16 @@ import (
 	shellwords "github.com/mattn/go-shellwords"
 	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/didyoumean"
 )
 
 // Inventory is an Ansible inventory: hosts, the groups they're in, and the
 // variables set on each.
 type Inventory struct {
+	// Warnings lists ignored YAML group keys with their source paths.
+	Warnings []string
+
 	hostVars map[string]map[string]string
 	groups   map[string]*groupDef
 	// dirGroupVars and dirHostVars are what group_vars/ and host_vars/
@@ -170,7 +176,13 @@ func (inv *Inventory) readFile(path string) error {
 			(err == nil || !startsYAMLMapping(src)) {
 			err = inv.readINI(string(src))
 		} else if err == nil && len(doc.Content) != 0 {
+			firstWarning := len(inv.Warnings)
 			err = inv.readYAML(doc.Content[0])
+			warnings := inv.Warnings[firstWarning:]
+			slices.Sort(warnings)
+			for i := range warnings {
+				warnings[i] = path + ": " + warnings[i]
+			}
 		}
 	default:
 		err = inv.readINI(string(src))
@@ -604,6 +616,17 @@ func (inv *Inventory) readYAML(root *yaml.Node) error {
 func (inv *Inventory) yamlGroup(name string, node *yaml.Node) error {
 	g := inv.group(name)
 	m := mapping(node)
+	keys := []string{"hosts", "vars", "children"}
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		if slices.Contains(keys, key) {
+			continue
+		}
+		warning := fmt.Sprintf("group %q has key %q, which was skipped: a group takes hosts, vars and children", name, key)
+		if suggestion := didyoumean.NameSuggestion(key, keys); suggestion != "" {
+			warning += fmt.Sprintf("; did you mean %q?", suggestion)
+		}
+		inv.Warnings = append(inv.Warnings, warning)
+	}
 	hosts, err := yamlGroupEntries(name, "hosts", m["hosts"])
 	if err != nil {
 		return err
