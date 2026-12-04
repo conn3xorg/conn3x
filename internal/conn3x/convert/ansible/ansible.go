@@ -137,12 +137,13 @@ type converter struct {
 	res        Result
 	hostVars   map[string]bool // groups that still need a hosts variable
 	needUser   bool
-	playNoLog  bool       // the current play sets no_log to anything but false
-	playNever  bool       // the current play is tagged never
-	playEnv    *yaml.Node // the current play's environment, a mapping of plain strings, or nil
-	modDir     string     // an imported playbook's directory from the first one's, "" for the first
-	runAs      string     // who the current play's tasks run as, as an expression; empty when it's open
-	otherUser  string     // what in the current play makes Ansible run as someone a circuit wouldn't
+	playNoLog  bool         // the current play sets no_log to anything but false
+	playNever  bool         // the current play is tagged never
+	playEnv    *yaml.Node   // the current play's environment, a mapping of plain strings, or nil
+	playFiles  []*yaml.Node // the current play's vars_files, read, in order
+	modDir     string       // an imported playbook's directory from the first one's, "" for the first
+	runAs      string       // who the current play's tasks run as, as an expression; empty when it's open
+	otherUser  string       // what in the current play makes Ansible run as someone a circuit wouldn't
 	// playHandlers and playNotifies are the current play's handlers and what
 	// its tasks notify; notified is what a role's converted tasks notify.
 	playHandlers handlerSet
@@ -290,7 +291,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	circuit := hclwrite.NewBlock("circuit", []string{name})
 	cb := circuit.Body()
 	c.playNever = neverTagged(p["tags"])
-	c.playEnv = nil
+	c.playEnv, c.playFiles = nil, nil
 	// A play of network device tasks logs in over the device's CLI, which
 	// is what a Conn3x network step does, so network_cli needs no TODO.
 	platforms, network := networkPlatforms(p)
@@ -307,6 +308,12 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		case k == "environment" && plainEnv(p[k]):
 			// Each command step gets it, under the task's own (#1753).
 			c.playEnv = p[k]
+		case k == "vars_files":
+			// Read now, applied over vars once those are in (#1752).
+			var why string
+			if c.playFiles, why = c.varsFiles(p[k]); why != "" {
+				c.playIssue(cb, name, node, "sets vars_files, "+why+", so the steps below are written as if the play didn't set it")
+			}
 		case playKeys[k] || (k == "become_method" && scalar(p[k]) == "sudo"):
 		case k == "<<":
 			c.playIssue(cb, name, node, "merges in keys with <<, which the converter doesn't read, so the steps below are written without whatever they set")
@@ -357,11 +364,16 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		}
 	}
 	c.retypedVars = map[string]string{}
-	for k, v := range mapping(p["vars"]) {
-		if v.Kind == yaml.ScalarNode {
-			vars[k] = v.Value
-			if why := yaml11Retyped(k, v); why != "" {
-				c.retypedVars[k] = why
+	// A vars_files file's values beat the play's vars, a later file
+	// winning, as Ansible's play vars_files outrank play vars.
+	for _, src := range append([]*yaml.Node{p["vars"]}, c.playFiles...) {
+		for k, v := range mapping(src) {
+			if v.Kind == yaml.ScalarNode {
+				vars[k] = v.Value
+				delete(c.retypedVars, k)
+				if why := yaml11Retyped(k, v); why != "" {
+					c.retypedVars[k] = why
+				}
 			}
 		}
 	}
@@ -2908,4 +2920,51 @@ func (c *converter) expandPlays(body *hclwrite.Body, plays *yaml.Node, top strin
 		delete(reading, path)
 		c.dir, c.file = dir, file
 	}
+}
+
+// varsFiles reads a play's vars_files: each entry a plain path relative to
+// the playbook, in order. It gives the reason it can't when an entry is
+// named by Jinja, is a list (Ansible's first-found form), leaves the
+// playbook's directory, is missing, is encrypted, or isn't a mapping.
+func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
+	if n == nil || n.Kind != yaml.SequenceNode {
+		return nil, "which isn't a list of files"
+	}
+	var out []*yaml.Node
+	for _, e := range n.Content {
+		switch {
+		case e.Kind != yaml.ScalarNode:
+			return nil, "with a list that picks the first file that exists, which the converter doesn't follow"
+		case strings.Contains(e.Value, "{{"):
+			return nil, "to " + e.Value + ", a file named by a Jinja expression, which the converter can't read"
+		case !filepath.IsLocal(e.Value):
+			return nil, "to " + e.Value + ", outside the playbook's directory, which the converter doesn't read"
+		}
+		// A link anywhere in the path, a directory's too, must lead inside
+		// the playbook's directory, as for a copy's src: a playbook from
+		// someone else could otherwise read any file on this machine into
+		// a step.
+		if _, err := os.Lstat(c.path(e.Value)); err == nil && !linksStayInside(c.dir, e.Value) {
+			return nil, "to " + e.Value + ", which leads outside the playbook's directory through a link, which the converter doesn't follow"
+		}
+		src, err := os.ReadFile(c.path(e.Value))
+		switch {
+		case err != nil:
+			return nil, "to " + e.Value + ", which can't be read"
+		case strings.HasPrefix(string(src), "$ANSIBLE_VAULT"):
+			return nil, "to " + e.Value + ", which is encrypted with Ansible Vault"
+		}
+		var doc yaml.Node
+		if err := parse(src, &doc); err != nil {
+			return nil, "to " + e.Value + ", which doesn't parse: " + err.Error()
+		}
+		if len(doc.Content) == 0 {
+			continue
+		}
+		if doc.Content[0].Kind != yaml.MappingNode {
+			return nil, "to " + e.Value + ", which isn't a mapping of variables"
+		}
+		out = append(out, doc.Content[0])
+	}
+	return out, ""
 }
