@@ -91,6 +91,15 @@ func WithLines(config string, cmds []string) string {
 		}
 		path = path[:depth+1]
 		parent := path[depth]
+		// "no username alice", as negate writes it, takes the whole account,
+		// every "username alice ..." line, as IOS does.
+		if f := strings.Fields(text); depth == 0 && len(f) == 3 && f[0] == "no" && f[1] == "username" {
+			parent.kids = slices.DeleteFunc(parent.kids, func(k *node) bool {
+				kf := strings.Fields(k.text)
+				return len(kf) > 1 && kf[0] == "username" && kf[1] == f[2]
+			})
+			continue
+		}
 		if rest, ok := strings.CutPrefix(text, "no "); ok && parent.kid(rest) != nil {
 			parent.kids = slices.DeleteFunc(parent.kids, func(k *node) bool { return k.text == rest })
 			continue

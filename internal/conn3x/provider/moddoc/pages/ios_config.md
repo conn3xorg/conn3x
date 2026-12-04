@@ -108,6 +108,8 @@ Tested on IOL-XE 26.02, with and without `service password-encryption`: a TACACS
 
 `on_remove = "forget"`, the default, leaves the lines. `on_remove = "delete"` removes each line with its `no` form, and leaves the parent blocks. A `lines_wo` line is removed as the device prints it, such as `no tacacs-server key 7 <hash>`.
 
+A `username` line comes off as `no username <name>`, since IOS XE refuses the full line with its hash in the `no` form. That removes the whole account, including any other `username <name>` lines the step doesn't own, such as an `autocommand` on a line of its own.
+
 ## From Ansible
 
 `conn3x convert ansible` turns `cisco.ios.ios_config` tasks into `ios_config` steps: `lines` (or its alias `commands`) and `parents` carry over. Ansible's defaults, `match: line` and `replace: line`, are what this step does, so they need nothing. `save_when` becomes a note, since Conn3x saves the running configuration after every change; `confirm` becomes one too, since every change goes in under a revert timer; and `backup` becomes a note to set `device_backup_dir` on the circuit. `src`, any other `match` or `replace`, and a line with `prompt` and `answer` stay TODOs. `become` stays a TODO too, since IOS refuses it: log in as a user whose session starts at `#`. A play whose tasks are all network modules takes `connection: network_cli` without a TODO.

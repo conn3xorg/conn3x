@@ -116,3 +116,17 @@ func TestNegateUsername(t *testing.T) {
 		}
 	}
 }
+
+// WithLines follows "no username alice" as IOS does: every line of the
+// account goes, and the no form isn't kept as config (#1802 review).
+func TestWithLinesRemovesUser(t *testing.T) {
+	have := "hostname r1\nusername alice privilege 15 secret 9 $9$abc\nusername alice autocommand show clock\nusername bob secret 9 $9$def\n"
+	c := Config{Lines: []string{"username alice privilege 15 secret 9 $9$abc"}}
+	cmds := c.RemoveCommands(have)
+	if !slices.Equal(cmds, []string{"no username alice"}) {
+		t.Fatalf("RemoveCommands = %q", cmds)
+	}
+	if got, want := WithLines(have, cmds), "hostname r1\nusername bob secret 9 $9$def\n"; got != want {
+		t.Errorf("WithLines = %q, want %q", got, want)
+	}
+}
