@@ -668,7 +668,9 @@ func familyWhen(n *yaml.Node) (allowed []osFamily, reason string, ok bool) {
 		}
 		var op string
 		var names []string
-		if m := familyCompare.FindStringSubmatch(c); m != nil {
+		if names = familyOr(c); names != nil {
+			op = "in"
+		} else if m := familyCompare.FindStringSubmatch(c); m != nil {
 			op, names = map[string]string{"==": "in", "!=": "not in"}[m[1]], []string{m[2]}
 		} else if m := familyIn.FindStringSubmatch(c); m != nil {
 			op = m[1]
@@ -700,6 +702,25 @@ func familyWhen(n *yaml.Node) (allowed []osFamily, reason string, ok bool) {
 		}
 	}
 	return allowed, "", true
+}
+
+// familyOr reads os_family == 'A' or os_family == 'B' ..., as nginx's role
+// writes its RedHat check, as the families it names, the same as os_family
+// in ['A', 'B']. Anything else in the chain, a != or another fact, gives nil.
+func familyOr(c string) []string {
+	parts := strings.Split(c, " or ")
+	if len(parts) < 2 {
+		return nil
+	}
+	var names []string
+	for _, p := range parts {
+		m := familyCompare.FindStringSubmatch(strings.TrimSpace(p))
+		if m == nil || m[1] != "==" {
+			return nil
+		}
+		names = append(names, m[2])
+	}
+	return names
 }
 
 // familyFile matches an include_tasks of a file named by the host's family,
