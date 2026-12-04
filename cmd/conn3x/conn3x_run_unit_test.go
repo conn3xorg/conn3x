@@ -31,6 +31,7 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 	badInv := write("bad.ini", "[web]\nweb1 ansible_ssh_common_args='-o ProxyCommand=\"nc %h | tee\"'\n")
 	task := write("t.task.hcl", "task \"t\" {\n  param \"v\" {}\n  step \"s\" {\n    command {\n      command = \"true\"\n    }\n  }\n}\n")
 	plan := write("p.plan.hcl", "plan \"p\" {\n  param \"v\" {}\n  run \"a\" {\n    task  = \"t.task.hcl\"\n    hosts = \"all\"\n  }\n}\n")
+	noParams := write("noop.task.hcl", "task \"noop\" {\n  step \"s\" {\n    command {\n      command = \"true\"\n    }\n  }\n}\n")
 	notDir := write("file", "")
 	hostInv := write("single.ini", "app01 ansible_host=192.0.2.10\n")
 	for want, o := range map[string]runOptions{
@@ -56,7 +57,6 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		"\"community.general.apt\" isn't":    {inventory: inv, module: "community.general.apt", args: "name=htop", pattern: "all"},
 		"did you mean \"package\"":           {inventory: inv, module: "pacakge", args: "name=htop", pattern: "all"},
 		"only runs in a circuit":             {inventory: inv, module: "eos_vlan", args: "vlan_id=10", pattern: "all"},
-		"service has no argument":            {inventory: inv, module: "service", args: "colour=red", pattern: "all"},
 		"isn't a number from 1 to 65535":     {inventory: "web1:ssh,", args: "true", pattern: "all"},
 		"has no user to log in as":           {inventory: inv, args: "true", pattern: "all"},
 		"did you mean \"name\"":              {inventory: inv, module: "package", args: "nme=htop", pattern: "all"},
@@ -64,6 +64,11 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		"missing.ini":                        {inventory: filepath.Join(dir, "missing.ini"), args: "uptime", pattern: "all"},
 		"host web1: ansible_ssh_common_args": {inventory: badInv, args: "uptime", pattern: "all"},
 		"\"db\" matches no host":             {inventory: inv, args: "uptime", pattern: "db"},
+
+		"service has no argument \"colour\"; it takes enabled, masked, name, only_if or state": {inventory: inv, module: "service", args: "colour=red", pattern: "all"},
+		"task t has no param \"zzz\"; it takes v":                                              {inventory: inv, task: task, args: "zzz=1", pattern: "all"},
+		"task noop takes no params":                                                            {inventory: inv, task: noParams, args: "zzz=1", pattern: "all"},
+		"plan p has no param \"zzz\"; it takes v":                                              {inventory: inv, plan: plan, args: "zzz=1", pattern: "all"},
 	} {
 		var out, errOut bytes.Buffer
 		if code := runRun(context.Background(), o, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), want) {

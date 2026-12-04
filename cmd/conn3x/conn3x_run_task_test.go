@@ -105,11 +105,11 @@ func TestLoadTask(t *testing.T) {
 		t.Errorf("missing param: %v", err)
 	}
 	// A misspelt param is named first, with the declared one it's closest to;
-	// an unknown one with nothing close gets no guess.
+	// an unknown one with nothing close lists the declared params.
 	if _, err := paramValues("task deploy", task.params, map[string]cty.Value{"versoin": cty.StringVal("1.2")}); err == nil || err.Error() != `task deploy has no param "versoin"; did you mean "version"?` {
 		t.Errorf("misspelt param: %v", err)
 	}
-	if _, err := paramValues("task deploy", task.params, map[string]cty.Value{"version": cty.StringVal("1.2"), "zzz": cty.StringVal("1")}); err == nil || err.Error() != `task deploy has no param "zzz"` {
+	if _, err := paramValues("task deploy", task.params, map[string]cty.Value{"version": cty.StringVal("1.2"), "zzz": cty.StringVal("1")}); err == nil || err.Error() != `task deploy has no param "zzz"; it takes port or version` {
 		t.Errorf("unknown param: %v", err)
 	}
 

@@ -1047,8 +1047,8 @@ func serviceAction(module, typ string, args map[string]cty.Value) (string, map[s
 // refusedRunArgs are step arguments -a never sets, even though the schema has them.
 var refusedRunArgs = []string{"id", "revision", "in_sync", "on_remove"}
 
-// runArgNames lists the arguments -a accepts for a module, sorted, to suggest one
-// when a name is mistyped. It leaves out the names runArgs refuses.
+// runArgNames lists the arguments -a accepts for a module, sorted. It
+// leaves out the names runArgs refuses.
 func runArgNames(block *configschema.Block) []string {
 	var names []string
 	for name, attr := range block.Attributes {
@@ -1098,10 +1098,14 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 		case !ok:
 			return nil, fmt.Errorf("-a: %q isn't NAME=VALUE", w)
 		case attr == nil || (attr.Computed && !attr.Optional) || slices.Contains(refusedRunArgs, name):
-			if suggestion := didyoumean.NameSuggestion(name, runArgNames(block)); suggestion != "" {
+			names := runArgNames(block)
+			if suggestion := didyoumean.NameSuggestion(name, names); suggestion != "" {
 				return nil, fmt.Errorf("-a: %s has no argument %q; did you mean %q?", module, name, suggestion)
 			}
-			return nil, fmt.Errorf("-a: %s has no argument %q", module, name)
+			if len(names) == 0 {
+				return nil, fmt.Errorf("-a: %s has no argument %q", module, name)
+			}
+			return nil, fmt.Errorf("-a: %s has no argument %q; it takes %s", module, name, orList(names))
 		}
 		if _, dup := out[name]; dup {
 			return nil, fmt.Errorf("-a: %s is given twice, or with src", name)

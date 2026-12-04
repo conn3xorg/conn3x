@@ -181,10 +181,14 @@ func paramValues(what string, declared map[string]*cty.Value, given map[string]c
 	// of one that's then missing.
 	for _, name := range slices.Sorted(maps.Keys(given)) {
 		if _, ok := declared[name]; !ok {
-			if suggestion := didyoumean.NameSuggestion(name, slices.Sorted(maps.Keys(declared))); suggestion != "" {
+			names := slices.Sorted(maps.Keys(declared))
+			if suggestion := didyoumean.NameSuggestion(name, names); suggestion != "" {
 				return cty.NilVal, fmt.Errorf("%s has no param %q; did you mean %q?", what, name, suggestion)
 			}
-			return cty.NilVal, fmt.Errorf("%s has no param %q", what, name)
+			if len(names) == 0 {
+				return cty.NilVal, fmt.Errorf("%s takes no params", what)
+			}
+			return cty.NilVal, fmt.Errorf("%s has no param %q; it takes %s", what, name, orList(names))
 		}
 	}
 	vals := map[string]cty.Value{}
