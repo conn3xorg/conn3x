@@ -137,10 +137,11 @@ type converter struct {
 	res        Result
 	hostVars   map[string]bool // groups that still need a hosts variable
 	needUser   bool
-	playNoLog  bool   // the current play sets no_log to anything but false
-	playNever  bool   // the current play is tagged never
-	runAs      string // who the current play's tasks run as, as an expression; empty when it's open
-	otherUser  string // what in the current play makes Ansible run as someone a circuit wouldn't
+	playNoLog  bool       // the current play sets no_log to anything but false
+	playNever  bool       // the current play is tagged never
+	playEnv    *yaml.Node // the current play's environment, a mapping of plain strings, or nil
+	runAs      string     // who the current play's tasks run as, as an expression; empty when it's open
+	otherUser  string     // what in the current play makes Ansible run as someone a circuit wouldn't
 	// playHandlers and playNotifies are the current play's handlers and what
 	// its tasks notify; notified is what a role's converted tasks notify.
 	playHandlers handlerSet
@@ -277,6 +278,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	circuit := hclwrite.NewBlock("circuit", []string{name})
 	cb := circuit.Body()
 	c.playNever = neverTagged(p["tags"])
+	c.playEnv = nil
 	// A play of network device tasks logs in over the device's CLI, which
 	// is what a Conn3x network step does, so network_cli needs no TODO.
 	platforms, network := networkPlatforms(p)
@@ -290,6 +292,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		case k == "become_method" && conn == "enable" && onlyEOS:
 		case k == "become" && network && !onlyEOS && truthy(conn):
 			c.playIssue(cb, name, node, "sets become, which only an Arista EOS ssh block takes, as enable; log in as a user whose session starts privileged instead")
+		case k == "environment" && plainEnv(p[k]):
+			// Each command step gets it, under the task's own (#1753).
+			c.playEnv = p[k]
 		case playKeys[k] || (k == "become_method" && scalar(p[k]) == "sudo"):
 		case k == "<<":
 			c.playIssue(cb, name, node, "merges in keys with <<, which the converter doesn't read, so the steps below are written without whatever they set")
@@ -1625,6 +1630,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		c.issue(body, name, node, "uses the "+mod+" module, which has no Conn3x equivalent yet")
 		return
 	}
+	if c.playEnv != nil && mod != "command" && mod != "shell" && !envUnused[mod] {
+		c.issue(body, name, node, "runs in a play that sets environment, and a "+mod+" step has nowhere to pass those variables on; set them where the program reads them, such as a proxy in the package manager's config, or move the task to a play without environment")
+		return
+	}
 	if runAs && args["become_user"] == nil {
 		args = maps.Clone(args)
 		args["become_user"] = t["become_user"]
@@ -1645,7 +1654,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		in.keyFrom = c.keyFrom[node]
 		in.capTasks = c.capPaths[scalar(args["path"])]
 		in.cronTasks = c.cronFiles[scalar(args["cron_file"])]
-		in.env = t["environment"]
+		in.env = mergeEnv(c.playEnv, t["environment"])
 		steps, reason := m(in)
 		if reason == "" && items != nil {
 			reason = loopSteps(in.itemUsed)
@@ -2771,4 +2780,48 @@ func appendNew(list []string, s string) []string {
 		return list
 	}
 	return append(list, s)
+}
+
+// envUnused are modules that run nothing a play's environment would change:
+// controller-only ones, and ping, which only checks it can log in.
+var envUnused = map[string]bool{"debug": true, "set_fact": true, "assert": true, "fail": true, "meta": true, "include_vars": true, "ping": true}
+
+// plainEnv reports whether a play's environment is a mapping of plain
+// values, with no Jinja to evaluate, so its variables can be written out.
+func plainEnv(n *yaml.Node) bool {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return false
+	}
+	for _, c := range n.Content {
+		if c.Kind != yaml.ScalarNode || strings.Contains(c.Value, "{{") {
+			return false
+		}
+	}
+	return true
+}
+
+// mergeEnv is a task's environment over its play's, as Ansible combines
+// them: every variable of both, the task's value winning a name both set.
+func mergeEnv(play, task *yaml.Node) *yaml.Node {
+	if play == nil {
+		return task
+	}
+	if task == nil {
+		return play
+	}
+	if task.Kind != yaml.MappingNode {
+		return task
+	}
+	own := map[string]bool{}
+	for i := 0; i+1 < len(task.Content); i += 2 {
+		own[task.Content[i].Value] = true
+	}
+	out := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Line: task.Line, Column: task.Column}
+	for i := 0; i+1 < len(play.Content); i += 2 {
+		if !own[play.Content[i].Value] {
+			out.Content = append(out.Content, play.Content[i], play.Content[i+1])
+		}
+	}
+	out.Content = append(out.Content, task.Content...)
+	return out
 }

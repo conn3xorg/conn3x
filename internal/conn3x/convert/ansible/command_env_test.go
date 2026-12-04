@@ -26,3 +26,27 @@ func TestConvertCommandEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// A play's environment reaches each command step, merged under the task's
+// own, the task winning a name both set, as Ansible combines them; another
+// module in that play stays for review, and a templated play environment
+// keeps the play-level TODO (#1753).
+func TestConvertPlayEnvironment(t *testing.T) {
+	res := convertString(t, "- hosts: all\n  environment: {A: play, B: play}\n  tasks:\n    - command: {cmd: make install, creates: /x}\n      environment: {B: task}\n    - debug: {msg: hi}\n")
+	hcl := string(res.HCL)
+	if res.Converted != 2 || !strings.Contains(hcl, `A = "play"`) || !strings.Contains(hcl, `B = "task"`) || strings.Contains(hcl, `B = "play"`) || strings.Contains(hcl, "TODO(convert):") {
+		t.Errorf("merge: converted %d, review %+v:\n%s", res.Converted, res.Review, hcl)
+	}
+	res = convertString(t, "- hosts: all\n  environment: {http_proxy: http://p:3128}\n  tasks:\n    - shell: {cmd: curl -sO http://x, creates: /x}\n    - package: {name: htop}\n")
+	if res.Converted != 1 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "a package step has nowhere to pass those variables on") || !strings.Contains(string(res.HCL), `http_proxy = "http://p:3128"`) {
+		t.Errorf("package in an environment play: converted %d, review %+v:\n%s", res.Converted, res.Review, res.HCL)
+	}
+	res = convertString(t, "- hosts: all\n  environment: '{{ proxy_env }}'\n  tasks:\n    - command: {cmd: x, creates: /x}\n")
+	if !strings.Contains(string(res.HCL), "sets environment, which the converter doesn't carry over") {
+		t.Errorf("templated play environment:\n%s", res.HCL)
+	}
+	res = convertString(t, "- hosts: all\n  environment: {http_proxy: '{{ proxy }}'}\n  tasks:\n    - command: {cmd: x, creates: /x}\n")
+	if !strings.Contains(string(res.HCL), "sets environment, which the converter doesn't carry over") {
+		t.Errorf("play environment with Jinja:\n%s", res.HCL)
+	}
+}
