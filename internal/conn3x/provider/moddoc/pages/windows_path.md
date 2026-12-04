@@ -1,5 +1,3 @@
-**Experimental.** New, and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on an Azure server. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
-
 Use `windows_path` to put one folder on a Windows host's `Path`, such as a tool's `bin` folder, and leave every other folder where it is. `Path` is one long string, so setting it whole with `setx` or `SetEnvironmentVariable` is how servers lose half their tools, and how `%SystemRoot%` gets expanded into a fixed `C:\Windows`. This step changes one folder and nothing else.
 
 ## Example usage

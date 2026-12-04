@@ -1,22 +1,22 @@
 # Windows modules: what each needs before it leaves experimental
 
-Each `windows_*` module starts out experimental. That's honest, but it's also a reason teams won't try them, so this page says what "ready" means and where each module stands. The first 25 modules meet every point and have left experimental. A new module starts out experimental and joins the table with what it still needs. Pick a gap, and the linked issue says how to close it.
+Each `windows_*` module starts out experimental. That's honest, but it's also a reason teams won't try them, so this page says what "ready" means and where each module stands. The first 25 modules met every point in v0.19.0, and the five added in v0.20.0 did on 4 December 2026, after a run on an AWS EC2 Windows Server 2022 instance. Every Windows module is out of experimental now. A new module starts out experimental and joins the table with what it still needs. Pick a gap, and the linked issue says how to close it.
 
 ## What "ready" means
 
 A module drops the experimental label when all of these hold:
 
 1. **CI on both supported versions.** Its runner test passes on Windows Server 2022 and 2025. The `windows-host` job in `.github/workflows/windows.yml` runs on both since #568.
-2. **A real circuit has used it.** It's in an Azure example or test, or someone has reported running it on their own servers.
+2. **A real circuit has used it** on a real Windows Server in a cloud or on someone's own hardware: an Azure example or test, a run on AWS EC2, or someone's report from their own servers.
 3. **`import` works**, so a team can adopt what a server already has (#417).
 4. **No open bug** labelled `windows` against it.
 5. **Its page is complete:** what it does, an example, how removal works.
 
 ## Where each module stands
 
-"Runner" is `test/windows/`, against GitHub-hosted Windows Server 2022 and 2025 runners. "Azure" is an `examples/azure-*` config or `test/azure/`, run against real Windows Server 2025 VMs. "Import" is whether `import` on a step can adopt what a server already has; "n/a" is a module that does something rather than owning something, so there's nothing to adopt.
+"Runner" is `test/windows/`, against GitHub-hosted Windows Server 2022 and 2025 runners. "Real server" is a circuit applied to a real Windows Server outside CI: an `examples/azure-*` config or `test/azure/` against Windows Server 2025 VMs on Azure, or the 4 December 2026 run on an AWS EC2 Windows Server 2022 instance. "Import" is whether `import` on a step can adopt what a server already has; "n/a" is a module that does something rather than owning something, so there's nothing to adopt.
 
-| Module | Ready | Runner | Azure | Import | What's missing |
+| Module | Ready | Runner | Real server | Import | What's missing |
 | --- | --- | --- | --- | --- | --- |
 | `windows_acl` | yes | yes | yes | yes | |
 | `windows_ad_domain` | yes | module-level: a child or a tree refused at its folder checks changes nothing and leaks no password | yes, through `azure-ad-child-domain`, a new tree beside it (#763), and `import` of both on their domain controllers | yes | |
@@ -38,11 +38,11 @@ A module drops the experimental label when all of these hold:
 | `windows_powershell` | yes | yes | yes | n/a | |
 | `windows_reboot` | yes | yes | yes | n/a | |
 | `windows_registry_value` | yes | yes | yes | yes | |
-| `windows_environment` | no | yes | no | yes | an Azure run |
-| `windows_path` | no | yes | no | yes | an Azure run |
-| `windows_share` | no | yes | no | yes | an Azure run |
-| `windows_certificate` | no | yes | no | yes, for a .cer, .crt or .der; a .pfx refuses, since its password stays out of state | an Azure run |
-| `windows_dns_record` | no | yes | no | yes | a run on the Azure domain controller |
+| `windows_environment` | yes | yes | yes, on AWS EC2 Windows Server 2022 (4 December 2026): apply, an empty second plan, a hand edit caught as drift, `import` in a fresh state with an empty plan after, and removal as its page says | yes | |
+| `windows_path` | yes | yes | yes, on AWS EC2 Windows Server 2022 (4 December 2026): apply, an empty second plan, a hand edit caught as drift, `import` in a fresh state with an empty plan after, and removal as its page says | yes | |
+| `windows_share` | yes | yes | yes, on AWS EC2 Windows Server 2022 (4 December 2026): apply, an empty second plan, a hand edit caught as drift, `import` in a fresh state with an empty plan after, and removal as its page says | yes | |
+| `windows_certificate` | yes | yes | yes, on AWS EC2 Windows Server 2022 (4 December 2026): apply, an empty second plan, a hand edit caught as drift, `import` in a fresh state with an empty plan after, and removal as its page says, for a .cer in TrustedPeople | yes, for a .cer, .crt or .der; a .pfx refuses, since its password stays out of state | |
+| `windows_dns_record` | yes | yes | yes, on AWS EC2 Windows Server 2022 (4 December 2026): apply, an empty second plan, a hand edit caught as drift, `import` in a fresh state with an empty plan after, and removal as its page says, on a standalone DNS server; not yet on a domain controller | yes | |
 | `windows_scheduled_task` | yes | yes | yes, through `azure-windows-fleet` | yes | |
 | `windows_service` | yes | yes | yes | yes | |
 | `windows_update` | yes | reads only: an install on the runner is slow and pointless | yes, and an 8-month-behind Windows Server 2022 brought current with its cumulative and .NET updates (#583) | n/a | |
@@ -57,4 +57,4 @@ A module drops the experimental label when all of these hold:
 
 Windows Server 2022 runs in CI since #568, on the first try for every runner test.
 
-Testers with their own Windows servers help with everything in the "Azure" column and with #351 and #464.
+Testers with their own Windows servers help with everything in the "Real server" column and with #351 and #464.

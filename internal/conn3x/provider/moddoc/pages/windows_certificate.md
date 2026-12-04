@@ -1,5 +1,3 @@
-**Experimental.** New, and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on an Azure server. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
-
 Use `windows_certificate` to import a certificate file into one of a Windows host's certificate stores: your internal CA's certificate into `Root`, or a web server's `.pfx`, private key and all, into `My` for IIS. It's the `Import-Certificate` or `Import-PfxCertificate` you'd otherwise run by hand, and a plan shows whether the certificate is still there.
 
 ## Example usage

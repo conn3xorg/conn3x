@@ -19,7 +19,7 @@ func winShareSchema() providers.Schema {
 		return &configschema.Attribute{Type: cty.List(cty.String), Optional: true, Description: "Accounts with " + right + " access, such as BUILTIN\\Administrators or CONTOSO\\Finance. When any of full_access, change_access and read_access is set, the three together are the share's whole set of Allow entries: others are revoked. Unset, all three, leaves access alone."}
 	}
 	return providers.Schema{Block: &configschema.Block{
-		Description: winExperimental + "An SMB share on a Windows host, and who may use it. Access changes in place, never by recreating the share. Deny entries are left alone.",
+		Description: "An SMB share on a Windows host, and who may use it. Access changes in place, never by recreating the share. Deny entries are left alone.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":            {Type: cty.String, Computed: true},
 			"revision":      revisionAttr(),

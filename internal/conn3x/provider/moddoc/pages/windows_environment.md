@@ -1,5 +1,3 @@
-**Experimental.** New, and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on an Azure server. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
-
 Use `windows_environment` to set an environment variable for the whole machine, such as `JAVA_HOME` or a proxy, or for the account Conn3x logs in as. It's the `[Environment]::SetEnvironmentVariable` you'd otherwise run by hand on every server, kept in a plan so drift shows.
 
 ## Example usage

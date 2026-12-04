@@ -1,5 +1,3 @@
-**Experimental.** New, and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on an Azure server. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
-
 Use `windows_share` to keep an SMB share on a Windows file server, and who may use it, in a plan. It's `New-SmbShare` and a few `Grant-SmbShareAccess` calls you'd otherwise run by hand, with drift showing when someone clicks a permission in.
 
 ## Example usage

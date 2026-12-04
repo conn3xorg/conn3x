@@ -18,7 +18,7 @@ import (
 
 func winCertSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: winExperimental + "A certificate file on a Windows host, imported into a certificate store: a CA's .cer into Root, or a server's .pfx, with its private key, into My for IIS.",
+		Description: "A certificate file on a Windows host, imported into a certificate store: a CA's .cer into Root, or a server's .pfx, with its private key, into My for IIS.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":             {Type: cty.String, Computed: true},
 			"revision":       revisionAttr(),

@@ -1,5 +1,3 @@
-**Experimental.** New, and tested on GitHub's Windows Server 2022 and 2025 runners with the DNS Server role added, not yet on a domain controller. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
-
 Use `windows_dns_record` to keep a name's records in a zone on a Windows DNS server, usually a domain controller: the A records for a web farm, a CNAME for an app, a TXT record for a mail check. A circuit that builds a domain can then publish its own names, instead of someone adding them in the DNS console.
 
 ## Example usage

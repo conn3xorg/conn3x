@@ -16,7 +16,7 @@ import (
 
 func winDNSRecordSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: winExperimental + "One name's DNS records of one type, in a zone on a Windows DNS server such as a domain controller, owned as a set.",
+		Description: "One name's DNS records of one type, in a zone on a Windows DNS server such as a domain controller, owned as a set.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":        {Type: cty.String, Computed: true},
 			"revision":  revisionAttr(),

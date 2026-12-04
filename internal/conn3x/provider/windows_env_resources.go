@@ -16,8 +16,6 @@ import (
 	"github.com/opentofu/opentofu/internal/tfdiags"
 )
 
-const winExperimental = "Experimental. "
-
 // levelAttr is the machine-or-user choice the environment steps share.
 func levelAttr(name string) *configschema.Attribute {
 	return &configschema.Attribute{Type: cty.String, Optional: true, Description: "\"machine\" (default), in HKLM for every account, or \"user\", in HKCU for the account Conn3x logs in as. Changing it is a different " + name + "."}
@@ -40,7 +38,7 @@ func validateLevel(cfg cty.Value, attr string) tfdiags.Diagnostics {
 
 func winEnvSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: winExperimental + "One environment variable on a Windows host, the machine's or the login user's, as the registry holds it, unexpanded. New logons see a change; programs already running keep the environment they started with.",
+		Description: "One environment variable on a Windows host, the machine's or the login user's, as the registry holds it, unexpanded. New logons see a change; programs already running keep the environment they started with.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":        {Type: cty.String, Computed: true},
 			"revision":  revisionAttr(),
@@ -113,7 +111,7 @@ func applyWinEnv(ctx context.Context, req providers.ApplyResourceChangeRequest) 
 
 func winPathSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: winExperimental + "One folder in a Windows host's Path, the machine's or the login user's. The other folders and their order stay as they are. New logons see a change; programs already running keep the Path they started with.",
+		Description: "One folder in a Windows host's Path, the machine's or the login user's. The other folders and their order stay as they are. New logons see a change; programs already running keep the Path they started with.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":        {Type: cty.String, Computed: true},
 			"revision":  revisionAttr(),
