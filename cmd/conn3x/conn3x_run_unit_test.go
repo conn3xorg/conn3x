@@ -69,8 +69,8 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		"-a: service has no argument \"only_if\"; it takes enabled, masked, name or state": {inventory: inv, module: "service", args: "only_if=true", pattern: "all"},
 		"-a: service has no argument \"onlyif\"; it takes enabled, masked, name or state":  {inventory: inv, module: "service", args: "onlyif=true", pattern: "all"},
 		"task t has no param \"zzz\"; it takes v":                                          {inventory: inv, task: task, args: "zzz=1", pattern: "all"},
-		"task noop takes no params":               {inventory: inv, task: noParams, args: "zzz=1", pattern: "all"},
-		"plan p has no param \"zzz\"; it takes v": {inventory: inv, plan: plan, args: "zzz=1", pattern: "all"},
+		"task noop takes no params":                                                        {inventory: inv, task: noParams, args: "zzz=1", pattern: "all"},
+		"plan p has no param \"zzz\"; it takes v":                                          {inventory: inv, plan: plan, args: "zzz=1", pattern: "all"},
 	} {
 		var out, errOut bytes.Buffer
 		if code := runRun(context.Background(), o, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), want) {
