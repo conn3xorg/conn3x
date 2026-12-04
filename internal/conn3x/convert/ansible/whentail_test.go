@@ -175,8 +175,8 @@ func TestRoleWhenTail(t *testing.T) {
 		},
 		{
 			name:  "part of a text default",
-			files: map[string]string{"defaults/main.yml": "solr_version: '9.11.0'\nes: '7.x'\n", "tasks/main.yml": task("solr_version.split('.')[0]|int >= 5") + task("es[0] | int < 7")},
-			why:   "reads part of solr_version, a text default, by index or Python's split",
+			files: map[string]string{"defaults/main.yml": "es: '7.x'\n", "tasks/main.yml": task("es[0] | int < 7") + task("es.split('.')[1]|int < 7")},
+			why:   "reads part of es, a text default, by index or Python's split",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

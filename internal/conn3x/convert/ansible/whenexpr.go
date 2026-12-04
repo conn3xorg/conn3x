@@ -18,7 +18,7 @@ import (
 // manager, a list's length or whether a name is defined. "" for any other.
 func (r *role) whenAtom(cond string) string {
 	n := &yaml.Node{Kind: yaml.ScalarNode, Value: cond}
-	for _, f := range []func(*yaml.Node) string{r.boolWhen, packagesWhen, distributionWhen, r.lengthWhen, r.definedWhen, r.versionWhen, r.objectWhen, r.typeWhen} {
+	for _, f := range []func(*yaml.Node) string{r.boolWhen, packagesWhen, distributionWhen, r.lengthWhen, r.definedWhen, r.versionWhen, r.intWhen, r.objectWhen, r.typeWhen} {
 		if e := f(n); e != "" {
 			return e
 		}
@@ -402,3 +402,32 @@ func (r *role) typeWhen(n *yaml.Node) string {
 
 // versionUseRe finds the defaults versionWhen compares.
 var versionUseRe = regexp.MustCompile(`split\("\.", var\.([A-Za-z_][A-Za-z0-9_]*)\)`)
+
+// intCompare is x | int, or x.split('.')[0] | int, the left side in
+// parentheses or not, compared with a whole number.
+var intCompare = regexp.MustCompile(`^(\()?([A-Za-z_][A-Za-z0-9_]*)(?:\.split\((?:'([^'\\]+)'|"([^"\\]+)")\)\[0\])? ?\| ?int(\))? ?(==|!=|<=|>=|<|>) ?(-?[0-9]{1,15})$`)
+
+// intWhen is a text default read as a whole number by Jinja's int filter,
+// whole or the part before the first separator, as roles test a major
+// version: solr_version.split('.')[0]|int >= 5. do_int (jinja2/filters.py)
+// is int(s), else int(float(s)), else 0; HCL's tonumber, cut toward zero,
+// with 0 where it fails, is that for what a version holds. [0] is always
+// there after a split, so the try hides no IndexError Ansible would stop on.
+// shortcut: Python also takes "1_000" and turns "inf" to 0 where tonumber
+// differs; widen if a role's default ever holds such a thing.
+func (r *role) intWhen(n *yaml.Node) string {
+	m := intCompare.FindStringSubmatch(n.Value)
+	if m == nil || (m[1] == "") != (m[5] == "") {
+		return ""
+	}
+	d := r.defaults[m[2]]
+	if d == nil || d.boolean || d.number || r.computed[m[2]] != "" {
+		return ""
+	}
+	s := "var." + m[2]
+	if sep := m[3] + m[4]; sep != "" {
+		s = fmt.Sprintf(`split("%s", %s)[0]`, quoted(sep), s)
+	}
+	s = "trimspace(" + s + ")"
+	return fmt.Sprintf(`try(signum(tonumber(%s)) * floor(abs(tonumber(%s))), 0) %s %s`, s, s, m[6], m[7])
+}
