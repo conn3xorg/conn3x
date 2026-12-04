@@ -69,21 +69,21 @@ func TestDecryptRefuses(t *testing.T) {
 	src := string(read(t, "secrets.sops.yaml"))
 	key := ids(t, "test-key.txt")
 	for want, file := range map[string]string{
-		"isn't encrypted, though": strings.Replace(src, "db_password: ENC[", "db_password: x\nold: ENC[", 1),
-		"MAC doesn't match":       strings.Replace(src, "plain_unencrypted: visible", "plain_unencrypted: changed", 1),
-		"doesn't decrypt":         strings.Replace(src, "db_password:", "db_passwords:", 1),
-		"no sops block":           "a: 1\n",
-		"not YAML or JSON":        "a: [\n",
-		"a mapping at the top":    "- a\n- b\n",
-		"reading the sops block":  "a: 1\nsops: [1]\n",
-		"by comment":              "a: 1\nsops:\n  encrypted_comment_regex: secret\n",
-		"no age recipient":        "a: 1\nsops:\n  version: 3.13.3\n",
-		"only kms; Conn3x":        "a: 1\nsops:\n  kms:\n    - arn: arn:aws:kms:eu-west-1:111122223333:key/example\n  version: 3.13.3\n",
-		"only pgp; Conn3x":        "a: 1\nsops:\n  pgp:\n    - fp: 0000000000000000000000000000000000000000\n  version: 3.13.3\n",
-		"kms, azure_kv and pgp;":  "a: 1\nsops:\n  pgp:\n    - fp: 0000000000000000000000000000000000000000\n  kms:\n    - arn: example\n  azure_kv:\n    - vault_url: https://example.vault.azure.net\n  age: []\n  version: 3.13.3\n",
-		"uses key groups":         "a: 1\nsops:\n  key_groups:\n    - age:\n        - recipient: age1example\n  version: 3.13.3\n",
-		"isn't base64":            strings.Replace(src, "data:uhVp67886g==", "data:!!", 1),
-		"YAML alias":              strings.Replace(src, "plain_unencrypted: visible", "plain_unencrypted: &v visible\nalias_unencrypted: *v", 1),
+		"isn't encrypted, though":    strings.Replace(src, "db_password: ENC[", "db_password: x\nold: ENC[", 1),
+		"MAC doesn't match":          strings.Replace(src, "plain_unencrypted: visible", "plain_unencrypted: changed", 1),
+		"doesn't decrypt":            strings.Replace(src, "db_password:", "db_passwords:", 1),
+		"no sops block":              "a: 1\n",
+		"not YAML or JSON":           "a: [\n",
+		"a mapping at the top":       "- a\n- b\n",
+		"reading the sops block":     "a: 1\nsops: [1]\n",
+		"by comment":                 "a: 1\nsops:\n  encrypted_comment_regex: secret\n",
+		"no age recipient":           "a: 1\nsops:\n  version: 3.13.3\n",
+		"only gcp_kms; Conn3x":       "a: 1\nsops:\n  gcp_kms:\n    - resource_id: projects/p/locations/global/keyRings/r/cryptoKeys/k\n  version: 3.13.3\n",
+		"only pgp; Conn3x":           "a: 1\nsops:\n  pgp:\n    - fp: 0000000000000000000000000000000000000000\n  version: 3.13.3\n",
+		"gcp_kms, azure_kv and pgp;": "a: 1\nsops:\n  pgp:\n    - fp: 0000000000000000000000000000000000000000\n  gcp_kms:\n    - resource_id: example\n  azure_kv:\n    - vault_url: https://example.vault.azure.net\n  age: []\n  version: 3.13.3\n",
+		"uses key groups":            "a: 1\nsops:\n  key_groups:\n    - age:\n        - recipient: age1example\n  version: 3.13.3\n",
+		"isn't base64":               strings.Replace(src, "data:uhVp67886g==", "data:!!", 1),
+		"YAML alias":                 strings.Replace(src, "plain_unencrypted: visible", "plain_unencrypted: &v visible\nalias_unencrypted: *v", 1),
 	} {
 		if _, err := Decrypt([]byte(file), key); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("want %q, got %v", want, err)

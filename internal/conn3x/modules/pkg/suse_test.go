@@ -6,6 +6,8 @@ package pkg
 import (
 	"strings"
 	"testing"
+
+	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
 
 // zypper -x search's lines, as openSUSE Leap 15.6 prints them: one per
@@ -66,3 +68,21 @@ func TestSUSEApplyAndHold(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+// A latest read's metadata refresh is cut off after refreshLimit seconds
+// where the host has timeout, so a mirror that stalls can't hold the plan
+// (#1661, seen with zypper on Leap); apk's is bounded the same way.
+func TestLatestReadBoundsRefresh(t *testing.T) {
+	for family, want := range map[Family]string{
+		SUSE: "then timeout 120 zypper -n -q refresh; else zypper -n -q refresh; fi >/dev/null 2>&1; zypper -n -q -x search",
+		APK:  "then timeout 120 apk update -q; else apk update -q; fi >/dev/null 2>&1; apk list",
+	} {
+		h := &scriptedHost{answers: []answer{{"rpm -q", ssh.Result{ExitCode: 1}}, {"apk list", ok("")}, {"zypper", ok("")}}}
+		if _, err := Read(ctx, h, family, "tree", true); err != nil {
+			t.Fatalf("%s: %v", family, err)
+		}
+		if got := strings.Join(h.ran, "\n"); !strings.Contains(got, want) {
+			t.Errorf("%s ran:\n%s\nwant %s", family, got, want)
+		}
+	}
+}

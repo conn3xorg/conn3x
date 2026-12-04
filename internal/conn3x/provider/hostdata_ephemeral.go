@@ -25,7 +25,7 @@ func hostdataSchema() providers.Schema {
 			"dir":    {Type: cty.String, Required: true, Description: "The data directory, with hierarchy.yaml at its top, as for hostdata."},
 			"vars":   {Type: cty.DynamicPseudoType, Optional: true, Description: "What fills the layers' {placeholders}, as for hostdata: each a string or a list of strings."},
 			"values": {Type: cty.DynamicPseudoType, Computed: true, Sensitive: true, Description: "The merged values, by key. A value from an encrypted layer is a string, and its nested keys are joined with dots, such as db.password, as conn3x_secrets gives them."},
-			"from":   {Type: cty.Map(cty.String), Computed: true, Description: "For each key, the layer file it came from."},
+			"from":   {Type: cty.Map(cty.String), Computed: true, Description: "For each key, the layer file it came from, or for a key lookup_options merges, its files, highest priority first, joined by \", \"."},
 		},
 	}}
 }

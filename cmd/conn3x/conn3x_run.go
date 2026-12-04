@@ -4,21 +4,25 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	shellwords "github.com/mattn/go-shellwords"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
+	"gopkg.in/yaml.v3"
 
 	"github.com/opentofu/opentofu/internal/command"
 	"github.com/opentofu/opentofu/internal/configs"
@@ -33,11 +37,14 @@ import (
 
 type runOptions struct {
 	inventory, circuits, module, task, plan, args, user, keyFile, knownHosts, batchSize string
-	becomePasswordFile                                                                  string
-	port, forks, maxFailures                                                            int
+	becomePasswordFile, becomeUser                                                      string
+	port, forks, maxFailures, timeout, taskTimeout                                      int
 	become, check, json, listHosts                                                      bool
 	pattern                                                                             string
-	factFilter                                                                          []string // -m facts -a 'filter=...'
+	factFilter                                                                          []string                  // -m facts -a 'filter=...'
+	tmpl                                                                                map[string][]templatePart // -a's {{ name }}s, by argument
+	vaultPasswordFile                                                                   string
+	extraVars                                                                           []string // -e, in order
 }
 
 func runCommand() command.Command {
@@ -52,7 +59,7 @@ func runCommand() command.Command {
   conn3x run -i inventory.ini all -m package -a 'name=htop' -check
   conn3x run -circuits . web -a uptime
 
-Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, ansible_port, ansible_user and ansible_ssh_private_key_file, or the older ansible_ssh_host, ansible_ssh_port, ansible_ssh_user and ansible_private_key_file, and the group_vars and host_vars beside it. As with ansible -i, -i also takes a comma-separated list of hosts instead of a file, such as -i web1,web2, or -i web1, for one host, where web1:2222 or [2001:db8::1]:2222 also gives the port; -user, -port and -private-key-file then give the rest of the connection. Or, with -circuits DIR, from the circuits in DIR's .tf, .tofu and .circuit.hcl files: each circuit is a group named after it, and its hosts keep its ssh settings and their own host objects', written out in full. The pattern is -limit's: names and globs split by "," or ":", "!" to leave out, "&" to narrow, "~" for a regular expression, and it matches group names as well as host names, except a "=" term, which is one host by its exact name. -list-hosts prints the hosts it matches, as ansible --list-hosts does, and connects to none of them.
+Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, ansible_port, ansible_user and ansible_ssh_private_key_file, or the older ansible_ssh_host, ansible_ssh_port, ansible_ssh_user and ansible_private_key_file, and the group_vars and host_vars beside it. An INI host pattern ending in a colon is invalid. For an IPv6 address ending in ::, give a bracketed address and port, such as [2001:db8::]:2222. As with ansible -i, -i also takes a comma-separated list of hosts instead of a file, such as -i web1,web2, or -i web1, for one host, where web1:2222 or [2001:db8::1]:2222 also gives the port; -user, -port and -private-key-file then give the rest of the connection. Or, with -circuits DIR, from the circuits in DIR's .tf, .tofu and .circuit.hcl files: each circuit is a group named after it, and its hosts keep its ssh settings and their own host objects', written out in full. The pattern is -limit's: names and globs split by "," or ":", "!" to leave out, "&" to narrow, "~" for a regular expression, and it matches group names as well as host names, except a "=" term, which is one host by its exact name. -list-hosts prints the hosts it matches, as ansible --list-hosts does, and connects to none of them.
 
 Conn3x reports YAML syntax errors in extensionless inventories whose opening syntax identifies YAML.
 
@@ -91,11 +98,11 @@ A step's arguments can use param.NAME, host.name and host.vars, the inventory's 
     }
   }
 
-Each host is checked against known_hosts, as a plan checks it. Exits 0 when every host succeeded, 2 when any failed, and 1 on errors before any host ran.`,
+Each host is checked against known_hosts, as a plan checks it. Exits 0 when every host succeeded, 2 when any failed, 4 when any couldn't be connected to or logged in to, which it reports as unreachable, as ansible does, and 1 on errors before any host ran.`,
 	}
 	c.CommandLine.PositionalArg(&o.pattern, "PATTERN", true)
 	c.UsageOverride.Usage = "conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -a <COMMAND>\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -m <MODULE> -a <NAME=VALUE ...>\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -task <FILE> [-a <NAME=VALUE ...>]\n       conn3x [global options] run -i <INVENTORY> [options] <PATTERN> -plan <FILE> [-a <NAME=VALUE ...>]\n       conn3x [global options] run -circuits <DIR> [options] <PATTERN> ..."
-	c.CommandLine.StringVar(&o.inventory, "i", "", "Inventory file (INI, YAML or JSON) to take hosts from, or a comma-separated list of hosts, such as web1,web2, web1:2222, or web1, for one.")
+	c.CommandLine.StringVar(&o.inventory, "i", "", "Inventory file (INI, YAML or JSON), or a directory of them, to take hosts from, or a comma-separated list of hosts, such as web1,web2, web1:2222, or web1, for one.")
 	c.CommandLine.StringVar(&o.inventory, "inventory", "", "Same as -i.")
 	c.CommandLine.StringVar(&o.circuits, "circuits", "", "Directory whose circuits to take hosts from, instead of an inventory: each circuit is a group of its hosts, with its ssh settings.")
 	c.CommandLine.StringVar(&o.module, "m", "", "Module to run, such as service or package. Without it, -a is a command.")
@@ -104,10 +111,16 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.args, "a", "", "The command, or the module's arguments as NAME=VALUE.")
 	c.CommandLine.StringVar(&o.user, "user", "", "User to log in as, where the inventory doesn't set ansible_user.")
 	c.CommandLine.IntVar(&o.port, "port", 0, "SSH port, where the inventory doesn't set ansible_port. Defaults to 22.")
+	c.CommandLine.IntVar(&o.taskTimeout, "task-timeout", 0, "Seconds a host's command, module or task may run before that host fails, as ansible --task-timeout. 0, the default, means no limit.")
+	c.CommandLine.IntVar(&o.timeout, "timeout", 0, "Seconds to keep trying a host that isn't answering, where the inventory doesn't set ansible_ssh_timeout. Defaults to 10, or with -circuits to the circuit's own timeout.")
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
+	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command as this user, through runuser, where the inventory doesn't set ansible_become_user. Implies -become. Not yet with -m, -task or -plan.")
 	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
+	c.CommandLine.StringArrayVar(&o.extraVars, "e", nil, "A variable for every host, above what the inventory sets, as NAME=VALUE, @FILE of YAML or JSON, or a JSON object. Repeat it for more; a later one wins.")
+	c.CommandLine.StringArrayVar(&o.extraVars, "extra-vars", nil, "Same as -e.")
+	c.CommandLine.StringVar(&o.vaultPasswordFile, "vault-password-file", "", "File holding the Ansible Vault password, to decrypt the inventory's encrypted vars files and !vault values. Defaults to $ANSIBLE_VAULT_PASSWORD_FILE.")
 	c.CommandLine.BoolVar(&o.check, "check", false, "Say what would change, and change nothing.")
 	c.CommandLine.BoolVar(&o.json, "json", false, "Print one JSON object per host instead of lines for people.")
 	c.CommandLine.BoolVar(&o.listHosts, "list-hosts", false, "Print the hosts the pattern matches, or with -plan each run's hosts, and run nothing. With -json, a JSON array of names.")
@@ -133,9 +146,11 @@ var ansibleRunFlags = map[string]string{
 	"C":                "-check",
 	"f":                "-forks",
 	"u":                "-user",
+	"T":                "-timeout",
 	"private-key":      "-private-key-file",
 	"key-file":         "-private-key-file",
 	"become-pass-file": "-become-password-file",
+	"vault-pass-file":  "-vault-password-file",
 }
 
 // runFlagHint says which conn3x run flag does the job of an ansible flag
@@ -146,6 +161,8 @@ func runFlagHint(name string) string {
 		dashes = "-"
 	}
 	switch name {
+	case "J", "ask-vault-pass", "ask-vault-password":
+		return fmt.Sprintf("conn3x run has no %s%s: it reads the vault password from a file, with -vault-password-file.", dashes, name)
 	case "K", "ask-become-pass":
 		return fmt.Sprintf("conn3x run has no %s%s: it reads sudo's password from a file, with -become-password-file.", dashes, name)
 	case "l", "limit":
@@ -167,13 +184,22 @@ func checkRunFlags(o runOptions) error {
 	if o.port < 0 || o.port > 65535 {
 		return errors.New("-port must be between 1 and 65535")
 	}
+	if o.timeout < 0 {
+		return errors.New("-timeout must be at least 1 second")
+	}
+	if o.taskTimeout < 0 {
+		return errors.New("-task-timeout must be 0, for no limit, or more")
+	}
+	if o.becomeUser != "" && !o.commandOnly() {
+		return errors.New("-become-user runs -a's command as another user, and doesn't apply to -m, -task or -plan yet")
+	}
 	return nil
 }
 
 type runHost struct {
 	name    string
 	ssh     map[string]cty.Value
-	status  string // ok, changed, failed
+	status  string // ok, changed, would change, failed, unreachable, skipped
 	message string
 	result  provider.RunResult
 	vars    map[string]string
@@ -277,6 +303,9 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		if typ, args, err = serviceAction(module, typ, args); err != nil {
 			return fail("%s", err)
 		}
+		if o.tmpl, err = templatedArgs(args); err != nil {
+			return fail("%s", err)
+		}
 	}
 
 	var inv *ansible.Inventory
@@ -303,10 +332,18 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		}
 		source = "the hosts " + strings.Join(names, ", ")
 	} else {
-		inv, err = ansible.ReadInventory(o.inventory)
+		var pass []byte
+		if pass, err = vaultPassword(o.vaultPasswordFile); err == nil {
+			inv, err = ansible.ReadInventoryWithVaultPassword(o.inventory, pass)
+		}
 	}
 	if err != nil {
 		return fail("%s", err)
+	}
+	// As inline !vault values are, a vars file encrypted whole is left
+	// unset, so a listing, or a run that doesn't need it, still works (#1641).
+	for _, f := range inv.VaultFiles() {
+		fmt.Fprintf(stderr, "Warning: %s is encrypted with Ansible Vault, so its variables are left unset; give its password with -vault-password-file.\n", f)
 	}
 	groups := map[string][]string{}
 	for _, g := range inv.GroupNames() {
@@ -320,21 +357,38 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		}
 		return inv.Ordered(g)
 	})
+	// -e sits above everything the inventory sets, as Ansible's extra vars
+	// do, so it can log in as someone else for one run (#1746).
+	extra, err := extraVars(o.extraVars)
+	if err != nil {
+		return fail("%s", err)
+	}
 	all := inv.Group("all")
+	hostVars := func(h string) map[string]string {
+		v := maps.Clone(all.Vars(h))
+		if v == nil {
+			v = map[string]string{}
+		}
+		maps.Copy(v, extra)
+		return v
+	}
 	for _, h := range all.Names() {
-		if _, err := proxyCommandOf(all.Vars(h)); err != nil {
+		if _, err := proxyCommandOf(hostVars(h)); err != nil {
 			return fail("host %s: %s", h, err)
 		}
 		// -become decides for every host, so the inventory's setting doesn't matter.
-		b, err := becomeOf(all.Vars(h))
-		if err != nil && !o.become {
+		b, err := becomeOf(hostVars(h))
+		if err != nil && !o.become && o.becomeUser == "" {
 			return fail("host %s: %s", h, err)
 		}
-		conn, err := connectionOf(all.Vars(h))
+		conn, err := connectionOf(hostVars(h))
 		if err != nil {
 			return fail("host %s: %s", h, err)
 		}
-		if conn == "controller" && (b || o.become) {
+		if u := o.becomeUserOf(hostVars(h)); u != "" && !o.commandOnly() {
+			return fail("host %s: ansible_become_user is %s, but conn3x run runs -m, -task and -plan as root only; -a's command can run as %s", h, u, u)
+		}
+		if conn == "controller" && (b || o.become || o.becomeUser != "") {
 			return fail("host %s uses ansible_connection=local, which conn3x run runs as you, on this machine, so it can't become root; leave it out of the pattern, or give it an address and a user", h)
 		}
 	}
@@ -344,7 +398,7 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		var hosts []*runHost
 		for _, h := range inv.Ordered("all") {
 			if pattern.MatchIn(h, groups[h]) && (p == nil || p.MatchIn(h, groups[h])) {
-				hosts = append(hosts, &runHost{name: h, ssh: o.sshFor(h, all.Vars(h)), vars: all.Vars(h)})
+				hosts = append(hosts, &runHost{name: h, ssh: o.sshFor(h, hostVars(h)), vars: hostVars(h)})
 			}
 		}
 		return hosts
@@ -354,6 +408,17 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		return o.runPlanOn(ctx, plan, params, inv, hostsFor, stdout, stderr)
 	}
 	hosts := hostsFor(nil)
+	// As ansible does, a pattern that's exactly localhost, 127.0.0.1 or ::1
+	// and matches no host runs on a made-up host of that name on this
+	// machine, outside all (ansible-core's inventory, C.LOCALHOST) (#1747).
+	if len(hosts) == 0 && slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, o.pattern) {
+		if o.become || o.becomeUser != "" {
+			return fail("%s runs as you, on this machine, so it can't become root; leave out -become and -become-user", o.pattern)
+		}
+		vars := map[string]string{"ansible_connection": "local"}
+		maps.Copy(vars, extra)
+		hosts = []*runHost{{name: o.pattern, ssh: o.sshFor(o.pattern, vars), vars: vars}}
+	}
 	if o.listHosts {
 		return o.listHostsOf(stdout, hosts)
 	}
@@ -361,7 +426,7 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		return fail("%q matches no host in %s", o.pattern, source)
 	}
 	if name := hostWithoutUser(hosts); name != "" {
-		return fail("host %s has no user to log in as: set ansible_user in the inventory, or pass -user", name)
+		return fail("%s", noUser(name, inv.VaultFiles()))
 	}
 	o.runOn(ctx, hosts, task, params, typ, args)
 	return o.report(stdout, "", hosts, task != nil)
@@ -384,7 +449,7 @@ func (o runOptions) runOn(ctx context.Context, hosts []*runHost, task *runTask, 
 		}
 		o.runBatch(ctx, batch, task, params, typ, args)
 		for _, h := range batch {
-			if h.status == "failed" {
+			if h.status == "failed" || h.status == "unreachable" {
 				failed++
 			}
 		}
@@ -414,6 +479,30 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			// A host that can't be connected to or logged in to is
+			// unreachable, as Ansible says, rather than failed (#1639).
+			if err := provider.Reach(ctx, h.ssh); err != nil {
+				h.status, h.message = "unreachable", err.Error()
+				return
+			}
+			// -task-timeout limits the work on the host, not the connecting,
+			// which -timeout covers. A host that runs out fails, keeping
+			// whatever output came back (#1750).
+			ctx := ctx
+			if o.taskTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, time.Duration(o.taskTimeout)*time.Second)
+				defer cancel()
+				defer func() {
+					if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+						unit := "seconds"
+						if o.taskTimeout == 1 {
+							unit = "second"
+						}
+						h.status, h.message = "failed", fmt.Sprintf("timed out after %d %s", o.taskTimeout, unit)
+					}
+				}()
+			}
 			if task != nil {
 				h.status, h.steps = runTaskOn(ctx, task, params, h.name, h.vars, h.ssh, o.check)
 				return
@@ -428,7 +517,17 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 				h.status, h.facts = "ok", hostFacts(state, o.factFilter)
 				return
 			}
-			res, err := provider.RunOnce(ctx, typ, args, h.ssh, o.check)
+			hostArgs := args
+			if u := o.becomeUserOf(h.vars); u != "" {
+				hostArgs = maps.Clone(args)
+				hostArgs["user"] = cty.StringVal(u)
+			}
+			hostArgs, err := argsFor(hostArgs, o.tmpl, h.name, h.vars)
+			if err != nil {
+				h.status, h.message = "failed", err.Error()
+				return
+			}
+			res, err := provider.RunOnce(ctx, typ, hostArgs, h.ssh, o.check)
 			h.result = res
 			switch {
 			case err != nil:
@@ -445,13 +544,17 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 	wg.Wait()
 }
 
-// report prints each host's outcome, and returns 2 when any failed. run
+// report prints each host's outcome, and returns 4 when any was
+// unreachable, else 2 when any failed or was skipped, as ansible does. run
 // names the plan's run the hosts belong to, if any.
 func (o runOptions) report(stdout io.Writer, run string, hosts []*runHost, isTask bool) int {
 	code := 0
 	for _, h := range hosts {
-		if h.status == "failed" || h.status == "skipped" {
-			code = 2
+		switch h.status {
+		case "unreachable":
+			code = 4
+		case "failed", "skipped":
+			code = max(code, 2)
 		}
 		if o.json {
 			obj := map[string]any{"host": h.name, "status": h.status, "error": h.message, "stdout": h.result.Stdout, "stderr": h.result.Stderr}
@@ -594,6 +697,42 @@ func hostWithoutUser(hosts []*runHost) string {
 	return ""
 }
 
+// noUser says a host has no user to log in as, and where an encrypted
+// vars file might have set one.
+func noUser(host string, vaultFiles []string) string {
+	msg := "host " + host + " has no user to log in as: set ansible_user in the inventory, or pass -user"
+	if len(vaultFiles) > 0 {
+		msg += "; " + strings.Join(vaultFiles, ", ") + " may set it, but it's encrypted with Ansible Vault: give its password with -vault-password-file"
+	}
+	return msg
+}
+
+// vaultPassword reads the Ansible Vault password from file, or from
+// $ANSIBLE_VAULT_PASSWORD_FILE when file is "", as Ansible's
+// FileVaultSecret reads one: the whole file, whitespace trimmed from both
+// ends, and not empty. nil when neither is set. Ansible runs an executable
+// file as a script to get the password; run refuses one rather than run it.
+func vaultPassword(file string) ([]byte, error) {
+	if file == "" {
+		file = os.Getenv("ANSIBLE_VAULT_PASSWORD_FILE")
+	}
+	if file == "" {
+		return nil, nil
+	}
+	if st, err := os.Stat(file); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+		return nil, fmt.Errorf("vault password file %s is executable, which Ansible runs as a script; conn3x run reads the password from a plain file instead", file)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("vault password file: %w", err)
+	}
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 {
+		return nil, fmt.Errorf("vault password file %s is empty", file)
+	}
+	return b, nil
+}
+
 // sshFor is a host's ssh block: the inventory's settings for it, then the
 // flags.
 func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.Value {
@@ -621,7 +760,7 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 		if _, ok := ssh["user"]; !ok && o.user != "" {
 			ssh["user"] = cty.StringVal(o.user)
 		}
-		if b, _ := becomeOf(vars); b || o.become {
+		if b, _ := becomeOf(vars); b || o.become || o.becomeUser != "" {
 			ssh["become"] = cty.True
 		}
 		return ssh
@@ -650,6 +789,20 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 			ssh[key] = cty.StringVal(v)
 		}
 	}
+	// How long to keep trying a host that isn't answering. The ssh block's
+	// 3m suits a server that's still booting, not an ad-hoc run where one
+	// dead host held up the report (#1639), so run's own default is
+	// Ansible's 10 seconds. A circuit's timeout, or its 3m, still holds
+	// under -circuits unless -timeout is given.
+	if _, ok := ssh["timeout"]; !ok {
+		if t, err := strconv.Atoi(lastVar(vars, "ansible_ssh_timeout")); err == nil && t > 0 {
+			ssh["timeout"] = cty.StringVal(strconv.Itoa(t) + "s")
+		} else if o.timeout > 0 {
+			ssh["timeout"] = cty.StringVal(strconv.Itoa(o.timeout) + "s")
+		} else if o.circuits == "" {
+			ssh["timeout"] = cty.StringVal("10s")
+		}
+	}
 	if args, _ := proxyCommandOf(vars); len(args) > 0 {
 		words := make([]cty.Value, len(args))
 		for i, a := range args {
@@ -665,7 +818,7 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	} else if o.port != 0 {
 		ssh["port"] = cty.NumberIntVal(int64(o.port))
 	}
-	if o.become {
+	if o.become || o.becomeUser != "" {
 		ssh["become"] = cty.True
 	}
 	if o.becomePasswordFile != "" {
@@ -691,8 +844,8 @@ func lastVar(vars map[string]string, names ...string) string {
 // becomeOf reports whether a host's commands run as root: -circuits'
 // conn3x_ssh_become, or the inventory's ansible_become, which takes
 // Ansible's true values. Become goes to root with sudo only, so another
-// ansible_become_user or ansible_become_method is an error rather than a
-// run as the wrong user, or sudo's own refusal on a host without it.
+// ansible_become_method is an error rather than sudo's own refusal on a
+// host without it. ansible_become_user is becomeUserOf's.
 func becomeOf(vars map[string]string) (bool, error) {
 	if vars["conn3x_ssh_become"] == "true" {
 		return true, nil
@@ -706,14 +859,32 @@ func becomeOf(vars map[string]string) (bool, error) {
 		// it as false would run as the login user without a word.
 		return false, fmt.Errorf("ansible_become is %q, which isn't true or false; conn3x run doesn't evaluate templates, so set it to true or false, or pass -become", v)
 	}
-	if u := vars["ansible_become_user"]; u != "" && u != "root" {
-		return false, fmt.Errorf("ansible_become_user is %s, but conn3x run only becomes root", u)
-	}
 	if m := vars["ansible_become_method"]; m != "" && m != "sudo" {
 		return false, fmt.Errorf("ansible_become_method is %s, but conn3x run becomes root with sudo", m)
 	}
 	return true, nil
 }
+
+// becomeUserOf is the user a host's command runs as once it becomes root,
+// "" for root itself: the inventory's ansible_become_user, which beats
+// -become-user as Ansible's vars beat its flags. As in Ansible, it only
+// counts on a host that becomes.
+func (o runOptions) becomeUserOf(vars map[string]string) string {
+	if b, _ := becomeOf(vars); !b && !o.become && o.becomeUser == "" {
+		return ""
+	}
+	u := lastVar(vars, "ansible_become_user")
+	if u == "" {
+		u = o.becomeUser
+	}
+	if u == "root" {
+		return ""
+	}
+	return u
+}
+
+// commandOnly is a run of -a's command, with no -m, -task or -plan.
+func (o runOptions) commandOnly() bool { return o.module == "" && o.task == "" && o.plan == "" }
 
 // proxyCommandOf is a host's proxy command: the list -circuits carries
 // over, or the ProxyCommand in Ansible's ssh args variables, which is how
@@ -884,7 +1055,8 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 	if asCommand {
 		return map[string]cty.Value{"command": cty.StringVal(raw)}, nil
 	}
-	words, err := shellwords.Parse(raw)
+	// A {{ name }} with spaces inside is one word, as Ansible splits -a.
+	words, err := shellwords.Parse(tightNames.ReplaceAllStringFunc(raw, tighten))
 	if err != nil {
 		return nil, fmt.Errorf("-a: %w", err)
 	}
@@ -927,6 +1099,63 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 			return nil, fmt.Errorf("-a: %s: %w", name, err)
 		}
 		out[name] = v
+	}
+	return out, nil
+}
+
+// extraVars reads -e as Ansible's load_extra_vars does: @FILE for a YAML or
+// JSON file, a value starting with { or [ as YAML, else NAME=VALUE pairs
+// split as a shell would; later ones win. Each value must be a single
+// value, since a host's variables here are text.
+func extraVars(opts []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, opt := range opts {
+		if opt == "" {
+			continue
+		}
+		var src []byte
+		switch {
+		case strings.HasPrefix(opt, "@"):
+			b, err := os.ReadFile(opt[1:])
+			if err != nil {
+				return nil, fmt.Errorf("-e: %w", err)
+			}
+			src = b
+		case opt[0] == '/' || opt[0] == '.':
+			return nil, fmt.Errorf("-e %s: a file of variables starts with @, as in -e @%s", opt, opt)
+		case opt[0] == '{' || opt[0] == '[':
+			src = []byte(opt)
+		default:
+			words, err := shellwords.Parse(opt)
+			if err != nil {
+				return nil, fmt.Errorf("-e: %w", err)
+			}
+			for _, w := range words {
+				k, v, ok := strings.Cut(w, "=")
+				if !ok || k == "" {
+					return nil, fmt.Errorf("-e: %q isn't NAME=VALUE", w)
+				}
+				out[k] = v
+			}
+			continue
+		}
+		var doc yaml.Node
+		if err := yaml.Unmarshal(src, &doc); err != nil {
+			return nil, fmt.Errorf("-e %s: %w", opt, err)
+		}
+		if len(doc.Content) == 0 {
+			continue
+		}
+		if doc.Content[0].Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("-e %s: isn't a mapping of variables", opt)
+		}
+		m := doc.Content[0].Content
+		for i := 0; i+1 < len(m); i += 2 {
+			if m[i+1].Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("-e %s: %s isn't a single value; conn3x run takes text, numbers and true or false", opt, m[i].Value)
+			}
+			out[m[i].Value] = m[i+1].Value
+		}
 	}
 	return out, nil
 }

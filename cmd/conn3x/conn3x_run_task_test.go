@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +24,9 @@ func TestLoadTask(t *testing.T) {
 			t.Fatal(err)
 		}
 		return p
+	}
+	if _, err := loadTask(filepath.Join(t.TempDir(), "missing.task.hcl")); !errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), "<nil>") {
+		t.Errorf("missing task file: err = %v, want fs.ErrNotExist and no <nil>", err)
 	}
 	task, err := loadTask(write(`task "deploy" {
   description = "Ships it."

@@ -1,0 +1,18 @@
+module "probegap" {
+  source = "./circuit-probegap"
+
+  hosts = {
+{{- if .RHPort}}
+    rh  = { address = "127.0.0.1", port = {{.RHPort}} }
+    deb = { address = "127.0.0.1", port = {{.DebPort}} }
+{{- end}}
+{{- if .UbPort}}
+    ub  = { address = "127.0.0.1", port = {{.UbPort}} }
+{{- end}}
+  }
+{{- range $k, $v := .Vars}}
+  {{$k}} = "{{$v}}"
+{{- end}}
+  ssh_private_key_file = "{{.Key}}"
+  ssh_known_hosts_file = "{{.KnownHosts}}"
+}

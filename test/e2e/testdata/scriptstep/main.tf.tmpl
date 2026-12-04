@@ -1,0 +1,18 @@
+circuit "env" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  step "mode" {
+    script {
+      source      = "${path.module}/kv.py"
+      interpreter = ["python3"]
+      args        = { path = "/etc/app.env", key = "MODE", value = "prod" }
+    }
+  }
+}

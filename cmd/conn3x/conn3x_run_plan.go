@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 
 	"github.com/hashicorp/hcl/v2"
@@ -55,7 +56,11 @@ var planRunSchema = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{
 // loadPlan reads the one plan in path, and the task files its runs name,
 // relative to it.
 func loadPlan(path string) (*taskPlan, error) {
-	f, diags := hclparse.NewParser().ParseHCLFile(path)
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("plan file: %w", err)
+	}
+	f, diags := hclparse.NewParser().ParseHCL(src, path)
 	if diags.HasErrors() {
 		return nil, diags
 	}
@@ -73,7 +78,6 @@ func loadPlan(path string) (*taskPlan, error) {
 		return nil, diags
 	}
 	seen := map[string]bool{}
-	var err error
 	for _, b := range body.Blocks {
 		name := b.Labels[0]
 		if b.Type == "param" {
@@ -176,7 +180,7 @@ func (o runOptions) runPlanOn(ctx context.Context, plan *taskPlan, params cty.Va
 	}
 	for _, s := range steps {
 		if name := hostWithoutUser(s.hosts); name != "" {
-			return fail("run %s: host %s has no user to log in as: set ansible_user in the inventory, or pass -user", s.run.name, name)
+			return fail("run %s: %s", s.run.name, noUser(name, inv.VaultFiles()))
 		}
 	}
 
@@ -199,7 +203,8 @@ func (o runOptions) runPlanOn(ctx context.Context, plan *taskPlan, params cty.Va
 		}
 		o.runOn(ctx, s.hosts, s.run.task, s.params, "", nil)
 		done[s.run.name] = runOutputs(s.hosts)
-		if o.report(stdout, s.run.name, s.hosts, true) == 0 {
+		code := o.report(stdout, s.run.name, s.hosts, true)
+		if code == 0 {
 			continue
 		}
 		for _, rest := range steps[i+1:] {
@@ -210,7 +215,7 @@ func (o runOptions) runPlanOn(ctx context.Context, plan *taskPlan, params cty.Va
 			}
 			fmt.Fprintln(stdout, termsafe.Escape(fmt.Sprintf("== %s: skipped, since %s failed", rest.run.name, s.run.name)))
 		}
-		return 2
+		return code
 	}
 	return 0
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -49,7 +50,11 @@ var taskSchema = &hcl.BodySchema{
 
 // loadTask reads the one task in path.
 func loadTask(path string) (*runTask, error) {
-	f, diags := hclparse.NewParser().ParseHCLFile(path)
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("task file: %w", err)
+	}
+	f, diags := hclparse.NewParser().ParseHCL(src, path)
 	if diags.HasErrors() {
 		return nil, diags
 	}
@@ -68,7 +73,6 @@ func loadTask(path string) (*runTask, error) {
 	}
 	modules := configs.Conn3xStepModules()
 	seen := map[string]bool{}
-	var err error
 	for _, b := range body.Blocks {
 		name := b.Labels[0]
 		switch b.Type {

@@ -30,6 +30,8 @@ type Inventory struct {
 	dirGroupVars map[string]map[string]string
 	dirHostVars  map[string]map[string]string
 	order        []string // hosts in the order the file first names them
+	vaultFiles   []string // group_vars and host_vars files encrypted whole, left unread
+	vaultPass    []byte   // decrypts Ansible Vault data, when set
 }
 
 type groupDef struct {
@@ -38,28 +40,131 @@ type groupDef struct {
 	vars     map[string]string
 }
 
-// ReadInventory reads an INI, YAML or JSON inventory file.
+// ReadInventory reads an INI, YAML or JSON inventory file, or a directory
+// of them, as ansible -i reads one: every file in it and in the
+// directories under it, in name order, adds to one inventory, so a group
+// two files name gets the hosts, children and vars of both. As Ansible's
+// inventory manager does, it passes over hidden names, group_vars,
+// host_vars and vars_plugins, and names ending in one of
+// INVENTORY_IGNORE_EXTS' defaults. group_vars/ and host_vars/ are read
+// from beside a file, or from inside a directory.
 // INI section headers can include a trailing # comment.
 // Files with no extension use YAML if the document starts with a mapping.
 // A recognizable YAML header also preserves syntax errors in malformed files.
 func ReadInventory(path string) (*Inventory, error) {
-	src, err := os.ReadFile(path)
+	return ReadInventoryWithVaultPassword(path, nil)
+}
+
+// ReadInventoryWithVaultPassword is ReadInventory with a password for
+// Ansible Vault: vars files and inventory files encrypted whole, and
+// inline !vault values, are decrypted with it rather than left unset.
+// A wrong password is an error that names the file (#1641).
+func ReadInventoryWithVaultPassword(path string, password []byte) (*Inventory, error) {
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
+	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}, vaultPass: password}
+	dir := filepath.Dir(path)
+	if info.IsDir() {
+		dir = path
+		err = inv.readDir(path, map[string]bool{})
+	} else {
+		err = inv.readFile(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// depth follows children up to their parents, so a loop would never end.
+	for name := range inv.groups {
+		if inv.descends(name, name, map[string]bool{}) {
+			return nil, fmt.Errorf("%s: group %q is a child of itself", path, name)
+		}
+	}
+	if inv.dirGroupVars, err = inv.readVarsDir(filepath.Join(dir, "group_vars")); err != nil {
+		return nil, err
+	}
+	if inv.dirHostVars, err = inv.readVarsDir(filepath.Join(dir, "host_vars")); err != nil {
+		return nil, err
+	}
+	return inv, nil
+}
+
+// inventoryIgnoredExts are ansible-core 2.21's INVENTORY_IGNORE_EXTS
+// defaults: REJECT_EXTS, then .orig, .cfg and .retry.
+var inventoryIgnoredExts = []string{".pyc", ".pyo", ".swp", ".bak", "~", ".rpm", ".md", ".txt", ".rst", ".orig", ".cfg", ".retry"}
+
+// readDir reads each inventory file under dir into inv, as Ansible's
+// inventory manager walks a directory source: sorted, recursing, following
+// links as os.path.isdir does, and passing over what it always ignores.
+// seen holds the real paths of the directories read so far, so a link back
+// up the tree is read once rather than forever.
+func (inv *Inventory) readDir(dir string, seen map[string]bool) error {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	if seen[real] {
+		return nil
+	}
+	seen[real] = true
+	entries, err := os.ReadDir(dir) // sorted by name, as Ansible sorts
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") || name == "group_vars" || name == "host_vars" || name == "vars_plugins" ||
+			slices.ContainsFunc(inventoryIgnoredExts, func(ext string) bool { return strings.HasSuffix(name, ext) }) {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		isDir := e.IsDir()
+		if e.Type()&os.ModeSymlink != 0 {
+			// A linked shared directory, such as inv/prod/common -> ../common.
+			if st, err := os.Stat(p); err == nil {
+				isDir = st.IsDir()
+			}
+		}
+		if isDir {
+			err = inv.readDir(p, seen)
+		} else {
+			err = inv.readFile(p)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readFile reads one inventory file into inv.
+func (inv *Inventory) readFile(path string) error {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if isVault(src) {
+		// Ansible reads an inventory file encrypted whole, given the password.
+		if inv.vaultPass == nil {
+			return fmt.Errorf("%s is encrypted with Ansible Vault; give its password with -vault-password-file", path)
+		}
+		if src, err = DecryptVault(src, inv.vaultPass); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	}
 	// An INI file doesn't go through parse, so the NUL check is repeated here.
 	if strings.Contains(string(src), "\x00") {
-		return nil, fmt.Errorf("%s has a NUL byte, which the converter doesn't accept anywhere in a file it reads", path)
+		return fmt.Errorf("%s has a NUL byte, which the converter doesn't accept anywhere in a file it reads", path)
 	}
 	if !norm.NFC.IsNormalString(string(src)) {
-		return nil, fmt.Errorf("%s %s", path, notNFC)
+		return fmt.Errorf("%s %s", path, notNFC)
 	}
-	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}}
 	ext := filepath.Ext(path)
 	switch ext {
 	case "", ".yml", ".yaml", ".json":
 		var doc yaml.Node
-		err = parse(src, &doc)
+		err = inv.parse(src, &doc)
 		// Keep YAML errors when the root or the first group header identifies YAML.
 		if ext == "" && (len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode) &&
 			(err == nil || !startsYAMLMapping(src)) {
@@ -71,22 +176,15 @@ func ReadInventory(path string) (*Inventory, error) {
 		err = inv.readINI(string(src))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	// depth follows children up to their parents, so a loop would never end.
-	for name := range inv.groups {
-		if inv.descends(name, name, map[string]bool{}) {
-			return nil, fmt.Errorf("%s: group %q is a child of itself", path, name)
+		// Ansible runs an executable file as an inventory script, and only
+		// reads it as INI or YAML when that fails. Conn3x doesn't run it, so
+		// say why a script didn't read rather than only how it didn't parse.
+		if st, serr := os.Stat(path); strings.HasPrefix(string(src), "#!") || (serr == nil && st.Mode()&0o111 != 0) {
+			return fmt.Errorf("%s looks like an executable inventory script, which Conn3x can't run; list the hosts in an INI or YAML file instead (reading it as one: %w)", path, err)
 		}
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	dir := filepath.Dir(path)
-	if inv.dirGroupVars, err = readVarsDir(filepath.Join(dir, "group_vars")); err != nil {
-		return nil, err
-	}
-	if inv.dirHostVars, err = readVarsDir(filepath.Join(dir, "host_vars")); err != nil {
-		return nil, err
-	}
-	return inv, nil
+	return nil
 }
 
 // startsYAMLMapping recognizes opening syntax that identifies a YAML inventory.
@@ -125,9 +223,11 @@ func startsYAMLMapping(src []byte) bool {
 // for each name, a file called name, name.yml, name.yaml or name.json, or
 // every such file under a directory called name, in lexical order, later
 // files winning. Only plain values are kept: a list or a map isn't, and
-// neither is a value encrypted with Ansible Vault, which a whole encrypted
-// file stops on.
-func readVarsDir(dir string) (map[string]map[string]string, error) {
+// neither is a value encrypted with Ansible Vault. A whole encrypted file
+// is passed over too, as such a value is, and noted for VaultFiles: the
+// usual layout keeps one beside the plain vars, and it shouldn't stop a
+// listing, or a run that doesn't need its values (#1641).
+func (inv *Inventory) readVarsDir(dir string) (map[string]map[string]string, error) {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -145,11 +245,17 @@ func readVarsDir(dir string) (map[string]map[string]string, error) {
 		if err != nil {
 			return err
 		}
-		if strings.HasPrefix(string(src), "$ANSIBLE_VAULT") {
-			return fmt.Errorf("%s is encrypted with Ansible Vault, which Conn3x can't read", path)
+		if isVault(src) {
+			if inv.vaultPass == nil {
+				inv.vaultFiles = append(inv.vaultFiles, path)
+				return nil
+			}
+			if src, err = DecryptVault(src, inv.vaultPass); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
 		}
 		var doc yaml.Node
-		if err := parse(src, &doc); err != nil {
+		if err := inv.parse(src, &doc); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		if out[name] == nil {
@@ -189,6 +295,44 @@ func readVarsDir(dir string) (map[string]map[string]string, error) {
 	}
 	return out, nil
 }
+
+// isVault reports whether src is an Ansible Vault envelope.
+func isVault(src []byte) bool { return strings.HasPrefix(string(src), "$ANSIBLE_VAULT") }
+
+// parse is the converter's parse, but with a vault password it decrypts
+// each inline !vault value first, where parse would leave vaultMark.
+func (inv *Inventory) parse(src []byte, doc *yaml.Node) error {
+	if inv.vaultPass == nil {
+		return parse(src, doc)
+	}
+	if err := yaml.Unmarshal(src, doc); err != nil {
+		return err
+	}
+	if err := inv.decryptInline(doc); err != nil {
+		return err
+	}
+	return vet(doc)
+}
+
+func (inv *Inventory) decryptInline(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode && strings.HasPrefix(n.Tag, "!vault") {
+		plain, err := DecryptVault([]byte(n.Value), inv.vaultPass)
+		if err != nil {
+			return fmt.Errorf("line %d: !vault value: %w", n.Line, err)
+		}
+		n.Value, n.Tag = string(plain), "!!str"
+	}
+	for _, c := range n.Content {
+		if err := inv.decryptInline(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// VaultFiles are the group_vars and host_vars files encrypted whole with
+// Ansible Vault, whose values the inventory leaves unset.
+func (inv *Inventory) VaultFiles() []string { return inv.vaultFiles }
 
 // descends reports whether target is below name in the group tree.
 func (inv *Inventory) descends(name, target string, seen map[string]bool) bool {
@@ -410,6 +554,9 @@ func (inv *Inventory) readINI(src string) error {
 			if len(fields) == 0 {
 				continue
 			}
+			if strings.HasSuffix(strings.TrimSpace(fields[0]), ":") {
+				return fmt.Errorf("line %d: invalid host pattern %q supplied, ending in ':' is not allowed, this character is reserved to provide a port", n, fields[0])
+			}
 			vars := map[string]string{}
 			for _, kv := range fields[1:] {
 				k, v, ok := strings.Cut(kv, "=")
@@ -439,7 +586,14 @@ func (inv *Inventory) readINI(src string) error {
 func unquote(s string) string { return strings.Trim(s, `"'`) }
 
 func (inv *Inventory) readYAML(root *yaml.Node) error {
-	for name, g := range mapping(root) {
+	m := mapping(root)
+	// A plugin config, such as amazon.aws.aws_ec2's, is a program for
+	// Ansible to run, not hosts, so its keys would read as empty groups.
+	// Ansible's yaml plugin refuses one the same way.
+	if p := m["plugin"]; p != nil && p.Kind == yaml.ScalarNode && !slices.Contains([]string{"", "~", "null", "false", "0"}, p.Value) {
+		return fmt.Errorf("this is a config for the %s inventory plugin, not an inventory; Conn3x can't run inventory plugins, so list the hosts in an INI or YAML file instead", p.Value)
+	}
+	for name, g := range m {
 		if err := inv.yamlGroup(name, g); err != nil {
 			return err
 		}

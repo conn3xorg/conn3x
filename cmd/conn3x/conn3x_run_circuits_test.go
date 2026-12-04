@@ -4,6 +4,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"github.com/opentofu/opentofu/internal/configs"
 	"os"
 	"path/filepath"
@@ -193,8 +195,8 @@ func TestRunProxyCommand(t *testing.T) {
 	}
 }
 
-// ansible_become takes Ansible's true values, -become wins, and a become
-// user other than root is refused.
+// ansible_become takes Ansible's true values, and -become wins. A become
+// user other than root is becomeUserOf's (#1640).
 func TestRunAnsibleBecome(t *testing.T) {
 	for v, want := range map[string]bool{"true": true, "yes": true, "True": true, "1": true, "false": false, "no": false, "": false} {
 		got := (runOptions{}).sshFor("a", map[string]string{"ansible_become": v})["become"]
@@ -205,8 +207,8 @@ func TestRunAnsibleBecome(t *testing.T) {
 	if got := (runOptions{become: true}).sshFor("a", map[string]string{"ansible_become": "false"})["become"]; got != cty.True {
 		t.Errorf("-become with ansible_become=false: %#v", got)
 	}
-	if _, err := becomeOf(map[string]string{"ansible_become": "yes", "ansible_become_user": "postgres"}); err == nil {
-		t.Error("ansible_become_user=postgres was accepted")
+	if b, err := becomeOf(map[string]string{"ansible_become": "yes", "ansible_become_user": "postgres"}); err != nil || !b {
+		t.Errorf("ansible_become_user=postgres: %v, %v", b, err)
 	}
 	if b, err := becomeOf(map[string]string{"ansible_become": "yes", "ansible_become_user": "root"}); err != nil || !b {
 		t.Errorf("ansible_become_user=root: %v, %v", b, err)
@@ -260,5 +262,46 @@ func TestRunServiceAction(t *testing.T) {
 	}
 	if typ, _, _ := serviceAction("command", "conn3x_command", map[string]cty.Value{"state": cty.StringVal("restarted")}); typ != "conn3x_command" {
 		t.Errorf("another module became %s", typ)
+	}
+}
+
+// -become-user and ansible_become_user run -a's command as that user, the
+// inventory's beating the flag, and only on a host that becomes, as in
+// Ansible. -become-user implies -become (#1640).
+func TestRunBecomeUser(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		o    runOptions
+		vars map[string]string
+		want string
+	}{
+		{"flag", runOptions{becomeUser: "postgres"}, nil, "postgres"},
+		{"inventory", runOptions{}, map[string]string{"ansible_become": "yes", "ansible_become_user": "postgres"}, "postgres"},
+		{"inventory with -become", runOptions{become: true}, map[string]string{"ansible_become_user": "postgres"}, "postgres"},
+		{"inventory beats flag", runOptions{becomeUser: "app"}, map[string]string{"ansible_become_user": "postgres"}, "postgres"},
+		{"no become", runOptions{}, map[string]string{"ansible_become_user": "postgres"}, ""},
+		{"root", runOptions{becomeUser: "root"}, nil, ""},
+	} {
+		if got := c.o.becomeUserOf(c.vars); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	if got := (runOptions{becomeUser: "postgres"}).sshFor("a", nil)["become"]; got != cty.True {
+		t.Errorf("-become-user without -become: become %#v", got)
+	}
+	for _, o := range []runOptions{{module: "service"}, {task: "t.task.hcl"}, {plan: "p.plan.hcl"}} {
+		o.forks, o.becomeUser = 1, "postgres"
+		if err := checkRunFlags(o); err == nil || !strings.Contains(err.Error(), "doesn't apply to -m, -task or -plan") {
+			t.Errorf("%+v: %v", o, err)
+		}
+	}
+	inv := filepath.Join(t.TempDir(), "inventory.ini")
+	if err := os.WriteFile(inv, []byte("db1 ansible_host=192.0.2.1 ansible_become=yes ansible_become_user=postgres\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	o := runOptions{inventory: inv, module: "facts", pattern: "all", forks: 1, user: "u"}
+	if code := runRun(context.Background(), o, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "-a's command can run as postgres") {
+		t.Errorf("-m with ansible_become_user: exit %d, %q", code, errOut.String())
 	}
 }

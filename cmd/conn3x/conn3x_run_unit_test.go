@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/opentofu/opentofu/internal/configs"
 )
@@ -68,28 +69,40 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 	}
 }
 
-// A host that fails, here before it is dialed, for want of its known_hosts
-// file, gets its own line, and the run exits 2.
+// A host that fails gets its own line, and the run exits 2. One that
+// can't be connected to, here for want of its known_hosts file, is
+// unreachable, as Ansible says, and the run exits 4, as ansible does,
+// even with a failed host beside it (#1639).
 func TestRunReportsAFailedHost(t *testing.T) {
 	inv := filepath.Join(t.TempDir(), "inventory.ini")
-	if err := os.WriteFile(inv, []byte("web1 ansible_host=127.0.0.1 ansible_port=1 conn3x_ssh_become=true\n"), 0o644); err != nil {
+	if err := os.WriteFile(inv, []byte("web1 ansible_host=127.0.0.1 ansible_port=1 conn3x_ssh_become=true\nlocal ansible_connection=local\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, asJSON := range []bool{false, true} {
-		var out, errOut bytes.Buffer
-		o := runOptions{inventory: inv, args: "uptime", pattern: "all", forks: 1, json: asJSON, user: "u", knownHosts: filepath.Join(t.TempDir(), "known_hosts")}
-		if code := runRun(context.Background(), o, &out, &errOut); code != 2 {
-			t.Fatalf("json %v: exit %d, out %q, err %q", asJSON, code, out.String(), errOut.String())
-		}
-		if !asJSON {
-			if !strings.HasPrefix(out.String(), "web1 | failed: ") {
-				t.Errorf("out %q", out.String())
+	for _, c := range []struct {
+		pattern, status string
+		code            int
+	}{
+		{"web1", "unreachable", 4},
+		{"local", "failed", 2},
+		{"all", "unreachable", 4},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			var out, errOut bytes.Buffer
+			o := runOptions{inventory: inv, args: "false", pattern: c.pattern, forks: 1, json: asJSON, user: "u", knownHosts: filepath.Join(t.TempDir(), "known_hosts")}
+			if code := runRun(context.Background(), o, &out, &errOut); code != c.code {
+				t.Fatalf("%s, json %v: exit %d, out %q, err %q", c.pattern, asJSON, code, out.String(), errOut.String())
 			}
-			continue
-		}
-		var line map[string]any
-		if err := json.Unmarshal(out.Bytes(), &line); err != nil || line["host"] != "web1" || line["status"] != "failed" || line["error"] == "" {
-			t.Errorf("json line %q: %v", out.String(), err)
+			first, _, _ := strings.Cut(out.String(), "\n")
+			if !asJSON {
+				if !strings.Contains(first, " | "+c.status+": ") {
+					t.Errorf("%s: out %q", c.pattern, out.String())
+				}
+				continue
+			}
+			var line map[string]any
+			if err := json.Unmarshal([]byte(first), &line); err != nil || line["status"] != c.status || line["error"] == "" {
+				t.Errorf("%s: json line %q: %v", c.pattern, first, err)
+			}
 		}
 	}
 }
@@ -146,12 +159,11 @@ func TestRunPlanStopsAtAFailedRun(t *testing.T) {
 		}
 		return p
 	}
-	inv := write("inventory.ini", "web1 ansible_host=127.0.0.1 ansible_port=1\n")
-	write("t.task.hcl", "task \"t\" {\n  step \"s\" {\n    command {\n      command = \"true\"\n    }\n  }\n}\n")
+	inv := write("inventory.ini", "web1 ansible_connection=local\n")
+	write("t.task.hcl", "task \"t\" {\n  step \"s\" {\n    command {\n      command = \"false\"\n    }\n  }\n}\n")
 	plan := write("p.plan.hcl", "plan \"p\" {\n  run \"a\" {\n    task  = \"t.task.hcl\"\n    hosts = \"all\"\n  }\n  run \"b\" {\n    task  = \"t.task.hcl\"\n    hosts = \"all\"\n  }\n}\n")
-	known := filepath.Join(dir, "known_hosts") // not there, so the host fails before it's dialed
 	var out, errOut bytes.Buffer
-	if code := runRun(context.Background(), runOptions{inventory: inv, plan: plan, pattern: "all", json: true, forks: 1, user: "u", knownHosts: known}, &out, &errOut); code != 2 {
+	if code := runRun(context.Background(), runOptions{inventory: inv, plan: plan, pattern: "all", json: true, forks: 1, user: "u"}, &out, &errOut); code != 2 {
 		t.Fatalf("exit %d, out %q, err %q", code, out.String(), errOut.String())
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -235,5 +247,73 @@ func TestRunFlagChecks(t *testing.T) {
 		if got != c.want {
 			t.Errorf("forks %d, port %d: %q, want %q", c.forks, c.port, got, c.want)
 		}
+	}
+}
+
+// localhost, 127.0.0.1 and ::1, matching no host, run on a made-up local
+// host, as ansible's implicit localhost does; it stays out of all, and an
+// inventory that names localhost itself is used as written (#1747).
+func TestRunImplicitLocalhost(t *testing.T) {
+	dir := t.TempDir()
+	inv := filepath.Join(dir, "inventory.ini")
+	if err := os.WriteFile(inv, []byte("[web]\nweb1 ansible_host=192.0.2.1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"localhost", "127.0.0.1", "::1"} {
+		var out, errOut bytes.Buffer
+		o := runOptions{inventory: inv, args: "echo hi", pattern: name, forks: 1}
+		if code := runRun(context.Background(), o, &out, &errOut); code != 0 || out.String() != name+" | changed\n  hi\n" {
+			t.Errorf("%s: exit %d, %q, %q", name, code, out.String(), errOut.String())
+		}
+	}
+	list := func(pattern, file string) string {
+		var out, errOut bytes.Buffer
+		runRun(context.Background(), runOptions{inventory: file, pattern: pattern, listHosts: true, json: true, forks: 1}, &out, &errOut)
+		return strings.TrimSpace(out.String())
+	}
+	if got := list("all", inv); got != `["web1"]` {
+		t.Errorf("all = %s", got)
+	}
+	var out, errOut bytes.Buffer
+	if code := runRun(context.Background(), runOptions{inventory: inv, args: "true", pattern: "localhost", become: true, forks: 1}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "can't become root") {
+		t.Errorf("-become: exit %d, %q", code, errOut.String())
+	}
+	// Named in the inventory, with an address: as written, over SSH.
+	named := filepath.Join(dir, "named.ini")
+	if err := os.WriteFile(named, []byte("localhost ansible_host=192.0.2.9\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := list("localhost", named); got != `["localhost"]` {
+		t.Errorf("named localhost = %s", got)
+	}
+	out.Reset()
+	errOut.Reset()
+	o := runOptions{inventory: named, args: "true", pattern: "localhost", user: "u", timeout: 1, forks: 1, knownHosts: filepath.Join(dir, "known_hosts")}
+	if code := runRun(context.Background(), o, &out, &errOut); code != 4 || !strings.HasPrefix(out.String(), "localhost | unreachable") {
+		t.Errorf("named localhost should go over SSH: exit %d, %q", code, out.String())
+	}
+}
+
+// -task-timeout fails a host whose command runs too long, after about that
+// long, as ansible --task-timeout does, and ends the command's children
+// too, so a shell's sleep can't hold the run open (#1750).
+func TestRunTaskTimeout(t *testing.T) {
+	dir := t.TempDir()
+	inv := filepath.Join(dir, "inventory.ini")
+	if err := os.WriteFile(inv, []byte("lh ansible_connection=local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "ran-on")
+	var out, errOut bytes.Buffer
+	o := runOptions{inventory: inv, pattern: "lh", args: "sleep 10; touch " + marker, taskTimeout: 1, forks: 1}
+	start := time.Now()
+	if code := runRun(context.Background(), o, &out, &errOut); code != 2 || out.String() != "lh | failed: timed out after 1 second\n" {
+		t.Fatalf("exit %d, %q, %q", code, out.String(), errOut.String())
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %s, want about 1s", took)
+	}
+	if err := checkRunFlags(runOptions{forks: 1, taskTimeout: -1}); err == nil {
+		t.Error("-task-timeout -1 accepted")
 	}
 }

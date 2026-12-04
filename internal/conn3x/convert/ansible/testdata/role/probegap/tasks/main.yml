@@ -1,0 +1,48 @@
+---
+- name: Load the release's values.
+  include_tasks: variables.yml
+
+- name: Check for the release's path.
+  stat:
+    path: "{{ probegap_path }}"
+  register: gap_stat
+
+- name: Make the directory.
+  file:
+    path: "{{ probegap_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Run the release's program.
+  command: "{{ probegap_bin }}"
+  changed_when: false
+  failed_when: false
+  register: gap_run
+
+- name: Say stat found it.
+  copy:
+    dest: "{{ probegap_dir }}/stat-found"
+    content: "found\n"
+    mode: "0644"
+  when: gap_stat.stat.exists
+
+- name: Say stat missed it.
+  copy:
+    dest: "{{ probegap_dir }}/stat-missing"
+    content: "missing\n"
+    mode: "0644"
+  when: not gap_stat.stat.exists
+
+- name: Say the program passed.
+  copy:
+    dest: "{{ probegap_dir }}/run-passed"
+    content: "passed\n"
+    mode: "0644"
+  when: gap_run.rc == 0
+
+- name: Say the program failed.
+  copy:
+    dest: "{{ probegap_dir }}/run-failed"
+    content: "failed\n"
+    mode: "0644"
+  when: gap_run.rc != 0

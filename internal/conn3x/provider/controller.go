@@ -32,6 +32,7 @@ type localRunner struct{}
 
 func (localRunner) Run(ctx context.Context, cmd string, stdin []byte) (ssh.Result, error) {
 	c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd)
+	ssh.KillTreeOnCancel(c)
 	var out, errOut bytes.Buffer
 	c.Stdin, c.Stdout, c.Stderr = bytes.NewReader(stdin), &out, &errOut
 	err := c.Run()

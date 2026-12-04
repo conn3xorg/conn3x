@@ -1,0 +1,57 @@
+{
+ "ansible": "2.22.0",
+ "cases": {
+  "Debian-13": {
+   "family": "Debian",
+   "files": [
+    "run-failed",
+    "stat-missing"
+   ],
+   "vars": {},
+   "version": "13"
+  },
+  "Debian-24": {
+   "failed": {
+    "dir_made": false,
+    "msg": "Task failed: Finalization of task args for 'ansible.builtin.set_fact' failed: Error while resolving value for 'probegap_path': '__probegap_path' is undefined",
+    "task": "Define probegap_path."
+   },
+   "family": "Debian",
+   "vars": {},
+   "version": "24"
+  },
+  "Debian-24-caller": {
+   "family": "Debian",
+   "files": [
+    "run-passed",
+    "stat-found"
+   ],
+   "vars": {
+    "probegap_bin": "/usr/bin/true",
+    "probegap_path": "/etc/hosts"
+   },
+   "version": "24"
+  },
+  "Debian-24-path": {
+   "failed": {
+    "dir_made": false,
+    "msg": "Task failed: Finalization of task args for 'ansible.builtin.set_fact' failed: Error while resolving value for 'probegap_bin': '__probegap_bin' is undefined",
+    "task": "Define probegap_bin."
+   },
+   "family": "Debian",
+   "vars": {
+    "probegap_path": "/etc/hosts"
+   },
+   "version": "24"
+  },
+  "RedHat-10": {
+   "family": "RedHat",
+   "files": [
+    "run-passed",
+    "stat-found"
+   ],
+   "vars": {},
+   "version": "10"
+  }
+ }
+}

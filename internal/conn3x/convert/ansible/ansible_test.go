@@ -1007,6 +1007,54 @@ func TestRefusesNpmItCantProve(t *testing.T) {
 	}
 }
 
+func TestConvertsGem(t *testing.T) {
+	res := convertString(t, `- hosts: all
+  become: true
+  tasks:
+    - community.general.gem: {name: rake, version: "13.2.1", user_install: false}
+    - gem: {name: bundler, include_doc: false, norc: true}
+    - gem: {name: rubocop, state: latest, user_install: no}
+    - gem: {name: old, version: "1.0", state: absent, user_install: false}
+`)
+	if res.Converted != 4 || len(res.Review) != 0 {
+		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+	}
+	hcl := strings.Join(strings.Fields(string(res.HCL)), " ")
+	for _, want := range []string{"gem {", `name = "rake"`, `version = "13.2.1"`, `name = "bundler" user_install = true`, `name = "rubocop" state = "latest"`, `version = "1.0" state = "absent"`} {
+		if !strings.Contains(hcl, want) {
+			t.Errorf("output lacks %q:\n%s", want, res.HCL)
+		}
+	}
+	if strings.Count(hcl, "user_install") != 1 {
+		t.Errorf("user_install = false should be left out:\n%s", res.HCL)
+	}
+}
+
+func TestRefusesGemItCantProve(t *testing.T) {
+	for _, c := range []struct{ task, want string }{
+		{"gem: {state: present}", "plain name"},
+		{`gem: {name: rake, version: "~> 13"}`, "exact version"},
+		{"gem: {name: rake, version: 13.20}", "may read as"},
+		{`gem: {name: rake, version: "13.2.1", state: latest}`, "doesn't apply"},
+		{"gem: {name: rake, state: installed}", "no Conn3x equivalent"},
+		{"gem: {name: rake, include_doc: true}", "include_doc"},
+		{"gem: {name: rake, pre_release: yes}", "pre_release"},
+		{"gem: {name: rake, include_dependencies: false}", "include_dependencies"},
+		{"gem: {name: rake, norc: false}", "norc"},
+		{"gem: {name: rake, repository: https://gems.example.com}", "repository"},
+		{"gem: {name: rake, gem_source: /tmp/rake.gem}", "gem_source"},
+		{"gem: {name: rake, install_dir: /opt/gems, user_install: false}", "install_dir"},
+		{"gem: {name: rake, build_flags: --with-x}", "build_flags"},
+		{"gem: name=rake", "key=value"},
+		{"gem: {name: '{{ item }}'}\n      loop: [a]", "loops"},
+	} {
+		res := convertString(t, "- hosts: all\n  become: true\n  tasks:\n    - "+c.task+"\n")
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, c.want) {
+			t.Errorf("%s: converted %d, review %+v, want %q", c.task, res.Converted, res.Review, c.want)
+		}
+	}
+}
+
 func TestRefusesPipItCantProve(t *testing.T) {
 	for _, c := range []struct{ task, want string }{
 		{"pip: {name: six}", "outside a virtualenv"},

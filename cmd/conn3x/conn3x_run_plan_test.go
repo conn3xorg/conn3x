@@ -4,6 +4,8 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +34,14 @@ func TestLoadPlan(t *testing.T) {
 	}
 	if p.name != "p" || len(p.runs) != 2 || p.runs[1].name != "b" || p.runs[0].task.name != "t" || p.params["v"] == nil {
 		t.Fatalf("plan = %+v", p)
+	}
+	for _, path := range []string{
+		filepath.Join(dir, "missing.plan.hcl"),
+		write("plan \"p\" {\n" + run("a", "missing.task.hcl") + "}\n"),
+	} {
+		if _, err := loadPlan(path); !errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), "<nil>") {
+			t.Errorf("%s: err = %v, want fs.ErrNotExist and no <nil>", path, err)
+		}
 	}
 	for body, want := range map[string]string{
 		"plan \"p\" {\n}\n": "has no runs",

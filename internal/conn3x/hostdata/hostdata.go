@@ -31,7 +31,8 @@ var placeholder = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // safeValue is what a variable may be when it lands in a path.
 var safeValue = regexp.MustCompile(`^[A-Za-z0-9_.@-]+$`)
 
-// Result is the merged data, and for each key the file it came from.
+// Result is the merged data, and for each key the file it came from, or
+// for a merged key the files, highest priority first, joined by ", ".
 type Result struct {
 	Values map[string]cty.Value
 	From   map[string]string
@@ -72,7 +73,7 @@ func load(dir string, vars map[string][]string, decrypt func(string) (map[string
 			}
 		}
 	}
-	res := Result{Values: map[string]cty.Value{}, From: map[string]string{}}
+	var layers []layer
 	for _, pattern := range h.Hierarchy {
 		paths, err := expand(pattern, vars)
 		if err != nil {
@@ -89,14 +90,203 @@ func load(dir string, vars map[string][]string, decrypt func(string) (map[string
 			if err != nil {
 				return Result{}, fmt.Errorf("%s: %w", rel, err)
 			}
-			for k, v := range values {
-				if _, set := res.Values[k]; !set {
-					res.Values[k], res.From[k] = v, filepath.ToSlash(rel)
-				}
+			layers = append(layers, layer{filepath.ToSlash(rel), values})
+		}
+	}
+	return merge(layers)
+}
+
+// layer is one file's top-level keys.
+type layer struct {
+	file   string
+	values map[string]cty.Value
+}
+
+// merge takes each key from the first layer that sets it, Hiera's default,
+// unless a layer's lookup_options asks for another merge, as Hiera's does:
+// unique combines lists and single values into one list, highest priority
+// first, without duplicates; hash combines maps, the higher-priority layer
+// winning a key; deep merges maps all the way down, combining lists, lowest
+// priority first, without duplicates. A key's setting comes from the highest-priority layer
+// that has one. lookup_options itself isn't returned (#1638).
+func merge(layers []layer) (Result, error) {
+	strategy, setIn := map[string]string{}, map[string]string{}
+	for _, l := range layers {
+		opts, ok := l.values["lookup_options"]
+		if !ok {
+			continue
+		}
+		if !opts.Type().IsObjectType() && !opts.Type().IsMapType() {
+			return Result{}, fmt.Errorf("%s: lookup_options must map key names to { merge: ... }", l.file)
+		}
+		for k, o := range opts.AsValueMap() {
+			if _, done := strategy[k]; done {
+				continue
 			}
+			m, err := mergeOf(o)
+			if err != nil {
+				return Result{}, fmt.Errorf("%s: lookup_options for %s: %w", l.file, k, err)
+			}
+			strategy[k], setIn[k] = m, l.file
+		}
+	}
+	res := Result{Values: map[string]cty.Value{}, From: map[string]string{}}
+	for _, l := range layers {
+		for k := range l.values {
+			if _, done := res.Values[k]; done || k == "lookup_options" {
+				continue
+			}
+			v, from, err := mergeKey(k, strategy[k], setIn[k], layers)
+			if err != nil {
+				return Result{}, err
+			}
+			res.Values[k], res.From[k] = v, from
 		}
 	}
 	return res, nil
+}
+
+// mergeOf reads one key's lookup_options: { merge: NAME }, where NAME is
+// first, unique, hash or deep, or { merge: { strategy: NAME } }. deep's
+// options, such as knockout_prefix, aren't supported, so they're refused
+// rather than ignored.
+func mergeOf(o cty.Value) (string, error) {
+	if !o.Type().IsObjectType() && !o.Type().IsMapType() {
+		return "", errors.New("must be a mapping with merge")
+	}
+	m, ok := o.AsValueMap()["merge"]
+	if ok && (m.Type().IsObjectType() || m.Type().IsMapType()) {
+		long := m.AsValueMap()
+		for opt := range long {
+			if opt != "strategy" {
+				return "", fmt.Errorf("merge option %s isn't supported; only strategy is", opt)
+			}
+		}
+		m, ok = long["strategy"]
+	}
+	if !ok || m.Type() != cty.String || m.IsNull() {
+		return "", errors.New("must set merge to first, unique, hash or deep")
+	}
+	switch name := m.AsString(); name {
+	case "first", "unique", "hash", "deep":
+		return name, nil
+	default:
+		return "", fmt.Errorf("merge %q isn't first, unique, hash or deep", name)
+	}
+}
+
+// deepMerge merges higher over lower as Puppet's deep merge does: maps key
+// by key, all the way down; lists combined, lower's items first, then
+// higher's that lower doesn't have, not flattened; anything else, or two
+// values of different kinds, the higher one.
+func deepMerge(lower, higher cty.Value) cty.Value {
+	switch {
+	case lower.IsNull():
+		return higher
+	case higher.IsNull():
+		return lower
+	case isMap(lower) && isMap(higher):
+		out := lower.AsValueMap()
+		if out == nil {
+			out = map[string]cty.Value{}
+		}
+		for k, v := range higher.AsValueMap() {
+			if l, ok := out[k]; ok {
+				v = deepMerge(l, v)
+			}
+			out[k] = v
+		}
+		return cty.ObjectVal(out)
+	case isList(lower) && isList(higher):
+		out := lower.AsValueSlice()
+		for _, v := range higher.AsValueSlice() {
+			if !slices.ContainsFunc(out, v.RawEquals) {
+				out = append(out, v)
+			}
+		}
+		if len(out) == 0 {
+			return cty.EmptyTupleVal
+		}
+		return cty.TupleVal(out)
+	}
+	return higher
+}
+
+func isMap(v cty.Value) bool { return v.Type().IsObjectType() || v.Type().IsMapType() }
+
+func isList(v cty.Value) bool {
+	return v.Type().IsTupleType() || v.Type().IsListType() || v.Type().IsSetType()
+}
+
+// mergeKey is key k across the layers that set it, by strategy, which
+// optsFile set, and the files the result came from.
+func mergeKey(k, strategy, optsFile string, layers []layer) (cty.Value, string, error) {
+	var set []layer // the layers that set k, highest priority first
+	for _, l := range layers {
+		if _, ok := l.values[k]; ok {
+			set = append(set, l)
+		}
+	}
+	if strategy == "" || strategy == "first" {
+		return set[0].values[k], set[0].file, nil
+	}
+	files := make([]string, len(set))
+	for i, l := range set {
+		files[i] = l.file
+	}
+	from := strings.Join(files, ", ")
+	switch strategy {
+	case "unique":
+		var out []cty.Value
+		var add func(v cty.Value, file string) error
+		add = func(v cty.Value, file string) error {
+			ty := v.Type()
+			switch {
+			case v.IsNull(): // key: with no value adds nothing
+			case ty.IsObjectType() || ty.IsMapType():
+				return fmt.Errorf("%s: lookup_options in %s merges %s with unique, which takes lists and single values, but this layer sets it to a map", file, optsFile, k)
+			case ty.IsTupleType() || ty.IsListType() || ty.IsSetType():
+				for _, e := range v.AsValueSlice() {
+					if err := add(e, file); err != nil {
+						return err
+					}
+				}
+			case !slices.ContainsFunc(out, v.RawEquals):
+				out = append(out, v)
+			}
+			return nil
+		}
+		for _, l := range set {
+			if err := add(l.values[k], l.file); err != nil {
+				return cty.NilVal, "", err
+			}
+		}
+		if len(out) == 0 {
+			return cty.EmptyTupleVal, from, nil
+		}
+		return cty.TupleVal(out), from, nil
+	case "deep":
+		out := cty.NullVal(cty.DynamicPseudoType)
+		for i := len(set) - 1; i >= 0; i-- { // lowest priority first
+			out = deepMerge(out, set[i].values[k])
+		}
+		return out, from, nil
+	default: // hash
+		out := map[string]cty.Value{}
+		for i := len(set) - 1; i >= 0; i-- { // lowest priority first, so higher wins
+			v := set[i].values[k]
+			if v.IsNull() {
+				continue
+			}
+			if !v.Type().IsObjectType() && !v.Type().IsMapType() {
+				return cty.NilVal, "", fmt.Errorf("%s: lookup_options in %s merges %s with hash, which takes maps, but this layer sets it to a %s", set[i].file, optsFile, k, v.Type().FriendlyName())
+			}
+			for kk, vv := range v.AsValueMap() {
+				out[kk] = vv
+			}
+		}
+		return cty.ObjectVal(out), from, nil
+	}
 }
 
 // expand fills a layer's placeholders: one path per combination of values.

@@ -760,7 +760,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 		}
 		if r.asciiOnly[k] {
 			v := b.Body().AppendNewBlock("validation", nil).Body()
-			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`!can(regex("[^\\x00-\\x7f]", var.%s))`, k)))
+			v.SetAttributeRaw("condition", rawTokens(guard+fmt.Sprintf(`!can(regex("[^\\x00-\\x7f]", var.%s))`, k)))
 			v.SetAttributeValue("error_message", cty.StringVal(k+" must be ASCII: a when looks for it in a command's output, and Conn3x compares text after Unicode normalization, where Ansible doesn't."))
 		}
 		if r.endClean[k] {
@@ -797,7 +797,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`var.%s == "%s" || endswith(var.%s, ".tftpl")`, k, quoted(d.value), k)))
 			v.SetAttributeValue("error_message", cty.StringVal(fmt.Sprintf("%s names a Jinja template in Ansible, and Conn3x renders templatefile syntax: leave it as %q for the role's own, converted to %s, or set it to the path of a .tftpl file you've written in that syntax.", k, d.value, f)))
 		}
-		pathValidations(b.Body(), k, "", r.pathRules[k], false)
+		pathValidations(b.Body(), k, "", r.pathRules[k], false, "")
 		vb.AppendNewline()
 		vb.AppendBlock(b)
 		r.computedLocal(vb, k)
@@ -854,7 +854,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(guard+`alltrue([for p in var.%s : !strcontains(p, ",")])`, k)))
 			v.SetAttributeValue("error_message", cty.StringVal("Each item of "+k+" names one package, so it can't have a comma; Ansible would read one as a list."))
 		}
-		pathValidations(b, k, "", r.pathRules[k], true)
+		pathValidations(b, k, "", r.pathRules[k], true, "")
 		r.computedLocal(vb, k)
 	}
 
@@ -885,6 +885,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`var.%s == null || !endswith(var.%s, "\n")`, x, x)))
 			v.SetAttributeValue("error_message", cty.StringVal(x+" can't end in a line break: a template prints it last, and Ansible adds the template's own line breaks back only as far as the file lacks them, which Conn3x doesn't."))
 		}
+		pathValidations(b.Body(), x, "", r.pathRules[x], false, "var."+x+" == null || ")
 		vb.AppendNewline()
 		vb.AppendBlock(b)
 	}
@@ -1575,7 +1576,7 @@ func (r *role) mapVariable(vb *hclwrite.Body, k, defaultsFile string) {
 	}
 	b.SetAttributeValue("description", cty.StringVal("From the role's "+defaultsFile+". Each item is one pass of the loop that uses it."))
 	for _, f := range fields {
-		pathValidations(b, k, f, r.pathRules[k+"."+f], false)
+		pathValidations(b, k, f, r.pathRules[k+"."+f], false, "")
 	}
 	for _, key := range r.mapKeys[k] {
 		v := b.AppendNewBlock("validation", nil).Body()
@@ -1892,7 +1893,8 @@ func yamlBool(n *yaml.Node) (bool, bool) {
 
 // pathValidations adds the validations a default used in a path needs,
 // each item of it when list, or field of each item when field is set.
-func pathValidations(b *hclwrite.Body, k, field string, rules []string, list bool) {
+// guard, before each condition on a plain value, lets a null one through.
+func pathValidations(b *hclwrite.Body, k, field string, rules []string, list bool, guard string) {
 	for _, rule := range []string{"abs", "noslash", "novars", "nonul"} {
 		if !slices.Contains(rules, rule) {
 			continue
@@ -1914,13 +1916,13 @@ func pathValidations(b *hclwrite.Body, k, field string, rules []string, list boo
 			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf("alltrue([for p in var.%s : "+cond+"])", k, "p")))
 			v.SetAttributeValue("error_message", cty.StringVal("Each item of "+k+" goes in a path, so it must be "+msg+"."))
 		} else {
-			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(cond, "var."+k)))
+			v.SetAttributeRaw("condition", rawTokens(guard+fmt.Sprintf(cond, "var."+k)))
 			v.SetAttributeValue("error_message", cty.StringVal(k+" goes in a path, so it must be "+msg+"."))
 		}
 	}
 	if field == "" && !list && slices.Contains(rules, "ascii") {
 		v := b.AppendNewBlock("validation", nil).Body()
-		v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(`!can(regex("[^\\x00-\\x7f]", var.%s))`, k)))
+		v.SetAttributeRaw("condition", rawTokens(guard+fmt.Sprintf(`!can(regex("[^\\x00-\\x7f]", var.%s))`, k)))
 		v.SetAttributeValue("error_message", cty.StringVal(k+" goes through the lower filter, so it must be ASCII: Python and Conn3x lowercase some other letters differently, such as İ."))
 	}
 	// A default in a command's argument is only ever a plain variable.
@@ -1929,7 +1931,7 @@ func pathValidations(b *hclwrite.Body, k, field string, rules []string, list boo
 			continue
 		}
 		v := b.AppendNewBlock("validation", nil).Body()
-		v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(cmdRules[rule][0], "var."+k)))
+		v.SetAttributeRaw("condition", rawTokens(guard+fmt.Sprintf(cmdRules[rule][0], "var."+k)))
 		v.SetAttributeValue("error_message", cty.StringVal(k+" goes in a command's argument, so it must be "+cmdRules[rule][2]+"."))
 	}
 }

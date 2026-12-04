@@ -328,7 +328,7 @@ func TestNeverTagStaysForReview(t *testing.T) {
 }
 
 func TestPlayKeywordsTheConverterDropsAreReported(t *testing.T) {
-	for _, key := range []string{"check_mode: true", "module_defaults: {file: {mode: '0600'}}", "connection: local", "environment: {PATH: /opt/bin}", "run_once: true", "vars_prompt: [{name: x}]", "vars_files: [x.yml]", "ignore_errors: true", "user: deploy", "become_method: su"} {
+	for _, key := range []string{"check_mode: true", "module_defaults: {file: {mode: '0600'}}", "connection: local", "environment: '{{ proxy_env }}'", "run_once: true", "vars_prompt: [{name: x}]", "vars_files: [x.yml]", "ignore_errors: true", "user: deploy", "become_method: su"} {
 		res := convertString(t, "- hosts: all\n  "+key+"\n  tasks:\n    - name: p\n      ping:\n")
 		k, _, _ := strings.Cut(key, ":")
 		if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "sets "+k) || !strings.Contains(string(res.HCL), "# TODO(convert): Play") {

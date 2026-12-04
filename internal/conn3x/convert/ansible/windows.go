@@ -134,7 +134,7 @@ func winCopyModule(in *input) ([]step, string) {
 		attrs = append(attrs, s("source_path", src))
 	case in.has("src"):
 		if p := in.local("files", in.str("src")); p != "" {
-			attrs = append(attrs, attr{key: "content", raw: "file(" + moduleFile(p) + ")"})
+			attrs = append(attrs, attr{key: "content", raw: "file(" + moduleFile(in, p) + ")"})
 			if in.role != nil {
 				in.copy(p)
 			}

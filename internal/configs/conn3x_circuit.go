@@ -114,6 +114,7 @@ var circuitModules = map[string]string{
 	"package_hold":         "conn3x_package_hold",
 	"pip":                  "conn3x_pip",
 	"npm":                  "conn3x_npm",
+	"gem":                  "conn3x_gem",
 	"service":              "conn3x_service",
 	"service_action":       "conn3x_service_action",
 	"user":                 "conn3x_user",

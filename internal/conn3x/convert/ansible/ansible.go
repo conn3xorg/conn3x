@@ -137,10 +137,13 @@ type converter struct {
 	res        Result
 	hostVars   map[string]bool // groups that still need a hosts variable
 	needUser   bool
-	playNoLog  bool   // the current play sets no_log to anything but false
-	playNever  bool   // the current play is tagged never
-	runAs      string // who the current play's tasks run as, as an expression; empty when it's open
-	otherUser  string // what in the current play makes Ansible run as someone a circuit wouldn't
+	playNoLog  bool         // the current play sets no_log to anything but false
+	playNever  bool         // the current play is tagged never
+	playEnv    *yaml.Node   // the current play's environment, a mapping of plain strings, or nil
+	playFiles  []*yaml.Node // the current play's vars_files, read, in order
+	modDir     string       // an imported playbook's directory from the first one's, "" for the first
+	runAs      string       // who the current play's tasks run as, as an expression; empty when it's open
+	otherUser  string       // what in the current play makes Ansible run as someone a circuit wouldn't
 	// playHandlers and playNotifies are the current play's handlers and what
 	// its tasks notify; notified is what a role's converted tasks notify.
 	playHandlers handlerSet
@@ -183,13 +186,24 @@ func (c *converter) run(plays *yaml.Node) Result {
 	c.hostVars = map[string]bool{}
 	var circuits []*hclwrite.Block
 	used := map[string]int{}
-	for i, play := range plays.Content {
-		p := mapping(play)
+	topDir, topFile := c.dir, c.file
+	var all []playAt
+	c.expandPlays(body, plays, topDir, map[string]bool{filepath.Join(c.dir, c.file): true}, &all)
+	for i, at := range all {
+		// An imported playbook's paths resolve from its own directory, as
+		// Ansible resolves them.
+		c.dir, c.file = at.dir, at.file
+		c.modDir = ""
+		if rel, err := filepath.Rel(topDir, at.dir); err == nil && rel != "." {
+			c.modDir = filepath.ToSlash(rel)
+		}
+		p := mapping(at.node)
 		hosts := scalar(p["hosts"])
 		name := slug(firstNonEmpty(scalar(p["name"]), hosts, fmt.Sprintf("play_%d", i+1)))
 		name = unique(name, used)
-		circuits = append(circuits, c.play(name, hosts, p, play, used)...)
+		circuits = append(circuits, c.play(name, hosts, p, at.node, used)...)
 	}
+	c.dir, c.file, c.modDir = topDir, topFile, ""
 
 	groups := make([]string, 0, len(c.hostVars))
 	for g := range c.hostVars {
@@ -277,6 +291,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	circuit := hclwrite.NewBlock("circuit", []string{name})
 	cb := circuit.Body()
 	c.playNever = neverTagged(p["tags"])
+	c.playEnv, c.playFiles = nil, nil
 	// A play of network device tasks logs in over the device's CLI, which
 	// is what a Conn3x network step does, so network_cli needs no TODO.
 	platforms, network := networkPlatforms(p)
@@ -290,6 +305,15 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		case k == "become_method" && conn == "enable" && onlyEOS:
 		case k == "become" && network && !onlyEOS && truthy(conn):
 			c.playIssue(cb, name, node, "sets become, which only an Arista EOS ssh block takes, as enable; log in as a user whose session starts privileged instead")
+		case k == "environment" && plainEnv(p[k]):
+			// Each command step gets it, under the task's own (#1753).
+			c.playEnv = p[k]
+		case k == "vars_files":
+			// Read now, applied over vars once those are in (#1752).
+			var why string
+			if c.playFiles, why = c.varsFiles(p[k]); why != "" {
+				c.playIssue(cb, name, node, "sets vars_files, "+why+", so the steps below are written as if the play didn't set it")
+			}
 		case playKeys[k] || (k == "become_method" && scalar(p[k]) == "sudo"):
 		case k == "<<":
 			c.playIssue(cb, name, node, "merges in keys with <<, which the converter doesn't read, so the steps below are written without whatever they set")
@@ -340,11 +364,16 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		}
 	}
 	c.retypedVars = map[string]string{}
-	for k, v := range mapping(p["vars"]) {
-		if v.Kind == yaml.ScalarNode {
-			vars[k] = v.Value
-			if why := yaml11Retyped(k, v); why != "" {
-				c.retypedVars[k] = why
+	// A vars_files file's values beat the play's vars, a later file
+	// winning, as Ansible's play vars_files outrank play vars.
+	for _, src := range append([]*yaml.Node{p["vars"]}, c.playFiles...) {
+		for k, v := range mapping(src) {
+			if v.Kind == yaml.ScalarNode {
+				vars[k] = v.Value
+				delete(c.retypedVars, k)
+				if why := yaml11Retyped(k, v); why != "" {
+					c.retypedVars[k] = why
+				}
 			}
 		}
 	}
@@ -671,12 +700,11 @@ type gap struct {
 	present []osFamily
 }
 
-// gapPreconditions stops the plan for a host whose vars file doesn't set a
+// gapPreconditions, in lifecycle block lb, stops the plan for a host whose vars file doesn't set a
 // default the step reads, unless the caller sets it, as Ansible stops on
 // the undefined value. Without it HCL would say only that the key doesn't
 // identify an element.
-func (c *converter) gapPreconditions(sb *hclwrite.Body, gaps []gap) {
-	lb := sb.AppendNewBlock("lifecycle", nil).Body()
+func (c *converter) gapPreconditions(lb *hclwrite.Body, gaps []gap) {
 	for _, g := range gaps {
 		// An entry whose file sets the value in a form the converter can't
 		// read isn't one Ansible stops on, so it gets its own message.
@@ -884,7 +912,7 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 		byFamily, callerByFamily := map[string][]step{}, map[string][]step{}
 		for _, f := range c.axisFor(osFamilies) {
 			var fv, cv map[string]string
-			if fv, cv, reason = c.familyValues(nil, f, names, vars, "a handler"); reason != "" {
+			if fv, cv, reason = c.familyValues(nil, f, names, vars, "a handler", nil); reason != "" {
 				break
 			}
 			fsvc, freason := convert(fv)
@@ -1067,6 +1095,9 @@ func (c *converter) roleDefault(name string) *roleDefault {
 // input is what a module reads a task's arguments through.
 func (c *converter) input(mod string, args map[string]*yaml.Node, vars map[string]string, items []string) *input {
 	in := &input{mod: mod, role: c.role, args: args, vars: vars, dir: c.dir, used: map[string]bool{}, loop: items != nil, runAs: c.runAs, retypedVars: c.retypedVars}
+	if c.role == nil { // a role's circuit is written in its own directory
+		in.modDir = c.modDir
+	}
 	in.checkFreeText()
 	return in
 }
@@ -1390,10 +1421,8 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			}
 			pb := body.AppendNewBlock("probe", []string{reg}).Body()
 			pb.SetAttributeRaw("command", rawTokens(markTemplate(p.cmd)))
-			if p.stops {
-				pc := pb.AppendNewBlock("lifecycle", nil).Body().AppendNewBlock("postcondition", nil).Body()
-				pc.SetAttributeRaw("condition", rawTokens("self.exit_code == 0"))
-				pc.SetAttributeRaw("error_message", rawTokens(stopMessage(reg)))
+			if p.stops || len(p.gaps) > 0 {
+				c.probeLifecycle(pb.AppendNewBlock("lifecycle", nil).Body(), reg, p)
 			}
 			c.res.Converted++
 			return
@@ -1628,6 +1657,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		c.issue(body, name, node, "uses the "+mod+" module, which has no Conn3x equivalent yet")
 		return
 	}
+	if c.playEnv != nil && mod != "command" && mod != "shell" && !envUnused[mod] {
+		c.issue(body, name, node, "runs in a play that sets environment, and a "+mod+" step has nowhere to pass those variables on; set them where the program reads them, such as a proxy in the package manager's config, or move the task to a play without environment")
+		return
+	}
 	if runAs && args["become_user"] == nil {
 		args = maps.Clone(args)
 		args["become_user"] = t["become_user"]
@@ -1648,7 +1681,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		in.keyFrom = c.keyFrom[node]
 		in.capTasks = c.capPaths[scalar(args["path"])]
 		in.cronTasks = c.cronFiles[scalar(args["cron_file"])]
-		in.env = t["environment"]
+		in.env = mergeEnv(c.playEnv, t["environment"])
 		steps, reason := m(in)
 		if reason == "" && items != nil {
 			reason = loopSteps(in.itemUsed)
@@ -2184,7 +2217,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			gaps = append(gaps, gap{listVar, listPresent})
 		}
 		if len(gaps) > 0 {
-			c.gapPreconditions(sb, gaps)
+			c.gapPreconditions(sb.AppendNewBlock("lifecycle", nil).Body(), gaps)
 		}
 		if len(notify) > 0 && i == len(steps)-1 {
 			sb.SetAttributeRaw("notify", rawTokens("["+strings.Join(notify, ", ")+"]"))
@@ -2774,4 +2807,164 @@ func appendNew(list []string, s string) []string {
 		return list
 	}
 	return append(list, s)
+}
+
+// envUnused are modules that run nothing a play's environment would change:
+// controller-only ones, and ping, which only checks it can log in.
+var envUnused = map[string]bool{"debug": true, "set_fact": true, "assert": true, "fail": true, "meta": true, "include_vars": true, "ping": true}
+
+// plainEnv reports whether a play's environment is a mapping of plain
+// values, with no Jinja to evaluate, so its variables can be written out.
+func plainEnv(n *yaml.Node) bool {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return false
+	}
+	for _, c := range n.Content {
+		if c.Kind != yaml.ScalarNode || strings.Contains(c.Value, "{{") {
+			return false
+		}
+	}
+	return true
+}
+
+// mergeEnv is a task's environment over its play's, as Ansible combines
+// them: every variable of both, the task's value winning a name both set.
+func mergeEnv(play, task *yaml.Node) *yaml.Node {
+	if play == nil {
+		return task
+	}
+	if task == nil {
+		return play
+	}
+	if task.Kind != yaml.MappingNode {
+		return task
+	}
+	own := map[string]bool{}
+	for i := 0; i+1 < len(task.Content); i += 2 {
+		own[task.Content[i].Value] = true
+	}
+	out := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Line: task.Line, Column: task.Column}
+	for i := 0; i+1 < len(play.Content); i += 2 {
+		if !own[play.Content[i].Value] {
+			out.Content = append(out.Content, play.Content[i], play.Content[i+1])
+		}
+	}
+	out.Content = append(out.Content, task.Content...)
+	return out
+}
+
+// playAt is a play, and the playbook it was read from: file in dir.
+type playAt struct {
+	node      *yaml.Node
+	dir, file string
+}
+
+// importPlaybookKeys are what an import_playbook may set and still be read
+// in place. when, vars and tags would apply to every play it imports.
+var importPlaybookKeys = map[string]bool{"import_playbook": true, "ansible.builtin.import_playbook": true, "name": true}
+
+// expandPlays lists a playbook's plays, each import_playbook replaced by
+// the plays of the file it names, as Ansible runs them in its place, and
+// nested imports likewise (#1751). An import the converter can't follow
+// stays for review: one with when, vars or tags, one named by Jinja, one
+// outside top (the first playbook's directory) or that's a link, a missing
+// file, or a file that imports itself.
+func (c *converter) expandPlays(body *hclwrite.Body, plays *yaml.Node, top string, reading map[string]bool, out *[]playAt) {
+	for _, play := range plays.Content {
+		p := mapping(play)
+		target := firstNonEmpty(scalar(p["import_playbook"]), scalar(p["ansible.builtin.import_playbook"]))
+		if p["import_playbook"] == nil && p["ansible.builtin.import_playbook"] == nil {
+			*out = append(*out, playAt{play, c.dir, c.file})
+			continue
+		}
+		why := ""
+		for _, k := range sortedKeys(p) {
+			if !importPlaybookKeys[k] {
+				why = "sets " + k + " on import_playbook, which would apply to every play it imports"
+				break
+			}
+		}
+		path := filepath.Join(c.dir, target)
+		rel, err := filepath.Rel(top, path)
+		switch {
+		case why != "":
+		case target == "" || strings.Contains(target, "{{"):
+			why = "imports a playbook named by a Jinja expression, which the converter can't read"
+		case err != nil || !filepath.IsLocal(rel):
+			why = "imports " + target + ", outside the playbook's directory, which the converter doesn't read"
+		case reading[path]:
+			why = "imports " + target + ", which is already being read, so it would import itself"
+		}
+		var doc yaml.Node
+		if why == "" {
+			// Every link on the way, a directory's too, must lead inside the
+			// first playbook's directory, as for a copy's src.
+			if _, err := os.Lstat(path); err == nil && !linksStayInside(top, rel) {
+				why = "imports " + target + ", which leads outside the playbook's directory through a link, which the converter doesn't follow"
+			} else if src, err := os.ReadFile(path); err != nil {
+				why = "imports " + target + ", which can't be read"
+			} else if err := parse(src, &doc); err != nil {
+				why = "imports " + target + ", which doesn't parse: " + err.Error()
+			} else if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.SequenceNode {
+				why = "imports " + target + ", which isn't a list of plays"
+			}
+		}
+		if why != "" {
+			c.issue(body, "import_playbook", play, why)
+			continue
+		}
+		dir, file := c.dir, c.file
+		c.dir, c.file = filepath.Dir(path), filepath.Base(path)
+		reading[path] = true
+		c.expandPlays(body, doc.Content[0], top, reading, out)
+		delete(reading, path)
+		c.dir, c.file = dir, file
+	}
+}
+
+// varsFiles reads a play's vars_files: each entry a plain path relative to
+// the playbook, in order. It gives the reason it can't when an entry is
+// named by Jinja, is a list (Ansible's first-found form), leaves the
+// playbook's directory, is missing, is encrypted, or isn't a mapping.
+func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
+	if n == nil || n.Kind != yaml.SequenceNode {
+		return nil, "which isn't a list of files"
+	}
+	var out []*yaml.Node
+	for _, e := range n.Content {
+		switch {
+		case e.Kind != yaml.ScalarNode:
+			return nil, "with a list that picks the first file that exists, which the converter doesn't follow"
+		case strings.Contains(e.Value, "{{"):
+			return nil, "to " + e.Value + ", a file named by a Jinja expression, which the converter can't read"
+		case !filepath.IsLocal(e.Value):
+			return nil, "to " + e.Value + ", outside the playbook's directory, which the converter doesn't read"
+		}
+		// A link anywhere in the path, a directory's too, must lead inside
+		// the playbook's directory, as for a copy's src: a playbook from
+		// someone else could otherwise read any file on this machine into
+		// a step.
+		if _, err := os.Lstat(c.path(e.Value)); err == nil && !linksStayInside(c.dir, e.Value) {
+			return nil, "to " + e.Value + ", which leads outside the playbook's directory through a link, which the converter doesn't follow"
+		}
+		src, err := os.ReadFile(c.path(e.Value))
+		switch {
+		case err != nil:
+			return nil, "to " + e.Value + ", which can't be read"
+		case strings.HasPrefix(string(src), "$ANSIBLE_VAULT"):
+			return nil, "to " + e.Value + ", which is encrypted with Ansible Vault"
+		}
+		var doc yaml.Node
+		if err := parse(src, &doc); err != nil {
+			return nil, "to " + e.Value + ", which doesn't parse: " + err.Error()
+		}
+		if len(doc.Content) == 0 {
+			continue
+		}
+		if doc.Content[0].Kind != yaml.MappingNode {
+			return nil, "to " + e.Value + ", which isn't a mapping of variables"
+		}
+		out = append(out, doc.Content[0])
+	}
+	return out, ""
 }

@@ -50,6 +50,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_package":              {packageSchema, validatePackage, planPackage, readPackage, applyPackage, upgradePackage},
 	"conn3x_pip":                  {pipSchema, validatePip, planPip, readPip, applyPip, upgradeWith(pipSchema)},
 	"conn3x_npm":                  {npmSchema, validateNpm, planNpm, readNpm, applyNpm, upgradeWith(npmSchema)},
+	"conn3x_gem":                  {gemSchema, validateGem, planGem, readGem, applyGem, upgradeWith(gemSchema)},
 	"conn3x_service":              {serviceSchema, validateService, planService, readService, applyService, upgradeService},
 	"conn3x_user":                 {userSchema, validateUser, planUser, readUser, applyUser, upgradeWith(userSchema)},
 	"conn3x_service_action":       {serviceActionSchema, validateServiceAction, planServiceAction, readServiceAction, applyServiceAction, upgradeWith(serviceActionSchema)},
@@ -487,6 +488,7 @@ func priorSSH(prior cty.Value) cty.Value {
 // the planned state: the apply has to match it.
 var planReads = map[string]func(context.Context, providers.PlanResourceChangeRequest, *providers.PlanResourceChangeResponse){
 	"conn3x_windows_update": planWinUpdateReads,
+	"conn3x_script":         planScriptReads,
 }
 
 func (p *Provider) PlanResourceChange(ctx context.Context, req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {

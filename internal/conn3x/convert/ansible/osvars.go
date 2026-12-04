@@ -195,8 +195,10 @@ func (c *converter) templateNames(names []string, args map[string]*yaml.Node, va
 // task is where it runs, for the include_vars before it; nil for any.
 // A name a set_fact defaults to a vars/ value takes that value; caller is
 // then vars with each such name set to the caller's variable instead, and
-// the rest as in fv. caller is nil when no name is one.
-func (c *converter) familyValues(task *yaml.Node, f osFamily, names []string, vars map[string]string, what string) (fv, caller map[string]string, why string) {
+// the rest as in fv. caller is nil when no name is one. With gaps, a name
+// f's hosts load no vars file to set is added to it and fv is nil, for a
+// precondition that stops those hosts as Ansible does; without, it's why.
+func (c *converter) familyValues(task *yaml.Node, f osFamily, names []string, vars map[string]string, what string, gaps *[]string) (fv, caller map[string]string, why string) {
 	fv = map[string]string{}
 	for k, v := range vars {
 		fv[k] = v
@@ -211,6 +213,10 @@ func (c *converter) familyValues(task *yaml.Node, f osFamily, names []string, va
 		v, ok := c.role.familyVars[f.id()][src]
 		if why, unusable := c.role.familyWhy[f.id()][src]; unusable {
 			return nil, nil, fmt.Sprintf("refers to %s which %s sets to %s, and %s needs it as plain text for every family", ref, f.where(), why, what)
+		}
+		if !ok && c.role.defaultMissing[n][f.id()] && gaps != nil {
+			*gaps = appendNew(*gaps, n)
+			return nil, nil, ""
 		}
 		if !ok && c.role.defaultMissing[n][f.id()] {
 			return nil, nil, fmt.Sprintf("refers to %s which some %s hosts load no vars file to set, so Ansible would stop on them unless the caller sets it, and %s can't stop there yet", ref, f.ansible, what)
@@ -662,7 +668,9 @@ func familyWhen(n *yaml.Node) (allowed []osFamily, reason string, ok bool) {
 		}
 		var op string
 		var names []string
-		if m := familyCompare.FindStringSubmatch(c); m != nil {
+		if names = familyOr(c); names != nil {
+			op = "in"
+		} else if m := familyCompare.FindStringSubmatch(c); m != nil {
 			op, names = map[string]string{"==": "in", "!=": "not in"}[m[1]], []string{m[2]}
 		} else if m := familyIn.FindStringSubmatch(c); m != nil {
 			op = m[1]
@@ -694,6 +702,25 @@ func familyWhen(n *yaml.Node) (allowed []osFamily, reason string, ok bool) {
 		}
 	}
 	return allowed, "", true
+}
+
+// familyOr reads os_family == 'A' or os_family == 'B' ..., as nginx's role
+// writes its RedHat check, as the families it names, the same as os_family
+// in ['A', 'B']. Anything else in the chain, a != or another fact, gives nil.
+func familyOr(c string) []string {
+	parts := strings.Split(c, " or ")
+	if len(parts) < 2 {
+		return nil
+	}
+	var names []string
+	for _, p := range parts {
+		m := familyCompare.FindStringSubmatch(strings.TrimSpace(p))
+		if m == nil || m[1] != "==" {
+			return nil
+		}
+		names = append(names, m[2])
+	}
+	return names
 }
 
 // familyFile matches an include_tasks of a file named by the host's family,

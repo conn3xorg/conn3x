@@ -25,7 +25,8 @@ const familyListInclude = `- include_vars: "{{ item }}"
 
 // A list per OS from vars/ becomes a step per item, from the caller's list
 // or the one the host's vars file sets, and a host whose file sets none
-// stops at plan.
+// stops at plan. The note above the steps names the list the variable
+// defaults to.
 func TestFamilyListDefault(t *testing.T) {
 	dir := writeRole(t, map[string]string{
 		"vars/Debian.yml":   "__app_packages:\n  - app\n  - app-doc\n",
@@ -44,6 +45,7 @@ func TestFamilyListDefault(t *testing.T) {
 		`for_each = var.app_packages != null ? var.app_packages : { "debian/Debian.yml" = ["app", "app-doc"], "redhat/RedHat-9.yml" = ["app-rh"] }[local.vars_file[each.key]]`,
 		`name = item.value`,
 		`precondition { condition = var.app_packages != null || contains(["debian/Debian.yml", "redhat/RedHat-9.yml"], local.vars_file[each.key])`,
+		`defaults app_packages to __app_packages from vars/<family>.yml`,
 	} {
 		if !strings.Contains(main, want) {
 			t.Errorf("no %s in:\n%s", want, main)

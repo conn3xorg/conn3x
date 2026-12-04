@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/opentofu/opentofu/internal/conn3x/modules/edit"
+	"github.com/opentofu/opentofu/internal/conn3x/modules/gem"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/npm"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/pip"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/sshkey"
@@ -606,4 +607,42 @@ func npmModule(in *input) ([]step, string) {
 		attrs = append(attrs, s("state", string(d.State)))
 	}
 	return one("npm", attrs)
+}
+
+// gemModule converts community.general.gem for a named gem from the default
+// source. Ansible's user_install defaults to true, so a task without it puts
+// the gem in the home of whoever the play runs as, and so does its step.
+// Options that change where the gem comes from or goes, or how it builds, go
+// to review, and so do the flags, but only when they're off their defaults.
+func gemModule(in *input) ([]step, string) {
+	if why := exactTask(in); why != "" {
+		return nil, why
+	}
+	for _, f := range []struct {
+		key string
+		def bool
+	}{{"include_doc", false}, {"pre_release", false}, {"env_shebang", false}, {"force", false}, {"override_platform_install_dir", false}, {"include_dependencies", true}, {"norc", true}} {
+		if in.bool(f.key, f.def) != f.def {
+			return nil, fmt.Sprintf("sets %s to %v, which a gem step doesn't have", f.key, !f.def)
+		}
+	}
+	d := gem.Desired{Name: in.text("name"), UserInstall: in.bool("user_install", true), Version: in.text("version")}
+	d.State = gem.State(in.state("present", "present", "latest", "absent"))
+	if in.problem != "" {
+		return nil, in.problem
+	}
+	if err := d.Validate(); err != nil {
+		return nil, "can't be a gem step: " + err.Error()
+	}
+	attrs := []attr{s("name", d.Name)}
+	if d.Version != "" {
+		attrs = append(attrs, s("version", d.Version))
+	}
+	if d.UserInstall {
+		attrs = append(attrs, attr{key: "user_install", val: cty.True})
+	}
+	if d.State != gem.Present {
+		attrs = append(attrs, s("state", string(d.State)))
+	}
+	return one("gem", attrs)
 }
