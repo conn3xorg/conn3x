@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hashicorp/hcl/v2/hclwrite"
 	"gopkg.in/yaml.v3"
 )
 
@@ -63,6 +64,7 @@ type probe struct {
 	guarded bool // the task has a when
 	stops   bool // a non-zero exit stops the run, as it stopped the play
 	cmd     string
+	gaps    []gap // defaults some hosts load no vars file to set
 	// shadowedBy is a later task registering the same name: a when after
 	// it reads that task's result, not this probe's. passed is set once
 	// steps has reached it.
@@ -192,6 +194,7 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 	}
 	var cmd string
 	var ins []*input
+	var gaps []gap
 	if names := c.familyNames(args, vars); len(names) == 0 {
 		in, l, why := line(vars)
 		if why != "" {
@@ -200,29 +203,64 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 		cmd, ins = l, []*input{in}
 	} else {
 		// A value from vars/<family>.yml: the command for each family,
-		// looked up by the host's, as a step's argument is.
-		fams := c.axisFor(osFamilies)
+		// looked up by the host's, as a step's argument is. An entry whose
+		// files don't set a default it reads is left out; its hosts meet
+		// the probe's precondition instead.
+		var present []osFamily
+		var gapNames, callers []string
 		exprs := map[string]string{}
-		for _, f := range fams {
-			fv, _, why := c.familyValues(t.node, f, names, vars, "a probe")
+		for _, n := range names {
+			if _, isDefault := c.role.defaultOf[n]; isDefault {
+				callers = append(callers, n)
+			}
+		}
+		if len(callers) > 1 {
+			return "combines several values the caller can set, which the converter can't write in a probe yet"
+		}
+		callerCmd := ""
+		for _, f := range c.axisFor(osFamilies) {
+			fv, _, why := c.familyValues(t.node, f, names, vars, "a probe", &gapNames)
 			if why != "" {
 				return why
+			}
+			if fv == nil {
+				continue
 			}
 			in, l, why := line(fv)
 			if why != "" {
 				return why + " (with the values for " + f.hosts() + ")"
 			}
-			exprs[f.id()], ins = markTemplate(l), append(ins, in)
-		}
-		// shortcut: a caller's value in a probe would need the command and
-		// path checks a role default gets; no corpus probe that reads one
-		// would convert with them yet (#1522).
-		for _, n := range names {
-			if src, isDefault := c.role.defaultOf[n]; isDefault {
-				return fmt.Sprintf("refers to %q, which a set_fact defaults to %s from vars/<family>.yml, so the caller can set it, and a probe takes only the vars file's own value yet", n, src)
+			exprs[f.id()], ins, present = markTemplate(l), append(ins, in), append(present, f)
+			if len(callers) == 0 {
+				continue
 			}
+			// The caller's value, checked as a role default's is with
+			// the family's own value, and held to the same validations.
+			x := callers[0]
+			c.role.defaults[x] = &roleDefault{value: fv[x]}
+			delete(fv, x)
+			cin, cl, why := line(fv)
+			delete(c.role.defaults, x)
+			if why != "" {
+				return why + " (with a value the caller sets)"
+			}
+			if callerCmd != "" && cl != callerCmd {
+				return "mixes a value the caller can set with ones that differ by family, which the converter can't write in a probe yet"
+			}
+			callerCmd, ins = cl, append(ins, cin)
 		}
-		cmd = refMark(familyLookup(exprs, fams, c.axisExpr()))
+		if len(present) == 0 {
+			return "reads values no vars file of the role sets for any family"
+		}
+		cmd = familyLookup(exprs, present, c.axisExpr())
+		if callerCmd != "" {
+			cmd = fmt.Sprintf("var.%s != null ? %s : %s", callers[0], markTemplate(callerCmd), cmd)
+			c.role.defaultUsed[callers[0]] = true
+		}
+		for _, n := range gapNames {
+			gaps = append(gaps, gap{n, present})
+		}
+		cmd = refMark(cmd)
 		c.role.familyUsed = true
 	}
 	for _, in := range ins {
@@ -233,14 +271,16 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 	// Ansible stops the play on a non-zero exit unless the task says
 	// otherwise; the data source doesn't, so a postcondition does.
 	// A stat probe's test exits 1 for a missing path, which isn't a failure.
-	p := &probe{mayFail: m["failed_when"] != nil, stat: mod == "stat", late: late, guarded: m["when"] != nil, cmd: cmd, stops: !quiet}
+	p := &probe{mayFail: m["failed_when"] != nil, stat: mod == "stat", late: late, guarded: m["when"] != nil, cmd: cmd, stops: !quiet, gaps: gaps}
 	c.role.probes[name] = p
 	if late {
 		return ""
 	}
 	post := ""
-	if p.stops {
-		post = "\n  lifecycle {\n" + stopCheck(name, "    ") + "  }\n"
+	if p.stops || len(gaps) > 0 {
+		f := hclwrite.NewEmptyFile()
+		c.probeLifecycle(f.Body().AppendNewBlock("lifecycle", nil).Body(), name, p)
+		post = "\n  " + strings.ReplaceAll(strings.TrimSuffix(string(hclwrite.Format(f.Bytes())), "\n"), "\n", "\n  ") + "\n"
 	}
 	c.role.probeBlocks = append(c.role.probeBlocks, fmt.Sprintf(`
 # Task %q (%s line %d) probes each host at plan time,
@@ -265,10 +305,16 @@ data "conn3x_command" %q {
 	return ""
 }
 
-// stopCheck is the postcondition that stops the run where probe name
-// exits non-zero, indented by in.
-func stopCheck(name, in string) string {
-	return fmt.Sprintf("%[2]spostcondition {\n%[2]s  condition     = self.exit_code == 0\n%[2]s  error_message = %[1]s\n%[2]s}\n", stopMessage(name), in)
+// probeLifecycle writes probe name's checks into lb: a precondition for
+// each of its gaps, and the postcondition that stops the run where it
+// exits non-zero.
+func (c *converter) probeLifecycle(lb *hclwrite.Body, name string, p *probe) {
+	c.gapPreconditions(lb, p.gaps)
+	if p.stops {
+		pc := lb.AppendNewBlock("postcondition", nil).Body()
+		pc.SetAttributeRaw("condition", rawTokens("self.exit_code == 0"))
+		pc.SetAttributeRaw("error_message", rawTokens(stopMessage(name)))
+	}
 }
 
 // stopMessage is stopCheck's error message, an HCL string.

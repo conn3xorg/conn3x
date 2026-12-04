@@ -195,8 +195,10 @@ func (c *converter) templateNames(names []string, args map[string]*yaml.Node, va
 // task is where it runs, for the include_vars before it; nil for any.
 // A name a set_fact defaults to a vars/ value takes that value; caller is
 // then vars with each such name set to the caller's variable instead, and
-// the rest as in fv. caller is nil when no name is one.
-func (c *converter) familyValues(task *yaml.Node, f osFamily, names []string, vars map[string]string, what string) (fv, caller map[string]string, why string) {
+// the rest as in fv. caller is nil when no name is one. With gaps, a name
+// f's hosts load no vars file to set is added to it and fv is nil, for a
+// precondition that stops those hosts as Ansible does; without, it's why.
+func (c *converter) familyValues(task *yaml.Node, f osFamily, names []string, vars map[string]string, what string, gaps *[]string) (fv, caller map[string]string, why string) {
 	fv = map[string]string{}
 	for k, v := range vars {
 		fv[k] = v
@@ -211,6 +213,10 @@ func (c *converter) familyValues(task *yaml.Node, f osFamily, names []string, va
 		v, ok := c.role.familyVars[f.id()][src]
 		if why, unusable := c.role.familyWhy[f.id()][src]; unusable {
 			return nil, nil, fmt.Sprintf("refers to %s which %s sets to %s, and %s needs it as plain text for every family", ref, f.where(), why, what)
+		}
+		if !ok && c.role.defaultMissing[n][f.id()] && gaps != nil {
+			*gaps = appendNew(*gaps, n)
+			return nil, nil, ""
 		}
 		if !ok && c.role.defaultMissing[n][f.id()] {
 			return nil, nil, fmt.Sprintf("refers to %s which some %s hosts load no vars file to set, so Ansible would stop on them unless the caller sets it, and %s can't stop there yet", ref, f.ansible, what)

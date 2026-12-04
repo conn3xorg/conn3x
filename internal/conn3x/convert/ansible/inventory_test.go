@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -383,5 +384,100 @@ web2 note="x # y" #ansible_host=192.0.2.99
 	w2 := inv.Group("all").Vars("web2")
 	if w2["note"] != "x # y" || w2["ansible_host"] != "" {
 		t.Errorf("web2 = %v, want note %q and no ansible_host", w2, "x # y")
+	}
+}
+
+// A directory reads as ansible -i reads one (#1637): every file in it and
+// under it, by name, adds to one inventory, and group_vars/ is read from
+// inside it. Hidden files, *.md, *~ and the like are passed over. What
+// ansible-inventory 2.21.3 lists for the same tree: web has web1 and web2,
+// web1's a is b.yml's 2, and both web hosts get x, y and z.
+func TestReadInventoryDirectory(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"sub", "group_vars"} {
+		if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(dir, "a.ini"), "[web]\nweb1 a=1\n\n[web:vars]\nx=1\n")
+	writeFile(t, filepath.Join(dir, "b.yml"), "web:\n  hosts:\n    web2:\n    web1:\n      a: 2\n  vars:\n    y: \"2\"\n")
+	writeFile(t, filepath.Join(dir, "sub", "d.ini"), "[db]\ndb1\n")
+	writeFile(t, filepath.Join(dir, "group_vars", "web.yml"), "z: \"3\"\n")
+	for i, ignored := range []string{"notes.md", ".hidden", "a.ini~", "old.retry", "x.cfg"} {
+		writeFile(t, filepath.Join(dir, ignored), fmt.Sprintf("[nope]\nghost%d\n", i))
+	}
+	inv, err := ReadInventory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := inv.Group("all").Names(); !reflect.DeepEqual(got, []string{"db1", "web1", "web2"}) {
+		t.Errorf("all = %v", got)
+	}
+	web := inv.Group("web")
+	if got := web.Names(); !reflect.DeepEqual(got, []string{"web1", "web2"}) {
+		t.Errorf("web = %v", got)
+	}
+	for host, want := range map[string]map[string]string{
+		"web1": {"a": "2", "x": "1", "y": "2", "z": "3"},
+		"web2": {"x": "1", "y": "2", "z": "3"},
+	} {
+		got := web.Vars(host)
+		for k, v := range want {
+			if got[k] != v {
+				t.Errorf("%s: %s = %q, want %q (all: %v)", host, k, got[k], v, got)
+			}
+		}
+		if _, ok := got["a"]; host == "web2" && ok {
+			t.Errorf("web2 got web1's a: %v", got)
+		}
+	}
+	// A plugin config is refused, naming the file, as Ansible's yaml
+	// plugin refuses one, rather than read as an empty group.
+	writeFile(t, filepath.Join(dir, "aws_ec2.yml"), "plugin: amazon.aws.aws_ec2\nregions:\n  - us-east-1\n")
+	if _, err := ReadInventory(dir); err == nil || !strings.Contains(err.Error(), "aws_ec2.yml: this is a config for the amazon.aws.aws_ec2 inventory plugin") {
+		t.Errorf("plugin config: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, "aws_ec2.yml")); err != nil {
+		t.Fatal(err)
+	}
+	// A file that isn't an inventory names itself, as a single file does.
+	writeFile(t, filepath.Join(dir, "c.yml"), "web: [oops\n")
+	if _, err := ReadInventory(dir); err == nil || !strings.Contains(err.Error(), "c.yml") {
+		t.Errorf("bad file: %v", err)
+	}
+}
+
+// A linked directory is read, as Ansible's os.path.isdir follows it, and
+// a link back up the tree is read once rather than forever. An executable
+// INI file still reads, as Ansible falls back to INI when running it fails,
+// but a script that isn't INI says it's a script (#1739 review).
+func TestReadInventoryDirectoryLinksAndScripts(t *testing.T) {
+	root := t.TempDir()
+	env, shared := filepath.Join(root, "env"), filepath.Join(root, "shared")
+	for _, d := range []string{env, shared} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(env, "a.ini"), "[web]\nweb1\n")
+	if err := os.Chmod(filepath.Join(env, "a.ini"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(shared, "s.ini"), "[db]\ndb1\n")
+	for link, target := range map[string]string{filepath.Join(env, "common"): "../shared", filepath.Join(shared, "loop"): ".."} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Skip("can't make links here:", err)
+		}
+	}
+	inv, err := ReadInventory(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := inv.Group("all").Names(); !reflect.DeepEqual(got, []string{"db1", "web1"}) {
+		t.Errorf("all = %v", got)
+	}
+	writeFile(t, filepath.Join(env, "ec2.py"), "#!/usr/bin/env python3\nimport json\n")
+	if _, err := ReadInventory(env); err == nil || !strings.Contains(err.Error(), "ec2.py looks like an executable inventory script") {
+		t.Errorf("script: %v", err)
 	}
 }

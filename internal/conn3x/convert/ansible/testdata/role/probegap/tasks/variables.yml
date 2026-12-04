@@ -1,0 +1,18 @@
+---
+- name: Include the release's variables.
+  include_vars: "{{ item }}"
+  with_first_found:
+    - files:
+        - "vars/{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
+        - "vars/{{ ansible_facts.os_family }}.yml"
+      skip: true
+
+- name: Define probegap_path.
+  set_fact:
+    probegap_path: "{{ __probegap_path }}"
+  when: probegap_path is not defined
+
+- name: Define probegap_bin.
+  set_fact:
+    probegap_bin: "{{ __probegap_bin }}"
+  when: probegap_bin is not defined

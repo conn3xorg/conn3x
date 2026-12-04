@@ -35,14 +35,14 @@ import (
 var functions = map[string]providers.FunctionSpec{
 	"inventory": {
 		Parameters: []providers.FunctionParameterSpec{
-			{Name: "path", Type: cty.String, Description: "The inventory file (INI, YAML or JSON). A relative path is relative to where conn3x runs; start it with path.module to make it relative to the configuration."},
+			{Name: "path", Type: cty.String, Description: "The inventory file (INI, YAML or JSON), or a directory of them, read as ansible -i reads one. A relative path is relative to where conn3x runs; start it with path.module to make it relative to the configuration."},
 			{Name: "group", Type: cty.String, Description: "The group whose hosts to return, with its child groups' hosts, or \"all\"."},
 		},
 		Return:  cty.DynamicPseudoType,
 		Summary: "A group's hosts from an Ansible inventory, as a circuit's hosts.",
 		Description: "Each host's key is its inventory name. Its address is ansible_host or ansible_ssh_host, or the name. " +
 			"ansible_port, ansible_user and ansible_private_key_file (or their ansible_ssh_ names) become port, user and private_key_file, where they're set. Where a host sets both names of a pair, the later one wins, as conn3x run reads them. " +
-			"vars holds every plain variable the host has, from the inventory file and the group_vars and host_vars directories beside it, resolved as Ansible resolves them.",
+			"vars holds every plain variable the host has, from the inventory and the group_vars and host_vars directories beside the file or inside the directory, resolved as Ansible resolves them.",
 	},
 	"hostdata": {
 		Parameters: []providers.FunctionParameterSpec{

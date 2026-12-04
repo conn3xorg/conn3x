@@ -300,8 +300,8 @@ func TestRoleProbeFamilyValue(t *testing.T) {
 			t.Errorf("%s: want %q first, got %q", redhat, want, got)
 		}
 	}
-	// A variable a set_fact defaults to the file's value, which the caller
-	// can set, stays too.
+	// A variable a set_fact defaults to the file's value takes the
+	// caller's when set, held to what a role default in the path is.
 	res, err := ConvertRole(writeRole(t, map[string]string{
 		"tasks/main.yml":  include + "- set_fact: { env_file: \"{{ __env_file }}\" }\n  when: env_file is not defined\n" + probes,
 		"vars/Debian.yml": "__" + debian,
@@ -310,8 +310,13 @@ func TestRoleProbeFamilyValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `refers to "env_file", which a set_fact defaults to __env_file from vars/<family>.yml, so the caller can set it, and a probe takes only the vars file's own value yet`
-	if len(res.Review) < 1 || !strings.Contains(res.Review[0].Reason, want) {
-		t.Errorf("want %q first, got %+v", want, res.Review)
+	if len(res.Review) != 0 {
+		t.Errorf("review %+v", res.Review)
+	}
+	if want := `command  = var.env_file != null ? "[ -e '${replace(var.env_file, "'", "'\\''")}' ] || [ -L '${replace(var.env_file, "'", "'\\''")}' ]" : { debian = "[ -e '/etc/default/app' ]`; !strings.Contains(string(res.Files["main.circuit.hcl"]), want) {
+		t.Errorf("no %s in:\n%s", want, res.Files["main.circuit.hcl"])
+	}
+	if want := `condition     = var.env_file == null || startswith(var.env_file, "/")`; !strings.Contains(string(res.Files["variables.tf"]), want) {
+		t.Errorf("no %s in:\n%s", want, res.Files["variables.tf"])
 	}
 }

@@ -36,9 +36,8 @@ func TestHandlerFamilyDefault(t *testing.T) {
 	}
 }
 
-// What still stays, each with its own reason: a family's value in Jinja, a
-// release whose vars file doesn't set it, and a probe, which doesn't take
-// the caller's value yet.
+// What still stays, each with its own reason: a family's value in Jinja,
+// and a release whose vars file doesn't set it.
 func TestHandlerFamilyDefaultStays(t *testing.T) {
 	setFact := "- set_fact:\n    d: \"{{ __d }}\"\n  when: d is not defined\n"
 	notify := "- copy: {dest: /etc/x, content: x}\n  notify: h\n"
@@ -55,8 +54,6 @@ func TestHandlerFamilyDefaultStays(t *testing.T) {
 			"tasks/main.yml":      "- include_tasks: variables.yml\n" + notify,
 			"tasks/variables.yml": "- include_vars: \"{{ item }}\"\n  with_first_found:\n    - files:\n        - \"vars/{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml\"\n        - \"vars/{{ ansible_facts.os_family }}.yml\"\n      skip: true\n" + setFact,
 		}, `refers to "d", defaulted by a set_fact to __d, which some RedHat hosts load no vars file to set, so Ansible would stop on them unless the caller sets it, and a handler can't stop there yet`},
-		"probe": {map[string]string{"tasks/main.yml": "- include_vars: \"{{ ansible_facts.os_family }}.yml\"\n" + setFact + "- command: \"{{ d }} -v\"\n  changed_when: false\n  register: v\n- file: {path: /etc/y, state: directory}\n  when: v.rc == 0\n"},
-			`refers to "d", which a set_fact defaults to __d from vars/<family>.yml, so the caller can set it, and a probe takes only the vars file's own value yet`},
 	} {
 		files := map[string]string{
 			"vars/Debian.yml":   "__d: deb\n",

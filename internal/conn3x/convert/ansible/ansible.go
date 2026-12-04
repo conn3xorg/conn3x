@@ -671,12 +671,11 @@ type gap struct {
 	present []osFamily
 }
 
-// gapPreconditions stops the plan for a host whose vars file doesn't set a
+// gapPreconditions, in lifecycle block lb, stops the plan for a host whose vars file doesn't set a
 // default the step reads, unless the caller sets it, as Ansible stops on
 // the undefined value. Without it HCL would say only that the key doesn't
 // identify an element.
-func (c *converter) gapPreconditions(sb *hclwrite.Body, gaps []gap) {
-	lb := sb.AppendNewBlock("lifecycle", nil).Body()
+func (c *converter) gapPreconditions(lb *hclwrite.Body, gaps []gap) {
 	for _, g := range gaps {
 		// An entry whose file sets the value in a form the converter can't
 		// read isn't one Ansible stops on, so it gets its own message.
@@ -884,7 +883,7 @@ func (c *converter) handler(cb *hclwrite.Body, h *yaml.Node, vars map[string]str
 		byFamily, callerByFamily := map[string][]step{}, map[string][]step{}
 		for _, f := range c.axisFor(osFamilies) {
 			var fv, cv map[string]string
-			if fv, cv, reason = c.familyValues(nil, f, names, vars, "a handler"); reason != "" {
+			if fv, cv, reason = c.familyValues(nil, f, names, vars, "a handler", nil); reason != "" {
 				break
 			}
 			fsvc, freason := convert(fv)
@@ -1390,10 +1389,8 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			}
 			pb := body.AppendNewBlock("probe", []string{reg}).Body()
 			pb.SetAttributeRaw("command", rawTokens(markTemplate(p.cmd)))
-			if p.stops {
-				pc := pb.AppendNewBlock("lifecycle", nil).Body().AppendNewBlock("postcondition", nil).Body()
-				pc.SetAttributeRaw("condition", rawTokens("self.exit_code == 0"))
-				pc.SetAttributeRaw("error_message", rawTokens(stopMessage(reg)))
+			if p.stops || len(p.gaps) > 0 {
+				c.probeLifecycle(pb.AppendNewBlock("lifecycle", nil).Body(), reg, p)
 			}
 			c.res.Converted++
 			return
@@ -2184,7 +2181,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			gaps = append(gaps, gap{listVar, listPresent})
 		}
 		if len(gaps) > 0 {
-			c.gapPreconditions(sb, gaps)
+			c.gapPreconditions(sb.AppendNewBlock("lifecycle", nil).Body(), gaps)
 		}
 		if len(notify) > 0 && i == len(steps)-1 {
 			sb.SetAttributeRaw("notify", rawTokens("["+strings.Join(notify, ", ")+"]"))
