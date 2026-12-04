@@ -59,7 +59,7 @@ func runCommand() command.Command {
   conn3x run -i inventory.ini all -m package -a 'name=htop' -check
   conn3x run -circuits . web -a uptime
 
-Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, ansible_port, ansible_user and ansible_ssh_private_key_file, or the older ansible_ssh_host, ansible_ssh_port, ansible_ssh_user and ansible_private_key_file, and the group_vars and host_vars beside it. Conn3x prints a warning for unknown YAML group keys. An INI host pattern ending in a colon is invalid. For an IPv6 address ending in ::, give a bracketed address and port, such as [2001:db8::]:2222. As with ansible -i, -i also takes a comma-separated list of hosts instead of a file, such as -i web1,web2, or -i web1, for one host, where web1:2222 or [2001:db8::1]:2222 also gives the port; -user, -port and -private-key-file then give the rest of the connection. Or, with -circuits DIR, from the circuits in DIR's .tf, .tofu and .circuit.hcl files: each circuit is a group named after it, and its hosts keep its ssh settings and their own host objects', written out in full. The pattern is -limit's: names and globs split by "," or ":", "!" to leave out, "&" to narrow, "~" for a regular expression, and it matches group names as well as host names, except a "=" term, which is one host by its exact name. -list-hosts prints the hosts it matches, as ansible --list-hosts does, and connects to none of them. If a plain name matches no host, a run suggests a nearby inventory group or host when one is available.
+Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, ansible_port, ansible_user and ansible_ssh_private_key_file, or the older ansible_ssh_host, ansible_ssh_port, ansible_ssh_user and ansible_private_key_file, and the group_vars and host_vars beside it. Inventory SSH ports must be whole numbers from 1 to 65535. Conn3x prints a warning for unknown YAML group keys. An INI host pattern ending in a colon is invalid. For an IPv6 address ending in ::, give a bracketed address and port, such as [2001:db8::]:2222. As with ansible -i, -i also takes a comma-separated list of hosts instead of a file, such as -i web1,web2, or -i web1, for one host, where web1:2222 or [2001:db8::1]:2222 also gives the port; -user, -port and -private-key-file then give the rest of the connection. Or, with -circuits DIR, from the circuits in DIR's .tf, .tofu and .circuit.hcl files: each circuit is a group named after it, and its hosts keep its ssh settings and their own host objects', written out in full. The pattern is -limit's: names and globs split by "," or ":", "!" to leave out, "&" to narrow, "~" for a regular expression, and it matches group names as well as host names, except a "=" term, which is one host by its exact name. -list-hosts prints the hosts it matches, as ansible --list-hosts does, and connects to none of them. If a plain name matches no host, a run suggests a nearby inventory group or host when one is available.
 
 Conn3x reports YAML syntax errors in extensionless inventories whose opening syntax identifies YAML.
 
@@ -376,19 +376,25 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		return v
 	}
 	for _, h := range all.Names() {
-		if _, err := proxyCommandOf(hostVars(h)); err != nil {
+		vars := hostVars(h)
+		if _, err := proxyCommandOf(vars); err != nil {
 			return fail("host %s: %s", h, err)
 		}
 		// -become decides for every host, so the inventory's setting doesn't matter.
-		b, err := becomeOf(hostVars(h))
+		b, err := becomeOf(vars)
 		if err != nil && !o.become && o.becomeUser == "" {
 			return fail("host %s: %s", h, err)
 		}
-		conn, err := connectionOf(hostVars(h))
+		conn, err := connectionOf(vars)
 		if err != nil {
 			return fail("host %s: %s", h, err)
 		}
-		if u := o.becomeUserOf(hostVars(h)); u != "" && !o.commandOnly() {
+		if conn == "" {
+			if err := checkInventoryPort(vars); err != nil {
+				return fail("host %s: %s", h, err)
+			}
+		}
+		if u := o.becomeUserOf(vars); u != "" && !o.commandOnly() {
 			return fail("host %s: ansible_become_user is %s, but conn3x run runs -m, -task and -plan as root only; -a's command can run as %s", h, u, u)
 		}
 		if conn == "controller" && (b || o.become || o.becomeUser != "") {
@@ -638,6 +644,22 @@ func connectionOf(vars map[string]string) (string, error) {
 	default:
 		return "", fmt.Errorf("ansible_connection=%s isn't one conn3x run can use: it reaches hosts over SSH, local, docker or podman", c)
 	}
+}
+
+// checkInventoryPort validates the effective SSH port. As in sshFor,
+// ansible_ssh_port takes precedence, and unset or encrypted values are skipped.
+func checkInventoryPort(vars map[string]string) error {
+	for _, name := range []string{"ansible_ssh_port", "ansible_port"} {
+		value := lastVar(vars, name)
+		if value == "" {
+			continue
+		}
+		if port, err := strconv.Atoi(value); err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("%s is %q, which isn't a port from 1 to 65535", name, value)
+		}
+		return nil
+	}
+	return nil
 }
 
 // listedHost is one entry of a host list given to -i: a name, and the port

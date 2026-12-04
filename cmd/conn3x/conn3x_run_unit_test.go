@@ -29,11 +29,16 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 	}
 	inv := write("inventory.ini", "[web]\nweb1 ansible_host=127.0.0.1\n")
 	badInv := write("bad.ini", "[web]\nweb1 ansible_ssh_common_args='-o ProxyCommand=\"nc %h | tee\"'\n")
+	badPort := write("bad-port.ini", "[web]\nweb1 ansible_host=192.0.2.10 ansible_port=22o2\n")
+	badAliasPort := write("bad-ssh-port.ini", "[web]\nweb1 ansible_host=192.0.2.10 ansible_port=22 ansible_ssh_port=70000\n")
 	task := write("t.task.hcl", "task \"t\" {\n  param \"v\" {}\n  step \"s\" {\n    command {\n      command = \"true\"\n    }\n  }\n}\n")
 	plan := write("p.plan.hcl", "plan \"p\" {\n  param \"v\" {}\n  run \"a\" {\n    task  = \"t.task.hcl\"\n    hosts = \"all\"\n  }\n}\n")
 	notDir := write("file", "")
 	hostInv := write("single.ini", "app01 ansible_host=192.0.2.10\n")
 	for want, o := range map[string]runOptions{
+		"host web1: ansible_port is \"22o2\", which isn't a port from 1 to 65535":      {inventory: badPort, port: 2222, args: "true", pattern: "all"},
+		"host web1: ansible_ssh_port is \"70000\", which isn't a port from 1 to 65535": {inventory: badAliasPort, args: "true", pattern: "all"},
+
 		"did you mean \"web\"?":              {inventory: inv, args: "uptime", pattern: "wbe"},
 		"did you mean \"app01\"?":            {inventory: hostInv, args: "uptime", pattern: "app10"},
 		"-i or -circuits is required":        {args: "uptime", pattern: "all"},
