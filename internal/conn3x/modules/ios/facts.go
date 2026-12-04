@@ -25,7 +25,10 @@ var (
 		regexp.MustCompile(`(?m)^[Cc]isco (\S+)[^\n]*\(revision`),
 		regexp.MustCompile(`(?m)^[Cc]isco (\S+)[^\n]*bytes of [^\n]*memory`),
 	}
-	iosXERe = regexp.MustCompile(`\sIOS-XE\s|Cisco IOS XE Software`)
+	// IOL-XE 26.02 prints neither "Cisco IOS XE Software" nor a model line:
+	// its version line carries [IOSXE], and its image names the platform.
+	iosXERe = regexp.MustCompile(`\sIOS-XE\s|Cisco IOS XE Software|\[IOSXE\]`)
+	iolRe   = regexp.MustCompile(`Linux Software \(X86_64BI_LINUX(_L2)?-`)
 )
 
 // ParseVersion reads show version's output.
@@ -49,6 +52,12 @@ func ParseVersion(out string) (Facts, error) {
 		if m := re.FindStringSubmatch(out); m != nil {
 			f.Model = m[1]
 			break
+		}
+	}
+	if m := iolRe.FindStringSubmatch(out); f.Model == "" && m != nil {
+		f.Model = "IOL-XE"
+		if m[1] != "" {
+			f.Model = "IOL-L2-XE"
 		}
 	}
 	f.Type = "IOS"

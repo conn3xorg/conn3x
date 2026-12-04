@@ -90,16 +90,24 @@ func CheckConfirmAfter(d time.Duration) error {
 
 // cliError matches a line IOS prints when it refuses something: "% Invalid
 // input detected at '^' marker.", "%Rollback Confirmed Change is already
-// activated on a config". IOS goes on with the next line regardless.
-var cliError = regexp.MustCompile(`(?m)^\s*%\s*(.+)$`)
+// activated on a config", or, without the %, "Command rejected: An interface
+// whose trunk encapsulation is "Auto" can not be configured to "trunk" mode."
+// (IOL-L2-XE 26.02). IOS goes on with the next line regardless.
+var cliError = regexp.MustCompile(`(?m)^\s*(?:%\s*(.+)|(Command rejected:.+))$`)
 
-// notErrors are % lines that report rather than refuse.
-var notErrors = []string{"No Rollback Confirmed Change pending"}
+// notErrors are % lines that report rather than refuse. IOS XE 26.02 prints
+// the AAA policy hint after every password or key it takes, and the warning
+// for a weak one, and applies the line all the same.
+var notErrors = []string{
+	"No Rollback Confirmed Change pending",
+	"view the default policy criteria",
+	"Warning: Password/Key is a variant of",
+}
 
 func cliErrors(out string) []string {
 	var errs []string
 	for _, m := range cliError.FindAllStringSubmatch(out, -1) {
-		msg := strings.TrimSpace(m[1])
+		msg := strings.TrimSpace(m[1] + m[2])
 		if !containsAny(msg, notErrors) {
 			errs = append(errs, msg)
 		}

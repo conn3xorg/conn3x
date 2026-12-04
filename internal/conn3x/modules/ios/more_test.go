@@ -89,3 +89,30 @@ func TestValidateHostname(t *testing.T) {
 		}
 	}
 }
+
+// Lines IOL-XE 26.02 printed on the lab (#1174).
+func TestCLIErrorsIOL26(t *testing.T) {
+	for out, want := range map[string]int{
+		"s1(config-if)#switchport mode trunk\nCommand rejected: An interface whose trunk encapsulation is \"Auto\" can not be configured to \"trunk\" mode.\n": 1,
+		"r1(config-server-tacacs)#key MyKey\n% Use 'show aaa common-criteria policy name aaa_default_policy' to view the default policy criteria\n":            0,
+		"r1(config)#tacacs-server key cisco1\n% Warning: Password/Key is a variant of cisco\n":                                                                 0,
+		"r1(config)#bogus\n% Invalid input detected at '^' marker.\n":                                                                                          1,
+	} {
+		if got := cliErrors(out); len(got) != want {
+			t.Errorf("%q: %q, want %d errors", out, got, want)
+		}
+	}
+}
+
+func TestNegateUsername(t *testing.T) {
+	for line, want := range map[string]string{
+		"username alice secret 9 $9$m0ju7uRLXPY3i.$NOHQ": "no username alice",
+		"username ops privilege 15 secret 9 $9$x":        "no username ops",
+		"enable secret 9 $9$CGA7":                        "no enable secret 9 $9$CGA7",
+		"no shutdown":                                    "shutdown",
+	} {
+		if got := negate(line); got != want {
+			t.Errorf("negate(%q) = %q, want %q", line, got, want)
+		}
+	}
+}
