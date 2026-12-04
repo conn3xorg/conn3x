@@ -109,3 +109,66 @@ func TestLoadDecrypting(t *testing.T) {
 		t.Errorf("api_token = %q from %s", got, res.From["api_token"])
 	}
 }
+
+// lookup_options asks for a merge per key, as Hiera's does (#1638): unique
+// builds one list across the layers, highest priority first, without
+// duplicates, so a host adds one NTP server to common.yaml's; hash combines
+// maps, the higher layer winning a key. from lists every file merged, and
+// lookup_options itself isn't returned.
+func TestLoadLookupOptions(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		HierarchyFile:     "hierarchy:\n  - hosts/{host}.yaml\n  - common.yaml\n",
+		"common.yaml":     "lookup_options:\n  ntp_servers:\n    merge: unique\n  users:\n    merge:\n      strategy: hash\n  motd:\n    merge: first\nntp_servers: [0.pool.ntp.org, 1.pool.ntp.org]\nusers:\n  alice: admin\n  bob: dev\nmotd: welcome\n",
+		"hosts/web1.yaml": "ntp_servers: [ntp.local, 1.pool.ntp.org]\nusers:\n  bob: admin\n  carol: dev\nmotd: web\n",
+	})
+	res, err := Load(dir, map[string][]string{"host": {"web1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := cty.TupleVal([]cty.Value{cty.StringVal("ntp.local"), cty.StringVal("1.pool.ntp.org"), cty.StringVal("0.pool.ntp.org")})
+	if got := res.Values["ntp_servers"]; !got.RawEquals(want) {
+		t.Errorf("ntp_servers = %#v", got)
+	}
+	users := res.Values["users"].AsValueMap()
+	if len(users) != 3 || users["alice"].AsString() != "admin" || users["bob"].AsString() != "admin" || users["carol"].AsString() != "dev" {
+		t.Errorf("users = %#v", users)
+	}
+	if got := res.Values["motd"].AsString(); got != "web" {
+		t.Errorf("motd = %q", got)
+	}
+	if got := res.From["ntp_servers"]; got != "hosts/web1.yaml, common.yaml" {
+		t.Errorf("from ntp_servers = %q", got)
+	}
+	if got := res.From["motd"]; got != "hosts/web1.yaml" {
+		t.Errorf("from motd = %q", got)
+	}
+	if _, ok := res.Values["lookup_options"]; ok {
+		t.Error("lookup_options was returned")
+	}
+	// A host's own lookup_options beats common.yaml's.
+	write(t, dir, map[string]string{"hosts/web1.yaml": "lookup_options:\n  ntp_servers:\n    merge: first\nntp_servers: [ntp.local]\n"})
+	if res, err := Load(dir, map[string][]string{"host": {"web1"}}); err != nil || res.Values["ntp_servers"].LengthInt() != 1 {
+		t.Errorf("higher lookup_options: %v, %#v", err, res.Values["ntp_servers"])
+	}
+
+	for name, c := range map[string]struct{ host, want string }{
+		"unique over a map": {"ntp_servers:\n  a: b\n", "hosts/web1.yaml: lookup_options in common.yaml merges ntp_servers with unique, which takes lists and single values, but this layer sets it to a map"},
+		"hash over a list":  {"users: [x]\n", "hosts/web1.yaml: lookup_options in common.yaml merges users with hash, which takes maps"},
+	} {
+		write(t, dir, map[string]string{"hosts/web1.yaml": c.host})
+		if _, err := Load(dir, map[string][]string{"host": {"web1"}}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for opts, want := range map[string]string{
+		"ntp_servers:\n    merge: deep\n":   "merge deep isn't supported yet",
+		"ntp_servers:\n    merge: concat\n": `merge "concat" isn't first, unique or hash`,
+		"ntp_servers: unique\n":             "must be a mapping with merge",
+	} {
+		write(t, dir, map[string]string{"hosts/web1.yaml": "lookup_options:\n  " + opts})
+		if _, err := Load(dir, map[string][]string{"host": {"web1"}}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v", opts, err)
+		}
+	}
+}
