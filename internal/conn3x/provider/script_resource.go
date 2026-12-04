@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/opentofu/opentofu/internal/tfdiags"
+	"log"
 
 	"github.com/zclconf/go-cty/cty"
 
@@ -75,6 +77,59 @@ func planScript(req providers.PlanResourceChangeRequest) providers.PlanResourceC
 	}
 	resp.PlannedState = cty.ObjectVal(vals)
 	return resp
+}
+
+// planScriptReads says in the plan what a script step's apply would change,
+// as the program's own plan put it. A new step's planned state can't hold
+// that, since the apply decides it, so before this its plan showed nothing
+// but "known after apply" (#1770's spike). So it goes in a warning: for a
+// new step, after asking the host, when it can be reached (one made in the
+// same apply can't say); for one already there and out of sync, from what
+// the refresh found. Asking the host uploads the program, as the refresh of
+// an existing step already does.
+func planScriptReads(ctx context.Context, req providers.PlanResourceChangeRequest, resp *providers.PlanResourceChangeResponse) {
+	planned := resp.PlannedState
+	if planned.IsNull() {
+		return
+	}
+	var changes, host string
+	switch {
+	case req.PriorState.IsNull():
+		if !req.ProposedNewState.IsWhollyKnown() {
+			return
+		}
+		h, err := dialConnection(ctx, planned.GetAttr("ssh"))
+		if err != nil {
+			log.Printf("[DEBUG] conn3x: script: can't show the changes in the plan: %v", err)
+			return
+		}
+		s := scriptFrom(planned)
+		got, err := s.Call(ctx, h, "read", nil)
+		if err != nil {
+			resp.Diagnostics = resp.Diagnostics.Append(tfdiags.SimpleWarning(fmt.Sprintf("script on %s: its read failed, so the plan can't say what the apply changes: %v", h.host, err)))
+			return
+		}
+		plan, err := s.Call(ctx, h, "plan", got.State)
+		if err != nil {
+			resp.Diagnostics = resp.Diagnostics.Append(tfdiags.SimpleWarning(fmt.Sprintf("script on %s: its plan failed, so the plan can't say what the apply changes: %v", h.host, err)))
+			return
+		}
+		if *plan.InSync {
+			resp.Diagnostics = resp.Diagnostics.Append(tfdiags.SimpleWarning(fmt.Sprintf("script on %s: the program's plan says the host is already in line; the apply runs it once to take over", h.host)))
+			return
+		}
+		changes, host = string(orEmptyList(plan.Changes)), h.host
+	default:
+		if s := req.PriorState.GetAttr("in_sync"); s.IsNull() || !s.IsKnown() || s.True() {
+			return
+		}
+		c := req.PriorState.GetAttr("changes")
+		if c.IsNull() || !c.IsKnown() {
+			return
+		}
+		changes, host = c.AsString(), hostPort(req.PriorState.GetAttr("ssh"))
+	}
+	resp.Diagnostics = resp.Diagnostics.Append(tfdiags.SimpleWarning(fmt.Sprintf("script on %s: the apply changes, as the program's plan says:\n  %s", host, changes)))
 }
 
 // readScript runs the program's read, then its plan against the result,

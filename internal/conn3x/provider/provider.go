@@ -487,6 +487,7 @@ func priorSSH(prior cty.Value) cty.Value {
 // the planned state: the apply has to match it.
 var planReads = map[string]func(context.Context, providers.PlanResourceChangeRequest, *providers.PlanResourceChangeResponse){
 	"conn3x_windows_update": planWinUpdateReads,
+	"conn3x_script":         planScriptReads,
 }
 
 func (p *Provider) PlanResourceChange(ctx context.Context, req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
