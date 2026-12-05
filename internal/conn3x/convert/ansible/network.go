@@ -25,6 +25,7 @@ var networkModules = map[string]string{
 	"vyos_l3_interfaces": "vyos", "eos_l3_interfaces": "eos", "junos_l3_interfaces": "junos",
 	"eos_static_routes": "eos", "ios_static_routes": "ios", "junos_static_routes": "junos", "vyos_static_routes": "vyos",
 	"eos_user": "eos", "junos_user": "junos", "vyos_user": "vyos",
+	"ios_banner": "ios",
 }
 
 // networkConfig converts ios_config, eos_config, junos_config and

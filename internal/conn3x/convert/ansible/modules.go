@@ -1004,6 +1004,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"vyos_config":           networkConfig("vyos"),
 	"eos_hostname":          networkHostname("eos"),
 	"ios_hostname":          networkHostname("ios"),
+	"ios_banner":            iosBanner,
 	"junos_hostname":        networkHostname("junos"),
 	"vyos_hostname":         networkHostname("vyos"),
 	"eos_vlans":             networkVLANs("eos"),

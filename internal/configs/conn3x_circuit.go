@@ -139,6 +139,7 @@ var circuitModules = map[string]string{
 	"vyos_user":                    "conn3x_vyos_user",
 	"ios_config":                   "conn3x_ios_config",
 	"ios_hostname":                 "conn3x_ios_hostname",
+	"ios_banner":                   "conn3x_ios_banner",
 	"ios_interface":                "conn3x_ios_interface",
 	"ios_vlan":                     "conn3x_ios_vlan",
 	"ios_static_route":             "conn3x_ios_static_route",

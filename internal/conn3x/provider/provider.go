@@ -147,6 +147,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_vyos_removals":        vyosCommitTypes["conn3x_vyos_removals"],
 	"conn3x_ios_config":           {iosConfigSchema, validateIOSConfig, planIOSConfig, iosConfigKind.read, applyIOSConfig, upgradeWith(iosConfigSchema)},
 	"conn3x_ios_hostname":         iosHostnameKind.entry(iosHostnameSchema, validateIOSHostname),
+	"conn3x_ios_banner":           iosBannerKind.entry(iosBannerSchema, validateIOSBanner),
 	"conn3x_ios_interface":        iosInterfaceKind.entry(iosInterfaceSchema, validateIOSInterface),
 	"conn3x_ios_vlan":             iosVLANKind.entry(iosVLANSchema, validateIOSVLAN),
 	"conn3x_ios_static_route":     iosStaticRouteKind.entry(iosStaticRouteSchema, validateIOSStaticRoute),

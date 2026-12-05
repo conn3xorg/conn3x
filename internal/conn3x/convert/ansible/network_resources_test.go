@@ -21,11 +21,12 @@ func TestConvertNetworkResources(t *testing.T) {
 		"junipernetworks.junos.junos_vlans: {config: [{name: users, vlan_id: 10}]}":                {"junos_vlan {", `name    = "users"`, "vlan_id = 10"},
 		"arista.eos.eos_interfaces: {config: [{name: Ethernet1, description: uplink, mtu: 9000}]}": {"eos_interface {", `description = "uplink"`, "mtu         = 9000"},
 		// Junos and VyOS default enabled to true, so it's written out.
-		"junipernetworks.junos.junos_interfaces: {config: [{name: ge-0/0/1, description: uplink}]}":                          {"junos_interface {", "enabled     = true"},
-		"cisco.ios.ios_interfaces: {config: [{name: GigabitEthernet1/0/1, description: uplink, mtu: 9000}]}":                 {"ios_interface {", `description = "uplink"`, "mtu         = 9000"},
-		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1/0/5, mode: access, access: {vlan: 10}}]}":            {"ios_interface {", `mode        = "access"`, "access_vlan = 10"},
-		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1/0/48, mode: trunk}]}":                                {"ios_interface {", `mode = "trunk"`},
-		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1/0/48, mode: trunk, trunk: {encapsulation: dot1q}}]}": {"ios_interface {", `encapsulation = "dot1q"`},
+		"junipernetworks.junos.junos_interfaces: {config: [{name: ge-0/0/1, description: uplink}]}":                              {"junos_interface {", "enabled     = true"},
+		"cisco.ios.ios_interfaces: {config: [{name: GigabitEthernet1/0/1, description: uplink, mtu: 9000}]}":                     {"ios_interface {", `description = "uplink"`, "mtu         = 9000"},
+		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1/0/5, mode: access, access: {vlan: 10}}]}":                {"ios_interface {", `mode        = "access"`, "access_vlan = 10"},
+		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1/0/48, mode: trunk}]}":                                    {"ios_interface {", `mode = "trunk"`},
+		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1/0/48, mode: trunk, trunk: {encapsulation: dot1q}}]}":     {"ios_interface {", `encapsulation = "dot1q"`},
+		"cisco.ios.ios_banner: {banner: login, text: \"Authorised access only\\nActivity is logged\", multiline_delimiter: '^'}": {"ios_banner {", `type = "login"`, `Authorised access only\nActivity is logged`},
 		// replaced sets the trunk's whole list, as the step does; ranges are
 		// written out, sorted and without repeats.
 		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1/0/48, mode: trunk, trunk: {allowed_vlans: ['20', '10-12', '11']}}], state: replaced}": {"ios_interface {", "allowed_vlans = [10, 11, 12, 20]"},
@@ -100,6 +101,8 @@ func TestConvertNetworkResourceRefusals(t *testing.T) {
 		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1, mode: dynamic_auto}]}":                                   "sets mode dynamic_auto",
 		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1, trunk: {native_vlan: 99}}]}":                             "sets trunk native_vlan",
 		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1, mode: trunk, trunk: {encapsulation: isl}}]}":             "takes dot1q",
+		"cisco.ios.ios_banner: {banner: login, state: absent}":                                                                    "delete its ios_banner step",
+		"cisco.ios.ios_banner: {banner: incoming, text: hello}":                                                                   "type must be one of",
 		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1, trunk: {allowed_vlans: ['1-99999']}}], state: replaced}": "from 1 to 4094",
 		// merged adds to a trunk's list, and the step owns all of it.
 		"cisco.ios.ios_l2_interfaces: {config: [{name: GigabitEthernet1, trunk: {allowed_vlans: ['30']}}]}":                "write every VLAN the trunk should carry",

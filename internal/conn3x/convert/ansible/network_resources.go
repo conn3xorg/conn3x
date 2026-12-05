@@ -146,6 +146,30 @@ func networkHostname(platform string) func(*input) ([]step, string) {
 	}
 }
 
+// iosBanner converts ios_banner into an ios_banner step: banner becomes
+// type and text carries over. multiline_delimiter only changes how the
+// banner is typed, and Conn3x picks its own. state: absent stays, since
+// removing a banner is deleting its step with on_remove = "delete".
+func iosBanner(in *input) ([]step, string) {
+	in.ignore("multiline_delimiter")
+	if st := in.str("state"); st != "" && st != "present" {
+		return nil, "sets state: " + st + "; to take a banner off, delete its ios_banner step with on_remove = \"delete\""
+	}
+	typ, text := in.str("banner"), in.str("text")
+	if in.problem != "" {
+		return nil, in.problem
+	}
+	if typ == "" || text == "" {
+		return nil, "has no banner or no text"
+	}
+	if !strings.Contains(typ+text, "${") {
+		if err := (ios.Banner{Type: typ, Text: text}).Validate(); err != nil {
+			return nil, "sets a banner the ios_banner step refuses: " + err.Error()
+		}
+	}
+	return one("ios_banner", []attr{s("type", typ), s("text", text)})
+}
+
 // hostnameRules are each platform's hostname step's own check, so a name
 // the step would refuse stays for review instead of failing validate.
 var hostnameRules = map[string]func(string) error{

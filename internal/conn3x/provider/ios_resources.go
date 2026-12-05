@@ -153,6 +153,39 @@ func validateIOSHostname(cfg cty.Value) tfdiags.Diagnostics {
 	return validateName(cfg, ios.ValidateHostname)
 }
 
+func iosBannerFrom(v cty.Value) ios.Banner {
+	return ios.Banner{Type: stringOr(v.GetAttr("type"), ""), Text: stringOr(v.GetAttr("text"), "")}
+}
+
+var iosBannerKind = cliKind{
+	p:        iosPlatform,
+	name:     "banner",
+	keys:     []string{"type"},
+	settings: []string{"text"},
+	config:   func(v cty.Value) cliWant { return iosBannerFrom(v) },
+	remove:   func(v cty.Value, running string) []string { return iosBannerFrom(v).RemoveCommands(running) },
+}
+
+func iosBannerSchema() providers.Schema {
+	return providers.Schema{Block: &configschema.Block{
+		Description: iosExperimental + "A banner on a Cisco IOS XE device, such as the login warning, over as many lines as it needs.",
+		Attributes: map[string]*configschema.Attribute{
+			"id":        {Type: cty.String, Computed: true},
+			"revision":  revisionAttr(),
+			"type":      {Type: cty.String, Required: true, Description: "\"login\", shown before the login prompt; \"motd\", the message of the day; or \"exec\", shown once someone is in."},
+			"text":      {Type: cty.String, Required: true, Description: "The banner's text, line breaks and all, such as a heredoc. A leading or trailing line break isn't compared. A line can't start with %, since IOS's refusals do."},
+			"on_remove": {Type: cty.String, Optional: true, Computed: true, Description: "What happens on the device when this resource is removed: \"forget\" (default) leaves the banner, \"delete\" takes it off with no banner <type>."},
+			"in_sync":   {Type: cty.Bool, Computed: true, Description: "Whether the device had this banner with this text at the last refresh."},
+			"circuit":   eosCircuitAttr(),
+		},
+		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
+	}}
+}
+
+func validateIOSBanner(cfg cty.Value) tfdiags.Diagnostics {
+	return validateWith("text", func(v cty.Value) error { return iosBannerFrom(v).Validate() })(cfg)
+}
+
 func iosInterfaceFrom(v cty.Value) ios.Interface {
 	i := ios.Interface{Name: stringOr(v.GetAttr("name"), ""), Description: optString(v.GetAttr("description")), Mode: stringOr(v.GetAttr("mode"), ""), Encapsulation: stringOr(v.GetAttr("encapsulation"), "")}
 	if e := v.GetAttr("enabled"); known(e) {
