@@ -222,3 +222,33 @@ func TestInterfaceTrunkChangeNeverDropsAKeptVLAN(t *testing.T) {
 		t.Errorf("a short list: %q", got)
 	}
 }
+
+// IOL-L2-XE 26.02 refused switchport mode trunk with "Command rejected: An
+// interface whose trunk encapsulation is "Auto" can not be configured to
+// "trunk" mode." until the encapsulation was set (#1803).
+func TestInterfaceEncapsulation(t *testing.T) {
+	i := Interface{Name: "Ethernet0/2", Mode: "trunk", Encapsulation: "dot1q", AllowedVLANs: []int{10}}
+	if err := i.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"interface Ethernet0/2", " switchport trunk encapsulation dot1q", " switchport mode trunk", " switchport trunk allowed vlan 10"}
+	if got := i.Commands("interface Ethernet0/2\n"); !slices.Equal(got, want) {
+		t.Errorf("Commands = %q, want %q", got, want)
+	}
+	lab := "interface Ethernet0/2\n switchport trunk encapsulation dot1q\n switchport trunk allowed vlan 10\n switchport mode trunk\n"
+	if !i.InSync(lab) {
+		t.Error("the lab's running-config doesn't read as in sync")
+	}
+	want = []string{"interface Ethernet0/2", " no switchport mode", " no switchport trunk allowed vlan", " no switchport trunk encapsulation"}
+	if got := i.RemoveCommands(lab); !slices.Equal(got, want) {
+		t.Errorf("RemoveCommands = %q, want %q: encapsulation must go after the mode", got, want)
+	}
+	for _, bad := range []Interface{
+		{Name: "Ethernet0/2", Encapsulation: "isl"},
+		{Name: "Loopback0", Encapsulation: "dot1q"},
+	} {
+		if bad.Validate() == nil {
+			t.Errorf("%+v validated", bad)
+		}
+	}
+}
