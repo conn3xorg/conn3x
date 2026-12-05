@@ -535,6 +535,8 @@ func (inv *Inventory) readINI(src string) error {
 				defined[section] = true
 			case "vars":
 				refs = append(refs, groupRef{n, section, fmt.Sprintf("[%s:vars] is for group %q, which the file doesn't define", section, section)})
+			default:
+				return fmt.Errorf("line %d: [%s:%s] has unknown kind %q: a section is [name], [name:vars] or [name:children]", n, section, kind, kind)
 			}
 			continue
 		}
