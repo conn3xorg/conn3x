@@ -11,9 +11,16 @@ FROM registry.opensuse.org/opensuse/leap:15.6
 # running with the package lock, and stop every later attempt (#1661).
 RUN printf 'download.transfer_timeout = 60\ndownload.connect_timeout = 20\ndownload.max_silent_tries = 2\n' >> /etc/zypp/zypp.conf
 
+# openSUSE's redirector hands each download to a random mirror, and a few
+# stall (#1661). The first attempt uses it; the next two go to one mirror
+# each, so a retry can't land on the same stalled one.
 # rpm-build is here for TestPackageSource, so the test doesn't fetch it
 # from a mirror at run time.
 RUN for i in 1 2 3; do \
+      case $i in \
+        2) sed -i -E 's#https?://(download|cdn)\.opensuse\.org#https://mirror.us.leaseweb.net/opensuse#' /etc/zypp/repos.d/*.repo ;; \
+        3) sed -i -E 's#https?://(download|cdn)\.opensuse\.org|https://mirror\.us\.leaseweb\.net/opensuse#https://ftp.gwdg.de/pub/opensuse#' /etc/zypp/repos.d/*.repo ;; \
+      esac; \
       timeout -k 10 300 zypper -n -q refresh \
         && timeout -k 10 300 zypper -n -q install openssh rpm-build && break; \
       [ "$i" = 3 ] && exit 1; zypper -n -q clean -a; sleep 5; \
