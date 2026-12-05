@@ -1163,6 +1163,19 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 		}
 		out[name] = v
 	}
+	// A missing required argument would reach the provider as null and stop
+	// the run with a panic (#1823); Ansible refuses it before any host, as
+	// "missing required arguments: name".
+	var missing []string
+	for name, attr := range block.Attributes {
+		if _, ok := out[name]; attr.Required && !ok {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return nil, fmt.Errorf("-a: %s needs %s, such as -a '%s=...'", module, orList(missing), missing[0])
+	}
 	return out, nil
 }
 

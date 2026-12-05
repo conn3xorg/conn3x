@@ -41,3 +41,23 @@ func TestRunArgsFileSrc(t *testing.T) {
 		t.Error("line took src")
 	}
 }
+
+// A missing required argument stops before any host, as Ansible's
+// "missing required arguments" does, instead of reaching the provider as
+// null and panicking (#1823).
+func TestRunArgsRequired(t *testing.T) {
+	for raw, want := range map[string]string{
+		"state=present":  "package needs name",
+		"":               "package needs name",
+		"name=htop":      "",
+		"name={{ pkg }}": "",
+	} {
+		_, err := runArgs(context.Background(), "package", "conn3x_package", raw, false)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%q: err = %v, want %q", raw, err, want)
+		}
+	}
+	if _, err := runArgs(context.Background(), "service", "conn3x_service", "state=started", false); err == nil || !strings.Contains(err.Error(), "service needs name") {
+		t.Errorf("service without name: %v", err)
+	}
+}
