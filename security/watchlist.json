@@ -1932,7 +1932,7 @@
         {
           "circuit": "circuit-litellm",
           "variable": "litellm_version",
-          "default": "v1.110.2"
+          "default": "v1.112.2"
         }
       ]
     },
