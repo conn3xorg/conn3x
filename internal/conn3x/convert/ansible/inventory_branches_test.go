@@ -51,6 +51,26 @@ func TestReadInventoryRefuses(t *testing.T) {
 	}
 }
 
+// [name:hosts] is the same section as [name], as Ansible reads it.
+func TestReadInventoryHostsKind(t *testing.T) {
+	for name, src := range map[string]string{
+		"plain":      "[web]\nweb1\n",
+		"hosts kind": "[web:hosts]\nweb1\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "hosts.ini")
+			writeFile(t, p, src)
+			inv, err := ReadInventory(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := inv.Group("web").Names(); !slices.Equal(got, []string{"web1"}) {
+				t.Errorf("web = %v, want web1", got)
+			}
+		})
+	}
+}
+
 func TestReadInventorySectionComment(t *testing.T) {
 	src := "[web]  # front ends\nweb1 ansible_host=192.0.2.10\n" +
 		"[web:vars]  # shared\nhttp_port=80\n" +

@@ -529,6 +529,10 @@ func (inv *Inventory) readINI(src string) error {
 		}
 		if header := iniSectionHeader.FindStringSubmatch(line); header != nil {
 			section, kind = header[1], header[2]
+			// As Ansible's ini plugin reads it, [name:hosts] is [name].
+			if kind == "hosts" {
+				kind = ""
+			}
 			inv.group(section)
 			switch kind {
 			case "", "children":
@@ -536,7 +540,7 @@ func (inv *Inventory) readINI(src string) error {
 			case "vars":
 				refs = append(refs, groupRef{n, section, fmt.Sprintf("[%s:vars] is for group %q, which the file doesn't define", section, section)})
 			default:
-				return fmt.Errorf("line %d: [%s:%s] has unknown kind %q: a section is [name], [name:vars] or [name:children]", n, section, kind, kind)
+				return fmt.Errorf("line %d: [%s:%s] has unknown kind %q: a section is [name], [name:hosts], [name:vars] or [name:children]", n, section, kind, kind)
 			}
 			continue
 		}
