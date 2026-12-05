@@ -38,6 +38,14 @@ func TestConn3xRun(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "\n  app\n") {
 		t.Errorf("-become-user app (exit %d):\n%s", code, out)
 	}
+	// -m pip takes it as the step's user, so the venv is app's (#1839).
+	out, code = run("web", "-become-user", "app", "-m", "pip", "-a", "name=six venv=/home/app/venv")
+	if code != 0 || !strings.Contains(out, "web1 | changed") {
+		t.Errorf("-become-user app -m pip (exit %d):\n%s", code, out)
+	}
+	if got := web1.exec("", "find", "/home/app/venv", "!", "-user", "app"); got != "" {
+		t.Errorf("not app's:\n%s", got)
+	}
 
 	out, code = run("eu:&web", "-m", "file", "-a", "path=/tmp/motd content='hello there\n'")
 	if code != 0 || !strings.Contains(out, "web1 | changed") || strings.Contains(out, "db1") {

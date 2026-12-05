@@ -116,7 +116,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
-	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command as this user, through runuser, where the inventory doesn't set ansible_become_user. Implies -become. Not yet with -m, -task or -plan.")
+	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command, or -m command, pip or gem, as this user, where the inventory doesn't set ansible_become_user. A user in -a beats it. Implies -become. Not with other modules, -task or -plan.")
 	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
 	c.CommandLine.StringArrayVar(&o.extraVars, "e", nil, "A variable for every host, above what the inventory sets, as NAME=VALUE, @FILE of YAML or JSON, or a JSON object. Repeat it for more; a later one wins.")
 	c.CommandLine.StringArrayVar(&o.extraVars, "extra-vars", nil, "Same as -e.")
@@ -190,8 +190,8 @@ func checkRunFlags(o runOptions) error {
 	if o.taskTimeout < 0 {
 		return errors.New("-task-timeout must be 0, for no limit, or more")
 	}
-	if o.becomeUser != "" && !o.commandOnly() {
-		return errors.New("-become-user runs -a's command as another user, and doesn't apply to -m, -task or -plan yet")
+	if o.becomeUser != "" && !o.takesBecomeUser() {
+		return fmt.Errorf("-become-user runs -a's command, or -m %s, as another user; it doesn't apply to other modules, -task or -plan", strings.Join(becomeUserModules, ", "))
 	}
 	return nil
 }
@@ -394,8 +394,8 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 				return fail("host %s: %s", h, err)
 			}
 		}
-		if u := o.becomeUserOf(vars); u != "" && !o.commandOnly() {
-			return fail("host %s: ansible_become_user is %s, but conn3x run runs -m, -task and -plan as root only; -a's command can run as %s", h, u, u)
+		if u := o.becomeUserOf(vars); u != "" && !o.takesBecomeUser() {
+			return fail("host %s: ansible_become_user is %s, but conn3x run runs other modules, -task and -plan as root only; -a's command, or -m %s, can run as %s", h, u, strings.Join(becomeUserModules, ", "), u)
 		}
 		if conn == "controller" && (b || o.become || o.becomeUser != "") {
 			return fail("host %s uses ansible_connection=local, which conn3x run runs as you, on this machine, so it can't become root; leave it out of the pattern, or give it an address and a user", h)
@@ -542,12 +542,7 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 				h.status, h.facts = "ok", hostFacts(state, o.factFilter)
 				return
 			}
-			hostArgs := args
-			if u := o.becomeUserOf(h.vars); u != "" {
-				hostArgs = maps.Clone(args)
-				hostArgs["user"] = cty.StringVal(u)
-			}
-			hostArgs, err := argsFor(hostArgs, o.tmpl, h.name, h.vars)
+			hostArgs, err := argsFor(withBecomeUser(args, o.becomeUserOf(h.vars)), o.tmpl, h.name, h.vars)
 			if err != nil {
 				h.status, h.message = "failed", err.Error()
 				return
@@ -924,8 +919,26 @@ func (o runOptions) becomeUserOf(vars map[string]string) string {
 	return u
 }
 
-// commandOnly is a run of -a's command, with no -m, -task or -plan.
-func (o runOptions) commandOnly() bool { return o.module == "" && o.task == "" && o.plan == "" }
+// becomeUserModules are the -m modules whose step runs as another user,
+// with its own user argument, so -become-user can set it (#1839).
+var becomeUserModules = []string{"command", "pip", "gem"}
+
+// takesBecomeUser is a run -become-user applies to: -a's command, or -m
+// one of becomeUserModules, with no -task or -plan.
+func (o runOptions) takesBecomeUser() bool {
+	return o.task == "" && o.plan == "" && (o.module == "" || slices.Contains(becomeUserModules, o.module))
+}
+
+// withBecomeUser sets args' user to u, unless u is "" or -a gave a user,
+// which wins.
+func withBecomeUser(args map[string]cty.Value, u string) map[string]cty.Value {
+	if v, ok := args["user"]; u == "" || ok && !v.IsNull() {
+		return args
+	}
+	out := maps.Clone(args)
+	out["user"] = cty.StringVal(u)
+	return out
+}
 
 // proxyCommandOf is a host's proxy command: the list -circuits carries
 // over, or the ProxyCommand in Ansible's ssh args variables, which is how
