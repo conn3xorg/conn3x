@@ -15,4 +15,12 @@ circuit "rollback" {
       backup = true
     }
   }
+
+  step "whole" {
+    file {
+      path    = "/etc/rollback-file.conf"
+      content = "new\n"
+      backup  = true
+    }
+  }
 }
