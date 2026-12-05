@@ -60,3 +60,45 @@ func TestRunVaultPassword(t *testing.T) {
 		}
 	}
 }
+
+// -vault-id gives labelled passwords, in ansible-core's order:
+// $ANSIBLE_VAULT_IDENTITY_LIST, then each -vault-id, then the password file
+// as "default". A prompt is refused, as an executable file is (#1847).
+func TestRunVaultSecrets(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a, b, c, d := file("a", "apw\n"), file("b", "bpw\n"), file("c", "cpw\n"), file("d", "dpw\n")
+	t.Setenv("ANSIBLE_VAULT_PASSWORD_FILE", "")
+	t.Setenv("ANSIBLE_VAULT_IDENTITY_LIST", "env@"+a+", ")
+	got, err := runOptions{vaultIDs: []string{"dev@" + b, c}, vaultPasswordFile: d}.vaultSecrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	for _, s := range got {
+		seen = append(seen, s.Label+"="+string(s.Password))
+	}
+	if want := "env=apw dev=bpw default=cpw default=dpw"; strings.Join(seen, " ") != want {
+		t.Errorf("secrets %q, want %q", strings.Join(seen, " "), want)
+	}
+	t.Setenv("ANSIBLE_VAULT_IDENTITY_LIST", "")
+	if got, err := (runOptions{vaultIDs: []string{"@" + a}}).vaultSecrets(); err != nil || len(got) != 1 || got[0].Label != "default" {
+		t.Errorf("@FILE: %+v, %v", got, err)
+	}
+	for id, want := range map[string]string{
+		"prod@prompt":           "at a prompt",
+		"prompt":                "at a prompt",
+		"prod@":                 "names no password file",
+		"prod@" + dir + "/none": "vault password file",
+	} {
+		if _, err := (runOptions{vaultIDs: []string{id}}).vaultSecrets(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", id, err, want)
+		}
+	}
+}

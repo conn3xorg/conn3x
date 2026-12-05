@@ -35,9 +35,9 @@ type Inventory struct {
 	// beside the inventory set, which outrank the inventory file's own.
 	dirGroupVars map[string]map[string]string
 	dirHostVars  map[string]map[string]string
-	order        []string // hosts in the order the file first names them
-	vaultFiles   []string // group_vars and host_vars files encrypted whole, left unread
-	vaultPass    []byte   // decrypts Ansible Vault data, when set
+	order        []string      // hosts in the order the file first names them
+	vaultFiles   []string      // group_vars and host_vars files encrypted whole, left unread
+	vault        []VaultSecret // decrypt Ansible Vault data, when any are set
 }
 
 type groupDef struct {
@@ -66,11 +66,21 @@ func ReadInventory(path string) (*Inventory, error) {
 // inline !vault values, are decrypted with it rather than left unset.
 // A wrong password is an error that names the file (#1641).
 func ReadInventoryWithVaultPassword(path string, password []byte) (*Inventory, error) {
+	var secrets []VaultSecret
+	if password != nil {
+		secrets = []VaultSecret{{Label: "default", Password: password}}
+	}
+	return ReadInventoryWithVaultSecrets(path, secrets)
+}
+
+// ReadInventoryWithVaultSecrets is ReadInventoryWithVaultPassword with any
+// number of passwords, tried in order as DecryptVaultWith does (#1847).
+func ReadInventoryWithVaultSecrets(path string, secrets []VaultSecret) (*Inventory, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}, vaultPass: password}
+	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}, vault: secrets}
 	dir := filepath.Dir(path)
 	if info.IsDir() {
 		dir = path
@@ -152,10 +162,10 @@ func (inv *Inventory) readFile(path string) error {
 	}
 	if isVault(src) {
 		// Ansible reads an inventory file encrypted whole, given the password.
-		if inv.vaultPass == nil {
-			return fmt.Errorf("%s is encrypted with Ansible Vault; give its password with -vault-password-file", path)
+		if len(inv.vault) == 0 {
+			return fmt.Errorf("%s is encrypted with Ansible Vault; give its password with -vault-password-file or -vault-id", path)
 		}
-		if src, err = DecryptVault(src, inv.vaultPass); err != nil {
+		if src, err = DecryptVaultWith(src, inv.vault); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 	}
@@ -258,11 +268,11 @@ func (inv *Inventory) readVarsDir(dir string) (map[string]map[string]string, err
 			return err
 		}
 		if isVault(src) {
-			if inv.vaultPass == nil {
+			if len(inv.vault) == 0 {
 				inv.vaultFiles = append(inv.vaultFiles, path)
 				return nil
 			}
-			if src, err = DecryptVault(src, inv.vaultPass); err != nil {
+			if src, err = DecryptVaultWith(src, inv.vault); err != nil {
 				return fmt.Errorf("%s: %w", path, err)
 			}
 		}
@@ -314,7 +324,7 @@ func isVault(src []byte) bool { return strings.HasPrefix(string(src), "$ANSIBLE_
 // parse is the converter's parse, but with a vault password it decrypts
 // each inline !vault value first, where parse would leave vaultMark.
 func (inv *Inventory) parse(src []byte, doc *yaml.Node) error {
-	if inv.vaultPass == nil {
+	if len(inv.vault) == 0 {
 		return parse(src, doc)
 	}
 	if err := yaml.Unmarshal(src, doc); err != nil {
@@ -328,7 +338,7 @@ func (inv *Inventory) parse(src []byte, doc *yaml.Node) error {
 
 func (inv *Inventory) decryptInline(n *yaml.Node) error {
 	if n.Kind == yaml.ScalarNode && strings.HasPrefix(n.Tag, "!vault") {
-		plain, err := DecryptVault([]byte(n.Value), inv.vaultPass)
+		plain, err := DecryptVaultWith([]byte(n.Value), inv.vault)
 		if err != nil {
 			return fmt.Errorf("line %d: !vault value: %w", n.Line, err)
 		}

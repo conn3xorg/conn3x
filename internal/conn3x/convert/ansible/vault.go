@@ -20,12 +20,50 @@ import (
 // ansible-vault's "Decryption failed".
 var errVaultPassword = errors.New("the vault password doesn't decrypt it")
 
+// VaultSecret is one vault password with its vault ID label, as ansible's
+// --vault-id label@file gives it. A password given without one, as with
+// --vault-password-file, has Ansible's label, "default".
+type VaultSecret struct {
+	Label    string
+	Password []byte
+}
+
+// DecryptVaultWith decrypts an envelope with the first of secrets that opens
+// it. As ansible-core 2.22 does with vault_id_match off, its default, every
+// secret is tried in the order given, whatever label the envelope carries;
+// the label only goes into the error when none opens it.
+func DecryptVaultWith(envelope []byte, secrets []VaultSecret) ([]byte, error) {
+	for _, s := range secrets {
+		plain, err := DecryptVault(envelope, s.Password)
+		if !errors.Is(err, errVaultPassword) {
+			return plain, err
+		}
+	}
+	if len(secrets) == 1 {
+		return nil, errVaultPassword
+	}
+	what := "none of the vault passwords decrypts it"
+	if label := vaultLabel(envelope); label != "" {
+		what += ", labelled " + label
+	}
+	return nil, fmt.Errorf("%s: %w", what, errVaultPassword)
+}
+
+// vaultLabel is a 1.2 envelope's vault ID label, or "".
+func vaultLabel(envelope []byte) string {
+	first, _, _ := strings.Cut(strings.TrimSpace(string(envelope)), "\n")
+	if header := strings.Split(strings.TrimSpace(first), ";"); len(header) > 3 && strings.TrimSpace(header[1]) == "1.2" {
+		return strings.TrimSpace(header[3])
+	}
+	return ""
+}
+
 // DecryptVault decrypts an Ansible Vault 1.1 or 1.2 AES256 envelope, a whole
 // file or an inline !vault value, as ansible-core 2.21's VaultAES256 does:
 // PBKDF2-SHA256 over 10,000 rounds gives the AES-256 key, the HMAC-SHA256
 // key and the CTR counter; the HMAC over the ciphertext is checked first,
 // then the plaintext is decrypted and its PKCS7 padding taken off. A 1.2
-// vault ID label is ignored, since run takes one password.
+// vault ID label doesn't change the decryption; DecryptVaultWith uses it.
 func DecryptVault(envelope, password []byte) ([]byte, error) {
 	lines := strings.Split(strings.TrimSpace(string(envelope)), "\n")
 	header := strings.Split(strings.TrimSpace(lines[0]), ";")

@@ -45,6 +45,7 @@ type runOptions struct {
 	tmpl                                                                                map[string][]templatePart // -a's {{ name }}s, by argument
 	vaultPasswordFile                                                                   string
 	extraVars                                                                           []string // -e, in order
+	vaultIDs                                                                            []string // -vault-id, in order
 }
 
 func runCommand() command.Command {
@@ -121,6 +122,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringArrayVar(&o.extraVars, "e", nil, "A variable for every host, above what the inventory sets, as NAME=VALUE, @FILE of YAML or JSON, or a JSON object. Repeat it for more; a later one wins.")
 	c.CommandLine.StringArrayVar(&o.extraVars, "extra-vars", nil, "Same as -e.")
 	c.CommandLine.StringVar(&o.vaultPasswordFile, "vault-password-file", "", "File holding the Ansible Vault password, to decrypt the inventory's encrypted vars files and !vault values. Defaults to $ANSIBLE_VAULT_PASSWORD_FILE.")
+	c.CommandLine.StringArrayVar(&o.vaultIDs, "vault-id", nil, "A vault password as LABEL@FILE, or FILE, as ansible's --vault-id. Repeat it for vaults encrypted with different passwords; each is tried in turn, after $ANSIBLE_VAULT_IDENTITY_LIST and before -vault-password-file.")
 	c.CommandLine.BoolVar(&o.check, "check", false, "Say what would change, and change nothing.")
 	c.CommandLine.BoolVar(&o.json, "json", false, "Print one JSON object per host instead of lines for people.")
 	c.CommandLine.BoolVar(&o.listHosts, "list-hosts", false, "Print the hosts the pattern matches, or with -plan each run's hosts, and run nothing. With -json, a JSON array of names.")
@@ -332,9 +334,9 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		}
 		source = "the hosts " + strings.Join(names, ", ")
 	} else {
-		var pass []byte
-		if pass, err = vaultPassword(o.vaultPasswordFile); err == nil {
-			inv, err = ansible.ReadInventoryWithVaultPassword(o.inventory, pass)
+		var secrets []ansible.VaultSecret
+		if secrets, err = o.vaultSecrets(); err == nil {
+			inv, err = ansible.ReadInventoryWithVaultSecrets(o.inventory, secrets)
 		}
 	}
 	if err != nil {
@@ -346,7 +348,7 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 	// As inline !vault values are, a vars file encrypted whole is left
 	// unset, so a listing, or a run that doesn't need it, still works (#1641).
 	for _, f := range inv.VaultFiles() {
-		fmt.Fprintf(stderr, "Warning: %s is encrypted with Ansible Vault, so its variables are left unset; give its password with -vault-password-file.\n", f)
+		fmt.Fprintf(stderr, "Warning: %s is encrypted with Ansible Vault, so its variables are left unset; give its password with -vault-password-file or -vault-id.\n", f)
 	}
 	groups := map[string][]string{}
 	for _, g := range inv.GroupNames() {
@@ -738,7 +740,7 @@ func hostWithoutUser(hosts []*runHost) string {
 func noUser(host string, vaultFiles []string) string {
 	msg := "host " + host + " has no user to log in as: set ansible_user in the inventory, or pass -user"
 	if len(vaultFiles) > 0 {
-		msg += "; " + strings.Join(vaultFiles, ", ") + " may set it, but it's encrypted with Ansible Vault: give its password with -vault-password-file"
+		msg += "; " + strings.Join(vaultFiles, ", ") + " may set it, but it's encrypted with Ansible Vault: give its password with -vault-password-file or -vault-id"
 	}
 	return msg
 }
@@ -767,6 +769,48 @@ func vaultPassword(file string) ([]byte, error) {
 		return nil, fmt.Errorf("vault password file %s is empty", file)
 	}
 	return b, nil
+}
+
+// vaultSecrets are the vault passwords, in the order ansible-core 2.22 tries
+// them: $ANSIBLE_VAULT_IDENTITY_LIST, then each -vault-id, then
+// -vault-password-file or $ANSIBLE_VAULT_PASSWORD_FILE, labelled "default".
+// A prompt is refused, as an executable file is (#1847).
+func (o runOptions) vaultSecrets() ([]ansible.VaultSecret, error) {
+	var ids []string
+	for _, id := range strings.Split(os.Getenv("ANSIBLE_VAULT_IDENTITY_LIST"), ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	var out []ansible.VaultSecret
+	for _, id := range append(ids, o.vaultIDs...) {
+		label, file, ok := strings.Cut(id, "@")
+		if !ok {
+			label, file = "", id
+		}
+		if label == "" {
+			label = "default"
+		}
+		switch file {
+		case "":
+			return nil, fmt.Errorf("vault ID %q names no password file", id)
+		case "prompt", "prompt_ask_vault_pass":
+			return nil, fmt.Errorf("vault ID %q asks for the password at a prompt; conn3x run reads it from a plain file instead", id)
+		}
+		pass, err := vaultPassword(file)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ansible.VaultSecret{Label: label, Password: pass})
+	}
+	pass, err := vaultPassword(o.vaultPasswordFile)
+	if err != nil {
+		return nil, err
+	}
+	if pass != nil {
+		out = append(out, ansible.VaultSecret{Label: "default", Password: pass})
+	}
+	return out, nil
 }
 
 // sshFor is a host's ssh block: the inventory's settings for it, then the

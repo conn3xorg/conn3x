@@ -98,7 +98,7 @@ func TestReadInventoryWithVaultPassword(t *testing.T) {
 	if inv, err := ReadInventoryWithVaultPassword(filepath.Join(dir, "enc.ini"), pw); err != nil || inv.Group("web") == nil || !slices.Contains(inv.Group("web").Names(), "web9") {
 		t.Errorf("an encrypted inventory file: %v", err)
 	}
-	if _, err := ReadInventory(filepath.Join(dir, "enc.ini")); err == nil || !strings.Contains(err.Error(), "give its password with -vault-password-file") {
+	if _, err := ReadInventory(filepath.Join(dir, "enc.ini")); err == nil || !strings.Contains(err.Error(), "give its password with -vault-password-file or -vault-id") {
 		t.Errorf("an encrypted inventory file without the password: %v", err)
 	}
 }
