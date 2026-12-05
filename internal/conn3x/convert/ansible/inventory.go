@@ -507,6 +507,7 @@ func expandRange(pattern string) ([]string, error) {
 func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
 var iniSectionHeader = regexp.MustCompile(`^\[([^:\]\s]+)(?::(\w+))?\]\s*(?:#.*)?$`)
+var iniChildName = regexp.MustCompile(`^([^:\]\s]+)\s*(?:#.*)?$`)
 
 func (inv *Inventory) readINI(src string) error {
 	section, kind := "ungrouped", ""
@@ -540,7 +541,6 @@ func (inv *Inventory) readINI(src string) error {
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			return fmt.Errorf("line %d: %q isn't a section header: a group name can't hold spaces, %q or %q", n, line, ":", "]")
 		}
-		fields := strings.Fields(line)
 		switch kind {
 		case "vars":
 			k, v, ok := strings.Cut(line, "=")
@@ -549,9 +549,13 @@ func (inv *Inventory) readINI(src string) error {
 			}
 			inv.group(section).vars[strings.TrimSpace(k)] = unquote(strings.TrimSpace(v))
 		case "children":
-			inv.group(section).children = append(inv.group(section).children, fields[0])
-			inv.group(fields[0])
-			refs = append(refs, groupRef{n, fields[0], fmt.Sprintf("[%s:children] names group %q, which the file doesn't define", section, fields[0])})
+			matches := iniChildName.FindStringSubmatch(line)
+			if matches == nil {
+				return fmt.Errorf("line %d: [%s:children] takes one group name a line, not %q", n, section, line)
+			}
+			inv.group(section).children = append(inv.group(section).children, matches[1])
+			inv.group(matches[1])
+			refs = append(refs, groupRef{n, matches[1], fmt.Sprintf("[%s:children] names group %q, which the file doesn't define", section, matches[1])})
 		case "":
 			// A host line splits as a shell would, as Ansible's shlex does,
 			// so a quoted value keeps its spaces:

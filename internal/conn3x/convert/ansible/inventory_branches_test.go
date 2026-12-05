@@ -40,6 +40,7 @@ func TestReadInventoryRefuses(t *testing.T) {
 		"hostlist.yml":  {"all:\n  children:\n    web:\n      hosts:\n        - web1\n        - web2\n", `line 5: group "web": hosts must be a mapping of host names, not a list`},
 		"varslist.yml":  {"all:\n  vars:\n    - a=1\n", `line 3: group "all": vars must be a mapping of variables, not a list`},
 		"kids.json":     {"{\"all\": {\"children\": [\"web\"]}}\n", `group "all": children must be a mapping of group names, not a list`},
+		"kids.ini":      {"[prod:children]\nweb db\n[web]\nweb1\n[db]\ndb1\n", `line 2: [prod:children] takes one group name`},
 	} {
 		p := filepath.Join(t.TempDir(), name)
 		writeFile(t, p, c.src)
@@ -52,7 +53,7 @@ func TestReadInventoryRefuses(t *testing.T) {
 func TestReadInventorySectionComment(t *testing.T) {
 	src := "[web]  # front ends\nweb1 ansible_host=192.0.2.10\n" +
 		"[web:vars]  # shared\nhttp_port=80\n" +
-		"[edge:children] # all front ends\nweb\n"
+		"[edge:children] # all front ends\nweb  # front ends\n"
 	for _, name := range []string{"hosts.ini", "hosts"} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), name)
