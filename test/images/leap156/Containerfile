@@ -9,7 +9,16 @@ FROM registry.opensuse.org/opensuse/leap:15.6
 # starts zypper over, and timeout bounds each attempt. Each zypper gets its
 # own timeout: wrapping them in sh -c would signal the sh, leave zypper
 # running with the package lock, and stop every later attempt (#1661).
-RUN printf 'download.transfer_timeout = 60\ndownload.connect_timeout = 20\ndownload.max_silent_tries = 2\n' >> /etc/zypp/zypp.conf
+# transfer_timeout only catches a mirror that sends nothing; one that
+# trickles is dropped below 20 kB/s, which libzypp measures over 60s.
+# The refresh delay keeps the tests' zypper calls on the metadata fetched
+# below, rather than every repository's again from whichever mirror the
+# redirector picks: a stall there held TestPackageSource for 15 minutes.
+RUN printf 'download.transfer_timeout = 60\ndownload.connect_timeout = 20\ndownload.max_silent_tries = 2\ndownload.min_download_speed = 20000\nrepo.refresh.delay = 1440\n' >> /etc/zypp/zypp.conf
+
+# Nothing here needs non-oss or openh264, and openh264's codecs.opensuse.org
+# is a host the mirror switch below doesn't reach.
+RUN zypper -n -q modifyrepo -d repo-non-oss repo-update-non-oss repo-openh264
 
 # openSUSE's redirector hands each download to a random mirror, and a few
 # stall (#1661). The first attempt uses it; the next two go to one mirror
@@ -25,7 +34,7 @@ RUN for i in 1 2 3; do \
         && timeout -k 10 300 zypper -n -q install openssh rpm-build && break; \
       [ "$i" = 3 ] && exit 1; zypper -n -q clean -a; sleep 5; \
     done \
- && zypper -n -q clean -a \
+ && zypper -n -q clean \
  && ssh-keygen -A \
  && mkdir -p -m 700 /root/.ssh
 
