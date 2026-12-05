@@ -190,17 +190,27 @@ jobs:
       # The embedded host agents are a separate program conn3x carries for
       # hosts. The CLI is tofu plus Conn3x's own steps, so it may be bigger
       # than the tofu it's built from, but by no more than a fixed budget:
-      # growth past it needs a look, not a quiet bump.
-      - name: Stay within 5 MB of tofu, not counting the embedded agents
+      # growth past it needs a look, not a quiet bump. The Ansible
+      # converter grows fastest, so it has a budget of its own and comes off
+      # the rest, as the agents do (#1862). Its size is the sum of its
+      # symbols, from an unstripped link of the same build.
+      - name: Stay within budget, the converter and the rest apart
         run: |
+          scripts/build-conn3x.sh dist/conn3x-symbols > /dev/null
+          k=$(go tool nm -size dist/conn3x-symbols | awk '$4 ~ /^(type:)?github\.com\/opentofu\/opentofu\/internal\/conn3x\/convert\/ansible\./ { s += $2 } END { print s + 0 }')
+          rm dist/conn3x-symbols
           c=$(stat -c %s dist/conn3x)
           a=$(cat internal/conn3x/agent/payload/conn3x-agent-* | wc -c)
           t=$(stat -c %s dist/tofu)
-          budget=5000000
-          over=$((c - a - t))
-          echo "conn3x $((c / 1000000)) MB (agents $((a / 1000)) KB), tofu $((t / 1000000)) MB; without agents it's $((over / 1000)) KB over tofu, of a $((budget / 1000)) KB budget"
+          converter_budget=2000000 rest_budget=3500000
+          rest=$((c - a - k - t))
+          echo "conn3x $((c / 1000000)) MB (agents $((a / 1000)) KB), tofu $((t / 1000000)) MB"
+          echo "converter: $((k / 1000)) KB, of a $((converter_budget / 1000)) KB budget"
+          echo "the rest: $((rest / 1000)) KB over tofu, of a $((rest_budget / 1000)) KB budget"
           [ "$a" -gt 0 ] || { echo "found no embedded agents to subtract" >&2; exit 1; }
-          [ "$over" -le "$budget" ] || { echo "conn3x without its agents is more than $((budget / 1000)) KB bigger than the tofu it is built from" >&2; exit 1; }
+          [ "$k" -gt 0 ] || { echo "found no converter symbols to measure" >&2; exit 1; }
+          [ "$k" -le "$converter_budget" ] || { echo "the Ansible converter is more than $((converter_budget / 1000)) KB" >&2; exit 1; }
+          [ "$rest" -le "$rest_budget" ] || { echo "conn3x without its agents and converter is more than $((rest_budget / 1000)) KB bigger than the tofu it is built from" >&2; exit 1; }
       - name: Cross-compile for the release targets
         run: |
           for target in linux/arm64 darwin/arm64 windows/amd64 windows/arm64; do
