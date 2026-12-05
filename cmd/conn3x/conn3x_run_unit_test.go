@@ -36,6 +36,7 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 	noParams := write("noop.task.hcl", "task \"noop\" {\n  step \"s\" {\n    command {\n      command = \"true\"\n    }\n  }\n}\n")
 	notDir := write("file", "")
 	hostInv := write("single.ini", "app01 ansible_host=192.0.2.10\n")
+	emptyGroup := write("empty-group.ini", "[web]\n\n[db]\ndb1 ansible_host=192.0.2.20\n")
 	for want, o := range map[string]runOptions{
 		"host web1: ansible_port is \"22o2\", which isn't a port from 1 to 65535":      {inventory: badPort, port: 2222, args: "true", pattern: "all"},
 		"host web1: ansible_ssh_port is \"70000\", which isn't a port from 1 to 65535": {inventory: badAliasPort, args: "true", pattern: "all"},
@@ -49,6 +50,7 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 
 		"did you mean \"web\"?":              {inventory: inv, args: "uptime", pattern: "wbe"},
 		"did you mean \"app01\"?":            {inventory: hostInv, args: "uptime", pattern: "app10"},
+		"group \"web\" in":                   {inventory: emptyGroup, args: "uptime", pattern: "web"},
 		"-i or -circuits is required":        {args: "uptime", pattern: "all"},
 		"give -i or -circuits, not both":     {inventory: inv, circuits: dir, args: "uptime", pattern: "all"},
 		"give -a with a command":             {inventory: inv, pattern: "all"},
