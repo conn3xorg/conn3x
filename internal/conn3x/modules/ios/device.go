@@ -264,6 +264,12 @@ func session(cmds []string) []string {
 			lines = append(lines, "end", "configure terminal")
 		}
 		lines = append(lines, c)
+		if strings.HasPrefix(c, "no username ") {
+			// IOS XE can ask "Do you want to continue? [confirm]" before it
+			// drops an account, and would take the next line as the answer.
+			// A blank line confirms it, and does nothing where IOS doesn't ask.
+			lines = append(lines, "")
+		}
 	}
 	return append(lines, "end")
 }

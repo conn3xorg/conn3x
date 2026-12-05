@@ -122,6 +122,13 @@ func TestSession(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("session %q", got)
 	}
+	// A blank line answers the [confirm] IOS XE can ask before dropping an
+	// account, so "end" isn't taken as the answer.
+	got = session([]string{"no username alice"})
+	want = []string{"configure terminal revert timer 5", "no username alice", "", "end"}
+	if !slices.Equal(got, want) {
+		t.Errorf("session %q", got)
+	}
 }
 
 // fakeIOS answers show commands from a map and shell scripts the way the
