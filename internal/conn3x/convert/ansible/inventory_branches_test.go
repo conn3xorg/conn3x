@@ -21,6 +21,7 @@ func TestReadInventoryRefuses(t *testing.T) {
 		"port.ini":      {"[web]\nweb1:\n", `line 2: invalid host pattern "web1:" supplied, ending in ':' is not allowed`},
 		"rport.ini":     {"web[01:03]:\n", `line 1: invalid host pattern "web[01:03]:" supplied, ending in ':' is not allowed`},
 		"bport.ini":     {"[web]\n[2001:db8::1]:\n", `line 2: invalid host pattern "[2001:db8::1]:" supplied, ending in ':' is not allowed`},
+		"dashes.ini":    {"---\nweb1\n", `line 1: invalid host pattern "---"`},
 		"nul.ini":       {"web1\x00\n", "has a NUL byte"},
 		"vars.ini":      {"[web:vars]\nnovalue\n", "line 2: expected key=value"},
 		"kind.ini":      {"[web:other]\nx\n", `line 1: [web:other] has unknown kind "other"`},
