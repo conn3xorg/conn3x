@@ -1462,6 +1462,12 @@ func stepRunOnce(body *hclsyntax.Body) (bool, hcl.Diagnostics) {
 		return false, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "run_once with when",
 			Detail: "A step takes run_once or when, not both, for now: it isn't settled whether when should pick the host or decide whether the one host runs it.", Subject: w.NameRange.Ptr()}}
 	}
+	if n, ok := body.Attributes["notify"]; ok {
+		// As in Ansible, the handler runs where the step ran, and "migrate
+		// once, then restart everywhere" restarts one host (#564).
+		return true, hcl.Diagnostics{{Severity: hcl.DiagWarning, Summary: "run_once notifies one host's handler",
+			Detail: "A run_once step runs on one host, so the handlers it notifies run on that host only, as in Ansible. To run a handler on every host, notify it from a step that runs on every host, such as a command step after this one.", Subject: n.NameRange.Ptr()}}
+	}
 	return true, nil
 }
 

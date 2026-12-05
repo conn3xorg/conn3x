@@ -156,3 +156,32 @@ func TestStepRunOnceWaitsOnEveryHost(t *testing.T) {
 		}
 	}
 }
+
+// A run_once step's handler runs on its one host, as in Ansible, so the
+// step warns (#564): no error, and no warning without notify.
+func TestStepRunOnceNotifyWarns(t *testing.T) {
+	for notify, warns := range map[string]bool{"notify = [handler.restart]": true, "": false} {
+		_, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": onceCircuit("", `step "migrate" {
+    run_once = true
+    `+notify+`
+    command {
+      command = "true"
+    }
+  }
+  handler "restart" {
+    command {
+      command = "true"
+    }
+  }`)})
+		if diags.HasErrors() {
+			t.Fatal(diags.Error())
+		}
+		got := false
+		for _, d := range diags {
+			got = got || d.Severity == hcl.DiagWarning && strings.Contains(d.Summary, "run_once notifies one host")
+		}
+		if got != warns {
+			t.Errorf("%q: warning = %v, want %v (%v)", notify, got, warns, diags)
+		}
+	}
+}
