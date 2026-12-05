@@ -2055,6 +2055,9 @@ func serviceModule(in *input) ([]step, string) {
 	if v := in.stateDefault("started", "stopped"); v != "" {
 		attrs = append(attrs, attr{key: "state", raw: "var." + v})
 	} else if in.has("state") {
+		if st := in.str("state"); st == "restarted" || st == "reloaded" {
+			in.fail(fmt.Sprintf("state %q bounces the service on every run; in Conn3x a restart belongs in a handler, notified by the step that changes the config, or a service_action step where it must happen at that point", st))
+		}
 		st := in.state("", "started", "stopped")
 		attrs = append(attrs, s("state", st))
 	}
