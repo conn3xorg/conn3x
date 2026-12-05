@@ -388,6 +388,38 @@ web2 note="x # y" #ansible_host=192.0.2.99
 	}
 }
 
+// A [group:vars] value loses one pair of matching quotes and nothing else,
+// as Ansible's _parse_value does (#1816). A value that isn't one quoted
+// string, such as 'open, is kept as written.
+func TestReadInventoryQuotedGroupVars(t *testing.T) {
+	tests := map[string]struct{ value, want string }{
+		"other quote inside": {`'say "hi"'`, `say "hi"`},
+		"apostrophe inside":  {`"it's"`, `it's`},
+		"one character":      {`'x'`, `x`},
+		"opening quote only": {`'x`, `'x`},
+		"unquoted":           {`x`, `x`},
+		"unclosed word":      {`'open`, `'open`},
+		"empty quoted":       {`''`, ``},
+		"lone quote":         {`'`, `'`},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hosts.ini")
+			src := "[web]\nweb1\n\n[web:vars]\ngreeting=" + tc.value + "\n"
+			if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			inv, err := ReadInventory(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := inv.Group("web").Vars("web1")["greeting"]; got != tc.want {
+				t.Errorf("greeting=%s reads as %q, want %q", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
 // A directory reads as ansible -i reads one (#1637): every file in it and
 // under it, by name, adds to one inventory, and group_vars/ is read from
 // inside it. Hidden files, *.md, *~ and the like are passed over. What

@@ -595,7 +595,16 @@ func (inv *Inventory) readINI(src string) error {
 	return nil
 }
 
-func unquote(s string) string { return strings.Trim(s, `"'`) }
+func unquote(s string) string {
+	length := len(s)
+	if length < 2 {
+		return s
+	}
+	if first, last := s[0], s[length-1]; first == last && (first == '\'' || first == '"') {
+		return s[1 : length-1]
+	}
+	return s
+}
 
 func (inv *Inventory) readYAML(root *yaml.Node) error {
 	m := mapping(root)
