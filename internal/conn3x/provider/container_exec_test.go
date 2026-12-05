@@ -130,3 +130,27 @@ func TestExecEngineFailureWithoutReport(t *testing.T) {
 		t.Fatalf("a missing pod gave exit %d, %v", res.ExitCode, err)
 	}
 }
+
+// kubectl prints "command terminated with exit code N" after a failed
+// command's own output, so after the shell's report too. The command's
+// exit code still comes through, not an engine failure (#1858).
+func TestExecKubectlFailedCommand(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "kubectl")
+	script := "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n\"$@\"\nrc=$?\n[ $rc = 0 ] || echo \"command terminated with exit code $rc\" >&2\nexit $rc\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	c, err := execTarget(execBlock(map[string]cty.Value{"container": cty.StringVal("web-0"), "container_engine": cty.StringVal("kubectl")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Run(context.Background(), "echo why >&2; exit 2", nil)
+	if err != nil || res.ExitCode != 2 || string(res.Stderr) != "why\n" {
+		t.Fatalf("exit %d, stderr %q, %v", res.ExitCode, res.Stderr, err)
+	}
+	if res, err := c.Run(context.Background(), "true", nil); err != nil || res.ExitCode != 0 {
+		t.Fatalf("true: exit %d, %v", res.ExitCode, err)
+	}
+}

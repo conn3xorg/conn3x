@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os/exec"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -125,7 +124,10 @@ func (c *containerConn) Run(ctx context.Context, cmd string, stdin []byte) (ssh.
 	i := bytes.LastIndex(res.Stderr, []byte(exitMark))
 	code, convErr := -1, error(nil)
 	if i >= 0 {
-		code, convErr = strconv.Atoi(strings.TrimSuffix(string(res.Stderr[i+len(exitMark):]), "\n"))
+		// Only the mark's own line: kubectl adds "command terminated with
+		// exit code N" after it when the command fails (#1858).
+		line, _, _ := bytes.Cut(res.Stderr[i+len(exitMark):], []byte("\n"))
+		code, convErr = strconv.Atoi(string(line))
 	}
 	if i < 0 || convErr != nil {
 		why := string(bytes.TrimSpace(res.Stderr))
