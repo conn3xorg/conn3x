@@ -1172,11 +1172,30 @@ func runArgs(ctx context.Context, module, typ, raw string, asCommand bool) (map[
 			missing = append(missing, name)
 		}
 	}
+	// A required block, such as windows_iis_site's binding, can't be given
+	// in -a at all. ssh is the connection, which the run fills in.
+	for name, b := range block.BlockTypes {
+		if b.MinItems > 0 && name != "ssh" {
+			return nil, fmt.Errorf("-a: %s needs a %s block, which -a can't give; use the step in a circuit", module, name)
+		}
+	}
 	if len(missing) > 0 {
 		slices.Sort(missing)
-		return nil, fmt.Errorf("-a: %s needs %s, such as -a '%s=...'", module, orList(missing), missing[0])
+		example := make([]string, len(missing))
+		for i, m := range missing {
+			example[i] = m + "=..."
+		}
+		return nil, fmt.Errorf("-a: %s needs %s, such as -a '%s'", module, andList(missing), strings.Join(example, " "))
 	}
 	return out, nil
+}
+
+// andList is "a", "a and b", "a, b and c": every one is needed.
+func andList(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // extraVars reads -e as Ansible's load_extra_vars does: @FILE for a YAML or

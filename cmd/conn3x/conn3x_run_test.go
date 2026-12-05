@@ -60,4 +60,11 @@ func TestRunArgsRequired(t *testing.T) {
 	if _, err := runArgs(context.Background(), "service", "conn3x_service", "state=started", false); err == nil || !strings.Contains(err.Error(), "service needs name") {
 		t.Errorf("service without name: %v", err)
 	}
+	// Every missing one is named, joined with "and", since all are needed.
+	if _, err := runArgs(context.Background(), "alternatives", "conn3x_alternatives", "", false); err == nil || !strings.Contains(err.Error(), "alternatives needs name and path, such as -a 'name=... path=...'") {
+		t.Errorf("alternatives without name and path: %v", err)
+	}
+	if _, err := runArgs(context.Background(), "windows_iis_site", "conn3x_windows_iis_site", `name=www physical_path=C:\sites\www`, false); err == nil || !strings.Contains(err.Error(), "needs a binding block") {
+		t.Errorf("windows_iis_site without a binding: %v", err)
+	}
 }
