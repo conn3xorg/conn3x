@@ -134,7 +134,9 @@ func startHostWith(t *testing.T, image string, podmanArgs ...string) *host {
 	t.Cleanup(func() {
 		if t.Failed() {
 			// Show what sshd and the rest of the host logged, to explain the failure.
-			out, _ := exec.Command("podman", "exec", id, "journalctl", "--no-pager", "-n", "80").CombinedOutput()
+			// The Leap image runs sshd without systemd, so it has no journalctl.
+			out, _ := exec.Command("podman", "exec", id, "sh", "-c",
+				"if command -v journalctl >/dev/null; then journalctl --no-pager -n 80; else echo 'no journalctl on this image'; fi").CombinedOutput()
 			t.Logf("journal from %s:\n%s", image, out)
 			diag, _ := exec.Command("podman", "exec", id, "sh", "-c",
 				"ls -ln /etc/shadow /etc/passwd /usr/sbin/unix_chkpwd; grep -E '^Cap(Eff|Bnd)' /proc/self/status; cat /proc/self/uid_map").CombinedOutput()
