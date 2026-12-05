@@ -5,6 +5,7 @@ package provider
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -273,6 +274,13 @@ func TestHandlerDoesNotActForASkippedStep(t *testing.T) {
 
 func handlerSkipCase(t *testing.T, typ, marker string, schema func() providers.Schema, attrs map[string]cty.Value) {
 	f := newFileTest(t)
+	// The test server runs commands on this machine: a real systemctl would
+	// ask polkit for a password on a desktop. A fake answers instead.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.server.Env = append(f.server.Env, "PATH="+bin+":"+os.Getenv("PATH"))
 	p := f.p.(*Provider)
 	null := cty.NullVal(gatedFile.ImpliedType())
 	unknown := cfgWith(f.config(map[string]cty.Value{"content": cty.StringVal("hi\n")}), cty.UnknownVal(cty.Bool))
