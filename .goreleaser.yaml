@@ -145,6 +145,10 @@ homebrew_casks:
     homepage: https://conn3x.org
     description: One plan for your cloud and the servers it creates.
     license: MPL-2.0
+    # The release is a draft until a maintainer publishes it, and a draft's
+    # files are a 404 to everyone else. The cask is left in dist/ and
+    # scripts/push-manifests.sh commits it once the release is out (#1855).
+    skip_upload: true
     hooks:
       post:
         # The binary is not notarised by Apple; let Gatekeeper run it.
@@ -160,7 +164,9 @@ scoops:
     homepage: https://conn3x.org
     description: One plan for your cloud and the servers it creates.
     license: MPL-2.0
-    skip_upload: auto
+    # As with the cask: scripts/push-manifests.sh commits it once the
+    # release is published, and skips a prerelease as auto did (#1855).
+    skip_upload: true
 
 # Opens a pull request on microsoft/winget-pkgs from James's fork; the
 # package's moderators merge it.

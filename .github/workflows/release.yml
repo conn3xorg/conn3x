@@ -130,3 +130,20 @@ jobs:
       - name: Forget the packages key
         if: always()
         run: rm -f "$RUNNER_TEMP/packages.asc"
+      # Kept so the manifests can be pushed by hand if the wait below runs out.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifests
+          path: |
+            dist/homebrew/Casks/conn3x.rb
+            dist/scoop/conn3x.json
+          if-no-files-found: error
+      # The cask and the Scoop manifest go out only once the draft is
+      # published, so neither points at files that are still a 404 (#1855).
+      - name: Push the cask and the Scoop manifest once the release is published
+        timeout-minutes: 310
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: scripts/push-manifests.sh "$VERSION" dist
