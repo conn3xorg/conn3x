@@ -13,7 +13,7 @@
 # and exits 1 if any rule is broken.
 param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Files)
 
-$readCommands = 'Get-Acl', 'Get-ADDomain', 'Get-ADGroup', 'Get-ADObject', 'Get-ADOrganizationalUnit', 'Get-ADUser', 'Get-CimInstance', 'Get-DnsClientServerAddress', 'Get-FileHash', 'Get-Item', 'Get-ItemProperty', 'Get-NetIPAddress', 'Get-NetRoute', 'Get-WindowsFeature', 'Get-WindowsOptionalFeature', 'Get-TimeZone',
+$readCommands = 'Get-Acl', 'Get-ADDomain', 'Get-Disk', 'Get-Partition', 'Get-Volume', 'Get-ADGroup', 'Get-ADObject', 'Get-ADOrganizationalUnit', 'Get-ADUser', 'Get-CimInstance', 'Get-DnsClientServerAddress', 'Get-FileHash', 'Get-Item', 'Get-ItemProperty', 'Get-NetIPAddress', 'Get-NetRoute', 'Get-WindowsFeature', 'Get-WindowsOptionalFeature', 'Get-TimeZone',
   'Get-LocalGroup', 'Get-LocalGroupMember', 'Get-LocalUser', 'Get-NetFirewallAddressFilter', 'Get-NetFirewallPortFilter', 'Get-NetFirewallRule', 'Get-NetFirewallProfile', 'Get-NetFirewallApplicationFilter', 'Get-NetFirewallServiceFilter', 'Get-NetConnectionProfile',
   'Get-NetTCPConnection', 'Get-ScheduledTask', 'Get-Service', 'Get-SmbShare', 'Get-SmbShareAccess', 'Get-DnsServerZone', 'Get-DnsServerResourceRecord', 'Import-Module', 'Select-Object', 'Sort-Object', 'Start-Sleep', 'Test-Path', 'Where-Object', 'ForEach-Object'
 # Start-Sleep only waits: read_pending_reboot.ps1 waits out Windows servicing.
@@ -22,9 +22,10 @@ $readCommands = 'Get-Acl', 'Get-ADDomain', 'Get-ADGroup', 'Get-ADObject', 'Get-A
 # lists the rules in force for the lockout check, and ExpandEnvironmentVariables only expands a
 # rule's program path to compare it with sshd's.
 # Get-WindowsOptionalFeature only reads DISM's list of features.
+# Get-Disk, Get-Partition and Get-Volume only list: read_volume.ps1 reads a data disk with them.
 # GetEnvironmentVariable only reads one, and read_choco_package.ps1 reads a .nuspec with an
 # XmlReader, whose settings prohibit a DTD and fetch nothing.
-$readImports = 'ActiveDirectory', 'CimCmdlets', 'DnsClient', 'NetConnection', 'Microsoft.PowerShell.LocalAccounts', 'NetSecurity', 'NetTCPIP', 'ScheduledTasks', 'ServerManager'
+$readImports = 'ActiveDirectory', 'CimCmdlets', 'DnsClient', 'NetConnection', 'Microsoft.PowerShell.LocalAccounts', 'NetSecurity', 'NetTCPIP', 'ScheduledTasks', 'ServerManager', 'Storage'
 # Types and methods together: a name alone would pass [IO.File]::Replace for
 # [BitConverter]'s text, or [IO.File]::Create for [SHA256]::Create.
 # DirectorySearcher only searches; read_ad_group.ps1 pages through a big

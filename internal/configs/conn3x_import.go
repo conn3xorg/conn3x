@@ -104,6 +104,7 @@ var importModules = map[string]string{
 	"conn3x_windows_user_right":       "windows_user_right",
 	"conn3x_windows_audit_policy":     "windows_audit_policy",
 	"conn3x_windows_security_policy":  "windows_security_policy",
+	"conn3x_windows_volume":           "windows_volume",
 }
 
 // importRefused says why a module that holds state still can't import.

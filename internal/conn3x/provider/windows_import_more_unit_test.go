@@ -42,6 +42,8 @@ func TestWinImportMoreFound(t *testing.T) {
 			map[string]any{"read_audit_policy.ps1": map[string]any{"flags": 2}}, ":windows_audit_policy:Logon"},
 		"conn3x_windows_security_policy": {`{"section":"System Access","key":"MinimumPasswordLength","value":"14"}`,
 			map[string]any{"read_security_policy.ps1": winSeceditExport("14")}, ":windows_security_policy:System Access:MinimumPasswordLength"},
+		"conn3x_windows_volume": {`{"disk_unique_id":"DATA1","drive_letter":"D","label":"Data"}`,
+			map[string]any{"read_volume.ps1": winVolumeAnswer("D", "Data")}, ":windows_volume::DATA1"},
 	} {
 		t.Run(typ, func(t *testing.T) {
 			h := newWinFakeHost(t)
@@ -88,6 +90,7 @@ func TestWinImportMoreMissing(t *testing.T) {
 		"conn3x_windows_dns_record":       {`{"zone":"corp.example.com","name":"www","type":"A","values":["192.0.2.10"]}`, "read_dns_record.ps1", map[string]any{"zone": true}, "A records for www in zone corp.example.com"},
 		"conn3x_windows_choco_package":    {`{"name":"git"}`, "read_choco_package.ps1", map[string]any{"chocolatey": true, "installed": false}, "Chocolatey package git"},
 		"conn3x_windows_optional_feature": {`{"name":"TelnetClient"}`, "read_optional_feature.ps1", map[string]any{"exists": true, "state": "Disabled"}, "optional feature TelnetClient enabled"},
+		"conn3x_windows_volume":           {`{"disk_number":1,"drive_letter":"D"}`, "read_volume.ps1", winVolumeRaw(), "drive D: on disk 1"},
 	} {
 		t.Run(typ, func(t *testing.T) {
 			h := newWinFakeHost(t)

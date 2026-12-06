@@ -157,6 +157,8 @@ type input struct {
 	csrs map[string]map[string]*yaml.Node
 	// keyFrom is the key an apt_key task before this apt_repository imports.
 	keyFrom string
+	// winFormat is the win_format task that folds into this win_partition.
+	winFormat map[string]*yaml.Node
 	// capTasks is how many capabilities tasks in the play set this path.
 	capTasks int
 	// cronTasks is how many cron tasks in the play write this cron_file.
@@ -1073,6 +1075,9 @@ var modules = map[string]func(*input) ([]step, string){
 	"win_user_right":          winUserRightModule,
 	"win_audit_policy_system": winAuditPolicyModule,
 	"win_security_policy":     winSecurityPolicyModule,
+	"win_partition":           winPartitionModule,
+	"win_format":              winFormatModule,
+	"win_initialize_disk":     winInitializeDiskModule,
 	"win_wait_for":            winWaitForModule,
 	// microsoft.iis, which replaces the community.windows IIS modules.
 	"web_app_pool": winIISAppPoolModule,

@@ -109,6 +109,11 @@ type converter struct {
 	// repository task after them, by task, with the key they import;
 	// keyFrom that key, by the apt_repository task that takes it.
 	keyFolded, keyFrom map[*yaml.Node]string
+	// formatFolded holds win_format tasks that fold into the win_partition
+	// task before them, with the drive letter; formatFor their arguments,
+	// by that win_partition task.
+	formatFolded map[*yaml.Node]string
+	formatFor    map[*yaml.Node]map[string]*yaml.Node
 	// capPaths counts the play's capabilities tasks by the path each sets.
 	capPaths map[string]int
 	// cronFiles counts the play's cron tasks by the cron_file each writes.
@@ -574,6 +579,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 	used := map[string]int{}
 	c.jsonPairs(tasks)
 	c.keyPairs(tasks)
+	c.formatPairs(tasks)
 	c.csrs, c.capPaths, c.cronFiles = map[string]map[string]*yaml.Node{}, map[string]int{}, map[string]int{}
 	for _, t := range tasks {
 		mod, args := moduleOf(mapping(t.node))
@@ -592,6 +598,8 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 	// Since the last flush: a notifier converted, and one left for review.
 	notified, reviewed := false, false
 	section, flushAt := 0, ""
+	// Whether the task just before became a step, for a folded win_format.
+	prevConverted := false
 	for _, t := range tasks {
 		c.file = t.file
 		// Ansible flushes the handlers at the end of each play section.
@@ -604,6 +612,12 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		}
 		section, flushAt = t.section, t.flushAt
 		notifies := len(listOf(mapping(t.node)["notify"])) > 0
+		if _, ok := c.formatFolded[t.node]; ok {
+			c.settleFormat(cb, t, prevConverted)
+			prevConverted = false
+			continue
+		}
+		prevConverted = false
 		if t.reason != "" {
 			reviewed = reviewed || notifies
 			c.role.leftFacts(t.node)
@@ -632,6 +646,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		c.block = t
 		before := c.res.Converted
 		c.task(cb, t.node, become, vars, handlers, used)
+		prevConverted = c.res.Converted > before
 		if c.res.Converted == before {
 			c.role.leftFacts(t.node)
 			reviewed = reviewed || notifies
@@ -1719,6 +1734,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		in.csrs = c.csrs
 		in.keyFrom = c.keyFrom[node]
 		in.capTasks = c.capPaths[scalar(args["path"])]
+		in.winFormat = c.formatFor[node]
 		in.cronTasks = c.cronFiles[scalar(args["cron_file"])]
 		in.env = mergeEnv(c.playEnv, t["environment"])
 		steps, reason := m(in)

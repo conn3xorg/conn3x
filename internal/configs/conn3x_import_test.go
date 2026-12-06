@@ -285,6 +285,10 @@ func TestStepImportSyncedModules(t *testing.T) {
       subcategory = "Logon"
       failure     = true
     }`,
+		"conn3x_windows_volume": `windows_volume {
+      disk_unique_id = "60022480A1B2"
+      drive_letter   = "D"
+    }`,
 		"conn3x_windows_security_policy": `windows_security_policy {
       section = "System Access"
       key     = "MinimumPasswordLength"

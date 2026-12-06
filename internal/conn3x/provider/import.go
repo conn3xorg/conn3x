@@ -117,6 +117,10 @@ var importable = map[string]struct {
 	"conn3x_windows_ad_domain_controller": {keysID("windows_ad_domain_controller", "domain_name"), notNull, "domain controller in %s", hasWinDC},
 	"conn3x_windows_domain_membership":    {keysID("windows_domain_membership", "domain"), notNull, "membership of domain %s", hasWinMembership},
 
+	// A volume is adopted only when the disk already holds the one
+	// partition the step describes, with its letter and file system.
+	"conn3x_windows_volume": {keysID("windows_volume", "disk_number", "disk_unique_id"), notNull, "", hasWinVolume},
+
 	"conn3x_windows_environment":      {keysID("windows_environment", "name", "level"), notNull, "", hasWinEnv},
 	"conn3x_windows_path":             {keysID("windows_path", "element", "scope"), notNull, "", hasWinPathEntry},
 	"conn3x_windows_share":            {keysID("windows_share", "name", "path"), notNull, "", hasWinShare},
@@ -159,6 +163,13 @@ var importDeletes = map[string]bool{"conn3x_authorized_key": true, "conn3x_cron"
 // ruleWhat says which rule a missing-object error is about, since no one
 // part of a rule's id names it.
 var ruleWhat = map[string]func(cty.Value) string{
+	"conn3x_windows_volume": func(v cty.Value) string {
+		disk := "disk " + stringOr(v.GetAttr("disk_unique_id"), "")
+		if n := v.GetAttr("disk_number"); known(n) {
+			disk = "disk " + n.AsBigFloat().Text('f', -1)
+		}
+		return "drive " + stringOr(v.GetAttr("drive_letter"), "") + ": on " + disk
+	},
 	"conn3x_firewalld": func(v cty.Value) string {
 		what := "the firewalld rule allowing " + stringOr(v.GetAttr("service"), "") + stringOr(v.GetAttr("port"), "")
 		if z := stringOr(v.GetAttr("zone"), ""); z != "" {

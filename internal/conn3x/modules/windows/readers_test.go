@@ -48,6 +48,7 @@ func TestReadersRefuseBadAnswers(t *testing.T) {
 			_, err := ReadSecurityPolicy(ctx, r, SecurityPolicy{Section: "System Access", Key: "LockoutBadCount"})
 			return err
 		}, "reading the local security policy: the host's answer wasn't valid"},
+		"volume": {func(r ps.Runner) error { _, err := ReadVolume(ctx, r, dataVolume()); return err }, "reading the disk with unique ID " + dataDiskID + ": the host's answer wasn't valid"},
 		"apply cert": {func(r ps.Runner) error {
 			_, _, err := ApplyCertificate(ctx, r, Certificate{Path: `C:\c.cer`, Location: "LocalMachine", Store: "My"}, "")
 			return err
