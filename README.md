@@ -72,7 +72,7 @@ To take a release only once it has been out for a week, use `conn3xorg/tap/conn3
 Or download a release:
 
 ```sh
-VERSION=0.52.0 OS=linux ARCH=amd64   # or darwin / arm64
+VERSION=0.53.0 OS=linux ARCH=amd64   # or darwin / arm64
 curl -fsSLO "https://github.com/conn3xorg/conn3x/releases/download/v${VERSION}/conn3x_${VERSION}_${OS}_${ARCH}.tar.gz"
 tar -xzf "conn3x_${VERSION}_${OS}_${ARCH}.tar.gz" conn3x && sudo install conn3x /usr/local/bin/
 ```
@@ -89,7 +89,7 @@ scoop install conn3x/conn3x
 Or take the zip, which holds `conn3x.exe`, and put it somewhere on your `PATH`:
 
 ```powershell
-$v = "0.52.0"
+$v = "0.53.0"
 Invoke-WebRequest "https://github.com/conn3xorg/conn3x/releases/download/v$v/conn3x_${v}_windows_amd64.zip" -OutFile conn3x.zip
 Expand-Archive conn3x.zip -DestinationPath conn3x
 ```
@@ -231,7 +231,7 @@ run `pre-commit install`:
 ```yaml
 repos:
   - repo: https://github.com/conn3xorg/conn3x
-    rev: vX.Y.Z # a release that includes .pre-commit-hooks.yaml
+    rev: v0.53.0 # the first release with the hooks; any later tag works
     hooks:
       - id: conn3x-fmt
       - id: conn3x-lint
