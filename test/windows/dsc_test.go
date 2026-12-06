@@ -29,8 +29,8 @@ func TestDSCResolveBuiltins(t *testing.T) {
 				got = append(got, p.Name)
 			}
 		}
-		slices.Sort(got)
-		// CIM can spell Registry's Key as "key"; Ansible's win_dsc notes it too.
+		// CIM spells Registry's Key as "key", as Ansible's win_dsc notes.
+		slices.SortFunc(got, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
 		if !strings.EqualFold(strings.Join(got, ","), strings.Join(keys, ",")) || !r.HasEnsure() {
 			t.Errorf("%s: keys %v, want %v; properties %+v", resource, got, keys, r.Properties)
 		}

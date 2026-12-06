@@ -17,7 +17,8 @@ foreach ($x in $A.properties) {
       if ($null -eq $c) { throw "$($x.name): the value isn't a $($x.type)" }
       $c
     })
-  $p[$x.name] = if ($x.array) { $v -as $arrays[$x.type] } else { $v[0] }
+  # Assigned in each branch: an if used as a value would unroll a one-item array.
+  if ($x.array) { $p[$x.name] = $v -as $arrays[$x.type] } else { $p[$x.name] = $v[0] }
 }
 foreach ($c in $A.credentials) {
   $p[$c.name] = [Management.Automation.PSCredential]::new([string]$c.user, [Net.NetworkCredential]::new('', [string]$c.password).SecurePassword)
@@ -36,7 +37,8 @@ if ($got) {
   $out.got = $true
   foreach ($x in $A.properties) {
     $val = $got.($x.name)
-    $out.current[$x.name] = if ($null -eq $val) { $null } else { @($val | ForEach-Object { if ($_ -is [datetime]) { $_.ToString('o') } else { [string]$_ } }) }
+    $out.current[$x.name] = $null
+    if ($null -ne $val) { $out.current[$x.name] = @($val | ForEach-Object { if ($_ -is [datetime]) { $_.ToString('o') } else { [string]$_ } }) }
   }
 }
 $out
