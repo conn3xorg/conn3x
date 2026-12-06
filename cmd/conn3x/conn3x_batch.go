@@ -127,9 +127,11 @@ func batchesFor(batches []configs.Conn3xBatch, size, maxFailures string) ([]conf
 	for i := range out {
 		if size != "" {
 			var err error
-			if out[i].Size, out[i].Percent, err = configs.ParseConn3xBatchSize(size); err != nil {
+			var one configs.Conn3xBatchSize
+			if one.Size, one.Percent, err = configs.ParseConn3xBatchSize(size); err != nil {
 				return nil, fmt.Errorf("-batch-size: %s", err)
 			}
+			out[i].Sizes = []configs.Conn3xBatchSize{one}
 		}
 		if maxFailures != "" {
 			var err error
@@ -198,7 +200,6 @@ type batchStream struct {
 // rollout is one batched circuit's hosts, cut into batches.
 type rollout struct {
 	configs.Conn3xBatch
-	size     int
 	batches  [][]string
 	failures int    // how many hosts may fail
 	limit    string // max_failures as written, for messages
@@ -224,12 +225,14 @@ func (r *batchRun) apply(bs []configs.Conn3xBatch) int {
 		if len(hosts) == 0 {
 			continue
 		}
-		ro := rollout{Conn3xBatch: b, size: b.Of(len(hosts)), failures: b.FailuresOf(len(hosts)), limit: strconv.Itoa(b.MaxFailures)}
+		ro := rollout{Conn3xBatch: b, failures: b.FailuresOf(len(hosts)), limit: strconv.Itoa(b.MaxFailures)}
 		if b.FailedPercent > 0 {
 			ro.limit = fmt.Sprintf("%d%% (%d of %d %s)", b.FailedPercent, ro.failures, len(hosts), plural(len(hosts), "host", "hosts"))
 		}
-		for chunk := range slices.Chunk(hosts, ro.size) {
-			ro.batches = append(ro.batches, chunk)
+		rest := hosts
+		for _, size := range b.Of(len(hosts)) {
+			ro.batches = append(ro.batches, rest[:size])
+			rest = rest[size:]
 		}
 		rollouts = append(rollouts, ro)
 		total += len(ro.batches)
@@ -256,11 +259,13 @@ func (r *batchRun) apply(bs []configs.Conn3xBatch) int {
 	}
 	for _, ro := range rollouts {
 		hosts := 0
-		for _, batch := range ro.batches {
+		sizes := make([]string, len(ro.batches))
+		for i, batch := range ro.batches {
 			hosts += len(batch)
+			sizes[i] = strconv.Itoa(len(batch))
 		}
-		fmt.Fprintf(r.out, "\nCircuit %q changes %d %s, which roll out in %d %s of up to %d. No more batches start once more than %d %s failed.\n",
-			ro.Circuit, hosts, plural(hosts, "host", "hosts"), len(ro.batches), plural(len(ro.batches), "batch", "batches"), ro.size, ro.failures, plural(ro.failures, "host has", "hosts have"))
+		fmt.Fprintf(r.out, "\nCircuit %q changes %d %s, which roll out in %d %s: %s. No more batches start once more than %d %s failed.\n",
+			ro.Circuit, hosts, plural(hosts, "host", "hosts"), len(ro.batches), plural(len(ro.batches), "batch", "batches"), strings.Join(sizes, ", "), ro.failures, plural(ro.failures, "host has", "hosts have"))
 	}
 	if len(rollouts) > 1 {
 		fmt.Fprintln(r.out, "\nEach circuit rolls out after the one before it, in this order.")

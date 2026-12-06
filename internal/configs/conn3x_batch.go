@@ -15,14 +15,29 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
+// Conn3xBatchSize is the size of one batch: a number of hosts, or a
+// percentage of the hosts that change.
+type Conn3xBatchSize struct {
+	Size    int // hosts in the batch, when Percent is 0
+	Percent int // hosts in the batch as a percentage of the hosts that change
+}
+
+// of is this batch's size when n hosts change: at least one.
+func (s Conn3xBatchSize) of(n int) int {
+	size := s.Size
+	if s.Percent > 0 {
+		size = int(math.Ceil(float64(n) * float64(s.Percent) / 100))
+	}
+	return max(size, 1)
+}
+
 // Conn3xBatch is how a circuit rolls out: batch by batch, as with Ansible's
 // serial, stopping once more than MaxFailures hosts have failed.
 type Conn3xBatch struct {
 	Circuit       string
-	Size          int // hosts per batch, when Percent is 0
-	Percent       int // hosts per batch as a percentage of the hosts that change
-	MaxFailures   int // when FailedPercent is 0
-	FailedPercent int // MaxFailures as a percentage of the hosts that change
+	Sizes         []Conn3xBatchSize // each the next batch's size; the last repeats
+	MaxFailures   int               // when FailedPercent is 0
+	FailedPercent int               // MaxFailures as a percentage of the hosts that change
 }
 
 // FailuresOf is how many of n hosts that change may fail: FailedPercent
@@ -51,13 +66,17 @@ func ParseConn3xMaxFailures(s string) (n, percent int, err error) {
 	return n, 0, nil
 }
 
-// Of is the batch size for n hosts that change: at least one.
-func (b Conn3xBatch) Of(n int) int {
-	size := b.Size
-	if b.Percent > 0 {
-		size = int(math.Ceil(float64(n) * float64(b.Percent) / 100))
+// Of is the batch sizes for n hosts that change, in order: each at least
+// one, adding up to n. The last of Sizes repeats until no host is left.
+func (b Conn3xBatch) Of(n int) []int {
+	var sizes []int
+	for left, i := n, 0; left > 0; left -= sizes[len(sizes)-1] {
+		sizes = append(sizes, min(b.Sizes[i].of(n), left))
+		if i < len(b.Sizes)-1 {
+			i++
+		}
 	}
-	return max(size, 1)
+	return sizes
 }
 
 // ParseConn3xBatchSize reads a batch size: a whole number of hosts, or a
@@ -99,13 +118,33 @@ func circuitBatch(name string, content *hcl.BodyContent, perHost bool) (*Conn3xB
 	if !perHost {
 		return bad(sizeAttr, `A circuit runs in batches only with strategy = "per_host", where each host's steps run on their own.`)
 	}
-	raw, ok := constantText(sizeAttr)
-	if !ok {
-		return bad(sizeAttr, `batch_size must be a constant: a number of hosts, or a percentage such as "20%".`)
+	const notConstant = `batch_size must be a constant: a number of hosts, a percentage such as "20%", or a list of them such as [1, 5, "50%"].`
+	v, diags := sizeAttr.Expr.Value(nil)
+	if diags.HasErrors() || !v.IsKnown() || v.IsNull() {
+		return bad(sizeAttr, notConstant)
+	}
+	// One size is a list of one.
+	items := []cty.Value{v}
+	if v.Type().IsTupleType() {
+		items = v.AsValueSlice()
+	}
+	if len(items) == 0 {
+		return bad(sizeAttr, `batch_size needs at least one size, such as [1, 5, "50%"].`)
 	}
 	var err error
-	if b.Size, b.Percent, err = ParseConn3xBatchSize(raw); err != nil {
-		return bad(sizeAttr, "batch_size: "+err.Error()+".")
+	for i, item := range items {
+		raw, ok := valueText(item)
+		if !ok {
+			return bad(sizeAttr, notConstant)
+		}
+		var size Conn3xBatchSize
+		if size.Size, size.Percent, err = ParseConn3xBatchSize(raw); err != nil {
+			if len(items) == 1 {
+				return bad(sizeAttr, "batch_size: "+err.Error()+".")
+			}
+			return bad(sizeAttr, fmt.Sprintf("batch_size item %d: %s.", i+1, err))
+		}
+		b.Sizes = append(b.Sizes, size)
 	}
 	if failAttr != nil {
 		raw, ok := constantText(failAttr)
@@ -125,13 +164,20 @@ func constantText(attr *hcl.Attribute) (string, bool) {
 	if diags.HasErrors() || !v.IsKnown() || v.IsNull() {
 		return "", false
 	}
+	return valueText(v)
+}
+
+// valueText is a number or string value as text, such as one item of a
+// batch_size list.
+func valueText(v cty.Value) (string, bool) {
 	switch v.Type() {
 	case cty.Number:
 		return v.AsBigFloat().Text('f', -1), true
 	case cty.String:
 		return v.AsString(), true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 // batchRefusesRunOnce refuses a run_once step in a batched circuit: it runs

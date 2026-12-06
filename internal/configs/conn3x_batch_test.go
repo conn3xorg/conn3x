@@ -6,6 +6,7 @@ package configs
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +24,10 @@ func TestCircuitBatchErrors(t *testing.T) {
 		`strategy = "per_host"` + "\n" + `batch_size = 0`:                                  "isn't a number of hosts",
 		`strategy = "per_host"` + "\n" + `batch_size = "0%"`:                               "isn't a percentage",
 		`strategy = "per_host"` + "\n" + `batch_size = var.n`:                              "must be a constant",
+		`strategy = "per_host"` + "\n" + `batch_size = []`:                                 "at least one size",
+		`strategy = "per_host"` + "\n" + `batch_size = [1, 0]`:                             "item 2: \"0\" isn't a number of hosts",
+		`strategy = "per_host"` + "\n" + `batch_size = [1, "0%"]`:                          "item 2: \"0%\" isn't a percentage",
+		`strategy = "per_host"` + "\n" + `batch_size = [1, [2]]`:                           "must be a constant",
 		`strategy = "per_host"` + "\n" + `max_failures = 1`:                                "needs batch_size",
 		`strategy = "per_host"` + "\n" + `batch_size = 2` + "\n" + `max_failures = -1`:     "0 or more",
 		`strategy = "per_host"` + "\n" + `batch_size = 2` + "\n" + `max_failures = "101%"`: "percentage from 0%",
@@ -63,8 +68,9 @@ func TestConn3xBatches(t *testing.T) {
 	if diags.HasErrors() || len(got) != 1 {
 		t.Fatalf("got %+v, %v", got, diags)
 	}
-	if b := got[0]; b != (Conn3xBatch{Circuit: "web", Percent: 40, MaxFailures: 1}) || b.Of(5) != 2 || b.Of(1) != 1 {
-		t.Errorf("got %+v, Of(5) = %d", b, b.Of(5))
+	want := Conn3xBatch{Circuit: "web", Sizes: []Conn3xBatchSize{{Percent: 40}}, MaxFailures: 1}
+	if b := got[0]; !reflect.DeepEqual(b, want) || !slices.Equal(b.Of(5), []int{2, 2, 1}) || !slices.Equal(b.Of(1), []int{1}) {
+		t.Errorf("got %+v, Of(5) = %v", b, b.Of(5))
 	}
 }
 
@@ -72,14 +78,14 @@ func TestConn3xBatches(t *testing.T) {
 // lowers circuits from .tf and .tofu files too (#1357).
 func TestConn3xBatchesInEveryCircuitFile(t *testing.T) {
 	src := onceCircuit(`strategy = "per_host"`+"\n"+`batch_size = 2`+"\n"+`max_failures = 0`, batchStep)
-	want := []Conn3xBatch{{Circuit: "app", Size: 2}}
+	want := []Conn3xBatch{{Circuit: "app", Sizes: []Conn3xBatchSize{{Size: 2}}}}
 	for _, name := range []string{"main.circuit.hcl", "main.tf", "main.tofu"} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		got, diags := Conn3xBatches(dir)
-		if diags.HasErrors() || !slices.Equal(got, want) {
+		if diags.HasErrors() || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %+v, %v, want %+v", name, got, diags, want)
 		}
 	}
@@ -94,7 +100,7 @@ func TestConn3xMaxFailures(t *testing.T) {
 	} {
 		var b Conn3xBatch
 		var err error
-		if b.MaxFailures, b.FailedPercent, err = ParseConn3xMaxFailures(s); err != nil || b != want {
+		if b.MaxFailures, b.FailedPercent, err = ParseConn3xMaxFailures(s); err != nil || !reflect.DeepEqual(b, want) {
 			t.Errorf("%s: got %+v, %v", s, b, err)
 		}
 	}
@@ -104,5 +110,54 @@ func TestConn3xMaxFailures(t *testing.T) {
 	}
 	if got := (Conn3xBatch{MaxFailures: 3}).FailuresOf(10); got != 3 {
 		t.Errorf("3 of 10 = %d", got)
+	}
+}
+
+// A list reads as Ansible's serial: each size is the next batch's, mixed
+// numbers and percentages, and the last repeats.
+func TestConn3xBatchesList(t *testing.T) {
+	dir := t.TempDir()
+	src := onceCircuit(`strategy = "per_host"`+"\n"+`batch_size = [1, 5, "50%"]`, batchStep)
+	if err := os.WriteFile(filepath.Join(dir, "main.circuit.hcl"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, diags := Conn3xBatches(dir)
+	want := []Conn3xBatch{{Circuit: "app", Sizes: []Conn3xBatchSize{{Size: 1}, {Size: 5}, {Percent: 50}}}}
+	if diags.HasErrors() || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, %v, want %+v", got, diags, want)
+	}
+}
+
+func TestConn3xBatchOf(t *testing.T) {
+	sizes := func(s ...string) Conn3xBatch {
+		var b Conn3xBatch
+		for _, s := range s {
+			var size Conn3xBatchSize
+			var err error
+			if size.Size, size.Percent, err = ParseConn3xBatchSize(s); err != nil {
+				t.Fatal(err)
+			}
+			b.Sizes = append(b.Sizes, size)
+		}
+		return b
+	}
+	for _, tc := range []struct {
+		b    Conn3xBatch
+		n    int
+		want []int
+	}{
+		{sizes("1", "5", "50%"), 20, []int{1, 5, 10, 4}}, // the issue's example
+		{sizes("1", "5", "50%"), 7, []int{1, 5, 1}},
+		{sizes("1", "5", "50%"), 1, []int{1}},
+		{sizes("2", "50%"), 9, []int{2, 5, 2}}, // 50% is of all 9, rounded up
+		{sizes("1", "30%"), 10, []int{1, 3, 3, 3}},
+		{sizes("10%"), 3, []int{1, 1, 1}}, // never smaller than one host
+		{sizes("5"), 12, []int{5, 5, 2}},  // one size, as before
+		{sizes("5"), 0, nil},
+		{sizes("1", "30%"), 7, []int{1, 3, 3}},
+	} {
+		if got := tc.b.Of(tc.n); !slices.Equal(got, tc.want) {
+			t.Errorf("%+v of %d: got %v, want %v", tc.b.Sizes, tc.n, got, tc.want)
+		}
 	}
 }

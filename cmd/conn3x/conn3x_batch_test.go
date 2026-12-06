@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -106,12 +107,13 @@ func TestBatchApproval(t *testing.T) {
 }
 
 func TestBatchesFor(t *testing.T) {
-	two := []configs.Conn3xBatch{{Circuit: "web", Size: 5, MaxFailures: 1}, {Circuit: "db", Size: 1}}
+	two := []configs.Conn3xBatch{{Circuit: "web", Sizes: []configs.Conn3xBatchSize{{Size: 5}}, MaxFailures: 1}, {Circuit: "db", Sizes: []configs.Conn3xBatchSize{{Size: 1}}}}
 	bs, err := batchesFor(two, "25%", "10%")
-	if err != nil || bs[0] != (configs.Conn3xBatch{Circuit: "web", Percent: 25, FailedPercent: 10}) || bs[1] != (configs.Conn3xBatch{Circuit: "db", Percent: 25, FailedPercent: 10}) {
+	quarter := []configs.Conn3xBatchSize{{Percent: 25}}
+	if err != nil || !reflect.DeepEqual(bs, []configs.Conn3xBatch{{Circuit: "web", Sizes: quarter, FailedPercent: 10}, {Circuit: "db", Sizes: quarter, FailedPercent: 10}}) {
 		t.Errorf("got %+v, %v", bs, err)
 	}
-	if bs, _ := batchesFor(two, "", ""); !slices.Equal(bs, two) {
+	if bs, _ := batchesFor(two, "", ""); !reflect.DeepEqual(bs, two) {
 		t.Errorf("no flags changed them: %+v", bs)
 	}
 	if _, err := batchesFor(two, "0", ""); err == nil {

@@ -119,7 +119,10 @@ func (h *brBatchHost) log() string {
 
 func (h *brBatchHost) applies() int { return strings.Count(h.log(), "apply ") }
 
-var brWeb = []configs.Conn3xBatch{{Circuit: "web", Size: 1}}
+// one is a batch_size of one host.
+var one = []configs.Conn3xBatchSize{{Size: 1}}
+
+var brWeb = []configs.Conn3xBatch{{Circuit: "web", Sizes: one}}
 
 // The usual shape of a plan: two hosts' steps and one other change.
 func (h *brBatchHost) webPlans() {
@@ -138,7 +141,7 @@ func TestBatchRollsOut(t *testing.T) {
 	}
 	for _, want := range []string{
 		"First, 1 other change applies in one go:\n  conn3x_file.other",
-		`Circuit "web" changes 2 hosts, which roll out in 2 batches of up to 1. No more batches start once more than 0 hosts have failed.`,
+		`Circuit "web" changes 2 hosts, which roll out in 2 batches: 1, 1. No more batches start once more than 0 hosts have failed.`,
 		"The other changes:",
 		"Batch 1 of 2: web1",
 		"Batch 2 of 2: web2",
@@ -177,7 +180,7 @@ func TestBatchWithinMaxFailures(t *testing.T) {
 	h := brBatchRun(t, "-auto-approve")
 	h.webPlans()
 	h.write("apply.web1", "1")
-	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Size: 1, FailedPercent: 50}}); code != 1 {
+	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Sizes: one, FailedPercent: 50}}); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
 	if want := "every batch ran, and 1 host failed, within max_failures = 50% (1 of 2 hosts).\n  Failed: web1"; !strings.Contains(h.err.String(), want) {
@@ -196,7 +199,7 @@ func TestBatchTwoCircuits(t *testing.T) {
 	h.plan("web1", 2, []string{`conn3x_command.web__a["web1"] create`})
 	h.plan("db1", 2, []string{`conn3x_command.db__a["db1"] create`})
 	h.write("apply.web1", "1")
-	bs := []configs.Conn3xBatch{{Circuit: "web", Size: 1, MaxFailures: 1}, {Circuit: "db", Size: 1}}
+	bs := []configs.Conn3xBatch{{Circuit: "web", Sizes: one, MaxFailures: 1}, {Circuit: "db", Sizes: one}}
 	if code := h.r.apply(bs); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
@@ -291,7 +294,7 @@ func TestBatchWithoutRollout(t *testing.T) {
   {"address": "conn3x_command.web__a", "depends_on": ["conn3x_command.db__a"]},
   {"address": "conn3x_command.db__a", "expressions": {"command": {"references": ["conn3x_command.web__a.stdout", "conn3x_command.web__a"]}}}]}}}
 `)
-	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Size: 1}, {Circuit: "db", Size: 1}}); code != 1 || !strings.Contains(h.err.String(), "depend on each other") {
+	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Sizes: one}, {Circuit: "db", Sizes: one}}); code != 1 || !strings.Contains(h.err.String(), "depend on each other") {
 		t.Errorf("a cycle: exit %d, %q", code, h.err.String())
 	}
 }
@@ -418,7 +421,7 @@ func TestBatchWritesOneReport(t *testing.T) {
 	h.write("apply.web1", "1")
 	h.r.reportPath = filepath.Join(t.TempDir(), "report.json")
 	h.write("stream.web2", `{"type":"apply_complete","hook":{"resource":{"addr":"conn3x_command.web__a[\"web2\"]"}}}`+"\n")
-	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Size: 1, MaxFailures: 1}}); code != 1 {
+	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Sizes: one, MaxFailures: 1}}); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
 	h.r.rescued["web2"] = true

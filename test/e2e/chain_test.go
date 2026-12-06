@@ -181,7 +181,7 @@ func TestBatchApply(t *testing.T) {
 	}
 
 	out := w.mustConn3x("apply", "-auto-approve", "-no-color", "-var=run=1")
-	for _, want := range []string{"changes 3 hosts, which roll out in 3 batches of up to 1", "Batch 1 of 3: web1", "Batch 2 of 3: web2", "Batch 3 of 3: web10", "All 3 batches applied"} {
+	for _, want := range []string{"changes 3 hosts, which roll out in 3 batches: 1, 1, 1", "Batch 1 of 3: web1", "Batch 2 of 3: web2", "Batch 3 of 3: web10", "All 3 batches applied"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
 		}
@@ -236,7 +236,7 @@ func TestBatchApplyInTfFile(t *testing.T) {
 	w.write(chainVars{PortA: web1.port, PortB: web2.port, PortSlow: web10.port, Key: web1.keyFile, KnownHosts: knownFile})
 	w.mustConn3x("init", "-no-color")
 	out := w.mustConn3x("apply", "-auto-approve", "-no-color", "-var=run=1")
-	for _, want := range []string{"changes 3 hosts, which roll out in 3 batches of up to 1", "Batch 3 of 3: web10", "All 3 batches applied"} {
+	for _, want := range []string{"changes 3 hosts, which roll out in 3 batches: 1, 1, 1", "Batch 3 of 3: web10", "All 3 batches applied"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
 		}
