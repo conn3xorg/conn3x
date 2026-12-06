@@ -130,14 +130,16 @@ var importable = map[string]struct {
 	"conn3x_windows_optional_feature": {nameID("windows_optional_feature", nil), notNull, "optional feature %s enabled", hasWinOptionalFeature},
 
 	// Like the hostname: a host always has each firewall profile, a time
-	// zone, every user right, every audit subcategory and every security
-	// policy key, so a different one imports and plans an update. A right
+	// zone, every user right, every audit subcategory, every security
+	// policy key and page file settings, so a different one imports and
+	// plans an update. A right
 	// or subcategory Windows doesn't know, or a policy section secedit
 	// doesn't export, fails the read.
 	"conn3x_windows_hostname":         {singleID("windows_hostname"), notNull, "%s", nil},
 	"conn3x_windows_timezone":         {singleID("windows_timezone"), notNull, "%s", nil},
 	"conn3x_windows_firewall_profile": {keysID("windows_firewall_profile", "name"), notNull, "firewall profile %s", nil},
 	"conn3x_windows_user_right":       {keysID("windows_user_right", "name"), notNull, "user right %s", nil},
+	"conn3x_windows_pagefile":         {keysID("windows_pagefile", "drive"), notNull, "page file on drive %s", nil},
 	"conn3x_windows_audit_policy":     {keysID("windows_audit_policy", "subcategory"), notNull, "audit policy subcategory %s", nil},
 	"conn3x_windows_security_policy":  {keysID("windows_security_policy", "section", "key"), notNull, "security policy key %s", nil},
 

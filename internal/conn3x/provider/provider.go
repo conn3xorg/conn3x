@@ -181,6 +181,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_windows_audit_policy":         {winAuditPolicySchema, validateWinAuditPolicy, planWinAuditPolicy, readWinAuditPolicy, applyWinAuditPolicy, upgradeWith(winAuditPolicySchema)},
 	"conn3x_windows_volume":               {winVolumeSchema, validateWinVolume, planWinVolume, readWinVolume, applyWinVolume, upgradeWith(winVolumeSchema)},
 	"conn3x_windows_dsc":                  {winDSCSchema, validateWinDSC, planWinDSC, readWinDSC, applyWinDSC, upgradeWith(winDSCSchema)},
+	"conn3x_windows_pagefile":             {winPagefileSchema, validateWinPagefile, planWinPagefile, readWinPagefile, applyWinPagefile, upgradeWith(winPagefileSchema)},
 	"conn3x_windows_security_policy":      {winSecurityPolicySchema, validateWinSecurityPolicy, planWinSecurityPolicy, readWinSecurityPolicy, applyWinSecurityPolicy, upgradeWith(winSecurityPolicySchema)},
 	"conn3x_windows_iis_app_pool":         {winAppPoolSchema, validateWinAppPool, planWinAppPool, readWinAppPool, applyWinAppPool, upgradeWith(winAppPoolSchema)},
 	"conn3x_windows_iis_site":             {winSiteSchema, validateWinSite, planWinSite, readWinSite, applyWinSite, upgradeWith(winSiteSchema)},

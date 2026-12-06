@@ -42,6 +42,8 @@ func TestWinImportMoreFound(t *testing.T) {
 			map[string]any{"read_audit_policy.ps1": map[string]any{"flags": 2}}, ":windows_audit_policy:Logon"},
 		"conn3x_windows_security_policy": {`{"section":"System Access","key":"MinimumPasswordLength","value":"14"}`,
 			map[string]any{"read_security_policy.ps1": winSeceditExport("14")}, ":windows_security_policy:System Access:MinimumPasswordLength"},
+		"conn3x_windows_pagefile": {`{"drive":"D","initial_size":4096,"maximum_size":8192}`,
+			map[string]any{"read_pagefile.ps1": map[string]any{"automatic": false, "drive_type": 3, "settings": []any{map[string]any{"name": `D:\pagefile.sys`, "initial": 4096, "maximum": 8192}}}}, ":windows_pagefile:D"},
 		"conn3x_windows_volume": {`{"disk_unique_id":"DATA1","drive_letter":"D","label":"Data"}`,
 			map[string]any{"read_volume.ps1": winVolumeAnswer("D", "Data")}, ":windows_volume::DATA1"},
 	} {

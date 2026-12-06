@@ -815,6 +815,67 @@ func winAuditPolicyModule(in *input) ([]step, string) {
 	})
 }
 
+// winPagefileModule converts community.windows.win_pagefile. Its rules, from
+// plugins/modules/win_pagefile.ps1: remove_all and automatic run before
+// state, even with the default state query (46-75); present creates or
+// resizes drive:\pagefile.sys (89-201), ignoring the sizes when
+// system_managed (118, 158); override (default true) only deletes the
+// drive's page file first (91-101); test_path only checks the drive is
+// there (104).
+func winPagefileModule(in *input) ([]step, string) {
+	st := "query"
+	if in.has("state") {
+		st = in.str("state")
+	}
+	var auto []attr
+	if in.has("automatic") {
+		auto = []attr{{key: "automatic_managed", val: cty.BoolVal(in.bool("automatic", false))}}
+	}
+	switch st {
+	case "query":
+		if in.bool("remove_all", false) {
+			return nil, "removes every page file setting; windows_pagefile's remove_others keeps the step's drive, so give it a drive"
+		}
+		if auto == nil {
+			return nil, "only reads the page file settings"
+		}
+		in.ignore("drive", "test_path", "override", "system_managed", "initial_size", "maximum_size") // only read with state present or absent
+		return one("windows_pagefile", auto)
+	case "absent":
+		return nil, "removes the page file on drive " + in.str("drive") + "; windows_pagefile has no absent: set remove_others on the step for the drive that keeps one"
+	case "present":
+	default:
+		return nil, fmt.Sprintf("state %q has no Conn3x equivalent here", st)
+	}
+	drive := strings.ToUpper(in.str("drive"))
+	if len(drive) != 1 || drive[0] < 'A' || drive[0] > 'Z' {
+		return nil, fmt.Sprintf("drive %q isn't a drive letter", drive)
+	}
+	if in.bool("automatic", false) {
+		return nil, "turns on automatic page file management and sets a page file on " + drive + "; windows_pagefile needs automatic management off for a drive"
+	}
+	attrs := []attr{s("drive", drive)}
+	switch {
+	case in.bool("system_managed", false):
+		in.ignore("initial_size", "maximum_size")
+		attrs = append(attrs, attr{key: "system_managed", val: cty.True})
+	case in.has("initial_size") && in.has("maximum_size"):
+		attrs = append(attrs, in.number("initial_size"), in.number("maximum_size"))
+	default:
+		return nil, "sets neither system_managed nor both initial_size and maximum_size"
+	}
+	attrs = append(attrs, auto...)
+	if in.bool("remove_all", false) {
+		attrs = append(attrs, attr{key: "remove_others", val: cty.True})
+	}
+	var notes []string
+	if !in.bool("override", true) {
+		notes = append(notes, "TODO(convert): override: false kept a system-managed page file's size in Ansible; this step sets the size either way.")
+	}
+	in.ignore("test_path") // the step always checks the drive is a fixed disk
+	return one("windows_pagefile", attrs, notes...)
+}
+
 // winSecurityPolicyModule converts win_security_policy one for one. Its
 // Privilege Rights warning becomes a pointer to windows_user_right, and an
 // empty value, which Ansible takes as "leave it unset", stays for review.

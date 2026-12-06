@@ -167,6 +167,7 @@ var circuitModules = map[string]string{
 	"windows_security_policy":      "conn3x_windows_security_policy",
 	"windows_volume":               "conn3x_windows_volume",
 	"windows_dsc":                  "conn3x_windows_dsc",
+	"windows_pagefile":             "conn3x_windows_pagefile",
 	"windows_iis_app_pool":         "conn3x_windows_iis_app_pool",
 	"windows_iis_site":             "conn3x_windows_iis_site",
 	"windows_firewall_rule":        "conn3x_windows_firewall_rule",

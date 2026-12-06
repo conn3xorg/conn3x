@@ -56,7 +56,8 @@ func TestReadersRefuseBadAnswers(t *testing.T) {
 			_, err := TestDSC(ctx, r, DSCResource{Name: "Environment"}, DSCProps{})
 			return err
 		}, "testing DSC resource Environment: the host's answer wasn't valid"},
-		"volume": {func(r ps.Runner) error { _, err := ReadVolume(ctx, r, dataVolume()); return err }, "reading the disk with unique ID " + dataDiskID + ": the host's answer wasn't valid"},
+		"volume":   {func(r ps.Runner) error { _, err := ReadVolume(ctx, r, dataVolume()); return err }, "reading the disk with unique ID " + dataDiskID + ": the host's answer wasn't valid"},
+		"pagefile": {func(r ps.Runner) error { _, err := ReadPagefile(ctx, r, "D"); return err }, "reading the page file settings: the host's answer wasn't valid"},
 		"apply cert": {func(r ps.Runner) error {
 			_, _, err := ApplyCertificate(ctx, r, Certificate{Path: `C:\c.cer`, Location: "LocalMachine", Store: "My"}, "")
 			return err

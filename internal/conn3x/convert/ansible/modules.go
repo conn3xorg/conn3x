@@ -1077,6 +1077,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"win_security_policy":     winSecurityPolicyModule,
 	"win_dsc":                 winDSCModule,
 	"win_partition":           winPartitionModule,
+	"win_pagefile":            winPagefileModule,
 	"win_format":              winFormatModule,
 	"win_initialize_disk":     winInitializeDiskModule,
 	"win_wait_for":            winWaitForModule,

@@ -285,6 +285,11 @@ func TestStepImportSyncedModules(t *testing.T) {
       subcategory = "Logon"
       failure     = true
     }`,
+		"conn3x_windows_pagefile": `windows_pagefile {
+      drive        = "D"
+      initial_size = 4096
+      maximum_size = 8192
+    }`,
 		"conn3x_windows_volume": `windows_volume {
       disk_unique_id = "60022480A1B2"
       drive_letter   = "D"
