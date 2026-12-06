@@ -190,6 +190,7 @@ var verbatim = map[string][]string{
 	"command":         {"become_user"},
 	"pip":             {"become_user"},
 	"gem":             {"become_user"},
+	"git":             {"become_user"},
 	"shell":           {"become_user"},
 	"template":        {"owner", "group"},
 	"file":            {"owner", "group"},
@@ -3212,6 +3213,7 @@ func gitModule(in *input) ([]step, string) {
 		attrs = append(attrs, in.number("depth"))
 	}
 	attrs = in.optional(attrs, "key_file", "key_file")
+	attrs = in.optional(attrs, "user", "become_user")
 	// Following each submodule's branch moves the checkout without the
 	// circuit changing, which a step that plans its changes can't do.
 	if in.bool("track_submodules", false) {

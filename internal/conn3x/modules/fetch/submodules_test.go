@@ -107,7 +107,7 @@ git init -q -b main app && ` + c + ` -C app submodule --quiet add "file://$PWD/l
 	}
 	inSync := func(when string, want bool) {
 		t.Helper()
-		if ok, err := SubmodulesInSync(ctx, r, g.Dest); err != nil || ok != want {
+		if ok, err := SubmodulesInSync(ctx, r, g); err != nil || ok != want {
 			t.Fatalf("%s: in sync = %v, %v; want %v", when, ok, err, want)
 		}
 	}

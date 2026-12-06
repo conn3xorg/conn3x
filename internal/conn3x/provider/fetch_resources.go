@@ -11,6 +11,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/opentofu/opentofu/internal/configs/configschema"
+	"github.com/opentofu/opentofu/internal/conn3x/modules/account"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/fetch"
 	"github.com/opentofu/opentofu/internal/providers"
 	"github.com/opentofu/opentofu/internal/tfdiags"
@@ -172,6 +173,7 @@ func gitSchema() providers.Schema {
 			"key_file":   {Type: cty.String, Optional: true, Description: "Private key on the host to log in to an ssh repo with, such as a deploy key, absolute. Only that key is offered, and ssh never asks for a password. The repo's server must already be in the host's known_hosts: add a known_hosts step before this one."},
 			"depth":      {Type: cty.Number, Optional: true, Description: "Fetch only this many commits of history, 1 or more, for a shallow checkout. Tags aren't fetched then. A full commit as ref needs a server that lets clients fetch a commit by its hash. Changing it doesn't reclone, and removing it fetches the rest of the history. Defaults to the whole history."},
 			"submodules": {Type: cty.Bool, Optional: true, Description: "Also check out the repository's submodules, nested ones included, at the commits the checkout pins, with the same key_file and depth. Defaults to false, which leaves submodule directories empty."},
+			"user":       {Type: cty.String, Optional: true, Description: "Who runs every git command, through runuser, so the checkout and everything git writes belong to them and their ~/.ssh and git config are the ones read. Needs become in the ssh block, unless the login is this user. key_file must be readable by them, and the repo's server must be in their known_hosts. Changing it replaces the step, which doesn't hand an existing checkout over: dest must be writable by the new user. Defaults to the connecting user."},
 			"commit":     {Type: cty.String, Computed: true, Description: "The commit checked out."},
 			"in_sync":    {Type: cty.Bool, Computed: true, Description: "Whether the checkout is at the commit ref points to, and with submodules, whether every submodule is checked out at the commit the checkout pins."},
 		},
@@ -180,7 +182,7 @@ func gitSchema() providers.Schema {
 }
 
 func gitFrom(v cty.Value) fetch.Git {
-	g := fetch.Git{Repo: v.GetAttr("repo").AsString(), Dest: v.GetAttr("dest").AsString(), Ref: stringOr(v.GetAttr("ref"), ""), KeyFile: stringOr(v.GetAttr("key_file"), ""), Submodules: boolOr(v.GetAttr("submodules"))}
+	g := fetch.Git{Repo: v.GetAttr("repo").AsString(), Dest: v.GetAttr("dest").AsString(), Ref: stringOr(v.GetAttr("ref"), ""), KeyFile: stringOr(v.GetAttr("key_file"), ""), Submodules: boolOr(v.GetAttr("submodules")), User: stringOr(v.GetAttr("user"), "")}
 	if d := v.GetAttr("depth"); !d.IsNull() && d.IsKnown() {
 		n, acc := d.AsBigFloat().Int64()
 		// A depth of 0 or less, or one that isn't a whole number, is refused
@@ -193,8 +195,27 @@ func gitFrom(v cty.Value) fetch.Git {
 	return g
 }
 
+func validateGit(cfg cty.Value) tfdiags.Diagnostics {
+	diags := validateWith("repo", func(v cty.Value) error { return gitFrom(v).Validate() })(cfg)
+	if cfg.IsNull() || !settled(cfg) {
+		return diags
+	}
+	if u := cfg.GetAttr("user"); known(u) {
+		if err := (account.UserSpec{Name: u.AsString()}).Validate(); err != nil {
+			diags = diags.Append(attrError("user", err.Error()))
+		}
+	}
+	return diags
+}
+
 func planGit(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
-	resp := planSynced(req, "git", []string{"dest"}, []string{"repo", "ref", "submodules"})
+	resp := planSynced(req, "git", []string{"dest"}, []string{"repo", "ref", "submodules", "user"})
+	// A new user replaces the step: git won't work in a checkout someone
+	// else owns, and nothing hands one over. It isn't a key, so the ids of
+	// steps from before it existed don't change.
+	if !req.PriorState.IsNull() && !resp.PlannedState.IsNull() && !req.PriorState.GetAttr("user").RawEquals(resp.PlannedState.GetAttr("user")) {
+		resp.RequiresReplace = append(resp.RequiresReplace, cty.GetAttrPath("user"))
+	}
 	if resp.PlannedState.IsNull() || resp.PlannedState.GetAttr("in_sync").IsKnown() {
 		return resp
 	}
@@ -207,7 +228,7 @@ func planGit(req providers.PlanResourceChangeRequest) providers.PlanResourceChan
 func readGit(ctx context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {
 	return readPathResource(ctx, req, func(ctx context.Context, h *hostConn, prior cty.Value) (cty.Value, error) {
 		g := gitFrom(prior)
-		have, err := fetch.Checkout(ctx, h, g.Dest)
+		have, err := fetch.Checkout(ctx, h, g)
 		if err != nil {
 			return cty.NilVal, err
 		}
@@ -217,7 +238,7 @@ func readGit(ctx context.Context, req providers.ReadResourceRequest) providers.R
 		}
 		ok := have != "" && have == want
 		if ok && g.Submodules {
-			if ok, err = fetch.SubmodulesInSync(ctx, h, g.Dest); err != nil {
+			if ok, err = fetch.SubmodulesInSync(ctx, h, g); err != nil {
 				return cty.NilVal, err
 			}
 		}

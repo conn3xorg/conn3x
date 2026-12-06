@@ -31,8 +31,8 @@ func TestConvertTaskBecomeUser(t *testing.T) {
 		{"pip with become from elsewhere", "", "    - pip: {name: six, virtualenv: /opt/v}\n      become_user: app\n", "", "only if become is on elsewhere"},
 		{"gem with become from elsewhere", "", "    - gem: {name: rake}\n      become_user: app\n", "", "only if become is on elsewhere"},
 		{"become differs from the play", "", cmd + "      become: true\n      become_user: app\n", "", "sets become differently from its play"},
-		{"a file step has no user", "  become: true\n", "    - file: {path: /srv/app, state: directory}\n      become_user: app\n", "", "only command, pip and gem steps can run as another user"},
-		{"known_hosts reads the play's user", "  become: true\n", "    - known_hosts: {name: gh.example, key: 'gh.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'}\n      become_user: app\n", "", "only command, pip and gem steps can run as another user"},
+		{"a file step has no user", "  become: true\n", "    - file: {path: /srv/app, state: directory}\n      become_user: app\n", "", "only command, pip, gem and git steps can run as another user"},
+		{"known_hosts reads the play's user", "  become: true\n", "    - known_hosts: {name: gh.example, key: 'gh.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'}\n      become_user: app\n", "", "only command, pip, gem and git steps can run as another user"},
 		{"postgres steps can't run as another", "  become: true\n", "    - postgresql_db: {name: app}\n      become_user: dba\n", "", "always run psql as postgres"},
 	} {
 		res := convertString(t, "- hosts: all\n"+tc.play+"  tasks:\n"+tc.task)
@@ -110,8 +110,8 @@ func TestConvertPipAndGemBecomeUserRootOrOff(t *testing.T) {
 }
 
 func TestOtherTaskBecomeUserReasonNamesSupportedSteps(t *testing.T) {
-	res := convertString(t, "- hosts: web\n  become: true\n  tasks:\n    - git: {repo: https://example.com/repo.git}\n      become_user: app\n")
-	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "only command, pip and gem steps can run as another user") {
+	res := convertString(t, "- hosts: web\n  become: true\n  tasks:\n    - npm: {name: left-pad, global: true}\n      become_user: app\n")
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "only command, pip, gem and git steps can run as another user") {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 }
@@ -145,5 +145,15 @@ func TestConvertRoleTaskBecomeUser(t *testing.T) {
 	}
 	if len(res.Review) != 2 || !strings.Contains(res.Review[0].Reason, "the play that runs the role turns become on") || !strings.Contains(res.Review[1].Reason, "uses vars") {
 		t.Errorf("review %+v", res.Review)
+	}
+}
+
+// A git task with become_user converts with the step's user, so the
+// checkout is the user's (#1853).
+func TestConvertGitTaskBecomeUser(t *testing.T) {
+	res := convertString(t, "- hosts: web\n  become: true\n  tasks:\n    - name: checkout\n      ansible.builtin.git: {repo: \"https://example.com/app.git\", dest: /srv/app, version: main}\n      become_user: deploy\n")
+	hcl := strings.Join(strings.Fields(string(res.HCL)), " ")
+	if res.Converted != 1 || len(res.Review) != 0 || !strings.Contains(hcl, `user = "deploy"`) || !strings.Contains(hcl, `dest = "/srv/app"`) {
+		t.Fatalf("converted %d, review %+v:\n%s", res.Converted, res.Review, res.HCL)
 	}
 }

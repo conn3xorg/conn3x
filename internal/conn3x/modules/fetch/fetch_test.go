@@ -227,7 +227,7 @@ func TestApplyGitShallow(t *testing.T) {
 		if err := ApplyGit(ctx, r, g, want); err != nil {
 			t.Fatal(err)
 		}
-		if have, err := Checkout(ctx, r, g.Dest); err != nil || have != want {
+		if have, err := Checkout(ctx, r, g); err != nil || have != want {
 			t.Fatalf("checked out %q, %v; want %s", have, err, want)
 		}
 		return want
@@ -370,5 +370,67 @@ func TestReadDownloadBackslash(t *testing.T) {
 	}
 	if got, err := ReadDownload(context.Background(), moduletest.Local{}, dest); err != nil || got != sum {
 		t.Fatalf("%q %v", got, err)
+	}
+}
+
+// With User, every git command runs as that user, reads included, since git
+// refuses a repository someone else owns, and an unreadable key_file is named
+// before ssh would only say the key was refused (#1853).
+func TestGitAsUser(t *testing.T) {
+	ctx := context.Background()
+	g := Git{Repo: "ssh://git@git.example.com/app.git", Dest: "/srv/app", Ref: "main", KeyFile: "/home/deploy/.ssh/id", User: "deploy"}
+	runs := map[string]func(r *scriptRunner){
+		"Remote":           func(r *scriptRunner) { _, _ = Remote(ctx, r, g) },
+		"Checkout":         func(r *scriptRunner) { _, _ = Checkout(ctx, r, g) },
+		"SubmodulesInSync": func(r *scriptRunner) { _, _ = SubmodulesInSync(ctx, r, g) },
+		"ApplyGit":         func(r *scriptRunner) { _ = ApplyGit(ctx, r, g, strings.Repeat("a", 40)) },
+	}
+	for name, run := range runs {
+		r := &scriptRunner{}
+		run(r)
+		if !strings.Contains(r.script, "runuser -u 'deploy' -- sh -c") {
+			t.Errorf("%s doesn't run as deploy:\n%s", name, r.script)
+		}
+	}
+	for name, run := range map[string]func(r *scriptRunner){"Remote": runs["Remote"], "ApplyGit": runs["ApplyGit"]} {
+		r := &scriptRunner{}
+		run(r)
+		if !strings.Contains(r.script, "is not readable by deploy, who runs git") {
+			t.Errorf("%s doesn't check the key first:\n%s", name, r.script)
+		}
+	}
+	r := &scriptRunner{}
+	_, _ = Checkout(ctx, r, Git{Dest: "/srv/app"})
+	if strings.Contains(r.script, "runuser -u '") {
+		t.Errorf("without User, Checkout runs as someone else:\n%s", r.script)
+	}
+}
+
+// As the connecting user named as User, git runs directly, and a clone and
+// its reads work through the wrapping's quoting (#1853).
+func TestApplyGitAsSelf(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	me, err := exec.Command("id", "-un").Output()
+	if err != nil {
+		t.Skip("no id")
+	}
+	ctx, r := context.Background(), moduletest.Local{}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "it's-src")
+	if out, err := exec.Command("sh", "-c", `git init -q -b main "$0" && cd "$0" && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m a`, src).CombinedOutput(); err != nil {
+		t.Fatalf("setup: %v\n%s", err, out)
+	}
+	g := Git{Repo: "file://" + src, Dest: filepath.Join(dir, "it's dest"), Ref: "main", User: strings.TrimSpace(string(me))}
+	want, err := Remote(ctx, r, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyGit(ctx, r, g, want); err != nil {
+		t.Fatal(err)
+	}
+	if have, err := Checkout(ctx, r, g); err != nil || have != want {
+		t.Fatalf("checked out %q, %v; want %s", have, err, want)
 	}
 }

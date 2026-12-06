@@ -94,3 +94,34 @@ func TestDownloadHeaders(t *testing.T) {
 }
 
 const sum64 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+
+// user replaces the step when it changes, since git won't work in a checkout
+// someone else owns, but it isn't part of the id, so a step from before it
+// existed plans the same id and nothing to replace. A bad name is refused
+// (#1853).
+func TestGitUser(t *testing.T) {
+	r := resourceTypes["conn3x_git"]
+	base := map[string]cty.Value{"dest": cty.StringVal("/srv/app"), "repo": cty.StringVal("https://example.com/a.git")}
+	cfg := objFor(r.schema(), base)
+	created := withSync(r.plan(providers.PlanResourceChangeRequest{PriorState: cty.NullVal(cfg.Type()), ProposedNewState: cfg, Config: cfg}).PlannedState, true)
+	same := r.plan(providers.PlanResourceChangeRequest{PriorState: created, ProposedNewState: cfg, Config: cfg})
+	if len(same.RequiresReplace) != 0 || !same.PlannedState.GetAttr("id").RawEquals(created.GetAttr("id")) {
+		t.Errorf("no user: replace %v, id %#v", same.RequiresReplace, same.PlannedState.GetAttr("id"))
+	}
+	with := map[string]cty.Value{"user": cty.StringVal("deploy")}
+	for k, v := range base {
+		with[k] = v
+	}
+	next := objFor(r.schema(), with)
+	resp := r.plan(providers.PlanResourceChangeRequest{PriorState: created, ProposedNewState: next, Config: next})
+	if len(resp.RequiresReplace) != 1 || !resp.RequiresReplace[0].Equals(cty.GetAttrPath("user")) {
+		t.Errorf("a new user must replace the step: %v", resp.RequiresReplace)
+	}
+	if got := gitFrom(next).User; got != "deploy" {
+		t.Errorf("gitFrom user = %q", got)
+	}
+	with["user"] = cty.StringVal("no such user")
+	if diags := r.validate(objFor(r.schema(), with)); !diags.HasErrors() || !strings.Contains(diags.Err().Error(), "user") {
+		t.Errorf("a bad user name: %v", diags.Err())
+	}
+}

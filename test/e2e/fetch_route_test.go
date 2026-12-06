@@ -189,6 +189,24 @@ git -C /home/alice/co config core.sshCommand /home/alice/hook`)
 			if _, out, code := routeApply(t, h, step("/opt/co")); code != 0 && !strings.Contains(out, "dubious") {
 				t.Fatalf("apply:\n%s", out)
 			}
+
+			// With user, a checkout outside her home is hers too, and plans
+			// clean, which reads it as her (#1853).
+			w, out, code = routeApply(t, h, `git {
+      repo = "file:///home/alice/src"
+      dest = "/tmp/alice-co"
+      ref  = "`+commit+`"
+      user = "alice"
+    }`)
+			if code != 0 {
+				t.Fatalf("apply with user:\n%s", out)
+			}
+			if got := strings.TrimSpace(h.exec("", "stat", "-c", "%U", "/tmp/alice-co/.git/config")); got != "alice" {
+				t.Fatalf("checkout with user = alice belongs to %s", got)
+			}
+			if plan := w.mustConn3x("plan", "-no-color"); !strings.Contains(plan, "No changes.") {
+				t.Fatalf("plan after apply with user:\n%s", plan)
+			}
 		})
 	}
 }

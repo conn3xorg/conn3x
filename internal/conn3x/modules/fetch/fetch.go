@@ -264,6 +264,26 @@ type Git struct {
 	Depth      int    // commits of history to fetch; 0 fetches all of it
 	KeyFile    string // private key on the host for an ssh repo, such as a deploy key
 	Submodules bool   // also check out submodules, recursively, at the commits the checkout pins
+	User       string // who runs every git command, so the checkout is theirs; empty is whoever is connected
+}
+
+// as runs script as User, through runuser, when one is set. Git refuses a
+// repository someone else owns, so reads go through it too. As that user
+// the route checks have nothing to guard: the kernel checks their rights.
+func (g Git) as(script string) string {
+	if g.User == "" {
+		return script
+	}
+	return modules.AsUser(g.User, script)
+}
+
+// keyReadable says up front when User can't read KeyFile, where ssh would
+// only say the key was refused.
+func (g Git) keyReadable() string {
+	if g.User == "" || g.KeyFile == "" {
+		return ""
+	}
+	return fmt.Sprintf("[ -r %[1]s ] || { echo %[2]s >&2; exit 1; }\n", ssh.Quote(g.KeyFile), ssh.Quote("key_file "+g.KeyFile+" is not readable by "+g.User+", who runs git"))
 }
 
 // Validate checks a Git before anything reaches the host.
@@ -353,7 +373,7 @@ func Remote(ctx context.Context, r modules.Runner, g Git) (string, error) {
 	}
 	// ls-remote matches a pattern against the end of each ref's name, so "v1"
 	// alone misses the "refs/tags/v1^{}" line resolve needs for an annotated tag.
-	res, err := r.Run(ctx, fmt.Sprintf("%s\n%sgit ls-remote -- %s %s %s", gitInstalled, g.sshEnv(), ssh.Quote(g.Repo), ssh.Quote(g.ref()), ssh.Quote(g.ref()+"^{}")), nil)
+	res, err := r.Run(ctx, g.as(fmt.Sprintf("%s\n%s%sgit ls-remote -- %s %s %s", gitInstalled, g.keyReadable(), g.sshEnv(), ssh.Quote(g.Repo), ssh.Quote(g.ref()), ssh.Quote(g.ref()+"^{}"))), nil)
 	if err := check(res, err); err != nil {
 		return "", err
 	}
@@ -362,19 +382,19 @@ func Remote(ctx context.Context, r modules.Runner, g Git) (string, error) {
 
 const gitInstalled = `command -v git >/dev/null 2>&1 || { echo "git is not installed; add a package step for it first" >&2; exit 1; }`
 
-// Checkout returns the commit checked out at dest, or "" if there is none.
-func Checkout(ctx context.Context, r modules.Runner, dest string) (string, error) {
-	res, err := r.Run(ctx, modules.Guard(fmt.Sprintf("if [ -d %[1]s/.git ]; then git -C %[1]s rev-parse HEAD; fi", ssh.Quote(dest)), modules.Whole(dest+"/.git/config")), nil)
+// Checkout returns the commit checked out at g.Dest, or "" if there is none.
+func Checkout(ctx context.Context, r modules.Runner, g Git) (string, error) {
+	res, err := r.Run(ctx, g.as(modules.Guard(fmt.Sprintf("if [ -d %[1]s/.git ]; then git -C %[1]s rev-parse HEAD; fi", ssh.Quote(g.Dest)), modules.Whole(g.Dest+"/.git/config"))), nil)
 	if err := check(res, err); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(string(res.Stdout)), nil
 }
 
-// SubmodulesInSync reports whether every submodule under dest, nested ones
+// SubmodulesInSync reports whether every submodule under g.Dest, nested ones
 // included, is initialised and at the commit the checkout pins.
-func SubmodulesInSync(ctx context.Context, r modules.Runner, dest string) (bool, error) {
-	res, err := r.Run(ctx, modules.Guard(fmt.Sprintf("git -C %s submodule status --recursive", ssh.Quote(dest)), modules.Whole(dest+"/.git/config")), nil)
+func SubmodulesInSync(ctx context.Context, r modules.Runner, g Git) (bool, error) {
+	res, err := r.Run(ctx, g.as(modules.Guard(fmt.Sprintf("git -C %s submodule status --recursive", ssh.Quote(g.Dest)), modules.Whole(g.Dest+"/.git/config"))), nil)
 	if err := check(res, err); err != nil {
 		return false, err
 	}
@@ -419,12 +439,12 @@ if [ -f "$dest/.git/shallow" ]; then git -C "$dest" fetch --quiet --unshallow --
 	}
 	script := fmt.Sprintf(`set -e
 %[1]s
-%[9]sdest=%[2]s
+%[10]s%[9]sdest=%[2]s
 if [ ! -d "$dest/.git" ]; then git clone --quiet --no-checkout%[5]s -- %[3]s "$dest"; fi
 git -C "$dest" remote set-url origin %[3]s%[8]s
 git -C "$dest" cat-file -e %[4]s^{commit} 2>/dev/null || %[6]s
 git -C "$dest" cat-file -e %[4]s^{commit} 2>/dev/null || git -C "$dest" fetch --quiet%[7]s origin %[4]s
-git -C "$dest" checkout --quiet --force --detach %[4]s`, gitInstalled, ssh.Quote(g.Dest), ssh.Quote(g.Repo), commit, depth, fetchRef, depth, unshallow, g.sshEnv())
+git -C "$dest" checkout --quiet --force --detach %[4]s`, gitInstalled, ssh.Quote(g.Dest), ssh.Quote(g.Repo), commit, depth, fetchRef, depth, unshallow, g.sshEnv(), g.keyReadable())
 	if g.Submodules {
 		// sync first, so a submodule whose URL changed in .gitmodules is
 		// fetched from the new one. The export above reaches these too.
@@ -432,7 +452,7 @@ git -C "$dest" checkout --quiet --force --detach %[4]s`, gitInstalled, ssh.Quote
 git -C "$dest" submodule --quiet sync --recursive
 git -C "$dest" submodule --quiet update --init --recursive --force%s`, depth)
 	}
-	res, err := r.Run(ctx, modules.Guard(script, modules.Whole(g.Dest+"/.git/config")), nil)
+	res, err := r.Run(ctx, g.as(modules.Guard(script, modules.Whole(g.Dest+"/.git/config"))), nil)
 	return check(res, err)
 }
 
