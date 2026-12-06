@@ -143,3 +143,32 @@ func TestReadAndApplyValidate(t *testing.T) {
 		t.Errorf("ran %q", f.cmds)
 	}
 }
+
+// With User, Read and Apply run npm as that user, a project install and a
+// global one alike; without it, nothing switches user (#1853).
+func TestNpmAsUser(t *testing.T) {
+	for _, d := range []Desired{
+		{Name: "pm2", Global: true, State: Present, User: "deploy"},
+		{Name: "left-pad", Path: "/srv/app", State: Present, User: "deploy"},
+	} {
+		r := &fakeRunner{out: map[string]string{"npm ls": `{"dependencies":{}}`}}
+		if _, err := Read(context.Background(), r, d); err != nil {
+			t.Fatal(err)
+		}
+		if err := Apply(context.Background(), r, d); err != nil {
+			t.Fatal(err)
+		}
+		for _, cmd := range r.cmds {
+			if !strings.Contains(cmd, "runuser -u 'deploy' -- sh -c") {
+				t.Errorf("%+v: not run as deploy:\n%s", d, cmd)
+			}
+		}
+	}
+	r := &fakeRunner{}
+	if err := Apply(context.Background(), r, Desired{Name: "pm2", Global: true, State: Present}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(r.cmds[0], "runuser -u '") {
+		t.Errorf("without User, npm ran as someone else:\n%s", r.cmds[0])
+	}
+}

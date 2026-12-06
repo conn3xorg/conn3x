@@ -10,6 +10,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/opentofu/opentofu/internal/configs/configschema"
+	"github.com/opentofu/opentofu/internal/conn3x/modules/account"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/npm"
 	"github.com/opentofu/opentofu/internal/providers"
 	"github.com/opentofu/opentofu/internal/tfdiags"
@@ -26,6 +27,7 @@ func npmSchema() providers.Schema {
 			"global":            {Type: cty.Bool, Optional: true, Description: "Install into npm's global prefix, for CLIs. Default false, which needs path."},
 			"path":              {Type: cty.String, Optional: true, Description: "Absolute path of the project directory, which has to exist. npm runs there and writes its package.json."},
 			"state":             {Type: cty.String, Optional: true, Computed: true, Description: "\"present\" (default), \"latest\" or \"absent\"."},
+			"user":              {Type: cty.String, Optional: true, Description: "Who runs npm, through runuser, so the packages, npm's cache and its config are theirs. With global, the install goes to their npm prefix, which they must be able to write. Needs become in the ssh block, unless the login is this user. Defaults to the connecting user, or for path to the directory's owner."},
 			"on_remove":         {Type: cty.String, Optional: true, Computed: true, Description: "What happens on the host when this step is removed: \"forget\" (default) leaves the package, \"delete\" uninstalls it."},
 			"installed_version": {Type: cty.String, Computed: true, Description: "Version installed, or null when it isn't there."},
 			"latest_version":    {Type: cty.String, Computed: true, Description: "The registry's newest version, read when state is \"latest\"."},
@@ -41,6 +43,7 @@ func desiredNpm(v cty.Value) npm.Desired {
 		Path:    stringOr(v.GetAttr("path"), ""),
 		State:   npm.State(stringOr(v.GetAttr("state"), string(npm.Present))),
 		Version: stringOr(v.GetAttr("version"), ""),
+		User:    stringOr(v.GetAttr("user"), ""),
 	}
 }
 
@@ -52,6 +55,11 @@ func validateNpm(cfg cty.Value) tfdiags.Diagnostics {
 	diags = diags.Append(validateOnRemove(cfg))
 	if err := desiredNpm(cfg).Validate(); err != nil {
 		diags = diags.Append(attrError("name", err.Error()))
+	}
+	if u := cfg.GetAttr("user"); known(u) {
+		if err := (account.UserSpec{Name: u.AsString()}).Validate(); err != nil {
+			diags = diags.Append(attrError("user", err.Error()))
+		}
 	}
 	return diags
 }
@@ -106,7 +114,7 @@ func planNpm(req providers.PlanResourceChangeRequest) providers.PlanResourceChan
 	}
 	resp.PlannedState = cty.ObjectVal(vals)
 	if !req.PriorState.IsNull() {
-		for _, a := range []string{"name", "global", "path"} {
+		for _, a := range []string{"name", "global", "path", "user"} {
 			if !req.PriorState.GetAttr(a).RawEquals(vals[a]) {
 				resp.RequiresReplace = append(resp.RequiresReplace, cty.GetAttrPath(a))
 			}

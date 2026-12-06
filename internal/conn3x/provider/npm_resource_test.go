@@ -52,6 +52,14 @@ func TestNpmPlanReadsWhatRefreshRecorded(t *testing.T) {
 	if len(global.RequiresReplace) != 2 {
 		t.Fatalf("going global should replace: %v", global.RequiresReplace)
 	}
+	// Another user is another prefix and cache, so it replaces (#1853).
+	other := plan(prior, npmObj(map[string]cty.Value{"user": cty.StringVal("deploy"), "version": cty.StringVal("1.3.0"), "state": cty.StringVal("present"), "id": cty.StringVal("x"), "on_remove": cty.StringVal("forget")}))
+	if len(other.RequiresReplace) != 1 || !other.RequiresReplace[0].Equals(cty.GetAttrPath("user")) {
+		t.Fatalf("a new user should replace: %v", other.RequiresReplace)
+	}
+	if got := desiredNpm(npmObj(map[string]cty.Value{"user": cty.StringVal("deploy")})).User; got != "deploy" {
+		t.Fatalf("desiredNpm user = %q", got)
+	}
 }
 
 func TestNpmValidate(t *testing.T) {
@@ -63,6 +71,7 @@ func TestNpmValidate(t *testing.T) {
 		{"version": cty.StringVal("^1")},
 		{"state": cty.StringVal("installed")},
 		{"on_remove": cty.StringVal("explode")},
+		{"user": cty.StringVal("no such user")},
 	} {
 		if !validateNpm(npmObj(bad)).HasErrors() {
 			t.Errorf("accepted %v", bad)

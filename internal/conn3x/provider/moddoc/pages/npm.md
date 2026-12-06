@@ -54,11 +54,13 @@ step "old_client" {
 
 **Who runs it.** A project install runs what the directory holds: its `.npmrc` picks the registry and the shell for scripts, and the packages' own install scripts run. So a step connected as root checks the path down to the directory first. One that belongs to a user runs as that user, with their permissions and npm settings, and what it installs belongs to them. One anyone can write to is refused, with the path and the reason. A global install runs as the connecting user.
 
+With `user`, npm runs as that user instead, through `runuser`, for both kinds: the packages, npm's cache and its config are theirs. A global install then goes to their npm prefix, which they must be able to write, such as one set in their `~/.npmrc`. That needs `become` in the `ssh` block, unless the login is that user.
+
 **Versions.** `version` is one exact version, compared to what `npm ls` reports. Leave it out and any installed version is accepted, so the plan stays quiet whatever's there. `state = "latest"` asks the registry at every plan for the newest version, which takes network access. It settles until a new release comes out, then the plan shows the change.
 
 **What isn't tracked.** Only the package you name, at the top of the tree. npm installs its dependencies at whatever versions fit, and a change to one isn't drift. A package `package.json` names but `node_modules` lacks reads as not installed.
 
-**Changing a step.** Changing `version` or `state` installs in place, including going down a version. Changing `name`, `global` or `path` replaces the step.
+**Changing a step.** Changing `version` or `state` installs in place, including going down a version. Changing `name`, `global`, `path` or `user` replaces the step.
 
 ## Removal
 
@@ -66,7 +68,7 @@ When you delete an `npm` step, `on_remove` decides what happens on the host. The
 
 ## From Ansible
 
-`conn3x convert ansible` turns `community.general.npm` tasks with a `name` into `npm` steps. `global`, `path`, `version` and `state` carry over, and `path` is dropped from a global install, where it changes nothing.
+`conn3x convert ansible` turns `community.general.npm` tasks with a `name` into `npm` steps. `global`, `path`, `version` and `state` carry over, and `path` is dropped from a global install, where it changes nothing. A task's `become_user` becomes `user`.
 
 A task stays a TODO with the reason when:
 

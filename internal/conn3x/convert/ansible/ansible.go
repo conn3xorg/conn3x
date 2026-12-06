@@ -1292,8 +1292,8 @@ func (c *converter) taskUser(t map[string]*yaml.Node, mod string, args map[strin
 		return false, "runs as " + user + " through become_user, and the PostgreSQL steps always run psql as postgres; set become_user: postgres if that's the user it means"
 	case modules[mod] == nil:
 		return false, "" // the module check after says more
-	case mod != "command" && mod != "shell" && mod != "pip" && mod != "gem" && mod != "git":
-		return false, "runs as " + user + " through become_user, and only command, pip, gem and git steps can run as another user, with user; a " + mod + " task's step runs as the circuit's login, or as root under become. Set owner on the step, or log in as that user, and check the result"
+	case mod != "command" && mod != "shell" && mod != "pip" && mod != "gem" && mod != "git" && mod != "npm":
+		return false, "runs as " + user + " through become_user, and only command, pip, gem, git and npm steps can run as another user, with user; a " + mod + " task's step runs as the circuit's login, or as root under become. Set owner on the step, or log in as that user, and check the result"
 	// become comes from the play, or, in a role, from the play that runs it.
 	case !set && (c.role != nil || !playBecome):
 		where := "become is on elsewhere, such as in ansible.cfg; set become: true on the task or the play"
@@ -1660,7 +1660,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			return
 		}
 	}
-	// Command, pip, gem and git steps with user switch to it themselves, which is
+	// Command, pip, gem, git and npm steps with user switch to it themselves, which is
 	// all become does there.
 	if t["become"] != nil && c.role != nil && !runAs {
 		c.issue(body, name, node, "sets become, which in a circuit the ssh block decides for every step; take it off the task, and log in as root or set ssh_become")

@@ -191,6 +191,7 @@ var verbatim = map[string][]string{
 	"pip":             {"become_user"},
 	"gem":             {"become_user"},
 	"git":             {"become_user"},
+	"npm":             {"become_user"},
 	"shell":           {"become_user"},
 	"template":        {"owner", "group"},
 	"file":            {"owner", "group"},

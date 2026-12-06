@@ -595,7 +595,7 @@ func npmModule(in *input) ([]step, string) {
 	if err := d.Validate(); err != nil {
 		return nil, "can't be an npm step: " + err.Error()
 	}
-	attrs := []attr{s("name", d.Name)}
+	attrs := in.optional([]attr{s("name", d.Name)}, "user", "become_user")
 	if global {
 		attrs = append(attrs, attr{key: "global", val: cty.True})
 	} else {

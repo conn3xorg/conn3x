@@ -34,6 +34,7 @@ type Desired struct {
 	Path    string // the project directory, when not Global
 	State   State
 	Version string // optional, with Present
+	User    string // who runs npm, through runuser; empty is whoever is connected, or the walk's choice for path
 }
 
 // Actual describes the package as it is.
@@ -97,8 +98,17 @@ const npmFlags = "--no-fund --no-audit --no-update-notifier --loglevel=error"
 // scripts, and its package.json's scripts run. So the walk down to path
 // decides who runs it: as root, a directory that belongs to a user runs as
 // that user, and one anyone can write to is refused. A global install runs
-// as whoever is connected.
+// as whoever is connected. With User, everything runs as that user: npm,
+// its cache and config are theirs, and a global install goes to their
+// prefix. As that user the walk has nothing to guard (#1853 for git).
 func (d Desired) script(body string) string {
+	if d.User != "" {
+		return modules.AsUser(d.User, d.inner(body))
+	}
+	return d.inner(body)
+}
+
+func (d Desired) inner(body string) string {
 	s := fmt.Sprintf(`set -e
 cd /
 npm="npm %s"
