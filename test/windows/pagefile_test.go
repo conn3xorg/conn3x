@@ -15,30 +15,60 @@ import (
 
 	"github.com/opentofu/opentofu/internal/conn3x/modules/windows"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/windows/ps"
+	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
 
-// restorePagefiles puts back the page file settings and automatic
-// management a test found: it deletes every setting that wasn't there,
-// recreates each original by name with its sizes (0/0 is system managed),
-// then sets automatic management back. Each setting arrives as one
-// "name|initial|maximum" string: plain strings are how the other scripts
-// take lists. A name that isn't a drive's path is refused, never created.
-const restorePagefiles = `param($A)
+// pfState is a PowerShell function, PF, that prints the page file settings
+// as CIM lists them and as the PagingFiles registry value holds them.
+const pfState = `function PF {
+  $c = (Get-CimInstance Win32_PageFileSetting | ForEach-Object { "$($_.Name) $($_.InitialSize)/$($_.MaximumSize)" }) -join ', '
+  $r = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management').PagingFiles -join ', '
+  "CIM [$c] PagingFiles [$r]"
+}
+`
+
+// cimRestoreLogged puts the settings back through CIM, as the step writes
+// them, logging both stores after every operation. It only diagnoses: the
+// registry restore after it is what cleanup relies on. Each setting
+// arrives as one "name|initial|maximum" string.
+const cimRestoreLogged = `param($A)
+` + pfState + `$log = @("start: $(PF)")
 $want = @{}
 foreach ($line in @($A.settings)) {
   $name, $initial, $maximum = ([string]$line).Split('|')
   if ($name -notmatch '^[A-Za-z]:\\') { throw "not a page file path: '$name'" }
   $want[$name.ToLowerInvariant()] = @{ name = $name; initial = [uint32]$initial; maximum = [uint32]$maximum }
 }
-Get-CimInstance Win32_PageFileSetting | Where-Object { -not $want.ContainsKey(([string]$_.Name).ToLowerInvariant()) } | ForEach-Object { Remove-CimInstance -InputObject $_ }
+foreach ($p in @(Get-CimInstance Win32_PageFileSetting | Where-Object { -not $want.ContainsKey(([string]$_.Name).ToLowerInvariant()) })) {
+  Remove-CimInstance -InputObject $p
+  $log += "Remove-CimInstance $($p.Name): $(PF)"
+}
 foreach ($s in $want.Values) {
   $p = Get-CimInstance Win32_PageFileSetting | Where-Object { $_.Name -eq $s.name } | Select-Object -First 1
-  if (-not $p) { $p = New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = $s.name } }
+  $log += "Get $($s.name) found=$([bool]$p): $(PF)"
+  if (-not $p) {
+    $p = New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = $s.name }
+    $log += "New-CimInstance $($s.name) returned $($p.Name): $(PF)"
+  }
   Set-CimInstance -InputObject $p -Property @{ InitialSize = $s.initial; MaximumSize = $s.maximum }
+  $log += "Set-CimInstance $($p.Name) $($s.initial)/$($s.maximum): $(PF)"
 }
-Set-CimInstance -InputObject (Get-CimInstance Win32_ComputerSystem) -Property @{ AutomaticManagedPagefile = [bool]$A.automatic }
-# What it left, for the log.
-(Get-CimInstance Win32_PageFileSetting | ForEach-Object { "$($_.Name) $($_.InitialSize)/$($_.MaximumSize)" }) -join '; '`
+$cs = Get-CimInstance Win32_ComputerSystem
+if ([bool]$cs.AutomaticManagedPagefile -ne [bool]$A.automatic) {
+  Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = [bool]$A.automatic }
+  $log += "AutomaticManagedPagefile=$([bool]$A.automatic): $(PF)"
+}
+$log -join "` + "`" + `n"`
+
+// regRestore writes back what the runner started with: automatic
+// management through CIM, then the PagingFiles value, the store Windows
+// reads at boot, straight with Set-ItemProperty.
+const regRestore = `param($A)
+$cs = Get-CimInstance Win32_ComputerSystem
+if ([bool]$cs.AutomaticManagedPagefile -ne [bool]$A.automatic) { Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = [bool]$A.automatic } }
+Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name PagingFiles -Value ([string[]]@($A.lines)) -Type MultiString`
+
+const readPagingFiles = `(Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management').PagingFiles -join "` + "`" + `n"`
 
 // C: gets a fixed-size page file, which is resized by hand, seen as drift
 // and set back. A drive that isn't there is refused. The runner's own
@@ -52,20 +82,28 @@ func TestPagefileFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("the runner's page file settings: %+v", orig)
+	origReg := pagingFiles(t, c)
+	t.Logf("the runner's PagingFiles: %q", origReg)
+	state := func(when string) {
+		t.Logf("%s %s: %s", time.Now().Format(time.TimeOnly), when, strings.TrimSpace(run(t, c, pfState+"PF", nil).Text))
+	}
 	t.Cleanup(func() {
-		t.Logf("%s: putting the settings back", time.Now().Format(time.TimeOnly))
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		settings := []string{}
 		for _, s := range orig.Settings {
 			settings = append(settings, fmt.Sprintf("%s|%d|%d", s.Name, s.InitialSize, s.MaximumSize))
 		}
-		res, err := ps.User(ctx, c, restorePagefiles, map[string]any{"automatic": orig.AutomaticManaged, "settings": settings}, 2*time.Minute)
-		if err != nil {
-			t.Errorf("putting the page file settings back: %v", err)
+		res, err := ps.User(ctx, c, cimRestoreLogged, map[string]any{"automatic": orig.AutomaticManaged, "settings": settings}, 2*time.Minute)
+		t.Logf("CIM restore, after each operation (diagnostic; err %v):\n%s", err, strings.TrimSpace(res.Text))
+		if _, err := ps.User(ctx, c, regRestore, map[string]any{"automatic": orig.AutomaticManaged, "lines": origReg}, 2*time.Minute); err != nil {
+			t.Errorf("writing PagingFiles back: %v", err)
 			return
 		}
-		t.Logf("after the restore script: %s", strings.TrimSpace(res.Text))
+		state("after the registry restore")
+		if got := pagingFiles(t, c); !reflect.DeepEqual(got, origReg) {
+			t.Errorf("PagingFiles after the restore: %q, want %q", got, origReg)
+		}
 		now, err := windows.ReadPagefile(ctx, c, "C")
 		if err != nil || now.AutomaticManaged != orig.AutomaticManaged || !sameSettings(now.Settings, orig.Settings) {
 			t.Errorf("page file settings after putting them back: %+v %v, want %+v", now, err, orig)
@@ -98,7 +136,7 @@ func TestPagefileFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("after apply: %+v", a)
+	state("after the first apply")
 	if a.AutomaticManaged || !sameSettings(onC(a.Settings), []windows.PagefileSetting{{Name: `C:\pagefile.sys`, InitialSize: initial, MaximumSize: maximum}}) {
 		t.Errorf("after apply: %+v", a)
 	}
@@ -115,6 +153,28 @@ func TestPagefileFlow(t *testing.T) {
 	f.expect(0, "plan", "-detailed-exitcode")
 	if a, err := windows.ReadPagefile(ctx, c, "C"); err != nil || a.AutomaticManaged || !sameSettings(onC(a.Settings), []windows.PagefileSetting{{Name: `C:\pagefile.sys`, InitialSize: initial, MaximumSize: maximum}}) {
 		t.Errorf("after setting it back: %+v %v", a, err)
+	}
+
+	// remove_others on the step for C: deletes every other drive's setting
+	// and keeps C:'s. Logged before and after, to see what Remove-CimInstance
+	// does on a real host.
+	state("before remove_others")
+	f.write(fmt.Sprintf(`step "pagefile" {
+    windows_pagefile {
+      drive         = "C"
+      initial_size  = %d
+      maximum_size  = %d
+      remove_others = true
+    }
+  }`, initial, maximum))
+	f.expect(0, "apply", "-auto-approve")
+	state("after remove_others")
+	if a, err := windows.ReadPagefile(ctx, c, "C"); err != nil {
+		t.Fatal(err)
+	} else if len(onC(a.Settings)) == 0 {
+		t.Errorf("remove_others deleted C:'s own page file setting: %+v", a.Settings)
+	} else if !sameSettings(a.Settings, []windows.PagefileSetting{{Name: `C:\pagefile.sys`, InitialSize: initial, MaximumSize: maximum}}) {
+		t.Errorf("after remove_others: %+v, want only C:", a.Settings)
 	}
 
 	// A drive the runner doesn't have is refused, and nothing changes.
@@ -148,6 +208,15 @@ func TestPagefileFlow(t *testing.T) {
 	if after, err := windows.ReadPagefile(ctx, c, "C"); err != nil || after.AutomaticManaged != before.AutomaticManaged || !sameSettings(after.Settings, before.Settings) {
 		t.Errorf("a refused step changed the settings: %+v %v, was %+v", after, err, before)
 	}
+}
+
+func pagingFiles(t *testing.T, c *ssh.Client) []string {
+	t.Helper()
+	out := strings.TrimSpace(run(t, c, readPagingFiles, nil).Text)
+	if out == "" {
+		return []string{}
+	}
+	return strings.Split(strings.ReplaceAll(out, "\r", ""), "\n")
 }
 
 func onC(s []windows.PagefileSetting) []windows.PagefileSetting {
