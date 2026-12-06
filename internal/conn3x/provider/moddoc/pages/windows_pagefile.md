@@ -54,7 +54,7 @@ step "pagefile_restart" {
 
 **Automatic management.** A step with a `drive` turns Windows' automatic page file management off, since the step sets the size itself. So `automatic_managed` can be left unset or set to `false` with a drive, and `true` is refused. A step with no `drive` and `automatic_managed = true` turns Windows' management back on; it changes no page file setting.
 
-**Applying.** Conn3x checks the drive is still a fixed disk, then writes through CIM: `Set-CimInstance` on `Win32_ComputerSystem` for automatic management, `Remove-CimInstance` for each page file `remove_others` deletes, and `New-CimInstance` then `Set-CimInstance` on `Win32_PageFileSetting` to create `D:\pagefile.sys` or change its sizes. Then it reads everything back, and fails if the settings aren't what the step describes.
+**Applying.** Conn3x checks the drive is still a fixed disk, then writes through CIM, in this order: `Set-CimInstance` on `Win32_ComputerSystem` for automatic management, `New-CimInstance` then `Set-CimInstance` on `Win32_PageFileSetting` to create `D:\pagefile.sys` or change its sizes, and last `Remove-CimInstance` for each page file `remove_others` deletes. So if a write fails partway, the drive's own page file is already in place before any other is deleted. Then it reads everything back, and fails if the settings aren't what the step describes.
 
 **Restarting.** Windows uses the new settings from the next restart. The step never restarts the host. `restart_needed` turns true when the step changes anything, and stays true until its next change; it doesn't see a restart. Add a [`windows_reboot`](/modules/windows_reboot) step after it, with `triggers` that change when the page file settings do.
 

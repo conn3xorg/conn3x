@@ -201,3 +201,22 @@ func TestApplyPagefile(t *testing.T) {
 		t.Errorf("a change that didn't stick: %v", err)
 	}
 }
+
+// The step's own setting, and automatic management, are written before
+// remove_others deletes anything, so a failure partway never leaves the
+// host with no page file configured.
+func TestApplyPagefileRemovesLast(t *testing.T) {
+	body := script("apply_pagefile.ps1").Body
+	remove := strings.Index(body, "Remove-CimInstance")
+	if remove < 0 {
+		t.Fatal("no Remove-CimInstance in apply_pagefile.ps1")
+	}
+	for _, before := range []string{"AutomaticManagedPagefile", "New-CimInstance", "$A.resize"} {
+		if i := strings.Index(body, before); i < 0 || i > remove {
+			t.Errorf("%s comes after Remove-CimInstance in apply_pagefile.ps1", before)
+		}
+	}
+	if strings.Count(body, "Remove-CimInstance") != 1 {
+		t.Error("apply_pagefile.ps1 removes in more than one place")
+	}
+}
