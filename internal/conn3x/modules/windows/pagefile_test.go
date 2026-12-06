@@ -161,6 +161,17 @@ func TestApplyPagefile(t *testing.T) {
 	if got["drive"] != "D" || got["automatic"] != false || got["create"] != true || got["resize"] != "" || got["initial"] != float64(4096) || got["maximum"] != float64(8192) || len(got["remove"].([]any)) != 0 {
 		t.Errorf("apply sent %v", got)
 	}
+	// The runner's case: D: holds a system-managed page file and C: gets a
+	// new one. Without remove_others, nothing names D: for removal.
+	cSized := Pagefile{Drive: "C", InitialSize: i64(2048), MaximumSize: i64(4096)}
+	d0 := PagefileSetting{`D:\pagefile.sys`, 0, 0}
+	f = &fake{answers: []map[string]any{pagefileAnswer(false, 3, d0), ok(nil), pagefileAnswer(false, 3, d0, PagefileSetting{`C:\pagefile.sys`, 2048, 4096})}}
+	if _, err := ApplyPagefile(ctx, f, cSized); err != nil {
+		t.Fatal(err)
+	}
+	if got := args(f, 1); got["drive"] != "C" || got["create"] != true || got["resize"] != "" || len(got["remove"].([]any)) != 0 {
+		t.Errorf("C: beside D: sent %v", got)
+	}
 	// In sync: only the read.
 	f = &fake{answers: []map[string]any{pagefileAnswer(false, 3, c0, d)}}
 	if changed, err := ApplyPagefile(ctx, f, dSized); err != nil || changed || len(f.sent) != 1 {

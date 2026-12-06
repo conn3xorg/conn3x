@@ -28,7 +28,9 @@ foreach ($s in @($A.settings)) {
   if (-not $p) { $p = New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = $s.name } }
   Set-CimInstance -InputObject $p -Property @{ InitialSize = [uint32]$s.initial; MaximumSize = [uint32]$s.maximum }
 }
-Set-CimInstance -InputObject (Get-CimInstance Win32_ComputerSystem) -Property @{ AutomaticManagedPagefile = [bool]$A.automatic }`
+Set-CimInstance -InputObject (Get-CimInstance Win32_ComputerSystem) -Property @{ AutomaticManagedPagefile = [bool]$A.automatic }
+# What each step left, for the log.
+(Get-CimInstance Win32_PageFileSetting | ForEach-Object { "$($_.Name) $($_.InitialSize)/$($_.MaximumSize)" }) -join '; '`
 
 // C: gets a fixed-size page file, which is resized by hand, seen as drift
 // and set back. A drive that isn't there is refused. The runner's own
@@ -50,10 +52,12 @@ func TestPagefileFlow(t *testing.T) {
 		for _, s := range orig.Settings {
 			settings = append(settings, map[string]any{"name": s.Name, "initial": s.InitialSize, "maximum": s.MaximumSize})
 		}
-		if _, err := ps.User(ctx, c, restorePagefiles, map[string]any{"automatic": orig.AutomaticManaged, "settings": settings}, 2*time.Minute); err != nil {
+		res, err := ps.User(ctx, c, restorePagefiles, map[string]any{"automatic": orig.AutomaticManaged, "settings": settings}, 2*time.Minute)
+		if err != nil {
 			t.Errorf("putting the page file settings back: %v", err)
 			return
 		}
+		t.Logf("after the restore script: %s", strings.TrimSpace(res.Text))
 		now, err := windows.ReadPagefile(ctx, c, "C")
 		if err != nil || now.AutomaticManaged != orig.AutomaticManaged || !sameSettings(now.Settings, orig.Settings) {
 			t.Errorf("page file settings after putting them back: %+v %v, want %+v", now, err, orig)
@@ -86,8 +90,13 @@ func TestPagefileFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("after apply: %+v", a)
 	if a.AutomaticManaged || !sameSettings(onC(a.Settings), []windows.PagefileSetting{{Name: `C:\pagefile.sys`, InitialSize: initial, MaximumSize: maximum}}) {
 		t.Errorf("after apply: %+v", a)
+	}
+	// Without remove_others, every other drive's setting is left as it was.
+	if !sameSettings(offC(a.Settings), offC(orig.Settings)) {
+		t.Errorf("the step changed other drives' page files: %+v, were %+v", offC(a.Settings), offC(orig.Settings))
 	}
 
 	t.Logf("%s: resizing by hand", time.Now().Format(time.TimeOnly))
@@ -137,6 +146,16 @@ func onC(s []windows.PagefileSetting) []windows.PagefileSetting {
 	var out []windows.PagefileSetting
 	for _, x := range s {
 		if strings.HasPrefix(strings.ToUpper(x.Name), "C:") {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func offC(s []windows.PagefileSetting) []windows.PagefileSetting {
+	var out []windows.PagefileSetting
+	for _, x := range s {
+		if !strings.HasPrefix(strings.ToUpper(x.Name), "C:") {
 			out = append(out, x)
 		}
 	}
