@@ -1775,3 +1775,86 @@ func winCertificateStoreModule(in *input) ([]step, string) {
 	in.ignore("key_exportable")
 	return one("windows_certificate", attrs, notes...)
 }
+
+// dscBuiltins are the resources PSDesiredStateConfiguration has in Windows
+// PowerShell 5.1, per about_DesiredStateConfiguration, less Script, whose
+// properties are code, and the WaitFor ones, which wait on other nodes.
+// win_dsc finds a resource by name alone; windows_dsc also needs its module.
+var dscBuiltins = []string{"Archive", "Environment", "File", "Group", "Log", "Package", "Registry", "Service", "User", "WindowsFeature", "WindowsOptionalFeature", "WindowsProcess"}
+
+// winDSCModule converts win_dsc for a built-in resource whose options are
+// plain values. A credential, given as two options ending in _username and
+// _password, and a templated value stay for review.
+func winDSCModule(in *input) ([]step, string) {
+	if !in.has("resource_name") {
+		return nil, "has no resource_name"
+	}
+	name := in.str("resource_name")
+	if strings.EqualFold(name, "Script") {
+		return nil, "runs the Script resource, whose properties are PowerShell code; use windows_powershell"
+	}
+	i := slices.IndexFunc(dscBuiltins, func(b string) bool { return strings.EqualFold(b, name) })
+	if i < 0 {
+		return nil, "runs DSC resource " + name + ", which win_dsc finds by name alone; windows_dsc needs its module_name too"
+	}
+	attrs := []attr{s("resource_name", dscBuiltins[i]), s("module_name", "PSDesiredStateConfiguration")}
+	if v := in.str("module_version"); v != "" && v != "latest" {
+		attrs = append(attrs, s("module_version", v))
+	}
+	props := map[string]cty.Value{}
+	for k, n := range in.args {
+		if k == "resource_name" || k == "module_version" {
+			continue
+		}
+		in.used[k] = true
+		lower := strings.ToLower(k)
+		if strings.HasSuffix(lower, "_username") || strings.HasSuffix(lower, "_password") {
+			return nil, "sets credential " + k[:strings.LastIndex(k, "_")] + ", which goes in windows_dsc's credentials_wo; write it by hand"
+		}
+		if lower == "item_name" {
+			k = "Name" // win_dsc's alias for Name
+		}
+		v, why := dscYAMLValue(in, k, n, true)
+		if why != "" {
+			return nil, why
+		}
+		props[k] = v
+	}
+	if len(props) == 0 {
+		return nil, "sets no properties"
+	}
+	return one("windows_dsc", append(attrs, attr{key: "properties", val: cty.ObjectVal(props)}))
+}
+
+// dscYAMLValue is one option's value: a bool or number as YAML types it, a
+// string, or a list of them.
+func dscYAMLValue(in *input, key string, n *yaml.Node, list bool) (cty.Value, string) {
+	switch {
+	case n.Kind == yaml.SequenceNode && list:
+		var out []cty.Value
+		for _, e := range n.Content {
+			v, why := dscYAMLValue(in, key, e, false)
+			if why != "" {
+				return cty.NilVal, why
+			}
+			out = append(out, v)
+		}
+		if len(out) == 0 {
+			return cty.EmptyTupleVal, ""
+		}
+		return cty.TupleVal(out), ""
+	case n.Kind != yaml.ScalarNode || n.Tag == "!!null":
+		return cty.NilVal, key + " isn't a plain value or a list of them"
+	case n.Tag == "!!bool":
+		return cty.BoolVal(truthy(n.Value)), ""
+	case n.Tag == "!!int" || n.Tag == "!!float":
+		if v, err := cty.ParseNumberVal(n.Value); err == nil {
+			return v, ""
+		}
+	}
+	v := in.render(key, n.Value)
+	if marks.MatchString(v) {
+		return cty.NilVal, key + " is templated; windows_dsc takes it as a plain value"
+	}
+	return cty.StringVal(v), ""
+}

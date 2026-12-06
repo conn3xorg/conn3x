@@ -157,7 +157,7 @@ func TestWindowsLeftForAPerson(t *testing.T) {
 		"resets DNS to DHCP":            `win_dns_client: {adapter_names: Ethernet, dns_servers: []}`,
 		"the domain module":             `community.example.domain: {dns_domain_name: lab.test}`,
 		"uses the domain module":        `domain: {dns_domain_name: lab.test}`,
-		"win_dsc module":                `win_dsc: {resource_name: x}`,
+		"finds by name alone":           `win_dsc: {resource_name: x}`,
 		"removes a task":                `win_scheduled_task: {name: a, state: absent}`,
 		"other than one action":         `win_scheduled_task: {name: a, username: SYSTEM, actions: [{path: 'C:\a.exe'}, {path: 'C:\b.exe'}]}`,
 		"without its full path":         `win_scheduled_task: {name: a, username: SYSTEM, actions: [{path: cmd.exe}]}`,

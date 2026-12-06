@@ -13,7 +13,7 @@
 # and exits 1 if any rule is broken.
 param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Files)
 
-$readCommands = 'Get-Acl', 'Get-ADDomain', 'Get-Disk', 'Get-Partition', 'Get-Volume', 'Get-ADGroup', 'Get-ADObject', 'Get-ADOrganizationalUnit', 'Get-ADUser', 'Get-CimInstance', 'Get-DnsClientServerAddress', 'Get-FileHash', 'Get-Item', 'Get-ItemProperty', 'Get-NetIPAddress', 'Get-NetRoute', 'Get-WindowsFeature', 'Get-WindowsOptionalFeature', 'Get-TimeZone',
+$readCommands = 'Get-Acl', 'Get-ADDomain', 'Get-CimClass', 'Get-DscResource', 'Test-WSMan', 'Get-Disk', 'Get-Partition', 'Get-Volume', 'Get-ADGroup', 'Get-ADObject', 'Get-ADOrganizationalUnit', 'Get-ADUser', 'Get-CimInstance', 'Get-DnsClientServerAddress', 'Get-FileHash', 'Get-Item', 'Get-ItemProperty', 'Get-NetIPAddress', 'Get-NetRoute', 'Get-WindowsFeature', 'Get-WindowsOptionalFeature', 'Get-TimeZone',
   'Get-LocalGroup', 'Get-LocalGroupMember', 'Get-LocalUser', 'Get-NetFirewallAddressFilter', 'Get-NetFirewallPortFilter', 'Get-NetFirewallRule', 'Get-NetFirewallProfile', 'Get-NetFirewallApplicationFilter', 'Get-NetFirewallServiceFilter', 'Get-NetConnectionProfile',
   'Get-NetTCPConnection', 'Get-ScheduledTask', 'Get-Service', 'Get-SmbShare', 'Get-SmbShareAccess', 'Get-DnsServerZone', 'Get-DnsServerResourceRecord', 'Import-Module', 'Select-Object', 'Sort-Object', 'Start-Sleep', 'Test-Path', 'Where-Object', 'ForEach-Object'
 # Start-Sleep only waits: read_pending_reboot.ps1 waits out Windows servicing.
@@ -23,6 +23,9 @@ $readCommands = 'Get-Acl', 'Get-ADDomain', 'Get-Disk', 'Get-Partition', 'Get-Vol
 # rule's program path to compare it with sshd's.
 # Get-WindowsOptionalFeature only reads DISM's list of features.
 # Get-Disk, Get-Partition and Get-Volume only list: read_volume.ps1 reads a data disk with them.
+# Get-DscResource and Get-CimClass list a DSC resource and its properties, and Test-WSMan
+# asks WinRM's listener who it is: read_dsc_resource.ps1 checks the DSC engine can be reached.
+# Invoke-DscResource is checked on its own below: a read may run Get or Test, never Set.
 # GetEnvironmentVariable only reads one, and read_choco_package.ps1 reads a .nuspec with an
 # XmlReader, whose settings prohibit a DTD and fetch nothing.
 $readImports = 'ActiveDirectory', 'CimCmdlets', 'DnsClient', 'NetConnection', 'Microsoft.PowerShell.LocalAccounts', 'NetSecurity', 'NetTCPIP', 'ScheduledTasks', 'ServerManager', 'Storage'
@@ -410,6 +413,23 @@ foreach ($file in $Files) {
             # Only Windows Update's session, whose searcher reads and changes nothing.
             $parts = @($a.CommandElements | Select-Object -Skip 1 | ForEach-Object { $_.Extent.Text })
             if (($parts -join ' ') -ne '-ComObject Microsoft.Update.Session') { Report $file $a 'a read script may use New-Object only as New-Object -ComObject Microsoft.Update.Session' }
+          }
+          elseif ($name -eq 'Invoke-DscResource') {
+            # Only these parameters, each written out with its value, so no
+            # splatting, nothing positional, and one -Method: Get or Test.
+            $els = @($a.CommandElements | Select-Object -Skip 1)
+            $method = $null
+            $ok = $true
+            for ($i = 0; $i -lt $els.Count; $i++) {
+              $e = $els[$i]
+              if ($e -isnot [Management.Automation.Language.CommandParameterAst] -or $e.ParameterName -notin 'Name', 'ModuleName', 'Method', 'Property', 'ErrorAction') { $ok = $false; continue }
+              $arg = $e.Argument
+              if (-not $arg -and $i + 1 -lt $els.Count) { $i++; $arg = $els[$i] }
+              if ($e.ParameterName -eq 'Method') { $ok = $ok -and -not $method; $method = $arg }
+            }
+            if (-not $ok -or $method -isnot [Management.Automation.Language.StringConstantExpressionAst] -or $method.Value -notin 'Get', 'Test') {
+              Report $file $a 'a read script may run Invoke-DscResource only with -Method Get or -Method Test, and only -Name, -ModuleName, -Property and -ErrorAction besides'
+            }
           }
           elseif ($name -eq 'secedit.exe') {
             if (-not $isSecpol) { Report $file $a 'a read script may run secedit.exe only in read_security_policy.ps1, which ps-rules.ps1 pins' }

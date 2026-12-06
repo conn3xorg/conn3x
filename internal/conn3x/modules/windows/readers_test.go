@@ -48,6 +48,14 @@ func TestReadersRefuseBadAnswers(t *testing.T) {
 			_, err := ReadSecurityPolicy(ctx, r, SecurityPolicy{Section: "System Access", Key: "LockoutBadCount"})
 			return err
 		}, "reading the local security policy: the host's answer wasn't valid"},
+		"dsc resource": {func(r ps.Runner) error {
+			_, err := ResolveDSC(ctx, r, DSC{Resource: "Environment", Module: "PSDesiredStateConfiguration"})
+			return err
+		}, "reading DSC resource Environment: the host's answer wasn't valid"},
+		"dsc test": {func(r ps.Runner) error {
+			_, err := TestDSC(ctx, r, DSCResource{Name: "Environment"}, DSCProps{})
+			return err
+		}, "testing DSC resource Environment: the host's answer wasn't valid"},
 		"volume": {func(r ps.Runner) error { _, err := ReadVolume(ctx, r, dataVolume()); return err }, "reading the disk with unique ID " + dataDiskID + ": the host's answer wasn't valid"},
 		"apply cert": {func(r ps.Runner) error {
 			_, _, err := ApplyCertificate(ctx, r, Certificate{Path: `C:\c.cer`, Location: "LocalMachine", Store: "My"}, "")

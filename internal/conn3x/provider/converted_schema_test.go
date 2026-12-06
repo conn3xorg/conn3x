@@ -36,6 +36,7 @@ func TestConvertedStepsFitTheirSchemas(t *testing.T) {
     - community.windows.win_firewall: {profiles: [public], state: enabled, inbound_action: block, outbound_action: allow}
     - ansible.windows.win_user_right: {name: SeServiceLogonRight, users: [svc_app], action: add}
     - ansible.windows.win_audit_policy_system: {subcategory: Logon, audit_type: [failure]}
+    - ansible.windows.win_dsc: {resource_name: Registry, Key: 'HKEY_LOCAL_MACHINE\SOFTWARE\App', ValueName: Level, ValueType: Dword, ValueData: [1], Force: true}
     - community.windows.win_security_policy: {section: System Access, key: MinimumPasswordLength, value: 14}
     - ansible.windows.win_partition: {disk_number: 1, drive_letter: D, partition_size: -1}
     - ansible.windows.win_format: {drive_letter: D, file_system: ntfs, new_label: Data}
@@ -113,7 +114,7 @@ func TestConvertedStepsFitTheirSchemas(t *testing.T) {
 		}
 	}
 	walk(f.Body.(*hclsyntax.Body))
-	if checked < 48 {
+	if checked < 49 {
 		t.Errorf("checked %d steps, want every task's:\n%s", checked, res.HCL)
 	}
 }
