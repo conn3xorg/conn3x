@@ -89,8 +89,8 @@ func TestRunRefusesBeforeAnyHost(t *testing.T) {
 		"-a: service has no argument \"only_if\"; it takes enabled, masked, name or state": {inventory: inv, module: "service", args: "only_if=true", pattern: "all"},
 		"-a: service has no argument \"onlyif\"; it takes enabled, masked, name or state":  {inventory: inv, module: "service", args: "onlyif=true", pattern: "all"},
 		"task t has no param \"zzz\"; it takes v":                                          {inventory: inv, task: task, args: "zzz=1", pattern: "all"},
-		"task noop takes no params":                                                        {inventory: inv, task: noParams, args: "zzz=1", pattern: "all"},
-		"plan p has no param \"zzz\"; it takes v":                                          {inventory: inv, plan: plan, args: "zzz=1", pattern: "all"},
+		"task noop takes no params":               {inventory: inv, task: noParams, args: "zzz=1", pattern: "all"},
+		"plan p has no param \"zzz\"; it takes v": {inventory: inv, plan: plan, args: "zzz=1", pattern: "all"},
 	} {
 		var out, errOut bytes.Buffer
 		if code := runRun(context.Background(), o, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), want) {
@@ -359,5 +359,106 @@ func TestRunTaskTimeout(t *testing.T) {
 	}
 	if err := checkRunFlags(runOptions{forks: 1, taskTimeout: -1}); err == nil {
 		t.Error("-task-timeout -1 accepted")
+	}
+}
+
+// -m command's free-form -a is read as Ansible reads it: only its own command
+// options come out of the text, creates and removes become the step's guards,
+// and everything else stays in the command as typed (#1749).
+func TestCommandFreeformKeepsTheCommandAsTyped(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		command string
+		creates string
+		removes string
+	}{
+		{
+			name:    "user= is the command's text, not the step's",
+			raw:     "echo user=root",
+			command: "echo user=root",
+		},
+		{
+			name:    "unless= is the command's text",
+			raw:     "echo unless=true",
+			command: "echo unless=true",
+		},
+		{
+			name:    "command= is the command's text in the mixed form",
+			raw:     "echo command=x",
+			command: "echo command=x",
+		},
+		{
+			name:    "creates= becomes the step's guard",
+			raw:     "creates=/var/run/up echo $HOME",
+			command: "echo $HOME",
+			creates: "/var/run/up",
+		},
+		{
+			name:    "removes= becomes the step's guard",
+			raw:     "removes=/var/run/up touch /tmp/x",
+			command: "touch /tmp/x",
+			removes: "/var/run/up",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, err := commandFreeform(ctx, "conn3x_command", tc.raw)
+			if err != nil {
+				t.Fatalf("commandFreeform(%q): %s", tc.raw, err)
+			}
+			if got := args["command"].AsString(); got != tc.command {
+				t.Errorf("command = %q, want %q", got, tc.command)
+			}
+			for name, want := range map[string]string{"creates": tc.creates, "removes": tc.removes} {
+				v, ok := args[name]
+				if want == "" {
+					if ok {
+						t.Errorf("%s = %q, want it unset", name, v.AsString())
+					}
+					continue
+				}
+				if !ok || v.AsString() != want {
+					t.Errorf("%s = %v, want %q", name, v, want)
+				}
+			}
+			for _, name := range []string{"user", "unless"} {
+				if _, ok := args[name]; ok {
+					t.Errorf("%s was lifted out of the command", name)
+				}
+			}
+		})
+	}
+}
+
+// Ansible's options the step has no use for are refused by name, so a word
+// never quietly changes what runs (#1749).
+func TestCommandFreeformRefusesAnsibleOnlyOptions(t *testing.T) {
+	for _, raw := range []string{"chdir=/tmp pwd", "stdin=x cat", "executable=/bin/sh ls", "warn=false ls"} {
+		_, err := commandFreeform(context.Background(), "conn3x_command", raw)
+		if err == nil {
+			t.Errorf("commandFreeform(%q) ran without refusing the option", raw)
+			continue
+		}
+		option := strings.SplitN(raw, "=", 2)[0]
+		if !strings.Contains(err.Error(), "-m command has no") || !strings.Contains(err.Error(), option) {
+			t.Errorf("commandFreeform(%q) = %q, want a refusal naming %q", raw, err, option)
+		}
+	}
+}
+
+// Every word NAME=VALUE is -m command's arguments, as before; anything else is
+// the command itself (#1749).
+func TestAllNameValue(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"command=uptime creates=/var/run/up": true,
+		"creates=/var/run/up":                true,
+		"echo hi":                            false,
+		"echo user=bob":                      false,
+		"":                                   false,
+	} {
+		if got := allNameValue(raw); got != want {
+			t.Errorf("allNameValue(%q) = %v, want %v", raw, got, want)
+		}
 	}
 }

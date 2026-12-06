@@ -64,7 +64,9 @@ Hosts come from an Ansible inventory in INI, YAML or JSON, with ansible_host, an
 
 Conn3x reports YAML syntax errors in extensionless inventories whose opening syntax identifies YAML.
 
--m facts reads each host's facts, the ones a conn3x_host data source reads, as ansible -m setup does, and prints them on one line per host; -a 'filter=os_*,arch' keeps the ones matching those globs. -a without -m runs a command through the host's shell. With -m, it's a module a step can use, and -a holds its arguments as NAME=VALUE, quoted as a shell would. -m file takes src=PATH too, a text file on this machine to send as the content, as Ansible's copy does. A module does what it does in a step: on a host that's already in line it changes nothing and says ok. -check stops before changing anything. When a module from a supported Ansible collection has a Conn3x equivalent, -m points you to it.
+-m facts reads each host's facts, the ones a conn3x_host data source reads, as ansible -m setup does, and prints them on one line per host; -a 'filter=os_*,arch' keeps the ones matching those globs. -a without -m runs a command through the host's shell. With -m, it's a module a step can use, and -a holds its arguments as NAME=VALUE, quoted as a shell would. -m command is the exception: it takes the whole of -a as the command, as
+leaving -m out does, unless every word is NAME=VALUE, as in -a 'command=uptime creates=/var/run/up'.
+-m file takes src=PATH too, a text file on this machine to send as the content, as Ansible's copy does. A module does what it does in a step: on a host that's already in line it changes nothing and says ok. -check stops before changing anything. When a module from a supported Ansible collection has a Conn3x equivalent, -m points you to it.
 
 -task runs a task file instead: named steps, in order, on each host, stopping a host at its first failure. -a then holds the task's params as NAME=VALUE.
 
@@ -299,8 +301,22 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		if strings.HasPrefix(typ, "conn3x_eos_") {
 			return fail("%q only runs in a circuit, which commits a switch's EOS steps together", module)
 		}
-		if args, err = runArgs(ctx, module, typ, o.args, o.module == ""); err != nil {
-			return fail("%s", err)
+		switch {
+		case o.module == "":
+			// -a is the command, as typed.
+			if args, err = runArgs(ctx, module, typ, o.args, true); err != nil {
+				return fail("%s", err)
+			}
+		case module == "command" && !allNameValue(o.args):
+			// -m command's -a is the command too, unless every word is
+			// NAME=VALUE, which is how Ansible reads it (#1749).
+			if args, err = commandFreeform(ctx, typ, o.args); err != nil {
+				return fail("%s", err)
+			}
+		default:
+			if args, err = runArgs(ctx, module, typ, o.args, false); err != nil {
+				return fail("%s", err)
+			}
 		}
 		if typ, args, err = serviceAction(module, typ, args); err != nil {
 			return fail("%s", err)
@@ -1167,6 +1183,103 @@ func runArgNames(block *configschema.Block) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// ansibleCommandOptions are the words Ansible's command module lifts out of a
+// free-form -a (parse_kv with check_raw in parsing/splitter.py). conn3x maps
+// creates and removes onto the step's guards and refuses the rest, which this
+// step doesn't have. Every other word stays part of the command, as Ansible
+// leaves it, so -a 'echo user=bob' still runs echo with user=bob in its text.
+var ansibleCommandOptions = []string{
+	"creates", "removes", "chdir", "executable", "warn", "stdin", "stdin_add_newline", "strip_empty_ends",
+}
+
+// allNameValue reports whether every word of -a is NAME=VALUE, the form -m
+// command reads as the step's arguments rather than as the command itself.
+func allNameValue(raw string) bool {
+	words := splitFreeform(raw)
+	if len(words) == 0 {
+		return false
+	}
+	for _, w := range words {
+		if _, _, ok := strings.Cut(w, "="); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// splitFreeform splits -a into words as a shell would, keeping each word's own
+// text, quotes and all, so the command can be rebuilt from it as typed instead
+// of re-quoted (#1772).
+func splitFreeform(raw string) []string {
+	var words []string
+	var b strings.Builder
+	var quote byte
+	flush := func() {
+		if b.Len() > 0 {
+			words = append(words, b.String())
+			b.Reset()
+		}
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case quote != 0:
+			b.WriteByte(c)
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+			b.WriteByte(c)
+		case c == '\\' && i+1 < len(raw):
+			b.WriteByte(c)
+			i++
+			b.WriteByte(raw[i])
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			flush()
+		default:
+			b.WriteByte(c)
+		}
+	}
+	flush()
+	return words
+}
+
+// commandFreeform reads -m command's free-form -a. Ansible's own option words
+// are cut out of the text: creates and removes become the step's guards, and
+// the rest are refused by name, since the step has no chdir or stdin. The
+// command is what remains, as typed, so the shell still expands $HOME.
+func commandFreeform(ctx context.Context, typ, raw string) (map[string]cty.Value, error) {
+	p, _ := provider.New()
+	block := p.GetProviderSchema(ctx).ResourceTypes[typ].Block
+	out := map[string]cty.Value{}
+	var kept []string
+	for _, w := range splitFreeform(raw) {
+		name, text, ok := strings.Cut(w, "=")
+		if !ok || !slices.Contains(ansibleCommandOptions, name) {
+			kept = append(kept, w)
+			continue
+		}
+		attr := block.Attributes[name]
+		if (name != "creates" && name != "removes") || attr == nil {
+			return nil, fmt.Errorf("-a: -m command has no %s= in conn3x; write it in the command as typed, or set the step's own arguments with -a 'command=...'", name)
+		}
+		if _, dup := out[name]; dup {
+			return nil, fmt.Errorf("-a: %s is given twice", name)
+		}
+		v, err := convert.Convert(argValue(text, attr.Type), attr.Type)
+		if err != nil {
+			return nil, fmt.Errorf("-a: %s: %w", name, err)
+		}
+		out[name] = v
+	}
+	if len(kept) == 0 {
+		return nil, errors.New("-a: -m command needs a command")
+	}
+	out["command"] = cty.StringVal(strings.Join(kept, " "))
+	return out, nil
 }
 
 // runArgs reads -a: the command itself, or a module's NAME=VALUE pairs,
