@@ -36,7 +36,7 @@ $readStatic ='BitConverter::GetBytes', 'BitConverter::ToString', 'BitConverter::
   'DirectoryServices.DirectorySearcher::new',
   'Environment::ExpandEnvironmentVariables', 'IO.File::ReadAllBytes', 'IO.Path::GetDirectoryName', 'Microsoft.Web.Administration.ServerManager::new', 'Reflection.Assembly::Load',
   'Security.Cryptography.SHA256::Create', 'Security.Cryptography.X509Certificates.X509Certificate2::new','Security.Principal.NTAccount::new', 'Security.Principal.SecurityIdentifier::new', 'Security.Principal.WindowsIdentity::GetCurrent',
-  'string::Join', 'Conn3xLsaRead::Accounts', 'Environment::GetEnvironmentVariable', 'Xml.XmlReader::Create'
+  'string::Join', 'Conn3xLsaRead::Accounts', 'Conn3xAuditRead::Query', 'Conn3xAuditRead::SubCategories', 'Environment::GetEnvironmentVariable', 'Xml.XmlReader::Create'
 $readInstance = 'Close', 'ComputeHash', 'CreateUpdateSearcher', 'Dispose', 'FindAll', 'Search', 'GetAccessRules', 'GetBytes', 'GetOwner', 'GetType', 'GetValue', 'GetValueKind', 'Invoke', 'InvokeMember', 'IsInRole', 'OpenSubKey',
   'Replace', 'ToLowerInvariant', 'ToString', 'Translate', 'ReadToFollowing', 'ReadElementContentAsString'
 # Cmdlets that treat a positional argument as a -Path, with their usual aliases.
@@ -44,10 +44,11 @@ $pathCommands = 'Add-Content', 'Clear-Content', 'Clear-Item', 'Copy-Item', 'Get-
   'Move-Item', 'Remove-Item', 'Rename-Item', 'Resolve-Path', 'Set-Acl', 'Set-Content', 'Set-Item', 'Set-ItemProperty', 'Set-Location', 'Test-Path',
   'ac', 'cat', 'cd', 'copy', 'cp', 'del', 'dir', 'gc', 'gci', 'gi', 'gp', 'ii', 'ls', 'move', 'mv', 'rd', 'ren', 'ri', 'rm', 'rni', 'rvpa', 'sc', 'si', 'sl', 'sp', 'type'
 $bannedText = 'Win32_Product'
-# The one type a read script may compile: read_user_right.ps1's, which opens
-# the LSA policy for lookups only (0x801, a literal) and lists who holds a
-# right. It's pinned as text, not a hash, so a change to it is a diff here.
-# Windows PowerShell 5.1 compiles it with csc.exe, through temporary files.
+# The two types a read script may compile, each in its own script. Each is
+# pinned as text, not a hash, so a change to it is a diff here. Windows
+# PowerShell 5.1 compiles them with csc.exe, through temporary files.
+# read_user_right.ps1's opens the LSA policy for lookups only (0x801, a
+# literal) and lists who holds a right.
 $lsaReadType = @'
 using System;
 using System.Runtime.InteropServices;
@@ -149,6 +150,163 @@ public static class Conn3xLsaRead
     }
 }
 '@
+# read_audit_policy.ps1's queries a subcategory's flags and lists the
+# subcategories' names; it has no way to set them, and enables
+# SeSecurityPrivilege in its own process's token only.
+$auditReadType = @'
+using System;
+using System.Runtime.InteropServices;
+
+// Reads advanced audit policy through advapi32's audit API, whose flags are
+// the same in every language. It can query a subcategory and list their
+// names, and has no way to set one. The only thing it changes is this
+// process's own token: the query needs SeSecurityPrivilege, which an
+// administrator holds but doesn't have enabled.
+public static class Conn3xAuditRead
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct AuditPolicyInformation
+    {
+        public Guid AuditSubCategoryGuid;
+        public uint AuditingInformation;
+        public Guid AuditCategoryGuid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct Luid
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct TokenPrivileges
+    {
+        public uint PrivilegeCount;
+        public Luid Luid;
+        public uint Attributes;
+    }
+
+    [DllImport("kernel32.dll")]
+    static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool LookupPrivilegeValue(string system, string name, out Luid luid);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokenPrivileges state, uint length, IntPtr previous, IntPtr returnLength);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    static extern bool AuditQuerySystemPolicy(ref Guid subCategory, uint count, out IntPtr policy);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    static extern bool AuditEnumerateSubCategories(IntPtr category, [MarshalAs(UnmanagedType.U1)] bool all, out IntPtr subCategories, out uint count);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    static extern bool AuditLookupSubCategoryNameW(ref Guid subCategory, out IntPtr name);
+
+    [DllImport("advapi32.dll")]
+    static extern void AuditFree(IntPtr buffer);
+
+    // Enables SeSecurityPrivilege in this process's token, if it holds it.
+    // TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, SE_PRIVILEGE_ENABLED.
+    static void EnableSecurityPrivilege()
+    {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x28, out token))
+        {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+        try
+        {
+            TokenPrivileges p = new TokenPrivileges();
+            p.PrivilegeCount = 1;
+            p.Attributes = 0x2;
+            if (!LookupPrivilegeValue(null, "SeSecurityPrivilege", out p.Luid) || !AdjustTokenPrivileges(token, false, ref p, 0, IntPtr.Zero, IntPtr.Zero))
+            {
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+        finally
+        {
+            CloseHandle(token);
+        }
+    }
+
+    // The subcategory's AuditingInformation: 1 audits successes, 2 failures.
+    public static uint Query(string subCategory)
+    {
+        EnableSecurityPrivilege();
+        Guid guid = new Guid(subCategory);
+        IntPtr buffer;
+        if (!AuditQuerySystemPolicy(ref guid, 1, out buffer))
+        {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+        try
+        {
+            AuditPolicyInformation info = (AuditPolicyInformation)Marshal.PtrToStructure(buffer, typeof(AuditPolicyInformation));
+            if (info.AuditSubCategoryGuid != guid)
+            {
+                throw new InvalidOperationException("the audit API answered for " + info.AuditSubCategoryGuid + ", not " + guid);
+            }
+            return info.AuditingInformation;
+        }
+        finally
+        {
+            AuditFree(buffer);
+        }
+    }
+
+    // Every subcategory on this computer, as "{GUID}<tab>name", the name in
+    // the host's language.
+    public static string[] SubCategories()
+    {
+        IntPtr buffer;
+        uint count;
+        if (!AuditEnumerateSubCategories(IntPtr.Zero, true, out buffer, out count))
+        {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+        try
+        {
+            string[] names = new string[count];
+            int size = Marshal.SizeOf(typeof(Guid));
+            for (int i = 0; i < count; i++)
+            {
+                Guid guid = (Guid)Marshal.PtrToStructure(new IntPtr(buffer.ToInt64() + i * size), typeof(Guid));
+                IntPtr name;
+                if (!AuditLookupSubCategoryNameW(ref guid, out name))
+                {
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                }
+                try
+                {
+                    names[i] = guid.ToString("B") + "\t" + Marshal.PtrToStringUni(name);
+                }
+                finally
+                {
+                    AuditFree(name);
+                }
+            }
+            return names;
+        }
+        finally
+        {
+            AuditFree(buffer);
+        }
+    }
+}
+'@
 
 $failed = 0
 function Report($file, $ast, $why) {
@@ -207,18 +365,12 @@ foreach ($file in $Files) {
             if (-not $whatIf) { Report $file $a 'a read script may run Install-WindowsFeature only with -WhatIf' }
           }
           elseif ($name -eq 'Add-Type') {
-            # Only read_user_right.ps1, and only the pinned type, as the one argument.
+            # Only read_user_right.ps1 and read_audit_policy.ps1, each with its pinned type as the one argument.
+            $pinned = @{ 'read_user_right.ps1' = $lsaReadType; 'read_audit_policy.ps1' = $auditReadType }[(Split-Path -Leaf $file)]
             $rest = @($a.CommandElements | Select-Object -Skip 1)
-            $ok = (Split-Path -Leaf $file) -eq 'read_user_right.ps1' -and $rest.Count -eq 2 -and $rest[0].Extent.Text -ceq '-TypeDefinition' -and
-              $rest[1] -is [Management.Automation.Language.StringConstantExpressionAst] -and ($rest[1].Value -replace "`r", '') -ceq ($lsaReadType -replace "`r", '')
-            if (-not $ok) { Report $file $a 'a read script may use Add-Type only in read_user_right.ps1, as -TypeDefinition with the type pinned in ps-rules.ps1' }
-          }
-          elseif ($name -eq 'auditpol.exe') {
-            # read_audit_policy.ps1 reads one subcategory: /get, never /set, /clear, /remove or /restore.
-            $rest = @($a.CommandElements | Select-Object -Skip 1)
-            if ($rest.Count -lt 1 -or $rest[0].Extent.Text -cne '/get' -or @($rest | Where-Object { $_.Extent.Text -match '^/(set|clear|remove|restore|backup)' }).Count) {
-              Report $file $a 'a read script may run auditpol.exe only with /get'
-            }
+            $ok = $pinned -and $rest.Count -eq 2 -and $rest[0].Extent.Text -ceq '-TypeDefinition' -and
+              $rest[1] -is [Management.Automation.Language.StringConstantExpressionAst] -and ($rest[1].Value -replace "`r", '') -ceq ($pinned -replace "`r", '')
+            if (-not $ok) { Report $file $a 'a read script may use Add-Type only in read_user_right.ps1 or read_audit_policy.ps1, as -TypeDefinition with the type pinned in ps-rules.ps1' }
           }
           elseif ($name -eq 'New-Object') {
             # Only Windows Update's session, whose searcher reads and changes nothing.

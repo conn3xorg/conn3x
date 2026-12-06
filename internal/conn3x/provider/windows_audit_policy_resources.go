@@ -17,14 +17,14 @@ import (
 
 func winAuditPolicySchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "One advanced audit policy subcategory on a Windows host, as auditpol.exe sets it: whether successes and failures are audited. A setting left unset is left as it is.",
+		Description: "One advanced audit policy subcategory on a Windows host, the setting auditpol.exe shows: whether successes and failures are audited. A setting left unset is left as it is.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":          {Type: cty.String, Computed: true},
 			"revision":    revisionAttr(),
-			"subcategory": {Type: cty.String, Required: true, Description: "The subcategory's name in the host's language, such as Logon, or its GUID, such as {0CCE9215-69AE-11D9-BED3-505054503030}."},
+			"subcategory": {Type: cty.String, Required: true, Description: "The subcategory's English name, such as Logon, which works in every language; its name in the host's language; or its GUID, such as {0CCE9215-69AE-11D9-BED3-505054503030}."},
 			"success":     {Type: cty.Bool, Optional: true, Description: "Whether successes are audited."},
 			"failure":     {Type: cty.Bool, Optional: true, Description: "Whether failures are audited."},
-			"guid":        {Type: cty.String, Computed: true, Description: "The subcategory's GUID, which later reads use, whatever the host's language."},
+			"guid":        {Type: cty.String, Computed: true, Description: "The subcategory's GUID, which reads and writes use."},
 			"in_sync":     {Type: cty.Bool, Computed: true, Description: "Whether the subcategory had every setting at the last refresh."},
 		},
 		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},

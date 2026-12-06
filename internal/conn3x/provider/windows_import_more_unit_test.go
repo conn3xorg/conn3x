@@ -39,7 +39,7 @@ func TestWinImportMoreFound(t *testing.T) {
 		"conn3x_windows_user_right": {`{"name":"SeServiceLogonRight","principals":[".\\svc_app"]}`,
 			map[string]any{"read_user_right.ps1": map[string]any{"holders": []any{"S-1-5-21-1-2-3-1001"}, "sids": sids}}, ":windows_user_right:SeServiceLogonRight"},
 		"conn3x_windows_audit_policy": {`{"subcategory":"Logon","failure":true}`,
-			map[string]any{"read_audit_policy.ps1": map[string]any{"code": 0, "text": "a,b,Logon,{0CCE9215-69AE-11D9-BED3-505054503030},Failure,"}}, ":windows_audit_policy:Logon"},
+			map[string]any{"read_audit_policy.ps1": map[string]any{"flags": 2}}, ":windows_audit_policy:Logon"},
 	} {
 		t.Run(typ, func(t *testing.T) {
 			h := newWinFakeHost(t)
