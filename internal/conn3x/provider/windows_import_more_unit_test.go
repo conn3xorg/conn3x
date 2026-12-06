@@ -40,6 +40,8 @@ func TestWinImportMoreFound(t *testing.T) {
 			map[string]any{"read_user_right.ps1": map[string]any{"holders": []any{"S-1-5-21-1-2-3-1001"}, "sids": sids}}, ":windows_user_right:SeServiceLogonRight"},
 		"conn3x_windows_audit_policy": {`{"subcategory":"Logon","failure":true}`,
 			map[string]any{"read_audit_policy.ps1": map[string]any{"flags": 2}}, ":windows_audit_policy:Logon"},
+		"conn3x_windows_security_policy": {`{"section":"System Access","key":"MinimumPasswordLength","value":"14"}`,
+			map[string]any{"read_security_policy.ps1": winSeceditExport("14")}, ":windows_security_policy:System Access:MinimumPasswordLength"},
 	} {
 		t.Run(typ, func(t *testing.T) {
 			h := newWinFakeHost(t)

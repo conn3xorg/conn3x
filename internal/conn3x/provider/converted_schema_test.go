@@ -36,6 +36,7 @@ func TestConvertedStepsFitTheirSchemas(t *testing.T) {
     - community.windows.win_firewall: {profiles: [public], state: enabled, inbound_action: block, outbound_action: allow}
     - ansible.windows.win_user_right: {name: SeServiceLogonRight, users: [svc_app], action: add}
     - ansible.windows.win_audit_policy_system: {subcategory: Logon, audit_type: [failure]}
+    - community.windows.win_security_policy: {section: System Access, key: MinimumPasswordLength, value: 14}
     - chocolatey.chocolatey.win_chocolatey: {name: git, version: 2.44.0, source: 'https://nuget.example.com/v3/index.json', pinned: true}
     - ansible.windows.win_lineinfile: {path: 'C:/app/app.ini', line: 'a=1', regexp: '^a=', insertbefore: '^b='}
     - ansible.builtin.get_url: {url: "https://example.com/a.tgz", dest: /opt/a.tgz, checksum: "sha256:0000000000000000000000000000000000000000000000000000000000000000", headers: {Accept: application/octet-stream}}
@@ -110,7 +111,7 @@ func TestConvertedStepsFitTheirSchemas(t *testing.T) {
 		}
 	}
 	walk(f.Body.(*hclsyntax.Body))
-	if checked < 46 {
+	if checked < 47 {
 		t.Errorf("checked %d steps, want every task's:\n%s", checked, res.HCL)
 	}
 }

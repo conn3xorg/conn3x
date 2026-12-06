@@ -308,6 +308,35 @@ public static class Conn3xAuditRead
 }
 '@
 
+# read_security_policy.ps1 alone may run secedit.exe, make and delete a
+# folder, and set that folder's DACL, so it is pinned whole, as text: it
+# exports the policy into a new folder for SYSTEM and Administrators alone,
+# under the Windows folder, and deletes it. A change to it is a diff here.
+$secpolRead = @'
+param($A)
+# Copyright (c) The Conn3x Authors
+# SPDX-License-Identifier: MPL-2.0
+# No cmdlet reads the security policy, so secedit exports it to a file. The
+# file goes in a new folder under the Windows folder, where only
+# administrators can make one, created with a DACL for SYSTEM and
+# Administrators alone, so no other user can read it or swap it, and the
+# folder is deleted however the export ends. scripts/ps-rules.ps1 pins this
+# whole script: any change to it there or here fails the rules.
+$dir = $env:SystemRoot + '\Conn3x-secpol-' + [guid]::NewGuid().ToString('N')
+$sec = [Security.AccessControl.DirectorySecurity]::new()
+$sec.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+$null = [IO.Directory]::CreateDirectory($dir, $sec)
+try {
+  $out = secedit.exe /export /cfg ($dir + '\policy.inf') /areas SECURITYPOLICY /log ($dir + '\policy.log') /quiet
+  if ($LASTEXITCODE -ne 0) { throw ('secedit /export exited with ' + $LASTEXITCODE + ': ' + ($out -join ' ')) }
+  [Convert]::ToBase64String([IO.File]::ReadAllBytes($dir + '\policy.inf'))
+} finally {
+  [IO.Directory]::Delete($dir, $true)
+}
+'@
+$secpolStatic = 'guid::NewGuid', 'Security.AccessControl.DirectorySecurity::new', 'IO.Directory::CreateDirectory', 'IO.Directory::Delete'
+$secpolInstance = 'SetSecurityDescriptorSddlForm'
+
 $failed = 0
 function Report($file, $ast, $why) {
   Write-Output "$($file):$($ast.Extent.StartLineNumber): $why"
@@ -318,6 +347,10 @@ foreach ($file in $Files) {
   $tree = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $file), [ref]$null, [ref]$errors)
   foreach ($e in $errors) { Write-Output "$($file): parse error: $($e.Message)"; $failed++ }
   $isRead = (Split-Path -Leaf $file) -like 'read_*'
+  $isSecpol = (Split-Path -Leaf $file) -eq 'read_security_policy.ps1'
+  if ($isSecpol -and ((Get-Content -LiteralPath $file -Raw) -replace "`r", '').TrimEnd() -cne ($secpolRead -replace "`r", '').TrimEnd()) {
+    Report $file $tree 'read_security_policy.ps1 must match the copy pinned in ps-rules.ps1'
+  }
   # Both load a DLL as the script is parsed, before any rule below could matter.
   # pwsh 7 no longer parses #Requires -Assemblies, which 5.1 on the host still
   # honours, so it's matched as text.
@@ -377,6 +410,9 @@ foreach ($file in $Files) {
             $parts = @($a.CommandElements | Select-Object -Skip 1 | ForEach-Object { $_.Extent.Text })
             if (($parts -join ' ') -ne '-ComObject Microsoft.Update.Session') { Report $file $a 'a read script may use New-Object only as New-Object -ComObject Microsoft.Update.Session' }
           }
+          elseif ($name -eq 'secedit.exe') {
+            if (-not $isSecpol) { Report $file $a 'a read script may run secedit.exe only in read_security_policy.ps1, which ps-rules.ps1 pins' }
+          }
           elseif ($name -notin $readCommands) { Report $file $a "$name isn't on the list of read commands" }
           elseif ($name -eq 'Import-Module') {
             foreach ($e in $a.CommandElements | Select-Object -Skip 1) {
@@ -394,11 +430,17 @@ foreach ($file in $Files) {
           $who = $a.Expression.Extent.Text
           if ($a.Static) {
             $type = if ($a.Expression -is [Management.Automation.Language.TypeExpressionAst]) { $a.Expression.TypeName.FullName } else { $who }
-            if ("${type}::$m" -notin $readStatic) { Report $file $a "${type}::$m isn't on the list for read scripts" }
+            if ("${type}::$m" -in $secpolStatic) {
+              if (-not $isSecpol) { Report $file $a "${type}::$m is only for read_security_policy.ps1, which ps-rules.ps1 pins" }
+            }
+            elseif ("${type}::$m" -notin $readStatic) { Report $file $a "${type}::$m isn't on the list for read scripts" }
             # Loading an assembly runs its initialisers: only the IIS one, by its full name.
             elseif ("${type}::$m" -eq 'Reflection.Assembly::Load' -and ($a.Arguments.Count -ne 1 -or $a.Arguments[0].Extent.Text -cne "'Microsoft.Web.Administration, Version=7.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35'")) { Report $file $a 'a read script may load only Microsoft.Web.Administration, by its full name' }
             # Opened any other way, a ServerManager can commit changes to IIS.
             elseif ("${type}::$m" -eq 'Microsoft.Web.Administration.ServerManager::new' -and ($a.Arguments.Count -ne 2 -or $a.Arguments[0].Extent.Text -ine '$true')) { Report $file $a 'ServerManager in a read script must be opened read-only, with $true first' }
+          }
+          elseif ($m -in $secpolInstance) {
+            if (-not $isSecpol) { Report $file $a "method $m is only for read_security_policy.ps1, which ps-rules.ps1 pins" }
           }
           elseif ($m -notin $readInstance) { Report $file $a "method $m isn't on the list for read scripts" }
           # FileInfo has a Replace, and a registry key opens for writing.

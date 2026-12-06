@@ -1072,6 +1072,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"win_user":                winUserModule,
 	"win_user_right":          winUserRightModule,
 	"win_audit_policy_system": winAuditPolicyModule,
+	"win_security_policy":     winSecurityPolicyModule,
 	"win_wait_for":            winWaitForModule,
 	// microsoft.iis, which replaces the community.windows IIS modules.
 	"web_app_pool": winIISAppPoolModule,

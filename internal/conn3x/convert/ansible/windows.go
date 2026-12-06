@@ -815,6 +815,26 @@ func winAuditPolicyModule(in *input) ([]step, string) {
 	})
 }
 
+// winSecurityPolicyModule converts win_security_policy one for one. Its
+// Privilege Rights warning becomes a pointer to windows_user_right, and an
+// empty value, which Ansible takes as "leave it unset", stays for review.
+func winSecurityPolicyModule(in *input) ([]step, string) {
+	for _, k := range []string{"section", "key", "value"} {
+		if !in.has(k) {
+			return nil, "has no " + k
+		}
+	}
+	section := in.str("section")
+	if strings.EqualFold(section, "Privilege Rights") {
+		return nil, "sets a user right; use windows_user_right, which sets Privilege Rights by SID"
+	}
+	value := in.str("value")
+	if value == "" {
+		return nil, "has an empty value, which leaves the key unset; windows_security_policy always sets one"
+	}
+	return one("windows_security_policy", []attr{s("section", section), s("key", in.str("key")), s("value", value)})
+}
+
 var firewallRuleID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,127}$`)
 
 // winFirewallModule converts community.windows.win_firewall, with a step

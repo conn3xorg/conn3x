@@ -285,6 +285,11 @@ func TestStepImportSyncedModules(t *testing.T) {
       subcategory = "Logon"
       failure     = true
     }`,
+		"conn3x_windows_security_policy": `windows_security_policy {
+      section = "System Access"
+      key     = "MinimumPasswordLength"
+      value   = "14"
+    }`,
 	} {
 		mod, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": importCircuit("step \"s\" {\n    import = true\n    " + step + "\n  }")})
 		if diags.HasErrors() {

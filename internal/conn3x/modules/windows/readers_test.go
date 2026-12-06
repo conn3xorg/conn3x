@@ -44,6 +44,10 @@ func TestReadersRefuseBadAnswers(t *testing.T) {
 		"pending":      {func(r ps.Runner) error { _, err := PendingReboot(ctx, r); return err }, "read_pending_reboot.ps1 returned"},
 		"wait":         {func(r ps.Runner) error { _, err := (WaitFor{Port: 1}).Ready(ctx, r); return err }, "read_wait.ps1 returned"},
 		"audit policy": {func(r ps.Runner) error { _, err := ReadAuditPolicy(ctx, r, "Logon"); return err }, "reading audit policy Logon: the host's answer wasn't valid"},
+		"security policy": {func(r ps.Runner) error {
+			_, err := ReadSecurityPolicy(ctx, r, SecurityPolicy{Section: "System Access", Key: "LockoutBadCount"})
+			return err
+		}, "reading the local security policy: the host's answer wasn't valid"},
 		"apply cert": {func(r ps.Runner) error {
 			_, _, err := ApplyCertificate(ctx, r, Certificate{Path: `C:\c.cer`, Location: "LocalMachine", Store: "My"}, "")
 			return err
