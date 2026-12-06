@@ -63,12 +63,14 @@ type metadata struct {
 	GCPKMS []gcpKMSKey `yaml:"gcp_kms"`
 	// Azure Key Vault keys, as stores/stores.go's azkvkey stores them.
 	AzureKV []azureKVKey `yaml:"azure_kv"`
+	// Vault and OpenBao transit keys, as stores/stores.go's vaultkey
+	// stores them.
+	HCVault []hcVaultKey `yaml:"hc_vault"`
 
 	// The other kinds of key sops can encrypt the data key to, named as
 	// getsops/sops stores/stores.go names them. Only whether each is there
 	// matters, to say what a file without an age recipient is encrypted to.
 	HCKMS     []yaml.Node `yaml:"hckms"`
-	HCVault   []yaml.Node `yaml:"hc_vault"`
 	PGP       []yaml.Node `yaml:"pgp"`
 	KeyGroups []yaml.Node `yaml:"key_groups"`
 }
@@ -200,12 +202,15 @@ func (m *metadata) remoteKeys() []remoteKey {
 	for _, k := range m.AzureKV {
 		out = append(out, k)
 	}
+	for _, k := range m.HCVault {
+		out = append(out, k)
+	}
 	return out
 }
 
 // dataKey unwraps the data key with whichever identity a recipient has,
 // age first, so a file with both opens without a remote call, then each
-// remote key in sops's order (#1642, #1846, #1882).
+// remote key in sops's order (#1642, #1846, #1882, #1883).
 func dataKey(meta *metadata, ids []age.Identity) ([]byte, error) {
 	remote := meta.remoteKeys()
 	ageKey, ageErr := ageDataKey(meta, ids)
@@ -476,18 +481,18 @@ func noAgeRecipient(meta *metadata) error {
 		name string
 		keys []yaml.Node
 	}{
-		{"hckms", meta.HCKMS}, {"hc_vault", meta.HCVault}, {"pgp", meta.PGP},
+		{"hckms", meta.HCKMS}, {"pgp", meta.PGP},
 	} {
 		if len(k.keys) > 0 {
 			kinds = append(kinds, k.name)
 		}
 	}
 	if len(kinds) == 0 {
-		return errors.New("it has no age recipient; Conn3x reads SOPS files encrypted to age keys, AWS KMS keys, Google Cloud KMS keys or Azure Key Vault keys")
+		return errors.New("it has no age recipient; Conn3x reads SOPS files encrypted to age keys, AWS KMS keys, Google Cloud KMS keys, Azure Key Vault keys or Vault transit keys")
 	}
 	only := kinds[len(kinds)-1]
 	if len(kinds) > 1 {
 		only = strings.Join(kinds[:len(kinds)-1], ", ") + " and " + only
 	}
-	return fmt.Errorf("it has no age recipient, only %s; Conn3x reads SOPS files encrypted to age keys, AWS KMS keys, Google Cloud KMS keys or Azure Key Vault keys, so add one with sops updatekeys", only)
+	return fmt.Errorf("it has no age recipient, only %s; Conn3x reads SOPS files encrypted to age keys, AWS KMS keys, Google Cloud KMS keys, Azure Key Vault keys or Vault transit keys, so add one with sops updatekeys", only)
 }
