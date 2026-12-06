@@ -33,14 +33,15 @@ type term struct {
 	// hit is set once the host exact names has matched the whole pattern,
 	// so Unmatched can say which named hosts a run never reached.
 	hit *atomic.Bool
-	// sub is a term such as webservers[0:2], which Resolve turns into
-	// picked when webservers is a group; until then it's a glob.
+	// sub is a term such as webservers[0:2], the group's first three hosts,
+	// which Resolve turns into picked when webservers is a group; until
+	// then it's a glob.
 	sub    *subscript
 	picked map[string]bool
 }
 
 // subscript is Ansible's group[n], group[from:to], group[from:] or
-// group[:to], counted from 0 with to excluded, and negative from the end.
+// group[:to], counted from 0 with to included, and negative from the end.
 type subscript struct {
 	group                 string
 	from, to              int
@@ -93,7 +94,10 @@ func (s *subscript) pick(hosts []string) map[string]bool {
 		from = at(s.from)
 	}
 	if s.hasTo {
-		to = at(s.to)
+		to = 0 // an end before the first host picks none
+		if s.to >= -n {
+			to = min(at(s.to)+1, n)
+		}
 	}
 	for _, h := range hosts[from:max(from, to)] {
 		picked[h] = true
@@ -105,8 +109,8 @@ func (s *subscript) pick(hosts []string) map[string]bool {
 // host name, a glob with * ? and [ ], "all" for every host, a regular
 // expression after "~", or one host's exact name after "=", which matches
 // that host only: not a group, a glob or "all". A group with a subscript, such as webservers[0]
-// or webservers[1:3], picks hosts by position once Resolve knows the
-// group's order.
+// or webservers[1:3], picks hosts by position, a range's end included,
+// once Resolve knows the group's order.
 // "&" in front of a term narrows to the hosts it matches too, and "!"
 // leaves out the hosts it matches.
 func Parse(raw string) (*Pattern, error) {
