@@ -666,27 +666,43 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 }
 
 // serial carries a play's serial over as batch_size, which rolls out the
-// circuit a batch at a time; batch_size needs strategy = "per_host".
+// circuit a batch at a time; batch_size needs strategy = "per_host". A
+// list, such as [1, 5, "50%"], carries over as a list.
 func (c *converter) serial(cb *hclwrite.Body, name string, p map[string]*yaml.Node, node *yaml.Node) {
 	n := p["serial"]
 	if n == nil {
 		return
 	}
-	v := scalar(n)
-	size, _, err := configs.ParseConn3xBatchSize(v)
+	items := []*yaml.Node{n}
+	if n.Kind == yaml.SequenceNode {
+		items = n.Content
+	}
+	sizes := make([]cty.Value, 0, len(items))
+	for _, item := range items {
+		v := scalar(item)
+		size, _, err := configs.ParseConn3xBatchSize(v)
+		if item.Kind != yaml.ScalarNode || err != nil {
+			break
+		}
+		if size > 0 {
+			sizes = append(sizes, cty.NumberIntVal(int64(size)))
+		} else {
+			sizes = append(sizes, cty.StringVal(v))
+		}
+	}
 	switch {
-	case n.Kind != yaml.ScalarNode || err != nil:
-		c.playIssue(cb, name, node, "sets serial to something other than one number of hosts or one percentage; set batch_size and max_failures on the circuit yourself")
+	case len(items) == 0 || len(sizes) < len(items):
+		c.playIssue(cb, name, node, "sets serial to something other than numbers of hosts or percentages; set batch_size and max_failures on the circuit yourself")
 		return
 	case c.roleCalls && p["roles"] != nil:
 		c.playIssue(cb, name, node, "sets serial and calls roles, which become several circuits, and a batched apply rolls out one; set batch_size on the circuit to batch")
 		return
 	}
 	cb.SetAttributeValue("strategy", cty.StringVal("per_host"))
-	if size > 0 {
-		cb.SetAttributeValue("batch_size", cty.NumberIntVal(int64(size)))
+	if n.Kind == yaml.SequenceNode {
+		cb.SetAttributeValue("batch_size", cty.TupleVal(sizes))
 	} else {
-		cb.SetAttributeValue("batch_size", cty.StringVal(v))
+		cb.SetAttributeValue("batch_size", sizes[0])
 	}
 	if m := p["max_fail_percentage"]; m != nil {
 		pct := strings.TrimSuffix(scalar(m), "%")
@@ -694,7 +710,6 @@ func (c *converter) serial(cb *hclwrite.Body, name string, p map[string]*yaml.No
 			c.playIssue(cb, name, node, "sets max_fail_percentage to something other than one percentage from 0 to 100; set max_failures on the circuit yourself")
 			return
 		}
-		comment(cb, "Ansible counts max_fail_percentage in each batch; Conn3x counts it over every host that changes.")
 		cb.SetAttributeValue("max_failures", cty.StringVal(pct+"%"))
 	}
 }
