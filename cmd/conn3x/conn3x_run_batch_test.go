@@ -22,7 +22,8 @@ func TestRunBatches(t *testing.T) {
 		{"1,5,50%", 20, []int{1, 5, 10, 4}},
 		{"", 7, []int{7}},
 		{"2", 7, []int{2, 2, 2, 1}},
-		{"20%", 7, []int{2, 2, 2, 1}},
+		{"20%", 7, []int{1, 1, 1, 1, 1, 1, 1}}, // 1.4 rounds down to 1
+		{"50%", 15, []int{7, 7, 1}},
 		{"1%", 3, []int{1, 1, 1}},
 	} {
 		if got := (runOptions{batchSize: c.size}).batch().Of(c.n); !slices.Equal(got, c.want) {

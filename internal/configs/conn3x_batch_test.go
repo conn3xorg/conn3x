@@ -149,12 +149,15 @@ func TestConn3xBatchOf(t *testing.T) {
 		{sizes("1", "5", "50%"), 20, []int{1, 5, 10, 4}}, // the issue's example
 		{sizes("1", "5", "50%"), 7, []int{1, 5, 1}},
 		{sizes("1", "5", "50%"), 1, []int{1}},
-		{sizes("2", "50%"), 9, []int{2, 5, 2}}, // 50% is of all 9, rounded up
+		{sizes("2", "50%"), 9, []int{2, 4, 3}}, // 50% is of all 9, rounded down
 		{sizes("1", "30%"), 10, []int{1, 3, 3, 3}},
 		{sizes("10%"), 3, []int{1, 1, 1}}, // never smaller than one host
-		{sizes("5"), 12, []int{5, 5, 2}},  // one size, as before
+		{sizes("10%"), 5, []int{1, 1, 1, 1, 1}},
+		{sizes("50%"), 15, []int{7, 7, 1}}, // 7 of 15, not 8
+		{sizes("33%"), 100, []int{33, 33, 33, 1}},
+		{sizes("5"), 12, []int{5, 5, 2}}, // one size, as before
 		{sizes("5"), 0, nil},
-		{sizes("1", "30%"), 7, []int{1, 3, 3}},
+		{sizes("1", "30%"), 7, []int{1, 2, 2, 2}},
 	} {
 		if got := tc.b.Of(tc.n); !slices.Equal(got, tc.want) {
 			t.Errorf("%+v of %d: got %v, want %v", tc.b.Sizes, tc.n, got, tc.want)

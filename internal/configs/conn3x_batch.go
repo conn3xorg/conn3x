@@ -5,7 +5,6 @@ package configs
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 
@@ -22,11 +21,12 @@ type Conn3xBatchSize struct {
 	Percent int // hosts in the batch as a percentage of the hosts that change
 }
 
-// of is this batch's size when n hosts change: at least one.
+// of is this batch's size when n hosts change: at least one. A percentage
+// is of n, rounded down, as Ansible's serial does.
 func (s Conn3xBatchSize) of(n int) int {
 	size := s.Size
 	if s.Percent > 0 {
-		size = int(math.Ceil(float64(n) * float64(s.Percent) / 100))
+		size = n * s.Percent / 100
 	}
 	return max(size, 1)
 }
