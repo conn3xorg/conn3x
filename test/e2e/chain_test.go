@@ -191,7 +191,7 @@ func TestBatchApply(t *testing.T) {
 	}
 
 	out, code := w.conn3x("apply", "-auto-approve", "-no-color", "-var=run=2", "-var=fail_on=web2", "-report=run.json")
-	if code == 0 || !strings.Contains(out, "1 host failed, more than max_failures = 0") || !strings.Contains(out, "Failed: web2") || !strings.Contains(out, "Not reached: web10") {
+	if code == 0 || !strings.Contains(out, "every host in batch 2 failed") || !strings.Contains(out, "Failed: web2") || !strings.Contains(out, "Not reached: web10") {
 		t.Errorf("a failure should stop the rollout (exit %d):\n%s", code, out)
 	}
 	var rep struct {
@@ -220,9 +220,9 @@ func TestBatchApply(t *testing.T) {
 	if !strings.Contains(out, "changes 2 hosts, which roll out in 2 batches") || !strings.Contains(out, "Batch 2 of 2: web10") {
 		t.Errorf("-limit should batch only the hosts it matches:\n%s", out)
 	}
-	// 34% of the 3 hosts that change is 1, rounded down.
-	out, code = w.conn3x("apply", "-auto-approve", "-no-color", "-var=run=5", "-var=fail_on=web2", "-max-failures=34%")
-	if code == 0 || !strings.Contains(out, "within max_failures = 34% (1 of 3 hosts)") || !strings.Contains(out, "Batch 3 of 3: web10") {
+	// 34% of a batch of 3 is 1, rounded down, so one failed host is within it.
+	out, code = w.conn3x("apply", "-auto-approve", "-no-color", "-var=run=5", "-var=fail_on=web2", "-batch-size=3", "-max-failures=34%")
+	if code == 0 || !strings.Contains(out, "within max_failures = 34%") || !strings.Contains(out, "Batch 1 of 1:") {
 		t.Errorf("-max-failures=34%% should let one of three hosts fail (exit %d):\n%s", code, out)
 	}
 }
@@ -242,7 +242,7 @@ func TestBatchApplyInTfFile(t *testing.T) {
 		}
 	}
 	out, code := w.conn3x("apply", "-auto-approve", "-no-color", "-var=run=2", "-var=fail_on=web2")
-	if code == 0 || !strings.Contains(out, "1 host failed, more than max_failures = 0") || !strings.Contains(out, "Not reached: web10") {
+	if code == 0 || !strings.Contains(out, "every host in batch 2 failed") || !strings.Contains(out, "Not reached: web10") {
 		t.Errorf("a failure should stop the rollout (exit %d):\n%s", code, out)
 	}
 }

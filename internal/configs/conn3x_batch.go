@@ -40,8 +40,10 @@ type Conn3xBatch struct {
 	FailedPercent int               // MaxFailures as a percentage of the hosts that change
 }
 
-// FailuresOf is how many of n hosts that change may fail: FailedPercent
-// of them, rounded down, as Ansible's max_fail_percentage does.
+// FailuresOf is how many hosts may have failed so far while a batch of n
+// hosts runs: FailedPercent of the batch, rounded down, as Ansible's
+// max_fail_percentage counts the hosts failed so far against the batch
+// running, or MaxFailures.
 func (b Conn3xBatch) FailuresOf(n int) int {
 	if b.FailedPercent > 0 {
 		return n * b.FailedPercent / 100

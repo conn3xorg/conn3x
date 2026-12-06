@@ -141,7 +141,7 @@ func TestBatchRollsOut(t *testing.T) {
 	}
 	for _, want := range []string{
 		"First, 1 other change applies in one go:\n  conn3x_file.other",
-		`Circuit "web" changes 2 hosts, which roll out in 2 batches: 1, 1. No more batches start once more than 0 hosts have failed.`,
+		`Circuit "web" changes 2 hosts, which roll out in 2 batches: 1, 1. No more batches start once more than 0 hosts have failed, or once every host in a batch has failed.`,
 		"The other changes:",
 		"Batch 1 of 2: web1",
 		"Batch 2 of 2: web2",
@@ -159,34 +159,75 @@ func TestBatchRollsOut(t *testing.T) {
 	}
 }
 
-// A batch whose hosts still have changes after it failed counts them;
-// past max_failures nothing more starts.
-func TestBatchStopsPastMaxFailures(t *testing.T) {
+// A batch whose every host failed stops the rollout, as Ansible's does,
+// whatever max_failures says: here a canary of one with max_failures = 1.
+func TestBatchStopsWhenEveryHostInABatchFails(t *testing.T) {
 	h := brBatchRun(t, "-auto-approve")
 	h.webPlans()
 	h.write("apply.web1", "1")
-	if code := h.r.apply(brWeb); code != 1 {
+	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Sizes: one, MaxFailures: 1}}); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
-	want := "1 host failed, more than max_failures = 0, so no more batches start.\n  Failed: web1\n  Not reached: web2"
+	want := "every host in batch 1 failed, so no more batches start.\n  Failed: web1\n  Not reached: web2"
 	if !strings.Contains(h.err.String(), want) || strings.Contains(h.out.String(), "Batch 2 of 2") {
 		t.Errorf("out\n%s\nerr\n%s", h.out.String(), h.err.String())
 	}
 }
 
-// Within max_failures every batch runs, and the apply still fails, naming
-// the hosts. A percentage is counted from the hosts that change.
-func TestBatchWithinMaxFailures(t *testing.T) {
+// webPlansThree is webPlans with a third host, web3, and a batch of web1
+// and web2 that fails on web1 alone.
+func (h *brBatchHost) webPlansThree() {
+	h.plan("all", 2, []string{`conn3x_command.web__a["web1"] create`, `conn3x_command.web__a["web2"] create`, `conn3x_command.web__a["web3"] create`})
+	h.plan("web1,web2", 2, []string{`conn3x_command.web__a["web1"] create`, `conn3x_command.web__a["web2"] create`}, 1)
+	h.plan("web1,web2", 2, []string{`conn3x_command.web__a["web1"] create`}, 2)
+	h.plan("web3", 2, []string{`conn3x_command.web__a["web3"] create`})
+	h.write("apply.web1,web2", "1")
+}
+
+// A batch whose hosts still have changes after it failed counts them;
+// past max_failures nothing more starts.
+func TestBatchStopsPastMaxFailures(t *testing.T) {
 	h := brBatchRun(t, "-auto-approve")
-	h.webPlans()
-	h.write("apply.web1", "1")
-	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Sizes: one, FailedPercent: 50}}); code != 1 {
+	h.webPlansThree()
+	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Sizes: []configs.Conn3xBatchSize{{Size: 2}}}}); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
-	if want := "every batch ran, and 1 host failed, within max_failures = 50% (1 of 2 hosts).\n  Failed: web1"; !strings.Contains(h.err.String(), want) {
+	want := "1 host failed, more than max_failures = 0, so no more batches start.\n  Failed: web1\n  Not reached: web3"
+	if !strings.Contains(h.err.String(), want) || strings.Contains(h.out.String(), "Batch 2 of 2") {
+		t.Errorf("out\n%s\nerr\n%s", h.out.String(), h.err.String())
+	}
+}
+
+// A percentage is of the batch running, and the hosts failed in batches
+// before it count, as Ansible's max_fail_percentage does: 1 of 2 is
+// within 50%, but the same host is 1 of 1 once the next batch has run.
+func TestBatchPercentIsOfTheBatchRunning(t *testing.T) {
+	h := brBatchRun(t, "-auto-approve")
+	h.webPlansThree()
+	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Sizes: []configs.Conn3xBatchSize{{Size: 2}, {Size: 1}}, FailedPercent: 50}}); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if want := "No more batches start once the hosts that have failed are more than 50% of the batch running"; !strings.Contains(h.out.String(), want) {
+		t.Errorf("out\n%s", h.out.String())
+	}
+	want := "1 host failed, more than max_failures = 50% of batch 2's 1 host, so no more batches start.\n  Failed: web1"
+	if !strings.Contains(h.err.String(), want) || !strings.Contains(h.out.String(), "Batch 2 of 2: web3") {
+		t.Errorf("out\n%s\nerr\n%s", h.out.String(), h.err.String())
+	}
+}
+
+// Within max_failures every batch runs, and the apply still fails, naming
+// the hosts.
+func TestBatchWithinMaxFailures(t *testing.T) {
+	h := brBatchRun(t, "-auto-approve")
+	h.webPlansThree()
+	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Sizes: []configs.Conn3xBatchSize{{Size: 2}}, MaxFailures: 1}}); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if want := "every batch ran, and 1 host failed, within max_failures = 1.\n  Failed: web1"; !strings.Contains(h.err.String(), want) {
 		t.Errorf("err\n%s", h.err.String())
 	}
-	if !strings.Contains(h.out.String(), "Batch 2 of 2: web2") {
+	if !strings.Contains(h.out.String(), "Batch 2 of 2: web3") {
 		t.Errorf("out\n%s", h.out.String())
 	}
 }
@@ -208,7 +249,7 @@ func TestBatchTwoCircuits(t *testing.T) {
 			t.Errorf("%q isn't in\n%s", want, h.out.String())
 		}
 	}
-	if want := `Not started, since they may depend on the failed hosts: circuit "db"`; !strings.Contains(h.err.String(), want) || strings.Contains(h.out.String(), `Circuit "db", batch`) {
+	if want := `Not started: circuit "db"`; !strings.Contains(h.err.String(), want) || strings.Contains(h.out.String(), `Circuit "db", batch`) {
 		t.Errorf("out\n%s\nerr\n%s", h.out.String(), h.err.String())
 	}
 }
@@ -417,11 +458,10 @@ func TestBatchRescuesAndAlways(t *testing.T) {
 // rollout's own errors in it.
 func TestBatchWritesOneReport(t *testing.T) {
 	h := brBatchRun(t, "-auto-approve")
-	h.webPlans()
-	h.write("apply.web1", "1")
+	h.webPlansThree()
 	h.r.reportPath = filepath.Join(t.TempDir(), "report.json")
-	h.write("stream.web2", `{"type":"apply_complete","hook":{"resource":{"addr":"conn3x_command.web__a[\"web2\"]"}}}`+"\n")
-	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Sizes: one, MaxFailures: 1}}); code != 1 {
+	h.write("stream.web1,web2", `{"type":"apply_complete","hook":{"resource":{"addr":"conn3x_command.web__a[\"web2\"]"}}}`+"\n")
+	if code := h.r.apply([]configs.Conn3xBatch{{Circuit: "web", Sizes: []configs.Conn3xBatchSize{{Size: 2}}, MaxFailures: 1}}); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
 	h.r.rescued["web2"] = true
