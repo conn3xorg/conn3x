@@ -61,12 +61,13 @@ type metadata struct {
 	KMS []kmsKey `yaml:"kms"`
 	// Google Cloud KMS keys, as stores/stores.go's gcpkmskey stores them.
 	GCPKMS []gcpKMSKey `yaml:"gcp_kms"`
+	// Azure Key Vault keys, as stores/stores.go's azkvkey stores them.
+	AzureKV []azureKVKey `yaml:"azure_kv"`
 
 	// The other kinds of key sops can encrypt the data key to, named as
 	// getsops/sops stores/stores.go names them. Only whether each is there
 	// matters, to say what a file without an age recipient is encrypted to.
 	HCKMS     []yaml.Node `yaml:"hckms"`
-	AzureKV   []yaml.Node `yaml:"azure_kv"`
 	HCVault   []yaml.Node `yaml:"hc_vault"`
 	PGP       []yaml.Node `yaml:"pgp"`
 	KeyGroups []yaml.Node `yaml:"key_groups"`
@@ -143,10 +144,11 @@ func Decrypt(src []byte, ids []age.Identity) (map[string]string, error) {
 	if meta.UnencryptedCommentRegex != "" || meta.EncryptedCommentRegex != "" {
 		return nil, errors.New("it chooses what to encrypt by comment, with encrypted_comment_regex or unencrypted_comment_regex, which Conn3x can't read yet")
 	}
-	if len(meta.Age) == 0 && len(meta.KMS) == 0 && len(meta.GCPKMS) == 0 {
+	remote := meta.remoteKeys()
+	if len(meta.Age) == 0 && len(remote) == 0 {
 		return nil, noAgeRecipient(meta)
 	}
-	if len(meta.KMS) == 0 && len(meta.GCPKMS) == 0 && len(ids) == 0 {
+	if len(remote) == 0 && len(ids) == 0 {
 		return nil, errors.New("no age key found: set SOPS_AGE_KEY or SOPS_AGE_KEY_FILE, or put one in sops/age/keys.txt in your config directory, as sops does")
 	}
 	key, err := dataKey(meta, ids)
@@ -180,27 +182,41 @@ func Decrypt(src []byte, ids []age.Identity) (map[string]string, error) {
 	return r.out, nil
 }
 
+// remoteKey is a key held by a service, which unwraps the data key for us.
+type remoteKey interface{ dataKey() ([]byte, error) }
+
+// remoteKeys are the file's service-held keys in the order sops tries them
+// after age: getsops/sops stores/stores.go's internalGroupFrom builds a key
+// group as kms, gcp_kms, hckms, azure_kv, hc_vault, pgp, age, and sops.go's
+// decryptKeyGroup moves age and pgp to the front, stably.
+func (m *metadata) remoteKeys() []remoteKey {
+	var out []remoteKey
+	for _, k := range m.KMS {
+		out = append(out, k)
+	}
+	for _, k := range m.GCPKMS {
+		out = append(out, k)
+	}
+	for _, k := range m.AzureKV {
+		out = append(out, k)
+	}
+	return out
+}
+
 // dataKey unwraps the data key with whichever identity a recipient has,
-// age first, so a file with both opens without a cloud call, then each AWS
-// KMS key, then each Google Cloud KMS key, in the order sops tries its key
-// sources (#1642, #1846).
+// age first, so a file with both opens without a remote call, then each
+// remote key in sops's order (#1642, #1846, #1882).
 func dataKey(meta *metadata, ids []age.Identity) ([]byte, error) {
+	remote := meta.remoteKeys()
 	ageKey, ageErr := ageDataKey(meta, ids)
-	if ageErr == nil || len(meta.KMS)+len(meta.GCPKMS) == 0 {
+	if ageErr == nil || len(remote) == 0 {
 		return ageKey, ageErr
 	}
 	var errs []string
 	if len(meta.Age) > 0 {
 		errs = append(errs, "age: "+ageErr.Error())
 	}
-	for _, k := range meta.KMS {
-		key, err := k.dataKey()
-		if err == nil {
-			return key, nil
-		}
-		errs = append(errs, err.Error())
-	}
-	for _, k := range meta.GCPKMS {
+	for _, k := range remote {
 		key, err := k.dataKey()
 		if err == nil {
 			return key, nil
@@ -460,19 +476,18 @@ func noAgeRecipient(meta *metadata) error {
 		name string
 		keys []yaml.Node
 	}{
-		{"hckms", meta.HCKMS},
-		{"azure_kv", meta.AzureKV}, {"hc_vault", meta.HCVault}, {"pgp", meta.PGP},
+		{"hckms", meta.HCKMS}, {"hc_vault", meta.HCVault}, {"pgp", meta.PGP},
 	} {
 		if len(k.keys) > 0 {
 			kinds = append(kinds, k.name)
 		}
 	}
 	if len(kinds) == 0 {
-		return errors.New("it has no age recipient; Conn3x reads SOPS files encrypted to age keys, AWS KMS keys or Google Cloud KMS keys")
+		return errors.New("it has no age recipient; Conn3x reads SOPS files encrypted to age keys, AWS KMS keys, Google Cloud KMS keys or Azure Key Vault keys")
 	}
 	only := kinds[len(kinds)-1]
 	if len(kinds) > 1 {
 		only = strings.Join(kinds[:len(kinds)-1], ", ") + " and " + only
 	}
-	return fmt.Errorf("it has no age recipient, only %s; Conn3x reads SOPS files encrypted to age keys, AWS KMS keys or Google Cloud KMS keys, so add one with sops updatekeys", only)
+	return fmt.Errorf("it has no age recipient, only %s; Conn3x reads SOPS files encrypted to age keys, AWS KMS keys, Google Cloud KMS keys or Azure Key Vault keys, so add one with sops updatekeys", only)
 }
