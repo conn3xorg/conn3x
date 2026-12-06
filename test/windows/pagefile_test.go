@@ -18,18 +18,26 @@ import (
 )
 
 // restorePagefiles puts back the page file settings and automatic
-// management a test found: settings first, while management is still off,
-// then management.
+// management a test found: it deletes every setting that wasn't there,
+// recreates each original by name with its sizes (0/0 is system managed),
+// then sets automatic management back. Each setting arrives as one
+// "name|initial|maximum" string: plain strings are how the other scripts
+// take lists. A name that isn't a drive's path is refused, never created.
 const restorePagefiles = `param($A)
-$keep = @($A.settings | ForEach-Object { $_.name })
-Get-CimInstance Win32_PageFileSetting | Where-Object { $keep -notcontains $_.Name } | ForEach-Object { Remove-CimInstance -InputObject $_ }
-foreach ($s in @($A.settings)) {
+$want = @{}
+foreach ($line in @($A.settings)) {
+  $name, $initial, $maximum = ([string]$line).Split('|')
+  if ($name -notmatch '^[A-Za-z]:\\') { throw "not a page file path: '$name'" }
+  $want[$name.ToLowerInvariant()] = @{ name = $name; initial = [uint32]$initial; maximum = [uint32]$maximum }
+}
+Get-CimInstance Win32_PageFileSetting | Where-Object { -not $want.ContainsKey(([string]$_.Name).ToLowerInvariant()) } | ForEach-Object { Remove-CimInstance -InputObject $_ }
+foreach ($s in $want.Values) {
   $p = Get-CimInstance Win32_PageFileSetting | Where-Object { $_.Name -eq $s.name } | Select-Object -First 1
   if (-not $p) { $p = New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = $s.name } }
-  Set-CimInstance -InputObject $p -Property @{ InitialSize = [uint32]$s.initial; MaximumSize = [uint32]$s.maximum }
+  Set-CimInstance -InputObject $p -Property @{ InitialSize = $s.initial; MaximumSize = $s.maximum }
 }
 Set-CimInstance -InputObject (Get-CimInstance Win32_ComputerSystem) -Property @{ AutomaticManagedPagefile = [bool]$A.automatic }
-# What each step left, for the log.
+# What it left, for the log.
 (Get-CimInstance Win32_PageFileSetting | ForEach-Object { "$($_.Name) $($_.InitialSize)/$($_.MaximumSize)" }) -join '; '`
 
 // C: gets a fixed-size page file, which is resized by hand, seen as drift
@@ -48,9 +56,9 @@ func TestPagefileFlow(t *testing.T) {
 		t.Logf("%s: putting the settings back", time.Now().Format(time.TimeOnly))
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		settings := []map[string]any{}
+		settings := []string{}
 		for _, s := range orig.Settings {
-			settings = append(settings, map[string]any{"name": s.Name, "initial": s.InitialSize, "maximum": s.MaximumSize})
+			settings = append(settings, fmt.Sprintf("%s|%d|%d", s.Name, s.InitialSize, s.MaximumSize))
 		}
 		res, err := ps.User(ctx, c, restorePagefiles, map[string]any{"automatic": orig.AutomaticManaged, "settings": settings}, 2*time.Minute)
 		if err != nil {
