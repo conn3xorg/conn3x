@@ -264,6 +264,14 @@ func TestRunFlagHint(t *testing.T) {
 		"ask-become-pass":  "conn3x run has no --ask-become-pass: it reads sudo's password from a file, with -become-password-file.",
 		"l":                "conn3x run has no -l: narrow the pattern itself, such as 'web:&eu'.",
 		"limit":            "conn3x run has no --limit: narrow the pattern itself, such as 'web:&eu'.",
+		"o":                "conn3x run has no -o, Ansible's one-line output: -json prints one JSON object per host, each on one line.",
+		"one-line":         "conn3x run has no --one-line, Ansible's one-line output: -json prints one JSON object per host, each on one line.",
+		"t":                "conn3x run has no -t, which saves Ansible's output to a file per host: -json prints one JSON object per host; redirect it to a file to keep it.",
+		"tree":             "conn3x run has no --tree, which saves Ansible's output to a file per host: -json prints one JSON object per host; redirect it to a file to keep it.",
+		"B":                "conn3x run has no -B, Ansible's background (async) mode: it waits for every host; -task-timeout fails a host that runs too long.",
+		"background":       "conn3x run has no --background, Ansible's background (async) mode: it waits for every host; -task-timeout fails a host that runs too long.",
+		"P":                "conn3x run has no -P, Ansible's poll interval for background tasks: it waits for every host; -task-timeout fails a host that runs too long.",
+		"poll":             "conn3x run has no --poll, Ansible's poll interval for background tasks: it waits for every host; -task-timeout fails a host that runs too long.",
 		"z":                "",
 	} {
 		if got := runFlagHint(name); got != want {

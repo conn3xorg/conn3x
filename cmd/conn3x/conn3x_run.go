@@ -170,6 +170,14 @@ func runFlagHint(name string) string {
 		return fmt.Sprintf("conn3x run has no %s%s: it reads sudo's password from a file, with -become-password-file.", dashes, name)
 	case "l", "limit":
 		return fmt.Sprintf("conn3x run has no %s%s: narrow the pattern itself, such as 'web:&eu'.", dashes, name)
+	case "o", "one-line":
+		return fmt.Sprintf("conn3x run has no %s%s, Ansible's one-line output: -json prints one JSON object per host, each on one line.", dashes, name)
+	case "t", "tree":
+		return fmt.Sprintf("conn3x run has no %s%s, which saves Ansible's output to a file per host: -json prints one JSON object per host; redirect it to a file to keep it.", dashes, name)
+	case "B", "background":
+		return fmt.Sprintf("conn3x run has no %s%s, Ansible's background (async) mode: it waits for every host; -task-timeout fails a host that runs too long.", dashes, name)
+	case "P", "poll":
+		return fmt.Sprintf("conn3x run has no %s%s, Ansible's poll interval for background tasks: it waits for every host; -task-timeout fails a host that runs too long.", dashes, name)
 	}
 	if flag, ok := ansibleRunFlags[name]; ok {
 		return fmt.Sprintf("conn3x run spells Ansible's %s%s as %s.", dashes, name, flag)
