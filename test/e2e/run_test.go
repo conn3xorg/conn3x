@@ -78,11 +78,16 @@ func TestConn3xRun(t *testing.T) {
 	}
 	// One host at a time: once the first fails, the second is never reached.
 	out, code = run("all", "-a", "exit 3", "-batch-size", "1")
-	if code != 2 || strings.Count(out, "| failed") != 1 || !strings.Contains(out, "| skipped: 1 hosts failed, more than -max-failures 0") {
+	if code != 2 || strings.Count(out, "| failed") != 1 || !strings.Contains(out, "| skipped: every host in batch 1 failed") {
 		t.Errorf("-batch-size 1 with a failing command (exit %d):\n%s", code, out)
 	}
-	if out, code := run("all", "-a", "exit 3", "-batch-size", "1", "-max-failures", "1"); code != 2 || strings.Count(out, "| failed") != 2 {
-		t.Errorf("-max-failures 1 should reach both hosts (exit %d):\n%s", code, out)
+	// A canary first: a list reaches both hosts when it goes well, and a
+	// failed canary stops the run whatever -max-failures says (#1895).
+	if out, code := run("all", "-a", "true", "-batch-size", "1,2"); code != 0 || strings.Count(out, "| changed") != 2 {
+		t.Errorf("-batch-size 1,2 should reach both hosts (exit %d):\n%s", code, out)
+	}
+	if out, code := run("all", "-a", "exit 3", "-batch-size", "1,2", "-max-failures", "1"); code != 2 || strings.Count(out, "| failed") != 1 || !strings.Contains(out, "| skipped: every host in batch 1 failed") {
+		t.Errorf("-batch-size 1,2 with a failing canary (exit %d):\n%s", code, out)
 	}
 	if out, code := run("nothing*", "-a", "true"); code != 1 || !strings.Contains(out, "matches no host") {
 		t.Errorf("a pattern matching nothing (exit %d):\n%s", code, out)

@@ -105,19 +105,35 @@ func TestRunCheckAndGuards(t *testing.T) {
 }
 
 // Once more hosts fail than -max-failures allows, the batches after are
-// skipped, and say why.
+// skipped, and say why. As with apply's batches, a batch whose every host
+// failed stops the run whatever -max-failures says, and a percentage is of
+// the batch that ran, counting the hosts failed before it (#1895).
 func TestRunSkipsPastMaxFailures(t *testing.T) {
 	broken := func(string, []byte) (string, int) { return "the disk is full", 1 }
 	inv := brInventory(t, broken, (&brMarker{}).answer)
 	code, out, _ := brRun(runOptions{inventory: inv, args: "make-marker", batchSize: "1"})
-	if code != 2 || !strings.Contains(out, "web1 | failed") || !strings.Contains(out, "web2 | skipped: 1 hosts failed, more than -max-failures 0") {
+	if code != 2 || !strings.Contains(out, "web1 | failed") || !strings.Contains(out, "web2 | skipped: every host in batch 1 failed") {
 		t.Errorf("exit %d, %q", code, out)
 	}
-	code, out, _ = brRun(runOptions{inventory: inv, args: "make-marker", batchSize: "50%", maxFailures: 1})
-	if code != 2 || !strings.Contains(out, "web2 | changed") {
+	// A canary of one that fails stops the run, with -max-failures 10%.
+	inv = brInventory(t, broken, (&brMarker{}).answer, (&brMarker{}).answer)
+	code, out, _ = brRun(runOptions{inventory: inv, args: "make-marker", batchSize: "1,5,50%", maxFailures: "10%"})
+	if code != 2 || !strings.Contains(out, "web1 | failed") || !strings.Contains(out, "web2 | skipped: every host in batch 1 failed") || !strings.Contains(out, "web3 | skipped") {
+		t.Errorf("a failed canary: exit %d, %q", code, out)
+	}
+	// 1 of 2 is within 50%, but the same host is 1 of 1 once batch 2 ran.
+	inv = brInventory(t, broken, (&brMarker{}).answer, (&brMarker{}).answer, (&brMarker{}).answer)
+	code, out, _ = brRun(runOptions{inventory: inv, args: "make-marker", batchSize: "2,1", maxFailures: "50%"})
+	if code != 2 || !strings.Contains(out, "web3 | changed") || !strings.Contains(out, "web4 | skipped: 1 host failed, more than -max-failures 50% of batch 2's 1 host") {
+		t.Errorf("a percentage of the batch running: exit %d, %q", code, out)
+	}
+	three := brInventory(t, broken, (&brMarker{}).answer, (&brMarker{}).answer)
+	code, out, _ = brRun(runOptions{inventory: three, args: "make-marker", batchSize: "2", maxFailures: "1"})
+	if code != 2 || !strings.Contains(out, "web2 | changed") || !strings.Contains(out, "web3 | changed") {
 		t.Errorf("within -max-failures: exit %d, %q", code, out)
 	}
 	// -json prints a line for each host.
+	inv = brInventory(t, broken, (&brMarker{}).answer)
 	code, out, _ = brRun(runOptions{inventory: inv, args: "make-marker", json: true})
 	var lines []map[string]any
 	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {

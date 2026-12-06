@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,8 +38,8 @@ import (
 
 type runOptions struct {
 	inventory, circuits, module, task, plan, args, user, keyFile, knownHosts, batchSize string
-	becomePasswordFile, becomeUser                                                      string
-	port, forks, maxFailures, timeout, taskTimeout                                      int
+	becomePasswordFile, becomeUser, maxFailures                                         string
+	port, forks, timeout, taskTimeout                                                   int
 	become, check, json, listHosts                                                      bool
 	pattern                                                                             string
 	factFilter                                                                          []string                  // -m facts -a 'filter=...'
@@ -127,8 +128,8 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.BoolVar(&o.json, "json", false, "Print one JSON object per host instead of lines for people.")
 	c.CommandLine.BoolVar(&o.listHosts, "list-hosts", false, "Print the hosts the pattern matches, or with -plan each run's hosts, and run nothing. With -json, a JSON array of names.")
 	c.CommandLine.IntVar(&o.forks, "forks", 10, "How many hosts to run on at once.")
-	c.CommandLine.StringVar(&o.batchSize, "batch-size", "", "Run on this many hosts at a time, or a percentage such as 20%, starting the next batch only once a batch is done.")
-	c.CommandLine.IntVar(&o.maxFailures, "max-failures", 0, "With -batch-size, how many hosts may fail before no more batches start.")
+	c.CommandLine.StringVar(&o.batchSize, "batch-size", "", "Run on this many hosts at a time, or a percentage of the hosts the pattern matches, such as 20%, starting the next batch only once a batch is done. A comma list, such as 1,5,50%, gives each batch's size in turn, and the last repeats.")
+	c.CommandLine.StringVar(&o.maxFailures, "max-failures", "", "With -batch-size, how many hosts may fail before no more batches start, or a percentage of the batch running, such as 20%, counting the hosts failed in batches before it. A batch whose every host fails stops the run either way.")
 	c.Run = func(command.Meta) int {
 		if err := checkRunFlags(o); err != nil {
 			fmt.Fprintln(os.Stderr, "Error: "+err.Error())
@@ -226,11 +227,15 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 	if n := len(slices.DeleteFunc([]string{o.module, o.task, o.plan}, func(s string) bool { return s == "" })); n > 1 {
 		return fail("give one of -m, -task and -plan")
 	}
-	if err := checkBatchSize(o.batchSize); err != nil {
-		return fail("%s", err)
+	if o.batchSize != "" {
+		if _, err := configs.ParseConn3xBatchSizes(o.batchSize); err != nil {
+			return fail("-batch-size: %s", err)
+		}
 	}
-	if o.maxFailures < 0 {
-		return fail("-max-failures can't be negative")
+	if o.maxFailures != "" {
+		if _, _, err := configs.ParseConn3xMaxFailures(o.maxFailures); err != nil {
+			return fail("-max-failures: %s", err)
+		}
 	}
 	pattern, err := hostpattern.Parse(o.pattern)
 	if err != nil {
@@ -460,41 +465,47 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 }
 
 // runOn runs a task, or a module with args, on hosts, o.forks at a time,
-// in batches with -batch-size. Once more hosts have failed than
-// -max-failures allows, no more batches start, and the hosts they'd have
-// had are skipped.
+// in batches with -batch-size. Once a batch stops the run, as apply's
+// batches stop (batchStop), no more batches start, and the hosts they'd
+// have had are skipped.
 func (o runOptions) runOn(ctx context.Context, hosts []*runHost, task *runTask, params cty.Value, typ string, args map[string]cty.Value) {
-	size := batchOf(o.batchSize, len(hosts))
-	failed := 0
-	for start := 0; start < len(hosts); start += size {
-		batch := hosts[start:min(start+size, len(hosts))]
-		if failed > o.maxFailures {
+	b := o.batch()
+	limit := "-max-failures " + cmp.Or(o.maxFailures, "0")
+	failed, why := 0, ""
+	rest := hosts
+	for i, size := range b.Of(len(hosts)) {
+		batch := rest[:size]
+		rest = rest[size:]
+		if why != "" {
 			for _, h := range batch {
-				h.status, h.message = "skipped", fmt.Sprintf("%d hosts failed, more than -max-failures %d", failed, o.maxFailures)
+				h.status, h.message = "skipped", why
 			}
 			continue
 		}
 		o.runBatch(ctx, batch, task, params, typ, args)
+		batchFailed := 0
 		for _, h := range batch {
 			if h.status == "failed" || h.status == "unreachable" {
-				failed++
+				batchFailed++
 			}
 		}
+		failed += batchFailed
+		why = batchStop(b, limit, i, len(batch), batchFailed, failed)
 	}
 }
 
-// batchOf is -batch-size as a number of hosts out of n: all of them when
-// it's unset, and at least one.
-func batchOf(size string, n int) int {
-	if size == "" {
-		return max(n, 1)
+// batch is -batch-size and -max-failures, which checkRunFlags has
+// checked, read as a circuit's batch_size and max_failures: one batch of
+// every host without -batch-size.
+func (o runOptions) batch() configs.Conn3xBatch {
+	b := configs.Conn3xBatch{Sizes: []configs.Conn3xBatchSize{{Percent: 100}}}
+	if o.batchSize != "" {
+		b.Sizes, _ = configs.ParseConn3xBatchSizes(o.batchSize)
 	}
-	if pct, ok := strings.CutSuffix(size, "%"); ok {
-		p, _ := strconv.Atoi(pct)
-		return max((n*p+99)/100, 1)
+	if o.maxFailures != "" {
+		b.MaxFailures, b.FailedPercent, _ = configs.ParseConn3xMaxFailures(o.maxFailures)
 	}
-	b, _ := strconv.Atoi(size)
-	return max(b, 1)
+	return b
 }
 
 func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTask, params cty.Value, typ string, args map[string]cty.Value) {
@@ -1025,20 +1036,6 @@ func proxyCommandOf(vars map[string]string) ([]string, error) {
 		}
 	}
 	return nil, nil
-}
-
-// checkBatchSize accepts what -batch-size takes: a whole number of hosts
-// from 1, or a percentage from 1% to 100%.
-func checkBatchSize(size string) error {
-	if size == "" {
-		return nil
-	}
-	pct, isPct := strings.CutSuffix(size, "%")
-	n, err := strconv.Atoi(pct)
-	if err != nil || n < 1 || (isPct && n > 100) {
-		return fmt.Errorf("-batch-size %q must be a number of hosts, such as 2, or a percentage, such as 20%%", size)
-	}
-	return nil
 }
 
 // taskParams reads -a's NAME=VALUE pairs for -task and -plan.

@@ -388,19 +388,7 @@ func (r *batchRun) rollOut(whole *batchPlan, ro rollout, named bool, later []str
 				failed = append(failed, batchFailed...)
 			}
 		}
-		// As Ansible does, after every batch, even one that went well: a
-		// batch whose every host failed stops the rollout whatever
-		// max_failures says, and a percentage is of the batch that ran,
-		// counting the hosts failed in batches before it.
-		var why string
-		switch {
-		case len(batchFailed) >= len(batch):
-			why = fmt.Sprintf("every host in batch %d failed", i+1)
-		case len(failed) > ro.FailuresOf(len(batch)) && ro.FailedPercent > 0:
-			why = fmt.Sprintf("%d %s failed, more than max_failures = %s of batch %d's %d %s", len(failed), plural(len(failed), "host", "hosts"), ro.limit, i+1, len(batch), plural(len(batch), "host", "hosts"))
-		case len(failed) > ro.FailuresOf(len(batch)):
-			why = fmt.Sprintf("%d %s failed, more than max_failures = %s", len(failed), plural(len(failed), "host", "hosts"), ro.limit)
-		}
+		why := batchStop(ro.Conn3xBatch, "max_failures = "+ro.limit, i, len(batch), len(batchFailed), len(failed))
 		if why != "" {
 			var notReached []string
 			for _, rest := range ro.batches[i+1:] {
@@ -936,4 +924,23 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// batchStop is why no more batches start after batch i, counting from 0,
+// of batch hosts, batchFailed of which failed, with failed failed so far,
+// or "" when the next may start. limit names max_failures for the message.
+// As Ansible does, after every batch, even one that went well: a batch
+// whose every host failed stops the rollout whatever max_failures says,
+// and a percentage is of the batch that ran, counting the hosts failed in
+// batches before it. conn3x run's batches stop by it too.
+func batchStop(b configs.Conn3xBatch, limit string, i, batch, batchFailed, failed int) string {
+	switch {
+	case batchFailed >= batch:
+		return fmt.Sprintf("every host in batch %d failed", i+1)
+	case failed > b.FailuresOf(batch) && b.FailedPercent > 0:
+		return fmt.Sprintf("%d %s failed, more than %s of batch %d's %d %s", failed, plural(failed, "host", "hosts"), limit, i+1, batch, plural(batch, "host", "hosts"))
+	case failed > b.FailuresOf(batch):
+		return fmt.Sprintf("%d %s failed, more than %s", failed, plural(failed, "host", "hosts"), limit)
+	}
+	return ""
 }

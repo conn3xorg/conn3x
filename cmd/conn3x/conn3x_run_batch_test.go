@@ -3,21 +3,34 @@
 
 package main
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
-func TestBatchSize(t *testing.T) {
+// -batch-size reads as a circuit's batch_size: a comma list gives each
+// batch's size in turn, the last repeats, and a percentage is of the
+// hosts the pattern matches (#1895).
+func TestRunBatches(t *testing.T) {
 	for _, c := range []struct {
 		size string
 		n    int
-		want int
-	}{{"", 7, 7}, {"", 0, 1}, {"2", 7, 2}, {"20%", 7, 2}, {"100%", 7, 7}, {"1%", 3, 1}} {
-		if got := batchOf(c.size, c.n); got != c.want {
-			t.Errorf("batchOf(%q, %d) = %d, want %d", c.size, c.n, got, c.want)
+		want []int
+	}{
+		{"1,5,50%", 1, []int{1}},
+		{"1,5,50%", 7, []int{1, 5, 1}},
+		{"1,5,50%", 20, []int{1, 5, 10, 4}},
+		{"", 7, []int{7}},
+		{"2", 7, []int{2, 2, 2, 1}},
+		{"20%", 7, []int{2, 2, 2, 1}},
+		{"1%", 3, []int{1, 1, 1}},
+	} {
+		if got := (runOptions{batchSize: c.size}).batch().Of(c.n); !slices.Equal(got, c.want) {
+			t.Errorf("-batch-size %q on %d hosts: got %v, want %v", c.size, c.n, got, c.want)
 		}
 	}
-	for _, bad := range []string{"0", "-1", "x", "0%", "101%", "2.5"} {
-		if checkBatchSize(bad) == nil {
-			t.Errorf("%q passed", bad)
-		}
+	b := (runOptions{maxFailures: "10%"}).batch()
+	if b.MaxFailures != 0 || b.FailedPercent != 10 {
+		t.Errorf("-max-failures 10%%: got %+v", b)
 	}
 }
