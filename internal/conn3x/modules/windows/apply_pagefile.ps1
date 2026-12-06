@@ -7,7 +7,8 @@ Import-Module CimCmdlets
 # new settings take effect at the next restart.
 if ($A.drive) {
   # Checked again right before the change: only a fixed disk gets a page file.
-  $d = Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DeviceID -eq "$($A.drive):" } | Select-Object -First 1
+  if ($A.drive -notmatch '^[A-Z]$') { throw "drive $($A.drive) isn't a letter" }
+  $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($A.drive):'" | Select-Object -First 1
   if (-not $d -or [long]$d.DriveType -ne 3) { throw "drive $($A.drive): isn't a fixed disk on this host" }
 }
 if ($null -ne $A.automatic) {

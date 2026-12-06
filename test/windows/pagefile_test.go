@@ -43,6 +43,7 @@ func TestPagefileFlow(t *testing.T) {
 	}
 	t.Logf("the runner's page file settings: %+v", orig)
 	t.Cleanup(func() {
+		t.Logf("%s: putting the settings back", time.Now().Format(time.TimeOnly))
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		settings := []map[string]any{}
@@ -66,6 +67,7 @@ func TestPagefileFlow(t *testing.T) {
 		}
 	}
 
+	t.Logf("%s: setting C: to %d-%d MB", time.Now().Format(time.TimeOnly), initial, maximum)
 	f.write(fmt.Sprintf(`step "pagefile" {
     windows_pagefile {
       drive        = "C"
@@ -88,6 +90,7 @@ func TestPagefileFlow(t *testing.T) {
 		t.Errorf("after apply: %+v", a)
 	}
 
+	t.Logf("%s: resizing by hand", time.Now().Format(time.TimeOnly))
 	// Resized by hand through CIM.
 	run(t, c, `Get-CimInstance Win32_PageFileSetting | Where-Object { $_.Name -like 'C:*' } | ForEach-Object { Set-CimInstance -InputObject $_ -Property @{ InitialSize = [uint32]1024; MaximumSize = [uint32]1024 } }`, nil)
 	f.expect(2, "drift")
@@ -98,9 +101,10 @@ func TestPagefileFlow(t *testing.T) {
 	}
 
 	// A drive the runner doesn't have is refused, and nothing changes.
+	used := run(t, c, `(Get-CimInstance Win32_LogicalDisk | ForEach-Object { $_.DeviceID }) -join ' '`, nil).Text
 	missing := ""
 	for l := 'Z'; l >= 'D' && missing == ""; l-- {
-		if a, err := windows.ReadPagefile(ctx, c, string(l)); err == nil && a.DriveType == -1 {
+		if !strings.Contains(strings.ToUpper(used), string(l)+":") {
 			missing = string(l)
 		}
 	}
@@ -111,6 +115,7 @@ func TestPagefileFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("%s: refusing missing drive %s:", time.Now().Format(time.TimeOnly), missing)
 	g := newFlow(t)
 	g.write(fmt.Sprintf(`step "pagefile" {
     windows_pagefile {

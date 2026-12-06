@@ -64,7 +64,11 @@ circuit "win" {
 
 func (f *flow) tool(args ...string) (string, int) {
 	f.t.Helper()
-	cmd := exec.Command(f.bin, args...)
+	// Bounded, so a hung run fails the test with its output rather than
+	// running into the job's time limit, which loses the log.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, f.bin, args...)
 	cmd.Dir = f.dir
 	out, err := cmd.CombinedOutput()
 	var ee *exec.ExitError
