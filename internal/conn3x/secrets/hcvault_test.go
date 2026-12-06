@@ -22,7 +22,29 @@ func noVault(context.Context, hcVaultKey) ([]byte, error) {
 }
 
 func vaultEntry(address, key, enc string) string {
-	return "        - vault_address: " + address + "\n          engine_path: transit\n          key_name: " + key + "\n          created_at: \"2026-12-06T12:00:00Z\"\n          enc: " + enc + "\n"
+	return vaultEntryAt(address, "transit", key, enc)
+}
+
+func vaultEntryAt(address, engine, key, enc string) string {
+	return "        - vault_address: " + address + "\n          engine_path: \"" + engine + "\"\n          key_name: \"" + key + "\"\n          created_at: \"2026-12-06T12:00:00Z\"\n          enc: " + enc + "\n"
+}
+
+// badVaultPaths are engine_path and key_name values that would take the
+// request path, which the client cleans, outside {engine}/decrypt/{key}.
+var badVaultPaths = []struct{ engine, key, field string }{
+	{"transit", "../../secret/x", "key_name"},
+	{"transit", "..", "key_name"},
+	{"transit", ".", "key_name"},
+	{"transit", "a/b", "key_name"},
+	{"transit", "", "key_name"},
+	{"transit", "k%2F..", "key_name"},
+	{"../sys", "sops-key", "engine_path"},
+	{"transit/../sys", "sops-key", "engine_path"},
+	{"/transit", "sops-key", "engine_path"},
+	{"transit/", "sops-key", "engine_path"},
+	{"teams//transit", "sops-key", "engine_path"},
+	{"", "sops-key", "engine_path"},
+	{"transit?x=1", "sops-key", "engine_path"},
 }
 
 // A file encrypted to a Vault transit key decrypts through Vault with the
@@ -70,6 +92,22 @@ func TestDecryptHCVault(t *testing.T) {
 		t.Errorf("azure_kv and hc_vault: %v, %v, calls %v", got, err, calls)
 	}
 
+	// A key_name or engine_path that isn't plain names never reaches Vault.
+	calls = nil
+	for _, b := range badVaultPaths {
+		_, err := Decrypt(sopsWith(t, "    hc_vault:\n"+vaultEntryAt(addr, b.engine, b.key, "vault:v1:secretblob"), false), nil)
+		want := "hc_vault " + addr + "/v1/" + b.engine + "/keys/" + b.key + ": its " + b.field + " must be"
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "plain name") || !strings.Contains(err.Error(), "'..'") || strings.Contains(err.Error(), "secretblob") {
+			t.Errorf("engine_path %q, key_name %q: want %q, got %v", b.engine, b.key, want, err)
+		}
+	}
+	if len(calls) != 0 {
+		t.Errorf("Vault was called for %v", calls)
+	}
+	if _, err := Decrypt(sopsWith(t, "    hc_vault:\n"+vaultEntryAt(addr, "teams/infra/transit", "good", "vault:v1:x"), false), nil); err != nil || len(calls) != 1 {
+		t.Errorf("nested engine_path: %v, calls %v", err, calls)
+	}
+
 	const id = "hc_vault " + addr + "/v1/transit/keys/"
 	for want, entry := range map[string]string{
 		id + "denied: Vault answered 403":             vaultEntry(addr, "denied", "vault:v1:secretblob"),
@@ -103,7 +141,7 @@ func TestVaultTransitDecrypt(t *testing.T) {
 			_, _ = w.Write([]byte(`{"errors":["permission denied"]}`))
 			return
 		}
-		if r.Method != http.MethodPut || r.URL.Path != "/v1/transit/decrypt/sops-key" || body.Ciphertext != ciphertext {
+		if r.Method != http.MethodPut || (r.URL.Path != "/v1/transit/decrypt/sops-key" && r.URL.Path != "/v1/teams/infra/transit/decrypt/sops-key") || body.Ciphertext != ciphertext {
 			t.Errorf("request %s %s %q", r.Method, r.URL.Path, body.Ciphertext)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -153,6 +191,20 @@ func TestVaultTransitDecrypt(t *testing.T) {
 	}
 
 	t.Setenv("VAULT_TOKEN", token)
+	if _, err := Decrypt(sopsWith(t, "    hc_vault:\n"+vaultEntryAt(srv.URL, "teams/infra/transit", "sops-key", ciphertext), false), nil); err != nil {
+		t.Errorf("nested engine_path: %v", err)
+	}
+	n := requests
+	for _, b := range badVaultPaths {
+		_, err := Decrypt(sopsWith(t, "    hc_vault:\n"+vaultEntryAt(srv.URL, b.engine, b.key, ciphertext), false), nil)
+		if err == nil || !strings.Contains(err.Error(), "its "+b.field+" must be") || strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "c2VjcmV0") {
+			t.Errorf("engine_path %q, key_name %q: %v", b.engine, b.key, err)
+		}
+	}
+	if requests != n {
+		t.Errorf("%d requests reached the server for bad paths", requests-n)
+	}
+
 	refused := func(name, want string) {
 		t.Helper()
 		n := requests

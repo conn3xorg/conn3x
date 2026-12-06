@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,6 +28,9 @@ type hcVaultKey struct {
 	Enc          string `yaml:"enc"`
 }
 
+// vaultName is what a key_name, or one segment of an engine_path, may be.
+var vaultName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
 // hcVaultDecrypt calls transit decrypt; tests stub it.
 var hcVaultDecrypt = vaultTransitDecrypt
 
@@ -36,6 +39,16 @@ var hcVaultDecrypt = vaultTransitDecrypt
 // or the token.
 func (k hcVaultKey) dataKey() ([]byte, error) {
 	id := fmt.Sprintf("hc_vault %s/v1/%s/keys/%s", k.VaultAddress, k.EnginePath, k.KeyName)
+	// Both come from the file and make up the request path, which the
+	// client cleans: a ".." would send the token's write somewhere else.
+	if !vaultName.MatchString(k.KeyName) || k.KeyName == "." || k.KeyName == ".." {
+		return nil, fmt.Errorf("%s: its key_name must be a plain name, letters, digits, '.', '_' and '-', with no '/' or '..'", id)
+	}
+	for _, seg := range strings.Split(k.EnginePath, "/") {
+		if !vaultName.MatchString(seg) || seg == "." || seg == ".." {
+			return nil, fmt.Errorf("%s: its engine_path must be plain names, letters, digits, '.', '_' and '-', joined by single '/', with no '..' or '/' at either end", id)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	key, err := hcVaultDecrypt(ctx, k)
@@ -48,7 +61,8 @@ func (k hcVaultKey) dataKey() ([]byte, error) {
 	return key, nil
 }
 
-// vaultTransitDecrypt decrypts as sops's hcvault does: the client reads
+// vaultTransitDecrypt, given an engine_path and key_name dataKey checked,
+// decrypts as sops's hcvault does: the client reads
 // VAULT_* (or BAO_*) settings from the environment, the file's
 // vault_address replaces VAULT_ADDR, vaultAllowed must allow it, the
 // token is VAULT_TOKEN or else ~/.vault-token, and enc, the
@@ -78,7 +92,7 @@ func vaultTransitDecrypt(ctx context.Context, k hcVaultKey) ([]byte, error) {
 		}
 		client.SetToken(strings.TrimSpace(string(raw)))
 	}
-	secret, err := client.Logical().WriteWithContext(ctx, path.Join(k.EnginePath, "decrypt", k.KeyName), map[string]any{"ciphertext": k.Enc})
+	secret, err := client.Logical().WriteWithContext(ctx, k.EnginePath+"/decrypt/"+k.KeyName, map[string]any{"ciphertext": k.Enc})
 	if err != nil {
 		var re *api.ResponseError
 		if errors.As(err, &re) {
