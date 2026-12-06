@@ -36,6 +36,8 @@ step "no_blank_password_logons" {
 
 **Sections and keys.** The step covers what `secedit /export /cfg policy.inf /areas SECURITYPOLICY` writes, such as `[System Access]`, `[Event Audit]` and `[Registry Values]`. Run that command on the host to see the names. They're the same English names on every Windows language. A section the export doesn't have fails the plan and lists the ones it does. A key the section doesn't list yet, such as a security option nobody set, shows as out of sync, and apply sets it. If the key still isn't there afterwards, Windows doesn't know it, and apply fails.
 
+**`[Event Audit]` and advanced audit policy.** The `[Event Audit]` keys are Windows' legacy audit categories. Once any advanced audit subcategory is set, as [`windows_audit_policy`](/modules/windows_audit_policy) does, Windows ignores them, because "Audit: Force audit policy subcategory settings to override audit policy category settings" (`SCENoApplyLegacyAuditPolicy`) is on by default. A step can then show `[Event Audit]` as applied while it has no effect. Use `windows_audit_policy` for auditing instead.
+
 `Privilege Rights` is refused: user rights belong to `windows_user_right`, which sets them by SID through LSA. Ansible gives the same advice.
 
 **Values.** Write the value as `secedit` prints it:
