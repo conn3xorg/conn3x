@@ -221,6 +221,26 @@ container, in about five.
 - **Leaves nothing on your servers.** No Python, no agent. Conn3x connects over SSH,
   checks the host key every time, and runs plain shell commands, as root or through sudo.
 
+## Use with pre-commit
+
+If your team uses [pre-commit](https://pre-commit.com), it can run `conn3x fmt` and `conn3x lint`
+before each commit. The hooks use the `conn3x` on your `PATH`, so [install Conn3x](#install) first.
+Add this to `.pre-commit-config.yaml`, with `rev` set to a release tag that includes the hooks, then
+run `pre-commit install`:
+
+```yaml
+repos:
+  - repo: https://github.com/conn3xorg/conn3x
+    rev: vX.Y.Z # a release that includes .pre-commit-hooks.yaml
+    hooks:
+      - id: conn3x-fmt
+      - id: conn3x-lint
+```
+
+`conn3x-fmt` rewrites the staged files it formats, and pre-commit then fails the commit so you can
+stage the result. `conn3x-lint` runs from the repository root whenever a matching file is staged, and
+fails on errors.
+
 ## How it compares
 
 | | Terraform or OpenTofu, plus Ansible | Conn3x |

@@ -51,7 +51,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-    name: windows-host (${{ matrix.os }})
+        # The tests are split across two jobs per version: one job ran
+        # 43-46 minutes on windows-2025 against the 50-minute limit.
+        shard: [0, 1]
+    name: windows-host (${{ matrix.os }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
@@ -106,6 +109,7 @@ jobs:
         shell: pwsh
         env:
           COVER: ${{ inputs.cover }}
+          SHARD: ${{ matrix.shard }}
         run: |
           $flags = @()
           $cargs = @()
@@ -113,16 +117,21 @@ jobs:
             $flags = '-cover', '-coverpkg=./internal/conn3x/...,./cmd/conn3x/...'
             $cargs = '-args', "-test.gocoverdir=$env:GOCOVERDIR"
           }
-          go test -tags windowshost -count=1 -timeout 45m -v @flags ./test/windows/ @cargs 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\windows-test.log"
+          # Every other test, in name order, goes to this shard.
+          $all = @(go test -tags windowshost -list '.' ./test/windows/ | Where-Object { $_ -match '^Test' } | Sort-Object)
+          if ($LASTEXITCODE -or $all.Count -eq 0) { Write-Error 'no tests listed'; exit 1 }
+          $mine = @(for ($i = [int]$env:SHARD; $i -lt $all.Count; $i += 2) { $all[$i] })
+          Write-Output "shard $env:SHARD of 2: $($mine -join ' ')"
+          go test -tags windowshost -count=1 -timeout 45m -v -run "^($($mine -join '|'))`$" @flags ./test/windows/ @cargs 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\windows-test.log"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # A missing variable would only skip it, and a skip looks like a pass.
-          if (-not (Select-String -LiteralPath "$env:RUNNER_TEMP\windows-test.log" -SimpleMatch -Quiet -- '--- PASS: TestPlanAndApply')) {
+          if ($mine -contains 'TestPlanAndApply' -and -not (Select-String -LiteralPath "$env:RUNNER_TEMP\windows-test.log" -SimpleMatch -Quiet -- '--- PASS: TestPlanAndApply')) {
             Write-Error 'TestPlanAndApply did not run'
             exit 1
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.cover
         with:
-          name: covdata-windows-${{ matrix.os }}
+          name: covdata-windows-${{ matrix.os }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/covdata
           retention-days: 3
