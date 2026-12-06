@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	batchSizeHelp   = `Roll the batched circuit out this many hosts at a time, or this percentage of the hosts that change, such as "20%". Overrides the circuit's batch_size for this run.`
+	batchSizeHelp   = `Roll the batched circuit out this many hosts at a time, or this percentage of the hosts that change, such as "20%". A comma list, such as 1,5,50%, gives each batch's size in turn, and the last repeats. Overrides the circuit's batch_size for this run.`
 	maxFailuresHelp = `How many hosts may fail before no more batches start, or what percentage of the hosts that change, such as "20%". Overrides the circuit's max_failures for this run.`
 
 	// batchCircuitEnv narrows a batch's -limit to the circuit rolling out
@@ -127,11 +127,9 @@ func batchesFor(batches []configs.Conn3xBatch, size, maxFailures string) ([]conf
 	for i := range out {
 		if size != "" {
 			var err error
-			var one configs.Conn3xBatchSize
-			if one.Size, one.Percent, err = configs.ParseConn3xBatchSize(size); err != nil {
+			if out[i].Sizes, err = configs.ParseConn3xBatchSizes(size); err != nil {
 				return nil, fmt.Errorf("-batch-size: %s", err)
 			}
-			out[i].Sizes = []configs.Conn3xBatchSize{one}
 		}
 		if maxFailures != "" {
 			var err error

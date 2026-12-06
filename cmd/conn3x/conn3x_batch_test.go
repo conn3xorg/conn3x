@@ -116,6 +116,13 @@ func TestBatchesFor(t *testing.T) {
 	if bs, _ := batchesFor(two, "", ""); !reflect.DeepEqual(bs, two) {
 		t.Errorf("no flags changed them: %+v", bs)
 	}
+	// A comma list gives each batch's size in turn.
+	if bs, err := batchesFor(two, "1, 5,50%", ""); err != nil || !reflect.DeepEqual(bs[0].Sizes, []configs.Conn3xBatchSize{{Size: 1}, {Size: 5}, {Percent: 50}}) {
+		t.Errorf("-batch-size=1,5,50%%: got %+v, %v", bs, err)
+	}
+	if _, err := batchesFor(two, "1,,5", ""); err == nil || !strings.Contains(err.Error(), "item 2") {
+		t.Errorf("-batch-size=1,,5: got %v", err)
+	}
 	if _, err := batchesFor(two, "0", ""); err == nil {
 		t.Error("-batch-size=0 should be refused")
 	}

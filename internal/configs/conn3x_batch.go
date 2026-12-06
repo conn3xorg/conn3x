@@ -96,6 +96,26 @@ func ParseConn3xBatchSize(s string) (size, percent int, err error) {
 	return size, 0, nil
 }
 
+// ParseConn3xBatchSizes reads batch sizes written as text, such as
+// -batch-size=1,5,50%: one size, or several separated by commas, each
+// read by ParseConn3xBatchSize.
+func ParseConn3xBatchSizes(s string) ([]Conn3xBatchSize, error) {
+	items := strings.Split(s, ",")
+	sizes := make([]Conn3xBatchSize, 0, len(items))
+	for i, item := range items {
+		var size Conn3xBatchSize
+		var err error
+		if size.Size, size.Percent, err = ParseConn3xBatchSize(strings.TrimSpace(item)); err != nil {
+			if len(items) == 1 {
+				return nil, err
+			}
+			return nil, fmt.Errorf("item %d: %w", i+1, err)
+		}
+		sizes = append(sizes, size)
+	}
+	return sizes, nil
+}
+
 // circuitBatch reads a circuit's batch_size and max_failures. They're
 // constants, since apply reads them before anything is evaluated.
 func circuitBatch(name string, content *hcl.BodyContent, perHost bool) (*Conn3xBatch, hcl.Diagnostics) {
