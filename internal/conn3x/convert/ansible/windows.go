@@ -782,6 +782,39 @@ func winChocolateyModule(in *input) ([]step, string) {
 	return steps, ""
 }
 
+// winAuditPolicyModule converts win_audit_policy_system with a subcategory.
+// Its audit_type is the whole setting: success or failure missing from the
+// list turns that auditing off, and none only adds nothing.
+func winAuditPolicyModule(in *input) ([]step, string) {
+	if in.has("category") {
+		return nil, "sets every subcategory in category " + in.str("category") + "; give each one its own windows_audit_policy step"
+	}
+	if !in.has("subcategory") {
+		return nil, "has no subcategory"
+	}
+	types := in.list("audit_type")
+	if len(types) == 0 {
+		return nil, "has no audit_type"
+	}
+	var success, failure bool
+	for _, t := range types {
+		switch t {
+		case "success":
+			success = true
+		case "failure":
+			failure = true
+		case "none":
+		default:
+			return nil, fmt.Sprintf("audit_type %q isn't success, failure or none", t)
+		}
+	}
+	return one("windows_audit_policy", []attr{
+		s("subcategory", in.str("subcategory")),
+		{key: "success", val: cty.BoolVal(success)},
+		{key: "failure", val: cty.BoolVal(failure)},
+	})
+}
+
 var firewallRuleID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,127}$`)
 
 // winFirewallModule converts community.windows.win_firewall, with a step

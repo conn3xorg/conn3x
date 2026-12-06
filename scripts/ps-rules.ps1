@@ -213,6 +213,13 @@ foreach ($file in $Files) {
               $rest[1] -is [Management.Automation.Language.StringConstantExpressionAst] -and ($rest[1].Value -replace "`r", '') -ceq ($lsaReadType -replace "`r", '')
             if (-not $ok) { Report $file $a 'a read script may use Add-Type only in read_user_right.ps1, as -TypeDefinition with the type pinned in ps-rules.ps1' }
           }
+          elseif ($name -eq 'auditpol.exe') {
+            # read_audit_policy.ps1 reads one subcategory: /get, never /set, /clear, /remove or /restore.
+            $rest = @($a.CommandElements | Select-Object -Skip 1)
+            if ($rest.Count -lt 1 -or $rest[0].Extent.Text -cne '/get' -or @($rest | Where-Object { $_.Extent.Text -match '^/(set|clear|remove|restore|backup)' }).Count) {
+              Report $file $a 'a read script may run auditpol.exe only with /get'
+            }
+          }
           elseif ($name -eq 'New-Object') {
             # Only Windows Update's session, whose searcher reads and changes nothing.
             $parts = @($a.CommandElements | Select-Object -Skip 1 | ForEach-Object { $_.Extent.Text })

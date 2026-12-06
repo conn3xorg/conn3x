@@ -281,6 +281,10 @@ func TestStepImportSyncedModules(t *testing.T) {
       name       = "SeServiceLogonRight"
       principals = [".\\svc_app"]
     }`,
+		"conn3x_windows_audit_policy": `windows_audit_policy {
+      subcategory = "Logon"
+      failure     = true
+    }`,
 	} {
 		mod, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": importCircuit("step \"s\" {\n    import = true\n    " + step + "\n  }")})
 		if diags.HasErrors() {
