@@ -360,7 +360,8 @@ jobs:
         run: |
           d=$RUNNER_TEMP/covdata
           shards=$(find "$d/e2e" -mindepth 1 -maxdepth 1 -type d | wc -l)
-          [ "$shards" -eq 10 ] || { echo "found $shards runs' coverage, want 10: 8 e2e shards and 2 Windows" >&2; exit 1; }
+          # 8 e2e shards, plus windows.yml's matrix: 2 versions x 2 shards.
+          [ "$shards" -eq 12 ] || { echo "found $shards runs' coverage, want 12: 8 e2e shards and 4 Windows" >&2; exit 1; }
           mkdir -p "$d/merged"
           go tool covdata merge -i="$({ echo "$d/unit"; find "$d/e2e" -mindepth 1 -maxdepth 1 -type d; } | paste -sd, -)" -o="$d/merged"
           go tool covdata textfmt -i="$d/merged" -o=coverage.out
