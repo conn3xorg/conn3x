@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -49,8 +50,8 @@ func (k hcVaultKey) dataKey() ([]byte, error) {
 
 // vaultTransitDecrypt decrypts as sops's hcvault does: the client reads
 // VAULT_* (or BAO_*) settings from the environment, the file's
-// vault_address replaces VAULT_ADDR, SOPS_HC_VAULT_ALLOWLIST must allow
-// it, the token is VAULT_TOKEN or else ~/.vault-token, and enc, the
+// vault_address replaces VAULT_ADDR, vaultAllowed must allow it, the
+// token is VAULT_TOKEN or else ~/.vault-token, and enc, the
 // transit ciphertext as Vault wrote it, goes to {engine_path}/decrypt/
 // {key_name}. The plaintext comes back base64.
 func vaultTransitDecrypt(ctx context.Context, k hcVaultKey) ([]byte, error) {
@@ -99,13 +100,26 @@ func vaultTransitDecrypt(ctx context.Context, k hcVaultKey) ([]byte, error) {
 	return key, nil
 }
 
-// vaultAllowed is sops's SOPS_HC_VAULT_ALLOWLIST check: unset or "all"
+// vaultAllowed decides whether the token may go to address, the file's own
+// vault_address. With SOPS_HC_VAULT_ALLOWLIST set it's sops's check: "all"
 // allows any address, "none" allows none, and otherwise the address must
 // start with one of the comma-separated prefixes, each ending in a slash.
+// Unset, sops allows any address; Conn3x allows only the server VAULT_ADDR
+// (or BAO_ADDR) names, so a file in a pull request can't send a CI run's
+// token to a server of its choosing.
 func vaultAllowed(address string) error {
 	list := os.Getenv("SOPS_HC_VAULT_ALLOWLIST")
 	switch list {
-	case "", "all":
+	case "":
+		addr := api.ReadBaoVariable(api.EnvVaultAddress)
+		if addr == "" {
+			return fmt.Errorf("Conn3x sends your Vault token only to the server VAULT_ADDR names: set VAULT_ADDR to %s, or list it in SOPS_HC_VAULT_ALLOWLIST", address)
+		}
+		if !sameServer(address, addr) {
+			return fmt.Errorf("it isn't the server VAULT_ADDR names, and Conn3x sends your Vault token only there: set VAULT_ADDR to %s, or list it in SOPS_HC_VAULT_ALLOWLIST", address)
+		}
+		return nil
+	case "all":
 		return nil
 	case "none":
 		return fmt.Errorf("SOPS_HC_VAULT_ALLOWLIST doesn't allow %s", address)
@@ -123,4 +137,24 @@ func vaultAllowed(address string) error {
 		}
 	}
 	return fmt.Errorf("SOPS_HC_VAULT_ALLOWLIST doesn't allow %s", address)
+}
+
+// sameServer says whether two Vault addresses have the same scheme and
+// host:port, a missing port being the scheme's default.
+func sameServer(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil || ua.Host == "" {
+		return false
+	}
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "http") {
+			return "80"
+		}
+		return "443"
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Hostname(), ub.Hostname()) && port(ua) == port(ub)
 }

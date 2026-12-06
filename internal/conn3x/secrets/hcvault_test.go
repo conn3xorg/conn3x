@@ -86,8 +86,9 @@ func TestDecryptHCVault(t *testing.T) {
 // VAULT_CACERT as the client library reads it: the token goes in the
 // X-Vault-Token header, from VAULT_TOKEN or else ~/.vault-token; the path
 // is /v1/{engine_path}/decrypt/{key_name}; enc goes as the ciphertext; a
-// 403 names the key and neither the token nor the ciphertext; and
-// SOPS_HC_VAULT_ALLOWLIST stops a request before it's sent.
+// 403 names the key and neither the token nor the ciphertext; and a
+// server that isn't VAULT_ADDR's, or that SOPS_HC_VAULT_ALLOWLIST doesn't
+// list when it's set, gets no request.
 func TestVaultTransitDecrypt(t *testing.T) {
 	key := realKey(t)
 	const token, ciphertext = "s.test-token", "vault:v1:c2VjcmV0YmxvYg=="
@@ -117,12 +118,13 @@ func TestVaultTransitDecrypt(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The client prefers a BAO_ variable, even an empty one, to its VAULT_ twin.
-	for _, v := range []string{"BAO_TOKEN", "BAO_CACERT", "BAO_AGENT_ADDR", "VAULT_AGENT_ADDR", "SOPS_HC_VAULT_ALLOWLIST"} {
+	for _, v := range []string{"BAO_TOKEN", "BAO_CACERT", "BAO_AGENT_ADDR", "VAULT_AGENT_ADDR", "BAO_ADDR", "SOPS_HC_VAULT_ALLOWLIST"} {
 		t.Setenv(v, "")
 		os.Unsetenv(v)
 	}
 	t.Setenv("VAULT_CACERT", ca)
 	t.Setenv("VAULT_TOKEN", token)
+	t.Setenv("VAULT_ADDR", srv.URL+"/") // the same server, written differently
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
 	t.Cleanup(func() { hcVaultDecrypt = noVault })
@@ -150,19 +152,35 @@ func TestVaultTransitDecrypt(t *testing.T) {
 		t.Errorf("want %q, got %v", want, err)
 	}
 
-	n := requests
-	t.Setenv("SOPS_HC_VAULT_ALLOWLIST", "https://vault.example/, https://other.example")
-	if _, err := Decrypt(file(), nil); err == nil || !strings.Contains(err.Error(), "SOPS_HC_VAULT_ALLOWLIST doesn't allow "+srv.URL) || requests != n {
-		t.Errorf("allowlist: %v, %d requests", err, requests-n)
-	}
-	t.Setenv("SOPS_HC_VAULT_ALLOWLIST", "https://other.example,"+srv.URL)
 	t.Setenv("VAULT_TOKEN", token)
-	if _, err := Decrypt(file(), nil); err != nil {
-		t.Errorf("allowed: %v", err)
+	refused := func(name, want string) {
+		t.Helper()
+		n := requests
+		_, err := Decrypt(file(), nil)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), token) || requests != n {
+			t.Errorf("%s: %v, %d requests", name, err, requests-n)
+		}
+	}
+	t.Setenv("VAULT_ADDR", "https://vault.example:8200")
+	refused("another VAULT_ADDR", "isn't the server VAULT_ADDR names, and Conn3x sends your Vault token only there: set VAULT_ADDR to "+srv.URL)
+	t.Setenv("VAULT_ADDR", "")
+	refused("no VAULT_ADDR", "Conn3x sends your Vault token only to the server VAULT_ADDR names: set VAULT_ADDR to "+srv.URL+", or list it in SOPS_HC_VAULT_ALLOWLIST")
+
+	t.Setenv("VAULT_ADDR", "https://vault.example:8200")
+	t.Setenv("SOPS_HC_VAULT_ALLOWLIST", "https://vault.example/, https://other.example")
+	refused("not listed", "SOPS_HC_VAULT_ALLOWLIST doesn't allow "+srv.URL)
+	for _, list := range []string{"all", "https://other.example," + srv.URL} {
+		t.Setenv("SOPS_HC_VAULT_ALLOWLIST", list)
+		if _, err := Decrypt(file(), nil); err != nil {
+			t.Errorf("SOPS_HC_VAULT_ALLOWLIST=%s: %v", list, err)
+		}
 	}
 }
 
 func TestVaultAllowed(t *testing.T) {
+	t.Setenv("BAO_ADDR", "")
+	os.Unsetenv("BAO_ADDR")
+	t.Setenv("VAULT_ADDR", "https://vault.example:443/")
 	for list, ok := range map[string]bool{
 		"":                          true,
 		"all":                       true,
@@ -178,6 +196,25 @@ func TestVaultAllowed(t *testing.T) {
 			t.Errorf("%q: %v", list, err)
 		}
 	}
+	// Unset, only VAULT_ADDR's (or BAO_ADDR's) scheme and host:port pass.
+	t.Setenv("SOPS_HC_VAULT_ALLOWLIST", "")
+	for addr, ok := range map[string]bool{
+		"https://VAULT.example":        true,
+		"https://vault.example:443/v1": true,
+		"http://vault.example":         false,
+		"https://vault.example:8200":   false,
+		"https://vault.example.com":    false,
+		"vault.example":                false,
+	} {
+		if err := vaultAllowed(addr); (err == nil) != ok {
+			t.Errorf("VAULT_ADDR set, %q: %v", addr, err)
+		}
+	}
+	t.Setenv("BAO_ADDR", "https://bao.example")
+	if vaultAllowed("https://bao.example") != nil || vaultAllowed("https://vault.example") == nil {
+		t.Error("BAO_ADDR comes before VAULT_ADDR, as the client reads them")
+	}
+
 	t.Setenv("SOPS_HC_VAULT_ALLOWLIST", "https://a/,,https://b/")
 	if err := vaultAllowed("https://c"); err == nil || !strings.Contains(err.Error(), "entry 2 is empty") {
 		t.Errorf("empty entry: %v", err)

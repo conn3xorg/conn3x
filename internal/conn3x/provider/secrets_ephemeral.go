@@ -20,7 +20,7 @@ const secretsType = "conn3x_secrets"
 
 func secretsSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "The values of a SOPS file encrypted with age, an AWS KMS key, a Google Cloud KMS key, an Azure Key Vault key or a Vault or OpenBao transit key, read on the machine running Conn3x and kept out of state and plan files.",
+		Description: "The values of a SOPS file encrypted with age, an AWS KMS key, a Google Cloud KMS key, an Azure Key Vault key or a Vault or OpenBao transit key, read on the machine running Conn3x and kept out of state and plan files. Unlike sops, Conn3x sends a Vault token only to the server VAULT_ADDR names unless SOPS_HC_VAULT_ALLOWLIST is set, so a SOPS file in a pull request can't send a CI run's token to a server of its choosing.",
 		Attributes: map[string]*configschema.Attribute{
 			"file":   {Type: cty.String, Required: true, Description: "The SOPS file, YAML or JSON. A relative path is relative to where conn3x runs; start it with path.module to make it relative to the configuration."},
 			"values": {Type: cty.Map(cty.String), Computed: true, Sensitive: true, Description: "The decrypted values, by key: top-level keys as written, nested ones joined with dots, such as db.password, and list items by index, such as hosts.0."},
