@@ -5,11 +5,15 @@ package salt
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 const fixtures = "testdata/tree"
@@ -129,7 +133,8 @@ func TestConvertModules(t *testing.T) {
 			"/opt/tools/bin (file.directory): Set mode if this directory",
 		}},
 		{"file.absent", 2, []string{
-			"# Salt: file/absent.sls line 1, /etc/app/legacy.conf, file.absent\n  # TODO(convert): Salt removes whatever is at the path, even a directory and everything in it.",
+			"  # TODO(convert): Note 1, for /etc/app/legacy.conf (file/absent.sls line 1) and old-cache (file/absent.sls line 5):\n  # Salt removes whatever is at the path, even a directory and everything in it.",
+			"# Salt: file/absent.sls line 1, /etc/app/legacy.conf, file.absent\n  # TODO(convert): See note 1 at the top of the circuit.\n  step",
 			"step \"etc_app_legacy_conf\" {\n    file {\n      path  = \"/etc/app/legacy.conf\"\n      state = \"absent\"\n    }\n  }",
 			"step \"old_cache\" {\n    file {\n      path  = \"/var/cache/app/old\"\n      state = \"absent\"\n    }\n  }",
 		}, []string{
@@ -218,7 +223,7 @@ func TestConvertModules(t *testing.T) {
 			var notes []string
 			for _, n := range res.Notes {
 				notes = append(notes, n.Task+": "+n.Reason)
-				if !strings.Contains(got, "# TODO(convert): "+n.Reason) {
+				if !strings.Contains(got, "# TODO(convert): "+n.Reason) && !sharedNote(got, n) {
 					t.Errorf("note %q isn't in the output", n.Reason)
 				}
 			}
@@ -235,6 +240,18 @@ func TestConvertModules(t *testing.T) {
 			}
 		})
 	}
+}
+
+// sharedNote says whether n is a note at the top of the circuit that names
+// n's state, and the state's own TODO(convert) line points to it.
+func sharedNote(hcl string, n convert.Issue) bool {
+	m := regexp.MustCompile(`# TODO\(convert\): Note (\d+), for (.*):\n  # ` + regexp.QuoteMeta(n.Reason) + "\n").FindStringSubmatch(hcl)
+	if m == nil || !strings.Contains(m[2], fmt.Sprintf("(%s line %d)", n.File, n.Line)) {
+		return false
+	}
+	_, after, _ := strings.Cut(hcl, fmt.Sprintf("# Salt: %s line %d, ", n.File, n.Line))
+	head, _, _ := strings.Cut(after, "{")
+	return strings.Contains(head, "# TODO(convert): See note "+m[1]+" at the top of the circuit.\n")
 }
 
 // Each reason a state, or a whole file, stays for review.

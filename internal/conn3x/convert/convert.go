@@ -46,6 +46,9 @@ type Result struct {
 	Variables []string
 	// Unit is what the summary counts, such as state; task when empty.
 	Unit string
+	// NotesOnce lists a note on several steps once, with the steps under
+	// it, as the circuit writes it once.
+	NotesOnce bool
 }
 
 // Report says what converted and lists what's left, returning the exit code.
@@ -76,12 +79,36 @@ func Report(res Result, stderr io.Writer, files bool) int {
 		code = 3
 	}
 	if len(res.Notes) > 0 {
-		notes := "notes on converted steps"
-		if len(res.Notes) == 1 {
-			notes = "note on a converted step"
+		var order []any
+		on := map[any][]Issue{}
+		for i, n := range res.Notes {
+			var key any = i
+			if res.NotesOnce {
+				key = n.Reason
+			}
+			if on[key] == nil {
+				order = append(order, key)
+			}
+			on[key] = append(on[key], n)
 		}
-		fmt.Fprintf(stderr, "%d %s to act on once, also marked TODO(convert):\n", len(res.Notes), notes)
-		listIssues(stderr, res.Notes, files, unit)
+		notes := "notes on converted steps"
+		if len(order) == 1 {
+			notes = "note on a converted step"
+			if len(res.Notes) > 1 {
+				notes = "note on converted steps"
+			}
+		}
+		fmt.Fprintf(stderr, "%d %s to act on once, also marked TODO(convert):\n", len(order), notes)
+		for _, r := range order {
+			if steps := on[r]; len(steps) == 1 {
+				listIssues(stderr, steps, files, unit)
+			} else {
+				fmt.Fprintf(stderr, "  On %d %ss: %s\n", len(steps), unit, printable(steps[0].Reason))
+				for _, n := range steps {
+					fmt.Fprintf(stderr, "    %s\n", where(n, files, unit))
+				}
+			}
+		}
 	}
 	return code
 }
@@ -103,19 +130,23 @@ func printable(s string) string {
 
 func listIssues(stderr io.Writer, issues []Issue, files bool, unit string) {
 	for _, r := range issues {
-		name := printable(r.Task)
-		r.File, r.Reason = printable(r.File), printable(r.Reason)
-		if name == "" {
-			name = "(unnamed " + unit + ")"
-		}
-		switch {
-		case files && r.Line > 0:
-			fmt.Fprintf(stderr, "  %s line %d, %s: %s\n", r.File, r.Line, name, r.Reason)
-		case files:
-			fmt.Fprintf(stderr, "  %s, %s: %s\n", r.File, name, r.Reason)
-		default:
-			fmt.Fprintf(stderr, "  line %d, %s: %s\n", r.Line, name, r.Reason)
-		}
+		fmt.Fprintf(stderr, "  %s: %s\n", where(r, files, unit), printable(r.Reason))
+	}
+}
+
+// where names the step an issue is on, and where it is.
+func where(r Issue, files bool, unit string) string {
+	name := printable(r.Task)
+	if name == "" {
+		name = "(unnamed " + unit + ")"
+	}
+	switch {
+	case files && r.Line > 0:
+		return fmt.Sprintf("%s line %d, %s", printable(r.File), r.Line, name)
+	case files:
+		return fmt.Sprintf("%s, %s", printable(r.File), name)
+	default:
+		return fmt.Sprintf("line %d, %s", r.Line, name)
 	}
 }
 

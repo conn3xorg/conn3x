@@ -113,7 +113,7 @@ func load(dir, sls string) (*tree, error) {
 	if _, _, err := find(dir, sls); err != nil {
 		return nil, err
 	}
-	t := &tree{dir: dir, byID: map[string]*ident{}, rendered: map[string]bool{}, cronFiles: map[string]bool{}, tmpls: map[string][]byte{}, iorder: 10000, res: convert.Result{Unit: "state"}}
+	t := &tree{dir: dir, byID: map[string]*ident{}, rendered: map[string]bool{}, cronFiles: map[string]bool{}, tmpls: map[string][]byte{}, iorder: 10000, res: convert.Result{Unit: "state", NotesOnce: true}}
 	t.high = t.render(sls)
 	for _, e := range t.extends {
 		t.extend(e)
@@ -1215,6 +1215,29 @@ func (t *tree) write(sls string, chunks []*chunk) {
 		cb.AppendNewline()
 		convert.Comment(cb, h)
 	}
+	// A note on more than one state is written once, here, naming each
+	// state, and the states' own TODO(convert) lines point to it.
+	var order []string
+	on := map[string][]string{}
+	for _, d := range decls {
+		if outs[d].why != "" {
+			continue
+		}
+		for _, n := range outs[d].s.notes {
+			if on[n] == nil {
+				order = append(order, n)
+			}
+			on[n] = append(on[n], fmt.Sprintf("%s (%s line %d)", d.id, d.file, d.line))
+		}
+	}
+	shared := map[string]int{}
+	for _, n := range order {
+		if states := on[n]; len(states) > 1 {
+			shared[n] = len(shared) + 1
+			cb.AppendNewline()
+			convert.Comment(cb, fmt.Sprintf("TODO(convert): Note %d, for %s and %s:\n%s", shared[n], strings.Join(states[:len(states)-1], ", "), states[len(states)-1], n))
+		}
+	}
 
 	for _, d := range decls {
 		o := outs[d]
@@ -1235,7 +1258,11 @@ func (t *tree) write(sls string, chunks []*chunk) {
 		}
 		convert.Comment(cb, fmt.Sprintf("Salt: %s line %d, %s, %s.%s", d.file, d.line, d.id, d.mod, d.fun))
 		for _, n := range s.notes {
-			convert.Comment(cb, "TODO(convert): "+n)
+			if i, ok := shared[n]; ok {
+				convert.Comment(cb, fmt.Sprintf("TODO(convert): See note %d at the top of the circuit.", i))
+			} else {
+				convert.Comment(cb, "TODO(convert): "+n)
+			}
 			t.res.Notes = append(t.res.Notes, convert.Issue{Task: task, File: d.file, Line: d.line, Reason: n})
 		}
 		for i, st := range append([]step{s}, s.extra...) {
