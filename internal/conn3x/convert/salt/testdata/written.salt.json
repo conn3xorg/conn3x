@@ -1,0 +1,53 @@
+{
+ "/tmp/conn3x-salt-written/etc": [
+  "directory",
+  "0755"
+ ],
+ "/tmp/conn3x-salt-written/etc/crlf": [
+  "file",
+  "0640",
+  "c3f9c8c283a2b1f2f1896f27a01cbe3cddc0c9d93f752e4639035a0f5b36f6e8"
+ ],
+ "/tmp/conn3x-salt-written/etc/empty": [
+  "file",
+  "0644",
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ ],
+ "/tmp/conn3x-salt-written/etc/list": [
+  "file",
+  "0600",
+  "880553fca8fcea94e325ee2cfb48e5a985cc797f39a14cc6d3cedecfeb2ae4d2"
+ ],
+ "/tmp/conn3x-salt-written/etc/motd": [
+  "file",
+  "0644",
+  "906b7596d610afe6422d9cf1d4cf6894061c92d3233ff3328b1700fd966d5a2a"
+ ],
+ "/tmp/conn3x-salt-written/etc/raw": [
+  "file",
+  "0644",
+  "aba1f94ff2315a01713c4c8088421c675f42bd7d0b19bdec1a721c0e12b7eae3"
+ ],
+ "/tmp/conn3x-salt-written/etc/setgid": [
+  "file",
+  "2755",
+  "e0947ce357ca1cdf6cce7c3a71b4d24601b06e31ce2a577d76249f03caf11a9a"
+ ],
+ "/tmp/conn3x-salt-written/etc/trimmed": [
+  "file",
+  "0600",
+  "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+ ],
+ "/tmp/conn3x-salt-written/var": [
+  "directory",
+  "0750"
+ ],
+ "/tmp/conn3x-salt-written/var/owned": [
+  "directory",
+  "0755"
+ ],
+ "/tmp/conn3x-salt-written/var/shared": [
+  "directory",
+  "2775"
+ ]
+}

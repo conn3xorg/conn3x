@@ -39,8 +39,8 @@ guarded:
     - unless: test -x /usr/bin/zsh
 
 /etc/motd:
-  file.managed:
-    - contents: hello
+  file.symlink:
+    - target: /etc/issue
 
 pinned-pkgs:
   pkg.installed:

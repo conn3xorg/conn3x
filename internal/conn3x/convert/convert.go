@@ -37,7 +37,9 @@ type Result struct {
 	// Files is a converted role: each file of the circuit directory, by its
 	// path in it. HCL is empty then. For a playbook converted with
 	// Options.Roles, it holds the circuit directory of each role the
-	// playbook runs, by its path beside the playbook's own file.
+	// playbook runs, by its path beside the playbook's own file. For Salt
+	// states, the files the circuit reads from files/, by their path beside
+	// it.
 	Files map[string][]byte
 	// Variables are what a converted role's circuit takes besides its hosts
 	// and login.

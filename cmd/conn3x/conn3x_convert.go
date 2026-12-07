@@ -60,7 +60,9 @@ Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 		Short: "Convert Salt states into a circuit",
 		Long: `Translates the states one SLS runs that Conn3x can show mean the same thing into circuit steps, in the order Salt runs them, and keeps every other state, commented out with a TODO(convert) line saying why, for you to finish.
 
-STATE_DIR is the root of one file_roots environment, such as /srv/salt. -sls names what to convert as state.sls takes it: nginx reads nginx.sls, or nginx/init.sls, and the files it includes. Today that covers YAML states without Jinja, include, extend and exclude, require and require_in, and the pkg and service states.
+STATE_DIR is the root of one file_roots environment, such as /srv/salt. -sls names what to convert as state.sls takes it: nginx reads nginx.sls, or nginx/init.sls, and the files it includes. Today that covers YAML states without Jinja, include, extend and exclude, require and require_in, the pkg and service states, and file.managed, file.directory and file.absent.
+
+A file a state copies from the state tree, with a salt:// source, is read with file() from files/ beside the circuit. -out writes it there, at its path in the tree. A file already there with other content is never replaced.
 
 Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	}
@@ -68,7 +70,7 @@ Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	sal.CommandLine.PositionalArg(&stateDir, "STATE_DIR", true)
 	sal.UsageOverride.Usage = "conn3x [global options] convert salt -sls <NAME> [options] <STATE_DIR>"
 	sal.CommandLine.StringVar(&sls, "sls", "", "The SLS to convert, as state.sls takes it, such as nginx or nginx.conf.")
-	sal.CommandLine.StringVar(&saltOut, "out", "", "Write the circuit to this file instead of standard output.")
+	sal.CommandLine.StringVar(&saltOut, "out", "", "Write the circuit to this file instead of standard output, and the files its states copy from the state tree to files/ beside it.")
 	sal.Run = func(command.Meta) int { return runConvertSalt(stateDir, sls, saltOut, stdout, os.Stderr) }
 	return command.Command{
 		Name:     "convert",
@@ -89,16 +91,50 @@ func runConvertSalt(dir, sls, out string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	res, err := salt.Convert(dir, sls)
-	if err == nil && out == "" {
+	switch {
+	case err == nil && out == "":
+		if len(res.Files) > 0 {
+			fmt.Fprintf(stderr, "Warning: the circuit reads %d files its states copy from the state tree, from files/ beside it; convert with -out to write them there.\n", len(res.Files))
+		}
 		_, err = stdout.Write(res.HCL)
-	} else if err == nil {
-		err = writeNew(out, res.HCL)
+	case err == nil:
+		if err = writeFiles(res.Files, filepath.Dir(out)); err == nil {
+			err = writeNew(out, res.HCL)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %s\n", err)
 		return 1
 	}
 	return convert.Report(res, stderr, true)
+}
+
+// writeFiles writes the files a circuit reads beside it. Each is checked
+// before any is written: one already there with other content may be
+// someone's own, so it stops the run instead of being replaced.
+func writeFiles(files map[string][]byte, dir string) error {
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		path := filepath.Join(dir, filepath.FromSlash(p))
+		if have, err := os.ReadFile(path); err == nil && !bytes.Equal(have, files[p]) {
+			return fmt.Errorf("%s already exists with other content; move it aside, or convert into another directory", path)
+		}
+	}
+	for _, p := range paths {
+		path := filepath.Join(dir, filepath.FromSlash(p))
+		err := os.MkdirAll(filepath.Dir(path), 0o755)
+		if err == nil {
+			err = writeNew(path, files[p])
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func runConvert(playbook, inventory, out string, hostModules bool, stdout, stderr io.Writer) int {

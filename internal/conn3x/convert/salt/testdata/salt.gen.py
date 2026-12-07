@@ -8,7 +8,13 @@
 # 3008.6, installed from salt-build-requirements.txt and
 # salt-requirements.txt (see the salt-fixtures job in ci.yml):
 #   python -I salt.gen.py SALT_CALL > order.salt.json
-import json, os, subprocess, sys, tempfile
+# With written, it applies file.written instead, as root, and writes what
+# Salt left under WRITTEN, as path: [type, mode, SHA-256 of a file], for
+# TestWrittenMatchesSalt:
+#   python -I salt.gen.py SALT_CALL written > written.salt.json
+import hashlib, json, os, shutil, stat, subprocess, sys, tempfile
+
+WRITTEN = '/tmp/conn3x-salt-written'
 
 salt_call = sys.argv[1]
 tree = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tree')
@@ -31,6 +37,23 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(os.path.join(cfg, 'minion'), 'w') as f:
         json.dump({'file_client': 'local', 'root_dir': os.path.join(tmp, 'root'),
                    'file_roots': {'base': [tree, top]}}, f)
+    if sys.argv[2:] == ['written']:
+        shutil.rmtree(WRITTEN, ignore_errors=True)
+        for state, r in call(cfg, f'--file-root={tree}', 'state.sls', 'file.written').items():
+            if r['result'] is not True:
+                sys.exit(f'{state}: {r["comment"]}')
+        written = {}
+        for d, dirs, fs in os.walk(WRITTEN):
+            for n in dirs + fs:
+                p = os.path.join(d, n)
+                st = os.lstat(p)
+                if stat.S_ISDIR(st.st_mode):
+                    written[p] = ['directory', '%04o' % stat.S_IMODE(st.st_mode)]
+                else:
+                    with open(p, 'rb') as f:
+                        written[p] = ['file', '%04o' % stat.S_IMODE(st.st_mode), hashlib.sha256(f.read()).hexdigest()]
+        print(json.dumps(written, indent=1, sort_keys=True))
+        sys.exit()
     for name in names:
         shown = call(cfg, f'--file-root={tree}', 'state.show_sls', name)
         if not isinstance(shown, dict):

@@ -222,6 +222,46 @@ func TestConvertSalt(t *testing.T) {
 	if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), `circuit "nginx"`) {
 		t.Fatalf("%v: %s", err, b)
 	}
+	// The files states copy from the tree go to files/ beside the circuit,
+	// and one there with other content stops the run before anything is
+	// written.
+	errOut.Reset()
+	if code := runConvertSalt(tree, "file.managed", "", &out, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Warning: the circuit reads 2 files its states copy from the state tree, from files/ beside it; convert with -out to write them there.\nConverted all 6 states.\n") {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	dir := t.TempDir()
+	file = filepath.Join(dir, "file.tf")
+	errOut.Reset()
+	if code := runConvertSalt(tree, "file.managed", file, &out, &errOut); code != 0 || strings.Contains(errOut.String(), "Warning") {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "files", "file", "files", "motd")); err != nil || string(b) != "Managed by Salt.\n" {
+		t.Fatalf("%v: %q", err, b)
+	}
+	// Again, over the same files, is fine.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if code := runConvertSalt(tree, "file.managed", file, &out, &errOut); code != 0 {
+		t.Fatalf("again: exited %d: %s", code, errOut.String())
+	}
+	mine := filepath.Join(dir, "files", "file", "files", "limits.conf")
+	if err := os.WriteFile(mine, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	errOut.Reset()
+	if code := runConvertSalt(tree, "file.managed", file, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "limits.conf already exists with other content") {
+		t.Fatalf("over someone's file: exited %d: %s", code, errOut.String())
+	}
+	if b, _ := os.ReadFile(mine); string(b) != "mine\n" {
+		t.Errorf("replaced someone's file: %q", b)
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Errorf("wrote the circuit after refusing its files")
+	}
 	for args, want := range map[[2]string]string{
 		{"", "nginx"}:      "a state tree directory is required",
 		{tree, ""}:         "-sls is required",

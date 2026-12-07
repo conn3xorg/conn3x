@@ -1,0 +1,160 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package salt
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
+	"gopkg.in/yaml.v3"
+)
+
+// What the converted steps of file.written leave on a host is what Salt
+// wrote for that SLS, which salt.gen.py read into written.salt.json: each
+// path's type and mode, and each file's SHA-256. The content of a step
+// comes from its content attribute, or from the copy -out writes beside
+// the circuit; a step without mode gets its step's default.
+func TestWrittenMatchesSalt(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "written.salt.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want map[string][]string
+	if err := json.Unmarshal(b, &want); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Convert(fixtures, "file.written")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) > 0 {
+		t.Fatalf("review %v", res.Review)
+	}
+	f, diags := hclsyntax.ParseConfig(res.HCL, "written.tf", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	ctx := &hcl.EvalContext{
+		Variables: map[string]cty.Value{"path": cty.ObjectVal(map[string]cty.Value{"module": cty.StringVal(".")})},
+		Functions: map[string]function.Function{"file": function.New(&function.Spec{
+			Params: []function.Parameter{{Name: "path", Type: cty.String}},
+			Type:   function.StaticReturnType(cty.String),
+			Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+				b, ok := res.Files[strings.TrimPrefix(args[0].AsString(), "./")]
+				if !ok {
+					t.Errorf("%s isn't among the files written beside the circuit", args[0].AsString())
+				}
+				return cty.StringVal(string(b)), nil
+			},
+		})},
+	}
+	got := map[string][]string{}
+	for _, c := range f.Body.(*hclsyntax.Body).Blocks {
+		for _, st := range c.Body.Blocks {
+			if st.Type != "step" {
+				continue
+			}
+			blk := st.Body.Blocks[0]
+			attr := func(k, def string) string {
+				a, ok := blk.Body.Attributes[k]
+				if !ok {
+					return def
+				}
+				v, diags := a.Expr.Value(ctx)
+				if diags.HasErrors() {
+					t.Fatal(diags)
+				}
+				return v.AsString()
+			}
+			p := attr("path", "")
+			switch blk.Type {
+			case "file":
+				sum := sha256.Sum256([]byte(attr("content", "")))
+				got[p] = []string{"file", attr("mode", "0644"), hex.EncodeToString(sum[:])}
+			case "directory":
+				got[p] = []string{"directory", attr("mode", "0755")}
+			default:
+				t.Errorf("%s: a %s step", p, blk.Type)
+			}
+		}
+	}
+	for p, w := range want {
+		if !slices.Equal(got[p], w) {
+			t.Errorf("%s: steps leave %q, Salt wrote %q", p, got[p], w)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("steps for %d paths, Salt wrote %d", len(got), len(want))
+	}
+}
+
+// Salt's YAML loader and normalize_mode, case by case, from
+// salt/utils/yamlloader.py and salt/utils/files.py.
+func TestSaltMode(t *testing.T) {
+	for src, want := range map[string]string{
+		"644": "0644", "0644": "0644", "00644": "0644", "'0644'": "0644", `"644"`: "0644",
+		"0o750": "0750", "2755": "2755", "0": "0000", `"'600'"`: "0600",
+		"0x1a4": "", "420.0": "", "u+rw": "", "true": "", "10644": "", "+644": "", "0_644": "", "~": "",
+	} {
+		var n yaml.Node
+		if err := yaml.Unmarshal([]byte("m: "+src), &n); err != nil {
+			t.Fatal(err)
+		}
+		m, ok := saltMode(n.Content[0].Content[1])
+		if !ok {
+			m = ""
+		}
+		if m != want {
+			t.Errorf("%s: %q, want %q", src, m, want)
+		}
+	}
+}
+
+// Python's str.splitlines.
+func TestSplitlines(t *testing.T) {
+	for in, want := range map[string][]string{
+		"":                  nil,
+		"a":                 {"a"},
+		"a\n":               {"a"},
+		"a\n\nb":            {"a", "", "b"},
+		"a\r\nb\rc":         {"a", "b", "c"},
+		"a\r\r\nb":          {"a", "", "b"},
+		"a\vb\fc\x1cd\x1de": {"a", "b", "c", "d", "e"},
+		"a\x1eb\u0085c":     {"a", "b", "c"},
+		"a\u2028b\u2029c\t": {"a", "b", "c\t"},
+	} {
+		if got := splitlines(in); !slices.Equal(got, want) {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A path in the state tree that HCL would read as a template still reaches
+// file() as it is.
+func TestTreeSourceQuoted(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.sls"), []byte("/etc/a:\n  file.managed:\n    - source: salt://${x}%{y}\"z\n    - mode: 644\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "${x}%{y}\"z"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Convert(dir, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(res.HCL), `content = file("${path.module}/files/$${x}%%{y}\"z")`) || string(res.Files["files/${x}%{y}\"z"]) != "hi\n" {
+		t.Errorf("files %q:\n%s", res.Files, res.HCL)
+	}
+}

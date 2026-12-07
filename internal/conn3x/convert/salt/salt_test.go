@@ -104,6 +104,38 @@ func TestConvertModules(t *testing.T) {
 			"step \"avahi\" {\n    service {\n      name    = \"avahi-daemon\"\n      enabled = false\n    }\n  }",
 			"step \"workers\" {\n    for_each = [\"worker-a\", \"worker-b\"]\n    service {\n      name  = item.value\n      state = \"started\"\n    }\n  }",
 		}, nil},
+		{"file.managed", 6, []string{
+			"step \"etc_motd\" {\n    file {\n      path    = \"/etc/motd\"\n      content = file(\"${path.module}/files/file/files/motd\")\n      mode    = \"0644\"\n      owner   = \"root\"\n      group   = \"root\"\n    }\n  }",
+			"# Salt: file/managed.sls line 9, app-conf, file.managed\n  step \"app_conf\" {\n    file {\n      path    = \"/etc/app/app.conf\"\n      content = \"listen = 8080\\n\"\n      mode    = \"0640\"\n      group   = \"app\"\n    }\n  }",
+			"step \"banner\" {\n    file {\n      path    = \"/etc/issue.net\"\n      content = \"Authorised use only.\\nAll activity is logged.\\n\"\n      mode    = \"0644\"\n    }\n  }",
+			"step \"node_exporter\" {\n    download {\n      dest   = \"/opt/downloads/node_exporter-1.8.2.linux-amd64.tar.gz\"\n      url    = \"https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.linux-amd64.tar.gz\"\n      sha256 = \"6809dd0b3ec45fd6e992c19071d6b5253aed3ead7bf0686885a51d85c6643c66\"\n      mode   = \"0644\"\n      owner  = \"prometheus\"\n    }\n  }",
+			"step \"token_name\" {\n    file {\n      path    = \"/etc/app/token-name\"\n      content = \"deploy\"\n    }\n  }",
+			"step \"limits\" {\n    for_each = [\"/etc/security/limits.d/90-app.conf\", \"/etc/security/limits.d/91-app.conf\"]\n    file {\n      path    = item.value\n      content = file(\"${path.module}/files/file/files/limits.conf\")\n      mode    = \"0644\"\n    }\n  }",
+		}, []string{
+			"/etc/motd (file.managed): If the path is a link on the host, Salt writes to the file it points to",
+			"banner (file.managed): If the path is a link",
+			"node-exporter (file.managed): If the path is a link",
+			"token-name (file.managed): Set mode if this file isn't meant to be 0644.",
+			"token-name (file.managed): If the path is a link",
+			"limits (file.managed): If the path is a link",
+		}},
+		{"file.directory", 4, []string{
+			"step \"srv_app\" {\n    directory {\n      path  = \"/srv/app\"\n      mode  = \"0750\"\n      owner = \"app\"\n      group = \"app\"\n    }\n  }",
+			"step \"srv_app_releases\" {\n    directory {\n      path = \"/srv/app/releases\"\n      mode = \"2775\"\n    }\n  }",
+			"step \"var_log_app\" {\n    directory {\n      path    = \"/var/log/app\"\n      owner   = \"app\"\n      group   = \"adm\"\n      recurse = true\n    }\n  }",
+			"step \"opt_tools_bin\" {\n    directory {\n      path = \"/opt/tools/bin\"\n    }\n  }",
+		}, []string{
+			"/var/log/app (file.directory): Set mode if this directory isn't meant to be 0755.",
+			"/opt/tools/bin (file.directory): Set mode if this directory",
+		}},
+		{"file.absent", 2, []string{
+			"# Salt: file/absent.sls line 1, /etc/app/legacy.conf, file.absent\n  # TODO(convert): Salt removes whatever is at the path, even a directory and everything in it.",
+			"step \"etc_app_legacy_conf\" {\n    file {\n      path  = \"/etc/app/legacy.conf\"\n      state = \"absent\"\n    }\n  }",
+			"step \"old_cache\" {\n    file {\n      path  = \"/var/cache/app/old\"\n      state = \"absent\"\n    }\n  }",
+		}, []string{
+			"/etc/app/legacy.conf (file.absent): Salt removes whatever is at the path",
+			"old-cache (file.absent): Salt removes",
+		}},
 		// include runs inc.base, which includes inc.gone, then inc.extra,
 		// which includes nginx; exclude drops inc.gone and the ID dropped;
 		// extend adds enable to base-svc.
@@ -168,9 +200,58 @@ func TestConvertReview(t *testing.T) {
 			"yes-enable (service.running)":   "sets enable to yes",
 			"reloading (service.running)":    "sets reload, which a service step has no exact equivalent for",
 			"guarded (pkg.installed)":        "sets unless, which a package step has no exact equivalent for",
-			"/etc/motd (file.managed)":       "uses file.managed, which the converter doesn't convert yet",
+			"/etc/motd (file.symlink)":       "uses file.symlink, which the converter doesn't convert yet",
 			"pinned-pkgs (pkg.installed)":    "has a pkgs entry with a version",
 			"names-and-pkgs (pkg.installed)": "sets both names and pkgs",
+		}},
+		{"review.file", 0, map[string]string{
+			"tmpl-jinja (file.managed)":          "renders its file with Jinja (template: jinja), which becomes a template step in a later version",
+			"tmpl-mako (file.managed)":           "renders its file with the mako template engine, which Conn3x has no form for",
+			"from-pillar (file.managed)":         "reads its contents from pillar (contents_pillar), which becomes host data",
+			"from-grains (file.managed)":         "reads its contents from a grain (contents_grains)",
+			"both (file.managed)":                "sets both source and contents, which Salt refuses",
+			"neither (file.managed)":             "has neither source nor contents",
+			"fallback (file.managed)":            "lists fallback sources",
+			"on-minion (file.managed)":           "copies /srv/local/a; only a salt:// source in the state tree",
+			"ftp (file.managed)":                 "copies ftp://example.com/a; only",
+			"saltenv (file.managed)":             "copies salt://file/files/motd?saltenv=dev, whose query, such as saltenv, picks another environment",
+			"outside (file.managed)":             "copies salt://file/../../a, which isn't a plain path in the state tree",
+			"missing (file.managed)":             "copies salt://file/files/nope, which isn't a file in the state tree",
+			"binary (file.managed)":              "copies salt://file/files/binary, which isn't UTF-8 text",
+			"decomposed (file.managed)":          "copies salt://file/files/nfd, which has text that isn't in Unicode NFC",
+			"no-hash (file.managed)":             "downloads its source without a source_hash",
+			"md5 (file.managed)":                 "has a source_hash that isn't a SHA-256",
+			"hash-file (file.managed)":           "has a source_hash that isn't a SHA-256",
+			"login (file.managed)":               "has a login in its source URL",
+			"unverified (file.managed)":          "sets skip_verify, so Salt keeps a download whatever its hash",
+			"etag (file.managed)":                "sets use_etag, which a file step has no exact equivalent for",
+			"no-replace (file.managed)":          "sets replace: False",
+			"no-create (file.managed)":           "sets create: False",
+			"backed-up (file.managed)":           "sets backup, so Salt keeps the old file in the minion's cache",
+			"keep-mode (file.managed)":           "sets mode: keep",
+			"hex-mode (file.managed)":            "sets mode to 0x1a4, which isn't an octal mode",
+			"parents-owned (file.managed)":       "sets makedirs, so Salt gives the parent directories it creates the state's user, group and a mode",
+			"parents-mode (file.managed)":        "sets makedirs",
+			"checked (file.managed)":             "sets check_cmd, which a file step has no exact equivalent for",
+			"relative (file.managed)":            "has the path etc/a, which isn't absolute",
+			"home (file.managed)":                "has the path ~/a, which Salt expands for the user it runs as",
+			"no-lines (file.managed)":            "has an empty list of contents, which Salt refuses",
+			"number (file.managed)":              "has contents Salt's YAML reads as something other than text",
+			"decomposed-contents (file.managed)": "has contents with text that isn't in Unicode NFC",
+			"yes-follow (file.managed)":          "sets follow_symlinks to yes, which the converter reads only as True or False",
+			"not-empty (file.managed)":           "sets allow_empty: False with empty contents, which Salt refuses",
+			"cleaned (file.directory)":           "sets clean, so Salt deletes everything in the directory",
+			"forced (file.directory)":            "sets force",
+			"followed (file.directory)":          "sets follow_symlinks, and a directory step never follows a link",
+			"recurse-mode (file.directory)":      "recurses with mode",
+			"recurse-ignore (file.directory)":    "recurses with ignore_dirs",
+			"recurse-unset (file.directory)":     "recurses with user without setting user, which Salt refuses",
+			"recurse-part (file.directory)":      "sets user without recursing with it",
+			"recurse-text (file.directory)":      "sets recurse to something other than a list",
+			"dir-parents (file.directory)":       "sets makedirs",
+			"dir-mode (file.directory)":          "sets mode to u+rwx, which isn't an octal mode",
+			"depth (file.directory)":             "sets max_depth, which a directory step has no exact equivalent for",
+			"remove-root (file.absent)":          "removes /, which Salt refuses",
 		}},
 		{"review.names", 1, map[string]string{"pair (pkg.installed)": "has names Salt runs apart, with other states between them"}},
 		{"review.anchors", 0, map[string]string{"SLS review.anchors": "uses YAML anchors or aliases"}},
@@ -208,6 +289,10 @@ func TestConvertReview(t *testing.T) {
 			}
 			if len(got) != len(tc.review) || res.Converted != tc.converted {
 				t.Errorf("converted %d, review %q", res.Converted, got)
+			}
+			// A state left for review copies nothing beside the circuit.
+			if len(res.Files) > 0 {
+				t.Errorf("files %q", res.Files)
 			}
 		})
 	}

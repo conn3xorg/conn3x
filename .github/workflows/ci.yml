@@ -168,8 +168,10 @@ jobs:
 
   # Every Salt fixture is a tree Salt accepts, and order.salt.json is the
   # order Salt runs its states in, which TestOrderMatchesSalt holds the
-  # converter to. Salt, its dependencies and its build tools are pinned by
-  # hash, and the image by digest, so a new Salt is a deliberate bump.
+  # converter to. written.salt.json is what Salt writes for file.written,
+  # which TestWrittenMatchesSalt holds the converted steps to. Salt, its
+  # dependencies and its build tools are pinned by hash, and the image by
+  # digest, so a new Salt is a deliberate bump.
   salt-fixtures:
     runs-on: ubuntu-24.04
     container:
@@ -178,7 +180,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Salt accepts every fixture, in the order checked in
+      - name: Salt accepts every fixture, in the order checked in, and writes what's checked in
         working-directory: internal/conn3x/convert/salt/testdata
         run: |
           python3 -m venv /tmp/salt
@@ -187,6 +189,8 @@ jobs:
           /tmp/salt/bin/salt-call --version
           /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call > /tmp/order.salt.json
           diff -u order.salt.json /tmp/order.salt.json
+          /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call written > /tmp/written.salt.json
+          diff -u written.salt.json /tmp/written.salt.json
 
   build:
     runs-on: ubuntu-24.04

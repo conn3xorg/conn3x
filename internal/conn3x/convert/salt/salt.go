@@ -825,14 +825,16 @@ var later = map[string]string{
 // steps after it, such as a package_hold.
 type step struct {
 	block   string
-	attrs   [][2]any // name, cty.Value or raw string
+	nameKey string   // the attribute the state's name goes in; name when empty
+	attrs   [][2]any // name, cty.Value, raw string or hclwrite.Tokens
 	forEach []string
 	extra   []step
 	notes   []string
+	files   map[string][]byte // what the circuit reads beside it, by path
 }
 
 // convertDecl translates d, or says why it can't.
-func convertDecl(d *decl) (step, string) {
+func (t *tree) convertDecl(d *decl) (step, string) {
 	if d.why != "" {
 		return step{}, d.why
 	}
@@ -855,6 +857,11 @@ func convertDecl(d *decl) (step, string) {
 	case "service.enabled", "service.disabled":
 		s.block = "service"
 		s.attrs = append(s.attrs, [2]any{"enabled", cty.BoolVal(d.fun == "enabled")})
+	case "file.managed", "file.directory", "file.absent":
+		s.block, s.nameKey, allowed = "file", "path", fileArgs[d.fun]
+		if d.fun == "directory" {
+			s.block = "directory"
+		}
 	default:
 		return s, fmt.Sprintf("uses %s.%s, which the converter doesn't convert yet", d.mod, d.fun)
 	}
@@ -923,7 +930,31 @@ func convertDecl(d *decl) (step, string) {
 	case !ok:
 		return s, "has a name Salt's YAML reads as something other than text; quote it"
 	}
-	s.attrs = append([][2]any{{"name", name}}, s.attrs...)
+	if d.mod == "file" {
+		paths := s.forEach
+		if items == "" {
+			paths = []string{name}
+		}
+		for i, p := range paths {
+			if why := filePath(d.fun, p); why != "" {
+				return s, why
+			}
+			if d.fun == "directory" && p != "/" {
+				// file.directory drops a trailing slash.
+				paths[i] = strings.TrimSuffix(p, "/")
+			}
+		}
+		if items == "" {
+			name = paths[0]
+		}
+		if why := t.fileState(d, &s); why != "" {
+			return s, why
+		}
+	}
+	if s.nameKey == "" {
+		s.nameKey = "name"
+	}
+	s.attrs = append([][2]any{{s.nameKey, name}}, s.attrs...)
 	for i := range s.extra {
 		s.extra[i].attrs, s.extra[i].forEach = [][2]any{{"name", name}}, s.forEach
 	}
@@ -986,13 +1017,19 @@ func (t *tree) write(sls string, chunks []*chunk) {
 		done[d] = true
 		task := fmt.Sprintf("%s (%s.%s)", d.id, d.mod, d.fun)
 		cb.AppendNewline()
-		s, why := convertDecl(d)
+		s, why := t.convertDecl(d)
 		if why != "" {
 			t.res.Review = append(t.res.Review, convert.Issue{Task: task, File: d.file, Line: d.line, Reason: why})
 			convert.Comment(cb, fmt.Sprintf("TODO(convert): State %q (%s line %d, %s.%s) %s.", d.id, d.file, d.line, d.mod, d.fun, why))
 			continue
 		}
 		t.res.Converted++
+		for p, b := range s.files {
+			if t.res.Files == nil {
+				t.res.Files = map[string][]byte{}
+			}
+			t.res.Files[p] = b
+		}
 		base := convert.Slug(d.id)
 		if len(t.byID[d.id].decls) > 1 {
 			base += "_" + convert.Slug(d.mod)
@@ -1021,6 +1058,8 @@ func (t *tree) write(sls string, chunks []*chunk) {
 				switch v := a[1].(type) {
 				case cty.Value:
 					bb.SetAttributeValue(a[0].(string), v)
+				case hclwrite.Tokens:
+					bb.SetAttributeRaw(a[0].(string), v)
 				case string:
 					if v == "" {
 						bb.SetAttributeRaw(a[0].(string), ident1("item.value"))
