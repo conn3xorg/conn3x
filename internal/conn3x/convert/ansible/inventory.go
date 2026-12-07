@@ -629,7 +629,30 @@ func unquote(s string) string {
 	return s
 }
 
+func isNullYAML(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && (n.Tag == "!!null" || n.Value == "")
+}
+
+func yamlNodeKind(n *yaml.Node) string {
+	switch n.Kind {
+	case yaml.SequenceNode:
+		return "a list"
+	case yaml.ScalarNode:
+		return "a string"
+	default:
+		return "not a mapping"
+	}
+}
+
 func (inv *Inventory) readYAML(root *yaml.Node) error {
+	if root != nil {
+		if root.Kind == yaml.AliasNode && root.Alias != nil {
+			root = root.Alias
+		}
+		if root.Kind != yaml.MappingNode && !isNullYAML(root) {
+			return fmt.Errorf("the top level must be a mapping of group names, such as all:, not %s", yamlNodeKind(root))
+		}
+	}
 	m := mapping(root)
 	// A plugin config, such as amazon.aws.aws_ec2's, is a program for
 	// Ansible to run, not hosts, so its keys would read as empty groups.
@@ -646,6 +669,15 @@ func (inv *Inventory) readYAML(root *yaml.Node) error {
 }
 
 func (inv *Inventory) yamlGroup(name string, node *yaml.Node) error {
+	if node != nil {
+		if node.Kind == yaml.AliasNode && node.Alias != nil {
+			node = node.Alias
+		}
+		if node.Kind != yaml.MappingNode && !isNullYAML(node) {
+			inv.Warnings = append(inv.Warnings, fmt.Sprintf("group %q is %s, not a mapping of hosts, vars and children, so it was skipped", name, yamlNodeKind(node)))
+			return nil
+		}
+	}
 	g := inv.group(name)
 	m := mapping(node)
 	keys := []string{"hosts", "vars", "children"}

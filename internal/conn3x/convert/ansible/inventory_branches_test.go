@@ -43,6 +43,8 @@ func TestReadInventoryRefuses(t *testing.T) {
 		"varslist.yml":  {"all:\n  vars:\n    - a=1\n", `line 3: group "all": vars must be a mapping of variables, not a list`},
 		"kids.json":     {"{\"all\": {\"children\": [\"web\"]}}\n", `group "all": children must be a mapping of group names, not a list`},
 		"kids.ini":      {"[prod:children]\nweb db\n[web]\nweb1\n[db]\ndb1\n", `line 2: [prod:children] takes one group name`},
+		"list.yml":      {"- web1\n- web2\n", `top level must be a mapping`},
+		"scalar.yml":    {"just-a-string\n", `not a string`},
 	} {
 		p := filepath.Join(t.TempDir(), name)
 		writeFile(t, p, c.src)
@@ -119,6 +121,39 @@ func TestReadInventoryYAMLUnknownKey(t *testing.T) {
 	}
 	if len(valid.Warnings) != 0 {
 		t.Errorf("valid group warns: %q", valid.Warnings)
+	}
+}
+
+func TestReadInventoryYAMLStringGroup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "str.yml")
+	writeFile(t, path, "all:\n  hosts:\n    db1:\nweb: web1\n")
+	inv, err := ReadInventory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{path + `: group "web" is a string, not a mapping of hosts, vars and children, so it was skipped`}
+	if !slices.Equal(inv.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", inv.Warnings, want)
+	}
+	if inv.Group("web") != nil {
+		t.Errorf("Group(web) = %v, want nil for skipped string group", inv.Group("web"))
+	}
+	if got := inv.Ordered("all"); !slices.Equal(got, []string{"db1"}) {
+		t.Errorf("all = %v, want [db1]", got)
+	}
+
+	childPath := filepath.Join(t.TempDir(), "child-str.yml")
+	writeFile(t, childPath, "all:\n  children:\n    web: web1\n")
+	childInv, err := ReadInventory(childPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantChild := []string{childPath + `: group "web" is a string, not a mapping of hosts, vars and children, so it was skipped`}
+	if !slices.Equal(childInv.Warnings, wantChild) {
+		t.Errorf("child warnings = %q, want %q", childInv.Warnings, wantChild)
+	}
+	if childInv.Group("web") != nil {
+		t.Errorf("child Group(web) = %v, want nil", childInv.Group("web"))
 	}
 }
 
