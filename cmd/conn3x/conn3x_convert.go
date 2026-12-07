@@ -13,9 +13,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"unicode"
 
 	"github.com/opentofu/opentofu/internal/command"
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/ansible"
 )
 
@@ -116,7 +116,7 @@ func runConvert(playbook, inventory, out string, hostModules bool, stdout, stder
 		fmt.Fprintf(stderr, "Error: %s\n", err)
 		return 1
 	}
-	return report(res, stderr, len(res.Files) > 0)
+	return convert.Report(res.Result, stderr, len(res.Files) > 0)
 }
 
 // writeNew writes path by renaming a new file over it, so a link already at
@@ -233,68 +233,5 @@ func runConvertRole(role, out, playbook, inventory string, hostModules bool, std
 			return 1
 		}
 	}
-	return report(res, stderr, true)
-}
-
-// report says what converted and lists what's left, returning the exit code.
-// Notes on converted steps are listed too, but leave the exit code alone.
-func report(res ansible.Result, stderr io.Writer, files bool) int {
-	code := 0
-	if len(res.Review) == 0 {
-		if res.Converted == 1 {
-			fmt.Fprintln(stderr, "Converted the 1 task.")
-		} else {
-			fmt.Fprintf(stderr, "Converted all %d tasks.\n", res.Converted)
-		}
-	} else {
-		things := "things need"
-		if len(res.Review) == 1 {
-			things = "thing needs"
-		}
-		fmt.Fprintf(stderr, "Converted %d tasks. %d %s you; each is marked TODO(convert):\n", res.Converted, len(res.Review), things)
-		listIssues(stderr, res.Review, files)
-		code = 3
-	}
-	if len(res.Notes) > 0 {
-		steps := "converted steps have a note"
-		if len(res.Notes) == 1 {
-			steps = "converted step has a note"
-		}
-		fmt.Fprintf(stderr, "%d %s to act on once, also marked TODO(convert):\n", len(res.Notes), steps)
-		listIssues(stderr, res.Notes, files)
-	}
-	return code
-}
-
-// printable shows control and formatting characters as escapes. Task names,
-// reasons and file names quote the playbook, which could otherwise move the
-// cursor or repaint the summary.
-func printable(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar {
-			fmt.Fprintf(&b, `\u%04x`, r)
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
-func listIssues(stderr io.Writer, issues []ansible.Issue, files bool) {
-	for _, r := range issues {
-		name := printable(r.Task)
-		r.File, r.Reason = printable(r.File), printable(r.Reason)
-		if name == "" {
-			name = "(unnamed task)"
-		}
-		switch {
-		case files && r.Line > 0:
-			fmt.Fprintf(stderr, "  %s line %d, %s: %s\n", r.File, r.Line, name, r.Reason)
-		case files:
-			fmt.Fprintf(stderr, "  %s, %s: %s\n", r.File, name, r.Reason)
-		default:
-			fmt.Fprintf(stderr, "  line %d, %s: %s\n", r.Line, name, r.Reason)
-		}
-	}
+	return convert.Report(res.Result, stderr, true)
 }

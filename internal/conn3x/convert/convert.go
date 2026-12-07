@@ -1,0 +1,146 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+// Package convert holds what every converter from another tool shares: the
+// result it returns, the review report printed from it, and the helpers that
+// name blocks and write comments into the circuits.
+package convert
+
+import (
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+	"unicode"
+
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/hashicorp/hcl/v2/hclwrite"
+)
+
+// Issue is a task the converter left for a person to review.
+type Issue struct {
+	Task   string
+	File   string // the file the line is in, relative to the playbook or role
+	Line   int
+	Reason string
+}
+
+// Result is a converted playbook.
+type Result struct {
+	HCL       []byte // the circuits, as a .tf file meant to sit beside the playbook
+	Converted int    // tasks translated in full
+	Review    []Issue
+	// Notes are TODO(convert) lines on steps that did convert: one-off work
+	// such as deleting what Ansible left behind. They don't count as left to
+	// do, since the converter writes them on every run.
+	Notes []Issue
+	// Files is a converted role: each file of the circuit directory, by its
+	// path in it. HCL is empty then. For a playbook converted with
+	// Options.Roles, it holds the circuit directory of each role the
+	// playbook runs, by its path beside the playbook's own file.
+	Files map[string][]byte
+	// Variables are what a converted role's circuit takes besides its hosts
+	// and login.
+	Variables []string
+}
+
+// Report says what converted and lists what's left, returning the exit code.
+// Notes on converted steps are listed too, but leave the exit code alone.
+func Report(res Result, stderr io.Writer, files bool) int {
+	code := 0
+	if len(res.Review) == 0 {
+		if res.Converted == 1 {
+			fmt.Fprintln(stderr, "Converted the 1 task.")
+		} else {
+			fmt.Fprintf(stderr, "Converted all %d tasks.\n", res.Converted)
+		}
+	} else {
+		things := "things need"
+		if len(res.Review) == 1 {
+			things = "thing needs"
+		}
+		fmt.Fprintf(stderr, "Converted %d tasks. %d %s you; each is marked TODO(convert):\n", res.Converted, len(res.Review), things)
+		listIssues(stderr, res.Review, files)
+		code = 3
+	}
+	if len(res.Notes) > 0 {
+		steps := "converted steps have a note"
+		if len(res.Notes) == 1 {
+			steps = "converted step has a note"
+		}
+		fmt.Fprintf(stderr, "%d %s to act on once, also marked TODO(convert):\n", len(res.Notes), steps)
+		listIssues(stderr, res.Notes, files)
+	}
+	return code
+}
+
+// printable shows control and formatting characters as escapes. Task names,
+// reasons and file names quote the playbook, which could otherwise move the
+// cursor or repaint the summary.
+func printable(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar {
+			fmt.Fprintf(&b, `\u%04x`, r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func listIssues(stderr io.Writer, issues []Issue, files bool) {
+	for _, r := range issues {
+		name := printable(r.Task)
+		r.File, r.Reason = printable(r.File), printable(r.Reason)
+		if name == "" {
+			name = "(unnamed task)"
+		}
+		switch {
+		case files && r.Line > 0:
+			fmt.Fprintf(stderr, "  %s line %d, %s: %s\n", r.File, r.Line, name, r.Reason)
+		case files:
+			fmt.Fprintf(stderr, "  %s, %s: %s\n", r.File, name, r.Reason)
+		default:
+			fmt.Fprintf(stderr, "  line %d, %s: %s\n", r.Line, name, r.Reason)
+		}
+	}
+}
+
+// Comment writes text as comment lines. Text often quotes the playbook, so
+// each of its lines gets its own #, or the rest would be read as HCL.
+func Comment(body *hclwrite.Body, text string) {
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r", " "), "\n") {
+		body.AppendUnstructuredTokens(hclwrite.Tokens{
+			{Type: hclsyntax.TokenComment, Bytes: []byte("# " + strings.TrimRight(line, " ") + "\n")},
+		})
+	}
+}
+
+var nonIdent = regexp.MustCompile(`[^a-z0-9]+`)
+
+// Slug makes a valid identifier with no double underscore.
+func Slug(s string) string {
+	s = strings.Trim(nonIdent.ReplaceAllString(strings.ToLower(s), "_"), "_")
+	if s == "" {
+		s = "unnamed"
+	}
+	if s[0] >= '0' && s[0] <= '9' {
+		s = "n_" + s
+	}
+	return s
+}
+
+// Unique returns name, or name with the first free _N suffix when used
+// already holds it, and records the name it returns in used.
+func Unique(name string, used map[string]int) string {
+	used[name]++
+	for n := used[name]; n > 1; n++ {
+		// Skip a suffixed name already taken, as by a play called web_2.
+		if next := fmt.Sprintf("%s_%d", name, n); used[next] == 0 {
+			used[name], used[next] = n, 1
+			return next
+		}
+	}
+	return name
+}

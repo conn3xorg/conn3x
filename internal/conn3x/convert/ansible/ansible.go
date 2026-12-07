@@ -20,35 +20,17 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/opentofu/opentofu/internal/configs"
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
 )
 
 // Issue is a task the converter left for a person to review.
-type Issue struct {
-	Task   string
-	File   string // the file the line is in, relative to the playbook or role
-	Line   int
-	Reason string
-}
+type Issue = convert.Issue
 
 // Result is a converted playbook.
 type Result struct {
-	HCL       []byte // the circuits, as a .tf file meant to sit beside the playbook
-	Converted int    // tasks translated in full
-	Review    []Issue
-	// Notes are TODO(convert) lines on steps that did convert: one-off work
-	// such as deleting what Ansible left behind. They don't count as left to
-	// do, since the converter writes them on every run.
-	Notes []Issue
-	// Files is a converted role: each file of the circuit directory, by its
-	// path in it. HCL is empty then. For a playbook converted with
-	// Options.Roles, it holds the circuit directory of each role the
-	// playbook runs, by its path beside the playbook's own file.
-	Files map[string][]byte
-	// Variables are what a converted role's circuit takes besides its hosts
-	// and login.
-	Variables []string
+	convert.Result
 	// handlers and notified are a converted role's handlers and what its
 	// converted tasks notify.
 	handlers handlerSet
@@ -194,8 +176,8 @@ type converter struct {
 func (c *converter) run(plays *yaml.Node) Result {
 	f := hclwrite.NewEmptyFile()
 	body := f.Body()
-	comment(body, fmt.Sprintf("Converted from %s by conn3x convert ansible.", c.file))
-	comment(body, "Search for TODO(convert) to find what still needs a person.")
+	convert.Comment(body, fmt.Sprintf("Converted from %s by conn3x convert ansible.", c.file))
+	convert.Comment(body, "Search for TODO(convert) to find what still needs a person.")
 	body.AppendNewline()
 
 	c.hostVars = map[string]bool{}
@@ -214,8 +196,8 @@ func (c *converter) run(plays *yaml.Node) Result {
 		}
 		p := mapping(at.node)
 		hosts := scalar(p["hosts"])
-		name := slug(firstNonEmpty(scalar(p["name"]), hosts, fmt.Sprintf("play_%d", i+1)))
-		name = unique(name, used)
+		name := convert.Slug(firstNonEmpty(scalar(p["name"]), hosts, fmt.Sprintf("play_%d", i+1)))
+		name = convert.Unique(name, used)
 		circuits = append(circuits, c.play(name, hosts, p, at.node, used)...)
 	}
 	c.dir, c.file, c.modDir = topDir, topFile, ""
@@ -266,7 +248,7 @@ func (c *converter) run(plays *yaml.Node) Result {
 	return c.res
 }
 
-func hostsVar(group string) string { return slug(group) + "_hosts" }
+func hostsVar(group string) string { return convert.Slug(group) + "_hosts" }
 
 // login sets the ssh user and port from the inventory when every host in the
 // group agrees on them, and otherwise leaves a variable.
@@ -443,7 +425,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		}
 		next := circuit
 		if i > 0 {
-			next = hclwrite.NewBlock("circuit", []string{unique(name, used)})
+			next = hclwrite.NewBlock("circuit", []string{convert.Unique(name, used)})
 			nb := next.Body()
 			nb.SetAttributeRaw("hosts", cb.GetAttribute("hosts").Expr().BuildTokens(nil))
 			nb.AppendNewline()
@@ -502,7 +484,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 			c.listening(hname, "")
 			why := "only runs systemctl daemon-reload, which Conn3x does itself before a service step or handler acts on a unit whose file changed, so it has no handler here. If it was for a unit nothing restarts, such as a timer, add a command step that runs systemctl daemon-reload"
 			cb.AppendNewline()
-			comment(cb, fmt.Sprintf("TODO(convert): Handler %q (%s line %d) %s.", hname, c.file, h.Line, why))
+			convert.Comment(cb, fmt.Sprintf("TODO(convert): Handler %q (%s line %d) %s.", hname, c.file, h.Line, why))
 			c.res.Notes = append(c.res.Notes, Issue{Task: hname, File: c.file, Line: h.Line, Reason: why})
 			continue
 		}
@@ -510,7 +492,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		if attrs == nil {
 			continue
 		}
-		id := unique(slug(hname), usedH)
+		id := convert.Unique(convert.Slug(hname), usedH)
 		handlers[hname] = id
 		c.listening(hname, id)
 		hb := hclwrite.NewBlock("handler", []string{id})
@@ -518,7 +500,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 			hb.Body().SetAttributeRaw("when", rawTokens(when))
 		}
 		if mod, args := moduleOf(mapping(h)); droppedSleep(mod, args) {
-			comment(hb.Body(), "Ansible's sleep is dropped: under systemd, which Conn3x acts through, Ansible ignores it too.")
+			convert.Comment(hb.Body(), "Ansible's sleep is dropped: under systemd, which Conn3x acts through, Ansible ignores it too.")
 		}
 		sb := hb.Body().AppendNewBlock(kind, nil).Body()
 		for _, a := range attrs {
@@ -606,8 +588,8 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		// The flush matters only with a step from a later section below.
 		if t.section != section && flushAt != "" && (notified || reviewed) {
 			cb.AppendNewline()
-			comment(cb, fmt.Sprintf("Ansible runs the handlers notified so far at the end of %s.", flushAt))
-			cb.AppendNewBlock("flush", []string{unique([]string{"pre_tasks", "tasks"}[section]+"_end", used)})
+			convert.Comment(cb, fmt.Sprintf("Ansible runs the handlers notified so far at the end of %s.", flushAt))
+			cb.AppendNewBlock("flush", []string{convert.Unique([]string{"pre_tasks", "tasks"}[section]+"_end", used)})
 			notified, reviewed = false, false
 		}
 		section, flushAt = t.section, t.flushAt
@@ -630,7 +612,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		}
 		if src, ok := c.jsonRead[t.node]; ok {
 			cb.AppendNewline()
-			comment(cb, fmt.Sprintf("Task %q (%s line %d) reads %s for the next task, whose json_value steps edit it in place.", scalar(mapping(t.node)["name"]), t.file, t.node.Line, src))
+			convert.Comment(cb, fmt.Sprintf("Task %q (%s line %d) reads %s for the next task, whose json_value steps edit it in place.", scalar(mapping(t.node)["name"]), t.file, t.node.Line, src))
 			c.res.Converted++
 			continue
 		}
@@ -1412,7 +1394,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	// does nothing, unless it registers its skipped result.
 	if why := c.role.dropDefined(t); why != "" && t["register"] == nil {
 		body.AppendNewline()
-		comment(body, fmt.Sprintf("Task %q (%s line %d) %s, and converts to nothing.", name, c.file, node.Line, why))
+		convert.Comment(body, fmt.Sprintf("Task %q (%s line %d) %s, and converts to nothing.", name, c.file, node.Line, why))
 		c.res.Converted++
 		return
 	}
@@ -1423,23 +1405,23 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	if x, ok := c.role.defaultTask(c.file, node); ok {
 		body.AppendNewline()
 		if y := c.role.listDefaults[x].caller; y != "" {
-			comment(body, fmt.Sprintf("Task %q (%s line %d) sets %s to %s when the caller defines it, else to %s from vars/<family>.yml: the steps below use the caller's %s, or the family's list when it's null.", name, c.file, node.Line, x, y, c.role.listDefaults[x].src, y))
+			convert.Comment(body, fmt.Sprintf("Task %q (%s line %d) sets %s to %s when the caller defines it, else to %s from vars/<family>.yml: the steps below use the caller's %s, or the family's list when it's null.", name, c.file, node.Line, x, y, c.role.listDefaults[x].src, y))
 			c.res.Converted++
 			return
 		}
-		comment(body, fmt.Sprintf("Task %q (%s line %d) defaults %s to %s from vars/<family>.yml: it's a variable the caller can set, and the steps below use the family's value when it's null.", name, c.file, node.Line, x, firstOf(c.role.defaultOf[x], c.role.listDefaults[x].src)))
+		convert.Comment(body, fmt.Sprintf("Task %q (%s line %d) defaults %s to %s from vars/<family>.yml: it's a variable the caller can set, and the steps below use the family's value when it's null.", name, c.file, node.Line, x, firstOf(c.role.defaultOf[x], c.role.listDefaults[x].src)))
 		c.res.Converted++
 		return
 	}
 	if xs, ok := c.role.factTask(node); ok {
 		body.AppendNewline()
-		comment(body, fmt.Sprintf("Task %q (%s line %d) names %s: the steps below write its text where they use it.", name, c.file, node.Line, joinAnd(xs)))
+		convert.Comment(body, fmt.Sprintf("Task %q (%s line %d) names %s: the steps below write its text where they use it.", name, c.file, node.Line, joinAnd(xs)))
 		c.res.Converted++
 		return
 	}
 	if xs, ok := c.role.condFactTask(c.file, node); ok {
 		body.AppendNewline()
-		comment(body, fmt.Sprintf("Task %q (%s line %d) %s.", name, c.file, node.Line, c.role.factNote(xs, mapping(node)["when"] != nil)))
+		convert.Comment(body, fmt.Sprintf("Task %q (%s line %d) %s.", name, c.file, node.Line, c.role.factNote(xs, mapping(node)["when"] != nil)))
 		c.res.Converted++
 		return
 	}
@@ -1453,7 +1435,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		if c.role.versioned {
 			by = "the vars files each host loads, worked out at plan (see local.vars_file)"
 		}
-		comment(body, fmt.Sprintf("Task %q (%s line %d) loads per-OS values from vars/: the steps below that use those values look them up by %s.", name, c.file, node.Line, by))
+		convert.Comment(body, fmt.Sprintf("Task %q (%s line %d) loads per-OS values from vars/: the steps below that use those values look them up by %s.", name, c.file, node.Line, by))
 		c.res.Converted++
 		return
 	}
@@ -1465,12 +1447,12 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		reg := scalar(t["register"])
 		body.AppendNewline()
 		if p := c.role.probes[reg]; p.late {
-			comment(body, fmt.Sprintf("Task %q (%s line %d) probes each host after the steps above it: probe %q reads during the apply when one of them has a change pending, and the steps whose when read %s test its result in only_if.", name, c.file, node.Line, reg, reg))
+			convert.Comment(body, fmt.Sprintf("Task %q (%s line %d) probes each host after the steps above it: probe %q reads during the apply when one of them has a change pending, and the steps whose when read %s test its result in only_if.", name, c.file, node.Line, reg, reg))
 			if p.stops {
-				comment(body, "A non-zero exit stops the run here, before the steps below, as Ansible stops the play.")
+				convert.Comment(body, "A non-zero exit stops the run here, before the steps below, as Ansible stops the play.")
 			}
 			if p.guarded {
-				comment(body, "It only reads, so it reads every host, where Ansible ran it only where its when held.")
+				convert.Comment(body, "It only reads, so it reads every host, where Ansible ran it only where its when held.")
 			}
 			pb := body.AppendNewBlock("probe", []string{reg}).Body()
 			pb.SetAttributeRaw("command", rawTokens(markTemplate(p.cmd)))
@@ -1480,13 +1462,13 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			c.res.Converted++
 			return
 		}
-		comment(body, fmt.Sprintf("Task %q (%s line %d) probes each host: data.conn3x_command.%s, after the circuit, runs it at plan time, and the steps whose when read %s test its result.", name, c.file, node.Line, reg, reg))
+		convert.Comment(body, fmt.Sprintf("Task %q (%s line %d) probes each host: data.conn3x_command.%s, after the circuit, runs it at plan time, and the steps whose when read %s test its result.", name, c.file, node.Line, reg, reg))
 		c.res.Converted++
 		return
 	}
 	if c.role != nil && t["when"] != nil && cacheOnly(t) {
 		body.AppendNewline()
-		comment(body, fmt.Sprintf("Task %q (%s line %d) only refreshes the package lists: Conn3x refreshes them itself after writing a repository and when a package isn't found, so its when doesn't matter.", name, c.file, node.Line))
+		convert.Comment(body, fmt.Sprintf("Task %q (%s line %d) only refreshes the package lists: Conn3x refreshes them itself after writing a repository and when a package isn't found, so its when doesn't matter.", name, c.file, node.Line))
 		c.res.Converted++
 		return
 	}
@@ -2125,14 +2107,14 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			steps[i].notes = append(steps[i].notes, "Its changed_when only decides when Ansible reports it changed, and nothing reads that: it has no notify, and nothing reads its register.")
 		}
 	}
-	base := slug(firstNonEmpty(name, mod))
+	base := convert.Slug(firstNonEmpty(name, mod))
 	recorded := false
 	for i, s := range steps {
 		if s.module == "" {
 			body.AppendNewline()
-			comment(body, fmt.Sprintf("Task %q (%s line %d): %s", firstNonEmpty(name, mod), c.file, node.Line, s.notes[0]))
+			convert.Comment(body, fmt.Sprintf("Task %q (%s line %d): %s", firstNonEmpty(name, mod), c.file, node.Line, s.notes[0]))
 			for _, note := range s.notes[1:] {
-				comment(body, note)
+				convert.Comment(body, note)
 				if r, ok := strings.CutPrefix(note, "TODO(convert): "); ok {
 					c.res.Notes = append(c.res.Notes, Issue{Task: firstNonEmpty(name, mod), File: c.file, Line: node.Line, Reason: r})
 				}
@@ -2141,12 +2123,12 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		stepName := base
 		if len(steps) > 1 {
-			stepName = base + "_" + slug(s.suffix)
+			stepName = base + "_" + convert.Slug(s.suffix)
 		}
-		stepName = unique(stepName, used)
+		stepName = convert.Unique(stepName, used)
 		// A rescue or always block can't share a handler's name.
 		for c.block.kind != "" && slices.Contains(slices.Collect(maps.Values(handlers)), stepName) {
-			stepName = unique(stepName, used)
+			stepName = convert.Unique(stepName, used)
 		}
 		if onlyIf != "" && s.module == "command" && !s.has("creates", "removes", "unless") {
 			s.notes = append(s.notes, "TODO(convert): only_if gates this command, and a command that already ran doesn't run again when only_if turns true again; give it creates or removes if it should.")
@@ -2159,15 +2141,15 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		body.AppendNewline()
 		for _, note := range s.notes {
-			comment(body, note)
+			convert.Comment(body, note)
 			if r, ok := strings.CutPrefix(note, "TODO(convert): "); ok {
 				c.res.Notes = append(c.res.Notes, Issue{Task: firstNonEmpty(name, mod), File: c.file, Line: node.Line, Reason: r})
 			}
 		}
 		if delegate == "controller" {
-			comment(body, "Runs on the machine Conn3x runs on, as delegate_to: localhost had it, as whoever runs Conn3x and without sudo.")
+			convert.Comment(body, "Runs on the machine Conn3x runs on, as delegate_to: localhost had it, as whoever runs Conn3x and without sudo.")
 		} else if delegate != "" {
-			comment(body, fmt.Sprintf("Runs on %s, as delegate_to had it: %s must be a key of the circuit's hosts.", delegate, delegate))
+			convert.Comment(body, fmt.Sprintf("Runs on %s, as delegate_to had it: %s must be a key of the circuit's hosts.", delegate, delegate))
 		}
 		blockType := "step"
 		if c.block.kind != "" {
@@ -2324,7 +2306,7 @@ func delegateHost(n *yaml.Node) (string, string) {
 // at the top of its circuit.
 func (c *converter) playIssue(body *hclwrite.Body, play string, node *yaml.Node, reason string) {
 	c.res.Review = append(c.res.Review, Issue{Task: "play " + play, File: c.file, Line: node.Line, Reason: reason})
-	comment(body, fmt.Sprintf("TODO(convert): Play %q (%s line %d) %s.", play, c.file, node.Line, reason))
+	convert.Comment(body, fmt.Sprintf("TODO(convert): Play %q (%s line %d) %s.", play, c.file, node.Line, reason))
 }
 
 // issue records a task for review and leaves it in the output as comments.
@@ -2344,22 +2326,22 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	if name != "" {
 		what = fmt.Sprintf("Task %q", name)
 	}
-	comment(body, fmt.Sprintf("TODO(convert): %s (%s line %d) %s.", what, c.file, node.Line, reason))
+	convert.Comment(body, fmt.Sprintf("TODO(convert): %s (%s line %d) %s.", what, c.file, node.Line, reason))
 	if c.hidesValues(node) {
-		comment(body, "  Its contents are left out of this file because of no_log; see the playbook.")
+		convert.Comment(body, "  Its contents are left out of this file because of no_log; see the playbook.")
 		return
 	}
 	if printsInside(node, map[*yaml.Node]bool{}) {
-		comment(body, "  Its contents are left out of this file because a debug message can hold a secret; see the playbook.")
+		convert.Comment(body, "  Its contents are left out of this file because a debug message can hold a secret; see the playbook.")
 		return
 	}
 	if hasAnchors(node) {
-		comment(body, "  Its contents are left out of this file because it uses YAML anchors or aliases, which could carry a secret past the redaction; see the playbook.")
+		convert.Comment(body, "  Its contents are left out of this file because it uses YAML anchors or aliases, which could carry a secret past the redaction; see the playbook.")
 		return
 	}
 	out, _ := yaml.Marshal([]*yaml.Node{redacted(node)})
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
-		comment(body, "  "+line)
+		convert.Comment(body, "  "+line)
 	}
 }
 
@@ -2741,10 +2723,10 @@ func (c *converter) flushHandlers(cb *hclwrite.Body, t taskAt, reviewed bool, us
 	}
 	label := "flush"
 	if name != "" {
-		label = slug(name)
+		label = convert.Slug(name)
 	}
 	cb.AppendNewline()
-	fb := cb.AppendNewBlock("flush", []string{unique(label, used)})
+	fb := cb.AppendNewBlock("flush", []string{convert.Unique(label, used)})
 	if when != "" {
 		fb.Body().SetAttributeRaw("when", rawTokens(when))
 	}
@@ -2829,44 +2811,8 @@ func sortedKeys(m map[string]*yaml.Node) []string {
 
 // HCL helpers.
 
-// comment writes text as comment lines. Text often quotes the playbook, so
-// each of its lines gets its own #, or the rest would be read as HCL.
-func comment(body *hclwrite.Body, text string) {
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\r", " "), "\n") {
-		body.AppendUnstructuredTokens(hclwrite.Tokens{
-			{Type: hclsyntaxComment, Bytes: []byte("# " + strings.TrimRight(line, " ") + "\n")},
-		})
-	}
-}
-
 func rawTokens(src string) hclwrite.Tokens {
 	return hclwrite.Tokens{{Type: hclsyntaxIdent, Bytes: []byte(src)}}
-}
-
-var nonIdent = regexp.MustCompile(`[^a-z0-9]+`)
-
-// slug makes a valid identifier with no double underscore.
-func slug(s string) string {
-	s = strings.Trim(nonIdent.ReplaceAllString(strings.ToLower(s), "_"), "_")
-	if s == "" {
-		s = "unnamed"
-	}
-	if s[0] >= '0' && s[0] <= '9' {
-		s = "n_" + s
-	}
-	return s
-}
-
-func unique(name string, used map[string]int) string {
-	used[name]++
-	for n := used[name]; n > 1; n++ {
-		// Skip a suffixed name already taken, as by a play called web_2.
-		if next := fmt.Sprintf("%s_%d", name, n); used[next] == 0 {
-			used[name], used[next] = n, 1
-			return next
-		}
-	}
-	return name
 }
 
 func firstNonEmpty(ss ...string) string {

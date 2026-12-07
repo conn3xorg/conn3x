@@ -13,6 +13,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 // objectDefault is a role default that's a map of plain values. It becomes
@@ -127,7 +129,7 @@ func (r *role) objectVariables(vb *hclwrite.Body, defaultsFile string) {
 		o := r.objects[k]
 		vb.AppendNewline()
 		if !o.used {
-			comment(vb, o.where+" "+objectWhy+". Tasks that use it are marked TODO(convert).")
+			convert.Comment(vb, o.where+" "+objectWhy+". Tasks that use it are marked TODO(convert).")
 			continue
 		}
 		b := vb.AppendNewBlock("variable", []string{k}).Body()

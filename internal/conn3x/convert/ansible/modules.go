@@ -26,6 +26,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	"gopkg.in/yaml.v3"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/container"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/edit"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/fetch"
@@ -46,10 +47,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
-const (
-	hclsyntaxComment = hclsyntax.TokenComment
-	hclsyntaxIdent   = hclsyntax.TokenIdent
-)
+const hclsyntaxIdent = hclsyntax.TokenIdent
 
 // step is one Conn3x step a task becomes.
 type step struct {
@@ -4622,7 +4620,7 @@ func aptRepositoryModule(in *input) ([]step, string) {
 		return nil, reason
 	}
 	// The suite and components are in the name so that two sources from one URL get a file each.
-	name := slug(strings.Join(append([]string{u.Host + u.Path, suite}, components...), " "))
+	name := convert.Slug(strings.Join(append([]string{u.Host + u.Path, suite}, components...), " "))
 	if err := (repo.Repo{Name: name, URL: source, Key: key, Suites: []string{suite}, Components: components}).Validate(pkg.Deb); err != nil {
 		return nil, "can't be a repository step: " + err.Error()
 	}

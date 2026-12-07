@@ -18,6 +18,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/opentofu/opentofu/internal/configs"
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 // A play's roles, and the include_role and import_role tasks at the top of
@@ -429,7 +430,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 			return nil, fmt.Sprintf("runs the role %s from %s/%s, which isn't in the role", name, sub, f)
 		}
 		key += " " + file
-		suffix += "-" + slug(strings.TrimSuffix(f, filepath.Ext(f)))
+		suffix += "-" + convert.Slug(strings.TrimSuffix(f, filepath.Ext(f)))
 	}
 	// A looped call needs the item as a variable, which a plain call
 	// mustn't have to set.
@@ -461,7 +462,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 		return nil, fmt.Sprintf("runs the role %s, which can't be converted: %s", name, err)
 	}
 	base := filepath.Base(rel)
-	dir := unique("circuit-"+strings.ReplaceAll(slug(base[strings.LastIndex(base, ".")+1:])+suffix, "_", "-"), c.roleDirs)
+	dir := convert.Unique("circuit-"+strings.ReplaceAll(convert.Slug(base[strings.LastIndex(base, ".")+1:])+suffix, "_", "-"), c.roleDirs)
 	if c.res.Files == nil {
 		c.res.Files = map[string][]byte{}
 	}
@@ -569,7 +570,7 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 		defer func() { c.file = file }()
 	}
 	base := filepath.Base(call.role)
-	name := unique(slug(base[strings.LastIndex(base, ".")+1:]), c.modules)
+	name := convert.Unique(convert.Slug(base[strings.LastIndex(base, ".")+1:]), c.modules)
 	mb := hclwrite.NewBlock("module", []string{name})
 	b := mb.Body()
 	b.SetAttributeValue("source", cty.StringVal("./"+r.dir))
@@ -653,9 +654,9 @@ func (c *converter) factsBlock(head *hclwrite.Body) *hclwrite.Block {
 	}
 	name := "hosts"
 	if v, ok := strings.CutPrefix(hosts, "var."); ok {
-		name = slug(v)
+		name = convert.Slug(v)
 	}
-	name = unique(name, c.factsNames)
+	name = convert.Unique(name, c.factsNames)
 	c.facts[hosts] = name
 	var ssh *hclwrite.Body
 	for _, blk := range head.Blocks() {

@@ -19,6 +19,8 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 // A role becomes a circuit directory: its tasks the steps, its handlers the
@@ -438,7 +440,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	}
 	base := filepath.Base(abs)
 	// A Galaxy role installs as namespace.name.
-	name := slug(base[strings.LastIndex(base, ".")+1:])
+	name := convert.Slug(base[strings.LastIndex(base, ".")+1:])
 	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, listLoop: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
 	c := &converter{dir: dir, role: r, depsCalled: depsCalled, entry: entry, notified: map[string]bool{}, hostModules: hostModules}
 	r.varFiles = c.otherVarFiles()
@@ -454,8 +456,8 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	if from != "" {
 		from = " (from " + from[2:] + ")"
 	}
-	comment(body, fmt.Sprintf("Converted from the Ansible role %s%s by conn3x convert ansible.", base, from))
-	comment(body, "Search for TODO(convert) to find what still needs a person.")
+	convert.Comment(body, fmt.Sprintf("Converted from the Ansible role %s%s by conn3x convert ansible.", base, from))
+	convert.Comment(body, "Search for TODO(convert) to find what still needs a person.")
 	body.AppendNewline()
 	c.meta(body)
 
@@ -545,7 +547,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 		if why != "" {
 			r.defaultWhy[k] = why
 			vb.AppendNewline()
-			comment(vb, where+" "+why+". Tasks that use it are marked TODO(convert).")
+			convert.Comment(vb, where+" "+why+". Tasks that use it are marked TODO(convert).")
 			return
 		}
 		r.defaults[k] = &roleDefault{value: v, number: number, boolean: boolean}
@@ -631,7 +633,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			pending[len(pending)-1].ignored = msg
 		} else if len(ignored) > 0 && (r.defaults[k] != nil || list || isMap) {
 			vb.AppendNewline()
-			comment(vb, msg)
+			convert.Comment(vb, msg)
 		}
 	}
 	// Each pending default whose Jinja is only {{ name }} of a text default
@@ -656,7 +658,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			r.computedRefs[k] = refs
 			if p.ignored != "" {
 				vb.AppendNewline()
-				comment(vb, p.ignored)
+				convert.Comment(vb, p.ignored)
 			}
 			if list {
 				r.computed[k] = "[\n" + strings.Join(exprs, ",\n") + ",\n]"
@@ -680,7 +682,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 				continue
 			}
 			vb.AppendNewline()
-			comment(vb, note)
+			convert.Comment(vb, note)
 		}
 	}
 	r.defaultTasks, r.defaultOf, r.defaultMissing = c.familyDefaults(flat, vars)
@@ -810,7 +812,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 	for _, k := range slices.Sorted(maps.Keys(r.factDefaults)) {
 		vb.AppendNewline()
 		if !r.factUsed[k] {
-			comment(vb, r.factDefaults[k].note)
+			convert.Comment(vb, r.factDefaults[k].note)
 			continue
 		}
 		b := vb.AppendNewBlock("variable", []string{k}).Body()
@@ -830,7 +832,7 @@ func convertRoleDir(dir string, depsCalled bool, entry map[string]string, loopVa
 			continue
 		}
 		if !r.listUsed[k] {
-			comment(vb, listWhere[k]+" is a list, which the converter carries over as a variable only for a loop over it. Tasks that use it are marked TODO(convert).")
+			convert.Comment(vb, listWhere[k]+" is a list, which the converter carries over as a variable only for a loop over it. Tasks that use it are marked TODO(convert).")
 			continue
 		}
 		vals := make([]cty.Value, len(r.lists[k]))
@@ -1336,7 +1338,7 @@ func (c *converter) note(body *hclwrite.Body, what, file string, line int, reaso
 	if line > 0 {
 		where = fmt.Sprintf("%s line %d", file, line)
 	}
-	comment(body, fmt.Sprintf("TODO(convert): %s (%s) %s.", what, where, reason))
+	convert.Comment(body, fmt.Sprintf("TODO(convert): %s (%s) %s.", what, where, reason))
 }
 
 // loopKey is the field a loop over maps is keyed by: name if the task

@@ -6,6 +6,8 @@ import (
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 // keyPairs finds each apt_key or rpm_key task that only imports the key the
@@ -103,6 +105,6 @@ func (c *converter) settleKey(cb *hclwrite.Body, key taskAt, converted bool) {
 		return
 	}
 	cb.AppendNewline()
-	comment(cb, fmt.Sprintf("Task %q (%s line %d) imports %s, which the repository step above takes as its key.", name, key.file, key.node.Line, c.keyFolded[key.node]))
+	convert.Comment(cb, fmt.Sprintf("Task %q (%s line %d) imports %s, which the repository step above takes as its key.", name, key.file, key.node.Line, c.keyFolded[key.node]))
 	c.res.Converted++
 }

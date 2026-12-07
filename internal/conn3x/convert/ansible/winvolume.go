@@ -12,6 +12,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 // formatPairs finds each win_partition task that makes one partition
@@ -73,7 +75,7 @@ func (c *converter) settleFormat(cb *hclwrite.Body, t taskAt, converted bool) {
 		return
 	}
 	cb.AppendNewline()
-	comment(cb, fmt.Sprintf("Task %q (%s line %d) formats %s:, which the windows_volume step above does.", name, t.file, t.node.Line, c.formatFolded[t.node]))
+	convert.Comment(cb, fmt.Sprintf("Task %q (%s line %d) formats %s:, which the windows_volume step above does.", name, t.file, t.node.Line, c.formatFolded[t.node]))
 	c.res.Converted++
 }
 
