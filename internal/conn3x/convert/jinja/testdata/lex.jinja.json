@@ -1,0 +1,74 @@
+[
+ {
+  "template": "a\n{% if x %}\nb\n{% endif %}\nc\n",
+  "rendered": {
+   "False,False": "a\n\nb\n\nc\n",
+   "False,True": "a\n\nb\n\nc\n",
+   "True,False": "a\nb\nc\n",
+   "True,True": "a\nb\nc\n"
+  }
+ },
+ {
+  "template": "  {% if x %}\n  b\n  {% endif %}\nc",
+  "rendered": {
+   "False,False": "  \n  b\n  \nc",
+   "False,True": "\n  b\n\nc",
+   "True,False": "    b\n  c",
+   "True,True": "  b\nc"
+  }
+ },
+ {
+  "template": "{% if x %}b{% endif %}\n\t{% if y %}c{% else %}d{% endif %}\n",
+  "rendered": {
+   "False,False": "b\n\td\n",
+   "False,True": "b\nd\n",
+   "True,False": "b\td",
+   "True,True": "bd"
+  }
+ },
+ {
+  "template": "a {% if x %}b{% endif %} c\n  {# note #}\n  x\n",
+  "rendered": {
+   "False,False": "a b c\n  \n  x\n",
+   "False,True": "a b c\n\n  x\n",
+   "True,False": "a b c\n    x\n",
+   "True,True": "a b c\n  x\n"
+  }
+ },
+ {
+  "template": "  {%- if x %}\n b\n  {%+ endif %}\n  {% if x -%}\n  c\n  {%- endif +%}\nd",
+  "rendered": {
+   "False,False": "\n b\n  \n  c\nd",
+   "False,True": "\n b\n  \nc\nd",
+   "True,False": " b\n    c\nd",
+   "True,True": " b\n  c\nd"
+  }
+ },
+ {
+  "template": "{% for i in xs %}\n  {{ i }}\n  {% endfor %}\n",
+  "rendered": {
+   "False,False": "\n  a\n  \n  b\n  \n",
+   "False,True": "\n  a\n\n  b\n\n",
+   "True,False": "  a\n    b\n  ",
+   "True,True": "  a\n  b\n"
+  }
+ },
+ {
+  "template": "  {{ v }}\n  {% for i in xs %}{{ i }}{% endfor %}\n    {% if y %}\nn\n    {% elif x %}\ne\n    {% endif %}\n",
+  "rendered": {
+   "False,False": "  V\n  ab\n    \ne\n    \n",
+   "False,True": "  V\nab\n\ne\n\n",
+   "True,False": "  V\n  ab    e\n    ",
+   "True,True": "  V\nabe\n"
+  }
+ },
+ {
+  "template": " \t {# c #}\n{% if x %} {% if x %}\n {% endif %} {% endif %}\n",
+  "rendered": {
+   "False,False": " \t \n \n  \n",
+   "False,True": "\n \n \n",
+   "True,False": " \t    ",
+   "True,True": "  "
+  }
+ }
+]
