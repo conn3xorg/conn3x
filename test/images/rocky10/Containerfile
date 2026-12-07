@@ -3,6 +3,13 @@
 # not download it again (it is valid for six hours).
 FROM docker.io/rockylinux/rockylinux:10-ubi-init
 
+# Rocky 10 ships dnf 4.20, not dnf5. A dnf install held two tests for the
+# full 15-minute exec limit (#1906), as apt and zypper had on other images
+# (#1661). dnf's defaults only drop a transfer that stays under 1000 B/s
+# for 30 seconds, and retry 10 times. Drop one under 50 kB/s for 20
+# seconds instead, and give up on the install after 3 retries.
+RUN printf 'timeout=20\nminrate=50k\nretries=3\n' >> /etc/dnf/dnf.conf
+
 RUN dnf -y install openssh-server sudo policycoreutils \
  && dnf makecache \
  && ssh-keygen -A \

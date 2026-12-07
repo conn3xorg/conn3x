@@ -197,7 +197,12 @@ func (h *host) exec(stdin string, args ...string) string {
 	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
-		h.t.Fatalf("podman exec %v: still running after %s; output so far:\n%s%s", args, hostExecTimeout, out, runnerKernelLog())
+		// What each process is still doing, as try_install's hang_report
+		// shows (#1906). ps gets its own deadline, in case it hangs too.
+		psCtx, psCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer psCancel()
+		ps, _ := exec.CommandContext(psCtx, "podman", "exec", h.container, "ps", "-eo", "pid,ppid,stat,etime,wchan:20,args").CombinedOutput()
+		h.t.Fatalf("podman exec %v: still running after %s; output so far:\n%s\nprocesses on the host:\n%s%s", args, hostExecTimeout, out, ps, runnerKernelLog())
 	}
 	if err != nil {
 		h.t.Fatalf("podman exec %v: %v\n%s%s", args, err, out, runnerKernelLog())
