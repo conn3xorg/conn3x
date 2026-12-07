@@ -12,7 +12,12 @@
 # Salt left under WRITTEN, as path: [type, mode, SHA-256 of a file], for
 # TestWrittenMatchesSalt:
 #   python -I salt.gen.py SALT_CALL written > written.salt.json
-import hashlib, json, os, shutil, stat, subprocess, sys, tempfile
+# With user, it applies user.written, as root, and writes the c3x users and
+# groups Salt left: getent lines, groups, home directory, and the
+# /etc/shadow fields but the hash, of which it keeps only the kind, and the
+# date of the last change. For TestUserMatchesSalt:
+#   python -I salt.gen.py SALT_CALL user > user.salt.json
+import grp, hashlib, json, os, pwd, shutil, stat, subprocess, sys, tempfile
 
 WRITTEN = '/tmp/conn3x-salt-written'
 
@@ -37,6 +42,29 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(os.path.join(cfg, 'minion'), 'w') as f:
         json.dump({'file_client': 'local', 'root_dir': os.path.join(tmp, 'root'),
                    'file_roots': {'base': [tree, top]}}, f)
+    if sys.argv[2:] == ['user']:
+        for state, r in call(cfg, f'--file-root={tree}', 'state.sls', 'user.written').items():
+            if r['result'] is not True:
+                sys.exit(f'{state}: {r["comment"]}')
+        users, groups = {}, {}
+        for u in pwd.getpwall():
+            if not u.pw_name.startswith('c3x'):
+                continue
+            ids = subprocess.run(['id', '-Gn', u.pw_name], capture_output=True, text=True, check=True).stdout.split()
+            home = None
+            if os.path.isdir(u.pw_dir):
+                st = os.stat(u.pw_dir)
+                home = ['%04o' % stat.S_IMODE(st.st_mode), pwd.getpwuid(st.st_uid).pw_name, grp.getgrgid(st.st_gid).gr_name]
+            with open('/etc/shadow') as f:
+                sp = next(l.rstrip('\n').split(':') for l in f if l.split(':')[0] == u.pw_name)
+            kind = '$' + sp[1].split('$')[1] + '$' if sp[1].startswith('$') else sp[1]
+            users[u.pw_name] = {'passwd': ':'.join(map(str, u)), 'groups': sorted(ids), 'home': home,
+                                'shadow': [kind] + sp[3:8]}
+        for g in grp.getgrall():
+            if g.gr_name.startswith('c3x'):
+                groups[g.gr_name] = f'{g.gr_name}:{g.gr_passwd}:{g.gr_gid}:{",".join(g.gr_mem)}'
+        print(json.dumps({'users': users, 'groups': groups}, indent=1, sort_keys=True))
+        sys.exit()
     if sys.argv[2:] == ['written']:
         shutil.rmtree(WRITTEN, ignore_errors=True)
         for state, r in call(cfg, f'--file-root={tree}', 'state.sls', 'file.written').items():

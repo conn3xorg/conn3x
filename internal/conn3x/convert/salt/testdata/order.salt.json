@@ -244,6 +244,29 @@
   ["watcher", "watcher", "pkg.installed"],
   ["watched", "watched", "service.running"]
  ],
+ "review.user": [
+  ["gone", "olduser", "user.absent"],
+  ["gone-group", "oldgroup", "group.absent"],
+  ["gid-number", "gid-number", "user.present"],
+  ["uid-text", "uid-text", "user.present"],
+  ["optional", "optional", "user.present"],
+  ["own-group", "own-group", "user.present"],
+  ["no-groups", "no-groups", "user.present"],
+  ["primary-listed", "primary-listed", "user.present"],
+  ["comma", "comma", "user.present"],
+  ["not-a-hash", "not-a-hash", "user.present"],
+  ["empty-password", "empty-password", "user.present"],
+  ["dated", "dated", "user.present"],
+  ["mindays", "mindays", "user.present"],
+  ["moved-home", "moved-home", "user.present"],
+  ["from-name", "from-name", "user.present"],
+  ["group-members", "group-members", "group.present"],
+  ["group-add", "group-add", "group.present"],
+  ["group-del", "group-del", "group.present"],
+  ["group-gid-0", "group-gid-0", "group.present"],
+  ["group-text-gid", "group-text-gid", "group.present"],
+  ["group-non-unique", "group-non-unique", "group.present"]
+ ],
  "service.states": [
   ["sshd", "sshd", "service.running"],
   ["chronyd", "chronyd", "service.running"],
@@ -252,5 +275,18 @@
   ["avahi", "avahi-daemon", "service.disabled"],
   ["workers", "worker-a", "service.running"],
   ["workers", "worker-b", "service.running"]
+ ],
+ "user.written": [
+  ["c3xops", "c3xops", "group.present"],
+  ["c3xdev", "c3xdev", "group.present"],
+  ["c3xsys", "c3xsys", "group.present"],
+  ["c3xalice", "c3xalice", "user.present"],
+  ["c3xbob", "c3xbob", "user.present"],
+  ["c3xcarol-first", "c3xcarol", "user.present"],
+  ["c3xcarol", "c3xcarol", "user.present"],
+  ["c3xdave-first", "c3xdave", "user.present"],
+  ["c3xdave", "c3xdave", "user.present"],
+  ["c3xeve", "c3xeve", "user.present"],
+  ["c3xeve", "c3xfay", "user.present"]
  ]
 }

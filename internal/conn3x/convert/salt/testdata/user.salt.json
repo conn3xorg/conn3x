@@ -1,0 +1,129 @@
+{
+ "groups": {
+  "c3xbob": "c3xbob:x:998:",
+  "c3xcarol": "c3xcarol:x:4102:",
+  "c3xdave": "c3xdave:x:4103:",
+  "c3xdev": "c3xdev:x:4101:c3xalice,c3xcarol,c3xdave",
+  "c3xeve": "c3xeve:x:4104:",
+  "c3xfay": "c3xfay:x:4105:",
+  "c3xops": "c3xops:x:4100:",
+  "c3xsys": "c3xsys:x:999:c3xalice,c3xcarol"
+ },
+ "users": {
+  "c3xalice": {
+   "groups": [
+    "c3xdev",
+    "c3xops",
+    "c3xsys"
+   ],
+   "home": [
+    "0700",
+    "c3xalice",
+    "c3xops"
+   ],
+   "passwd": "c3xalice:x:4101:4100:Alice Example:/home/c3x-alice:/bin/sh",
+   "shadow": [
+    "$6$",
+    "0",
+    "99999",
+    "7",
+    "",
+    "20000"
+   ]
+  },
+  "c3xbob": {
+   "groups": [
+    "c3xbob"
+   ],
+   "home": null,
+   "passwd": "c3xbob:x:999:998::/home/c3xbob:/usr/sbin/nologin",
+   "shadow": [
+    "!",
+    "",
+    "",
+    "",
+    "",
+    ""
+   ]
+  },
+  "c3xcarol": {
+   "groups": [
+    "c3xcarol",
+    "c3xdev",
+    "c3xsys"
+   ],
+   "home": [
+    "0700",
+    "c3xcarol",
+    "c3xcarol"
+   ],
+   "passwd": "c3xcarol:x:4102:4102::/home/c3xcarol:/bin/sh",
+   "shadow": [
+    "$6$",
+    "0",
+    "99999",
+    "7",
+    "",
+    ""
+   ]
+  },
+  "c3xdave": {
+   "groups": [
+    "c3xdave",
+    "c3xdev"
+   ],
+   "home": [
+    "0700",
+    "c3xdave",
+    "c3xdave"
+   ],
+   "passwd": "c3xdave:x:4103:4103::/home/c3xdave:/bin/sh",
+   "shadow": [
+    "!",
+    "0",
+    "99999",
+    "7",
+    "",
+    ""
+   ]
+  },
+  "c3xeve": {
+   "groups": [
+    "c3xeve"
+   ],
+   "home": [
+    "0700",
+    "c3xeve",
+    "c3xeve"
+   ],
+   "passwd": "c3xeve:x:4104:4104:Eve:/home/c3xeve:/bin/sh",
+   "shadow": [
+    "!",
+    "0",
+    "99999",
+    "7",
+    "",
+    ""
+   ]
+  },
+  "c3xfay": {
+   "groups": [
+    "c3xfay"
+   ],
+   "home": [
+    "0700",
+    "c3xfay",
+    "c3xfay"
+   ],
+   "passwd": "c3xfay:x:4105:4105:Eve:/home/c3xfay:/bin/sh",
+   "shadow": [
+    "!",
+    "0",
+    "99999",
+    "7",
+    "",
+    ""
+   ]
+  }
+ }
+}

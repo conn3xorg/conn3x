@@ -864,6 +864,12 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 		if d.fun == "directory" || d.fun == "replace" {
 			s.block = d.fun
 		}
+	case "user.present":
+		s.block, allowed = "user", userArgs
+	case "group.present":
+		s.block, allowed = "group", groupArgs
+	case "user.absent", "group.absent":
+		return s, accountGone(d.mod)
 	default:
 		return s, fmt.Sprintf("uses %s.%s, which the converter doesn't convert yet", d.mod, d.fun)
 	}
@@ -950,6 +956,16 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 			name = paths[0]
 		}
 		if why := t.fileState(d, &s); why != "" {
+			return s, why
+		}
+	}
+	switch d.mod {
+	case "user":
+		if why := userState(d, &s, name); why != "" {
+			return s, why
+		}
+	case "group":
+		if why := groupState(d, &s); why != "" {
 			return s, why
 		}
 	}
