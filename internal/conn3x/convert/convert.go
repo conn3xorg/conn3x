@@ -42,25 +42,31 @@ type Result struct {
 	// Variables are what a converted role's circuit takes besides its hosts
 	// and login.
 	Variables []string
+	// Unit is what the summary counts, such as state; task when empty.
+	Unit string
 }
 
 // Report says what converted and lists what's left, returning the exit code.
 // Notes on converted steps are listed too, but leave the exit code alone.
 func Report(res Result, stderr io.Writer, files bool) int {
 	code := 0
+	unit := res.Unit
+	if unit == "" {
+		unit = "task"
+	}
 	if len(res.Review) == 0 {
 		if res.Converted == 1 {
-			fmt.Fprintln(stderr, "Converted the 1 task.")
+			fmt.Fprintf(stderr, "Converted the 1 %s.\n", unit)
 		} else {
-			fmt.Fprintf(stderr, "Converted all %d tasks.\n", res.Converted)
+			fmt.Fprintf(stderr, "Converted all %d %ss.\n", res.Converted, unit)
 		}
 	} else {
 		things := "things need"
 		if len(res.Review) == 1 {
 			things = "thing needs"
 		}
-		fmt.Fprintf(stderr, "Converted %d tasks. %d %s you; each is marked TODO(convert):\n", res.Converted, len(res.Review), things)
-		listIssues(stderr, res.Review, files)
+		fmt.Fprintf(stderr, "Converted %d %ss. %d %s you; each is marked TODO(convert):\n", res.Converted, unit, len(res.Review), things)
+		listIssues(stderr, res.Review, files, unit)
 		code = 3
 	}
 	if len(res.Notes) > 0 {
@@ -69,7 +75,7 @@ func Report(res Result, stderr io.Writer, files bool) int {
 			steps = "converted step has a note"
 		}
 		fmt.Fprintf(stderr, "%d %s to act on once, also marked TODO(convert):\n", len(res.Notes), steps)
-		listIssues(stderr, res.Notes, files)
+		listIssues(stderr, res.Notes, files, unit)
 	}
 	return code
 }
@@ -89,12 +95,12 @@ func printable(s string) string {
 	return b.String()
 }
 
-func listIssues(stderr io.Writer, issues []Issue, files bool) {
+func listIssues(stderr io.Writer, issues []Issue, files bool, unit string) {
 	for _, r := range issues {
 		name := printable(r.Task)
 		r.File, r.Reason = printable(r.File), printable(r.Reason)
 		if name == "" {
-			name = "(unnamed task)"
+			name = "(unnamed " + unit + ")"
 		}
 		switch {
 		case files && r.Line > 0:

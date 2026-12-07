@@ -166,6 +166,28 @@ jobs:
             fi
           done
 
+  # Every Salt fixture is a tree Salt accepts, and order.salt.json is the
+  # order Salt runs its states in, which TestOrderMatchesSalt holds the
+  # converter to. Salt, its dependencies and its build tools are pinned by
+  # hash, and the image by digest, so a new Salt is a deliberate bump.
+  salt-fixtures:
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/library/python:3.12@sha256:c18fc3b8efc8763c37d354f0611727bfae13078a942d2ee6c34c9acf5e827817
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Salt accepts every fixture, in the order checked in
+        working-directory: internal/conn3x/convert/salt/testdata
+        run: |
+          python3 -m venv /tmp/salt
+          /tmp/salt/bin/pip install -q --require-hashes -r salt-build-requirements.txt
+          /tmp/salt/bin/pip install -q --require-hashes --no-build-isolation -r salt-requirements.txt
+          /tmp/salt/bin/salt-call --version
+          /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call > /tmp/order.salt.json
+          diff -u order.salt.json /tmp/order.salt.json
+
   build:
     runs-on: ubuntu-24.04
     steps:

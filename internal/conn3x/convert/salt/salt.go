@@ -1,0 +1,1035 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+// Package salt converts Salt state trees into Conn3x circuits. It reads the
+// states one SLS runs, puts them in the order Salt runs them, and translates
+// what it can show means the same thing; every other state stays, commented
+// out, beside the reason, for a person to finish.
+package salt
+
+import (
+	"container/heap"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
+	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+)
+
+// arg is one argument of a state, as key: value.
+type arg struct {
+	key  string
+	val  *yaml.Node
+	from string // the ID whose _in requisite put it here
+}
+
+// decl is one module function under an ID, which Salt runs as one state
+// for each of its names.
+type decl struct {
+	id, mod, fun string
+	file, sls    string
+	inc          []string // the SLS files that include sls, directly or not
+	line         int
+	args         []*arg
+	auto         int    // the order state_auto_order gave it, 0 for none
+	why          string // why it stays for review
+}
+
+type ident struct {
+	id    string
+	sls   string
+	decls []*decl
+}
+
+type extension struct {
+	file, sls string
+	node      *yaml.Node
+}
+
+type tree struct {
+	dir      string
+	high     []*ident
+	byID     map[string]*ident
+	rendered map[string]bool
+	iorder   int
+	extends  []extension
+	excludes []extension
+	res      convert.Result
+	head     []string // comments on whole files and includes, for the top of the circuit
+}
+
+// Convert reads the states the SLS sls runs, from the state tree in dir,
+// and translates them into a circuit.
+func Convert(dir, sls string) (convert.Result, error) {
+	t, err := load(dir, sls)
+	if err != nil {
+		return convert.Result{}, err
+	}
+	chunks, err := t.compile()
+	if err != nil {
+		return convert.Result{}, err
+	}
+	t.write(sls, chunks)
+	return t.res, nil
+}
+
+var slsName = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`)
+
+// relative is an include of .name or ..name, from the including SLS.
+var relative = regexp.MustCompile(`^(\.+)(.*)$`)
+
+// load renders sls and what it includes, then applies extend, the _in
+// requisites and exclude, as Salt's compiler does before it orders states.
+func load(dir, sls string) (*tree, error) {
+	if !slsName.MatchString(sls) {
+		return nil, fmt.Errorf("%q isn't an SLS name, such as nginx or nginx.conf", sls)
+	}
+	if _, _, err := find(dir, sls); err != nil {
+		return nil, err
+	}
+	t := &tree{dir: dir, byID: map[string]*ident{}, rendered: map[string]bool{}, iorder: 10000, res: convert.Result{Unit: "state"}}
+	t.high = t.render(sls)
+	for _, e := range t.extends {
+		t.extend(e)
+	}
+	t.requisiteIn()
+	t.exclude()
+	return t, nil
+}
+
+// find gives the file Salt reads for sls: name.sls first, else name/init.sls.
+func find(dir, sls string) (string, []byte, error) {
+	base := strings.ReplaceAll(sls, ".", "/")
+	for _, rel := range []string{base + ".sls", base + "/init.sls"} {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err == nil {
+			return rel, b, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", nil, err
+		}
+	}
+	return "", nil, fmt.Errorf("no SLS %s in %s: neither %s.sls nor %s/init.sls", sls, dir, base, base)
+}
+
+func (t *tree) fileIssue(task, file string, line int, reason string) {
+	t.res.Review = append(t.res.Review, convert.Issue{Task: task, File: file, Line: line, Reason: reason})
+	where := file
+	if line > 0 {
+		where = fmt.Sprintf("%s line %d", file, line)
+	}
+	t.head = append(t.head, fmt.Sprintf("TODO(convert): %s (%s) %s.", task, where, reason))
+}
+
+// render reads sls as Salt's render_state does: its own IDs in file order,
+// then each include's, and gives each state without order: the next
+// number, after those of the files it includes.
+func (t *tree) render(sls string) []*ident {
+	if t.rendered[sls] {
+		return nil
+	}
+	t.rendered[sls] = true
+	file, src, err := find(t.dir, sls)
+	if err != nil {
+		t.fileIssue("SLS "+sls, "", 0, err.Error())
+		return nil
+	}
+	whole := func(reason string) []*ident {
+		t.fileIssue("SLS "+sls, file, 0, reason+", so none of its states are converted")
+		return nil
+	}
+	text := string(src)
+	if first, _, _ := strings.Cut(text, "\n"); strings.HasPrefix(first, "#!") && strings.TrimSpace(first[2:]) != "yaml" {
+		return whole("starts with the renderer line " + strings.TrimSpace(first) + ", and only YAML converts")
+	}
+	if strings.Contains(text, "{%") || strings.Contains(text, "{{") || strings.Contains(text, "{#") {
+		return whole("is rendered with Jinja, which the converter doesn't run yet")
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(src, &doc); err != nil {
+		return whole("isn't YAML the converter can read: " + err.Error())
+	}
+	if len(doc.Content) == 0 {
+		return nil
+	}
+	top := doc.Content[0]
+	if anchored(top) {
+		return whole("uses YAML anchors or aliases, which the converter doesn't read yet")
+	}
+	if top.Kind != yaml.MappingNode {
+		return whole("isn't a mapping of IDs")
+	}
+	var own, out []*ident
+	var includes []*yaml.Node
+	for i := 0; i+1 < len(top.Content); i += 2 {
+		k, v := top.Content[i], top.Content[i+1]
+		switch k.Value {
+		case "include":
+			includes = v.Content
+		case "extend":
+			t.extends = append(t.extends, extension{file, sls, v})
+		case "exclude":
+			for _, n := range v.Content {
+				t.excludes = append(t.excludes, extension{file, sls, n})
+			}
+		default:
+			id := &ident{id: k.Value, sls: sls}
+			id.decls = declsOf(id, k, v, file, sls)
+			if t.byID[id.id] != nil {
+				return whole(fmt.Sprintf("has the ID %s, which %s has too; Salt needs IDs unique", id.id, t.byID[id.id].sls))
+			}
+			t.byID[id.id] = id
+			own = append(own, id)
+		}
+	}
+	out = own
+	for _, n := range includes {
+		inc, ok := text1(n)
+		if !ok {
+			t.fileIssue("include", file, n.Line, "names an include by environment or other form, which the converter doesn't read yet")
+			continue
+		}
+		if m := relative.FindStringSubmatch(inc); m != nil {
+			comps := strings.Split(sls, ".")
+			if strings.HasSuffix(file, "/init.sls") {
+				comps = append(comps, "init")
+			}
+			if len(m[1]) > len(comps) {
+				t.fileIssue("include "+inc, file, n.Line, "goes above the top of the state tree")
+				continue
+			}
+			inc = strings.Join(append(comps[:len(comps)-len(m[1]):len(comps)-len(m[1])], m[2]), ".")
+		}
+		if strings.ContainsAny(inc, "*?[") {
+			t.fileIssue("include "+inc, file, n.Line, "includes by a pattern, which the converter doesn't match yet")
+			continue
+		}
+		if _, _, err := find(t.dir, inc); err != nil {
+			t.fileIssue("include "+inc, file, n.Line, "isn't in the state tree")
+			continue
+		}
+		for _, id := range t.render(inc) {
+			for _, d := range id.decls {
+				d.inc = append(d.inc, sls)
+			}
+			out = append(out, id)
+		}
+	}
+	for _, id := range own {
+		for _, d := range id.decls {
+			if d.auto == 0 && d.get("order") == nil {
+				d.auto = t.iorder
+				t.iorder++
+			}
+		}
+	}
+	return out
+}
+
+func anchored(n *yaml.Node) bool {
+	if n.Anchor != "" || n.Kind == yaml.AliasNode || n.Tag == "!!merge" {
+		return true
+	}
+	for _, c := range n.Content {
+		if anchored(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// declsOf reads an ID's states: a mapping of module or module.function to
+// a list of arguments, or the short form, a module.function on its own.
+func declsOf(id *ident, k, v *yaml.Node, file, sls string) []*decl {
+	if _, ok := text1(k); !ok {
+		return []*decl{{id: id.id, file: file, sls: sls, line: k.Line, why: "has an ID that Salt's YAML reads as something other than text; quote it"}}
+	}
+	if mod, fun, ok := strings.Cut(v.Value, "."); v.Kind == yaml.ScalarNode && ok {
+		return []*decl{{id: id.id, mod: mod, fun: fun, file: file, sls: sls, line: k.Line}}
+	}
+	var out []*decl
+	for i := 0; v.Kind == yaml.MappingNode && i+1 < len(v.Content); i += 2 {
+		mk, mv := v.Content[i], v.Content[i+1]
+		if strings.HasPrefix(mk.Value, "_") {
+			continue
+		}
+		d := &decl{id: id.id, file: file, sls: sls, line: mk.Line}
+		d.mod, d.fun, _ = strings.Cut(mk.Value, ".")
+		out = append(out, d)
+		if mv.Kind != yaml.SequenceNode {
+			d.why = "isn't a list of arguments"
+			continue
+		}
+		d.addArgs(mv, false)
+	}
+	if len(out) == 0 {
+		return []*decl{{id: id.id, file: file, sls: sls, line: k.Line, why: "isn't a state Salt can read"}}
+	}
+	return out
+}
+
+// addArgs merges a list of arguments into d as Salt's extend does: a
+// function replaces the function, a requisite adds to the one of that
+// name, and any other argument replaces the one of that name.
+func (d *decl) addArgs(list *yaml.Node, extending bool) {
+	for _, n := range list.Content {
+		if n.Kind == yaml.ScalarNode {
+			if d.fun != "" && d.fun != n.Value && !extending {
+				d.why = "has more than one function"
+			}
+			d.fun = n.Value
+			continue
+		}
+		for i := 0; n.Kind == yaml.MappingNode && i+1 < len(n.Content); i += 2 {
+			d.merge(&arg{key: n.Content[i].Value, val: n.Content[i+1]})
+		}
+	}
+}
+
+func (d *decl) merge(a *arg) {
+	for i, have := range d.args {
+		switch {
+		case have.key == a.key && requisite[a.key] && have.val.Kind == yaml.SequenceNode && a.val.Kind == yaml.SequenceNode:
+			cp := *have.val
+			cp.Content = append(append([]*yaml.Node(nil), have.val.Content...), a.val.Content...)
+			d.args[i] = &arg{key: a.key, val: &cp, from: a.from}
+			return
+		case have.key == a.key, a.key == "name" && have.key == "names":
+			d.args[i] = a
+			return
+		}
+	}
+	d.args = append(d.args, a)
+}
+
+func (d *decl) get(key string) *yaml.Node {
+	var v *yaml.Node
+	for _, a := range d.args {
+		if a.key == key {
+			v = a.val
+		}
+	}
+	return v
+}
+
+// requisite holds Salt's requisite keywords, which extend adds to.
+var requisite = map[string]bool{}
+
+// weights are the requisites Salt orders by, with the weight its
+// RequisiteType gives each, in the order add_requisites reads them.
+// shortcut: Salt reads watch as require on a module with no mod_watch,
+// which only changes which dependents set a state's place when one has
+// several kinds; states with watch stay for review until watch converts.
+var weights = []struct {
+	key string
+	w   int
+}{{"require", 3}, {"require_any", 4}, {"watch", 7}, {"watch_any", 8}, {"prereq", 9}, {"onfail", 0}, {"onfail_any", 1}, {"onfail_all", 2}, {"onchanges", 5}, {"onchanges_any", 6}}
+
+func init() {
+	for _, w := range weights {
+		requisite[w.key] = true
+	}
+	for _, k := range []string{"listen", "onfail_stop", "prerequired"} {
+		requisite[k] = true
+	}
+}
+
+// extend applies one file's extend, as Salt's reconcile_extend does.
+func (t *tree) extend(e extension) {
+	for _, x := range t.excludes {
+		if s, ok := excludeOf(x.node); ok && s == "sls:"+e.sls {
+			return
+		}
+	}
+	for i := 0; e.node.Kind == yaml.MappingNode && i+1 < len(e.node.Content); i += 2 {
+		name, body := e.node.Content[i].Value, e.node.Content[i+1]
+		var first string
+		for j := 0; body.Kind == yaml.MappingNode && j < len(body.Content); j += 2 {
+			if !strings.HasPrefix(body.Content[j].Value, "_") {
+				first, _, _ = strings.Cut(body.Content[j].Value, ".")
+				break
+			}
+		}
+		id := t.byID[name]
+		if id == nil {
+			if ids := t.findName(name, first); len(ids) == 1 {
+				id = ids[0]
+			}
+		}
+		if id == nil || first == "" {
+			t.fileIssue("extend "+name, e.file, e.node.Content[i].Line, "extends a state that isn't among those the converter could read")
+			continue
+		}
+		for j := 0; j+1 < len(body.Content); j += 2 {
+			mk, mv := body.Content[j], body.Content[j+1]
+			if strings.HasPrefix(mk.Value, "_") || mv.Kind != yaml.SequenceNode {
+				continue
+			}
+			mod, fun, _ := strings.Cut(mk.Value, ".")
+			d := id.decl(mod)
+			if d == nil {
+				d = &decl{id: id.id, mod: mod, file: e.file, sls: id.sls, line: mk.Line}
+				if len(id.decls) > 0 {
+					d.inc = id.decls[0].inc
+				}
+				id.decls = append(id.decls, d)
+			}
+			if fun != "" {
+				d.fun = fun
+			}
+			d.addArgs(mv, true)
+		}
+	}
+}
+
+func (id *ident) decl(mod string) *decl {
+	for _, d := range id.decls {
+		if d.mod == mod {
+			return d
+		}
+	}
+	return nil
+}
+
+// findName finds the IDs with a state of module mod that has an argument
+// whose value is name, as Salt's find_name does for extend.
+func (t *tree) findName(name, mod string) []*ident {
+	var out []*ident
+	for _, id := range t.high {
+		if d := id.decl(mod); d != nil {
+			for _, a := range d.args {
+				if s, ok := text1(a.val); ok && s == name {
+					out = append(out, id)
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// requisiteIn turns each X_in requisite into an X on the state it names,
+// as Salt's requisite_in does. listen_in and use_in aren't orderings, but
+// change what the named state does, so that state is marked too.
+func (t *tree) requisiteIn() {
+	for _, id := range t.high {
+		for _, d := range id.decls {
+			for _, a := range d.args {
+				rkey, ok := strings.CutSuffix(a.key, "_in")
+				if !ok || !requisite[rkey] && rkey != "use" {
+					continue
+				}
+				items := a.val.Content
+				if a.val.Kind == yaml.MappingNode {
+					items = []*yaml.Node{a.val}
+				}
+				for _, n := range items {
+					targets, why := t.inTargets(n)
+					if why != "" && d.why == "" {
+						d.why = fmt.Sprintf("names %s in %s, %s", show(n), a.key, why)
+					}
+					for _, td := range targets {
+						td.merge(&arg{key: rkey, from: id.id, val: &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{
+							{Kind: yaml.MappingNode, Content: []*yaml.Node{str(d.mod), str(id.id)}},
+						}}})
+					}
+				}
+			}
+		}
+	}
+}
+
+func str(s string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s} }
+
+// inTargets resolves one entry of an X_in requisite to the states it adds
+// to.
+func (t *tree) inTargets(n *yaml.Node) ([]*decl, string) {
+	var mod, name string
+	switch {
+	case n.Kind == yaml.ScalarNode:
+		name = n.Value
+		if id := t.byID[name]; id != nil && len(id.decls) > 0 {
+			mod = id.decls[0].mod
+		} else {
+			for _, id := range t.high {
+				for _, d := range id.decls {
+					if s, ok := text1(d.get("name")); ok && s == name {
+						mod = d.mod
+					}
+				}
+			}
+		}
+	case n.Kind == yaml.MappingNode && len(n.Content) == 2:
+		mod, _, _ = strings.Cut(n.Content[0].Value, ".")
+		var ok bool
+		if name, ok = text1(n.Content[1]); !ok {
+			return nil, "which isn't text"
+		}
+	default:
+		return nil, "which isn't a state"
+	}
+	if mod == "sls" {
+		var out []*decl
+		for _, id := range t.high {
+			if id.sls == name {
+				out = append(out, id.decls...)
+			}
+		}
+		return out, ""
+	}
+	if id := t.byID[name]; id != nil && id.decl(mod) != nil {
+		return []*decl{id.decl(mod)}, ""
+	}
+	if ids := t.findName(name, mod); len(ids) == 1 {
+		return []*decl{ids[0].decl(mod)}, ""
+	}
+	return nil, "which isn't among the states the converter could read"
+}
+
+func show(n *yaml.Node) string {
+	if n.Kind == yaml.MappingNode && len(n.Content) == 2 {
+		return n.Content[0].Value + ": " + n.Content[1].Value
+	}
+	return n.Value
+}
+
+func excludeOf(n *yaml.Node) (string, bool) {
+	if s, ok := text1(n); ok {
+		return "sls:" + s, true
+	}
+	if n.Kind == yaml.MappingNode && len(n.Content) == 2 && (n.Content[0].Value == "sls" || n.Content[0].Value == "id") {
+		return n.Content[0].Value + ":" + n.Content[1].Value, true
+	}
+	return "", false
+}
+
+// exclude drops what exclude names: an ID, or every ID of an SLS, which
+// may be a pattern.
+func (t *tree) exclude() {
+	drop := map[string]bool{}
+	for _, x := range t.excludes {
+		k, ok := excludeOf(x.node)
+		if !ok {
+			t.fileIssue("exclude", x.file, x.node.Line, "isn't an sls or id the converter can read")
+			continue
+		}
+		for _, id := range t.high {
+			if k == "id:"+id.id || (strings.HasPrefix(k, "sls:") && fnmatch(k[4:], id.sls)) {
+				drop[id.id] = true
+			}
+		}
+	}
+	kept := t.high[:0]
+	for _, id := range t.high {
+		if !drop[id.id] {
+			kept = append(kept, id)
+		}
+	}
+	t.high = kept
+}
+
+// fnmatch matches s against Python's fnmatch pattern p, where * also
+// matches a slash.
+func fnmatch(p, s string) bool {
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		switch c := p[i]; c {
+		case '*':
+			b.WriteString(".*")
+		case '?':
+			b.WriteString(".")
+		case '[':
+			j := strings.IndexByte(p[i+1:], ']')
+			if j < 0 {
+				b.WriteString(`\[`)
+				continue
+			}
+			class := p[i+1 : i+1+j]
+			if strings.HasPrefix(class, "!") {
+				class = "^" + class[1:]
+			}
+			b.WriteString("[" + strings.ReplaceAll(class, `\`, `\\`) + "]")
+			i += j + 1
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	re, err := regexp.Compile(`^(?s:` + b.String() + `)$`)
+	return err == nil && re.MatchString(s)
+}
+
+// chunk is one state as Salt runs it: a decl, for one of its names.
+type chunk struct {
+	d         *decl
+	name      string
+	nameOrder int
+	order     float64
+	processed bool
+	childMin  *float64
+	out       []edge
+	in        int
+}
+
+type edge struct {
+	to, w int
+}
+
+func (c *chunk) tag() string {
+	return c.d.mod + "_|-" + c.d.id + "_|-" + c.name + "_|-" + c.d.fun
+}
+
+// compile gives the states in the order Salt runs them: its
+// lexicographical topological sort over the requisites, each state keyed
+// by its order, or its earliest direct dependent's, as
+// aggregate_and_order_chunks in salt/utils/requisite.py does.
+func (t *tree) compile() ([]*chunk, error) {
+	var chunks []*chunk
+	for _, id := range t.high {
+		for _, d := range id.decls {
+			name, _ := text1(d.get("name"))
+			if name == "" {
+				name = d.id
+			}
+			if names := d.get("names"); names != nil && names.Kind == yaml.SequenceNode && len(names.Content) > 0 {
+				for i, n := range names.Content {
+					if n.Kind == yaml.MappingNode && len(n.Content) > 0 {
+						n = n.Content[0]
+					}
+					chunks = append(chunks, &chunk{d: d, name: n.Value, nameOrder: i + 1})
+				}
+				continue
+			}
+			chunks = append(chunks, &chunk{d: d, name: name})
+		}
+	}
+	// cap is one more hundred than the highest order: that Salt reads.
+	capOrder := 1.0
+	for _, c := range chunks {
+		if o := c.d.get("order"); o != nil && o.Tag == "!!int" {
+			if n, err := strconv.Atoi(o.Value); err == nil && float64(n) > capOrder-1 && n > 0 {
+				capOrder = float64(n + 100)
+			}
+		} else if o == nil && c.d.auto > 0 && float64(c.d.auto) > capOrder-1 {
+			capOrder = float64(c.d.auto + 100)
+		}
+	}
+	for _, c := range chunks {
+		c.order = capOrder
+		switch o := c.d.get("order"); {
+		case o == nil && c.d.auto > 0:
+			c.order = float64(c.d.auto)
+		case o == nil:
+		case o.Tag == "!!int" || o.Tag == "!!float":
+			if f, err := strconv.ParseFloat(o.Value, 64); err == nil {
+				c.order = f
+			}
+		case o.Value == "first":
+			c.order = 0
+		case o.Value == "last":
+			c.order = capOrder + 1000000
+		}
+	}
+	for i, c := range chunks {
+		for _, w := range weights {
+			list := c.d.get(w.key)
+			if list == nil {
+				continue
+			}
+			for _, n := range list.Content {
+				key, val := "id", n.Value
+				if n.Kind == yaml.MappingNode && len(n.Content) == 2 {
+					key, _, _ = strings.Cut(n.Content[0].Value, ".")
+					val = n.Content[1].Value
+				}
+				found := false
+				for j, r := range chunks {
+					switch {
+					case !matches(r, key, val):
+					case w.key == "prereq":
+						// shortcut: Salt also adds a test-mode check of the
+						// target ahead of both; prereq states stay for review,
+						// so only their effect on the others' order is kept.
+						c.link(j, 3, chunks)
+					default:
+						r.link(i, w.w, chunks)
+					}
+					found = found || matches(r, key, val)
+				}
+				switch {
+				case strings.ContainsAny(val, "*?[]") && c.d.why == "":
+					c.d.why = fmt.Sprintf("names %s by a pattern, which the converter doesn't match yet", show(n))
+				case !found && c.d.why == "":
+					c.d.why = fmt.Sprintf("requires %s, which isn't among the states the converter could read", show(n))
+				}
+			}
+		}
+	}
+	h := &order{chunks: chunks, capOrder: capOrder}
+	for i, c := range chunks {
+		if c.in == 0 {
+			h.push(i)
+		}
+	}
+	var out []*chunk
+	for h.Len() > 0 {
+		i := heap.Pop(h).(int)
+		out = append(out, chunks[i])
+		for _, e := range chunks[i].out {
+			if chunks[e.to].in--; chunks[e.to].in == 0 {
+				h.push(e.to)
+			}
+		}
+	}
+	if len(out) != len(chunks) {
+		return nil, errors.New("the states' requisites form a loop, which Salt refuses too")
+	}
+	return out, nil
+}
+
+// link adds the edge from c to chunks[to], once for each weight.
+func (c *chunk) link(to, w int, chunks []*chunk) {
+	for _, e := range c.out {
+		if e.to == to && e.w == w {
+			return
+		}
+	}
+	c.out = append(c.out, edge{to, w})
+	chunks[to].in++
+}
+
+// matches reports whether requisite key: val names c, as Salt's
+// DependencyGraph lookup does: by module and name or ID, by ID or name
+// alone, or by the SLS c is in or included from.
+func matches(c *chunk, key, val string) bool {
+	glob := strings.ContainsAny(val, "*?[]")
+	is := func(s string) bool { return s == val || glob && fnmatch(val, s) }
+	switch key {
+	case "sls":
+		for _, s := range append([]string{c.d.sls}, c.d.inc...) {
+			if is(s) {
+				return true
+			}
+		}
+		return false
+	case "id", c.d.mod:
+		return is(c.name) || is(c.d.id)
+	}
+	return false
+}
+
+// order is the heap Salt's lexicographical_topological_sort pops from.
+type order struct {
+	chunks   []*chunk
+	capOrder float64
+	items    []int
+	keys     map[int][2]float64
+}
+
+// push keys chunk i as _get_chunk_order does when the sort first reaches
+// it, which also settles its own order, and so what a later state that
+// requires it reads.
+func (h *order) push(i int) {
+	c := h.chunks[i]
+	o := c.order
+	if !c.processed {
+		c.processed = true
+		o += float64(c.nameOrder) / 10000
+		if o < 0 {
+			o += h.capOrder + 1000000
+		}
+		c.order = o
+	}
+	if c.childMin == nil {
+		// Only dependents by a requisite at least as heavy as the heaviest
+		// seen so far count, in the order the edges were added.
+		m, w := math.Inf(1), math.Inf(-1)
+		for _, e := range c.out {
+			if w <= float64(e.w) {
+				w = float64(e.w)
+				m = math.Min(m, h.chunks[e.to].order)
+			}
+		}
+		c.childMin = &m
+	}
+	if h.keys == nil {
+		h.keys = map[int][2]float64{}
+	}
+	h.keys[i] = [2]float64{math.Min(o, *c.childMin), c.order}
+	heap.Push(h, i)
+}
+
+func (h *order) Len() int { return len(h.items) }
+func (h *order) Less(a, b int) bool {
+	i, j := h.items[a], h.items[b]
+	ki, kj := h.keys[i], h.keys[j]
+	if ki != kj {
+		return ki[0] < kj[0] || ki[0] == kj[0] && ki[1] < kj[1]
+	}
+	ci, cj := h.chunks[i], h.chunks[j]
+	li, lj := ci.d.mod+ci.name+ci.d.fun, cj.d.mod+cj.name+cj.d.fun
+	if li != lj {
+		return li < lj
+	}
+	return ci.tag() < cj.tag()
+}
+func (h *order) Swap(a, b int) { h.items[a], h.items[b] = h.items[b], h.items[a] }
+func (h *order) Push(x any)    { h.items = append(h.items, x.(int)) }
+func (h *order) Pop() any {
+	x := h.items[len(h.items)-1]
+	h.items = h.items[:len(h.items)-1]
+	return x
+}
+
+// retyped matches plain scalars that YAML 1.2 reads as text and Salt's
+// YAML 1.1 loader doesn't: booleans such as yes and on, numbers with
+// underscores or colons, and dates.
+var retyped = regexp.MustCompile(`^(?:yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|=|[-+]?(?:0b[01_]+|0x[0-9a-fA-F_]+|[0-9][0-9_]*(?::[0-5]?[0-9])*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9]+)?|\.[0-9_]+(?:[eE][-+]?[0-9]+)?)|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}.*)$`)
+
+// text1 gives n's value when Salt reads it as text too.
+func text1(n *yaml.Node) (string, bool) {
+	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!str" || n.Style == 0 && retyped.MatchString(n.Value) {
+		return "", false
+	}
+	return n.Value, true
+}
+
+// boolOf reads a YAML boolean that both YAML 1.1 and 1.2 read as one.
+func boolOf(n *yaml.Node) (bool, bool) {
+	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!bool" {
+		return false, false
+	}
+	b, err := strconv.ParseBool(strings.ToLower(n.Value))
+	return b, err == nil
+}
+
+// later names, by requisite, what it becomes once the converter takes it.
+var later = map[string]string{
+	"watch": "a handler", "watch_in": "a handler", "listen": "a handler", "listen_in": "a handler",
+	"onchanges": "a trigger", "onchanges_in": "a trigger", "onchanges_any": "a trigger",
+	"prereq": "a prereq block", "prereq_in": "a prereq block",
+	"onfail": "a rescue", "onfail_in": "a rescue", "onfail_any": "a rescue",
+	"use": "copied arguments", "use_in": "copied arguments",
+}
+
+// step is what a converted decl writes: the block inside its step, and any
+// steps after it, such as a package_hold.
+type step struct {
+	block   string
+	attrs   [][2]any // name, cty.Value or raw string
+	forEach []string
+	extra   []step
+	notes   []string
+}
+
+// convertDecl translates d, or says why it can't.
+func convertDecl(d *decl) (step, string) {
+	if d.why != "" {
+		return step{}, d.why
+	}
+	var allowed map[string]bool
+	var s step
+	switch d.mod + "." + d.fun {
+	case "pkg.installed":
+		s.block, allowed = "package", map[string]bool{"version": true, "refresh": true, "hold": true, "pkgs": true}
+	case "pkg.removed":
+		s.block, allowed = "package", map[string]bool{"pkgs": true, "version": true}
+		s.attrs = append(s.attrs, [2]any{"state", "absent"})
+	case "pkg.latest":
+		s.block, allowed = "package", map[string]bool{"refresh": true, "pkgs": true}
+		s.attrs = append(s.attrs, [2]any{"state", "latest"})
+	case "pkg.purged":
+		return s, "is pkg.purged, which also deletes the package's configuration files on Debian and Ubuntu, where a package step's absent keeps them"
+	case "service.running", "service.dead":
+		s.block, allowed = "service", map[string]bool{"enable": true}
+		s.attrs = append(s.attrs, [2]any{"state", map[string]string{"running": "started", "dead": "stopped"}[d.fun]})
+	case "service.enabled", "service.disabled":
+		s.block = "service"
+		s.attrs = append(s.attrs, [2]any{"enabled", cty.BoolVal(d.fun == "enabled")})
+	default:
+		return s, fmt.Sprintf("uses %s.%s, which the converter doesn't convert yet", d.mod, d.fun)
+	}
+	items := ""
+	for _, a := range d.args {
+		k := a.key
+		switch {
+		case a.from != "" && later[k] != "":
+			return s, fmt.Sprintf("gets %s from the %s_in of %s, and %s becomes %s in a later version of the converter", k, k, a.from, k, later[k])
+		case later[k] != "":
+			return s, fmt.Sprintf("uses %s, which becomes %s in a later version of the converter", k, later[k])
+		case k == "require_any" || k == "watch_any" || k == "onfail_all":
+			return s, "uses " + k + ", which has no Conn3x form yet"
+		case k == "name" || k == "order" || k == "require" || k == "require_in":
+		case k == "fromrepo" && d.mod == "pkg":
+			return s, "sets fromrepo, a release on apt and a repository on dnf, and the converter can't tell which the host uses yet"
+		case k != "names" && !allowed[k]:
+			return s, fmt.Sprintf("sets %s, which a %s step has no exact equivalent for", k, s.block)
+		case k == "names" || k == "pkgs":
+			if items != "" {
+				return s, "sets both names and pkgs"
+			}
+			if a.val.Kind != yaml.SequenceNode || len(a.val.Content) == 0 {
+				return s, "sets " + k + " to something other than a list of them"
+			}
+			items = k
+			for _, n := range a.val.Content {
+				v, ok := text1(n)
+				if !ok {
+					return s, fmt.Sprintf("has a %s entry with a version or other arguments, or one Salt's YAML reads as something other than text, which the converter doesn't split yet", k)
+				}
+				s.forEach = append(s.forEach, v)
+			}
+		case k == "version" && d.fun == "removed":
+			return s, "sets version, and a package step removes a package whatever its version"
+		case k == "version" && d.get("pkgs") == nil && scalarIs(a.val, "latest"):
+			s.attrs = append(s.attrs, [2]any{"state", "latest"})
+		case k == "version":
+			return s, "sets version, which Salt compares by the package manager's rules where a package step matches the start of the installed version"
+		case k == "refresh":
+			s.notes = append(s.notes, "Salt's refresh is dropped: Conn3x refreshes the package lists itself when a package isn't found.")
+		case k == "hold" || k == "enable":
+			b, ok := boolOf(a.val)
+			switch {
+			case !ok:
+				return s, fmt.Sprintf("sets %s to %s, which the converter reads only as True or False", k, a.val.Value)
+			case k == "enable":
+				s.attrs = append(s.attrs, [2]any{"enabled", cty.BoolVal(b)})
+			case !b:
+				return s, "sets hold to False, which takes a hold off, and a package_hold step only holds"
+			default:
+				s.extra = append(s.extra, step{block: "package_hold"})
+			}
+		}
+	}
+	name, ok := text1(d.get("name"))
+	if d.get("name") == nil {
+		name, ok = d.id, true
+	}
+	switch {
+	case items != "":
+		name = ""
+		if items == "pkgs" {
+			s.notes = append(s.notes, fmt.Sprintf("Salt %s pkgs in one command, and a package step one at a time.", map[bool]string{true: "removes", false: "installs"}[d.fun == "removed"]))
+		}
+	case !ok:
+		return s, "has a name Salt's YAML reads as something other than text; quote it"
+	}
+	s.attrs = append([][2]any{{"name", name}}, s.attrs...)
+	for i := range s.extra {
+		s.extra[i].attrs, s.extra[i].forEach = [][2]any{{"name", name}}, s.forEach
+	}
+	return s, ""
+}
+
+func scalarIs(n *yaml.Node, v string) bool { s, ok := text1(n); return ok && s == v }
+
+func ident1(s string) hclwrite.Tokens {
+	return hclwrite.Tokens{{Type: hclsyntax.TokenIdent, Bytes: []byte(s)}}
+}
+
+// write puts the circuit for sls in t.res.
+func (t *tree) write(sls string, chunks []*chunk) {
+	f := hclwrite.NewEmptyFile()
+	body := f.Body()
+	convert.Comment(body, fmt.Sprintf("Converted from the Salt states %s by conn3x convert salt.", sls))
+	convert.Comment(body, "Search for TODO(convert) to find what still needs a person.")
+	convert.Comment(body, "Salt carries on past a failed state that nothing requires; a circuit runs no later step once one fails.")
+	body.AppendNewline()
+	name := convert.Slug(sls)
+	for _, v := range []struct{ name, typ, desc string }{
+		{name + "_hosts", "map(string)", fmt.Sprintf("Hosts to apply the Salt states %s to, as name = address.", sls)},
+		{"ssh_user", "string", "User Conn3x logs in as."},
+		{"ssh_private_key_file", "string", "Private key Conn3x logs in with."},
+	} {
+		b := body.AppendNewBlock("variable", []string{v.name}).Body()
+		b.SetAttributeRaw("type", ident1(v.typ))
+		b.SetAttributeValue("description", cty.StringVal(v.desc))
+		body.AppendNewline()
+	}
+	cb := body.AppendNewBlock("circuit", []string{name}).Body()
+	cb.SetAttributeRaw("hosts", ident1("var."+name+"_hosts"))
+	cb.AppendNewline()
+	ssh := cb.AppendNewBlock("ssh", nil).Body()
+	ssh.SetAttributeRaw("user", ident1("var.ssh_user"))
+	ssh.SetAttributeRaw("private_key_file", ident1("var.ssh_private_key_file"))
+	// Salt runs states as root.
+	ssh.SetAttributeValue("become", cty.True)
+	for _, h := range t.head {
+		cb.AppendNewline()
+		convert.Comment(cb, h)
+	}
+
+	// A decl's names run as one step, so Salt must run them together.
+	last := map[*decl]int{}
+	for i, c := range chunks {
+		if j, ok := last[c.d]; ok && j != i-1 && c.d.why == "" {
+			c.d.why = "has names Salt runs apart, with other states between them"
+		}
+		last[c.d] = i
+	}
+	used := map[string]int{}
+	done := map[*decl]bool{}
+	for _, c := range chunks {
+		d := c.d
+		if done[d] {
+			continue
+		}
+		done[d] = true
+		task := fmt.Sprintf("%s (%s.%s)", d.id, d.mod, d.fun)
+		cb.AppendNewline()
+		s, why := convertDecl(d)
+		if why != "" {
+			t.res.Review = append(t.res.Review, convert.Issue{Task: task, File: d.file, Line: d.line, Reason: why})
+			convert.Comment(cb, fmt.Sprintf("TODO(convert): State %q (%s line %d, %s.%s) %s.", d.id, d.file, d.line, d.mod, d.fun, why))
+			continue
+		}
+		t.res.Converted++
+		base := convert.Slug(d.id)
+		if len(t.byID[d.id].decls) > 1 {
+			base += "_" + convert.Slug(d.mod)
+		}
+		convert.Comment(cb, fmt.Sprintf("Salt: %s line %d, %s, %s.%s", d.file, d.line, d.id, d.mod, d.fun))
+		for _, n := range s.notes {
+			convert.Comment(cb, "TODO(convert): "+n)
+			t.res.Notes = append(t.res.Notes, convert.Issue{Task: task, File: d.file, Line: d.line, Reason: n})
+		}
+		for i, st := range append([]step{s}, s.extra...) {
+			label := base
+			if i > 0 {
+				label += "_hold"
+				cb.AppendNewline()
+			}
+			sb := cb.AppendNewBlock("step", []string{convert.Unique(label, used)}).Body()
+			if st.forEach != nil {
+				vals := make([]cty.Value, len(st.forEach))
+				for i, v := range st.forEach {
+					vals[i] = cty.StringVal(v)
+				}
+				sb.SetAttributeValue("for_each", cty.ListVal(vals))
+			}
+			bb := sb.AppendNewBlock(st.block, nil).Body()
+			for _, a := range st.attrs {
+				switch v := a[1].(type) {
+				case cty.Value:
+					bb.SetAttributeValue(a[0].(string), v)
+				case string:
+					if v == "" {
+						bb.SetAttributeRaw(a[0].(string), ident1("item.value"))
+					} else {
+						bb.SetAttributeValue(a[0].(string), cty.StringVal(v))
+					}
+				}
+			}
+		}
+	}
+	t.res.HCL = hclwrite.Format(f.Bytes())
+}

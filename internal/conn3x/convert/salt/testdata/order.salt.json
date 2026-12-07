@@ -1,0 +1,113 @@
+{
+ "inc": [
+  ["base-pkg", "base", "pkg.installed"],
+  ["base-svc", "base", "service.running"],
+  ["nginx", "nginx", "pkg.installed"],
+  ["nginx", "nginx", "service.running"],
+  ["extra", "extra", "pkg.installed"],
+  ["own", "own", "pkg.installed"]
+ ],
+ "inc.base": [
+  ["gone", "gone", "pkg.installed"],
+  ["base-pkg", "base", "pkg.installed"],
+  ["base-svc", "base", "service.running"],
+  ["dropped", "dropped", "pkg.installed"]
+ ],
+ "inc.extra": [
+  ["nginx", "nginx", "pkg.installed"],
+  ["nginx", "nginx", "service.running"],
+  ["extra", "extra", "pkg.installed"]
+ ],
+ "inc.gone": [
+  ["gone", "gone", "pkg.installed"]
+ ],
+ "nginx": [
+  ["nginx", "nginx", "pkg.installed"],
+  ["nginx", "nginx", "service.running"]
+ ],
+ "order.order": [
+  ["at-first", "at-first", "pkg.installed"],
+  ["at-one", "at-one", "pkg.installed"],
+  ["plain-a", "plain-a", "pkg.installed"],
+  ["at-last", "at-last", "pkg.installed"],
+  ["plain-b", "plain-b", "pkg.installed"],
+  ["almost-last", "almost-last", "pkg.installed"]
+ ],
+ "order.require_in": [
+  ["third", "third", "pkg.installed"],
+  ["first", "first", "pkg.installed"],
+  ["second", "second", "pkg.installed"]
+ ],
+ "pkg.installed": [
+  ["curl", "curl", "pkg.installed"],
+  ["newest-jq", "jq", "pkg.installed"],
+  ["tools", "tools", "pkg.installed"],
+  ["editors", "vim", "pkg.installed"],
+  ["editors", "nano", "pkg.installed"],
+  ["postgresql", "postgresql", "pkg.installed"],
+  ["htop", "htop", "pkg.installed"]
+ ],
+ "pkg.latest": [
+  ["openssl", "openssl", "pkg.latest"],
+  ["ca-certificates", "ca-certificates", "pkg.latest"]
+ ],
+ "pkg.purged": [
+  ["exim4", "exim4", "pkg.purged"]
+ ],
+ "pkg.removed": [
+  ["telnet", "telnet", "pkg.removed"],
+  ["old-tools", "old-tools", "pkg.removed"]
+ ],
+ "review.anchors": [
+  ["base", "base", "pkg.installed"],
+  ["copy", "copy", "pkg.installed"]
+ ],
+ "review.args": [
+  ["pinned", "nginx", "pkg.installed"],
+  ["from-backports", "tmux", "pkg.installed"],
+  ["again", "less", "pkg.installed"],
+  ["unheld", "mariadb-server", "pkg.installed"],
+  ["some-removed", "ftp", "pkg.removed"],
+  ["yes-enable", "crond", "service.running"],
+  ["reloading", "haproxy", "service.running"],
+  ["guarded", "zsh", "pkg.installed"],
+  ["/etc/motd", "/etc/motd", "file.managed"],
+  ["pinned-pkgs", "pinned-pkgs", "pkg.installed"],
+  ["names-and-pkgs", "one", "pkg.installed"]
+ ],
+ "review.jinja": [
+  ["web", "nginx", "pkg.installed"]
+ ],
+ "review.names": [
+  ["pair", "pair-b", "pkg.installed"],
+  ["early", "early", "pkg.installed"],
+  ["pair", "pair-a", "pkg.installed"]
+ ],
+ "review.py": [
+  ["py-state", "py-state", "pkg.installed"]
+ ],
+ "review.renderer": [
+  ["plain", "plain", "pkg.installed"]
+ ],
+ "review.requisites": [
+  ["app-conf", "app-conf", "pkg.installed"],
+  ["app", "app", "service.running"],
+  ["notifier", "notifier", "pkg.installed"],
+  ["trigger", "trigger", "pkg.installed"],
+  ["fallback", "fallback", "pkg.installed"],
+  ["copied", "copied", "pkg.installed"],
+  ["anyof", "anyof", "pkg.installed"],
+  ["globbed", "globbed", "pkg.installed"],
+  ["watcher", "watcher", "pkg.installed"],
+  ["watched", "watched", "service.running"]
+ ],
+ "service.states": [
+  ["sshd", "sshd", "service.running"],
+  ["chronyd", "chronyd", "service.running"],
+  ["cups", "cups", "service.dead"],
+  ["fstrim.timer", "fstrim.timer", "service.enabled"],
+  ["avahi", "avahi-daemon", "service.disabled"],
+  ["workers", "worker-a", "service.running"],
+  ["workers", "worker-b", "service.running"]
+ ]
+}

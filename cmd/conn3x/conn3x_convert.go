@@ -17,6 +17,7 @@ import (
 	"github.com/opentofu/opentofu/internal/command"
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/ansible"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/salt"
 )
 
 // convertCommand groups the converters from other tools.
@@ -53,13 +54,51 @@ Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 		}
 		return runConvert(playbook, inventory, out, hostModules, stdout, os.Stderr)
 	}
+	var stateDir, sls, saltOut string
+	sal := command.Command{
+		Name:  "salt",
+		Short: "Convert Salt states into a circuit",
+		Long: `Translates the states one SLS runs that Conn3x can show mean the same thing into circuit steps, in the order Salt runs them, and keeps every other state, commented out with a TODO(convert) line saying why, for you to finish.
+
+STATE_DIR is the root of one file_roots environment, such as /srv/salt. -sls names what to convert as state.sls takes it: nginx reads nginx.sls, or nginx/init.sls, and the files it includes. Today that covers YAML states without Jinja, include, extend and exclude, require and require_in, and the pkg and service states.
+
+Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
+	}
+	// Optional to the parser so runConvertSalt can say what's missing.
+	sal.CommandLine.PositionalArg(&stateDir, "STATE_DIR", true)
+	sal.UsageOverride.Usage = "conn3x [global options] convert salt -sls <NAME> [options] <STATE_DIR>"
+	sal.CommandLine.StringVar(&sls, "sls", "", "The SLS to convert, as state.sls takes it, such as nginx or nginx.conf.")
+	sal.CommandLine.StringVar(&saltOut, "out", "", "Write the circuit to this file instead of standard output.")
+	sal.Run = func(command.Meta) int { return runConvertSalt(stateDir, sls, saltOut, stdout, os.Stderr) }
 	return command.Command{
 		Name:     "convert",
 		Short:    "Convert configuration from another tool into circuits",
-		Long:     "Converts configuration written for another tool. Today that is Ansible playbooks and roles.",
+		Long:     "Converts configuration written for another tool. Today that is Ansible playbooks and roles, and Salt states.",
 		GroupID:  command.OtherCommandGroup.ID,
-		Commands: []command.Command{ans},
+		Commands: []command.Command{ans, sal},
 	}
+}
+
+func runConvertSalt(dir, sls, out string, stdout, stderr io.Writer) int {
+	switch {
+	case dir == "":
+		fmt.Fprintln(stderr, "Error: a state tree directory is required, as in: conn3x convert salt -sls nginx /srv/salt")
+		return 1
+	case sls == "":
+		fmt.Fprintln(stderr, "Error: -sls is required, as in: conn3x convert salt -sls nginx /srv/salt; the converter doesn't read top.sls yet")
+		return 1
+	}
+	res, err := salt.Convert(dir, sls)
+	if err == nil && out == "" {
+		_, err = stdout.Write(res.HCL)
+	} else if err == nil {
+		err = writeNew(out, res.HCL)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %s\n", err)
+		return 1
+	}
+	return convert.Report(res, stderr, true)
 }
 
 func runConvert(playbook, inventory, out string, hostModules bool, stdout, stderr io.Writer) int {

@@ -199,3 +199,42 @@ func TestConvertHostModules(t *testing.T) {
 		t.Errorf("replaced someone's program: %q", b)
 	}
 }
+
+func TestConvertSalt(t *testing.T) {
+	tree := "../../internal/conn3x/convert/salt/testdata/tree"
+	var out, errOut bytes.Buffer
+	if code := runConvertSalt(tree, "nginx", "", &out, &errOut); code != 0 || errOut.String() != "Converted all 2 states.\n" || !strings.Contains(out.String(), `step "nginx_service"`) {
+		t.Fatalf("exited %d: %s\n%s", code, errOut.String(), out.String())
+	}
+	errOut.Reset()
+	if code := runConvertSalt(tree, "pkg.purged", "", &out, &errOut); code != 3 || errOut.String() != "Converted 0 states. 1 thing needs you; each is marked TODO(convert):\n  pkg/purged.sls line 2, exim4 (pkg.purged): is pkg.purged, which also deletes the package's configuration files on Debian and Ubuntu, where a package step's absent keeps them\n" {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	errOut.Reset()
+	if code := runConvertSalt(tree, "pkg.latest", "", &out, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Converted all 2 states.\n1 converted step has a note to act on once, also marked TODO(convert):\n  pkg/latest.sls line 5, ca-certificates (pkg.latest): Salt's refresh is dropped") {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	file := filepath.Join(t.TempDir(), "nginx.tf")
+	errOut.Reset()
+	if code := runConvertSalt(tree, "nginx", file, &out, &errOut); code != 0 {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), `circuit "nginx"`) {
+		t.Fatalf("%v: %s", err, b)
+	}
+	for args, want := range map[[2]string]string{
+		{"", "nginx"}:      "a state tree directory is required",
+		{tree, ""}:         "-sls is required",
+		{tree, "missing"}:  "no SLS missing in",
+		{tree, "../nginx"}: "isn't an SLS name",
+	} {
+		errOut.Reset()
+		if code := runConvertSalt(args[0], args[1], "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), want) {
+			t.Errorf("%v: exited %d: %s", args, code, errOut.String())
+		}
+	}
+	c, _ := findCommand(brandedRoot(t), "convert")
+	if len(c.Commands) != 2 || c.Commands[1].Name != "salt" {
+		t.Errorf("convert has %d subcommands", len(c.Commands))
+	}
+}

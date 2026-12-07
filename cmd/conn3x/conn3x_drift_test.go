@@ -118,7 +118,7 @@ func TestDriftExitCode(t *testing.T) {
 
 func TestConvertIsACommand(t *testing.T) {
 	c, ok := findCommand(brandedRoot(t), "convert")
-	if !ok || len(c.Commands) != 1 || c.Commands[0].Name != "ansible" {
+	if !ok || len(c.Commands) == 0 || c.Commands[0].Name != "ansible" {
 		t.Fatal("conn3x has no convert ansible command")
 	}
 }
