@@ -1,4 +1,33 @@
 {
+ "/tmp/conn3x-salt-written/edit": [
+  "directory",
+  "0755"
+ ],
+ "/tmp/conn3x-salt-written/edit/accents": [
+  "file",
+  "0644",
+  "d46cbc4aef04405afe7e7a3709b3e2fc28faa9f91fbd116afd8010dcb523228a"
+ ],
+ "/tmp/conn3x-salt-written/edit/comments": [
+  "file",
+  "0644",
+  "7981a8ef876a07e156555cc334b776b4da5e6559c68b05a920f6585f2628d9e6"
+ ],
+ "/tmp/conn3x-salt-written/edit/listen": [
+  "file",
+  "0644",
+  "d225a2d64cc210a312b2d14e581114bca5d1d98507c8b9e1901072a975473d7e"
+ ],
+ "/tmp/conn3x-salt-written/edit/named": [
+  "file",
+  "0644",
+  "e5861fb637890be13c289f84f355453824f769b3afa52f960dc5cdc7d026cfb3"
+ ],
+ "/tmp/conn3x-salt-written/edit/sshd": [
+  "file",
+  "0600",
+  "bb09de961e02fc879a16ea043e288362d39089d7b50494fda0accbb6b25a8519"
+ ],
  "/tmp/conn3x-salt-written/etc": [
   "directory",
   "0755"

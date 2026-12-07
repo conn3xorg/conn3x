@@ -18,13 +18,16 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
 	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/modules/edit"
 )
 
 // What the converted steps of file.written leave on a host is what Salt
 // wrote for that SLS, which salt.gen.py read into written.salt.json: each
 // path's type and mode, and each file's SHA-256. The content of a step
 // comes from its content attribute, or from the copy -out writes beside
-// the circuit; a step without mode gets its step's default.
+// the circuit; a step without mode gets its step's default. A replace step
+// edits what the steps before it left, as the module does on the host.
 func TestWrittenMatchesSalt(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "written.salt.json"))
 	if err != nil {
@@ -60,6 +63,7 @@ func TestWrittenMatchesSalt(t *testing.T) {
 		})},
 	}
 	got := map[string][]string{}
+	content := map[string]string{}
 	for _, c := range f.Body.(*hclsyntax.Body).Blocks {
 		for _, st := range c.Body.Blocks {
 			if st.Type != "step" {
@@ -80,14 +84,22 @@ func TestWrittenMatchesSalt(t *testing.T) {
 			p := attr("path", "")
 			switch blk.Type {
 			case "file":
-				sum := sha256.Sum256([]byte(attr("content", "")))
-				got[p] = []string{"file", attr("mode", "0644"), hex.EncodeToString(sum[:])}
+				content[p] = attr("content", "")
+				got[p] = []string{"file", attr("mode", "0644"), ""}
+			case "replace":
+				if content[p], err = edit.ApplyReplace(content[p], edit.Replace{Regexp: attr("regexp", ""), With: attr("replace", "")}); err != nil {
+					t.Errorf("%s: %v", p, err)
+				}
 			case "directory":
 				got[p] = []string{"directory", attr("mode", "0755")}
 			default:
 				t.Errorf("%s: a %s step", p, blk.Type)
 			}
 		}
+	}
+	for p, c := range content {
+		sum := sha256.Sum256([]byte(c))
+		got[p][2] = hex.EncodeToString(sum[:])
 	}
 	for p, w := range want {
 		if !slices.Equal(got[p], w) {
@@ -156,5 +168,37 @@ func TestTreeSourceQuoted(t *testing.T) {
 	}
 	if !strings.Contains(string(res.HCL), `content = file("${path.module}/files/$${x}%%{y}\"z")`) || string(res.Files["files/${x}%{y}\"z"]) != "hi\n" {
 		t.Errorf("files %q:\n%s", res.Files, res.HCL)
+	}
+}
+
+// Patterns Salt matches over bytes and Go over characters.
+func TestBytesRegexp(t *testing.T) {
+	for p, same := range map[string]bool{
+		"^a.*$": true, "^name=(.*)$": true, "#[^#\n]+$": true, "x(.+)": true, "[a-z]+": true, "a|b": true,
+		"a.c": false, ".?": false, "x.+?y": false, "^(.*)=(.*)$": false, ".{2,}": false, "(?:a.)*": false, "[^#]": false, "é": false,
+	} {
+		if got := bytesRegexp(p) == ""; got != same {
+			t.Errorf("%q: same %v, want %v", p, got, same)
+		}
+	}
+}
+
+// _get_flags in salt/modules/file.py, for re.MULTILINE alone.
+func TestMultilineOnly(t *testing.T) {
+	for src, want := range map[string]bool{
+		"": true, "f: 8": true, "f: MULTILINE": true, "f: multiline": true, "f: [MULTILINE]": true, "f: [Multiline, MULTILINE]": true,
+		"f: 0": false, "f: 10": false, "f: '8'": false, "f: M": false, "f: []": false, "f: ~": false, "f: [MULTILINE, DOTALL]": false, "f: {a: 1}": false,
+	} {
+		var n *yaml.Node
+		if src != "" {
+			var doc yaml.Node
+			if err := yaml.Unmarshal([]byte(src), &doc); err != nil {
+				t.Fatal(err)
+			}
+			n = doc.Content[0].Content[1]
+		}
+		if got := multilineOnly(n); got != want {
+			t.Errorf("%q: %v, want %v", src, got, want)
+		}
 	}
 }

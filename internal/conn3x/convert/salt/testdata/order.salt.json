@@ -18,6 +18,13 @@
   ["limits", "/etc/security/limits.d/90-app.conf", "file.managed"],
   ["limits", "/etc/security/limits.d/91-app.conf", "file.managed"]
  ],
+ "file.replace": [
+  ["no-root-login", "/etc/ssh/sshd_config", "file.replace"],
+  ["/etc/app/listen.conf", "/etc/app/listen.conf", "file.replace"],
+  ["mirrors", "/etc/app/a.repo", "file.replace"],
+  ["mirrors", "/etc/app/b.repo", "file.replace"],
+  ["literal", "/etc/app/paths", "file.replace"]
+ ],
  "file.written": [
   ["/tmp/conn3x-salt-written/etc", "/tmp/conn3x-salt-written/etc", "file.directory"],
   ["/tmp/conn3x-salt-written/etc/motd", "/tmp/conn3x-salt-written/etc/motd", "file.managed"],
@@ -29,7 +36,20 @@
   ["/tmp/conn3x-salt-written/etc/setgid", "/tmp/conn3x-salt-written/etc/setgid", "file.managed"],
   ["/tmp/conn3x-salt-written/var", "/tmp/conn3x-salt-written/var", "file.directory"],
   ["/tmp/conn3x-salt-written/var/shared", "/tmp/conn3x-salt-written/var/shared", "file.directory"],
-  ["/tmp/conn3x-salt-written/var/owned", "/tmp/conn3x-salt-written/var/owned", "file.directory"]
+  ["/tmp/conn3x-salt-written/var/owned", "/tmp/conn3x-salt-written/var/owned", "file.directory"],
+  ["/tmp/conn3x-salt-written/edit", "/tmp/conn3x-salt-written/edit", "file.directory"],
+  ["/tmp/conn3x-salt-written/edit/sshd", "/tmp/conn3x-salt-written/edit/sshd", "file.managed"],
+  ["sshd-root", "/tmp/conn3x-salt-written/edit/sshd", "file.replace"],
+  ["/tmp/conn3x-salt-written/edit/listen", "/tmp/conn3x-salt-written/edit/listen", "file.managed"],
+  ["listen-port", "/tmp/conn3x-salt-written/edit/listen", "file.replace"],
+  ["/tmp/conn3x-salt-written/edit/named", "/tmp/conn3x-salt-written/edit/named", "file.managed"],
+  ["named-groups", "/tmp/conn3x-salt-written/edit/named", "file.replace"],
+  ["/tmp/conn3x-salt-written/edit/accents", "/tmp/conn3x-salt-written/edit/accents", "file.managed"],
+  ["accents-name", "/tmp/conn3x-salt-written/edit/accents", "file.replace"],
+  ["accents-comment", "/tmp/conn3x-salt-written/edit/accents", "file.replace"],
+  ["/tmp/conn3x-salt-written/edit/comments", "/tmp/conn3x-salt-written/edit/comments", "file.managed"],
+  ["comments-gone", "/tmp/conn3x-salt-written/edit/comments", "file.replace"],
+  ["comments-literal", "/tmp/conn3x-salt-written/edit/comments", "file.replace"]
  ],
  "inc": [
   ["base-pkg", "base", "pkg.installed"],
@@ -159,6 +179,17 @@
  "review.jinja": [
   ["web", "nginx", "pkg.installed"]
  ],
+ "review.line": [
+  ["line-delete", "/etc/a", "file.line"],
+  ["line-replace", "/etc/a", "file.line"],
+  ["line-end", "/etc/a", "file.line"],
+  ["line-between", "/etc/a", "file.line"],
+  ["line-after", "/etc/a", "file.line"],
+  ["line-before", "/etc/a", "file.line"],
+  ["line-nowhere", "/etc/a", "file.line"],
+  ["line-no-mode", "/etc/a", "file.line"],
+  ["line-bad-mode", "/etc/a", "file.line"]
+ ],
  "review.names": [
   ["pair", "pair-b", "pkg.installed"],
   ["early", "early", "pkg.installed"],
@@ -169,6 +200,37 @@
  ],
  "review.renderer": [
   ["plain", "plain", "pkg.installed"]
+ ],
+ "review.replace": [
+  ["appended", "/etc/a", "file.replace"],
+  ["prepended", "/etc/a", "file.replace"],
+  ["maybe-missing", "/etc/a", "file.replace"],
+  ["yes-missing", "/etc/a", "file.replace"],
+  ["yes-literal", "/etc/a", "file.replace"],
+  ["no-pattern", "/etc/a", "file.replace"],
+  ["no-repl", "/etc/a", "file.replace"],
+  ["number-repl", "/etc/a", "file.replace"],
+  ["counted", "/etc/a", "file.replace"],
+  ["null-count", "/etc/a", "file.replace"],
+  ["ignorecase", "/etc/a", "file.replace"],
+  ["dotall", "/etc/a", "file.replace"],
+  ["no-flags", "/etc/a", "file.replace"],
+  ["buffered", "/etc/a", "file.replace"],
+  ["encoded", "/etc/a", "file.replace"],
+  ["same", "/etc/a", "file.replace"],
+  ["digit", "/etc/a", "file.replace"],
+  ["lookahead", "/etc/a", "file.replace"],
+  ["empty-match", "/etc/a", "file.replace"],
+  ["accented", "/etc/a", "file.replace"],
+  ["one-dot", "/etc/a", "file.replace"],
+  ["lazy", "/etc/a", "file.replace"],
+  ["two-stars", "/etc/a", "file.replace"],
+  ["no-group", "/etc/a", "file.replace"],
+  ["odd-escape", "/etc/a", "file.replace"],
+  ["lone-backslash", "/etc/a", "file.replace"],
+  ["grows", "/etc/a", "file.replace"],
+  ["backup-true", "/etc/a", "file.replace"],
+  ["owned", "/etc/a", "file.replace"]
  ],
  "review.requisites": [
   ["app-conf", "app-conf", "pkg.installed"],

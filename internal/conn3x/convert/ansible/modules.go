@@ -1322,10 +1322,10 @@ func lineModule(in *input) ([]step, string) {
 		if pattern == "" {
 			return nil, "uses backrefs without a regexp"
 		}
-		if why := unprovableRegexp(pattern); why != "" {
+		if why := convert.UnprovableRegexp("regexp", pattern); why != "" {
 			return nil, why
 		}
-		tmpl, why := goTemplate(line, regexp.MustCompile(pattern))
+		tmpl, why := convert.GoTemplate(line, regexp.MustCompile(pattern), "replace", "regexp", "Ansible")
 		if why != "" {
 			return nil, why
 		}
@@ -4438,7 +4438,7 @@ func waitForModule(in *input) ([]step, string) {
 		if in.problem != "" {
 			return nil, in.problem
 		}
-		if why := unprovableRegexp(pattern); why != "" {
+		if why := convert.UnprovableRegexp("regexp", pattern); why != "" {
 			return nil, why
 		}
 		attrs = append(attrs, s("contains", pattern))

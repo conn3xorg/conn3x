@@ -58,3 +58,87 @@
     - recurse:
       - user
       - group
+
+/tmp/conn3x-salt-written/edit:
+  file.directory: []
+
+# file.replace below edits each of these as Salt does by default: bytes,
+# MULTILINE, every match.
+/tmp/conn3x-salt-written/edit/sshd:
+  file.managed:
+    - contents: "#PermitRootLogin yes\nPort 22\n"
+    - mode: 600
+
+sshd-root:
+  file.replace:
+    - name: /tmp/conn3x-salt-written/edit/sshd
+    - pattern: '^#?PermitRootLogin .*$'
+    - repl: 'PermitRootLogin\tno'
+    - backup: False
+
+/tmp/conn3x-salt-written/edit/listen:
+  file.managed:
+    - contents: "listen app.example.com:80\nlisten db:80 # keep\n"
+    - mode: 644
+
+listen-port:
+  file.replace:
+    - name: /tmp/conn3x-salt-written/edit/listen
+    - pattern: '^listen ([a-z.]+):80$'
+    - repl: 'listen \1:8080 $HOME'
+    - flags: [multiline]
+    - bufsize: file
+    - count: 0
+    - backup: ''
+
+/tmp/conn3x-salt-written/edit/named:
+  file.managed:
+    - source: salt://file/files/crlf
+    - mode: 644
+
+named-groups:
+  file.replace:
+    - name: /tmp/conn3x-salt-written/edit/named
+    - pattern: '(?P<k>[a-z]+)=(?P<v>[0-9]+)(\r)$'
+    - repl: '\g<v>:\g<k>\3'
+    - flags: 8
+    - backup: False
+
+/tmp/conn3x-salt-written/edit/accents:
+  file.managed:
+    - contents: "name=José\ncity=Zürich#ünï\n"
+    - mode: 644
+
+accents-name:
+  file.replace:
+    - name: /tmp/conn3x-salt-written/edit/accents
+    - pattern: '^name=(.*)$'
+    - repl: 'who=\1'
+    - backup: False
+
+accents-comment:
+  file.replace:
+    - name: /tmp/conn3x-salt-written/edit/accents
+    - pattern: '#[^#\n]+$'
+    - repl: '#gone'
+    - backup: False
+
+/tmp/conn3x-salt-written/edit/comments:
+  file.managed:
+    - contents: "#one\nkeep\n#two\nC:old\n"
+    - mode: 644
+
+comments-gone:
+  file.replace:
+    - name: /tmp/conn3x-salt-written/edit/comments
+    - pattern: '^#.*\n'
+    - repl: ''
+    - backup: False
+
+comments-literal:
+  file.replace:
+    - name: /tmp/conn3x-salt-written/edit/comments
+    - pattern: 'C:old'
+    - repl: 'C:\new\1'
+    - backslash_literal: True
+    - backup: False

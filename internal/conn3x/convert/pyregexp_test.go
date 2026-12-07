@@ -1,7 +1,7 @@
 // Copyright (c) The Conn3x Authors
 // SPDX-License-Identifier: MPL-2.0
 
-package ansible
+package convert
 
 import (
 	"regexp"
@@ -41,7 +41,7 @@ func TestNullableAndLoopsOnEmpty(t *testing.T) {
 		"y(a?)+": "a repeat of something that can match nothing",
 		"[^]a]b": "",
 	} {
-		if got := unprovableRegexp(p); !strings.Contains(got, want) || want == "" && got != "" {
+		if got := UnprovableRegexp("regexp", p); !strings.Contains(got, want) || want == "" && got != "" {
 			t.Errorf("%s: %q, want %q", p, got, want)
 		}
 	}
@@ -53,7 +53,7 @@ func TestGoTemplateGroups(t *testing.T) {
 		`\g<k>:\2 $x`: "${k}:${2} $$x",
 		`\g<0>`:       "${0}",
 	} {
-		if got, why := goTemplate(py, re); why != "" || got != want {
+		if got, why := GoTemplate(py, re, "replace", "regexp", "Ansible"); why != "" || got != want {
 			t.Errorf("%s: %q, %s; want %q", py, got, why, want)
 		}
 	}
@@ -62,7 +62,7 @@ func TestGoTemplateGroups(t *testing.T) {
 		`\g<z>`:  "naming group z, which regexp doesn't have",
 		`\3`:     "naming group 3, which regexp doesn't have",
 	} {
-		if _, why := goTemplate(py, re); !strings.Contains(why, want) {
+		if _, why := GoTemplate(py, re, "replace", "regexp", "Ansible"); !strings.Contains(why, want) {
 			t.Errorf("%s: %q, want %q", py, why, want)
 		}
 	}

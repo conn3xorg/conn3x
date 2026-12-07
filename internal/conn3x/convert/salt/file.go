@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"unicode/utf8"
 
@@ -17,6 +18,9 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+	"github.com/opentofu/opentofu/internal/conn3x/modules/edit"
 )
 
 // What each file state is read from in Salt 3008.6's salt/states/file.py.
@@ -28,6 +32,8 @@ var fileArgs = map[string]map[string]bool{
 		"allow_empty", "show_changes", "keep_source"),
 	"directory": set("user", "group", "mode", "dir_mode", "file_mode", "makedirs", "recurse", "clean", "follow_symlinks", "force", "allow_symlink"),
 	"absent":    {},
+	"replace": set("pattern", "repl", "count", "flags", "bufsize", "append_if_not_found", "prepend_if_not_found",
+		"not_found_content", "backup", "show_changes", "ignore_if_missing", "backslash_literal", "encoding"),
 }
 
 func set(keys ...string) map[string]bool {
@@ -130,8 +136,8 @@ func makedirs(d *decl, dirMode string) string {
 	return ""
 }
 
-// fileState translates the arguments of file.managed, file.directory and
-// file.absent into s.
+// fileState translates the arguments of file.managed, file.directory,
+// file.absent and file.replace into s.
 func (t *tree) fileState(d *decl, s *step) string {
 	switch d.fun {
 	case "absent":
@@ -141,6 +147,8 @@ func (t *tree) fileState(d *decl, s *step) string {
 		return ""
 	case "directory":
 		return directoryState(d, s)
+	case "replace":
+		return replaceState(d, s)
 	}
 	return t.managedState(d, s)
 }
@@ -463,3 +471,174 @@ func directoryState(d *decl, s *step) string {
 	}
 	return ""
 }
+
+// lineState says why a file.line stays for review: _set_line in Salt
+// 3008.6's salt/modules/file.py edits in no mode the way a line step does.
+func lineState(d *decl) string {
+	mode, _ := text1(d.get("mode"))
+	mode = strings.ToLower(mode)
+	anchor := !null(d.get("before")) || !null(d.get("after"))
+	switch {
+	case null(d.get("mode")):
+		return "has no mode, which Salt refuses"
+	case mode == "delete":
+		return "deletes only the lines equal to the first line match finds, one kind of line each run; a line step deletes every line its regexp matches"
+	case mode == "replace":
+		return "replaces the first line match finds, and adds nothing when none does; a line step replaces the last, and adds the line when none matches"
+	case mode == "insert" && !null(d.get("location")):
+		return "inserts the line at location again on every run, without looking for it; a line step adds it once"
+	case mode == "insert" && !null(d.get("before")) && !null(d.get("after")):
+		return "inserts the line before the line before matches again on every run, without looking for it; a line step adds it once"
+	case (mode == "insert" || mode == "ensure") && anchor:
+		return "looks for the line only beside the line before or after matches, and indents it to match that line; a line step looks for it in the whole file"
+	case mode == "insert" || mode == "ensure":
+		return "has mode " + mode + " without before or after, which Salt refuses"
+	}
+	return fmt.Sprintf("has mode %s, which Salt refuses", show(d.get("mode")))
+}
+
+// replaceState translates file.replace, which runs re.subn over the file's
+// bytes in salt/modules/file.py's replace, into a replace step.
+func replaceState(d *decl, s *step) string {
+	for _, f := range []struct{ k, why string }{
+		{"append_if_not_found", "sets append_if_not_found, so Salt adds a line when pattern finds nothing; a replace step only replaces"},
+		{"prepend_if_not_found", "sets prepend_if_not_found, so Salt adds a line when pattern finds nothing; a replace step only replaces"},
+		{"ignore_if_missing", "sets ignore_if_missing, so Salt passes over a missing file; a replace step fails on one"},
+	} {
+		b, why := flag(d, f.k, false)
+		switch {
+		case why != "":
+			return why
+		case b:
+			return f.why
+		}
+	}
+	literal, why := flag(d, "backslash_literal", false)
+	if why != "" {
+		return why
+	}
+	pattern, ok := text1(d.get("pattern"))
+	if !ok {
+		return "has no pattern, or one Salt's YAML reads as something other than text; quote it"
+	}
+	repl, ok := text1(d.get("repl"))
+	if !ok {
+		return "has no repl, or one Salt's YAML reads as something other than text; quote it"
+	}
+	// An argument given as null reaches Salt as None, which count, flags
+	// and bufsize can't be.
+	if n := d.get("count"); n != nil && !intIs(n, "0") {
+		return "sets count, which Salt reads as how many matches to replace; a replace step replaces every one"
+	}
+	if !multilineOnly(d.get("flags")) {
+		return "sets flags other than MULTILINE, Salt's default and the only one a replace step matches with"
+	}
+	// bufsize sets how Salt buffers the file, which it maps whole either way.
+	if n := d.get("bufsize"); n != nil && !intIs(n, "1") && !scalarIs(n, "file") {
+		return "sets bufsize to something other than 1 or file, which the converter doesn't read"
+	}
+	if !null(d.get("encoding")) {
+		return "sets encoding, so Salt matches text rather than bytes, which the converter doesn't prove the same"
+	}
+	if pattern == repl {
+		return "has the same pattern and repl, so Salt never writes the file; a replace step writes what repl expands to"
+	}
+	if why := convert.UnprovableRegexp("pattern", pattern); why != "" {
+		return why
+	}
+	if why := bytesRegexp(pattern); why != "" {
+		return why
+	}
+	if literal {
+		repl = strings.ReplaceAll(repl, `\`, `\\`)
+	}
+	tmpl, why := convert.GoTemplate(repl, regexp.MustCompile(pattern), "repl", "pattern", "Salt")
+	if why != "" {
+		return why
+	}
+	if err := (edit.Replace{Regexp: pattern, With: tmpl}).Validate(); err != nil {
+		return "never settles or can't be a replace step: " + err.Error()
+	}
+	// The state's backup defaults to .bak; a null, empty or false one keeps
+	// no copy.
+	suffix := ".bak"
+	if n := d.get("backup"); n != nil {
+		b, isBool := boolOf(n)
+		v, isText := text1(n)
+		switch {
+		case null(n) || isBool && !b:
+			suffix = ""
+		case isText:
+			suffix = v
+		default:
+			return "sets backup to something other than a suffix or False"
+		}
+	}
+	if suffix != "" {
+		s.notes = append(s.notes, fmt.Sprintf("Salt copies the file to its name with %s added before each change, and this step keeps no copy. Delete Salt's copies once, and set backup = true if you want one, named with .conn3x-, the time and a ~.", suffix))
+	}
+	s.attrs = append(s.attrs, [2]any{"regexp", cty.StringVal(pattern)}, [2]any{"replace", cty.StringVal(tmpl)})
+	return ""
+}
+
+// multilineOnly reads flags as _get_flags in salt/modules/file.py does, and
+// says whether they're re.MULTILINE alone: 8, MULTILINE in any case, or a
+// list of those names.
+func multilineOnly(n *yaml.Node) bool {
+	if n == nil || intIs(n, "8") {
+		return true
+	}
+	items := []*yaml.Node{n}
+	if n.Kind == yaml.SequenceNode {
+		items = n.Content
+	}
+	for _, c := range items {
+		if v, ok := text1(c); !ok || !strings.EqualFold(v, "MULTILINE") {
+			return false
+		}
+	}
+	return len(items) > 0
+}
+
+// bytesRegexp says why pattern might match differently over the file's
+// bytes, as Salt runs it, than over its UTF-8 characters, as Go does. A
+// non-ASCII character in pattern is several bytes to Salt, and . or a class
+// that takes such bytes takes one byte where Go takes a whole character.
+// One of those, repeated with a greedy * or +, can only stop where the rest
+// of an ASCII pattern matches, which is between characters, so it's the
+// same; any other use isn't.
+func bytesRegexp(p string) string {
+	for _, r := range p {
+		if r >= utf8.RuneSelf {
+			return "has a pattern with a character outside ASCII, which Salt matches byte by byte; write it with ASCII only"
+		}
+	}
+	re, _ := syntax.Parse(p, syntax.Perl)
+	wide := func(re *syntax.Regexp) bool {
+		switch re.Op {
+		case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+			return true
+		case syntax.OpCharClass:
+			return len(re.Rune) > 0 && re.Rune[len(re.Rune)-1] >= utf8.RuneSelf
+		}
+		return false
+	}
+	n, ok := 0, true
+	var walk func(re, parent *syntax.Regexp)
+	walk = func(re, parent *syntax.Regexp) {
+		if wide(re) {
+			n++
+			ok = ok && parent != nil && (parent.Op == syntax.OpStar || parent.Op == syntax.OpPlus) && parent.Flags&syntax.NonGreedy == 0
+		}
+		for _, sub := range re.Sub {
+			walk(sub, re)
+		}
+	}
+	walk(re, nil)
+	if n > 1 || !ok {
+		return "uses . or a negated class in its pattern other than once, as a greedy .* or .+; Salt matches those a byte at a time and Go a character at a time, which can split a character differently"
+	}
+	return ""
+}
+
+func intIs(n *yaml.Node, v string) bool { return n.Tag == "!!int" && n.Value == v }

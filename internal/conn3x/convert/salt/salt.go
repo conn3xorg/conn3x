@@ -857,10 +857,12 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 	case "service.enabled", "service.disabled":
 		s.block = "service"
 		s.attrs = append(s.attrs, [2]any{"enabled", cty.BoolVal(d.fun == "enabled")})
-	case "file.managed", "file.directory", "file.absent":
+	case "file.line":
+		return s, lineState(d)
+	case "file.managed", "file.directory", "file.absent", "file.replace":
 		s.block, s.nameKey, allowed = "file", "path", fileArgs[d.fun]
-		if d.fun == "directory" {
-			s.block = "directory"
+		if d.fun == "directory" || d.fun == "replace" {
+			s.block = d.fun
 		}
 	default:
 		return s, fmt.Sprintf("uses %s.%s, which the converter doesn't convert yet", d.mod, d.fun)

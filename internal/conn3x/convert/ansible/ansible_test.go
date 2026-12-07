@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/hashicorp/hcl/v2/hclparse"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files")
@@ -485,11 +487,11 @@ func TestProvenRegexpsMatchPython(t *testing.T) {
 		{`x`, `a\tb\nc\\d`, "x", "a\tb\nc\\d"},
 		{`(x)`, `\1\g<1>1`, "x", "xx1"},
 	} {
-		if why := unprovableRegexp(tc.pattern); why != "" {
+		if why := convert.UnprovableRegexp("regexp", tc.pattern); why != "" {
 			t.Errorf("%q refused: %s", tc.pattern, why)
 			continue
 		}
-		tmpl, why := goTemplate(tc.py, regexp.MustCompile(tc.pattern))
+		tmpl, why := convert.GoTemplate(tc.py, regexp.MustCompile(tc.pattern), "replace", "regexp", "Ansible")
 		if why != "" {
 			t.Errorf("%q: %s", tc.py, why)
 			continue

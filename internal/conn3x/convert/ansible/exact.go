@@ -6,13 +6,12 @@ package ansible
 import (
 	"fmt"
 	"regexp"
-	"regexp/syntax"
-	"strconv"
 	"strings"
 
 	"github.com/zclconf/go-cty/cty"
 	"gopkg.in/yaml.v3"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/edit"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/gem"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/npm"
@@ -129,10 +128,10 @@ func replaceModule(in *input) ([]step, string) {
 	if in.problem != "" {
 		return nil, in.problem
 	}
-	if why := unprovableRegexp(pattern); why != "" {
+	if why := convert.UnprovableRegexp("regexp", pattern); why != "" {
 		return nil, why
 	}
-	tmpl, why := goTemplate(with, regexp.MustCompile(pattern))
+	tmpl, why := convert.GoTemplate(with, regexp.MustCompile(pattern), "replace", "regexp", "Ansible")
 	if why != "" {
 		return nil, why
 	}
@@ -153,7 +152,7 @@ func replaceModule(in *input) ([]step, string) {
 		if strings.Contains(m, "|") {
 			return nil, "has a | in " + k + ", which Ansible's replace reads across the whole section pattern; rewrite it without one"
 		}
-		if why := unprovableRegexp(m); why != "" {
+		if why := convert.UnprovableRegexp("regexp", m); why != "" {
 			return nil, why
 		}
 		markers[k] = m
@@ -172,160 +171,6 @@ func replaceModule(in *input) ([]step, string) {
 		attrs = append(attrs, attr{key: "backup", val: cty.True})
 	}
 	return one("replace", attrs)
-}
-
-// unprovableRegexp says why a Python regexp might not match what the same
-// text matches in Go, or "" when it can't differ. It lists what is safe, not
-// what's known to differ, so anything unforeseen is refused.
-func unprovableRegexp(p string) string {
-	refuse := func(what, why string) string {
-		return fmt.Sprintf("has a regexp using %s, %s; rewrite it without that or use a guarded command step", what, why)
-	}
-	inClass := false
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		next := byte(0)
-		if i+1 < len(p) {
-			next = p[i+1]
-		}
-		switch {
-		case c == '\\':
-			if (next >= '0' && next <= '9') || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') {
-				if !strings.ContainsRune("tnrfvaA", rune(next)) {
-					return refuse(`\`+string(next), "which means something else in Python, such as Unicode rather than ASCII classes, or a backreference Go doesn't have")
-				}
-			}
-			i++
-		case inClass:
-			if c == '[' && next == ':' {
-				return refuse("[:", "a POSIX class in Go and plain characters in Python")
-			}
-			inClass = c != ']'
-		case c == '[':
-			inClass = true
-			if next == '^' {
-				i++
-				next = 0
-				if i+1 < len(p) {
-					next = p[i+1]
-				}
-			}
-			if next == ']' {
-				i++
-			}
-		case c == '(' && next == '?':
-			if !strings.HasPrefix(p[i:], "(?:") && !strings.HasPrefix(p[i:], "(?P<") {
-				return refuse(p[i:min(i+3, len(p))], "a lookaround, flag or group form that Go lacks or reads differently")
-			}
-		case c == '{' && next == ',':
-			return refuse("{,n}", "a repeat in Python and plain text in Go")
-		}
-	}
-	re, err := syntax.Parse(p, syntax.Perl)
-	if err != nil {
-		return "has a regexp Go can't compile: " + err.Error()
-	}
-	if nullable(re) {
-		return refuse("a pattern that can match nothing", "where Python and Go replace different empty matches")
-	}
-	if loopsOnEmpty(re) {
-		return refuse("a repeat of something that can match nothing", "where Python and Go can capture differently")
-	}
-	return ""
-}
-
-func nullable(re *syntax.Regexp) bool {
-	switch re.Op {
-	case syntax.OpLiteral, syntax.OpCharClass, syntax.OpAnyChar, syntax.OpAnyCharNotNL, syntax.OpNoMatch:
-		return false
-	case syntax.OpCapture, syntax.OpPlus:
-		return nullable(re.Sub[0])
-	case syntax.OpRepeat:
-		return re.Min == 0 || nullable(re.Sub[0])
-	case syntax.OpConcat:
-		for _, sub := range re.Sub {
-			if !nullable(sub) {
-				return false
-			}
-		}
-		return true
-	case syntax.OpAlternate:
-		for _, sub := range re.Sub {
-			if nullable(sub) {
-				return true
-			}
-		}
-		return false
-	}
-	return true // stars, optionals and anchors
-}
-
-func loopsOnEmpty(re *syntax.Regexp) bool {
-	switch re.Op {
-	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest, syntax.OpRepeat:
-		if nullable(re.Sub[0]) {
-			return true
-		}
-	}
-	for _, sub := range re.Sub {
-		if loopsOnEmpty(sub) {
-			return true
-		}
-	}
-	return false
-}
-
-var groupName = regexp.MustCompile(`^(0|[1-9][0-9]*|[A-Za-z_][A-Za-z0-9_]*)$`)
-
-// goTemplate rewrites a Python replacement for Go: backreferences become
-// ${n}, and a dollar sign, plain text in Python, becomes $$. A reference to
-// a group that isn't there is an error in Python, and only blank in Go.
-func goTemplate(py string, re *regexp.Regexp) (string, string) {
-	escapes := map[byte]string{'\\': `\`, 'n': "\n", 't': "\t", 'r': "\r", 'f': "\f", 'v': "\v", 'a': "\a", 'b': "\b"}
-	var b strings.Builder
-	ref := func(name string) string {
-		n, err := strconv.Atoi(name)
-		if (err == nil && n > re.NumSubexp()) || (err != nil && re.SubexpIndex(name) < 0) {
-			return fmt.Sprintf(`has a replace naming group %s, which regexp doesn't have, so Ansible fails`, name)
-		}
-		b.WriteString("${" + name + "}")
-		return ""
-	}
-	for i := 0; i < len(py); i++ {
-		switch c := py[i]; {
-		case c == '$':
-			b.WriteString("$$")
-		case c != '\\':
-			b.WriteByte(c)
-		case i+1 == len(py):
-			return "", `has a replace ending in a lone \, which Ansible fails on`
-		default:
-			i++
-			next := py[i]
-			if v, ok := escapes[next]; ok {
-				b.WriteString(v)
-				continue
-			}
-			var name string
-			switch {
-			case next >= '1' && next <= '9' && (i+1 == len(py) || py[i+1] < '0' || py[i+1] > '9'):
-				name = string(next)
-			case next == 'g' && i+1 < len(py) && py[i+1] == '<' && strings.IndexByte(py[i:], '>') > 0:
-				end := i + strings.IndexByte(py[i:], '>')
-				name = py[i+2 : end]
-				i = end
-				if !groupName.MatchString(name) {
-					return "", fmt.Sprintf(`has a replace with the reference \g<%s>, which the converter can't read`, name)
-				}
-			default:
-				return "", fmt.Sprintf(`has a replace with \%c, which the converter can't prove means the same in Conn3x`, next)
-			}
-			if why := ref(name); why != "" {
-				return "", why
-			}
-		}
-	}
-	return b.String(), ""
 }
 
 // knownHostsModule proves which file a task changes before it converts. An
