@@ -215,7 +215,7 @@ jobs:
       - name: Salt writes the .repo files checked in
         working-directory: internal/conn3x/convert/salt/testdata
         run: |
-          dnf install -q -y gcc python3-devel
+          dnf install -q -y gcc python3-devel diffutils
           python3 -m venv /tmp/salt
           /tmp/salt/bin/pip install -q --require-hashes -r salt-build-requirements.txt
           /tmp/salt/bin/pip install -q --require-hashes --no-build-isolation -r salt-requirements.txt
