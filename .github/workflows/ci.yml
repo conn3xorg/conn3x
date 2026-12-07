@@ -173,7 +173,7 @@ jobs:
   salt-fixtures:
     runs-on: ubuntu-24.04
     container:
-      image: docker.io/library/python:3.12@sha256:c18fc3b8efc8763c37d354f0611727bfae13078a942d2ee6c34c9acf5e827817
+      image: docker.io/library/python:3.12@sha256:b6c8b3cdda79aab46623f5a2c4a2262cc0f01d430dd5aab7f704c6f39d4bb1ba
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
