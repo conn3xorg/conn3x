@@ -64,7 +64,7 @@ func TestConvertListsNotesOnConvertedSteps(t *testing.T) {
 	}
 	var out, errOut bytes.Buffer
 	code := runConvert(playbook, "", "", false, &out, &errOut)
-	want := "Converted the 1 task.\n1 converted step has a note to act on once, also marked TODO(convert):\n  line 3, Nightly: Delete the \"#Ansible: x\" job Ansible left in the user's crontab, or it runs twice.\n"
+	want := "Converted the 1 task.\n1 note on a converted step to act on once, also marked TODO(convert):\n  line 3, Nightly: Delete the \"#Ansible: x\" job Ansible left in the user's crontab, or it runs twice.\n"
 	if code != 0 || errOut.String() != want {
 		t.Fatalf("exited %d:\n%s", code, errOut.String())
 	}
@@ -211,7 +211,7 @@ func TestConvertSalt(t *testing.T) {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 	errOut.Reset()
-	if code := runConvertSalt(tree, "pkg.latest", "", &out, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Converted all 2 states.\n1 converted step has a note to act on once, also marked TODO(convert):\n  pkg/latest.sls line 5, ca-certificates (pkg.latest): Salt's refresh is dropped") {
+	if code := runConvertSalt(tree, "pkg.latest", "", &out, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Converted all 2 states.\n1 note on a converted step to act on once, also marked TODO(convert):\n  pkg/latest.sls line 5, ca-certificates (pkg.latest): Salt's refresh is dropped") {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 	file := filepath.Join(t.TempDir(), "nginx.tf")

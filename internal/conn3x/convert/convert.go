@@ -67,16 +67,20 @@ func Report(res Result, stderr io.Writer, files bool) int {
 		if len(res.Review) == 1 {
 			things = "thing needs"
 		}
-		fmt.Fprintf(stderr, "Converted %d %ss. %d %s you; each is marked TODO(convert):\n", res.Converted, unit, len(res.Review), things)
+		units := unit + "s"
+		if res.Converted == 1 {
+			units = unit
+		}
+		fmt.Fprintf(stderr, "Converted %d %s. %d %s you; each is marked TODO(convert):\n", res.Converted, units, len(res.Review), things)
 		listIssues(stderr, res.Review, files, unit)
 		code = 3
 	}
 	if len(res.Notes) > 0 {
-		steps := "converted steps have a note"
+		notes := "notes on converted steps"
 		if len(res.Notes) == 1 {
-			steps = "converted step has a note"
+			notes = "note on a converted step"
 		}
-		fmt.Fprintf(stderr, "%d %s to act on once, also marked TODO(convert):\n", len(res.Notes), steps)
+		fmt.Fprintf(stderr, "%d %s to act on once, also marked TODO(convert):\n", len(res.Notes), notes)
 		listIssues(stderr, res.Notes, files, unit)
 	}
 	return code
