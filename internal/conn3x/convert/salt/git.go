@@ -86,13 +86,15 @@ func gitState(d *decl, s *step, repo string) string {
 		g.Ref = "" // the step's default, the remote's HEAD
 	}
 	depth, ok, why := wholeNumber(d, "depth")
-	switch {
-	case why != "":
+	if why != "" {
 		return why
-	case ok && (depth < 1 || depth > math.MaxInt32):
-		return fmt.Sprintf("sets depth to %d, and a git step takes a whole number from 1", depth)
 	}
-	g.Depth = int(depth)
+	if ok {
+		if depth < 1 || depth > math.MaxInt32 {
+			return fmt.Sprintf("sets depth to %d, and a git step takes a whole number from 1", depth)
+		}
+		g.Depth = int(depth)
+	}
 	if g.User, why = str("user"); why != "" {
 		return why
 	}
