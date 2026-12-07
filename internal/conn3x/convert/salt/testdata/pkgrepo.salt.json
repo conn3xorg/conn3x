@@ -1,0 +1,10 @@
+{
+ "/etc/apt/keyrings/c3x-flat.asc": "2039de4f1f4091e9cd47ded72cab9ce79c6ce9b5af0fa44048758ecf9ad3b87c",
+ "/etc/apt/keyrings/c3x.asc": "2039de4f1f4091e9cd47ded72cab9ce79c6ce9b5af0fa44048758ecf9ad3b87c",
+ "/etc/apt/sources.list": [
+  "deb [signed-by=/etc/apt/keyrings/c3x-flat.asc] https://apt.example.com/flat ./"
+ ],
+ "/etc/apt/sources.list.d/c3x.list": [
+  "deb [signed-by=/etc/apt/keyrings/c3x.asc] https://apt.example.com/c3x stable main extra"
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "root": [
+  "# Lines below here are managed by Salt, do not edit",
+  "# Nightly backup SALT_CRON_IDENTIFIER:nightly-backup",
+  "15 3 * * * /usr/local/bin/backup.sh --all",
+  "# SALT_CRON_IDENTIFIER:/usr/local/bin/rotate",
+  "0 0 1 1,7 * /usr/local/bin/rotate",
+  "# SALT_CRON_IDENTIFIER:/usr/local/bin/warm-cache",
+  "@reboot /usr/local/bin/warm-cache"
+ ],
+ "nobody": [
+  "# Lines below here are managed by Salt, do not edit",
+  "# SALT_CRON_IDENTIFIER:/usr/local/bin/weekday-report",
+  "*/10 8-18 * * mon-fri /usr/local/bin/weekday-report"
+ ]
+}

@@ -196,7 +196,7 @@ func TestUserMatchesSalt(t *testing.T) {
 // A password from a state is never copied into the circuit, its notes or
 // its reasons, whether a hash or not.
 func TestUserPasswordStaysOut(t *testing.T) {
-	for _, sls := range []string{"user.written", "review.user"} {
+	for _, sls := range []string{"user.written", "review.user", "review.git"} {
 		res, err := Convert(fixtures, sls)
 		if err != nil {
 			t.Fatal(err)
@@ -205,7 +205,7 @@ func TestUserPasswordStaysOut(t *testing.T) {
 		for _, r := range append(res.Notes, res.Review...) {
 			out += r.Reason
 		}
-		for _, pw := range []string{"c3x-test", "c3x-plain-test", "c3xsalt"} {
+		for _, pw := range []string{"c3x-test", "c3x-plain-test", "c3xsalt", "c3x-git-secret"} {
 			if strings.Contains(out, pw) {
 				t.Errorf("%s: the output has the password %s", sls, pw)
 			}

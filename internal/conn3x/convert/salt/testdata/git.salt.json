@@ -1,0 +1,56 @@
+{
+ "first": {
+  "/tmp/conn3x-salt-git/dev": {
+   "branch": "refs/heads/dev",
+   "commit": "ec17be5fbf23a3a97d3703a60321ace8d7b47645",
+   "commits": 1,
+   "shallow": true
+  },
+  "/tmp/conn3x-salt-git/head": {
+   "branch": "refs/heads/main",
+   "commit": "577caecaa77002d05e02f0306a7abdac07bc55a0",
+   "commits": 2,
+   "shallow": false
+  },
+  "/tmp/conn3x-salt-git/tag": {
+   "branch": "refs/heads/main",
+   "commit": "e73a7204c2a2eb186c10add5304e04220f83f4e3",
+   "commits": 1,
+   "shallow": false
+  }
+ },
+ "moved": {
+  "HEAD": "577caecaa77002d05e02f0306a7abdac07bc55a0",
+  "refs/heads/dev": "550ba725dbfb8ff75a2ab43b958c11ab3687528a",
+  "refs/heads/main": "577caecaa77002d05e02f0306a7abdac07bc55a0",
+  "refs/tags/v1": "9f3cd11f3505a6f2fe8839f8f383e3a1013fcb9a",
+  "refs/tags/v1^{}": "e73a7204c2a2eb186c10add5304e04220f83f4e3"
+ },
+ "remote": {
+  "HEAD": "577caecaa77002d05e02f0306a7abdac07bc55a0",
+  "refs/heads/dev": "ec17be5fbf23a3a97d3703a60321ace8d7b47645",
+  "refs/heads/main": "577caecaa77002d05e02f0306a7abdac07bc55a0",
+  "refs/tags/v1": "9f3cd11f3505a6f2fe8839f8f383e3a1013fcb9a",
+  "refs/tags/v1^{}": "e73a7204c2a2eb186c10add5304e04220f83f4e3"
+ },
+ "second": {
+  "/tmp/conn3x-salt-git/dev": {
+   "branch": "refs/heads/dev",
+   "commit": "550ba725dbfb8ff75a2ab43b958c11ab3687528a",
+   "commits": 2,
+   "shallow": true
+  },
+  "/tmp/conn3x-salt-git/head": {
+   "branch": "refs/heads/main",
+   "commit": "577caecaa77002d05e02f0306a7abdac07bc55a0",
+   "commits": 2,
+   "shallow": false
+  },
+  "/tmp/conn3x-salt-git/tag": {
+   "branch": "refs/heads/main",
+   "commit": "e73a7204c2a2eb186c10add5304e04220f83f4e3",
+   "commits": 1,
+   "shallow": false
+  }
+ }
+}

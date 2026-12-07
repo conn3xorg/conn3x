@@ -149,6 +149,50 @@ func TestConvertModules(t *testing.T) {
 		// include runs inc.base, which includes inc.gone, then inc.extra,
 		// which includes nginx; exclude drops inc.gone and the ID dropped;
 		// extend adds enable to base-svc.
+		{"cron.written", 4, []string{
+			"step \"backup\" {\n    cron {\n      name     = \"nightly_backup\"\n      schedule = \"15 3 * * *\"\n      command  = \"/usr/local/bin/backup.sh --all\"\n    }\n  }",
+			"step \"warm_cache\" {\n    cron {\n      name     = \"warm_cache\"\n      schedule = \"@reboot\"\n      command  = \"/usr/local/bin/warm-cache\"\n    }\n  }",
+		}, []string{
+			"backup (cron.present): Conn3x keeps the job in /etc/cron.d/nightly_backup, with PATH set to the usual system directories, rather than root's crontab. Delete the line under the comment ending SALT_CRON_IDENTIFIER:nightly-backup from root's crontab, or it runs twice.",
+			"backup (cron.present): comment dropped",
+			"/usr/local/bin/weekday-report (cron.present): Conn3x keeps the job in /etc/cron.d/usr_local_bin_weekday_report, with PATH set to the usual system directories, rather than nobody's crontab. Delete the line Salt marked with SALT_CRON_IDENTIFIER and this command from nobody's crontab",
+			"warm-cache (cron.present): Conn3x keeps",
+			"monthly (cron.present): Conn3x keeps",
+		}},
+		{"pkgrepo.https", 1, []string{
+			"step \"c3x_https\" {\n    repository {\n      name       = \"apt_example_com_c3x_noble_main\"\n      url        = \"https://apt.example.com/c3x\"\n      key        = file(\"${path.module}/files/pkgrepo/files/c3x.asc\")\n      suites     = [\"noble\"]\n      components = [\"main\"]\n    }\n  }",
+		}, []string{
+			"c3x-https (pkgrepo.managed): Check that pkgrepo/files/c3x.asc is the key at https://apt.example.com/keys/c3x.asc.",
+			"c3x-https (pkgrepo.managed): On a host that still has apt-key, Salt adds the key to apt's shared keyring",
+			"c3x-https (pkgrepo.managed): Delete the line Salt wrote in /etc/apt/sources.list once",
+		}},
+		{"pkgrepo.rpm", 2, []string{
+			"step \"c3x_rpm\" {\n    repository {\n      name = \"c3x-rpm\"\n      url  = \"https://rpm.example.com/c3x/$releasever/$basearch/\"\n      key  = file(\"${path.module}/files/pkgrepo/files/c3x.asc\")\n    }\n  }",
+		}, []string{
+			"c3x-rpm (pkgrepo.managed): refresh dropped: on dnf, Salt writes it into the .repo file",
+			"c3x-rpm (pkgrepo.managed): Check that pkgrepo/files/c3x.asc is the key at file:///etc/pki/rpm-gpg/c3x.asc.",
+			"c3x-rpm (pkgrepo.managed): humanname dropped",
+			"c3x-rpm-bool (pkgrepo.managed): Check that",
+		}},
+		// rev: HEAD, the default, leaves ref to the step's own default.
+		{"git.written", 3, []string{
+			"step \"file_tmp_conn3x_salt_git_remote_git\" {\n    git {\n      repo = \"file:///tmp/conn3x-salt-git/remote.git\"\n      dest = \"/tmp/conn3x-salt-git/head\"\n    }\n  }",
+		}, []string{
+			"file:///tmp/conn3x-salt-git/remote.git (git.latest): Salt keeps HEAD on a local branch, for a tag or commit the one it cloned reset to it; a git step checks the commit out detached, and keeps local tags the remote no longer has, which Salt deletes.",
+			"file:///tmp/conn3x-salt-git/remote.git (git.latest): Salt stops when",
+			"dev-checkout (git.latest): Salt keeps HEAD",
+			"tagged (git.latest): Salt keeps HEAD",
+			"tagged (git.latest): Salt also discards local changes to a checkout that's already at the commit (force_reset: True)",
+		}},
+		{"git.notes", 1, []string{
+			"step \"deploy\" {\n    git {\n      repo       = \"ssh://deploy@git.example.com/app.git\"\n      dest       = \"/srv/app\"\n      key_file   = \"/home/deploy/.ssh/id_ed25519\"\n      user       = \"deploy\"\n      submodules = true\n    }\n  }",
+		}, []string{
+			"deploy (git.latest): Salt's ssh wrapper skips the host key check",
+			"deploy (git.latest): Salt updates submodules only when it clones or moves the checkout",
+			"deploy (git.latest): Salt keeps HEAD on a local branch, for a tag or commit the one it cloned reset to it; a git step checks the commit out detached.",
+			"deploy (git.latest): Salt fetches without tags",
+			"deploy (git.latest): Salt stops when the remote moved by more than a fast-forward",
+		}},
 		{"inc", 6, []string{
 			"# Salt: inc/base.sls line 5, base-pkg, pkg.installed\n  step \"base_pkg\" {",
 			"step \"base_svc\" {\n    service {\n      name    = \"base\"\n      state   = \"started\"\n      enabled = true\n    }\n  }\n\n  # Salt: nginx/init.sls line 2, nginx, pkg.installed\n  step \"nginx_pkg\" {",
@@ -213,6 +257,39 @@ func TestConvertReview(t *testing.T) {
 			"/etc/motd (file.symlink)":       "uses file.symlink, which the converter doesn't convert yet",
 			"pinned-pkgs (pkg.installed)":    "has a pkgs entry with a version",
 			"names-and-pkgs (pkg.installed)": "sets both names and pkgs",
+		}},
+		{"review.cron", 1, map[string]string{
+			"percent (cron.present)":   "has a % in its command, which cron reads as a newline",
+			"disabled (cron.present)":  "sets commented: True",
+			"randomly (cron.present)":  "sets minute to random, for which Salt picks a random time once",
+			"ranged (cron.present)":    "sets hour to 2:5, for which Salt picks a random time once",
+			"macro (cron.present)":     "can't be a cron step: schedule \"@every_minute\"",
+			"with-env (cron.present)":  "sets env, which a cron step has no exact equivalent for",
+			"listed (cron.present)":    "sets names, and the converter writes one cron step for each state",
+			"same_file (cron.present)": "would keep its job in /etc/cron.d/shared, which another cron state's step already writes",
+		}},
+		{"review.pkgrepo", 0, map[string]string{
+			"keyserver (pkgrepo.managed)":      "looks its key up on a keyserver",
+			"plain-http-key (pkgrepo.managed)": "fetches its key over plain http (key_url)",
+			"no-signed-by (pkgrepo.managed)":   "doesn't name its key file with signed-by=/path",
+			"arch (pkgrepo.managed)":           "sets the apt option \"arch=amd64\"",
+			"key-not-saved (pkgrepo.managed)":  "save https://apt.example.com/missing.asc as review/files/missing.asc in the state tree",
+			"ppa (pkgrepo.managed)":            "adds a Launchpad PPA",
+			"switched-off (pkgrepo.managed)":   "sets enabled: False",
+			"no-gpgcheck (pkgrepo.managed)":    "doesn't set gpgcheck: 1",
+			"mirrors (pkgrepo.managed)":        "sets mirrorlist, and a repository step has one baseurl",
+			"other-family (pkgrepo.managed)":   "sets file, which is for the other package manager's repositories",
+		}},
+		{"review.git", 0, map[string]string{
+			"branched (git.latest)":       "sets branch, the local branch Salt checks out into",
+			"login (git.latest)":          "logs in over HTTPS with https_user and https_pass",
+			"bare (git.latest)":           "makes a bare clone",
+			"clobber (git.latest)":        "empties a target that isn't a checkout",
+			"keys (git.latest)":           "lists more than one identity",
+			"key-from-salt (git.latest)":  "fetches its identity from the Salt file server",
+			"key-over-https (git.latest)": "can't be a git step: key_file is for an ssh repo",
+			"upstream (git.latest)":       "names its remote upstream",
+			"no-target (git.latest)":      "has no target, which Salt requires",
 		}},
 		{"review.user", 0, map[string]string{
 			"gone (user.absent)":               "is user.absent, and a user step has no state that removes one",

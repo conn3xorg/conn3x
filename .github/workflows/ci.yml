@@ -171,8 +171,11 @@ jobs:
   # converter to. written.salt.json is what Salt writes for file.written,
   # which TestWrittenMatchesSalt holds the converted steps to, and
   # user.salt.json the users and groups Salt makes for user.written, which
-  # TestUserMatchesSalt holds the converted steps' arguments to. Salt, its
-  # dependencies and its build tools are pinned by hash, and the image by
+  # TestUserMatchesSalt holds the converted steps' arguments to. In the
+  # same way cron.salt.json, pkgrepo.salt.json and git.salt.json hold what
+  # Salt writes for cron.written, pkgrepo.written and git.written, and the
+  # job after this one pkgrepo-rpm.salt.json, on Rocky Linux. Salt, its
+  # dependencies and its build tools are pinned by hash, and the images by
   # digest, so a new Salt is a deliberate bump.
   salt-fixtures:
     runs-on: ubuntu-24.04
@@ -195,6 +198,29 @@ jobs:
           diff -u written.salt.json /tmp/written.salt.json
           /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call user > /tmp/user.salt.json
           diff -u user.salt.json /tmp/user.salt.json
+          apt-get update -qq && apt-get install -y -qq cron > /dev/null
+          for m in cron pkgrepo git; do
+            /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call $m > /tmp/$m.salt.json
+            diff -u $m.salt.json /tmp/$m.salt.json
+          done
+
+  salt-fixtures-rpm:
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/rockylinux/rockylinux:10@sha256:d24beedc58f79b9e0e9289fedaa4fcbcbe692b1438883a86f177fd7c51053ca8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Salt writes the .repo files checked in
+        working-directory: internal/conn3x/convert/salt/testdata
+        run: |
+          dnf install -q -y gcc python3-devel
+          python3 -m venv /tmp/salt
+          /tmp/salt/bin/pip install -q --require-hashes -r salt-build-requirements.txt
+          /tmp/salt/bin/pip install -q --require-hashes --no-build-isolation -r salt-requirements.txt
+          /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call rpm > /tmp/pkgrepo-rpm.salt.json
+          diff -u pkgrepo-rpm.salt.json /tmp/pkgrepo-rpm.salt.json
 
   build:
     runs-on: ubuntu-24.04

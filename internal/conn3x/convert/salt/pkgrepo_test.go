@@ -1,0 +1,89 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package salt
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"path"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/opentofu/opentofu/internal/conn3x/modules/pkg"
+	"github.com/opentofu/opentofu/internal/conn3x/modules/repo"
+)
+
+// The converted steps of pkgrepo.written and pkgrepo.rpm hold what Salt
+// wrote, which salt.gen.py read into pkgrepo.salt.json on Debian and
+// pkgrepo-rpm.salt.json on Rocky Linux: the same URL, suite and
+// components as Salt's deb line, signed by the key Salt put at its
+// signed-by path, and on dnf the same .repo file, with the same baseurl
+// and gpgcheck=1, and a key named as its gpgkey.
+func TestRepositoryMatchesSalt(t *testing.T) {
+	var apt map[string]any
+	res, steps := convertedSteps(t, "pkgrepo.written", "pkgrepo.salt.json", &apt)
+	// Each step has a note naming the file Salt wrote its line in, in order.
+	var lists []string
+	for _, n := range res.Notes {
+		if l, ok := strings.CutPrefix(n.Reason, "Delete the line Salt wrote in "); ok {
+			lists = append(lists, l[:strings.Index(l, " once")])
+		}
+	}
+	if len(lists) != len(steps) {
+		t.Fatalf("%d steps, notes on %q", len(steps), lists)
+	}
+	for i, s := range steps {
+		list := lists[i]
+		lines, _ := apt[list].([]any)
+		if len(lines) != 1 {
+			t.Errorf("%s: Salt wrote %v in %s", s.str("name", ""), lines, list)
+			continue
+		}
+		f := strings.Fields(lines[0].(string))
+		signedBy := strings.TrimSuffix(strings.TrimPrefix(f[1], "[signed-by="), "]")
+		var suites, comps []string
+		for _, v := range s.args["suites"].AsValueSlice() {
+			suites = append(suites, v.AsString())
+		}
+		if v, ok := s.args["components"]; ok {
+			for _, c := range v.AsValueSlice() {
+				comps = append(comps, c.AsString())
+			}
+		}
+		if f[0] != "deb" || f[2] != s.str("url", "") || !slices.Equal(suites, f[3:4]) || !slices.Equal(comps, f[4:]) {
+			t.Errorf("%s: url %s, suites %q, components %q; Salt wrote %q", s.str("name", ""), s.str("url", ""), suites, comps, lines[0])
+		}
+		sum := sha256.Sum256(res.Files[s.keyFile])
+		if apt[signedBy] != hex.EncodeToString(sum[:]) {
+			t.Errorf("%s: key %s isn't the one Salt put at %s", s.str("name", ""), s.keyFile, signedBy)
+		}
+	}
+	if len(steps) != 2 {
+		t.Errorf("%d steps", len(steps))
+	}
+	var rpm map[string][]string
+	_, steps = convertedSteps(t, "pkgrepo.rpm", "pkgrepo-rpm.salt.json", &rpm)
+	for _, s := range steps {
+		r := repo.Repo{Name: s.str("name", ""), URL: s.str("url", ""), Key: "k"}
+		for p := range r.Files(pkg.RPM) {
+			if !strings.HasPrefix(p, "/etc/yum.repos.d/") {
+				continue
+			}
+			got := map[string]string{}
+			for _, l := range rpm[p] {
+				if k, v, ok := strings.Cut(l, "="); ok {
+					got[k] = v
+				}
+			}
+			if got["baseurl"] != r.URL || got["gpgcheck"] != "1" || got["enabled"] != "1" || path.Base(got["gpgkey"]) != path.Base(s.keyFile) {
+				t.Errorf("%s: url %s, key %s; Salt wrote %s as %q", r.Name, r.URL, s.keyFile, p, rpm[p])
+			}
+			delete(rpm, p)
+		}
+	}
+	if len(rpm) > 0 || len(steps) != 2 {
+		t.Errorf("%d steps; no step writes %q", len(steps), rpm)
+	}
+}

@@ -1,4 +1,10 @@
 {
+ "cron.written": [
+  ["backup", "/usr/local/bin/backup.sh --all", "cron.present"],
+  ["/usr/local/bin/weekday-report", "/usr/local/bin/weekday-report", "cron.present"],
+  ["warm-cache", "  /usr/local/bin/warm-cache  ", "cron.present"],
+  ["monthly", "/usr/local/bin/rotate", "cron.present"]
+ ],
  "file.absent": [
   ["/etc/app/legacy.conf", "/etc/app/legacy.conf", "file.absent"],
   ["old-cache", "/var/cache/app/old", "file.absent"]
@@ -50,6 +56,14 @@
   ["/tmp/conn3x-salt-written/edit/comments", "/tmp/conn3x-salt-written/edit/comments", "file.managed"],
   ["comments-gone", "/tmp/conn3x-salt-written/edit/comments", "file.replace"],
   ["comments-literal", "/tmp/conn3x-salt-written/edit/comments", "file.replace"]
+ ],
+ "git.notes": [
+  ["deploy", "ssh://deploy@git.example.com/app.git", "git.latest"]
+ ],
+ "git.written": [
+  ["file:///tmp/conn3x-salt-git/remote.git", "file:///tmp/conn3x-salt-git/remote.git", "git.latest"],
+  ["dev-checkout", "file:///tmp/conn3x-salt-git/remote.git", "git.latest"],
+  ["tagged", "file:///tmp/conn3x-salt-git/remote.git", "git.latest"]
  ],
  "inc": [
   ["base-pkg", "base", "pkg.installed"],
@@ -110,6 +124,17 @@
   ["telnet", "telnet", "pkg.removed"],
   ["old-tools", "old-tools", "pkg.removed"]
  ],
+ "pkgrepo.https": [
+  ["c3x-https", "deb [signed-by=/etc/apt/keyrings/c3x.asc] https://apt.example.com/c3x noble main", "pkgrepo.managed"]
+ ],
+ "pkgrepo.rpm": [
+  ["c3x-rpm", "c3x-rpm", "pkgrepo.managed"],
+  ["c3x-rpm-bool", "c3x-rpm-bool", "pkgrepo.managed"]
+ ],
+ "pkgrepo.written": [
+  ["c3x-apt", "deb [signed-by=/etc/apt/keyrings/c3x.asc] https://apt.example.com/c3x stable main extra", "pkgrepo.managed"],
+  ["c3x-flat", "deb [signed-by=/etc/apt/keyrings/c3x-flat.asc] https://apt.example.com/flat ./", "pkgrepo.managed"]
+ ],
  "review.anchors": [
   ["base", "base", "pkg.installed"],
   ["copy", "copy", "pkg.installed"]
@@ -126,6 +151,18 @@
   ["/etc/motd", "/etc/motd", "file.symlink"],
   ["pinned-pkgs", "pinned-pkgs", "pkg.installed"],
   ["names-and-pkgs", "one", "pkg.installed"]
+ ],
+ "review.cron": [
+  ["percent", "date +%F >> /tmp/dates", "cron.present"],
+  ["disabled", "/usr/local/bin/off", "cron.present"],
+  ["randomly", "/usr/local/bin/sometime", "cron.present"],
+  ["ranged", "/usr/local/bin/between", "cron.present"],
+  ["macro", "/usr/local/bin/often", "cron.present"],
+  ["with-env", "/usr/local/bin/envy", "cron.present"],
+  ["listed", "/usr/local/bin/a", "cron.present"],
+  ["listed", "/usr/local/bin/b", "cron.present"],
+  ["same-file", "/usr/local/bin/one", "cron.present"],
+  ["same_file", "/usr/local/bin/two", "cron.present"]
  ],
  "review.file": [
   ["tmpl-jinja", "/etc/a", "file.managed"],
@@ -176,6 +213,17 @@
   ["depth", "/srv/a", "file.directory"],
   ["remove-root", "/", "file.absent"]
  ],
+ "review.git": [
+  ["branched", "https://git.example.com/app.git", "git.latest"],
+  ["login", "https://git.example.com/private.git", "git.latest"],
+  ["bare", "https://git.example.com/app.git", "git.latest"],
+  ["clobber", "https://git.example.com/app.git", "git.latest"],
+  ["keys", "git@git.example.com:app.git", "git.latest"],
+  ["key-from-salt", "git@git.example.com:app.git", "git.latest"],
+  ["key-over-https", "https://git.example.com/app.git", "git.latest"],
+  ["upstream", "https://git.example.com/app.git", "git.latest"],
+  ["no-target", "https://git.example.com/app.git", "git.latest"]
+ ],
  "review.jinja": [
   ["web", "nginx", "pkg.installed"]
  ],
@@ -194,6 +242,18 @@
   ["pair", "pair-b", "pkg.installed"],
   ["early", "early", "pkg.installed"],
   ["pair", "pair-a", "pkg.installed"]
+ ],
+ "review.pkgrepo": [
+  ["keyserver", "deb [signed-by=/etc/apt/keyrings/ks.gpg] https://apt.example.com/ks stable main", "pkgrepo.managed"],
+  ["plain-http-key", "deb [signed-by=/etc/apt/keyrings/h.asc] https://apt.example.com/h stable main", "pkgrepo.managed"],
+  ["no-signed-by", "deb https://apt.example.com/n stable main", "pkgrepo.managed"],
+  ["arch", "deb [arch=amd64 signed-by=/etc/apt/keyrings/a.asc] https://apt.example.com/a stable main", "pkgrepo.managed"],
+  ["key-not-saved", "deb [signed-by=/etc/apt/keyrings/k.asc] https://apt.example.com/k stable main", "pkgrepo.managed"],
+  ["ppa", "ppa", "pkgrepo.managed"],
+  ["switched-off", "switched-off", "pkgrepo.managed"],
+  ["no-gpgcheck", "no-gpgcheck", "pkgrepo.managed"],
+  ["mirrors", "mirrors", "pkgrepo.managed"],
+  ["other-family", "other-family", "pkgrepo.managed"]
  ],
  "review.py": [
   ["py-state", "py-state", "pkg.installed"]

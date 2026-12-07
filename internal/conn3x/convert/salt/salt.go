@@ -57,15 +57,16 @@ type extension struct {
 }
 
 type tree struct {
-	dir      string
-	high     []*ident
-	byID     map[string]*ident
-	rendered map[string]bool
-	iorder   int
-	extends  []extension
-	excludes []extension
-	res      convert.Result
-	head     []string // comments on whole files and includes, for the top of the circuit
+	dir       string
+	high      []*ident
+	byID      map[string]*ident
+	rendered  map[string]bool
+	iorder    int
+	extends   []extension
+	excludes  []extension
+	res       convert.Result
+	head      []string        // comments on whole files and includes, for the top of the circuit
+	cronFiles map[string]bool // the files in /etc/cron.d cron steps write
 }
 
 // Convert reads the states the SLS sls runs, from the state tree in dir,
@@ -97,7 +98,7 @@ func load(dir, sls string) (*tree, error) {
 	if _, _, err := find(dir, sls); err != nil {
 		return nil, err
 	}
-	t := &tree{dir: dir, byID: map[string]*ident{}, rendered: map[string]bool{}, iorder: 10000, res: convert.Result{Unit: "state"}}
+	t := &tree{dir: dir, byID: map[string]*ident{}, rendered: map[string]bool{}, cronFiles: map[string]bool{}, iorder: 10000, res: convert.Result{Unit: "state"}}
 	t.high = t.render(sls)
 	for _, e := range t.extends {
 		t.extend(e)
@@ -870,6 +871,12 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 		s.block, allowed = "group", groupArgs
 	case "user.absent", "group.absent":
 		return s, accountGone(d.mod)
+	case "cron.present":
+		s.block, allowed = "cron", cronArgs
+	case "pkgrepo.managed":
+		s.block, allowed = "repository", set("file", "key_url", "aptkey", "clean_file", "refresh", "enabled", "baseurl", "gpgcheck", "gpgkey", "humanname")
+	case "git.latest":
+		s.block, s.nameKey, allowed = "git", "repo", gitArgs
 	default:
 		return s, fmt.Sprintf("uses %s.%s, which the converter doesn't convert yet", d.mod, d.fun)
 	}
@@ -884,6 +891,8 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 		case k == "require_any" || k == "watch_any" || k == "onfail_all":
 			return s, "uses " + k + ", which has no Conn3x form yet"
 		case k == "name" || k == "order" || k == "require" || k == "require_in":
+		case argWhy[d.mod+"."+k] != "":
+			return s, argWhy[d.mod+"."+k]
 		case k == "fromrepo" && d.mod == "pkg":
 			return s, "sets fromrepo, a release on apt and a repository on dnf, and the converter can't tell which the host uses yet"
 		case k != "names" && !allowed[k]:
@@ -909,7 +918,7 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 			s.attrs = append(s.attrs, [2]any{"state", "latest"})
 		case k == "version":
 			return s, "sets version, which Salt compares by the package manager's rules where a package step matches the start of the installed version"
-		case k == "refresh":
+		case k == "refresh" && d.mod == "pkg":
 			s.notes = append(s.notes, "Salt's refresh is dropped: Conn3x refreshes the package lists itself when a package isn't found.")
 		case k == "hold" || k == "enable":
 			b, ok := boolOf(a.val)
@@ -958,6 +967,21 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 		if why := t.fileState(d, &s); why != "" {
 			return s, why
 		}
+	}
+	if items != "" && (d.mod == "cron" || d.mod == "pkgrepo" || d.mod == "git") {
+		return s, "sets names, and the converter writes one " + s.block + " step for each state"
+	}
+	var why string
+	switch d.mod {
+	case "cron":
+		name, why = t.cronState(d, &s, name)
+	case "pkgrepo":
+		name, why = t.pkgrepoState(d, &s, name)
+	case "git":
+		why = gitState(d, &s, name)
+	}
+	if why != "" {
+		return s, why
 	}
 	switch d.mod {
 	case "user":

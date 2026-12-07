@@ -17,7 +17,19 @@
 # /etc/shadow fields but the hash, of which it keeps only the kind, and the
 # date of the last change. For TestUserMatchesSalt:
 #   python -I salt.gen.py SALT_CALL user > user.salt.json
-import grp, hashlib, json, os, pwd, shutil, stat, subprocess, sys, tempfile
+# With cron, it applies cron.written and writes the crontabs of root and
+# nobody, for TestCronMatchesSalt. With pkgrepo on Debian, or rpm on Rocky
+# Linux, it applies pkgrepo.written or pkgrepo.rpm and writes the source or
+# .repo files and the keys Salt wrote, for TestRepositoryMatchesSalt. With
+# git, it makes a bare repository with a main and a dev branch and a tag
+# v1, applies git.written, adds a commit to dev and applies it again, and
+# writes the remote's refs and what each checkout held after each apply,
+# for TestGitMatchesSalt:
+#   python -I salt.gen.py SALT_CALL cron > cron.salt.json
+#   python -I salt.gen.py SALT_CALL pkgrepo > pkgrepo.salt.json
+#   python -I salt.gen.py SALT_CALL rpm > pkgrepo-rpm.salt.json
+#   python -I salt.gen.py SALT_CALL git > git.salt.json
+import glob, grp, hashlib, json, os, pwd, shutil, stat, subprocess, sys, tempfile
 
 WRITTEN = '/tmp/conn3x-salt-written'
 
@@ -42,6 +54,69 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(os.path.join(cfg, 'minion'), 'w') as f:
         json.dump({'file_client': 'local', 'root_dir': os.path.join(tmp, 'root'),
                    'file_roots': {'base': [tree, top]}}, f)
+    def apply(sls):
+        for state, r in call(cfg, f'--file-root={tree}', 'state.sls', sls).items():
+            if r['result'] is not True:
+                sys.exit(f'{state}: {r["comment"]}')
+
+    def run(*args, **kw):
+        return subprocess.run(args, capture_output=True, text=True, check=True, **kw).stdout
+
+    if sys.argv[2:] == ['cron']:
+        apply('cron.written')
+        print(json.dumps({u: run('crontab', '-l', '-u', u).splitlines() for u in ('root', 'nobody')}, indent=1))
+        sys.exit()
+    if sys.argv[2:] in (['pkgrepo'], ['rpm']):
+        rpm = sys.argv[2] == 'rpm'
+        apply('pkgrepo.rpm' if rpm else 'pkgrepo.written')
+        out = {}
+        for p in sorted(glob.glob('/etc/yum.repos.d/c3x*.repo' if rpm else '/etc/apt/sources.list.d/c3x*') + glob.glob('/etc/apt/sources.list') + glob.glob('/etc/apt/keyrings/c3x*')):
+            with open(p, 'rb') as f:
+                b = f.read()
+            out[p] = hashlib.sha256(b).hexdigest() if 'keyrings' in p else b.decode().splitlines()
+        print(json.dumps(out, indent=1, sort_keys=True))
+        sys.exit()
+    if sys.argv[2:] == ['git']:
+        base = '/tmp/conn3x-salt-git'
+        shutil.rmtree(base, ignore_errors=True)
+        work = os.path.join(base, 'work')
+        # Fixed names and dates, so the commits are the same on every run.
+        env = dict(os.environ, GIT_AUTHOR_NAME='c3x', GIT_AUTHOR_EMAIL='c3x@example.invalid', GIT_COMMITTER_NAME='c3x',
+                   GIT_COMMITTER_EMAIL='c3x@example.invalid', GIT_AUTHOR_DATE='2026-01-01T00:00:00Z', GIT_COMMITTER_DATE='2026-01-01T00:00:00Z')
+        def git(*args):
+            return run('git', '-C', work, *args, env=env).strip()
+        os.makedirs(work)
+        git('init', '-q', '-b', 'main')
+        for n in ('one', 'two'):
+            with open(os.path.join(work, 'file'), 'a') as f:
+                f.write(n + '\n')
+            git('add', 'file')
+            git('commit', '-q', '-m', n)
+        git('tag', '-a', '-m', 'v1', 'v1', 'HEAD~1')
+        git('checkout', '-q', '-b', 'dev')
+        git('commit', '-q', '--allow-empty', '-m', 'dev')
+        git('checkout', '-q', 'main')
+        run('git', 'clone', '-q', '--bare', work, os.path.join(base, 'remote.git'))
+        git('remote', 'add', 'origin', os.path.join(base, 'remote.git'))
+        def refs():
+            return dict(reversed(l.split('\t')) for l in run('git', 'ls-remote', os.path.join(base, 'remote.git')).splitlines())
+        def checkouts():
+            out = {}
+            for d in ('head', 'dev', 'tag'):
+                p = os.path.join(base, d)
+                head = subprocess.run(['git', '-C', p, 'symbolic-ref', '-q', 'HEAD'], capture_output=True, text=True).stdout.strip()
+                out[p] = {'commit': run('git', '-C', p, 'rev-parse', 'HEAD').strip(), 'branch': head,
+                          'commits': int(run('git', '-C', p, 'rev-list', '--count', 'HEAD')),
+                          'shallow': os.path.exists(os.path.join(p, '.git', 'shallow'))}
+            return out
+        apply('git.written')
+        first, before = checkouts(), refs()
+        git('checkout', '-q', 'dev')
+        git('commit', '-q', '--allow-empty', '-m', 'dev moved')
+        git('push', '-q', 'origin', 'dev')
+        apply('git.written')
+        print(json.dumps({'remote': before, 'first': first, 'moved': refs(), 'second': checkouts()}, indent=1, sort_keys=True))
+        sys.exit()
     if sys.argv[2:] == ['user']:
         for state, r in call(cfg, f'--file-root={tree}', 'state.sls', 'user.written').items():
             if r['result'] is not True:

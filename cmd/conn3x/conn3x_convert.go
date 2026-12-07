@@ -60,7 +60,7 @@ Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 		Short: "Convert Salt states into a circuit",
 		Long: `Translates the states one SLS runs that Conn3x can show mean the same thing into circuit steps, in the order Salt runs them, and keeps every other state, commented out with a TODO(convert) line saying why, for you to finish.
 
-STATE_DIR is the root of one file_roots environment, such as /srv/salt. -sls names what to convert as state.sls takes it: nginx reads nginx.sls, or nginx/init.sls, and the files it includes. Today that covers YAML states without Jinja, include, extend and exclude, require and require_in, the pkg and service states, file.managed, file.directory, file.absent and file.replace, and user.present and group.present.
+STATE_DIR is the root of one file_roots environment, such as /srv/salt. -sls names what to convert as state.sls takes it: nginx reads nginx.sls, or nginx/init.sls, and the files it includes. Today that covers YAML states without Jinja, include, extend and exclude, require and require_in, the pkg and service states, file.managed, file.directory, file.absent and file.replace, user.present and group.present, cron.present, pkgrepo.managed and git.latest.
 
 A file a state copies from the state tree, with a salt:// source, is read with file() from files/ beside the circuit. -out writes it there, at its path in the tree. A file already there with other content is never replaced.
 
