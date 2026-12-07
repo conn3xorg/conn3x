@@ -1247,6 +1247,18 @@ func splitFreeform(raw string) []string {
 	return words
 }
 
+// unquoteGuard strips one matching pair of single or double quotes from a
+// creates or removes value, as ansible-core's parse_kv does through unquote.
+// Only a pair that matches comes off: a lone quote, or one that doesn't close
+// the value it opens, stays as typed, and a quote inside the value is left
+// alone.
+func unquoteGuard(text string) string {
+	if len(text) > 1 && (text[0] == '\'' || text[0] == '"') && text[len(text)-1] == text[0] {
+		return text[1 : len(text)-1]
+	}
+	return text
+}
+
 // commandFreeform reads -m command's free-form -a. Ansible's own option words
 // are cut out of the text: creates and removes become the step's guards, and
 // the rest are refused by name, since the step has no chdir or stdin. The
@@ -1269,7 +1281,7 @@ func commandFreeform(ctx context.Context, typ, raw string) (map[string]cty.Value
 		if _, dup := out[name]; dup {
 			return nil, fmt.Errorf("-a: %s is given twice", name)
 		}
-		v, err := convert.Convert(argValue(text, attr.Type), attr.Type)
+		v, err := convert.Convert(argValue(unquoteGuard(text), attr.Type), attr.Type)
 		if err != nil {
 			return nil, fmt.Errorf("-a: %s: %w", name, err)
 		}
