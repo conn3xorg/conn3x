@@ -5,6 +5,7 @@ package salt
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/zclconf/go-cty/cty"
@@ -88,8 +89,8 @@ func gitState(d *decl, s *step, repo string) string {
 	switch {
 	case why != "":
 		return why
-	case ok && depth < 1:
-		return fmt.Sprintf("sets depth to %d, and a git step takes 1 or more", depth)
+	case ok && (depth < 1 || depth > math.MaxInt32):
+		return fmt.Sprintf("sets depth to %d, and a git step takes a whole number from 1", depth)
 	}
 	g.Depth = int(depth)
 	if g.User, why = str("user"); why != "" {
