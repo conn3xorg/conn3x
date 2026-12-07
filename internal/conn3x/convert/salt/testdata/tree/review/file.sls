@@ -1,7 +1,7 @@
 tmpl-jinja:
   file.managed:
     - name: /etc/a
-    - source: salt://file/files/motd
+    - source: https://example.com/a
     - template: jinja
 
 tmpl-mako:

@@ -315,7 +315,7 @@ func TestConvertReview(t *testing.T) {
 			"group-non-unique (group.present)": "sets non_unique",
 		}},
 		{"review.file", 0, map[string]string{
-			"tmpl-jinja (file.managed)":          "renders its file with Jinja (template: jinja), which becomes a template step in a later version",
+			"tmpl-jinja (file.managed)":          "renders https://example.com/a with Jinja; only a salt:// source in the state tree converts as a template",
 			"tmpl-mako (file.managed)":           "renders its file with the mako template engine, which Conn3x has no form for",
 			"from-pillar (file.managed)":         "reads its contents from pillar (contents_pillar), which becomes host data",
 			"from-grains (file.managed)":         "reads its contents from a grain (contents_grains)",
@@ -426,7 +426,7 @@ func TestConvertReview(t *testing.T) {
 		}},
 		{"review.prereq", 2, map[string]string{"drain (pkg.installed)": "has prereq, and Salt runs other states before it, where a Conn3x prereq runs before every step"}},
 		{"review.prereq_waited", 2, map[string]string{"stop-app (pkg.installed)": "has prereq, and after-stop waits for it"}},
-		{"review.jinja", 0, map[string]string{"SLS review.jinja": "is rendered with Jinja, which the converter doesn't run yet, so none of its states are converted"}},
+		{"review.jinja", 0, map[string]string{"SLS review.jinja": "uses Jinja other than {% if %} on a grain around whole states: {% set web = 'nginx' %} (line 1), so none of its states are converted"}},
 		{"review.py", 0, map[string]string{"SLS review.py": "starts with the renderer line #!py, and only YAML converts, so none of its states are converted"}},
 		{"review.renderer", 0, map[string]string{"SLS review.renderer": "starts with the renderer line #!jinja|yaml"}},
 	} {
@@ -507,7 +507,8 @@ func TestConvertReviewSaltRefuses(t *testing.T) {
 
 // The states the converter writes come in the order Salt runs them, which
 // salt.gen.py read from state.show_lowstate into order.salt.json: includes
-// first, then file order, then order:, then require and require_in.
+// first, then file order, then order:, then require and require_in. A
+// state in a Jinja if counts where its when holds on that host.
 func TestOrderMatchesSalt(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "order.salt.json"))
 	if err != nil {
@@ -540,6 +541,8 @@ func TestOrderMatchesSalt(t *testing.T) {
 	}); !slices.Equal(got, files) {
 		t.Fatalf("order.salt.json has %q, tree has %q; run salt.gen.py", got, files)
 	}
+	// The salt-fixtures job writes jinja.salt.json on the same host.
+	host := recordedFacts(t, "jinja.salt.json")
 	for sls, states := range want {
 		tr, err := load(fixtures, sls)
 		if err != nil {
@@ -554,6 +557,9 @@ func TestOrderMatchesSalt(t *testing.T) {
 		}
 		var got [][3]string
 		for _, c := range chunks {
+			if c.d.when != "" && !holds(t, c.d.when, host) {
+				continue // a Jinja if leaves it out on the host Salt ran on
+			}
 			got = append(got, [3]string{c.d.id, c.name, c.d.mod + "." + c.d.fun})
 		}
 		if !slices.Equal(got, states) {

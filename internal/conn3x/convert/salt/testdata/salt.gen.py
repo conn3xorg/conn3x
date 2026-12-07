@@ -35,7 +35,13 @@
 # first left, as path: [mode, owner, contents], for
 # TestRequisitesMatchSalt:
 #   python -I salt.gen.py SALT_CALL requisites > requisites.salt.json
-import glob, grp, hashlib, json, os, pwd, shutil, stat, subprocess, sys, tempfile
+# With jinja, it applies jinja.written, as root, and writes the host's
+# os-release and OS grains, the IDs of the states Salt ran, in order, and
+# the files it wrote, for TestJinjaMatchesSalt. The salt-fixtures job
+# writes jinja.salt.json on Debian, salt-fixtures-rpm jinja-rpm.salt.json
+# on Rocky Linux:
+#   python -I salt.gen.py SALT_CALL jinja > jinja.salt.json
+import glob, grp, hashlib, json, os, platform, pwd, shutil, stat, subprocess, sys, tempfile
 
 WRITTEN = '/tmp/conn3x-salt-written'
 
@@ -98,6 +104,25 @@ with tempfile.TemporaryDirectory() as tmp:
             f' {json.dumps(k)}: {{\n  "applies": ' + lines([lines([json.dumps(s) for s in a], '   ') for a in v['applies']], '  ')
             + ',\n  "files": {' + ','.join(f'\n   {json.dumps(f)}: {json.dumps(x)}' for f, x in v['files'].items()) + '\n  }\n }'
             for k, v in sorted(out.items())) + '\n}')
+        sys.exit()
+    if sys.argv[2:] == ['jinja']:
+        base = '/tmp/conn3x-salt-jinja'
+        shutil.rmtree(base, ignore_errors=True)
+        ran = call(cfg, f'--file-root={tree}', 'state.sls', 'jinja.written')
+        if not isinstance(ran, dict) or any(r['result'] is not True for r in ran.values()):
+            sys.exit(f'state.sls jinja.written: {ran}')
+        rel = platform.freedesktop_os_release()
+        grains = call(cfg, 'grains.item', 'os', 'os_family', 'osmajorrelease')
+        files = {}
+        for f in sorted(os.listdir(base)):
+            p = os.path.join(base, f)
+            if os.path.isfile(p):
+                with open(p) as fh:
+                    files[f] = fh.read()
+        print(json.dumps({'os_release': {k: rel.get(k, '') for k in ('ID', 'ID_LIKE', 'VERSION_ID', 'VERSION_CODENAME')},
+                          'grains': grains,
+                          'ran': [r['__id__'] for r in sorted(ran.values(), key=lambda r: r['__run_num__'])],
+                          'files': files}, indent=1, sort_keys=True))
         sys.exit()
     if sys.argv[2:] == ['cron']:
         apply('cron.written')

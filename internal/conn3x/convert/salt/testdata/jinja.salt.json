@@ -1,0 +1,24 @@
+{
+ "files": {
+  "debian": "on the Debian family\n",
+  "debian-not-10": "Debian, not release 10\n",
+  "motd": "Welcome to lab, run by admins.\n\n  Debian: Debian\n\n    \n\nLiteral ${dollar} and %{percent}. not Rocky\nend\n"
+ },
+ "grains": {
+  "os": "Debian",
+  "os_family": "Debian",
+  "osmajorrelease": 13
+ },
+ "os_release": {
+  "ID": "debian",
+  "ID_LIKE": "",
+  "VERSION_CODENAME": "trixie",
+  "VERSION_ID": "13"
+ },
+ "ran": [
+  "debian",
+  "not-rocky",
+  "debian-not-10",
+  "motd"
+ ]
+}

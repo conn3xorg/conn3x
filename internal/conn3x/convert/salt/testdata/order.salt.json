@@ -87,6 +87,12 @@
  "inc.gone": [
   ["gone", "gone", "pkg.installed"]
  ],
+ "jinja.written": [
+  ["debian", "/tmp/conn3x-salt-jinja/debian", "file.managed"],
+  ["not-rocky", "/tmp/conn3x-salt-jinja/not-rocky", "file.directory"],
+  ["debian-not-10", "/tmp/conn3x-salt-jinja/debian-not-10", "file.managed"],
+  ["motd", "/tmp/conn3x-salt-jinja/motd", "file.managed"]
+ ],
  "nginx": [
   ["nginx", "nginx", "pkg.installed"],
   ["nginx", "nginx", "service.running"]

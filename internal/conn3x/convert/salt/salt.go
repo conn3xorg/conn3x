@@ -45,6 +45,9 @@ type decl struct {
 	auto         int    // the order state_auto_order gave it, 0 for none
 	why          string // why it stays for review
 	deps         []dep  // the states it waits for, by requisite weight
+	// when is the HCL a Jinja if around its ID makes its step's when, ""
+	// outside one.
+	when string
 }
 
 // dep is a requisite on d, by its weight in weights; prereqW marks a
@@ -76,8 +79,9 @@ type tree struct {
 	extends   []extension
 	excludes  []extension
 	res       convert.Result
-	head      []string        // comments on whole files and includes, for the top of the circuit
-	cronFiles map[string]bool // the files in /etc/cron.d cron steps write
+	head      []string          // comments on whole files and includes, for the top of the circuit
+	cronFiles map[string]bool   // the files in /etc/cron.d cron steps write
+	tmpls     map[string][]byte // the templates template steps read, by path
 }
 
 // Convert reads the states the SLS sls runs, from the state tree in dir,
@@ -109,13 +113,14 @@ func load(dir, sls string) (*tree, error) {
 	if _, _, err := find(dir, sls); err != nil {
 		return nil, err
 	}
-	t := &tree{dir: dir, byID: map[string]*ident{}, rendered: map[string]bool{}, cronFiles: map[string]bool{}, iorder: 10000, res: convert.Result{Unit: "state"}}
+	t := &tree{dir: dir, byID: map[string]*ident{}, rendered: map[string]bool{}, cronFiles: map[string]bool{}, tmpls: map[string][]byte{}, iorder: 10000, res: convert.Result{Unit: "state"}}
 	t.high = t.render(sls)
 	for _, e := range t.extends {
 		t.extend(e)
 	}
 	t.requisiteIn()
 	t.use()
+	t.across()
 	t.exclude()
 	return t, nil
 }
@@ -162,14 +167,22 @@ func (t *tree) render(sls string) []*ident {
 		return nil
 	}
 	text := string(src)
-	if first, _, _ := strings.Cut(text, "\n"); strings.HasPrefix(first, "#!") && strings.TrimSpace(first[2:]) != "yaml" {
+	first, _, _ := strings.Cut(text, "\n")
+	if strings.HasPrefix(first, "#!") && strings.TrimSpace(first[2:]) != "yaml" {
 		return whole("starts with the renderer line " + strings.TrimSpace(first) + ", and only YAML converts")
 	}
+	var conds, tags map[int]string
 	if strings.Contains(text, "{%") || strings.Contains(text, "{{") || strings.Contains(text, "{#") {
-		return whole("is rendered with Jinja, which the converter doesn't run yet")
+		if strings.HasPrefix(first, "#!") {
+			return whole("starts with the renderer line " + strings.TrimSpace(first) + ", so Salt doesn't render its Jinja")
+		}
+		var why string
+		if text, conds, tags, why = slsIfs(text); why != "" {
+			return whole(why)
+		}
 	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(src, &doc); err != nil {
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
 		return whole("isn't YAML the converter can read: " + err.Error())
 	}
 	if len(doc.Content) == 0 {
@@ -181,6 +194,22 @@ func (t *tree) render(sls string) []*ident {
 	}
 	if top.Kind != yaml.MappingNode {
 		return whole("isn't a mapping of IDs")
+	}
+	if tags != nil {
+		if why := wrapsWhole(text, tags, top); why != "" {
+			return whole(why)
+		}
+		seen := map[string]bool{}
+		for i := 0; i < len(top.Content); i += 2 {
+			k := top.Content[i]
+			switch {
+			case seen[k.Value]:
+				return whole(fmt.Sprintf("has the ID %s in more than one branch of a Jinja if, which the converter can't write as one step yet", k.Value))
+			case conds[k.Line] != "" && (k.Value == "include" || k.Value == "extend" || k.Value == "exclude"):
+				return whole(fmt.Sprintf("has %s inside a Jinja if (line %d), which the converter takes only around states", k.Value, k.Line))
+			}
+			seen[k.Value] = true
+		}
 	}
 	var own, out []*ident
 	var includes []*yaml.Node
@@ -198,6 +227,9 @@ func (t *tree) render(sls string) []*ident {
 		default:
 			id := &ident{id: k.Value, sls: sls}
 			id.decls = declsOf(id, k, v, file, sls)
+			for _, d := range id.decls {
+				d.when = conds[k.Line]
+			}
 			if t.byID[id.id] != nil {
 				return whole(fmt.Sprintf("has the ID %s, which %s has too; Salt needs IDs unique", id.id, t.byID[id.id].sls))
 			}
@@ -383,6 +415,11 @@ func (t *tree) extend(e extension) {
 			t.fileIssue("extend "+name, e.file, e.node.Content[i].Line, "extends a state that isn't among those the converter could read")
 			continue
 		}
+		if id.decls[0].when != "" {
+			for _, d := range id.decls {
+				d.why = fmt.Sprintf("is in a Jinja if, and %s extends it, which Salt refuses on a minion the if leaves it out of", e.file)
+			}
+		}
 		for j := 0; j+1 < len(body.Content); j += 2 {
 			mk, mv := body.Content[j], body.Content[j+1]
 			if strings.HasPrefix(mk.Value, "_") || mv.Kind != yaml.SequenceNode {
@@ -393,7 +430,10 @@ func (t *tree) extend(e extension) {
 			if d == nil {
 				d = &decl{id: id.id, mod: mod, file: e.file, sls: id.sls, line: mk.Line}
 				if len(id.decls) > 0 {
-					d.inc = id.decls[0].inc
+					d.inc, d.when = id.decls[0].inc, id.decls[0].when
+				}
+				if d.when != "" {
+					d.why = id.decls[0].why // the extend's, above
 				}
 				id.decls = append(id.decls, d)
 			}
@@ -461,6 +501,29 @@ func (t *tree) requisiteIn() {
 						} else {
 							td.merge(a)
 						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// across marks each state that names, in a requisite, an _in or use, a
+// state a Jinja if can leave out where it's there: Salt fails a state
+// whose requisite, _in or use names one it can't find.
+func (t *tree) across() {
+	for _, id := range t.high {
+		for _, d := range id.decls {
+			for _, a := range d.args {
+				key, _ := strings.CutSuffix(a.key, "_in")
+				if d.why != "" || !requisite[key] && key != "use" || a.val.Kind != yaml.SequenceNode {
+					continue
+				}
+				for _, n := range a.val.Content {
+					targets, _ := t.inTargets(n)
+					if slices.ContainsFunc(targets, func(x *decl) bool { return x.when != "" && x.when != d.when }) {
+						d.why = fmt.Sprintf("names %s in %s, and a Jinja if leaves one of the two out on some minions, where Salt fails the state", show(n), a.key)
+						break
 					}
 				}
 			}
@@ -920,6 +983,7 @@ type step struct {
 	extra   []step
 	notes   []string
 	files   map[string][]byte // what the circuit reads beside it, by path
+	facts   bool              // whether it reads the host's conn3x_host facts
 }
 
 // convertDecl translates d, or says why it can't.
@@ -1116,6 +1180,29 @@ func (t *tree) write(sls string, chunks []*chunk) {
 		b.SetAttributeValue("description", cty.StringVal(v.desc))
 		body.AppendNewline()
 	}
+	// A decl's names run as one step, so Salt must run them together.
+	last := map[*decl]int{}
+	chunks = slices.DeleteFunc(chunks, func(c *chunk) bool { return c.check })
+	for i, c := range chunks {
+		if j, ok := last[c.d]; ok && j != i-1 && c.d.why == "" {
+			c.d.why = "has names Salt runs apart, with other states between them"
+		}
+		last[c.d] = i
+	}
+	decls, outs := t.blocks(chunks)
+	if slices.ContainsFunc(decls, func(d *decl) bool { return outs[d].why == "" && (d.when != "" || outs[d].s.facts) }) {
+		convert.Comment(body, "Each host's facts, for the steps that test or print a grain. Salt's os_family and os are")
+		convert.Comment(body, "read as os_family and os_id here, which agree on Debian, Ubuntu, Rocky Linux, AlmaLinux and")
+		convert.Comment(body, "Fedora; a derivative Salt names differently may not.")
+		db := body.AppendNewBlock("data", []string{"conn3x_host", "facts"}).Body()
+		db.SetAttributeRaw("for_each", ident1("var."+name+"_hosts"))
+		db.AppendNewline()
+		dssh := db.AppendNewBlock("ssh", nil).Body()
+		dssh.SetAttributeRaw("host", ident1("each.value"))
+		dssh.SetAttributeRaw("user", ident1("var.ssh_user"))
+		dssh.SetAttributeRaw("private_key_file", ident1("var.ssh_private_key_file"))
+		body.AppendNewline()
+	}
 	cb := body.AppendNewBlock("circuit", []string{name}).Body()
 	cb.SetAttributeRaw("hosts", ident1("var."+name+"_hosts"))
 	cb.AppendNewline()
@@ -1129,16 +1216,6 @@ func (t *tree) write(sls string, chunks []*chunk) {
 		convert.Comment(cb, h)
 	}
 
-	// A decl's names run as one step, so Salt must run them together.
-	last := map[*decl]int{}
-	chunks = slices.DeleteFunc(chunks, func(c *chunk) bool { return c.check })
-	for i, c := range chunks {
-		if j, ok := last[c.d]; ok && j != i-1 && c.d.why == "" {
-			c.d.why = "has names Salt runs apart, with other states between them"
-		}
-		last[c.d] = i
-	}
-	decls, outs := t.blocks(chunks)
 	for _, d := range decls {
 		o := outs[d]
 		s, why := o.s, o.why
@@ -1175,6 +1252,9 @@ func (t *tree) write(sls string, chunks []*chunk) {
 					vals[i] = cty.StringVal(v)
 				}
 				sb.SetAttributeValue("for_each", cty.ListVal(vals))
+			}
+			if d.when != "" {
+				sb.SetAttributeRaw("when", ident1(d.when))
 			}
 			bb := sb.AppendNewBlock(st.block, nil).Body()
 			for _, a := range st.attrs {
@@ -1227,6 +1307,9 @@ func (t *tree) blocks(chunks []*chunk) ([]*decl, map[*decl]*block) {
 			o.kind = "prereq"
 		case onfail:
 			o.kind = "rescue"
+		}
+		if o.kind != "step" && d.when != "" && o.why == "" {
+			o.why = "is in a Jinja if, and a " + o.kind + " block has no when"
 		}
 		if o.kind != "step" && len(o.s.extra) > 0 && o.why == "" {
 			o.why = "becomes more than one step, and a " + o.kind + " block is one"

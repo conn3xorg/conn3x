@@ -60,9 +60,11 @@ Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 		Short: "Convert Salt states into a circuit",
 		Long: `Translates the states one SLS runs that Conn3x can show mean the same thing into circuit steps, in the order Salt runs them, and keeps every other state, commented out with a TODO(convert) line saying why, for you to finish.
 
-STATE_DIR is the root of one file_roots environment, such as /srv/salt. -sls names what to convert as state.sls takes it: nginx reads nginx.sls, or nginx/init.sls, and the files it includes. Today that covers YAML states without Jinja, include, extend and exclude, require and require_in, prereq as a prereq block, onfail as a rescue, use, the pkg and service states, file.managed, file.directory, file.absent and file.replace, user.present and group.present, cron.present, pkgrepo.managed and git.latest.
+STATE_DIR is the root of one file_roots environment, such as /srv/salt. -sls names what to convert as state.sls takes it: nginx reads nginx.sls, or nginx/init.sls, and the files it includes. Today that covers YAML states, include, extend and exclude, require and require_in, prereq as a prereq block, onfail as a rescue, use, the pkg and service states, file.managed, file.directory, file.absent and file.replace, user.present and group.present, cron.present, pkgrepo.managed and git.latest.
 
-A file a state copies from the state tree, with a salt:// source, is read with file() from files/ beside the circuit. -out writes it there, at its path in the tree. A file already there with other content is never replaced.
+Jinja in an SLS converts only as {% if %}, {% elif %} and {% else %} around whole states, each tag on its own line, testing grains['os_family'] against RedHat or Debian, grains['os'] against Debian, Ubuntu, Rocky, AlmaLinux or Fedora, or grains['osmajorrelease'] against a number: each of those states' steps gets a when on the host's facts, read with a conn3x_host data source. Any other Jinja leaves the whole file for review.
+
+A file a state copies from the state tree, with a salt:// source, is read with file() from files/ beside the circuit. -out writes it there, at its path in the tree. A file.managed with template: jinja and a salt:// source becomes a template step, its template rewritten in templatefile syntax under templates/, when it uses only text, values from the state's context and defaults, grains['os_family'], {% if %} on a grain as above, and Jinja's comments and whitespace control. pillar and salt[...] calls stay for review. A file already there with other content is never replaced.
 
 Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	}
@@ -70,7 +72,7 @@ Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	sal.CommandLine.PositionalArg(&stateDir, "STATE_DIR", true)
 	sal.UsageOverride.Usage = "conn3x [global options] convert salt -sls <NAME> [options] <STATE_DIR>"
 	sal.CommandLine.StringVar(&sls, "sls", "", "The SLS to convert, as state.sls takes it, such as nginx or nginx.conf.")
-	sal.CommandLine.StringVar(&saltOut, "out", "", "Write the circuit to this file instead of standard output, and the files its states copy from the state tree to files/ beside it.")
+	sal.CommandLine.StringVar(&saltOut, "out", "", "Write the circuit to this file instead of standard output, and the files its states copy and render from the state tree to files/ and templates/ beside it.")
 	sal.Run = func(command.Meta) int { return runConvertSalt(stateDir, sls, saltOut, stdout, os.Stderr) }
 	return command.Command{
 		Name:     "convert",
@@ -94,7 +96,7 @@ func runConvertSalt(dir, sls, out string, stdout, stderr io.Writer) int {
 	switch {
 	case err == nil && out == "":
 		if len(res.Files) > 0 {
-			fmt.Fprintf(stderr, "Warning: the circuit reads %d files its states copy from the state tree, from files/ beside it; convert with -out to write them there.\n", len(res.Files))
+			fmt.Fprintf(stderr, "Warning: the circuit reads %d files its states copy or render from the state tree, from files/ and templates/ beside it; convert with -out to write them there.\n", len(res.Files))
 		}
 		_, err = stdout.Write(res.HCL)
 	case err == nil:

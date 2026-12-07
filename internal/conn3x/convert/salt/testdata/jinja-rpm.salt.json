@@ -1,0 +1,24 @@
+{
+ "files": {
+  "motd": "Welcome to lab, run by admins.\n\n  Red Hat family: RedHat\n\n    ten\n\nLiteral ${dollar} and %{percent}.\nend\n",
+  "redhat": "on the Red Hat family\n",
+  "release-10": "release 10\n"
+ },
+ "grains": {
+  "os": "Rocky",
+  "os_family": "RedHat",
+  "osmajorrelease": 10
+ },
+ "os_release": {
+  "ID": "rocky",
+  "ID_LIKE": "rhel centos fedora",
+  "VERSION_CODENAME": "",
+  "VERSION_ID": "10.3"
+ },
+ "ran": [
+  "redhat",
+  "rocky",
+  "release-10",
+  "motd"
+ ]
+}

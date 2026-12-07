@@ -201,7 +201,7 @@ jobs:
           /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call user > /tmp/user.salt.json
           diff -u user.salt.json /tmp/user.salt.json
           apt-get update -qq && apt-get install -y -qq cron > /dev/null
-          for m in cron pkgrepo git requisites; do
+          for m in cron pkgrepo git requisites jinja; do
             /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call $m > /tmp/$m.salt.json
             diff -u $m.salt.json /tmp/$m.salt.json
           done
@@ -214,7 +214,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Salt writes the .repo files checked in
+      - name: Salt writes the .repo files and runs the Jinja states checked in
         working-directory: internal/conn3x/convert/salt/testdata
         run: |
           dnf install -q -y gcc python3-devel diffutils
@@ -223,6 +223,8 @@ jobs:
           /tmp/salt/bin/pip install -q --require-hashes --no-build-isolation -r salt-requirements.txt
           /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call rpm > /tmp/pkgrepo-rpm.salt.json
           diff -u pkgrepo-rpm.salt.json /tmp/pkgrepo-rpm.salt.json
+          /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call jinja > /tmp/jinja-rpm.salt.json
+          diff -u jinja-rpm.salt.json /tmp/jinja-rpm.salt.json
 
   build:
     runs-on: ubuntu-24.04

@@ -1,0 +1,13 @@
+Welcome to {{ site }}, run by {{ who }}.
+{% if grains['os_family'] == 'RedHat' %}
+  Red Hat family: {{ grains['os_family'] }}
+{% elif grains['os'] == 'Debian' %}
+  Debian: {{ grains.os_family }}
+{% else %}
+  Other
+{% endif %}
+    {% if grains.osmajorrelease == 10 %}ten{% endif %}
+{# a comment, which leaves its line break #}
+Literal ${dollar} and %{percent}.
+  {%- if grains['os'] != 'Rocky' %} not Rocky{% endif %}
+end

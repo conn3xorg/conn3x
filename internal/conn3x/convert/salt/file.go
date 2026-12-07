@@ -27,7 +27,7 @@ import (
 // An argument named here gets its own answer from fileState; any other
 // stays for review.
 var fileArgs = map[string]map[string]bool{
-	"managed": set("source", "source_hash", "contents", "contents_newline", "contents_pillar", "contents_grains", "template",
+	"managed": set("source", "source_hash", "contents", "contents_newline", "contents_pillar", "contents_grains", "template", "context", "defaults",
 		"user", "group", "mode", "makedirs", "dir_mode", "replace", "create", "backup", "follow_symlinks", "skip_verify",
 		"allow_empty", "show_changes", "keep_source"),
 	"directory": set("user", "group", "mode", "dir_mode", "file_mode", "makedirs", "recurse", "clean", "follow_symlinks", "force", "allow_symlink"),
@@ -178,15 +178,14 @@ func (t *tree) managedState(d *decl, s *step) string {
 			return "sets backup, so Salt keeps the old file in the minion's cache; a file step's backup keeps it beside the file"
 		}
 	}
-	if n := d.get("template"); !null(n) {
-		if scalarIs(n, "jinja") {
-			return "renders its file with Jinja (template: jinja), which becomes a template step in a later version of the converter"
-		}
+	if n := d.get("template"); !null(n) && !scalarIs(n, "jinja") {
 		return fmt.Sprintf("renders its file with the %s template engine, which Conn3x has no form for", n.Value)
 	}
 	src, contents := d.get("source"), d.get("contents")
 	var why string
 	switch {
+	case !null(d.get("template")):
+		why = t.templateState(d, s)
 	case !null(d.get("contents_pillar")):
 		return "reads its contents from pillar (contents_pillar), which becomes host data in a later version of the converter"
 	case !null(d.get("contents_grains")):
@@ -258,30 +257,41 @@ func (t *tree) source(d *decl, s *step, n *yaml.Node) string {
 // circuit is written with, and reads it back with file(). The file server
 // copies the bytes as they are, so text file() would change can't go.
 func (t *tree) treeSource(s *step, src string) string {
-	rel := strings.TrimPrefix(src, "salt://")
-	switch {
-	case strings.Contains(rel, "?"):
-		return fmt.Sprintf("copies %s, whose query, such as saltenv, picks another environment; the converter reads only the state tree it's given", src)
-	case rel == "" || path.IsAbs(rel) || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../"):
-		return fmt.Sprintf("copies %s, which isn't a plain path in the state tree", src)
-	}
-	p := filepath.Join(t.dir, filepath.FromSlash(rel))
-	if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
-		return fmt.Sprintf("copies %s, which isn't a file in the state tree", src)
-	}
-	b, err := os.ReadFile(p)
-	switch {
-	case err != nil:
-		return fmt.Sprintf("copies %s, which can't be read: %s", src, err)
-	case !utf8.Valid(b):
-		return fmt.Sprintf("copies %s, which isn't UTF-8 text, the only kind file() reads", src)
-	case !norm.NFC.IsNormal(b):
-		return fmt.Sprintf("copies %s, which %s", src, notNFC)
+	rel, b, why := t.treeFile(src, "copies")
+	if why != "" {
+		return why
 	}
 	out := "files/" + rel
 	s.files = map[string][]byte{out: b}
 	s.attrs = append(s.attrs, [2]any{"content", ident1(`file("${path.module}/` + quoted(out) + `")`)})
 	return ""
+}
+
+// treeFile reads a salt:// source from the state tree, as UTF-8 text in
+// NFC, which file() and templatefile read; verb says what the state does
+// with it.
+func (t *tree) treeFile(src, verb string) (string, []byte, string) {
+	rel := strings.TrimPrefix(src, "salt://")
+	switch {
+	case strings.Contains(rel, "?"):
+		return "", nil, fmt.Sprintf("%s %s, whose query, such as saltenv, picks another environment; the converter reads only the state tree it's given", verb, src)
+	case rel == "" || path.IsAbs(rel) || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../"):
+		return "", nil, fmt.Sprintf("%s %s, which isn't a plain path in the state tree", verb, src)
+	}
+	p := filepath.Join(t.dir, filepath.FromSlash(rel))
+	if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
+		return "", nil, fmt.Sprintf("%s %s, which isn't a file in the state tree", verb, src)
+	}
+	b, err := os.ReadFile(p)
+	switch {
+	case err != nil:
+		return "", nil, fmt.Sprintf("%s %s, which can't be read: %s", verb, src, err)
+	case !utf8.Valid(b):
+		return "", nil, fmt.Sprintf("%s %s, which isn't UTF-8 text, the only kind %s reads", verb, src, map[string]string{"copies": "file()", "renders": "templatefile"}[verb])
+	case !norm.NFC.IsNormal(b):
+		return "", nil, fmt.Sprintf("%s %s, which %s", verb, src, notNFC)
+	}
+	return rel, b, ""
 }
 
 const notNFC = "has text that isn't in Unicode NFC, such as e followed by U+0301, which OpenTofu would write composed, as U+00E9, where Salt writes it as given; compose it and convert again"

@@ -226,7 +226,7 @@ func TestConvertSalt(t *testing.T) {
 	// and one there with other content stops the run before anything is
 	// written.
 	errOut.Reset()
-	if code := runConvertSalt(tree, "file.managed", "", &out, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Warning: the circuit reads 2 files its states copy from the state tree, from files/ beside it; convert with -out to write them there.\nConverted all 6 states.\n") {
+	if code := runConvertSalt(tree, "file.managed", "", &out, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Warning: the circuit reads 2 files its states copy or render from the state tree, from files/ and templates/ beside it; convert with -out to write them there.\nConverted all 6 states.\n") {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 	dir := t.TempDir()
