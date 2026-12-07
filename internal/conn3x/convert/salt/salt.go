@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -43,7 +44,17 @@ type decl struct {
 	args         []*arg
 	auto         int    // the order state_auto_order gave it, 0 for none
 	why          string // why it stays for review
+	deps         []dep  // the states it waits for, by requisite weight
 }
+
+// dep is a requisite on d, by its weight in weights; prereqW marks a
+// state that d's prereq is on.
+type dep struct {
+	d *decl
+	w int
+}
+
+const prereqW = 9
 
 type ident struct {
 	id    string
@@ -104,6 +115,7 @@ func load(dir, sls string) (*tree, error) {
 		t.extend(e)
 	}
 	t.requisiteIn()
+	t.use()
 	t.exclude()
 	return t, nil
 }
@@ -440,13 +452,68 @@ func (t *tree) requisiteIn() {
 						d.why = fmt.Sprintf("names %s in %s, %s", show(n), a.key, why)
 					}
 					for _, td := range targets {
-						td.merge(&arg{key: rkey, from: id.id, val: &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{
+						a := &arg{key: rkey, from: id.id, val: &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{
 							{Kind: yaml.MappingNode, Content: []*yaml.Node{str(d.mod), str(id.id)}},
-						}}})
+						}}}
+						if rkey == "use" {
+							// Every use counts, where a second plain argument replaces the first.
+							td.args = append(td.args, a)
+						} else {
+							td.merge(a)
+						}
 					}
 				}
 			}
 		}
+	}
+}
+
+// noUse are the arguments use doesn't copy: requisites, name and names, as
+// Salt's requisite_in has it, and order, which state_auto_order has given
+// every state already.
+var noUse = set("require_in", "watch_in", "onfail_in", "onchanges_in", "use", "use_in", "prereq_in", "require", "watch", "prereq", "onfail", "onfail_stop", "onchanges", "name", "names", "order")
+
+// use copies into each state the arguments of the states its use and
+// use_in name, but those it sets itself, as Salt's requisite_in does: from
+// the states as written, not as other uses leave them.
+func (t *tree) use() {
+	type copied struct {
+		d *decl
+		a *arg
+	}
+	var copies []copied
+	for _, id := range t.high {
+		for _, d := range id.decls {
+			own := map[string]bool{}
+			for _, a := range d.args {
+				own[a.key] = own[a.key] || a.from == ""
+			}
+			for _, a := range d.args {
+				if a.key != "use" {
+					continue
+				}
+				if a.val.Kind != yaml.SequenceNode {
+					d.why = "sets use to something other than a list of states"
+					continue
+				}
+				for _, n := range a.val.Content {
+					targets, why := t.inTargets(n)
+					if why != "" && d.why == "" {
+						d.why = fmt.Sprintf("names %s in use, %s", show(n), why)
+					}
+					for _, td := range targets {
+						for _, ta := range td.args {
+							if ta.from == "" && !noUse[ta.key] && !own[ta.key] {
+								copies = append(copies, copied{d, &arg{key: ta.key, val: ta.val}})
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, c := range copies {
+		c.d.merge(c.a)
 	}
 }
 
@@ -579,6 +646,8 @@ type chunk struct {
 	childMin  *float64
 	out       []edge
 	in        int
+	reqs      []edge // the chunks this one requires, by weight
+	check     bool   // Salt's test of a prereq target, run before the prereq
 }
 
 type edge struct {
@@ -640,6 +709,7 @@ func (t *tree) compile() ([]*chunk, error) {
 			c.order = capOrder + 1000000
 		}
 	}
+	var checks []int // the chunks prereq targets, by their check's place after them
 	for i, c := range chunks {
 		for _, w := range weights {
 			list := c.d.get(w.key)
@@ -655,14 +725,25 @@ func (t *tree) compile() ([]*chunk, error) {
 				found := false
 				for j, r := range chunks {
 					switch {
-					case !matches(r, key, val):
+					case r.check || !matches(r, key, val):
 					case w.key == "prereq":
-						// shortcut: Salt also adds a test-mode check of the
-						// target ahead of both; prereq states stay for review,
-						// so only their effect on the others' order is kept.
+						// Salt also tests the target ahead of both, after what
+						// the target requires; write converts a prereq only
+						// where nothing comes before it, so that check can't move
+						// another state.
 						c.link(j, 3, chunks)
+						r.d.deps = append(r.d.deps, dep{c.d, prereqW})
+						k := slices.Index(checks, j)
+						if k < 0 {
+							k = len(checks)
+							checks = append(checks, j)
+							chunks = append(chunks, &chunk{d: r.d, name: r.name, nameOrder: r.nameOrder, order: r.order, check: true})
+						}
+						chunks[len(chunks)-len(checks)+k].link(i, prereqW, chunks)
 					default:
 						r.link(i, w.w, chunks)
+						c.reqs = append(c.reqs, edge{j, w.w})
+						c.d.deps = append(c.d.deps, dep{r.d, w.w})
 					}
 					found = found || matches(r, key, val)
 				}
@@ -673,6 +754,12 @@ func (t *tree) compile() ([]*chunk, error) {
 					c.d.why = fmt.Sprintf("requires %s, which isn't among the states the converter could read", show(n))
 				}
 			}
+		}
+	}
+	// A check waits for what its target requires.
+	for k, j := range checks {
+		for _, e := range chunks[j].reqs {
+			chunks[e.to].link(len(chunks)-len(checks)+k, e.w, chunks)
 		}
 	}
 	h := &order{chunks: chunks, capOrder: capOrder}
@@ -817,10 +904,11 @@ func boolOf(n *yaml.Node) (bool, bool) {
 var later = map[string]string{
 	"watch": "a handler", "watch_in": "a handler", "listen": "a handler", "listen_in": "a handler",
 	"onchanges": "a trigger", "onchanges_in": "a trigger", "onchanges_any": "a trigger",
-	"prereq": "a prereq block", "prereq_in": "a prereq block",
-	"onfail": "a rescue", "onfail_in": "a rescue", "onfail_any": "a rescue",
-	"use": "copied arguments", "use_in": "copied arguments",
 }
+
+// settled are the arguments load and write have dealt with: prereq and
+// onfail make a prereq or rescue block, and use has been copied.
+var settled = set("name", "order", "require", "require_in", "prereq", "prereq_in", "onfail", "onfail_in", "onfail_any", "use", "use_in")
 
 // step is what a converted decl writes: the block inside its step, and any
 // steps after it, such as a package_hold.
@@ -890,7 +978,7 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 			return s, fmt.Sprintf("uses %s, which becomes %s in a later version of the converter", k, later[k])
 		case k == "require_any" || k == "watch_any" || k == "onfail_all":
 			return s, "uses " + k + ", which has no Conn3x form yet"
-		case k == "name" || k == "order" || k == "require" || k == "require_in":
+		case settled[k]:
 		case argWhy[d.mod+"."+k] != "":
 			return s, argWhy[d.mod+"."+k]
 		case k == "fromrepo" && d.mod == "pkg":
@@ -1043,23 +1131,19 @@ func (t *tree) write(sls string, chunks []*chunk) {
 
 	// A decl's names run as one step, so Salt must run them together.
 	last := map[*decl]int{}
+	chunks = slices.DeleteFunc(chunks, func(c *chunk) bool { return c.check })
 	for i, c := range chunks {
 		if j, ok := last[c.d]; ok && j != i-1 && c.d.why == "" {
 			c.d.why = "has names Salt runs apart, with other states between them"
 		}
 		last[c.d] = i
 	}
-	used := map[string]int{}
-	done := map[*decl]bool{}
-	for _, c := range chunks {
-		d := c.d
-		if done[d] {
-			continue
-		}
-		done[d] = true
+	decls, outs := t.blocks(chunks)
+	for _, d := range decls {
+		o := outs[d]
+		s, why := o.s, o.why
 		task := fmt.Sprintf("%s (%s.%s)", d.id, d.mod, d.fun)
 		cb.AppendNewline()
-		s, why := t.convertDecl(d)
 		if why != "" {
 			t.res.Review = append(t.res.Review, convert.Issue{Task: task, File: d.file, Line: d.line, Reason: why})
 			convert.Comment(cb, fmt.Sprintf("TODO(convert): State %q (%s line %d, %s.%s) %s.", d.id, d.file, d.line, d.mod, d.fun, why))
@@ -1072,22 +1156,19 @@ func (t *tree) write(sls string, chunks []*chunk) {
 			}
 			t.res.Files[p] = b
 		}
-		base := convert.Slug(d.id)
-		if len(t.byID[d.id].decls) > 1 {
-			base += "_" + convert.Slug(d.mod)
-		}
 		convert.Comment(cb, fmt.Sprintf("Salt: %s line %d, %s, %s.%s", d.file, d.line, d.id, d.mod, d.fun))
 		for _, n := range s.notes {
 			convert.Comment(cb, "TODO(convert): "+n)
 			t.res.Notes = append(t.res.Notes, convert.Issue{Task: task, File: d.file, Line: d.line, Reason: n})
 		}
 		for i, st := range append([]step{s}, s.extra...) {
-			label := base
 			if i > 0 {
-				label += "_hold"
 				cb.AppendNewline()
 			}
-			sb := cb.AppendNewBlock("step", []string{convert.Unique(label, used)}).Body()
+			sb := cb.AppendNewBlock(o.kind, []string{o.labels[i]}).Body()
+			if o.kind != "step" {
+				sb.SetAttributeRaw(map[bool]string{true: "before", false: "watches"}[o.kind == "prereq"], ident1("["+strings.Join(o.watches, ", ")+"]"))
+			}
 			if st.forEach != nil {
 				vals := make([]cty.Value, len(st.forEach))
 				for i, v := range st.forEach {
@@ -1113,4 +1194,153 @@ func (t *tree) write(sls string, chunks []*chunk) {
 		}
 	}
 	t.res.HCL = hclwrite.Format(f.Bytes())
+}
+
+// block is what write puts in the circuit for a decl.
+type block struct {
+	s       step
+	why     string
+	kind    string   // step, prereq or rescue
+	labels  []string // the step's, then its extra steps'
+	watches []string // a prereq's before, or a rescue's watches
+	watched map[*decl]bool
+}
+
+// blocks converts each decl, in the order Salt runs them, and settles which
+// become prereq and rescue blocks.
+func (t *tree) blocks(chunks []*chunk) ([]*decl, map[*decl]*block) {
+	var decls []*decl
+	outs := map[*decl]*block{}
+	users := map[*decl][]dep{}
+	for _, c := range chunks {
+		d := c.d
+		if outs[d] != nil {
+			continue
+		}
+		o := &block{kind: "step", watched: map[*decl]bool{}}
+		o.s, o.why = t.convertDecl(d)
+		onfail := d.get("onfail") != nil || d.get("onfail_any") != nil
+		switch {
+		case d.get("prereq") != nil && onfail:
+			o.why = "uses both prereq and onfail"
+		case d.get("prereq") != nil:
+			o.kind = "prereq"
+		case onfail:
+			o.kind = "rescue"
+		}
+		if o.kind != "step" && len(o.s.extra) > 0 && o.why == "" {
+			o.why = "becomes more than one step, and a " + o.kind + " block is one"
+		}
+		outs[d], decls = o, append(decls, d)
+		for _, dp := range d.deps {
+			users[dp.d] = append(users[dp.d], dep{d, dp.w})
+		}
+	}
+	isStep := func(d *decl) bool { return outs[d].why == "" && outs[d].kind == "step" }
+	for _, d := range decls {
+		if o := outs[d]; o.kind == "prereq" && o.why == "" {
+			o.why = prereqWhy(d, chunks[0].d, users[d], o.watched, isStep)
+		} else if o.kind == "rescue" && o.why == "" {
+			o.why = rescueWhy(d, users[d], o.watched, isStep)
+		}
+	}
+	used := map[string]int{}
+	for _, d := range decls {
+		o := outs[d]
+		if o.why != "" {
+			continue
+		}
+		base := convert.Slug(d.id)
+		if len(t.byID[d.id].decls) > 1 {
+			base += "_" + convert.Slug(d.mod)
+		}
+		o.labels = []string{convert.Unique(base, used)}
+		for range o.s.extra {
+			o.labels = append(o.labels, convert.Unique(base+"_hold", used))
+		}
+	}
+	for _, d := range decls {
+		o := outs[d]
+		if o.why != "" || o.kind == "step" {
+			continue
+		}
+		for _, x := range decls {
+			if !o.watched[x] {
+				continue
+			}
+			for _, l := range outs[x].labels {
+				o.watches = append(o.watches, "step."+l)
+			}
+			if o.kind == "rescue" && !slices.ContainsFunc(d.deps, func(dp dep) bool { return dp.d == x }) {
+				o.s.notes = append(o.s.notes, fmt.Sprintf("Salt fails a state when one it requires fails, and then runs this; Conn3x skips that step instead, so the rescue also watches %s.", x.id))
+			}
+		}
+		if o.kind == "rescue" {
+			o.s.notes = append(o.s.notes, "Salt runs this right after the state it watches fails, then goes on with the states that don't need that one; Conn3x runs a rescue once the apply is over, and no step after a failed one runs.")
+		} else {
+			o.s.notes = append(o.s.notes, "On the first apply the step this is before is new to Conn3x, so this runs even where Salt would find nothing to change.",
+				"If this fails on a host, conn3x apply applies nothing more to any host; Salt fails only the state it's before, and what requires that, on that minion.")
+		}
+	}
+	return decls, outs
+}
+
+// prereqWhy says why prereq state d can't be a prereq block, or marks
+// what it's before in watched. Salt tests each target once what it requires
+// has run, then runs d if one would change; a Conn3x prereq runs ahead of
+// every step, so d must be the first state Salt runs.
+func prereqWhy(d, first *decl, users []dep, watched map[*decl]bool, isStep func(*decl) bool) string {
+	if d != first {
+		return "has prereq, and Salt runs other states before it, where a Conn3x prereq runs before every step; only the first state Salt runs converts"
+	}
+	for _, u := range users {
+		if u.w != prereqW {
+			return fmt.Sprintf("has prereq, and %s waits for it, which nothing can do for a Conn3x prereq", u.d.id)
+		}
+		if !isStep(u.d) {
+			return fmt.Sprintf("has prereq on %s, which isn't a step the circuit has", u.d.id)
+		}
+		watched[u.d] = true
+	}
+	return ""
+}
+
+// rescueWhy says why onfail state d can't be a rescue, or marks what it
+// watches in watched. Salt runs d when any target failed, including by a
+// failed require, which Conn3x counts as skipped: so the rescue watches
+// what each target requires too.
+func rescueWhy(d *decl, users []dep, watched map[*decl]bool, isStep func(*decl) bool) string {
+	if len(users) > 0 {
+		return fmt.Sprintf("uses onfail, and %s waits for it, which nothing can do for a rescue", users[0].d.id)
+	}
+	var walk func(x *decl) string
+	walk = func(x *decl) string {
+		switch {
+		case !isStep(x):
+			return fmt.Sprintf("uses onfail, and %s, which it watches, isn't a step the circuit has", x.id)
+		case watched[x]:
+			return ""
+		}
+		watched[x] = true
+		for _, dp := range x.deps {
+			if why := walk(dp.d); why != "" {
+				return why
+			}
+		}
+		return ""
+	}
+	for _, dp := range d.deps {
+		if dp.w > 1 {
+			return "uses onfail with other requisites, and a rescue waits for nothing"
+		}
+	}
+	for _, dp := range d.deps {
+		if dp.w != d.deps[0].w {
+			return "uses onfail and onfail_any, and Salt runs it only when a state in each has failed, where a rescue runs on any failure"
+		}
+		if why := walk(dp.d); why != "" {
+			return why
+		}
+	}
+	return ""
 }

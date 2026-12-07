@@ -29,6 +29,12 @@
 #   python -I salt.gen.py SALT_CALL pkgrepo > pkgrepo.salt.json
 #   python -I salt.gen.py SALT_CALL rpm > pkgrepo-rpm.salt.json
 #   python -I salt.gen.py SALT_CALL git > git.salt.json
+# With requisites, it applies each requisites SLS twice, as root, and
+# writes each apply's states in the order Salt ran them, as [ID, name,
+# result, whether it ran, whether it changed anything], and the files the
+# first left, as path: [mode, owner, contents], for
+# TestRequisitesMatchSalt:
+#   python -I salt.gen.py SALT_CALL requisites > requisites.salt.json
 import glob, grp, hashlib, json, os, pwd, shutil, stat, subprocess, sys, tempfile
 
 WRITTEN = '/tmp/conn3x-salt-written'
@@ -62,6 +68,37 @@ with tempfile.TemporaryDirectory() as tmp:
     def run(*args, **kw):
         return subprocess.run(args, capture_output=True, text=True, check=True, **kw).stdout
 
+    if sys.argv[2:] == ['requisites']:
+        base = '/tmp/conn3x-salt-requisites'
+        for name in (n for n in names if n.startswith('requisites.')):
+            shutil.rmtree(base, ignore_errors=True)
+            os.makedirs(base)
+            applies = []
+            for _ in range(2):
+                # A state fails on purpose, so Salt's exit code is no guide.
+                p = subprocess.run([salt_call, '--local', '-c', cfg, '--out=json', f'--file-root={tree}', 'state.sls', name],
+                                   capture_output=True, text=True)
+                ran = json.loads(p.stdout)['local']
+                if not isinstance(ran, dict):
+                    sys.exit(f'state.sls {name}: {ran}')
+                applies.append([[r['__id__'], r['name'], r['result'], r.get('__state_ran__', True) is not False, bool(r['changes'])]
+                                for r in sorted(ran.values(), key=lambda r: r['__run_num__'])])
+                if not applies[1:]:
+                    files = {}
+                    for f in sorted(os.listdir(base)):
+                        st = os.lstat(os.path.join(base, f))
+                        if stat.S_ISREG(st.st_mode):
+                            with open(os.path.join(base, f)) as fh:
+                                files[f] = ['%04o' % stat.S_IMODE(st.st_mode), pwd.getpwuid(st.st_uid).pw_name, fh.read()]
+            out[name] = {'applies': applies, 'files': files}
+        # One state, or file, to a line.
+        def lines(items, pad):
+            return '[]' if not items else '[\n' + ',\n'.join(pad + ' ' + i for i in items) + '\n' + pad + ']'
+        print('{\n' + ',\n'.join(
+            f' {json.dumps(k)}: {{\n  "applies": ' + lines([lines([json.dumps(s) for s in a], '   ') for a in v['applies']], '  ')
+            + ',\n  "files": {' + ','.join(f'\n   {json.dumps(f)}: {json.dumps(x)}' for f, x in v['files'].items()) + '\n  }\n }'
+            for k, v in sorted(out.items())) + '\n}')
+        sys.exit()
     if sys.argv[2:] == ['cron']:
         apply('cron.written')
         print(json.dumps({u: run('crontab', '-l', '-u', u).splitlines() for u in ('root', 'nobody')}, indent=1))

@@ -174,7 +174,9 @@ jobs:
   # TestUserMatchesSalt holds the converted steps' arguments to. In the
   # same way cron.salt.json, pkgrepo.salt.json and git.salt.json hold what
   # Salt writes for cron.written, pkgrepo.written and git.written, and the
-  # job after this one pkgrepo-rpm.salt.json, on Rocky Linux. Salt, its
+  # job after this one pkgrepo-rpm.salt.json, on Rocky Linux.
+  # requisites.salt.json holds which states Salt ran, failed and changed,
+  # applying each requisites SLS twice, for TestRequisitesMatchSalt. Salt, its
   # dependencies and its build tools are pinned by hash, and the images by
   # digest, so a new Salt is a deliberate bump.
   salt-fixtures:
@@ -199,7 +201,7 @@ jobs:
           /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call user > /tmp/user.salt.json
           diff -u user.salt.json /tmp/user.salt.json
           apt-get update -qq && apt-get install -y -qq cron > /dev/null
-          for m in cron pkgrepo git; do
+          for m in cron pkgrepo git requisites; do
             /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call $m > /tmp/$m.salt.json
             diff -u $m.salt.json /tmp/$m.salt.json
           done

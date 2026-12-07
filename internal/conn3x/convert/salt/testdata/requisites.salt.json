@@ -1,0 +1,104 @@
+{
+ "requisites.onfail": {
+  "applies": [
+   [
+    ["broken", "/tmp/conn3x-salt-requisites/missing/broken.conf", false, true, false],
+    ["after-broken", "/tmp/conn3x-salt-requisites/after.conf", false, false, false],
+    ["restore", "/tmp/conn3x-salt-requisites/restored", true, true, true],
+    ["cleanup", "/tmp/conn3x-salt-requisites/cleaned", true, true, true],
+    ["fine", "/tmp/conn3x-salt-requisites/fine.conf", true, true, true],
+    ["not-needed", "/tmp/conn3x-salt-requisites/not-needed", true, false, false],
+    ["either", "/tmp/conn3x-salt-requisites/either", true, true, true],
+    ["any-of", "/tmp/conn3x-salt-requisites/any-of", true, true, true],
+    ["both", "/tmp/conn3x-salt-requisites/both", true, false, false]
+   ],
+   [
+    ["broken", "/tmp/conn3x-salt-requisites/missing/broken.conf", false, true, false],
+    ["after-broken", "/tmp/conn3x-salt-requisites/after.conf", false, false, false],
+    ["restore", "/tmp/conn3x-salt-requisites/restored", true, true, false],
+    ["cleanup", "/tmp/conn3x-salt-requisites/cleaned", true, true, false],
+    ["fine", "/tmp/conn3x-salt-requisites/fine.conf", true, true, false],
+    ["not-needed", "/tmp/conn3x-salt-requisites/not-needed", true, false, false],
+    ["either", "/tmp/conn3x-salt-requisites/either", true, true, false],
+    ["any-of", "/tmp/conn3x-salt-requisites/any-of", true, true, false],
+    ["both", "/tmp/conn3x-salt-requisites/both", true, false, false]
+   ]
+  ],
+  "files": {
+   "any-of": ["0644", "root", "x\n"],
+   "cleaned": ["0644", "root", "cleaned\n"],
+   "either": ["0644", "root", "x\n"],
+   "fine.conf": ["0644", "root", "x\n"],
+   "restored": ["0644", "root", "restored\n"]
+  }
+ },
+ "requisites.prereq": {
+  "applies": [
+   [
+    ["lb-disable", "/tmp/conn3x-salt-requisites/lb-disabled", true, true, true],
+    ["app-config", "/tmp/conn3x-salt-requisites/app.conf", true, true, true],
+    ["motd", "/tmp/conn3x-salt-requisites/motd", true, true, true]
+   ],
+   [
+    ["lb-disable", "/tmp/conn3x-salt-requisites/lb-disabled", true, false, false],
+    ["app-config", "/tmp/conn3x-salt-requisites/app.conf", true, true, false],
+    ["motd", "/tmp/conn3x-salt-requisites/motd", true, true, false]
+   ]
+  ],
+  "files": {
+   "app.conf": ["0644", "root", "v1\n"],
+   "lb-disabled": ["0644", "root", "disabled\n"],
+   "motd": ["0644", "root", "hello\n"]
+  }
+ },
+ "requisites.prereq_in": {
+  "applies": [
+   [
+    ["drain", "/tmp/conn3x-salt-requisites/drained", true, true, true],
+    ["sites", "/tmp/conn3x-salt-requisites/a.conf", true, true, true],
+    ["sites", "/tmp/conn3x-salt-requisites/b.conf", true, true, true]
+   ],
+   [
+    ["drain", "/tmp/conn3x-salt-requisites/drained", true, false, false],
+    ["sites", "/tmp/conn3x-salt-requisites/a.conf", true, true, false],
+    ["sites", "/tmp/conn3x-salt-requisites/b.conf", true, true, false]
+   ]
+  ],
+  "files": {
+   "a.conf": ["0644", "root", "site\n"],
+   "b.conf": ["0644", "root", "site\n"],
+   "drained": ["0644", "root", "drained\n"]
+  }
+ },
+ "requisites.use": {
+  "applies": [
+   [
+    ["other", "/tmp/conn3x-salt-requisites/other.conf", true, true, true],
+    ["base-conf", "/tmp/conn3x-salt-requisites/base.conf", true, true, true],
+    ["copy", "/tmp/conn3x-salt-requisites/copy.conf", true, true, true],
+    ["own-mode", "/tmp/conn3x-salt-requisites/own-mode.conf", true, true, true],
+    ["pushed", "/tmp/conn3x-salt-requisites/pushed.conf", true, true, true],
+    ["receiver", "/tmp/conn3x-salt-requisites/receiver.conf", true, true, true],
+    ["/tmp/conn3x-salt-requisites/by-id.conf", "/tmp/conn3x-salt-requisites/by-id.conf", true, true, true]
+   ],
+   [
+    ["other", "/tmp/conn3x-salt-requisites/other.conf", true, true, false],
+    ["base-conf", "/tmp/conn3x-salt-requisites/base.conf", true, true, false],
+    ["copy", "/tmp/conn3x-salt-requisites/copy.conf", true, true, false],
+    ["own-mode", "/tmp/conn3x-salt-requisites/own-mode.conf", true, true, false],
+    ["pushed", "/tmp/conn3x-salt-requisites/pushed.conf", true, true, false],
+    ["receiver", "/tmp/conn3x-salt-requisites/receiver.conf", true, true, false],
+    ["/tmp/conn3x-salt-requisites/by-id.conf", "/tmp/conn3x-salt-requisites/by-id.conf", true, true, false]
+   ]
+  ],
+  "files": {
+   "base.conf": ["0600", "root", "base\n"],
+   "by-id.conf": ["0600", "root", "base\n"],
+   "copy.conf": ["0600", "root", "base\n"],
+   "other.conf": ["0644", "root", "other\n"],
+   "own-mode.conf": ["0640", "root", "other\n"],
+   "pushed.conf": ["0644", "root", "pushed\n"],
+   "receiver.conf": ["0644", "root", "pushed\n"]
+  }
+ }
+}

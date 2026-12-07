@@ -135,6 +135,39 @@
   ["c3x-apt", "deb [signed-by=/etc/apt/keyrings/c3x.asc] https://apt.example.com/c3x stable main extra", "pkgrepo.managed"],
   ["c3x-flat", "deb [signed-by=/etc/apt/keyrings/c3x-flat.asc] https://apt.example.com/flat ./", "pkgrepo.managed"]
  ],
+ "requisites.onfail": [
+  ["broken", "/tmp/conn3x-salt-requisites/missing/broken.conf", "file.managed"],
+  ["after-broken", "/tmp/conn3x-salt-requisites/after.conf", "file.managed"],
+  ["restore", "/tmp/conn3x-salt-requisites/restored", "file.managed"],
+  ["cleanup", "/tmp/conn3x-salt-requisites/cleaned", "file.managed"],
+  ["fine", "/tmp/conn3x-salt-requisites/fine.conf", "file.managed"],
+  ["not-needed", "/tmp/conn3x-salt-requisites/not-needed", "file.managed"],
+  ["either", "/tmp/conn3x-salt-requisites/either", "file.managed"],
+  ["any-of", "/tmp/conn3x-salt-requisites/any-of", "file.managed"],
+  ["both", "/tmp/conn3x-salt-requisites/both", "file.managed"]
+ ],
+ "requisites.prereq": [
+  ["app-config", "/tmp/conn3x-salt-requisites/app.conf", "file.managed"],
+  ["lb-disable", "/tmp/conn3x-salt-requisites/lb-disabled", "file.managed"],
+  ["app-config", "/tmp/conn3x-salt-requisites/app.conf", "file.managed"],
+  ["motd", "/tmp/conn3x-salt-requisites/motd", "file.managed"]
+ ],
+ "requisites.prereq_in": [
+  ["sites", "/tmp/conn3x-salt-requisites/a.conf", "file.managed"],
+  ["sites", "/tmp/conn3x-salt-requisites/b.conf", "file.managed"],
+  ["drain", "/tmp/conn3x-salt-requisites/drained", "file.managed"],
+  ["sites", "/tmp/conn3x-salt-requisites/a.conf", "file.managed"],
+  ["sites", "/tmp/conn3x-salt-requisites/b.conf", "file.managed"]
+ ],
+ "requisites.use": [
+  ["other", "/tmp/conn3x-salt-requisites/other.conf", "file.managed"],
+  ["base-conf", "/tmp/conn3x-salt-requisites/base.conf", "file.managed"],
+  ["copy", "/tmp/conn3x-salt-requisites/copy.conf", "file.managed"],
+  ["own-mode", "/tmp/conn3x-salt-requisites/own-mode.conf", "file.managed"],
+  ["pushed", "/tmp/conn3x-salt-requisites/pushed.conf", "file.managed"],
+  ["receiver", "/tmp/conn3x-salt-requisites/receiver.conf", "file.managed"],
+  ["/tmp/conn3x-salt-requisites/by-id.conf", "/tmp/conn3x-salt-requisites/by-id.conf", "file.managed"]
+ ],
  "review.anchors": [
   ["base", "base", "pkg.installed"],
   ["copy", "copy", "pkg.installed"]
@@ -255,6 +288,18 @@
   ["mirrors", "mirrors", "pkgrepo.managed"],
   ["other-family", "other-family", "pkgrepo.managed"]
  ],
+ "review.prereq": [
+  ["conf-pkg", "conf-pkg", "pkg.installed"],
+  ["conf", "conf", "pkg.installed"],
+  ["drain", "drain", "pkg.installed"],
+  ["conf", "conf", "pkg.installed"]
+ ],
+ "review.prereq_waited": [
+  ["new-app", "new-app", "pkg.installed"],
+  ["stop-app", "stop-app", "pkg.installed"],
+  ["new-app", "new-app", "pkg.installed"],
+  ["after-stop", "after-stop", "pkg.installed"]
+ ],
  "review.py": [
   ["py-state", "py-state", "pkg.installed"]
  ],
@@ -296,13 +341,24 @@
   ["app-conf", "app-conf", "pkg.installed"],
   ["app", "app", "service.running"],
   ["notifier", "notifier", "pkg.installed"],
+  ["late-prereq", "late-prereq", "pkg.installed"],
+  ["notifier", "notifier", "pkg.installed"],
   ["trigger", "trigger", "pkg.installed"],
   ["fallback", "fallback", "pkg.installed"],
+  ["copied", "copied", "pkg.installed"],
+  ["both-kinds", "both-kinds", "pkg.installed"],
   ["copied", "copied", "pkg.installed"],
   ["anyof", "anyof", "pkg.installed"],
   ["globbed", "globbed", "pkg.installed"],
   ["watcher", "watcher", "pkg.installed"],
-  ["watched", "watched", "service.running"]
+  ["watched", "watched", "service.running"],
+  ["watch-failed", "watch-failed", "pkg.installed"],
+  ["mixed", "mixed", "pkg.installed"],
+  ["guarded", "guarded", "pkg.installed"],
+  ["needs-rescue", "needs-rescue", "pkg.installed"],
+  ["rescue-requires", "rescue-requires", "pkg.installed"],
+  ["held-rescue", "held-rescue", "pkg.installed"],
+  ["use-scalar", "use-scalar", "pkg.installed"]
  ],
  "review.user": [
   ["gone", "olduser", "user.absent"],
