@@ -630,7 +630,7 @@ func unquote(s string) string {
 }
 
 func isNullYAML(n *yaml.Node) bool {
-	return n.Kind == yaml.ScalarNode && (n.Tag == "!!null" || n.Value == "")
+	return n.Kind == yaml.ScalarNode && n.Tag == "!!null"
 }
 
 func yamlNodeKind(n *yaml.Node) string {
@@ -638,7 +638,7 @@ func yamlNodeKind(n *yaml.Node) string {
 	case yaml.SequenceNode:
 		return "a list"
 	case yaml.ScalarNode:
-		return "a string"
+		return "a single value"
 	default:
 		return "not a mapping"
 	}

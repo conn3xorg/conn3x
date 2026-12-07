@@ -44,7 +44,7 @@ func TestReadInventoryRefuses(t *testing.T) {
 		"kids.json":     {"{\"all\": {\"children\": [\"web\"]}}\n", `group "all": children must be a mapping of group names, not a list`},
 		"kids.ini":      {"[prod:children]\nweb db\n[web]\nweb1\n[db]\ndb1\n", `line 2: [prod:children] takes one group name`},
 		"list.yml":      {"- web1\n- web2\n", `top level must be a mapping`},
-		"scalar.yml":    {"just-a-string\n", `not a string`},
+		"scalar.yml":    {"just-a-string\n", `not a single value`},
 	} {
 		p := filepath.Join(t.TempDir(), name)
 		writeFile(t, p, c.src)
@@ -131,7 +131,7 @@ func TestReadInventoryYAMLStringGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{path + `: group "web" is a string, not a mapping of hosts, vars and children, so it was skipped`}
+	want := []string{path + `: group "web" is a single value, not a mapping of hosts, vars and children, so it was skipped`}
 	if !slices.Equal(inv.Warnings, want) {
 		t.Errorf("warnings = %q, want %q", inv.Warnings, want)
 	}
@@ -148,12 +148,49 @@ func TestReadInventoryYAMLStringGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantChild := []string{childPath + `: group "web" is a string, not a mapping of hosts, vars and children, so it was skipped`}
+	wantChild := []string{childPath + `: group "web" is a single value, not a mapping of hosts, vars and children, so it was skipped`}
 	if !slices.Equal(childInv.Warnings, wantChild) {
 		t.Errorf("child warnings = %q, want %q", childInv.Warnings, wantChild)
 	}
 	if childInv.Group("web") != nil {
 		t.Errorf("child Group(web) = %v, want nil", childInv.Group("web"))
+	}
+
+	for _, tc := range []struct {
+		name string
+		src  string
+	}{
+		{"empty-string", "all:\n  hosts:\n    db1:\nweb: \"\"\n"},
+		{"numeric", "all:\n  hosts:\n    db1:\nweb: 5\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), tc.name+".yml")
+			writeFile(t, p, tc.src)
+			inv, err := ReadInventory(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{p + `: group "web" is a single value, not a mapping of hosts, vars and children, so it was skipped`}
+			if !slices.Equal(inv.Warnings, want) {
+				t.Errorf("warnings = %q, want %q", inv.Warnings, want)
+			}
+			if inv.Group("web") != nil {
+				t.Errorf("Group(web) = %v, want nil", inv.Group("web"))
+			}
+		})
+	}
+
+	nullPath := filepath.Join(t.TempDir(), "null-groups.yml")
+	writeFile(t, nullPath, "web:\ncache: ~\n")
+	nullInv, err := ReadInventory(nullPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nullInv.Warnings) != 0 {
+		t.Errorf("null group warnings = %q, want none", nullInv.Warnings)
+	}
+	if nullInv.Group("web") == nil || nullInv.Group("cache") == nil {
+		t.Errorf("null groups web=%v cache=%v, want non-nil", nullInv.Group("web"), nullInv.Group("cache"))
 	}
 }
 
