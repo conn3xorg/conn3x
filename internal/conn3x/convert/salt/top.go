@@ -4,6 +4,7 @@
 package salt
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -973,6 +974,13 @@ func (tp *top) write() (convert.Result, error) {
 	for _, h := range tp.head {
 		body.AppendNewline()
 		convert.Comment(body, h)
+	}
+	// OpenTofu resolves provider::conn3x:: functions, such as the pillar's
+	// hostdata, only for a provider named in required_providers.
+	if bytes.Contains(circuits, []byte("provider::conn3x::")) {
+		body.AppendNewline()
+		rp := body.AppendNewBlock("terraform", nil).Body().AppendNewBlock("required_providers", nil).Body()
+		rp.SetAttributeValue("conn3x", cty.ObjectVal(map[string]cty.Value{"source": cty.StringVal("terraform.io/builtin/conn3x")}))
 	}
 	if needs["var.ssh_user"] {
 		vars = append(vars, "ssh_user", "User Conn3x logs in as.")

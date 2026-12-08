@@ -4,7 +4,9 @@
 package salt
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path"
@@ -266,6 +268,13 @@ func (t *tree) treeSource(s *step, src string) string {
 		return why
 	}
 	out := "files/" + rel
+	// The tree's own files/, where a repository key is saved, isn't doubled,
+	// unless the path without it is in the tree too and would land there.
+	if r, ok := strings.CutPrefix(rel, "files/"); ok {
+		if _, err := os.Lstat(filepath.Join(t.dir, filepath.FromSlash(r))); errors.Is(err, fs.ErrNotExist) {
+			out = rel
+		}
+	}
 	s.files = map[string][]byte{out: b}
 	s.attrs = append(s.attrs, [2]any{"content", ident1(`file("${path.module}/` + quoted(out) + `")`)})
 	return ""

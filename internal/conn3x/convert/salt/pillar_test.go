@@ -630,3 +630,24 @@ func TestPillarPlaceholderText(t *testing.T) {
 		t.Errorf("review %v\n%s", res.Review, res.HCL)
 	}
 }
+
+// A circuit that reads pillar calls provider::conn3x::hostdata, which
+// OpenTofu resolves only for a provider in required_providers, so the file
+// names conn3x there, once; one that reads no pillar has no terraform block.
+func TestPillarRequiresProvider(t *testing.T) {
+	res, err := ConvertTop(filepath.Join(pillarFixtures, "states"), filepath.Join(pillarFixtures, "roster"), filepath.Join(pillarFixtures, "pillar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "terraform {\n  required_providers {\n    conn3x = {\n      source = \"terraform.io/builtin/conn3x\"\n    }\n  }\n}\n"
+	if !strings.Contains(string(res.HCL), "provider::conn3x::hostdata") || strings.Count(string(res.HCL), want) != 1 || strings.Count(string(res.HCL), "terraform {") != 1 {
+		t.Errorf("no single required_providers block for conn3x:\n%s", res.HCL)
+	}
+	res, err = ConvertTop(filepath.Join(pillarFixtures, "states"), filepath.Join(pillarFixtures, "roster"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(res.HCL), "provider::") || strings.Contains(string(res.HCL), "terraform {") {
+		t.Errorf("without -pillar:\n%s", res.HCL)
+	}
+}

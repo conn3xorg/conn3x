@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -272,5 +273,35 @@ key-list:
 	}
 	if !strings.Contains(out.String(), "…example.com/x") {
 		t.Errorf("no masked target in the output:\n%s", out.String())
+	}
+}
+
+// A key saved where the converter asks, in files/ beside a top-level SLS,
+// lands in files/ beside the circuit once, not in files/files/; so does any
+// source in the tree's own files/, unless the tree also has a file at the
+// same path without it, which would land there too.
+func TestTreeFilesNotDoubled(t *testing.T) {
+	sls := `rpm:
+  pkgrepo.managed:
+    - name: c3x
+    - baseurl: https://rpm.example.com/el9
+    - gpgcheck: 1
+    - gpgkey: https://rpm.example.com/RPM-GPG-KEY-c3x
+`
+	key := "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----\n"
+	for _, tc := range []struct {
+		tree map[string]string
+		want string
+	}{
+		{map[string]string{"a.sls": sls, "files/RPM-GPG-KEY-c3x": key}, "files/RPM-GPG-KEY-c3x"},
+		{map[string]string{"a.sls": sls, "files/RPM-GPG-KEY-c3x": key, "RPM-GPG-KEY-c3x": key}, "files/files/RPM-GPG-KEY-c3x"},
+	} {
+		res, err := Convert(writeTree(t, tc.tree), "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Review) > 0 || len(res.Files) != 1 || res.Files[tc.want] == nil || !strings.Contains(string(res.HCL), `file("${path.module}/`+tc.want+`")`) {
+			t.Errorf("%d files in the tree: review %v, files %v, want %s, circuit:\n%s", len(tc.tree), res.Review, slices.Collect(maps.Keys(res.Files)), tc.want, res.HCL)
+		}
 	}
 }
