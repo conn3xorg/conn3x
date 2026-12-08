@@ -560,8 +560,9 @@ func TestPillarYAMLSaltReadsApart(t *testing.T) {
 	}
 }
 
-// Only a regular file of at most 10 MiB is read as an SLS: a link, a FIFO
-// or a device could reach outside the tree, block or never end.
+// Only a regular file of at most 10 MiB in the tree is read as an SLS: a
+// link out of the tree, a FIFO or a device could reach anything, block or
+// never end.
 func TestFindRegularFiles(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("links and /dev/null")
@@ -580,7 +581,7 @@ func TestFindRegularFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := find(pdir, "a"); err == nil || !strings.Contains(err.Error(), "a.sls isn't a regular file") {
+	if _, _, err := find(pdir, "a"); err == nil || !strings.Contains(err.Error(), "a.sls is a link that leads outside the tree") {
 		t.Errorf("a: %v", err)
 	}
 	if _, _, err := find(pdir, "b"); err == nil || !strings.Contains(err.Error(), "b.sls is larger than 10 MiB") {
@@ -590,7 +591,7 @@ func TestFindRegularFiles(t *testing.T) {
 	if err := tp.readPillar(pdir); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(tp.pillar.of["web1"].why, "; "); !strings.Contains(got, "the pillar SLS a isn't a regular file") {
+	if got := strings.Join(tp.pillar.of["web1"].why, "; "); !strings.Contains(got, "the pillar SLS a is a link that leads outside the tree") {
 		t.Errorf("why %s", got)
 	}
 }

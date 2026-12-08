@@ -164,7 +164,7 @@ func (e notRead) Error() string { return e.rel + " " + e.why }
 func find(dir, sls string) (string, []byte, error) {
 	base := strings.ReplaceAll(sls, ".", "/")
 	for _, rel := range []string{base + ".sls", base + "/init.sls"} {
-		b, err := readRegular(filepath.Join(dir, filepath.FromSlash(rel)), rel, true, maxSLS)
+		b, err := readRegular(filepath.Join(dir, filepath.FromSlash(rel)), rel, dir, maxSLS)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -178,16 +178,33 @@ func find(dir, sls string) (string, []byte, error) {
 
 // readRegular reads path, which errors name rel, only when it's a regular
 // file of at most max bytes: a FIFO or a device would block or never end.
-// In a state or pillar tree, a link is refused too, as it could reach
-// outside the tree; a file named on the command line is followed, as the
-// person named it.
-func readRegular(path, rel string, inTree bool, max int) ([]byte, error) {
-	stat, what := os.Stat, "isn't a regular file, such as a FIFO, which the converter doesn't read"
-	if inTree {
-		stat, what = os.Lstat, "isn't a regular file, such as a link or a FIFO, which the converter doesn't read"
+// In a state or pillar tree (root), a link, to the file or to a directory
+// on its way, is followed as Salt's fileserver_followsymlinks default
+// does, but only to a file inside root, as one outside could be anything
+// on the machine; a file named on the command line (root "") is followed
+// wherever it leads, as the person named it.
+func readRegular(path, rel, root string, max int) ([]byte, error) {
+	what := "isn't a regular file, such as a FIFO, which the converter doesn't read"
+	if root != "" {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil, err
+		}
+		top, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return nil, err
+		}
+		in, err := filepath.Rel(top, real)
+		if err != nil || !filepath.IsLocal(in) {
+			return nil, notRead{rel, "is a link that leads outside the tree, which the converter doesn't follow"}
+		}
+		if as, _ := filepath.Rel(root, path); in != as {
+			what = "is a link to something other than a regular file, such as a FIFO, which the converter doesn't read"
+		}
+		path = real
 	}
 	tooBig := notRead{rel, fmt.Sprintf("is larger than %d MiB, which the converter doesn't read", max>>20)}
-	st, err := stat(path)
+	st, err := os.Stat(path)
 	switch {
 	case err != nil:
 		return nil, err
@@ -286,7 +303,7 @@ func (t *tree) render(sls string) []*ident {
 			k := top.Content[i]
 			switch {
 			case seen[k.Value]:
-				return whole(fmt.Sprintf("has the ID %s in more than one branch of a Jinja if, which the converter can't write as one step yet", k.Value))
+				return whole(fmt.Sprintf("has the ID %s in more than one branch of a Jinja if, which the converter can't write as one step yet", hide(k.Value)))
 			case conds[k.Line] != "" && (k.Value == "include" || k.Value == "extend" || k.Value == "exclude"):
 				return whole(fmt.Sprintf("has %s inside a Jinja if (line %d), which the converter takes only around states", k.Value, k.Line))
 			}
@@ -313,7 +330,7 @@ func (t *tree) render(sls string) []*ident {
 				d.when = conds[k.Line]
 			}
 			if t.byID[id.id] != nil {
-				return whole(fmt.Sprintf("has the ID %s, which %s has too; Salt needs IDs unique", id.id, t.byID[id.id].sls))
+				return whole(fmt.Sprintf("has the ID %s, which %s has too; Salt needs IDs unique", hide(id.id), t.byID[id.id].sls))
 			}
 			t.byID[id.id] = id
 			own = append(own, id)
@@ -717,11 +734,18 @@ func (t *tree) inTargets(n *yaml.Node) ([]*decl, string) {
 	return nil, "which isn't among the states the converter could read"
 }
 
+// show gives a requisite's target, or another item, as review shows it.
 func show(n *yaml.Node) string {
 	if n.Kind == yaml.MappingNode && len(n.Content) == 2 {
-		return n.Content[0].Value + ": " + n.Content[1].Value
+		return n.Content[0].Value + ": " + hide(n.Content[1].Value)
 	}
-	return n.Value
+	return hide(n.Value)
+}
+
+// hide masks what secretValue matches in a state ID, so a reason, note or
+// comment can name the state.
+func hide(id string) string {
+	return secretValue.ReplaceAllString(id, "…")
 }
 
 func excludeOf(n *yaml.Node) (string, bool) {
@@ -1334,7 +1358,7 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 // uses says a state uses requisite a, or got it from another's _in.
 func uses(a *arg) string {
 	if a.from != "" {
-		return fmt.Sprintf("gets %s from the %s_in of %s", a.key, a.key, a.from)
+		return fmt.Sprintf("gets %s from the %s_in of %s", a.key, a.key, hide(a.from))
 	}
 	return "uses " + a.key
 }
@@ -1441,7 +1465,7 @@ func (t *tree) circuit(body *hclwrite.Body, name string, o on, chunks []*chunk) 
 		task := fmt.Sprintf("%s (%s.%s)", d.id, d.mod, d.fun)
 		cb.AppendNewline()
 		if why != "" {
-			id := secretValue.ReplaceAllString(d.id, "…")
+			id := hide(d.id)
 			task = fmt.Sprintf("%s (%s.%s)", id, d.mod, d.fun)
 			t.res.Review = append(t.res.Review, convert.Issue{Task: task, File: d.file, Line: d.line, Reason: why})
 			convert.Comment(cb, fmt.Sprintf("TODO(convert): State %q (%s line %d, %s.%s) %s.", id, d.file, d.line, d.mod, d.fun, why))
@@ -1626,7 +1650,7 @@ func (t *tree) blocks(chunks []*chunk) ([]*decl, map[*decl]*block, []*decl) {
 				o.watches = append(o.watches, "step."+l)
 			}
 			if o.kind == "rescue" && !slices.ContainsFunc(d.deps, func(dp dep) bool { return dp.d == x }) {
-				o.s.notes = append(o.s.notes, fmt.Sprintf("Salt fails a state when one it requires fails, and then runs this; Conn3x skips that step instead, so the rescue also watches %s.", x.id))
+				o.s.notes = append(o.s.notes, fmt.Sprintf("Salt fails a state when one it requires fails, and then runs this; Conn3x skips that step instead, so the rescue also watches %s.", hide(x.id)))
 			}
 		}
 		if o.kind == "rescue" {
@@ -1649,10 +1673,10 @@ func prereqWhy(d, first *decl, users []dep, watched map[*decl]bool, isStep func(
 	}
 	for _, u := range users {
 		if u.w != prereqW {
-			return fmt.Sprintf("has prereq, and %s waits for it, which nothing can do for a Conn3x prereq", u.d.id)
+			return fmt.Sprintf("has prereq, and %s waits for it, which nothing can do for a Conn3x prereq", hide(u.d.id))
 		}
 		if !isStep(u.d) {
-			return fmt.Sprintf("has prereq on %s, which isn't a step the circuit has", u.d.id)
+			return fmt.Sprintf("has prereq on %s, which isn't a step the circuit has", hide(u.d.id))
 		}
 		watched[u.d] = true
 	}
@@ -1665,13 +1689,13 @@ func prereqWhy(d, first *decl, users []dep, watched map[*decl]bool, isStep func(
 // what each target requires too.
 func rescueWhy(d *decl, users []dep, watched map[*decl]bool, isStep func(*decl) bool) string {
 	if len(users) > 0 {
-		return fmt.Sprintf("uses onfail, and %s waits for it, which nothing can do for a rescue", users[0].d.id)
+		return fmt.Sprintf("uses onfail, and %s waits for it, which nothing can do for a rescue", hide(users[0].d.id))
 	}
 	var walk func(x *decl) string
 	walk = func(x *decl) string {
 		switch {
 		case !isStep(x):
-			return fmt.Sprintf("uses onfail, and %s, which it watches, isn't a step the circuit has", x.id)
+			return fmt.Sprintf("uses onfail, and %s, which it watches, isn't a step the circuit has", hide(x.id))
 		case watched[x]:
 			return ""
 		}

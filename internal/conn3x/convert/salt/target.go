@@ -73,7 +73,7 @@ const maxGrains = 64 << 20
 // after another, or all in one with --static. A minion whose value isn't a
 // mapping, such as one that didn't return, has nil.
 func readGrains(path string) (map[string]map[string]any, error) {
-	b, err := readRegular(path, path, false, maxGrains)
+	b, err := readRegular(path, path, "", maxGrains)
 	if err != nil {
 		return nil, err
 	}

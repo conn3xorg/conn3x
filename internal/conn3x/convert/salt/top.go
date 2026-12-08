@@ -126,7 +126,7 @@ func readTop(dir, roster, pillar, master, grains string) (*top, error) {
 			return nil, err
 		}
 	}
-	doc, err := readYAML(filepath.Join(dir, "top.sls"), true)
+	doc, err := readYAML(filepath.Join(dir, "top.sls"), dir)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("no top.sls in %s; to convert one SLS without it, name it with -sls", dir)
@@ -207,10 +207,10 @@ type unrendered struct{ path, why string }
 func (e unrendered) Error() string { return e.path + " " + e.why }
 
 // readYAML reads a top file or roster, which Salt renders with Jinja then
-// YAML, as a mapping: a regular file in the state or pillar tree (inTree),
-// or one named on the command line (readRegular).
-func readYAML(path string, inTree bool) (*yaml.Node, error) {
-	b, err := readRegular(path, path, inTree, maxSLS)
+// YAML, as a mapping: a regular file in the state or pillar tree root, or
+// one named on the command line (root "", readRegular).
+func readYAML(path, root string) (*yaml.Node, error) {
+	b, err := readRegular(path, path, root, maxSLS)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +305,7 @@ var digits = regexp.MustCompile(`^[0-9]+$`)
 // readRoster reads a flat salt-ssh roster: minion ID to the host, or to its
 // settings (salt/roster/flat.py, salt/utils/roster_matcher.py get_data).
 func (tp *top) readRoster() error {
-	doc, err := readYAML(tp.roster, false)
+	doc, err := readYAML(tp.roster, "")
 	if err != nil {
 		return err
 	}
@@ -374,7 +374,7 @@ func (tp *top) readRoster() error {
 // config, which Salt reads as plain YAML, with no renderer
 // (_read_conf_file in salt/config/__init__.py).
 func (tp *top) readDefaults() error {
-	b, err := readRegular(tp.master, tp.master, false, maxSLS)
+	b, err := readRegular(tp.master, tp.master, "", maxSLS)
 	if err != nil {
 		return err
 	}

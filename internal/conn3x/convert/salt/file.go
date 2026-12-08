@@ -194,6 +194,8 @@ func (t *tree) managedState(d *decl, s *step) string {
 		return "sets both source and contents, which Salt refuses"
 	case !null(src):
 		why = t.source(d, s, src)
+	case !null(contents) && secretIn(contents):
+		return "has contents that look like they hold a secret, such as a private key; move the secret out of the state"
 	case !null(contents):
 		why = contentsArg(d, s, contents)
 	default:

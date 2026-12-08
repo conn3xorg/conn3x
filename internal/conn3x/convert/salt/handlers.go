@@ -166,11 +166,11 @@ func reacts(d *decl, o *block, heard map[*decl]*heard, isStep func(*decl) bool) 
 	for _, x := range o.react {
 		switch {
 		case !isStep(x):
-			return fmt.Sprintf("%s %s, which isn't a step the circuit has", verb, x.id)
+			return fmt.Sprintf("%s %s, which isn't a step the circuit has", verb, hide(x.id))
 		case d.mod == "cmd" && x.when != "":
-			return fmt.Sprintf("has onchanges on %s, which is in a Jinja if, and triggers can't read a step a host doesn't have", x.id)
+			return fmt.Sprintf("has onchanges on %s, which is in a Jinja if, and triggers can't read a step a host doesn't have", hide(x.id))
 		case d.mod == "cmd" && slices.ContainsFunc(x.args, func(a *arg) bool { return a.key == "names" || a.key == "pkgs" }):
-			return fmt.Sprintf("has onchanges on %s, which becomes a step for each name, and the converter doesn't write triggers on those yet", x.id)
+			return fmt.Sprintf("has onchanges on %s, which becomes a step for each name, and the converter doesn't write triggers on those yet", hide(x.id))
 		}
 	}
 	return ""
@@ -240,7 +240,7 @@ func wire(decls []*decl, outs map[*decl]*block, listeners []*decl, used map[stri
 		var others []string
 		for _, h := range pending {
 			if h != d {
-				others = append(others, h.id)
+				others = append(others, hide(h.id))
 			}
 		}
 		if n := len(others); n > 1 {

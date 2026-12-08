@@ -123,6 +123,15 @@
   ["openssl", "openssl", "pkg.latest"],
   ["ca-certificates", "ca-certificates", "pkg.latest"]
  ],
+ "pkg.linked": [
+  ["curl", "curl", "pkg.installed"],
+  ["newest-jq", "jq", "pkg.installed"],
+  ["tools", "tools", "pkg.installed"],
+  ["editors", "vim", "pkg.installed"],
+  ["editors", "nano", "pkg.installed"],
+  ["postgresql", "postgresql", "pkg.installed"],
+  ["htop", "htop", "pkg.installed"]
+ ],
  "pkg.purged": [
   ["exim4", "exim4", "pkg.purged"]
  ],

@@ -4,6 +4,8 @@
 # runs its states in, as [ID, name, module.function] from
 # state.show_lowstate with a top file naming only that SLS. Before that,
 # state.show_sls must render the SLS, so every fixture is one Salt accepts.
+# A link under tree/, such as pkg/linked.sls, is an SLS Salt reads through,
+# as its fileserver_followsymlinks default does.
 # TestOrderMatchesSalt checks the converter against it. Made with Salt
 # 3008.6, installed from salt-build-requirements.txt and
 # salt-requirements.txt (see the salt-fixtures job in ci.yml):

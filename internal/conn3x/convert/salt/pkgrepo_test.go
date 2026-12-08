@@ -6,6 +6,7 @@ package salt
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -213,5 +214,63 @@ git-https:
 		if strings.Contains(out, "hunter") || strings.Contains(out, "tok3n") {
 			t.Errorf("a password is in the output:\n%s", out)
 		}
+	}
+}
+
+// A private key in contents, as text or a list, stays for review, and a
+// state ID that looks like a secret is masked in every reason, note and
+// comment that names it as a requisite's target.
+func TestSecretContentsAndRequisiteTargets(t *testing.T) {
+	const id = "https://u:hunter9@example.com/x"
+	sls := `include:
+  - b
+key:
+  file.managed:
+    - name: /etc/k
+    - contents: |
+        -----BEGIN RSA PRIVATE KEY-----
+        MIIEhunter
+        -----END RSA PRIVATE KEY-----
+key-list:
+  file.managed:
+    - name: /etc/k2
+    - contents:
+      - x
+      - "-----BEGIN OPENSSH PRIVATE KEY----- hunter"
+'` + id + `':
+  cmd.run:
+    - name: true
+`
+	for _, k := range []string{"require", "watch", "onchanges", "listen", "prereq", "onfail", "use"} {
+		sls += fmt.Sprintf("by-%s:\n  cmd.run:\n    - name: echo\n    - %s:\n      - cmd: '%s'\n", k, k, id)
+		if k != "use" {
+			sls += fmt.Sprintf("in-%s:\n  cmd.run:\n    - name: echo\n    - %s_in:\n      - cmd: '%s'\n", k, k, id)
+		}
+	}
+	sls += fmt.Sprintf("in-use:\n  cmd.run:\n    - name: echo\n    - use_in:\n      - cmd: '%s'\n", id)
+	sls += fmt.Sprintf("bare:\n  service.running:\n    - name: s\n    - watch:\n      - '%s'\n", id)
+	res, err := Convert(writeTree(t, map[string]string{"a.sls": sls, "b.sls": "'" + id + "':\n  cmd.run:\n    - name: true\n"}), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range res.Review {
+		got[r.Task] = r.Reason
+	}
+	var out strings.Builder
+	out.Write(res.HCL)
+	for _, r := range append(res.Review, res.Notes...) {
+		out.WriteString(r.Task + r.Reason)
+	}
+	for _, task := range []string{"key (file.managed)", "key-list (file.managed)"} {
+		if !strings.Contains(got[task], "has contents that look like they hold a secret") {
+			t.Errorf("%s: reason %q", task, got[task])
+		}
+	}
+	if strings.Contains(out.String(), "hunter") {
+		t.Errorf("a secret is in the output:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "…example.com/x") {
+		t.Errorf("no masked target in the output:\n%s", out.String())
 	}
 }
