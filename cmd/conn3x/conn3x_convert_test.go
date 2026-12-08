@@ -7,8 +7,11 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert/salt"
 )
 
 func TestConvertRoleWritesANewDirectory(t *testing.T) {
@@ -286,13 +289,25 @@ func TestConvertSalt(t *testing.T) {
 	}
 	// With -pillar, each minion's pillar is written beside the circuit.
 	pil := "../../internal/conn3x/convert/salt/testdata/pillar"
-	file = filepath.Join(t.TempDir(), "pillar.tf")
+	file = filepath.Join(t.TempDir(), "new", "pillar.tf")
 	errOut.Reset()
 	if code := runConvertSalt(filepath.Join(pil, "states"), "", filepath.Join(pil, "roster"), filepath.Join(pil, "pillar"), file, &out, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Converted all 4 states.\n") {
 		t.Errorf("-pillar: exited %d: %s", code, errOut.String())
 	}
 	if b, err := os.ReadFile(filepath.Join(filepath.Dir(file), "pillar", "hosts", "web1.yaml")); err != nil || !strings.Contains(string(b), `"apache2"`) || strings.Contains(string(b), "hunter2") {
 		t.Errorf("pillar/hosts/web1.yaml: %s %v", b, err)
+	}
+	// Pillar may hold a secret the converter didn't spot: only its owner
+	// reads it. The rest is written as before.
+	if runtime.GOOS != "windows" {
+		for p, want := range map[string]os.FileMode{"pillar": 0o700, "pillar/hosts": 0o700, "pillar/hosts/web1.yaml": 0o600, "pillar/hierarchy.yaml": 0o600, "pillar.tf": 0o644, "templates": 0o755, ".": 0o755} {
+			if st, err := os.Stat(filepath.Join(filepath.Dir(file), p)); err != nil || st.Mode().Perm() != want {
+				t.Errorf("%s: %v %v, want %v", p, st.Mode().Perm(), err, want)
+			}
+		}
+	}
+	if !strings.Contains(errOut.String(), "pillar/hosts, host data: holds every pillar value the converter didn't take for a secret, in plain text") {
+		t.Errorf("-pillar: no plain text note: %s", errOut.String())
 	}
 	errOut.Reset()
 	if code := runConvertSalt(top, "", "", "p", "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "-pillar needs -roster") {
@@ -301,5 +316,8 @@ func TestConvertSalt(t *testing.T) {
 	c, _ := findCommand(brandedRoot(t), "convert")
 	if len(c.Commands) != 2 || c.Commands[1].Name != "salt" {
 		t.Errorf("convert has %d subcommands", len(c.Commands))
+	}
+	if !strings.Contains(c.Commands[1].Long, salt.PillarPlainText) {
+		t.Errorf("convert salt -help doesn't say pillar is plain text")
 	}
 }

@@ -3,6 +3,8 @@ package convert
 import (
 	"strings"
 	"testing"
+
+	"github.com/hashicorp/hcl/v2/hclwrite"
 )
 
 func TestReportCounts(t *testing.T) {
@@ -35,5 +37,15 @@ func TestReportSharedNote(t *testing.T) {
 	Report(Result{Converted: 2, Notes: notes}, &b, false)
 	if want := "Converted all 2 tasks.\n2 notes on converted steps to act on once, also marked TODO(convert):\n  line 1, x: n\n  line 5, y: n\n"; b.String() != want {
 		t.Errorf("report\n%s\nwant\n%s", b.String(), want)
+	}
+}
+
+// A comment quoting a file shows its control characters as escapes, so
+// none reaches a terminal that shows the circuit.
+func TestCommentEscapes(t *testing.T) {
+	f := hclwrite.NewEmptyFile()
+	Comment(f.Body(), "minion esc\x1b[31mred\u202e\nnext\tline\r")
+	if got, want := string(f.Bytes()), "# minion esc\\u001b[31mred\\u202e\n# next\\u0009line\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

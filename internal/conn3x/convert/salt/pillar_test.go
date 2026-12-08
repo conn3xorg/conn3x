@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -342,10 +343,285 @@ func TestSecretish(t *testing.T) {
 	for name, want := range map[string]bool{
 		"password": true, "db_password": true, "ssh_key": true, "apiKey": true, "key": true, "keys": true,
 		"private_key": true, "auth-token": true, "pass": true, "user_pass": true, "secrets": true,
-		"monkey": false, "keyboard": false, "base_set": false, "compass": false, "name": false, "turkey_count": false,
+		"APIKey": true, "SSHKey": true, "apikey": true, "APIKEY": true, "privkey": true, "hostkey": true, "authkey": true,
+		"sshkey": true, "dbpass": true, "rootpw": true, "db_pw": true, "pw": true, "keyfile": true, "keypair": true,
+		"passwort": true, "pswd": true, "auth": true, "basic_auth": true, "cert": true, "tls_certs": true, "pem": true,
+		"dsn": true, "jwt": true, "bearer": true, "cookie": true, "session_id": true, "hash": true, "password_hashes": true,
+		"otp": true, "priv": true, "pass word": true, "ｐassword": true, "mysql_root_pwd": true, "htpasswd": true,
+		"monkey": false, "keyboard": false, "turkey": false, "Turkey": false, "base_set": false, "compass": false,
+		"name": false, "turkey_count": false, "path": false, "hostname": false, "port": false, "author": false,
+		"bypass": false, "monkeys": false, "certbot": false, "privileges": false, "user": false, "salt": false,
 	} {
-		if secretish.MatchString(name) != want {
+		if secretish(name) != want {
 			t.Errorf("%s: %v", name, !want)
 		}
+	}
+	for v, want := range map[string]bool{
+		"-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n": true,
+		"-----BEGIN OPENSSH PRIVATE KEY-----":                            true,
+		"-----BEGIN RSA PRIVATE KEY-----":                                true,
+		"-----BEGIN CERTIFICATE-----\nMIIE\n-----END CERTIFICATE-----\n": false,
+		"postgres://app:hunter2@db/app":                                  true,
+		"redis://:hunter2@cache:6379/0":                                  true,
+		"https://example.com/a:b@c":                                      false,
+		"https://user@example.com/":                                      false,
+		"$6$rounds=5000$salt$hash":                                       true,
+		"$2b$12$abc":                                                     true,
+		"$y$j9T$abc":                                                     true,
+		"$argon2id$v=19$m=65536":                                         true,
+		"AKIAIOSFODNN7EXAMPLE":                                           true,
+		"ghp_" + strings.Repeat("a", 36):                                 true,
+		"github_pat_" + strings.Repeat("a", 30):                          true,
+		"xoxb-1234-5678-abcdef":                                          true,
+		"sk-" + strings.Repeat("a", 40):                                  true,
+		"glpat-" + strings.Repeat("a", 20):                               true,
+		"nginx":                                                          false,
+		"/etc/ssl/private/key.pem":                                       false,
+		"disk-" + strings.Repeat("a", 40):                                false,
+		"costs $5 a month":                                               false,
+	} {
+		if secretValue.MatchString(v) != want {
+			t.Errorf("%q: %v", v, !want)
+		}
+	}
+}
+
+// convertPillar converts a state tree with one state, roster and the
+// pillar files given, from a new directory.
+func convertPillar(t *testing.T, roster string, pillar map[string]string) (string, map[string][]byte, []string) {
+	t.Helper()
+	dir := writeTree(t, map[string]string{"top.sls": "base:\n  '*':\n    - s\n", "s.sls": "x:\n  pkg.installed: []\n", "roster": roster})
+	pdir := filepath.Join(dir, "p")
+	if err := os.Mkdir(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range pillar {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(pdir, k)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pdir, k), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := ConvertTop(dir, filepath.Join(dir, "roster"), pdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes []string
+	for _, i := range append(res.Review, res.Notes...) {
+		notes = append(notes, i.File+": "+i.Task+": "+i.Reason)
+	}
+	return pdir, res.Files, append(notes, string(res.HCL))
+}
+
+// Keys under common secret names, and values that look like secrets under
+// any name, never reach host data, a note or the circuit; every -pillar
+// run says the rest is plain text.
+func TestPillarSecrets(t *testing.T) {
+	_, files, notes := convertPillar(t, "web1: 10.0.0.1\n", map[string]string{
+		"top.sls": "base:\n  '*':\n    - a\n",
+		"a.sls": `APIKey: LEAK1
+SSHKey: LEAK2
+apikey: LEAK3
+privkey: LEAK4
+db_pw: LEAK5
+keyfile: LEAK6
+auth: LEAK7
+session_id: LEAK8
+db_url: "postgres://app:LEAK9@db/app"
+tls: |
+  -----BEGIN EC PRIVATE KEY-----
+  LEAK10
+  -----END EC PRIVATE KEY-----
+shadow: "$6$LEAK11$abc"
+aws: AKIALEAK12XXXXXXXXXX
+nested:
+  list: [ok, "ghp_LEAK13aaaaaaaaaaaaaaaaaaaaaaaa"]
+  keep: ok
+monkey: banana
+keyboard: us
+turkey: roast
+path: /etc
+cert_pem: |
+  -----BEGIN CERTIFICATE-----
+  LEAK14
+  -----END CERTIFICATE-----
+`,
+	})
+	host := string(files["pillar/hosts/web1.yaml"])
+	for p, b := range files {
+		if strings.Contains(string(b), "LEAK") {
+			t.Errorf("%s holds a secret:\n%s", p, b)
+		}
+	}
+	all := strings.Join(notes, "\n")
+	if strings.Contains(all, "LEAK") {
+		t.Errorf("the output shows a secret:\n%s", all)
+	}
+	for _, k := range []string{`"monkey": "banana"`, `"keyboard": "us"`, `"turkey": "roast"`, `"path": "/etc"`, `"keep": "ok"`} {
+		if !strings.Contains(host, k) {
+			t.Errorf("host data lacks %s:\n%s", k, host)
+		}
+	}
+	for _, k := range []string{"APIKey", "SSHKey", "apikey", "privkey", "db_pw", "keyfile", "auth", "session_id", "db_url", "tls", "shadow", "aws", "nested:list", "cert_pem"} {
+		if !strings.Contains(all, k+",") && !strings.Contains(all, k+" and") {
+			t.Errorf("no note names %s:\n%s", k, all)
+		}
+	}
+	if want := "pillar/hosts: host data: holds every pillar value the converter didn't take for a secret, in plain text"; !strings.Contains(all, want) {
+		t.Errorf("no plain text note:\n%s", all)
+	}
+	if !strings.Contains(string(files["pillar/hierarchy.yaml"]), "# "+PillarPlainText+"\n") {
+		t.Errorf("hierarchy.yaml:\n%s", files["pillar/hierarchy.yaml"])
+	}
+	// A step can't read a value left out for how it looks.
+	dir := writeTree(t, map[string]string{"top.sls": "base:\n  '*':\n    - s\n", "s.sls": "x:\n  pkg.installed:\n    - name: {{ pillar['url'] }}\n", "roster": "web1: 10.0.0.1\n"})
+	pdir := filepath.Join(dir, "p")
+	if err := os.Mkdir(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{"top.sls": "base:\n  '*':\n    - a\n", "a.sls": "url: \"https://u:LEAK@h/\"\n"} {
+		if err := os.WriteFile(filepath.Join(pdir, k), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := ConvertTop(dir, filepath.Join(dir, "roster"), pdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "prints pillar ({{ pillar['url'] }}), whose value on minion web1 looks like a secret, which the converter keeps out of host data") || strings.Contains(string(res.HCL), "provider::conn3x::hostdata") {
+		t.Errorf("review %v\n%s", res.Review, res.HCL)
+	}
+}
+
+// Minion IDs that differ only in case, and an ID too long to name a file,
+// leave their pillar unwritten, with the reason.
+func TestPillarHostNames(t *testing.T) {
+	long := strings.Repeat("a", 251)
+	_, files, notes := convertPillar(t, "web1: 10.0.0.1\nWeb1: 10.0.0.2\nweb2: 10.0.0.3\n"+long+": 10.0.0.4\n"+long[:250]+": 10.0.0.5\n", map[string]string{
+		"top.sls": "base:\n  '*':\n    - a\n",
+		"a.sls":   "k: v\n",
+	})
+	all := strings.Join(notes, "\n")
+	for _, want := range []string{
+		"minion web1: has a pillar the converter can't compile, as its ID differs from Web1 only in case",
+		"minion Web1: has a pillar the converter can't compile, as its ID differs from web1 only in case",
+		"minion " + long + ": has a pillar the converter can't compile, as its ID can't name a host data file",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no note %q:\n%s", want, all)
+		}
+	}
+	for _, p := range []string{"web1", "Web1", long} {
+		if files["pillar/hosts/"+p+".yaml"] != nil {
+			t.Errorf("%s written", p)
+		}
+	}
+	for _, p := range []string{"web2", long[:250]} {
+		if files["pillar/hosts/"+p+".yaml"] == nil {
+			t.Errorf("%s not written", p)
+		}
+	}
+}
+
+// YAML Salt refuses or reads as something else leaves the file for review.
+func TestPillarYAMLSaltReadsApart(t *testing.T) {
+	for name, c := range map[string]struct{ sls, want string }{
+		"second document": {"a: 1\n---\nb: 2\n", "has more than one YAML document, which Salt refuses"},
+		"set":             {"k: !!set {a, b}\n", "has a value tagged !!set, which Salt's YAML may read as something else (line 1) under k"},
+		"omap":            {"k: !!omap [a: 1]\n", "tagged !!omap"},
+		"pairs":           {"k: !!pairs [a: 1]\n", "tagged !!pairs"},
+		"custom":          {"k: !custom {a: 1}\n", "tagged !custom"},
+		"python":          {"k: !!python/tuple [1, 2]\n", "tagged !!python/tuple"},
+		"str mapping":     {"k: !!str {a: 1}\n", "tagged !!str"},
+		"tagged top":      {"!!omap\n- a: 1\n", "isn't a mapping of keys"},
+		"set top":         {"!!set {a, b}\n", "is a mapping tagged !!set"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, files, notes := convertPillar(t, "web1: 10.0.0.1\n", map[string]string{"top.sls": "base:\n  '*':\n    - a\n", "a.sls": c.sls})
+			if all := strings.Join(notes, "\n"); !strings.Contains(all, c.want) {
+				t.Errorf("no %q in\n%s", c.want, all)
+			}
+			if files["pillar/hosts/web1.yaml"] != nil {
+				t.Errorf("written:\n%s", files["pillar/hosts/web1.yaml"])
+			}
+		})
+	}
+	// One document, with or without its markers, still converts.
+	for _, sls := range []string{"---\nk: v\n", "k: v\n...\n", "", "# only a comment\n"} {
+		_, _, notes := convertPillar(t, "web1: 10.0.0.1\n", map[string]string{"top.sls": "base:\n  '*':\n    - a\n", "a.sls": sls})
+		if all := strings.Join(notes, "\n"); strings.Contains(all, "can't compile") {
+			t.Errorf("%q: %s", sls, all)
+		}
+	}
+}
+
+// Only a regular file of at most 10 MiB is read as an SLS: a link, a FIFO
+// or a device could reach outside the tree, block or never end.
+func TestFindRegularFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links and /dev/null")
+	}
+	pdir, _, _ := convertPillar(t, "web1: 10.0.0.1\n", map[string]string{"top.sls": "base:\n  '*':\n    - a\n    - b\n"})
+	if err := os.Symlink("/dev/null", filepath.Join(pdir, "a.sls")); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(pdir, "b.sls"))
+	if err == nil {
+		err = f.Truncate(maxSLS + 1)
+	}
+	if err == nil {
+		err = f.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := find(pdir, "a"); err == nil || !strings.Contains(err.Error(), "a.sls isn't a regular file") {
+		t.Errorf("a: %v", err)
+	}
+	if _, _, err := find(pdir, "b"); err == nil || !strings.Contains(err.Error(), "b.sls is larger than 10 MiB") {
+		t.Errorf("b: %v", err)
+	}
+	tp := &top{minions: []*minion{{id: "web1"}}}
+	if err := tp.readPillar(pdir); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(tp.pillar.of["web1"].why, "; "); !strings.Contains(got, "the pillar SLS a isn't a regular file") {
+		t.Errorf("why %s", got)
+	}
+}
+
+// Minions given the same pillar SLS files share one compile.
+func TestPillarCompiledOnce(t *testing.T) {
+	pdir, _, _ := convertPillar(t, "web1: 10.0.0.1\n", map[string]string{"top.sls": "base:\n  '*':\n    - a\n", "a.sls": "k: v\n"})
+	tp := &top{minions: []*minion{{id: "web1"}, {id: "web2"}}}
+	if err := tp.readPillar(pdir); err != nil {
+		t.Fatal(err)
+	}
+	a, b := tp.pillar.of["web1"].data, tp.pillar.of["web2"].data
+	if a == nil || reflect.ValueOf(a).UnsafePointer() != reflect.ValueOf(b).UnsafePointer() {
+		t.Errorf("compiled twice: %v %v", a, b)
+	}
+}
+
+// Text in a state tree that looks like the converter's placeholder is
+// only text.
+func TestPillarPlaceholderText(t *testing.T) {
+	dir := writeTree(t, map[string]string{"top.sls": "base:\n  '*':\n    - s\n", "s.sls": "x:\n  pkg.installed:\n    - name: {{ pillar['p'] }}\ny:\n  pkg.installed:\n    - name: C3XPILLAR0X\n", "roster": "web1: 10.0.0.1\n"})
+	pdir := filepath.Join(dir, "p")
+	if err := os.Mkdir(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{"top.sls": "base:\n  '*':\n    - a\n", "a.sls": "p: vim\n"} {
+		if err := os.WriteFile(filepath.Join(pdir, k), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := ConvertTop(dir, filepath.Join(dir, "roster"), pdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) > 0 || !strings.Contains(string(res.HCL), `name = "C3XPILLAR0X"`) || !strings.Contains(string(res.HCL), `.values["p"]`) {
+		t.Errorf("review %v\n%s", res.Review, res.HCL)
 	}
 }

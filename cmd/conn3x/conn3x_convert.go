@@ -68,7 +68,7 @@ watch and listen on a service.running state become a handler that restarts the s
 
 Jinja in an SLS converts only as {% if %}, {% elif %} and {% else %} around whole states, each tag on its own line, testing grains['os_family'] against RedHat or Debian, grains['os'] against Debian, Ubuntu, Rocky, AlmaLinux or Fedora, or grains['osmajorrelease'] against a number: each of those states' steps gets a when on the host's facts, read with a conn3x_host data source. Any other Jinja leaves the whole file for review.
 
--pillar, with -roster, names the pillar_roots directory, such as /srv/pillar, with its own top.sls. The converter compiles each roster minion's pillar as Salt does with the master config's defaults: the pillar top file's base targets matched as top.sls's are, each SLS's include merged first and its own keys over them, and each matched SLS merged over the ones before it, mappings key by key, all the way down, and anything else, lists too, replaced. It writes each minion's pillar to pillar/hosts/MINION.yaml beside the circuit, with a hierarchy.yaml, as host data. A pillar SLS with Jinja or another renderer, an include with defaults or key, or a relative one, and a target the roster can't settle leave the pillar of each minion they touch unwritten, with a note. A key whose name looks like a secret, with password, passwd, passphrase, secret, token, credential or private in it, or key, pass or pwd as a word of it, as in ssh_key or apiKey, is never written, nor shown in a reason; put it in a SOPS-encrypted layer yourself.
+-pillar, with -roster, names the pillar_roots directory, such as /srv/pillar, with its own top.sls. The converter compiles each roster minion's pillar as Salt does with the master config's defaults: the pillar top file's base targets matched as top.sls's are, each SLS's include merged first and its own keys over them, and each matched SLS merged over the ones before it, mappings key by key, all the way down, and anything else, lists too, replaced. It writes each minion's pillar to pillar/hosts/MINION.yaml beside the circuit, with a hierarchy.yaml, as host data. A pillar SLS with Jinja or another renderer, an include with defaults or key, or a relative one, a target the roster can't settle, a file with more than one YAML document or a mapping or list tagged as something else, such as !!set, and minion IDs that differ only in case leave the pillar of each minion they touch unwritten, with a note. A key whose name looks like a secret is never written, nor shown in a reason: one with password, passwd, passphrase, secret, token, credential, private, keyfile or keypair in it, a word of it that ends in key, pass, pwd or pw, as in ssh_key, apiKey, APIKey, privkey or db_pw, but for words such as monkey and compass, or auth, cert, pem, dsn, jwt, bearer, cookie, session, hash, otp or priv as a word of it. Nor is a value that looks like one, whatever its key: a PEM private key, a URL with a password in it, a crypt hash such as $6$..., or an AWS, GitHub, GitLab, Slack or sk- API token; a list holding one is left out whole. Put those in a SOPS-encrypted layer yourself. The pillar directory is written readable by its owner only. ` + salt.PillarPlainText + `
 
 In an SLS, a YAML value that is only {{ pillar['a']['b'] }}, {{ pillar.get('k') }} or {{ salt['pillar.get']('a:b') }}, with or without a text default, becomes a host data reference on the step, provider::conn3x::hostdata(...).values["a"]["b"], when the value is text Salt reads back the same on every minion of the circuit. A minion without the key gets the default, through try(), as Salt gives it; pillar['a'] has none, so Salt fails to render the file there. pillar.get looks up k itself, colons and all; salt['pillar.get'] walks a:b. Any other print of pillar, a value that isn't text, a key that looks like a secret, or a minion whose pillar didn't convert leaves the whole file for review.
 
@@ -122,7 +122,7 @@ func runConvertSalt(dir, sls, roster, pillar, out string, stdout, stderr io.Writ
 		_, err = stdout.Write(res.HCL)
 	case err == nil:
 		if err = writeFiles(res.Files, filepath.Dir(out)); err == nil {
-			err = writeNew(out, res.HCL)
+			err = writeNew(out, res.HCL, 0o644)
 		}
 	}
 	if err != nil {
@@ -147,11 +147,23 @@ func writeFiles(files map[string][]byte, dir string) error {
 			return fmt.Errorf("%s already exists with other content; move it aside, or convert into another directory", path)
 		}
 	}
+	// dir itself, if new, is made as before, not with pillar's mode.
+	if len(paths) > 0 {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
 	for _, p := range paths {
 		path := filepath.Join(dir, filepath.FromSlash(p))
-		err := os.MkdirAll(filepath.Dir(path), 0o755)
+		// Salt's pillar, under pillar/, may hold secrets the converter
+		// didn't spot: only its owner reads it.
+		dirMode, mode := os.FileMode(0o755), os.FileMode(0o644)
+		if strings.HasPrefix(p, "pillar/") {
+			dirMode, mode = 0o700, 0o600
+		}
+		err := os.MkdirAll(filepath.Dir(path), dirMode)
 		if err == nil {
-			err = writeNew(path, files[p])
+			err = writeNew(path, files[p], mode)
 		}
 		if err != nil {
 			return err
@@ -207,7 +219,7 @@ func runConvert(playbook, inventory, out string, hostModules bool, stdout, stder
 			fmt.Fprintf(&note, "# TODO(convert): %s already had files, so this run didn't write it. Check it's the circuit you expect before you apply.\n", top)
 		}
 		if err == nil {
-			err = writeNew(out, append(note.Bytes(), res.HCL...))
+			err = writeNew(out, append(note.Bytes(), res.HCL...), 0o644)
 		}
 	}
 	if err != nil {
@@ -217,16 +229,16 @@ func runConvert(playbook, inventory, out string, hostModules bool, stdout, stder
 	return convert.Report(res.Result, stderr, len(res.Files) > 0)
 }
 
-// writeNew writes path by renaming a new file over it, so a link already at
-// path is replaced rather than written through.
-func writeNew(path string, b []byte) error {
+// writeNew writes path, with mode, by renaming a new file over it, so a
+// link already at path is replaced rather than written through.
+func writeNew(path string, b []byte, mode os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".conn3x-convert-*")
 	if err != nil {
 		return err
 	}
 	_, err = f.Write(b)
 	if err == nil {
-		err = f.Chmod(0o644)
+		err = f.Chmod(mode)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr

@@ -5,8 +5,10 @@ package salt
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -48,17 +51,87 @@ type pillars struct {
 	of    map[string]*pillarOf // by minion ID
 }
 
-// secretish is a pillar key name that may hold a secret. Salt marks none:
-// it masks all pillar output alike (salt/utils/secret.py), so the name is
-// the only sign. Wider than convert ansible's secretKey, as it takes key
-// and private too: a key left out wrongly only sends a state to review.
-// key, pass and pwd count as words of the name, as in ssh_key or apiKey,
-// not inside one, as in monkey.
-var secretish = regexp.MustCompile(`(?i)password|passwd|passphrase|secret|token|credential|private|(?:^|[^a-z])(?:key|pass|pwd)s?(?:[^a-z]|$)|(?-i:[a-z0-9](?:Key|Pass|Pwd)s?(?:[^a-z]|$))`)
+// secretish says whether a pillar key name may hold a secret. Salt marks
+// none: it masks all pillar output alike (salt/utils/secret.py), so the
+// name is one of the two signs, with the value (secretValue). Wider than
+// convert ansible's secretKey: a key left out wrongly only sends a state
+// to review. The name is read as words, split at anything but a letter
+// and where camel case starts one, as in apiKey or APIKey.
+func secretish(k string) bool {
+	k = norm.NFKC.String(k)
+	if secretPart.MatchString(k) {
+		return true
+	}
+	for _, w := range nameWords(k) {
+		if secretWord[w] || secretWord[strings.TrimSuffix(w, "s")] || secretWord[strings.TrimSuffix(w, "es")] {
+			return true
+		}
+		if plainWord[w] || plainWord[strings.TrimSuffix(w, "s")] {
+			continue
+		}
+		for _, end := range []string{"key", "pass", "pwd", "pw"} {
+			if strings.HasSuffix(w, end) || strings.HasSuffix(w, end+"s") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var (
+	// secretPart is text that marks a secret anywhere in the name.
+	secretPart = regexp.MustCompile(`(?i)password|passwd|passwort|passphrase|pswd|secret|token|credential|private|keyfile|keypair`)
+	// secretWord is a whole word of the name that marks one.
+	secretWord = map[string]bool{"auth": true, "cert": true, "pem": true, "dsn": true, "jwt": true, "bearer": true, "cookie": true, "session": true, "hash": true, "otp": true, "priv": true}
+	// plainWord ends like apikey or dbpass but holds no secret.
+	plainWord = map[string]bool{"monkey": true, "donkey": true, "turkey": true, "jockey": true, "hockey": true, "whiskey": true, "lackey": true, "flunkey": true, "malarkey": true, "hokey": true,
+		"compass": true, "bypass": true, "overpass": true, "underpass": true, "surpass": true, "trespass": true, "encompass": true}
+)
+
+// nameWords splits a key name into lower-case words: runs of letters,
+// split again where an upper-case letter follows a lower-case one, or
+// starts a word after an acronym, as the K of APIKey does.
+func nameWords(k string) []string {
+	var out []string
+	rs := []rune(k)
+	start := -1
+	for i, r := range rs {
+		switch {
+		case !unicode.IsLetter(r):
+			if start >= 0 {
+				out = append(out, strings.ToLower(string(rs[start:i])))
+			}
+			start = -1
+			continue
+		case start >= 0 && unicode.IsUpper(r) && (unicode.IsLower(rs[i-1]) || unicode.IsUpper(rs[i-1]) && i+1 < len(rs) && unicode.IsLower(rs[i+1])):
+			out = append(out, strings.ToLower(string(rs[start:i])))
+			start = i
+		case start < 0:
+			start = i
+		}
+	}
+	if start >= 0 {
+		out = append(out, strings.ToLower(string(rs[start:])))
+	}
+	return out
+}
+
+// secretValue is text that looks like a secret whatever its key is called:
+// a private key in PEM, a URL with a password in it, a crypt(3) hash, or
+// a token in a form a well-known service issues.
+var secretValue = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
+	`|(?i:[a-z][a-z0-9+.-]*://[^/?#@\s:]*:[^/?#@\s]+@)` +
+	`|\$(?:1|5|6|2[abxy]|apr1|y|gy|7|argon2(?:id|i|d))\$` +
+	`|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}` +
+	`|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|\bglpat-[A-Za-z0-9_-]{20,}`)
+
+// PillarPlainText is the line the hierarchy file and the help both say:
+// the secrets the converter spots are only some.
+const PillarPlainText = "The host data files under pillar/hosts hold every pillar value the converter didn't take for a secret, in plain text: check them before you commit them, and move any secret it missed to a SOPS-encrypted layer."
 
 // hostID is a minion ID hostdata can name a file by (safeValue in
-// internal/conn3x/hostdata).
-var hostID = regexp.MustCompile(`^[A-Za-z0-9_.@-]+$`)
+// internal/conn3x/hostdata), short enough that ID.yaml is a file name.
+var hostID = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,250}$`)
 
 // readPillar compiles each roster minion's pillar from the pillar_roots
 // tree dir, as Salt 3008.6's Pillar.compile_pillar does with the master
@@ -131,20 +204,41 @@ func (tp *top) readPillar(dir string) error {
 			tp.add(false, "pillar target "+e.target, ptop, e.line, "is matched on each minion's roster host only; Salt matches every address a minion has, such as a second interface's, so check no other minion has one in the range")
 		}
 	}
+	// IDs that only case tells apart name one file where case doesn't count,
+	// as on macOS and Windows, so one minion's pillar would overwrite the
+	// other's.
+	folded := map[string][]string{}
+	for _, m := range tp.minions {
+		folded[strings.ToLower(m.id)] = append(folded[strings.ToLower(m.id)], m.id)
+	}
+	type compiled struct {
+		data map[string]any
+		why  string
+	}
+	cache := map[string]compiled{}
 	for _, m := range tp.minions {
 		p := ps.of[m.id]
 		if !hostID.MatchString(m.id) || m.id == "." || m.id == ".." {
-			p.why = append(p.why, "its ID can't name a host data file: only letters, digits and _ . @ - can")
+			p.why = append(p.why, "its ID can't name a host data file: only letters, digits and _ . @ - can, up to 250 of them")
+		} else if ids := folded[strings.ToLower(m.id)]; len(ids) > 1 {
+			p.why = append(p.why, fmt.Sprintf("its ID differs from %s only in case, and on a file system where case doesn't count their host data files would overwrite each other", listed(slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == m.id })...)))
 		}
 		if len(p.why) > 0 {
 			continue
 		}
-		data, why := ps.compile(p.sls)
-		if why != "" {
-			p.why = append(p.why, why)
+		// Minions with the same matches share one compile: a deep include
+		// tree compiled for each of many minions took most of a minute.
+		key := strings.Join(p.sls, "\x00")
+		c, ok := cache[key]
+		if !ok {
+			c.data, c.why = ps.compile(p.sls)
+			cache[key] = c
+		}
+		if c.why != "" {
+			p.why = append(p.why, c.why)
 			continue
 		}
-		p.data = data
+		p.data = c.data
 	}
 	for _, s := range slices.Sorted(maps.Keys(ps.files)) {
 		if f := ps.files[s]; f.why != "" {
@@ -230,7 +324,12 @@ func (ps *pillars) read(sls string) *pfile {
 	f := &pfile{}
 	ps.files[sls] = f
 	rel, src, err := find(ps.dir, sls)
-	if err != nil {
+	var bad notRead
+	switch {
+	case errors.As(err, &bad):
+		f.rel, f.why = bad.rel, bad.why
+		return f
+	case err != nil:
 		f.rel, f.why = sls, "isn't in the pillar directory, and Salt gives the minion a pillar error"
 		return f
 	}
@@ -245,8 +344,22 @@ func (ps *pillars) read(sls string) *pfile {
 		f.why = "has Jinja, which the converter doesn't render in pillar yet"
 		return f
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(src, &doc); err != nil {
+	var doc, next yaml.Node
+	dec := yaml.NewDecoder(bytes.NewReader(src))
+	err = dec.Decode(&doc)
+	if errors.Is(err, io.EOF) {
+		return f
+	}
+	if err == nil {
+		// Salt's loader takes one document and refuses a file with more.
+		if err = dec.Decode(&next); errors.Is(err, io.EOF) {
+			err = nil
+		} else if err == nil {
+			f.why = "has more than one YAML document, which Salt refuses"
+			return f
+		}
+	}
+	if err != nil {
 		f.why = "isn't YAML the converter can read: " + err.Error()
 		return f
 	}
@@ -260,6 +373,9 @@ func (ps *pillars) read(sls string) *pfile {
 		return f
 	case top.Kind != yaml.MappingNode:
 		f.why = "isn't a mapping of keys"
+		return f
+	case top.Tag != "!!map":
+		f.why = fmt.Sprintf("is a mapping tagged %s, which Salt's YAML may read as something else", top.Tag)
 		return f
 	}
 	own := map[string]any{}
@@ -334,6 +450,13 @@ func pyEntry(k, v *yaml.Node) (string, any, string) {
 // mappings. Anything the two could read apart is a reason.
 func pyValue(n *yaml.Node) (any, string) {
 	switch n.Kind {
+	case yaml.MappingNode, yaml.SequenceNode:
+		// !!set, !!omap, !!pairs, !!python/... and the like.
+		if tag := map[yaml.Kind]string{yaml.MappingNode: "!!map", yaml.SequenceNode: "!!seq"}[n.Kind]; n.Tag != tag {
+			return nil, fmt.Sprintf("a value tagged %s, which Salt's YAML may read as something else (line %d)", n.Tag, n.Line)
+		}
+	}
+	switch n.Kind {
 	case yaml.MappingNode:
 		out := map[string]any{}
 		for i := 0; i+1 < len(n.Content); i += 2 {
@@ -384,32 +507,44 @@ func pyValue(n *yaml.Node) (any, string) {
 	return nil, fmt.Sprintf("a value Salt's YAML may read differently (line %d); quote it if it's text", n.Line)
 }
 
-// withoutSecrets copies v with every mapping key that looks like a secret
-// left out, and lists those keys' paths in left.
-func withoutSecrets(v any, path string, left *[]string) any {
+// withoutSecrets copies v with every mapping key that looks like a secret,
+// or holds text that does, left out, and lists their paths in left. ok is
+// false for text that looks like a secret, or a list that holds some: the
+// mapping it's in leaves out the whole of it, as a list can't lose an item
+// without the ones after it moving.
+func withoutSecrets(v any, path string, left *[]string) (out any, ok bool) {
 	switch x := v.(type) {
 	case map[string]any:
-		out := map[string]any{}
+		m := map[string]any{}
 		for _, k := range slices.Sorted(maps.Keys(x)) {
 			p := k
 			if path != "" {
 				p = path + ":" + k
 			}
-			if secretish.MatchString(k) {
+			if secretish(k) {
 				*left = append(*left, p)
 				continue
 			}
-			out[k] = withoutSecrets(x[k], p, left)
+			v, ok := withoutSecrets(x[k], p, left)
+			if !ok {
+				*left = append(*left, p)
+				continue
+			}
+			m[k] = v
 		}
-		return out
+		return m, true
 	case []any:
-		out := make([]any, len(x))
+		l := make([]any, len(x))
 		for i, e := range x {
-			out[i] = withoutSecrets(e, fmt.Sprintf("%s:%d", path, i), left)
+			if l[i], ok = withoutSecrets(e, fmt.Sprintf("%s:%d", path, i), left); !ok {
+				return nil, false
+			}
 		}
-		return out
+		return l, true
+	case string:
+		return x, !secretValue.MatchString(x)
 	}
-	return v
+	return v, true
 }
 
 // hostdataYAML writes v as YAML that hostdata reads back as the same
@@ -456,7 +591,8 @@ func (tp *top) writePillar() error {
 	if tp.res.Files == nil {
 		tp.res.Files = map[string][]byte{}
 	}
-	tp.res.Files[pillarDir+"/hierarchy.yaml"] = []byte("# Each Salt minion's pillar, as Salt compiles it, by minion ID.\nhierarchy:\n  - \"hosts/{host}.yaml\"\n")
+	tp.res.Files[pillarDir+"/hierarchy.yaml"] = []byte("# Each Salt minion's pillar, as Salt compiles it, by minion ID.\n# " + PillarPlainText + "\nhierarchy:\n  - \"hosts/{host}.yaml\"\n")
+	tp.add(false, "host data", pillarDir+"/hosts", 0, "holds every pillar value the converter didn't take for a secret, in plain text; check it before you commit it, and move any secret it missed to a SOPS-encrypted layer")
 	for _, m := range tp.minions {
 		p := tp.pillar.of[m.id]
 		file := pillarDir + "/hosts/" + m.id + ".yaml"
@@ -464,7 +600,8 @@ func (tp *top) writePillar() error {
 			tp.add(false, "minion "+m.id, tp.roster, m.line, fmt.Sprintf("has a pillar the converter can't compile, as %s; %s isn't written, and its states that read pillar stay for review", strings.Join(p.why, "; "), file))
 			continue
 		}
-		data := withoutSecrets(p.data, "", &p.secrets).(map[string]any)
+		d, _ := withoutSecrets(p.data, "", &p.secrets)
+		data := d.(map[string]any)
 		if len(p.secrets) > 0 {
 			what, it := "key "+p.secrets[0]+", which looks like a secret, so it's", "it"
 			if len(p.secrets) > 1 {
@@ -505,11 +642,13 @@ type pref struct {
 const jstr = `'[^'\\]*'|"[^"\\]*"`
 
 var (
-	pillarSub  = regexp.MustCompile(`^pillar((?:\[(?:` + jstr + `)\])+)$`)
-	pillarKey  = regexp.MustCompile(`\[(` + jstr + `)\]`)
-	pillarGet  = regexp.MustCompile(`^pillar\.get\(\s*(` + jstr + `)\s*(?:,\s*(` + jstr + `)\s*)?\)$`)
-	saltGet    = regexp.MustCompile(`^salt\[\s*(?:'pillar\.get'|"pillar\.get")\s*\]\(\s*(` + jstr + `)\s*(?:,\s*(` + jstr + `)\s*)?\)$`)
-	maskPrefix = "C3XPILLAR"
+	pillarSub = regexp.MustCompile(`^pillar((?:\[(?:` + jstr + `)\])+)$`)
+	pillarKey = regexp.MustCompile(`\[(` + jstr + `)\]`)
+	pillarGet = regexp.MustCompile(`^pillar\.get\(\s*(` + jstr + `)\s*(?:,\s*(` + jstr + `)\s*)?\)$`)
+	saltGet   = regexp.MustCompile(`^salt\[\s*(?:'pillar\.get'|"pillar\.get")\s*\]\(\s*(` + jstr + `)\s*(?:,\s*(` + jstr + `)\s*)?\)$`)
+	// maskPrefix starts each placeholder; random per run, so no text in a
+	// state tree can be taken for one.
+	maskPrefix = "C3XPILLAR" + rand.Text() + "P"
 )
 
 // readRef reads a Jinja print's expression as a pillar read, or nil.
@@ -572,9 +711,12 @@ func (t *tree) pillarValue(r *pref, fits func(string) bool) (string, string) {
 	if t.pv == nil || t.pv.of == nil {
 		return "", what + ", which converts only from top.sls with -roster and -pillar"
 	}
+	secret := func(what string) string {
+		return fmt.Sprintf("%s, which the converter keeps out of host data and plans; read it from a SOPS-encrypted layer through the ephemeral conn3x_hostdata into a write-only argument", what)
+	}
 	for _, k := range r.path {
-		if secretish.MatchString(k) {
-			return "", fmt.Sprintf("%s, a key that looks like a secret, which the converter keeps out of host data and plans; read it from a SOPS-encrypted layer through the ephemeral conn3x_hostdata into a write-only argument", what)
+		if secretish(k) {
+			return "", secret(what + ", a key that looks like a secret")
 		}
 	}
 	var have, unset []string
@@ -605,6 +747,8 @@ func (t *tree) pillarValue(r *pref, fits func(string) bool) (string, string) {
 		}
 		s, ok := v.(string)
 		switch {
+		case found && ok && secretValue.MatchString(s):
+			return "", secret(fmt.Sprintf("%s, whose value on minion %s looks like a secret", what, h))
 		case !ok:
 			return "", fmt.Sprintf("%s, which isn't text on minion %s, and Jinja prints that the Python way", what, h)
 		case !fits(s):

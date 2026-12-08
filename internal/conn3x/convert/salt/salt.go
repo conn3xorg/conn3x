@@ -11,6 +11,7 @@ import (
 	"container/heap"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -151,17 +152,46 @@ func loadAll(dir string, slss []string, facts string, pv *pillarView) *tree {
 	return t
 }
 
+// maxSLS is the largest SLS file the converter reads.
+const maxSLS = 10 << 20
+
+// notRead is an SLS file there that the converter won't read, and why.
+type notRead struct{ rel, why string }
+
+func (e notRead) Error() string { return e.rel + " " + e.why }
+
 // find gives the file Salt reads for sls: name.sls first, else name/init.sls.
+// Only a regular file of at most maxSLS is read: a FIFO or a device would
+// block or never end, and a link could reach outside the tree.
 func find(dir, sls string) (string, []byte, error) {
 	base := strings.ReplaceAll(sls, ".", "/")
 	for _, rel := range []string{base + ".sls", base + "/init.sls"} {
-		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
-		if err == nil {
-			return rel, b, nil
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		st, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			continue
+		case err != nil:
+			return "", nil, err
+		case !st.Mode().IsRegular():
+			return "", nil, notRead{rel, "isn't a regular file, such as a link or a FIFO, which the converter doesn't read"}
+		case st.Size() > maxSLS:
+			return "", nil, notRead{rel, fmt.Sprintf("is larger than %d MiB, which the converter doesn't read", maxSLS>>20)}
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		f, err := os.Open(path)
+		if err != nil {
 			return "", nil, err
 		}
+		// The file could grow after the Lstat.
+		b, err := io.ReadAll(io.LimitReader(f, maxSLS+1))
+		f.Close()
+		switch {
+		case err != nil:
+			return "", nil, err
+		case len(b) > maxSLS:
+			return "", nil, notRead{rel, fmt.Sprintf("is larger than %d MiB, which the converter doesn't read", maxSLS>>20)}
+		}
+		return rel, b, nil
 	}
 	return "", nil, fmt.Errorf("no SLS %s in %s: neither %s.sls nor %s/init.sls", sls, dir, base, base)
 }

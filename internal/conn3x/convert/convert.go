@@ -151,11 +151,13 @@ func where(r Issue, files bool, unit string) string {
 }
 
 // Comment writes text as comment lines. Text often quotes the playbook, so
-// each of its lines gets its own #, or the rest would be read as HCL.
+// each of its lines gets its own #, or the rest would be read as HCL, and
+// control characters are escaped, so none can repaint a terminal that
+// shows the file.
 func Comment(body *hclwrite.Body, text string) {
 	for _, line := range strings.Split(strings.ReplaceAll(text, "\r", " "), "\n") {
 		body.AppendUnstructuredTokens(hclwrite.Tokens{
-			{Type: hclsyntax.TokenComment, Bytes: []byte("# " + strings.TrimRight(line, " ") + "\n")},
+			{Type: hclsyntax.TokenComment, Bytes: []byte("# " + printable(strings.TrimRight(line, " ")) + "\n")},
 		})
 	}
 }
