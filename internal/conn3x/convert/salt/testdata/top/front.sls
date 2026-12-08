@@ -1,0 +1,2 @@
+front-pkg:
+  pkg.installed: []

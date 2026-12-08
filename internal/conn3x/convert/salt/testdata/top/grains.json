@@ -1,0 +1,10 @@
+{"web1": {"os": "Debian", "os_family": "Debian", "osmajorrelease": 12, "roles": ["web", "Edge"], "meta": {"dc": {"name": "East-1"}}}}
+{"web2": {"os": "Ubuntu", "os_family": "Debian", "osmajorrelease": 24, "roles": ["web"], "meta": {"dc": {"name": "west-2"}}}}
+{"db1": {"os": "Rocky", "os_family": "RedHat", "osmajorrelease": 9, "roles": ["db", "primary"], "meta": {"dc": {"name": "east-1"}}}}
+{"db2": {"os": "Rocky", "os_family": "RedHat", "osmajorrelease": 10, "roles": ["db"], "meta": {"dc": {"name": "West-2"}}}}
+{"cache1": {"os": "AlmaLinux", "os_family": "RedHat", "osmajorrelease": 9, "roles": []}}
+{"mon1": {"os": "Debian", "os_family": "Debian", "osmajorrelease": 12}}
+{"mon22": {"os": "Debian", "os_family": "Debian", "osmajorrelease": 13}}
+{"edge-1.example": {"os": "Debian", "os_family": "Debian", "osmajorrelease": 11, "roles": [{"name": "edge"}]}}
+{"lonely": {}}
+{"10.4.0.1": {"os": "Ubuntu", "os_family": "Debian", "osmajorrelease": 22}}

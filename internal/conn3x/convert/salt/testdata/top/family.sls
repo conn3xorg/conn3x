@@ -1,0 +1,2 @@
+family-pkg:
+  pkg.installed: []

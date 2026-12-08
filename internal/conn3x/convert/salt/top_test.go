@@ -27,16 +27,23 @@ func TestTopMatchesSalt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want map[string]struct {
-		SLS    []string       `json:"sls"`
-		Login  map[string]any `json:"login"`
-		States [][3]string    `json:"states"`
+		SLS       []string       `json:"sls"`
+		PillarSLS []string       `json:"pillar_sls"`
+		Login     map[string]any `json:"login"`
+		States    [][3]string    `json:"states"`
 	}
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	tp, err := readTop(topFixtures, filepath.Join(topFixtures, "roster"), "", filepath.Join(topFixtures, "master"))
+	tp, err := readTop(topFixtures, filepath.Join(topFixtures, "roster"), filepath.Join(topFixtures, "pillar"), filepath.Join(topFixtures, "master"), filepath.Join(topFixtures, "grains.json"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for id, w := range want {
+		// The pillar top file's grain target, matched by the grains.
+		if p := tp.pillar.of[id]; p == nil || !slices.Equal(p.sls, w.PillarSLS) {
+			t.Errorf("%s: converter's pillar SLS files %v, Salt's %q", id, p, w.PillarSLS)
+		}
 	}
 	for _, e := range tp.entries {
 		if e.why != "" {
@@ -178,16 +185,15 @@ func writeTree(t *testing.T, files map[string]string) string {
 }
 
 func TestConvertTop(t *testing.T) {
-	res, err := ConvertTop(topFixtures, filepath.Join(topFixtures, "roster"), "")
+	res, err := ConvertTopGrains(topFixtures, filepath.Join(topFixtures, "roster"), filepath.Join(topFixtures, "pillar"), "", filepath.Join(topFixtures, "grains.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	hcl := string(res.HCL)
 	for _, want := range []string{
-		`circuit "common_db_prec" {
+		`circuit "common_db_prec_rocky_east_pcre_port_site_sec" {
   hosts = {
     db1 = "10.2.0.1"
-    db2 = "10.2.0.2"
   }
 
   ssh {
@@ -196,7 +202,7 @@ func TestConvertTop(t *testing.T) {
     private_key_file = var.ssh_private_key_file
     become           = true
   }`,
-		`circuit "common_web_net_extra_prec" {
+		`circuit "common_web_net_extra_prec_family_east_role_exact_front_port" {
   hosts = {
     web1 = "10.1.0.11"
   }
@@ -207,7 +213,7 @@ func TestConvertTop(t *testing.T) {
     become           = true
   }`,
 		// No user in the roster: Salt's default, root, through the variable.
-		`circuit "common_mon" {
+		`circuit "common_mon_family" {
   hosts = {
     mon1  = "10.3.0.1"
     mon22 = "10.3.0.22"
@@ -218,10 +224,24 @@ func TestConvertTop(t *testing.T) {
     private_key_file = var.ssh_private_key_file
     become           = true
   }`,
-		"# The SLS files common and mon, in that order, which top.sls gives mon1 and mon22.",
-		"# TODO(convert): minion lonely (testdata/top/roster line 30) isn't in any circuit",
+		"# The SLS files common, mon and family, in that order, which top.sls gives mon1 and mon22.",
+		// No target but the pillar one, J@app:port:80[0-9]0, matches it.
+		"# The SLS file port, which top.sls gives lonely.",
 		`# TODO(convert): target nomatch* (top.sls line 30) matches no minion in the roster.`,
 		`# TODO(convert): target 10.1.0.0/16 (top.sls line 16) is matched on each minion's roster host only`,
+		`# TODO(convert): target os_family:Debian (top.sls line 34) is matched on the grains in testdata/top/grains.json`,
+	} {
+		if !strings.Contains(hcl, want) {
+			t.Errorf("no\n%s\nin\n%s", want, hcl)
+		}
+	}
+	// Matched on, never shown.
+	for _, bad := range []string{"s3cr", "s3cret-never-shown"} {
+		if strings.Contains(hcl, bad) || slices.ContainsFunc(append(res.Review, res.Notes...), func(i convert.Issue) bool { return strings.Contains(i.Task+i.Reason, bad) }) {
+			t.Errorf("the pillar secret's value is in the output")
+		}
+	}
+	for _, want := range []string{
 		`variable "ssh_user"`,
 	} {
 		if !strings.Contains(hcl, want) {
@@ -280,7 +300,7 @@ web2:
 	}
 	for task, want := range map[string]string{
 		"environment dev":                    "is an environment other than base",
-		"target G@os:Debian or web1":         "targets by grain, which the roster doesn't hold; grain and pillar targeting isn't converted yet; it matches at least web1",
+		"target G@os:Debian or web1":         "targets by grain, which converts only with -grains, each minion's grains as salt '*' grains.items --out=json prints them; it matches at least web1",
 		"target db":                          "targets by grain",
 		"target N@group":                     "names a nodegroup",
 		"target app*":                        "names SLS files by the pattern app.*",
@@ -317,13 +337,17 @@ web2:
 
 func TestConvertTopNoRoster(t *testing.T) {
 	dir := writeTree(t, map[string]string{
-		"top.sls":   "base:\n  'web*':\n    - app\n  'G@os:Debian':\n    - app\n  'db*': other\n",
+		"top.sls":   "base:\n  'web*':\n    - app\n  'G@os:Debian':\n    - app\n  'db*': other\n  'x:y':\n    - match: compound_pillar_exact\n    - app\n",
 		"app.sls":   "curl:\n  pkg.installed: []\n",
 		"other.sls": "jq:\n  pkg.installed: []\n",
 	})
 	res, err := ConvertTop(dir, "", "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Salt can't match it at all, roster or not.
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "compound_pillar_exact") {
+		t.Errorf("review %v", res.Review)
 	}
 	hcl := string(res.HCL)
 	for _, want := range []string{
@@ -341,8 +365,8 @@ func TestConvertTopNoRoster(t *testing.T) {
 			t.Errorf("no\n%s\nin\n%s", want, hcl)
 		}
 	}
-	if len(res.Review) != 0 || res.Converted != 2 {
-		t.Errorf("converted %d, review %v", res.Converted, res.Review)
+	if res.Converted != 2 {
+		t.Errorf("converted %d", res.Converted)
 	}
 }
 
@@ -562,5 +586,126 @@ roster_defaults:
 	}
 	if _, err := ConvertTopMaster(dir, "", "", filepath.Join(dir, "master")); err == nil || !strings.Contains(err.Error(), "-master-config needs -roster") {
 		t.Errorf("-master-config without -roster: %v", err)
+	}
+}
+
+func TestConvertTopTargeting(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"top.sls": `base:
+  'G@os:Debian or web1':
+    - app
+  'I@db:password:hunter* and not web1':
+    - app
+  'J@role:db.* and web2':
+    - app
+  'x:y':
+    - match: compound_pillar_exact
+    - app
+`,
+		"app.sls": "curl:\n  pkg.installed: []\n",
+		"roster":  "web1: 10.0.0.1\ndb1: 10.0.0.2\nweb2: 10.0.0.3\n",
+		"grains":  `{"web1": {"os": "Debian"}, "web2": {"os": "Rocky"}, "db1": "Minion did not return. [No response]"}`,
+	})
+	pdir := filepath.Join(dir, "p")
+	if err := os.Mkdir(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for p, s := range map[string]string{
+		"top.sls":    "base:\n  '*':\n    - common\n  'G@os:Debian':\n    - deb\n",
+		"common.sls": "db:\n  password: hunter2\nrole: dbx\n",
+		"deb.sls":    "deb: true\n",
+	} {
+		if err := os.WriteFile(filepath.Join(pdir, p), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reviews := func(res convert.Result) map[string]string {
+		got := map[string]string{}
+		for _, r := range res.Review {
+			got[r.Task] += r.Reason + "\n"
+		}
+		return got
+	}
+	check := func(res convert.Result, want map[string]string) {
+		t.Helper()
+		got := reviews(res)
+		for task, w := range want {
+			if !strings.Contains(got[task], w) {
+				t.Errorf("%s: %q, want %q", task, got[task], w)
+			}
+		}
+		all := string(res.HCL)
+		for _, i := range append(res.Review, res.Notes...) {
+			all += i.Task + i.Reason
+		}
+		if strings.Contains(all, "hunter") {
+			t.Errorf("a pillar secret got into the output:\n%s", all)
+		}
+	}
+	// Without -grains or -pillar, neither resolves.
+	res, err := ConvertTop(dir, filepath.Join(dir, "roster"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(res, map[string]string{
+		"target G@os:Debian or web1":          "targets by grain, which converts only with -grains",
+		"target I@db:password:… and not web1": "targets by pillar, which converts only with -pillar",
+		"target J@role:db.* and web2":         "targets by pillar, which converts only with -pillar",
+		"target x:y":                          "compound_pillar_exact",
+	})
+	// With both: a minion without grains, or a pillar, stays unsure.
+	res, err = ConvertTopGrains(dir, filepath.Join(dir, "roster"), pdir, "", filepath.Join(dir, "grains"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(res, map[string]string{
+		"target G@os:Debian or web1":          "db1 has no grains in " + filepath.Join(dir, "grains") + " (it isn't a mapping of grains); it matches at least web1",
+		"pillar target G@os:Debian":           "db1 has no grains in",
+		"target I@db:password:… and not web1": "db1's pillar isn't compiled (see its note); it matches at least web2",
+	})
+	if why, ok := reviews(res)["target J@role:db.* and web2"]; ok {
+		t.Errorf("J@role:db.* and web2 stays for review: %v", why)
+	}
+	if !strings.Contains(string(res.HCL), `web2 = "10.0.0.3"`) {
+		t.Errorf("web2 isn't in a circuit:\n%s", res.HCL)
+	}
+	if _, ok := res.Files["pillar/hosts/db1.yaml"]; ok {
+		t.Errorf("db1's pillar was written without its grains")
+	}
+	if _, ok := res.Files["pillar/hosts/web2.yaml"]; !ok {
+		t.Errorf("web2's pillar wasn't written")
+	}
+
+	// A pillar target in the pillar top file is matched against the pillar
+	// before it's compiled, so Salt matches nothing with it by default.
+	if err := os.WriteFile(filepath.Join(pdir, "top.sls"), []byte("base:\n  '*':\n    - common\n  'I@db:password:hunter2':\n    - deb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = ConvertTopGrains(dir, filepath.Join(dir, "roster"), pdir, "", filepath.Join(dir, "grains"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(res, map[string]string{"pillar target I@db:password:…": "the pillar Salt had before compiling"})
+	if len(res.Files) > 1 {
+		t.Errorf("pillar written although a pillar target stays for review: %v", slices.Collect(maps.Keys(res.Files)))
+	}
+
+	// A Jinja pillar top file is review, not an error, and writes no pillar.
+	if err := os.WriteFile(filepath.Join(pdir, "top.sls"), []byte("base:\n  '*':\n    - common\n{% if 1 %}\n  'web*':\n    - deb\n{% endif %}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = ConvertTopGrains(dir, filepath.Join(dir, "roster"), pdir, "", filepath.Join(dir, "grains"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(res, map[string]string{"pillar top.sls": "has Jinja, which the converter doesn't render in a top file or roster yet; Salt renders it for each minion"})
+	for p := range res.Files {
+		if strings.HasPrefix(p, "pillar/hosts/") {
+			t.Errorf("%s written from a Jinja pillar top file", p)
+		}
+	}
+
+	if _, err := ConvertTopGrains(dir, "", "", "", filepath.Join(dir, "grains")); err == nil || !strings.Contains(err.Error(), "-grains needs -roster") {
+		t.Errorf("-grains without -roster: %v", err)
 	}
 }

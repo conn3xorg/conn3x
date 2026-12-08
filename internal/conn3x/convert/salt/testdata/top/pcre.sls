@@ -1,0 +1,2 @@
+pcre-pkg:
+  pkg.installed: []

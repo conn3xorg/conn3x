@@ -205,7 +205,7 @@ func TestPillarReview(t *testing.T) {
 		},
 		"grain target": {
 			ptop: "base:\n  'G@os:Debian':\n    - a\n",
-			want: "targets by grain, which the roster doesn't hold",
+			want: "targets by grain, which converts only with -grains",
 			note: "has a pillar the converter can't compile, as the pillar target G@os:Debian (line 2 of the pillar top file) targets by grain",
 		},
 		"secret": {

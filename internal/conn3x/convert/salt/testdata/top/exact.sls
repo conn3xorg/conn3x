@@ -1,0 +1,2 @@
+exact-pkg:
+  pkg.installed: []

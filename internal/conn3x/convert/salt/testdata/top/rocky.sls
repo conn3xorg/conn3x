@@ -1,0 +1,2 @@
+rocky-pkg:
+  pkg.installed: []

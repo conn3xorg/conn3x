@@ -140,18 +140,26 @@ var hostID = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,250}$`)
 // (render_pstate) and merged (render_pillar).
 func (tp *top) readPillar(dir string) error {
 	ptop := filepath.Join(dir, "top.sls")
-	doc, err := readYAML(ptop)
-	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("no top.sls in the pillar directory %s", dir)
-	}
-	if err != nil {
-		return err
-	}
 	ps := &pillars{dir: dir, files: map[string]*pfile{}, of: map[string]*pillarOf{}}
-	tp.pillar = ps
 	for _, m := range tp.minions {
 		ps.of[m.id] = &pillarOf{}
 	}
+	doc, err := readYAML(ptop)
+	var un unrendered
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("no top.sls in the pillar directory %s", dir)
+	case errors.As(err, &un):
+		tp.pillar = ps
+		for _, p := range ps.of {
+			p.why = append(p.why, "the pillar top file "+un.why)
+		}
+		tp.add(true, "pillar top.sls", ptop, 0, un.why+"; Salt renders it for each minion, and the converter doesn't guess what that gives, so no minion's pillar is written")
+		return nil
+	case err != nil:
+		return err
+	}
+	tp.pillar = ps
 	all := func(why string) {
 		for _, p := range ps.of {
 			p.why = append(p.why, why)
@@ -169,13 +177,15 @@ func (tp *top) readPillar(dir string) error {
 			return fmt.Errorf("%s line %d: base isn't a mapping of targets", ptop, v.Line)
 		}
 		for j := 0; j+1 < len(v.Content); j += 2 {
-			entries = append(entries, readEntry(v.Content[j], v.Content[j+1], true))
+			e := readEntry(v.Content[j], v.Content[j+1], true)
+			e.pillarTop = true
+			entries = append(entries, e)
 		}
 	}
 	for _, e := range entries {
 		if e.why != "" {
-			tp.add(true, "pillar target "+e.target, ptop, e.line, e.why)
-			all(fmt.Sprintf("the pillar target %s (line %d of the pillar top file) stays for review", e.target, e.line))
+			tp.add(true, "pillar target "+e.show, ptop, e.line, e.why)
+			all(fmt.Sprintf("the pillar target %s (line %d of the pillar top file) stays for review", e.show, e.line))
 			continue
 		}
 		var hits, whys []string
@@ -194,14 +204,17 @@ func (tp *top) readPillar(dir string) error {
 					}
 				}
 			case unknown:
-				p.why = append(p.why, fmt.Sprintf("the pillar target %s (line %d of the pillar top file) %s", e.target, e.line, why))
+				p.why = append(p.why, fmt.Sprintf("the pillar target %s (line %d of the pillar top file) %s", e.show, e.line, why))
 			}
 		}
 		if len(whys) > 0 {
-			tp.add(true, "pillar target "+e.target, ptop, e.line, strings.Join(whys, "; "))
+			tp.add(true, "pillar target "+e.show, ptop, e.line, strings.Join(whys, "; "))
 		}
 		if e.addr && len(hits) > 0 {
-			tp.add(false, "pillar target "+e.target, ptop, e.line, "is matched on each minion's roster host only; Salt matches every address a minion has, such as a second interface's, so check no other minion has one in the range")
+			tp.add(false, "pillar target "+e.show, ptop, e.line, "is matched on each minion's roster host only; Salt matches every address a minion has, such as a second interface's, so check no other minion has one in the range")
+		}
+		if e.grain && len(whys) == 0 {
+			tp.add(false, "pillar target "+e.show, ptop, e.line, grainsNote(tp.grains))
 		}
 	}
 	// IDs that only case tells apart name one file where case doesn't count,

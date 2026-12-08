@@ -1,0 +1,2 @@
+west-pkg:
+  pkg.installed: []

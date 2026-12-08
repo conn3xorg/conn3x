@@ -1,0 +1,2 @@
+east-pkg:
+  pkg.installed: []

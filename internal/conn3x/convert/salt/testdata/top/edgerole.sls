@@ -1,0 +1,2 @@
+edgerole-pkg:
+  pkg.installed: []

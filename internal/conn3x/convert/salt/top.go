@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -26,9 +25,12 @@ type entry struct {
 	target, match string
 	line          int
 	sls           []string
+	show          string   // the target as reasons show it (showTarget)
 	why           string   // why it stays for review, "" when it converts
 	hits          []string // the minions it matches
 	addr          bool     // whether it matches on addresses
+	grain         bool     // whether it matches on grains
+	pillarTop     bool     // whether it's in the pillar top file
 }
 
 // minion is one target in a salt-ssh roster.
@@ -37,8 +39,12 @@ type minion struct {
 	line             int
 	user, port, priv string // "" when the roster doesn't set it
 	sudo             bool
-	review, notes    []string // what its settings leave for a person
-	sls              []string // the SLS files top.sls gives it, in order
+	review, notes    []string       // what its settings leave for a person
+	sls              []string       // the SLS files top.sls gives it, in order
+	grains           map[string]any // nil when the converter has none
+	pillar           map[string]any // its compiled pillar; nil for none
+	noGrains         string         // why there are none
+	noPillar         string
 }
 
 // group is one circuit: the SLS files it runs, in order, and who on.
@@ -52,6 +58,7 @@ type group struct {
 type top struct {
 	dir, roster string
 	master      string     // the master config, "" for none
+	grains      string     // the grains file, "" for none
 	defaults    *yaml.Node // its roster_defaults, nil for none
 	res         convert.Result
 	head        []string
@@ -74,15 +81,25 @@ func ConvertTop(dir, roster, pillar string) (convert.Result, error) {
 // ConvertTopMaster is ConvertTop with the roster_defaults of the Salt
 // master config master ("" for none) under each roster entry's settings.
 func ConvertTopMaster(dir, roster, pillar, master string) (convert.Result, error) {
-	tp, err := readTop(dir, roster, pillar, master)
+	return ConvertTopGrains(dir, roster, pillar, master, "")
+}
+
+// ConvertTopGrains is ConvertTopMaster with each roster minion's grains read
+// from grains ("" for none), as salt '*' grains.items --out=json prints
+// them, to match grain targets with.
+func ConvertTopGrains(dir, roster, pillar, master, grains string) (convert.Result, error) {
+	tp, err := readTop(dir, roster, pillar, master, grains)
 	if err != nil {
 		return convert.Result{}, err
 	}
 	return tp.write()
 }
 
-func readTop(dir, roster, pillar, master string) (*top, error) {
-	tp := &top{dir: dir, roster: roster, master: master, res: convert.Result{Unit: "state", NotesOnce: true}}
+func readTop(dir, roster, pillar, master, grains string) (*top, error) {
+	tp := &top{dir: dir, roster: roster, master: master, grains: grains, res: convert.Result{Unit: "state", NotesOnce: true}}
+	if grains != "" && roster == "" {
+		return nil, errors.New("-grains needs -roster: grains are each minion's, and the roster names the minions")
+	}
 	if master != "" {
 		if roster == "" {
 			return nil, errors.New("-master-config needs -roster: only its roster_defaults is read, and they're settings for the roster's minions")
@@ -102,6 +119,9 @@ func readTop(dir, roster, pillar, master string) (*top, error) {
 			}
 			tp.add(true, "roster", roster, 0, why)
 		case err != nil:
+			return nil, err
+		}
+		if err := tp.setGrains(); err != nil {
 			return nil, err
 		}
 	}
@@ -132,19 +152,51 @@ func readTop(dir, roster, pillar, master string) (*top, error) {
 			tp.entries = append(tp.entries, readEntry(v.Content[j], v.Content[j+1], tp.minions != nil))
 		}
 	}
-	tp.resolve()
 	if pillar != "" {
 		if roster == "" {
 			return nil, errors.New("-pillar needs -roster: Salt compiles pillar for each minion, and the roster names them")
 		}
-		if tp.minions == nil {
-			return tp, nil
-		}
-		if err := tp.readPillar(pillar); err != nil {
-			return nil, err
+		if tp.minions != nil {
+			// Before top.sls is resolved: its pillar targets match on it.
+			if err := tp.readPillar(pillar); err != nil {
+				return nil, err
+			}
+			for _, m := range tp.minions {
+				if m.pillar = tp.pillar.of[m.id].data; m.pillar == nil {
+					m.noPillar = fmt.Sprintf("targets by pillar, and %s's pillar isn't compiled (see its note)", m.id)
+				}
+			}
 		}
 	}
+	tp.resolve()
 	return tp, nil
+}
+
+// setGrains gives each roster minion its grains from the grains file, or
+// why it has none.
+func (tp *top) setGrains() error {
+	var all map[string]map[string]any
+	if tp.grains != "" {
+		var err error
+		if all, err = readGrains(tp.grains); err != nil {
+			return err
+		}
+	}
+	for _, m := range tp.minions {
+		g, ok := all[m.id]
+		switch {
+		case tp.grains == "":
+			m.noGrains = "targets by grain, which converts only with -grains, each minion's grains as salt '*' grains.items --out=json prints them"
+		case !ok:
+			m.noGrains = fmt.Sprintf("targets by grain, and %s has no grains in %s", m.id, tp.grains)
+		case g == nil:
+			m.noGrains = fmt.Sprintf("targets by grain, and %s has no grains in %s (it isn't a mapping of grains)", m.id, tp.grains)
+		default:
+			m.grains = g
+		}
+		m.noPillar = "targets by pillar, which converts only with -pillar"
+	}
+	return nil
 }
 
 // unrendered is a top file or roster Salt renders with something the
@@ -185,12 +237,8 @@ func readYAML(path string) (*yaml.Node, error) {
 // one stays for review when the converter resolves it against a roster.
 var matchers = map[string]string{
 	"compound": "", "glob": "", "list": "", "pcre": "", "ipcidr": "",
-	"grain":                 "targets by grain, which the roster doesn't hold; grain and pillar targeting isn't converted yet",
-	"grain_pcre":            "targets by grain, which the roster doesn't hold; grain and pillar targeting isn't converted yet",
-	"pillar":                "targets by pillar, which the roster doesn't hold; grain and pillar targeting isn't converted yet",
-	"pillar_pcre":           "targets by pillar, which the roster doesn't hold; grain and pillar targeting isn't converted yet",
-	"pillar_exact":          "targets by pillar, which the roster doesn't hold; grain and pillar targeting isn't converted yet",
-	"compound_pillar_exact": "targets by pillar, which the roster doesn't hold; grain and pillar targeting isn't converted yet",
+	"grain": "", "grain_pcre": "", "pillar": "", "pillar_pcre": "", "pillar_exact": "",
+	"compound_pillar_exact": "has match: compound_pillar_exact, which a top file can't use: salt/matchers/compound_pillar_exact_match.py has no match function, only the master's mmatch",
 	"nodegroup":             "targets a nodegroup, which the master config defines, and the converter doesn't read it",
 	"range":                 "targets by range, which asks a range server",
 	"data":                  "targets by the minion's data store, which the converter can't read",
@@ -243,9 +291,10 @@ func readEntry(k, v *yaml.Node, resolving bool) *entry {
 	switch {
 	case !ok:
 		stay(fmt.Sprintf("has match: %s, which isn't a matcher Salt has", e.match))
-	case resolving && why != "":
+	case e.match == "compound_pillar_exact" || resolving && why != "":
 		stay(why)
 	}
+	e.show = showTarget(e.target, e.match)
 	return e
 }
 
@@ -473,7 +522,7 @@ func (tp *top) resolve() {
 	if tp.minions == nil {
 		for _, e := range tp.entries {
 			if e.why == "" {
-				put(e.sls, nil, e.target)
+				put(e.sls, nil, e.show)
 			}
 		}
 	}
@@ -514,6 +563,16 @@ func (e *entry) matches(m *minion) (tri, string) {
 	case "ipcidr":
 		e.addr = true
 		return ipcidr(e.target, m)
+	case "grain":
+		return e.byData('G', 'g', e.target, ":", m)
+	case "grain_pcre":
+		return e.byData('G', 'p', e.target, ":", m)
+	case "pillar":
+		return e.byData('I', 'g', e.target, ":", m)
+	case "pillar_pcre":
+		return e.byData('I', 'p', e.target, ":", m)
+	case "pillar_exact":
+		return e.byData('I', 'e', e.target, ":", m)
 	}
 	return e.compound(m)
 }
@@ -604,15 +663,7 @@ func (e *entry) compound(m *minion) (tri, string) {
 // word matches one word of a compound target, by its engine: the letter
 // before @, as parse_target in salt/utils/minions.py reads it.
 func (e *entry) word(w string, m *minion) (tri, string) {
-	engine, pattern := byte(0), w
-	if len(w) > 2 && w[1] == '@' && strings.IndexByte("GPIJLNSERTM", w[0]) >= 0 {
-		engine, pattern = w[0], w[2:]
-	} else if len(w) > 2 && strings.IndexByte("GPIJ", w[0]) >= 0 {
-		// G, P, I and J take a delimiter between the letter and @.
-		if _, n := utf8.DecodeRuneInString(w[1:]); len(w) > 2+n && w[1+n] == '@' {
-			engine, pattern = w[0], w[2+n:]
-		}
-	}
+	engine, delim, pattern := parseWord(w)
 	switch engine {
 	case 0:
 		return of(fnmatch(pattern, m.id)), ""
@@ -623,10 +674,14 @@ func (e *entry) word(w string, m *minion) (tri, string) {
 	case 'S':
 		e.addr = true
 		return ipcidr(pattern, m)
-	case 'G', 'P':
-		return unknown, "targets by grain, which the roster doesn't hold; grain and pillar targeting isn't converted yet"
-	case 'I', 'J':
-		return unknown, "targets by pillar, which the roster doesn't hold; grain and pillar targeting isn't converted yet"
+	case 'G':
+		return e.byData('G', 'g', pattern, delim, m)
+	case 'P':
+		return e.byData('G', 'p', pattern, delim, m)
+	case 'I':
+		return e.byData('I', 'g', pattern, delim, m)
+	case 'J':
+		return e.byData('I', 'p', pattern, delim, m)
 	case 'N':
 		return unknown, "names a nodegroup, which the master config defines, and the converter doesn't read it"
 	case 'R':
@@ -801,11 +856,13 @@ func (tp *top) write() (convert.Result, error) {
 	for _, e := range tp.entries {
 		switch {
 		case e.why != "":
-			tp.add(true, "target "+e.target, "top.sls", e.line, e.why)
+			tp.add(true, "target "+e.show, "top.sls", e.line, e.why)
 		case tp.minions != nil && len(e.hits) == 0:
-			tp.add(false, "target "+e.target, "top.sls", e.line, "matches no minion in the roster")
+			tp.add(false, "target "+e.show, "top.sls", e.line, "matches no minion in the roster")
 		case e.addr:
-			tp.add(false, "target "+e.target, "top.sls", e.line, "is matched on each minion's roster host only; Salt matches every address a minion has, such as a second interface's, so check no other minion has one in the range")
+			tp.add(false, "target "+e.show, "top.sls", e.line, "is matched on each minion's roster host only; Salt matches every address a minion has, such as a second interface's, so check no other minion has one in the range")
+		case e.grain:
+			tp.add(false, "target "+e.show, "top.sls", e.line, grainsNote(tp.grains))
 		}
 	}
 	if tp.minions == nil && len(tp.groups) > 0 {
@@ -933,4 +990,9 @@ func quote(ss []string) []string {
 		out[i] = fmt.Sprintf("%q", s)
 	}
 	return out
+}
+
+// grainsNote is the note on a target matched on the grains file.
+func grainsNote(file string) string {
+	return "is matched on the grains in " + file + ", as they were when you collected them; if a minion's grains change, such as after an OS upgrade, convert again"
 }

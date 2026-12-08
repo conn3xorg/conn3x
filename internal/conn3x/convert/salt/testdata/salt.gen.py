@@ -49,13 +49,21 @@
 # mod_watch], for TestWatchMatchesSalt:
 #   python -I salt.gen.py SALT_CALL watch > watch.salt.json
 # With top, it reads top/roster as salt-ssh does, with top/master's
-# roster_defaults, and for each minion in it
-# asks Salt's own HighState, with that minion's ID and its roster host as
-# its only address (its ipv4 or ipv6 grain), which SLS files top/top.sls
-# gives it (top_matches) and the states it would run, in order, as [ID,
-# SLS, module.function] (compile_low_chunks), and the user, port, priv and
-# sudo salt-ssh read for it, for TestTopMatchesSalt:
+# roster_defaults, and for each minion in it, with its grains from
+# top/grains.json and its roster host as its only address (its ipv4 or
+# ipv6 grain), compiles its pillar with Salt's own Pillar from top/pillar
+# (recording the pillar SLS files that top file gives it), then asks
+# Salt's own HighState, with that ID, those grains and that pillar, which
+# SLS files top/top.sls gives it (top_matches) and the states it would
+# run, in order, as [ID, SLS, module.function] (compile_low_chunks), and
+# the user, port, priv and sudo salt-ssh read for it, for
+# TestTopMatchesSalt:
 #   python -I salt.gen.py SALT_CALL top > top.salt.json
+# With subdict, it asks salt.utils.data.subdict_match, which the grain and
+# pillar matchers call (salt/matchers/grain_match.py and the others),
+# whether each of a table of targets matches one set of grains, as a glob,
+# a regular expression and an exact match, for TestSubdictMatchesSalt:
+#   python -I salt.gen.py SALT_CALL subdict > subdict.salt.json
 # With pillar, it reads pillar/roster the same way, and for each minion in
 # it compiles the pillar Salt's own Pillar gives it from pillar/pillar
 # (compile_pillar, the master config's defaults), then, with that pillar,
@@ -205,7 +213,7 @@ with tempfile.TemporaryDirectory() as tmp:
             for p in pats) + '\n]}')
         sys.exit()
     if sys.argv[2:] == ['top']:
-        import ipaddress, salt.config, salt.roster, salt.state
+        import ipaddress, salt.config, salt.pillar, salt.roster, salt.state
         tops = os.path.join(os.path.dirname(tree), 'top')
         # salt-ssh's read of the roster: salt/roster/flat.py targets(), with
         # top/master's roster_defaults under each entry's own settings
@@ -213,19 +221,35 @@ with tempfile.TemporaryDirectory() as tmp:
         mopts = salt.config.master_config(os.path.join(tops, 'master'))
         mopts['roster_file'] = os.path.join(tops, 'roster')
         roster = salt.roster.Roster(mopts, 'flat').targets('*', 'glob')
+        # grains.json is what salt '*' grains.items --out=json prints: one
+        # object for each minion, one after the other.
+        with open(os.path.join(tops, 'grains.json')) as f:
+            text, dec, every = f.read(), json.JSONDecoder(), {}
+        i = 0
+        while text[i:].strip():
+            i += len(text[i:]) - len(text[i:].lstrip())
+            doc, i = dec.raw_decode(text, i)
+            every.update(doc)
         for mid, data in roster.items():
             mid = str(mid)
             # A target without a host is reached by its ID (salt/client/ssh).
             host = data.get('host', mid)
-            grains = {}
+            grains = dict(every[mid])
             try:
                 ip = ipaddress.ip_address(host)
                 grains[f'ipv{ip.version}'] = [str(ip)]
             except ValueError:
                 pass
             o = salt.config.minion_config(os.path.join(cfg, 'minion'))
-            o.update(id=mid, grains=grains, file_roots={'base': [tops]})
-            hs = salt.state.HighState(o)
+            o.update(id=mid, grains=grains, file_roots={'base': [tops]},
+                     pillar_roots={'base': [os.path.join(tops, 'pillar')]})
+            pl = salt.pillar.Pillar(o, grains, mid, 'base')
+            pillar_sls = pl.top_matches(pl.get_top()[0]).get('base', [])
+            pillar = pl.compile_pillar()
+            if '_errors' in pillar:
+                sys.exit(f'{mid}: {pillar["_errors"]}')
+            o['pillar'] = pillar
+            hs = salt.state.HighState(o, initial_pillar=pillar)
             matches = hs.top_matches(hs.get_top())
             chunks = hs.compile_low_chunks()
             if not all(isinstance(c, dict) for c in chunks):
@@ -234,10 +258,47 @@ with tempfile.TemporaryDirectory() as tmp:
             # sudo unset is ssh_sudo's default, False.
             login = {k: str(data[k]) for k in ('user', 'port', 'priv') if k in data}
             login['sudo'] = data.get('sudo', False)
-            out[mid] = {'sls': matches.get('base', []), 'login': login,
+            out[mid] = {'sls': matches.get('base', []), 'pillar_sls': pillar_sls, 'login': login,
                         'states': [[c['__id__'], c['__sls__'], c['state'] + '.' + c['fun']] for c in chunks]}
-        print('{\n' + ',\n'.join(f' {json.dumps(k)}: {{"sls": {json.dumps(v["sls"])}, "login": {json.dumps(v["login"], sort_keys=True)},\n  "states": {json.dumps(v["states"])}}}'
+        print('{\n' + ',\n'.join(f' {json.dumps(k)}: {{"sls": {json.dumps(v["sls"])}, "pillar_sls": {json.dumps(v["pillar_sls"])}, "login": {json.dumps(v["login"], sort_keys=True)},\n  "states": {json.dumps(v["states"])}}}'
                                  for k, v in sorted(out.items())) + '\n}')
+        sys.exit()
+    if sys.argv[2:] == ['subdict']:
+        import salt.utils.data
+        # Grains of every kind a value can be: text in mixed case, whole
+        # numbers, a decimal, true, null, empty mappings and lists, lists of
+        # text, of mappings and of lists, nested mappings, and a key with the
+        # delimiter in it beside a mapping its parts walk.
+        data = {'os': 'Debian', 'osmajorrelease': 12, 'virtual': 'kvm', 'enabled': True, 'nothing': None,
+                'load': 0.5, 'empty': {}, 'emptylist': [], 'roles': ['web', 'Edge', 7, True],
+                'users': [{'name': 'ann', 'uid': 1000}, {'name': 'bob'}],
+                'meta': {'dc': {'name': 'East-1', 'rack': 'r1:a'}, 'tags': ['x', 'y']},
+                'a:b': 'colon-key', 'a': {'b': 'nested'}, 'path': '/srv/www', 'Mixed': 'CaSe',
+                'nested': {'list': [['in', 'ner'], {'k': 'v'}]}, 'uni': 'Ünï'}
+        targets = [
+            'os:Debian', 'os:debian', 'os:DEB*', 'os:*', 'os:', 'os', ':Debian', '*:Debian', '*:kvm', '*:web',
+            '*:East-1', '*:ann', '*:*', 'os:deb?an', 'os:debia[nm]', 'os:[!x]ebian', 'osmajorrelease:12',
+            'osmajorrelease:1*', 'osmajorrelease:1[0-9]', 'enabled:true', 'enabled:True', 'enabled:1',
+            'nothing:none', 'nothing:None', 'nothing:*', 'load:0.5', 'load:0*', 'load:x', 'empty:*', 'empty:x',
+            'emptylist:*', 'roles:web', 'roles:edge', 'roles:7', 'roles:true', 'roles:w*', 'roles:x', 'roles:0',
+            'roles:0:web', 'roles:0_0:web', 'roles:1:edge', 'roles:-1:true', 'roles:9:web', 'users:name:ann', 'users:name:bob',
+            'users:ann', 'users:name', 'users:0:name:ann', 'users:1:name:bob', 'users:-1:name:bob',
+            'users:uid:1000', 'users:*', 'users:x', 'users:2:name:x', 'meta:dc:name:east-1', 'meta:dc:name:east*',
+            'meta:dc:*', 'meta:dc', 'meta:dc:name', 'meta:dc:rack:r1:a', 'meta:dc:rack:r1*', 'meta:tags:x',
+            'meta:tags:1:y', 'meta:*:name:east-1', 'meta:*:x', 'meta:x', 'a:b:colon-key', 'a:b:nested', 'a:b:*',
+            'a:b', 'path:/srv/*', 'mixed:case', 'Mixed:case', 'Mixed:CASE', 'nested:list:in', 'nested:list:k:v',
+            'nested:list:0:in', 'nested:list:1:k:v', 'nested:list:*', 'nested:list:x', 'uni:ünï', 'uni:*',
+            'os:deb.*', 'os:^deb', 'os:ian', 'os:.*ian$', 'os:D.B', 'roles:w.b', 'osmajorrelease:1[0-9]$',
+            'os:(', 'os:\\Debian', 'users:name:a.n', 'meta:dc:name:east-[0-9]', 'os|debian', 'meta|dc|name|east-1',
+            'meta|dc:name|east-1', 'a:b|nested', 'x:y', '']
+        out = []
+        for t in targets:
+            for d in (':', '|'):
+                if d == '|' and '|' not in t:
+                    continue
+                for mode, kw in (('glob', {}), ('pcre', {'regex_match': True}), ('exact', {'exact_match': True})):
+                    out.append([t, d, mode, bool(salt.utils.data.subdict_match(data, t, delimiter=d, **kw))])
+        print('{"data": ' + json.dumps(data) + ',\n "cases": [\n' + ',\n'.join('  ' + json.dumps(c) for c in out) + '\n]}')
         sys.exit()
     if sys.argv[2:] == ['pillar']:
         import ipaddress, salt.config, salt.loader, salt.pillar, salt.state, salt.template, salt.utils.templates

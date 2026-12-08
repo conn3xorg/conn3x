@@ -1,0 +1,2 @@
+sec-pkg:
+  pkg.installed: []

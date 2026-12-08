@@ -1,0 +1,2 @@
+site-pkg:
+  pkg.installed: []

@@ -312,8 +312,18 @@ func TestConvertSalt(t *testing.T) {
 	top := "../../internal/conn3x/convert/salt/testdata/top"
 	out.Reset()
 	errOut.Reset()
-	if code := runConvertSalt(top, "", filepath.Join(top, "roster"), "", "", &out, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Converted all 29 states.\n") || !strings.Contains(out.String(), `circuit "common_mon"`) {
+	if code := runConvertSalt(top, "", filepath.Join(top, "roster"), "", "", &out, &errOut); code != 3 || !strings.Contains(errOut.String(), "targets by grain, which converts only with -grains") {
+		t.Errorf("top.sls without -grains: exited %d: %s", code, errOut.String())
+	}
+	// With -grains and -pillar, grain and pillar targets are matched too.
+	out.Reset()
+	errOut.Reset()
+	if code := runConvertSaltGrains(top, "", filepath.Join(top, "roster"), filepath.Join(top, "pillar"), "", filepath.Join(top, "grains.json"), "", &out, &errOut); code != 0 || !strings.Contains(errOut.String(), "\nConverted all 64 states.\n") || !strings.Contains(out.String(), `circuit "common_mon_family"`) || strings.Contains(out.String()+errOut.String(), "s3cr") {
 		t.Errorf("top.sls: exited %d: %s", code, errOut.String())
+	}
+	errOut.Reset()
+	if code := runConvertSaltGrains(top, "", "", "", "", "g.json", "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "-grains needs -roster") {
+		t.Errorf("-grains without -roster: exited %d: %s", code, errOut.String())
 	}
 	// With -pillar, each minion's pillar is written beside the circuit.
 	pil := "../../internal/conn3x/convert/salt/testdata/pillar"

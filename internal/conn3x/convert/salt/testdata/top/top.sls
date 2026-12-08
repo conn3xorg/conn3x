@@ -29,3 +29,37 @@ base:
     - mon
   'nomatch*':
     - common
+  # Grain and pillar targets, matched with grains.json and the pillar
+  # pillar/ compiles for each minion.
+  'os_family:Debian':
+    - match: grain
+    - family
+  'G@os:rocky and not G@osmajorrelease:10':
+    - rocky
+  'G@meta:dc:name:east-*':
+    - east
+  'G@roles:web or P@os:(alma|fed).*':
+    - role
+  'G|@meta|dc|name|west-2':
+    - west
+  'roles:name:edge':
+    - match: grain
+    - edgerole
+  'app:tier:frontend':
+    - match: pillar_exact
+    - exact
+  'app:tier:back*':
+    - match: pillar_exact
+    - exact
+  'os:r.cky':
+    - match: grain_pcre
+    - pcre
+  'I@app:tier:front* and not web2':
+    - front
+  'J@app:port:80[0-9]0':
+    - port
+  'site:dc:east':
+    - match: pillar
+    - site
+  'I@db:password:s3cr*':
+    - sec
