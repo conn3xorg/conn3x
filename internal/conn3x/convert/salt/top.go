@@ -717,7 +717,11 @@ func (tp *top) write() (convert.Result, error) {
 		}
 		f := hclwrite.NewEmptyFile()
 		f.Body().AppendNewline()
-		convert.Comment(f.Body(), fmt.Sprintf("The Salt states %s, in that order, which top.sls gives %s.", strings.Join(g.sls, ", "), title))
+		what := "The SLS file " + g.sls[0]
+		if len(g.sls) > 1 {
+			what = "The SLS files " + listed(g.sls...) + ", in that order"
+		}
+		convert.Comment(f.Body(), fmt.Sprintf("%s, which top.sls gives %s.", what, title))
 		t.circuit(f.Body(), g.name, o, chunks)
 		circuits = append(circuits, f.Bytes()...)
 		tp.res.Converted += t.res.Converted

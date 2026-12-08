@@ -203,7 +203,7 @@ func TestConvertTop(t *testing.T) {
     private_key_file = var.ssh_private_key_file
     become           = true
   }`,
-		"# The Salt states common, mon, in that order, which top.sls gives mon1 and mon22.",
+		"# The SLS files common and mon, in that order, which top.sls gives mon1 and mon22.",
 		"# TODO(convert): minion lonely (testdata/top/roster line 30) isn't in any circuit",
 		`# TODO(convert): target nomatch* (top.sls line 30) matches no minion in the roster.`,
 		`# TODO(convert): target 10.1.0.0/16 (top.sls line 16) is matched on each minion's roster host only`,
