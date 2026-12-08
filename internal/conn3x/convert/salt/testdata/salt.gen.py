@@ -41,10 +41,10 @@
 # writes jinja.salt.json on Debian, salt-fixtures-rpm jinja-rpm.salt.json
 # on Rocky Linux:
 #   python -I salt.gen.py SALT_CALL jinja > jinja.salt.json
-# With watch, on Debian, as root, it puts three logging sysvinit services
-# in /etc/init.d, then applies watch.written seven times, changing the
-# host before each as TestConvertSaltWatch does its own, and writes each
-# apply's service log and its states in the order Salt ran them, as [ID,
+# With watch, on Debian without systemd installed, as root, it puts three
+# logging sysvinit services in /etc/init.d, then applies watch.written
+# seven times, changing the host before each as TestConvertSaltWatch
+# does its own, and writes each apply's service log and its states in the order Salt ran them, as [ID,
 # whether it ran, whether it changed anything, whether Salt called
 # mod_watch], for TestWatchMatchesSalt:
 #   python -I salt.gen.py SALT_CALL watch > watch.salt.json

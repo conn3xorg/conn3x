@@ -203,8 +203,12 @@ jobs:
           diff -u written.salt.json /tmp/written.salt.json
           /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call user > /tmp/user.salt.json
           diff -u user.salt.json /tmp/user.salt.json
+          # Before cron, whose install brings in systemd: with systemd there but
+          # not running, service.running does nothing ("OFFLINE mode").
+          /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call watch > /tmp/watch.salt.json
+          diff -u watch.salt.json /tmp/watch.salt.json
           apt-get update -qq && apt-get install -y -qq cron > /dev/null
-          for m in cron pkgrepo git requisites jinja watch; do
+          for m in cron pkgrepo git requisites jinja; do
             /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call $m > /tmp/$m.salt.json
             diff -u $m.salt.json /tmp/$m.salt.json
           done
