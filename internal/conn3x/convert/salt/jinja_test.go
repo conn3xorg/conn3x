@@ -269,7 +269,7 @@ func TestConvertJinjaReview(t *testing.T) {
 // for review.
 func TestTemplateJinjaReview(t *testing.T) {
 	for name, tc := range map[string]struct{ tmpl, args, want string }{
-		"pillar":       {"{{ pillar['a'] }}", "", "a template that reads pillar (pillar['a'], t.j2 line 1), which becomes host data in a later version of the converter"},
+		"pillar":       {"{{ pillar['a'] }}", "", "a template that prints pillar ({{ pillar['a'] }}), which converts only from top.sls with -roster and -pillar (t.j2 line 1)"},
 		"salt call":    {"{{ salt['cmd.run']('id') }}", "", "a template that calls a Salt function (salt['cmd.run']('id'), t.j2 line 1), which the converter can't run"},
 		"other grain":  {"{{ grains['os'] }}", "", "a template that prints the grain os (t.j2 line 1), which conn3x_host has no exact match for"},
 		"not set":      {"{{ name }}", "", "a template that refers to \"name\" (t.j2 line 1), which neither context nor defaults sets"},

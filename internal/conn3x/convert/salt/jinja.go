@@ -129,8 +129,10 @@ func (b branch) cond() string {
 // trim_blocks and lstrip_blocks off, so what it gives YAML is text with
 // the tags taken out and only the branches whose tests hold. It returns
 // that text with every branch, the condition each line is under, by line
-// from 1, and each tag's keyword, by line.
-func slsIfs(text string) (string, map[int]string, map[int]string, string) {
+// from 1, and each tag's keyword, by line. A print prints takes, giving
+// what to put in its place, is replaced before that; one it gives "" for
+// is Jinja the converter doesn't read.
+func slsIfs(text string, prints func(expr string) string) (string, map[int]string, map[int]string, string) {
 	if strings.HasPrefix(text, "#jinja2:") {
 		return "", nil, nil, "changes Jinja's settings in a #jinja2: line, which the converter doesn't read"
 	}
@@ -144,6 +146,15 @@ func slsIfs(text string) (string, map[int]string, map[int]string, string) {
 			under[j] = b.cond()
 		}
 		conds[n] = and(under...)
+		l = jinjaTag.ReplaceAllStringFunc(l, func(tok string) string {
+			if strings.HasPrefix(tok, "{{") && strings.HasSuffix(tok, "}}") {
+				if ph := prints(strings.TrimSpace(tok[2 : len(tok)-2])); ph != "" {
+					return ph
+				}
+			}
+			return tok
+		})
+		lines[i] = l
 		tok := jinjaTag.FindString(l)
 		if tok == "" && !strings.Contains(l, "{%") && !strings.Contains(l, "{{") && !strings.Contains(l, "{#") {
 			continue
@@ -216,6 +227,7 @@ func wrapsWhole(text string, tags map[int]string, top *yaml.Node) string {
 // state's context over its defaults, grains, pillar, the salt functions
 // and opts.
 type saltTmpl struct {
+	t         *tree
 	path, src string
 	ctx       map[string]*yaml.Node
 	vars      map[string]string // what the step passes, by name, as HCL
@@ -237,6 +249,9 @@ func (s *saltTmpl) pass(name, expr string, at string) string {
 func (s *saltTmpl) Print(expr string, start int) (j2.Node[struct{}], string) {
 	at := s.at(start)
 	_, grainsSet := s.ctx["grains"]
+	_, pillarSet := s.ctx["pillar"]
+	_, saltSet := s.ctx["salt"]
+	pillarSet = pillarSet || saltSet && strings.HasPrefix(expr, "salt")
 	switch g := grainName(expr); {
 	case identifier.MatchString(expr):
 		v, set := s.ctx[expr]
@@ -256,8 +271,20 @@ func (s *saltTmpl) Print(expr string, start int) (j2.Node[struct{}], string) {
 		return j2.Node[struct{}]{Print: "grains_os_family"}, s.pass("grains_os_family", hostFacts+`.os_family == "redhat" ? "RedHat" : "Debian"`, at)
 	case g != "" && !grainsSet:
 		return j2.Node[struct{}]{}, fmt.Sprintf("prints the grain %s (%s), which conn3x_host has no exact match for", g, at)
+	case readRef(expr) != nil && !pillarSet:
+		hcl, why := s.t.pillarValue(readRef(expr), nfc)
+		if why != "" {
+			return j2.Node[struct{}]{}, fmt.Sprintf("%s (%s)", why, at)
+		}
+		name := "pillar_" + strconv.Itoa(len(s.vars))
+		for _, have := range slices.Sorted(maps.Keys(s.vars)) {
+			if s.vars[have] == hcl && strings.HasPrefix(have, "pillar_") {
+				name = have
+			}
+		}
+		return j2.Node[struct{}]{Print: name}, s.pass(name, hcl, at)
 	case strings.HasPrefix(expr, "pillar"):
-		return j2.Node[struct{}]{}, fmt.Sprintf("reads pillar (%s, %s), which becomes host data in a later version of the converter", expr, at)
+		return j2.Node[struct{}]{}, fmt.Sprintf("reads pillar (%s, %s) other than as pillar['a'], pillar.get('a') or salt['pillar.get']('a:b'), with a text default", expr, at)
 	case strings.HasPrefix(expr, "salt[") || strings.HasPrefix(expr, "salt."):
 		return j2.Node[struct{}]{}, fmt.Sprintf("calls a Salt function (%s, %s), which the converter can't run", expr, at)
 	}
@@ -337,7 +364,7 @@ func (t *tree) templateState(d *decl, s *step) string {
 	case strings.HasPrefix(text, "#jinja2:"):
 		return fmt.Sprintf("renders %s, which changes Jinja's settings in a #jinja2: line", sv)
 	}
-	h := &saltTmpl{path: rel, src: strings.TrimSuffix(text, "\n"), ctx: ctx, vars: map[string]string{}}
+	h := &saltTmpl{t: t, path: rel, src: strings.TrimSuffix(text, "\n"), ctx: ctx, vars: map[string]string{}}
 	nodes, why := j2.Parse(rel, h.src, saltJinja, h)
 	if why != "" {
 		return fmt.Sprintf("renders %s, a template that %s", sv, why)

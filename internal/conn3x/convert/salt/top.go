@@ -56,21 +56,24 @@ type top struct {
 	entries     []*entry
 	minions     []*minion // nil without a roster
 	groups      []*group
+	pillar      *pillars // nil without -pillar
 }
 
 // ConvertTop converts the highstate dir/top.sls gives: one circuit for each
 // distinct list of SLS files, in the order Salt runs them. With a salt-ssh
 // roster, each circuit runs on the minions top.sls gives exactly that list;
-// without one ("" for roster), on hosts left to a variable.
-func ConvertTop(dir, roster string) (convert.Result, error) {
-	tp, err := readTop(dir, roster)
+// without one ("" for roster), on hosts left to a variable. With a pillar
+// tree too (pillar, "" for none), each minion's pillar is written as host
+// data, and states read it from there.
+func ConvertTop(dir, roster, pillar string) (convert.Result, error) {
+	tp, err := readTop(dir, roster, pillar)
 	if err != nil {
 		return convert.Result{}, err
 	}
 	return tp.write()
 }
 
-func readTop(dir, roster string) (*top, error) {
+func readTop(dir, roster, pillar string) (*top, error) {
 	tp := &top{dir: dir, roster: roster, res: convert.Result{Unit: "state", NotesOnce: true}}
 	doc, err := readYAML(filepath.Join(dir, "top.sls"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -98,6 +101,14 @@ func readTop(dir, roster string) (*top, error) {
 		}
 	}
 	tp.resolve()
+	if pillar != "" {
+		if roster == "" {
+			return nil, errors.New("-pillar needs -roster: Salt compiles pillar for each minion, and the roster names them")
+		}
+		if err := tp.readPillar(pillar); err != nil {
+			return nil, err
+		}
+	}
 	return tp, nil
 }
 
@@ -677,11 +688,21 @@ func (tp *top) write() (convert.Result, error) {
 			tp.add(false, "minion "+m.id, tp.roster, m.line, "isn't in any circuit: no target in top.sls that converts matches it")
 		}
 	}
+	if err := tp.writePillar(); err != nil {
+		return convert.Result{}, err
+	}
 	var circuits []byte
 	var vars []string
 	needs := map[string]bool{}
 	for _, g := range tp.groups {
-		t := loadAll(tp.dir, g.sls, g.name+"_facts")
+		pv := &pillarView{}
+		if tp.pillar != nil {
+			pv.of = tp.pillar.of
+		}
+		for _, m := range g.minions {
+			pv.hosts = append(pv.hosts, m.id)
+		}
+		t := loadAll(tp.dir, g.sls, g.name+"_facts", pv)
 		var o on
 		var title string
 		if g.minions == nil {

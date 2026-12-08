@@ -208,7 +208,7 @@ jobs:
           /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call watch > /tmp/watch.salt.json
           diff -u watch.salt.json /tmp/watch.salt.json
           apt-get update -qq && apt-get install -y -qq cron > /dev/null
-          for m in cron pkgrepo git requisites jinja top; do
+          for m in cron pkgrepo git requisites jinja top pillar; do
             /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call $m > /tmp/$m.salt.json
             diff -u $m.salt.json /tmp/$m.salt.json
           done

@@ -54,6 +54,13 @@
 # gives it (top_matches) and the states it would run, in order, as [ID,
 # SLS, module.function] (compile_low_chunks), for TestTopMatchesSalt:
 #   python -I salt.gen.py SALT_CALL top > top.salt.json
+# With pillar, it reads pillar/roster the same way, and for each minion in
+# it compiles the pillar Salt's own Pillar gives it from pillar/pillar
+# (compile_pillar, the master config's defaults), then, with that pillar,
+# the name of each state pillar/states/top.sls gives it, by ID
+# (compile_low_chunks), and the text Salt's Jinja renders app.conf.j2 to,
+# for TestPillarMatchesSalt:
+#   python -I salt.gen.py SALT_CALL pillar > pillar.salt.json
 import glob, grp, hashlib, json, os, platform, pwd, shutil, stat, subprocess, sys, tempfile
 
 WRITTEN = '/tmp/conn3x-salt-written'
@@ -204,6 +211,35 @@ with tempfile.TemporaryDirectory() as tmp:
             out[mid] = {'sls': matches.get('base', []), 'states': [[c['__id__'], c['__sls__'], c['state'] + '.' + c['fun']] for c in chunks]}
         print('{\n' + ',\n'.join(f' {json.dumps(k)}: {{"sls": {json.dumps(v["sls"])},\n  "states": {json.dumps(v["states"])}}}'
                                  for k, v in sorted(out.items())) + '\n}')
+        sys.exit()
+    if sys.argv[2:] == ['pillar']:
+        import ipaddress, salt.config, salt.loader, salt.pillar, salt.state, salt.template, salt.utils.templates
+        fix = os.path.join(os.path.dirname(tree), 'pillar')
+        opts = salt.config.minion_config(os.path.join(cfg, 'minion'))
+        roster = salt.template.compile_template(os.path.join(fix, 'roster'), salt.loader.render(opts, {}), opts['renderer'],
+                                                opts['renderer_blacklist'], opts['renderer_whitelist'])
+        for mid, data in roster.items():
+            mid = str(mid)
+            host = data if isinstance(data, str) else data.get('host', mid)
+            ip = ipaddress.ip_address(host)
+            grains = {f'ipv{ip.version}': [str(ip)]}
+            o = salt.config.minion_config(os.path.join(cfg, 'minion'))
+            o.update(id=mid, grains=grains, file_roots={'base': [os.path.join(fix, 'states')]},
+                     pillar_roots={'base': [os.path.join(fix, 'pillar')]})
+            pillar = salt.pillar.Pillar(o, grains, mid, 'base').compile_pillar()
+            if '_errors' in pillar:
+                sys.exit(f'{mid}: {pillar["_errors"]}')
+            o['pillar'] = pillar
+            hs = salt.state.HighState(o, initial_pillar=pillar)
+            chunks = hs.compile_low_chunks()
+            if not all(isinstance(c, dict) for c in chunks):
+                sys.exit(f'{mid}: {chunks}')
+            r = salt.utils.templates.JINJA(os.path.join(fix, 'states', 'app.conf.j2'), to_str=True, salt=hs.state.functions,
+                                           pillar=pillar, grains=grains, opts=o, saltenv='base', sls='app')
+            if not r['result']:
+                sys.exit(f'{mid}: {r["data"]}')
+            out[mid] = {'pillar': pillar, 'names': {c['__id__']: c['name'] for c in chunks}, 'app.conf': r['data']}
+        print(json.dumps(out, indent=1, sort_keys=True))
         sys.exit()
     if sys.argv[2:] == ['jinja']:
         base = '/tmp/conn3x-salt-jinja'

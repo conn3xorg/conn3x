@@ -1,0 +1,161 @@
+{
+ "db1": {
+  "app.conf": "name=demo\nowner=common\ncolon=colonkey\nrole=db\n",
+  "names": {
+   "app_conf": "/etc/app.conf",
+   "app_group": "colonkey",
+   "app_pkg": "postgresql",
+   "app_user": "common"
+  },
+  "pillar": {
+   "app": {
+    "name": "demo",
+    "nested": "flat",
+    "owner": "common",
+    "port": 8080,
+    "tags": []
+   },
+   "app:name": "colonkey",
+   "base_set": "base",
+   "db": {
+    "api_token": "tok-db1",
+    "backup": null,
+    "name": "main",
+    "primary": true,
+    "ratio": 0.5,
+    "replicas": 2
+   },
+   "pkg_name": "postgresql",
+   "pkgs": {
+    "extra": true
+   },
+   "role": "db",
+   "users": {
+    "alice": {
+     "shell": "/bin/bash"
+    },
+    "bob": {
+     "shell": "/bin/sh"
+    }
+   }
+  }
+ },
+ "mon1": {
+  "app.conf": "name=demo\nowner=common\ncolon=colonkey\nrole=none\n",
+  "names": {
+   "app_conf": "/etc/app.conf",
+   "app_group": "colonkey",
+   "app_pkg": "vim",
+   "app_user": "common"
+  },
+  "pillar": {
+   "app": {
+    "name": "demo",
+    "nested": {
+     "a": "common",
+     "b": "common"
+    },
+    "owner": "common",
+    "port": 8080,
+    "tags": [
+     "base"
+    ]
+   },
+   "app:name": "colonkey",
+   "base_set": "base",
+   "monitor": true,
+   "pkgs": [
+    "curl"
+   ],
+   "users": {
+    "alice": {
+     "shell": "/bin/bash"
+    },
+    "bob": {
+     "shell": "/bin/sh"
+    }
+   }
+  }
+ },
+ "web1": {
+  "app.conf": "name=demo\nowner=common\ncolon=colonkey\nrole=web\n",
+  "names": {
+   "app_conf": "/etc/app.conf",
+   "app_group": "colonkey",
+   "app_pkg": "apache2",
+   "app_user": "common"
+  },
+  "pillar": {
+   "app": {
+    "db_password": "hunter2-web1",
+    "name": "demo",
+    "nested": {
+     "a": "common",
+     "b": "web",
+     "c": "web1"
+    },
+    "owner": "common",
+    "port": 80,
+    "tags": [
+     "web"
+    ]
+   },
+   "app:name": "colonkey",
+   "base_set": "base",
+   "pkg_name": "apache2",
+   "pkgs": [
+    "curl"
+   ],
+   "role": "web",
+   "users": {
+    "alice": {
+     "shell": "/bin/zsh"
+    },
+    "bob": {
+     "shell": "/bin/sh"
+    },
+    "carol": {
+     "shell": "/bin/sh"
+    }
+   }
+  }
+ },
+ "web2": {
+  "app.conf": "name=demo\nowner=common\ncolon=colonkey\nrole=web\n",
+  "names": {
+   "app_conf": "/etc/app.conf",
+   "app_group": "colonkey",
+   "app_pkg": "nginx",
+   "app_user": "common"
+  },
+  "pillar": {
+   "app": {
+    "name": "demo",
+    "nested": "flat",
+    "owner": "common",
+    "port": 80,
+    "tags": [
+     "web"
+    ]
+   },
+   "app:name": "colonkey",
+   "base_set": "base",
+   "pkg_name": "nginx",
+   "pkgs": {
+    "extra": true
+   },
+   "role": "web",
+   "users": {
+    "alice": {
+     "shell": "/bin/zsh"
+    },
+    "bob": {
+     "shell": "/bin/sh"
+    },
+    "carol": {
+     "shell": "/bin/sh"
+    }
+   }
+  }
+ }
+}

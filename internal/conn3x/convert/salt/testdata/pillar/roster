@@ -1,0 +1,18 @@
+# A salt-ssh roster for the pillar fixtures. Hosts are IP literals, which
+# is what an ipcidr target needs.
+web1:
+  host: 10.1.0.11
+  user: deploy
+  sudo: True
+web2:
+  host: 10.1.0.12
+  user: deploy
+  sudo: True
+db1:
+  host: 10.2.0.1
+  user: deploy
+  sudo: True
+mon1:
+  host: 10.3.0.1
+  user: deploy
+  sudo: True

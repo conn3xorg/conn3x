@@ -84,6 +84,8 @@ type tree struct {
 	tmpls     map[string][]byte   // the templates template steps read, by path
 	fromIn    map[*yaml.Node]bool // the listen entries a listen_in made
 	facts     string              // the name of the conn3x_host data source
+	pv        *pillarView         // the minions and pillar the states read; nil with -sls
+	refs      map[string]*pref    // the pillar prints, by the placeholder YAML reads
 }
 
 // factsIn points the facts expressions in s at the tree's data source.
@@ -127,15 +129,15 @@ func load(dir, sls string) (*tree, error) {
 	if _, _, err := find(dir, sls); err != nil {
 		return nil, err
 	}
-	return loadAll(dir, []string{sls}, "facts"), nil
+	return loadAll(dir, []string{sls}, "facts", nil), nil
 }
 
 // loadAll renders the SLS files in order, as Salt's render_highstate does
 // a minion's top file matches: one already rendered, as an include or
 // earlier in the list, is skipped. facts names the conn3x_host data source
-// the steps read facts from.
-func loadAll(dir string, slss []string, facts string) *tree {
-	t := &tree{dir: dir, byID: map[string]*ident{}, rendered: map[string]bool{}, cronFiles: map[string]bool{}, tmpls: map[string][]byte{}, iorder: 10000, res: convert.Result{Unit: "state", NotesOnce: true}, facts: facts}
+// the steps read facts from, and pv the pillar they read, nil for none.
+func loadAll(dir string, slss []string, facts string, pv *pillarView) *tree {
+	t := &tree{dir: dir, byID: map[string]*ident{}, rendered: map[string]bool{}, cronFiles: map[string]bool{}, tmpls: map[string][]byte{}, iorder: 10000, res: convert.Result{Unit: "state", NotesOnce: true}, facts: facts, pv: pv}
 	for _, sls := range slss {
 		t.high = append(t.high, t.render(sls)...)
 	}
@@ -165,6 +167,7 @@ func find(dir, sls string) (string, []byte, error) {
 }
 
 func (t *tree) fileIssue(task, file string, line int, reason string) {
+	reason = t.unmask(reason)
 	t.res.Review = append(t.res.Review, convert.Issue{Task: task, File: file, Line: line, Reason: reason})
 	where := file
 	if line > 0 {
@@ -197,11 +200,14 @@ func (t *tree) render(sls string) []*ident {
 	}
 	var conds, tags map[int]string
 	if strings.Contains(text, "{%") || strings.Contains(text, "{{") || strings.Contains(text, "{#") {
-		if strings.HasPrefix(first, "#!") {
+		switch {
+		case strings.HasPrefix(first, "#!"):
 			return whole("starts with the renderer line " + strings.TrimSpace(first) + ", so Salt doesn't render its Jinja")
+		case strings.Contains(text, maskPrefix):
+			return whole("has the text " + maskPrefix + ", which the converter uses for itself")
 		}
 		var why string
-		if text, conds, tags, why = slsIfs(text); why != "" {
+		if text, conds, tags, why = slsIfs(text, t.pillarPrint); why != "" {
 			return whole(why)
 		}
 		for l, c := range conds {
@@ -221,6 +227,9 @@ func (t *tree) render(sls string) []*ident {
 	}
 	if top.Kind != yaml.MappingNode {
 		return whole("isn't a mapping of IDs")
+	}
+	if why := t.settlePillar(text, top); why != "" {
+		return whole(why)
 	}
 	if tags != nil {
 		if why := wrapsWhole(text, tags, top); why != "" {
@@ -1312,7 +1321,7 @@ func (t *tree) circuit(body *hclwrite.Body, name string, o on, chunks []*chunk) 
 
 	for _, d := range decls {
 		o := outs[d]
-		s, why := o.s, o.why
+		s, why := o.s, t.unmask(o.why)
 		task := fmt.Sprintf("%s (%s.%s)", d.id, d.mod, d.fun)
 		cb.AppendNewline()
 		if why != "" {
@@ -1365,7 +1374,7 @@ func (t *tree) circuit(body *hclwrite.Body, name string, o on, chunks []*chunk) 
 					if v == "" {
 						bb.SetAttributeRaw(a[0].(string), ident1("item.value"))
 					} else {
-						bb.SetAttributeValue(a[0].(string), cty.StringVal(v))
+						bb.SetAttributeRaw(a[0].(string), t.valueTokens(v))
 					}
 				}
 			}
@@ -1395,7 +1404,7 @@ func (t *tree) circuit(body *hclwrite.Body, name string, o on, chunks []*chunk) 
 			hb.SetAttributeRaw("when", ident1(d.when))
 		}
 		sb := hb.AppendNewBlock("service", nil).Body()
-		sb.SetAttributeValue("name", cty.StringVal(outs[d].s.attrs[0][1].(string)))
+		sb.SetAttributeRaw("name", t.valueTokens(outs[d].s.attrs[0][1].(string)))
 		sb.SetAttributeValue("action", cty.StringVal(map[bool]string{true: "reload", false: "restart"}[reloads(d)]))
 	}
 }
@@ -1430,6 +1439,7 @@ func (t *tree) blocks(chunks []*chunk) ([]*decl, map[*decl]*block, []*decl) {
 		}
 		o := &block{kind: "step", watched: map[*decl]bool{}}
 		o.s, o.why = t.convertDecl(d)
+		o.why = t.pillarStep(d, &o.s, o.why)
 		onfail := d.get("onfail") != nil || d.get("onfail_any") != nil
 		switch {
 		case d.get("prereq") != nil && onfail:

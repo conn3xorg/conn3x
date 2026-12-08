@@ -1,0 +1,4 @@
+name={{ pillar['app']['name'] }}
+owner={{ salt['pillar.get']('app:owner') }}
+colon={{ pillar.get('app:name') }}
+role={{ salt['pillar.get']('role', 'none') }}

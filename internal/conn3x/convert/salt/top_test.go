@@ -30,7 +30,7 @@ func TestTopMatchesSalt(t *testing.T) {
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	tp, err := readTop(topFixtures, filepath.Join(topFixtures, "roster"))
+	tp, err := readTop(topFixtures, filepath.Join(topFixtures, "roster"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestTopMatchesSalt(t *testing.T) {
 		if !slices.Equal(g.sls, sls) {
 			t.Errorf("%s: converter's SLS files %q, Salt's %q", id, g.sls, sls)
 		}
-		chunks, err := loadAll(topFixtures, g.sls, "facts").compile()
+		chunks, err := loadAll(topFixtures, g.sls, "facts", nil).compile()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +163,7 @@ func writeTree(t *testing.T, files map[string]string) string {
 }
 
 func TestConvertTop(t *testing.T) {
-	res, err := ConvertTop(topFixtures, filepath.Join(topFixtures, "roster"))
+	res, err := ConvertTop(topFixtures, filepath.Join(topFixtures, "roster"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ web2:
   priv_passwd: hunter3-secret
 `,
 	})
-	res, err := ConvertTop(dir, filepath.Join(dir, "roster"))
+	res, err := ConvertTop(dir, filepath.Join(dir, "roster"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestConvertTopNoRoster(t *testing.T) {
 		"app.sls":   "curl:\n  pkg.installed: []\n",
 		"other.sls": "jq:\n  pkg.installed: []\n",
 	})
-	res, err := ConvertTop(dir, "")
+	res, err := ConvertTop(dir, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestConvertTopErrors(t *testing.T) {
 		if files != "" {
 			m["top.sls"] = files
 		}
-		if _, err := ConvertTop(writeTree(t, m), ""); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := ConvertTop(writeTree(t, m), "", ""); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", files, err, want)
 		}
 	}
@@ -357,7 +357,7 @@ func TestConvertTopFacts(t *testing.T) {
 		"app.sls": "jq:\n  pkg.installed: []\n",
 		"roster":  "web1:\n  host: 10.0.0.1\n  user: root\n  port: 2222\ndb1: 10.0.0.2\n",
 	})
-	res, err := ConvertTop(dir, filepath.Join(dir, "roster"))
+	res, err := ConvertTop(dir, filepath.Join(dir, "roster"), "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -54,7 +54,7 @@ Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 		}
 		return runConvert(playbook, inventory, out, hostModules, stdout, os.Stderr)
 	}
-	var stateDir, sls, roster, saltOut string
+	var stateDir, sls, roster, pillarDir, saltOut string
 	sal := command.Command{
 		Name:  "salt",
 		Short: "Convert Salt states into circuits",
@@ -68,17 +68,24 @@ watch and listen on a service.running state become a handler that restarts the s
 
 Jinja in an SLS converts only as {% if %}, {% elif %} and {% else %} around whole states, each tag on its own line, testing grains['os_family'] against RedHat or Debian, grains['os'] against Debian, Ubuntu, Rocky, AlmaLinux or Fedora, or grains['osmajorrelease'] against a number: each of those states' steps gets a when on the host's facts, read with a conn3x_host data source. Any other Jinja leaves the whole file for review.
 
-A file a state copies from the state tree, with a salt:// source, is read with file() from files/ beside the circuit. -out writes it there, at its path in the tree. A file.managed with template: jinja and a salt:// source becomes a template step, its template rewritten in templatefile syntax under templates/, when it uses only text, values from the state's context and defaults, grains['os_family'], {% if %} on a grain as above, and Jinja's comments and whitespace control. pillar and salt[...] calls stay for review. A file already there with other content is never replaced.
+-pillar, with -roster, names the pillar_roots directory, such as /srv/pillar, with its own top.sls. The converter compiles each roster minion's pillar as Salt does with the master config's defaults: the pillar top file's base targets matched as top.sls's are, each SLS's include merged first and its own keys over them, and each matched SLS merged over the ones before it, mappings key by key, all the way down, and anything else, lists too, replaced. It writes each minion's pillar to pillar/hosts/MINION.yaml beside the circuit, with a hierarchy.yaml, as host data. A pillar SLS with Jinja or another renderer, an include with defaults or key, or a relative one, and a target the roster can't settle leave the pillar of each minion they touch unwritten, with a note. A key whose name looks like a secret, with password, passwd, passphrase, secret, token, credential or private in it, or key, pass or pwd as a word of it, as in ssh_key or apiKey, is never written, nor shown in a reason; put it in a SOPS-encrypted layer yourself.
+
+In an SLS, a YAML value that is only {{ pillar['a']['b'] }}, {{ pillar.get('k') }} or {{ salt['pillar.get']('a:b') }}, with or without a text default, becomes a host data reference on the step, provider::conn3x::hostdata(...).values["a"]["b"], when the value is text Salt reads back the same on every minion of the circuit. A minion without the key gets the default, through try(), as Salt gives it; pillar['a'] has none, so Salt fails to render the file there. pillar.get looks up k itself, colons and all; salt['pillar.get'] walks a:b. Any other print of pillar, a value that isn't text, a key that looks like a secret, or a minion whose pillar didn't convert leaves the whole file for review.
+
+A file a state copies from the state tree, with a salt:// source, is read with file() from files/ beside the circuit. -out writes it there, at its path in the tree. A file.managed with template: jinja and a salt:// source becomes a template step, its template rewritten in templatefile syntax under templates/, when it uses only text, values from the state's context and defaults, grains['os_family'], the pillar prints above, {% if %} on a grain as above, and Jinja's comments and whitespace control. Other salt[...] calls stay for review. A file already there with other content is never replaced.
 
 Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	}
 	// Optional to the parser so runConvertSalt can say what's missing.
 	sal.CommandLine.PositionalArg(&stateDir, "STATE_DIR", true)
-	sal.UsageOverride.Usage = "conn3x [global options] convert salt [-roster <FILE> | -sls <NAME>] [options] <STATE_DIR>"
+	sal.UsageOverride.Usage = "conn3x [global options] convert salt [-roster <FILE> [-pillar <DIR>] | -sls <NAME>] [options] <STATE_DIR>"
 	sal.CommandLine.StringVar(&sls, "sls", "", "The SLS to convert, as state.sls takes it, such as nginx or nginx.conf, instead of what top.sls gives.")
 	sal.CommandLine.StringVar(&roster, "roster", "", "A salt-ssh roster, such as /etc/salt/roster, to match top.sls's targets against and take each circuit's hosts and login from.")
-	sal.CommandLine.StringVar(&saltOut, "out", "", "Write the circuit to this file instead of standard output, and the files its states copy and render from the state tree to files/ and templates/ beside it.")
-	sal.Run = func(command.Meta) int { return runConvertSalt(stateDir, sls, roster, saltOut, stdout, os.Stderr) }
+	sal.CommandLine.StringVar(&pillarDir, "pillar", "", "A pillar_roots directory, such as /srv/pillar, with its own top.sls, to compile each roster minion's pillar from and write as host data. Needs -roster.")
+	sal.CommandLine.StringVar(&saltOut, "out", "", "Write the circuit to this file instead of standard output, the files its states copy and render from the state tree to files/ and templates/ beside it, and with -pillar each minion's pillar to pillar/.")
+	sal.Run = func(command.Meta) int {
+		return runConvertSalt(stateDir, sls, roster, pillarDir, saltOut, stdout, os.Stderr)
+	}
 	return command.Command{
 		Name:     "convert",
 		Short:    "Convert configuration from another tool into circuits",
@@ -88,7 +95,7 @@ Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	}
 }
 
-func runConvertSalt(dir, sls, roster, out string, stdout, stderr io.Writer) int {
+func runConvertSalt(dir, sls, roster, pillar, out string, stdout, stderr io.Writer) int {
 	switch {
 	case dir == "":
 		fmt.Fprintln(stderr, "Error: a state tree directory is required, as in: conn3x convert salt -roster /etc/salt/roster /srv/salt")
@@ -96,18 +103,21 @@ func runConvertSalt(dir, sls, roster, out string, stdout, stderr io.Writer) int 
 	case sls != "" && roster != "":
 		fmt.Fprintln(stderr, "Error: -sls doesn't take -roster: the roster's minions are matched against top.sls, so drop -sls to convert what top.sls gives them")
 		return 1
+	case pillar != "" && roster == "":
+		fmt.Fprintln(stderr, "Error: -pillar needs -roster: Salt compiles pillar for each minion, and the roster names them")
+		return 1
 	}
 	var res convert.Result
 	var err error
 	if sls == "" {
-		res, err = salt.ConvertTop(dir, roster)
+		res, err = salt.ConvertTop(dir, roster, pillar)
 	} else {
 		res, err = salt.Convert(dir, sls)
 	}
 	switch {
 	case err == nil && out == "":
 		if len(res.Files) > 0 {
-			fmt.Fprintf(stderr, "Warning: the circuit reads %d files its states copy or render from the state tree, from files/ and templates/ beside it; convert with -out to write them there.\n", len(res.Files))
+			fmt.Fprintf(stderr, "Warning: the circuit reads %d files its states copy or render from the state tree, or its pillar, from files/, templates/ and pillar/ beside it; convert with -out to write them there.\n", len(res.Files))
 		}
 		_, err = stdout.Write(res.HCL)
 	case err == nil:
