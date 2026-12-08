@@ -389,6 +389,32 @@
   ["group-text-gid", "group-text-gid", "group.present"],
   ["group-non-unique", "group-non-unique", "group.present"]
  ],
+ "review.watch": [
+  ["conf", "/etc/app.conf", "file.managed"],
+  ["full", "app1", "service.running"],
+  ["delayed", "app2", "service.running"],
+  ["enabled", "app3", "service.enabled"],
+  ["both", "app4", "service.running"],
+  ["listen-dead", "app5", "service.dead"],
+  ["listen-file", "/etc/other.conf", "file.managed"],
+  ["onchanges-pkg", "tool", "pkg.installed"],
+  ["unguarded", "/usr/local/bin/setup", "cmd.run"],
+  ["guarded-onchanges", "/usr/local/bin/migrate", "cmd.run"],
+  ["runas", "whoami", "cmd.run"],
+  ["shelled", "echo hi", "cmd.run"],
+  ["relative", "make", "cmd.run"],
+  ["func-guard", "/bin/true", "cmd.run"],
+  ["commented-guard", "/bin/true", "cmd.run"],
+  ["relative-cwd", "/bin/true", "cmd.run"],
+  ["numeric-env", "/bin/true", "cmd.run"],
+  ["watches-review", "app6", "service.running"],
+  ["reload-text", "app7", "service.running"],
+  ["names-svc", "app8", "service.running"],
+  ["names-svc", "app9", "service.running"],
+  ["sites", "/etc/s1", "file.managed"],
+  ["sites", "/etc/s2", "file.managed"],
+  ["each-site", "/bin/true", "cmd.run"]
+ ],
  "service.states": [
   ["sshd", "sshd", "service.running"],
   ["chronyd", "chronyd", "service.running"],
@@ -410,5 +436,33 @@
   ["c3xdave", "c3xdave", "user.present"],
   ["c3xeve", "c3xeve", "user.present"],
   ["c3xeve", "c3xfay", "user.present"]
+ ],
+ "watch.forms": [
+  ["x.conf", "/etc/x.conf", "file.managed"],
+  ["y.conf", "/etc/y.conf", "file.managed"],
+  ["tool", "tool", "pkg.installed"],
+  ["svc-x", "x", "service.running"],
+  ["svc-y", "y", "service.running"],
+  ["stopped", "old", "service.dead"],
+  ["init", "/usr/local/bin/init", "cmd.run"],
+  ["z.conf", "/etc/z.conf", "file.managed"],
+  ["notify", "/usr/local/bin/notify \"$LEVEL\"", "cmd.run"],
+  ["svc-z", "z", "service.running"]
+ ],
+ "watch.order": [
+  ["t", "/tmp/conn3x-salt-watch/t", "file.managed"],
+  ["a", "/tmp/conn3x-salt-watch/a", "file.managed"],
+  ["other", "/tmp/conn3x-salt-watch/other", "file.managed"],
+  ["b", "/tmp/conn3x-salt-watch/b", "file.managed"]
+ ],
+ "watch.written": [
+  ["a.conf", "/tmp/conn3x-salt-watch/a.conf", "file.managed"],
+  ["c3x-a", "c3x-a", "service.running"],
+  ["b.conf", "/tmp/conn3x-salt-watch/b.conf", "file.managed"],
+  ["c3x-b", "c3x-b", "service.running"],
+  ["c.conf", "/tmp/conn3x-salt-watch/c.conf", "file.managed"],
+  ["c3x-c", "c3x-c", "service.running"],
+  ["after", "echo after >> /tmp/conn3x-salt-watch/log", "cmd.run"],
+  ["guarded", "echo guarded >> log && touch made", "cmd.run"]
  ]
 }

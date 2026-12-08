@@ -79,9 +79,10 @@ type tree struct {
 	extends   []extension
 	excludes  []extension
 	res       convert.Result
-	head      []string          // comments on whole files and includes, for the top of the circuit
-	cronFiles map[string]bool   // the files in /etc/cron.d cron steps write
-	tmpls     map[string][]byte // the templates template steps read, by path
+	head      []string            // comments on whole files and includes, for the top of the circuit
+	cronFiles map[string]bool     // the files in /etc/cron.d cron steps write
+	tmpls     map[string][]byte   // the templates template steps read, by path
+	fromIn    map[*yaml.Node]bool // the listen entries a listen_in made
 }
 
 // Convert reads the states the SLS sls runs, from the state tree in dir,
@@ -372,13 +373,15 @@ var requisite = map[string]bool{}
 
 // weights are the requisites Salt orders by, with the weight its
 // RequisiteType gives each, in the order add_requisites reads them.
-// shortcut: Salt reads watch as require on a module with no mod_watch,
-// which only changes which dependents set a state's place when one has
-// several kinds; states with watch stay for review until watch converts.
 var weights = []struct {
 	key string
 	w   int
 }{{"require", 3}, {"require_any", 4}, {"watch", 7}, {"watch_any", 8}, {"prereq", 9}, {"onfail", 0}, {"onfail_any", 1}, {"onfail_all", 2}, {"onchanges", 5}, {"onchanges_any", 6}}
+
+// modWatch are the modules with a mod_watch in Salt 3008.6's salt/states.
+// On any other, _reconcile_watch_req in salt/state.py moves watch to
+// require and watch_any to require_any before Salt orders the states.
+var modWatch = set("at", "cmd", "etcd", "mount", "pkg", "service", "test")
 
 func init() {
 	for _, w := range weights {
@@ -495,6 +498,12 @@ func (t *tree) requisiteIn() {
 						a := &arg{key: rkey, from: id.id, val: &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{
 							{Kind: yaml.MappingNode, Content: []*yaml.Node{str(d.mod), str(id.id)}},
 						}}}
+						if rkey == "listen" {
+							if t.fromIn == nil {
+								t.fromIn = map[*yaml.Node]bool{}
+							}
+							t.fromIn[a.val.Content[0]] = true
+						}
 						if rkey == "use" {
 							// Every use counts, where a second plain argument replaces the first.
 							td.args = append(td.args, a)
@@ -775,11 +784,21 @@ func (t *tree) compile() ([]*chunk, error) {
 	var checks []int // the chunks prereq targets, by their check's place after them
 	for i, c := range chunks {
 		for _, w := range weights {
-			list := c.d.get(w.key)
-			if list == nil {
+			keys := []string{w.key}
+			switch {
+			case modWatch[c.d.mod]:
+			case w.key == "watch" || w.key == "watch_any":
 				continue
+			case w.key == "require" || w.key == "require_any":
+				keys = append(keys, "watch"+strings.TrimPrefix(w.key, "require"))
 			}
-			for _, n := range list.Content {
+			var items []*yaml.Node
+			for _, k := range keys {
+				if list := c.d.get(k); list != nil {
+					items = append(items, list.Content...)
+				}
+			}
+			for _, n := range items {
 				key, val := "id", n.Value
 				if n.Kind == yaml.MappingNode && len(n.Content) == 2 {
 					key, _, _ = strings.Cut(n.Content[0].Value, ".")
@@ -963,15 +982,11 @@ func boolOf(n *yaml.Node) (bool, bool) {
 	return b, err == nil
 }
 
-// later names, by requisite, what it becomes once the converter takes it.
-var later = map[string]string{
-	"watch": "a handler", "watch_in": "a handler", "listen": "a handler", "listen_in": "a handler",
-	"onchanges": "a trigger", "onchanges_in": "a trigger", "onchanges_any": "a trigger",
-}
-
 // settled are the arguments load and write have dealt with: prereq and
-// onfail make a prereq or rescue block, and use has been copied.
-var settled = set("name", "order", "require", "require_in", "prereq", "prereq_in", "onfail", "onfail_in", "onfail_any", "use", "use_in")
+// onfail make a prereq or rescue block, use has been copied, watch and
+// listen make a handler or only order, and onchanges makes triggers.
+var settled = set("name", "order", "require", "require_in", "prereq", "prereq_in", "onfail", "onfail_in", "onfail_any", "use", "use_in",
+	"watch", "watch_in", "listen", "listen_in", "onchanges", "onchanges_in", "onchanges_any")
 
 // step is what a converted decl writes: the block inside its step, and any
 // steps after it, such as a package_hold.
@@ -1005,7 +1020,7 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 	case "pkg.purged":
 		return s, "is pkg.purged, which also deletes the package's configuration files on Debian and Ubuntu, where a package step's absent keeps them"
 	case "service.running", "service.dead":
-		s.block, allowed = "service", map[string]bool{"enable": true}
+		s.block, allowed = "service", map[string]bool{"enable": true, "reload": true}
 		s.attrs = append(s.attrs, [2]any{"state", map[string]string{"running": "started", "dead": "stopped"}[d.fun]})
 	case "service.enabled", "service.disabled":
 		s.block = "service"
@@ -1029,6 +1044,8 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 		s.block, allowed = "repository", set("file", "key_url", "aptkey", "clean_file", "refresh", "enabled", "baseurl", "gpgcheck", "gpgkey", "humanname")
 	case "git.latest":
 		s.block, s.nameKey, allowed = "git", "repo", gitArgs
+	case "cmd.run":
+		s.block, s.nameKey, allowed = "command", "command", cmdArgs
 	default:
 		return s, fmt.Sprintf("uses %s.%s, which the converter doesn't convert yet", d.mod, d.fun)
 	}
@@ -1036,12 +1053,18 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 	for _, a := range d.args {
 		k := a.key
 		switch {
-		case a.from != "" && later[k] != "":
-			return s, fmt.Sprintf("gets %s from the %s_in of %s, and %s becomes %s in a later version of the converter", k, k, a.from, k, later[k])
-		case later[k] != "":
-			return s, fmt.Sprintf("uses %s, which becomes %s in a later version of the converter", k, later[k])
 		case k == "require_any" || k == "watch_any" || k == "onfail_all":
 			return s, "uses " + k + ", which has no Conn3x form yet"
+		case k == "listen" && d.mod+"."+d.fun != "service.running":
+			return s, uses(a) + ", and Salt then calls mod_watch at the end of the run, which converts to a handler only for service.running"
+		case (k == "onchanges" || k == "onchanges_any") && d.mod+"."+d.fun != "cmd.run":
+			return s, uses(a) + ", and only a command step, from cmd.run, runs when another step changed"
+		case k == "watch" && d.mod == "service" && (d.fun == "enabled" || d.fun == "disabled"):
+			return s, uses(a) + ", and Salt fails service." + d.fun + " whenever a state it watches changed"
+		case k == "reload" && d.mod == "service" && allowed[k]:
+			if _, ok := boolOf(a.val); !ok {
+				return s, fmt.Sprintf("sets reload to %s, which the converter reads only as True or False", a.val.Value)
+			}
 		case settled[k]:
 		case argWhy[d.mod+"."+k] != "":
 			return s, argWhy[d.mod+"."+k]
@@ -1120,7 +1143,7 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 			return s, why
 		}
 	}
-	if items != "" && (d.mod == "cron" || d.mod == "pkgrepo" || d.mod == "git") {
+	if items != "" && (d.mod == "cron" || d.mod == "pkgrepo" || d.mod == "git" || d.mod == "cmd") {
 		return s, "sets names, and the converter writes one " + s.block + " step for each state"
 	}
 	var why string
@@ -1131,6 +1154,8 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 		name, why = t.pkgrepoState(d, &s, name)
 	case "git":
 		why = gitState(d, &s, name)
+	case "cmd":
+		name, why = cmdState(d, &s, name)
 	}
 	if why != "" {
 		return s, why
@@ -1153,6 +1178,14 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 		s.extra[i].attrs, s.extra[i].forEach = [][2]any{{"name", name}}, s.forEach
 	}
 	return s, ""
+}
+
+// uses says a state uses requisite a, or got it from another's _in.
+func uses(a *arg) string {
+	if a.from != "" {
+		return fmt.Sprintf("gets %s from the %s_in of %s", a.key, a.key, a.from)
+	}
+	return "uses " + a.key
 }
 
 func scalarIs(n *yaml.Node, v string) bool { s, ok := text1(n); return ok && s == v }
@@ -1189,7 +1222,7 @@ func (t *tree) write(sls string, chunks []*chunk) {
 		}
 		last[c.d] = i
 	}
-	decls, outs := t.blocks(chunks)
+	decls, outs, handlers := t.blocks(chunks)
 	if slices.ContainsFunc(decls, func(d *decl) bool { return outs[d].why == "" && (d.when != "" || outs[d].s.facts) }) {
 		convert.Comment(body, "Each host's facts, for the steps that test or print a grain. Salt's os_family and os are")
 		convert.Comment(body, "read as os_family and os_id here, which agree on Debian, Ubuntu, Rocky Linux, AlmaLinux and")
@@ -1298,7 +1331,34 @@ func (t *tree) write(sls string, chunks []*chunk) {
 					}
 				}
 			}
+			if d.mod == "cmd" && o.react != nil {
+				var revs []string
+				for _, x := range o.react {
+					for _, l := range outs[x].labels {
+						revs = append(revs, fmt.Sprintf("conn3x_%s.%s__%s[each.key].revision", outs[x].s.block, name, l))
+					}
+				}
+				bb.SetAttributeRaw("triggers", ident1("["+strings.Join(revs, ", ")+"]"))
+			}
+			if o.notify != nil {
+				sb.SetAttributeRaw("notify", ident1("["+strings.Join(o.notify, ", ")+"]"))
+			}
 		}
+		if o.flush != "" {
+			cb.AppendNewline()
+			convert.Comment(cb, fmt.Sprintf("Salt %s %s here when a state it watches changed.", map[bool]string{true: "reloads", false: "restarts"}[reloads(d)], d.id))
+			cb.AppendNewBlock("flush", []string{o.flush})
+		}
+	}
+	for _, d := range handlers {
+		cb.AppendNewline()
+		hb := cb.AppendNewBlock("handler", []string{outs[d].labels[0]}).Body()
+		if d.when != "" {
+			hb.SetAttributeRaw("when", ident1(d.when))
+		}
+		sb := hb.AppendNewBlock("service", nil).Body()
+		sb.SetAttributeValue("name", cty.StringVal(outs[d].s.attrs[0][1].(string)))
+		sb.SetAttributeValue("action", cty.StringVal(map[bool]string{true: "reload", false: "restart"}[reloads(d)]))
 	}
 	t.res.HCL = hclwrite.Format(f.Bytes())
 }
@@ -1311,11 +1371,18 @@ type block struct {
 	labels  []string // the step's, then its extra steps'
 	watches []string // a prereq's before, or a rescue's watches
 	watched map[*decl]bool
+	// react is what a watch or listen handler acts for, or what triggers
+	// follow; listen marks a listen handler.
+	react  []*decl
+	listen bool
+	notify []string // the handlers the step notifies
+	flush  string   // the flush after it
 }
 
 // blocks converts each decl, in the order Salt runs them, and settles which
-// become prereq and rescue blocks.
-func (t *tree) blocks(chunks []*chunk) ([]*decl, map[*decl]*block) {
+// become prereq and rescue blocks, and which handlers, in the order they
+// run.
+func (t *tree) blocks(chunks []*chunk) ([]*decl, map[*decl]*block, []*decl) {
 	var decls []*decl
 	outs := map[*decl]*block{}
 	users := map[*decl][]dep{}
@@ -1347,6 +1414,18 @@ func (t *tree) blocks(chunks []*chunk) ([]*decl, map[*decl]*block) {
 		}
 	}
 	isStep := func(d *decl) bool { return outs[d].why == "" && outs[d].kind == "step" }
+	listeners, heard := t.listening(chunks)
+	// A state reviewed here can send one that reacts to it to review too.
+	for again := true; again; {
+		again = false
+		for _, d := range decls {
+			if o := outs[d]; o.why == "" && o.kind == "step" {
+				if o.why = reacts(d, o, heard, isStep); o.why != "" {
+					again = true
+				}
+			}
+		}
+	}
 	for _, d := range decls {
 		if o := outs[d]; o.kind == "prereq" && o.why == "" {
 			o.why = prereqWhy(d, chunks[0].d, users[d], o.watched, isStep)
@@ -1392,7 +1471,7 @@ func (t *tree) blocks(chunks []*chunk) ([]*decl, map[*decl]*block) {
 				"If this fails on a host, conn3x apply applies nothing more to any host; Salt fails only the state it's before, and what requires that, on that minion.")
 		}
 	}
-	return decls, outs
+	return decls, outs, wire(decls, outs, listeners, used)
 }
 
 // prereqWhy says why prereq state d can't be a prereq block, or marks

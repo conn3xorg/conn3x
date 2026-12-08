@@ -1,0 +1,88 @@
+[
+ {"name": "first",
+  "log": ["c3x-a start", "c3x-b start", "c3x-c start", "after", "guarded", "c3x-c stop", "c3x-c start"],
+  "states": [
+   ["a.conf", true, true, false],
+   ["c3x-a", true, true, false],
+   ["b.conf", true, true, false],
+   ["c3x-b", true, true, false],
+   ["c.conf", true, true, false],
+   ["c3x-c", true, true, false],
+   ["after", true, true, false],
+   ["guarded", true, true, false],
+   ["listener_c3x-c", true, true, true]
+  ]},
+ {"name": "again",
+  "log": [],
+  "states": [
+   ["a.conf", true, false, false],
+   ["c3x-a", true, false, false],
+   ["b.conf", true, false, false],
+   ["c3x-b", true, false, false],
+   ["c.conf", true, false, false],
+   ["c3x-c", true, false, false],
+   ["after", false, false, false],
+   ["guarded", true, false, false]
+  ]},
+ {"name": "drift",
+  "log": ["c3x-a stop", "c3x-a start", "c3x-b reload", "after", "c3x-c stop", "c3x-c start"],
+  "states": [
+   ["a.conf", true, true, false],
+   ["c3x-a", true, true, true],
+   ["b.conf", true, true, false],
+   ["c3x-b", true, true, true],
+   ["c.conf", true, true, false],
+   ["c3x-c", true, false, false],
+   ["after", true, true, false],
+   ["guarded", true, false, false],
+   ["listener_c3x-c", true, true, true]
+  ]},
+ {"name": "stopped",
+  "log": ["c3x-a start", "after"],
+  "states": [
+   ["a.conf", true, true, false],
+   ["c3x-a", true, true, false],
+   ["b.conf", true, false, false],
+   ["c3x-b", true, false, false],
+   ["c.conf", true, false, false],
+   ["c3x-c", true, false, false],
+   ["after", true, true, false],
+   ["guarded", true, false, false]
+  ]},
+ {"name": "skip",
+  "log": [],
+  "states": [
+   ["a.conf", true, false, false],
+   ["c3x-a", true, false, false],
+   ["b.conf", true, false, false],
+   ["c3x-b", true, false, false],
+   ["c.conf", true, false, false],
+   ["c3x-c", true, false, false],
+   ["after", false, false, false],
+   ["guarded", true, false, false]
+  ]},
+ {"name": "halt",
+  "log": [],
+  "states": [
+   ["a.conf", true, false, false],
+   ["c3x-a", true, false, false],
+   ["b.conf", true, false, false],
+   ["c3x-b", true, false, false],
+   ["c.conf", true, false, false],
+   ["c3x-c", true, false, false],
+   ["after", false, false, false],
+   ["guarded", true, false, false]
+  ]},
+ {"name": "go",
+  "log": ["guarded"],
+  "states": [
+   ["a.conf", true, false, false],
+   ["c3x-a", true, false, false],
+   ["b.conf", true, false, false],
+   ["c3x-b", true, false, false],
+   ["c.conf", true, false, false],
+   ["c3x-c", true, false, false],
+   ["after", false, false, false],
+   ["guarded", true, true, false]
+  ]}
+]

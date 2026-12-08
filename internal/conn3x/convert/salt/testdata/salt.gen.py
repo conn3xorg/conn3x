@@ -41,6 +41,13 @@
 # writes jinja.salt.json on Debian, salt-fixtures-rpm jinja-rpm.salt.json
 # on Rocky Linux:
 #   python -I salt.gen.py SALT_CALL jinja > jinja.salt.json
+# With watch, on Debian, as root, it puts three logging sysvinit services
+# in /etc/init.d, then applies watch.written seven times, changing the
+# host before each as TestConvertSaltWatch does its own, and writes each
+# apply's service log and its states in the order Salt ran them, as [ID,
+# whether it ran, whether it changed anything, whether Salt called
+# mod_watch], for TestWatchMatchesSalt:
+#   python -I salt.gen.py SALT_CALL watch > watch.salt.json
 import glob, grp, hashlib, json, os, platform, pwd, shutil, stat, subprocess, sys, tempfile
 
 WRITTEN = '/tmp/conn3x-salt-written'
@@ -104,6 +111,64 @@ with tempfile.TemporaryDirectory() as tmp:
             f' {json.dumps(k)}: {{\n  "applies": ' + lines([lines([json.dumps(s) for s in a], '   ') for a in v['applies']], '  ')
             + ',\n  "files": {' + ','.join(f'\n   {json.dumps(f)}: {json.dumps(x)}' for f, x in v['files'].items()) + '\n  }\n }'
             for k, v in sorted(out.items())) + '\n}')
+        sys.exit()
+    if sys.argv[2:] == ['watch']:
+        base = '/tmp/conn3x-salt-watch'
+        shutil.rmtree(base, ignore_errors=True)
+        os.makedirs(base)
+        log = os.path.join(base, 'log')
+        # Three sysvinit services, which Salt's debian_service drives where
+        # systemd isn't running, as in this container. Each logs what changes
+        # its state, as the e2e test's systemd units do.
+        for n in ('c3x-a', 'c3x-b', 'c3x-c'):
+            with open('/etc/init.d/' + n, 'w') as f:
+                f.write('#!/bin/sh\nn=${0##*/} run=/run/$n.running log=' + log + '\ncase "$1" in\n'
+                        'start) [ -e $run ] || { touch $run; echo "$n start" >> $log; } ;;\n'
+                        'stop) if [ -e $run ]; then rm $run; echo "$n stop" >> $log; fi ;;\n'
+                        'restart) if [ -e $run ]; then echo "$n stop" >> $log; fi; touch $run; echo "$n start" >> $log ;;\n'
+                        'reload|force-reload) echo "$n reload" >> $log ;;\n'
+                        'status) [ -e $run ] || exit 3 ;;\n*) exit 2 ;;\nesac\n')
+            os.chmod('/etc/init.d/' + n, 0o755)
+            if os.path.exists(f'/run/{n}.running'):
+                os.remove(f'/run/{n}.running')
+        # debian_service asks runlevel, which a container lacks; unknown is
+        # what it reads as runlevel 2.
+        with open('/usr/local/bin/runlevel', 'w') as f:
+            f.write('#!/bin/sh\necho unknown\n')
+        os.chmod('/usr/local/bin/runlevel', 0o755)
+        def touch(*ps):
+            for p in ps:
+                open(os.path.join(base, p), 'a').close()
+        def rm(*ps):
+            for p in ps:
+                os.remove(os.path.join(base, p))
+        def drift(*ps):
+            for p in ps:
+                with open(os.path.join(base, p), 'w') as f:
+                    f.write('drifted\n')
+        # What the e2e test does to its host before each apply, by name.
+        steps = [('first', lambda: None), ('again', lambda: None),
+                 ('drift', lambda: drift('a.conf', 'b.conf', 'c.conf')),
+                 ('stopped', lambda: (run('service', 'c3x-a', 'stop'), drift('a.conf'))),
+                 ('skip', lambda: (touch('skip'), rm('made'))),
+                 ('halt', lambda: (rm('skip'), touch('halt'))),
+                 ('go', lambda: rm('halt'))]
+        applies = []
+        for name, before in steps:
+            before()
+            open(log, 'w').close()
+            ran = call(cfg, f'--file-root={tree}', 'state.sls', 'watch.written')
+            if not isinstance(ran, dict) or any(r['result'] is not True for r in ran.values()):
+                sys.exit(f'state.sls watch.written: {ran}')
+            with open(log) as f:
+                applies.append({'name': name, 'log': f.read().splitlines(),
+                                # service.mod_watch's comment, never service.running's.
+                                'states': [[r['__id__'], r.get('__state_ran__', True) is not False, bool(r['changes']),
+                                            r['comment'] in ('Service restarted', 'Service reloaded', 'Service started')]
+                                           for r in sorted(ran.values(), key=lambda r: r['__run_num__'])]})
+        print('[\n' + ',\n'.join(' {"name": %s,\n  "log": %s,\n  "states": [\n%s\n  ]}' % (
+            json.dumps(a['name']), json.dumps(a['log']), ',\n'.join('   ' + json.dumps(s) for s in a['states']))
+            for a in applies) + '\n]')
         sys.exit()
     if sys.argv[2:] == ['jinja']:
         base = '/tmp/conn3x-salt-jinja'

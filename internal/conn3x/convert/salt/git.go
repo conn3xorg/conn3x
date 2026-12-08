@@ -33,6 +33,12 @@ var argWhy = map[string]string{
 	"pkgrepo.metalink":      "sets metalink, and a repository step has one baseurl",
 	"pkgrepo.architectures": "sets architectures, and a repository step has no architecture list",
 	"pkgrepo.disabled":      "sets disabled, and a repository step always enables the repository",
+	"service.full_restart":  "sets full_restart, and a handler only restarts or reloads",
+	"service.force":         "sets force, and a handler only restarts or reloads",
+	"service.init_delay":    "sets init_delay, and a handler waits for nothing after a restart or reload",
+	"service.sig":           "sets sig, which Salt finds the service's process by instead of asking its init system",
+	"cmd.runas":             "sets runas, and Salt runs the command and its guards in that user's login environment and home, where a command step's user keeps root's environment and checks the guards as root",
+	"cmd.shell":             "sets shell, and a command step always runs /bin/sh",
 }
 
 // gitState makes git.latest a git step. Both check out what rev names on
