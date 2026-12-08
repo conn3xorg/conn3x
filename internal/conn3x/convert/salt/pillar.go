@@ -4,6 +4,7 @@
 package salt
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -471,11 +472,13 @@ func (tp *top) writePillar() error {
 			}
 			tp.add(false, "minion "+m.id, tp.roster, m.line, fmt.Sprintf("has the pillar %s left out of %s; put %s in a SOPS-encrypted layer and read %s through the ephemeral conn3x_hostdata into a write-only argument", what, file, it, it))
 		}
-		b, err := yaml.Marshal(hostdataYAML(data))
-		if err != nil {
+		var b bytes.Buffer
+		enc := yaml.NewEncoder(&b)
+		enc.SetIndent(2)
+		if err := enc.Encode(hostdataYAML(data)); err != nil {
 			return err
 		}
-		tp.res.Files[file] = b
+		tp.res.Files[file] = b.Bytes()
 	}
 	return nil
 }
