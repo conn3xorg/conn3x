@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestSubdictMatchesSalt checks subdictMatch against Salt's own
@@ -106,6 +107,53 @@ func TestReadGrains(t *testing.T) {
 	}
 }
 
+// parseWord gives what salt.utils.minions.parse_target gives, as Python's
+// re reads TARGET_REX: the delimiter form first, for G, P, I and J only.
+func TestParseWord(t *testing.T) {
+	for w, want := range map[string][3]string{
+		"G@@os@Debian":     {"G", "@", "os@Debian"},
+		"I@@db@password@x": {"I", "@", "db@password@x"},
+		"G@os:Debian":      {"G", ":", "os:Debian"},
+		"G|@os|Debian":     {"G", "|", "os|Debian"},
+		"G@@":              {"G", ":", "@"},
+		"G@@x":             {"G", "@", "x"},
+		"G@@@a":            {"G", "@", "@a"},
+		"L@@a":             {"L", ":", "@a"},
+		"Gé@x":             {"G", "é", "x"},
+		"G@é@x":            {"G", ":", "é@x"},
+		"G@":               {"", ":", "G@"},
+		"web*":             {"", ":", "web*"},
+	} {
+		e, d, p := parseWord(w)
+		got := [3]string{"", d, p}
+		if e != 0 {
+			got[0] = string(e)
+		}
+		if got != want {
+			t.Errorf("%q: %q, want %q", w, got, want)
+		}
+	}
+}
+
+// A target with many delimiters, on grains nested as deep, is matched in
+// time: each mapping and the rest of the target are tried once.
+func TestSubdictDeep(t *testing.T) {
+	var g any = map[string]any{"z": "q"}
+	for range 40 {
+		g = map[string]any{"a": g}
+	}
+	start := time.Now()
+	if r, why := subdictMatch(g, strings.Repeat("a:", 40)+"nomatch", ":", 'g'); r != no {
+		t.Errorf("%d %s, want no", r, why)
+	}
+	if r, _ := subdictMatch(g, strings.Repeat("a:", 40)+"z:q", ":", 'g'); r != yes {
+		t.Errorf("%d, want yes", r)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s", d)
+	}
+}
+
 func TestShowTarget(t *testing.T) {
 	for _, c := range [][3]string{
 		{"pillar", "db:password:s3cr*", "db:password:…"},
@@ -116,6 +164,15 @@ func TestShowTarget(t *testing.T) {
 		{"compound", "I@url:https://u:hunter2@example.com", "I@…"},
 		{"compound", "G@password:x", "G@password:x"},
 		{"grain", "password:x", "password:x"},
+		// Salt's TARGET_REX takes the delimiter form first, so @ can be one.
+		{"compound", "G@@os@Debian", "G@@os@Debian"},
+		{"compound", "I@@a@b", "I@@a@b"},
+		{"compound", "I@@db@password@x", "I@@db@password@…"},
+		{"compound", "web* or I@@token@abc", "web* or I@@token@…"},
+		// Salt reads a word with a parenthesis glued on as a glob, but the
+		// pattern may still be the secret.
+		{"compound", "(I@db:password:x)", "(I@db:password:…)"},
+		{"compound", "web* and ((J|@db|api_key|x.*))", "web* and ((J|@db|api_key|…))"},
 	} {
 		if got := showTarget(c[1], c[0]); got != c[2] {
 			t.Errorf("%s %q: %q, want %q", c[0], c[1], got, c[2])

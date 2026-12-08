@@ -191,7 +191,7 @@ func TestConvertTop(t *testing.T) {
 	}
 	hcl := string(res.HCL)
 	for _, want := range []string{
-		`circuit "common_db_prec_rocky_east_pcre_port_site_sec" {
+		`circuit "common_db_prec_rocky_east_pcre_port_site_sec_atsec" {
   hosts = {
     db1 = "10.2.0.1"
   }
@@ -202,7 +202,7 @@ func TestConvertTop(t *testing.T) {
     private_key_file = var.ssh_private_key_file
     become           = true
   }`,
-		`circuit "common_web_net_extra_prec_family_east_role_exact_front_port" {
+		`circuit "common_web_net_extra_prec_family_east_role_exact_front_port_atos_atapp" {
   hosts = {
     web1 = "10.1.0.11"
   }
@@ -213,7 +213,7 @@ func TestConvertTop(t *testing.T) {
     become           = true
   }`,
 		// No user in the roster: Salt's default, root, through the variable.
-		`circuit "common_mon_family" {
+		`circuit "common_mon_family_atos" {
   hosts = {
     mon1  = "10.3.0.1"
     mon22 = "10.3.0.22"
@@ -224,7 +224,7 @@ func TestConvertTop(t *testing.T) {
     private_key_file = var.ssh_private_key_file
     become           = true
   }`,
-		"# The SLS files common, mon and family, in that order, which top.sls gives mon1 and mon22.",
+		"# The SLS files common, mon, family and atos, in that order, which top.sls gives mon1 and mon22.",
 		// No target but the pillar one, J@app:port:80[0-9]0, matches it.
 		"# The SLS file port, which top.sls gives lonely.",
 		`# TODO(convert): target nomatch* (top.sls line 30) matches no minion in the roster.`,
@@ -707,5 +707,56 @@ func TestConvertTopTargeting(t *testing.T) {
 
 	if _, err := ConvertTopGrains(dir, "", "", "", filepath.Join(dir, "grains")); err == nil || !strings.Contains(err.Error(), "-grains needs -roster") {
 		t.Errorf("-grains without -roster: %v", err)
+	}
+}
+
+// A roster value salt-ssh and the converter would read differently stays
+// for review, naming the setting, never its value.
+func TestConvertTopRosterValues(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"top.sls": "base:\n  '*':\n    - app\n",
+		"app.sls": "curl:\n  pkg.installed: []\n",
+		"roster": `h-map:
+  host: {a: b}
+h-null:
+  host:
+  user: x
+p-zero: {host: 10.0.0.1, port: 0}
+p-octal: {host: 10.0.0.2, port: 0022}
+p-big: {host: 10.0.0.3, port: 65536}
+p-overflow: {host: 10.0.0.4, port: 99999999999999999999}
+p-ok: {host: 10.0.0.5, port: '2222'}
+s-text: {host: 10.0.0.6, sudo: maybe-secret}
+`,
+	})
+	res, err := ConvertTop(dir, filepath.Join(dir, "roster"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	for _, r := range res.Review {
+		reasons = append(reasons, r.Task+": "+r.Reason)
+	}
+	all := strings.Join(reasons, "\n")
+	for _, want := range []string{
+		"minion h-map: sets host to something other than text",
+		"minion h-null: sets host to something other than text",
+		"minion p-zero: sets port to something other than a number from 1 to 65535",
+		"minion p-octal: sets port to something other than a number from 1 to 65535",
+		"minion p-big: sets port to something other than a number from 1 to 65535",
+		"minion p-overflow: sets port to something other than a number from 1 to 65535",
+		"minion s-text: sets sudo to something the converter can't read as true or false",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no %q in\n%s", want, all)
+		}
+	}
+	for _, bad := range []string{"p-ok: sets port", "0022", "65536", "99999", "maybe-secret"} {
+		if strings.Contains(all, bad) {
+			t.Errorf("%q in\n%s", bad, all)
+		}
+	}
+	if strings.Contains(string(res.HCL), `h-map = ""`) || strings.Contains(string(res.HCL), `h-null = ""`) {
+		t.Errorf("a host written as empty text:\n%s", res.HCL)
 	}
 }

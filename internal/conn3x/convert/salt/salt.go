@@ -161,39 +161,55 @@ type notRead struct{ rel, why string }
 func (e notRead) Error() string { return e.rel + " " + e.why }
 
 // find gives the file Salt reads for sls: name.sls first, else name/init.sls.
-// Only a regular file of at most maxSLS is read: a FIFO or a device would
-// block or never end, and a link could reach outside the tree.
 func find(dir, sls string) (string, []byte, error) {
 	base := strings.ReplaceAll(sls, ".", "/")
 	for _, rel := range []string{base + ".sls", base + "/init.sls"} {
-		path := filepath.Join(dir, filepath.FromSlash(rel))
-		st, err := os.Lstat(path)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
+		b, err := readRegular(filepath.Join(dir, filepath.FromSlash(rel)), rel, true, maxSLS)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
-		case err != nil:
-			return "", nil, err
-		case !st.Mode().IsRegular():
-			return "", nil, notRead{rel, "isn't a regular file, such as a link or a FIFO, which the converter doesn't read"}
-		case st.Size() > maxSLS:
-			return "", nil, notRead{rel, fmt.Sprintf("is larger than %d MiB, which the converter doesn't read", maxSLS>>20)}
 		}
-		f, err := os.Open(path)
 		if err != nil {
 			return "", nil, err
-		}
-		// The file could grow after the Lstat.
-		b, err := io.ReadAll(io.LimitReader(f, maxSLS+1))
-		f.Close()
-		switch {
-		case err != nil:
-			return "", nil, err
-		case len(b) > maxSLS:
-			return "", nil, notRead{rel, fmt.Sprintf("is larger than %d MiB, which the converter doesn't read", maxSLS>>20)}
 		}
 		return rel, b, nil
 	}
 	return "", nil, fmt.Errorf("no SLS %s in %s: neither %s.sls nor %s/init.sls", sls, dir, base, base)
+}
+
+// readRegular reads path, which errors name rel, only when it's a regular
+// file of at most max bytes: a FIFO or a device would block or never end.
+// In a state or pillar tree, a link is refused too, as it could reach
+// outside the tree; a file named on the command line is followed, as the
+// person named it.
+func readRegular(path, rel string, inTree bool, max int) ([]byte, error) {
+	stat, what := os.Stat, "isn't a regular file, such as a FIFO, which the converter doesn't read"
+	if inTree {
+		stat, what = os.Lstat, "isn't a regular file, such as a link or a FIFO, which the converter doesn't read"
+	}
+	tooBig := notRead{rel, fmt.Sprintf("is larger than %d MiB, which the converter doesn't read", max>>20)}
+	st, err := stat(path)
+	switch {
+	case err != nil:
+		return nil, err
+	case !st.Mode().IsRegular():
+		return nil, notRead{rel, what}
+	case st.Size() > int64(max):
+		return nil, tooBig
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// The file could grow after the stat.
+	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
+	switch {
+	case err != nil:
+		return nil, err
+	case len(b) > max:
+		return nil, tooBig
+	}
+	return b, nil
 }
 
 func (t *tree) fileIssue(task, file string, line int, reason string) {

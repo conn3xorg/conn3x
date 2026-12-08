@@ -62,7 +62,8 @@
 # With subdict, it asks salt.utils.data.subdict_match, which the grain and
 # pillar matchers call (salt/matchers/grain_match.py and the others),
 # whether each of a table of targets matches one set of grains, as a glob,
-# a regular expression and an exact match, for TestSubdictMatchesSalt:
+# a regular expression and an exact match, with : and with each other
+# delimiter in the target, | or @, for TestSubdictMatchesSalt:
 #   python -I salt.gen.py SALT_CALL subdict > subdict.salt.json
 # With pillar, it reads pillar/roster the same way, and for each minion in
 # it compiles the pillar Salt's own Pillar gives it from pillar/pillar
@@ -290,11 +291,11 @@ with tempfile.TemporaryDirectory() as tmp:
             'nested:list:0:in', 'nested:list:1:k:v', 'nested:list:*', 'nested:list:x', 'uni:ünï', 'uni:*',
             'os:deb.*', 'os:^deb', 'os:ian', 'os:.*ian$', 'os:D.B', 'roles:w.b', 'osmajorrelease:1[0-9]$',
             'os:(', 'os:\\Debian', 'users:name:a.n', 'meta:dc:name:east-[0-9]', 'os|debian', 'meta|dc|name|east-1',
-            'meta|dc:name|east-1', 'a:b|nested', 'x:y', '']
+            'meta|dc:name|east-1', 'a:b|nested', 'x:y', '', 'os@Debian', 'a@b', 'meta@dc@name@east-1', 'a@b@nested']
         out = []
         for t in targets:
-            for d in (':', '|'):
-                if d == '|' and '|' not in t:
+            for d in (':', '|', '@'):
+                if d != ':' and d not in t:
                     continue
                 for mode, kw in (('glob', {}), ('pcre', {'regex_match': True}), ('exact', {'exact_match': True})):
                     out.append([t, d, mode, bool(salt.utils.data.subdict_match(data, t, delimiter=d, **kw))])

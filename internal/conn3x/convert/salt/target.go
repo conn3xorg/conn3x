@@ -4,12 +4,13 @@
 package salt
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"os"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -62,20 +63,24 @@ func pyNumbers(v any) any {
 	return v
 }
 
+// maxGrains is the largest grains file the converter reads: grains.items
+// for every minion is tens of KiB each in JSON, so a few thousand minions
+// fit, and it's still read whole into memory.
+const maxGrains = 64 << 20
+
 // readGrains reads each minion's grains from what salt '*' grains.items
 // --out=json prints: an object of minion ID to grains for each minion, one
 // after another, or all in one with --static. A minion whose value isn't a
 // mapping, such as one that didn't return, has nil.
 func readGrains(path string) (map[string]map[string]any, error) {
-	f, err := os.Open(path)
+	b, err := readRegular(path, path, false, maxGrains)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 	bad := func(err error) error {
 		return fmt.Errorf("%s isn't the JSON salt '*' grains.items --out=json prints: %w", path, err)
 	}
-	docs, err := pyJSON(f)
+	docs, err := pyJSON(bytes.NewReader(b))
 	if err != nil {
 		return nil, bad(err)
 	}
@@ -146,6 +151,15 @@ func subdictMatch(data any, expr, delim string, mode byte) (tri, string) {
 type subdict struct {
 	mode byte
 	why  string
+	// seen is each match on a mapping already made: the same mapping and
+	// the rest of the target give the same answer, and without it a target
+	// with n delimiters on grains nested as deep takes 2^n tries.
+	seen map[seenKey]tri
+}
+
+type seenKey struct {
+	data        uintptr
+	expr, delim string
 }
 
 func (s *subdict) unsure(why string) tri {
@@ -167,6 +181,23 @@ func or3(a, b tri) tri {
 }
 
 func (s *subdict) match(data any, expr, delim string) tri {
+	d, ok := data.(map[string]any)
+	if !ok {
+		return s.matchOnce(data, expr, delim)
+	}
+	k := seenKey{reflect.ValueOf(d).Pointer(), expr, delim}
+	if r, ok := s.seen[k]; ok {
+		return r
+	}
+	if s.seen == nil {
+		s.seen = map[seenKey]tri{}
+	}
+	r := s.matchOnce(data, expr, delim)
+	s.seen[k] = r
+	return r
+}
+
+func (s *subdict) matchOnce(data any, expr, delim string) tri {
 	splits := strings.Split(expr, delim)
 	r := no
 	for idx := len(splits) - 1; idx > 0 && r != yes; idx-- {
@@ -370,14 +401,15 @@ func ascii(s string) bool {
 // parseWord is parse_target in salt/utils/minions.py on a compound word: its
 // engine, the letter before @ (0 for none), its delimiter, and its pattern.
 func parseWord(w string) (byte, string, string) {
-	if len(w) > 2 && w[1] == '@' && strings.IndexByte("GPIJLNSERTM", w[0]) >= 0 {
-		return w[0], ":", w[2:]
-	}
 	if len(w) > 2 && strings.IndexByte("GPIJ", w[0]) >= 0 {
-		// G, P, I and J take a delimiter between the letter and @.
+		// G, P, I and J take a delimiter between the letter and @, which
+		// TARGET_REX tries first: G@@os@Debian is os@Debian split at @.
 		if _, n := utf8.DecodeRuneInString(w[1:]); len(w) > 2+n && w[1+n] == '@' {
 			return w[0], w[1 : 1+n], w[2+n:]
 		}
+	}
+	if len(w) > 2 && w[1] == '@' && strings.IndexByte("GPIJLNSERTM", w[0]) >= 0 {
+		return w[0], ":", w[2:]
 	}
 	return 0, ":", w
 }
@@ -396,9 +428,12 @@ func showTarget(tgt, match string) string {
 	words := strings.Fields(tgt)
 	hid := false
 	for i, w := range words {
-		if engine, delim, p := parseWord(w); engine == 'I' || engine == 'J' {
+		// Salt reads (I@a:b) as a glob, but its pattern may be the secret.
+		open := len(w) - len(strings.TrimLeft(w, "("))
+		core := strings.TrimRight(w[open:], ")")
+		if engine, delim, p := parseWord(core); engine == 'I' || engine == 'J' {
 			if h := hidePillar(p, delim); h != p {
-				words[i], hid = w[:len(w)-len(p)]+h, true
+				words[i], hid = w[:open+len(core)-len(p)]+h+w[open+len(core):], true
 			}
 		}
 	}

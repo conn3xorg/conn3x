@@ -144,7 +144,7 @@ func (tp *top) readPillar(dir string) error {
 	for _, m := range tp.minions {
 		ps.of[m.id] = &pillarOf{}
 	}
-	doc, err := readYAML(ptop)
+	doc, err := readYAML(ptop, true)
 	var un unrendered
 	switch {
 	case errors.Is(err, os.ErrNotExist):

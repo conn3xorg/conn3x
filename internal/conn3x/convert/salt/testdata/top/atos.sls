@@ -1,0 +1,2 @@
+atos-pkg:
+  pkg.installed: []

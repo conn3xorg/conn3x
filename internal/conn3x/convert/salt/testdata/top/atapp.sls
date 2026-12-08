@@ -1,0 +1,2 @@
+atapp-pkg:
+  pkg.installed: []

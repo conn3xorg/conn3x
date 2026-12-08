@@ -63,3 +63,10 @@ base:
     - site
   'I@db:password:s3cr*':
     - sec
+  # @ as the delimiter: Salt's TARGET_REX takes G@@ as G, @ and the rest.
+  'G@@os@Debian':
+    - atos
+  'I@@app@tier@front*':
+    - atapp
+  'I@@db@password@s3cr*':
+    - atsec

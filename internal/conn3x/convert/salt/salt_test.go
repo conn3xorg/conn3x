@@ -615,3 +615,95 @@ func TestConvertErrors(t *testing.T) {
 		}
 	}
 }
+
+// cmd.run with a credential in it, or a guard Salt 3008.6 doesn't run as
+// a shell command, stays for review; a reason names where the secret is,
+// never the secret.
+func TestConvertCmdReview(t *testing.T) {
+	sls := `aws:
+  cmd.run:
+    - name: aws s3 ls
+    - creates: /x
+    - env:
+      - AWS_SECRET_ACCESS_KEY: plainvalue1
+token-value:
+  cmd.run:
+    - name: gh repo list
+    - creates: /x
+    - env:
+      - GH: ghp_abcdefghijklmnopqrstuvwxyz0123456789
+in-url:
+  cmd.run:
+    - name: curl -o /x https://user:hunter2@example.com/x
+    - creates: /x
+in-guard:
+  cmd.run:
+    - name: echo x
+    - unless: curl -f https://user:hunter3@example.com/ok
+in-cwd:
+  cmd.run:
+    - name: echo x
+    - creates: /x
+    - cwd: /srv/ghp_abcdefghijklmnopqrstuvwxyz0123456789
+empty-onlyif:
+  cmd.run:
+    - name: echo x
+    - onlyif: []
+empty-unless:
+  cmd.run:
+    - name: echo x
+    - unless: []
+    - creates: /x
+empty-creates:
+  cmd.run:
+    - name: echo x
+    - creates: []
+blank-onlyif:
+  cmd.run:
+    - name: echo x
+    - onlyif: ''
+blank-unless:
+  cmd.run:
+    - name: echo x
+    - unless: ['true', ' ']
+plain:
+  cmd.run:
+    - name: echo x
+    - creates: /x
+    - env:
+      - LANG: C.UTF-8
+`
+	res, err := Convert(writeTree(t, map[string]string{"a.sls": sls}), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range res.Review {
+		got[r.Task] = r.Reason
+	}
+	for task, want := range map[string]string{
+		"aws (cmd.run)":           "sets env AWS_SECRET_ACCESS_KEY, a name that looks like a secret's; a command step's command, environment and guards are in plans and state, so pass the secret in stdin_wo, from an ephemeral variable, and have the command read it from standard input",
+		"token-value (cmd.run)":   "sets env GH to a value that looks like a secret; a command step's",
+		"in-url (cmd.run)":        "has a command line that looks like it holds a secret, such as a password in a URL or an API token; a command step's",
+		"in-guard (cmd.run)":      "has an unless that looks like it holds a secret; a command step's guards and working directory are in plans and state, and stdin_wo never reaches them, so keep the secret out of them",
+		"in-cwd (cmd.run)":        "has a cwd that looks like it holds a secret",
+		"empty-onlyif (cmd.run)":  "sets onlyif to an empty list, which Salt 3008.6 fails the state on",
+		"empty-unless (cmd.run)":  "sets unless to an empty list, which Salt 3008.6 fails the state on",
+		"empty-creates (cmd.run)": "sets creates to an empty list, which Salt takes as every path there, so it never runs the command",
+		"blank-onlyif (cmd.run)":  "has an empty onlyif command, which Salt 3008.6 fails the state on",
+		"blank-unless (cmd.run)":  "has an empty unless command, which Salt 3008.6 fails the state on",
+	} {
+		if !strings.Contains(got[task], want) {
+			t.Errorf("%s: reason %q, want %q", task, got[task], want)
+		}
+	}
+	if len(got) != 10 || res.Converted != 1 {
+		t.Errorf("converted %d, review %q", res.Converted, got)
+	}
+	out := string(res.HCL)
+	for _, secret := range []string{"plainvalue1", "ghp_", "hunter"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("%s is in the output:\n%s", secret, out)
+		}
+	}
+}

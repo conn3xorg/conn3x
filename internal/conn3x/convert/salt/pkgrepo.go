@@ -168,15 +168,25 @@ func (t *tree) rpmRepo(d *decl, s *step, name string) (string, string) {
 // the state, which the person converting has to vouch for.
 func (t *tree) repoKey(d *decl, s *step, from, k string) (string, string, string) {
 	u, err := url.Parse(from)
+	// A reason or note shows the URL without a user name or password.
+	shown := from
+	switch {
+	case err == nil && u.User != nil:
+		v := *u
+		v.User = nil
+		shown = v.String()
+	case err != nil && secretValue.MatchString(from):
+		shown = "text that looks like it holds a secret"
+	}
 	switch {
 	case err != nil:
-		return "", "", fmt.Sprintf("sets %s to %s, which the converter can't read as a URL", k, from)
+		return "", "", fmt.Sprintf("sets %s to %s, which the converter can't read as a URL", k, shown)
 	case u.Scheme == "http":
 		return "", "", fmt.Sprintf("fetches its key over plain http (%s), where anyone on the way can swap it; save the key in the state tree and convert again with key_url: salt://", k)
 	case k == "gpgkey" && u.Scheme == "salt":
 		return "", "", "sets gpgkey to a salt:// URL, which Salt writes into the .repo file as it is, and dnf can't fetch"
 	case u.Scheme != "salt" && u.Scheme != "https" && u.Scheme != "file":
-		return "", "", fmt.Sprintf("sets %s to %s; only a salt://, https:// or file:// key converts", k, from)
+		return "", "", fmt.Sprintf("sets %s to %s; only a salt://, https:// or file:// key converts", k, shown)
 	}
 	src, verify := from, false
 	if u.Scheme != "salt" {
@@ -185,7 +195,7 @@ func (t *tree) repoKey(d *decl, s *step, from, k string) (string, string, string
 	var key step
 	if why := t.treeSource(&key, src); why != "" {
 		if verify {
-			return "", "", fmt.Sprintf("needs the signing key itself, which Conn3x keeps on the host; save %s as %s in the state tree and convert again", from, strings.TrimPrefix(src, "salt://"))
+			return "", "", fmt.Sprintf("needs the signing key itself, which Conn3x keeps on the host; save %s as %s in the state tree and convert again", shown, strings.TrimPrefix(src, "salt://"))
 		}
 		return "", "", "has the " + k + " " + strings.TrimPrefix(why, "copies ")
 	}
@@ -199,7 +209,7 @@ func (t *tree) repoKey(d *decl, s *step, from, k string) (string, string, string
 		return "", "", fmt.Sprintf("has a key at %s that isn't an ASCII-armored public key, which a repository step needs", src)
 	}
 	if verify {
-		s.notes = append(s.notes, fmt.Sprintf("Check that %s is the key at %s.", strings.TrimPrefix(src, "salt://"), from))
+		s.notes = append(s.notes, fmt.Sprintf("Check that %s is the key at %s.", strings.TrimPrefix(src, "salt://"), shown))
 	}
 	return text, file, ""
 }

@@ -87,3 +87,36 @@ func TestRepositoryMatchesSalt(t *testing.T) {
 		t.Errorf("%d steps; no step writes %q", len(steps), rpm)
 	}
 }
+
+// A key URL with a user name and password in it is shown without them.
+func TestRepositoryKeyURLUserinfo(t *testing.T) {
+	res, err := Convert(writeTree(t, map[string]string{"a.sls": `rpm:
+  pkgrepo.managed:
+    - name: priv
+    - baseurl: https://example.com/el9
+    - gpgcheck: 1
+    - gpgkey: https://user:hunter2@example.com/key
+deb:
+  pkgrepo.managed:
+    - name: deb [signed-by=/etc/apt/keyrings/k.asc] https://apt.example.com/k stable main
+    - key_url: https://user:hunter3@apt.example.com/k.asc
+`}), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range res.Review {
+		got[r.Task] = r.Reason
+	}
+	for task, want := range map[string]string{
+		"rpm (pkgrepo.managed)": "save https://example.com/key as files/key in the state tree",
+		"deb (pkgrepo.managed)": "save https://apt.example.com/k.asc as files/k.asc in the state tree",
+	} {
+		if !strings.Contains(got[task], want) {
+			t.Errorf("%s: %q, want %q", task, got[task], want)
+		}
+	}
+	if strings.Contains(string(res.HCL), "hunter") {
+		t.Errorf("a key URL's password is in the output:\n%s", res.HCL)
+	}
+}

@@ -318,7 +318,7 @@ func TestConvertSalt(t *testing.T) {
 	// With -grains and -pillar, grain and pillar targets are matched too.
 	out.Reset()
 	errOut.Reset()
-	if code := runConvertSaltGrains(top, "", filepath.Join(top, "roster"), filepath.Join(top, "pillar"), "", filepath.Join(top, "grains.json"), "", &out, &errOut); code != 0 || !strings.Contains(errOut.String(), "\nConverted all 64 states.\n") || !strings.Contains(out.String(), `circuit "common_mon_family"`) || strings.Contains(out.String()+errOut.String(), "s3cr") {
+	if code := runConvertSaltGrains(top, "", filepath.Join(top, "roster"), filepath.Join(top, "pillar"), "", filepath.Join(top, "grains.json"), "", &out, &errOut); code != 0 || !strings.Contains(errOut.String(), "\nConverted all 71 states.\n") || !strings.Contains(out.String(), `circuit "common_mon_family_atos"`) || strings.Contains(out.String()+errOut.String(), "s3cr") {
 		t.Errorf("top.sls: exited %d: %s", code, errOut.String())
 	}
 	errOut.Reset()

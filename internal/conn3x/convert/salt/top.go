@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
@@ -125,7 +126,7 @@ func readTop(dir, roster, pillar, master, grains string) (*top, error) {
 			return nil, err
 		}
 	}
-	doc, err := readYAML(filepath.Join(dir, "top.sls"))
+	doc, err := readYAML(filepath.Join(dir, "top.sls"), true)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("no top.sls in %s; to convert one SLS without it, name it with -sls", dir)
@@ -206,9 +207,10 @@ type unrendered struct{ path, why string }
 func (e unrendered) Error() string { return e.path + " " + e.why }
 
 // readYAML reads a top file or roster, which Salt renders with Jinja then
-// YAML, as a mapping.
-func readYAML(path string) (*yaml.Node, error) {
-	b, err := os.ReadFile(path)
+// YAML, as a mapping: a regular file in the state or pillar tree (inTree),
+// or one named on the command line (readRegular).
+func readYAML(path string, inTree bool) (*yaml.Node, error) {
+	b, err := readRegular(path, path, inTree, maxSLS)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +305,7 @@ var digits = regexp.MustCompile(`^[0-9]+$`)
 // readRoster reads a flat salt-ssh roster: minion ID to the host, or to its
 // settings (salt/roster/flat.py, salt/utils/roster_matcher.py get_data).
 func (tp *top) readRoster() error {
-	doc, err := readYAML(tp.roster)
+	doc, err := readYAML(tp.roster, false)
 	if err != nil {
 		return err
 	}
@@ -372,7 +374,7 @@ func (tp *top) readRoster() error {
 // config, which Salt reads as plain YAML, with no renderer
 // (_read_conf_file in salt/config/__init__.py).
 func (tp *top) readDefaults() error {
-	b, err := os.ReadFile(tp.master)
+	b, err := readRegular(tp.master, tp.master, false, maxSLS)
 	if err != nil {
 		return err
 	}
@@ -422,12 +424,20 @@ func (m *minion) settings(v *yaml.Node) {
 		f, x := v.Content[j].Value, v.Content[j+1]
 		switch f {
 		case "host":
-			m.host = x.Value
+			h, ok := text1(x)
+			if !ok {
+				m.review = append(m.review, "sets host to something other than text, so salt-ssh can't reach it by that")
+				continue
+			}
+			m.host = h
 		case "user":
 			m.user = x.Value
 		case "port":
-			if x.Kind != yaml.ScalarNode || !digits.MatchString(x.Value) {
-				m.review = append(m.review, fmt.Sprintf("sets port to %s, which isn't a port number", show(x)))
+			// salt-ssh hands ssh Port= as it reads it, and none for 0; YAML
+			// reads an unquoted 0022 as octal, 18, and ssh a quoted one as 22.
+			n, err := strconv.Atoi(x.Value)
+			if x.Kind != yaml.ScalarNode || !digits.MatchString(x.Value) || x.Value[0] == '0' || err != nil || n > 65535 {
+				m.review = append(m.review, "sets port to something other than a number from 1 to 65535 without a leading 0, which salt-ssh and the converter could read differently")
 				continue
 			}
 			m.port = x.Value
@@ -440,7 +450,7 @@ func (m *minion) settings(v *yaml.Node) {
 		case "sudo":
 			b, ok := boolOf(x)
 			if !ok {
-				m.review = append(m.review, fmt.Sprintf("sets sudo to %s, which the converter can't read as true or false the same way Salt does", show(x)))
+				m.review = append(m.review, "sets sudo to something the converter can't read as true or false the same way Salt does")
 			}
 			m.sudo = b
 		case "passwd":

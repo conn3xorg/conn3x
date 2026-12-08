@@ -1,0 +1,2 @@
+atsec-pkg:
+  pkg.installed: []
