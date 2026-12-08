@@ -51,6 +51,8 @@ type group struct {
 
 type top struct {
 	dir, roster string
+	master      string     // the master config, "" for none
+	defaults    *yaml.Node // its roster_defaults, nil for none
 	res         convert.Result
 	head        []string
 	entries     []*entry
@@ -66,20 +68,55 @@ type top struct {
 // tree too (pillar, "" for none), each minion's pillar is written as host
 // data, and states read it from there.
 func ConvertTop(dir, roster, pillar string) (convert.Result, error) {
-	tp, err := readTop(dir, roster, pillar)
+	return ConvertTopMaster(dir, roster, pillar, "")
+}
+
+// ConvertTopMaster is ConvertTop with the roster_defaults of the Salt
+// master config master ("" for none) under each roster entry's settings.
+func ConvertTopMaster(dir, roster, pillar, master string) (convert.Result, error) {
+	tp, err := readTop(dir, roster, pillar, master)
 	if err != nil {
 		return convert.Result{}, err
 	}
 	return tp.write()
 }
 
-func readTop(dir, roster, pillar string) (*top, error) {
-	tp := &top{dir: dir, roster: roster, res: convert.Result{Unit: "state", NotesOnce: true}}
-	doc, err := readYAML(filepath.Join(dir, "top.sls"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no top.sls in %s; to convert one SLS without it, name it with -sls", dir)
+func readTop(dir, roster, pillar, master string) (*top, error) {
+	tp := &top{dir: dir, roster: roster, master: master, res: convert.Result{Unit: "state", NotesOnce: true}}
+	if master != "" {
+		if roster == "" {
+			return nil, errors.New("-master-config needs -roster: only its roster_defaults is read, and they're settings for the roster's minions")
+		}
+		if err := tp.readDefaults(); err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
+	var un unrendered
+	if roster != "" {
+		err := tp.readRoster()
+		switch {
+		case errors.As(err, &un):
+			why := un.why + "; Salt renders it before reading its minions, so no host is written from it, and each circuit's hosts are a variable to set"
+			if pillar != "" {
+				why += ", and no minion's pillar is compiled"
+			}
+			tp.add(true, "roster", roster, 0, why)
+		case err != nil:
+			return nil, err
+		}
+	}
+	doc, err := readYAML(filepath.Join(dir, "top.sls"))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, fmt.Errorf("no top.sls in %s; to convert one SLS without it, name it with -sls", dir)
+	case errors.As(err, &un):
+		why := un.why + "; Salt renders it for each minion, and the converter doesn't guess what that gives, so no circuit is written from it"
+		if pillar != "" {
+			why += ", nor any minion's pillar"
+		}
+		tp.add(true, "top.sls", "top.sls", 0, why)
+		return tp, nil
+	case err != nil:
 		return nil, err
 	}
 	for i := 0; i+1 < len(doc.Content); i += 2 {
@@ -92,12 +129,7 @@ func readTop(dir, roster, pillar string) (*top, error) {
 			return nil, fmt.Errorf("top.sls line %d: base isn't a mapping of targets", v.Line)
 		}
 		for j := 0; j+1 < len(v.Content); j += 2 {
-			tp.entries = append(tp.entries, readEntry(v.Content[j], v.Content[j+1], roster != ""))
-		}
-	}
-	if roster != "" {
-		if err := tp.readRoster(); err != nil {
-			return nil, err
+			tp.entries = append(tp.entries, readEntry(v.Content[j], v.Content[j+1], tp.minions != nil))
 		}
 	}
 	tp.resolve()
@@ -105,12 +137,21 @@ func readTop(dir, roster, pillar string) (*top, error) {
 		if roster == "" {
 			return nil, errors.New("-pillar needs -roster: Salt compiles pillar for each minion, and the roster names them")
 		}
+		if tp.minions == nil {
+			return tp, nil
+		}
 		if err := tp.readPillar(pillar); err != nil {
 			return nil, err
 		}
 	}
 	return tp, nil
 }
+
+// unrendered is a top file or roster Salt renders with something the
+// converter doesn't, and why.
+type unrendered struct{ path, why string }
+
+func (e unrendered) Error() string { return e.path + " " + e.why }
 
 // readYAML reads a top file or roster, which Salt renders with Jinja then
 // YAML, as a mapping.
@@ -123,9 +164,9 @@ func readYAML(path string) (*yaml.Node, error) {
 	first, _, _ := strings.Cut(text, "\n")
 	switch {
 	case strings.HasPrefix(first, "#!") && strings.TrimSpace(first[2:]) != "yaml":
-		return nil, fmt.Errorf("%s starts with the renderer line %s, and only YAML converts", path, strings.TrimSpace(first))
+		return nil, unrendered{path, fmt.Sprintf("starts with the renderer line %s, and only YAML converts", strings.TrimSpace(first))}
 	case strings.Contains(text, "{%") || strings.Contains(text, "{{") || strings.Contains(text, "{#"):
-		return nil, fmt.Errorf("%s has Jinja, which the converter doesn't render in a top file or roster yet", path)
+		return nil, unrendered{path, "has Jinja, which the converter doesn't render in a top file or roster yet"}
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
@@ -224,16 +265,103 @@ func (tp *top) readRoster() error {
 		m := &minion{id: k.Value, host: k.Value, line: k.Line}
 		switch {
 		case v.Kind == yaml.ScalarNode && v.Tag != "!!null":
-			m.host = v.Value
-		case v.Kind == yaml.MappingNode && len(v.Content) > 0:
-			m.settings(v)
+			v = &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Kind: yaml.ScalarNode, Value: "host"}, v}}
+		case v.Kind == yaml.MappingNode && (len(v.Content) > 0 || tp.defaults != nil):
 		default:
 			tp.add(false, "minion "+m.id, tp.roster, m.line, "has no host or settings, so salt-ssh skips it, and so does the converter")
 			continue
 		}
+		// roster_defaults first, then the entry's own settings over them, key
+		// by key: dict.update in get_data, salt/utils/roster_matcher.py.
+		if tp.defaults != nil {
+			d := &yaml.Node{Kind: yaml.MappingNode}
+			for j := 0; j+1 < len(tp.defaults.Content); j += 2 {
+				set := false
+				for i := 0; i+1 < len(v.Content); i += 2 {
+					set = set || v.Content[i].Value == tp.defaults.Content[j].Value
+				}
+				if !set {
+					d.Content = append(d.Content, tp.defaults.Content[j:j+2]...)
+				}
+			}
+			r, n := len(m.review), len(m.notes)
+			m.settings(d)
+			for i := r; i < len(m.review); i++ {
+				m.review[i] += " (from roster_defaults in " + tp.master + ")"
+			}
+			for i := n; i < len(m.notes); i++ {
+				m.notes[i] += " (from roster_defaults in " + tp.master + ")"
+			}
+		}
+		m.settings(v)
 		tp.minions = append(tp.minions, m)
 	}
 	slices.SortFunc(tp.minions, func(a, b *minion) int { return strings.Compare(a.id, b.id) })
+	var unset, ids []string
+	for _, m := range tp.minions {
+		for f, v := range map[string]string{"user": m.user, "port": m.port, "priv": m.priv} {
+			if v == "" && !slices.Contains(unset, f) {
+				unset = append(unset, f)
+			}
+		}
+		if m.user == "" || m.port == "" || m.priv == "" {
+			ids = append(ids, m.id)
+		}
+	}
+	if len(ids) > 0 {
+		slices.Sort(unset)
+		from := "the master config's roster_defaults, which -master-config reads, or else "
+		if tp.master != "" {
+			from = ""
+		}
+		tp.add(false, "roster", tp.roster, 0, fmt.Sprintf("leaves %s unset for %s; salt-ssh fills them from %sits ssh_user, ssh_port and ssh_priv options, by default root, 22 and salt-ssh.rsa in the master's pki_dir; the converter assumed root, through var.ssh_user, port 22, and the key in var.ssh_private_key_file", listed(unset...), listed(ids...), from))
+	}
+	return nil
+}
+
+// readDefaults reads roster_defaults, and nothing else, from the master
+// config, which Salt reads as plain YAML, with no renderer
+// (_read_conf_file in salt/config/__init__.py).
+func (tp *top) readDefaults() error {
+	b, err := os.ReadFile(tp.master)
+	if err != nil {
+		return err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return fmt.Errorf("%s isn't YAML the converter can read: %w", tp.master, err)
+	}
+	if len(doc.Content) == 0 {
+		return nil
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return fmt.Errorf("%s isn't a mapping", tp.master)
+	}
+	conf, _ := filepath.Glob(filepath.Join(filepath.Dir(tp.master), "master.d", "*.conf"))
+	others := len(conf) > 0
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		k, v := root.Content[i], root.Content[i+1]
+		switch k.Value {
+		case "include", "default_include":
+			others = true
+		case "roster_defaults":
+			switch {
+			case v.Tag == "!!null":
+			case v.Kind != yaml.MappingNode:
+				return fmt.Errorf("%s line %d: roster_defaults isn't a mapping", tp.master, v.Line)
+			case anchored(v):
+				return fmt.Errorf("%s line %d: roster_defaults uses YAML anchors or aliases, which the converter doesn't read yet", tp.master, v.Line)
+			case len(v.Content) > 0:
+				tp.defaults = v
+			}
+		}
+	}
+	if others {
+		// master_config in salt/config/__init__.py: an included file's
+		// roster_defaults replaces this one's whole.
+		tp.add(false, "master config", tp.master, 0, "names other files Salt reads after it, with include or default_include, or there are some in master.d beside it, and a roster_defaults in one of them replaces this file's; the converter reads only "+tp.master)
+	}
 	return nil
 }
 
@@ -681,7 +809,11 @@ func (tp *top) write() (convert.Result, error) {
 		}
 	}
 	if tp.minions == nil && len(tp.groups) > 0 {
-		tp.add(false, "top.sls", "top.sls", 0, "is converted without -roster, so each circuit's hosts are a variable to set; a minion two targets match needs one circuit with the states of both, in top-file order, where these run in no set order")
+		without := "-roster"
+		if tp.roster != "" {
+			without = "the roster's minions"
+		}
+		tp.add(false, "top.sls", "top.sls", 0, "is converted without "+without+", so each circuit's hosts are a variable to set; a minion two targets match needs one circuit with the states of both, in top-file order, where these run in no set order")
 	}
 	for _, m := range tp.minions {
 		if len(m.sls) == 0 {

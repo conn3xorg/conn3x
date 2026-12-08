@@ -200,6 +200,34 @@ func TestConvertHostModules(t *testing.T) {
 	}
 }
 
+// A top.sls with Jinja is for review, exit code 3, not an error; with
+// -master-config the roster takes its roster_defaults.
+func TestConvertSaltTopReview(t *testing.T) {
+	dir := t.TempDir()
+	for p, s := range map[string]string{
+		"top.sls": "base:\n{% for t in ['web*'] %}\n  '{{ t }}':\n    - app\n{% endfor %}\n",
+		"app.sls": "curl:\n  pkg.installed: []\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errOut bytes.Buffer
+	if code := runConvertSalt(dir, "", "", "", "", &out, &errOut); code != 3 || !strings.Contains(errOut.String(), "top.sls: has Jinja") {
+		t.Errorf("Jinja top.sls: exited %d: %s", code, errOut.String())
+	}
+	top := "../../internal/conn3x/convert/salt/testdata/top"
+	out.Reset()
+	errOut.Reset()
+	if code := runConvertSaltMaster(top, "", filepath.Join(top, "roster"), "", filepath.Join(top, "master"), "", &out, &errOut); code != 3 || !strings.Contains(out.String(), `user             = "fleet"`) || !strings.Contains(errOut.String(), "has a password (passwd)") || strings.Contains(out.String()+errOut.String(), "fixture-secret") {
+		t.Errorf("-master-config: exited %d: %s\n%s", code, errOut.String(), out.String())
+	}
+	errOut.Reset()
+	if code := runConvertSaltMaster(top, "", "", "", filepath.Join(top, "master"), "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "-master-config needs -roster") {
+		t.Errorf("-master-config without -roster: exited %d: %s", code, errOut.String())
+	}
+}
+
 func TestConvertSalt(t *testing.T) {
 	tree := "../../internal/conn3x/convert/salt/testdata/tree"
 	var out, errOut bytes.Buffer

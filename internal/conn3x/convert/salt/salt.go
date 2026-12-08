@@ -713,28 +713,94 @@ func (t *tree) exclude() {
 	t.high = kept
 }
 
-// fnmatch matches s against Python's fnmatch pattern p, where * also
-// matches a slash.
+// fnmatch is Python's fnmatch.fnmatchcase, which Salt's glob matcher uses:
+// fnmatch.translate in Python 3.12, ported rune for rune, where * also
+// matches a slash. Each character in brackets is written as \x{...}, so
+// RE2 reads it as Python's re does.
 func fnmatch(p, s string) bool {
+	pat := []rune(p)
+	n := len(pat)
 	var b strings.Builder
-	for i := 0; i < len(p); i++ {
-		switch c := p[i]; c {
+	for i := 0; i < n; {
+		c := pat[i]
+		i++
+		switch c {
 		case '*':
 			b.WriteString(".*")
 		case '?':
 			b.WriteString(".")
 		case '[':
-			j := strings.IndexByte(p[i+1:], ']')
-			if j < 0 {
+			// A ] right after [ or [! is in the set; an unclosed [ is itself.
+			j := i
+			if j < n && pat[j] == '!' {
+				j++
+			}
+			if j < n && pat[j] == ']' {
+				j++
+			}
+			for j < n && pat[j] != ']' {
+				j++
+			}
+			if j >= n {
 				b.WriteString(`\[`)
 				continue
 			}
-			class := p[i+1 : i+1+j]
-			if strings.HasPrefix(class, "!") {
-				class = "^" + class[1:]
+			// The set, split at each hyphen that makes a range: never its
+			// first character, nor one right after a range.
+			var chunks [][]rune
+			k := i + 1
+			if pat[i] == '!' {
+				k = i + 2
 			}
-			b.WriteString("[" + strings.ReplaceAll(class, `\`, `\\`) + "]")
-			i += j + 1
+			for k < j {
+				h := slices.Index(pat[k:j], '-')
+				if h < 0 {
+					break
+				}
+				k += h
+				chunks = append(chunks, pat[i:k])
+				i = k + 1
+				k += 3
+			}
+			if i < j {
+				chunks = append(chunks, pat[i:j])
+			} else {
+				last := len(chunks) - 1
+				chunks[last] = append(slices.Clone(chunks[last]), '-')
+			}
+			// A range that runs backwards matches nothing, and goes.
+			for k := len(chunks) - 1; k > 0; k-- {
+				a, z := chunks[k-1], chunks[k]
+				if a[len(a)-1] > z[0] {
+					chunks[k-1] = append(slices.Clone(a[:len(a)-1]), z[1:]...)
+					chunks = slices.Delete(chunks, k, k+1)
+				}
+			}
+			i = j + 1
+			neg := len(chunks[0]) > 0 && chunks[0][0] == '!'
+			switch {
+			case len(chunks) == 1 && len(chunks[0]) == 0:
+				b.WriteString(`[^\x00-\x{10FFFF}]`)
+				continue
+			case len(chunks) == 1 && string(chunks[0]) == "!":
+				b.WriteString(".")
+				continue
+			case neg:
+				chunks[0] = chunks[0][1:]
+			}
+			b.WriteString("[")
+			if neg {
+				b.WriteString("^")
+			}
+			for x, ch := range chunks {
+				if x > 0 {
+					b.WriteString("-")
+				}
+				for _, r := range ch {
+					fmt.Fprintf(&b, `\x{%x}`, r)
+				}
+			}
+			b.WriteString("]")
 		default:
 			b.WriteString(regexp.QuoteMeta(string(c)))
 		}

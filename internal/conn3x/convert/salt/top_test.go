@@ -5,11 +5,14 @@ package salt
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 const topFixtures = "testdata/top"
@@ -24,13 +27,14 @@ func TestTopMatchesSalt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want map[string]struct {
-		SLS    []string    `json:"sls"`
-		States [][3]string `json:"states"`
+		SLS    []string       `json:"sls"`
+		Login  map[string]any `json:"login"`
+		States [][3]string    `json:"states"`
 	}
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	tp, err := readTop(topFixtures, filepath.Join(topFixtures, "roster"), "")
+	tp, err := readTop(topFixtures, filepath.Join(topFixtures, "roster"), "", filepath.Join(topFixtures, "master"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +56,17 @@ func TestTopMatchesSalt(t *testing.T) {
 		lists[key] = true
 		for _, m := range g.minions {
 			in[m.id] = g
+		}
+	}
+	for _, m := range tp.minions {
+		got := map[string]any{"sudo": m.sudo}
+		for k, v := range map[string]string{"user": m.user, "port": m.port, "priv": m.priv} {
+			if v != "" {
+				got[k] = v
+			}
+		}
+		if w := want[m.id].Login; !maps.Equal(got, w) {
+			t.Errorf("%s: converter's login %v, Salt's %v", m.id, got, w)
 		}
 	}
 	for id, w := range want {
@@ -333,10 +348,9 @@ func TestConvertTopNoRoster(t *testing.T) {
 
 func TestConvertTopErrors(t *testing.T) {
 	for files, want := range map[string]string{
-		"":                              "no top.sls in",
-		"{% if 1 %}base: {}{% endif %}": "has Jinja",
-		"- base":                        "isn't a mapping",
-		"base: [a]":                     "base isn't a mapping of targets",
+		"":          "no top.sls in",
+		"- base":    "isn't a mapping",
+		"base: [a]": "base isn't a mapping of targets",
 	} {
 		m := map[string]string{}
 		if files != "" {
@@ -386,5 +400,167 @@ func TestConvertTopFacts(t *testing.T) {
 	// Logging in as root needs no sudo.
 	if strings.Count(hcl, "become") != 1 {
 		t.Errorf("become on root's circuit:\n%s", hcl)
+	}
+}
+
+// TestFnmatchMatchesSalt checks fnmatch against Salt's own glob matcher,
+// Python's fnmatch, over every pattern and ID in fnmatch.salt.json, which
+// salt.gen.py fnmatch writes.
+func TestFnmatchMatchesSalt(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "fnmatch.salt.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want struct {
+		IDs      []string    `json:"ids"`
+		Patterns [][2]string `json:"patterns"`
+	}
+	if err := json.Unmarshal(b, &want); err != nil {
+		t.Fatal(err)
+	}
+	if len(want.Patterns) < 1000 {
+		t.Fatalf("only %d patterns", len(want.Patterns))
+	}
+	for _, p := range want.Patterns {
+		for i, id := range want.IDs {
+			if got := fnmatch(p[0], id); got != (p[1][i] == '1') {
+				t.Errorf("fnmatch(%q, %q) = %t, Salt's %c", p[0], id, got, p[1][i])
+			}
+		}
+	}
+}
+
+// A top file or roster with Jinja goes to review, as Jinja in an SLS does,
+// instead of stopping the run: Salt renders it, and the converter doesn't.
+func TestConvertTopJinja(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		// Only one entry is templated, and the YAML reads without rendering.
+		"top.sls": "base:\n  'web*':\n    - app\n{% if grains['os'] == 'Debian' %}\n  'db*':\n    - app\n{% endif %}\n",
+		"app.sls": "curl:\n  pkg.installed: []\n",
+		"roster":  "web1: 10.0.0.1\n",
+	})
+	res, err := ConvertTop(dir, filepath.Join(dir, "roster"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || res.Review[0].Task != "top.sls" || !strings.Contains(res.Review[0].Reason, "has Jinja") || !strings.Contains(res.Review[0].Reason, "no circuit is written from it") {
+		t.Errorf("review %v", res.Review)
+	}
+	if hcl := string(res.HCL); strings.Contains(hcl, `circuit "`) || !strings.Contains(hcl, "# TODO(convert): top.sls (top.sls) has Jinja") {
+		t.Errorf("circuits from a Jinja top file:\n%s", hcl)
+	}
+
+	dir = writeTree(t, map[string]string{
+		"top.sls": "base:\n  'web*':\n    - app\n  'G@os:Debian':\n    - app\n",
+		"app.sls": "curl:\n  pkg.installed: []\n",
+		"roster":  "{% for i in range(2) %}\nweb{{ i }}: 10.0.0.{{ i }}\n{% endfor %}\n",
+	})
+	res, err = ConvertTop(dir, filepath.Join(dir, "roster"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || res.Review[0].Task != "roster" || !strings.Contains(res.Review[0].Reason, "has Jinja") || !strings.Contains(res.Review[0].Reason, "no host is written from it") {
+		t.Errorf("review %v", res.Review)
+	}
+	hcl := string(res.HCL)
+	for _, want := range []string{
+		`circuit "app" {
+  hosts = var.app_hosts`,
+		// Without the roster, a grain target converts as it does without -roster.
+		`with the target \"web*\" and \"G@os:Debian\"`,
+		"is converted without the roster's minions",
+	} {
+		if !strings.Contains(hcl, want) {
+			t.Errorf("no\n%s\nin\n%s", want, hcl)
+		}
+	}
+	if strings.Contains(hcl, "10.0.0") {
+		t.Errorf("a host from a Jinja roster:\n%s", hcl)
+	}
+}
+
+func TestConvertTopRosterDefaults(t *testing.T) {
+	files := map[string]string{
+		"top.sls": "base:\n  '*':\n    - app\n",
+		"app.sls": "curl:\n  pkg.installed: []\n",
+		"roster":  "web1: 10.0.0.1\nweb2:\n  host: 10.0.0.2\n  port: 2222\n",
+		"master": `interface: 0.0.0.0
+roster_defaults:
+  user: fleet
+  priv: /etc/salt/pki/master/ssh/fleet
+  sudo: True
+  passwd: hunter2-secret
+  priv_passwd: hunter3-secret
+`,
+	}
+	dir := writeTree(t, files)
+	res, err := ConvertTop(dir, filepath.Join(dir, "roster"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without -master-config, a note says what was assumed.
+	if !slices.ContainsFunc(res.Notes, func(i convert.Issue) bool {
+		return i.Task == "roster" && strings.HasPrefix(i.Reason, "leaves port, priv and user unset for web1 and web2; salt-ssh fills them from the master config's roster_defaults, which -master-config reads, or else its ssh_user")
+	}) {
+		t.Errorf("no note on what the roster leaves unset in %v", res.Notes)
+	}
+
+	res, err = ConvertTopMaster(dir, filepath.Join(dir, "roster"), "", filepath.Join(dir, "master"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcl := string(res.HCL)
+	if want := `  ssh {
+    user             = "fleet"
+    private_key_file = "/etc/salt/pki/master/ssh/fleet"
+    become           = true
+  }`; !strings.Contains(hcl, want) {
+		t.Errorf("no\n%s\nin\n%s", want, hcl)
+	}
+	var reasons []string
+	for _, i := range append(res.Review, res.Notes...) {
+		reasons = append(reasons, i.Task+": "+i.Reason)
+	}
+	all := strings.Join(reasons, "\n")
+	if strings.Contains(hcl+all, "hunter") {
+		t.Errorf("a roster_defaults secret got into the output:\n%s\n%s", hcl, all)
+	}
+	for _, want := range []string{
+		"minion web1: has a password (passwd), which the converter never copies into a circuit; log in with a key, and give sudo a password with become_password_file if it needs one (from roster_defaults in " + filepath.Join(dir, "master") + ")",
+		"minion web2: has a passphrase for its key (priv_passwd)",
+		"minions web1 and web2: have different ports (2222, Salt's default)",
+		"roster: leaves port unset for web1; salt-ssh fills them from its ssh_user",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no %q in\n%s", want, all)
+		}
+	}
+
+	// master.d beside it may replace its roster_defaults.
+	if err := os.Mkdir(filepath.Join(dir, "master.d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "master.d", "ssh.conf"), []byte("roster_defaults: {user: other}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = ConvertTopMaster(dir, filepath.Join(dir, "roster"), "", filepath.Join(dir, "master")); err != nil || !slices.ContainsFunc(res.Notes, func(i convert.Issue) bool {
+		return i.Task == "master config" && strings.Contains(i.Reason, "a roster_defaults in one of them replaces this file's")
+	}) {
+		t.Errorf("%v, no note on master.d in %v", err, res.Notes)
+	}
+
+	for master, want := range map[string]string{
+		"roster_defaults: [a]\n":                 "roster_defaults isn't a mapping",
+		"roster_defaults: &d {user: a}\nx: *d\n": "anchors or aliases",
+		"- a\n":                                  "isn't a mapping",
+	} {
+		files["master"] = master
+		dir := writeTree(t, files)
+		if _, err := ConvertTopMaster(dir, filepath.Join(dir, "roster"), "", filepath.Join(dir, "master")); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", master, err, want)
+		}
+	}
+	if _, err := ConvertTopMaster(dir, "", "", filepath.Join(dir, "master")); err == nil || !strings.Contains(err.Error(), "-master-config needs -roster") {
+		t.Errorf("-master-config without -roster: %v", err)
 	}
 }

@@ -1,0 +1,9 @@
+# The master config's roster_defaults, which salt-ssh gives every roster
+# entry, under the entry's own settings (salt/utils/roster_matcher.py
+# get_data). salt.gen.py top reads it with Salt's own master_config.
+roster_defaults:
+  user: fleet
+  priv: /etc/salt/pki/master/ssh/fleet
+  sudo: True
+  passwd: fixture-secret-never-copied
+  tty: True

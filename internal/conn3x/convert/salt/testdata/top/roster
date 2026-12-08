@@ -29,3 +29,6 @@ edge-1.example:
   host: 192.168.5.7
 lonely:
   host: 10.9.9.9
+# Settings only from roster_defaults: salt-ssh skips it without them, and
+# reaches it by its ID, an address an ipcidr target can match.
+10.4.0.1: {}

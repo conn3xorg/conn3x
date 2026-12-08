@@ -54,13 +54,17 @@ Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 		}
 		return runConvert(playbook, inventory, out, hostModules, stdout, os.Stderr)
 	}
-	var stateDir, sls, roster, pillarDir, saltOut string
+	var stateDir, sls, roster, pillarDir, masterConfig, saltOut string
 	sal := command.Command{
 		Name:  "salt",
 		Short: "Convert Salt states into circuits",
 		Long: `Translates the states a highstate, or one SLS, runs that Conn3x can show mean the same thing into circuit steps, in the order Salt runs them, and keeps every other state, commented out with a TODO(convert) line saying why, for you to finish.
 
 STATE_DIR is the root of one file_roots environment, such as /srv/salt. Without -sls, the converter reads STATE_DIR/top.sls, its base environment only, and writes one circuit for each distinct list of SLS files a minion gets, in the order Salt runs them, so minions top.sls gives the same states share a circuit. With -roster, a salt-ssh roster, it works out which minions each target matches: glob, list, pcre and ipcidr targets, and compound ones made of those with and, or, not and parentheses, as Salt reads them. ipcidr matches on the roster's host, when that's an IP address. Each circuit's hosts are its minions, and its ssh block takes user, port and priv from the roster when its minions agree on them, and become from sudo: True, or when the roster leaves the user to Salt's default, root. A grain, pillar, nodegroup or range target, another environment, a password in the roster, and settings that change how salt-ssh runs stay for review; a password is never copied. Without -roster, each circuit's hosts are a variable to set.
+
+A top.sls or roster with Jinja, or another renderer, stays for review, as Salt renders it and the converter doesn't: no circuit is written from such a top.sls, and with such a roster each circuit's hosts are a variable to set.
+
+-master-config, with -roster, names the Salt master config, such as /etc/salt/master, and reads only its roster_defaults: settings salt-ssh gives every roster entry, under the entry's own, key by key. A password in it is never copied either. The converter doesn't read master.d or included files, where a roster_defaults would replace this one's, and says so when there are some. Without it, when the roster leaves user, port or priv unset, a note says salt-ssh fills them from roster_defaults or its own ssh_user, ssh_port and ssh_priv, and that the converter assumed root, port 22 and a key you set.
 
 -sls names one SLS to convert instead, as state.sls takes it: nginx reads nginx.sls, or nginx/init.sls, and the files it includes, into one circuit whose hosts are a variable. -sls doesn't take -roster: without top.sls there's no target to match minions with. Today the states that convert are YAML states, include, extend and exclude, require and require_in, prereq as a prereq block, onfail as a rescue, use, the pkg and service states, file.managed, file.directory, file.absent and file.replace, user.present and group.present, cron.present, pkgrepo.managed and git.latest, and cmd.run with creates, unless or onlyif, or onchanges.
 
@@ -78,13 +82,14 @@ Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	}
 	// Optional to the parser so runConvertSalt can say what's missing.
 	sal.CommandLine.PositionalArg(&stateDir, "STATE_DIR", true)
-	sal.UsageOverride.Usage = "conn3x [global options] convert salt [-roster <FILE> [-pillar <DIR>] | -sls <NAME>] [options] <STATE_DIR>"
+	sal.UsageOverride.Usage = "conn3x [global options] convert salt [-roster <FILE> [-pillar <DIR>] [-master-config <FILE>] | -sls <NAME>] [options] <STATE_DIR>"
 	sal.CommandLine.StringVar(&sls, "sls", "", "The SLS to convert, as state.sls takes it, such as nginx or nginx.conf, instead of what top.sls gives.")
 	sal.CommandLine.StringVar(&roster, "roster", "", "A salt-ssh roster, such as /etc/salt/roster, to match top.sls's targets against and take each circuit's hosts and login from.")
 	sal.CommandLine.StringVar(&pillarDir, "pillar", "", "A pillar_roots directory, such as /srv/pillar, with its own top.sls, to compile each roster minion's pillar from and write as host data. Needs -roster.")
+	sal.CommandLine.StringVar(&masterConfig, "master-config", "", "The Salt master config, such as /etc/salt/master, to read roster_defaults from, and nothing else. Needs -roster.")
 	sal.CommandLine.StringVar(&saltOut, "out", "", "Write the circuit to this file instead of standard output, the files its states copy and render from the state tree to files/ and templates/ beside it, and with -pillar each minion's pillar to pillar/.")
 	sal.Run = func(command.Meta) int {
-		return runConvertSalt(stateDir, sls, roster, pillarDir, saltOut, stdout, os.Stderr)
+		return runConvertSaltMaster(stateDir, sls, roster, pillarDir, masterConfig, saltOut, stdout, os.Stderr)
 	}
 	return command.Command{
 		Name:     "convert",
@@ -96,6 +101,10 @@ Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 }
 
 func runConvertSalt(dir, sls, roster, pillar, out string, stdout, stderr io.Writer) int {
+	return runConvertSaltMaster(dir, sls, roster, pillar, "", out, stdout, stderr)
+}
+
+func runConvertSaltMaster(dir, sls, roster, pillar, master, out string, stdout, stderr io.Writer) int {
 	switch {
 	case dir == "":
 		fmt.Fprintln(stderr, "Error: a state tree directory is required, as in: conn3x convert salt -roster /etc/salt/roster /srv/salt")
@@ -106,11 +115,14 @@ func runConvertSalt(dir, sls, roster, pillar, out string, stdout, stderr io.Writ
 	case pillar != "" && roster == "":
 		fmt.Fprintln(stderr, "Error: -pillar needs -roster: Salt compiles pillar for each minion, and the roster names them")
 		return 1
+	case master != "" && roster == "":
+		fmt.Fprintln(stderr, "Error: -master-config needs -roster: only its roster_defaults is read, and they're settings for the roster's minions")
+		return 1
 	}
 	var res convert.Result
 	var err error
 	if sls == "" {
-		res, err = salt.ConvertTop(dir, roster, pillar)
+		res, err = salt.ConvertTopMaster(dir, roster, pillar, master)
 	} else {
 		res, err = salt.Convert(dir, sls)
 	}

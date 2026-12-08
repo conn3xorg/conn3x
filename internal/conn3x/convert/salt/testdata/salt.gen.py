@@ -48,11 +48,13 @@
 # whether it ran, whether it changed anything, whether Salt called
 # mod_watch], for TestWatchMatchesSalt:
 #   python -I salt.gen.py SALT_CALL watch > watch.salt.json
-# With top, it reads top/roster as salt-ssh does, and for each minion in it
+# With top, it reads top/roster as salt-ssh does, with top/master's
+# roster_defaults, and for each minion in it
 # asks Salt's own HighState, with that minion's ID and its roster host as
 # its only address (its ipv4 or ipv6 grain), which SLS files top/top.sls
 # gives it (top_matches) and the states it would run, in order, as [ID,
-# SLS, module.function] (compile_low_chunks), for TestTopMatchesSalt:
+# SLS, module.function] (compile_low_chunks), and the user, port, priv and
+# sudo salt-ssh read for it, for TestTopMatchesSalt:
 #   python -I salt.gen.py SALT_CALL top > top.salt.json
 # With pillar, it reads pillar/roster the same way, and for each minion in
 # it compiles the pillar Salt's own Pillar gives it from pillar/pillar
@@ -61,6 +63,10 @@
 # (compile_low_chunks), and the text Salt's Jinja renders app.conf.j2 to,
 # for TestPillarMatchesSalt:
 #   python -I salt.gen.py SALT_CALL pillar > pillar.salt.json
+# With fnmatch, it asks Salt's glob matcher (salt/matchers/glob_match.py,
+# Python's fnmatch) whether each of a table of patterns matches each of a
+# table of minion IDs, for TestFnmatchMatchesSalt:
+#   python -I salt.gen.py SALT_CALL fnmatch > fnmatch.salt.json
 import glob, grp, hashlib, json, os, platform, pwd, shutil, stat, subprocess, sys, tempfile
 
 WRITTEN = '/tmp/conn3x-salt-written'
@@ -183,18 +189,34 @@ with tempfile.TemporaryDirectory() as tmp:
             json.dumps(a['name']), json.dumps(a['log']), ',\n'.join('   ' + json.dumps(s) for s in a['states']))
             for a in applies) + '\n]')
         sys.exit()
+    if sys.argv[2:] == ['fnmatch']:
+        import itertools, salt.matchers.glob_match
+        # Every pattern of up to four of [ ] ! - a b, the brackets' edge
+        # cases, and a few more, against every ID of up to two of ] ! - a b [
+        # and a few more.
+        pats = [''.join(p) for n in range(5) for p in itertools.product('[]!-ab', repeat=n)] + [
+            'web[0-9]', '*[]]*', '[!]a]', '[z-a]', '[!z-a]', '[a-c-e]', '[a--b]', '[b-a-z]', '[!b-a-z]',
+            '[\\]', '[\\-a]', '[^a]', '[[]', '[[:a:]]', '[a&&b]', '[a~~b]', '[a||b]', '[é-ü]', '[!é]', '?', '*', 'a*b?',
+            '[*]', '[?]', '\\*', '[a-a]', '[!-]', '[--]', '[---]', '[]--]', '[!]-a]', '*a*', '**', '?*?']
+        ids = [''.join(p) for n in range(3) for p in itertools.product(']!-ab[', repeat=n)] + [
+            'c', 'z', '^', '\\', '&', '|', '~', ':', '*', '?', 'é', 'ö', 'ü', '\n', 'web1', 'aab']
+        print('{"ids": ' + json.dumps(ids) + ',\n "patterns": [\n' + ',\n'.join(
+            '  ' + json.dumps([p, ''.join('1' if salt.matchers.glob_match.match(p, {'id': i}) else '0' for i in ids)])
+            for p in pats) + '\n]}')
+        sys.exit()
     if sys.argv[2:] == ['top']:
-        import ipaddress, salt.config, salt.loader, salt.state, salt.template
+        import ipaddress, salt.config, salt.roster, salt.state
         tops = os.path.join(os.path.dirname(tree), 'top')
-        opts = salt.config.minion_config(os.path.join(cfg, 'minion'))
-        # The flat roster's read: salt/roster/flat.py targets().
-        roster = salt.template.compile_template(os.path.join(tops, 'roster'), salt.loader.render(opts, {}), opts['renderer'],
-                                                opts['renderer_blacklist'], opts['renderer_whitelist'])
+        # salt-ssh's read of the roster: salt/roster/flat.py targets(), with
+        # top/master's roster_defaults under each entry's own settings
+        # (salt/utils/roster_matcher.py get_data).
+        mopts = salt.config.master_config(os.path.join(tops, 'master'))
+        mopts['roster_file'] = os.path.join(tops, 'roster')
+        roster = salt.roster.Roster(mopts, 'flat').targets('*', 'glob')
         for mid, data in roster.items():
             mid = str(mid)
-            # A bare string is the host; a target without one is reached by
-            # its ID (salt/utils/roster_matcher.py, salt/client/ssh).
-            host = data if isinstance(data, str) else data.get('host', mid)
+            # A target without a host is reached by its ID (salt/client/ssh).
+            host = data.get('host', mid)
             grains = {}
             try:
                 ip = ipaddress.ip_address(host)
@@ -208,8 +230,13 @@ with tempfile.TemporaryDirectory() as tmp:
             chunks = hs.compile_low_chunks()
             if not all(isinstance(c, dict) for c in chunks):
                 sys.exit(f'{mid}: {chunks}')
-            out[mid] = {'sls': matches.get('base', []), 'states': [[c['__id__'], c['__sls__'], c['state'] + '.' + c['fun']] for c in chunks]}
-        print('{\n' + ',\n'.join(f' {json.dumps(k)}: {{"sls": {json.dumps(v["sls"])},\n  "states": {json.dumps(v["states"])}}}'
+            # The login settings the converter reads, never a password.
+            # sudo unset is ssh_sudo's default, False.
+            login = {k: str(data[k]) for k in ('user', 'port', 'priv') if k in data}
+            login['sudo'] = data.get('sudo', False)
+            out[mid] = {'sls': matches.get('base', []), 'login': login,
+                        'states': [[c['__id__'], c['__sls__'], c['state'] + '.' + c['fun']] for c in chunks]}
+        print('{\n' + ',\n'.join(f' {json.dumps(k)}: {{"sls": {json.dumps(v["sls"])}, "login": {json.dumps(v["login"], sort_keys=True)},\n  "states": {json.dumps(v["states"])}}}'
                                  for k, v in sorted(out.items())) + '\n}')
         sys.exit()
     if sys.argv[2:] == ['pillar']:
