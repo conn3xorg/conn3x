@@ -1,0 +1,20 @@
+{
+ "cache1": {"sls": ["common", "mon", "net", "common", "mon"],
+  "states": [["curl", "common", "pkg.installed"], ["/etc/motd", "common", "file.managed"], ["mon-pkg", "mon", "pkg.installed"], ["net-pkg", "net", "pkg.installed"]]},
+ "db1": {"sls": ["common", "db", "prec"],
+  "states": [["curl", "common", "pkg.installed"], ["/etc/motd", "common", "file.managed"], ["db-pkg", "db", "pkg.installed"], ["net-pkg", "net", "pkg.installed"], ["prec-pkg", "prec", "pkg.installed"]]},
+ "db2": {"sls": ["common", "db", "prec"],
+  "states": [["curl", "common", "pkg.installed"], ["/etc/motd", "common", "file.managed"], ["db-pkg", "db", "pkg.installed"], ["net-pkg", "net", "pkg.installed"], ["prec-pkg", "prec", "pkg.installed"]]},
+ "edge-1.example": {"sls": ["common", "edge", "net"],
+  "states": [["curl", "common", "pkg.installed"], ["/etc/motd", "common", "file.managed"], ["edge-pkg", "edge", "pkg.installed"], ["net-pkg", "net", "pkg.installed"]]},
+ "lonely": {"sls": [],
+  "states": []},
+ "mon1": {"sls": ["common", "mon"],
+  "states": [["curl", "common", "pkg.installed"], ["/etc/motd", "common", "file.managed"], ["mon-pkg", "mon", "pkg.installed"]]},
+ "mon22": {"sls": ["common", "mon"],
+  "states": [["curl", "common", "pkg.installed"], ["/etc/motd", "common", "file.managed"], ["mon-pkg", "mon", "pkg.installed"]]},
+ "web1": {"sls": ["common", "web", "net", "extra", "prec"],
+  "states": [["curl", "common", "pkg.installed"], ["/etc/motd", "common", "file.managed"], ["nginx", "web", "pkg.installed"], ["nginx", "web", "service.running"], ["net-pkg", "net", "pkg.installed"], ["extra-pkg", "extra", "pkg.installed"], ["prec-pkg", "prec", "pkg.installed"]]},
+ "web2": {"sls": ["common", "web", "mon", "net"],
+  "states": [["curl", "common", "pkg.installed"], ["/etc/motd", "common", "file.managed"], ["nginx", "web", "pkg.installed"], ["nginx", "web", "service.running"], ["mon-pkg", "mon", "pkg.installed"], ["net-pkg", "net", "pkg.installed"]]}
+}

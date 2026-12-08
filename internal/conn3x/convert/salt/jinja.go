@@ -342,6 +342,12 @@ func (t *tree) templateState(d *decl, s *step) string {
 	if why != "" {
 		return fmt.Sprintf("renders %s, a template that %s", sv, why)
 	}
+	for k, v := range h.vars {
+		if strings.Contains(v, hostFacts) {
+			s.facts = true
+		}
+		h.vars[k] = t.factsIn(v)
+	}
 	if strings.HasSuffix(text, "\n") {
 		nodes = append(nodes, j2.Node[struct{}]{Text: "\n"})
 	}
@@ -359,9 +365,6 @@ func (t *tree) templateState(d *decl, s *step) string {
 			lines = append(lines, k+" = "+h.vars[k])
 		}
 		s.attrs = append(s.attrs, [2]any{"vars", ident1("{\n" + strings.Join(lines, "\n") + "\n}")})
-		if slices.ContainsFunc(slices.Collect(maps.Values(h.vars)), func(v string) bool { return strings.Contains(v, hostFacts) }) {
-			s.facts = true
-		}
 	}
 	return ""
 }

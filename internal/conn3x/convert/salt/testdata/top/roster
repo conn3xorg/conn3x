@@ -1,0 +1,31 @@
+# A salt-ssh roster for top.sls. Hosts are IP literals, which is what an
+# ipcidr target needs.
+web1:
+  host: 10.1.0.11
+  user: deploy
+  priv: /etc/salt/pki/master/ssh/deploy
+  sudo: True
+web2:
+  host: 10.1.0.12
+  user: deploy
+  priv: /etc/salt/pki/master/ssh/deploy
+  sudo: True
+db1:
+  host: 10.2.0.1
+  user: deploy
+  port: 2222
+  sudo: True
+db2:
+  host: 10.2.0.2
+  user: deploy
+  port: 2222
+  sudo: True
+cache1: 10.1.0.30
+mon1:
+  host: 10.3.0.1
+mon22:
+  host: 10.3.0.22
+edge-1.example:
+  host: 192.168.5.7
+lonely:
+  host: 10.9.9.9

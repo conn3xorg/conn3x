@@ -54,13 +54,15 @@ Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 		}
 		return runConvert(playbook, inventory, out, hostModules, stdout, os.Stderr)
 	}
-	var stateDir, sls, saltOut string
+	var stateDir, sls, roster, saltOut string
 	sal := command.Command{
 		Name:  "salt",
-		Short: "Convert Salt states into a circuit",
-		Long: `Translates the states one SLS runs that Conn3x can show mean the same thing into circuit steps, in the order Salt runs them, and keeps every other state, commented out with a TODO(convert) line saying why, for you to finish.
+		Short: "Convert Salt states into circuits",
+		Long: `Translates the states a highstate, or one SLS, runs that Conn3x can show mean the same thing into circuit steps, in the order Salt runs them, and keeps every other state, commented out with a TODO(convert) line saying why, for you to finish.
 
-STATE_DIR is the root of one file_roots environment, such as /srv/salt. -sls names what to convert as state.sls takes it: nginx reads nginx.sls, or nginx/init.sls, and the files it includes. Today that covers YAML states, include, extend and exclude, require and require_in, prereq as a prereq block, onfail as a rescue, use, the pkg and service states, file.managed, file.directory, file.absent and file.replace, user.present and group.present, cron.present, pkgrepo.managed and git.latest, and cmd.run with creates, unless or onlyif, or onchanges.
+STATE_DIR is the root of one file_roots environment, such as /srv/salt. Without -sls, the converter reads STATE_DIR/top.sls, its base environment only, and writes one circuit for each distinct list of SLS files a minion gets, in the order Salt runs them, so minions top.sls gives the same states share a circuit. With -roster, a salt-ssh roster, it works out which minions each target matches: glob, list, pcre and ipcidr targets, and compound ones made of those with and, or, not and parentheses, as Salt reads them. ipcidr matches on the roster's host, when that's an IP address. Each circuit's hosts are its minions, and its ssh block takes user, port and priv from the roster when its minions agree on them, and become from sudo: True, or when the roster leaves the user to Salt's default, root. A grain, pillar, nodegroup or range target, another environment, a password in the roster, and settings that change how salt-ssh runs stay for review; a password is never copied. Without -roster, each circuit's hosts are a variable to set.
+
+-sls names one SLS to convert instead, as state.sls takes it: nginx reads nginx.sls, or nginx/init.sls, and the files it includes, into one circuit whose hosts are a variable. -sls doesn't take -roster: without top.sls there's no target to match minions with. Today the states that convert are YAML states, include, extend and exclude, require and require_in, prereq as a prereq block, onfail as a rescue, use, the pkg and service states, file.managed, file.directory, file.absent and file.replace, user.present and group.present, cron.present, pkgrepo.managed and git.latest, and cmd.run with creates, unless or onlyif, or onchanges.
 
 watch and listen on a service.running state become a handler that restarts the service, or reloads it with reload: True, notified by the states it watches. A watch handler runs at a flush written right after the service's step, where Salt restarts it, unless another handler is waiting there; a listen handler runs at the end, as Salt's does. On any other state, watch only orders. onchanges and onchanges_any on cmd.run become the command step's triggers.
 
@@ -72,10 +74,11 @@ Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	}
 	// Optional to the parser so runConvertSalt can say what's missing.
 	sal.CommandLine.PositionalArg(&stateDir, "STATE_DIR", true)
-	sal.UsageOverride.Usage = "conn3x [global options] convert salt -sls <NAME> [options] <STATE_DIR>"
-	sal.CommandLine.StringVar(&sls, "sls", "", "The SLS to convert, as state.sls takes it, such as nginx or nginx.conf.")
+	sal.UsageOverride.Usage = "conn3x [global options] convert salt [-roster <FILE> | -sls <NAME>] [options] <STATE_DIR>"
+	sal.CommandLine.StringVar(&sls, "sls", "", "The SLS to convert, as state.sls takes it, such as nginx or nginx.conf, instead of what top.sls gives.")
+	sal.CommandLine.StringVar(&roster, "roster", "", "A salt-ssh roster, such as /etc/salt/roster, to match top.sls's targets against and take each circuit's hosts and login from.")
 	sal.CommandLine.StringVar(&saltOut, "out", "", "Write the circuit to this file instead of standard output, and the files its states copy and render from the state tree to files/ and templates/ beside it.")
-	sal.Run = func(command.Meta) int { return runConvertSalt(stateDir, sls, saltOut, stdout, os.Stderr) }
+	sal.Run = func(command.Meta) int { return runConvertSalt(stateDir, sls, roster, saltOut, stdout, os.Stderr) }
 	return command.Command{
 		Name:     "convert",
 		Short:    "Convert configuration from another tool into circuits",
@@ -85,16 +88,22 @@ Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	}
 }
 
-func runConvertSalt(dir, sls, out string, stdout, stderr io.Writer) int {
+func runConvertSalt(dir, sls, roster, out string, stdout, stderr io.Writer) int {
 	switch {
 	case dir == "":
-		fmt.Fprintln(stderr, "Error: a state tree directory is required, as in: conn3x convert salt -sls nginx /srv/salt")
+		fmt.Fprintln(stderr, "Error: a state tree directory is required, as in: conn3x convert salt -roster /etc/salt/roster /srv/salt")
 		return 1
-	case sls == "":
-		fmt.Fprintln(stderr, "Error: -sls is required, as in: conn3x convert salt -sls nginx /srv/salt; the converter doesn't read top.sls yet")
+	case sls != "" && roster != "":
+		fmt.Fprintln(stderr, "Error: -sls doesn't take -roster: the roster's minions are matched against top.sls, so drop -sls to convert what top.sls gives them")
 		return 1
 	}
-	res, err := salt.Convert(dir, sls)
+	var res convert.Result
+	var err error
+	if sls == "" {
+		res, err = salt.ConvertTop(dir, roster)
+	} else {
+		res, err = salt.Convert(dir, sls)
+	}
 	switch {
 	case err == nil && out == "":
 		if len(res.Files) > 0 {

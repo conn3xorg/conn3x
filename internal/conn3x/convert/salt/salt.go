@@ -83,6 +83,12 @@ type tree struct {
 	cronFiles map[string]bool     // the files in /etc/cron.d cron steps write
 	tmpls     map[string][]byte   // the templates template steps read, by path
 	fromIn    map[*yaml.Node]bool // the listen entries a listen_in made
+	facts     string              // the name of the conn3x_host data source
+}
+
+// factsIn points the facts expressions in s at the tree's data source.
+func (t *tree) factsIn(s string) string {
+	return strings.ReplaceAll(s, hostFacts, "data.conn3x_host."+t.facts+"[each.key]")
 }
 
 // Convert reads the states the SLS sls runs, from the state tree in dir,
@@ -100,6 +106,13 @@ func Convert(dir, sls string) (convert.Result, error) {
 	return t.res, nil
 }
 
+// on is who a circuit runs on and how it logs in.
+type on struct {
+	hosts  hclwrite.Tokens // the hosts map
+	login  [][2]any        // the ssh settings, user, port and private_key_file, as name and HCL
+	become bool
+}
+
 var slsName = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`)
 
 // relative is an include of .name or ..name, from the including SLS.
@@ -114,8 +127,18 @@ func load(dir, sls string) (*tree, error) {
 	if _, _, err := find(dir, sls); err != nil {
 		return nil, err
 	}
-	t := &tree{dir: dir, byID: map[string]*ident{}, rendered: map[string]bool{}, cronFiles: map[string]bool{}, tmpls: map[string][]byte{}, iorder: 10000, res: convert.Result{Unit: "state", NotesOnce: true}}
-	t.high = t.render(sls)
+	return loadAll(dir, []string{sls}, "facts"), nil
+}
+
+// loadAll renders the SLS files in order, as Salt's render_highstate does
+// a minion's top file matches: one already rendered, as an include or
+// earlier in the list, is skipped. facts names the conn3x_host data source
+// the steps read facts from.
+func loadAll(dir string, slss []string, facts string) *tree {
+	t := &tree{dir: dir, byID: map[string]*ident{}, rendered: map[string]bool{}, cronFiles: map[string]bool{}, tmpls: map[string][]byte{}, iorder: 10000, res: convert.Result{Unit: "state", NotesOnce: true}, facts: facts}
+	for _, sls := range slss {
+		t.high = append(t.high, t.render(sls)...)
+	}
 	for _, e := range t.extends {
 		t.extend(e)
 	}
@@ -123,7 +146,7 @@ func load(dir, sls string) (*tree, error) {
 	t.use()
 	t.across()
 	t.exclude()
-	return t, nil
+	return t
 }
 
 // find gives the file Salt reads for sls: name.sls first, else name/init.sls.
@@ -180,6 +203,9 @@ func (t *tree) render(sls string) []*ident {
 		var why string
 		if text, conds, tags, why = slsIfs(text); why != "" {
 			return whole(why)
+		}
+		for l, c := range conds {
+			conds[l] = t.factsIn(c)
 		}
 	}
 	var doc yaml.Node
@@ -1203,6 +1229,7 @@ func (t *tree) write(sls string, chunks []*chunk) {
 	convert.Comment(body, "Salt carries on past a failed state that nothing requires; a circuit runs no later step once one fails.")
 	body.AppendNewline()
 	name := convert.Slug(sls)
+	vars := "var." + name + "_hosts"
 	for _, v := range []struct{ name, typ, desc string }{
 		{name + "_hosts", "map(string)", fmt.Sprintf("Hosts to apply the Salt states %s to, as name = address.", sls)},
 		{"ssh_user", "string", "User Conn3x logs in as."},
@@ -1213,6 +1240,13 @@ func (t *tree) write(sls string, chunks []*chunk) {
 		b.SetAttributeValue("description", cty.StringVal(v.desc))
 		body.AppendNewline()
 	}
+	t.circuit(body, name, on{hosts: ident1(vars), login: [][2]any{{"user", ident1("var.ssh_user")}, {"private_key_file", ident1("var.ssh_private_key_file")}}, become: true}, chunks)
+	t.res.HCL = hclwrite.Format(f.Bytes())
+}
+
+// circuit writes the circuit name, for the hosts and login in o, and the
+// conn3x_host data source its steps read facts from, if any does.
+func (t *tree) circuit(body *hclwrite.Body, name string, o on, chunks []*chunk) {
 	// A decl's names run as one step, so Salt must run them together.
 	last := map[*decl]int{}
 	chunks = slices.DeleteFunc(chunks, func(c *chunk) bool { return c.check })
@@ -1227,23 +1261,27 @@ func (t *tree) write(sls string, chunks []*chunk) {
 		convert.Comment(body, "Each host's facts, for the steps that test or print a grain. Salt's os_family and os are")
 		convert.Comment(body, "read as os_family and os_id here, which agree on Debian, Ubuntu, Rocky Linux, AlmaLinux and")
 		convert.Comment(body, "Fedora; a derivative Salt names differently may not.")
-		db := body.AppendNewBlock("data", []string{"conn3x_host", "facts"}).Body()
-		db.SetAttributeRaw("for_each", ident1("var."+name+"_hosts"))
+		db := body.AppendNewBlock("data", []string{"conn3x_host", t.facts}).Body()
+		db.SetAttributeRaw("for_each", o.hosts)
 		db.AppendNewline()
 		dssh := db.AppendNewBlock("ssh", nil).Body()
 		dssh.SetAttributeRaw("host", ident1("each.value"))
-		dssh.SetAttributeRaw("user", ident1("var.ssh_user"))
-		dssh.SetAttributeRaw("private_key_file", ident1("var.ssh_private_key_file"))
+		for _, a := range o.login {
+			dssh.SetAttributeRaw(a[0].(string), a[1].(hclwrite.Tokens))
+		}
 		body.AppendNewline()
 	}
 	cb := body.AppendNewBlock("circuit", []string{name}).Body()
-	cb.SetAttributeRaw("hosts", ident1("var."+name+"_hosts"))
+	cb.SetAttributeRaw("hosts", o.hosts)
 	cb.AppendNewline()
 	ssh := cb.AppendNewBlock("ssh", nil).Body()
-	ssh.SetAttributeRaw("user", ident1("var.ssh_user"))
-	ssh.SetAttributeRaw("private_key_file", ident1("var.ssh_private_key_file"))
-	// Salt runs states as root.
-	ssh.SetAttributeValue("become", cty.True)
+	for _, a := range o.login {
+		ssh.SetAttributeRaw(a[0].(string), a[1].(hclwrite.Tokens))
+	}
+	if o.become {
+		// Salt runs states as root.
+		ssh.SetAttributeValue("become", cty.True)
+	}
 	for _, h := range t.head {
 		cb.AppendNewline()
 		convert.Comment(cb, h)
@@ -1360,7 +1398,6 @@ func (t *tree) write(sls string, chunks []*chunk) {
 		sb.SetAttributeValue("name", cty.StringVal(outs[d].s.attrs[0][1].(string)))
 		sb.SetAttributeValue("action", cty.StringVal(map[bool]string{true: "reload", false: "restart"}[reloads(d)]))
 	}
-	t.res.HCL = hclwrite.Format(f.Bytes())
 }
 
 // block is what write puts in the circuit for a decl.

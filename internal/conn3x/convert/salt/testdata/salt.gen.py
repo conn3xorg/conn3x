@@ -48,6 +48,12 @@
 # whether it ran, whether it changed anything, whether Salt called
 # mod_watch], for TestWatchMatchesSalt:
 #   python -I salt.gen.py SALT_CALL watch > watch.salt.json
+# With top, it reads top/roster as salt-ssh does, and for each minion in it
+# asks Salt's own HighState, with that minion's ID and its roster host as
+# its only address (its ipv4 or ipv6 grain), which SLS files top/top.sls
+# gives it (top_matches) and the states it would run, in order, as [ID,
+# SLS, module.function] (compile_low_chunks), for TestTopMatchesSalt:
+#   python -I salt.gen.py SALT_CALL top > top.salt.json
 import glob, grp, hashlib, json, os, platform, pwd, shutil, stat, subprocess, sys, tempfile
 
 WRITTEN = '/tmp/conn3x-salt-written'
@@ -169,6 +175,35 @@ with tempfile.TemporaryDirectory() as tmp:
         print('[\n' + ',\n'.join(' {"name": %s,\n  "log": %s,\n  "states": [\n%s\n  ]}' % (
             json.dumps(a['name']), json.dumps(a['log']), ',\n'.join('   ' + json.dumps(s) for s in a['states']))
             for a in applies) + '\n]')
+        sys.exit()
+    if sys.argv[2:] == ['top']:
+        import ipaddress, salt.config, salt.loader, salt.state, salt.template
+        tops = os.path.join(os.path.dirname(tree), 'top')
+        opts = salt.config.minion_config(os.path.join(cfg, 'minion'))
+        # The flat roster's read: salt/roster/flat.py targets().
+        roster = salt.template.compile_template(os.path.join(tops, 'roster'), salt.loader.render(opts, {}), opts['renderer'],
+                                                opts['renderer_blacklist'], opts['renderer_whitelist'])
+        for mid, data in roster.items():
+            mid = str(mid)
+            # A bare string is the host; a target without one is reached by
+            # its ID (salt/utils/roster_matcher.py, salt/client/ssh).
+            host = data if isinstance(data, str) else data.get('host', mid)
+            grains = {}
+            try:
+                ip = ipaddress.ip_address(host)
+                grains[f'ipv{ip.version}'] = [str(ip)]
+            except ValueError:
+                pass
+            o = salt.config.minion_config(os.path.join(cfg, 'minion'))
+            o.update(id=mid, grains=grains, file_roots={'base': [tops]})
+            hs = salt.state.HighState(o)
+            matches = hs.top_matches(hs.get_top())
+            chunks = hs.compile_low_chunks()
+            if not all(isinstance(c, dict) for c in chunks):
+                sys.exit(f'{mid}: {chunks}')
+            out[mid] = {'sls': matches.get('base', []), 'states': [[c['__id__'], c['__sls__'], c['state'] + '.' + c['fun']] for c in chunks]}
+        print('{\n' + ',\n'.join(f' {json.dumps(k)}: {{"sls": {json.dumps(v["sls"])},\n  "states": {json.dumps(v["states"])}}}'
+                                 for k, v in sorted(out.items())) + '\n}')
         sys.exit()
     if sys.argv[2:] == ['jinja']:
         base = '/tmp/conn3x-salt-jinja'
