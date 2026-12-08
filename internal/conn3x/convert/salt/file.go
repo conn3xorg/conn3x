@@ -249,6 +249,8 @@ func (t *tree) source(d *decl, s *step, n *yaml.Node) string {
 		return t.treeSource(s, src)
 	case strings.HasPrefix(src, "http://"), strings.HasPrefix(src, "https://"):
 		return download(d, s, src)
+	case secretValue.MatchString(src):
+		return "has a source that looks like it holds a secret, such as a password in its URL"
 	}
 	return fmt.Sprintf("copies %s; only a salt:// source in the state tree, or an http or https one with a SHA-256 source_hash, converts", src)
 }
@@ -309,6 +311,8 @@ var hexDigits = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 func download(d *decl, s *step, src string) string {
 	u, err := url.Parse(src)
 	switch {
+	case (err != nil || u.Host == "") && secretValue.MatchString(src):
+		return "has a source that looks like it holds a secret, such as a password in its URL"
 	case err != nil || u.Host == "":
 		return fmt.Sprintf("has the source %s, which isn't a URL the converter can read", src)
 	case u.User != nil:

@@ -177,6 +177,9 @@ func TestTopMatchers(t *testing.T) {
 func writeTree(t *testing.T, files map[string]string) string {
 	dir := t.TempDir()
 	for p, s := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(dir, p), []byte(s), 0o644); err != nil {
 			t.Fatal(err)
 		}

@@ -127,6 +127,10 @@ func gitState(d *decl, s *step, repo string) string {
 	if err := g.Validate(); err != nil {
 		return "can't be a git step: " + err.Error()
 	}
+	// Validate refuses any login in an http(s) URL; this catches the rest.
+	if secretValue.MatchString(repo) {
+		return "has a name that looks like it holds a secret, such as a password in its URL, and a git step's repo is in plans and state; use an ssh key or a git credential helper on the host"
+	}
 	for _, a := range [][2]string{{"dest", g.Dest}, {"ref", g.Ref}, {"key_file", g.KeyFile}, {"user", g.User}} {
 		if a[1] != "" {
 			s.attrs = append(s.attrs, [2]any{a[0], a[1]})

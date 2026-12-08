@@ -1153,6 +1153,10 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 	if d.why != "" {
 		return step{}, d.why
 	}
+	if secretValue.MatchString(d.id) {
+		// The ID labels the step and its comments; review shows it masked.
+		return step{}, "has an ID that looks like it holds a secret, such as a password in a URL; move the secret out of it"
+	}
 	var allowed map[string]bool
 	var s step
 	switch d.mod + "." + d.fun {
@@ -1437,8 +1441,10 @@ func (t *tree) circuit(body *hclwrite.Body, name string, o on, chunks []*chunk) 
 		task := fmt.Sprintf("%s (%s.%s)", d.id, d.mod, d.fun)
 		cb.AppendNewline()
 		if why != "" {
+			id := secretValue.ReplaceAllString(d.id, "…")
+			task = fmt.Sprintf("%s (%s.%s)", id, d.mod, d.fun)
 			t.res.Review = append(t.res.Review, convert.Issue{Task: task, File: d.file, Line: d.line, Reason: why})
-			convert.Comment(cb, fmt.Sprintf("TODO(convert): State %q (%s line %d, %s.%s) %s.", d.id, d.file, d.line, d.mod, d.fun, why))
+			convert.Comment(cb, fmt.Sprintf("TODO(convert): State %q (%s line %d, %s.%s) %s.", id, d.file, d.line, d.mod, d.fun, why))
 			continue
 		}
 		t.res.Converted++

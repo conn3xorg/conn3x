@@ -106,6 +106,10 @@ func cmdState(d *decl, s *step, name string) (string, string) {
 				parts, created = append(parts, "[ -e "+shq(v)+" ]"), append(created, v)
 			case strings.ContainsAny(v, "\n#"):
 				return "", "has an " + k + " command with more than one line or a #, which the converter doesn't join with the other guards yet"
+			case !shellWhole(v):
+				// Salt runs it alone and skips or runs on its failure; joined,
+				// it breaks the whole unless, which then always runs the command.
+				return "", "has an " + k + " command that isn't whole shell text, such as an unclosed quote or a trailing backslash, which would break the other guards it's joined with"
 			default:
 				parts = append(parts, "( "+v+" )")
 			}
@@ -134,6 +138,44 @@ func cmdState(d *decl, s *step, name string) (string, string) {
 		s.notes = append(s.notes, "Where the command ran and creates, unless and onlyif still say to run it, Salt runs it again on the next highstate; Conn3x fails the step.")
 	}
 	return cd + name, ""
+}
+
+// shellWhole says whether s is shell text that stays whole inside ( ... ):
+// quotes, backquotes and parentheses closed, no trailing backslash, and
+// no ;, | or & at the start or a | or && at the end.
+// shortcut: a case pattern's lone ) reads as unclosed and goes to review;
+// use a real sh parser if guards like that turn up.
+func shellWhole(s string) bool {
+	depth := 0
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '\\':
+			if i == len(s)-1 {
+				return false
+			}
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+		case c == '(':
+			depth++
+		case c == ')':
+			if depth--; depth < 0 {
+				return false
+			}
+		}
+	}
+	t := strings.TrimSpace(s)
+	return quote == 0 && depth == 0 && strings.IndexAny(t, ";|&") != 0 && !strings.HasSuffix(t, "|") && !strings.HasSuffix(t, "&&")
 }
 
 // cmdSecret is why a cmd.run state with a credential in it stays for

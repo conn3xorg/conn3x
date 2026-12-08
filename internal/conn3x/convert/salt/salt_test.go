@@ -707,3 +707,34 @@ plain:
 		}
 	}
 }
+
+// A guard that isn't whole shell text would break the unless it's folded
+// into, where Salt runs it alone, so it stays for review.
+func TestBrokenGuards(t *testing.T) {
+	for g, want := range map[string]bool{
+		`echo 'a`: false, `test -e /x\`: false, `echo "a`: false, `echo $(date`: false, "echo `date": false,
+		`grep a |`: false, `true &&`: false, `; true`: false, `| true`: false, `echo a)`: false,
+		`echo 'a'`: true, `echo "a'b"`: true, `echo \'`: true, `test "$(id -u)" = 0`: true, `echo $((1+2))`: true,
+		`a | b && c || d`: true, `sleep 1 &`: true, `echo 'a\'`: true, `echo "a\"b"`: true, "echo `date`": true,
+	} {
+		if shellWhole(g) != want {
+			t.Errorf("%s: %v", g, !want)
+		}
+	}
+	res, err := Convert(writeTree(t, map[string]string{"a.sls": `a:
+  cmd.run:
+    - name: echo x
+    - onlyif: "echo 'a"
+b:
+  cmd.run:
+    - name: echo x
+    - unless: ['true', 'test -e /x\']
+`}), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 2 || res.Review[0].Reason != "has an onlyif command that isn't whole shell text, such as an unclosed quote or a trailing backslash, which would break the other guards it's joined with" ||
+		!strings.HasPrefix(res.Review[1].Reason, "has an unless command that isn't whole") {
+		t.Errorf("review %v", res.Review)
+	}
+}

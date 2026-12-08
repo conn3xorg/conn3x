@@ -120,3 +120,98 @@ deb:
 		t.Errorf("a key URL's password is in the output:\n%s", res.HCL)
 	}
 }
+
+// A login or other secret in a URL the circuit would hold sends the state
+// to review, with a reason naming the field and never the value.
+func TestURLSecrets(t *testing.T) {
+	sls := `rpm:
+  pkgrepo.managed:
+    - name: priv
+    - baseurl: https://user:hunter1@example.com/el9
+    - gpgcheck: 1
+    - gpgkey: https://example.com/k.asc
+deb:
+  pkgrepo.managed:
+    - name: deb [signed-by=/etc/apt/keyrings/k.asc] https://user:hunter2@apt.example.com/k stable main
+    - key_url: https://example.com/k.asc
+token-user:
+  pkgrepo.managed:
+    - name: priv2
+    - baseurl: https://tok3n@example.com/el9
+    - gpgcheck: 1
+    - gpgkey: https://example.com/k.asc
+"deb [signed-by=/etc/apt/keyrings/k.asc] https://user:hunter9@apt.example.com/k stable main":
+  pkgrepo.managed:
+    - key_url: https://example.com/k.asc
+mirror:
+  pkgrepo.managed:
+    - name: m
+    - baseurl: https://example.com/el9
+    - mirrorlist: https://user:hunter3@example.com/m
+    - gpgcheck: 1
+    - gpgkey: https://example.com/k.asc
+ftp:
+  pkgrepo.managed:
+    - name: m2
+    - baseurl: ftp://user:hunter4@example.com/el9
+    - gpgcheck: 1
+    - gpgkey: https://example.com/k.asc
+src:
+  file.managed:
+    - name: /x
+    - source: ftp://user:hunter5@example.com/x
+bad-url:
+  file.managed:
+    - name: /y
+    - source: https://user:hunter0@exa%zzmple.com/x
+cron:
+  cron.present:
+    - name: curl -s https://user:hunter6@example.com/ping
+git-ssh:
+  git.latest:
+    - name: ssh://git:hunter7@example.com/r.git
+    - target: /srv/r
+git-https:
+  git.latest:
+    - name: https://git:hunter8@example.com/r.git
+    - target: /srv/r
+`
+	key := "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----\n"
+	res, err := Convert(writeTree(t, map[string]string{"a.sls": sls, "files/k.asc": key}), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range res.Review {
+		got[r.Task] = r.Reason
+	}
+	for task, want := range map[string]string{
+		"rpm (pkgrepo.managed)":        "has a login or other secret in its baseurl",
+		"deb (pkgrepo.managed)":        "has a login or other secret in its name",
+		"token-user (pkgrepo.managed)": "has a login or other secret in its baseurl",
+		"deb [signed-by=/etc/apt/keyrings/k.asc] …apt.example.com/k stable main (pkgrepo.managed)": "has an ID that looks like it holds a secret",
+		"mirror (pkgrepo.managed)": "sets mirrorlist, and a repository step has one baseurl",
+		"ftp (pkgrepo.managed)":    "has a login or other secret in its baseurl",
+		"src (file.managed)":       "has a source that looks like it holds a secret",
+		"bad-url (file.managed)":   "has a source that looks like it holds a secret",
+		"cron (cron.present)":      "has a command that looks like it holds a secret",
+		"git-ssh (git.latest)":     "has a name that looks like it holds a secret",
+		"git-https (git.latest)":   "repo must not hold a user name or password",
+	} {
+		if !strings.Contains(got[task], want) {
+			t.Errorf("%s: reason %q, want %q", task, got[task], want)
+		}
+	}
+	if res.Converted != 0 {
+		t.Errorf("converted %d", res.Converted)
+	}
+	var reviews strings.Builder
+	for _, r := range append(res.Review, res.Notes...) {
+		reviews.WriteString(r.Task + r.Reason)
+	}
+	for _, out := range []string{string(res.HCL), reviews.String()} {
+		if strings.Contains(out, "hunter") || strings.Contains(out, "tok3n") {
+			t.Errorf("a password is in the output:\n%s", out)
+		}
+	}
+}

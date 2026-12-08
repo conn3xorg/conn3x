@@ -62,7 +62,13 @@ func secretish(k string) bool {
 	if secretPart.MatchString(k) {
 		return true
 	}
-	for _, w := range nameWords(k) {
+	words := nameWords(k)
+	// A name ending in sock, path, dir or file says where something is,
+	// such as SSH_AUTH_SOCK or tls_cert_file; its value is checked alone.
+	if n := len(words); n > 1 && placeWord[words[n-1]] {
+		return false
+	}
+	for _, w := range words {
 		if secretWord[w] || secretWord[strings.TrimSuffix(w, "s")] || secretWord[strings.TrimSuffix(w, "es")] {
 			return true
 		}
@@ -83,6 +89,8 @@ var (
 	secretPart = regexp.MustCompile(`(?i)password|passwd|passwort|passphrase|pswd|secret|token|credential|private|keyfile|keypair`)
 	// secretWord is a whole word of the name that marks one.
 	secretWord = map[string]bool{"auth": true, "cert": true, "pem": true, "dsn": true, "jwt": true, "bearer": true, "cookie": true, "session": true, "hash": true, "otp": true, "priv": true}
+	// placeWord ends a name that says where something is, not what.
+	placeWord = set("sock", "socket", "path", "dir", "file")
 	// plainWord ends like apikey or dbpass but holds no secret.
 	plainWord = map[string]bool{"monkey": true, "donkey": true, "turkey": true, "jockey": true, "hockey": true, "whiskey": true, "lackey": true, "flunkey": true, "malarkey": true, "hokey": true,
 		"compass": true, "bypass": true, "overpass": true, "underpass": true, "surpass": true, "trespass": true, "encompass": true}

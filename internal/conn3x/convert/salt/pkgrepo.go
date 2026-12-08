@@ -35,6 +35,17 @@ func (t *tree) pkgrepoState(d *decl, s *step, name string) (string, string) {
 	} else if !strings.HasPrefix(name, "deb ") {
 		return "", "has neither a deb line for its name nor a baseurl"
 	}
+	if why := repoLogin("name", name); why != "" {
+		return "", why
+	}
+	for _, a := range d.args {
+		// repoKey reads the key URLs, which the circuit doesn't hold.
+		if v, ok := text1(a.val); ok && a.key != "key_url" && a.key != "gpgkey" {
+			if why := repoLogin(a.key, v); why != "" {
+				return "", why
+			}
+		}
+	}
 	for _, a := range d.args {
 		if !repoArgs[family][a.key] && repoArgs[pkg.Deb][a.key] != repoArgs[pkg.RPM][a.key] {
 			return "", fmt.Sprintf("sets %s, which is for the other package manager's repositories", a.key)
@@ -212,6 +223,18 @@ func (t *tree) repoKey(d *decl, s *step, from, k string) (string, string, string
 		s.notes = append(s.notes, fmt.Sprintf("Check that %s is the key at %s.", strings.TrimPrefix(src, "salt://"), shown))
 	}
 	return text, file, ""
+}
+
+// repoLogin says why a repository whose k holds a login or other secret
+// stays for review: a URL with a user name in it, or text secretValue
+// matches. It names k, never the value.
+func repoLogin(k, v string) string {
+	for _, f := range strings.Fields(v) {
+		if u, err := url.Parse(f); secretValue.MatchString(f) || err == nil && u.User != nil {
+			return "has a login or other secret in its " + k + ", and a repository step's URL is in plans and state; give apt or dnf the login on the host instead, in /etc/apt/auth.conf.d or the .repo file's username and password"
+		}
+	}
+	return ""
 }
 
 func stringList(ss []string) cty.Value {

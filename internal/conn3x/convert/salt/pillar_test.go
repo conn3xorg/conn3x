@@ -351,6 +351,10 @@ func TestSecretish(t *testing.T) {
 		"monkey": false, "keyboard": false, "turkey": false, "Turkey": false, "base_set": false, "compass": false,
 		"name": false, "turkey_count": false, "path": false, "hostname": false, "port": false, "author": false,
 		"bypass": false, "monkeys": false, "certbot": false, "privileges": false, "user": false, "salt": false,
+		"SSH_AUTH_SOCK": false, "AUTHOR": false, "OAUTH_CALLBACK_URL": false, "tls_cert_file": false, "session_dir": false,
+		"sslCertPath": false, "auth_socket": false, "ssh_key_path": false,
+		"GH_AUTH_TOKEN": true, "AUTH": true, "OAUTH_SECRET": true, "AUTH_SOCK_TOKEN": true, "password_file": true,
+		"private_key_path": true, "auth_file_key": true,
 	} {
 		if secretish(name) != want {
 			t.Errorf("%s: %v", name, !want)
