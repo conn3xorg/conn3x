@@ -8,9 +8,10 @@ RUN printf 'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire
 # amd64 images fetch from one mirror at a time, from a list of three run
 # by three different hosts: Canonical's, then kernel.org's, then Azure's.
 # Both pockets, security included, use the same one. The apt-get below
-# stands in for /usr/bin/apt-get: when update
-# fails against a mirror, it moves the sources to the next one and runs
-# again. The switch sticks, so later installs use the mirror that worked.
+# stands in for /usr/bin/apt-get: when update fails against a mirror,
+# or a .deb from it fails to download, it moves the sources to the next
+# one and runs again. The switch sticks, so later installs use the
+# mirror that worked.
 # Two hosts weren't enough: on 1 Dec, IPv4 to both archive.ubuntu.com and
 # mirrors.edge.kernel.org timed out for minutes from the runner, and on
 # 20 Nov Azure's mirror answered a 403 (#1153).

@@ -4,30 +4,67 @@
 #
 # Stands in for apt-get on the ubuntu2404 e2e host, ahead of /usr/bin in
 # PATH, so the image build, the tests' own installs and Conn3x's package
-# step all go through it (#1661). Only update is changed: when it fails,
-# the sources move to the next mirror in /etc/apt/conn3x-mirrors.txt and
-# it runs again, once per mirror. Every other command passes straight
-# through, and so does update where the list is missing (arm64).
+# step all go through it (#1661). When update fails, the sources move to
+# the next mirror in /etc/apt/conn3x-mirrors.txt and it runs again, once
+# per mirror. A command that downloads packages gets the same treatment
+# when a .deb from the current mirror fails to fetch: a mirror can answer
+# update and then time out on the .debs (run 48279253981), or serve an
+# index whose .debs one of its backends hasn't synced yet, a 404 (run
+# 48332548956). Any other failure is returned as it is. Every other
+# command passes straight through, and so does everything where the list
+# is missing (arm64).
 case " $* " in
-*" update "*) ;;
+*" update "*) cmd=update ;;
+*" install "* | *" upgrade "* | *" dist-upgrade "* | *" full-upgrade "* | *" download "* | *" source "* | *" build-dep "*) cmd=fetch ;;
 *) exec /usr/bin/apt-get "$@" ;;
 esac
 list=/etc/apt/conn3x-mirrors.txt
 src=/etc/apt/sources.list.d/ubuntu.sources
 [ -r "$list" ] || exec /usr/bin/apt-get "$@"
-n=$(wc -l <"$list")
-while :; do
-	# By default a timeout or a refused connection is only a warning, and
-	# update exits 0 with old lists or none. "any" makes it fail.
-	/usr/bin/apt-get -o APT::Update::Error-Mode=any "$@" && exit 0
-	status=$?
-	n=$((n - 1))
-	[ "$n" -gt 0 ] || exit "$status"
-	cur=$(sed -n 's/^URIs: //p' "$src" | head -n 1)
-	grep -qxF "$cur" "$list" || exit "$status"
-	# The line after the current one, wrapping round to the first.
+
+current() { sed -n 's/^URIs: //p' "$src" | head -n 1; }
+
+# Moves the sources to the mirror after the current one, wrapping round
+# to the first. Fails when the current one isn't on the list.
+switch() {
+	cur=$(current)
+	grep -qxF "$cur" "$list" || return 1
 	next=$(grep -A1 -xF "$cur" "$list" | sed -n 2p)
 	[ -n "$next" ] || next=$(head -n 1 "$list")
-	echo "apt-get update failed against $cur, switching to $next" >&2
+	echo "apt-get $1 failed against $cur, switching to $next" >&2
 	sed -i "s#^URIs: .*#URIs: $next#" "$src"
+}
+
+# By default a timeout or a refused connection is only a warning, and
+# update exits 0 with old lists or none. "any" makes it fail.
+update() {
+	left=$(wc -l <"$list")
+	while :; do
+		/usr/bin/apt-get -o APT::Update::Error-Mode=any "$@" && return 0
+		ustatus=$?
+		left=$((left - 1))
+		[ "$left" -gt 0 ] && switch update || return "$ustatus"
+	done
+}
+
+if [ "$cmd" = update ]; then
+	update "$@"
+	exit
+fi
+
+err=$(mktemp) || exec /usr/bin/apt-get "$@"
+trap 'rm -f "$err"' EXIT
+tries=$(wc -l <"$list")
+while :; do
+	/usr/bin/apt-get "$@" 2>"$err"
+	status=$?
+	cat "$err" >&2
+	[ "$status" -ne 0 ] || exit 0
+	# Only a .deb that the current mirror failed to hand over is worth
+	# another mirror. A missing package, a dpkg error or a third-party
+	# repository's fetch fails the same way everywhere.
+	grep -qF "Failed to fetch $(current)" "$err" || exit "$status"
+	tries=$((tries - 1))
+	[ "$tries" -gt 0 ] && switch download || exit "$status"
+	update -q update || exit "$status"
 done
