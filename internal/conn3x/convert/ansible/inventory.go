@@ -5,12 +5,15 @@ package ansible
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -38,6 +41,7 @@ type Inventory struct {
 	order        []string      // hosts in the order the file first names them
 	vaultFiles   []string      // group_vars and host_vars files encrypted whole, left unread
 	vault        []VaultSecret // decrypt Ansible Vault data, when any are set
+	runScripts   bool          // run executable files as inventory scripts
 }
 
 type groupDef struct {
@@ -76,11 +80,25 @@ func ReadInventoryWithVaultPassword(path string, password []byte) (*Inventory, e
 // ReadInventoryWithVaultSecrets is ReadInventoryWithVaultPassword with any
 // number of passwords, tried in order as DecryptVaultWith does (#1847).
 func ReadInventoryWithVaultSecrets(path string, secrets []VaultSecret) (*Inventory, error) {
+	return readInventory(path, secrets, false)
+}
+
+// ReadInventoryRunningScripts is ReadInventoryWithVaultSecrets that also
+// runs an executable file, given or inside the directory given, as an
+// Ansible inventory script (#1970). It's for paths someone named on the
+// command line, which they trust as they'd trust ansible -i with them; the
+// provider's inventory function reads paths from configuration, which can
+// come from someone else's module, so it doesn't run scripts.
+func ReadInventoryRunningScripts(path string, secrets []VaultSecret) (*Inventory, error) {
+	return readInventory(path, secrets, true)
+}
+
+func readInventory(path string, secrets []VaultSecret, runScripts bool) (*Inventory, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}, vault: secrets}
+	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}, vault: secrets, runScripts: runScripts}
 	dir := filepath.Dir(path)
 	if info.IsDir() {
 		dir = path
@@ -154,8 +172,24 @@ func (inv *Inventory) readDir(dir string, seen map[string]bool) error {
 	return nil
 }
 
-// readFile reads one inventory file into inv.
+// readFile reads one inventory file into inv. As Ansible's inventory
+// manager tries its script plugin first, an executable file is run when
+// inv.runScripts is set, and read as INI or YAML only if it doesn't start
+// as a program, so an INI file with an execute bit still reads (#1742).
 func (inv *Inventory) readFile(path string) error {
+	if !inv.runScripts || !isScript(path) {
+		return inv.readInventoryFile(path)
+	}
+	err := inv.readScript(path)
+	var notStarted *fs.PathError
+	if errors.As(err, &notStarted) {
+		return inv.readInventoryFile(path)
+	}
+	return err
+}
+
+// readInventoryFile reads one INI, YAML or JSON inventory file into inv.
+func (inv *Inventory) readInventoryFile(path string) error {
 	src, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -199,10 +233,20 @@ func (inv *Inventory) readFile(path string) error {
 	}
 	if err != nil {
 		// Ansible runs an executable file as an inventory script, and only
-		// reads it as INI or YAML when that fails. Conn3x doesn't run it, so
-		// say why a script didn't read rather than only how it didn't parse.
+		// reads it as INI or YAML when that fails. Where Conn3x didn't run
+		// it, say why a script didn't read rather than only how it didn't
+		// parse.
 		if st, serr := os.Stat(path); strings.HasPrefix(string(src), "#!") || (serr == nil && st.Mode()&0o111 != 0) {
-			return fmt.Errorf("%s looks like an executable inventory script, which Conn3x can't run; list the hosts in an INI or YAML file instead (reading it as one: %w)", path, err)
+			switch {
+			case runtime.GOOS == "windows":
+				return fmt.Errorf("%s looks like an inventory script, which Conn3x runs on Linux and macOS but not on Windows; list the hosts in an INI or YAML file instead (reading it as one: %w)", path, err)
+			case !inv.runScripts:
+				return fmt.Errorf("%s looks like an executable inventory script, which only conn3x run -i and conn3x convert ansible -i run; list the hosts in an INI or YAML file instead (reading it as one: %w)", path, err)
+			case isScript(path):
+				return fmt.Errorf("%s is executable but didn't start as a program, and it doesn't read as an INI or YAML file either: %w", path, err)
+			default:
+				return fmt.Errorf("%s looks like an inventory script, but it isn't executable, so it was read as an INI or YAML file; run chmod +x on it to run it as a script (reading it: %w)", path, err)
+			}
 		}
 		return fmt.Errorf("%s: %w", path, err)
 	}

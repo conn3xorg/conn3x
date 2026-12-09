@@ -48,7 +48,7 @@ Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 	ans.UsageOverride.Usage = "conn3x [global options] convert ansible [options] <PLAYBOOK>\n       conn3x [global options] convert ansible -role <ROLE> -out <DIR>"
 	ans.CommandLine.StringVar(&out, "out", "", "Write the circuits to this file instead of standard output, and the circuits of the roles the playbook runs beside it. With -role, the new directory to write the circuit to.")
 	ans.CommandLine.StringVar(&role, "role", "", "Convert the Ansible role in this directory, or this Galaxy role, such as geerlingguy.nginx or geerlingguy.nginx,3.3.1, into a circuit directory.")
-	ans.CommandLine.StringVar(&inventory, "i", "", "Inventory file (INI, YAML or JSON), or a directory of them, to fill in each play's hosts and login from.")
+	ans.CommandLine.StringVar(&inventory, "i", "", "Inventory file (INI, YAML or JSON) or executable inventory script, or a directory of them, to fill in each play's hosts and login from.")
 	ans.CommandLine.StringVar(&inventory, "inventory", "", "Same as -i.")
 	ans.CommandLine.BoolVar(&hostModules, "host-modules", false, "Run each module Conn3x has no step for from the Ansible installed on the host, through a script step, instead of leaving the task for review. Needs -out.")
 	ans.Run = func(command.Meta) int {
@@ -270,7 +270,7 @@ func runConvert(playbook, inventory, out string, hostModules bool, stdout, stder
 	// Role directories go beside the file, so they need one.
 	opts := ansible.Options{Roles: out != "", HostModules: hostModules}
 	if inventory != "" {
-		inv, err := ansible.ReadInventory(inventory)
+		inv, err := ansible.ReadInventoryRunningScripts(inventory, nil)
 		if err != nil {
 			fmt.Fprintf(stderr, "Error: %s\n", err)
 			return 1
