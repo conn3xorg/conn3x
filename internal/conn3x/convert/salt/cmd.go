@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/zclconf/go-cty/cty"
 	"gopkg.in/yaml.v3"
 )
@@ -183,7 +184,7 @@ func shellWhole(s string) bool {
 // command line in ps on the host. It names where, never the value.
 func cmdSecret(d *decl, name string) string {
 	const wo = "; a command step's command, environment and guards are in plans and state, so pass the secret in stdin_wo, from an ephemeral variable, and have the command read it from standard input"
-	if secretValue.MatchString(name) {
+	if convert.SecretValue.MatchString(name) {
 		return "has a command line that looks like it holds a secret, such as a password in a URL or an API token" + wo
 	}
 	for _, k := range []string{"onlyif", "unless", "creates", "cwd"} {
@@ -206,7 +207,7 @@ func cmdSecret(d *decl, name string) string {
 	for _, p := range pairs {
 		for i := 0; p.Kind == yaml.MappingNode && i+1 < len(p.Content); i += 2 {
 			switch k := p.Content[i].Value; {
-			case secretish(k):
+			case convert.Secretish(k):
 				return "sets env " + k + ", a name that looks like a secret's" + wo
 			case secretIn(p.Content[i+1]):
 				return "sets env " + k + " to a value that looks like a secret" + wo
@@ -216,10 +217,10 @@ func cmdSecret(d *decl, name string) string {
 	return ""
 }
 
-// secretIn says whether any text in n looks like a secret (secretValue).
+// secretIn says whether any text in n looks like a secret (convert.SecretValue).
 func secretIn(n *yaml.Node) bool {
 	if n.Kind == yaml.ScalarNode {
-		return secretValue.MatchString(n.Value)
+		return convert.SecretValue.MatchString(n.Value)
 	}
 	return slices.ContainsFunc(n.Content, secretIn)
 }

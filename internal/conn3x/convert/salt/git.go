@@ -11,6 +11,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	"gopkg.in/yaml.v3"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/fetch"
 )
 
@@ -128,7 +129,7 @@ func gitState(d *decl, s *step, repo string) string {
 		return "can't be a git step: " + err.Error()
 	}
 	// Validate refuses any login in an http(s) URL; this catches the rest.
-	if secretValue.MatchString(repo) {
+	if convert.SecretValue.MatchString(repo) {
 		return "has a name that looks like it holds a secret, such as a password in its URL, and a git step's repo is in plans and state; use an ssh key or a git credential helper on the host"
 	}
 	for _, a := range [][2]string{{"dest", g.Dest}, {"ref", g.Ref}, {"key_file", g.KeyFile}, {"user", g.User}} {

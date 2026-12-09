@@ -1,0 +1,1 @@
+{"os": {"family": "RedHat", "name": "AlmaLinux", "release": {"full": "9.6", "major": "9"}, "architecture": "x86_64"}, "networking": {"hostname": "app1", "ip": "192.0.2.30"}, "processors": {"count": 8}}

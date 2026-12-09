@@ -1,0 +1,724 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+// Package puppet converts Puppet configuration into circuits. So far it
+// reads Hiera only: a control repo's Hiera 5 data becomes a hostdata
+// directory, which reads layered data the way Hiera does, so the layers
+// come across as they are and Hiera's own lookup runs at plan time.
+package puppet
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+)
+
+// HieraPlainText is the line the hierarchy file and the help both say: the
+// secrets the converter spots are only some.
+const HieraPlainText = "The data files here hold every Hiera value the converter didn't take for a secret, in plain text: check them before you commit them, and move any secret it missed to a SOPS-encrypted layer."
+
+// GlobalLayer is the note on Hiera's global layer (#541, question 5): it
+// lives on the server, not in the control repo, so it isn't read.
+const GlobalLayer = "Hiera's global layer, /etc/puppetlabs/puppet/hiera.yaml on the server, isn't in the control repo and isn't read; it comes before the environment's data, so copy any level of it you rely on into the environment's hiera.yaml and convert again"
+
+// certname is the placeholder trusted.certname becomes.
+const certname = "certname"
+
+// factVars maps the facts a hierarchy may name to the hostdata
+// placeholders they become, each filled at plan time from the conn3x_host
+// data source, in Puppet's spelling (#541, question 6). A fact not here
+// leaves its level for review; emptying this map leaves every fact level
+// for review, for a -facts that fills them at convert time instead.
+var factVars = map[string]string{
+	"os.family":          "os_family",
+	"os.name":            "os_id",
+	"os.release.full":    "os_version",
+	"os.distro.codename": "os_codename",
+	"os.architecture":    "arch",
+	"processors.count":   "cpus",
+	"networking.ip":      "ipv4",
+}
+
+// interp is a Hiera interpolation, %{...}.
+var interp = regexp.MustCompile(`%\{([^{}]*)\}`)
+
+// moduleName is what Puppet accepts as a module's directory name.
+var moduleName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+type hiera struct {
+	repo   string
+	res    convert.Result
+	lines  []string          // hierarchy.yaml's layers, highest priority first
+	vars   map[string]string // placeholder: what fills it
+	copied map[string]bool
+}
+
+// level is one level of a hiera.yaml hierarchy.
+type level struct {
+	Name        string   `yaml:"name"`
+	Path        string   `yaml:"path"`
+	Paths       []string `yaml:"paths"`
+	Datadir     string   `yaml:"datadir"`
+	DataHash    string   `yaml:"data_hash"`
+	LookupKey   string   `yaml:"lookup_key"`
+	DataDig     string   `yaml:"data_dig"`
+	Glob        any      `yaml:"glob"`
+	Globs       any      `yaml:"globs"`
+	URI         any      `yaml:"uri"`
+	URIs        any      `yaml:"uris"`
+	MappedPaths any      `yaml:"mapped_paths"`
+}
+
+// ConvertHiera reads the Hiera 5 data of the control repo, an environment
+// directory, at repo: the environment's hiera.yaml, then the hiera.yaml of
+// each module on the environment's modulepath, in the order Hiera reads
+// those layers. It returns them as one hostdata directory, in Files by path
+// in it: hierarchy.yaml, then each data file at its path in the repo.
+func ConvertHiera(repo string) (convert.Result, error) {
+	if st, err := os.Stat(repo); err != nil {
+		return convert.Result{}, err
+	} else if !st.IsDir() {
+		return convert.Result{}, fmt.Errorf("%s isn't a directory; give the control repo, an environment directory with hiera.yaml in it", repo)
+	}
+	h := &hiera{repo: repo, res: convert.Result{Unit: "Hiera key", Files: map[string][]byte{}}, vars: map[string]string{}, copied: map[string]bool{}}
+	h.res.Notes = append(h.res.Notes, convert.Issue{Task: "global layer", File: "hiera.yaml", Reason: GlobalLayer})
+	mods, err := h.modules()
+	if err != nil {
+		return convert.Result{}, err
+	}
+	if _, err := os.Lstat(filepath.Join(repo, "hiera.yaml")); err == nil {
+		err = h.layer("", "")
+		if err != nil {
+			return convert.Result{}, err
+		}
+	} else if len(mods) == 0 {
+		return convert.Result{}, fmt.Errorf("%s has no hiera.yaml, nor has any module on its modulepath; give the control repo, an environment directory with Hiera 5's hiera.yaml in it", repo)
+	} else {
+		// Without one, Hiera reads no environment data, not even data/common.yaml.
+		h.res.Notes = append(h.res.Notes, convert.Issue{Task: "environment layer", File: "hiera.yaml", Reason: "isn't there, so Hiera reads no environment data, and neither does the host data"})
+	}
+	for _, m := range mods {
+		if err := h.layer(m, path.Base(m)); err != nil {
+			return convert.Result{}, err
+		}
+	}
+	if len(h.lines) > 0 {
+		h.res.Files[hostdataHierarchy] = h.hierarchy()
+	}
+	return h.res, nil
+}
+
+const hostdataHierarchy = "hierarchy.yaml"
+
+// hierarchy writes hierarchy.yaml: what fills each placeholder, then the
+// layers.
+func (h *hiera) hierarchy() []byte {
+	var b bytes.Buffer
+	b.WriteString("# Hiera's environment and module layers, converted by conn3x convert puppet -hiera.\n# " + HieraPlainText + "\n")
+	if len(h.vars) > 0 {
+		b.WriteString("# Pass these to provider::conn3x::hostdata:\n")
+		for _, k := range slices.Sorted(maps.Keys(h.vars)) {
+			fmt.Fprintf(&b, "#   %s: %s\n", k, h.vars[k])
+		}
+	}
+	for _, is := range [][]convert.Issue{h.res.Review, h.res.Notes} {
+		for _, i := range is {
+			at := i.File
+			if i.Line > 0 {
+				at += fmt.Sprintf(" line %d", i.Line)
+			}
+			convertComment(&b, fmt.Sprintf("TODO(convert): %s, %s: %s", at, i.Task, i.Reason))
+		}
+	}
+	b.WriteString("hierarchy:\n")
+	for _, l := range h.lines {
+		fmt.Fprintf(&b, "  - %s\n", strconv.Quote(l))
+	}
+	return b.Bytes()
+}
+
+// convertComment writes text as one comment line. A key name it quotes
+// could hold a line break or another control character, which would end
+// the comment or make the file one YAML refuses, so each becomes a space.
+func convertComment(b *bytes.Buffer, text string) {
+	b.WriteString("# " + strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		return r
+	}, text) + "\n")
+}
+
+// modules lists the module directories on the environment's modulepath, as
+// paths in the repo, that have a hiera.yaml: the first of each name, as
+// Puppet takes it.
+func (h *hiera) modules() ([]string, error) {
+	modulepath := "modules:$basemodulepath"
+	conf := "environment.conf"
+	b, err := os.ReadFile(filepath.Join(h.repo, conf))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if ok && strings.TrimSpace(k) == "modulepath" {
+			modulepath = strings.TrimSpace(v)
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, dir := range strings.Split(modulepath, ":") {
+		switch {
+		case dir == "":
+			continue
+		case dir == "$basemodulepath":
+			h.res.Notes = append(h.res.Notes, convert.Issue{Task: "modulepath", File: conf, Reason: "the modules in $basemodulepath, such as /etc/puppetlabs/code/modules, aren't in the control repo, so their Hiera data isn't read"})
+			continue
+		case strings.Contains(dir, "$") || !filepath.IsLocal(dir):
+			h.res.Review = append(h.res.Review, convert.Issue{Task: "modulepath", File: conf, Reason: fmt.Sprintf("lists %s, which isn't a directory in the control repo, so its modules' Hiera data isn't read", dir)})
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(h.repo, dir))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if !e.IsDir() || !moduleName.MatchString(e.Name()) || seen[e.Name()] {
+				continue
+			}
+			seen[e.Name()] = true
+			m := path.Join(filepath.ToSlash(dir), e.Name())
+			if _, err := os.Lstat(filepath.Join(h.repo, m, "hiera.yaml")); err == nil {
+				out = append(out, m)
+			}
+		}
+	}
+	return out, nil
+}
+
+// layer converts the hiera.yaml at base in the repo: the environment's when
+// mod is empty, else module mod's, whose data Hiera reads only for keys in
+// mod's namespace.
+func (h *hiera) layer(base, mod string) error {
+	conf := path.Join(base, "hiera.yaml")
+	b, err := h.read(conf)
+	if err != nil {
+		return err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return fmt.Errorf("%s: %w", conf, err)
+	}
+	var top struct {
+		Version          int         `yaml:"version"`
+		Defaults         level       `yaml:"defaults"`
+		Hierarchy        []yaml.Node `yaml:"hierarchy"`
+		DefaultHierarchy []yaml.Node `yaml:"default_hierarchy"`
+	}
+	if len(doc.Content) > 0 {
+		if err := doc.Content[0].Decode(&top); err != nil {
+			return fmt.Errorf("%s: %w", conf, err)
+		}
+	}
+	if top.Version != 5 {
+		h.res.Review = append(h.res.Review, convert.Issue{Task: "hiera.yaml", File: conf, Reason: fmt.Sprintf("is Hiera version %d; the converter reads version 5 only", top.Version)})
+		return nil
+	}
+	for _, n := range top.DefaultHierarchy {
+		h.res.Review = append(h.res.Review, convert.Issue{Task: "default_hierarchy", File: conf, Line: n.Line, Reason: "is read only when no other level has the key, and never merged, which host data has no way to say; this level isn't converted"})
+		break
+	}
+	if len(top.Hierarchy) == 0 {
+		// Hiera's own default when hierarchy is left out.
+		h.convertLevel(conf, 0, base, mod, top.Defaults, level{Name: "Common", Path: "common.yaml"})
+	}
+	for _, n := range top.Hierarchy {
+		var l level
+		if err := n.Decode(&l); err != nil {
+			return fmt.Errorf("%s line %d: %w", conf, n.Line, err)
+		}
+		h.convertLevel(conf, n.Line, base, mod, top.Defaults, l)
+	}
+	return nil
+}
+
+// convertLevel converts one level, or leaves it for review.
+func (h *hiera) convertLevel(conf string, line int, base, mod string, defaults, l level) {
+	if why := h.level(base, mod, defaults, l); why != "" {
+		h.res.Review = append(h.res.Review, convert.Issue{Task: "level " + strconv.Quote(l.Name), File: conf, Line: line, Reason: why})
+	}
+}
+
+// level converts one hierarchy level, or says why it can't.
+func (h *hiera) level(base, mod string, defaults, l level) string {
+	backend, kind := l.DataHash, "data_hash"
+	switch {
+	case l.LookupKey != "":
+		backend, kind = l.LookupKey, "lookup_key"
+	case l.DataDig != "":
+		backend, kind = l.DataDig, "data_dig"
+	case backend == "" && defaults.LookupKey != "":
+		backend, kind = defaults.LookupKey, "lookup_key"
+	case backend == "" && defaults.DataDig != "":
+		backend, kind = defaults.DataDig, "data_dig"
+	case backend == "":
+		backend = defaults.DataHash
+	}
+	switch {
+	case backend == "eyaml_lookup_key":
+		return "reads hiera-eyaml, which the converter can't decrypt; put those values in a SOPS-encrypted layer and read them through the ephemeral conn3x_hostdata into a write-only argument"
+	case kind == "data_hash" && (backend == "" || backend == "yaml_data" || backend == "json_data"):
+	default:
+		return fmt.Sprintf("reads its data with the %s %s, which the converter doesn't read", kind, backend)
+	}
+	paths := l.Paths
+	if l.Path != "" {
+		paths = []string{l.Path}
+	}
+	switch {
+	case l.Glob != nil || l.Globs != nil:
+		return "names its files with glob, which host data doesn't match"
+	case l.URI != nil || l.URIs != nil:
+		return "names a uri, which isn't a data file"
+	case l.MappedPaths != nil:
+		return "names its files with mapped_paths, which the converter doesn't convert yet"
+	case len(paths) == 0:
+		return "names no path"
+	}
+	datadir := l.Datadir
+	if datadir == "" {
+		datadir = defaults.Datadir
+	}
+	if datadir == "" {
+		datadir = "data"
+	}
+	if strings.Contains(datadir, "%{") {
+		return "interpolates in its datadir, which the converter doesn't convert"
+	}
+	dir := path.Join(base, filepath.ToSlash(datadir))
+	if !filepath.IsLocal(dir) {
+		return fmt.Sprintf("has its data in %s, outside the control repo", datadir)
+	}
+	var lines []string
+	var vars map[string]string
+	for _, p := range paths {
+		conv, v, why := placeholders(p)
+		if why != "" {
+			return fmt.Sprintf("names %s, %s", p, why)
+		}
+		rel := path.Join(dir, conv)
+		if !filepath.IsLocal(rel) || rel == hostdataHierarchy {
+			return fmt.Sprintf("names %s, which isn't a file the converter can put in the host data directory", p)
+		}
+		lines = append(lines, rel)
+		if vars == nil {
+			vars = map[string]string{}
+		}
+		for k, s := range v {
+			vars[k] = s
+		}
+	}
+	for _, rel := range lines {
+		if err := h.copyMatching(dir, rel, backend == "json_data", mod); err != nil {
+			return err.Error()
+		}
+	}
+	h.lines = append(h.lines, lines...)
+	for k, s := range vars {
+		h.vars[k] = s
+	}
+	return ""
+}
+
+// placeholders turns p's Hiera interpolations into hostdata placeholders,
+// and says what fills each; or says why it can't.
+func placeholders(p string) (string, map[string]string, string) {
+	if strings.ContainsAny(interp.ReplaceAllString(p, ""), "{}") {
+		return "", nil, "which has a brace host data would read as a placeholder"
+	}
+	vars := map[string]string{}
+	why := ""
+	out := interp.ReplaceAllStringFunc(p, func(m string) string {
+		name := strings.TrimPrefix(strings.TrimSpace(interp.FindStringSubmatch(m)[1]), "::")
+		switch fact, isFact := strings.CutPrefix(name, "facts."); {
+		case name == "trusted.certname":
+			vars[certname] = "the node's certname, %{trusted.certname}"
+			return "{" + certname + "}"
+		case isFact && factVars[fact] != "":
+			vars[factVars[fact]] = fmt.Sprintf("the fact %s, as Puppet spells it", fact)
+			return "{" + factVars[fact] + "}"
+		case why == "":
+			why = fmt.Sprintf("which interpolates %s, a value the converter can't fill; it fills %%{trusted.certname} and the facts %s", m, strings.Join(slices.Sorted(maps.Keys(factVars)), ", "))
+		}
+		return m
+	})
+	return out, vars, why
+}
+
+// copyMatching converts each data file under dir whose path in the repo
+// matches the layer rel.
+func (h *hiera) copyMatching(dir, rel string, isJSON bool, mod string) error {
+	var re strings.Builder
+	re.WriteString("^")
+	for i, part := range regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_]*\}`).Split(rel, -1) {
+		if i > 0 {
+			re.WriteString(`[A-Za-z0-9_.@-]+`)
+		}
+		re.WriteString(regexp.QuoteMeta(part))
+	}
+	re.WriteString("$")
+	match := regexp.MustCompile(re.String())
+	root := filepath.Join(h.repo, filepath.FromSlash(dir))
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		r, err := filepath.Rel(h.repo, p)
+		if err != nil {
+			return err
+		}
+		r = filepath.ToSlash(r)
+		if d.IsDir() || !match.MatchString(r) || h.copied[r] {
+			return nil
+		}
+		h.copied[r] = true
+		if !d.Type().IsRegular() {
+			h.res.Review = append(h.res.Review, convert.Issue{Task: "data file", File: r, Reason: "isn't a regular file, such as a link, so it isn't copied"})
+			return nil
+		}
+		return h.data(r, isJSON, mod)
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// read reads a file in the repo.
+func (h *hiera) read(rel string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(h.repo, filepath.FromSlash(rel)))
+}
+
+// entry is one top-level key of a data file.
+type entry struct {
+	key  string
+	val  any
+	line int
+	why  string
+}
+
+// data converts one data file into the result: each key Puppet reads the
+// same from the copy, the rest left out and said why.
+func (h *hiera) data(rel string, isJSON bool, mod string) error {
+	b, err := h.read(rel)
+	if err != nil {
+		return err
+	}
+	var entries []entry
+	if isJSON {
+		entries, err = jsonEntries(b)
+	} else {
+		entries, err = yamlEntries(b)
+	}
+	if err != nil {
+		h.res.Review = append(h.res.Review, convert.Issue{Task: "data file", File: rel, Reason: fmt.Sprintf("can't be read: %s; none of its keys are copied", err)})
+		return nil
+	}
+	out := map[string]any{}
+	keys := 0
+	for _, e := range entries {
+		task := "key " + e.key
+		inNS := mod == "" || strings.HasPrefix(e.key, mod+"::")
+		switch {
+		case e.why != "":
+			h.res.Review = append(h.res.Review, convert.Issue{Task: task, File: rel, Line: e.line, Reason: e.why})
+		case e.key == "lookup_options":
+			if opts := h.lookupOptions(rel, e, mod); len(opts) > 0 {
+				out[e.key] = opts
+			}
+		case !inNS:
+			h.res.Notes = append(h.res.Notes, convert.Issue{Task: task, File: rel, Line: e.line, Reason: fmt.Sprintf("is left out: Hiera reads module %s's data only for keys that start with %s::", mod, mod)})
+		case interpolates(e.val):
+			h.res.Review = append(h.res.Review, convert.Issue{Task: task, File: rel, Line: e.line, Reason: "interpolates with %{...}, which host data doesn't; the key is left out"})
+		default:
+			var left []string
+			v, ok := convert.WithoutSecrets(map[string]any{e.key: e.val}, "", ".", &left)
+			if ok && len(v.(map[string]any)) > 0 {
+				out[e.key] = v.(map[string]any)[e.key]
+				keys++
+			}
+			if len(left) > 0 {
+				what := "looks like a secret, so it's left out"
+				if len(left) > 1 || left[0] != e.key {
+					what = fmt.Sprintf("has %s, which looks like a secret, left out", strings.Join(left, ", "))
+				}
+				h.res.Notes = append(h.res.Notes, convert.Issue{Task: task, File: rel, Line: e.line, Reason: what + "; put it in a SOPS-encrypted layer and read it through the ephemeral conn3x_hostdata into a write-only argument"})
+			}
+		}
+	}
+	h.res.Converted += keys
+	if isJSON {
+		b, err = json.MarshalIndent(out, "", "  ")
+		b = append(b, '\n')
+	} else {
+		var buf bytes.Buffer
+		enc := yaml.NewEncoder(&buf)
+		enc.SetIndent(2)
+		err = enc.Encode(convert.HostdataYAML(out))
+		b = buf.Bytes()
+	}
+	if err != nil {
+		return err
+	}
+	h.res.Files[rel] = b
+	return nil
+}
+
+// lookupOptions keeps the entries of a lookup_options key that host data
+// reads the same, and says why it leaves out the rest.
+func (h *hiera) lookupOptions(rel string, e entry, mod string) map[string]any {
+	m, ok := e.val.(map[string]any)
+	if !ok {
+		h.res.Review = append(h.res.Review, convert.Issue{Task: "key lookup_options", File: rel, Line: e.line, Reason: "isn't a mapping of keys to options, so it's left out"})
+		return nil
+	}
+	out := map[string]any{}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		task := "lookup_options for " + k
+		why := ""
+		switch {
+		case strings.HasPrefix(k, "^"):
+			why = "is a pattern, which host data doesn't match keys against"
+		case mod != "" && !strings.HasPrefix(k, mod+"::"):
+			h.res.Notes = append(h.res.Notes, convert.Issue{Task: task, File: rel, Line: e.line, Reason: fmt.Sprintf("is left out: Hiera reads module %s's data only for keys that start with %s::", mod, mod)})
+			continue
+		default:
+			why = mergeOnly(m[k])
+		}
+		if why != "" {
+			h.res.Review = append(h.res.Review, convert.Issue{Task: task, File: rel, Line: e.line, Reason: why + "; it's left out, so the key merges as first"})
+			continue
+		}
+		out[k] = m[k]
+	}
+	return out
+}
+
+// mergeOnly says why an option isn't one host data reads: { merge: NAME }
+// or { merge: { strategy: NAME } }, NAME first, unique, hash or deep.
+func mergeOnly(o any) string {
+	m, ok := o.(map[string]any)
+	if !ok {
+		return "isn't a mapping with merge"
+	}
+	for k := range m {
+		if k != "merge" {
+			return fmt.Sprintf("sets %s, which host data doesn't read", k)
+		}
+	}
+	merge := m["merge"]
+	if long, ok := merge.(map[string]any); ok {
+		for k := range long {
+			if k != "strategy" {
+				return fmt.Sprintf("sets the merge option %s, which host data doesn't read", k)
+			}
+		}
+		merge = long["strategy"]
+	}
+	switch merge {
+	case "first", "unique", "hash", "deep":
+		return ""
+	}
+	return fmt.Sprintf("merges by %v, which isn't first, unique, hash or deep", merge)
+}
+
+// interpolates says whether text in v, keys too, has a %{...}.
+func interpolates(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.Contains(x, "%{")
+	case []any:
+		return slices.ContainsFunc(x, interpolates)
+	case map[string]any:
+		for k, e := range x {
+			if strings.Contains(k, "%{") || interpolates(e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// yamlEntries reads a YAML data file's top-level keys as Hiera's YAML 1.1
+// reader does, each with why it can't when the two could read it apart.
+func yamlEntries(b []byte) ([]entry, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return nil, err
+	}
+	if len(doc.Content) == 0 {
+		return nil, nil
+	}
+	top := doc.Content[0]
+	if top.Kind != yaml.MappingNode || top.Tag != "!!map" {
+		return nil, errors.New("its top isn't a mapping of keys to values")
+	}
+	var out []entry
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(top.Content); i += 2 {
+		k, v := top.Content[i], top.Content[i+1]
+		key, ok := rubyText(k)
+		if !ok {
+			return nil, fmt.Errorf("line %d has a key Hiera's YAML may not read as text", k.Line)
+		}
+		e := entry{key: key, line: k.Line}
+		if seen[key] {
+			e.why = "is set twice in the file"
+		} else if e.val, e.why = rubyValue(v); e.why != "" {
+			e.why += "; the key is left out"
+		}
+		seen[key] = true
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+var (
+	plainInt   = regexp.MustCompile(`^-?(?:0|[1-9][0-9]*)$`)
+	plainFloat = regexp.MustCompile(`^-?[0-9]+\.[0-9]+$`)
+)
+
+// rubyText gives n's value when Hiera's YAML 1.1 reads it as text too. A
+// plain :name may be read as a Ruby symbol.
+func rubyText(n *yaml.Node) (string, bool) {
+	if n.Kind != yaml.ScalarNode || n.Tag != "!!str" || n.Style == 0 && (convert.Retyped.MatchString(n.Value) || strings.HasPrefix(n.Value, ":")) {
+		return "", false
+	}
+	return n.Value, true
+}
+
+// rubyValue reads n the way both YAML 1.1, Hiera's, and hostdata's YAML 1.2
+// do: text, whole numbers, decimals, booleans, null, lists and mappings.
+// Anything the two could read apart is a reason.
+func rubyValue(n *yaml.Node) (any, string) {
+	switch n.Kind {
+	case yaml.MappingNode:
+		if n.Tag != "!!map" {
+			break
+		}
+		out := map[string]any{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, ok := rubyText(n.Content[i])
+			if !ok {
+				return nil, fmt.Sprintf("has a key Hiera's YAML may not read as text (line %d)", n.Content[i].Line)
+			}
+			if _, dup := out[k]; dup {
+				return nil, fmt.Sprintf("has the key %s twice (line %d)", k, n.Content[i].Line)
+			}
+			v, why := rubyValue(n.Content[i+1])
+			if why != "" {
+				return nil, why
+			}
+			out[k] = v
+		}
+		return out, ""
+	case yaml.SequenceNode:
+		if n.Tag != "!!seq" {
+			break
+		}
+		out := []any{}
+		for _, e := range n.Content {
+			v, why := rubyValue(e)
+			if why != "" {
+				return nil, why
+			}
+			out = append(out, v)
+		}
+		return out, ""
+	case yaml.ScalarNode:
+		switch {
+		case n.Tag == "!!null":
+			return nil, ""
+		case n.Tag == "!!bool" && (strings.EqualFold(n.Value, "true") || strings.EqualFold(n.Value, "false")):
+			return strings.EqualFold(n.Value, "true"), ""
+		case n.Tag == "!!int" && plainInt.MatchString(n.Value):
+			if i, err := strconv.ParseInt(n.Value, 10, 64); err == nil {
+				return i, ""
+			}
+		case n.Tag == "!!float" && plainFloat.MatchString(n.Value):
+			if f, err := strconv.ParseFloat(n.Value, 64); err == nil {
+				return f, ""
+			}
+		default:
+			if s, ok := rubyText(n); ok {
+				return s, ""
+			}
+		}
+	case yaml.AliasNode:
+		return nil, fmt.Sprintf("has an alias, *%s (line %d), which the converter doesn't follow", n.Value, n.Line)
+	}
+	return nil, fmt.Sprintf("has a value Hiera's YAML may read differently (line %d); quote it if it's text", n.Line)
+}
+
+// jsonEntries reads a JSON data file's top-level keys, in the file's order.
+func jsonEntries(b []byte) ([]entry, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var top map[string]any
+	if err := dec.Decode(&top); err != nil {
+		return nil, err
+	}
+	var out []entry
+	for _, k := range slices.Sorted(maps.Keys(top)) {
+		v, why := jsonValue(top[k])
+		out = append(out, entry{key: k, val: v, why: why})
+	}
+	return out, nil
+}
+
+// jsonValue turns JSON numbers into the int64 and float64 HostdataYAML
+// writes.
+func jsonValue(v any) (any, string) {
+	switch x := v.(type) {
+	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			return i, ""
+		}
+		if f, err := x.Float64(); err == nil && strings.ContainsAny(string(x), ".eE") {
+			return f, ""
+		}
+		return nil, fmt.Sprintf("has the number %s, which doesn't fit in 64 bits; the key is left out", x)
+	case []any:
+		for i, e := range x {
+			var why string
+			if x[i], why = jsonValue(e); why != "" {
+				return nil, why
+			}
+		}
+	case map[string]any:
+		for k, e := range x {
+			var why string
+			if x[k], why = jsonValue(e); why != "" {
+				return nil, why
+			}
+		}
+	}
+	return v, ""
+}

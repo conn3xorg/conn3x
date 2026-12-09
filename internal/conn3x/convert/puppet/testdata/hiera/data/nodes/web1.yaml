@@ -1,0 +1,8 @@
+---
+profile::base::motd: "web1: the front door"
+profile::base::users:
+  alice:
+    shell: /bin/zsh
+    groups: [docker]
+profile::base::sysctl:
+  vm.swappiness: 10

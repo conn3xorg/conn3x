@@ -9,14 +9,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/opentofu/opentofu/internal/command"
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/ansible"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/salt"
 )
 
@@ -94,13 +97,74 @@ Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	sal.Run = func(command.Meta) int {
 		return runConvertSaltGrains(stateDir, sls, roster, pillarDir, masterConfig, grainsFile, saltOut, stdout, os.Stderr)
 	}
+	var controlRepo, puppetOut string
+	var hieraOnly bool
+	pup := command.Command{
+		Name:  "puppet",
+		Short: "Convert a Puppet control repo's Hiera data into host data",
+		Long: `With -hiera, copies a control repo's Hiera 5 data into a host data directory that provider::conn3x::hostdata reads the way Hiera does, layer by layer, so each value still comes from the level Puppet takes it from. It reads no Puppet code; converting classes and resources comes later.
+
+CONTROL_REPO is an environment directory, with hiera.yaml and data/. The environment's hierarchy comes first, then the hierarchy of each module on the modulepath environment.conf sets, modules/ when it sets none, that has its own hiera.yaml. Each level's path, or paths, becomes a line of hierarchy.yaml, and each data file it names is written at its path in the repo. %{trusted.certname} becomes {certname}, and the facts os.family, os.name, os.release.full, os.distro.codename, os.architecture, processors.count and networking.ip become {os_family}, {os_id}, {os_version}, {os_codename}, {arch}, {cpus} and {ipv4}, filled with the value Puppet gives the fact, such as RedHat; hierarchy.yaml lists the ones it uses. lookup_options with merge first, unique, hash or deep carry over as they are.
+
+A key in a module's data outside that module's namespace is left out, as Hiera ignores it, and so is Hiera's global layer, /etc/puppetlabs/puppet/hiera.yaml, which isn't in the control repo. These stay for review: a level with hiera-eyaml or another backend than yaml_data and json_data, glob, uri or mapped_paths, or a placeholder on anything else; default_hierarchy; a value that interpolates with %{...}; a value Hiera's YAML 1.1 could read differently, such as yes, 0755 or a date, unless it's quoted; and a lookup_options pattern or option host data doesn't read. A data file that's a link isn't followed.
+
+A key whose name or value looks like a secret is never written, by the same rules as convert salt -pillar; put those in a SOPS-encrypted layer. The directory is written readable by its owner only. ` + puppet.HieraPlainText + `
+
+Exits 0 when every key converted, 3 when some need review, and 1 on errors.`,
+	}
+	pup.CommandLine.PositionalArg(&controlRepo, "CONTROL_REPO", true)
+	pup.UsageOverride.Usage = "conn3x [global options] convert puppet -hiera -out <DIR> <CONTROL_REPO>"
+	pup.CommandLine.BoolVar(&hieraOnly, "hiera", false, "Convert the control repo's Hiera data only, into a host data directory. Needs -out.")
+	pup.CommandLine.StringVar(&puppetOut, "out", "", "The new directory to write the host data to.")
+	pup.Run = func(command.Meta) int {
+		return runConvertPuppet(controlRepo, hieraOnly, puppetOut, os.Stderr)
+	}
 	return command.Command{
 		Name:     "convert",
 		Short:    "Convert configuration from another tool into circuits",
-		Long:     "Converts configuration written for another tool. Today that is Ansible playbooks and roles, and Salt states.",
+		Long:     "Converts configuration written for another tool. Today that is Ansible playbooks and roles, Salt states, and Puppet's Hiera data.",
 		GroupID:  command.OtherCommandGroup.ID,
-		Commands: []command.Command{ans, sal},
+		Commands: []command.Command{ans, sal, pup},
 	}
+}
+
+// runConvertPuppet writes a control repo's Hiera data as host data into a
+// new directory, readable by its owner only, since it may hold a secret
+// the converter didn't spot.
+func runConvertPuppet(repo string, hiera bool, out string, stderr io.Writer) int {
+	switch {
+	case repo == "":
+		fmt.Fprintln(stderr, "Error: a control repo directory is required, as in: conn3x convert puppet -hiera -out hieradata .")
+		return 1
+	case !hiera:
+		fmt.Fprintln(stderr, "Error: convert puppet converts Hiera data only so far; add -hiera, as in: conn3x convert puppet -hiera -out hieradata .")
+		return 1
+	case out == "":
+		fmt.Fprintln(stderr, "Error: -hiera needs -out, the new directory to write the host data to, as in: conn3x convert puppet -hiera -out hieradata .")
+		return 1
+	}
+	if entries, err := os.ReadDir(out); err == nil && len(entries) > 0 {
+		fmt.Fprintf(stderr, "Error: %s already has files in it; choose a new directory, so nothing in it is replaced\n", out)
+		return 1
+	}
+	res, err := puppet.ConvertHiera(repo)
+	if err == nil {
+		err = os.MkdirAll(out, 0o700)
+	}
+	for _, p := range slices.Sorted(maps.Keys(res.Files)) {
+		if err != nil {
+			break
+		}
+		path := filepath.Join(out, filepath.FromSlash(p))
+		if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
+			err = writeNew(path, res.Files[p], 0o600)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %s\n", err)
+		return 1
+	}
+	return convert.Report(res, stderr, true)
 }
 
 func runConvertSalt(dir, sls, roster, pillar, out string, stdout, stderr io.Writer) int {

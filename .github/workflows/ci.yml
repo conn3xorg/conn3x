@@ -233,6 +233,55 @@ jobs:
           /tmp/salt/bin/python -I salt.gen.py /tmp/salt/bin/salt-call jinja > /tmp/jinja-rpm.salt.json
           diff -u jinja-rpm.salt.json /tmp/jinja-rpm.salt.json
 
+  # hiera.openvox.json is what puppet lookup gives each node of the Hiera
+  # fixture control repo for each key, which TestHieraMatchesOpenVox holds
+  # the host data convert puppet -hiera writes to. Both jobs install
+  # openvox-agent from Vox Pupuli's repositories, never Perforce's Puppet
+  # Core builds, checked against the SHA-256 in openvox.sha256, in images
+  # pinned by digest, so a new OpenVox is a deliberate bump.
+  openvox-fixtures:
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/library/debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: OpenVox reads every fixture and gives the values checked in
+        working-directory: internal/conn3x/convert/puppet/testdata
+        run: |
+          apt-get update -qq && apt-get install -y -qq curl ca-certificates > /dev/null
+          pkg=openvox-agent_9.5.0-1+debian13_amd64.deb
+          mkdir /tmp/ov
+          curl -fsSLo /tmp/ov/$pkg https://apt.voxpupuli.org/pool/openvox9/o/openvox-agent/$pkg
+          grep -F "  $pkg" openvox.sha256 > /tmp/ov/sum
+          (cd /tmp/ov && sha256sum -c --strict sum)
+          apt-get install -y -qq /tmp/ov/$pkg > /dev/null
+          /opt/puppetlabs/bin/puppet --version
+          sh puppet.gen.sh hiera > /tmp/hiera.openvox.json
+          diff -u hiera.openvox.json /tmp/hiera.openvox.json
+
+  openvox-fixtures-rpm:
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/rockylinux/rockylinux:10@sha256:d24beedc58f79b9e0e9289fedaa4fcbcbe692b1438883a86f177fd7c51053ca8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: OpenVox reads every fixture and gives the values checked in, on Rocky Linux
+        working-directory: internal/conn3x/convert/puppet/testdata
+        run: |
+          pkg=openvox-agent-9.5.0-1.el10.x86_64.rpm
+          mkdir /tmp/ov
+          curl -fsSLo /tmp/ov/$pkg https://yum.voxpupuli.org/openvox9/el/10/x86_64/$pkg
+          grep -F "  $pkg" openvox.sha256 > /tmp/ov/sum
+          (cd /tmp/ov && sha256sum -c --strict sum)
+          dnf install -q -y diffutils /tmp/ov/$pkg
+          /opt/puppetlabs/bin/puppet --version
+          sh puppet.gen.sh hiera > /tmp/hiera.openvox.json
+          diff -u hiera.openvox.json /tmp/hiera.openvox.json
+
   build:
     runs-on: ubuntu-24.04
     steps:

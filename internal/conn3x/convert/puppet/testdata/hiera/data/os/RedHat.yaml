@@ -1,0 +1,6 @@
+---
+profile::base::packages: [vim-enhanced, dnf-utils]
+profile::base::users:
+  bob:
+    uid: 1002
+ntp::servers: ["0.rhel.pool.ntp.org"]

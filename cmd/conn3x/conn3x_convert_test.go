@@ -352,10 +352,47 @@ func TestConvertSalt(t *testing.T) {
 		t.Errorf("-pillar without -roster: exited %d: %s", code, errOut.String())
 	}
 	c, _ := findCommand(brandedRoot(t), "convert")
-	if len(c.Commands) != 2 || c.Commands[1].Name != "salt" {
+	if len(c.Commands) != 3 || c.Commands[1].Name != "salt" || c.Commands[2].Name != "puppet" {
 		t.Errorf("convert has %d subcommands", len(c.Commands))
 	}
 	if !strings.Contains(c.Commands[1].Long, salt.PillarPlainText) {
 		t.Errorf("convert salt -help doesn't say pillar is plain text")
+	}
+}
+
+// convert puppet -hiera writes host data into a new directory, readable by
+// its owner only, and refuses a directory with files in it.
+func TestConvertPuppetHiera(t *testing.T) {
+	repo := "../../internal/conn3x/convert/puppet/testdata/hiera"
+	out := filepath.Join(t.TempDir(), "hieradata")
+	var errOut bytes.Buffer
+	if code := runConvertPuppet(repo, true, out, &errOut); code != 3 || !strings.HasPrefix(errOut.String(), "Converted 30 Hiera keys. 1 thing needs you") {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "data", "common.yaml")); err != nil || !strings.Contains(string(b), `"ntp::servers"`) || strings.Contains(string(b), "hunter2") {
+		t.Errorf("data/common.yaml: %s %v", b, err)
+	}
+	if runtime.GOOS != "windows" {
+		for p, want := range map[string]os.FileMode{".": 0o700, "data/os": 0o700, "hierarchy.yaml": 0o600, "data/common.json": 0o600} {
+			if st, err := os.Stat(filepath.Join(out, p)); err != nil || st.Mode().Perm() != want {
+				t.Errorf("%s: %v %v, want %v", p, st.Mode().Perm(), err, want)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		repo  string
+		hiera bool
+		out   string
+		want  string
+	}{
+		{repo, true, out, "already has files in it"},
+		{repo, false, out, "add -hiera"},
+		{repo, true, "", "-hiera needs -out"},
+		{"", true, out, "a control repo directory is required"},
+	} {
+		errOut.Reset()
+		if code := runConvertPuppet(tc.repo, tc.hiera, tc.out, &errOut); code != 1 || !strings.Contains(errOut.String(), tc.want) {
+			t.Errorf("%+v: exited %d: %s", tc, code, errOut.String())
+		}
 	}
 }

@@ -1,0 +1,138 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package convert
+
+import (
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+// Secretish says whether a data key name, a Salt pillar key or a Hiera
+// key, may hold a secret. Neither tool marks one: Salt masks all pillar
+// output alike (salt/utils/secret.py), so the name is one of the two signs,
+// with the value (SecretValue). Wider than convert ansible's secretKey: a
+// key left out wrongly only sends a step to review. The name is read as words, split at anything but a letter
+// and where camel case starts one, as in apiKey or APIKey.
+func Secretish(k string) bool {
+	k = norm.NFKC.String(k)
+	if secretPart.MatchString(k) {
+		return true
+	}
+	words := nameWords(k)
+	// A name ending in sock, path, dir or file says where something is,
+	// such as SSH_AUTH_SOCK or tls_cert_file; its value is checked alone.
+	if n := len(words); n > 1 && placeWord[words[n-1]] {
+		return false
+	}
+	for _, w := range words {
+		if secretWord[w] || secretWord[strings.TrimSuffix(w, "s")] || secretWord[strings.TrimSuffix(w, "es")] {
+			return true
+		}
+		if plainWord[w] || plainWord[strings.TrimSuffix(w, "s")] {
+			continue
+		}
+		for _, end := range []string{"key", "pass", "pwd", "pw"} {
+			if strings.HasSuffix(w, end) || strings.HasSuffix(w, end+"s") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var (
+	// secretPart is text that marks a secret anywhere in the name.
+	secretPart = regexp.MustCompile(`(?i)password|passwd|passwort|passphrase|pswd|secret|token|credential|private|keyfile|keypair`)
+	// secretWord is a whole word of the name that marks one.
+	secretWord = map[string]bool{"auth": true, "cert": true, "pem": true, "dsn": true, "jwt": true, "bearer": true, "cookie": true, "session": true, "hash": true, "otp": true, "priv": true}
+	// placeWord ends a name that says where something is, not what.
+	placeWord = map[string]bool{"sock": true, "socket": true, "path": true, "dir": true, "file": true}
+	// plainWord ends like apikey or dbpass but holds no secret.
+	plainWord = map[string]bool{"monkey": true, "donkey": true, "turkey": true, "jockey": true, "hockey": true, "whiskey": true, "lackey": true, "flunkey": true, "malarkey": true, "hokey": true,
+		"compass": true, "bypass": true, "overpass": true, "underpass": true, "surpass": true, "trespass": true, "encompass": true}
+)
+
+// nameWords splits a key name into lower-case words: runs of letters,
+// split again where an upper-case letter follows a lower-case one, or
+// starts a word after an acronym, as the K of APIKey does.
+func nameWords(k string) []string {
+	var out []string
+	rs := []rune(k)
+	start := -1
+	for i, r := range rs {
+		switch {
+		case !unicode.IsLetter(r):
+			if start >= 0 {
+				out = append(out, strings.ToLower(string(rs[start:i])))
+			}
+			start = -1
+			continue
+		case start >= 0 && unicode.IsUpper(r) && (unicode.IsLower(rs[i-1]) || unicode.IsUpper(rs[i-1]) && i+1 < len(rs) && unicode.IsLower(rs[i+1])):
+			out = append(out, strings.ToLower(string(rs[start:i])))
+			start = i
+		case start < 0:
+			start = i
+		}
+	}
+	if start >= 0 {
+		out = append(out, strings.ToLower(string(rs[start:])))
+	}
+	return out
+}
+
+// SecretValue is text that looks like a secret whatever its key is called:
+// a private key in PEM, a URL with a password in it, a crypt(3) hash, or
+// a token in a form a well-known service issues.
+var SecretValue = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
+	`|(?i:[a-z][a-z0-9+.-]*://[^/?#@\s:]*:[^/?#@\s]+@)` +
+	`|\$(?:1|5|6|2[abxy]|apr1|y|gy|7|argon2(?:id|i|d))\$` +
+	`|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}` +
+	`|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|\bglpat-[A-Za-z0-9_-]{20,}`)
+
+// WithoutSecrets copies v with every mapping key that looks like a secret,
+// or holds text that does, left out, and lists their paths in left, keys
+// joined by sep, as Salt's a:b or Hiera's a.b. ok is
+// false for text that looks like a secret, or a list that holds some: the
+// mapping it's in leaves out the whole of it, as a list can't lose an item
+// without the ones after it moving.
+func WithoutSecrets(v any, path, sep string, left *[]string) (out any, ok bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		m := map[string]any{}
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			p := k
+			if path != "" {
+				p = path + sep + k
+			}
+			if Secretish(k) {
+				*left = append(*left, p)
+				continue
+			}
+			v, ok := WithoutSecrets(x[k], p, sep, left)
+			if !ok {
+				*left = append(*left, p)
+				continue
+			}
+			m[k] = v
+		}
+		return m, true
+	case []any:
+		l := make([]any, len(x))
+		for i, e := range x {
+			if l[i], ok = WithoutSecrets(e, fmt.Sprintf("%s%s%d", path, sep, i), sep, left); !ok {
+				return nil, false
+			}
+		}
+		return l, true
+	case string:
+		return x, !SecretValue.MatchString(x)
+	}
+	return v, true
+}

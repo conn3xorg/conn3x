@@ -1,0 +1,3 @@
+---
+profile::base::timezone: UTC
+profile::base::motd: "never read: common.yaml sets it first"

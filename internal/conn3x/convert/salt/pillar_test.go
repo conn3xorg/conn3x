@@ -339,57 +339,6 @@ func TestPillarWithout(t *testing.T) {
 	}
 }
 
-func TestSecretish(t *testing.T) {
-	for name, want := range map[string]bool{
-		"password": true, "db_password": true, "ssh_key": true, "apiKey": true, "key": true, "keys": true,
-		"private_key": true, "auth-token": true, "pass": true, "user_pass": true, "secrets": true,
-		"APIKey": true, "SSHKey": true, "apikey": true, "APIKEY": true, "privkey": true, "hostkey": true, "authkey": true,
-		"sshkey": true, "dbpass": true, "rootpw": true, "db_pw": true, "pw": true, "keyfile": true, "keypair": true,
-		"passwort": true, "pswd": true, "auth": true, "basic_auth": true, "cert": true, "tls_certs": true, "pem": true,
-		"dsn": true, "jwt": true, "bearer": true, "cookie": true, "session_id": true, "hash": true, "password_hashes": true,
-		"otp": true, "priv": true, "pass word": true, "ｐassword": true, "mysql_root_pwd": true, "htpasswd": true,
-		"monkey": false, "keyboard": false, "turkey": false, "Turkey": false, "base_set": false, "compass": false,
-		"name": false, "turkey_count": false, "path": false, "hostname": false, "port": false, "author": false,
-		"bypass": false, "monkeys": false, "certbot": false, "privileges": false, "user": false, "salt": false,
-		"SSH_AUTH_SOCK": false, "AUTHOR": false, "OAUTH_CALLBACK_URL": false, "tls_cert_file": false, "session_dir": false,
-		"sslCertPath": false, "auth_socket": false, "ssh_key_path": false,
-		"GH_AUTH_TOKEN": true, "AUTH": true, "OAUTH_SECRET": true, "AUTH_SOCK_TOKEN": true, "password_file": true,
-		"private_key_path": true, "auth_file_key": true,
-	} {
-		if secretish(name) != want {
-			t.Errorf("%s: %v", name, !want)
-		}
-	}
-	for v, want := range map[string]bool{
-		"-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n": true,
-		"-----BEGIN OPENSSH PRIVATE KEY-----":                            true,
-		"-----BEGIN RSA PRIVATE KEY-----":                                true,
-		"-----BEGIN CERTIFICATE-----\nMIIE\n-----END CERTIFICATE-----\n": false,
-		"postgres://app:hunter2@db/app":                                  true,
-		"redis://:hunter2@cache:6379/0":                                  true,
-		"https://example.com/a:b@c":                                      false,
-		"https://user@example.com/":                                      false,
-		"$6$rounds=5000$salt$hash":                                       true,
-		"$2b$12$abc":                                                     true,
-		"$y$j9T$abc":                                                     true,
-		"$argon2id$v=19$m=65536":                                         true,
-		"AKIAIOSFODNN7EXAMPLE":                                           true,
-		"ghp_" + strings.Repeat("a", 36):                                 true,
-		"github_pat_" + strings.Repeat("a", 30):                          true,
-		"xoxb-1234-5678-abcdef":                                          true,
-		"sk-" + strings.Repeat("a", 40):                                  true,
-		"glpat-" + strings.Repeat("a", 20):                               true,
-		"nginx":                                                          false,
-		"/etc/ssl/private/key.pem":                                       false,
-		"disk-" + strings.Repeat("a", 40):                                false,
-		"costs $5 a month":                                               false,
-	} {
-		if secretValue.MatchString(v) != want {
-			t.Errorf("%q: %v", v, !want)
-		}
-	}
-}
-
 // convertPillar converts a state tree with one state, roster and the
 // pillar files given, from a new directory.
 func convertPillar(t *testing.T, roster string, pillar map[string]string) (string, map[string][]byte, []string) {

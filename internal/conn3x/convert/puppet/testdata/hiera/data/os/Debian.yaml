@@ -1,0 +1,4 @@
+---
+profile::base::packages: [vim, apt-transport-https]
+profile::base::sysctl:
+  vm.swappiness: 30
