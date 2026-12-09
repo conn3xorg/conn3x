@@ -1,0 +1,5 @@
+{
+  "profile::base::json_only": "from JSON",
+  "profile::base::port": 8443,
+  "profile::base::limits": {"nofile": 4096, "nproc": 512}
+}

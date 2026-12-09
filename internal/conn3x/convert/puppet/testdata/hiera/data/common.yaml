@@ -1,0 +1,33 @@
+---
+lookup_options:
+  profile::base::packages:
+    merge: unique
+  profile::base::users:
+    merge: deep
+  profile::base::sysctl:
+    merge:
+      strategy: hash
+  apache::modules:
+    merge: unique
+
+ntp::servers:
+  - "0.pool.ntp.org"
+  - "1.pool.ntp.org"
+profile::base::packages: [vim, curl]
+profile::base::users:
+  alice:
+    uid: 1001
+    shell: /bin/bash
+    groups: [wheel]
+profile::base::sysctl:
+  vm.swappiness: 60
+  net.core.somaxconn: 128
+profile::base::motd: "Managed by Puppet"
+profile::base::port: 8080
+profile::base::ratio: 0.5
+profile::base::enabled: true
+profile::base::nothing: ~
+profile::base::root_password: "hunter2"
+profile::base::db_url: "postgres://app:s3cret@db/app"
+profile::base::banner: "Welcome to %{facts.networking.hostname}"
+apache::modules: [rewrite]

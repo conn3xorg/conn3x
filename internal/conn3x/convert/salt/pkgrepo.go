@@ -186,7 +186,7 @@ func (t *tree) repoKey(d *decl, s *step, from, k string) (string, string, string
 		v := *u
 		v.User = nil
 		shown = v.String()
-	case err != nil && secretValue.MatchString(from):
+	case err != nil && convert.SecretValue.MatchString(from):
 		shown = "text that looks like it holds a secret"
 	}
 	switch {
@@ -226,11 +226,11 @@ func (t *tree) repoKey(d *decl, s *step, from, k string) (string, string, string
 }
 
 // repoLogin says why a repository whose k holds a login or other secret
-// stays for review: a URL with a user name in it, or text secretValue
+// stays for review: a URL with a user name in it, or text convert.SecretValue
 // matches. It names k, never the value.
 func repoLogin(k, v string) string {
 	for _, f := range strings.Fields(v) {
-		if u, err := url.Parse(f); secretValue.MatchString(f) || err == nil && u.User != nil {
+		if u, err := url.Parse(f); convert.SecretValue.MatchString(f) || err == nil && u.User != nil {
 			return "has a login or other secret in its " + k + ", and a repository step's URL is in plans and state; give apt or dnf the login on the host instead, in /etc/apt/auth.conf.d or the .repo file's username and password"
 		}
 	}

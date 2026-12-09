@@ -16,6 +16,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 // Grain and pillar targets: G@, P@, I@ and J@ in a compound target, and
@@ -444,12 +446,12 @@ func showTarget(tgt, match string) string {
 }
 
 func hidePillar(p, delim string) string {
-	if secretValue.MatchString(p) {
+	if convert.SecretValue.MatchString(p) {
 		return "…"
 	}
 	parts := strings.Split(p, delim)
 	for i, k := range parts[:len(parts)-1] {
-		if secretish(k) {
+		if convert.Secretish(k) {
 			return strings.Join(parts[:i+1], delim) + delim + "…"
 		}
 	}

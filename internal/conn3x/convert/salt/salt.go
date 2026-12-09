@@ -747,10 +747,10 @@ func show(n *yaml.Node) string {
 	return hide(n.Value)
 }
 
-// hide masks what secretValue matches in a state ID, so a reason, note or
+// hide masks what convert.SecretValue matches in a state ID, so a reason, note or
 // comment can name the state.
 func hide(id string) string {
-	return secretValue.ReplaceAllString(id, "…")
+	return convert.SecretValue.ReplaceAllString(id, "…")
 }
 
 func excludeOf(n *yaml.Node) (string, bool) {
@@ -1136,14 +1136,9 @@ func (h *order) Pop() any {
 	return x
 }
 
-// retyped matches plain scalars that YAML 1.2 reads as text and Salt's
-// YAML 1.1 loader doesn't: booleans such as yes and on, numbers with
-// underscores or colons, and dates.
-var retyped = regexp.MustCompile(`^(?:yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|=|[-+]?(?:0b[01_]+|0x[0-9a-fA-F_]+|[0-9][0-9_]*(?::[0-5]?[0-9])*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9]+)?|\.[0-9_]+(?:[eE][-+]?[0-9]+)?)|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}.*)$`)
-
 // text1 gives n's value when Salt reads it as text too.
 func text1(n *yaml.Node) (string, bool) {
-	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!str" || n.Style == 0 && retyped.MatchString(n.Value) {
+	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!str" || n.Style == 0 && convert.Retyped.MatchString(n.Value) {
 		return "", false
 	}
 	return n.Value, true
@@ -1182,7 +1177,7 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 	if d.why != "" {
 		return step{}, d.why
 	}
-	if secretValue.MatchString(d.id) {
+	if convert.SecretValue.MatchString(d.id) {
 		// The ID labels the step and its comments; review shows it masked.
 		return step{}, "has an ID that looks like it holds a secret, such as a password in a URL; move the secret out of it"
 	}

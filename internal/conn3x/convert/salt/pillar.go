@@ -16,9 +16,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
@@ -50,88 +50,6 @@ type pillars struct {
 	files map[string]*pfile
 	of    map[string]*pillarOf // by minion ID
 }
-
-// secretish says whether a pillar key name may hold a secret. Salt marks
-// none: it masks all pillar output alike (salt/utils/secret.py), so the
-// name is one of the two signs, with the value (secretValue). Wider than
-// convert ansible's secretKey: a key left out wrongly only sends a state
-// to review. The name is read as words, split at anything but a letter
-// and where camel case starts one, as in apiKey or APIKey.
-func secretish(k string) bool {
-	k = norm.NFKC.String(k)
-	if secretPart.MatchString(k) {
-		return true
-	}
-	words := nameWords(k)
-	// A name ending in sock, path, dir or file says where something is,
-	// such as SSH_AUTH_SOCK or tls_cert_file; its value is checked alone.
-	if n := len(words); n > 1 && placeWord[words[n-1]] {
-		return false
-	}
-	for _, w := range words {
-		if secretWord[w] || secretWord[strings.TrimSuffix(w, "s")] || secretWord[strings.TrimSuffix(w, "es")] {
-			return true
-		}
-		if plainWord[w] || plainWord[strings.TrimSuffix(w, "s")] {
-			continue
-		}
-		for _, end := range []string{"key", "pass", "pwd", "pw"} {
-			if strings.HasSuffix(w, end) || strings.HasSuffix(w, end+"s") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-var (
-	// secretPart is text that marks a secret anywhere in the name.
-	secretPart = regexp.MustCompile(`(?i)password|passwd|passwort|passphrase|pswd|secret|token|credential|private|keyfile|keypair`)
-	// secretWord is a whole word of the name that marks one.
-	secretWord = map[string]bool{"auth": true, "cert": true, "pem": true, "dsn": true, "jwt": true, "bearer": true, "cookie": true, "session": true, "hash": true, "otp": true, "priv": true}
-	// placeWord ends a name that says where something is, not what.
-	placeWord = set("sock", "socket", "path", "dir", "file")
-	// plainWord ends like apikey or dbpass but holds no secret.
-	plainWord = map[string]bool{"monkey": true, "donkey": true, "turkey": true, "jockey": true, "hockey": true, "whiskey": true, "lackey": true, "flunkey": true, "malarkey": true, "hokey": true,
-		"compass": true, "bypass": true, "overpass": true, "underpass": true, "surpass": true, "trespass": true, "encompass": true}
-)
-
-// nameWords splits a key name into lower-case words: runs of letters,
-// split again where an upper-case letter follows a lower-case one, or
-// starts a word after an acronym, as the K of APIKey does.
-func nameWords(k string) []string {
-	var out []string
-	rs := []rune(k)
-	start := -1
-	for i, r := range rs {
-		switch {
-		case !unicode.IsLetter(r):
-			if start >= 0 {
-				out = append(out, strings.ToLower(string(rs[start:i])))
-			}
-			start = -1
-			continue
-		case start >= 0 && unicode.IsUpper(r) && (unicode.IsLower(rs[i-1]) || unicode.IsUpper(rs[i-1]) && i+1 < len(rs) && unicode.IsLower(rs[i+1])):
-			out = append(out, strings.ToLower(string(rs[start:i])))
-			start = i
-		case start < 0:
-			start = i
-		}
-	}
-	if start >= 0 {
-		out = append(out, strings.ToLower(string(rs[start:])))
-	}
-	return out
-}
-
-// secretValue is text that looks like a secret whatever its key is called:
-// a private key in PEM, a URL with a password in it, a crypt(3) hash, or
-// a token in a form a well-known service issues.
-var secretValue = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
-	`|(?i:[a-z][a-z0-9+.-]*://[^/?#@\s:]*:[^/?#@\s]+@)` +
-	`|\$(?:1|5|6|2[abxy]|apr1|y|gy|7|argon2(?:id|i|d))\$` +
-	`|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}` +
-	`|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|\bglpat-[A-Za-z0-9_-]{20,}`)
 
 // PillarPlainText is the line the hierarchy file and the help both say:
 // the secrets the converter spots are only some.
@@ -528,81 +446,6 @@ func pyValue(n *yaml.Node) (any, string) {
 	return nil, fmt.Sprintf("a value Salt's YAML may read differently (line %d); quote it if it's text", n.Line)
 }
 
-// withoutSecrets copies v with every mapping key that looks like a secret,
-// or holds text that does, left out, and lists their paths in left. ok is
-// false for text that looks like a secret, or a list that holds some: the
-// mapping it's in leaves out the whole of it, as a list can't lose an item
-// without the ones after it moving.
-func withoutSecrets(v any, path string, left *[]string) (out any, ok bool) {
-	switch x := v.(type) {
-	case map[string]any:
-		m := map[string]any{}
-		for _, k := range slices.Sorted(maps.Keys(x)) {
-			p := k
-			if path != "" {
-				p = path + ":" + k
-			}
-			if secretish(k) {
-				*left = append(*left, p)
-				continue
-			}
-			v, ok := withoutSecrets(x[k], p, left)
-			if !ok {
-				*left = append(*left, p)
-				continue
-			}
-			m[k] = v
-		}
-		return m, true
-	case []any:
-		l := make([]any, len(x))
-		for i, e := range x {
-			if l[i], ok = withoutSecrets(e, fmt.Sprintf("%s:%d", path, i), left); !ok {
-				return nil, false
-			}
-		}
-		return l, true
-	case string:
-		return x, !secretValue.MatchString(x)
-	}
-	return v, true
-}
-
-// hostdataYAML writes v as YAML that hostdata reads back as the same
-// values: text always double-quoted, so no plain scalar is read as another
-// type.
-func hostdataYAML(v any) *yaml.Node {
-	switch x := v.(type) {
-	case map[string]any:
-		n := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		for _, k := range slices.Sorted(maps.Keys(x)) {
-			n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: k}, hostdataYAML(x[k]))
-		}
-		if len(n.Content) == 0 {
-			n.Style = yaml.FlowStyle
-		}
-		return n
-	case []any:
-		n := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-		for _, e := range x {
-			n.Content = append(n.Content, hostdataYAML(e))
-		}
-		if len(n.Content) == 0 {
-			n.Style = yaml.FlowStyle
-		}
-		return n
-	case string:
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: x}
-	case bool:
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: strconv.FormatBool(x)}
-	case int64:
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.FormatInt(x, 10)}
-	case float64:
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: strconv.FormatFloat(x, 'f', -1, 64)}
-	}
-	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
-}
-
 // writePillar puts each minion's pillar in the result as host data, and
 // says what's left out and why.
 func (tp *top) writePillar() error {
@@ -621,7 +464,7 @@ func (tp *top) writePillar() error {
 			tp.add(false, "minion "+m.id, tp.roster, m.line, fmt.Sprintf("has a pillar the converter can't compile, as %s; %s isn't written, and its states that read pillar stay for review", strings.Join(p.why, "; "), file))
 			continue
 		}
-		d, _ := withoutSecrets(p.data, "", &p.secrets)
+		d, _ := convert.WithoutSecrets(p.data, "", ":", &p.secrets)
 		data := d.(map[string]any)
 		if len(p.secrets) > 0 {
 			what, it := "key "+p.secrets[0]+", which looks like a secret, so it's", "it"
@@ -633,7 +476,7 @@ func (tp *top) writePillar() error {
 		var b bytes.Buffer
 		enc := yaml.NewEncoder(&b)
 		enc.SetIndent(2)
-		if err := enc.Encode(hostdataYAML(data)); err != nil {
+		if err := enc.Encode(convert.HostdataYAML(data)); err != nil {
 			return err
 		}
 		tp.res.Files[file] = b.Bytes()
@@ -736,7 +579,7 @@ func (t *tree) pillarValue(r *pref, fits func(string) bool) (string, string) {
 		return fmt.Sprintf("%s, which the converter keeps out of host data and plans; read it from a SOPS-encrypted layer through the ephemeral conn3x_hostdata into a write-only argument", what)
 	}
 	for _, k := range r.path {
-		if secretish(k) {
+		if convert.Secretish(k) {
 			return "", secret(what + ", a key that looks like a secret")
 		}
 	}
@@ -768,7 +611,7 @@ func (t *tree) pillarValue(r *pref, fits func(string) bool) (string, string) {
 		}
 		s, ok := v.(string)
 		switch {
-		case found && ok && secretValue.MatchString(s):
+		case found && ok && convert.SecretValue.MatchString(s):
 			return "", secret(fmt.Sprintf("%s, whose value on minion %s looks like a secret", what, h))
 		case !ok:
 			return "", fmt.Sprintf("%s, which isn't text on minion %s, and Jinja prints that the Python way", what, h)

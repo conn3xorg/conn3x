@@ -1,0 +1,5 @@
+---
+ntp::servers: ["pool.ntp.org"]
+ntp::iburst: true
+ntp::service_name: ntpd
+profile::base::timezone: "never read: not in the ntp namespace"

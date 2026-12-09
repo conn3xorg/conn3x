@@ -1,0 +1,6 @@
+---
+lookup_options:
+  apache::modules:
+    merge: unique
+apache::modules: [ssl]
+apache::mpm: prefork

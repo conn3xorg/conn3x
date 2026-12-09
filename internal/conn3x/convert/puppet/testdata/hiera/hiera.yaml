@@ -1,0 +1,17 @@
+---
+version: 5
+defaults:
+  datadir: data
+  data_hash: yaml_data
+hierarchy:
+  - name: "Per node"
+    path: "nodes/%{trusted.certname}.yaml"
+  - name: "Per OS family"
+    path: "os/%{facts.os.family}.yaml"
+  - name: "Shared JSON"
+    data_hash: json_data
+    path: "common.json"
+  - name: "Common"
+    paths:
+      - "common.yaml"
+      - "defaults.yaml"

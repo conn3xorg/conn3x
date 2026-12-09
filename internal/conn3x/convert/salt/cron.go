@@ -47,7 +47,7 @@ func cronField(d *decl, k string) (string, string) {
 // line in the user's crontab, under a comment holding its identifier.
 func (t *tree) cronState(d *decl, s *step, name string) (string, string) {
 	cmd := strings.TrimSpace(name) // present strips the name
-	if secretValue.MatchString(cmd) {
+	if convert.SecretValue.MatchString(cmd) {
 		return "", "has a command that looks like it holds a secret, such as a password in a URL or an API token, and a cron step's command is in plans and state; have the command read the secret from a file on the host"
 	}
 	if strings.Contains(cmd, "%") {
