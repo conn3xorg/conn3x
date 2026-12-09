@@ -17,7 +17,7 @@ import (
 
 func winVolumeSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A Windows data disk brought online, initialized as GPT, given one partition that fills it, and formatted. It never formats a volume that has a file system, and refuses the system and boot disks, the page file's disk, and any disk holding a partition the step didn't make.",
+		Description: winExperimental + "A Windows data disk brought online, initialized as GPT, given one partition that fills it, and formatted. It never formats a volume that has a file system, and refuses the system and boot disks, the page file's disk, and any disk holding a partition the step didn't make.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":                   {Type: cty.String, Computed: true},
 			"revision":             revisionAttr(),

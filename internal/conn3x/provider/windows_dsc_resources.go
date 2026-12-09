@@ -25,7 +25,7 @@ var winDSCCredentialType = cty.Object(map[string]cty.Type{"user": cty.String, "p
 
 func winDSCSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "One PowerShell DSC resource on a Windows host, run with Invoke-DscResource in Windows PowerShell 5.1, as Ansible's win_dsc runs it. The resource's Test decides whether the step is in sync, so the step is exactly as precise as the resource.",
+		Description: winExperimental + "One PowerShell DSC resource on a Windows host, run with Invoke-DscResource in Windows PowerShell 5.1, as Ansible's win_dsc runs it. The resource's Test decides whether the step is in sync, so the step is exactly as precise as the resource.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":             {Type: cty.String, Computed: true},
 			"revision":       revisionAttr(),

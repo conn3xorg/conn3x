@@ -17,7 +17,7 @@ import (
 
 func winAuditPolicySchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "One advanced audit policy subcategory on a Windows host, the setting auditpol.exe shows: whether successes and failures are audited. A setting left unset is left as it is.",
+		Description: winExperimental + "One advanced audit policy subcategory on a Windows host, the setting auditpol.exe shows: whether successes and failures are audited. A setting left unset is left as it is.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":          {Type: cty.String, Computed: true},
 			"revision":    revisionAttr(),

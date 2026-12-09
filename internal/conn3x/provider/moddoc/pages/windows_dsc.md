@@ -1,3 +1,5 @@
+**Experimental.** New, and tested on GitHub's Windows Server 2022 and 2025 runners with the `Environment` and `Registry` resources, not yet on a real server, and it can't `import` yet. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
+
 Use `windows_dsc` to run a PowerShell DSC resource that has no Conn3x step of its own, from a module you've installed from the PowerShell Gallery or a built-in one such as `Registry`. It calls the resource's own Get, Test and Set through `Invoke-DscResource`, as Ansible's `ansible.windows.win_dsc` does, so whatever the resource knows how to check, the step checks.
 
 ## Example usage

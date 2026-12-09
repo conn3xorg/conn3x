@@ -1,3 +1,5 @@
+**Experimental.** New, and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on a real server. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
+
 Use `windows_security_policy` to set one key of a Windows host's local security policy: password length and age, account lockout, the legacy audit categories, and the security options under Registry Values. It edits what `secedit /export` shows, as Ansible's `community.windows.win_security_policy` does, and the plan shows the host's value next to yours.
 
 ## Example usage

@@ -1,3 +1,5 @@
+**Experimental.** New, and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on a real server. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
+
 Use `windows_pagefile` to give a drive a page file of a fixed size, or a system-managed one, in place of the size Windows picks for itself. SQL Server and other memory-heavy builds do this, often on a data disk that [`windows_volume`](/modules/windows_volume) made. Use one step per drive.
 
 ## Example usage

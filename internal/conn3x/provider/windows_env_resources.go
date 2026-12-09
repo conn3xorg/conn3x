@@ -16,6 +16,10 @@ import (
 	"github.com/opentofu/opentofu/internal/tfdiags"
 )
 
+// winExperimental leads the description of a Windows module that hasn't yet
+// met docs/windows-readiness.md.
+const winExperimental = "Experimental. "
+
 // levelAttr is the machine-or-user choice the environment steps share.
 func levelAttr(name string) *configschema.Attribute {
 	return &configschema.Attribute{Type: cty.String, Optional: true, Description: "\"machine\" (default), in HKLM for every account, or \"user\", in HKCU for the account Conn3x logs in as. Changing it is a different " + name + "."}

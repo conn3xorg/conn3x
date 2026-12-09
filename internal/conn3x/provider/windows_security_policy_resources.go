@@ -17,7 +17,7 @@ import (
 
 func winSecurityPolicySchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "One key of a Windows host's local security policy, as secedit exports it, such as MinimumPasswordLength in System Access. A domain Group Policy that sets the key puts it back at its next refresh.",
+		Description: winExperimental + "One key of a Windows host's local security policy, as secedit exports it, such as MinimumPasswordLength in System Access. A domain Group Policy that sets the key puts it back at its next refresh.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":       {Type: cty.String, Computed: true},
 			"revision": revisionAttr(),
