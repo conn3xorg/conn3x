@@ -359,7 +359,12 @@ func (t *tree) render(sls string) []*ident {
 			continue
 		}
 		if _, _, err := find(t.dir, inc); err != nil {
-			t.fileIssue("include "+inc, file, n.Line, "isn't in the state tree")
+			reason := "isn't in the state tree"
+			var unreadable notRead
+			if errors.As(err, &unreadable) {
+				reason = unreadable.Error()
+			}
+			t.fileIssue("include "+inc, file, n.Line, reason)
 			continue
 		}
 		for _, id := range t.render(inc) {

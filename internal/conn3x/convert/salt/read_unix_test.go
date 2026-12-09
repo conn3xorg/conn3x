@@ -210,6 +210,70 @@ func TestLinksInTree(t *testing.T) {
 	}
 }
 
+func TestIncludedSLSReadErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set  func(t *testing.T, path, outside string)
+		want string
+	}{
+		"FIFO": {
+			set: func(t *testing.T, path, _ string) {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				mkfifo(t, path)
+			},
+			want: "b.sls isn't a regular file, such as a FIFO",
+		},
+		"link outside the tree": {
+			set: func(t *testing.T, path, outside string) {
+				if err := os.WriteFile(outside, []byte("included:\n  pkg.installed: []\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, path); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "b.sls is a link that leads outside the tree",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"a.sls": "include:\n  - b\nroot:\n  pkg.installed: []\n",
+				"b.sls": "included:\n  pkg.installed: []\n",
+			})
+			path := filepath.Join(dir, "b.sls")
+			tc.set(t, path, filepath.Join(t.TempDir(), "b.sls"))
+
+			res, err := Convert(dir, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Converted != 1 {
+				t.Errorf("converted %d states, want 1", res.Converted)
+			}
+			found := false
+			for _, review := range res.Review {
+				if review.Task != "include b" {
+					continue
+				}
+				found = true
+				if !strings.Contains(review.Reason, tc.want) {
+					t.Errorf("include reason %q, want it to contain %q", review.Reason, tc.want)
+				}
+				if !strings.Contains(string(res.HCL), review.Reason) {
+					t.Errorf("include reason %q is missing from HCL:\n%s", review.Reason, res.HCL)
+				}
+			}
+			if !found {
+				t.Errorf("no review reason for include b: %+v", res.Review)
+			}
+		})
+	}
+}
+
 func mkfifo(t *testing.T, p string) {
 	t.Helper()
 	if err := syscall.Mkfifo(p, 0o600); err != nil {

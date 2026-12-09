@@ -541,6 +541,38 @@ func TestConvertReviewSaltRefuses(t *testing.T) {
 	}
 }
 
+func TestIncludedSLSOverSizeLimit(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"a.sls": "include:\n  - b\nroot:\n  pkg.installed: []\n",
+		"b.sls": "included:\n  pkg.installed: []\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Truncate(filepath.Join(dir, "b.sls"), maxSLS+1); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Convert(dir, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Converted != 1 {
+		t.Errorf("converted %d states, want 1", res.Converted)
+	}
+	for _, review := range res.Review {
+		if review.Task == "include b" {
+			if !strings.Contains(review.Reason, "b.sls is larger than 10 MiB") {
+				t.Errorf("include reason %q, want the size limit", review.Reason)
+			}
+			return
+		}
+	}
+	t.Fatalf("no review reason for include b: %+v", res.Review)
+}
+
 // The states the converter writes come in the order Salt runs them, which
 // salt.gen.py read from state.show_lowstate into order.salt.json: includes
 // first, then file order, then order:, then require and require_in. A
