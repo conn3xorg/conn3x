@@ -368,7 +368,7 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 	} else {
 		var secrets []ansible.VaultSecret
 		if secrets, err = o.vaultSecrets(); err == nil {
-			inv, err = ansible.ReadInventoryRunningScripts(o.inventory, secrets)
+			inv, err = ansible.ReadInventoryRunningScripts(o.inventory, secrets, stderr)
 		}
 	}
 	if err != nil {

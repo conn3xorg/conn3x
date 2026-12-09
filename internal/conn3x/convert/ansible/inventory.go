@@ -7,7 +7,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	shellwords "github.com/mattn/go-shellwords"
 	"golang.org/x/text/unicode/norm"
@@ -42,6 +43,7 @@ type Inventory struct {
 	vaultFiles   []string      // group_vars and host_vars files encrypted whole, left unread
 	vault        []VaultSecret // decrypt Ansible Vault data, when any are set
 	runScripts   bool          // run executable files as inventory scripts
+	notify       io.Writer     // where to say each script is about to run
 }
 
 type groupDef struct {
@@ -80,25 +82,25 @@ func ReadInventoryWithVaultPassword(path string, password []byte) (*Inventory, e
 // ReadInventoryWithVaultSecrets is ReadInventoryWithVaultPassword with any
 // number of passwords, tried in order as DecryptVaultWith does (#1847).
 func ReadInventoryWithVaultSecrets(path string, secrets []VaultSecret) (*Inventory, error) {
-	return readInventory(path, secrets, false)
+	return readInventory(path, secrets, false, nil)
 }
 
 // ReadInventoryRunningScripts is ReadInventoryWithVaultSecrets that also
 // runs an executable file, given or inside the directory given, as an
-// Ansible inventory script (#1970). It's for paths someone named on the
+// Ansible inventory script (#1970), writing a line to notify before each. It's for paths someone named on the
 // command line, which they trust as they'd trust ansible -i with them; the
 // provider's inventory function reads paths from configuration, which can
 // come from someone else's module, so it doesn't run scripts.
-func ReadInventoryRunningScripts(path string, secrets []VaultSecret) (*Inventory, error) {
-	return readInventory(path, secrets, true)
+func ReadInventoryRunningScripts(path string, secrets []VaultSecret, notify io.Writer) (*Inventory, error) {
+	return readInventory(path, secrets, true, notify)
 }
 
-func readInventory(path string, secrets []VaultSecret, runScripts bool) (*Inventory, error) {
+func readInventory(path string, secrets []VaultSecret, runScripts bool, notify io.Writer) (*Inventory, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}, vault: secrets, runScripts: runScripts}
+	inv := &Inventory{hostVars: map[string]map[string]string{}, groups: map[string]*groupDef{}, vault: secrets, runScripts: runScripts, notify: notify}
 	dir := filepath.Dir(path)
 	if info.IsDir() {
 		dir = path
@@ -174,18 +176,22 @@ func (inv *Inventory) readDir(dir string, seen map[string]bool) error {
 
 // readFile reads one inventory file into inv. As Ansible's inventory
 // manager tries its script plugin first, an executable file is run when
-// inv.runScripts is set, and read as INI or YAML only if it doesn't start
-// as a program, so an INI file with an execute bit still reads (#1742).
+// inv.runScripts is set, and read as INI or YAML only if the system can't
+// execute it (ENOEXEC), so an INI file with an execute bit still reads
+// (#1742). Any other failure to start, such as a missing interpreter, is
+// the script's error.
 func (inv *Inventory) readFile(path string) error {
 	if !inv.runScripts || !isScript(path) {
 		return inv.readInventoryFile(path)
 	}
 	err := inv.readScript(path)
-	var notStarted *fs.PathError
-	if errors.As(err, &notStarted) {
-		return inv.readInventoryFile(path)
+	if !errors.Is(err, syscall.ENOEXEC) {
+		return err
 	}
-	return err
+	if ferr := inv.readInventoryFile(path); ferr != nil {
+		return fmt.Errorf("%w; running it as an inventory script: %v", ferr, err)
+	}
+	return nil
 }
 
 // readInventoryFile reads one INI, YAML or JSON inventory file into inv.

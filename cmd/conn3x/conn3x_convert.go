@@ -21,6 +21,7 @@ import (
 	"github.com/opentofu/opentofu/internal/conn3x/convert/ansible"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/salt"
+	"github.com/opentofu/opentofu/internal/conn3x/termsafe"
 )
 
 // convertCommand groups the converters from other tools.
@@ -270,9 +271,10 @@ func runConvert(playbook, inventory, out string, hostModules bool, stdout, stder
 	// Role directories go beside the file, so they need one.
 	opts := ansible.Options{Roles: out != "", HostModules: hostModules}
 	if inventory != "" {
-		inv, err := ansible.ReadInventoryRunningScripts(inventory, nil)
+		inv, err := ansible.ReadInventoryRunningScripts(inventory, nil, stderr)
 		if err != nil {
-			fmt.Fprintf(stderr, "Error: %s\n", err)
+			// An inventory script's stderr is in err, so escape it as run does.
+			fmt.Fprintf(stderr, "Error: %s\n", termsafe.Escape(err.Error()))
 			return 1
 		}
 		for _, f := range inv.VaultFiles() {

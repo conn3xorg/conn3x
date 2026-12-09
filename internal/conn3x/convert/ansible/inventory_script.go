@@ -9,14 +9,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
 
 // An inventory script that takes longer than scriptTimeout, or prints more
@@ -43,10 +47,14 @@ func isScript(path string) bool {
 // plugin does: it runs path --list and reads the JSON it prints, an object
 // of groups, each with hosts, vars and children. Host variables come from
 // _meta.hostvars or, when there's no _meta, from path --host <name> run
-// once a host. A script that doesn't start is an *fs.PathError, so the
-// caller can read the file as INI or YAML instead. Errors name variables' hosts and
-// keys, never their values, which can be secrets.
+// once a host. Only a --list that the system can't execute, ENOEXEC, wraps
+// that error, so the caller can read the file as INI or YAML instead. Errors
+// name variables' hosts and keys, never their values, which can be secrets.
 func (inv *Inventory) readScript(path string) error {
+	if inv.notify != nil {
+		// Said before it runs, so -i on a directory never runs a file unseen.
+		fmt.Fprintf(inv.notify, "Running inventory script %s\n", path)
+	}
 	out, err := runInventoryScript(path, "--list")
 	if err != nil {
 		return err
@@ -85,7 +93,7 @@ func (inv *Inventory) readScript(path string) error {
 				return fail("group %q: hosts must be a list of host names", name)
 			}
 			for _, h := range hostList.Content {
-				if h.Kind != yaml.ScalarNode {
+				if h.Tag != "!!str" {
 					return fail("group %q: hosts must be a list of host names", name)
 				}
 				inv.AddHost(name, h.Value, nil)
@@ -108,7 +116,7 @@ func (inv *Inventory) readScript(path string) error {
 				return fail("group %q: children must be a list of group names", name)
 			}
 			for _, c := range children.Content {
-				if c.Kind != yaml.ScalarNode {
+				if c.Tag != "!!str" {
 					return fail("group %q: children must be a list of group names", name)
 				}
 				grp.children = append(grp.children, c.Value)
@@ -131,7 +139,9 @@ func (inv *Inventory) readScript(path string) error {
 		} else {
 			out, err := runInventoryScript(path, "--host", h)
 			if err != nil {
-				return err
+				// %v, not %w: the hosts are in by now, so this mustn't read
+				// as a file that didn't start and fall back to INI.
+				return fmt.Errorf("%v", err)
 			}
 			if len(bytes.TrimSpace(out)) == 0 {
 				continue
@@ -154,19 +164,84 @@ func (inv *Inventory) readScript(path string) error {
 }
 
 // scriptJSON parses what an inventory script printed, which must be a JSON
-// object.
+// object, into a yaml.Node tree for the readers that share it. It decodes
+// with encoding/json, not yaml.v3, which refuses JSON's \/ escape and
+// surrogate pairs. Objects keep their key order, and a repeated key keeps
+// its first place and its last value, as Python's json does.
 func scriptJSON(out []byte) (*yaml.Node, error) {
-	if !json.Valid(out) {
-		return nil, errors.New("it didn't print JSON")
+	dec := json.NewDecoder(bytes.NewReader(out))
+	dec.UseNumber()
+	root, err := jsonNode(dec)
+	if err == nil {
+		if _, err = dec.Token(); err != io.EOF {
+			err = errors.New("more after the first JSON value")
+		} else {
+			err = nil
+		}
 	}
-	var doc yaml.Node
-	if err := parse(out, &doc); err != nil {
-		return nil, err
+	if err != nil {
+		return nil, fmt.Errorf("it didn't print JSON: %w", err)
 	}
-	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+	if root.Kind != yaml.MappingNode {
 		return nil, errors.New("it printed JSON, but not an object")
 	}
-	return doc.Content[0], nil
+	return root, vet(root)
+}
+
+// jsonNode decodes the next JSON value from dec as a yaml.Node.
+func jsonNode(dec *json.Decoder) (*yaml.Node, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch t := tok.(type) {
+	case json.Delim:
+		if t == '[' {
+			n := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			for dec.More() {
+				c, err := jsonNode(dec)
+				if err != nil {
+					return nil, err
+				}
+				n.Content = append(n.Content, c)
+			}
+			_, err = dec.Token()
+			return n, err
+		}
+		n := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		at := map[string]int{}
+		for dec.More() {
+			k, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			v, err := jsonNode(dec)
+			if err != nil {
+				return nil, err
+			}
+			key := k.(string) // the decoder only gives a string here
+			if i, ok := at[key]; ok {
+				n.Content[i+1] = v
+				continue
+			}
+			at[key] = len(n.Content)
+			n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, v)
+		}
+		_, err = dec.Token()
+		return n, err
+	case string:
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: t}, nil
+	case json.Number:
+		tag := "!!int"
+		if strings.ContainsAny(t.String(), ".eE") {
+			tag = "!!float"
+		}
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: t.String()}, nil
+	case bool:
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: strconv.FormatBool(t)}, nil
+	default: // nil
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}, nil
+	}
 }
 
 // runInventoryScript runs path with args, with no shell between, and
@@ -184,12 +259,16 @@ func runInventoryScript(path string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), scriptTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, abs, args...)
-	// A child the script leaves running with its output open doesn't hold
-	// the read up past the timeout.
-	cmd.WaitDelay = time.Second
+	// A timeout ends what the script started too, and a child it leaves
+	// with its output open, such as an ssh ControlMaster, holds the read up
+	// for a second at most.
+	ssh.KillTreeOnCancel(cmd)
 	stdout, stderr := &cappedBuffer{max: maxScriptOutput}, &cappedBuffer{max: maxScriptStderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err = cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState.Success() {
+		err = nil // the script itself finished well; keep what it printed
+	}
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() == context.DeadlineExceeded:
