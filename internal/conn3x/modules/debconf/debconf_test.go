@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opentofu/opentofu/internal/conn3x/modules/pkg"
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
 
@@ -47,8 +48,6 @@ func (h *debconfHost) Run(_ context.Context, cmd string, stdin []byte) (ssh.Resu
 			return ssh.Result{Stdout: []byte("10 app/db_password doesn't exist\n")}, nil
 		}
 		return ssh.Result{Stdout: []byte("0 " + h.password + "\n")}, nil
-	case strings.HasPrefix(cmd, "cat /etc/os-release"):
-		return ssh.Result{Stdout: []byte("ID=debian\n")}, nil
 	}
 	return ssh.Result{}, nil
 }
@@ -75,18 +74,24 @@ func TestPasswordReadsThroughDebconfCommunicate(t *testing.T) {
 	if err != nil || !ok || got != "s3cret" {
 		t.Fatalf("read %q, %v, %v", got, ok, err)
 	}
-	if err := Apply(context.Background(), h, s); err != nil {
+	if err := Apply(context.Background(), h, pkg.Deb, s); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(strings.Join(h.ran, "\n"), "debconf-set-selections<app app/db_password password s3cret\n") {
 		t.Errorf("ran %q", h.ran)
 	}
+	if strings.Contains(strings.Join(h.ran, "\n"), "os-release") {
+		t.Errorf("Apply read os-release itself; the caller passes the family: %q", h.ran)
+	}
+	if err := Apply(context.Background(), h, pkg.RPM, s); err == nil || !strings.Contains(err.Error(), "isn't Debian or Ubuntu") {
+		t.Errorf("apply on an RPM host: %v", err)
+	}
 	h.password = ""
-	if err := Apply(context.Background(), h, s); err == nil || !strings.Contains(err.Error(), "debconf kept") {
+	if err := Apply(context.Background(), h, pkg.Deb, s); err == nil || !strings.Contains(err.Error(), "debconf kept") {
 		t.Errorf("apply with a host that dropped the answer: %v", err)
 	}
 	h.password = "old-s3cret"
-	if err := Apply(context.Background(), h, s); err == nil || strings.Contains(err.Error(), "old-s3cret") {
+	if err := Apply(context.Background(), h, pkg.Deb, s); err == nil || strings.Contains(err.Error(), "old-s3cret") {
 		t.Errorf("apply with a host that kept another password: %v", err)
 	}
 }

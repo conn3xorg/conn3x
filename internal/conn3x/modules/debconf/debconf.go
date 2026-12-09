@@ -91,13 +91,10 @@ func Read(ctx context.Context, r modules.Runner, s Selection) (value string, exi
 }
 
 // Apply records s with debconf-set-selections and reads it back, since the
-// tool exits 0 on a line it skipped.
-func Apply(ctx context.Context, r modules.Runner, s Selection) error {
+// tool exits 0 on a line it skipped. family is the host's package family,
+// which the caller reads once per connection.
+func Apply(ctx context.Context, r modules.Runner, family pkg.Family, s Selection) error {
 	if err := s.Validate(); err != nil {
-		return err
-	}
-	family, err := pkg.DetectFamily(ctx, r)
-	if err != nil {
 		return err
 	}
 	if family != pkg.Deb {
