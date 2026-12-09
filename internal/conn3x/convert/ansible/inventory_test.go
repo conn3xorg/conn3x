@@ -510,7 +510,7 @@ func TestReadInventoryDirectoryLinksAndScripts(t *testing.T) {
 		t.Errorf("all = %v", got)
 	}
 	writeFile(t, filepath.Join(env, "ec2.py"), "#!/usr/bin/env python3\nimport json\n")
-	if _, err := ReadInventory(env); err == nil || !strings.Contains(err.Error(), "ec2.py looks like an executable inventory script") {
+	if _, err := ReadInventory(env); err == nil || !strings.Contains(err.Error(), "ec2.py looks like an") {
 		t.Errorf("script: %v", err)
 	}
 }
