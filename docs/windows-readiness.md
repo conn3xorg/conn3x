@@ -1,6 +1,6 @@
 # Windows modules: what each needs before it leaves experimental
 
-Each `windows_*` module starts out experimental. That's honest, but it's also a reason teams won't try them, so this page says what "ready" means and where each module stands. The first 25 modules met every point in v0.19.0, and the five added in v0.20.0 did on 4 December 2026, after a run on an AWS EC2 Windows Server 2022 instance. Every Windows module is out of experimental now. A new module starts out experimental and joins the table with what it still needs. Pick a gap, and the linked issue says how to close it.
+Each `windows_*` module starts out experimental. That's honest, but it's also a reason teams won't try them, so this page says what "ready" means and where each module stands. The first 25 modules met every point in v0.19.0, and the five added in v0.20.0 did on 4 December 2026, after a run on an AWS EC2 Windows Server 2022 instance. The five added in v0.53.0, `windows_audit_policy`, `windows_security_policy`, `windows_volume`, `windows_dsc` and `windows_pagefile`, are experimental: they pass on both runners but haven't been on a real server yet. Every other Windows module is out of experimental. A new module starts out experimental and joins the table with what it still needs. Pick a gap, and the linked issue says how to close it.
 
 ## What "ready" means
 
@@ -48,12 +48,17 @@ A module drops the experimental label when all of these hold:
 | `windows_update` | yes | reads only: an install on the runner is slow and pointless | yes, and an 8-month-behind Windows Server 2022 brought current with its cumulative and .NET updates (#583) | n/a | |
 | `windows_user` | yes | yes | yes, on an `azure-ad-lab` member server | yes | |
 | `windows_wait_for` | yes | yes | yes | n/a | |
+| `windows_audit_policy` | no | yes | not yet | yes, in unit tests; not yet on a runner or a real server | a real server, and `import` tried on one |
+| `windows_security_policy` | no | yes | not yet | yes, in unit tests; not yet on a runner or a real server | a real server, and `import` tried on one |
+| `windows_volume` | no | yes | not yet | yes, in unit tests; not yet on a runner or a real server | a real server, and `import` tried on one |
+| `windows_pagefile` | no | yes | not yet | yes, in unit tests; not yet on a runner or a real server | a real server, and `import` tried on one |
+| `windows_dsc` | no | yes, with the `Environment` and `Registry` resources | not yet | no | a real server, and `import` |
 
 "Module-level" means the runner test drives the module's Go API, not a circuit step: for `windows_ad_group` on a real domain controller, and for the domain controller and membership modules on a workgroup runner, where a change can't succeed, since it needs a domain and a reboot. Those two show that a refused or failed change leaves the host as it was and keeps the passwords out of the error; `azure-ad-lab` runs the change itself.
 
 ## What's left across the board
 
-- **`import`**: thirty-two modules import now, every one that owns something but `windows_line`, which owns one line rather than the file, so there's nothing to adopt, and a `windows_certificate` step for a `.pfx`, whose certificate can only be read with its password (#1782). `windows_ad_domain`'s has been tried only in unit tests, not on a real child domain.
+- **`import`**: thirty-six modules import now, every one that owns something but `windows_line`, which owns one line rather than the file, so there's nothing to adopt, `windows_dsc`, which doesn't import yet, and a `windows_certificate` step for a `.pfx`, whose certificate can only be read with its password (#1782). `windows_ad_domain`'s has been tried only in unit tests, not on a real child domain, and so has that of each v0.53.0 module that imports.
 
 Windows Server 2022 runs in CI since #568, on the first try for every runner test.
 

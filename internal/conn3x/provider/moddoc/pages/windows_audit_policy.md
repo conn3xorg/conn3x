@@ -1,3 +1,5 @@
+**Experimental.** New, and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on a real server. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
+
 Use `windows_audit_policy` to set one subcategory of a Windows host's advanced audit policy, the setting `auditpol.exe` shows, such as auditing failed logons. Use one step per subcategory.
 
 ## Example usage

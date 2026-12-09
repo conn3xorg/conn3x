@@ -192,8 +192,8 @@ container, in about five.
 - **Reaches Windows Server too, in preview.** Files, access rules, the registry,
   services, users and groups, firewall rules, MSI packages, scheduled tasks, IIS,
   Windows Update, and Active Directory forests, child domains and new trees with their
-  OUs, groups and users, on Windows Server 2022 and 2025, over OpenSSH. All 38 of its
-  modules are out of experimental, and 32 take `import`, so a server you already run is adopted
+  OUs, groups and users, on Windows Server 2022 and 2025, over OpenSSH. 38 of its 43
+  modules are out of experimental, and 36 take `import`, so a server you already run is adopted
   rather than set up again.
 - **Starts on network devices, experimentally.** Arista EOS, Cisco IOS XE and classic
   IOS, Juniper Junos and VyOS steps configure a switch or router over its own CLI. Every
@@ -256,8 +256,8 @@ It's early. Conn3x configures Rocky, RHEL, AlmaLinux, Fedora, Debian and Ubuntu 
 and every change is tested on Rocky Linux 10, Fedora 45, Ubuntu 24.04 and Debian 13.
 Windows Server 2022 and 2025 are in preview, with tested Azure examples for one server,
 a small domain, a whole Active Directory lab, and a domain controller with up to five
-IIS servers. All 38 Windows modules, Active Directory and `windows_update` included,
-are out of experimental. Arista EOS, Cisco IOS XE and IOS, Juniper Junos and VyOS devices are experimental.
+IIS servers. 38 of the 43 Windows modules, Active Directory and `windows_update` included,
+are out of experimental; the five added in v0.53.0 are still experimental. Arista EOS, Cisco IOS XE and IOS, Juniper Junos and VyOS devices are experimental.
 Windows at scale is the work now, then more network devices.
 See the [roadmap](ROADMAP.md).
 

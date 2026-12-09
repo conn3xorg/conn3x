@@ -1,3 +1,5 @@
+**Experimental.** New, and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on a real server. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
+
 Use `windows_volume` to turn a new data disk into a drive: Conn3x brings the disk online, initializes it as GPT, makes one partition that fills it, and formats it. It's the first thing a SQL Server or file server build needs, and it does what Ansible's `win_initialize_disk`, `win_partition` and `win_format` do together. It never formats a volume that already has a file system.
 
 ## Example usage

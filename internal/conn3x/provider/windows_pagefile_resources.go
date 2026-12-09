@@ -20,7 +20,7 @@ var winPagefileSettings = []string{"initial_size", "maximum_size", "system_manag
 
 func winPagefileSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "The page file on one drive of a Windows host, and whether Windows manages page files itself. It never restarts the host: restart_needed says the change waits for a restart, and windows_reboot does it.",
+		Description: winExperimental + "The page file on one drive of a Windows host, and whether Windows manages page files itself. It never restarts the host: restart_needed says the change waits for a restart, and windows_reboot does it.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":                {Type: cty.String, Computed: true},
 			"revision":          revisionAttr(),
