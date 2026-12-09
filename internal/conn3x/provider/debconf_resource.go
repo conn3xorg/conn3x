@@ -145,8 +145,12 @@ func applyDebconf(ctx context.Context, req providers.ApplyResourceChangeRequest)
 			}
 			// apt and dpkg hold debconf's database while they configure a
 			// package, so never overlap a package step on this host.
+			family, err := h.packageFamily(ctx)
+			if err != nil {
+				return cty.NilVal, fmt.Errorf("debconf: %w", err)
+			}
 			unlock := lockHost(h, "packages")
-			err := debconf.Apply(ctx, h, debconfFrom(planned, value.AsString()))
+			err = debconf.Apply(ctx, h, family, debconfFrom(planned, value.AsString()))
 			unlock()
 			if err != nil {
 				return cty.NilVal, fmt.Errorf("debconf: %w", err)
