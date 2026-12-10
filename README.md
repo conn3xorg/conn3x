@@ -72,7 +72,7 @@ To take a release only once it has been out for a week, use `conn3xorg/tap/conn3
 Or download a release:
 
 ```sh
-VERSION=0.55.1 OS=linux ARCH=amd64   # or darwin / arm64
+VERSION=0.56.0 OS=linux ARCH=amd64   # or darwin / arm64
 curl -fsSLO "https://github.com/conn3xorg/conn3x/releases/download/v${VERSION}/conn3x_${VERSION}_${OS}_${ARCH}.tar.gz"
 tar -xzf "conn3x_${VERSION}_${OS}_${ARCH}.tar.gz" conn3x && sudo install conn3x /usr/local/bin/
 ```
@@ -89,7 +89,7 @@ scoop install conn3x/conn3x
 Or take the zip, which holds `conn3x.exe`, and put it somewhere on your `PATH`:
 
 ```powershell
-$v = "0.55.1"
+$v = "0.56.0"
 Invoke-WebRequest "https://github.com/conn3xorg/conn3x/releases/download/v$v/conn3x_${v}_windows_amd64.zip" -OutFile conn3x.zip
 Expand-Archive conn3x.zip -DestinationPath conn3x
 ```
@@ -205,7 +205,8 @@ container, in about five.
   in the cloud and on your servers, and exits 2 when it finds some, so a scheduled job
   can alert on it.
 - **Checks your circuits and keeps a record.** `conn3x lint` flags what the circuit
-  grader marks down, such as a download without a checksum. `-report` on `apply` and
+  grader marks down, such as a download without a checksum, and `-sarif` hands its
+  findings to GitHub code scanning. `-report` on `apply` and
   `drift` writes each run to a JSON file, and `conn3x mcp` lets an AI assistant look up
   modules and circuits without ever running a plan. In `conn3x test`, `idempotent = true`
   fails a run whose second plan isn't empty.
@@ -214,7 +215,10 @@ container, in about five.
   The roles a playbook runs convert too, each into a circuit directory of its own, and
   `-role` converts a single role. Database tasks and `win_updates` come across as well.
   A `command` with shell characters, a Vault value or anything tagged `never` is left
-  for you, with the reason.
+  for you, with the reason. An inventory script such as `ec2.py` runs as Ansible runs
+  it, on Linux and macOS. Salt states come across with `conn3x convert salt`, pillar
+  and roster included, and `conn3x convert puppet -hiera` copies a control repo's
+  Hiera data into host data that's looked up the way Hiera looks it up.
 - **Borrows what others have written.** [conn3x.org/circuits](https://conn3x.org/circuits)
   lists shared circuits, such as nginx, users and a hardened baseline, that you add with
   one `module` block. Written one worth sharing? List it there.
@@ -231,7 +235,7 @@ run `pre-commit install`:
 ```yaml
 repos:
   - repo: https://github.com/conn3xorg/conn3x
-    rev: v0.55.1 # v0.53.0 was the first release with the hooks; any later tag works
+    rev: v0.56.0 # v0.53.0 was the first release with the hooks; any later tag works
     hooks:
       - id: conn3x-fmt
       - id: conn3x-lint
