@@ -1,5 +1,5 @@
 {
-  "generated": "2026-11-25T15:29:58Z",
+  "generated": "2026-12-10T04:43:28Z",
   "ecosystems": [
     "Debian:13",
     "Ubuntu:24.04:LTS",
@@ -128,7 +128,7 @@
         {
           "circuit": "circuit-authentik",
           "variable": "authentik_version",
-          "default": "2026.8.5"
+          "default": "2026.8.7"
         }
       ]
     },
@@ -223,7 +223,7 @@
         {
           "circuit": "circuit-caddy",
           "variable": "local.version",
-          "default": "2.11.7"
+          "default": "2.11.9"
         }
       ]
     },
@@ -526,7 +526,7 @@
         {
           "circuit": "circuit-php",
           "variable": "composer_version",
-          "default": "2.11.3"
+          "default": "2.11.4"
         }
       ]
     },
@@ -586,7 +586,7 @@
         {
           "circuit": "circuit-cosign",
           "variable": "cosign_version",
-          "default": "3.1.4"
+          "default": "3.1.6"
         }
       ]
     },
@@ -847,7 +847,7 @@
         {
           "circuit": "circuit-dotnet",
           "variable": "sdk_version",
-          "default": "10.0.403"
+          "default": "10.0.405"
         }
       ]
     },
@@ -1018,7 +1018,7 @@
         {
           "circuit": "circuit-fleet",
           "variable": "fleet_version",
-          "default": "4.94.0"
+          "default": "4.94.1"
         }
       ]
     },
@@ -1281,7 +1281,7 @@
         {
           "circuit": "circuit-go",
           "variable": "go_version",
-          "default": "1.27.3"
+          "default": "1.27.4"
         }
       ]
     },
@@ -1310,12 +1310,12 @@
         {
           "circuit": "circuit-grafana",
           "variable": "grafana_version",
-          "default": "13.3.0"
+          "default": "13.3.2"
         },
         {
           "circuit": "circuit-monitoring",
           "variable": "grafana_version",
-          "default": "13.2.6"
+          "default": "13.2.7"
         }
       ]
     },
@@ -1568,7 +1568,7 @@
         {
           "circuit": "circuit-istio",
           "variable": "istio_version",
-          "default": "1.31.3"
+          "default": "1.31.5"
         }
       ]
     },
@@ -2131,7 +2131,7 @@
         {
           "circuit": "circuit-n8n",
           "variable": "n8n_version",
-          "default": "2.45.6"
+          "default": "2.49.7"
         }
       ]
     },
@@ -2311,7 +2311,7 @@
         {
           "circuit": "circuit-nodejs",
           "variable": "node_version",
-          "default": "26.13.1"
+          "default": "26.15.0"
         }
       ]
     },
@@ -2643,7 +2643,7 @@
         {
           "circuit": "circuit-openvox",
           "variable": "openvox_version",
-          "default": "9.2.1"
+          "default": "9.5.0"
         }
       ]
     },
@@ -2780,7 +2780,7 @@
         {
           "circuit": "circuit-pihole",
           "variable": "pihole_version",
-          "default": "2026.10.0"
+          "default": "2026.11.0"
         }
       ]
     },
@@ -2857,7 +2857,7 @@
         {
           "circuit": "circuit-portainer",
           "variable": "portainer_version",
-          "default": "2.45.4"
+          "default": "2.45.5"
         }
       ]
     },
@@ -3176,7 +3176,7 @@
         {
           "circuit": "circuit-containerd",
           "variable": "runc_version",
-          "default": "1.5.3"
+          "default": "1.6.0"
         }
       ]
     },
@@ -3291,7 +3291,7 @@
         {
           "circuit": "circuit-semaphore",
           "variable": "semaphore_version",
-          "default": "v2.19.17"
+          "default": "v2.20.23"
         }
       ]
     },
@@ -3494,7 +3494,7 @@
         {
           "circuit": "circuit-traefik",
           "variable": "traefik_version",
-          "default": "3.7.20"
+          "default": "3.7.21"
         }
       ]
     },
@@ -3695,7 +3695,7 @@
         {
           "circuit": "circuit-velociraptor",
           "variable": "velociraptor_version",
-          "default": "0.77.3"
+          "default": "0.77.4"
         }
       ]
     },
@@ -3721,7 +3721,7 @@
         {
           "circuit": "circuit-wazuh",
           "variable": "wazuh_version",
-          "default": "4.14.9"
+          "default": "4.14.10"
         }
       ]
     },
