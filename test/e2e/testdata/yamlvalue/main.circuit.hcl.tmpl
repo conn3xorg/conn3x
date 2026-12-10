@@ -1,0 +1,27 @@
+circuit "app" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  step "tls_san" {
+    yaml_value {
+      path  = "/etc/app.yaml"
+      key   = "tls-san[0]"
+      value = jsonencode("k3s.example.com")
+    }
+  }
+
+  step "log_level" {
+    yaml_value {
+      path      = "/etc/app.yaml"
+      key       = "log.level"
+      value     = jsonencode("info")
+      on_remove = "delete"
+    }
+  }
+}

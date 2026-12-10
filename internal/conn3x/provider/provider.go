@@ -63,6 +63,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_ini":                  {iniKind.schema, iniKind.validate, iniKind.plan, iniKind.read, iniKind.apply, upgradeWith(iniKind.schema)},
 	"conn3x_xml_value":            {xmlValueKind.schema, xmlValueKind.validate, xmlValueKind.plan, xmlValueKind.read, xmlValueKind.apply, upgradeWith(xmlValueKind.schema)},
 	"conn3x_json_value":           {jsonValueKind.schema, jsonValueKind.validate, jsonValueKind.plan, jsonValueKind.read, jsonValueKind.apply, upgradeWith(jsonValueKind.schema)},
+	"conn3x_yaml_value":           {yamlValueKind.schema, yamlValueKind.validate, yamlValueKind.plan, yamlValueKind.read, yamlValueKind.apply, upgradeWith(yamlValueKind.schema)},
 	"conn3x_replace":              {replaceKind.schema, replaceKind.validate, replaceKind.plan, replaceKind.read, replaceKind.apply, upgradeWith(replaceKind.schema)},
 	"conn3x_htpasswd":             {htpasswdKind.schema, htpasswdKind.validate, planHtpasswd, htpasswdKind.read, applyHtpasswd, upgradeWith(htpasswdKind.schema)},
 	"conn3x_limit":                {limitKind.schema, limitKind.validate, limitKind.plan, limitKind.read, limitKind.apply, upgradeWith(limitKind.schema)},

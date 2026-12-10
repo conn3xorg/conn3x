@@ -1,0 +1,687 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package edit
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"reflect"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
+)
+
+// YAMLValue is one value in a YAML file, named and written as a JSONValue
+// is: a path such as server.port or tls-san[0], and the value as JSON.
+type YAMLValue struct {
+	Path     string
+	Value    string // JSON, as jsonencode writes it
+	State    State
+	Document *int // which document of a file with several, from 0
+}
+
+// Validate checks a YAMLValue before anything reaches the host.
+func (c YAMLValue) Validate() error {
+	if err := (JSONValue{Path: c.Path, Value: c.Value, State: c.State}).Validate(); err != nil {
+		return err
+	}
+	if c.Document != nil && *c.Document < 0 {
+		return fmt.Errorf("document counts from 0, so %d isn't one", *c.Document)
+	}
+	return nil
+}
+
+// ApplyYAMLValue returns content with the value set, or taken out, and
+// every other byte as it was, comments included. The new text goes where
+// the old value was; the document is never encoded again. A value that's
+// already equal, however it's written, is left alone.
+func ApplyYAMLValue(content string, c YAMLValue) (string, error) {
+	if err := c.Validate(); err != nil {
+		return "", err
+	}
+	out, err := c.apply(content)
+	if err != nil || out == content {
+		return out, err
+	}
+	// Whatever the splice did, the file must read as before but for this
+	// one value; a value that would add keys, or a span read wrong, stops
+	// here and nothing is written.
+	if err := c.changesOnlyItsValue(content, out); err != nil {
+		return "", fmt.Errorf("key %q: Conn3x couldn't set this value without changing more of the file (%v), so it left the file alone", c.Path, err)
+	}
+	return out, nil
+}
+
+func yamlDocs(content string) ([]*yaml.Node, error) {
+	var docs []*yaml.Node
+	dec := yaml.NewDecoder(strings.NewReader(content))
+	for {
+		var n yaml.Node
+		err := dec.Decode(&n)
+		if err == io.EOF {
+			return docs, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the file isn't valid YAML: %w", err)
+		}
+		docs = append(docs, &n)
+	}
+}
+
+// pick is the index of the document to edit, or -1 when the one asked
+// for isn't there.
+func (c YAMLValue) pick(docs []*yaml.Node) (int, error) {
+	if c.Document == nil {
+		if len(docs) > 1 {
+			return 0, fmt.Errorf("the file holds %d YAML documents; set document to say which, counting from 0", len(docs))
+		}
+		return 0, nil
+	}
+	if *c.Document >= len(docs) {
+		return -1, nil
+	}
+	return *c.Document, nil
+}
+
+type yamlEditor struct {
+	c      YAMLValue
+	b      string
+	lines  []string // without their \n; a CRLF line keeps its \r
+	starts []int
+	nl     string
+}
+
+func newYAMLEditor(content string, c YAMLValue) *yamlEditor {
+	e := &yamlEditor{c: c, b: content, lines: strings.Split(content, "\n"), nl: "\n"}
+	if strings.Contains(content, "\r\n") {
+		e.nl = "\r\n"
+	}
+	at := 0
+	for _, l := range e.lines {
+		e.starts = append(e.starts, at)
+		at += len(l) + 1
+	}
+	return e
+}
+
+// offset turns a node's 1-based line and column, which yaml.v3 counts in
+// characters, into a byte offset.
+func (e *yamlEditor) offset(n *yaml.Node) int {
+	i := e.starts[n.Line-1]
+	for k := 1; k < n.Column && i < len(e.b); k++ {
+		_, w := utf8.DecodeRuneInString(e.b[i:])
+		i += w
+	}
+	return i
+}
+
+// lineEnd is where line i's text ends, before its \r\n or \n.
+func (e *yamlEditor) lineEnd(i int) int {
+	return e.starts[i] + len(strings.TrimSuffix(e.lines[i], "\r"))
+}
+
+func (e *yamlEditor) splice(start, end int, text string) string {
+	return e.b[:start] + text + e.b[end:]
+}
+
+func (c YAMLValue) apply(content string) (string, error) {
+	steps, _ := (JSONValue{Path: c.Path}).steps()
+	docs, err := yamlDocs(content)
+	if err != nil {
+		return "", err
+	}
+	e := newYAMLEditor(content, c)
+	if len(docs) == 0 {
+		if c.State == Absent {
+			return content, nil
+		}
+		if c.Document != nil && *c.Document > 0 {
+			return "", fmt.Errorf("document %d isn't there: the file holds no YAML", *c.Document)
+		}
+		// Nothing but comments or blank lines: the value goes at the end.
+		text, err := e.newKeys(steps, 0, 0, false)
+		if err != nil {
+			return "", err
+		}
+		if content != "" && !strings.HasSuffix(content, "\n") {
+			content += e.nl
+		}
+		return content + text + e.nl, nil
+	}
+	idx, err := c.pick(docs)
+	if err != nil {
+		return "", err
+	}
+	if idx < 0 {
+		if c.State == Absent {
+			return content, nil
+		}
+		return "", fmt.Errorf("document %d isn't there: the file holds %d", *c.Document, len(docs))
+	}
+	if len(docs[idx].Content) == 0 {
+		return "", errors.New("the document is empty, so there's no mapping to set a key in")
+	}
+	cur := docs[idx].Content[0]
+	for n, st := range steps {
+		if err := c.plainNode(cur); err != nil {
+			return "", err
+		}
+		last := n == len(steps)-1
+		if st.index >= 0 {
+			if cur.Kind != yaml.SequenceNode {
+				return "", fmt.Errorf("key %q: [%d] is on something that isn't a list", c.Path, st.index)
+			}
+			if st.index >= len(cur.Content) {
+				if c.State == Absent {
+					return content, nil
+				}
+				return "", fmt.Errorf("key %q: the list has %d elements, so [%d] isn't there to set", c.Path, len(cur.Content), st.index)
+			}
+			if last {
+				if c.State == Absent {
+					return "", fmt.Errorf("key %q ends in a list index; Conn3x takes out keys, not list elements", c.Path)
+				}
+				return e.replace(cur.Content[st.index], cur.Style&yaml.FlowStyle != 0)
+			}
+			cur = cur.Content[st.index]
+			continue
+		}
+		if cur.Kind != yaml.MappingNode {
+			return "", fmt.Errorf("key %q: %q is on something that isn't a mapping", c.Path, st.key)
+		}
+		found := -1
+		for i := 0; i < len(cur.Content); i += 2 {
+			if cur.Content[i].Value == "<<" {
+				return "", fmt.Errorf("key %q: the mapping holding %q merges in another with <<, so one edit could change several places; Conn3x leaves it alone", c.Path, st.key)
+			}
+			if cur.Content[i].Value == st.key {
+				found = i
+			}
+		}
+		if found < 0 {
+			if c.State == Absent {
+				return content, nil
+			}
+			return e.insert(cur, steps, n)
+		}
+		if last {
+			if c.State == Absent {
+				if err := c.plainNode(cur.Content[found+1]); err != nil {
+					return "", err
+				}
+				return e.drop(cur, found)
+			}
+			return e.replace(cur.Content[found+1], cur.Style&yaml.FlowStyle != 0)
+		}
+		cur = cur.Content[found+1]
+	}
+	return content, nil
+}
+
+// plainNode refuses a node that's shared with other places, where one
+// edit would change several.
+func (c YAMLValue) plainNode(n *yaml.Node) error {
+	switch {
+	case n.Kind == yaml.AliasNode:
+		return fmt.Errorf("key %q goes through the alias *%s, so one edit would change several places; Conn3x leaves it alone", c.Path, n.Value)
+	case n.Anchor != "":
+		return fmt.Errorf("key %q goes through the anchor &%s, so one edit could change several places; Conn3x leaves it alone", c.Path, n.Anchor)
+	}
+	return nil
+}
+
+// yamlEqual says whether n holds the JSON value v, compared as values.
+func yamlEqual(n *yaml.Node, v string) bool {
+	var x any
+	if n.Decode(&x) != nil {
+		return false
+	}
+	return anyEqualsJSON(x, v)
+}
+
+func anyEqualsJSON(x any, v string) bool {
+	j, err := json.Marshal(x)
+	return err == nil && jsonEqual(j, []byte(v))
+}
+
+// replace writes the value over n, where n is.
+func (e *yamlEditor) replace(n *yaml.Node, flow bool) (string, error) {
+	c := e.c
+	if err := c.plainNode(n); err != nil {
+		return "", err
+	}
+	if yamlEqual(n, c.Value) {
+		return e.b, nil
+	}
+	switch {
+	case n.Style&yaml.TaggedStyle != 0:
+		return "", fmt.Errorf("key %q: the value has an explicit tag, %s; Conn3x leaves tagged values alone", c.Path, n.Tag)
+	case n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0:
+		return "", fmt.Errorf("key %q: the value is a block scalar (| or >), which Conn3x doesn't replace; write the file with template, or set a value on one line", c.Path)
+	case n.Kind != yaml.ScalarNode && n.Style&yaml.FlowStyle == 0:
+		return "", fmt.Errorf("key %q: the value is a block %s spanning lines, which Conn3x doesn't replace whole; set what's in it one key or element at a time", c.Path, kindName(n))
+	}
+	text, err := yamlText(c.Value, n, flow)
+	if err != nil {
+		return "", err
+	}
+	start := e.offset(n)
+	if n.Kind == yaml.ScalarNode && n.Tag == "!!null" && n.Value == "" {
+		// key: with nothing after it; the node sits just past the colon.
+		return e.splice(start, start, " "+text), nil
+	}
+	end, err := e.end(n, start, flow)
+	if err != nil {
+		return "", err
+	}
+	return e.splice(start, end, text), nil
+}
+
+func kindName(n *yaml.Node) string {
+	if n.Kind == yaml.SequenceNode {
+		return "list"
+	}
+	return "mapping"
+}
+
+// end finds where n, a scalar on one line or a flow collection, ends, and
+// checks that the text it found reads back as n.
+func (e *yamlEditor) end(n *yaml.Node, start int, flow bool) (int, error) {
+	b := e.b
+	i := start
+	switch {
+	case n.Kind == yaml.ScalarNode && n.Style&yaml.DoubleQuotedStyle != 0:
+		for i++; i < len(b) && b[i] != '"'; i++ {
+			if b[i] == '\\' {
+				i++
+			}
+		}
+		i++
+	case n.Kind == yaml.ScalarNode && n.Style&yaml.SingleQuotedStyle != 0:
+		for i++; i < len(b); i++ {
+			if b[i] == '\'' {
+				if i+1 < len(b) && b[i+1] == '\'' {
+					i++
+					continue
+				}
+				break
+			}
+		}
+		i++
+	case n.Kind == yaml.ScalarNode:
+		for ; i < len(b) && b[i] != '\n' && b[i] != '\r'; i++ {
+			if b[i] == '#' && i > 0 && (b[i-1] == ' ' || b[i-1] == '\t') {
+				break
+			}
+			if flow && (strings.IndexByte(",]}", b[i]) >= 0 || b[i] == ':' && (i+1 == len(b) || strings.IndexByte(" \t\r\n,]}", b[i+1]) >= 0)) {
+				break
+			}
+		}
+		for i > start && (b[i-1] == ' ' || b[i-1] == '\t') {
+			i--
+		}
+	default:
+		// A flow collection: to the bracket that closes it.
+		depth, q := 0, byte(0)
+		for ; i < len(b); i++ {
+			ch := b[i]
+			switch {
+			case q == '"' && ch == '\\':
+				i++
+			case q != 0:
+				if ch == q {
+					if q == '\'' && i+1 < len(b) && b[i+1] == '\'' {
+						i++
+					} else {
+						q = 0
+					}
+				}
+			case ch == '"' || ch == '\'':
+				q = ch
+			case ch == '#' && (b[i-1] == ' ' || b[i-1] == '\t' || b[i-1] == '\n'):
+				for i < len(b) && b[i] != '\n' {
+					i++
+				}
+			case ch == '[' || ch == '{':
+				depth++
+			case ch == ']' || ch == '}':
+				depth--
+			}
+			if depth == 0 {
+				i++
+				break
+			}
+		}
+	}
+	if i > len(b) {
+		i = len(b)
+	}
+	var got, want any
+	if yaml.Unmarshal([]byte(b[start:i]), &got) != nil || n.Decode(&want) != nil || !reflect.DeepEqual(got, want) {
+		return 0, fmt.Errorf("key %q: the value spans lines, or is written in a way Conn3x can't find the end of; Conn3x replaces a value written on one line", e.c.Path)
+	}
+	return i, nil
+}
+
+// blockEnd is the last line of the block item whose first line is line,
+// with its key or dash at column indent: the lines after it indented
+// deeper, or, under a mapping, list entries at the same column. Blank
+// and comment lines at or left of indent after it belong to what follows.
+func (e *yamlEditor) blockEnd(line, indent int) int {
+	last := line
+	for i := line + 1; i < len(e.lines); i++ {
+		t := strings.TrimSuffix(e.lines[i], "\r")
+		s := strings.TrimLeft(t, " ")
+		ind := len(t) - len(s)
+		switch {
+		case s == "":
+		case ind > indent || ind == indent && (s == "-" || strings.HasPrefix(s, "- ")):
+			last = i
+		case strings.HasPrefix(s, "#"):
+		default:
+			return last
+		}
+	}
+	return last
+}
+
+// drop takes the key at m.Content[i] out of mapping m, with its value.
+func (e *yamlEditor) drop(m *yaml.Node, i int) (string, error) {
+	k := m.Content[i]
+	ks := e.offset(k)
+	if m.Style&yaml.FlowStyle != 0 {
+		valEnd := func(j int) (int, error) { return e.end(m.Content[j+1], e.offset(m.Content[j+1]), true) }
+		switch {
+		case i+2 < len(m.Content):
+			return e.splice(ks, e.offset(m.Content[i+2]), ""), nil
+		case i > 0:
+			from, err := valEnd(i - 2)
+			if err != nil {
+				return "", err
+			}
+			to, err := valEnd(i)
+			if err != nil {
+				return "", err
+			}
+			return e.splice(from, to, ""), nil
+		default:
+			to, err := valEnd(i)
+			if err != nil {
+				return "", err
+			}
+			return e.splice(ks, to, ""), nil
+		}
+	}
+	last := e.blockEnd(k.Line-1, k.Column-1)
+	ownLine := strings.TrimLeft(e.b[e.starts[k.Line-1]:ks], " ") == ""
+	switch {
+	case len(m.Content) == 2:
+		// The only key: the mapping stays, empty, as json_value leaves {}.
+		return e.splice(ks, e.lineEnd(last), "{}"), nil
+	case !ownLine && i+2 < len(m.Content):
+		// After a list dash: the next key moves up to take its place.
+		return e.splice(ks, e.offset(m.Content[i+2]), ""), nil
+	case last+1 < len(e.lines):
+		return e.splice(e.starts[k.Line-1], e.starts[last+1], ""), nil
+	default:
+		// The last line of a file with no newline at its end: take the
+		// newline before it instead.
+		from := e.starts[k.Line-1]
+		if from > 0 {
+			from--
+			if from > 0 && e.b[from-1] == '\r' {
+				from--
+			}
+		}
+		return e.splice(from, len(e.b), ""), nil
+	}
+}
+
+// insert adds steps[n:] to mapping m, which lacks steps[n].key, after
+// its last key, in m's style.
+func (e *yamlEditor) insert(m *yaml.Node, steps []jsonStep, n int) (string, error) {
+	if m.Style&yaml.FlowStyle != 0 {
+		text, err := e.newKeys(steps, n, 0, true)
+		if err != nil {
+			return "", err
+		}
+		if len(m.Content) == 0 {
+			at := e.offset(m) + 1
+			return e.splice(at, at, text), nil
+		}
+		lv := m.Content[len(m.Content)-1]
+		at, err := e.end(lv, e.offset(lv), true)
+		if err != nil {
+			return "", err
+		}
+		return e.splice(at, at, ", "+text), nil
+	}
+	lk := m.Content[len(m.Content)-2]
+	text, err := e.newKeys(steps, n, lk.Column-1, false)
+	if err != nil {
+		return "", err
+	}
+	at := e.lineEnd(e.blockEnd(lk.Line-1, lk.Column-1))
+	return e.splice(at, at, e.nl+strings.Repeat(" ", lk.Column-1)+text), nil
+}
+
+// newKeys writes steps[n:] as new keys, the first at indent (which the
+// caller writes), each one deeper made as a mapping: in block style, a
+// key to a line, or in flow style, {key: value}.
+func (e *yamlEditor) newKeys(steps []jsonStep, n, indent int, flow bool) (string, error) {
+	for _, st := range steps[n:] {
+		if st.index >= 0 {
+			return "", fmt.Errorf("key %q: %q isn't there, and Conn3x doesn't make lists", e.c.Path, steps[n].key)
+		}
+	}
+	val, err := yamlText(e.c.Value, nil, flow)
+	if err != nil {
+		return "", err
+	}
+	text := scalarText(steps[len(steps)-1].key, flow) + ": " + val
+	for k := len(steps) - 2; k >= n; k-- {
+		key := scalarText(steps[k].key, flow)
+		if flow {
+			text = key + ": {" + text + "}"
+		} else {
+			text = key + ":" + e.nl + strings.Repeat(" ", indent+2*(k-n+1)) + text
+		}
+	}
+	return text, nil
+}
+
+// yamlText writes the JSON value v as YAML to go where old is, or a new
+// key's value when old is nil: a scalar in old's quoting where it can
+// be, a collection in flow style. Strings are always one quoted or plain
+// scalar, so no value can add a line or a key of its own.
+func yamlText(v string, old *yaml.Node, flow bool) (string, error) {
+	dec := json.NewDecoder(strings.NewReader(v))
+	dec.UseNumber()
+	var sb strings.Builder
+	if err := writeYAML(dec, &sb, old, flow); err != nil {
+		return "", err
+	}
+	return sb.String(), nil
+}
+
+func writeYAML(dec *json.Decoder, sb *strings.Builder, old *yaml.Node, flow bool) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch t := tok.(type) {
+	case json.Delim:
+		closer := "]"
+		if t == '{' {
+			closer = "}"
+		}
+		sb.WriteString(string(t))
+		for first := true; dec.More(); first = false {
+			if !first {
+				sb.WriteString(", ")
+			}
+			if t == '{' {
+				k, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				sb.WriteString(scalarText(k.(string), true) + ": ")
+			}
+			if err := writeYAML(dec, sb, nil, true); err != nil {
+				return err
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+		sb.WriteString(closer)
+	case string:
+		switch {
+		case old != nil && old.Style&yaml.DoubleQuotedStyle != 0:
+			sb.WriteString(strconv.Quote(t))
+		case old != nil && old.Style&yaml.SingleQuotedStyle != 0 && strings.IndexFunc(t, func(r rune) bool { return !unicode.IsPrint(r) }) < 0:
+			sb.WriteString("'" + strings.ReplaceAll(t, "'", "''") + "'")
+		default:
+			sb.WriteString(scalarText(t, flow))
+		}
+	case json.Number:
+		sb.WriteString(t.String())
+	case bool:
+		sb.WriteString(strconv.FormatBool(t))
+	case nil:
+		sb.WriteString("null")
+	}
+	return nil
+}
+
+// scalarText is s as one YAML scalar: plain where yaml.v3 would write it
+// plain on one line (and, in a flow collection, with nothing that ends a
+// flow scalar), otherwise double-quoted. strconv.Quote's escapes are all
+// YAML escapes too.
+func scalarText(s string, flow bool) string {
+	out, err := yaml.Marshal(s)
+	t := strings.TrimSuffix(string(out), "\n")
+	if err != nil || t == "" || strings.ContainsAny(t, "\n\r") || strings.ContainsAny(t[:1], `|>'"`) ||
+		flow && strings.ContainsAny(t, ",[]{}:#") {
+		return strconv.Quote(s)
+	}
+	return t
+}
+
+// changesOnlyItsValue checks out against content: the same documents,
+// equal as data but for this value, which out must hold (or, absent, not).
+func (c YAMLValue) changesOnlyItsValue(content, out string) error {
+	steps, _ := (JSONValue{Path: c.Path}).steps()
+	before, err := decodeDocs(content)
+	if err != nil {
+		return err
+	}
+	after, err := decodeDocs(out)
+	if err != nil {
+		return err
+	}
+	if len(before) == 0 {
+		before = []any{nil}
+	}
+	if len(before) != len(after) {
+		return fmt.Errorf("it would make %d documents of %d", len(after), len(before))
+	}
+	idx := 0
+	if c.Document != nil {
+		idx = *c.Document
+	}
+	if c.State == Absent {
+		before[idx], err = setAny(before[idx], steps, nil, true)
+	} else {
+		got, ok := getAny(after[idx], steps)
+		if !ok || !anyEqualsJSON(got, c.Value) {
+			return errors.New("the value didn't read back as written")
+		}
+		before[idx], err = setAny(before[idx], steps, got, false)
+	}
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(before, after) {
+		return errors.New("other values would change too")
+	}
+	return nil
+}
+
+func decodeDocs(content string) ([]any, error) {
+	docs, err := yamlDocs(content)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]any, len(docs))
+	for i, d := range docs {
+		if err := d.Decode(&out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func getAny(v any, steps []jsonStep) (any, bool) {
+	for _, st := range steps {
+		switch x := v.(type) {
+		case map[string]any:
+			var ok bool
+			if v, ok = x[st.key]; !ok || st.index >= 0 {
+				return nil, false
+			}
+		case []any:
+			if st.index < 0 || st.index >= len(x) {
+				return nil, false
+			}
+			v = x[st.index]
+		default:
+			return nil, false
+		}
+	}
+	return v, true
+}
+
+// setAny sets, or with drop takes out, the value at steps in v, making
+// mappings on the way, as the edit does.
+func setAny(v any, steps []jsonStep, val any, drop bool) (any, error) {
+	if len(steps) == 0 {
+		return val, nil
+	}
+	st := steps[0]
+	if st.index >= 0 {
+		x, ok := v.([]any)
+		if !ok || st.index >= len(x) {
+			return v, errors.New("a list on the way isn't there")
+		}
+		var err error
+		x[st.index], err = setAny(x[st.index], steps[1:], val, drop)
+		return v, err
+	}
+	if v == nil && !drop {
+		v = map[string]any{}
+	}
+	x, ok := v.(map[string]any)
+	if !ok {
+		if drop {
+			return v, nil
+		}
+		return v, errors.New("a mapping on the way has keys that aren't strings")
+	}
+	if drop && len(steps) == 1 {
+		delete(x, st.key)
+		return x, nil
+	}
+	if _, ok := x[st.key]; !ok && drop {
+		return x, nil
+	}
+	var err error
+	x[st.key], err = setAny(x[st.key], steps[1:], val, drop)
+	return x, err
+}
