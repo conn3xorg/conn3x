@@ -1281,7 +1281,7 @@
         {
           "circuit": "circuit-go",
           "variable": "go_version",
-          "default": "1.27.4"
+          "default": "1.27.5"
         }
       ]
     },
