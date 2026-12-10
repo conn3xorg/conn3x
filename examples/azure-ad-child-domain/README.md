@@ -1,6 +1,6 @@
 # A child domain on Azure
 
-**Experimental.** Windows support is new and may change between releases.
+**Preview.** Windows Server support is in preview, and the modules this example uses are out of experimental. See [maturity](https://docs.conn3x.org/reference/maturity).
 
 Splitting a forest by region usually means a forest root you already have, and one more domain under it: `emea` under `lab`, with its own domain controller and a trust back to the root. By hand that's a wizard on each server, a DNS change, two reboots, and a credential prompt that refuses the admin's name in the form you'd type first. This builds both domains from one config, with [`windows_ad_forest`](https://docs.conn3x.org/modules/windows_ad_forest) and [`windows_ad_domain`](https://docs.conn3x.org/modules/windows_ad_domain), and the plan shows every step, reboots included, before anything changes.
 

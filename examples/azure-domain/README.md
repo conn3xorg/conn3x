@@ -1,6 +1,6 @@
 # An Active Directory domain on Azure
 
-**Experimental.** Windows support is new and may change between releases.
+**Preview.** Windows Server support is in preview, and the modules this example uses are out of experimental. See [maturity](https://docs.conn3x.org/reference/maturity).
 
 You want a domain to test against, and building one by hand means two RDP sessions, a wizard, a reboot, a DNS change and another reboot. This does all of it from one plan. Two Windows Server 2025 VMs come up: `dc1` becomes the first domain controller of `lab.conn3x.test`, and `win2` points its DNS at `dc1` and joins. Then the domain gets something to hold: an OU, a user and a group she's in. Every reboot is a step you can see in the plan.
 

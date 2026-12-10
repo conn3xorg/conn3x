@@ -1,6 +1,6 @@
 # An Active Directory lab on Azure
 
-**Experimental.** Windows support is new and may change between releases.
+**Preview.** Windows Server support is in preview, and the modules this example uses are out of experimental. See [maturity](https://docs.conn3x.org/reference/maturity).
 
 A lab domain is the thing you need for an afternoon and never want to build. Two domain controllers, two member servers, some OUs and users: by hand that's four RDP sessions, three wizards, a DNS change on every box and six reboots. This builds all of it from one config with [circuit-active-directory](https://github.com/conn3xorg/circuit-active-directory), and the plan shows you every step, reboots included, before anything changes.
 

@@ -1,6 +1,6 @@
 # A Windows fleet on Azure
 
-**Experimental.** Windows support is new and may change between releases.
+**Preview.** Windows Server support is in preview, and the modules this example uses are out of experimental. See [maturity](https://docs.conn3x.org/reference/maturity).
 
 Five web servers that should be identical rarely are. One got IIS by hand, one by a script someone ran twice, one never got the firewall rule. This example builds the whole set from one config: a domain controller, five member servers joined to it, and the same IIS baseline on all five in one apply. Change one by hand afterwards and `conn3x drift` names that one host.
 
