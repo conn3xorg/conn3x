@@ -1,3 +1,5 @@
+**Experimental.** New in v0.57.0. Fuzzed and reviewed, but not yet run against real-world config files at scale. See [maturity](/reference/maturity).
+
 Use `yaml_value` to own one value in a YAML config file and leave the rest of it alone: a k3s server's TLS name, a Prometheus scrape interval, the image in a Compose file someone else maintains. Every byte the step doesn't own stays as it was, comments, indentation and quoting included, so a diff of the file shows only your change. The key and the value read exactly as they do in [`json_value`](json_value.md), so if you know one, you know both.
 
 ## Example usage
