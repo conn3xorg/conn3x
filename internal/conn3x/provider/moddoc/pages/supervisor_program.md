@@ -1,3 +1,5 @@
+**Experimental.** New in v0.28.0. Tested on every change on Ubuntu 24.04; groups and `server_url` are unit-tested only. See [maturity](/reference/maturity).
+
 Use `supervisor_program` for an app that runs under supervisord rather than systemd, as plenty of older Python, PHP and Ruby apps still do. It keeps one program, or one group, loaded and running or stopped, through `supervisorctl`. It's `community.general.supervisorctl` with the states and none of the actions.
 
 ## Example usage

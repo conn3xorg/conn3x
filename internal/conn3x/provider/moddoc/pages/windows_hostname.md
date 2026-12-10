@@ -1,3 +1,5 @@
+**Experimental.** Added in v0.28.0 and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on a real server, so its arguments may change between releases. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
+
 Use `windows_hostname` to rename a Windows host that isn't in a domain. Use one per host. Linux hosts use [`hostname`](/modules/hostname).
 
 ## Example usage

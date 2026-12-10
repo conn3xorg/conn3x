@@ -1,3 +1,5 @@
+**Experimental.** Added in v0.28.0 and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on a real server, so its arguments may change between releases. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
+
 Use `windows_choco_package` to keep a Chocolatey package installed, at an exact version if you give one, or removed, on a Windows host that already has Chocolatey.
 
 A Chocolatey package isn't checked the way `windows_package` checks an MSI. Its version comes from the feed, and its install script runs whatever the package says, as an administrator. Use a feed you control, give an exact `version`, and prefer `windows_package` with a `sha256` where there's an MSI.

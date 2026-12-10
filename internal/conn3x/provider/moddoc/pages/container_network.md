@@ -1,3 +1,5 @@
+**Experimental.** New in v0.28.0. Tested on every change with Podman 4 and later; Docker's output is read from unit fixtures only. See [maturity](/reference/maturity).
+
 Use `container_network` to give containers a network of their own, where they reach each other by name and nothing else on the host joins by accident. It's `community.docker.docker_network`, on Docker or Podman. A `container` step joins it with `networks`.
 
 ## Example usage

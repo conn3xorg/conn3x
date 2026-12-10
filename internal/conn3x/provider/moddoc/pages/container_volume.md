@@ -1,3 +1,5 @@
+**Experimental.** New in v0.28.0. Tested on every change with Podman 4 and later; Docker's output is read from unit fixtures only. See [maturity](/reference/maturity).
+
 Use `container_volume` to make a named volume before a container mounts it, so its data has a name you chose and outlives the container. It's `community.docker.docker_volume`, on Docker or Podman. A `container` step mounts it in `volumes`, as `name:/path`.
 
 ## Example usage

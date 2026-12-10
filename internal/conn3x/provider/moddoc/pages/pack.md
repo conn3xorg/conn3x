@@ -1,3 +1,5 @@
+**Experimental.** New in v0.29.0. Tested on every change on Rocky Linux 10 and Debian 13. See [maturity](/reference/maturity).
+
 Use `pack` to pack files on a host into a tar or zip archive, the way a backup or log-rotation role does before it ships them off. It's the other way round from [`archive`](/modules/archive), which unpacks one. Ansible rewrites the archive on every run; `pack` remembers what it packed, so a second plan is clean until a file changes.
 
 ## Example usage

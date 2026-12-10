@@ -24,7 +24,7 @@ const pamDir = "/etc/pam.d"
 // part of a file, so it writes the way line and limit do.
 var pamRuleKind = editKind{
 	name: "pam_rule",
-	desc: "One rule in a PAM service file, such as auth required pam_faillock.so in /etc/pam.d/sshd, found by its type, control and module. Comments, @include lines and the other rules stay as they are.",
+	desc: "Experimental. One rule in a PAM service file, such as auth required pam_faillock.so in /etc/pam.d/sshd, found by its type, control and module. Comments, @include lines and the other rules stay as they are.",
 	attrs: map[string]*configschema.Attribute{
 		"service":   {Type: cty.String, Required: true, Description: "The service file's name, such as \"sshd\" or \"common-auth\"."},
 		"path":      {Type: cty.String, Optional: true, Description: "The directory the service file is in. Defaults to \"/etc/pam.d\"."},

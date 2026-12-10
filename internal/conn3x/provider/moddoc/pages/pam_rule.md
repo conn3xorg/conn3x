@@ -1,3 +1,5 @@
+**Experimental.** New in v0.31.0. Tested on every change on Ubuntu 24.04 and Rocky Linux 10. See [maturity](/reference/maturity).
+
 Use `pam_rule` to keep one rule in a PAM service file, such as `pam_faillock.so` before `pam_unix.so` in `/etc/pam.d/common-auth`, or `remember=5` on a `password` rule. Conn3x finds the rule by its type, control and module, the way `community.general.pamd` does, and leaves comments, `@include` lines and the other rules as they are.
 
 > **Warning:** a wrong PAM rule can stop everyone logging in, root over SSH with a password included. Before you apply a change to an `auth` or `account` rule, open a second root session on the host and keep it open until you've logged in again in a new one. When Conn3x logs in with a key, sshd skips the `auth` rules, so a plan that still works doesn't prove a password login does.

@@ -629,7 +629,7 @@ func stringListVal(s []string) cty.Value {
 
 func winHostnameSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "The Windows host's computer name, set with Rename-Computer. One per host. It never reboots: reboot_required says the new name waits for one, and windows_reboot does it. A domain member is refused.",
+		Description: winExperimental + "The Windows host's computer name, set with Rename-Computer. One per host. It never reboots: reboot_required says the new name waits for one, and windows_reboot does it. A domain member is refused.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":              {Type: cty.String, Computed: true},
 			"revision":        revisionAttr(),
@@ -736,7 +736,7 @@ func applyWinHostname(ctx context.Context, req providers.ApplyResourceChangeRequ
 
 func winOptionalFeatureSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A Windows optional feature, as DISM names it, such as TelnetClient or Microsoft-Windows-Subsystem-Linux. It never reboots: reboot_required says whether Windows wants one, and windows_reboot does it.",
+		Description: winExperimental + "A Windows optional feature, as DISM names it, such as TelnetClient or Microsoft-Windows-Subsystem-Linux. It never reboots: reboot_required says whether Windows wants one, and windows_reboot does it.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":              {Type: cty.String, Computed: true},
 			"revision":        revisionAttr(),
@@ -863,7 +863,7 @@ func applyWinOptionalFeature(ctx context.Context, req providers.ApplyResourceCha
 
 func winTimezoneSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "The Windows host's time zone, set with Set-TimeZone. One per host. Changing the zone can slow every new SSH session on the host until it reboots, so add a windows_reboot step after it.",
+		Description: winExperimental + "The Windows host's time zone, set with Set-TimeZone. One per host. Changing the zone can slow every new SSH session on the host until it reboots, so add a windows_reboot step after it.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":       {Type: cty.String, Computed: true},
 			"revision": revisionAttr(),

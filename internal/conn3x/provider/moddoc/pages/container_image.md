@@ -1,3 +1,5 @@
+**Experimental.** New in v0.28.0. Tested on every change with Podman 4 and later; Docker's output is read from unit fixtures only. See [maturity](/reference/maturity).
+
 Use `container_image` to have an image on the host before a container needs it: pulled once, kept there, and pulled again if someone removes it. It's `community.docker.docker_image` with `source: pull`, on Docker or Podman.
 
 ## Example usage

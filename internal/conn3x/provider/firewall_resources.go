@@ -322,7 +322,7 @@ var iptablesKeys = []string{"ip_version", "table", "chain", "protocol", "source"
 
 func iptablesRuleSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "One iptables or ip6tables rule in one chain, checked with iptables -C, added with -A or -I and deleted with -D. The rest of the chain is left alone.",
+		Description: "Experimental. One iptables or ip6tables rule in one chain, checked with iptables -C, added with -A or -I and deleted with -D. The rest of the chain is left alone.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":                {Type: cty.String, Computed: true},
 			"revision":          revisionAttr(),
