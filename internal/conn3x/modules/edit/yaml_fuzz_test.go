@@ -31,6 +31,12 @@ func FuzzApplyYAMLValue(f *testing.F) {
 		{"l:\n  - x\n  # c\n# d\n\n  - {k: 1}\n", "l[1]", "false", false},
 		{"a: {x: 1, # cx\n  y: 2} # cy\nb: 1\n", "a.y", "", true},
 		{"b: 2\na: \"x\n#y\n# z\"\n", "a", "", true},
+		{"users:\n- name: a\n  password: x\n-\n  name: b\n", "users[0].password", "", true},
+		{"x:\n  b: 2\n     # d1\n# col0\n    # d2\n", "x.b", "", true},
+		{"a: !<tag:yaml.org,2002:str> 'x'\nb: 1\n", "a", "", true},
+		{"a: {\"k\":\"v]\"}\nb: 1\n", "a", "", true},
+		{"a: >+\n  x\n\n# c\n\nb: 1\n", "a", "", true},
+		{"a: {\"k\":\"x,\"}\n# \"note\" ]\nb: 1\n", "a", "5", false},
 		{"---", "a", "1", false},
 		{"? a", "a.b", "1", false},
 	} {

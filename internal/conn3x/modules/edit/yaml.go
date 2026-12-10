@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -476,12 +477,24 @@ func skipProps(b string, i int) int {
 				i++
 			}
 		case '!', '&':
-			for i < len(b) && !endsToken(b, i) {
-				i++
-			}
+			i = propEnd(b, i)
 		default:
 			return i
 		}
+	}
+	return i
+}
+
+// propEnd is the offset just past the tag, anchor or alias at b[i]; a
+// verbatim tag, !<...>, may hold commas and brackets.
+func propEnd(b string, i int) int {
+	if strings.HasPrefix(b[i:], "!<") {
+		if j := strings.IndexByte(b[i:], '>'); j > 0 {
+			return i + j + 1
+		}
+	}
+	for i < len(b) && !endsToken(b, i) {
+		i++
 	}
 	return i
 }
@@ -534,15 +547,17 @@ func flowEnd(b string, i int) (int, bool) {
 		case (ch == '?' || ch == ':') && endsToken(b, i+1):
 			i++
 		case ch == '!' || ch == '&' || ch == '*':
-			for i < len(b) && !endsToken(b, i) {
-				i++
-			}
+			i = propEnd(b, i)
 		case ch == '"' || ch == '\'':
 			j, ok := quotedEnd(b, i)
 			if !ok {
 				return 0, false
 			}
 			i = j
+			if i < len(b) && b[i] == ':' {
+				// "k":v, as JSON writes it: the colon needs no space.
+				i++
+			}
 		default:
 			// A plain scalar, which may run on over line breaks.
 			for i++; i < len(b); {
@@ -571,7 +586,7 @@ func flowEnd(b string, i int) (int, bool) {
 // blockEnd is the last line of the block item whose first line is line,
 // with its key or dash at column indent: the lines after it indented
 // deeper, or, under a mapping, list entries at the same column. Blank
-// and comment lines at or left of indent after it belong to what follows.
+// and comment lines after it belong to what follows.
 func (e *yamlEditor) blockEnd(line, indent int) int {
 	last := line
 	for i := line + 1; i < len(e.lines); i++ {
@@ -579,10 +594,11 @@ func (e *yamlEditor) blockEnd(line, indent int) int {
 		s := strings.TrimLeft(t, " ")
 		ind := len(t) - len(s)
 		switch {
-		case s == "":
+		case s == "" || strings.HasPrefix(s, "#"):
+			// A comment, however deep, belongs to what follows it; one
+			// between deeper lines is taken with them.
 		case ind > indent || ind == indent && (s == "-" || strings.HasPrefix(s, "- ")):
 			last = i
-		case strings.HasPrefix(s, "#"):
 		default:
 			return last
 		}
@@ -605,7 +621,15 @@ func (e *yamlEditor) pairEnd(k, v *yaml.Node) (int, error) {
 			if err != nil {
 				return err
 			}
-			if l := strings.Count(e.b[:end], "\n"); l > last {
+			if l := e.lineOf(end); l > last {
+				last = e.blockEnd(l, k.Column-1)
+			}
+			return nil
+		}
+		if n.Kind == yaml.ScalarNode && n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+			// A block scalar's lines may start with #: it runs on while
+			// lines are blank or indented as deep as its first.
+			if l := e.blockScalarEnd(n.Line - 1); l > last {
 				last = e.blockEnd(l, k.Column-1)
 			}
 			return nil
@@ -621,6 +645,40 @@ func (e *yamlEditor) pairEnd(k, v *yaml.Node) (int, error) {
 		return 0, err
 	}
 	return last, walk(v)
+}
+
+// lineOf is the line holding byte offset off.
+func (e *yamlEditor) lineOf(off int) int {
+	return sort.Search(len(e.starts), func(i int) bool { return e.starts[i] > off }) - 1
+}
+
+// blockScalarEnd is the last non-blank line of the block scalar whose
+// | or > is on line h.
+func (e *yamlEditor) blockScalarEnd(h int) int {
+	indent := func(i int) (int, bool) {
+		t := strings.TrimSuffix(e.lines[i], "\r")
+		s := strings.TrimLeft(t, " ")
+		return len(t) - len(s), s == ""
+	}
+	head, _ := indent(h)
+	last, ci := h, -1
+	for i := h + 1; i < len(e.lines); i++ {
+		ind, blank := indent(i)
+		switch {
+		case blank:
+		case ci < 0 && ind > head:
+			ci, last = ind, i
+		case ci >= 0 && ind >= ci:
+			last = i
+		default:
+			return last
+		}
+	}
+	return last
+}
+
+func (e *yamlEditor) leftoverErr() error {
+	return fmt.Errorf("key %q: Conn3x can't tell where its value ends, and taking it out could leave part of it behind, so it left the file alone", e.c.Path)
 }
 
 // leftovers refuses a drop whose pair ended on line last when a line
@@ -640,22 +698,42 @@ func (e *yamlEditor) leftovers(last int) error {
 	for _, d := range e.docs {
 		walk(d)
 	}
-	var want []any
+	// Every comment left is rewritten as a bare # at once: a real
+	// comment changes no data; text of a value would. Anything else
+	// before the next node is value text, unless it's a list dash alone,
+	// which starts the next node, or the end of the document.
+	var comments []int
 	for i := last + 1; i < next; i++ {
 		t := strings.TrimSpace(e.lines[i])
-		if t == "" || strings.HasPrefix(t, "---") || strings.HasPrefix(t, "...") {
-			continue
+		switch {
+		case t == "":
+		case strings.HasPrefix(e.lines[i], "---") || strings.HasPrefix(e.lines[i], "..."):
+			i = next
+		case t == "-" || strings.HasPrefix(t, "- #") || strings.HasPrefix(t, "-\t#"):
+			i = next
+		case strings.HasPrefix(t, "#"):
+			comments = append(comments, i)
+		default:
+			return e.leftoverErr()
 		}
-		if want == nil {
-			var err error
-			if want, err = decodeDocs(e.b); err != nil {
-				return err
-			}
-		}
-		got, err := decodeDocs(e.b[:e.starts[i]] + e.b[e.lineStart(i+1):])
-		if err != nil || !sameData(got, want) {
-			return fmt.Errorf("key %q: Conn3x can't tell where its value ends, and taking it out could leave part of it behind, so it left the file alone", e.c.Path)
-		}
+	}
+	if len(comments) == 0 {
+		return nil
+	}
+	want, err := decodeDocs(e.b)
+	if err != nil {
+		return err
+	}
+	var sb strings.Builder
+	from := 0
+	for _, i := range comments {
+		at := e.starts[i] + strings.Index(e.lines[i], "#")
+		sb.WriteString(e.b[from:at] + "#")
+		from = e.lineEnd(i)
+	}
+	sb.WriteString(e.b[from:])
+	if got, err := decodeDocs(sb.String()); err != nil || !sameData(got, want) {
+		return e.leftoverErr()
 	}
 	return nil
 }
