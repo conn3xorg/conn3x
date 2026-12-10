@@ -39,19 +39,43 @@ const GlobalLayer = "Hiera's global layer, /etc/puppetlabs/puppet/hiera.yaml on 
 // certname is the placeholder trusted.certname becomes.
 const certname = "certname"
 
-// factVars maps the facts a hierarchy may name to the hostdata
-// placeholders they become, each filled at plan time from the conn3x_host
-// data source, in Puppet's spelling (#541, question 6). A fact not here
-// leaves its level for review; emptying this map leaves every fact level
-// for review, for a -facts that fills them at convert time instead.
+// hostFacts is the host's conn3x_host data source, as the expressions in
+// factVars read it; hierarchy.yaml says to change it to the user's own.
+const hostFacts = "data.conn3x_host.facts[each.key]"
+
+// factVars maps the facts a hierarchy may name to an HCL expression that
+// gives, from the host's conn3x_host facts, the value Puppet gives the fact,
+// in Puppet's spelling (#541, question 6). Each fact becomes the hostdata
+// placeholder factVar names. conn3x_host spells its facts its own way, such
+// as redhat and rocky, so each expression maps them. The spellings are
+// Facter's, from OpenVox facter's lib/facter/facts: os.family is RedHat on
+// its Rhel hierarchy, which Rocky Linux, AlmaLinux, RHEL and Fedora join by
+// ID or ID_LIKE, and Debian on Debian and Ubuntu; os.name is os-release
+// NAME's first word, both words joined for Red Hat; os.architecture is
+// uname -m, but amd64 for x86_64 on Debian and Ubuntu. A derivative Conn3x
+// reads into a family by ID_LIKE that Facter doesn't can differ, and an
+// os_id not in the map fails at plan time rather than fill a wrong path. A
+// fact not here leaves its level for review, with factWhy's reason if it
+// has one.
 var factVars = map[string]string{
-	"os.family":          "os_family",
-	"os.name":            "os_id",
-	"os.release.full":    "os_version",
-	"os.distro.codename": "os_codename",
-	"os.architecture":    "arch",
-	"processors.count":   "cpus",
-	"networking.ip":      "ipv4",
+	"os.family":        `{ redhat = "RedHat", debian = "Debian" }[` + hostFacts + `.os_family]`,
+	"os.name":          `{ almalinux = "AlmaLinux", debian = "Debian", fedora = "Fedora", rhel = "RedHat", rocky = "Rocky", ubuntu = "Ubuntu" }[` + hostFacts + `.os_id]`,
+	"os.architecture":  hostFacts + `.os_family == "debian" && ` + hostFacts + `.arch == "x86_64" ? "amd64" : ` + hostFacts + `.arch`,
+	"processors.count": "tostring(" + hostFacts + ".cpus)",
+	"networking.ip":    hostFacts + ".ipv4",
+}
+
+// factWhy says why a fact conn3x_host has a near match for can't fill a
+// placeholder.
+var factWhy = map[string]string{
+	"os.release.full":    "which Puppet reads from /etc/debian_version on Debian, such as 13.1, and from /etc/redhat-release on the Red Hat family, while conn3x_host's os_version is os-release's VERSION_ID, such as 13, so the converter can't fill it",
+	"os.distro.codename": "which Puppet reads on the Red Hat family from the name in brackets in /etc/redhat-release, while conn3x_host's os_codename is empty there, so the converter can't fill it",
+}
+
+// factVar is the placeholder fact becomes: {facts_os_family} for
+// os.family, a name apart from conn3x_host's own os_family.
+func factVar(fact string) string {
+	return "facts_" + strings.ReplaceAll(fact, ".", "_")
 }
 
 // interp is a Hiera interpolation, %{...}.
@@ -131,7 +155,7 @@ func (h *hiera) hierarchy() []byte {
 	var b bytes.Buffer
 	b.WriteString("# Hiera's environment and module layers, converted by conn3x convert puppet -hiera.\n# " + HieraPlainText + "\n")
 	if len(h.vars) > 0 {
-		b.WriteString("# Pass these to provider::conn3x::hostdata:\n")
+		b.WriteString("# Pass these to provider::conn3x::hostdata as vars, with " + hostFacts + " changed to the host's conn3x_host data source:\n")
 		for _, k := range slices.Sorted(maps.Keys(h.vars)) {
 			fmt.Fprintf(&b, "#   %s: %s\n", k, h.vars[k])
 		}
@@ -362,8 +386,10 @@ func placeholders(p string) (string, map[string]string, string) {
 			vars[certname] = "the node's certname, %{trusted.certname}"
 			return "{" + certname + "}"
 		case isFact && factVars[fact] != "":
-			vars[factVars[fact]] = fmt.Sprintf("the fact %s, as Puppet spells it", fact)
-			return "{" + factVars[fact] + "}"
+			vars[factVar(fact)] = factVars[fact]
+			return "{" + factVar(fact) + "}"
+		case why == "" && isFact && factWhy[fact] != "":
+			why = fmt.Sprintf("which interpolates %s, %s", m, factWhy[fact])
 		case why == "":
 			why = fmt.Sprintf("which interpolates %s, a value the converter can't fill; it fills %%{trusted.certname} and the facts %s", m, strings.Join(slices.Sorted(maps.Keys(factVars)), ", "))
 		}
