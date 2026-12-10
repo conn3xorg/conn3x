@@ -43,18 +43,19 @@ func writeFiles(t *testing.T, files map[string][]byte) string {
 // hostFactsOf is what conn3x_host reads on each node of the fixture, in
 // its own spelling, for the host the fixture's facts describe.
 var hostFactsOf = map[string]map[string]cty.Value{
-	"web1": hostFactsVal("redhat", "rocky", "x86_64", 2, "192.0.2.10"),
-	"db1":  hostFactsVal("debian", "debian", "x86_64", 4, "192.0.2.20"),
-	"app1": hostFactsVal("redhat", "almalinux", "x86_64", 8, "192.0.2.30"),
+	"web1": hostFactsVal("redhat", "rocky", "10.0", "", "x86_64"),
+	"db1":  hostFactsVal("debian", "debian", "13", "trixie", "x86_64"),
+	"app1": hostFactsVal("redhat", "almalinux", "9.6", "", "x86_64"),
 }
 
-func hostFactsVal(family, id, arch string, cpus int64, ipv4 string) map[string]cty.Value {
-	return map[string]cty.Value{"os_family": cty.StringVal(family), "os_id": cty.StringVal(id), "arch": cty.StringVal(arch), "cpus": cty.NumberIntVal(cpus), "ipv4": cty.StringVal(ipv4)}
+func hostFactsVal(family, id, version, codename, arch string) map[string]cty.Value {
+	return map[string]cty.Value{"os_family": cty.StringVal(family), "os_id": cty.StringVal(id), "os_version": cty.StringVal(version), "os_codename": cty.StringVal(codename),
+		"arch": cty.StringVal(arch), "cpus": cty.NumberIntVal(2), "ipv4": cty.StringVal("192.0.2.10")}
 }
 
-// fill evaluates fact's factVars expression for a host whose conn3x_host
+// eval evaluates fact's factVars expression for a host whose conn3x_host
 // facts are host.
-func fill(t *testing.T, fact string, host map[string]cty.Value) string {
+func eval(t *testing.T, fact string, host map[string]cty.Value) (string, hcl.Diagnostics) {
 	t.Helper()
 	e, diags := hclsyntax.ParseExpression([]byte(factVars[fact]), fact, hcl.InitialPos)
 	if diags.HasErrors() {
@@ -70,15 +71,15 @@ func fill(t *testing.T, fact string, host map[string]cty.Value) string {
 		Functions: map[string]function.Function{"tostring": funcs.MakeToFunc(cty.String)},
 	})
 	if diags.HasErrors() {
-		t.Fatalf("%s: %s", fact, diags.Error())
+		return "", diags
 	}
-	return v.AsString()
+	return v.AsString(), nil
 }
 
-// factsOf fills the hostdata variables for a node of the fixture as
-// hierarchy.yaml says to, from what conn3x_host reads, and checks each
-// fact's value is the one the fixture gave OpenVox.
-func factsOf(t *testing.T, node string) map[string][]string {
+// factsOf fills the hostdata variables a node of the fixture needs for
+// hierarchy as hierarchy.yaml says to, from what conn3x_host reads, and
+// checks each fact's value is the one the fixture gave OpenVox.
+func factsOf(t *testing.T, node, hierarchy string) map[string][]string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "hiera", "facts", node+".json"))
 	if err != nil {
@@ -90,14 +91,17 @@ func factsOf(t *testing.T, node string) map[string][]string {
 	}
 	vars := map[string][]string{certname: {node}}
 	for fact := range factVars {
+		if !strings.Contains(hierarchy, "{"+factVar(fact)+"}") {
+			continue
+		}
 		var v any = facts
 		for _, part := range strings.Split(fact, ".") {
 			m, _ := v.(map[string]any)
 			v = m[part]
 		}
-		got := fill(t, fact, hostFactsOf[node])
-		if want := fmt.Sprint(v); got != want {
-			t.Errorf("%s %s: filled with %q, Puppet has %q", node, fact, got, want)
+		got, diags := eval(t, fact, hostFactsOf[node])
+		if want := fmt.Sprint(v); diags.HasErrors() || got != want {
+			t.Errorf("%s %s: filled with %q (%v), Puppet has %q", node, fact, got, diags, want)
 		}
 		vars[factVar(fact)] = []string{got}
 	}
@@ -107,25 +111,49 @@ func factsOf(t *testing.T, node string) map[string][]string {
 // Each expression gives, from conn3x_host's spelling, the value Facter
 // gives the fact, by OpenVox facter's lib/facter/facts and resolvers: on
 // each distribution Conn3x manages, for each architecture it bootstraps.
+// Where Facter reads what conn3x_host doesn't, "" here, the expression
+// fails rather than give a value Puppet wouldn't.
 func TestFactVarsSpellPuppet(t *testing.T) {
-	for _, tc := range []struct{ family, id, name, puppetFamily string }{
-		{"debian", "debian", "Debian", "Debian"},
-		{"debian", "ubuntu", "Ubuntu", "Debian"},
-		{"redhat", "rocky", "Rocky", "RedHat"},
-		{"redhat", "almalinux", "AlmaLinux", "RedHat"},
-		{"redhat", "rhel", "RedHat", "RedHat"},
-		{"redhat", "fedora", "Fedora", "RedHat"},
+	for _, tc := range []struct{ family, id, version, codename, name, puppetFamily, release, puppetCodename string }{
+		{"debian", "debian", "13", "trixie", "Debian", "Debian", "", "trixie"}, // Facter reads /etc/debian_version, such as 13.1
+		{"debian", "ubuntu", "24.04", "noble", "Ubuntu", "Debian", "24.04", "noble"},
+		{"redhat", "rocky", "10.0", "", "Rocky", "RedHat", "10.0", ""}, // Facter reads the codename from /etc/redhat-release
+		{"redhat", "almalinux", "10.0", "", "AlmaLinux", "RedHat", "10.0", ""},
+		{"redhat", "rhel", "9.6", "", "RedHat", "RedHat", "9.6", ""},
+		{"redhat", "fedora", "42", "", "Fedora", "RedHat", "42", ""},
 	} {
 		for arch, debArch := range map[string]string{"x86_64": "amd64", "aarch64": "aarch64"} {
-			host := hostFactsVal(tc.family, tc.id, arch, 2, "192.0.2.10")
+			host := hostFactsVal(tc.family, tc.id, tc.version, tc.codename, arch)
 			wantArch := arch
 			if tc.family == "debian" {
 				wantArch = debArch
 			}
-			for fact, want := range map[string]string{"os.family": tc.puppetFamily, "os.name": tc.name, "os.architecture": wantArch, "processors.count": "2", "networking.ip": "192.0.2.10"} {
-				if got := fill(t, fact, host); got != want {
-					t.Errorf("%s on %s: %s is %q, Puppet's %q", tc.id, arch, fact, got, want)
+			for fact, want := range map[string]string{"os.family": tc.puppetFamily, "os.name": tc.name, "os.release.full": tc.release, "os.distro.codename": tc.puppetCodename,
+				"os.architecture": wantArch, "processors.count": "2", "networking.ip": "192.0.2.10"} {
+				got, diags := eval(t, fact, host)
+				if want == "" && !diags.HasErrors() || want != "" && (diags.HasErrors() || got != want) {
+					t.Errorf("%s on %s: %s is %q (%v), Puppet's %q", tc.id, arch, fact, got, diags, want)
 				}
+			}
+		}
+	}
+}
+
+// A host the maps don't name fails at plan time, never fills a path
+// Puppet wouldn't read: CentOS Stream by os_id, Windows by os_family, and
+// i686 by arch.
+func TestFactVarsFailLoud(t *testing.T) {
+	for _, tc := range []struct {
+		host  map[string]cty.Value
+		facts []string
+	}{
+		{hostFactsVal("redhat", "centos", "10", "", "x86_64"), []string{"os.name", "os.release.full", "os.distro.codename"}},
+		{hostFactsVal("windows", "windows", "10.0.26100", "", "x86_64"), []string{"os.family", "os.name", "os.release.full", "os.distro.codename", "os.architecture"}},
+		{hostFactsVal("debian", "debian", "13", "trixie", "i686"), []string{"os.architecture"}},
+	} {
+		for _, fact := range tc.facts {
+			if got, diags := eval(t, fact, tc.host); !diags.HasErrors() {
+				t.Errorf("%s on %s %s: gave %q, want an error", fact, tc.host["os_id"].AsString(), tc.host["arch"].AsString(), got)
 			}
 		}
 	}
@@ -181,7 +209,7 @@ func TestHieraMatchesOpenVox(t *testing.T) {
 		}
 	}
 	for node, w := range want {
-		got, err := hostdata.Load(dir, factsOf(t, node))
+		got, err := hostdata.Load(dir, factsOf(t, node, string(res.Files["hierarchy.yaml"])))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +238,7 @@ func TestHieraMatchesOpenVox(t *testing.T) {
 		}
 	}
 	h := string(res.Files["hierarchy.yaml"])
-	for _, s := range []string{"# " + HieraPlainText + "\n", "#   certname: the node's certname", "#   facts_os_family: { redhat = \"RedHat\", debian = \"Debian\" }[data.conn3x_host.facts[each.key].os_family]\n", `  - "data/nodes/{certname}.yaml"` + "\n", `  - "site-modules/ntp/data/{facts_os_family}.yaml"` + "\n"} {
+	for _, s := range []string{"# " + HieraPlainText + "\n", "#   certname: each.key, or what else gives the node's certname, %{trusted.certname}\n", "#   facts_os_family: { redhat = \"RedHat\", debian = \"Debian\" }[data.conn3x_host.facts[each.key].os_family]\n", `  - "data/nodes/{certname}.yaml"` + "\n", `  - "site-modules/ntp/data/{facts_os_family}.yaml"` + "\n"} {
 		if !strings.Contains(h, s) {
 			t.Errorf("hierarchy.yaml lacks %q:\n%s", s, h)
 		}
@@ -256,8 +284,6 @@ func TestHieraReview(t *testing.T) {
 		"eyaml":             {map[string]string{"hiera.yaml": "version: 5\nhierarchy:\n  - name: s\n    lookup_key: eyaml_lookup_key\n    path: s.eyaml\n  - name: c\n    path: common.yaml\n", "data/common.yaml": "a: 1\n"}, `level "s": reads hiera-eyaml`, "data/common.yaml"},
 		"glob":              {map[string]string{"hiera.yaml": "version: 5\nhierarchy:\n  - name: g\n    glob: \"*.yaml\"\n  - name: c\n    path: common.yaml\n", "data/common.yaml": "a: 1\n"}, `level "g": names its files with glob`, "data/common.yaml"},
 		"other fact":        {map[string]string{"hiera.yaml": "version: 5\nhierarchy:\n  - name: d\n    path: \"%{facts.networking.domain}.yaml\"\n  - name: c\n    path: common.yaml\n", "data/common.yaml": "a: 1\n"}, `level "d": names %{facts.networking.domain}.yaml, which interpolates %{facts.networking.domain}`, "data/common.yaml"},
-		"release":           {map[string]string{"hiera.yaml": "version: 5\nhierarchy:\n  - name: r\n    path: \"%{facts.os.release.full}.yaml\"\n  - name: c\n    path: common.yaml\n", "data/common.yaml": "a: 1\n"}, "which Puppet reads from /etc/debian_version on Debian", "data/common.yaml"},
-		"codename":          {map[string]string{"hiera.yaml": "version: 5\nhierarchy:\n  - name: n\n    path: \"%{facts.os.distro.codename}.yaml\"\n  - name: c\n    path: common.yaml\n", "data/common.yaml": "a: 1\n"}, "os_codename is empty there", "data/common.yaml"},
 		"brace":             {map[string]string{"hiera.yaml": "version: 5\nhierarchy:\n  - name: b\n    path: \"{x}.yaml\"\n  - name: c\n    path: common.yaml\n", "data/common.yaml": "a: 1\n"}, `level "b": names {x}.yaml, which has a brace`, "data/common.yaml"},
 		"custom backend":    {map[string]string{"hiera.yaml": "version: 5\nhierarchy:\n  - name: v\n    data_hash: vault_data\n    path: x\n  - name: c\n    path: common.yaml\n", "data/common.yaml": "a: 1\n"}, `level "v": reads its data with the data_hash vault_data`, "data/common.yaml"},
 		"version 3":         {map[string]string{"hiera.yaml": ":backends: yaml\n"}, "hiera.yaml: is Hiera version 0", ""},
