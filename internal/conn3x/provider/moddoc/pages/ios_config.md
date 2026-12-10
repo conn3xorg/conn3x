@@ -1,4 +1,4 @@
-**Experimental.** Network devices are new, and this module may change between releases. It's tested against IOS XE 17.18 (IOL-XE) and classic IOS 15.9 (IOSv) in Cisco Modeling Labs on a lab VM, not yet in CI and not on hardware, so try it on a lab device first.
+**Experimental.** Network devices are new, and this module may change between releases. It's tested against IOS XE 17.18 (IOL-XE), IOS XE 26.02 (IOL-L2-XE) and classic IOS 15.9 (IOSv) in Cisco Modeling Labs on a lab VM, not yet in CI and not on hardware, so try it on a lab device first.
 
 Use `ios_config` to own a few lines of a Cisco IOS XE device's running configuration: a description on an interface, an NTP server, a logging host. You write each line the way `show running-config` prints it, under the blocks it sits in, and Conn3x leaves every other line alone.
 

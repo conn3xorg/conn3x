@@ -1,6 +1,6 @@
 # Windows modules: what each needs before it leaves experimental
 
-Each `windows_*` module starts out experimental. That's honest, but it's also a reason teams won't try them, so this page says what "ready" means and where each module stands. The first 25 modules met every point in v0.19.0, and the five added in v0.20.0 did on 4 December 2026, after a run on an AWS EC2 Windows Server 2022 instance. The five added in v0.53.0, `windows_audit_policy`, `windows_security_policy`, `windows_volume`, `windows_dsc` and `windows_pagefile`, are experimental: they pass on both runners but haven't been on a real server yet. Every other Windows module is out of experimental. A new module starts out experimental and joins the table with what it still needs. Pick a gap, and the linked issue says how to close it.
+Each `windows_*` module starts out experimental. That's honest, but it's also a reason teams won't try them, so this page says what "ready" means and where each module stands. The first 25 modules met every point in v0.19.0, and the five added in v0.20.0 did on 4 December 2026, after a run on an AWS EC2 Windows Server 2022 instance. Thirteen are experimental: the eight added in v0.28.0, `windows_choco_package`, `windows_download`, `windows_firewall_profile`, `windows_hostname`, `windows_line`, `windows_optional_feature`, `windows_timezone` and `windows_user_right`, and the five added in v0.53.0, `windows_audit_policy`, `windows_security_policy`, `windows_volume`, `windows_dsc` and `windows_pagefile`. They pass on both runners but haven't been on a real server yet. The other 30 are out of experimental. A new module starts out experimental and joins the table with what it still needs. Pick a gap, and the linked issue says how to close it.
 
 ## What "ready" means
 
@@ -53,12 +53,20 @@ A module drops the experimental label when all of these hold:
 | `windows_volume` | no | yes | not yet | yes, in unit tests; not yet on a runner or a real server | a real server, and `import` tried on one |
 | `windows_pagefile` | no | yes | not yet | yes, in unit tests; not yet on a runner or a real server | a real server, and `import` tried on one |
 | `windows_dsc` | no | yes, with the `Environment` and `Registry` resources | not yet | no | a real server, and `import` |
+| `windows_choco_package` | no | yes | not yet | yes, on the runners | a real server, and `import` tried on one |
+| `windows_download` | no | yes | not yet | no | a real server, and `import` |
+| `windows_firewall_profile` | no | yes | not yet | yes, on the runners | a real server, and `import` tried on one |
+| `windows_hostname` | no | yes | not yet | yes, on the runners | a real server, and `import` tried on one |
+| `windows_line` | no | yes | not yet | n/a: it owns one line, not the file | a real server |
+| `windows_optional_feature` | no | yes | not yet | yes, on the runners | a real server, and `import` tried on one |
+| `windows_timezone` | no | yes | not yet | yes, on the runners | a real server, and `import` tried on one |
+| `windows_user_right` | no | yes | not yet | yes, on the runners | a real server, and `import` tried on one |
 
 "Module-level" means the runner test drives the module's Go API, not a circuit step: for `windows_ad_group` on a real domain controller, and for the domain controller and membership modules on a workgroup runner, where a change can't succeed, since it needs a domain and a reboot. Those two show that a refused or failed change leaves the host as it was and keeps the passwords out of the error; `azure-ad-lab` runs the change itself.
 
 ## What's left across the board
 
-- **`import`**: thirty-six modules import now, every one that owns something but `windows_line`, which owns one line rather than the file, so there's nothing to adopt, `windows_dsc`, which doesn't import yet, and a `windows_certificate` step for a `.pfx`, whose certificate can only be read with its password (#1782). `windows_ad_domain`'s has been tried only in unit tests, not on a real child domain, and so has that of each v0.53.0 module that imports.
+- **`import`**: thirty-six modules import now, every one that owns something but `windows_line`, which owns one line rather than the file, so there's nothing to adopt, `windows_dsc` and `windows_download`, which don't import yet, and a `windows_certificate` step for a `.pfx`, whose certificate can only be read with its password (#1782). `windows_ad_domain`'s has been tried only in unit tests, not on a real child domain, and so has that of each v0.53.0 module that imports. The six v0.28.0 modules that import have been tried on the runners, not on a real server.
 
 Windows Server 2022 runs in CI since #568, on the first try for every runner test.
 

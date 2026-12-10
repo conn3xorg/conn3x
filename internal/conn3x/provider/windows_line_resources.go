@@ -34,7 +34,7 @@ func winLineSchema() providers.Schema {
 		attrs[name] = a
 	}
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A line in a text file on a Windows host that should, or should not, be there. The file keeps its encoding (UTF-8, with or without a byte order mark, or UTF-16 LE) and its line endings.",
+		Description: winExperimental + "A line in a text file on a Windows host that should, or should not, be there. The file keeps its encoding (UTF-8, with or without a byte order mark, or UTF-16 LE) and its line endings.",
 		Attributes:  attrs,
 		BlockTypes:  map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
 	}}

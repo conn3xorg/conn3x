@@ -214,7 +214,7 @@ func applyWinFirewallRule(ctx context.Context, req providers.ApplyResourceChange
 
 func winFirewallProfileSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "One Windows Firewall profile's settings: whether it's on, and its default inbound and outbound actions. Settings left unset are left as they are. Turning a profile on with inbound blocked is refused unless a rule in it surely lets Conn3x's SSH connection in.",
+		Description: winExperimental + "One Windows Firewall profile's settings: whether it's on, and its default inbound and outbound actions. Settings left unset are left as they are. Turning a profile on with inbound blocked is refused unless a rule in it surely lets Conn3x's SSH connection in.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":               {Type: cty.String, Computed: true},
 			"revision":         revisionAttr(),

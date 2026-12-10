@@ -17,7 +17,7 @@ import (
 
 func winUserRightSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "Who holds a user right on a Windows host, such as SeServiceLogonRight. A Group Policy that sets the right puts it back at its next refresh.",
+		Description: winExperimental + "Who holds a user right on a Windows host, such as SeServiceLogonRight. A Group Policy that sets the right puts it back at its next refresh.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":            {Type: cty.String, Computed: true},
 			"revision":      revisionAttr(),

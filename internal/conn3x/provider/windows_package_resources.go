@@ -168,7 +168,7 @@ const defaultDownloadTimeout = 30 * time.Minute
 
 func winDownloadSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A file downloaded to a Windows host, kept only when it has the configured SHA-256. It's written beside dest and renamed into place, never following a link.",
+		Description: winExperimental + "A file downloaded to a Windows host, kept only when it has the configured SHA-256. It's written beside dest and renamed into place, never following a link.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":          {Type: cty.String, Computed: true},
 			"revision":    revisionAttr(),

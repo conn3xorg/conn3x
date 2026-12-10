@@ -17,7 +17,7 @@ import (
 
 func winChocoSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A Chocolatey package on a Windows host that already has Chocolatey. A package's install script runs as an administrator, and its version comes from the feed: use a feed you control. It never reboots: reboot_required says whether the package wants one.",
+		Description: winExperimental + "A Chocolatey package on a Windows host that already has Chocolatey. A package's install script runs as an administrator, and its version comes from the feed: use a feed you control. It never reboots: reboot_required says whether the package wants one.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":              {Type: cty.String, Computed: true},
 			"revision":        revisionAttr(),

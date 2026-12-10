@@ -1,3 +1,5 @@
+**Experimental.** Added in v0.28.0 and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on a real server, so its arguments may change between releases. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
+
 Use `windows_optional_feature` to turn a Windows optional feature on or off, such as the Telnet client, .NET Framework 3.5 or the Windows Subsystem for Linux. These are the features DISM lists, on desktop and server editions alike. Server roles and features, such as `Web-Server`, are [`windows_feature`](/modules/windows_feature).
 
 ## Example usage

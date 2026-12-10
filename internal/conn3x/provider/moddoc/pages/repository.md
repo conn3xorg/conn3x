@@ -1,3 +1,5 @@
+**On SUSE, experimental:** tested on every change on openSUSE Leap 15.6, not on SUSE Linux Enterprise. Elsewhere it's stable. See [maturity](/reference/maturity).
+
 Use `repository` to add a third-party package repository and the key its packages are signed with. On Rocky Linux, RHEL, AlmaLinux and Fedora, Conn3x writes a `.repo` file for dnf; on openSUSE and SUSE Linux Enterprise, a `.repo` file for zypper; on Debian and Ubuntu, a `.sources` file for apt. A [`package`](/modules/package) step after it can then install from the repository.
 
 ## Example usage

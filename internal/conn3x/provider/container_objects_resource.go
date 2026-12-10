@@ -17,7 +17,7 @@ const engineDoc = "\"docker\" or \"podman\". Unset, Conn3x uses Docker if it's i
 
 func containerImageSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "An image pulled with Docker or Podman and kept on the host.",
+		Description: "Experimental. An image pulled with Docker or Podman and kept on the host.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":        {Type: cty.String, Computed: true},
 			"revision":  revisionAttr(),
@@ -64,7 +64,7 @@ func applyContainerImage(ctx context.Context, req providers.ApplyResourceChangeR
 
 func containerNetworkSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A network made with Docker or Podman, for containers to join by name.",
+		Description: "Experimental. A network made with Docker or Podman, for containers to join by name.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":        {Type: cty.String, Computed: true},
 			"revision":  revisionAttr(),
@@ -113,7 +113,7 @@ func applyContainerNetwork(ctx context.Context, req providers.ApplyResourceChang
 
 func containerVolumeSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A named volume made with Docker or Podman, for containers to mount by name.",
+		Description: "Experimental. A named volume made with Docker or Podman, for containers to mount by name.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":        {Type: cty.String, Computed: true},
 			"revision":  revisionAttr(),

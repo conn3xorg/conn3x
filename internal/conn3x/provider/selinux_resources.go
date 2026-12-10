@@ -183,7 +183,7 @@ func applySELinuxMode(ctx context.Context, req providers.ApplyResourceChangeRequ
 
 func selinuxPortSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A local SELinux port rule: the type a port has, so a service of that type may listen on it. On a host without SELinux it reads in sync and does nothing.",
+		Description: "Experimental. A local SELinux port rule: the type a port has, so a service of that type may listen on it. On a host without SELinux it reads in sync and does nothing.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":        {Type: cty.String, Computed: true},
 			"revision":  revisionAttr(),

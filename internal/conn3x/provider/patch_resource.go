@@ -17,7 +17,7 @@ import (
 
 func patchSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A unified diff applied to a file or a tree with GNU patch, or taken out again. Dry runs both ways tell whether it's in; a patch that fits neither way is reported, never forced.",
+		Description: "Experimental. A unified diff applied to a file or a tree with GNU patch, or taken out again. Dry runs both ways tell whether it's in; a patch that fits neither way is reported, never forced.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":                {Type: cty.String, Computed: true},
 			"revision":          revisionAttr(),

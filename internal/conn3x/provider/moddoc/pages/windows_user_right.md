@@ -1,3 +1,5 @@
+**Experimental.** Added in v0.28.0 and tested on GitHub's Windows Server 2022 and 2025 runners, not yet on a real server, so its arguments may change between releases. See [Windows readiness](https://github.com/conn3xorg/conn3x/blob/main/docs/windows-readiness.md).
+
 Use `windows_user_right` to make sure the right accounts hold a user right on a Windows host, such as logging on as a service. Principals are compared by SID, so `.\svc_app` and `WEB01\svc_app` are the same account.
 
 ## Example usage

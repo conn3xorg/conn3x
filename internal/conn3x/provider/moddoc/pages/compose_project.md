@@ -1,3 +1,5 @@
+**Experimental.** New in v0.29.0. Tested on every change with Podman and podman-compose on Rocky Linux 10; Docker's output is read from unit fixtures only. See [maturity](/reference/maturity).
+
 Use `compose_project` to keep a Compose project up: the `compose.yaml` a self-hosted app ships with, run with `docker compose` on Docker or `podman-compose` on Podman. It's `community.docker.docker_compose_v2`. A service someone stopped by hand, or a Compose file someone edited, shows in the next plan, and the apply brings it back.
 
 ## Example usage

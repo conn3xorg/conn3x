@@ -15,7 +15,7 @@ import (
 
 func composeProjectSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A Compose project kept up with docker compose on Docker or podman-compose on Podman.",
+		Description: "Experimental. A Compose project kept up with docker compose on Docker or podman-compose on Podman.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":             {Type: cty.String, Computed: true},
 			"revision":       revisionAttr(),

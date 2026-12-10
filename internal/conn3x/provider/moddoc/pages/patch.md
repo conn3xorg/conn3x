@@ -1,3 +1,5 @@
+**Experimental.** New in v0.29.0. Tested on every change on Rocky Linux 10 and Debian 13. See [maturity](/reference/maturity).
+
 Use `patch` when a fix ships as a `.patch` file: a one-line change to a vendor's config, a backported fix to a script you don't own. It applies a unified diff with GNU `patch`, or takes it out again, and every refresh tells you which of the two the host has. It's `ansible.posix.patch`, with the check written down.
 
 ## Example usage

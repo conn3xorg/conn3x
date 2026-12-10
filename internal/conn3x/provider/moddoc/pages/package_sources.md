@@ -1,3 +1,5 @@
+**On SUSE, experimental:** tested on every change on openSUSE Leap 15.6, not on SUSE Linux Enterprise. Elsewhere it's stable. See [maturity](/reference/maturity).
+
 Use `package_sources` to keep a host to the package sources you've chosen: the distribution's own, the ones [`repository`](/modules/repository) steps added, and any you name in `keep`. Conn3x moves every other source file aside, where apt, dnf and zypper no longer read it. It's for "this host takes packages only from the repositories we list", which a security team checks for.
 
 ## Example usage

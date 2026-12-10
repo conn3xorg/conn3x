@@ -17,7 +17,7 @@ import (
 
 func supervisorSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A supervisord program or group: whether it's loaded, and whether it runs, kept with supervisorctl.",
+		Description: "Experimental. A supervisord program or group: whether it's loaded, and whether it runs, kept with supervisorctl.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":                 {Type: cty.String, Computed: true},
 			"revision":           revisionAttr(),

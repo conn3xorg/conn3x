@@ -1,3 +1,5 @@
+**Experimental.** New in v0.31.0. Tested on every change on Rocky Linux 10 and Ubuntu 24.04. See [maturity](/reference/maturity).
+
 Use `iptables_rule` on a host that runs neither firewalld nor ufw and keeps its firewall in plain iptables. Each step is one rule in one chain, and the rest of the chain is left alone, so it sits happily beside rules Docker, Kubernetes or an old script put there. To own a whole table instead, use [`nftables`](/modules/nftables).
 
 ## Example usage

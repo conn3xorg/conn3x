@@ -17,7 +17,7 @@ import (
 
 func packSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "Files and directories on the host packed into a tar or zip archive. It's packed again when a packed file's size, time, mode or owner changes, or the archive is gone.",
+		Description: "Experimental. Files and directories on the host packed into a tar or zip archive. It's packed again when a packed file's size, time, mode or owner changes, or the archive is gone.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":             {Type: cty.String, Computed: true},
 			"revision":       revisionAttr(),

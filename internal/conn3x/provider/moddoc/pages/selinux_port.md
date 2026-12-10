@@ -1,3 +1,5 @@
+**Experimental.** New in v0.27.0. Every change tests it on hosts without SELinux; with SELinux on, only the nightly runs on real Rocky Linux servers do. See [maturity](/reference/maturity).
+
 Use `selinux_port` to give a port an SELinux port type, so a service confined to that type may listen on it. Move PostgreSQL to 5433 or a web server to 8081 on an SELinux host and the service is refused the port until it has the right type. The rule applies on hosts with SELinux enabled, which in practice means the Red Hat family. On a host without SELinux the step reads in sync and does nothing, so one circuit can cover Debian and Rocky Linux alike.
 
 ## Example usage
