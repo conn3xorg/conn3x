@@ -72,7 +72,7 @@ To take a release only once it has been out for a week, use `conn3xorg/tap/conn3
 Or download a release:
 
 ```sh
-VERSION=0.56.1 OS=linux ARCH=amd64   # or darwin / arm64
+VERSION=0.57.0 OS=linux ARCH=amd64   # or darwin / arm64
 curl -fsSLO "https://github.com/conn3xorg/conn3x/releases/download/v${VERSION}/conn3x_${VERSION}_${OS}_${ARCH}.tar.gz"
 tar -xzf "conn3x_${VERSION}_${OS}_${ARCH}.tar.gz" conn3x && sudo install conn3x /usr/local/bin/
 ```
@@ -89,7 +89,7 @@ scoop install conn3x/conn3x
 Or take the zip, which holds `conn3x.exe`, and put it somewhere on your `PATH`:
 
 ```powershell
-$v = "0.56.1"
+$v = "0.57.0"
 Invoke-WebRequest "https://github.com/conn3xorg/conn3x/releases/download/v$v/conn3x_${v}_windows_amd64.zip" -OutFile conn3x.zip
 Expand-Archive conn3x.zip -DestinationPath conn3x
 ```
@@ -109,7 +109,7 @@ Linux 10 container that runs `sshd`, and a three-step circuit for it: install a 
 add a user, write `/etc/motd`. Bring Conn3x, `git`, and Podman or Docker.
 
 ```sh
-git clone --depth 1 --branch v0.56.1 https://github.com/conn3xorg/conn3x
+git clone --depth 1 --branch v0.57.0 https://github.com/conn3xorg/conn3x
 cd conn3x/examples/try-it-locally
 ./up.sh
 conn3x init && conn3x plan && conn3x apply
@@ -131,7 +131,7 @@ Hosts
 Run conn3x plan to see what Conn3x would change to put them back.
 ```
 
-That's real output from v0.56.1. `drift` exits 2, so a scheduled job can alert on it.
+That's real output from v0.57.0. `drift` exits 2, so a scheduled job can alert on it.
 `conn3x apply` puts the file back, and `./down.sh` clears the lot away. The commands
 finish in seconds; [Try it locally](https://docs.conn3x.org/tutorials/try-locally) explains
 every line they print, in about ten minutes.
@@ -271,7 +271,7 @@ run `pre-commit install`:
 ```yaml
 repos:
   - repo: https://github.com/conn3xorg/conn3x
-    rev: v0.56.1 # v0.53.0 was the first release with the hooks; any later tag works
+    rev: v0.57.0 # v0.53.0 was the first release with the hooks; any later tag works
     hooks:
       - id: conn3x-fmt
       - id: conn3x-lint
