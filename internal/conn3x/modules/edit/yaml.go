@@ -43,11 +43,18 @@ func (c YAMLValue) Validate() error {
 // every other byte as it was, comments included. The new text goes where
 // the old value was; the document is never encoded again. A value that's
 // already equal, however it's written, is left alone.
-func ApplyYAMLValue(content string, c YAMLValue) (string, error) {
+func ApplyYAMLValue(content string, c YAMLValue) (out string, err error) {
 	if err := c.Validate(); err != nil {
 		return "", err
 	}
-	out, err := c.apply(content)
+	// yaml.v3 panics decoding a mapping that merges in one with a list or
+	// mapping for a key; the file is left alone.
+	defer func() {
+		if r := recover(); r != nil {
+			out, err = "", fmt.Errorf("key %q: the file holds YAML Conn3x can't read (%v), so it left the file alone", c.Path, r)
+		}
+	}()
+	out, err = c.apply(content)
 	if err != nil || out == content {
 		return out, err
 	}

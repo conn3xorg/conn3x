@@ -49,6 +49,7 @@ func FuzzApplyYAMLValue(f *testing.F) {
 		{"a:\n  k: >4-\n        deep\n    #word\n  j: 1\n", "a.k", "", true},
 		{"b: &base\n  s: |1\n    x\n   #hid\nc:\n  <<: *base\n  s: shown\n", "b", "", true},
 		{"A: &base\n 00A00\nc:\n A: *base", "c", "0", true},
+		{"A: {<<: {{}},0}", "0", "0", false},
 		{"---", "a", "1", false},
 		{"? a", "a.b", "1", false},
 	} {

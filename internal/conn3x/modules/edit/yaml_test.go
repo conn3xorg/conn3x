@@ -221,3 +221,26 @@ func BenchmarkYAMLValueDropBeforeComments(b *testing.B) {
 		}
 	}
 }
+
+// yaml.v3 panics decoding a mapping with a key that isn't a string and a
+// << merge of one with a list or mapping for a key, anywhere in the file;
+// every edit refuses instead.
+func TestYAMLValueRefusesWhatYAMLV3PanicsOn(t *testing.T) {
+	zero := 0
+	for _, c := range []struct {
+		in string
+		c  YAMLValue
+	}{
+		{"A: {<<: {{}},0}", YAMLValue{Path: "0", Value: "0"}},
+		{"b: 1\nA: {<<: {{}: 1}, 0: x}\n", YAMLValue{Path: "b", Value: "2"}},
+		{"b: 1\nA: {<<: {{}: 1}, 0: x}\n", YAMLValue{Path: "b", State: Absent}},
+		{"b: 1\nA: {<<: {{}: 1}, 0: x}\n", YAMLValue{Path: "new", Value: "1"}},
+		{"b: 1\nA:\n  0: x\n  <<:\n    ? [k]\n    : 1\n", YAMLValue{Path: "b", Value: "2"}},
+		{"b: 1\n---\nA: {<<: {[k]: 1}, 1: x}\n", YAMLValue{Path: "b", Value: "2", Document: &zero}},
+	} {
+		got, err := ApplyYAMLValue(c.in, c.c)
+		if err == nil || got != "" || !strings.Contains(err.Error(), "can't read") {
+			t.Errorf("%q %s: got %q, %v", c.in, c.c.Path, got, err)
+		}
+	}
+}
