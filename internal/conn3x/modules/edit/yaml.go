@@ -47,11 +47,14 @@ func ApplyYAMLValue(content string, c YAMLValue) (out string, err error) {
 	if err := c.Validate(); err != nil {
 		return "", err
 	}
-	// yaml.v3 panics decoding a mapping that merges in one with a list or
-	// mapping for a key; the file is left alone.
+	// A yaml.v3 decode that panicked (see decodeYAML) refuses the edit and
+	// leaves the file alone; any other panic is a bug and goes on up.
 	defer func() {
 		if r := recover(); r != nil {
-			out, err = "", fmt.Errorf("key %q: the file holds YAML Conn3x can't read (%v), so it left the file alone", c.Path, r)
+			if _, ok := r.(unreadableYAML); !ok {
+				panic(r)
+			}
+			out, err = "", fmt.Errorf("key %q: a merged mapping in the file has a list or mapping as a key, which Conn3x can't read, so it left the file alone", c.Path)
 		}
 	}()
 	out, err = c.apply(content)
@@ -65,6 +68,22 @@ func ApplyYAMLValue(content string, c YAMLValue) (out string, err error) {
 		return "", fmt.Errorf("key %q: Conn3x couldn't set this value without changing more of the file (%v), so it left the file alone", c.Path, err)
 	}
 	return out, nil
+}
+
+// unreadableYAML is what decodeYAML panics with for ApplyYAMLValue to
+// recover.
+type unreadableYAML struct{}
+
+// decodeYAML runs one yaml.v3 decode into Go values. yaml.v3 panics on a
+// mapping that merges in one with a list or mapping for a key; that panic
+// becomes unreadableYAML, so ApplyYAMLValue recovers it and nothing else.
+func decodeYAML(decode func() error) error {
+	defer func() {
+		if recover() != nil {
+			panic(unreadableYAML{})
+		}
+	}()
+	return decode()
 }
 
 func yamlDocs(content string) ([]*yaml.Node, error) {
@@ -361,7 +380,7 @@ func (c YAMLValue) plainNode(n *yaml.Node) error {
 // yamlEqual says whether n holds the JSON value v, compared as values.
 func yamlEqual(n *yaml.Node, v string) bool {
 	var x any
-	if n.Decode(&x) != nil {
+	if decodeYAML(func() error { return n.Decode(&x) }) != nil {
 		return false
 	}
 	return anyEqualsJSON(x, v)
@@ -441,7 +460,7 @@ func (e *yamlEditor) end(n *yaml.Node, start int, flow bool) (int, error) {
 	if n.Kind == yaml.ScalarNode && n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
 		// A quoted scalar's text is its value, whatever tag is before it.
 		want = n.Value
-	} else if n.Decode(&want) != nil {
+	} else if decodeYAML(func() error { return n.Decode(&want) }) != nil {
 		ok = false
 	}
 	if ok {
@@ -457,7 +476,7 @@ func (e *yamlEditor) end(n *yaml.Node, start int, flow bool) (int, error) {
 func decodeOne(text string) (any, bool) {
 	dec := yaml.NewDecoder(strings.NewReader(text))
 	var v, more any
-	if dec.Decode(&v) != nil || dec.Decode(&more) != io.EOF {
+	if decodeYAML(func() error { return dec.Decode(&v) }) != nil || decodeYAML(func() error { return dec.Decode(&more) }) != io.EOF {
 		return nil, false
 	}
 	return v, true
@@ -1004,7 +1023,7 @@ func decodeDocs(content string) ([]any, error) {
 	}
 	out := make([]any, len(docs))
 	for i, d := range docs {
-		if err := d.Decode(&out[i]); err != nil {
+		if err := decodeYAML(func() error { return d.Decode(&out[i]) }); err != nil {
 			return nil, err
 		}
 	}
