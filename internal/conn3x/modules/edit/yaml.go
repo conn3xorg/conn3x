@@ -119,7 +119,12 @@ func newYAMLEditor(content string, c YAMLValue) *yamlEditor {
 
 // offset turns a node's 1-based line and column, which yaml.v3 counts in
 // characters, into a byte offset.
+// An empty node at the end of a file with no newline after its last
+// line, as after --- or ? key, sits on a line past the last: the end.
 func (e *yamlEditor) offset(n *yaml.Node) int {
+	if n.Line-1 >= len(e.starts) {
+		return len(e.b)
+	}
 	i := e.starts[n.Line-1]
 	for k := 1; k < n.Column && i < len(e.b); k++ {
 		_, w := utf8.DecodeRuneInString(e.b[i:])
@@ -130,6 +135,9 @@ func (e *yamlEditor) offset(n *yaml.Node) int {
 
 // lineEnd is where line i's text ends, before its \r\n or \n.
 func (e *yamlEditor) lineEnd(i int) int {
+	if i >= len(e.lines) {
+		return len(e.b)
+	}
 	return e.starts[i] + len(strings.TrimSuffix(e.lines[i], "\r"))
 }
 
@@ -264,6 +272,21 @@ func (e *yamlEditor) fillNull(n, key *yaml.Node, steps []jsonStep, at int) (stri
 		if end, err = e.end(n, start, key == nil); err != nil {
 			return "", err
 		}
+	}
+	if key == nil && at == 0 && n.Value == "" {
+		// An empty document, as after a lone ---: the keys go on their
+		// own lines where it is.
+		text, err := e.newKeys(steps, 0, 0, false)
+		if err != nil {
+			return "", err
+		}
+		if start > 0 && e.b[start-1] != '\n' {
+			text = e.nl + text
+		}
+		if start == len(e.b) || e.b[start] != '\n' && e.b[start] != '\r' {
+			text += e.nl
+		}
+		return e.splice(start, start, text), nil
 	}
 	if key == nil {
 		text, err := e.newKeys(steps, at, 0, true)
@@ -465,6 +488,22 @@ func (e *yamlEditor) blockEnd(line, indent int) int {
 	return last
 }
 
+// pairEnd is the last line of key k and its value v in a block mapping.
+// A quoted or flow value may run on to lines indented no deeper than k,
+// so where it ends is read from the value itself.
+func (e *yamlEditor) pairEnd(k, v *yaml.Node) int {
+	last := e.blockEnd(k.Line-1, k.Column-1)
+	if v.Kind == yaml.ScalarNode && v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) == 0 || v.Kind != yaml.ScalarNode && v.Style&yaml.FlowStyle == 0 {
+		return last
+	}
+	if end, err := e.end(v, e.offset(v), false); err == nil {
+		if l := strings.Count(e.b[:end], "\n"); l > last {
+			return e.blockEnd(l, k.Column-1)
+		}
+	}
+	return last
+}
+
 // drop takes the key at m.Content[i] out of mapping m, with its value.
 func (e *yamlEditor) drop(m *yaml.Node, i int) (string, error) {
 	k := m.Content[i]
@@ -492,7 +531,7 @@ func (e *yamlEditor) drop(m *yaml.Node, i int) (string, error) {
 			return e.splice(ks, to, ""), nil
 		}
 	}
-	last := e.blockEnd(k.Line-1, k.Column-1)
+	last := e.pairEnd(k, m.Content[i+1])
 	ownLine := strings.TrimLeft(e.b[e.starts[k.Line-1]:ks], " ") == ""
 	switch {
 	case len(m.Content) == 2:
@@ -543,7 +582,7 @@ func (e *yamlEditor) insert(m *yaml.Node, steps []jsonStep, n int) (string, erro
 	if err != nil {
 		return "", err
 	}
-	at := e.lineEnd(e.blockEnd(lk.Line-1, lk.Column-1))
+	at := e.lineEnd(e.pairEnd(lk, m.Content[len(m.Content)-1]))
 	return e.splice(at, at, e.nl+strings.Repeat(" ", lk.Column-1)+text), nil
 }
 
@@ -645,7 +684,7 @@ func scalarText(s string, flow bool) string {
 	out, err := yaml.Marshal(s)
 	t := strings.TrimSuffix(string(out), "\n")
 	if err != nil || t == "" || strings.ContainsAny(t, "\n\r") || strings.ContainsAny(t[:1], `|>'"`) ||
-		t == "=" || t == "<<" || flow && strings.ContainsAny(t, ",[]{}:#") {
+		t == "=" || t == "<<" || flow && (strings.ContainsAny(t, ",[]{}:#") || t[0] == '?') {
 		return strconv.Quote(s)
 	}
 	return t

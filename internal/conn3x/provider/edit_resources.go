@@ -265,6 +265,11 @@ var yamlValueKind = editKind{
 		return func(s string) (string, error) { return edit.ApplyYAMLValue(s, c) }
 	},
 	check: func(v cty.Value) error {
+		if d := v.GetAttr("document"); known(d) {
+			if f := d.AsBigFloat(); !f.IsInt() || f.Sign() < 0 {
+				return fmt.Errorf("document counts from 0 in whole numbers, so %s isn't one", f.Text('g', -1))
+			}
+		}
 		c := yamlValueFrom(v)
 		if c.State != edit.Absent && v.GetAttr("value").IsNull() {
 			return errors.New("value is required unless state is \"absent\"")
