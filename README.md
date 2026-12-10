@@ -102,6 +102,42 @@ A circuit is a set of steps for a group of servers, written in HCL, the language
 and OpenTofu use. If you know Ansible, it's like a playbook. Each step reads the server,
 shows a diff, then applies it once you approve.
 
+### Try it locally, no server needed
+
+You don't need to rent anything to see it work. The repository ships a throwaway Rocky
+Linux 10 container that runs `sshd`, and a three-step circuit for it: install a package,
+add a user, write `/etc/motd`. Bring Conn3x, `git`, and Podman or Docker.
+
+```sh
+git clone --depth 1 --branch v0.56.1 https://github.com/conn3xorg/conn3x
+cd conn3x/examples/try-it-locally
+./up.sh
+conn3x init && conn3x plan && conn3x apply
+```
+
+Type `yes` when the apply asks. Now be the person who fixes things by hand at 2am:
+
+```sh
+ssh -p 2222 -i id_ed25519 -o UserKnownHostsFile=known_hosts root@127.0.0.1 'echo edited > /etc/motd'
+conn3x drift
+```
+
+```text
+Drift found in 1 resource.
+
+Hosts
+  ~ conn3x_file.try__motd["box"]  changed
+
+Run conn3x plan to see what Conn3x would change to put them back.
+```
+
+That's real output from v0.56.1. `drift` exits 2, so a scheduled job can alert on it.
+`conn3x apply` puts the file back, and `./down.sh` clears the lot away. The commands
+finish in seconds; [Try it locally](https://docs.conn3x.org/tutorials/try-locally) explains
+every line they print, in about ten minutes.
+
+### Then a real server
+
 This circuit needs no cloud account, just a server you already have. It installs nginx,
 writes its config from a template, keeps it running, and reloads it when the config
 changes. Save it as `main.circuit.hcl` with your own address and login, and put your nginx
@@ -153,9 +189,8 @@ Then run:
 conn3x init && conn3x plan && conn3x apply
 ```
 
-[Get started](https://docs.conn3x.org/get-started) walks through it in about fifteen
-minutes. No server handy? [Try it locally](examples/try-it-locally) against a throwaway
-container, in about five.
+[Configure your first real server](https://docs.conn3x.org/tutorials/first-server) walks
+through it in about fifteen minutes, logging in with sudo and reloading nginx with a handler.
 
 ## What it does
 
