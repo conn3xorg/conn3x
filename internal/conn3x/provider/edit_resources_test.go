@@ -289,3 +289,16 @@ func TestLineBackrefsRefusesDelete(t *testing.T) {
 		t.Error("backrefs with on_remove = delete validated")
 	}
 }
+
+// yaml_value's document is a whole number from 0, refused at plan time
+// otherwise, rather than cut down to one.
+func TestYAMLValueDocumentIsAWholeNumber(t *testing.T) {
+	for doc, ok := range map[float64]bool{0: true, 2: true, 1.9: false, -0.5: false, -1: false} {
+		cfg := objFor(yamlValueKind.schema(), map[string]cty.Value{
+			"path": cty.StringVal("/etc/a.yaml"), "key": cty.StringVal("a"), "value": cty.StringVal("1"), "document": cty.NumberFloatVal(doc),
+		})
+		if got := !yamlValueKind.validate(cfg).HasErrors(); got != ok {
+			t.Errorf("document %v accepted = %v, want %v", doc, got, ok)
+		}
+	}
+}

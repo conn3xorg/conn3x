@@ -246,6 +246,48 @@ func jsonValueFrom(v cty.Value) edit.JSONValue {
 	return edit.JSONValue{Path: stringOr(v.GetAttr("key"), ""), Value: stringOr(v.GetAttr("value"), ""), State: edit.State(stringOr(v.GetAttr("state"), ""))}
 }
 
+var yamlValueKind = editKind{
+	name: "yaml_value",
+	desc: "One value in a YAML file, which should or should not be there. The rest of the file stays as it was, byte for byte, comments included.",
+	attrs: map[string]*configschema.Attribute{
+		"key":      {Type: cty.String, Required: true, Description: "Where the value is: mapping keys joined by dots, with [n] for a list element, such as server.port or tls-san[0]. Missing mappings on the way are made."},
+		"value":    {Type: cty.String, Optional: true, Description: "The value, as JSON: write it with jsonencode, such as jsonencode(8080), jsonencode(\"info\") or jsonencode([\"a\", \"b\"]). Required unless state is \"absent\". A value that's equal already, however it's written, is left alone."},
+		"state":    {Type: cty.String, Optional: true, Description: "\"present\" (default) or \"absent\", which takes the key out."},
+		"document": {Type: cty.Number, Optional: true, Description: "Which document of a file with several, separated by ---, counting from 0. Required for such a file; a file with one document needs none."},
+	},
+	edit: func(v cty.Value) func(string) (string, error) {
+		c := yamlValueFrom(v)
+		return func(s string) (string, error) { return edit.ApplyYAMLValue(s, c) }
+	},
+	remove: func(v cty.Value) func(string) (string, error) {
+		c := yamlValueFrom(v)
+		c.State = edit.Absent
+		return func(s string) (string, error) { return edit.ApplyYAMLValue(s, c) }
+	},
+	check: func(v cty.Value) error {
+		if d := v.GetAttr("document"); known(d) {
+			if f := d.AsBigFloat(); !f.IsInt() || f.Sign() < 0 {
+				return fmt.Errorf("document counts from 0 in whole numbers, so %s isn't one", f.Text('g', -1))
+			}
+		}
+		c := yamlValueFrom(v)
+		if c.State != edit.Absent && v.GetAttr("value").IsNull() {
+			return errors.New("value is required unless state is \"absent\"")
+		}
+		return c.Validate()
+	},
+	missingOK: func(v cty.Value) bool { return yamlValueFrom(v).State == edit.Absent },
+}
+
+func yamlValueFrom(v cty.Value) edit.YAMLValue {
+	c := edit.YAMLValue{Path: stringOr(v.GetAttr("key"), ""), Value: stringOr(v.GetAttr("value"), ""), State: edit.State(stringOr(v.GetAttr("state"), ""))}
+	if d := v.GetAttr("document"); known(d) {
+		n := intOr(d, 0)
+		c.Document = &n
+	}
+	return c
+}
+
 var limitKind = editKind{
 	name: "limit",
 	desc: "One PAM limit in a limits.conf file, which should or should not be there. The rest of the file stays as it is.",

@@ -50,6 +50,7 @@ var brHostSteps = map[string]map[string]cty.Value{
 	"conn3x_tls_private_key":     {"path": cty.StringVal("/etc/ssl/private/a.key")},
 	"conn3x_ufw_rule":            {"action": cty.StringVal("allow"), "port": cty.StringVal("80")},
 	"conn3x_xml_value":           {"path": cty.StringVal("/etc/a.xml"), "xpath": cty.StringVal("/a/b"), "value": cty.StringVal("1")},
+	"conn3x_yaml_value":          {"key": cty.StringVal("a"), "path": cty.StringVal("/etc/a.yaml"), "value": cty.StringVal("1")},
 	"conn3x_package_sources":     {},
 }
 

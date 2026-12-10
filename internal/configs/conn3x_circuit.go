@@ -106,6 +106,7 @@ var circuitModules = map[string]string{
 	"ini":                  "conn3x_ini",
 	"xml_value":            "conn3x_xml_value",
 	"json_value":           "conn3x_json_value",
+	"yaml_value":           "conn3x_yaml_value",
 	"replace":              "conn3x_replace",
 	"htpasswd":             "conn3x_htpasswd",
 	"file":                 "conn3x_file",
