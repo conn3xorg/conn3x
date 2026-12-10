@@ -1,6 +1,6 @@
 # Windows Server on Azure
 
-**Experimental.** Windows support is new and may change between releases.
+**Preview.** Windows Server support is in preview, and the modules this example uses are out of experimental. See [maturity](https://docs.conn3x.org/reference/maturity).
 
 One plan makes a Windows Server 2025 VM on Azure and configures it: IIS, a registry value, a locked-down folder, a config file, a secret that never reaches state, and a reboot only if Windows asks for one. Conn3x installs its own host key at first boot, so it checks the host from the very first connection.
 

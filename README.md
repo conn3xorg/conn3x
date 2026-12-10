@@ -58,7 +58,7 @@ That's a real run, trimmed, of a circuit like the [quick start](#quick-start) be
 
 ## Install
 
-Linux, macOS and Windows, amd64 and arm64. Every release is signed and comes with SBOMs;
+Linux, macOS and Windows (`conn3x.exe`, experimental), amd64 and arm64. Every release is signed and comes with SBOMs;
 [the docs](https://docs.conn3x.org/install) show how to check one.
 
 On macOS, with Homebrew:
@@ -227,13 +227,13 @@ through it in about fifteen minutes, logging in with sudo and reloading nginx wi
 - **Reaches Windows Server too, in preview.** Files, access rules, the registry,
   services, users and groups, firewall rules, MSI packages, scheduled tasks, IIS,
   Windows Update, and Active Directory forests, child domains and new trees with their
-  OUs, groups and users, on Windows Server 2022 and 2025, over OpenSSH. 38 of its 43
+  OUs, groups and users, on Windows Server 2022 and 2025, over OpenSSH. 30 of its 43
   modules are out of experimental, and 36 take `import`, so a server you already run is adopted
   rather than set up again.
 - **Starts on network devices, experimentally.** Arista EOS, Cisco IOS XE and classic
   IOS, Juniper Junos and VyOS steps configure a switch or router over its own CLI. Every
   change to a device comes with a timer that rolls it back if it cuts Conn3x off. Tested
-  on cEOS-lab, IOS XE 17.18 and IOS 15.9 in Cisco Modeling Labs, vJunos-switch and a VyOS
+  on cEOS-lab, IOS XE 17.18 and 26.02 and IOS 15.9 in Cisco Modeling Labs, vJunos-switch and a VyOS
   container, not yet on hardware. See
   [Network devices](https://docs.conn3x.org/network-devices).
 - **Tells you what changed by hand.** `conn3x drift` reports changes made outside Conn3x,
@@ -243,7 +243,8 @@ through it in about fifteen minutes, logging in with sudo and reloading nginx wi
   grader marks down, such as a download without a checksum, and `-sarif` hands its
   findings to GitHub code scanning. `-report` on `apply` and
   `drift` writes each run to a JSON file, and `conn3x mcp` lets an AI assistant look up
-  modules and circuits without ever running a plan. In `conn3x test`, `idempotent = true`
+  modules and circuits without ever running a plan. All four are experimental for now.
+  In `conn3x test`, `idempotent = true`
   fails a run whose second plan isn't empty.
 - **Brings your playbooks.** `conn3x convert ansible -i inventory site.yml` turns a
   playbook into circuits and marks anything it can't translate for you to finish.
@@ -293,10 +294,12 @@ fails on errors.
 
 It's early. Conn3x configures Rocky, RHEL, AlmaLinux, Fedora, Debian and Ubuntu today,
 and every change is tested on Rocky Linux 10, Fedora 45, Ubuntu 24.04 and Debian 13.
+RHEL and AlmaLinux aren't in our CI; Rocky Linux 10 stands in for them.
 Windows Server 2022 and 2025 are in preview, with tested Azure examples for one server,
 a small domain, a whole Active Directory lab, and a domain controller with up to five
-IIS servers. 38 of the 43 Windows modules, Active Directory and `windows_update` included,
-are out of experimental; the five added in v0.53.0 are still experimental. Arista EOS, Cisco IOS XE and IOS, Juniper Junos and VyOS devices are experimental.
+IIS servers. 30 of the 43 Windows modules, Active Directory and `windows_update` included,
+are out of experimental; the eight added in v0.28.0 and the five added in v0.53.0 are
+experimental until they've run on a real server. Arista EOS, Cisco IOS XE and IOS, Juniper Junos and VyOS devices are experimental.
 Windows at scale is the work now, then more network devices.
 See the [roadmap](ROADMAP.md).
 
