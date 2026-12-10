@@ -14,11 +14,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/hostdata"
+	"github.com/opentofu/opentofu/internal/lang/funcs"
 )
 
 // writeFiles writes a result's files under a new directory, as -out does.
@@ -36,9 +40,46 @@ func writeFiles(t *testing.T, files map[string][]byte) string {
 	return dir
 }
 
-// factsOf reads a node's facts from the fixture, as hostdata variables:
-// certname, and each fact factVars names, as Puppet spells it.
-func factsOf(t *testing.T, node string) map[string][]string {
+// hostFactsOf is what conn3x_host reads on each node of the fixture, in
+// its own spelling, for the host the fixture's facts describe.
+var hostFactsOf = map[string]map[string]cty.Value{
+	"web1": hostFactsVal("redhat", "rocky", "10.0", "", "x86_64"),
+	"db1":  hostFactsVal("debian", "debian", "13", "trixie", "x86_64"),
+	"app1": hostFactsVal("redhat", "almalinux", "9.6", "", "x86_64"),
+}
+
+func hostFactsVal(family, id, version, codename, arch string) map[string]cty.Value {
+	return map[string]cty.Value{"os_family": cty.StringVal(family), "os_id": cty.StringVal(id), "os_version": cty.StringVal(version), "os_codename": cty.StringVal(codename),
+		"arch": cty.StringVal(arch), "cpus": cty.NumberIntVal(2), "ipv4": cty.StringVal("192.0.2.10")}
+}
+
+// eval evaluates fact's factVars expression for a host whose conn3x_host
+// facts are host.
+func eval(t *testing.T, fact string, host map[string]cty.Value) (string, hcl.Diagnostics) {
+	t.Helper()
+	e, diags := hclsyntax.ParseExpression([]byte(factVars[fact]), fact, hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	v, diags := e.Value(&hcl.EvalContext{
+		Variables: map[string]cty.Value{
+			"data": cty.ObjectVal(map[string]cty.Value{"conn3x_host": cty.ObjectVal(map[string]cty.Value{
+				"facts": cty.MapVal(map[string]cty.Value{"h": cty.ObjectVal(host)}),
+			})}),
+			"each": cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("h")}),
+		},
+		Functions: map[string]function.Function{"tostring": funcs.MakeToFunc(cty.String)},
+	})
+	if diags.HasErrors() {
+		return "", diags
+	}
+	return v.AsString(), nil
+}
+
+// factsOf fills the hostdata variables a node of the fixture needs for
+// hierarchy as hierarchy.yaml says to, from what conn3x_host reads, and
+// checks each fact's value is the one the fixture gave OpenVox.
+func factsOf(t *testing.T, node, hierarchy string) map[string][]string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "hiera", "facts", node+".json"))
 	if err != nil {
@@ -49,19 +90,73 @@ func factsOf(t *testing.T, node string) map[string][]string {
 		t.Fatal(err)
 	}
 	vars := map[string][]string{certname: {node}}
-	for fact, name := range factVars {
+	for fact := range factVars {
+		if !strings.Contains(hierarchy, "{"+factVar(fact)+"}") {
+			continue
+		}
 		var v any = facts
 		for _, part := range strings.Split(fact, ".") {
 			m, _ := v.(map[string]any)
 			v = m[part]
 		}
-		if v != nil {
-			vars[name] = []string{fmt.Sprint(v)}
-		} else {
-			vars[name] = []string{"unknown"}
+		got, diags := eval(t, fact, hostFactsOf[node])
+		if want := fmt.Sprint(v); diags.HasErrors() || got != want {
+			t.Errorf("%s %s: filled with %q (%v), Puppet has %q", node, fact, got, diags, want)
 		}
+		vars[factVar(fact)] = []string{got}
 	}
 	return vars
+}
+
+// Each expression gives, from conn3x_host's spelling, the value Facter
+// gives the fact, by OpenVox facter's lib/facter/facts and resolvers: on
+// each distribution Conn3x manages, for each architecture it bootstraps.
+// Where Facter reads what conn3x_host doesn't, "" here, the expression
+// fails rather than give a value Puppet wouldn't.
+func TestFactVarsSpellPuppet(t *testing.T) {
+	for _, tc := range []struct{ family, id, version, codename, name, puppetFamily, release, puppetCodename string }{
+		{"debian", "debian", "13", "trixie", "Debian", "Debian", "", "trixie"}, // Facter reads /etc/debian_version, such as 13.1
+		{"debian", "ubuntu", "24.04", "noble", "Ubuntu", "Debian", "24.04", "noble"},
+		{"redhat", "rocky", "10.0", "", "Rocky", "RedHat", "10.0", ""}, // Facter reads the codename from /etc/redhat-release
+		{"redhat", "almalinux", "10.0", "", "AlmaLinux", "RedHat", "10.0", ""},
+		{"redhat", "rhel", "9.6", "", "RedHat", "RedHat", "9.6", ""},
+		{"redhat", "fedora", "42", "", "Fedora", "RedHat", "42", ""},
+	} {
+		for arch, debArch := range map[string]string{"x86_64": "amd64", "aarch64": "aarch64"} {
+			host := hostFactsVal(tc.family, tc.id, tc.version, tc.codename, arch)
+			wantArch := arch
+			if tc.family == "debian" {
+				wantArch = debArch
+			}
+			for fact, want := range map[string]string{"os.family": tc.puppetFamily, "os.name": tc.name, "os.release.full": tc.release, "os.distro.codename": tc.puppetCodename,
+				"os.architecture": wantArch, "processors.count": "2", "networking.ip": "192.0.2.10"} {
+				got, diags := eval(t, fact, host)
+				if want == "" && !diags.HasErrors() || want != "" && (diags.HasErrors() || got != want) {
+					t.Errorf("%s on %s: %s is %q (%v), Puppet's %q", tc.id, arch, fact, got, diags, want)
+				}
+			}
+		}
+	}
+}
+
+// A host the maps don't name fails at plan time, never fills a path
+// Puppet wouldn't read: CentOS Stream by os_id, Windows by os_family, and
+// i686 by arch.
+func TestFactVarsFailLoud(t *testing.T) {
+	for _, tc := range []struct {
+		host  map[string]cty.Value
+		facts []string
+	}{
+		{hostFactsVal("redhat", "centos", "10", "", "x86_64"), []string{"os.name", "os.release.full", "os.distro.codename"}},
+		{hostFactsVal("windows", "windows", "10.0.26100", "", "x86_64"), []string{"os.family", "os.name", "os.release.full", "os.distro.codename", "os.architecture"}},
+		{hostFactsVal("debian", "debian", "13", "trixie", "i686"), []string{"os.architecture"}},
+	} {
+		for _, fact := range tc.facts {
+			if got, diags := eval(t, fact, tc.host); !diags.HasErrors() {
+				t.Errorf("%s on %s %s: gave %q, want an error", fact, tc.host["os_id"].AsString(), tc.host["arch"].AsString(), got)
+			}
+		}
+	}
 }
 
 // TestHieraMatchesOpenVox checks, for each node of the fixture, that the
@@ -114,7 +209,7 @@ func TestHieraMatchesOpenVox(t *testing.T) {
 		}
 	}
 	for node, w := range want {
-		got, err := hostdata.Load(dir, factsOf(t, node))
+		got, err := hostdata.Load(dir, factsOf(t, node, string(res.Files["hierarchy.yaml"])))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -143,7 +238,7 @@ func TestHieraMatchesOpenVox(t *testing.T) {
 		}
 	}
 	h := string(res.Files["hierarchy.yaml"])
-	for _, s := range []string{"# " + HieraPlainText + "\n", "#   certname: the node's certname", "#   os_family: the fact os.family", `  - "data/nodes/{certname}.yaml"` + "\n", `  - "site-modules/ntp/data/{os_family}.yaml"` + "\n"} {
+	for _, s := range []string{"# " + HieraPlainText + "\n", "#   certname: each.key, or what else gives the node's certname, %{trusted.certname}\n", "#   facts_os_family: { redhat = \"RedHat\", debian = \"Debian\" }[data.conn3x_host.facts[each.key].os_family]\n", `  - "data/nodes/{certname}.yaml"` + "\n", `  - "site-modules/ntp/data/{facts_os_family}.yaml"` + "\n"} {
 		if !strings.Contains(h, s) {
 			t.Errorf("hierarchy.yaml lacks %q:\n%s", s, h)
 		}

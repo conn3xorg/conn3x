@@ -39,19 +39,56 @@ const GlobalLayer = "Hiera's global layer, /etc/puppetlabs/puppet/hiera.yaml on 
 // certname is the placeholder trusted.certname becomes.
 const certname = "certname"
 
-// factVars maps the facts a hierarchy may name to the hostdata
-// placeholders they become, each filled at plan time from the conn3x_host
-// data source, in Puppet's spelling (#541, question 6). A fact not here
-// leaves its level for review; emptying this map leaves every fact level
-// for review, for a -facts that fills them at convert time instead.
-var factVars = map[string]string{
-	"os.family":          "os_family",
-	"os.name":            "os_id",
-	"os.release.full":    "os_version",
-	"os.distro.codename": "os_codename",
-	"os.architecture":    "arch",
-	"processors.count":   "cpus",
-	"networking.ip":      "ipv4",
+// hostFacts is the host's conn3x_host data source, as the expressions in
+// factVars read it; hierarchy.yaml says to change it to the user's own.
+const hostFacts = "data.conn3x_host.facts[each.key]"
+
+// factVars maps the facts a hierarchy may name to an HCL expression that
+// gives, from the host's conn3x_host facts, the value Puppet gives the fact,
+// in Puppet's spelling (#541, question 6), with H for hostFacts. Each fact becomes the hostdata
+// placeholder factVar names. conn3x_host spells its facts its own way, such
+// as redhat and rocky, so each expression maps them through an object whose
+// keys are the hosts it's right for: any other host fails at plan time,
+// since an object has no attribute for its key, rather than fill a wrong
+// path. The spellings are Facter's, from OpenVox facter's lib/facter/facts:
+//   - os.family is RedHat on its Rhel hierarchy, which Rocky Linux,
+//     AlmaLinux, RHEL and Fedora join by ID or ID_LIKE, and Debian on Debian
+//     and Ubuntu.
+//   - os.name is os-release NAME's first word, both words joined for Red Hat.
+//   - os.release.full is /etc/debian_version on Debian, such as 13.1, where
+//     VERSION_ID is 13, so Debian fails; it's VERSION_ID on Ubuntu, and on
+//     the Red Hat family /etc/redhat-release's version, which the same
+//     release macro as VERSION_ID writes.
+//   - os.distro.codename is VERSION_CODENAME on Debian and Ubuntu, but the
+//     name in brackets in /etc/redhat-release on the Red Hat family, where
+//     os_codename is empty, so the Red Hat family fails.
+//   - os.architecture is uname -m, but amd64 for x86_64 on Debian and Ubuntu,
+//     i386 for i686, and x64 on Windows; i686 and Windows fail.
+//
+// A derivative Conn3x reads into a family by ID_LIKE that Facter doesn't can
+// differ. A fact not here leaves its level for review.
+var factVars = withHost(map[string]string{
+	"os.family":          `{ redhat = "RedHat", debian = "Debian" }[H.os_family]`,
+	"os.name":            `{ almalinux = "AlmaLinux", debian = "Debian", fedora = "Fedora", rhel = "RedHat", rocky = "Rocky", ubuntu = "Ubuntu" }[H.os_id]`,
+	"os.release.full":    `{ almalinux = H.os_version, fedora = H.os_version, rhel = H.os_version, rocky = H.os_version, ubuntu = H.os_version }[H.os_id]`,
+	"os.distro.codename": `{ debian = H.os_codename, ubuntu = H.os_codename }[H.os_id]`,
+	"os.architecture":    `{ debian = { x86_64 = "amd64", aarch64 = "aarch64" }, redhat = { x86_64 = "x86_64", aarch64 = "aarch64" } }[H.os_family][H.arch]`,
+	"processors.count":   "tostring(H.cpus)",
+	"networking.ip":      "H.ipv4",
+})
+
+// withHost writes hostFacts for H in each expression.
+func withHost(m map[string]string) map[string]string {
+	for k, v := range m {
+		m[k] = strings.ReplaceAll(v, "H.", hostFacts+".")
+	}
+	return m
+}
+
+// factVar is the placeholder fact becomes: {facts_os_family} for
+// os.family, a name apart from conn3x_host's own os_family.
+func factVar(fact string) string {
+	return "facts_" + strings.ReplaceAll(fact, ".", "_")
 }
 
 // interp is a Hiera interpolation, %{...}.
@@ -131,7 +168,7 @@ func (h *hiera) hierarchy() []byte {
 	var b bytes.Buffer
 	b.WriteString("# Hiera's environment and module layers, converted by conn3x convert puppet -hiera.\n# " + HieraPlainText + "\n")
 	if len(h.vars) > 0 {
-		b.WriteString("# Pass these to provider::conn3x::hostdata:\n")
+		b.WriteString("# Pass these to provider::conn3x::hostdata as vars, with " + hostFacts + " changed to the host's conn3x_host data source:\n")
 		for _, k := range slices.Sorted(maps.Keys(h.vars)) {
 			fmt.Fprintf(&b, "#   %s: %s\n", k, h.vars[k])
 		}
@@ -359,11 +396,11 @@ func placeholders(p string) (string, map[string]string, string) {
 		name := strings.TrimPrefix(strings.TrimSpace(interp.FindStringSubmatch(m)[1]), "::")
 		switch fact, isFact := strings.CutPrefix(name, "facts."); {
 		case name == "trusted.certname":
-			vars[certname] = "the node's certname, %{trusted.certname}"
+			vars[certname] = "each.key, or what else gives the node's certname, %{trusted.certname}"
 			return "{" + certname + "}"
 		case isFact && factVars[fact] != "":
-			vars[factVars[fact]] = fmt.Sprintf("the fact %s, as Puppet spells it", fact)
-			return "{" + factVars[fact] + "}"
+			vars[factVar(fact)] = factVars[fact]
+			return "{" + factVar(fact) + "}"
 		case why == "":
 			why = fmt.Sprintf("which interpolates %s, a value the converter can't fill; it fills %%{trusted.certname} and the facts %s", m, strings.Join(slices.Sorted(maps.Keys(factVars)), ", "))
 		}
