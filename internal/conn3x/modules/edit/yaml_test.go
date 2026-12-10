@@ -6,11 +6,12 @@ package edit
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestApplyYAMLValue(t *testing.T) {
 	doc := "# k3s\nwrite-kubeconfig-mode: \"0644\"\ntls-san:\n  - old.example.com  # the API name\n  - 10.0.0.1\nserver:\n  port: 8080   # keep me\n  tls: false\n\n# the end\nlabels: {app: web, tier: 'front'}\n"
-	one, two, neg := 1, 5, -1
+	zero, one, two, neg := 0, 1, 5, -1
 	for _, c := range []struct {
 		name string
 		in   string
@@ -111,6 +112,27 @@ func TestApplyYAMLValue(t *testing.T) {
 		{"drop after an anchored quoted item with a comma", "a: {k: [ &x 'p, ' ] , d: { 'q': r }}\n", YAMLValue{Path: "a.d", State: Absent}, "a: {k: [ &x 'p, ' ]}\n"},
 		{"replace a tagged flow list, comments after kept", "a: [!!str 'p #q']\n\n# keep me\n", YAMLValue{Path: "a", Value: "[2]"}, "a: [2]\n\n# keep me\n"},
 		{"a comment yaml.v3 drops is no reason to refuse", "l:\n  - x\n  # c\n# d\n\n  - {k: 1}\n", YAMLValue{Path: "l[1]", Value: "false"}, "l:\n  - x\n  # c\n# d\n\n  - false\n"},
+		{"drop before a list dash alone", "users:\n- name: a\n  password: x\n-\n  name: b\n", YAMLValue{Path: "users[0].password", State: Absent}, "users:\n- name: a\n-\n  name: b\n"},
+		{"drop before a list dash and a comment", "users:\n- name: a\n  password: x\n- # c\n  name: b\n", YAMLValue{Path: "users[0].password", State: Absent}, "users:\n- name: a\n- # c\n  name: b\n"},
+		{"drop before a comment and a list dash alone", "users:\n- name: a\n  password: x\n# above\n-\n  name: b\n", YAMLValue{Path: "users[0].password", State: Absent}, "users:\n- name: a\n# above\n-\n  name: b\n"},
+		{"drop before a nested list dash alone", "x:\n  users:\n  - name: a\n    password: x\n  -\n    name: b\n", YAMLValue{Path: "x.users[0].password", State: Absent}, "x:\n  users:\n  - name: a\n  -\n    name: b\n"},
+		{"a deeper comment after the value stays", "a: 1\nb: 2\n  # deeper\n", YAMLValue{Path: "b", State: Absent}, "a: 1\n  # deeper\n"},
+		{"comments after the only key stay", "x:\n  b: 2\n     # d1\n# col0\n    # d2\n", YAMLValue{Path: "x.b", State: Absent}, "x:\n  {}\n     # d1\n# col0\n    # d2\n"},
+		{"a block scalar's # lines go with it", "a: |\n  x\n  # in the text\nb: 1\n", YAMLValue{Path: "a", State: Absent}, "b: 1\n"},
+		{"drop a verbatim tag with a comma", "a: !<tag:yaml.org,2002:str> 'x'\nb: 1\n", YAMLValue{Path: "a", State: Absent}, "b: 1\n"},
+		{"drop a verbatim tag in a flow list", "a: [!<tag:yaml.org,2002:str> 'x']\nb: 1\n", YAMLValue{Path: "a", State: Absent}, "b: 1\n"},
+		{"drop compact JSON with a bracket in a string", "a: {\"k\":\"v]\"}\nb: 1\n", YAMLValue{Path: "a", State: Absent}, "b: 1\n"},
+		{"drop before a %TAG directive", "a: 1\nb: 2\n...\n%TAG ! tag:example.com,2000:\n---\nc: 1\n", YAMLValue{Path: "b", State: Absent, Document: &zero}, "a: 1\n...\n%TAG ! tag:example.com,2000:\n---\nc: 1\n"},
+		{"drop a >+ scalar before a comment", "a: >+\n  x\n\n# c\n\nb: 1\n", YAMLValue{Path: "a", State: Absent}, "\n# c\n\nb: 1\n"},
+		{"drop compact JSON, a comment after kept", "a: {\"k\":\"x,\"}\n# \"note\" ]\nb: 1\n", YAMLValue{Path: "a", State: Absent}, "# \"note\" ]\nb: 1\n"},
+		{"replace compact JSON, a comment after kept", "a: {\"k\":\"x,\"}\n# \"note\" ]\nb: 1\n", YAMLValue{Path: "a", Value: "5"}, "a: 5\n# \"note\" ]\nb: 1\n"},
+		{"drop a merge-hidden |2 scalar with # lines", "DROPME:\n  x: override\n  <<:\n    x: |2\n         v\n      #SECRET\nnext: 1\n", YAMLValue{Path: "DROPME", State: Absent}, "next: 1\n"},
+		{"drop a merge-hidden tagged |+ scalar on its own line", "top:\n  DROPME:\n    x: o\n    <<:\n      x: !!str\n        |+ \n       #T11t\n       ...\n         #C25c\n", YAMLValue{Path: "top.DROPME", State: Absent}, "top:\n  {}\n"},
+		{"drop a |2 scalar whose first line is deeper", "m:\n  a: 1\n  q: |2\n      x\n    #text\nz: 1\n", YAMLValue{Path: "m.q", State: Absent}, "m:\n  a: 1\nz: 1\n"},
+		{"drop a block scalar after a tag on its own line", "m:\n  q: !!str\n      |\n    #text\nz: 1\n", YAMLValue{Path: "m.q", State: Absent}, "m:\n  {}\nz: 1\n"},
+		{"add after a block scalar after a tag on its own line", "m:\n  q: !!str\n      |\n    #text\nz: 1\n", YAMLValue{Path: "m.new", Value: "1"}, "m:\n  q: !!str\n      |\n    #text\n  new: 1\nz: 1\n"},
+		{"drop an empty block scalar before a sibling", "l:\n- q: |\n  next: 1\n", YAMLValue{Path: "l[0].q", State: Absent}, "l:\n- next: 1\n"},
+		{"drop an empty block scalar, the comment after kept", "l:\n- q: |\n  # c\n- b\n", YAMLValue{Path: "l[0].q", State: Absent}, "l:\n- {}\n  # c\n- b\n"},
 		{"a document that isn't there, absent", "a: 1\n", YAMLValue{Path: "a", State: Absent, Document: &two}, "a: 1\n"},
 	} {
 		got, err := ApplyYAMLValue(c.in, c.c)
@@ -173,6 +195,29 @@ func TestYAMLValueLeftovers(t *testing.T) {
 		e.docs, _ = yamlDocs(in)
 		if err := e.leftovers(1); (err == nil) != ok {
 			t.Errorf("%q: %v", in, err)
+		}
+	}
+}
+
+// The check on the lines a drop leaves reads the file once, not once a
+// line: 10,000 comments took minutes when it read it per line.
+func TestYAMLValueManyCommentsAfterADrop(t *testing.T) {
+	in := "a:\n  b: 1\n  c: 2\n" + strings.Repeat("# a comment line\n", 10000) + "d: 1\n"
+	start := time.Now()
+	got, err := ApplyYAMLValue(in, YAMLValue{Path: "a.c", State: Absent})
+	if err != nil || got != strings.Replace(in, "  c: 2\n", "", 1) {
+		t.Fatalf("got %d bytes, %v", len(got), err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+func BenchmarkYAMLValueDropBeforeComments(b *testing.B) {
+	in := "a:\n  b: 1\n  c: 2\n" + strings.Repeat("# a comment line\n", 10000) + "d: 1\n"
+	for b.Loop() {
+		if _, err := ApplyYAMLValue(in, YAMLValue{Path: "a.c", State: Absent}); err != nil {
+			b.Fatal(err)
 		}
 	}
 }
