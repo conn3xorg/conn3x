@@ -91,6 +91,14 @@ func TestApplyYAMLValue(t *testing.T) {
 		{"a ? in a flow list is quoted", "a: [1]\n", YAMLValue{Path: "a", Value: `["?x"]`}, "a: [\"?x\"]\n"},
 		{"drop a quoted value running on to lines starting #", "b: 2\na: \"x\n#y\n# z\"\n", YAMLValue{Path: "a", State: Absent}, "b: 2\n"},
 		{"add after a quoted value running on to lines starting #", "a: \"x\n#y\"\n", YAMLValue{Path: "b", Value: "2"}, "a: \"x\n#y\"\nb: 2\n"},
+		{"drop a tagged quoted value running on", "a: !!str \"x\n#y\"\nb: 2\n", YAMLValue{Path: "a", State: Absent}, "b: 2\n"},
+		{"drop a ! quoted value running on", "a: ! 'x\n#y\n# z'\nb: 2\n", YAMLValue{Path: "a", State: Absent}, "b: 2\n"},
+		{"drop a mapping whose last value runs on", "a:\n  b: \"x\n#y\"\nc: 1\n", YAMLValue{Path: "a", State: Absent}, "c: 1\n"},
+		{"drop a list whose last element runs on", "a:\n  - \"x\n#y\"\nc: 1\n", YAMLValue{Path: "a", State: Absent}, "c: 1\n"},
+		{"drop a password running on", "a:\n  b: 'pass\n#word'\nc: 1\n", YAMLValue{Path: "a", State: Absent}, "c: 1\n"},
+		{"drop a nested tagged value running on", "x:\n  a: !!str \"x\n#y\"\n  b: 1\nc: 2\n", YAMLValue{Path: "x.a", State: Absent}, "x:\n  b: 1\nc: 2\n"},
+		{"drop a custom-tagged value running on, no newline at the end", "a: !t \"x\n#y\"", YAMLValue{Path: "a", State: Absent}, "{}"},
+		{"a byte order mark alone", "\ufeff", YAMLValue{Path: "a", Value: "1"}, "\ufeffa: 1\n"},
 		{"a document that isn't there, absent", "a: 1\n", YAMLValue{Path: "a", State: Absent, Document: &two}, "a: 1\n"},
 	} {
 		got, err := ApplyYAMLValue(c.in, c.c)
@@ -137,5 +145,17 @@ func TestApplyYAMLValue(t *testing.T) {
 		if got, err := ApplyYAMLValue(in.in, in.c); err == nil {
 			t.Errorf("%s passed: %q", name, got)
 		}
+	}
+}
+
+// A value's text left behind as a comment changes no data, but the last
+// check still refuses it.
+func TestYAMLValueRefusesALeftoverComment(t *testing.T) {
+	c := YAMLValue{Path: "a", State: Absent}
+	if err := c.changesOnlyItsValue("b: 2\na: 'pass\n#word'\n", "b: 2\n#word'\n"); err == nil || !strings.Contains(err.Error(), "#word") {
+		t.Errorf("a leftover comment passed: %v", err)
+	}
+	if err := c.changesOnlyItsValue("# keep\nb: 2\na: 1\n", "# keep\nb: 2\n"); err != nil {
+		t.Errorf("a comment that was there already: %v", err)
 	}
 }

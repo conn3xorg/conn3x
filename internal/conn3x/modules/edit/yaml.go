@@ -133,6 +133,14 @@ func (e *yamlEditor) offset(n *yaml.Node) int {
 	return i
 }
 
+// lineStart is where line i starts, or the end past the last line.
+func (e *yamlEditor) lineStart(i int) int {
+	if i >= len(e.starts) {
+		return len(e.b)
+	}
+	return e.starts[i]
+}
+
 // lineEnd is where line i's text ends, before its \r\n or \n.
 func (e *yamlEditor) lineEnd(i int) int {
 	if i >= len(e.lines) {
@@ -169,7 +177,7 @@ func (c YAMLValue) apply(content string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if content != "" && !strings.HasSuffix(content, "\n") {
+		if content != "" && content != "\ufeff" && !strings.HasSuffix(content, "\n") {
 			content += e.nl
 		}
 		return content + text + e.nl, nil
@@ -240,6 +248,9 @@ func (c YAMLValue) apply(content string) (string, error) {
 				return content, nil
 			}
 			return e.insert(cur, steps, n)
+		}
+		if before := strings.TrimRight(e.b[e.lineStart(cur.Content[found].Line-1):e.offset(cur.Content[found])], " \t"); strings.HasSuffix(before, "?") {
+			return "", fmt.Errorf("key %q: %q is written as an explicit ? key, which Conn3x leaves alone", c.Path, st.key)
 		}
 		if last {
 			if c.State == Absent {
@@ -460,7 +471,13 @@ func (e *yamlEditor) end(n *yaml.Node, start int, flow bool) (int, error) {
 		i = len(b)
 	}
 	var got, want any
-	if yaml.Unmarshal([]byte(b[start:i]), &got) != nil || n.Decode(&want) != nil || !sameData(got, want) {
+	if n.Kind == yaml.ScalarNode && n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
+		// A quoted scalar's text is its value, whatever tag is before it.
+		want = n.Value
+	} else if n.Decode(&want) != nil {
+		want = errors.New("undecodable")
+	}
+	if yaml.Unmarshal([]byte(b[start:i]), &got) != nil || !sameData(got, want) {
 		return 0, fmt.Errorf("key %q: the value spans lines, or is written in a way Conn3x can't find the end of; Conn3x replaces a value written on one line", e.c.Path)
 	}
 	return i, nil
@@ -493,10 +510,24 @@ func (e *yamlEditor) blockEnd(line, indent int) int {
 // so where it ends is read from the value itself.
 func (e *yamlEditor) pairEnd(k, v *yaml.Node) int {
 	last := e.blockEnd(k.Line-1, k.Column-1)
+	// A block value ends where its last leaf does.
+	for (v.Kind == yaml.MappingNode || v.Kind == yaml.SequenceNode) && v.Style&yaml.FlowStyle == 0 && len(v.Content) > 0 {
+		v = v.Content[len(v.Content)-1]
+	}
 	if v.Kind == yaml.ScalarNode && v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) == 0 || v.Kind != yaml.ScalarNode && v.Style&yaml.FlowStyle == 0 {
 		return last
 	}
-	if end, err := e.end(v, e.offset(v), false); err == nil {
+	start := e.offset(v)
+	if start < len(e.b) && e.b[start] == '!' {
+		// The node starts at its tag, even a bare !; the value is after it.
+		for start < len(e.b) && strings.IndexByte(" \t\r\n", e.b[start]) < 0 {
+			start++
+		}
+		for start < len(e.b) && (e.b[start] == ' ' || e.b[start] == '\t') {
+			start++
+		}
+	}
+	if end, err := e.end(v, start, false); err == nil {
 		if l := strings.Count(e.b[:end], "\n"); l > last {
 			return e.blockEnd(l, k.Column-1)
 		}
@@ -727,7 +758,49 @@ func (c YAMLValue) changesOnlyItsValue(content, out string) error {
 	if !sameData(before, after) {
 		return errors.New("other values would change too")
 	}
+	// Text of a value left behind as a comment changes no data, so the
+	// comments are counted too: none may be new.
+	had := map[string]int{}
+	for _, l := range commentLines(content) {
+		had[l]++
+	}
+	for _, l := range commentLines(out) {
+		if had[l]--; had[l] < 0 {
+			return fmt.Errorf("the comment %q would be new", l)
+		}
+	}
 	return nil
+}
+
+// commentLines are the lines of every comment yaml.v3 reads in content.
+func commentLines(content string) []string {
+	docs, _ := yamlDocs(content)
+	var out []string
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		for _, c := range []string{n.HeadComment, n.LineComment, n.FootComment} {
+			for _, l := range strings.Split(c, "\n") {
+				if l = strings.TrimSpace(l); l != "" {
+					out = append(out, l)
+				}
+			}
+		}
+		for _, c := range n.Content {
+			walk(c)
+		}
+	}
+	for _, d := range docs {
+		walk(d)
+	}
+	if len(docs) == 0 {
+		// No document holds them: every line is blank or a comment.
+		for _, l := range strings.Split(content, "\n") {
+			if l = strings.TrimSpace(l); strings.HasPrefix(l, "#") {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
 }
 
 func decodeDocs(content string) ([]any, error) {

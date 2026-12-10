@@ -68,9 +68,10 @@ step "no_debug" {
 - replacing a value written across lines: a block scalar (`|` or `>`), a list or mapping in block style, or a plain string folded over two lines. Set what's in a block list or mapping one key or element at a time;
 - a value with an explicit tag, such as `!!str 5`;
 - a key that isn't a string, such as `1:`, in a mapping on the way;
+- a key written as an explicit `? key`;
 - a file that breaks lines with anything but `\n` or `\r\n`: a lone `\r`, U+0085, U+2028 or U+2029.
 
-As a last check, Conn3x reads the edited file back before writing it. If anything but this one value would read differently, it stops and writes nothing.
+As a last check, Conn3x reads the edited file back before writing it. If anything but this one value would read differently, or a comment would appear that wasn't there, it stops and writes nothing.
 
 **The file.** It's read and written as [`line`](line.md) reads and writes, with the file's owner and mode kept, and it must be valid YAML before Conn3x touches it, so a tab in the indentation is an error. A file with Windows line endings keeps them, and a byte order mark stays. Numbers with an exponent are written as `1.0e+5`, and a plain `=` or `<<` string is quoted, so YAML 1.1 readers such as PyYAML read the file as YAML 1.2 readers do. Every plan reads the file again, so a value changed by hand shows the step out of sync, and the next apply puts it back.
 
