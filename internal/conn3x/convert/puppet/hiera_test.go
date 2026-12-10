@@ -295,6 +295,8 @@ func TestHieraReview(t *testing.T) {
 		"convert_to":        {map[string]string{"hiera.yaml": "version: 5\n", "data/common.yaml": "lookup_options:\n  a:\n    convert_to: Sensitive\na: x\n"}, "lookup_options for a: sets convert_to", "data/common.yaml"},
 		"knockout":          {map[string]string{"hiera.yaml": "version: 5\n", "data/common.yaml": "lookup_options:\n  a:\n    merge:\n      strategy: deep\n      knockout_prefix: --\na: {}\n"}, "lookup_options for a: sets the merge option knockout_prefix", "data/common.yaml"},
 		"outside":           {map[string]string{"hiera.yaml": "version: 5\ndefaults:\n  datadir: ../x\n"}, `level "Common": has its data in ../x, outside the control repo`, ""},
+		"glob merge":        {map[string]string{"hiera.yaml": "version: 5\nhierarchy:\n  - name: n\n    path: common.yaml\n    glob: {<<: {{}: 1}, 0: x}\n"}, `level "n": names its files with glob`, ""},
+		"uri merge":         {map[string]string{"hiera.yaml": "version: 5\ndefaults: {datadir: data, uri: {<<: {[k]: 1}, 0: x}}\nhierarchy:\n  - {name: n, path: common.yaml}\n", "data/common.yaml": "a: 1\n"}, "", "data/common.yaml"},
 		"modulepath":        {map[string]string{"environment.conf": "modulepath = /opt/mods:site\n", "hiera.yaml": "version: 5\n"}, "modulepath: lists /opt/mods, which isn't a directory in the control repo", ""},
 	} {
 		t.Run(name, func(t *testing.T) {

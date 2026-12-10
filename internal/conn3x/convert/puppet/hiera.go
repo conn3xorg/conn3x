@@ -107,18 +107,20 @@ type hiera struct {
 
 // level is one level of a hiera.yaml hierarchy.
 type level struct {
-	Name        string   `yaml:"name"`
-	Path        string   `yaml:"path"`
-	Paths       []string `yaml:"paths"`
-	Datadir     string   `yaml:"datadir"`
-	DataHash    string   `yaml:"data_hash"`
-	LookupKey   string   `yaml:"lookup_key"`
-	DataDig     string   `yaml:"data_dig"`
-	Glob        any      `yaml:"glob"`
-	Globs       any      `yaml:"globs"`
-	URI         any      `yaml:"uri"`
-	URIs        any      `yaml:"uris"`
-	MappedPaths any      `yaml:"mapped_paths"`
+	Name      string   `yaml:"name"`
+	Path      string   `yaml:"path"`
+	Paths     []string `yaml:"paths"`
+	Datadir   string   `yaml:"datadir"`
+	DataHash  string   `yaml:"data_hash"`
+	LookupKey string   `yaml:"lookup_key"`
+	DataDig   string   `yaml:"data_dig"`
+	// Only whether these are set matters. A yaml.Node holds them unread:
+	// yaml.v3 panics decoding into any a merge of a list or mapping key.
+	Glob        yaml.Node `yaml:"glob"`
+	Globs       yaml.Node `yaml:"globs"`
+	URI         yaml.Node `yaml:"uri"`
+	URIs        yaml.Node `yaml:"uris"`
+	MappedPaths yaml.Node `yaml:"mapped_paths"`
 }
 
 // ConvertHiera reads the Hiera 5 data of the control repo, an environment
@@ -330,11 +332,11 @@ func (h *hiera) level(base, mod string, defaults, l level) string {
 		paths = []string{l.Path}
 	}
 	switch {
-	case l.Glob != nil || l.Globs != nil:
+	case l.Glob.Kind != 0 || l.Globs.Kind != 0:
 		return "names its files with glob, which host data doesn't match"
-	case l.URI != nil || l.URIs != nil:
+	case l.URI.Kind != 0 || l.URIs.Kind != 0:
 		return "names a uri, which isn't a data file"
-	case l.MappedPaths != nil:
+	case l.MappedPaths.Kind != 0:
 		return "names its files with mapped_paths, which the converter doesn't convert yet"
 	case len(paths) == 0:
 		return "names no path"
