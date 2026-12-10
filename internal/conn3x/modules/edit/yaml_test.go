@@ -126,6 +126,13 @@ func TestApplyYAMLValue(t *testing.T) {
 		{"drop a >+ scalar before a comment", "a: >+\n  x\n\n# c\n\nb: 1\n", YAMLValue{Path: "a", State: Absent}, "\n# c\n\nb: 1\n"},
 		{"drop compact JSON, a comment after kept", "a: {\"k\":\"x,\"}\n# \"note\" ]\nb: 1\n", YAMLValue{Path: "a", State: Absent}, "# \"note\" ]\nb: 1\n"},
 		{"replace compact JSON, a comment after kept", "a: {\"k\":\"x,\"}\n# \"note\" ]\nb: 1\n", YAMLValue{Path: "a", Value: "5"}, "a: 5\n# \"note\" ]\nb: 1\n"},
+		{"drop a merge-hidden |2 scalar with # lines", "DROPME:\n  x: override\n  <<:\n    x: |2\n         v\n      #SECRET\nnext: 1\n", YAMLValue{Path: "DROPME", State: Absent}, "next: 1\n"},
+		{"drop a merge-hidden tagged |+ scalar on its own line", "top:\n  DROPME:\n    x: o\n    <<:\n      x: !!str\n        |+ \n       #T11t\n       ...\n         #C25c\n", YAMLValue{Path: "top.DROPME", State: Absent}, "top:\n  {}\n"},
+		{"drop a |2 scalar whose first line is deeper", "m:\n  a: 1\n  q: |2\n      x\n    #text\nz: 1\n", YAMLValue{Path: "m.q", State: Absent}, "m:\n  a: 1\nz: 1\n"},
+		{"drop a block scalar after a tag on its own line", "m:\n  q: !!str\n      |\n    #text\nz: 1\n", YAMLValue{Path: "m.q", State: Absent}, "m:\n  {}\nz: 1\n"},
+		{"add after a block scalar after a tag on its own line", "m:\n  q: !!str\n      |\n    #text\nz: 1\n", YAMLValue{Path: "m.new", Value: "1"}, "m:\n  q: !!str\n      |\n    #text\n  new: 1\nz: 1\n"},
+		{"drop an empty block scalar before a sibling", "l:\n- q: |\n  next: 1\n", YAMLValue{Path: "l[0].q", State: Absent}, "l:\n- next: 1\n"},
+		{"drop an empty block scalar, the comment after kept", "l:\n- q: |\n  # c\n- b\n", YAMLValue{Path: "l[0].q", State: Absent}, "l:\n- {}\n  # c\n- b\n"},
 		{"a document that isn't there, absent", "a: 1\n", YAMLValue{Path: "a", State: Absent, Document: &two}, "a: 1\n"},
 	} {
 		got, err := ApplyYAMLValue(c.in, c.c)

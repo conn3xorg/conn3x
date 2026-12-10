@@ -629,7 +629,7 @@ func (e *yamlEditor) pairEnd(k, v *yaml.Node) (int, error) {
 		if n.Kind == yaml.ScalarNode && n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
 			// A block scalar's lines may start with #: it runs on while
 			// lines are blank or indented as deep as its first.
-			if l := e.blockScalarEnd(n.Line - 1); l > last {
+			if l := e.blockScalarEnd(n); l > last {
 				last = e.blockEnd(l, k.Column-1)
 			}
 			return nil
@@ -652,29 +652,49 @@ func (e *yamlEditor) lineOf(off int) int {
 	return sort.Search(len(e.starts), func(i int) bool { return e.starts[i] > off }) - 1
 }
 
-// blockScalarEnd is the last non-blank line of the block scalar whose
-// | or > is on line h.
-func (e *yamlEditor) blockScalarEnd(h int) int {
-	indent := func(i int) (int, bool) {
-		t := strings.TrimSuffix(e.lines[i], "\r")
-		s := strings.TrimLeft(t, " ")
-		return len(t) - len(s), s == ""
+// blockScalarEnd is the last non-blank line of block scalar n. Its | or
+// > may sit lines after its tag, and with an indentation digit its
+// first line may be deeper than the rest, so the indentation is read
+// from how the first line of text came out in the value.
+func (e *yamlEditor) blockScalarEnd(n *yaml.Node) int {
+	h := e.lineOf(skipProps(e.b, e.offset(n)))
+	lead := -1
+	for _, l := range strings.Split(n.Value, "\n") {
+		if t := strings.TrimLeft(l, " "); t != "" {
+			lead = len(l) - len(t)
+			break
+		}
 	}
-	head, _ := indent(h)
+	if lead < 0 {
+		return h
+	}
 	last, ci := h, -1
 	for i := h + 1; i < len(e.lines); i++ {
-		ind, blank := indent(i)
+		t := strings.TrimSuffix(e.lines[i], "\r")
+		ind := len(t) - len(strings.TrimLeft(t, " "))
 		switch {
-		case blank:
-		case ci < 0 && ind > head:
-			ci, last = ind, i
-		case ci >= 0 && ind >= ci:
+		case ind == len(t):
+		case ci < 0:
+			ci, last = ind-lead, i
+		case ind >= ci:
 			last = i
 		default:
 			return last
 		}
 	}
 	return last
+}
+
+func sameNodes(a, b []*yaml.Node) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Kind != b[i].Kind || a[i].Tag != b[i].Tag || a[i].Value != b[i].Value || !sameNodes(a[i].Content, b[i].Content) {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *yamlEditor) leftoverErr() error {
@@ -720,10 +740,6 @@ func (e *yamlEditor) leftovers(last int) error {
 	if len(comments) == 0 {
 		return nil
 	}
-	want, err := decodeDocs(e.b)
-	if err != nil {
-		return err
-	}
 	var sb strings.Builder
 	from := 0
 	for _, i := range comments {
@@ -732,7 +748,7 @@ func (e *yamlEditor) leftovers(last int) error {
 		from = e.lineEnd(i)
 	}
 	sb.WriteString(e.b[from:])
-	if got, err := decodeDocs(sb.String()); err != nil || !sameData(got, want) {
+	if got, err := yamlDocs(sb.String()); err != nil || !sameNodes(got, e.docs) {
 		return e.leftoverErr()
 	}
 	return nil
