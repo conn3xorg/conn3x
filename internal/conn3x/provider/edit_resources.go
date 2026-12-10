@@ -248,7 +248,7 @@ func jsonValueFrom(v cty.Value) edit.JSONValue {
 
 var yamlValueKind = editKind{
 	name: "yaml_value",
-	desc: "One value in a YAML file, which should or should not be there. The rest of the file stays as it was, byte for byte, comments included.",
+	desc: "Experimental. One value in a YAML file, which should or should not be there. The rest of the file stays as it was, byte for byte, comments included.",
 	attrs: map[string]*configschema.Attribute{
 		"key":      {Type: cty.String, Required: true, Description: "Where the value is: mapping keys joined by dots, with [n] for a list element, such as server.port or tls-san[0]. Missing mappings on the way are made."},
 		"value":    {Type: cty.String, Optional: true, Description: "The value, as JSON: write it with jsonencode, such as jsonencode(8080), jsonencode(\"info\") or jsonencode([\"a\", \"b\"]). Required unless state is \"absent\". A value that's equal already, however it's written, is left alone."},
