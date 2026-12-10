@@ -1,0 +1,109 @@
+name: Circuit CI rerun
+
+# Re-runs the failed jobs of a circuit repo's CI on main when the latest run
+# went red on a flake, so a circuit's grade doesn't drop to F because a
+# mirror hiccupped and nobody pushed for three days.
+#
+# For each conn3xorg/circuit-* repo: take the newest CI run on main from a
+# push or schedule. If it ended failure, timed_out or cancelled, ended more
+# than 12 hours ago, is on attempt 1 or 2, and nothing newer is queued or
+# running, ask for its failed jobs once. A run that is still red after its
+# third attempt is a real failure and is left for a person.
+#
+# Setup (maintainers):
+#   - Environment `circuit-rerun` in this repo, deployments from main only.
+#   - Secret CIRCUIT_RERUN_TOKEN in that environment: a fine-grained PAT,
+#     resource owner conn3xorg, selected circuit-* repos, permissions
+#     Actions: Read and write, Metadata: Read-only, 90-day expiry.
+#   Repos the token can't reach are skipped, not reported.
+#
+# The log is public, so it carries counts only. Never print a repo name.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: circuit-ci-rerun
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    # A fork has none of the credentials this needs.
+    if: github.repository == 'conn3xorg/conn3x'
+    runs-on: ubuntu-24.04
+    # Its secret lives in an environment that only main can use.
+    environment: circuit-rerun
+    timeout-minutes: 15
+    steps:
+      - name: Rerun red circuit CI
+        env:
+          GH_TOKEN: ${{ secrets.CIRCUIT_RERUN_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::CIRCUIT_RERUN_TOKEN is not set in the circuit-rerun environment."
+            exit 1
+          fi
+          org=conn3xorg
+          cutoff=$(( $(date -u +%s) - 12 * 3600 ))
+          checked=0 red=0 rerun=0 skipped=0 errors=0
+
+          # Every call's stderr goes to a file we only grep: gh error text can
+          # carry the request URL, and the URL carries the repo name.
+          err=$(mktemp)
+          repos=$(gh api --paginate "orgs/$org/repos?per_page=100&type=all" \
+            --jq '.[] | select(.archived | not) | .name | select(startswith("circuit-"))' 2>"$err") || {
+            echo "::error::Could not list the org's repos."
+            exit 1
+          }
+
+          for repo in $repos; do
+            if ! runs=$(gh api "repos/$org/$repo/actions/workflows/ci.yml/runs?branch=main&per_page=20" 2>"$err"); then
+              if grep -qE 'HTTP (403|404)' "$err"; then skipped=$((skipped + 1)); else errors=$((errors + 1)); fi
+              continue
+            fi
+            checked=$((checked + 1))
+
+            # Anything newer still queued or running settles it on its own.
+            if [ "$(jq '[.workflow_runs[] | select(.status != "completed")] | length' <<<"$runs")" -gt 0 ]; then
+              continue
+            fi
+            run=$(jq -c '[.workflow_runs[] | select(.event == "push" or .event == "schedule")][0] // empty' <<<"$runs")
+            [ -n "$run" ] || continue
+
+            conclusion=$(jq -r '.conclusion' <<<"$run")
+            case "$conclusion" in
+              failure | timed_out | cancelled) ;;
+              *) continue ;;
+            esac
+            red=$((red + 1))
+
+            ended=$(date -u -d "$(jq -r '.updated_at' <<<"$run")" +%s)
+            attempt=$(jq -r '.run_attempt' <<<"$run")
+            if [ "$ended" -gt "$cutoff" ] || [ "$attempt" -ge 3 ]; then
+              continue
+            fi
+
+            id=$(jq -r '.id' <<<"$run")
+            if gh api -X POST "repos/$org/$repo/actions/runs/$id/rerun-failed-jobs" >/dev/null 2>"$err"; then
+              rerun=$((rerun + 1))
+            elif grep -qE 'HTTP (403|404)' "$err"; then
+              skipped=$((skipped + 1))
+            else
+              errors=$((errors + 1))
+            fi
+          done
+          rm -f "$err"
+
+          echo "checked=$checked red=$red rerun_requested=$rerun skipped=$skipped errors=$errors"
+          {
+            echo "| Checked | Red | Rerun requested | Skipped | Errors |"
+            echo "|---|---|---|---|---|"
+            echo "| $checked | $red | $rerun | $skipped | $errors |"
+          } >>"$GITHUB_STEP_SUMMARY"
+          if [ "$errors" -gt 0 ]; then
+            echo "::warning::$errors repos returned an unexpected API error."
+          fi
