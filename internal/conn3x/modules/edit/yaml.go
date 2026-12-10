@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -107,6 +108,12 @@ func newYAMLEditor(content string, c YAMLValue) *yamlEditor {
 		e.starts = append(e.starts, at)
 		at += len(l) + 1
 	}
+	// yaml.v3 skips a byte order mark without counting a column; so does
+	// the first line here, and the mark stays.
+	if strings.HasPrefix(content, "\ufeff") {
+		e.starts[0] += len("\ufeff")
+		e.lines[0] = e.lines[0][len("\ufeff"):]
+	}
 	return e
 }
 
@@ -132,6 +139,11 @@ func (e *yamlEditor) splice(start, end int, text string) string {
 
 func (c YAMLValue) apply(content string) (string, error) {
 	steps, _ := (JSONValue{Path: c.Path}).steps()
+	// yaml.v3 counts a lone \r, U+0085, U+2028 and U+2029 as line breaks
+	// too; Conn3x counts lines by \n, so it would edit the wrong place.
+	if strings.ContainsAny(strings.ReplaceAll(content, "\r\n", ""), "\r\u0085\u2028\u2029") {
+		return "", errors.New("the file breaks lines with a lone \\r, U+0085, U+2028 or U+2029, which Conn3x doesn't edit; only \\n and \\r\\n line endings")
+	}
 	docs, err := yamlDocs(content)
 	if err != nil {
 		return "", err
@@ -168,6 +180,7 @@ func (c YAMLValue) apply(content string) (string, error) {
 		return "", errors.New("the document is empty, so there's no mapping to set a key in")
 	}
 	cur := docs[idx].Content[0]
+	var parentKey *yaml.Node // the key whose value cur is, in a block mapping
 	for n, st := range steps {
 		if err := c.plainNode(cur); err != nil {
 			return "", err
@@ -189,16 +202,26 @@ func (c YAMLValue) apply(content string) (string, error) {
 				}
 				return e.replace(cur.Content[st.index], cur.Style&yaml.FlowStyle != 0)
 			}
-			cur = cur.Content[st.index]
+			cur, parentKey = cur.Content[st.index], nil
 			continue
+		}
+		if cur.Kind == yaml.ScalarNode && cur.Tag == "!!null" && cur.Style&yaml.TaggedStyle == 0 {
+			// server: with nothing, or ~, after it: an empty mapping to fill.
+			if c.State == Absent {
+				return content, nil
+			}
+			return e.fillNull(cur, parentKey, steps, n)
 		}
 		if cur.Kind != yaml.MappingNode {
 			return "", fmt.Errorf("key %q: %q is on something that isn't a mapping", c.Path, st.key)
 		}
 		found := -1
 		for i := 0; i < len(cur.Content); i += 2 {
-			if cur.Content[i].Value == "<<" {
+			if cur.Content[i].ShortTag() == "!!merge" {
 				return "", fmt.Errorf("key %q: the mapping holding %q merges in another with <<, so one edit could change several places; Conn3x leaves it alone", c.Path, st.key)
+			}
+			if t := cur.Content[i].ShortTag(); t != "!!str" {
+				return "", fmt.Errorf("key %q: the mapping holding %q has a key, %s, that isn't a string (%s); Conn3x leaves it alone", c.Path, st.key, cur.Content[i].Value, t)
 			}
 			if cur.Content[i].Value == st.key {
 				found = i
@@ -219,9 +242,60 @@ func (c YAMLValue) apply(content string) (string, error) {
 			}
 			return e.replace(cur.Content[found+1], cur.Style&yaml.FlowStyle != 0)
 		}
+		parentKey = nil
+		if cur.Style&yaml.FlowStyle == 0 {
+			parentKey = cur.Content[found]
+		}
 		cur = cur.Content[found+1]
 	}
 	return content, nil
+}
+
+// fillNull writes steps[n:] where the null n is: under a key in a block
+// mapping, as keys on the lines after it, indented two deeper; anywhere
+// else, as a flow mapping in the null's place.
+func (e *yamlEditor) fillNull(n, key *yaml.Node, steps []jsonStep, at int) (string, error) {
+	if err := e.c.plainNode(n); err != nil {
+		return "", err
+	}
+	start, end := e.offset(n), e.offset(n)
+	if n.Value != "" {
+		var err error
+		if end, err = e.end(n, start, key == nil); err != nil {
+			return "", err
+		}
+	}
+	if key == nil {
+		text, err := e.newKeys(steps, at, 0, true)
+		if err != nil {
+			return "", err
+		}
+		if n.Value == "" {
+			text = e.sep(start) + "{" + text + "}"
+		} else {
+			text = "{" + text + "}"
+		}
+		return e.splice(start, end, text), nil
+	}
+	indent := key.Column - 1 + 2
+	text, err := e.newKeys(steps, at, indent, false)
+	if err != nil {
+		return "", err
+	}
+	for n.Value != "" && start > 0 && (e.b[start-1] == ' ' || e.b[start-1] == '\t') {
+		start--
+	}
+	le := e.lineEnd(n.Line - 1)
+	return e.b[:start] + e.b[end:le] + e.nl + strings.Repeat(" ", indent) + text + e.b[le:], nil
+}
+
+// sep is the space a value written at offset i needs after its colon or
+// dash, unless one is there already.
+func (e *yamlEditor) sep(i int) string {
+	if i > 0 && (e.b[i-1] == ' ' || e.b[i-1] == '\t') {
+		return ""
+	}
+	return " "
 }
 
 // plainNode refuses a node that's shared with other places, where one
@@ -274,7 +348,7 @@ func (e *yamlEditor) replace(n *yaml.Node, flow bool) (string, error) {
 	start := e.offset(n)
 	if n.Kind == yaml.ScalarNode && n.Tag == "!!null" && n.Value == "" {
 		// key: with nothing after it; the node sits just past the colon.
-		return e.splice(start, start, " "+text), nil
+		return e.splice(start, start, e.sep(start)+text), nil
 	}
 	end, err := e.end(n, start, flow)
 	if err != nil {
@@ -342,7 +416,7 @@ func (e *yamlEditor) end(n *yaml.Node, start int, flow bool) (int, error) {
 						q = 0
 					}
 				}
-			case ch == '"' || ch == '\'':
+			case (ch == '"' || ch == '\'') && scalarStart(b, i):
 				q = ch
 			case ch == '#' && (b[i-1] == ' ' || b[i-1] == '\t' || b[i-1] == '\n'):
 				for i < len(b) && b[i] != '\n' {
@@ -363,7 +437,7 @@ func (e *yamlEditor) end(n *yaml.Node, start int, flow bool) (int, error) {
 		i = len(b)
 	}
 	var got, want any
-	if yaml.Unmarshal([]byte(b[start:i]), &got) != nil || n.Decode(&want) != nil || !reflect.DeepEqual(got, want) {
+	if yaml.Unmarshal([]byte(b[start:i]), &got) != nil || n.Decode(&want) != nil || !sameData(got, want) {
 		return 0, fmt.Errorf("key %q: the value spans lines, or is written in a way Conn3x can't find the end of; Conn3x replaces a value written on one line", e.c.Path)
 	}
 	return i, nil
@@ -425,8 +499,10 @@ func (e *yamlEditor) drop(m *yaml.Node, i int) (string, error) {
 		// The only key: the mapping stays, empty, as json_value leaves {}.
 		return e.splice(ks, e.lineEnd(last), "{}"), nil
 	case !ownLine && i+2 < len(m.Content):
-		// After a list dash: the next key moves up to take its place.
-		return e.splice(ks, e.offset(m.Content[i+2]), ""), nil
+		// After a list dash: the line after the key's own lines moves up
+		// beside the dash, so a comment above the next key stays.
+		t := e.lines[last+1]
+		return e.splice(ks, e.starts[last+1]+len(t)-len(strings.TrimLeft(t, " ")), ""), nil
 	case last+1 < len(e.lines):
 		return e.splice(e.starts[k.Line-1], e.starts[last+1], ""), nil
 	default:
@@ -551,7 +627,7 @@ func writeYAML(dec *json.Decoder, sb *strings.Builder, old *yaml.Node, flow bool
 			sb.WriteString(scalarText(t, flow))
 		}
 	case json.Number:
-		sb.WriteString(t.String())
+		sb.WriteString(yamlNumber(t.String()))
 	case bool:
 		sb.WriteString(strconv.FormatBool(t))
 	case nil:
@@ -562,13 +638,14 @@ func writeYAML(dec *json.Decoder, sb *strings.Builder, old *yaml.Node, flow bool
 
 // scalarText is s as one YAML scalar: plain where yaml.v3 would write it
 // plain on one line (and, in a flow collection, with nothing that ends a
-// flow scalar), otherwise double-quoted. strconv.Quote's escapes are all
+// flow scalar), otherwise double-quoted. A plain = or << is quoted too:
+// YAML 1.1 readers take them for the value and merge keys. strconv.Quote's escapes are all
 // YAML escapes too.
 func scalarText(s string, flow bool) string {
 	out, err := yaml.Marshal(s)
 	t := strings.TrimSuffix(string(out), "\n")
 	if err != nil || t == "" || strings.ContainsAny(t, "\n\r") || strings.ContainsAny(t[:1], `|>'"`) ||
-		flow && strings.ContainsAny(t, ",[]{}:#") {
+		t == "=" || t == "<<" || flow && strings.ContainsAny(t, ",[]{}:#") {
 		return strconv.Quote(s)
 	}
 	return t
@@ -608,7 +685,7 @@ func (c YAMLValue) changesOnlyItsValue(content, out string) error {
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(before, after) {
+	if !sameData(before, after) {
 		return errors.New("other values would change too")
 	}
 	return nil
@@ -684,4 +761,75 @@ func setAny(v any, steps []jsonStep, val any, drop bool) (any, error) {
 	var err error
 	x[st.key], err = setAny(x[st.key], steps[1:], val, drop)
 	return x, err
+}
+
+// sameData is reflect.DeepEqual, but with .nan equal to itself, so a NaN
+// elsewhere in the file doesn't stop every edit.
+func sameData(a, b any) bool {
+	switch x := a.(type) {
+	case float64:
+		y, ok := b.(float64)
+		return ok && (x == y || math.IsNaN(x) && math.IsNaN(y))
+	case []any:
+		y, ok := b.([]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !sameData(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for k, v := range x {
+			if w, ok := y[k]; !ok || !sameData(v, w) {
+				return false
+			}
+		}
+		return true
+	case map[any]any:
+		y, ok := b.(map[any]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for k, v := range x {
+			if w, ok := y[k]; !ok || !sameData(v, w) {
+				return false
+			}
+		}
+		return true
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+// yamlNumber is a JSON number as YAML 1.1 readers, PyYAML among them,
+// read it too: they take 1e5 for a string, and want a dot in the
+// mantissa and a sign on the exponent, 1.0e+5.
+func yamlNumber(s string) string {
+	i := strings.IndexAny(s, "eE")
+	if i < 0 {
+		return s
+	}
+	m, x := s[:i], s[i+1:]
+	if !strings.Contains(m, ".") {
+		m += ".0"
+	}
+	if x[0] != '+' && x[0] != '-' {
+		x = "+" + x
+	}
+	return m + "e" + x
+}
+
+// scalarStart says whether b[i] starts a scalar in a flow collection,
+// where a quote opens a quoted one; inside a plain scalar, as in it's,
+// it's just a character.
+func scalarStart(b string, i int) bool {
+	for i--; i >= 0 && strings.IndexByte(" \t\r\n", b[i]) >= 0; i-- {
+	}
+	return i >= 0 && strings.IndexByte("[{,:", b[i]) >= 0
 }

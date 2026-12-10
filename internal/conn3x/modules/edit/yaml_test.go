@@ -64,6 +64,22 @@ func TestApplyYAMLValue(t *testing.T) {
 		{"non-ASCII before the value", "ü: é\n", YAMLValue{Path: "ü", Value: `"ö"`}, "ü: ö\n"},
 		{"a dash list at the key's column", "a:\n- 1\n- 2\nb: 3\n", YAMLValue{Path: "a[1]", Value: "5"}, "a:\n- 1\n- 5\nb: 3\n"},
 		{"one document of several", "a: 1\n---\na: 1\n", YAMLValue{Path: "a", Value: "2", Document: &one}, "a: 1\n---\na: 2\n"},
+		{"byte order mark kept", "\ufeffa: 1\nb: 2\n", YAMLValue{Path: "a", Value: "3"}, "\ufeffa: 3\nb: 2\n"},
+		{"byte order mark kept, first key out", "\ufeffa: 1\nb: 2\n", YAMLValue{Path: "a", State: Absent}, "\ufeffb: 2\n"},
+		{"a plain = is quoted", "a: 1\n", YAMLValue{Path: "a", Value: `"="`}, "a: \"=\"\n"},
+		{"a << key is quoted", "a: 1\n", YAMLValue{Path: "<<", Value: "2"}, "a: 1\n\"<<\": 2\n"},
+		{"an exponent YAML 1.1 reads as a float", "a: 1\n", YAMLValue{Path: "a", Value: "1e5"}, "a: 1.0e+5\n"},
+		{"a negative exponent", "a: 1\n", YAMLValue{Path: "a", Value: "1.5E-7"}, "a: 1.5e-7\n"},
+		{"a NaN elsewhere", "x: .nan\na: 1\n", YAMLValue{Path: "a", Value: "2"}, "x: .nan\na: 2\n"},
+		{"fill an empty parent", "server:\nnext: 1\n", YAMLValue{Path: "server.port", Value: "80"}, "server:\n  port: 80\nnext: 1\n"},
+		{"fill a ~ parent, comment kept", "server: ~  # off\n", YAMLValue{Path: "server.tls.port", Value: "80"}, "server:  # off\n  tls:\n    port: 80\n"},
+		{"fill a null list element", "a: [~]\n", YAMLValue{Path: "a[0].k", Value: "1"}, "a: [{k: 1}]\n"},
+		{"absent under a null", "server:\n", YAMLValue{Path: "server.port", State: Absent}, "server:\n"},
+		{"drop a key under a list dash, the next key's comment kept", "l:\n- a: 1\n  # about b\n  b: 2\n", YAMLValue{Path: "l[0].a", State: Absent}, "l:\n- # about b\n  b: 2\n"},
+		{"an apostrophe in a flow plain scalar", "a: {k: it's}\nb: 1\n", YAMLValue{Path: "a", Value: `{"k": "x"}`}, "a: {k: x}\nb: 1\n"},
+		{"an empty flow value", "a: {k: }\n", YAMLValue{Path: "a.k", Value: "5"}, "a: {k: 5}\n"},
+		{"yes is a string", "enabled: yes\n", YAMLValue{Path: "enabled", Value: `"yes"`}, "enabled: yes\n"},
+		{"true replaces yes", "enabled: yes\n", YAMLValue{Path: "enabled", Value: "true"}, "enabled: true\n"},
 		{"a document that isn't there, absent", "a: 1\n", YAMLValue{Path: "a", State: Absent, Document: &two}, "a: 1\n"},
 	} {
 		got, err := ApplyYAMLValue(c.in, c.c)
@@ -101,6 +117,9 @@ func TestApplyYAMLValue(t *testing.T) {
 		"block scalar replace":  {"a: |\n  x\n", YAMLValue{Path: "a", Value: `"y"`}},
 		"multi-line plain":      {"a: one\n  two\n", YAMLValue{Path: "a", Value: `"x"`}},
 		"tagged value":          {"a: !!str 5\n", YAMLValue{Path: "a", Value: `"6"`}},
+		"lone CR line breaks":   {"a: 1\rb: 2\r", YAMLValue{Path: "b", Value: "3"}},
+		"U+2028 line break":     {"a: 1\u2028b: 2\n", YAMLValue{Path: "b", Value: "3"}},
+		"a key that's a number": {"1: a\nb: 2\n", YAMLValue{Path: "b", Value: "3"}},
 	} {
 		if got, err := ApplyYAMLValue(in.in, in.c); err == nil {
 			t.Errorf("%s passed: %q", name, got)
