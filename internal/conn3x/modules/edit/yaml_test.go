@@ -99,6 +99,18 @@ func TestApplyYAMLValue(t *testing.T) {
 		{"drop a nested tagged value running on", "x:\n  a: !!str \"x\n#y\"\n  b: 1\nc: 2\n", YAMLValue{Path: "x.a", State: Absent}, "x:\n  b: 1\nc: 2\n"},
 		{"drop a custom-tagged value running on, no newline at the end", "a: !t \"x\n#y\"", YAMLValue{Path: "a", State: Absent}, "{}"},
 		{"a byte order mark alone", "\ufeff", YAMLValue{Path: "a", Value: "1"}, "\ufeffa: 1\n"},
+		{"drop, a value running on to a line starting !", "db:\n  password: &pw 'pass\n!word'\ny: 1\n", YAMLValue{Path: "db", State: Absent}, "y: 1\n"},
+		{"drop, a tag before a line break", "db: !!str\n  'pass\n!word'\ny: 1\n", YAMLValue{Path: "db", State: Absent}, "y: 1\n"},
+		{"drop, a flow list running on", "db: [!!str 'pass]\n!word']\ny: 1\n", YAMLValue{Path: "db", State: Absent}, "y: 1\n"},
+		{"drop, an anchored value with # lines", "x:\n  a: 1\n  db:\n    password: &pw 'pass\n  #word'\n# end\n\n  z: 1\n", YAMLValue{Path: "x.db", State: Absent}, "x:\n  a: 1\n# end\n\n  z: 1\n"},
+		{"drop in a list entry, an anchored value with # lines", "users:\n- name: a\n  db:\n    password: &pw 'pass\n# word'\n  # end\n\n- [b]\n", YAMLValue{Path: "users[0].db", State: Absent}, "users:\n- name: a\n  # end\n\n- [b]\n"},
+		{"drop, a tagged quoted item with # in a flow list", "l:\n- a: [!!str 'p #q']\n  b: 2\n", YAMLValue{Path: "l[0].a", State: Absent}, "l:\n- b: 2\n"},
+		{"drop, an anchored quoted item with # in a flow list", "l:\n- a: [&x 'p #q']\n  b: 2\n", YAMLValue{Path: "l[0].a", State: Absent}, "l:\n- b: 2\n"},
+		{"drop, a tagged quoted value with # in a flow mapping", "l:\n- a: {k: !!str 'p #q'}\n  b: 2\n", YAMLValue{Path: "l[0].a", State: Absent}, "l:\n- b: 2\n"},
+		{"drop, a comment then a quoted item in a flow list", "l:\n- a: [x, # c\n  'p #q']\n  b: 2\n", YAMLValue{Path: "l[0].a", State: Absent}, "l:\n- b: 2\n"},
+		{"drop after an anchored quoted item with a comma", "a: {k: [ &x 'p, ' ] , d: { 'q': r }}\n", YAMLValue{Path: "a.d", State: Absent}, "a: {k: [ &x 'p, ' ]}\n"},
+		{"replace a tagged flow list, comments after kept", "a: [!!str 'p #q']\n\n# keep me\n", YAMLValue{Path: "a", Value: "[2]"}, "a: [2]\n\n# keep me\n"},
+		{"a comment yaml.v3 drops is no reason to refuse", "l:\n  - x\n  # c\n# d\n\n  - {k: 1}\n", YAMLValue{Path: "l[1]", Value: "false"}, "l:\n  - x\n  # c\n# d\n\n  - false\n"},
 		{"a document that isn't there, absent", "a: 1\n", YAMLValue{Path: "a", State: Absent, Document: &two}, "a: 1\n"},
 	} {
 		got, err := ApplyYAMLValue(c.in, c.c)
@@ -148,14 +160,19 @@ func TestApplyYAMLValue(t *testing.T) {
 	}
 }
 
-// A value's text left behind as a comment changes no data, but the last
-// check still refuses it.
-func TestYAMLValueRefusesALeftoverComment(t *testing.T) {
-	c := YAMLValue{Path: "a", State: Absent}
-	if err := c.changesOnlyItsValue("b: 2\na: 'pass\n#word'\n", "b: 2\n#word'\n"); err == nil || !strings.Contains(err.Error(), "#word") {
-		t.Errorf("a leftover comment passed: %v", err)
-	}
-	if err := c.changesOnlyItsValue("# keep\nb: 2\na: 1\n", "# keep\nb: 2\n"); err != nil {
-		t.Errorf("a comment that was there already: %v", err)
+// A line between a dropped pair's end and the next node must be a
+// comment: one whose removal changes data was part of a value.
+func TestYAMLValueLeftovers(t *testing.T) {
+	for in, ok := range map[string]bool{
+		"db:\n  p: 'pass\n!word'\ny: 1\n":  false,
+		"db:\n  p: 'pass\n#word'\ny: 1\n":  false,
+		"db:\n  p: 1\n# a comment\ny: 1\n": true,
+		"db:\n  p: 1\n\n---\ny: 1\n":       true,
+	} {
+		e := newYAMLEditor(in, YAMLValue{Path: "db", State: Absent})
+		e.docs, _ = yamlDocs(in)
+		if err := e.leftovers(1); (err == nil) != ok {
+			t.Errorf("%q: %v", in, err)
+		}
 	}
 }

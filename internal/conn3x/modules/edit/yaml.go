@@ -96,6 +96,7 @@ type yamlEditor struct {
 	lines  []string // without their \n; a CRLF line keeps its \r
 	starts []int
 	nl     string
+	docs   []*yaml.Node
 }
 
 func newYAMLEditor(content string, c YAMLValue) *yamlEditor {
@@ -165,6 +166,7 @@ func (c YAMLValue) apply(content string) (string, error) {
 		return "", err
 	}
 	e := newYAMLEditor(content, c)
+	e.docs = docs
 	if len(docs) == 0 {
 		if c.State == Absent {
 			return content, nil
@@ -257,7 +259,11 @@ func (c YAMLValue) apply(content string) (string, error) {
 				if err := c.plainNode(cur.Content[found+1]); err != nil {
 					return "", err
 				}
-				return e.drop(cur, found)
+				out, err := e.drop(cur, found)
+				if err == nil && out == content {
+					return "", fmt.Errorf("key %q: Conn3x found the key but couldn't take it out, so it left the file alone", c.Path)
+				}
+				return out, err
 			}
 			return e.replace(cur.Content[found+1], cur.Style&yaml.FlowStyle != 0)
 		}
@@ -398,89 +404,168 @@ func kindName(n *yaml.Node) string {
 	return "mapping"
 }
 
-// end finds where n, a scalar on one line or a flow collection, ends, and
-// checks that the text it found reads back as n.
+// end finds where n ends: a scalar on one line, a quoted scalar or a
+// flow collection, after any tag or anchor before it from start. It
+// checks that the text it found reads back as n, and nothing more.
 func (e *yamlEditor) end(n *yaml.Node, start int, flow bool) (int, error) {
 	b := e.b
-	i := start
+	s := skipProps(b, start)
+	i, ok := s, true
 	switch {
-	case n.Kind == yaml.ScalarNode && n.Style&yaml.DoubleQuotedStyle != 0:
-		for i++; i < len(b) && b[i] != '"'; i++ {
-			if b[i] == '\\' {
-				i++
-			}
-		}
-		i++
-	case n.Kind == yaml.ScalarNode && n.Style&yaml.SingleQuotedStyle != 0:
-		for i++; i < len(b); i++ {
-			if b[i] == '\'' {
-				if i+1 < len(b) && b[i+1] == '\'' {
-					i++
-					continue
-				}
-				break
-			}
-		}
-		i++
+	case n.Kind == yaml.ScalarNode && n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0:
+		i, ok = quotedEnd(b, s)
 	case n.Kind == yaml.ScalarNode:
 		for ; i < len(b) && b[i] != '\n' && b[i] != '\r'; i++ {
 			if b[i] == '#' && i > 0 && (b[i-1] == ' ' || b[i-1] == '\t') {
 				break
 			}
-			if flow && (strings.IndexByte(",]}", b[i]) >= 0 || b[i] == ':' && (i+1 == len(b) || strings.IndexByte(" \t\r\n,]}", b[i+1]) >= 0)) {
+			if flow && (strings.IndexByte(",]}", b[i]) >= 0 || b[i] == ':' && endsToken(b, i+1)) {
 				break
 			}
 		}
-		for i > start && (b[i-1] == ' ' || b[i-1] == '\t') {
+		for i > s && (b[i-1] == ' ' || b[i-1] == '\t') {
 			i--
 		}
 	default:
-		// A flow collection: to the bracket that closes it.
-		depth, q := 0, byte(0)
-		for ; i < len(b); i++ {
-			ch := b[i]
-			switch {
-			case q == '"' && ch == '\\':
-				i++
-			case q != 0:
-				if ch == q {
-					if q == '\'' && i+1 < len(b) && b[i+1] == '\'' {
-						i++
-					} else {
-						q = 0
-					}
-				}
-			case (ch == '"' || ch == '\'') && scalarStart(b, i):
-				q = ch
-			case ch == '#' && (b[i-1] == ' ' || b[i-1] == '\t' || b[i-1] == '\n'):
-				for i < len(b) && b[i] != '\n' {
-					i++
-				}
-			case ch == '[' || ch == '{':
-				depth++
-			case ch == ']' || ch == '}':
-				depth--
-			}
-			if depth == 0 {
-				i++
-				break
-			}
-		}
-	}
-	if i > len(b) {
-		i = len(b)
+		i, ok = flowEnd(b, s)
 	}
 	var got, want any
 	if n.Kind == yaml.ScalarNode && n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
 		// A quoted scalar's text is its value, whatever tag is before it.
 		want = n.Value
 	} else if n.Decode(&want) != nil {
-		want = errors.New("undecodable")
+		ok = false
 	}
-	if yaml.Unmarshal([]byte(b[start:i]), &got) != nil || !sameData(got, want) {
+	if ok {
+		got, ok = decodeOne(b[s:i])
+	}
+	if !ok || !sameData(got, want) {
 		return 0, fmt.Errorf("key %q: the value spans lines, or is written in a way Conn3x can't find the end of; Conn3x replaces a value written on one line", e.c.Path)
 	}
 	return i, nil
+}
+
+// decodeOne reads text as exactly one YAML value.
+func decodeOne(text string) (any, bool) {
+	dec := yaml.NewDecoder(strings.NewReader(text))
+	var v, more any
+	if dec.Decode(&v) != nil || dec.Decode(&more) != io.EOF {
+		return nil, false
+	}
+	return v, true
+}
+
+// endsToken says whether b[i] ends a plain token: a space, a line break,
+// a flow indicator or the end.
+func endsToken(b string, i int) bool {
+	return i >= len(b) || strings.IndexByte(" \t\r\n,[]{}", b[i]) >= 0
+}
+
+// skipProps steps over the tags, anchors, spaces, line breaks and
+// comments before a node's value from i.
+func skipProps(b string, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		case '#':
+			if i > 0 && strings.IndexByte(" \t\r\n", b[i-1]) < 0 {
+				return i
+			}
+			for i < len(b) && b[i] != '\n' {
+				i++
+			}
+		case '!', '&':
+			for i < len(b) && !endsToken(b, i) {
+				i++
+			}
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// quotedEnd is the offset just past the quoted scalar starting at b[i].
+func quotedEnd(b string, i int) (int, bool) {
+	if i >= len(b) || b[i] != '"' && b[i] != '\'' {
+		return 0, false
+	}
+	q := b[i]
+	for i++; i < len(b); i++ {
+		switch {
+		case q == '"' && b[i] == '\\':
+			i++
+		case b[i] == q && q == '\'' && i+1 < len(b) && b[i+1] == '\'':
+			i++
+		case b[i] == q:
+			return i + 1, true
+		}
+	}
+	return 0, false
+}
+
+// flowEnd is the offset just past the flow collection starting at b[i],
+// read token by token: a quote opens a quoted scalar only where a token
+// starts, and a # starts a comment only after a space.
+func flowEnd(b string, i int) (int, bool) {
+	if i >= len(b) || b[i] != '[' && b[i] != '{' {
+		return 0, false
+	}
+	depth := 0
+	for i < len(b) {
+		ch := b[i]
+		switch {
+		case strings.IndexByte(" \t\r\n,", ch) >= 0:
+			i++
+		case ch == '#':
+			for i < len(b) && b[i] != '\n' {
+				i++
+			}
+		case ch == '[' || ch == '{':
+			depth++
+			i++
+		case ch == ']' || ch == '}':
+			depth--
+			i++
+			if depth == 0 {
+				return i, true
+			}
+		case (ch == '?' || ch == ':') && endsToken(b, i+1):
+			i++
+		case ch == '!' || ch == '&' || ch == '*':
+			for i < len(b) && !endsToken(b, i) {
+				i++
+			}
+		case ch == '"' || ch == '\'':
+			j, ok := quotedEnd(b, i)
+			if !ok {
+				return 0, false
+			}
+			i = j
+		default:
+			// A plain scalar, which may run on over line breaks.
+			for i++; i < len(b); {
+				c := b[i]
+				if strings.IndexByte(",[]{}", c) >= 0 || c == ':' && endsToken(b, i+1) {
+					break
+				}
+				if strings.IndexByte(" \t\r\n", c) >= 0 {
+					j := i
+					for j < len(b) && strings.IndexByte(" \t\r\n", b[j]) >= 0 {
+						j++
+					}
+					if j == len(b) || b[j] == '#' || strings.IndexByte(",[]{}", b[j]) >= 0 || b[j] == ':' && endsToken(b, j+1) {
+						break
+					}
+					i = j
+					continue
+				}
+				i++
+			}
+		}
+	}
+	return 0, false
 }
 
 // blockEnd is the last line of the block item whose first line is line,
@@ -506,33 +591,73 @@ func (e *yamlEditor) blockEnd(line, indent int) int {
 }
 
 // pairEnd is the last line of key k and its value v in a block mapping.
-// A quoted or flow value may run on to lines indented no deeper than k,
-// so where it ends is read from the value itself.
-func (e *yamlEditor) pairEnd(k, v *yaml.Node) int {
+// A quoted scalar or a flow collection anywhere in them may run on to
+// lines indented no deeper than k, even lines starting with # or !, so
+// each one's end is read from its text; one that can't be read is an
+// error, never a guess from indentation.
+func (e *yamlEditor) pairEnd(k, v *yaml.Node) (int, error) {
 	last := e.blockEnd(k.Line-1, k.Column-1)
-	// A block value ends where its last leaf does.
-	for (v.Kind == yaml.MappingNode || v.Kind == yaml.SequenceNode) && v.Style&yaml.FlowStyle == 0 && len(v.Content) > 0 {
-		v = v.Content[len(v.Content)-1]
-	}
-	if v.Kind == yaml.ScalarNode && v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) == 0 || v.Kind != yaml.ScalarNode && v.Style&yaml.FlowStyle == 0 {
-		return last
-	}
-	start := e.offset(v)
-	if start < len(e.b) && e.b[start] == '!' {
-		// The node starts at its tag, even a bare !; the value is after it.
-		for start < len(e.b) && strings.IndexByte(" \t\r\n", e.b[start]) < 0 {
-			start++
+	var walk func(n *yaml.Node) error
+	walk = func(n *yaml.Node) error {
+		quoted := n.Kind == yaml.ScalarNode && n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0
+		if quoted || (n.Kind == yaml.MappingNode || n.Kind == yaml.SequenceNode) && n.Style&yaml.FlowStyle != 0 {
+			end, err := e.end(n, e.offset(n), false)
+			if err != nil {
+				return err
+			}
+			if l := strings.Count(e.b[:end], "\n"); l > last {
+				last = e.blockEnd(l, k.Column-1)
+			}
+			return nil
 		}
-		for start < len(e.b) && (e.b[start] == ' ' || e.b[start] == '\t') {
-			start++
+		for _, c := range n.Content {
+			if err := walk(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(k); err != nil {
+		return 0, err
+	}
+	return last, walk(v)
+}
+
+// leftovers refuses a drop whose pair ended on line last when a line
+// between it and the next node is part of a value, not a comment:
+// taking such a line out of the file must change no data.
+func (e *yamlEditor) leftovers(last int) error {
+	next := len(e.lines)
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		if l := n.Line - 1; n.Kind != yaml.DocumentNode && l > last && l < next {
+			next = l
+		}
+		for _, c := range n.Content {
+			walk(c)
 		}
 	}
-	if end, err := e.end(v, start, false); err == nil {
-		if l := strings.Count(e.b[:end], "\n"); l > last {
-			return e.blockEnd(l, k.Column-1)
+	for _, d := range e.docs {
+		walk(d)
+	}
+	var want []any
+	for i := last + 1; i < next; i++ {
+		t := strings.TrimSpace(e.lines[i])
+		if t == "" || strings.HasPrefix(t, "---") || strings.HasPrefix(t, "...") {
+			continue
+		}
+		if want == nil {
+			var err error
+			if want, err = decodeDocs(e.b); err != nil {
+				return err
+			}
+		}
+		got, err := decodeDocs(e.b[:e.starts[i]] + e.b[e.lineStart(i+1):])
+		if err != nil || !sameData(got, want) {
+			return fmt.Errorf("key %q: Conn3x can't tell where its value ends, and taking it out could leave part of it behind, so it left the file alone", e.c.Path)
 		}
 	}
-	return last
+	return nil
 }
 
 // drop takes the key at m.Content[i] out of mapping m, with its value.
@@ -562,13 +687,19 @@ func (e *yamlEditor) drop(m *yaml.Node, i int) (string, error) {
 			return e.splice(ks, to, ""), nil
 		}
 	}
-	last := e.pairEnd(k, m.Content[i+1])
+	last, err := e.pairEnd(k, m.Content[i+1])
+	if err != nil {
+		return "", err
+	}
+	if err := e.leftovers(last); err != nil {
+		return "", err
+	}
 	ownLine := strings.TrimLeft(e.b[e.starts[k.Line-1]:ks], " ") == ""
 	switch {
 	case len(m.Content) == 2:
 		// The only key: the mapping stays, empty, as json_value leaves {}.
 		return e.splice(ks, e.lineEnd(last), "{}"), nil
-	case !ownLine && i+2 < len(m.Content):
+	case !ownLine && i+2 < len(m.Content) && last+1 < len(e.lines):
 		// After a list dash: the line after the key's own lines moves up
 		// beside the dash, so a comment above the next key stays.
 		t := e.lines[last+1]
@@ -613,7 +744,11 @@ func (e *yamlEditor) insert(m *yaml.Node, steps []jsonStep, n int) (string, erro
 	if err != nil {
 		return "", err
 	}
-	at := e.lineEnd(e.pairEnd(lk, m.Content[len(m.Content)-1]))
+	last, err := e.pairEnd(lk, m.Content[len(m.Content)-1])
+	if err != nil {
+		return "", err
+	}
+	at := e.lineEnd(last)
 	return e.splice(at, at, e.nl+strings.Repeat(" ", lk.Column-1)+text), nil
 }
 
@@ -758,49 +893,7 @@ func (c YAMLValue) changesOnlyItsValue(content, out string) error {
 	if !sameData(before, after) {
 		return errors.New("other values would change too")
 	}
-	// Text of a value left behind as a comment changes no data, so the
-	// comments are counted too: none may be new.
-	had := map[string]int{}
-	for _, l := range commentLines(content) {
-		had[l]++
-	}
-	for _, l := range commentLines(out) {
-		if had[l]--; had[l] < 0 {
-			return fmt.Errorf("the comment %q would be new", l)
-		}
-	}
 	return nil
-}
-
-// commentLines are the lines of every comment yaml.v3 reads in content.
-func commentLines(content string) []string {
-	docs, _ := yamlDocs(content)
-	var out []string
-	var walk func(n *yaml.Node)
-	walk = func(n *yaml.Node) {
-		for _, c := range []string{n.HeadComment, n.LineComment, n.FootComment} {
-			for _, l := range strings.Split(c, "\n") {
-				if l = strings.TrimSpace(l); l != "" {
-					out = append(out, l)
-				}
-			}
-		}
-		for _, c := range n.Content {
-			walk(c)
-		}
-	}
-	for _, d := range docs {
-		walk(d)
-	}
-	if len(docs) == 0 {
-		// No document holds them: every line is blank or a comment.
-		for _, l := range strings.Split(content, "\n") {
-			if l = strings.TrimSpace(l); strings.HasPrefix(l, "#") {
-				out = append(out, l)
-			}
-		}
-	}
-	return out
 }
 
 func decodeDocs(content string) ([]any, error) {
@@ -935,13 +1028,4 @@ func yamlNumber(s string) string {
 		x = "+" + x
 	}
 	return m + "e" + x
-}
-
-// scalarStart says whether b[i] starts a scalar in a flow collection,
-// where a quote opens a quoted one; inside a plain scalar, as in it's,
-// it's just a character.
-func scalarStart(b string, i int) bool {
-	for i--; i >= 0 && strings.IndexByte(" \t\r\n", b[i]) >= 0; i-- {
-	}
-	return i >= 0 && strings.IndexByte("[{,:", b[i]) >= 0
 }

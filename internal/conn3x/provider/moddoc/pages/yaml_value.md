@@ -59,7 +59,7 @@ step "no_debug" {
 
 **Adding.** A missing key goes on its own line after the mapping's last key, indented as that key is, or, in a flow mapping such as `{a: 1}`, after its last value. Mappings missing on the way are made, in the style of the one they go in. A key with nothing after it, or `~` or `null`, as `server:` often is with its settings commented out, counts as an empty mapping: the new key goes on the line after it, indented two spaces deeper. That's where `yaml_value` differs from `json_value`, which stops at a `null`. Lists aren't: an index past the end of a list is an error, and so is an index into something that isn't there. A file with nothing but comments, or nothing at all, gets the key at the end, and an empty document, such as one that's only `---`, gets it where the document is, and so does a missing one with `create = true`; without it, a missing file is an error.
 
-**Taking out.** `state = "absent"` removes the key with its value and its lines, and does nothing when the key isn't there. Comments above the next key stay. A mapping left with no keys is written `{}`. In a flow mapping such as `{a: 1, b: 2}` written across lines, a comment between the key and the next one goes with the key. List elements can't be taken out.
+**Taking out.** `state = "absent"` removes the key with its value and its lines, and does nothing when the key isn't there. Comments above the next key stay. A mapping left with no keys is written `{}`. Conn3x reads where the value ends from its text, quotes and brackets included, even when a quoted string runs on to lines that start with `#`; when it can't, it refuses rather than guess from indentation. In a flow mapping such as `{a: 1, b: 2}` written across lines, a comment between the key and its neighbours goes with the key. List elements can't be taken out.
 
 **What it leaves alone.** Conn3x refuses, and changes nothing, rather than guess:
 
@@ -71,7 +71,7 @@ step "no_debug" {
 - a key written as an explicit `? key`;
 - a file that breaks lines with anything but `\n` or `\r\n`: a lone `\r`, U+0085, U+2028 or U+2029.
 
-As a last check, Conn3x reads the edited file back before writing it. If anything but this one value would read differently, or a comment would appear that wasn't there, it stops and writes nothing.
+As a last check, Conn3x reads the edited file back before writing it. If anything but this one value would read differently, it stops and writes nothing. Taking a key out, it also checks each line it leaves between the key and what follows: one that isn't a comment, whose removal would change the file's data, stops it too, so no part of the value is left behind.
 
 **The file.** It's read and written as [`line`](line.md) reads and writes, with the file's owner and mode kept, and it must be valid YAML before Conn3x touches it, so a tab in the indentation is an error. A file with Windows line endings keeps them, and a byte order mark stays. Numbers with an exponent are written as `1.0e+5`, and a plain `=` or `<<` string is quoted, so YAML 1.1 readers such as PyYAML read the file as YAML 1.2 readers do. Every plan reads the file again, so a value changed by hand shows the step out of sync, and the next apply puts it back.
 
