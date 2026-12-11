@@ -32,6 +32,8 @@ func TestValidateDataResourceConfig(t *testing.T) {
 		{"conn3x_host", map[string]cty.Value{"allow_windows": cty.True}, nil, ""},
 		{"conn3x_host", map[string]cty.Value{"allow_windows": cty.True}, agent, "doesn't run on Windows"},
 		{"conn3x_host", map[string]cty.Value{"allow_windows": cty.False}, agent, ""},
+		{"conn3x_host", map[string]cty.Value{"allow_families": cty.ListVal([]cty.Value{cty.StringVal("suse"), cty.StringVal("arch")})}, nil, ""},
+		{"conn3x_host", map[string]cty.Value{"allow_families": cty.ListVal([]cty.Value{cty.StringVal("gentoo")})}, nil, `"gentoo" isn't a family to allow`},
 		{"conn3x_vyos_device", nil, nil, ""},
 		{"conn3x_vyos_device", nil, agent, "VyOS router"},
 		{"conn3x_junos_device", nil, map[string]cty.Value{"user": cty.StringVal("ops")}, ""},

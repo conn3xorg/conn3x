@@ -646,7 +646,8 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 // factsBlock returns the conn3x_host data source that reads the OS family of
 // head's hosts, the first time a role call there filters by family, and nil
 // after. It logs in as the play's circuit does, with a host object's own
-// address, port, user and host_key where it has them.
+// address, port, user and host_key where it has them, and fails the plan on
+// a family other than Debian or Red Hat.
 func (c *converter) factsBlock(head *hclwrite.Body) *hclwrite.Block {
 	hosts := strings.TrimSpace(string(head.GetAttribute("hosts").Expr().BuildTokens(nil).Bytes()))
 	if c.facts[hosts] != "" {
@@ -684,6 +685,10 @@ func (c *converter) factsBlock(head *hclwrite.Body) *hclwrite.Block {
 			sb.SetAttributeRaw(k, rawTokens(v))
 		}
 	}
+	b.AppendNewline()
+	pc := b.AppendNewBlock("lifecycle", nil).Body().AppendNewBlock("postcondition", nil).Body()
+	pc.SetAttributeRaw("condition", rawTokens(`contains(["debian", "redhat"], self.os_family)`))
+	pc.SetAttributeRaw("error_message", rawTokens(`"Host ${each.key} is ${self.os_family} family. This play picks its roles for the Debian and Red Hat families only."`))
 	return db
 }
 

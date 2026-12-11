@@ -404,6 +404,10 @@ data "conn3x_host" "facts" {
 
   lifecycle {
     postcondition {
+      condition     = contains(["debian", "redhat"], self.os_family)
+      error_message = "Host ${each.key} is ${self.os_family} family. This circuit picks its values for the Debian and Red Hat families only."
+    }
+    postcondition {
       condition     = try(local.os_families[each.value.os], self.os_family) == self.os_family
       error_message = "Host ${each.key} is ${self.os_family} family, not what its os says."
     }

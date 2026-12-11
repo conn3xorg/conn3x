@@ -13,6 +13,7 @@ import (
 
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/opentofu/opentofu/internal/conn3x/modules/facts"
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 	"github.com/opentofu/opentofu/internal/providers"
 )
@@ -108,5 +109,43 @@ func TestLinuxFactsDontTouchPowerShell(t *testing.T) {
 	unused := windowsAnswer(3)
 	if _, _, err := gatherFacts(cancelled, posixFail{boom}, unused, true); !errors.Is(err, boom) || unused.runs != 0 {
 		t.Errorf("after cancel: err = %v, runs %d", err, unused.runs)
+	}
+}
+
+// SUSE, Alpine and Arch Linux are read only with allow_families naming
+// them; by default the read fails as it did before they were read at all.
+func TestFamilyAllowed(t *testing.T) {
+	list := func(fams ...string) cty.Value {
+		var vs []cty.Value
+		for _, f := range fams {
+			vs = append(vs, cty.StringVal(f))
+		}
+		if len(vs) == 0 {
+			return cty.ListValEmpty(cty.String)
+		}
+		return cty.ListVal(vs)
+	}
+	leap := facts.Facts{Family: "suse", ID: "opensuse-leap"}
+	for name, c := range map[string]struct {
+		f     facts.Facts
+		allow cty.Value
+		ok    bool
+	}{
+		"debian by default":   {facts.Facts{Family: "debian", ID: "debian"}, cty.NullVal(cty.List(cty.String)), true},
+		"redhat by default":   {facts.Facts{Family: "redhat", ID: "rocky"}, cty.NullVal(cty.List(cty.String)), true},
+		"suse by default":     {leap, cty.NullVal(cty.List(cty.String)), false},
+		"suse, empty list":    {leap, list(), false},
+		"suse, others named":  {leap, list("alpine", "arch"), false},
+		"suse, named":         {leap, list("suse"), true},
+		"alpine, named":       {facts.Facts{Family: "alpine", ID: "alpine"}, list("arch", "alpine"), true},
+		"arch, not yet known": {facts.Facts{Family: "arch", ID: "arch"}, cty.UnknownVal(cty.List(cty.String)), false},
+	} {
+		err := familyAllowed(c.f, c.allow)
+		if c.ok != (err == nil) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err != nil && err.Error() != c.f.ID+" is not supported yet by this circuit. A circuit written for the "+c.f.Family+" family sets allow_families = [\""+c.f.Family+"\"] on its conn3x_host data source" {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

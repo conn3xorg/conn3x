@@ -6,6 +6,8 @@
 package e2e
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -44,8 +46,9 @@ func TestHostFacts(t *testing.T) {
 }
 
 // conn3x_host reads the families package manages beyond Red Hat and
-// Debian. These images run sshd as PID 1, without systemd, so
-// service_manager is sshd, as Ansible's service_mgr reads it.
+// Debian, once allow_families names them; without it the plan fails. These
+// images run sshd as PID 1, without systemd, so service_manager is sshd, as
+// Ansible's service_mgr reads it.
 func TestHostFactsPackageFamilies(t *testing.T) {
 	for image, family := range map[string]string{"alpine322": "alpine alpine", "leap156": "suse opensuse-leap", "archlinux": "arch arch"} {
 		t.Run(image, func(t *testing.T) {
@@ -56,6 +59,13 @@ func TestHostFactsPackageFamilies(t *testing.T) {
 			w := newWorkdir(t, "facts")
 			w.write(circuitVars{Port: h.port, KeyFile: h.keyFile, KnownHosts: h.knownHosts})
 			w.mustConn3x("init", "-no-color")
+			if out, code := w.conn3x("plan", "-no-color"); code == 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), "sets allow_families = [") {
+				t.Fatalf("plan without allow_families, exit %d:\n%s", code, out)
+			}
+			opt := "data \"conn3x_host\" \"box\" {\n  allow_families = [\"suse\", \"alpine\", \"arch\"]\n}\n"
+			if err := os.WriteFile(filepath.Join(w.dir, "allow_override.tf"), []byte(opt), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			w.mustConn3x("apply", "-auto-approve", "-no-color")
 
 			want := family + " " + strings.TrimSpace(h.exec("", "uname", "-m")) + " " + strings.TrimSpace(h.exec("", "nproc")) + "\n"

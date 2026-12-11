@@ -117,6 +117,7 @@ func HostFacts(ctx context.Context, ssh map[string]cty.Value) (cty.Value, error)
 	}
 	vals["ssh"] = cty.ObjectVal(sshVals)
 	vals["allow_windows"] = cty.True
+	vals["allow_families"] = cty.ListVal([]cty.Value{cty.StringVal("suse"), cty.StringVal("alpine"), cty.StringVal("arch")})
 	cfg, err := block.CoerceValue(cty.ObjectVal(vals))
 	if err != nil {
 		return cty.NilVal, err
