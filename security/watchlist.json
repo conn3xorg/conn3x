@@ -2617,7 +2617,7 @@
         {
           "circuit": "circuit-otelcol",
           "variable": "otelcol_version",
-          "default": "0.164.0"
+          "default": "0.167.0"
         }
       ]
     },
