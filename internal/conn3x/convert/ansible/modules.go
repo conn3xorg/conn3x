@@ -1876,7 +1876,13 @@ func packageModule(in *input) ([]step, string) {
 	}
 	if in.mod != "pacman" && in.has("update_cache") {
 		in.ignore("update_cache", "cache_valid_time")
-		notes = append(notes, "update_cache dropped: Conn3x refreshes the package lists when a package isn't found.")
+		note := "update_cache dropped: Conn3x refreshes the package lists when a package isn't found."
+		if in.mod == "package" {
+			// The converter can't tell an Arch host from a when, and
+			// Conn3x never refreshes pacman's databases on its own.
+			note = "update_cache dropped: Conn3x refreshes the package lists when a package isn't found, except on Arch Linux, where it never refreshes for one package; run pacman -Syu as a step of its own there."
+		}
+		notes = append(notes, note)
 	}
 	// Ansible's dnf and dnf5 read allow_downgrade only for a name with a
 	// version, and apt's --allow-downgrades only matters when apt would
