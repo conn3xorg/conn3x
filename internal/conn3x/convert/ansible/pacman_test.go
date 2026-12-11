@@ -23,6 +23,9 @@ func TestConvertPacman(t *testing.T) {
 			t.Errorf("%s: converted %d, review %+v\n%s", task, res.Converted, res.Review, res.HCL)
 			continue
 		}
+		if strings.Contains(string(res.HCL), "update_cache dropped") {
+			t.Errorf("%s: a pacman step says Conn3x refreshes the package lists:\n%s", task, res.HCL)
+		}
 		for _, w := range want {
 			if !strings.Contains(string(res.HCL), w) {
 				t.Errorf("%s: missing %q:\n%s", task, w, res.HCL)

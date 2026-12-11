@@ -16,24 +16,49 @@ import (
 // pacman -Si's output, as pacman 7.1 prints it, cut down.
 const pacmanSi = "Repository      : extra\nName            : tree\nVersion         : 2.2.1-1\nDescription     : A directory listing program\nArchitecture    : x86_64\n"
 
+var notFound = ssh.Result{ExitCode: 1, Stderr: []byte("error: package 'x' was not found\n")}
+
 func TestPacmanRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		qu        ssh.Result
+		candidate string
+		change    bool
+	}{
+		// -Qu lists only a newer sync version, and exits 1 otherwise.
+		"older":         {ok("tree 2.2.1-1 -> 2.3.2-1\n"), "2.3.2-1", true},
+		"current":       {notFound, "2.2.1-1", false},
+		"newer than db": {ssh.Result{ExitCode: 1}, "2.2.1-1", false},
+		"IgnorePkg":     {ok("tree 2.2.1-1 -> 2.3.2-1 [ignored]\n"), "2.2.1-1", false},
+	} {
+		h := &scriptedHost{answers: []answer{
+			{"pacman -Q ", ok("tree 2.2.1-1\n")},
+			{"pacman -Qu ", tc.qu},
+		}}
+		d := Desired{Name: "tree", State: Latest}
+		a, err := ReadFor(ctx, h, Pacman, d)
+		if err != nil || !a.Installed || a.Version != "2.2.1-1" || a.Candidate != tc.candidate || NeedsChange(d, a) != tc.change {
+			t.Errorf("%s: %+v, %v", name, a, err)
+		}
+		for _, cmd := range h.ran {
+			if strings.Contains(cmd, "-Sy") {
+				t.Errorf("%s: a read refreshed the sync databases: %q", name, cmd)
+			}
+		}
+	}
+	// Not installed: -Si gives the candidate.
 	h := &scriptedHost{answers: []answer{
-		{"pacman -Q ", ok("tree 2.2.1-1\n")},
+		{"pacman -Q ", notFound},
+		{"pacman -Sg ", ssh.Result{ExitCode: 1}},
 		{"pacman -Si ", ok(pacmanSi)},
 	}}
-	a, err := Read(ctx, h, Pacman, "tree", true)
-	if err != nil || !a.Installed || a.Version != "2.2.1-1" || a.Candidate != "2.2.1-1" {
-		t.Errorf("installed: %+v, %v", a, err)
-	}
-	for _, cmd := range h.ran {
-		if strings.Contains(cmd, "-Sy") || strings.Contains(cmd, "-Syu") {
-			t.Errorf("a read refreshed the sync databases: %q", cmd)
-		}
+	if a, err := Read(ctx, h, Pacman, "tree", true); err != nil || a.Installed || a.Candidate != "2.2.1-1" {
+		t.Errorf("not installed: %+v, %v", a, err)
 	}
 	// Not installed, and in no repository.
 	h = &scriptedHost{answers: []answer{
-		{"pacman -Q ", ssh.Result{ExitCode: 1, Stderr: []byte("error: package 'nope' was not found\n")}},
-		{"pacman -Si ", ssh.Result{ExitCode: 1, Stderr: []byte("error: package 'nope' was not found\n")}},
+		{"pacman -Q ", notFound},
+		{"pacman -Sg ", ssh.Result{ExitCode: 1}},
+		{"pacman -Si ", notFound},
 	}}
 	if a, err := Read(ctx, h, Pacman, "nope", true); err != nil || a.Installed || a.Candidate != "" {
 		t.Errorf("missing: %+v, %v", a, err)
@@ -46,6 +71,51 @@ func TestPacmanRead(t *testing.T) {
 	}
 }
 
+// A name another package provides is installed for present, and refused
+// for absent and latest, which would remove or track the provider.
+func TestPacmanProvided(t *testing.T) {
+	h := &scriptedHost{answers: []answer{{"pacman -Q ", ok("bash 5.3.20-1\n")}}}
+	if !Settled(ctx, h, Pacman, Desired{Name: "sh", State: Present}) {
+		t.Error("sh, provided by bash, isn't present")
+	}
+	for _, st := range []State{Absent, Latest} {
+		h := &scriptedHost{answers: []answer{{"pacman -Q ", ok("bash 5.3.20-1\n")}, {"pacman -Qu ", notFound}}}
+		err := Apply(ctx, h, Pacman, Desired{Name: "sh", State: st})
+		if err == nil || !strings.Contains(err.Error(), `name = "bash"`) {
+			t.Errorf("%s: %v", st, err)
+		}
+		for _, cmd := range h.ran {
+			if strings.Contains(cmd, "-R ") || strings.Contains(cmd, "-S ") {
+				t.Errorf("%s: ran %q", st, cmd)
+			}
+		}
+	}
+}
+
+// A group no package carries never settles, so it's refused.
+func TestPacmanGroup(t *testing.T) {
+	h := &scriptedHost{answers: []answer{
+		{"pacman -Q ", notFound},
+		{"pacman -Sg ", ok("xorg xorg-server\nxorg xorg-xinit\n")},
+		{"pacman -Si ", notFound},
+	}}
+	if _, err := Read(ctx, h, Pacman, "xorg", false); err == nil || !strings.Contains(err.Error(), "package group") {
+		t.Errorf("group: %v", err)
+	}
+	if err := Apply(ctx, h, Pacman, Desired{Name: "xorg", State: Present}); err == nil || !strings.Contains(err.Error(), "package group") {
+		t.Errorf("apply group: %v", err)
+	}
+	// A name that's a group and a package is the package.
+	h = &scriptedHost{answers: []answer{
+		{"pacman -Q ", notFound},
+		{"pacman -Sg ", ok("vim vim\n")},
+		{"pacman -Si ", ok(pacmanSi)},
+	}}
+	if _, err := Read(ctx, h, Pacman, "vim", false); err != nil {
+		t.Errorf("package and group: %v", err)
+	}
+}
+
 func TestPacmanApply(t *testing.T) {
 	for name, tc := range map[string]struct {
 		d    Desired
@@ -55,29 +125,43 @@ func TestPacmanApply(t *testing.T) {
 		"latest":  {Desired{Name: "tree", State: Latest}, "LC_ALL=C pacman -S --noconfirm --needed -- 'tree'"},
 		"remove":  {Desired{Name: "tree", State: Absent}, "LC_ALL=C pacman -R --noconfirm -- 'tree'"},
 	} {
-		h := &scriptedHost{answers: []answer{{"pacman", ok("")}}}
+		h := &scriptedHost{answers: []answer{
+			{"pacman -Q ", ok("tree 2.2.1-1\n")},
+			{"pacman -Qu ", ok("tree 2.2.1-1 -> 2.3.2-1\n")},
+			{"pacman -S ", ok("")},
+			{"pacman -R ", ok("")},
+		}}
 		if err := Apply(ctx, h, Pacman, tc.d); err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		if got := strings.Join(h.ran, "\n"); got != tc.want {
+		if got := h.ran[len(h.ran)-1]; got != tc.want {
 			t.Errorf("%s: ran %q, want %q", name, got, tc.want)
 		}
 	}
 	// No refresh: the step fails, pointing at a full upgrade.
 	for _, stderr := range []string{"error: target not found: tree\n", "error: failed retrieving file 'tree-2.2.1-1-x86_64.pkg.tar.zst' from mirror : The requested URL returned error: 404\n"} {
-		h := &scriptedHost{answers: []answer{{"pacman", ssh.Result{ExitCode: 1, Stderr: []byte(stderr)}}}}
+		h := &scriptedHost{answers: []answer{
+			{"pacman -Q ", notFound},
+			{"pacman -Sg ", ssh.Result{ExitCode: 1}},
+			{"pacman", ssh.Result{ExitCode: 1, Stderr: []byte(stderr)}},
+		}}
 		err := Apply(ctx, h, Pacman, Desired{Name: "tree", State: Present})
 		if err == nil || !strings.Contains(err.Error(), "pacman -Syu") || !strings.Contains(err.Error(), "partial upgrade") {
 			t.Errorf("%q: %v", stderr, err)
 		}
-		if len(h.ran) != 1 {
-			t.Errorf("ran %q, want the install alone", h.ran)
+		for _, cmd := range h.ran {
+			if strings.Contains(cmd, "-Sy") {
+				t.Errorf("refreshed: %q", cmd)
+			}
 		}
 	}
-	h := &scriptedHost{answers: []answer{{"pacman", ssh.Result{ExitCode: 1, Stderr: []byte("error: target not found: tree\n")}}}}
+	h := &scriptedHost{answers: []answer{
+		{"pacman -Q ", ok("tree 2.2.1-1\n")},
+		{"pacman", ssh.Result{ExitCode: 1, Stderr: []byte("error: target not found: tree\n")}},
+	}}
 	if err := Apply(ctx, h, Pacman, Desired{Name: "tree", State: Absent}); err == nil || strings.Contains(err.Error(), "-Syu") {
-		t.Errorf("remove of an unknown package: %v", err)
+		t.Errorf("a failed remove: %v", err)
 	}
 }
 
@@ -122,7 +206,10 @@ func TestPacmanLock(t *testing.T) {
 
 type lockedOnce struct{ runs int }
 
-func (h *lockedOnce) Run(_ context.Context, _ string, _ []byte) (ssh.Result, error) {
+func (h *lockedOnce) Run(_ context.Context, cmd string, _ []byte) (ssh.Result, error) {
+	if !strings.Contains(cmd, "pacman -S ") {
+		return ok("tree 2.2.1-1\n"), nil // the read before the install
+	}
 	h.runs++
 	if h.runs == 1 {
 		return ssh.Result{ExitCode: 1, Stderr: []byte("error: failed to init transaction (unable to lock database)\nerror: could not lock database: File exists\n")}, nil

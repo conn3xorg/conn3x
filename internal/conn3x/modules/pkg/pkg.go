@@ -133,6 +133,9 @@ type Actual struct {
 	// SourceSHA256 is the SHA-256 of the file at Desired.Source, read only
 	// when Desired.SourceSHA256 is set and the file is there, or "".
 	SourceSHA256 string
+	// provider is the installed package pacman -Q found for a name it
+	// doesn't carry itself, as bash for sh, or "".
+	provider string
 }
 
 var (
@@ -236,7 +239,13 @@ func ReadFor(ctx context.Context, r modules.Runner, family Family, d Desired) (A
 	if err := d.Fits(family); err != nil {
 		return Actual{}, err
 	}
-	return read(ctx, r, family, d.Name, d.State == Latest, d.repoOptions(family))
+	a, err := read(ctx, r, family, d.Name, d.State == Latest, d.repoOptions(family))
+	if err == nil && a.provider != "" && d.State != Present {
+		// pacman -R sh would fail on every run, and latest would track
+		// bash's version under sh's name.
+		return a, fmt.Errorf("no installed package is named %s: %s provides it, so with state %q, name the package itself, name = %q", d.Name, a.provider, d.State, a.provider)
+	}
+	return a, err
 }
 
 // refreshLimit bounds the metadata refresh a latest read starts with.
@@ -350,11 +359,31 @@ func read(ctx context.Context, r modules.Runner, family Family, name string, can
 		}
 		if f := strings.Fields(string(res.Stdout)); res.ExitCode == 0 && len(f) >= 2 {
 			a = Actual{Installed: true, Version: f[1]}
+			if f[0] != name {
+				a.provider = f[0]
+			}
+		} else if err := pacmanGroup(ctx, r, name); err != nil {
+			return a, err
 		}
-		if candidate {
-			// The local sync databases, never refreshed here: -Sy for one
-			// package is a partial upgrade, which Arch doesn't support. A
-			// name no repository has exits 1 and leaves no candidate.
+		// The local sync databases, never refreshed here: -Sy for one
+		// package is a partial upgrade, which Arch doesn't support.
+		switch {
+		case candidate && a.Installed:
+			// -Qu prints "name old -> new" only when a sync database has a
+			// newer version, with " [ignored]" under IgnorePkg, and exits 1
+			// otherwise. So a package newer than the databases isn't
+			// downgraded, and a held one isn't upgraded.
+			res, err := r.Run(ctx, "LC_ALL=C pacman -Qu --color never -- "+q, nil)
+			if err != nil {
+				return a, err
+			}
+			a.Candidate = a.Version
+			out := string(res.Stdout)
+			if f := strings.Fields(out); res.ExitCode == 0 && len(f) >= 4 && f[2] == "->" && !strings.Contains(out, "[ignored]") {
+				a.Candidate = f[3]
+			}
+		case candidate:
+			// A name no repository has exits 1 and leaves no candidate.
 			res, err := r.Run(ctx, "LC_ALL=C pacman -Si --color never -- "+q, nil)
 			if err != nil {
 				return a, err
@@ -405,6 +434,21 @@ func apkVersion(out, name string) string {
 		}
 	}
 	return ""
+}
+
+// pacmanGroup refuses a name that's a package group and no package: -S
+// installs the group's members, and -Q never finds the group itself, so
+// the step would never settle.
+func pacmanGroup(ctx context.Context, r modules.Runner, name string) error {
+	q := ssh.Quote(name)
+	res, err := r.Run(ctx, "LC_ALL=C pacman -Sg --color never -- "+q, nil)
+	if err != nil || res.ExitCode != 0 {
+		return err
+	}
+	if res, err = r.Run(ctx, "LC_ALL=C pacman -Si --color never -- "+q, nil); err != nil || res.ExitCode == 0 {
+		return err
+	}
+	return fmt.Errorf("%s is a pacman package group, not a package: give each package in it a step of its own, such as with for_each over the names pacman -Sgq %s lists", name, name)
 }
 
 // pacmanVersion is the first Version in pacman -Si's output, from the first
@@ -568,6 +612,12 @@ func Apply(ctx context.Context, r modules.Runner, family Family, d Desired) erro
 		// Fits has refused version, so present and latest are one command:
 		// -S installs the sync databases' version, upgrading an older one,
 		// and --needed leaves a package that's already that version alone.
+		// A group or, for latest and absent, a provided name is refused
+		// here too: Settled reads the same way, but treats an error as
+		// work to do.
+		if _, err := ReadFor(ctx, r, family, d); err != nil {
+			return err
+		}
 		cmd := "LC_ALL=C pacman -S --noconfirm --needed -- "
 		if d.State == Absent {
 			cmd = "LC_ALL=C pacman -R --noconfirm -- "

@@ -1874,7 +1874,7 @@ func packageModule(in *input) ([]step, string) {
 			notes = append(notes, "update_cache dropped: zypper refreshes a repository itself when its metadata expires.")
 		}
 	}
-	if in.has("update_cache") {
+	if in.mod != "pacman" && in.has("update_cache") {
 		in.ignore("update_cache", "cache_valid_time")
 		notes = append(notes, "update_cache dropped: Conn3x refreshes the package lists when a package isn't found.")
 	}
