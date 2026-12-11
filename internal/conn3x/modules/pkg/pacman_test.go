@@ -117,17 +117,20 @@ func TestPacmanGroup(t *testing.T) {
 }
 
 func TestPacmanApply(t *testing.T) {
+	installed, missing := ok("tree 2.2.1-1\n"), notFound
 	for name, tc := range map[string]struct {
 		d    Desired
+		q    ssh.Result
 		want string
 	}{
-		"install": {Desired{Name: "tree", State: Present}, "LC_ALL=C pacman -S --noconfirm --needed -- 'tree'"},
-		"latest":  {Desired{Name: "tree", State: Latest}, "LC_ALL=C pacman -S --noconfirm --needed -- 'tree'"},
-		"remove":  {Desired{Name: "tree", State: Absent}, "LC_ALL=C pacman -R --noconfirm -- 'tree'"},
+		"install": {Desired{Name: "tree", State: Present}, missing, "LC_ALL=C pacman -S --noconfirm --needed -- 'tree'"},
+		"latest":  {Desired{Name: "tree", State: Latest}, installed, "LC_ALL=C pacman -S --noconfirm --needed -- 'tree'"},
+		"remove":  {Desired{Name: "tree", State: Absent}, installed, "LC_ALL=C pacman -R --noconfirm -- 'tree'"},
 	} {
 		h := &scriptedHost{answers: []answer{
-			{"pacman -Q ", ok("tree 2.2.1-1\n")},
+			{"pacman -Q ", tc.q},
 			{"pacman -Qu ", ok("tree 2.2.1-1 -> 2.3.2-1\n")},
+			{"pacman -Si ", ok(pacmanSi)},
 			{"pacman -S ", ok("")},
 			{"pacman -R ", ok("")},
 		}}
@@ -162,6 +165,63 @@ func TestPacmanApply(t *testing.T) {
 	}}
 	if err := Apply(ctx, h, Pacman, Desired{Name: "tree", State: Absent}); err == nil || strings.Contains(err.Error(), "-Syu") {
 		t.Errorf("a failed remove: %v", err)
+	}
+}
+
+// Apply reads again, so a plan made without a read, as when Settled's read
+// failed, can't downgrade a package newer than the databases or upgrade a
+// held one.
+func TestPacmanApplyRereads(t *testing.T) {
+	for name, qu := range map[string]ssh.Result{
+		"newer than db": {ExitCode: 1},
+		"IgnorePkg":     ok("tree 2.2.1-1 -> 2.3.2-1 [ignored]\n"),
+	} {
+		h := &scriptedHost{answers: []answer{
+			{"pacman -Q ", ok("tree 2.2.1-1\n")},
+			{"pacman -Qu ", qu},
+			{"pacman -S ", ok("")},
+		}}
+		if err := Apply(ctx, h, Pacman, Desired{Name: "tree", State: Latest}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		for _, cmd := range h.ran {
+			if strings.Contains(cmd, "pacman -S ") {
+				t.Errorf("%s: ran %q", name, cmd)
+			}
+		}
+	}
+}
+
+// A name only another package provides, not installed, would install that
+// package and never read back, so it's refused for present and latest.
+func TestPacmanProvidedMissing(t *testing.T) {
+	for _, st := range []State{Present, Latest} {
+		h := &scriptedHost{answers: []answer{
+			{"pacman -Q ", notFound},
+			{"pacman -Si ", notFound},
+			{"pacman -Sg ", ssh.Result{ExitCode: 1}},
+			{"pacman -Sp --print-format %n -dd -- 'cron'", ok("cronie\n")},
+			{"pacman -S ", ok("")},
+		}}
+		err := Apply(ctx, h, Pacman, Desired{Name: "cron", State: st})
+		if err == nil || !strings.Contains(err.Error(), `name = "cronie"`) {
+			t.Errorf("%s: %v", st, err)
+		}
+		for _, cmd := range h.ran {
+			if strings.Contains(cmd, "pacman -S ") {
+				t.Errorf("%s: ran %q", st, cmd)
+			}
+		}
+	}
+	// A name nothing offers isn't refused at read: the install says so.
+	h := &scriptedHost{answers: []answer{
+		{"pacman -Q ", notFound},
+		{"pacman -Si ", notFound},
+		{"pacman -Sg ", ssh.Result{ExitCode: 1}},
+		{"pacman -Sp ", ssh.Result{ExitCode: 1, Stderr: []byte("error: target not found: nope\n")}},
+	}}
+	if _, err := Read(ctx, h, Pacman, "nope", false); err != nil {
+		t.Errorf("nothing offers it: %v", err)
 	}
 }
 
@@ -207,8 +267,11 @@ func TestPacmanLock(t *testing.T) {
 type lockedOnce struct{ runs int }
 
 func (h *lockedOnce) Run(_ context.Context, cmd string, _ []byte) (ssh.Result, error) {
-	if !strings.Contains(cmd, "pacman -S ") {
-		return ok("tree 2.2.1-1\n"), nil // the read before the install
+	switch {
+	case strings.Contains(cmd, "pacman -Q "):
+		return notFound, nil // the read before the install
+	case strings.Contains(cmd, "pacman -Si "):
+		return ok(pacmanSi), nil
 	}
 	h.runs++
 	if h.runs == 1 {

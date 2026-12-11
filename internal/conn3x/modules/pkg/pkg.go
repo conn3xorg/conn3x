@@ -362,13 +362,24 @@ func read(ctx context.Context, r modules.Runner, family Family, name string, can
 			if f[0] != name {
 				a.provider = f[0]
 			}
-		} else if err := pacmanGroup(ctx, r, name); err != nil {
-			return a, err
+		} else {
+			// The local sync databases, never refreshed here: -Sy for one
+			// package is a partial upgrade, which Arch doesn't support.
+			// -Si reads a package by its own name only, and exits 1
+			// without one.
+			si, err := r.Run(ctx, "LC_ALL=C pacman -Si --color never -- "+q, nil)
+			if err != nil {
+				return a, err
+			}
+			if si.ExitCode != 0 {
+				if err := pacmanUnlisted(ctx, r, name); err != nil {
+					return a, err
+				}
+			} else if candidate {
+				a.Candidate = pacmanVersion(string(si.Stdout))
+			}
 		}
-		// The local sync databases, never refreshed here: -Sy for one
-		// package is a partial upgrade, which Arch doesn't support.
-		switch {
-		case candidate && a.Installed:
+		if candidate && a.Installed {
 			// -Qu prints "name old -> new" only when a sync database has a
 			// newer version, with " [ignored]" under IgnorePkg, and exits 1
 			// otherwise. So a package newer than the databases isn't
@@ -382,13 +393,6 @@ func read(ctx context.Context, r modules.Runner, family Family, name string, can
 			if f := strings.Fields(out); res.ExitCode == 0 && len(f) >= 4 && f[2] == "->" && !strings.Contains(out, "[ignored]") {
 				a.Candidate = f[3]
 			}
-		case candidate:
-			// A name no repository has exits 1 and leaves no candidate.
-			res, err := r.Run(ctx, "LC_ALL=C pacman -Si --color never -- "+q, nil)
-			if err != nil {
-				return a, err
-			}
-			a.Candidate = pacmanVersion(string(res.Stdout))
 		}
 	default:
 		return a, fmt.Errorf("unknown package family %q", family)
@@ -436,19 +440,29 @@ func apkVersion(out, name string) string {
 	return ""
 }
 
-// pacmanGroup refuses a name that's a package group and no package: -S
-// installs the group's members, and -Q never finds the group itself, so
-// the step would never settle.
-func pacmanGroup(ctx context.Context, r modules.Runner, name string) error {
+// pacmanUnlisted refuses a name no sync database has a package of, when -S
+// would install something else for it, so the step would never settle: a
+// package group, whose members -S installs and -Q never finds by the
+// group's name, or a name another package provides, as cronie does cron.
+// A name nothing offers is left to fail at apply, with pacmanStale's hint.
+func pacmanUnlisted(ctx context.Context, r modules.Runner, name string) error {
 	q := ssh.Quote(name)
 	res, err := r.Run(ctx, "LC_ALL=C pacman -Sg --color never -- "+q, nil)
-	if err != nil || res.ExitCode != 0 {
+	if err != nil {
 		return err
 	}
-	if res, err = r.Run(ctx, "LC_ALL=C pacman -Si --color never -- "+q, nil); err != nil || res.ExitCode == 0 {
+	if res.ExitCode == 0 {
+		return fmt.Errorf("%s is a pacman package group, not a package: give each package in it a step of its own, such as with for_each over the names pacman -Sgq %s lists", name, name)
+	}
+	// -p prints what -S would install, taking no lock, and -dd leaves
+	// dependencies out, so the one line is the package chosen for name.
+	if res, err = r.Run(ctx, "LC_ALL=C pacman -Sp --print-format %n -dd -- "+q, nil); err != nil {
 		return err
 	}
-	return fmt.Errorf("%s is a pacman package group, not a package: give each package in it a step of its own, such as with for_each over the names pacman -Sgq %s lists", name, name)
+	if f := strings.Fields(string(res.Stdout)); res.ExitCode == 0 && len(f) > 0 && f[0] != name {
+		return fmt.Errorf("no package is named %s: %s provides it, so name the package itself, name = %q, and Conn3x can read it back once it's installed", name, f[0], f[0])
+	}
+	return nil
 }
 
 // pacmanVersion is the first Version in pacman -Si's output, from the first
@@ -612,17 +626,23 @@ func Apply(ctx context.Context, r modules.Runner, family Family, d Desired) erro
 		// Fits has refused version, so present and latest are one command:
 		// -S installs the sync databases' version, upgrading an older one,
 		// and --needed leaves a package that's already that version alone.
-		// A group or, for latest and absent, a provided name is refused
-		// here too: Settled reads the same way, but treats an error as
-		// work to do.
-		if _, err := ReadFor(ctx, r, family, d); err != nil {
+		// Apply reads again rather than trusting the plan: Settled treats a
+		// failed read as work to do, and -S --needed would then downgrade a
+		// package newer than the databases or install past IgnorePkg. The
+		// read also refuses a group and, for latest and absent, a provided
+		// name.
+		a, err := ReadFor(ctx, r, family, d)
+		if err != nil {
 			return err
+		}
+		if !NeedsChange(d, a) {
+			return nil
 		}
 		cmd := "LC_ALL=C pacman -S --noconfirm --needed -- "
 		if d.State == Absent {
 			cmd = "LC_ALL=C pacman -R --noconfirm -- "
 		}
-		err := Run(ctx, r, cmd+ssh.Quote(d.Name))
+		err = Run(ctx, r, cmd+ssh.Quote(d.Name))
 		if err != nil && d.State != Absent && (strings.Contains(err.Error(), "target not found") || strings.Contains(err.Error(), "failed retrieving file")) {
 			return fmt.Errorf("%w\n%s", err, pacmanStale(d.Name))
 		}

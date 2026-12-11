@@ -45,3 +45,16 @@ func TestConvertPacman(t *testing.T) {
 		}
 	}
 }
+
+// A generic package task may run on Arch, where Conn3x never refreshes for
+// one package, so its note says so.
+func TestConvertPackageUpdateCacheNote(t *testing.T) {
+	res := convertString(t, "- hosts: all\n  tasks:\n    - package: {name: nginx, update_cache: true}\n")
+	if hcl := string(res.HCL); res.Converted != 1 || !strings.Contains(hcl, "except on Arch Linux") {
+		t.Errorf("converted %d:\n%s", res.Converted, hcl)
+	}
+	res = convertString(t, "- hosts: all\n  tasks:\n    - apt: {name: nginx, update_cache: true}\n")
+	if strings.Contains(string(res.HCL), "Arch") {
+		t.Errorf("apt's note names Arch:\n%s", res.HCL)
+	}
+}
