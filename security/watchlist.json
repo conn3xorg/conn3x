@@ -2131,7 +2131,7 @@
         {
           "circuit": "circuit-n8n",
           "variable": "n8n_version",
-          "default": "2.49.7"
+          "default": "2.50.9"
         }
       ]
     },
