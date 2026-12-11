@@ -101,7 +101,11 @@ func Convert(dir, recipe string, path []string) (convert.Result, error) {
 			b.root.Close()
 		}
 	}()
-	root, err := c.load(dir, "")
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return convert.Result{}, err
+	}
+	root, err := c.load(r, dir, "")
 	if err != nil {
 		return convert.Result{}, err
 	}
@@ -178,12 +182,9 @@ func Convert(dir, recipe string, path []string) (convert.Result, error) {
 	return c.res, nil
 }
 
-// load reads the cookbook in dir, whose name must be want unless want is "".
-func (c *conv) load(dir, want string) (*book, error) {
-	r, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
+// load reads the cookbook in r, opened from dir, whose name must be want
+// unless want is "".
+func (c *conv) load(r *os.Root, dir, want string) (*book, error) {
 	b := &book{dir: dir, root: r}
 	// Closed with the other books', once it's one of them.
 	if want == "" {
@@ -199,10 +200,15 @@ func (c *conv) load(dir, want string) (*book, error) {
 		return nil, err
 	}
 	f := ruby.Read(src)
-	rel := filepath.Base(dir) + "/metadata.rb"
+	// The base of "." is ".", where the directory's own name is wanted.
+	base := filepath.Base(dir)
+	if abs, err := filepath.Abs(dir); err == nil {
+		base = filepath.Base(abs)
+	}
+	rel := base + "/metadata.rb"
 	if why := metaWhy(f, b); why != "" {
 		if want == "" {
-			want = filepath.Base(dir)
+			want = base
 		}
 		b.name = want
 		c.fileIssue(want, rel, why)
@@ -266,11 +272,11 @@ func (c *conv) closure(root *book) error {
 			if c.books[d] != nil {
 				continue
 			}
-			dir, err := c.find(d, b.name)
+			r, dir, err := c.find(d, b.name)
 			if err != nil {
 				return err
 			}
-			nb, err := c.load(dir, d)
+			nb, err := c.load(r, dir, d)
 			if err != nil {
 				return err
 			}
@@ -280,29 +286,46 @@ func (c *conv) closure(root *book) error {
 	return nil
 }
 
-func (c *conv) find(name, from string) (string, error) {
+// find opens the cookbook name, which from depends on, in the cookbook
+// path. It's opened once, here, so the directory checked is the one read.
+func (c *conv) find(name, from string) (*os.Root, string, error) {
 	for _, p := range c.path {
 		// The cookbook may be a link, but not to outside the path.
 		r, err := os.OpenRoot(p)
 		if err != nil {
 			continue
 		}
-		st, err := r.Stat(name)
-		r.Close()
-		switch {
-		case err != nil && !errors.Is(err, os.ErrNotExist):
-			return "", fmt.Errorf("%s: %w; the converter follows no link out of the cookbook path", filepath.Join(p, name), err)
-		case err == nil && st.IsDir():
-			return filepath.Join(p, name), nil
+		sub, err := r.OpenRoot(name)
+		if err == nil {
+			r.Close()
+			return sub, filepath.Join(p, name), nil
 		}
+		st, serr := r.Stat(name)
+		r.Close()
+		// Not there, or not a directory, is a cookbook still to find.
+		if errors.Is(err, os.ErrNotExist) || serr == nil && !st.IsDir() {
+			continue
+		}
+		return nil, "", fmt.Errorf("%s: %w; the converter follows no link out of the cookbook path", filepath.Join(p, name), err)
 	}
-	return "", fmt.Errorf("%s depends on the cookbook %s, which isn't in %s; give the directory it's in with -cookbook-path", from, name, strings.Join(c.path, string(filepath.ListSeparator)))
+	return nil, "", fmt.Errorf("%s depends on the cookbook %s, which isn't in %s; give the directory it's in with -cookbook-path", from, name, strings.Join(c.path, string(filepath.ListSeparator)))
 }
 
 // runFiles checks the files Chef loads from b into the run before any
 // recipe: attribute files, which must only set attributes, and libraries,
 // custom resources and the like, which the converter doesn't read.
 func (c *conv) runFiles(b *book) error {
+	// Chef finds a cookbook's files with Find.find, which doesn't descend
+	// into a linked directory, so Chef loads nothing from one.
+	for _, d := range append([]string{"recipes", "attributes"}, loaded...) {
+		if st, err := b.root.Lstat(d); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			// A link out of the cookbook stays an error.
+			if _, err := c.readDir(b, d); err != nil {
+				return err
+			}
+			c.fileIssue(b.name, b.name+"/"+d+"/", "is a link to a directory, which Chef doesn't look in, and the converter would")
+		}
+	}
 	for _, d := range loaded {
 		if ents, err := c.readDir(b, d); err != nil {
 			return err
@@ -676,15 +699,18 @@ func readErr(b *book, rel string, err error) error {
 
 // readDir lists the directory at rel in b, none when it isn't there.
 func (c *conv) readDir(b *book, rel string) ([]os.DirEntry, error) {
-	f, err := b.root.Open(rel)
+	// Opened without blocking, as a FIFO would, then checked.
+	f, err := b.root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
 		return nil, readErr(b, rel, err)
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil || !st.IsDir() {
+	if st, err := f.Stat(); err != nil {
 		return nil, err
+	} else if !st.IsDir() {
+		return nil, fmt.Errorf("%s isn't a directory, which the converter doesn't read", filepath.Join(b.dir, rel))
 	}
 	return f.ReadDir(-1)
 }
