@@ -2,25 +2,23 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 # The oracle oracle_test.go asks about each file it's sent: whether Ruby's
-# parser, Ripper, parses it; each call without a receiver Ripper sees in
-# it; and each name Prism's lexer, which reads on past a syntax error,
-# lexes as a name and not as part of a string or comment, with the last
-# line Prism lexed, since it stops at some errors. A file comes on
-# stdin as its length in bytes on a line, then the bytes, and gets one
-# JSON line back. Nothing in a file is run. Needs Ruby 3.3 or later, for
-# Prism.
+# parser, Ripper, parses it, and each call without a receiver Ripper sees
+# in it, as [name, line, depth], where depth counts the do ... end and
+# { } blocks around the call. A file comes on stdin as its length in
+# bytes on a line, then the bytes, and gets one JSON line back. Ripper
+# only parses; nothing in a file is run.
 require 'ripper'
-require 'prism'
 require 'json'
 
 $stdout.sync = true
 
-def calls(node, out)
+def calls(node, depth, out)
   return unless node.is_a?(Array)
   if %i[command fcall vcall].include?(node[0]) && node[1].is_a?(Array) && node[1][0] == :@ident
-    out << [node[1][1], node[1][2][0]]
+    out << [node[1][1], node[1][2][0], depth]
   end
-  node.each { |n| calls(n, out) }
+  inner = %i[do_block brace_block].include?(node[0]) ? depth + 1 : depth
+  node.each { |n| calls(n, inner, out) }
 end
 
 while (line = $stdin.gets)
@@ -31,11 +29,6 @@ while (line = $stdin.gets)
     nil
   end
   found = []
-  calls(tree, found) if tree
-  toks = Prism.lex(src).value.map(&:first).reject { |tok| tok.type == :EOF }
-  names = toks.filter_map do |tok|
-    [tok.value, tok.location.start_line] if %i[IDENTIFIER METHOD_NAME].include?(tok.type)
-  end
-  last = toks.empty? ? 0 : toks.last.location.start_line
-  puts JSON.generate({ parsed: !tree.nil?, calls: found, names: names, last: last })
+  calls(tree, 0, found) if tree
+  puts JSON.generate({ parsed: !tree.nil?, calls: found })
 end

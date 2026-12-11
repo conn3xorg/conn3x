@@ -46,9 +46,8 @@ func rubyOracle(t testing.TB) *oracle {
 			oracleErr = err
 			return
 		}
-		// Prism came with Ruby 3.3; an older Ruby can't be the oracle.
-		if out, err := exec.Command(path, "-e", "require 'ripper'; require 'prism'; require 'json'").CombinedOutput(); err != nil {
-			oracleErr = fmt.Errorf("%s has no Ripper or Prism: %v: %s", path, err, out)
+		if out, err := exec.Command(path, "-e", "require 'ripper'; require 'json'").CombinedOutput(); err != nil {
+			oracleErr = fmt.Errorf("%s has no Ripper: %v: %s", path, err, out)
 			return
 		}
 		cmd := exec.Command(path, filepath.Join("testdata", "ripper.rb"))
@@ -77,134 +76,107 @@ func rubyOracle(t testing.TB) *oracle {
 }
 
 type call struct {
-	name string
-	line int
+	name        string
+	line, depth int
 }
 
-// rubyView is what Ruby makes of a file: whether it parses, the calls
-// its parser sees, and the names its lexer sees.
-type rubyView struct {
-	parsed       bool
-	calls, names map[call]int
-	last         int // the last line Prism's lexer reached
-}
-
-func (o *oracle) view(src string) (rubyView, error) {
+// calls asks Ruby for the calls it sees in src; ok is false when Ruby
+// can't parse it.
+func (o *oracle) calls(src string) (map[call]int, bool, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if _, err := fmt.Fprintf(o.in, "%d\n%s", len(src), src); err != nil {
-		return rubyView{}, err
+		return nil, false, err
 	}
 	line, err := o.out.ReadString('\n')
 	if err != nil {
-		return rubyView{}, err
+		return nil, false, err
 	}
 	var got struct {
-		Parsed       bool
-		Calls, Names [][2]any
-		Last         int
+		Parsed bool
+		Calls  [][3]any
 	}
 	if err := json.Unmarshal([]byte(line), &got); err != nil {
-		return rubyView{}, fmt.Errorf("ripper.rb said %q: %v", line, err)
+		return nil, false, fmt.Errorf("ripper.rb said %q: %v", line, err)
 	}
-	count := func(cs [][2]any) map[call]int {
-		m := map[call]int{}
-		for _, c := range cs {
-			name, _ := c[0].(string)
-			n, _ := c[1].(float64)
-			m[call{name, int(n)}]++
-		}
-		return m
+	m := map[call]int{}
+	for _, c := range got.Calls {
+		name, _ := c[0].(string)
+		n, _ := c[1].(float64)
+		d, _ := c[2].(float64)
+		m[call{name, int(n), int(d)}]++
 	}
-	return rubyView{got.Parsed, count(got.Calls), count(got.Names), got.Last}, nil
+	return m, got.Parsed, nil
 }
 
 // readerCalls are the calls the reader says a file makes, as Ripper names
-// them: each Call, the default or node an Assign starts with, an if's
-// platform test, and the node a case is on.
-func readerCalls(ss []Stmt, out map[call]int) {
+// them, with the blocks around each: each Call, the default or node an
+// Assign starts with, an if's platform test, and the node a case is on.
+func readerCalls(ss []Stmt, depth int, out map[call]int) {
 	for _, s := range ss {
 		switch s.Kind {
 		case Call:
-			out[call{s.Name, s.Line}]++
+			out[call{s.Name, s.Line, depth}]++
 		case Assign:
 			name := s.Name
 			if s.Node {
 				name = "node"
 			}
-			out[call{name, s.Line}]++
+			out[call{name, s.Line, depth}]++
 		case If:
-			for _, br := range s.Branches {
+			for i, br := range s.Branches {
 				switch c := br.Cond; {
 				case c == nil:
 				case c.Subject != nil:
-					if br.Cond == s.Branches[0].Cond {
-						out[call{"node", c.Subject.Line}]++
+					if i == 0 {
+						out[call{"node", c.Subject.Line, depth}]++
 					}
 				default:
-					out[call{c.Func, c.Line}]++
+					out[call{c.Func, c.Line, depth}]++
 				}
 			}
 		}
-		readerCalls(s.Body, out)
+		readerCalls(s.Body, depth+1, out)
 		for _, br := range s.Branches {
-			readerCalls(br.Body, out)
+			readerCalls(br.Body, depth, out)
 		}
 	}
 }
 
-// refusedIn is whether any statement in ss, at any depth, is Refused.
-func refusedIn(ss []Stmt) bool {
-	for _, s := range ss {
-		if s.Kind == Refused || refusedIn(s.Body) {
-			return true
-		}
-		for _, br := range s.Branches {
-			if refusedIn(br.Body) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// checkRuby fails when the reader reads a call Ruby doesn't see, or takes
-// a file whole that Ruby can't parse. A file the reader refuses whole is
-// for review, so what it reads around the refusal isn't checked.
-//
-// A file the reader takes with a statement in a block refused may still
-// be one Ruby can't parse, since the reader doesn't check Ruby it refuses.
-// Chef can't load such a file. Each call the reader reads in it must at
-// least be a name to Ruby's lexer, not text in a string or comment. Prism
-// stops lexing at some errors; a call on a line after that can't be
-// checked, and is logged.
-func checkRuby(t *testing.T, o *oracle, src string) {
+// checkRuby fails when the reader takes a file Ruby can't parse, or reads
+// a call Ruby doesn't make at that line and block depth. A file the
+// reader refuses is for review as a whole, so it isn't checked. It says
+// whether the file was checked.
+func checkRuby(t *testing.T, o *oracle, src string) bool {
 	t.Helper()
 	f := Read(src)
 	if len(f.Refused) > 0 {
-		return
+		return false
 	}
-	ruby, err := o.view(src)
+	ruby, ok, err := o.calls(src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := ruby.calls
-	if !ruby.parsed {
-		if !refusedIn(f.Stmts) {
-			t.Fatalf("the reader takes %q, which Ruby can't parse", src)
-		}
-		seen = ruby.names
+	if !ok {
+		t.Fatalf("the reader takes %q, which Ruby can't parse", src)
 	}
 	mine := map[call]int{}
-	readerCalls(f.Stmts, mine)
+	readerCalls(f.Stmts, 0, mine)
 	for c, n := range mine {
-		if !ruby.parsed && c.line > ruby.last {
-			t.Logf("can't check %s at line %d in %q: Ruby can't parse it, and Prism's lexer stopped at line %d", c.name, c.line, src, ruby.last)
-			continue
+		if ruby[c] < n {
+			t.Errorf("the reader reads %s at line %d, depth %d, in %q, which Ruby doesn't make there (Ruby makes %v)", c.name, c.line, c.depth, src, ruby)
 		}
-		if seen[c] < n {
-			t.Errorf("the reader reads %s at line %d in %q, which Ruby doesn't see there (Ruby sees %v)", c.name, c.line, src, seen)
-		}
+	}
+	return true
+}
+
+// wrapped are src as a property's value and as a block's body, so that
+// fuzzed text lands where the reader takes it, not only where it refuses.
+func wrapped(src string) []string {
+	return []string{
+		src,
+		"package 'a' do\n  action " + src + "\nend\npackage 'b'\n",
+		"package 'a' do\n" + src + "\nend\npackage 'b'\n",
 	}
 }
 
@@ -242,24 +214,35 @@ func corpus(t testing.TB) []string {
 	return out
 }
 
-// TestMatchesRuby checks every input in the corpus against Ruby.
+// TestMatchesRuby checks every input in the corpus against Ruby, as it
+// is and wrapped.
 func TestMatchesRuby(t *testing.T) {
 	o := rubyOracle(t)
 	inputs := corpus(t)
+	checked := 0
 	for i, src := range inputs {
-		t.Run(strconv.Itoa(i), func(t *testing.T) { checkRuby(t, o, src) })
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			for _, w := range wrapped(src) {
+				if checkRuby(t, o, w) {
+					checked++
+				}
+			}
+		})
 	}
-	t.Logf("checked %d inputs against Ruby", len(inputs))
+	t.Logf("checked %d of %d files against Ruby; the reader refused the rest", checked, 3*len(inputs))
 }
 
-// FuzzReadRuby looks for a file the reader reads differently from Ruby.
-// go test -fuzz FuzzReadRuby runs it; it needs Ruby, as TestMatchesRuby
-// does.
+// FuzzReadRuby looks for a file the reader reads differently from Ruby,
+// trying each input as it is and wrapped. go test -fuzz FuzzReadRuby runs
+// it; it needs Ruby, as TestMatchesRuby does.
 func FuzzReadRuby(f *testing.F) {
 	for _, src := range corpus(f) {
 		f.Add(src)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
-		checkRuby(t, rubyOracle(t), src)
+		o := rubyOracle(t)
+		for _, w := range wrapped(src) {
+			checkRuby(t, o, w)
+		}
 	})
 }
