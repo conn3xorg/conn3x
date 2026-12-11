@@ -65,10 +65,17 @@ func (r Repo) Validate(family pkg.Family) error {
 // errAlpine is the answer on Alpine, whose repositories are lines in a file.
 var errAlpine = errors.New("repository and package_sources don't manage Alpine: its repositories are lines in /etc/apk/repositories, which a line step keeps")
 
+// errArch is the answer on Arch Linux, whose repositories are sections of
+// pacman.conf.
+var errArch = errors.New("repository and package_sources don't manage Arch Linux: its repositories are sections of /etc/pacman.conf, which a block step keeps")
+
 // alpine refuses a family whose repositories this package doesn't write.
 func alpine(family pkg.Family) error {
-	if family == pkg.APK {
+	switch family {
+	case pkg.APK:
 		return errAlpine
+	case pkg.Pacman:
+		return errArch
 	}
 	return nil
 }
@@ -77,9 +84,9 @@ func alpine(family pkg.Family) error {
 func (r Repo) keyPath() string { return "/etc/pki/rpm-gpg/RPM-GPG-KEY-conn3x-" + r.Name }
 
 // Files returns the files the repository needs, by path, and none on
-// Alpine, which keeps no repository files of this kind.
+// Alpine or Arch Linux, which keep no repository files of this kind.
 func (r Repo) Files(family pkg.Family) map[string]string {
-	if family == pkg.APK {
+	if family == pkg.APK || family == pkg.Pacman {
 		return nil
 	}
 	if family == pkg.RPM || family == pkg.SUSE {

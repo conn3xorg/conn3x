@@ -43,10 +43,24 @@ var (
 // errAPKHold is the answer on Alpine, where a pin is how a version is held.
 var errAPKHold = errors.New("package_hold doesn't manage Alpine: set version on the package step instead, which apk keeps as a pin in /etc/apk/world")
 
+// errPacmanHold is the answer on Arch Linux, whose holds are pacman.conf lines.
+var errPacmanHold = errors.New("package_hold doesn't manage Arch Linux: pacman holds a package back with an IgnorePkg line in /etc/pacman.conf, which a line step keeps")
+
+// holdRefused is the answer for a family package_hold doesn't manage, or nil.
+func holdRefused(family Family) error {
+	switch family {
+	case APK:
+		return errAPKHold
+	case Pacman:
+		return errPacmanHold
+	}
+	return nil
+}
+
 // ReadHold reports whether the package is held.
 func ReadHold(ctx context.Context, r modules.Runner, family Family, name string) (bool, error) {
-	if family == APK {
-		return false, errAPKHold
+	if err := holdRefused(family); err != nil {
+		return false, err
 	}
 	cmd := "apt-mark showhold"
 	switch family {
@@ -104,8 +118,8 @@ func ApplyHold(ctx context.Context, r modules.Runner, family Family, h Hold) err
 	if err := h.Validate(); err != nil {
 		return err
 	}
-	if family == APK {
-		return errAPKHold
+	if err := holdRefused(family); err != nil {
+		return err
 	}
 	if h.Held {
 		a, err := Read(ctx, r, family, h.Name, false)

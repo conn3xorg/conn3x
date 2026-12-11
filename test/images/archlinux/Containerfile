@@ -1,0 +1,16 @@
+# Arch Linux with sshd, used as a managed host in the package tests. The
+# official image is x86_64 only and ships without sync databases, so the
+# build runs the full upgrade a real Arch host runs, pacman -Syu. sshd runs
+# as the container's process, as on the Alpine image.
+FROM docker.io/library/archlinux:latest
+
+# pacman's download sandbox switches to the alpm user and filters syscalls
+# with seccomp, which rootless and emulated containers can refuse; a real
+# host keeps it.
+RUN sed -i -e 's/^DownloadUser/#DownloadUser/' -e '/^\[options\]/a DisableSandbox' /etc/pacman.conf \
+ && pacman -Syu --noconfirm openssh \
+ && ssh-keygen -A \
+ && mkdir -p -m 700 /root/.ssh
+
+EXPOSE 22
+CMD ["/usr/bin/sshd", "-D", "-e"]

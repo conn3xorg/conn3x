@@ -22,6 +22,9 @@ var inventoryCmd = map[Family]string{
 	// apk list -I prints "name-version-rN arch {origin} (license) [installed]";
 	// the name is what comes before the last two dashes.
 	APK: `apk --print-arch && apk list -I | awk '{ n = $1; sub(/-[^-]+-r[0-9]+$/, "", n); print n "\t" $2 "\t" substr($1, length(n) + 2) }'`,
+	// pacman -Q prints "name version" and no architecture; pacman installs
+	// only the host's own and "any", so an empty one counts as the host's.
+	Pacman: `uname -m && pacman -Q --color never | awk '{ print $1 "\t\t" $2 }'`,
 }
 
 // Inventory returns every installed package's versions, oldest first, by
@@ -198,6 +201,8 @@ var manualCmd = map[Family]string{
 	// constraint such as nginx=1.26.2-r0 or a repository tag such as
 	// nginx@edge.
 	APK: `sed -e 's/[=<>~@].*//' /etc/apk/world`,
+	// -Qe lists what was installed explicitly, not as a dependency.
+	Pacman: `pacman -Qqe --color never`,
 }
 
 // Manual returns the names of the packages installed by hand, as the tool
