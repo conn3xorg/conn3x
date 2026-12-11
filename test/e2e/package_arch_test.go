@@ -41,8 +41,13 @@ func TestPackageArch(t *testing.T) {
 
 	vars.State, vars.Version = "present", strings.Fields(got)[1]
 	w.writeAs("main.circuit.hcl", vars)
-	if out, code := w.conn3x("plan", "-no-color"); code == 0 || !strings.Contains(out, "version doesn't apply on Arch Linux") {
-		t.Fatalf("plan with version, exit %d:\n%s", code, out)
+	// The refusal comes at apply, before pacman runs, for a value new to
+	// the step; the wrapped diagnostic is read with its spaces joined.
+	if out, code := w.conn3x("apply", "-auto-approve", "-no-color"); code == 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), "version doesn't apply on Arch Linux") {
+		t.Fatalf("apply with version, exit %d:\n%s", code, out)
+	}
+	if got := installed(); !strings.HasPrefix(got, "tree ") {
+		t.Fatalf("after the refused apply: %q", got)
 	}
 
 	vars.State, vars.Version = "absent", ""
