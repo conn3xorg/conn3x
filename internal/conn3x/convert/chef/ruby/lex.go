@@ -41,9 +41,10 @@ type tokExtra struct {
 // strPart is a piece of a double-quoted string: literal text, or the
 // tokens of a #{} in it.
 type strPart struct {
-	lit    string
-	interp []token
-	line   int
+	lit      string
+	isInterp bool // a #{}, whose tokens are interp, even when there are none
+	interp   []token
+	line     int
 }
 
 // lexer splits src into tokens. Anything that would need Ruby run to know
@@ -571,6 +572,8 @@ func (l *lexer) single() (string, *lexErr) {
 		case c == '\'':
 			l.pos++
 			return b.String(), nil
+		case c == '\r' && l.peek(1) == '\n':
+			// Ruby reads a CR LF line break in a literal as LF.
 		default:
 			if c == '\n' {
 				l.line++
@@ -606,7 +609,7 @@ func (l *lexer) double(quote byte) ([]strPart, *lexErr) {
 	}
 	bad := func(why string) {
 		flush()
-		parts = append(parts, strPart{interp: []token{{kind: tBad, text: why, line: l.line}}, line: l.line})
+		parts = append(parts, strPart{isInterp: true, interp: []token{{kind: tBad, text: why, line: l.line}}, line: l.line})
 	}
 	for l.pos++; l.pos < len(l.src); {
 		c := l.src[l.pos]
@@ -640,13 +643,15 @@ func (l *lexer) double(quote byte) ([]strPart, *lexErr) {
 			if err != nil {
 				return nil, err
 			}
-			parts = append(parts, strPart{interp: toks, line: line})
+			parts = append(parts, strPart{isInterp: true, interp: toks, line: line})
 			line = l.line
 		case c == '#' && (l.peek(1) == '@' || l.peek(1) == '$'):
 			// "#$"" reads the variable $", and with it the closing quote.
 			l.refuseFile(l.line, "interpolates "+string(l.peek(1))+" in a string")
 			bad("interpolates " + string(l.peek(1)) + " in a string")
 			l.pos += 2
+		case c == '\r' && l.peek(1) == '\n':
+			l.pos++ // Ruby reads a CR LF line break in a literal as LF
 		default:
 			if c == '\n' {
 				l.line++

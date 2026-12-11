@@ -148,7 +148,7 @@ var keywords = map[string]bool{}
 func init() {
 	for _, k := range strings.Fields(`alias and begin BEGIN break case class def defined? do else elsif end END ensure
 		false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield
-		__FILE__ __LINE__ __method__ __dir__`) {
+		__FILE__ __LINE__ __ENCODING__ __method__ __dir__`) {
 		keywords[k] = true
 	}
 }
@@ -172,8 +172,15 @@ func Read(src string) File {
 	if i := strings.IndexAny(src, "\x00\x04\x1a"); i >= 0 {
 		return File{Refused: []Refusal{{1 + strings.Count(src[:i], "\n"), "has a NUL, ^D or ^Z byte, where Ruby stops reading"}}}
 	}
-	// Ruby skips a UTF-8 byte order mark at the start of a file.
-	toks, err := lex(strings.TrimPrefix(src, "\ufeff"))
+	// Ruby and the reader would read __END__ or =begin right after a byte
+	// order mark differently, and Chef's own loaders differ on the mark.
+	if strings.HasPrefix(src, "\ufeff") {
+		return File{Refused: []Refusal{{1, "starts with a byte order mark"}}}
+	}
+	if line, why := codingComment(src); why != "" {
+		return File{Refused: []Refusal{{line, why}}}
+	}
+	toks, err := lex(src)
 	if err != nil {
 		return File{Refused: []Refusal{{err.line, err.why}}}
 	}
@@ -186,6 +193,47 @@ func Read(src string) File {
 		p.refused = append(p.refused, Refusal{p.moreLine, fmt.Sprintf("has %d more statements the reader doesn't take", p.more)})
 	}
 	return File{Stmts: stmts, Refused: p.refused}
+}
+
+// coding finds a coding or encoding magic comment, in any of the forms
+// Ruby, Emacs and Vim use, with whatever follows as its value: Ruby
+// refuses a name it doesn't know, and the reader anything but UTF-8.
+var coding = regexp.MustCompile(`(?i)coding[ \t]*[:=][ \t]*([^\s;:]*)`)
+
+// utf8Coding is a coding comment the reader takes: # coding: utf-8,
+// # encoding: UTF-8, or Emacs' -*- coding: utf-8 -*-, with more settings
+// after a ; in it.
+var utf8Coding = regexp.MustCompile(`(?i)^#[ \t]*(?:-\*-[ \t]*)?(?:en)?coding[ \t]*[:=][ \t]*utf-8(?:[ \t]*;[ \t]*[a-z0-9_-]+[ \t]*:[ \t]*[a-z0-9_-]+)*(?:[ \t]*;)?(?:[ \t]*-\*-)?[ \t]*$`)
+
+// codingComment says why a file's encoding comment is one the reader
+// doesn't take, and its line, or "". Ruby honours one on the
+// first line, or the second after a #! line, even after code; in another
+// encoding the same bytes can be other characters, and a \ another
+// string's end. The reader looks at the first two lines whole, and every
+// comment line before the first code, which is more than Ruby does and so
+// never less.
+func codingComment(src string) (line int, why string) {
+	for i, line := range strings.Split(src, "\n") {
+		line = strings.TrimSpace(line)
+		// Ruby reads a magic comment after code too, on the first two lines.
+		if line != "" && !strings.HasPrefix(line, "#") && i >= 2 {
+			return 0, ""
+		}
+		if !strings.Contains(strings.ToLower(line), "coding") {
+			continue
+		}
+		// A line that mentions coding at all must be one of the plain UTF-8
+		// forms: Ruby has no encoding named UTF8, reads separators such as
+		// \v, and takes UTF-8: as a name it doesn't know.
+		if utf8Coding.MatchString(line) {
+			continue
+		}
+		if m := coding.FindStringSubmatch(line); m != nil && !strings.EqualFold(m[1], "utf-8") {
+			return i + 1, fmt.Sprintf("says its encoding is %q; the reader takes UTF-8 only", m[1])
+		}
+		return i + 1, "mentions coding where Ruby reads an encoding comment, other than as # encoding: UTF-8"
+	}
+	return 0, ""
 }
 
 type parser struct {
@@ -401,7 +449,7 @@ func (p *parser) stmt() (Stmt, *refusal) {
 	case t.kind == tIdent && levels[t.text] && p.is(1, tPunct, "[") && !p.peek(1).space:
 		p.next()
 		return p.assign(t.line, t.text, false)
-	case t.kind == tIdent && t.text == "node" && p.is(1, tPunct, ".") && levels[p.peek(2).text] && p.is(3, tPunct, "[") && !p.peek(3).space:
+	case t.kind == tIdent && t.text == "node" && p.is(1, tPunct, ".") && p.peek(2).kind == tIdent && levels[p.peek(2).text] && p.is(3, tPunct, "[") && !p.peek(3).space:
 		p.i += 3
 		return p.assign(t.line, p.peek(-1).text, true)
 	}
@@ -511,6 +559,7 @@ func (p *parser) args(paren bool) ([]Value, *refusal) {
 	}
 	var args []Value
 	kw := -1 // the Hash the k: v pairs go into
+	seen := map[string]bool{}
 	for {
 		line := p.peek(0).line
 		var key, val Value
@@ -533,6 +582,9 @@ func (p *parser) args(paren bool) ([]Value, *refusal) {
 			if kw < 0 {
 				kw = len(args)
 				args = append(args, Value{Kind: Hash, Line: line})
+			}
+			if r := seenKey(seen, key); r != nil {
+				return nil, r
 			}
 			args[kw].Keys = append(args[kw].Keys, key)
 			args[kw].Items = append(args[kw].Items, val)
@@ -682,6 +734,7 @@ func (p *parser) value() (Value, *refusal) {
 
 func (p *parser) hash(v Value) (Value, *refusal) {
 	v.Kind = Hash
+	seen := map[string]bool{}
 	p.skipLines()
 	for !p.is(0, tPunct, "}") {
 		var key Value
@@ -703,6 +756,9 @@ func (p *parser) hash(v Value) (Value, *refusal) {
 		if r != nil {
 			return v, r
 		}
+		if r := seenKey(seen, key); r != nil {
+			return v, r
+		}
 		v.Keys, v.Items = append(v.Keys, key), append(v.Items, val)
 		if !p.is(0, tPunct, ",") {
 			p.skipLines()
@@ -716,6 +772,32 @@ func (p *parser) hash(v Value) (Value, *refusal) {
 	}
 	p.next()
 	return v, nil
+}
+
+// seenKey refuses a hash key the reader can't compare with the others,
+// or one already in seen, since Ruby keeps only the last of the two; it
+// adds the key to seen.
+func seenKey(seen map[string]bool, k Value) *refusal {
+	var id string
+	switch {
+	case k.Kind == String && k.Parts == nil:
+		id = "s" + k.Str
+	case k.Kind == Symbol:
+		id = "y" + k.Str
+	case k.Kind == Int:
+		id = "i" + strconv.FormatInt(k.Int, 10)
+	case k.Kind == Bool:
+		id = "b" + strconv.FormatBool(k.Bool)
+	case k.Kind == Nil:
+		id = "n"
+	default:
+		return &refusal{k.Line, "has a hash key that isn't a plain literal"}
+	}
+	if seen[id] {
+		return &refusal{k.Line, "has the same hash key twice, of which Ruby keeps the last"}
+	}
+	seen[id] = true
+	return nil
 }
 
 // nodeRead reads node['a'][:b] or node.dig('a', :b), node just read.
@@ -778,12 +860,12 @@ func (p *parser) dataBag(v Value) (Value, *refusal) {
 // only be a node read.
 func (p *parser) str(t token) (Value, *refusal) {
 	v := Value{Kind: String, Line: t.line}
-	if len(t.x.parts) == 1 && t.x.parts[0].interp == nil {
+	if len(t.x.parts) == 1 && !t.x.parts[0].isInterp {
 		v.Str = t.x.parts[0].lit
 		return v, nil
 	}
 	for _, part := range t.x.parts {
-		if part.interp == nil {
+		if !part.isInterp {
 			v.Parts = append(v.Parts, Value{Kind: String, Line: part.line, Str: part.lit})
 			continue
 		}
