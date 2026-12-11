@@ -215,20 +215,32 @@ def rstmt(s)
   end
 end
 
-while (line = $stdin.gets)
-  src = ($stdin.read(Integer(line)) || '').force_encoding(Encoding::UTF_8)
+# check is the answer for one file.
+def check(src)
   sexp = begin
     Ripper.sexp(src)
   rescue StandardError
     nil
   end
-  result = Prism.parse(src)
-  if sexp.nil? || !result.success?
-    puts JSON.generate({ parsed: false })
-    next
-  end
+  # Chef loads a file with instance_eval(IO.read(filename), filename, 1),
+  # so filename is a local variable in it.
+  result = Prism.parse(src, scopes: [[:filename]])
+  return { parsed: false } if sexp.nil? || !result.success?
+
   tree = body(result.value.statements)
   rs = rstmts(sexp[1])
   ps = tree.map { |c| skel(c) }
-  puts JSON.generate({ parsed: true, agree: rs == ps, tree: tree, ripper: rs, prism: ps })
+  { parsed: true, agree: rs == ps, tree: tree, ripper: rs, prism: ps }
+end
+
+while (line = $stdin.gets)
+  src = ($stdin.read(Integer(line)) || '').force_encoding(Encoding::UTF_8)
+  # One line back for every file, whatever goes wrong, so the test never
+  # waits on an answer that isn't coming.
+  out = begin
+    JSON.generate(check(src))
+  rescue StandardError => e
+    JSON.generate({ error: "#{e.class}: #{e.message}".scrub })
+  end
+  puts out
 end

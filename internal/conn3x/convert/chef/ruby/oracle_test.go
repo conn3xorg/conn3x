@@ -80,6 +80,7 @@ func rubyOracle(t testing.TB) *oracle {
 // rubyView is what Ruby makes of a file: whether both its parsers parse
 // it, whether they see the same statements, and Prism's tree of them.
 type rubyView struct {
+	Error         string // why oracle.rb couldn't answer
 	Parsed, Agree bool
 	Tree          json.RawMessage
 	Ripper, Prism json.RawMessage
@@ -222,6 +223,8 @@ func checkRuby(t *testing.T, o *oracle, src string) bool {
 		t.Fatal(err)
 	}
 	switch {
+	case ruby.Error != "":
+		t.Fatalf("the reader takes %q, which the oracle couldn't check: %s", src, ruby.Error)
 	case !ruby.Parsed:
 		t.Fatalf("the reader takes %q, which Ruby can't parse", src)
 	case !ruby.Agree:
