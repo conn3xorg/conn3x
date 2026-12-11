@@ -19,6 +19,7 @@ import (
 	"github.com/opentofu/opentofu/internal/command"
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/ansible"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/chef"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/salt"
 	"github.com/opentofu/opentofu/internal/conn3x/termsafe"
@@ -120,13 +121,59 @@ Exits 0 when every key converted, 3 when some need review, and 1 on errors.`,
 	pup.Run = func(command.Meta) int {
 		return runConvertPuppet(controlRepo, hieraOnly, puppetOut, os.Stderr)
 	}
+	var cookbookDir, recipe, cookbookPath, chefOut string
+	che := command.Command{
+		Name:  "chef",
+		Short: "Convert a Chef recipe into a circuit",
+		Long: `Translates the resources a Chef recipe converges, and the recipes it includes, into circuit steps, in the order Chef converges them, and marks every other resource, and every file it can't follow, with a TODO(convert) line saying why, for you to finish. No Ruby is run, and none is needed on the machine.
+
+COOKBOOK_DIR is a cookbook, with metadata.rb. -recipe names the recipe, as nginx or nginx::conf, nginx::default when it's left out. include_recipe splices the included recipe in where it's called, and a recipe already included adds nothing, as Chef does. The cookbooks metadata.rb depends on are found in -cookbook-path, a list of directories, or beside COOKBOOK_DIR without it; nothing is downloaded. Hosts are a variable to set.
+
+Today the resources that convert are package, with package_name and action :install, :upgrade, :remove or :nothing, and service, with service_name and action :start, :stop, :enable, :disable or :nothing, on systemd hosts. A resource of these with any other value, such as a version or action :restart, stays for review.
+
+A recipe is read, not run, so a call the converter doesn't know could add, drop or change any resource in the file as Chef runs it: another resource, a property, a guard or notification, an if, a node attribute, or Ruby such as send or eval. Any of these, at any depth, leaves the whole file for review. So does Ruby Chef loads into every run before any recipe, from each cookbook of the run: libraries, custom resources, definitions, Ohai plugins, an attribute file that does more than set attributes, or a metadata.rb the converter doesn't follow. Then no recipe converts.
+
+Exits 0 when every resource converted, 3 when some need review, and 1 on errors.`,
+	}
+	che.CommandLine.PositionalArg(&cookbookDir, "COOKBOOK_DIR", true)
+	che.UsageOverride.Usage = "conn3x [global options] convert chef [-recipe <NAME>] [-cookbook-path <DIRS>] [-out <FILE>] <COOKBOOK_DIR>"
+	che.CommandLine.StringVar(&recipe, "recipe", "", "The recipe to convert, such as nginx or nginx::conf; the cookbook's default recipe when left out.")
+	che.CommandLine.StringVar(&cookbookPath, "cookbook-path", "", "Directories to find the cookbooks metadata.rb depends on in, such as a berks vendor directory, separated as in PATH. The directory COOKBOOK_DIR is in without it.")
+	che.CommandLine.StringVar(&chefOut, "out", "", "Write the circuit to this file instead of standard output.")
+	che.Run = func(command.Meta) int {
+		return runConvertChef(cookbookDir, recipe, cookbookPath, chefOut, stdout, os.Stderr)
+	}
 	return command.Command{
 		Name:     "convert",
 		Short:    "Convert configuration from another tool into circuits",
-		Long:     "Converts configuration written for another tool. Today that is Ansible playbooks and roles, Salt states, and Puppet's Hiera data.",
+		Long:     "Converts configuration written for another tool. Today that is Ansible playbooks and roles, Salt states, Chef recipes, and Puppet's Hiera data.",
 		GroupID:  command.OtherCommandGroup.ID,
-		Commands: []command.Command{ans, sal, pup},
+		Commands: []command.Command{ans, sal, pup, che},
 	}
+}
+
+// runConvertChef writes the circuit for a cookbook's recipe.
+func runConvertChef(dir, recipe, path, out string, stdout, stderr io.Writer) int {
+	if dir == "" {
+		fmt.Fprintln(stderr, "Error: a cookbook directory is required, as in: conn3x convert chef -recipe nginx cookbooks/nginx")
+		return 1
+	}
+	dirs := filepath.SplitList(path)
+	if path == "" {
+		dirs = []string{filepath.Dir(filepath.Clean(dir))}
+	}
+	res, err := chef.Convert(dir, recipe, dirs)
+	switch {
+	case err == nil && out == "":
+		_, err = stdout.Write(res.HCL)
+	case err == nil:
+		err = writeNew(out, res.HCL, 0o644)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %s\n", err)
+		return 1
+	}
+	return convert.Report(res, stderr, true)
 }
 
 // runConvertPuppet writes a control repo's Hiera data as host data into a
