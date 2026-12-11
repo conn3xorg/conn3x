@@ -13,11 +13,11 @@ import (
 
 // fixtures are the cookbook and role .rb files under testdata. They're
 // written by hand for these tests; none is copied from a published
-// cookbook. ripper.rb is the oracle oracle_test.go runs, not a fixture.
+// cookbook. oracle.rb is the oracle oracle_test.go runs, not a fixture.
 func fixtures(t testing.TB) map[string]string {
 	out := map[string]string{}
 	err := filepath.WalkDir("testdata", func(path string, d os.DirEntry, err error) error {
-		if err != nil || !strings.HasSuffix(path, ".rb") || filepath.Base(path) == "ripper.rb" {
+		if err != nil || !strings.HasSuffix(path, ".rb") || filepath.Base(path) == "oracle.rb" {
 			return err
 		}
 		b, err := os.ReadFile(path)

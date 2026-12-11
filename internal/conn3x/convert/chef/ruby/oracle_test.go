@@ -17,9 +17,10 @@ import (
 	"testing"
 )
 
-// The reader must never read a call Ruby wouldn't run: one hidden, as Ruby
-// reads it, in a string, a comment or past __END__. These tests hold it to
-// Ruby's own parser. They need ruby on PATH (or CONN3X_RUBY naming it) and
+// The reader must read a file exactly as Ruby does, or refuse it: never a
+// call hidden, as Ruby reads it, in a string, a comment or past __END__,
+// and never a value Ruby decodes differently. These tests hold it to both
+// of Ruby's parsers. They need ruby on PATH (or CONN3X_RUBY naming it) and
 // skip without it, unless CONN3X_RUBY_ORACLE is set, as it is in CI.
 
 type oracle struct {
@@ -46,11 +47,12 @@ func rubyOracle(t testing.TB) *oracle {
 			oracleErr = err
 			return
 		}
-		if out, err := exec.Command(path, "-e", "require 'ripper'; require 'json'").CombinedOutput(); err != nil {
-			oracleErr = fmt.Errorf("%s has no Ripper: %v: %s", path, err, out)
+		// Prism came with Ruby 3.3; an older Ruby can't be the oracle.
+		if out, err := exec.Command(path, "-e", "require 'ripper'; require 'prism'; require 'json'").CombinedOutput(); err != nil {
+			oracleErr = fmt.Errorf("%s has no Ripper or Prism: %v: %s", path, err, out)
 			return
 		}
-		cmd := exec.Command(path, filepath.Join("testdata", "ripper.rb"))
+		cmd := exec.Command(path, filepath.Join("testdata", "oracle.rb"))
 		cmd.Stderr = os.Stderr
 		in, err := cmd.StdinPipe()
 		if err != nil {
@@ -75,97 +77,159 @@ func rubyOracle(t testing.TB) *oracle {
 	return theOracle
 }
 
-type call struct {
-	name        string
-	line, depth int
+// rubyView is what Ruby makes of a file: whether both its parsers parse
+// it, whether they see the same statements, and Prism's tree of them.
+type rubyView struct {
+	Parsed, Agree bool
+	Tree          json.RawMessage
+	Ripper, Prism json.RawMessage
 }
 
-// calls asks Ruby for the calls it sees in src; ok is false when Ruby
-// can't parse it.
-func (o *oracle) calls(src string) (map[call]int, bool, error) {
+func (o *oracle) view(src string) (rubyView, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	var v rubyView
 	if _, err := fmt.Fprintf(o.in, "%d\n%s", len(src), src); err != nil {
-		return nil, false, err
+		return v, err
 	}
 	line, err := o.out.ReadString('\n')
 	if err != nil {
-		return nil, false, err
+		return v, err
 	}
-	var got struct {
-		Parsed bool
-		Calls  [][3]any
+	if err := json.Unmarshal([]byte(line), &v); err != nil {
+		return v, fmt.Errorf("oracle.rb said %q: %v", line, err)
 	}
-	if err := json.Unmarshal([]byte(line), &got); err != nil {
-		return nil, false, fmt.Errorf("ripper.rb said %q: %v", line, err)
-	}
-	m := map[call]int{}
-	for _, c := range got.Calls {
-		name, _ := c[0].(string)
-		n, _ := c[1].(float64)
-		d, _ := c[2].(float64)
-		m[call{name, int(n), int(d)}]++
-	}
-	return m, got.Parsed, nil
+	return v, nil
 }
 
-// readerCalls are the calls the reader says a file makes, as Ripper names
-// them, with the blocks around each: each Call, the default or node an
-// Assign starts with, an if's platform test, and the node a case is on.
-func readerCalls(ss []Stmt, depth int, out map[call]int) {
+// canonical re-encodes JSON with its object keys sorted, so two encodings
+// of the same tree compare equal.
+func canonical(raw []byte) string {
+	var x any
+	if err := json.Unmarshal(raw, &x); err != nil {
+		return "invalid: " + err.Error()
+	}
+	b, _ := json.Marshal(x)
+	return string(b)
+}
+
+// tree is the reader's File in the shape oracle.rb writes Prism's in.
+func tree(ss []Stmt) []any {
+	out := []any{}
 	for _, s := range ss {
 		switch s.Kind {
 		case Call:
-			out[call{s.Name, s.Line, depth}]++
+			c := map[string]any{"call": s.Name, "line": s.Line, "args": vals(s.Args)}
+			if s.Block {
+				c["body"] = tree(s.Body)
+			}
+			out = append(out, c)
 		case Assign:
-			name := s.Name
-			if s.Node {
-				name = "node"
-			}
-			out[call{name, s.Line, depth}]++
+			out = append(out, map[string]any{"assign": s.Name, "node": s.Node, "line": s.Line, "path": vals(s.Path), "value": val(s.Value)})
 		case If:
-			for i, br := range s.Branches {
-				switch c := br.Cond; {
-				case c == nil:
-				case c.Subject != nil:
-					if i == 0 {
-						out[call{"node", c.Subject.Line, depth}]++
-					}
+			c := map[string]any{"if": s.Line}
+			var branches []any
+			for _, br := range s.Branches {
+				var test any = "else"
+				switch cond := br.Cond; {
+				case cond == nil:
+				case cond.Subject != nil:
+					c["case"] = val(*cond.Subject)
+					test = map[string]any{"when": vals(cond.Values)}
 				default:
-					out[call{c.Func, c.Line, depth}]++
+					test = map[string]any{"func": cond.Func, "not": cond.Not, "args": vals(cond.Values)}
 				}
+				branches = append(branches, map[string]any{"test": test, "body": tree(br.Body)})
 			}
-		}
-		readerCalls(s.Body, depth+1, out)
-		for _, br := range s.Branches {
-			readerCalls(br.Body, depth, out)
+			c["branches"] = branches
+			out = append(out, c)
 		}
 	}
+	return out
 }
 
-// checkRuby fails when the reader takes a file Ruby can't parse, or reads
-// a call Ruby doesn't make at that line and block depth. A file the
-// reader refuses is for review as a whole, so it isn't checked. It says
-// whether the file was checked.
+func vals(vs []Value) []any {
+	out := []any{}
+	for _, v := range vs {
+		out = append(out, val(v))
+	}
+	return out
+}
+
+func val(v Value) any {
+	switch v.Kind {
+	case String:
+		if v.Parts == nil {
+			return map[string]any{"s": v.Str}
+		}
+		// Literal pieces joined and empty ones dropped, as oracle.rb has them.
+		parts := []any{}
+		lit := ""
+		for _, p := range v.Parts {
+			if p.Kind == String {
+				lit += p.Str
+				continue
+			}
+			if lit != "" {
+				parts = append(parts, map[string]any{"s": lit})
+				lit = ""
+			}
+			parts = append(parts, val(p))
+		}
+		if lit != "" {
+			parts = append(parts, map[string]any{"s": lit})
+		}
+		return map[string]any{"i": parts}
+	case Symbol:
+		return map[string]any{"sym": v.Str}
+	case Int:
+		return map[string]any{"int": strconv.FormatInt(v.Int, 10)}
+	case Bool:
+		return map[string]any{"b": v.Bool}
+	case Nil:
+		return map[string]any{"nil": true}
+	case Array:
+		return map[string]any{"a": vals(v.Items)}
+	case Hash:
+		pairs := []any{}
+		for i := range v.Keys {
+			pairs = append(pairs, []any{val(v.Keys[i]), val(v.Items[i])})
+		}
+		return map[string]any{"h": pairs}
+	case NodeRead:
+		return map[string]any{"node": vals(v.Path), "dig": v.Dig}
+	case DataBag:
+		return map[string]any{"bag": vals(v.Items), "path": vals(v.Path)}
+	}
+	return "unknown"
+}
+
+// checkRuby fails when the reader takes a file either of Ruby's parsers
+// can't parse, or one they read differently from each other, or when what
+// the reader reads isn't exactly what Prism does: every statement, in
+// order, with its line, the blocks and branches it's in, and the values
+// of its arguments as Ruby decodes them. A file the reader refuses is for
+// review as a whole, so it isn't checked. It says whether the file was
+// checked.
 func checkRuby(t *testing.T, o *oracle, src string) bool {
 	t.Helper()
 	f := Read(src)
 	if len(f.Refused) > 0 {
 		return false
 	}
-	ruby, ok, err := o.calls(src)
+	ruby, err := o.view(src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ok {
+	switch {
+	case !ruby.Parsed:
 		t.Fatalf("the reader takes %q, which Ruby can't parse", src)
+	case !ruby.Agree:
+		t.Fatalf("the reader takes %q, which Ripper reads as %s and Prism as %s", src, ruby.Ripper, ruby.Prism)
 	}
-	mine := map[call]int{}
-	readerCalls(f.Stmts, 0, mine)
-	for c, n := range mine {
-		if ruby[c] < n {
-			t.Errorf("the reader reads %s at line %d, depth %d, in %q, which Ruby doesn't make there (Ruby makes %v)", c.name, c.line, c.depth, src, ruby)
-		}
+	mine, _ := json.Marshal(tree(f.Stmts))
+	if got, want := canonical(mine), canonical(ruby.Tree); got != want {
+		t.Errorf("the reader reads %q as\n%s\nand Ruby as\n%s", src, got, want)
 	}
 	return true
 }
