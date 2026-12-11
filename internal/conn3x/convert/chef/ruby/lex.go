@@ -61,6 +61,9 @@ type lexer struct {
 	// does. The tokens after it might not be the ones Ruby sees, so the
 	// whole file is refused.
 	unsafe *lexErr
+	// dotEnd and dotLine remember leadingDot's last scan: from any line
+	// start before dotEnd, the next line with code is dotLine's answer.
+	dotEnd, dotLine int
 }
 
 type heredoc struct {
@@ -95,8 +98,12 @@ var assigns = map[string]bool{
 	"&&=": true, "|=": true, "&=": true, "^=": true, "<<=": true, ">>=": true,
 }
 
-// localKeywords make local variables, as def's parameters do.
-var localKeywords = map[string]bool{"def": true, "for": true, "rescue": true, "in": true}
+// localKeywords change what names mean from then on: def's parameters
+// and the like make local variables, and alias and undef change methods.
+var localKeywords = map[string]string{
+	"def": "can make local variables", "for": "can make local variables", "rescue": "can make local variables",
+	"in": "can make local variables", "alias": "renames methods", "undef": "removes methods",
+}
 
 // endsValue are the keywords after which Ruby reads / or % as an operator.
 var endsValue = map[string]bool{"end": true, "self": true, "nil": true, "true": true, "false": true,
@@ -207,8 +214,10 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			l.refuseFile(start, fmt.Sprintf("assigns the local variable %s", l.toks[len(l.toks)-1].text))
 		case k == tPunct && assigns[text] && (len(l.toks) == 0 || l.toks[len(l.toks)-1].text != "]"):
 			l.refuseFile(start, fmt.Sprintf("assigns with %s", text))
-		case k == tIdent && localKeywords[text]:
-			l.refuseFile(start, fmt.Sprintf("uses Ruby's %s, which can make local variables", text))
+		case k == tIdent && (text == "it" || len(text) == 2 && text[0] == '_' && text[1] >= '1' && text[1] <= '9'):
+			l.refuseFile(start, fmt.Sprintf("uses %s, which Ruby reads as a block's parameter", text))
+		case k == tIdent && localKeywords[text] != "":
+			l.refuseFile(start, fmt.Sprintf("uses Ruby's %s, which %s", text, localKeywords[text]))
 		}
 		l.count++
 		l.toks = append(l.toks, token{kind: k, text: text, line: start, space: space})
@@ -302,6 +311,11 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			for j < len(l.src) && (isIdent(l.src[j]) || l.src[j] == '.' && j+1 < len(l.src) && isDigit(l.src[j+1])) {
 				j++
 			}
+			// 1do is 1 then do to Ruby; anything in a number but digits and
+			// _ is read differently, so the file is refused.
+			if num := l.src[l.pos:j]; !decInt.MatchString(num) && !octInt.MatchString(num) {
+				l.refuseFile(start, fmt.Sprintf("has the number %s; the reader takes decimal and 0-prefixed octal integers", num))
+			}
 			emit(tInt, l.src[l.pos:j])
 			l.pos = j
 		case c == '\'':
@@ -362,6 +376,7 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			}
 			emit(tWords, "")
 			l.toks[len(l.toks)-1].x = &tokExtra{words: words}
+			l.count += len(words)
 		case c == '/' && l.valueNext(space):
 			if err := l.regexp(); err != nil {
 				return nil, err
@@ -407,6 +422,9 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			}
 			emit(tPunct, op)
 		}
+	}
+	if l.count > maxTokens {
+		return nil, &lexErr{l.line, fmt.Sprintf("has more than %d tokens", maxTokens)}
 	}
 	if closer != "" {
 		return nil, &lexErr{l.line, "has a #{ that doesn't close"}
@@ -466,8 +484,13 @@ func (l *lexer) continues() bool {
 // leadingDot is the line number of the next line with code on it, past
 // blank and comment lines, when it starts with . or &. (not ..); else 0.
 func (l *lexer) leadingDot() int {
+	if l.pos < l.dotEnd {
+		return l.dotLine // a line break in the blank and comment lines scanned last time
+	}
 	line := l.line
-	for i := l.pos; i < len(l.src); line++ {
+	i := l.pos
+	l.dotEnd, l.dotLine = len(l.src), 0
+	for ; i < len(l.src); line++ {
 		for i < len(l.src) && rubySpace(l.src[i]) {
 			i++
 		}
@@ -478,11 +501,12 @@ func (l *lexer) leadingDot() int {
 				return 0
 			}
 			i += j + 1
+			continue
 		case strings.HasPrefix(l.src[i:], "&.") || strings.HasPrefix(l.src[i:], ".") && !strings.HasPrefix(l.src[i:], ".."):
-			return line
-		default:
-			return 0
+			l.dotLine = line
 		}
+		l.dotEnd = i
+		return l.dotLine
 	}
 	return 0
 }
@@ -619,6 +643,8 @@ func (l *lexer) double(quote byte) ([]strPart, *lexErr) {
 			parts = append(parts, strPart{interp: toks, line: line})
 			line = l.line
 		case c == '#' && (l.peek(1) == '@' || l.peek(1) == '$'):
+			// "#$"" reads the variable $", and with it the closing quote.
+			l.refuseFile(l.line, "interpolates "+string(l.peek(1))+" in a string")
 			bad("interpolates " + string(l.peek(1)) + " in a string")
 			l.pos += 2
 		default:
@@ -774,7 +800,7 @@ func (l *lexer) heredocBodies() *lexErr {
 			}
 			line := strings.TrimSuffix(l.src[l.pos:end], "\r")
 			if h.indent {
-				line = strings.TrimLeft(line, " \t")
+				line = strings.TrimLeft(line, " \t\v\f\r")
 			}
 			raw := l.src[l.pos:end]
 			l.pos = end

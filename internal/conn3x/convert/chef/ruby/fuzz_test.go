@@ -38,7 +38,7 @@ func TestFixtures(t *testing.T) {
 		"testdata/cookbooks/nginx/metadata.rb":           "",
 		"testdata/cookbooks/nginx/attributes/default.rb": "",
 		"testdata/cookbooks/nginx/recipes/default.rb":    "",
-		"testdata/cookbooks/nginx/recipes/repo.rb":       "19 only_if: passes only_if a { } block, which is Ruby the converter doesn't run\n",
+		"testdata/cookbooks/nginx/recipes/repo.rb":       "file 19: passes only_if a { } block, which is Ruby the converter doesn't run\n",
 		"testdata/roles/web.rb":                          "",
 		"testdata/cookbooks/app/recipes/users.rb":        "file 2: assigns the local variable users\n",
 	}
@@ -52,19 +52,6 @@ func TestFixtures(t *testing.T) {
 		for _, r := range f.Refused {
 			fmt.Fprintf(&b, "file %d: %s\n", r.Line, r.Why)
 		}
-		var walk func([]Stmt)
-		walk = func(ss []Stmt) {
-			for _, s := range ss {
-				if s.Kind == Refused {
-					fmt.Fprintf(&b, "%d %s: %s\n", s.Line, s.Name, s.Why)
-				}
-				walk(s.Body)
-				for _, br := range s.Branches {
-					walk(br.Body)
-				}
-			}
-		}
-		walk(f.Stmts)
 		if b.String() != want[path] {
 			t.Errorf("%s refused:\n%s\nwant:\n%s", path, b.String(), want[path])
 		}
@@ -93,7 +80,7 @@ func FuzzRead(f *testing.F) {
 		var walk func([]Stmt)
 		walk = func(ss []Stmt) {
 			for _, s := range ss {
-				if s.Line < 1 || s.Line > lines || s.Kind == Refused && s.Why == "" {
+				if s.Line < 1 || s.Line > lines {
 					t.Fatalf("statement %+v in a %d-line file", s, lines)
 				}
 				walk(s.Body)

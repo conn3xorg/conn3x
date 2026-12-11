@@ -80,18 +80,14 @@ const (
 	Assign
 	// If is an if, unless or case, as its branches.
 	If
-	// Refused is a statement in a do ... end block the reader can't settle.
-	// It leaves that block's call for review; the rest of the file reads on.
-	Refused
 )
 
 // Stmt is one statement.
 type Stmt struct {
 	Kind StmtKind
 	Line int
-	// Name is a Call's method, an Assign's precedence level (default,
-	// force_default, normal, override or force_override), or the method a
-	// Refused statement calls, when it calls one.
+	// Name is a Call's method, or an Assign's precedence level (default,
+	// force_default, normal, override or force_override).
 	Name string
 	// Args are a Call's arguments. Trailing k: v and 'k' => v pairs are one
 	// Hash, last, as Ruby passes them.
@@ -107,8 +103,6 @@ type Stmt struct {
 	Value Value
 	// Branches are an If's, in order; an else has a nil Cond.
 	Branches []Branch
-	// Why a Refused statement can't be read.
-	Why string
 }
 
 // Branch is one branch of an if, unless or case.
@@ -131,10 +125,14 @@ type Cond struct {
 // File is what the reader makes of one file.
 type File struct {
 	Stmts []Stmt
-	// Refused are statements outside any block the reader can't follow.
-	// Each could add, drop or change what the rest of the file does, so a
-	// file with any is for review as a whole. Stmts still holds what the
-	// reader could read around them, to count, not to convert.
+	// Refused are the statements the reader can't follow, in a block or
+	// not. A file with any is for review as a whole: what the reader can't
+	// follow could add, drop or change what the rest does. Stmts still holds
+	// what the reader could read around them, to count, not to convert.
+	//
+	// shortcut: a refusal in a resource's block could leave just that
+	// resource for review, as the design on #540 has it; that comes back
+	// once the reader has a track record against Ruby.
 	Refused []Refusal
 }
 
@@ -282,8 +280,8 @@ func (p *parser) atEnder() bool {
 // atStmtEnd is whether the statement just read has ended.
 func (p *parser) atStmtEnd() bool { return p.peek(0).kind == tNewline || p.atEnder() }
 
-// stmts reads statements up to an ender. In a block, a statement it can't
-// read is a Refused one; outside, a Refusal of the file.
+// stmts reads statements up to an ender. A statement it can't read is a
+// Refusal of the file; it skips past it to read on.
 func (p *parser) stmts(inBlock bool) []Stmt {
 	var out []Stmt
 	for {
@@ -310,17 +308,8 @@ func (p *parser) stmts(inBlock bool) []Stmt {
 			continue
 		}
 		p.i = start
-		if !inBlock {
-			p.refuse(r.line, r.why)
-			p.skip(false)
-			continue
-		}
-		name := ""
-		if t := p.peek(0); t.kind == tIdent && !keywords[t.text] {
-			name = t.text
-		}
-		p.skip(true)
-		out = append(out, Stmt{Kind: Refused, Line: r.line, Name: name, Why: r.why})
+		p.refuse(r.line, r.why)
+		p.skip(inBlock)
 	}
 }
 
