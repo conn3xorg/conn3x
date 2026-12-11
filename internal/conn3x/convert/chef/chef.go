@@ -143,11 +143,11 @@ func (c *conv) load(dir, want string) (*book, error) {
 	if _, err := os.Stat(filepath.Join(dir, "metadata.json")); err == nil {
 		return nil, fmt.Errorf("%s has a metadata.json, which Chef reads instead of metadata.rb; the converter reads metadata.rb only", dir)
 	}
-	src, err := readFile(filepath.Join(dir, "metadata.rb"))
+	b := &book{dir: dir}
+	src, err := c.readFile(filepath.Join(dir, "metadata.rb"), b)
 	if err != nil {
 		return nil, err
 	}
-	b := &book{dir: dir}
 	f := ruby.Read(src)
 	rel := filepath.Base(dir) + "/metadata.rb"
 	if why := metaWhy(f, b); why != "" {
@@ -234,7 +234,9 @@ func (c *conv) find(name, from string) (string, error) {
 	for _, p := range c.path {
 		dir := filepath.Join(p, name)
 		if st, err := os.Stat(dir); err == nil && st.IsDir() {
-			return dir, nil
+			// The cookbook may be a link, but not to outside the path.
+			_, err := c.inside(dir, &book{dir: p})
+			return dir, err
 		}
 	}
 	return "", fmt.Errorf("%s depends on the cookbook %s, which isn't in %s; give the directory it's in with -cookbook-path", from, name, strings.Join(c.path, string(filepath.ListSeparator)))
@@ -245,14 +247,14 @@ func (c *conv) find(name, from string) (string, error) {
 // custom resources and the like, which the converter doesn't read.
 func (c *conv) runFiles(b *book) error {
 	for _, d := range loaded {
-		if ents, err := os.ReadDir(filepath.Join(b.dir, d)); err == nil && len(ents) > 0 {
+		if ents, err := c.readDir(filepath.Join(b.dir, d), b); err != nil {
+			return err
+		} else if len(ents) > 0 {
 			c.fileIssue(b.name, b.name+"/"+d+"/", "is Ruby Chef loads into the run before any recipe, which the converter doesn't read")
 		}
 	}
-	ents, err := os.ReadDir(filepath.Join(b.dir, "attributes"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
+	ents, err := c.readDir(filepath.Join(b.dir, "attributes"), b)
+	if err != nil {
 		return err
 	}
 	for _, e := range ents {
@@ -260,7 +262,7 @@ func (c *conv) runFiles(b *book) error {
 			continue
 		}
 		rel := b.name + "/attributes/" + e.Name()
-		src, err := readFile(filepath.Join(b.dir, "attributes", e.Name()))
+		src, err := c.readFile(filepath.Join(b.dir, "attributes", e.Name()), b)
 		if err != nil {
 			return err
 		}
@@ -309,7 +311,7 @@ func (c *conv) recipe(cb, name string) error {
 	c.seen[key] = true
 	b := c.books[cb]
 	rel := cb + "/recipes/" + name + ".rb"
-	src, err := readFile(filepath.Join(b.dir, "recipes", name+".rb"))
+	src, err := c.readFile(filepath.Join(b.dir, "recipes", name+".rb"), b)
 	if err != nil {
 		return fmt.Errorf("Chef can't load the recipe %s: %w", key, err)
 	}
@@ -540,26 +542,62 @@ func ident(s string) hclwrite.Tokens {
 	return hclwrite.Tokens{{Type: hclsyntax.TokenIdent, Bytes: []byte(s)}}
 }
 
-// readFile reads path when it's a regular file of at most maxFile bytes: a
-// FIFO or a device would block or never end.
-func readFile(path string) (string, error) {
+// inside is where path really is, when that's in b's directory or a
+// directory of the cookbook path. A cookbook is someone else's code, and a
+// link out of it could lead the converter to read, and quote in a reason,
+// anything on the machine.
+func (c *conv) inside(path string, b *book) (string, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	for _, root := range append([]string{b.dir}, c.path...) {
+		top, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		if in, err := filepath.Rel(top, real); err == nil && filepath.IsLocal(in) {
+			return real, nil
+		}
+	}
+	return "", fmt.Errorf("%s is a link that leads outside the cookbook and the cookbook path, which the converter doesn't follow", path)
+}
+
+// readDir lists the directory at path in b, none when it isn't there.
+func (c *conv) readDir(path string, b *book) ([]os.DirEntry, error) {
+	real, err := c.inside(path, b)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return os.ReadDir(real)
+}
+
+// readFile reads path, in b, when it's a regular file of at most maxFile
+// bytes: a FIFO or a device would block or never end.
+func (c *conv) readFile(path string, b *book) (string, error) {
+	real, err := c.inside(path, b)
+	if err != nil {
+		return "", err
+	}
 	// Stat before opening: opening a FIFO blocks.
-	if st, err := os.Stat(path); err != nil {
+	if st, err := os.Stat(real); err != nil {
 		return "", err
 	} else if !st.Mode().IsRegular() {
 		return "", fmt.Errorf("%s isn't a regular file, which the converter doesn't read", path)
 	}
-	f, err := os.Open(path)
+	f, err := os.Open(real)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
 	if err != nil {
 		return "", err
 	}
-	if len(b) > maxFile {
+	if len(data) > maxFile {
 		return "", fmt.Errorf("%s is larger than %d MiB, which the converter doesn't read", path, maxFile>>20)
 	}
-	return string(b), nil
+	return string(data), nil
 }

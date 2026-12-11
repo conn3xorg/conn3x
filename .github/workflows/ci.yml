@@ -387,7 +387,13 @@ jobs:
           c=$(stat -c %s dist/conn3x)
           a=$(cat internal/conn3x/agent/payload/conn3x-agent-* | wc -c)
           t=$(stat -c %s dist/tofu)
-          converter_budget=2000000 rest_budget=3500000
+          # rest_budget was 3,500 KB. The Chef Ruby reader (#2025), first
+          # linked into conn3x by #2039, puts its string data and runtime
+          # pieces outside the internal/conn3x/convert symbol prefix, so about
+          # 85 KB of it lands on the rest, which main had at 3,498 KB.
+          # TODO: count converter-owned go:string data toward the converter
+          # budget instead.
+          converter_budget=2000000 rest_budget=3600000
           rest=$((c - a - k - t))
           echo "conn3x $((c / 1000000)) MB (agents $((a / 1000)) KB), tofu $((t / 1000000)) MB"
           echo "converters: $((k / 1000)) KB, of a $((converter_budget / 1000)) KB budget"
