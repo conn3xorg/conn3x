@@ -177,8 +177,8 @@ func Read(src string) File {
 	if strings.HasPrefix(src, "\ufeff") {
 		return File{Refused: []Refusal{{1, "starts with a byte order mark"}}}
 	}
-	if line, why := codingComment(src); why != "" {
-		return File{Refused: []Refusal{{line, why}}}
+	if line := codingComment(src); line > 0 {
+		return File{Refused: []Refusal{{line, "mentions coding where Ruby reads an encoding comment; the reader takes files with none"}}}
 	}
 	toks, err := lex(src)
 	if err != nil {
@@ -195,45 +195,25 @@ func Read(src string) File {
 	return File{Stmts: stmts, Refused: p.refused}
 }
 
-// coding finds a coding or encoding magic comment, in any of the forms
-// Ruby, Emacs and Vim use, with whatever follows as its value: Ruby
-// refuses a name it doesn't know, and the reader anything but UTF-8.
-var coding = regexp.MustCompile(`(?i)coding[ \t]*[:=][ \t]*([^\s;:]*)`)
-
-// utf8Coding is a coding comment the reader takes: # coding: utf-8,
-// # encoding: UTF-8, or Emacs' -*- coding: utf-8 -*-, with more settings
-// after a ; in it.
-var utf8Coding = regexp.MustCompile(`(?i)^#[ \t]*(?:-\*-[ \t]*)?(?:en)?coding[ \t]*[:=][ \t]*utf-8(?:[ \t]*;[ \t]*[a-z0-9_-]+[ \t]*:[ \t]*[a-z0-9_-]+)*(?:[ \t]*;)?(?:[ \t]*-\*-)?[ \t]*$`)
-
-// codingComment says why a file's encoding comment is one the reader
-// doesn't take, and its line, or "". Ruby honours one on the
-// first line, or the second after a #! line, even after code; in another
-// encoding the same bytes can be other characters, and a \ another
-// string's end. The reader looks at the first two lines whole, and every
-// comment line before the first code, which is more than Ruby does and so
-// never less.
-func codingComment(src string) (line int, why string) {
+// codingComment is the line of a magic comment that could set the file's
+// encoding, or 0. Ruby honours one on the first line, or the second after
+// a #! line, even after code, and Emacs-style settings can name a second
+// encoding Ruby takes over the first. In another encoding the same bytes
+// can be other characters, and a \ another string's end. UTF-8 is Ruby's
+// default, so the reader takes no such comment at all: any line 1 or 2,
+// or comment line before the first code, that mentions coding refuses
+// the file.
+func codingComment(src string) int {
 	for i, line := range strings.Split(src, "\n") {
 		line = strings.TrimSpace(line)
-		// Ruby reads a magic comment after code too, on the first two lines.
 		if line != "" && !strings.HasPrefix(line, "#") && i >= 2 {
-			return 0, ""
+			return 0
 		}
-		if !strings.Contains(strings.ToLower(line), "coding") {
-			continue
+		if strings.Contains(strings.ToLower(line), "coding") {
+			return i + 1
 		}
-		// A line that mentions coding at all must be one of the plain UTF-8
-		// forms: Ruby has no encoding named UTF8, reads separators such as
-		// \v, and takes UTF-8: as a name it doesn't know.
-		if utf8Coding.MatchString(line) {
-			continue
-		}
-		if m := coding.FindStringSubmatch(line); m != nil && !strings.EqualFold(m[1], "utf-8") {
-			return i + 1, fmt.Sprintf("says its encoding is %q; the reader takes UTF-8 only", m[1])
-		}
-		return i + 1, "mentions coding where Ruby reads an encoding comment, other than as # encoding: UTF-8"
 	}
-	return 0, ""
+	return 0
 }
 
 type parser struct {

@@ -139,6 +139,18 @@ func lex(src string) ([]token, *lexErr) {
 	return append(toks, token{kind: tEOF, line: l.line}), nil
 }
 
+// short is s cut to 40 bytes at a character's start, for a reason.
+func short(s string) string {
+	if len(s) <= 40 {
+		return s
+	}
+	i := 40
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i] + "..."
+}
+
 func isIdentStart(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
 }
@@ -217,6 +229,10 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			l.refuseFile(start, fmt.Sprintf("assigns with %s", text))
 		case k == tIdent && (text == "it" || len(text) == 2 && text[0] == '_' && text[1] >= '1' && text[1] <= '9'):
 			l.refuseFile(start, fmt.Sprintf("uses %s, which Ruby reads as a block's parameter", text))
+		case k == tIdent && text == "filename":
+			// Chef loads a file with instance_eval(IO.read(filename), ...),
+			// so filename is a local variable in every recipe.
+			l.refuseFile(start, "uses filename, a local variable where Chef loads the file")
 		case k == tIdent && localKeywords[text] != "":
 			l.refuseFile(start, fmt.Sprintf("uses Ruby's %s, which %s", text, localKeywords[text]))
 		}
@@ -283,8 +299,10 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			for j < len(l.src) && isIdent(l.src[j]) {
 				j++
 			}
-			// A ? or ! ends a method name unless it starts != or ?: or ==.
-			if j < len(l.src) && (l.src[j] == '?' || l.src[j] == '!') && (j+1 >= len(l.src) || l.src[j+1] != '=') {
+			// A ? or ! ends a method name unless it starts != or ?: or ==,
+			// or the name is a keyword: and! is and, then !.
+			if base := l.src[l.pos:j]; j < len(l.src) && (l.src[j] == '?' || l.src[j] == '!') && (j+1 >= len(l.src) || l.src[j+1] != '=') &&
+				!keywords[base] {
 				j++
 			}
 			word := l.src[l.pos:j]
@@ -298,7 +316,7 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			case strings.IndexFunc(word, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0:
 				// Ruby reads a name starting with a capital in any script
 				// as a constant; the reader takes ASCII names only.
-				emit(tBad, "has the non-ASCII name "+word)
+				emit(tBad, "has the non-ASCII name "+short(word))
 			case l.peek(0) == ':' && l.peek(1) != ':' && word[len(word)-1] != '?' && word[len(word)-1] != '!':
 				l.pos++
 				emit(tLabel, word)
@@ -607,8 +625,16 @@ func (l *lexer) double(quote byte) ([]strPart, *lexErr) {
 		}
 		line = l.line
 	}
+	// bad marks the string as one the parser refuses, once: more would
+	// only cost memory.
+	marked := false
 	bad := func(why string) {
+		if marked {
+			return
+		}
+		marked = true
 		flush()
+		l.count++
 		parts = append(parts, strPart{isInterp: true, interp: []token{{kind: tBad, text: why, line: l.line}}, line: l.line})
 	}
 	for l.pos++; l.pos < len(l.src); {
@@ -630,12 +656,15 @@ func (l *lexer) double(quote byte) ([]strPart, *lexErr) {
 			} else if e == '\n' {
 				bad("has a \\ at the end of a line in a string")
 			} else {
-				bad(fmt.Sprintf("has the escape \\%c in a string", e))
+				r, _ := utf8.DecodeRuneInString(l.src[l.pos+1:])
+				bad(fmt.Sprintf("has the escape \\%c in a string", r))
 			}
 			if e == '\n' {
 				l.line++
 			}
-			l.pos += 2
+			// Past the whole character escaped, not just its first byte.
+			_, size := utf8.DecodeRuneInString(l.src[l.pos+1:])
+			l.pos += 1 + max(size, 1)
 		case c == '#' && l.peek(1) == '{':
 			flush()
 			l.pos += 2
