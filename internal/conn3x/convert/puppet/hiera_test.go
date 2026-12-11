@@ -121,12 +121,22 @@ func TestFactVarsSpellPuppet(t *testing.T) {
 		{"redhat", "almalinux", "10.0", "", "AlmaLinux", "RedHat", "10.0", ""},
 		{"redhat", "rhel", "9.6", "", "RedHat", "RedHat", "9.6", ""},
 		{"redhat", "fedora", "42", "", "Fedora", "RedHat", "42", ""},
+		// The maps leave out os.release.full, os.distro.codename and
+		// os.architecture on these families, so they fail the plan.
+		{"suse", "opensuse-leap", "15.6", "", "openSUSE", "Suse", "", ""},
+		{"suse", "opensuse-tumbleweed", "20261209", "", "openSUSE", "Suse", "", ""},
+		{"suse", "sles", "15.7", "", "SLES", "Suse", "", ""},
+		{"alpine", "alpine", "3.22.8", "", "Alpine", "Alpine", "", ""},
+		{"arch", "arch", "", "", "Archlinux", "Archlinux", "", ""},
 	} {
 		for arch, debArch := range map[string]string{"x86_64": "amd64", "aarch64": "aarch64"} {
 			host := hostFactsVal(tc.family, tc.id, tc.version, tc.codename, arch)
 			wantArch := arch
-			if tc.family == "debian" {
+			switch tc.family {
+			case "debian":
 				wantArch = debArch
+			case "suse", "alpine", "arch":
+				wantArch = ""
 			}
 			for fact, want := range map[string]string{"os.family": tc.puppetFamily, "os.name": tc.name, "os.release.full": tc.release, "os.distro.codename": tc.puppetCodename,
 				"os.architecture": wantArch, "processors.count": "2", "networking.ip": "192.0.2.10"} {
@@ -140,8 +150,8 @@ func TestFactVarsSpellPuppet(t *testing.T) {
 }
 
 // A host the maps don't name fails at plan time, never fills a path
-// Puppet wouldn't read: CentOS Stream by os_id, Windows by os_family, and
-// i686 by arch.
+// Puppet wouldn't read: CentOS Stream by os_id, Windows by os_family, i686
+// by arch, and the facts left out on SUSE, Alpine and Arch Linux.
 func TestFactVarsFailLoud(t *testing.T) {
 	for _, tc := range []struct {
 		host  map[string]cty.Value
@@ -150,6 +160,11 @@ func TestFactVarsFailLoud(t *testing.T) {
 		{hostFactsVal("redhat", "centos", "10", "", "x86_64"), []string{"os.name", "os.release.full", "os.distro.codename"}},
 		{hostFactsVal("windows", "windows", "10.0.26100", "", "x86_64"), []string{"os.family", "os.name", "os.release.full", "os.distro.codename", "os.architecture"}},
 		{hostFactsVal("debian", "debian", "13", "trixie", "i686"), []string{"os.architecture"}},
+		// Facter's os.name for SLED isn't verified, nor any fact on a
+		// derivative such as Manjaro or postmarketOS.
+		{hostFactsVal("suse", "sled", "15.7", "", "x86_64"), []string{"os.name", "os.release.full", "os.distro.codename", "os.architecture"}},
+		{hostFactsVal("arch", "manjaro", "25.0", "", "x86_64"), []string{"os.name", "os.release.full", "os.distro.codename", "os.architecture"}},
+		{hostFactsVal("alpine", "postmarketos", "v25.06", "", "aarch64"), []string{"os.name", "os.release.full", "os.distro.codename", "os.architecture"}},
 	} {
 		for _, fact := range tc.facts {
 			if got, diags := eval(t, fact, tc.host); !diags.HasErrors() {
@@ -238,7 +253,7 @@ func TestHieraMatchesOpenVox(t *testing.T) {
 		}
 	}
 	h := string(res.Files["hierarchy.yaml"])
-	for _, s := range []string{"# " + HieraPlainText + "\n", "#   certname: each.key, or what else gives the node's certname, %{trusted.certname}\n", "#   facts_os_family: { redhat = \"RedHat\", debian = \"Debian\" }[data.conn3x_host.facts[each.key].os_family]\n", `  - "data/nodes/{certname}.yaml"` + "\n", `  - "site-modules/ntp/data/{facts_os_family}.yaml"` + "\n"} {
+	for _, s := range []string{"# " + HieraPlainText + "\n", "#   certname: each.key, or what else gives the node's certname, %{trusted.certname}\n", "#   facts_os_family: { redhat = \"RedHat\", debian = \"Debian\", suse = \"Suse\", alpine = \"Alpine\", arch = \"Archlinux\" }[data.conn3x_host.facts[each.key].os_family]\n", `  - "data/nodes/{certname}.yaml"` + "\n", `  - "site-modules/ntp/data/{facts_os_family}.yaml"` + "\n"} {
 		if !strings.Contains(h, s) {
 			t.Errorf("hierarchy.yaml lacks %q:\n%s", s, h)
 		}

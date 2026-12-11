@@ -53,8 +53,12 @@ const hostFacts = "data.conn3x_host.facts[each.key]"
 // path. The spellings are Facter's, from OpenVox facter's lib/facter/facts:
 //   - os.family is RedHat on its Rhel hierarchy, which Rocky Linux,
 //     AlmaLinux, RHEL and Fedora join by ID or ID_LIKE, and Debian on Debian
-//     and Ubuntu.
-//   - os.name is os-release NAME's first word, both words joined for Red Hat.
+//     and Ubuntu. On SLES and openSUSE it's Suse, from its Sles hierarchy;
+//     elsewhere it's discover_family of ID_LIKE, or ID without it:
+//     Archlinux for arch, and Alpine, ID capitalized.
+//   - os.name is os-release NAME's first word, both words joined for Red Hat,
+//     and for Arch Linux, capitalized: Archlinux. That's openSUSE on Leap
+//     and Tumbleweed, and SLES, NAME on SLES 15 and 16.
 //   - os.release.full is /etc/debian_version on Debian, such as 13.1, where
 //     VERSION_ID is 13, so Debian fails; it's VERSION_ID on Ubuntu, and on
 //     the Red Hat family /etc/redhat-release's version, which the same
@@ -68,8 +72,8 @@ const hostFacts = "data.conn3x_host.facts[each.key]"
 // A derivative Conn3x reads into a family by ID_LIKE that Facter doesn't can
 // differ. A fact not here leaves its level for review.
 var factVars = withHost(map[string]string{
-	"os.family":          `{ redhat = "RedHat", debian = "Debian" }[H.os_family]`,
-	"os.name":            `{ almalinux = "AlmaLinux", debian = "Debian", fedora = "Fedora", rhel = "RedHat", rocky = "Rocky", ubuntu = "Ubuntu" }[H.os_id]`,
+	"os.family":          `{ redhat = "RedHat", debian = "Debian", suse = "Suse", alpine = "Alpine", arch = "Archlinux" }[H.os_family]`,
+	"os.name":            `{ almalinux = "AlmaLinux", alpine = "Alpine", arch = "Archlinux", debian = "Debian", fedora = "Fedora", opensuse-leap = "openSUSE", opensuse-tumbleweed = "openSUSE", rhel = "RedHat", rocky = "Rocky", sles = "SLES", ubuntu = "Ubuntu" }[H.os_id]`,
 	"os.release.full":    `{ almalinux = H.os_version, fedora = H.os_version, rhel = H.os_version, rocky = H.os_version, ubuntu = H.os_version }[H.os_id]`,
 	"os.distro.codename": `{ debian = H.os_codename, ubuntu = H.os_codename }[H.os_id]`,
 	"os.architecture":    `{ debian = { x86_64 = "amd64", aarch64 = "aarch64" }, redhat = { x86_64 = "x86_64", aarch64 = "aarch64" } }[H.os_family][H.arch]`,

@@ -1613,7 +1613,18 @@ func TestOSVersionsCoverFactsFamilies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`case ("[a-z]+"(?:, "[a-z]+")*):\s*f\.Family =`).FindAllStringSubmatch(string(src), -1)
+	// Only the families a converted role picks values for: on suse,
+	// alpine or arch, its family lookups fail the plan instead.
+	converted := map[string]bool{}
+	for _, f := range osFamilies {
+		converted[f.conn3x] = true
+	}
+	var m [][]string
+	for _, c := range regexp.MustCompile(`case ("[a-z-]+"(?:, "[a-z-]+")*):\s*f\.Family = "([a-z]+)"`).FindAllStringSubmatch(string(src), -1) {
+		if converted[c[2]] {
+			m = append(m, c)
+		}
+	}
 	if len(m) == 0 {
 		t.Fatal("found no family cases in facts.go")
 	}

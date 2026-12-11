@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -39,11 +40,43 @@ ipv4=203.0.113.10
 	if odd, err := parse("id=debian\nservice_manager=my init;id\narch=x86_64\ncpus=1\nmemory_kb=1024\n"); err != nil || odd.ServiceManager != "" {
 		t.Fatalf("got %+v, %v", odd, err)
 	}
-	if _, err := parse("id=alpine\nversion=3.20\narch=x86_64\ncpus=1\nmemory_kb=1\n"); err == nil {
-		t.Fatal("accepted an unsupported family")
+	if _, err := parse("id=gentoo\nversion=2.17\narch=x86_64\ncpus=1\nmemory_kb=1\n"); err == nil || err.Error() != "gentoo is not supported yet; Conn3x manages the Red Hat family, SUSE, Debian and Ubuntu, Alpine, and Arch Linux" {
+		t.Fatalf("unsupported family: %v", err)
 	}
 	if _, err := parse("id=rocky\ncpus=lots\n"); err == nil {
 		t.Fatal("accepted a non-numeric CPU count")
+	}
+}
+
+// The os-release lines of the script, run on real os-release files, read
+// each family the package module manages: Alpine 3.22, openSUSE Leap 15.6
+// and SLES 15 SP7 from their container images, and Arch Linux from its
+// filesystem package, which a real host has, without VERSION_ID.
+func TestParseOSRelease(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	head, _, _ := strings.Cut(script, `echo "arch=`)
+	for file, want := range map[string]Facts{
+		"os-release-alpine-3.22":        {Family: "alpine", ID: "alpine", Version: "3.22.8"},
+		"os-release-opensuse-leap-15.6": {Family: "suse", ID: "opensuse-leap", Version: "15.6"},
+		"os-release-sles-15.7":          {Family: "suse", ID: "sles", Version: "15.7"},
+		"os-release-arch":               {Family: "arch", ID: "arch"},
+	} {
+		path, err := filepath.Abs(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("sh", "-c", strings.Replace(head, "/etc/os-release", `"$1"`, 1), "sh", path).Output()
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		got, err := parse(string(out) + "arch=x86_64\ncpus=2\nmemory_kb=2048000\nipv4=\n")
+		got.ServiceManager = "" // the machine running the test's
+		want.Arch, want.CPUs, want.MemoryMB = "x86_64", 2, 2000
+		if err != nil || got != want {
+			t.Errorf("%s: got %+v, %v\nwant %+v", file, got, err, want)
+		}
 	}
 }
 

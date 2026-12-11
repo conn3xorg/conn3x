@@ -325,7 +325,7 @@ circuit "jinja" {
   # TODO(convert): Change the "Ansible managed" text in this step's templates if your ansible.cfg sets ansible_managed. The converter writes ansible-core's default, which is what {{ ansible_managed }} renders when ansible.cfg doesn't set it.
   step "template_by_family" {
     template {
-      source      = local.os_family[each.key] == "redhat" ? "${path.module}/templates/managed-RedHat.tftpl" : "${path.module}/templates/managed-Debian.tftpl"
+      source      = local.os_family[each.key] == "redhat" ? "${path.module}/templates/managed-RedHat.tftpl" : { debian = "${path.module}/templates/managed-Debian.tftpl" }[local.os_family[each.key]]
       destination = "/tmp/jinja/managed-RedHat"
       vars = {
         jinja_flag = var.jinja_flag

@@ -24,10 +24,10 @@ func hostDataSchema() providers.Schema {
 		Description: "Facts about a host, read over SSH at plan time.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":              {Type: cty.String, Computed: true},
-			"os_family":       {Type: cty.String, Computed: true, Description: "\"redhat\" or \"debian\", or \"windows\" with allow_windows."},
+			"os_family":       {Type: cty.String, Computed: true, Description: "\"redhat\" or \"debian\"; experimental, \"suse\", \"alpine\" or \"arch\", the families package manages with zypper, apk and pacman; or \"windows\" with allow_windows."},
 			"os_id":           {Type: cty.String, Computed: true, Description: "os-release ID, such as rocky or ubuntu, or \"windows\"."},
 			"os_version":      {Type: cty.String, Computed: true, Description: "os-release VERSION_ID, such as 10.0 or 24.04. On Windows, the version such as 10.0.26100."},
-			"os_codename":     {Type: cty.String, Computed: true, Description: "Release codename, such as trixie or noble: os-release VERSION_CODENAME, or UBUNTU_CODENAME when that isn't set, as Ansible's distribution_release reads it. Empty when os-release has neither, as on Rocky Linux and Fedora, and on Windows."},
+			"os_codename":     {Type: cty.String, Computed: true, Description: "Release codename, such as trixie or noble: os-release VERSION_CODENAME, or UBUNTU_CODENAME when that isn't set, as Ansible's distribution_release reads it. Empty when os-release has neither, as on Rocky Linux, Fedora, SUSE, Alpine and Arch Linux, and on Windows."},
 			"service_manager": {Type: cty.String, Computed: true, Description: "What starts services, as Ansible's service_mgr reads it on Linux: PID 1's name when that isn't init or a shell, such as systemd, or else systemd when systemctl is installed and /run/systemd/system exists. Empty when neither tells, and on Windows."},
 			"arch":            {Type: cty.String, Computed: true, Description: "Machine architecture, such as x86_64 or aarch64."},
 			"cpus":            {Type: cty.Number, Computed: true, Description: "Number of CPUs."},
