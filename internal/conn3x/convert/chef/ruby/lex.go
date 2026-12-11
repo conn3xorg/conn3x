@@ -6,6 +6,7 @@ package ruby
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 type tokKind int
@@ -26,9 +27,13 @@ const (
 
 type token struct {
 	kind  tokKind
-	text  string
-	line  int
 	space bool // whitespace came right before it
+	line  int
+	text  string
+	x     *tokExtra // a tString's or tWords' contents
+}
+
+type tokExtra struct {
 	parts []strPart
 	words []string
 }
@@ -49,14 +54,58 @@ type lexer struct {
 	pos     int
 	line    int
 	depth   int
+	count   int // tokens so far, in every #{} too
 	toks    []token
 	heredoc []heredoc // waiting for the line break that starts their bodies
+	// unsafe is the first thing the lexer can't be sure it reads as Ruby
+	// does. The tokens after it might not be the ones Ruby sees, so the
+	// whole file is refused.
+	unsafe *lexErr
 }
 
 type heredoc struct {
 	id     string
 	indent bool // <<- or <<~: the terminator may be indented
+	interp bool // not single-quoted: #{} and \ work in the body
 	line   int
+}
+
+// maxTokens bounds the memory a file can make the reader use.
+const maxTokens = 200_000
+
+// ambiguous are the operators Ruby reads as the start of a string, regexp
+// or heredoc, or as an operator, by whether what's before them is a local
+// variable, which the lexer can't know.
+var ambiguous = map[string]string{
+	"/":   "has `/`, which Ruby reads as a division or a regexp by what's before it",
+	"/=":  "has `/=`, which Ruby reads as an operator or a regexp by what's before it",
+	"%":   "has `%`, which Ruby reads as an operator or a string by what's before it",
+	"%=":  "has `%=`, which Ruby reads as an operator or a string by what's before it",
+	"<<":  "has `<<`, which Ruby reads as an operator or a heredoc by what's before it",
+	"<<=": "has `<<=`, which Ruby reads as an operator or a heredoc by what's before it",
+	"?":   "has `?`, which Ruby reads as an operator or a character by what's before it",
+	"|":   "has `|`, as a block's parameters or an or, which can make local variables",
+	"->":  "has a lambda",
+}
+
+// assigns are the operators that assign; before them, a name is a local
+// variable from then on, which changes how Ruby reads it.
+var assigns = map[string]bool{
+	"=": true, "+=": true, "-=": true, "*=": true, "/=": true, "%=": true, "**=": true, "||=": true,
+	"&&=": true, "|=": true, "&=": true, "^=": true, "<<=": true, ">>=": true,
+}
+
+// localKeywords make local variables, as def's parameters do.
+var localKeywords = map[string]bool{"def": true, "for": true, "rescue": true, "in": true}
+
+// endsValue are the keywords after which Ruby reads / or % as an operator.
+var endsValue = map[string]bool{"end": true, "self": true, "nil": true, "true": true, "false": true,
+	"__FILE__": true, "__LINE__": true, "__ENCODING__": true, "redo": true, "retry": true}
+
+func (l *lexer) refuseFile(line int, why string) {
+	if l.unsafe == nil {
+		l.unsafe = &lexErr{line, why}
+	}
 }
 
 // lexErr is where and why the lexer stopped.
@@ -67,14 +116,17 @@ type lexErr struct {
 
 func lex(src string) ([]token, *lexErr) {
 	l := &lexer{src: src, line: 1}
-	if l.atLineStart("=begin") {
-		if err := l.blockComment(); err != nil {
-			return nil, err
-		}
+	if err := l.lineStart(""); err != nil {
+		return nil, err
 	}
 	toks, err := l.run("")
-	if err != nil {
+	// Something ambiguous before the error is likely why the lexer went
+	// wrong, so it's the reason given.
+	if err != nil && (l.unsafe == nil || l.unsafe.line > err.line) {
 		return nil, err
+	}
+	if l.unsafe != nil {
+		return nil, l.unsafe
 	}
 	return append(toks, token{kind: tEOF, line: l.line}), nil
 }
@@ -110,10 +162,25 @@ func (l *lexer) valueNext(space bool) bool {
 	case tNewline, tLabel:
 		return true
 	case tPunct:
-		return t.text != ")" && t.text != "]" && t.text != "}"
+		// After . or :: comes a method's name, such as <<, never a value.
+		return t.text != ")" && t.text != "]" && t.text != "}" && t.text != "." && t.text != "&." && t.text != "::"
 	case tIdent:
 		// A method call's first argument after a space: package %w(a b).
-		return keywords[t.text] || space && l.peek(1) != ' ' && l.peek(1) != '='
+		// The name can't be a local variable: a file that makes one is
+		// refused whole.
+		if endsValue[t.text] {
+			return false
+		}
+		if keywords[t.text] {
+			return true
+		}
+		// Ruby reads x <<-EOH as a heredoc only when x starts a command.
+		commandStart := len(l.toks) == 1
+		if n := len(l.toks); n > 1 {
+			b := l.toks[n-2]
+			commandStart = b.kind == tNewline || b.kind == tIdent && (b.text == "do" || b.text == "then" || b.text == "else")
+		}
+		return commandStart && space && l.peek(1) != ' ' && l.peek(1) != '='
 	}
 	return false
 }
@@ -133,10 +200,24 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 	space := false
 	start := l.line
 	emit := func(k tokKind, text string) {
+		switch {
+		case k == tPunct && ambiguous[text] != "":
+			l.refuseFile(start, ambiguous[text])
+		case k == tPunct && assigns[text] && len(l.toks) > 0 && l.toks[len(l.toks)-1].kind == tIdent:
+			l.refuseFile(start, fmt.Sprintf("assigns the local variable %s", l.toks[len(l.toks)-1].text))
+		case k == tPunct && assigns[text] && (len(l.toks) == 0 || l.toks[len(l.toks)-1].text != "]"):
+			l.refuseFile(start, fmt.Sprintf("assigns with %s", text))
+		case k == tIdent && localKeywords[text]:
+			l.refuseFile(start, fmt.Sprintf("uses Ruby's %s, which can make local variables", text))
+		}
+		l.count++
 		l.toks = append(l.toks, token{kind: k, text: text, line: start, space: space})
 		space = false
 	}
 	for l.pos < len(l.src) {
+		if l.count > maxTokens {
+			return nil, &lexErr{l.line, fmt.Sprintf("has more than %d tokens", maxTokens)}
+		}
 		c := l.src[l.pos]
 		start = l.line
 		switch {
@@ -148,6 +229,9 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			l.pos += 2
 			l.line++
 			space = true
+			if l.atLineStart("=begin") || l.atEnd() {
+				l.refuseFile(l.line, "continues a line onto =begin or __END__")
+			}
 			continue
 		case c == '#':
 			for l.pos < len(l.src) && l.src[l.pos] != '\n' {
@@ -157,16 +241,20 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 		case c == '\n':
 			l.pos++
 			l.line++
-			if closer == "" && l.atLineStart("=begin") {
-				if err := l.blockComment(); err != nil {
-					return nil, err
-				}
-			}
-			if closer == "" && l.atLineStart("__END__") {
-				l.pos = len(l.src)
-			}
+			// Ruby reads the heredoc bodies first, then looks at the line
+			// after them.
 			if err := l.heredocBodies(); err != nil {
 				return nil, err
+			}
+			if err := l.lineStart(closer); err != nil {
+				return nil, err
+			}
+			if n := l.leadingDot(); n > 0 {
+				l.refuseFile(n, "starts a line with . or &., which Ruby joins to the statement before")
+			}
+			if l.continues() {
+				space = true
+				continue
 			}
 			emit(tNewline, "\n")
 			continue
@@ -191,7 +279,16 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			}
 			word := l.src[l.pos:j]
 			l.pos = j
+			if n := len(l.toks); n > 0 && keywords[word] && l.toks[n-1].kind == tPunct && (l.toks[n-1].text == "." || l.toks[n-1].text == "&." || l.toks[n-1].text == "::") {
+				// x.end calls a method named end; the reader would take it
+				// for the keyword.
+				l.refuseFile(start, "calls a method named "+word)
+			}
 			switch {
+			case strings.IndexFunc(word, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0:
+				// Ruby reads a name starting with a capital in any script
+				// as a constant; the reader takes ASCII names only.
+				emit(tBad, "has the non-ASCII name "+word)
 			case l.peek(0) == ':' && l.peek(1) != ':' && word[len(word)-1] != '?' && word[len(word)-1] != '!':
 				l.pos++
 				emit(tLabel, word)
@@ -213,18 +310,19 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 				return nil, err
 			}
 			emit(tString, "")
-			l.toks[len(l.toks)-1].parts = []strPart{{lit: s, line: start}}
+			l.toks[len(l.toks)-1].x = &tokExtra{parts: []strPart{{lit: s, line: start}}}
 		case c == '"' || c == '`':
 			parts, err := l.double(c)
 			if err != nil {
 				return nil, err
 			}
 			if c == '`' {
+				l.refuseFile(start, "runs a shell command in backquotes")
 				emit(tBad, "runs a shell command in backquotes")
 				continue
 			}
 			emit(tString, "")
-			l.toks[len(l.toks)-1].parts = parts
+			l.toks[len(l.toks)-1].x = &tokExtra{parts: parts}
 		case c == ':' && l.peek(1) == ':':
 			l.pos += 2
 			emit(tPunct, "::")
@@ -256,17 +354,21 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 				return nil, err
 			}
 			if kind != 'w' || escaped {
-				emit(tBad, fmt.Sprintf("has a %%%c literal", kind)+map[bool]string{true: " with a backslash"}[escaped])
+				why := fmt.Sprintf("has a %%%c literal", kind) + map[bool]string{true: " with a backslash"}[escaped]
+				// Only %w can't hold a #{}, which may hide its closer.
+				l.refuseFile(start, why)
+				emit(tBad, why)
 				continue
 			}
 			emit(tWords, "")
-			l.toks[len(l.toks)-1].words = words
+			l.toks[len(l.toks)-1].x = &tokExtra{words: words}
 		case c == '/' && l.valueNext(space):
 			if err := l.regexp(); err != nil {
 				return nil, err
 			}
+			l.refuseFile(start, "has a regular expression")
 			emit(tBad, "has a regular expression")
-		case c == '<' && l.peek(1) == '<' && l.valueNext(space) && l.heredocStart():
+		case c == '<' && l.peek(1) == '<' && l.valueNext(space) && l.heredocStart(closer != ""):
 			// heredocStart queued the body; the rest of the line goes on.
 			emit(tBad, "has a heredoc string")
 		case c == '?' && (len(l.toks) == 0 || space || l.toks[len(l.toks)-1].kind == tPunct) && l.peek(1) != 0 && !rubySpace(l.peek(1)) && l.peek(1) != '\n' && !isIdent(l.peek(2)):
@@ -275,20 +377,27 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			if l.src[l.pos-1] == '\\' && l.pos < len(l.src) {
 				l.pos++
 			}
+			l.refuseFile(start, "has a character literal")
 			emit(tBad, "has a character literal")
 		case c == '@' || c == '$':
 			j := l.pos + 1
 			for j < len(l.src) && (l.src[j] == '@' || isIdent(l.src[j])) {
 				j++
 			}
-			if j == l.pos+1 && j < len(l.src) {
+			if j == l.pos+1 && j < len(l.src) && l.src[j] != '\n' && !rubySpace(l.src[j]) {
 				j++ // $!, $0 and the like
 			}
 			name := l.src[l.pos:j]
 			l.pos = j
+			// Which characters Ruby's special variables take ($', $") decides
+			// where strings start, so the reader doesn't follow them.
+			l.refuseFile(start, "reads the variable "+name)
 			emit(tBad, "reads "+name)
 		default:
 			op := l.operator()
+			if len(op) == 1 && !strings.Contains("()[]{},.=<>!~+-*/%&|^?:", op) {
+				l.refuseFile(start, fmt.Sprintf("has the character %q, which Ruby doesn't take there", op))
+			}
 			l.pos += len(op)
 			switch op {
 			case "{":
@@ -331,6 +440,81 @@ func (l *lexer) atLineStart(word string) bool {
 	}
 	j := l.pos + len(word)
 	return j == len(l.src) || rubySpace(l.src[j]) || l.src[j] == '\n'
+}
+
+// continuers are the keywords a line break after doesn't end a statement.
+var continuers = map[string]bool{"and": true, "or": true, "not": true, "if": true, "unless": true,
+	"while": true, "until": true, "do": true, "then": true, "else": true, "begin": true, "ensure": true}
+
+// continues is whether Ruby reads past the line break just read, as it
+// does after an operator, an open bracket, a comma or a label.
+func (l *lexer) continues() bool {
+	if len(l.toks) == 0 {
+		return false
+	}
+	switch t := l.toks[len(l.toks)-1]; t.kind {
+	case tPunct:
+		return t.text != ")" && t.text != "]" && t.text != "}"
+	case tLabel:
+		return true
+	case tIdent:
+		return continuers[t.text]
+	}
+	return false
+}
+
+// leadingDot is the line number of the next line with code on it, past
+// blank and comment lines, when it starts with . or &. (not ..); else 0.
+func (l *lexer) leadingDot() int {
+	line := l.line
+	for i := l.pos; i < len(l.src); line++ {
+		for i < len(l.src) && rubySpace(l.src[i]) {
+			i++
+		}
+		switch {
+		case i < len(l.src) && (l.src[i] == '\n' || l.src[i] == '#'):
+			j := strings.IndexByte(l.src[i:], '\n')
+			if j < 0 {
+				return 0
+			}
+			i += j + 1
+		case strings.HasPrefix(l.src[i:], "&.") || strings.HasPrefix(l.src[i:], ".") && !strings.HasPrefix(l.src[i:], ".."):
+			return line
+		default:
+			return 0
+		}
+	}
+	return 0
+}
+
+// atEnd is whether the line at l.pos is __END__ alone, past which Ruby
+// reads nothing as code.
+func (l *lexer) atEnd() bool {
+	rest, ok := strings.CutPrefix(l.src[l.pos:], "__END__")
+	return ok && (rest == "" || rest[0] == '\n' || strings.HasPrefix(rest, "\r\n"))
+}
+
+// lineStart reads what Ruby reads at the start of a line: any =begin
+// comments, one after another, then __END__. Inside a #{ } the file is
+// refused instead, since the reader doesn't follow Ruby there.
+func (l *lexer) lineStart(closer string) *lexErr {
+	for l.atLineStart("=begin") {
+		if closer != "" {
+			l.refuseFile(l.line, "has =begin inside a #{ }")
+			return nil
+		}
+		if err := l.blockComment(); err != nil {
+			return err
+		}
+	}
+	if l.atEnd() {
+		if closer != "" {
+			l.refuseFile(l.line, "has __END__ inside a #{ }")
+			return nil
+		}
+		l.pos = len(l.src)
+	}
+	return nil
 }
 
 // blockComment skips =begin to =end, both at the start of a line.
@@ -416,6 +600,8 @@ func (l *lexer) double(quote byte) ([]strPart, *lexErr) {
 				b.WriteString(s)
 			} else if e == '0' && !isDigit(l.peek(2)) {
 				b.WriteByte(0)
+			} else if e == '\n' {
+				bad("has a \\ at the end of a line in a string")
 			} else {
 				bad(fmt.Sprintf("has the escape \\%c in a string", e))
 			}
@@ -518,7 +704,11 @@ func (l *lexer) regexp() *lexErr {
 // heredocStart reads <<ID, <<-ID, <<~ID or a quoted ID, and queues the
 // body for the next line break. It says false, reading nothing, for <<
 // that isn't one.
-func (l *lexer) heredocStart() bool {
+//
+// The reader skips a body only where it's sure Ruby does the same: <<-
+// or <<~, last on its line but for a comment, outside any #{ }. Any other
+// refuses the file.
+func (l *lexer) heredocStart(inInterp bool) bool {
 	j := l.pos + 2
 	indent := false
 	if j < len(l.src) && (l.src[j] == '-' || l.src[j] == '~') {
@@ -526,12 +716,17 @@ func (l *lexer) heredocStart() bool {
 		j++
 	}
 	var id string
+	interp := true
 	switch {
 	case j < len(l.src) && (l.src[j] == '\'' || l.src[j] == '"' || l.src[j] == '`'):
 		k := strings.IndexByte(l.src[j+1:], l.src[j])
 		if k < 0 || strings.Contains(l.src[j+1:j+1+k], "\n") {
 			return false
 		}
+		if l.src[j] == '`' {
+			l.refuseFile(l.line, "runs a shell command in a heredoc")
+		}
+		interp = l.src[j] != '\''
 		id = l.src[j+1 : j+1+k]
 		j += k + 2
 	case j < len(l.src) && isIdentStart(l.src[j]):
@@ -544,7 +739,21 @@ func (l *lexer) heredocStart() bool {
 	default:
 		return false
 	}
-	l.heredoc = append(l.heredoc, heredoc{id: id, indent: indent, line: l.line})
+	opener := l.src[l.pos:j]
+	rest := l.src[j:]
+	if i := strings.IndexByte(rest, '\n'); i >= 0 {
+		rest = rest[:i]
+	}
+	rest = strings.TrimLeft(rest, " \t\r")
+	switch {
+	case !indent:
+		l.refuseFile(l.line, "has a heredoc written "+opener+"; the reader takes <<-"+id+" and <<~"+id)
+	case inInterp:
+		l.refuseFile(l.line, "has a heredoc inside a #{ }")
+	case rest != "" && rest[0] != '#':
+		l.refuseFile(l.line, "has code after a heredoc's "+opener+" on its line")
+	}
+	l.heredoc = append(l.heredoc, heredoc{id: id, indent: indent, interp: interp, line: l.line})
 	l.pos = j
 	return true
 }
@@ -567,6 +776,7 @@ func (l *lexer) heredocBodies() *lexErr {
 			if h.indent {
 				line = strings.TrimLeft(line, " \t")
 			}
+			raw := l.src[l.pos:end]
 			l.pos = end
 			if i >= 0 {
 				l.pos++
@@ -574,6 +784,9 @@ func (l *lexer) heredocBodies() *lexErr {
 			}
 			if line == h.id {
 				break
+			}
+			if h.interp && (strings.Contains(raw, "#{") || strings.HasSuffix(strings.TrimSuffix(raw, "\r"), "\\")) {
+				l.refuseFile(l.line-1, "has a heredoc whose body has a #{ } or ends a line with \\")
 			}
 		}
 	}

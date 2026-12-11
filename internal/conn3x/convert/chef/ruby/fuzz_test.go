@@ -11,12 +11,13 @@ import (
 	"testing"
 )
 
-// fixtures are the .rb files under testdata. They're written by hand for
-// these tests; none is copied from a published cookbook.
+// fixtures are the cookbook and role .rb files under testdata. They're
+// written by hand for these tests; none is copied from a published
+// cookbook. ripper.rb is the oracle oracle_test.go runs, not a fixture.
 func fixtures(t testing.TB) map[string]string {
 	out := map[string]string{}
 	err := filepath.WalkDir("testdata", func(path string, d os.DirEntry, err error) error {
-		if err != nil || !strings.HasSuffix(path, ".rb") {
+		if err != nil || !strings.HasSuffix(path, ".rb") || filepath.Base(path) == "ripper.rb" {
 			return err
 		}
 		b, err := os.ReadFile(path)
@@ -31,7 +32,7 @@ func fixtures(t testing.TB) map[string]string {
 
 // TestFixtures reads each fixture and checks what it refuses: nothing in
 // the nginx cookbook and role but the block guard, and in users.rb the
-// local variables and .each that put the whole recipe up for review.
+// local variable that puts the whole recipe up for review.
 func TestFixtures(t *testing.T) {
 	want := map[string]string{
 		"testdata/cookbooks/nginx/metadata.rb":           "",
@@ -39,9 +40,7 @@ func TestFixtures(t *testing.T) {
 		"testdata/cookbooks/nginx/recipes/default.rb":    "",
 		"testdata/cookbooks/nginx/recipes/repo.rb":       "19 only_if: passes only_if a { } block, which is Ruby the converter doesn't run\n",
 		"testdata/roles/web.rb":                          "",
-		"testdata/cookbooks/app/recipes/users.rb": "file 2: assigns the local variable users\n" +
-			"file 4: calls .each on `users`\n" +
-			"13 code: has a heredoc string\n",
+		"testdata/cookbooks/app/recipes/users.rb":        "file 2: assigns the local variable users\n",
 	}
 	got := fixtures(t)
 	if len(got) != len(want) {

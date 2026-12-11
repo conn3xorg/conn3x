@@ -205,12 +205,14 @@ var readCases = []struct{ name, src, want string }{
 	{"lazy", "file '/x' do\n  content lazy { 'x' }\nend", "1: file(\"/x\") do\n  2: REFUSED content: reads lazy, a local variable or method call\nend"},
 	{"local in block", "file '/x' do\n  owner user\nend", "1: file(\"/x\") do\n  2: REFUSED owner: reads user, a local variable or method call\nend"},
 	{"ruby_block", "ruby_block 'x' do\n  block do\n    puts 'hi'\n  end\n  action :run\nend",
-		"1: ruby_block(\"x\") do\n  2: REFUSED block: passes block a do block, which is Ruby the converter doesn't run\n  5: action(:run)\nend"},
+		"REFUSED 2: has Ruby's do in a resource's block, so the reader can't tell where the block ends"},
 	{"heredoc in block", "bash 'x' do\n  code <<-EOH\n    end; do if '\n  EOH\n  user 'root'\nend",
 		"1: bash(\"x\") do\n  2: REFUSED code: has a heredoc string\n  5: user(\"root\")\nend"},
 	{"squiggly heredoc", "bash 'x' do\n  code <<~'EOH'\n    \"\n    EOH\nend", "1: bash(\"x\") do\n  2: REFUSED code: has a heredoc string\nend"},
 	{"if in block", "file '/x' do\n  if platform?('a')\n    mode '0644'\n  end\n  owner 'root'\nend",
-		"1: file(\"/x\") do\n  2: REFUSED : uses Ruby's if\n  5: owner(\"root\")\nend"},
+		"REFUSED 2: has Ruby's if in a resource's block, so the reader can't tell where the block ends"},
+	{"modifier in block", "file '/x' do\n  mode '0644' if platform?('a')\nend", "REFUSED 2: has Ruby's if in a resource's block, so the reader can't tell where the block ends"},
+	{"if end in block", "a''do if end\na''end", "REFUSED 1: has Ruby's if in a resource's block, so the reader can't tell where the block ends"},
 	{"method on value", "file '/x' do\n  content ['a'].join(',')\nend", "1: file(\"/x\") do\n  2: REFUSED content: has `.` after the statement\nend"},
 	{"interpolated local", "file \"/x\" do\n  path \"#{dir}/x\"\nend", "1: file(\"/x\") do\n  2: REFUSED path: interpolates something other than a node attribute in a string\nend"},
 	{"escape", "x \"\\u00e9\"", "REFUSED 1: has the escape \\u in a string"},
@@ -227,7 +229,7 @@ var readCases = []struct{ name, src, want string }{
 	{"encrypted bag", "x data_bag_item('a', 'b', secret)", "REFUSED 1: reads secret, a local variable or method call"},
 	{"bag 3 args", "x data_bag_item('a', 'b', 'c')", "REFUSED 1: calls data_bag_item with 3 arguments; a plain item takes 2"},
 	{"space paren", "package ('a')", "REFUSED 1: puts a space between package and ("},
-	{"block args", "x 'a' do |r|\n  y 1\nend\npackage 'b'", "4: package(\"b\")\nREFUSED 1: passes x a block that takes arguments"},
+	{"block args", "x 'a' do |r|\n  y 1\nend\npackage 'b'", "REFUSED 1: has `|`, as a block's parameters or an or, which can make local variables"},
 	{"positional after pairs", "x a: 1, 2", "REFUSED 1: passes an argument after k: v pairs"},
 	{"quoted symbol", "x :\"a\"", "REFUSED 1: has a quoted symbol"},
 	{"percent q", "x %q(a)", "REFUSED 1: has a %q literal"},
@@ -236,34 +238,84 @@ var readCases = []struct{ name, src, want string }{
 
 	// Outside a block, what the reader can't settle refuses the file,
 	// and the statements around it still read, to be counted.
-	{"local var", "pkgs = %w(a b)\npackage 'c'", "2: package(\"c\")\nREFUSED 1: assigns the local variable pkgs"},
-	{"each", "%w(git curl).each do |p|\n  package p\nend\npackage 'c'", "4: package(\"c\")\nREFUSED 1: calls .each on a %w list"},
-	{"each on node", "node['users'].each do |u|\n  user u\nend\npackage 'c'", "4: package(\"c\")\nREFUSED 1: uses node[...] as a statement, not a value"},
+	{"local var", "pkgs = %w(a b)\npackage 'c'", "REFUSED 1: assigns the local variable pkgs"},
+	{"each", "%w(git curl).each do |p|\n  package p\nend\npackage 'c'", "REFUSED 1: has `|`, as a block's parameters or an or, which can make local variables"},
+	{"each no params", "%w(git curl).each do\n  package 'x'\nend\npackage 'c'", "4: package(\"c\")\nREFUSED 1: calls .each on a %w list"},
+	{"node statement", "node['users'].clear\npackage 'c'", "2: package(\"c\")\nREFUSED 1: uses node[...] as a statement, not a value"},
 	{"run_action", "package 'a' do\n  action :nothing\nend.run_action(:install)\npackage 'c'", "4: package(\"c\")\nREFUSED 3: has `.` after the statement"},
-	{"search", "search(:node, 'role:web').each do |n|\n  x n\nend", "REFUSED 1: has `.` after the statement"},
+	{"search", "search(:node, 'role:web').first\npackage 'c'", "2: package(\"c\")\nREFUSED 1: has `.` after the statement"},
 	{"constant", "Chef::Log.info('x')\npackage 'c'", "2: package(\"c\")\nREFUSED 1: uses the Ruby constant Chef"},
-	{"def", "def x\n  1\nend\npackage 'c'", "4: package(\"c\")\nREFUSED 1: uses Ruby's def"},
+	{"def", "def x\n  1\nend\npackage 'c'", "REFUSED 1: uses Ruby's def, which can make local variables"},
+	{"begin", "begin\n  1\nend\npackage 'c'", "4: package(\"c\")\nREFUSED 1: uses Ruby's begin"},
 	{"while do", "while x do\n  y\nend\npackage 'c'", "4: package(\"c\")\nREFUSED 1: uses Ruby's while"},
 	{"other test", "if node['a'] == 'b'\n  package 'x'\nend\npackage 'c'", "4: package(\"c\")\nREFUSED 1: tests `node`; the reader takes platform_family?, platform? and case on a node attribute"},
 	{"and test", "if platform?('a') && platform?('b')\n  package 'x'\nend", "REFUSED 1: has `&&` after its test"},
-	{"refusal in branch", "if platform?('a')\n  x = 1\n  package 'b'\nend", "1: if platform?(\"a\")\n  3: package(\"b\")\nend\nREFUSED 2: assigns the local variable x"},
+	{"refusal in branch", "if platform?('a')\n  Chef::Log.warn('x')\n  package 'b'\nend", "1: if platform?(\"a\")\n  3: package(\"b\")\nend\nREFUSED 2: uses the Ruby constant Chef"},
 	{"case on local", "case x\nwhen 'a'\nend", "REFUSED 1: has a case on `x`; the reader takes a case on a node attribute"},
-	{"case regexp", "case node['a']\nwhen /x/\n  package 'y'\nend\npackage 'c'", "5: package(\"c\")\nREFUSED 2: has a regular expression"},
-	{"regexp not division", "x = y =~ /'/\npackage 'c'", "2: package(\"c\")\nREFUSED 1: assigns the local variable x"},
-	{"heredoc top", "x <<EOH\nend end\nEOH\npackage 'c'", "4: package(\"c\")\nREFUSED 1: has a heredoc string"},
-	{"two heredocs", "x <<-A, <<-B\nend\n  A\n'\n  B\npackage 'c'", "6: package(\"c\")\nREFUSED 1: has a heredoc string"},
+	{"case regexp", "case node['a']\nwhen /x/\n  package 'y'\nend\npackage 'c'", "REFUSED 2: has a regular expression"},
+	{"regexp after match", "y =~ /'/\npackage 'c'", "REFUSED 1: has a regular expression"},
+	{"heredoc top", "x <<-EOH\nend end\nEOH\npackage 'c'", "4: package(\"c\")\nREFUSED 1: has a heredoc string"},
+	{"plain heredoc", "x <<EOH\nend end\nEOH\npackage 'c'", "REFUSED 1: has a heredoc written <<EOH; the reader takes <<-EOH and <<~EOH"},
+	{"two heredocs", "x <<-A, <<-B\nend\n  A\n'\n  B\npackage 'c'", "REFUSED 1: has code after a heredoc's <<-A on its line"},
 	{"stray end", "package 'a'\nend\npackage 'b'", "1: package(\"a\")\nREFUSED 2: has `end` with nothing open"},
 
 	// What stops the reader.
 	{"no end", "package 'a' do\n  action :x\n", "REFUSED 1: has a do with no end; the end of the file comes first"},
 	{"if no end", "if platform?('a')\n  package 'x'\n", "REFUSED 1: has an if with no end; the end of the file comes first"},
 	{"unclosed string", "package 'a\n", "REFUSED 1: has a string that doesn't close"},
-	{"unclosed heredoc", "x <<EOH\nfoo\n", "REFUSED 1: has a heredoc whose EOH never comes"},
+	{"unclosed heredoc", "x <<-EOH\nfoo\n", "REFUSED 1: has a heredoc whose EOH never comes"},
 	{"unclosed interp", `x "#{node['a']`, "REFUSED 1: has a #{ that doesn't close"},
 	{"unclosed begin", "=begin\nx", "REFUSED 1: has an =begin with no =end"},
-	{"unclosed bracket in skip", "x = [\npackage 'a'\n", "REFUSED 1: assigns the local variable x\nREFUSED 3: has a block or bracket that doesn't close"},
+	{"unclosed bracket in skip", "Chef [\npackage 'a'\n", "REFUSED 1: uses the Ruby constant Chef\nREFUSED 3: has a block or bracket that doesn't close"},
 	{"byte order mark", "\ufeffpackage 'a'", `1: package("a")`},
-	{"not begin", "=beginning\n", "REFUSED 1: starts with `=`"},
+	{"not begin", "=beginning\n", "REFUSED 1: assigns with ="},
+	// What the Fable scan of #2025 found: Ruby the lexer could read out
+	// of step with Ruby, so a call it reads isn't one Ruby runs. Each is
+	// now read as Ruby reads it, or refuses the file.
+	{"begin after end", "file 'x' do\n=begin\n=end\n=begin\nend\nend\npackage 'ghost'\nfile 'y' do\n  foo(\n=end\nend\n", "1: file(\"x\") do\nend"},
+	{"__END__ first", "__END__\npackage 'ghost'\n", ""},
+	{"__END__ CRLF", "package 'a'\r\n__END__\r\npackage 'ghost'\r\n", `1: package("a")`},
+	{"__END__ space", "package 'a'\n__END__ \npackage 'b'\n", "1: package(\"a\")\n2: __END__()\n3: package(\"b\")"},
+	{"__END__ after heredoc", "file 'x' do\n  content <<EOS; end\nEOS\n__END__\npackage 'ghost'\n", "REFUSED 2: has a heredoc written <<EOS; the reader takes <<-EOS and <<~EOS"},
+	{"__END__ after dash heredoc", "file 'x' do\n  content <<-EOS; end\nEOS\n__END__\npackage 'ghost'\n", "REFUSED 2: has code after a heredoc's <<-EOS on its line"},
+	{"__END__ after heredoc body", "file 'x' do\n  content <<-EOS\n  EOS\n__END__\npackage 'ghost'\n", "REFUSED 1: has a do with no end; the end of the file comes first"},
+	{"begin after heredoc body", "file 'x' do\n  content <<-EOS\n  EOS\n=begin\nend\n=end\nend\n", "1: file(\"x\") do\n  2: REFUSED content: has a heredoc string\nend"},
+	{"heredoc continued", "file 'x' do\n  content <<-EOS \\\n; end; package 'ghost'; file 'y' do\nEOS\nend\n", "REFUSED 2: has code after a heredoc's <<-EOS on its line"},
+	{"heredoc then string", "file 'x' do\n  content <<-EOS, '\nEOS\n'\nend\n", "REFUSED 2: has code after a heredoc's <<-EOS on its line"},
+	{"heredoc interpolation", "file 'x' do\n  content <<-EOS\n#{'\nEOS\n'}\nEOS\nend\npackage 'ghost'\n", "REFUSED 3: has a heredoc whose body has a #{ } or ends a line with \\"},
+	{"heredoc quoted body", "file 'x' do\n  content <<~'EOS'\n#{'\nEOS\nend\n", "1: file(\"x\") do\n  2: REFUSED content: has a heredoc string\nend"},
+	{"heredoc in interpolation", "x \"#{<<-A}\"\nA\n", "REFUSED 1: has a heredoc inside a #{ }"},
+	{"percent Q", "file 'x' do\n  content %Q(#{\")\"})\nend\n", "REFUSED 2: has a %Q literal"},
+	{"regexp interpolation", "file 'x' do\n  content /#{\"/\"}/\nend\n", "REFUSED 2: has a regular expression"},
+	{"char quote", "x ?'or 1\npackage 'ghost'\n'\n", "REFUSED 1: has `?`, which Ruby reads as an operator or a character by what's before it"},
+	{"char literal", "x ?a\n", "REFUSED 1: has a character literal"},
+	{"char control", "x ?\\C-'\npackage 'ghost'\n'\n", "REFUSED 1: has `?`, which Ruby reads as an operator or a character by what's before it"},
+	{"char line start", "x(\n?'\n)\npackage 'ghost'\n'\n", "REFUSED 2: has a character literal"},
+	{"block local division", "file 'x' do\n  v = 4\n  y v /'/\nend\npackage \"ghost\"\nfile \"y\" do\n  c '\n# '\nend\n", "REFUSED 2: assigns the local variable v"},
+	{"words after end", "x 'a' do\nend %w(')\npackage 'ghost'\n'\n", "REFUSED 2: has `%`, which Ruby reads as an operator or a string by what's before it"},
+	{"constant heredoc", "Foo <<-EOS\npackage 'ghost'\nEOS\n", "REFUSED 1: has `<<`, which Ruby reads as an operator or a heredoc by what's before it"},
+	{"return if", "x 'a' do\n  return if platform?('b')\n  y 1\nend\npackage 'c'\n", "REFUSED 2: has Ruby's if in a resource's block, so the reader can't tell where the block ends"},
+	{"NUL", "package 'a'\x00package 'ghost'\n", "REFUSED 1: has a NUL, ^D or ^Z byte, where Ruby stops reading"},
+	{"control Z", "package 'a'\npackage 'b'\x1a\n", "REFUSED 2: has a NUL, ^D or ^Z byte, where Ruby stops reading"},
+	{"invalid UTF-8", "package '\xff'\n", "REFUSED 1: isn't valid UTF-8"},
+	{"stray character", "package 'a'\n\x01\npackage 'b'\n", "REFUSED 2: has the character \"\\x01\", which Ruby doesn't take there"},
+	{"stray backslash", "package \\ 'a'\n", "REFUSED 1: has the character \"\\\\\", which Ruby doesn't take there"},
+	{"non-ASCII constant", "Ꝗ\npackage 'a'\n", "2: package(\"a\")\nREFUSED 1: has the non-ASCII name Ꝗ"},
+	{"non-ASCII in block", "file 'x' do\n  owner é\nend\n", "1: file(\"x\") do\n  2: REFUSED owner: has the non-ASCII name é\nend"},
+	{"global", "file 'x' do\n  owner $user\nend\n", "REFUSED 2: reads the variable $user"},
+	{"special global", "x $'\npackage 'ghost'\n'\n", "REFUSED 1: reads the variable $'"},
+	{"dollar newline", "a''do$\n\na''end", "REFUSED 1: reads the variable $"},
+	{"call continues", "a'0'do c.#00\na0#0\nend\n", "1: a(\"0\") do\n  1: REFUSED c: calls .a0 on `c`\nend"},
+	{"operator continues", "file 'x' do\n  mode 1 +\n  owner 'ghost'\nend\n", "1: file(\"x\") do\n  2: REFUSED mode: has `+` after the statement\nend"},
+	{"leading dot", "package 'a'\n# c\n\n  .run_action(:install)\n", "REFUSED 4: starts a line with . or &., which Ruby joins to the statement before"},
+	{"range not leading dot", "x [1,\n..2]\n", "REFUSED 2: has `..` where a value goes"},
+	{"line break before comma", "a [0\n,]", "REFUSED 2: has `,` in a [ ] list"},
+	{"line break before bracket", "a [0\n]\nb({a: 1\n})", "1: a([0])\n3: b({:a => 1})"},
+	{"mismatched brackets", "a''do(A{))\na''end", "REFUSED 1: has `)` where `}` closes"},
+	{"method named <<", "a''do .<<-EOH\n\"\nEOH\na''end", "REFUSED 1: has `<<`, which Ruby reads as an operator or a heredoc by what's before it"},
+	{"keyword method", "file 'x' do\n  y.end\n  mode 1\nend\n", "REFUSED 2: calls a method named end"},
+	{"test on two lines", "if platform?(\n'a')\n  package 'b'\nend", "1: if platform?(\"a\")\n  3: package(\"b\")\nend"},
+	{"heredoc after non-command", "a''do ''a <<-EOH\n\"\nEOH\na''end", "REFUSED 1: has `<<`, which Ruby reads as an operator or a heredoc by what's before it"},
 	{"CRLF", "package 'a'\r\nservice 'b' do\r\n  action :start\r\nend\r\n", "1: package(\"a\")\n2: service(\"b\") do\n  3: action(:start)\nend"},
 }
 
@@ -280,6 +332,18 @@ func TestLimits(t *testing.T) {
 	interp := "x " + strings.Repeat(`"#{`, 1000) + strings.Repeat(`}"`, 1000)
 	if got := dump(Read(interp)); !strings.Contains(got, "nests deeper than 64 levels") {
 		t.Errorf("deep interpolation: %s", got)
+	}
+	nodeDeep := `x "#{node` + strings.Repeat("[[", 40) + `}"`
+	if got := dump(Read(nodeDeep)); !strings.Contains(got, "nests deeper than 64 levels") {
+		t.Errorf("deep value in #{}: %s", got)
+	}
+	many := strings.Repeat("Chef\n", 150)
+	if f := Read(many); len(f.Refused) != maxRefusals+1 || f.Refused[maxRefusals].Why != "has 50 more statements the reader doesn't take" || f.Refused[maxRefusals].Line != 101 {
+		t.Errorf("many refusals: %d, last %+v", len(f.Refused), f.Refused[len(f.Refused)-1])
+	}
+	tokens := strings.Repeat("x\n", maxTokens)
+	if got := dump(Read(tokens)); !strings.Contains(got, "has more than 200000 tokens") {
+		t.Errorf("many tokens: %.200s", got)
 	}
 	blocks := strings.Repeat("if platform?('a')\n", 1000) + strings.Repeat("end\n", 1000)
 	if got := dump(Read(blocks)); !strings.Contains(got, "nests deeper than 64 levels") {

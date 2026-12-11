@@ -11,6 +11,15 @@
 // The reader knows Ruby, not Chef: package 'nginx', include_recipe 'x' and
 // depends 'y' are all calls to it. Which calls are resources, and which of
 // their properties convert, is the converter's to say.
+//
+// A call the reader reads must be one Ruby runs, never text Ruby reads as
+// a string, a comment or data after __END__. Where Ruby splits a file into
+// tokens by something the reader can't know, such as whether a name is a
+// local variable (x /y/ divides when x is one, starts a regexp when it's a
+// method), the reader refuses the whole file: a regexp, a % literal other
+// than %w, a character literal, backquotes, an ambiguous operator, a local
+// variable, or a heredoc other than <<-ID or <<~ID ending its line.
+// oracle_test.go holds the reader to Ruby's own parser.
 package ruby
 
 import (
@@ -18,6 +27,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -112,6 +122,7 @@ type Branch struct {
 // when, Subject == any of Values.
 type Cond struct {
 	Func    string // platform_family? or platform?; "" for a when
+	Line    int    // where Func is called, or where the when is
 	Not     bool
 	Subject *Value // a when's: the NodeRead the case is on
 	Values  []Value
@@ -155,6 +166,14 @@ func Read(src string) File {
 	if len(src) > maxSize {
 		return File{Refused: []Refusal{{1, fmt.Sprintf("is larger than %d bytes", maxSize)}}}
 	}
+	if !utf8.ValidString(src) {
+		return File{Refused: []Refusal{{1, "isn't valid UTF-8"}}}
+	}
+	// Ruby stops reading at any of these, even mid-line, so what follows
+	// one would be read by the reader and not by Ruby.
+	if i := strings.IndexAny(src, "\x00\x04\x1a"); i >= 0 {
+		return File{Refused: []Refusal{{1 + strings.Count(src[:i], "\n"), "has a NUL, ^D or ^Z byte, where Ruby stops reading"}}}
+	}
 	// Ruby skips a UTF-8 byte order mark at the start of a file.
 	toks, err := lex(strings.TrimPrefix(src, "\ufeff"))
 	if err != nil {
@@ -164,6 +183,9 @@ func Read(src string) File {
 	stmts := p.stmts(false)
 	if t := p.peek(0); !p.fatal && t.kind != tEOF {
 		p.refuse(t.line, fmt.Sprintf("has %s with nothing open", describe(t)))
+	}
+	if p.more > 0 {
+		p.refused = append(p.refused, Refusal{p.moreLine, fmt.Sprintf("has %d more statements the reader doesn't take", p.more)})
 	}
 	return File{Stmts: stmts, Refused: p.refused}
 }
@@ -176,6 +198,8 @@ type parser struct {
 	// fatal is set once the reader can't tell where a statement ends, so
 	// nothing after it can be read.
 	fatal bool
+	// more counts refusals past maxRefusals, from moreLine on.
+	more, moreLine int
 }
 
 // refusal is why a statement, value or test can't be read.
@@ -204,7 +228,19 @@ func (p *parser) is(n int, kind tokKind, text string) bool {
 	return t.kind == kind && t.text == text
 }
 
-func (p *parser) refuse(line int, why string) { p.refused = append(p.refused, Refusal{line, why}) }
+// maxRefusals is how many refusals a file lists; the rest are counted.
+const maxRefusals = 100
+
+func (p *parser) refuse(line int, why string) {
+	if len(p.refused) < maxRefusals {
+		p.refused = append(p.refused, Refusal{line, why})
+		return
+	}
+	if p.more == 0 {
+		p.moreLine = line
+	}
+	p.more++
+}
 
 func (p *parser) fail(line int, why string) {
 	if !p.fatal {
@@ -226,6 +262,14 @@ func (p *parser) skipNewlines() {
 		p.next()
 	}
 }
+
+// structure are the keywords that open, close or split a block of Ruby.
+var structure = map[string]bool{"do": true, "if": true, "unless": true, "while": true, "until": true, "case": true,
+	"begin": true, "def": true, "class": true, "module": true, "for": true, "then": true}
+
+// standsAlone are the keywords an if after is a modifier of.
+var standsAlone = map[string]bool{"end": true, "return": true, "next": true, "break": true, "redo": true,
+	"retry": true, "super": true, "yield": true, "self": true, "nil": true, "true": true, "false": true}
 
 // enders end a list of statements: the end of a block or branch.
 var enders = map[string]bool{"end": true, "else": true, "elsif": true, "when": true, "rescue": true, "ensure": true, "in": true}
@@ -268,14 +312,14 @@ func (p *parser) stmts(inBlock bool) []Stmt {
 		p.i = start
 		if !inBlock {
 			p.refuse(r.line, r.why)
-			p.skip()
+			p.skip(false)
 			continue
 		}
 		name := ""
 		if t := p.peek(0); t.kind == tIdent && !keywords[t.text] {
 			name = t.text
 		}
-		p.skip()
+		p.skip(true)
 		out = append(out, Stmt{Kind: Refused, Line: r.line, Name: name, Why: r.why})
 	}
 }
@@ -284,46 +328,61 @@ func (p *parser) stmts(inBlock bool) []Stmt {
 // of brackets and of the keywords end closes, so the next one lines up.
 // It stops at a line break outside them, or at an end, else or bracket
 // that closes what's around the statement.
-func (p *parser) skip() {
-	depth := 0
-	loopDo := false // the do of a while, until or for, which shares its end
+//
+// In a block, only brackets are followed: a keyword such as if or do in
+// the statement refuses the file, since the reader can't be sure where
+// Ruby ends it, and a call after it might be in another block or none.
+func (p *parser) skip(inBlock bool) {
+	var open []string // the closer each open bracket or keyword waits for
+	loopDo := false   // the do of a while, until or for, which shares its end
 	stmtStart := true
+	closers := map[string]string{"(": ")", "[": "]", "{": "}"}
 	for first := true; ; first = false {
 		t := p.peek(0)
 		if t.kind == tEOF {
-			if depth > 0 {
+			if len(open) > 0 {
 				p.fail(t.line, "has a block or bracket that doesn't close")
 			}
 			return
 		}
-		if !first && depth == 0 && (t.kind == tNewline || p.atEnder() || t.kind == tPunct && (t.text == ")" || t.text == "]")) {
+		closing := t.kind == tPunct && (t.text == ")" || t.text == "]" || t.text == "}") || t.kind == tIdent && t.text == "end"
+		if len(open) == 0 && closing && t.text != "end" {
+			// Nothing a statement sits in closes with a bracket.
+			p.fail(t.line, fmt.Sprintf("has %s with nothing open", describe(t)))
+			return
+		}
+		if !first && len(open) == 0 && (t.kind == tNewline || p.atEnder()) {
+			return
+		}
+		if closing && len(open) > 0 && open[len(open)-1] != t.text {
+			p.fail(t.line, fmt.Sprintf("has %s where %s closes", describe(t), "`"+open[len(open)-1]+"`"))
+			return
+		}
+		if inBlock && t.kind == tIdent && structure[t.text] {
+			p.fail(t.line, fmt.Sprintf("has Ruby's %s in a resource's block, so the reader can't tell where the block ends", t.text))
 			return
 		}
 		p.next()
 		switch {
-		case t.kind == tPunct && (t.text == "(" || t.text == "[" || t.text == "{"):
-			depth++
-		case t.kind == tPunct && (t.text == ")" || t.text == "]" || t.text == "}"):
-			depth--
+		case t.kind == tPunct && closers[t.text] != "":
+			open = append(open, closers[t.text])
+		case closing:
+			open = open[:len(open)-1]
 		case t.kind == tNewline:
 			loopDo = false
 		case t.kind != tIdent:
-		case t.text == "end":
-			depth--
 		case t.text == "do" && loopDo:
 			loopDo = false
 		case t.text == "do" || t.text == "case" || t.text == "begin" || t.text == "def" || t.text == "class" || t.text == "module":
-			depth++
+			open = append(open, "end")
 		case (t.text == "if" || t.text == "unless" || t.text == "while" || t.text == "until" || t.text == "for") && stmtStart:
-			depth++
+			open = append(open, "end")
 			loopDo = t.text == "while" || t.text == "until" || t.text == "for"
 		}
-		if depth < 0 {
-			depth = 0
-		}
 		// An if starts a statement after a line break, an operator, or
-		// another keyword; elsewhere it's a modifier.
-		stmtStart = t.kind == tNewline || t.kind == tPunct && t.text != ")" && t.text != "]" && t.text != "}" || t.kind == tIdent && keywords[t.text] && t.text != "end"
+		// another keyword; elsewhere, and after a keyword that can stand
+		// alone (return if x), it's a modifier.
+		stmtStart = t.kind == tNewline || t.kind == tPunct && t.text != ")" && t.text != "]" && t.text != "}" || t.kind == tIdent && keywords[t.text] && !standsAlone[t.text]
 	}
 }
 
@@ -590,7 +649,7 @@ func (p *parser) value() (Value, *refusal) {
 		v.Kind = Nil
 	case t.kind == tWords:
 		v.Kind = Array
-		for _, w := range t.words {
+		for _, w := range t.x.words {
 			v.Items = append(v.Items, Value{Kind: String, Line: t.line, Str: w})
 		}
 	case t.kind == tPunct && t.text == "[":
@@ -602,8 +661,9 @@ func (p *parser) value() (Value, *refusal) {
 				return v, r
 			}
 			v.Items = append(v.Items, item)
-			p.skipLines()
+			// Ruby takes a line break before ], not before a comma.
 			if !p.is(0, tPunct, ",") {
+				p.skipLines()
 				break
 			}
 			p.next()
@@ -655,8 +715,8 @@ func (p *parser) hash(v Value) (Value, *refusal) {
 			return v, r
 		}
 		v.Keys, v.Items = append(v.Keys, key), append(v.Items, val)
-		p.skipLines()
 		if !p.is(0, tPunct, ",") {
+			p.skipLines()
 			break
 		}
 		p.next()
@@ -729,11 +789,11 @@ func (p *parser) dataBag(v Value) (Value, *refusal) {
 // only be a node read.
 func (p *parser) str(t token) (Value, *refusal) {
 	v := Value{Kind: String, Line: t.line}
-	if len(t.parts) == 1 && t.parts[0].interp == nil {
-		v.Str = t.parts[0].lit
+	if len(t.x.parts) == 1 && t.x.parts[0].interp == nil {
+		v.Str = t.x.parts[0].lit
 		return v, nil
 	}
-	for _, part := range t.parts {
+	for _, part := range t.x.parts {
 		if part.interp == nil {
 			v.Parts = append(v.Parts, Value{Kind: String, Line: part.line, Str: part.lit})
 			continue
@@ -750,7 +810,11 @@ func (p *parser) str(t token) (Value, *refusal) {
 		}
 		read, r2 := sub.value()
 		sub.skipNewlines()
-		if r2 != nil || sub.fatal {
+		if sub.fatal {
+			p.fail(sub.refused[0].Line, sub.refused[0].Why)
+			return v, &refusal{sub.refused[0].Line, sub.refused[0].Why}
+		}
+		if r2 != nil {
 			return v, r
 		}
 		if sub.peek(0).kind != tEOF {
@@ -828,7 +892,7 @@ func (p *parser) cond(not bool) (*Cond, *refusal) {
 		return nil, &refusal{t.line, fmt.Sprintf("tests %s; the reader takes platform_family?, platform? and case on a node attribute", describe(t))}
 	}
 	p.next()
-	c := &Cond{Func: t.text, Not: not}
+	c := &Cond{Func: t.text, Line: t.line, Not: not}
 	var r *refusal
 	switch n := p.peek(0); {
 	case n.kind == tPunct && n.text == "(" && !n.space:
@@ -870,7 +934,7 @@ func (p *parser) caseStmt() (Stmt, *refusal) {
 	p.skipNewlines()
 	for p.is(0, tIdent, "when") {
 		w := p.next()
-		c := &Cond{Subject: &read}
+		c := &Cond{Subject: &read, Line: w.line}
 		for {
 			v, r := p.value()
 			if r != nil {
