@@ -438,6 +438,17 @@ func TestConvertChef(t *testing.T) {
 	if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), `circuit "a"`) {
 		t.Fatalf("%v: %s", err, b)
 	}
+	// As ".", a metadata.rb left for review names the cookbook after its
+	// directory.
+	if err := os.WriteFile(filepath.Join(book, "metadata.rb"), []byte("name 'a'\nsystem 'id'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(book)
+	errOut.Reset()
+	if code := runConvertChef(".", "", "", "", &out, &errOut); code != 3 || !strings.Contains(errOut.String(), "a/metadata.rb") {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	t.Chdir(wd)
 	errOut.Reset()
 	if code := runConvertChef("", "", "", "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "a cookbook directory is required") {
 		t.Fatalf("exited %d: %s", code, errOut.String())

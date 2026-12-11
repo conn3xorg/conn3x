@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // A cookbook is someone else's code: a link is followed only to a file or
@@ -63,6 +64,22 @@ func TestLinks(t *testing.T) {
 			}
 			return os.Symlink(filepath.Join(path, "shared.rb"), filepath.Join(book, "recipes", "default.rb"))
 		}, "recipes/default.rb: openat recipes/default.rb: path escapes"},
+		// A dependency may be a link to a directory inside the path.
+		{"cookbook in", func(path, book string) error {
+			if err := os.WriteFile(filepath.Join(book, "metadata.rb"), []byte("name 'a'\ndepends 'b'\n"), 0o644); err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Join(path, "x"), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(path, "x", "metadata.rb"), []byte("name 'b'\n"), 0o644); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(book, "recipes", "default.rb"), []byte("package 'git'\n"), 0o644); err != nil {
+				return err
+			}
+			return os.Symlink("x", filepath.Join(path, "b"))
+		}, ""},
 		{"in", func(path, book string) error {
 			if err := os.WriteFile(filepath.Join(book, "shared.rb"), []byte("package 'git'\n"), 0o644); err != nil {
 				return err
@@ -91,6 +108,87 @@ func TestLinks(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "secret") {
 				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
+
+// A FIFO where Chef looks for a directory is an error, not a hang.
+func TestFIFODir(t *testing.T) {
+	book := filepath.Join(t.TempDir(), "a")
+	if err := os.MkdirAll(book, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(book, "metadata.rb"), []byte("name 'a'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(book, "libraries"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Convert(book, "", []string{filepath.Dir(book)})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "libraries isn't a directory") {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Convert hung on a FIFO named libraries")
+	}
+}
+
+// A FIFO in the cookbook path named like a dependency isn't the
+// cookbook, and isn't opened.
+func TestFIFODep(t *testing.T) {
+	path := t.TempDir()
+	book := filepath.Join(path, "a")
+	if err := os.MkdirAll(book, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(book, "metadata.rb"), []byte("name 'a'\ndepends 'b'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(path, "b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Convert(book, "", []string{path})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "a depends on the cookbook b, which isn't in") {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Convert hung on a FIFO named b")
+	}
+}
+
+// Chef doesn't descend into a linked recipes/ or other cookbook directory,
+// so the run goes to review rather than converting what Chef wouldn't run.
+func TestLinkedDir(t *testing.T) {
+	for _, d := range []string{"recipes", "attributes", "libraries", "resources", "providers", "definitions", "ohai"} {
+		t.Run(d, func(t *testing.T) {
+			book := filepath.Join(t.TempDir(), "a")
+			if err := os.MkdirAll(filepath.Join(book, "real"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for p, src := range map[string]string{"metadata.rb": "name 'a'\n", "real/default.rb": "package 'git'\n"} {
+				if err := os.WriteFile(filepath.Join(book, p), []byte(src), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink("real", filepath.Join(book, d)); err != nil {
+				t.Fatal(err)
+			}
+			res, err := Convert(book, "", []string{filepath.Dir(book)})
+			if err != nil || res.Converted != 0 || len(res.Review) == 0 || res.Review[0].File != "a/"+d+"/" || !strings.Contains(res.Review[0].Reason, "is a link to a directory, which Chef doesn't look in") {
+				t.Fatalf("%v: %+v", err, res)
 			}
 		})
 	}

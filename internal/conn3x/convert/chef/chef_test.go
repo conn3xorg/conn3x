@@ -505,3 +505,25 @@ func TestReasonsQuoteSafely(t *testing.T) {
 		t.Fatalf("%+v", res.Review)
 	}
 }
+
+// A file where Chef looks for a directory, other than recipes, is one
+// Chef doesn't load from, so the run still converts.
+func TestFileForDir(t *testing.T) {
+	for _, d := range []string{"libraries", "attributes", "resources", "providers", "definitions", "ohai"} {
+		t.Run(d, func(t *testing.T) {
+			book := filepath.Join(t.TempDir(), "a")
+			if err := os.MkdirAll(filepath.Join(book, "recipes"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for p, src := range map[string]string{"metadata.rb": "name 'a'\n", "recipes/default.rb": "package 'git'\n", d: "system 'id'\n"} {
+				if err := os.WriteFile(filepath.Join(book, filepath.FromSlash(p)), []byte(src), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := Convert(book, "", []string{filepath.Dir(book)})
+			if err != nil || res.Converted != 1 || len(res.Review) != 0 {
+				t.Fatalf("%v: %+v", err, res)
+			}
+		})
+	}
+}
