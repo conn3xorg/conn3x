@@ -221,7 +221,7 @@ func TestPillarReview(t *testing.T) {
 		},
 		"not text": {
 			sls:    "x:\n  pkg.installed:\n    - name: {{ pillar['p'] }}\n",
-			pillar: map[string]string{"a.sls": "p: 8080\n"},
+			pillar: map[string]string{"a.sls": "p: 8080.25\n"},
 			want:   "prints pillar ({{ pillar['p'] }}), which isn't text on minion web1, and Jinja prints that the Python way",
 		},
 		"get none": {
@@ -304,8 +304,10 @@ func TestPillarReview(t *testing.T) {
 			for _, i := range res.Notes {
 				notes = append(notes, i.Reason)
 			}
+			// The value has a dot, so digits in the temp dir's path, which
+			// the output quotes, can't match it.
 			all := strings.Join(append(review, notes...), "\n") + string(res.HCL)
-			for _, s := range []string{"s3cr3t", "a: b", "8080", maskPrefix} {
+			for _, s := range []string{"s3cr3t", "a: b", "8080.25", maskPrefix} {
 				if strings.Contains(all, s) {
 					t.Errorf("the output shows %q:\n%s", s, all)
 				}
