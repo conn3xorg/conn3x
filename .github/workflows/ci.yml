@@ -282,6 +282,25 @@ jobs:
           sh puppet.gen.sh hiera > /tmp/hiera.openvox.json
           diff -u hiera.openvox.json /tmp/hiera.openvox.json
 
+  chef-ruby-oracle:
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/library/ruby:3.4.13-bookworm@sha256:8b4e620562223c4b0e97fc2b6c2ba4251c9f932c8c19c9f1c64056970188bd0c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: The Chef reader reads no call Ruby's own parser doesn't see
+        env:
+          CONN3X_RUBY_ORACLE: "1"
+        run: |
+          ruby --version
+          # TestMatchesRuby fails, not skips, with CONN3X_RUBY_ORACLE set.
+          go test -count=1 ./internal/conn3x/convert/chef/ruby/
+
   build:
     runs-on: ubuntu-24.04
     steps:

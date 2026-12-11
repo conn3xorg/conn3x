@@ -1,0 +1,2 @@
+go test fuzz v1
+string("a'0'do c.#00\na0#00000000000000\nend\na00 node['']do A0000000000000000[A0]end")
