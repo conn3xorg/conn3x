@@ -368,7 +368,7 @@ func (p *Provider) ValidateDataResourceConfig(_ context.Context, req providers.V
 	if req.TypeName != "conn3x_host" {
 		return providers.ValidateDataResourceConfigResponse{Diagnostics: unsupported("data source " + req.TypeName)}
 	}
-	diags := validateSSH(req.Config).Append(validateNotEOS(req.Config))
+	diags := validateSSH(req.Config).Append(validateNotEOS(req.Config)).Append(validateAllowFamilies(req.Config))
 	if v := optional(req.Config, "allow_windows"); known(v) && v.True() {
 		diags = diags.Append(validateWindowsSSH(req.Config))
 	}

@@ -24,7 +24,7 @@ func TestFactInArgument(t *testing.T) {
 		"distribution_release": "data.conn3x_host.facts[each.key].os_codename",
 		"service_mgr":          "data.conn3x_host.facts[each.key].service_manager",
 		"architecture":         "data.conn3x_host.facts[each.key].arch",
-		"os_family":            `local.os_family[each.key] == "redhat" ? "RedHat" : "Debian"`,
+		"os_family":            `local.os_family[each.key] == "redhat" ? "RedHat" : { debian = "Debian" }[local.os_family[each.key]]`,
 	} {
 		for _, spell := range []string{"ansible_facts." + fact, "ansible_facts['" + fact + "']", "ansible_" + fact} {
 			res, err := ConvertRole(writeRole(t, factRepo("r-{{ "+spell+" }}", "{{"+spell+"}}", debianOnly)))

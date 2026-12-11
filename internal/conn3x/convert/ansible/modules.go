@@ -1448,7 +1448,8 @@ func templateModule(in *input) ([]step, string) {
 	case name != "":
 		src = fmt.Sprintf(`var.%s == "%s" ? %s : var.%s`, name, quoted(d.value), src, name)
 	case len(srcs) == 2:
-		src = fmt.Sprintf(`local.os_family[each.key] == "redhat" ? %s : %s`, srcs[1], srcs[0])
+		// A family with neither template, such as suse, fails the plan.
+		src = fmt.Sprintf(`local.os_family[each.key] == "redhat" ? %s : { debian = %s }[local.os_family[each.key]]`, srcs[1], srcs[0])
 	}
 	attrs = append([]attr{{key: "source", raw: src}}, attrs...)
 	if len(vars) > 0 {

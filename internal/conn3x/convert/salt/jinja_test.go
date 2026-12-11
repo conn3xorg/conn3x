@@ -186,6 +186,30 @@ func TestJinjaMatchesSalt(t *testing.T) {
 	}
 }
 
+// Salt's os_family, from salt/grains/core.py in 3008.6, on each family
+// conn3x_host reads: a test of it holds on that family's hosts only, and a
+// print gives Salt's spelling, or fails the plan on a family it doesn't.
+func TestGrainsOSFamily(t *testing.T) {
+	expr, diags := hclsyntax.ParseExpression([]byte(grainsOSFamily), "print", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	for family, salt := range map[string]string{"redhat": "RedHat", "debian": "Debian", "suse": "Suse", "alpine": "Alpine", "arch": "Arch"} {
+		f := facts.Facts{Family: family}
+		if v, diags := expr.Value(hostContext(f)); diags.HasErrors() || v.AsString() != salt {
+			t.Errorf("%s prints %#v, %v; Salt's %s", family, v, diags, salt)
+		}
+		for other := range families {
+			if got := holds(t, grainCond("grains['os_family'] == '"+other+"'"), f); got != (other == salt) {
+				t.Errorf("os_family == %q on %s: %v", other, family, got)
+			}
+		}
+	}
+	if v, diags := expr.Value(hostContext(facts.Facts{Family: "windows"})); !diags.HasErrors() {
+		t.Errorf("windows prints %#v", v)
+	}
+}
+
 // Jinja the converter can't show renders the same leaves the whole SLS, or
 // the state, for review, with the reason.
 func TestConvertJinjaReview(t *testing.T) {
@@ -203,8 +227,8 @@ func TestConvertJinjaReview(t *testing.T) {
 		"comment": {map[string]string{"a.sls": "{# note #}\n" + state}, 0, map[string]string{"SLS a": "{# note #} (line 1)"}},
 		"pillar": {map[string]string{"a.sls": "{% if pillar['web'] %}\n" + state + "{% endif %}\n"}, 0, map[string]string{
 			"SLS a": "tests pillar['web'] in an {% if %} (line 1), which the converter can't translate"}},
-		"other family": {map[string]string{"a.sls": "{% if grains['os_family'] == 'Suse' %}\n" + state + "{% endif %}\n"}, 0, map[string]string{
-			"SLS a": "tests grains['os_family'] == 'Suse' in an {% if %} (line 1)"}},
+		"other family": {map[string]string{"a.sls": "{% if grains['os_family'] == 'Gentoo' %}\n" + state + "{% endif %}\n"}, 0, map[string]string{
+			"SLS a": "tests grains['os_family'] == 'Gentoo' in an {% if %} (line 1)"}},
 		"release as text": {map[string]string{"a.sls": "{% if grains['osmajorrelease'] == '10' %}\n" + state + "{% endif %}\n"}, 0, map[string]string{
 			"SLS a": "tests grains['osmajorrelease'] == '10' in an {% if %} (line 1)"}},
 		"unknown os": {map[string]string{"a.sls": "{% if grains['os'] == 'Gentoo' %}\n" + state + "{% endif %}\n"}, 0, map[string]string{

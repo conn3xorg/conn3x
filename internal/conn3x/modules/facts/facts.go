@@ -17,7 +17,7 @@ import (
 
 // Facts describe a host.
 type Facts struct {
-	Family   string // "redhat" or "debian"
+	Family   string // "redhat", "debian", "suse", "alpine" or "arch"
 	ID       string // os-release ID, such as rocky or ubuntu
 	Version  string // os-release VERSION_ID
 	Codename string // os-release VERSION_CODENAME, or UBUNTU_CODENAME, or ""
@@ -138,13 +138,21 @@ func parse(out string) (Facts, error) {
 			f.Family = "redhat"
 		case "debian", "ubuntu":
 			f.Family = "debian"
+		// The rest are the IDs pkg.DetectFamily reads as zypper, apk and
+		// pacman, so a host package manages has facts too.
+		case "suse", "opensuse", "sles", "sled", "opensuse-leap", "opensuse-tumbleweed":
+			f.Family = "suse"
+		case "alpine":
+			f.Family = "alpine"
+		case "arch":
+			f.Family = "arch"
 		}
 		if f.Family != "" {
 			break
 		}
 	}
 	if f.Family == "" {
-		return f, fmt.Errorf("%s is not supported yet; Conn3x manages the Red Hat family and Debian and Ubuntu", f.ID)
+		return f, fmt.Errorf("%s is not supported yet; Conn3x manages the Red Hat family, SUSE, Debian and Ubuntu, Alpine, and Arch Linux", f.ID)
 	}
 	var err error
 	if f.CPUs, err = strconv.Atoi(kv["cpus"]); err != nil {

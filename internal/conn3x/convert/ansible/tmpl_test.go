@@ -434,7 +434,7 @@ func TestTemplateManaged(t *testing.T) {
 // template per family the task runs on, and a refusal when one is missing.
 func TestTemplateFamilySrc(t *testing.T) {
 	for _, c := range []struct{ when, files, want string }{
-		{"", "Debian RedHat", `source      = local.os_family[each.key] == "redhat" ? "${path.module}/templates/t-RedHat.tftpl" : "${path.module}/templates/t-Debian.tftpl"`},
+		{"", "Debian RedHat", `source      = local.os_family[each.key] == "redhat" ? "${path.module}/templates/t-RedHat.tftpl" : { debian = "${path.module}/templates/t-Debian.tftpl" }[local.os_family[each.key]]`},
 		{"ansible_facts.os_family == 'Debian'", "Debian", `source      = "${path.module}/templates/t-Debian.tftpl"`},
 		{"", "Debian", "t-RedHat.j2 was not found in the role's templates/"},
 		{"", "Debian RedHat Suse", "templates/t-RedHat.tftpl"},

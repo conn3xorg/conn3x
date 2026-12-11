@@ -35,11 +35,14 @@ const hostFacts = "data.conn3x_host.facts[each.key]"
 // same value. Salt's values are from salt/grains/core.py in 3008.6: os is
 // _derive_os_grain of os-release NAME, and os_family that through
 // _OS_FAMILY_MAP, or ID_LIKE's last entry through _OS_FAMILY_ID_MAP, which
-// agree with os_id and os_family on the distributions named here. A
-// derivative Salt doesn't map, such as one Conn3x reads as Red Hat family
-// by ID_LIKE, can differ; the circuit says so above its facts.
+// agree with os_id and os_family on the distributions named here. On
+// openSUSE and SLES, os is SUSE or NAME, which _OS_FAMILY_MAP makes Suse;
+// on Alpine and Arch Linux, os is NAME less Linux, Alpine and Arch, which
+// it leaves as they are. A derivative Salt doesn't map, such as one Conn3x
+// reads as Red Hat family by ID_LIKE, can differ; the circuit says so above
+// its facts.
 var (
-	families = map[string]string{"RedHat": "redhat", "Debian": "debian"}
+	families = map[string]string{"RedHat": "redhat", "Debian": "debian", "Suse": "suse", "Alpine": "alpine", "Arch": "arch"}
 	oses     = map[string]string{"Debian": "debian", "Ubuntu": "ubuntu", "Rocky": "rocky", "AlmaLinux": "almalinux", "Fedora": "fedora"}
 )
 
@@ -51,7 +54,11 @@ var (
 	ifTag    = regexp.MustCompile(`^\{%\s*(if|elif|else|endif)(?:\s+(.*?))?\s*%\}$`)
 )
 
-const grainsTaken = "it takes == or != of grains['os_family'] to 'RedHat' or 'Debian', of grains['os'] to 'Debian', 'Ubuntu', 'Rocky', 'AlmaLinux' or 'Fedora', or of grains['osmajorrelease'] to a whole number"
+// grainsOSFamily prints Salt's os_family from conn3x_host's, and fails the
+// plan on a family families doesn't name rather than print a wrong one.
+const grainsOSFamily = `{ redhat = "RedHat", debian = "Debian", suse = "Suse", alpine = "Alpine", arch = "Arch" }[` + hostFacts + `.os_family]`
+
+const grainsTaken = "it takes == or != of grains['os_family'] to 'RedHat', 'Debian', 'Suse', 'Alpine' or 'Arch', of grains['os'] to 'Debian', 'Ubuntu', 'Rocky', 'AlmaLinux' or 'Fedora', or of grains['osmajorrelease'] to a whole number"
 
 // grainName is the grain ref reads, as grains['x'], grains.x or
 // grains.get('x'), or "".
@@ -268,7 +275,7 @@ func (s *saltTmpl) Print(expr string, start int) (j2.Node[struct{}], string) {
 		}
 		return j2.Node[struct{}]{Print: expr}, s.pass(expr, string(hclwrite.TokensForValue(cty.StringVal(text)).Bytes()), at)
 	case g == "os_family" && !grainsSet:
-		return j2.Node[struct{}]{Print: "grains_os_family"}, s.pass("grains_os_family", hostFacts+`.os_family == "redhat" ? "RedHat" : "Debian"`, at)
+		return j2.Node[struct{}]{Print: "grains_os_family"}, s.pass("grains_os_family", grainsOSFamily, at)
 	case g != "" && !grainsSet:
 		return j2.Node[struct{}]{}, fmt.Sprintf("prints the grain %s (%s), which conn3x_host has no exact match for", g, at)
 	case readRef(expr) != nil && !pillarSet:

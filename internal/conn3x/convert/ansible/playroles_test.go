@@ -510,6 +510,8 @@ func TestConvertPlayRolesWhen(t *testing.T) {
 		"host = try(each.value.address, each.value)",
 		`hosts = { for h, addr in var.web_hosts : h => addr if data.conn3x_host.web_hosts[h].os_family == "debian" }`,
 		`hosts = { for h, addr in var.web_hosts : h => addr if data.conn3x_host.web_hosts[h].os_family == "redhat" }`,
+		// A host of another family, such as suse, fails the plan.
+		`condition = contains(["debian", "redhat"], self.os_family)`,
 	} {
 		if !strings.Contains(strings.Join(strings.Fields(hcl), " "), want) {
 			t.Errorf("output lacks %q:\n%s", want, hcl)

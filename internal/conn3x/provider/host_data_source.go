@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/zclconf/go-cty/cty"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
@@ -17,6 +18,7 @@ import (
 	"github.com/opentofu/opentofu/internal/conn3x/modules/windows"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/windows/ps"
 	"github.com/opentofu/opentofu/internal/providers"
+	"github.com/opentofu/opentofu/internal/tfdiags"
 )
 
 func hostDataSchema() providers.Schema {
@@ -24,10 +26,10 @@ func hostDataSchema() providers.Schema {
 		Description: "Facts about a host, read over SSH at plan time.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":              {Type: cty.String, Computed: true},
-			"os_family":       {Type: cty.String, Computed: true, Description: "\"redhat\" or \"debian\", or \"windows\" with allow_windows."},
+			"os_family":       {Type: cty.String, Computed: true, Description: "\"redhat\" or \"debian\"; \"suse\", \"alpine\" or \"arch\" with allow_families; or \"windows\" with allow_windows."},
 			"os_id":           {Type: cty.String, Computed: true, Description: "os-release ID, such as rocky or ubuntu, or \"windows\"."},
 			"os_version":      {Type: cty.String, Computed: true, Description: "os-release VERSION_ID, such as 10.0 or 24.04. On Windows, the version such as 10.0.26100."},
-			"os_codename":     {Type: cty.String, Computed: true, Description: "Release codename, such as trixie or noble: os-release VERSION_CODENAME, or UBUNTU_CODENAME when that isn't set, as Ansible's distribution_release reads it. Empty when os-release has neither, as on Rocky Linux and Fedora, and on Windows."},
+			"os_codename":     {Type: cty.String, Computed: true, Description: "Release codename, such as trixie or noble: os-release VERSION_CODENAME, or UBUNTU_CODENAME when that isn't set, as Ansible's distribution_release reads it. Empty when os-release has neither, as on Rocky Linux, Fedora, SUSE, Alpine and Arch Linux, and on Windows."},
 			"service_manager": {Type: cty.String, Computed: true, Description: "What starts services, as Ansible's service_mgr reads it on Linux: PID 1's name when that isn't init or a shell, such as systemd, or else systemd when systemctl is installed and /run/systemd/system exists. Empty when neither tells, and on Windows."},
 			"arch":            {Type: cty.String, Computed: true, Description: "Machine architecture, such as x86_64 or aarch64."},
 			"cpus":            {Type: cty.Number, Computed: true, Description: "Number of CPUs."},
@@ -36,6 +38,10 @@ func hostDataSchema() providers.Schema {
 			"allow_windows": {
 				Type: cty.Bool, Optional: true,
 				Description: "Experimental. Let this read succeed on Windows Server. Without it a Windows host is an error at plan, because a circuit written for Linux would otherwise take it for something it isn't.",
+			},
+			"allow_families": {
+				Type: cty.List(cty.String), Optional: true,
+				Description: "Experimental. The families beyond redhat and debian this read may return: any of \"suse\", \"alpine\" and \"arch\", which package manages with zypper, apk and pacman. Without it a host in one of them is an error at plan, as before, because a circuit written for the Red Hat family and Debian may take it for one of those.",
 			},
 			"read_local_facts": {
 				Type: cty.Bool, Optional: true,
@@ -64,6 +70,9 @@ func readHostData(ctx context.Context, req providers.ReadDataSourceRequest) prov
 	}
 	allow := req.Config.GetAttr("allow_windows")
 	f, win, err := gatherFacts(ctx, h, h.raw(), known(allow) && allow.True())
+	if err == nil {
+		err = familyAllowed(f, optional(req.Config, "allow_families"))
+	}
 	if err != nil {
 		resp.Diagnostics = resp.Diagnostics.Append(err)
 		return resp
@@ -107,6 +116,39 @@ func readLocalFacts(ctx context.Context, r modules.Runner) (cty.Value, error) {
 		obj[name] = v
 	}
 	return cty.ObjectVal(obj), nil
+}
+
+// optInFamilies are the families a read returns only when allow_families
+// names them. Like Windows, they're refused by default to protect circuits
+// written for Linux, many of which treat anything that isn't Debian as Red
+// Hat.
+var optInFamilies = []string{"suse", "alpine", "arch"}
+
+// familyAllowed refuses a host in an opt-in family that allow, the
+// allow_families value, doesn't name.
+func familyAllowed(f facts.Facts, allow cty.Value) error {
+	if !slices.Contains(optInFamilies, f.Family) {
+		return nil
+	}
+	if known(allow) && allow.Type().IsListType() && slices.ContainsFunc(allow.AsValueSlice(), func(v cty.Value) bool { return known(v) && v.AsString() == f.Family }) {
+		return nil
+	}
+	return fmt.Errorf("%s is not supported yet by this circuit. A circuit written for the %s family sets allow_families = [%q] on its conn3x_host data source", f.ID, f.Family, f.Family)
+}
+
+// validateAllowFamilies refuses a family allow_families can't name.
+func validateAllowFamilies(cfg cty.Value) tfdiags.Diagnostics {
+	var diags tfdiags.Diagnostics
+	v := optional(cfg, "allow_families")
+	if v.IsNull() || !v.IsKnown() || !v.Type().IsListType() {
+		return diags
+	}
+	for _, e := range v.AsValueSlice() {
+		if known(e) && !slices.Contains(optInFamilies, e.AsString()) {
+			diags = diags.Append(attrError("allow_families", fmt.Sprintf("%q isn't a family to allow; use any of \"suse\", \"alpine\" and \"arch\"", e.AsString())))
+		}
+	}
+	return diags
 }
 
 var windowsFactsType = cty.Object(map[string]cty.Type{

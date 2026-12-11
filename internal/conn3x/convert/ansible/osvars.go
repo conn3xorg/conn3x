@@ -404,6 +404,10 @@ data "conn3x_host" "facts" {
 
   lifecycle {
     postcondition {
+      condition     = contains(["debian", "redhat"], self.os_family)
+      error_message = "Host ${each.key} is ${self.os_family} family. This circuit picks its values for the Debian and Red Hat families only."
+    }
+    postcondition {
       condition     = try(local.os_families[each.value.os], self.os_family) == self.os_family
       error_message = "Host ${each.key} is ${self.os_family} family, not what its os says."
     }
@@ -505,13 +509,14 @@ var (
 // hostFacts are the facts a role task's argument can read, by Ansible's
 // name, as the HCL that reads the same value for the step's host. A fact
 // conn3x_host spells differently from Ansible maps to its reason instead.
-// The family is only ever debian or redhat, which os_family_name spells
-// Ansible's way.
+// ansible_os_family is spelled Ansible's way for redhat and debian, and
+// fails the plan on any other family conn3x_host reads, such as suse; it
+// starts with local.os_family[ for factWord.
 var hostFacts = map[string]struct{ expr, why string }{
 	"ansible_distribution_release": {expr: "data.conn3x_host.facts[each.key].os_codename"},
 	"ansible_service_mgr":          {expr: "data.conn3x_host.facts[each.key].service_manager"},
 	"ansible_architecture":         {expr: "data.conn3x_host.facts[each.key].arch"},
-	"ansible_os_family":            {expr: `local.os_family[each.key] == "redhat" ? "RedHat" : "Debian"`},
+	"ansible_os_family":            {expr: `local.os_family[each.key] == "redhat" ? "RedHat" : { debian = "Debian" }[local.os_family[each.key]]`},
 	"ansible_distribution":         {why: "which Ansible spells as a name, such as Ubuntu, and conn3x_host's os_id as an os-release ID, such as ubuntu"},
 	"ansible_distribution_version": {why: "which on Debian Ansible reads with the point release, such as 12.5, and conn3x_host's os_version without it"},
 }
