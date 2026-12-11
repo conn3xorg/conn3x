@@ -1,0 +1,5 @@
+{
+  "order::default": [["package[tree]",["install"]],["package[file]",["install"]],["package[diffutils]",["install"]],["package[jq]",["install"]],["service[conn3x-fixture]",["nothing"]],["package[bc]",["install"]]],
+  "order::tools": [["package[file]",["install"]],["package[diffutils]",["install"]],["package[jq]",["install"]]],
+  "helper::default": [["package[diffutils]",["install"]]]
+}

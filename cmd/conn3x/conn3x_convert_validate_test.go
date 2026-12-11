@@ -24,6 +24,12 @@ func TestConvertSaltPillarValidates(t *testing.T) {
 	if code := runConvertSalt(filepath.Join(pil, "states"), "", filepath.Join(pil, "roster"), filepath.Join(pil, "pillar"), filepath.Join(dir, "main.tf"), &out, &errOut); code != 0 {
 		t.Fatalf("convert exited %d: %s", code, errOut.String())
 	}
+	validates(t, dir)
+}
+
+// validates runs conn3x init and validate in dir.
+func validates(t *testing.T, dir string) {
+	t.Helper()
 	t.Chdir(dir)
 	t.Setenv("HOME", dir)
 	t.Setenv("TF_IN_AUTOMATION", "1")
@@ -40,5 +46,32 @@ func TestConvertSaltPillarValidates(t *testing.T) {
 		if code := realMain(); code != 0 {
 			t.Fatalf("conn3x %s exited %d:\n%s%s", cmd, code, got.String(), legacyOut())
 		}
+	}
+}
+
+// A converted Chef recipe passes init and validate, with steps or with
+// none.
+func TestConvertChefValidates(t *testing.T) {
+	books, err := filepath.Abs("../../internal/conn3x/convert/chef/testdata/cookbooks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// lib has a library, so no recipe converts and the circuit has no steps.
+	lib := filepath.Join(t.TempDir(), "lib")
+	for p, src := range map[string]string{"metadata.rb": "name 'lib'\n", "recipes/default.rb": "package 'git'\n", "libraries/x.rb": "x\n"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(lib, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(lib, p), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, book := range []string{filepath.Join(books, "web"), filepath.Join(books, "order"), lib} {
+		dir := t.TempDir()
+		var out, errOut bytes.Buffer
+		if code := runConvertChef(book, "", "", filepath.Join(dir, "main.tf"), &out, &errOut); code != 0 && (book != lib || code != 3) {
+			t.Fatalf("convert exited %d: %s", code, errOut.String())
+		}
+		validates(t, dir)
 	}
 }

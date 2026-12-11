@@ -205,6 +205,9 @@ func (l *lexer) valueNext(space bool) bool {
 	return false
 }
 
+// chefApplyLocals are the local variables chef-apply's recipe sees.
+var chefApplyLocals = map[string]bool{"recipe": true, "run_context": true, "runner": true}
+
 // run reads tokens until the end, or until the } that closes a #{ when
 // closer is "}".
 func (l *lexer) run(closer string) ([]token, *lexErr) {
@@ -233,6 +236,10 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			// Chef loads a file with instance_eval(IO.read(filename), ...),
 			// so filename is a local variable in every recipe.
 			l.refuseFile(start, "uses filename, a local variable where Chef loads the file")
+		case k == tIdent && chefApplyLocals[text]:
+			// chef-apply evaluates a recipe where these are local
+			// variables, and chef-client where they're methods.
+			l.refuseFile(start, fmt.Sprintf("uses %s, a local variable where chef-apply loads the file", text))
 		case k == tIdent && localKeywords[text] != "":
 			l.refuseFile(start, fmt.Sprintf("uses Ruby's %s, which %s", text, localKeywords[text]))
 		}

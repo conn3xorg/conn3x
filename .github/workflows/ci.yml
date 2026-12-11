@@ -301,6 +301,60 @@ jobs:
           # TestMatchesRuby fails, not skips, with CONN3X_RUBY_ORACLE set.
           go test -count=1 ./internal/conn3x/convert/chef/ruby/
 
+  # order.cinc.json is each resource of a run of each fixture recipe, in
+  # the order Cinc Client converged it, which TestOrderMatchesCinc holds the
+  # converter's step order to; layout.cinc.json is what Cinc runs from the
+  # cookbook layouts TestLayoutMatchesCinc refuses. Both jobs install Cinc, the free build of
+  # Chef Infra Client, never Progress's binaries, checked against the
+  # SHA-256 in cinc.sha256, in images pinned by digest, so a new Cinc is a
+  # deliberate bump.
+  cinc-fixtures:
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/library/debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cinc converges every fixture recipe in the order checked in
+        working-directory: internal/conn3x/convert/chef/testdata
+        run: |
+          apt-get update -qq && apt-get install -y -qq curl ca-certificates > /dev/null
+          pkg=cinc_19.4.46-3_amd64.deb
+          mkdir /tmp/cinc
+          curl -fsSLo /tmp/cinc/$pkg https://downloads.cinc.sh/files/stable/cinc/19.4.46/debian/13/$pkg
+          grep -F "  $pkg" cinc.sha256 > /tmp/cinc/sum
+          (cd /tmp/cinc && sha256sum -c --strict sum)
+          apt-get install -y -qq /tmp/cinc/$pkg > /dev/null
+          /opt/cinc/bin/cinc-client --version
+          sh chef.gen.sh order > /tmp/order.cinc.json
+          diff -u order.cinc.json /tmp/order.cinc.json
+          sh chef.gen.sh layout > /tmp/layout.cinc.json
+          diff -u layout.cinc.json /tmp/layout.cinc.json
+
+  cinc-fixtures-rpm:
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/rockylinux/rockylinux:10@sha256:d24beedc58f79b9e0e9289fedaa4fcbcbe692b1438883a86f177fd7c51053ca8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cinc converges every fixture recipe in the order checked in, on Rocky Linux
+        working-directory: internal/conn3x/convert/chef/testdata
+        run: |
+          pkg=cinc-19.4.46-3.el10.x86_64.rpm
+          mkdir /tmp/cinc
+          curl -fsSLo /tmp/cinc/$pkg https://downloads.cinc.sh/files/stable/cinc/19.4.46/el/10/$pkg
+          grep -F "  $pkg" cinc.sha256 > /tmp/cinc/sum
+          (cd /tmp/cinc && sha256sum -c --strict sum)
+          dnf install -q -y diffutils /tmp/cinc/$pkg
+          /opt/cinc/bin/cinc-client --version
+          sh chef.gen.sh order > /tmp/order.cinc.json
+          diff -u order.cinc.json /tmp/order.cinc.json
+          sh chef.gen.sh layout > /tmp/layout.cinc.json
+          diff -u layout.cinc.json /tmp/layout.cinc.json
+
   build:
     runs-on: ubuntu-24.04
     steps:
@@ -338,7 +392,13 @@ jobs:
           c=$(stat -c %s dist/conn3x)
           a=$(cat internal/conn3x/agent/payload/conn3x-agent-* | wc -c)
           t=$(stat -c %s dist/tofu)
-          converter_budget=2000000 rest_budget=3500000
+          # rest_budget was 3,500 KB. The Chef Ruby reader (#2025), first
+          # linked into conn3x by #2039, puts its string data and runtime
+          # pieces outside the internal/conn3x/convert symbol prefix, so about
+          # 85 KB of it lands on the rest, which main had at 3,498 KB.
+          # TODO: count converter-owned go:string data toward the converter
+          # budget instead.
+          converter_budget=2000000 rest_budget=3600000
           rest=$((c - a - k - t))
           echo "conn3x $((c / 1000000)) MB (agents $((a / 1000)) KB), tofu $((t / 1000000)) MB"
           echo "converters: $((k / 1000)) KB, of a $((converter_budget / 1000)) KB budget"

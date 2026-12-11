@@ -1,0 +1,1 @@
+default['fixture']['pkg'] = 'file'

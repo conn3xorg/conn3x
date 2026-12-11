@@ -352,7 +352,7 @@ func TestConvertSalt(t *testing.T) {
 		t.Errorf("-pillar without -roster: exited %d: %s", code, errOut.String())
 	}
 	c, _ := findCommand(brandedRoot(t), "convert")
-	if len(c.Commands) != 3 || c.Commands[1].Name != "salt" || c.Commands[2].Name != "puppet" {
+	if len(c.Commands) != 4 || c.Commands[1].Name != "salt" || c.Commands[2].Name != "puppet" || c.Commands[3].Name != "chef" {
 		t.Errorf("convert has %d subcommands", len(c.Commands))
 	}
 	if !strings.Contains(c.Commands[1].Long, salt.PillarPlainText) {
@@ -394,5 +394,52 @@ func TestConvertPuppetHiera(t *testing.T) {
 		if code := runConvertPuppet(tc.repo, tc.hiera, tc.out, &errOut); code != 1 || !strings.Contains(errOut.String(), tc.want) {
 			t.Errorf("%+v: exited %d: %s", tc, code, errOut.String())
 		}
+	}
+}
+
+// convert chef writes the circuit for a recipe, and finds the cookbooks it
+// depends on beside it without -cookbook-path.
+func TestConvertChef(t *testing.T) {
+	books := "../../internal/conn3x/convert/chef/testdata/cookbooks"
+	var out, errOut bytes.Buffer
+	if code := runConvertChef(filepath.Join(books, "order"), "", "", "", &out, &errOut); code != 0 || errOut.String() != "Converted all 6 resources.\n" || !strings.Contains(out.String(), `step "diffutils_package"`) {
+		t.Fatalf("exited %d: %s\n%s", code, errOut.String(), out.String())
+	}
+	// From inside the cookbook, as ".", the cookbooks beside it are found.
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(books, "order"))
+	errOut.Reset()
+	if code := runConvertChef(".", "", "", "", &out, &errOut); code != 0 {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	t.Chdir(wd)
+	errOut.Reset()
+	if code := runConvertChef(filepath.Join(books, "order"), "order::tools", t.TempDir(), "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "order depends on the cookbook helper, which isn't in") {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	dir := t.TempDir()
+	book := filepath.Join(dir, "a")
+	if err := os.MkdirAll(filepath.Join(book, "recipes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for p, src := range map[string]string{"metadata.rb": "name 'a'\n", "recipes/default.rb": "package 'git'\nservice 'x' do\n  action :restart\nend\n"} {
+		if err := os.WriteFile(filepath.Join(book, filepath.FromSlash(p)), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(dir, "a.tf")
+	errOut.Reset()
+	if code := runConvertChef(book, "a", "", file, &out, &errOut); code != 3 || errOut.String() != "Converted 1 resource. 1 thing needs you; each is marked TODO(convert):\n  a/recipes/default.rb line 2, service[x]: has action :restart, which Chef runs on every converge and a service step never does\n" {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), `circuit "a"`) {
+		t.Fatalf("%v: %s", err, b)
+	}
+	errOut.Reset()
+	if code := runConvertChef("", "", "", "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "a cookbook directory is required") {
+		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 }
