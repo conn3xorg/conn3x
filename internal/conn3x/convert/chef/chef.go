@@ -31,7 +31,9 @@ import (
 const maxFile = 1 << 20
 
 // props are the resources the converter knows, each with the properties it
-// knows in the resource's block.
+// takes in the resource's block. version is taken only so that a resource
+// setting it goes to review on its own, not with the whole file: it
+// doesn't convert yet.
 var props = map[string]map[string]bool{
 	"package": {"package_name": true, "version": true, "action": true},
 	"service": {"service_name": true, "action": true},
@@ -466,7 +468,8 @@ func attrsOf(s ruby.Stmt) ([]attr, string) {
 			return nil, fmt.Sprintf("sets %s at line %d, which the converter doesn't convert yet", p.Name, p.Line)
 		}
 	}
-	if convert.SecretValue.MatchString(name) {
+	// The title labels the step, so it mustn't hold a secret either.
+	if convert.SecretValue.MatchString(name) || convert.SecretValue.MatchString(s.Args[0].Str) {
 		return nil, "has a name that looks like it holds a secret, such as a password in a URL; move the secret out of it"
 	}
 	if s.Name == "package" {

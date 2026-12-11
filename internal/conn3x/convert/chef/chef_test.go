@@ -5,6 +5,7 @@ package chef
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -213,6 +214,8 @@ func TestResourceReview(t *testing.T) {
 		{"nothing and start", "service 'nginx' do\n  action [:nothing, :start]\nend", "has actions :nothing, :start, :nothing among others"},
 		{"mask", "service 'nginx' do\n  action :mask\nend", "has action :mask, which the converter doesn't convert"},
 		{"secret name", "package 'https://u:hunter2@example.com/a.deb'", "has a name that looks like it holds a secret"},
+		{"secret title", "package 'https://deploy:hunter2@repo.example.com/app.deb' do\n  package_name 'app'\nend", "has a name that looks like it holds a secret"},
+		{"secret service title", "service 'https://deploy:hunter2@repo.example.com/x' do\n  service_name 'nginx'\n  action :start\nend", "has a name that looks like it holds a secret"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\npackage 'tree'\n"})
@@ -223,6 +226,9 @@ func TestResourceReview(t *testing.T) {
 				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 			}
 			hcl := string(res.HCL)
+			if strings.Contains(fmt.Sprint(res.Review), "hunter2") {
+				t.Errorf("review shows the secret: %+v", res.Review)
+			}
 			if !strings.Contains(hcl, "# TODO(convert): Resource ") || !strings.Contains(hcl, `step "tree_package"`) || strings.Contains(hcl, "hunter2") {
 				t.Errorf("%s", hcl)
 			}
