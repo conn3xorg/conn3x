@@ -204,6 +204,7 @@ var verbatim = map[string][]string{
 	"apt":             {"name", "pkg"},
 	"apk":             {"name"},
 	"zypper":          {"name", "pkg"},
+	"pacman":          {"name", "pkg"},
 	"service":         {"name"},
 	"systemd":         {"name"},
 	"systemd_service": {"name"},
@@ -304,7 +305,7 @@ func pathOK(v string, rules []string) bool {
 	return !slices.Contains(rules, "noslash") || !strings.HasSuffix(v, "/")
 }
 
-var packageModules = map[string]bool{"package": true, "dnf": true, "dnf5": true, "yum": true, "apt": true, "apk": true, "zypper": true}
+var packageModules = map[string]bool{"package": true, "dnf": true, "dnf5": true, "yum": true, "apt": true, "apk": true, "zypper": true, "pacman": true}
 
 func (in *input) has(key string) bool { _, ok := in.args[key]; return ok }
 
@@ -909,6 +910,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"patch":                   patchModule,
 	"pamd":                    pamdModule,
 	"zypper":                  packageModule,
+	"pacman":                  packageModule,
 	"pip":                     pipModule,
 	"npm":                     npmModule,
 	"gem":                     gemModule,
@@ -1845,6 +1847,18 @@ func packageModule(in *input) ([]step, string) {
 		// The step installs with apk add --no-cache already, and available
 		// only picks between what's installed and what's offered.
 		in.ignore("no_cache", "available")
+	}
+	if in.mod == "pacman" {
+		// pacman -Sy then one install is a partial upgrade, which Arch
+		// doesn't support, and a package step never refreshes on its own. A
+		// value that isn't plainly false, such as a variable, may be true.
+		off := func(k string) bool {
+			return !in.has(k) || slices.Contains([]string{"false", "no", "off", "0", "n"}, strings.ToLower(in.str(k)))
+		}
+		if !off("update_cache") || !off("upgrade") {
+			return nil, "refreshes pacman's sync databases or upgrades the whole host, which a package step never does: on Arch, refreshing for one package is a partial upgrade, which can break the host. Run pacman -Syu as its own step, then install"
+		}
+		in.ignore("update_cache", "upgrade")
 	}
 	var recommends *attr
 	if in.mod == "zypper" {

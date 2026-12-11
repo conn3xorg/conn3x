@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Package pkg installs, upgrades and removes OS packages with dnf on the
-// Red Hat family, zypper on SUSE, apt on Debian and Ubuntu, and apk on
-// Alpine.
+// Red Hat family, zypper on SUSE, apt on Debian and Ubuntu, apk on
+// Alpine, and pacman on Arch Linux.
 package pkg
 
 import (
@@ -28,6 +28,8 @@ const (
 	APK Family = "apk"
 	// SUSE is RPM underneath, with zypper rather than dnf.
 	SUSE Family = "suse"
+	// Pacman is Arch Linux and the distributions built on it.
+	Pacman Family = "pacman"
 )
 
 // State is what should be true of the package.
@@ -90,10 +92,20 @@ func (d Desired) Fits(family Family) error {
 	if d.TargetRelease != "" && family != Deb {
 		return fmt.Errorf("target_release only applies on Debian and Ubuntu, with apt, and this host uses %s", familyTool[family])
 	}
+	if family == Pacman {
+		switch {
+		case d.Version != "":
+			return errors.New("version doesn't apply on Arch Linux: its repositories carry only the current build of each package, so pacman has no other version to install")
+		case d.InstallRecommends != nil:
+			return errors.New("install_recommends doesn't apply on Arch Linux: pacman has no recommended packages, and never installs optional dependencies on its own")
+		case d.Source != "":
+			return errors.New("source doesn't apply on Arch Linux: pacman installs from its repositories here")
+		}
+	}
 	return nil
 }
 
-var familyTool = map[Family]string{RPM: "dnf", Deb: "apt", SUSE: "zypper", APK: "apk"}
+var familyTool = map[Family]string{RPM: "dnf", Deb: "apt", SUSE: "zypper", APK: "apk", Pacman: "pacman"}
 
 // recommends is the option that sets InstallRecommends for a family, or ""
 // to keep the host's setting.
@@ -205,9 +217,11 @@ func DetectFamily(ctx context.Context, r modules.Runner) (Family, error) {
 			return APK, nil
 		case "suse", "opensuse", "sles", "sled", "opensuse-leap", "opensuse-tumbleweed":
 			return SUSE, nil
+		case "arch": // Manjaro and EndeavourOS say so in ID_LIKE
+			return Pacman, nil
 		}
 	}
-	return "", fmt.Errorf("%s is not supported yet; Conn3x manages packages on the Red Hat family, SUSE, Debian and Ubuntu, and Alpine", fields["ID"])
+	return "", fmt.Errorf("%s is not supported yet; Conn3x manages packages on the Red Hat family, SUSE, Debian and Ubuntu, Alpine, and Arch Linux", fields["ID"])
 }
 
 // Read reports whether the package is installed. With candidate set it also
@@ -326,6 +340,27 @@ func read(ctx context.Context, r modules.Runner, family Family, name string, can
 			}
 			a.Candidate = apkVersion(string(res.Stdout), name)
 		}
+	case Pacman:
+		// -Q falls back to a package that provides the name, as rpm's
+		// --whatprovides does, and prints "name version". It exits 1 when
+		// nothing matches. LC_ALL=C keeps -Si's field names in English.
+		res, err := r.Run(ctx, "LC_ALL=C pacman -Q --color never -- "+q, nil)
+		if err != nil {
+			return a, err
+		}
+		if f := strings.Fields(string(res.Stdout)); res.ExitCode == 0 && len(f) >= 2 {
+			a = Actual{Installed: true, Version: f[1]}
+		}
+		if candidate {
+			// The local sync databases, never refreshed here: -Sy for one
+			// package is a partial upgrade, which Arch doesn't support. A
+			// name no repository has exits 1 and leaves no candidate.
+			res, err := r.Run(ctx, "LC_ALL=C pacman -Si --color never -- "+q, nil)
+			if err != nil {
+				return a, err
+			}
+			a.Candidate = pacmanVersion(string(res.Stdout))
+		}
 	default:
 		return a, fmt.Errorf("unknown package family %q", family)
 	}
@@ -367,6 +402,18 @@ func apkVersion(out, name string) string {
 		}
 		if v, ok := strings.CutPrefix(f[0], name+"-"); ok && v != "" && v[0] >= '0' && v[0] <= '9' {
 			return v
+		}
+	}
+	return ""
+}
+
+// pacmanVersion is the first Version in pacman -Si's output, from the first
+// repository that has the package, the one -S installs from, or "". Its
+// lines read "Version         : 1:2.3-1", so the version can hold a colon.
+func pacmanVersion(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "Version" {
+			return strings.TrimSpace(v)
 		}
 	}
 	return ""
@@ -517,8 +564,28 @@ func Apply(ctx context.Context, r modules.Runner, family Family, d Desired) erro
 			}
 			return Run(ctx, r, "apk add -q --no-cache "+ssh.Quote(spec))
 		}
+	case Pacman:
+		// Fits has refused version, so present and latest are one command:
+		// -S installs the sync databases' version, upgrading an older one,
+		// and --needed leaves a package that's already that version alone.
+		cmd := "LC_ALL=C pacman -S --noconfirm --needed -- "
+		if d.State == Absent {
+			cmd = "LC_ALL=C pacman -R --noconfirm -- "
+		}
+		err := Run(ctx, r, cmd+ssh.Quote(d.Name))
+		if err != nil && d.State != Absent && (strings.Contains(err.Error(), "target not found") || strings.Contains(err.Error(), "failed retrieving file")) {
+			return fmt.Errorf("%w\n%s", err, pacmanStale(d.Name))
+		}
+		return err
 	}
 	return fmt.Errorf("unknown package family %q", family)
+}
+
+// pacmanStale explains an install that failed on the host's sync databases.
+// Conn3x doesn't refresh them itself, since pacman -Sy and one install is a
+// partial upgrade, which Arch doesn't support and which can break the host.
+func pacmanStale(name string) string {
+	return "pacman's sync databases on this host don't have " + name + ", or name a version the mirror no longer has. Conn3x never refreshes them for one package, since pacman -Sy with one install is a partial upgrade, which Arch doesn't support. Bring the whole host current with pacman -Syu, such as in a command step before this one, then apply again."
 }
 
 // exactDeb guards an apt-get command for a name that ends in "+". When no
@@ -579,8 +646,8 @@ func staleLists(err error) bool {
 // Another apt or dnf can hold the package manager's lock, such as a step
 // of another circuit on the same host, or unattended-upgrades or
 // dnf-makecache on a host that just booted. apt's DPkg::Lock::Timeout
-// doesn't cover the lists lock apt-get update takes, and dnf5 doesn't wait
-// for rpm's lock, so Run tries again until lockWait has passed.
+// doesn't cover the lists lock apt-get update takes, and neither dnf5 nor
+// pacman waits for its lock, so Run tries again until lockWait has passed.
 var lockWait, lockPoll = 5 * time.Minute, 5 * time.Second
 
 // Run runs a package manager command, waiting out another one's lock.
@@ -613,7 +680,9 @@ func zypperCommand(args string) string {
 func lockHeld(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, "Could not get lock") || strings.Contains(msg, "transaction lock") ||
-		strings.Contains(msg, "System management is locked")
+		strings.Contains(msg, "System management is locked") ||
+		// pacman's /var/lib/pacman/db.lck, which it doesn't wait for.
+		strings.Contains(msg, "unable to lock database")
 }
 
 func runOnce(ctx context.Context, r modules.Runner, cmd string) error {

@@ -76,9 +76,9 @@ func TestListHostSurfacesFailures(t *testing.T) {
 		}
 	}
 	// A family the package steps don't manage stops at detection.
-	arch := cty.ObjectVal(unitHost(t, (&unitScripts{}).on("cat /etc/os-release", "ID=arch\n").answer))
-	if _, _, err := ListHost(ctx, "packages", arch); err == nil || !strings.Contains(err.Error(), "arch is not supported") {
-		t.Errorf("arch: %v", err)
+	gentoo := cty.ObjectVal(unitHost(t, (&unitScripts{}).on("cat /etc/os-release", "ID=gentoo\n").answer))
+	if _, _, err := ListHost(ctx, "packages", gentoo); err == nil || !strings.Contains(err.Error(), "gentoo is not supported") {
+		t.Errorf("gentoo: %v", err)
 	}
 	// So does a package list the provider can't read.
 	torn := cty.ObjectVal(unitHost(t, (&unitScripts{}).on("cat /etc/os-release", "ID=rocky\n").on("rpm -qa", "!rpm: database locked").answer))
