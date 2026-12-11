@@ -140,6 +140,35 @@ func TestFIFODir(t *testing.T) {
 	}
 }
 
+// A FIFO in the cookbook path named like a dependency isn't the
+// cookbook, and isn't opened.
+func TestFIFODep(t *testing.T) {
+	path := t.TempDir()
+	book := filepath.Join(path, "a")
+	if err := os.MkdirAll(book, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(book, "metadata.rb"), []byte("name 'a'\ndepends 'b'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(path, "b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Convert(book, "", []string{path})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "a depends on the cookbook b, which isn't in") {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Convert hung on a FIFO named b")
+	}
+}
+
 // Chef doesn't descend into a linked recipes/ or other cookbook directory,
 // so the run goes to review rather than converting what Chef wouldn't run.
 func TestLinkedDir(t *testing.T) {

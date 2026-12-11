@@ -295,15 +295,19 @@ func (c *conv) find(name, from string) (*os.Root, string, error) {
 		if err != nil {
 			continue
 		}
-		sub, err := r.OpenRoot(name)
-		if err == nil {
-			r.Close()
-			return sub, filepath.Join(p, name), nil
+		// Stat first: opening a FIFO could block. Not there, or not a
+		// directory, is a cookbook still to find.
+		st, err := r.Stat(name)
+		if err == nil && st.IsDir() {
+			// The root opened is what's read, whatever the name is by now.
+			var sub *os.Root
+			if sub, err = r.OpenRoot(name); err == nil {
+				r.Close()
+				return sub, filepath.Join(p, name), nil
+			}
 		}
-		st, serr := r.Stat(name)
 		r.Close()
-		// Not there, or not a directory, is a cookbook still to find.
-		if errors.Is(err, os.ErrNotExist) || serr == nil && !st.IsDir() {
+		if err == nil || errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		return nil, "", fmt.Errorf("%s: %w; the converter follows no link out of the cookbook path", filepath.Join(p, name), err)
@@ -709,6 +713,9 @@ func (c *conv) readDir(b *book, rel string) ([]os.DirEntry, error) {
 	defer f.Close()
 	if st, err := f.Stat(); err != nil {
 		return nil, err
+	} else if st.Mode().IsRegular() && rel != "recipes" {
+		// Chef doesn't look in a file where a directory would be.
+		return nil, nil
 	} else if !st.IsDir() {
 		return nil, fmt.Errorf("%s isn't a directory, which the converter doesn't read", filepath.Join(b.dir, rel))
 	}
