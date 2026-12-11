@@ -303,7 +303,8 @@ jobs:
 
   # order.cinc.json is each resource of a run of each fixture recipe, in
   # the order Cinc Client converged it, which TestOrderMatchesCinc holds the
-  # converter's step order to. Both jobs install Cinc, the free build of
+  # converter's step order to; layout.cinc.json is what Cinc runs from the
+  # cookbook layouts TestLayoutMatchesCinc refuses. Both jobs install Cinc, the free build of
   # Chef Infra Client, never Progress's binaries, checked against the
   # SHA-256 in cinc.sha256, in images pinned by digest, so a new Cinc is a
   # deliberate bump.
@@ -328,6 +329,8 @@ jobs:
           /opt/cinc/bin/cinc-client --version
           sh chef.gen.sh order > /tmp/order.cinc.json
           diff -u order.cinc.json /tmp/order.cinc.json
+          sh chef.gen.sh layout > /tmp/layout.cinc.json
+          diff -u layout.cinc.json /tmp/layout.cinc.json
 
   cinc-fixtures-rpm:
     runs-on: ubuntu-24.04
@@ -349,6 +352,8 @@ jobs:
           /opt/cinc/bin/cinc-client --version
           sh chef.gen.sh order > /tmp/order.cinc.json
           diff -u order.cinc.json /tmp/order.cinc.json
+          sh chef.gen.sh layout > /tmp/layout.cinc.json
+          diff -u layout.cinc.json /tmp/layout.cinc.json
 
   build:
     runs-on: ubuntu-24.04

@@ -33,33 +33,41 @@ func TestLinks(t *testing.T) {
 	}{
 		{"file out", func(path, book string) error {
 			return os.Symlink(filepath.Join(outside, "hosts"), filepath.Join(book, "recipes", "default.rb"))
-		}, "recipes/default.rb is a link that leads outside the cookbook and the cookbook path"},
+		}, "recipes/default.rb: openat recipes/default.rb: path escapes from parent; the converter reads only what's in the cookbook, and follows no link out of it"},
 		{"metadata out", func(path, book string) error {
 			if err := os.Remove(filepath.Join(book, "metadata.rb")); err != nil {
 				return err
 			}
 			return os.Symlink(filepath.Join(outside, "b", "metadata.rb"), filepath.Join(book, "metadata.rb"))
-		}, "metadata.rb is a link that leads outside"},
+		}, "metadata.rb: openat metadata.rb: path escapes"},
 		{"directory out", func(path, book string) error {
 			return os.Symlink(filepath.Join(outside, "attrs"), filepath.Join(book, "attributes"))
-		}, "attributes is a link that leads outside"},
+		}, "attributes: openat attributes: path escapes"},
 		{"library directory out", func(path, book string) error {
 			return os.Symlink(outside, filepath.Join(book, "libraries"))
-		}, "libraries is a link that leads outside"},
+		}, "libraries: openat libraries: path escapes"},
 		{"cookbook out", func(path, book string) error {
 			if err := os.WriteFile(filepath.Join(book, "metadata.rb"), []byte("name 'a'\ndepends 'b'\n"), 0o644); err != nil {
 				return err
 			}
 			return os.Symlink(filepath.Join(outside, "b"), filepath.Join(path, "b"))
-		}, "/b is a link that leads outside"},
+		}, "follows no link out of the cookbook path"},
 		{"FIFO", func(path, book string) error {
 			return syscall.Mkfifo(filepath.Join(book, "recipes", "default.rb"), 0o644)
 		}, "recipes/default.rb isn't a regular file"},
-		{"in", func(path, book string) error {
+		// A cookbook's files are its own: one linked to a file beside it
+		// in the cookbook path is out of it too.
+		{"sibling", func(path, book string) error {
 			if err := os.WriteFile(filepath.Join(path, "shared.rb"), []byte("package 'git'\n"), 0o644); err != nil {
 				return err
 			}
 			return os.Symlink(filepath.Join(path, "shared.rb"), filepath.Join(book, "recipes", "default.rb"))
+		}, "recipes/default.rb: openat recipes/default.rb: path escapes"},
+		{"in", func(path, book string) error {
+			if err := os.WriteFile(filepath.Join(book, "shared.rb"), []byte("package 'git'\n"), 0o644); err != nil {
+				return err
+			}
+			return os.Symlink(filepath.Join("..", "shared.rb"), filepath.Join(book, "recipes", "default.rb"))
 		}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {

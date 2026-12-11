@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
+	"unicode/utf8"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
@@ -51,13 +53,22 @@ var metaKeys = map[string]bool{
 var loaded = []string{"libraries", "resources", "providers", "definitions", "ohai"}
 
 var (
-	cookbookName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
-	recipeName   = regexp.MustCompile(`^([A-Za-z0-9_.-]+)(?:::([A-Za-z0-9_-]+))?$`)
+	cookbookName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
+	recipeName   = regexp.MustCompile(`^([A-Za-z0-9_-][A-Za-z0-9_.-]*)(?:::([A-Za-z0-9_-]+))?$`)
 )
+
+// rootRecipes are the files Chef runs, at a cookbook's top, as its default
+// recipe in place of recipes/default.rb.
+var rootRecipes = []string{"recipe.rb", "recipe.yml", "recipe.yaml", "recipe.json"}
 
 type book struct {
 	name, dir string
-	deps      []string
+	// root is the cookbook's directory, which every file read is in: a
+	// cookbook is someone else's code, and a link out of it could lead the
+	// converter to read, and quote in a reason, anything on the machine.
+	root    *os.Root
+	deps    []string
+	recipes map[string]bool // the .rb files in recipes/, by name
 }
 
 type conv struct {
@@ -67,7 +78,16 @@ type conv struct {
 	used  map[string]int
 	body  *hclwrite.Body
 	heads []string // TODO(convert) lines on files Chef loads before any recipe
+	// items are the resources of the run, in order; whole are the recipes
+	// left for review as a whole, with their TODO(convert) lines.
+	items []item
+	whole []convert.Issue
 	res   convert.Result
+}
+
+type item struct {
+	rel string
+	s   ruby.Stmt
 }
 
 // Convert converts recipe, as COOKBOOK or COOKBOOK::RECIPE, from the
@@ -76,6 +96,11 @@ type conv struct {
 func Convert(dir, recipe string, path []string) (convert.Result, error) {
 	c := &conv{path: path, books: map[string]*book{}, seen: map[string]bool{}, used: map[string]int{},
 		res: convert.Result{Unit: "resource", NotesOnce: true}}
+	defer func() {
+		for _, b := range c.books {
+			b.root.Close()
+		}
+	}()
 	root, err := c.load(dir, "")
 	if err != nil {
 		return convert.Result{}, err
@@ -136,17 +161,40 @@ func Convert(dir, recipe string, path []string) (convert.Result, error) {
 			return convert.Result{}, err
 		}
 	}
+	// Ruby in a recipe runs as Chef compiles the run, and can add, drop or
+	// change resources in any recipe of it, so with one recipe left for
+	// review, none converts.
+	for _, w := range c.whole {
+		c.res.Review = append(c.res.Review, w)
+		cb.AppendNewline()
+		convert.Comment(cb, fmt.Sprintf("TODO(convert): Recipe %s (%s line %d) %s.", strings.TrimSuffix(strings.TrimPrefix(w.Task, "recipe["), "]"), w.File, w.Line, w.Reason))
+	}
+	if len(c.whole) == 0 {
+		for _, it := range c.items {
+			c.resource(it.rel, it.s)
+		}
+	}
 	c.res.HCL = hclwrite.Format(f.Bytes())
 	return c.res, nil
 }
 
 // load reads the cookbook in dir, whose name must be want unless want is "".
 func (c *conv) load(dir, want string) (*book, error) {
-	if _, err := os.Stat(filepath.Join(dir, "metadata.json")); err == nil {
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	b := &book{dir: dir, root: r}
+	// Closed with the other books', once it's one of them.
+	if want == "" {
+		c.books[""] = b
+	} else {
+		c.books[want] = b
+	}
+	if _, err := r.Lstat("metadata.json"); err == nil {
 		return nil, fmt.Errorf("%s has a metadata.json, which Chef reads instead of metadata.rb; the converter reads metadata.rb only", dir)
 	}
-	b := &book{dir: dir}
-	src, err := c.readFile(filepath.Join(dir, "metadata.rb"), b)
+	src, err := c.readFile(b, "metadata.rb")
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +220,7 @@ func (c *conv) load(dir, want string) (*book, error) {
 // metaWhy reads what f, a metadata.rb, says into b, or says why it can't.
 func metaWhy(f ruby.File, b *book) string {
 	if len(f.Refused) > 0 {
-		return fmt.Sprintf("line %d %s", f.Refused[0].Line, f.Refused[0].Why)
+		return fmt.Sprintf("line %d %s", f.Refused[0].Line, mask(f.Refused[0].Why))
 	}
 	for _, s := range f.Stmts {
 		if s.Kind != ruby.Call || !metaKeys[s.Name] || s.Block {
@@ -180,7 +228,7 @@ func metaWhy(f ruby.File, b *book) string {
 		}
 		for _, a := range s.Args {
 			if !plain(a) {
-				return fmt.Sprintf("line %d gives %s something other than text", s.Line, s.Name)
+				return fmt.Sprintf("line %d gives %s something other than text", s.Line, quote(s.Name))
 			}
 		}
 		switch s.Name {
@@ -205,6 +253,7 @@ func plain(v ruby.Value) bool { return v.Kind == ruby.String && v.Parts == nil }
 // closure loads every cookbook root depends on, as Chef does for the run,
 // and checks the Ruby Chef loads from each before any recipe.
 func (c *conv) closure(root *book) error {
+	delete(c.books, "")
 	c.books[root.name] = root
 	queue := []*book{root}
 	for len(queue) > 0 {
@@ -225,7 +274,6 @@ func (c *conv) closure(root *book) error {
 			if err != nil {
 				return err
 			}
-			c.books[d] = nb
 			queue = append(queue, nb)
 		}
 	}
@@ -234,11 +282,18 @@ func (c *conv) closure(root *book) error {
 
 func (c *conv) find(name, from string) (string, error) {
 	for _, p := range c.path {
-		dir := filepath.Join(p, name)
-		if st, err := os.Stat(dir); err == nil && st.IsDir() {
-			// The cookbook may be a link, but not to outside the path.
-			_, err := c.inside(dir, &book{dir: p})
-			return dir, err
+		// The cookbook may be a link, but not to outside the path.
+		r, err := os.OpenRoot(p)
+		if err != nil {
+			continue
+		}
+		st, err := r.Stat(name)
+		r.Close()
+		switch {
+		case err != nil && !errors.Is(err, os.ErrNotExist):
+			return "", fmt.Errorf("%s: %w; the converter follows no link out of the cookbook path", filepath.Join(p, name), err)
+		case err == nil && st.IsDir():
+			return filepath.Join(p, name), nil
 		}
 	}
 	return "", fmt.Errorf("%s depends on the cookbook %s, which isn't in %s; give the directory it's in with -cookbook-path", from, name, strings.Join(c.path, string(filepath.ListSeparator)))
@@ -249,38 +304,78 @@ func (c *conv) find(name, from string) (string, error) {
 // custom resources and the like, which the converter doesn't read.
 func (c *conv) runFiles(b *book) error {
 	for _, d := range loaded {
-		if ents, err := c.readDir(filepath.Join(b.dir, d), b); err != nil {
+		if ents, err := c.readDir(b, d); err != nil {
 			return err
 		} else if len(ents) > 0 {
 			c.fileIssue(b.name, b.name+"/"+d+"/", "is Ruby Chef loads into the run before any recipe, which the converter doesn't read")
 		}
 	}
-	ents, err := c.readDir(filepath.Join(b.dir, "attributes"), b)
+	for _, n := range rootRecipes {
+		if _, err := b.root.Lstat(n); err == nil {
+			c.fileIssue(b.name, b.name+"/"+n, "is a recipe Chef runs as the cookbook's default in place of recipes/default.rb, which the converter doesn't read")
+		}
+	}
+	// Chef loads attributes.rb at the top as the default attribute file,
+	// and attribute files in attributes/ at any depth.
+	if _, err := b.root.Lstat("attributes.rb"); err == nil {
+		if err := c.attrFile(b, "attributes.rb"); err != nil {
+			return err
+		}
+	}
+	ents, err := c.readDir(b, "attributes")
 	if err != nil {
 		return err
 	}
 	for _, e := range ents {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".rb") {
-			continue
-		}
-		rel := b.name + "/attributes/" + e.Name()
-		src, err := c.readFile(filepath.Join(b.dir, "attributes", e.Name()), b)
-		if err != nil {
-			return err
-		}
-		f := ruby.Read(src)
-		why := ""
-		if len(f.Refused) > 0 {
-			why = fmt.Sprintf("line %d %s", f.Refused[0].Line, f.Refused[0].Why)
-		}
-		for _, s := range f.Stmts {
-			if why == "" && s.Kind != ruby.Assign {
-				why = fmt.Sprintf("line %d %s, where the converter takes only attributes being set", s.Line, does(s))
+		rel := "attributes/" + e.Name()
+		if st, err := b.root.Stat(rel); err == nil && st.IsDir() {
+			c.fileIssue(b.name, b.name+"/"+rel+"/", "is a directory Chef loads attribute files from too, which the converter doesn't read")
+		} else if strings.HasSuffix(e.Name(), ".rb") {
+			if err := c.attrFile(b, rel); err != nil {
+				return err
 			}
 		}
-		if why != "" {
-			c.fileIssue(b.name, rel, why+"; Chef loads it into the run before any recipe")
+	}
+	// Chef finds recipes in recipes/ at any depth, by their base name, and
+	// in YAML and JSON too.
+	ents, err = c.readDir(b, "recipes")
+	if err != nil {
+		return err
+	}
+	b.recipes = map[string]bool{}
+	for _, e := range ents {
+		rel := "recipes/" + e.Name()
+		ext := filepath.Ext(e.Name())
+		if st, err := b.root.Stat(rel); err == nil && st.IsDir() {
+			c.fileIssue(b.name, b.name+"/"+rel+"/", "is a directory Chef finds recipes in too, by their base name, which the converter doesn't read")
+		} else if ext == ".yml" || ext == ".yaml" || ext == ".json" {
+			c.fileIssue(b.name, b.name+"/"+rel, "is a recipe in YAML or JSON, which the converter doesn't read")
+		} else if ext == ".rb" {
+			b.recipes[strings.TrimSuffix(e.Name(), ".rb")] = true
 		}
+	}
+	return nil
+}
+
+// attrFile leaves the run for review unless the attribute file at rel in b
+// only sets attributes.
+func (c *conv) attrFile(b *book, rel string) error {
+	src, err := c.readFile(b, rel)
+	if err != nil {
+		return err
+	}
+	f := ruby.Read(src)
+	why := ""
+	if len(f.Refused) > 0 {
+		why = fmt.Sprintf("line %d %s", f.Refused[0].Line, mask(f.Refused[0].Why))
+	}
+	for _, s := range f.Stmts {
+		if why == "" && s.Kind != ruby.Assign {
+			why = fmt.Sprintf("line %d %s, where the converter takes only attributes being set", s.Line, does(s))
+		}
+	}
+	if why != "" {
+		c.fileIssue(b.name, b.name+"/"+rel, why+"; Chef loads it into the run before any recipe")
 	}
 	return nil
 }
@@ -300,8 +395,21 @@ func does(s ruby.Stmt) string {
 	case ruby.If:
 		return "branches on the platform"
 	}
-	return "calls " + s.Name
+	return "calls " + quote(s.Name)
 }
+
+// quote is a name from the cookbook, fit to show in a reason: masked where
+// it looks like a secret, and cut short.
+func quote(s string) string {
+	s = mask(s)
+	if utf8.RuneCountInString(s) > 64 {
+		s = string([]rune(s)[:64]) + "…"
+	}
+	return s
+}
+
+// mask hides what looks like a secret in text from the cookbook.
+func mask(s string) string { return convert.SecretValue.ReplaceAllString(s, "…") }
 
 // recipe converts cb::name where Chef converges it, unless the run has
 // already loaded it, as include_recipe does.
@@ -313,23 +421,25 @@ func (c *conv) recipe(cb, name string) error {
 	c.seen[key] = true
 	b := c.books[cb]
 	rel := cb + "/recipes/" + name + ".rb"
-	src, err := c.readFile(filepath.Join(b.dir, "recipes", name+".rb"), b)
+	// Matched against the directory's own names, as a file system that
+	// ignores case would open Default.rb for default.rb.
+	if !b.recipes[name] {
+		return fmt.Errorf("Chef can't load the recipe %s: %s has no recipes/%s.rb", key, cb, name)
+	}
+	src, err := c.readFile(b, "recipes/"+name+".rb")
 	if err != nil {
 		return fmt.Errorf("Chef can't load the recipe %s: %w", key, err)
 	}
 	f := ruby.Read(src)
 	if line, why := c.check(f); why != "" {
 		n := count(f.Stmts)
-		task := "recipe[" + key + "]"
-		why = fmt.Sprintf("%s; that could add, drop or change resources, so the whole file, with %d %s, is left for review", why, n, plural(n, "resource"))
-		c.res.Review = append(c.res.Review, convert.Issue{Task: task, File: rel, Line: line, Reason: why})
-		c.body.AppendNewline()
-		convert.Comment(c.body, fmt.Sprintf("TODO(convert): Recipe %s (%s line %d) %s.", key, rel, line, why))
+		why = fmt.Sprintf("%s; that could add, drop or change resources in it or any recipe of the run, so the whole file, with %d %s, is left for review, and no recipe of the run converts", why, n, plural(n, "resource"))
+		c.whole = append(c.whole, convert.Issue{Task: "recipe[" + key + "]", File: rel, Line: line, Reason: why})
 		return nil
 	}
 	for _, s := range f.Stmts {
 		if s.Name != "include_recipe" {
-			c.resource(rel, s)
+			c.items = append(c.items, item{rel, s})
 			continue
 		}
 		m := recipeName.FindStringSubmatch(s.Args[0].Str)
@@ -337,7 +447,7 @@ func (c *conv) recipe(cb, name string) error {
 			m[2] = "default"
 		}
 		if c.books[m[1]] == nil {
-			return fmt.Errorf("%s line %d includes %s, but %s isn't the cookbook converted or one it depends on, so Chef can't find it", rel, s.Line, s.Args[0].Str, m[1])
+			return fmt.Errorf("%s line %d includes %s, but %s isn't the cookbook converted or one it depends on, so Chef can't find it", rel, s.Line, quote(s.Args[0].Str), quote(m[1]))
 		}
 		if err := c.recipe(m[1], m[2]); err != nil {
 			return err
@@ -351,7 +461,7 @@ func (c *conv) recipe(cb, name string) error {
 func (c *conv) check(f ruby.File) (int, string) {
 	if len(f.Refused) > 0 {
 		r := f.Refused[0]
-		return r.Line, r.Why
+		return r.Line, mask(r.Why)
 	}
 	for _, s := range f.Stmts {
 		switch {
@@ -362,7 +472,7 @@ func (c *conv) check(f ruby.File) (int, string) {
 				return s.Line, "calls include_recipe with something other than one recipe's name"
 			}
 		case props[s.Name] == nil:
-			return s.Line, "calls " + s.Name + ", which the converter doesn't know"
+			return s.Line, does(s) + ", which the converter doesn't know"
 		default:
 			for _, p := range s.Body {
 				if p.Kind != ruby.Call || !props[s.Name][p.Name] || p.Block {
@@ -403,7 +513,7 @@ func plural(n int, s string) string {
 func (c *conv) resource(rel string, s ruby.Stmt) {
 	task := s.Name + "[…]"
 	if len(s.Args) == 1 && plain(s.Args[0]) {
-		task = s.Name + "[" + convert.SecretValue.ReplaceAllString(s.Args[0].Str, "…") + "]"
+		task = s.Name + "[" + quote(s.Args[0].Str) + "]"
 	}
 	attrs, why := attrsOf(s)
 	c.body.AppendNewline()
@@ -414,7 +524,7 @@ func (c *conv) resource(rel string, s ruby.Stmt) {
 	}
 	c.res.Converted++
 	if attrs == nil {
-		convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s, has action :nothing, so Chef acts on it only when notified.", rel, s.Line, task))
+		convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s, does nothing unless notified, which the converter doesn't convert yet.", rel, s.Line, task))
 		return
 	}
 	convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s", rel, s.Line, task))
@@ -440,6 +550,8 @@ func attrsOf(s ruby.Stmt) ([]attr, string) {
 		return nil, "has a name that isn't plain text, which the converter doesn't convert yet"
 	}
 	name := s.Args[0].Str
+	// actions is nil when no action is set, for the resource's default,
+	// and empty for action [], with which Chef does nothing.
 	var actions []string
 	for _, p := range s.Body {
 		if len(p.Args) != 1 {
@@ -453,7 +565,7 @@ func attrsOf(s ruby.Stmt) ([]attr, string) {
 			}
 			name = v.Str
 		case "action":
-			actions = nil
+			actions = []string{}
 			list := []ruby.Value{v}
 			if v.Kind == ruby.Array {
 				list = v.Items
@@ -465,8 +577,11 @@ func attrsOf(s ruby.Stmt) ([]attr, string) {
 				actions = append(actions, a.Str)
 			}
 		default:
-			return nil, fmt.Sprintf("sets %s at line %d, which the converter doesn't convert yet", p.Name, p.Line)
+			return nil, fmt.Sprintf("sets %s at line %d, which the converter doesn't convert yet", quote(p.Name), p.Line)
 		}
+	}
+	if name == "" || s.Args[0].Str == "" {
+		return nil, "has an empty name"
 	}
 	// The title labels the step, so it mustn't hold a secret either.
 	if convert.SecretValue.MatchString(name) || convert.SecretValue.MatchString(s.Args[0].Str) {
@@ -481,6 +596,9 @@ func attrsOf(s ruby.Stmt) ([]attr, string) {
 func pkg(name string, actions []string) ([]attr, string) {
 	if actions == nil {
 		actions = []string{"install"}
+	}
+	if len(actions) == 0 {
+		return nil, ""
 	}
 	if len(actions) != 1 {
 		return nil, fmt.Sprintf("has actions %s, where the converter takes one", syms(actions))
@@ -503,6 +621,9 @@ func pkg(name string, actions []string) ([]attr, string) {
 func svc(name string, actions []string) ([]attr, string) {
 	if actions == nil {
 		actions = []string{"nothing"}
+	}
+	if len(actions) == 0 {
+		return nil, ""
 	}
 	var state, enabled *attr
 	for _, a := range actions {
@@ -545,56 +666,44 @@ func ident(s string) hclwrite.Tokens {
 	return hclwrite.Tokens{{Type: hclsyntax.TokenIdent, Bytes: []byte(s)}}
 }
 
-// inside is where path really is, when that's in b's directory or a
-// directory of the cookbook path. A cookbook is someone else's code, and a
-// link out of it could lead the converter to read, and quote in a reason,
-// anything on the machine.
-func (c *conv) inside(path string, b *book) (string, error) {
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", err
+// readErr is err, from reading rel in b, naming the path.
+func readErr(b *book, rel string, err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	for _, root := range append([]string{b.dir}, c.path...) {
-		top, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			continue
-		}
-		if in, err := filepath.Rel(top, real); err == nil && filepath.IsLocal(in) {
-			return real, nil
-		}
-	}
-	return "", fmt.Errorf("%s is a link that leads outside the cookbook and the cookbook path, which the converter doesn't follow", path)
+	return fmt.Errorf("%s: %w; the converter reads only what's in the cookbook, and follows no link out of it", filepath.Join(b.dir, rel), err)
 }
 
-// readDir lists the directory at path in b, none when it isn't there.
-func (c *conv) readDir(path string, b *book) ([]os.DirEntry, error) {
-	real, err := c.inside(path, b)
+// readDir lists the directory at rel in b, none when it isn't there.
+func (c *conv) readDir(b *book, rel string) ([]os.DirEntry, error) {
+	f, err := b.root.Open(rel)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
+		return nil, readErr(b, rel, err)
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.IsDir() {
 		return nil, err
 	}
-	return os.ReadDir(real)
+	return f.ReadDir(-1)
 }
 
-// readFile reads path, in b, when it's a regular file of at most maxFile
-// bytes: a FIFO or a device would block or never end.
-func (c *conv) readFile(path string, b *book) (string, error) {
-	real, err := c.inside(path, b)
+// readFile reads rel in b when it's a regular file of at most maxFile
+// bytes. It's opened without blocking, as a FIFO would, then checked: a
+// FIFO or a device could block or never end.
+func (c *conv) readFile(b *book, rel string) (string, error) {
+	f, err := b.root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", err
+		return "", readErr(b, rel, err)
 	}
-	// Stat before opening: opening a FIFO blocks.
-	if st, err := os.Stat(real); err != nil {
+	defer f.Close()
+	path := filepath.Join(b.dir, rel)
+	if st, err := f.Stat(); err != nil {
 		return "", err
 	} else if !st.Mode().IsRegular() {
 		return "", fmt.Errorf("%s isn't a regular file, which the converter doesn't read", path)
 	}
-	f, err := os.Open(real)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
 	if err != nil {
 		return "", err

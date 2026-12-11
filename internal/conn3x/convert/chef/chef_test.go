@@ -166,8 +166,10 @@ func TestResources(t *testing.T) {
 		{"upgrade", "package 'git' do\n  action :upgrade\nend", `state = "latest"`},
 		{"remove", "package 'git' do\n  action [:remove]\nend", `state = "absent"`},
 		{"last action wins", "package 'git' do\n  action :remove\n  action :upgrade\nend", `state = "latest"`},
-		{"package nothing", "package 'git' do\n  action :nothing\nend", "# Chef: a/recipes/default.rb line 1, package[git], has action :nothing, so Chef acts on it only when notified."},
-		{"service nothing", "service 'nginx'", "service[nginx], has action :nothing"},
+		{"package nothing", "package 'git' do\n  action :nothing\nend", "# Chef: a/recipes/default.rb line 1, package[git], does nothing unless notified, which the converter doesn't convert yet."},
+		{"package no actions", "package 'git' do\n  action []\nend", "package[git], does nothing unless notified"},
+		{"service no actions", "service 'nginx' do\n  action []\nend", "service[nginx], does nothing unless notified"},
+		{"service nothing", "service 'nginx'", "service[nginx], does nothing unless notified"},
 		{"service start", "service 'nginx' do\n  action :start\nend", `name  = "nginx"
       state = "started"`},
 		{"service stop disable", "service 'cups' do\n  action [:disable, :stop]\nend", `name    = "cups"
@@ -213,6 +215,9 @@ func TestResourceReview(t *testing.T) {
 		{"enable disable", "service 'nginx' do\n  action [:enable, :disable]\nend", "has actions :enable, :disable, which Chef runs one after the other on every converge"},
 		{"nothing and start", "service 'nginx' do\n  action [:nothing, :start]\nend", "has actions :nothing, :start, :nothing among others"},
 		{"mask", "service 'nginx' do\n  action :mask\nend", "has action :mask, which the converter doesn't convert"},
+		{"empty name", "package ''", "has an empty name"},
+		{"empty package_name", "package 'git' do\n  package_name ''\nend", "has an empty name"},
+		{"empty service_name", "service 'x' do\n  service_name ''\n  action :start\nend", "has an empty name"},
 		{"secret name", "package 'https://u:hunter2@example.com/a.deb'", "has a name that looks like it holds a secret"},
 		{"secret title", "package 'https://deploy:hunter2@repo.example.com/app.deb' do\n  package_name 'app'\nend", "has a name that looks like it holds a secret"},
 		{"secret service title", "service 'https://deploy:hunter2@repo.example.com/x' do\n  service_name 'nginx'\n  action :start\nend", "has a name that looks like it holds a secret"},
@@ -274,7 +279,7 @@ func TestRecipeReview(t *testing.T) {
 			}
 			line, why, _ := strings.Cut(c.want, ": ")
 			if res.Converted != 0 || len(res.Review) != 1 || res.Review[0].Task != "recipe[a::default]" || res.Review[0].File != "a/recipes/default.rb" ||
-				strconv.Itoa(res.Review[0].Line) != line || !strings.HasPrefix(res.Review[0].Reason, why+"; that could add, drop or change resources, so the whole file, with ") {
+				strconv.Itoa(res.Review[0].Line) != line || !strings.HasPrefix(res.Review[0].Reason, why+"; that could add, drop or change resources in it or any recipe of the run, so the whole file, with ") {
 				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 			}
 			if strings.Contains(string(res.HCL), "step ") {
@@ -294,11 +299,12 @@ func TestRecipeReviewCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Converted != 0 || len(res.Review) != 1 || !strings.HasSuffix(res.Review[0].Reason, "the whole file, with 3 resources, is left for review") {
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.HasSuffix(res.Review[0].Reason, "the whole file, with 3 resources, is left for review, and no recipe of the run converts") {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
-	// Included from a recipe that converts, the reviewed recipe is still
-	// one file left, and the rest converts around it.
+	// Included from a recipe that would convert, the reviewed recipe is
+	// still one file left, but Ruby in it could change any resource of the
+	// run, so none converts.
 	res, err = cookbook(t, map[string]string{
 		"recipes/default.rb": "package 'git'\ninclude_recipe 'a::b'\npackage 'curl'\n",
 		"recipes/b.rb":       "template '/etc/motd'\n",
@@ -306,8 +312,8 @@ func TestRecipeReviewCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Converted != 2 || len(res.Review) != 1 || res.Review[0].File != "a/recipes/b.rb" || !strings.HasSuffix(res.Review[0].Reason, "with 1 resource, is left for review") {
-		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+	if res.Converted != 0 || len(res.Review) != 1 || res.Review[0].File != "a/recipes/b.rb" || !strings.Contains(res.Review[0].Reason, "with 1 resource, is left for review") || strings.Contains(string(res.HCL), "step ") {
+		t.Fatalf("converted %d, review %+v\n%s", res.Converted, res.Review, res.HCL)
 	}
 }
 
@@ -367,6 +373,8 @@ func TestConvertErrors(t *testing.T) {
 		{"missing recipe", map[string]string{}, "a::nope", "Chef can't load the recipe a::nope"},
 		{"other cookbook", map[string]string{}, "b::default", "b::default is in the cookbook b, but"},
 		{"bad recipe name", map[string]string{}, "a::../x", "isn't a recipe name"},
+		{"dot cookbook name", map[string]string{"metadata.rb": "name 'a'\ndepends '..'\n"}, "", ""},
+		{"recipe case", map[string]string{"recipes/Default.rb": "package 'git'\n", "recipes/default.rb": "-"}, "", "a has no recipes/default.rb"},
 		{"include outside the run", map[string]string{"recipes/default.rb": "include_recipe 'b'\n", "../b/metadata.rb": "name 'b'\n"}, "", "a/recipes/default.rb line 1 includes b, but b isn't the cookbook converted or one it depends on, so Chef can't find it"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -386,6 +394,9 @@ func TestConvertErrors(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 					t.Fatal(err)
 				}
+				if src == "-" {
+					continue // not written
+				}
 				if err := os.WriteFile(full, []byte(src), 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -394,7 +405,7 @@ func TestConvertErrors(t *testing.T) {
 			if c.want == "" {
 				// A name that isn't a cookbook's is left for review, never
 				// looked up as a path.
-				if err != nil || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "gives depends something other than a cookbook name") {
+				if err != nil || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "gives depends something other than a cookbook name") || res.Converted != 0 {
 					t.Fatalf("%v, %+v", err, res.Review)
 				}
 				return
@@ -403,5 +414,94 @@ func TestConvertErrors(t *testing.T) {
 				t.Fatalf("got %v", err)
 			}
 		})
+	}
+}
+
+// TestLayoutMatchesCinc shows, from what Cinc Client ran, that Chef runs
+// something other than recipes/default.rb with only attributes/*.rb
+// loaded from each of these layouts: a recipe.rb at the top, an
+// attributes.rb at the top, an attribute file in a subdirectory of
+// attributes/, or a recipe in a subdirectory of recipes/. The converter
+// refuses the whole run for each but attributes.rb, which it reads as an
+// attribute file; there, what reads the attribute stays for review.
+func TestLayoutMatchesCinc(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "layout.cinc.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string][][2]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	for book, want := range map[string]struct{ cinc, file string }{
+		"rootrecipe":    {"package[tree]", "rootrecipe/recipe.rb"},            // not recipes/default.rb's bc
+		"rootattrs":     {"package[file]", "rootattrs/recipes/default.rb"},    // the attributes.rb value
+		"nestedattrs":   {"package[jq]", "nestedattrs/attributes/sub/"},       // attributes/sub/pkg.rb's value
+		"nestedrecipes": {"package[diffutils]", "nestedrecipes/recipes/sub/"}, // recipes/sub/default.rb, not recipes/default.rb's tree
+	} {
+		if len(got[book]) != 1 || got[book][0][0] != want.cinc {
+			t.Errorf("%s: Cinc ran %v, want %s", book, got[book], want.cinc)
+		}
+		res, err := Convert(filepath.Join(cookbooks, book), "", []string{cookbooks})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Converted != 0 || len(res.Review) == 0 || !slices.ContainsFunc(res.Review, func(i convert.Issue) bool { return i.File == want.file }) {
+			t.Errorf("%s: converted %d, review %+v", book, res.Converted, res.Review)
+		}
+	}
+}
+
+// Recipe and attribute files Chef finds outside recipes/*.rb and
+// attributes/*.rb leave the whole run for review.
+func TestLayoutReview(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		file  string
+	}{
+		{"recipe.rb", map[string]string{"recipe.rb": "package 'x'\n"}, "a/recipe.rb"},
+		{"recipe.yml", map[string]string{"recipe.yml": "resources: []\n"}, "a/recipe.yml"},
+		{"recipe.json", map[string]string{"recipe.json": "{}"}, "a/recipe.json"},
+		{"attributes.rb", map[string]string{"attributes.rb": "system 'id'\n"}, "a/attributes.rb"},
+		{"attributes subdirectory", map[string]string{"attributes/sub/x.rb": "default['a'] = 1\n"}, "a/attributes/sub/"},
+		{"recipes subdirectory", map[string]string{"recipes/sub/x.rb": "package 'x'\n"}, "a/recipes/sub/"},
+		{"YAML recipe", map[string]string{"recipes/web.yaml": "resources: []\n"}, "a/recipes/web.yaml"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.files["recipes/default.rb"] = "package 'git'\n"
+			res, err := cookbook(t, c.files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Converted != 0 || len(res.Review) != 1 || res.Review[0].File != c.file {
+				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+			}
+		})
+	}
+	// An attributes.rb that only sets attributes is fine.
+	res, err := cookbook(t, map[string]string{"attributes.rb": "default['a'] = 1\n", "recipes/default.rb": "package 'git'\n"})
+	if err != nil || res.Converted != 1 || len(res.Review) != 0 {
+		t.Fatalf("%v: converted %d, review %+v", err, res.Converted, res.Review)
+	}
+}
+
+// A reason quotes what's in the cookbook masked where it looks like a
+// secret, and cut short.
+func TestReasonsQuoteSafely(t *testing.T) {
+	long := strings.Repeat("x", 100)
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": long + " 'a'\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, "calls "+strings.Repeat("x", 64)+"…, which") {
+		t.Fatalf("%+v", res.Review)
+	}
+	res, err = cookbook(t, map[string]string{"recipes/default.rb": "include_recipe 'a::b'\n", "recipes/b.rb": "package 'x' do\n  ghp_" + strings.Repeat("a", 36) + " 1\nend\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || strings.Contains(fmt.Sprint(res.Review), "ghp_") {
+		t.Fatalf("%+v", res.Review)
 	}
 }

@@ -405,6 +405,17 @@ func TestConvertChef(t *testing.T) {
 	if code := runConvertChef(filepath.Join(books, "order"), "", "", "", &out, &errOut); code != 0 || errOut.String() != "Converted all 6 resources.\n" || !strings.Contains(out.String(), `step "diffutils_package"`) {
 		t.Fatalf("exited %d: %s\n%s", code, errOut.String(), out.String())
 	}
+	// From inside the cookbook, as ".", the cookbooks beside it are found.
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(books, "order"))
+	errOut.Reset()
+	if code := runConvertChef(".", "", "", "", &out, &errOut); code != 0 {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	t.Chdir(wd)
 	errOut.Reset()
 	if code := runConvertChef(filepath.Join(books, "order"), "order::tools", t.TempDir(), "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "order depends on the cookbook helper, which isn't in") {
 		t.Fatalf("exited %d: %s", code, errOut.String())

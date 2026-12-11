@@ -1,0 +1,6 @@
+{
+  "rootrecipe": [["package[tree]",["install"]]],
+  "rootattrs": [["package[file]",["install"]]],
+  "nestedattrs": [["package[jq]",["install"]]],
+  "nestedrecipes": [["package[diffutils]",["install"]]]
+}
