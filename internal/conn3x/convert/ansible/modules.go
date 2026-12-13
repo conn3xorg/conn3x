@@ -425,7 +425,7 @@ func (in *input) ignore(keys ...string) {
 func (in *input) fail(reason string) {
 	if in.problem == "" {
 		// A reason built from an argument may hold an item or ref mark.
-		in.problem = marks.ReplaceAllString(reason, "{{ … }}")
+		in.problem = readableReason(reason)
 	}
 }
 
@@ -4110,7 +4110,7 @@ func (in *input) commandWordsLine(cmd string) (string, string) {
 		}
 		for j, seg := range segs {
 			if expand && (argVar.MatchString(seg) || j < len(w.marks) && strings.HasSuffix(seg, "$")) {
-				return "", "has a $ in an argument, " + marks.ReplaceAllString(string(w.text), "{{ … }}") + ", which Ansible's command module expands from the environment on the host and a quoted argument wouldn't; write the value out, or set expand_argument_vars: false"
+				return "", "has a $ in an argument, " + readableReason(string(w.text)) + ", which Ansible's command module expands from the environment on the host and a quoted argument wouldn't; write the value out, or set expand_argument_vars: false"
 			}
 		}
 		if len(w.marks) == 0 {

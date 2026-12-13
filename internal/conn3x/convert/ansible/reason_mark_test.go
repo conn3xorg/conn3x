@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// A reason built from a looped argument shows {{ … }} where the item goes,
+// A reason built from a looped argument shows the item as ${item.value},
 // not the converter's NUL marks, which made grep read the file as binary.
 func TestReasonHidesMarks(t *testing.T) {
 	res, err := ConvertRole(writeRole(t, map[string]string{
@@ -28,12 +28,12 @@ func TestReasonHidesMarks(t *testing.T) {
 			t.Errorf("NUL in reason %q", r.Reason)
 		}
 	}
-	if !strings.Contains(hcl, "{{ … }}.j2 was not found") {
-		t.Errorf("want {{ … }}.j2 in reason:\n%s", hcl)
+	if !strings.Contains(hcl, "${item.value}.j2 was not found") {
+		t.Errorf("want ${item.value}.j2 in reason:\n%s", hcl)
 	}
 }
 
-// A reason a module returns, not only one through fail, shows {{ … }} for
+// A reason a module returns, not only one through fail, shows the reference for
 // a role default it quotes: nodejs's RPM from a URL with its version in.
 func TestReasonHidesMarksReturned(t *testing.T) {
 	res, err := ConvertRole(writeRole(t, map[string]string{
@@ -56,7 +56,7 @@ func TestReasonHidesMarksReturned(t *testing.T) {
 			t.Errorf("NUL in reason %q", r.Reason)
 		}
 	}
-	if !strings.Contains(hcl, "pub_{{ … }}/release") {
-		t.Errorf("want pub_{{ … }}/release in reason:\n%s", hcl)
+	if !strings.Contains(hcl, "pub_${var.nodejs_version}/release") {
+		t.Errorf("want pub_${var.nodejs_version}/release in reason:\n%s", hcl)
 	}
 }
