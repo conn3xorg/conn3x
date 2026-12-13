@@ -405,8 +405,10 @@ jobs:
           # pieces outside the internal/conn3x/convert symbol prefix, so about
           # 85 KB of it lands on the rest, which main had at 3,498 KB.
           # TODO: count converter-owned go:string data toward the converter
-          # budget instead.
-          converter_budget=2000000 rest_budget=3600000
+          # budget instead. Then 3,600 KB: Chef's file, directory and link
+          # resources (#2050) added 38 KB to the converters and, by the same
+          # string data, 15 KB to the rest, which main had at 3,588 KB.
+          converter_budget=2000000 rest_budget=3700000
           rest=$((c - a - k - t))
           echo "conn3x $((c / 1000000)) MB (agents $((a / 1000)) KB), tofu $((t / 1000000)) MB"
           echo "converters: $((k / 1000)) KB, of a $((converter_budget / 1000)) KB budget"
