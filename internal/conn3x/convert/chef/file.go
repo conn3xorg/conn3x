@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -185,6 +186,8 @@ func (c *conv) cookbookFile(st *step, cb, name string, g given) string {
 	if fi, err := b.root.Stat("files/" + src); err == nil && fi.Mode().IsRegular() {
 		found = append(found, src)
 	}
+	// Listed through os.Root, files/ comes in no set order.
+	slices.Sort(found)
 	switch {
 	case len(found) == 0:
 		return fmt.Sprintf("has the source %s, which isn't a file in the cookbook's files/", quote(src))

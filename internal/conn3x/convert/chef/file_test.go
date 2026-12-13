@@ -225,7 +225,7 @@ func TestCookbookFile(t *testing.T) {
 		{"outside files", "cookbook_file '/etc/motd' do\n  source '../metadata.rb'\nend", nil, "", "has the source ../metadata.rb, which isn't a plain path in the cookbook's files/"},
 		{"missing", "cookbook_file '/etc/motd'", nil, "", "has the source motd, which isn't a file in the cookbook's files/"},
 		{"specific too", "cookbook_file '/etc/motd'", map[string]string{"files/default/motd": "a\n", "files/ubuntu/motd": "b\n"}, "", "has the source motd in more than one place in files/, default/motd, ubuntu/motd, where Chef picks one"},
-		{"default and root", "cookbook_file '/etc/motd'", map[string]string{"files/default/motd": "a\n", "files/motd": "b\n"}, "", "has the source motd in more than one place in files/"},
+		{"default and root", "cookbook_file '/etc/motd'", map[string]string{"files/default/motd": "a\n", "files/motd": "b\n"}, "", "has the source motd in more than one place in files/, default/motd, motd, where Chef picks one"},
 		{"specific only", "cookbook_file '/etc/motd'", map[string]string{"files/host-web1/motd": "a\n"}, "", "has the source motd only in files/host-web1/motd, which Chef uses only on a host whose name or platform matches it"},
 		{"binary", "cookbook_file '/etc/motd'", map[string]string{"files/default/motd": "\xff\xfe"}, "", "has the source files/default/motd, which isn't UTF-8 text, the only kind file() reads"},
 		{"not NFC", "cookbook_file '/etc/motd'", map[string]string{"files/default/motd": "café\n"}, "", "has the source files/default/motd, with text that isn't in Unicode NFC"},
