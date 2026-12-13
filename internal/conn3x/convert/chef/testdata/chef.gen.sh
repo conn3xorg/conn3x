@@ -8,6 +8,7 @@
 #
 #   sh chef.gen.sh order > order.cinc.json
 #   sh chef.gen.sh layout > layout.cinc.json
+#   sh chef.gen.sh written > written.cinc.json
 #
 # order: for each recipe below, each resource of a cinc-client run of it
 # alone, in the order Cinc converged it, with its actions.
@@ -16,6 +17,12 @@
 # the whole run for, to show what Cinc runs from them: a recipe.rb at the
 # top, an attributes.rb at the top, attribute files in a subdirectory of
 # attributes/, and recipes in a subdirectory of recipes/.
+#
+# written: for each recipe of the written cookbook, run alone with
+# /srv/conn3x-fixture removed first, whether the run succeeded and what it
+# left under /srv/conn3x-fixture, as written.rb writes it. Some of them
+# fail on purpose, to show what Chef refuses. The default recipe
+# downloads this repository's LICENSE at a fixed commit.
 set -eu
 cinc=${CINC:-/opt/cinc/bin/cinc-client}
 
@@ -36,8 +43,24 @@ order | layout)
 	done
 	printf '\n}\n'
 	;;
+written)
+	printf '{'
+	sep=''
+	for recipe in default missing_parent link_over_file keep_mode short_checksum short_checksum_wrong; do
+		rm -rf /srv/conn3x-fixture
+		dir=$(mktemp -d)
+		ok=ok
+		CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json \
+			"$cinc" --local-mode --config client.rb --override-runlist "recipe[written::$recipe]" --log_level error > "$dir/log" 2>&1 || ok=failed
+		printf '%s\n  "written::%s": %s' "$sep" "$recipe" "$("${cinc%/bin/*}/embedded/bin/ruby" written.rb /srv/conn3x-fixture "$ok")"
+		sep=','
+		rm -rf "$dir"
+	done
+	rm -rf /srv/conn3x-fixture
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh chef.gen.sh order|layout" >&2
+	echo "usage: sh chef.gen.sh order|layout|written" >&2
 	exit 2
 	;;
 esac

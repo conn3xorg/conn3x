@@ -7,6 +7,7 @@ cookbook_path File.join(File.dirname(__FILE__), 'cookbooks')
 chef_repo_path ENV.fetch('CONN3X_CINC_DIR')
 file_cache_path File.join(ENV.fetch('CONN3X_CINC_DIR'), 'cache')
 chef_guid_path File.join(ENV.fetch('CONN3X_CINC_DIR'), 'chef_guid')
+file_backup_path File.join(ENV.fetch('CONN3X_CINC_DIR'), 'backup')
 node_name 'fixture'
 require File.join(File.dirname(__FILE__), 'handler.rb')
 report_handlers << Conn3xOrder.new

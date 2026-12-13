@@ -181,6 +181,48 @@ func TestResources(t *testing.T) {
     service {
       name  = "nginx"`},
 		{"same name twice", "package 'nginx'\npackage 'nginx' do\n  action :upgrade\nend", `step "nginx_package_2"`},
+		{"file", "file '/etc/motd' do\n  content \"hi\\n\"\n  mode '640'\n  owner 'root'\n  group 'adm'\n  backup 5\nend", `step "etc_motd_file" {
+    file {
+      path    = "/etc/motd"
+      content = "hi\n"
+      mode    = "0640"
+      owner   = "root"
+      group   = "adm"
+    }
+  }`},
+		{"file path", "file 'motd' do\n  path '/etc/motd'\n  content 'hi'\n  mode 0600\nend", `path    = "/etc/motd"
+      content = "hi"
+      mode    = "0600"`},
+		{"file delete", "file '/etc/motd' do\n  action :delete\nend", `path  = "/etc/motd"
+      state = "absent"`},
+		{"file nothing", "file '/etc/motd' do\n  action :nothing\nend", "file[/etc/motd], does nothing unless notified"},
+		{"file sensitive", "file '/etc/token' do\n  content 'abc'\n  sensitive true\nend", `path       = "/etc/token"
+      content_wo = "abc"
+      mode       = "0644"`},
+		{"directory", "directory '/srv/app' do\n  owner 'app'\n  mode '0750'\n  recursive true\nend", `path  = "/srv/app"
+      mode  = "0750"
+      owner = "app"`},
+		{"directory delete", "directory '/srv/app' do\n  recursive false\n  action :delete\nend", `path  = "/srv/app"
+      state = "absent"`},
+		{"link", "link '/usr/local/bin/py' do\n  to '/usr/bin/python3'\n  link_type :symbolic\nend", `step "usr_local_bin_py_link" {
+    link {
+      path   = "/usr/local/bin/py"
+      target = "/usr/bin/python3"
+    }
+  }`},
+		{"link target_file", "link 'py' do\n  target_file '/usr/local/bin/py'\n  to 'python3'\nend", `path   = "/usr/local/bin/py"`},
+		{"link delete", "link '/usr/local/bin/py' do\n  action :delete\nend", `state = "absent"`},
+		{"remote_file", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\n  checksum '" + strings.Repeat("AB", 32) + "'\n  headers 'Accept' => 'application/octet-stream'\n  mode '0600'\nend", `step "opt_a_tgz_remote_file" {
+    download {
+      dest   = "/opt/a.tgz"
+      url    = "https://example.com/a.tgz"
+      sha256 = "` + strings.Repeat("ab", 32) + `"
+      headers = {
+        Accept = "application/octet-stream"
+      }
+      mode = "0600"
+    }
+  }`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\n"})
@@ -221,6 +263,44 @@ func TestResourceReview(t *testing.T) {
 		{"secret name", "package 'https://u:hunter2@example.com/a.deb'", "has a name that looks like it holds a secret"},
 		{"secret title", "package 'https://deploy:hunter2@repo.example.com/app.deb' do\n  package_name 'app'\nend", "has a name that looks like it holds a secret"},
 		{"secret service title", "service 'https://deploy:hunter2@repo.example.com/x' do\n  service_name 'nginx'\n  action :start\nend", "has a name that looks like it holds a secret"},
+		{"create_if_missing", "file '/etc/motd' do\n  content 'x'\n  action :create_if_missing\nend", "has action :create_if_missing, which the converter doesn't convert"},
+		{"touch", "file '/etc/motd' do\n  action :touch\nend", "has action :touch, which the converter doesn't convert"},
+		{"two file actions", "file '/etc/motd' do\n  action [:create, :delete]\nend", "has actions :create, :delete, where the converter takes one"},
+		{"relative path", "file 'etc/motd' do\n  content 'x'\nend", "has the path etc/motd, which isn't absolute and clean, as a step's path must be"},
+		{"unclean path", "directory '/srv//app'", "has the path /srv//app, which isn't absolute and clean"},
+		{"path node", "file 'motd' do\n  path node['p']\nend", "gives path something other than plain text at line 2"},
+		{"no content", "file '/etc/motd'", "has no content, which a file step needs, to write the whole file"},
+		{"content node", "file '/etc/motd' do\n  content node['motd']\nend", "gives content something other than plain text at line 2"},
+		{"content not NFC", "file '/etc/motd' do\n  content 'café'\nend", "has content with text that isn't in Unicode NFC"},
+		{"content secret", "file '/etc/app.conf' do\n  content 'url = https://deploy:hunter2@db.example.com/app'\nend", "has content that looks like it holds a secret, such as a private key, and isn't marked sensitive"},
+		{"sensitive text", "file '/etc/motd' do\n  content 'x'\n  sensitive 'yes'\nend", "gives sensitive something other than true or false at line 3"},
+		{"backup", "file '/etc/motd' do\n  content 'x'\n  backup false\nend", "sets backup at line 3 to something other than 5, Chef's default"},
+		{"manage_symlink_source", "file '/etc/motd' do\n  content 'x'\n  manage_symlink_source true\nend", "sets manage_symlink_source at line 3, which the converter doesn't convert yet"},
+		{"mode setuid", "file '/etc/motd' do\n  content 'x'\n  mode '4755'\nend", "gives mode something other than three octal digits at line 3"},
+		{"mode decimal", "file '/etc/motd' do\n  content 'x'\n  mode 644\nend", "gives mode something other than three octal digits at line 3"},
+		{"mode symbolic", "directory '/srv/app' do\n  mode 'u=rwx'\nend", "gives mode something other than three octal digits at line 2"},
+		{"owner number", "file '/etc/motd' do\n  content 'x'\n  owner 1000\nend", "gives owner something other than a name at line 3"},
+		{"group empty", "directory '/srv/app' do\n  group ''\nend", "gives group something other than a name at line 2"},
+		{"delete with content", "file '/etc/motd' do\n  content 'x'\n  action :delete\nend", "sets content at line 2, which the converter doesn't convert yet"},
+		{"recursive text", "directory '/srv/app' do\n  recursive 'yes'\nend", "gives recursive something other than true or false at line 2"},
+		{"delete recursive", "directory '/srv/app' do\n  recursive true\n  action :delete\nend", "deletes with recursive at line 2, so Chef deletes everything in the directory"},
+		{"link without to", "link '/usr/local/bin/py'", "has no to, the path the link points to, which Chef needs"},
+		{"link to node", "link '/usr/local/bin/py' do\n  to node['py']\nend", "gives to something other than plain text at line 2"},
+		{"hard link", "link '/usr/local/bin/py' do\n  to '/usr/bin/python3'\n  link_type :hard\nend", "sets link_type at line 3 to something other than :symbolic"},
+		{"link owner", "link '/usr/local/bin/py' do\n  to '/usr/bin/python3'\n  owner 'app'\nend", "sets owner at line 3, which the converter doesn't convert yet"},
+		{"no source", "remote_file '/opt/a.tgz' do\n  checksum 'ab'\nend", "has no source, which Chef needs"},
+		{"sources", "remote_file '/opt/a.tgz' do\n  source ['https://a.example.com/a.tgz', 'https://b.example.com/a.tgz']\nend", "gives source something other than one URL at line 2"},
+		{"login", "remote_file '/opt/a.tgz' do\n  source 'https://deploy:hunter2@example.com/a.tgz'\nend", "has a login in its source URL"},
+		{"ftp", "remote_file '/opt/a.tgz' do\n  source 'ftp://example.com/a.tgz'\nend", "has the source ftp://example.com/a.tgz, where only an http or https URL converts"},
+		{"file URL", "remote_file '/opt/a.tgz' do\n  source 'file:///tmp/a.tgz'\nend", "has the source file:///tmp/a.tgz, where only an http or https URL converts"},
+		{"no checksum", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\nend", "has no checksum, and a download step keeps only a file whose SHA-256 it's given"},
+		{"short checksum", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\n  checksum '3f3d9e00'\nend", "has a checksum shorter than a SHA-256's 64 hex digits at line 3, which Chef refuses"},
+		{"md5 checksum", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\n  checksum 'md5:abc'\nend", "gives checksum something other than a SHA-256's 64 hex digits at line 3"},
+		{"headers text", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\n  checksum '" + strings.Repeat("ab", 32) + "'\n  headers 'x'\nend", "gives headers something other than a hash of text at line 4"},
+		{"credential header", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\n  checksum '" + strings.Repeat("ab", 32) + "'\n  headers 'Authorization' => 'Bearer hunter2'\nend", "sends a header that looks like a credential at line 4"},
+		{"remote delete", "remote_file '/opt/a.tgz' do\n  action :delete\nend", "has action :delete, which a download step has no form for"},
+		{"conditional get", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\n  checksum '" + strings.Repeat("ab", 32) + "'\n  use_conditional_get true\nend", "sets use_conditional_get at line 4, which the converter doesn't convert yet"},
+		{"remote_user", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\n  checksum '" + strings.Repeat("ab", 32) + "'\n  remote_user 'deploy'\nend", "sets remote_user at line 4, which the converter doesn't convert yet"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\npackage 'tree'\n"})
@@ -247,12 +327,13 @@ func TestResourceReview(t *testing.T) {
 func TestRecipeReview(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
 		{"unknown resource", "template '/etc/motd'", "1: calls template, which the converter doesn't know"},
-		{"later resource", "package 'git'\nfile '/etc/motd' do\n  content 'hi'\nend", "2: calls file, which the converter doesn't know"},
+		{"later resource", "package 'git'\ntemplate '/etc/motd' do\n  source 'motd.erb'\nend", "2: calls template, which the converter doesn't know"},
 		{"send", "send 'package', 'git'", "1: calls send, which the converter doesn't know"},
 		{"eval", "eval 'package \"git\"'", "1: calls eval, which the converter doesn't know"},
 		{"system", "system 'rm -rf /tmp/x'", "1: calls system, which the converter doesn't know"},
 		{"require", "require 'fileutils'", "1: calls require, which the converter doesn't know"},
 		{"lambda", "lambda 'x'", "1: calls lambda, which the converter doesn't know"},
+		{"unknown file property", "file '/etc/sudoers.d/a' do\n  content 'x'\n  verify 'visudo -cf %{path}'\nend", "3: calls verify in a file block, which the converter doesn't know"},
 		{"unknown property", "package 'git' do\n  options '--no-install-recommends'\nend", "2: calls options in a package block, which the converter doesn't know"},
 		{"notifies", "package 'git' do\n  notifies :restart, 'service[x]', :delayed\nend", "2: calls notifies in a package block, which the converter doesn't know"},
 		{"guard", "package 'git' do\n  not_if 'test -x /usr/bin/git'\nend", "2: calls not_if in a package block, which the converter doesn't know"},

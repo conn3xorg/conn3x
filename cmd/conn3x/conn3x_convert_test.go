@@ -454,3 +454,29 @@ func TestConvertChef(t *testing.T) {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 }
+
+// The files cookbook_file copies are written beside the circuit with -out,
+// and named in a warning without it.
+func TestConvertChefFiles(t *testing.T) {
+	books := "../../internal/conn3x/convert/chef/testdata/cookbooks"
+	var out, errOut bytes.Buffer
+	if code := runConvertChef(filepath.Join(books, "written"), "", "", "", &out, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Warning: the circuit reads 2 files its cookbook_file resources copy") {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	dir := t.TempDir()
+	errOut.Reset()
+	if code := runConvertChef(filepath.Join(books, "written"), "", "", filepath.Join(dir, "written.tf"), &out, &errOut); code != 0 {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "files", "written", "default", "motd")); err != nil || string(b) != "Managed by Cinc, then by Conn3x.\n" {
+		t.Fatalf("%v: %q", err, b)
+	}
+	// A file already there with other content stops the run.
+	if err := os.WriteFile(filepath.Join(dir, "files", "written", "root.conf"), []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	errOut.Reset()
+	if code := runConvertChef(filepath.Join(books, "written"), "", "", filepath.Join(dir, "again.tf"), &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "already exists with other content") {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+}

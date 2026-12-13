@@ -129,7 +129,7 @@ Exits 0 when every key converted, 3 when some need review, and 1 on errors.`,
 
 COOKBOOK_DIR is a cookbook, with metadata.rb. -recipe names the recipe, as nginx or nginx::conf, nginx::default when it's left out. include_recipe splices the included recipe in where it's called, and a recipe already included adds nothing, as Chef does. The cookbooks metadata.rb depends on are found in -cookbook-path, a list of directories, or beside COOKBOOK_DIR without it; nothing is downloaded. Hosts are a variable to set.
 
-Today the resources that convert are package, with package_name and action :install, :upgrade, :remove or :nothing, and service, with service_name and action :start, :stop, :enable, :disable or :nothing, on systemd hosts. A resource of these with any other value, such as a version, a node attribute it reads, or action :restart, stays for review on its own.
+Today the resources that convert are package, with package_name and action :install, :upgrade, :remove or :nothing, and service, with service_name and action :start, :stop, :enable, :disable or :nothing, on systemd hosts; file, with content, and cookbook_file, with a source found only in files/default/ or files/, each a file step; remote_file, with an http or https source and a 64-digit SHA-256 checksum, a download step; directory, with recursive; and link, a symbolic one, with to. Each takes path, owner, group and mode, but link takes no owner, group or mode, and action :create, :delete or :nothing, but remote_file takes no :delete. -out writes the files cookbook_file copies to files/COOKBOOK/ beside the circuit, which reads them with file(). A resource of these with any other value, such as a version, a node attribute it reads, or action :restart, stays for review on its own. Where Chef and a step differ, as without mode, where Chef leaves an existing file's mode and a step sets 0644, or 0755 for a directory, the step gets a TODO(convert) note.
 
 A recipe is read, not run, so a call the converter doesn't know could add, drop or change any resource as Chef compiles the run, in that recipe or any other: another resource, a property, a guard or notification, an if, setting a node attribute, or Ruby such as send or eval. Any of these, at any depth, leaves the whole file for review, and then no recipe of the run converts. So does Ruby Chef loads into every run before any recipe, from each cookbook of the run: libraries, custom resources, definitions, Ohai plugins, an attribute file, in attributes/ or attributes.rb, that does more than set attributes, a subdirectory of attributes/ or recipes/, a recipe.rb or other recipe at the cookbook's top, a YAML or JSON recipe, a link to a directory such as recipes/ or attributes/, which Chef doesn't look in, or a metadata.rb the converter doesn't follow. Every file read must be in its cookbook's directory: a link out of it, or a FIFO or device, is an error.
 
@@ -171,9 +171,14 @@ func runConvertChef(dir, recipe, path, out string, stdout, stderr io.Writer) int
 	res, err := chef.Convert(dir, recipe, dirs)
 	switch {
 	case err == nil && out == "":
+		if len(res.Files) > 0 {
+			fmt.Fprintf(stderr, "Warning: the circuit reads %d files its cookbook_file resources copy from the cookbooks' files/, from files/ beside it; convert with -out to write them there.\n", len(res.Files))
+		}
 		_, err = stdout.Write(res.HCL)
 	case err == nil:
-		err = writeNew(out, res.HCL, 0o644)
+		if err = writeFiles(res.Files, filepath.Dir(out)); err == nil {
+			err = writeNew(out, res.HCL, 0o644)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %s\n", err)

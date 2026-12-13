@@ -1,0 +1,298 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package chef
+
+import (
+	"fmt"
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/chef/ruby"
+)
+
+// What Cinc 19.4.46 did with the fixtures in testdata/written.cinc.json
+// is behind each note and reason here that says what Chef does.
+
+// fileStep converts a file, cookbook_file, remote_file, directory or link
+// resource, whose path is name, in the recipe at rel.
+func (c *conv) fileStep(kind, name, rel string, actions []string, g given) (step, string) {
+	act := "create"
+	switch {
+	case len(actions) == 0 && actions != nil:
+		return step{}, ""
+	case len(actions) > 1:
+		return step{}, fmt.Sprintf("has actions %s, where the converter takes one", syms(actions))
+	case len(actions) == 1:
+		act = actions[0]
+	}
+	if act == "nothing" {
+		return step{}, ""
+	}
+	if !path.IsAbs(name) || path.Clean(name) != name {
+		return step{}, fmt.Sprintf("has the path %s, which isn't absolute and clean, as a step's path must be", quote(name))
+	}
+	st := step{block: kind, attrs: []attr{{k: "path", v: cty.StringVal(name)}}}
+	switch kind {
+	case "cookbook_file":
+		st.block = "file"
+	case "remote_file":
+		st.block, st.attrs[0].k = "download", "dest"
+	}
+	switch {
+	case act == "delete" && kind == "remote_file":
+		return step{}, "has action :delete, which a download step has no form for; make it a file step with state = \"absent\""
+	case act == "delete":
+		if v, line, ok := g.take("recursive"); ok && (v.Kind != ruby.Bool || v.Bool) {
+			return step{}, fmt.Sprintf("deletes with recursive at line %d, so Chef deletes everything in the directory; a directory step removes only an empty one", line)
+		}
+		st.attrs = append(st.attrs, attr{k: "state", v: cty.StringVal("absent")})
+		return st, ""
+	case act != "create":
+		return step{}, fmt.Sprintf("has action :%s, which the converter doesn't convert", act)
+	}
+	var why string
+	switch kind {
+	case "link":
+		return linkStep(st, g)
+	case "file":
+		why = fileContent(&st, g)
+	case "cookbook_file":
+		why = c.cookbookFile(&st, strings.SplitN(rel, "/", 2)[0], name, g)
+	case "remote_file":
+		why = remoteFile(&st, g)
+	case "directory":
+		why = recursive(&st, g)
+	}
+	if why != "" {
+		return step{}, why
+	}
+	if v, line, ok := g.take("backup"); ok && (v.Kind != ruby.Int || v.Int != 5) {
+		return step{}, fmt.Sprintf("sets backup at line %d to something other than 5, Chef's default, which the converter doesn't convert", line)
+	}
+	what, def := "file", "0644"
+	if kind == "directory" {
+		what, def = "directory", "0755"
+	}
+	if why := modeOf(&st, g, what, def); why != "" {
+		return step{}, why
+	}
+	for _, k := range []string{"owner", "group"} {
+		if v, line, ok := g.take(k); ok {
+			if !plain(v) || v.Str == "" {
+				return step{}, fmt.Sprintf("gives %s something other than a name at line %d", k, line)
+			}
+			st.attrs = append(st.attrs, attr{k: k, v: cty.StringVal(v.Str)})
+		}
+	}
+	return st, ""
+}
+
+var octalMode = regexp.MustCompile(`^0?[0-7]{3}$`)
+
+// modeOf adds the mode g sets, or for none the mode a step sets anyway,
+// def, with a note.
+func modeOf(st *step, g given, what, def string) string {
+	v, line, ok := g.take("mode")
+	switch {
+	case !ok:
+		st.notes = append(st.notes, fmt.Sprintf("Set mode if this %s isn't meant to be %s. The resource sets none, so Chef leaves the mode of one that's already there, and Cinc created a new one %s under the umask 022 it ran with; this step sets %s.", what, def, def, def))
+		// content_wo's own default is 0600.
+		if st.attrs[len(st.attrs)-1].k == "content_wo" {
+			st.attrs = append(st.attrs, attr{k: "mode", v: cty.StringVal(def)})
+		}
+		return ""
+	// Chef takes an Integer as the mode it is, so 0640 is 0640, and a
+	// String as octal, so '640' is 0640 too.
+	case v.Kind == ruby.Int && v.Int >= 0 && v.Int <= 0o777:
+		st.attrs = append(st.attrs, attr{k: "mode", v: cty.StringVal(fmt.Sprintf("%04o", v.Int))})
+	case plain(v) && octalMode.MatchString(v.Str):
+		st.attrs = append(st.attrs, attr{k: "mode", v: cty.StringVal("0" + v.Str[len(v.Str)-3:])})
+	default:
+		return fmt.Sprintf("gives mode something other than three octal digits at line %d, such as '0644' or 0644, which the converter reads", line)
+	}
+	return ""
+}
+
+const notNFC = "text that isn't in Unicode NFC, such as e followed by U+0301, which OpenTofu would write composed, as U+00E9, where Chef writes it as given; compose it and convert again"
+
+func fileContent(st *step, g given) string {
+	sensitive := false
+	if v, line, ok := g.take("sensitive"); ok {
+		if v.Kind != ruby.Bool {
+			return fmt.Sprintf("gives sensitive something other than true or false at line %d", line)
+		}
+		sensitive = v.Bool
+	}
+	v, line, ok := g.take("content")
+	switch {
+	case !ok:
+		return "has no content, which a file step needs, to write the whole file"
+	case !plain(v):
+		return fmt.Sprintf("gives content something other than plain text at line %d", line)
+	case !norm.NFC.IsNormalString(v.Str):
+		return "has content with " + notNFC
+	case sensitive:
+		st.attrs = append(st.attrs, attr{k: "content_wo", v: cty.StringVal(v.Str)})
+		st.notes = append(st.notes, "Chef keeps this content out of its logs, as it's sensitive. The step takes it in content_wo, so it stays out of the plan and state, but it's still written here: move it into an ephemeral variable.")
+	case convert.SecretValue.MatchString(v.Str):
+		return "has content that looks like it holds a secret, such as a private key, and isn't marked sensitive; move the secret out of the recipe"
+	default:
+		st.attrs = append(st.attrs, attr{k: "content", v: cty.StringVal(v.Str)})
+	}
+	return ""
+}
+
+// cookbookFile reads a cookbook_file's source from the files/ of cb, the
+// cookbook it's in, into the files the circuit is written with, and reads
+// it back with file(). Chef copies the bytes as they are, so text file()
+// would change can't go.
+func (c *conv) cookbookFile(st *step, cb, name string, g given) string {
+	if v, line, ok := g.take("cookbook"); ok && (!plain(v) || v.Str != cb) {
+		return fmt.Sprintf("takes its source from another cookbook at line %d, which the converter doesn't convert yet", line)
+	}
+	src := path.Base(name)
+	if v, line, ok := g.take("source"); ok {
+		if !plain(v) {
+			return fmt.Sprintf("gives source something other than one file's name at line %d", line)
+		}
+		src = v.Str
+	}
+	if src == "" || path.IsAbs(src) || path.Clean(src) != src || src == ".." || strings.HasPrefix(src, "../") {
+		return fmt.Sprintf("has the source %s, which isn't a plain path in the cookbook's files/", quote(src))
+	}
+	// Chef picks the source from files/host-NAME/, files/PLATFORM-VERSION/,
+	// files/PLATFORM/ and files/default/, by the host, then files/ itself.
+	// Only one that's the same for every host converts.
+	b := c.books[cb]
+	// A files/ the converter can't list, such as a link out of the
+	// cookbook, has no source the converter finds in it either.
+	ents, _ := c.readDir(b, "files")
+	var found []string
+	for _, e := range ents {
+		if fi, err := b.root.Stat("files/" + e.Name() + "/" + src); err == nil && fi.Mode().IsRegular() {
+			found = append(found, e.Name()+"/"+src)
+		}
+	}
+	if fi, err := b.root.Stat("files/" + src); err == nil && fi.Mode().IsRegular() {
+		found = append(found, src)
+	}
+	switch {
+	case len(found) == 0:
+		return fmt.Sprintf("has the source %s, which isn't a file in the cookbook's files/", quote(src))
+	case len(found) > 1:
+		return fmt.Sprintf("has the source %s in more than one place in files/, %s, where Chef picks one by the host's name and platform; the converter takes one found only in files/default/ or files/", quote(src), quote(strings.Join(found, ", ")))
+	case found[0] != src && found[0] != "default/"+src:
+		return fmt.Sprintf("has the source %s only in files/%s, which Chef uses only on a host whose name or platform matches it", quote(src), quote(found[0]))
+	}
+	data, err := c.readFile(b, "files/"+found[0])
+	switch {
+	case err != nil:
+		return "has a source the converter can't read: " + err.Error()
+	case !utf8.ValidString(data):
+		return fmt.Sprintf("has the source files/%s, which isn't UTF-8 text, the only kind file() reads", quote(found[0]))
+	case !norm.NFC.IsNormalString(data):
+		return fmt.Sprintf("has the source files/%s, with %s", quote(found[0]), notNFC)
+	}
+	out := "files/" + cb + "/" + found[0]
+	st.files = map[string][]byte{out: []byte(data)}
+	st.attrs = append(st.attrs, attr{k: "content", raw: `file("${path.module}/` + quoted(out) + `")`})
+	return ""
+}
+
+func quoted(s string) string {
+	q := string(hclwrite.TokensForValue(cty.StringVal(s)).Bytes())
+	return q[1 : len(q)-1]
+}
+
+var (
+	sha256Hex      = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	shortHex       = regexp.MustCompile(`^[0-9a-fA-F]{1,63}$`)
+	credentialName = regexp.MustCompile(`(?i)^((proxy-)?authorization|cookie)$`)
+)
+
+func remoteFile(st *step, g given) string {
+	v, line, ok := g.take("source")
+	if !ok {
+		return "has no source, which Chef needs"
+	}
+	if !plain(v) {
+		return fmt.Sprintf("gives source something other than one URL at line %d, such as a list to try in turn, and a download step takes one", line)
+	}
+	u, err := url.Parse(v.Str)
+	switch {
+	case convert.SecretValue.MatchString(v.Str), err == nil && u.User != nil:
+		return "has a login in its source URL, and a download step refuses one, since the URL is in the plan and state; give the host a netrc file instead"
+	case err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "":
+		return fmt.Sprintf("has the source %s, where only an http or https URL converts", quote(v.Str))
+	}
+	sum, line, ok := g.take("checksum")
+	switch {
+	case !ok:
+		return "has no checksum, and a download step keeps only a file whose SHA-256 it's given"
+	case plain(sum) && shortHex.MatchString(sum.Str):
+		return fmt.Sprintf("has a checksum shorter than a SHA-256's 64 hex digits at line %d, which Chef refuses as a mismatch even when it's the start of the right one", line)
+	case !plain(sum) || !sha256Hex.MatchString(sum.Str):
+		return fmt.Sprintf("gives checksum something other than a SHA-256's 64 hex digits at line %d", line)
+	}
+	st.attrs = append(st.attrs, attr{k: "url", v: cty.StringVal(v.Str)}, attr{k: "sha256", v: cty.StringVal(strings.ToLower(sum.Str))})
+	h, line, ok := g.take("headers")
+	if !ok {
+		return ""
+	}
+	if h.Kind != ruby.Hash || len(h.Keys) == 0 {
+		return fmt.Sprintf("gives headers something other than a hash of text at line %d", line)
+	}
+	m := map[string]cty.Value{}
+	for i, k := range h.Keys {
+		switch v := h.Items[i]; {
+		case !plain(k) || !plain(v):
+			return fmt.Sprintf("gives headers something other than a hash of text at line %d", line)
+		case credentialName.MatchString(k.Str) || convert.Secretish(k.Str) || convert.SecretValue.MatchString(v.Str):
+			return fmt.Sprintf("sends a header that looks like a credential at line %d; set it in the step's headers_wo, from an ephemeral variable", line)
+		default:
+			m[k.Str] = cty.StringVal(v.Str)
+		}
+	}
+	st.attrs = append(st.attrs, attr{k: "headers", v: cty.MapVal(m)})
+	return ""
+}
+
+func recursive(st *step, g given) string {
+	if v, line, ok := g.take("recursive"); ok {
+		if v.Kind != ruby.Bool {
+			return fmt.Sprintf("gives recursive something other than true or false at line %d", line)
+		}
+		// Cinc created the parents 0755 and root's, as a step's mkdir -p
+		// does, and gave only the directory itself the mode and owner.
+		if v.Bool {
+			return ""
+		}
+	}
+	st.notes = append(st.notes, "Without recursive true, Chef fails when the parent directory is missing; this step creates it, and any missing above it, with mode 0755.")
+	return ""
+}
+
+func linkStep(st step, g given) (step, string) {
+	to, line, ok := g.take("to")
+	switch {
+	case !ok:
+		return step{}, "has no to, the path the link points to, which Chef needs"
+	case !plain(to) || to.Str == "":
+		return step{}, fmt.Sprintf("gives to something other than plain text at line %d", line)
+	}
+	if v, line, ok := g.take("link_type"); ok && (v.Kind != ruby.Symbol || v.Str != "symbolic") {
+		return step{}, fmt.Sprintf("sets link_type at line %d to something other than :symbolic, and a link step makes only symbolic links", line)
+	}
+	st.attrs = append(st.attrs, attr{k: "target", v: cty.StringVal(to.Str)})
+	st.notes = append(st.notes, "Chef replaces a regular file at the path with the link, and this step stops with an error there instead: remove such a file first.")
+	return st, ""
+}

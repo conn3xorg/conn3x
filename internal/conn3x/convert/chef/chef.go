@@ -4,8 +4,8 @@
 // Package chef converts a Chef recipe, and the recipes it includes, into a
 // circuit, without running any Ruby. A file is read with the ruby reader,
 // and a recipe converts only when every call in it, at any depth, is one
-// the converter knows: include_recipe, and the package and service
-// resources with the properties listed in props. Any other call could add,
+// the converter knows: include_recipe, and the resources with the
+// properties listed in props. Any other call could add,
 // drop or change resources as Chef runs it, so the whole file is left for
 // review, never just the call.
 package chef
@@ -33,12 +33,26 @@ import (
 const maxFile = 1 << 20
 
 // props are the resources the converter knows, each with the properties it
-// takes in the resource's block. version is taken only so that a resource
-// setting it goes to review on its own, not with the whole file: it
-// doesn't convert yet.
+// takes in the resource's block. Some, such as version, are taken only so
+// that a resource setting them goes to review on its own, not with the
+// whole file: they don't convert yet.
 var props = map[string]map[string]bool{
-	"package": {"package_name": true, "version": true, "action": true},
-	"service": {"service_name": true, "action": true},
+	"package":       set("package_name", "version", "action"),
+	"service":       set("service_name", "action"),
+	"file":          set("path", "content", "owner", "group", "mode", "sensitive", "backup", "manage_symlink_source", "action"),
+	"cookbook_file": set("path", "source", "cookbook", "owner", "group", "mode", "backup", "manage_symlink_source", "action"),
+	"remote_file": set("path", "source", "checksum", "owner", "group", "mode", "headers", "backup", "manage_symlink_source",
+		"use_conditional_get", "use_etag", "use_last_modified", "remote_user", "remote_password", "remote_domain", "action"),
+	"directory": set("path", "owner", "group", "mode", "recursive", "action"),
+	"link":      set("target_file", "to", "link_type", "owner", "group", "action"),
+}
+
+func set(keys ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, k := range keys {
+		m[k] = true
+	}
+	return m
 }
 
 // metaKeys are the metadata.rb calls that only describe the cookbook.
@@ -535,14 +549,14 @@ func plural(n int, s string) string {
 	return s + "s"
 }
 
-// resource converts s, a package or service the check let through, to a
-// step, or leaves it for review.
+// resource converts s, a resource the check let through, to a step, or
+// leaves it for review.
 func (c *conv) resource(rel string, s ruby.Stmt) {
 	task := s.Name + "[…]"
 	if len(s.Args) == 1 && plain(s.Args[0]) {
 		task = s.Name + "[" + quote(s.Args[0].Str) + "]"
 	}
-	attrs, why := attrsOf(s)
+	st, why := c.stepOf(rel, s)
 	c.body.AppendNewline()
 	if why != "" {
 		c.res.Review = append(c.res.Review, convert.Issue{Task: task, File: rel, Line: s.Line, Reason: why})
@@ -550,74 +564,146 @@ func (c *conv) resource(rel string, s ruby.Stmt) {
 		return
 	}
 	c.res.Converted++
-	if attrs == nil {
+	if st.attrs == nil {
 		convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s, does nothing unless notified, which the converter doesn't convert yet.", rel, s.Line, task))
 		return
 	}
 	convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s", rel, s.Line, task))
+	for _, n := range st.notes {
+		convert.Comment(c.body, "TODO(convert): "+n)
+		c.res.Notes = append(c.res.Notes, convert.Issue{Task: task, File: rel, Line: s.Line, Reason: n})
+	}
+	for p, b := range st.files {
+		if c.res.Files == nil {
+			c.res.Files = map[string][]byte{}
+		}
+		c.res.Files[p] = b
+	}
 	label := convert.Unique(convert.Slug(s.Args[0].Str+"_"+s.Name), c.used)
-	bb := c.body.AppendNewBlock("step", []string{label}).Body().AppendNewBlock(s.Name, nil).Body()
-	for _, a := range attrs {
-		bb.SetAttributeValue(a.k, a.v)
+	bb := c.body.AppendNewBlock("step", []string{label}).Body().AppendNewBlock(st.block, nil).Body()
+	for _, a := range st.attrs {
+		if a.raw != "" {
+			bb.SetAttributeRaw(a.k, ident(a.raw))
+		} else {
+			bb.SetAttributeValue(a.k, a.v)
+		}
 	}
 }
 
 type attr struct {
-	k string
-	v cty.Value
+	k   string
+	v   cty.Value
+	raw string // an expression written as it is, in place of v
 }
 
-// attrsOf is the step block's attributes for s, nil for a resource that
-// does nothing, or why s stays for review.
-func attrsOf(s ruby.Stmt) ([]attr, string) {
+// step is what a resource becomes: a step block, with its attributes, or
+// none for a resource that does nothing; the notes on it; and the files it
+// reads, by their path beside the circuit.
+type step struct {
+	block string
+	attrs []attr
+	notes []string
+	files map[string][]byte
+}
+
+// given are the properties set in a resource's block, the last one set
+// winning, as in Chef, for the step to take from.
+type given struct {
+	v     map[string]ruby.Value
+	line  map[string]int
+	order []string
+}
+
+func (g given) take(k string) (ruby.Value, int, bool) {
+	v, ok := g.v[k]
+	delete(g.v, k)
+	return v, g.line[k], ok
+}
+
+// left is why the resource stays for review when a property it sets
+// wasn't taken.
+func (g given) left() string {
+	for _, k := range g.order {
+		if _, ok := g.v[k]; ok {
+			return fmt.Sprintf("sets %s at line %d, which the converter doesn't convert yet", quote(k), g.line[k])
+		}
+	}
+	return ""
+}
+
+// nameProp is the property a resource's name stands in for, when unset.
+var nameProp = map[string]string{"package": "package_name", "service": "service_name", "link": "target_file"}
+
+// stepOf is the step for s, or why s stays for review.
+func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	if len(s.Args) != 1 {
-		return nil, fmt.Sprintf("names %d resources, where the converter takes one", len(s.Args))
+		return step{}, fmt.Sprintf("names %d resources, where the converter takes one", len(s.Args))
 	}
 	if !plain(s.Args[0]) {
-		return nil, "has a name that isn't plain text, which the converter doesn't convert yet"
+		return step{}, "has a name that isn't plain text, which the converter doesn't convert yet"
 	}
-	name := s.Args[0].Str
+	g := given{v: map[string]ruby.Value{}, line: map[string]int{}}
 	// actions is nil when no action is set, for the resource's default,
 	// and empty for action [], with which Chef does nothing.
 	var actions []string
 	for _, p := range s.Body {
 		if len(p.Args) != 1 {
-			return nil, fmt.Sprintf("gives %s %d values at line %d", p.Name, len(p.Args), p.Line)
+			return step{}, fmt.Sprintf("gives %s %d values at line %d", p.Name, len(p.Args), p.Line)
 		}
 		v := p.Args[0]
-		switch p.Name {
-		case "package_name", "service_name":
-			if !plain(v) {
-				return nil, fmt.Sprintf("gives %s something other than plain text at line %d", p.Name, p.Line)
+		if p.Name != "action" {
+			if _, ok := g.v[p.Name]; !ok {
+				g.order = append(g.order, p.Name)
 			}
-			name = v.Str
-		case "action":
-			actions = []string{}
-			list := []ruby.Value{v}
-			if v.Kind == ruby.Array {
-				list = v.Items
+			g.v[p.Name], g.line[p.Name] = v, p.Line
+			continue
+		}
+		actions = []string{}
+		list := []ruby.Value{v}
+		if v.Kind == ruby.Array {
+			list = v.Items
+		}
+		for _, a := range list {
+			if a.Kind != ruby.Symbol {
+				return step{}, fmt.Sprintf("gives action something other than symbols at line %d", p.Line)
 			}
-			for _, a := range list {
-				if a.Kind != ruby.Symbol {
-					return nil, fmt.Sprintf("gives action something other than symbols at line %d", p.Line)
-				}
-				actions = append(actions, a.Str)
-			}
-		default:
-			return nil, fmt.Sprintf("sets %s at line %d, which the converter doesn't convert yet", quote(p.Name), p.Line)
+			actions = append(actions, a.Str)
 		}
 	}
+	key := nameProp[s.Name]
+	if key == "" {
+		key = "path"
+	}
+	name := s.Args[0].Str
+	if v, line, ok := g.take(key); ok {
+		if !plain(v) {
+			return step{}, fmt.Sprintf("gives %s something other than plain text at line %d", key, line)
+		}
+		name = v.Str
+	}
 	if name == "" || s.Args[0].Str == "" {
-		return nil, "has an empty name"
+		return step{}, "has an empty name"
 	}
 	// The title labels the step, so it mustn't hold a secret either.
 	if convert.SecretValue.MatchString(name) || convert.SecretValue.MatchString(s.Args[0].Str) {
-		return nil, "has a name that looks like it holds a secret, such as a password in a URL; move the secret out of it"
+		return step{}, "has a name that looks like it holds a secret, such as a password in a URL; move the secret out of it"
 	}
-	if s.Name == "package" {
-		return pkg(name, actions)
+	var st step
+	var why string
+	switch s.Name {
+	case "package":
+		st.block = "package"
+		st.attrs, why = pkg(name, actions)
+	case "service":
+		st.block = "service"
+		st.attrs, why = svc(name, actions)
+	default:
+		st, why = c.fileStep(s.Name, name, rel, actions, g)
 	}
-	return svc(name, actions)
+	if why == "" {
+		why = g.left()
+	}
+	return st, why
 }
 
 func pkg(name string, actions []string) ([]attr, string) {
@@ -630,15 +716,15 @@ func pkg(name string, actions []string) ([]attr, string) {
 	if len(actions) != 1 {
 		return nil, fmt.Sprintf("has actions %s, where the converter takes one", syms(actions))
 	}
-	attrs := []attr{{"name", cty.StringVal(name)}}
+	attrs := []attr{{k: "name", v: cty.StringVal(name)}}
 	switch actions[0] {
 	case "nothing":
 		return nil, ""
 	case "install":
 	case "upgrade":
-		attrs = append(attrs, attr{"state", cty.StringVal("latest")})
+		attrs = append(attrs, attr{k: "state", v: cty.StringVal("latest")})
 	case "remove":
-		attrs = append(attrs, attr{"state", cty.StringVal("absent")})
+		attrs = append(attrs, attr{k: "state", v: cty.StringVal("absent")})
 	default:
 		return nil, fmt.Sprintf("has action :%s, which the converter doesn't convert", actions[0])
 	}
@@ -664,19 +750,19 @@ func svc(name string, actions []string) ([]attr, string) {
 			if state != nil {
 				return nil, fmt.Sprintf("has actions %s, which Chef runs one after the other on every converge", syms(actions))
 			}
-			state = &attr{"state", cty.StringVal(map[string]string{"start": "started", "stop": "stopped"}[a])}
+			state = &attr{k: "state", v: cty.StringVal(map[string]string{"start": "started", "stop": "stopped"}[a])}
 		case "enable", "disable":
 			if enabled != nil {
 				return nil, fmt.Sprintf("has actions %s, which Chef runs one after the other on every converge", syms(actions))
 			}
-			enabled = &attr{"enabled", cty.BoolVal(a == "enable")}
+			enabled = &attr{k: "enabled", v: cty.BoolVal(a == "enable")}
 		case "restart", "reload":
 			return nil, fmt.Sprintf("has action :%s, which Chef runs on every converge and a service step never does", a)
 		default:
 			return nil, fmt.Sprintf("has action :%s, which the converter doesn't convert", a)
 		}
 	}
-	attrs := []attr{{"name", cty.StringVal(name)}}
+	attrs := []attr{{k: "name", v: cty.StringVal(name)}}
 	for _, a := range []*attr{state, enabled} {
 		if a != nil {
 			attrs = append(attrs, *a)

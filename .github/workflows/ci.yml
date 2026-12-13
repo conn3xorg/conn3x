@@ -304,7 +304,11 @@ jobs:
   # order.cinc.json is each resource of a run of each fixture recipe, in
   # the order Cinc Client converged it, which TestOrderMatchesCinc holds the
   # converter's step order to; layout.cinc.json is what Cinc runs from the
-  # cookbook layouts TestLayoutMatchesCinc refuses. Both jobs install Cinc, the free build of
+  # cookbook layouts TestLayoutMatchesCinc refuses; written.cinc.json is
+  # what each recipe of the written cookbook left under /srv/conn3x-fixture,
+  # and whether its run failed, for TestWrittenMatchesCinc. Its default
+  # recipe downloads this repository's LICENSE at a fixed commit, so the
+  # jobs need the network. Both jobs install Cinc, the free build of
   # Chef Infra Client, never Progress's binaries, checked against the
   # SHA-256 in cinc.sha256, in images pinned by digest, so a new Cinc is a
   # deliberate bump.
@@ -316,7 +320,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Cinc converges every fixture recipe in the order checked in
+      - name: Cinc converges every fixture recipe as checked in
         working-directory: internal/conn3x/convert/chef/testdata
         run: |
           apt-get update -qq && apt-get install -y -qq curl ca-certificates > /dev/null
@@ -331,6 +335,8 @@ jobs:
           diff -u order.cinc.json /tmp/order.cinc.json
           sh chef.gen.sh layout > /tmp/layout.cinc.json
           diff -u layout.cinc.json /tmp/layout.cinc.json
+          sh chef.gen.sh written > /tmp/written.cinc.json
+          diff -u written.cinc.json /tmp/written.cinc.json
 
   cinc-fixtures-rpm:
     runs-on: ubuntu-24.04
@@ -340,7 +346,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Cinc converges every fixture recipe in the order checked in, on Rocky Linux
+      - name: Cinc converges every fixture recipe as checked in, on Rocky Linux
         working-directory: internal/conn3x/convert/chef/testdata
         run: |
           pkg=cinc-19.4.46-3.el10.x86_64.rpm
@@ -354,6 +360,8 @@ jobs:
           diff -u order.cinc.json /tmp/order.cinc.json
           sh chef.gen.sh layout > /tmp/layout.cinc.json
           diff -u layout.cinc.json /tmp/layout.cinc.json
+          sh chef.gen.sh written > /tmp/written.cinc.json
+          diff -u written.cinc.json /tmp/written.cinc.json
 
   build:
     runs-on: ubuntu-24.04
