@@ -500,6 +500,11 @@ func (c *conv) yumStep(name string, actions []string, g given) (step, string) {
 	case !plain(v) || !strings.HasPrefix(v.Str, "file://"):
 		return step{}, fmt.Sprintf("gives gpgkey something other than one file:// path at line %d", line)
 	}
+	if strings.ContainsAny(strings.TrimPrefix(v.Str, "file://"), "%?#") {
+		// dnf reads gpgkey as a URL, decoding %xx and cutting at ? or #,
+		// so the file it opens isn't the one the converter would find.
+		return step{}, fmt.Sprintf("gives gpgkey a file:// URL with %%, ? or # in it at line %d, which dnf decodes or cuts off, so the file it reads isn't the path as written; spell the path plainly", line)
+	}
 	keyPath, why := cleanPath(ruby.Value{Kind: ruby.String, Str: strings.TrimPrefix(v.Str, "file://")}, "gpgkey", line)
 	switch {
 	case why != "":
@@ -561,7 +566,7 @@ func (c *conv) yumStep(name string, actions []string, g given) (step, string) {
 // pathBy are the resources whose name stands for a path on the host,
 // with the property that sets it instead.
 var pathBy = map[string]string{"file": "path", "cookbook_file": "path", "remote_file": "path", "directory": "path",
-	"link": "target_file", "template": "path"}
+	"link": "target_file", "template": "path", "git": "destination"}
 
 // placedAt is the cookbook and source of the cookbook_file of the run that
 // writes the file at p, from its own cookbook, with action :create and no
@@ -607,8 +612,9 @@ func (c *conv) placedAt(p string) (book, src string, writers int) {
 		// A path the converter can't read as an absolute one might be p.
 		if known && path.IsAbs(dest) && !strings.Contains(dest, `\`) {
 			d := path.Clean(dest)
-			// A link, or a directory deleted, above p moves or removes it too.
-			above := (d == "/" || strings.HasPrefix(p, d+"/")) && (s.Name == "link" || s.Name == "directory" && deletes)
+			// A link, a checkout or a directory deleted above p moves,
+			// replaces or removes it too.
+			above := (d == "/" || strings.HasPrefix(p, d+"/")) && (s.Name == "link" || s.Name == "git" || s.Name == "directory" && deletes)
 			if d != p && !above {
 				continue
 			}
