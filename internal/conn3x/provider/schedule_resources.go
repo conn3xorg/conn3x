@@ -104,7 +104,7 @@ func withSync(v cty.Value, inSync bool) cty.Value {
 	return cty.ObjectVal(vals)
 }
 
-var cronSettings = []string{"schedule", "user", "command"}
+var cronSettings = []string{"schedule", "user", "command", "mode"}
 
 func cronSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
@@ -116,6 +116,7 @@ func cronSchema() providers.Schema {
 			"schedule":  {Type: cty.String, Required: true, Description: "Five cron fields, or a macro such as @daily."},
 			"user":      {Type: cty.String, Optional: true, Description: "User the job runs as. Defaults to root."},
 			"command":   {Type: cty.String, Required: true, Description: "Command to run."},
+			"mode":      {Type: cty.String, Optional: true, Description: "The file's mode: \"0644\" (default), or \"0600\" so only root can read the command."},
 			"on_remove": {Type: cty.String, Optional: true, Computed: true, Description: "\"delete\" (default) removes the job, \"forget\" leaves it."},
 			"in_sync":   {Type: cty.Bool, Computed: true, Description: "Whether the job on the host matches."},
 		},
@@ -128,6 +129,9 @@ func cronFrom(v cty.Value) schedule.Cron {
 		User: stringOr(v.GetAttr("user"), ""), Command: v.GetAttr("command").AsString()}
 }
 
+// cronMode is the job file's mode, 0644 unless the step says 0600.
+func cronMode(v cty.Value) string { return stringOr(v.GetAttr("mode"), "0644") }
+
 func validateCron(cfg cty.Value) tfdiags.Diagnostics {
 	var diags tfdiags.Diagnostics
 	if cfg.IsNull() || !settled(cfg) {
@@ -136,6 +140,9 @@ func validateCron(cfg cty.Value) tfdiags.Diagnostics {
 	diags = diags.Append(validateOnRemove(cfg))
 	if err := cronFrom(cfg).Validate(); err != nil {
 		diags = diags.Append(attrError("schedule", err.Error()))
+	}
+	if m := cfg.GetAttr("mode"); m.IsKnown() && !m.IsNull() && m.AsString() != "0644" && m.AsString() != "0600" {
+		diags = diags.Append(attrError("mode", `mode must be "0644" or "0600"; cron reads its files as root, so a job file needs no other`))
 	}
 	return diags
 }
@@ -155,7 +162,7 @@ func readCron(ctx context.Context, req providers.ReadResourceRequest) providers.
 		if err != nil {
 			return cty.NilVal, err
 		}
-		return withSync(prior, a.Exists && a.Content == want), nil
+		return withSync(prior, a.Exists && a.Content == want && a.Mode == cronMode(prior)), nil
 	})
 }
 
@@ -172,7 +179,7 @@ func applyCron(ctx context.Context, req providers.ApplyResourceChangeRequest) pr
 			} else if res.ExitCode != 0 {
 				return cty.NilVal, fmt.Errorf("cron %s: /etc/cron.d does not exist, so no cron daemon is installed; add a package step for cronie (Red Hat family) or cron (Debian and Ubuntu) before this one", c.Name)
 			}
-			if err := file.Apply(ctx, h, file.Desired{Path: c.Path(), Content: content, Mode: "0644", Owner: "root", Group: "root"}); err != nil {
+			if err := file.Apply(ctx, h, file.Desired{Path: c.Path(), Content: content, Mode: cronMode(planned), Owner: "root", Group: "root"}); err != nil {
 				return cty.NilVal, fmt.Errorf("cron %s: %w", c.Name, err)
 			}
 			return withSync(planned, true), nil

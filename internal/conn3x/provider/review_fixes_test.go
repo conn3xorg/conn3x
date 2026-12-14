@@ -64,6 +64,22 @@ func TestModeMustBeFourDigits(t *testing.T) {
 	}
 }
 
+// A cron job's mode is 0644 or 0600: cron reads its files as root, so
+// anything else is a mistake, caught before connecting.
+func TestCronMode(t *testing.T) {
+	r := resourceTypes["conn3x_cron"]
+	for mode, ok := range map[string]bool{"0644": true, "0600": true, "0640": false, "644": false, "0755": false, "": false} {
+		cfg := objFor(r.schema(), map[string]cty.Value{"name": cty.StringVal("x"), "schedule": cty.StringVal("@daily"), "command": cty.StringVal("true"), "mode": cty.StringVal(mode)})
+		if got := !r.validate(cfg).HasErrors(); got != ok {
+			t.Errorf("mode %q: valid %v, want %v", mode, got, ok)
+		}
+	}
+	cfg := objFor(r.schema(), map[string]cty.Value{"name": cty.StringVal("x"), "schedule": cty.StringVal("@daily"), "command": cty.StringVal("true")})
+	if r.validate(cfg).HasErrors() || cronMode(cfg) != "0644" {
+		t.Errorf("no mode: %v, %s", r.validate(cfg), cronMode(cfg))
+	}
+}
+
 // Resources that grant access or run jobs clean up after themselves, so a
 // rotated key or a renamed job does not leave the old one active.
 func TestAccessAndJobsDeleteOnRemove(t *testing.T) {

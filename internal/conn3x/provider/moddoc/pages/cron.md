@@ -47,11 +47,11 @@ step "stamp" {
 <!-- reference -->
 ## How it works
 
-**The file.** Conn3x writes `/etc/cron.d/<name>`, owned by root with mode `0644`. It sets `SHELL=/bin/sh` and a standard `PATH`, then the job line, which runs as `root` unless you set `user`.
+**The file.** Conn3x writes `/etc/cron.d/<name>`, owned by root with mode `0644`, or `0600` when `mode` says so. A command any local user shouldn't read, such as one with a password in it, belongs in a `0600` file, and cron reads either. It sets `SHELL=/bin/sh` and a standard `PATH`, then the job line, which runs as `root` unless you set `user`.
 
 **Percent signs.** cron turns an unescaped `%` into a newline, so Conn3x escapes every `%` in `command` for you. Write `date +%F`, not `date +\%F`.
 
-**Reading.** Every plan reads the file and compares it with what the step would write. If someone edited or removed it, the plan shows the step out of sync and the next apply writes it again.
+**Reading.** Every plan reads the file and compares it, and its mode, with what the step would write. If someone edited or removed it, the plan shows the step out of sync and the next apply writes it again.
 
 **Validation.** `name` may use only letters, digits, `-` and `_`, since cron ignores files in `/etc/cron.d` with other names. `schedule` must be five fields or one of `@reboot`, `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight` and `@hourly`. `command` must be a single line. Conn3x checks these before connecting to the host.
 

@@ -28,6 +28,9 @@ func TestCronAndTimer(t *testing.T) {
 			if got := h.exec("", "cat", "/etc/cron.d/conn3x-cleanup"); !strings.HasSuffix(got, "15 3 * * * root find /tmp -mtime +7 -delete\n") {
 				t.Fatalf("cron file = %q", got)
 			}
+			if got := strings.TrimSpace(h.exec("", "stat", "-c", "%a", "/etc/cron.d/conn3x-private")); got != "600" {
+				t.Fatalf("mode = \"0600\" wrote a %s file", got)
+			}
 			for _, check := range [][]string{{"is-enabled", "conn3x-report.timer"}, {"is-active", "conn3x-report.timer"}} {
 				if got := strings.TrimSpace(h.exec("", append([]string{"systemctl"}, check...)...)); got != "enabled" && got != "active" {
 					t.Fatalf("systemctl %v = %s", check, got)
@@ -38,6 +41,15 @@ func TestCronAndTimer(t *testing.T) {
 
 			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
 				t.Fatalf("plan after apply:\n%s", out)
+			}
+			// A job file someone made readable again is drift.
+			h.exec("", "chmod", "0644", "/etc/cron.d/conn3x-private")
+			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "will be updated in-place") || !strings.Contains(out, "private") {
+				t.Fatalf("a 0600 job chmodded to 0644 not planned:\n%s", out)
+			}
+			w.mustConn3x("apply", "-auto-approve", "-no-color")
+			if got := strings.TrimSpace(h.exec("", "stat", "-c", "%a", "/etc/cron.d/conn3x-private")); got != "600" {
+				t.Fatalf("apply left a %s file", got)
 			}
 			h.exec("", "systemctl", "stop", "conn3x-report.timer")
 			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, `conn3x_timer.jobs__report["box"] will be updated in-place`) {

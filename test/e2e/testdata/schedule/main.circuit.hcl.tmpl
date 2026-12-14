@@ -22,6 +22,15 @@ circuit "jobs" {
     }
   }
 
+  step "private" {
+    cron {
+      name     = "conn3x-private"
+      schedule = "@daily"
+      command  = "true"
+      mode     = "0600"
+    }
+  }
+
   step "report" {
     timer {
       name        = "conn3x-report"
