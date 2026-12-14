@@ -268,6 +268,7 @@ func TestRemoteFileLogin(t *testing.T) {
 // that resource for review, and the rest converts.
 func TestResourceReview(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
+		{"guard on package", "package 'git' do\n  not_if 'test -x /usr/bin/git'\nend", "has a not_if at line 2, which the converter converts only on execute and bash so far"},
 		{"several names", "package %w(git curl)", "has a name that isn't plain text, which the converter doesn't convert yet"},
 		{"two names", "package 'git', 'curl'", "names 2 resources, where the converter takes one"},
 		{"array name", "package ['git', 'curl']", "has a name that isn't plain text, which the converter doesn't convert yet"},
@@ -367,7 +368,9 @@ func TestRecipeReview(t *testing.T) {
 		{"unknown file property", "file '/etc/sudoers.d/a' do\n  content 'x'\n  verify 'visudo -cf %{path}'\nend", "3: calls verify in a file block, which the converter doesn't know"},
 		{"unknown property", "package 'git' do\n  options '--no-install-recommends'\nend", "2: calls options in a package block, which the converter doesn't know"},
 		{"notifies", "package 'git' do\n  notifies :restart, 'service[x]', :delayed\nend", "2: calls notifies in a package block, which the converter doesn't know"},
-		{"guard", "package 'git' do\n  not_if 'test -x /usr/bin/git'\nend", "2: calls not_if in a package block, which the converter doesn't know"},
+		// A block guard is Ruby, which Chef runs as it converges.
+		{"block guard", "execute 'make' do\n  not_if { ::File.exist?('/x') }\nend", "2: passes not_if a { } block, which is Ruby the converter doesn't run"},
+		{"do block guard", "execute 'make' do\n  only_if do\n    true\n  end\nend", "2: passes only_if a do block, which is Ruby the converter doesn't run"},
 		{"ignore_failure", "service 'x' do\n  ignore_failure true\nend", "2: calls ignore_failure in a service block, which the converter doesn't know"},
 		{"send in block", "package 'git' do\n  send :action, :remove\nend", "2: calls send in a package block, which the converter doesn't know"},
 		{"block in block", "package 'git' do\n  action :install do\n  end\nend", "2: passes action a do block, which is Ruby the converter doesn't run"},

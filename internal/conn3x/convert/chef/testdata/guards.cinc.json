@@ -1,0 +1,6 @@
+{
+  "guards::default": {"ok":true,"log":["g02","g03","g06","g08","g09","g12","g14","g17","g19","g20","g21","g22","g24","g25","g27","g28","g31","g32"]},
+  "guards::flags": {"ok":true,"log":["first","after false","errexit off","nounset off","pipefail off","posix off","xtrace off"]},
+  "guards::shell": {"ok":true,"log":["sh","second"]},
+  "guards::user": {"ok":true,"log":["nobody HOME=/root"]}
+}

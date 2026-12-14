@@ -749,7 +749,7 @@ func TestBrokenGuards(t *testing.T) {
 		`echo 'a'`: true, `echo "a'b"`: true, `echo \'`: true, `test "$(id -u)" = 0`: true, `echo $((1+2))`: true,
 		`a | b && c || d`: true, `sleep 1 &`: true, `echo 'a\'`: true, `echo "a\"b"`: true, "echo `date`": true,
 	} {
-		if shellWhole(g) != want {
+		if convert.ShellWhole(g) != want {
 			t.Errorf("%s: %v", g, !want)
 		}
 	}

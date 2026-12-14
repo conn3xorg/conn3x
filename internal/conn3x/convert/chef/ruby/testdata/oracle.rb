@@ -43,12 +43,19 @@ def val(n)
   case n
   when Prism::StringNode then { s: n.unescaped }
   when Prism::InterpolatedStringNode
-    { i: merge(n.parts.map do |p|
+    parts = merge(n.parts.map do |p|
       next val(p) unless p.is_a?(Prism::EmbeddedStatementsNode)
 
       body = p.statements&.body || []
       body.size == 1 ? val(body[0]) : other('embedded')
-    end) }
+    end)
+    # Prism gives a <<~ heredoc as a piece per line, even with nothing
+    # interpolated; that's one plain string, as the reader has it.
+    if parts.all? { |p| p.key?(:s) } && n.parts.none? { |p| p.is_a?(Prism::EmbeddedStatementsNode) }
+      { s: parts.map { |p| p[:s] }.join }
+    else
+      { i: parts }
+    end
   when Prism::SymbolNode then { sym: n.unescaped }
   when Prism::IntegerNode then { int: n.value.to_s }
   when Prism::TrueNode then { b: true }

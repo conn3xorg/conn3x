@@ -5,7 +5,6 @@ package salt
 
 import (
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -18,19 +17,6 @@ import (
 // Salt 3008.6's salt/states/cmd.py and _run_check in salt/state.py read
 // them. Any other stays for review.
 var cmdArgs = set("cwd", "env", "creates", "unless", "onlyif")
-
-var (
-	shellWord = regexp.MustCompile(`^[A-Za-z0-9_./=:@%+-]+$`)
-	envName   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-)
-
-// shq quotes s for sh when it needs it.
-func shq(s string) string {
-	if shellWord.MatchString(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
 
 // cmdState makes cmd.run a command step and returns its command line.
 // Salt runs the command, and each guard, with sh in cwd, which is root's
@@ -51,7 +37,7 @@ func cmdState(d *decl, s *step, name string) (string, string) {
 		cwd = v
 	}
 	// cmdmod fails the state when cwd isn't a directory.
-	cd := "cd " + shq(cwd) + " || exit; "
+	cd := "cd " + convert.Shq(cwd) + " || exit; "
 	if n := d.get("env"); n != nil {
 		env := map[string]cty.Value{}
 		pairs := []*yaml.Node{n}
@@ -61,7 +47,7 @@ func cmdState(d *decl, s *step, name string) (string, string) {
 		for _, p := range pairs {
 			for i := 0; p.Kind == yaml.MappingNode && i+1 < len(p.Content); i += 2 {
 				v, ok := text1(p.Content[i+1])
-				if !ok || !envName.MatchString(p.Content[i].Value) {
+				if !ok || !convert.EnvName.MatchString(p.Content[i].Value) {
 					return "", "sets env to something other than variable names and text values"
 				}
 				env[p.Content[i].Value] = cty.StringVal(v)
@@ -104,10 +90,10 @@ func cmdState(d *decl, s *step, name string) (string, string) {
 			case k == "creates" && !path.IsAbs(v):
 				return "", "has a creates path that isn't absolute, which Salt tests from the minion's own directory"
 			case k == "creates":
-				parts, created = append(parts, "[ -e "+shq(v)+" ]"), append(created, v)
+				parts, created = append(parts, "[ -e "+convert.Shq(v)+" ]"), append(created, v)
 			case strings.ContainsAny(v, "\n#"):
 				return "", "has an " + k + " command with more than one line or a #, which the converter doesn't join with the other guards yet"
-			case !shellWhole(v):
+			case !convert.ShellWhole(v):
 				// Salt runs it alone and skips or runs on its failure; joined,
 				// it breaks the whole unless, which then always runs the command.
 				return "", "has an " + k + " command that isn't whole shell text, such as an unclosed quote or a trailing backslash, which would break the other guards it's joined with"
@@ -139,44 +125,6 @@ func cmdState(d *decl, s *step, name string) (string, string) {
 		s.notes = append(s.notes, "Where the command ran and creates, unless and onlyif still say to run it, Salt runs it again on the next highstate; Conn3x fails the step.")
 	}
 	return cd + name, ""
-}
-
-// shellWhole says whether s is shell text that stays whole inside ( ... ):
-// quotes, backquotes and parentheses closed, no trailing backslash, and
-// no ;, | or & at the start or a | or && at the end.
-// shortcut: a case pattern's lone ) reads as unclosed and goes to review;
-// use a real sh parser if guards like that turn up.
-func shellWhole(s string) bool {
-	depth := 0
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case quote == '\'':
-			if c == '\'' {
-				quote = 0
-			}
-		case c == '\\':
-			if i == len(s)-1 {
-				return false
-			}
-			i++
-		case quote != 0:
-			if c == quote {
-				quote = 0
-			}
-		case c == '\'' || c == '"' || c == '`':
-			quote = c
-		case c == '(':
-			depth++
-		case c == ')':
-			if depth--; depth < 0 {
-				return false
-			}
-		}
-	}
-	t := strings.TrimSpace(s)
-	return quote == 0 && depth == 0 && strings.IndexAny(t, ";|&") != 0 && !strings.HasSuffix(t, "|") && !strings.HasSuffix(t, "&&")
 }
 
 // cmdSecret is why a cmd.run state with a credential in it stays for

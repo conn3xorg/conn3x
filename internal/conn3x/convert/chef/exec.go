@@ -1,0 +1,295 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package chef
+
+import (
+	"fmt"
+	"maps"
+	"path"
+	"regexp"
+	"strings"
+
+	"github.com/zclconf/go-cty/cty"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/chef/ruby"
+)
+
+// What Cinc 19.4.46 did with the guards cookbook, in
+// testdata/guards.cinc.json, is behind each note and reason here that
+// says what Chef does:
+//
+//   - Any not_if that succeeds, or any only_if that fails, skips the
+//     command, and so does creates, whatever the guards say.
+//   - Chef runs a command, and a guard, in / unless cwd says otherwise.
+//   - An execute's guards inherit its cwd, environment and user, as
+//     guard_interpreter :execute, its default, has them; with :default,
+//     bash's default, they inherit none of them. A guard's own cwd: or
+//     environment: replaces what it would inherit.
+//   - guard_interpreter :bash runs the guard with bash, inheriting them.
+//   - bash runs the code with no -e or other flags set, so it goes on past
+//     a failing line, as bash -c does; execute runs a string with sh -c.
+//   - With user, Chef keeps chef-client's own HOME.
+
+const wo = "; a command step's command, environment and guards are in plans and state, so pass the secret in stdin_wo, from an ephemeral variable, and have the command read it from standard input"
+
+var userName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*\$?$`)
+
+// commandStep converts an execute or bash resource, titled title, with
+// the guards in its block, to a command step. A command step runs its
+// command once, and then only while its guards don't hold, so one with no
+// guard stays for review, as Chef runs it on every converge.
+func commandStep(kind, title string, actions []string, g given, guards []ruby.Stmt) (step, string) {
+	switch {
+	case actions != nil && len(actions) == 0:
+		return step{}, ""
+	case len(actions) > 1:
+		return step{}, fmt.Sprintf("has actions %s, where the converter takes one", syms(actions))
+	case len(actions) == 1 && actions[0] == "nothing":
+		return step{}, ""
+	case len(actions) == 1 && actions[0] != "run":
+		return step{}, fmt.Sprintf("has action :%s, which the converter doesn't convert", actions[0])
+	case title == "":
+		return step{}, "has an empty name"
+	case convert.SecretValue.MatchString(title):
+		return step{}, "has a name that looks like it holds a secret, such as a password in a URL; move the secret out of it"
+	}
+	cmd := title
+	if kind == "execute" {
+		if v, line, ok := g.take("command"); ok {
+			if !plain(v) {
+				return step{}, fmt.Sprintf("gives command something other than plain text at line %d, such as a list of arguments, which Chef runs with no shell", line)
+			}
+			cmd = v.Str
+		}
+	} else {
+		v, line, ok := g.take("code")
+		switch {
+		case !ok:
+			return step{}, "has no code, which Chef needs"
+		case !plain(v):
+			return step{}, fmt.Sprintf("gives code something other than plain text at line %d", line)
+		}
+		cmd = v.Str
+	}
+	switch {
+	case strings.TrimSpace(cmd) == "":
+		return step{}, "has an empty command"
+	case convert.SecretValue.MatchString(cmd):
+		return step{}, "has a command that looks like it holds a secret, such as a password in a URL or an API token" + wo
+	}
+	if kind == "bash" {
+		cmd = "bash -c " + convert.Shq(cmd)
+	}
+	cwd := "/"
+	if v, line, ok := g.take("cwd"); ok {
+		var why string
+		if cwd, why = cleanPath(v, "cwd", line); why != "" {
+			return step{}, why
+		}
+	}
+	user := ""
+	if v, line, ok := g.take("user"); ok {
+		switch {
+		case plain(v) && userName.MatchString(v.Str):
+			user = v.Str
+		case v.Kind == ruby.Int && v.Int >= 0:
+			user = fmt.Sprint(v.Int)
+		default:
+			return step{}, fmt.Sprintf("gives user something other than a user's name or uid at line %d", line)
+		}
+	}
+	env, why := envOf(g, "environment", "sets environment")
+	if why != "" {
+		return step{}, why
+	}
+	if v, line, ok := g.take("returns"); ok && (v.Kind != ruby.Int || v.Int != 0) {
+		return step{}, fmt.Sprintf("sets returns at line %d to something other than 0, and a command step fails on any other exit status", line)
+	}
+	// inherit is whether the guards get the resource's cwd, environment and
+	// user; bash is whether they run with bash.
+	inherit, bash := kind == "execute", false
+	if v, line, ok := g.take("guard_interpreter"); ok {
+		switch {
+		case v.Kind == ruby.Symbol && v.Str == "default":
+			inherit = false
+		case v.Kind == ruby.Symbol && v.Str == "bash":
+			inherit, bash = true, true
+		case v.Kind == ruby.Symbol && v.Str == "execute" && kind == "execute":
+		default:
+			return step{}, fmt.Sprintf("sets guard_interpreter at line %d to something other than :default or :bash", line)
+		}
+	}
+	var creates string
+	if v, line, ok := g.take("creates"); ok {
+		if creates, why = cleanPath(v, "creates", line); why != "" {
+			return step{}, why
+		}
+	}
+	if len(guards) > 0 && inherit && user != "" {
+		return step{}, fmt.Sprintf("runs as %s, and Chef runs its %s at line %d as that user too, where a command step's unless runs as the login", quote(user), guards[0].Name, guards[0].Line)
+	}
+	var notIf, onlyIf []string
+	if creates != "" && len(guards) > 0 {
+		notIf = append(notIf, "( [ -e "+convert.Shq(creates)+" ] )")
+	}
+	for _, gd := range guards {
+		term, why := guardTerm(gd, inherit, bash, cwd, env)
+		if why != "" {
+			return step{}, why
+		}
+		if gd.Name == "not_if" {
+			notIf = append(notIf, term)
+		} else {
+			onlyIf = append(onlyIf, term)
+		}
+	}
+	if creates == "" && len(guards) == 0 {
+		return step{}, "has no not_if, only_if or creates; Chef runs it on every converge, a command step only once"
+	}
+	st := step{block: "command", attrs: []attr{{k: "command", v: cty.StringVal("cd " + convert.Shq(cwd) + " || exit; " + cmd)}}}
+	if len(guards) == 0 {
+		st.attrs = append(st.attrs, attr{k: "creates", v: cty.StringVal(creates)})
+	} else {
+		terms := notIf
+		switch len(onlyIf) {
+		case 0:
+		case 1:
+			terms = append(terms, "! "+onlyIf[0])
+		default:
+			terms = append(terms, "! ( "+strings.Join(onlyIf, " && ")+" )")
+		}
+		st.attrs = append(st.attrs, attr{k: "unless", v: cty.StringVal("cd / || exit; " + strings.Join(terms, " || "))})
+	}
+	if user != "" {
+		st.attrs = append(st.attrs, attr{k: "user", v: cty.StringVal(user)})
+		st.notes = append(st.notes, "Chef runs the command as this user with chef-client's own HOME, as Cinc did with root's; a command step runs it through runuser, which sets the user's own HOME. Set HOME in environment if the command needs chef-client's.")
+	}
+	if len(env) > 0 {
+		m := map[string]cty.Value{}
+		for k, v := range env {
+			m[k] = cty.StringVal(v)
+		}
+		st.attrs = append(st.attrs, attr{k: "environment", v: cty.MapVal(m)})
+	}
+	st.notes = append(st.notes,
+		"Where the command ran and its not_if, only_if or creates still say to run it, Chef runs it again on the next converge; Conn3x fails the step.",
+		"Chef stops the command after 3600 seconds, its default timeout; a command step has no timeout to set.")
+	return st, ""
+}
+
+// guardTerm is a not_if or only_if as a term of the step's unless, which
+// runs in / with the step's environment, as the login.
+func guardTerm(gd ruby.Stmt, inherit, bash bool, cwd string, env map[string]string) (string, string) {
+	k := gd.Name
+	if len(gd.Args) == 0 || len(gd.Args) > 2 || !plain(gd.Args[0]) || len(gd.Args) == 2 && gd.Args[1].Kind != ruby.Hash {
+		return "", fmt.Sprintf("gives %s something other than a command in plain text at line %d", k, gd.Line)
+	}
+	text := gd.Args[0].Str
+	switch {
+	case strings.TrimSpace(text) == "":
+		return "", fmt.Sprintf("has an empty %s command at line %d", k, gd.Line)
+	case convert.SecretValue.MatchString(text):
+		return "", fmt.Sprintf("has %s at line %d that looks like it holds a secret; a command step's guards are in plans and state, and stdin_wo never reaches them, so keep the secret out of them", an(k), gd.Line)
+	case strings.ContainsAny(text, "\n#"):
+		return "", fmt.Sprintf("has %s command at line %d with more than one line or a #, which the converter doesn't join with the other guards yet", an(k), gd.Line)
+	case !convert.ShellWhole(text):
+		// Chef runs it alone; joined, it would break the whole unless.
+		return "", fmt.Sprintf("has %s command at line %d that isn't whole shell text, such as an unclosed quote or a trailing backslash, which would break the other guards it's joined with", an(k), gd.Line)
+	}
+	gcwd, genv := "/", map[string]string(nil)
+	if inherit {
+		gcwd, genv = cwd, env
+	}
+	if len(gd.Args) == 2 {
+		opts := given{v: map[string]ruby.Value{}, line: map[string]int{}}
+		h := gd.Args[1]
+		for i, key := range h.Keys {
+			if key.Kind != ruby.Symbol {
+				return "", fmt.Sprintf("gives %s an option at line %d that isn't a symbol", k, gd.Line)
+			}
+			opts.v[key.Str], opts.line[key.Str] = h.Items[i], gd.Line
+			opts.order = append(opts.order, key.Str)
+		}
+		if _, _, ok := opts.take("user"); ok {
+			return "", fmt.Sprintf("runs its %s at line %d as another user, and a command step's unless runs as the login", k, gd.Line)
+		}
+		if v, line, ok := opts.take("cwd"); ok {
+			var why string
+			if gcwd, why = cleanPath(v, k+"'s cwd", line); why != "" {
+				return "", why
+			}
+		}
+		if _, ok := opts.v["environment"]; ok {
+			var why string
+			if genv, why = envOf(opts, "environment", "gives its "+k+" an environment"); why != "" {
+				return "", why
+			}
+		}
+		for _, o := range opts.order {
+			if _, ok := opts.v[o]; ok {
+				return "", fmt.Sprintf("gives %s the option %s at line %d, which the converter doesn't convert", k, quote(o), gd.Line)
+			}
+		}
+	}
+	if !maps.Equal(genv, env) {
+		return "", fmt.Sprintf("has %s at line %d that Chef runs with an environment other than the resource's, where a command step's unless gets the resource's; give the guard the resource's environment", an(k), gd.Line)
+	}
+	if bash {
+		text = "bash -c " + convert.Shq(text)
+	}
+	if gcwd != "/" {
+		text = "cd " + convert.Shq(gcwd) + " || exit; " + text
+	}
+	return "( " + text + " )", ""
+}
+
+// cleanPath is v, given to prop at line, as an absolute, clean path.
+func cleanPath(v ruby.Value, prop string, line int) (string, string) {
+	switch {
+	case !plain(v) || v.Str == "" || strings.Contains(v.Str, `\`) || !path.IsAbs(v.Str) || path.Clean(v.Str) != v.Str:
+		return "", fmt.Sprintf("gives %s something other than an absolute, clean path at line %d", prop, line)
+	case convert.SecretValue.MatchString(v.Str):
+		return "", fmt.Sprintf("gives %s a path at line %d that looks like it holds a secret, which a command step would put in plans and state", prop, line)
+	}
+	return v.Str, ""
+}
+
+// envOf takes the environment key from g as variable names and plain text,
+// or says why it can't, with what, such as "sets environment", saying
+// where.
+func envOf(g given, key, what string) (map[string]string, string) {
+	v, line, ok := g.take(key)
+	if !ok {
+		return nil, ""
+	}
+	if v.Kind != ruby.Hash {
+		return nil, fmt.Sprintf("%s to something other than a hash of variable names and text at line %d", what, line)
+	}
+	env := map[string]string{}
+	for i, k := range v.Keys {
+		val := v.Items[i]
+		switch {
+		case !plain(k) || !convert.EnvName.MatchString(k.Str) || !plain(val):
+			return nil, fmt.Sprintf("%s to something other than a hash of variable names and text at line %d", what, line)
+		case convert.Secretish(k.Str):
+			return nil, fmt.Sprintf("%s at line %d with %s, a name that looks like a secret's%s", what, line, quote(k.Str), wo)
+		case convert.SecretValue.MatchString(val.Str):
+			return nil, fmt.Sprintf("%s at line %d with %s set to a value that looks like a secret%s", what, line, quote(k.Str), wo)
+		}
+		env[k.Str] = val.Str
+	}
+	if len(env) == 0 {
+		return nil, ""
+	}
+	return env, ""
+}
+
+// an is the guard k with its article.
+func an(k string) string {
+	if k == "only_if" {
+		return "an only_if"
+	}
+	return "a " + k
+}

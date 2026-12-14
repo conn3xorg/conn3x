@@ -257,6 +257,15 @@ func corpus(t testing.TB) []string {
 	for _, src := range fixtures(t) {
 		out = append(out, src)
 	}
+	// The converter's fixture cookbooks, which Cinc runs, too.
+	_ = filepath.WalkDir(filepath.Join("..", "testdata", "cookbooks"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(p, ".rb") {
+			if b, err := os.ReadFile(p); err == nil {
+				out = append(out, string(b))
+			}
+		}
+		return nil
+	})
 	cache, err := exec.Command("go", "env", "GOCACHE").Output()
 	if err != nil {
 		return out

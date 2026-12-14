@@ -45,6 +45,18 @@ var props = map[string]map[string]bool{
 		"use_conditional_get", "use_etag", "use_last_modified", "remote_user", "remote_password", "remote_domain", "action"),
 	"directory": set("path", "owner", "group", "mode", "recursive", "action"),
 	"link":      set("target_file", "to", "link_type", "owner", "group", "action"),
+	"execute": set("command", "creates", "cwd", "environment", "user", "group", "returns", "umask", "live_stream", "timeout",
+		"guard_interpreter", "sensitive", "action"),
+	"bash": set("code", "flags", "interpreter", "creates", "cwd", "environment", "user", "group", "returns", "umask", "live_stream",
+		"timeout", "guard_interpreter", "sensitive", "action"),
+}
+
+func init() {
+	// A guard on any resource leaves just that resource for review, not
+	// the file, unless it's a block.
+	for _, p := range props {
+		p["not_if"], p["only_if"] = true, true
+	}
 }
 
 func set(keys ...string) map[string]bool {
@@ -646,7 +658,13 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	// actions is nil when no action is set, for the resource's default,
 	// and empty for action [], with which Chef does nothing.
 	var actions []string
+	// guards are the not_if and only_if calls, in order: each one counts.
+	var guards []ruby.Stmt
 	for _, p := range s.Body {
+		if p.Name == "not_if" || p.Name == "only_if" {
+			guards = append(guards, p)
+			continue
+		}
 		if len(p.Args) != 1 {
 			return step{}, fmt.Sprintf("gives %s %d values at line %d", p.Name, len(p.Args), p.Line)
 		}
@@ -669,6 +687,17 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 			}
 			actions = append(actions, a.Str)
 		}
+	}
+	if s.Name == "execute" || s.Name == "bash" {
+		st, why := commandStep(s.Name, s.Args[0].Str, actions, g, guards)
+		// A resource that does nothing sets nothing either.
+		if why == "" && st.attrs != nil {
+			why = g.left()
+		}
+		return st, why
+	}
+	if len(guards) > 0 {
+		return step{}, fmt.Sprintf("has %s at line %d, which the converter converts only on execute and bash so far", an(guards[0].Name), guards[0].Line)
 	}
 	key := nameProp[s.Name]
 	if key == "" {

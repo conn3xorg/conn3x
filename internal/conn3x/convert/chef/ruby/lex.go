@@ -5,6 +5,7 @@ package ruby
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -68,10 +69,12 @@ type lexer struct {
 }
 
 type heredoc struct {
-	id     string
-	indent bool // <<- or <<~: the terminator may be indented
-	interp bool // not single-quoted: #{} and \ work in the body
-	line   int
+	id       string
+	indent   bool // <<- or <<~: the terminator may be indented
+	squiggly bool // <<~: the body's indentation is taken off
+	interp   bool // not single-quoted: #{} and \ work in the body
+	line     int
+	x        *tokExtra // the string token's, which the body fills in
 }
 
 // maxTokens bounds the memory a file can make the reader use.
@@ -410,8 +413,10 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 			l.refuseFile(start, "has a regular expression")
 			emit(tBad, "has a regular expression")
 		case c == '<' && l.peek(1) == '<' && l.valueNext(space) && l.heredocStart(closer != ""):
-			// heredocStart queued the body; the rest of the line goes on.
-			emit(tBad, "has a heredoc string")
+			// heredocStart queued the body, which fills in the string at
+			// the line break; the rest of the line goes on.
+			emit(tString, "")
+			l.toks[len(l.toks)-1].x = l.heredoc[len(l.heredoc)-1].x
 		case c == '?' && (len(l.toks) == 0 || space || l.toks[len(l.toks)-1].kind == tPunct) && l.peek(1) != 0 && !rubySpace(l.peek(1)) && l.peek(1) != '\n' && !isIdent(l.peek(2)):
 			// ?a, a character literal; ?\n takes one more.
 			l.pos += 2
@@ -772,14 +777,14 @@ func (l *lexer) regexp() *lexErr {
 // body for the next line break. It says false, reading nothing, for <<
 // that isn't one.
 //
-// The reader skips a body only where it's sure Ruby does the same: <<-
-// or <<~, last on its line but for a comment, outside any #{ }. Any other
-// refuses the file.
+// The reader reads a body only where it's sure Ruby does the same: last
+// on its line but for a comment, outside any #{ }. Any other refuses the
+// file.
 func (l *lexer) heredocStart(inInterp bool) bool {
 	j := l.pos + 2
-	indent := false
+	indent, squiggly := false, false
 	if j < len(l.src) && (l.src[j] == '-' || l.src[j] == '~') {
-		indent = true
+		indent, squiggly = true, l.src[j] == '~'
 		j++
 	}
 	var id string
@@ -813,23 +818,28 @@ func (l *lexer) heredocStart(inInterp bool) bool {
 	}
 	rest = strings.TrimLeft(rest, " \t\r")
 	switch {
-	case !indent:
-		l.refuseFile(l.line, "has a heredoc written "+opener+"; the reader takes <<-"+id+" and <<~"+id)
 	case inInterp:
 		l.refuseFile(l.line, "has a heredoc inside a #{ }")
+	case !heredocID.MatchString(id):
+		l.refuseFile(l.line, "has a heredoc whose name isn't a plain word")
 	case rest != "" && rest[0] != '#':
 		l.refuseFile(l.line, "has code after a heredoc's "+opener+" on its line")
 	}
-	l.heredoc = append(l.heredoc, heredoc{id: id, indent: indent, interp: interp, line: l.line})
+	x := &tokExtra{parts: []strPart{{line: l.line}}}
+	l.heredoc = append(l.heredoc, heredoc{id: id, indent: indent, squiggly: squiggly, interp: interp, line: l.line, x: x})
 	l.pos = j
 	return true
 }
 
-// heredocBodies skips the bodies queued on the line just ended.
+var heredocID = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// heredocBodies reads the bodies queued on the line just ended into their
+// strings.
 func (l *lexer) heredocBodies() *lexErr {
 	for len(l.heredoc) > 0 {
 		h := l.heredoc[0]
 		l.heredoc = l.heredoc[1:]
+		var lines []string
 		for {
 			if l.pos >= len(l.src) {
 				return &lexErr{h.line, fmt.Sprintf("has a heredoc whose %s never comes", h.id)}
@@ -839,23 +849,96 @@ func (l *lexer) heredocBodies() *lexErr {
 			if i >= 0 {
 				end = l.pos + i
 			}
-			line := strings.TrimSuffix(l.src[l.pos:end], "\r")
+			raw := l.src[l.pos:end]
+			line := raw
 			if h.indent {
 				line = strings.TrimLeft(line, " \t\v\f\r")
 			}
-			raw := l.src[l.pos:end]
 			l.pos = end
 			if i >= 0 {
 				l.pos++
 				l.line++
 			}
+			if strings.Contains(raw, "\r") {
+				// Ruby drops the CR of a CR LF in a heredoc, and may take a
+				// line with one as its end; the reader doesn't follow it.
+				l.refuseFile(l.line-1, "has a carriage return in a heredoc")
+			}
 			if line == h.id {
 				break
 			}
-			if h.interp && (strings.Contains(raw, "#{") || strings.HasSuffix(strings.TrimSuffix(raw, "\r"), "\\")) {
-				l.refuseFile(l.line-1, "has a heredoc whose body has a #{ } or ends a line with \\")
+			switch {
+			case h.interp && (strings.Contains(raw, "#{") || strings.Contains(raw, "#@") || strings.Contains(raw, "#$") || strings.HasSuffix(raw, "\\")):
+				l.refuseFile(l.line-1, "has a heredoc whose body interpolates, with #{ }, #@ or #$, or ends a line with \\")
 			}
+			lines = append(lines, raw)
 		}
+		if h.squiggly {
+			lines = l.dedent(lines, h.line)
+		}
+		body := strings.Join(lines, "\n")
+		if len(lines) > 0 {
+			body += "\n"
+		}
+		if h.interp {
+			body = l.unescape(body, h.line)
+		}
+		h.x.parts[0].lit = body
 	}
 	return nil
+}
+
+// dedent takes off a <<~ body's indentation, as Ruby does: the fewest
+// leading spaces of any line with more than spaces on it, and from a line
+// of only spaces, as many of them as there are. Ruby counts a tab to the
+// next multiple of 8 and keeps one it would have to split, which the
+// reader doesn't follow, so a tab or the like in the indentation refuses
+// the file.
+func (l *lexer) dedent(lines []string, line int) []string {
+	indent := -1
+	for _, s := range lines {
+		n := len(s) - len(strings.TrimLeft(s, " "))
+		if n < len(s) && strings.ContainsRune("\t\v\f", rune(s[n])) {
+			l.refuseFile(line, "has a <<~ heredoc indented with a tab or the like")
+			return lines
+		}
+		if n < len(s) && (indent < 0 || n < indent) {
+			indent = n
+		}
+	}
+	out := make([]string, len(lines))
+	for i, s := range lines {
+		out[i] = s[min(max(indent, 0), len(s)-len(strings.TrimLeft(s, " "))):]
+	}
+	return out
+}
+
+// unescape reads the backslash escapes of an interpolating heredoc's
+// body, as double does a double-quoted string's.
+func (l *lexer) unescape(s string, line int) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			continue
+		}
+		e := byte(0)
+		if i+1 < len(s) {
+			e = s[i+1]
+		}
+		if r, ok := escapes[e]; ok {
+			b.WriteString(r)
+		} else if e == '0' && (i+2 >= len(s) || !isDigit(s[i+2])) {
+			b.WriteByte(0)
+		} else {
+			r, _ := utf8.DecodeRuneInString(s[i+1:])
+			l.refuseFile(line, fmt.Sprintf("has the escape \\%c in a heredoc", r))
+			return s
+		}
+		i++
+	}
+	return b.String()
 }

@@ -23,6 +23,15 @@
 # left under /srv/conn3x-fixture, as written.rb writes it. Some of them
 # fail on purpose, to show what Chef refuses. The default recipe
 # downloads this repository's LICENSE at a fixed commit.
+#
+# guards: for each recipe of the guards cookbook, run alone with
+# /srv/conn3x-fixture made afresh, whether the run succeeded and the lines
+# its commands appended to /srv/conn3x-fixture/log: which guard
+# combinations ran, whether bash went on past a failing line and with
+# which flags, which shell ran a plain string command, and who a command
+# with user ran as.
+#
+#   sh chef.gen.sh guards > guards.cinc.json
 set -eu
 cinc=${CINC:-/opt/cinc/bin/cinc-client}
 
@@ -59,8 +68,29 @@ written)
 	rm -rf /srv/conn3x-fixture
 	printf '\n}\n'
 	;;
+guards)
+	printf '{'
+	sep=''
+	for recipe in default flags shell user; do
+		rm -rf /srv/conn3x-fixture
+		# Open to all, for the commands run as nobody.
+		mkdir -m 1777 /srv/conn3x-fixture
+		install -m 0666 /dev/null /srv/conn3x-fixture/log
+		dir=$(mktemp -d)
+		ok=ok
+		CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json \
+			"$cinc" --local-mode --config client.rb --override-runlist "recipe[guards::$recipe]" --log_level error > "$dir/log" 2>&1 || ok=failed
+		printf '%s\n  "guards::%s": %s' "$sep" "$recipe" "$("${cinc%/bin/*}/embedded/bin/ruby" -rjson -e '
+			log = File.exist?(ARGV[1]) ? File.readlines(ARGV[1], chomp: true) : []
+			puts JSON.generate({ "ok" => ARGV[0] == "ok", "log" => log })' "$ok" /srv/conn3x-fixture/log)"
+		sep=','
+		rm -rf "$dir"
+	done
+	rm -rf /srv/conn3x-fixture
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh chef.gen.sh order|layout|written" >&2
+	echo "usage: sh chef.gen.sh order|layout|written|guards" >&2
 	exit 2
 	;;
 esac

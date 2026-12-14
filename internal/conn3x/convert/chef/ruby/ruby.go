@@ -18,7 +18,8 @@
 // local variable (x /y/ divides when x is one, starts a regexp when it's a
 // method), the reader refuses the whole file: a regexp, a % literal other
 // than %w, a character literal, backquotes, an ambiguous operator, a local
-// variable, or a heredoc other than <<-ID or <<~ID ending its line.
+// variable, a heredoc that doesn't end its line, or one whose body
+// interpolates.
 // oracle_test.go holds the reader to Ruby's own parser.
 package ruby
 

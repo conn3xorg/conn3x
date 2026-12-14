@@ -306,7 +306,9 @@ jobs:
   # converter's step order to; layout.cinc.json is what Cinc runs from the
   # cookbook layouts TestLayoutMatchesCinc refuses; written.cinc.json is
   # what each recipe of the written cookbook left under /srv/conn3x-fixture,
-  # and whether its run failed, for TestWrittenMatchesCinc. Its default
+  # and whether its run failed, for TestWrittenMatchesCinc; guards.cinc.json
+  # is which execute and bash resources of the guards cookbook ran and what
+  # their commands logged, for TestGuardsMatchCinc. The written default
   # recipe downloads this repository's LICENSE at a fixed commit, so the
   # jobs need the network. Both jobs install Cinc, the free build of
   # Chef Infra Client, never Progress's binaries, checked against the
@@ -337,6 +339,8 @@ jobs:
           diff -u layout.cinc.json /tmp/layout.cinc.json
           sh chef.gen.sh written > /tmp/written.cinc.json
           diff -u written.cinc.json /tmp/written.cinc.json
+          sh chef.gen.sh guards > /tmp/guards.cinc.json
+          diff -u guards.cinc.json /tmp/guards.cinc.json
 
   cinc-fixtures-rpm:
     runs-on: ubuntu-24.04
@@ -362,6 +366,8 @@ jobs:
           diff -u layout.cinc.json /tmp/layout.cinc.json
           sh chef.gen.sh written > /tmp/written.cinc.json
           diff -u written.cinc.json /tmp/written.cinc.json
+          sh chef.gen.sh guards > /tmp/guards.cinc.json
+          diff -u guards.cinc.json /tmp/guards.cinc.json
 
   build:
     runs-on: ubuntu-24.04
