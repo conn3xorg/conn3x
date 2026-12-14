@@ -328,13 +328,13 @@ func TestResourceReview(t *testing.T) {
 		{"several names", "package %w(git curl)", "has a name that isn't plain text, which the converter doesn't convert yet"},
 		{"two names", "package 'git', 'curl'", "names 2 resources, where the converter takes one"},
 		{"array name", "package ['git', 'curl']", "has a name that isn't plain text, which the converter doesn't convert yet"},
-		{"node read name", "package node['pkg']", "has a name that isn't plain text, which the converter doesn't convert yet"},
-		{"interpolated name", "package \"#{node['pkg']}\"", "has a name that isn't plain text, which the converter doesn't convert yet"},
+		{"node read name", "package node['pkg']", "reads node['pkg'] at line 1, which no attribute file or recipe of the run sets"},
+		{"interpolated name", "package \"#{node['pkg']}\"", "reads node['pkg'] at line 1, which no attribute file or recipe of the run sets"},
 		{"version", "package 'git' do\n  version '2.47'\nend", "sets version at line 2, which the converter doesn't convert yet"},
 		{"purge", "package 'git' do\n  action :purge\nend", "has action :purge, which the converter doesn't convert"},
 		{"two package actions", "package 'git' do\n  action [:install, :upgrade]\nend", "has actions :install, :upgrade, where the converter takes one"},
 		{"action string", "package 'git' do\n  action 'install'\nend", "gives action something other than symbols at line 2"},
-		{"package_name node", "package 'git' do\n  package_name node['p']\nend", "gives package_name something other than plain text at line 2"},
+		{"package_name node", "package 'git' do\n  package_name node['p']\nend", "reads node['p'] at line 2, which no attribute file or recipe of the run sets"},
 		{"package_name two", "package 'git' do\n  package_name 'a', 'b'\nend", "gives package_name 2 values at line 2"},
 		{"restart", "service 'nginx' do\n  action :restart\nend", "has action :restart, which Chef runs on every converge and a service step never does"},
 		{"reload", "service 'nginx' do\n  action [:enable, :reload]\nend", "has action :reload, which Chef runs on every converge and a service step never does"},
@@ -353,9 +353,9 @@ func TestResourceReview(t *testing.T) {
 		{"two file actions", "file '/etc/motd' do\n  action [:create, :delete]\nend", "has actions :create, :delete, where the converter takes one"},
 		{"relative path", "file 'etc/motd' do\n  content 'x'\nend", "has the path etc/motd, which isn't absolute and clean, as a step's path must be"},
 		{"unclean path", "directory '/srv//app'", "has the path /srv//app, which isn't absolute and clean"},
-		{"path node", "file 'motd' do\n  path node['p']\nend", "gives path something other than plain text at line 2"},
+		{"path node", "file 'motd' do\n  path node['p']\nend", "reads node['p'] at line 2, which no attribute file or recipe of the run sets"},
 		{"no content", "file '/etc/motd'", "has no content, which a file step needs, to write the whole file"},
-		{"content node", "file '/etc/motd' do\n  content node['motd']\nend", "gives content something other than plain text at line 2"},
+		{"content node", "file '/etc/motd' do\n  content node['motd']\nend", "reads node['motd'] at line 2, which no attribute file or recipe of the run sets"},
 		{"content not NFC", "file '/etc/motd' do\n  content 'café'\nend", "has content with text that isn't in Unicode NFC"},
 		{"content secret", "file '/etc/app.conf' do\n  content 'url = https://deploy:hunter2@db.example.com/app'\nend", "has content that looks like it holds a secret, such as a private key, and isn't marked sensitive"},
 		{"sensitive text", "file '/etc/motd' do\n  content 'x'\n  sensitive 'yes'\nend", "gives sensitive something other than true or false at line 3"},
@@ -370,7 +370,7 @@ func TestResourceReview(t *testing.T) {
 		{"recursive text", "directory '/srv/app' do\n  recursive 'yes'\nend", "gives recursive something other than true or false at line 2"},
 		{"delete recursive", "directory '/srv/app' do\n  recursive true\n  action :delete\nend", "deletes with recursive at line 2, so Chef deletes everything in the directory"},
 		{"link without to", "link '/usr/local/bin/py'", "has no to, the path the link points to, which Chef needs"},
-		{"link to node", "link '/usr/local/bin/py' do\n  to node['py']\nend", "gives to something other than plain text at line 2"},
+		{"link to node", "link '/usr/local/bin/py' do\n  to node['py']\nend", "reads node['py'] at line 2, which no attribute file or recipe of the run sets"},
 		{"hard link", "link '/usr/local/bin/py' do\n  to '/usr/bin/python3'\n  link_type :hard\nend", "sets link_type at line 3 to something other than :symbolic"},
 		{"link owner", "link '/usr/local/bin/py' do\n  to '/usr/bin/python3'\n  owner 'app'\nend", "sets owner at line 3, which the converter doesn't convert yet"},
 		{"no source", "remote_file '/opt/a.tgz' do\n  checksum 'ab'\nend", "has no source, which Chef needs"},
@@ -431,8 +431,8 @@ func TestRecipeReview(t *testing.T) {
 		{"send in block", "package 'git' do\n  send :action, :remove\nend", "2: calls send in a package block, which the converter doesn't know"},
 		{"block in block", "package 'git' do\n  action :install do\n  end\nend", "2: passes action a do block, which is Ruby the converter doesn't run"},
 		{"if in block", "package 'git' do\n  if platform?('debian')\n    action :remove\n  end\nend", "2: uses Ruby's if"},
-		{"platform branch", "if platform_family?('debian')\n  package 'git'\nend", "1: branches on the platform, which the converter doesn't convert yet"},
-		{"node attribute", "node.default['a'] = 1", "1: sets an attribute, which the converter doesn't convert yet"},
+		{"include in a branch", "if platform_family?('debian')\n  include_recipe 'a::b'\nend", "2: calls include_recipe in an if or case, which the converter doesn't convert yet"},
+		{"attribute without node", "default['a'] = 1", "1: sets an attribute without node., which Chef takes only in an attribute file"},
 		{"include node read", "include_recipe node['x']", "1: calls include_recipe with something other than one recipe's name"},
 		{"include two", "include_recipe 'a', 'a::b'", "1: calls include_recipe with something other than one recipe's name"},
 		{"include relative", "include_recipe '::b'", "1: calls include_recipe with something other than one recipe's name"},
@@ -464,13 +464,13 @@ func TestRecipeReview(t *testing.T) {
 // recipes it includes aren't followed from it.
 func TestRecipeReviewCounts(t *testing.T) {
 	res, err := cookbook(t, map[string]string{
-		"recipes/default.rb": "include_recipe 'a::b'\npackage 'git'\nif platform?('debian')\n  package 'x'\nelse\n  package 'y'\nend\n",
+		"recipes/default.rb": "include_recipe 'a::b'\npackage 'git'\nif platform?('debian')\n  package 'x'\nelse\n  package 'y'\nend\ntemplate '/etc/motd'\n",
 		"recipes/b.rb":       "package 'tree'\n",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Converted != 0 || len(res.Review) != 1 || !strings.HasSuffix(res.Review[0].Reason, "the whole file, with 3 resources, is left for review, and no recipe of the run converts") {
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.HasSuffix(res.Review[0].Reason, "the whole file, with 4 resources, is left for review, and no recipe of the run converts") {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 	// Included from a recipe that would convert, the reviewed recipe is
@@ -594,7 +594,7 @@ func TestConvertErrors(t *testing.T) {
 // attributes.rb at the top, an attribute file in a subdirectory of
 // attributes/, or a recipe in a subdirectory of recipes/. The converter
 // refuses the whole run for each but attributes.rb, which it reads as an
-// attribute file; there, what reads the attribute stays for review.
+// attribute file, so the package it names converts, as Cinc ran it.
 func TestLayoutMatchesCinc(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "layout.cinc.json"))
 	if err != nil {
@@ -606,7 +606,7 @@ func TestLayoutMatchesCinc(t *testing.T) {
 	}
 	for book, want := range map[string]struct{ cinc, file string }{
 		"rootrecipe":    {"package[tree]", "rootrecipe/recipe.rb"},            // not recipes/default.rb's bc
-		"rootattrs":     {"package[file]", "rootattrs/recipes/default.rb"},    // the attributes.rb value
+		"rootattrs":     {"package[file]", ""},                                // the attributes.rb value
 		"nestedattrs":   {"package[jq]", "nestedattrs/attributes/sub/"},       // attributes/sub/pkg.rb's value
 		"nestedrecipes": {"package[diffutils]", "nestedrecipes/recipes/sub/"}, // recipes/sub/default.rb, not recipes/default.rb's tree
 	} {
@@ -616,6 +616,12 @@ func TestLayoutMatchesCinc(t *testing.T) {
 		res, err := Convert(filepath.Join(cookbooks, book), "", []string{cookbooks})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if want.file == "" {
+			if res.Converted != 1 || len(res.Review) != 0 || !strings.Contains(string(res.HCL), `step "file_package"`) {
+				t.Errorf("%s: converted %d, review %+v\n%s", book, res.Converted, res.Review, res.HCL)
+			}
+			continue
 		}
 		if res.Converted != 0 || len(res.Review) == 0 || !slices.ContainsFunc(res.Review, func(i convert.Issue) bool { return i.File == want.file }) {
 			t.Errorf("%s: converted %d, review %+v", book, res.Converted, res.Review)

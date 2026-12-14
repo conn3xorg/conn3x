@@ -1,0 +1,312 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package chef
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
+	"github.com/zclconf/go-cty/cty/function/stdlib"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert/chef/ruby"
+)
+
+// jsonOf is x as encoding/json reads it back, for comparing with a record.
+func jsonOf(x any) any {
+	switch x := x.(type) {
+	case map[string]any:
+		m := map[string]any{}
+		for k, v := range x {
+			m[k] = jsonOf(v)
+		}
+		return m
+	case []any:
+		l := []any{}
+		for _, v := range x {
+			l = append(l, jsonOf(v))
+		}
+		return l
+	case sym:
+		return string(x)
+	case int64:
+		return float64(x)
+	}
+	return x
+}
+
+// fileSteps are the file steps of hcl whose when holds on a host with
+// os_id, as path, content and mode, in order, with mode 0644 where the
+// step sets none, as a file step writes it.
+func fileSteps(t *testing.T, src []byte, osID string) ([][3]any, error) {
+	t.Helper()
+	f, diags := hclsyntax.ParseConfig(src, "main.c3x", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	ctx := &hcl.EvalContext{
+		Variables: map[string]cty.Value{
+			"data": cty.ObjectVal(map[string]cty.Value{"conn3x_host": cty.ObjectVal(map[string]cty.Value{
+				"attrs_facts": cty.MapVal(map[string]cty.Value{"h": cty.ObjectVal(map[string]cty.Value{"os_id": cty.StringVal(osID)})}),
+			})}),
+			"each": cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("h")}),
+		},
+		Functions: map[string]function.Function{"contains": stdlib.ContainsFunc},
+	}
+	var out [][3]any
+	for _, cb := range f.Body.(*hclsyntax.Body).Blocks {
+		if cb.Type != "circuit" {
+			continue
+		}
+		for _, sb := range cb.Body.Blocks {
+			if sb.Type != "step" || len(sb.Body.Blocks) != 1 || sb.Body.Blocks[0].Type != "file" {
+				continue
+			}
+			if w, ok := sb.Body.Attributes["when"]; ok {
+				v, diags := w.Expr.Value(ctx)
+				if diags.HasErrors() {
+					return nil, diags
+				}
+				if v.False() {
+					continue
+				}
+			}
+			row := [3]any{nil, nil, "0644"}
+			for i, k := range []string{"path", "content", "mode"} {
+				if a, ok := sb.Body.Blocks[0].Body.Attributes[k]; ok {
+					v, _ := a.Expr.Value(nil)
+					row[i] = v.AsString()
+				}
+			}
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
+// TestAttributesMatchCinc holds the attributes the converter resolves for
+// the attrs cookbook to the ones Cinc merged, on Debian 13 and Rocky Linux
+// 10, and the file steps whose when holds on each to the file resources
+// Cinc ran there, with what each read from attributes. It settles how
+// arrays merge across levels, and Ohai's platform and platform_family.
+func TestAttributesMatchCinc(t *testing.T) {
+	recs, _ := filepath.Glob(filepath.Join("testdata", "attributes.*.cinc.json"))
+	if len(recs) != 2 {
+		t.Fatalf("want a record for Debian and one for Rocky Linux, got %v", recs)
+	}
+	for _, rec := range recs {
+		b, err := os.ReadFile(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want struct {
+			OSID           string         `json:"os_id"`
+			Platform       string         `json:"platform"`
+			PlatformFamily string         `json:"platform_family"`
+			C3x            map[string]any `json:"c3x"`
+			Files          [][3]any       `json:"files"`
+		}
+		if err := json.Unmarshal(b, &want); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(want.OSID, func(t *testing.T) {
+			if got := [2]string{ohaiFacts["platform"][want.OSID], ohaiFacts["platform_family"][want.OSID]}; got != [2]string{want.Platform, want.PlatformFamily} {
+				t.Errorf("fact table gives %v for %s, Ohai %s and %s", got, want.OSID, want.Platform, want.PlatformFamily)
+			}
+			c, err := convertRun(filepath.Join(cookbooks, "attrs"), "", []string{cookbooks})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(c.res.Review) != 0 {
+				t.Fatalf("%+v", c.res.Review)
+			}
+			got := jsonOf(c.attr.merged()["c3x"]).(map[string]any)
+			// What Ohai gave, the converter never fills in.
+			for _, k := range []string{"plat", "branch"} {
+				if _, ok := got[k]; ok {
+					t.Errorf("c3x.%s is %v, which only Ohai can say", k, got[k])
+				}
+				if _, why := c.read(nodeRead("c3x", k)); !strings.Contains(why, "differs by host") {
+					t.Errorf("c3x.%s: %q", k, why)
+				}
+				delete(want.C3x, k)
+			}
+			if !reflect.DeepEqual(got, want.C3x) {
+				for k := range want.C3x {
+					if !reflect.DeepEqual(got[k], want.C3x[k]) {
+						t.Errorf("c3x.%s: converter %v, Cinc %v", k, got[k], want.C3x[k])
+					}
+				}
+				for k := range got {
+					if _, ok := want.C3x[k]; !ok {
+						t.Errorf("c3x.%s: converter %v, Cinc none", k, got[k])
+					}
+				}
+			}
+			files, err := fileSteps(t, c.res.HCL, want.OSID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprint(files) != fmt.Sprint(want.Files) {
+				t.Errorf("converter's file steps on %s\n%v\nCinc's\n%v", want.OSID, files, want.Files)
+			}
+			// A host the fact table doesn't name fails, rather than run or
+			// skip a step Chef might not.
+			if _, err := fileSteps(t, c.res.HCL, "ubuntu"); err == nil {
+				t.Error("a when on an Ubuntu host evaluated")
+			}
+		})
+	}
+}
+
+func nodeRead(path ...string) ruby.Value {
+	v := ruby.Value{Kind: ruby.NodeRead, Line: 1}
+	for _, k := range path {
+		v.Path = append(v.Path, ruby.Value{Kind: ruby.String, Str: k})
+	}
+	return v
+}
+
+// An attribute that looks like a secret, by its key or its value, is
+// never written: what reads it stays for review, and no reason, note or
+// line of the circuit shows it.
+func TestAttributeSecrets(t *testing.T) {
+	for _, c := range []struct{ name, attrs, recipe, want string }{
+		{"key", "default['db']['password'] = 'hunter2'\n", "file '/a' do\n  content node['db']['password']\nend",
+			"reads node['db']['password'] at line 2, which looks like it holds a secret"},
+		{"value", "default['db']['url'] = 'postgres://app:hunter2@db/app'\n", "file '/a' do\n  content node['db']['url']\nend",
+			"reads node['db']['url'] at line 2, which looks like it holds a secret"},
+		{"in a hash", "default['db'] = { 'host' => 'db', 'password' => 'hunter2' }\n", "execute 'x' do\n  environment node['db']\n  creates '/a'\nend",
+			"reads node['db'] at line 2, which looks like it holds a secret"},
+		{"in text", "default['db']['part'] = 'hunter2'\n", "file '/a' do\n  content \"postgres://app:#{node['db']['part']}@db/app\"\nend",
+			"puts an attribute in text at line 2 that then looks like it holds a secret"},
+		{"copied", "default['db']['password'] = 'hunter2'\ndefault['app']['db'] = node['db']['password']\n", "file '/a' do\n  content node['app']['db']\nend",
+			"reads node['app']['db'] at line 2, which a/attributes/default.rb sets at line 2, where it reads node['db']['password'] at line 2, which looks like it holds a secret"},
+		{"case", "default['db']['password'] = 'hunter2'\n", "case node['db']['password']\nwhen 'hunter2'\n  file '/a' do\n    content 'x'\n  end\nend",
+			"is in a case at line 1 that reads node['db']['password'] at line 1, which looks like it holds a secret"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"attributes/default.rb": c.attrs, "recipes/default.rb": c.recipe + "\npackage 'tree'\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, c.want) || res.Converted != 1 {
+				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+			}
+			if s := fmt.Sprint(res.Review, res.Notes) + string(res.HCL); strings.Contains(s, "hunter2") {
+				t.Errorf("the secret is shown:\n%s", s)
+			}
+		})
+	}
+}
+
+// What the converter can't settle sends what reads it to review: a value
+// Ohai gives, a key no level sets, one set in a platform branch, and a
+// case on any of them.
+func TestAttributeReview(t *testing.T) {
+	for _, c := range []struct{ name, attrs, recipe, want string }{
+		{"ohai", "", "package node['platform']", "reads node['platform'] at line 1, which Ohai sets, and which differs by host"},
+		{"ohai under a cookbook's", "default['hostname'] = 'web'\n", "package node['hostname']", "reads node['hostname'] at line 1, which Ohai sets"},
+		{"unset", "default['a']['b'] = 'x'\n", "package node['a']['c']", "reads node['a']['c'] at line 1, which no attribute file or recipe of the run sets"},
+		{"through text", "default['a'] = 'xyz'\n", "package node['a']['b']", "reads node['a']['b'] at line 1, which no attribute file or recipe of the run sets"},
+		{"dig unset", "", "package node.dig('a', 'b')", "reads node['a']['b'] at line 1, which no attribute file or recipe of the run sets"},
+		{"branch in a file", "if platform?('debian')\n  default['a'] = 'x'\nend\n", "package node['a']",
+			"reads node['a'] at line 1, which a/attributes/default.rb sets at line 2, in an if or case on the platform, which differs by host"},
+		{"branch in the recipe", "default['a'] = 'x'\n", "if platform?('debian')\n  node.default['a'] = 'y'\nend\npackage node['a']",
+			"reads node['a'] at line 4, which a/recipes/default.rb sets at line 2, in an if or case on the platform"},
+		{"under the key read", "default['a'] = { 'b' => 'x' }\ncase node['platform']\nwhen 'debian'\n  default['a']['b'] = 'y'\nend\n", "package node['a']['b']",
+			"reads node['a']['b'] at line 1, which a/attributes/default.rb sets at line 4"},
+		{"over the key read", "default['a']['b'] = 'x'\nif platform?('debian')\n  default['a'] = {}\nend\n", "package node['a']['b']",
+			"reads node['a']['b'] at line 1, which a/attributes/default.rb sets at line 3"},
+		{"list in text", "default['a'] = %w(x y)\n", "package \"#{node['a']}\"", "puts node['a'], a list or hash, in a string at line 1"},
+		{"case on ohai", "", "case node['platform_version']\nwhen '13'\n  package 'x'\nend", "is in a case at line 1 on node['platform_version'], which the converter doesn't map to a host fact"},
+		{"case on unset", "", "case node['a']\nwhen 'x'\n  package 'x'\nend", "is in a case at line 1 that reads node['a'] at line 1, which no attribute file"},
+		{"data bag", "", "package data_bag_item('a', 'b')['c']", "reads a data bag at line 1, which the converter doesn't read yet"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := map[string]string{"recipes/default.rb": c.recipe + "\npackage 'tree'\n"}
+			if c.attrs != "" {
+				files["attributes/default.rb"] = c.attrs
+			}
+			res, err := cookbook(t, files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, c.want) || res.Converted != 1 {
+				t.Fatalf("converted %d, review %+v\n%s", res.Converted, res.Review, res.HCL)
+			}
+		})
+	}
+}
+
+// Attributes settle into literals where Chef reads them, as it compiles
+// the recipe, and a case on one Chef can settle picks its branch.
+func TestAttributeLiterals(t *testing.T) {
+	res, err := cookbook(t, map[string]string{
+		"attributes/default.rb": "default['app']['user'] = 'deploy'\ndefault['app']['mode'] = 0640\ndefault['app']['env'] = { 'A' => '1', :B => 'two' }\ndefault['app']['kind'] = :web\n",
+		"recipes/default.rb": "file '/a' do\n  owner node['app']['user']\n  mode node['app']['mode']\n  content \"#{node['app']['user']} ${x} %{y}\"\nend\n" +
+			"execute 'run' do\n  command 'true'\n  environment node['app']['env']\n  creates '/b'\nend\n" +
+			"case node['app']['kind']\nwhen 'web'\n  package 'text'\nwhen :web\n  package 'symbol'\nelse\n  package 'other'\nend\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcl := string(res.HCL)
+	for _, want := range []string{`owner   = "deploy"`, `mode    = "0640"`, `content = "deploy $${x} %%{y}"`, `A = "1"`, `B = "two"`, `name = "symbol"`} {
+		if !strings.Contains(hcl, want) {
+			t.Errorf("no %s in\n%s", want, hcl)
+		}
+	}
+	if len(res.Review) != 0 || strings.Contains(hcl, `"text"`) || strings.Contains(hcl, `"other"`) || strings.Contains(hcl, "conn3x_host") {
+		t.Errorf("review %+v\n%s", res.Review, hcl)
+	}
+}
+
+// A platform test's names are escaped where they land in HCL, and a
+// handler Chef runs only on some platforms gets the same when; a
+// notification across branches stays for review.
+func TestPlatformWhen(t *testing.T) {
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "if platform?('${x}', 'debian')\n  file '/a' do\n    content 'x'\n    notifies :restart, 'service[web]'\n  end\n  service 'web'\nend\n" +
+		"unless platform_family?('rhel')\n  file '/b' do\n    content 'x'\n    notifies :restart, 'service[web]'\n  end\nend\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcl := string(res.HCL)
+	when := `when = contains(["$${x}", "debian"], { debian = "debian", rocky = "rocky" }[data.conn3x_host.a_facts[each.key].os_id])`
+	if strings.Count(hcl, when) != 2 || !strings.Contains(hcl, `handler "web_restart" {`+"\n    "+when) || !strings.Contains(hcl, `data "conn3x_host" "a_facts" {`) {
+		t.Errorf("%s", hcl)
+	}
+	if len(res.Review) != 1 || res.Review[0].Task != "file[/b]" || !strings.Contains(res.Review[0].Reason, "platform branches") {
+		t.Errorf("%+v", res.Review)
+	}
+}
+
+// Anything in an attribute file beyond setting attributes, in a branch
+// too, leaves the run for review, as does attributes.rb beside
+// attributes/, whose order Chef's docs don't give.
+func TestAttributeFileReview(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"call in a branch": {"attributes/default.rb": "if platform?('debian')\n  system 'id'\nend\n"},
+		"attributes.rb":    {"attributes.rb": "default['a'] = 1\n", "attributes/x.rb": "default['a'] = 2\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files["recipes/default.rb"] = "package node['a']\n"
+			res, err := cookbook(t, files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Converted != 0 || len(res.Review) != 1 || !strings.HasSuffix(res.Review[0].Reason, "so no recipe of the run converts") {
+				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+			}
+		})
+	}
+}

@@ -270,7 +270,7 @@ func TestNotifyReview(t *testing.T) {
 		{"string timer", file("notifies :restart, 'service[nginx]', 'delayed'") + nginx, []string{"1: has notifies at line 3 with something other than an action"}},
 		{"string action", file("notifies 'restart', 'service[nginx]'") + nginx, []string{"1: has notifies at line 3 with something other than an action"}},
 		{"hash target", file("notifies :restart, service: 'nginx'") + nginx, []string{"1: has notifies at line 3 with something other than an action"}},
-		{"node read target", file("notifies :restart, \"service[#{node['s']}]\"") + nginx, []string{"1: has notifies at line 3 with something other than an action"}},
+		{"node read target", file("notifies :restart, \"service[#{node['s']}]\"") + nginx, []string{"1: reads node['s'] at line 3, which no attribute file or recipe of the run sets"}},
 		{"array subscribes", subscriber("subscribes :restart, ['file[/a]', 'file[/b]']"), []string{"1: has subscribes at line 3 with something other than an action"}},
 		{"start", file("notifies :start, 'service[nginx]'") + nginx, []string{"1: has notifies at line 3, and asks service[nginx] for :start, where a handler only restarts or reloads a service, or runs an execute or bash"}},
 		{"package", file("notifies :upgrade, 'package[git]'") + "package 'git'\n", []string{"1: has notifies at line 3, and asks package[git] for :upgrade"}},

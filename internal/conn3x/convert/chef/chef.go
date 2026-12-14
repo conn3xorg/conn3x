@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -113,6 +114,8 @@ type book struct {
 	root    *os.Root
 	deps    []string
 	recipes map[string]bool // the .rb files in recipes/, by name
+	// attrFiles are its attribute files, in the order Chef loads them.
+	attrFiles []item
 }
 
 type conv struct {
@@ -131,17 +134,35 @@ type conv struct {
 	items []item
 	whole []convert.Issue
 	res   convert.Result
+	// attr is the run's attributes so far; facts names the conn3x_host
+	// data source a when reads, which the circuit has when a step it
+	// writes has one.
+	attr      attrs
+	facts     string
+	factsUsed bool
 }
 
+// item is a statement of the run: when is the HCL its platform branches
+// give it, and why is why it stays for review before it's converted.
 type item struct {
-	rel string
-	s   ruby.Stmt
+	rel       string
+	s         ruby.Stmt
+	when, why string
 }
 
 // Convert converts recipe, as COOKBOOK or COOKBOOK::RECIPE, from the
 // cookbook in dir, finding the cookbooks its metadata.rb depends on in the
 // directories of path. An empty recipe is the cookbook's default.
 func Convert(dir, recipe string, path []string) (convert.Result, error) {
+	c, err := convertRun(dir, recipe, path)
+	if err != nil {
+		return convert.Result{}, err
+	}
+	return c.res, nil
+}
+
+// convertRun is Convert, with the run as the converter read it.
+func convertRun(dir, recipe string, path []string) (*conv, error) {
 	c := &conv{path: path, books: map[string]*book{}, seen: map[string]bool{}, used: map[string]int{},
 		res: convert.Result{Unit: "resource", NotesOnce: true}}
 	defer func() {
@@ -151,11 +172,11 @@ func Convert(dir, recipe string, path []string) (convert.Result, error) {
 	}()
 	r, err := os.OpenRoot(dir)
 	if err != nil {
-		return convert.Result{}, err
+		return nil, err
 	}
 	root, err := c.load(r, dir, "")
 	if err != nil {
-		return convert.Result{}, err
+		return nil, err
 	}
 	if recipe == "" {
 		recipe = root.name
@@ -163,9 +184,9 @@ func Convert(dir, recipe string, path []string) (convert.Result, error) {
 	m := recipeName.FindStringSubmatch(recipe)
 	switch {
 	case m == nil:
-		return convert.Result{}, fmt.Errorf("%q isn't a recipe name, such as %s or %s::default", recipe, root.name, root.name)
+		return nil, fmt.Errorf("%q isn't a recipe name, such as %s or %s::default", recipe, root.name, root.name)
 	case m[1] != root.name:
-		return convert.Result{}, fmt.Errorf("%s is in the cookbook %s, but %s is the cookbook %s", recipe, m[1], dir, root.name)
+		return nil, fmt.Errorf("%s is in the cookbook %s, but %s is the cookbook %s", recipe, m[1], dir, root.name)
 	case m[2] == "":
 		m[2] = "default"
 	}
@@ -190,7 +211,9 @@ func Convert(dir, recipe string, path []string) (convert.Result, error) {
 		b.SetAttributeValue("description", cty.StringVal(v.desc))
 		body.AppendNewline()
 	}
-	cb := body.AppendNewBlock("circuit", []string{name}).Body()
+	c.facts = name + "_facts"
+	cf := hclwrite.NewEmptyFile()
+	cb := cf.Body().AppendNewBlock("circuit", []string{name}).Body()
 	cb.SetAttributeRaw("hosts", ident("var."+name+"_hosts"))
 	cb.AppendNewline()
 	ssh := cb.AppendNewBlock("ssh", nil).Body()
@@ -200,7 +223,7 @@ func Convert(dir, recipe string, path []string) (convert.Result, error) {
 	ssh.SetAttributeValue("become", cty.True)
 	c.body = cb
 	if err := c.closure(root); err != nil {
-		return convert.Result{}, err
+		return nil, err
 	}
 	for _, h := range c.heads {
 		cb.AppendNewline()
@@ -209,8 +232,11 @@ func Convert(dir, recipe string, path []string) (convert.Result, error) {
 	// Ruby Chef loads before any recipe could change what every recipe
 	// does, so none converts.
 	if len(c.res.Review) == 0 {
+		if err := c.attributes(root, map[string]bool{}); err != nil {
+			return nil, err
+		}
 		if err := c.recipe(root.name, m[2]); err != nil {
-			return convert.Result{}, err
+			return nil, err
 		}
 	}
 	// Ruby in a recipe runs as Chef compiles the run, and can add, drop or
@@ -224,8 +250,20 @@ func Convert(dir, recipe string, path []string) (convert.Result, error) {
 	if len(c.whole) == 0 {
 		c.run()
 	}
-	c.res.HCL = hclwrite.Format(f.Bytes())
-	return c.res, nil
+	if c.factsUsed {
+		convert.Comment(body, "Each host's facts, for the steps Chef runs on some platforms only. Ohai's platform and")
+		convert.Comment(body, "platform_family are read from os_id, for Debian and Rocky Linux; another fails the plan.")
+		db := body.AppendNewBlock("data", []string{"conn3x_host", c.facts}).Body()
+		db.SetAttributeRaw("for_each", ident("var."+name+"_hosts"))
+		db.AppendNewline()
+		dssh := db.AppendNewBlock("ssh", nil).Body()
+		dssh.SetAttributeRaw("host", ident("each.value"))
+		dssh.SetAttributeRaw("user", ident("var.ssh_user"))
+		dssh.SetAttributeRaw("private_key_file", ident("var.ssh_private_key_file"))
+		body.AppendNewline()
+	}
+	c.res.HCL = hclwrite.Format(append(f.Bytes(), cf.Bytes()...))
+	return c, nil
 }
 
 // load reads the cookbook in r, opened from dir, whose name must be want
@@ -399,6 +437,8 @@ func (c *conv) runFiles(b *book) error {
 	if err != nil {
 		return err
 	}
+	// A directory lists its files in no set order; Chef loads them sorted.
+	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
 	for _, e := range ents {
 		rel := "attributes/" + e.Name()
 		if st, err := b.root.Stat(rel); err == nil && st.IsDir() {
@@ -441,14 +481,62 @@ func (c *conv) attrFile(b *book, rel string) error {
 	why := ""
 	if len(f.Refused) > 0 {
 		why = fmt.Sprintf("line %d %s", f.Refused[0].Line, mask(f.Refused[0].Why))
-	}
-	for _, s := range f.Stmts {
-		if why == "" && s.Kind != ruby.Assign {
-			why = fmt.Sprintf("line %d %s, where the converter takes only attributes being set", s.Line, does(s))
-		}
+	} else if s, ok := notSetting(f.Stmts); !ok {
+		why = fmt.Sprintf("line %d %s, where the converter takes only attributes being set", s.Line, does(s))
 	}
 	if why != "" {
 		c.fileIssue(b.name, b.name+"/"+rel, why+"; Chef loads it into the run before any recipe")
+	}
+	it := item{rel: b.name + "/" + rel, s: ruby.Stmt{Body: f.Stmts}}
+	// Chef loads default.rb first, then the rest in the order of their
+	// names, byte by byte, as readDir gives them. attributes.rb, read
+	// first, is one Cinc loaded alone, never beside attributes/.
+	if len(b.attrFiles) == 1 && b.attrFiles[0].rel == b.name+"/attributes.rb" {
+		c.fileIssue(b.name, b.name+"/attributes.rb", "is loaded with the files in attributes/, in an order the converter doesn't know")
+	}
+	if rel == "attributes/default.rb" {
+		b.attrFiles = append([]item{it}, b.attrFiles...)
+	} else {
+		b.attrFiles = append(b.attrFiles, it)
+	}
+	return nil
+}
+
+// notSetting is the first statement of ss, at any depth of its
+// platform branches, that does something other than set an attribute.
+func notSetting(ss []ruby.Stmt) (ruby.Stmt, bool) {
+	for _, s := range ss {
+		switch s.Kind {
+		case ruby.Assign:
+		case ruby.If:
+			for _, b := range s.Branches {
+				if s, ok := notSetting(b.Body); !ok {
+					return s, false
+				}
+			}
+		default:
+			return s, false
+		}
+	}
+	return ruby.Stmt{}, true
+}
+
+// attributes runs the attribute files of b and the cookbooks it depends
+// on, theirs first, as Chef loads them into the run.
+func (c *conv) attributes(b *book, done map[string]bool) error {
+	if done[b.name] {
+		return nil
+	}
+	done[b.name] = true
+	for _, d := range b.deps {
+		if err := c.attributes(c.books[d], done); err != nil {
+			return err
+		}
+	}
+	for _, f := range b.attrFiles {
+		if err := c.walk(f.rel, f.s.Body, "", ""); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -514,23 +602,7 @@ func (c *conv) recipe(cb, name string) error {
 		c.whole = append(c.whole, convert.Issue{Task: "recipe[" + key + "]", File: rel, Line: line, Reason: why})
 		return nil
 	}
-	for _, s := range f.Stmts {
-		if s.Name != "include_recipe" {
-			c.items = append(c.items, item{rel, s})
-			continue
-		}
-		m := recipeName.FindStringSubmatch(s.Args[0].Str)
-		if m[2] == "" {
-			m[2] = "default"
-		}
-		if c.books[m[1]] == nil {
-			return fmt.Errorf("%s line %d includes %s, but %s isn't the cookbook converted or one it depends on, so Chef can't find it", rel, s.Line, quote(s.Args[0].Str), quote(m[1]))
-		}
-		if err := c.recipe(m[1], m[2]); err != nil {
-			return err
-		}
-	}
-	return nil
+	return c.walk(rel, f.Stmts, "", "")
 }
 
 // check is where and why f goes to review as a whole: a statement the
@@ -540,10 +612,24 @@ func (c *conv) check(f ruby.File) (int, string) {
 		r := f.Refused[0]
 		return r.Line, mask(r.Why)
 	}
-	for _, s := range f.Stmts {
+	return checkStmts(f.Stmts, true)
+}
+
+// checkStmts is check for ss, at the top of the recipe or not.
+func checkStmts(ss []ruby.Stmt, top bool) (int, string) {
+	for _, s := range ss {
 		switch {
-		case s.Kind != ruby.Call:
-			return s.Line, does(s) + ", which the converter doesn't convert yet"
+		case s.Kind == ruby.Assign && !s.Node:
+			return s.Line, "sets an attribute without node., which Chef takes only in an attribute file"
+		case s.Kind == ruby.Assign:
+		case s.Kind == ruby.If:
+			for _, b := range s.Branches {
+				if line, why := checkStmts(b.Body, false); why != "" {
+					return line, why
+				}
+			}
+		case s.Name == "include_recipe" && !top:
+			return s.Line, "calls include_recipe in an if or case, which the converter doesn't convert yet"
 		case s.Name == "include_recipe":
 			if s.Block || len(s.Args) != 1 || !plain(s.Args[0]) || !recipeName.MatchString(s.Args[0].Str) {
 				return s.Line, "calls include_recipe with something other than one recipe's name"
@@ -626,6 +712,7 @@ func (c *conv) write(r *res) {
 		c.res.Files[p] = b
 	}
 	sb := c.body.AppendNewBlock("step", []string{r.label}).Body()
+	c.when(sb, r.when)
 	setAttrs(sb.AppendNewBlock(st.block, nil).Body(), st.attrs)
 	if r.notify != nil {
 		sb.SetAttributeRaw("notify", ident("["+strings.Join(r.notify, ", ")+"]"))
@@ -643,6 +730,14 @@ func (c *conv) notes(r *res, notes []string) {
 	for _, n := range notes {
 		convert.Comment(c.body, "TODO(convert): "+n)
 		c.res.Notes = append(c.res.Notes, convert.Issue{Task: r.task, File: r.rel, Line: r.s.Line, Reason: n})
+	}
+}
+
+// when sets a step's or handler's when, from its platform branches.
+func (c *conv) when(b *hclwrite.Body, when string) {
+	if when != "" {
+		c.factsUsed = true
+		b.SetAttributeRaw("when", ident(when))
 	}
 }
 

@@ -15,3 +15,4 @@ if ENV['CONN3X_CINC_UPDATED']
   report_handlers << Conn3xUpdated.new
   exception_handlers << Conn3xUpdated.new
 end
+report_handlers << Conn3xAttrs.new if ENV['CONN3X_CINC_ATTRS']

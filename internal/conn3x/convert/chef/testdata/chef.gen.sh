@@ -75,6 +75,15 @@
 # as TestConvertChefNotify applies it converted.
 #
 #   sh chef.gen.sh notify > notify.cinc.json
+#
+# attributes: the attrs cookbook's default recipe, which settles how
+# attribute files load, how arrays merge across precedence levels, and
+# Ohai's platform and platform_family, with conn3x_host's os_id: the
+# node's merged c3x attributes, and the path, content and mode each file
+# resource got. Its branches differ by platform, so each image has a
+# record of its own, by os-release ID.
+#
+#   sh chef.gen.sh attributes > attributes.$(. /etc/os-release && echo "$ID").cinc.json
 set -eu
 cinc=${CINC:-/opt/cinc/bin/cinc-client}
 ruby=${cinc%/bin/*}/embedded/bin/ruby
@@ -322,8 +331,19 @@ notify)
 	rm -rf $d /usr/local/sbin/systemctl /etc/systemd/system/c3x-?.service
 	/usr/bin/systemctl daemon-reload
 	;;
+attributes)
+	rm -rf /srv/c3x-attrs
+	dir=$(mktemp -d)
+	CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json CONN3X_CINC_ATTRS=$dir/attrs.json \
+		"$cinc" --local-mode --config client.rb --override-runlist "recipe[attrs]" --log_level error > "$dir/log" 2>&1 ||
+		{ cat "$dir/log" >&2; exit 1; }
+	# conn3x_host's os_id, which the converter's fact table is keyed by.
+	id=$(. /etc/os-release && echo "$ID")
+	"$ruby" -rjson -e 'puts JSON.pretty_generate({ "os_id" => ARGV[1] }.merge(JSON.parse(File.read(ARGV[0]))))' "$dir/attrs.json" "$id"
+	rm -rf "$dir" /srv/c3x-attrs
+	;;
 *)
-	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify" >&2
+	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes" >&2
 	exit 2
 	;;
 esac

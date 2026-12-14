@@ -98,8 +98,10 @@ var refType = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 func (c *conv) run() {
 	rs := make([]*res, len(c.items))
 	for i, it := range c.items {
-		rs[i] = &res{item: it, task: taskOf(it.s)}
-		rs[i].st, rs[i].why = c.stepOf(it.rel, it.s)
+		rs[i] = &res{item: it, task: taskOf(it.s), why: it.why}
+		if it.why == "" {
+			rs[i].st, rs[i].why = c.stepOf(it.rel, it.s)
+		}
 	}
 	ns := c.settle(rs, c.notifs(rs))
 	for _, r := range rs {
@@ -120,7 +122,9 @@ func (c *conv) run() {
 		c.body.AppendNewline()
 		convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s, when notified to :%s", t.rel, t.s.Line, t.task, h.action))
 		c.notes(t, h.st.notes)
-		setAttrs(c.body.AppendNewBlock("handler", []string{h.label}).Body().AppendNewBlock(h.st.block, nil).Body(), h.st.attrs)
+		hb := c.body.AppendNewBlock("handler", []string{h.label}).Body()
+		c.when(hb, t.when)
+		setAttrs(hb.AppendNewBlock(h.st.block, nil).Body(), h.st.attrs)
 	}
 }
 
@@ -246,6 +250,8 @@ func notifWhy(rs []*res, n notif, h *handler) string {
 	switch {
 	case other.why != "":
 		return fmt.Sprintf("%s for the resource at %s line %d, which is left for review", at, other.rel, other.s.Line)
+	case rs[n.to].when != "" && rs[n.to].when != rs[n.from].when:
+		return fmt.Sprintf("%s for the resource at %s line %d, and the handler would run on hosts the platform branches around the two differ on", at, other.rel, other.s.Line)
 	case rs[n.from].st.attrs == nil && n.verb == "notifies":
 		return at + ", and the resource does nothing unless notified, where a handler can't notify another"
 	case rs[n.from].st.attrs == nil:

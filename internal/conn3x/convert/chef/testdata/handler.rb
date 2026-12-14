@@ -24,3 +24,17 @@ class Conn3xUpdated < Chef::Handler
     File.write(ENV.fetch('CONN3X_CINC_UPDATED'), JSON.generate(lines))
   end
 end
+
+# Conn3xAttrs writes, as JSON to the file CONN3X_CINC_ATTRS names, Ohai's
+# platform and platform_family, the node's merged c3x attributes, and the
+# path, content and mode of each file resource of the run, in the order
+# they converged, as the recipe set them.
+class Conn3xAttrs < Chef::Handler
+  def report
+    files = run_status.all_resources.select { |r| r.declared_type == :file }.map { |r| [r.path, r.content, r.mode] }
+    File.write(ENV.fetch('CONN3X_CINC_ATTRS'), JSON.pretty_generate({
+      'platform' => node['platform'], 'platform_family' => node['platform_family'],
+      'c3x' => node['c3x'].to_hash, 'files' => files
+    }))
+  end
+end

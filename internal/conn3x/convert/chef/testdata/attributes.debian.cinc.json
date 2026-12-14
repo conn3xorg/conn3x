@@ -1,0 +1,134 @@
+{
+  "os_id": "debian",
+  "platform": "debian",
+  "platform_family": "debian",
+  "c3x": {
+    "order": "attrs",
+    "dep": "attrsdep",
+    "first": "a.rb",
+    "lexical": "z.rb",
+    "num": 3,
+    "sym": "on",
+    "mode": "0640",
+    "late": "recipe",
+    "kind": "b",
+    "level": "force_override",
+    "lower": "normal",
+    "hash": {
+      "x": 1,
+      "y": 3
+    },
+    "arr_dd": [
+      "c"
+    ],
+    "arr_dfd": [
+      "a",
+      "b",
+      "c"
+    ],
+    "arr_dn": [
+      "c"
+    ],
+    "arr_do": [
+      "c"
+    ],
+    "arr_in": {
+      "l": [
+        "c"
+      ],
+      "m": 1
+    },
+    "arr_same": [
+      "a",
+      "b"
+    ],
+    "arr_dfd_dup": [
+      "a",
+      "b",
+      "c"
+    ],
+    "arr_dfd_in": {
+      "l": [
+        "a",
+        "b"
+      ]
+    },
+    "arr_dfd_hash": [
+      {
+        "k": 1
+      },
+      {
+        "k": 2
+      }
+    ],
+    "arr_single_dup": [
+      "a",
+      "a"
+    ],
+    "mix_dfd": "b",
+    "nil_dfd": null,
+    "plat": "debian",
+    "branch": "debian",
+    "case": "a.rb",
+    "sort": "x.rb",
+    "copy": "force_override",
+    "interp": "v3-on",
+    "recipe": "override",
+    "arr_no": [
+      "c"
+    ],
+    "nil_no": null,
+    "arr_ofo": [
+      "a",
+      "b",
+      "c"
+    ],
+    "arr_ofo_dup": [
+      "a",
+      "b",
+      "c"
+    ]
+  },
+  "files": [
+    [
+      "/srv/c3x-attrs/before",
+      "attribute file",
+      "0644"
+    ],
+    [
+      "/srv/c3x-attrs/after",
+      "recipe",
+      "0644"
+    ],
+    [
+      "/srv/c3x-attrs/order",
+      "attrs attrsdep a.rb z.rb",
+      "0640"
+    ],
+    [
+      "/srv/c3x-attrs/3",
+      "v3-on",
+      "0644"
+    ],
+    [
+      "/srv/c3x-attrs/level",
+      "force_override normal force_override",
+      "0644"
+    ],
+    [
+      "/srv/c3x-attrs/recipe",
+      "override",
+      "0644"
+    ],
+    [
+      "/srv/c3x-attrs/debian",
+      "debian",
+      "0644"
+    ],
+    [
+      "/srv/c3x-attrs/kind_b",
+      "b",
+      "0644"
+    ]
+  ]
+}

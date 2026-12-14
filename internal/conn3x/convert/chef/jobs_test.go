@@ -524,7 +524,7 @@ func TestJobsReview(t *testing.T) {
 		{"cron command line break", "cron_d 'a' do\n  command \"x\\nhunter2\"\nend", "gives command a line break or other control character at line 2"},
 		{"cron command NUL", "cron_d 'a' do\n  command \"x\\0hunter2\"\nend", "gives command a NUL byte at line 2"},
 		{"cron command blank", "cron_d 'a' do\n  command ' '\nend", "gives command no command at line 2"},
-		{"cron command node", "cron_d 'a' do\n  command node['x']\nend", "gives command something other than plain text at line 2"},
+		{"cron command node", "cron_d 'a' do\n  command node['x']\nend", "reads node['x'] at line 2, which no attribute file or recipe of the run sets"},
 		{"cron user", cron("  user 'Bad User'\n"), "gives user something other than a user's name at line 3"},
 		{"cron_d dot", "cron_d 'a.b' do\n  command 'x'\nend", "has the name a.b, with something other than letters, digits, - and _"},
 		{"cron name line break", "cron \"a\\nb\" do\n  command 'x'\nend", "has a name with a line break or other control character"},
