@@ -457,10 +457,14 @@ func does(s ruby.Stmt) string {
 	return "calls " + quote(s.Name)
 }
 
-// quote is a name from the cookbook, fit to show in a reason: masked where
-// it looks like a secret, and cut short.
+// quote is a name from the cookbook, fit to show in a reason: all of it
+// hidden where any of it looks like a secret, since masking only the part
+// that matched would leave the rest, such as a crypt hash's salt and
+// digest, and cut short.
 func quote(s string) string {
-	s = mask(s)
+	if convert.SecretValue.MatchString(s) {
+		return "…"
+	}
 	if utf8.RuneCountInString(s) > 64 {
 		s = string([]rune(s)[:64]) + "…"
 	}
@@ -734,17 +738,19 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	if convert.SecretValue.MatchString(name) || convert.SecretValue.MatchString(s.Args[0].Str) {
 		return step{}, "has a name that looks like it holds a secret, such as a password in a URL; move the secret out of it"
 	}
+	account := ""
 	if s.Name == "user" || s.Name == "group" {
 		// A second resource for one account, by title or by username or
 		// group_name, would make a second step undoing the first.
-		key := s.Name + " " + name
-		if first, ok := c.accounts[key]; ok {
-			return step{}, fmt.Sprintf("is for the same %s as the resource at %s, and two steps for one %s would each undo what the other sets; make them one resource", s.Name, first, s.Name)
+		account = s.Name + " " + name
+		if first, ok := c.accounts[account]; ok {
+			why := fmt.Sprintf("is for the same %s as the resource at %s, and two steps for one %s would each undo what the other sets; make them one resource", s.Name, first, s.Name)
+			if s.Name == "group" && privileged[name] {
+				// Merging by deleting this one could drop what it did.
+				why += ". If either lists no members, Chef also empties this group on every converge, which a group step can't"
+			}
+			return step{}, why
 		}
-		if c.accounts == nil {
-			c.accounts = map[string]string{}
-		}
-		c.accounts[key] = fmt.Sprintf("%s line %d", rel, s.Line)
 	}
 	var st step
 	var why string
@@ -765,6 +771,14 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	// A resource that does nothing sets nothing either.
 	if why == "" && st.attrs != nil {
 		why = g.left()
+	}
+	// Only a resource that makes a step claims its account, so a later
+	// one isn't said to undo a step that was never written.
+	if account != "" && why == "" && st.attrs != nil {
+		if c.accounts == nil {
+			c.accounts = map[string]string{}
+		}
+		c.accounts[account] = fmt.Sprintf("%s line %d", rel, s.Line)
 	}
 	return st, why
 }

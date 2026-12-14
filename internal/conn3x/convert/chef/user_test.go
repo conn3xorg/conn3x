@@ -372,10 +372,10 @@ func TestUserReview(t *testing.T) {
 		{"comment tab", "user 'deploy' do\n  comment \"a\\thunter2\"\nend", "gives comment a colon or a control character, such as a line break, at line 2"},
 		{"uid leading zero", "user 'deploy' do\n  uid '01750'\nend", "gives uid as text with a leading 0 at line 2"},
 		{"gid 0", "user 'deploy' do\n  gid 0\nend", "gives gid a number at line 2, and a user step's group takes the group's name"},
-		{"privileged group", "group 'sudo'", "Chef empties this group's members on every converge, and a group step can't, so anyone already in it would stay"},
-		{"privileged group append false", "group 'wheel' do\n  append false\n  gid 10\nend", "Chef empties this group's members on every converge"},
-		{"privileged systemd-journal", "group 'systemd-journal'", "Chef empties this group's members on every converge"},
-		{"privileged by group_name", "group 'the docker group' do\n  group_name 'docker'\nend", "Chef empties this group's members on every converge"},
+		{"privileged group", "group 'sudo'", "is a group Chef empties of members on every converge, and a group step can't, so anyone already in it would stay"},
+		{"privileged group append false", "group 'wheel' do\n  append false\n  gid 10\nend", "is a group Chef empties of members on every converge"},
+		{"privileged systemd-journal", "group 'systemd-journal'", "is a group Chef empties of members on every converge"},
+		{"privileged by group_name", "group 'the docker group' do\n  group_name 'docker'\nend", "is a group Chef empties of members on every converge"},
 		{"group comment", "group 'devs' do\n  comment 'hunter2'\nend", "sets comment at line 2, which the converter doesn't convert yet"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -415,8 +415,27 @@ func TestUserTwice(t *testing.T) {
 			}
 		})
 	}
+	// A third resource names the first too, and a privileged duplicate
+	// says Chef would empty the group as well.
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "user 'deploy'\nuser 'x' do\n  username 'deploy'\nend\nuser 'deploy' do\n  shell '/bin/sh'\nend\ngroup 'sudo' do\n  append true\nend\ngroup 'sudo'\n"})
+	if err != nil || res.Converted != 2 || len(res.Review) != 3 {
+		t.Fatalf("%v: %+v", err, res)
+	}
+	for _, r := range res.Review[:2] {
+		if !strings.HasPrefix(r.Reason, "is for the same user as the resource at a/recipes/default.rb line 1") {
+			t.Errorf("%+v", r)
+		}
+	}
+	if !strings.Contains(res.Review[2].Reason, "Chef also empties this group") {
+		t.Errorf("privileged duplicate: %+v", res.Review[2])
+	}
+	// One that makes no step claims nothing, so the next one converts.
+	res, err = cookbook(t, map[string]string{"recipes/default.rb": "user 'n1' do\n  action :nothing\nend\nuser 'n1' do\n  shell '/bin/sh'\nend\n"})
+	if err != nil || len(res.Review) > 0 {
+		t.Fatalf("%v: %+v", err, res)
+	}
 	// A user and a group of one name are two accounts.
-	res, err := cookbook(t, map[string]string{"recipes/default.rb": "group 'deploy'\nuser 'deploy' do\n  gid 'deploy'\nend\n"})
+	res, err = cookbook(t, map[string]string{"recipes/default.rb": "group 'deploy'\nuser 'deploy' do\n  gid 'deploy'\nend\n"})
 	if err != nil || res.Converted != 2 || len(res.Review) > 0 {
 		t.Fatalf("%v: %+v", err, res)
 	}
@@ -464,6 +483,35 @@ func TestUserPasswordNotShown(t *testing.T) {
 					t.Errorf("%d lines hold it, review %+v", lines, res.Review)
 				}
 			})
+		}
+	}
+}
+
+// Every privileged group, plain, goes to review, by title or group_name.
+func TestUserPrivilegedAll(t *testing.T) {
+	for name := range privileged {
+		for _, recipe := range []string{"group '" + name + "'", "group 'g' do\n  group_name '" + name + "'\nend"} {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": recipe + "\n"})
+			if err != nil || len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, "is a group Chef empties") {
+				t.Errorf("%s: %v %+v", recipe, err, res.Review)
+			}
+		}
+	}
+}
+
+// A title that looks like a secret is hidden whole, not just the part the
+// pattern matched: a crypt hash's salt and digest stay out too.
+func TestTitleMaskedWhole(t *testing.T) {
+	hash := "$6$hunter2salt$abcdefghijklmnop"
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "user '" + hash + "' do\n  username 'deploy'\nend\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	convert.Report(res, &out, false)
+	for _, where := range []string{fmt.Sprint(res.Review), string(res.HCL), out.String()} {
+		if strings.Contains(where, "hunter2salt") || strings.Contains(where, "abcdefghijklmnop") {
+			t.Errorf("the hash shows: %s", where)
 		}
 	}
 }

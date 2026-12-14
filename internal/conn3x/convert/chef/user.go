@@ -35,7 +35,7 @@ import (
 // privileged are groups that commonly grant root, or a way to it, where
 // members Chef would have taken out mustn't quietly stay.
 var privileged = set("root", "sudo", "wheel", "admin", "adm", "docker", "lxd", "libvirt", "kvm", "disk", "shadow",
-	"systemd-journal", "staff", "operator")
+	"systemd-journal", "staff", "operator", "incus-admin", "libvirtd", "sys", "kmem", "tty", "lpadmin")
 
 // passwdBreaking is whether s holds a colon or a control character, which
 // split or break a line of /etc/passwd.
@@ -270,7 +270,7 @@ func groupStep(name string, actions []string, g given) (step, string) {
 	switch {
 	case appendOnly:
 	case privileged[name]:
-		return step{}, "Chef empties this group's members on every converge, and a group step can't, so anyone already in it would stay"
+		return step{}, "is a group Chef empties of members on every converge, and a group step can't, so anyone already in it would stay"
 	default:
 		st.notes = append(st.notes, "Chef sets the group's members to the resource's list on every converge, and this one lists none, so Chef takes every user out of the group, as Cinc did; this step leaves the members alone, so take out by hand any user who shouldn't be in it. That matters if the group grants privileges, such as through sudoers.")
 	}
