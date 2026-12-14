@@ -52,6 +52,10 @@ func TestSecretish(t *testing.T) {
 		"/etc/ssl/private/key.pem":                                       false,
 		"disk-" + strings.Repeat("a", 40):                                false,
 		"costs $5 a month":                                               false,
+		"Authorization: Bearer hunter2hunter2":                           true,
+		"curl -H 'authorization: bearer eyJhbGciOi.eyJzdWIi.sig'":        true,
+		"Bearer of bad news":                                             false,
+		"the bearer token goes here":                                     false,
 	} {
 		if SecretValue.MatchString(v) != want {
 			t.Errorf("%q: %v", v, !want)

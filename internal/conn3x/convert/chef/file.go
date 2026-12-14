@@ -249,8 +249,12 @@ func remoteFile(st *step, g given) string {
 		return "has a login in its source URL, and a download step refuses one, since the URL is in the plan and state; give the host a netrc file instead"
 	case err != nil:
 		return "has a source that isn't a URL the converter can read"
+	case u.Scheme == "":
+		return "has a source with no scheme, where only an http or https URL converts"
 	case u.Scheme != "http" && u.Scheme != "https" || u.Host == "":
-		return fmt.Sprintf("has the source %s, where only an http or https URL converts", quote(v.Str))
+		// Only the scheme is named: the rest of a URL can hold a secret,
+		// such as a login in its path, that nothing above recognises.
+		return fmt.Sprintf("has a source whose scheme is %s, where only an http or https URL with a host converts", quote(u.Scheme))
 	}
 	sum, line, ok := g.take("checksum")
 	switch {

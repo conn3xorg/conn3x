@@ -89,12 +89,14 @@ func nameWords(k string) []string {
 
 // SecretValue is text that looks like a secret whatever its key is called:
 // a private key in PEM, a URL with a password in it, a crypt(3) hash, or
-// a token in a form a well-known service issues.
+// a token in a form a well-known service issues, or a bearer token, as an
+// Authorization header gives one.
 var SecretValue = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
 	`|(?i:[a-z][a-z0-9+.-]*://[^/?#@\s:]*:[^/?#@\s]+@)` +
 	`|\$(?:1|5|6|2[abxy]|apr1|y|gy|7|argon2(?:id|i|d))\$` +
 	`|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}` +
-	`|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|\bglpat-[A-Za-z0-9_-]{20,}`)
+	`|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|\bglpat-[A-Za-z0-9_-]{20,}` +
+	`|(?i:\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*)`)
 
 // WithoutSecrets copies v with every mapping key that looks like a secret,
 // or holds text that does, left out, and lists their paths in left, keys

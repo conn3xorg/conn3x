@@ -264,6 +264,30 @@ func TestRemoteFileLogin(t *testing.T) {
 	}
 }
 
+// A source with no host, or another scheme, is named by its scheme only:
+// text in its path can look like a login that nothing else recognises.
+func TestRemoteFileHostless(t *testing.T) {
+	for src, want := range map[string]string{
+		`'http:/ /user:SECRET9@host/x'`:  "has a source whose scheme is http,",
+		`'http:/a/user:SECRET11@host/x'`: "has a source whose scheme is http,",
+		`'ftp://h/SECRET12'`:             "has a source whose scheme is ftp,",
+		`'/srv/SECRET13'`:                "has a source with no scheme",
+	} {
+		t.Run(src, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": "remote_file '/opt/a' do\n  source " + src + "\n  checksum '" + strings.Repeat("ab", 32) + "'\nend\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, want) {
+				t.Fatalf("%+v", res.Review)
+			}
+			if strings.Contains(fmt.Sprint(res.Review), "SECRET") || strings.Contains(string(res.HCL), "SECRET") {
+				t.Errorf("the source is shown: %+v\n%s", res.Review, res.HCL)
+			}
+		})
+	}
+}
+
 // Each value of a known resource the converter doesn't convert leaves
 // that resource for review, and the rest converts.
 func TestResourceReview(t *testing.T) {
@@ -323,8 +347,8 @@ func TestResourceReview(t *testing.T) {
 		{"login url.Parse refuses", "remote_file '/opt/a.tgz' do\n  source 'http://deploy:hunter2 x@example.com/a.tgz'\nend", "has a login in its source URL"},
 		{"login without password", "remote_file '/opt/a.tgz' do\n  source 'https://hunter2@example.com/a.tgz'\nend", "has a login in its source URL"},
 		{"unreadable URL", "remote_file '/opt/a.tgz' do\n  source 'http://exa mple.com/a.tgz'\nend", "has a source that isn't a URL the converter can read"},
-		{"ftp", "remote_file '/opt/a.tgz' do\n  source 'ftp://example.com/a.tgz'\nend", "has the source ftp://example.com/a.tgz, where only an http or https URL converts"},
-		{"file URL", "remote_file '/opt/a.tgz' do\n  source 'file:///tmp/a.tgz'\nend", "has the source file:///tmp/a.tgz, where only an http or https URL converts"},
+		{"ftp", "remote_file '/opt/a.tgz' do\n  source 'ftp://example.com/a.tgz'\nend", "has a source whose scheme is ftp, where only an http or https URL with a host converts"},
+		{"file URL", "remote_file '/opt/a.tgz' do\n  source 'file:///tmp/a.tgz'\nend", "has a source whose scheme is file, where only an http or https URL with a host converts"},
 		{"no checksum", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\nend", "has no checksum, and a download step keeps only a file whose SHA-256 it's given"},
 		{"short checksum", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\n  checksum '3f3d9e00'\nend", "has a checksum shorter than a SHA-256's 64 hex digits at line 3, which Chef refuses"},
 		{"md5 checksum", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\n  checksum 'md5:abc'\nend", "gives checksum something other than a SHA-256's 64 hex digits at line 3"},
