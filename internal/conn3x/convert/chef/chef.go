@@ -38,7 +38,7 @@ const maxFile = 1 << 20
 // whole file: they don't convert yet.
 var props = map[string]map[string]bool{
 	"package":       set("package_name", "version", "action"),
-	"service":       set("service_name", "action"),
+	"service":       set("service_name", "supports", "action"),
 	"file":          set("path", "content", "owner", "group", "mode", "sensitive", "backup", "manage_symlink_source", "action"),
 	"cookbook_file": set("path", "source", "cookbook", "owner", "group", "mode", "backup", "manage_symlink_source", "action"),
 	"remote_file": set("path", "source", "checksum", "owner", "group", "mode", "headers", "backup", "manage_symlink_source",
@@ -70,9 +70,10 @@ var props = map[string]map[string]bool{
 
 func init() {
 	// A guard on any resource leaves just that resource for review, not
-	// the file, unless it's a block.
+	// the file, unless it's a block, and so does a notification the
+	// converter can't wire.
 	for _, p := range props {
-		p["not_if"], p["only_if"] = true, true
+		p["not_if"], p["only_if"], p["notifies"], p["subscribes"] = true, true, true, true
 	}
 }
 
@@ -221,9 +222,7 @@ func Convert(dir, recipe string, path []string) (convert.Result, error) {
 		convert.Comment(cb, fmt.Sprintf("TODO(convert): Recipe %s (%s line %d) %s.", strings.TrimSuffix(strings.TrimPrefix(w.Task, "recipe["), "]"), w.File, w.Line, w.Reason))
 	}
 	if len(c.whole) == 0 {
-		for _, it := range c.items {
-			c.resource(it.rel, it.s)
-		}
+		c.run()
 	}
 	c.res.HCL = hclwrite.Format(f.Bytes())
 	return c.res, nil
@@ -586,51 +585,73 @@ func plural(n int, s string) string {
 	return s + "s"
 }
 
-// resource converts s, a resource the check let through, to a step, or
-// leaves it for review.
-func (c *conv) resource(rel string, s ruby.Stmt) {
-	task := s.Name + "[…]"
-	// An execute's title is most often its command, and a command can hold
-	// a secret no pattern spots, such as mysql -p's, so neither execute's
-	// nor bash's is shown: the line says which it is.
-	commandLike := s.Name == "execute" || s.Name == "bash"
-	if len(s.Args) == 1 && plain(s.Args[0]) && !commandLike {
-		task = s.Name + "[" + quote(s.Args[0].Str) + "]"
+// commandLike is whether a resource's title is most often its command,
+// which can hold a secret no pattern spots, such as mysql -p's, so it's
+// never shown: the line says which resource it is.
+func commandLike(kind string) bool { return kind == "execute" || kind == "bash" }
+
+// taskOf is how a reason names s, as Chef does, type[name].
+func taskOf(s ruby.Stmt) string {
+	if len(s.Args) == 1 && plain(s.Args[0]) && !commandLike(s.Name) {
+		return s.Name + "[" + quote(s.Args[0].Str) + "]"
 	}
-	st, why := c.stepOf(rel, s)
+	return s.Name + "[…]"
+}
+
+// write puts r in the circuit: its step, with the handlers it notifies
+// and the flush after it, or a comment saying why it's left for review.
+func (c *conv) write(r *res) {
+	rel, s, st := r.rel, r.s, r.st
 	c.body.AppendNewline()
-	if why != "" {
-		c.res.Review = append(c.res.Review, convert.Issue{Task: task, File: rel, Line: s.Line, Reason: why})
-		convert.Comment(c.body, fmt.Sprintf("TODO(convert): Resource %s (%s line %d) %s.", task, rel, s.Line, why))
+	if r.why != "" {
+		c.res.Review = append(c.res.Review, convert.Issue{Task: r.task, File: rel, Line: s.Line, Reason: r.why})
+		convert.Comment(c.body, fmt.Sprintf("TODO(convert): Resource %s (%s line %d) %s.", r.task, rel, s.Line, r.why))
 		return
 	}
 	c.res.Converted++
 	if st.attrs == nil {
-		convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s, does nothing unless notified, which the converter doesn't convert yet.", rel, s.Line, task))
+		end := "and no resource that converts notifies it."
+		if r.handled {
+			end = "and becomes a handler below."
+		}
+		convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s, does nothing unless notified, %s", rel, s.Line, r.task, end))
 		return
 	}
-	convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s", rel, s.Line, task))
-	for _, n := range st.notes {
-		convert.Comment(c.body, "TODO(convert): "+n)
-		c.res.Notes = append(c.res.Notes, convert.Issue{Task: task, File: rel, Line: s.Line, Reason: n})
-	}
+	convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s", rel, s.Line, r.task))
+	c.notes(r, st.notes)
 	for p, b := range st.files {
 		if c.res.Files == nil {
 			c.res.Files = map[string][]byte{}
 		}
 		c.res.Files[p] = b
 	}
-	name := s.Args[0].Str + "_" + s.Name
-	if commandLike {
-		name = fmt.Sprintf("%s_line_%d", s.Name, s.Line)
+	sb := c.body.AppendNewBlock("step", []string{r.label}).Body()
+	setAttrs(sb.AppendNewBlock(st.block, nil).Body(), st.attrs)
+	if r.notify != nil {
+		sb.SetAttributeRaw("notify", ident("["+strings.Join(r.notify, ", ")+"]"))
 	}
-	label := convert.Unique(convert.Slug(name), c.used)
-	bb := c.body.AppendNewBlock("step", []string{label}).Body().AppendNewBlock(st.block, nil).Body()
-	for _, a := range st.attrs {
+	if r.flush != "" {
+		c.body.AppendNewline()
+		convert.Comment(c.body, "Chef runs the :immediately notifications of the resource above here.")
+		c.body.AppendNewBlock("flush", []string{r.flush})
+	}
+}
+
+// notes writes notes on r, from Chef's resource there, as TODO(convert)
+// lines and in the report.
+func (c *conv) notes(r *res, notes []string) {
+	for _, n := range notes {
+		convert.Comment(c.body, "TODO(convert): "+n)
+		c.res.Notes = append(c.res.Notes, convert.Issue{Task: r.task, File: r.rel, Line: r.s.Line, Reason: n})
+	}
+}
+
+func setAttrs(b *hclwrite.Body, attrs []attr) {
+	for _, a := range attrs {
 		if a.raw != "" {
-			bb.SetAttributeRaw(a.k, ident(a.raw))
+			b.SetAttributeRaw(a.k, ident(a.raw))
 		} else {
-			bb.SetAttributeValue(a.k, a.v)
+			b.SetAttributeValue(a.k, a.v)
 		}
 	}
 }
@@ -646,6 +667,7 @@ type attr struct {
 // reads, by their path beside the circuit.
 type step struct {
 	block string
+	name  string // a service's unit, for its handlers
 	attrs []attr
 	notes []string
 	files map[string][]byte
@@ -686,27 +708,24 @@ var nameProp = map[string]string{"package": "package_name", "service": "service_
 // where a second step for the same one would undo the first.
 var claimBy = map[string]string{"cron": "name", "repository": "name", "git": "dest"}
 
-// stepOf is the step for s, or why s stays for review.
-func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
-	if len(s.Args) != 1 {
-		return step{}, fmt.Sprintf("names %d resources, where the converter takes one", len(s.Args))
-	}
-	if !plain(s.Args[0]) {
-		return step{}, "has a name that isn't plain text, which the converter doesn't convert yet"
-	}
+// parse reads the block of s: the properties it sets; its actions, nil
+// when none is set, for the resource's default, and empty for action [],
+// with which Chef does nothing; and its not_if and only_if calls, in
+// order, as each one counts. Notifications are wired apart.
+func parse(s ruby.Stmt) (given, []string, []ruby.Stmt, string) {
 	g := given{v: map[string]ruby.Value{}, line: map[string]int{}}
-	// actions is nil when no action is set, for the resource's default,
-	// and empty for action [], with which Chef does nothing.
 	var actions []string
-	// guards are the not_if and only_if calls, in order: each one counts.
 	var guards []ruby.Stmt
 	for _, p := range s.Body {
-		if p.Name == "not_if" || p.Name == "only_if" {
+		switch p.Name {
+		case "not_if", "only_if":
 			guards = append(guards, p)
+			continue
+		case "notifies", "subscribes":
 			continue
 		}
 		if len(p.Args) != 1 {
-			return step{}, fmt.Sprintf("gives %s %d values at line %d", p.Name, len(p.Args), p.Line)
+			return g, nil, nil, fmt.Sprintf("gives %s %d values at line %d", p.Name, len(p.Args), p.Line)
 		}
 		v := p.Args[0]
 		if p.Name != "action" {
@@ -723,13 +742,28 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 		}
 		for _, a := range list {
 			if a.Kind != ruby.Symbol {
-				return step{}, fmt.Sprintf("gives action something other than symbols at line %d", p.Line)
+				return g, nil, nil, fmt.Sprintf("gives action something other than symbols at line %d", p.Line)
 			}
 			actions = append(actions, a.Str)
 		}
 	}
+	return g, actions, guards, ""
+}
+
+// stepOf is the step for s, or why s stays for review.
+func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
+	if len(s.Args) != 1 {
+		return step{}, fmt.Sprintf("names %d resources, where the converter takes one", len(s.Args))
+	}
+	if !plain(s.Args[0]) {
+		return step{}, "has a name that isn't plain text, which the converter doesn't convert yet"
+	}
+	g, actions, guards, why := parse(s)
+	if why != "" {
+		return step{}, why
+	}
 	if s.Name == "execute" || s.Name == "bash" {
-		st, why := commandStep(s.Name, s.Args[0].Str, actions, g, guards)
+		st, why := commandStep(s.Name, s.Args[0].Str, actions, g, guards, false)
 		// A resource that does nothing sets nothing either.
 		if (why == "" || why == onlyIfOnly) && st.attrs != nil {
 			if left := g.left(); left != "" {
@@ -774,14 +808,15 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 		}
 	}
 	var st step
-	var why string
 	switch s.Name {
 	case "package":
 		st.block = "package"
 		st.attrs, why = pkg(name, actions)
 	case "service":
-		st.block = "service"
-		st.attrs, why = svc(name, actions)
+		st.block, st.name = "service", name
+		if why = supports(g); why == "" {
+			st.attrs, why = svc(name, actions)
+		}
 	case "user":
 		st, why = userStep(name, actions, g)
 	case "group":
@@ -898,6 +933,24 @@ func svc(name string, actions []string) ([]attr, string) {
 		}
 	}
 	return attrs, ""
+}
+
+// supports takes a service's supports, which Chef's systemd provider
+// doesn't read for a restart or a reload, as Cinc showed in
+// testdata/notify.cinc.json, or says why it can't.
+func supports(g given) string {
+	v, line, ok := g.take("supports")
+	if !ok {
+		return ""
+	}
+	ok = v.Kind == ruby.Hash && len(v.Keys) > 0
+	for i, k := range v.Keys {
+		ok = ok && k.Kind == ruby.Symbol && (k.Str == "restart" || k.Str == "reload") && v.Items[i].Kind == ruby.Bool
+	}
+	if !ok {
+		return fmt.Sprintf("gives supports something other than restart: or reload: true or false at line %d", line)
+	}
+	return ""
 }
 
 func syms(ss []string) string {

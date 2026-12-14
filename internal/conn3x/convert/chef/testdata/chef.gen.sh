@@ -63,6 +63,18 @@
 #   sh chef.gen.sh apt > apt.cinc.json
 #   sh chef.gen.sh yum > yum.cinc.json
 #   sh chef.gen.sh checkout > checkout.cinc.json
+#
+# notify (on a host systemd runs, Rocky Linux 10 in CI): for each recipe
+# of the notify cookbook, run alone with /srv/c3x-notify made afresh,
+# whether the run succeeded, what logging systemd units and commands
+# logged, and the lines of the resources that changed: which settles
+# whether Chef runs a delayed notification queued twice once, in which
+# order, after a failed resource, and what the systemd provider runs for
+# :restart and :reload, with supports and without. Then the default
+# recipe, applied seven times with the host changed before each apply,
+# as TestConvertChefNotify applies it converted.
+#
+#   sh chef.gen.sh notify > notify.cinc.json
 set -eu
 cinc=${CINC:-/opt/cinc/bin/cinc-client}
 ruby=${cinc%/bin/*}/embedded/bin/ruby
@@ -237,8 +249,81 @@ checkout)
 	rm -rf /srv/c3x /srv/conn3x-git
 	printf '\n}\n'
 	;;
+notify)
+	d=/srv/c3x-notify
+	# Each unit logs its starts, stops and reloads, but c3x-e, which can't
+	# reload; systemctl, found first in PATH, logs what Chef asks of it.
+	for n in c3x-a c3x-b c3x-c c3x-d c3x-e; do
+		{
+			echo '[Service]'
+			echo "ExecStartPre=/bin/sh -c 'echo \"%N start\" >> $d/log'"
+			echo 'ExecStart=/bin/sleep infinity'
+			echo "ExecStopPost=/bin/sh -c 'echo \"%N stop\" >> $d/log'"
+			[ $n = c3x-e ] || echo "ExecReload=/bin/sh -c 'echo \"%N reload\" >> $d/log'"
+		} > /etc/systemd/system/$n.service
+	done
+	printf '#!/bin/sh\necho "systemctl $*" >> %s/systemctl\nexec /usr/bin/systemctl "$@"\n' $d > /usr/local/sbin/systemctl
+	chmod 755 /usr/local/sbin/systemctl
+	/usr/bin/systemctl daemon-reload
+	fresh() {
+		/usr/bin/systemctl stop c3x-a c3x-b c3x-c c3x-d c3x-e
+		rm -rf $d
+		mkdir -p $d
+	}
+	# record converges recipe[notify::$1] and prints whether it succeeded,
+	# what the units and commands logged, the lines of the resources that
+	# changed, and, with $2, what systemctl was asked.
+	record() {
+		: > $d/log
+		: > $d/systemctl
+		dir=$(mktemp -d)
+		ok=ok
+		CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json CONN3X_CINC_UPDATED=$dir/updated.json \
+			"$cinc" --local-mode --config client.rb --override-runlist "recipe[notify::$1]" --log_level error > "$dir/log" 2>&1 || ok=failed
+		"$ruby" -rjson -e '
+			out = { "ok" => ARGV[0] == "ok", "log" => File.readlines(ARGV[1], chomp: true),
+				"updated" => JSON.parse(File.read(ARGV[2])) }
+			out["systemctl"] = File.readlines(ARGV[3], chomp: true) if ARGV[4] == "systemctl"
+			print JSON.generate(out)' "$ok" $d/log "$dir/updated.json" $d/systemctl "${2:-}"
+		rm -rf "$dir"
+	}
+	printf '{'
+	for recipe in dedup order fail immediate queued subscribes; do
+		fresh
+		[ $recipe = order ] && printf '1\n' > $d/one
+		printf '\n  "notify::%s": %s,' $recipe "$(record $recipe)"
+	done
+	fresh
+	/usr/bin/systemctl start c3x-a c3x-b c3x-c
+	printf '\n  "notify::systemd": %s,' "$(record systemd systemctl)"
+	fresh
+	/usr/bin/systemctl start c3x-e
+	printf '\n  "notify::noreload": %s,' "$(record noreload systemctl)"
+	# The default recipe, applied over and over, with the host changed
+	# before each apply as TestConvertChefNotify changes it.
+	fresh
+	printf '\n  "notify::default": ['
+	sep=''
+	while read -r name change; do
+		(cd $d && eval "$change")
+		printf '%s\n    {"name": "%s", "run": %s}' "$sep" "$name" "$(record default)"
+		sep=','
+	done <<- 'EOF'
+		first true
+		again true
+		drift for f in a.conf b.conf c.conf; do echo drifted > $f; done
+		immediate echo drifted > b.conf && rm made
+		stopped systemctl stop c3x-a && echo drifted > a.conf
+		halt touch halt && rm made && echo drifted > a.conf
+		go rm halt
+	EOF
+	printf '\n  ]\n}\n'
+	fresh
+	rm -rf $d /usr/local/sbin/systemctl /etc/systemd/system/c3x-?.service
+	/usr/bin/systemctl daemon-reload
+	;;
 *)
-	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout" >&2
+	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify" >&2
 	exit 2
 	;;
 esac

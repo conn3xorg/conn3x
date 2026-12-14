@@ -392,6 +392,38 @@ jobs:
           sh chef.gen.sh checkout > /tmp/checkout.cinc.json
           diff -u checkout.cinc.json /tmp/checkout.cinc.json
 
+  # notify.cinc.json is what Cinc's notifications ran, and what logging
+  # systemd units did, for TestNotifyMatchesCinc,
+  # TestServiceHandlersMatchCinc and TestConvertChefNotify. Chef picks its
+  # systemd provider only where systemd runs, which a job's container
+  # doesn't, so this job runs Cinc in the e2e hosts' Rocky Linux 10 image,
+  # under Podman with systemd, as the e2e tests run their hosts.
+  cinc-notify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pull base images through mirror.gcr.io
+        run: |
+          sudo mkdir -p /etc/containers/registries.conf.d
+          printf '[[registry]]\nprefix = "docker.io"\nlocation = "docker.io"\n\n[[registry.mirror]]\nlocation = "mirror.gcr.io"\n' | sudo tee /etc/containers/registries.conf.d/99-mirror.conf
+      - name: Cinc's notifications run as checked in, on Rocky Linux 10 with systemd
+        run: |
+          pkg=cinc-19.4.46-3.el10.x86_64.rpm
+          mkdir /tmp/cinc
+          curl -fsSLo /tmp/cinc/$pkg https://downloads.cinc.sh/files/stable/cinc/19.4.46/el/10/$pkg
+          grep -F "  $pkg" internal/conn3x/convert/chef/testdata/cinc.sha256 > /tmp/cinc/sum
+          (cd /tmp/cinc && sha256sum -c --strict sum)
+          podman build -q -t conn3x-cinc-notify test/images/rocky10
+          id=$(podman run -d --rm --systemd=always -v "$PWD/internal/conn3x/convert/chef/testdata:/fixture:ro" -v /tmp/cinc:/cinc:ro conn3x-cinc-notify)
+          podman exec "$id" systemctl is-system-running --wait || true
+          podman exec "$id" dnf install -q -y diffutils /cinc/$pkg
+          podman exec "$id" /opt/cinc/bin/cinc-client --version
+          podman exec -w /fixture "$id" sh chef.gen.sh notify > /tmp/notify.cinc.json
+          podman rm -f "$id"
+          diff -u internal/conn3x/convert/chef/testdata/notify.cinc.json /tmp/notify.cinc.json
+
   build:
     runs-on: ubuntu-24.04
     steps:
@@ -443,7 +475,12 @@ jobs:
           # 2,200 KB: Chef's cron, cron_d, apt_repository, yum_repository
           # and git (#2065), with their credential, URL and key-path checks,
           # added 68 KB to the converters, which main had at 2,033 KB.
-          converter_budget=2200000 rest_budget=3700000
+          # rest_budget then 3,750 KB: Chef's notifies and subscribes
+          # (PR 5 of #540) added 13 KB to the converters and, by their
+          # strings, line tables and page rounding, 19 KB to the rest,
+          # which main had at 3,687 KB, after moving the sorts off generic
+          # slices functions, which had cost 15 KB more.
+          converter_budget=2200000 rest_budget=3750000
           rest=$((c - a - k - t))
           echo "conn3x $((c / 1000000)) MB (agents $((a / 1000)) KB), tofu $((t / 1000000)) MB"
           echo "converters: $((k / 1000)) KB, of a $((converter_budget / 1000)) KB budget"

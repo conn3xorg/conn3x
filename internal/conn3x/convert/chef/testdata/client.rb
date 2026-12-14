@@ -11,3 +11,7 @@ file_backup_path File.join(ENV.fetch('CONN3X_CINC_DIR'), 'backup')
 node_name 'fixture'
 require File.join(File.dirname(__FILE__), 'handler.rb')
 report_handlers << Conn3xOrder.new
+if ENV['CONN3X_CINC_UPDATED']
+  report_handlers << Conn3xUpdated.new
+  exception_handlers << Conn3xUpdated.new
+end

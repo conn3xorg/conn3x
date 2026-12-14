@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/zclconf/go-cty/cty"
@@ -46,9 +47,12 @@ const onlyIfOnly = "has only only_if guards, which say when it may run, not when
 // commandStep converts an execute or bash resource, titled title, with
 // the guards in its block, to a command step. A command step runs its
 // command once, and then only while its guards don't hold, so one with no
-// guard stays for review, as Chef runs it on every converge.
-func commandStep(kind, title string, actions []string, g given, guards []ruby.Stmt) (step, string) {
+// guard stays for review, as Chef runs it on every converge. With handler,
+// it's the command block of a handler Chef's notifications run instead,
+// whatever its actions.
+func commandStep(kind, title string, actions []string, g given, guards []ruby.Stmt, handler bool) (step, string) {
 	switch {
+	case handler:
 	case actions != nil && len(actions) == 0:
 		return step{}, ""
 	case len(actions) > 1:
@@ -57,6 +61,8 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 		return step{}, ""
 	case len(actions) == 1 && actions[0] != "run":
 		return step{}, fmt.Sprintf("has action :%s, which the converter doesn't convert", actions[0])
+	}
+	switch {
 	case title == "":
 		return step{}, "has an empty name"
 	case convert.SecretValue.MatchString(title):
@@ -138,6 +144,16 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 			return step{}, why
 		}
 	}
+	if handler {
+		switch {
+		case len(guards) > 0:
+			return step{}, fmt.Sprintf("has %s at line %d, which Chef checks when notified too, and a command handler has no guards", an(guards[0].Name), guards[0].Line)
+		case creates != "":
+			return step{}, "has creates, which Chef checks when notified too, and a command handler has no guards"
+		}
+		st := step{block: "command", attrs: []attr{{k: "command", v: cty.StringVal("cd " + convert.Shq(cwd) + " || exit; " + cmd)}}}
+		return withRunAs(st, user, env), ""
+	}
 	if len(guards) > 0 && inherit && user != "" {
 		return step{}, fmt.Sprintf("runs as %s, and Chef runs its %s at line %d as that user too, where a command step's unless runs as the login", quote(user), guards[0].Name, guards[0].Line)
 	}
@@ -173,6 +189,17 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 		}
 		st.attrs = append(st.attrs, attr{k: "unless", v: cty.StringVal("cd / || exit; " + strings.Join(terms, " || "))})
 	}
+	st = withRunAs(st, user, env)
+	st.notes = slices.Insert(st.notes, len(st.notes)-1, "Where the command ran and its not_if, only_if or creates still say to run it, Chef runs it again on the next converge; Conn3x fails the step.")
+	if len(notIf) == 0 && creates == "" {
+		return st, onlyIfOnly
+	}
+	return st, ""
+}
+
+// withRunAs gives st, a command step or handler, the user and environment
+// its command runs with, and the notes every command takes.
+func withRunAs(st step, user string, env map[string]string) step {
 	if user != "" {
 		st.attrs = append(st.attrs, attr{k: "user", v: cty.StringVal(user)})
 		st.notes = append(st.notes, "Chef runs the command as this user with chef-client's own HOME, as Cinc did with root's; a command step runs it through runuser, which sets the user's own HOME. Set HOME in environment if the command needs chef-client's.")
@@ -184,13 +211,8 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 		}
 		st.attrs = append(st.attrs, attr{k: "environment", v: cty.MapVal(m)})
 	}
-	st.notes = append(st.notes,
-		"Where the command ran and its not_if, only_if or creates still say to run it, Chef runs it again on the next converge; Conn3x fails the step.",
-		"Chef stops the command after 3600 seconds, its default timeout; a command step has no timeout to set.")
-	if len(notIf) == 0 && creates == "" {
-		return st, onlyIfOnly
-	}
-	return st, ""
+	st.notes = append(st.notes, "Chef stops the command after 3600 seconds, its default timeout; a command step has no timeout to set.")
+	return st
 }
 
 // guardTerm is a not_if or only_if as a term of the step's unless, which

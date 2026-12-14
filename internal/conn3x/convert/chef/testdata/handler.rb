@@ -14,3 +14,13 @@ class Conn3xOrder < Chef::Handler
     File.write(ENV.fetch('CONN3X_CINC_OUT'), JSON.generate(order))
   end
 end
+
+# Conn3xUpdated writes the line of each resource that changed in the run,
+# in the order they converged, as JSON to the file CONN3X_CINC_UPDATED
+# names, whether the run failed or not.
+class Conn3xUpdated < Chef::Handler
+  def report
+    lines = run_status.updated_resources.map { |r| r.source_line.to_s[/:(\d+)/, 1].to_i }
+    File.write(ENV.fetch('CONN3X_CINC_UPDATED'), JSON.generate(lines))
+  end
+end

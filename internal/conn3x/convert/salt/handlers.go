@@ -217,36 +217,27 @@ func wire(decls []*decl, outs map[*decl]*block, listeners []*decl, used map[stri
 			}
 		}
 	}
-	var pending []*decl
+	var pending convert.Pending[*decl]
 	for i, d := range steps {
 		o := outs[d]
 		if d.mod == "cmd" && o.react != nil {
 			o.s.notes = append(o.s.notes, firstTrigger)
 		}
-		for _, h := range notifies[d] {
-			if !slices.Contains(pending, h) {
-				pending = append(pending, h)
-			}
-		}
+		pending.Add(notifies[d]...)
 		if !slices.Contains(handlers, d) || o.listen || i == len(steps)-1 {
 			continue
 		}
 		verb := map[bool]string{true: "reloads", false: "restarts"}[reloads(d)]
-		if len(pending) == 1 && pending[0] == d {
+		early, ok := pending.Flush(d)
+		if ok {
 			o.flush = convert.Unique(strings.TrimSuffix(verb, "s")+"_"+o.labels[0], used)
-			pending = nil
 			continue
 		}
 		var others []string
-		for _, h := range pending {
-			if h != d {
-				others = append(others, hide(h.id))
-			}
+		for _, h := range early {
+			others = append(others, hide(h.id))
 		}
-		if n := len(others); n > 1 {
-			others = append(others[:n-2], others[n-2]+" and "+others[n-1])
-		}
-		o.s.notes = append(o.s.notes, fmt.Sprintf("Salt %s the service right after this state; the handler runs once every step is done, since a flush here would also run the handler of %s early.", verb, strings.Join(others, ", ")))
+		o.s.notes = append(o.s.notes, fmt.Sprintf("Salt %s the service right after this state; the handler runs once every step is done, since a flush here would also run the handler of %s early.", verb, convert.And(others)))
 	}
 	return handlers
 }

@@ -166,7 +166,7 @@ func TestResources(t *testing.T) {
 		{"upgrade", "package 'git' do\n  action :upgrade\nend", `state = "latest"`},
 		{"remove", "package 'git' do\n  action [:remove]\nend", `state = "absent"`},
 		{"last action wins", "package 'git' do\n  action :remove\n  action :upgrade\nend", `state = "latest"`},
-		{"package nothing", "package 'git' do\n  action :nothing\nend", "# Chef: a/recipes/default.rb line 1, package[git], does nothing unless notified, which the converter doesn't convert yet."},
+		{"package nothing", "package 'git' do\n  action :nothing\nend", "# Chef: a/recipes/default.rb line 1, package[git], does nothing unless notified, and no resource that converts notifies it."},
 		{"package no actions", "package 'git' do\n  action []\nend", "package[git], does nothing unless notified"},
 		{"service no actions", "service 'nginx' do\n  action []\nend", "service[nginx], does nothing unless notified"},
 		{"service nothing", "service 'nginx'", "service[nginx], does nothing unless notified"},
@@ -423,7 +423,7 @@ func TestRecipeReview(t *testing.T) {
 		{"lambda", "lambda 'x'", "1: calls lambda, which the converter doesn't know"},
 		{"unknown file property", "file '/etc/sudoers.d/a' do\n  content 'x'\n  verify 'visudo -cf %{path}'\nend", "3: calls verify in a file block, which the converter doesn't know"},
 		{"unknown property", "package 'git' do\n  options '--no-install-recommends'\nend", "2: calls options in a package block, which the converter doesn't know"},
-		{"notifies", "package 'git' do\n  notifies :restart, 'service[x]', :delayed\nend", "2: calls notifies in a package block, which the converter doesn't know"},
+		{"notifies with a block", "package 'git' do\n  notifies :restart, 'service[x]' do\n  end\nend", "2: passes notifies a do block, which is Ruby the converter doesn't run"},
 		// A block guard is Ruby, which Chef runs as it converges.
 		{"block guard", "execute 'make' do\n  not_if { ::File.exist?('/x') }\nend", "2: passes not_if a { } block, which is Ruby the converter doesn't run"},
 		{"do block guard", "execute 'make' do\n  only_if do\n    true\n  end\nend", "2: passes only_if a do block, which is Ruby the converter doesn't run"},
