@@ -119,10 +119,49 @@ func TestReadableReason(t *testing.T) {
 		"\x00\x00":            "${}",
 		"\x00item.value\x00.j2 and \x00var.x\x00": "${item.value}.j2 and ${var.x}",
 		"\x00omit":               "omit",
-		"\x00omit \x00var.x\x00": "${omit }var.x",
+		"\x00omit \x00var.x\x00": "omit ${var.x}",
 	} {
 		if got := readableReason(in); got != want {
 			t.Errorf("readableReason(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// lvol and lvg check the text around a variable, and a reason that quotes a
+// variable shows it as ${...}, never \x00.
+func TestLVMQuotedMarks(t *testing.T) {
+	for name, tc := range map[string]struct {
+		task, want string
+		review     bool
+	}{
+		"lvol size variable": {"lvol: { vg: data, lv: app, size: \"{{ item }}\" }", "lvm_logical_volume {", false},
+		"lvol size unit":     {"lvol: { vg: data, lv: app, size: \"{{ item }}g\" }", "lvm_logical_volume {", false},
+		"lvol bad size text": {"lvol: { vg: data, lv: app, size: \"{{ item }}q\" }", `size "${item.value}q" must be a size`, true},
+		"lvol bad name text": {"lvol: { vg: data, lv: \"{{ item }}/x\", size: 1g }", `name "${item.value}/x"`, true},
+		"lvg name variable":  {"lvg: { vg: \"{{ item }}\", pvs: [/dev/sdb] }", "lvm_volume_group {", false},
+		"lvg bad name text":  {"lvg: { vg: \"{{ item }} x\", pvs: [/dev/sdb] }", `name "${item.value} x"`, true},
+	} {
+		loop := "[a1, b2]"
+		if strings.HasPrefix(name, "lvol size") {
+			loop = "[10, 20]"
+		}
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, map[string]string{
+				"tasks/main.yml": "- name: lvm\n  " + tc.task + "\n  loop: " + loop + "\n",
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			hcl := string(res.Files["main.circuit.hcl"])
+			if strings.Contains(hcl, `\x00`) || strings.Contains(hcl, `\u0000`) || strings.Contains(hcl, "\x00") {
+				t.Errorf("mark in output:\n%s", hcl)
+			}
+			if got := len(res.Review) > 0; got != tc.review {
+				t.Errorf("review = %v, want %v: %+v", got, tc.review, res.Review)
+			}
+			if !strings.Contains(hcl, tc.want) {
+				t.Errorf("want %q in output:\n%s", tc.want, hcl)
+			}
+		})
 	}
 }

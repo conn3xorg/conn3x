@@ -30,11 +30,29 @@ var marks = regexp.MustCompile("\x00([^\x00]*)\x00")
 // readableReason displays references in diagnostic text without leaking the
 // converter's internal markers into summaries or TODO comments.
 func readableReason(reason string) string {
+	reason = strings.ReplaceAll(reason, omitted, "omit")
 	reason = marks.ReplaceAllStringFunc(reason, func(mark string) string {
 		return "${" + mark[1:len(mark)-1] + "}"
 	})
-	// An unpaired mark, such as omitted's, has no reference to show.
+	// Any NUL left is unpaired and has no reference to show.
 	return strings.ReplaceAll(reason, "\x00", "")
+}
+
+// fillMarks puts with in place of each mark, so a module's own checks can
+// run on the text around a variable without failing on the variable.
+func fillMarks(s, with string) string {
+	return marks.ReplaceAllString(s, with)
+}
+
+// quotedMarks is err's text with marks readable, including marks a check
+// quoted with %q, which shows a NUL as the text \x00.
+// shortcut: a literal "\x00" typed in the value reads as a mark here too;
+// input can't hold a NUL, and such a value fails the check either way.
+func quotedMarks(err error) string {
+	if err == nil {
+		return ""
+	}
+	return readableReason(strings.ReplaceAll(err.Error(), `\x00`, "\x00"))
 }
 
 // literalLoop reads loop: [a, b, ...]. It returns the reason when the loop

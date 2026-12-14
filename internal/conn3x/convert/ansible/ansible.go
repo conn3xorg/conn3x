@@ -2112,7 +2112,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	for i, s := range steps {
 		if s.module == "" {
 			body.AppendNewline()
-			convert.Comment(body, fmt.Sprintf("Task %q (%s line %d): %s", firstNonEmpty(name, mod), c.file, node.Line, s.notes[0]))
+			convert.Comment(body, fmt.Sprintf("Task %q (%s line %d): %s", firstNonEmpty(name, mod), c.file, node.Line, readableReason(s.notes[0])))
 			for _, note := range s.notes[1:] {
 				convert.Comment(body, readableReason(note))
 				if r, ok := strings.CutPrefix(note, "TODO(convert): "); ok {

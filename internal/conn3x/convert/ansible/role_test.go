@@ -35,7 +35,7 @@ func goldenRole(t *testing.T, name string) Result {
 		}
 	}
 	for p, b := range res.Files {
-		if strings.HasSuffix(p, ".hcl") && (bytes.ContainsRune(b, '\x00') || bytes.Contains(b, []byte(`\x00`))) {
+		if strings.HasSuffix(p, ".hcl") && (bytes.ContainsRune(b, '\x00') || bytes.Contains(b, []byte(`\x00`)) || bytes.Contains(b, []byte(`\u0000`))) {
 			t.Errorf("%s contains internal reference marks", p)
 		}
 	}
