@@ -84,13 +84,14 @@ circuit "web_servers" {
     }
   }
 
-  # Conn3x keeps the job in /etc/cron.d rather than the user's crontab.
+  # Conn3x keeps the job in /etc/cron.d, 0600, rather than the user's crontab.
   # TODO(convert): Delete the "#Ansible: clean tmp" job Ansible left in the user's crontab, or it runs twice.
   step "nightly_cleanup" {
     cron {
       name     = "clean-tmp"
       schedule = "15 3 * * *"
       command  = "find /tmp -mtime +7 -delete"
+      mode     = "0600"
     }
   }
 

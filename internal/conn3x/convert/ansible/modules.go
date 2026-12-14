@@ -2309,7 +2309,9 @@ func cronModule(in *input) ([]step, string) {
 	if cronFile != "" {
 		return one("cron", attrs)
 	}
-	return one("cron", attrs, "Conn3x keeps the job in /etc/cron.d rather than the user's crontab.",
+	// 0600: a crontab job is private to its user and root, and stays so.
+	attrs = append(attrs, s("mode", "0600"))
+	return one("cron", attrs, "Conn3x keeps the job in /etc/cron.d, 0600, rather than the user's crontab.",
 		fmt.Sprintf("TODO(convert): Delete the \"#Ansible: %s\" job Ansible left in the user's crontab, or it runs twice.", in.str("name")))
 }
 

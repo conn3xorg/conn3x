@@ -186,7 +186,7 @@ func cronStep(kind, name string, actions []string, g given) (step, string) {
 	case strings.Contains(v.Str, "%"):
 		return step{}, fmt.Sprintf("has a %% in its command at line %d, which Chef writes as it is, as Cinc did, so cron reads it as a line break, and a cron step escapes it", line)
 	case convert.SecretValue.MatchString(v.Str) || credentialCommand(v.Str):
-		return step{}, fmt.Sprintf("has a command at line %d that looks like it holds a password or token, such as mysql's -p, --password, a user:password login, a variable named like a secret or a token in a URL; and a cron step's command is in plans and state; have the command read the secret from a file on the host", line)
+		return step{}, fmt.Sprintf("has a command at line %d that looks like it holds a password or token, such as mysql's -p, --password, a user:password login, a variable named like a secret or a token in a URL. A cron step's command is in plans and state; have the command read the secret from a file on the host", line)
 	}
 	user := "root"
 	if u, line, ok := g.take("user"); ok {

@@ -155,12 +155,12 @@ func TestConvertModules(t *testing.T) {
 		// which includes nginx; exclude drops inc.gone and the ID dropped;
 		// extend adds enable to base-svc.
 		{"cron.written", 4, []string{
-			"step \"backup\" {\n    cron {\n      name     = \"nightly_backup\"\n      schedule = \"15 3 * * *\"\n      command  = \"/usr/local/bin/backup.sh --all\"\n    }\n  }",
-			"step \"warm_cache\" {\n    cron {\n      name     = \"warm_cache\"\n      schedule = \"@reboot\"\n      command  = \"/usr/local/bin/warm-cache\"\n    }\n  }",
+			"step \"backup\" {\n    cron {\n      name     = \"nightly_backup\"\n      schedule = \"15 3 * * *\"\n      command  = \"/usr/local/bin/backup.sh --all\"\n      mode     = \"0600\"\n    }\n  }",
+			"step \"warm_cache\" {\n    cron {\n      name     = \"warm_cache\"\n      schedule = \"@reboot\"\n      command  = \"/usr/local/bin/warm-cache\"\n      mode     = \"0600\"\n    }\n  }",
 		}, []string{
-			"backup (cron.present): Conn3x keeps the job in /etc/cron.d/nightly_backup, with PATH set to the usual system directories, rather than root's crontab. Delete the line under the comment ending SALT_CRON_IDENTIFIER:nightly-backup from root's crontab, or it runs twice.",
+			"backup (cron.present): Conn3x keeps the job in /etc/cron.d/nightly_backup, 0600, with PATH set to the usual system directories, rather than root's crontab. Delete the line under the comment ending SALT_CRON_IDENTIFIER:nightly-backup from root's crontab, or it runs twice.",
 			"backup (cron.present): comment dropped",
-			"/usr/local/bin/weekday-report (cron.present): Conn3x keeps the job in /etc/cron.d/usr_local_bin_weekday_report, with PATH set to the usual system directories, rather than nobody's crontab. Delete the line Salt marked with SALT_CRON_IDENTIFIER and this command from nobody's crontab",
+			"/usr/local/bin/weekday-report (cron.present): Conn3x keeps the job in /etc/cron.d/usr_local_bin_weekday_report, 0600, with PATH set to the usual system directories, rather than nobody's crontab. Delete the line Salt marked with SALT_CRON_IDENTIFIER and this command from nobody's crontab",
 			"warm-cache (cron.present): Conn3x keeps",
 			"monthly (cron.present): Conn3x keeps",
 		}},

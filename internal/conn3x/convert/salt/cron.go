@@ -106,7 +106,9 @@ func (t *tree) cronState(d *decl, s *step, name string) (string, string) {
 		return "", fmt.Sprintf("would keep its job in /etc/cron.d/%s, which another cron state's step already writes; give one an identifier", job.Name)
 	}
 	t.cronFiles[job.Name] = true
-	s.attrs = append(s.attrs, [2]any{"schedule", when}, [2]any{"command", cmd})
+	// 0600: the job came from the user's crontab, which only that user and
+	// root can read, so the command stays as private in /etc/cron.d.
+	s.attrs = append(s.attrs, [2]any{"schedule", when}, [2]any{"command", cmd}, [2]any{"mode", "0600"})
 	if user != "root" {
 		s.attrs = append(s.attrs, [2]any{"user", user})
 	}
@@ -114,7 +116,7 @@ func (t *tree) cronState(d *decl, s *step, name string) (string, string) {
 	if id != "" {
 		marker = fmt.Sprintf("the line under the comment ending SALT_CRON_IDENTIFIER:%s", id)
 	}
-	s.notes = append(s.notes, fmt.Sprintf("Conn3x keeps the job in %s, with PATH set to the usual system directories, rather than %s's crontab. Delete %s from %s's crontab, or it runs twice.", job.Path(), user, marker, user))
+	s.notes = append(s.notes, fmt.Sprintf("Conn3x keeps the job in %s, 0600, with PATH set to the usual system directories, rather than %s's crontab. Delete %s from %s's crontab, or it runs twice.", job.Path(), user, marker, user))
 	if n := d.get("comment"); !null(n) {
 		if _, ok := text1(n); !ok {
 			return "", "sets comment to something Salt's YAML doesn't read as text; quote it"
