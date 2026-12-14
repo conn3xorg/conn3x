@@ -30,9 +30,11 @@ var marks = regexp.MustCompile("\x00([^\x00]*)\x00")
 // readableReason displays references in diagnostic text without leaking the
 // converter's internal markers into summaries or TODO comments.
 func readableReason(reason string) string {
-	return marks.ReplaceAllStringFunc(reason, func(mark string) string {
+	reason = marks.ReplaceAllStringFunc(reason, func(mark string) string {
 		return "${" + mark[1:len(mark)-1] + "}"
 	})
+	// An unpaired mark, such as omitted's, has no reference to show.
+	return strings.ReplaceAll(reason, "\x00", "")
 }
 
 // literalLoop reads loop: [a, b, ...]. It returns the reason when the loop

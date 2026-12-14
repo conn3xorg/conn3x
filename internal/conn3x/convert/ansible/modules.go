@@ -3663,7 +3663,9 @@ func lvolModule(in *input) ([]step, string) {
 		return nil, "sets a size relative to the volume's current one, " + size + ", which would change it on every play; set the size it should be"
 	}
 	l := storage.LogicalVolume{VG: in.str("vg"), Name: in.str("lv"), Size: size, Force: in.bool("force", false)}
-	if err := l.Validate(); err != nil {
+	// Validate quotes the names with %q, which would show a mark as \x00…;
+	// a mark is a variable whose value is checked when the step runs.
+	if err := l.Validate(); err != nil && !strings.Contains(l.VG+l.Name, "\x00") {
 		return nil, err.Error()
 	}
 	// shrink only matters with force, which Conn3x's force covers.

@@ -60,3 +60,69 @@ func TestReasonHidesMarksReturned(t *testing.T) {
 		t.Errorf("want pub_${var.nodejs_version}/release in reason:\n%s", hcl)
 	}
 }
+
+// Reasons a module quotes with %q, as lvol's checks do, would show a mark as
+// the text \x00item.value\x00; a marked name is left for apply to check.
+func TestReasonHidesQuotedMarks(t *testing.T) {
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"tasks/main.yml": `- name: volumes
+  lvol:
+    vg: data
+    lv: "{{ item }}"
+    size: 10g
+  loop: [app, logs]
+`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcl := string(res.Files["main.circuit.hcl"])
+	if strings.Contains(hcl, `\x00`) || strings.Contains(hcl, "\x00") {
+		t.Errorf("mark in output:\n%s", hcl)
+	}
+	if len(res.Review) != 0 {
+		t.Errorf("want no review, got %+v", res.Review)
+	}
+	if !strings.Contains(hcl, "lvm_logical_volume {") {
+		t.Errorf("want an lvm_logical_volume step:\n%s", hcl)
+	}
+}
+
+// no_log still hides a reason that quotes a marked value: readableReason runs
+// first, and a ${...} can never make the reason start "sets no_log".
+func TestReasonMarksUnderNoLog(t *testing.T) {
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"defaults/main.yml": "nodejs_version: \"16.x\"\n",
+		"tasks/main.yml": `- name: add repo
+  dnf:
+    name: "https://rpm.example.com/pub_{{ nodejs_version }}/release.noarch.rpm"
+    state: present
+  no_log: true
+`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || res.Review[0].Reason != noLogReason {
+		t.Fatalf("want only noLogReason, got %+v", res.Review)
+	}
+	if hcl := string(res.Files["main.circuit.hcl"]); strings.Contains(hcl, "nodejs_version") {
+		t.Errorf("no_log task's reference reached the output:\n%s", hcl)
+	}
+}
+
+func TestReadableReason(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                    "",
+		"plain":               "plain",
+		"pub_\x00var.v\x00/x": "pub_${var.v}/x",
+		"\x00\x00":            "${}",
+		"\x00item.value\x00.j2 and \x00var.x\x00": "${item.value}.j2 and ${var.x}",
+		"\x00omit":               "omit",
+		"\x00omit \x00var.x\x00": "${omit }var.x",
+	} {
+		if got := readableReason(in); got != want {
+			t.Errorf("readableReason(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

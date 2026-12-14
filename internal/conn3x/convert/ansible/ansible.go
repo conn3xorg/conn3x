@@ -2114,7 +2114,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			body.AppendNewline()
 			convert.Comment(body, fmt.Sprintf("Task %q (%s line %d): %s", firstNonEmpty(name, mod), c.file, node.Line, s.notes[0]))
 			for _, note := range s.notes[1:] {
-				convert.Comment(body, note)
+				convert.Comment(body, readableReason(note))
 				if r, ok := strings.CutPrefix(note, "TODO(convert): "); ok {
 					c.res.Notes = append(c.res.Notes, Issue{Task: firstNonEmpty(name, mod), File: c.file, Line: node.Line, Reason: readableReason(r)})
 				}
@@ -2141,7 +2141,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		body.AppendNewline()
 		for _, note := range s.notes {
-			convert.Comment(body, note)
+			convert.Comment(body, readableReason(note))
 			if r, ok := strings.CutPrefix(note, "TODO(convert): "); ok {
 				c.res.Notes = append(c.res.Notes, Issue{Task: firstNonEmpty(name, mod), File: c.file, Line: node.Line, Reason: readableReason(r)})
 			}

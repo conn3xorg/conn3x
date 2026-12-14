@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"bytes"
 	"io/fs"
 	"maps"
 	"os"
@@ -27,9 +28,15 @@ func goldenRole(t *testing.T, name string) Result {
 	}
 	for _, issues := range [][]Issue{res.Review, res.Notes} {
 		for _, issue := range issues {
-			if strings.ContainsRune(issue.Reason, '\x00') {
+			// A mark quoted with %q shows as the text \x00 instead.
+			if strings.ContainsRune(issue.Reason, '\x00') || strings.Contains(issue.Reason, `\x00`) || strings.Contains(issue.Reason, `\u0000`) {
 				t.Errorf("reason contains internal reference marks: %q", issue.Reason)
 			}
+		}
+	}
+	for p, b := range res.Files {
+		if strings.HasSuffix(p, ".hcl") && (bytes.ContainsRune(b, '\x00') || bytes.Contains(b, []byte(`\x00`))) {
+			t.Errorf("%s contains internal reference marks", p)
 		}
 	}
 	dir := filepath.Join("testdata", "role", name+".circuit")
