@@ -45,17 +45,18 @@ func fillMarks(s, with string) string {
 }
 
 // quotedMarks is the text of err, from checking values filled in place of
-// marks, with each filled value quoted as %q put back as the value it was
-// filled from, marks readable. filled pairs a filled value with its own,
-// and only values that held a mark are paired, each filled differently, so
-// the error names the argument that's really wrong.
+// marks, with the filled value it names put back as the value it was filled
+// from, marks readable. Each of filled is a label, as the error starts with
+// it, a filled value and its own. Only the value right after the label is
+// put back, so a literal argument that equals another's fill keeps its text.
 // shortcut: a literal "\x00" typed in the value reads as a mark here too;
 // input can't hold a NUL, and such a value fails the check either way.
-func quotedMarks(err error, filled ...[2]string) string {
+func quotedMarks(err error, filled ...[3]string) string {
 	s := err.Error()
 	for _, f := range filled {
-		if f[0] != f[1] {
-			s = strings.ReplaceAll(s, strconv.Quote(f[0]), strconv.Quote(f[1]))
+		if at := f[0] + " " + strconv.Quote(f[1]); f[1] != f[2] && strings.HasPrefix(s, at) {
+			s = f[0] + " " + strconv.Quote(f[2]) + s[len(at):]
+			break
 		}
 	}
 	return readableReason(strings.ReplaceAll(s, `\x00`, "\x00"))

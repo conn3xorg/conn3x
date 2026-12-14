@@ -141,8 +141,11 @@ func TestLVMQuotedMarks(t *testing.T) {
 		"lvg name variable":  {"lvg: { vg: \"{{ item }}\", pvs: [/dev/sdb] }", "lvm_volume_group {", false},
 		"lvg bad name text":  {"lvg: { vg: \"{{ item }} x\", pvs: [/dev/sdb] }", `name "${item.value} x"`, true},
 		// A bad literal argument beside a marked one is the one named.
-		"lvol bad size, marked name": {"lvol: { vg: data, lv: \"{{ item }}\", size: 100%PVS }", `size "100%PVS" must be a size`, true},
-		"lvg bad pvs, marked name":   {"lvg: { vg: \"{{ item }}\", pvs: [sdb] }", `pvs "sdb"`, true},
+		// A literal equal to another argument's fill keeps its own text (#2056).
+		"lvol literal size like vg fill":   {"lvol: { vg: \"{{ item }}\", lv: app, size: conn3xvg }", `size "conn3xvg" must be a size`, true},
+		"lvol literal name like size fill": {"lvol: { vg: data, lv: \"1%\", size: \"{{ item }}%\" }", `name "1%" must be an LVM name`, true},
+		"lvol bad size, marked name":       {"lvol: { vg: data, lv: \"{{ item }}\", size: 100%PVS }", `size "100%PVS" must be a size`, true},
+		"lvg bad pvs, marked name":         {"lvg: { vg: \"{{ item }}\", pvs: [sdb] }", `pvs "sdb"`, true},
 	} {
 		loop := "[a1, b2]"
 		if strings.HasPrefix(name, "lvol size") {
