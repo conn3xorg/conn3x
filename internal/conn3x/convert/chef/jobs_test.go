@@ -572,6 +572,14 @@ func TestJobsReview(t *testing.T) {
 		{"yum gpgkey placed guarded", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\n  not_if 'true'\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
 		{"yum gpgkey placed deleted", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  action :delete\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
 		{"yum gpgkey source missing", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'other.asc'\nend", "has the gpgkey file other.asc, which isn't a file in the cookbook's files/"},
+		{"yum decoy first", "cookbook_file 'decoy' do\n  path '/etc/pki/k.asc'\n  source 'plain.txt'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nyum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend", "gives gpgkey a path at line 10, and more than one resource writes the gpgkey path"},
+		{"yum decoy after", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\ncookbook_file 'decoy' do\n  path '/etc/pki/k.asc'\n  source 'plain.txt'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum then a file", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki/k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum then a delete", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki/k.asc' do\n  action :delete\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum then a link", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nlink '/etc/pki/k.asc' do\n  to '/tmp/evil.asc'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum path from an attribute", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile 'x' do\n  path node['p']\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum only a file", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\nfile '/etc/pki/k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
+		{"yum create_if_missing", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\n  action :create_if_missing\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
 		{"yum repo_gpgcheck", yum("  repo_gpgcheck true\n"), "sets repo_gpgcheck at line 4"},
 		{"yum sslverify", yum("  sslverify false\n"), "sets sslverify at line 4"},
 		{"yum baseurl dash host", "yum_repository 'a' do\n  baseurl 'https://-x.example/el'\nend", "gives baseurl something other than an http or https URL with a host at line 2"},
@@ -615,8 +623,10 @@ func TestJobsReview(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// A cookbook_file that can't convert either is the only other.
-			others := slices.ContainsFunc(res.Review[min(1, len(res.Review)):], func(i convert.Issue) bool { return !strings.HasPrefix(i.Task, "cookbook_file[") })
+			// A cookbook_file or file that can't convert either is the only other.
+			others := slices.ContainsFunc(res.Review[min(1, len(res.Review)):], func(i convert.Issue) bool {
+				return !strings.HasPrefix(i.Task, "cookbook_file[") && !strings.HasPrefix(i.Task, "file[")
+			})
 			if len(res.Review) == 0 || others || !strings.HasPrefix(res.Review[0].Reason, c.want) {
 				t.Fatalf("review %+v:\n%s", res.Review, res.HCL)
 			}
@@ -726,6 +736,17 @@ func TestCronCredentials(t *testing.T) {
 		{"cp -p /a /b", false},
 		{"mkdir -p /srv/x", false},
 		{"mysqldump -p db", false},
+		{"mysqldump db | pigz -p4 > /srv/db.gz", false},
+		{"mysqldump db && find /srv -print", false},
+		{"mysqldump db; tar -cpf /srv/b.tar /srv/db", false},
+		{"cd /srv && mysqldump -pS3cret db | gzip", true},
+		{"rsync --password-file=/etc/rsync.pass /a b::c", false},
+		{"RESTIC_PASSWORD_FILE=/etc/restic.pw restic backup /srv", false},
+		{"TOKEN_FILE=/etc/t ./sync", false},
+		{"ssh-keygen --key-type=ecdsa", false},
+		{"aws s3 cp x s3://b --sse-kms-key-id=alias/x", false},
+		{"./sync --api-key-path=/etc/k", false},
+		{"./sync --token-command=/usr/bin/pass", false},
 		{"mysql -u root -e x", false},
 		{"LANG=C ./report", false},
 		{"curl https://x.example/feed?page=2", false},

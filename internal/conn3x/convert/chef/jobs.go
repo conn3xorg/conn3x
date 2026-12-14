@@ -227,7 +227,22 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 // find -perm or -print, to be read as a password. A false match only
 // leaves the job for review.
 func credentialCommand(cmd string) bool {
-	words := strings.FieldsFunc(cmd, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(";&|()`", r) })
+	// Each command of a list or pipeline on its own, so a client's -p rule
+	// doesn't reach pigz -p4 after a |.
+	for _, seg := range strings.FieldsFunc(cmd, func(r rune) bool { return strings.ContainsRune(";&|\n", r) }) {
+		if credentialSegment(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+// placeName is a name for where a secret is, or what kind, not the secret,
+// such as password_file or key_id.
+var placeName = regexp.MustCompile(`(file|path|command|type|id)$`)
+
+func credentialSegment(seg string) bool {
+	words := strings.FieldsFunc(seg, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("()`", r) })
 	for i := range words {
 		words[i] = strings.Trim(words[i], `'"`)
 	}
@@ -248,7 +263,8 @@ func credentialCommand(cmd string) bool {
 			return true
 		}
 		if k, _, ok := strings.Cut(w, "="); ok {
-			if k = strings.TrimLeft(k, "-"); envName.MatchString(k) && convert.Secretish(k) {
+			k = strings.TrimLeft(k, "-")
+			if envName.MatchString(k) && !placeName.MatchString(strings.ToLower(strings.ReplaceAll(k, "-", "_"))) && convert.Secretish(k) {
 				return true
 			}
 		}
@@ -493,8 +509,11 @@ func (c *conv) yumStep(name string, actions []string, g given) (step, string) {
 	}
 	// Chef only writes gpgkey into the .repo file, so the key is the file
 	// a cookbook_file of the run puts at that path.
-	book, src := c.placedAt(keyPath)
-	if book == "" {
+	book, src, writers := c.placedAt(keyPath)
+	switch {
+	case writers > 1:
+		return step{}, fmt.Sprintf("gives gpgkey a path at line %d, and more than one resource writes the gpgkey path, so the converter can't tell which key dnf would check it against", line)
+	case book == "":
 		return step{}, fmt.Sprintf("gives gpgkey a path at line %d that no cookbook_file of the run puts a file at, from its cookbook's files/, so the converter can't tell which key dnf would check it against", line)
 	}
 	key, files, data, why := c.armored(book, "gpgkey file", src)
@@ -536,39 +555,61 @@ func (c *conv) yumStep(name string, actions []string, g given) (step, string) {
 	return st, ""
 }
 
-// placedAt is the cookbook and source of a cookbook_file of the run that
-// creates the file at p, from its own cookbook, unguarded, or "" for none.
-func (c *conv) placedAt(p string) (book, src string) {
+// pathBy are the resources whose name stands for a path on the host,
+// with the property that sets it instead.
+var pathBy = map[string]string{"file": "path", "cookbook_file": "path", "remote_file": "path", "directory": "path",
+	"link": "target_file", "template": "path"}
+
+// placedAt is the cookbook and source of the cookbook_file of the run that
+// writes the file at p, from its own cookbook, with action :create and no
+// guard, and how many resources of the run write or delete p, of any kind
+// and with any action: with more than one, which one's file is there
+// depends on the order they run in and what they do, so none counts. A
+// path the converter can't read counts as p.
+func (c *conv) placedAt(p string) (book, src string, writers int) {
 	for _, it := range c.items {
 		s := it.s
-		if s.Name != "cookbook_file" || len(s.Args) != 1 || !plain(s.Args[0]) {
+		prop, ok := pathBy[s.Name]
+		if !ok {
 			continue
 		}
-		dest, from, cb, ok := s.Args[0].Str, path.Base(s.Args[0].Str), strings.SplitN(it.rel, "/", 2)[0], true
+		dest, known := "", len(s.Args) == 1 && plain(s.Args[0])
+		if known {
+			dest = s.Args[0].Str
+		}
+		from, cb, places := path.Base(dest), strings.SplitN(it.rel, "/", 2)[0], s.Name == "cookbook_file"
 		for _, b := range s.Body {
 			if len(b.Args) != 1 {
-				ok = false
+				places = false
 				continue
 			}
 			a := b.Args[0]
 			switch b.Name {
-			case "path":
-				dest, ok = a.Str, ok && plain(a)
+			case prop:
+				dest, known = a.Str, plain(a)
 			case "source":
-				from, ok = a.Str, ok && plain(a)
+				from, places = a.Str, places && plain(a)
 			case "cookbook":
-				ok = ok && plain(a) && a.Str == cb
+				places = places && plain(a) && a.Str == cb
 			case "action":
-				ok = ok && a.Kind == ruby.Symbol && (a.Str == "create" || a.Str == "create_if_missing")
+				// :create_if_missing leaves a key already on the host.
+				places = places && a.Kind == ruby.Symbol && a.Str == "create"
 			case "not_if", "only_if":
-				ok = false
+				places = false
 			}
 		}
-		if ok && dest == p {
-			return cb, from
+		if known && dest != p {
+			continue
+		}
+		writers++
+		if places && known {
+			book, src = cb, from
 		}
 	}
-	return "", ""
+	if writers != 1 {
+		return "", "", writers
+	}
+	return book, src, writers
 }
 
 // gitStep converts a git resource checking out into dest to a git step.
