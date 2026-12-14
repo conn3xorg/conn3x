@@ -239,6 +239,31 @@ func TestResources(t *testing.T) {
 	}
 }
 
+// A login in a remote_file source is never quoted, however the URL is
+// written, even where url.Parse finds no host or refuses it.
+func TestRemoteFileLogin(t *testing.T) {
+	for _, src := range []string{
+		`'http:/user:SECRET4@host/x'`,
+		`'HTTP:\\\\user:SECRET3@host\\x'`, // HTTP:\\user:SECRET3@host\x
+		`'user:SECRETA@host/x'`,
+		`'https:user:SECRETB@host/x'`,
+		`'http://deploy:SECRET pa ss@example.com/a.tgz'`,
+	} {
+		t.Run(src, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": "remote_file '/opt/a' do\n  source " + src + "\n  checksum '" + strings.Repeat("ab", 32) + "'\nend\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, "has a login in its source URL") {
+				t.Fatalf("%+v", res.Review)
+			}
+			if strings.Contains(fmt.Sprint(res.Review), "SECRET") || strings.Contains(string(res.HCL), "SECRET") {
+				t.Errorf("the login is shown: %+v\n%s", res.Review, res.HCL)
+			}
+		})
+	}
+}
+
 // Each value of a known resource the converter doesn't convert leaves
 // that resource for review, and the rest converts.
 func TestResourceReview(t *testing.T) {

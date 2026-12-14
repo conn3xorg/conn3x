@@ -235,10 +235,15 @@ func remoteFile(st *step, g given) string {
 		return fmt.Sprintf("gives source something other than one URL at line %d, such as a list to try in turn, and a download step takes one", line)
 	}
 	u, err := url.Parse(v.Str)
-	// The authority, up to the path, query or fragment, is where a login
-	// goes, even in a URL url.Parse refuses.
-	_, rest, _ := strings.Cut(v.Str, "://")
-	authority, _, _ := strings.Cut(strings.NewReplacer("?", "/", "#", "/").Replace(rest), "/")
+	// The authority, after any scheme and slashes either way and up to the
+	// path, query or fragment, is where a login goes, even in a URL that
+	// url.Parse refuses or reads with no host, such as http:/u:p@h/x.
+	rest := v.Str
+	if i := strings.IndexAny(rest, `:/\?#@`); i >= 0 && rest[i] == ':' {
+		rest = rest[i+1:]
+	}
+	rest = strings.NewReplacer("?", "/", "#", "/", `\`, "/").Replace(strings.TrimLeft(rest, `/\`))
+	authority, _, _ := strings.Cut(rest, "/")
 	switch {
 	case convert.SecretValue.MatchString(v.Str), strings.Contains(authority, "@"), err == nil && u.User != nil:
 		return "has a login in its source URL, and a download step refuses one, since the URL is in the plan and state; give the host a netrc file instead"
