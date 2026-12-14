@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
+	"github.com/zclconf/go-cty/cty/function/stdlib"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
@@ -68,7 +69,7 @@ func eval(t *testing.T, fact string, host map[string]cty.Value) (string, hcl.Dia
 			})}),
 			"each": cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("h")}),
 		},
-		Functions: map[string]function.Function{"tostring": funcs.MakeToFunc(cty.String)},
+		Functions: map[string]function.Function{"tostring": funcs.MakeToFunc(cty.String), "split": stdlib.SplitFunc},
 	})
 	if diags.HasErrors() {
 		return "", diags
@@ -114,20 +115,20 @@ func factsOf(t *testing.T, node, hierarchy string) map[string][]string {
 // Where Facter reads what conn3x_host doesn't, "" here, the expression
 // fails rather than give a value Puppet wouldn't.
 func TestFactVarsSpellPuppet(t *testing.T) {
-	for _, tc := range []struct{ family, id, version, codename, name, puppetFamily, release, puppetCodename string }{
-		{"debian", "debian", "13", "trixie", "Debian", "Debian", "", "trixie"}, // Facter reads /etc/debian_version, such as 13.1
-		{"debian", "ubuntu", "24.04", "noble", "Ubuntu", "Debian", "24.04", "noble"},
-		{"redhat", "rocky", "10.0", "", "Rocky", "RedHat", "10.0", ""}, // Facter reads the codename from /etc/redhat-release
-		{"redhat", "almalinux", "10.0", "", "AlmaLinux", "RedHat", "10.0", ""},
-		{"redhat", "rhel", "9.6", "", "RedHat", "RedHat", "9.6", ""},
-		{"redhat", "fedora", "42", "", "Fedora", "RedHat", "42", ""},
+	for _, tc := range []struct{ family, id, version, codename, name, puppetFamily, release, major, puppetCodename string }{
+		{"debian", "debian", "13", "trixie", "Debian", "Debian", "", "13", "trixie"}, // Facter reads /etc/debian_version, such as 13.1
+		{"debian", "ubuntu", "24.04", "noble", "Ubuntu", "Debian", "24.04", "24.04", "noble"},
+		{"redhat", "rocky", "10.0", "", "Rocky", "RedHat", "10.0", "10", ""}, // Facter reads the codename from /etc/redhat-release
+		{"redhat", "almalinux", "10.0", "", "AlmaLinux", "RedHat", "10.0", "10", ""},
+		{"redhat", "rhel", "9.6", "", "RedHat", "RedHat", "9.6", "9", ""},
+		{"redhat", "fedora", "42", "", "Fedora", "RedHat", "42", "42", ""},
 		// The maps leave out os.release.full, os.distro.codename and
 		// os.architecture on these families, so they fail the plan.
-		{"suse", "opensuse-leap", "15.6", "", "openSUSE", "Suse", "", ""},
-		{"suse", "opensuse-tumbleweed", "20261209", "", "openSUSE", "Suse", "", ""},
-		{"suse", "sles", "15.7", "", "SLES", "Suse", "", ""},
-		{"alpine", "alpine", "3.22.8", "", "Alpine", "Alpine", "", ""},
-		{"arch", "arch", "", "", "Archlinux", "Archlinux", "", ""},
+		{"suse", "opensuse-leap", "15.6", "", "openSUSE", "Suse", "", "", ""},
+		{"suse", "opensuse-tumbleweed", "20261209", "", "openSUSE", "Suse", "", "", ""},
+		{"suse", "sles", "15.7", "", "SLES", "Suse", "", "", ""},
+		{"alpine", "alpine", "3.22.8", "", "Alpine", "Alpine", "", "", ""},
+		{"arch", "arch", "", "", "Archlinux", "Archlinux", "", "", ""},
 	} {
 		for arch, debArch := range map[string]string{"x86_64": "amd64", "aarch64": "aarch64"} {
 			host := hostFactsVal(tc.family, tc.id, tc.version, tc.codename, arch)
@@ -138,7 +139,7 @@ func TestFactVarsSpellPuppet(t *testing.T) {
 			case "suse", "alpine", "arch":
 				wantArch = ""
 			}
-			for fact, want := range map[string]string{"os.family": tc.puppetFamily, "os.name": tc.name, "os.release.full": tc.release, "os.distro.codename": tc.puppetCodename,
+			for fact, want := range map[string]string{"os.family": tc.puppetFamily, "os.name": tc.name, "os.release.full": tc.release, "os.release.major": tc.major, "os.distro.codename": tc.puppetCodename,
 				"os.architecture": wantArch, "processors.count": "2", "networking.ip": "192.0.2.10"} {
 				got, diags := eval(t, fact, host)
 				if want == "" && !diags.HasErrors() || want != "" && (diags.HasErrors() || got != want) {
@@ -157,14 +158,17 @@ func TestFactVarsFailLoud(t *testing.T) {
 		host  map[string]cty.Value
 		facts []string
 	}{
-		{hostFactsVal("redhat", "centos", "10", "", "x86_64"), []string{"os.name", "os.release.full", "os.distro.codename"}},
-		{hostFactsVal("windows", "windows", "10.0.26100", "", "x86_64"), []string{"os.family", "os.name", "os.release.full", "os.distro.codename", "os.architecture"}},
+		{hostFactsVal("redhat", "centos", "10", "", "x86_64"), []string{"os.name", "os.release.full", "os.release.major", "os.distro.codename"}},
+		{hostFactsVal("windows", "windows", "10.0.26100", "", "x86_64"), []string{"os.family", "os.name", "os.release.full", "os.release.major", "os.distro.codename", "os.architecture"}},
 		{hostFactsVal("debian", "debian", "13", "trixie", "i686"), []string{"os.architecture"}},
+		// Debian testing has no VERSION_ID; Facter reads trixie/sid from
+		// /etc/debian_version.
+		{hostFactsVal("debian", "debian", "", "forky", "x86_64"), []string{"os.release.major"}},
 		// Facter's os.name for SLED isn't verified, nor any fact on a
 		// derivative such as Manjaro or postmarketOS.
-		{hostFactsVal("suse", "sled", "15.7", "", "x86_64"), []string{"os.name", "os.release.full", "os.distro.codename", "os.architecture"}},
-		{hostFactsVal("arch", "manjaro", "25.0", "", "x86_64"), []string{"os.name", "os.release.full", "os.distro.codename", "os.architecture"}},
-		{hostFactsVal("alpine", "postmarketos", "v25.06", "", "aarch64"), []string{"os.name", "os.release.full", "os.distro.codename", "os.architecture"}},
+		{hostFactsVal("suse", "sled", "15.7", "", "x86_64"), []string{"os.name", "os.release.full", "os.release.major", "os.distro.codename", "os.architecture"}},
+		{hostFactsVal("arch", "manjaro", "25.0", "", "x86_64"), []string{"os.name", "os.release.full", "os.release.major", "os.distro.codename", "os.architecture"}},
+		{hostFactsVal("alpine", "postmarketos", "v25.06", "", "aarch64"), []string{"os.name", "os.release.full", "os.release.major", "os.distro.codename", "os.architecture"}},
 	} {
 		for _, fact := range tc.facts {
 			if got, diags := eval(t, fact, tc.host); !diags.HasErrors() {

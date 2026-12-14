@@ -38,6 +38,7 @@
     "profile::base::root_password": "hunter2",
     "profile::base::db_url": "postgres://app:s3cret@db/app",
     "profile::base::banner": "Welcome to db1",
+    "profile::base::release_note": "Debian 13",
     "apache::modules": ["rewrite","ssl"],
     "apache::mpm": "prefork"
   },
@@ -59,6 +60,7 @@
     "profile::base::root_password": "hunter2",
     "profile::base::db_url": "postgres://app:s3cret@db/app",
     "profile::base::banner": "Welcome to web1",
+    "profile::base::release_note": "Red Hat family, release 10",
     "apache::modules": ["rewrite","ssl"],
     "apache::mpm": "prefork"
   }

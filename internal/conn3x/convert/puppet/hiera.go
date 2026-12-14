@@ -63,6 +63,10 @@ const hostFacts = "data.conn3x_host.facts[each.key]"
 //     VERSION_ID is 13, so Debian fails; it's VERSION_ID on Ubuntu, and on
 //     the Red Hat family /etc/redhat-release's version, which the same
 //     release macro as VERSION_ID writes.
+//   - os.release.major is the whole VERSION_ID on Ubuntu, so 24.04, and the
+//     part before the first dot elsewhere: of /etc/debian_version on Debian,
+//     which is VERSION_ID on a stable release, and of the release on the Red
+//     Hat family. A host with no VERSION_ID, such as Debian testing, fails.
 //   - os.distro.codename is VERSION_CODENAME on Debian and Ubuntu, but the
 //     name in brackets in /etc/redhat-release on the Red Hat family, where
 //     os_codename is empty, so the Red Hat family fails.
@@ -75,6 +79,7 @@ var factVars = withHost(map[string]string{
 	"os.family":          `{ redhat = "RedHat", debian = "Debian", suse = "Suse", alpine = "Alpine", arch = "Archlinux" }[H.os_family]`,
 	"os.name":            `{ almalinux = "AlmaLinux", alpine = "Alpine", arch = "Archlinux", debian = "Debian", fedora = "Fedora", opensuse-leap = "openSUSE", opensuse-tumbleweed = "openSUSE", rhel = "RedHat", rocky = "Rocky", sles = "SLES", ubuntu = "Ubuntu" }[H.os_id]`,
 	"os.release.full":    `{ almalinux = H.os_version, fedora = H.os_version, rhel = H.os_version, rocky = H.os_version, ubuntu = H.os_version }[H.os_id]`,
+	"os.release.major":   `{ almalinux = split(".", H.os_version)[0], debian = H.os_version, fedora = split(".", H.os_version)[0], rhel = split(".", H.os_version)[0], rocky = split(".", H.os_version)[0], ubuntu = H.os_version }[H.os_version == "" ? "" : H.os_id]`,
 	"os.distro.codename": `{ debian = H.os_codename, ubuntu = H.os_codename }[H.os_id]`,
 	"os.architecture":    `{ debian = { x86_64 = "amd64", aarch64 = "aarch64" }, redhat = { x86_64 = "x86_64", aarch64 = "aarch64" } }[H.os_family][H.arch]`,
 	"processors.count":   "tostring(H.cpus)",

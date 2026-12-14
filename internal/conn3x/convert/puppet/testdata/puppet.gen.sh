@@ -22,7 +22,7 @@ hiera)
 		profile::base::packages profile::base::users profile::base::sysctl
 		profile::base::motd profile::base::port profile::base::ratio profile::base::enabled
 		profile::base::nothing profile::base::timezone profile::base::json_only profile::base::limits
-		profile::base::root_password profile::base::db_url profile::base::banner
+		profile::base::root_password profile::base::db_url profile::base::banner profile::base::release_note
 		apache::modules apache::mpm nohiera::enabled"
 	printf '{'
 	nsep=''
