@@ -82,8 +82,12 @@ func (p *parser) add(n Node) {
 
 // Parse reads src, the template at path, or says why it can't.
 func Parse(path, src string, h Handler) ([]Node, string) {
-	if strings.Contains(src, "\r") {
+	switch {
+	case strings.Contains(src, "\r"):
 		return nil, "has a carriage return, which the converter doesn't keep apart from a line break"
+	case strings.HasPrefix(src, "\uFEFF"):
+		// Chef keeps it; templatefile drops it.
+		return nil, "starts with a byte order mark"
 	}
 	p := &parser{h: h}
 	pos, bol := 0, true

@@ -147,6 +147,11 @@ func TestTemplateReview(t *testing.T) {
 		{"pairs", "variables(x: { 'a' => 1 })", "<% @x.each do |k, v| %><% end %>", nil, "has Ruby in a <% %> tag other than"},
 		{"keyword", "variables(x: [1])", "<% @x.each do |null| %><% end %>", nil, "names a loop's item null"},
 		{"carriage return", "", "a\r\n", nil, "has a source that has a carriage return"},
+		{"byte order mark", "", "\uFEFFa\n", nil, "has a source that starts with a byte order mark"},
+		// Ruby's node is the item here, not the node.
+		{"node item", "variables(x: ['abc'])", "<% @x.each do |node| %><%= node['a'] %><% end %>", nil, "names a loop's item node"},
+		{"node variable", "variables(node: 1)", "<%= @node %>", nil, "gives variables node at line 3, which Chef sets itself"},
+		{"template_finder", "variables('template_finder' => 1)", "", nil, "gives variables template_finder at line 3"},
 		{"variables", "variables 1", "", nil, "gives variables something other than a hash at line 3"},
 		{"variable key", "variables('a b' => 1)", "", nil, "gives variables a key at line 3 that isn't one name, once"},
 		{"sensitive", "sensitive 'yes'", "", nil, "gives sensitive something other than true or false at line 3"},
@@ -201,5 +206,25 @@ func TestTemplateStep(t *testing.T) {
 	}
 	if got := render(t, res)["/etc/app.conf"][0]; got != "x${item}%{ if true }\naxbx" {
 		t.Errorf("renders %q\n%s", got, res.Files)
+	}
+}
+
+// One source rendering empty for one resource and not for another gets a
+// .tftpl for each, whichever comes first.
+func TestTemplateEmptyTftpl(t *testing.T) {
+	for _, first := range []string{"false", "true"} {
+		second := map[string]string{"false": "true", "true": "false"}[first]
+		res, err := cookbook(t, map[string]string{
+			"recipes/default.rb":      "template '/etc/a' do\n  source 't.erb'\n  variables(f: " + first + ")\nend\ntemplate '/etc/b' do\n  source 't.erb'\n  variables(f: " + second + ")\nend\n",
+			"templates/default/t.erb": "<% if @f %>x<% end %>",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := render(t, res)
+		want := map[string]string{"false": "", "true": "x"}
+		if got["/etc/a"][0] != want[first] || got["/etc/b"][0] != want[second] || len(res.Files) != 2 {
+			t.Errorf("f: %s first: renders %q, files %d", first, got, len(res.Files))
+		}
 	}
 }

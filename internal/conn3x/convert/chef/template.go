@@ -47,6 +47,10 @@ func (c *conv) templateFile(st *step, cb, title string, g given) string {
 			return fmt.Sprintf("gives variables something other than a hash at line %d", line)
 		}
 		for i, k := range v.Keys {
+			// Chef sets @node and @template_finder after variables, over them.
+			if k.Str == "node" || k.Str == "template_finder" {
+				return fmt.Sprintf("gives variables %s at line %d, which Chef sets itself over it", k.Str, line)
+			}
 			if !plain(k) && k.Kind != ruby.Symbol || !ivar.MatchString(k.Str) || t.vars[k.Str].Kind != 0 {
 				return fmt.Sprintf("gives variables a key at line %d that isn't one name, once", line)
 			}
@@ -65,7 +69,11 @@ func (c *conv) templateFile(st *step, cb, title string, g given) string {
 	tftpl := jinja.Write(nodes)
 	// The same source with other variables can take other branches.
 	name := out + ".tftpl"
-	for i := 2; c.tmpls[name] != "" && c.tmpls[name] != string(tftpl); i++ {
+	for i := 2; ; i++ {
+		// An empty .tftpl is one too.
+		if have, ok := c.tmpls[name]; !ok || have == string(tftpl) {
+			break
+		}
 		name = fmt.Sprintf("%s_%d.tftpl", out, i)
 	}
 	if c.tmpls == nil {
@@ -259,8 +267,9 @@ func (t *erbTmpl) Test(code string, live bool) (bool, string) {
 }
 
 func (t *erbTmpl) Each(list, name string, live bool) (string, string, string) {
-	if hclWord[name] {
-		return "", "", "names a loop's item " + name + ", which templatefile reads as a keyword"
+	// node as an item would hide the node, which value reads first.
+	if hclWord[name] || name == "node" {
+		return "", "", "names a loop's item " + name + ", which templatefile or Chef reads as something else"
 	}
 	t.loops = append(t.loops, name)
 	x, loop, why := t.value(list, live)
