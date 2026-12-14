@@ -232,11 +232,20 @@ func convertRun(dir, recipe string, path []string) (*conv, error) {
 	// Ruby Chef loads before any recipe could change what every recipe
 	// does, so none converts.
 	if len(c.res.Review) == 0 {
-		if err := c.attributes(root, map[string]bool{}); err != nil {
-			return nil, err
-		}
-		if err := c.recipe(root.name, m[2]); err != nil {
-			return nil, err
+		// Twice: the first pass finds the normal-level sets that a read
+		// before them must know of.
+		c.attr.first = true
+		for pass := 0; pass < 2; pass++ {
+			if pass == 1 {
+				c.attr = attrs{normals: c.attr.normals}
+				c.seen, c.items, c.whole = map[string]bool{}, nil, nil
+			}
+			if err := c.attributes(root, map[string]bool{}); err != nil {
+				return nil, err
+			}
+			if err := c.recipe(root.name, m[2]); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// Ruby in a recipe runs as Chef compiles the run, and can add, drop or
@@ -528,7 +537,10 @@ func (c *conv) attributes(b *book, done map[string]bool) error {
 		return nil
 	}
 	done[b.name] = true
-	for _, d := range b.deps {
+	// Cinc loaded them by name, not in the order metadata.rb gives.
+	deps := append([]string{}, b.deps...)
+	sort.Strings(deps)
+	for _, d := range deps {
 		if err := c.attributes(c.books[d], done); err != nil {
 			return err
 		}

@@ -3,6 +3,8 @@
   "platform": "rocky",
   "platform_family": "rhel",
   "c3x": {
+    "nested": "attrscc",
+    "who": "attrszz",
     "order": "attrs",
     "dep": "attrsdep",
     "first": "a.rb",

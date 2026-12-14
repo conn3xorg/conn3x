@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -193,6 +194,16 @@ func TestAttributeSecrets(t *testing.T) {
 			"reads node['app']['db'] at line 2, which a/attributes/default.rb sets at line 2, where it reads node['db']['password'] at line 2, which looks like it holds a secret"},
 		{"case", "default['db']['password'] = 'hunter2'\n", "case node['db']['password']\nwhen 'hunter2'\n  file '/a' do\n    content 'x'\n  end\nend",
 			"is in a case at line 1 that reads node['db']['password'] at line 1, which looks like it holds a secret"},
+		{"in a list", "default['db']['urls'] = ['https://db/app', 'postgres://app:hunter2@db/app']\n", "package node['db']['urls']",
+			"reads node['db']['urls'] at line 1, which looks like it holds a secret"},
+		{"hash in a list", "default['db']['users'] = [{ 'name' => 'app', 'password' => 'hunter2' }]\n", "package node['db']['users']",
+			"reads node['db']['users'] at line 1, which looks like it holds a secret"},
+		{"higher level", "default['db']['url'] = 'https://db/app'\noverride['db']['url'] = 'postgres://app:hunter2@db/app'\n", "package node['db']['url']",
+			"reads node['db']['url'] at line 1, which looks like it holds a secret"},
+		{"symbol", "default['db']['mark'] = :ghp_hunter2hunter2hunter2hunter2\n", "package node['db']['mark']",
+			"reads node['db']['mark'] at line 1, which looks like it holds a secret"},
+		{"symbol in a list", "default['db']['marks'] = [:a, :ghp_hunter2hunter2hunter2hunter2]\n", "package node['db']['marks']",
+			"reads node['db']['marks'] at line 1, which looks like it holds a secret"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"attributes/default.rb": c.attrs, "recipes/default.rb": c.recipe + "\npackage 'tree'\n"})
@@ -214,8 +225,8 @@ func TestAttributeSecrets(t *testing.T) {
 // case on any of them.
 func TestAttributeReview(t *testing.T) {
 	for _, c := range []struct{ name, attrs, recipe, want string }{
-		{"ohai", "", "package node['platform']", "reads node['platform'] at line 1, which Ohai sets, and which differs by host"},
-		{"ohai under a cookbook's", "default['hostname'] = 'web'\n", "package node['hostname']", "reads node['hostname'] at line 1, which Ohai sets"},
+		{"ohai", "", "package node['platform']", "reads node['platform'] at line 1, which Ohai or chef-client sets at the automatic level, over any level a cookbook sets, and which differs by host"},
+		{"ohai under a cookbook's", "default['hostname'] = 'web'\n", "package node['hostname']", "reads node['hostname'] at line 1, which Ohai or chef-client sets"},
 		{"unset", "default['a']['b'] = 'x'\n", "package node['a']['c']", "reads node['a']['c'] at line 1, which no attribute file or recipe of the run sets"},
 		{"through text", "default['a'] = 'xyz'\n", "package node['a']['b']", "reads node['a']['b'] at line 1, which no attribute file or recipe of the run sets"},
 		{"dig unset", "", "package node.dig('a', 'b')", "reads node['a']['b'] at line 1, which no attribute file or recipe of the run sets"},
@@ -231,6 +242,18 @@ func TestAttributeReview(t *testing.T) {
 		{"case on ohai", "", "case node['platform_version']\nwhen '13'\n  package 'x'\nend", "is in a case at line 1 on node['platform_version'], which the converter doesn't map to a host fact"},
 		{"case on unset", "", "case node['a']\nwhen 'x'\n  package 'x'\nend", "is in a case at line 1 that reads node['a'] at line 1, which no attribute file"},
 		{"data bag", "", "package data_bag_item('a', 'b')['c']", "reads a data bag at line 1, which the converter doesn't read yet"},
+		// chef-client sets these at the automatic level itself.
+		{"name", "default['name'] = 'web'\n", "package node['name']", "reads node['name'] at line 1, which Ohai or chef-client sets"},
+		{"chef_environment", "default['chef_environment'] = 'prod'\n", "package node['chef_environment']", "reads node['chef_environment'] at line 1, which Ohai or chef-client sets"},
+		{"cookbooks", "default['cookbooks']['a'] = 'x'\n", "package node['cookbooks']['a']", "reads node['cookbooks']['a'] at line 1, which Ohai or chef-client sets"},
+		// Chef keeps normal attributes on the node, so from the second run
+		// on, a read before a normal set reads what it set.
+		{"normal later in the recipe", "default['n']['late'] = 'default'\n", "package node['n']['late']\nnode.normal['n']['late'] = 'set-after-read'",
+			"reads node['n']['late'] at line 1, which a/recipes/default.rb sets at the normal level at line 2, later in the run, and Chef keeps normal attributes on the node"},
+		{"normal later in a file", "default['n'] = 'd'\ndefault['m'] = node['n']\nnormal['n'] = 'x'\n", "package node['m']",
+			"reads node['m'] at line 1, which a/attributes/default.rb sets at line 2, where it reads node['n'] at line 2, which a/attributes/default.rb sets at the normal level at line 3"},
+		{"normal over a hash read", "default['n']['a'] = 'x'\n", "package node['n']['a']\nnode.normal['n'] = { 'a' => 'y' }",
+			"reads node['n']['a'] at line 1, which a/recipes/default.rb sets at the normal level at line 2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			files := map[string]string{"recipes/default.rb": c.recipe + "\npackage 'tree'\n"}
@@ -268,6 +291,46 @@ func TestAttributeLiterals(t *testing.T) {
 	}
 	if len(res.Review) != 0 || strings.Contains(hcl, `"text"`) || strings.Contains(hcl, `"other"`) || strings.Contains(hcl, "conn3x_host") {
 		t.Errorf("review %+v\n%s", res.Review, hcl)
+	}
+}
+
+// A read after a normal set reads what it set, on the first run and every
+// one after.
+func TestAttributeNormalBeforeRead(t *testing.T) {
+	res, err := cookbook(t, map[string]string{
+		"attributes/default.rb": "default['n'] = 'default'\n",
+		"recipes/default.rb":    "node.normal['n'] = 'normal'\npackage node['n']\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 0 || !strings.Contains(string(res.HCL), `name = "normal"`) {
+		t.Errorf("review %+v\n%s", res.Review, res.HCL)
+	}
+}
+
+// Long lists merged across levels and read many times stay quick: a
+// first version took 41 s for two lists of 8,000.
+func TestAttributeLongLists(t *testing.T) {
+	var a, b strings.Builder
+	for i := 0; i < 50000; i++ {
+		fmt.Fprintf(&a, " a%d", i)
+		fmt.Fprintf(&b, " a%d", i+25000)
+	}
+	recipe := strings.Repeat("package node['big']['name']\n", 20)
+	start := time.Now()
+	res, err := cookbook(t, map[string]string{
+		"attributes/default.rb": "default['big']['name'] = 'git'\ndefault['big']['l'] = %w(" + a.String() + ")\nforce_default['big']['l'] = %w(" + b.String() + ")\n",
+		"recipes/default.rb":    recipe,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %s", d)
+	}
+	if res.Converted != 20 || len(res.Review) != 0 {
+		t.Errorf("converted %d, review %+v", res.Converted, res.Review)
 	}
 }
 

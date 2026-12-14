@@ -3,6 +3,8 @@
   "platform": "debian",
   "platform_family": "debian",
   "c3x": {
+    "nested": "attrscc",
+    "who": "attrszz",
     "order": "attrs",
     "dep": "attrsdep",
     "first": "a.rb",

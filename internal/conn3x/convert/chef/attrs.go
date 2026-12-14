@@ -22,7 +22,8 @@ import (
 // resolve here:
 //
 //   - Attribute files load cookbook by cookbook, a cookbook's
-//     dependencies first, and in each, default.rb first, then the rest
+//     dependencies first, sorted by name at every level whatever order
+//     metadata.rb gives, and in each, default.rb first, then the rest
 //     sorted by file name, byte by byte.
 //   - A read takes the value merged so far, as Chef runs each line, so a
 //     resource reads what the recipe set above it, not below.
@@ -35,9 +36,10 @@ import (
 // levels are Chef's precedence levels below automatic, lowest first.
 var levels = []string{"default", "force_default", "normal", "override", "force_override"}
 
-// ohaiKeys are top-level attributes Ohai sets, which win over every level
-// a cookbook sets and differ by host: those Cinc's ohai gave on Debian 13
-// and Rocky Linux 10, and the network and cloud ones a host has there.
+// ohaiKeys are top-level automatic attributes, from Ohai or chef-client,
+// which win over every level a cookbook sets and differ by host: those
+// Cinc's ohai gave on Debian 13 and Rocky Linux 10, the network and
+// cloud ones a host has there, and the ones chef-client sets itself.
 //
 // shortcut: an Ohai plugin not named here, such as a site's own, could
 // set a key a cookbook sets too; extend the list when one is found.
@@ -47,7 +49,9 @@ var ohaiKeys = set("block_device", "chef_packages", "cloud", "command", "counter
 	"os_version", "packages", "platform", "platform_family", "platform_version", "root_group", "shells", "sysconf",
 	"time", "uptime", "uptime_seconds", "virtualization", "ipaddress", "ip6address", "macaddress", "current_user",
 	"etc", "passwd", "ec2", "gce", "azure", "digital_ocean", "openstack", "linode", "alibaba", "oci", "scaleway",
-	"rackspace", "eucalyptus", "vmware", "virtualbox", "lspci", "sessions", "zpools", "systemd_paths", "shard_seed")
+	"rackspace", "eucalyptus", "vmware", "virtualbox", "lspci", "sessions", "zpools", "systemd_paths", "shard_seed",
+	// Set at the automatic level by chef-client itself, not Ohai.
+	"name", "chef_environment", "chef_guid", "cookbooks", "recipes", "roles", "expanded_run_list")
 
 // ohaiFacts are Ohai's platform and platform_family by conn3x_host's
 // os_id, as Cinc gave them on Debian 13 and Rocky Linux 10. A when on one
@@ -76,11 +80,20 @@ type unsettled struct {
 type attrs struct {
 	lv   [5]map[string]any
 	left []unsettled
+	// normals are the normal-level sets of the run, in order, found by
+	// a first pass over it; done is how many this pass has run.
+	normals []unsettled
+	done    int
+	first   bool
+	cache   map[string]any
 }
 
-// merged is the attributes as a read sees them.
+// merged is the attributes as a read sees them, kept until the next set.
 func (a *attrs) merged() map[string]any {
-	return mergeIn(mergeIn(mergeIn(a.lv[0], a.lv[1], true), a.lv[2], false), mergeIn(a.lv[3], a.lv[4], true), false)
+	if a.cache == nil {
+		a.cache = mergeIn(mergeIn(mergeIn(a.lv[0], a.lv[1], true), a.lv[2], false), mergeIn(a.lv[3], a.lv[4], true), false)
+	}
+	return a.cache
 }
 
 func mergeIn(a, b map[string]any, union bool) map[string]any {
@@ -104,17 +117,30 @@ func mergeIn(a, b map[string]any, union bool) map[string]any {
 	return out
 }
 
-// unionOf is Ruby's a | b.
+// unionOf is Ruby's a | b. Text, symbols, numbers, true, false and nil
+// are found through a map, apart by type, so it stays fast on long lists;
+// only a hash or list item is compared with those before it.
 func unionOf(a, b []any) []any {
-	var out []any
+	var out, deep []any
+	seen := map[any]bool{}
 	for _, x := range append(append([]any{}, a...), b...) {
-		dup := false
-		for _, y := range out {
-			dup = dup || reflect.DeepEqual(x, y)
+		switch x.(type) {
+		case map[string]any, []any:
+			dup := false
+			for _, y := range deep {
+				dup = dup || reflect.DeepEqual(x, y)
+			}
+			if dup {
+				continue
+			}
+			deep = append(deep, x)
+		default:
+			if seen[x] {
+				continue
+			}
+			seen[x] = true
 		}
-		if !dup {
-			out = append(out, x)
-		}
+		out = append(out, x)
 	}
 	return out
 }
@@ -151,9 +177,16 @@ func (c *conv) read(v ruby.Value) (any, string) {
 	p := keysOf(v.Path)
 	at := fmt.Sprintf("reads %s at line %d, which ", nodePath(p), v.Line)
 	if ohaiKeys[p[0]] {
-		return nil, at + "Ohai sets, and which differs by host"
+		return nil, at + "Ohai or chef-client sets at the automatic level, over any level a cookbook sets, and which differs by host"
 	}
 	for _, u := range c.attr.left {
+		if overlaps(u.path, p) {
+			return nil, at + u.why
+		}
+	}
+	// Chef keeps normal attributes on the node, so on every run after the
+	// first, a read before a normal set reads what that set wrote.
+	for _, u := range c.attr.normals[min(c.attr.done, len(c.attr.normals)):] {
 		if overlaps(u.path, p) {
 			return nil, at + u.why
 		}
@@ -169,10 +202,31 @@ func (c *conv) read(v ruby.Value) (any, string) {
 		}
 	}
 	var left []string
-	if _, ok := convert.WithoutSecrets(x, "", ".", &left); !ok || len(left) > 0 || secretPath(p) {
+	if _, ok := convert.WithoutSecrets(textOf(x), "", ".", &left); !ok || len(left) > 0 || secretPath(p) {
 		return nil, at + "looks like it holds a secret; the converter writes none in the circuit"
 	}
 	return x, ""
+}
+
+// textOf is x with each symbol as its text, for the secret checks.
+func textOf(x any) any {
+	switch x := x.(type) {
+	case sym:
+		return string(x)
+	case map[string]any:
+		m := map[string]any{}
+		for k, v := range x {
+			m[k] = textOf(v)
+		}
+		return m
+	case []any:
+		l := make([]any, len(x))
+		for i, v := range x {
+			l[i] = textOf(v)
+		}
+		return l
+	}
+	return x
 }
 
 func secretPath(p []string) bool {
@@ -278,6 +332,13 @@ func copyOf(x any) any {
 func (c *conv) assign(rel string, s ruby.Stmt, under string) {
 	p := keysOf(s.Path)
 	at := fmt.Sprintf("%s sets at line %d", rel, s.Line)
+	c.attr.cache = nil
+	if s.Name == "normal" {
+		if c.attr.first {
+			c.attr.normals = append(c.attr.normals, unsettled{p, fmt.Sprintf("%s sets at the normal level at line %d, later in the run, and Chef keeps normal attributes on the node, so every run after the first reads that value here", rel, s.Line)})
+		}
+		c.attr.done++
+	}
 	if under != "" {
 		c.attr.left = append(c.attr.left, unsettled{p, at + ", " + under})
 		return

@@ -70,6 +70,8 @@ func TestConvertChefValidates(t *testing.T) {
 	for _, c := range []struct{ book, recipe string }{
 		{filepath.Join(books, "web"), ""}, {filepath.Join(books, "order"), ""}, {lib, ""}, {filepath.Join(books, "cron"), ""},
 		{filepath.Join(books, "repos"), "repos::apt"}, {filepath.Join(books, "repos"), "repos::yum"}, {filepath.Join(books, "checkout"), ""},
+		// attrs has a conn3x_host data source and steps with a when.
+		{filepath.Join(books, "attrs"), ""},
 	} {
 		book := c.book
 		dir := t.TempDir()
