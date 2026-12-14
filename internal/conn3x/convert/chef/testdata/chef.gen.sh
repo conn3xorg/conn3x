@@ -78,7 +78,10 @@ guards)
 		install -m 0666 /dev/null /srv/conn3x-fixture/log
 		dir=$(mktemp -d)
 		ok=ok
-		CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json \
+		# Chef hands a command run as another user its own HOME, which is
+		# /github/home in CI's containers; set it so the record is the same
+		# everywhere.
+		HOME=/root CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json \
 			"$cinc" --local-mode --config client.rb --override-runlist "recipe[guards::$recipe]" --log_level error > "$dir/log" 2>&1 || ok=failed
 		printf '%s\n  "guards::%s": %s' "$sep" "$recipe" "$("${cinc%/bin/*}/embedded/bin/ruby" -rjson -e '
 			log = File.exist?(ARGV[1]) ? File.readlines(ARGV[1], chomp: true) : []
