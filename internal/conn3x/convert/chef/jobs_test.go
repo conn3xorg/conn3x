@@ -580,6 +580,15 @@ func TestJobsReview(t *testing.T) {
 		{"yum path from an attribute", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile 'x' do\n  path node['p']\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
 		{"yum only a file", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\nfile '/etc/pki/k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
 		{"yum create_if_missing", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\n  action :create_if_missing\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
+		{"yum double slash", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki//k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum dot", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki/./k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum updir", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki/x/../k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum trailing slash delete", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki/k.asc/' do\n  action :delete\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum relative", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile 'etc/pki/k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum backslash", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '\\\\etc\\\\pki\\\\k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum link above", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nlink '/etc/pki' do\n  to '/tmp'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum directory deleted above", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\ndirectory '/etc' do\n  recursive true\n  action :delete\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum root deleted", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\ndirectory '/' do\n  action :delete\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
 		{"yum repo_gpgcheck", yum("  repo_gpgcheck true\n"), "sets repo_gpgcheck at line 4"},
 		{"yum sslverify", yum("  sslverify false\n"), "sets sslverify at line 4"},
 		{"yum baseurl dash host", "yum_repository 'a' do\n  baseurl 'https://-x.example/el'\nend", "gives baseurl something other than an http or https URL with a host at line 2"},
@@ -623,11 +632,13 @@ func TestJobsReview(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// A cookbook_file or file that can't convert either is the only other.
-			others := slices.ContainsFunc(res.Review[min(1, len(res.Review)):], func(i convert.Issue) bool {
-				return !strings.HasPrefix(i.Task, "cookbook_file[") && !strings.HasPrefix(i.Task, "file[")
+			// A file resource of the recipe that can't convert either is the
+			// only other.
+			want := slices.IndexFunc(res.Review, func(i convert.Issue) bool { return strings.HasPrefix(i.Reason, c.want) })
+			others := slices.ContainsFunc(res.Review, func(i convert.Issue) bool {
+				return !strings.HasPrefix(i.Reason, c.want) && !slices.ContainsFunc([]string{"cookbook_file[", "file[", "link[", "directory["}, func(p string) bool { return strings.HasPrefix(i.Task, p) })
 			})
-			if len(res.Review) == 0 || others || !strings.HasPrefix(res.Review[0].Reason, c.want) {
+			if want < 0 || others {
 				t.Fatalf("review %+v:\n%s", res.Review, res.HCL)
 			}
 		})
@@ -747,6 +758,10 @@ func TestCronCredentials(t *testing.T) {
 		{"aws s3 cp x s3://b --sse-kms-key-id=alias/x", false},
 		{"./sync --api-key-path=/etc/k", false},
 		{"./sync --token-command=/usr/bin/pass", false},
+		{"VAULT_SECRET_ID=hunter2hunter2 ./sync", true},
+		{"DB_PASSWD_VALID=x ./sync", true},
+		{"APP_SECRET_GRID=x ./sync", true},
+		{"SECRETID=x ./sync", true},
 		{"mysql -u root -e x", false},
 		{"LANG=C ./report", false},
 		{"curl https://x.example/feed?page=2", false},
@@ -767,5 +782,22 @@ func TestCronCredentials(t *testing.T) {
 				t.Errorf("the command is shown")
 			}
 		})
+	}
+}
+
+// A directory made above the key, and the same path spelled cleanly, leave
+// the key converting; an execute or bash in the run gets a note, as the
+// converter can't tell what its command writes.
+func TestYumKeyWriters(t *testing.T) {
+	key := "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----\n"
+	base := "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\ndirectory '/etc/pki' do\n  mode '0755'\nend\n"
+	for _, extra := range []string{"", "execute 'touch /x' do\n  creates '/x'\nend\n"} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": base + extra, "files/default/k.asc": key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Review) > 0 || noted(res, "yum_repository[a]", "can't tell whether one of their commands replaces the key at /etc/pki/k.asc") != (extra != "") {
+			t.Errorf("%q: review %+v, notes %+v", extra, res.Review, res.Notes)
+		}
 	}
 }

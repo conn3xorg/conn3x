@@ -239,7 +239,7 @@ func credentialCommand(cmd string) bool {
 
 // placeName is a name for where a secret is, or what kind, not the secret,
 // such as password_file or key_id.
-var placeName = regexp.MustCompile(`(file|path|command|type|id)$`)
+var placeName = regexp.MustCompile(`(^|_)(file|path|command|type|key_id)$`)
 
 func credentialSegment(seg string) bool {
 	words := strings.FieldsFunc(seg, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("()`", r) })
@@ -544,6 +544,9 @@ func (c *conv) yumStep(name string, actions []string, g given) (step, string) {
 		out = p
 	}
 	st.notes = append(st.notes, fmt.Sprintf("Chef only writes gpgkey=file://%s into the .repo file and leaves the key to whatever puts it there; this step writes the key the cookbook_file puts there, from %s, to /etc/pki/rpm-gpg/RPM-GPG-KEY-conn3x-%s and points the repository at that.", quote(keyPath), quote(out), name))
+	if slices.ContainsFunc(c.items, func(it item) bool { return it.s.Name == "execute" || it.s.Name == "bash" }) {
+		st.notes = append(st.notes, fmt.Sprintf("The run has execute or bash resources, and the converter can't tell whether one of their commands replaces the key at %s; check that none does.", quote(keyPath)))
+	}
 	// The description is never quoted: it's free text.
 	if v, line, ok := g.take("description"); ok {
 		if !plain(v) {
@@ -563,9 +566,11 @@ var pathBy = map[string]string{"file": "path", "cookbook_file": "path", "remote_
 // placedAt is the cookbook and source of the cookbook_file of the run that
 // writes the file at p, from its own cookbook, with action :create and no
 // guard, and how many resources of the run write or delete p, of any kind
-// and with any action: with more than one, which one's file is there
-// depends on the order they run in and what they do, so none counts. A
-// path the converter can't read counts as p.
+// and with any action, by any spelling of it, or move or remove it with a
+// link or a deleted directory above it: with more than one, which one's
+// file is there depends on the order they run in and what they do, so
+// none counts. A path the converter can't read as an absolute one counts
+// as p.
 func (c *conv) placedAt(p string) (book, src string, writers int) {
 	for _, it := range c.items {
 		s := it.s
@@ -577,7 +582,7 @@ func (c *conv) placedAt(p string) (book, src string, writers int) {
 		if known {
 			dest = s.Args[0].Str
 		}
-		from, cb, places := path.Base(dest), strings.SplitN(it.rel, "/", 2)[0], s.Name == "cookbook_file"
+		from, cb, places, deletes := path.Base(dest), strings.SplitN(it.rel, "/", 2)[0], s.Name == "cookbook_file", false
 		for _, b := range s.Body {
 			if len(b.Args) != 1 {
 				places = false
@@ -594,15 +599,25 @@ func (c *conv) placedAt(p string) (book, src string, writers int) {
 			case "action":
 				// :create_if_missing leaves a key already on the host.
 				places = places && a.Kind == ruby.Symbol && a.Str == "create"
+				deletes = a.Kind != ruby.Symbol || a.Str == "delete"
 			case "not_if", "only_if":
 				places = false
 			}
 		}
-		if known && dest != p {
-			continue
+		// A path the converter can't read as an absolute one might be p.
+		if known && path.IsAbs(dest) && !strings.Contains(dest, `\`) {
+			d := path.Clean(dest)
+			// A link, or a directory deleted, above p moves or removes it too.
+			above := (d == "/" || strings.HasPrefix(p, d+"/")) && (s.Name == "link" || s.Name == "directory" && deletes)
+			if d != p && !above {
+				continue
+			}
+			places = places && d == dest && d == p
+		} else {
+			places = false
 		}
 		writers++
-		if places && known {
+		if places {
 			book, src = cb, from
 		}
 	}
