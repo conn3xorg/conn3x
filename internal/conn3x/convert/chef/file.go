@@ -255,8 +255,8 @@ func remoteFile(st *step, g given) string {
 		// Only the scheme is named: the rest of a URL can hold a secret,
 		// such as a login in its path, that nothing above recognises.
 		return fmt.Sprintf("has a source whose scheme is %s, where only an http or https URL with a host converts", quote(u.Scheme))
-	case secretQuery(u.RawQuery):
-		return "has a secret in its source URL's query, such as a token or a signed URL's signature, and a download step would keep the URL in the plan and state; give the host the file another way, or fetch it with a credential the host already has"
+	case secretQuery(u.RawQuery, true), secretQuery(u.Fragment, false):
+		return "has a secret in its source URL's query or fragment, such as a token or a signed URL's signature, and a download step would keep the URL in the plan and state; give the host the file another way, or fetch it with a credential the host already has"
 	}
 	sum, line, ok := g.take("checksum")
 	switch {
@@ -321,20 +321,28 @@ func linkStep(st step, g given) (step, string) {
 	return st, ""
 }
 
-// secretQuery says whether a URL's query names a secret: a key that looks
-// like one, or the signature a presigned or SAS URL carries, which
-// Secretish doesn't count since "signature" alone usually isn't one.
-func secretQuery(raw string) bool {
+// secretQuery says whether a URL's query or fragment names a secret: a
+// key that looks like one, an Authorization as B2 takes, or the signature
+// a presigned, SAS or CDN signed URL carries, which Secretish doesn't
+// count since "signature" alone usually isn't one. query is false for a
+// fragment, where st and md5 are left alone.
+func secretQuery(raw string, query bool) bool {
 	for _, kv := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' }) {
 		k, _, _ := strings.Cut(kv, "=")
 		if dk, err := url.QueryUnescape(k); err == nil {
 			k = dk
 		}
 		switch strings.ToLower(k) {
-		case "sig", "signature", "x-amz-signature", "x-goog-signature":
+		case "sig", "signature", "x-amz-signature", "x-goog-signature", "hmac", "hdnea", "hdnts", "verify":
 			return true
+		case "st", "md5":
+			// CDN secure-link keys, too short or plain to tell, so only in a
+			// query: a fragment such as PyPI's #md5= is a published digest.
+			if query {
+				return true
+			}
 		}
-		if convert.Secretish(k) {
+		if convert.Secretish(k) || credentialName.MatchString(k) {
 			return true
 		}
 	}

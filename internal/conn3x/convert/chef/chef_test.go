@@ -297,6 +297,12 @@ func TestRemoteFileQuerySecret(t *testing.T) {
 		`'https://acct.blob.core.windows.net/c/a?sv=2024-01-01&sig=SECRET23'`:                      true,
 		`'https://storage.googleapis.com/b/a?X-Goog-Signature=SECRET24'`:                           true,
 		`'https://example.com/a?api%5Fkey=SECRET25'`:                                               true,
+		`'https://f.backblazeb2.com/file/b/a?Authorization=SECRET26'`:                              true,
+		`'https://example.com/a#access_token=SECRET27'`:                                            true,
+		`'https://cdn.example.com/a?st=SECRET28&e=1700000000'`:                                     true,
+		`'https://cdn.example.com/a?hdnea=exp=1~hmac=SECRET29'`:                                    true,
+		`'https://files.pythonhosted.org/a.tar.gz#sha256=` + strings.Repeat("ab", 32) + `'`:        false,
+		`'https://files.pythonhosted.org/a.tar.gz#md5=` + strings.Repeat("ab", 16) + `'`:           false,
 		`'https://example.com/a?version=1.2&arch=amd64'`:                                           false,
 	} {
 		t.Run(src, func(t *testing.T) {
@@ -304,7 +310,7 @@ func TestRemoteFileQuerySecret(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := len(res.Review) == 1 && strings.HasPrefix(res.Review[0].Reason, "has a secret in its source URL's query"); got != review {
+			if got := len(res.Review) == 1 && strings.HasPrefix(res.Review[0].Reason, "has a secret in its source URL's query or fragment"); got != review {
 				t.Fatalf("review %v, want %v: %+v", got, review, res.Review)
 			}
 			if strings.Contains(fmt.Sprint(res.Review), "SECRET") || review && strings.Contains(string(res.HCL), "SECRET") {
