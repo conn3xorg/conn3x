@@ -439,8 +439,11 @@ jobs:
           # string data, 15 KB to the rest, which main had at 3,588 KB.
           # converter_budget was 2,000 KB. Chef's execute and bash, with
           # their guards and the reader's heredocs (#2054), added 35 KB to
-          # the converters, which main had at 1,968 KB: 2,100 KB.
-          converter_budget=2100000 rest_budget=3700000
+          # the converters, which main had at 1,968 KB: 2,100 KB. Then
+          # 2,200 KB: Chef's cron, cron_d, apt_repository, yum_repository
+          # and git (#2065), with their credential, URL and key-path checks,
+          # added 68 KB to the converters, which main had at 2,033 KB.
+          converter_budget=2200000 rest_budget=3700000
           rest=$((c - a - k - t))
           echo "conn3x $((c / 1000000)) MB (agents $((a / 1000)) KB), tofu $((t / 1000000)) MB"
           echo "converters: $((k / 1000)) KB, of a $((converter_budget / 1000)) KB budget"
