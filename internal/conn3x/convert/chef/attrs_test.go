@@ -309,6 +309,52 @@ func TestAttributeNormalBeforeRead(t *testing.T) {
 	}
 }
 
+// A set whose value reads an attribute is seen by every read after it,
+// and so is the case it settles.
+func TestAttributeSetFromRead(t *testing.T) {
+	for _, c := range []struct{ name, attrs, recipe, want string }{
+		{"recipe override", "default['x'] = 'new'\ndefault['y'] = 'old'\n", "node.override['y'] = node['x']\npackage node['y']", `name = "new"`},
+		{"file default", "default['x'] = 'new'\ndefault['y'] = 'old'\ndefault['y'] = node['x']\n", "package node['y']", `name = "new"`},
+		{"in text", "default['x'] = 'new'\ndefault['y'] = 'old'\n", "node.override['y'] = \"v-#{node['x']}\"\npackage node['y']", `name = "v-new"`},
+		{"normal", "default['x'] = 'new'\ndefault['y'] = 'old'\n", "node.normal['y'] = node['x']\npackage node['y']", `name = "new"`},
+		{"case", "default['x'] = 'b'\ndefault['k'] = 'a'\ndefault['k'] = node['x']\n", "case node['k']\nwhen 'a'\n  package 'a'\nwhen 'b'\n  package 'b'\nend", `name = "b"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"attributes/default.rb": c.attrs, "recipes/default.rb": c.recipe + "\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hcl := string(res.HCL); len(res.Review) != 0 || res.Converted != 1 || !strings.Contains(hcl, c.want) {
+				t.Errorf("converted %d, review %+v\n%s", res.Converted, res.Review, hcl)
+			}
+		})
+	}
+}
+
+// A normal set later in the run is known to a read before it, even when
+// knowing another leaves a case unsettled and every branch of it walked.
+func TestAttributeNormalAfterCase(t *testing.T) {
+	branches := "case node['k']\nwhen 'a'\n  %[1]s['z1'] = 1\nwhen 'b'\n  %[1]s['z2'] = 1\nwhen 'c'\n  %[1]s['z3'] = 1\nend\n"
+	for _, c := range []struct{ name, attrs, recipe, want string }{
+		{"recipe", "default['k'] = 'a'\ndefault['x'] = 'default'\n",
+			fmt.Sprintf(branches, "node.normal") + "package node['x']\nnode.normal['k'] = 'b'\nnode.normal['x'] = 'later'\n",
+			"reads node['x'] at line 9, which a/recipes/default.rb sets at the normal level at line 11"},
+		{"attribute file", "default['k'] = 'a'\ndefault['x'] = 'default'\n" + fmt.Sprintf(branches, "normal") + "default['y'] = node['x']\nnormal['k'] = 'b'\nnormal['x'] = 'later'\n",
+			"package node['y']\n",
+			"reads node['y'] at line 1, which a/attributes/default.rb sets at line 11, where it reads node['x'] at line 11, which a/attributes/default.rb sets at the normal level at line 13"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"attributes/default.rb": c.attrs, "recipes/default.rb": c.recipe})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Review) != 1 || res.Converted != 0 || !strings.HasPrefix(res.Review[0].Reason, c.want) {
+				t.Errorf("converted %d, review %+v\n%s", res.Converted, res.Review, res.HCL)
+			}
+		})
+	}
+}
+
 // Long lists merged across levels and read many times stay quick: a
 // first version took 41 s for two lists of 8,000.
 func TestAttributeLongLists(t *testing.T) {
@@ -331,6 +377,39 @@ func TestAttributeLongLists(t *testing.T) {
 	}
 	if res.Converted != 20 || len(res.Review) != 0 {
 		t.Errorf("converted %d, review %+v", res.Converted, res.Review)
+	}
+	// Lists of hashes, with a set between each read: a version that
+	// compared each hash with those before it took 75 s for 6,000.
+	a.Reset()
+	b.Reset()
+	for i := 0; i < 6000; i++ {
+		fmt.Fprintf(&a, "{ 'k' => 'a%d' }, ", i)
+		fmt.Fprintf(&b, "{ 'k' => 'a%d' }, ", i+3000)
+	}
+	start = time.Now()
+	res, err = cookbook(t, map[string]string{
+		"attributes/default.rb": "default['big']['name'] = 'git'\ndefault['big']['l'] = [" + a.String() + "]\nforce_default['big']['l'] = [" + b.String() + "]\n",
+		"recipes/default.rb":    strings.Repeat("node.default['s'] = 'x'\npackage node['big']['name']\n", 20),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %s", d)
+	}
+	if res.Converted != 20 || len(res.Review) != 0 {
+		t.Errorf("converted %d, review %+v", res.Converted, res.Review)
+	}
+}
+
+// Lists merge as Ruby's | does: each item once, a hash the same whatever
+// the order of its keys, and text, a symbol and a number apart.
+func TestUnionOf(t *testing.T) {
+	got := unionOf([]any{"1", sym("1"), int64(1), map[string]any{"a": "x", "b": "y"}, []any{"1"}},
+		[]any{int64(1), map[string]any{"b": "y", "a": "x"}, []any{sym("1")}, nil, nil, true, "true"})
+	want := []any{"1", sym("1"), int64(1), map[string]any{"a": "x", "b": "y"}, []any{"1"}, []any{sym("1")}, nil, true, "true"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %#v", got)
 	}
 }
 

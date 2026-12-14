@@ -80,11 +80,12 @@ type unsettled struct {
 type attrs struct {
 	lv   [5]map[string]any
 	left []unsettled
-	// normals are the normal-level sets of the run, in order, found by
-	// a first pass over it; done is how many this pass has run.
-	normals []unsettled
-	done    int
-	first   bool
+	// normals are the normal-level sets of the run, by file and line,
+	// found by the passes before this one; ran are those this pass has
+	// run, and found says it found one the passes before didn't.
+	normals map[string]unsettled
+	ran     map[string]bool
+	found   bool
 	cache   map[string]any
 }
 
@@ -117,32 +118,47 @@ func mergeIn(a, b map[string]any, union bool) map[string]any {
 	return out
 }
 
-// unionOf is Ruby's a | b. Text, symbols, numbers, true, false and nil
-// are found through a map, apart by type, so it stays fast on long lists;
-// only a hash or list item is compared with those before it.
+// unionOf is Ruby's a | b, each item found by its canonical form, so it
+// stays fast on long lists, of hashes too.
 func unionOf(a, b []any) []any {
-	var out, deep []any
-	seen := map[any]bool{}
+	var out []any
+	seen := map[string]bool{}
 	for _, x := range append(append([]any{}, a...), b...) {
-		switch x.(type) {
-		case map[string]any, []any:
-			dup := false
-			for _, y := range deep {
-				dup = dup || reflect.DeepEqual(x, y)
-			}
-			if dup {
-				continue
-			}
-			deep = append(deep, x)
-		default:
-			if seen[x] {
-				continue
-			}
-			seen[x] = true
+		if k := canon(x); !seen[k] {
+			seen[k] = true
+			out = append(out, x)
 		}
-		out = append(out, x)
 	}
 	return out
+}
+
+// canon is x as text that two values share only when Ruby's eql? holds:
+// each kind apart, and a hash's keys sorted, as Ruby compares hashes
+// whatever their order.
+func canon(x any) string {
+	switch x := x.(type) {
+	case string:
+		return "s" + strconv.Quote(x)
+	case sym:
+		return "y" + strconv.Quote(string(x))
+	case int64:
+		return "i" + strconv.FormatInt(x, 10)
+	case bool:
+		return "b" + strconv.FormatBool(x)
+	case []any:
+		parts := make([]string, len(x))
+		for i, v := range x {
+			parts[i] = canon(v)
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	case map[string]any:
+		parts := make([]string, 0, len(x))
+		for _, k := range sortedKeys(x) {
+			parts = append(parts, strconv.Quote(k)+":"+canon(x[k]))
+		}
+		return "{" + strings.Join(parts, ",") + "}"
+	}
+	return "n"
 }
 
 func keysOf(path []ruby.Value) []string {
@@ -186,8 +202,13 @@ func (c *conv) read(v ruby.Value) (any, string) {
 	}
 	// Chef keeps normal attributes on the node, so on every run after the
 	// first, a read before a normal set reads what that set wrote.
-	for _, u := range c.attr.normals[min(c.attr.done, len(c.attr.normals)):] {
-		if overlaps(u.path, p) {
+	ks := make([]string, 0, len(c.attr.normals))
+	for k := range c.attr.normals {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks) // the same reason every time
+	for _, k := range ks {
+		if u := c.attr.normals[k]; !c.attr.ran[k] && overlaps(u.path, p) {
 			return nil, at + u.why
 		}
 	}
@@ -332,12 +353,16 @@ func copyOf(x any) any {
 func (c *conv) assign(rel string, s ruby.Stmt, under string) {
 	p := keysOf(s.Path)
 	at := fmt.Sprintf("%s sets at line %d", rel, s.Line)
-	c.attr.cache = nil
+	// Cleared once the level is written, on every way out: the value
+	// may read, which fills the cache with what came before this set.
+	defer func() { c.attr.cache = nil }()
 	if s.Name == "normal" {
-		if c.attr.first {
-			c.attr.normals = append(c.attr.normals, unsettled{p, fmt.Sprintf("%s sets at the normal level at line %d, later in the run, and Chef keeps normal attributes on the node, so every run after the first reads that value here", rel, s.Line)})
+		k := fmt.Sprintf("%s:%d", rel, s.Line)
+		if _, ok := c.attr.normals[k]; !ok {
+			c.attr.normals[k] = unsettled{p, fmt.Sprintf("%s sets at the normal level at line %d, later in the run, and Chef keeps normal attributes on the node, so every run after the first reads that value here", rel, s.Line)}
+			c.attr.found = true
 		}
-		c.attr.done++
+		c.attr.ran[k] = true
 	}
 	if under != "" {
 		c.attr.left = append(c.attr.left, unsettled{p, at + ", " + under})

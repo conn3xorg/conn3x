@@ -232,14 +232,13 @@ func convertRun(dir, recipe string, path []string) (*conv, error) {
 	// Ruby Chef loads before any recipe could change what every recipe
 	// does, so none converts.
 	if len(c.res.Review) == 0 {
-		// Twice: the first pass finds the normal-level sets that a read
-		// before them must know of.
-		c.attr.first = true
-		for pass := 0; pass < 2; pass++ {
-			if pass == 1 {
-				c.attr = attrs{normals: c.attr.normals}
-				c.seen, c.items, c.whole = map[string]bool{}, nil, nil
-			}
+		// Again until a pass finds no normal-level set the passes before it
+		// didn't, which a read before one must know of: knowing one can
+		// leave a case unsettled, whose branches hold more.
+		normals := map[string]unsettled{}
+		for again := true; again; again = c.attr.found {
+			c.attr = attrs{normals: normals, ran: map[string]bool{}}
+			c.seen, c.items, c.whole = map[string]bool{}, nil, nil
 			if err := c.attributes(root, map[string]bool{}); err != nil {
 				return nil, err
 			}
