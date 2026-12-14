@@ -366,7 +366,7 @@ func TestConvertPuppetHiera(t *testing.T) {
 	repo := "../../internal/conn3x/convert/puppet/testdata/hiera"
 	out := filepath.Join(t.TempDir(), "hieradata")
 	var errOut bytes.Buffer
-	if code := runConvertPuppet(repo, true, out, &errOut); code != 3 || !strings.HasPrefix(errOut.String(), "Converted 30 Hiera keys. 1 thing needs you") {
+	if code := runConvertPuppet(repo, true, out, &errOut); code != 3 || !strings.HasPrefix(errOut.String(), "Converted 32 Hiera keys. 1 thing needs you") {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "data", "common.yaml")); err != nil || !strings.Contains(string(b), `"ntp::servers"`) || strings.Contains(string(b), "hunter2") {

@@ -74,7 +74,8 @@ const hostFacts = "data.conn3x_host.facts[each.key]"
 //     i386 for i686, and x64 on Windows; i686 and Windows fail.
 //
 // A derivative Conn3x reads into a family by ID_LIKE that Facter doesn't can
-// differ. A fact not here leaves its level for review.
+// differ, and so can one that keeps ID=debian but numbers VERSION_ID its
+// own way, since os.release.major reads VERSION_ID for /etc/debian_version. A fact not here leaves its level for review.
 var factVars = withHost(map[string]string{
 	"os.family":          `{ redhat = "RedHat", debian = "Debian", suse = "Suse", alpine = "Alpine", arch = "Archlinux" }[H.os_family]`,
 	"os.name":            `{ almalinux = "AlmaLinux", alpine = "Alpine", arch = "Archlinux", debian = "Debian", fedora = "Fedora", opensuse-leap = "openSUSE", opensuse-tumbleweed = "openSUSE", rhel = "RedHat", rocky = "Rocky", sles = "SLES", ubuntu = "Ubuntu" }[H.os_id]`,
