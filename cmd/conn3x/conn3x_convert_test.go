@@ -479,4 +479,19 @@ func TestConvertChefFiles(t *testing.T) {
 	if code := runConvertChef(filepath.Join(books, "written"), "", "", filepath.Join(dir, "again.tf"), &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "already exists with other content") {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
+	// A link in the output directory leads no write out of it.
+	dir, victim := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "files", "written"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, "files", "written", "default")); err != nil {
+		t.Fatal(err)
+	}
+	errOut.Reset()
+	if code := runConvertChef(filepath.Join(books, "written"), "", "", filepath.Join(dir, "written.tf"), &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "the converter writes nothing outside the directory it converts into") {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	if ents, _ := os.ReadDir(victim); len(ents) != 0 {
+		t.Fatalf("wrote %v outside the directory", ents)
+	}
 }

@@ -279,38 +279,66 @@ func runConvertSaltGrains(dir, sls, roster, pillar, master, grains, out string, 
 
 // writeFiles writes the files a circuit reads beside it. Each is checked
 // before any is written: one already there with other content may be
-// someone's own, so it stops the run instead of being replaced.
+// someone's own, so it stops the run instead of being replaced. Everything
+// goes through dir as an os.Root, so a link already in it, such as a
+// files/ that points elsewhere, can't lead a write out of it.
 func writeFiles(files map[string][]byte, dir string) error {
 	paths := make([]string, 0, len(files))
 	for p := range files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	for _, p := range paths {
-		path := filepath.Join(dir, filepath.FromSlash(p))
-		if have, err := os.ReadFile(path); err == nil && !bytes.Equal(have, files[p]) {
-			return fmt.Errorf("%s already exists with other content; move it aside, or convert into another directory", path)
-		}
+	if len(paths) == 0 {
+		return nil
 	}
 	// dir itself, if new, is made as before, not with pillar's mode.
-	if len(paths) > 0 {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	for _, p := range paths {
+		have, err := r.ReadFile(filepath.FromSlash(p))
+		switch {
+		case err == nil && !bytes.Equal(have, files[p]):
+			return fmt.Errorf("%s already exists with other content; move it aside, or convert into another directory", filepath.Join(dir, filepath.FromSlash(p)))
+		case err != nil && !errors.Is(err, os.ErrNotExist):
+			return fmt.Errorf("%s: %w; the converter writes nothing outside the directory it converts into", filepath.Join(dir, filepath.FromSlash(p)), err)
 		}
 	}
 	for _, p := range paths {
-		path := filepath.Join(dir, filepath.FromSlash(p))
+		rel := filepath.FromSlash(p)
 		// Salt's pillar, under pillar/, may hold secrets the converter
 		// didn't spot: only its owner reads it.
 		dirMode, mode := os.FileMode(0o755), os.FileMode(0o644)
 		if strings.HasPrefix(p, "pillar/") {
 			dirMode, mode = 0o700, 0o600
 		}
-		err := os.MkdirAll(filepath.Dir(path), dirMode)
+		if err := r.MkdirAll(filepath.Dir(rel), dirMode); err != nil {
+			return fmt.Errorf("%s: %w; the converter writes nothing outside the directory it converts into", filepath.Join(dir, rel), err)
+		}
+		// Written beside its path and renamed over it, as writeNew does.
+		tmp := filepath.Join(filepath.Dir(rel), ".conn3x-convert-"+filepath.Base(rel))
+		_ = r.Remove(tmp) // one left by a run that stopped part way
+		f, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(files[p])
 		if err == nil {
-			err = writeNew(path, files[p], mode)
+			err = f.Chmod(mode)
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			err = r.Rename(tmp, rel)
 		}
 		if err != nil {
+			_ = r.Remove(tmp)
 			return err
 		}
 	}
