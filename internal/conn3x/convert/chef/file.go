@@ -255,6 +255,8 @@ func remoteFile(st *step, g given) string {
 		// Only the scheme is named: the rest of a URL can hold a secret,
 		// such as a login in its path, that nothing above recognises.
 		return fmt.Sprintf("has a source whose scheme is %s, where only an http or https URL with a host converts", quote(u.Scheme))
+	case secretQuery(u.RawQuery):
+		return "has a secret in its source URL's query, such as a token or a signed URL's signature, and a download step would keep the URL in the plan and state; give the host the file another way, or fetch it with a credential the host already has"
 	}
 	sum, line, ok := g.take("checksum")
 	switch {
@@ -317,4 +319,24 @@ func linkStep(st step, g given) (step, string) {
 	st.attrs = append(st.attrs, attr{k: "target", v: cty.StringVal(to.Str)})
 	st.notes = append(st.notes, "Chef replaces a regular file at the path with the link, and this step stops with an error there instead: remove such a file first.")
 	return st, ""
+}
+
+// secretQuery says whether a URL's query names a secret: a key that looks
+// like one, or the signature a presigned or SAS URL carries, which
+// Secretish doesn't count since "signature" alone usually isn't one.
+func secretQuery(raw string) bool {
+	for _, kv := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' }) {
+		k, _, _ := strings.Cut(kv, "=")
+		if dk, err := url.QueryUnescape(k); err == nil {
+			k = dk
+		}
+		switch strings.ToLower(k) {
+		case "sig", "signature", "x-amz-signature", "x-goog-signature":
+			return true
+		}
+		if convert.Secretish(k) {
+			return true
+		}
+	}
+	return false
 }
