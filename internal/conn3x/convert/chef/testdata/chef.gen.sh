@@ -46,7 +46,7 @@ order | layout)
 written)
 	printf '{'
 	sep=''
-	for recipe in default missing_parent link_over_file keep_mode short_checksum short_checksum_wrong; do
+	for recipe in default missing_parent link_over_file link_delete_file keep_mode short_checksum short_checksum_wrong; do
 		rm -rf /srv/conn3x-fixture
 		dir=$(mktemp -d)
 		ok=ok

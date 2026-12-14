@@ -23,6 +23,10 @@
     {"path":"/srv/conn3x-fixture/link","type":"link","mode":"0777","owner":"root","group":"root","target":"/srv/conn3x-fixture/target"},
     {"path":"/srv/conn3x-fixture/target","type":"file","mode":"0644","owner":"root","group":"root","sha256":"c97ecfda4d205190b973232dcfdb0c29748521c2534dd866bcc782f30b086738"}
   ]},
+  "written::link_delete_file": {"ok": false, "written": [
+    {"path":"/srv/conn3x-fixture","type":"directory","mode":"0755","owner":"root","group":"root"},
+    {"path":"/srv/conn3x-fixture/link","type":"file","mode":"0644","owner":"root","group":"root","sha256":"1d900c4da476e79b161110f8a9c421a5227223a1d3711a29d4fc8c644a8902d0"}
+  ]},
   "written::keep_mode": {"ok": true, "written": [
     {"path":"/srv/conn3x-fixture","type":"directory","mode":"0755","owner":"root","group":"root"},
     {"path":"/srv/conn3x-fixture/f","type":"file","mode":"0600","owner":"root","group":"root","sha256":"480c2336b410f1ad5f8bf1b28944490255804b65350c527787e74ebdd511e3a4"}

@@ -698,9 +698,10 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 		st.block = "service"
 		st.attrs, why = svc(name, actions)
 	default:
-		st, why = c.fileStep(s.Name, name, rel, actions, g)
+		st, why = c.fileStep(s.Name, s.Args[0].Str, name, rel, actions, g)
 	}
-	if why == "" {
+	// A resource that does nothing sets nothing either.
+	if why == "" && st.attrs != nil {
 		why = g.left()
 	}
 	return st, why

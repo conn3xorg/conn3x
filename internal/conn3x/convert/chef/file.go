@@ -24,8 +24,8 @@ import (
 // is behind each note and reason here that says what Chef does.
 
 // fileStep converts a file, cookbook_file, remote_file, directory or link
-// resource, whose path is name, in the recipe at rel.
-func (c *conv) fileStep(kind, name, rel string, actions []string, g given) (step, string) {
+// resource with the title given, whose path is name, in the recipe at rel.
+func (c *conv) fileStep(kind, title, name, rel string, actions []string, g given) (step, string) {
 	act := "create"
 	switch {
 	case len(actions) == 0 && actions != nil:
@@ -67,7 +67,7 @@ func (c *conv) fileStep(kind, name, rel string, actions []string, g given) (step
 	case "file":
 		why = fileContent(&st, g)
 	case "cookbook_file":
-		why = c.cookbookFile(&st, strings.SplitN(rel, "/", 2)[0], name, g)
+		why = c.cookbookFile(&st, strings.SplitN(rel, "/", 2)[0], title, g)
 	case "remote_file":
 		why = remoteFile(&st, g)
 	case "directory":
@@ -156,18 +156,20 @@ func fileContent(st *step, g given) string {
 // cookbook it's in, into the files the circuit is written with, and reads
 // it back with file(). Chef copies the bytes as they are, so text file()
 // would change can't go.
-func (c *conv) cookbookFile(st *step, cb, name string, g given) string {
+// Its source defaults to the base name of the resource's title, not of its
+// path (lib/chef/resource/cookbook_file.rb in Chef).
+func (c *conv) cookbookFile(st *step, cb, title string, g given) string {
 	if v, line, ok := g.take("cookbook"); ok && (!plain(v) || v.Str != cb) {
 		return fmt.Sprintf("takes its source from another cookbook at line %d, which the converter doesn't convert yet", line)
 	}
-	src := path.Base(name)
+	src := path.Base(title)
 	if v, line, ok := g.take("source"); ok {
 		if !plain(v) {
 			return fmt.Sprintf("gives source something other than one file's name at line %d", line)
 		}
 		src = v.Str
 	}
-	if src == "" || path.IsAbs(src) || path.Clean(src) != src || src == ".." || strings.HasPrefix(src, "../") {
+	if src == "" || strings.Contains(src, `\`) || path.IsAbs(src) || path.Clean(src) != src || src == ".." || strings.HasPrefix(src, "../") {
 		return fmt.Sprintf("has the source %s, which isn't a plain path in the cookbook's files/", quote(src))
 	}
 	// Chef picks the source from files/host-NAME/, files/PLATFORM-VERSION/,
@@ -204,6 +206,8 @@ func (c *conv) cookbookFile(st *step, cb, name string, g given) string {
 		return fmt.Sprintf("has the source files/%s, which isn't UTF-8 text, the only kind file() reads", quote(found[0]))
 	case !norm.NFC.IsNormalString(data):
 		return fmt.Sprintf("has the source files/%s, with %s", quote(found[0]), notNFC)
+	case convert.SecretValue.MatchString(data):
+		return fmt.Sprintf("has the source files/%s, which looks like it holds a secret, such as a private key; a step would copy it into the circuit, its plan and state", quote(found[0]))
 	}
 	out := "files/" + cb + "/" + found[0]
 	st.files = map[string][]byte{out: []byte(data)}
@@ -231,10 +235,16 @@ func remoteFile(st *step, g given) string {
 		return fmt.Sprintf("gives source something other than one URL at line %d, such as a list to try in turn, and a download step takes one", line)
 	}
 	u, err := url.Parse(v.Str)
+	// The authority, up to the path, query or fragment, is where a login
+	// goes, even in a URL url.Parse refuses.
+	_, rest, _ := strings.Cut(v.Str, "://")
+	authority, _, _ := strings.Cut(strings.NewReplacer("?", "/", "#", "/").Replace(rest), "/")
 	switch {
-	case convert.SecretValue.MatchString(v.Str), err == nil && u.User != nil:
+	case convert.SecretValue.MatchString(v.Str), strings.Contains(authority, "@"), err == nil && u.User != nil:
 		return "has a login in its source URL, and a download step refuses one, since the URL is in the plan and state; give the host a netrc file instead"
-	case err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "":
+	case err != nil:
+		return "has a source that isn't a URL the converter can read"
+	case u.Scheme != "http" && u.Scheme != "https" || u.Host == "":
 		return fmt.Sprintf("has the source %s, where only an http or https URL converts", quote(v.Str))
 	}
 	sum, line, ok := g.take("checksum")

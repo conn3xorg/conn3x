@@ -193,3 +193,67 @@ func TestLinkedDir(t *testing.T) {
 		})
 	}
 }
+
+// A cookbook_file's source is read only from a regular file in the
+// cookbook: a link out of it, or a FIFO, is no source; a link inside it is.
+func TestCookbookFileLinks(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "motd"), []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		mk   func(files string) error
+		want string // the reason, or "" when it converts
+	}{
+		{"file out", func(files string) error {
+			return os.Symlink(filepath.Join(outside, "motd"), filepath.Join(files, "default", "motd"))
+		}, "has the source motd, which isn't a file in the cookbook's files/"},
+		{"files/ out", func(files string) error {
+			if err := os.RemoveAll(files); err != nil {
+				return err
+			}
+			return os.Symlink(outside, files)
+		}, "has the source motd, which isn't a file in the cookbook's files/"},
+		{"FIFO", func(files string) error { return syscall.Mkfifo(filepath.Join(files, "default", "motd"), 0o644) }, "has the source motd, which isn't a file in the cookbook's files/"},
+		{"link inside", func(files string) error {
+			return os.Symlink("../../metadata.rb", filepath.Join(files, "default", "motd"))
+		}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			book := filepath.Join(t.TempDir(), "a")
+			if err := os.MkdirAll(filepath.Join(book, "recipes"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(book, "files", "default"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for p, src := range map[string]string{"metadata.rb": "name 'a'\n", "recipes/default.rb": "cookbook_file '/etc/motd'\n"} {
+				if err := os.WriteFile(filepath.Join(book, p), []byte(src), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.mk(filepath.Join(book, "files")); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				res, err := Convert(book, "", []string{filepath.Dir(book)})
+				switch {
+				case err != nil:
+					t.Error(err)
+				case c.want == "" && (len(res.Review) != 0 || string(res.Files["files/a/default/motd"]) != "name 'a'\n"):
+					t.Errorf("%+v %q", res.Review, res.Files)
+				case c.want != "" && (len(res.Review) != 1 || res.Review[0].Reason != c.want || len(res.Files) != 0):
+					t.Errorf("%+v", res.Review)
+				}
+			}()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("Convert hung")
+			}
+		})
+	}
+}

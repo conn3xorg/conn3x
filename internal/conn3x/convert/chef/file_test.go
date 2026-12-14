@@ -67,7 +67,10 @@ func TestWrittenMatchesCinc(t *testing.T) {
 		"written::default":        {ok: true},
 		"written::missing_parent": {differ: fixtureDir + "/no", note: "Without recursive true, Chef fails when the parent directory is missing"},
 		"written::link_over_file": {ok: true, differ: fixtureDir + "/link", note: "Chef replaces a regular file at the path with the link, and this step stops with an error there instead"},
-		"written::keep_mode":      {ok: true, differ: fixtureDir + "/f", note: "Chef leaves the mode of one that's already there"},
+		// Cinc refused to delete a regular file at a link's path ("Not a
+		// symbolic link") and stopped, as a link step does, so no note.
+		"written::link_delete_file": {},
+		"written::keep_mode":        {ok: true, differ: fixtureDir + "/f", note: "Chef leaves the mode of one that's already there"},
 		// Cinc refused the right SHA-256's first 8 digits as it did 8 wrong
 		// ones, downloading nothing.
 		"written::short_checksum":       {review: short},
@@ -220,6 +223,11 @@ func TestCookbookFile(t *testing.T) {
 		{"default", "cookbook_file '/etc/motd'", map[string]string{"files/default/motd": "hi\n"}, "files/a/default/motd", ""},
 		{"root", "cookbook_file '/etc/motd' do\n  source 'motd'\n  cookbook 'a'\nend", map[string]string{"files/motd": "hi\n"}, "files/a/motd", ""},
 		{"subdirectory", "cookbook_file '/etc/app.conf' do\n  source 'conf/app.conf'\nend", map[string]string{"files/default/conf/app.conf": "x = 1\n"}, "files/a/default/conf/app.conf", ""},
+		// Chef takes the base name of the title, not of path.
+		{"title, not path", "cookbook_file 'app-config' do\n  path '/etc/app/config.yml'\nend", map[string]string{"files/default/app-config": "a\n", "files/default/config.yml": "b\n"}, "files/a/default/app-config", ""},
+		{"escaped names", "cookbook_file '/etc/motd' do\n  source 'a${b}%{c}\"d'\nend", map[string]string{"files/default/a${b}%{c}\"d": "${x}\n"}, "files/a/default/a${b}%{c}\"d", ""},
+		{"backslashes", "cookbook_file '/etc/motd' do\n  source '..\\..\\metadata.rb'\nend", nil, "", `has the source ..\..\metadata.rb, which isn't a plain path in the cookbook's files/`},
+		{"private key", "cookbook_file '/root/.ssh/id_rsa'", map[string]string{"files/default/id_rsa": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n"}, "", "has the source files/default/id_rsa, which looks like it holds a secret, such as a private key"},
 		{"other cookbook", "cookbook_file '/etc/motd' do\n  cookbook 'b'\nend", nil, "", "takes its source from another cookbook at line 2"},
 		{"sources", "cookbook_file '/etc/motd' do\n  source ['motd', 'motd.dist']\nend", nil, "", "gives source something other than one file's name at line 2"},
 		{"outside files", "cookbook_file '/etc/motd' do\n  source '../metadata.rb'\nend", nil, "", "has the source ../metadata.rb, which isn't a plain path in the cookbook's files/"},
@@ -245,9 +253,15 @@ func TestCookbookFile(t *testing.T) {
 				return
 			}
 			src := c.files["files/"+strings.TrimPrefix(c.file, "files/a/")]
-			if len(res.Review) != 0 || len(res.Files) != 1 || string(res.Files[c.file]) != src ||
-				!strings.Contains(string(res.HCL), `content = file("${path.module}/`+c.file+`")`) {
+			if len(res.Review) != 0 || len(res.Files) != 1 || string(res.Files[c.file]) != src {
 				t.Fatalf("review %+v, files %v\n%s", res.Review, slices.Collect(maps.Keys(res.Files)), res.HCL)
+			}
+			// The step's file() reads that file back, its name escaped.
+			sum := sha256.Sum256([]byte(src))
+			for _, e := range apply(t, res) {
+				if e.SHA256 != hex.EncodeToString(sum[:]) {
+					t.Fatalf("the step writes %+v\n%s", e, res.HCL)
+				}
 			}
 		})
 	}

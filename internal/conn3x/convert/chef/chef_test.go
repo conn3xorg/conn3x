@@ -196,6 +196,9 @@ func TestResources(t *testing.T) {
 		{"file delete", "file '/etc/motd' do\n  action :delete\nend", `path  = "/etc/motd"
       state = "absent"`},
 		{"file nothing", "file '/etc/motd' do\n  action :nothing\nend", "file[/etc/motd], does nothing unless notified"},
+		{"file nothing with content", "file '/etc/motd' do\n  content 'x'\n  action :nothing\nend", "file[/etc/motd], does nothing unless notified"},
+		{"file escaped", "file '/etc/motd' do\n  content '${x} %{y} \"q\"'\n  mode '0644'\nend", `content = "$${x} %%{y} \"q\""`},
+		{"remote_file escaped", "remote_file '/opt/a' do\n  source 'https://example.com/a${b}\"c'\n  checksum '" + strings.Repeat("ab", 32) + "'\nend", `url    = "https://example.com/a$${b}\"c"`},
 		{"file sensitive", "file '/etc/token' do\n  content 'abc'\n  sensitive true\nend", `path       = "/etc/token"
       content_wo = "abc"
       mode       = "0644"`},
@@ -291,6 +294,9 @@ func TestResourceReview(t *testing.T) {
 		{"no source", "remote_file '/opt/a.tgz' do\n  checksum 'ab'\nend", "has no source, which Chef needs"},
 		{"sources", "remote_file '/opt/a.tgz' do\n  source ['https://a.example.com/a.tgz', 'https://b.example.com/a.tgz']\nend", "gives source something other than one URL at line 2"},
 		{"login", "remote_file '/opt/a.tgz' do\n  source 'https://deploy:hunter2@example.com/a.tgz'\nend", "has a login in its source URL"},
+		{"login url.Parse refuses", "remote_file '/opt/a.tgz' do\n  source 'http://deploy:hunter2 x@example.com/a.tgz'\nend", "has a login in its source URL"},
+		{"login without password", "remote_file '/opt/a.tgz' do\n  source 'https://hunter2@example.com/a.tgz'\nend", "has a login in its source URL"},
+		{"unreadable URL", "remote_file '/opt/a.tgz' do\n  source 'http://exa mple.com/a.tgz'\nend", "has a source that isn't a URL the converter can read"},
 		{"ftp", "remote_file '/opt/a.tgz' do\n  source 'ftp://example.com/a.tgz'\nend", "has the source ftp://example.com/a.tgz, where only an http or https URL converts"},
 		{"file URL", "remote_file '/opt/a.tgz' do\n  source 'file:///tmp/a.tgz'\nend", "has the source file:///tmp/a.tgz, where only an http or https URL converts"},
 		{"no checksum", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\nend", "has no checksum, and a download step keeps only a file whose SHA-256 it's given"},
