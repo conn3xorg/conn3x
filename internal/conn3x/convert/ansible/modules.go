@@ -3646,12 +3646,14 @@ func lvgModule(in *input) ([]step, string) {
 	in.ignore("force")
 	g := storage.VolumeGroup{Name: in.str("vg"), PVs: in.list("pvs")}
 	// A mark is a variable apply checks; the text around it is checked here.
-	filled := storage.VolumeGroup{Name: fillMarks(g.Name, "x")}
-	for _, pv := range g.PVs {
-		filled.PVs = append(filled.PVs, fillMarks(pv, "x"))
+	filled := storage.VolumeGroup{Name: fillMarks(g.Name, "conn3xvg")}
+	pairs := [][2]string{{filled.Name, g.Name}}
+	for i, pv := range g.PVs {
+		filled.PVs = append(filled.PVs, fillMarks(pv, fmt.Sprintf("/dev/conn3xpv%d", i)))
+		pairs = append(pairs, [2]string{filled.PVs[i], pv})
 	}
 	if err := filled.Validate(); err != nil {
-		return nil, quotedMarks(g.Validate())
+		return nil, quotedMarks(err, pairs...)
 	}
 	vals := make([]cty.Value, len(g.PVs))
 	for i, pv := range g.PVs {
@@ -3670,9 +3672,9 @@ func lvolModule(in *input) ([]step, string) {
 	l := storage.LogicalVolume{VG: in.str("vg"), Name: in.str("lv"), Size: size, Force: in.bool("force", false)}
 	// A mark is a variable apply checks; the text around it is checked here.
 	filled := l
-	filled.VG, filled.Name, filled.Size = fillMarks(l.VG, "x"), fillMarks(l.Name, "x"), fillMarks(l.Size, "1")
+	filled.VG, filled.Name, filled.Size = fillMarks(l.VG, "conn3xvg"), fillMarks(l.Name, "conn3xlv"), fillMarks(l.Size, "1")
 	if err := filled.Validate(); err != nil {
-		return nil, quotedMarks(l.Validate())
+		return nil, quotedMarks(err, [2]string{filled.VG, l.VG}, [2]string{filled.Name, l.Name}, [2]string{filled.Size, l.Size})
 	}
 	// shrink only matters with force, which Conn3x's force covers.
 	if in.has("shrink") && !in.bool("shrink", true) {

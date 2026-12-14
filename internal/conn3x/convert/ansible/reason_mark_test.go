@@ -119,7 +119,7 @@ func TestReadableReason(t *testing.T) {
 		"\x00\x00":            "${}",
 		"\x00item.value\x00.j2 and \x00var.x\x00": "${item.value}.j2 and ${var.x}",
 		"\x00omit":               "omit",
-		"\x00omit \x00var.x\x00": "omit ${var.x}",
+		"\x00omit \x00var.x\x00": "${omit }var.x", // callers swap omitted for omit first
 	} {
 		if got := readableReason(in); got != want {
 			t.Errorf("readableReason(%q) = %q, want %q", in, got, want)
@@ -140,6 +140,9 @@ func TestLVMQuotedMarks(t *testing.T) {
 		"lvol bad name text": {"lvol: { vg: data, lv: \"{{ item }}/x\", size: 1g }", `name "${item.value}/x"`, true},
 		"lvg name variable":  {"lvg: { vg: \"{{ item }}\", pvs: [/dev/sdb] }", "lvm_volume_group {", false},
 		"lvg bad name text":  {"lvg: { vg: \"{{ item }} x\", pvs: [/dev/sdb] }", `name "${item.value} x"`, true},
+		// A bad literal argument beside a marked one is the one named.
+		"lvol bad size, marked name": {"lvol: { vg: data, lv: \"{{ item }}\", size: 100%PVS }", `size "100%PVS" must be a size`, true},
+		"lvg bad pvs, marked name":   {"lvg: { vg: \"{{ item }}\", pvs: [sdb] }", `pvs "sdb"`, true},
 	} {
 		loop := "[a1, b2]"
 		if strings.HasPrefix(name, "lvol size") {
