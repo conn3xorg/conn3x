@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -306,7 +307,7 @@ func writeFiles(files map[string][]byte, dir string) error {
 		case err == nil && !bytes.Equal(have, files[p]):
 			return fmt.Errorf("%s already exists with other content; move it aside, or convert into another directory", filepath.Join(dir, filepath.FromSlash(p)))
 		case err != nil && !errors.Is(err, os.ErrNotExist):
-			return fmt.Errorf("%s: %w; the converter writes nothing outside the directory it converts into", filepath.Join(dir, filepath.FromSlash(p)), err)
+			return rootErr(filepath.Join(dir, filepath.FromSlash(p)), err)
 		}
 	}
 	for _, p := range paths {
@@ -318,11 +319,12 @@ func writeFiles(files map[string][]byte, dir string) error {
 			dirMode, mode = 0o700, 0o600
 		}
 		if err := r.MkdirAll(filepath.Dir(rel), dirMode); err != nil {
-			return fmt.Errorf("%s: %w; the converter writes nothing outside the directory it converts into", filepath.Join(dir, rel), err)
+			return rootErr(filepath.Join(dir, rel), err)
 		}
-		// Written beside its path and renamed over it, as writeNew does.
-		tmp := filepath.Join(filepath.Dir(rel), ".conn3x-convert-"+filepath.Base(rel))
-		_ = r.Remove(tmp) // one left by a run that stopped part way
+		// Written beside its path under a random name, made new, and
+		// renamed over it, as writeNew does with CreateTemp: a fixed name
+		// could be one of the files written, or one of the user's.
+		tmp := filepath.Join(filepath.Dir(rel), ".conn3x-convert-"+rand.Text())
 		f, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 		if err != nil {
 			return err
@@ -343,6 +345,16 @@ func writeFiles(files map[string][]byte, dir string) error {
 		}
 	}
 	return nil
+}
+
+// rootErr is err, from os.Root on path, saying why when the path leads
+// out of the directory. os.Root's error for that isn't exported, so its
+// text is matched.
+func rootErr(path string, err error) error {
+	if strings.Contains(err.Error(), "path escapes from parent") {
+		return fmt.Errorf("%s: %w; the converter writes nothing outside the directory it converts into", path, err)
+	}
+	return err
 }
 
 func runConvert(playbook, inventory, out string, hostModules bool, stdout, stderr io.Writer) int {
