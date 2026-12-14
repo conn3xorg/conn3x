@@ -52,6 +52,20 @@ var props = map[string]map[string]bool{
 	"user": set("username", "uid", "gid", "home", "shell", "comment", "system", "manage_home", "password", "sensitive",
 		"salt", "iterations", "non_unique", "force", "expire_date", "inactive", "action"),
 	"group": set("group_name", "gid", "system", "members", "excluded_members", "append", "non_unique", "comment", "action"),
+	"cron": set("minute", "hour", "day", "month", "weekday", "time", "command", "user", "mailto", "path", "shell", "home",
+		"environment", "time_out", "action"),
+	"cron_d": set("cron_name", "minute", "hour", "day", "month", "weekday", "predefined_value", "command", "user", "mailto",
+		"path", "shell", "home", "environment", "random_delay", "comment", "mode", "cookbook", "time_out", "action"),
+	"apt_repository": set("repo_name", "uri", "distribution", "components", "key", "keyserver", "key_proxy", "arch", "deb_src",
+		"trusted", "cache_rebuild", "cache_rebuild_ignore_failure", "cookbook", "signed_by", "options", "action"),
+	"yum_repository": set("repositoryid", "baseurl", "gpgkey", "gpgcheck", "enabled", "priority", "description", "make_cache",
+		"makecache_fast", "mirrorlist", "metalink", "mode", "clean_headers", "clean_metadata", "cost", "enablegroups", "exclude",
+		"failovermethod", "fastestmirror_enabled", "http_caching", "include_config", "includepkgs", "keepalive", "max_retries",
+		"metadata_expire", "mirror_expire", "mirrorlist_expire", "options", "password", "proxy", "proxy_password",
+		"proxy_username", "repo_gpgcheck", "report_instanceid", "reposdir", "skip_if_unavailable", "source", "sslcacert",
+		"sslclientcert", "sslclientkey", "sslverify", "throttle", "timeout", "username", "action"),
+	"git": set("destination", "repository", "revision", "depth", "enable_submodules", "user", "group", "checkout_branch",
+		"ssh_wrapper", "remote", "environment", "enable_checkout", "additional_remotes", "timeout", "action"),
 }
 
 func init() {
@@ -106,7 +120,8 @@ type conv struct {
 	seen  map[string]bool
 	used  map[string]int
 	// accounts are the users and groups resources are for, as "user NAME",
-	// with where the first resource for each is.
+	// and what cron, repository and git steps write, as "git DEST", with
+	// where the first resource for each is.
 	accounts map[string]string
 	body     *hclwrite.Body
 	heads    []string // TODO(convert) lines on files Chef loads before any recipe
@@ -661,9 +676,15 @@ func (g given) left() string {
 	return ""
 }
 
-// nameProp is the property a resource's name stands in for, when unset.
+// nameProp is the property a resource's name stands in for, when unset;
+// cron has none.
 var nameProp = map[string]string{"package": "package_name", "service": "service_name", "link": "target_file",
-	"user": "username", "group": "group_name"}
+	"user": "username", "group": "group_name", "cron": "", "cron_d": "cron_name", "apt_repository": "repo_name",
+	"yum_repository": "repositoryid", "git": "destination"}
+
+// claimBy is the attribute that names what a step of each kind writes,
+// where a second step for the same one would undo the first.
+var claimBy = map[string]string{"cron": "name", "repository": "name", "git": "dest"}
 
 // stepOf is the step for s, or why s stays for review.
 func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
@@ -720,8 +741,8 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	if len(guards) > 0 {
 		return step{}, fmt.Sprintf("has %s at line %d, which the converter converts only on execute and bash so far", an(guards[0].Name), guards[0].Line)
 	}
-	key := nameProp[s.Name]
-	if key == "" {
+	key, ok := nameProp[s.Name]
+	if !ok {
 		key = "path"
 	}
 	name := s.Args[0].Str
@@ -765,6 +786,14 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 		st, why = userStep(name, actions, g)
 	case "group":
 		st, why = groupStep(name, actions, g)
+	case "cron", "cron_d":
+		st, why = cronStep(s.Name, name, actions, g)
+	case "apt_repository":
+		st, why = c.aptStep(name, strings.SplitN(rel, "/", 2)[0], actions, g)
+	case "yum_repository":
+		st, why = c.yumStep(name, strings.SplitN(rel, "/", 2)[0], actions, g)
+	case "git":
+		st, why = gitStep(name, actions, g)
 	default:
 		st, why = c.fileStep(s.Name, s.Args[0].Str, name, rel, actions, g)
 	}
@@ -780,7 +809,30 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 		}
 		c.accounts[account] = fmt.Sprintf("%s line %d", rel, s.Line)
 	}
+	if k := claimBy[st.block]; why == "" && k != "" {
+		why = c.claim(st, k, rel, s.Line)
+	}
 	return st, why
+}
+
+// claim records that st writes what its attribute k names, or says why
+// it can't: a step before it writes the same. Like an account, it's
+// claimed only once the step is written.
+func (c *conv) claim(st step, k, rel string, line int) string {
+	for _, a := range st.attrs {
+		if a.k != k {
+			continue
+		}
+		key := st.block + " " + a.v.AsString()
+		if first, ok := c.accounts[key]; ok {
+			return fmt.Sprintf("writes the same %s as the resource at %s, and two steps for it would each undo what the other sets; make them one resource", map[string]string{"cron": "file in /etc/cron.d", "repository": "repository", "git": "checkout"}[st.block], first)
+		}
+		if c.accounts == nil {
+			c.accounts = map[string]string{}
+		}
+		c.accounts[key] = fmt.Sprintf("%s line %d", rel, line)
+	}
+	return ""
 }
 
 func pkg(name string, actions []string) ([]attr, string) {

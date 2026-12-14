@@ -169,8 +169,21 @@ func (c *conv) cookbookFile(st *step, cb, title string, g given) string {
 		}
 		src = v.Str
 	}
+	out, data, why := c.bookFile(cb, "source", src)
+	if why != "" {
+		return why
+	}
+	st.files = map[string][]byte{out: []byte(data)}
+	st.attrs = append(st.attrs, attr{k: "content", raw: `file("${path.module}/` + quoted(out) + `")`})
+	return ""
+}
+
+// bookFile finds src, given as what, in the files/ of cb, the cookbook
+// it's in, as Chef finds a cookbook_file's source, and reads it. out is
+// where the circuit is written with it.
+func (c *conv) bookFile(cb, what, src string) (out, data, why string) {
 	if src == "" || strings.Contains(src, `\`) || path.IsAbs(src) || path.Clean(src) != src || src == ".." || strings.HasPrefix(src, "../") {
-		return fmt.Sprintf("has the source %s, which isn't a plain path in the cookbook's files/", quote(src))
+		return "", "", fmt.Sprintf("has the %s %s, which isn't a plain path in the cookbook's files/", what, quote(src))
 	}
 	// Chef picks the source from files/host-NAME/, files/PLATFORM-VERSION/,
 	// files/PLATFORM/ and files/default/, by the host, then files/ itself.
@@ -192,27 +205,24 @@ func (c *conv) cookbookFile(st *step, cb, title string, g given) string {
 	slices.Sort(found)
 	switch {
 	case len(found) == 0:
-		return fmt.Sprintf("has the source %s, which isn't a file in the cookbook's files/", quote(src))
+		return "", "", fmt.Sprintf("has the %s %s, which isn't a file in the cookbook's files/", what, quote(src))
 	case len(found) > 1:
-		return fmt.Sprintf("has the source %s in more than one place in files/, %s, where Chef picks one by the host's name and platform; the converter takes one found only in files/default/ or files/", quote(src), quote(strings.Join(found, ", ")))
+		return "", "", fmt.Sprintf("has the %s %s in more than one place in files/, %s, where Chef picks one by the host's name and platform; the converter takes one found only in files/default/ or files/", what, quote(src), quote(strings.Join(found, ", ")))
 	case found[0] != src && found[0] != "default/"+src:
-		return fmt.Sprintf("has the source %s only in files/%s, which Chef uses only on a host whose name or platform matches it", quote(src), quote(found[0]))
+		return "", "", fmt.Sprintf("has the %s %s only in files/%s, which Chef uses only on a host whose name or platform matches it", what, quote(src), quote(found[0]))
 	}
 	data, err := c.readFile(b, "files/"+found[0])
 	switch {
 	case err != nil:
-		return "has a source the converter can't read: " + err.Error()
+		return "", "", fmt.Sprintf("has a %s the converter can't read: %s", what, err.Error())
 	case !utf8.ValidString(data):
-		return fmt.Sprintf("has the source files/%s, which isn't UTF-8 text, the only kind file() reads", quote(found[0]))
+		return "", "", fmt.Sprintf("has the %s files/%s, which isn't UTF-8 text, the only kind file() reads", what, quote(found[0]))
 	case !norm.NFC.IsNormalString(data):
-		return fmt.Sprintf("has the source files/%s, with %s", quote(found[0]), notNFC)
+		return "", "", fmt.Sprintf("has the %s files/%s, with %s", what, quote(found[0]), notNFC)
 	case convert.SecretValue.MatchString(data):
-		return fmt.Sprintf("has the source files/%s, which looks like it holds a secret, such as a private key; a step would copy it into the circuit, its plan and state", quote(found[0]))
+		return "", "", fmt.Sprintf("has the %s files/%s, which looks like it holds a secret, such as a private key; a step would copy it into the circuit, its plan and state", what, quote(found[0]))
 	}
-	out := "files/" + cb + "/" + found[0]
-	st.files = map[string][]byte{out: []byte(data)}
-	st.attrs = append(st.attrs, attr{k: "content", raw: `file("${path.module}/` + quoted(out) + `")`})
-	return ""
+	return "files/" + cb + "/" + found[0], data, ""
 }
 
 func quoted(s string) string {
@@ -234,18 +244,9 @@ func remoteFile(st *step, g given) string {
 	if !plain(v) {
 		return fmt.Sprintf("gives source something other than one URL at line %d, such as a list to try in turn, and a download step takes one", line)
 	}
-	u, err := url.Parse(v.Str)
-	// The authority, after any scheme and slashes either way and up to the
-	// path, query or fragment, is where a login goes, even in a URL that
-	// url.Parse refuses or reads with no host, such as http:/u:p@h/x.
-	rest := v.Str
-	if i := strings.IndexAny(rest, `:/\?#@`); i >= 0 && rest[i] == ':' {
-		rest = rest[i+1:]
-	}
-	rest = strings.NewReplacer("?", "/", "#", "/", `\`, "/").Replace(strings.TrimLeft(rest, `/\`))
-	authority, _, _ := strings.Cut(rest, "/")
+	u, login, err := parseURL(v.Str)
 	switch {
-	case convert.SecretValue.MatchString(v.Str), strings.Contains(authority, "@"), err == nil && u.User != nil:
+	case login:
 		return "has a login in its source URL, and a download step refuses one, since the URL is in the plan and state; give the host a netrc file instead"
 	case err != nil:
 		return "has a source that isn't a URL the converter can read"
@@ -319,6 +320,22 @@ func linkStep(st step, g given) (step, string) {
 	st.attrs = append(st.attrs, attr{k: "target", v: cty.StringVal(to.Str)})
 	st.notes = append(st.notes, "Chef replaces a regular file at the path with the link, and this step stops with an error there instead: remove such a file first.")
 	return st, ""
+}
+
+// parseURL parses raw, and says whether it holds a login: text that looks
+// like a secret, or a user in its authority. The authority, after any
+// scheme and slashes either way and up to the path, query or fragment, is
+// where a login goes, even in a URL that url.Parse refuses or reads with
+// no host, such as http:/u:p@h/x.
+func parseURL(raw string) (*url.URL, bool, error) {
+	u, err := url.Parse(raw)
+	rest := raw
+	if i := strings.IndexAny(rest, `:/\?#@`); i >= 0 && rest[i] == ':' {
+		rest = rest[i+1:]
+	}
+	rest = strings.NewReplacer("?", "/", "#", "/", `\`, "/").Replace(strings.TrimLeft(rest, `/\`))
+	authority, _, _ := strings.Cut(rest, "/")
+	return u, convert.SecretValue.MatchString(raw) || strings.Contains(authority, "@") || err == nil && u.User != nil, err
 }
 
 // secretQuery says whether a URL's query or fragment names a secret: a

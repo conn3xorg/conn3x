@@ -1,0 +1,3 @@
+{
+  "repos::apt": {"ok":true,"files":{"/etc/apt/sources.list.d/c3xrepo.list":["deb      [signed-by=/etc/apt/keyrings/c3xrepo.gpg] https://c3x.invalid/debian trixie main contrib"]},"keyrings":{"/etc/apt/keyrings/c3xrepo.gpg":{"size":276,"fingerprint":"704C07D377D492D85D5787D4726EE6821BC7DB01"},"/etc/apt/keyrings/c3xrepo.gpg~":{"size":0,"fingerprint":null}},"key":"704C07D377D492D85D5787D4726EE6821BC7DB01","conflict":"E: Conflicting values set for option Signed-By regarding source https://c3x.invalid/debian/ trixie: /etc/apt/keyrings/c3xrepo.gpg != /etc/apt/keyrings/conn3x-c3xrepo.asc"}
+}

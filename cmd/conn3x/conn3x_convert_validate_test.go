@@ -66,10 +66,15 @@ func TestConvertChefValidates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, book := range []string{filepath.Join(books, "web"), filepath.Join(books, "order"), lib} {
+	// The checkout cookbook leaves one resource for review, and exits 3.
+	for _, c := range []struct{ book, recipe string }{
+		{filepath.Join(books, "web"), ""}, {filepath.Join(books, "order"), ""}, {lib, ""}, {filepath.Join(books, "cron"), ""},
+		{filepath.Join(books, "repos"), "repos::apt"}, {filepath.Join(books, "repos"), "repos::yum"}, {filepath.Join(books, "checkout"), ""},
+	} {
+		book := c.book
 		dir := t.TempDir()
 		var out, errOut bytes.Buffer
-		if code := runConvertChef(book, "", "", filepath.Join(dir, "main.tf"), &out, &errOut); code != 0 && (book != lib || code != 3) {
+		if code := runConvertChef(book, c.recipe, "", filepath.Join(dir, "main.tf"), &out, &errOut); code != 0 && (book != lib && !strings.HasSuffix(book, "checkout") || code != 3) {
 			t.Fatalf("convert exited %d: %s", code, errOut.String())
 		}
 		validates(t, dir)
