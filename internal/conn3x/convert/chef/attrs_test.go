@@ -355,6 +355,58 @@ func TestAttributeNormalAfterCase(t *testing.T) {
 	}
 }
 
+// Two normal sets on one line are two sets, each known to a read before
+// it.
+func TestAttributeNormalsOnOneLine(t *testing.T) {
+	reads := "package node['a']\npackage node['b']\n"
+	for _, c := range []struct{ name, attrs, recipe string }{
+		{"semicolon", "", reads + "node.normal['a'] = 'a-later'; node.normal['b'] = 'b-later'\n"},
+		{"if and else", "", reads + "if platform?('debian') then node.normal['a'] = 'a-later' else node.normal['b'] = 'b-later' end\n"},
+		{"when", "default['k'] = 'a'\n", reads + "case node['k']\nwhen 'b' then node.normal['a'] = 'a-later'; node.normal['b'] = 'b-later'\nend\nnode.normal['k'] = 'b'\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"attributes/default.rb": c.attrs + "default['a'] = 'a-default'\ndefault['b'] = 'b-default'\n", "recipes/default.rb": c.recipe})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Converted != 0 || len(res.Review) != 2 || strings.Contains(string(res.HCL), "-default") {
+				t.Errorf("converted %d, review %+v\n%s", res.Converted, res.Review, res.HCL)
+			}
+			for _, r := range res.Review {
+				if !strings.Contains(r.Reason, "at the normal level at line") {
+					t.Errorf("%+v", r)
+				}
+			}
+		})
+	}
+}
+
+// A chain of cases, each settled only once a normal set after it is
+// known, stops at maxPasses and sends the run to review, quickly.
+func TestAttributeNormalChain(t *testing.T) {
+	var attrs, recipe strings.Builder
+	n := 200
+	for i := 0; i <= n; i++ {
+		fmt.Fprintf(&attrs, "default['k%d'] = 'y'\n", i)
+	}
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&recipe, "case node['k%d']\nwhen 'x'\n  node.normal['k%d'] = 'x'\nend\n", i, i-1)
+	}
+	fmt.Fprintf(&recipe, "package 'git'\nnode.normal['k%d'] = 'x'\n", n)
+	start := time.Now()
+	res, err := cookbook(t, map[string]string{"attributes/default.rb": attrs.String(), "recipes/default.rb": recipe.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %s", d)
+	}
+	if res.Converted != 0 || len(res.Review) != 1 || res.Review[0].File != "a/recipes/default.rb" || !strings.Contains(res.Review[0].Reason, "through more than 31 cases in turn") ||
+		strings.Contains(string(res.HCL), "step ") || !strings.Contains(string(res.HCL), "TODO(convert): a/recipes/default.rb sets normal attributes") {
+		t.Errorf("converted %d, review %+v\n%s", res.Converted, res.Review, res.HCL)
+	}
+}
+
 // Long lists merged across levels and read many times stay quick: a
 // first version took 41 s for two lists of 8,000.
 func TestAttributeLongLists(t *testing.T) {

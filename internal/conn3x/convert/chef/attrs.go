@@ -80,13 +80,31 @@ type unsettled struct {
 type attrs struct {
 	lv   [5]map[string]any
 	left []unsettled
-	// normals are the normal-level sets of the run, by file and line,
-	// found by the passes before this one; ran are those this pass has
-	// run, and found says it found one the passes before didn't.
+	// normals are the normal-level sets of the run, each by its file,
+	// line, path and place among those alike on the line, found by the
+	// passes before this one, with keys their names in order; ran are
+	// those this pass has run, nth how many alike it has run, and found
+	// says it found one the passes before didn't.
 	normals map[string]unsettled
+	keys    []string
 	ran     map[string]bool
+	nth     map[string]int
 	found   bool
 	cache   map[string]any
+}
+
+// maxPasses bounds how often the run is compiled to find its normal
+// sets: each pass can find only those a case it leaves unsettled holds.
+const maxPasses = 32
+
+// pass starts a pass over the run, knowing normals.
+func pass(normals map[string]unsettled) attrs {
+	a := attrs{normals: normals, ran: map[string]bool{}, nth: map[string]int{}}
+	for k := range normals {
+		a.keys = append(a.keys, k)
+	}
+	sort.Strings(a.keys) // the same reason every time
+	return a
 }
 
 // merged is the attributes as a read sees them, kept until the next set.
@@ -202,12 +220,7 @@ func (c *conv) read(v ruby.Value) (any, string) {
 	}
 	// Chef keeps normal attributes on the node, so on every run after the
 	// first, a read before a normal set reads what that set wrote.
-	ks := make([]string, 0, len(c.attr.normals))
-	for k := range c.attr.normals {
-		ks = append(ks, k)
-	}
-	sort.Strings(ks) // the same reason every time
-	for _, k := range ks {
+	for _, k := range c.attr.keys {
 		if u := c.attr.normals[k]; !c.attr.ran[k] && overlaps(u.path, p) {
 			return nil, at + u.why
 		}
@@ -357,7 +370,9 @@ func (c *conv) assign(rel string, s ruby.Stmt, under string) {
 	// may read, which fills the cache with what came before this set.
 	defer func() { c.attr.cache = nil }()
 	if s.Name == "normal" {
-		k := fmt.Sprintf("%s:%d", rel, s.Line)
+		alike := fmt.Sprintf("%s:%d:%s", rel, s.Line, strings.Join(p, "\x00"))
+		k := fmt.Sprintf("%s:%d", alike, c.attr.nth[alike])
+		c.attr.nth[alike]++
 		if _, ok := c.attr.normals[k]; !ok {
 			c.attr.normals[k] = unsettled{p, fmt.Sprintf("%s sets at the normal level at line %d, later in the run, and Chef keeps normal attributes on the node, so every run after the first reads that value here", rel, s.Line)}
 			c.attr.found = true

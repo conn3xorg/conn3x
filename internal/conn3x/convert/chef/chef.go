@@ -236,8 +236,17 @@ func convertRun(dir, recipe string, path []string) (*conv, error) {
 		// didn't, which a read before one must know of: knowing one can
 		// leave a case unsettled, whose branches hold more.
 		normals := map[string]unsettled{}
-		for again := true; again; again = c.attr.found {
-			c.attr = attrs{normals: normals, ran: map[string]bool{}}
+		for n := 0; n == 0 || c.attr.found; n++ {
+			if n == maxPasses {
+				// Each pass found more: the run is too tangled to say.
+				why := fmt.Sprintf("sets normal attributes that decide, through more than %d cases in turn, which other normal attributes the run sets, and the converter stops there rather than guess what every run after the first reads", maxPasses-1)
+				c.fileIssue(root.name, root.name+"/recipes/"+m[2]+".rb", why)
+				cb.AppendNewline()
+				convert.Comment(cb, c.heads[len(c.heads)-1])
+				c.items, c.whole = nil, nil
+				break
+			}
+			c.attr = pass(normals)
 			c.seen, c.items, c.whole = map[string]bool{}, nil, nil
 			if err := c.attributes(root, map[string]bool{}); err != nil {
 				return nil, err
