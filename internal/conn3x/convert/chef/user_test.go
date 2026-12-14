@@ -1,0 +1,379 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package chef
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+)
+
+// userRec is a user as users.rb records it. A shell of "default" is the
+// one useradd gives, and the password is the field of /etc/shadow
+// without the !s in front that lock it.
+type userRec struct {
+	UID       int      `json:"uid"`
+	Group     string   `json:"group"`
+	Home      string   `json:"home"`
+	HomeMode  string   `json:"home_mode"`
+	HomeOwner string   `json:"home_owner,omitempty"`
+	Shell     string   `json:"shell"`
+	Comment   string   `json:"comment"`
+	Locked    bool     `json:"locked"`
+	Password  string   `json:"password"`
+	Groups    []string `json:"groups"`
+}
+
+type groupRec struct {
+	GID     int      `json:"gid"`
+	Members []string `json:"members"`
+}
+
+type usersRec struct {
+	OK     bool                `json:"ok"`
+	Users  map[string]userRec  `json:"users"`
+	Groups map[string]groupRec `json:"groups"`
+}
+
+// TestUserMatchesCinc holds the converted user and group steps to what
+// Cinc Client left, as chef.gen.sh recorded it in users.cinc.json, for
+// each recipe of the users cookbook. users::default converts whole, and
+// what its steps leave on a host with none of them, as the module pages
+// describe them, is what Cinc left: so manage_home's default, false, is
+// create_home = false, system is a uid and gid below 1000, and a lock or
+// password is the shadow field Cinc wrote. Where Cinc did otherwise, the
+// converter says so in a note, or leaves the resource for review.
+func TestUserMatchesCinc(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "users.cinc.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cinc map[string]usersRec
+	if err := json.Unmarshal(b, &cinc); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		review, note string
+	}{
+		"users::default": {},
+		// Cinc emptied c3xpre, which the group step leaves; and put
+		// c3xmember in c3xteam, which a group step can't.
+		"users::members":       {review: "sets members at line 9, and a group step has no member list", note: "Chef takes every user out of the group, as Cinc did"},
+		"users::lock_missing":  {review: "has action :lock alone, with which Chef fails on a user that isn't there"},
+		"users::unlock_nopass": {review: "unlocks a user it gives no password: usermod -U refuses that with only a warning, so Cinc left the user locked"},
+	}
+	if !slices.Equal(slices.Sorted(maps.Keys(cinc)), slices.Sorted(maps.Keys(cases))) {
+		t.Fatalf("users.cinc.json has %v", slices.Sorted(maps.Keys(cinc)))
+	}
+	for recipe, c := range cases {
+		t.Run(recipe, func(t *testing.T) {
+			res, err := Convert(filepath.Join(cookbooks, "users"), recipe, []string{cookbooks})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case c.review == "" && len(res.Review) > 0:
+				t.Fatalf("%+v", res.Review)
+			case c.review != "" && (len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, c.review)):
+				t.Fatalf("%+v", res.Review)
+			case !strings.Contains(string(res.HCL), c.note):
+				t.Fatalf("no note %q:\n%s", c.note, res.HCL)
+			}
+		})
+	}
+
+	t.Run("users::default steps", func(t *testing.T) {
+		res, err := Convert(filepath.Join(cookbooks, "users"), "users::default", []string{cookbooks})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := cinc["users::default"]
+		users, groups := applyUsers(t, res)
+		if !rec.OK || !slices.Equal(slices.Sorted(maps.Keys(users)), slices.Sorted(maps.Keys(rec.Users))) {
+			t.Fatalf("steps make users %v, Cinc %v", slices.Sorted(maps.Keys(users)), slices.Sorted(maps.Keys(rec.Users)))
+		}
+		for name, s := range users {
+			got := rec.Users[name]
+			// useradd picks a uid the step doesn't set, for both.
+			if s.UID == 0 {
+				s.UID = got.UID
+			}
+			if s.system != (got.UID < 1000) {
+				t.Errorf("%s: system %v, Cinc gave uid %d", name, s.system, got.UID)
+			}
+			if fmt.Sprintf("%+v", s.userRec) != fmt.Sprintf("%+v", got) {
+				t.Errorf("%s: steps leave %+v, Cinc left %+v", name, s.userRec, got)
+			}
+		}
+		if !slices.Equal(slices.Sorted(maps.Keys(groups)), slices.Sorted(maps.Keys(rec.Groups))) {
+			t.Fatalf("steps make groups %v, Cinc %v", slices.Sorted(maps.Keys(groups)), slices.Sorted(maps.Keys(rec.Groups)))
+		}
+		for name, g := range groups {
+			got := rec.Groups[name]
+			if g.gid != 0 && g.gid != got.GID || g.system != (got.GID < 1000) || len(got.Members) > 0 {
+				t.Errorf("%s: steps leave %+v, Cinc left %+v", name, g, got)
+			}
+		}
+	})
+
+	t.Run("records", func(t *testing.T) {
+		// What the members, lock_missing and unlock_nopass reasons and note
+		// say Cinc did.
+		m := cinc["users::members"]
+		if !m.OK || len(m.Groups["c3xpre"].Members) != 0 || !slices.Equal(m.Groups["c3xteam"].Members, []string{"c3xmember"}) {
+			t.Errorf("users::members: %+v", m)
+		}
+		if l := cinc["users::lock_missing"]; l.OK || len(l.Users) > 0 {
+			t.Errorf("users::lock_missing: %+v", l)
+		}
+		if u := cinc["users::unlock_nopass"]; !u.OK || !u.Users["c3xnopass"].Locked || u.Users["c3xnopass"].Password != "" {
+			t.Errorf("users::unlock_nopass: %+v", u)
+		}
+	})
+}
+
+type userLeft struct {
+	userRec
+	system bool
+}
+
+type groupLeft struct {
+	gid    int
+	system bool
+}
+
+// applyUsers is what the user and group steps of res leave on a host that
+// has none of them, as the user and group module pages describe the
+// steps: useradd -m, or -M with create_home = false, and its defaults
+// for what a step doesn't set (a group of the user's name, home in
+// /home, mode 0700, as HOME_MODE in login.defs has it on Debian 13 and
+// Rocky Linux 10); a new userRec with no password, locked; and groupadd.
+func applyUsers(t *testing.T, res convert.Result) (map[string]userLeft, map[string]groupLeft) {
+	t.Helper()
+	f, diags := hclsyntax.ParseConfig(res.HCL, "main.tf", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	users, groups := map[string]userLeft{}, map[string]groupLeft{}
+	for _, cb := range f.Body.(*hclsyntax.Body).Blocks {
+		for _, sb := range cb.Body.Blocks {
+			if sb.Type != "step" {
+				continue
+			}
+			blk := sb.Body.Blocks[0]
+			a := map[string]cty.Value{}
+			for k, attr := range blk.Body.Attributes {
+				v, diags := attr.Expr.Value(nil)
+				if diags.HasErrors() {
+					t.Fatal(diags)
+				}
+				a[k] = v
+			}
+			str := func(k, def string) string {
+				if v, ok := a[k]; ok {
+					return v.AsString()
+				}
+				return def
+			}
+			num := func(k string) int {
+				if v, ok := a[k]; ok {
+					n, _ := v.AsBigFloat().Int64()
+					return int(n)
+				}
+				return 0
+			}
+			name := a["name"].AsString()
+			system := a["system"] == cty.True
+			switch blk.Type {
+			case "group":
+				groups[name] = groupLeft{gid: num("gid"), system: system}
+			case "user":
+				u := userLeft{system: system, userRec: userRec{
+					UID: num("uid"), Group: str("group", name), Home: str("home", "/home/"+name), Shell: str("shell", "default"),
+					Comment: str("comment", ""), Password: str("password_hash_wo", ""), Groups: []string{},
+				}}
+				u.Locked = u.Password == ""
+				if v, ok := a["locked"]; ok {
+					u.Locked = v.True()
+				}
+				if a["create_home"] != cty.False {
+					u.HomeMode, u.HomeOwner = "0700", name+":"+u.Group
+				}
+				if _, ok := a["group"]; !ok {
+					groups[name] = groupLeft{system: system}
+				}
+				users[name] = u
+			default:
+				t.Fatalf("a %s step", blk.Type)
+			}
+		}
+	}
+	return users, groups
+}
+
+// Each user and group property the converter knows, as the step it
+// writes, with what lands in HCL escaped.
+func TestUsers(t *testing.T) {
+	hash := "$6$salt$" + strings.Repeat("a", 86)
+	for _, c := range []struct{ name, recipe, want string }{
+		{"plain user", "user 'deploy'", `step "deploy_user" {
+    user {
+      name        = "deploy"
+      create_home = false
+    }
+  }`},
+		{"username", "user 'the deploy user' do\n  username 'deploy'\n  manage_home true\nend", `name        = "deploy"
+      create_home = true`},
+		{"uid string", "user 'deploy' do\n  uid '1500'\nend", `uid         = 1500`},
+		{"every property", "user 'deploy' do\n  uid 1500\n  gid 'staff'\n  home '/srv/deploy'\n  shell '/bin/bash'\n  comment 'Deploy user'\n  system true\n  manage_home false\nend", `name        = "deploy"
+      uid         = 1500
+      group       = "staff"
+      home        = "/srv/deploy"
+      shell       = "/bin/bash"
+      comment     = "Deploy user"
+      system      = true
+      create_home = false`},
+		{"comment escaped", "user 'deploy' do\n  comment '${x} %{y} \"q\"'\nend", `comment     = "$${x} %%{y} \"q\""`},
+		{"home escaped", "user 'deploy' do\n  home '/srv/${x}/%{y}'\nend", `home        = "/srv/$${x}/%%{y}"`},
+		{"password", "user 'deploy' do\n  password '" + hash + "'\n  sensitive true\nend", `password_hash_wo = "` + hash + `"`},
+		{"lock", "user 'deploy' do\n  action [:create, :lock]\nend", `locked      = true`},
+		{"unlock", "user 'deploy' do\n  password '" + hash + "'\n  action [:create, :unlock]\nend", `locked           = false`},
+		{"user nothing", "user 'deploy' do\n  action :nothing\nend", "user[deploy], does nothing unless notified"},
+		{"user no actions", "user 'deploy' do\n  action []\nend", "user[deploy], does nothing unless notified"},
+		{"group", "group 'staff'", `step "staff_group" {
+    group {
+      name = "staff"
+    }
+  }`},
+		{"group every property", "group 'app' do\n  group_name 'app'\n  gid '990'\n  system true\n  append true\n  action :create\nend", `name   = "app"
+      gid    = 990
+      system = true`},
+		{"group nothing", "group 'staff' do\n  action :nothing\nend", "group[staff], does nothing unless notified"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Review) > 0 || !strings.Contains(string(res.HCL), c.want) {
+				t.Errorf("review %v\n%s", res.Review, res.HCL)
+			}
+			// The hash lands in password_hash_wo and nowhere else.
+			if strings.Count(string(res.HCL), "$6$salt$") > 1 || strings.Contains(fmt.Sprint(res.Notes), "$6$") {
+				t.Errorf("the hash is shown: %+v\n%s", res.Notes, res.HCL)
+			}
+		})
+	}
+}
+
+// Notes say where a step does other than Chef, and only there.
+func TestUserNotes(t *testing.T) {
+	for _, c := range []struct {
+		recipe string
+		notes  []string
+	}{
+		{"user 'deploy'", nil},
+		{"user 'deploy' do\n  manage_home true\nend", nil},
+		{"user 'deploy' do\n  home '/srv/deploy'\nend", nil},
+		{"user 'deploy' do\n  home '/srv/deploy'\n  manage_home true\nend", []string{"With manage_home true, Chef moves the home directory's files"}},
+		{"group 'staff'", []string{"Chef sets the group's members to the resource's list on every converge"}},
+		{"group 'staff' do\n  append true\nend", nil},
+		{"group 'staff' do\n  append false\nend", []string{"Chef sets the group's members to the resource's list on every converge"}},
+	} {
+		t.Run(c.recipe, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\n"})
+			if err != nil || len(res.Review) > 0 || len(res.Notes) != len(c.notes) {
+				t.Fatalf("%v: review %+v, notes %+v", err, res.Review, res.Notes)
+			}
+			for i, n := range c.notes {
+				if !strings.HasPrefix(res.Notes[i].Reason, n) {
+					t.Errorf("%+v", res.Notes)
+				}
+			}
+		})
+	}
+}
+
+// Each user or group the converter doesn't convert stays for review, with
+// no password, hash or comment quoted in the reason or the circuit.
+func TestUserReview(t *testing.T) {
+	hash := "$6$hunter2$" + strings.Repeat("h", 86)
+	for _, c := range []struct{ name, recipe, want string }{
+		{"remove", "user 'deploy' do\n  action :remove\nend", "has action :remove, and a user step has no state that removes one"},
+		{"modify", "user 'deploy' do\n  action :modify\nend", "has action :modify, with which Chef changes only a user that's already there"},
+		{"manage", "group 'staff' do\n  action :manage\nend", "has action :manage, with which Chef changes only a group that's already there"},
+		{"lock alone", "user 'deploy' do\n  action :lock\nend", "has action :lock alone, with which Chef fails on a user that isn't there"},
+		{"unlock alone", "user 'deploy' do\n  action :unlock\nend", "has action :unlock alone"},
+		{"lock first", "user 'deploy' do\n  action [:lock, :create]\nend", "has actions :lock, :create, which the converter doesn't convert"},
+		{"unlock no password", "user 'deploy' do\n  action [:create, :unlock]\nend", "unlocks a user it gives no password"},
+		{"group remove", "group 'staff' do\n  action :remove\nend", "has action :remove, and a group step has no state that removes one"},
+		{"group lock", "group 'staff' do\n  action [:create, :lock]\nend", "has actions :create, :lock, which the converter doesn't convert"},
+		{"bad name", "user 'Deploy'", "has the name Deploy, which isn't a name a user step takes"},
+		{"bad username", "user 'deploy' do\n  username 'a b'\nend", "has the name a b, which isn't a name a user step takes"},
+		{"bad group name", "group 'Staff'", "has the name Staff, which isn't a name a group step takes"},
+		{"uid text", "user 'deploy' do\n  uid 'x'\nend", "gives uid something other than a whole number at line 2"},
+		{"uid negative", "user 'deploy' do\n  uid -1\nend", "gives uid a number at line 2 that isn't one a host takes"},
+		{"uid huge", "user 'deploy' do\n  uid 4294967295\nend", "gives uid a number at line 2 that isn't one a host takes"},
+		{"numeric gid", "user 'deploy' do\n  gid 100\nend", "gives gid a number at line 2, and a user step's group takes the group's name"},
+		{"numeric gid text", "user 'deploy' do\n  gid '100'\nend", "gives gid a number at line 2"},
+		{"gid bad name", "user 'deploy' do\n  gid 'Staff'\nend", "gives gid something other than a group's name at line 2"},
+		{"relative home", "user 'deploy' do\n  home 'srv/deploy'\nend", "gives home something other than an absolute, clean path at line 2"},
+		{"unclean home", "user 'deploy' do\n  home '/srv/../deploy'\nend", "gives home something other than an absolute, clean path at line 2"},
+		{"backslash home", "user 'deploy' do\n  home '/srv\\\\deploy'\nend", "gives home something other than an absolute, clean path at line 2"},
+		{"NUL home", "user 'deploy' do\n  home \"/srv/\\0hunter2\"\nend", "gives home a path with a NUL byte at line 2"},
+		{"home not NFC", "user 'deploy' do\n  home '/srv/cafe\u0301'\nend", "gives home a path at line 2 with text that isn't in Unicode NFC"},
+		{"relative shell", "user 'deploy' do\n  shell 'bash'\nend", "gives shell something other than an absolute, clean path at line 2"},
+		{"comment colon", "user 'deploy' do\n  comment 'hunter2: x'\nend", "gives comment a colon or a line break at line 2"},
+		{"comment newline", "user 'deploy' do\n  comment \"a\\nhunter2\"\nend", "gives comment a colon or a line break at line 2"},
+		{"comment NUL", "user 'deploy' do\n  comment \"a\\0hunter2\"\nend", "gives comment a NUL byte at line 2"},
+		{"comment secret", "user 'deploy' do\n  comment 'token ghp_" + strings.Repeat("a", 36) + " hunter2'\nend", "gives comment text at line 2 that looks like it holds a secret"},
+		{"comment node", "user 'deploy' do\n  comment node['hunter2']\nend", "gives comment something other than plain text at line 2"},
+		{"comment not NFC", "user 'deploy' do\n  comment 'cafe\u0301 hunter2'\nend", "gives comment text at line 2 with text that isn't in Unicode NFC"},
+		{"system text", "user 'deploy' do\n  system 'yes'\nend", "gives system something other than true or false at line 2"},
+		{"manage_home text", "user 'deploy' do\n  manage_home 'yes'\nend", "gives manage_home something other than true or false at line 2"},
+		{"sensitive text", "user 'deploy' do\n  sensitive 'yes'\nend", "gives sensitive something other than true or false at line 2"},
+		{"plain password", "user 'deploy' do\n  password 'hunter2'\nend", "gives password something other than a crypt hash at line 2"},
+		{"NUL password", "user 'deploy' do\n  password \"$6$a$b\\0hunter2\"\nend", "gives password a NUL byte at line 2"},
+		{"locked hash", "user 'deploy' do\n  password '!" + hash + "'\nend", "gives password something other than a crypt hash at line 2"},
+		{"password node", "user 'deploy' do\n  password node['hunter2']\nend", "gives password something other than plain text at line 2"},
+		{"salt", "user 'deploy' do\n  password '" + hash + "'\n  salt 'hunter2'\nend", "sets salt at line 3, which the converter doesn't convert yet"},
+		{"iterations", "user 'deploy' do\n  iterations 25000\nend", "sets iterations at line 2, which the converter doesn't convert yet"},
+		{"non_unique", "user 'deploy' do\n  non_unique true\nend", "sets non_unique at line 2, which the converter doesn't convert yet"},
+		{"expire_date", "user 'deploy' do\n  expire_date '2030-01-01'\nend", "sets expire_date at line 2, which the converter doesn't convert yet"},
+		{"guard", "user 'deploy' do\n  not_if 'id deploy'\nend", "has a not_if at line 2, which the converter converts only on execute and bash so far"},
+		{"members", "group 'staff' do\n  members ['hunter2']\nend", "sets members at line 2, and a group step has no member list"},
+		{"excluded_members", "group 'staff' do\n  excluded_members 'hunter2'\n  append true\nend", "sets excluded_members at line 2, and a group step has no member list"},
+		{"group gid text", "group 'staff' do\n  gid 'staff'\nend", "gives gid something other than a whole number at line 2"},
+		{"group append text", "group 'staff' do\n  append 'yes'\nend", "gives append something other than true or false at line 2"},
+		{"group comment", "group 'staff' do\n  comment 'hunter2'\nend", "sets comment at line 2, which the converter doesn't convert yet"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\npackage 'tree'\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Review) != 1 || res.Review[0].Line != 1 || !strings.HasPrefix(res.Review[0].Reason, c.want) || res.Converted != 1 {
+				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+			}
+			hcl := string(res.HCL)
+			if strings.Contains(fmt.Sprint(res.Review), "hunter2") || strings.Contains(hcl, "hunter2") {
+				t.Errorf("the value is shown: %+v\n%s", res.Review, hcl)
+			}
+			if !strings.Contains(hcl, "# TODO(convert): Resource ") || !strings.Contains(hcl, `step "tree_package"`) {
+				t.Errorf("%s", hcl)
+			}
+		})
+	}
+}

@@ -32,6 +32,14 @@
 # with user ran as.
 #
 #   sh chef.gen.sh guards > guards.cinc.json
+#
+# users: for each recipe of the users cookbook, run alone on a host with
+# no c3x users or groups, whether the run succeeded and the users and
+# groups it left, as users.rb writes them: which settles manage_home's
+# default, and shows what a group resource does to members already there,
+# and what :lock and :unlock do where they can't.
+#
+#   sh chef.gen.sh users > users.cinc.json
 set -eu
 cinc=${CINC:-/opt/cinc/bin/cinc-client}
 
@@ -92,8 +100,34 @@ guards)
 	rm -rf /srv/conn3x-fixture
 	printf '\n}\n'
 	;;
+users)
+	# Every c3x user, its home among them, and every c3x group goes.
+	clean() {
+		getent passwd | cut -d: -f1 | grep '^c3x' | while read -r u; do userdel -r "$u" 2> /dev/null || userdel "$u"; done
+		getent group | cut -d: -f1 | grep '^c3x' | while read -r g; do groupdel "$g"; done
+		rm -rf /srv/c3xfull
+	}
+	printf '{'
+	sep=''
+	for recipe in default members lock_missing unlock_nopass; do
+		clean
+		if [ "$recipe" = members ]; then
+			groupadd c3xpre
+			useradd -M -G c3xpre c3xmember
+		fi
+		dir=$(mktemp -d)
+		ok=ok
+		CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json \
+			"$cinc" --local-mode --config client.rb --override-runlist "recipe[users::$recipe]" --log_level error > "$dir/log" 2>&1 || ok=failed
+		printf '%s\n  "users::%s": %s' "$sep" "$recipe" "$("${cinc%/bin/*}/embedded/bin/ruby" users.rb "$ok")"
+		sep=','
+		rm -rf "$dir"
+	done
+	clean
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh chef.gen.sh order|layout|written|guards" >&2
+	echo "usage: sh chef.gen.sh order|layout|written|guards|users" >&2
 	exit 2
 	;;
 esac

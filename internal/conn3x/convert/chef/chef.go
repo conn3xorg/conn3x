@@ -49,6 +49,9 @@ var props = map[string]map[string]bool{
 		"guard_interpreter", "sensitive", "action"),
 	"bash": set("code", "flags", "interpreter", "creates", "cwd", "environment", "user", "group", "returns", "umask", "live_stream",
 		"timeout", "guard_interpreter", "sensitive", "action"),
+	"user": set("username", "uid", "gid", "home", "shell", "comment", "system", "manage_home", "password", "sensitive",
+		"salt", "iterations", "non_unique", "force", "expire_date", "inactive", "action"),
+	"group": set("group_name", "gid", "system", "members", "excluded_members", "append", "non_unique", "comment", "action"),
 }
 
 func init() {
@@ -652,7 +655,8 @@ func (g given) left() string {
 }
 
 // nameProp is the property a resource's name stands in for, when unset.
-var nameProp = map[string]string{"package": "package_name", "service": "service_name", "link": "target_file"}
+var nameProp = map[string]string{"package": "package_name", "service": "service_name", "link": "target_file",
+	"user": "username", "group": "group_name"}
 
 // stepOf is the step for s, or why s stays for review.
 func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
@@ -736,6 +740,10 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	case "service":
 		st.block = "service"
 		st.attrs, why = svc(name, actions)
+	case "user":
+		st, why = userStep(name, actions, g)
+	case "group":
+		st, why = groupStep(name, actions, g)
 	default:
 		st, why = c.fileStep(s.Name, s.Args[0].Str, name, rel, actions, g)
 	}
