@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/text/unicode/norm"
@@ -30,6 +31,17 @@ import (
 //   - :lock alone fails on a user that isn't there.
 //   - :unlock on a user with no password leaves it locked, as usermod -U
 //     refuses with only a warning, and the run succeeds.
+
+// privileged are groups that commonly grant root, or a way to it, where
+// members Chef would have taken out mustn't quietly stay.
+var privileged = set("root", "sudo", "wheel", "admin", "adm", "docker", "lxd", "libvirt", "kvm", "disk", "shadow",
+	"systemd-journal", "staff", "operator")
+
+// passwdBreaking is whether s holds a colon or a control character, which
+// split or break a line of /etc/passwd.
+func passwdBreaking(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r == ':' || unicode.IsControl(r) })
+}
 
 // accountName is whether s is a name a user or group step takes.
 func accountName(s string) bool { return account.GroupSpec{Name: s}.Validate() == nil }
@@ -70,6 +82,9 @@ func wholeID(v ruby.Value, prop string, line int) (int64, bool, string) {
 	switch {
 	case v.Kind == ruby.Int:
 		n = v.Int
+	case plain(v) && uidText.MatchString(v.Str) && len(v.Str) > 1 && v.Str[0] == '0':
+		// Chef compares the text with the host's number as text.
+		return 0, true, fmt.Sprintf("gives %s as text with a leading 0 at line %d, which the converter doesn't read as a number either way; give it as a number", prop, line)
 	case plain(v) && uidText.MatchString(v.Str):
 		n, err = strconv.ParseInt(v.Str, 10, 64)
 	default:
@@ -132,7 +147,11 @@ func userStep(name string, actions []string, g given) (step, string) {
 			continue
 		}
 		p, why := cleanPath(v, k, line)
-		if why == "" && !norm.NFC.IsNormalString(p) {
+		switch {
+		case why != "":
+		case passwdBreaking(p):
+			why = fmt.Sprintf("gives %s a colon or a control character, such as a line break, at line %d, which a user step would write into /etc/passwd, where they split or break its fields", k, line)
+		case !norm.NFC.IsNormalString(p):
 			why = fmt.Sprintf("gives %s a path at line %d with %s", k, line, notNFC)
 		}
 		if why != "" {
@@ -148,8 +167,8 @@ func userStep(name string, actions []string, g given) (step, string) {
 			return step{}, fmt.Sprintf("gives comment something other than plain text at line %d", line)
 		case strings.ContainsRune(v.Str, 0):
 			return step{}, fmt.Sprintf("gives comment a NUL byte at line %d", line)
-		case strings.ContainsAny(v.Str, ":\r\n"):
-			return step{}, fmt.Sprintf("gives comment a colon or a line break at line %d, which a user step refuses, as /etc/passwd splits its fields on them", line)
+		case passwdBreaking(v.Str):
+			return step{}, fmt.Sprintf("gives comment a colon or a control character, such as a line break, at line %d, which a user step would write into /etc/passwd, where they split or break its fields", line)
 		case !norm.NFC.IsNormalString(v.Str):
 			return step{}, fmt.Sprintf("gives comment text at line %d with %s", line, notNFC)
 		case convert.SecretValue.MatchString(v.Str):
@@ -201,6 +220,11 @@ func userStep(name string, actions []string, g given) (step, string) {
 	if hash != "" {
 		st.attrs = append(st.attrs, attr{k: "password_hash_wo", v: cty.StringVal(hash)})
 		st.notes = append(st.notes, "The password's crypt hash is in password_hash_wo, so it stays out of the plan and state, but it's still written here: move it into an ephemeral variable.")
+		if len(act) == 1 {
+			// compare_user in provider/user.rb compares the hash with the
+			// whole shadow field, ! and all, and usermod -p replaces it.
+			st.notes = append(st.notes, "Chef sets the password with usermod -p whenever it differs from the shadow field, and the ! that locks an account makes it differ, so Chef unlocks a locked account on every converge; this step keeps a lock it finds. Add locked = false if the account is meant to be unlocked.")
+		}
 	}
 	return st, ""
 }
@@ -243,8 +267,12 @@ func groupStep(name string, actions []string, g given) (step, string) {
 	if why != "" {
 		return step{}, why
 	}
-	if !appendOnly {
-		st.notes = append(st.notes, "Chef sets the group's members to the resource's list on every converge, and this one lists none, so Chef takes every user out of the group, as Cinc did; this step leaves the members alone, so take out by hand any user who shouldn't be in it.")
+	switch {
+	case appendOnly:
+	case privileged[name]:
+		return step{}, "Chef empties this group's members on every converge, and a group step can't, so anyone already in it would stay"
+	default:
+		st.notes = append(st.notes, "Chef sets the group's members to the resource's list on every converge, and this one lists none, so Chef takes every user out of the group, as Cinc did; this step leaves the members alone, so take out by hand any user who shouldn't be in it. That matters if the group grants privileges, such as through sudoers.")
 	}
 	return st, ""
 }

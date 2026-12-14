@@ -237,9 +237,9 @@ func TestUsers(t *testing.T) {
 		{"username", "user 'the deploy user' do\n  username 'deploy'\n  manage_home true\nend", `name        = "deploy"
       create_home = true`},
 		{"uid string", "user 'deploy' do\n  uid '1500'\nend", `uid         = 1500`},
-		{"every property", "user 'deploy' do\n  uid 1500\n  gid 'staff'\n  home '/srv/deploy'\n  shell '/bin/bash'\n  comment 'Deploy user'\n  system true\n  manage_home false\nend", `name        = "deploy"
+		{"every property", "user 'deploy' do\n  uid 1500\n  gid 'devs'\n  home '/srv/deploy'\n  shell '/bin/bash'\n  comment 'Deploy user'\n  system true\n  manage_home false\nend", `name        = "deploy"
       uid         = 1500
-      group       = "staff"
+      group       = "devs"
       home        = "/srv/deploy"
       shell       = "/bin/bash"
       comment     = "Deploy user"
@@ -252,15 +252,19 @@ func TestUsers(t *testing.T) {
 		{"unlock", "user 'deploy' do\n  password '" + hash + "'\n  action [:create, :unlock]\nend", `locked           = false`},
 		{"user nothing", "user 'deploy' do\n  action :nothing\nend", "user[deploy], does nothing unless notified"},
 		{"user no actions", "user 'deploy' do\n  action []\nend", "user[deploy], does nothing unless notified"},
-		{"group", "group 'staff'", `step "staff_group" {
+		{"group", "group 'devs'", `step "devs_group" {
     group {
-      name = "staff"
+      name = "devs"
     }
   }`},
 		{"group every property", "group 'app' do\n  group_name 'app'\n  gid '990'\n  system true\n  append true\n  action :create\nend", `name   = "app"
       gid    = 990
       system = true`},
-		{"group nothing", "group 'staff' do\n  action :nothing\nend", "group[staff], does nothing unless notified"},
+		{"uid 0", "user 'deploy' do\n  uid 0\nend", `uid         = 0`},
+		{"octal uid", "user 'deploy' do\n  uid 01750\nend", `uid         = 1000`},
+		{"group gid 0", "group 'devs' do\n  gid 0\nend", `gid  = 0`},
+		{"privileged group append", "group 'docker' do\n  append true\nend", `name = "docker"`},
+		{"group nothing", "group 'devs' do\n  action :nothing\nend", "group[devs], does nothing unless notified"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\n"})
@@ -288,9 +292,12 @@ func TestUserNotes(t *testing.T) {
 		{"user 'deploy' do\n  manage_home true\nend", nil},
 		{"user 'deploy' do\n  home '/srv/deploy'\nend", nil},
 		{"user 'deploy' do\n  home '/srv/deploy'\n  manage_home true\nend", []string{"With manage_home true, Chef moves the home directory's files"}},
-		{"group 'staff'", []string{"Chef sets the group's members to the resource's list on every converge"}},
-		{"group 'staff' do\n  append true\nend", nil},
-		{"group 'staff' do\n  append false\nend", []string{"Chef sets the group's members to the resource's list on every converge"}},
+		{"group 'devs'", []string{"Chef sets the group's members to the resource's list on every converge"}},
+		{"group 'devs' do\n  append true\nend", nil},
+		{"user 'deploy' do\n  password '$6$s$abc'\nend", []string{"The password's crypt hash is in password_hash_wo", "Chef sets the password with usermod -p whenever it differs from the shadow field"}},
+		{"user 'deploy' do\n  password '$6$s$abc'\n  action [:create, :lock]\nend", []string{"The password's crypt hash is in password_hash_wo"}},
+		{"user 'deploy' do\n  password '$6$s$abc'\n  action [:create, :unlock]\nend", []string{"The password's crypt hash is in password_hash_wo"}},
+		{"group 'devs' do\n  append false\nend", []string{"Chef sets the group's members to the resource's list on every converge"}},
 	} {
 		t.Run(c.recipe, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\n"})
@@ -313,13 +320,13 @@ func TestUserReview(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
 		{"remove", "user 'deploy' do\n  action :remove\nend", "has action :remove, and a user step has no state that removes one"},
 		{"modify", "user 'deploy' do\n  action :modify\nend", "has action :modify, with which Chef changes only a user that's already there"},
-		{"manage", "group 'staff' do\n  action :manage\nend", "has action :manage, with which Chef changes only a group that's already there"},
+		{"manage", "group 'devs' do\n  action :manage\nend", "has action :manage, with which Chef changes only a group that's already there"},
 		{"lock alone", "user 'deploy' do\n  action :lock\nend", "has action :lock alone, with which Chef fails on a user that isn't there"},
 		{"unlock alone", "user 'deploy' do\n  action :unlock\nend", "has action :unlock alone"},
 		{"lock first", "user 'deploy' do\n  action [:lock, :create]\nend", "has actions :lock, :create, which the converter doesn't convert"},
 		{"unlock no password", "user 'deploy' do\n  action [:create, :unlock]\nend", "unlocks a user it gives no password"},
-		{"group remove", "group 'staff' do\n  action :remove\nend", "has action :remove, and a group step has no state that removes one"},
-		{"group lock", "group 'staff' do\n  action [:create, :lock]\nend", "has actions :create, :lock, which the converter doesn't convert"},
+		{"group remove", "group 'devs' do\n  action :remove\nend", "has action :remove, and a group step has no state that removes one"},
+		{"group lock", "group 'devs' do\n  action [:create, :lock]\nend", "has actions :create, :lock, which the converter doesn't convert"},
 		{"bad name", "user 'Deploy'", "has the name Deploy, which isn't a name a user step takes"},
 		{"bad username", "user 'deploy' do\n  username 'a b'\nend", "has the name a b, which isn't a name a user step takes"},
 		{"bad group name", "group 'Staff'", "has the name Staff, which isn't a name a group step takes"},
@@ -335,8 +342,8 @@ func TestUserReview(t *testing.T) {
 		{"NUL home", "user 'deploy' do\n  home \"/srv/\\0hunter2\"\nend", "gives home a path with a NUL byte at line 2"},
 		{"home not NFC", "user 'deploy' do\n  home '/srv/cafe\u0301'\nend", "gives home a path at line 2 with text that isn't in Unicode NFC"},
 		{"relative shell", "user 'deploy' do\n  shell 'bash'\nend", "gives shell something other than an absolute, clean path at line 2"},
-		{"comment colon", "user 'deploy' do\n  comment 'hunter2: x'\nend", "gives comment a colon or a line break at line 2"},
-		{"comment newline", "user 'deploy' do\n  comment \"a\\nhunter2\"\nend", "gives comment a colon or a line break at line 2"},
+		{"comment colon", "user 'deploy' do\n  comment 'hunter2: x'\nend", "gives comment a colon or a control character, such as a line break, at line 2"},
+		{"comment newline", "user 'deploy' do\n  comment \"a\\nhunter2\"\nend", "gives comment a colon or a control character, such as a line break, at line 2"},
 		{"comment NUL", "user 'deploy' do\n  comment \"a\\0hunter2\"\nend", "gives comment a NUL byte at line 2"},
 		{"comment secret", "user 'deploy' do\n  comment 'token ghp_" + strings.Repeat("a", 36) + " hunter2'\nend", "gives comment text at line 2 that looks like it holds a secret"},
 		{"comment node", "user 'deploy' do\n  comment node['hunter2']\nend", "gives comment something other than plain text at line 2"},
@@ -353,11 +360,23 @@ func TestUserReview(t *testing.T) {
 		{"non_unique", "user 'deploy' do\n  non_unique true\nend", "sets non_unique at line 2, which the converter doesn't convert yet"},
 		{"expire_date", "user 'deploy' do\n  expire_date '2030-01-01'\nend", "sets expire_date at line 2, which the converter doesn't convert yet"},
 		{"guard", "user 'deploy' do\n  not_if 'id deploy'\nend", "has a not_if at line 2, which the converter converts only on execute and bash so far"},
-		{"members", "group 'staff' do\n  members ['hunter2']\nend", "sets members at line 2, and a group step has no member list"},
-		{"excluded_members", "group 'staff' do\n  excluded_members 'hunter2'\n  append true\nend", "sets excluded_members at line 2, and a group step has no member list"},
-		{"group gid text", "group 'staff' do\n  gid 'staff'\nend", "gives gid something other than a whole number at line 2"},
-		{"group append text", "group 'staff' do\n  append 'yes'\nend", "gives append something other than true or false at line 2"},
-		{"group comment", "group 'staff' do\n  comment 'hunter2'\nend", "sets comment at line 2, which the converter doesn't convert yet"},
+		{"members", "group 'devs' do\n  members ['hunter2']\nend", "sets members at line 2, and a group step has no member list"},
+		{"excluded_members", "group 'devs' do\n  excluded_members 'hunter2'\n  append true\nend", "sets excluded_members at line 2, and a group step has no member list"},
+		{"group gid text", "group 'devs' do\n  gid 'devs'\nend", "gives gid something other than a whole number at line 2"},
+		{"group append text", "group 'devs' do\n  append 'yes'\nend", "gives append something other than true or false at line 2"},
+		{"home newline", "user 'deploy' do\n  home \"/home/p1\\nroot2::0:0::/root:/bin/bash\"\nend", "gives home a colon or a control character, such as a line break, at line 2"},
+		{"shell newline", "user 'deploy' do\n  shell \"/bin/bash\\nroot2::0:0::/root:/bin/bash\"\nend", "gives shell a colon or a control character, such as a line break, at line 2"},
+		{"home colon", "user 'deploy' do\n  home '/home/p3:x'\nend", "gives home a colon or a control character, such as a line break, at line 2"},
+		{"home CR", "user 'deploy' do\n  home \"/home/p4\\rroot2\"\nend", "gives home a colon or a control character, such as a line break, at line 2"},
+		{"shell escape", "user 'deploy' do\n  shell \"/bin/sh\\eroot2\"\nend", "gives shell a colon or a control character, such as a line break, at line 2"},
+		{"comment tab", "user 'deploy' do\n  comment \"a\\thunter2\"\nend", "gives comment a colon or a control character, such as a line break, at line 2"},
+		{"uid leading zero", "user 'deploy' do\n  uid '01750'\nend", "gives uid as text with a leading 0 at line 2"},
+		{"gid 0", "user 'deploy' do\n  gid 0\nend", "gives gid a number at line 2, and a user step's group takes the group's name"},
+		{"privileged group", "group 'sudo'", "Chef empties this group's members on every converge, and a group step can't, so anyone already in it would stay"},
+		{"privileged group append false", "group 'wheel' do\n  append false\n  gid 10\nend", "Chef empties this group's members on every converge"},
+		{"privileged systemd-journal", "group 'systemd-journal'", "Chef empties this group's members on every converge"},
+		{"privileged by group_name", "group 'the docker group' do\n  group_name 'docker'\nend", "Chef empties this group's members on every converge"},
+		{"group comment", "group 'devs' do\n  comment 'hunter2'\nend", "sets comment at line 2, which the converter doesn't convert yet"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\npackage 'tree'\n"})
@@ -375,5 +394,76 @@ func TestUserReview(t *testing.T) {
 				t.Errorf("%s", hcl)
 			}
 		})
+	}
+}
+
+// A second resource for a user or group already converted, by title or
+// by username or group_name, stays for review, naming the first.
+func TestUserTwice(t *testing.T) {
+	for _, c := range []struct{ name, recipe, want string }{
+		{"user by title", "user 'deploy'\nuser 'deploy' do\n  shell '/bin/sh'\nend", "is for the same user as the resource at a/recipes/default.rb line 1"},
+		{"user by username", "user 'deploy'\nuser 'the deploy user' do\n  username 'deploy'\nend", "is for the same user as the resource at a/recipes/default.rb line 1"},
+		{"group by group_name", "group 'devs'\ngroup 'developers' do\n  group_name 'devs'\nend", "is for the same group as the resource at a/recipes/default.rb line 1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Converted != 1 || len(res.Review) != 1 || res.Review[0].Line != 2 || !strings.HasPrefix(res.Review[0].Reason, c.want) {
+				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+			}
+		})
+	}
+	// A user and a group of one name are two accounts.
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "group 'deploy'\nuser 'deploy' do\n  gid 'deploy'\nend\n"})
+	if err != nil || res.Converted != 2 || len(res.Review) > 0 {
+		t.Fatalf("%v: %+v", err, res)
+	}
+}
+
+// No password or hash, of any kind, shows in a reason, a note, a comment
+// in the circuit or what convert chef writes to standard error: a crypt
+// hash lands only in password_hash_wo, and anything else stays for review.
+func TestUserPasswordNotShown(t *testing.T) {
+	for _, pw := range []string{
+		"$6$hunter2$" + strings.Repeat("a", 86),
+		"$y$j9T$hunter2salt$" + strings.Repeat("b", 43),
+		"$7$CU..../....hunter2$" + strings.Repeat("c", 43),
+		"$1$hunter2$" + strings.Repeat("d", 22),
+		"hunter2abcdEf", // DES-shaped, 13 characters
+		"hunter2",
+	} {
+		for _, action := range []string{"", "  action [:create, :lock]\n", "  action [:create, :unlock]\n"} {
+			t.Run(pw+action, func(t *testing.T) {
+				res, err := cookbook(t, map[string]string{"recipes/default.rb": "user 'deploy' do\n  password '" + pw + "'\n  comment 'Deploy'\n" + action + "end\n"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stderr strings.Builder
+				convert.Report(res, &stderr, true)
+				var comments []string
+				for _, l := range strings.Split(string(res.HCL), "\n") {
+					if strings.HasPrefix(strings.TrimSpace(l), "#") {
+						comments = append(comments, l)
+					}
+				}
+				if shown := fmt.Sprint(res.Review, res.Notes, comments, stderr.String()); strings.Contains(shown, "hunter2") {
+					t.Errorf("the password is shown: %s", shown)
+				}
+				lines := 0
+				for _, l := range strings.Split(string(res.HCL), "\n") {
+					if strings.Contains(l, "hunter2") {
+						lines++
+						if !strings.HasPrefix(strings.TrimSpace(l), "password_hash_wo = ") {
+							t.Errorf("the password is in %q", l)
+						}
+					}
+				}
+				if lines > 1 || (lines == 1) != (len(res.Review) == 0) {
+					t.Errorf("%d lines hold it, review %+v", lines, res.Review)
+				}
+			})
+		}
 	}
 }

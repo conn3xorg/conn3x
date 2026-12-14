@@ -105,8 +105,11 @@ type conv struct {
 	books map[string]*book
 	seen  map[string]bool
 	used  map[string]int
-	body  *hclwrite.Body
-	heads []string // TODO(convert) lines on files Chef loads before any recipe
+	// accounts are the users and groups resources are for, as "user NAME",
+	// with where the first resource for each is.
+	accounts map[string]string
+	body     *hclwrite.Body
+	heads    []string // TODO(convert) lines on files Chef loads before any recipe
 	// items are the resources of the run, in order; whole are the recipes
 	// left for review as a whole, with their TODO(convert) lines.
 	items []item
@@ -730,6 +733,18 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	// The title labels the step, so it mustn't hold a secret either.
 	if convert.SecretValue.MatchString(name) || convert.SecretValue.MatchString(s.Args[0].Str) {
 		return step{}, "has a name that looks like it holds a secret, such as a password in a URL; move the secret out of it"
+	}
+	if s.Name == "user" || s.Name == "group" {
+		// A second resource for one account, by title or by username or
+		// group_name, would make a second step undoing the first.
+		key := s.Name + " " + name
+		if first, ok := c.accounts[key]; ok {
+			return step{}, fmt.Sprintf("is for the same %s as the resource at %s, and two steps for one %s would each undo what the other sets; make them one resource", s.Name, first, s.Name)
+		}
+		if c.accounts == nil {
+			c.accounts = map[string]string{}
+		}
+		c.accounts[key] = fmt.Sprintf("%s line %d", rel, s.Line)
 	}
 	var st step
 	var why string
