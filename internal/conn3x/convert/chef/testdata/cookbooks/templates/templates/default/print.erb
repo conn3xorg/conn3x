@@ -1,0 +1,15 @@
+int <%= @num %>
+true <%= @t %>
+false <%= @f %>
+nil <%= @n %>|
+sym <%= @sym %>
+node <%= node['c3xt']['port'] %> <%= node['c3xt']['name'] %> <%= node[:c3xt][:name] %>
+hash <%= @h['k'] %> <%= @h[:k] %>|
+inject <%= @inj %>
+late <%= node['c3xt']['late'] %>
+<% node['c3xt']['list'].each do |x| -%>
+[<%= x %>]
+<% end -%>
+<% if @f %>
+<%= @never['k'] %> never runs, so needs no variable
+<% end %>

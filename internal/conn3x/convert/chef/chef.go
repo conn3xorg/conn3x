@@ -42,6 +42,8 @@ var props = map[string]map[string]bool{
 	"service":       set("service_name", "supports", "action"),
 	"file":          set("path", "content", "owner", "group", "mode", "sensitive", "backup", "manage_symlink_source", "action"),
 	"cookbook_file": set("path", "source", "cookbook", "owner", "group", "mode", "backup", "manage_symlink_source", "action"),
+	"template": set("path", "source", "cookbook", "variables", "owner", "group", "mode", "sensitive", "backup", "local",
+		"helpers", "atomic_update", "verify", "manage_symlink_source", "action"),
 	"remote_file": set("path", "source", "checksum", "owner", "group", "mode", "headers", "backup", "manage_symlink_source",
 		"use_conditional_get", "use_etag", "use_last_modified", "remote_user", "remote_password", "remote_domain", "action"),
 	"directory": set("path", "owner", "group", "mode", "recursive", "action"),
@@ -140,6 +142,7 @@ type conv struct {
 	attr      attrs
 	facts     string
 	factsUsed bool
+	tmpls     map[string]string // the .tftpl files written, by path
 }
 
 // item is a statement of the run: when is the HCL its platform branches

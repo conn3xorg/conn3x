@@ -336,7 +336,7 @@ func repoURL(v ruby.Value, k string, line int) (string, string) {
 // armored reads the key at src, given as what, from the files/ of cb, for
 // a repository step's key, which has to be ASCII-armored.
 func (c *conv) armored(cb, what, src string) (attr, map[string][]byte, string, string) {
-	out, data, why := c.bookFile(cb, what, src)
+	out, data, why := c.bookFile(cb, "files", what, src)
 	if why != "" {
 		return attr{}, nil, "", why
 	}

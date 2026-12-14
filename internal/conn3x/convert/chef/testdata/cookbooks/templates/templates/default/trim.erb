@@ -1,0 +1,47 @@
+A
+<% if @yes %>
+B
+<% end %>
+  <% if @yes %>
+C indented tag line
+  <% end %>
+D <% if @yes %>mid<% end %> E
+<%= @name %>
+F
+<%= @name -%>
+G
+<%- if @yes -%>
+H
+<%- end -%>
+  <%- if @yes %>
+I
+  <% end -%>
+<%# a comment line %>
+J <%# mid comment %> K
+  <%# indented comment %>
+<%= @name %>  
+L
+<% if @yes %>   
+M
+<% end %>
+N
+<% if @yes %> <% end %>
+O
+<% if @yes %><% end %>
+P
+	<% if @yes %>	
+Q
+  <% end -%>  
+<%= @name %><% if @yes %>
+R
+<% end %>S
+<%= @name %> -%>
+T
+<%= @name -%>   
+U
+<%= @name -%>x
+V
+<%- if @yes %>
+W
+<% end %>
+<%# last %>

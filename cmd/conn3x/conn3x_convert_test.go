@@ -503,7 +503,7 @@ func TestWriteFilesNames(t *testing.T) {
 func TestConvertChefFiles(t *testing.T) {
 	books := "../../internal/conn3x/convert/chef/testdata/cookbooks"
 	var out, errOut bytes.Buffer
-	if code := runConvertChef(filepath.Join(books, "written"), "", "", "", &out, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Warning: the circuit reads 2 files its cookbook_file and repository resources copy") {
+	if code := runConvertChef(filepath.Join(books, "written"), "", "", "", &out, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Warning: the circuit reads 2 files its cookbook_file, template and repository resources copy") {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 	dir := t.TempDir()

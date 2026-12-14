@@ -1,0 +1,13 @@
+<% if @empty %>empty is true<% end %>
+<% if @zero %>zero is true<% end %>
+<% if @f %>false is true<% else %>false is false<% end %>
+<% if @n %>nil true<% elsif @name == 'web' %>elsif<% end %>
+<% unless @f %>unless<% end %>
+<% if @name != 'x' %>ne<% end %>
+<% if @num == 4 %>num4<% end %>
+<% if @num == '4' %>num4str<% end %>
+<% if node['c3xt']['port'] == 8080 %>port<% end %>
+<% if @sym == :a %>sym<% end %>
+<% if @h['k'] %>strkey<% end %>
+<% if @h[:k] %>symkey<% end %>
+<% if @name %>first<% elsif @name %>second<% else %>third<% end %>

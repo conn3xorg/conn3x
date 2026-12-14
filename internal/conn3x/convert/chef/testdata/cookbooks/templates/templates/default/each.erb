@@ -1,0 +1,7 @@
+<% @list.each do |item| %>
+- <%= item %>
+<% end %>
+<% @list.each do |item| -%>
+<%   if @list %>  <%= item %>,<% end %>
+<% end -%>
+end

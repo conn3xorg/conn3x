@@ -84,6 +84,15 @@
 # record of its own, by os-release ID.
 #
 #   sh chef.gen.sh attributes > attributes.$(. /etc/os-release && echo "$ID").cinc.json
+#
+# templates: for each recipe of the templates cookbook, run alone with
+# /srv/c3x-tmpl removed first, whether the run succeeded and each file it
+# left there, with its mode and its bytes: which settles Chef 19's ERB
+# engine and its trimming around tags, Ruby's truthiness and to_s, the
+# source a template without one looks for, the mode of a new template,
+# and that a template has no platform_family?.
+#
+#   sh chef.gen.sh templates > templates.cinc.json
 set -eu
 cinc=${CINC:-/opt/cinc/bin/cinc-client}
 ruby=${cinc%/bin/*}/embedded/bin/ruby
@@ -342,8 +351,24 @@ attributes)
 	"$ruby" -rjson -e 'puts JSON.pretty_generate({ "os_id" => ARGV[1] }.merge(JSON.parse(File.read(ARGV[0]))))' "$dir/attrs.json" "$id"
 	rm -rf "$dir" /srv/c3x-attrs
 	;;
+templates)
+	printf '{'
+	sep=''
+	for recipe in default platform; do
+		rm -rf /srv/c3x-tmpl
+		ok=$(run "templates::$recipe")
+		printf '%s\n  "templates::%s": %s' "$sep" "$recipe" "$("$ruby" -rjson -e '
+			files = Dir.glob(File.join(ARGV[1], "*")).sort.map do |p|
+				{ "path" => p, "mode" => format("%04o", File.stat(p).mode & 0o7777), "content" => File.read(p) }
+			end
+			print JSON.generate({ "ok" => ARGV[0] == "ok", "files" => files })' "$ok" /srv/c3x-tmpl)"
+		sep=','
+	done
+	rm -rf /srv/c3x-tmpl
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes" >&2
+	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes|templates" >&2
 	exit 2
 	;;
 esac

@@ -315,7 +315,9 @@ jobs:
   # TestRepositoryMatchesCinc and TestGitMatchesCinc; attributes.debian
   # and attributes.rocky.cinc.json are the attrs cookbook's merged
   # attributes, what its file resources read, and Ohai's platform and
-  # platform_family on each, for TestAttributesMatchCinc. The written default
+  # platform_family on each, for TestAttributesMatchCinc; templates.cinc.json
+  # is the bytes and mode of each file the templates cookbook rendered, for
+  # TestTemplateMatchesCinc. The written default
   # recipe downloads this repository's LICENSE at a fixed commit, so the
   # jobs need the network. Both jobs install Cinc, the free build of
   # Chef Infra Client, never Progress's binaries, checked against the
@@ -352,6 +354,8 @@ jobs:
           diff -u users.cinc.json /tmp/users.cinc.json
           sh chef.gen.sh attributes > /tmp/attributes.cinc.json
           diff -u attributes.$(. /etc/os-release && echo "$ID").cinc.json /tmp/attributes.cinc.json
+          sh chef.gen.sh templates > /tmp/templates.cinc.json
+          diff -u templates.cinc.json /tmp/templates.cinc.json
           # Only now, as cron adds system users and groups, which would
           # move the uids the users record holds.
           apt-get install -y -qq cron git gnupg > /dev/null
@@ -392,6 +396,8 @@ jobs:
           diff -u users.cinc.json /tmp/users.cinc.json
           sh chef.gen.sh attributes > /tmp/attributes.cinc.json
           diff -u attributes.$(. /etc/os-release && echo "$ID").cinc.json /tmp/attributes.cinc.json
+          sh chef.gen.sh templates > /tmp/templates.cinc.json
+          diff -u templates.cinc.json /tmp/templates.cinc.json
           sh chef.gen.sh cron > /tmp/cron.cinc.json
           diff -u cron.cinc.json /tmp/cron.cinc.json
           sh chef.gen.sh yum > /tmp/yum.cinc.json

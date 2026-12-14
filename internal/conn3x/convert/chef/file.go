@@ -47,6 +47,8 @@ func (c *conv) fileStep(kind, title, name, rel string, actions []string, g given
 		st.block = "file"
 	case "remote_file":
 		st.block, st.attrs[0].k = "download", "dest"
+	case "template":
+		st.attrs[0].k = "destination"
 	}
 	switch {
 	case act == "delete" && kind == "remote_file":
@@ -70,6 +72,8 @@ func (c *conv) fileStep(kind, title, name, rel string, actions []string, g given
 		why = c.cookbookFile(&st, strings.SplitN(rel, "/", 2)[0], title, g)
 	case "remote_file":
 		why = remoteFile(&st, g)
+	case "template":
+		why = c.templateFile(&st, strings.SplitN(rel, "/", 2)[0], title, g)
 	case "directory":
 		why = recursive(&st, g)
 	}
@@ -106,8 +110,8 @@ func modeOf(st *step, g given, what, def string) string {
 	switch {
 	case !ok:
 		st.notes = append(st.notes, fmt.Sprintf("Set mode if this %s isn't meant to be %s. The resource sets none, so Chef leaves the mode of one that's already there, and Cinc created a new one %s under the umask 022 it ran with; this step sets %s.", what, def, def, def))
-		// content_wo's own default is 0600.
-		if st.attrs[len(st.attrs)-1].k == "content_wo" {
+		// content_wo's own default is 0600, and write_only renders to it.
+		if k := st.attrs[len(st.attrs)-1].k; k == "content_wo" || k == "write_only" {
 			st.attrs = append(st.attrs, attr{k: "mode", v: cty.StringVal(def)})
 		}
 		return ""
@@ -169,7 +173,7 @@ func (c *conv) cookbookFile(st *step, cb, title string, g given) string {
 		}
 		src = v.Str
 	}
-	out, data, why := c.bookFile(cb, "source", src)
+	out, data, why := c.bookFile(cb, "files", "source", src)
 	if why != "" {
 		return why
 	}
@@ -178,12 +182,12 @@ func (c *conv) cookbookFile(st *step, cb, title string, g given) string {
 	return ""
 }
 
-// bookFile finds src, given as what, in the files/ of cb, the cookbook
-// it's in, as Chef finds a cookbook_file's source, and reads it. out is
-// where the circuit is written with it.
-func (c *conv) bookFile(cb, what, src string) (out, data, why string) {
+// bookFile finds src, given as what, in dir, files or templates, of cb,
+// the cookbook it's in, as Chef finds a cookbook_file's or a template's
+// source, and reads it. out is where the circuit is written with it.
+func (c *conv) bookFile(cb, dir, what, src string) (out, data, why string) {
 	if src == "" || strings.Contains(src, `\`) || path.IsAbs(src) || path.Clean(src) != src || src == ".." || strings.HasPrefix(src, "../") {
-		return "", "", fmt.Sprintf("has the %s %s, which isn't a plain path in the cookbook's files/", what, quote(src))
+		return "", "", fmt.Sprintf("has the %s %s, which isn't a plain path in the cookbook's %s/", what, quote(src), dir)
 	}
 	// Chef picks the source from files/host-NAME/, files/PLATFORM-VERSION/,
 	// files/PLATFORM/ and files/default/, by the host, then files/ itself.
@@ -191,38 +195,39 @@ func (c *conv) bookFile(cb, what, src string) (out, data, why string) {
 	b := c.books[cb]
 	// A files/ the converter can't list, such as a link out of the
 	// cookbook, has no source the converter finds in it either.
-	ents, _ := c.readDir(b, "files")
+	ents, _ := c.readDir(b, dir)
 	var found []string
 	for _, e := range ents {
-		if fi, err := b.root.Stat("files/" + e.Name() + "/" + src); err == nil && fi.Mode().IsRegular() {
+		if fi, err := b.root.Stat(dir + "/" + e.Name() + "/" + src); err == nil && fi.Mode().IsRegular() {
 			found = append(found, e.Name()+"/"+src)
 		}
 	}
-	if fi, err := b.root.Stat("files/" + src); err == nil && fi.Mode().IsRegular() {
+	if fi, err := b.root.Stat(dir + "/" + src); err == nil && fi.Mode().IsRegular() {
 		found = append(found, src)
 	}
 	// Listed through os.Root, files/ comes in no set order.
 	slices.Sort(found)
 	switch {
 	case len(found) == 0:
-		return "", "", fmt.Sprintf("has the %s %s, which isn't a file in the cookbook's files/", what, quote(src))
+		return "", "", fmt.Sprintf("has the %s %s, which isn't a file in the cookbook's %s/", what, quote(src), dir)
 	case len(found) > 1:
-		return "", "", fmt.Sprintf("has the %s %s in more than one place in files/, %s, where Chef picks one by the host's name and platform; the converter takes one found only in files/default/ or files/", what, quote(src), quote(strings.Join(found, ", ")))
+		return "", "", fmt.Sprintf("has the %s %s in more than one place in %[3]s/, %s, where Chef picks one by the host's name and platform; the converter takes one found only in %[3]s/default/ or %[3]s/", what, quote(src), dir, quote(strings.Join(found, ", ")))
 	case found[0] != src && found[0] != "default/"+src:
-		return "", "", fmt.Sprintf("has the %s %s only in files/%s, which Chef uses only on a host whose name or platform matches it", what, quote(src), quote(found[0]))
+		return "", "", fmt.Sprintf("has the %s %s only in %s/%s, which Chef uses only on a host whose name or platform matches it", what, quote(src), dir, quote(found[0]))
 	}
-	data, err := c.readFile(b, "files/"+found[0])
+	where := dir + "/" + quote(found[0])
+	data, err := c.readFile(b, dir+"/"+found[0])
 	switch {
 	case err != nil:
 		return "", "", fmt.Sprintf("has a %s the converter can't read: %s", what, err.Error())
 	case !utf8.ValidString(data):
-		return "", "", fmt.Sprintf("has the %s files/%s, which isn't UTF-8 text, the only kind file() reads", what, quote(found[0]))
+		return "", "", fmt.Sprintf("has the %s %s, which isn't UTF-8 text, the only kind %s reads", what, where, map[string]string{"files": "file()", "templates": "templatefile"}[dir])
 	case !norm.NFC.IsNormalString(data):
-		return "", "", fmt.Sprintf("has the %s files/%s, with %s", what, quote(found[0]), notNFC)
+		return "", "", fmt.Sprintf("has the %s %s, with %s", what, where, notNFC)
 	case convert.SecretValue.MatchString(data):
-		return "", "", fmt.Sprintf("has the %s files/%s, which looks like it holds a secret, such as a private key; a step would copy it into the circuit, its plan and state", what, quote(found[0]))
+		return "", "", fmt.Sprintf("has the %s %s, which looks like it holds a secret, such as a private key; a step would copy it into the circuit, its plan and state", what, where)
 	}
-	return "files/" + cb + "/" + found[0], data, ""
+	return dir + "/" + cb + "/" + found[0], data, ""
 }
 
 func quoted(s string) string {

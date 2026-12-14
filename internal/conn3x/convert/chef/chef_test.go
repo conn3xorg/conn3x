@@ -414,8 +414,8 @@ func TestResourceReview(t *testing.T) {
 // in it.
 func TestRecipeReview(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
-		{"unknown resource", "template '/etc/motd'", "1: calls template, which the converter doesn't know"},
-		{"later resource", "package 'git'\ntemplate '/etc/motd' do\n  source 'motd.erb'\nend", "2: calls template, which the converter doesn't know"},
+		{"unknown resource", "log 'hello'", "1: calls log, which the converter doesn't know"},
+		{"later resource", "package 'git'\nlog 'hello' do\n  level :warn\nend", "2: calls log, which the converter doesn't know"},
 		{"send", "send 'package', 'git'", "1: calls send, which the converter doesn't know"},
 		{"eval", "eval 'package \"git\"'", "1: calls eval, which the converter doesn't know"},
 		{"system", "system 'rm -rf /tmp/x'", "1: calls system, which the converter doesn't know"},
@@ -464,7 +464,7 @@ func TestRecipeReview(t *testing.T) {
 // recipes it includes aren't followed from it.
 func TestRecipeReviewCounts(t *testing.T) {
 	res, err := cookbook(t, map[string]string{
-		"recipes/default.rb": "include_recipe 'a::b'\npackage 'git'\nif platform?('debian')\n  package 'x'\nelse\n  package 'y'\nend\ntemplate '/etc/motd'\n",
+		"recipes/default.rb": "include_recipe 'a::b'\npackage 'git'\nif platform?('debian')\n  package 'x'\nelse\n  package 'y'\nend\nlog 'hello'\n",
 		"recipes/b.rb":       "package 'tree'\n",
 	})
 	if err != nil {
@@ -478,7 +478,7 @@ func TestRecipeReviewCounts(t *testing.T) {
 	// run, so none converts.
 	res, err = cookbook(t, map[string]string{
 		"recipes/default.rb": "package 'git'\ninclude_recipe 'a::b'\npackage 'curl'\n",
-		"recipes/b.rb":       "template '/etc/motd'\n",
+		"recipes/b.rb":       "log 'hello'\n",
 	})
 	if err != nil {
 		t.Fatal(err)
