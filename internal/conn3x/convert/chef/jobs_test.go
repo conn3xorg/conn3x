@@ -165,11 +165,13 @@ func TestCronMatchesCinc(t *testing.T) {
 	}
 	rec := cinc["cron::default"]
 	jobs := map[string]schedule.Cron{}
+	modes := map[string]string{}
 	for _, s := range stepsOf(t, res) {
 		if s.typ != "cron" {
 			t.Fatalf("a %s step", s.typ)
 		}
 		jobs[s.str("name")] = schedule.Cron{Name: s.str("name"), Schedule: s.str("schedule"), User: s.str("user"), Command: s.str("command")}
+		modes[s.str("name")] = s.str("mode")
 	}
 	if !rec.OK {
 		t.Fatal("Cinc failed cron::default")
@@ -192,8 +194,9 @@ func TestCronMatchesCinc(t *testing.T) {
 		if !strings.HasPrefix(chef, chefHead) || !strings.HasPrefix(content, stepHead) || strings.TrimPrefix(chef, chefHead) != strings.TrimPrefix(content, stepHead) {
 			t.Errorf("%s: Cinc wrote\n%s\nthe step writes\n%s", path, chef, content)
 		}
-		if f.Mode != "0600" || !noted(res, "cron_d["+job.Name+"]", "Chef writes "+path+" 0600, as Cinc did") || !noted(res, "cron_d["+job.Name+"]", cronPath) {
-			t.Errorf("%s: mode %s, notes %+v", path, f.Mode, res.Notes)
+		// The step writes the mode Cinc left, so only root can read it.
+		if f.Mode != "0600" || modes[job.Name] != f.Mode || !noted(res, "cron_d["+job.Name+"]", cronPath) {
+			t.Errorf("%s: Cinc's mode %s, the step's %q, notes %+v", path, f.Mode, modes[job.Name], res.Notes)
 		}
 	}
 	for user, lines := range rec.Crontabs {
@@ -457,6 +460,7 @@ func TestJobs(t *testing.T) {
 		{"cron fields", "cron_d 'a' do\n  minute '*/15'\n  hour '1-5,9'\n  day 1\n  month '1-12/2'\n  weekday 0\n  command 'x'\n  user 'nobody'\nend", `name     = "a"
       schedule = "*/15 1-5,9 1 1-12/2 0"
       command  = "x"
+      mode     = "0600"
       user     = "nobody"`},
 		{"cron time", "cron 'a b' do\n  time :reboot\n  command 'x'\nend", `name     = "a_b"
       schedule = "@reboot"`},

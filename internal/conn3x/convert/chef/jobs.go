@@ -31,7 +31,8 @@ import (
 // Chef does:
 //
 //   - cron writes the job into the user's crontab, below the line
-//     "# Chef Name: NAME". cron_d writes /etc/cron.d/NAME, mode 0600, with
+//     "# Chef Name: NAME". cron_d writes /etc/cron.d/NAME, mode 0600, as the
+//     step does with mode = "0600", with
 //     a comment and a blank line above the job line a cron step writes,
 //     and fails on a name with anything but letters, digits, - and _.
 //     Neither sets PATH, and neither escapes a %.
@@ -185,7 +186,7 @@ func cronStep(kind, name string, actions []string, g given) (step, string) {
 	case strings.Contains(v.Str, "%"):
 		return step{}, fmt.Sprintf("has a %% in its command at line %d, which Chef writes as it is, as Cinc did, so cron reads it as a line break, and a cron step escapes it", line)
 	case convert.SecretValue.MatchString(v.Str) || credentialCommand(v.Str):
-		return step{}, fmt.Sprintf("has a command at line %d that looks like it holds a password or token, such as mysql's -p, --password, a user:password login, a variable named like a secret or a token in a URL; Chef kept it where only root could read it, where a cron step's file is 0644 and its command is in plans and state; have the command read the secret from a file on the host", line)
+		return step{}, fmt.Sprintf("has a command at line %d that looks like it holds a password or token, such as mysql's -p, --password, a user:password login, a variable named like a secret or a token in a URL; and a cron step's command is in plans and state; have the command read the secret from a file on the host", line)
 	}
 	user := "root"
 	if u, line, ok := g.take("user"); ok {
@@ -198,14 +199,16 @@ func cronStep(kind, name string, actions []string, g given) (step, string) {
 	if job.Validate() != nil {
 		return step{}, "can't be a cron step"
 	}
-	st := step{block: "cron", attrs: []attr{{k: "name", v: cty.StringVal(file)}, {k: "schedule", v: cty.StringVal(when)}, {k: "command", v: cty.StringVal(v.Str)}}}
+	// 0600, as Chef's cron_d writes and a crontab is, so only root can read
+	// the command.
+	st := step{block: "cron", attrs: []attr{{k: "name", v: cty.StringVal(file)}, {k: "schedule", v: cty.StringVal(when)}, {k: "command", v: cty.StringVal(v.Str)}, {k: "mode", v: cty.StringVal("0600")}}}
 	if user != "root" {
 		st.attrs = append(st.attrs, attr{k: "user", v: cty.StringVal(user)})
 	}
 	if kind == "cron_d" {
-		st.notes = append(st.notes, fmt.Sprintf("Chef writes %s 0600, as Cinc did, so only root can read the command; this step writes the same file 0644, which every user on the host can read, so move any secret out of the command first. %s", job.Path(), cronPath))
+		st.notes = append(st.notes, cronPath)
 	} else {
-		st.notes = append(st.notes, fmt.Sprintf("Chef keeps this job in %[1]s's crontab, below the line # Chef Name: %[2]s, as Cinc did, where this step keeps it in %[3]s, 0644, which every user on the host can read. Delete both lines from %[1]s's crontab, with crontab -e -u %[1]s, or the job runs twice, and move any secret out of the command first. %[4]s", user, quote(name), job.Path(), cronPath))
+		st.notes = append(st.notes, fmt.Sprintf("Chef keeps this job in %[1]s's crontab, below the line # Chef Name: %[2]s, as Cinc did, where this step keeps it in %[3]s, 0600. Delete both lines from %[1]s's crontab, with crontab -e -u %[1]s, or the job runs twice. %[4]s", user, quote(name), job.Path(), cronPath))
 	}
 	return st, ""
 }
