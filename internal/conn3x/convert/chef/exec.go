@@ -34,7 +34,14 @@ import (
 
 const wo = "; a command step's command, environment and guards are in plans and state, so pass the secret in stdin_wo, from an ephemeral variable, and have the command read it from standard input"
 
-var userName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*\$?$`)
+var (
+	userName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*\$?$`)
+	uidText  = regexp.MustCompile(`^[0-9]+$`)
+)
+
+// onlyIfOnly is why a command whose only guards are only_if stays for
+// review. TestGuardsMatchCinc still checks the step it would have been.
+const onlyIfOnly = "has only only_if guards, which say when it may run, not when it's done: a command step checks its guards again after the command runs and fails while they still say to run it, so one that stays true, such as which docker, would fail every apply; add a not_if or creates that holds once the command has done its job"
 
 // commandStep converts an execute or bash resource, titled title, with
 // the guards in its block, to a command step. A command step runs its
@@ -76,6 +83,8 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 	switch {
 	case strings.TrimSpace(cmd) == "":
 		return step{}, "has an empty command"
+	case strings.ContainsRune(cmd, 0):
+		return step{}, "has a NUL byte in its command, which a command step can't pass to sh"
 	case convert.SecretValue.MatchString(cmd):
 		return step{}, "has a command that looks like it holds a secret, such as a password in a URL or an API token" + wo
 	}
@@ -94,8 +103,10 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 		switch {
 		case plain(v) && userName.MatchString(v.Str):
 			user = v.Str
-		case v.Kind == ruby.Int && v.Int >= 0:
-			user = fmt.Sprint(v.Int)
+		case v.Kind == ruby.Int || plain(v) && uidText.MatchString(v.Str):
+			// runuser -u looks the user up by name only (util-linux on
+			// Debian 13 and Rocky Linux 10: "user 65534 does not exist").
+			return step{}, fmt.Sprintf("gives user a numeric uid at line %d, which a command step's runuser doesn't take; give the user's name", line)
 		default:
 			return step{}, fmt.Sprintf("gives user something other than a user's name or uid at line %d", line)
 		}
@@ -132,7 +143,7 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 	}
 	var notIf, onlyIf []string
 	if creates != "" && len(guards) > 0 {
-		notIf = append(notIf, "( [ -e "+convert.Shq(creates)+" ] )")
+		notIf = append(notIf, "[ -e "+convert.Shq(creates)+" ]")
 	}
 	for _, gd := range guards {
 		term, why := guardTerm(gd, inherit, bash, cwd, env)
@@ -176,11 +187,16 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 	st.notes = append(st.notes,
 		"Where the command ran and its not_if, only_if or creates still say to run it, Chef runs it again on the next converge; Conn3x fails the step.",
 		"Chef stops the command after 3600 seconds, its default timeout; a command step has no timeout to set.")
+	if len(notIf) == 0 && creates == "" {
+		return st, onlyIfOnly
+	}
 	return st, ""
 }
 
 // guardTerm is a not_if or only_if as a term of the step's unless, which
-// runs in / with the step's environment, as the login.
+// runs in / with the step's environment, as the login. Chef runs each
+// guard in a shell of its own, so each term does too: there, a syntax
+// error, set -e or a bare exit is that guard's alone, never the unless's.
 func guardTerm(gd ruby.Stmt, inherit, bash bool, cwd string, env map[string]string) (string, string) {
 	k := gd.Name
 	if len(gd.Args) == 0 || len(gd.Args) > 2 || !plain(gd.Args[0]) || len(gd.Args) == 2 && gd.Args[1].Kind != ruby.Hash {
@@ -190,13 +206,10 @@ func guardTerm(gd ruby.Stmt, inherit, bash bool, cwd string, env map[string]stri
 	switch {
 	case strings.TrimSpace(text) == "":
 		return "", fmt.Sprintf("has an empty %s command at line %d", k, gd.Line)
+	case strings.ContainsRune(text, 0):
+		return "", fmt.Sprintf("has a NUL byte in its %s at line %d, which a command step can't pass to sh", k, gd.Line)
 	case convert.SecretValue.MatchString(text):
 		return "", fmt.Sprintf("has %s at line %d that looks like it holds a secret; a command step's guards are in plans and state, and stdin_wo never reaches them, so keep the secret out of them", an(k), gd.Line)
-	case strings.ContainsAny(text, "\n#"):
-		return "", fmt.Sprintf("has %s command at line %d with more than one line or a #, which the converter doesn't join with the other guards yet", an(k), gd.Line)
-	case !convert.ShellWhole(text):
-		// Chef runs it alone; joined, it would break the whole unless.
-		return "", fmt.Sprintf("has %s command at line %d that isn't whole shell text, such as an unclosed quote or a trailing backslash, which would break the other guards it's joined with", an(k), gd.Line)
 	}
 	gcwd, genv := "/", map[string]string(nil)
 	if inherit {
@@ -236,18 +249,22 @@ func guardTerm(gd ruby.Stmt, inherit, bash bool, cwd string, env map[string]stri
 	if !maps.Equal(genv, env) {
 		return "", fmt.Sprintf("has %s at line %d that Chef runs with an environment other than the resource's, where a command step's unless gets the resource's; give the guard the resource's environment", an(k), gd.Line)
 	}
+	shell := "sh"
 	if bash {
-		text = "bash -c " + convert.Shq(text)
+		shell = "bash"
 	}
+	term := shell + " -c " + convert.Shq(text)
 	if gcwd != "/" {
-		text = "cd " + convert.Shq(gcwd) + " || exit; " + text
+		term = "( cd " + convert.Shq(gcwd) + " || exit; " + term + " )"
 	}
-	return "( " + text + " )", ""
+	return term, ""
 }
 
 // cleanPath is v, given to prop at line, as an absolute, clean path.
 func cleanPath(v ruby.Value, prop string, line int) (string, string) {
 	switch {
+	case plain(v) && strings.ContainsRune(v.Str, 0):
+		return "", fmt.Sprintf("gives %s a path with a NUL byte at line %d", prop, line)
 	case !plain(v) || v.Str == "" || strings.Contains(v.Str, `\`) || !path.IsAbs(v.Str) || path.Clean(v.Str) != v.Str:
 		return "", fmt.Sprintf("gives %s something other than an absolute, clean path at line %d", prop, line)
 	case convert.SecretValue.MatchString(v.Str):
@@ -273,6 +290,8 @@ func envOf(g given, key, what string) (map[string]string, string) {
 		switch {
 		case !plain(k) || !convert.EnvName.MatchString(k.Str) || !plain(val):
 			return nil, fmt.Sprintf("%s to something other than a hash of variable names and text at line %d", what, line)
+		case strings.ContainsRune(val.Str, 0):
+			return nil, fmt.Sprintf("%s at line %d with a NUL byte in %s, which a command step can't pass", what, line, quote(k.Str))
 		case convert.Secretish(k.Str):
 			return nil, fmt.Sprintf("%s at line %d with %s, a name that looks like a secret's%s", what, line, quote(k.Str), wo)
 		case convert.SecretValue.MatchString(val.Str):

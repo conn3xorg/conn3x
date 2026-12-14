@@ -565,7 +565,11 @@ func plural(n int, s string) string {
 // leaves it for review.
 func (c *conv) resource(rel string, s ruby.Stmt) {
 	task := s.Name + "[…]"
-	if len(s.Args) == 1 && plain(s.Args[0]) {
+	// An execute's title is most often its command, and a command can hold
+	// a secret no pattern spots, such as mysql -p's, so neither execute's
+	// nor bash's is shown: the line says which it is.
+	commandLike := s.Name == "execute" || s.Name == "bash"
+	if len(s.Args) == 1 && plain(s.Args[0]) && !commandLike {
 		task = s.Name + "[" + quote(s.Args[0].Str) + "]"
 	}
 	st, why := c.stepOf(rel, s)
@@ -591,7 +595,11 @@ func (c *conv) resource(rel string, s ruby.Stmt) {
 		}
 		c.res.Files[p] = b
 	}
-	label := convert.Unique(convert.Slug(s.Args[0].Str+"_"+s.Name), c.used)
+	name := s.Args[0].Str + "_" + s.Name
+	if commandLike {
+		name = fmt.Sprintf("%s_line_%d", s.Name, s.Line)
+	}
+	label := convert.Unique(convert.Slug(name), c.used)
 	bb := c.body.AppendNewBlock("step", []string{label}).Body().AppendNewBlock(st.block, nil).Body()
 	for _, a := range st.attrs {
 		if a.raw != "" {
@@ -691,8 +699,10 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	if s.Name == "execute" || s.Name == "bash" {
 		st, why := commandStep(s.Name, s.Args[0].Str, actions, g, guards)
 		// A resource that does nothing sets nothing either.
-		if why == "" && st.attrs != nil {
-			why = g.left()
+		if (why == "" || why == onlyIfOnly) && st.attrs != nil {
+			if left := g.left(); left != "" {
+				why = left
+			}
 		}
 		return st, why
 	}

@@ -7,13 +7,15 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 // execute and bash, as the command steps they write, every value in them
-// escaped for HCL.
+// escaped for HCL. Each guard runs in a sh -c of its own, as in Chef.
 func TestCommands(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
-		{"name is the command", "execute 'make install' do\n  creates '/usr/local/bin/app'\nend", `step "make_install_execute" {
+		{"name is the command", "execute 'make install' do\n  creates '/usr/local/bin/app'\nend", `step "execute_line_1" {
     command {
       command = "cd / || exit; make install"
       creates = "/usr/local/bin/app"
@@ -26,24 +28,26 @@ func TestCommands(t *testing.T) {
         CC     = "cc"
         PREFIX = "/usr/local"
       }`},
-		{"numeric user", "execute 'id' do\n  user 1000\n  creates '/x'\nend", `user    = "1000"`},
-		{"escaped", "execute 'esc' do\n  command \"echo ${HOME} %{x} \\\"q\\\"\\nnext\"\n  cwd '/srv/${a}%{b}'\n  environment 'A' => '${x}%{y}\"'\n  only_if 'test \"${HOME}\" != \"%{x}\"'\nend", `command = "cd '/srv/$${a}%%{b}' || exit; echo $${HOME} %%{x} \"q\"\nnext"
-      unless  = "cd / || exit; ! ( cd '/srv/$${a}%%{b}' || exit; test \"$${HOME}\" != \"%%{x}\" )"
+		{"escaped", "execute 'esc' do\n  command \"echo ${HOME} %{x} \\\"q\\\"\\nnext\"\n  cwd '/srv/${a}%{b}'\n  environment 'A' => '${x}%{y}\"'\n  not_if 'test \"${HOME}\" = \"%{x}\"'\nend", `command = "cd '/srv/$${a}%%{b}' || exit; echo $${HOME} %%{x} \"q\"\nnext"
+      unless  = "cd / || exit; ( cd '/srv/$${a}%%{b}' || exit; sh -c 'test \"$${HOME}\" = \"%%{x}\"' )"
       environment = {
         A = "$${x}%%{y}\""
       }`},
-		{"bash heredoc", "bash 'script' do\n  code <<-EOH\n    set -u\n    echo \"it's ${HOME}\"\n  EOH\n  only_if 'true'\nend", `command = "cd / || exit; bash -c '    set -u\n    echo \"it'\\''s $${HOME}\"\n'"`},
-		{"guard cwd", "execute 'x' do\n  not_if 'test -e x', cwd: '/srv/a b'\nend", `unless  = "cd / || exit; ( cd '/srv/a b' || exit; test -e x )"`},
+		{"bash heredoc", "bash 'script' do\n  code <<-EOH\n    set -u\n    echo \"it's ${HOME}\"\n  EOH\n  not_if 'false'\nend", `command = "cd / || exit; bash -c '    set -u\n    echo \"it'\\''s $${HOME}\"\n'"`},
+		{"guard quoting", "execute 'x' do\n  not_if \"test 'a b' = \\\"a b\\\" # same\"\nend", `unless  = "cd / || exit; sh -c 'test '\\''a b'\\'' = \"a b\" # same'"`},
+		{"guard lines", "execute 'x' do\n  not_if \"true\\nfalse\"\nend", `unless  = "cd / || exit; sh -c 'true\nfalse'"`},
+		{"guard cwd", "execute 'x' do\n  not_if 'test -e x', cwd: '/srv/a b'\nend", `unless  = "cd / || exit; ( cd '/srv/a b' || exit; sh -c 'test -e x' )"`},
 		{"guard_interpreter bash", "bash 'x' do\n  code 'true'\n  cwd '/srv'\n  guard_interpreter :bash\n  not_if 'test -e y'\nend", `unless  = "cd / || exit; ( cd /srv || exit; bash -c 'test -e y' )"`},
-		{"guard_interpreter execute", "execute 'x' do\n  guard_interpreter :execute\n  not_if 'true'\nend", `unless  = "cd / || exit; ( true )"`},
+		{"guard_interpreter execute", "execute 'x' do\n  guard_interpreter :execute\n  not_if 'true'\nend", `unless  = "cd / || exit; sh -c true"`},
 		// With :default, the guards run as root, as the unless does.
 		{"default interpreter user", "execute 'x' do\n  user 'app'\n  guard_interpreter :default\n  not_if 'true'\nend", `user    = "app"`},
-		{"bash user", "bash 'x' do\n  code 'true'\n  user 'app'\n  only_if 'true'\nend", `user    = "app"`},
-		{"same environment", "execute 'x' do\n  environment 'G' => '1'\n  guard_interpreter :default\n  not_if 'test \"$G\" = 1', environment: { 'G' => '1' }\nend", `unless  = "cd / || exit; ( test \"$G\" = 1 )"`},
-		{"replaced environment", "execute 'x' do\n  environment 'G' => '1'\n  not_if 'true', environment: { 'G' => '1' }\nend", `unless  = "cd / || exit; ( true )"`},
-		{"creates and guards", "execute 'x' do\n  creates '/a'\n  not_if 'false'\n  only_if 'true'\n  only_if 'true'\nend", `unless  = "cd / || exit; ( [ -e /a ] ) || ( false ) || ! ( ( true ) && ( true ) )"`},
-		{"nothing", "execute 'x' do\n  command 'make'\n  timeout 10\n  action :nothing\nend", "execute[x], does nothing unless notified"},
-		{"no actions", "bash 'x' do\n  action []\nend", "bash[x], does nothing unless notified"},
+		{"bash user", "bash 'x' do\n  code 'true'\n  user 'app'\n  not_if 'true'\nend", `user    = "app"`},
+		{"same environment", "execute 'x' do\n  environment 'G' => '1'\n  guard_interpreter :default\n  not_if 'test \"$G\" = 1', environment: { 'G' => '1' }\nend", `unless  = "cd / || exit; sh -c 'test \"$G\" = 1'"`},
+		{"replaced environment", "execute 'x' do\n  environment 'G' => '1'\n  not_if 'true', environment: { 'G' => '1' }\nend", `unless  = "cd / || exit; sh -c true"`},
+		{"creates and guards", "execute 'x' do\n  creates '/a'\n  not_if 'false'\n  only_if 'true'\n  only_if 'true'\nend", `unless  = "cd / || exit; [ -e /a ] || sh -c false || ! ( sh -c true && sh -c true )"`},
+		{"one only_if", "execute 'x' do\n  not_if 'false'\n  only_if 'true'\nend", `unless  = "cd / || exit; sh -c false || ! sh -c true"`},
+		{"nothing", "execute 'x' do\n  command 'make'\n  timeout 10\n  action :nothing\nend", "execute[…], does nothing unless notified"},
+		{"no actions", "bash 'x' do\n  action []\nend", "bash[…], does nothing unless notified"},
 		{"run", "execute 'x' do\n  action :run\n  creates '/a'\nend", `creates = "/a"`},
 		{"notes", "execute 'x' do\n  creates '/a'\nend", "Chef stops the command after 3600 seconds, its default timeout"},
 	} {
@@ -59,9 +63,35 @@ func TestCommands(t *testing.T) {
 	}
 }
 
-// Each value of an execute or bash the converter doesn't convert leaves
-// that resource for review, never quoting a command, guard or value that
-// could hold a secret.
+// A command's title, often the command itself, and the command are shown
+// nowhere but in the command attribute, even with a secret no pattern
+// spots in them.
+func TestCommandTitleHidden(t *testing.T) {
+	for _, recipe := range []string{
+		"execute 'mysql -uroot -phunter2 -e \"select 1\"' do\n  creates '/a'\nend",
+		"execute 'mysql -uroot -phunter2' do\n  not_if 'false'\n  group 'adm'\nend",
+		"execute 'mysql -uroot -phunter2'",
+		"bash 'hunter2' do\n  code 'true'\n  creates '/a'\nend",
+	} {
+		t.Run(recipe, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": recipe + "\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report strings.Builder
+			convert.Report(res, &report, false)
+			hcl := string(res.HCL)
+			if i := strings.Index(hcl, "command = "); i >= 0 {
+				end := i + strings.Index(hcl[i:], "\n")
+				hcl = hcl[:i] + hcl[end:]
+			}
+			if strings.Contains(hcl, "hunter2") || strings.Contains(report.String(), "hunter2") || strings.Contains(fmt.Sprint(res.Review, res.Notes), "hunter2") {
+				t.Errorf("shown:\n%s\n%s", res.HCL, report.String())
+			}
+		})
+	}
+}
+
 func TestCommandReview(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
 		{"unguarded", "execute 'apt-get update'", "has no not_if, only_if or creates; Chef runs it on every converge, a command step only once"},
@@ -82,6 +112,17 @@ func TestCommandReview(t *testing.T) {
 		{"secret cwd", "execute 'x' do\n  cwd '/srv/ghp_" + strings.Repeat("a", 36) + "hunter2'\n  creates '/a'\nend", "gives cwd a path at line 2 that looks like it holds a secret"},
 		{"secret creates", "execute 'x' do\n  creates '/srv/ghp_" + strings.Repeat("a", 36) + "hunter2'\nend", "gives creates a path at line 2 that looks like it holds a secret"},
 		{"bad user", "execute 'x' do\n  user 'a b'\n  creates '/a'\nend", "gives user something other than a user's name or uid at line 2"},
+		{"numeric user", "execute 'x' do\n  user 1000\n  creates '/a'\nend", "gives user a numeric uid at line 2, which a command step's runuser doesn't take"},
+		{"numeric user text", "execute 'x' do\n  user '1000'\n  creates '/a'\nend", "gives user a numeric uid at line 2"},
+		{"only only_if", "execute 'x' do\n  only_if 'which docker'\nend", onlyIfOnly},
+		{"only only_ifs", "bash 'x' do\n  code 'true'\n  only_if 'true'\n  only_if 'true'\nend", onlyIfOnly},
+		{"only_if and a leftover", "execute 'x' do\n  only_if 'true'\n  umask '022'\nend", "sets umask at line 3"},
+		{"NUL command", "execute 'x' do\n  command \"a\\0hunter2\"\n  creates '/a'\nend", "has a NUL byte in its command"},
+		{"NUL code", "bash 'x' do\n  code \"a\\0hunter2\"\n  creates '/a'\nend", "has a NUL byte in its command"},
+		{"NUL guard", "execute 'x' do\n  not_if \"a\\0hunter2\"\nend", "has a NUL byte in its not_if at line 2"},
+		{"NUL cwd", "execute 'x' do\n  cwd \"/a\\0hunter2\"\n  creates '/a'\nend", "gives cwd a path with a NUL byte at line 2"},
+		{"NUL creates", "execute 'x' do\n  creates \"/a\\0hunter2\"\nend", "gives creates a path with a NUL byte at line 2"},
+		{"NUL environment", "execute 'x' do\n  environment 'A' => \"a\\0hunter2\"\n  creates '/a'\nend", "sets environment at line 2 with a NUL byte in A"},
 		{"environment text", "execute 'x' do\n  environment 'A=1'\n  creates '/a'\nend", "sets environment to something other than a hash of variable names and text at line 2"},
 		{"environment name", "execute 'x' do\n  environment 'A-B' => '1'\n  creates '/a'\nend", "sets environment to something other than a hash of variable names and text at line 2"},
 		{"environment symbol", "execute 'x' do\n  environment A: '1'\n  creates '/a'\nend", "sets environment to something other than a hash of variable names and text at line 2"},
@@ -100,9 +141,6 @@ func TestCommandReview(t *testing.T) {
 		{"guard second", "execute 'x' do\n  only_if 'a', 'b'\nend", "gives only_if something other than a command in plain text at line 2"},
 		{"empty guard", "execute 'x' do\n  not_if ''\nend", "has an empty not_if command at line 2"},
 		{"secret guard", "execute 'x' do\n  only_if 'curl -fs https://u:hunter2@example.com'\nend", "has an only_if at line 2 that looks like it holds a secret"},
-		{"guard comment", "execute 'x' do\n  not_if 'true # comment'\nend", "has a not_if command at line 2 with more than one line or a #"},
-		{"guard lines", "execute 'x' do\n  not_if \"true\\nfalse\"\nend", "has a not_if command at line 2 with more than one line or a #"},
-		{"guard broken", "execute 'x' do\n  not_if \"echo 'a\"\nend", "has a not_if command at line 2 that isn't whole shell text"},
 		{"guard string option", "execute 'x' do\n  not_if 'true', 'cwd' => '/'\nend", "gives not_if an option at line 2 that isn't a symbol"},
 		{"guard user", "execute 'x' do\n  not_if 'true', user: 'app'\nend", "runs its not_if at line 2 as another user, and a command step's unless runs as the login"},
 		{"guard cwd", "execute 'x' do\n  not_if 'true', cwd: 'tmp'\nend", "gives not_if's cwd something other than an absolute, clean path at line 2"},
