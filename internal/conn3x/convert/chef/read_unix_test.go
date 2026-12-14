@@ -257,3 +257,45 @@ func TestCookbookFileLinks(t *testing.T) {
 		})
 	}
 }
+
+// A repository key read from files/ through a link converts when the link
+// stays in the cookbook, and stays for review when it leads out of it.
+func TestKeyFileLinks(t *testing.T) {
+	outside := t.TempDir()
+	armored := "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----\n"
+	if err := os.WriteFile(filepath.Join(outside, "k.asc"), []byte(armored), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, target, want string }{
+		{"inside", "../real.asc", ""},
+		{"outside", filepath.Join(outside, "k.asc"), "has the key k.asc, which isn't a file in the cookbook's files/"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			book := filepath.Join(t.TempDir(), "a")
+			for p, src := range map[string]string{"metadata.rb": "name 'a'\n", "files/real.asc": armored,
+				"recipes/default.rb": "apt_repository 'a' do\n  uri 'https://x.example/deb'\n  distribution 'trixie'\n  components ['main']\n  key 'k.asc'\nend\n"} {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(book, p)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(book, p), []byte(src), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.MkdirAll(filepath.Join(book, "files", "default"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(c.target, filepath.Join(book, "files", "default", "k.asc")); err != nil {
+				t.Fatal(err)
+			}
+			res, err := Convert(book, "", []string{filepath.Dir(book)})
+			switch {
+			case err != nil:
+				t.Fatal(err)
+			case c.want == "" && (len(res.Review) != 0 || string(res.Files["files/a/default/k.asc"]) != armored):
+				t.Errorf("%+v %q", res.Review, res.Files)
+			case c.want != "" && (len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, c.want) || len(res.Files) != 0):
+				t.Errorf("%+v", res.Review)
+			}
+		})
+	}
+}

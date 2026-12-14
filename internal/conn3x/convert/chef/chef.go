@@ -791,7 +791,7 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	case "apt_repository":
 		st, why = c.aptStep(name, strings.SplitN(rel, "/", 2)[0], actions, g)
 	case "yum_repository":
-		st, why = c.yumStep(name, strings.SplitN(rel, "/", 2)[0], actions, g)
+		st, why = c.yumStep(name, actions, g)
 	case "git":
 		st, why = gitStep(name, actions, g)
 	default:

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -462,7 +463,10 @@ func TestJobs(t *testing.T) {
 		{"cron escapes", "cron_d 'a' do\n  command 'echo ${HOME} \"q\" \\\\'\nend", `command  = "echo $${HOME} \"q\" \\"`},
 		{"cron nothing", "cron_d 'a' do\n  action :nothing\nend", "does nothing unless notified"},
 		{"apt flat", "apt_repository 'a' do\n  uri 'https://x.example/deb'\n  distribution './'\n  key 'k.asc'\n  signed_by true\n  cache_rebuild true\n  cookbook 'a'\nend", `suites = ["./"]`},
-		{"yum priority", "yum_repository 'a' do\n  baseurl ['https://x.example/el']\n  gpgkey 'file:///etc/pki/k.asc'\n  priority 5\n  gpgcheck true\n  enabled true\n  make_cache true\nend", `priority = 5`},
+		{"yum priority", "yum_repository 'a' do\n  baseurl ['https://x.example/el']\n  gpgkey 'file:///etc/pki/k.asc'\n  priority 5\n  gpgcheck true\n  enabled true\n  make_cache true\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend", `priority = 5`},
+		{"yum key from another source", "cookbook_file '/etc/pki/k.asc' do\n  source 'k${a}%{b}.asc'\nend\nyum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend", `key  = file("${path.module}/files/a/default/k$${a}%%{b}.asc")`},
+		{"apt key name escapes", "apt_repository 'a' do\n  uri 'https://x.example/deb'\n  distribution 'trixie'\n  components ['main']\n  key 'k${a}%{b}.asc'\nend", `key        = file("${path.module}/files/a/default/k$${a}%%{b}.asc")`},
+		{"git repo escapes", "git '/srv/a' do\n  repository 'https://x.example/${a}%{b}.git'\nend", `repo = "https://x.example/$${a}%%{b}.git"`},
 		{"git full", "git '/srv/a' do\n  repository 'git@github.com:a/b.git'\n  revision 'HEAD'\n  enable_submodules true\n  user 'deploy'\nend", `repo       = "git@github.com:a/b.git"
       dest       = "/srv/a"
       submodules = true
@@ -471,7 +475,7 @@ func TestJobs(t *testing.T) {
 		{"git destination", "git 'app' do\n  destination '/srv/app'\n  repository 'ssh://deploy@x.example/a.git'\n  depth 1\nend", `depth = 1`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\n", "files/default/k.asc": key})
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\n", "files/default/k.asc": key, "files/default/k${a}%{b}.asc": key})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -491,7 +495,7 @@ func TestJobsReview(t *testing.T) {
 		return "apt_repository 'a' do\n  uri 'https://x.example/deb'\n  distribution 'trixie'\n  components ['main']\n  key 'k.asc'\n" + body + "end"
 	}
 	yum := func(body string) string {
-		return "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\n" + body + "end"
+		return "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\n" + body + "end\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend"
 	}
 	git := func(body string) string {
 		return "git '/srv/a' do\n  repository 'https://x.example/a.git'\n" + body + "end"
@@ -563,7 +567,23 @@ func TestJobsReview(t *testing.T) {
 		{"yum gpgkey URL", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'https://x.example/k.asc'\nend", "gives gpgkey a URL at line 3, which dnf downloads"},
 		{"yum gpgkey relative", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file://k.asc'\nend", "gives gpgkey something other than an absolute, clean path at line 3"},
 		{"yum gpgkey colon", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/a:k.asc'\nend", "gives gpgkey a path with a colon, white space or a control character at line 3"},
-		{"yum gpgkey missing", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/other.asc'\nend", "has the gpgkey file other.asc, which isn't a file in the cookbook's files/"},
+		{"yum gpgkey not placed", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
+		{"yum gpgkey placed elsewhere", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/k.asc' do\n  source 'k.asc'\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
+		{"yum gpgkey placed guarded", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\n  not_if 'true'\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
+		{"yum gpgkey placed deleted", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  action :delete\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
+		{"yum gpgkey source missing", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'other.asc'\nend", "has the gpgkey file other.asc, which isn't a file in the cookbook's files/"},
+		{"yum repo_gpgcheck", yum("  repo_gpgcheck true\n"), "sets repo_gpgcheck at line 4"},
+		{"yum sslverify", yum("  sslverify false\n"), "sets sslverify at line 4"},
+		{"yum baseurl dash host", "yum_repository 'a' do\n  baseurl 'https://-x.example/el'\nend", "gives baseurl something other than an http or https URL with a host at line 2"},
+		{"cron command CR", "cron_d 'a' do\n  command \"x\\rhunter2\"\nend", "gives command a line break or other control character at line 2"},
+		{"cron command %{", "cron_d 'a' do\n  command 'echo %{x}'\nend", "has a % in its command at line 2"},
+		{"git ext", "git '/srv/a' do\n  repository 'ext::ssh'\nend", "gives repository something other than an https, ssh, git@ or file:// URL at line 2"},
+		{"git leading dash", "git '/srv/a' do\n  repository '-uhttps://x.example/a.git'\nend", "gives repository a URL whose user or host starts with - at line 2"},
+		{"git ssh option host", "git '/srv/a' do\n  repository 'ssh://-oProxyCommand=x/a.git'\nend", "gives repository a URL whose user or host starts with - at line 2"},
+		{"git ssh option escaped", "git '/srv/a' do\n  repository 'ssh://%2DoProxyCommand=x/a.git'\nend", "gives repository a URL whose user or host starts with - at line 2"},
+		{"git ssh option user", "git '/srv/a' do\n  repository 'ssh://-oProxyCommand=x@h.example/a.git'\nend", "gives repository a URL whose user or host starts with - at line 2"},
+		{"git scp option host", "git '/srv/a' do\n  repository 'git@-oProxyCommand=x:a.git'\nend", "gives repository a URL whose user or host starts with - at line 2"},
+		{"git ssh query token", "git '/srv/a' do\n  repository 'ssh://deploy@g.example/a.git?token=abc'\nend", "has a secret in its repository URL's query or fragment"},
 		{"yum priority", yum("  priority '100'\n"), "gives priority something other than a whole number from 1 to 99 at line 4"},
 		{"yum priority symbol", yum("  priority :high\n"), "gives priority something other than a whole number from 1 to 99 at line 4"},
 		{"yum password", yum("  password 'hunter2'\n"), "sets password at line 4"},
@@ -595,7 +615,9 @@ func TestJobsReview(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, c.want) {
+			// A cookbook_file that can't convert either is the only other.
+			others := slices.ContainsFunc(res.Review[min(1, len(res.Review)):], func(i convert.Issue) bool { return !strings.HasPrefix(i.Task, "cookbook_file[") })
+			if len(res.Review) == 0 || others || !strings.HasPrefix(res.Review[0].Reason, c.want) {
 				t.Fatalf("review %+v:\n%s", res.Review, res.HCL)
 			}
 		})
@@ -609,7 +631,7 @@ func TestJobsTwice(t *testing.T) {
 		{"cron_d", "cron_d 'a' do\n  command 'x'\nend\ncron_d 'b' do\n  cron_name 'a'\n  command 'y'\nend", "writes the same file in /etc/cron.d as the resource at a/recipes/default.rb line 1"},
 		{"cron and cron_d", "cron 'a' do\n  command 'x'\nend\ncron_d 'a' do\n  command 'y'\nend", "writes the same file in /etc/cron.d as the resource at a/recipes/default.rb line 1"},
 		{"cron slugged", "cron 'a b' do\n  command 'x'\nend\ncron 'a_b' do\n  command 'y'\nend", "writes the same file in /etc/cron.d"},
-		{"repository", "apt_repository 'a' do\n  uri 'https://x.example/deb'\n  distribution 'trixie'\n  components ['main']\n  key 'k.asc'\nend\nyum_repository 'b' do\n  repositoryid 'a'\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///k.asc'\nend", "writes the same repository as the resource at a/recipes/default.rb line 1"},
+		{"repository", "apt_repository 'a' do\n  uri 'https://x.example/deb'\n  distribution 'trixie'\n  components ['main']\n  key 'k.asc'\nend\nyum_repository 'b' do\n  repositoryid 'a'\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///k.asc'\nend\ncookbook_file '/k.asc' do\n  source 'k.asc'\nend", "writes the same repository as the resource at a/recipes/default.rb line 1"},
 		{"git", "git '/srv/a' do\n  repository 'https://x.example/a.git'\nend\ngit 'b' do\n  destination '/srv/a'\n  repository 'https://x.example/b.git'\nend", "writes the same checkout as the resource at a/recipes/default.rb line 1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -617,7 +639,7 @@ func TestJobsTwice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Converted != 1 || len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, c.want) {
+			if res.Converted != 1+strings.Count(c.recipe, "cookbook_file") || len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, c.want) {
 				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 			}
 		})
@@ -670,6 +692,58 @@ func TestJobsSecretsNotShown(t *testing.T) {
 				if strings.Contains(l, "hunter2") && !strings.HasPrefix(strings.TrimSpace(l), "command") && !strings.HasPrefix(strings.TrimSpace(l), "repo ") && !strings.HasPrefix(strings.TrimSpace(l), "url ") {
 					t.Errorf("the secret is in %q", l)
 				}
+			}
+		})
+	}
+}
+
+// A cron command with a part shaped like a credential stays for review,
+// as Chef kept it where only root could read it and a cron step's file is
+// 0644; common flags that look alike convert.
+func TestCronCredentials(t *testing.T) {
+	for _, c := range []struct {
+		cmd    string
+		review bool
+	}{
+		{"mysqldump -uroot -pS3cretPass db", true},
+		{"cd /srv && /usr/bin/mysql -pS3cret -e x", true},
+		{"nice mariadb-dump -pS3cret db", true},
+		{"mysqldump --password=S3cret db", true},
+		{"pg_dump --password x", true},
+		{"curl -u admin:hunter2 https://x.example/", true},
+		{"curl -uadmin:hunter2 https://x.example/", true},
+		{"curl --user admin:hunter2 https://x.example/", true},
+		{"curl --user=admin:hunter2 https://x.example/", true},
+		{"PGPASSWORD=hunter2 pg_dump x", true},
+		{"env API_TOKEN=abc ./sync", true},
+		{"./sync --api-key=abc", true},
+		{"curl https://x.example/hook?token=abcdef0123456789abcdef", true},
+		{"curl 'https://x.example/hook?sig=abc&x=1'", true},
+		{"curl -H 'Authorization: Basic YWRtaW46aHVudGVyMg==' https://x.example/", true},
+		{"find /tmp -perm 600 -print -delete", false},
+		{"ps -p 1 > /dev/null", false},
+		{"tar -cpf /srv/b.tar /etc", false},
+		{"cp -p /a /b", false},
+		{"mkdir -p /srv/x", false},
+		{"mysqldump -p db", false},
+		{"mysql -u root -e x", false},
+		{"LANG=C ./report", false},
+		{"curl https://x.example/feed?page=2", false},
+		{"rsync -a --exclude=cache /a /b", false},
+	} {
+		t.Run(c.cmd, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": "cron_d 'a' do\n  command " + strconv.Quote(c.cmd) + "\nend\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case c.review && (len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, "has a command at line 2 that looks like it holds a password or token")):
+				t.Fatalf("%+v", res.Review)
+			case !c.review && len(res.Review) > 0:
+				t.Fatalf("%+v", res.Review)
+			}
+			if c.review && strings.Contains(fmt.Sprint(res.Review, res.Notes, string(res.HCL)), c.cmd) {
+				t.Errorf("the command is shown")
 			}
 		})
 	}

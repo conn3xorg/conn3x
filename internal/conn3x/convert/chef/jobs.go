@@ -6,6 +6,7 @@ package chef
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -183,8 +184,8 @@ func cronStep(kind, name string, actions []string, g given) (step, string) {
 		return step{}, fmt.Sprintf("gives command no command at line %d", line)
 	case strings.Contains(v.Str, "%"):
 		return step{}, fmt.Sprintf("has a %% in its command at line %d, which Chef writes as it is, as Cinc did, so cron reads it as a line break, and a cron step escapes it", line)
-	case convert.SecretValue.MatchString(v.Str):
-		return step{}, fmt.Sprintf("has a command at line %d that looks like it holds a secret, such as a password in a URL or an API token, and a cron step's command is in plans and state; have the command read the secret from a file on the host", line)
+	case convert.SecretValue.MatchString(v.Str) || credentialCommand(v.Str):
+		return step{}, fmt.Sprintf("has a command at line %d that looks like it holds a password or token, such as mysql's -p, --password, a user:password login, a variable named like a secret or a token in a URL; Chef kept it where only root could read it, where a cron step's file is 0644 and its command is in plans and state; have the command read the secret from a file on the host", line)
 	}
 	user := "root"
 	if u, line, ok := g.take("user"); ok {
@@ -209,6 +210,82 @@ func cronStep(kind, name string, actions []string, g given) (step, string) {
 	return st, ""
 }
 
+// mysqlClients are the programs that take a password glued to -p.
+var mysqlClients = set("mysql", "mysqldump", "mysqladmin", "mysqlcheck", "mysqlimport", "mysqlshow", "mysqlpump",
+	"mariadb", "mariadb-dump", "mariadb-admin", "mariadb-check", "mariadb-import", "mariadb-show")
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+
+// credentialCommand is whether cmd has a part shaped like a credential:
+// mysql's -pSECRET, --password, a user:password after -u or --user, an
+// Authorization header, NAME=value or --name=value where the name looks
+// like a secret's, or a URL with a secret in its query or fragment.
+//
+// -p with a value glued on counts only when a MySQL or MariaDB client is
+// anywhere in the command, not only first, so that cd /x && mysqldump and
+// /usr/bin/mysql are caught; elsewhere -p is too common a flag, as in
+// find -perm or -print, to be read as a password. A false match only
+// leaves the job for review.
+func credentialCommand(cmd string) bool {
+	words := strings.FieldsFunc(cmd, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(";&|()`", r) })
+	for i := range words {
+		words[i] = strings.Trim(words[i], `'"`)
+	}
+	mysql := slices.ContainsFunc(words, func(w string) bool { return mysqlClients[path.Base(w)] })
+	for i, w := range words {
+		lw := strings.ToLower(w)
+		next := ""
+		if i+1 < len(words) {
+			next = words[i+1]
+		}
+		switch {
+		case mysql && len(w) > 2 && strings.HasPrefix(w, "-p"),
+			lw == "--password" || strings.HasPrefix(lw, "--password="),
+			(w == "-u" || w == "--user") && strings.Contains(next, ":"),
+			(strings.HasPrefix(w, "--user=") || len(w) > 2 && strings.HasPrefix(w, "-u")) && strings.Contains(w, ":"),
+			lw == "authorization:" || lw == "proxy-authorization:",
+			strings.Contains(w, "://") && urlSecret(w):
+			return true
+		}
+		if k, _, ok := strings.Cut(w, "="); ok {
+			if k = strings.TrimLeft(k, "-"); envName.MatchString(k) && convert.Secretish(k) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// urlSecret is whether raw's query or fragment, read from the text
+// whatever its scheme, names a secret, as secretQuery reads them.
+func urlSecret(raw string) bool {
+	rest, frag, _ := strings.Cut(raw, "#")
+	_, query, _ := strings.Cut(rest, "?")
+	return secretQuery(query, true) || secretQuery(frag, false)
+}
+
+// dashHost is whether the user or host of raw, a URL or git's user@host:path,
+// starts with -, which ssh would read as an option, as in
+// ssh://-oProxyCommand=x/a.git.
+func dashHost(raw string) bool {
+	rest, scheme := raw, strings.Contains(raw, "://")
+	if scheme {
+		_, rest, _ = strings.Cut(raw, "://")
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	if !scheme {
+		authority, _, _ = strings.Cut(rest, ":")
+	}
+	if a, err := url.PathUnescape(authority); err == nil {
+		authority = a
+	}
+	user, host, ok := strings.Cut(authority, "@")
+	if !ok {
+		user, host = "", authority
+	}
+	return strings.HasPrefix(raw, "-") || strings.HasPrefix(user, "-") || strings.HasPrefix(host, "-")
+}
+
 // repoURL takes v, given to k, as a repository's URL, or says why not.
 // The URL is never quoted: it can hold a login.
 func repoURL(v ruby.Value, k string, line int) (string, string) {
@@ -229,7 +306,7 @@ func repoURL(v ruby.Value, k string, line int) (string, string) {
 	switch {
 	case login:
 		return "", fmt.Sprintf("has a login in its %s, and a repository step's URL is in plans and state; give apt or dnf the login on the host instead, in /etc/apt/auth.conf.d or the .repo file's username and password", k)
-	case err != nil, u.Scheme != "http" && u.Scheme != "https", u.Host == "", controlOrSpace(v.Str):
+	case err != nil, u.Scheme != "http" && u.Scheme != "https", u.Host == "", controlOrSpace(v.Str), dashHost(v.Str):
 		return "", fmt.Sprintf("gives %s something other than an http or https URL with a host at line %d, which a repository step needs", k, line)
 	case secretQuery(u.RawQuery, true), secretQuery(u.Fragment, false):
 		return "", fmt.Sprintf("has a secret in its %s's query or fragment, such as a token, and a repository step's URL is in plans and state; give apt or dnf the credential on the host instead", k)
@@ -357,7 +434,7 @@ func (c *conv) aptStep(name, cb string, actions []string, g given) (step, string
 // yumStep converts a yum_repository resource for the repository name, in
 // the cookbook cb, to a repository step. Chef writes the same file the
 // step does, /etc/yum.repos.d/NAME.repo, so the step replaces it.
-func (c *conv) yumStep(name, cb string, actions []string, g given) (step, string) {
+func (c *conv) yumStep(name string, actions []string, g given) (step, string) {
 	act, none, why := oneAction(actions, "create")
 	switch {
 	case why != "":
@@ -414,9 +491,13 @@ func (c *conv) yumStep(name, cb string, actions []string, g given) (step, string
 	case controlOrSpace(keyPath) || strings.Contains(keyPath, ":"):
 		return step{}, fmt.Sprintf("gives gpgkey a path with a colon, white space or a control character at line %d", line)
 	}
-	// Chef only writes gpgkey into the .repo file, so the key is taken from
-	// the cookbook's file of the same name, as a cookbook_file puts there.
-	key, files, data, why := c.armored(cb, "gpgkey file", path.Base(keyPath))
+	// Chef only writes gpgkey into the .repo file, so the key is the file
+	// a cookbook_file of the run puts at that path.
+	book, src := c.placedAt(keyPath)
+	if book == "" {
+		return step{}, fmt.Sprintf("gives gpgkey a path at line %d that no cookbook_file of the run puts a file at, from its cookbook's files/, so the converter can't tell which key dnf would check it against", line)
+	}
+	key, files, data, why := c.armored(book, "gpgkey file", src)
 	if why != "" {
 		return step{}, why
 	}
@@ -443,7 +524,7 @@ func (c *conv) yumStep(name, cb string, actions []string, g given) (step, string
 	for p := range files {
 		out = p
 	}
-	st.notes = append(st.notes, fmt.Sprintf("Chef only writes gpgkey=file://%s into the .repo file and leaves the key to whatever puts it there; this step writes the key from %s to /etc/pki/rpm-gpg/RPM-GPG-KEY-conn3x-%s and points the repository at that. Check that %s is the key at %s.", quote(keyPath), quote(out), name, quote(out), quote(keyPath)))
+	st.notes = append(st.notes, fmt.Sprintf("Chef only writes gpgkey=file://%s into the .repo file and leaves the key to whatever puts it there; this step writes the key the cookbook_file puts there, from %s, to /etc/pki/rpm-gpg/RPM-GPG-KEY-conn3x-%s and points the repository at that.", quote(keyPath), quote(out), name))
 	// The description is never quoted: it's free text.
 	if v, line, ok := g.take("description"); ok {
 		if !plain(v) {
@@ -453,6 +534,41 @@ func (c *conv) yumStep(name, cb string, actions []string, g given) (step, string
 	}
 	st.notes = append(st.notes, "Apply this step to Red Hat family hosts only: on Debian and Ubuntu a repository step needs suites, which a dnf repository has none of, so it stops with an error there.")
 	return st, ""
+}
+
+// placedAt is the cookbook and source of a cookbook_file of the run that
+// creates the file at p, from its own cookbook, unguarded, or "" for none.
+func (c *conv) placedAt(p string) (book, src string) {
+	for _, it := range c.items {
+		s := it.s
+		if s.Name != "cookbook_file" || len(s.Args) != 1 || !plain(s.Args[0]) {
+			continue
+		}
+		dest, from, cb, ok := s.Args[0].Str, path.Base(s.Args[0].Str), strings.SplitN(it.rel, "/", 2)[0], true
+		for _, b := range s.Body {
+			if len(b.Args) != 1 {
+				ok = false
+				continue
+			}
+			a := b.Args[0]
+			switch b.Name {
+			case "path":
+				dest, ok = a.Str, ok && plain(a)
+			case "source":
+				from, ok = a.Str, ok && plain(a)
+			case "cookbook":
+				ok = ok && plain(a) && a.Str == cb
+			case "action":
+				ok = ok && a.Kind == ruby.Symbol && (a.Str == "create" || a.Str == "create_if_missing")
+			case "not_if", "only_if":
+				ok = false
+			}
+		}
+		if ok && dest == p {
+			return cb, from
+		}
+	}
+	return "", ""
 }
 
 // gitStep converts a git resource checking out into dest to a git step.
@@ -496,8 +612,10 @@ func gitStep(dest string, actions []string, g given) (step, string) {
 	// An ssh URL's user, such as git@, is no secret; a password is.
 	case web && login, !web && (convert.SecretValue.MatchString(gr.Repo) || pass):
 		return step{}, "has a login in its repository URL, and a git step's repo is in plans and state; use an ssh key or a git credential helper on the host"
-	case web && err == nil && (secretQuery(u.RawQuery, true) || secretQuery(u.Fragment, false)):
+	case urlSecret(gr.Repo):
 		return step{}, "has a secret in its repository URL's query or fragment, such as a token, and a git step's repo is in plans and state; use an ssh key or a git credential helper on the host"
+	case dashHost(gr.Repo):
+		return step{}, fmt.Sprintf("gives repository a URL whose user or host starts with - at line %d, which ssh would read as an option", line)
 	case !slices.ContainsFunc([]string{"https://", "http://", "ssh://", "git@", "file://"}, func(p string) bool { return strings.HasPrefix(gr.Repo, p) }):
 		return step{}, fmt.Sprintf("gives repository something other than an https, ssh, git@ or file:// URL at line %d, which a git step takes", line)
 	}
