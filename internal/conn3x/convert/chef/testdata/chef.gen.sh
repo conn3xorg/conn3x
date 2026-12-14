@@ -288,7 +288,7 @@ notify)
 		rm -rf "$dir"
 	}
 	printf '{'
-	for recipe in dedup order fail immediate queued subscribes; do
+	for recipe in dedup order fail failing immediate queued twice subscribes; do
 		fresh
 		[ $recipe = order ] && printf '1\n' > $d/one
 		printf '\n  "notify::%s": %s,' $recipe "$(record $recipe)"

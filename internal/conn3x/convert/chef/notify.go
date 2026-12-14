@@ -26,8 +26,9 @@ import (
 //   - A resource's notifications queue in the order Chef compiled them: a
 //     subscribes from a resource above it, its own notifies, then a
 //     subscribes from a resource below it.
-//   - :immediately runs the action right after the resource, and a
-//     delayed notification of the same action still runs at the end.
+//   - :immediately runs the action right after the resource, in the order
+//     the resource's block gives them, and a delayed notification of the
+//     same action still runs at the end.
 //   - When a resource fails, Chef still runs the delayed notifications
 //     queued before it.
 //   - On systemd, :restart runs systemctl restart, with supports
@@ -38,7 +39,7 @@ import (
 // Notes on every handler, written once.
 const (
 	firstHandler = "On the first apply the steps that notify this handler are new to Conn3x, so it runs once even where Chef would find nothing changed."
-	failedRun    = "When a resource fails, Chef still runs the delayed notifications queued before it; Conn3x runs this handler on the next apply instead, or, on the circuit's first apply, at the next change to a step that notifies it."
+	failedRun    = "When a resource fails, Chef still runs the delayed notifications queued before it, and when one of them fails, the rest. Conn3x runs this handler on the next apply in which every step above it succeeds, so a step that keeps failing holds it back where Chef runs it on every failed run, and a handler that fails stops the handlers after it on that host until then. If the circuit's first apply fails, the handler isn't created, and the next apply creates it without running it: restart the service or run the command by hand, or conn3x taint the handler once an apply has created it."
 	tryReload    = "Chef's :reload fails the run on a unit that can't reload; the handler's try-reload restarts it instead. Both leave a stopped unit stopped."
 )
 
@@ -343,6 +344,18 @@ func (c *conv) handlers(rs []*res, ns []notif) []*handler {
 			}
 		}
 		if now == nil {
+			continue
+		}
+		// Chef runs them in the order the block gives them, and a flush in
+		// the order written.
+		var declared []string
+		for _, n := range ns {
+			if s := "handler." + n.h.label; n.from == i && n.now && !slices.Contains(declared, s) {
+				declared = append(declared, s)
+			}
+		}
+		if !slices.Equal(declared, names) {
+			r.st.notes = append(r.st.notes, fmt.Sprintf("Chef runs %s right after this resource changes, in that order, and the handlers are written in another, which a flush would run them in; the circuit runs them once every step is done.", convert.And(declared)))
 			continue
 		}
 		early, ok := pending.Flush(now...)

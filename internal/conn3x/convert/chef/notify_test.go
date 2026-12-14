@@ -77,17 +77,24 @@ func simulate(t *testing.T, res convert.Result, changed []int) []string {
 	var order []string
 	handlers := map[string]*hclsyntax.Block{}
 	var pending []string
-	run := func() {
+	// run runs the pending handlers, and is whether one failed, which
+	// stops the ones after it and the apply.
+	run := func() bool {
 		for _, h := range order {
 			if slices.Contains(pending, h) {
 				b := handlers[h]
 				if b.Type != "command" {
 					t.Fatalf("handler %s isn't a command", h)
 				}
-				log = append(log, echoed.FindStringSubmatch(str(b, "command"))[1])
+				cmd := str(b, "command")
+				if strings.HasSuffix(cmd, "; false") {
+					return true
+				}
+				log = append(log, echoed.FindStringSubmatch(cmd)[1])
 			}
 		}
 		pending = nil
+		return false
 	}
 	top := f.Body.(*hclsyntax.Body).Blocks
 	body := top[len(top)-1].Body
@@ -127,7 +134,9 @@ func simulate(t *testing.T, res convert.Result, changed []int) []string {
 				}
 			}
 		case "flush":
-			run()
+			if run() {
+				return log
+			}
 		}
 	}
 	run()
@@ -152,7 +161,10 @@ func TestNotifyMatchesCinc(t *testing.T) {
 		{recipe: "dedup"},
 		{"order", []string{"log-a", "log-b"}, "execute[…]", "the resources that notify this handler and handler.execute_line_8 queue them in turn, so Chef can run that one first"},
 		{"fail", nil, "execute[…]", failedRun},
+		// The failed handler stops the one after it, which Chef runs.
+		{"failing", nil, "execute[…]", failedRun},
 		{recipe: "immediate"},
+		{"twice", []string{"log-b", "log-b", "log-a"}, "file[/srv/c3x-notify/two]", "Chef runs handler.execute_line_3 and handler.execute_line_8 right after this resource changes, in that order, and the handlers are written in another, which a flush would run them in; the circuit runs them once every step is done."},
 		{"queued", []string{"mark", "log-a"}, "file[/srv/c3x-notify/two]", "Chef runs handler.execute_line_4 right after this resource changes; the circuit runs it once every step is done, since a flush here would also run it for a delayed notification Chef runs at the end of the run."},
 		{recipe: "subscribes"},
 	} {
@@ -439,6 +451,43 @@ func TestNotifyWiring(t *testing.T) {
 				t.Errorf("notes %q, want %q", got, c.notes)
 			}
 		})
+	}
+}
+
+// A resource whose :immediately notifications Chef runs in another order
+// than the handlers are written gets no flush, which would run them in
+// the written order, but a note: here Chef builds, then restarts.
+func TestNotifyImmediateOrder(t *testing.T) {
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": `execute 'build' do
+  command 'make'
+  action :nothing
+end
+service 'app' do
+  action :nothing
+end
+file '/a.conf' do
+  content 'a'
+  notifies :restart, 'service[app]', :immediately
+end
+file '/b.conf' do
+  content 'b'
+  notifies :run, 'execute[build]', :immediately
+  notifies :restart, 'service[app]', :immediately
+end
+file '/c.conf' do
+  content 'c'
+end
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcl := string(res.HCL)
+	if len(res.Review) > 0 || !strings.Contains(hcl, `flush "after_a_conf_file"`) || strings.Contains(hcl, `flush "after_b_conf_file"`) ||
+		strings.Index(hcl, `handler "app_restart"`) > strings.Index(hcl, `handler "execute_line_1"`) {
+		t.Fatalf("review %v\n%s", res.Review, hcl)
+	}
+	if !noted(res, "file[/b.conf]", "Chef runs handler.execute_line_1 and handler.app_restart right after this resource changes, in that order") {
+		t.Errorf("notes %v", res.Notes)
 	}
 }
 
