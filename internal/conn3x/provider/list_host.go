@@ -150,19 +150,19 @@ done; true`, nil)
 		// Each file in /etc/cron.d, the place a cron step writes its jobs.
 		res, err := h.Run(ctx, `for f in /etc/cron.d/*; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
-  printf '\036%s\037' "$(basename "$f")"; cat "$f"
+  printf '\036%s\037%s\037' "$(basename "$f")" "$(stat -c %a "$f")"; cat "$f"
 done; true`, nil)
 		if err != nil {
 			return nil, nil, err
 		}
 		values = map[string]string{}
 		for _, rec := range strings.Split(string(res.Stdout), "\x1e") {
-			name, content, ok := strings.Cut(rec, "\x1f")
-			if !ok {
+			parts := strings.SplitN(rec, "\x1f", 3)
+			if len(parts) != 3 {
 				continue
 			}
-			names = append(names, name)
-			values[name] = cronJSON(name, content)
+			names = append(names, parts[0])
+			values[parts[0]] = cronJSON(parts[0], parts[1], parts[2])
 		}
 	case "users", "mounts":
 		cmd := "getent passwd"
@@ -215,14 +215,22 @@ func fullSSH(conn cty.Value) cty.Value {
 }
 
 // cronJSON is a cron.d file's step arguments, or why it can't be adopted,
-// as ListKind.Full describes.
-func cronJSON(name, content string) string {
+// as ListKind.Full describes. mode is the file's, from stat %a: a 0600
+// job keeps its mode, and one a cron step can't write, such as 0640, is
+// skipped rather than adopted at 0644, which would let every user read it.
+func cronJSON(name, mode, content string) string {
 	c, why := schedule.ParseCron(name, content)
+	if why == "" && mode != "644" && mode != "600" {
+		why = "has mode " + mode + ", and a cron step writes only 0644 or 0600"
+	}
 	if why != "" {
 		b, _ := json.Marshal(map[string]string{"skip": why})
 		return string(b)
 	}
 	attrs := map[string]any{"name": c.Name, "schedule": c.Schedule, "command": c.Command}
+	if mode == "600" {
+		attrs["mode"] = "0600"
+	}
 	if c.User != "" {
 		attrs["user"] = c.User
 	}
