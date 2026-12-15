@@ -38,6 +38,13 @@ file '/srv/c3x-loops/mixed_skip' do
   only_if 'false'
 end
 
+# Which guards Chef runs, and in what order, when one skips.
+file '/srv/c3x-loops/order' do
+  content "order\n"
+  not_if 'echo order_not_if >> /srv/c3x-loops/log; false'
+  only_if 'echo order_only_if >> /srv/c3x-loops/log; false'
+end
+
 file '/srv/c3x-loops/cwd' do
   content "cwd\n"
   only_if 'test "$(pwd)" = /tmp', cwd: '/tmp'

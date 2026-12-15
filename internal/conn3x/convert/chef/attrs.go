@@ -681,21 +681,12 @@ func (c *conv) walk(rel string, ss []ruby.Stmt, when, why string) error {
 				}
 			}
 		case s.Kind == ruby.Each:
-			// Chef runs the body once for each item, in order, as if written out.
-			c.loops++
-			one := len(s.Body) == 1 && s.Body[0].Kind == ruby.Call
+			// Chef runs the body once for each item, in order, as if written
+			// out, as Cinc did; a for_each step's items have no order.
 			for _, v := range s.Args[0].Items {
 				c.iter = &v
-				n := len(c.items)
 				if err := c.walk(rel, s.Body, when, why); err != nil {
 					return err
-				}
-				x := v.Str
-				if v.Kind == ruby.Int {
-					x = strconv.FormatInt(v.Int, 10)
-				}
-				for k := n; k < len(c.items); k++ {
-					c.items[k].loop, c.items[k].iter, c.items[k].one = c.loops, x, one
 				}
 			}
 			c.iter = nil

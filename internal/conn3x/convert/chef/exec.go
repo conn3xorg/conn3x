@@ -215,7 +215,7 @@ func guardTerm(gd ruby.Stmt, inherit, bash bool, cwd string, env map[string]stri
 		return "", fmt.Sprintf("has an empty %s command at line %d", k, gd.Line)
 	case strings.ContainsRune(text, 0):
 		return "", fmt.Sprintf("has a NUL byte in its %s at line %d, which a command step can't pass to sh", k, gd.Line)
-	case convert.SecretValue.MatchString(text):
+	case convert.SecretValue.MatchString(text) || credentialCommand(text):
 		return "", fmt.Sprintf("has %s at line %d that looks like it holds a secret; a command step's guards are in plans and state, and stdin_wo never reaches them, so keep the secret out of them", an(k), gd.Line)
 	}
 	gcwd, genv := "/", map[string]string(nil)
@@ -268,10 +268,13 @@ func guardTerm(gd ruby.Stmt, inherit, bash bool, cwd string, env map[string]stri
 }
 
 // skipIf is shell text, run in /, that succeeds where Chef skips the
-// resource: where any not_if, or any of pre, succeeds, or any only_if
-// fails. n counts the terms that say it's done: pre and the not_ifs.
+// resource: where any only_if fails, or any not_if, or any of pre,
+// succeeds. Chef checks the only_ifs, then the not_ifs, and stops at the
+// first that skips, so no guard runs here that Chef wouldn't run; pre,
+// creates, comes last. n counts the terms that say it's done: the not_ifs
+// and pre.
 func skipIf(guards []ruby.Stmt, pre []string, inherit, bash bool, cwd string, env map[string]string) (text string, n int, why string) {
-	notIf, onlyIf := pre, []string(nil)
+	var notIf, onlyIf []string
 	for _, gd := range guards {
 		term, why := guardTerm(gd, inherit, bash, cwd, env)
 		if why != "" {
@@ -283,15 +286,16 @@ func skipIf(guards []ruby.Stmt, pre []string, inherit, bash bool, cwd string, en
 			onlyIf = append(onlyIf, term)
 		}
 	}
-	terms := notIf
+	var terms []string
 	switch len(onlyIf) {
 	case 0:
 	case 1:
-		terms = append(terms, "! "+onlyIf[0])
+		terms = []string{"! " + onlyIf[0]}
 	default:
-		terms = append(terms, "! ( "+strings.Join(onlyIf, " && ")+" )")
+		terms = []string{"! ( " + strings.Join(onlyIf, " && ") + " )"}
 	}
-	return "cd / || exit; " + strings.Join(terms, " || "), len(notIf), ""
+	terms = append(append(terms, notIf...), pre...)
+	return "cd / || exit; " + strings.Join(terms, " || "), len(notIf) + len(pre), ""
 }
 
 // cleanPath is v, given to prop at line, as an absolute, clean path.

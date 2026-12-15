@@ -33,6 +33,9 @@ import (
 // maxFile is the largest file read, as the reader takes no larger.
 const maxFile = 1 << 20
 
+// maxResources bounds the resources a recipe's loops can make.
+const maxResources = 10000
+
 // props are the resources the converter knows, each with the properties it
 // takes in the resource's block. Some, such as version, are taken only so
 // that a resource setting them goes to review on its own, not with the
@@ -157,10 +160,8 @@ type conv struct {
 	peers    []*conv
 	vary     map[string][2]string
 	bags     *book // the chef-repo, whose data_bags/ data_bag_item reads
-	// iter is the item of the loop being walked, whose variable reads it;
-	// loops counts the loops walked.
-	iter  *ruby.Value
-	loops int
+	// iter is the item of the loop being walked, whose variable reads it.
+	iter *ruby.Value
 }
 
 // item is a statement of the run: when is the HCL its platform branches
@@ -170,11 +171,6 @@ type item struct {
 	s, raw    ruby.Stmt // raw is s before its reads were settled
 	when, why string
 	vary      []string // the placeholders of the reads it takes from host data
-	// loop is the loop it was made in, counted from 1, iter the item as
-	// text, and one whether the loop makes one resource an item.
-	loop int
-	iter string
-	one  bool
 }
 
 // Convert converts recipe, as COOKBOOK or COOKBOOK::RECIPE, from the
@@ -686,9 +682,14 @@ func (c *conv) recipe(cb, name string) error {
 		return fmt.Errorf("Chef can't load the recipe %s: %w", key, err)
 	}
 	f := ruby.Read(src)
-	if line, why := c.check(f); why != "" {
-		n := count(f.Stmts)
+	line, why := c.check(f)
+	n := count(f.Stmts)
+	if why == "" && n > maxResources {
+		line, why = 1, fmt.Sprintf("makes %d resources with its loops, more than the %d the converter takes from one file, so no recipe of the run converts", n, maxResources)
+	} else if why != "" {
 		why = fmt.Sprintf("%s; that could add, drop or change resources in it or any recipe of the run, so the whole file, with %d %s, is left for review, and no recipe of the run converts", why, n, plural(n, "resource"))
+	}
+	if why != "" {
 		c.whole = append(c.whole, convert.Issue{Task: "recipe[" + key + "]", File: rel, Line: line, Reason: why})
 		return nil
 	}
@@ -784,10 +785,6 @@ func taskOf(s ruby.Stmt) string {
 // and the flush after it, or a comment saying why it's left for review.
 func (c *conv) write(r *res) {
 	rel, s, st := r.rel, r.s, r.st
-	if r.merged {
-		c.res.Converted++
-		return
-	}
 	c.body.AppendNewline()
 	if r.why != "" {
 		c.res.Review = append(c.res.Review, convert.Issue{Task: r.task, File: rel, Line: s.Line, Reason: r.why})
@@ -805,11 +802,7 @@ func (c *conv) write(r *res) {
 		convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s, does nothing unless notified, %s", rel, s.Line, r.task, end))
 		return
 	}
-	in := ""
-	if r.each != nil {
-		in = ", for each item of a loop"
-	}
-	convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s%s", rel, s.Line, r.task, in))
+	convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s", rel, s.Line, r.task))
 	c.notes(r, st.notes)
 	if r.probe != "" {
 		c.notes(r, []string{"The probe runs on every plan and refresh too."})
@@ -822,9 +815,6 @@ func (c *conv) write(r *res) {
 		c.res.Files[p] = b
 	}
 	sb := c.body.AppendNewBlock("step", []string{r.label}).Body()
-	if r.each != nil {
-		sb.SetAttributeValue("for_each", cty.ListVal(r.each))
-	}
 	if r.probe != "" {
 		// The circuit is named as its facts are.
 		sb.SetAttributeRaw("only_if", ident(fmt.Sprintf("data.conn3x_command.%s__%s[each.key].exit_code != 0", strings.TrimSuffix(c.facts, "_facts"), r.probe)))

@@ -127,7 +127,7 @@
 # converge order, the lines of those that changed, the files left, and
 # what Cinc said of ignore_failure: which settles when a :before
 # notification runs against the resource's guards and changes, the shell,
-# directory and timing of a string guard on a file, what ignore_failure
+# directory, order and timing of string guards on a file, what ignore_failure
 # does, and the order, names and values of resources a loop makes.
 #
 #   sh chef.gen.sh loops > loops.cinc.json

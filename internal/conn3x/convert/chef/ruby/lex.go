@@ -129,7 +129,7 @@ type lexErr struct {
 }
 
 func lex(src string) ([]token, *lexErr) {
-	l := &lexer{src: src, line: 1}
+	l := &lexer{src: src, line: 1, locals: map[string]bool{}}
 	if err := l.lineStart(""); err != nil {
 		return nil, err
 	}
@@ -220,9 +220,6 @@ func (l *lexer) blockParam() bool {
 	}
 	if n < 3 || l.toks[n-1].kind != tIdent || keywords[l.toks[n-1].text] || l.toks[n-2].kind != tPunct || l.toks[n-2].text != "|" || l.toks[n-3].text != "do" {
 		return false
-	}
-	if l.locals == nil {
-		l.locals = map[string]bool{}
 	}
 	l.locals[l.toks[n-1].text] = true
 	return true

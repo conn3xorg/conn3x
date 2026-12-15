@@ -55,10 +55,6 @@ type res struct {
 	pre       bool       // a prereq acts for it
 	pres      []*handler // the prereqs before its step
 	probe     string     // the probe its step's only_if reads
-	// each are the items of the for_each its step takes for a loop, and
-	// merged is whether another resource's step stands for it so.
-	each   []cty.Value
-	merged bool
 }
 
 // notif is one notification: when from's step changes, Chef runs action
@@ -105,6 +101,20 @@ var refType = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 // writes them.
 func (c *conv) run() {
 	rs := make([]*res, len(c.items))
+	// A probe waits for the steps above it, not for a flush, where Chef
+	// runs :immediately notifications before the guards below them.
+	flushAt := len(c.items)
+	for i, it := range c.items {
+		for _, p := range it.s.Body {
+			if a := p.Args; len(a) == 3 && (a[2].Str == "immediately" || a[2].Str == "immediate") {
+				// A subscribes can flush after a resource anywhere.
+				flushAt = min(flushAt, i)
+				if p.Name == "subscribes" {
+					flushAt = -1
+				}
+			}
+		}
+	}
 	for i, it := range c.items {
 		rs[i] = &res{item: it, task: taskOf(it.s), why: it.why}
 		if it.why == "" {
@@ -114,26 +124,17 @@ func (c *conv) run() {
 			}
 			if rs[i].why == "" && rs[i].st.probe != "" && it.when != "" {
 				rs[i].why = "has a guard in an if or case, and a probe runs on every host"
+			} else if rs[i].why == "" && rs[i].st.probe != "" && i > flushAt {
+				rs[i].why = "has a guard, and a probe doesn't wait for the :immediately notifications Chef runs above it"
 			}
 		}
 	}
 	ns := c.settle(rs, c.notifs(rs))
-	for i := 0; i < len(rs); i++ {
-		if j := i + 1; rs[i].one {
-			for j < len(rs) && rs[j].loop == rs[i].loop {
-				j++
-			}
-			forEach(rs, i, j, ns)
-			i = j - 1
-		}
-	}
 	for _, r := range rs {
-		if r.why == "" && r.st.attrs != nil && !r.merged {
+		if r.why == "" && r.st.attrs != nil {
 			name := r.s.Args[0].Str + "_" + r.s.Name
 			if commandLike(r.s.Name) {
 				name = fmt.Sprintf("%s_line_%d", r.s.Name, r.s.Line)
-			} else if r.each != nil {
-				name = r.raw.Args[0].Str + "_" + r.s.Name
 			}
 			r.label = convert.Unique(convert.Slug(name), c.used)
 			if r.st.probe != "" {
@@ -516,50 +517,4 @@ func guarded(s ruby.Stmt) bool {
 		}
 	}
 	return false
-}
-
-// forEach makes rs[i:j], the resources a loop made of the one resource in
-// its body, one step with for_each, when each of their steps differs from
-// the others only by attributes that are the item as a whole: Cinc
-// converged them item by item, in order, as for_each does. One with a
-// guard or a notification, or a list with an item twice, which for_each
-// refuses, stays a step per item.
-func forEach(rs []*res, i, j int, ns []notif) {
-	for _, n := range ns {
-		if n.from >= i && n.from < j || n.to >= i && n.to < j {
-			return
-		}
-	}
-	var items []cty.Value
-	keys, seen := map[string]bool{}, map[string]bool{}
-	for _, r := range rs[i:j] {
-		key := strings.Join(r.st.notes, "\n")
-		for _, a := range r.st.attrs {
-			v := a.raw
-			if v == "" {
-				v = "item.value"
-				if !a.v.RawEquals(cty.StringVal(r.iter)) {
-					v = a.v.GoString()
-				}
-			}
-			key += "\x00" + a.k + "=" + v
-		}
-		if r.why != "" || r.st.attrs == nil || r.st.probe != "" || r.st.files != nil || seen[r.iter] || !strings.Contains(key, "=item.value") {
-			return
-		}
-		seen[r.iter], keys[key] = true, true
-		items = append(items, cty.StringVal(r.iter))
-	}
-	if len(items) < 2 || len(keys) > 1 {
-		return
-	}
-	for k, a := range rs[i].st.attrs {
-		if a.raw == "" && a.v.RawEquals(items[0]) {
-			rs[i].st.attrs[k].raw = "item.value"
-		}
-	}
-	rs[i].each = items
-	for _, r := range rs[i+1 : j] {
-		r.merged = true
-	}
 }

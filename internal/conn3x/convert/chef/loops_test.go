@@ -46,7 +46,7 @@ var probeRef = regexp.MustCompile(`^data\.conn3x_command\.loops_[a-z]+__([a-z0-9
 
 // applyLoops converts loops::recipe and applies it once to a host whose
 // /srv/c3x-loops is dir, holding pre, as a circuit applies it: in order,
-// a step with for_each item by item, a probe where it is, a gated step
+// a probe where it is, a gated step
 // only where its probe's exit code isn't 0, a prereq just before its step
 // where that step would change, a command step unless its creates or
 // unless holds. It returns the files left, the log, and each file step's
@@ -125,12 +125,11 @@ func applyLoops(t *testing.T, recipe string, pre map[string]string) (files map[s
 				t.Fatalf("step %s reads no probe above it: %s", b.Labels[0], a.SrcRange.SliceBytes(res.HCL))
 			}
 		}
-		items := []cty.Value{cty.NilVal}
-		if a, ok := b.Body.Attributes["for_each"]; ok {
-			v, _ := a.Expr.Value(nil)
-			items = v.AsValueSlice()
+		// A for_each step's items run together, in no order Chef's match.
+		if _, ok := b.Body.Attributes["for_each"]; ok {
+			t.Fatalf("step %s has for_each", b.Labels[0])
 		}
-		for _, item := range items {
+		for _, item := range []cty.Value{cty.NilVal} {
 			m := b.Body.Blocks[0]
 			switch m.Type {
 			case "file":
@@ -275,17 +274,16 @@ func TestLoopsMatchCinc(t *testing.T) {
 	}
 }
 
-// TestLoopsForEach holds a loop of one resource whose steps differ only by
-// the item to one step with for_each, in the list's order, and leaves the
-// rest a step per item.
-func TestLoopsForEach(t *testing.T) {
+// TestLoopsWrittenOut holds a loop to a step for each item, in the list's
+// order, as Cinc converged them: never for_each, whose items run
+// together, in no order.
+func TestLoopsWrittenOut(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
-		{"package", "%w(git curl).each do |p|\n  package p\nend", "for_each = [\"git\", \"curl\"]\n    package {\n      name = item.value"},
-		{"two attributes", "%w(/a /b).each do |p|\n  link p do\n    to p\n  end\nend", "for_each = [\"/a\", \"/b\"]\n    link {\n      path   = item.value\n      target = item.value"},
+		{"package", "%w(epel-release nginx).each do |p|\n  package p\nend", "step \"epel_release_package\" {\n    package {\n      name = \"epel-release\"\n    }\n  }\n\n  # Chef: a/recipes/default.rb line 2, package[nginx]\n  step \"nginx_package\""},
+		{"one path", "%w(first last).each do |c|\n  file '/etc/motd' do\n    content c\n  end\nend", "content = \"first\"\n    }\n  }\n\n  # Chef: a/recipes/default.rb line 2, file[/etc/motd]\n  # TODO(convert): Set mode if this file isn't meant to be 0644. The resource sets none, so Chef leaves the mode of one that's already there, and Cinc created a new one 0644 under the umask 022 it ran with; this step sets 0644.\n  step \"etc_motd_file_2\" {\n    file {\n      path    = \"/etc/motd\"\n      content = \"last\""},
 		// An item is text, never a template.
-		{"template text", "['${a}', '%{b}'].each do |p|\n  package p\nend", "for_each = [\"$${a}\", \"%%{b}\"]\n    package {\n      name = item.value"},
+		{"template text", "['${a}', '%{b}'].each do |p|\n  package p\nend", "name = \"$${a}\""},
 		{"twice", "%w(git git).each do |p|\n  package p\nend", "step \"git_package_2\""},
-		{"one", "%w(git).each do |p|\n  package p\nend", "step \"git_package\" {\n    package {\n      name = \"git\""},
 		{"interpolated", "%w(a b).each do |p|\n  package \"lib#{p}\"\nend", "step \"liba_package\""},
 		{"guard", "%w(a b).each do |p|\n  package p do\n    not_if \"test -e /#{p}\"\n  end\nend", "command = \"cd / || exit; sh -c 'test -e /b'\""},
 	} {
@@ -294,7 +292,7 @@ func TestLoopsForEach(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(res.Review) > 0 || !strings.Contains(string(res.HCL), c.want) {
+			if len(res.Review) > 0 || !strings.Contains(string(res.HCL), c.want) || strings.Contains(string(res.HCL), "for_each") {
 				t.Fatalf("review %+v\n%s", res.Review, res.HCL)
 			}
 		})
@@ -309,6 +307,17 @@ func TestLoopsReview(t *testing.T) {
 		{"secret in guard", "['hunter2:x'].each do |p|\n  package 'a' do\n    not_if \"curl https://u:#{p}@x.example\"\n  end\nend", "puts an attribute in text at line 3 that then looks like it holds a secret"},
 		{"include", "%w(a).each do |p|\n  include_recipe 'a::b'\nend", "calls include_recipe in an if, case or loop"},
 		{"hash", "[{ 'a' => 1 }].each do |p|\n  package 'a'\nend", "loops over other than literal text and integers"},
+		{"too many", "%w(" + strings.Repeat("a ", 5001) + ").each do |p|\n  package 'x'\n  package 'y'\nend", "makes 10002 resources with its loops, more than the 10000"},
+		// A probe doesn't wait for a flush, where Chef runs :immediately
+		// notifications before the guards below them.
+		{"probe after flush", "file '/a' do\n  content 'a'\n  notifies :restart, 'service[app]', :immediately\nend\nservice 'app' do\n  action :nothing\nend\nfile '/b' do\n  content 'b'\n  only_if 'systemctl is-active app'\nend", "has a guard, and a probe doesn't wait for the :immediately notifications Chef runs above it"},
+		{"probe after subscribes", "file '/b' do\n  content 'b'\n  only_if 'systemctl is-active app'\nend\nservice 'app' do\n  action :nothing\n  subscribes :restart, 'file[/a]', :immediately\nend\nfile '/a' do\n  content 'a'\nend", "has a guard, and a probe doesn't wait"},
+		// Credentials in a guard, which a probe would put in plans.
+		{"mysql -p", "file '/a' do\n  not_if 'mysql -phunter2 -e \"select 1\"'\nend", "has a not_if at line 2 that looks like it holds a secret"},
+		{"PGPASSWORD", "file '/a' do\n  only_if 'PGPASSWORD=hunter2 psql -c x'\nend", "has an only_if at line 2 that looks like it holds a secret"},
+		{"--password=", "package 'a' do\n  not_if 'tool --password=hunter2 check'\nend", "has a not_if at line 2 that looks like it holds a secret"},
+		{"loop item -p", "%w(hunter2).each do |pw|\n  file '/a' do\n    not_if \"mysql -p#{pw} -e x\"\n  end\nend", "has a not_if at line 3 that looks like it holds a secret"},
+		{"execute --password=", "execute 'x' do\n  not_if 'tool --password=hunter2 check'\nend", "has a not_if at line 2 that looks like it holds a secret"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe})
