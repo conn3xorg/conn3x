@@ -33,9 +33,13 @@ import (
 // maxFile is the largest file read, as the reader takes no larger.
 const maxFile = 1 << 20
 
-// maxResources bounds the resources and attribute sets a run's loops can
-// make; a variable for the tests.
-var maxResources = 10000
+// maxResources and maxBytes bound what the loops of a run, or of every
+// node's run of a chef-repo, make: resources and attribute sets, and the
+// bytes of the values they hold. Variables for the tests.
+var maxResources, maxBytes = 10000, 16 << 20
+
+// budget is what loops have made, against maxResources and maxBytes.
+type budget struct{ n, b int }
 
 // props are the resources the converter knows, each with the properties it
 // takes in the resource's block. Some, such as version, are taken only so
@@ -163,7 +167,10 @@ type conv struct {
 	bags     *book // the chef-repo, whose data_bags/ data_bag_item reads
 	// iter is the item of the loop being walked, whose variable reads it.
 	iter *ruby.Value
-	made int // the resources and sets the run's recipes count, as count does
+	// spent is what the loops of the run, shared by the nodes of a
+	// chef-repo, have made; made is this run's part of it in this pass.
+	spent *budget
+	made  budget
 }
 
 // item is a statement of the run: when is the HCL its platform branches
@@ -241,7 +248,7 @@ func convertRun(dir, recipe string, path []string) (*conv, error) {
 }
 
 func newConv(path []string) *conv {
-	return &conv{path: path, books: map[string]*book{}, seen: map[string]bool{}, used: map[string]int{},
+	return &conv{path: path, spent: &budget{}, books: map[string]*book{}, seen: map[string]bool{}, used: map[string]int{},
 		res: convert.Result{Unit: "resource", NotesOnce: true}}
 }
 
@@ -283,7 +290,8 @@ func (c *conv) compile(roots []*book, recipes []string) error {
 				c.attr.lv[i] = copyOf(m).(map[string]any)
 			}
 		}
-		c.seen, c.items, c.whole, c.made = map[string]bool{}, nil, nil, 0
+		c.spent.n, c.spent.b = c.spent.n-c.made.n, c.spent.b-c.made.b
+		c.seen, c.items, c.whole, c.made = map[string]bool{}, nil, nil, budget{}
 		done := map[string]bool{}
 		// Cinc loaded run-list cookbooks' attributes in run-list order.
 		for _, b := range roots {
@@ -686,9 +694,10 @@ func (c *conv) recipe(cb, name string) error {
 	f := ruby.Read(src)
 	line, why := c.check(f)
 	// Counted before the file is walked, so no loop is expanded past it.
-	c.made += count(f.Stmts, true)
-	if why == "" && c.made > maxResources {
-		line, why = 1, fmt.Sprintf("brings the run to more than %d resources and attribute sets with its loops, the most the converter expands, so no recipe of the run converts", maxResources)
+	ln, lb := loopCost(f.Stmts)
+	c.made.n, c.made.b, c.spent.n, c.spent.b = c.made.n+ln, c.made.b+lb, c.spent.n+ln, c.spent.b+lb
+	if why == "" && (c.spent.n > maxResources || c.spent.b > maxBytes) {
+		line, why = 1, fmt.Sprintf("brings what the loops of the run make to more than %d resources and attribute sets, or %d bytes, the most the converter expands, so no recipe of the run converts", maxResources, maxBytes)
 	} else if why != "" {
 		n := count(f.Stmts, false)
 		why = fmt.Sprintf("%s; that could add, drop or change resources in it or any recipe of the run, so the whole file, with %d %s, is left for review, and no recipe of the run converts", why, n, plural(n, "resource"))
@@ -761,6 +770,42 @@ func count(ss []ruby.Stmt, sets bool) int {
 		case s.Kind == ruby.Call && s.Name != "include_recipe", s.Kind == ruby.Assign && sets:
 			n++
 		}
+	}
+	return n
+}
+
+// loopCost is what the loops of ss make: the resources and attribute sets,
+// and the bytes of the values in them, item by item.
+func loopCost(ss []ruby.Stmt) (n, b int) {
+	for _, s := range ss {
+		if k := len(s.Args); s.Kind == ruby.Each && k > 0 {
+			k = len(s.Args[0].Items)
+			n, b = n+k*count(s.Body, true), b+k*size(s.Body)
+		}
+		for _, br := range s.Branches {
+			n2, b2 := loopCost(br.Body)
+			n, b = n+n2, b+b2
+		}
+	}
+	return n, b
+}
+
+// size is about how many bytes ss holds.
+func size(ss []ruby.Stmt) int {
+	n := 0
+	for _, s := range ss {
+		n += len(s.Name) + vsize(s.Args) + vsize(s.Path) + vsize([]ruby.Value{s.Value}) + size(s.Body)
+		for _, br := range s.Branches {
+			n += size(br.Body)
+		}
+	}
+	return n
+}
+
+func vsize(vs []ruby.Value) int {
+	n := 0
+	for _, v := range vs {
+		n += 1 + len(v.Str) + len(v.Raw) + vsize(v.Items) + vsize(v.Keys) + vsize(v.Path) + vsize(v.Parts)
 	}
 	return n
 }
