@@ -35,7 +35,7 @@ func render(t *testing.T, src string) string {
 	}
 	ctx := &hcl.EvalContext{
 		Variables: map[string]cty.Value{
-			"var":   str(map[string]string{"price": "5"}),
+			"var":   str(map[string]string{"price": "5", "suffix": "x", "other": "z"}),
 			"local": cty.ObjectVal(map[string]cty.Value{"name": cty.StringVal("web"), "os_distribution": str(map[string]string{"h": "Ubuntu"}), "os_version": str(map[string]string{"h": "24.04"})}),
 			"name":  cty.StringVal("h"),
 			"each":  str(map[string]string{"key": "h"}),
@@ -109,5 +109,82 @@ func TestDollarBeforeInterpolation(t *testing.T) {
 	}
 	if !strings.Contains(main, `vars_files = [`) {
 		t.Errorf("first_found: no vars_files in\n%s", main)
+	}
+}
+
+// The guard holds end to end: in a list default's items, where the $ is
+// before {{ }} or a quoted '$' inside it, on both sides of an inline if;
+// in a default built from a host fact a template prints; and in a
+// first_found name with a quoted '$' inside the braces.
+func TestDollarGuardEndToEnd(t *testing.T) {
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"defaults/main.yml": `suffix: x
+other: z
+names:
+  - "${{ suffix }}"
+  - "{{ '$' + other }}"
+  - "{{ '%$' + suffix if suffix else '$' + other }}"
+  - "{{ '$$' + suffix if not suffix else '$%$' + other }}"
+cpus: "$${{ ansible_processor_vcpus }}"
+`,
+		"templates/s.j2": "{% for n in names %}\n{{ n }}\n{% endfor %}\nn={{ cpus }}\nend\n",
+		"tasks/main.yml": "- template: {src: s.j2, dest: /etc/s}\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all string
+	for _, f := range res.Files {
+		all += string(f)
+	}
+
+	m := regexp.MustCompile(`(?s)names = var\.names != null \? var\.names : \[\n(.*?),\n\s*\]`).FindStringSubmatch(all)
+	if m == nil {
+		t.Fatalf("textExpr: no names local in\n%s", all)
+	}
+	var items []string
+	for _, l := range strings.Split(m[1], ",\n") {
+		items = append(items, strings.TrimSpace(l))
+	}
+	for i, c := range []struct{ hcl, ansible string }{
+		{`"${"$"}${var.suffix}"`, "$x"},
+		{`"${"$"}${var.other}"`, "$z"},
+		{`var.suffix != "" ? "${"%$"}${var.suffix}" : "${"$"}${var.other}"`, "%$x"},
+		{`var.suffix == "" ? "${"$$"}${var.suffix}" : "${"$%$"}${var.other}"`, "$%$z"},
+	} {
+		if i >= len(items) || items[i] != c.hcl {
+			t.Errorf("textExpr: names[%d] want %s in\n%s", i, c.hcl, m[0])
+			continue
+		}
+		if r := render(t, items[i]); r != c.ansible {
+			t.Errorf("textExpr: %s renders %q, Ansible prints %q", items[i], r, c.ansible)
+		}
+	}
+	if len(items) != 4 {
+		t.Errorf("textExpr: want 4 names in\n%s", m[0])
+	}
+
+	f := regexp.MustCompile(`cpus\s+= var\.cpus != null \? var\.cpus : (".*")\n`).FindStringSubmatch(all)
+	if want := `"${"$$"}${nonsensitive(chomp(data.conn3x_command.ansible_processor_vcpus[each.key].stdout))}"`; f == nil || f[1] != want || render(t, f[1]) != "$$4" {
+		t.Errorf("factExpr: want cpus = %s rendering $$4 in\n%s", want, all)
+	}
+
+	res, err = ConvertRole(writeRole(t, map[string]string{
+		"tasks/main.yml": `- include_vars: "{{ item }}"
+  with_first_found:
+    - "{{ '$' + ansible_distribution }}.yml"
+    - default.yml
+- package: {name: "{{ web_pkg }}"}
+`,
+		"vars/$Ubuntu.yml": "web_pkg: apache2\n",
+		"vars/default.yml": "web_pkg: other\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := string(res.Files["main.circuit.hcl"])
+	ff := regexp.MustCompile(`\[for f in \[(".*?")(?:, |\])`).FindStringSubmatch(main)
+	if want := `"${"$"}${local.os_distribution[name]}.yml"`; ff == nil || ff[1] != want || render(t, ff[1]) != "$Ubuntu.yml" {
+		t.Errorf("first_found: want %s rendering $Ubuntu.yml in\n%s", want, main)
 	}
 }
