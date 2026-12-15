@@ -516,6 +516,18 @@ func TestRecipeReviewCounts(t *testing.T) {
 	}
 }
 
+// A resource for another platform in a platform branch may never run on
+// Debian, so its reason doesn't say Chef fails the run there.
+func TestOtherPlatformBranch(t *testing.T) {
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "if platform?('windows')\n  windows_feature 'x'\nend\npackage 'tree'\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || res.Review[0].Reason != "is a resource the converter doesn't convert yet" {
+		t.Fatalf("review %+v", res.Review)
+	}
+}
+
 // A loop in a loop counts its body once per item of each, with reads of
 // the outer loop's variable, and stops counting past maxResources.
 func TestRecipeReviewNestedLoopCount(t *testing.T) {

@@ -1143,10 +1143,14 @@ func parse(s ruby.Stmt) (given, []string, []ruby.Stmt, string) {
 	return g, actions, guards, ""
 }
 
-// failsHere is whether Chef runs s's action as Cinc's record did: a guard
-// can skip it, ignore_failure carries on past it, and :nothing runs none.
-func failsHere(s ruby.Stmt) bool {
-	for _, p := range s.Body {
+// failsHere is whether Chef runs the item's action on every host, as Cinc's
+// record did: a platform branch or a guard can skip it, ignore_failure
+// carries on past it, and :nothing runs none.
+func failsHere(it item) bool {
+	if it.when != "" {
+		return false
+	}
+	for _, p := range it.s.Body {
 		switch p.Name {
 		case "not_if", "only_if", "ignore_failure":
 			return false
@@ -1161,9 +1165,6 @@ func failsHere(s ruby.Stmt) bool {
 
 // stepOf is the step for s, or why s stays for review.
 func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
-	if elsewhere[s.Name] && failsHere(s) {
-		return step{}, "is a resource Chef has for another platform only; Cinc fails the run at it on Debian, so Chef doesn't run the steps after it there, though they convert"
-	}
 	if props[s.Name] == nil {
 		return step{}, "is a resource the converter doesn't convert yet"
 	}

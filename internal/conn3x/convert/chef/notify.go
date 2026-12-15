@@ -119,6 +119,9 @@ func (c *conv) run() {
 		rs[i] = &res{item: it, task: taskOf(it.s), why: it.why}
 		if it.why == "" {
 			rs[i].st, rs[i].why = c.stepOf(it.rel, it.s)
+			if elsewhere[it.s.Name] && failsHere(it) {
+				rs[i].why = "is a resource Chef has for another platform only; Cinc fails the run at it on Debian, so Chef doesn't run the steps after it there, though they convert"
+			}
 			if it.vary != nil {
 				rs[i].why = c.varied(it, &rs[i].st, rs[i].why)
 			}
