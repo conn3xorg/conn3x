@@ -311,12 +311,13 @@ func TestStdinSoak(t *testing.T) {
 
 // snapshotScript is what a read must leave alone. Service status isn't in it,
 // as Windows starts and stops demand-start services by itself, and neither is
-// BITS, whose start type Windows changes for itself in the minutes after a boot.
+// BITS, whose start type Windows changes for itself in the minutes after a boot,
+// nor Windows Defender's tasks, whose paths a platform update rewrites mid-run.
 const snapshotScript = `param($A)
 $o = [ordered]@{}
 Get-Service | Where-Object Name -ne 'BITS' | Sort-Object Name | ForEach-Object { $o["service " + $_.Name] = [string]$_.StartType }
 Get-WindowsFeature | Where-Object Installed | ForEach-Object { $o["feature " + $_.Name] = 'installed' }
-Get-ScheduledTask | ForEach-Object { $o["task " + $_.TaskPath + $_.TaskName] = (($_.Actions | ForEach-Object { [string]$_.Execute + ' ' + [string]$_.Arguments }) -join ';') }
+Get-ScheduledTask | Where-Object TaskPath -ne '\Microsoft\Windows\Windows Defender\' | ForEach-Object { $o["task " + $_.TaskPath + $_.TaskName] = (($_.Actions | ForEach-Object { [string]$_.Execute + ' ' + [string]$_.Arguments }) -join ';') }
 foreach ($k in 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem', 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\OpenSSH') {
   if (Test-Path -LiteralPath $k) { (Get-ItemProperty -LiteralPath $k).PSObject.Properties | Where-Object Name -notlike 'PS*' | ForEach-Object { $o["reg $k " + $_.Name] = [string]$_.Value } }
 }
