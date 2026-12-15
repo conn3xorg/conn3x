@@ -307,7 +307,7 @@ func TestLoopsReview(t *testing.T) {
 		{"secret in guard", "['hunter2:x'].each do |p|\n  package 'a' do\n    not_if \"curl https://u:#{p}@x.example\"\n  end\nend", "puts an attribute in text at line 3 that then looks like it holds a secret"},
 		{"include", "%w(a).each do |p|\n  include_recipe 'a::b'\nend", "calls include_recipe in an if, case or loop"},
 		{"hash", "[{ 'a' => 1 }].each do |p|\n  package 'a'\nend", "loops over other than literal text and integers"},
-		{"too many", "%w(" + strings.Repeat("a ", 5001) + ").each do |p|\n  package 'x'\n  package 'y'\nend", "makes 10002 resources with its loops, more than the 10000"},
+		{"too many", "%w(" + strings.Repeat("a ", 5001) + ").each do |p|\n  package 'x'\n  package 'y'\nend", "brings the run to more than 10000 resources and attribute sets with its loops"},
 		// A probe doesn't wait for a flush, where Chef runs :immediately
 		// notifications before the guards below them.
 		{"probe after flush", "file '/a' do\n  content 'a'\n  notifies :restart, 'service[app]', :immediately\nend\nservice 'app' do\n  action :nothing\nend\nfile '/b' do\n  content 'b'\n  only_if 'systemctl is-active app'\nend", "has a guard, and a probe doesn't wait for the :immediately notifications Chef runs above it"},

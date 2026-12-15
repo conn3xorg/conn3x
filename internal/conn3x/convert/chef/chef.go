@@ -33,8 +33,9 @@ import (
 // maxFile is the largest file read, as the reader takes no larger.
 const maxFile = 1 << 20
 
-// maxResources bounds the resources a recipe's loops can make.
-const maxResources = 10000
+// maxResources bounds the resources and attribute sets a run's loops can
+// make; a variable for the tests.
+var maxResources = 10000
 
 // props are the resources the converter knows, each with the properties it
 // takes in the resource's block. Some, such as version, are taken only so
@@ -162,6 +163,7 @@ type conv struct {
 	bags     *book // the chef-repo, whose data_bags/ data_bag_item reads
 	// iter is the item of the loop being walked, whose variable reads it.
 	iter *ruby.Value
+	made int // the resources and sets the run's recipes count, as count does
 }
 
 // item is a statement of the run: when is the HCL its platform branches
@@ -281,7 +283,7 @@ func (c *conv) compile(roots []*book, recipes []string) error {
 				c.attr.lv[i] = copyOf(m).(map[string]any)
 			}
 		}
-		c.seen, c.items, c.whole = map[string]bool{}, nil, nil
+		c.seen, c.items, c.whole, c.made = map[string]bool{}, nil, nil, 0
 		done := map[string]bool{}
 		// Cinc loaded run-list cookbooks' attributes in run-list order.
 		for _, b := range roots {
@@ -683,10 +685,12 @@ func (c *conv) recipe(cb, name string) error {
 	}
 	f := ruby.Read(src)
 	line, why := c.check(f)
-	n := count(f.Stmts)
-	if why == "" && n > maxResources {
-		line, why = 1, fmt.Sprintf("makes %d resources with its loops, more than the %d the converter takes from one file, so no recipe of the run converts", n, maxResources)
+	// Counted before the file is walked, so no loop is expanded past it.
+	c.made += count(f.Stmts, true)
+	if why == "" && c.made > maxResources {
+		line, why = 1, fmt.Sprintf("brings the run to more than %d resources and attribute sets with its loops, the most the converter expands, so no recipe of the run converts", maxResources)
 	} else if why != "" {
+		n := count(f.Stmts, false)
 		why = fmt.Sprintf("%s; that could add, drop or change resources in it or any recipe of the run, so the whole file, with %d %s, is left for review, and no recipe of the run converts", why, n, plural(n, "resource"))
 	}
 	if why != "" {
@@ -743,18 +747,18 @@ func checkStmts(ss []ruby.Stmt, top bool) (int, string) {
 }
 
 // count is the resources the reader saw in ss, to say how many a file
-// left for review holds.
-func count(ss []ruby.Stmt) int {
+// left for review holds, and with sets, the attributes it sets too.
+func count(ss []ruby.Stmt, sets bool) int {
 	n := 0
 	for _, s := range ss {
 		switch {
 		case s.Kind == ruby.If:
 			for _, b := range s.Branches {
-				n += count(b.Body)
+				n += count(b.Body, sets)
 			}
 		case s.Kind == ruby.Each:
-			n += count(s.Body) * len(s.Args[0].Items)
-		case s.Kind == ruby.Call && s.Name != "include_recipe":
+			n += count(s.Body, sets) * len(s.Args[0].Items)
+		case s.Kind == ruby.Call && s.Name != "include_recipe", s.Kind == ruby.Assign && sets:
 			n++
 		}
 	}
