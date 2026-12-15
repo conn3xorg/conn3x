@@ -142,7 +142,8 @@
 # another platform only fails the run where it is. Then, from
 # scope::resources, the names in Chef's recipe DSL that Chef finds a
 # resource for on the host, each with its properties, which the
-# converter's resources.txt holds.
+# converter's resources.txt holds, and those whose compile_time defaults
+# to true, which its compileTime holds.
 #
 #   sh chef.gen.sh scope > scope.cinc.json
 set -eu

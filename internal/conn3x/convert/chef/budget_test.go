@@ -85,3 +85,21 @@ func TestLoopsRepoBudget(t *testing.T) {
 		})
 	}
 }
+
+// A file left for review whole spends nothing of the budget: its loops
+// are never expanded.
+func TestLoopsBudgetReviewedFile(t *testing.T) {
+	defer func(n, b int) { maxResources, maxBytes = n, b }(maxResources, maxBytes)
+	maxResources, maxBytes = 10, 300
+	node := func(n, list string) string { return `{"name": "` + n + `", "run_list": [` + list + `]}` }
+	dir, nodes := chefRepoOf(t, "%w(a b c d e f).each do |p|\n  package p\nend\n",
+		map[string]string{"cookbooks/s/recipes/x.rb": "%w(a b c d e f g h).each do |p|\n  package p\nend\nc3x_nothing 'q'\n"},
+		map[string]string{"a": node("a", `"recipe[s::x]"`), "b": node("b", `"recipe[s]"`)})
+	res, err := ConvertRepo(dir, "", nodes, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Converted != 6 || len(res.Review) != 1 || strings.Contains(res.Review[0].Reason, overBudget) {
+		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+	}
+}

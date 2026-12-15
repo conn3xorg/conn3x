@@ -400,6 +400,10 @@ func TestResourceReview(t *testing.T) {
 		{"unknown resource block", "log 'hello' do\n  level :warn\n  notifies :restart, 'service[x]'\n  only_if 'true'\nend", "is a resource the converter doesn't convert yet"},
 		{"apt_update", "apt_update 'update' do\n  action :periodic\nend", "is a resource the converter doesn't convert yet"},
 		{"other platform", "windows_feature 'x'", "is a resource the converter doesn't convert yet"},
+		{"compile_time false", "package 'git' do\n  compile_time false\nend", "sets compile_time at line 2, which the converter doesn't convert yet"},
+		{"hostname not at compile time", "hostname 'web-new' do\n  compile_time false\nend", "is a resource the converter doesn't convert yet"},
+		{"ksh title", "ksh 'mysql -phunter2 -e x'", "is a resource the converter doesn't convert yet"},
+		{"python title", "python 'print(\"hunter2\")'", "is a resource the converter doesn't convert yet"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\npackage 'tree'\n"})
@@ -429,6 +433,14 @@ func TestRecipeReview(t *testing.T) {
 		{"later resource", "package 'git'\nc3x_nothing 'hello' do\n  level :warn\nend", "2: calls c3x_nothing, which the converter doesn't know"},
 		{"property Chef doesn't have", "file '/a' do\n  c3x_nothing true\nend", "2: calls c3x_nothing in a file block, which the converter doesn't know"},
 		{"property of another resource", "log 'x' do\n  content 'x'\nend", "2: calls content in a log block, which the converter doesn't know"},
+		// They converge as Chef compiles the run: hostname reloads Ohai, so
+		// a read of node['hostname'] after it reads the new name.
+		{"hostname", "hostname 'web-new'\nfile '/etc/motd' do\n  content node['hostname']\nend", "1: makes hostname converge as Chef compiles the run, with compile_time, which can change what the resources after it read"},
+		{"ohai_hint", "ohai_hint 'x'", "1: makes ohai_hint converge as Chef compiles the run, with compile_time, which can change what the resources after it read"},
+		{"compile_time true", "package 'git' do\n  compile_time true\nend", "2: makes package converge as Chef compiles the run, with compile_time, which can change what the resources after it read"},
+		{"compile_time read", "log 'x' do\n  compile_time node['now']\nend", "2: makes log converge as Chef compiles the run, with compile_time, which can change what the resources after it read"},
+		{"compile_time last wins", "log 'x' do\n  compile_time false\n  compile_time true\nend", "3: makes log converge as Chef compiles the run, with compile_time, which can change what the resources after it read"},
+		{"hostname compile_time true", "hostname 'x' do\n  compile_time false\n  compile_time 'yes'\nend", "3: makes hostname converge as Chef compiles the run, with compile_time, which can change what the resources after it read"},
 		{"send in unknown resource", "log 'x' do\n  send :message, 'x'\nend", "2: calls send in a log block, which the converter doesn't know"},
 		{"send", "send 'package', 'git'", "1: calls send, which the converter doesn't know"},
 		{"eval", "eval 'package \"git\"'", "1: calls eval, which the converter doesn't know"},
@@ -532,6 +544,14 @@ func TestScopeMatchesCinc(t *testing.T) {
 	}
 	if resourcesTxt != runs["scope::resources"].Files["resources"] {
 		t.Errorf("resources.txt isn't what Cinc recorded in scope::resources")
+	}
+	var now []string
+	for n := range compileTime {
+		now = append(now, n)
+	}
+	slices.Sort(now)
+	if got, want := strings.Join(now, "\n")+"\n", runs["scope::resources"].Files["compile_time"]; got != want {
+		t.Errorf("compileTime is %q, where Cinc recorded %q", got, want)
 	}
 	for _, c := range []struct {
 		recipe string

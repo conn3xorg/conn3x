@@ -473,19 +473,21 @@ func (p *parser) each() (s Stmt, r *refusal) {
 	if list.Kind != Array {
 		why = "loops over an attribute, not a literal list"
 	}
-	switch {
-	case p.loop != "":
-		return s, &refusal{s.Line, "has a loop in a loop"}
-	case levels[x.text] || x.text == "node" || x.text == "data_bag_item":
+	if p.loop != "" {
+		why = "has a loop in a loop"
+	}
+	if levels[x.text] || x.text == "node" || x.text == "data_bag_item" {
 		return s, &refusal{s.Line, "names a loop's variable " + x.text}
-	case why != "":
+	}
+	if why != "" {
 		// Refused, but its body is read still, so a file left for review
 		// counts the resources in it.
 		p.refuse(s.Line, why)
 	}
+	outer := p.loop
 	p.loop = x.text
 	s.Body = p.stmts(false)
-	p.loop = ""
+	p.loop = outer
 	return s, p.end(token{kind: tIdent, text: "do", line: s.Line})
 }
 
