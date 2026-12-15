@@ -40,7 +40,16 @@ const maxFile = 1 << 20
 // bytes of the values they hold. Variables for the tests.
 var maxResources, maxBytes = 10000, 16 << 20
 
-// budget is what loops have made, against maxResources and maxBytes.
+// maxHeld and maxHeldBytes bound the resources of a run, or of every
+// node's run of a chef-repo, each node counted: how many, and the bytes
+// they hold once their attribute reads are settled, with the text "#{}"
+// builds counted too, and a template's source for each resource that
+// renders it, in the one run of those sharing a run list that renders
+// it. Variables for the tests.
+var maxHeld, maxHeldBytes = 250000, 64 << 20
+
+// budget is what loops have made, against maxResources and maxBytes, or
+// what resources hold, against maxHeld and maxHeldBytes.
 type budget struct{ n, b int }
 
 // props are the resources the converter knows, each with the properties it
@@ -186,6 +195,7 @@ type conv struct {
 	facts     string
 	factsUsed bool
 	tmpls     map[string]string // the .tftpl files written, by path
+	srcs      map[string]source // what bookFile found, by where it looked
 	// For a node of a chef-repo: base are the levels its roles,
 	// environment and normal attributes set before any cookbook, auto its
 	// automatic attributes, plat the platform facts every node of the
@@ -205,6 +215,15 @@ type conv struct {
 	// chef-repo, have made; made is this run's part of it in this pass.
 	spent *budget
 	made  budget
+	// held is what the resources of the run, or of every node's run of a
+	// chef-repo, hold; holds is this run's part of it in this pass, and
+	// full whether it's more than the budget.
+	held  *budget
+	holds budget
+	full  bool
+	// peer is whether another node's run makes the steps of this one's,
+	// rendering its templates.
+	peer bool
 }
 
 // item is a statement of the run: when is the HCL its platform branches
@@ -282,7 +301,7 @@ func convertRun(dir, recipe string, path []string) (*conv, error) {
 }
 
 func newConv(path []string) *conv {
-	return &conv{path: path, spent: &budget{}, books: map[string]*book{}, seen: map[string]bool{}, used: map[string]int{},
+	return &conv{path: path, spent: &budget{}, held: &budget{}, books: map[string]*book{}, seen: map[string]bool{}, used: map[string]int{},
 		res: convert.Result{Unit: "resource", NotesOnce: true}}
 }
 
@@ -325,19 +344,34 @@ func (c *conv) compile(roots []*book, recipes []string) error {
 			}
 		}
 		c.spent.n, c.spent.b = c.spent.n-c.made.n, c.spent.b-c.made.b
-		c.seen, c.items, c.whole, c.made = map[string]bool{}, nil, nil, budget{}
+		c.held.n, c.held.b = c.held.n-c.holds.n, c.held.b-c.holds.b
+		c.seen, c.items, c.whole, c.made, c.holds, c.full = map[string]bool{}, nil, nil, budget{}, budget{}, false
+		// Another node's run may have spent it all already, and then this
+		// one reads no file.
+		c.hold(0, 0)
 		done := map[string]bool{}
 		// Cinc loaded run-list cookbooks' attributes in run-list order.
 		for _, b := range roots {
+			if c.full {
+				break
+			}
 			if err := c.attributes(b, done); err != nil {
 				return err
 			}
 		}
 		for _, r := range recipes {
+			if c.full {
+				break
+			}
 			cb, name, _ := strings.Cut(r, "::")
 			if err := c.recipe(cb, name); err != nil {
 				return err
 			}
+		}
+		if c.full {
+			cb, r, _ := strings.Cut(recipes[0], "::")
+			why := fmt.Sprintf("brings what the resources of the run hold to more than %d resources, or %d bytes once their attribute reads are settled, the most the converter converts, so no recipe of the run converts", maxHeld, maxHeldBytes)
+			c.items, c.whole = nil, []convert.Issue{{Task: "recipe[" + recipes[0] + "]", File: cb + "/recipes/" + r + ".rb", Line: 1, Reason: why}}
 		}
 	}
 	return nil
@@ -710,7 +744,7 @@ func mask(s string) string { return convert.SecretValue.ReplaceAllString(s, "…
 // already loaded it, as include_recipe does.
 func (c *conv) recipe(cb, name string) error {
 	key := cb + "::" + name
-	if c.seen[key] {
+	if c.seen[key] || c.full {
 		return nil
 	}
 	c.seen[key] = true
@@ -742,6 +776,14 @@ func (c *conv) recipe(cb, name string) error {
 	// loop is expanded past the budget.
 	c.made.n, c.made.b, c.spent.n, c.spent.b = c.made.n+ln, c.made.b+lb, c.spent.n+ln, c.spent.b+lb
 	return c.walk(rel, f.Stmts, "", "")
+}
+
+// hold charges the run with n resources and b bytes, before they're
+// made, and is whether what its resources hold is still in the budget.
+func (c *conv) hold(n, b int) bool {
+	c.holds.n, c.holds.b, c.held.n, c.held.b = c.holds.n+n, c.holds.b+b, c.held.n+n, c.held.b+b
+	c.full = c.full || c.held.n > maxHeld || c.held.b > maxHeldBytes
+	return !c.full
 }
 
 // check is where and why f goes to review as a whole: a statement the

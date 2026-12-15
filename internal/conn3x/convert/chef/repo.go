@@ -166,8 +166,9 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 		g.nodes, g.runs = append(g.nodes, n), append(g.runs, x)
 	}
 	// Every node's run spends from one budget, so many nodes can't
-	// expand more loops than one run may.
-	spent := &budget{}
+	// expand more loops than one run may, and from one for what their
+	// resources hold, which every node is charged for.
+	spent, held, srcs := &budget{}, &budget{}, map[string]source{}
 	var datas, circuits []byte
 	used := map[string]int{}
 	hd := map[string]map[string]any{}
@@ -203,10 +204,11 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 			if i == 0 {
 				c.spent = spent
 			}
+			c.peer = i > 0
 			cs, names = append(cs, c), append(names, n.name)
 			// One table of .tftpl files for every circuit, which share
-			// templates/.
-			c.facts, c.plat, c.tmpls = name+"_facts", plat, tmpls
+			// templates/, and each source read once for all.
+			c.facts, c.plat, c.tmpls, c.held, c.srcs = name+"_facts", plat, tmpls, held, srcs
 			err := r.compile(c, n, g.runs[i])
 			if i > 0 {
 				// Only the first node's run reads cookbook files from here on.

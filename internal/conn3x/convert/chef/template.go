@@ -57,7 +57,7 @@ func (c *conv) templateFile(st *step, cb, title string, g given) string {
 			t.vars[k.Str] = v.Items[i]
 		}
 	}
-	out, data, why := c.bookFile(cb, "templates", "source", src)
+	out, data, _, why := c.bookFile(cb, "templates", "source", src)
 	if why != "" {
 		return why
 	}
@@ -95,6 +95,23 @@ func (c *conv) templateFile(st *step, cb, title string, g given) string {
 		}
 	}
 	return ""
+}
+
+// tmplSize is the size of the source the template s, in the recipe rel,
+// renders, 0 for another resource, one without a source found, or one
+// another node's run renders.
+func (c *conv) tmplSize(rel string, s ruby.Stmt) int {
+	if s.Name != "template" || c.peer || len(s.Args) != 1 || !plain(s.Args[0]) {
+		return 0
+	}
+	src := path.Base(s.Args[0].Str) + ".erb"
+	for _, p := range s.Body {
+		if p.Name == "source" && len(p.Args) == 1 && plain(p.Args[0]) {
+			src = p.Args[0].Str
+		}
+	}
+	_, data, _, _ := c.bookFile(strings.SplitN(rel, "/", 2)[0], "templates", "source", src)
+	return len(data)
 }
 
 var (

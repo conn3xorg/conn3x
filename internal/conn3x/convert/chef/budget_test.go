@@ -103,3 +103,99 @@ func TestLoopsBudgetReviewedFile(t *testing.T) {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 }
+
+const overHeld = "brings what the resources of the run hold to more than 10 resources, or 300 bytes once their attribute reads are settled"
+
+// TestHeldBudget bounds what the resources of a run hold, loops or not:
+// how many, the bytes of the values they read, the text "#{}" builds,
+// and each template's source, once for each resource that renders it.
+func TestHeldBudget(t *testing.T) {
+	defer func(n, b int) { maxHeld, maxHeldBytes = n, b }(maxHeld, maxHeldBytes)
+	maxHeld, maxHeldBytes = 10, 300
+	big := map[string]string{"attributes/default.rb": "default['big'] = '" + strings.Repeat("x", 100) + "'\n"}
+	files := func(n int) string {
+		return strings.Repeat("file '/f' do\n  content node['big']\nend\n", n)
+	}
+	tmpl := map[string]string{"templates/t.erb": strings.Repeat("t", 200)}
+	for _, c := range []struct {
+		name  string
+		extra map[string]string
+		rb    string
+		ok    bool
+	}{
+		{"under", big, files(2), true},
+		{"bytes", big, files(4), false},
+		{"count", nil, strings.Repeat("package 'a'\n", 11), false},
+		// Built in an attribute no resource holds.
+		{"text", big, "node.default['k'] = \"#{node['big']}#{node['big']}#{node['big']}#{node['big']}\"\npackage 'a'\n", false},
+		{"one template", tmpl, "template '/t' do\n  source 't.erb'\nend\n", true},
+		{"templates", tmpl, "template '/t' do\n  source 't.erb'\nend\ntemplate '/u' do\n  source 't.erb'\nend\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fs := map[string]string{"recipes/default.rb": c.rb}
+			for k, v := range c.extra {
+				fs[k] = v
+			}
+			res, err := cookbook(t, fs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			over := len(res.Review) == 1 && strings.Contains(res.Review[0].Reason, overHeld)
+			if c.ok != (res.Converted > 0 && !over) || !c.ok && (!over || res.Converted != 0) {
+				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+			}
+		})
+	}
+}
+
+// Every node of a chef-repo is charged for what its run's resources hold,
+// nodes that share a run list too, and once it's spent no later run
+// converts.
+func TestHeldRepoBudget(t *testing.T) {
+	defer func(n, b int) { maxHeld, maxHeldBytes = n, b }(maxHeld, maxHeldBytes)
+	maxHeld, maxHeldBytes = 10, 300
+	node := func(n, list string) string { return `{"name": "` + n + `", "run_list": [` + list + `]}` }
+	recipe := strings.Repeat("package 'a'\n", 4)
+	for _, c := range []struct {
+		name      string
+		nodes     map[string]string
+		converted int
+		review    int
+	}{
+		{"two nodes", map[string]string{"x": node("x", `"recipe[s]"`), "y": node("y", `"recipe[s]"`)}, 4, 0},
+		{"three nodes", map[string]string{"x": node("x", `"recipe[s]"`), "y": node("y", `"recipe[s]"`), "z": node("z", `"recipe[s]"`)}, 0, 1},
+		{"later list", map[string]string{"a": node("a", `"recipe[s]"`), "b": node("b", `"recipe[s]"`), "c": node("c", `"recipe[s]", "recipe[s::x]"`)}, 4, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, nodes := chefRepoOf(t, recipe, map[string]string{"cookbooks/s/recipes/x.rb": "package 'x'\n"}, c.nodes)
+			res, err := ConvertRepo(dir, "", nodes, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			over := true
+			for _, r := range res.Review {
+				over = over && strings.Contains(r.Reason, overHeld)
+			}
+			if res.Converted != c.converted || len(res.Review) != c.review || !over {
+				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+			}
+		})
+	}
+}
+
+// A template's source is charged to the one run of a run list's nodes
+// that renders it.
+func TestHeldRepoTemplate(t *testing.T) {
+	defer func(n, b int) { maxHeld, maxHeldBytes = n, b }(maxHeld, maxHeldBytes)
+	maxHeld, maxHeldBytes = 10, 300
+	node := func(n string) string { return `{"name": "` + n + `", "run_list": ["recipe[s]"]}` }
+	dir, nodes := chefRepoOf(t, "template '/t' do\n  source 't.erb'\nend\n", map[string]string{"cookbooks/s/templates/t.erb": strings.Repeat("t", 200)},
+		map[string]string{"x": node("x"), "y": node("y")})
+	res, err := ConvertRepo(dir, "", nodes, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Converted != 1 || len(res.Review) != 0 {
+		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+	}
+}

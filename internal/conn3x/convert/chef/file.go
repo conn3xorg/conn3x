@@ -173,19 +173,41 @@ func (c *conv) cookbookFile(st *step, cb, title string, g given) string {
 		}
 		src = v.Str
 	}
-	out, data, why := c.bookFile(cb, "files", "source", src)
+	out, _, raw, why := c.bookFile(cb, "files", "source", src)
 	if why != "" {
 		return why
 	}
-	st.files = map[string][]byte{out: []byte(data)}
+	st.files = map[string][]byte{out: raw}
 	st.attrs = append(st.attrs, attr{k: "content", raw: `file("${path.module}/` + quoted(out) + `")`})
 	return ""
 }
 
+// source is what bookFile found: raw is data, shared by every step
+// that copies it.
+type source struct {
+	out, data, why string
+	raw            []byte
+}
+
 // bookFile finds src, given as what, in dir, files or templates, of cb,
 // the cookbook it's in, as Chef finds a cookbook_file's or a template's
-// source, and reads it. out is where the circuit is written with it.
-func (c *conv) bookFile(cb, dir, what, src string) (out, data, why string) {
+// source, and reads it, once a conversion. out is where the circuit is
+// written with it.
+func (c *conv) bookFile(cb, dir, what, src string) (out, data string, raw []byte, why string) {
+	key := strings.Join([]string{c.books[cb].dir, dir, what, src}, "\x00")
+	f, ok := c.srcs[key]
+	if !ok {
+		f.out, f.data, f.why = c.findFile(cb, dir, what, src)
+		f.raw = []byte(f.data)
+		if c.srcs == nil {
+			c.srcs = map[string]source{}
+		}
+		c.srcs[key] = f
+	}
+	return f.out, f.data, f.raw, f.why
+}
+
+func (c *conv) findFile(cb, dir, what, src string) (out, data, why string) {
 	if src == "" || strings.Contains(src, `\`) || path.IsAbs(src) || path.Clean(src) != src || src == ".." || strings.HasPrefix(src, "../") {
 		return "", "", fmt.Sprintf("has the %s %s, which isn't a plain path in the cookbook's %s/", what, quote(src), dir)
 	}

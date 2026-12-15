@@ -336,14 +336,14 @@ func repoURL(v ruby.Value, k string, line int) (string, string) {
 // armored reads the key at src, given as what, from the files/ of cb, for
 // a repository step's key, which has to be ASCII-armored.
 func (c *conv) armored(cb, what, src string) (attr, map[string][]byte, string, string) {
-	out, data, why := c.bookFile(cb, "files", what, src)
+	out, data, raw, why := c.bookFile(cb, "files", what, src)
 	if why != "" {
 		return attr{}, nil, "", why
 	}
 	if !strings.Contains(data, "-----BEGIN PGP PUBLIC KEY BLOCK-----") {
 		return attr{}, nil, "", fmt.Sprintf("has the %s %s, which isn't an ASCII-armored public key, as a repository step needs", what, quote(out))
 	}
-	return attr{k: "key", raw: `file("${path.module}/` + quoted(out) + `")`}, map[string][]byte{out: []byte(data)}, data, ""
+	return attr{k: "key", raw: `file("${path.module}/` + quoted(out) + `")`}, map[string][]byte{out: raw}, data, ""
 }
 
 func stringList(ss []string) cty.Value {
