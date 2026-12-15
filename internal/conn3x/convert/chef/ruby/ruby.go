@@ -28,6 +28,7 @@ package ruby
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -235,7 +236,7 @@ type parser struct {
 	fatal bool
 	// more counts refusals past maxRefusals, from moreLine on.
 	more, moreLine int
-	loop           string // the variable of the loop being read
+	loops          []string // the variables of the loops being read, outermost first
 }
 
 // refusal is why a statement, value or test can't be read.
@@ -473,7 +474,7 @@ func (p *parser) each() (s Stmt, r *refusal) {
 	if list.Kind != Array {
 		why = "loops over an attribute, not a literal list"
 	}
-	if p.loop != "" {
+	if len(p.loops) > 0 {
 		why = "has a loop in a loop"
 	}
 	if levels[x.text] || x.text == "node" || x.text == "data_bag_item" {
@@ -484,10 +485,9 @@ func (p *parser) each() (s Stmt, r *refusal) {
 		// counts the resources in it.
 		p.refuse(s.Line, why)
 	}
-	outer := p.loop
-	p.loop = x.text
+	p.loops = append(p.loops, x.text)
 	s.Body = p.stmts(false)
-	p.loop = outer
+	p.loops = p.loops[:len(p.loops)-1]
 	return s, p.end(token{kind: tIdent, text: "do", line: s.Line})
 }
 
@@ -507,7 +507,7 @@ func (p *parser) call(block bool) (Stmt, *refusal) {
 	if r := notCall(t, p.peek(1), p.peek(2)); r != nil {
 		return Stmt{}, r
 	}
-	if t.text == p.loop {
+	if slices.Contains(p.loops, t.text) {
 		return Stmt{}, &refusal{t.line, "calls the loop's variable " + t.text}
 	}
 	p.next()
@@ -754,7 +754,7 @@ func (p *parser) value() (Value, *refusal) {
 		p.next()
 	case t.kind == tPunct && t.text == "{":
 		return p.hash(v)
-	case t.kind == tIdent && t.text == p.loop:
+	case t.kind == tIdent && slices.Contains(p.loops, t.text):
 		v.Kind, v.Str = Local, t.text
 	case t.kind == tIdent && t.text == "node":
 		return p.nodeRead(v)
@@ -909,14 +909,14 @@ func (p *parser) str(t token) (Value, *refusal) {
 			v.Parts = append(v.Parts, Value{Kind: String, Line: part.line, Str: part.lit})
 			continue
 		}
-		sub := &parser{toks: append(part.interp, token{kind: tEOF, line: part.line}), depth: p.depth, loop: p.loop}
+		sub := &parser{toks: append(part.interp, token{kind: tEOF, line: part.line}), depth: p.depth, loops: p.loops}
 		sub.skipNewlines()
 		first := sub.peek(0)
 		if first.kind == tBad {
 			return v, &refusal{first.line, first.text}
 		}
 		r := &refusal{first.line, "interpolates something other than a node attribute in a string"}
-		if first.kind != tIdent || first.text != "node" && first.text != p.loop {
+		if first.kind != tIdent || first.text != "node" && !slices.Contains(p.loops, first.text) {
 			return v, r
 		}
 		read, r2 := sub.value()

@@ -273,6 +273,7 @@ var readCases = []struct{ name, src, want string }{
 	{"each node", "%w(a).each do |x|\n  package node['p'][x]\nend", "1: [\"a\"].each do |x|\nend\nREFUSED 2: reads an attribute by `x`, not a plain string or symbol"},
 	{"each nested", "%w(a).each do |x|\n  %w(b).each do |y|\n    package y\n  end\nend", "1: [\"a\"].each do |x|\n  2: [\"b\"].each do |y|\n    3: package(local(y))\n  end\nend\nREFUSED 2: has a loop in a loop"},
 	{"each nested then outer", "%w(a).each do |x|\n  %w(b).each do |y|\n    package y\n  end\n  package x\nend", "1: [\"a\"].each do |x|\n  2: [\"b\"].each do |y|\n    3: package(local(y))\n  end\n  5: package(local(x))\nend\nREFUSED 2: has a loop in a loop"},
+	{"each nested reads outer", "%w(a).each do |x|\n  %w(b).each do |y|\n    package x\n  end\nend", "1: [\"a\"].each do |x|\n  2: [\"b\"].each do |y|\n    3: package(local(x))\n  end\nend\nREFUSED 2: has a loop in a loop"},
 	{"each hash", "[{ 'a' => 1 }].each do |x|\n  package x\nend", "1: [{\"a\" => 1}].each do |x|\n  2: package(local(x))\nend\nREFUSED 1: loops over other than literal text and integers"},
 	{"each read", "[node['a']].each do |x|\n  package x\nend", "1: [node[\"a\"]].each do |x|\n  2: package(local(x))\nend\nREFUSED 1: loops over other than literal text and integers"},
 	{"each over node", "node['a'].each do |x|\n  package x\nend\npackage 'c'", "1: node[\"a\"].each do |x|\n  2: package(local(x))\nend\n4: package(\"c\")\nREFUSED 1: loops over an attribute, not a literal list"},

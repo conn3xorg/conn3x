@@ -837,6 +837,11 @@ func (c *conv) bag(v ruby.Value) (any, string) {
 	if _, ok := m["raw_data"]; ok {
 		return nil, at + "has a raw_data key, which Chef reads as the item itself"
 	}
+	// DataBagItem.from_hash deletes these from the item, so Chef reads
+	// nil from them.
+	delete(m, "chef_type")
+	delete(m, "json_class")
+	delete(m, "data_bag")
 	if m["id"] == nil {
 		m["id"] = n[1]
 	}

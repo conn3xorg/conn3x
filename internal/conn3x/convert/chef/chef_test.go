@@ -399,7 +399,7 @@ func TestResourceReview(t *testing.T) {
 		{"unknown resource", "log 'hello'", "is a resource the converter doesn't convert yet"},
 		{"unknown resource block", "log 'hello' do\n  level :warn\n  notifies :restart, 'service[x]'\n  only_if 'true'\nend", "is a resource the converter doesn't convert yet"},
 		{"apt_update", "apt_update 'update' do\n  action :periodic\nend", "is a resource the converter doesn't convert yet"},
-		{"other platform", "windows_feature 'x'", "is a resource the converter doesn't convert yet"},
+		{"other platform", "windows_feature 'x'", "is a resource Chef has for another platform only; Cinc fails the run at it on Debian, so Chef doesn't run the steps after it there, though they convert"},
 		{"compile_time false", "package 'git' do\n  compile_time false\nend", "sets compile_time at line 2, which the converter doesn't convert yet"},
 		{"hostname not at compile time", "hostname 'web-new' do\n  compile_time false\nend", "is a resource the converter doesn't convert yet"},
 		{"ksh title", "ksh 'mysql -phunter2 -e x'", "is a resource the converter doesn't convert yet"},
@@ -512,6 +512,25 @@ func TestRecipeReviewCounts(t *testing.T) {
 	}
 }
 
+// A loop in a loop counts its body once per item of each, with reads of
+// the outer loop's variable, and stops counting past maxResources.
+func TestRecipeReviewNestedLoopCount(t *testing.T) {
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "%w(a b).each do |x|\n  %w(c d e).each do |y|\n    package x\n  end\nend\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "with 6 resources, is left") {
+		t.Fatalf("review %+v", res.Review)
+	}
+	deep := strings.Repeat("%w(a b c d e f g h i j).each do |x|\n", 40) + "package 'git'\n" + strings.Repeat("end\n", 40)
+	if res, err = cookbook(t, map[string]string{"recipes/default.rb": deep}); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("with more than %d resources, is left", maxResources); len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, want) {
+		t.Fatalf("review %+v", res.Review)
+	}
+}
+
 // A loop over an attribute, which the reader refuses, counts what's in
 // its body once.
 func TestRecipeReviewLoopCount(t *testing.T) {
@@ -538,9 +557,15 @@ func TestScopeMatchesCinc(t *testing.T) {
 		OK        bool              `json:"ok"`
 		Resources [][]any           `json:"resources"`
 		Files     map[string]string `json:"files"`
+		Said      []string          `json:"said"`
 	}
 	if err := json.Unmarshal(b, &runs); err != nil {
 		t.Fatal(err)
+	}
+	for n := range elsewhere {
+		if !slices.Contains(runs["scope::windows"].Said, "Error executing action `install` on resource '"+n+"[x]'") {
+			t.Errorf("Cinc didn't record failing the run at %s", n)
+		}
 	}
 	if resourcesTxt != runs["scope::resources"].Files["resources"] {
 		t.Errorf("resources.txt isn't what Cinc recorded in scope::resources")
