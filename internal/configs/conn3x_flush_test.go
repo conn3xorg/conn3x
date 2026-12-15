@@ -294,3 +294,13 @@ func TestFlushWhenReadsProbeBelow(t *testing.T) {
 		t.Errorf("got %q: %q", d.Summary, d.Detail)
 	}
 }
+
+// A flush that runs no handler lowers its when into nothing, so it may
+// read a probe below it.
+func TestFlushWhenNoRunsReadsProbeBelow(t *testing.T) {
+	src := probeFlushCircuit("nginx -t", "\n    when = data.conn3x_command.web__up[\"web1\"].exit_code == 0\n  ")
+	src = strings.Replace(src, "notify = [handler.restart_nginx, handler.check]", "", 1)
+	if _, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": src}); diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+}

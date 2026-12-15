@@ -172,7 +172,6 @@ func lowerFlush(circuit string, flush *hcl.Block, seen map[string]hcl.Range, han
 			return nil, chain, append(diags, whenDiags...)
 		}
 		forEach = &whenFilter{instances: hosts, cond: when.Expr}
-		noteProbeReads(circuit, when.Expr, fName, "", reads)
 	}
 
 	var runs []*Resource
@@ -185,9 +184,6 @@ func lowerFlush(circuit string, flush *hcl.Block, seen map[string]hcl.Range, han
 			continue
 		}
 		ran[hName] = true
-		if hb, ok := h.Body.(*hclsyntax.Body); ok {
-			noteProbeReads(circuit, hb, fName, hName, reads)
-		}
 		r, hDiags := lowerHandler(circuit, h, forEach, sshAttrs, sshRange, pending[hName], fName, next, perHost)
 		if !reported[hName] {
 			diags = append(diags, hDiags...)
@@ -196,8 +192,14 @@ func lowerFlush(circuit string, flush *hcl.Block, seen map[string]hcl.Range, han
 		if r == nil {
 			continue
 		}
+		if hb, ok := h.Body.(*hclsyntax.Body); ok && !hDiags.HasErrors() {
+			noteProbeReads(circuit, hb, fName, hName, reads)
+		}
 		runs = append(runs, r)
 		next = chainAfter(next, r, perHost)
+	}
+	if when != nil && len(runs) > 0 { // with no runs, when lowers into nothing
+		noteProbeReads(circuit, when.Expr, fName, "", reads)
 	}
 	for hName, ps := range pending {
 		if when == nil {
