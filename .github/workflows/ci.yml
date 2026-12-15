@@ -472,7 +472,6 @@ jobs:
       - name: Build
         run: |
           scripts/build-conn3x.sh dist/conn3x -ldflags='-s -w'
-          go build -trimpath -ldflags='-s -w' -o dist/tofu ./cmd/tofu
           ./dist/conn3x version
           scripts/brand-check.sh dist/conn3x
       - name: The build embeds the agents
@@ -487,47 +486,9 @@ jobs:
       # growth past it needs a look, not a quiet bump. The converters
       # (Ansible, Salt and what they share) grow fastest, so they have a
       # budget of their own and come off the rest, as the agents do (#1862).
-      # Their size is the sum of their symbols, from an unstripped link of
-      # the same build.
+      # scripts/size-budget.sh measures both and holds the budgets (#2094).
       - name: Stay within budget, the converter and the rest apart
-        run: |
-          scripts/build-conn3x.sh dist/conn3x-symbols > /dev/null
-          k=$(go tool nm -size dist/conn3x-symbols | awk '$4 ~ /^(type:)?github\.com\/opentofu\/opentofu\/internal\/conn3x\/convert[.\/]/ { s += $2 } END { print s + 0 }')
-          rm dist/conn3x-symbols
-          c=$(stat -c %s dist/conn3x)
-          a=$(cat internal/conn3x/agent/payload/conn3x-agent-* | wc -c)
-          t=$(stat -c %s dist/tofu)
-          # rest_budget was 3,500 KB. The Chef Ruby reader (#2025), first
-          # linked into conn3x by #2039, puts its string data and runtime
-          # pieces outside the internal/conn3x/convert symbol prefix, so about
-          # 85 KB of it lands on the rest, which main had at 3,498 KB.
-          # TODO: count converter-owned go:string data toward the converter
-          # budget instead. Then 3,600 KB: Chef's file, directory and link
-          # resources (#2050) added 38 KB to the converters and, by the same
-          # string data, 15 KB to the rest, which main had at 3,588 KB.
-          # converter_budget was 2,000 KB. Chef's execute and bash, with
-          # their guards and the reader's heredocs (#2054), added 35 KB to
-          # the converters, which main had at 1,968 KB: 2,100 KB. Then
-          # 2,200 KB: Chef's cron, cron_d, apt_repository, yum_repository
-          # and git (#2065), with their credential, URL and key-path checks,
-          # added 68 KB to the converters, which main had at 2,033 KB.
-          # rest_budget then 3,750 KB: Chef's notifies and subscribes
-          # (PR 5 of #540) added 13 KB to the converters and, by their
-          # strings, line tables and page rounding, 19 KB to the rest,
-          # which main had at 3,687 KB, after moving the sorts off generic
-          # slices functions, which had cost 15 KB more.
-          # 2,300 KB: room for Chef PRs 10-13 (chef-repo, data bags, guards, docs).
-          converter_budget=2300000
-          # 3,850 KB: Go's function tables and page rounding for converter code count here; see the TODO above.
-          rest_budget=3850000
-          rest=$((c - a - k - t))
-          echo "conn3x $((c / 1000000)) MB (agents $((a / 1000)) KB), tofu $((t / 1000000)) MB"
-          echo "converters: $((k / 1000)) KB, of a $((converter_budget / 1000)) KB budget"
-          echo "the rest: $((rest / 1000)) KB over tofu, of a $((rest_budget / 1000)) KB budget"
-          [ "$a" -gt 0 ] || { echo "found no embedded agents to subtract" >&2; exit 1; }
-          [ "$k" -gt 0 ] || { echo "found no converter symbols to measure" >&2; exit 1; }
-          [ "$k" -le "$converter_budget" ] || { echo "the converters are more than $((converter_budget / 1000)) KB" >&2; exit 1; }
-          [ "$rest" -le "$rest_budget" ] || { echo "conn3x without its agents and converters is more than $((rest_budget / 1000)) KB bigger than the tofu it is built from" >&2; exit 1; }
+        run: scripts/size-budget.sh
       - name: Cross-compile for the release targets
         run: |
           for target in linux/arm64 darwin/arm64 windows/amd64 windows/arm64; do
