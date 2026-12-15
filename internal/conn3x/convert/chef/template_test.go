@@ -209,6 +209,30 @@ func TestTemplateStep(t *testing.T) {
 	}
 }
 
+// Text an ERB tag splits can't come together as a templatefile directive
+// (GHSA-474c-cggq-928f): each renders what Erubis writes, the $ or % and
+// the { after the tag side by side, as text.
+func TestTemplateSplitDirective(t *testing.T) {
+	for src, want := range map[string]string{
+		"$<%# c %>{1 + 1}":                       "${1 + 1}",
+		"%<% if @t %>{ for x in [1] }<% end %>":  "%{ for x in [1] }",
+		"$$<%# c %>{x}":                          "$${x}",
+		"%%<% if @t %>{x}<% end %>":              "%%{x}",
+		"a$<%= @v %>{b}%<% if @t %><% end %>{c}": "a$v{b}%{c}",
+	} {
+		res, err := cookbook(t, map[string]string{
+			"recipes/default.rb":      "template '/etc/t' do\n  source 't.erb'\n  variables(t: true, v: 'v')\nend\n",
+			"templates/default/t.erb": src,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := render(t, res)["/etc/t"][0]; got != want || len(res.Review) > 0 {
+			t.Errorf("%q renders %q, review %+v; Erubis writes %q", src, got, res.Review, want)
+		}
+	}
+}
+
 // One source rendering empty for one resource and not for another gets a
 // .tftpl for each, whichever comes first.
 func TestTemplateEmptyTftpl(t *testing.T) {
