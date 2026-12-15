@@ -319,6 +319,7 @@ func (r *role) textExpr(e, k, loopVar string) (hcl, val string, refs []string, o
 				if d == nil {
 					return "", "", false
 				}
+				guard(&h)
 				h.WriteString("${" + r.ref(t) + "}")
 				v.WriteString(d.value)
 			}

@@ -76,6 +76,7 @@ func factExpr(n *yaml.Node) (expr string, cpu bool) {
 			return "", false
 		}
 		cpu = cpu || name == "processor_vcpus"
+		guard(&b)
 		b.WriteString("${" + e + "}")
 		last = m[1]
 	}

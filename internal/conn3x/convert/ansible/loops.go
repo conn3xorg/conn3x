@@ -351,11 +351,23 @@ func markTemplate(v string) string {
 	last := 0
 	for _, m := range marks.FindAllStringSubmatchIndex(v, -1) {
 		b.WriteString(quoted(v[last:m[0]]))
+		guard(&b)
 		b.WriteString("${" + v[m[2]:m[3]] + "}")
 		last = m[1]
 	}
 	b.WriteString(quoted(v[last:]) + `"`)
 	return b.String()
+}
+
+// guard writes the $ and % that b ends in, which are text, as an
+// interpolation of their own when b ends in $, so a ${ written next can't
+// join them into HCL's $${ escape. It's the Jinja writer's guard.
+func guard(b *strings.Builder) {
+	s := b.String()
+	if run := s[len(strings.TrimRight(s, "$%")):]; strings.HasSuffix(s, "$") {
+		b.Reset()
+		b.WriteString(s[:len(s)-len(run)] + `${"` + run + `"}`)
+	}
 }
 
 // hclString is s as an HCL quoted string. Go's %q escapes for Go: it leaves

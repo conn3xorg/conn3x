@@ -217,6 +217,9 @@ func (c *converter) versionBlocks(incs []varsInclude) string {
 		for _, segs := range inc.templates {
 			var b strings.Builder
 			for _, s := range segs {
+				if s.fact != "" {
+					guard(&b)
+				}
 				switch s.fact {
 				case "":
 					b.WriteString(strings.NewReplacer(`\`, `\\`, `"`, `\"`, "${", "$${", "%{", "%%{").Replace(s.lit))
