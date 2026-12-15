@@ -4,13 +4,15 @@
 // Package chef converts a Chef recipe, and the recipes it includes, into a
 // circuit, without running any Ruby. A file is read with the ruby reader,
 // and a recipe converts only when every call in it, at any depth, is one
-// the converter knows: include_recipe, and the resources with the
-// properties listed in props. Any other call could add,
-// drop or change resources as Chef runs it, so the whole file is left for
-// review, never just the call.
+// the converter knows: include_recipe, and resources Chef has, with
+// properties Chef has for them. A resource or property the converter
+// doesn't take leaves just that resource for review. Any other call could
+// add, drop or change resources as Chef runs it, so the whole file is
+// left for review, never just the call.
 package chef
 
 import (
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -80,6 +82,10 @@ var props = map[string]map[string]bool{
 }
 
 func init() {
+	for _, l := range strings.Split(strings.TrimSpace(resourcesTxt), "\n") {
+		f := strings.Fields(l)
+		chefResources[f[0]] = set(f[1:]...)
+	}
 	// A guard on any resource leaves just that resource for review, not
 	// the file, unless it's a block, and so does a notification the
 	// converter can't wire.
@@ -87,6 +93,25 @@ func init() {
 		p["not_if"], p["only_if"], p["notifies"], p["subscribes"], p["ignore_failure"] = true, true, true, true, true
 	}
 }
+
+// resources.txt is each name Cinc 19 finds a resource for on Linux, a
+// line each, with the properties of the resource it finds, as recorded in
+// testdata/scope.cinc.json.
+//
+//go:embed resources.txt
+var resourcesTxt string
+
+// chefResources are the properties of each resource Chef has. One the
+// converter doesn't take, or one setting a property the converter doesn't
+// take, is left for review on its own: a resource is compiled into the
+// run, not run as it's read, and a property only holds a value, so
+// neither can change the resources around it. Any other name could be
+// Ruby that does.
+var chefResources = map[string]map[string]bool{}
+
+// always are what every resource takes in its block, which Chef has as
+// methods, not properties.
+var always = set("action", "not_if", "only_if", "notifies", "subscribes")
 
 func set(keys ...string) map[string]bool {
 	m := map[string]bool{}
@@ -742,11 +767,11 @@ func checkStmts(ss []ruby.Stmt, top bool) (int, string) {
 			if s.Block || len(s.Args) != 1 || !plain(s.Args[0]) || !recipeName.MatchString(s.Args[0].Str) {
 				return s.Line, "calls include_recipe with something other than one recipe's name"
 			}
-		case props[s.Name] == nil:
+		case props[s.Name] == nil && chefResources[s.Name] == nil:
 			return s.Line, does(s) + ", which the converter doesn't know"
 		default:
 			for _, p := range s.Body {
-				if p.Kind != ruby.Call || !props[s.Name][p.Name] || p.Block {
+				if p.Kind != ruby.Call || p.Block || !props[s.Name][p.Name] && !chefResources[s.Name][p.Name] && !always[p.Name] {
 					return p.Line, fmt.Sprintf("%s in a %s block, which the converter doesn't know", does(p), s.Name)
 				}
 			}
@@ -765,6 +790,9 @@ func count(ss []ruby.Stmt, sets bool) int {
 			for _, b := range s.Branches {
 				n += count(b.Body, sets)
 			}
+		case s.Kind == ruby.Each && s.Args[0].Kind != ruby.Array:
+			// A refused loop, over items the reader can't count: once.
+			n += count(s.Body, sets)
 		case s.Kind == ruby.Each:
 			n += count(s.Body, sets) * len(s.Args[0].Items)
 		case s.Kind == ruby.Call && s.Name != "include_recipe", s.Kind == ruby.Assign && sets:
@@ -1006,6 +1034,14 @@ func parse(s ruby.Stmt) (given, []string, []ruby.Stmt, string) {
 
 // stepOf is the step for s, or why s stays for review.
 func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
+	if props[s.Name] == nil {
+		return step{}, "is a resource the converter doesn't convert yet"
+	}
+	for _, p := range s.Body {
+		if !props[s.Name][p.Name] {
+			return step{}, fmt.Sprintf("sets %s at line %d, which the converter doesn't convert yet", quote(p.Name), p.Line)
+		}
+	}
 	if len(s.Args) != 1 {
 		return step{}, fmt.Sprintf("names %d resources, where the converter takes one", len(s.Args))
 	}

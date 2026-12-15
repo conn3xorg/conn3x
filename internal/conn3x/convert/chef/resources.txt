@@ -1,0 +1,185 @@
+aix_user comment compile_time expire_date force gid home ignore_failure inactive manage_home name non_unique password retries retry_delay salt sensitive shell system uid umask username
+alternatives compile_time ignore_failure link link_name name path priority retries retry_delay sensitive umask
+apt_package anchor_package_regex compile_time default_release environment ignore_failure name options overwrite_config_files package_name response_file response_file_variables retries retry_delay sensitive source timeout umask version
+apt_preference compile_time glob ignore_failure name package_name pin pin_priority retries retry_delay sensitive umask
+apt_repository arch cache_rebuild cache_rebuild_ignore_failure compile_time components cookbook deb_src distribution ignore_failure key key_proxy keyserver name options repo_name retries retry_delay sensitive signed_by trusted umask uri
+apt_update compile_time frequency ignore_failure name retries retry_delay sensitive umask
+archive_file compile_time destination group ignore_failure mode name options overwrite owner path retries retry_delay sensitive strip_components umask
+bash cgroup code command compile_time creates cwd default_env domain elevated environment flags group ignore_failure input interpreter live_stream login name password retries retry_delay returns sensitive timeout umask user
+batch cgroup code command compile_time creates cwd default_env domain elevated environment flags group ignore_failure input interpreter live_stream login name password retries retry_delay returns sensitive timeout umask user
+bff_package compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+breakpoint compile_time ignore_failure name retries retry_delay sensitive umask
+build_essential compile_time ignore_failure name raise_if_unsupported retries retry_delay sensitive umask
+cab_package compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+chef_client_config additional_config chef_license chef_server_url client_rb_mode compile_time config_directory data_collector_server_url data_collector_token directory_specs event_loggers exception_handlers file_backup_path file_cache_path file_staging_uses_destdir formatters ftp_proxy group http_proxy https_proxy ignore_failure log_level log_location minimal_ohai name named_run_list no_proxy node_name ohai_disabled_plugins ohai_optional_plugins pid_file policy_group policy_name policy_persist_run_list report_handlers retries retry_delay rubygems_url sensitive ssl_verify_mode start_handlers umask user
+chef_client_cron accept_chef_license append_log_file chef_binary_path comment compile_time config_directory daemon_options day environment hour ignore_failure job_name log_directory log_file_name mailto minute month name nice retries retry_delay sensitive splay umask user weekday
+chef_client_hab_ca_cert cert_name certificate compile_time ignore_failure name retries retry_delay sensitive umask
+chef_client_launchd accept_chef_license chef_binary_path compile_time config_directory daemon_options environment ignore_failure interval log_directory log_file_name low_priority_io name nice retries retry_delay sensitive splay umask user working_directory
+chef_client_scheduled_task accept_chef_license chef_binary_path compile_time config_directory daemon_options frequency frequency_modifier ignore_failure log_directory log_file_name name password priority retries retry_delay run_on_battery sensitive splay start_date start_time task_name umask use_consistent_splay user
+chef_client_systemd_timer accept_chef_license chef_binary_path compile_time config_directory cpu_quota daemon_options delay_after_boot description environment ignore_failure interval job_name name retries retry_delay run_on_battery sensitive service_umask splay umask user
+chef_client_trusted_certificate cert_name certificate compile_time ignore_failure name retries retry_delay sensitive umask
+chef_gem clear_sources compile_time environment gem_binary ignore_failure include_default_source name options package_name retries retry_delay sensitive source timeout umask version
+chef_handler arguments class_name compile_time ignore_failure name retries retry_delay sensitive source type umask
+chef_sleep compile_time ignore_failure name retries retry_delay seconds sensitive umask
+chef_vault_secret admins clients compile_time data_bag environment id ignore_failure name raw_data retries retry_delay search sensitive umask
+chocolatey_config compile_time config_key ignore_failure name retries retry_delay sensitive umask value
+chocolatey_feature compile_time feature_name feature_state ignore_failure name retries retry_delay sensitive umask
+chocolatey_installer chocolatey_version compile_time download_url ignore_failure ignore_proxy name proxy_password proxy_url proxy_user retries retry_delay sensitive umask use_native_unzip
+chocolatey_package bulk_query compile_time environment ignore_failure list_options name options package_name password retries retry_delay returns sensitive source timeout umask use_choco_list user version
+chocolatey_source admin_only allow_self_service bypass_proxy cert cert_password compile_time disabled ignore_failure name password priority retries retry_delay sensitive source source_name umask username
+cookbook_file atomic_update backup checksum compile_time content cookbook diff force_unlink group ignore_failure manage_symlink_source mode name owner path retries retry_delay sensitive source umask verifications
+cron command compile_time day environment home hour ignore_failure mailto minute month name path retries retry_delay sensitive shell time time_out umask user weekday
+cron_access compile_time ignore_failure name retries retry_delay sensitive umask user
+cron_d command comment compile_time cookbook cron_name day environment home hour ignore_failure mailto minute mode month name path predefined_value random_delay retries retry_delay sensitive shell time_out umask user weekday
+cron_manage compile_time ignore_failure name retries retry_delay sensitive umask user
+csh cgroup code command compile_time creates cwd default_env domain elevated environment flags group ignore_failure input interpreter live_stream login name password retries retry_delay returns sensitive timeout umask user
+directory compile_time group ignore_failure mode name owner path recursive retries retry_delay sensitive umask
+dmg_package accept_eula allow_untrusted app checksum compile_time destination dmg_name dmg_passphrase file headers ignore_failure name owner package_id retries retry_delay sensitive source type umask volumes_dir
+dnf_package allow_downgrade arch compile_time environment flush_cache ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+dpkg_package allow_downgrade compile_time environment ignore_failure name options package_name response_file response_file_variables retries retry_delay sensitive source timeout umask version
+dsc_resource compile_time ignore_failure module_version name reboot_action retries retry_delay sensitive timeout umask
+dsc_script compile_time cwd environment flags ignore_failure name retries retry_delay sensitive timeout umask
+env compile_time delim ignore_failure key_name name retries retry_delay sensitive umask user value
+execute cgroup command compile_time creates cwd default_env domain elevated environment group ignore_failure input live_stream login name password retries retry_delay returns sensitive timeout umask user
+file atomic_update backup checksum compile_time content diff force_unlink group ignore_failure manage_symlink_source mode name owner path retries retry_delay sensitive umask verifications
+freebsd_package compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+gem_package clear_sources compile_time environment gem_binary ignore_failure include_default_source name options package_name retries retry_delay sensitive source timeout umask version
+git additional_remotes checkout_branch compile_time depth destination enable_checkout enable_submodules environment group ignore_failure name remote repository retries retry_delay revision sensitive ssh_wrapper timeout umask user
+group append comment compile_time excluded_members gid group_name ignore_failure members name non_unique retries retry_delay sensitive system umask
+habitat_config compile_time config gateway_auth_token ignore_failure name remote_sup remote_sup_http retries retry_delay sensitive service_group umask user
+habitat_install bldr_url compile_time create_user hab_version ignore_failure install_url license name retries retry_delay sensitive tmp_dir umask
+habitat_package auth_token binlink bldr_url channel compile_time environment exclude ignore_failure keep_latest name no_deps options package_name retries retry_delay sensitive source timeout umask version
+habitat_service bind binding_mode bldr_url channel compile_time gateway_auth_token health_check_interval ignore_failure loaded name remote_sup remote_sup_http retries retry_delay running sensitive service_group service_name shutdown_timeout strategy topology umask update_condition
+habitat_sup auth_token auto_update bldr_url compile_time event_stream_application event_stream_cert event_stream_environment event_stream_site event_stream_token event_stream_url gateway_auth_token hab_channel health_check_interval ignore_failure keep_latest launcher_version license limit_no_files listen_ctl listen_gossip listen_http name org peer permanent_peer retries retry_delay ring sensitive service_version sup_version toml_config umask update_condition
+habitat_sup_systemd auth_token auto_update bldr_url compile_time event_stream_application event_stream_cert event_stream_environment event_stream_site event_stream_token event_stream_url gateway_auth_token hab_channel health_check_interval ignore_failure keep_latest launcher_version license limit_no_files listen_ctl listen_gossip listen_http name org peer permanent_peer retries retry_delay ring sensitive service_version sup_version toml_config umask update_condition
+habitat_sup_windows auth_token auto_update bldr_url compile_time event_stream_application event_stream_cert event_stream_environment event_stream_site event_stream_token event_stream_url gateway_auth_token hab_channel health_check_interval ignore_failure keep_latest launcher_version license limit_no_files listen_ctl listen_gossip listen_http name org peer permanent_peer retries retry_delay ring sensitive service_version sup_version toml_config umask update_condition
+habitat_user_toml compile_time config ignore_failure name retries retry_delay sensitive service_name umask
+homebrew_cask cask_name compile_time homebrew_path ignore_failure name options owner retries retry_delay sensitive umask
+homebrew_package compile_time environment homebrew_user ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+homebrew_tap compile_time homebrew_path ignore_failure name owner retries retry_delay sensitive tap_name umask url
+homebrew_update compile_time frequency ignore_failure name retries retry_delay sensitive umask
+hostname aliases compile_time domain_password domain_user fqdn hostname ignore_failure ipaddress name retries retry_delay sensitive umask windows_reboot
+http_request compile_time headers ignore_failure name retries retry_delay sensitive umask url
+ifconfig bcast bonding_opts bootproto bridge compile_time device ethtool_opts family gateway hwaddr ignore_failure inet_addr mask master metric mtu name network onboot onparent retries retry_delay sensitive slave target umask vlan
+inspec_input compile_time ignore_failure input name retries retry_delay sensitive source umask
+inspec_waiver compile_time control expiration ignore_failure justification name retries retry_delay run_test sensitive source umask
+inspec_waiver_file_entry backup compile_time control expiration file_path ignore_failure justification name retries retry_delay run_test sensitive umask
+ips_package accept_license compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+kernel_module compile_time ignore_failure load_dir modname name options retries retry_delay sensitive umask unload_dir
+ksh cgroup code command compile_time creates cwd default_env domain elevated environment flags group ignore_failure input interpreter live_stream login name password retries retry_delay returns sensitive timeout umask user
+libarchive_file compile_time destination group ignore_failure mode name options overwrite owner path retries retry_delay sensitive strip_components umask
+link compile_time group ignore_failure link_type name owner retries retry_delay sensitive target_file to umask
+linux_user comment compile_time expire_date force gid home ignore_failure inactive manage_home name non_unique password retries retry_delay salt sensitive shell system uid umask username
+locale compile_time ignore_failure lang lc_env name retries retry_delay sensitive umask
+log compile_time ignore_failure level message name retries retry_delay sensitive umask
+mac_os_x_userdefaults compile_time domain global host ignore_failure key name retries retry_delay sensitive sudo type umask user value
+mac_user admin admin_password admin_username comment compile_time expire_date force gid hidden home ignore_failure inactive iterations manage_home name non_unique password retries retry_delay salt secure_token secure_token_password sensitive shell system uid umask username
+macos_pkg checksum compile_time file headers ignore_failure name package_id retries retry_delay sensitive source target umask
+macos_userdefaults compile_time domain global host ignore_failure key name retries retry_delay sensitive sudo type umask user value
+macosx_service compile_time enabled ignore_failure indirect init_command masked name options parameters pattern plist priority reload_command restart_command retries retry_delay run_levels running sensitive service_name session_type start_command static status_command stop_command supports timeout umask user
+macports_package compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+mdadm bitmap chunk compile_time devices exists ignore_failure layout level metadata name raid_device retries retry_delay sensitive umask
+mount compile_time device device_type domain dump enabled fsck_device fstype ignore_failure mount_point mounted name options pass password retries retry_delay sensitive supports umask username
+msu_package checksum compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+notify_group compile_time ignore_failure name retries retry_delay sensitive umask
+ohai compile_time ignore_failure name plugin retries retry_delay sensitive umask
+ohai_hint compile_time content hint_name ignore_failure name retries retry_delay sensitive umask
+openbsd_package compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+openssl_dhparam compile_time generator group ignore_failure key_length mode name owner path retries retry_delay sensitive umask
+openssl_ec_private_key compile_time force group ignore_failure key_cipher key_curve key_pass mode name owner path retries retry_delay sensitive umask
+openssl_ec_public_key compile_time group ignore_failure mode name owner path private_key_content private_key_pass private_key_path retries retry_delay sensitive umask
+openssl_rsa_key compile_time force group ignore_failure key_cipher key_length key_pass mode name owner path retries retry_delay sensitive umask
+openssl_rsa_private_key compile_time force group ignore_failure key_cipher key_length key_pass mode name owner path retries retry_delay sensitive umask
+openssl_rsa_public_key compile_time group ignore_failure mode name owner path private_key_content private_key_pass private_key_path retries retry_delay sensitive umask
+openssl_x509 ca_cert_file ca_key_file ca_key_pass city common_name compile_time country csr_file email expire extensions group ignore_failure key_curve key_file key_length key_pass key_type mode name org org_unit owner path renew_before_expiry retries retry_delay sensitive state subject_alt_name umask
+openssl_x509_certificate ca_cert_file ca_key_file ca_key_pass city common_name compile_time country csr_file email expire extensions group ignore_failure key_curve key_file key_length key_pass key_type mode name org org_unit owner path renew_before_expiry retries retry_delay sensitive state subject_alt_name umask
+openssl_x509_crl ca_cert_file ca_key_file ca_key_pass compile_time expire group ignore_failure mode name owner path renewal_threshold retries retry_delay revocation_reason sensitive serial_to_revoke umask
+openssl_x509_request city common_name compile_time country email group ignore_failure key_curve key_file key_length key_pass key_type mode name org org_unit owner path retries retry_delay sensitive state umask
+package anchor_package_regex compile_time default_release environment ignore_failure name options overwrite_config_files package_name response_file response_file_variables retries retry_delay sensitive source timeout umask version
+pacman_package compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+paludis_package compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+perl cgroup code command compile_time creates cwd default_env domain elevated environment flags group ignore_failure input interpreter live_stream login name password retries retry_delay returns sensitive timeout umask user
+plist compile_time encoding entry group ignore_failure mode name owner path retries retry_delay sensitive umask value
+portage_package compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+powershell_package allow_clobber compile_time environment ignore_failure name options package_name retries retry_delay sensitive skip_publisher_check source timeout umask version
+powershell_package_source compile_time ignore_failure name new_name password provider_name publish_location retries retry_delay script_publish_location script_source_location sensitive source_location source_name trusted umask user
+pw_user comment compile_time expire_date force gid home ignore_failure inactive manage_home name non_unique password retries retry_delay salt sensitive shell system uid umask username
+python cgroup code command compile_time creates cwd default_env domain elevated environment flags group ignore_failure input interpreter live_stream login name password retries retry_delay returns sensitive timeout umask user
+reboot compile_time delay_mins ignore_failure name reason retries retry_delay sensitive umask
+registry_key architecture compile_time ignore_failure key name recursive retries retry_delay sensitive umask values
+remote_directory compile_time cookbook files_backup files_group files_mode files_owner group ignore_failure mode name overwrite owner path purge recursive retries retry_delay sensitive source umask
+remote_file atomic_update authentication backup checksum compile_time content diff force_unlink ftp_active_mode group headers http_options ignore_failure manage_symlink_source mode name owner path remote_domain remote_password remote_user retries retry_delay sensitive show_progress ssl_verify_mode umask use_etag use_last_modified verifications
+rhsm_errata compile_time errata_id ignore_failure name retries retry_delay sensitive umask
+rhsm_errata_level compile_time errata_level ignore_failure name retries retry_delay sensitive umask
+rhsm_register activation_key auto_attach base_url compile_time environment force https_for_ca_consumer ignore_failure install_katello_agent name not_registered_strings organization password release retries retry_delay satellite_host sensitive server_url service_level system_name umask username
+rhsm_repo compile_time ignore_failure name repo_name retries retry_delay sensitive umask
+rhsm_subscription compile_time ignore_failure name pool_id retries retry_delay sensitive umask
+route comment compile_time device gateway ignore_failure metric name netmask retries retry_delay route_type sensitive target umask
+rpm_package allow_downgrade compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+ruby cgroup code command compile_time creates cwd default_env domain elevated environment flags group ignore_failure input interpreter live_stream login name password retries retry_delay returns sensitive timeout umask user
+ruby_block block_name compile_time ignore_failure name retries retry_delay sensitive umask
+script cgroup code command compile_time creates cwd default_env domain elevated environment flags group ignore_failure input interpreter live_stream login name password retries retry_delay returns sensitive timeout umask user
+selinux_boolean boolean compile_time ignore_failure name persistent retries retry_delay sensitive umask value
+selinux_fcontext compile_time file_spec file_type ignore_failure name retries retry_delay secontext sensitive umask
+selinux_install compile_time ignore_failure name packages retries retry_delay sensitive umask
+selinux_login compile_time ignore_failure login name range retries retry_delay sensitive umask user
+selinux_module base_dir compile_time content cookbook ignore_failure module_name name retries retry_delay sensitive source umask
+selinux_permissive compile_time context ignore_failure name retries retry_delay sensitive umask
+selinux_port compile_time ignore_failure name port protocol retries retry_delay secontext sensitive umask
+selinux_state automatic_reboot compile_time config_file ignore_failure name persistent policy retries retry_delay sensitive umask
+selinux_user compile_time ignore_failure level name range retries retry_delay roles sensitive umask user
+service compile_time enabled ignore_failure indirect init_command masked name options parameters pattern priority reload_command restart_command retries retry_delay run_levels running sensitive service_name start_command static status_command stop_command supports timeout umask user
+smartos_package compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+snap_package channel compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+solaris_package compile_time environment ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+solaris_user comment compile_time expire_date force gid home ignore_failure inactive manage_home name non_unique password retries retry_delay salt sensitive shell system uid umask username
+ssh_known_hosts_entry compile_time file_location group hash_entries host ignore_failure key key_type mode name owner port retries retry_delay sensitive timeout umask
+subversion compile_time destination environment group ignore_failure name repository retries retry_delay revision sensitive svn_arguments svn_binary svn_info_args svn_password svn_username timeout umask user
+sudo command_aliases commands compile_time config_prefix defaults env_keep_add env_keep_subtract filename groups host ignore_failure name noexec nopasswd retries retry_delay runas sensitive setenv template umask users variables visudo_binary visudo_path
+swap_file compile_time ignore_failure name path persist retries retry_delay sensitive size swappiness timeout umask
+sysctl comment compile_time conf_dir ignore_error ignore_failure key name retries retry_delay sensitive umask value
+sysctl_param comment compile_time conf_dir ignore_error ignore_failure key name retries retry_delay sensitive umask value
+systemd_unit active compile_time content enabled ignore_failure indirect masked name retries retry_delay sensitive static triggers_reload umask unit_name user verify
+template atomic_update backup checksum compile_time content cookbook diff force_unlink group ignore_failure local manage_symlink_source mode name owner path retries retry_delay sensitive umask variables verifications
+timezone compile_time ignore_failure name retries retry_delay sensitive timezone umask
+user comment compile_time expire_date force gid home ignore_failure inactive manage_home name non_unique password retries retry_delay salt sensitive shell system uid umask username
+user_ulimit as_hard_limit as_limit as_soft_limit compile_time core_hard_limit core_limit core_soft_limit cpu_hard_limit cpu_limit cpu_soft_limit filehandle_hard_limit filehandle_limit filehandle_soft_limit filename ignore_failure locks_limit maxlogins_hard_limit maxlogins_limit maxlogins_soft_limit memory_limit msgqueue_hard_limit msgqueue_limit msgqueue_soft_limit name process_hard_limit process_limit process_soft_limit retries retry_delay rss_hard_limit rss_limit rss_soft_limit rtprio_hard_limit rtprio_limit rtprio_soft_limit sensitive sigpending_hard_limit sigpending_limit sigpending_soft_limit stack_hard_limit stack_limit stack_soft_limit umask username virt_limit
+whyrun_safe_ruby_block block_name compile_time ignore_failure name retries retry_delay sensitive umask
+windows_ad_join compile_time domain_name domain_password domain_user ignore_failure name new_hostname ou_path reboot reboot_delay retries retry_delay sensitive umask workgroup_name
+windows_audit_policy audit_base_directories audit_base_objects compile_time crash_on_audit_fail exclude_user failure full_privilege_auditing ignore_failure include_user name retries retry_delay sensitive subcategory success umask
+windows_auto_run args compile_time ignore_failure name path program_name retries retry_delay root sensitive umask
+windows_certificate compile_time exportable ignore_failure name output_path pfx_password private_key_acl retries retry_delay sensitive source store_name umask user_store
+windows_defender compile_time ignore_failure intrusion_protection_system lock_ui name realtime_protection retries retry_delay scan_archives scan_email scan_mapped_drives scan_network_files scan_removable_drives scan_scripts sensitive umask
+windows_defender_exclusion compile_time extensions ignore_failure name paths process_paths retries retry_delay sensitive umask
+windows_dfs_folder compile_time description folder_path ignore_failure name namespace_name retries retry_delay sensitive target_path umask
+windows_dfs_namespace change_users compile_time description full_users ignore_failure name namespace_name read_users retries retry_delay root sensitive umask
+windows_dfs_server compile_time enable_site_costed_referrals ignore_failure ldap_timeout_secs name prefer_login_dc retries retry_delay sensitive sync_interval_secs umask use_fqdn
+windows_dns_record compile_time dns_server ignore_failure name record_name record_type retries retry_delay sensitive target umask zone
+windows_dns_zone compile_time ignore_failure name replication_scope retries retry_delay sensitive server_type umask zone_name
+windows_env compile_time delim ignore_failure key_name name retries retry_delay sensitive umask user value
+windows_feature all compile_time feature_name ignore_failure install_method management_tools name retries retry_delay sensitive source timeout umask
+windows_feature_dism all compile_time feature_name ignore_failure name retries retry_delay sensitive source timeout umask
+windows_feature_powershell all compile_time feature_name ignore_failure management_tools name retries retry_delay sensitive source timeout umask
+windows_firewall_profile allow_inbound_rules allow_local_firewall_rules allow_local_ipsec_rules allow_unicast_response allow_user_apps allow_user_ports compile_time default_inbound_action default_outbound_action display_notification ignore_failure name profile retries retry_delay sensitive umask
+windows_firewall_rule compile_time description direction displayname enabled firewall_action group icmp_type ignore_failure interface_type local_address local_port name profile program protocol remote_address remote_port retries retry_delay rule_name sensitive service umask
+windows_font compile_time font_name ignore_failure name retries retry_delay sensitive source umask
+windows_package checksum compile_time environment ignore_failure installer_type name options package_name remote_file_attributes retries retry_delay returns sensitive source timeout umask version
+windows_pagefile automatic_managed compile_time ignore_failure initial_size maximum_size name path retries retry_delay sensitive system_managed umask
+windows_path compile_time ignore_failure name path retries retry_delay sensitive umask
+windows_printer comment compile_time create_port default device_id driver_name ignore_failure ipv4_address location name port_name retries retry_delay sensitive share_name shared umask
+windows_printer_port compile_time ignore_failure ipv4_address name port_description port_name port_number port_protocol retries retry_delay sensitive snmp_enabled umask
+windows_security_policy compile_time ignore_failure name retries retry_delay secoption secvalue sensitive umask
+windows_service binary_path_name compile_time delayed_start dependencies description desired_access display_name enabled error_control ignore_failure indirect init_command load_order_group masked name options parameters pattern priority reload_command restart_command retries retry_delay run_as_password run_as_user run_levels running sensitive service_name service_type start_command startup_type static status_command stop_command supports timeout umask user
+windows_share ca_timeout change_users compile_time concurrent_user_limit continuously_available description encrypt_data full_users ignore_failure name path read_users retries retry_delay scope_name sensitive share_name temporary umask
+windows_shortcut arguments compile_time cwd description iconlocation ignore_failure name retries retry_delay sensitive shortcut_name target umask
+windows_task backup command compile_time cwd day description disallow_start_if_on_batteries execution_time_limit force frequency frequency_modifier idle_time ignore_failure interactive_enabled minutes_duration minutes_interval months name password priority random_delay retries retry_delay run_level sensitive start_day start_time start_when_available stop_if_going_on_batteries task_name umask user
+windows_uac compile_time consent_behavior_admins consent_behavior_users detect_installers enable_uac ignore_failure name prompt_on_secure_desktop require_signed_binaries retries retry_delay sensitive umask
+windows_update_settings add_to_target_wsus_group automatic_update_option automatically_install_minor_updates block_windows_update_website compile_time custom_detection_frequency custom_wsus_server disable_automatic_updates disable_os_upgrades elevate_non_admins enable_detection_frequency ignore_failure name no_reboot_with_users_logged_on retries retry_delay scheduled_install_day scheduled_install_hour sensitive target_wsus_group_name umask update_other_ms_products wsus_server_url wsus_status_server_url
+windows_user comment compile_time expire_date force full_name gid home ignore_failure inactive manage_home name non_unique password retries retry_delay salt sensitive shell system uid umask username
+windows_user_privilege compile_time ignore_failure name principal privilege retries retry_delay sensitive umask users
+windows_workgroup compile_time ignore_failure name password reboot retries retry_delay sensitive umask user workgroup_name
+yum_package allow_downgrade arch compile_time environment flush_cache ignore_failure name options package_name retries retry_delay sensitive source timeout umask version yum_binary
+yum_repository baseurl clean_headers clean_metadata compile_time cost description enabled enablegroups exclude failovermethod fastestmirror_enabled gpgcheck gpgkey http_caching ignore_failure include_config includepkgs keepalive make_cache makecache_fast max_retries metadata_expire metalink mirror_expire mirrorlist mirrorlist_expire mode name options password priority proxy proxy_password proxy_username repo_gpgcheck report_instanceid reposdir repositoryid retries retry_delay sensitive skip_if_unavailable source sslcacert sslclientcert sslclientkey sslverify throttle timeout umask username
+zypper_package allow_downgrade compile_time environment global_options gpg_check ignore_failure name options package_name retries retry_delay sensitive source timeout umask version
+zypper_repo autorefresh baseurl compile_time cookbook description enabled gpgautoimportkeys gpgcheck gpgkey ignore_failure keeppackages mirrorlist mode name path priority refresh_cache repo_name retries retry_delay sensitive source type umask
+zypper_repository autorefresh baseurl compile_time cookbook description enabled gpgautoimportkeys gpgcheck gpgkey ignore_failure keeppackages mirrorlist mode name path priority refresh_cache repo_name retries retry_delay sensitive source type umask

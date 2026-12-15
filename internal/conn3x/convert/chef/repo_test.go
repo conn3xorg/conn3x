@@ -151,6 +151,9 @@ func TestConvertRepoNodes(t *testing.T) {
 	}
 	rec := repoRecord(t)
 	hcl := string(res.HCL)
+	if strings.Contains(hcl, "\n\n\n") {
+		t.Errorf("two blank lines in a row in\n%s", hcl)
+	}
 	for _, want := range []string{
 		"# The recipes repob::default, repo::d, which the nodes db1 converge.\ncircuit \"repob_default_repo_d\" {\n  hosts = {\n    \"db1\" = var.node_addresses[\"db1\"]\n  }",
 		"which the nodes web1, web2 converge.\ncircuit \"repo_a_repo_c_repo_b_repo_d_repo_default\" {\n  hosts = {\n    \"web1\" = \"192.0.2.11\"\n    \"web2\" = \"web2.example.test\"\n  }",

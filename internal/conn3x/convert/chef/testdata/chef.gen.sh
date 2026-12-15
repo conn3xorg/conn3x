@@ -131,6 +131,20 @@
 # does, and the order, names and values of resources a loop makes.
 #
 #   sh chef.gen.sh loops > loops.cinc.json
+#
+# scope: for each recipe of the scope cookbook, run alone with
+# /srv/c3x-scope made afresh, whether the run succeeded, each resource in
+# converge order, the files left, and what Cinc said of a failure: which
+# settles that resources the converter doesn't take, such as log and
+# apt_update, converge in place between the others, that a resource name
+# Chef doesn't have and a property the resource doesn't have each fail
+# the run before anything converges, and that a resource Chef has for
+# another platform only fails the run where it is. Then, from
+# scope::resources, the names in Chef's recipe DSL that Chef finds a
+# resource for on the host, each with its properties, which the
+# converter's resources.txt holds.
+#
+#   sh chef.gen.sh scope > scope.cinc.json
 set -eu
 cinc=${CINC:-/opt/cinc/bin/cinc-client}
 ruby=${cinc%/bin/*}/embedded/bin/ruby
@@ -495,8 +509,31 @@ loops)
 	rm -rf $d /srv/c3x-cwd
 	printf '\n}\n'
 	;;
+scope)
+	d=/srv/c3x-scope
+	printf '{'
+	sep=''
+	for recipe in default unknown property windows resources; do
+		rm -rf $d
+		mkdir $d
+		dir=$(mktemp -d)
+		ok=ok
+		CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json \
+			"$cinc" --local-mode --config client.rb --override-runlist "recipe[scope::$recipe]" --log_level warn > "$dir/log" 2>&1 || ok=failed
+		printf '%s\n  "scope::%s": %s' "$sep" $recipe "$("$ruby" -rjson -e '
+			files = Dir.children(ARGV[1]).sort.to_h { |f| [f, File.read(File.join(ARGV[1], f))] }
+			said = File.readlines(ARGV[3], chomp: true).grep(/^NoMethodError|^undefined method|^ *Error executing action/).map(&:strip)
+			res = File.exist?(ARGV[2]) ? JSON.parse(File.read(ARGV[2])) : nil
+			print JSON.generate({ "ok" => ARGV[0] == "ok", "resources" => res, "files" => files, "said" => said })' \
+			"$ok" $d "$dir/order.json" "$dir/log")"
+		sep=','
+		rm -rf "$dir"
+	done
+	rm -rf $d
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes|templates|repo|bags|loops" >&2
+	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes|templates|repo|bags|loops|scope" >&2
 	exit 2
 	;;
 esac

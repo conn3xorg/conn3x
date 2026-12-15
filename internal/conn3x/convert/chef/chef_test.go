@@ -320,8 +320,9 @@ func TestRemoteFileQuerySecret(t *testing.T) {
 	}
 }
 
-// Each value of a known resource the converter doesn't convert leaves
-// that resource for review, and the rest converts.
+// Each value of a known resource the converter doesn't convert, a property
+// Chef has that it doesn't know, and a resource Chef has that it doesn't
+// take, leaves that resource for review, and the rest converts.
 func TestResourceReview(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
 		{"guard as a user", "package 'git' do\n  not_if 'test -x /usr/bin/git', user: 'app'\nend", "runs its not_if at line 2 as another user, where the step's guard runs as the login"},
@@ -392,6 +393,13 @@ func TestResourceReview(t *testing.T) {
 		{"remote delete", "remote_file '/opt/a.tgz' do\n  action :delete\nend", "has action :delete, which a download step has no form for"},
 		{"conditional get", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\n  checksum '" + strings.Repeat("ab", 32) + "'\n  use_conditional_get true\nend", "sets use_conditional_get at line 4, which the converter doesn't convert yet"},
 		{"remote_user", "remote_file '/opt/a.tgz' do\n  source 'https://example.com/a.tgz'\n  checksum '" + strings.Repeat("ab", 32) + "'\n  remote_user 'deploy'\nend", "sets remote_user at line 4, which the converter doesn't convert yet"},
+		{"unknown property", "package 'git' do\n  options '--no-install-recommends'\nend", "sets options at line 2, which the converter doesn't convert yet"},
+		{"retries", "service 'x' do\n  retries 3\nend", "sets retries at line 2, which the converter doesn't convert yet"},
+		{"unknown property, action nothing", "package 'git' do\n  options '-q'\n  action :nothing\nend", "sets options at line 2, which the converter doesn't convert yet"},
+		{"unknown resource", "log 'hello'", "is a resource the converter doesn't convert yet"},
+		{"unknown resource block", "log 'hello' do\n  level :warn\n  notifies :restart, 'service[x]'\n  only_if 'true'\nend", "is a resource the converter doesn't convert yet"},
+		{"apt_update", "apt_update 'update' do\n  action :periodic\nend", "is a resource the converter doesn't convert yet"},
+		{"other platform", "windows_feature 'x'", "is a resource the converter doesn't convert yet"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\npackage 'tree'\n"})
@@ -417,20 +425,21 @@ func TestResourceReview(t *testing.T) {
 // in it.
 func TestRecipeReview(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
-		{"unknown resource", "log 'hello'", "1: calls log, which the converter doesn't know"},
-		{"later resource", "package 'git'\nlog 'hello' do\n  level :warn\nend", "2: calls log, which the converter doesn't know"},
+		{"unknown resource", "c3x_nothing 'hello'", "1: calls c3x_nothing, which the converter doesn't know"},
+		{"later resource", "package 'git'\nc3x_nothing 'hello' do\n  level :warn\nend", "2: calls c3x_nothing, which the converter doesn't know"},
+		{"property Chef doesn't have", "file '/a' do\n  c3x_nothing true\nend", "2: calls c3x_nothing in a file block, which the converter doesn't know"},
+		{"property of another resource", "log 'x' do\n  content 'x'\nend", "2: calls content in a log block, which the converter doesn't know"},
+		{"send in unknown resource", "log 'x' do\n  send :message, 'x'\nend", "2: calls send in a log block, which the converter doesn't know"},
 		{"send", "send 'package', 'git'", "1: calls send, which the converter doesn't know"},
 		{"eval", "eval 'package \"git\"'", "1: calls eval, which the converter doesn't know"},
 		{"system", "system 'rm -rf /tmp/x'", "1: calls system, which the converter doesn't know"},
 		{"require", "require 'fileutils'", "1: calls require, which the converter doesn't know"},
 		{"lambda", "lambda 'x'", "1: calls lambda, which the converter doesn't know"},
 		{"unknown file property", "file '/etc/sudoers.d/a' do\n  content 'x'\n  verify 'visudo -cf %{path}'\nend", "3: calls verify in a file block, which the converter doesn't know"},
-		{"unknown property", "package 'git' do\n  options '--no-install-recommends'\nend", "2: calls options in a package block, which the converter doesn't know"},
 		{"notifies with a block", "package 'git' do\n  notifies :restart, 'service[x]' do\n  end\nend", "2: passes notifies a do block, which is Ruby the converter doesn't run"},
 		// A block guard is Ruby, which Chef runs as it converges.
 		{"block guard", "execute 'make' do\n  not_if { ::File.exist?('/x') }\nend", "2: passes not_if a { } block, which is Ruby the converter doesn't run"},
 		{"do block guard", "execute 'make' do\n  only_if do\n    true\n  end\nend", "2: passes only_if a do block, which is Ruby the converter doesn't run"},
-		{"retries", "service 'x' do\n  retries 3\nend", "2: calls retries in a service block, which the converter doesn't know"},
 		{"send in block", "package 'git' do\n  send :action, :remove\nend", "2: calls send in a package block, which the converter doesn't know"},
 		{"block in block", "package 'git' do\n  action :install do\n  end\nend", "2: passes action a do block, which is Ruby the converter doesn't run"},
 		{"if in block", "package 'git' do\n  if platform?('debian')\n    action :remove\n  end\nend", "2: uses Ruby's if"},
@@ -467,7 +476,7 @@ func TestRecipeReview(t *testing.T) {
 // recipes it includes aren't followed from it.
 func TestRecipeReviewCounts(t *testing.T) {
 	res, err := cookbook(t, map[string]string{
-		"recipes/default.rb": "include_recipe 'a::b'\npackage 'git'\nif platform?('debian')\n  package 'x'\nelse\n  package 'y'\nend\nlog 'hello'\n",
+		"recipes/default.rb": "include_recipe 'a::b'\npackage 'git'\nif platform?('debian')\n  package 'x'\nelse\n  package 'y'\nend\nc3x_nothing 'hello'\n",
 		"recipes/b.rb":       "package 'tree'\n",
 	})
 	if err != nil {
@@ -481,13 +490,90 @@ func TestRecipeReviewCounts(t *testing.T) {
 	// run, so none converts.
 	res, err = cookbook(t, map[string]string{
 		"recipes/default.rb": "package 'git'\ninclude_recipe 'a::b'\npackage 'curl'\n",
-		"recipes/b.rb":       "log 'hello'\n",
+		"recipes/b.rb":       "c3x_nothing 'hello'\n",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Converted != 0 || len(res.Review) != 1 || res.Review[0].File != "a/recipes/b.rb" || !strings.Contains(res.Review[0].Reason, "with 1 resource, is left for review") || strings.Contains(string(res.HCL), "step ") {
 		t.Fatalf("converted %d, review %+v\n%s", res.Converted, res.Review, res.HCL)
+	}
+}
+
+// A loop over an attribute, which the reader refuses, counts what's in
+// its body once.
+func TestRecipeReviewLoopCount(t *testing.T) {
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "node['x'].each do |p|\n  package p\nend\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || res.Review[0].Reason != "loops over an attribute, not a literal list; that could add, drop or change resources in it or any recipe of the run, so the whole file, with 1 resource, is left for review, and no recipe of the run converts" {
+		t.Fatalf("review %+v", res.Review)
+	}
+}
+
+// TestScopeMatchesCinc holds chefResources to the resources and properties
+// Cinc has, and the scope cookbook's recipes to what Cinc did with them,
+// as recorded in testdata/scope.cinc.json: resources the converter doesn't
+// take converge in place, so the rest converts around them, and a name or
+// property Chef doesn't have fails the whole run.
+func TestScopeMatchesCinc(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "scope.cinc.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs map[string]struct {
+		OK        bool              `json:"ok"`
+		Resources [][]any           `json:"resources"`
+		Files     map[string]string `json:"files"`
+	}
+	if err := json.Unmarshal(b, &runs); err != nil {
+		t.Fatal(err)
+	}
+	if resourcesTxt != runs["scope::resources"].Files["resources"] {
+		t.Errorf("resources.txt isn't what Cinc recorded in scope::resources")
+	}
+	for _, c := range []struct {
+		recipe string
+		steps  []string // the file steps, in order, with the whole run converting
+	}{
+		{"default", []string{"/srv/c3x-scope/a", "/srv/c3x-scope/b"}},
+		{"unknown", nil},
+		{"property", nil},
+		{"windows", []string{"/srv/c3x-scope/a", "/srv/c3x-scope/b"}},
+	} {
+		run := runs["scope::"+c.recipe]
+		res, err := Convert(filepath.Join(cookbooks, "scope"), "scope::"+c.recipe, []string{cookbooks})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hcl := string(res.HCL)
+		var paths []string
+		for _, m := range regexp.MustCompile(`path\s*=\s*"([^"]+)"`).FindAllStringSubmatch(hcl, -1) {
+			paths = append(paths, m[1])
+		}
+		if !slices.Equal(paths, c.steps) || res.Converted != len(c.steps) {
+			t.Errorf("%s: converted %d, steps %q, want %q\n%s", c.recipe, res.Converted, paths, c.steps, hcl)
+		}
+		// Cinc failed the run before anything converged, leaving no file,
+		// where the converter leaves the whole file.
+		whole := c.steps == nil
+		if whole != (len(run.Files) == 0) || whole && run.OK {
+			t.Errorf("%s: whole file %v, but Cinc ok %v and left %v", c.recipe, whole, run.OK, run.Files)
+		}
+		for _, r := range res.Review {
+			if whole != strings.HasPrefix(r.Task, "recipe[") {
+				t.Errorf("%s: %+v", c.recipe, r)
+			}
+		}
+	}
+	// Cinc converged them in the order written, between the files.
+	var got []string
+	for _, r := range runs["scope::default"].Resources {
+		got = append(got, r[0].(string))
+	}
+	if want := []string{"apt_update[update]", "log[installing]", "file[/srv/c3x-scope/a]", "log[between]", "file[/srv/c3x-scope/b]"}; !slices.Equal(got, want) {
+		t.Errorf("Cinc converged %q", got)
 	}
 }
 

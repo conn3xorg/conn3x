@@ -86,7 +86,8 @@ const (
 	If
 	// Each is LIST.each do |x| ... end over literal text and integers: Args
 	// are the Array and x, as a Local; Body is what's in the block, at the
-	// top of a recipe, but for another loop.
+	// top of a recipe, but for another loop. A loop over anything else is
+	// refused, and kept with its body, for a count of what's in it.
 	Each
 )
 
@@ -441,7 +442,7 @@ func (p *parser) stmt() (Stmt, *refusal) {
 	case t.kind == tIdent && t.text == "node" && p.is(1, tPunct, ".") && p.peek(2).kind == tIdent && levels[p.peek(2).text] && p.is(3, tPunct, "[") && !p.peek(3).space:
 		p.i += 3
 		return p.assign(t.line, p.peek(-1).text, true)
-	case t.kind == tWords || t.kind == tPunct && t.text == "[":
+	case t.kind == tWords || t.kind == tPunct && t.text == "[" || t.kind == tIdent && t.text == "node" && p.is(1, tPunct, "[") && !p.peek(1).space:
 		if s, r := p.each(); s.Kind == Each {
 			return s, r
 		}
@@ -469,13 +470,18 @@ func (p *parser) each() (s Stmt, r *refusal) {
 			why = "loops over other than literal text and integers"
 		}
 	}
-	if p.loop != "" {
-		why = "has a loop in a loop"
-	} else if levels[x.text] || x.text == "node" || x.text == "data_bag_item" {
-		why = "names a loop's variable " + x.text
+	if list.Kind != Array {
+		why = "loops over an attribute, not a literal list"
 	}
-	if why != "" {
-		return s, &refusal{s.Line, why}
+	switch {
+	case p.loop != "":
+		return s, &refusal{s.Line, "has a loop in a loop"}
+	case levels[x.text] || x.text == "node" || x.text == "data_bag_item":
+		return s, &refusal{s.Line, "names a loop's variable " + x.text}
+	case why != "":
+		// Refused, but its body is read still, so a file left for review
+		// counts the resources in it.
+		p.refuse(s.Line, why)
 	}
 	p.loop = x.text
 	s.Body = p.stmts(false)

@@ -264,7 +264,10 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 			}
 		}
 		f := hclwrite.NewEmptyFile()
-		f.Body().AppendNewline()
+		// The variables and data sources above end in a blank line already.
+		if len(circuits) > 0 {
+			f.Body().AppendNewline()
+		}
 		convert.Comment(f.Body(), what+".")
 		datas = append(datas, df...)
 		circuits = append(circuits, append(f.Bytes(), cf...)...)

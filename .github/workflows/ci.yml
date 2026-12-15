@@ -323,9 +323,12 @@ jobs:
   # Cinc read from the plain data bag items in data_bags/, and what it
   # raised for the rest, for TestBagsMatchCinc; loops.cinc.json is what
   # the loops cookbook's loops, string guards on files, :before
-  # notifications and ignore_failure did, for TestLoopsMatchCinc. The
-  # written default recipe downloads this repository's LICENSE at a
-  # fixed commit, so the jobs need the network. Both jobs install Cinc,
+  # notifications and ignore_failure did, for TestLoopsMatchCinc;
+  # scope.cinc.json is what Cinc did with resources and properties the
+  # converter doesn't take, and the resources and properties Cinc has on
+  # Debian, for TestScopeMatchesCinc. The written default recipe
+  # downloads this repository's LICENSE at a fixed commit, so the jobs
+  # need the network. Both jobs install Cinc,
   # the free build of Chef Infra Client, never Progress's binaries,
   # checked against the SHA-256 in cinc.sha256, in images pinned by
   # digest, so a new Cinc is a deliberate bump.
@@ -368,6 +371,8 @@ jobs:
           diff -u bags.cinc.json /tmp/bags.cinc.json
           sh chef.gen.sh loops > /tmp/loops.cinc.json
           diff -u loops.cinc.json /tmp/loops.cinc.json
+          sh chef.gen.sh scope > /tmp/scope.cinc.json
+          diff -u scope.cinc.json /tmp/scope.cinc.json
           # Only now, as cron adds system users and groups, which would
           # move the uids the users record holds.
           apt-get install -y -qq cron git gnupg > /dev/null
