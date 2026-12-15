@@ -103,7 +103,10 @@
 # order. That settles the order roles expand in, nested and repeated,
 # env_run_lists, the precedence of role and environment attributes, -E
 # against a node's chef_environment, and what a missing role or recipe,
-# a role cycle and a version pin the tree lacks do.
+# a role cycle and a version pin the tree lacks do; then env_run_lists'
+# _default, a Ruby role's env_run_lists without one, run_list after it
+# and with no arguments, a symbol in a Ruby role's attributes, a role
+# listed twice, and environments/_default.json, which Chef never reads.
 #
 #   sh chef.gen.sh repo > repo.cinc.json
 set -eu
@@ -417,6 +420,13 @@ repo)
 		recipe[nosuch] - -o recipe[nosuch]
 		recipe[repo::d]@pinned - -o recipe[repo::d] -E pinned
 		recipe[repo::d]@nosuchenv - -o recipe[repo::d] -E nosuchenv
+		role[envdef]@prod - -o role[envdef] -E prod
+		role[envdef]@staging - -o role[envdef] -E staging
+		role[norl] - -o role[norl]
+		role[late] - -o role[late]
+		role[late]@prod - -o role[late] -E prod
+		role[symr] - -o role[symr]
+		role[inner],role[again],role[inner] - -o role[inner],role[again],role[inner]
 	EOF
 	rm -rf /srv/c3x-repo
 	printf '\n}\n'

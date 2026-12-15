@@ -1,0 +1,5 @@
+{
+  "name": "envdef",
+  "run_list": ["recipe[repo::a]"],
+  "env_run_lists": {"_default": ["recipe[repo::b]"], "staging": ["recipe[repo::d]"]}
+}

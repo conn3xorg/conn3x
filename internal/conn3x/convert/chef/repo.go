@@ -46,7 +46,10 @@ import (
 //     refuses one all the same.
 
 // maxNode and maxNodes bound one node's JSON and all of them together.
-const maxNode, maxNodes = 16 << 20, 256 << 20
+// maxNodes is a variable for tests.
+const maxNode = 16 << 20
+
+var maxNodes = 256 << 20
 
 var (
 	runItem  = regexp.MustCompile(`^(?:recipe\[(.+)\]|role\[([A-Za-z0-9_-]+)\]|([^\[\]]+))$`)
@@ -164,7 +167,7 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 	var datas, circuits []byte
 	used := map[string]int{}
 	hd := map[string]map[string]any{}
-	needAddr, runName := false, ""
+	needAddr, runName, tmpls := false, "", map[string]string{}
 	for _, g := range groups {
 		title := runList
 		if nodes != "" {
@@ -192,8 +195,15 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 			c := newConv(path)
 			defer c.close()
 			cs, names = append(cs, c), append(names, n.name)
-			c.facts, c.plat = name+"_facts", plat
-			if err := r.compile(c, n, g.runs[i]); err != nil {
+			// One table of .tftpl files for every circuit, which share
+			// templates/.
+			c.facts, c.plat, c.tmpls = name+"_facts", plat, tmpls
+			err := r.compile(c, n, g.runs[i])
+			if i > 0 {
+				// Only the first node's run reads cookbook files from here on.
+				c.close()
+			}
+			if err != nil {
 				if n.name != "" {
 					err = fmt.Errorf("node %s: %w", n.name, err)
 				}
@@ -254,6 +264,9 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 		for p, b := range c.res.Files {
 			if res.Files == nil {
 				res.Files = map[string][]byte{}
+			}
+			if have, ok := res.Files[p]; ok && !bytes.Equal(have, b) {
+				return res, fmt.Errorf("two circuits write %s differently", p)
 			}
 			res.Files[p] = b
 		}
@@ -421,7 +434,8 @@ func mergeRuns(names []string, cs []*conv, hd map[string]map[string]any) {
 		for i := 0; i < len(c.items) || i < len(o.items); i++ {
 			if i < len(c.items) && i < len(o.items) {
 				a, b := c.items[i], o.items[i]
-				if a.rel == b.rel && a.s.Line == b.s.Line && a.when == b.when {
+				// Two branches can hold a resource on the same line.
+				if a.rel == b.rel && a.when == b.when && reflect.DeepEqual(a.raw, b.raw) {
 					continue
 				}
 			}
@@ -568,9 +582,13 @@ func (r *chefRepo) expand(list []string, env string) (*expansion, string, error)
 				if why != "" || err != nil {
 					return why, err
 				}
+				// env_run_lists' _default, then the environment's entry,
+				// over run_list.
 				l, ok := strList(d["run_list"])
-				if e, has := d["env_run_lists"].(map[string]any)[env]; has {
-					l, ok = strList(e)
+				for _, k := range []string{"_default", env} {
+					if e, has := d["env_run_lists"].(map[string]any)[k]; has {
+						l, ok = strList(e)
+					}
 				}
 				if !ok {
 					return "roles/" + name + " has a run list that isn't a list of text", nil
@@ -633,13 +651,14 @@ func (r *chefRepo) doc(kind, name string) (map[string]any, string, error) {
 	js, jerr := (&conv{}).readFile(r.dir, key+".json")
 	rb, rerr := (&conv{}).readFile(r.dir, key+".rb")
 	switch {
+	case key == "environments/_default":
+		// Chef never loads one, though knife download writes it.
 	case jerr == nil && rerr == nil:
 		why = "is both .json and .rb"
 	case jerr == nil:
 		m, why = fromJSON(js)
 	case rerr == nil:
 		m, why = fromRuby(rb)
-	case key == "environments/_default":
 	case errors.Is(jerr, os.ErrNotExist) && errors.Is(rerr, os.ErrNotExist):
 		return nil, "", fmt.Errorf("the repo has no %s, so chef-client fails", key)
 	case errors.Is(jerr, os.ErrNotExist):
@@ -741,9 +760,24 @@ func fromRuby(src string) (map[string]any, string) {
 		if !ok {
 			return nil, fmt.Sprintf("line %d %s, which the converter doesn't read here", s.Line, does(s))
 		}
-		if s.Name == "run_list" {
+		// run_list sets env_run_lists' _default, and env_run_lists, which
+		// must have one, sets run_list, whichever comes last winning.
+		erl, _ := m["env_run_lists"].(map[string]any)
+		switch {
+		case s.Name == "run_list" && len(vals) == 0:
+			// Without arguments, it only reads the list.
+		case s.Name == "run_list":
 			m[s.Name] = append([]any{}, vals...)
-		} else {
+			if erl != nil {
+				erl["_default"] = m[s.Name]
+			}
+		case s.Name == "env_run_lists":
+			erl, _ = vals[0].(map[string]any)
+			if erl["_default"] == nil {
+				return nil, fmt.Sprintf("line %d gives env_run_lists no _default, which Chef refuses", s.Line)
+			}
+			m[s.Name], m["run_list"] = erl, erl["_default"]
+		default:
 			m[s.Name] = vals[0]
 		}
 	}
@@ -756,7 +790,9 @@ func lit(v ruby.Value) (any, bool) {
 	case ruby.String:
 		return v.Str, v.Parts == nil
 	case ruby.Symbol:
-		return sym(v.Str), true
+		// Chef keeps a role or environment as JSON, which holds a
+		// symbol as text.
+		return v.Str, true
 	case ruby.Int:
 		return v.Int, true
 	case ruby.Bool:

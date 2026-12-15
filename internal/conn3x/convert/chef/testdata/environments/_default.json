@@ -1,0 +1,5 @@
+{
+  "name": "_default",
+  "description": "As knife download writes it; Chef never loads it.",
+  "default_attributes": {"c3x": {"plain": "_default file"}}
+}

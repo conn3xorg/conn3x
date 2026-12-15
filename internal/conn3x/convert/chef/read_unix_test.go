@@ -300,6 +300,52 @@ func TestKeyFileLinks(t *testing.T) {
 	}
 }
 
+// A role or environment is read only from the repo, as a regular file.
+func TestRepoDocFiles(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "x.json")
+	if err := os.WriteFile(outside, []byte(`{"run_list": ["recipe[s]"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, file, env string
+		mk              func(path string) error
+		want            string
+	}{
+		{"role link out", "roles/r.json", "", func(p string) error { return os.Symlink(outside, p) }, "path escapes from parent"},
+		{"role FIFO", "roles/r.rb", "", func(p string) error { return syscall.Mkfifo(p, 0o644) }, "roles/r.rb isn't a regular file"},
+		{"environment link out", "environments/e.json", "e", func(p string) error { return os.Symlink(outside, p) }, "path escapes from parent"},
+		{"environment FIFO", "environments/e.json", "e", func(p string) error { return syscall.Mkfifo(p, 0o644) }, "environments/e.json isn't a regular file"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, _ := chefRepoOf(t, "", nil, nil)
+			p := filepath.Join(dir, c.file)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.mk(p); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				list := "role[r]"
+				if c.env != "" {
+					list = "recipe[s]"
+				}
+				_, err := ConvertRepo(dir, list, "", c.env, nil)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("want an error with %q, got %v", c.want, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("blocked reading the repo")
+			}
+		})
+	}
+}
+
 // A node's JSON is someone else's data too: it's read only from the nodes
 // directory, as a regular file, and no larger than maxNode.
 func TestNodeFiles(t *testing.T) {

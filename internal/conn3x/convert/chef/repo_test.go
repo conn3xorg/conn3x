@@ -60,13 +60,13 @@ func TestRepoMatchesCinc(t *testing.T) {
 		byName[n.name] = n
 	}
 	rec := repoRecord(t)
-	if len(rec) != 13 {
-		t.Fatalf("want 13 cases, got %d", len(rec))
+	if len(rec) != 20 {
+		t.Fatalf("want 20 cases, got %d", len(rec))
 	}
 	for name, want := range rec {
 		t.Run(name, func(t *testing.T) {
 			key, env, _ := strings.Cut(name, "@")
-			n := &node{list: []string{key}, env: "_default"}
+			n := &node{list: strings.Split(key, ","), env: "_default"}
 			if m := byName[key]; m != nil {
 				cp := *m
 				n = &cp
@@ -85,6 +85,12 @@ func TestRepoMatchesCinc(t *testing.T) {
 			case name == "role[cyc1]":
 				// Cinc skips the role it has expanded; the converter refuses.
 				if !want.OK || !strings.Contains(why, "cyc1 > cyc2 > cyc1") {
+					t.Errorf("Cinc ok %v, converter %q", want.OK, why)
+				}
+				return
+			case name == "role[norl]":
+				// Chef refuses the role; the converter leaves it for review.
+				if want.OK || !strings.Contains(why, "gives env_run_lists no _default") {
 					t.Errorf("Cinc ok %v, converter %q", want.OK, why)
 				}
 				return
@@ -314,6 +320,10 @@ func TestRepoReview(t *testing.T) {
 			nodes: two(`, "normal": {"s": {"v": "/a"}}`, ""), want: "has a name that differs by node"},
 		{name: "differs in a template", recipe: "template '/v' do\n  source 't.erb'\nend\n", files: map[string]string{"cookbooks/s/templates/t.erb": "<%= node['s']['v'] %>\n"},
 			nodes: two(`, "normal": {"s": {"v": "x"}}`, ""), want: "reads node['s']['v'], which differs by node"},
+		{name: "branches on one line", recipe: "case node['s']['v']; when 'x'; file '/x' do; content 'a'; end; else; file '/x' do; content 'a'; mode '0600'; end; end\n",
+			nodes: two(`, "normal": {"s": {"v": "x"}}`, ""), want: "compiles to other resources on node b than on node a"},
+		{name: "branches on one line, one with a block", recipe: "case node['s']['v']; when 'x'; file '/x' do mode '0644' end; else; file '/x'; end\n",
+			nodes: two(`, "normal": {"s": {"v": "x"}}`, ""), want: "compiles to other resources on node b than on node a"},
 		{name: "differs in a branch", recipe: "case node['s']['v']\nwhen 'x'\n  file '/x'\nend\nfile '/y'\n",
 			nodes: two(`, "normal": {"s": {"v": "x"}}`, ""), want: "compiles to other resources on node b than on node a"},
 		{name: "Ohai a node lacks", recipe: "file '/v' do\n  content node['fqdn']\nend\n",
@@ -380,5 +390,37 @@ func TestRepoOhai(t *testing.T) {
 	}
 	if !note {
 		t.Errorf("no Ohai note in %+v", res.Notes)
+	}
+}
+
+// One template rendered for two circuits whose nodes take other branches
+// in it becomes two .tftpl files, each circuit reading its own.
+func TestRepoTemplatesShared(t *testing.T) {
+	dir, nodes := chefRepoOf(t, "template '/t' do\n  source 't.erb'\nend\n", map[string]string{
+		"cookbooks/s/templates/t.erb":    "<% if node['s']['flag'] == 'yes' %>A<% else %>B<% end %>\n",
+		"cookbooks/s/recipes/other.rb":   "",
+		"cookbooks/s/attributes/flag.rb": "default['s']['flag'] = 'no'\n",
+	}, map[string]string{
+		"a": `{"name": "a", "run_list": ["recipe[s]"], "normal": {"s": {"flag": "yes"}}}`,
+		"b": `{"name": "b", "run_list": ["recipe[s]", "recipe[s::other]"]}`,
+	})
+	res, err := ConvertRepo(dir, "", nodes, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := string(res.Files["templates/s/t.tftpl"]), string(res.Files["templates/s/t_2.tftpl"])
+	hcl := string(res.HCL)
+	if a != "A\n" || b != "B\n" || !strings.Contains(hcl, `templates/s/t.tftpl"`) || !strings.Contains(hcl, `templates/s/t_2.tftpl"`) {
+		t.Errorf("%q %q\n%s", a, b, hcl)
+	}
+}
+
+// All the nodes' JSON together is bounded too.
+func TestRepoNodesCap(t *testing.T) {
+	_, nodes := chefRepoOf(t, "", nil, map[string]string{"a": `{"name": "a"}`, "b": `{"name": "b"}`})
+	defer func(n int) { maxNodes = n }(maxNodes)
+	maxNodes = 20
+	if _, err := readNodes(nodes); err == nil || !strings.Contains(err.Error(), "the nodes in "+nodes+" are more than") {
+		t.Errorf("%v", err)
 	}
 }
