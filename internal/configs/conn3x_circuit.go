@@ -375,10 +375,11 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 	flushes := map[string]hcl.Range{}
 	reported := map[string]bool{} // handlers whose errors are already in diags
 	probes := map[string]hcl.Range{}
+	probeReads := map[string][]probeRead{} // probe name => reads at flushes above it
 	diags = append(diags, exclusiveKeyClash(content.Blocks.OfType("step"))...)
 	for _, step := range content.Blocks {
 		if step.Type == "flush" {
-			rs, next, fDiags := lowerFlush(name, step, flushes, content.Blocks.OfType("handler"), pending, reported, hosts, sshAttrs, sshRange, chain, perHost)
+			rs, next, fDiags := lowerFlush(name, step, flushes, content.Blocks.OfType("handler"), pending, reported, probeReads, hosts, sshAttrs, sshRange, chain, perHost)
 			diags = append(diags, fDiags...)
 			resources = append(resources, rs...)
 			flushed = append(flushed, rs...)
@@ -406,6 +407,7 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 				continue
 			}
 			probes[pName] = step.DefRange
+			diags = append(diags, probeBelowFlush(pName, probeReads[pName])...)
 			r, probeDiags := lowerProbe(name, step, hosts, sshAttrs, sshRange, append(slices.Clip(earlier), flushed...), perHost)
 			diags = append(diags, probeDiags...)
 			if r != nil {

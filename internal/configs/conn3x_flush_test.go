@@ -229,3 +229,68 @@ func TestProbeAfterFlush(t *testing.T) {
 		t.Errorf("the step after the probe depends on %s", got)
 	}
 }
+
+// probeFlushCircuit declares a probe "up" below the flush and a probe
+// "before" above it.
+func probeFlushCircuit(handlerCmd, when string) string {
+	src := strings.Replace(flushCircuit, `flush "ready" {}`, `probe "before" {
+    command = "true"
+  }
+  flush "ready" {`+when+`}
+  probe "up" {
+    command = "systemctl is-active nginx"
+  }`, 1)
+	return strings.Replace(src, `command = "nginx -t"`, `command = "`+handlerCmd+`"`, 1)
+}
+
+// A handler a flush runs can't read a probe below that flush: the probe
+// waits for the flush's handler actions, which OpenTofu reports as an
+// opaque cycle at plan (#2104).
+func TestFlushHandlerReadsProbeBelow(t *testing.T) {
+	src := probeFlushCircuit(`echo ${data.conn3x_command.web__up[each.key].stdout} ${data.conn3x_command.web__up[each.key].exit_code}`, "")
+	_, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": src})
+	var errs hcl.Diagnostics
+	for _, d := range diags {
+		if d.Severity == hcl.DiagError {
+			errs = append(errs, d)
+		}
+	}
+	if len(errs) != 1 {
+		t.Fatalf("%d errors, want 1: %v", len(errs), diags.Error())
+	}
+	d := errs[0]
+	want := `Handler "check" runs at flush "ready" and reads probe "up", which is declared below that flush and waits for it. Move the probe above the flush, or read it in a step after the flush.`
+	if d.Summary != "Handler reads a probe below its flush" || d.Detail != want {
+		t.Errorf("got %q: %q", d.Summary, d.Detail)
+	}
+	if d.Subject == nil || !strings.HasPrefix(string(d.Subject.SliceBytes([]byte(src))), "data.conn3x_command.web__up") {
+		t.Errorf("subject %v", d.Subject)
+	}
+}
+
+// A handler a flush runs may read a probe above the flush.
+func TestFlushHandlerReadsProbeAbove(t *testing.T) {
+	src := probeFlushCircuit(`echo ${data.conn3x_command.web__before[each.key].stdout}`, "")
+	if _, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": src}); diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+}
+
+// A flush's when can't read a probe below it either.
+func TestFlushWhenReadsProbeBelow(t *testing.T) {
+	src := probeFlushCircuit("nginx -t", "\n    when = data.conn3x_command.web__up[\"web1\"].exit_code == 0\n  ")
+	_, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": src})
+	var errs hcl.Diagnostics
+	for _, d := range diags {
+		if d.Severity == hcl.DiagError {
+			errs = append(errs, d)
+		}
+	}
+	if len(errs) != 1 {
+		t.Fatalf("%d errors, want 1: %v", len(errs), diags.Error())
+	}
+	want := `The when of flush "ready" reads probe "up", which is declared below that flush and waits for it. Move the probe above the flush.`
+	if d := errs[0]; d.Summary != "Flush reads a probe below it" || d.Detail != want {
+		t.Errorf("got %q: %q", d.Summary, d.Detail)
+	}
+}

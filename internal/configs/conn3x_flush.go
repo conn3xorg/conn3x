@@ -6,6 +6,7 @@ package configs
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -43,6 +44,54 @@ type pendingNotify struct {
 	// skip are the whens of flushes that passed it over: where one is
 	// true, that flush ran the handler for it.
 	skip []hclsyntax.Expression
+}
+
+// probeRead is a reference, in a handler a flush ran or in the flush's
+// when, to a probe not declared yet. A probe below a flush waits for the
+// flush's handler actions, so such a read is a cycle (#2104).
+type probeRead struct {
+	flush, handler string // handler is "" for the flush's when
+	rng            hcl.Range
+}
+
+// noteProbeReads adds to reads each probe of the circuit that node
+// references, once per probe, keyed by probe name.
+func noteProbeReads(circuit string, node hclsyntax.Node, flush, handler string, reads map[string][]probeRead) {
+	seen := map[string]bool{}
+	_ = hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
+		e, ok := n.(*hclsyntax.ScopeTraversalExpr)
+		if !ok || len(e.Traversal) < 3 || e.Traversal.RootName() != "data" {
+			return nil
+		}
+		typ, ok1 := e.Traversal[1].(hcl.TraverseAttr)
+		name, ok2 := e.Traversal[2].(hcl.TraverseAttr)
+		probe, isProbe := strings.CutPrefix(name.Name, circuit+"__")
+		if !ok1 || !ok2 || typ.Name != "conn3x_command" || !isProbe || seen[probe] {
+			return nil
+		}
+		seen[probe] = true
+		reads[probe] = append(reads[probe], probeRead{flush: flush, handler: handler, rng: e.SrcRange})
+		return nil
+	})
+}
+
+// probeBelowFlush reports the reads of probe pName made above it.
+func probeBelowFlush(pName string, reads []probeRead) hcl.Diagnostics {
+	var diags hcl.Diagnostics
+	for _, r := range reads {
+		d := &hcl.Diagnostic{
+			Severity: hcl.DiagError,
+			Summary:  "Handler reads a probe below its flush",
+			Detail:   fmt.Sprintf("Handler %q runs at flush %q and reads probe %q, which is declared below that flush and waits for it. Move the probe above the flush, or read it in a step after the flush.", r.handler, r.flush, pName),
+			Subject:  r.rng.Ptr(),
+		}
+		if r.handler == "" {
+			d.Summary = "Flush reads a probe below it"
+			d.Detail = fmt.Sprintf("The when of flush %q reads probe %q, which is declared below that flush and waits for it. Move the probe above the flush.", r.flush, pName)
+		}
+		diags = append(diags, d)
+	}
+	return diags
 }
 
 var flushSchema = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "when"}}}
@@ -87,8 +136,9 @@ func notifyTriggers(pending []pendingNotify, rng hcl.Range) *hclsyntax.ObjectCon
 // lowerFlush lowers a flush: a run of each handler with notifiers pending,
 // in the order the handlers are written, each waiting for the one before
 // and the steps above. It returns those runs and what the step after the
-// flush waits for. It clears pending, or with when marks it passed over.
-func lowerFlush(circuit string, flush *hcl.Block, seen map[string]hcl.Range, handlers hcl.Blocks, pending map[string][]pendingNotify, reported map[string]bool, hosts hcl.Expression, sshAttrs hclsyntax.Attributes, sshRange hcl.Range, chain []*Resource, perHost bool) ([]*Resource, []*Resource, hcl.Diagnostics) {
+// flush waits for. It clears pending, or with when marks it passed over,
+// and notes in reads the probes its handlers and when reference.
+func lowerFlush(circuit string, flush *hcl.Block, seen map[string]hcl.Range, handlers hcl.Blocks, pending map[string][]pendingNotify, reported map[string]bool, reads map[string][]probeRead, hosts hcl.Expression, sshAttrs hclsyntax.Attributes, sshRange hcl.Range, chain []*Resource, perHost bool) ([]*Resource, []*Resource, hcl.Diagnostics) {
 	var diags hcl.Diagnostics
 	fName := flush.Labels[0]
 	if !validCircuitName(fName) {
@@ -122,6 +172,7 @@ func lowerFlush(circuit string, flush *hcl.Block, seen map[string]hcl.Range, han
 			return nil, chain, append(diags, whenDiags...)
 		}
 		forEach = &whenFilter{instances: hosts, cond: when.Expr}
+		noteProbeReads(circuit, when.Expr, fName, "", reads)
 	}
 
 	var runs []*Resource
@@ -134,6 +185,9 @@ func lowerFlush(circuit string, flush *hcl.Block, seen map[string]hcl.Range, han
 			continue
 		}
 		ran[hName] = true
+		if hb, ok := h.Body.(*hclsyntax.Body); ok {
+			noteProbeReads(circuit, hb, fName, hName, reads)
+		}
 		r, hDiags := lowerHandler(circuit, h, forEach, sshAttrs, sshRange, pending[hName], fName, next, perHost)
 		if !reported[hName] {
 			diags = append(diags, hDiags...)
