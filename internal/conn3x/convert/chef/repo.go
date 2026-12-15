@@ -760,9 +760,12 @@ func (c *conv) bag(v ruby.Value) (any, string) {
 	if why != "" {
 		return nil, at + why
 	}
-	// chef-zero gives the raw_data of an item written as the object.
-	if rd, ok := m["raw_data"].(map[string]any); ok && m["json_class"] == "Chef::DataBagItem" {
-		m = rd
+	// chef-zero gives the raw_data of an item written as the object,
+	// whatever it holds, if it's neither null nor false.
+	if rd := m["raw_data"]; m["json_class"] == "Chef::DataBagItem" && rd != nil && rd != false {
+		if m, _ = rd.(map[string]any); m == nil {
+			return nil, at + "has a raw_data that isn't an object, which Chef doesn't read as an item"
+		}
 	}
 	if m["id"] == nil {
 		m["id"] = n[1]
@@ -776,7 +779,9 @@ func (c *conv) bag(v ruby.Value) (any, string) {
 	// and reviewing it costs less than writing ciphertext.
 	for k, x := range m {
 		s, _ := x.(string)
-		if b, err := base64.StdEncoding.DecodeString(s); k != "id" && err == nil && len(b) > 0 && len(b)%16 == 0 {
+		// A hex digest decodes so too; Chef's base64 never is all hex.
+		hex := strings.Trim(s, "0123456789abcdef") == ""
+		if b, err := base64.StdEncoding.DecodeString(s); k != "id" && !hex && err == nil && len(b) > 0 && len(b)%16 == 0 {
 			return nil, at + "has a value that looks like ciphertext; the converter decrypts nothing"
 		}
 	}

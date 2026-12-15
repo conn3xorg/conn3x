@@ -351,8 +351,12 @@ func TestRepoReview(t *testing.T) {
 		{name: "format 0 encrypted item through an attribute", recipe: fileV,
 			files: map[string]string{"data_bags/b/i.json": v0, "cookbooks/s/attributes/default.rb": "default['s']['v'] = data_bag_item('b', 'i')['host']\n"},
 			nodes: two("", ""), want: "looks like ciphertext"},
-		{name: "bag name case", recipe: "file '/v' do\n  content data_bag_item('B', 'I')['u']\nend\n", files: bag(`{"u": "x"}`),
+		{name: "bag name case", recipe: "file '/v' do\n  content data_bag_item('B', 'i')['u']\nend\n", files: bag(`{"u": "x"}`),
 			runList: "recipe[s]", want: "isn't in data_bags/"},
+		{name: "item name case", recipe: "file '/v' do\n  content data_bag_item('b', 'I')['u']\nend\n", files: bag(`{"u": "x"}`),
+			runList: "recipe[s]", want: "isn't in data_bags/"},
+		{name: "wrapped item, raw_data not an object", recipe: bagV("['raw_data']"),
+			files: bag(`{"json_class": "Chef::DataBagItem", "raw_data": "x"}`), runList: "recipe[s]", want: "has a raw_data that isn't an object"},
 		{name: "bag secret key", recipe: bagV("['password']"), files: bag(`{"password": "hunter2"}`), runList: "recipe[s]", want: "looks like it holds a secret"},
 		{name: "bag secret value", recipe: bagV("['url']"), files: bag(`{"url": "postgres://u:hunter2@h/db"}`), runList: "recipe[s]", want: "looks like it holds a secret"},
 		{name: "bag secret below", recipe: bagV("['db']"), files: bag(`{"db": {"host": "h", "password": "hunter2"}}`), runList: "recipe[s]", want: "looks like it holds a secret"},
@@ -547,6 +551,29 @@ func TestBagHostData(t *testing.T) {
 		if got := string(res.Files["attributes/hosts/"+host+".yaml"]); got != "\"s\":\n  \"v\": \""+want+"\"\n" {
 			t.Errorf("%s: %q", host, got)
 		}
+	}
+}
+
+// A hex digest isn't ciphertext, and an item with a raw_data key but no
+// json_class is a plain item, not a wrapped one.
+func TestBagPlainValues(t *testing.T) {
+	sum := strings.Repeat("e3b0c442", 8)
+	for name, tc := range map[string]struct{ item, keys, want string }{
+		"sha256":                  {`{"url": "http://x/y", "checksum": "` + sum + `"}`, "['url']", "http://x/y"},
+		"sha512":                  {`{"url": "http://x/y", "checksum": "` + sum + sum + `"}`, "['checksum']", sum + sum},
+		"raw_data, no json_class": {`{"u": "x", "raw_data": {"u": "y"}}`, "['u']", "x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, _ := chefRepoOf(t, "file '/v' do\n  content data_bag_item('b', 'i')"+tc.keys+"\nend\n",
+				map[string]string{"data_bags/b/i.json": tc.item}, nil)
+			res, err := ConvertRepo(dir, "recipe[s]", "", "", nil)
+			if err != nil || len(res.Review) > 0 {
+				t.Fatalf("%v, review %+v", err, res.Review)
+			}
+			if !strings.Contains(string(res.HCL), "content = \""+tc.want+"\"") {
+				t.Errorf("want content %q in\n%s", tc.want, res.HCL)
+			}
+		})
 	}
 }
 
