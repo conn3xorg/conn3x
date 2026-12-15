@@ -38,3 +38,17 @@ class Conn3xAttrs < Chef::Handler
     }))
   end
 end
+
+# Conn3xRun writes, as JSON to the file CONN3X_CINC_RUN names, the run's
+# environment, its expanded roles and recipes, the node's merged c3x
+# attributes, and the path and content of each file resource, in the
+# order they converged.
+class Conn3xRun < Chef::Handler
+  def report
+    files = run_status.all_resources.select { |r| r.declared_type == :file }.map { |r| [r.path, r.content] }
+    File.write(ENV.fetch('CONN3X_CINC_RUN'), JSON.generate({
+      'environment' => node.chef_environment, 'roles' => node['roles'], 'recipes' => node['recipes'],
+      'c3x' => node['c3x'].to_hash, 'files' => files
+    }))
+  end
+end

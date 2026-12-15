@@ -1,0 +1,5 @@
+{
+  "name": "envs",
+  "run_list": ["recipe[repo::a]"],
+  "env_run_lists": {"prod": ["recipe[repo::b]", "recipe[repo::a]"], "staging": []}
+}

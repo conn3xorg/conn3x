@@ -1,0 +1,4 @@
+{
+  "name": "pinned",
+  "cookbook_versions": {"repo": "= 9.9.9"}
+}

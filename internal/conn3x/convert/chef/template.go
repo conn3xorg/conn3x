@@ -138,7 +138,16 @@ func (t *erbTmpl) value(code string, live bool) (any, string, string) {
 		if !live {
 			return nil, "", ""
 		}
-		x, why := t.c.read(ruby.Value{Kind: ruby.NodeRead, Path: path})
+		r := ruby.Value{Kind: ruby.NodeRead, Path: path}
+		x, why := t.c.read(r)
+		for _, p := range t.c.peers {
+			// The .tftpl is the same on every host.
+			if y, w := p.read(r); why == "" {
+				if why = w; w == "" && !reflect.DeepEqual(x, y) {
+					why = "reads " + nodePath(keysOf(path)) + ", which differs by node"
+				}
+			}
+		}
 		// read names a recipe's line; erb adds the template's.
 		return x, "", strings.Replace(why, " at line 0,", ",", 1)
 	case m[1][0] != '@':

@@ -109,7 +109,8 @@ var (
 var rootRecipes = []string{"recipe.rb", "recipe.yml", "recipe.yaml", "recipe.json"}
 
 type book struct {
-	name, dir string
+	name, dir, version string
+	max                int64 // the largest file read, maxFile when 0
 	// root is the cookbook's directory, which every file read is in: a
 	// cookbook is someone else's code, and a link out of it could lead the
 	// converter to read, and quote in a reason, anything on the machine.
@@ -143,14 +144,27 @@ type conv struct {
 	facts     string
 	factsUsed bool
 	tmpls     map[string]string // the .tftpl files written, by path
+	// For a node of a chef-repo: base are the levels its roles,
+	// environment and normal attributes set before any cookbook, auto its
+	// automatic attributes, plat the platform facts every node of the
+	// circuit shares, autoUsed whether the run read any, peers the other
+	// nodes' runs, and vary each attribute a step reads from host data, by
+	// its placeholder: the expression, and the read as a reason shows it.
+	base     [9]map[string]any
+	auto     map[string]any
+	plat     map[string]string
+	autoUsed bool
+	peers    []*conv
+	vary     map[string][2]string
 }
 
 // item is a statement of the run: when is the HCL its platform branches
 // give it, and why is why it stays for review before it's converted.
 type item struct {
 	rel       string
-	s         ruby.Stmt
+	s, raw    ruby.Stmt // raw is s before its reads were settled
 	when, why string
+	vary      []string // the placeholders of the reads it takes from host data
 }
 
 // Convert converts recipe, as COOKBOOK or COOKBOOK::RECIPE, from the
@@ -166,13 +180,8 @@ func Convert(dir, recipe string, path []string) (convert.Result, error) {
 
 // convertRun is Convert, with the run as the converter read it.
 func convertRun(dir, recipe string, path []string) (*conv, error) {
-	c := &conv{path: path, books: map[string]*book{}, seen: map[string]bool{}, used: map[string]int{},
-		res: convert.Result{Unit: "resource", NotesOnce: true}}
-	defer func() {
-		for _, b := range c.books {
-			b.root.Close()
-		}
-	}()
+	c := newConv(path)
+	defer c.close()
 	r, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
@@ -215,9 +224,81 @@ func convertRun(dir, recipe string, path []string) (*conv, error) {
 		body.AppendNewline()
 	}
 	c.facts = name + "_facts"
+	if err := c.compile([]*book{root}, []string{root.name + "::" + m[2]}); err != nil {
+		return nil, err
+	}
+	cf, df := c.circuit(name, ident("var."+name+"_hosts"))
+	c.res.HCL = hclwrite.Format(append(append(f.Bytes(), df...), cf...))
+	return c, nil
+}
+
+func newConv(path []string) *conv {
+	return &conv{path: path, books: map[string]*book{}, seen: map[string]bool{}, used: map[string]int{},
+		res: convert.Result{Unit: "resource", NotesOnce: true}}
+}
+
+func (c *conv) close() {
+	for _, b := range c.books {
+		b.root.Close()
+	}
+}
+
+// compile reads the run of recipes, each COOKBOOK::RECIPE, from the
+// cookbooks roots, in run-list order, and those they depend on, into
+// c.items, as Chef compiles it.
+func (c *conv) compile(roots []*book, recipes []string) error {
+	if err := c.closure(roots...); err != nil {
+		return err
+	}
+	// Ruby Chef loads before any recipe could change what every recipe
+	// does, so none converts.
+	if len(c.res.Review) > 0 {
+		return nil
+	}
+	// Again until a pass finds no normal-level set the passes before it
+	// didn't, which a read before one must know of: knowing one can
+	// leave a case unsettled, whose branches hold more.
+	normals := map[string]unsettled{}
+	for n := 0; n == 0 || c.attr.found; n++ {
+		if n == maxPasses {
+			// Each pass found more: the run is too tangled to say.
+			cb, r, _ := strings.Cut(recipes[0], "::")
+			why := fmt.Sprintf("sets normal attributes that decide, through more than %d cases in turn, which other normal attributes the run sets, and the converter stops there rather than guess what every run after the first reads", maxPasses-1)
+			c.fileIssue(cb, cb+"/recipes/"+r+".rb", why)
+			c.items, c.whole = nil, nil
+			break
+		}
+		c.attr = pass(normals)
+		c.attr.auto = c.auto
+		for i, m := range c.base {
+			if m != nil {
+				c.attr.lv[i] = copyOf(m).(map[string]any)
+			}
+		}
+		c.seen, c.items, c.whole = map[string]bool{}, nil, nil
+		done := map[string]bool{}
+		// Cinc loaded run-list cookbooks' attributes in run-list order.
+		for _, b := range roots {
+			if err := c.attributes(b, done); err != nil {
+				return err
+			}
+		}
+		for _, r := range recipes {
+			cb, name, _ := strings.Cut(r, "::")
+			if err := c.recipe(cb, name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// circuit writes the circuit name, on hosts, for c's run, and the
+// conn3x_host data source its whens read, if any, apart.
+func (c *conv) circuit(name string, hosts hclwrite.Tokens) (circuit, data []byte) {
 	cf := hclwrite.NewEmptyFile()
 	cb := cf.Body().AppendNewBlock("circuit", []string{name}).Body()
-	cb.SetAttributeRaw("hosts", ident("var."+name+"_hosts"))
+	cb.SetAttributeRaw("hosts", hosts)
 	cb.AppendNewline()
 	ssh := cb.AppendNewBlock("ssh", nil).Body()
 	ssh.SetAttributeRaw("user", ident("var.ssh_user"))
@@ -225,39 +306,9 @@ func convertRun(dir, recipe string, path []string) (*conv, error) {
 	// chef-client runs as root.
 	ssh.SetAttributeValue("become", cty.True)
 	c.body = cb
-	if err := c.closure(root); err != nil {
-		return nil, err
-	}
 	for _, h := range c.heads {
 		cb.AppendNewline()
 		convert.Comment(cb, h)
-	}
-	// Ruby Chef loads before any recipe could change what every recipe
-	// does, so none converts.
-	if len(c.res.Review) == 0 {
-		// Again until a pass finds no normal-level set the passes before it
-		// didn't, which a read before one must know of: knowing one can
-		// leave a case unsettled, whose branches hold more.
-		normals := map[string]unsettled{}
-		for n := 0; n == 0 || c.attr.found; n++ {
-			if n == maxPasses {
-				// Each pass found more: the run is too tangled to say.
-				why := fmt.Sprintf("sets normal attributes that decide, through more than %d cases in turn, which other normal attributes the run sets, and the converter stops there rather than guess what every run after the first reads", maxPasses-1)
-				c.fileIssue(root.name, root.name+"/recipes/"+m[2]+".rb", why)
-				cb.AppendNewline()
-				convert.Comment(cb, c.heads[len(c.heads)-1])
-				c.items, c.whole = nil, nil
-				break
-			}
-			c.attr = pass(normals)
-			c.seen, c.items, c.whole = map[string]bool{}, nil, nil
-			if err := c.attributes(root, map[string]bool{}); err != nil {
-				return nil, err
-			}
-			if err := c.recipe(root.name, m[2]); err != nil {
-				return nil, err
-			}
-		}
 	}
 	// Ruby in a recipe runs as Chef compiles the run, and can add, drop or
 	// change resources in any recipe of it, so with one recipe left for
@@ -270,11 +321,13 @@ func convertRun(dir, recipe string, path []string) (*conv, error) {
 	if len(c.whole) == 0 {
 		c.run()
 	}
+	df := hclwrite.NewEmptyFile()
 	if c.factsUsed {
+		body := df.Body()
 		convert.Comment(body, "Each host's facts, for the steps Chef runs on some platforms only. Ohai's platform and")
 		convert.Comment(body, "platform_family are read from os_id, for Debian and Rocky Linux; another fails the plan.")
 		db := body.AppendNewBlock("data", []string{"conn3x_host", c.facts}).Body()
-		db.SetAttributeRaw("for_each", ident("var."+name+"_hosts"))
+		db.SetAttributeRaw("for_each", hosts)
 		db.AppendNewline()
 		dssh := db.AppendNewBlock("ssh", nil).Body()
 		dssh.SetAttributeRaw("host", ident("each.value"))
@@ -282,8 +335,7 @@ func convertRun(dir, recipe string, path []string) (*conv, error) {
 		dssh.SetAttributeRaw("private_key_file", ident("var.ssh_private_key_file"))
 		body.AppendNewline()
 	}
-	c.res.HCL = hclwrite.Format(append(f.Bytes(), cf.Bytes()...))
-	return c, nil
+	return cf.Bytes(), df.Bytes()
 }
 
 // load reads the cookbook in r, opened from dir, whose name must be want
@@ -352,6 +404,10 @@ func metaWhy(f ruby.File, b *book) string {
 				return fmt.Sprintf("line %d gives depends something other than a cookbook name and a version", s.Line)
 			}
 			b.deps = append(b.deps, s.Args[0].Str)
+		case "version":
+			if len(s.Args) == 1 {
+				b.version = s.Args[0].Str
+			}
 		}
 	}
 	return ""
@@ -362,10 +418,11 @@ func plain(v ruby.Value) bool { return v.Kind == ruby.String && v.Parts == nil }
 
 // closure loads every cookbook root depends on, as Chef does for the run,
 // and checks the Ruby Chef loads from each before any recipe.
-func (c *conv) closure(root *book) error {
+func (c *conv) closure(queue ...*book) error {
 	delete(c.books, "")
-	c.books[root.name] = root
-	queue := []*book{root}
+	for _, b := range queue {
+		c.books[b.name] = b
+	}
 	for len(queue) > 0 {
 		b := queue[0]
 		queue = queue[1:]
@@ -1123,12 +1180,16 @@ func (c *conv) readFile(b *book, rel string) (string, error) {
 	} else if !st.Mode().IsRegular() {
 		return "", fmt.Errorf("%s isn't a regular file, which the converter doesn't read", path)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	limit := int64(maxFile)
+	if b.max > 0 {
+		limit = b.max
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return "", err
 	}
-	if len(data) > maxFile {
-		return "", fmt.Errorf("%s is larger than %d MiB, which the converter doesn't read", path, maxFile>>20)
+	if int64(len(data)) > limit {
+		return "", fmt.Errorf("%s is larger than %d MiB, which the converter doesn't read", path, limit>>20)
 	}
 	return string(data), nil
 }

@@ -1,0 +1,854 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package chef
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
+	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/chef/ruby"
+)
+
+// What Cinc 19.4.46 did with the chef-repo in testdata, its roles/,
+// environments/ and nodes/, in testdata/repo.cinc.json, is behind how a
+// run list expands here:
+//
+//   - Roles expand in run-list order, depth first. A role already
+//     expanded, as when a second role nests it, adds nothing, and a recipe
+//     already listed stays where it first was; recipe[x] is x::default.
+//   - A role's env_run_lists entry for the environment, even an empty
+//     one, replaces its run_list.
+//   - A role's attributes merge in after the roles it nests, so the outer
+//     role's win, and arrays become their union.
+//   - -E wins over the node's chef_environment.
+//   - A missing role, recipe, cookbook or environment fails the run, and
+//     so does a cookbook_versions pin the tree doesn't meet. A role cycle
+//     doesn't: Chef skips the role already expanded. The converter
+//     refuses one all the same.
+
+// maxNode and maxNodes bound one node's JSON and all of them together.
+const maxNode, maxNodes = 16 << 20, 256 << 20
+
+var (
+	runItem  = regexp.MustCompile(`^(?:recipe\[(.+)\]|role\[([A-Za-z0-9_-]+)\]|([^\[\]]+))$`)
+	chefName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	// hostName is a node name host data can name a file by, as hostdata
+	// takes {host}, and not a dot file.
+	hostName = regexp.MustCompile(`^[A-Za-z0-9_@-][A-Za-z0-9_.@-]{0,249}$`)
+	dnsName  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+	// phPrefix starts each placeholder for a read from host data; random,
+	// so no text in a cookbook can be taken for one.
+	phPrefix = "C3XATTR" + rand.Text() + "P"
+)
+
+// hostdataDir is the host data directory beside the circuit.
+const hostdataDir = "attributes"
+
+// node is one node of -nodes, or the run list of -run-list, unnamed.
+type node struct {
+	name, rel, env, addr, why string
+	list                      []string
+	normal, auto              map[string]any
+}
+
+// expansion is a run list as Chef expands it: its recipes, as COOKBOOK::RECIPE,
+// and its roles' attributes.
+type expansion struct {
+	recipes   []string
+	def, over map[string]any
+}
+
+type chefRepo struct {
+	dir  *book // to read roles/ and environments/ from
+	docs map[string]doc
+}
+
+type doc struct {
+	m   map[string]any
+	why string
+}
+
+// ConvertRepo converts the chef-repo dir: with nodes "", the run list
+// runList, comma-separated, into one circuit whose hosts are a variable;
+// otherwise each node in the directory nodes, as knife node show -l -F
+// json prints it, into one circuit for each distinct list of recipes the
+// nodes' run lists expand to. env, when set, wins over a node's
+// chef_environment, as chef-client's -E does. Cookbooks are found in path,
+// or dir/cookbooks without it.
+func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result, error) {
+	res := convert.Result{Unit: "resource", NotesOnce: true}
+	if len(path) == 0 {
+		path = []string{filepath.Join(dir, "cookbooks")}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return res, err
+	}
+	defer root.Close()
+	r := &chefRepo{dir: &book{dir: dir, root: root}, docs: map[string]doc{}}
+	var heads []string
+	add := func(review bool, i convert.Issue) {
+		if review {
+			res.Review = append(res.Review, i)
+		} else {
+			res.Notes = append(res.Notes, i)
+		}
+		heads = append(heads, fmt.Sprintf("TODO(convert): %s (%s) %s.", i.Task, i.File, i.Reason))
+	}
+	ns := []*node{{list: strings.Split(runList, ","), env: "_default", rel: "-run-list"}}
+	if nodes != "" {
+		if ns, err = readNodes(nodes); err != nil {
+			return res, err
+		}
+	}
+	type group struct {
+		recipes []string
+		nodes   []*node
+		runs    []*expansion
+	}
+	var groups []*group
+	byList := map[string]*group{}
+	for _, n := range ns {
+		if env != "" {
+			n.env = env
+		}
+		x, why, err := r.expand(n.list, n.env)
+		if err != nil && n.name != "" {
+			err = fmt.Errorf("node %s: %w", n.name, err)
+		}
+		task := "node " + n.name
+		if nodes == "" {
+			task = "run list " + runList
+		}
+		switch {
+		case err != nil:
+			return res, err
+		case n.why == "" && why != "":
+			n.why = why
+		case n.why == "" && len(x.recipes) == 0:
+			add(false, convert.Issue{Task: task, File: n.rel, Reason: "converges no recipe, so it's in no circuit"})
+			continue
+		}
+		if n.why != "" {
+			add(true, convert.Issue{Task: task, File: n.rel, Reason: n.why})
+			continue
+		}
+		key := strings.Join(x.recipes, " ")
+		g := byList[key]
+		if g == nil {
+			g = &group{recipes: x.recipes}
+			byList[key] = g
+			groups = append(groups, g)
+		}
+		g.nodes, g.runs = append(g.nodes, n), append(g.runs, x)
+	}
+	var datas, circuits []byte
+	used := map[string]int{}
+	hd := map[string]map[string]any{}
+	needAddr, runName := false, ""
+	for _, g := range groups {
+		title := runList
+		if nodes != "" {
+			title = strings.Join(g.recipes, "_")
+		}
+		name := convert.Unique(convert.Slug(title), used)
+		runName = name
+		var cs []*conv
+		var names []string
+		var hosts strings.Builder
+		hosts.WriteString("{\n")
+		plat := map[string]string{}
+		for _, f := range []string{"platform", "platform_family"} {
+			v, _ := g.nodes[0].auto[f].(string)
+			for _, n := range g.nodes {
+				if w, _ := n.auto[f].(string); w != v {
+					v = ""
+				}
+			}
+			if v != "" {
+				plat[f] = v
+			}
+		}
+		for i, n := range g.nodes {
+			c := newConv(path)
+			defer c.close()
+			cs, names = append(cs, c), append(names, n.name)
+			c.facts, c.plat = name+"_facts", plat
+			if err := r.compile(c, n, g.runs[i]); err != nil {
+				if n.name != "" {
+					err = fmt.Errorf("node %s: %w", n.name, err)
+				}
+				return res, err
+			}
+			q := hclwrite.TokensForValue(cty.StringVal(n.name)).Bytes()
+			switch {
+			case nodes == "":
+			case n.addr != "":
+				fmt.Fprintf(&hosts, "%s = %s\n", q, hclwrite.TokensForValue(cty.StringVal(n.addr)).Bytes())
+			default:
+				needAddr = true
+				fmt.Fprintf(&hosts, "%s = var.node_addresses[%s]\n", q, q)
+				add(false, convert.Issue{Task: "node " + n.name, File: n.rel, Reason: "has no ipaddress or fqdn in its automatic attributes; set its address in var.node_addresses"})
+			}
+		}
+		c := cs[0]
+		mergeRuns(names, cs, hd)
+		hosts.WriteString("}")
+		h := ident(hosts.String())
+		what := "The run list " + runList + ", which Chef expands to " + strings.Join(g.recipes, ", ")
+		if nodes == "" {
+			h = ident("var." + name + "_hosts")
+		} else {
+			what = "The recipes " + strings.Join(g.recipes, ", ") + ", which the nodes " + strings.Join(names, ", ") + " converge"
+		}
+		cf, df := c.circuit(name, h)
+		for _, o := range cs {
+			c.autoUsed = c.autoUsed || o.autoUsed
+			o.close()
+		}
+		if c.autoUsed {
+			c.res.Notes = append(c.res.Notes, convert.Issue{Task: "Ohai", File: nodes, Reason: "is read from each node's automatic attributes, as they were when you exported them; convert again when a host changes, such as after an OS upgrade"})
+		}
+		for _, n := range g.nodes {
+			if err := r.pins(c, n.env); err != nil {
+				return res, err
+			}
+		}
+		f := hclwrite.NewEmptyFile()
+		f.Body().AppendNewline()
+		convert.Comment(f.Body(), what+".")
+		datas = append(datas, df...)
+		circuits = append(circuits, append(f.Bytes(), cf...)...)
+		res.Converted += c.res.Converted
+		for _, l := range []*[]convert.Issue{&c.res.Review, &c.res.Notes} {
+			for _, i := range *l {
+				if nodes != "" {
+					i.Task = "circuit " + name + ", " + i.Task
+				}
+				if l == &c.res.Review {
+					res.Review = append(res.Review, i)
+				} else {
+					res.Notes = append(res.Notes, i)
+				}
+			}
+		}
+		for p, b := range c.res.Files {
+			if res.Files == nil {
+				res.Files = map[string][]byte{}
+			}
+			res.Files[p] = b
+		}
+	}
+	if len(hd) > 0 {
+		add(false, convert.Issue{Task: "host data", File: hostdataDir + "/hosts", Reason: "holds the attributes that differ by node, in plain text; check it before you commit it"})
+		if res.Files == nil {
+			res.Files = map[string][]byte{}
+		}
+		res.Files[hostdataDir+"/hierarchy.yaml"] = []byte("# Each node's attributes that its circuit's steps read and that differ by node.\nhierarchy:\n  - \"hosts/{host}.yaml\"\n")
+		for host, m := range hd {
+			var b bytes.Buffer
+			enc := yaml.NewEncoder(&b)
+			enc.SetIndent(2)
+			if err := enc.Encode(convert.HostdataYAML(m)); err != nil {
+				return res, err
+			}
+			res.Files[hostdataDir+"/hosts/"+host+".yaml"] = b.Bytes()
+		}
+	}
+	f := hclwrite.NewEmptyFile()
+	body := f.Body()
+	convert.Comment(body, "Converted from a chef-repo by conn3x convert chef.")
+	convert.Comment(body, "Search for TODO(convert) to find what still needs a person.")
+	for _, h := range heads {
+		body.AppendNewline()
+		convert.Comment(body, h)
+	}
+	// OpenTofu resolves provider::conn3x:: functions only for a provider
+	// named in required_providers.
+	if len(hd) > 0 {
+		body.AppendNewline()
+		rp := body.AppendNewBlock("terraform", nil).Body().AppendNewBlock("required_providers", nil).Body()
+		rp.SetAttributeValue("conn3x", cty.ObjectVal(map[string]cty.Value{"source": cty.StringVal("terraform.io/builtin/conn3x")}))
+	}
+	body.AppendNewline()
+	vars := []string{"ssh_user", "string", "User Conn3x logs in as.", "ssh_private_key_file", "string", "Private key Conn3x logs in with."}
+	if nodes == "" && len(groups) > 0 {
+		vars = append(vars, runName+"_hosts", "map(string)", "Hosts to apply the Chef run list "+runList+" to, as name = address.")
+	}
+	if needAddr {
+		vars = append(vars, "node_addresses", "map(string)", "Addresses of the nodes whose JSON gives none, by node name.")
+	}
+	for i := 0; i < len(vars); i += 3 {
+		b := body.AppendNewBlock("variable", []string{vars[i]}).Body()
+		b.SetAttributeRaw("type", ident(vars[i+1]))
+		b.SetAttributeValue("description", cty.StringVal(vars[i+2]))
+		body.AppendNewline()
+	}
+	res.HCL = hclwrite.Format(append(append(f.Bytes(), datas...), circuits...))
+	return res, nil
+}
+
+// compile compiles x, n's run list expanded, into c, with the levels n's
+// environment, roles, and normal attributes set, and n's automatic
+// attributes.
+func (r *chefRepo) compile(c *conv, n *node, x *expansion) error {
+	d, why, err := r.doc("environments", n.env)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		// Any attribute the run reads could be the environment's.
+		why += ", so no recipe of the run converts"
+		c.res.Review = append(c.res.Review, convert.Issue{Task: "environment " + n.env, File: "environments/" + n.env, Reason: why})
+		c.heads = append(c.heads, "TODO(convert): "+why+".")
+	}
+	c.base[1], c.base[7] = d["default_attributes"].(map[string]any), d["override_attributes"].(map[string]any)
+	c.base[2], c.base[6], c.base[4] = x.def, x.over, n.normal
+	if n.auto != nil {
+		c.auto = copyOf(n.auto).(map[string]any)
+		c.auto["name"], c.auto["chef_environment"] = n.name, n.env
+		// chef-client sets these for the run, from its run list.
+		for _, k := range []string{"recipes", "roles", "expanded_run_list", "cookbooks"} {
+			delete(c.auto, k)
+		}
+	}
+	var roots []*book
+	for _, rc := range x.recipes {
+		cb, _, _ := strings.Cut(rc, "::")
+		if c.books[cb] != nil {
+			continue
+		}
+		rr, d, err := c.find(cb, "the run list")
+		if err != nil {
+			return err
+		}
+		b, err := c.load(rr, d, cb)
+		if err != nil {
+			return err
+		}
+		roots = append(roots, b)
+	}
+	return c.compile(roots, x.recipes)
+}
+
+// pins notes each cookbook of c's run the environment env pins to a
+// version the one in the tree doesn't meet.
+func (r *chefRepo) pins(c *conv, env string) error {
+	d, _, err := r.doc("environments", env)
+	pins, _ := d["cookbook_versions"].(map[string]any)
+	for _, cb := range sortedKeys(pins) {
+		want, _ := pins[cb].(string)
+		if b := c.books[cb]; b != nil && !meets(b.version, want) {
+			c.res.Notes = append(c.res.Notes, convert.Issue{Task: "environment " + env, File: "environments/" + env, Reason: fmt.Sprintf("pins the cookbook %s to %s, which the version here, %s, doesn't meet; the converter reads the cookbook here, where chef-client takes the pinned version, or fails without one", cb, quote(want), quote(b.version))})
+		}
+	}
+	return err
+}
+
+// meets is whether the version v meets the constraint c, such as
+// "~> 1.2", as Chef reads one.
+func meets(v, c string) bool {
+	op, want, ok := strings.Cut(strings.TrimSpace(c), " ")
+	if !ok {
+		op, want = "=", op
+	}
+	ver := func(s string) []int {
+		var out []int
+		for _, p := range strings.Split(strings.TrimSpace(s), ".") {
+			n, err := strconv.Atoi(p)
+			if err != nil {
+				return nil
+			}
+			out = append(out, n)
+		}
+		for len(out) < 3 {
+			out = append(out, 0)
+		}
+		return out
+	}
+	a, b := ver(v), ver(want)
+	if a == nil || b == nil || len(a) > 3 || len(b) > 3 {
+		return false
+	}
+	d := slices.Compare(a, b)
+	switch op {
+	case "=":
+		return d == 0
+	case ">":
+		return d > 0
+	case ">=":
+		return d >= 0
+	case "<":
+		return d < 0
+	case "<=":
+		return d <= 0
+	case "~>":
+		hi := []int{b[0] + 1, 0, 0}
+		if strings.Count(want, ".") == 2 {
+			hi = []int{b[0], b[1] + 1, 0}
+		}
+		return d >= 0 && slices.Compare(a, hi) < 0
+	}
+	return false
+}
+
+// mergeRuns makes cs[0], the run of the first of the nodes names, the
+// circuit's. A property that reads an attribute differing on another
+// node's run reads it from host data instead, which hd gets, by node.
+func mergeRuns(names []string, cs []*conv, hd map[string]map[string]any) {
+	c := cs[0]
+	c.peers, c.vary = cs[1:], map[string][2]string{}
+	for k, o := range c.peers {
+		for i := 0; i < len(c.items) || i < len(o.items); i++ {
+			if i < len(c.items) && i < len(o.items) {
+				a, b := c.items[i], o.items[i]
+				if a.rel == b.rel && a.s.Line == b.s.Line && a.when == b.when {
+					continue
+				}
+			}
+			its := c.items
+			if i >= len(its) {
+				its = o.items
+			}
+			it := its[i]
+			c.fileIssue(strings.Split(it.rel, "/")[0], it.rel, fmt.Sprintf("compiles to other resources on node %s than on node %s, as an if or case takes another branch there; give them circuits of their own", names[k+1], names[0]))
+			c.items = nil
+			return
+		}
+	}
+	for i := range c.items {
+		it := &c.items[i]
+		for k, o := range c.peers {
+			if w := o.items[i].why; it.why == "" && w != "" {
+				it.why = w + " on node " + names[k+1]
+			}
+			if it.why == "" && !reflect.DeepEqual(o.items[i].s.Args, it.s.Args) {
+				it.why = "has a name that differs by node"
+			}
+		}
+		for b := 0; b < len(it.s.Body) && it.why == ""; b++ {
+			p := it.s.Body[b]
+			for j := 0; j < len(p.Args) && it.why == ""; j++ {
+				var vals []string
+				same, text := true, true
+				for _, o := range cs {
+					v := o.items[i].s.Body[b].Args[j]
+					same = same && reflect.DeepEqual(v, p.Args[j])
+					text = text && v.Kind == ruby.String
+					vals = append(vals, v.Str)
+				}
+				if same {
+					continue
+				}
+				raw := it.raw.Body[b].Args[j]
+				if raw.Kind != ruby.NodeRead || !text {
+					it.why = fmt.Sprintf("reads an attribute at line %d that differs by node, and isn't text, or isn't all of the value", p.Line)
+					break
+				}
+				path := keysOf(raw.Path)
+				ph := fmt.Sprintf("%s%dX", phPrefix, len(c.vary))
+				expr := `provider::conn3x::hostdata("${path.module}/` + hostdataDir + `", { host = each.key }).values`
+				for _, k := range path {
+					expr += "[" + string(hclwrite.TokensForValue(cty.StringVal(k)).Bytes()) + "]"
+				}
+				for n, name := range names {
+					if !put(hd, name, path, vals[n]) {
+						it.why = fmt.Sprintf("reads %s at line %d, which differs by node, and gives it another value elsewhere in the run", nodePath(path), p.Line)
+					}
+				}
+				c.vary[ph] = [2]string{expr, nodePath(path)}
+				it.s.Body[b].Args[j] = ruby.Value{Kind: ruby.String, Line: p.Line, Str: ph}
+				it.vary = append(it.vary, ph)
+			}
+		}
+	}
+}
+
+// put sets path to v in host's host data, unless it holds another value.
+func put(hd map[string]map[string]any, host string, path []string, v string) bool {
+	if hd[host] == nil {
+		hd[host] = map[string]any{}
+	}
+	m := hd[host]
+	for _, k := range path[:len(path)-1] {
+		if m[k] == nil {
+			m[k] = map[string]any{}
+		}
+		sub, ok := m[k].(map[string]any)
+		if !ok {
+			return false
+		}
+		m = sub
+	}
+	k := path[len(path)-1]
+	if old, ok := m[k]; ok && old != v {
+		return false
+	}
+	m[k] = v
+	return true
+}
+
+// varied checks st, it's step, uses each read it takes from host data as
+// a whole text attribute, which then reads it from there, or says why it
+// can't.
+func (c *conv) varied(it item, st *step, why string) string {
+	var all strings.Builder
+	all.WriteString(st.name)
+	for _, n := range st.notes {
+		all.WriteString(n)
+	}
+	for _, f := range st.files {
+		all.Write(f)
+	}
+	for _, a := range st.attrs {
+		all.WriteString(a.raw)
+		if a.raw == "" {
+			all.Write(hclwrite.TokensForValue(a.v).Bytes())
+		}
+	}
+	for _, ph := range it.vary {
+		x := c.vary[ph]
+		if why != "" {
+			why = strings.ReplaceAll(why, ph, x[1])
+			continue
+		}
+		n := 0
+		for i, a := range st.attrs {
+			if a.raw == "" && a.v.Type() == cty.String && a.v.AsString() == ph {
+				st.attrs[i].raw = x[0]
+				n++
+			}
+		}
+		if n == 0 || strings.Count(all.String(), ph) != n {
+			why = fmt.Sprintf("reads %s, which differs by node, where host data can't stand in", x[1])
+		}
+	}
+	return why
+}
+
+// expand expands list, a run list, for the environment env, as Chef does.
+func (r *chefRepo) expand(list []string, env string) (*expansion, string, error) {
+	x := &expansion{}
+	seen, done := map[string]bool{}, map[string]bool{}
+	var walk func(list, stack []string) (string, error)
+	walk = func(list, stack []string) (string, error) {
+		for _, it := range list {
+			m := runItem.FindStringSubmatch(it)
+			if m == nil {
+				return fmt.Sprintf("has %s in a run list, which isn't recipe[NAME] or role[NAME]", quote(it)), nil
+			}
+			if name := m[2]; name != "" {
+				if slices.Contains(stack, name) {
+					return fmt.Sprintf("has roles that include each other, %s; Chef skips a role it has expanded, and the converter refuses a cycle", strings.Join(append(stack, name), " > ")), nil
+				}
+				if done[name] {
+					continue
+				}
+				done[name] = true
+				d, why, err := r.doc("roles", name)
+				if why != "" || err != nil {
+					return why, err
+				}
+				l, ok := strList(d["run_list"])
+				if e, has := d["env_run_lists"].(map[string]any)[env]; has {
+					l, ok = strList(e)
+				}
+				if !ok {
+					return "roles/" + name + " has a run list that isn't a list of text", nil
+				}
+				if why, err := walk(l, append(stack, name)); why != "" || err != nil {
+					return why, err
+				}
+				// After the roles it nests, so its own win.
+				x.def = mergeIn(x.def, d["default_attributes"].(map[string]any), true)
+				x.over = mergeIn(x.over, d["override_attributes"].(map[string]any), true)
+				continue
+			}
+			rm := recipeName.FindStringSubmatch(m[1] + m[3])
+			if rm == nil {
+				return fmt.Sprintf("has %s in a run list, which isn't a recipe's name, such as one with a version", quote(it)), nil
+			}
+			if rm[2] == "" {
+				rm[2] = "default"
+			}
+			if k := rm[1] + "::" + rm[2]; !seen[k] {
+				seen[k] = true
+				x.recipes = append(x.recipes, k)
+			}
+		}
+		return "", nil
+	}
+	why, err := walk(list, nil)
+	return x, why, err
+}
+
+func strList(x any) ([]string, bool) {
+	l, ok := x.([]any)
+	out := []string{}
+	for _, v := range l {
+		s, isText := v.(string)
+		ok = ok && isText
+		out = append(out, s)
+	}
+	return out, ok || x == nil
+}
+
+// docKeys are the keys a role or environment may have, by kind.
+var docKeys = map[string]map[string]bool{
+	"roles":        set("name", "description", "json_class", "chef_type", "run_list", "env_run_lists", "default_attributes", "override_attributes"),
+	"environments": set("name", "description", "json_class", "chef_type", "cookbook_versions", "default_attributes", "override_attributes"),
+}
+
+// doc reads the role or environment name, kind its directory, from its
+// JSON or its Ruby, or says why it can't: a reason, or an error where
+// chef-client fails. _default, Chef's own environment, sets nothing.
+func (r *chefRepo) doc(kind, name string) (map[string]any, string, error) {
+	key := kind + "/" + name
+	if d, ok := r.docs[key]; ok {
+		return d.m, d.why, nil
+	}
+	if !chefName.MatchString(name) {
+		return nil, "", fmt.Errorf("a name in %s/ isn't one chef-client takes", kind)
+	}
+	m, why := map[string]any{}, ""
+	js, jerr := (&conv{}).readFile(r.dir, key+".json")
+	rb, rerr := (&conv{}).readFile(r.dir, key+".rb")
+	switch {
+	case jerr == nil && rerr == nil:
+		why = "is both .json and .rb"
+	case jerr == nil:
+		m, why = fromJSON(js)
+	case rerr == nil:
+		m, why = fromRuby(rb)
+	case key == "environments/_default":
+	case errors.Is(jerr, os.ErrNotExist) && errors.Is(rerr, os.ErrNotExist):
+		return nil, "", fmt.Errorf("the repo has no %s, so chef-client fails", key)
+	case errors.Is(jerr, os.ErrNotExist):
+		return nil, "", rerr
+	default:
+		return nil, "", jerr
+	}
+	for _, k := range sortedKeys(m) {
+		ok := docKeys[kind][k]
+		switch k {
+		case "name":
+			ok = m[k] == name
+		case "run_list":
+			_, isList := m[k].([]any)
+			ok = ok && isList
+		case "description", "json_class", "chef_type":
+		default:
+			_, isMap := m[k].(map[string]any)
+			ok = ok && isMap
+		}
+		if !ok && why == "" {
+			why = "has " + quote(k) + ", which the converter doesn't read, or of a kind Chef doesn't take"
+		}
+	}
+	if m == nil {
+		m = map[string]any{}
+	}
+	for _, k := range []string{"default_attributes", "override_attributes", "env_run_lists"} {
+		if _, ok := m[k].(map[string]any); !ok {
+			m[k] = map[string]any{}
+		}
+	}
+	if why != "" {
+		why = key + " " + why
+	}
+	r.docs[key] = doc{m, why}
+	return m, why, nil
+}
+
+// fromJSON reads a JSON object, numbers as Ruby's JSON reads them.
+func fromJSON(src string) (map[string]any, string) {
+	d := json.NewDecoder(strings.NewReader(src))
+	d.UseNumber()
+	var x any
+	if err := d.Decode(&x); err != nil {
+		return nil, "isn't JSON"
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, "has more than one JSON value"
+	}
+	m, ok := jsonVal(x).(map[string]any)
+	if !ok {
+		return nil, "isn't a JSON object"
+	}
+	return m, ""
+}
+
+func jsonVal(x any) any {
+	switch x := x.(type) {
+	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			return i
+		}
+		f, _ := x.Float64()
+		return f
+	case []any:
+		for i := range x {
+			x[i] = jsonVal(x[i])
+		}
+	case map[string]any:
+		for k, v := range x {
+			x[k] = jsonVal(v)
+		}
+	}
+	return x
+}
+
+// fromRuby reads a role or environment in Ruby: only calls of its
+// keywords with literal values, as the JSON form's keys, run_list's
+// values flattened, as Chef takes them.
+func fromRuby(src string) (map[string]any, string) {
+	f := ruby.Read(src)
+	if len(f.Refused) > 0 {
+		return nil, fmt.Sprintf("line %d %s", f.Refused[0].Line, mask(f.Refused[0].Why))
+	}
+	m := map[string]any{}
+	for _, s := range f.Stmts {
+		var vals []any
+		ok := s.Kind == ruby.Call && !s.Block && (len(s.Args) == 1 || s.Name == "run_list")
+		for _, a := range s.Args {
+			v, isLit := lit(a)
+			if l, isList := v.([]any); isList && s.Name == "run_list" {
+				vals = append(vals, l...)
+			} else {
+				vals = append(vals, v)
+			}
+			ok = ok && isLit
+		}
+		if !ok {
+			return nil, fmt.Sprintf("line %d %s, which the converter doesn't read here", s.Line, does(s))
+		}
+		if s.Name == "run_list" {
+			m[s.Name] = append([]any{}, vals...)
+		} else {
+			m[s.Name] = vals[0]
+		}
+	}
+	return m, ""
+}
+
+// lit is v, which must be a literal, as Chef holds it.
+func lit(v ruby.Value) (any, bool) {
+	switch v.Kind {
+	case ruby.String:
+		return v.Str, v.Parts == nil
+	case ruby.Symbol:
+		return sym(v.Str), true
+	case ruby.Int:
+		return v.Int, true
+	case ruby.Bool:
+		return v.Bool, true
+	case ruby.Nil:
+		return nil, true
+	case ruby.Array:
+		l := []any{}
+		for _, it := range v.Items {
+			x, ok := lit(it)
+			if !ok {
+				return nil, false
+			}
+			l = append(l, x)
+		}
+		return l, true
+	case ruby.Hash:
+		m := map[string]any{}
+		for i, k := range v.Keys {
+			x, ok := lit(v.Items[i])
+			if !ok || k.Kind != ruby.Symbol && (k.Kind != ruby.String || k.Parts != nil) {
+				return nil, false
+			}
+			m[k.Str] = x
+		}
+		return m, true
+	}
+	return nil, false
+}
+
+// readNodes reads each node's JSON in dir, as knife node show -l -F json
+// prints it, sorted by file name. A node's JSON is someone else's data:
+// each file is bounded, and must be in dir.
+func readNodes(dir string) ([]*node, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	b := &book{dir: dir, root: root, max: maxNode}
+	ents, err := (&conv{}).readDir(b, ".")
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
+	var ns []*node
+	total := 0
+	lower := map[string]bool{}
+	for _, e := range ents {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		src, err := (&conv{}).readFile(b, e.Name())
+		if err != nil {
+			return nil, err
+		}
+		n := &node{rel: filepath.Join(dir, e.Name()), env: "_default"}
+		if total += len(src); total > maxNodes {
+			return nil, fmt.Errorf("the nodes in %s are more than %d MiB, which the converter doesn't read", dir, maxNodes>>20)
+		}
+		m, why := fromJSON(src)
+		if why != "" {
+			return nil, fmt.Errorf("%s %s", n.rel, why)
+		}
+		n.name, _ = m["name"].(string)
+		if !hostName.MatchString(n.name) || lower[strings.ToLower(n.name)] {
+			return nil, fmt.Errorf("%s has no name, or one another node has, or one a host data file can't take", n.rel)
+		}
+		lower[strings.ToLower(n.name)] = true
+		if s, ok := m["chef_environment"].(string); ok {
+			n.env = s
+		}
+		var ok bool
+		n.list, ok = strList(m["run_list"])
+		n.normal, _ = m["normal"].(map[string]any)
+		n.auto, _ = m["automatic"].(map[string]any)
+		switch {
+		case !ok || n.normal == nil && m["normal"] != nil || n.auto == nil && m["automatic"] != nil:
+			n.why = "has a run_list, normal or automatic of a kind Chef doesn't take"
+		case m["policy_name"] != nil || m["policy_group"] != nil:
+			n.why = "uses a Policyfile, which the converter doesn't read yet"
+		}
+		if n.auto == nil {
+			n.auto = map[string]any{}
+		}
+		a, _ := n.auto["ipaddress"].(string)
+		if p, err := netip.ParseAddr(a); err == nil && p.Zone() == "" {
+			n.addr = a
+		} else if f, _ := n.auto["fqdn"].(string); dnsName.MatchString(f) {
+			n.addr = f
+		}
+		ns = append(ns, n)
+	}
+	return ns, nil
+}

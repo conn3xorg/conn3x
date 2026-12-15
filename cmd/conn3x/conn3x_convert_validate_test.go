@@ -49,6 +49,23 @@ func validates(t *testing.T, dir string) {
 	}
 }
 
+// A chef-repo's nodes, converted with host data and a node address to
+// set, and a run list, pass init and validate.
+func TestConvertChefRepoValidates(t *testing.T) {
+	repo, err := filepath.Abs("../../internal/conn3x/convert/chef/testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][2]string{{"", filepath.Join(repo, "nodes")}, {"role[outer]", ""}} {
+		dir := t.TempDir()
+		var out, errOut bytes.Buffer
+		if code := runConvertChefRepo(repo, "", c[0], c[1], "prod", "", filepath.Join(dir, "main.tf"), &out, &errOut); code != 0 {
+			t.Fatalf("convert exited %d: %s", code, errOut.String())
+		}
+		validates(t, dir)
+	}
+}
+
 // A converted Chef recipe passes init and validate, with steps or with
 // none.
 func TestConvertChefValidates(t *testing.T) {

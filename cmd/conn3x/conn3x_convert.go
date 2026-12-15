@@ -122,7 +122,7 @@ Exits 0 when every key converted, 3 when some need review, and 1 on errors.`,
 	pup.Run = func(command.Meta) int {
 		return runConvertPuppet(controlRepo, hieraOnly, puppetOut, os.Stderr)
 	}
-	var cookbookDir, recipe, cookbookPath, chefOut string
+	var cookbookDir, recipe, cookbookPath, chefOut, runList, nodesDir, chefEnv string
 	che := command.Command{
 		Name:  "chef",
 		Short: "Convert a Chef recipe into a circuit",
@@ -148,14 +148,22 @@ if and unless on platform? or platform_family?, and case on node['platform'] or 
 
 A recipe is read, not run, so a call the converter doesn't know could add, drop or change any resource as Chef compiles the run, in that recipe or any other: another resource, a property, a guard or a notification written as a Ruby block, an if on anything but the platform, include_recipe in an if or case, setting an attribute without node., or Ruby such as send or eval. Any of these, at any depth, leaves the whole file for review, and then no recipe of the run converts. So does Ruby Chef loads into every run before any recipe, from each cookbook of the run: libraries, custom resources, definitions, Ohai plugins, an attribute file, in attributes/ or attributes.rb, that does more than set attributes, in platform branches or not, an attributes.rb beside attributes/, a subdirectory of attributes/ or recipes/, a recipe.rb or other recipe at the cookbook's top, a YAML or JSON recipe, a link to a directory such as recipes/ or attributes/, which Chef doesn't look in, or a metadata.rb the converter doesn't follow. Every file read must be in its cookbook's directory: a link out of it, or a FIFO or device, is an error.
 
+With -run-list or -nodes, CHEF_REPO is a chef-repo, with cookbooks/, roles/ and environments/, in JSON or Ruby. Roles expand and attributes merge as Cinc does them, and -environment wins over a node's chef_environment, as -E does. -run-list gives one circuit whose hosts are a variable. -nodes reads node JSON, as knife node show -l -F json prints it, into one circuit for each distinct list of recipes, each node a host at its ipaddress or fqdn; its normal attributes count, and its automatic ones settle Ohai reads. A read that differs by node becomes host data in attributes/hosts/NODE.yaml. A missing role, recipe or environment is an error; a role cycle, a Policyfile, and a role or environment the converter can't read stay for review.
+
 Exits 0 when every resource converted, 3 when some need review, and 1 on errors.`,
 	}
 	che.CommandLine.PositionalArg(&cookbookDir, "COOKBOOK_DIR", true)
-	che.UsageOverride.Usage = "conn3x [global options] convert chef [-recipe <NAME>] [-cookbook-path <DIRS>] [-out <FILE>] <COOKBOOK_DIR>"
+	che.UsageOverride.Usage = "conn3x [global options] convert chef [-recipe <NAME>] [-cookbook-path <DIRS>] [-out <FILE>] <COOKBOOK_DIR>\n       conn3x [global options] convert chef (-run-list <LIST> | -nodes <DIR>) [-environment <NAME>] [options] <CHEF_REPO>"
+	che.CommandLine.StringVar(&runList, "run-list", "", "A run list, such as role[web],recipe[ntp], to convert from CHEF_REPO into one circuit.")
+	che.CommandLine.StringVar(&nodesDir, "nodes", "", "A directory of node JSON to convert from CHEF_REPO, one circuit for each distinct list of recipes.")
+	che.CommandLine.StringVar(&chefEnv, "environment", "", "The environment, over each node's chef_environment, as chef-client's -E.")
 	che.CommandLine.StringVar(&recipe, "recipe", "", "The recipe to convert, such as nginx or nginx::conf; the cookbook's default recipe when left out.")
 	che.CommandLine.StringVar(&cookbookPath, "cookbook-path", "", "Directories to find the cookbooks metadata.rb depends on in, such as a berks vendor directory, separated as in PATH. The directory COOKBOOK_DIR is in without it.")
 	che.CommandLine.StringVar(&chefOut, "out", "", "Write the circuit to this file instead of standard output.")
 	che.Run = func(command.Meta) int {
+		if runList != "" || nodesDir != "" || chefEnv != "" {
+			return runConvertChefRepo(cookbookDir, recipe, runList, nodesDir, chefEnv, cookbookPath, chefOut, stdout, os.Stderr)
+		}
 		return runConvertChef(cookbookDir, recipe, cookbookPath, chefOut, stdout, os.Stderr)
 	}
 	return command.Command{
@@ -184,10 +192,30 @@ func runConvertChef(dir, recipe, path, out string, stdout, stderr io.Writer) int
 		dirs = []string{filepath.Dir(abs)}
 	}
 	res, err := chef.Convert(dir, recipe, dirs)
+	return chefOutput(res, err, out, stdout, stderr)
+}
+
+// runConvertChefRepo writes the circuits for a chef-repo's run list, or
+// for its nodes.
+func runConvertChefRepo(dir, recipe, runList, nodes, env, path, out string, stdout, stderr io.Writer) int {
+	switch {
+	case dir == "":
+		fmt.Fprintln(stderr, "Error: a chef-repo directory is required, as in: conn3x convert chef -nodes nodes .")
+		return 1
+	case recipe != "" || (runList == "") == (nodes == ""):
+		fmt.Fprintln(stderr, "Error: a chef-repo takes one of -run-list or -nodes, and no -recipe")
+		return 1
+	}
+	res, err := chef.ConvertRepo(dir, runList, nodes, env, filepath.SplitList(path))
+	return chefOutput(res, err, out, stdout, stderr)
+}
+
+// chefOutput writes what convert chef made, to out or stdout.
+func chefOutput(res convert.Result, err error, out string, stdout, stderr io.Writer) int {
 	switch {
 	case err == nil && out == "":
 		if len(res.Files) > 0 {
-			fmt.Fprintf(stderr, "Warning: the circuit reads %d files its cookbook_file, template and repository resources copy from the cookbooks, from files/ and templates/ beside it; convert with -out to write them there.\n", len(res.Files))
+			fmt.Fprintf(stderr, "Warning: the circuit reads %d files its cookbook_file, template and repository resources copy from the cookbooks, or its host data, from files/, templates/ and attributes/ beside it; convert with -out to write them there.\n", len(res.Files))
 		}
 		_, err = stdout.Write(res.HCL)
 	case err == nil:
@@ -326,10 +354,11 @@ func writeFiles(files map[string][]byte, dir string) error {
 	}
 	for _, p := range paths {
 		rel := filepath.FromSlash(p)
-		// Salt's pillar, under pillar/, may hold secrets the converter
-		// didn't spot: only its owner reads it.
+		// Salt's pillar, under pillar/, and Chef's node attributes, under
+		// attributes/, may hold secrets the converter didn't spot: only its
+		// owner reads them.
 		dirMode, mode := os.FileMode(0o755), os.FileMode(0o644)
-		if strings.HasPrefix(p, "pillar/") {
+		if strings.HasPrefix(p, "pillar/") || strings.HasPrefix(p, "attributes/") {
 			dirMode, mode = 0o700, 0o600
 		}
 		if err := r.MkdirAll(filepath.Dir(rel), dirMode); err != nil {

@@ -1,0 +1,8 @@
+{
+  "name": "prod",
+  "json_class": "Chef::Environment",
+  "chef_type": "environment",
+  "default_attributes": {"c3x": {"rd_ed": "prod", "ed_cd": "prod", "arr": ["prod"]}},
+  "override_attributes": {"c3x": {"ro_eo": "prod", "co_eo": "prod", "fo_eo": "prod", "oarr": ["prod"]}},
+  "cookbook_versions": {"repo": "= 1.2.0"}
+}

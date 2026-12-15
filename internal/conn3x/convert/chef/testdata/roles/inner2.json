@@ -1,0 +1,5 @@
+{
+  "name": "inner2",
+  "run_list": ["role[inner]", "recipe[repo::d]", "recipe[repo::default]"],
+  "default_attributes": {"c3x": {"nest": "inner2"}}
+}

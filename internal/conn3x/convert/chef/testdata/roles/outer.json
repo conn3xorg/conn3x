@@ -1,0 +1,9 @@
+{
+  "name": "outer",
+  "description": "Nests inner twice, once through inner2, and names repo::a and repo::default twice.",
+  "json_class": "Chef::Role",
+  "chef_type": "role",
+  "run_list": ["recipe[repo::a]", "role[inner]", "recipe[repo::b]", "role[inner2]", "recipe[repo]"],
+  "default_attributes": {"c3x": {"rd_ed": "outer", "nest": "outer", "arr": ["outer"], "rd_n": "outer"}},
+  "override_attributes": {"c3x": {"ro_eo": "outer", "n_ro": "outer", "oarr": ["outer"]}}
+}

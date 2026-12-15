@@ -1,0 +1,4 @@
+{
+  "name": "cyc1",
+  "run_list": ["role[cyc2]", "recipe[repo::a]"]
+}

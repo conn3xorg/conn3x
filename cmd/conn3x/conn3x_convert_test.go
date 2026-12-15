@@ -498,6 +498,33 @@ func TestWriteFilesNames(t *testing.T) {
 	}
 }
 
+// convert chef takes a chef-repo with one of -run-list or -nodes, and
+// writes the nodes' host data readable by its owner only.
+func TestConvertChefRepo(t *testing.T) {
+	repo := "../../internal/conn3x/convert/chef/testdata"
+	var out, errOut bytes.Buffer
+	for _, c := range [][3]string{{"x", "role[outer]", ""}, {"", "role[outer]", "nodes"}, {"", "", ""}} {
+		errOut.Reset()
+		if code := runConvertChefRepo(repo, c[0], c[1], c[2], "", "", "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "takes one of -run-list or -nodes, and no -recipe") {
+			t.Errorf("%v: exited %d: %s", c, code, errOut.String())
+		}
+	}
+	dir := t.TempDir()
+	errOut.Reset()
+	if code := runConvertChefRepo(repo, "", "", filepath.Join(repo, "nodes"), "", "", filepath.Join(dir, "main.tf"), &out, &errOut); code != 0 {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	for p, want := range map[string]os.FileMode{"attributes": 0o700, "attributes/hosts": 0o700, "attributes/hosts/web1.yaml": 0o600, "attributes/hierarchy.yaml": 0o600} {
+		if st, err := os.Stat(filepath.Join(dir, p)); err != nil || st.Mode().Perm() != want {
+			t.Errorf("%s: %v %v", p, st, err)
+		}
+	}
+	errOut.Reset()
+	if code := runConvertChefRepo(repo, "", "role[missing]", "", "", "", "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "the repo has no roles/missing, so chef-client fails") {
+		t.Errorf("exited %d: %s", code, errOut.String())
+	}
+}
+
 // The files cookbook_file copies are written beside the circuit with -out,
 // and named in a warning without it.
 func TestConvertChefFiles(t *testing.T) {

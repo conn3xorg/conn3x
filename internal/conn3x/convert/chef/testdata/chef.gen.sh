@@ -93,6 +93,19 @@
 # and that a template has no platform_family?.
 #
 #   sh chef.gen.sh templates > templates.cinc.json
+#
+# repo: the roles, environments and nodes beside cookbooks/ as a
+# chef-repo, each case one run with /srv/c3x-repo made afresh: a node
+# from nodes/ as itself, with its own run list, environment and normal
+# attributes, or a run list with -E; whether the run succeeded and, if
+# so, its environment, expanded roles and recipes, merged c3x
+# attributes, and each file resource's path and content in converge
+# order. That settles the order roles expand in, nested and repeated,
+# env_run_lists, the precedence of role and environment attributes, -E
+# against a node's chef_environment, and what a missing role or recipe,
+# a role cycle and a version pin the tree lacks do.
+#
+#   sh chef.gen.sh repo > repo.cinc.json
 set -eu
 cinc=${CINC:-/opt/cinc/bin/cinc-client}
 ruby=${cinc%/bin/*}/embedded/bin/ruby
@@ -367,8 +380,49 @@ templates)
 	rm -rf /srv/c3x-tmpl
 	printf '\n}\n'
 	;;
+repo)
+	# role[envs] would match roles/ as a glob.
+	set -f
+	printf '{'
+	sep=''
+	# Each case is its name, then the node to run as, or -, then the
+	# cinc-client arguments.
+	while read -r name node args; do
+		rm -rf /srv/c3x-repo
+		mkdir /srv/c3x-repo
+		dir=$(mktemp -d)
+		mkdir "$dir/nodes"
+		[ "$node" = - ] || { cp "nodes/$node.json" "$dir/nodes/"; args="-N $node $args"; }
+		ok=ok
+		# shellcheck disable=SC2086 # args is several arguments
+		CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json CONN3X_CINC_RUN=$dir/run.json \
+			"$cinc" --local-mode --config client.rb $args --log_level error > "$dir/log" 2>&1 || ok=failed
+		printf '%s\n  "%s": %s' "$sep" "$name" "$("$ruby" -rjson -e '
+			out = { "ok" => ARGV[0] == "ok" }
+			out["run"] = JSON.parse(File.read(ARGV[1])) if ARGV[0] == "ok"
+			print JSON.generate(out)' "$ok" "$dir/run.json")"
+		sep=','
+		rm -rf "$dir"
+	done <<- 'EOF'
+		web1 web1
+		web2 web2
+		db1 db1
+		web1@staging web1 -E staging
+		role[envs]@prod - -o role[envs] -E prod
+		role[envs]@staging - -o role[envs] -E staging
+		role[envs] - -o role[envs]
+		role[cyc1] - -o role[cyc1]
+		role[missing] - -o role[missing]
+		recipe[repo::missing] - -o recipe[repo::missing]
+		recipe[nosuch] - -o recipe[nosuch]
+		recipe[repo::d]@pinned - -o recipe[repo::d] -E pinned
+		recipe[repo::d]@nosuchenv - -o recipe[repo::d] -E nosuchenv
+	EOF
+	rm -rf /srv/c3x-repo
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes|templates" >&2
+	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes|templates|repo" >&2
 	exit 2
 	;;
 esac

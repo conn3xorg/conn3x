@@ -1,0 +1,5 @@
+{
+  "name": "db1",
+  "run_list": ["recipe[repob]", "recipe[repo::d]"],
+  "normal": {}
+}

@@ -16,3 +16,6 @@ if ENV['CONN3X_CINC_UPDATED']
   exception_handlers << Conn3xUpdated.new
 end
 report_handlers << Conn3xAttrs.new if ENV['CONN3X_CINC_ATTRS']
+report_handlers << Conn3xRun.new if ENV['CONN3X_CINC_RUN']
+role_path File.join(File.dirname(__FILE__), 'roles')
+environment_path File.join(File.dirname(__FILE__), 'environments')

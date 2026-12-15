@@ -299,3 +299,46 @@ func TestKeyFileLinks(t *testing.T) {
 		})
 	}
 }
+
+// A node's JSON is someone else's data too: it's read only from the nodes
+// directory, as a regular file, and no larger than maxNode.
+func TestNodeFiles(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "x.json")
+	if err := os.WriteFile(outside, []byte(`{"name": "x"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		mk   func(dir string) error
+		want string
+	}{
+		{"link out", func(dir string) error { return os.Symlink(outside, filepath.Join(dir, "x.json")) }, "path escapes from parent"},
+		{"FIFO", func(dir string) error { return syscall.Mkfifo(filepath.Join(dir, "x.json"), 0o644) }, "x.json isn't a regular file"},
+		{"too large", func(dir string) error {
+			if err := os.WriteFile(filepath.Join(dir, "x.json"), nil, 0o644); err != nil {
+				return err
+			}
+			return os.Truncate(filepath.Join(dir, "x.json"), maxNode+1)
+		}, "x.json is larger than 16 MiB"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := c.mk(dir); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := ConvertRepo("testdata", "", dir, "", nil)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("want an error with %q, got %v", c.want, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("blocked reading the nodes")
+			}
+		})
+	}
+}

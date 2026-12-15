@@ -101,6 +101,9 @@ func (c *conv) run() {
 		rs[i] = &res{item: it, task: taskOf(it.s), why: it.why}
 		if it.why == "" {
 			rs[i].st, rs[i].why = c.stepOf(it.rel, it.s)
+			if it.vary != nil {
+				rs[i].why = c.varied(it, &rs[i].st, rs[i].why)
+			}
 		}
 	}
 	ns := c.settle(rs, c.notifs(rs))

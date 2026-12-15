@@ -33,8 +33,11 @@ import (
 //     order; across default, normal and override, hashes merge and
 //     anything else, arrays and nil among them, is replaced.
 
-// levels are Chef's precedence levels below automatic, lowest first.
-var levels = []string{"default", "force_default", "normal", "override", "force_override"}
+// levels are Chef's precedence levels below automatic, lowest first, as
+// Cinc showed in testdata/repo.cinc.json too: an environment's default
+// under a role's, and a role's override under an environment's.
+var levels = []string{"default", "env_default", "role_default", "force_default", "normal", "override", "role_override",
+	"env_override", "force_override"}
 
 // ohaiKeys are top-level automatic attributes, from Ohai or chef-client,
 // which win over every level a cookbook sets and differ by host: those
@@ -78,7 +81,8 @@ type unsettled struct {
 
 // attrs are the attributes Chef has set so far in the run, by level.
 type attrs struct {
-	lv   [5]map[string]any
+	lv   [9]map[string]any
+	auto map[string]any // a node's automatic attributes, over all
 	left []unsettled
 	// normals are the normal-level sets of the run, each by its file,
 	// line, path and place among those alike on the line, found by the
@@ -110,7 +114,11 @@ func pass(normals map[string]unsettled) attrs {
 // merged is the attributes as a read sees them, kept until the next set.
 func (a *attrs) merged() map[string]any {
 	if a.cache == nil {
-		a.cache = mergeIn(mergeIn(mergeIn(a.lv[0], a.lv[1], true), a.lv[2], false), mergeIn(a.lv[3], a.lv[4], true), false)
+		var d, o map[string]any
+		for i := range 4 {
+			d, o = mergeIn(d, a.lv[i], true), mergeIn(o, a.lv[i+5], true)
+		}
+		a.cache = mergeIn(mergeIn(mergeIn(d, a.lv[4], false), o, false), a.auto, false)
 	}
 	return a.cache
 }
@@ -163,6 +171,8 @@ func canon(x any) string {
 		return "i" + strconv.FormatInt(x, 10)
 	case bool:
 		return "b" + strconv.FormatBool(x)
+	case float64:
+		return "f" + strconv.FormatFloat(x, 'g', -1, 64)
 	case []any:
 		parts := make([]string, len(x))
 		for i, v := range x {
@@ -210,9 +220,10 @@ func overlaps(a, b []string) bool {
 func (c *conv) read(v ruby.Value) (any, string) {
 	p := keysOf(v.Path)
 	at := fmt.Sprintf("reads %s at line %d, which ", nodePath(p), v.Line)
-	if ohaiKeys[p[0]] {
+	if ohaiKeys[p[0]] && c.attr.auto[p[0]] == nil {
 		return nil, at + "Ohai or chef-client sets at the automatic level, over any level a cookbook sets, and which differs by host"
 	}
+	c.autoUsed = c.autoUsed || ohaiKeys[p[0]]
 	for _, u := range c.attr.left {
 		if overlaps(u.path, p) {
 			return nil, at + u.why
@@ -239,7 +250,32 @@ func (c *conv) read(v ruby.Value) (any, string) {
 	if _, ok := convert.WithoutSecrets(textOf(x), "", ".", &left); !ok || len(left) > 0 || secretPath(p) {
 		return nil, at + "looks like it holds a secret; the converter writes none in the circuit"
 	}
+	if hasFloat(x) {
+		return nil, at + "holds a number with a fraction"
+	}
 	return x, ""
+}
+
+// hasFloat is whether x holds a float, which only node JSON gives, and
+// which the converter writes no literal for.
+func hasFloat(x any) bool {
+	switch x := x.(type) {
+	case float64:
+		return true
+	case []any:
+		for _, v := range x {
+			if hasFloat(v) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, v := range x {
+			if hasFloat(v) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // textOf is x with each symbol as its text, for the secret checks.
@@ -525,7 +561,7 @@ func (c *conv) cond(t *ruby.Cond) (hcl string, known int, why string) {
 			break
 		}
 		at := fmt.Sprintf("is in a case at line %d on %s, which ", t.Subject.Line, nodePath(p))
-		if ohaiKeys[p[0]] {
+		if ohaiKeys[p[0]] && c.attr.auto == nil {
 			return "", 0, at + "the converter doesn't map to a host fact; it maps platform and platform_family"
 		}
 		x, why := c.read(*t.Subject)
@@ -539,6 +575,20 @@ func (c *conv) cond(t *ruby.Cond) (hcl string, known int, why string) {
 			}
 		}
 		return "", -1, ""
+	}
+	if v, ok := c.plat[fact]; ok {
+		// Every node of the circuit gives the same, so Chef takes the same
+		// branch on each.
+		c.autoUsed, known = true, -1
+		for _, x := range vals {
+			if x.Kind == ruby.String && x.Str == v {
+				known = 1
+			}
+		}
+		if t.Not {
+			known = -known
+		}
+		return "", known, ""
 	}
 	// A symbol or number never equals the text Ohai gives.
 	var names []string
@@ -635,7 +685,7 @@ func (c *conv) walk(rel string, ss []ruby.Stmt, when, why string) error {
 				return err
 			}
 		default:
-			it := item{rel: rel, s: s, when: when, why: why}
+			it := item{rel: rel, s: s, raw: s, when: when, why: why}
 			if why == "" {
 				var w string
 				if it.s, w = c.resolve(s); w != "" {

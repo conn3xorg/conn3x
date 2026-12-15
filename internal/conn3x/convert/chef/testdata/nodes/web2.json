@@ -1,0 +1,7 @@
+{
+  "name": "web2",
+  "chef_environment": "staging",
+  "run_list": ["role[outer]"],
+  "normal": {"c3x": {"rd_n": "web2"}},
+  "automatic": {"fqdn": "web2.example.test", "platform": "debian", "platform_family": "debian"}
+}

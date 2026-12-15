@@ -1,0 +1,9 @@
+{
+  "name": "web1",
+  "chef_environment": "prod",
+  "json_class": "Chef::Node",
+  "chef_type": "node",
+  "run_list": ["role[outer]"],
+  "normal": {"c3x": {"rd_n": "web1", "n_ro": "web1"}},
+  "automatic": {"ipaddress": "192.0.2.11", "fqdn": "web1.example.test", "platform": "debian", "platform_family": "debian"}
+}
