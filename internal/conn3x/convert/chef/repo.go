@@ -910,7 +910,13 @@ func fromRuby(src string) (map[string]any, string) {
 			}
 		case s.Name == "env_run_lists":
 			erl, _ = vals[0].(map[string]any)
-			if erl["_default"] == nil {
+			// Chef asks the hash as written for the string "_default",
+			// so a symbol :_default doesn't count.
+			str := false
+			for _, k := range s.Args[0].Keys {
+				str = str || k.Kind == ruby.String && k.Str == "_default"
+			}
+			if erl["_default"] == nil || !str {
 				return nil, fmt.Sprintf("line %d gives env_run_lists no _default, which Chef refuses", s.Line)
 			}
 			m[s.Name], m["run_list"] = erl, erl["_default"]

@@ -60,8 +60,8 @@ func TestRepoMatchesCinc(t *testing.T) {
 		byName[n.name] = n
 	}
 	rec := repoRecord(t)
-	if len(rec) != 20 {
-		t.Fatalf("want 20 cases, got %d", len(rec))
+	if len(rec) != 21 {
+		t.Fatalf("want 21 cases, got %d", len(rec))
 	}
 	for name, want := range rec {
 		t.Run(name, func(t *testing.T) {
@@ -88,7 +88,7 @@ func TestRepoMatchesCinc(t *testing.T) {
 					t.Errorf("Cinc ok %v, converter %q", want.OK, why)
 				}
 				return
-			case name == "role[norl]":
+			case name == "role[norl]", name == "role[norlsym]":
 				// Chef refuses the role; the converter leaves it for review.
 				if want.OK || !strings.Contains(why, "gives env_run_lists no _default") {
 					t.Errorf("Cinc ok %v, converter %q", want.OK, why)
