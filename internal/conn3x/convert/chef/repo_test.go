@@ -13,7 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zclconf/go-cty/cty"
 	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert/chef/ruby"
 )
 
 // cincRepoRun is one case of testdata/repo.cinc.json.
@@ -645,5 +648,27 @@ func TestPeerTemplateReads(t *testing.T) {
 				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 			}
 		})
+	}
+	// Two paths a join of their keys would make one: node c's a.b differs.
+	dir, nodes := chefRepoOf(t, "template '/t' do\n  source 't.erb'\nend\n",
+		map[string]string{"cookbooks/s/templates/t.erb": "v=<%= node['a']['b'] %>\nw=<%= node['a\x00b'] %>\n"},
+		map[string]string{"a": `{"name": "a", "run_list": ["recipe[s]"], "normal": {"a": {"b": "same"}, "a\u0000b": "same"}}`,
+			"c": `{"name": "c", "run_list": ["recipe[s]"], "normal": {"a": {"b": "DIFF"}, "a\u0000b": "same"}}`})
+	res, err := ConvertRepo(dir, "", nodes, "", nil)
+	if err != nil || res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "reads node['a']['b'], which differs by node") {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+	}
+}
+
+// A template read another node's run didn't keep goes to review, never
+// to the first node's value, even nil, which a read that found nothing
+// would give too.
+func TestPeerReadNotKept(t *testing.T) {
+	c := newConv(nil)
+	c.attr.lv[0] = map[string]any{"s": map[string]any{"v": nil}}
+	c.peers = []*conv{{peer: true, reads: map[string]peerRead{}}}
+	tm := &erbTmpl{c: c, vars: map[string]ruby.Value{}, pass: map[string]cty.Value{}}
+	if _, why := tm.Print("node['s']['v']", true); why != "reads node['s']['v'], which differs by node" {
+		t.Fatalf("%q", why)
 	}
 }

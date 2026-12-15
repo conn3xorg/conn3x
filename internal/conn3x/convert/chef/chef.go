@@ -239,10 +239,14 @@ type conv struct {
 	peer bool
 	diff *runDiff
 	// reads are what another node's run, once compiled, reads at each
-	// path the first node's templates could, by keys joined with NUL, kept
+	// path the first node's templates could, by pathKey, kept
 	// in place of its attributes.
 	reads map[string]peerRead
 }
+
+// pathKey is a map key for an attribute path, the same for no two paths:
+// a quoted key may hold any byte, NUL too, so a join could collide.
+func pathKey(p []string) string { return fmt.Sprintf("%q", p) }
 
 // peerRead is what a read of another node's run gave, and whether it read
 // an automatic attribute.
@@ -270,7 +274,7 @@ func (c *conv) kept(paths map[string][]ruby.Value) *conv {
 // peerRead is what c, another node's run, read at r's path once compiled.
 func (c *conv) peerRead(r ruby.Value) (any, string) {
 	p := keysOf(r.Path)
-	k, ok := c.reads[strings.Join(p, "\x00")]
+	k, ok := c.reads[pathKey(p)]
 	if !ok {
 		// templateReads found every path a template reads; this is a guard.
 		return nil, "reads " + nodePath(p) + " at line 0, which differs by node"

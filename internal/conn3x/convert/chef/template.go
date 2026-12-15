@@ -216,14 +216,14 @@ func refPath(keys string) []ruby.Value {
 }
 
 // templateReads are the node attributes the templates c's run read could
-// read, by their keys joined with NUL: every node read in their tags,
+// read, by pathKey: every node read in their tags,
 // live or not, as value finds one.
 func templateReads(c *conv) map[string][]ruby.Value {
 	out := map[string][]ruby.Value{}
 	add := func(code string) {
 		if m := ref.FindStringSubmatch(code); m != nil && m[1] == "node" {
 			if p := refPath(m[2]); p != nil {
-				out[strings.Join(keysOf(p), "\x00")] = p
+				out[pathKey(keysOf(p))] = p
 			}
 		}
 	}
