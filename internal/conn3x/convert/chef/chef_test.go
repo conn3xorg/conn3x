@@ -324,7 +324,10 @@ func TestRemoteFileQuerySecret(t *testing.T) {
 // that resource for review, and the rest converts.
 func TestResourceReview(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
-		{"guard on package", "package 'git' do\n  not_if 'test -x /usr/bin/git'\nend", "has a not_if at line 2, which the converter converts only on execute and bash so far"},
+		{"guard as a user", "package 'git' do\n  not_if 'test -x /usr/bin/git', user: 'app'\nend", "runs its not_if at line 2 as another user, where the step's guard runs as the login"},
+		{"ignore_failure", "package 'git' do\n  ignore_failure true\nend", "sets ignore_failure at line 2, and a failed step stops the host's later steps"},
+		{"ignore_failure quiet", "package 'git' do\n  ignore_failure :quiet\nend", "sets ignore_failure at line 2"},
+		{"guard on a handler target", "service 'git' do\n  only_if 'true'\nend", "has a guard, which a handler can't have"},
 		{"several names", "package %w(git curl)", "has a name that isn't plain text, which the converter doesn't convert yet"},
 		{"two names", "package 'git', 'curl'", "names 2 resources, where the converter takes one"},
 		{"array name", "package ['git', 'curl']", "has a name that isn't plain text, which the converter doesn't convert yet"},
@@ -427,11 +430,11 @@ func TestRecipeReview(t *testing.T) {
 		// A block guard is Ruby, which Chef runs as it converges.
 		{"block guard", "execute 'make' do\n  not_if { ::File.exist?('/x') }\nend", "2: passes not_if a { } block, which is Ruby the converter doesn't run"},
 		{"do block guard", "execute 'make' do\n  only_if do\n    true\n  end\nend", "2: passes only_if a do block, which is Ruby the converter doesn't run"},
-		{"ignore_failure", "service 'x' do\n  ignore_failure true\nend", "2: calls ignore_failure in a service block, which the converter doesn't know"},
+		{"retries", "service 'x' do\n  retries 3\nend", "2: calls retries in a service block, which the converter doesn't know"},
 		{"send in block", "package 'git' do\n  send :action, :remove\nend", "2: calls send in a package block, which the converter doesn't know"},
 		{"block in block", "package 'git' do\n  action :install do\n  end\nend", "2: passes action a do block, which is Ruby the converter doesn't run"},
 		{"if in block", "package 'git' do\n  if platform?('debian')\n    action :remove\n  end\nend", "2: uses Ruby's if"},
-		{"include in a branch", "if platform_family?('debian')\n  include_recipe 'a::b'\nend", "2: calls include_recipe in an if or case, which the converter doesn't convert yet"},
+		{"include in a branch", "if platform_family?('debian')\n  include_recipe 'a::b'\nend", "2: calls include_recipe in an if, case or loop, which the converter doesn't convert yet"},
 		{"attribute without node", "default['a'] = 1", "1: sets an attribute without node., which Chef takes only in an attribute file"},
 		{"include node read", "include_recipe node['x']", "1: calls include_recipe with something other than one recipe's name"},
 		{"include two", "include_recipe 'a', 'a::b'", "1: calls include_recipe with something other than one recipe's name"},

@@ -322,7 +322,7 @@ func (c *conv) value(v ruby.Value) (any, string) {
 				b.WriteString(p.Str)
 				continue
 			}
-			x, why := c.read(p)
+			x, why := c.value(p)
 			if why != "" {
 				return nil, why
 			}
@@ -375,6 +375,9 @@ func (c *conv) value(v ruby.Value) (any, string) {
 	case ruby.NodeRead:
 		x, why := c.read(v)
 		return copyOf(x), why
+	}
+	if v.Kind == ruby.Local {
+		return c.value(*c.iter)
 	}
 	return c.bag(v)
 }
@@ -494,7 +497,7 @@ func sortedKeys(m map[string]any) []string {
 // it can't be.
 func (c *conv) subst(v ruby.Value) (ruby.Value, string) {
 	switch {
-	case v.Kind == ruby.NodeRead || v.Kind == ruby.DataBag || v.Kind == ruby.String && v.Parts != nil:
+	case v.Kind == ruby.NodeRead || v.Kind == ruby.DataBag || v.Kind == ruby.Local || v.Kind == ruby.String && v.Parts != nil:
 		x, why := c.value(v)
 		if s, ok := x.(string); why == "" && ok && convert.SecretValue.MatchString(s) {
 			why = fmt.Sprintf("puts an attribute in text at line %d that then looks like it holds a secret; the converter writes none in the circuit", v.Line)
@@ -677,6 +680,25 @@ func (c *conv) walk(rel string, ss []ruby.Stmt, when, why string) error {
 					prev = append(prev, h)
 				}
 			}
+		case s.Kind == ruby.Each:
+			// Chef runs the body once for each item, in order, as if written out.
+			c.loops++
+			one := len(s.Body) == 1 && s.Body[0].Kind == ruby.Call
+			for _, v := range s.Args[0].Items {
+				c.iter = &v
+				n := len(c.items)
+				if err := c.walk(rel, s.Body, when, why); err != nil {
+					return err
+				}
+				x := v.Str
+				if v.Kind == ruby.Int {
+					x = strconv.FormatInt(v.Int, 10)
+				}
+				for k := n; k < len(c.items); k++ {
+					c.items[k].loop, c.items[k].iter, c.items[k].one = c.loops, x, one
+				}
+			}
+			c.iter = nil
 		case s.Name == "include_recipe":
 			m := recipeName.FindStringSubmatch(s.Args[0].Str)
 			if m[2] == "" {

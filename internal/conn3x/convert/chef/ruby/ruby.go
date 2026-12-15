@@ -5,8 +5,10 @@
 // attribute files, metadata.rb and roles in .rb form are written in,
 // without running any of it. It takes calls with literal arguments and an
 // optional do ... end block of the same, node attribute reads, attribute
-// assignments, and if, unless and case on platform tests. Everything else
-// is refused with the line and a reason, never guessed at.
+// assignments, if, unless and case on platform tests, and a loop,
+// LIST.each do |x| ... end, over literal text and integers, whose x is
+// read in its body. Everything else is refused with the line and a
+// reason, never guessed at.
 //
 // The reader knows Ruby, not Chef: package 'nginx', include_recipe 'x' and
 // depends 'y' are all calls to it. Which calls are resources, and which of
@@ -52,6 +54,7 @@ const (
 	Hash                     // Keys and Items, in the order written
 	NodeRead                 // Path: node['a'][:b], or node.dig('a', :b) with Dig
 	DataBag                  // Items: the bag and item names, String or NodeRead; Path: the keys read from the item
+	Local                    // Str: a loop's variable, read in its body
 )
 
 // Value is a literal, or a read the converter can settle at convert time.
@@ -81,6 +84,10 @@ const (
 	Assign
 	// If is an if, unless or case, as its branches.
 	If
+	// Each is LIST.each do |x| ... end over literal text and integers: Args
+	// are the Array and x, as a Local; Body is what's in the block, at the
+	// top of a recipe, but for another loop.
+	Each
 )
 
 // Stmt is one statement.
@@ -227,6 +234,7 @@ type parser struct {
 	fatal bool
 	// more counts refusals past maxRefusals, from moreLine on.
 	more, moreLine int
+	loop           string // the variable of the loop being read
 }
 
 // refusal is why a statement, value or test can't be read.
@@ -433,8 +441,46 @@ func (p *parser) stmt() (Stmt, *refusal) {
 	case t.kind == tIdent && t.text == "node" && p.is(1, tPunct, ".") && p.peek(2).kind == tIdent && levels[p.peek(2).text] && p.is(3, tPunct, "[") && !p.peek(3).space:
 		p.i += 3
 		return p.assign(t.line, p.peek(-1).text, true)
+	case t.kind == tWords || t.kind == tPunct && t.text == "[":
+		if s, r := p.each(); s.Kind == Each {
+			return s, r
+		}
 	}
 	return p.call(true)
+}
+
+// each reads LIST.each do |x| ... end, or reads nothing, leaving what
+// else it is for call to refuse.
+func (p *parser) each() (s Stmt, r *refusal) {
+	start := p.i
+	list, r := p.value()
+	x := p.peek(4)
+	for k, want := range []string{".", "each", "do", "|", x.text, "|"} {
+		if t := p.peek(k); r != nil || t.text != want || t.kind != tPunct && t.kind != tIdent {
+			p.i = start
+			return s, nil
+		}
+	}
+	s = Stmt{Kind: Each, Line: p.peek(1).line, Name: "each", Args: []Value{list, {Kind: Local, Line: x.line, Str: x.text}}}
+	p.i += 6
+	why := ""
+	for _, it := range list.Items {
+		if it.Kind != Int && (it.Kind != String || it.Parts != nil) {
+			why = "loops over other than literal text and integers"
+		}
+	}
+	if p.loop != "" {
+		why = "has a loop in a loop"
+	} else if levels[x.text] || x.text == "node" || x.text == "data_bag_item" {
+		why = "names a loop's variable " + x.text
+	}
+	if why != "" {
+		return s, &refusal{s.Line, why}
+	}
+	p.loop = x.text
+	s.Body = p.stmts(false)
+	p.loop = ""
+	return s, p.end(token{kind: tIdent, text: "do", line: s.Line})
 }
 
 // property reads one statement in a do ... end block: a call with
@@ -452,6 +498,9 @@ func (p *parser) call(block bool) (Stmt, *refusal) {
 	t := p.peek(0)
 	if r := notCall(t, p.peek(1), p.peek(2)); r != nil {
 		return Stmt{}, r
+	}
+	if t.text == p.loop {
+		return Stmt{}, &refusal{t.line, "calls the loop's variable " + t.text}
 	}
 	p.next()
 	s := Stmt{Kind: Call, Line: t.line, Name: t.text}
@@ -697,6 +746,8 @@ func (p *parser) value() (Value, *refusal) {
 		p.next()
 	case t.kind == tPunct && t.text == "{":
 		return p.hash(v)
+	case t.kind == tIdent && t.text == p.loop:
+		v.Kind, v.Str = Local, t.text
 	case t.kind == tIdent && t.text == "node":
 		return p.nodeRead(v)
 	case t.kind == tIdent && t.text == "data_bag_item":
@@ -850,14 +901,14 @@ func (p *parser) str(t token) (Value, *refusal) {
 			v.Parts = append(v.Parts, Value{Kind: String, Line: part.line, Str: part.lit})
 			continue
 		}
-		sub := &parser{toks: append(part.interp, token{kind: tEOF, line: part.line}), depth: p.depth}
+		sub := &parser{toks: append(part.interp, token{kind: tEOF, line: part.line}), depth: p.depth, loop: p.loop}
 		sub.skipNewlines()
 		first := sub.peek(0)
 		if first.kind == tBad {
 			return v, &refusal{first.line, first.text}
 		}
 		r := &refusal{first.line, "interpolates something other than a node attribute in a string"}
-		if first.kind != tIdent || first.text != "node" {
+		if first.kind != tIdent || first.text != "node" && first.text != p.loop {
 			return v, r
 		}
 		read, r2 := sub.value()

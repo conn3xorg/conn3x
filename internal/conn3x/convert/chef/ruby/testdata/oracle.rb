@@ -65,8 +65,22 @@ def val(n)
   when Prism::HashNode, Prism::KeywordHashNode
     { h: n.elements.map { |e| e.is_a?(Prism::AssocNode) ? [val(e.key), val(e.value)] : [other(e.class), nil] } }
   when Prism::CallNode then read(n)
+  when Prism::LocalVariableReadNode then { local: n.name.to_s }
   else other(n.class)
   end
+end
+
+# each is a loop, LIST.each do |x| ... end, or nil.
+def each(n)
+  return nil unless n.name == :each && n.call_operator == '.' && n.receiver.is_a?(Prism::ArrayNode) && n.arguments.nil? &&
+                    n.block.is_a?(Prism::BlockNode)
+
+  ps = n.block.parameters&.parameters
+  return nil unless ps && ps.requireds.size == 1 && ps.requireds[0].is_a?(Prism::RequiredParameterNode) &&
+                    ps.optionals.empty? && ps.rest.nil? && ps.posts.empty? && ps.keywords.empty? &&
+                    ps.keyword_rest.nil? && ps.block.nil? && n.block.parameters.locals.empty?
+
+  { each: val(n.receiver), var: ps.requireds[0].name.to_s, line: n.message_loc.start_line, body: body(n.block.body) }
 end
 
 def bare?(n, name)
@@ -157,6 +171,8 @@ def call(n)
     end
     return other('index assignment')
   end
+  loop = each(n)
+  return loop if loop
   return other('call on a receiver') unless n.receiver.nil?
 
   c = { call: n.name.to_s, line: n.message_loc.start_line, args: args(n) }
@@ -172,6 +188,7 @@ end
 # The skeleton of Prism's statements, to hold Ripper's against.
 def skel(c)
   if c.key?(:call) then ['call', c[:call], c[:line], c.key?(:body) ? c[:body].map { |s| skel(s) } : nil]
+  elsif c.key?(:each) then ['each', c[:line], c[:body].map { |s| skel(s) }]
   elsif c.key?(:assign) then ['assign', c[:line]]
   elsif c.key?(:branches) then ['if', c[:branches].map { |b| b.is_a?(Hash) && b[:body] ? b[:body].map { |s| skel(s) } : ['other'] }]
   else ['other']
@@ -209,8 +226,13 @@ def rstmt(s)
   when :method_add_arg
     s[1][0] == :fcall && s[1][1][0] == :@ident ? ['call', s[1][1][1], s[1][1][2][0], nil] : ['other']
   when :method_add_block
-    inner = rstmt(s[1])
     blk = s[2]
+    c = s[1]
+    if c[0] == :call && c[3].is_a?(Array) && c[3][0] == :@ident && c[3][1] == 'each' && blk[0] == :do_block && blk[1]
+      return ['each', c[3][2][0], rstmts(blk[2][1])]
+    end
+
+    inner = rstmt(s[1])
     return ['other'] unless inner[0] == 'call' && blk[0] == :do_block && blk[1].nil?
 
     inner[3] = rstmts(blk[2][1])

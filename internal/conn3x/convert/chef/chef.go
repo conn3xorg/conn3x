@@ -76,7 +76,7 @@ func init() {
 	// the file, unless it's a block, and so does a notification the
 	// converter can't wire.
 	for _, p := range props {
-		p["not_if"], p["only_if"], p["notifies"], p["subscribes"] = true, true, true, true
+		p["not_if"], p["only_if"], p["notifies"], p["subscribes"], p["ignore_failure"] = true, true, true, true, true
 	}
 }
 
@@ -157,6 +157,10 @@ type conv struct {
 	peers    []*conv
 	vary     map[string][2]string
 	bags     *book // the chef-repo, whose data_bags/ data_bag_item reads
+	// iter is the item of the loop being walked, whose variable reads it;
+	// loops counts the loops walked.
+	iter  *ruby.Value
+	loops int
 }
 
 // item is a statement of the run: when is the HCL its platform branches
@@ -166,6 +170,11 @@ type item struct {
 	s, raw    ruby.Stmt // raw is s before its reads were settled
 	when, why string
 	vary      []string // the placeholders of the reads it takes from host data
+	// loop is the loop it was made in, counted from 1, iter the item as
+	// text, and one whether the loop makes one resource an item.
+	loop int
+	iter string
+	one  bool
 }
 
 // Convert converts recipe, as COOKBOOK or COOKBOOK::RECIPE, from the
@@ -709,8 +718,12 @@ func checkStmts(ss []ruby.Stmt, top bool) (int, string) {
 					return line, why
 				}
 			}
+		case s.Kind == ruby.Each:
+			if line, why := checkStmts(s.Body, false); why != "" {
+				return line, why
+			}
 		case s.Name == "include_recipe" && !top:
-			return s.Line, "calls include_recipe in an if or case, which the converter doesn't convert yet"
+			return s.Line, "calls include_recipe in an if, case or loop, which the converter doesn't convert yet"
 		case s.Name == "include_recipe":
 			if s.Block || len(s.Args) != 1 || !plain(s.Args[0]) || !recipeName.MatchString(s.Args[0].Str) {
 				return s.Line, "calls include_recipe with something other than one recipe's name"
@@ -738,6 +751,8 @@ func count(ss []ruby.Stmt) int {
 			for _, b := range s.Branches {
 				n += count(b.Body)
 			}
+		case s.Kind == ruby.Each:
+			n += count(s.Body) * len(s.Args[0].Items)
 		case s.Kind == ruby.Call && s.Name != "include_recipe":
 			n++
 		}
@@ -769,6 +784,10 @@ func taskOf(s ruby.Stmt) string {
 // and the flush after it, or a comment saying why it's left for review.
 func (c *conv) write(r *res) {
 	rel, s, st := r.rel, r.s, r.st
+	if r.merged {
+		c.res.Converted++
+		return
+	}
 	c.body.AppendNewline()
 	if r.why != "" {
 		c.res.Review = append(c.res.Review, convert.Issue{Task: r.task, File: rel, Line: s.Line, Reason: r.why})
@@ -780,12 +799,22 @@ func (c *conv) write(r *res) {
 		end := "and no resource that converts notifies it."
 		if r.handled {
 			end = "and becomes a handler below."
+		} else if r.pre {
+			end = "and becomes a prereq."
 		}
 		convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s, does nothing unless notified, %s", rel, s.Line, r.task, end))
 		return
 	}
-	convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s", rel, s.Line, r.task))
+	in := ""
+	if r.each != nil {
+		in = ", for each item of a loop"
+	}
+	convert.Comment(c.body, fmt.Sprintf("Chef: %s line %d, %s%s", rel, s.Line, r.task, in))
 	c.notes(r, st.notes)
+	if r.probe != "" {
+		c.notes(r, []string{"The probe runs on every plan and refresh too."})
+		c.body.AppendNewBlock("probe", []string{r.probe}).Body().SetAttributeValue("command", cty.StringVal(st.probe))
+	}
 	for p, b := range st.files {
 		if c.res.Files == nil {
 			c.res.Files = map[string][]byte{}
@@ -793,6 +822,13 @@ func (c *conv) write(r *res) {
 		c.res.Files[p] = b
 	}
 	sb := c.body.AppendNewBlock("step", []string{r.label}).Body()
+	if r.each != nil {
+		sb.SetAttributeValue("for_each", cty.ListVal(r.each))
+	}
+	if r.probe != "" {
+		// The circuit is named as its facts are.
+		sb.SetAttributeRaw("only_if", ident(fmt.Sprintf("data.conn3x_command.%s__%s[each.key].exit_code != 0", strings.TrimSuffix(c.facts, "_facts"), r.probe)))
+	}
 	c.when(sb, r.when)
 	setAttrs(sb.AppendNewBlock(st.block, nil).Body(), st.attrs)
 	if r.notify != nil {
@@ -847,6 +883,9 @@ type step struct {
 	attrs []attr
 	notes []string
 	files map[string][]byte
+	// probe is shell text that succeeds where Chef's guards skip the
+	// resource, for the probe the step's only_if reads.
+	probe string
 }
 
 // given are the properties set in a resource's block, the last one set
@@ -938,6 +977,9 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	if why != "" {
 		return step{}, why
 	}
+	if v, line, ok := g.take("ignore_failure"); ok && (v.Kind != ruby.Bool || v.Bool) {
+		return step{}, fmt.Sprintf("sets ignore_failure at line %d, and a failed step stops the host's later steps", line)
+	}
 	if s.Name == "execute" || s.Name == "bash" {
 		st, why := commandStep(s.Name, s.Args[0].Str, actions, g, guards, false)
 		// A resource that does nothing sets nothing either.
@@ -948,8 +990,13 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 		}
 		return st, why
 	}
+	// Chef runs these guards with sh in /, as Cinc did, and as a probe's
+	// command runs them.
+	var probe string
 	if len(guards) > 0 {
-		return step{}, fmt.Sprintf("has %s at line %d, which the converter converts only on execute and bash so far", an(guards[0].Name), guards[0].Line)
+		if probe, _, why = skipIf(guards, nil, false, false, "/", nil); why != "" {
+			return step{}, why
+		}
 	}
 	key, ok := nameProp[s.Name]
 	if !ok {
@@ -1011,6 +1058,12 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	// A resource that does nothing sets nothing either.
 	if why == "" && st.attrs != nil {
 		why = g.left()
+	}
+	if probe != "" && why == "" {
+		st.probe = probe
+		if st.attrs == nil {
+			why = "has a guard, which a handler can't have"
+		}
 	}
 	// Only a resource that makes a step claims its account, so a later
 	// one isn't said to undo a step that was never written.

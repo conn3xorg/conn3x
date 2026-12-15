@@ -535,6 +535,7 @@ func (c *conv) varied(it item, st *step, why string) string {
 	for _, f := range st.files {
 		all.Write(f)
 	}
+	all.WriteString(st.probe)
 	for _, a := range st.attrs {
 		all.WriteString(a.raw)
 		if a.raw == "" {

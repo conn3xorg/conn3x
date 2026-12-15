@@ -59,6 +59,10 @@ func stmts(b *strings.Builder, ss []Stmt, indent string) {
 				stmts(b, br.Body, indent+"  ")
 			}
 			fmt.Fprintf(b, "%send", indent)
+		case Each:
+			fmt.Fprintf(b, "%s.each do |%s|\n", value(s.Args[0]), s.Args[1].Str)
+			stmts(b, s.Body, indent+"  ")
+			fmt.Fprintf(b, "%send", indent)
 		}
 		b.WriteString("\n")
 	}
@@ -114,6 +118,8 @@ func value(v Value) string {
 		return "node" + keys(v.Path)
 	case DataBag:
 		return "data_bag_item(" + values(v.Items) + ")" + keys(v.Path)
+	case Local:
+		return "local(" + v.Str + ")"
 	}
 	return "?"
 }
@@ -251,7 +257,7 @@ var readCases = []struct{ name, src, want string }{
 	{"bag by symbol", "x data_bag_item(:a, 'b')", "REFUSED 1: names a data bag or item with something other than a string or node attribute"},
 	{"bag 3 args", "x data_bag_item('a', 'b', 'c')", "REFUSED 1: calls data_bag_item with 3 arguments; a plain item takes 2"},
 	{"space paren", "package ('a')", "REFUSED 1: puts a space between package and ("},
-	{"block args", "x 'a' do |r|\n  y 1\nend\npackage 'b'", "REFUSED 1: has `|`, as a block's parameters or an or, which can make local variables"},
+	{"block args", "x 'a' do |r|\n  y 1\nend\npackage 'b'", "4: package(\"b\")\nREFUSED 1: passes x a block that takes arguments"},
 	{"positional after pairs", "x a: 1, 2", "REFUSED 1: passes an argument after k: v pairs"},
 	{"quoted symbol", "x :\"a\"", "REFUSED 1: has a quoted symbol"},
 	{"percent q", "x %q(a)", "REFUSED 1: has a %q literal"},
@@ -261,7 +267,22 @@ var readCases = []struct{ name, src, want string }{
 	// Outside a block, what the reader can't settle refuses the file,
 	// and the statements around it still read, to be counted.
 	{"local var", "pkgs = %w(a b)\npackage 'c'", "REFUSED 1: assigns the local variable pkgs"},
-	{"each", "%w(git curl).each do |p|\n  package p\nend\npackage 'c'", "REFUSED 1: has `|`, as a block's parameters or an or, which can make local variables"},
+	// Loops over a literal list, whose variable is a Local in the body.
+	{"each", "%w(git curl).each do |p|\n  package p\nend\npackage 'c'", "1: [\"git\", \"curl\"].each do |p|\n  2: package(local(p))\nend\n4: package(\"c\")"},
+	{"each list", "['a',\n 1].each do |x|\n  file \"/t/#{x}\" do\n    content x\n  end\nend", "2: [\"a\", 1].each do |x|\n  3: file(interp(\"/t/\" local(x))) do\n    4: content(local(x))\n  end\nend"},
+	{"each node", "%w(a).each do |x|\n  package node['p'][x]\nend", "1: [\"a\"].each do |x|\nend\nREFUSED 2: reads an attribute by `x`, not a plain string or symbol"},
+	{"each nested", "%w(a).each do |x|\n  %w(b).each do |y|\n    package y\n  end\nend", "1: [\"a\"].each do |x|\nend\nREFUSED 2: has a loop in a loop"},
+	{"each hash", "[{ 'a' => 1 }].each do |x|\n  package x\nend", "REFUSED 1: loops over other than literal text and integers"},
+	{"each read", "[node['a']].each do |x|\n  package x\nend", "REFUSED 1: loops over other than literal text and integers"},
+	{"each two params", "%w(a).each do |x, y|\n  package x\nend", "REFUSED 1: has `|`, as a block's parameters or an or, which can make local variables"},
+	{"each node param", "%w(a).each do |node|\n  package node\nend", "REFUSED 1: names a loop's variable node"},
+	{"each var statement", "%w(a).each do |x|\n  x 'y'\nend", "1: [\"a\"].each do |x|\nend\nREFUSED 2: calls the loop's variable x"},
+	{"each var method", "%w(a).each do |x|\n  package x.upcase\nend", "1: [\"a\"].each do |x|\nend\nREFUSED 2: has `.` after the statement"},
+	{"each var index", "%w(a).each do |x|\n  package x [0]\nend", "1: [\"a\"].each do |x|\nend\nREFUSED 2: has `[` after the statement"},
+	{"each var percent", "%w(a).each do |x|\n  package x %w(b)\nend", "REFUSED 2: has `%`, which Ruby reads as an operator or a string by what's before it"},
+	{"each var after", "%w(a).each do |x|\n  package x\nend\npackage x", "1: [\"a\"].each do |x|\n  2: package(local(x))\nend\nREFUSED 4: reads x, a local variable or method call"},
+	{"each_with_index", "%w(a).each_with_index do |x|\n  package x\nend", "REFUSED 1: calls .each_with_index on a %w list"},
+	{"each braces", "%w(a).each { |x| package x }", "REFUSED 1: has `|`, as a block's parameters or an or, which can make local variables"},
 	{"each no params", "%w(git curl).each do\n  package 'x'\nend\npackage 'c'", "4: package(\"c\")\nREFUSED 1: calls .each on a %w list"},
 	{"node statement", "node['users'].clear\npackage 'c'", "2: package(\"c\")\nREFUSED 1: uses node[...] as a statement, not a value"},
 	{"run_action", "package 'a' do\n  action :nothing\nend.run_action(:install)\npackage 'c'", "4: package(\"c\")\nREFUSED 3: has `.` after the statement"},

@@ -66,6 +66,9 @@ type lexer struct {
 	// dotEnd and dotLine remember leadingDot's last scan: from any line
 	// start before dotEnd, the next line with code is dotLine's answer.
 	dotEnd, dotLine int
+	// locals are the block parameters read so far, which Ruby reads as
+	// local variables from there on.
+	locals map[string]bool
 }
 
 type heredoc struct {
@@ -191,7 +194,7 @@ func (l *lexer) valueNext(space bool) bool {
 		// A method call's first argument after a space: package %w(a b).
 		// The name can't be a local variable: a file that makes one is
 		// refused whole.
-		if endsValue[t.text] {
+		if endsValue[t.text] || l.locals[t.text] {
 			return false
 		}
 		if keywords[t.text] {
@@ -206,6 +209,23 @@ func (l *lexer) valueNext(space bool) bool {
 		return commandStart && space && l.peek(1) != ' ' && l.peek(1) != '='
 	}
 	return false
+}
+
+// blockParam is whether a | is one of do |x|'s, which the parser takes for
+// a loop; the x it closes on is a local variable from then on.
+func (l *lexer) blockParam() bool {
+	n := len(l.toks)
+	if n > 0 && l.toks[n-1].kind == tIdent && l.toks[n-1].text == "do" {
+		return true
+	}
+	if n < 3 || l.toks[n-1].kind != tIdent || keywords[l.toks[n-1].text] || l.toks[n-2].kind != tPunct || l.toks[n-2].text != "|" || l.toks[n-3].text != "do" {
+		return false
+	}
+	if l.locals == nil {
+		l.locals = map[string]bool{}
+	}
+	l.locals[l.toks[n-1].text] = true
+	return true
 }
 
 // chefApplyLocals are the local variables chef-apply's recipe sees.
@@ -227,6 +247,7 @@ func (l *lexer) run(closer string) ([]token, *lexErr) {
 	start := l.line
 	emit := func(k tokKind, text string) {
 		switch {
+		case k == tPunct && text == "|" && l.blockParam():
 		case k == tPunct && ambiguous[text] != "":
 			l.refuseFile(start, ambiguous[text])
 		case k == tPunct && assigns[text] && len(l.toks) > 0 && l.toks[len(l.toks)-1].kind == tIdent:

@@ -531,7 +531,7 @@ func TestJobsReview(t *testing.T) {
 		{"cron mailto", cron("  mailto 'root'\n"), "sets mailto at line 3, which the converter doesn't convert yet"},
 		{"cron environment", cron("  environment({'A' => 'b'})\n"), "sets environment at line 3"},
 		{"cron mode", cron("  mode '0644'\n"), "sets mode at line 3"},
-		{"cron guard", cron("  not_if 'true'\n"), "has a not_if at line 3, which the converter converts only on execute and bash so far"},
+		{"cron guard environment", cron("  not_if 'true', environment: { 'A' => 'b' }\n"), "has a not_if at line 3 that Chef runs with an environment other than the resource's"},
 
 		{"apt remove", apt("  action :remove\n"), "has action :remove, which a repository step has no form for"},
 		{"apt bad name", "apt_repository 'a b' do\n  uri 'https://x.example/deb'\nend", "has the name a b, which isn't one a repository step takes"},

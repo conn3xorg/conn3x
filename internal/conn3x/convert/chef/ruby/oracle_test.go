@@ -144,6 +144,8 @@ func tree(ss []Stmt) []any {
 			}
 			c["branches"] = branches
 			out = append(out, c)
+		case Each:
+			out = append(out, map[string]any{"each": val(s.Args[0]), "var": s.Args[1].Str, "line": s.Line, "body": tree(s.Body)})
 		}
 	}
 	return out
@@ -201,6 +203,8 @@ func val(v Value) any {
 		return map[string]any{"node": vals(v.Path), "dig": v.Dig}
 	case DataBag:
 		return map[string]any{"bag": vals(v.Items), "path": vals(v.Path)}
+	case Local:
+		return map[string]any{"local": v.Str}
 	}
 	return "unknown"
 }

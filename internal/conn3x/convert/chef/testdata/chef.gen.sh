@@ -120,6 +120,17 @@
 # and a missing bag or item; bags::missing reads a missing item.
 #
 #   sh chef.gen.sh bags > bags.cinc.json
+#
+# loops: for each recipe of the loops cookbook, run alone from a
+# directory of its own with /srv/c3x-loops made afresh, whether the run
+# succeeded, what its commands and guards logged, each resource in
+# converge order, the lines of those that changed, the files left, and
+# what Cinc said of ignore_failure: which settles when a :before
+# notification runs against the resource's guards and changes, the shell,
+# directory and timing of a string guard on a file, what ignore_failure
+# does, and the order, names and values of resources a loop makes.
+#
+#   sh chef.gen.sh loops > loops.cinc.json
 set -eu
 cinc=${CINC:-/opt/cinc/bin/cinc-client}
 ruby=${cinc%/bin/*}/embedded/bin/ruby
@@ -457,8 +468,35 @@ bags)
 	rm -rf /srv/c3x-bags
 	printf '\n}\n'
 	;;
+loops)
+	d=/srv/c3x-loops
+	printf '{'
+	sep=''
+	for recipe in before guards ignore each; do
+		rm -rf $d /srv/c3x-cwd
+		mkdir $d /srv/c3x-cwd
+		: > $d/log
+		[ $recipe = before ] && printf 'same\n' > $d/same
+		dir=$(mktemp -d)
+		ok=ok
+		# From a directory of its own, so the record shows whether a guard
+		# runs where chef-client was started.
+		(cd /srv/c3x-cwd && HOME=/root CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json CONN3X_CINC_UPDATED=$dir/updated.json \
+			"$cinc" --local-mode --config "$OLDPWD/client.rb" --override-runlist "recipe[loops::$recipe]" --log_level warn > "$dir/log" 2>&1) || ok=failed
+		printf '%s\n  "loops::%s": %s' "$sep" $recipe "$("$ruby" -rjson -e '
+			files = Dir.children(ARGV[1]).reject { |f| f == "log" }.sort.to_h { |f| [f, File.read(File.join(ARGV[1], f))] }
+			warn = File.readlines(ARGV[4], chomp: true).grep(/had an error|ignore_failure is set|Error executing action/).map { |l| l.sub(/^.*?(WARN|ERROR): /, "\\1: ").strip }
+			print JSON.generate({ "ok" => ARGV[0] == "ok", "log" => File.readlines(File.join(ARGV[1], "log"), chomp: true),
+				"resources" => JSON.parse(File.read(ARGV[2])), "updated" => JSON.parse(File.read(ARGV[3])), "files" => files, "said" => warn })' \
+			"$ok" $d "$dir/order.json" "$dir/updated.json" "$dir/log")"
+		sep=','
+		rm -rf "$dir"
+	done
+	rm -rf $d /srv/c3x-cwd
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes|templates|repo|bags" >&2
+	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes|templates|repo|bags|loops" >&2
 	exit 2
 	;;
 esac

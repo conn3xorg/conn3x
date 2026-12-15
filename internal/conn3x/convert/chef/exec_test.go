@@ -142,7 +142,7 @@ func TestCommandReview(t *testing.T) {
 		{"empty guard", "execute 'x' do\n  not_if ''\nend", "has an empty not_if command at line 2"},
 		{"secret guard", "execute 'x' do\n  only_if 'curl -fs https://u:hunter2@example.com'\nend", "has an only_if at line 2 that looks like it holds a secret"},
 		{"guard string option", "execute 'x' do\n  not_if 'true', 'cwd' => '/'\nend", "gives not_if an option at line 2 that isn't a symbol"},
-		{"guard user", "execute 'x' do\n  not_if 'true', user: 'app'\nend", "runs its not_if at line 2 as another user, and a command step's unless runs as the login"},
+		{"guard user", "execute 'x' do\n  not_if 'true', user: 'app'\nend", "runs its not_if at line 2 as another user, where the step's guard runs as the login"},
 		{"guard cwd", "execute 'x' do\n  not_if 'true', cwd: 'tmp'\nend", "gives not_if's cwd something other than an absolute, clean path at line 2"},
 		{"guard environment", "execute 'x' do\n  not_if 'true', environment: 'A=1'\nend", "gives its not_if an environment to something other than a hash"},
 		{"guard environment secret", "execute 'x' do\n  not_if 'true', environment: { 'TOKEN' => 'hunter2' }\nend", "gives its not_if an environment at line 2 with TOKEN, a name that looks like a secret's"},

@@ -359,7 +359,7 @@ func TestUserReview(t *testing.T) {
 		{"iterations", "user 'deploy' do\n  iterations 25000\nend", "sets iterations at line 2, which the converter doesn't convert yet"},
 		{"non_unique", "user 'deploy' do\n  non_unique true\nend", "sets non_unique at line 2, which the converter doesn't convert yet"},
 		{"expire_date", "user 'deploy' do\n  expire_date '2030-01-01'\nend", "sets expire_date at line 2, which the converter doesn't convert yet"},
-		{"guard", "user 'deploy' do\n  not_if 'id deploy'\nend", "has a not_if at line 2, which the converter converts only on execute and bash so far"},
+		{"guard cwd", "user 'deploy' do\n  not_if 'id deploy', cwd: 'tmp'\nend", "gives not_if's cwd something other than an absolute, clean path at line 2"},
 		{"members", "group 'devs' do\n  members ['hunter2']\nend", "sets members at line 2, and a group step has no member list"},
 		{"excluded_members", "group 'devs' do\n  excluded_members 'hunter2'\n  append true\nend", "sets excluded_members at line 2, and a group step has no member list"},
 		{"group gid text", "group 'devs' do\n  gid 'devs'\nend", "gives gid something other than a whole number at line 2"},
