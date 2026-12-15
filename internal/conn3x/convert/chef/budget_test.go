@@ -45,33 +45,43 @@ func TestLoopsRunBudget(t *testing.T) {
 	}
 }
 
-// The nodes of a chef-repo spend from one budget: each node's run is
-// under it, all of them together aren't, and the circuit of the node
-// that spends past it is left for review.
+// The nodes of a chef-repo spend from one budget, each distinct list of
+// recipes once, however many nodes share it; a recipe with no loops is
+// never left for review for it.
 func TestLoopsRepoBudget(t *testing.T) {
 	defer func(n, b int) { maxResources, maxBytes = n, b }(maxResources, maxBytes)
 	maxResources, maxBytes = 10, 300
-	run := func(r string) string {
-		return `{"name": "` + r + `", "run_list": ["recipe[s]", "recipe[s::` + r + `]"]}`
+	loop := func(n int) string {
+		return "%w(" + strings.Repeat("a ", n) + ").each do |p|\n  package \"#{p}\"\nend\n"
 	}
-	dir, nodes := chefRepoOf(t, "%w(a b c d e f).each do |p|\n  package p\nend\n",
-		map[string]string{"cookbooks/s/recipes/x.rb": "package 'x'\n", "cookbooks/s/recipes/y.rb": "package 'y'\n"},
-		map[string]string{"x": run("x"), "y": run("y")})
-	res, err := ConvertRepo(dir, "", nodes, "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Converted != 7 || len(res.Review) != 2 || !strings.Contains(res.Review[0].Reason, overBudget) || !strings.Contains(res.Review[1].Reason, overBudget) {
-		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
-	}
-	// Nodes sharing a run list each compile it, so they spend together
-	// too, and the circuit they share is left for review.
-	dir, nodes = chefRepoOf(t, "%w(a b c d e f).each do |p|\n  package p\nend\n", nil,
-		map[string]string{"x": `{"name": "x", "run_list": ["recipe[s]"]}`, "y": `{"name": "y", "run_list": ["recipe[s]"]}`})
-	if res, err = ConvertRepo(dir, "", nodes, "", nil); err != nil {
-		t.Fatal(err)
-	}
-	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, overBudget) {
-		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+	node := func(n, list string) string { return `{"name": "` + n + `", "run_list": [` + list + `]}` }
+	for _, c := range []struct {
+		name      string
+		recipe    string
+		nodes     map[string]string
+		converted int
+		review    int
+	}{
+		// Each run is under the cap, and the two lists together aren't.
+		{"two lists", loop(6), map[string]string{"x": node("x", `"recipe[s]", "recipe[s::x]"`), "y": node("y", `"recipe[s]", "recipe[s::y]"`)}, 7, 1},
+		{"one list", loop(6), map[string]string{"x": node("x", `"recipe[s]"`), "y": node("y", `"recipe[s]"`), "z": node("z", `"recipe[s]"`)}, 6, 0},
+		// Its reason is given once, not once for each node.
+		{"one list over", loop(12), map[string]string{"x": node("x", `"recipe[s]"`), "y": node("y", `"recipe[s]"`), "z": node("z", `"recipe[s]"`)}, 0, 1},
+		{"plain after over", loop(12), map[string]string{"a": node("a", `"recipe[s::x]"`), "b": node("b", `"recipe[s]"`), "c": node("c", `"recipe[s::y]"`)}, 2, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, nodes := chefRepoOf(t, c.recipe, map[string]string{"cookbooks/s/recipes/x.rb": "package 'x'\n", "cookbooks/s/recipes/y.rb": "package 'y'\n"}, c.nodes)
+			res, err := ConvertRepo(dir, "", nodes, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			over := true
+			for _, r := range res.Review {
+				over = over && strings.Contains(r.Reason, overBudget)
+			}
+			if res.Converted != c.converted || len(res.Review) != c.review || !over {
+				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+			}
+		})
 	}
 }

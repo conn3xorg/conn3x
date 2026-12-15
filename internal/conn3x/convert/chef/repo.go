@@ -198,7 +198,11 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 		for i, n := range g.nodes {
 			c := newConv(path)
 			defer c.close()
-			c.spent = spent
+			// Nodes with the same recipes make the same loops: the first
+			// node's run is charged for them all.
+			if i == 0 {
+				c.spent = spent
+			}
 			cs, names = append(cs, c), append(names, n.name)
 			// One table of .tftpl files for every circuit, which share
 			// templates/.
@@ -229,7 +233,11 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 		// A run left for review on one node, such as once the budget
 		// is spent, is left for review on all.
 		for _, o := range cs[1:] {
-			c.whole = append(c.whole, o.whole...)
+			for _, w := range o.whole {
+				if !slices.Contains(c.whole, w) {
+					c.whole = append(c.whole, w)
+				}
+			}
 		}
 		if len(c.whole) == 0 {
 			mergeRuns(names, cs, hd)

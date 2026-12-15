@@ -696,7 +696,7 @@ func (c *conv) recipe(cb, name string) error {
 	// Counted before the file is walked, so no loop is expanded past it.
 	ln, lb := loopCost(f.Stmts)
 	c.made.n, c.made.b, c.spent.n, c.spent.b = c.made.n+ln, c.made.b+lb, c.spent.n+ln, c.spent.b+lb
-	if why == "" && (c.spent.n > maxResources || c.spent.b > maxBytes) {
+	if why == "" && ln+lb > 0 && (c.spent.n > maxResources || c.spent.b > maxBytes) {
 		line, why = 1, fmt.Sprintf("brings what the loops of the run make to more than %d resources and attribute sets, or %d bytes, the most the converter expands, so no recipe of the run converts", maxResources, maxBytes)
 	} else if why != "" {
 		n := count(f.Stmts, false)
