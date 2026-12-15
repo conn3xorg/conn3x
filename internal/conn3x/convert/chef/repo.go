@@ -767,6 +767,11 @@ func (c *conv) bag(v ruby.Value) (any, string) {
 			return nil, at + "has a raw_data that isn't an object, which Chef doesn't read as an item"
 		}
 	}
+	// DataBagItem.from_hash then takes any raw_data key as the item,
+	// json_class or not, which the converter doesn't follow.
+	if _, ok := m["raw_data"]; ok {
+		return nil, at + "has a raw_data key, which Chef reads as the item itself"
+	}
 	if m["id"] == nil {
 		m["id"] = n[1]
 	}
