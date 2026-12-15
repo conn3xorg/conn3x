@@ -204,3 +204,28 @@ func TestFlushPerHostChain(t *testing.T) {
 		}
 	}
 }
+
+// A probe below a flush reads the host as the flush left it: it waits for
+// the flush's handler actions as well as the steps above it, and the step
+// after it waits for it (#2089).
+func TestProbeAfterFlush(t *testing.T) {
+	src := strings.Replace(flushCircuit, `flush "ready" {}`, `flush "ready" {}
+  probe "up" {
+    command = "systemctl is-active nginx"
+  }`, 1)
+	mod, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": src})
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+	up := mod.DataResources["data.conn3x_command.web__up"]
+	if up == nil {
+		t.Fatalf("probes lowered to %v", mod.DataResources)
+	}
+	got := strings.Join(dependsOn(up), ",")
+	if want := "conn3x_file.web__conf,conn3x_command_action.web__check__ready,conn3x_service_action.web__restart_nginx__ready"; got != want {
+		t.Errorf("the probe depends on %s, want %s", got, want)
+	}
+	if got := strings.Join(dependsOn(mod.ManagedResources["conn3x_file.web__site"]), ","); got != "data.conn3x_command.web__up" {
+		t.Errorf("the step after the probe depends on %s", got)
+	}
+}

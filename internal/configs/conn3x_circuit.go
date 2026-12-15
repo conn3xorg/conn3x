@@ -365,6 +365,7 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 	actionSteps := map[string]hcl.Range{}
 	var chain []*Resource                 // the steps the next step waits for
 	var earlier []*Resource               // every step so far, for a reboot that watches them
+	var flushed []*Resource               // every flush's handler actions so far, which a probe waits for
 	notifiers := map[string][]*Resource{} // handler name => steps that notify it
 	notifyRefs := map[string][]hcl.Range{}
 	// pending is what each handler's next run watches: the steps that
@@ -379,6 +380,7 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 			rs, next, fDiags := lowerFlush(name, step, flushes, content.Blocks.OfType("handler"), pending, reported, hosts, sshAttrs, sshRange, chain, perHost)
 			diags = append(diags, fDiags...)
 			resources = append(resources, rs...)
+			flushed = append(flushed, rs...)
 			chain = next
 			continue
 		}
@@ -403,7 +405,7 @@ func decodeCircuitBlock(block *hcl.Block, seen map[string]hcl.Range) ([]*Resourc
 				continue
 			}
 			probes[pName] = step.DefRange
-			r, probeDiags := lowerProbe(name, step, hosts, sshAttrs, sshRange, earlier, perHost)
+			r, probeDiags := lowerProbe(name, step, hosts, sshAttrs, sshRange, append(slices.Clip(earlier), flushed...), perHost)
 			diags = append(diags, probeDiags...)
 			if r != nil {
 				resources = append(resources, r)

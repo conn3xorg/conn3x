@@ -56,7 +56,8 @@ var probeLifecycleSchema = &hcl.BodySchema{
 }
 
 // lowerProbe lowers a circuit's probe to a conn3x_command data source,
-// read on every host. It depends on every step declared before it, so
+// read on every host. It depends on every step declared before it, and
+// every handler action a flush above it runs (#2089), so
 // when one of them has changes pending the read waits for the apply,
 // after them, as an Ansible task with register runs after the tasks above
 // it. Listing them all matters: a data source's depends_on isn't
@@ -120,10 +121,7 @@ func lowerProbe(circuit string, probe *hcl.Block, hosts hcl.Expression, sshAttrs
 		if stepOnce(step.ForEach) {
 			rng = probe.TypeRange // a run_once step's one instance is on another host
 		}
-		r.DependsOn = append(r.DependsOn, hcl.Traversal{
-			hcl.TraverseRoot{Name: step.Type, SrcRange: rng},
-			hcl.TraverseAttr{Name: step.Name, SrcRange: rng},
-		})
+		r.DependsOn = append(r.DependsOn, waitOn(step, rng))
 	}
 	return r, diags
 }
