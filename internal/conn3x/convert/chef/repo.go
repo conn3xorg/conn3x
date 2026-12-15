@@ -324,6 +324,7 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 // environment, roles, and normal attributes set, and n's automatic
 // attributes.
 func (r *chefRepo) compile(c *conv, n *node, x *expansion) error {
+	c.bags = r.dir
 	d, why, err := r.doc("environments", n.env)
 	if err != nil {
 		return err
@@ -696,6 +697,89 @@ func (r *chefRepo) doc(kind, name string) (map[string]any, string, error) {
 	}
 	r.docs[key] = doc{m, why}
 	return m, why, nil
+}
+
+// bag is what v, data_bag_item(BAG, ITEM)[...], reads from the item's
+// JSON in data_bags/, or why the converter can't say. Chef reads the item
+// by its file's name, gives its id, or that name without one, and reads
+// a symbol key as text. An item is someone else's data: it's read as a
+// role is, and nothing of an encrypted one, or of chef-vault's keys,
+// reaches the circuit or a reason.
+func (c *conv) bag(v ruby.Value) (any, string) {
+	var n [2]string
+	for i, a := range v.Items {
+		x, why := c.value(a)
+		if why != "" {
+			return nil, why
+		}
+		s, _ := x.(string)
+		if n[i] = s; !cookbookName.MatchString(s) {
+			return nil, fmt.Sprintf("names a data bag or item at line %d that Chef doesn't take", v.Line)
+		}
+	}
+	p := keysOf(v.Path)
+	at := fmt.Sprintf("reads data_bag_item('%s', '%s')%s at line %d, which ", n[0], n[1], strings.TrimPrefix(nodePath(p), "node"), v.Line)
+	if c.bags == nil {
+		return nil, at + "Chef reads from a chef-repo's data_bags/; convert the repo with -run-list or -nodes"
+	}
+	src, err := c.readFile(c.bags, "data_bags/"+n[0]+"/"+n[1]+".json")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, at + "isn't in data_bags/, so Chef fails the run"
+	} else if err != nil {
+		return nil, at + "the converter can't read: " + err.Error()
+	}
+	m, why := fromJSON(src)
+	if why != "" {
+		return nil, at + why
+	}
+	if m["id"] == nil {
+		m["id"] = n[1]
+	}
+	if sealed(m) || m["admins"] != nil && m["clients"] != nil {
+		return nil, at + "is encrypted, or chef-vault's; the converter decrypts nothing"
+	}
+	if len(p) == 0 {
+		return nil, at + "is the whole item, a Chef object rather than a hash"
+	}
+	var x any = m
+	for _, k := range p {
+		h, _ := x.(map[string]any)
+		var ok bool
+		if x, ok = h[k]; !ok {
+			return nil, at + "the item doesn't hold"
+		}
+	}
+	var left []string
+	if _, ok := convert.WithoutSecrets(x, "", ".", &left); !ok || len(left) > 0 || secretPath(append(n[:], p...)) {
+		return nil, at + "looks like it holds a secret; the converter writes none in the circuit"
+	}
+	if hasFloat(x) {
+		return nil, at + "holds a number with a fraction"
+	}
+	return x, ""
+}
+
+// sealed is whether x holds an encrypted value, which data_bag_item
+// gives as its ciphertext when the item has a plain value too.
+func sealed(x any) bool {
+	switch x := x.(type) {
+	case map[string]any:
+		if _, ok := x["encrypted_data"]; ok {
+			return true
+		}
+		for _, v := range x {
+			if sealed(v) {
+				return true
+			}
+		}
+	case []any:
+		for _, v := range x {
+			if sealed(v) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // fromJSON reads a JSON object, numbers as Ruby's JSON reads them.

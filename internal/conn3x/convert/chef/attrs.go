@@ -376,7 +376,7 @@ func (c *conv) value(v ruby.Value) (any, string) {
 		x, why := c.read(v)
 		return copyOf(x), why
 	}
-	return nil, fmt.Sprintf("reads a data bag at line %d, which the converter doesn't read yet", v.Line)
+	return c.bag(v)
 }
 
 func copyOf(x any) any {

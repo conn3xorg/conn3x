@@ -1,0 +1,8 @@
+{
+  "id": "deploy",
+  "shell": "/bin/bash",
+  "uid": 1001,
+  "groups": ["adm", "web"],
+  "nested": {"k": "v"},
+  "password": "fixture-only"
+}

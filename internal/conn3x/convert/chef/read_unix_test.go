@@ -6,6 +6,8 @@
 package chef
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -384,6 +386,41 @@ func TestNodeFiles(t *testing.T) {
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("blocked reading the nodes")
+			}
+		})
+	}
+}
+
+// A data bag item that links out of the chef-repo, or is a FIFO, stays
+// for review unread.
+func TestBagLinks(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "i.json"), []byte(`{"u": "hunter2"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, mk := range map[string]func(b string) error{
+		"item link": func(b string) error { return os.Symlink(filepath.Join(outside, "i.json"), filepath.Join(b, "i.json")) },
+		"bag link": func(b string) error {
+			return errors.Join(os.Remove(b), os.Symlink(outside, b))
+		},
+		"FIFO": func(b string) error { return syscall.Mkfifo(filepath.Join(b, "i.json"), 0o644) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, _ := chefRepoOf(t, "file '/v' do\n  content data_bag_item('b', 'i')['u']\nend\n", nil, nil)
+			b := filepath.Join(dir, "data_bags", "b")
+			if err := os.MkdirAll(b, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := mk(b); err != nil {
+				t.Fatal(err)
+			}
+			res, err := ConvertRepo(dir, "recipe[s]", "", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all, _ := json.Marshal(res)
+			if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "the converter can't read") || strings.Contains(string(all), "hunter2") {
+				t.Errorf("review %+v\n%s", res.Review, res.HCL)
 			}
 		})
 	}

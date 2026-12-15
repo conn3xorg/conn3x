@@ -19,3 +19,4 @@ report_handlers << Conn3xAttrs.new if ENV['CONN3X_CINC_ATTRS']
 report_handlers << Conn3xRun.new if ENV['CONN3X_CINC_RUN']
 role_path File.join(File.dirname(__FILE__), 'roles')
 environment_path File.join(File.dirname(__FILE__), 'environments')
+data_bag_path File.join(File.dirname(__FILE__), 'data_bags')

@@ -241,7 +241,7 @@ func TestAttributeReview(t *testing.T) {
 		{"list in text", "default['a'] = %w(x y)\n", "package \"#{node['a']}\"", "puts node['a'], a list or hash, in a string at line 1"},
 		{"case on ohai", "", "case node['platform_version']\nwhen '13'\n  package 'x'\nend", "is in a case at line 1 on node['platform_version'], which the converter doesn't map to a host fact"},
 		{"case on unset", "", "case node['a']\nwhen 'x'\n  package 'x'\nend", "is in a case at line 1 that reads node['a'] at line 1, which no attribute file"},
-		{"data bag", "", "package data_bag_item('a', 'b')['c']", "reads a data bag at line 1, which the converter doesn't read yet"},
+		{"data bag", "", "package data_bag_item('a', 'b')['c']", "reads data_bag_item('a', 'b')['c'] at line 1, which Chef reads from a chef-repo's data_bags/; convert the repo with -run-list or -nodes"},
 		// chef-client sets these at the automatic level itself.
 		{"name", "default['name'] = 'web'\n", "package node['name']", "reads node['name'] at line 1, which Ohai or chef-client sets"},
 		{"chef_environment", "default['chef_environment'] = 'prod'\n", "package node['chef_environment']", "reads node['chef_environment'] at line 1, which Ohai or chef-client sets"},

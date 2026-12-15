@@ -109,6 +109,17 @@
 # listed twice, and environments/_default.json, which Chef never reads.
 #
 #   sh chef.gen.sh repo > repo.cinc.json
+#
+# bags: for each recipe below, run alone with /srv/c3x-bags made afresh,
+# whether the run succeeded and each file it left there, by name, with
+# its content. bags::default and bagattrs::default read plain data bag
+# items from data_bags/ in recipes, templates' variables and attribute
+# files; bags::probe records what data_bag_item and data_bag give, or
+# the exception they raise, for an item, its keys, a list, a file named
+# other than its id, an encrypted item with no secret, names with ../,
+# and a missing bag or item; bags::missing reads a missing item.
+#
+#   sh chef.gen.sh bags > bags.cinc.json
 set -eu
 cinc=${CINC:-/opt/cinc/bin/cinc-client}
 ruby=${cinc%/bin/*}/embedded/bin/ruby
@@ -431,8 +442,23 @@ repo)
 	rm -rf /srv/c3x-repo
 	printf '\n}\n'
 	;;
+bags)
+	printf '{'
+	sep=''
+	for recipe in bags::default bagattrs::default bags::probe bags::missing; do
+		rm -rf /srv/c3x-bags
+		mkdir /srv/c3x-bags
+		ok=$(run "$recipe")
+		printf '%s\n  "%s": %s' "$sep" "$recipe" "$("$ruby" -rjson -e '
+			files = Dir.children(ARGV[1]).sort.to_h { |f| [f, File.read(File.join(ARGV[1], f))] }
+			print JSON.generate({ "ok" => ARGV[0] == "ok", "files" => files })' "$ok" /srv/c3x-bags)"
+		sep=','
+	done
+	rm -rf /srv/c3x-bags
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes|templates|repo" >&2
+	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes|templates|repo|bags" >&2
 	exit 2
 	;;
 esac

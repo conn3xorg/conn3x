@@ -51,7 +51,7 @@ const (
 	Array                    // Items; %w(...) too, as Strings
 	Hash                     // Keys and Items, in the order written
 	NodeRead                 // Path: node['a'][:b], or node.dig('a', :b) with Dig
-	DataBag                  // Items: the bag and item names; Path: the keys read from the item
+	DataBag                  // Items: the bag and item names, String or NodeRead; Path: the keys read from the item
 )
 
 // Value is a literal, or a read the converter can settle at convert time.
@@ -828,8 +828,8 @@ func (p *parser) dataBag(v Value) (Value, *refusal) {
 		return v, &refusal{v.Line, fmt.Sprintf("calls data_bag_item with %d arguments; a plain item takes 2", len(args))}
 	}
 	for _, a := range args {
-		if a.Kind != String || a.Parts != nil {
-			return v, &refusal{a.Line, "names a data bag or item with something other than a plain string"}
+		if a.Kind != String && a.Kind != NodeRead {
+			return v, &refusal{a.Line, "names a data bag or item with something other than a string or node attribute"}
 		}
 	}
 	v.Items = args

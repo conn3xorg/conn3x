@@ -268,6 +268,8 @@ func TestRepoReview(t *testing.T) {
 	node := func(name, extra string) string {
 		return `{"name": "` + name + `", "run_list": ["recipe[s]"]` + extra + `}`
 	}
+	bagV := func(keys string) string { return "file '/v' do\n  content data_bag_item('b', 'i')" + keys + "\nend\n" }
+	bag := func(item string) map[string]string { return map[string]string{"data_bags/b/i.json": item} }
 	two := func(a, b string) map[string]string {
 		return map[string]string{"a": node("a", a), "b": node("b", b)}
 	}
@@ -328,6 +330,36 @@ func TestRepoReview(t *testing.T) {
 			nodes: two(`, "normal": {"s": {"v": "x"}}`, ""), want: "compiles to other resources on node b than on node a"},
 		{name: "Ohai a node lacks", recipe: "file '/v' do\n  content node['fqdn']\nend\n",
 			nodes: two(`, "automatic": {"fqdn": "a.test"}`, ""), want: "Ohai or chef-client sets at the automatic level"},
+		{name: "encrypted bag item", recipe: bagV("['p']"), files: bag(`{"p": {"encrypted_data": "hunter2", "iv": "x", "version": 3, "cipher": "aes-256-gcm"}}`),
+			runList: "recipe[s]", want: "is encrypted, or chef-vault's"},
+		{name: "bag item with an encrypted value", recipe: bagV("['u']"), files: bag(`{"u": "app", "p": {"encrypted_data": "hunter2"}}`),
+			runList: "recipe[s]", want: "is encrypted, or chef-vault's"},
+		{name: "encrypted value in a list", recipe: bagV("['u']"), files: bag(`{"u": "app", "l": [1, {"x": {"encrypted_data": "hunter2"}}]}`),
+			runList: "recipe[s]", want: "is encrypted, or chef-vault's"},
+		{name: "chef-vault keys", recipe: bagV("['a']"), files: bag(`{"admins": ["a"], "clients": [], "a": "hunter2"}`),
+			runList: "recipe[s]", want: "is encrypted, or chef-vault's"},
+		{name: "encrypted_data_bag_item", recipe: "file '/v' do\n  content encrypted_data_bag_item('b', 'i')['p']\nend\n",
+			runList: "recipe[s]", want: "reads encrypted_data_bag_item, a local variable or method call"},
+		{name: "bag secret key", recipe: bagV("['password']"), files: bag(`{"password": "hunter2"}`), runList: "recipe[s]", want: "looks like it holds a secret"},
+		{name: "bag secret value", recipe: bagV("['url']"), files: bag(`{"url": "postgres://u:hunter2@h/db"}`), runList: "recipe[s]", want: "looks like it holds a secret"},
+		{name: "bag secret below", recipe: bagV("['db']"), files: bag(`{"db": {"host": "h", "password": "hunter2"}}`), runList: "recipe[s]", want: "looks like it holds a secret"},
+		{name: "secret bag", recipe: "file '/v' do\n  content data_bag_item('passwords', 'i')['root']\nend\n",
+			files: map[string]string{"data_bags/passwords/i.json": `{"root": "hunter2"}`}, runList: "recipe[s]", want: "looks like it holds a secret"},
+		{name: "bag up", recipe: "file '/v' do\n  content data_bag_item('..', 'x')['y']\nend\n", files: map[string]string{"x.json": `{"y": "z"}`},
+			runList: "recipe[s]", want: "names a data bag or item at line 2 that Chef doesn't take"},
+		{name: "item up", recipe: "file '/v' do\n  content data_bag_item('b', '../b/i')['u']\nend\n", files: bag(`{"u": "x"}`),
+			runList: "recipe[s]", want: "names a data bag or item at line 2 that Chef doesn't take"},
+		{name: "bag by attribute no level sets", recipe: "file '/v' do\n  content data_bag_item(node['s']['b'], 'i')['u']\nend\n", files: bag(`{"u": "x"}`),
+			runList: "recipe[s]", want: "reads node['s']['b'] at line 2, which no attribute file or recipe of the run sets"},
+		{name: "bag by attribute not text", recipe: "file '/v' do\n  content data_bag_item(node['s']['b'], 'i')['u']\nend\n",
+			files:   map[string]string{"data_bags/b/i.json": `{"u": "x"}`, "cookbooks/s/attributes/default.rb": "default['s']['b'] = ['b']\n"},
+			runList: "recipe[s]", want: "names a data bag or item at line 2 that Chef doesn't take"},
+		{name: "missing bag item", recipe: bagV("['u']"), runList: "recipe[s]", want: "reads data_bag_item('b', 'i')['u'] at line 2, which isn't in data_bags/, so Chef fails the run"},
+		{name: "whole bag item", recipe: bagV(""), files: bag(`{"u": "x"}`), runList: "recipe[s]", want: "is the whole item"},
+		{name: "missing bag key", recipe: bagV("['u']['v']"), files: bag(`{"u": "x"}`), runList: "recipe[s]", want: "which the item doesn't hold"},
+		{name: "bag item not JSON", recipe: bagV("['u']"), files: bag(`{"u": "x"`), runList: "recipe[s]", want: "isn't JSON"},
+		{name: "bag fraction", recipe: bagV("['u']"), files: bag(`{"u": 1.5}`), runList: "recipe[s]", want: "holds a number with a fraction"},
+		{name: "bag list", recipe: "file '/v' do\n  content data_bag('b').first\nend\n", files: bag(`{"u": "x"}`), runList: "recipe[s]", want: "data_bag"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir, nodes := chefRepoOf(t, c.recipe, c.files, c.nodes)
@@ -422,5 +454,63 @@ func TestRepoNodesCap(t *testing.T) {
 	maxNodes = 20
 	if _, err := readNodes(nodes); err == nil || !strings.Contains(err.Error(), "the nodes in "+nodes+" are more than") {
 		t.Errorf("%v", err)
+	}
+}
+
+// TestBagsMatchCinc holds what the converter makes of testdata's plain
+// data bag items to what Cinc wrote from them, as bags.cinc.json records
+// it: each file step's content and the template's bytes, read in a
+// recipe, through a node attribute, in an attribute file and in a
+// template's variables; and a missing item, which fails Cinc's run, left
+// for review. bags::probe shows what Chef gives where the converter
+// reviews instead.
+func TestBagsMatchCinc(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "bags.cinc.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec map[string]struct {
+		OK    bool              `json:"ok"`
+		Files map[string]string `json:"files"`
+	}
+	if err := json.Unmarshal(b, &rec); err != nil || len(rec) != 4 {
+		t.Fatalf("%v: %d cases", err, len(rec))
+	}
+	for _, name := range []string{"bags::default", "bagattrs::default"} {
+		res, err := ConvertRepo("testdata", "recipe["+name+"]", "", "", nil)
+		if err != nil || len(res.Review) > 0 || res.Converted != len(rec[name].Files) || !rec[name].OK {
+			t.Fatalf("%s: %v, %d converted, review %+v", name, err, res.Converted, res.Review)
+		}
+		got := map[string]string{}
+		for _, m := range fileValue.FindAllStringSubmatch(string(res.HCL), -1) {
+			p, _ := strconv.Unquote(strings.TrimSpace(m[1]))
+			if got[filepath.Base(p)], err = strconv.Unquote(m[2]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for p, f := range render(t, res) {
+			got[filepath.Base(p)] = f[0]
+		}
+		if !reflect.DeepEqual(got, rec[name].Files) {
+			t.Errorf("%s: converter %q\nCinc %q", name, got, rec[name].Files)
+		}
+	}
+	res, err := ConvertRepo("testdata", "recipe[bags::missing]", "", "", nil)
+	if rec["bags::missing"].OK || err != nil || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "isn't in data_bags/") {
+		t.Errorf("Cinc ok %v; converter %v, review %+v", rec["bags::missing"].OK, err, res.Review)
+	}
+	probe := rec["bags::probe"].Files
+	for k, want := range map[string]string{
+		"encrypted": "raised ArgumentError", "by_id": "raised Net::HTTPClientException",
+		"up_bag": "raised Chef::Exceptions::InvalidDataBagName", "up_item": "raised Chef::Exceptions::InvalidDataBagItemID",
+		"missing_key": "nil", "raw_data_class": "ChefUtils::Mash",
+	} {
+		if probe[k] != want {
+			t.Errorf("probe %s: Cinc %q, want %q", k, probe[k], want)
+		}
+	}
+	// Without a secret, Chef gives an item with a plain value its ciphertext.
+	if !strings.Contains(probe["mixed"], "encrypted_data") {
+		t.Errorf("probe mixed: %q", probe["mixed"])
 	}
 }

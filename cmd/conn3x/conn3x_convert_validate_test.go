@@ -50,13 +50,13 @@ func validates(t *testing.T, dir string) {
 }
 
 // A chef-repo's nodes, converted with host data and a node address to
-// set, and a run list, pass init and validate.
+// set, and run lists, one reading data bags, pass init and validate.
 func TestConvertChefRepoValidates(t *testing.T) {
 	repo, err := filepath.Abs("../../internal/conn3x/convert/chef/testdata")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range [][2]string{{"", filepath.Join(repo, "nodes")}, {"role[outer]", ""}} {
+	for _, c := range [][2]string{{"", filepath.Join(repo, "nodes")}, {"role[outer]", ""}, {"recipe[bags]", ""}} {
 		dir := t.TempDir()
 		var out, errOut bytes.Buffer
 		if code := runConvertChefRepo(repo, "", c[0], c[1], "prod", "", filepath.Join(dir, "main.tf"), &out, &errOut); code != 0 {

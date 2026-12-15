@@ -156,6 +156,7 @@ type conv struct {
 	autoUsed bool
 	peers    []*conv
 	vary     map[string][2]string
+	bags     *book // the chef-repo, whose data_bags/ data_bag_item reads
 }
 
 // item is a statement of the run: when is the HCL its platform branches

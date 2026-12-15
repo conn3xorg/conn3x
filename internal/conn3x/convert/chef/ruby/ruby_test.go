@@ -197,6 +197,7 @@ var readCases = []struct{ name, src, want string }{
 	{"recipe attribute", "node.default['x']['y'] = 'z'", `1: node.default["x"]["y"] = "z"`},
 	{"data bag", "x data_bag_item('users', 'deploy')['shell']", `1: x(data_bag_item("users", "deploy")["shell"])`},
 	{"whole data bag item", "x data_bag_item('users', 'deploy')", `1: x(data_bag_item("users", "deploy"))`},
+	{"data bag by attribute", "x data_bag_item(node['b'], \"i#{node['i']}\")[:k]", `1: x(data_bag_item(node["b"], interp("i" node["i"]))[:k])`},
 
 	// Inside a block, what the reader can't settle refuses that
 	// statement, naming it, and the rest reads on.
@@ -247,6 +248,7 @@ var readCases = []struct{ name, src, want string }{
 	{"or-assign", "default['a'] ||= 1", "REFUSED 1: has `||=` after default[...], not ="},
 	{"attr by variable", "default[x] = 1", "REFUSED 1: reads x, a local variable or method call"},
 	{"encrypted bag", "x data_bag_item('a', 'b', secret)", "REFUSED 1: reads secret, a local variable or method call"},
+	{"bag by symbol", "x data_bag_item(:a, 'b')", "REFUSED 1: names a data bag or item with something other than a string or node attribute"},
 	{"bag 3 args", "x data_bag_item('a', 'b', 'c')", "REFUSED 1: calls data_bag_item with 3 arguments; a plain item takes 2"},
 	{"space paren", "package ('a')", "REFUSED 1: puts a space between package and ("},
 	{"block args", "x 'a' do |r|\n  y 1\nend\npackage 'b'", "REFUSED 1: has `|`, as a block's parameters or an or, which can make local variables"},
