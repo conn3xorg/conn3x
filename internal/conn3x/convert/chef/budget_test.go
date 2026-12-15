@@ -274,3 +274,27 @@ func TestHeldRepoTemplate(t *testing.T) {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 }
+
+// Nothing of a run is read once it holds more than the budget: not an
+// include_recipe after the if that spent it, nor, once earlier run
+// lists spent it, any cookbook of a later one, either of which would
+// fail the conversion here.
+func TestHeldBudgetStopsReading(t *testing.T) {
+	lowHeld(t)
+	pkgs := strings.Repeat("package 'a'\n", 11)
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "if platform?('debian')\n" + pkgs + "end\ninclude_recipe 'zz::x'\n"})
+	if err != nil || res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, overHeld) {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+	}
+	dir, nodes := chefRepoOf(t, pkgs, map[string]string{"cookbooks/u/metadata.rb": "name 'u'\ndepends 'zz'\n", "cookbooks/u/recipes/default.rb": "package 'u'\n"},
+		map[string]string{"a": `{"name": "a", "run_list": ["recipe[s]"]}`, "b": `{"name": "b", "run_list": ["recipe[u]"]}`})
+	res, err = ConvertRepo(dir, "", nodes, "", nil)
+	if err != nil || res.Converted != 0 || len(res.Review) != 2 {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+	}
+	for _, r := range res.Review {
+		if !strings.Contains(r.Reason, overHeld) {
+			t.Errorf("review %+v", r)
+		}
+	}
+}

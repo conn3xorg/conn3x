@@ -204,6 +204,7 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 				o.close()
 			}
 		}
+		var reads map[string][]ruby.Value
 		for i, n := range g.nodes {
 			c := newConv(path)
 			// Nodes with the same recipes make the same loops: the first
@@ -227,9 +228,15 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 			}
 			if i > 0 {
 				// Only what differs from the first node's run is kept, and
+				// what the first node's templates read of this one's
+				// attributes, so no node's attributes outlive its compile;
 				// only the first node's run reads cookbook files from here on.
-				c.diff, c.items = diffRun(cs[0], c), nil
+				if reads == nil {
+					reads = templateReads(cs[0])
+				}
+				c.diff = diffRun(cs[0], c)
 				c.close()
+				cs[i] = c.kept(reads)
 			}
 			if err != nil {
 				closeAll()

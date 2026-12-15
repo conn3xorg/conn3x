@@ -146,14 +146,7 @@ func (t *erbTmpl) value(code string, live bool) (any, string, string) {
 	if m == nil {
 		return nil, "", notSubset
 	}
-	var path []ruby.Value
-	for _, k := range refKey.FindAllStringSubmatch(m[2], -1) {
-		v := ruby.Value{Kind: ruby.String, Str: k[1] + k[2]}
-		if k[3] != "" {
-			v = ruby.Value{Kind: ruby.Symbol, Str: k[3]}
-		}
-		path = append(path, v)
-	}
+	path := refPath(m[2])
 	switch {
 	case m[1] == "node" && path != nil:
 		if !live {
@@ -163,7 +156,7 @@ func (t *erbTmpl) value(code string, live bool) (any, string, string) {
 		x, why := t.c.read(r)
 		for _, p := range t.c.peers {
 			// The .tftpl is the same on every host.
-			if y, w := p.read(r); why == "" {
+			if y, w := p.peerRead(r); why == "" {
 				if why = w; w == "" && !reflect.DeepEqual(x, y) {
 					why = "reads " + nodePath(keysOf(path)) + ", which differs by node"
 				}
@@ -207,6 +200,50 @@ func (t *erbTmpl) value(code string, live bool) (any, string, string) {
 		why = "reads " + quote(m[1]) + ", which looks like it holds a secret; the converter writes none in the circuit"
 	}
 	return x, "", why
+}
+
+// refPath is the keys of keys, a ref's [] reads.
+func refPath(keys string) []ruby.Value {
+	var path []ruby.Value
+	for _, k := range refKey.FindAllStringSubmatch(keys, -1) {
+		v := ruby.Value{Kind: ruby.String, Str: k[1] + k[2]}
+		if k[3] != "" {
+			v = ruby.Value{Kind: ruby.Symbol, Str: k[3]}
+		}
+		path = append(path, v)
+	}
+	return path
+}
+
+// templateReads are the node attributes the templates c's run read could
+// read, by their keys joined with NUL: every node read in their tags,
+// live or not, as value finds one.
+func templateReads(c *conv) map[string][]ruby.Value {
+	out := map[string][]ruby.Value{}
+	add := func(code string) {
+		if m := ref.FindStringSubmatch(code); m != nil && m[1] == "node" {
+			if p := refPath(m[2]); p != nil {
+				out[strings.Join(keysOf(p), "\x00")] = p
+			}
+		}
+	}
+	for key := range c.charged {
+		if strings.Split(key, "\x00")[1] != "templates" {
+			continue
+		}
+		erb.Parse("", c.srcs[key].data, erb.Handler{
+			Print: func(code string, _ bool) (string, string) { add(code); return "x", "" },
+			Test: func(code string, _ bool) (bool, string) {
+				if m := test.FindStringSubmatch(code); m != nil {
+					add(m[1])
+				}
+				return true, ""
+			},
+			Each:    func(list, name string, _ bool) (string, string, string) { add(list); return name, "", "" },
+			EndEach: func() {},
+		})
+	}
+	return out
 }
 
 // text is x as Ruby's to_s writes it, which <%= %> prints.

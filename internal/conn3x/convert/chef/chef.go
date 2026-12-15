@@ -50,7 +50,7 @@ var maxResources, maxBytes = 10000, 16 << 20
 // the first and dropped. Variables for the tests.
 var (
 	maxHeld, maxHeldBytes   = 250000, 64 << 20
-	maxFleet, maxFleetBytes = 1000000, 256 << 20
+	maxFleet, maxFleetBytes = 20000000, 256 << 20
 )
 
 // budget is what loops have made, against maxResources and maxBytes, or
@@ -238,6 +238,45 @@ type conv struct {
 	// which is compiled only to be compared with it, into diff.
 	peer bool
 	diff *runDiff
+	// reads are what another node's run, once compiled, reads at each
+	// path the first node's templates could, by keys joined with NUL, kept
+	// in place of its attributes.
+	reads map[string]peerRead
+}
+
+// peerRead is what a read of another node's run gave, and whether it read
+// an automatic attribute.
+type peerRead struct {
+	x    any
+	why  string
+	auto bool
+}
+
+// kept is c, another node's run, compiled, with only what the first
+// node's circuit reads of it: how it differs, what's left for review,
+// whether it read an automatic attribute, and what it reads at each of
+// paths. The rest, its attributes most of all, can go.
+func (c *conv) kept(paths map[string][]ruby.Value) *conv {
+	k := &conv{peer: true, diff: c.diff, whole: c.whole, autoUsed: c.autoUsed, reads: map[string]peerRead{}}
+	for key, p := range paths {
+		was := c.autoUsed
+		c.autoUsed = false
+		x, why := c.read(ruby.Value{Kind: ruby.NodeRead, Path: p})
+		k.reads[key], c.autoUsed = peerRead{x, why, c.autoUsed}, was
+	}
+	return k
+}
+
+// peerRead is what c, another node's run, read at r's path once compiled.
+func (c *conv) peerRead(r ruby.Value) (any, string) {
+	p := keysOf(r.Path)
+	k, ok := c.reads[strings.Join(p, "\x00")]
+	if !ok {
+		// templateReads found every path a template reads; this is a guard.
+		return nil, "reads " + nodePath(p) + " at line 0, which differs by node"
+	}
+	c.autoUsed = c.autoUsed || k.auto
+	return k.x, k.why
 }
 
 // item is a statement of the run: when is the HCL its platform branches

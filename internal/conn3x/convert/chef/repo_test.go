@@ -607,3 +607,43 @@ func TestTemplateMashKey(t *testing.T) {
 		t.Errorf("rendered %q", got)
 	}
 }
+
+// The other nodes' runs keep only what the first node's templates read
+// of their attributes: each kind of read in a tag, a printed symbol path,
+// an if's ==, an elsif, an unless and an each, still finds a node whose
+// value differs, and none finds one where the nodes agree.
+func TestPeerTemplateReads(t *testing.T) {
+	tmpl := "<%= node[:s][:k] %>\n<% if node['s']['f'] == 'no' %>\na\n<% elsif node['s']['g'] %>\nb\n<% end %>\n" +
+		"<% unless node['s']['u'] %>\nc\n<% end %>\n<% node['s']['l'].each do |i| %>\n<%= i %>\n<% end %>\n"
+	attrs := "default['s']['k'] = 'k'\ndefault['s']['f'] = 'yes'\ndefault['s']['g'] = true\ndefault['s']['u'] = false\ndefault['s']['l'] = ['x']\n"
+	node := func(n, normal string) string {
+		return `{"name": "` + n + `", "run_list": ["recipe[s]"], "normal": {"s": {` + normal + `}}}`
+	}
+	for _, c := range []struct{ normal, want string }{
+		{"", ""},
+		{`"k": "j"`, "reads node['s']['k'], which differs by node"},
+		{`"f": "maybe"`, "reads node['s']['f'], which differs by node"},
+		{`"g": false`, "reads node['s']['g'], which differs by node"},
+		{`"u": true`, "reads node['s']['u'], which differs by node"},
+		{`"l": ["y"]`, "reads node['s']['l'], which differs by node"},
+	} {
+		t.Run(c.normal, func(t *testing.T) {
+			dir, nodes := chefRepoOf(t, "template '/t' do\n  source 't.erb'\nend\n",
+				map[string]string{"cookbooks/s/templates/t.erb": tmpl, "cookbooks/s/attributes/default.rb": attrs},
+				map[string]string{"a": node("a", ""), "b": node("b", ""), "c": node("c", c.normal)})
+			res, err := ConvertRepo(dir, "", nodes, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.want == "" {
+				if res.Converted != 1 || len(res.Review) != 0 || string(res.Files["templates/s/t.tftpl"]) != "${node_s_k}\nb\nc\n%{ for i in node_s_l ~}\n${i}\n%{ endfor }" {
+					t.Fatalf("converted %d, review %+v, files %q", res.Converted, res.Review, res.Files)
+				}
+				return
+			}
+			if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, c.want) {
+				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+			}
+		})
+	}
+}
