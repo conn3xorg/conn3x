@@ -461,6 +461,7 @@ repo)
 		role[envdef]@staging - -o role[envdef] -E staging
 		role[norl] - -o role[norl]
 		role[norlsym] - -o role[norlsym]
+		role[bothdef] - -o role[bothdef]
 		role[late] - -o role[late]
 		role[late]@prod - -o role[late] -E prod
 		role[symr] - -o role[symr]

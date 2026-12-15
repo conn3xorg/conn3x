@@ -60,8 +60,8 @@ func TestRepoMatchesCinc(t *testing.T) {
 		byName[n.name] = n
 	}
 	rec := repoRecord(t)
-	if len(rec) != 21 {
-		t.Fatalf("want 21 cases, got %d", len(rec))
+	if len(rec) != 22 {
+		t.Fatalf("want 22 cases, got %d", len(rec))
 	}
 	for name, want := range rec {
 		t.Run(name, func(t *testing.T) {
@@ -85,6 +85,12 @@ func TestRepoMatchesCinc(t *testing.T) {
 			case name == "role[cyc1]":
 				// Cinc skips the role it has expanded; the converter refuses.
 				if !want.OK || !strings.Contains(why, "cyc1 > cyc2 > cyc1") {
+					t.Errorf("Cinc ok %v, converter %q", want.OK, why)
+				}
+				return
+			case name == "role[bothdef]":
+				// Chef runs the symbol's list; the converter leaves it for review.
+				if !want.OK || !strings.Contains(why, "both \"_default\" and :_default") {
 					t.Errorf("Cinc ok %v, converter %q", want.OK, why)
 				}
 				return

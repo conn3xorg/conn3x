@@ -16,6 +16,7 @@
   "role[envdef]@staging": {"ok":true,"run":{"environment":"staging","roles":["envdef"],"recipes":["repo::d"],"c3x":{"who":"repo","ed_cd":"cookbook","rd_ed":"staging","arr":["cookbook"],"plain":"same","co_eo":"cookbook","oarr":["cookbook"],"ro_eo":"staging","fo_eo":"cookbook"},"files":[["/srv/c3x-repo/d","same"]]}},
   "role[norl]": {"ok":false},
   "role[norlsym]": {"ok":false},
+  "role[bothdef]": {"ok":true,"run":{"environment":"_default","roles":["bothdef"],"recipes":["repo::b"],"c3x":{"who":"repo","ed_cd":"cookbook","rd_ed":"cookbook","arr":["cookbook"],"plain":"same","co_eo":"cookbook","oarr":["cookbook"],"fo_eo":"cookbook"},"files":[["/srv/c3x-repo/b",null]]}},
   "role[late]": {"ok":true,"run":{"environment":"_default","roles":["late"],"recipes":["repo::b"],"c3x":{"who":"repo","ed_cd":"cookbook","rd_ed":"cookbook","arr":["cookbook"],"plain":"same","co_eo":"cookbook","oarr":["cookbook"],"fo_eo":"cookbook"},"files":[["/srv/c3x-repo/b",null]]}},
   "role[late]@prod": {"ok":true,"run":{"environment":"prod","roles":["late"],"recipes":["repo::c"],"c3x":{"who":"repo","ed_cd":"prod","rd_ed":"prod","arr":["cookbook","prod"],"plain":"same","co_eo":"prod","oarr":["cookbook","prod"],"ro_eo":"prod","fo_eo":"cookbook"},"files":[["/srv/c3x-repo/c",null]]}},
   "role[symr]": {"ok":true,"run":{"environment":"_default","roles":["symr"],"recipes":["repo::sym"],"c3x":{"who":"repo","ed_cd":"cookbook","rd_ed":"cookbook","arr":["cookbook"],"plain":"same","sym":"on","co_eo":"cookbook","oarr":["cookbook"],"fo_eo":"cookbook"},"files":[["/srv/c3x-repo/sym","text"]]}},

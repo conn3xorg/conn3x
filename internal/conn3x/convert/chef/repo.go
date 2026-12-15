@@ -911,10 +911,15 @@ func fromRuby(src string) (map[string]any, string) {
 		case s.Name == "env_run_lists":
 			erl, _ = vals[0].(map[string]any)
 			// Chef asks the hash as written for the string "_default",
-			// so a symbol :_default doesn't count.
-			str := false
+			// so a symbol :_default doesn't count; with both, the symbol's
+			// list is the one Chef runs, which the converter can't hold.
+			str, sym := false, false
 			for _, k := range s.Args[0].Keys {
 				str = str || k.Kind == ruby.String && k.Str == "_default"
+				sym = sym || k.Kind == ruby.Symbol && k.Str == "_default"
+			}
+			if sym && str {
+				return nil, fmt.Sprintf("line %d gives env_run_lists both \"_default\" and :_default, which the converter doesn't read", s.Line)
 			}
 			if erl["_default"] == nil || !str {
 				return nil, fmt.Sprintf("line %d gives env_run_lists no _default, which Chef refuses", s.Line)
