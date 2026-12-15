@@ -6,6 +6,7 @@ package chef
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -728,15 +729,33 @@ func (c *conv) bag(v ruby.Value) (any, string) {
 	} else if err != nil {
 		return nil, at + "the converter can't read: " + err.Error()
 	}
+	// The read went through the filesystem's case; Chef's on Linux doesn't.
+	if !c.listed("data_bags", n[0]) || !c.listed("data_bags/"+n[0], n[1]+".json") {
+		return nil, at + "isn't in data_bags/ by that exact name, so Chef fails the run"
+	}
 	m, why := fromJSON(src)
 	if why != "" {
 		return nil, at + why
+	}
+	// chef-zero gives the raw_data of an item written as the object.
+	if rd, ok := m["raw_data"].(map[string]any); ok && m["json_class"] == "Chef::DataBagItem" {
+		m = rd
 	}
 	if m["id"] == nil {
 		m["id"] = n[1]
 	}
 	if sealed(m) || m["admins"] != nil && m["clients"] != nil {
 		return nil, at + "is encrypted, or chef-vault's; the converter decrypts nothing"
+	}
+	// An item encrypted in format 0 holds each value as bare base64 of AES
+	// blocks, with line breaks, which Go's decoder skips. Any one such
+	// value sends the item to review: a plain value shaped so is rare,
+	// and reviewing it costs less than writing ciphertext.
+	for k, x := range m {
+		s, _ := x.(string)
+		if b, err := base64.StdEncoding.DecodeString(s); k != "id" && err == nil && len(b) > 0 && len(b)%16 == 0 {
+			return nil, at + "has a value that looks like ciphertext; the converter decrypts nothing"
+		}
 	}
 	if len(p) == 0 {
 		return nil, at + "is the whole item, a Chef object rather than a hash"
@@ -757,6 +776,17 @@ func (c *conv) bag(v ruby.Value) (any, string) {
 		return nil, at + "holds a number with a fraction"
 	}
 	return x, ""
+}
+
+// listed is whether dir in the chef-repo lists name, exactly.
+func (c *conv) listed(dir, name string) bool {
+	es, _ := c.readDir(c.bags, dir)
+	for _, e := range es {
+		if e.Name() == name {
+			return true
+		}
+	}
+	return false
 }
 
 // sealed is whether x holds an encrypted value, which data_bag_item

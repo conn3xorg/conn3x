@@ -270,6 +270,8 @@ func TestRepoReview(t *testing.T) {
 	}
 	bagV := func(keys string) string { return "file '/v' do\n  content data_bag_item('b', 'i')" + keys + "\nend\n" }
 	bag := func(item string) map[string]string { return map[string]string{"data_bags/b/i.json": item} }
+	// An item encrypted in format 0: bare base64 of one AES block.
+	const v0 = `{"id": "i", "host": "hunter2Ahunter2Ahunter==\n"}`
 	two := func(a, b string) map[string]string {
 		return map[string]string{"a": node("a", a), "b": node("b", b)}
 	}
@@ -340,6 +342,14 @@ func TestRepoReview(t *testing.T) {
 			runList: "recipe[s]", want: "is encrypted, or chef-vault's"},
 		{name: "encrypted_data_bag_item", recipe: "file '/v' do\n  content encrypted_data_bag_item('b', 'i')['p']\nend\n",
 			runList: "recipe[s]", want: "reads encrypted_data_bag_item, a local variable or method call"},
+		{name: "format 0 encrypted item", recipe: bagV("['host']"), files: bag(v0), runList: "recipe[s]", want: "looks like ciphertext"},
+		{name: "format 0 encrypted item in a template", recipe: "template '/v' do\n  source 't.erb'\n  variables(h: data_bag_item('b', 'i')['host'])\nend\n",
+			files: map[string]string{"data_bags/b/i.json": v0, "cookbooks/s/templates/t.erb": "<%= @h %>\n"}, runList: "recipe[s]", want: "looks like ciphertext"},
+		{name: "format 0 encrypted item through an attribute", recipe: fileV,
+			files: map[string]string{"data_bags/b/i.json": v0, "cookbooks/s/attributes/default.rb": "default['s']['v'] = data_bag_item('b', 'i')['host']\n"},
+			nodes: two("", ""), want: "looks like ciphertext"},
+		{name: "bag name case", recipe: "file '/v' do\n  content data_bag_item('B', 'I')['u']\nend\n", files: bag(`{"u": "x"}`),
+			runList: "recipe[s]", want: "isn't in data_bags/"},
 		{name: "bag secret key", recipe: bagV("['password']"), files: bag(`{"password": "hunter2"}`), runList: "recipe[s]", want: "looks like it holds a secret"},
 		{name: "bag secret value", recipe: bagV("['url']"), files: bag(`{"url": "postgres://u:hunter2@h/db"}`), runList: "recipe[s]", want: "looks like it holds a secret"},
 		{name: "bag secret below", recipe: bagV("['db']"), files: bag(`{"db": {"host": "h", "password": "hunter2"}}`), runList: "recipe[s]", want: "looks like it holds a secret"},
@@ -512,5 +522,42 @@ func TestBagsMatchCinc(t *testing.T) {
 	// Without a secret, Chef gives an item with a plain value its ciphertext.
 	if !strings.Contains(probe["mixed"], "encrypted_data") {
 		t.Errorf("probe mixed: %q", probe["mixed"])
+	}
+}
+
+// An attribute file that reads a data bag named by a node attribute,
+// which differs by node, gives each node its own item's value, as host
+// data.
+func TestBagHostData(t *testing.T) {
+	dir, nodes := chefRepoOf(t, "file '/v' do\n  content node['s']['v']\nend\n", map[string]string{
+		"cookbooks/s/attributes/default.rb": "default['s']['v'] = data_bag_item(node['s']['b'], 'i')['u']\n",
+		"data_bags/b1/i.json":               `{"u": "x1"}`, "data_bags/b2/i.json": `{"u": "x2"}`,
+	}, map[string]string{
+		"a": `{"name": "a", "run_list": ["recipe[s]"], "normal": {"s": {"b": "b1"}}}`,
+		"b": `{"name": "b", "run_list": ["recipe[s]"], "normal": {"s": {"b": "b2"}}}`,
+	})
+	res, err := ConvertRepo(dir, "", nodes, "", nil)
+	if err != nil || len(res.Review) > 0 || !strings.Contains(string(res.HCL), "provider::conn3x::hostdata") {
+		t.Fatalf("%v, review %+v\n%s", err, res.Review, res.HCL)
+	}
+	for host, want := range map[string]string{"a": "x1", "b": "x2"} {
+		if got := string(res.Files["attributes/hosts/"+host+".yaml"]); got != "\"s\":\n  \"v\": \""+want+"\"\n" {
+			t.Errorf("%s: %q", host, got)
+		}
+	}
+}
+
+// A hash read from a node and passed to a template is a Mash there, so
+// a symbol key reads it as its text does.
+func TestTemplateMashKey(t *testing.T) {
+	dir, _ := chefRepoOf(t, "template '/v' do\n  source 't.erb'\n  variables(h: node['s']['h'])\nend\n", map[string]string{
+		"cookbooks/s/attributes/default.rb": "default['s']['h'] = { 'k' => 'v' }\n", "cookbooks/s/templates/t.erb": "<%= @h[:k] %>\n",
+	}, nil)
+	res, err := ConvertRepo(dir, "recipe[s]", "", "", nil)
+	if err != nil || len(res.Review) > 0 {
+		t.Fatalf("%v, review %+v", err, res.Review)
+	}
+	if got := render(t, res)["/v"][0]; got != "v\n" {
+		t.Errorf("rendered %q", got)
 	}
 }

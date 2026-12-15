@@ -448,6 +448,10 @@ func (c *conv) assign(rel string, s ruby.Stmt, under string) {
 	m[p[len(p)-1]] = x
 }
 
+// mashKey is the Raw of a hash key toRuby writes: the hash was read from
+// a node or data bag, a Mash, which a symbol reads as its text.
+const mashKey = "mash"
+
 // toRuby is x as the literal a recipe could have written in its place.
 func toRuby(x any, line int) ruby.Value {
 	v := ruby.Value{Line: line}
@@ -468,7 +472,7 @@ func toRuby(x any, line int) ruby.Value {
 	case map[string]any:
 		v.Kind = ruby.Hash
 		for _, k := range sortedKeys(x) {
-			v.Keys = append(v.Keys, ruby.Value{Kind: ruby.String, Line: line, Str: k})
+			v.Keys = append(v.Keys, ruby.Value{Kind: ruby.String, Line: line, Str: k, Raw: mashKey})
 			v.Items = append(v.Items, toRuby(x[k], line))
 		}
 	default:

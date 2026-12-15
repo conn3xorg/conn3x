@@ -169,11 +169,12 @@ func (t *erbTmpl) value(code string, live bool) (any, string, string) {
 			return nil, "", "reads a key of " + quote(m[1]) + " that isn't in a hash"
 		}
 		i := 0
-		for i < len(v.Keys) && (v.Keys[i].Kind != k.Kind || v.Keys[i].Str != k.Str) {
+		for i < len(v.Keys) && (v.Keys[i].Kind != k.Kind && v.Keys[i].Raw != mashKey || v.Keys[i].Str != k.Str) {
 			i++
 		}
 		if i == len(v.Keys) {
-			// Ruby's Hash gives nil for a key it hasn't, a symbol for text too.
+			// Ruby's Hash gives nil for a key it hasn't, a symbol for text
+			// too; a Mash, from a node or data bag read, takes either.
 			v = ruby.Value{Kind: ruby.Nil}
 		} else {
 			v = v.Items[i]

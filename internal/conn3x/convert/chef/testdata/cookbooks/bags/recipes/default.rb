@@ -26,7 +26,12 @@ file '/srv/c3x-bags/dotted' do
   content data_bag_item('users', 'dot.ted')['shell']
 end
 
+file '/srv/c3x-bags/wrapped' do
+  content data_bag_item('users', 'wrapped')['shell']
+end
+
 template '/srv/c3x-bags/tmpl' do
   source 'bag.erb'
-  variables(shell: data_bag_item('users', 'deploy')['shell'], groups: data_bag_item('users', 'deploy')['groups'])
+  variables(shell: data_bag_item('users', 'deploy')['shell'], groups: data_bag_item('users', 'deploy')['groups'],
+            nested: data_bag_item('users', 'deploy')['nested'])
 end
