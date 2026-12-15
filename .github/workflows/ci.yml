@@ -493,7 +493,10 @@ jobs:
           # strings, line tables and page rounding, 19 KB to the rest,
           # which main had at 3,687 KB, after moving the sorts off generic
           # slices functions, which had cost 15 KB more.
-          converter_budget=2200000 rest_budget=3750000
+          # 2,300 KB: room for Chef PRs 10-13 (chef-repo, data bags, guards, docs).
+          converter_budget=2300000
+          # 3,800 KB: Go's function tables and page rounding for converter code count here; see the TODO above.
+          rest_budget=3800000
           rest=$((c - a - k - t))
           echo "conn3x $((c / 1000000)) MB (agents $((a / 1000)) KB), tofu $((t / 1000000)) MB"
           echo "converters: $((k / 1000)) KB, of a $((converter_budget / 1000)) KB budget"
