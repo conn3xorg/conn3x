@@ -166,9 +166,10 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 		g.nodes, g.runs = append(g.nodes, n), append(g.runs, x)
 	}
 	// Every node's run spends from one budget, so many nodes can't
-	// expand more loops than one run may, and from one for what their
-	// resources hold, which every node is charged for.
-	spent, held, srcs := &budget{}, &budget{}, map[string]source{}
+	// expand more loops than one run may. The first node of each run list
+	// spends from one for what the resources of the runs whose steps are
+	// made hold, and the others from one for theirs.
+	spent, held, fleet, srcs, metas := &budget{}, &budget{}, &budget{}, map[string]source{}, map[string]ruby.File{}
 	var datas, circuits []byte
 	used := map[string]int{}
 	hd := map[string]map[string]any{}
@@ -196,25 +197,42 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 				plat[f] = v
 			}
 		}
+		// Closed here, not deferred, so no node's run is kept past its
+		// circuit.
+		closeAll := func() {
+			for _, o := range cs {
+				o.close()
+			}
+		}
 		for i, n := range g.nodes {
 			c := newConv(path)
-			defer c.close()
 			// Nodes with the same recipes make the same loops: the first
 			// node's run is charged for them all.
+			c.held, c.peer = held, i > 0
 			if i == 0 {
 				c.spent = spent
+			} else {
+				c.held = fleet
 			}
-			c.peer = i > 0
 			cs, names = append(cs, c), append(names, n.name)
 			// One table of .tftpl files for every circuit, which share
-			// templates/, and each source read once for all.
-			c.facts, c.plat, c.tmpls, c.held, c.srcs = name+"_facts", plat, tmpls, held, srcs
-			err := r.compile(c, n, g.runs[i])
+			// templates/, and each source and metadata.rb read once for all.
+			c.facts, c.plat, c.tmpls, c.srcs, c.metas = name+"_facts", plat, tmpls, srcs, metas
+			var err error
+			if c.hold(0, 0) {
+				err = r.compile(c, n, g.runs[i])
+			} else {
+				// Spent by the runs before it: nothing of this one is read.
+				c.whole = []convert.Issue{c.spentIssue(g.runs[i].recipes)}
+			}
 			if i > 0 {
-				// Only the first node's run reads cookbook files from here on.
+				// Only what differs from the first node's run is kept, and
+				// only the first node's run reads cookbook files from here on.
+				c.diff, c.items = diffRun(cs[0], c), nil
 				c.close()
 			}
 			if err != nil {
+				closeAll()
 				if n.name != "" {
 					err = fmt.Errorf("node %s: %w", n.name, err)
 				}
@@ -262,6 +280,7 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 		}
 		for _, n := range g.nodes {
 			if err := r.pins(c, n.env); err != nil {
+				closeAll()
 				return res, err
 			}
 		}
@@ -450,27 +469,65 @@ func meets(v, c string) bool {
 	return false
 }
 
+// runDiff is what a node's run has that differs from the first node's,
+// kept so its resources needn't be: other is the file of the first
+// resource that isn't the same, and otherwise whys are why each resource
+// left for review is, args which are named otherwise, and vals the
+// values of properties that differ, by resource, property and value.
+type runDiff struct {
+	other string
+	whys  map[int]string
+	args  map[int]bool
+	vals  map[[3]int]ruby.Value
+}
+
+// diffRun is how o's run differs from c's, the first node's.
+func diffRun(c, o *conv) *runDiff {
+	d := &runDiff{whys: map[int]string{}, args: map[int]bool{}, vals: map[[3]int]ruby.Value{}}
+	for i := 0; i < len(c.items) || i < len(o.items); i++ {
+		if i < len(c.items) && i < len(o.items) {
+			a, b := c.items[i], o.items[i]
+			// Two branches can hold a resource on the same line.
+			if a.rel == b.rel && a.when == b.when && reflect.DeepEqual(a.raw, b.raw) {
+				continue
+			}
+		}
+		its := c.items
+		if i >= len(its) {
+			its = o.items
+		}
+		d.other = its[i].rel
+		return d
+	}
+	for i, it := range c.items {
+		b := o.items[i]
+		if b.why != "" {
+			d.whys[i] = b.why
+		}
+		if !reflect.DeepEqual(b.s.Args, it.s.Args) {
+			d.args[i] = true
+		}
+		for k, p := range it.s.Body {
+			for j, v := range p.Args {
+				if w := b.s.Body[k].Args[j]; !reflect.DeepEqual(w, v) {
+					d.vals[[3]int{i, k, j}] = w
+				}
+			}
+		}
+	}
+	return d
+}
+
 // mergeRuns makes cs[0], the run of the first of the nodes names, the
-// circuit's. A property that reads an attribute differing on another
-// node's run reads it from host data instead, which hd gets, by node.
+// circuit's, from how each other run differs from it. A property that
+// reads an attribute differing on another node's run reads it from host
+// data instead, which hd gets, by node.
 func mergeRuns(names []string, cs []*conv, hd map[string]map[string]any) {
 	c := cs[0]
 	c.peers, c.vary = cs[1:], map[string][2]string{}
 	for k, o := range c.peers {
-		for i := 0; i < len(c.items) || i < len(o.items); i++ {
-			if i < len(c.items) && i < len(o.items) {
-				a, b := c.items[i], o.items[i]
-				// Two branches can hold a resource on the same line.
-				if a.rel == b.rel && a.when == b.when && reflect.DeepEqual(a.raw, b.raw) {
-					continue
-				}
-			}
-			its := c.items
-			if i >= len(its) {
-				its = o.items
-			}
-			it := its[i]
-			c.fileIssue(strings.Split(it.rel, "/")[0], it.rel, fmt.Sprintf("compiles to other resources on node %s than on node %s, as an if or case takes another branch there; give them circuits of their own", names[k+1], names[0]))
+		if rel := o.diff.other; rel != "" {
+			c.fileIssue(strings.Split(rel, "/")[0], rel, fmt.Sprintf("compiles to other resources on node %s than on node %s, as an if or case takes another branch there; give them circuits of their own", names[k+1], names[0]))
 			c.items = nil
 			return
 		}
@@ -478,10 +535,10 @@ func mergeRuns(names []string, cs []*conv, hd map[string]map[string]any) {
 	for i := range c.items {
 		it := &c.items[i]
 		for k, o := range c.peers {
-			if w := o.items[i].why; it.why == "" && w != "" {
+			if w := o.diff.whys[i]; it.why == "" && w != "" {
 				it.why = w + " on node " + names[k+1]
 			}
-			if it.why == "" && !reflect.DeepEqual(o.items[i].s.Args, it.s.Args) {
+			if it.why == "" && o.diff.args[i] {
 				it.why = "has a name that differs by node"
 			}
 		}
@@ -491,7 +548,13 @@ func mergeRuns(names []string, cs []*conv, hd map[string]map[string]any) {
 				var vals []string
 				same, text := true, true
 				for _, o := range cs {
-					v := o.items[i].s.Body[b].Args[j]
+					// The first node's, or another's that differs from it.
+					v := p.Args[j]
+					if o.diff != nil {
+						if w, ok := o.diff.vals[[3]int{i, b, j}]; ok {
+							v = w
+						}
+					}
 					same = same && reflect.DeepEqual(v, p.Args[j])
 					text = text && v.Kind == ruby.String
 					vals = append(vals, v.Str)

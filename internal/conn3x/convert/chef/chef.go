@@ -40,16 +40,22 @@ const maxFile = 1 << 20
 // bytes of the values they hold. Variables for the tests.
 var maxResources, maxBytes = 10000, 16 << 20
 
-// maxHeld and maxHeldBytes bound the resources of a run, or of every
-// node's run of a chef-repo, each node counted: how many, and the bytes
-// they hold once their attribute reads are settled, with the text "#{}"
-// builds counted too, and a template's source for each resource that
-// renders it, in the one run of those sharing a run list that renders
-// it. Variables for the tests.
-var maxHeld, maxHeldBytes = 250000, 64 << 20
+// maxHeld and maxHeldBytes bound the resources of a run, or of the run of
+// the first node of each run list of a chef-repo, whose steps are made:
+// how many, and the bytes they hold once their attribute reads are
+// settled, with the text "#{}" builds, each cookbook_file and template
+// source read, and a template's source again for each resource that
+// renders it, counted too. maxFleet and maxFleetBytes bound the same for
+// the runs of the other nodes, which are compiled to be compared with
+// the first and dropped. Variables for the tests.
+var (
+	maxHeld, maxHeldBytes   = 250000, 64 << 20
+	maxFleet, maxFleetBytes = 1000000, 256 << 20
+)
 
 // budget is what loops have made, against maxResources and maxBytes, or
-// what resources hold, against maxHeld and maxHeldBytes.
+// what resources hold, against maxHeld and maxHeldBytes, or maxFleet and
+// maxFleetBytes.
 type budget struct{ n, b int }
 
 // props are the resources the converter knows, each with the properties it
@@ -194,8 +200,10 @@ type conv struct {
 	attr      attrs
 	facts     string
 	factsUsed bool
-	tmpls     map[string]string // the .tftpl files written, by path
-	srcs      map[string]source // what bookFile found, by where it looked
+	tmpls     map[string]string    // the .tftpl files written, by path
+	srcs      map[string]source    // what bookFile found, by where it looked
+	charged   map[string]bool      // the srcs charged to the run in this pass
+	metas     map[string]ruby.File // each cookbook's metadata.rb, by directory
 	// For a node of a chef-repo: base are the levels its roles,
 	// environment and normal attributes set before any cookbook, auto its
 	// automatic attributes, plat the platform facts every node of the
@@ -215,15 +223,16 @@ type conv struct {
 	// chef-repo, have made; made is this run's part of it in this pass.
 	spent *budget
 	made  budget
-	// held is what the resources of the run, or of every node's run of a
-	// chef-repo, hold; holds is this run's part of it in this pass, and
-	// full whether it's more than the budget.
+	// held is what the resources of the run, or of the runs it shares a
+	// budget with in a chef-repo, hold; holds is this run's part of it in
+	// this pass, and full whether it's more than the budget.
 	held  *budget
 	holds budget
 	full  bool
 	// peer is whether another node's run makes the steps of this one's,
-	// rendering its templates.
+	// which is compiled only to be compared with it, into diff.
 	peer bool
+	diff *runDiff
 }
 
 // item is a statement of the run: when is the HCL its platform branches
@@ -345,7 +354,7 @@ func (c *conv) compile(roots []*book, recipes []string) error {
 		}
 		c.spent.n, c.spent.b = c.spent.n-c.made.n, c.spent.b-c.made.b
 		c.held.n, c.held.b = c.held.n-c.holds.n, c.held.b-c.holds.b
-		c.seen, c.items, c.whole, c.made, c.holds, c.full = map[string]bool{}, nil, nil, budget{}, budget{}, false
+		c.seen, c.items, c.whole, c.made, c.holds, c.full, c.charged = map[string]bool{}, nil, nil, budget{}, budget{}, false, nil
 		// Another node's run may have spent it all already, and then this
 		// one reads no file.
 		c.hold(0, 0)
@@ -369,9 +378,7 @@ func (c *conv) compile(roots []*book, recipes []string) error {
 			}
 		}
 		if c.full {
-			cb, r, _ := strings.Cut(recipes[0], "::")
-			why := fmt.Sprintf("brings what the resources of the run hold to more than %d resources, or %d bytes once their attribute reads are settled, the most the converter converts, so no recipe of the run converts", maxHeld, maxHeldBytes)
-			c.items, c.whole = nil, []convert.Issue{{Task: "recipe[" + recipes[0] + "]", File: cb + "/recipes/" + r + ".rb", Line: 1, Reason: why}}
+			c.items, c.whole = nil, []convert.Issue{c.spentIssue(recipes)}
 		}
 	}
 	return nil
@@ -435,11 +442,19 @@ func (c *conv) load(r *os.Root, dir, want string) (*book, error) {
 	if _, err := r.Lstat("metadata.json"); err == nil {
 		return nil, fmt.Errorf("%s has a metadata.json, which Chef reads instead of metadata.rb; the converter reads metadata.rb only", dir)
 	}
-	src, err := c.readFile(b, "metadata.rb")
-	if err != nil {
-		return nil, err
+	// Read once a conversion, however many nodes' runs load it.
+	f, ok := c.metas[dir]
+	if !ok {
+		src, err := c.readFile(b, "metadata.rb")
+		if err != nil {
+			return nil, err
+		}
+		f = ruby.Read(src)
+		if c.metas == nil {
+			c.metas = map[string]ruby.File{}
+		}
+		c.metas[dir] = f
 	}
-	f := ruby.Read(src)
 	// The base of "." is ".", where the directory's own name is wanted.
 	base := filepath.Base(dir)
 	if abs, err := filepath.Abs(dir); err == nil {
@@ -782,8 +797,30 @@ func (c *conv) recipe(cb, name string) error {
 // made, and is whether what its resources hold is still in the budget.
 func (c *conv) hold(n, b int) bool {
 	c.holds.n, c.holds.b, c.held.n, c.held.b = c.holds.n+n, c.holds.b+b, c.held.n+n, c.held.b+b
-	c.full = c.full || c.held.n > maxHeld || c.held.b > maxHeldBytes
+	mn, mb := c.limits()
+	c.full = c.full || c.held.n > mn || c.held.b > mb
 	return !c.full
+}
+
+// limits are the run's budget for what its resources hold.
+func (c *conv) limits() (int, int) {
+	if c.peer {
+		return maxFleet, maxFleetBytes
+	}
+	return maxHeld, maxHeldBytes
+}
+
+// spentIssue leaves the run of recipes for review, once what its
+// resources hold is more than the budget.
+func (c *conv) spentIssue(recipes []string) convert.Issue {
+	mn, mb := c.limits()
+	what := "the resources of the run"
+	if c.peer {
+		what = "the resources of the runs of nodes that share a run list with another"
+	}
+	cb, r, _ := strings.Cut(recipes[0], "::")
+	why := fmt.Sprintf("brings what %s hold to more than %d resources, or %d bytes once their attribute reads are settled, the most the converter converts, so no recipe of the run converts", what, mn, mb)
+	return convert.Issue{Task: "recipe[" + recipes[0] + "]", File: cb + "/recipes/" + r + ".rb", Line: 1, Reason: why}
 }
 
 // check is where and why f goes to review as a whole: a statement the

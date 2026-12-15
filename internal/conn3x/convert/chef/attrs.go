@@ -649,6 +649,9 @@ func and(conds ...string) string {
 func (c *conv) walk(rel string, ss []ruby.Stmt, when, why string) error {
 	for _, s := range ss {
 		switch {
+		case c.full:
+			// The run goes to review, and nothing more is read for it.
+			return nil
 		case s.Kind == ruby.Assign:
 			under := ""
 			if why != "" {
@@ -716,7 +719,7 @@ func (c *conv) walk(rel string, ss []ruby.Stmt, when, why string) error {
 			}
 			// Charged before the step is made, which copies and scans what
 			// it holds.
-			if !c.hold(1, size([]ruby.Stmt{it.s})+c.tmplSize(rel, it.s)) {
+			if !c.hold(1, size([]ruby.Stmt{it.s})+c.readSource(rel, it.s)) {
 				return nil
 			}
 			c.items = append(c.items, it)

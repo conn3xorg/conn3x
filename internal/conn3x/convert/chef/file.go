@@ -6,6 +6,7 @@ package chef
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -182,8 +183,8 @@ func (c *conv) cookbookFile(st *step, cb, title string, g given) string {
 	return ""
 }
 
-// source is what bookFile found: raw is data, shared by every step
-// that copies it.
+// source is what bookFile found, kept once: a file's bytes in raw, which
+// every step that copies it shares, or a template's text in data.
 type source struct {
 	out, data, why string
 	raw            []byte
@@ -192,17 +193,31 @@ type source struct {
 // bookFile finds src, given as what, in dir, files or templates, of cb,
 // the cookbook it's in, as Chef finds a cookbook_file's or a template's
 // source, and reads it, once a conversion. out is where the circuit is
-// written with it.
+// written with it. Each name is charged to the run once a pass, as each
+// is a file the circuit is written with, and links can give one file
+// many names; none is read once the run holds more than the budget.
 func (c *conv) bookFile(cb, dir, what, src string) (out, data string, raw []byte, why string) {
 	key := strings.Join([]string{c.books[cb].dir, dir, what, src}, "\x00")
 	f, ok := c.srcs[key]
 	if !ok {
+		if c.full {
+			return "", "", nil, fmt.Sprintf("has a %s the converter didn't read, as the run already holds more than the converter converts", what)
+		}
 		f.out, f.data, f.why = c.findFile(cb, dir, what, src)
-		f.raw = []byte(f.data)
+		if dir == "files" {
+			f.raw, f.data = []byte(f.data), ""
+		}
 		if c.srcs == nil {
 			c.srcs = map[string]source{}
 		}
 		c.srcs[key] = f
+	}
+	if !c.charged[key] {
+		if c.charged == nil {
+			c.charged = map[string]bool{}
+		}
+		c.charged[key] = true
+		c.hold(0, len(f.data)+len(f.raw))
 	}
 	return f.out, f.data, f.raw, f.why
 }
@@ -240,6 +255,9 @@ func (c *conv) findFile(cb, dir, what, src string) (out, data, why string) {
 	where := dir + "/" + quote(found[0])
 	data, err := c.readFile(b, dir+"/"+found[0])
 	switch {
+	case !c.named(b, dir+"/"+found[0]):
+		// Found through the filesystem's case; Chef's on Linux doesn't.
+		return "", "", fmt.Sprintf("has the %s %s, which isn't in the cookbook's %s/ by that exact name", what, quote(src), dir)
 	case err != nil:
 		return "", "", fmt.Sprintf("has a %s the converter can't read: %s", what, err.Error())
 	case !utf8.ValidString(data):
@@ -250,6 +268,20 @@ func (c *conv) findFile(cb, dir, what, src string) (out, data, why string) {
 		return "", "", fmt.Sprintf("has the %s %s, which looks like it holds a secret, such as a private key; a step would copy it into the circuit, its plan and state", what, where)
 	}
 	return dir + "/" + cb + "/" + found[0], data, ""
+}
+
+// named is whether rel is in b by that exact name, each part of it
+// listed as it's spelled.
+func (c *conv) named(b *book, rel string) bool {
+	dir := "."
+	for _, p := range strings.Split(rel, "/") {
+		es, _ := c.readDir(b, dir)
+		if !slices.ContainsFunc(es, func(e os.DirEntry) bool { return e.Name() == p }) {
+			return false
+		}
+		dir = path.Join(dir, p)
+	}
+	return true
 }
 
 func quoted(s string) string {

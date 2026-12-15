@@ -97,20 +97,24 @@ func (c *conv) templateFile(st *step, cb, title string, g given) string {
 	return ""
 }
 
-// tmplSize is the size of the source the template s, in the recipe rel,
-// renders, 0 for another resource, one without a source found, or one
-// another node's run renders.
-func (c *conv) tmplSize(rel string, s ruby.Stmt) int {
-	if s.Name != "template" || c.peer || len(s.Args) != 1 || !plain(s.Args[0]) {
+// readSource reads the source of s, a cookbook_file or template in the
+// recipe rel, as its step will, which charges the run for it, and is the
+// size of a template's, which each resource that renders it is charged
+// for too. Another node's run, whose steps are never made, reads none.
+func (c *conv) readSource(rel string, s ruby.Stmt) int {
+	dir, src := map[string]string{"cookbook_file": "files", "template": "templates"}[s.Name], ""
+	if dir == "" || c.peer || len(s.Args) != 1 || !plain(s.Args[0]) {
 		return 0
 	}
-	src := path.Base(s.Args[0].Str) + ".erb"
+	if src = path.Base(s.Args[0].Str); dir == "templates" {
+		src += ".erb"
+	}
 	for _, p := range s.Body {
 		if p.Name == "source" && len(p.Args) == 1 && plain(p.Args[0]) {
 			src = p.Args[0].Str
 		}
 	}
-	_, data, _, _ := c.bookFile(strings.SplitN(rel, "/", 2)[0], "templates", "source", src)
+	_, data, _, _ := c.bookFile(strings.SplitN(rel, "/", 2)[0], dir, "source", src)
 	return len(data)
 }
 
