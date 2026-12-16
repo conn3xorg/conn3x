@@ -59,7 +59,9 @@ func TestTLSKeyAndCert(t *testing.T) {
 			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
 				t.Fatalf("plan after apply:\n%s", out)
 			}
-			write("ecdsa", 365, 3072)
+			// 2304 is the next allowed size: safe-prime generation at 3072
+			// can outlast the per-command limit on a slow runner (#2133).
+			write("ecdsa", 365, 2304)
 			if out := w.mustConn3x("plan", "-no-color"); strings.Contains(out, "No changes.") || !strings.Contains(out, "dh_params") {
 				t.Fatalf("size change should plan DH parameter regeneration:\n%s", out)
 			}
@@ -67,8 +69,8 @@ func TestTLSKeyAndCert(t *testing.T) {
 			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
 				t.Fatalf("plan after changing DH size:\n%s", out)
 			}
-			if got := dhSize(); got != "DH Parameters: (3072 bit)" {
-				t.Fatalf("DH parameter size after update = %q, want 3072 bits", got)
+			if got := dhSize(); got != "DH Parameters: (2304 bit)" {
+				t.Fatalf("DH parameter size after update = %q, want 2304 bits", got)
 			}
 			dhBefore := dhHash()
 			h.exec("", "chmod", "0600", "/etc/conn3x-tls/dh.pem")
@@ -84,7 +86,7 @@ func TestTLSKeyAndCert(t *testing.T) {
 				t.Fatalf("after a chmod by hand: mode %s, same key %v; want 640 and the same key", got, key() == before)
 			}
 
-			write("rsa", 365, 3072)
+			write("rsa", 365, 2304)
 			w.mustConn3x("apply", "-auto-approve", "-no-color")
 			if !strings.Contains(key(), "BEGIN PUBLIC KEY") || key() == before {
 				t.Fatal("type = rsa kept the ECDSA key")
