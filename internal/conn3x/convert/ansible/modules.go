@@ -1282,7 +1282,11 @@ func copyModule(in *input) ([]step, string) {
 	attrs := []attr{s("path", in.str("dest"))}
 	switch {
 	case in.has("content"):
-		attrs = append(attrs, s("content", in.str("content")))
+		content := in.str("content")
+		if convert.LooksSecret(content) {
+			return nil, "has content that looks like it holds a secret, such as a password or a private key; a step would copy it into the plan and state"
+		}
+		attrs = append(attrs, s("content", content))
 	case in.has("src") && in.bool("remote_src", false):
 		// remote_src copies a file already on the host: source_path.
 		src := in.str("src")

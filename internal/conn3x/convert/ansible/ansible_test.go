@@ -97,6 +97,7 @@ func TestRefusesWhatItCantProve(t *testing.T) {
 		"uses become_flags":       "package: {name: vim}\n      become_flags: -H",
 		"which is the module":     "package: {name: vim}\n      pip: {name: requests}",
 		"force: no":               "copy: {dest: /etc/a, content: x, force: no}",
+		"holds a secret":          "copy: {dest: /etc/a, content: \"user = app\\npassword = hunter2\\n\"}",
 		"creates is a glob":       "command: {cmd: make, creates: /opt/*.done}",
 		"removes is a glob":       "command: {cmd: make clean, removes: '/opt/build[0-9]'}",
 		"validate has no %s":      "copy: {dest: /etc/a, content: x, validate: 'visudo -c'}",
@@ -1203,6 +1204,22 @@ func TestPingUnderPlayBecomeUser(t *testing.T) {
 		res := convertString(t, "- hosts: all\n  become: true\n  become_user: svc\n  tasks:\n    - "+task+"\n")
 		if res.Converted != 1 || len(res.Review) != 0 {
 			t.Errorf("%q: converted %d, review %+v", task, res.Converted, res.Review)
+		}
+	}
+}
+
+// copy content that sets a password stays for review, and its echo in the
+// output leaves the value out; a password file's path or a placeholder
+// converts.
+func TestCopyContentSecretLine(t *testing.T) {
+	res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: \"password: hunter2\\n\"}\n")
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like it holds a secret") || strings.Contains(string(res.HCL), "hunter2") {
+		t.Errorf("review %+v\n%s", res.Review, res.HCL)
+	}
+	for _, content := range []string{`password_file = /etc/x\n`, `password = ${DB_PASSWORD}\n`} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: \""+content+"\"}\n")
+		if res.Converted != 1 || len(res.Review) != 0 {
+			t.Errorf("%s: converted %d, review %+v", content, res.Converted, res.Review)
 		}
 	}
 }

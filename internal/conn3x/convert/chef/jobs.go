@@ -323,12 +323,13 @@ func repoURL(v ruby.Value, k string, line int) (string, string) {
 	}
 	u, login, err := parseURL(v.Str)
 	switch {
+	// Before login: a query such as ?token=x also looks like a secret.
+	case err == nil && (secretQuery(u.RawQuery, true) || secretQuery(u.Fragment, false)):
+		return "", fmt.Sprintf("has a secret in its %s's query or fragment, such as a token, and a repository step's URL is in plans and state; give apt or dnf the credential on the host instead", k)
 	case login:
 		return "", fmt.Sprintf("has a login in its %s, and a repository step's URL is in plans and state; give apt or dnf the login on the host instead, in /etc/apt/auth.conf.d or the .repo file's username and password", k)
 	case err != nil, u.Scheme != "http" && u.Scheme != "https", u.Host == "", controlOrSpace(v.Str), dashHost(v.Str):
 		return "", fmt.Sprintf("gives %s something other than an http or https URL with a host at line %d, which a repository step needs", k, line)
-	case secretQuery(u.RawQuery, true), secretQuery(u.Fragment, false):
-		return "", fmt.Sprintf("has a secret in its %s's query or fragment, such as a token, and a repository step's URL is in plans and state; give apt or dnf the credential on the host instead", k)
 	}
 	return v.Str, ""
 }

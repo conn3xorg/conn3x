@@ -171,6 +171,28 @@ func TestTreeSourceQuoted(t *testing.T) {
 	}
 }
 
+// A salt:// source with a line that sets a password stays for review; one
+// that names a password file, or a template placeholder, converts.
+func TestTreeSourceSecretLine(t *testing.T) {
+	for name, want := range map[string]string{
+		"password = hunter2\n":                          "copies salt://app.conf, which looks like it holds a secret",
+		"password_file = /etc/x\n":                      "",
+		"password = ${DB_PASSWORD}\ntoken: '{{ x }}'\n": "",
+	} {
+		dir := writeTree(t, map[string]string{"a.sls": "/etc/app.conf:\n  file.managed:\n    - source: salt://app.conf\n", "app.conf": name})
+		res, err := Convert(dir, "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case want == "" && (len(res.Review) != 0 || res.Files["files/app.conf"] == nil):
+			t.Errorf("%q: review %+v", name, res.Review)
+		case want != "" && (len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, want) || len(res.Files) != 0 || strings.Contains(string(res.HCL), "hunter2")):
+			t.Errorf("%q: review %+v\n%s", name, res.Review, res.HCL)
+		}
+	}
+}
+
 // Patterns Salt matches over bytes and Go over characters.
 func TestBytesRegexp(t *testing.T) {
 	for p, same := range map[string]bool{

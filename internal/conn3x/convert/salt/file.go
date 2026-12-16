@@ -268,6 +268,9 @@ func (t *tree) treeSource(s *step, src string) string {
 	if why != "" {
 		return why
 	}
+	if convert.LooksSecret(string(b)) {
+		return fmt.Sprintf("copies %s, which looks like it holds a secret, such as a password or a private key; a step would copy it into the circuit, its plan and state", src)
+	}
 	out := "files/" + rel
 	// The tree's own files/, where a repository key is saved, isn't doubled,
 	// unless the path without it is in the tree too and would land there.

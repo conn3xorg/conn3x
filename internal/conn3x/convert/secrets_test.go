@@ -57,6 +57,38 @@ func TestSecretish(t *testing.T) {
 		"curl -H 'authorization: bearer eyJhbGciOi.eyJzdWIi.sig'":        true,
 		"Bearer of bad news":                                             false,
 		"the bearer token goes here":                                     false,
+		"password = hunter2":                                             true,
+		"password: hunter2":                                              true,
+		"passwd=hunter2":                                                 true,
+		"DB_PASSWORD='hunter2'":                                          true,
+		"aws_secret_access_key = wJalrXUtnFEMI":                          true,
+		"secret_key: abcdef123":                                          true,
+		`"api_key": "abc123def"`:                                         true,
+		"api-key=abc123def":                                              true,
+		"token = abcdef":                                                 true,
+		":password => 'hunter2'":                                         true,
+		"mysql --password=hunter2 -e 'select 1'":                         true,
+		"client_secret: changeme":                                        true,
+		"pa\u017f\u017fword = hunter2":                                   true,
+		"api_\u212aey = abc123def":                                       true,
+		"password_file = /etc/x":                                         false,
+		"token_path: /run/token":                                         false,
+		"password = /etc/x":                                              false,
+		"password =":                                                     false,
+		"password = ''":                                                  false,
+		"password: true":                                                 false,
+		"password: false":                                                false,
+		"password = None":                                                false,
+		"token: null":                                                    false,
+		"password = abc":                                                 false,
+		"password = ${DB_PASS}":                                          false,
+		"password: '{{ vault_db_password }}'":                            false,
+		"password = <%= @password %>":                                    false,
+		"password = %(pw)s":                                              false,
+		"password: !vault |":                                             false,
+		"password: *pw":                                                  false,
+		"tokenizer = bert-base":                                          false,
+		"keyword = something":                                            false,
 	} {
 		if SecretValue.MatchString(v) != want || LooksSecret(v) != want {
 			t.Errorf("%q: %v", v, !want)
@@ -69,7 +101,9 @@ func TestSecretish(t *testing.T) {
 func TestLooksSecret(t *testing.T) {
 	parts := []string{"-----BEGIN ", "RSA ", "PRIVATE KEY", "-----BEGIN PRIVATE", "https", "://", "u", ":", "pw", "@", "/", "$", "6", "2b",
 		"argon2id", "AKIA", "ASIA", "IOSFODNN7EXAMPL", "ghp_", "gho", "_", "github_pat_", "xoxb-", "xox", "sk-", "sk", "glpat-",
-		"Bearer", "bEaReR", "bearer", "BEARER", "earer", " ", "\t", "\n", "=", "abcdefghij", "0123456789", "K", "\u212a", "ſ", "é", "\xff", "."}
+		"Bearer", "bEaReR", "bearer", "BEARER", "earer", " ", "\t", "\n", "=", "abcdefghij", "0123456789", "K", "\u212a", "ſ", "é", "\xff", ".",
+		"password", "pa\u017f\u017f", "PASSWD", "pswd", "Secret", "token", "to\u212aen", "credential", "s", "api", "access", "private",
+		"_key", "-\u212aey", "_file", ": ", " = ", "=>", "'", "\"", "{{", "${", "<%", "hunter2", "true", "/etc/x"}
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 200000 {
 		var b strings.Builder
@@ -80,4 +114,16 @@ func TestLooksSecret(t *testing.T) {
 			t.Fatalf("%q: LooksSecret %v", s, LooksSecret(s))
 		}
 	}
+}
+
+// FuzzLooksSecret checks LooksSecret against SecretValue on any text.
+func FuzzLooksSecret(f *testing.F) {
+	for _, s := range []string{"password = hunter2", "pa\u017f\u017fword: hunter2", "api_\u212aey=abc123", "Authorization: Bearer abcdefgh", "password_file = /etc/x", "token: '{{ x }}'"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if LooksSecret(s) != SecretValue.MatchString(s) {
+			t.Fatalf("%q: LooksSecret %v", s, LooksSecret(s))
+		}
+	})
 }

@@ -446,14 +446,19 @@ func showTarget(tgt, match string) string {
 }
 
 func hidePillar(p, delim string) string {
-	if convert.SecretValue.MatchString(p) {
-		return "…"
-	}
+	// The key comes first, so db:password:x shows as db:password:…, though
+	// SecretValue matches password:x too.
 	parts := strings.Split(p, delim)
 	for i, k := range parts[:len(parts)-1] {
 		if convert.Secretish(k) {
-			return strings.Join(parts[:i+1], delim) + delim + "…"
+			if shown := strings.Join(parts[:i+1], delim); !convert.SecretValue.MatchString(shown) {
+				return shown + delim + "…"
+			}
+			return "…"
 		}
+	}
+	if convert.SecretValue.MatchString(p) {
+		return "…"
 	}
 	return p
 }

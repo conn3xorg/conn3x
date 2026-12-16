@@ -305,6 +305,9 @@ func remoteFile(st *step, g given) string {
 	}
 	u, login, err := parseURL(v.Str)
 	switch {
+	// Before login: a query such as ?password=x also looks like a secret.
+	case err == nil && (secretQuery(u.RawQuery, true) || secretQuery(u.Fragment, false)):
+		return "has a secret in its source URL's query or fragment, such as a token or a signed URL's signature, and a download step would keep the URL in the plan and state; give the host the file another way, or fetch it with a credential the host already has"
 	case login:
 		return "has a login in its source URL, and a download step refuses one, since the URL is in the plan and state; give the host a netrc file instead"
 	case err != nil:
@@ -315,8 +318,6 @@ func remoteFile(st *step, g given) string {
 		// Only the scheme is named: the rest of a URL can hold a secret,
 		// such as a login in its path, that nothing above recognises.
 		return fmt.Sprintf("has a source whose scheme is %s, where only an http or https URL with a host converts", quote(u.Scheme))
-	case secretQuery(u.RawQuery, true), secretQuery(u.Fragment, false):
-		return "has a secret in its source URL's query or fragment, such as a token or a signed URL's signature, and a download step would keep the URL in the plan and state; give the host the file another way, or fetch it with a credential the host already has"
 	}
 	sum, line, ok := g.take("checksum")
 	switch {
