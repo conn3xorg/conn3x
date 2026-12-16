@@ -203,12 +203,15 @@ func skipped(f *elf.File, syms []elf.Symbol, skip uint64) ([][2]uint64, error) {
 	}
 	read := func(a, n uint64) ([]byte, error) {
 		for _, s := range f.Sections {
-			if loaded(s) && a >= s.Addr && a+n <= s.Addr+s.Size {
+			// Written without a+n, which wraps on a corrupt file list.
+			if loaded(s) && a >= s.Addr && n <= s.Size && a-s.Addr <= s.Size-n {
 				d, err := s.Data()
 				if err != nil {
 					return nil, err
 				}
-				return d[a-s.Addr : a-s.Addr+n], nil
+				if o := a - s.Addr; o <= uint64(len(d)) && n <= uint64(len(d))-o {
+					return d[o : o+n], nil
+				}
 			}
 		}
 		return nil, fmt.Errorf("%d bytes at %#x are not loaded", n, a)

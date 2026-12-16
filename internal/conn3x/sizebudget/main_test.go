@@ -156,6 +156,30 @@ func TestMeasure(t *testing.T) {
 	if err != nil || len(agents) != 1 {
 		t.Fatalf("found the agent at %v (%v)", agents, err)
 	}
+	// A file list pointer near 2^64 must fail, not wrap and panic (#2131).
+	{
+		s, ok := symbol(syms, agentFiles)
+		if !ok {
+			t.Fatalf("no %s", agentFiles)
+		}
+		sec := f.Sections[s.Section]
+		c := slices.Clone(b)
+		off := sec.Offset + s.Value - sec.Addr
+		le.PutUint64(c[off:], ^uint64(0)-15)
+		le.PutUint64(c[off+8:], 1)
+		bad := filepath.Join(t.TempDir(), "wrap")
+		if err := os.WriteFile(bad, c, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		g, err := elf.Open(bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer g.Close()
+		if at, err := skipped(g, syms, 4096); err == nil {
+			t.Errorf("a wrapping file list gave %v, want an error", at)
+		}
+	}
 	rodata := f.Section(".rodata")
 	rd, err := rodata.Data()
 	if err != nil {
