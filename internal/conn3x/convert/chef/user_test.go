@@ -499,6 +499,19 @@ func TestUserPrivilegedAll(t *testing.T) {
 	}
 }
 
+// mask hides all of text that looks like it holds a secret, even where the
+// match stops before it, as a name's does at Bearer.
+func TestMaskWhole(t *testing.T) {
+	for _, s := range []string{`curl -H "X-Auth-Token: Bearer hunter2hunter2" https://example.com`, "api_key: Bearer hunter2hunter2"} {
+		if got := mask(s); got != "…" {
+			t.Errorf("%q: %q", s, got)
+		}
+	}
+	if got := mask("echo hi"); got != "echo hi" {
+		t.Errorf("echo hi: %q", got)
+	}
+}
+
 // A title that looks like a secret is hidden whole, not just the part the
 // pattern matched: a crypt hash's salt and digest stay out too.
 func TestTitleMaskedWhole(t *testing.T) {

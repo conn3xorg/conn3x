@@ -2417,9 +2417,13 @@ func redacted(n *yaml.Node) *yaml.Node {
 	}
 	c := *n
 	if n.Kind == yaml.ScalarNode {
-		// Free-form arguments: password=x, password="a b", --db_password=x,
-		// and text that looks like a secret, such as password: x in content.
-		c.Value = convert.SecretValue.ReplaceAllString(secretArg.ReplaceAllString(n.Value, "${1}"+secretLeftOut), secretLeftOut)
+		// Free-form arguments: password=x, password="a b", --db_password=x.
+		c.Value = secretArg.ReplaceAllString(n.Value, "${1}"+secretLeftOut)
+		// Text that looks like a secret goes whole: the rest of a match, such
+		// as a PEM body or a hash's digest, is the secret too.
+		if convert.LooksSecret(n.Value) {
+			c.Value = secretLeftOut
+		}
 	}
 	c.Content = make([]*yaml.Node, len(n.Content))
 	for i, e := range n.Content {

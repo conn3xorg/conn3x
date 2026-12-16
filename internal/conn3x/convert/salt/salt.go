@@ -762,10 +762,14 @@ func show(n *yaml.Node) string {
 	return hide(n.Value)
 }
 
-// hide masks what convert.SecretValue matches in a state ID, so a reason, note or
-// comment can name the state.
+// hide masks a state ID convert.SecretValue matches, so a reason, note or
+// comment can name the state: all of it, since a match can stop short of
+// the secret, as a name's does at Bearer in Token: Bearer x.
 func hide(id string) string {
-	return convert.SecretValue.ReplaceAllString(id, "…")
+	if convert.SecretValue.MatchString(id) {
+		return "…"
+	}
+	return id
 }
 
 func excludeOf(n *yaml.Node) (string, bool) {

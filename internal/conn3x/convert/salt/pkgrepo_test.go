@@ -191,14 +191,14 @@ git-https:
 		"rpm (pkgrepo.managed)":        "has a login or other secret in its baseurl",
 		"deb (pkgrepo.managed)":        "has a login or other secret in its name",
 		"token-user (pkgrepo.managed)": "has a login or other secret in its baseurl",
-		"deb [signed-by=/etc/apt/keyrings/k.asc] …apt.example.com/k stable main (pkgrepo.managed)": "has an ID that looks like it holds a secret",
-		"mirror (pkgrepo.managed)": "sets mirrorlist, and a repository step has one baseurl",
-		"ftp (pkgrepo.managed)":    "has a login or other secret in its baseurl",
-		"src (file.managed)":       "has a source that looks like it holds a secret",
-		"bad-url (file.managed)":   "has a source that looks like it holds a secret",
-		"cron (cron.present)":      "has a command that looks like it holds a secret",
-		"git-ssh (git.latest)":     "has a name that looks like it holds a secret",
-		"git-https (git.latest)":   "repo must not hold a user name or password",
+		"… (pkgrepo.managed)":          "has an ID that looks like it holds a secret",
+		"mirror (pkgrepo.managed)":     "sets mirrorlist, and a repository step has one baseurl",
+		"ftp (pkgrepo.managed)":        "has a login or other secret in its baseurl",
+		"src (file.managed)":           "has a source that looks like it holds a secret",
+		"bad-url (file.managed)":       "has a source that looks like it holds a secret",
+		"cron (cron.present)":          "has a command that looks like it holds a secret",
+		"git-ssh (git.latest)":         "has a name that looks like it holds a secret",
+		"git-https (git.latest)":       "repo must not hold a user name or password",
 	} {
 		if !strings.Contains(got[task], want) {
 			t.Errorf("%s: reason %q, want %q", task, got[task], want)
@@ -271,7 +271,7 @@ key-list:
 	if strings.Contains(out.String(), "hunter") {
 		t.Errorf("a secret is in the output:\n%s", out.String())
 	}
-	if !strings.Contains(out.String(), "…example.com/x") {
+	if !strings.Contains(out.String(), "has the ID …,") {
 		t.Errorf("no masked target in the output:\n%s", out.String())
 	}
 }

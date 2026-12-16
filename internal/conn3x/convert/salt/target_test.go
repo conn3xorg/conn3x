@@ -154,6 +154,19 @@ func TestSubdictDeep(t *testing.T) {
 	}
 }
 
+// A state ID SecretValue matches is hidden whole, even where the match stops
+// before the secret, as a name's does at Bearer.
+func TestHideWhole(t *testing.T) {
+	for _, id := range []string{`curl -H "X-Auth-Token: Bearer hunter2hunter2" https://example.com`, "x?token=Bearer hunter2hunter2", "$6$salt$hunter2digest"} {
+		if got := hide(id); got != "…" {
+			t.Errorf("%q: %q", id, got)
+		}
+	}
+	if got := hide("echo hi"); got != "echo hi" {
+		t.Errorf("echo hi: %q", got)
+	}
+}
+
 func TestShowTarget(t *testing.T) {
 	for _, c := range [][3]string{
 		{"pillar", "db:password:s3cr*", "db:password:…"},

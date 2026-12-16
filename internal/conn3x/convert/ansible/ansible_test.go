@@ -1212,9 +1212,11 @@ func TestPingUnderPlayBecomeUser(t *testing.T) {
 // output leaves the value out; a password file's path or a placeholder
 // converts.
 func TestCopyContentSecretLine(t *testing.T) {
-	res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: \"password: hunter2\\n\"}\n")
-	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like it holds a secret") || strings.Contains(string(res.HCL), "hunter2") {
-		t.Errorf("review %+v\n%s", res.Review, res.HCL)
+	for _, content := range []string{`password: hunter2\nuser: app\n`, `-----BEGIN RSA PRIVATE KEY-----\nMIIEhunter2body\n-----END RSA PRIVATE KEY-----\n`, `root:$6$hunter2salt$hunter2digest:19000::::::\n`} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: \""+content+"\"}\n")
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like it holds a secret") || strings.Contains(string(res.HCL), "hunter2") {
+			t.Errorf("review %+v\n%s", res.Review, res.HCL)
+		}
 	}
 	for _, content := range []string{`password_file = /etc/x\n`, `password = ${DB_PASSWORD}\n`} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: \""+content+"\"}\n")

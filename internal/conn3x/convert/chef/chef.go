@@ -805,8 +805,14 @@ func quote(s string) string {
 	return s
 }
 
-// mask hides what looks like a secret in text from the cookbook.
-func mask(s string) string { return convert.SecretValue.ReplaceAllString(s, "…") }
+// mask hides text from the cookbook that looks like it holds a secret: all
+// of it, as quote does.
+func mask(s string) string {
+	if convert.LooksSecret(s) {
+		return "…"
+	}
+	return s
+}
 
 // recipe converts cb::name where Chef converges it, unless the run has
 // already loaded it, as include_recipe does.

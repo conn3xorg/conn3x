@@ -5,6 +5,7 @@ package convert
 
 import (
 	"math/rand/v2"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -89,6 +90,30 @@ func TestSecretish(t *testing.T) {
 		"password: *pw":                                                  false,
 		"tokenizer = bert-base":                                          false,
 		"keyword = something":                                            false,
+		"X-Auth-Token: Bearer abcdefgh":                                  true,
+		"token=Bearer x":                                                 true,
+		"password1 = hunter2":                                            true,
+		"pass = hunter2":                                                 true,
+		"pwd: hunter2":                                                   true,
+		"db_pass=hunter2":                                                true,
+		`password: "hunter two"`:                                         true,
+		"password: !Passw0rd":                                            true,
+		"password = $ecret12":                                            true,
+		"password: hunter#2[x]":                                          true,
+		"password: &pw hunter2":                                          true,
+		"password = /hunter2":                                            true,
+		"password = .hunter2":                                            true,
+		"password = ~hunter2":                                            true,
+		"password: !!binary":                                             false,
+		"password: *db_password":                                         false,
+		"password = ./secret.txt":                                        false,
+		"password = ../x/y":                                              false,
+		"password = ~/x/y":                                               false,
+		"password = $(cat /x)":                                           false,
+		`password: "{{ x }}"`:                                            false,
+		`password: "${X}"`:                                               false,
+		"password = %{pw}":                                               false,
+		"password = {% x %}":                                             false,
 	} {
 		if SecretValue.MatchString(v) != want || LooksSecret(v) != want {
 			t.Errorf("%q: %v", v, !want)
@@ -103,7 +128,8 @@ func TestLooksSecret(t *testing.T) {
 		"argon2id", "AKIA", "ASIA", "IOSFODNN7EXAMPL", "ghp_", "gho", "_", "github_pat_", "xoxb-", "xox", "sk-", "sk", "glpat-",
 		"Bearer", "bEaReR", "bearer", "BEARER", "earer", " ", "\t", "\n", "=", "abcdefghij", "0123456789", "K", "\u212a", "ſ", "é", "\xff", ".",
 		"password", "pa\u017f\u017f", "PASSWD", "pswd", "Secret", "token", "to\u212aen", "credential", "s", "api", "access", "private",
-		"_key", "-\u212aey", "_file", ": ", " = ", "=>", "'", "\"", "{{", "${", "<%", "hunter2", "true", "/etc/x"}
+		"_key", "-\u212aey", "_file", ": ", " = ", "=>", "'", "\"", "{{", "${", "<%", "hunter2", "true", "/etc/x",
+		"pass", "pwd", "PWD", "1", "Bearer ", "basic ", "!v", "!vault", "!!", "&a ", "*a", "./", "../", "~/", "$(", "%{", "{%", "%(", "/x/", "#"}
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 200000 {
 		var b strings.Builder
@@ -118,7 +144,8 @@ func TestLooksSecret(t *testing.T) {
 
 // FuzzLooksSecret checks LooksSecret against SecretValue on any text.
 func FuzzLooksSecret(f *testing.F) {
-	for _, s := range []string{"password = hunter2", "pa\u017f\u017fword: hunter2", "api_\u212aey=abc123", "Authorization: Bearer abcdefgh", "password_file = /etc/x", "token: '{{ x }}'"} {
+	for _, s := range []string{"password = hunter2", "pa\u017f\u017fword: hunter2", "api_\u212aey=abc123", "Authorization: Bearer abcdefgh", "password_file = /etc/x", "token: '{{ x }}'",
+		"X-Auth-Token: Bearer abcdefgh", "pwd1: &a !vaultx", "db_pass = ../x/y", "p\u212awd"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -126,4 +153,37 @@ func FuzzLooksSecret(f *testing.F) {
 			t.Fatalf("%q: LooksSecret %v", s, LooksSecret(s))
 		}
 	})
+}
+
+// secretValueV060 is SecretValue as v0.60.0 had it. Salt's hide and Chef's
+// mask hide all of a text SecretValue matches, so a text it matched has to
+// match still, or a secret it hid would show.
+var secretValueV060 = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
+	`|(?i:[a-z][a-z0-9+.-]*://[^/?#@\s:]*:[^/?#@\s]+@)` +
+	`|\$(?:1|5|6|2[abxy]|apr1|y|gy|7|argon2(?:id|i|d))\$` +
+	`|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}` +
+	`|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|\bglpat-[A-Za-z0-9_-]{20,}` +
+	`|(?i:\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*)`)
+
+func TestSecretValueHidesWhatItHid(t *testing.T) {
+	seeds := []string{"X-Auth-Token: Bearer abcdefgh", "token=Bearer abcdefghij", "api_key: Bearer abcdefghij", "https://e.com/?token=Bearer abcdefghij",
+		"curl -H 'X-Auth-Token: Bearer hunter2hunter2' https://e.com", "password: $6$salt$digest", "secret: https://u:p@h/", "token: ghp_" + strings.Repeat("a", 30)}
+	for _, s := range seeds {
+		if !secretValueV060.MatchString(s) || !SecretValue.MatchString(s) {
+			t.Errorf("%q: v0.60.0 %v, now %v", s, secretValueV060.MatchString(s), SecretValue.MatchString(s))
+		}
+	}
+	parts := []string{"password", "token", "X-Auth-Token", "api_key", "secret", ": ", "=", " = ", "Bearer ", "bearer", "basic ", "\"", "'", "&a ", "*",
+		"https", "://", "u", ":", "@", "/", "$", "6", "y", "AKIA", "IOSFODNN7EXAMPL", "ghp_", "sk-", "glpat-", "xoxb-", "-----BEGIN ", "PRIVATE KEY",
+		"abcdefghij", "0123456789", " ", "\t", "\n", ".", "{{", "${", "<%", "!vault", "~/", "\u212a", "ſ"}
+	r := rand.New(rand.NewPCG(3, 4))
+	for range 200000 {
+		var b strings.Builder
+		for range r.IntN(10) {
+			b.WriteString(parts[r.IntN(len(parts))])
+		}
+		if s := b.String(); secretValueV060.MatchString(s) && !SecretValue.MatchString(s) {
+			t.Fatalf("%q: v0.60.0 hid it, now it shows", s)
+		}
+	}
 }

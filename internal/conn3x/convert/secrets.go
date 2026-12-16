@@ -90,23 +90,43 @@ func nameWords(k string) []string {
 // SecretValue is text that looks like a secret whatever its key is called:
 // a private key in PEM, a URL with a password in it, a crypt(3) hash, or
 // a token in a form a well-known service issues, or a bearer token, as an
-// Authorization header gives one, or a line that sets one, such as
-// password = hunter2 or "api_key": "abc123". In that last form the name ends
-// in one of secretPart's words that name a value, or a key word such as
-// api_key, so password_file = /etc/x doesn't count, and the value is six
-// characters or more, so true, false, none and null don't. A value that
-// starts with $, {, <, %, #, *, !, |, &, [, (, /, ~ or . is a template,
-// variable, YAML tag or path, such as ${PASS}, {{ pw }}, <%= @pw %> or
-// !vault, and doesn't count either. A literal such as changeme does: the
-// converter can't tell a placeholder from a weak password.
+// Authorization header gives one, or a line that sets one (secretSet).
 var SecretValue = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
 	`|(?i:[a-z][a-z0-9+.-]*://[^/?#@\s:]*:[^/?#@\s]+@)` +
 	`|\$(?:1|5|6|2[abxy]|apr1|y|gy|7|argon2(?:id|i|d))\$` +
 	`|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}` +
 	`|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|\bglpat-[A-Za-z0-9_-]{20,}` +
 	`|(?i:\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*)` +
-	`|(?i:password|passwd|passwort|passphrase|pswd|secret|token|credential|(?:api|access|secret|private)[_-]?key)(?i:s)?` +
-	`["']?[ \t]*(?:=>?|:)[ \t]*["']?[^\s"'\x60$%{}<>!*|&#\[(/~.][^\s"'\x60]{5,}`)
+	`|` + secretSet)
+
+// secretSet is a line that sets a secret, such as password = hunter2,
+// "api_key": "abc123" or X-Auth-Token: Bearer abc123. The name ends in one
+// of secretPart's words that name a value, pass, pwd, or a key word such
+// as api_key, with an s or a digit after it, so password_file = /etc/x
+// doesn't count. After =, => or :, and a YAML anchor, an auth scheme, or
+// both, the value is six characters or more, so true, false, none and null
+// don't count; nor does one that opens a template or variable, ${, $(,
+// {{, {%, <%, %( or %{, a YAML tag, !vault or !!, a YAML alias alone, or a
+// path, /x/y, ./, ../ or ~/. A quoted value runs to its closing quote,
+// spaces and all, and only {{, ${ and <% at its start leave it out. A
+// literal such as changeme counts: the converter can't tell a placeholder
+// from a weak password.
+const secretSet = `(?i:password|passwd|passwort|passphrase|pswd|pass|pwd|secret|token|credential|(?:api|access|secret|private)[_-]?key)(?i:s)?[0-9]?` +
+	`["']?[ \t]*(?:=>?|:)[ \t]*(?:&\w+[ \t]+)?` +
+	`(?:"` + authScheme + `(?:[^\s"{$<][^"\n]|\{[^{"\n]|\$[^{"\n]|<[^%"\n])[^"\n]{4,}` +
+	`|'` + authScheme + `(?:[^\s'{$<][^'\n]|\{[^{'\n]|\$[^{'\n]|<[^%'\n])[^'\n]{4,}` +
+	`|` + authScheme + `(?:(?:[^\s"'\x60$%{<!*&/.~][^\s"'\x60]` +
+	`|\$[^\s"'\x60{(]|%[^\s"'\x60({]|\{[^\s"'\x60{%]|<[^\s"'\x60%]` +
+	// ! but not !! or !vault.
+	`|!(?:[^\s"'\x60!v]|v(?:[^\s"'\x60a]|a(?:[^\s"'\x60u]|u(?:[^\s"'\x60l]|l(?:[^\s"'\x60t]|t[^\s"'\x60])))))` +
+	// An alias or anchor with more than a name; ~, . and .. but not ~/, ./ or ../.
+	`|[*&]\w*[^\w\s"'\x60]|~[^\s"'\x60/]|\.(?:[^\s"'\x60./]|\.[^\s"'\x60/])` +
+	`)[^\s"'\x60]{4,}` +
+	// / with no other / in it.
+	`|/[^\s"'\x60/]{5,}(?:[\s"'\x60]|$)))`
+
+// authScheme is the scheme an Authorization-style value may start with.
+const authScheme = `(?:(?i:bearer|basic|token)[ \t]+)?`
 
 // secretHints are text one of SecretValue's forms always holds, one for
 // each, so text with none of them, or of secretWords in any case, can't
@@ -116,7 +136,7 @@ var secretHints = []string{"-----BEGIN ", "://", "$", "AKIA", "ASIA", "ghp_", "g
 
 // secretWords are the text, in any case, SecretValue's bearer form or its
 // name = value form always holds: each name it reads has one of them.
-var secretWords = []string{"bearer", "pass", "pswd", "secret", "token", "credential", "api", "access", "private"}
+var secretWords = []string{"bearer", "pass", "pswd", "pwd", "secret", "token", "credential", "api", "access", "private"}
 
 // LooksSecret is SecretValue.MatchString(s), its regexp skipped where s
 // holds none of the text a match needs, as most large values don't.
