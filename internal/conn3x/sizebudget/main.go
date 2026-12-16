@@ -21,13 +21,17 @@
 //   - Unnamed bytes in .rodata, .noptrdata and .data, mostly string data
 //     and the switch tables and static arrays that point at it, are split
 //     by reference. A RIP-relative LEAQ in a function, or a pointer in
-//     named or unnamed data, starts an item that runs to the next one.
+//     named or unnamed data outside .noptrdata, starts an item that runs
+//     to the next one. .noptrdata holds no pointers, only integers that
+//     may look like them.
 //     Ownership follows pointer chains of any length: an item is the
 //     converters' when a chain from converter code or data reaches it and
 //     nothing else points at it, directly or through other unnamed bytes.
 //
 // Unnamed bytes nothing points at, such as padding and constants loaded
-// without a LEAQ, stay with the item before them. Type descriptors in
+// without a LEAQ, stay with the item before them. The embedded agents that
+// -skip leaves out are the rest's, and nothing points into them, so the
+// converters can never own their bytes. Type descriptors in
 // .go.type, which the symbol table does not name, stay with the rest.
 package main
 
@@ -45,6 +49,13 @@ import (
 )
 
 var converter = regexp.MustCompile(`^(type:)?github\.com/opentofu/opentofu/internal/conn3x/convert[./]`).MatchString
+
+// agentFiles is the file list of the embed.FS holding the agents, and
+// agentPrefix the names of the files in it that -skip leaves out.
+const (
+	agentFiles  = "github.com/opentofu/opentofu/internal/conn3x/agent.embedded.files"
+	agentPrefix = "payload/conn3x-agent-"
+)
 
 func main() {
 	skip := flag.Uint64("skip", 0, "bytes to leave out of conn3x: the embedded agents")
@@ -171,7 +182,11 @@ func measure(path string, skip uint64, own func(string) bool) (total, owned uint
 		return 0, 0, fmt.Errorf("%s: %w", path, err)
 	}
 	owned += n
-	n, err = unnamed(f, syms, own)
+	agents, err := skipped(f, syms, skip)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%s: %w", path, err)
+	}
+	n, err = unnamed(f, syms, own, agents)
 	if err != nil {
 		return 0, 0, fmt.Errorf("%s: %w", path, err)
 	}
@@ -179,6 +194,56 @@ func measure(path string, skip uint64, own func(string) bool) (total, owned uint
 }
 
 func loaded(s *elf.Section) bool { return s.Flags&elf.SHF_ALLOC != 0 && s.Type != elf.SHT_NOBITS }
+
+// skipped returns where the skip bytes of embedded agents are: the data of
+// the agentPrefix files in agentFiles, which must add up to skip.
+func skipped(f *elf.File, syms []elf.Symbol, skip uint64) ([][2]uint64, error) {
+	if skip == 0 {
+		return nil, nil
+	}
+	read := func(a, n uint64) ([]byte, error) {
+		for _, s := range f.Sections {
+			if loaded(s) && a >= s.Addr && a+n <= s.Addr+s.Size {
+				d, err := s.Data()
+				if err != nil {
+					return nil, err
+				}
+				return d[a-s.Addr : a-s.Addr+n], nil
+			}
+		}
+		return nil, fmt.Errorf("%d bytes at %#x are not loaded", n, a)
+	}
+	list, ok := symbol(syms, agentFiles)
+	if !ok {
+		return nil, fmt.Errorf("no %s symbol to find the %d bytes to skip", agentFiles, skip)
+	}
+	le := binary.LittleEndian
+	h, err := read(list.Value, 16)
+	if err != nil {
+		return nil, err
+	}
+	// []struct{ name, data string; hash [16]byte }, as embed.FS lays it out.
+	files, err := read(le.Uint64(h), le.Uint64(h[8:])*48)
+	if err != nil {
+		return nil, err
+	}
+	var at [][2]uint64
+	var sum uint64
+	for e := 0; e < len(files); e += 48 {
+		name, err := read(le.Uint64(files[e:]), le.Uint64(files[e+8:]))
+		if err != nil {
+			return nil, err
+		}
+		if lo, n := le.Uint64(files[e+16:]), le.Uint64(files[e+24:]); strings.HasPrefix(string(name), agentPrefix) && n > 0 {
+			at = append(at, [2]uint64{lo, lo + n})
+			sum += n
+		}
+	}
+	if sum != skip {
+		return nil, fmt.Errorf("the embedded agents are %d bytes, not the %d to skip", sum, skip)
+	}
+	return at, nil
+}
 
 func symbol(syms []elf.Symbol, name string) (elf.Symbol, bool) {
 	for _, s := range syms {
@@ -207,8 +272,9 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 		return 0, errors.New("no go:func.*, runtime.findfunctab or runtime.text symbol")
 	}
 	// The names read from the table must be the symbol table's names for
-	// the functions at those entries, so a shifted name table can't pass.
-	// A few differ in spelling (·, .abi0), so 1% may disagree.
+	// the functions at those entries, so neither a shifted name table nor
+	// one renamed function can pass. Only their spelling (·, .abi0) may
+	// differ.
 	norm := strings.NewReplacer("·", ".", ".abi0", "").Replace
 	var wrong uint64
 	atEntry := map[uint64]string{}
@@ -372,7 +438,7 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 		}
 	}
 
-	if wrong > nfunc/100 {
+	if wrong > 0 {
 		return 0, fmt.Errorf(".gopclntab and the symbol table disagree on %d of %d function names", wrong, nfunc)
 	}
 	// The _func records start right after functab's nfunc+1 entries, and
@@ -426,8 +492,9 @@ func pcvalues(d []byte, off, limit uint64, f func(int32) error) error {
 // .data that only code and data own matches point at, through chains of
 // pointers of any length: mostly string data, and the switch tables and
 // static arrays that point at it. Bytes before the first item in a run,
-// and unnamed bytes in other sections, are the rest's.
-func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, error) {
+// unnamed bytes in other sections, and the agents in [lo, hi) ranges skip
+// are the rest's.
+func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool, skip [][2]uint64) (uint64, error) {
 	type span struct {
 		lo, hi uint64
 		b      []byte
@@ -435,13 +502,16 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, err
 		// .go.type above all, they stay with the rest, and so do the
 		// strings they point at.
 		split bool
+		// Whether the section can hold pointers: .noptrdata can't.
+		ptrs bool
 	}
 	var gaps []span
 	var strs span
 	var strAt uint64
 	type sym struct {
 		elf.Symbol
-		b []byte
+		b    []byte
+		ptrs bool
 	}
 	var named []sym
 	for _, sec := range f.Sections {
@@ -453,6 +523,7 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, err
 			return 0, err
 		}
 		split := sec.Name == ".rodata" || sec.Name == ".noptrdata" || sec.Name == ".data"
+		ptrs := sec.Name != ".noptrdata"
 		var in []elf.Symbol
 		for _, s := range syms {
 			if s.Value >= sec.Addr && s.Value < sec.Addr+sec.Size {
@@ -466,11 +537,11 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, err
 		at := sec.Addr
 		for _, s := range append(in, elf.Symbol{Value: sec.Addr + sec.Size}) {
 			if s.Value > at {
-				gaps = append(gaps, span{at, s.Value, d[at-sec.Addr : s.Value-sec.Addr], split})
+				gaps = append(gaps, span{at, s.Value, d[at-sec.Addr : s.Value-sec.Addr], split, ptrs})
 			}
 			at = max(at, s.Value+s.Size)
 			if s.Size > 0 && s.Value+s.Size <= sec.Addr+sec.Size {
-				named = append(named, sym{s, d[s.Value-sec.Addr : s.Value-sec.Addr+s.Size]})
+				named = append(named, sym{s, d[s.Value-sec.Addr : s.Value-sec.Addr+s.Size], ptrs})
 			}
 		}
 	}
@@ -499,7 +570,27 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, err
 		}
 		return i
 	}
-	gap := func(t uint64) bool { return gapAt(t) >= 0 }
+	// Nothing may point into the agents, so none of their bytes start an
+	// item, and no item before them runs into them.
+	gap := func(t uint64) bool {
+		for _, k := range skip {
+			if t >= k[0] && t < k[1] {
+				return false
+			}
+		}
+		return gapAt(t) >= 0
+	}
+	var fences []uint64
+	for _, k := range skip {
+		g := gapAt(k[0])
+		if g < 0 || k[1] > gaps[g].hi {
+			return 0, fmt.Errorf("the agents at %#x-%#x are not in unnamed data", k[0], k[1])
+		}
+		fences = append(fences, k[0])
+		if k[1] < gaps[g].hi {
+			fences = append(fences, k[1])
+		}
+	}
 
 	r := refs{}
 	text := f.Section(".text")
@@ -526,6 +617,9 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, err
 		}
 	}
 	for _, s := range named {
+		if !s.ptrs {
+			continue
+		}
 		mine := own(s.Name)
 		for a := (s.Value + 7) &^ 7; a+8 <= s.Value+s.Size; a += 8 {
 			if t := binary.LittleEndian.Uint64(s.b[a-s.Value:]); gap(t) {
@@ -538,13 +632,15 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, err
 	// of a [][]string is an item of its own. The string data holds none.
 	type ptr struct{ from, to uint64 }
 	var ptrs []ptr
-	starts := make([]uint64, 0, len(r)+len(gaps))
+	starts := make([]uint64, 0, len(r)+len(gaps)+len(fences))
 	for a := range r {
 		starts = append(starts, a)
 	}
+	// An item nothing points at is the rest's, as the agents are.
+	starts = append(starts, fences...)
 	for _, g := range gaps {
 		starts = append(starts, g.lo)
-		if g.lo == strs.lo {
+		if g.lo == strs.lo || !g.ptrs {
 			continue
 		}
 		for p := (g.lo + 7) &^ 7; p+8 <= g.hi; p += 8 {

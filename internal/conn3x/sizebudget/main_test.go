@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
@@ -24,6 +25,8 @@ func TestMeasure(t *testing.T) {
 	// their own: 200 in a []string, 200 in a [][]string and 200 in a
 	// []struct{...; []string}, whose backing arrays are all unnamed and
 	// the inner ones two pointers from a name. Nothing else uses them.
+	// main also holds an integer in .noptrdata and conv one in .data, and
+	// an agent package embeds a 4,096-byte agent the way conn3x does.
 	dir := t.TempDir()
 	lit := func(who string, i int) string {
 		return fmt.Sprintf("%q", fmt.Sprintf("only %-4s uses this string, it is number %05d here", who, i))
@@ -58,12 +61,19 @@ func TestMeasure(t *testing.T) {
 	for i := range 200 {
 		fmt.Fprintf(&conv, "\tcase %d:\n\t\treturn %q\n", i, fmt.Sprintf("only the conv package uses this string, number %05d", i))
 	}
-	conv.WriteString("\t}\n\treturn \"\"\n}\n\n" + vars("conv"))
+	conv.WriteString("\t}\n\treturn \"\"\n}\n\n" + vars("conv") +
+		"\nvar b byte\n\nvar Ptr = struct {\n\tP *byte\n\tN uintptr\n}{&b, 1}\n")
+	agent := make([]byte, 4096)
+	for i := range agent {
+		agent[i] = byte(i*7 + i/251)
+	}
 	for name, src := range map[string]string{
-		"go.mod": "module example.com/m\n\ngo 1.24\n",
-		"main.go": "package main\n\nimport (\n\t\"os\"\n\n\t\"example.com/m/conv\"\n)\n\n" + vars("main") +
-			"\nfunc main() {\n\tn := len(os.Args)\n\tprintln(conv.S(n), conv.Slice[n], conv.Nested[n][n], conv.Structs[n].Aliases[n], Slice[n], Nested[n][n], Structs[n].Aliases[n])\n}\n",
-		"conv/conv.go": conv.String(),
+		"go.mod": "module github.com/opentofu/opentofu\n\ngo 1.24\n",
+		"main.go": "package main\n\nimport (\n\t\"os\"\n\n\t\"github.com/opentofu/opentofu/conv\"\n\t\"github.com/opentofu/opentofu/internal/conn3x/agent\"\n)\n\n" + vars("main") +
+			"\nvar Limit uint64 = 1\n\nfunc main() {\n\tn := len(os.Args)\n\tprintln(conv.S(n), conv.Slice[n], conv.Nested[n][n], conv.Structs[n].Aliases[n], Slice[n], Nested[n][n], Structs[n].Aliases[n], conv.Ptr.N, Limit, agent.Size())\n}\n",
+		"conv/conv.go":                   conv.String(),
+		"internal/conn3x/agent/agent.go": "package agent\n\nimport \"embed\"\n\n//go:embed payload\nvar embedded embed.FS\n\nfunc Size() int {\n\tb, _ := embedded.ReadFile(\"payload/conn3x-agent-linux-amd64.gz\")\n\treturn len(b)\n}\n",
+		"internal/conn3x/agent/payload/conn3x-agent-linux-amd64.gz": string(agent),
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
 			t.Fatal(err)
@@ -87,12 +97,15 @@ func TestMeasure(t *testing.T) {
 	if none != 0 {
 		t.Errorf("owning no symbols owned %d bytes", none)
 	}
-	all, every, err := measure(bin, 100, func(string) bool { return true })
+	all, every, err := measure(bin, 4096, func(string) bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if all != total-100 {
-		t.Errorf("skipping 100 bytes gave %d, want %d", all, total-100)
+	if all != total-4096 {
+		t.Errorf("skipping the agent gave %d, want %d", all, total-4096)
+	}
+	if _, _, err := measure(bin, 100, func(string) bool { return true }); err == nil {
+		t.Error("skipping 100 bytes of a 4,096-byte agent did not fail")
 	}
 	_, rt, err := measure(bin, 0, func(name string) bool { return strings.HasPrefix(name, "runtime.") })
 	if err != nil {
@@ -112,7 +125,7 @@ func TestMeasure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	isConv := func(name string) bool { return strings.HasPrefix(name, "example.com/m/conv.") }
+	isConv := func(name string) bool { return strings.HasPrefix(name, "github.com/opentofu/opentofu/conv.") }
 	ownAll := func(string) bool { return true }
 	pcln := f.Section(".gopclntab")
 	if n, err := funcTables(pcln, syms, ownAll, 1, 1); err != nil || pcln.Size-n > 256 {
@@ -124,21 +137,70 @@ func TestMeasure(t *testing.T) {
 	// Each side's strings and their 16-byte headers, give or take
 	// alignment and the outer arrays (40 × 24 and 20 × 40 bytes), and
 	// none of the other's: 200 strings would be 13,600 bytes.
-	for who, want := range map[string]int{"example.com/m/conv.": 800 * (52 + 16), "main.": 600 * (52 + 16)} {
-		n, err := unnamed(f, syms, func(name string) bool { return strings.HasPrefix(name, who) })
+	for who, want := range map[string]int{"github.com/opentofu/opentofu/conv.": 800 * (52 + 16), "main.": 600 * (52 + 16)} {
+		n, err := unnamed(f, syms, func(name string) bool { return strings.HasPrefix(name, who) }, nil)
 		if err != nil || n < uint64(want)-1024 || n > uint64(want)+3072 {
 			t.Errorf("%s owns %d unnamed bytes (%v), want about %d", who, n, err, want)
 		}
 	}
 
-	// A wrong function count or table offset must fail, not under-count.
 	b, err := os.ReadFile(bin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := b[pcln.Offset:]
 	le := binary.LittleEndian
+	// Integers that look like pointers must not move bytes: main's Limit
+	// in .noptrdata set to an address inside one of conv's strings, and
+	// conv's Ptr.N in .data set to one inside the agent.
+	agents, err := skipped(f, syms, 4096)
+	if err != nil || len(agents) != 1 {
+		t.Fatalf("found the agent at %v (%v)", agents, err)
+	}
+	rodata := f.Section(".rodata")
+	rd, err := rodata.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	str := bytes.Index(rd, []byte("only conv uses this string, it is number 01000 here"))
+	if str < 0 {
+		t.Fatal("no conv string in .rodata")
+	}
+	for name, to := range map[string]uint64{
+		"main.Limit":                            rodata.Addr + uint64(str) + 8,
+		"github.com/opentofu/opentofu/conv.Ptr": agents[0][0] + 100,
+	} {
+		s, ok := symbol(syms, name)
+		if !ok {
+			t.Fatalf("no %s", name)
+		}
+		sec := f.Sections[s.Section]
+		off := sec.Offset + s.Value - sec.Addr
+		if name != "main.Limit" {
+			off += 8 // Ptr.N
+		}
+		c := slices.Clone(b)
+		le.PutUint64(c[off:], to)
+		bad := filepath.Join(t.TempDir(), "bad")
+		if err := os.WriteFile(bad, c, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, want, err := measure(bin, 4096, isConv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, got, err := measure(bad, 4096, isConv); err != nil || got != want {
+			t.Errorf("%s = %#x: conv owns %d bytes (%v), want %d", name, to, got, err, want)
+		}
+	}
+
+	// A wrong function count or table offset, or one wrong function name,
+	// must fail, not under-count.
+	h := b[pcln.Offset:]
 	fn := le.Uint64(h[64:]) + uint64(le.Uint32(h[le.Uint64(h[64:])+4:]))
+	convS := bytes.Index(h[le.Uint64(h[32:]):le.Uint64(h[40:])], []byte("github.com/opentofu/opentofu/conv.S\x00"))
+	if convS < 0 {
+		t.Fatal("no conv.S in the function name table")
+	}
 	for what, corrupt := range map[string]func(h []byte){
 		"no functions":      func(h []byte) { le.PutUint64(h[8:], 0) },
 		"half the count":    func(h []byte) { le.PutUint64(h[8:], le.Uint64(h[8:])/2) },
@@ -150,6 +212,7 @@ func TestMeasure(t *testing.T) {
 		"file table +4":     func(h []byte) { le.PutUint64(h[48:], le.Uint64(h[48:])+4) },
 		"pctab +4":          func(h []byte) { le.PutUint64(h[56:], le.Uint64(h[56:])+4) },
 		"name out of range": func(h []byte) { le.PutUint32(h[fn+4:], 1<<31-1) },
+		"conv.S renamed":    func(h []byte) { h[le.Uint64(h[32:])+uint64(convS)+34] = 'T' },
 	} {
 		c := slices.Clone(b)
 		corrupt(c[pcln.Offset:])
