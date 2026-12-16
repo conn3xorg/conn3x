@@ -42,7 +42,7 @@ RUN printf 'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire
 # .deb, from Azure's mirror again (run 47197742503). A mirror that's down
 # fails update, and the wrapper moves on; one that stalls mid-file fails
 # nothing, so Azure's, the only one seen stalling, comes last.
-COPY --chmod=0755 apt-get /usr/local/bin/apt-get
+COPY --chmod=0755 apt-get /usr/sbin/apt-get
 RUN if grep -q '^URIs: http://archive.ubuntu.com/ubuntu/$' /etc/apt/sources.list.d/ubuntu.sources; then \
       printf 'http://archive.ubuntu.com/ubuntu/\nhttp://mirrors.edge.kernel.org/ubuntu/\nhttp://azure.archive.ubuntu.com/ubuntu/\n' > /etc/apt/conn3x-mirrors.txt \
       && sed -i 's#^URIs: .*#URIs: http://archive.ubuntu.com/ubuntu/#' /etc/apt/sources.list.d/ubuntu.sources; \

@@ -4,15 +4,18 @@
 #
 # Stands in for apt-get on the ubuntu2404 e2e host, ahead of /usr/bin in
 # PATH, so the image build, the tests' own installs and Conn3x's package
-# step all go through it (#1661). When update fails, the sources move to
-# the next mirror in /etc/apt/conn3x-mirrors.txt and it runs again, once
-# per mirror. A command that downloads packages gets the same treatment
-# when a .deb from the current mirror fails to fetch: a mirror can answer
-# update and then time out on the .debs (run 48279253981), or serve an
-# index whose .debs one of its backends hasn't synced yet, a 404 (run
-# 48332548956). Any other failure is returned as it is. Every other
-# command passes straight through, and so does everything where the list
-# is missing (arm64).
+# step all go through it (#1661). It lives in /usr/sbin, not /usr/local/bin:
+# the agent runs with PATH=/usr/sbin:/usr/bin:/sbin:/bin, and from
+# /usr/local/bin its package steps went straight to /usr/bin/apt-get
+# (#2144). When update fails, the sources move to the next mirror in
+# /etc/apt/conn3x-mirrors.txt and it runs again, once per mirror. A
+# command that downloads packages gets the same treatment when a .deb
+# from the current mirror fails to fetch: a mirror can answer update and
+# then time out on the .debs (run 48279253981), or serve an index whose
+# .debs one of its backends hasn't synced yet, a 404 (run 48332548956).
+# Any other failure is returned as it is. Every other command passes
+# straight through, and so does everything where the list is missing
+# (arm64).
 case " $* " in
 *" update "*) cmd=update ;;
 *" install "* | *" upgrade "* | *" dist-upgrade "* | *" full-upgrade "* | *" download "* | *" source "* | *" build-dep "*) cmd=fetch ;;
