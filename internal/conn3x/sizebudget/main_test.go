@@ -165,19 +165,24 @@ func TestMeasure(t *testing.T) {
 		sec := f.Sections[s.Section]
 		c := slices.Clone(b)
 		off := sec.Offset + s.Value - sec.Addr
-		le.PutUint64(c[off:], ^uint64(0)-15)
-		le.PutUint64(c[off+8:], 1)
-		bad := filepath.Join(t.TempDir(), "wrap")
-		if err := os.WriteFile(bad, c, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		g, err := elf.Open(bad)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer g.Close()
-		if at, err := skipped(g, syms, 4096); err == nil {
-			t.Errorf("a wrapping file list gave %v, want an error", at)
+		ptr := le.Uint64(c[off:])
+		// A pointer near 2^64, and a count whose size wraps to 16 bytes, (2^65+16)/48.
+		for i, h := range [][2]uint64{{^uint64(0) - 15, 1}, {ptr, (1<<65 + 16) / 48}} {
+			le.PutUint64(c[off:], h[0])
+			le.PutUint64(c[off+8:], h[1])
+			bad := filepath.Join(t.TempDir(), fmt.Sprint("wrap", i))
+			if err := os.WriteFile(bad, c, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			g, err := elf.Open(bad)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at, err := skipped(g, syms, 4096)
+			g.Close()
+			if err == nil {
+				t.Errorf("file list %#x gave %v, want an error", h, at)
+			}
 		}
 	}
 	rodata := f.Section(".rodata")

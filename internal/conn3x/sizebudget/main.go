@@ -42,6 +42,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -226,7 +227,11 @@ func skipped(f *elf.File, syms []elf.Symbol, skip uint64) ([][2]uint64, error) {
 		return nil, err
 	}
 	// []struct{ name, data string; hash [16]byte }, as embed.FS lays it out.
-	files, err := read(le.Uint64(h), le.Uint64(h[8:])*48)
+	count := le.Uint64(h[8:])
+	if count > math.MaxUint64/48 {
+		return nil, fmt.Errorf("the embed file list claims %d files", count)
+	}
+	files, err := read(le.Uint64(h), count*48)
 	if err != nil {
 		return nil, err
 	}
