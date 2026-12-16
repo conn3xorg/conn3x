@@ -1479,6 +1479,9 @@ func editTarget(in *input) []attr {
 }
 
 func lineModule(in *input) ([]step, string) {
+	if n := in.args["line"]; n != nil && convert.LooksSecret(n.Value) {
+		return nil, "has a line that looks like it holds a secret, such as a password or a token; a step would write it into the plan and state"
+	}
 	attrs := editTarget(in)
 	if in.has("search_string") && (in.has("regexp") || in.has("regex") || in.bool("backrefs", false)) {
 		return nil, "sets both search_string and regexp or backrefs, which the lineinfile module refuses"
@@ -4163,6 +4166,14 @@ func composeModule(in *input) ([]step, string) {
 // A program no PATH holds, such as cd on Debian, fails as it does in
 // Ansible.
 func commandLine(in *input) (string, string) {
+	cmd, why := commandText(in)
+	if why == "" && convert.LooksSecret(cmd) {
+		return "", "has a command that looks like it holds a secret, such as a password or a token; a step would keep it in the plan and state"
+	}
+	return cmd, why
+}
+
+func commandText(in *input) (string, string) {
 	if in.has("argv") {
 		return commandArgvLine(in)
 	}

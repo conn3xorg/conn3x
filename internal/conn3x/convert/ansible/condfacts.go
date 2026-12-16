@@ -420,7 +420,7 @@ func (c *converter) mentioningFiles(x string, followed map[string]bool) []string
 
 func taskLabel(m map[string]*yaml.Node) string {
 	if n := scalar(m["name"]); n != "" {
-		return fmt.Sprintf("task %q", n)
+		return fmt.Sprintf("task %q", hideName(n))
 	}
 	return "a task"
 }

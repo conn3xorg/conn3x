@@ -69,7 +69,7 @@ func plainArgs(args map[string]*yaml.Node, allowed ...string) bool {
 // settleFormat writes out a folded win_format task: a comment when the
 // win_partition task before it became a step, or review when it didn't.
 func (c *converter) settleFormat(cb *hclwrite.Body, t taskAt, converted bool) {
-	name := scalar(mapping(t.node)["name"])
+	name := hideName(scalar(mapping(t.node)["name"]))
 	if !converted {
 		c.issue(cb, name, t.node, "formats the volume the task before it makes; that task stays for review, so convert both together once it does")
 		return

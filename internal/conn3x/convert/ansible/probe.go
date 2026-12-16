@@ -301,7 +301,7 @@ data "conn3x_command" %q {
     become           = var.ssh_become
   }
 %s}
-`, scalar(m["name"]), t.file, t.node.Line, name, name, markTemplate(cmd), post))
+`, hideName(scalar(m["name"])), t.file, t.node.Line, name, name, markTemplate(cmd), post))
 	return ""
 }
 

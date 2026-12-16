@@ -281,8 +281,16 @@ func TestRemoteFileHostless(t *testing.T) {
 			if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, want) {
 				t.Fatalf("%+v", res.Review)
 			}
-			if strings.Contains(fmt.Sprint(res.Review), "SECRET") || strings.Contains(string(res.HCL), "SECRET") {
-				t.Errorf("the source is shown: %+v\n%s", res.Review, res.HCL)
+			// Everything the converter prints: the report, with reviews and
+			// notes, the HCL, and any file it writes.
+			var out strings.Builder
+			convert.Report(res, &out, true)
+			fmt.Fprintf(&out, "%+v %+v %v\n%s", res.Review, res.Notes, res.Variables, res.HCL)
+			for p, b := range res.Files {
+				fmt.Fprintf(&out, "%s\n%s", p, b)
+			}
+			if strings.Contains(out.String(), "SECRET") {
+				t.Errorf("the source is shown:\n%s", out.String())
 			}
 		})
 	}

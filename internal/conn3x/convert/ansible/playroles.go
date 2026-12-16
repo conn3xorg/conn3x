@@ -612,7 +612,7 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 
 	// A role sees the play's vars over its own defaults, and what the call
 	// passes over both.
-	what := firstNonEmpty(scalar(mapping(call.node)["name"]), "role "+call.role)
+	what := firstNonEmpty(hideName(scalar(mapping(call.node)["name"])), "role "+call.role)
 	vals := map[string]*yaml.Node{}
 	for k, v := range playVars {
 		if r.vars[k] {

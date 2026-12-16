@@ -1225,3 +1225,60 @@ func TestCopyContentSecretLine(t *testing.T) {
 		}
 	}
 }
+
+// A lineinfile line or a command that looks like it holds a secret stays
+// for review, and neither the HCL nor the report shows it.
+func TestLineAndCommandSecret(t *testing.T) {
+	for _, task := range []string{
+		`lineinfile: {path: /etc/a, line: "password=hunter2xyz"}`,
+		`command: {cmd: "mysql --password=hunter2xyz -e 'select 1'", creates: /x}`,
+		`command: "mysql --password=hunter2xyz -e x"` + "\n      args: {creates: /x}",
+		`shell: {cmd: "curl -H 'Authorization: Bearer hunter2xyz' https://a", creates: /x}`,
+		`command: {argv: [mysql, --password=hunter2xyz], creates: /x}`,
+	} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
+		var out strings.Builder
+		convert.Report(res.Result, &out, false)
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like it holds a secret") || strings.Contains(string(res.HCL)+out.String(), "hunter2") {
+			t.Errorf("%s: review %+v\n%s%s", task, res.Review, out.String(), res.HCL)
+		}
+	}
+	for _, task := range []string{
+		`lineinfile: {path: /etc/a, line: "password_file = /etc/x"}`,
+		`command: {cmd: "mysql --defaults-file=/etc/my.cnf -e 'select 1'", creates: /x}`,
+	} {
+		if res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n"); res.Converted != 1 || len(res.Review) != 0 {
+			t.Errorf("%s: converted %d, review %+v", task, res.Converted, res.Review)
+		}
+	}
+}
+
+// A task or handler name that looks like it holds a secret is left out of
+// reasons, notes, comments and step labels.
+func TestSecretTaskName(t *testing.T) {
+	const tok = "ghp_Zq8xK2mN4pR7tV1wY3bC6dF9gH0jL5sA2eU8"
+	res := convertString(t, `- hosts: all
+  tasks:
+    - name: set token=`+tok+`
+      lineinfile: {path: /etc/a, line: "x=1"}
+      notify: restart token=`+tok+`
+    - name: set token=`+tok+` again
+      frobnicate: {a: 1}
+    - name: set token=`+tok+` restart
+      service: {name: a, state: restarted}
+    - name: flush token=`+tok+`
+      meta: flush_handlers
+  handlers:
+    - name: restart token=`+tok+`
+      service: {name: a, state: restarted}
+`)
+	var out strings.Builder
+	convert.Report(res.Result, &out, false)
+	all := strings.ToLower(fmt.Sprintf("%s%s%+v%+v", out.String(), res.HCL, res.Review, res.Notes))
+	if strings.Contains(all, "zq8xk2mn4pr7") {
+		t.Errorf("the token is shown:\n%s", all)
+	}
+	if res.Converted != 2 || len(res.Review) != 2 || res.Review[0].Task != "…" || res.Review[1].Task != "…" {
+		t.Errorf("converted %d, review %+v\n%s", res.Converted, res.Review, res.HCL)
+	}
+}

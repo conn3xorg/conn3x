@@ -97,7 +97,7 @@ func keyOnlyHint(in *input) string {
 // has run: a comment when that task became a step, or review when it didn't,
 // since then nothing took the key.
 func (c *converter) settleKey(cb *hclwrite.Body, key taskAt, converted bool) {
-	name, file := scalar(mapping(key.node)["name"]), c.file
+	name, file := hideName(scalar(mapping(key.node)["name"])), c.file
 	c.file = key.file
 	defer func() { c.file = file }()
 	if !converted {
