@@ -90,7 +90,8 @@ type input struct {
 	args     map[string]*yaml.Node
 	vars     map[string]string
 	dir      string
-	read     func(p string) ([]byte, error) // the converter's readFile
+	read     func(p string) ([]byte, error) // the converter's source
+	spent    *spend                         // the run's budget, nil for none
 	used     map[string]bool
 	problem  string
 	loop     bool   // the task loops, so {{ item }} means the current item
@@ -597,6 +598,9 @@ func (in *input) render(key, s string) string {
 			return in.factRef(key, name, mark, local, lits, inPath, s, refs, ref, m)
 		}
 		if v, ok := in.vars[name]; ok {
+			if !in.charge(len(v)) {
+				return m
+			}
 			return v
 		}
 		if _, ok := hostFacts[name]; ok && in.role != nil {
@@ -907,7 +911,11 @@ func linkOutWhy(err error) string {
 // on this machine into the circuit. A file not read for that is listed for
 // review, as a read that treats a file it can't read as absent wouldn't
 // say why.
-func (c *converter) readFile(p string) ([]byte, error) {
+func (c *converter) readFile(p string) ([]byte, error) { return c.readMax(p, 0) }
+
+// readMax is readFile, refusing a regular file larger than max bytes
+// unread when max isn't 0.
+func (c *converter) readMax(p string, max int64) ([]byte, error) {
 	root, dir := c.root, c.rootDir
 	if root == nil {
 		var err error
@@ -920,6 +928,9 @@ func (c *converter) readFile(p string) ([]byte, error) {
 	rel, err := filepath.Rel(dir, p)
 	if err != nil {
 		return nil, err
+	}
+	if st, err := root.Stat(rel); max > 0 && err == nil && st.Mode().IsRegular() && st.Size() > max {
+		return nil, fmt.Errorf("it's larger than %d MiB, the most the converter reads", max>>20)
 	}
 	b, err := root.ReadFile(rel)
 	if convert.LinkOut(err) {

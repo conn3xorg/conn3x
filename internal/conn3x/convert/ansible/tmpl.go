@@ -67,6 +67,9 @@ func (in *input) template(p string) (source string, vars map[string]string, why 
 	case strings.HasPrefix(text, "#jinja2:"):
 		return "", nil, "changes Jinja's settings in its first line"
 	}
+	if !in.spent.charge(0, len(text)) {
+		return "", nil, spentWhy()
+	}
 	t := &tmplParse{in: in, path: p, src: strings.TrimSuffix(text, "\n"), names: map[string]string{}, mapUse: map[string]map[string]*string{}}
 	nodes, why := j2.Parse(p, t.src, j2.Settings{TrimBlocks: true}, t)
 	if why != "" {
@@ -279,6 +282,9 @@ func (t *tmplParse) print(expr string, start int) (tmplNode, string) {
 			return tmplNode{}, other
 		}
 		v := in.vars[name]
+		if !in.spent.charge(0, len(v)) {
+			return tmplNode{}, spentWhy()
+		}
 		if m := marks.FindStringSubmatch(v); m != nil && m[0] == v {
 			// A value the caller sets, text that may be empty.
 			pass, shapes = m[1], []tmplShape{{chunks: 1, kind: 't', tail: name}, {chunks: 1, kind: 't', open: true}}

@@ -201,7 +201,7 @@ func x509Module(in *input) ([]step, string) {
 	if !ok {
 		return nil, "takes its names from the CSR at " + cmp.Or(csrPath, "csr_path") + ", and no openssl_csr task in this play writes it"
 	}
-	csr := &input{mod: "openssl_csr", role: in.role, args: args, vars: in.vars, dir: in.dir, read: in.read, used: map[string]bool{}}
+	csr := &input{mod: "openssl_csr", role: in.role, args: args, vars: in.vars, dir: in.dir, read: in.read, spent: in.spent, used: map[string]bool{}}
 	steps, why := csrModule(csr)
 	if why == "" {
 		why = csr.problem

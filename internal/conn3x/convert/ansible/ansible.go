@@ -75,8 +75,12 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	defer root.Close()
 	c := &converter{dir: filepath.Dir(path), root: root, rootDir: filepath.Dir(path), file: filepath.Base(path), inv: opts.Inventory, roleCalls: opts.Roles, hostModules: opts.HostModules,
 		roles: map[string]*convertedRole{}, roleDirs: map[string]int{}, converting: map[string]bool{}, called: map[string]bool{}, modules: map[string]int{}, callWhy: map[*yaml.Node]string{},
-		facts: map[string]string{}, factsNames: map[string]int{}}
-	return c.run(doc.Content[0]), nil
+		facts: map[string]string{}, factsNames: map[string]int{}, spent: &spend{}}
+	res := c.run(doc.Content[0])
+	if c.spent.full {
+		return spentResult(c.file, c.file), nil
+	}
+	return res, nil
 }
 
 type converter struct {
@@ -182,6 +186,10 @@ type converter struct {
 	// block is the task being converted's place in a block with rescue or
 	// always, if it has one.
 	block taskAt
+	// spent is what the run's tasks hold, shared with the roles it runs;
+	// srcs and scans the files source and scan read.
+	spent       *spend
+	srcs, scans map[string]read
 }
 
 func (c *converter) run(plays *yaml.Node) Result {
@@ -198,6 +206,9 @@ func (c *converter) run(plays *yaml.Node) Result {
 	var all []playAt
 	c.expandPlays(body, plays, topDir, map[string]bool{filepath.Join(c.dir, c.file): true}, &all)
 	for i, at := range all {
+		if c.spent.full {
+			break
+		}
 		// An imported playbook's paths resolve from its own directory, as
 		// Ansible resolves them.
 		c.dir, c.file = at.dir, at.file
@@ -1141,7 +1152,10 @@ func (c *converter) roleDefault(name string) *roleDefault {
 
 // input is what a module reads a task's arguments through.
 func (c *converter) input(mod string, args map[string]*yaml.Node, vars map[string]string, items []string) *input {
-	in := &input{mod: mod, role: c.role, args: args, vars: vars, dir: c.dir, read: c.readFile, used: map[string]bool{}, loop: items != nil, runAs: c.runAs, retypedVars: c.retypedVars}
+	in := &input{mod: mod, role: c.role, args: args, vars: vars, dir: c.dir, read: c.source, spent: c.spent, used: map[string]bool{}, loop: items != nil, runAs: c.runAs, retypedVars: c.retypedVars}
+	if !c.spent.charge(1, 0) {
+		in.fail(spentWhy())
+	}
 	if c.role == nil { // a role's circuit is written in its own directory
 		in.modDir = c.modDir
 	}
@@ -1385,6 +1399,9 @@ func (c *converter) changedWhenWhy(t map[string]*yaml.Node, node *yaml.Node) str
 var harmless = map[string]bool{"name": true, "notify": true, "args": true, "tags": true, "no_log": true, "become": true}
 
 func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, vars, handlers map[string]string, used map[string]int) {
+	if c.spent.full {
+		return // the run goes to review whole
+	}
 	t := mapping(node)
 	if c.role != nil {
 		for _, p := range c.role.probes {
@@ -1751,11 +1768,16 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		// Written items can be checked: each must give the step the loop
 		// gives it, as the module would build it for that value alone.
+		// The vars are copied once, not for each item: nothing writes to
+		// a task's vars, so each item sets only item.
+		var fv map[string]string
 		for _, it := range items {
-			if reason != "" || listVar != "" {
+			if reason != "" || listVar != "" || c.spent.full {
 				break
 			}
-			fv := maps.Clone(vars)
+			if fv == nil {
+				fv = maps.Clone(vars)
+			}
 			fv["item"] = it
 			a := args
 			if templated(it) {
@@ -1781,7 +1803,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			reason = in.problem
 		}
 		for i, it := range itemMaps {
-			if reason != "" {
+			if reason != "" || c.spent.full {
 				break
 			}
 			a, why := withItem(args, it)

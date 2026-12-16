@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -169,7 +170,7 @@ func (c *converter) mentionedOutsideTasks(y string) bool {
 			if err != nil || e.IsDir() || found {
 				return nil
 			}
-			if src, err := c.readFile(p); err == nil && word.Match(src) {
+			if src, err := c.scan(p); err == nil && bytes.Contains(src, []byte(y)) && word.Match(src) {
 				found = true
 			}
 			return nil

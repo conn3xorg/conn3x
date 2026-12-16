@@ -105,11 +105,19 @@ type parser[T any] struct {
 // starts. kind is "" at the end.
 func (p *parser[T]) tag(trim int) (lit, kind, body string, start int, next int, why string) {
 	rest := p.src[p.pos:]
+	// The first {{, {% or {#, found in one pass: searching for each of
+	// the three to the end would take the template's length again for
+	// each tag.
 	i := -1
-	for _, open := range []string{"{{", "{%", "{#"} {
-		if j := strings.Index(rest, open); j >= 0 && (i < 0 || j < i) {
-			i = j
+	for off := 0; i < 0; {
+		k := strings.IndexByte(rest[off:], '{')
+		if k < 0 || off+k+1 >= len(rest) {
+			break
 		}
+		if c := rest[off+k+1]; c == '{' || c == '%' || c == '#' {
+			i = off + k
+		}
+		off += k + 1
 	}
 	end := len(rest)
 	if i >= 0 {
