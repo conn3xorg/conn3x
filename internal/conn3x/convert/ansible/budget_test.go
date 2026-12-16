@@ -20,6 +20,9 @@ func lowBudget(t *testing.T) {
 	a, b, c, d := maxTasks, maxTaskBytes, maxSource, maxTaskWork
 	t.Cleanup(func() { maxTasks, maxTaskBytes, maxSource, maxTaskWork = a, b, c, d })
 	maxTasks, maxTaskBytes, maxSource, maxTaskWork = 10, 300, 250, 1000
+	e := maxRunWork
+	t.Cleanup(func() { maxRunWork = e })
+	maxRunWork = 1500
 }
 
 // spentWhole checks res is the run left for review whole, by the budget.
@@ -79,6 +82,47 @@ func TestTaskWork(t *testing.T) {
 		"  - package:\n      name: curl\n")
 	if res.Converted != 1 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, `loops over "c", and for that item: its check, with those of the items before it, fills in more than 250 bytes`) {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+	}
+}
+
+// The checks of all the run's loop items may fill in at most maxRunWork
+// between them, each task under maxTaskWork; past it, the run goes to
+// review whole.
+func TestRunWork(t *testing.T) {
+	lowBudget(t)
+	maxTasks, maxTaskBytes = 100, 10000
+	loop := "  - lineinfile:\n      path: \"/etc/{{ item }}\"\n      line: \"{{ big }}\"\n    loop: [a, b, c, d]\n"
+	play := func(n int) string {
+		return "- hosts: web\n  vars:\n    big: " + strings.Repeat("x", 100) + "\n  tasks:\n" + strings.Repeat(loop, n)
+	}
+	if res := convertString(t, play(3)); len(res.Review) != 0 {
+		t.Fatalf("review %+v", res.Review)
+	}
+	res := convertString(t, play(4))
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "or what the checks of their loop items fill in to more than 1500 bytes") {
+		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+	}
+}
+
+// A set_fact goes to review when a role file it could be read in is too
+// large to search, whether nothing else reads it, a task does, or its
+// task has a when: the converter can't tell whether that file reads it.
+func TestFactUnscanned(t *testing.T) {
+	lowBudget(t)
+	big := "# " + strings.Repeat("c", 250) + "\n"
+	for name, tasks := range map[string]string{
+		"unread": "- set_fact:\n    myfact: \"1\"\n- package:\n    name: curl\n",
+		"read":   "- set_fact:\n    myfact: curl\n- package:\n    name: \"{{ myfact }}\"\n",
+		"when":   "- set_fact:\n    myfact: \"1\"\n  when: ansible_os_family == \"Debian\"\n- package:\n    name: curl\n",
+	} {
+		for _, dir := range []string{"defaults", "templates"} {
+			t.Run(name+" "+dir, func(t *testing.T) {
+				res := convertFiles(t, map[string]string{"tasks/main.yml": tasks, dir + "/big.yml": big})
+				if !strings.Contains(reasons(res), "sets myfact, and "+dir+"/big.yml is larger than 0 MiB, so the converter can't tell whether it reads it") {
+					t.Fatalf("review %+v", res.Review)
+				}
+			})
+		}
 	}
 }
 

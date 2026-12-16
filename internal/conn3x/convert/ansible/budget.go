@@ -24,18 +24,19 @@ import (
 //
 // maxTaskWork bounds the bytes filled into the copies of a task the
 // converter makes to check each of its loop's items, which it doesn't
-// keep: about a second of copying.
+// keep: about a second of copying. maxRunWork bounds the same across the
+// run, about eight seconds.
 var (
-	maxSource              int64 = 10 << 20
-	maxTasks, maxTaskBytes       = 250000, 64 << 20
-	maxTaskWork                  = 1 << 30
+	maxSource               int64 = 10 << 20
+	maxTasks, maxTaskBytes        = 250000, 64 << 20
+	maxTaskWork, maxRunWork       = 1 << 30, 8 << 30
 )
 
 // spend is what the tasks of a run hold so far, and whether that's more
 // than the budget.
 type spend struct {
-	n, b int
-	full bool
+	n, b, w int // w is what loop items' checks fill in
+	full    bool
 }
 
 // charge adds n tasks and b bytes to the run, before they're made, and is
@@ -49,9 +50,20 @@ func (s *spend) charge(n, b int) bool {
 	return !s.full
 }
 
+// work adds b bytes filled into a loop item's check, which isn't kept, to
+// the run, and is whether the run is still in the budget.
+func (s *spend) work(b int) bool {
+	if s == nil {
+		return true
+	}
+	s.w += b
+	s.full = s.full || s.w > maxRunWork
+	return !s.full
+}
+
 // spentWhy is why a run over the budget goes to review.
 func spentWhy() string {
-	return fmt.Sprintf("brings what the tasks of the run hold to more than %d tasks and loop items, or %d bytes once their variables are filled in, the most the converter converts, so no task of the run converts", maxTasks, maxTaskBytes)
+	return fmt.Sprintf("brings what the tasks of the run hold to more than %d tasks and loop items, or %d bytes once their variables are filled in, or what the checks of their loop items fill in to more than %d bytes, the most the converter converts, so no task of the run converts", maxTasks, maxTaskBytes, maxRunWork)
 }
 
 var errSpent = errors.New("the run already holds more than the converter converts, so the converter didn't read it")
@@ -111,14 +123,20 @@ func (c *converter) source(p string) ([]byte, error) {
 
 // mentions reports whether the file at p names x as re finds it, reading
 // it once a conversion, not once for each name searched for. A file
-// larger than maxSource isn't read, and counts as naming it, which only
-// leaves more for review.
+// larger than maxSource isn't read, and counts as naming it: a caller
+// for whom a mention doesn't only leave more for review checks unscanned.
 func (c *converter) mentions(p, x string, re *regexp.Regexp) bool {
 	src, err := c.scan(p)
-	var big tooBig
 	// A whole-word match needs x in the text: Contains first is much
 	// faster than the regexp.
-	return errors.As(err, &big) || err == nil && bytes.Contains(src, []byte(x)) && re.Match(src)
+	return c.unscanned(p) || err == nil && bytes.Contains(src, []byte(x)) && re.Match(src)
+}
+
+// unscanned reports whether the file at p is too large for scan to read.
+func (c *converter) unscanned(p string) bool {
+	_, err := c.scan(p)
+	var big tooBig
+	return errors.As(err, &big)
 }
 
 func (c *converter) scan(p string) ([]byte, error) {
@@ -145,6 +163,9 @@ func workWhy() string {
 // its task's work. It's why the task can't take them, or "".
 func (in *input) spend(b int) string {
 	if in.work != nil {
+		if !in.spent.work(b) {
+			return spentWhy()
+		}
 		if *in.work += b; *in.work > maxTaskWork {
 			return workWhy()
 		}

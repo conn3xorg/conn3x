@@ -121,9 +121,16 @@ func (c *converter) conditionalFacts(flat []taskAt, vars map[string]string) {
 		}
 	}
 	alsoVars := map[string]bool{}
+	// bigWhy says, by name, which file was too large to tell whether it
+	// reads it: a fact is then neither unread nor safe to expand.
+	bigWhy := map[string]string{}
 	for x := range names {
 		key := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(x) + `\s*:`)
 		for _, f := range c.mentioningFiles(x, files) {
+			if c.unscanned(c.path(f)) {
+				bigWhy[x] = firstOf(bigWhy[x], fmt.Sprintf("sets %s, and %s is larger than %d MiB, so the converter can't tell whether it reads it", x, f, maxSource>>20))
+				continue
+			}
 			if strings.HasPrefix(f, "vars/") && c.mentions(c.path(f), x, key) {
 				alsoVars[x] = true
 			}
@@ -151,7 +158,7 @@ func (c *converter) conditionalFacts(flat []taskAt, vars map[string]string) {
 				continue
 			}
 			switch {
-			case len(readFiles[x]) == 0:
+			case len(readFiles[x]) == 0 || bigWhy[x] != "":
 				delete(r.facts, x)
 			case hasWhen && len(readFiles[x]) == 1 && readFiles[x][s.ta.file]:
 				r.factSameFile[x] = true
@@ -232,7 +239,10 @@ func (c *converter) conditionalFacts(flat []taskAt, vars map[string]string) {
 			}
 			taskNames[key] = append(taskNames[key], x)
 			why := taskWhy
-			if why != "-" && len(readFiles[x]) == 0 {
+			switch {
+			case why != "-" && bigWhy[x] != "":
+				why = bigWhy[x]
+			case why != "-" && len(readFiles[x]) == 0:
 				why = noReader(x)
 			}
 			set := factSet{}
