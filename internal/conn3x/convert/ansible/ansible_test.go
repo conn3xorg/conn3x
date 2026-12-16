@@ -1401,7 +1401,6 @@ func TestSecretAfterReference(t *testing.T) {
 		`command: {cmd: "curl -H 'Authorization: Bearer {{ pre }}hunter2xyzabc' https://a", creates: /x}`:  true,
 		`command: {cmd: "curl -H 'Authorization: Bearer {{ pre }}-hunter2xyzabc' https://a", creates: /x}`: true,
 		`command: {cmd: "mysql --password={{ pre }} dbname", creates: /x}`:                                 false,
-		`command: {cmd: "mysql --password={{ db_password }} dbname_long", creates: /x}`:                    false,
 	}
 	// Each in content, a line and a command.
 	for text, review := range map[string]bool{
@@ -1421,6 +1420,12 @@ func TestSecretAfterReference(t *testing.T) {
 		"{{ prefix }}_password_file=/etc/x":       false,
 		"{{ a }}{{ b }}":                          false,
 		"password = '{{ pw }}'":                   false,
+		// A reference before a space keeps the next word from reading as
+		// its value.
+		"mysql --password={{ db_password }} --host=db1":              false,
+		"mysql --password={{ db_password }} dbname_long":             false,
+		"user={{ user }} password={{ db_password }} sslmode=require": false,
+		"Authorization: Bearer {{ pre }} realm_example":              false,
 	} {
 		cases[`copy: {dest: /etc/a, content: "`+text+`\n"}`] = review
 		cases[`lineinfile: {path: /etc/a, line: "`+text+`"}`] = review

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -4185,15 +4186,25 @@ const secretCommand = "has a command that " + looksSecret + ", such as a passwor
 // secretText is convert.LooksSecret on rendered text, with each reference
 // the converter marked read as ${expr}, as it's written out: a variable
 // is no secret, though the marker would pass for a literal value. The
-// text is tried with every reference left out too, so the literal in
-// password={{ pre }}-x is checked alone, since the pattern skips a value
-// that opens with ${.
+// text is tried again with each reference joined to text after it left
+// out, so the literal in password={{ pre }}-x is checked alone, since the
+// pattern skips a value that opens with ${. A reference before a space, a
+// quote or the end stays, as an empty ${}, so the word after it, as in
+// --password={{ pw }} --host=db1, isn't read as its value.
 func secretText(s string) bool {
 	if convert.LooksSecret(marks.ReplaceAllString(s, "$${${1}}")) {
 		return true
 	}
-	t := marks.ReplaceAllString(s, "")
-	return t != s && convert.LooksSecret(t)
+	var b strings.Builder
+	last := 0
+	for _, m := range marks.FindAllStringIndex(s, -1) {
+		b.WriteString(s[last:m[0]])
+		if r, _ := utf8.DecodeRuneInString(s[m[1]:]); m[1] == len(s) || unicode.IsSpace(r) || strings.ContainsRune("\"'`", r) {
+			b.WriteString("${}")
+		}
+		last = m[1]
+	}
+	return last > 0 && convert.LooksSecret(b.String()+s[last:])
 }
 
 func commandText(in *input) (string, string) {
