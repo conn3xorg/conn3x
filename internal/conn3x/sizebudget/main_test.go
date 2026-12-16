@@ -20,15 +20,37 @@ func TestMeasure(t *testing.T) {
 		t.Skip("links a binary")
 	}
 	// conv returns one of 200 unique 52-byte strings, which the compiler
-	// puts in an unnamed switch table, and holds 200 more in a package-level
-	// []string, whose backing array is unnamed too. main holds a third 200
-	// in a []string of its own. Nothing else uses any of them.
+	// puts in an unnamed switch table. conv and main each hold 600 more of
+	// their own: 200 in a []string, 200 in a [][]string and 200 in a
+	// []struct{...; []string}, whose backing arrays are all unnamed and
+	// the inner ones two pointers from a name. Nothing else uses them.
 	dir := t.TempDir()
-	lits := func(who string, n int) string {
+	lit := func(who string, i int) string {
+		return fmt.Sprintf("%q", fmt.Sprintf("only %-4s uses this string, it is number %05d here", who, i))
+	}
+	vars := func(who string) string {
 		var b strings.Builder
-		for i := range n {
-			fmt.Fprintf(&b, "\t%q,\n", fmt.Sprintf("only %-4s uses this string, it is number %05d here", who, i))
+		b.WriteString("var Slice = []string{\n")
+		for i := range 200 {
+			fmt.Fprintf(&b, "\t%s,\n", lit(who, i))
 		}
+		b.WriteString("}\n\nvar Nested = [][]string{\n")
+		for i := range 20 {
+			b.WriteString("\t{")
+			for j := range 10 {
+				fmt.Fprintf(&b, "%s, ", lit(who, 1000+i*10+j))
+			}
+			b.WriteString("},\n")
+		}
+		b.WriteString("}\n\nvar Structs = []struct {\n\tName    string\n\tAliases []string\n}{\n")
+		for i := range 20 {
+			fmt.Fprintf(&b, "\t{%s, []string{", lit(who, 2000+i*10))
+			for j := 1; j < 10; j++ {
+				fmt.Fprintf(&b, "%s, ", lit(who, 2000+i*10+j))
+			}
+			b.WriteString("}},\n")
+		}
+		b.WriteString("}\n")
 		return b.String()
 	}
 	var conv strings.Builder
@@ -36,10 +58,11 @@ func TestMeasure(t *testing.T) {
 	for i := range 200 {
 		fmt.Fprintf(&conv, "\tcase %d:\n\t\treturn %q\n", i, fmt.Sprintf("only the conv package uses this string, number %05d", i))
 	}
-	conv.WriteString("\t}\n\treturn \"\"\n}\n\nvar Slice = []string{\n" + lits("conv", 200) + "}\n")
+	conv.WriteString("\t}\n\treturn \"\"\n}\n\n" + vars("conv"))
 	for name, src := range map[string]string{
-		"go.mod":       "module example.com/m\n\ngo 1.24\n",
-		"main.go":      "package main\n\nimport (\n\t\"os\"\n\n\t\"example.com/m/conv\"\n)\n\nvar slice = []string{\n" + lits("main", 200) + "}\n\nfunc main() { println(\"hello\", conv.S(len(os.Args)), conv.Slice[len(os.Args)], slice[len(os.Args)]) }\n",
+		"go.mod": "module example.com/m\n\ngo 1.24\n",
+		"main.go": "package main\n\nimport (\n\t\"os\"\n\n\t\"example.com/m/conv\"\n)\n\n" + vars("main") +
+			"\nfunc main() {\n\tn := len(os.Args)\n\tprintln(conv.S(n), conv.Slice[n], conv.Nested[n][n], conv.Structs[n].Aliases[n], Slice[n], Nested[n][n], Structs[n].Aliases[n])\n}\n",
 		"conv/conv.go": conv.String(),
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
@@ -98,14 +121,14 @@ func TestMeasure(t *testing.T) {
 	if n, err := funcTables(pcln, syms, isConv, 0, 1); err != nil || n == 0 || n > 4096 {
 		t.Errorf("conv.S owns %d bytes of .gopclntab (%v)", n, err)
 	}
-	// conv's 400 strings and their 16-byte headers, give or take
-	// alignment, and none of main's: 200 more would be 13,600 bytes.
-	if n, err := unnamed(f, syms, isConv); err != nil || n < 400*(52+16)-1024 || n > 400*(52+16)+1024 {
-		t.Errorf("conv owns %d unnamed bytes (%v), want about %d", n, err, 400*(52+16))
-	}
-	isMain := func(name string) bool { return strings.HasPrefix(name, "main.") }
-	if n, err := unnamed(f, syms, isMain); err != nil || n < 200*(52+16)-1024 || n > 200*(52+16)+1024 {
-		t.Errorf("main owns %d unnamed bytes (%v), want about %d", n, err, 200*(52+16))
+	// Each side's strings and their 16-byte headers, give or take
+	// alignment and the outer arrays (40 × 24 and 20 × 40 bytes), and
+	// none of the other's: 200 strings would be 13,600 bytes.
+	for who, want := range map[string]int{"example.com/m/conv.": 800 * (52 + 16), "main.": 600 * (52 + 16)} {
+		n, err := unnamed(f, syms, func(name string) bool { return strings.HasPrefix(name, who) })
+		if err != nil || n < uint64(want)-1024 || n > uint64(want)+3072 {
+			t.Errorf("%s owns %d unnamed bytes (%v), want about %d", who, n, err, want)
+		}
 	}
 
 	// A wrong function count or table offset must fail, not under-count.
@@ -122,6 +145,10 @@ func TestMeasure(t *testing.T) {
 		"huge count":        func(h []byte) { le.PutUint64(h[8:], 1<<62) },
 		"zero name offset":  func(h []byte) { le.PutUint64(h[32:], 0) },
 		"zero pctab offset": func(h []byte) { le.PutUint64(h[56:], 0) },
+		"name table +4":     func(h []byte) { le.PutUint64(h[32:], le.Uint64(h[32:])+4) },
+		"CU table -4":       func(h []byte) { le.PutUint64(h[40:], le.Uint64(h[40:])-4) },
+		"file table +4":     func(h []byte) { le.PutUint64(h[48:], le.Uint64(h[48:])+4) },
+		"pctab +4":          func(h []byte) { le.PutUint64(h[56:], le.Uint64(h[56:])+4) },
 		"name out of range": func(h []byte) { le.PutUint32(h[fn+4:], 1<<31-1) },
 	} {
 		c := slices.Clone(b)

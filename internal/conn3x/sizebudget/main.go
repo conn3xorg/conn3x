@@ -16,17 +16,19 @@
 //     and PC-value tables and funcdata it points to. A table several
 //     functions share is the converters' only when all of them are. The
 //     runtime's PC lookup table, one fixed-size bucket per 4 KB of code,
-//     is split by code share.
+//     is split by code share. The walk must account for the whole section
+//     but its header, and its names must match the symbol table's.
 //   - Unnamed bytes in .rodata, .noptrdata and .data, mostly string data
 //     and the switch tables and static arrays that point at it, are split
-//     by reference: a RIP-relative LEAQ in a function or a pointer in
-//     named data, followed one more hop from any unnamed bytes into the
-//     strings. An item is the converters' when only converter code and
-//     data point at it; unnamed bytes nothing points at are the rest's.
+//     by reference. A RIP-relative LEAQ in a function, or a pointer in
+//     named or unnamed data, starts an item that runs to the next one.
+//     Ownership follows pointer chains of any length: an item is the
+//     converters' when a chain from converter code or data reaches it and
+//     nothing else points at it, directly or through other unnamed bytes.
 //
-// Other unnamed bytes, such as padding and constants loaded without a LEAQ,
-// stay with whatever item precedes them. Type descriptors in .go.type,
-// which the symbol table does not name, stay with the rest.
+// Unnamed bytes nothing points at, such as padding and constants loaded
+// without a LEAQ, stay with the item before them. Type descriptors in
+// .go.type, which the symbol table does not name, stay with the rest.
 package main
 
 import (
@@ -39,6 +41,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 var converter = regexp.MustCompile(`^(type:)?github\.com/opentofu/opentofu/internal/conn3x/convert[./]`).MatchString
@@ -199,8 +202,20 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 	}
 	gofunc, ok1 := symbol(syms, "go:func.*")
 	ftab, ok2 := symbol(syms, "runtime.findfunctab")
-	if !ok1 || !ok2 {
-		return 0, errors.New("no go:func.* or runtime.findfunctab symbol")
+	textAt, ok3 := symbol(syms, "runtime.text")
+	if !ok1 || !ok2 || !ok3 {
+		return 0, errors.New("no go:func.*, runtime.findfunctab or runtime.text symbol")
+	}
+	// The names read from the table must be the symbol table's names for
+	// the functions at those entries, so a shifted name table can't pass.
+	// A few differ in spelling (·, .abi0), so 1% may disagree.
+	norm := strings.NewReplacer("·", ".", ".abi0", "").Replace
+	var wrong uint64
+	atEntry := map[uint64]string{}
+	for _, s := range syms {
+		if elf.ST_TYPE(s.Info) == elf.STT_FUNC {
+			atEntry[s.Value] = norm(s.Name)
+		}
 	}
 	base := sec.Addr
 	nfunc := le.Uint64(d[8:])
@@ -246,7 +261,27 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 		for end < cus && d[end] != 0 {
 			end++
 		}
-		mine := own(string(d[name:end]))
+		fname := string(d[name:end])
+		if atEntry[textAt.Value+uint64(w[0])] != norm(fname) {
+			wrong++
+		}
+		mine := own(fname)
+		// Every file the function's code is in must resolve through its
+		// CU's list to a file name; the linker writes ^0 only for files no
+		// live function uses. This catches a shifted CU table.
+		if w[5] != 0 {
+			err := pcvalues(d, pcs+uint64(w[5]), funcs, func(v int32) error {
+				e, err := u32(cus + (uint64(w[8])+uint64(v))*4)
+				if v < 0 || err != nil || cus+(uint64(w[8])+uint64(v))*4 >= files || e == ^uint32(0) ||
+					files+uint64(e) >= pcs || (e > 0 && d[files+uint64(e)-1] != 0) {
+					return fmt.Errorf("function %d's file %d does not resolve to a file name", i, v)
+				}
+				return nil
+			})
+			if err != nil {
+				return 0, err
+			}
+		}
 		if mine {
 			owned += 8 // its functab entry
 		}
@@ -254,9 +289,19 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 		r.add(base+name, mine)
 		r.add(base+cus+uint64(w[8])*4, mine)
 		npc, nfd := uint64(w[7]), uint64(w[10]>>24)
+		// PC-value tables end in a 0 byte, so one comes before each.
+		pctab := func(v uint32) error {
+			if pcs+uint64(v) >= funcs || d[pcs+uint64(v)-1] != 0 {
+				return fmt.Errorf("function %d's PC-value table at %d does not follow one", i, v)
+			}
+			r.add(base+pcs+uint64(v), mine)
+			return nil
+		}
 		for _, pc := range w[4:7] {
 			if pc != 0 {
-				r.add(base+pcs+uint64(pc), mine)
+				if err := pctab(pc); err != nil {
+					return 0, err
+				}
 			}
 		}
 		for j := range npc + nfd {
@@ -266,7 +311,9 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 			}
 			switch {
 			case j < npc && v != 0:
-				r.add(base+pcs+uint64(v), mine)
+				if err := pctab(v); err != nil {
+					return 0, err
+				}
 			case j >= npc && v != ^uint32(0):
 				r.add(gofunc.Value+uint64(v), mine)
 				if j-npc == 3 { // FUNCDATA_InlTree
@@ -293,6 +340,10 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 		c := r[a]
 		for e := a; e+4 <= end; e += 4 {
 			if v, _ := u32(e - base); v != ^uint32(0) {
+				// File names are NUL-terminated and back to back.
+				if files+uint64(v) >= pcs || (v > 0 && d[files+uint64(v)-1] != 0) {
+					return 0, fmt.Errorf("a file list points at %d, not at a file name", v)
+				}
 				r.add(base+files+uint64(v), c[0] == c[1])
 			}
 		}
@@ -321,6 +372,9 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 		}
 	}
 
+	if wrong > nfunc/100 {
+		return 0, fmt.Errorf(".gopclntab and the symbol table disagree on %d of %d function names", wrong, nfunc)
+	}
 	// The _func records start right after functab's nfunc+1 entries, and
 	// every table but the header must belong to some function; a wrong
 	// count or offset would otherwise under-count without a word.
@@ -340,14 +394,39 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 	return owned + ftab.Size*ownText/text, nil
 }
 
+// pcvalues calls f with each value of the PC-value table at off, which must
+// end before limit: pairs of varint value and PC deltas, as runtime.step
+// reads them, ending at a 0 value delta.
+func pcvalues(d []byte, off, limit uint64, f func(int32) error) error {
+	val := int32(-1)
+	for first := true; ; first = false {
+		if off >= limit {
+			return errors.New("a PC-value table runs past its table")
+		}
+		u, n := binary.Uvarint(d[off:limit])
+		if n <= 0 {
+			return errors.New("a PC-value table holds a bad varint")
+		}
+		if u == 0 && !first {
+			return nil
+		}
+		val += int32(-(uint32(u) & 1) ^ (uint32(u) >> 1))
+		off += uint64(n)
+		if _, n = binary.Uvarint(d[off:limit]); n <= 0 {
+			return errors.New("a PC-value table holds a bad varint")
+		}
+		off += uint64(n)
+		if err := f(val); err != nil {
+			return err
+		}
+	}
+}
+
 // unnamed returns the bytes no symbol names in .rodata, .noptrdata and
-// .data that only code and data own matches point at: mostly string data, and
-// the switch tables and static arrays that point at it. A RIP-relative
-// LEAQ in a function or a pointer in named data points at an item, which
-// runs to the next address pointed at. Pointers in unnamed bytes are then
-// followed one hop into the string data, which holds no pointers; bytes
-// before the first item in a run, and unnamed bytes in other sections,
-// are the rest's.
+// .data that only code and data own matches point at, through chains of
+// pointers of any length: mostly string data, and the switch tables and
+// static arrays that point at it. Bytes before the first item in a run,
+// and unnamed bytes in other sections, are the rest's.
 func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, error) {
 	type span struct {
 		lo, hi uint64
@@ -405,8 +484,8 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, err
 	if strs.hi == 0 {
 		return 0, errors.New("no string data after go:string.*")
 	}
-	gap := func(t uint64) bool {
-		_, found := slices.BinarySearchFunc(gaps, t, func(g span, t uint64) int {
+	gapAt := func(t uint64) int {
+		i, found := slices.BinarySearchFunc(gaps, t, func(g span, t uint64) int {
 			if g.hi <= t {
 				return -1
 			}
@@ -415,8 +494,12 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, err
 			}
 			return 0
 		})
-		return found
+		if !found {
+			return -1
+		}
+		return i
 	}
+	gap := func(t uint64) bool { return gapAt(t) >= 0 }
 
 	r := refs{}
 	text := f.Section(".text")
@@ -451,39 +534,95 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, err
 		}
 	}
 
-	var owned uint64
-	hop := refs{}
-	keys := make([]uint64, 0, len(r))
+	// Every pointer in unnamed bytes is a reference too, so an inner array
+	// of a [][]string is an item of its own. The string data holds none.
+	type ptr struct{ from, to uint64 }
+	var ptrs []ptr
+	starts := make([]uint64, 0, len(r)+len(gaps))
 	for a := range r {
-		keys = append(keys, a)
+		starts = append(starts, a)
 	}
-	slices.Sort(keys)
 	for _, g := range gaps {
+		starts = append(starts, g.lo)
 		if g.lo == strs.lo {
 			continue
 		}
-		i, _ := slices.BinarySearch(keys, g.lo+1)
-		j, _ := slices.BinarySearch(keys, g.hi)
-		items := append([]uint64{g.lo}, keys[i:j]...)
-		for i, a := range items {
-			end := g.hi
-			if i+1 < len(items) {
-				end = items[i+1]
-			}
-			c, ok := r[a]
-			mine := g.split && ok && c[0] == c[1]
-			if mine {
-				owned += end - a
-			}
-			for p := (a + 7) &^ 7; p+8 <= end; p += 8 {
-				if t := binary.LittleEndian.Uint64(g.b[p-g.lo:]); t >= strs.lo && t < strs.hi {
-					hop.add(t, mine)
-				}
+		for p := (g.lo + 7) &^ 7; p+8 <= g.hi; p += 8 {
+			if t := binary.LittleEndian.Uint64(g.b[p-g.lo:]); gap(t) {
+				ptrs = append(ptrs, ptr{p, t})
+				starts = append(starts, t)
 			}
 		}
 	}
-	for a, c := range hop {
-		r[a] = [2]int{r[a][0] + c[0], r[a][1] + c[1]}
+	slices.Sort(starts)
+	starts = slices.Compact(starts)
+	item := func(a uint64) int {
+		i, found := slices.BinarySearch(starts, a)
+		if !found {
+			i--
+		}
+		return i
 	}
-	return owned + r.owned(strs.lo, strs.hi), nil
+
+	// An item is the converters' when something points at it, a chain of
+	// pointers leads to it from code or named data, and everything that
+	// points at it is the converters'. Ownership flows down the chains:
+	// anything the rest points at, directly or through other unnamed bytes,
+	// is the rest's.
+	n := len(starts)
+	rest, reached := make([]bool, n), make([]bool, n)
+	var restQ, reachQ []int
+	mark := func(m []bool, q *[]int, i int) {
+		if !m[i] {
+			m[i] = true
+			*q = append(*q, i)
+		}
+	}
+	for a, c := range r {
+		i := item(a)
+		mark(reached, &reachQ, i)
+		if c[0] != c[1] {
+			mark(rest, &restQ, i)
+		}
+	}
+	pointedAt := make([]bool, n)
+	for _, p := range ptrs {
+		pointedAt[item(p.to)] = true
+	}
+	for i, a := range starts {
+		if _, ok := r[a]; (!ok && !pointedAt[i]) || !gaps[gapAt(a)].split {
+			mark(rest, &restQ, i)
+		}
+	}
+	slices.SortFunc(ptrs, func(a, b ptr) int { return cmp.Compare(a.from, b.from) })
+	out := make([][]int, n)
+	for _, p := range ptrs {
+		i := item(p.from)
+		out[i] = append(out[i], item(p.to))
+	}
+	for _, q := range []struct {
+		m []bool
+		q []int
+	}{{rest, restQ}, {reached, reachQ}} {
+		for len(q.q) > 0 {
+			i := q.q[len(q.q)-1]
+			q.q = q.q[:len(q.q)-1]
+			for _, j := range out[i] {
+				mark(q.m, &q.q, j)
+			}
+		}
+	}
+
+	var owned uint64
+	for i, a := range starts {
+		if !reached[i] || rest[i] {
+			continue
+		}
+		end := gaps[gapAt(a)].hi
+		if i+1 < n {
+			end = min(end, starts[i+1])
+		}
+		owned += end - a
+	}
+	return owned, nil
 }
