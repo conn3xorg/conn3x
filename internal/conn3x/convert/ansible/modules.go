@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"math"
@@ -92,6 +93,7 @@ type input struct {
 	dir      string
 	read     func(p string) ([]byte, error) // the converter's source
 	spent    *spend                         // the run's budget, nil for none
+	work     *int                           // set for a loop item's check: its task's bytes so far
 	used     map[string]bool
 	problem  string
 	loop     bool   // the task loops, so {{ item }} means the current item
@@ -929,10 +931,20 @@ func (c *converter) readMax(p string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st, err := root.Stat(rel); max > 0 && err == nil && st.Mode().IsRegular() && st.Size() > max {
-		return nil, fmt.Errorf("it's larger than %d MiB, the most the converter reads", max>>20)
+	var b []byte
+	if max == 0 {
+		b, err = root.ReadFile(rel)
+	} else if f, oerr := root.Open(rel); oerr != nil {
+		err = oerr
+	} else {
+		// Read to one byte past max, not by a size taken first, which
+		// the file could outgrow before it's read.
+		b, err = io.ReadAll(io.LimitReader(f, max+1))
+		f.Close()
+		if err == nil && int64(len(b)) > max {
+			return nil, tooBig(max)
+		}
 	}
-	b, err := root.ReadFile(rel)
 	if convert.LinkOut(err) {
 		if c.linksOut == nil {
 			c.linksOut = map[string]bool{}

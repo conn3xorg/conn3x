@@ -7,17 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
 const overTasks = "brings what the tasks of the run hold to more than 10 tasks and loop items, or 300 bytes once their variables are filled in"
 
-// lowBudget lowers the run's budget and the largest source for a test.
+// lowBudget lowers the run's budget, a task's work and the largest source
+// for a test.
 func lowBudget(t *testing.T) {
-	a, b, c := maxTasks, maxTaskBytes, maxSource
-	t.Cleanup(func() { maxTasks, maxTaskBytes, maxSource = a, b, c })
-	maxTasks, maxTaskBytes, maxSource = 10, 300, 250
+	a, b, c, d := maxTasks, maxTaskBytes, maxSource, maxTaskWork
+	t.Cleanup(func() { maxTasks, maxTaskBytes, maxSource, maxTaskWork = a, b, c, d })
+	maxTasks, maxTaskBytes, maxSource, maxTaskWork = 10, 300, 250, 1000
 }
 
 // spentWhole checks res is the run left for review whole, by the budget.
@@ -30,7 +32,8 @@ func spentWhole(t *testing.T, res Result, hcl []byte) {
 
 // TestTaskBudget bounds what the tasks of a playbook's run hold: how many
 // tasks and loop items, and the bytes of the variables filled into them,
-// across the run, not one task.
+// across the run, not one task. A loop's items count, but the values
+// filled into their checks, which aren't kept, don't.
 func TestTaskBudget(t *testing.T) {
 	lowBudget(t)
 	play := func(tasks string) string {
@@ -50,7 +53,8 @@ func TestTaskBudget(t *testing.T) {
 		{"under", copies(2), true},
 		{"bytes", copies(4), false},
 		{"count", strings.Repeat("  - package:\n      name: curl\n", 11), false},
-		{"loop items", "  - lineinfile:\n      path: \"/etc/{{ item }}\"\n      line: \"{{ big }}\"\n    loop: [a, b, c, d]\n", false},
+		{"loop bytes", "  - lineinfile:\n      path: \"/etc/{{ item }}\"\n      line: \"{{ big }}\"\n    loop: [a, b, c, d]\n", true},
+		{"loop count", "  - lineinfile:\n      path: \"/etc/{{ item }}\"\n      line: x\n    loop: [a, b, c, d, e, f, g, h, i, j]\n", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res := convertString(t, play(c.tasks))
@@ -62,6 +66,19 @@ func TestTaskBudget(t *testing.T) {
 			}
 			spentWhole(t, res, res.HCL)
 		})
+	}
+}
+
+// The checks of one task's loop items may fill in at most maxTaskWork
+// between them; past it, only that task goes to review.
+func TestTaskWork(t *testing.T) {
+	lowBudget(t)
+	maxTaskWork = 250
+	res := convertString(t, "- hosts: web\n  vars:\n    big: "+strings.Repeat("x", 100)+"\n  tasks:\n"+
+		"  - lineinfile:\n      path: \"/etc/{{ item }}\"\n      line: \"{{ big }}\"\n    loop: [a, b, c]\n"+
+		"  - package:\n      name: curl\n")
+	if res.Converted != 1 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, `loops over "c", and for that item: its check, with those of the items before it, fills in more than 250 bytes`) {
+		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 }
 
@@ -139,5 +156,17 @@ func TestSourceSpent(t *testing.T) {
 	c := &converter{dir: t.TempDir(), spent: &spend{full: true}}
 	if _, err := c.source(filepath.Join(c.dir, "missing")); !errors.Is(err, errSpent) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A role file larger than maxSource isn't read for a search, and counts
+// as naming what's searched for.
+func TestMentionsTooBig(t *testing.T) {
+	lowBudget(t)
+	dir := writeRole(t, map[string]string{"vars/big.yml": strings.Repeat("y", 251), "vars/small.yml": "y\n"})
+	c := &converter{dir: dir}
+	word := regexp.MustCompile(`\bx\b`)
+	if !c.mentions(filepath.Join(dir, "vars/big.yml"), "x", word) || c.mentions(filepath.Join(dir, "vars/small.yml"), "x", word) || len(c.scans[filepath.Join(dir, "vars/big.yml")].b) != 0 {
+		t.Fatal("a file over maxSource was read, or didn't count as naming x")
 	}
 }

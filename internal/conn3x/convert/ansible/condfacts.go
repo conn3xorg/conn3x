@@ -4,7 +4,6 @@
 package ansible
 
 import (
-	"bytes"
 	"fmt"
 	"maps"
 	"os"
@@ -125,7 +124,7 @@ func (c *converter) conditionalFacts(flat []taskAt, vars map[string]string) {
 	for x := range names {
 		key := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(x) + `\s*:`)
 		for _, f := range c.mentioningFiles(x, files) {
-			if src, err := c.scan(c.path(f)); err == nil && strings.HasPrefix(f, "vars/") && key.Match(src) {
+			if strings.HasPrefix(f, "vars/") && c.mentions(c.path(f), x, key) {
 				alsoVars[x] = true
 			}
 			if readFiles[x] == nil {
@@ -400,7 +399,7 @@ func (c *converter) mentioningFiles(x string, followed map[string]bool) []string
 			if dir == "tasks" && followed[rel] {
 				return nil
 			}
-			if src, err := c.scan(p); err == nil && bytes.Contains(src, []byte(x)) && word.Match(src) {
+			if c.mentions(p, x, word) {
 				out = append(out, rel)
 			}
 			return nil

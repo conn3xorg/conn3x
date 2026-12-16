@@ -1771,6 +1771,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		// The vars are copied once, not for each item: nothing writes to
 		// a task's vars, so each item sets only item.
 		var fv map[string]string
+		work := 0 // the bytes the items' checks fill in, against maxTaskWork
 		for _, it := range items {
 			if reason != "" || listVar != "" || c.spent.full {
 				break
@@ -1784,6 +1785,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 				a = itemText(args, it)
 			}
 			one := c.input(mod, a, fv, nil)
+			one.work = &work
 			one.factsLater, one.wait, one.triggers, one.gated = in.factsLater, in.wait, in.triggers, in.gated
 			one.jsonEdits, one.jsonWhy = in.jsonEdits, in.jsonWhy
 			got, why := m(one)
@@ -1812,6 +1814,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 				break
 			}
 			one := c.input(mod, a, vars, nil)
+			one.work = &work
 			one.factsLater, one.wait, one.triggers, one.gated = in.factsLater, in.wait, in.triggers, in.gated
 			one.jsonEdits, one.jsonWhy = in.jsonEdits, in.jsonWhy
 			got, why := m(one)

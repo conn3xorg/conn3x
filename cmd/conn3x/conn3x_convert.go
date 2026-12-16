@@ -43,7 +43,7 @@ With -role, converts one role's directory instead, such as one ansible-galaxy in
 
 With -host-modules, a task whose module has no Conn3x step becomes a script step that runs that module from the ansible-core or collection installed on the host, through ` + ansible.HostModuleFile + `, a program written beside the output. Each host then needs ansible-core, the collection and the module's own Python libraries, and the plan sees only what the module's check mode does. A module without check mode fails the plan.
 
-A template, copy src, script or signing key larger than 10 MiB isn't read, and its task is left for review. The tasks of a run, with the roles it runs, may number at most 250,000 with their loop items, or hold 64 MiB once their variables are filled in, counting each variable's value filled into a task, loop item or template, each source read, and a template's source again for each task that renders it; past that, no task of the run converts.
+A template, copy src, script or signing key larger than 10 MiB isn't read, and its task is left for review. The tasks of a run, with the roles it runs, may number at most 250,000 with their loop items, or hold 64 MiB once their variables are filled in, counting each variable's value filled into a task or template, each source read, and a template's source again for each task that renders it; past that, no task of the run converts. Each of a loop's items is checked on a copy of its task that isn't kept, and those copies may fill in at most 1 GiB of variables for one task; past that, the task is left for review.
 
 Exits 0 when every task converted, 3 when some need review, and 1 on errors.`,
 	}

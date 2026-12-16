@@ -4,8 +4,10 @@
 package ansible
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"regexp"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 
@@ -19,9 +21,14 @@ import (
 // and each variable's value filled into a task or template. A role a
 // playbook runs spends from the playbook's budget. Variables for the
 // tests.
+//
+// maxTaskWork bounds the bytes filled into the copies of a task the
+// converter makes to check each of its loop's items, which it doesn't
+// keep: about a second of copying.
 var (
 	maxSource              int64 = 10 << 20
 	maxTasks, maxTaskBytes       = 250000, 64 << 20
+	maxTaskWork                  = 1 << 30
 )
 
 // spend is what the tasks of a run hold so far, and whether that's more
@@ -67,6 +74,14 @@ func spentResult(from, file string) Result {
 	return res
 }
 
+// tooBig is the error for a file larger than the most, in bytes, the
+// converter reads.
+type tooBig int64
+
+func (t tooBig) Error() string {
+	return fmt.Sprintf("it's larger than %d MiB, the most the converter reads", int64(t)>>20)
+}
+
 // read is a file's bytes, or why not, kept once a conversion.
 type read struct {
 	b   []byte
@@ -94,14 +109,24 @@ func (c *converter) source(p string) ([]byte, error) {
 	return r.b, r.err
 }
 
-// scan reads p for a search of the role's files once a conversion, not
-// once for each name searched for.
+// mentions reports whether the file at p names x as re finds it, reading
+// it once a conversion, not once for each name searched for. A file
+// larger than maxSource isn't read, and counts as naming it, which only
+// leaves more for review.
+func (c *converter) mentions(p, x string, re *regexp.Regexp) bool {
+	src, err := c.scan(p)
+	var big tooBig
+	// A whole-word match needs x in the text: Contains first is much
+	// faster than the regexp.
+	return errors.As(err, &big) || err == nil && bytes.Contains(src, []byte(x)) && re.Match(src)
+}
+
 func (c *converter) scan(p string) ([]byte, error) {
 	if r, ok := c.scans[p]; ok {
 		return r.b, r.err
 	}
 	var r read
-	r.b, r.err = c.readFile(p)
+	r.b, r.err = c.readMax(p, maxSource)
 	if c.scans == nil {
 		c.scans = map[string]read{}
 	}
@@ -109,12 +134,33 @@ func (c *converter) scan(p string) ([]byte, error) {
 	return r.b, r.err
 }
 
-// charge adds b bytes filled into the task to the run's budget, before
-// they're copied, failing the task once the run is over it.
-func (in *input) charge(b int) bool {
-	if in.spent.charge(0, b) {
-		return true
+// workWhy is why a loop item's check that brings its task's past
+// maxTaskWork goes to review, with its task.
+func workWhy() string {
+	return fmt.Sprintf("its check, with those of the items before it, fills in more than %d bytes of variables, the most the converter checks for one task; write the task once per item, or with shorter values", maxTaskWork)
+}
+
+// spend adds b bytes filled into the task, before they're copied: to the
+// run's budget, or for the check of a loop item, which isn't kept, to
+// its task's work. It's why the task can't take them, or "".
+func (in *input) spend(b int) string {
+	if in.work != nil {
+		if *in.work += b; *in.work > maxTaskWork {
+			return workWhy()
+		}
+		return ""
 	}
-	in.fail(spentWhy())
-	return false
+	if in.spent.charge(0, b) {
+		return ""
+	}
+	return spentWhy()
+}
+
+// charge is spend, failing the task when it can't take b bytes.
+func (in *input) charge(b int) bool {
+	if why := in.spend(b); why != "" {
+		in.fail(why)
+		return false
+	}
+	return true
 }
