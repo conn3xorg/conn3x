@@ -5,6 +5,7 @@ package chef
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"path"
@@ -566,6 +567,33 @@ func (c *conv) yumStep(name string, actions []string, g given) (step, string) {
 	}
 	st.notes = append(st.notes, "Apply this step to Red Hat family hosts only: on Debian and Ubuntu a repository step needs suites, which a dnf repository has none of, so it stops with an error there.")
 	return st, ""
+}
+
+// writes are the files on the host that st, a step for a resource of
+// kind, writes: a file step's path, a cron step's file in /etc/cron.d and
+// a repository step's source and key. A directory or a checkout, which
+// holds files rather than being one, is left out.
+func writes(kind string, st step) []string {
+	var name string
+	for _, a := range st.attrs {
+		switch {
+		case a.k == "name" && (st.block == "cron" || st.block == "repository"):
+			name = a.v.AsString()
+		case (a.k == "path" || a.k == "destination" || a.k == "dest") && (st.block == "file" || st.block == "template" || st.block == "download" || st.block == "link"):
+			return []string{a.v.AsString()}
+		}
+	}
+	switch {
+	case name == "":
+		return nil
+	case st.block == "cron":
+		return []string{schedule.Cron{Name: name}.Path()}
+	case kind == "apt_repository":
+		return slices.Sorted(maps.Keys(repo.Repo{Name: name}.Files(modpkg.Deb)))
+	case kind == "yum_repository":
+		return slices.Sorted(maps.Keys(repo.Repo{Name: name}.Files(modpkg.RPM)))
+	}
+	return nil
 }
 
 // pathBy are the resources whose name stands for a path on the host,

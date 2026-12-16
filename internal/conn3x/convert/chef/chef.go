@@ -189,8 +189,10 @@ type conv struct {
 	seen  map[string]bool
 	used  map[string]int
 	// accounts are the users and groups resources are for, as "user NAME",
-	// and what cron, repository and git steps write, as "git DEST", with
-	// where the first resource for each is.
+	// what cron, repository and git steps write, as "git DEST", and the
+	// files on the host cron and repository steps write, as "path P", and
+	// file, link and download steps, as "file P", with where the first
+	// resource for each is.
 	accounts map[string]string
 	body     *hclwrite.Body
 	heads    []string // TODO(convert) lines on files Chef loads before any recipe
@@ -1333,28 +1335,58 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 		}
 		c.accounts[account] = fmt.Sprintf("%s line %d", rel, s.Line)
 	}
-	if k := claimBy[st.block]; why == "" && k != "" {
-		why = c.claim(st, k, rel, s.Line)
+	if why == "" {
+		why = c.claim(s.Name, st, rel, s.Line)
 	}
 	return st, why
 }
 
-// claim records that st writes what its attribute k names, or says why
-// it can't: a step before it writes the same. Like an account, it's
-// claimed only once the step is written.
-func (c *conv) claim(st step, k, rel string, line int) string {
-	for _, a := range st.attrs {
-		if a.k != k {
-			continue
+// claim records that st, of the resource kind at line, writes what its
+// claimBy attribute names and the files on the host it writes, or says
+// why it can't: a step before it writes the same. Like an account, it's
+// claimed only once the step is written, and only when nothing clashes.
+func (c *conv) claim(kind string, st step, rel string, line int) string {
+	// A claim with no at is only checked, and one that doesn't check is
+	// only recorded.
+	type claim struct {
+		key, at, what string
+		check         bool
+	}
+	var cs []claim
+	if k := claimBy[st.block]; k != "" {
+		for _, a := range st.attrs {
+			if a.k == k {
+				cs = append(cs, claim{st.block + " " + a.v.AsString(), fmt.Sprintf("the resource at %s line %d", rel, line),
+					map[string]string{"cron": "file in /etc/cron.d", "repository": "repository", "git": "checkout"}[st.block], true})
+			}
 		}
-		key := st.block + " " + a.v.AsString()
-		if first, ok := c.accounts[key]; ok {
-			return fmt.Sprintf("writes the same %s as the resource at %s, and two steps for it would each undo what the other sets; make them one resource", map[string]string{"cron": "file in /etc/cron.d", "repository": "repository", "git": "checkout"}[st.block], first)
+	}
+	// A cron or repository step owns its files, deleting them when it
+	// goes, so no other step may write one. Two file, link or download
+	// steps on one path stay: in order, they leave what Chef's resources
+	// do, as Cinc's records of the written cookbook show. Paths are clean
+	// and absolute here, and Linux keeps case.
+	owns := st.block == "cron" || st.block == "repository"
+	for _, p := range writes(kind, st) {
+		at, what := fmt.Sprintf("the %s resource at %s line %d", kind, rel, line), "file, "+quote(p)+","
+		if owns {
+			cs = append(cs, claim{"path " + p, at, what, true}, claim{"file " + p, "", what, true})
+		} else {
+			cs = append(cs, claim{"file " + p, at, what, false}, claim{"path " + p, "", what, true})
 		}
-		if c.accounts == nil {
-			c.accounts = map[string]string{}
+	}
+	for _, x := range cs {
+		if first, ok := c.accounts[x.key]; ok && x.check {
+			return fmt.Sprintf("writes the same %s as %s, and two steps for it would each undo what the other sets; make them one resource", x.what, first)
 		}
-		c.accounts[key] = fmt.Sprintf("%s line %d", rel, line)
+	}
+	if c.accounts == nil {
+		c.accounts = map[string]string{}
+	}
+	for _, x := range cs {
+		if _, ok := c.accounts[x.key]; !ok && x.at != "" {
+			c.accounts[x.key] = x.at
+		}
 	}
 	return ""
 }

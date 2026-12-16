@@ -676,6 +676,63 @@ func TestJobsTwice(t *testing.T) {
 	}
 }
 
+// A cron or repository resource and another resource that write one file
+// on the host leave the later for review: Chef writes both, in order, and
+// the last one's file stays, but a cron or repository step deletes its
+// file when it goes, and the two would each replace the other's on every
+// apply. Two file, link or download steps on one path convert, as they
+// leave what Chef does.
+func TestSameFileTwice(t *testing.T) {
+	const at = " as the %s resource at a/recipes/default.rb line 1, and two steps for it would each undo what the other sets; make them one resource"
+	apt := "apt_repository 'r' do\n  uri 'https://x.example/deb'\n  distribution 'trixie'\n  components ['main']\n  key 'k.asc'\nend\n"
+	yum := "yum_repository 'r' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///k.asc'\nend\ncookbook_file '/k.asc' do\n  source 'k.asc'\nend\n"
+	for _, c := range []struct{ name, recipe, path, first string }{
+		{"cron_d and file", "cron_d 'job' do\n  command 'x'\nend\nfile '/etc/cron.d/job' do\n  content 'x'\nend", "/etc/cron.d/job", "cron_d"},
+		{"file and cron_d", "file '/etc/cron.d/job' do\n  content 'x'\nend\ncron_d 'job' do\n  command 'x'\nend", "/etc/cron.d/job", "file"},
+		{"cron and template", "cron 'job' do\n  command 'x'\nend\ntemplate '/etc/cron.d/job' do\n  source 'plain.txt'\nend", "/etc/cron.d/job", "cron"},
+		{"cron_d and cookbook_file", "cron_d 'job' do\n  command 'x'\nend\ncookbook_file '/etc/cron.d/job' do\n  source 'plain.txt'\nend", "/etc/cron.d/job", "cron_d"},
+		{"cron_d and remote_file", "cron_d 'job' do\n  command 'x'\nend\nremote_file '/etc/cron.d/job' do\n  source 'https://x.example/a'\n  checksum '" + strings.Repeat("a", 64) + "'\nend", "/etc/cron.d/job", "cron_d"},
+		{"link and cron_d", "link '/etc/cron.d/job' do\n  to '/etc/b'\nend\ncron_d 'job' do\n  command 'x'\nend", "/etc/cron.d/job", "link"},
+		{"two files and cron_d", "file '/etc/cron.d/job' do\n  content 'x'\nend\nfile '/etc/cron.d/job' do\n  content 'y'\nend\ncron_d 'job' do\n  command 'x'\nend", "/etc/cron.d/job", "file"},
+		{"apt_repository and file", apt + "file '/etc/apt/sources.list.d/r.sources' do\n  content 'x'\nend", "/etc/apt/sources.list.d/r.sources", "apt_repository"},
+		{"apt_repository and its key", apt + "file '/etc/apt/keyrings/conn3x-r.asc' do\n  content 'x'\nend", "/etc/apt/keyrings/conn3x-r.asc", "apt_repository"},
+		{"yum_repository and file", yum + "file '/etc/yum.repos.d/r.repo' do\n  content 'x'\nend", "/etc/yum.repos.d/r.repo", "yum_repository"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\n", "files/default/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n", "files/default/plain.txt": "x\n", "templates/plain.txt": "x\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "writes the same file, " + c.path + "," + fmt.Sprintf(at, c.first)
+			if len(res.Review) != 1 || res.Review[0].Reason != want {
+				t.Fatalf("review %+v, want %q:\n%s", res.Review, want, res.HCL)
+			}
+		})
+	}
+	// Paths that differ, by case or by a file in a directory, and two file,
+	// link or download steps on one path, both convert.
+	for _, recipe := range []string{
+		"file '/etc/a' do\n  content 'x'\nend\nfile '/etc/A' do\n  content 'y'\nend",
+		"cron_d 'job' do\n  command 'x'\nend\nfile '/etc/cron.d/Job' do\n  content 'x'\nend",
+		"directory '/etc/a'\nfile '/etc/a/b' do\n  content 'x'\nend",
+		"file '/etc/a' do\n  content 'x'\nend\nfile 'b' do\n  path '/etc/a'\n  content 'y'\nend",
+		"file '/etc/a' do\n  content 'x'\nend\ncookbook_file '/etc/a' do\n  source 'plain.txt'\nend",
+		"file '/etc/a' do\n  content 'x'\nend\ntemplate '/etc/a' do\n  source 'plain.txt'\nend",
+		"file '/etc/a' do\n  content 'x'\nend\nremote_file '/etc/a' do\n  source 'https://x.example/a'\n  checksum '" + strings.Repeat("a", 64) + "'\nend",
+		"file '/etc/a' do\n  content 'x'\nend\nlink '/etc/a' do\n  to '/etc/b'\nend",
+		"file '/etc/a' do\n  content 'x'\nend\nfile '/etc/a' do\n  action :delete\nend",
+		"apt_repository 'r' do\n  uri 'https://x.example/deb'\n  distribution 'trixie'\n  components ['main']\n  key 'k.asc'\nend\nfile '/etc/apt/sources.list.d/r.list' do\n  action :delete\nend",
+	} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": recipe + "\n", "files/default/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n", "files/default/plain.txt": "x\n", "templates/plain.txt": "x\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Review) != 0 || res.Converted != 2 {
+			t.Errorf("%s: converted %d, review %+v", recipe, res.Converted, res.Review)
+		}
+	}
+}
+
 // No cron command, and no login or token in a repository or git URL,
 // shows in a reason, a note, a comment in the circuit or what convert chef
 // writes to standard error. A command or URL that converts is only ever
