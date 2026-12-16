@@ -44,10 +44,10 @@ var maxResources, maxBytes = 10000, 16 << 20
 // the first node of each run list of a chef-repo, whose steps are made:
 // how many, and the bytes they hold once their attribute reads are
 // settled, with the text "#{}" builds, each cookbook_file and template
-// source read, and a template's source again for each resource that
-// renders it, counted too. maxFleet and maxFleetBytes bound the same for
-// the runs of the other nodes, which are compiled to be compared with
-// the first and dropped. Variables for the tests.
+// source read, and a template's source again for each distinct render of
+// it, by its variables, counted too. maxFleet and maxFleetBytes bound
+// the same for the runs of the other nodes, which are compiled to be
+// compared with the first and dropped. Variables for the tests.
 var (
 	maxHeld, maxHeldBytes   = 250000, 64 << 20
 	maxFleet, maxFleetBytes = 20000000, 256 << 20
@@ -208,6 +208,7 @@ type conv struct {
 	tmpls     map[string]string    // the .tftpl files written, by path
 	srcs      map[string]source    // what bookFile found, by where it looked
 	charged   map[string]bool      // the srcs charged to the run in this pass
+	renders   map[string]*rendered // the template renders charged in this pass, by source and variables
 	metas     map[string]ruby.File // each cookbook's metadata.rb, by directory
 	// For a node of a chef-repo: base are the levels its roles,
 	// environment and normal attributes set before any cookbook, auto its
@@ -221,7 +222,8 @@ type conv struct {
 	autoUsed bool
 	peers    []*conv
 	vary     map[string][2]string
-	bags     *book // the chef-repo, whose data_bags/ data_bag_item reads
+	bags     *book                 // the chef-repo, whose data_bags/ data_bag_item reads
+	bagItems map[[2]string]bagItem // each item it read, by bag and item
 	// iter is the item of the loop being walked, whose variable reads it.
 	iter *ruby.Value
 	// spent is what the loops of the run, shared by the nodes of a
@@ -402,7 +404,7 @@ func (c *conv) compile(roots []*book, recipes []string) error {
 		}
 		c.spent.n, c.spent.b = c.spent.n-c.made.n, c.spent.b-c.made.b
 		c.held.n, c.held.b = c.held.n-c.holds.n, c.held.b-c.holds.b
-		c.seen, c.items, c.whole, c.made, c.holds, c.full, c.charged = map[string]bool{}, nil, nil, budget{}, budget{}, false, nil
+		c.seen, c.items, c.whole, c.made, c.holds, c.full, c.charged, c.renders = map[string]bool{}, nil, nil, budget{}, budget{}, false, nil, nil
 		// Another node's run may have spent it all already, and then this
 		// one reads no file.
 		c.hold(0, 0)
@@ -791,7 +793,7 @@ func does(s ruby.Stmt) string {
 // that matched would leave the rest, such as a crypt hash's salt and
 // digest, and cut short.
 func quote(s string) string {
-	if convert.SecretValue.MatchString(s) {
+	if convert.LooksSecret(s) {
 		return "…"
 	}
 	if utf8.RuneCountInString(s) > 64 {
@@ -1262,7 +1264,7 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 		return step{}, "has an empty name"
 	}
 	// The title labels the step, so it mustn't hold a secret either.
-	if convert.SecretValue.MatchString(name) || convert.SecretValue.MatchString(s.Args[0].Str) {
+	if convert.LooksSecret(name) || convert.LooksSecret(s.Args[0].Str) {
 		return step{}, "has a name that looks like it holds a secret, such as a password in a URL; move the secret out of it"
 	}
 	account := ""

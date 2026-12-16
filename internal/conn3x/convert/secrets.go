@@ -98,6 +98,35 @@ var SecretValue = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
 	`|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|\bglpat-[A-Za-z0-9_-]{20,}` +
 	`|(?i:\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*)`)
 
+// secretHints are text one of SecretValue's forms always holds, one for
+// each, so text with none of them, or of "bearer" in any case, can't
+// match it, and is passed over at the speed of a search for each.
+var secretHints = []string{"-----BEGIN ", "://", "$", "AKIA", "ASIA", "ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_",
+	"xox", "sk-", "glpat-"}
+
+// LooksSecret is SecretValue.MatchString(s), its regexp skipped where s
+// holds none of the text a match needs, as most large values don't.
+func LooksSecret(s string) bool {
+	for _, h := range secretHints {
+		if strings.Contains(s, h) {
+			return SecretValue.MatchString(s)
+		}
+	}
+	// Bearer's letters fold to no other runes, so ASCII's cases are all.
+	for _, b := range []byte("bB") {
+		for t := s; ; {
+			i := strings.IndexByte(t, b)
+			if i < 0 {
+				break
+			}
+			if t = t[i+1:]; len(t) >= 5 && strings.EqualFold(t[:5], "earer") {
+				return SecretValue.MatchString(s)
+			}
+		}
+	}
+	return false
+}
+
 // WithoutSecrets copies v with every mapping key that looks like a secret,
 // or holds text that does, left out, and lists their paths in left, keys
 // joined by sep, as Salt's a:b or Hiera's a.b. ok is
@@ -134,7 +163,7 @@ func WithoutSecrets(v any, path, sep string, left *[]string) (out any, ok bool) 
 		}
 		return l, true
 	case string:
-		return x, !SecretValue.MatchString(x)
+		return x, !LooksSecret(x)
 	}
 	return v, true
 }

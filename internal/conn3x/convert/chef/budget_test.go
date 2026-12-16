@@ -122,7 +122,7 @@ func lowHeld(t *testing.T) {
 // TestHeldBudget bounds what the resources of a run hold, loops or not:
 // how many, the bytes of the values they read, the text "#{}" builds,
 // each source read under each name, and each template's source again
-// for each resource that renders it.
+// for each distinct render of it, by its variables.
 func TestHeldBudget(t *testing.T) {
 	lowHeld(t)
 	big := map[string]string{"attributes/default.rb": "default['big'] = '" + strings.Repeat("x", 100) + "'\n"}
@@ -150,7 +150,9 @@ func TestHeldBudget(t *testing.T) {
 		// Built in an attribute no resource holds.
 		{"text", big, "node.default['k'] = \"#{node['big']}#{node['big']}#{node['big']}#{node['big']}\"\npackage 'a'\n", false},
 		{"one template", tmpl, "template '/t' do\n  source 't.erb'\nend\n", true},
-		{"templates", tmpl, "template '/t' do\n  source 't.erb'\nend\ntemplate '/u' do\n  source 't.erb'\nend\n", false},
+		// One render, shared, though on other lines.
+		{"one render", tmpl, "template '/t' do\n  source 't.erb'\n  variables(a: 1)\nend\ntemplate '/u' do\n  source 't.erb'\n  variables(a: 1)\nend\n", true},
+		{"two renders", tmpl, "template '/t' do\n  source 't.erb'\n  variables(a: 1)\nend\ntemplate '/u' do\n  source 't.erb'\n  variables(a: 2)\nend\n", false},
 		{"one source", src, cf("a.txt", "a.txt"), true},
 		{"two sources", src, cf("a.txt", "b.txt"), false},
 	} {

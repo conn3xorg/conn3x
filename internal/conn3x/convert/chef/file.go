@@ -149,7 +149,7 @@ func fileContent(st *step, g given) string {
 	case sensitive:
 		st.attrs = append(st.attrs, attr{k: "content_wo", v: cty.StringVal(v.Str)})
 		st.notes = append(st.notes, "Chef keeps this content out of its logs, as it's sensitive. The step takes it in content_wo, so it stays out of the plan and state, but it's still written here: move it into an ephemeral variable.")
-	case convert.SecretValue.MatchString(v.Str):
+	case convert.LooksSecret(v.Str):
 		return "has content that looks like it holds a secret, such as a private key, and isn't marked sensitive; move the secret out of the recipe"
 	default:
 		st.attrs = append(st.attrs, attr{k: "content", v: cty.StringVal(v.Str)})
@@ -264,7 +264,7 @@ func (c *conv) findFile(cb, dir, what, src string) (out, data, why string) {
 		return "", "", fmt.Sprintf("has the %s %s, which isn't UTF-8 text, the only kind %s reads", what, where, map[string]string{"files": "file()", "templates": "templatefile"}[dir])
 	case !norm.NFC.IsNormalString(data):
 		return "", "", fmt.Sprintf("has the %s %s, with %s", what, where, notNFC)
-	case convert.SecretValue.MatchString(data):
+	case convert.LooksSecret(data):
 		return "", "", fmt.Sprintf("has the %s %s, which looks like it holds a secret, such as a private key; a step would copy it into the circuit, its plan and state", what, where)
 	}
 	return dir + "/" + cb + "/" + found[0], data, ""
@@ -340,7 +340,7 @@ func remoteFile(st *step, g given) string {
 		switch v := h.Items[i]; {
 		case !plain(k) || !plain(v):
 			return fmt.Sprintf("gives headers something other than a hash of text at line %d", line)
-		case credentialName.MatchString(k.Str) || convert.Secretish(k.Str) || convert.SecretValue.MatchString(v.Str):
+		case credentialName.MatchString(k.Str) || convert.Secretish(k.Str) || convert.LooksSecret(v.Str):
 			return fmt.Sprintf("sends a header that looks like a credential at line %d; set it in the step's headers_wo, from an ephemeral variable", line)
 		default:
 			m[k.Str] = cty.StringVal(v.Str)
@@ -394,7 +394,7 @@ func parseURL(raw string) (*url.URL, bool, error) {
 	}
 	rest = strings.NewReplacer("?", "/", "#", "/", `\`, "/").Replace(strings.TrimLeft(rest, `/\`))
 	authority, _, _ := strings.Cut(rest, "/")
-	return u, convert.SecretValue.MatchString(raw) || strings.Contains(authority, "@") || err == nil && u.User != nil, err
+	return u, convert.LooksSecret(raw) || strings.Contains(authority, "@") || err == nil && u.User != nil, err
 }
 
 // secretQuery says whether a URL's query or fragment names a secret: a

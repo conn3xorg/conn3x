@@ -42,7 +42,10 @@ func (c *conv) templateFile(st *step, cb, title string, g given) string {
 		src = v.Str
 	}
 	t := &erbTmpl{c: c, vars: map[string]ruby.Value{}, pass: map[string]cty.Value{}}
+	var vk, lk strings.Builder
 	if v, line, ok := g.take("variables"); ok {
+		valueKey(&vk, v, false)
+		valueKey(&lk, v, true)
 		if v.Kind != ruby.Hash {
 			return fmt.Sprintf("gives variables something other than a hash at line %d", line)
 		}
@@ -61,17 +64,39 @@ func (c *conv) templateFile(st *step, cb, title string, g given) string {
 	if why != "" {
 		return why
 	}
-	nodes, why := erb.Parse("templates/"+strings.TrimPrefix(out, "templates/"+cb+"/"), data, erb.Handler{Print: t.Print, Test: t.Test, Each: t.Each, EndEach: t.EndEach})
-	if why != "" {
-		return "has a source that " + why
+	// Node reads in the tags read the run's final attributes, so the same
+	// source and variables render the same in a pass: once, as charged.
+	// A reason can name a line of the variables, so one is kept by them.
+	key, failed := renderKey(c.books[cb].dir, src, vk.String()), renderKey(c.books[cb].dir, src, lk.String())+"\x00!"
+	if r := c.renders[failed]; r != nil {
+		return r.text
+	}
+	r := c.renders[key]
+	if r == nil {
+		nodes, why := erb.Parse("templates/"+strings.TrimPrefix(out, "templates/"+cb+"/"), data, erb.Handler{Print: t.Print, Test: t.Test, Each: t.Each, EndEach: t.EndEach})
+		if why != "" {
+			if c.renders == nil {
+				c.renders = map[string]*rendered{}
+			}
+			c.renders[failed] = &rendered{text: "has a source that " + why}
+			return "has a source that " + why
+		}
+		tftpl := jinja.Write(nodes)
+		r = &rendered{tftpl: tftpl, text: string(tftpl)}
+		if len(t.pass) > 0 {
+			r.vars = cty.ObjectVal(t.pass)
+		}
+		if c.renders == nil {
+			c.renders = map[string]*rendered{}
+		}
+		c.renders[key] = r
 	}
 	out = strings.TrimSuffix(out, ".erb")
-	tftpl := jinja.Write(nodes)
 	// The same source with other variables can take other branches.
 	name := out + ".tftpl"
 	for i := 2; ; i++ {
 		// An empty .tftpl is one too.
-		if have, ok := c.tmpls[name]; !ok || have == string(tftpl) {
+		if have, ok := c.tmpls[name]; !ok || have == r.text {
 			break
 		}
 		name = fmt.Sprintf("%s_%d.tftpl", out, i)
@@ -79,11 +104,11 @@ func (c *conv) templateFile(st *step, cb, title string, g given) string {
 	if c.tmpls == nil {
 		c.tmpls = map[string]string{}
 	}
-	c.tmpls[name] = string(tftpl)
-	st.files = map[string][]byte{name: tftpl}
+	c.tmpls[name] = r.text
+	st.files = map[string][]byte{name: r.tftpl}
 	st.attrs = append(st.attrs, attr{k: "source", raw: `"${path.module}/` + quoted(name) + `"`})
-	if len(t.pass) > 0 {
-		st.attrs = append(st.attrs, attr{k: "vars", v: cty.ObjectVal(t.pass)})
+	if r.vars != cty.NilVal {
+		st.attrs = append(st.attrs, attr{k: "vars", v: r.vars})
 	}
 	if v, line, ok := g.take("sensitive"); ok {
 		if v.Kind != ruby.Bool {
@@ -99,8 +124,9 @@ func (c *conv) templateFile(st *step, cb, title string, g given) string {
 
 // readSource reads the source of s, a cookbook_file or template in the
 // recipe rel, as its step will, which charges the run for it, and is the
-// size of a template's, which each resource that renders it is charged
-// for too. Another node's run, whose steps are never made, reads none.
+// size of a template's, which each distinct render of it, by its
+// variables, is charged for too. Another node's run, whose steps are
+// never made, reads none.
 func (c *conv) readSource(rel string, s ruby.Stmt) int {
 	dir, src := map[string]string{"cookbook_file": "files", "template": "templates"}[s.Name], ""
 	if dir == "" || c.peer || len(s.Args) != 1 || !plain(s.Args[0]) {
@@ -109,13 +135,61 @@ func (c *conv) readSource(rel string, s ruby.Stmt) int {
 	if src = path.Base(s.Args[0].Str); dir == "templates" {
 		src += ".erb"
 	}
+	var vk strings.Builder
 	for _, p := range s.Body {
 		if p.Name == "source" && len(p.Args) == 1 && plain(p.Args[0]) {
 			src = p.Args[0].Str
 		}
+		if p.Name == "variables" {
+			for _, a := range p.Args {
+				valueKey(&vk, a, false)
+			}
+		}
 	}
-	_, data, _, _ := c.bookFile(strings.SplitN(rel, "/", 2)[0], dir, "source", src)
+	cb := strings.SplitN(rel, "/", 2)[0]
+	_, data, _, _ := c.bookFile(cb, dir, "source", src)
+	if dir == "files" {
+		return len(data)
+	}
+	// Marked charged with no render yet; templateFile renders it once.
+	key := renderKey(c.books[cb].dir, src, vk.String())
+	if _, ok := c.renders[key]; ok {
+		return 0
+	}
+	if c.renders == nil {
+		c.renders = map[string]*rendered{}
+	}
+	c.renders[key] = nil
 	return len(data)
+}
+
+// rendered is a template's source rendered with one set of variables:
+// the .tftpl, as bytes and text, and what the step passes it, if any,
+// or, kept by the lines of the variables too, why it can't render, in
+// text. Shared by every step that renders the same, and never changed.
+type rendered struct {
+	tftpl []byte
+	text  string
+	vars  cty.Value
+}
+
+func renderKey(dir, src, vars string) string { return dir + "\x00" + src + "\x00" + vars }
+
+// valueKey writes v to b, with its lines, or without them, which name
+// it in a reason only, so values that read the same write the same.
+func valueKey(b *strings.Builder, v ruby.Value, lines bool) {
+	fmt.Fprintf(b, "(%d %q %q %d %t %t", v.Kind, v.Str, v.Raw, v.Int, v.Bool, v.Dig)
+	if lines {
+		fmt.Fprintf(b, " %d", v.Line)
+	}
+	for _, l := range [][]ruby.Value{v.Items, v.Keys, v.Path, v.Parts} {
+		b.WriteString(" [")
+		for _, x := range l {
+			valueKey(b, x, lines)
+		}
+		b.WriteString("]")
+	}
+	b.WriteString(")")
 }
 
 var (

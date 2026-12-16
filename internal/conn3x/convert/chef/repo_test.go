@@ -5,6 +5,7 @@ package chef
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -593,6 +594,21 @@ func TestBagPlainValues(t *testing.T) {
 				t.Errorf("want content %q in\n%s", tc.want, res.HCL)
 			}
 		})
+	}
+}
+
+// An item is read once a conversion, and each read gets a copy of it, so
+// an attribute set from one and then changed leaves the item as it is.
+func TestBagReadCopies(t *testing.T) {
+	read := "file '/%s' do\n  content data_bag_item('b', 'i')['h']['k']\nend\n"
+	dir, _ := chefRepoOf(t, fmt.Sprintf(read, "a")+"node.default['s']['h'] = data_bag_item('b', 'i')['h']\nnode.default['s']['h']['k'] = 'changed'\n"+
+		fmt.Sprintf(read, "b")+"file '/c' do\n  content node['s']['h']['k']\nend\n", map[string]string{"data_bags/b/i.json": `{"h": {"k": "v"}}`}, nil)
+	res, err := ConvertRepo(dir, "recipe[s]", "", "", nil)
+	if err != nil || len(res.Review) > 0 {
+		t.Fatalf("%v, review %+v", err, res.Review)
+	}
+	if got := strings.Count(string(res.HCL), `content = "v"`); got != 2 || !strings.Contains(string(res.HCL), `content = "changed"`) {
+		t.Errorf("want two reads of v and one of changed in\n%s", res.HCL)
 	}
 }
 

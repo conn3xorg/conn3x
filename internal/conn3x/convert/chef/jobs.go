@@ -185,7 +185,7 @@ func cronStep(kind, name string, actions []string, g given) (step, string) {
 		return step{}, fmt.Sprintf("gives command no command at line %d", line)
 	case strings.Contains(v.Str, "%"):
 		return step{}, fmt.Sprintf("has a %% in its command at line %d, which Chef writes as it is, as Cinc did, so cron reads it as a line break, and a cron step escapes it", line)
-	case convert.SecretValue.MatchString(v.Str) || credentialCommand(v.Str):
+	case convert.LooksSecret(v.Str) || credentialCommand(v.Str):
 		return step{}, fmt.Sprintf("has a command at line %d that looks like it holds a password or token, such as mysql's -p, --password, a user:password login, a variable named like a secret or a token in a URL. A cron step's command is in plans and state; have the command read the secret from a file on the host", line)
 	}
 	user := "root"
@@ -676,7 +676,7 @@ func gitStep(dest string, actions []string, g given) (step, string) {
 	}
 	switch {
 	// An ssh URL's user, such as git@, is no secret; a password is.
-	case web && login, !web && (convert.SecretValue.MatchString(gr.Repo) || pass):
+	case web && login, !web && (convert.LooksSecret(gr.Repo) || pass):
 		return step{}, "has a login in its repository URL, and a git step's repo is in plans and state; use an ssh key or a git credential helper on the host"
 	case urlSecret(gr.Repo):
 		return step{}, "has a secret in its repository URL's query or fragment, such as a token, and a git step's repo is in plans and state; use an ssh key or a git credential helper on the host"

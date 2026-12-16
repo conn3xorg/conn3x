@@ -171,7 +171,7 @@ func userStep(name string, actions []string, g given) (step, string) {
 			return step{}, fmt.Sprintf("gives comment a colon or a control character, such as a line break, at line %d, which a user step would write into /etc/passwd, where they split or break its fields", line)
 		case !norm.NFC.IsNormalString(v.Str):
 			return step{}, fmt.Sprintf("gives comment text at line %d with %s", line, notNFC)
-		case convert.SecretValue.MatchString(v.Str):
+		case convert.LooksSecret(v.Str):
 			return step{}, fmt.Sprintf("gives comment text at line %d that looks like it holds a secret, and a user step's comment is in plans and state", line)
 		}
 		st.attrs = append(st.attrs, attr{k: "comment", v: cty.StringVal(v.Str)})

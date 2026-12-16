@@ -196,6 +196,14 @@ func (c *conv) block(kind, label string, t *res, h *handler, before string) {
 // one for review when it can't tell which resource a notification is for.
 func (c *conv) notifs(rs []*res) []notif {
 	var out []notif
+	// Every resource of the run, by type and name, for notifOf to find.
+	named := map[[2]string][]int{}
+	for j, o := range rs {
+		if len(o.s.Args) == 1 && plain(o.s.Args[0]) {
+			k := [2]string{o.s.Name, o.s.Args[0].Str}
+			named[k] = append(named[k], j)
+		}
+	}
 	for i, r := range rs {
 		if r.why != "" {
 			continue
@@ -205,7 +213,7 @@ func (c *conv) notifs(rs []*res) []notif {
 			if p.Name != "notifies" && p.Name != "subscribes" {
 				continue
 			}
-			n, why := notifOf(rs, i, k, p)
+			n, why := notifOf(named, i, k, p)
 			if why != "" {
 				r.why = why
 				break
@@ -219,11 +227,12 @@ func (c *conv) notifs(rs []*res) []notif {
 	return out
 }
 
-// notifOf reads p, the k-th statement in the block of rs[i], finding the
-// resource it names as Chef does, by type and name exactly. A name Chef
-// could read another way, or one that's in the run more than once, is
-// one the converter doesn't guess at.
-func notifOf(rs []*res, i, k int, p ruby.Stmt) (notif, string) {
+// notifOf reads p, the k-th statement in the block of resource i,
+// finding the resource it names as Chef does, by type and name exactly,
+// in named, the run's resources by both. A name Chef could read another
+// way, or one that's in the run more than once, is one the converter
+// doesn't guess at.
+func notifOf(named map[[2]string][]int, i, k int, p ruby.Stmt) (notif, string) {
 	at := fmt.Sprintf("has %s at line %d", p.Name, p.Line)
 	a := p.Args
 	if len(a) < 2 || len(a) > 3 || a[0].Kind != ruby.Symbol || !plain(a[1]) || len(a) == 3 && a[2].Kind != ruby.Symbol {
@@ -249,12 +258,7 @@ func notifOf(rs []*res, i, k int, p ruby.Stmt) (notif, string) {
 	case strings.ContainsAny(name, ",[]") || strings.TrimSpace(name) != name:
 		return n, at + " naming a resource with a comma, a bracket or a space at an end of its name, which Chef can read as another name or more than one resource"
 	}
-	var found []int
-	for j, o := range rs {
-		if o.s.Name == typ && len(o.s.Args) == 1 && plain(o.s.Args[0]) && o.s.Args[0].Str == name {
-			found = append(found, j)
-		}
-	}
+	found := named[[2]string{typ, name}]
 	switch {
 	case len(found) == 0:
 		return n, at + " naming a resource that isn't in the run as the converter read it"
@@ -373,8 +377,12 @@ func (c *conv) handlers(rs []*res, ns []notif) []*handler {
 	// sort's, not slices', to keep generic code for notif out of the binary.
 	sort.SliceStable(ns, func(i, j int) bool { return ns[i].pos() < ns[j].pos() })
 	var hs []*handler
+	// Each resource's notifications, in ns's order, so a step's handlers
+	// are found without walking every notification of the run.
+	from := map[int][]notif{}
 	for _, n := range ns {
-		if h := n.h; !slices.Contains(hs, h) {
+		from[n.from] = append(from[n.from], n)
+		if h := n.h; h.order == 0 {
 			hs = append(hs, h)
 			t := rs[h.to]
 			t.handled = true
@@ -403,17 +411,22 @@ func (c *conv) handlers(rs []*res, ns []notif) []*handler {
 		// it notifies :immediately.
 		var now []int
 		var names []string
-		for _, h := range hs {
-			notifies, immediately := false, false
-			for _, n := range ns {
-				if n.from == i && n.h == h {
-					notifies, immediately = true, immediately || n.now
+		var mine []*handler
+		for _, n := range from[i] {
+			if !slices.Contains(mine, n.h) {
+				mine = append(mine, n.h)
+			}
+		}
+		sort.Slice(mine, func(a, b int) bool { return mine[a].order < mine[b].order })
+		for _, h := range mine {
+			immediately := false
+			for _, n := range from[i] {
+				if n.h == h {
+					immediately = immediately || n.now
 					pending.Add(n.key())
 				}
 			}
-			if notifies {
-				r.notify = append(r.notify, "handler."+h.label)
-			}
+			r.notify = append(r.notify, "handler."+h.label)
 			if immediately {
 				now, names = append(now, h.order*2+1), append(names, "handler."+h.label)
 			}
@@ -424,8 +437,8 @@ func (c *conv) handlers(rs []*res, ns []notif) []*handler {
 		// Chef runs them in the order the block gives them, and a flush in
 		// the order written.
 		var declared []string
-		for _, n := range ns {
-			if s := "handler." + n.h.label; n.from == i && n.now && !slices.Contains(declared, s) {
+		for _, n := range from[i] {
+			if s := "handler." + n.h.label; n.now && !slices.Contains(declared, s) {
 				declared = append(declared, s)
 			}
 		}

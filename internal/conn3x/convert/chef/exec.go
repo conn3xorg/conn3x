@@ -65,7 +65,7 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 	switch {
 	case title == "":
 		return step{}, "has an empty name"
-	case convert.SecretValue.MatchString(title):
+	case convert.LooksSecret(title):
 		return step{}, "has a name that looks like it holds a secret, such as a password in a URL; move the secret out of it"
 	}
 	cmd := title
@@ -91,7 +91,7 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 		return step{}, "has an empty command"
 	case strings.ContainsRune(cmd, 0):
 		return step{}, "has a NUL byte in its command, which a command step can't pass to sh"
-	case convert.SecretValue.MatchString(cmd):
+	case convert.LooksSecret(cmd):
 		return step{}, "has a command that looks like it holds a secret, such as a password in a URL or an API token" + wo
 	}
 	if kind == "bash" {
@@ -215,7 +215,7 @@ func guardTerm(gd ruby.Stmt, inherit, bash bool, cwd string, env map[string]stri
 		return "", fmt.Sprintf("has an empty %s command at line %d", k, gd.Line)
 	case strings.ContainsRune(text, 0):
 		return "", fmt.Sprintf("has a NUL byte in its %s at line %d, which a command step can't pass to sh", k, gd.Line)
-	case convert.SecretValue.MatchString(text) || credentialCommand(text):
+	case convert.LooksSecret(text) || credentialCommand(text):
 		return "", fmt.Sprintf("has %s at line %d that looks like it holds a secret; a command step's guards are in plans and state, and stdin_wo never reaches them, so keep the secret out of them", an(k), gd.Line)
 	}
 	gcwd, genv := "/", map[string]string(nil)
@@ -305,7 +305,7 @@ func cleanPath(v ruby.Value, prop string, line int) (string, string) {
 		return "", fmt.Sprintf("gives %s a path with a NUL byte at line %d", prop, line)
 	case !plain(v) || v.Str == "" || strings.Contains(v.Str, `\`) || !path.IsAbs(v.Str) || path.Clean(v.Str) != v.Str:
 		return "", fmt.Sprintf("gives %s something other than an absolute, clean path at line %d", prop, line)
-	case convert.SecretValue.MatchString(v.Str):
+	case convert.LooksSecret(v.Str):
 		return "", fmt.Sprintf("gives %s a path at line %d that looks like it holds a secret, which a command step would put in plans and state", prop, line)
 	}
 	return v.Str, ""
@@ -332,7 +332,7 @@ func envOf(g given, key, what string) (map[string]string, string) {
 			return nil, fmt.Sprintf("%s at line %d with a NUL byte in %s, which a command step can't pass", what, line, quote(k.Str))
 		case convert.Secretish(k.Str):
 			return nil, fmt.Sprintf("%s at line %d with %s, a name that looks like a secret's%s", what, line, quote(k.Str), wo)
-		case convert.SecretValue.MatchString(val.Str):
+		case convert.LooksSecret(val.Str):
 			return nil, fmt.Sprintf("%s at line %d with %s set to a value that looks like a secret%s", what, line, quote(k.Str), wo)
 		}
 		env[k.Str] = val.Str

@@ -504,7 +504,7 @@ func (c *conv) subst(v ruby.Value) (ruby.Value, string) {
 	switch {
 	case v.Kind == ruby.NodeRead || v.Kind == ruby.DataBag || v.Kind == ruby.Local || v.Kind == ruby.String && v.Parts != nil:
 		x, why := c.value(v)
-		if s, ok := x.(string); why == "" && ok && convert.SecretValue.MatchString(s) {
+		if s, ok := x.(string); why == "" && ok && convert.LooksSecret(s) {
 			why = fmt.Sprintf("puts an attribute in text at line %d that then looks like it holds a secret; the converter writes none in the circuit", v.Line)
 		}
 		return toRuby(x, v.Line), why

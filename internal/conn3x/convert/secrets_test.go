@@ -4,6 +4,7 @@
 package convert
 
 import (
+	"math/rand/v2"
 	"strings"
 	"testing"
 )
@@ -57,8 +58,26 @@ func TestSecretish(t *testing.T) {
 		"Bearer of bad news":                                             false,
 		"the bearer token goes here":                                     false,
 	} {
-		if SecretValue.MatchString(v) != want {
+		if SecretValue.MatchString(v) != want || LooksSecret(v) != want {
 			t.Errorf("%q: %v", v, !want)
+		}
+	}
+}
+
+// LooksSecret gives what SecretValue does, on text built at random from
+// the pieces of its forms, near misses and runes that fold.
+func TestLooksSecret(t *testing.T) {
+	parts := []string{"-----BEGIN ", "RSA ", "PRIVATE KEY", "-----BEGIN PRIVATE", "https", "://", "u", ":", "pw", "@", "/", "$", "6", "2b",
+		"argon2id", "AKIA", "ASIA", "IOSFODNN7EXAMPL", "ghp_", "gho", "_", "github_pat_", "xoxb-", "xox", "sk-", "sk", "glpat-",
+		"Bearer", "bEaReR", "bearer", "BEARER", "earer", " ", "\t", "\n", "=", "abcdefghij", "0123456789", "K", "\u212a", "ſ", "é", "\xff", "."}
+	r := rand.New(rand.NewPCG(1, 2))
+	for range 200000 {
+		var b strings.Builder
+		for range r.IntN(12) {
+			b.WriteString(parts[r.IntN(len(parts))])
+		}
+		if s := b.String(); LooksSecret(s) != SecretValue.MatchString(s) {
+			t.Fatalf("%q: LooksSecret %v", s, LooksSecret(s))
 		}
 	}
 }
