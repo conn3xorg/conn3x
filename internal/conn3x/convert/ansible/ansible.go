@@ -218,7 +218,7 @@ func (c *converter) run(plays *yaml.Node) Result {
 		}
 		p := mapping(at.node)
 		hosts := scalar(p["hosts"])
-		name := convert.Slug(firstNonEmpty(scalar(p["name"]), hosts, fmt.Sprintf("play_%d", i+1)))
+		name := convert.Slug(firstNonEmpty(hideName(scalar(p["name"])), hosts, fmt.Sprintf("play_%d", i+1)))
 		name = convert.Unique(name, used)
 		circuits = append(circuits, c.play(name, hosts, p, at.node, used)...)
 	}

@@ -1253,11 +1253,15 @@ func TestLineAndCommandSecret(t *testing.T) {
 	}
 }
 
-// A task or handler name that looks like it holds a secret is left out of
+// A play, task or handler name that looks like it holds a secret is left out of
 // reasons, notes, comments and step labels.
 func TestSecretTaskName(t *testing.T) {
 	const tok = "ghp_Zq8xK2mN4pR7tV1wY3bC6dF9gH0jL5sA2eU8"
-	res := convertString(t, `- hosts: all
+	res := convertString(t, `- name: deploy token=`+tok+`
+  hosts: all
+  become_flags: -H
+  tasks: []
+- hosts: all
   tasks:
     - name: set token=`+tok+`
       lineinfile: {path: /etc/a, line: "x=1"}
@@ -1278,7 +1282,7 @@ func TestSecretTaskName(t *testing.T) {
 	if strings.Contains(all, "zq8xk2mn4pr7") {
 		t.Errorf("the token is shown:\n%s", all)
 	}
-	if res.Converted != 2 || len(res.Review) != 2 || res.Review[0].Task != "…" || res.Review[1].Task != "…" {
+	if res.Converted != 2 || len(res.Review) != 3 || res.Review[0].Task != "play unnamed" || res.Review[1].Task != "…" || res.Review[2].Task != "…" {
 		t.Errorf("converted %d, review %+v\n%s", res.Converted, res.Review, res.HCL)
 	}
 }
