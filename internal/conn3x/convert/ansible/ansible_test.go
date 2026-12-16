@@ -1286,3 +1286,108 @@ func TestSecretTaskName(t *testing.T) {
 		t.Errorf("converted %d, review %+v\n%s", res.Converted, res.Review, res.HCL)
 	}
 }
+
+// shown is everything a conversion prints: the report, the HCL and any
+// file it writes.
+func shown(res Result) string {
+	var out strings.Builder
+	convert.Report(res.Result, &out, true)
+	out.Write(res.HCL)
+	for p, b := range res.Files {
+		fmt.Fprintf(&out, "%s\n%s", p, b)
+	}
+	return out.String()
+}
+
+// A notify of a handler whose name looks like it holds a secret names it
+// masked, in the notify reason and in a role call's shadowing reason.
+func TestSecretNotifyName(t *testing.T) {
+	const tok = "ghp_Zq8xK2mN4pR7tV1wY3bC6dF9gH0jL5sA2eU8"
+	res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: x}\n      notify: restart token="+tok+"\n")
+	if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, `notifies "…"`) || strings.Contains(shown(res), "Zq8x") {
+		t.Errorf("review %+v\n%s", res.Review, shown(res))
+	}
+	dir := writeRole(t, map[string]string{
+		"roles/r/tasks/main.yml":    "- copy: {dest: /tmp/t, content: x}\n  notify: restart token=" + tok + "\n",
+		"roles/r/handlers/main.yml": "- name: restart token=" + tok + "\n  command: echo role\n",
+		"p.yml":                     "- hosts: all\n  roles: [r]\n  handlers:\n    - name: restart token=" + tok + "\n      command: echo play\n",
+	})
+	res, err := ConvertWith(filepath.Join(dir, "p.yml"), Options{Roles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) == 0 || !strings.Contains(res.Review[0].Reason, `whose tasks notify "…"`) || strings.Contains(strings.ToLower(shown(res)), "zq8x") {
+		t.Errorf("review %+v\n%s", res.Review, shown(res))
+	}
+}
+
+// A lineinfile line is checked once its variables are filled in, from play
+// vars, a loop's items or the role's vars/main.yml.
+func TestSecretLineRendered(t *testing.T) {
+	for _, play := range []string{
+		"- hosts: all\n  vars: {pw: password=hunter2xyz}\n  tasks:\n    - lineinfile: {path: /etc/a, line: \"{{ pw }}\"}\n",
+		"- hosts: all\n  tasks:\n    - lineinfile: {path: /etc/a, line: \"{{ item }}\"}\n      loop: [password=hunter2xyz]\n",
+	} {
+		res := convertString(t, play)
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, looksSecret) || strings.Contains(string(res.HCL), "hunter2xyz\"") || strings.Contains(res.Review[0].Reason, "hunter2") {
+			t.Errorf("review %+v\n%s", res.Review, res.HCL)
+		}
+	}
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"tasks/main.yml": "- lineinfile: {path: /etc/a, line: \"{{ pw }}\"}\n",
+		"vars/main.yml":  "pw: password=hunter2xyz\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, looksSecret) {
+		t.Errorf("review %+v\n%s", res.Review, shown(res))
+	}
+}
+
+// A loop item whose command looks like it holds a secret isn't quoted in
+// the reason: the item can be the secret itself.
+func TestSecretLoopItem(t *testing.T) {
+	res := convertString(t, "- hosts: all\n  tasks:\n    - command: {cmd: \"mysql --password={{ item }} -e x\", creates: /x}\n      loop: [hunter2xyz]\n")
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, looksSecret) || strings.Contains(res.Review[0].Reason, "hunter2") {
+		t.Errorf("review %+v", res.Review)
+	}
+}
+
+// A role variable in a command is a reference, not a secret: it converts.
+func TestRoleVariablePasswordConverts(t *testing.T) {
+	for _, task := range []string{
+		"- command: {cmd: \"mysql --password={{ db_password }} -e x\", creates: /x}\n",
+		"- lineinfile: {path: /etc/a, line: \"password={{ db_password }}\"}\n",
+		"- copy: {dest: /etc/a, content: \"password={{ db_password }}\\n\"}\n",
+	} {
+		res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": task, "defaults/main.yml": "db_password: \"\"\n"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Converted != 1 || len(res.Review) != 0 {
+			t.Errorf("%s: converted %d, review %+v", task, res.Converted, res.Review)
+		}
+	}
+}
+
+// Windows commands, a script's arguments and a command's environment are
+// checked as a command line is.
+func TestSecretCommandForms(t *testing.T) {
+	for _, task := range []string{
+		`win_command: {cmd: "mysql.exe --password=hunter2xyz", creates: C:\x}`,
+		`win_shell: {cmd: "mysql.exe --password=hunter2xyz", creates: C:\x}`,
+		`win_powershell: {script: "mysql.exe --password=hunter2xyz", creates: C:\x}`,
+		`script: {cmd: "s.sh --password=hunter2xyz", creates: /x}`,
+		`command: {cmd: mysql -e x, creates: /x}` + "\n      environment: {MYSQL_PWD: hunter2xyz}",
+	} {
+		dir := writeRole(t, map[string]string{"files/s.sh": "#!/bin/sh\necho hi\n", "play.yml": "- hosts: all\n  tasks:\n    - " + task + "\n"})
+		res, err := Convert(filepath.Join(dir, "play.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, looksSecret) || strings.Contains(string(res.HCL), "hunter2xyz\"") || strings.Contains(string(res.HCL), "= \"hunter2") {
+			t.Errorf("%s: review %+v\n%s", task, res.Review, res.HCL)
+		}
+	}
+}

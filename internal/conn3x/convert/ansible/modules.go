@@ -1283,7 +1283,7 @@ func copyModule(in *input) ([]step, string) {
 	switch {
 	case in.has("content"):
 		content := in.str("content")
-		if convert.LooksSecret(content) {
+		if secretText(content) {
 			return nil, "has content that looks like it holds a secret, such as a password or a private key; a step would copy it into the plan and state"
 		}
 		attrs = append(attrs, s("content", content))
@@ -1479,9 +1479,6 @@ func editTarget(in *input) []attr {
 }
 
 func lineModule(in *input) ([]step, string) {
-	if n := in.args["line"]; n != nil && convert.LooksSecret(n.Value) {
-		return nil, "has a line that looks like it holds a secret, such as a password or a token; a step would write it into the plan and state"
-	}
 	attrs := editTarget(in)
 	if in.has("search_string") && (in.has("regexp") || in.has("regex") || in.bool("backrefs", false)) {
 		return nil, "sets both search_string and regexp or backrefs, which the lineinfile module refuses"
@@ -1522,6 +1519,12 @@ func lineModule(in *input) ([]step, string) {
 			attrs = append(attrs, s("regexp", regexp.QuoteMeta(text)))
 		} else {
 			attrs = in.optional(attrs, "regexp", "regexp", "regex")
+		}
+	}
+	// The line as rendered, so a variable that holds a secret counts.
+	for _, a := range attrs {
+		if a.key == "line" && secretText(a.val.AsString()) {
+			return nil, "has a line that " + looksSecret + ", such as a password or a token; a step would write it into the plan and state"
 		}
 	}
 	in.ignore("backrefs")
@@ -4167,10 +4170,23 @@ func composeModule(in *input) ([]step, string) {
 // Ansible.
 func commandLine(in *input) (string, string) {
 	cmd, why := commandText(in)
-	if why == "" && convert.LooksSecret(cmd) {
-		return "", "has a command that looks like it holds a secret, such as a password or a token; a step would keep it in the plan and state"
+	if why == "" && secretText(cmd) {
+		return "", secretCommand
 	}
 	return cmd, why
+}
+
+// looksSecret is in every reason a value that looks like a secret gives, so
+// a loop's reason can leave the item out.
+const looksSecret = "looks like it holds a secret"
+
+const secretCommand = "has a command that " + looksSecret + ", such as a password or a token; a step would keep it in the plan and state"
+
+// secretText is convert.LooksSecret on rendered text, with each reference
+// the converter marked read as ${expr}, as it's written out: a variable
+// is no secret, though the marker would pass for a literal value.
+func secretText(s string) bool {
+	return convert.LooksSecret(marks.ReplaceAllString(s, "$${${1}}"))
 }
 
 func commandText(in *input) (string, string) {
@@ -4474,7 +4490,11 @@ func commandModule(in *input) ([]step, string) {
 			if why := yaml11Retyped("environment "+k, v); why != "" {
 				return nil, why
 			}
-			env[k] = cty.StringVal(in.render("environment", v.Value))
+			val := in.render("environment", v.Value)
+			if secretText(k + "=" + val) {
+				return nil, "sets an environment variable that " + looksSecret + ", such as a password or a token; a step would keep it in the plan and state"
+			}
+			env[k] = cty.StringVal(val)
 		}
 		if len(env) > 0 {
 			attrs = append(attrs, attr{key: "environment", val: cty.MapVal(env)})
@@ -4528,6 +4548,9 @@ func scriptModule(in *input) ([]step, string) {
 	}
 	if in.has("chdir") {
 		cmd = "cd " + shellQuote(in.str("chdir")) + " && " + cmd
+	}
+	if secretText(cmd) {
+		return nil, secretCommand
 	}
 	attrs := []attr{s("command", `conn3x_script=$(mktemp) && cat >"$conn3x_script" && `+cmd+` </dev/null; rc=$?; rm -f "$conn3x_script"; exit $rc`)}
 	for _, k := range []string{"creates", "removes"} {

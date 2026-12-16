@@ -75,9 +75,9 @@ func (c *converter) shadowWhy(call *roleCall, r *convertedRole) string {
 	for _, n := range slices.Sorted(maps.Keys(r.notified)) {
 		switch {
 		case !call.task && c.playHandlers.names[n]:
-			return fmt.Sprintf("runs the role %s %s, whose tasks notify %q, a handler the play defines too: Ansible runs the play's %q, loaded after the role's, and the role's circuit would run the role's", call.role, how, n, n)
+			return fmt.Sprintf("runs the role %s %s, whose tasks notify %q, a handler the play defines too: Ansible runs the play's %q, loaded after the role's, and the role's circuit would run the role's", call.role, how, hideName(n), hideName(n))
 		case c.playHandlers.listens[n]:
-			return fmt.Sprintf("runs the role %s %s, whose tasks notify %q, which a handler of the play listens for: Ansible runs that handler too, and the role's circuit can't notify it", call.role, how, n)
+			return fmt.Sprintf("runs the role %s %s, whose tasks notify %q, which a handler of the play listens for: Ansible runs that handler too, and the role's circuit can't notify it", call.role, how, hideName(n))
 		}
 	}
 	// shortcut: an include_role's handlers count from where its role runs, so a
@@ -85,9 +85,9 @@ func (c *converter) shadowWhy(call *roleCall, r *convertedRole) string {
 	for _, n := range slices.Sorted(maps.Keys(c.playNotifies)) {
 		switch {
 		case call.task && r.handlers.names[n] && c.playHandlers.names[n]:
-			return fmt.Sprintf("runs the role %s %s, and the play notifies %q, a handler the role defines too: Ansible runs the role's %q, loaded after the play's, and the play's circuit would run the play's", call.role, how, n, n)
+			return fmt.Sprintf("runs the role %s %s, and the play notifies %q, a handler the role defines too: Ansible runs the role's %q, loaded after the play's, and the play's circuit would run the play's", call.role, how, hideName(n), hideName(n))
 		case r.handlers.listens[n]:
-			return fmt.Sprintf("runs the role %s %s, and the play notifies %q, which a handler of the role listens for: Ansible runs that handler too, and the play's circuit can't notify it", call.role, how, n)
+			return fmt.Sprintf("runs the role %s %s, and the play notifies %q, which a handler of the role listens for: Ansible runs that handler too, and the play's circuit can't notify it", call.role, how, hideName(n))
 		}
 	}
 	if c.playUnread == "" {
@@ -96,12 +96,12 @@ func (c *converter) shadowWhy(call *roleCall, r *convertedRole) string {
 	// A needless refusal is safe; a wrong handler isn't.
 	for _, n := range slices.Sorted(maps.Keys(r.handlers.names)) {
 		if call.task && c.playHandlers.names[n] {
-			return fmt.Sprintf("runs the role %s %s, and the play includes tasks at %s that can't be read before the run, so they may notify %q, a handler the role defines too: Ansible would run the role's %q, loaded after the play's, and the play's circuit the play's", call.role, how, c.playUnread, n, n)
+			return fmt.Sprintf("runs the role %s %s, and the play includes tasks at %s that can't be read before the run, so they may notify %q, a handler the role defines too: Ansible would run the role's %q, loaded after the play's, and the play's circuit the play's", call.role, how, c.playUnread, hideName(n), hideName(n))
 		}
 	}
 	if l := slices.Sorted(maps.Keys(r.handlers.listens)); len(l) > 0 {
 		n := l[0]
-		return fmt.Sprintf("runs the role %s %s, and the play includes tasks at %s that can't be read before the run, so they may notify %q, which a handler of the role listens for: Ansible would run that handler too, and the play's circuit can't notify it", call.role, how, c.playUnread, n)
+		return fmt.Sprintf("runs the role %s %s, and the play includes tasks at %s that can't be read before the run, so they may notify %q, which a handler of the role listens for: Ansible would run that handler too, and the play's circuit can't notify it", call.role, how, c.playUnread, hideName(n))
 	}
 	return ""
 }

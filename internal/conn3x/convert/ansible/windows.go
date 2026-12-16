@@ -39,6 +39,9 @@ func winScriptModule(in *input, script string) ([]step, string) {
 	if script == "" {
 		return nil, "has no script or command"
 	}
+	if secretText(script) {
+		return nil, secretCommand
+	}
 	attrs, reason := in.windowsGuards([]attr{s("script", script)})
 	if reason != "" {
 		return nil, reason

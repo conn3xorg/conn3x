@@ -1793,10 +1793,13 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 				why = one.problem
 			}
 			switch {
+			case strings.Contains(why, looksSecret):
+				// The item may be the secret, which the pattern can't see alone.
+				reason = "loops over items, and for one of them: " + why
 			case why != "":
-				reason = fmt.Sprintf("loops over %q, and for that item: %s", it, why)
+				reason = fmt.Sprintf("loops over %q, and for that item: %s", hideName(it), why)
 			case !sameForItem(steps, got, markRefs(it, vars, c.role)):
-				reason = fmt.Sprintf("loops over %q, which Ansible reads differently from the other items, such as a package name it splits at a comma; write the task once per item", it)
+				reason = fmt.Sprintf("loops over %q, which Ansible reads differently from the other items, such as a package name it splits at a comma; write the task once per item", hideName(it))
 			}
 		}
 		// Written maps can be checked the same way, each item's fields
@@ -2043,7 +2046,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	for _, n := range listOf(t["notify"]) {
 		ids, ok := c.notifyTargets(handlers, n)
 		if !ok {
-			c.issue(body, name, node, fmt.Sprintf("notifies %q, which could not be converted", n))
+			c.issue(body, name, node, fmt.Sprintf("notifies %q, which could not be converted", hideName(n)))
 			return
 		}
 		for _, h := range ids {
