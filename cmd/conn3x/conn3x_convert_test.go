@@ -565,3 +565,57 @@ func TestConvertChefFiles(t *testing.T) {
 		t.Fatalf("wrote %v outside the directory", ents)
 	}
 }
+
+// -out into a directory that isn't there yet makes it, even when the run
+// has no files to write beside the circuit, as it does when it has some
+// (#2121). Writing again replaces the circuit but nothing else.
+func TestConvertOutIntoMissingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	playbook := filepath.Join(dir, "site.yml")
+	if err := os.WriteFile(playbook, []byte("- hosts: all\n  tasks:\n    - name: curl\n      package:\n        name: curl\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]func(out string, stdout, stderr *bytes.Buffer) int{
+		"chef": func(out string, stdout, stderr *bytes.Buffer) int {
+			return runConvertChef("../../internal/conn3x/convert/chef/testdata/cookbooks/order", "", "", out, stdout, stderr)
+		},
+		"salt": func(out string, stdout, stderr *bytes.Buffer) int {
+			return runConvertSalt("../../internal/conn3x/convert/salt/testdata/tree", "nginx", "", "", out, stdout, stderr)
+		},
+		"ansible": func(out string, stdout, stderr *bytes.Buffer) int {
+			return runConvert(playbook, "", out, false, stdout, stderr)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "new", "dir", "x.circuit.hcl")
+			var stdout, errOut bytes.Buffer
+			if code := run(out, &stdout, &errOut); code != 0 {
+				t.Fatalf("exited %d: %s", code, errOut.String())
+			}
+			if b, err := os.ReadFile(out); err != nil || !bytes.Contains(b, []byte("step ")) {
+				t.Fatalf("%v: %q", err, b)
+			}
+			entries, err := os.ReadDir(filepath.Dir(out))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("left beside the circuit: %v %v", entries, err)
+			}
+			mine := filepath.Join(filepath.Dir(out), "mine.txt")
+			if err := os.WriteFile(mine, []byte("mine\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(out, []byte("old\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			errOut.Reset()
+			if code := run(out, &stdout, &errOut); code != 0 {
+				t.Fatalf("again: exited %d: %s", code, errOut.String())
+			}
+			if b, _ := os.ReadFile(out); bytes.Equal(b, []byte("old\n")) {
+				t.Errorf("didn't replace the circuit")
+			}
+			if b, _ := os.ReadFile(mine); string(b) != "mine\n" {
+				t.Errorf("touched a file it didn't write: %q", b)
+			}
+		})
+	}
+}

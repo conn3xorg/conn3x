@@ -462,8 +462,13 @@ func runConvert(playbook, inventory, out string, hostModules bool, stdout, stder
 }
 
 // writeNew writes path, with mode, by renaming a new file over it, so a
-// link already at path is replaced rather than written through.
+// link already at path is replaced rather than written through. A missing
+// parent is made as writeFiles and writeRoles make it, so -out into a new
+// directory works whether or not the run had other files to write.
 func writeNew(path string, b []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".conn3x-convert-*")
 	if err != nil {
 		return err
