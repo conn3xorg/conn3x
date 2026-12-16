@@ -26,8 +26,8 @@ set -euo pipefail
 # converters' function tables landed on the rest, and its budget was raised
 # for converter work three times (3,500 to 3,850 KB). #2111 split the
 # function tables by code share; #2112 splits them per function and gives
-# the converters their string data. Measured this way, on main at d6b94980,
-# the converters were 3,640 KB and the rest 2,571 KB.
+# the converters their string data. Measured this way, on main at 8c8714c1,
+# the converters were 3,654 KB and the rest 2,572 KB.
 converter_budget=3800000
 rest_budget=2650000
 
@@ -47,8 +47,9 @@ a=$(($(cat "${agents[@]}" | wc -c)))
 
 # A command substitution, not < <(...), so set -e sees sizebudget fail.
 out=$(env -u GOOS -u GOARCH go run ./internal/conn3x/sizebudget -skip "$a" "$work/conn3x" "$work/tofu")
-read -r k rest <<<"$out"
-[[ $k =~ ^[0-9]+$ && $rest =~ ^-?[0-9]+$ ]] || { echo "sizebudget printed \"$out\", not two numbers" >&2; exit 1; }
+# Exactly one line of two integers; anything else is a broken run.
+[[ $out =~ ^([0-9]+)\ (-?[0-9]+)$ ]] || { echo "sizebudget printed \"$out\", not one line of two numbers" >&2; exit 1; }
+k=${BASH_REMATCH[1]} rest=${BASH_REMATCH[2]}
 echo "agents: $((a / 1000)) KB, left out"
 echo "converters: $((k / 1000)) KB, of a $((converter_budget / 1000)) KB budget"
 echo "the rest: $((rest / 1000)) KB over tofu, of a $((rest_budget / 1000)) KB budget"

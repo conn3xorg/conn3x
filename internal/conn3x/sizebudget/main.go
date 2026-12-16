@@ -17,14 +17,16 @@
 //     functions share is the converters' only when all of them are. The
 //     runtime's PC lookup table, one fixed-size bucket per 4 KB of code,
 //     is split by code share.
-//   - Unnamed .rodata, mostly string data and the switch tables and static
-//     arrays that point at it, is split by reference: a RIP-relative LEAQ
-//     in a function or a pointer in named data, followed one more hop from
-//     an unnamed item into the strings. An item is the converters' when
-//     only converter code and data point at it.
+//   - Unnamed bytes in .rodata, .noptrdata and .data, mostly string data
+//     and the switch tables and static arrays that point at it, are split
+//     by reference: a RIP-relative LEAQ in a function or a pointer in
+//     named data, followed one more hop from any unnamed bytes into the
+//     strings. An item is the converters' when only converter code and
+//     data point at it; unnamed bytes nothing points at are the rest's.
 //
 // Other unnamed bytes, such as padding and constants loaded without a LEAQ,
-// stay with whatever item precedes them, or with the rest.
+// stay with whatever item precedes them. Type descriptors in .go.type,
+// which the symbol table does not name, stay with the rest.
 package main
 
 import (
@@ -98,6 +100,17 @@ func (r refs) owned(lo, hi uint64) (n uint64) {
 	return n
 }
 
+// from returns the bytes in [lo, hi) from the first address pointed at.
+func (r refs) from(lo, hi uint64) uint64 {
+	first := hi
+	for a := range r {
+		if a >= lo && a < first {
+			first = a
+		}
+	}
+	return hi - first
+}
+
 // measure returns the bytes the ELF binary at path loads, less skip, and how
 // many of them would go with the code own matches.
 func measure(path string, skip uint64, own func(string) bool) (total, owned uint64, err error) {
@@ -155,7 +168,7 @@ func measure(path string, skip uint64, own func(string) bool) (total, owned uint
 		return 0, 0, fmt.Errorf("%s: %w", path, err)
 	}
 	owned += n
-	n, err = rodata(f, syms, own)
+	n, err = unnamed(f, syms, own)
 	if err != nil {
 		return 0, 0, fmt.Errorf("%s: %w", path, err)
 	}
@@ -193,7 +206,8 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 	nfunc := le.Uint64(d[8:])
 	names, cus, files, pcs, funcs := le.Uint64(d[32:]), le.Uint64(d[40:]), le.Uint64(d[48:]), le.Uint64(d[56:]), le.Uint64(d[64:])
 	gf := gofunc.Value - base
-	if names >= cus || cus >= files || files >= pcs || pcs >= funcs || funcs+(nfunc+1)*8 > gf || gf+gofunc.Size > uint64(len(d)) {
+	// The header is 72 bytes; the tables follow it in this order.
+	if nfunc == 0 || nfunc >= uint64(len(d))/8 || names < 72 || names >= cus || cus >= files || files >= pcs || pcs >= funcs || funcs+(nfunc+1)*8 > gf || gf+gofunc.Size > uint64(len(d)) {
 		return 0, errors.New(".gopclntab header is out of order")
 	}
 	u32 := func(off uint64) (uint32, error) {
@@ -210,11 +224,13 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 		mine bool
 	}
 	var trees []inl
+	first := ^uint32(0)
 	for i := range nfunc {
 		off, err := u32(funcs + i*8 + 4)
 		if err != nil {
 			return 0, err
 		}
+		first = min(first, off)
 		fn := funcs + uint64(off)
 		var w [11]uint32 // entryOff ... startLine, then funcID, flag, pad, nfuncdata
 		for j := range w {
@@ -223,6 +239,9 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 			}
 		}
 		name := names + uint64(w[1])
+		if name >= cus {
+			return 0, fmt.Errorf("function %d's name is past the name table", i)
+		}
 		end := name
 		for end < cus && d[end] != 0 {
 			end++
@@ -302,53 +321,84 @@ func funcTables(sec *elf.Section, syms []elf.Symbol, own func(string) bool, ownT
 		}
 	}
 
+	// The _func records start right after functab's nfunc+1 entries, and
+	// every table but the header must belong to some function; a wrong
+	// count or offset would otherwise under-count without a word.
+	if uint64(first) != (nfunc+1)*8 {
+		return 0, fmt.Errorf(".gopclntab lists %d functions, but its records start at %d", nfunc, first)
+	}
+	covered := 72 + (nfunc+1)*8 + ftab.Size + r.from(base+names, base+cus) + r.from(base+cus, base+files) +
+		r.from(base+files, base+pcs) + r.from(base+pcs, base+funcs) +
+		r.from(base+funcs, gofunc.Value) + r.from(gofunc.Value, gofunc.Value+gofunc.Size)
+	if covered > uint64(len(d)) || uint64(len(d))-covered > 256 {
+		return 0, fmt.Errorf("functions account for %d of the %d bytes of .gopclntab", covered, len(d))
+	}
+
 	owned += r.owned(base+names, base+cus) + r.owned(base+cus, base+files) +
 		r.owned(base+files, base+pcs) + r.owned(base+pcs, base+funcs) +
 		r.owned(base+funcs, gofunc.Value) + r.owned(gofunc.Value, gofunc.Value+gofunc.Size)
 	return owned + ftab.Size*ownText/text, nil
 }
 
-// rodata returns the unnamed bytes of .rodata (string data, switch tables,
-// static arrays) that only code and data own matches point at. A
-// RIP-relative LEAQ in a function or a pointer in named data points at an
-// item; an item runs to the next address pointed at. Pointers in unnamed
-// items, such as a switch table of strings, are followed one hop into the
-// string data, which holds no pointers.
-func rodata(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, error) {
-	ro := f.Section(".rodata")
-	if ro == nil {
-		return 0, errors.New("no .rodata")
+// unnamed returns the bytes no symbol names in .rodata, .noptrdata and
+// .data that only code and data own matches point at: mostly string data, and
+// the switch tables and static arrays that point at it. A RIP-relative
+// LEAQ in a function or a pointer in named data points at an item, which
+// runs to the next address pointed at. Pointers in unnamed bytes are then
+// followed one hop into the string data, which holds no pointers; bytes
+// before the first item in a run, and unnamed bytes in other sections,
+// are the rest's.
+func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, error) {
+	type span struct {
+		lo, hi uint64
+		b      []byte
+		// Only these sections' unnamed bytes are split. Elsewhere, in
+		// .go.type above all, they stay with the rest, and so do the
+		// strings they point at.
+		split bool
 	}
-	rd, err := ro.Data()
-	if err != nil {
-		return 0, err
-	}
-	var in []elf.Symbol
-	for _, s := range syms {
-		if s.Value >= ro.Addr && s.Value < ro.Addr+ro.Size {
-			in = append(in, s)
-		}
-	}
-	slices.SortFunc(in, func(a, b elf.Symbol) int { return cmp.Compare(a.Value, b.Value) })
-	type span struct{ lo, hi uint64 }
 	var gaps []span
 	var strs span
-	at := ro.Addr
-	for _, s := range in {
-		if s.Value > at {
-			gaps = append(gaps, span{at, s.Value})
+	var strAt uint64
+	type sym struct {
+		elf.Symbol
+		b []byte
+	}
+	var named []sym
+	for _, sec := range f.Sections {
+		if !loaded(sec) || sec.Name == ".text" || sec.Name == ".gopclntab" {
+			continue
 		}
-		at = max(at, s.Value+s.Size)
-		if s.Name == "go:string.*" {
-			strs.lo = s.Value
+		d, err := sec.Data()
+		if err != nil {
+			return 0, err
+		}
+		split := sec.Name == ".rodata" || sec.Name == ".noptrdata" || sec.Name == ".data"
+		var in []elf.Symbol
+		for _, s := range syms {
+			if s.Value >= sec.Addr && s.Value < sec.Addr+sec.Size {
+				in = append(in, s)
+				if s.Name == "go:string.*" {
+					strAt = s.Value
+				}
+			}
+		}
+		slices.SortFunc(in, func(a, b elf.Symbol) int { return cmp.Compare(a.Value, b.Value) })
+		at := sec.Addr
+		for _, s := range append(in, elf.Symbol{Value: sec.Addr + sec.Size}) {
+			if s.Value > at {
+				gaps = append(gaps, span{at, s.Value, d[at-sec.Addr : s.Value-sec.Addr], split})
+			}
+			at = max(at, s.Value+s.Size)
+			if s.Size > 0 && s.Value+s.Size <= sec.Addr+sec.Size {
+				named = append(named, sym{s, d[s.Value-sec.Addr : s.Value-sec.Addr+s.Size]})
+			}
 		}
 	}
-	if at < ro.Addr+ro.Size {
-		gaps = append(gaps, span{at, ro.Addr + ro.Size})
-	}
+	slices.SortFunc(gaps, func(a, b span) int { return cmp.Compare(a.lo, b.lo) })
 	// The string data is the unnamed run go:string.* marks.
 	for _, g := range gaps {
-		if g.lo == strs.lo {
+		if g.lo == strAt {
 			strs = g
 		}
 	}
@@ -369,65 +419,65 @@ func rodata(f *elf.File, syms []elf.Symbol, own func(string) bool) (uint64, erro
 	}
 
 	r := refs{}
-	for _, sec := range f.Sections {
-		if !loaded(sec) || sec.Name == ".gopclntab" {
+	text := f.Section(".text")
+	td, err := text.Data()
+	if err != nil {
+		return 0, err
+	}
+	for _, s := range syms {
+		if s.Size == 0 || s.Value < text.Addr || s.Value+s.Size > text.Addr+text.Size {
 			continue
 		}
-		d, err := sec.Data()
-		if err != nil {
-			return 0, err
-		}
-		for _, s := range syms {
-			if s.Size == 0 || s.Value < sec.Addr || s.Value+s.Size > sec.Addr+sec.Size {
-				continue
-			}
-			b := d[s.Value-sec.Addr : s.Value-sec.Addr+s.Size]
-			mine := own(s.Name)
-			if sec.Name == ".text" {
-				// LEAQ sym(RIP), reg: REX.W, 0x8D, ModRM mod=00 rm=101,
-				// disp32 from the next instruction. Bytes that only look
-				// like one would also have to land in an unnamed item.
-				for i := 0; i+7 <= len(b); i++ {
-					if b[i]&0xf8 == 0x48 && b[i+1] == 0x8d && b[i+2]&0xc7 == 0x05 {
-						t := s.Value + uint64(i) + 7 + uint64(int64(int32(binary.LittleEndian.Uint32(b[i+3:]))))
-						if gap(t) {
-							r.add(t, mine)
-						}
-					}
-				}
-				continue
-			}
-			for i := (8 - s.Value%8) % 8; i+8 <= s.Size; i += 8 {
-				if t := binary.LittleEndian.Uint64(b[i:]); gap(t) {
+		b := td[s.Value-text.Addr : s.Value-text.Addr+s.Size]
+		mine := own(s.Name)
+		// LEAQ sym(RIP), reg: REX.W, 0x8D, ModRM mod=00 rm=101, disp32
+		// from the next instruction. Bytes that only look like one would
+		// also have to land in an unnamed item.
+		for i := 0; i+7 <= len(b); i++ {
+			if b[i]&0xf8 == 0x48 && b[i+1] == 0x8d && b[i+2]&0xc7 == 0x05 {
+				t := s.Value + uint64(i) + 7 + uint64(int64(int32(binary.LittleEndian.Uint32(b[i+3:]))))
+				if gap(t) {
 					r.add(t, mine)
 				}
+			}
+		}
+	}
+	for _, s := range named {
+		mine := own(s.Name)
+		for a := (s.Value + 7) &^ 7; a+8 <= s.Value+s.Size; a += 8 {
+			if t := binary.LittleEndian.Uint64(s.b[a-s.Value:]); gap(t) {
+				r.add(t, mine)
 			}
 		}
 	}
 
 	var owned uint64
 	hop := refs{}
+	keys := make([]uint64, 0, len(r))
+	for a := range r {
+		keys = append(keys, a)
+	}
+	slices.Sort(keys)
 	for _, g := range gaps {
-		if g == strs {
+		if g.lo == strs.lo {
 			continue
 		}
-		owned += r.owned(g.lo, g.hi)
-		var items []uint64
-		for a := range r {
-			if a >= g.lo && a < g.hi {
-				items = append(items, a)
-			}
-		}
-		slices.Sort(items)
+		i, _ := slices.BinarySearch(keys, g.lo+1)
+		j, _ := slices.BinarySearch(keys, g.hi)
+		items := append([]uint64{g.lo}, keys[i:j]...)
 		for i, a := range items {
 			end := g.hi
 			if i+1 < len(items) {
 				end = items[i+1]
 			}
-			c := r[a]
+			c, ok := r[a]
+			mine := g.split && ok && c[0] == c[1]
+			if mine {
+				owned += end - a
+			}
 			for p := (a + 7) &^ 7; p+8 <= end; p += 8 {
-				if t := binary.LittleEndian.Uint64(rd[p-ro.Addr:]); t >= strs.lo && t < strs.hi {
-					hop.add(t, c[0] == c[1])
+				if t := binary.LittleEndian.Uint64(g.b[p-g.lo:]); t >= strs.lo && t < strs.hi {
+					hop.add(t, mine)
 				}
 			}
 		}
