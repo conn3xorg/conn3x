@@ -4184,10 +4184,18 @@ const secretCommand = "has a command that " + looksSecret + ", such as a passwor
 
 // secretText is convert.LooksSecret on rendered text, with each reference
 // the converter marked read as ${expr}, as it's written out: a variable
-// is no secret, though the marker would pass for a literal value.
+// is no secret, though the marker would pass for a literal value. A
+// reference with a literal right after it, as in password={{ pre }}x, is
+// tried left out too, since the pattern skips a value that opens with ${.
 func secretText(s string) bool {
-	return convert.LooksSecret(marks.ReplaceAllString(s, "$${${1}}"))
+	if convert.LooksSecret(marks.ReplaceAllString(s, "$${${1}}")) {
+		return true
+	}
+	t := markBeforeWord.ReplaceAllString(s, "${1}")
+	return t != s && convert.LooksSecret(marks.ReplaceAllString(t, "$${${1}}"))
 }
+
+var markBeforeWord = regexp.MustCompile("\x00[^\x00]*\x00" + `(\w)`)
 
 func commandText(in *input) (string, string) {
 	if in.has("argv") {

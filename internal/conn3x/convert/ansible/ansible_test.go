@@ -1391,3 +1391,34 @@ func TestSecretCommandForms(t *testing.T) {
 		}
 	}
 }
+
+// A reference with a literal right after it is checked with the literal
+// alone too; a reference on its own is no secret.
+func TestSecretAfterReference(t *testing.T) {
+	for task, review := range map[string]bool{
+		`copy: {dest: /etc/a, content: "password={{ pre }}hunter2xyz\n"}`:                                 true,
+		`copy: {dest: /etc/a, content: "password = '{{ pre }}hunter2xyz'\n"}`:                             true,
+		`lineinfile: {path: /etc/a, line: "password={{ pre }}hunter2xyz"}`:                                true,
+		`command: {cmd: "mysql --password={{ pre }}hunter2xyz -e x", creates: /x}`:                        true,
+		`command: {cmd: "curl -H 'Authorization: Bearer {{ pre }}hunter2xyzabc' https://a", creates: /x}`: true,
+		`command: {cmd: "mysql --password={{ pre }} dbname", creates: /x}`:                                false,
+		`copy: {dest: /etc/a, content: "password = '{{ pre }}'\n"}`:                                       false,
+		`lineinfile: {path: /etc/a, line: "password={{ pre }}"}`:                                          false,
+	} {
+		res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": "- " + task + "\n", "defaults/main.yml": "pre: abc\n"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(res.Review) == 1 && strings.Contains(res.Review[0].Reason, looksSecret); got != review || got == (res.Converted == 1) {
+			t.Errorf("%s: converted %d, review %+v", task, res.Converted, res.Review)
+		}
+	}
+}
+
+// The review echo leaves out an environment value whose name ends in pwd.
+func TestReviewEchoPwd(t *testing.T) {
+	res := convertString(t, "- hosts: all\n  tasks:\n    - command: {cmd: mysql -e x, creates: /x}\n      environment: {MYSQL_PWD: hunter2xyz}\n")
+	if len(res.Review) != 1 || strings.Contains(shown(res), "hunter2") {
+		t.Errorf("review %+v\n%s", res.Review, shown(res))
+	}
+}
