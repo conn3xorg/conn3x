@@ -621,19 +621,21 @@ func put(hd map[string]map[string]any, host string, path []string, v string) boo
 // a whole text attribute, which then reads it from there, or says why it
 // can't.
 func (c *conv) varied(it item, st *step, why string) string {
-	var all strings.Builder
-	all.WriteString(st.name)
-	for _, n := range st.notes {
-		all.WriteString(n)
-	}
+	// What the step writes, in order, as strings.Count would read it
+	// joined; a file, which steps rendering one template share, is never
+	// copied, and is scanned once for each placeholder, in phCount.
+	var text []string
+	var files [][]byte
+	text = append(text, st.name)
+	text = append(text, st.notes...)
 	for _, f := range st.files {
-		all.Write(f)
+		files = append(files, f)
 	}
-	all.WriteString(st.probe)
+	tail := []string{st.probe}
 	for _, a := range st.attrs {
-		all.WriteString(a.raw)
+		tail = append(tail, a.raw)
 		if a.raw == "" {
-			all.Write(hclwrite.TokensForValue(a.v).Bytes())
+			tail = append(tail, string(hclwrite.TokensForValue(a.v).Bytes()))
 		}
 	}
 	for _, ph := range it.vary {
@@ -649,11 +651,103 @@ func (c *conv) varied(it item, st *step, why string) string {
 				n++
 			}
 		}
-		if n == 0 || strings.Count(all.String(), ph) != n {
+		if n == 0 || c.phCount(ph, text, files, tail) != n {
 			why = fmt.Sprintf("reads %s, which differs by node, where host data can't stand in", x[1])
 		}
 	}
 	return why
+}
+
+// phCount is strings.Count(ph) over text, files and tail joined, without
+// joining them: a KMP scan that starts over after each match, as Count's
+// leftmost, non-overlapping one does. A file, shared by the steps that
+// render one template, is searched once for the placeholders' prefix,
+// and then only where that is.
+func (c *conv) phCount(ph string, text []string, files [][]byte, tail []string) int {
+	fail := make([]int, len(ph))
+	for i, k := 1, 0; i < len(ph); i++ {
+		for k > 0 && ph[i] != ph[k] {
+			k = fail[k-1]
+		}
+		if ph[i] == ph[k] {
+			k++
+		}
+		fail[i] = k
+	}
+	state, total := 0, 0
+	step := func(b byte) {
+		for state > 0 && b != ph[state] {
+			state = fail[state-1]
+		}
+		if b == ph[state] {
+			state++
+		}
+		if state == len(ph) {
+			total, state = total+1, 0
+		}
+	}
+	scan := func(b string) {
+		for i := 0; i < len(b); i++ {
+			step(b[i])
+		}
+	}
+	for _, t := range text {
+		scan(t)
+	}
+	for _, f := range files {
+		// A match running in from before the file is scanned out.
+		i := 0
+		for ; i < len(f) && state > 0; i++ {
+			step(f[i])
+		}
+		if len(f)-i < len(ph) || !strings.HasPrefix(ph, phPrefix) {
+			scan(string(f[i:]))
+			continue
+		}
+		// Every match after that starts with phPrefix; Count takes them
+		// leftmost first, each past the last's end.
+		end := i
+		for _, o := range c.prefixesIn(f) {
+			if o >= end && o+len(ph) <= len(f) && string(f[o:o+len(ph)]) == ph {
+				total, end = total+1, o+len(ph)
+			}
+		}
+		// The state the scan ends in: the longest end of the file, after
+		// the last match, that starts ph. What's left of the file is as
+		// long as ph, so no such end reaches back before it.
+		for k := len(ph) - 1; k > 0; k-- {
+			if len(f)-k >= end && string(f[len(f)-k:]) == ph[:k] {
+				state = k
+				break
+			}
+		}
+	}
+	for _, t := range tail {
+		scan(t)
+	}
+	return total
+}
+
+// prefixesIn is where phPrefix is in f, found once for each file's bytes.
+func (c *conv) prefixesIn(f []byte) []int {
+	k := [2]any{&f[0], len(f)}
+	if at, ok := c.prefixes[k]; ok {
+		return at
+	}
+	var at []int
+	for o := 0; ; o++ {
+		i := bytes.Index(f[o:], []byte(phPrefix))
+		if i < 0 {
+			break
+		}
+		o += i
+		at = append(at, o)
+	}
+	if c.prefixes == nil {
+		c.prefixes = map[[2]any][]int{}
+	}
+	c.prefixes[k] = at
+	return at
 }
 
 // expand expands list, a run list, for the environment env, as Chef does.

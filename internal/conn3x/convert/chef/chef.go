@@ -224,6 +224,9 @@ type conv struct {
 	vary     map[string][2]string
 	bags     *book                 // the chef-repo, whose data_bags/ data_bag_item reads
 	bagItems map[[2]string]bagItem // each item it read, by bag and item
+	// prefixes are where a placeholder could start in each file a step
+	// writes, by its bytes' address and length; see phCount.
+	prefixes map[[2]any][]int
 	// iter is the item of the loop being walked, whose variable reads it.
 	iter *ruby.Value
 	// spent is what the loops of the run, shared by the nodes of a

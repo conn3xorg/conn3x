@@ -6,6 +6,7 @@ package chef
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -686,5 +687,43 @@ func TestPeerReadNotKept(t *testing.T) {
 	tm := &erbTmpl{c: c, vars: map[string]ruby.Value{}, pass: map[string]cty.Value{}}
 	if _, why := tm.Print("node['s']['v']", true); why != "reads node['s']['v'], which differs by node" {
 		t.Fatalf("%q", why)
+	}
+}
+
+// phCount counts as strings.Count does over the pieces joined, with
+// placeholders and their pieces across and inside the files, which it
+// doesn't join.
+func TestPhCount(t *testing.T) {
+	ph := phPrefix + "12X"
+	frags := []string{phPrefix, ph, ph[:3], ph[3:], ph[:len(ph)-1], "X", "2X", "12", "C", "C3XATTR", "a", "", "P1", ph + ph[:5]}
+	r := rand.New(rand.NewPCG(3, 4))
+	piece := func() string {
+		var b strings.Builder
+		for range r.IntN(6) {
+			b.WriteString(frags[r.IntN(len(frags))])
+		}
+		return b.String()
+	}
+	c := &conv{}
+	for range 20000 {
+		var text, tail []string
+		var files [][]byte
+		for range r.IntN(3) {
+			text = append(text, piece())
+		}
+		for range r.IntN(3) {
+			files = append(files, []byte(piece()))
+		}
+		for range r.IntN(3) {
+			tail = append(tail, piece())
+		}
+		all := strings.Join(text, "")
+		for _, f := range files {
+			all += string(f)
+		}
+		all += strings.Join(tail, "")
+		if got, want := c.phCount(ph, text, files, tail), strings.Count(all, ph); got != want {
+			t.Fatalf("%q %q %q: %d, want %d", text, files, tail, got, want)
+		}
 	}
 }
