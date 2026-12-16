@@ -12,15 +12,24 @@
 # host doesn't matter. The embedded agents are left out byte for byte, and
 # internal/conn3x/sizebudget sums sections and symbols rather than file
 # sizes, so neither the agents nor page rounding move the numbers. The
-# converters' share of Go's function tables counts toward their budget.
+# converters' own function tables and the string data only they use count
+# toward their budget.
+
+# Under sh the bash below fails to parse, and the check would pass unrun.
+if [ -z "${BASH_VERSION:-}" ]; then
+  echo "size-budget.sh: run it with bash, not sh" >&2
+  exit 2
+fi
 set -euo pipefail
 
 # Before #2094 the check used file sizes and symbol names alone, so the
 # converters' function tables landed on the rest, and its budget was raised
-# for converter work three times (3,500 to 3,850 KB). Measured this way, on
-# main at 731d1201, the converters were 3,937 KB and the rest 2,222 KB.
-converter_budget=4100000
-rest_budget=2300000
+# for converter work three times (3,500 to 3,850 KB). #2111 split the
+# function tables by code share; #2112 splits them per function and gives
+# the converters their string data. Measured this way, on main at d6b94980,
+# the converters were 3,640 KB and the rest 2,571 KB.
+converter_budget=3800000
+rest_budget=2650000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -36,7 +45,10 @@ agents=(internal/conn3x/agent/payload/conn3x-agent-*)
 [ ${#agents[@]} -gt 0 ] || { echo "found no embedded agents to subtract" >&2; exit 1; }
 a=$(($(cat "${agents[@]}" | wc -c)))
 
-read -r k rest < <(env -u GOOS -u GOARCH go run ./internal/conn3x/sizebudget -skip "$a" "$work/conn3x" "$work/tofu")
+# A command substitution, not < <(...), so set -e sees sizebudget fail.
+out=$(env -u GOOS -u GOARCH go run ./internal/conn3x/sizebudget -skip "$a" "$work/conn3x" "$work/tofu")
+read -r k rest <<<"$out"
+[[ $k =~ ^[0-9]+$ && $rest =~ ^-?[0-9]+$ ]] || { echo "sizebudget printed \"$out\", not two numbers" >&2; exit 1; }
 echo "agents: $((a / 1000)) KB, left out"
 echo "converters: $((k / 1000)) KB, of a $((converter_budget / 1000)) KB budget"
 echo "the rest: $((rest / 1000)) KB over tofu, of a $((rest_budget / 1000)) KB budget"
