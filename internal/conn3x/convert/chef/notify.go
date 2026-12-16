@@ -443,7 +443,7 @@ func (c *conv) handlers(rs []*res, ns []notif) []*handler {
 			}
 		}
 		if !slices.Equal(declared, names) {
-			r.st.notes = append(r.st.notes, fmt.Sprintf("Chef runs %s right after this resource changes, in that order, and the handlers are written in another, which a flush would run them in; the circuit runs them at the next flush, or once every step is done. If other resources notify them too, the circuit runs each once, where Chef runs it once per notification.", convert.And(declared)))
+			r.st.notes = append(r.st.notes, fmt.Sprintf("Chef runs %s right after this resource changes, in that order, and the handlers are written in another, which a flush would run them in; the circuit runs them at the next flush, or once every step is done. If other resources also notify them immediately and change before that flush, the circuit runs them once there, where Chef runs them once for each of those resources.", convert.And(declared)))
 			continue
 		}
 		early, ok := pending.Flush(now...)
@@ -475,7 +475,7 @@ func (c *conv) handlers(rs []*res, ns []notif) []*handler {
 		if again != "" {
 			also = append(also, it+" "+again)
 		}
-		r.st.notes = append(r.st.notes, fmt.Sprintf("Chef runs %s right after this resource changes; a flush here would also run %s, so the circuit runs %s at the next flush, or once every step is done. If other resources notify %s too, the circuit runs each once, where Chef runs it once per notification.", convert.And(names), strings.Join(also, ", and "), it, it))
+		r.st.notes = append(r.st.notes, fmt.Sprintf("Chef runs %s right after this resource changes; a flush here would also run %s, so the circuit runs %s at the next flush, or once every step is done. If other resources also notify %s immediately and change before that flush, the circuit runs %s once there, where Chef runs %s once for each of those resources.", convert.And(names), strings.Join(also, ", and "), it, it, it, it))
 	}
 	// A handler that runs only at flushes, as Chef does, runs before a
 	// resource below can fail.

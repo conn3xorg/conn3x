@@ -164,8 +164,8 @@ func TestNotifyMatchesCinc(t *testing.T) {
 		// The failed handler stops the one after it, which Chef runs.
 		{"failing", nil, "execute[…]", failedRun},
 		{recipe: "immediate"},
-		{"twice", []string{"log-b", "log-b", "log-a"}, "file[/srv/c3x-notify/two]", "Chef runs handler.execute_line_3 and handler.execute_line_8 right after this resource changes, in that order, and the handlers are written in another, which a flush would run them in; the circuit runs them at the next flush, or once every step is done. If other resources notify them too, the circuit runs each once, where Chef runs it once per notification."},
-		{"queued", []string{"mark", "log-a"}, "file[/srv/c3x-notify/two]", "Chef runs handler.execute_line_4 right after this resource changes; a flush here would also run it for a delayed notification Chef runs at the end of the run, so the circuit runs it at the next flush, or once every step is done. If other resources notify it too, the circuit runs each once, where Chef runs it once per notification."},
+		{"twice", []string{"log-b", "log-b", "log-a"}, "file[/srv/c3x-notify/two]", "Chef runs handler.execute_line_3 and handler.execute_line_8 right after this resource changes, in that order, and the handlers are written in another, which a flush would run them in; the circuit runs them at the next flush, or once every step is done. If other resources also notify them immediately and change before that flush, the circuit runs them once there, where Chef runs them once for each of those resources."},
+		{"queued", []string{"mark", "log-a"}, "file[/srv/c3x-notify/two]", "Chef runs handler.execute_line_4 right after this resource changes; a flush here would also run it for a delayed notification Chef runs at the end of the run, so the circuit runs it at the next flush, or once every step is done. If other resources also notify it immediately and change before that flush, the circuit runs it once there, where Chef runs it once for each of those resources."},
 		{recipe: "subscribes"},
 	} {
 		t.Run(c.recipe, func(t *testing.T) {
@@ -395,10 +395,10 @@ func TestNotifyWiring(t *testing.T) {
 			[]string{"service[web]: " + tryReload}, false},
 		{"a delayed one above", file("/a", "notifies :restart, 'service[x]'") + file("/b", "notifies :restart, 'service[y]', :immediately") + file("/c") + svc("x") + svc("y"),
 			[]string{`notify = [handler.x_restart]`, `notify = [handler.y_restart]`, `handler "x_restart"`, `handler "y_restart"`},
-			[]string{"file[/b]: Chef runs handler.y_restart right after this resource changes; a flush here would also run handler.x_restart early, so the circuit runs it at the next flush, or once every step is done. If other resources notify it too, the circuit runs each once, where Chef runs it once per notification."}, true},
+			[]string{"file[/b]: Chef runs handler.y_restart right after this resource changes; a flush here would also run handler.x_restart early, so the circuit runs it at the next flush, or once every step is done. If other resources also notify it immediately and change before that flush, the circuit runs it once there, where Chef runs it once for each of those resources."}, true},
 		{"delayed and immediately", file("/a", "notifies :restart, 'service[x]', :immediately", "notifies :restart, 'service[x]', :delayed") + file("/b") + svc("x"),
 			[]string{`notify = [handler.x_restart]`},
-			[]string{"file[/a]: Chef runs handler.x_restart right after this resource changes; a flush here would also run it for a delayed notification Chef runs at the end of the run, so the circuit runs it at the next flush, or once every step is done. If other resources notify it too, the circuit runs each once, where Chef runs it once per notification."}, true},
+			[]string{"file[/a]: Chef runs handler.x_restart right after this resource changes; a flush here would also run it for a delayed notification Chef runs at the end of the run, so the circuit runs it at the next flush, or once every step is done. If other resources also notify it immediately and change before that flush, the circuit runs it once there, where Chef runs it once for each of those resources."}, true},
 		// The end of the circuit, right after the step, is the flush.
 		{"immediately at the end", svc("x") + file("/a", "notifies :restart, 'service[x]', :immediately"),
 			[]string{`notify = [handler.x_restart]`}, nil, true},
