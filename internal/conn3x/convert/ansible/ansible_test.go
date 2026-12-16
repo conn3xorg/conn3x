@@ -1392,20 +1392,46 @@ func TestSecretCommandForms(t *testing.T) {
 	}
 }
 
-// A reference with a literal right after it is checked with the literal
-// alone too; a reference on its own is no secret.
+// A literal beside a reference is checked with the references left out
+// too; references alone, or with too little text between them, are no
+// secret.
 func TestSecretAfterReference(t *testing.T) {
-	for task, review := range map[string]bool{
-		`copy: {dest: /etc/a, content: "password={{ pre }}hunter2xyz\n"}`:                                 true,
-		`copy: {dest: /etc/a, content: "password = '{{ pre }}hunter2xyz'\n"}`:                             true,
-		`lineinfile: {path: /etc/a, line: "password={{ pre }}hunter2xyz"}`:                                true,
-		`command: {cmd: "mysql --password={{ pre }}hunter2xyz -e x", creates: /x}`:                        true,
-		`command: {cmd: "curl -H 'Authorization: Bearer {{ pre }}hunter2xyzabc' https://a", creates: /x}`: true,
-		`command: {cmd: "mysql --password={{ pre }} dbname", creates: /x}`:                                false,
-		`copy: {dest: /etc/a, content: "password = '{{ pre }}'\n"}`:                                       false,
-		`lineinfile: {path: /etc/a, line: "password={{ pre }}"}`:                                          false,
+	cases := map[string]bool{
+		`copy: {dest: /etc/a, content: "password = '{{ pre }}hunter2xyz'\n"}`:                              true,
+		`command: {cmd: "curl -H 'Authorization: Bearer {{ pre }}hunter2xyzabc' https://a", creates: /x}`:  true,
+		`command: {cmd: "curl -H 'Authorization: Bearer {{ pre }}-hunter2xyzabc' https://a", creates: /x}`: true,
+		`command: {cmd: "mysql --password={{ pre }} dbname", creates: /x}`:                                 false,
+		`command: {cmd: "mysql --password={{ db_password }} dbname_long", creates: /x}`:                    false,
+	}
+	// Each in content, a line and a command.
+	for text, review := range map[string]bool{
+		"password={{ pre }}hunter2xyz":            true,
+		"password={{ pre }}-hunter2xyz":           true,
+		"password={{ pre }}.hunter2xyz":           true,
+		"password={{ pre }}@hunter2xyz":           true,
+		"password={{ pre }}/hunter2xyz":           true,
+		"password={{ pre }}":                      false,
+		"password={{ db_password }}":              false,
+		"password={{ va }}_{{ vb }}":              false,
+		"--token={{ va }}_{{ vb }}":               false,
+		"{{ prefix }}_password={{ db_password }}": false,
+		"token_file=/etc/{{ prefix }}token":       false,
+		"proxy_pass http://{{ a }}backend;":       false,
+		"{{ user }}name=x":                        false,
+		"{{ prefix }}_password_file=/etc/x":       false,
+		"{{ a }}{{ b }}":                          false,
+		"password = '{{ pw }}'":                   false,
 	} {
-		res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": "- " + task + "\n", "defaults/main.yml": "pre: abc\n"}))
+		cases[`copy: {dest: /etc/a, content: "`+text+`\n"}`] = review
+		cases[`lineinfile: {path: /etc/a, line: "`+text+`"}`] = review
+		cases[`command: {cmd: "echo `+text+`", creates: /x}`] = review
+	}
+	// In a command, a default is refused for how it splits, not as a secret.
+	cases[`copy: {dest: /etc/a, content: "Bearer {{ db_password }}\n"}`] = false
+	cases[`lineinfile: {path: /etc/a, line: "Bearer {{ db_password }}"}`] = false
+	defaults := "pre: abc\ndb_password: \"\"\npw: \"\"\nprefix: app\na: aaa\nb: bbb\nva: aaa\nvb: bbb\nuser: bob\n"
+	for task, review := range cases {
+		res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": "- " + task + "\n", "defaults/main.yml": defaults}))
 		if err != nil {
 			t.Fatal(err)
 		}
