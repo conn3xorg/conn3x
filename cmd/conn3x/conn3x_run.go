@@ -957,12 +957,14 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	if o.become || o.becomeUser != "" {
 		ssh["become"] = cty.True
 	}
-	// On a host that becomes, any method but sudo goes to the ssh block,
-	// where validation refuses what Conn3x can't use, -circuits' su
-	// included. A host that doesn't become keeps its method unread, as
-	// Windows group_vars with runas or network ones with enable often do.
+	// A host that becomes with doas says so in its ssh block. A circuit's
+	// other method goes there too, for validation to refuse: -circuits'
+	// su doesn't quietly become sudo. An inventory's other method stays
+	// unread, as on hosts that don't become (Windows group_vars with
+	// runas, network ones with enable), where -become decides as before.
 	if _, b := ssh["become"]; b {
-		if m := lastVar(vars, "ansible_become_method"); m != "" && m != "sudo" {
+		m := lastVar(vars, "ansible_become_method")
+		if m == "doas" || m != "" && m != "sudo" && vars["conn3x_ssh_become"] == "true" {
 			ssh["become_method"] = cty.StringVal(m)
 		}
 	}

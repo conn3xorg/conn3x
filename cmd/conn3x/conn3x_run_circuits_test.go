@@ -240,6 +240,16 @@ func TestRunAnsibleBecome(t *testing.T) {
 	if got, ok := (runOptions{}).sshFor("a", map[string]string{"ansible_become": "yes", "ansible_become_method": "sudo"})["become_method"]; ok {
 		t.Errorf("ansible_become_method=sudo: become_method %#v", got)
 	}
+	// -become with an inventory's runas or enable keeps it unread, as on main.
+	for _, m := range []string{"runas", "enable"} {
+		if got, ok := (runOptions{become: true}).sshFor("a", map[string]string{"ansible_become": "yes", "ansible_become_method": m})["become_method"]; ok {
+			t.Errorf("-become with ansible_become_method=%s: become_method %#v", m, got)
+		}
+	}
+	// -become with an inventory's doas uses doas.
+	if got := (runOptions{become: true}).sshFor("a", map[string]string{"ansible_become_method": "doas"})["become_method"]; !got.RawEquals(cty.StringVal("doas")) {
+		t.Errorf("-become with ansible_become_method=doas: become_method %#v", got)
+	}
 	// A host that doesn't become keeps its method unread.
 	for _, m := range []string{"runas", "enable", "su", "Sudo"} {
 		if got, ok := (runOptions{}).sshFor("a", map[string]string{"ansible_become_method": m})["become_method"]; ok {
