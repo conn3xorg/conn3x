@@ -40,7 +40,10 @@ func rpmImage(image string) bool { return image == "rocky10" || image == "fedora
 // apt-get has kept running for minutes after its http method died, and a
 // mirror has answered mid-sync, where a second try gets through (#1427).
 // On ubuntu2404 the second try starts on the next mirror in the image's
-// list, as a stalled download would otherwise stall again there.
+// list, as a stalled download would otherwise stall again there. That
+// switch can be cut off at 60 s with the sources moved and the lists
+// not yet fetched, so an apt script given to try_install must run
+// apt-get update itself before it installs, as every caller's does.
 // SIGKILL goes to timeout's whole process group, apt-get included, which
 // had outlived a SIGTERM; dpkg then finishes whatever the kill cut short.
 //
