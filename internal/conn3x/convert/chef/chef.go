@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -1356,13 +1357,15 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 	type claim struct {
 		key, at, what string
 		check         bool
+		// clone marks a checkout's check that nothing is below it yet.
+		clone bool
 	}
 	var cs []claim
 	if k := claimBy[st.block]; k != "" {
 		for _, a := range st.attrs {
 			if a.k == k {
 				cs = append(cs, claim{st.block + " " + a.v.AsString(), fmt.Sprintf("the resource at %s line %d", rel, line),
-					map[string]string{"cron": "file in /etc/cron.d", "repository": "repository", "git": "checkout"}[st.block], true})
+					map[string]string{"cron": "file in /etc/cron.d", "repository": "repository", "git": "checkout"}[st.block], true, false})
 			}
 		}
 	}
@@ -1371,38 +1374,46 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 	// steps on one path stay: in order, they leave what Chef's resources
 	// do, as Cinc's records of the written cookbook show. Paths are clean
 	// and absolute here, and Linux keeps case.
-	// Each walks up to / too, which a link or checkout can be.
-	// A link or a checkout replaces the directory at its path, with every
-	// file in it, so it clashes with a step before it on any file below
-	// it, and with a cron or repository step after it there too. A step
-	// writing below a cron or repository step's file clashes with it.
+	// A link replaces the directory at its path, with every file in it,
+	// and git clones only into an empty directory, so either clashes with
+	// a step before it on any file below it, and with a cron or repository
+	// step after it there too. A step writing below a cron or repository
+	// step's file clashes with it. The walks up from a path reach /, which
+	// a link or checkout can be. A step that deletes its path puts nothing
+	// below it and replaces no directory, so it claims only the path.
 	owns := st.block == "cron" || st.block == "repository"
+	gone := slices.ContainsFunc(st.attrs, func(a attr) bool { return a.k == "state" && a.v.AsString() == "absent" })
 	for _, p := range writes(kind, st) {
 		at, what := fmt.Sprintf("the %s resource at %s line %d", kind, rel, line), "file, "+quote(p)+","
 		if st.block == "directory" {
 			what = "path, " + quote(p) + ","
 		}
 		if owns {
-			cs = append(cs, claim{"path " + p, at, what, true}, claim{"file " + p, "", what, true}, claim{"dir " + p, "", what, true})
+			cs = append(cs, claim{"path " + p, at, what, true, false}, claim{"file " + p, "", what, true, false}, claim{"dir " + p, "", what, true, false})
 			for d := p; d != "/"; {
 				d = path.Dir(d)
 				dir := "directory, " + quote(d) + ","
-				cs = append(cs, claim{"dir " + d, at, dir, false}, claim{"link " + d, "", dir, true})
+				cs = append(cs, claim{"dir " + d, at, dir, false, false}, claim{"link " + d, "", dir, true, false})
 			}
 		} else {
-			cs = append(cs, claim{"file " + p, at, what, false}, claim{"path " + p, "", what, true})
+			cs = append(cs, claim{"file " + p, at, what, false, false}, claim{"path " + p, "", what, true, false})
+			if gone {
+				continue
+			}
 			for d := p; d != "/"; {
 				d = path.Dir(d)
-				cs = append(cs, claim{"dir " + d, at, "directory, " + quote(d) + ",", false}, claim{"path " + d, "", "path, " + quote(d) + ",", true})
+				cs = append(cs, claim{"dir " + d, at, "directory, " + quote(d) + ",", false, false}, claim{"path " + d, "", "path, " + quote(d) + ",", true, false})
 			}
 			if st.block == "link" || st.block == "git" {
 				dir := "directory, " + quote(p) + ","
-				cs = append(cs, claim{"link " + p, at, dir, false}, claim{"dir " + p, "", dir, true})
+				cs = append(cs, claim{"link " + p, at, dir, false, false}, claim{"dir " + p, "", dir, true, st.block == "git"})
 			}
 		}
 	}
 	for _, x := range cs {
-		if first, ok := c.claimed[x.key]; ok && x.check {
+		if first, ok := c.claimed[x.key]; ok && x.check && x.clone {
+			return fmt.Sprintf("checks out into %s, below which %s writes first, and git clones only into an empty directory; check it out into a directory nothing else writes", strings.TrimSuffix(strings.TrimPrefix(x.what, "directory, "), ","), first)
+		} else if ok && x.check {
 			return fmt.Sprintf("writes the same %s as %s, and two steps for it would each undo what the other sets; make them one resource", x.what, first)
 		}
 	}

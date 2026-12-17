@@ -782,9 +782,9 @@ func TestClaimBelow(t *testing.T) {
 		{"directory below cron_d", cron + "directory '/etc/cron.d/job/x'\n", "directory[", "writes the same path, /etc/cron.d/job,"},
 		{"cron_d above directory", "directory '/etc/cron.d/job/x'\n" + cron, "cron_d[", "writes the same file, /etc/cron.d/job,"},
 		{"git and cron_d", git + cron, "cron_d[", "writes the same directory, /etc/cron.d,"},
-		{"cron_d and git", cron + git, "git[", "writes the same directory, /etc/cron.d,"},
+		{"cron_d and git", cron + git, "git[", "checks out into /etc/cron.d, below which the cron_d resource at a/recipes/default.rb line 1 writes first, and git clones only into an empty directory"},
 		{"file and link above", "file '/a/b' do\n  content 'x'\nend\nlink '/a' do\n  to '/srv/a'\nend\n", "link[", "writes the same directory, /a,"},
-		{"file and git above", "file '/srv/app/x' do\n  content 'x'\nend\ngit '/srv/app' do\n  repository 'https://x.example/a.git'\nend\n", "git[", "writes the same directory, /srv/app,"},
+		{"file and git above", "file '/srv/app/x' do\n  content 'x'\nend\ngit '/srv/app' do\n  repository 'https://x.example/a.git'\nend\n", "git[", "checks out into /srv/app, below which the file resource at a/recipes/default.rb line 1 writes first, and git clones only into an empty directory"},
 		{"file below yum repo", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/yum.repos.d/a.repo/x' do\n  content 'x'\nend\n", "file[", "writes the same path, /etc/yum.repos.d/a.repo,"},
 		{"git at / and cron_d", "git '/' do\n  repository 'https://x.example/a.git'\nend\n" + cron, "cron_d[", "writes the same directory, /,"},
 		{"file and link at /", "file '/a/b' do\n  content 'x'\nend\nlink '/' do\n  to '/srv/a'\nend\n", "link[", "writes the same directory, /,"},
@@ -803,6 +803,8 @@ func TestClaimBelow(t *testing.T) {
 		"link '/a' do\n  to '/srv/a'\nend\nfile '/a/b' do\n  content 'x'\nend\n",
 		"git '/srv/app' do\n  repository 'https://x.example/a.git'\nend\nfile '/srv/app/config' do\n  content 'x'\nend\n",
 		"directory '/a'\nfile '/a/b' do\n  content 'x'\nend\n",
+		"file '/srv/app/x' do\n  action :delete\nend\ngit '/srv/app' do\n  repository 'https://x.example/a.git'\nend\n",
+		"directory '/a/b' do\n  action :delete\nend\nlink '/a' do\n  to '/srv/a'\nend\n",
 	} {
 		res, err := cookbook(t, map[string]string{"recipes/default.rb": recipe})
 		if err != nil {
