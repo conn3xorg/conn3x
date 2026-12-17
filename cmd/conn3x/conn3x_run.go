@@ -949,8 +949,10 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	if b, _ := becomeOf(vars); b {
 		ssh["become"] = cty.True
 	}
-	if lastVar(vars, "ansible_become_method") == "doas" {
-		ssh["become_method"] = cty.StringVal("doas")
+	// Any method but sudo goes to the ssh block, where validation refuses
+	// what Conn3x can't use, -circuits' su included.
+	if m := lastVar(vars, "ansible_become_method"); m != "" && m != "sudo" {
+		ssh["become_method"] = cty.StringVal(m)
 	}
 	if p, err := strconv.Atoi(lastVar(vars, "ansible_port", "ansible_ssh_port")); err == nil {
 		ssh["port"] = cty.NumberIntVal(int64(p))

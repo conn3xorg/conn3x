@@ -240,6 +240,12 @@ func TestRunAnsibleBecome(t *testing.T) {
 	if got, ok := (runOptions{}).sshFor("a", map[string]string{"ansible_become": "yes", "ansible_become_method": "sudo"})["become_method"]; ok {
 		t.Errorf("ansible_become_method=sudo: become_method %#v", got)
 	}
+	// -circuits' become sets conn3x_ssh_become, which skips becomeOf's
+	// check, so the method goes to the ssh block for validation to refuse.
+	su := map[string]string{"conn3x_ssh_become": "true", "ansible_become_method": "su"}
+	if got := (runOptions{}).sshFor("a", su)["become_method"]; !got.RawEquals(cty.StringVal("su")) {
+		t.Errorf("-circuits become_method=su: become_method %#v", got)
+	}
 	if _, err := becomeOf(map[string]string{"ansible_become": "yes", "ansible_become_method": "pbrun"}); err == nil || !strings.Contains(err.Error(), "sudo or doas") {
 		t.Errorf("ansible_become_method=pbrun: %v", err)
 	}
