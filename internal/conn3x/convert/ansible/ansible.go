@@ -339,6 +339,8 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 				c.playIssue(cb, name, node, "sets vars_files, "+why+", so the steps below are written as if the play didn't set it")
 			}
 		case playKeys[k] || (k == "become_method" && scalar(p[k]) == "sudo"):
+		// doas goes to the ssh block below, when the play becomes (#1961).
+		case k == "become_method" && scalar(p[k]) == "doas" && !network:
 		case k == "<<":
 			c.playIssue(cb, name, node, "merges in keys with <<, which the converter doesn't read, so the steps below are written without whatever they set")
 		default:
@@ -370,6 +372,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	become := truthy(scalar(p["become"])) && (!network || onlyEOS)
 	if become {
 		ssh.SetAttributeValue("become", cty.True)
+		if scalar(p["become_method"]) == "doas" {
+			ssh.SetAttributeValue("become_method", cty.StringVal("doas"))
+		}
 	}
 
 	c.runAs = c.effectiveUser(p, group, become, ssh)

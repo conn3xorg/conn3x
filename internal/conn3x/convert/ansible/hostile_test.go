@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -338,6 +339,19 @@ func TestPlayKeywordsTheConverterDropsAreReported(t *testing.T) {
 	res := convertString(t, "- name: web\n  hosts: all\n  become: true\n  become_method: sudo\n  gather_facts: false\n  serial: 1\n  any_errors_fatal: true\n  tags: [web]\n  vars: {a: b}\n  tasks:\n    - name: p\n      ping:\n")
 	if len(res.Review) != 0 {
 		t.Fatalf("review %v", res.Review)
+	}
+}
+
+// A play's become_method: doas goes to the ssh block when it becomes
+// (#1961), and is unread when it doesn't, as in Ansible.
+func TestPlayBecomeMethodDoas(t *testing.T) {
+	res := convertString(t, "- hosts: all\n  become: true\n  become_method: doas\n  tasks:\n    - name: p\n      ping:\n")
+	if len(res.Review) != 0 || !regexp.MustCompile(`become_method +=  *"doas"`).MatchString(string(res.HCL)) {
+		t.Errorf("review %v\n%s", res.Review, res.HCL)
+	}
+	res = convertString(t, "- hosts: all\n  become_method: doas\n  tasks:\n    - name: p\n      ping:\n")
+	if len(res.Review) != 0 || strings.Contains(string(res.HCL), "become_method") {
+		t.Errorf("without become: review %v\n%s", res.Review, res.HCL)
 	}
 }
 
