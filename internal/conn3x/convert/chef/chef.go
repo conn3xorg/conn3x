@@ -1401,10 +1401,10 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 			if gone {
 				continue
 			}
-			// A directory and a file, template, download or link can't
-			// both be at one path, though two of the latter can.
+			// A directory or checkout and a file, template, download or
+			// link can't both be at one path, though two of the latter can.
 			switch st.block {
-			case "directory":
+			case "directory", "git":
 				cs = append(cs, claim{"isdir " + p, at, what, false, false}, claim{"notdir " + p, "", what, true, false})
 			case "file", "template", "download", "link":
 				cs = append(cs, claim{"notdir " + p, at, what, false, false}, claim{"isdir " + p, "", what, true, false})
