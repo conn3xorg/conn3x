@@ -1367,11 +1367,33 @@ func (c *converter) doasWhy(p map[string]*yaml.Node, group *Group, become, netwo
 			return ": doas, but ansible_become_method, which outranks it, is set too"
 		}
 	}
-	if group != nil && len(group.Values("ansible_become_method")) > 0 {
+	switch {
+	case group != nil && len(group.Values("ansible_become_method")) > 0:
 		return ": doas, but the inventory sets ansible_become_method, which outranks it"
+	case c.inv != nil && group == nil:
+		return ": doas, but its hosts aren't an inventory group, so the converter can't tell whether one of them sets ansible_become_method"
+	}
+	// The files beside the playbook, and its vars_files, may set it too,
+	// and one that can't be read may.
+	for _, name := range append([]string{"ansible.cfg", "group_vars", "host_vars"}, listOf(p["vars_files"])...) {
+		if strings.Contains(name, "{{") || !filepath.IsLocal(name) {
+			return ": doas, but vars_files names a file the converter can't read, which may set ansible_become_method"
+		}
+		for _, f := range c.walkFiles(name) {
+			src, err := c.readFile(f)
+			switch {
+			case err != nil, strings.HasPrefix(string(src), "$ANSIBLE_VAULT"):
+				return ": doas, but " + filepath.Base(f) + " can't be read, and may set ansible_become_method"
+			case becomeMethodKey.Match(src):
+				return ": doas, but " + filepath.Base(f) + " sets the become method too, which outranks it"
+			}
+		}
 	}
 	return ""
 }
+
+// becomeMethodKey finds a become method set in a vars file or ansible.cfg.
+var becomeMethodKey = regexp.MustCompile(`(?m)^\s*(?:ansible_)?become_method\s*[:=]`)
 
 // callsRoles reports whether tasks, or any block in them, include, import
 // or pull in other tasks, where a role may hide.
@@ -1382,7 +1404,7 @@ func callsRoles(tasks *yaml.Node) bool {
 	for _, t := range tasks.Content {
 		m := mapping(t)
 		for k := range m {
-			switch strings.TrimPrefix(k, "ansible.builtin.") {
+			switch strings.TrimPrefix(strings.TrimPrefix(k, "ansible.builtin."), "ansible.legacy.") {
 			case "include_role", "import_role", "include_tasks", "import_tasks", "include":
 				return true
 			}

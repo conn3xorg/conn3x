@@ -379,6 +379,25 @@ func TestPlayBecomeMethodDoasRolesAndInventory(t *testing.T) {
 	if !slices.ContainsFunc(res.Review, func(i convert.Issue) bool { return strings.Contains(i.Reason, "a role's circuit can't take yet") }) {
 		t.Errorf("roles: review %v\n%s", res.Review, shown(res))
 	}
+	dir = writeRole(t, map[string]string{"roles/r/tasks/main.yml": "- copy: {dest: /tmp/t, content: x}\n",
+		"p.yml": "- hosts: web\n  become: true\n  become_method: doas\n  tasks:\n    - ansible.legacy.include_role: {name: r}\n"})
+	if res, err = ConvertWith(filepath.Join(dir, "p.yml"), Options{Roles: true}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(shown(res), `"doas"`) || !slices.ContainsFunc(res.Review, func(i convert.Issue) bool { return strings.Contains(i.Reason, "sets become_method") }) {
+		t.Errorf("ansible.legacy.include_role: review %v\n%s", res.Review, shown(res))
+	}
+	for file, body := range map[string]string{"group_vars/all.yml": "ansible_become_method: sudo\n", "host_vars/h1.yml": "ansible_become_method: su\n", "ansible.cfg": "[privilege_escalation]\nbecome_method = sudo\n", "group_vars/all.yml ": "$ANSIBLE_VAULT;1.1;AES256\n00\n"} {
+		dir = writeRole(t, map[string]string{strings.TrimSpace(file): body,
+			"p.yml": "- hosts: all\n  become: true\n  become_method: doas\n  tasks:\n    - copy: {dest: /tmp/t, content: x}\n"})
+		res, err := Convert(filepath.Join(dir, "p.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(res.HCL), `"doas"`) || !slices.ContainsFunc(res.Review, func(i convert.Issue) bool { return strings.Contains(i.Reason, "sets become_method") }) {
+			t.Errorf("%s: review %v\n%s", file, res.Review, res.HCL)
+		}
+	}
 	dir = writeRole(t, map[string]string{
 		"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_become_method=sudo\n",
 		"p.yml":     "- hosts: web\n  become: true\n  become_method: doas\n  tasks:\n    - copy: {dest: /tmp/t, content: x}\n",
