@@ -120,7 +120,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.IntVar(&o.timeout, "timeout", 0, "Seconds to keep trying a host that isn't answering, where the inventory doesn't set ansible_ssh_timeout. Defaults to 10, or with -circuits to the circuit's own timeout.")
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
-	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo.")
+	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo, or doas where the inventory's ansible_become_method says so.")
 	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command, or -m command, pip or gem, as this user, where the inventory doesn't set ansible_become_user. A user in -a beats it. Implies -become. Not with other modules, -task or -plan.")
 	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
 	c.CommandLine.StringArrayVar(&o.extraVars, "e", nil, "A variable for every host, above what the inventory sets, as NAME=VALUE, @FILE of YAML or JSON, or a JSON object. Repeat it for more; a later one wins.")
@@ -949,6 +949,9 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	if b, _ := becomeOf(vars); b {
 		ssh["become"] = cty.True
 	}
+	if lastVar(vars, "ansible_become_method") == "doas" {
+		ssh["become_method"] = cty.StringVal("doas")
+	}
 	if p, err := strconv.Atoi(lastVar(vars, "ansible_port", "ansible_ssh_port")); err == nil {
 		ssh["port"] = cty.NumberIntVal(int64(p))
 	} else if o.port != 0 {
@@ -979,7 +982,8 @@ func lastVar(vars map[string]string, names ...string) string {
 
 // becomeOf reports whether a host's commands run as root: -circuits'
 // conn3x_ssh_become, or the inventory's ansible_become, which takes
-// Ansible's true values. Become goes to root with sudo only, so another
+// Ansible's true values. Become goes to root with sudo or doas, which
+// sshFor carries to the ssh block's become_method, so another
 // ansible_become_method is an error rather than sudo's own refusal on a
 // host without it. ansible_become_user is becomeUserOf's.
 func becomeOf(vars map[string]string) (bool, error) {
@@ -995,8 +999,8 @@ func becomeOf(vars map[string]string) (bool, error) {
 		// it as false would run as the login user without a word.
 		return false, fmt.Errorf("ansible_become is %q, which isn't true or false; conn3x run doesn't evaluate templates, so set it to true or false, or pass -become", v)
 	}
-	if m := vars["ansible_become_method"]; m != "" && m != "sudo" {
-		return false, fmt.Errorf("ansible_become_method is %s, but conn3x run becomes root with sudo", m)
+	if m := vars["ansible_become_method"]; m != "" && m != "sudo" && m != "doas" {
+		return false, fmt.Errorf("ansible_become_method is %s, but conn3x run becomes root with sudo or doas", m)
 	}
 	return true, nil
 }

@@ -1,0 +1,20 @@
+circuit "box" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "deploy"
+    become           = true
+    become_method    = "doas"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  # Only root can write here.
+  step "marker" {
+    file {
+      path    = "/etc/conn3x-doas"
+      content = "{{.Content}}\n"
+    }
+  }
+}

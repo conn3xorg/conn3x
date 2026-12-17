@@ -82,11 +82,16 @@ func connectionBlock() *configschema.NestedBlock {
 				"host_key":          {Type: cty.String, Optional: true, Description: "Pinned host public key, in authorized_keys format."},
 				"known_hosts_file":  {Type: cty.String, Optional: true, Description: "known_hosts file to verify the host against. Defaults to ~/.ssh/known_hosts."},
 				"legacy_algorithms": {Type: cty.Bool, Optional: true, Description: "true also offers this host, never a jump host, the SHA-1 algorithms an old device may need: ssh-rsa host key signatures, SHA-1 Diffie-Hellman key exchange and hmac-sha1, after the modern ones. Classic Cisco IOS 15 needs it. SHA-1 is weaker: set it only for the devices that can't do better, and upgrade them or reach them through a jump host when you can. Defaults to false."},
-				"become":            {Type: cty.Bool, Optional: true, Description: "Run commands as root through sudo."},
+				"become":            {Type: cty.Bool, Optional: true, Description: "Run commands as root through sudo, or doas with become_method."},
+				"become_method": {
+					Type:        cty.String,
+					Optional:    true,
+					Description: "How become reaches root: \"sudo\", the default, or \"doas\". doas takes no password: the login needs a nopass rule in /etc/doas.conf (permit nopass <user> as root), and become_password_file can't be set with it. doas resets PATH to /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin. su isn't supported yet. With container, become runs the exec as root and this isn't read.",
+				},
 				"agent": {
 					Type:        cty.Bool,
 					Optional:    true,
-					Description: "Run commands through the conn3x agent: a small program conn3x copies to the host and keeps running for the whole run, so each command costs one round trip instead of a new SSH session. An apply uploads it to ~/.cache/conn3x, checked by sha256; a plan only uses a copy already there. Hosts that can't run it fall back to plain shell commands. With become it runs as root, one agent per host and login user, cached in root's own directory. Commands through it get the PATH the same command would get over SSH: with become, the one sudo sets, its secure_path where sudoers has one; without it, the login's. Overrides the CONN3X_AGENT environment variable: on, off, or require, which fails an apply rather than fall back to the shell. Defaults to off.",
+					Description: "Run commands through the conn3x agent: a small program conn3x copies to the host and keeps running for the whole run, so each command costs one round trip instead of a new SSH session. An apply uploads it to ~/.cache/conn3x, checked by sha256; a plan only uses a copy already there. Hosts that can't run it fall back to plain shell commands. With become it runs as root, one agent per host and login user, cached in root's own directory. Commands through it get the PATH the same command would get over SSH: with become, the one sudo sets, its secure_path where sudoers has one, or doas's fixed list; without it, the login's. Overrides the CONN3X_AGENT environment variable: on, off, or require, which fails an apply rather than fall back to the shell. Defaults to off.",
 				},
 				"timeout": {
 					Type:        cty.String,
@@ -472,8 +477,12 @@ func dialPooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*ho
 		}
 		password = []byte(strings.TrimRight(string(raw), "\r\n"))
 	}
+	method := stringOr(optional(conn, "become_method"), "")
+	if method == "sudo" {
+		method = "" // the default, so both share one connection
+	}
 	useAgent, require := wantAgent(conn)
-	key := poolKey(cfg, useSudo, password, useAgent, require)
+	key := poolKey(cfg, useSudo, method, password, useAgent, require)
 
 	pool.Lock()
 	entry, ok := pool.conns[key]
@@ -535,7 +544,7 @@ func dialPooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*ho
 	}
 	h := &hostConn{client: client, runner: client, useAgent: useAgent, require: require, host: cfg.Host, rootKey: rootKey(cfg)}
 	if useSudo {
-		h.become = &ssh.Become{Client: client, Password: password}
+		h.become = &ssh.Become{Client: client, Password: password, Method: method}
 		h.runner = h.become
 	}
 	log.Printf("[DEBUG] conn3x: connected to %s in %s", cfg.Host, time.Since(start).Round(time.Millisecond))
@@ -546,10 +555,10 @@ func dialPooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*ho
 
 // poolKey only keys the in-memory pool, so it joins the parts as they are:
 // hashing would add nothing, and the key and password are already in memory.
-func poolKey(cfg ssh.Config, become bool, password []byte, useAgent, require bool) string {
+func poolKey(cfg ssh.Config, become bool, method string, password []byte, useAgent, require bool) string {
 	return strings.Join([]string{
 		cfg.Host, strconv.Itoa(cfg.Port), cfg.User, string(cfg.PrivateKey),
-		cfg.HostKey, cfg.KnownHostsFile, strconv.FormatBool(become), string(password),
+		cfg.HostKey, cfg.KnownHostsFile, strconv.FormatBool(become), method, string(password),
 		fmt.Sprint(cfg.Jumps), // the same host through another bastion is another connection
 		strings.Join(cfg.ProxyCommand, "\x00"),
 		strconv.FormatBool(useAgent), strconv.FormatBool(require), strconv.FormatBool(cfg.LegacyAlgorithms),
@@ -564,7 +573,7 @@ func rootKey(cfg ssh.Config) string {
 	for i, j := range cfg.Jumps {
 		jumps[i] = ssh.Jump{Host: j.Host, Port: j.Port, User: j.User}
 	}
-	return poolKey(ssh.Config{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Jumps: jumps, HostKey: cfg.HostKey, KnownHostsFile: cfg.KnownHostsFile}, true, nil, true, false)
+	return poolKey(ssh.Config{Host: cfg.Host, Port: cfg.Port, User: cfg.User, Jumps: jumps, HostKey: cfg.HostKey, KnownHostsFile: cfg.KnownHostsFile}, true, "", nil, true, false)
 }
 
 // waitReady waits for another caller's dial of entry to finish, but no
@@ -799,6 +808,25 @@ func validateSSH(cfg cty.Value) tfdiags.Diagnostics {
 	}
 	if _, _, err := stepRetry(conn); err != nil {
 		diags = diags.Append(tfdiags.AttributeValue(tfdiags.Error, "Invalid retry", err.Error(), cty.GetAttrPath("ssh")))
+	}
+	if v := optional(conn, "become_method"); known(v) {
+		path := cty.GetAttrPath("ssh").GetAttr("become_method")
+		switch m := v.AsString(); m {
+		case "sudo":
+		case "doas":
+			// doas reads a password only from a terminal (#1961).
+			if f := optional(conn, "become_password_file"); !f.IsNull() {
+				diags = diags.Append(tfdiags.AttributeValue(tfdiags.Error, "Invalid ssh become_method",
+					"doas reads a password only from a terminal, so Conn3x can't give it one. Remove become_password_file (or -become-password-file), and let the login run commands as root without a password: \"permit nopass <user> as root\" in /etc/doas.conf.",
+					cty.GetAttrPath("ssh").GetAttr("become_password_file")))
+			}
+		case "su":
+			diags = diags.Append(tfdiags.AttributeValue(tfdiags.Error, "Invalid ssh become_method",
+				"su isn't supported yet: it reads its password from a terminal. Use \"sudo\" or \"doas\".", path))
+		default:
+			diags = diags.Append(tfdiags.AttributeValue(tfdiags.Error, "Invalid ssh become_method",
+				fmt.Sprintf("become_method is \"sudo\" or \"doas\", not %q.", m), path))
+		}
 	}
 	return diags
 }

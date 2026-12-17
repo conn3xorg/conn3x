@@ -224,3 +224,45 @@ func TestBecomeAgentSudoRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestBecomeAgentDoas(t *testing.T) {
+	h := newTestHost(t)
+	h.FakeDoas(t, "nopass")
+	c := dialServer(t, h.Server)
+	a, err := Attach(ctx, c, Options{Upload: true, Version: testVersion, Payload: agentPayload(t), Become: &ssh.Become{Client: c, Method: "doas"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Run(ctx, `printf '%s:' "$DOAS_USER"; cat`, []byte("payload"))
+	if err != nil || string(res.Stdout) != "fake:payload" {
+		t.Fatalf("got %q, %v (stderr %q)", res.Stdout, err, res.Stderr)
+	}
+	started := 0
+	for _, c := range h.Commands() {
+		if strings.HasPrefix(c, "exec doas -n -- /bin/sh -c '") {
+			started++
+		}
+	}
+	if started != 1 {
+		t.Fatalf("started %d agents through doas, want 1", started)
+	}
+}
+
+// doas refusing the agent is ErrBecome, which Attach never falls back from.
+func TestBecomeAgentDoasRefusal(t *testing.T) {
+	h := newTestHost(t)
+	h.FakeDoas(t, "nopass")
+	dir, name, sum := cachedAgent(t, h)
+	h.FakeDoas(t, "password")
+	c := dialServer(t, h.Server)
+
+	_, err := start(ctx, c, dir, name, sum, &ssh.Become{Client: c, Method: "doas"})
+	if !errors.Is(err, ssh.ErrBecome) || !strings.Contains(err.Error(), "permit nopass") {
+		t.Fatalf("err = %v, want ErrBecome asking for a nopass rule", err)
+	}
+	_, err = Attach(ctx, c, Options{Version: testVersion, Payload: agentPayload(t), Become: &ssh.Become{Client: c, Method: "doas"}})
+	if !errors.Is(err, ssh.ErrBecome) || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "permit nopass") {
+		t.Fatalf("attach = %v, want ErrBecome and no fallback", err)
+	}
+}

@@ -32,6 +32,7 @@ var circuitSSHVars = map[string]string{
 	"become":               "conn3x_ssh_become",
 	"timeout":              "conn3x_ssh_timeout",
 	"become_password_file": "conn3x_ssh_become_password_file",
+	"become_method":        "ansible_become_method",
 }
 
 // circuitInventory reads the circuits in dir's .tf, .tofu and .circuit.hcl

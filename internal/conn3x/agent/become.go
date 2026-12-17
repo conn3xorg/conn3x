@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/opentofu/opentofu/internal/conn3x/transport"
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
 
@@ -22,7 +23,8 @@ const promptPoll = 10 * time.Millisecond
 const stderrWait = 2 * time.Second
 
 // startBecome runs the start script through sudo, so the agent runs as
-// root, and answers sudo's password prompt.
+// root, and answers sudo's password prompt. A doas Become goes to
+// startDoas instead.
 //
 // sudo is given a random prompt, so its prompt can't be mistaken for
 // anything else on stderr, and the password goes to stdin only after
@@ -31,6 +33,9 @@ const stderrWait = 2 * time.Second
 // again. Once the agent says hello, its stdin carries frames and nothing
 // else.
 func startBecome(ctx context.Context, c Host, script string, b *ssh.Become) (*Client, error) {
+	if b.Method == "doas" {
+		return startDoas(ctx, c, script)
+	}
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
@@ -67,23 +72,7 @@ func startBecome(ctx context.Context, c Host, script string, b *ssh.Become) (*Cl
 			if h.err == nil {
 				return h.a, nil
 			}
-			// sudo refusing is an error, as it is in the shell; anything
-			// else means this host can't run the agent. The session ending
-			// means its stderr has all been copied.
-			waited := make(chan struct{})
-			go func() { _ = p.Wait(); close(waited) }()
-			select {
-			case <-waited:
-			case <-time.After(stderrWait):
-			}
-			stderr := p.Stderr()
-			if err := ssh.SudoFailure(stderr, c.Addr()); err != nil {
-				return nil, err
-			}
-			if msg := bytes.TrimSpace(stderr); len(msg) > 0 {
-				return nil, fmt.Errorf("starting the agent as root: %v: %s", h.err, msg)
-			}
-			return nil, fmt.Errorf("starting the agent as root: %v", h.err)
+			return nil, startFailed(p, h.err, c.Addr(), ssh.SudoFailure)
 		case <-tick.C:
 			switch n := bytes.Count(p.Stderr(), marker); {
 			case n > 1:
@@ -98,4 +87,39 @@ func startBecome(ctx context.Context, c Host, script string, b *ssh.Become) (*Cl
 			}
 		}
 	}
+}
+
+// startDoas runs the start script through "doas -n", which never prompts:
+// doas reads a password only from a terminal, so it is never sent one.
+func startDoas(ctx context.Context, c Host, script string) (*Client, error) {
+	p, err := c.Start(ctx, "exec doas -n -- /bin/sh -c "+ssh.LoginQuote(script))
+	if err != nil {
+		return nil, fmt.Errorf("starting the agent as root: %w", err)
+	}
+	a, err := NewClient(ctx, p)
+	if err != nil {
+		return nil, startFailed(p, err, c.Addr(), ssh.DoasFailure)
+	}
+	return a, nil
+}
+
+// startFailed explains an agent that never said hello. The become tool
+// refusing is an error, as it is in the shell; anything else means this
+// host can't run the agent. The session ending means its stderr has all
+// been copied.
+func startFailed(p transport.Process, helloErr error, addr string, refusal func([]byte, string) error) error {
+	waited := make(chan struct{})
+	go func() { _ = p.Wait(); close(waited) }()
+	select {
+	case <-waited:
+	case <-time.After(stderrWait):
+	}
+	stderr := p.Stderr()
+	if err := refusal(stderr, addr); err != nil {
+		return err
+	}
+	if msg := bytes.TrimSpace(stderr); len(msg) > 0 {
+		return fmt.Errorf("starting the agent as root: %v: %s", helloErr, msg)
+	}
+	return fmt.Errorf("starting the agent as root: %v", helloErr)
 }

@@ -105,7 +105,7 @@ func TestPoolKeySeparatesJumpPaths(t *testing.T) {
 	a := ssh.Config{Host: "10.0.1.5", User: "deploy", Jumps: []ssh.Jump{{Host: "bastion-a", Port: 22}}}
 	b := a
 	b.Jumps = []ssh.Jump{{Host: "bastion-b", Port: 22}}
-	if poolKey(a, false, nil, false, false) == poolKey(b, false, nil, false, false) {
+	if poolKey(a, false, "", nil, false, false) == poolKey(b, false, "", nil, false, false) {
 		t.Fatal("two jump paths share one pooled connection")
 	}
 }
@@ -253,5 +253,29 @@ func TestHostConnWithoutSSHSaysWhatsMissing(t *testing.T) {
 	}
 	if _, err := h.Run(ctx, "true", nil); err != nil {
 		t.Errorf("Run: %v", err)
+	}
+}
+
+func TestValidateBecomeMethod(t *testing.T) {
+	validate := func(attrs map[string]cty.Value) error {
+		attrs["host"] = cty.StringVal("web1")
+		return validateSSH(cty.ObjectVal(map[string]cty.Value{"ssh": sshBlock(attrs)})).Err()
+	}
+	for _, m := range []string{"sudo", "doas"} {
+		if err := validate(map[string]cty.Value{"become": cty.True, "become_method": cty.StringVal(m)}); err != nil {
+			t.Errorf("%s: %v", m, err)
+		}
+	}
+	if err := validate(map[string]cty.Value{"become_method": cty.StringVal("sudo"), "become_password_file": cty.StringVal("pw")}); err != nil {
+		t.Errorf("sudo with a password file: %v", err)
+	}
+	for want, attrs := range map[string]map[string]cty.Value{
+		"su isn't supported yet":                  {"become_method": cty.StringVal("su")},
+		`"sudo" or "doas", not "pbrun"`:           {"become_method": cty.StringVal("pbrun")},
+		"Remove become_password_file (or -become": {"become_method": cty.StringVal("doas"), "become_password_file": cty.StringVal("pw")},
+	} {
+		if err := validate(attrs); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: %v, want %q", attrs, err, want)
+		}
 	}
 }

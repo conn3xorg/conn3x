@@ -210,3 +210,63 @@ func TestSudoFailureNamesTheFlag(t *testing.T) {
 		}
 	}
 }
+
+func doasServer(t *testing.T, mode string) (*sshtest.Server, Config, string) {
+	t.Helper()
+	s := sshtest.New(t)
+	s.FakeDoas(t, mode)
+	log := s.Dir + "/doas-commands"
+	s.Env = append(s.Env, "FAKE_DOAS_LOG="+log)
+	return s, testConfig(t, s), log
+}
+
+func TestBecomeDoas(t *testing.T) {
+	_, cfg, log := doasServer(t, "nopass")
+	b := &Become{Client: dial(t, cfg), Method: "doas"}
+	res, err := b.Run(context.Background(), `printf '%s:' "$DOAS_USER"; cat; exit 3`, []byte("payload\nline2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(res.Stdout) != "fake:payload\nline2" || res.ExitCode != 3 {
+		t.Fatalf("got %q exit %d (stderr %q)", res.Stdout, res.ExitCode, res.Stderr)
+	}
+	data, _ := os.ReadFile(log)
+	want := "-n -- /bin/sh -c true\n" +
+		"-n -- /bin/sh -c " + Prelude + `printf '%s:' "$DOAS_USER"; cat; exit 3` + "\n"
+	if string(data) != want {
+		t.Fatalf("doas ran\n%s\nwant\n%s", data, want)
+	}
+}
+
+func TestBecomeDoasRefusals(t *testing.T) {
+	for mode, want := range map[string]string{
+		"password": "permit nopass <user> as root",
+		"deny":     "no rule that lets the login user",
+	} {
+		_, cfg, _ := doasServer(t, mode)
+		_, err := (&Become{Client: dial(t, cfg), Method: "doas"}).Run(context.Background(), "true", nil)
+		if !errors.Is(err, ErrBecome) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want ErrBecome saying %q", mode, err, want)
+		}
+	}
+}
+
+// doas reads a password only from a terminal, so one is never sent.
+func TestBecomeDoasRefusesAPassword(t *testing.T) {
+	_, cfg, log := doasServer(t, "nopass")
+	_, err := (&Become{Client: dial(t, cfg), Method: "doas", Password: []byte("s3cret")}).Run(context.Background(), "true", nil)
+	if !errors.Is(err, ErrBecome) || !strings.Contains(err.Error(), "remove become_password_file") {
+		t.Fatalf("err = %v, want ErrBecome refusing the password", err)
+	}
+	if _, err := os.Stat(log); err == nil {
+		t.Fatal("doas ran with a password set")
+	}
+}
+
+func TestBecomeUnknownMethod(t *testing.T) {
+	_, cfg := becomeServer(t, "nopasswd")
+	_, err := (&Become{Client: dial(t, cfg), Method: "su"}).Run(context.Background(), "true", nil)
+	if !errors.Is(err, ErrBecome) || !strings.Contains(err.Error(), "use sudo or doas") {
+		t.Fatalf("err = %v", err)
+	}
+}

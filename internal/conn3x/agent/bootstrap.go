@@ -28,7 +28,7 @@ type Options struct {
 	// Payload returns the gzipped agent for a GOARCH and the sha256 of the
 	// binary inside. Nil means Embedded.
 	Payload func(arch string) (gz []byte, sum [32]byte, err error)
-	// Become, when set, runs the agent as root through sudo.
+	// Become, when set, runs the agent as root through sudo or doas.
 	Become *ssh.Become
 }
 
@@ -137,8 +137,9 @@ umask "$um"
 exec "$p/$name"`
 
 // stepPathScript goes in front of the start script, before hostScript sets
-// hostPath, and hands the agent the PATH sudo or the login gave it, which
-// is the PATH a command gets over SSH. The agent runs commands with it.
+// hostPath, and hands the agent the PATH sudo, doas or the login gave it,
+// which is the PATH a command gets over SSH. The agent runs commands with
+// it.
 const stepPathScript = "CONN3X_STEP_PATH=$PATH; export CONN3X_STEP_PATH\n"
 
 type build struct {

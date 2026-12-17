@@ -26,9 +26,14 @@ import (
 // and with one it writes the password to stdin only once "sudo -S" has
 // printed its prompt, and the command's input only once the command has
 // started.
+//
+// With Method "doas", Become runs commands through "doas -n" instead and
+// never sends a password: doas reads one only from a terminal, so the
+// login needs a "permit nopass" rule.
 type Become struct {
 	Client   *Client
-	Password []byte // empty when sudo is NOPASSWD
+	Password []byte // empty when sudo is NOPASSWD; always empty for doas
+	Method   string // "sudo" or "", the same thing, or "doas"
 
 	mu        sync.Mutex
 	probed    bool
@@ -46,6 +51,17 @@ func (b *Become) Run(ctx context.Context, cmd string, stdin []byte) (Result, err
 	inner := "/bin/sh -c " + Quote(Prelude+cmd)
 	var res Result
 	var err error
+	if b.Method == "doas" {
+		// doas takes "--" and passes the exit status, stdin and stdout
+		// through; it resets PATH and HOME, which Prelude doesn't rely on.
+		res, err = b.Client.Run(ctx, "doas -n -- "+inner, stdin)
+		if err == nil && res.ExitCode != 0 {
+			if doasErr := DoasFailure(res.Stderr, b.Client.addr); doasErr != nil {
+				return res, doasErr
+			}
+		}
+		return res, err
+	}
 	if b.needsPass {
 		res, err = b.runPrompted(ctx, inner, stdin)
 	} else {
@@ -198,6 +214,15 @@ func (b *Become) ready(ctx context.Context) error {
 // probe learns whether sudo will ask for a password. It asks about
 // /bin/sh, the command Run hands sudo, so a NOPASSWD rule for it counts.
 func (b *Become) probe(ctx context.Context) {
+	switch b.Method {
+	case "", "sudo":
+	case "doas":
+		b.probeDoas(ctx)
+		return
+	default:
+		b.probeErr = fmt.Errorf("%w on %s: become_method %q isn't supported; use sudo or doas", ErrBecome, b.Client.addr, b.Method)
+		return
+	}
 	res, err := b.Client.Run(ctx, "sudo -n -- /bin/sh -c true", nil)
 	switch {
 	case err != nil:
@@ -218,7 +243,30 @@ func (b *Become) probe(ctx context.Context) {
 	}
 }
 
-// ErrBecome is wrapped by every failure of sudo itself.
+// probeDoas checks that doas runs /bin/sh, the command Run hands it,
+// without a password.
+func (b *Become) probeDoas(ctx context.Context) {
+	// The provider refuses this first; a password here would go unused.
+	if len(b.Password) > 0 {
+		b.probeErr = fmt.Errorf("%w on %s: doas reads a password only from a terminal, so Conn3x can't give it one; remove become_password_file and add a \"permit nopass <user> as root\" rule to /etc/doas.conf", ErrBecome, b.Client.addr)
+		return
+	}
+	res, err := b.Client.Run(ctx, "doas -n -- /bin/sh -c true", nil)
+	switch {
+	case err != nil:
+		b.probeErr = err
+	case res.ExitCode == 0:
+	case res.ExitCode == 127:
+		b.probeErr = fmt.Errorf("%w on %s: doas isn't installed (%s)", ErrBecome, b.Client.addr, strings.TrimSpace(string(res.Stderr)))
+	default:
+		b.probeErr = DoasFailure(res.Stderr, b.Client.addr)
+		if b.probeErr == nil {
+			b.probeErr = fmt.Errorf("%w on %s: doas failed: %s", ErrBecome, b.Client.addr, strings.TrimSpace(string(res.Stderr)))
+		}
+	}
+}
+
+// ErrBecome is wrapped by every failure of sudo or doas itself.
 var ErrBecome = errors.New("become failed")
 
 // SudoFailure recognizes sudo's own refusals in stderr, and is nil for
@@ -234,6 +282,20 @@ func SudoFailure(stderr []byte, addr string) error {
 		return fmt.Errorf("%w on %s: %s", ErrBecome, addr, msg)
 	case strings.Contains(msg, "password is required"):
 		return fmt.Errorf("%w on %s: sudo needs a password; set become_password_file in the ssh block, or pass -become-password-file to conn3x run", ErrBecome, addr)
+	}
+	return nil
+}
+
+// DoasFailure recognizes doas's own refusals in stderr, and is nil for
+// anything else. These are OpenDoas's words, exit status 1, as checked on
+// Alpine 3.22 and Debian 13.
+func DoasFailure(stderr []byte, addr string) error {
+	msg := strings.TrimSpace(string(stderr))
+	switch {
+	case strings.Contains(msg, "doas: Authentication required"):
+		return fmt.Errorf("%w on %s: doas needs a password, which Conn3x can't give it; add a \"permit nopass <user> as root\" rule for the login user to /etc/doas.conf", ErrBecome, addr)
+	case strings.Contains(msg, "doas: Operation not permitted"):
+		return fmt.Errorf("%w on %s: doas has no rule that lets the login user run commands as root; add \"permit nopass <user> as root\" to /etc/doas.conf", ErrBecome, addr)
 	}
 	return nil
 }

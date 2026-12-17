@@ -47,7 +47,9 @@ func TestCircuitInventory(t *testing.T) {
 circuit "db" {
   hosts = { db1 = "192.0.2.21" }
   ssh {
-    user = "dba"
+    user          = "dba"
+    become        = true
+    become_method = "doas"
   }
 }
 `)
@@ -75,6 +77,9 @@ circuit "db" {
 	}
 	if u := o.sshFor("db1", all.Vars("db1"))["user"]; !u.RawEquals(cty.StringVal("dba")) {
 		t.Errorf("db1 user %#v", u)
+	}
+	if m := o.sshFor("db1", all.Vars("db1"))["become_method"]; !m.RawEquals(cty.StringVal("doas")) {
+		t.Errorf("db1 become_method %#v", m)
 	}
 
 	for name, src := range map[string]string{
@@ -223,6 +228,20 @@ func TestRunAnsibleBecome(t *testing.T) {
 	}
 	if b, err := becomeOf(map[string]string{"ansible_become": "yes", "ansible_become_method": "sudo"}); err != nil || !b {
 		t.Errorf("ansible_become_method=sudo: %v, %v", b, err)
+	}
+	// doas goes to the ssh block's become_method (#1961); sudo is the default.
+	doas := map[string]string{"ansible_become": "yes", "ansible_become_method": "doas"}
+	if b, err := becomeOf(doas); err != nil || !b {
+		t.Errorf("ansible_become_method=doas: %v, %v", b, err)
+	}
+	if got := (runOptions{}).sshFor("a", doas)["become_method"]; !got.RawEquals(cty.StringVal("doas")) {
+		t.Errorf("ansible_become_method=doas: become_method %#v", got)
+	}
+	if got, ok := (runOptions{}).sshFor("a", map[string]string{"ansible_become": "yes", "ansible_become_method": "sudo"})["become_method"]; ok {
+		t.Errorf("ansible_become_method=sudo: become_method %#v", got)
+	}
+	if _, err := becomeOf(map[string]string{"ansible_become": "yes", "ansible_become_method": "pbrun"}); err == nil || !strings.Contains(err.Error(), "sudo or doas") {
+		t.Errorf("ansible_become_method=pbrun: %v", err)
 	}
 	if b, err := becomeOf(map[string]string{"ansible_become_user": "postgres"}); err != nil || b {
 		t.Errorf("a become user without ansible_become: %v, %v", b, err)

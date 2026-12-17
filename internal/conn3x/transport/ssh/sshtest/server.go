@@ -574,3 +574,30 @@ func (s *Server) FakeSudo(t testing.TB, mode string) {
 	}
 	s.Env = append(s.Env, "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_SUDO="+mode)
 }
+
+// fakeDoasScript behaves like OpenDoas run with -n: its refusals are
+// OpenDoas's own words. FAKE_DOAS_LOG, when set, gets each command line.
+const fakeDoasScript = `#!/bin/sh
+[ -n "$FAKE_DOAS_LOG" ] && printf '%s\n' "$*" >> "$FAKE_DOAS_LOG"
+[ "$1" = -n ] || { echo "fake doas: only -n is supported" >&2; exit 1; }
+shift
+[ "$1" = -- ] && shift
+case "$FAKE_DOAS" in
+  nopass) ;;
+  password) echo "doas: Authentication required" >&2; exit 1 ;;
+  deny) echo "doas: Operation not permitted" >&2; exit 1 ;;
+esac
+DOAS_USER=fake exec "$@"
+`
+
+// FakeDoas puts a fake doas first on the PATH of every command the server
+// runs. mode is "nopass", "password" (a rule without nopass) or "deny"
+// (no rule).
+func (s *Server) FakeDoas(t testing.TB, mode string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "doas"), []byte(fakeDoasScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.Env = append(s.Env, "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_DOAS="+mode)
+}

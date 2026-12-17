@@ -70,7 +70,7 @@ func freshLogin(ctx context.Context, conn cty.Value) (modules.Runner, func(), er
 		}
 		password = []byte(strings.TrimRight(string(raw), "\r\n"))
 	}
-	return &ssh.Become{Client: client, Password: password}, closeIt, nil
+	return &ssh.Become{Client: client, Password: password, Method: stringOr(optional(conn, "become_method"), "")}, closeIt, nil
 }
 
 func newGuardID() string {
