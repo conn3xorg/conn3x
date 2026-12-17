@@ -50,7 +50,13 @@ update() {
 	done
 }
 
+# A download that stalls mid-file fails nothing, so nothing here moves
+# on, and the caller ends up killing apt-get instead. try_install sets
+# CONN3X_APT_NEXT_MIRROR=1 on the update it runs before its second try,
+# so that try doesn't go back to the mirror that stalled: postgresql-16
+# stalled on archive.ubuntu.com in both tries (run 50070502146).
 if [ "$cmd" = update ]; then
+	[ "${CONN3X_APT_NEXT_MIRROR-}" != 1 ] || switch download || :
 	update "$@"
 	exit
 fi

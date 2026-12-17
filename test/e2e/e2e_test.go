@@ -39,6 +39,8 @@ func rpmImage(image string) bool { return image == "rocky10" || image == "fedora
 // so one bad download costs a test about 5 minutes at most. On ubuntu2404,
 // apt-get has kept running for minutes after its http method died, and a
 // mirror has answered mid-sync, where a second try gets through (#1427).
+// On ubuntu2404 the second try starts on the next mirror in the image's
+// list, as a stalled download would otherwise stall again there.
 // SIGKILL goes to timeout's whole process group, apt-get included, which
 // had outlived a SIGTERM; dpkg then finishes whatever the kill cut short.
 //
@@ -76,6 +78,7 @@ try_install() {
 	echo "install failed or hung ($?), trying once more"
 	sleep 10
 	! command -v dpkg >/dev/null || dpkg --configure -a
+	[ ! -r /etc/apt/conn3x-mirrors.txt ] || CONN3X_APT_NEXT_MIRROR=1 apt-get -q update >/dev/null 2>&1 || :
 	try_once "$1"
 }
 `
