@@ -1400,6 +1400,14 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 			if gone {
 				continue
 			}
+			// A directory and a file, template, download or link can't
+			// both be at one path, though two of the latter can.
+			switch st.block {
+			case "directory":
+				cs = append(cs, claim{"isdir " + p, at, what, false, false}, claim{"notdir " + p, "", what, true, false})
+			case "file", "template", "download", "link":
+				cs = append(cs, claim{"notdir " + p, at, what, false, false}, claim{"isdir " + p, "", what, true, false})
+			}
 			for d := p; d != "/"; {
 				d = path.Dir(d)
 				cs = append(cs, claim{"dir " + d, at, "directory, " + quote(d) + ",", false, false}, claim{"path " + d, "", "path, " + quote(d) + ",", true, false})
