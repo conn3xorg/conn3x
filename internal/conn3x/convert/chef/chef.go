@@ -1403,9 +1403,13 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 			}
 			// A directory or checkout and a file, template, download or
 			// link can't both be at one path, though two of the latter can.
+			// A checkout can go through a link made before it, as git
+			// clones into a link to an empty directory.
 			switch st.block {
-			case "directory", "git":
+			case "directory":
 				cs = append(cs, claim{"isdir " + p, at, what, false, false}, claim{"notdir " + p, "", what, true, false})
+			case "git":
+				cs = append(cs, claim{"isdir " + p, at, what, false, false}, claim{"plain " + p, "", what, true, false})
 			case "file", "template", "download", "link":
 				cs = append(cs, claim{"notdir " + p, at, what, false, false}, claim{"isdir " + p, "", what, true, false})
 			}
@@ -1424,8 +1428,26 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 			}
 		}
 	}
+	ws := writes(kind, st)
+	fileLike := (st.block == "file" || st.block == "template" || st.block == "download") && len(ws) == 1
 	for _, x := range cs {
-		if first, ok := c.claimed[x.key]; ok && x.check && x.clone {
+		// A file on a path another step needs as a directory, or the
+		// other way round: one resource won't fix that.
+		prefix, at, _ := strings.Cut(x.key, " ")
+		kindClash := prefix == "isdir" || prefix == "notdir" || prefix == "plain" || prefix == "dir" && fileLike && at == ws[0]
+		if first, ok := c.claimed[x.key]; ok && x.check && kindClash {
+			want, other := "a directory", "a file"
+			if prefix == "isdir" || prefix == "dir" {
+				want, other = other, want
+			}
+			if want == "a file" && st.block == "link" {
+				want = "a link"
+			}
+			if other == "a file" && strings.HasPrefix(first, "the link resource") {
+				other = "a link"
+			}
+			return fmt.Sprintf("needs %s to be %s, but %s makes it %s; one path can't be both, so move one of them", quote(at), want, first, other)
+		} else if ok && x.check && x.clone {
 			return fmt.Sprintf("checks out into %s, below which %s writes first, and git clones only into an empty directory; check it out into a directory nothing else writes", strings.TrimSuffix(strings.TrimPrefix(x.what, "directory, "), ","), first)
 		} else if ok && x.check {
 			return fmt.Sprintf("writes the same %s as %s, and two steps for it would each undo what the other sets; make them one resource", x.what, first)

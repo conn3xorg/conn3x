@@ -784,15 +784,15 @@ func TestClaimBelow(t *testing.T) {
 		{"git and cron_d", git + cron, "cron_d[", "writes the same directory, /etc/cron.d,"},
 		{"cron_d and git", cron + git, "git[", "checks out into /etc/cron.d, below which the cron_d resource at a/recipes/default.rb line 1 writes first, and git clones only into an empty directory"},
 		{"file and link above", "file '/a/b' do\n  content 'x'\nend\nlink '/a' do\n  to '/srv/a'\nend\n", "link[", "writes the same directory, /a,"},
-		{"directory and file", "directory '/srv/x'\nfile '/srv/x' do\n  content 'x'\nend\n", "file[", "writes the same file, /srv/x, as the directory resource"},
-		{"link and directory", "link '/srv/x' do\n  to '/srv/y'\nend\ndirectory '/srv/x'\n", "directory[", "writes the same path, /srv/x, as the link resource"},
-		{"file, then a file below it", "file '/srv/x' do\n  content 'x'\nend\nfile '/srv/x/y' do\n  content 'y'\nend\n", "file[/srv/x/y]", "writes the same directory, /srv/x, as the file resource"},
-		{"directory below, then a file above", "directory '/srv/x/y'\nfile '/srv/x' do\n  content 'x'\nend\n", "file[", "writes the same directory, /srv/x, as the directory resource"},
-		{"file, then cron_d below", "file '/etc/cron.d' do\n  content 'x'\nend\n" + cron, "cron_d[", "writes the same directory, /etc/cron.d, as the file resource"},
-		{"directory and remote_file", "directory '/srv/x'\nremote_file '/srv/x' do\n  source 'https://x.example/a'\n  checksum 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\nend\n", "remote_file[", "writes the same file, /srv/x, as the directory resource"},
-		{"cookbook_file and directory", "cookbook_file '/srv/x' do\n  source 'k.asc'\nend\ndirectory '/srv/x'\n", "directory[", "writes the same path, /srv/x, as the cookbook_file resource"},
-		{"file and git", "file '/srv/x' do\n  content 'x'\nend\ngit '/srv/x' do\n  repository 'https://x.example/a.git'\nend\n", "git[", "writes the same file, /srv/x, as the file resource"},
-		{"git and file", "git '/srv/x' do\n  repository 'https://x.example/a.git'\nend\nfile '/srv/x' do\n  content 'x'\nend\n", "file[", "writes the same file, /srv/x, as the git resource"},
+		{"directory and file", "directory '/srv/x'\nfile '/srv/x' do\n  content 'x'\nend\n", "file[", "needs /srv/x to be a file, but the directory resource at a/recipes/default.rb line 1 makes it a directory"},
+		{"link and directory", "link '/srv/x' do\n  to '/srv/y'\nend\ndirectory '/srv/x'\n", "directory[", "needs /srv/x to be a directory, but the link resource at a/recipes/default.rb line 1 makes it a link"},
+		{"file, then a file below it", "file '/srv/x' do\n  content 'x'\nend\nfile '/srv/x/y' do\n  content 'y'\nend\n", "file[/srv/x/y]", "needs /srv/x to be a directory, but the file resource at a/recipes/default.rb line 1 makes it a file"},
+		{"directory below, then a file above", "directory '/srv/x/y'\nfile '/srv/x' do\n  content 'x'\nend\n", "file[", "needs /srv/x to be a file, but the directory resource at a/recipes/default.rb line 1 makes it a directory"},
+		{"file, then cron_d below", "file '/etc/cron.d' do\n  content 'x'\nend\n" + cron, "cron_d[", "needs /etc/cron.d to be a directory, but the file resource at a/recipes/default.rb line 1 makes it a file"},
+		{"directory and remote_file", "directory '/srv/x'\nremote_file '/srv/x' do\n  source 'https://x.example/a'\n  checksum 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\nend\n", "remote_file[", "needs /srv/x to be a file, but the directory resource at a/recipes/default.rb line 1 makes it a directory"},
+		{"cookbook_file and directory", "cookbook_file '/srv/x' do\n  source 'k.asc'\nend\ndirectory '/srv/x'\n", "directory[", "needs /srv/x to be a directory, but the cookbook_file resource at a/recipes/default.rb line 1 makes it a file"},
+		{"file and git", "file '/srv/x' do\n  content 'x'\nend\ngit '/srv/x' do\n  repository 'https://x.example/a.git'\nend\n", "git[", "needs /srv/x to be a directory, but the file resource at a/recipes/default.rb line 1 makes it a file"},
+		{"git and file", "git '/srv/x' do\n  repository 'https://x.example/a.git'\nend\nfile '/srv/x' do\n  content 'x'\nend\n", "file[", "needs /srv/x to be a file, but the git resource at a/recipes/default.rb line 1 makes it a directory"},
 		{"file and git above", "file '/srv/app/x' do\n  content 'x'\nend\ngit '/srv/app' do\n  repository 'https://x.example/a.git'\nend\n", "git[", "checks out into /srv/app, below which the file resource at a/recipes/default.rb line 1 writes first, and git clones only into an empty directory"},
 		{"file below yum repo", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/yum.repos.d/a.repo/x' do\n  content 'x'\nend\n", "file[", "writes the same path, /etc/yum.repos.d/a.repo,"},
 		{"git at / and cron_d", "git '/' do\n  repository 'https://x.example/a.git'\nend\n" + cron, "cron_d[", "writes the same directory, /,"},
@@ -816,6 +816,7 @@ func TestClaimBelow(t *testing.T) {
 		"file '/srv/x' do\n  action :delete\nend\ndirectory '/srv/x'\n",
 		"directory '/srv/app'\ngit '/srv/app' do\n  repository 'https://x.example/a.git'\nend\n",
 		"link '/srv/x' do\n  to '/srv/y'\nend\nfile '/srv/x/z' do\n  content 'x'\nend\n",
+		"link '/srv/app' do\n  to '/data/app'\nend\ngit '/srv/app' do\n  repository 'https://x.example/a.git'\nend\n",
 		"file '/srv/x' do\n  action :delete\nend\ndirectory '/srv/x/y'\n",
 		"file '/srv/app/x' do\n  action :delete\nend\ngit '/srv/app' do\n  repository 'https://x.example/a.git'\nend\n",
 		"directory '/a/b' do\n  action :delete\nend\nlink '/a' do\n  to '/srv/a'\nend\n",
@@ -837,7 +838,7 @@ func TestClaimDirectoryThenFileAfterReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Converted != 1 || len(res.Review) != 2 || !strings.HasPrefix(res.Review[1].Task, "file[") || !strings.HasPrefix(res.Review[1].Reason, "writes the same file, /etc/cron.d/job, as the directory resource") {
+	if res.Converted != 1 || len(res.Review) != 2 || !strings.HasPrefix(res.Review[1].Task, "file[") || !strings.HasPrefix(res.Review[1].Reason, "needs /etc/cron.d/job to be a file, but the directory resource") {
 		t.Fatalf("converted %d, review %+v:\n%s", res.Converted, res.Review, res.HCL)
 	}
 }
