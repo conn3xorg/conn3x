@@ -189,13 +189,15 @@ type conv struct {
 	seen  map[string]bool
 	used  map[string]int
 	// accounts are the users and groups resources are for, as "user NAME",
-	// what cron, repository and git steps write, as "git DEST", and the
-	// files on the host cron and repository steps write, as "path P", and
-	// file, link and download steps, as "file P", with where the first
-	// resource for each is.
+	// with where the first resource for each is.
 	accounts map[string]string
-	body     *hclwrite.Body
-	heads    []string // TODO(convert) lines on files Chef loads before any recipe
+	// claimed is what cron, repository and git steps write, as "git DEST",
+	// and the files on the host cron and repository steps write, as
+	// "path P", and file, link and download steps, as "file P", with where
+	// the first resource for each is.
+	claimed map[string]string
+	body    *hclwrite.Body
+	heads   []string // TODO(convert) lines on files Chef loads before any recipe
 	// items are the resources of the run, in order; whole are the recipes
 	// left for review as a whole, with their TODO(convert) lines.
 	items []item
@@ -1335,16 +1337,13 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 		}
 		c.accounts[account] = fmt.Sprintf("%s line %d", rel, s.Line)
 	}
-	if why == "" {
-		why = c.claim(s.Name, st, rel, s.Line)
-	}
 	return st, why
 }
 
 // claim records that st, of the resource kind at line, writes what its
 // claimBy attribute names and the files on the host it writes, or says
-// why it can't: a step before it writes the same. Like an account, it's
-// claimed only once the step is written, and only when nothing clashes.
+// why it can't: a step before it writes the same. It's claimed only once
+// the step is final, in claims, and only when nothing clashes.
 func (c *conv) claim(kind string, st step, rel string, line int) string {
 	// A claim with no at is only checked, and one that doesn't check is
 	// only recorded.
@@ -1376,19 +1375,32 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 		}
 	}
 	for _, x := range cs {
-		if first, ok := c.accounts[x.key]; ok && x.check {
+		if first, ok := c.claimed[x.key]; ok && x.check {
 			return fmt.Sprintf("writes the same %s as %s, and two steps for it would each undo what the other sets; make them one resource", x.what, first)
 		}
 	}
-	if c.accounts == nil {
-		c.accounts = map[string]string{}
-	}
 	for _, x := range cs {
-		if _, ok := c.accounts[x.key]; !ok && x.at != "" {
-			c.accounts[x.key] = x.at
+		if _, ok := c.claimed[x.key]; !ok && x.at != "" {
+			c.claimed[x.key] = x.at
 		}
 	}
 	return ""
+}
+
+// claims claims, in order, what each resource of rs that still makes a
+// step writes, leaving for review each one a step before it writes the
+// same, and says whether it left any. A resource left for review claims
+// nothing, so no later one is said to undo a step that was never written.
+func (c *conv) claims(rs []*res) bool {
+	c.claimed = map[string]string{}
+	left := false
+	for _, r := range rs {
+		if r.why == "" {
+			r.why = c.claim(r.s.Name, r.st, r.rel, r.s.Line)
+			left = left || r.why != ""
+		}
+	}
+	return left
 }
 
 func pkg(name string, actions []string) ([]attr, string) {

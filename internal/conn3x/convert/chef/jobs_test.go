@@ -733,6 +733,19 @@ func TestSameFileTwice(t *testing.T) {
 	}
 }
 
+// A resource left for review claims nothing, though its step would have:
+// a file that notifies an action no handler has writes no step, so the
+// cron_d after it converts, with no reason citing that file.
+func TestClaimOnlyWhenFinal(t *testing.T) {
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "service 's'\nfile '/etc/cron.d/job' do\n  content 'x'\n  notifies :frobnicate, 'service[s]'\nend\ncron_d 'job' do\n  command 'x'\nend\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Converted != 2 || len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Task, "file[") || strings.Contains(res.Review[0].Reason, "writes the same") {
+		t.Fatalf("converted %d, review %+v:\n%s", res.Converted, res.Review, res.HCL)
+	}
+}
+
 // No cron command, and no login or token in a repository or git URL,
 // shows in a reason, a note, a comment in the circuit or what convert chef
 // writes to standard error. A command or URL that converts is only ever

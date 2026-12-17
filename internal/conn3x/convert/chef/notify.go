@@ -132,7 +132,16 @@ func (c *conv) run() {
 			}
 		}
 	}
-	ns := c.settle(rs, c.notifs(rs))
+	// Claims wait for settle, and a resource a claim leaves for review can
+	// leave the notifications to or from it without a handler, so the two
+	// take turns until neither leaves another.
+	ns := c.notifs(rs)
+	for {
+		ns = c.settle(rs, ns)
+		if !c.claims(rs) {
+			break
+		}
+	}
 	for _, r := range rs {
 		if r.why == "" && r.st.attrs != nil {
 			name := r.s.Args[0].Str + "_" + r.s.Name
