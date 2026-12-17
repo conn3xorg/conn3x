@@ -171,13 +171,19 @@ func (s *server) handle(ctx context.Context, e *agentpb.Envelope) {
 	}
 }
 
+// stepPath is the PATH a step's commands run with: sudo's default
+// secure_path, the order a root login or sudo gives them over SSH, so a tool
+// in /usr/local/bin is found the same way with or without the agent.
+const stepPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 // exec runs a command the way the shell transport does, in its own process
 // group so that canceling it kills everything it started.
 func (s *server) exec(ctx context.Context, id uint64, req *agentpb.ExecRequest) {
 	runCtx, kill := context.WithCancel(ctx)
 	defer kill()
-	// The same prelude as ssh.Prelude, so the login umask doesn't shape what a command creates.
-	c := exec.CommandContext(runCtx, "/bin/sh", "-c", "export LC_ALL=C; umask 022; "+req.Cmd)
+	// The same prelude as ssh.Prelude, so the login umask doesn't shape what a command creates,
+	// plus stepPath in place of the agent's own bare PATH.
+	c := exec.CommandContext(runCtx, "/bin/sh", "-c", "export LC_ALL=C PATH="+stepPath+"; umask 022; "+req.Cmd)
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	c.WaitDelay = waitDelay

@@ -182,6 +182,16 @@ func TestKilledBySignalExits128PlusN(t *testing.T) {
 	}
 }
 
+func TestCommandPathPutsUsrLocalFirst(t *testing.T) {
+	a := serve(t)
+	a.send(t, &agentpb.Envelope{ID: 1, Exec: &agentpb.ExecRequest{Cmd: "printf %s \"$PATH\""}})
+	// sudo's default secure_path, as a root login or sudo gives over SSH.
+	const want = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	if e := a.reply(t); e.Result == nil || string(e.Result.Stdout) != want {
+		t.Fatalf("reply %+v, want PATH %q", e, want)
+	}
+}
+
 func TestFileReadUnknownOwnerFallsBack(t *testing.T) {
 	names = func(uid, gid uint32) (string, string, error) { return "", "", errors.New("user: unknown userid 4242") }
 	t.Cleanup(func() { names = lookupNames })
