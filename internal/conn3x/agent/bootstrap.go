@@ -136,6 +136,11 @@ cd -- "$here" || exit 126
 umask "$um"
 exec "$p/$name"`
 
+// stepPathScript goes in front of the start script, before hostScript sets
+// hostPath, and hands the agent the PATH sudo or the login gave it, which
+// is the PATH a command gets over SSH. The agent runs commands with it.
+const stepPathScript = "CONN3X_STEP_PATH=$PATH; export CONN3X_STEP_PATH\n"
+
 type build struct {
 	gz   []byte
 	sum  string
@@ -268,7 +273,7 @@ func Attach(ctx context.Context, c Host, o Options) (*Client, error) {
 // start runs the agent cached in dir, if its sha256 is still want, and
 // waits for its hello.
 func start(ctx context.Context, c Host, dir, name, want string, become *ssh.Become) (*Client, error) {
-	script := hostScript(startScript, ssh.Quote(dir), ssh.Quote(name), want)
+	script := stepPathScript + hostScript(startScript, ssh.Quote(dir), ssh.Quote(name), want)
 	if become != nil {
 		a, err := startBecome(ctx, c, script, become)
 		if err != nil && !errors.Is(err, ssh.ErrBecome) {

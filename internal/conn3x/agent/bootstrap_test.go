@@ -166,12 +166,13 @@ func TestAttachUploadsThenReusesCache(t *testing.T) {
 	}
 	before := len(h.Commands())
 	// Commands run where a shell command would, not in the cache, and
-	// with the same umask, not the bootstrap's.
-	shell, err := dialServer(t, h.Server).Run(ctx, "pwd; umask", nil)
+	// with the same umask and PATH, not the bootstrap's.
+	const where = `pwd; umask; printf '%s\n' "$PATH"`
+	shell, err := dialServer(t, h.Server).Run(ctx, where, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustRun(t, a, "pwd; umask"); got != string(shell.Stdout) {
+	if got := mustRun(t, a, where); got != string(shell.Stdout) {
 		t.Fatalf("agent runs commands with %q, the shell with %q", got, shell.Stdout)
 	}
 	if got := h.Commands()[:before]; len(got) != 3 {
