@@ -125,8 +125,9 @@ func hostModule(full string, collections []string) func(*input) ([]step, string)
 // hostValue writes an argument's YAML value as HCL, typed as Ansible's
 // YAML 1.1 reads it, or says why it can't.
 func (in *input) hostValue(key string, n *yaml.Node) (string, string) {
-	if secretKey.MatchString(key) {
-		return "", "passes " + key + ", which looks like a secret, and a script step's args are in the plan and state; -host-modules can't pass a secret to check mode yet"
+	const inState = ", and a script step's args are in the plan and state; -host-modules can't pass a secret to check mode yet"
+	if secretArgValue(key, n) {
+		return "", "passes " + key + ", which looks like a secret" + inState
 	}
 	switch n.Kind {
 	case yaml.SequenceNode:
@@ -171,7 +172,13 @@ func (in *input) hostValue(key string, n *yaml.Node) (string, string) {
 			return "null", ""
 		}
 	}
-	return markTemplate(in.render(key, n.Value)), ""
+	// The value is read as written out, play variables filled in, so a
+	// secret one of them holds counts too.
+	v := in.render(key, n.Value)
+	if secretText(v) {
+		return "", "passes " + key + " a value that looks like a secret" + inState
+	}
+	return markTemplate(v), ""
 }
 
 // hclKey is k as an object key: bare when it's an identifier HCL doesn't
