@@ -1440,9 +1440,7 @@ func TestSecretAfterReference(t *testing.T) {
 		cases[`command: {cmd: "echo `+text+`", creates: /x}`] = review
 	}
 	// A parser splits user info at the last @, so a literal after the
-	// reference is part of the password. Content and line only: in a
-	// command the reference renders as ${replace(...)}, which the URL
-	// pattern doesn't read, on main too (#2051).
+	// reference is part of the password, in a command too (#2051).
 	for _, text := range []string{
 		"url=postgres://{{ user }}:{{ pre }}@hunter2xyz@localhost/db",
 		"url=postgres://app:{{ pre }}@hunter2xyz:{{ pw }}@localhost/db",
@@ -1452,6 +1450,11 @@ func TestSecretAfterReference(t *testing.T) {
 	} {
 		cases[`copy: {dest: /etc/a, content: "`+text+`\n"}`] = true
 		cases[`lineinfile: {path: /etc/a, line: "`+text+`"}`] = true
+		// In a command, a lone quote is refused for how it splits, and a
+		// space ends the word, leaving hunter2 as the URL's host.
+		if !strings.ContainsAny(text, "' ") || strings.Contains(text, "'postgres") {
+			cases[`command: {cmd: "echo `+text+`", creates: /x}`] = true
+		}
 	}
 	// In a command, a default is refused for how it splits, not as a secret.
 	cases[`copy: {dest: /etc/a, content: "Bearer {{ db_password }}\n"}`] = false
