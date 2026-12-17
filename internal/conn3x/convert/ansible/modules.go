@@ -4184,9 +4184,11 @@ const looksSecret = "looks like it holds a secret"
 // urlPassMark is a reference that is a URL's whole password: after ://
 // and a user, alone before the @, with no later @ in the authority, since
 // a parser splits user info at the last @ and the password would then hold
-// whatever comes between. Marks count as one unit, so an @ inside one
-// doesn't end the user or the host.
-var urlPassMark = regexp.MustCompile("(://(?:[^/?#@\\s:\x00]|\x00[^\x00]*\x00)*):\x00[^\x00]*\x00@((?:[^/?#@\\s'\"\x00]|\x00[^\x00]*\x00)*(?:[/?#\\s'\"]|$))")
+// whatever comes between. Only /, ?, #, a line break or the end ends the
+// host: a quote or a space doesn't, since a parser can keep either in the
+// password. Marks count as one unit, so an @ inside one doesn't end the
+// user or the host.
+var urlPassMark = regexp.MustCompile("(://(?:[^/?#@\\s:\x00]|\x00[^\x00]*\x00)*):\x00[^\x00]*\x00@((?:[^/?#@\r\n\x00]|\x00[^\x00]*\x00)*(?:[/?#\r\n]|$))")
 
 const secretCommand = "has a command that " + looksSecret + ", such as a password or a token; a step would keep it in the plan and state"
 

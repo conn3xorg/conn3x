@@ -1432,6 +1432,7 @@ func TestSecretAfterReference(t *testing.T) {
 		"url=postgres://app:{{ pre }}hunter2@localhost/db":         true,
 		"url=postgres://{{ user }}:hunter2xyz@localhost/db":        true,
 		"password=hun:{{ pre }}@":                                  true,
+		"url='postgres://{{ user }}:{{ db_password }}@localhost'":  false,
 		"url=postgres://app:{{ db_password }}@{{ user }}/db":       false,
 	} {
 		cases[`copy: {dest: /etc/a, content: "`+text+`\n"}`] = review
@@ -1445,6 +1446,9 @@ func TestSecretAfterReference(t *testing.T) {
 	for _, text := range []string{
 		"url=postgres://{{ user }}:{{ pre }}@hunter2xyz@localhost/db",
 		"url=postgres://app:{{ pre }}@hunter2xyz:{{ pw }}@localhost/db",
+		"url=postgres://app:{{ pre }}@hun'ter2xyz@localhost/db",
+		"url='postgres://app:{{ pre }}@hunter2xyz'@localhost/db",
+		"url=postgres://app:{{ pre }}@hunter2 xyz@localhost/db",
 	} {
 		cases[`copy: {dest: /etc/a, content: "`+text+`\n"}`] = true
 		cases[`lineinfile: {path: /etc/a, line: "`+text+`"}`] = true
