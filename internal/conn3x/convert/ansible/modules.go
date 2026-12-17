@@ -4181,8 +4181,12 @@ func commandLine(in *input) (string, string) {
 // a loop's reason can leave the item out.
 const looksSecret = "looks like it holds a secret"
 
-// urlPassMark is a reference alone between a URL's : and @.
-var urlPassMark = regexp.MustCompile(":\x00[^\x00]*\x00@")
+// urlPassMark is a reference that is a URL's whole password: after ://
+// and a user, alone before the @, with no later @ in the authority, since
+// a parser splits user info at the last @ and the password would then hold
+// whatever comes between. Marks count as one unit, so an @ inside one
+// doesn't end the user or the host.
+var urlPassMark = regexp.MustCompile("(://(?:[^/?#@\\s:\x00]|\x00[^\x00]*\x00)*):\x00[^\x00]*\x00@((?:[^/?#@\\s'\"\x00]|\x00[^\x00]*\x00)*(?:[/?#\\s'\"]|$))")
 
 const secretCommand = "has a command that " + looksSecret + ", such as a password or a token; a step would keep it in the plan and state"
 
@@ -4197,7 +4201,7 @@ const secretCommand = "has a command that " + looksSecret + ", such as a passwor
 // that is a URL's whole password, as in ://{{ u }}:{{ pw }}@, is left out
 // of the first pass, since the pattern would read ${pw} as the password.
 func secretText(s string) bool {
-	if convert.LooksSecret(marks.ReplaceAllString(urlPassMark.ReplaceAllString(s, ":@"), "$${${1}}")) {
+	if convert.LooksSecret(marks.ReplaceAllString(urlPassMark.ReplaceAllString(s, "${1}:@${2}"), "$${${1}}")) {
 		return true
 	}
 	var b strings.Builder
