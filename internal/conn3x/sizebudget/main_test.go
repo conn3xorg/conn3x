@@ -194,31 +194,61 @@ func TestMeasure(t *testing.T) {
 	if str < 0 {
 		t.Fatal("no conv string in .rodata")
 	}
-	for name, to := range map[string]uint64{
-		"main.Limit":                            rodata.Addr + uint64(str) + 8,
-		"github.com/opentofu/opentofu/conv.Ptr": agents[0][0] + 100,
+	// And conv's Ptr.N set to main's unnamed outer array of Nested in
+	// .data, which only the GC bitmap tells from a pointer (#2131).
+	nested, ok := symbol(syms, "main.Nested")
+	if !ok {
+		t.Fatal("no main.Nested")
+	}
+	data := f.Section(".data")
+	outer := le.Uint64(b[data.Offset+nested.Value-data.Addr:])
+	if outer < data.Addr || outer >= data.Addr+data.Size {
+		t.Fatalf("main.Nested's array is at %#x, not in .data", outer)
+	}
+	isMain := func(name string) bool { return strings.HasPrefix(name, "main.") }
+	for _, c := range []struct {
+		name string
+		to   uint64
+	}{
+		{"main.Limit", rodata.Addr + uint64(str) + 8},
+		{"github.com/opentofu/opentofu/conv.Ptr", agents[0][0] + 100},
+		{"github.com/opentofu/opentofu/conv.Ptr", outer},
 	} {
-		s, ok := symbol(syms, name)
+		s, ok := symbol(syms, c.name)
 		if !ok {
-			t.Fatalf("no %s", name)
+			t.Fatalf("no %s", c.name)
 		}
 		sec := f.Sections[s.Section]
 		off := sec.Offset + s.Value - sec.Addr
-		if name != "main.Limit" {
+		if c.name != "main.Limit" {
 			off += 8 // Ptr.N
 		}
-		c := slices.Clone(b)
-		le.PutUint64(c[off:], to)
+		mod := slices.Clone(b)
+		le.PutUint64(mod[off:], c.to)
 		bad := filepath.Join(t.TempDir(), "bad")
-		if err := os.WriteFile(bad, c, 0o600); err != nil {
+		if err := os.WriteFile(bad, mod, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_, want, err := measure(bin, 4096, isConv)
-		if err != nil {
-			t.Fatal(err)
+		for who, own := range map[string]func(string) bool{"conv": isConv, "main": isMain} {
+			_, want, err := measure(bin, 4096, own)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, got, err := measure(bad, 4096, own); err != nil || got != want {
+				t.Errorf("%s = %#x: %s owns %d bytes (%v), want %d", c.name, c.to, who, got, err, want)
+			}
 		}
-		if _, got, err := measure(bad, 4096, isConv); err != nil || got != want {
-			t.Errorf("%s = %#x: conv owns %d bytes (%v), want %d", name, to, got, err, want)
+	}
+
+	// A binary without the GC bitmap must fail, not read every word.
+	{
+		gc, ok := symbol(syms, "runtime.gcdata")
+		if !ok {
+			t.Fatal("no runtime.gcdata")
+		}
+		renamed := slices.DeleteFunc(slices.Clone(syms), func(s elf.Symbol) bool { return s == gc })
+		if n, err := unnamed(f, renamed, isConv, nil); err == nil {
+			t.Errorf("without runtime.gcdata: measured %d bytes, want an error", n)
 		}
 	}
 

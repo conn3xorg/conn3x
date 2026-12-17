@@ -23,7 +23,8 @@
 //     by reference. A RIP-relative LEAQ in a function, or a pointer in
 //     named or unnamed data outside .noptrdata, starts an item that runs
 //     to the next one. .noptrdata holds no pointers, only integers that
-//     may look like them.
+//     may look like them, and in .data only the words the runtime's GC
+//     bitmap (runtime.gcdata) marks are pointers.
 //     Ownership follows pointer chains of any length: an item is the
 //     converters' when a chain from converter code or data reaches it and
 //     nothing else points at it, directly or through other unnamed bytes.
@@ -588,6 +589,16 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool, skip [][2]ui
 		}
 		return gapAt(t) >= 0
 	}
+	// In .data only the words the GC bitmap marks hold pointers; the
+	// others are integers that may look like them.
+	data, edata, mask, err := dataPointers(f, syms)
+	if err != nil {
+		return 0, err
+	}
+	isPtr := func(a uint64) bool {
+		i := (a - data) / 8
+		return a < data || a >= edata || i < uint64(len(mask)) && mask[i]
+	}
 	var fences []uint64
 	for _, k := range skip {
 		g := gapAt(k[0])
@@ -630,7 +641,7 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool, skip [][2]ui
 		}
 		mine := own(s.Name)
 		for a := (s.Value + 7) &^ 7; a+8 <= s.Value+s.Size; a += 8 {
-			if t := binary.LittleEndian.Uint64(s.b[a-s.Value:]); gap(t) {
+			if t := binary.LittleEndian.Uint64(s.b[a-s.Value:]); isPtr(a) && gap(t) {
 				r.add(t, mine)
 			}
 		}
@@ -652,7 +663,7 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool, skip [][2]ui
 			continue
 		}
 		for p := (g.lo + 7) &^ 7; p+8 <= g.hi; p += 8 {
-			if t := binary.LittleEndian.Uint64(g.b[p-g.lo:]); gap(t) {
+			if t := binary.LittleEndian.Uint64(g.b[p-g.lo:]); isPtr(p) && gap(t) {
 				ptrs = append(ptrs, ptr{p, t})
 				starts = append(starts, t)
 			}
@@ -729,4 +740,81 @@ func unnamed(f *elf.File, syms []elf.Symbol, own func(string) bool, skip [][2]ui
 		owned += end - a
 	}
 	return owned, nil
+}
+
+// dataPointers returns [runtime.data, runtime.edata) and, per 8-byte word of
+// it, whether the word holds a pointer: the GC program runtime.gcdata, which
+// the linker writes from each .data symbol's type and runtime/mbitmap.go's
+// runGCProg reads. Its ops, from cmd/internal/gcprog:
+//
+//	00000000: stop
+//	0nnnnnnn: n bits from the next (n+7)/8 bytes, low bit first
+//	10000000 n c: repeat the last n bits c times; n, c are uvarints
+//	1nnnnnnn c: repeat the last n bits c times; c is a uvarint
+func dataPointers(f *elf.File, syms []elf.Symbol) (lo, hi uint64, mask []bool, err error) {
+	data, ok1 := symbol(syms, "runtime.data")
+	edata, ok2 := symbol(syms, "runtime.edata")
+	gc, ok3 := symbol(syms, "runtime.gcdata")
+	egc, ok4 := symbol(syms, "runtime.egcdata")
+	if !ok1 || !ok2 || !ok3 || !ok4 || int(gc.Section) >= len(f.Sections) {
+		return 0, 0, nil, errors.New("no runtime.data, runtime.edata, runtime.gcdata or runtime.egcdata symbol")
+	}
+	lo, hi = data.Value, edata.Value
+	sec := f.Sections[gc.Section]
+	if hi < lo || lo%8 != 0 || gc.Value < sec.Addr || egc.Value < gc.Value || egc.Value > sec.Addr+sec.Size {
+		return 0, 0, nil, errors.New("runtime.data or runtime.gcdata is out of place")
+	}
+	d, err := sec.Data()
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	p := d[gc.Value-sec.Addr : egc.Value-sec.Addr]
+	// A last partial word is never a pointer: the linker counts whole words.
+	words := int((hi - lo) / 8)
+	bad := errors.New("runtime.gcdata is not a GC program for .data")
+	uvarint := func() (int, bool) {
+		v, n := binary.Uvarint(p)
+		if n <= 0 || v > uint64(words) {
+			return 0, false
+		}
+		p = p[n:]
+		return int(v), true
+	}
+	for {
+		if len(p) == 0 {
+			return 0, 0, nil, bad
+		}
+		op := int(p[0])
+		p = p[1:]
+		n := op & 0x7f
+		if op == 0 {
+			break
+		}
+		if op&0x80 == 0 {
+			if len(p) < (n+7)/8 || len(mask)+n > words {
+				return 0, 0, nil, bad
+			}
+			for i := range n {
+				mask = append(mask, p[i/8]>>(i%8)&1 != 0)
+			}
+			p = p[(n+7)/8:]
+			continue
+		}
+		ok := true
+		if n == 0 {
+			n, ok = uvarint()
+		}
+		c, ok2 := uvarint()
+		if !ok || !ok2 || n == 0 || n > len(mask) || c > (words-len(mask))/n {
+			return 0, 0, nil, bad
+		}
+		for range n * c {
+			mask = append(mask, mask[len(mask)-n])
+		}
+	}
+	// The linker pads the program with zero bits to the end of .data.
+	if len(mask) != words {
+		return 0, 0, nil, fmt.Errorf("runtime.gcdata covers %d of the %d words of .data", len(mask), words)
+	}
+	return lo, hi, mask, nil
 }
