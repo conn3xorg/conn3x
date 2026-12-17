@@ -56,7 +56,7 @@ update() {
 # so that try doesn't go back to the mirror that stalled: postgresql-16
 # stalled on archive.ubuntu.com in both tries (run 50070502146).
 if [ "$cmd" = update ]; then
-	[ "${CONN3X_APT_NEXT_MIRROR-}" != 1 ] || switch download || :
+	[ "${CONN3X_APT_NEXT_MIRROR-}" != 1 ] || switch "install's first try" || :
 	update "$@"
 	exit
 fi

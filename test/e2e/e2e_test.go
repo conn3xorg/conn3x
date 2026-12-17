@@ -78,7 +78,7 @@ try_install() {
 	echo "install failed or hung ($?), trying once more"
 	sleep 10
 	! command -v dpkg >/dev/null || dpkg --configure -a
-	[ ! -r /etc/apt/conn3x-mirrors.txt ] || CONN3X_APT_NEXT_MIRROR=1 apt-get -q update >/dev/null 2>&1 || :
+	[ ! -r /etc/apt/conn3x-mirrors.txt ] || timeout -s KILL 60 env CONN3X_APT_NEXT_MIRROR=1 apt-get -q update >/dev/null || :
 	try_once "$1"
 }
 `
