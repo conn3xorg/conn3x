@@ -41,9 +41,38 @@ func TestRoleSecretDefault(t *testing.T) {
 			secret:   "62313365", // left out as a comment, as before
 		},
 		"secret list": {
-			defaults: "app_tokens: [tokaaa111, tokbbb222]\n",
-			task:     "- name: gone\n  file: {path: \"/tmp/{{ item }}\", state: absent}\n  loop: \"{{ app_tokens }}\"\n",
+			defaults: "app_token: [tokaaa111, tokbbb222]\n",
+			task:     "- name: gone\n  file: {path: \"/tmp/{{ item }}\", state: absent}\n  loop: \"{{ app_token }}\"\n",
 			secret:   "tokaaa111",
+		},
+		"number no_log": {
+			defaults: "rhsm_key: 770077\n",
+			task:     "- name: register\n  no_log: true\n  community.general.redhat_subscription: {activationkey: \"{{ rhsm_key }}\", org_id: '1'}\n",
+			secret:   "770077", variable: "rhsm_key",
+		},
+		"built from defaults": {
+			defaults: "sfx: a\napp_password: \"ZZS1{{ sfx }}\"\n",
+			task:     "- name: l\n  lineinfile: {path: /etc/x, line: \"d={{ app_password }}\"}\n",
+			secret:   "ZZS1", variable: "app_password",
+		},
+		"built from defaults, secret text": {
+			defaults: "db_host: h\napp_dsn: \"postgres://admin:ZZS1pwx@{{ db_host }}/x\"\n",
+			task:     "- name: l\n  lineinfile: {path: /etc/x, line: \"d={{ app_dsn }}\"}\n",
+			secret:   "ZZS1", variable: "app_dsn",
+		},
+		"list with Jinja": {
+			defaults: "sfx: a\napp_token: [\"ZZS1{{ sfx | upper }}\"]\n",
+			secret:   "ZZS1",
+		},
+		"object a when reads": {
+			defaults: "app_conf: {user: app, password: ZZS1}\n",
+			task:     "- name: gone\n  file: {path: /tmp/x, state: absent}\n  when: app_conf.user == 'app'\n",
+			secret:   "ZZS1",
+		},
+		"list of maps a when counts": {
+			defaults: "app_users:\n  - {name: a, password: ZZS1}\n",
+			task:     "- name: gone\n  file: {path: /tmp/x, state: absent}\n  when: app_users | length > 0\n",
+			secret:   "ZZS1",
 		},
 		"secret key in a list of maps": {
 			defaults: "app_users:\n  - {name: app, password: tokaaa111}\n",
@@ -57,6 +86,9 @@ func TestRoleSecretDefault(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.task == "" {
+				tc.task = "- name: gone\n  file: {path: /tmp/x, state: absent}\n"
+			}
 			res, err := ConvertRole(writeRole(t, map[string]string{
 				"defaults/main.yml": tc.defaults,
 				"tasks/main.yml":    tc.task,
@@ -87,9 +119,45 @@ func TestRoleSecretDefault(t *testing.T) {
 			if strings.Contains(v, "\n  default ") {
 				t.Errorf("the variable has a default:\n%s", v)
 			}
-			if !strings.Contains(string(res.Files["README.md"]), "| `"+tc.variable+"` | (secret: set it yourself) |") {
+			if readme := string(res.Files["README.md"]); !strings.Contains(readme, "| `"+tc.variable+"` | (secret: set it yourself) |") || !strings.Contains(readme, "  "+tc.variable+" = var."+tc.variable+"\n") {
 				t.Errorf("README:\n%s", res.Files["README.md"])
 			}
 		})
+	}
+}
+
+// A default named like a secret keeps its value when its last word isn't
+// a secret's or its text plainly isn't one; a template's name keeps its
+// value too (#2190).
+func TestRoleSecretDefaultKept(t *testing.T) {
+	const defaults = `ssl_private_key_path: /etc/ssl/private/site.key
+pip_token_file: /etc/pip/token
+postgresql_auth_method: scram-sha-256
+password_hash_algorithm: sha512
+api_token_header: X-Auth-Token
+token_endpoint: "https://example.com/oauth/token"
+docker_apt_gpg_key: "https://download.docker.com/linux/ubuntu/gpg"
+nginx_server_tokens: "on"
+mysql_root_password: ""
+win_key: 'C:\keys\a.pem'
+app_key: app.conf.j2
+grafana_admin_password: admin
+`
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"defaults/main.yml":     defaults,
+		"templates/app.conf.j2": "a\n",
+		"tasks/main.yml":        "- name: conf\n  template: {src: \"{{ app_key }}\", dest: /etc/app.conf}\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := string(res.Files["variables.tf"])
+	for _, line := range strings.Split(strings.TrimSpace(defaults), "\n") {
+		k := line[:strings.Index(line, ":")]
+		v := vars[strings.Index(vars, `variable "`+k+`"`):]
+		v = v[:strings.Index(v, "\n}")]
+		if has := strings.Contains(v, "\n  default "); has != (k != "grafana_admin_password") {
+			t.Errorf("default kept %v:\n%s", has, v)
+		}
 	}
 }

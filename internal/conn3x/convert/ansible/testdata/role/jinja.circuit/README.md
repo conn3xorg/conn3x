@@ -15,6 +15,9 @@ module "jinja" {
   }
 
   ssh_private_key_file = "~/.ssh/id_ed25519"
+
+  # Secrets the role kept as defaults; set them yourself.
+  jinja_secret = var.jinja_secret
 }
 ```
 

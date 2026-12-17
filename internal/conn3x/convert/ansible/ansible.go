@@ -36,6 +36,8 @@ type Result struct {
 	// converted tasks notify.
 	handlers handlerSet
 	notified map[string]bool
+	// withheld are a role's variables whose secret default it left out.
+	withheld []string
 }
 
 // Options change how a playbook converts.
@@ -142,8 +144,11 @@ type converter struct {
 	// those being converted, to catch a role that depends on itself.
 	ran        map[string]bool
 	converting map[string]bool
-	imports    int               // files read through import_tasks so far
-	called     map[string]bool   // role directories a module calls
+	imports    int             // files read through import_tasks so far
+	called     map[string]bool // role directories a module calls
+	// secretVars are the root variables for roles' withheld secrets, by
+	// name, each with its description.
+	secretVars map[string]string
 	depsCalled bool              // set on a role's converter when its caller calls its dependencies
 	entry      map[string]string // set on a role's converter: the file each of tasks, vars, defaults and handlers starts from, when not main
 	res        Result
@@ -244,6 +249,13 @@ func (c *converter) run(plays *yaml.Node) Result {
 		b := body.AppendNewBlock("variable", []string{v.name})
 		b.Body().SetAttributeRaw("type", rawTokens("string"))
 		b.Body().SetAttributeValue("description", cty.StringVal(v.desc))
+		body.AppendNewline()
+	}
+	for _, k := range slices.Sorted(maps.Keys(c.secretVars)) {
+		b := body.AppendNewBlock("variable", []string{k}).Body()
+		b.SetAttributeRaw("type", rawTokens("any"))
+		b.SetAttributeValue("description", cty.StringVal(c.secretVars[k]))
+		b.SetAttributeRaw("sensitive", rawTokens("true"))
 		body.AppendNewline()
 	}
 	for i, b := range circuits {

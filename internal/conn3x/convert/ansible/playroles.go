@@ -58,7 +58,10 @@ type roleCall struct {
 type convertedRole struct {
 	dir  string // the directory in Result.Files, such as circuit-web
 	vars map[string]bool
-	deps []*roleCall // its meta/ dependencies, which run before it
+	// withheld are its variables whose secret default it left out, which
+	// each call passes from a root variable.
+	withheld []string
+	deps     []*roleCall // its meta/ dependencies, which run before it
 	// again is meta/'s allow_duplicates: the role runs each time it's
 	// listed, not once a play.
 	again bool
@@ -492,7 +495,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 	}
 	c.res.Converted += res.Converted
 	r := &convertedRole{dir: dir, vars: map[string]bool{}, deps: deps, again: truthy(scalar(mapping(meta)["allow_duplicates"])),
-		from: from, converted: res.Converted, handlers: res.handlers, notified: res.notified,
+		from: from, converted: res.Converted, handlers: res.handlers, notified: res.notified, withheld: res.withheld,
 		events: roleEvents(res.Files["main.circuit.hcl"])}
 	for _, v := range res.Variables {
 		r.vars[v] = true
@@ -644,6 +647,22 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 		default:
 			b.SetAttributeValue(k, cty.StringVal(v))
 		}
+	}
+	gap := true
+	for _, k := range r.withheld {
+		if vals[k] != nil {
+			continue
+		}
+		if gap {
+			b.AppendNewline()
+			gap = false
+		}
+		root := strings.ReplaceAll(strings.TrimPrefix(r.dir, "circuit-"), "-", "_") + "_" + k
+		if c.secretVars == nil {
+			c.secretVars = map[string]string{}
+		}
+		c.secretVars[root] = fmt.Sprintf("%s for %s: a secret default in %sdefaults, which the converter leaves out, so set it yourself.", k, r.dir, r.from)
+		b.SetAttributeRaw(k, rawTokens("var."+root))
 	}
 	if after != "" {
 		b.AppendNewline()

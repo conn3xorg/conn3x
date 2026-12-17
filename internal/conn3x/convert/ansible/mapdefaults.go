@@ -149,7 +149,9 @@ func (r *role) objectVariables(vb *hclwrite.Body, defaultsFile string) {
 				obj[f] = cty.StringVal(o.values[f])
 			}
 			b.SetAttributeRaw("type", rawTokens("object({ "+strings.Join(typ, ", ")+" })"))
-			if !r.secretNames[k] {
+			if r.secretNames[k] {
+				r.withheld = append(r.withheld, k)
+			} else {
 				b.SetAttributeValue("default", cty.ObjectVal(obj))
 			}
 			desc += fmt.Sprintf(" A map you set replaces this one whole, as in Ansible, so it needs %s, which a task reads.", joinAnd(slices.Sorted(maps.Keys(o.read))))
@@ -182,7 +184,9 @@ func (r *role) mapLenVariable(vb *hclwrite.Body, k, defaultsFile string) {
 		}
 		items[i] = cty.ObjectVal(obj)
 	}
-	if !r.secretNames[k] {
+	if r.secretNames[k] {
+		r.withheld = append(r.withheld, k)
+	} else {
 		b.SetAttributeValue("default", cty.TupleVal(items))
 	}
 	b.SetAttributeValue("description", cty.StringVal("From the role's "+defaultsFile+"."))

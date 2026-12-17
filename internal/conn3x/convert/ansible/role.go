@@ -182,6 +182,9 @@ type role struct {
 	// secretNames are the defaults whose name, a key in them, or text reads
 	// as a secret, or that Ansible Vault encrypts; see secretDefault.
 	secretNames map[string]bool
+	// withheld are the variables left without their secret default, in
+	// the order written, which a caller must set.
+	withheld []string
 	// What a when's test of whether a name is defined reads; see
 	// defined.go. callerCand are the names only a caller sets that a
 	// converted when tested, and callerUsed those a step or local reads,
@@ -392,8 +395,14 @@ func (r *role) tmplSrcReadme(k string) string {
 // through, after its variable.
 func (r *role) computedLocal(vb *hclwrite.Body, k string) {
 	if expr := r.computed[k]; expr != "" {
+		if r.secretDefault(k) {
+			// No fallback: it would write the secret the role builds.
+			expr = "var." + k
+		} else {
+			expr = fmt.Sprintf("var.%s != null ? var.%s : %s", k, k, expr)
+		}
 		vb.AppendNewline()
-		vb.AppendNewBlock("locals", nil).Body().SetAttributeRaw(k, rawTokens(fmt.Sprintf("var.%s != null ? var.%s : %s", k, k, expr)))
+		vb.AppendNewBlock("locals", nil).Body().SetAttributeRaw(k, rawTokens(expr))
 	}
 }
 
@@ -533,11 +542,17 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 		if kv[1].Kind == yaml.SequenceNode {
 			for _, e := range kv[1].Content {
 				if _, _, w := plainValue(e); w == "a Jinja expression" {
-					why = fmt.Sprintf("a list whose items use Jinja, such as %q", e.Value)
+					why = "a list whose items use Jinja"
+					if !r.secretNames[k] {
+						why += fmt.Sprintf(", such as %q", e.Value)
+					}
 					break
 				}
 				if j := mapJinja(e); j != "" {
-					why = fmt.Sprintf("a list of maps whose values use Jinja, such as %q", j)
+					why = "a list of maps whose values use Jinja"
+					if !r.secretNames[k] {
+						why += fmt.Sprintf(", such as %q", j)
+					}
 					break
 				}
 			}
@@ -756,24 +771,28 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 		d := r.defaults[k]
 		b := hclwrite.NewBlock("variable", []string{k})
 		guard := ""
+		typ, note := "string", r.computedNote(k)
 		switch {
 		case r.computed[k] != "":
-			b.Body().SetAttributeRaw("type", rawTokens("string"))
+		case d.boolean:
+			typ = "bool"
+		case d.number:
+			typ = "number"
+		}
+		b.Body().SetAttributeRaw("type", rawTokens(typ))
+		switch {
+		case r.secretDefault(k):
+			// The caller sets it, built from other defaults or not.
+			r.withheld, note = append(r.withheld, k), ""
+		case r.computed[k] != "":
 			b.Body().SetAttributeRaw("default", rawTokens("null"))
 			guard = "var." + k + " == null || "
-		case d.boolean:
-			b.Body().SetAttributeRaw("type", rawTokens("bool"))
-			b.Body().SetAttributeRaw("default", rawTokens(d.value))
-		case d.number:
-			b.Body().SetAttributeRaw("type", rawTokens("number"))
+		case d.boolean || d.number:
 			b.Body().SetAttributeRaw("default", rawTokens(d.value))
 		default:
-			b.Body().SetAttributeRaw("type", rawTokens("string"))
-			if !r.secretDefault(k) {
-				b.Body().SetAttributeValue("default", cty.StringVal(d.value))
-			}
+			b.Body().SetAttributeValue("default", cty.StringVal(d.value))
 		}
-		b.Body().SetAttributeValue("description", cty.StringVal("From the role's "+defaultsFile+"."+r.computedNote(k)+r.tmplSrcNote(k)))
+		b.Body().SetAttributeValue("description", cty.StringVal("From the role's "+defaultsFile+"."+note+r.tmplSrcNote(k)))
 		if r.secrets[k] > 0 {
 			// A no_log task passes it to a write-only argument.
 			b.Body().SetAttributeRaw("sensitive", rawTokens("true"))
@@ -864,19 +883,24 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 		b.SetAttributeRaw("type", rawTokens("list(string)"))
 		guard := ""
 		switch {
+		case r.secretDefault(k):
+			r.withheld = append(r.withheld, k)
 		case r.computed[k] != "":
 			b.SetAttributeRaw("default", rawTokens("null"))
 			guard = "var." + k + " == null || "
 		case len(vals) == 0:
 			b.SetAttributeRaw("default", rawTokens("[]"))
-		case !r.secretDefault(k):
+		default:
 			b.SetAttributeValue("default", cty.ListVal(vals))
 		}
 		desc := "From the role's " + defaultsFile + "."
 		if r.listLoop[k] {
 			desc += " Each item is one pass of the loop that uses it, so the list can't hold the same value twice."
 		}
-		b.SetAttributeValue("description", cty.StringVal(desc+r.computedNote(k)))
+		if !r.secretDefault(k) {
+			desc += r.computedNote(k)
+		}
+		b.SetAttributeValue("description", cty.StringVal(desc))
 		if r.commaFree[k] {
 			v := b.AppendNewBlock("validation", nil).Body()
 			v.SetAttributeRaw("condition", rawTokens(fmt.Sprintf(guard+`alltrue([for p in var.%s : !strcontains(p, ",")])`, k)))
@@ -958,7 +982,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	}
 	files["variables.tf"] = append([]byte(variables), hclwrite.Format(vf.Bytes())...)
 	files["outputs.tf"] = []byte("# An Ansible role has no outputs. Add any you want callers to read here.\n")
-	files["README.md"] = readme(base, name, len(c.res.Review), order, r.defaults, r.computed, r.secretDefault)
+	files["README.md"] = readme(base, name, len(c.res.Review), order, r.defaults, r.computed, r.secretDefault, r.withheld)
 	if len(used) > 0 {
 		var b strings.Builder
 		axis := c.axisFor(osFamilies)
@@ -1005,6 +1029,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	c.reportLinksOut()
 	c.res.Files = files
 	c.res.Variables = slices.Concat(order, used, looped, slices.Sorted(maps.Keys(r.factUsed)))
+	c.res.withheld = r.withheld
 	return c.res, nil
 }
 
@@ -1591,7 +1616,9 @@ func (r *role) mapVariable(vb *hclwrite.Body, k, defaultsFile string) {
 	b.SetAttributeRaw("type", rawTokens("list(object({ "+strings.Join(typ, ", ")+" }))"))
 	if len(r.maps[k]) == 0 {
 		b.SetAttributeRaw("default", rawTokens("[]"))
-	} else if !r.secretNames[k] {
+	} else if r.secretNames[k] {
+		r.withheld = append(r.withheld, k)
+	} else {
 		items := make([]cty.Value, len(r.maps[k]))
 		for i, it := range r.maps[k] {
 			obj := map[string]cty.Value{}
@@ -1733,7 +1760,7 @@ func sortedSet(m map[string]bool) []string {
 	return keys
 }
 
-func readme(base, name string, review int, order []string, defaults map[string]*roleDefault, computed map[string]string, secret func(string) bool) []byte {
+func readme(base, name string, review int, order []string, defaults map[string]*roleDefault, computed map[string]string, secret func(string) bool, withheld []string) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# circuit-%s\n\nA [Conn3x](https://conn3x.org) circuit converted from the Ansible role `%s` by `conn3x convert ansible -role`.\n\n", name, base)
 	switch review {
@@ -1744,7 +1771,15 @@ func readme(base, name string, review int, order []string, defaults map[string]*
 	default:
 		fmt.Fprintf(&b, "%d things still need you. Each is marked `TODO(convert)` in `main.circuit.hcl`, with the reason.\n\n", review)
 	}
-	fmt.Fprintf(&b, "## Usage\n\n```hcl\nmodule %q {\n  source = \"./circuit-%s\"\n\n  hosts = {\n    web1 = \"203.0.113.10\"\n  }\n\n  ssh_private_key_file = \"~/.ssh/id_ed25519\"\n}\n```\n\nThen run `conn3x init` and `conn3x apply`.\n\n", name, name)
+	fmt.Fprintf(&b, "## Usage\n\n```hcl\nmodule %q {\n  source = \"./circuit-%s\"\n\n  hosts = {\n    web1 = \"203.0.113.10\"\n  }\n\n  ssh_private_key_file = \"~/.ssh/id_ed25519\"\n", name, name)
+	if len(withheld) > 0 {
+		// Their defaults were secrets, so the converter left them out.
+		b.WriteString("\n  # Secrets the role kept as defaults; set them yourself.\n")
+		for _, k := range withheld {
+			fmt.Fprintf(&b, "  %s = var.%s\n", k, k)
+		}
+	}
+	b.WriteString("}\n```\n\nThen run `conn3x init` and `conn3x apply`.\n\n")
 	b.WriteString("## Variables\n\n`hosts` and the `ssh_` variables say where to log in and how; see `variables.tf`.")
 	if len(order) == 0 {
 		b.WriteString("\n")
@@ -1758,12 +1793,12 @@ func readme(base, name string, review int, order []string, defaults map[string]*
 			v = string(hclwrite.TokensForValue(cty.StringVal(v)).Bytes())
 		}
 		switch {
-		case computed[k] != "":
-			// Built from other defaults, as local.k.
-			v = computed[k]
 		case secret(k):
 			fmt.Fprintf(&b, "| `%s` | (secret: set it yourself) |\n", k)
 			continue
+		case computed[k] != "":
+			// Built from other defaults, as local.k.
+			v = computed[k]
 		}
 		fmt.Fprintf(&b, "| `%s` | `%s` |\n", k, strings.ReplaceAll(v, "|", `\|`))
 	}
@@ -1774,40 +1809,72 @@ func readme(base, name string, review int, order []string, defaults map[string]*
 
 // secretDefault says whether a default holds a secret, so its variable
 // has no default and the README doesn't show it: a no_log task passes it to
-// a write-only argument, or secretNames has it. A bool or a number holds
-// none, and a template's name is a path.
+// a write-only argument, or secretNames has it, unless it's a bool or a
+// number, or a template's name, which is a path.
 func (r *role) secretDefault(k string) bool {
+	if r.secrets[k] > 0 {
+		return true
+	}
 	if d := r.defaults[k]; d != nil && (d.boolean || d.number) || r.tmplSrc[k] != "" {
 		return false
 	}
-	return r.secrets[k] > 0 || r.secretNames[k]
+	return r.secretNames[k]
 }
 
-// secretNode says whether the default k is a secret by its name, a key's
-// in it, or any text in it, as secretArgName and convert.LooksSecret read
-// them, or because Ansible Vault encrypts it. By name alone, text that's
-// empty, a whole number or a YAML 1.1 bool holds none, as nginx's
-// server_tokens: "on" and server_names_hash_bucket_size: "64" don't.
+// secretNode says whether the default k is a secret: Ansible Vault
+// encrypts it, text in it matches convert.LooksSecret, or its name, or a
+// key's in it, ends in a word for one (secretNoun) and it isn't text that's
+// plainly something else (plainText).
 func secretNode(k string, n *yaml.Node) bool {
-	if n.Kind == yaml.ScalarNode {
+	switch n.Kind {
+	case yaml.ScalarNode:
 		if n.Value == vaultMark || strings.HasPrefix(n.Tag, "!vault") || convert.LooksSecret(n.Value) {
 			return true
 		}
-		return secretArgName(k) && n.Value != "" && !wholeNumber.MatchString(n.Value) && !yaml11Bool.MatchString(n.Value)
-	}
-	if secretArgName(k) {
-		return true
-	}
-	for i, c := range n.Content {
-		if n.Kind == yaml.MappingNode && i%2 == 0 {
-			if secretArgName(c.Value) {
+		return secretNoun(k) && !plainText(n.Value)
+	case yaml.MappingNode:
+		if secretNoun(k) {
+			return true
+		}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if secretNode(n.Content[i].Value, n.Content[i+1]) {
 				return true
 			}
-		} else if secretNode("", c) {
-			return true
+		}
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			if secretNode(k, c) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// secretNoun says whether a name's last word, as in db_password or
+// apiKey, names a secret. Only the last: ssl_private_key_path,
+// password_hash_algorithm and api_token_header name something else.
+func secretNoun(k string) bool {
+	w := nameWord.FindAllString(k, -1)
+	return len(w) > 0 && secretNouns[strings.TrimRight(strings.ToLower(w[len(w)-1]), "0123456789")]
+}
+
+var (
+	nameWord    = regexp.MustCompile(`[A-Z]*[a-z0-9]+|[A-Z]+`)
+	secretNouns = map[string]bool{"password": true, "passwd": true, "pass": true, "pwd": true, "secret": true, "token": true, "key": true,
+		"apikey": true, "credential": true, "credentials": true, "psk": true, "passphrase": true,
+		// Plurals, but not keys, which are mostly public: authorized or apt keys.
+		"passwords": true, "secrets": true, "tokens": true, "apikeys": true, "psks": true, "passphrases": true}
+	// plainURL is a URL with no user info, such as an apt key's.
+	plainURL = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://[^/?#@]*(?:[/?#]|$)`)
+	winPath  = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+)
+
+// plainText says whether text is plainly not a secret: empty, a whole
+// number, a YAML 1.1 bool, a path, or a URL with no user info.
+func plainText(v string) bool {
+	return v == "" || wholeNumber.MatchString(v) || yaml11Bool.MatchString(v) || plainURL.MatchString(v) || winPath.MatchString(v) ||
+		strings.HasPrefix(v, "/") || strings.HasPrefix(v, "~") || strings.HasPrefix(v, "./") || strings.HasPrefix(v, "../")
 }
 
 // circuitVariables are the variables every circuit takes, as in the

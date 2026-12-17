@@ -27,6 +27,51 @@ func TestConvertSaltPillarValidates(t *testing.T) {
 	validates(t, dir)
 }
 
+// A playbook's role whose default is a secret, left out of the role's
+// circuit, passes init and validate: the root declares a sensitive
+// variable for it and passes it to the module call, and no file holds the
+// secret (#2190).
+func TestConvertRoleSecretDefaultValidates(t *testing.T) {
+	dir := t.TempDir()
+	for p, src := range map[string]string{
+		"site.yml":                    "- hosts: all\n  roles:\n    - role: web\n",
+		"roles/web/defaults/main.yml": "db_password: hunter2\n",
+		"roles/web/tasks/main.yml":    "- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ db_password }}\"}\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(dir, "out")
+	var stdout, stderr bytes.Buffer
+	if code := runConvert(filepath.Join(dir, "site.yml"), "", filepath.Join(out, "main.tf"), false, &stdout, &stderr); code != 0 {
+		t.Fatalf("convert exited %d: %s", code, stderr.String())
+	}
+	main, err := os.ReadFile(filepath.Join(out, "main.tf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(main), "db_password = var.web_db_password") {
+		t.Errorf("the module isn't passed the secret:\n%s", main)
+	}
+	if err := filepath.WalkDir(out, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err == nil && bytes.Contains(b, []byte("hunter2")) {
+			t.Errorf("%s holds the secret:\n%s", p, b)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	validates(t, out)
+}
+
 // validates runs conn3x init and validate in dir.
 func validates(t *testing.T, dir string) {
 	t.Helper()
