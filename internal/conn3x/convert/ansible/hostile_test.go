@@ -387,7 +387,8 @@ func TestPlayBecomeMethodDoasRolesAndInventory(t *testing.T) {
 	if strings.Contains(shown(res), `"doas"`) || !slices.ContainsFunc(res.Review, func(i convert.Issue) bool { return strings.Contains(i.Reason, "sets become_method") }) {
 		t.Errorf("ansible.legacy.include_role: review %v\n%s", res.Review, shown(res))
 	}
-	for file, body := range map[string]string{"group_vars/all.yml": "ansible_become_method: sudo\n", "host_vars/h1.yml": "ansible_become_method: su\n", "ansible.cfg": "[privilege_escalation]\nbecome_method = sudo\n", "group_vars/all.yml ": "$ANSIBLE_VAULT;1.1;AES256\n00\n"} {
+	for file, body := range map[string]string{"group_vars/all.yml": "ansible_become_method: sudo\n", "host_vars/h1.yml": "ansible_become_method: su\n", "ansible.cfg": "[privilege_escalation]\nbecome_method = sudo\n", "group_vars/all.yml ": "$ANSIBLE_VAULT;1.1;AES256\n00\n",
+		"group_vars/all.json": `{"ansible_become_method": "sudo"}`, "group_vars/all.yml  ": "\ufeff'ansible_become_method': sudo\n"} {
 		dir = writeRole(t, map[string]string{strings.TrimSpace(file): body,
 			"p.yml": "- hosts: all\n  become: true\n  become_method: doas\n  tasks:\n    - copy: {dest: /tmp/t, content: x}\n"})
 		res, err := Convert(filepath.Join(dir, "p.yml"))

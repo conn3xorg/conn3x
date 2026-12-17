@@ -7,6 +7,7 @@
 package ansible
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"os"
@@ -1379,21 +1380,25 @@ func (c *converter) doasWhy(p map[string]*yaml.Node, group *Group, become, netwo
 		if strings.Contains(name, "{{") || !filepath.IsLocal(name) {
 			return ": doas, but vars_files names a file the converter can't read, which may set ansible_become_method"
 		}
-		for _, f := range c.walkFiles(name) {
+		links := len(c.linksOut)
+		files := c.walkFiles(name)
+		if len(c.linksOut) > links {
+			return ": doas, but " + name + " links out of the directory, so the converter can't read whether it sets ansible_become_method"
+		}
+		for _, f := range files {
 			src, err := c.readFile(f)
 			switch {
 			case err != nil, strings.HasPrefix(string(src), "$ANSIBLE_VAULT"):
 				return ": doas, but " + filepath.Base(f) + " can't be read, and may set ansible_become_method"
-			case becomeMethodKey.Match(src):
-				return ": doas, but " + filepath.Base(f) + " sets the become method too, which outranks it"
+			case bytes.Contains(src, []byte("become_method")):
+				// Any mention, quoted, in JSON or after a BOM: a review
+				// too many beats doas where Ansible would use sudo.
+				return ": doas, but " + filepath.Base(f) + " mentions become_method, so the converter can't tell which method Ansible would use"
 			}
 		}
 	}
 	return ""
 }
-
-// becomeMethodKey finds a become method set in a vars file or ansible.cfg.
-var becomeMethodKey = regexp.MustCompile(`(?m)^\s*(?:ansible_)?become_method\s*[:=]`)
 
 // callsRoles reports whether tasks, or any block in them, include, import
 // or pull in other tasks, where a role may hide.
