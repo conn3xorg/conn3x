@@ -579,7 +579,7 @@ func writes(kind string, st step) []string {
 		switch {
 		case a.k == "name" && (st.block == "cron" || st.block == "repository"):
 			name = a.v.AsString()
-		case (a.k == "path" || a.k == "destination" || a.k == "dest") && (st.block == "file" || st.block == "template" || st.block == "download" || st.block == "link" || st.block == "directory"):
+		case (a.k == "path" || a.k == "destination" || a.k == "dest") && (st.block == "file" || st.block == "template" || st.block == "download" || st.block == "link" || st.block == "directory" || st.block == "git"):
 			return []string{a.v.AsString()}
 		}
 	}

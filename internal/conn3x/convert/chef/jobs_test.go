@@ -596,7 +596,7 @@ func TestJobsReview(t *testing.T) {
 		{"yum gpgkey percent", "cookbook_file '/etc/pki/%6B.asc' do\n  source 'plain.txt'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nyum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/%6B.asc'\nend", "gives gpgkey a file:// URL with %, ? or # in it at line 9"},
 		{"yum gpgkey query", "cookbook_file '/etc/pki/k.asc?x=1' do\n  source 'plain.txt'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nyum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc?x=1'\nend", "gives gpgkey a file:// URL with %, ? or # in it at line 9"},
 		{"yum gpgkey fragment", "cookbook_file '/etc/pki/k.asc#frag' do\n  source 'plain.txt'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nyum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc#frag'\nend", "gives gpgkey a file:// URL with %, ? or # in it at line 9"},
-		{"yum git above", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\ngit '/etc/pki' do\n  repository 'https://x.example/a.git'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum git above", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ngit '/etc/pki' do\n  repository 'https://x.example/a.git'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
 		{"yum git at the key", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\ngit '/etc/pki/k.asc' do\n  repository 'https://x.example/a.git'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
 		{"yum repo_gpgcheck", yum("  repo_gpgcheck true\n"), "sets repo_gpgcheck at line 4"},
 		{"yum sslverify", yum("  sslverify false\n"), "sets sslverify at line 4"},
@@ -761,6 +761,44 @@ func TestClaimDirectoryAndLink(t *testing.T) {
 		"link '/etc/cron.daily' do\n  to '/srv/cron'\nend\n" + cron,
 		cron + "link '/etc/cron.daily' do\n  to '/srv/cron'\nend\n",
 		cron + "directory '/etc/cron.d'\n",
+	} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": recipe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Review) != 0 || res.Converted != 2 {
+			t.Errorf("%s: converted %d, review %+v", recipe, res.Converted, res.Review)
+		}
+	}
+}
+
+// A step below a cron file, a checkout over /etc/cron.d, and a link or
+// checkout over a file a step before it writes each stay for review. A
+// file written through a link or checkout made before it converts.
+func TestClaimBelow(t *testing.T) {
+	cron := "cron_d 'job' do\n  command 'x'\nend\n"
+	git := "git '/etc/cron.d' do\n  repository 'https://x.example/a.git'\nend\n"
+	for _, c := range []struct{ name, recipe, task, want string }{
+		{"directory below cron_d", cron + "directory '/etc/cron.d/job/x'\n", "directory[", "writes the same path, /etc/cron.d/job,"},
+		{"cron_d above directory", "directory '/etc/cron.d/job/x'\n" + cron, "cron_d[", "writes the same file, /etc/cron.d/job,"},
+		{"git and cron_d", git + cron, "cron_d[", "writes the same directory, /etc/cron.d,"},
+		{"cron_d and git", cron + git, "git[", "writes the same directory, /etc/cron.d,"},
+		{"file and link above", "file '/a/b' do\n  content 'x'\nend\nlink '/a' do\n  to '/srv/a'\nend\n", "link[", "writes the same directory, /a,"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Task, c.task) || !strings.HasPrefix(res.Review[0].Reason, c.want) {
+				t.Fatalf("review %+v, want %s %q:\n%s", res.Review, c.task, c.want, res.HCL)
+			}
+		})
+	}
+	for _, recipe := range []string{
+		"link '/a' do\n  to '/srv/a'\nend\nfile '/a/b' do\n  content 'x'\nend\n",
+		"git '/srv/app' do\n  repository 'https://x.example/a.git'\nend\nfile '/srv/app/config' do\n  content 'x'\nend\n",
+		"directory '/a'\nfile '/a/b' do\n  content 'x'\nend\n",
 	} {
 		res, err := cookbook(t, map[string]string{"recipes/default.rb": recipe})
 		if err != nil {
