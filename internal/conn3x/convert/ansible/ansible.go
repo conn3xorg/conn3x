@@ -2630,6 +2630,9 @@ func redactedTask(n *yaml.Node) *yaml.Node {
 				l.Content[j] = redactedTask(t)
 			}
 			c.Content[i] = &l
+		// A loop over a lookup named like a secret, such as with_password.
+		case strings.HasPrefix(k, "with_") && secretArgValue(k, e):
+			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: e.Line}
 		case secretModule && (k == "args" || k == "action" || k == "local_action" || !keywords[k] && !strings.HasPrefix(k, "with_") && !publicKeyModule[m] && secretArgValue(m, e)):
 			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: e.Line}
 		default:

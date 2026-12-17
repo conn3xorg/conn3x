@@ -234,3 +234,17 @@ func TestReviewEchoHidesQuotedFlagValues(t *testing.T) {
 		}
 	}
 }
+
+// A with_ loop named like a secret is hidden, as before #2176.
+func TestReviewEchoHidesSecretWithLoops(t *testing.T) {
+	for _, k := range []string{"with_password: SEKRETv1", "with_aws_secret: [SEKRETv1]", "with_token: [SEKRETv1]"} {
+		res := convertString(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.foo: {a: 1}\n      "+k+"\n")
+		if strings.Contains(shown(res), "SEKRET") {
+			t.Errorf("%s:\n%s", k, shown(res))
+		}
+	}
+	res := convertString(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.foo: {a: 1}\n      with_items: [shown_item]\n")
+	if !strings.Contains(shown(res), "shown_item") {
+		t.Errorf("with_items hidden:\n%s", shown(res))
+	}
+}
