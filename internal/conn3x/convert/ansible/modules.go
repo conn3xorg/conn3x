@@ -4202,13 +4202,16 @@ const secretCommand = "has a command that " + looksSecret + ", such as a passwor
 // --password={{ pw }} --host=db1, isn't read as its value. A reference
 // that is a URL's whole password, as in ://{{ u }}:{{ pw }}@, is left out
 // of the first pass, since the pattern would read ${pw} as the password.
-// A reference is read with its spaces left out, as a command's
-// replace(var.x, ...) has some, and the pattern stops at a space.
+// It's read again with each reference's spaces left out, as a command's
+// replace(var.x, ...) has some, and the pattern stops at a space; the
+// first reading stays, for a secret in a filter's own arguments, such as
+// regex_replace('x', 'Bearer abc'), which needs its spaces.
 func secretText(s string) bool {
-	read := marks.ReplaceAllStringFunc(urlPassMark.ReplaceAllString(s, "${1}:@${2}"), func(m string) string {
+	first := urlPassMark.ReplaceAllString(s, "${1}:@${2}")
+	squeezed := marks.ReplaceAllStringFunc(first, func(m string) string {
 		return "${" + strings.Join(strings.Fields(m[1:len(m)-1]), "") + "}"
 	})
-	if convert.LooksSecret(read) {
+	if convert.LooksSecret(marks.ReplaceAllString(first, "$${${1}}")) || convert.LooksSecret(squeezed) {
 		return true
 	}
 	var b strings.Builder
