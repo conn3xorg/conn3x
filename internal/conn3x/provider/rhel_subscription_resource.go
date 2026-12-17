@@ -21,7 +21,7 @@ import (
 // mustn't register the host again.
 func rhelSubscriptionSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A Red Hat Enterprise Linux host registered with Red Hat Subscription Management, so dnf has its repositories.",
+		Description: "Experimental. A Red Hat Enterprise Linux host registered with Red Hat Subscription Management, so dnf has its repositories.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":                {Type: cty.String, Computed: true},
 			"revision":          revisionAttr(),
