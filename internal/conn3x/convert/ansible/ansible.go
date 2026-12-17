@@ -1380,9 +1380,20 @@ func (c *converter) doasWhy(p map[string]*yaml.Node, group *Group, become, netwo
 		if strings.Contains(name, "{{") || !filepath.IsLocal(name) {
 			return ": doas, but vars_files names a file the converter can't read, which may set ansible_become_method"
 		}
-		links := len(c.linksOut)
+		// linksOut lasts the whole conversion, so this walk gets its own
+		// to see what it finds, and the rest are kept.
+		seen := c.linksOut
+		c.linksOut = nil
 		files := c.walkFiles(name)
-		if len(c.linksOut) > links {
+		out := len(c.linksOut) > 0
+		for k := range c.linksOut {
+			if seen == nil {
+				seen = map[string]bool{}
+			}
+			seen[k] = true
+		}
+		c.linksOut = seen
+		if out {
 			return ": doas, but " + name + " links out of the directory, so the converter can't read whether it sets ansible_become_method"
 		}
 		for _, f := range files {
@@ -1390,9 +1401,10 @@ func (c *converter) doasWhy(p map[string]*yaml.Node, group *Group, become, netwo
 			switch {
 			case err != nil, strings.HasPrefix(string(src), "$ANSIBLE_VAULT"):
 				return ": doas, but " + filepath.Base(f) + " can't be read, and may set ansible_become_method"
-			case bytes.Contains(src, []byte("become_method")):
-				// Any mention, quoted, in JSON or after a BOM: a review
-				// too many beats doas where Ansible would use sudo.
+			case bytes.Contains(src, []byte("become_method")), bytes.Contains(src, []byte(`\u`)), bytes.Contains(src, []byte(`\x`)), bytes.Contains(src, []byte(`\U`)):
+				// Any mention, quoted, in JSON or after a BOM, or an
+				// escape that could spell one: a review too many beats
+				// doas where Ansible would use sudo.
 				return ": doas, but " + filepath.Base(f) + " mentions become_method, so the converter can't tell which method Ansible would use"
 			}
 		}

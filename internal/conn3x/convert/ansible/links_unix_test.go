@@ -120,3 +120,27 @@ func TestLinksOutOfTree(t *testing.T) {
 		})
 	}
 }
+
+// Each doas play checks for a link out of the tree on its own, so a
+// second play reading the same linked group_vars stays in review too.
+func TestDoasLinkOutEveryPlay(t *testing.T) {
+	out := t.TempDir()
+	if err := os.WriteFile(filepath.Join(out, "all.yml"), []byte("ansible_become_method: sudo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const play = "- hosts: all\n  become: true\n  become_method: doas\n  tasks:\n    - copy: {dest: /tmp/t, content: x}\n"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "p.yml"), []byte(play+play), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(out, filepath.Join(dir, "group_vars")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Convert(filepath.Join(dir, "p.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(res.HCL), `"doas"`) || strings.Count(fmt.Sprint(res.Review), "links out of the directory") != 2 {
+		t.Errorf("review %v\n%s", res.Review, res.HCL)
+	}
+}
