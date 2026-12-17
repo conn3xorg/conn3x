@@ -39,6 +39,18 @@ func TestNoLogRoleTask(t *testing.T) {
 			task: "debconf: {name: mysql-server, question: mysql-server/root_password, vtype: password, value: \"{{ mysql_root_password }}\"}",
 			want: []string{"value_wo = var.mysql_root_password"}, ephemeral: true,
 		},
+		"redhat_subscription key": {
+			task: "community.general.redhat_subscription: {org_id: \"1234567\", activationkey: \"{{ mysql_root_password }}\"}",
+			want: []string{"rhel_subscription {", "activation_key_wo = var.mysql_root_password"}, ephemeral: true,
+		},
+		"redhat_subscription password": {
+			task: "redhat_subscription: {username: admin, password: \"{{ mysql_root_password }}\"}",
+			want: []string{"password_wo = var.mysql_root_password"}, ephemeral: true,
+		},
+		"redhat_subscription literal key": {
+			task:   "redhat_subscription: {org_id: \"1\", activationkey: hunter2}",
+			reason: "activationkey a value written into the role",
+		},
 		"template": {
 			task: "template: {src: my.cnf.j2, dest: /root/.my.cnf, mode: \"0600\"}",
 			want: []string{"mysql_root_password = var.mysql_root_password", "write_only = true"}, ephemeral: true,

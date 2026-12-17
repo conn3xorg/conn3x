@@ -1107,6 +1107,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"x509_certificate":        x509Module,
 	"postgresql_db":           pgDatabaseModule,
 	"htpasswd":                htpasswdModule,
+	"redhat_subscription":     redhatSubscriptionModule,
 	"postgresql_ext":          pgExtensionModule,
 	"postgresql_schema":       pgSchemaModule,
 	"postgresql_alter_system": pgSettingModule,
@@ -2539,6 +2540,39 @@ func htpasswdModule(in *input) ([]step, string) {
 	}
 	in.ignore("password")
 	return one("htpasswd", attrs, notes...)
+}
+
+// redhatSubscriptionModule converts community.general.redhat_subscription.
+// The activation key and password are never read, so neither can reach the
+// output: a TODO asks for the write-only argument instead.
+func redhatSubscriptionModule(in *input) ([]step, string) {
+	if why := exactTask(in); why != "" {
+		return nil, why
+	}
+	if st := in.str("state"); st != "" && st != "present" {
+		return nil, fmt.Sprintf("has state %q; rhel_subscription unregisters a host only when the step is removed with on_remove = \"delete\"", st)
+	}
+	key, pw := in.has("activationkey"), in.has("password")
+	in.ignore("activationkey", "password")
+	switch {
+	case key && pw:
+		return nil, "sets both activationkey and password; a rhel_subscription step registers with one or the other"
+	case key && !in.has("org_id"):
+		return nil, "sets activationkey without org_id, which registering with a key needs"
+	case key && in.has("username"):
+		return nil, "sets username with activationkey, and rhel_subscription takes username only with a password"
+	case pw && !in.has("username"):
+		return nil, "sets password without username"
+	case !key && !pw:
+		return nil, "sets neither activationkey nor password, so rhel_subscription has nothing to register with"
+	}
+	attrs := in.optional(nil, "org_id", "org_id")
+	attrs = in.optional(attrs, "username", "username")
+	note := "TODO(convert): Set activation_key_wo from an ephemeral variable. The task's activationkey isn't copied here."
+	if pw {
+		note = "TODO(convert): Set password_wo from an ephemeral variable. The task's password isn't copied here."
+	}
+	return one("rhel_subscription", attrs, note)
 }
 
 // pgDatabaseModule converts community.postgresql.postgresql_db. The step

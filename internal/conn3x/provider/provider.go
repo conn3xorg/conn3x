@@ -73,6 +73,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_cron":                 {cronSchema, validateCron, planCron, readCron, applyCron, upgradeWith(cronSchema)},
 	"conn3x_crontab":              {crontabSchema, validateCrontab, planCrontab, readCrontab, applyCrontab, upgradeWith(crontabSchema)},
 	"conn3x_package_sources":      {packageSourcesSchema, validatePackageSources, planPackageSources, readPackageSources, applyPackageSources, upgradeWith(packageSourcesSchema)},
+	"conn3x_rhel_subscription":    {rhelSubscriptionSchema, validateRHELSubscription, planRHELSubscription, readRHELSubscription, applyRHELSubscription, upgradeWith(rhelSubscriptionSchema)},
 	"conn3x_timer":                {timerSchema, validateTimer, planTimer, readTimer, applyTimer, upgradeWith(timerSchema)},
 	"conn3x_acl":                  {aclSchema, validateACL, planACL, readACL, applyACL, upgradeWith(aclSchema)},
 	"conn3x_file_capabilities":    {capsSchema, validateCaps, planCaps, readCaps, applyCaps, upgradeWith(capsSchema)},

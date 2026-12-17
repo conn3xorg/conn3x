@@ -25,15 +25,17 @@ var writeOnlyFor = map[string]map[string]string{
 	"template": {"vars": "write_only"},
 }
 
-// passwordFor is, by step module, the write-only argument an Ansible
-// argument the module never copies goes to, and that argument: the
-// password, or debconf's value. user's password is a crypt hash.
-var passwordFor = map[string][2]string{
-	"mysql_user":      {"password", "password_wo"},
-	"postgresql_role": {"password", "password_wo"},
-	"htpasswd":        {"password", "password_wo"},
-	"user":            {"password", "password_hash_wo"},
-	"debconf":         {"value", "value_wo"},
+// passwordFor is, by step module, each Ansible argument the module never
+// copies and the write-only argument it goes to: the password, debconf's
+// value, or redhat_subscription's activation key. user's password is a
+// crypt hash.
+var passwordFor = map[string][][2]string{
+	"mysql_user":        {{"password", "password_wo"}},
+	"postgresql_role":   {{"password", "password_wo"}},
+	"htpasswd":          {{"password", "password_wo"}},
+	"user":              {{"password", "password_hash_wo"}},
+	"debconf":           {{"value", "value_wo"}},
+	"rhel_subscription": {{"activationkey", "activation_key_wo"}, {"password", "password_wo"}},
 }
 
 // stepRef finds what an argument's expression reads; path.module is the
@@ -112,11 +114,11 @@ func (c *converter) protectSecrets(steps []step, args map[string]*yaml.Node, whe
 				a.key = wo
 			}
 		}
-		pw, ok := passwordFor[s.module]
-		if s.module == "debconf" && scalar(args["vtype"]) != "password" {
-			ok = false // the step copies any other answer as value
-		}
-		if n := args[pw[0]]; ok && n != nil {
+		for _, pw := range passwordFor[s.module] {
+			n := args[pw[0]]
+			if n == nil || s.module == "debconf" && scalar(args["vtype"]) != "password" {
+				continue // debconf copies any other answer as value
+			}
 			v := scalar(n)
 			if m := bareRef.FindStringSubmatch(v); m != nil {
 				v = "var." + m[1]
