@@ -47,6 +47,11 @@ var controllerCollections = []string{
 // program resolves it on the host.
 func hostModuleName(key string) (string, string) {
 	short := key[strings.LastIndex(key, ".")+1:]
+	// A secret store, such as docker_secret, takes its secret in an
+	// argument with a plain name, such as data.
+	if !publicKeyModule[short] && secretArgName(short) {
+		return "", "uses the " + key + " module, which by its name stores a secret, and a script step's args are in the plan and state; -host-modules can't pass a secret to check mode yet"
+	}
 	full := key
 	switch parts := strings.Split(key, "."); {
 	case len(parts) == 1:

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -2510,22 +2511,30 @@ var secretArgWord = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:communit(?:y|ies)|psk
 
 const secretLeftOut = "(secret left out; see the playbook)"
 
-// argName is a name in free-form text, with any leading dashes: a key of
-// key=value, or a command line's flag.
-var argName = regexp.MustCompile(`-{0,2}[A-Za-z][\w-]*`)
+// argName is a name in free-form text, with any leading dashes or a
+// slash: a key of key=value, or a command line's flag, /password as
+// Windows writes one. Its letters may be any language's.
+var argName = regexp.MustCompile(`(?:-{1,2}|/)?\p{L}[\p{L}\p{N}_-]*`)
 
-// argValue is the value after a name: up to a space outside quotes, a
-// backslash escaping a double quote's character.
-var argValue = regexp.MustCompile(`^(?:[^\s"']|"(?:[^"\\]|\\.)*"|'[^']*')*`)
+// argValue is the value after a name: up to a space outside quotes, an
+// escape, a $(...) or a backquoted command, a backslash escaping a double
+// quote's character.
+var argValue = regexp.MustCompile(`^(?:\\[\s\S]|\$\((?:[^()]|\([^()]*\))*\)|` + "`[^`]*`" + `|[^\s"'\\]|"(?:[^"\\]|\\[\s\S])*"|'[^']*')*`)
 
-// argSpace is the space between a flag and its value, a line's
-// continuation included.
-var argSpace = regexp.MustCompile(`^(?:[ \t]|\\\r?\n)+`)
+// argSpace is the space between a flag and its value, a line's end or its
+// continuation included: Ansible's command splits on any space.
+var argSpace = regexp.MustCompile(`^(?:\s|\\\r?\n)+`)
+
+// argCont is a line's continuation after =, and the next line's indent.
+var argCont = regexp.MustCompile(`^(?:\\\r?\n[ \t]*)*`)
 
 // hideSecretArgs replaces the value of each secret-named argument in
-// free-form text: password=x, password="a b", --db-password=x, and a flag's
-// value after a space, --activation-key x. A flag followed by another flag
-// has no value to hide.
+// free-form text: password=x, password="a b", --db-password=x, a flag's
+// value after a space, --activation-key x, and /password:x. A flag's value
+// is hidden even when it starts with -, as -- or -x may be the value, and
+// so is the word after --. key is a secret as a flag, --key x, but not as
+// key=x, authorized_key's public key. -p is left alone: it's a password
+// only to some programs, such as mysql.
 func hideSecretArgs(s string) string {
 	var b strings.Builder
 	last := 0
@@ -2533,26 +2542,34 @@ func hideSecretArgs(s string) string {
 		if m[0] < last {
 			continue
 		}
+		// A slash inside a word, as in a path, isn't a flag's.
+		if s[m[0]] == '/' && m[0] > 0 && !unicode.IsSpace(rune(s[m[0]-1])) {
+			m[0]++
+		}
 		name, rest := s[m[0]:m[1]], s[m[1]:]
+		flag := name[0] == '-' || name[0] == '/'
 		var v int
 		switch {
-		case strings.HasPrefix(rest, "="):
-			v = 1
-		case name[0] == '-' && argSpace.MatchString(rest):
+		case strings.HasPrefix(rest, "="), name[0] == '/' && strings.HasPrefix(rest, ":"):
+			v = 1 + len(argCont.FindString(rest[1:]))
+		case flag && argSpace.MatchString(rest):
 			v = len(argSpace.FindString(rest))
-			if strings.HasPrefix(rest[v:], "-") {
-				continue
-			}
 		default:
 			continue
 		}
 		start := m[1] + v
 		val := argValue.FindString(s[start:])
+		if val == "--" {
+			if sp := argSpace.FindString(s[start+2:]); sp != "" {
+				val += sp + argValue.FindString(s[start+2+len(sp):])
+			}
+		}
 		// A quote left open: the rest of the line may be the value.
 		if r := s[start+len(val):]; strings.HasPrefix(r, `"`) || strings.HasPrefix(r, "'") {
 			val += strings.SplitN(r, "\n", 2)[0]
 		}
-		if !secretArgName(strings.TrimLeft(name, "-")) || yaml11Bool.MatchString(val) {
+		bare := strings.TrimLeft(name, "-/")
+		if secret := secretArgName(bare) || flag && strings.EqualFold(bare, "key"); !secret || yaml11Bool.MatchString(val) {
 			continue
 		}
 		b.WriteString(s[last:start] + secretLeftOut)
@@ -2611,7 +2628,8 @@ func redactedTask(n *yaml.Node) *yaml.Node {
 		} else if keywords[k] || strings.HasPrefix(k, "with_") {
 			continue
 		}
-		if m := k[strings.LastIndex(k, ".")+1:]; !publicKeyModule[m] && secretArgValue(m, e) {
+		// By name alone: docker_secret: yes takes its data through args:.
+		if m := k[strings.LastIndex(k, ".")+1:]; !publicKeyModule[m] && secretArgName(m) {
 			secretModule = true
 		}
 	}
@@ -2623,7 +2641,8 @@ func redactedTask(n *yaml.Node) *yaml.Node {
 		switch {
 		case i%2 == 0:
 			c.Content[i] = redacted(e)
-		case e.Kind == yaml.SequenceNode && (k == "block" || k == "rescue" || k == "always"):
+		// A block's tasks, or a play's, when a whole play is echoed.
+		case e.Kind == yaml.SequenceNode && (k == "block" || k == "rescue" || k == "always" || k == "tasks" || k == "pre_tasks" || k == "post_tasks" || k == "handlers"):
 			l := *e
 			l.Content = make([]*yaml.Node, len(e.Content))
 			for j, t := range e.Content {

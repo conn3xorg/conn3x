@@ -248,3 +248,109 @@ func TestReviewEchoHidesSecretWithLoops(t *testing.T) {
 		t.Errorf("with_items hidden:\n%s", shown(res))
 	}
 }
+
+// Under -host-modules, a module named like a secret store is refused
+// whatever its arguments are called, by name and in every form, since its
+// secret has a plain name such as data (#2178). The reason names the
+// module, never a value.
+func TestHostModulesRefusesSecretModules(t *testing.T) {
+	for _, task := range []string{
+		"docker_secret: {name: x, data: SEKRETv1}",
+		"docker_secret: name=x data=SEKRETv1",
+		"community.docker.docker_secret: {name: x, data: SEKRETv1}",
+		"docker_secret:\n      args: {name: x, data: SEKRETv1}",
+		"docker_secret: yes\n      args: {name: x, data: SEKRETv1}",
+		"podman_secret: {name: x, data: SEKRETv1}",
+		"jenkins_credential: {id: x, text: SEKRETv1}",
+		"community.hashi_vault.hashivault_secret: {secret: x, data: {v: SEKRETv1}}",
+		"win_credential: {name: x, secret: SEKRETv1}",
+		"consul_token: {description: SEKRETv1}",
+		"github_token: {note: SEKRETv1}",
+	} {
+		res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      "+task+"\n")
+		mod := strings.TrimSuffix(strings.Fields(task)[0], ":")
+		if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, mod) || strings.Contains(shown(res), "SEKRET") {
+			t.Errorf("%s: review %+v\n%s", task, res.Review, res.HCL)
+		}
+	}
+	// action: and local_action: never reach -host-modules.
+	for _, task := range []string{"action: docker_secret name=x data=SEKRETv1", "local_action: {module: docker_secret, data: SEKRETv1}"} {
+		res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      "+task+"\n")
+		if len(res.Review) != 1 || strings.Contains(shown(res), "SEKRET") {
+			t.Errorf("%s: review %+v\n%s", task, res.Review, res.HCL)
+		}
+	}
+}
+
+// A module named like a secret store with a bool for its value still takes
+// its secret through args:, and the echo leaves that out.
+func TestReviewEchoHidesBoolSecretModule(t *testing.T) {
+	for _, task := range []string{
+		"docker_secret: yes\n      args: {name: x, data: SEKRETv1}",
+		"community.docker.docker_secret: true\n      args: {name: x, data: SEKRETv1}",
+	} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      "+task+"\n      loop: \"{{ q }}\"\n")
+		if len(res.Review) == 0 || strings.Contains(shown(res), "SEKRET") {
+			t.Errorf("%s:\n%s", task, shown(res))
+		}
+	}
+}
+
+// A play echoed whole, such as an import_playbook that can't be read, has
+// its tasks read as tasks: a secret module's action is left out, and
+// authorized_key's public key stays.
+func TestReviewEchoHidesPlayTasks(t *testing.T) {
+	for _, k := range []string{"tasks", "pre_tasks", "post_tasks", "handlers"} {
+		res := convertString(t, "- import_playbook: nothere.yml\n  "+k+":\n    - action: docker_secret name=x data=SEKRETv1\n    - authorized_key: {user: bob, key: PUBLICvalue1}\n")
+		out := shown(res)
+		if len(res.Review) == 0 || strings.Contains(out, "SEKRET") || !strings.Contains(out, "PUBLICvalue1") {
+			t.Errorf("%s:\n%s", k, out)
+		}
+	}
+}
+
+// Under -host-modules, key, value, data and content are refused by their
+// value when it looks like a secret, and pass when it doesn't.
+func TestHostModulesPlainNamesBySecretValue(t *testing.T) {
+	for _, k := range []string{"key", "value", "data", "content"} {
+		res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.consul_kv: {"+k+": 'ghp_SEKRETv1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}\n")
+		if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like a secret") || strings.Contains(shown(res), "SEKRET") {
+			t.Errorf("%s: review %+v\n%s", k, res.Review, res.HCL)
+		}
+	}
+	res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.consul_kv: {key: app/PLAINkey, value: PLAINvalue, data: PLAINdata}\n")
+	if len(res.Review) != 0 || !strings.Contains(string(res.HCL), "PLAINvalue") {
+		t.Errorf("review %+v\n%s", res.Review, res.HCL)
+	}
+}
+
+// More command-line forms of a secret flag hide its value (#2178).
+func TestReviewEchoHidesFlagForms(t *testing.T) {
+	for _, cmd := range []string{
+		"\"foo --password=\\\\\\nSEKRETv1 --org ACME\"",
+		"\"foo --password=\\\\\\n  SEKRETv1 --org ACME\"",
+		"\"foo --password\\nSEKRETv1 --org ACME\"",
+		"'foo --password a\\ SEKRETv1 --org ACME'",
+		"'foo --password $(echo a SEKRETv1) --org ACME'",
+		"'foo --password `echo a SEKRETv1` --org ACME'",
+		"'foo --password -- SEKRETv1 --org ACME'",
+		"'foo --password -SEKRETv1 --org ACME'",
+		"'foo --key SEKRETv1 --org ACME'",
+		"'foo /password SEKRETv1 /org ACME'",
+		"'foo /bindpw:SEKRETv1 /org ACME'",
+		"'foo --password_ñ=SEKRETv1 --org ACME'",
+		"'foo --contraseña_password SEKRETv1 --org ACME'",
+	} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      shell: "+cmd+"\n      loop: \"{{ q }}\"\n")
+		if out := shown(res); len(res.Review) == 0 || strings.Contains(out, "SEKRET") || !strings.Contains(out, "ACME") {
+			t.Errorf("%s:\n%s", cmd, out)
+		}
+	}
+	// A path's last part isn't a flag, and key= stays a public key.
+	for _, cmd := range []string{"'cat /etc/password VISIBLE1 --org ACME'", "'foo key=VISIBLE1 --org ACME'"} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      shell: "+cmd+"\n      loop: \"{{ q }}\"\n")
+		if out := shown(res); !strings.Contains(out, "VISIBLE1") {
+			t.Errorf("%s:\n%s", cmd, out)
+		}
+	}
+}
