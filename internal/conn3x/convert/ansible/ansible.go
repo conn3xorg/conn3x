@@ -2480,8 +2480,10 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 
 // secretKey names arguments whose values are secrets, such as a password.
 // secretName matches such a name: one of these words as the whole name or
-// after an underscore. key alone isn't one, as authorized_key's is public.
-const secretName = `(?:\w*_)?(?:password|passwd|pwd|pass|passphrase|credential|credentials|secret|token|api_?key|private_key|access_key|secret_key)`
+// after an underscore. key alone isn't one, as authorized_key's is public;
+// redhat_subscription's activationkey is, as are licence and auth keys and
+// a pre-shared key.
+const secretName = `(?:\w*_)?(?:password|passwd|pwd|pass|passphrase|credential|credentials|secret|token|api_?key|private_key|access_key|secret_key|activation_?key|license_?key|auth_?key|psk)`
 
 var secretKey = regexp.MustCompile(`(?i)^` + secretName + `$`)
 
