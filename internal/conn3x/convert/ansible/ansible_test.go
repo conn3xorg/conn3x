@@ -1426,6 +1426,11 @@ func TestSecretAfterReference(t *testing.T) {
 		"mysql --password={{ db_password }} dbname_long":             false,
 		"user={{ user }} password={{ db_password }} sslmode=require": false,
 		"Authorization: Bearer {{ pre }} realm_example":              false,
+		// A URL password that is only a reference is no secret.
+		"url=postgres://{{ user }}:{{ db_password }}@localhost/db": false,
+		"url=postgres://app:hunter2xyz@localhost/db":               true,
+		"url=postgres://app:{{ pre }}hunter2@localhost/db":         true,
+		"url=postgres://{{ user }}:hunter2xyz@localhost/db":        true,
 	} {
 		cases[`copy: {dest: /etc/a, content: "`+text+`\n"}`] = review
 		cases[`lineinfile: {path: /etc/a, line: "`+text+`"}`] = review

@@ -4181,6 +4181,9 @@ func commandLine(in *input) (string, string) {
 // a loop's reason can leave the item out.
 const looksSecret = "looks like it holds a secret"
 
+// urlPassMark is a reference alone between a URL's : and @.
+var urlPassMark = regexp.MustCompile(":\x00[^\x00]*\x00@")
+
 const secretCommand = "has a command that " + looksSecret + ", such as a password or a token; a step would keep it in the plan and state"
 
 // secretText is convert.LooksSecret on rendered text, with each reference
@@ -4190,9 +4193,11 @@ const secretCommand = "has a command that " + looksSecret + ", such as a passwor
 // out, so the literal in password={{ pre }}-x is checked alone, since the
 // pattern skips a value that opens with ${. A reference before a space, a
 // quote or the end stays, as an empty ${}, so the word after it, as in
-// --password={{ pw }} --host=db1, isn't read as its value.
+// --password={{ pw }} --host=db1, isn't read as its value. A reference
+// that is a URL's whole password, as in ://{{ u }}:{{ pw }}@, is left out
+// of the first pass, since the pattern would read ${pw} as the password.
 func secretText(s string) bool {
-	if convert.LooksSecret(marks.ReplaceAllString(s, "$${${1}}")) {
+	if convert.LooksSecret(marks.ReplaceAllString(urlPassMark.ReplaceAllString(s, ":@"), "$${${1}}")) {
 		return true
 	}
 	var b strings.Builder
