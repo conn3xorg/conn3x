@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -156,5 +157,80 @@ func TestSecretNamesThatHoldNone(t *testing.T) {
 	res = convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.foo: {use_psk: true, validate_certs: no, ca_cert: /etc/ca, key_id: ABC}\n")
 	if len(res.Review) != 0 {
 		t.Errorf("review %+v\n%s", res.Review, res.HCL)
+	}
+}
+
+// A secret-named key at a task's top level, a module named like a secret,
+// whose secret has a plain name such as data, and a task in a block or an
+// action are left out of the echo (#2176).
+func TestReviewEchoHidesTaskLevelSecrets(t *testing.T) {
+	for _, task := range []string{
+		"include_tasks: x.yml\n      db_password: SEKRETv1",
+		"community.general.foo: {a: 1}\n      my_password: SEKRETv1",
+		"community.general.foo: {a: 1}\n      vault_token: SEKRETv1",
+		"docker_secret: {name: x, data: SEKRETv1}",
+		"docker_secret: name=x data=SEKRETv1",
+		"community.docker.docker_secret: {name: x, data: SEKRETv1}",
+		"docker_secret:\n      args: {name: x, data: SEKRETv1}",
+		"action: docker_secret name=x data=SEKRETv1",
+		"action: {module: docker_secret, name: x, data: SEKRETv1}",
+		"podman_secret: {name: x, data: SEKRETv1}",
+		"hashivault_secret: {secret: x, data: {v: SEKRETv1}}",
+		"jenkins_credential: {id: x, text: SEKRETv1}",
+		"win_credential: {name: x, attributes: [{name: a, data: SEKRETv1}]}",
+		"consul_token: {description: SEKRETv1}",
+		"github_token: [SEKRETv1]",
+		"block:\n        - docker_secret: {name: x, data: SEKRETv1}",
+	} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      "+task+"\n      loop: \"{{ q }}\"\n")
+		if len(res.Review) == 0 || strings.Contains(shown(res), "SEKRET") {
+			t.Errorf("%s:\n%s", task, shown(res))
+		}
+	}
+}
+
+// A play that can't be imported and a role's parameter it has no variable
+// for are echoed with their secret-named keys left out.
+func TestReviewEchoHidesPlayAndRoleSecrets(t *testing.T) {
+	res := convertString(t, "- import_playbook: nothere.yml\n  db_password: SEKRETv1\n")
+	if len(res.Review) == 0 || strings.Contains(shown(res), "SEKRET") {
+		t.Errorf("import_playbook:\n%s", shown(res))
+	}
+	for _, entry := range []string{"{role: r1, db_password: SEKRETv1, nope: 1}", "{role: r1, token: [SEKRETv1], nope: 1}"} {
+		dir := writeRole(t, map[string]string{
+			"roles/r1/tasks/main.yml": "- copy: {dest: /tmp/a, content: x}\n",
+			"p.yml":                   "- hosts: all\n  roles: [" + entry + "]\n",
+		})
+		res, err := ConvertWith(filepath.Join(dir, "p.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Review) == 0 || strings.Contains(shown(res), "SEKRET") {
+			t.Errorf("%s:\n%s", entry, shown(res))
+		}
+	}
+}
+
+// Under -host-modules, a free-form value that was quoted is a string, so
+// password="yes" is a secret.
+func TestHostModulesFreeFormQuotedBool(t *testing.T) {
+	res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.foo: password=\"yes\" x=1\n")
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like a secret") {
+		t.Errorf("review %+v\n%s", res.Review, res.HCL)
+	}
+}
+
+// A secret flag's value continued on the next line, quoted with an escaped
+// quote, or with a quote left open, is hidden whole.
+func TestReviewEchoHidesQuotedFlagValues(t *testing.T) {
+	for _, cmd := range []string{
+		"\"foo --password \\\\\\nSEKRETv1 --org ACME\"",
+		"'foo --password \"a\\\"b SEKRETv1\" --org ACME'",
+		"'foo --org ACME --password \"a SEKRETv1'",
+	} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      shell: "+cmd+"\n      loop: \"{{ q }}\"\n")
+		if out := shown(res); len(res.Review) == 0 || strings.Contains(out, "SEKRET") || !strings.Contains(out, "ACME") {
+			t.Errorf("%s:\n%s", cmd, out)
+		}
 	}
 }
