@@ -8,11 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -349,9 +352,48 @@ func TestPlayBecomeMethodDoas(t *testing.T) {
 	if len(res.Review) != 0 || !regexp.MustCompile(`become_method +=  *"doas"`).MatchString(string(res.HCL)) {
 		t.Errorf("review %v\n%s", res.Review, res.HCL)
 	}
-	res = convertString(t, "- hosts: all\n  become_method: doas\n  tasks:\n    - name: p\n      ping:\n")
-	if len(res.Review) != 0 || strings.Contains(string(res.HCL), "become_method") {
-		t.Errorf("without become: review %v\n%s", res.Review, res.HCL)
+	// Anywhere doas can't be sure of, the play stays for review.
+	for _, play := range []string{
+		"- hosts: all\n  become_method: doas\n  tasks:\n    - name: p\n      ping:\n",
+		"- hosts: all\n  become: '{{ b }}'\n  become_method: doas\n  tasks:\n    - name: p\n      ping:\n",
+		"- hosts: all\n  become: true\n  become_method: doas\n  vars: {ansible_become_method: sudo}\n  tasks:\n    - name: p\n      ping:\n",
+		"- hosts: s\n  connection: network_cli\n  become: true\n  become_method: doas\n  tasks:\n    - arista.eos.eos_config: {lines: ['ntp server 192.0.2.10']}\n",
+	} {
+		res := convertString(t, play)
+		if !slices.ContainsFunc(res.Review, func(i convert.Issue) bool { return strings.Contains(i.Reason, "sets become_method") }) || strings.Contains(string(res.HCL), `"doas"`) {
+			t.Errorf("%s: review %v\n%s", play, res.Review, res.HCL)
+		}
+	}
+}
+
+// A role's circuit would become with sudo, and the inventory's
+// ansible_become_method outranks the play's keyword, so both stay for
+// review.
+func TestPlayBecomeMethodDoasRolesAndInventory(t *testing.T) {
+	const play = "- hosts: web\n  become: true\n  become_method: doas\n  roles: [r]\n"
+	dir := writeRole(t, map[string]string{"roles/r/tasks/main.yml": "- copy: {dest: /tmp/t, content: x}\n", "p.yml": play})
+	res, err := ConvertWith(filepath.Join(dir, "p.yml"), Options{Roles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(res.Review, func(i convert.Issue) bool { return strings.Contains(i.Reason, "a role's circuit can't take yet") }) {
+		t.Errorf("roles: review %v\n%s", res.Review, shown(res))
+	}
+	dir = writeRole(t, map[string]string{
+		"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_become_method=sudo\n",
+		"p.yml":     "- hosts: web\n  become: true\n  become_method: doas\n  tasks:\n    - copy: {dest: /tmp/t, content: x}\n",
+	})
+	inv, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err = ConvertWith(filepath.Join(dir, "p.yml"), Options{Inventory: inv}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(res.Review, func(i convert.Issue) bool {
+		return strings.Contains(i.Reason, "the inventory sets ansible_become_method")
+	}) || strings.Contains(string(res.HCL), `"doas"`) {
+		t.Errorf("inventory: review %v\n%s", res.Review, res.HCL)
 	}
 }
 

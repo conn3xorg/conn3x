@@ -339,8 +339,8 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 				c.playIssue(cb, name, node, "sets vars_files, "+why+", so the steps below are written as if the play didn't set it")
 			}
 		case playKeys[k] || (k == "become_method" && scalar(p[k]) == "sudo"):
-		// doas goes to the ssh block below, when the play becomes (#1961).
-		case k == "become_method" && scalar(p[k]) == "doas" && !network:
+		// doas is decided below, once the inventory is known (#1961).
+		case k == "become_method" && scalar(p[k]) == "doas":
 		case k == "<<":
 			c.playIssue(cb, name, node, "merges in keys with <<, which the converter doesn't read, so the steps below are written without whatever they set")
 		default:
@@ -372,7 +372,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	become := truthy(scalar(p["become"])) && (!network || onlyEOS)
 	if become {
 		ssh.SetAttributeValue("become", cty.True)
-		if scalar(p["become_method"]) == "doas" {
+	}
+	if scalar(p["become_method"]) == "doas" {
+		if why := c.doasWhy(p, group, become, network); why != "" {
+			c.playIssue(cb, name, node, "sets become_method"+why+", so the steps below are written as if the play didn't set it")
+		} else {
 			ssh.SetAttributeValue("become_method", cty.StringVal("doas"))
 		}
 	}
@@ -1345,6 +1349,51 @@ func (c *converter) taskUser(t map[string]*yaml.Node, mod string, args map[strin
 		return false, "sets become_user without become, so Ansible runs it as " + user + " only if " + where + " if it always should"
 	}
 	return true, ""
+}
+
+// doasWhy is why a play's become_method: doas can't go to its ssh block,
+// or "" when it can: the play itself becomes, isn't a network play, calls
+// no role whose circuit would become with sudo, and no ansible_become_method
+// in its vars or the inventory outranks the keyword.
+func (c *converter) doasWhy(p map[string]*yaml.Node, group *Group, become, network bool) string {
+	switch {
+	case network || !become:
+		return ", which the converter doesn't carry over"
+	case c.roleCalls && (p["roles"] != nil || callsRoles(p["tasks"]) || callsRoles(p["pre_tasks"]) || callsRoles(p["post_tasks"])):
+		return ": doas, which a role's circuit can't take yet"
+	}
+	for _, src := range append([]*yaml.Node{p["vars"]}, c.playFiles...) {
+		if mapping(src)["ansible_become_method"] != nil {
+			return ": doas, but ansible_become_method, which outranks it, is set too"
+		}
+	}
+	if group != nil && len(group.Values("ansible_become_method")) > 0 {
+		return ": doas, but the inventory sets ansible_become_method, which outranks it"
+	}
+	return ""
+}
+
+// callsRoles reports whether tasks, or any block in them, include, import
+// or pull in other tasks, where a role may hide.
+func callsRoles(tasks *yaml.Node) bool {
+	if tasks == nil {
+		return false
+	}
+	for _, t := range tasks.Content {
+		m := mapping(t)
+		for k := range m {
+			switch strings.TrimPrefix(k, "ansible.builtin.") {
+			case "include_role", "import_role", "include_tasks", "import_tasks", "include":
+				return true
+			}
+		}
+		for _, k := range []string{"block", "rescue", "always"} {
+			if callsRoles(m[k]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // keywords are task keys that are not the module.
