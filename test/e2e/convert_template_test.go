@@ -81,6 +81,12 @@ func TestConvertRoleTemplates(t *testing.T) {
 			}
 			extra.WriteString("  " + k + " = " + string(hclwrite.TokensForValue(v).Bytes()) + "\n")
 		}
+		// jinja_secret is a secret default, so the circuit leaves it out
+		// (#2177); a case that doesn't set it gets the role's own value,
+		// which Ansible rendered with.
+		if _, ok := cases[name]["jinja_secret"]; !ok {
+			extra.WriteString("  jinja_secret = \"s3cret\"\n")
+		}
 		w.write(vars{h.port, h.keyFile, h.knownHosts, extra.String()})
 		if !initDone {
 			w.mustConn3x("init", "-no-color")
