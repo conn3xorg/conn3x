@@ -174,8 +174,13 @@ func (s *server) handle(ctx context.Context, e *agentpb.Envelope) {
 // stepPath is the PATH the agent's start script was given, before it set
 // its own: what sudo or the login gives a command over SSH. Commands run
 // with it, so they find the same programs as without the agent. Empty
-// means they keep the agent's own PATH.
-var stepPath = os.Getenv("CONN3X_STEP_PATH")
+// means they keep the agent's own PATH. The variable is unset once read, so
+// commands get the same environment as over SSH.
+var stepPath = func() string {
+	p := os.Getenv("CONN3X_STEP_PATH")
+	_ = os.Unsetenv("CONN3X_STEP_PATH")
+	return p
+}()
 
 // exec runs a command the way the shell transport does, in its own process
 // group so that canceling it kills everything it started.
