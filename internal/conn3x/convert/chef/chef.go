@@ -1374,10 +1374,11 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 	// steps on one path stay: in order, they leave what Chef's resources
 	// do, as Cinc's records of the written cookbook show. Paths are clean
 	// and absolute here, and Linux keeps case.
-	// A link replaces the directory at its path, with every file in it,
-	// and git clones only into an empty directory, so either clashes with
-	// a step before it on any file below it, and with a cron or repository
-	// step after it there too. A step writing below a cron or repository
+	// A link step refuses a real directory at its path, and git clones
+	// only into an empty directory, so either clashes with a step before
+	// it on any file below it, and with a cron or repository step after it
+	// there too. A file, template or download can't have anything below
+	// it either, in either order. A step writing below a cron or repository
 	// step's file clashes with it. The walks up from a path reach /, which
 	// a link or checkout can be. A step that deletes its path puts nothing
 	// below it and replaces no directory, so it claims only the path.
@@ -1393,7 +1394,7 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 			for d := p; d != "/"; {
 				d = path.Dir(d)
 				dir := "directory, " + quote(d) + ","
-				cs = append(cs, claim{"dir " + d, at, dir, false, false}, claim{"link " + d, "", dir, true, false})
+				cs = append(cs, claim{"dir " + d, at, dir, false, false}, claim{"link " + d, "", dir, true, false}, claim{"plain " + d, "", dir, true, false})
 			}
 		} else {
 			cs = append(cs, claim{"file " + p, at, what, false, false}, claim{"path " + p, "", what, true, false})
@@ -1408,9 +1409,14 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 			case "file", "template", "download", "link":
 				cs = append(cs, claim{"notdir " + p, at, what, false, false}, claim{"isdir " + p, "", what, true, false})
 			}
+			if st.block == "file" || st.block == "template" || st.block == "download" {
+				dir := "directory, " + quote(p) + ","
+				cs = append(cs, claim{"plain " + p, at, dir, false, false}, claim{"dir " + p, "", dir, true, false})
+			}
 			for d := p; d != "/"; {
 				d = path.Dir(d)
-				cs = append(cs, claim{"dir " + d, at, "directory, " + quote(d) + ",", false, false}, claim{"path " + d, "", "path, " + quote(d) + ",", true, false})
+				cs = append(cs, claim{"dir " + d, at, "directory, " + quote(d) + ",", false, false}, claim{"path " + d, "", "path, " + quote(d) + ",", true, false},
+					claim{"plain " + d, "", "directory, " + quote(d) + ",", true, false})
 			}
 			if st.block == "link" || st.block == "git" {
 				dir := "directory, " + quote(p) + ","
