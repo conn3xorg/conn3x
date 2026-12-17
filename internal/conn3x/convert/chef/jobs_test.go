@@ -697,6 +697,8 @@ func TestSameFileTwice(t *testing.T) {
 		{"apt_repository and file", apt + "file '/etc/apt/sources.list.d/r.sources' do\n  content 'x'\nend", "/etc/apt/sources.list.d/r.sources", "apt_repository"},
 		{"apt_repository and its key", apt + "file '/etc/apt/keyrings/conn3x-r.asc' do\n  content 'x'\nend", "/etc/apt/keyrings/conn3x-r.asc", "apt_repository"},
 		{"yum_repository and file", yum + "file '/etc/yum.repos.d/r.repo' do\n  content 'x'\nend", "/etc/yum.repos.d/r.repo", "yum_repository"},
+		{"directory and cron_d", "directory '/etc/cron.d/job'\ncron_d 'job' do\n  command 'x'\nend", "/etc/cron.d/job", "directory"},
+		{"execute creates and cron_d", "execute 'x' do\n  creates '/etc/cron.d/job'\nend\ncron_d 'job' do\n  command 'x'\nend", "/etc/cron.d/job", "execute"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\n", "files/default/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n", "files/default/plain.txt": "x\n", "templates/plain.txt": "x\n"})
@@ -730,6 +732,55 @@ func TestSameFileTwice(t *testing.T) {
 		if len(res.Review) != 0 || res.Converted != 2 {
 			t.Errorf("%s: converted %d, review %+v", recipe, res.Converted, res.Review)
 		}
+	}
+}
+
+// A directory at a cron step's file reviews, as TestSameFileTwice checks
+// for the cron_d first; so does a link on the directory above it, which
+// replaces the directory and the cron step's file with it, in either
+// order. A link on /etc/cron.daily isn't above /etc/cron.d/job.
+func TestClaimDirectoryAndLink(t *testing.T) {
+	const at = " as the %s resource at a/recipes/default.rb line 1, and two steps for it would each undo what the other sets; make them one resource"
+	cron, link := "cron_d 'job' do\n  command 'x'\nend\n", "link '/etc/cron.d' do\n  to '/srv/cron'\nend\n"
+	for _, c := range []struct{ name, recipe, want string }{
+		{"cron_d and directory", cron + "directory '/etc/cron.d/job'\n", "writes the same path, /etc/cron.d/job," + fmt.Sprintf(at, "cron_d")},
+		{"link and cron_d", link + cron, "writes the same directory, /etc/cron.d," + fmt.Sprintf(at, "link")},
+		{"cron_d and link", cron + link, "writes the same directory, /etc/cron.d," + fmt.Sprintf(at, "cron_d")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Review) != 1 || res.Review[0].Reason != c.want {
+				t.Fatalf("review %+v, want %q:\n%s", res.Review, c.want, res.HCL)
+			}
+		})
+	}
+	for _, recipe := range []string{
+		"link '/etc/cron.daily' do\n  to '/srv/cron'\nend\n" + cron,
+		cron + "link '/etc/cron.daily' do\n  to '/srv/cron'\nend\n",
+		cron + "directory '/etc/cron.d'\n",
+	} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": recipe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Review) != 0 || res.Converted != 2 {
+			t.Errorf("%s: converted %d, review %+v", recipe, res.Converted, res.Review)
+		}
+	}
+}
+
+// An execute whose creates is a file in /etc/cron.d converts with a note
+// that its command likely writes a cron job there.
+func TestCreatesCronNote(t *testing.T) {
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "execute 'x' do\n  creates '/etc/cron.d/job'\nend\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Converted != 1 || !strings.Contains(fmt.Sprint(res.Notes), "creates names /etc/cron.d/job, a file in /etc/cron.d") {
+		t.Fatalf("converted %d, review %+v, notes %+v", res.Converted, res.Review, res.Notes)
 	}
 }
 

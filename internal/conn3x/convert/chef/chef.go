@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -193,7 +194,9 @@ type conv struct {
 	accounts map[string]string
 	// claimed is what cron, repository and git steps write, as "git DEST",
 	// and the files on the host cron and repository steps write, as
-	// "path P", and file, link and download steps, as "file P", with where
+	// "path P", and file, link, download, directory and command creates
+	// steps, as "file P"; the directories above a cron or repository
+	// step's files, as "dir D", and a link's path, as "link D"; with where
 	// the first resource for each is.
 	claimed map[string]string
 	body    *hclwrite.Body
@@ -1122,6 +1125,9 @@ type step struct {
 	// probe is shell text that succeeds where Chef's guards skip the
 	// resource, for the probe the step's only_if reads.
 	probe string
+	// creates is the path a command step's creates names, kept for its
+	// claim, as a guard folds it into unless.
+	creates string
 }
 
 // given are the properties set in a resource's block, the last one set
@@ -1365,13 +1371,26 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 	// steps on one path stay: in order, they leave what Chef's resources
 	// do, as Cinc's records of the written cookbook show. Paths are clean
 	// and absolute here, and Linux keeps case.
+	// A link replaces the directory at its path, with every file in it,
+	// so it clashes with a cron or repository step on any file below it.
 	owns := st.block == "cron" || st.block == "repository"
 	for _, p := range writes(kind, st) {
 		at, what := fmt.Sprintf("the %s resource at %s line %d", kind, rel, line), "file, "+quote(p)+","
+		if st.block == "directory" {
+			what = "path, " + quote(p) + ","
+		}
 		if owns {
 			cs = append(cs, claim{"path " + p, at, what, true}, claim{"file " + p, "", what, true})
+			for d := path.Dir(p); d != "/"; d = path.Dir(d) {
+				dir := "directory, " + quote(d) + ","
+				cs = append(cs, claim{"dir " + d, at, dir, false}, claim{"link " + d, "", dir, true})
+			}
 		} else {
 			cs = append(cs, claim{"file " + p, at, what, false}, claim{"path " + p, "", what, true})
+			if st.block == "link" {
+				dir := "directory, " + quote(p) + ","
+				cs = append(cs, claim{"link " + p, at, dir, false}, claim{"dir " + p, "", dir, true})
+			}
 		}
 	}
 	for _, x := range cs {

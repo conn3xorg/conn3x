@@ -15,6 +15,7 @@ import (
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/chef/ruby"
+	"github.com/opentofu/opentofu/internal/conn3x/modules/schedule"
 )
 
 // What Cinc 19.4.46 did with the guards cookbook, in
@@ -175,6 +176,10 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 		st.attrs = append(st.attrs, attr{k: "unless", v: cty.StringVal(unless)})
 	}
 	st = withRunAs(st, user, env)
+	st.creates = creates
+	if creates != "" && (schedule.Cron{Name: path.Base(creates)}).Path() == creates {
+		st.notes = append(st.notes, fmt.Sprintf("creates names %s, a file in /etc/cron.d, so the command likely writes a cron job there, which the converter can't see; check what it writes, and make it a cron step if it's a job.", quote(creates)))
+	}
 	st.notes = slices.Insert(st.notes, len(st.notes)-1, "Where the command ran and its not_if, only_if or creates still say to run it, Chef runs it again on the next converge; Conn3x fails the step.")
 	if notIfs == 0 {
 		return st, onlyIfOnly
