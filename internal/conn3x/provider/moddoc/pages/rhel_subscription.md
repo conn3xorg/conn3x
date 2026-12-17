@@ -1,4 +1,4 @@
-**Not yet run against a real RHEL VM.** The registration path is covered by unit tests, and by containers on UBI 9 and 10 where rhsm-service took the call and Red Hat's servers answered it, but a full registration on a subscribed machine hasn't been done yet. See [maturity](/reference/maturity).
+**Tested with a real Red Hat account in a RHEL 9 container, not yet on a RHEL VM or on RHEL 10.** In a UBI 9 container running systemd, reached with `container`, it registered with an activation key and a second plan showed no changes. A `package` step installed tmux from `rhel-9-for-aarch64-baseos-rpms`, and `on_remove = "delete"` unregistered the system. The key never appeared in `ps` while the registration ran. See [maturity](/reference/maturity).
 
 Use `rhel_subscription` to register a Red Hat Enterprise Linux host with Red Hat Subscription Management. A host from a bare ISO or a bring-your-own-subscription cloud image isn't registered, so dnf has no repositories, and your first `package` step fails. Put this step first and the repositories are there by the time it runs.
 
