@@ -1453,6 +1453,15 @@ func TestSecretAfterReference(t *testing.T) {
 		cases[`copy: {dest: /etc/a, content: "`+text+`\n"}`] = true
 		cases[`lineinfile: {path: /etc/a, line: "`+text+`"}`] = true
 	}
+	// A space in a password the shell keeps in one word, after a
+	// reference, in a command too.
+	for _, text := range []string{
+		`echo \"url=postgres://app:{{ pre }}@hunter2 xyz@localhost/db\"`,
+		`echo 'url=postgres://app:{{ pre }}@hunter2 xyz@localhost/db'`,
+		`echo url=postgres://app:{{ pre }}@hunter2\\ xyz@localhost/db`,
+	} {
+		cases[`command: {cmd: "`+text+`", creates: /x}`] = true
+	}
 	// In a command, a default is refused for how it splits, not as a secret.
 	cases[`copy: {dest: /etc/a, content: "Bearer {{ db_password }}\n"}`] = false
 	cases[`lineinfile: {path: /etc/a, line: "Bearer {{ db_password }}"}`] = false
