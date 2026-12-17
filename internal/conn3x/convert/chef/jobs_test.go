@@ -784,9 +784,13 @@ func TestClaimBelow(t *testing.T) {
 		{"git and cron_d", git + cron, "cron_d[", "writes the same directory, /etc/cron.d,"},
 		{"cron_d and git", cron + git, "git[", "writes the same directory, /etc/cron.d,"},
 		{"file and link above", "file '/a/b' do\n  content 'x'\nend\nlink '/a' do\n  to '/srv/a'\nend\n", "link[", "writes the same directory, /a,"},
+		{"file and git above", "file '/srv/app/x' do\n  content 'x'\nend\ngit '/srv/app' do\n  repository 'https://x.example/a.git'\nend\n", "git[", "writes the same directory, /srv/app,"},
+		{"file below yum repo", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/yum.repos.d/a.repo/x' do\n  content 'x'\nend\n", "file[", "writes the same path, /etc/yum.repos.d/a.repo,"},
+		{"git at / and cron_d", "git '/' do\n  repository 'https://x.example/a.git'\nend\n" + cron, "cron_d[", "writes the same directory, /,"},
+		{"file and link at /", "file '/a/b' do\n  content 'x'\nend\nlink '/' do\n  to '/srv/a'\nend\n", "link[", "writes the same directory, /,"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe})
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe, "files/default/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"})
 			if err != nil {
 				t.Fatal(err)
 			}

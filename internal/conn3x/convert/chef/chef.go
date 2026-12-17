@@ -1371,6 +1371,7 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 	// steps on one path stay: in order, they leave what Chef's resources
 	// do, as Cinc's records of the written cookbook show. Paths are clean
 	// and absolute here, and Linux keeps case.
+	// Each walks up to / too, which a link or checkout can be.
 	// A link or a checkout replaces the directory at its path, with every
 	// file in it, so it clashes with a step before it on any file below
 	// it, and with a cron or repository step after it there too. A step
@@ -1383,13 +1384,15 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 		}
 		if owns {
 			cs = append(cs, claim{"path " + p, at, what, true}, claim{"file " + p, "", what, true}, claim{"dir " + p, "", what, true})
-			for d := path.Dir(p); d != "/"; d = path.Dir(d) {
+			for d := p; d != "/"; {
+				d = path.Dir(d)
 				dir := "directory, " + quote(d) + ","
 				cs = append(cs, claim{"dir " + d, at, dir, false}, claim{"link " + d, "", dir, true})
 			}
 		} else {
 			cs = append(cs, claim{"file " + p, at, what, false}, claim{"path " + p, "", what, true})
-			for d := path.Dir(p); d != "/"; d = path.Dir(d) {
+			for d := p; d != "/"; {
+				d = path.Dir(d)
 				cs = append(cs, claim{"dir " + d, at, "directory, " + quote(d) + ",", false}, claim{"path " + d, "", "path, " + quote(d) + ",", true})
 			}
 			if st.block == "link" || st.block == "git" {

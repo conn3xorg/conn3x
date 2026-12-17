@@ -571,8 +571,8 @@ func (c *conv) yumStep(name string, actions []string, g given) (step, string) {
 
 // writes are the files on the host that st, a step for a resource of
 // kind, writes: a file step's path, a cron step's file in /etc/cron.d and
-// a repository step's source and key, a directory step's path and the
-// path a command step's creates names. A checkout is left out.
+// a repository step's source and key, a directory step's path, a
+// checkout's destination and the path a command step's creates names.
 func writes(kind string, st step) []string {
 	var name string
 	for _, a := range st.attrs {
