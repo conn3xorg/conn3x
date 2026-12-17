@@ -50,7 +50,7 @@ Then run `conn3x init` and `conn3x apply`.
 | `php_opcache_max_file_size` | `"0"` |
 | `php_opcache_blacklist_filename` | `""` |
 | `jinja_on` | `true` |
-| `jinja_secret` | `"s3cret"` |
+| `jinja_secret` | (secret: set it yourself) |
 | `jinja_note` | `"note"` |
 | `jinja_text` | `"'one' 'two'\n\n'three'"` |
 | `nginx_worker_connections` | `"1024"` |

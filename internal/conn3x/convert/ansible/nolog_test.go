@@ -113,6 +113,11 @@ func TestNoLogRoleTask(t *testing.T) {
 			if strings.Contains(hcl, "hunter2") || strings.Contains(hcl, "changeme") || len(res.Review) > 0 && strings.Contains(res.Review[0].Reason, "hunter2") {
 				t.Fatalf("a secret reached the circuit:\n%s", hcl)
 			}
+			for f, b := range res.Files { // the default too (#2177)
+				if strings.Contains(string(b), "changeme") {
+					t.Fatalf("a secret reached %s:\n%s", f, b)
+				}
+			}
 			if tc.want == nil {
 				if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, tc.reason) {
 					t.Fatalf("converted %d, review %+v", res.Converted, res.Review)

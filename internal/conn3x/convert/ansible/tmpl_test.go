@@ -60,6 +60,9 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 			}
 		}
 	}
+	// A secret default has no default (#2177); pass the role's, as Ansible
+	// uses it.
+	defaults["jinja_secret"], types["jinja_secret"] = cty.StringVal("s3cret"), cty.String
 	type step struct {
 		name         string
 		source, vars hcl.Expression

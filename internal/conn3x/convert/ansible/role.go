@@ -179,6 +179,9 @@ type role struct {
 	// uses, and those become sensitive variables.
 	carried map[string]bool
 	secrets map[string]int
+	// secretNames are the defaults whose name, a key in them, or text reads
+	// as a secret, or that Ansible Vault encrypts; see secretDefault.
+	secretNames map[string]bool
 	// What a when's test of whether a name is defined reads; see
 	// defined.go. callerCand are the names only a caller sets that a
 	// converted when tested, and callerUsed those a step or local reads,
@@ -448,7 +451,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	base := filepath.Base(abs)
 	// A Galaxy role installs as namespace.name.
 	name := convert.Slug(base[strings.LastIndex(base, ".")+1:])
-	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, listLoop: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
+	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, listLoop: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, secretNames: map[string]bool{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
 	c := &converter{dir: dir, root: root, rootDir: dir, role: r, depsCalled: depsCalled, entry: entry, notified: map[string]bool{}, hostModules: hostModules, spent: spent}
 	spentRole := func() (Result, error) {
 		res := spentResult("the Ansible role "+base, cmp.Or(entryFile(dir, "tasks", cmp.Or(entry["tasks"], "main")), "tasks"))
@@ -498,6 +501,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	// load.
 	classify := func(kv [2]*yaml.Node, files []string) {
 		k := kv[0].Value
+		r.secretNames[k] = secretNode(k, kv[1])
 		where := fmt.Sprintf("Default %q (%s line %d)", k, defaultsFile, kv[0].Line)
 		if items, ok := plainList(kv[1]); ok && !has(vars, k) && len(files) == 0 && !reserved[k] && identifier.MatchString(k) {
 			r.lists[k] = items
@@ -765,7 +769,9 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			b.Body().SetAttributeRaw("default", rawTokens(d.value))
 		default:
 			b.Body().SetAttributeRaw("type", rawTokens("string"))
-			b.Body().SetAttributeValue("default", cty.StringVal(d.value))
+			if !r.secretDefault(k) {
+				b.Body().SetAttributeValue("default", cty.StringVal(d.value))
+			}
 		}
 		b.Body().SetAttributeValue("description", cty.StringVal("From the role's "+defaultsFile+"."+r.computedNote(k)+r.tmplSrcNote(k)))
 		if r.secrets[k] > 0 {
@@ -863,7 +869,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			guard = "var." + k + " == null || "
 		case len(vals) == 0:
 			b.SetAttributeRaw("default", rawTokens("[]"))
-		default:
+		case !r.secretDefault(k):
 			b.SetAttributeValue("default", cty.ListVal(vals))
 		}
 		desc := "From the role's " + defaultsFile + "."
@@ -952,7 +958,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	}
 	files["variables.tf"] = append([]byte(variables), hclwrite.Format(vf.Bytes())...)
 	files["outputs.tf"] = []byte("# An Ansible role has no outputs. Add any you want callers to read here.\n")
-	files["README.md"] = readme(base, name, len(c.res.Review), order, r.defaults, r.computed)
+	files["README.md"] = readme(base, name, len(c.res.Review), order, r.defaults, r.computed, r.secretDefault)
 	if len(used) > 0 {
 		var b strings.Builder
 		axis := c.axisFor(osFamilies)
@@ -1585,7 +1591,7 @@ func (r *role) mapVariable(vb *hclwrite.Body, k, defaultsFile string) {
 	b.SetAttributeRaw("type", rawTokens("list(object({ "+strings.Join(typ, ", ")+" }))"))
 	if len(r.maps[k]) == 0 {
 		b.SetAttributeRaw("default", rawTokens("[]"))
-	} else {
+	} else if !r.secretNames[k] {
 		items := make([]cty.Value, len(r.maps[k]))
 		for i, it := range r.maps[k] {
 			obj := map[string]cty.Value{}
@@ -1727,7 +1733,7 @@ func sortedSet(m map[string]bool) []string {
 	return keys
 }
 
-func readme(base, name string, review int, order []string, defaults map[string]*roleDefault, computed map[string]string) []byte {
+func readme(base, name string, review int, order []string, defaults map[string]*roleDefault, computed map[string]string, secret func(string) bool) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# circuit-%s\n\nA [Conn3x](https://conn3x.org) circuit converted from the Ansible role `%s` by `conn3x convert ansible -role`.\n\n", name, base)
 	switch review {
@@ -1751,15 +1757,57 @@ func readme(base, name string, review int, order []string, defaults map[string]*
 		if !d.number && !d.boolean {
 			v = string(hclwrite.TokensForValue(cty.StringVal(v)).Bytes())
 		}
-		if computed[k] != "" {
+		switch {
+		case computed[k] != "":
 			// Built from other defaults, as local.k.
 			v = computed[k]
+		case secret(k):
+			fmt.Fprintf(&b, "| `%s` | (secret: set it yourself) |\n", k)
+			continue
 		}
 		fmt.Fprintf(&b, "| `%s` | `%s` |\n", k, strings.ReplaceAll(v, "|", `\|`))
 	}
 	// The converter refuses the role's own text that isn't NFC; a caller's can't be caught (#1550).
 	b.WriteString("\nOpenTofu stores every string in Unicode NFC, so a value you pass with `e` followed by U+0301 reaches the host as `é`, U+00E9, where Ansible writes it as given.\n")
 	return []byte(b.String())
+}
+
+// secretDefault says whether a default holds a secret, so its variable
+// has no default and the README doesn't show it: a no_log task passes it to
+// a write-only argument, or secretNames has it. A bool or a number holds
+// none, and a template's name is a path.
+func (r *role) secretDefault(k string) bool {
+	if d := r.defaults[k]; d != nil && (d.boolean || d.number) || r.tmplSrc[k] != "" {
+		return false
+	}
+	return r.secrets[k] > 0 || r.secretNames[k]
+}
+
+// secretNode says whether the default k is a secret by its name, a key's
+// in it, or any text in it, as secretArgName and convert.LooksSecret read
+// them, or because Ansible Vault encrypts it. By name alone, text that's
+// empty, a whole number or a YAML 1.1 bool holds none, as nginx's
+// server_tokens: "on" and server_names_hash_bucket_size: "64" don't.
+func secretNode(k string, n *yaml.Node) bool {
+	if n.Kind == yaml.ScalarNode {
+		if n.Value == vaultMark || strings.HasPrefix(n.Tag, "!vault") || convert.LooksSecret(n.Value) {
+			return true
+		}
+		return secretArgName(k) && n.Value != "" && !wholeNumber.MatchString(n.Value) && !yaml11Bool.MatchString(n.Value)
+	}
+	if secretArgName(k) {
+		return true
+	}
+	for i, c := range n.Content {
+		if n.Kind == yaml.MappingNode && i%2 == 0 {
+			if secretArgName(c.Value) {
+				return true
+			}
+		} else if secretNode("", c) {
+			return true
+		}
+	}
+	return false
 }
 
 // circuitVariables are the variables every circuit takes, as in the

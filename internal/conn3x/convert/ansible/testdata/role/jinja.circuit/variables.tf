@@ -195,7 +195,6 @@ variable "jinja_on" {
 
 variable "jinja_secret" {
   type        = string
-  default     = "s3cret"
   description = "From the role's defaults/main.yml."
 }
 
