@@ -161,3 +161,54 @@ grafana_admin_password: admin
 		}
 	}
 }
+
+// Names and text at the edges of the rule: a trailing number isn't the
+// last word, and text that only starts like a path, or a token's URL, is
+// still a secret (#2190).
+func TestRoleSecretDefaultEdges(t *testing.T) {
+	const defaults = `db_password_1: ZZS1
+app_password: "/ZZS3x9"
+app_token: "~ZZS4"
+app_secret: "./ZZS5"
+slack_token: "https://hooks.slack.com/services/T0/B0/ZZS6"
+app_key: 'C:\ZZS15'
+`
+	res, err := ConvertRole(writeRole(t, map[string]string{
+		"defaults/main.yml": defaults,
+		"tasks/main.yml":    "- name: gone\n  file: {path: /tmp/x, state: absent}\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for f, b := range res.Files {
+		if strings.Contains(string(b), "ZZS") {
+			t.Errorf("%s holds a secret:\n%s", f, b)
+		}
+	}
+}
+
+// A secret the role sets for each OS family in vars/, over its default,
+// stays out of the circuit: the task goes to review (#2190).
+func TestRoleSecretPerFamily(t *testing.T) {
+	for name, redhat := range map[string]string{"default stands for one": "other: 1\n", "both set": "db_password: ZZS3\n"} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, map[string]string{
+				"defaults/main.yml": "db_password: ZZS1\n",
+				"vars/Debian.yml":   "db_password: ZZS2\n",
+				"vars/RedHat.yml":   redhat,
+				"tasks/main.yml":    "- include_vars: \"{{ ansible_os_family }}.yml\"\n- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ db_password }}\"}\n",
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for f, b := range res.Files {
+				if strings.Contains(string(b), "ZZS") {
+					t.Errorf("%s holds a secret:\n%s", f, b)
+				}
+			}
+			if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "a secret the role sets for each OS family") {
+				t.Errorf("review %+v", res.Review)
+			}
+		})
+	}
+}

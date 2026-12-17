@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -1029,7 +1030,10 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	c.reportLinksOut()
 	c.res.Files = files
 	c.res.Variables = slices.Concat(order, used, looped, slices.Sorted(maps.Keys(r.factUsed)))
-	c.res.withheld = r.withheld
+	c.res.withheld, c.res.sensitive = r.withheld, map[string]bool{}
+	for _, k := range r.withheld {
+		c.res.sensitive[k] = r.secrets[k] > 0
+	}
 	return c.res, nil
 }
 
@@ -1822,18 +1826,14 @@ func (r *role) secretDefault(k string) bool {
 }
 
 // secretNode says whether the default k is a secret: Ansible Vault
-// encrypts it, text in it matches convert.LooksSecret, or its name, or a
-// key's in it, ends in a word for one (secretNoun) and it isn't text that's
-// plainly something else (plainText).
+// encrypts it, or its text, or a key's in it, is one by
+// secretDefaultText. A map whose name ends in a word for one is one whole.
 func secretNode(k string, n *yaml.Node) bool {
 	switch n.Kind {
 	case yaml.ScalarNode:
-		if n.Value == vaultMark || strings.HasPrefix(n.Tag, "!vault") || convert.LooksSecret(n.Value) {
-			return true
-		}
-		return secretNoun(k) && !plainText(n.Value)
+		return n.Value == vaultMark || strings.HasPrefix(n.Tag, "!vault") || secretDefaultText(k, n.Value)
 	case yaml.MappingNode:
-		if secretNoun(k) {
+		if secretNouns[lastWord(k)] {
 			return true
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
@@ -1851,12 +1851,49 @@ func secretNode(k string, n *yaml.Node) bool {
 	return false
 }
 
-// secretNoun says whether a name's last word, as in db_password or
-// apiKey, names a secret. Only the last: ssl_private_key_path,
+// secretDefaultText says whether v, the text of k, is a secret: it matches
+// convert.LooksSecret, or k's last word names one and v isn't text that's
+// plainly something else: empty, a whole number, a YAML 1.1 bool, a path,
+// or, for a key, as an apt key's is, a URL with no user info. A token's or
+// a password's URL, as a webhook's, is the secret.
+func secretDefaultText(k, v string) bool {
+	w := lastWord(k)
+	if convert.LooksSecret(v) {
+		return true
+	}
+	return secretNouns[w] && v != "" && !wholeNumber.MatchString(v) && !yaml11Bool.MatchString(v) && !realPath(v) &&
+		(w != "key" || !plainURL.MatchString(v))
+}
+
+// lastWord is a name's last word, lower case, as in db_password_1 or
+// apiKey. Only the last counts: ssl_private_key_path,
 // password_hash_algorithm and api_token_header name something else.
-func secretNoun(k string) bool {
+func lastWord(k string) string {
 	w := nameWord.FindAllString(k, -1)
-	return len(w) > 0 && secretNouns[strings.TrimRight(strings.ToLower(w[len(w)-1]), "0123456789")]
+	for len(w) > 0 && strings.Trim(w[len(w)-1], "0123456789") == "" {
+		w = w[:len(w)-1]
+	}
+	if len(w) == 0 {
+		return ""
+	}
+	return strings.TrimRight(strings.ToLower(w[len(w)-1]), "0123456789")
+}
+
+// realPath says whether v looks like a path, not a secret that starts
+// with a slash: from /, ~/, ./, ../ or a drive, with no space, and another
+// separator or a final .ext, as /etc/pip/token or ./site.key.
+func realPath(v string) bool {
+	rest := ""
+	for _, p := range []string{"/", "~/", "./", "../"} {
+		if strings.HasPrefix(v, p) {
+			rest = v[len(p):]
+			break
+		}
+	}
+	if rest == "" && winPath.MatchString(v) {
+		rest = v[3:]
+	}
+	return rest != "" && !strings.ContainsFunc(v, unicode.IsSpace) && (strings.ContainsAny(strings.TrimRight(rest, `/\`), `/\`) || fileExt.MatchString(rest))
 }
 
 var (
@@ -1868,14 +1905,8 @@ var (
 	// plainURL is a URL with no user info, such as an apt key's.
 	plainURL = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://[^/?#@]*(?:[/?#]|$)`)
 	winPath  = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+	fileExt  = regexp.MustCompile(`[^/\\.]\.[A-Za-z0-9]{1,8}$`)
 )
-
-// plainText says whether text is plainly not a secret: empty, a whole
-// number, a YAML 1.1 bool, a path, or a URL with no user info.
-func plainText(v string) bool {
-	return v == "" || wholeNumber.MatchString(v) || yaml11Bool.MatchString(v) || plainURL.MatchString(v) || winPath.MatchString(v) ||
-		strings.HasPrefix(v, "/") || strings.HasPrefix(v, "~") || strings.HasPrefix(v, "./") || strings.HasPrefix(v, "../")
-}
 
 // circuitVariables are the variables every circuit takes, as in the
 // circuits at github.com/conn3xorg.

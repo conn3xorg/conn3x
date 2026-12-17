@@ -36,8 +36,10 @@ type Result struct {
 	// converted tasks notify.
 	handlers handlerSet
 	notified map[string]bool
-	// withheld are a role's variables whose secret default it left out.
-	withheld []string
+	// withheld are a role's variables whose secret default it left out,
+	// and sensitive those of them its circuit marks sensitive.
+	withheld  []string
+	sensitive map[string]bool
 }
 
 // Options change how a playbook converts.
@@ -148,7 +150,7 @@ type converter struct {
 	called     map[string]bool // role directories a module calls
 	// secretVars are the root variables for roles' withheld secrets, by
 	// name, each with its description.
-	secretVars map[string]string
+	secretVars map[string]*secretVar
 	depsCalled bool              // set on a role's converter when its caller calls its dependencies
 	entry      map[string]string // set on a role's converter: the file each of tasks, vars, defaults and handlers starts from, when not main
 	res        Result
@@ -254,8 +256,10 @@ func (c *converter) run(plays *yaml.Node) Result {
 	for _, k := range slices.Sorted(maps.Keys(c.secretVars)) {
 		b := body.AppendNewBlock("variable", []string{k}).Body()
 		b.SetAttributeRaw("type", rawTokens("any"))
-		b.SetAttributeValue("description", cty.StringVal(c.secretVars[k]))
-		b.SetAttributeRaw("sensitive", rawTokens("true"))
+		b.SetAttributeValue("description", cty.StringVal(c.secretVars[k].desc))
+		if c.secretVars[k].sensitive {
+			b.SetAttributeRaw("sensitive", rawTokens("true"))
+		}
 		body.AppendNewline()
 	}
 	for i, b := range circuits {
@@ -2040,6 +2044,11 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 					if c.role.shadowed[n] {
 						reason = fmt.Sprintf("refers to %q, which %s doesn't set, so %s get the role default, which the converter can't mix with values per family yet", n, f.where(), f.hosts())
 					}
+					break
+				}
+				if c.role.secretNames[n] || secretDefaultText(n, v) {
+					// Either value would be written into the step.
+					reason = fmt.Sprintf("refers to %q, a secret the role sets for each OS family, which the converter doesn't write into the circuit; set it yourself", n)
 					break
 				}
 				fv[n] = v

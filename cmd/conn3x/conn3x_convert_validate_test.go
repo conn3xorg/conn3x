@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -28,48 +29,113 @@ func TestConvertSaltPillarValidates(t *testing.T) {
 }
 
 // A playbook's role whose default is a secret, left out of the role's
-// circuit, passes init and validate: the root declares a sensitive
-// variable for it and passes it to the module call, and no file holds the
-// secret (#2190).
+// circuit, passes init, validate and plan: the root declares a variable
+// for it, sensitive only where the role's is, and passes it to the module
+// call, and no file holds the secret (#2190).
 func TestConvertRoleSecretDefaultValidates(t *testing.T) {
-	dir := t.TempDir()
-	for p, src := range map[string]string{
-		"site.yml":                    "- hosts: all\n  roles:\n    - role: web\n",
-		"roles/web/defaults/main.yml": "db_password: hunter2\n",
-		"roles/web/tasks/main.yml":    "- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ db_password }}\"}\n",
+	line := func(v string) string {
+		return "- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ " + v + " }}\"}\n"
+	}
+	roles := "- hosts: all\n  roles:\n    - role: web\n"
+	for name, tc := range map[string]struct {
+		files map[string]string
+		vars  string // the tfvars plan gets, besides the hosts and login
+		want  []string
+	}{
+		"simple": {
+			files: map[string]string{"site.yml": roles, "roles/web/defaults/main.yml": "db_password: hunter2\n", "roles/web/tasks/main.yml": line("db_password")},
+			vars:  `web_db_password = "x"`,
+			want:  []string{"db_password = var.web_db_password"},
+		},
+		"when": {
+			files: map[string]string{"site.yml": roles, "roles/web/defaults/main.yml": "db_password: hunter2\n",
+				"roles/web/tasks/main.yml": "- name: l\n  lineinfile: {path: /etc/x, line: a}\n  when: db_password != ''\n"},
+			vars: `web_db_password = "x"`,
+		},
+		"loop": {
+			files: map[string]string{"site.yml": roles, "roles/web/defaults/main.yml": "app_tokens: [hunter2, hunter3]\n",
+				"roles/web/tasks/main.yml": "- name: gone\n  file: {path: \"/tmp/{{ item }}\", state: absent}\n  loop: \"{{ app_tokens }}\"\n"},
+			vars: `web_app_tokens = ["a"]`,
+		},
+		"loop over maps": {
+			files: map[string]string{"site.yml": roles, "roles/web/defaults/main.yml": "app_users:\n  - {name: app, password: hunter2}\n",
+				"roles/web/tasks/main.yml": "- name: users\n  user: {name: \"{{ item.name }}\"}\n  loop: \"{{ app_users }}\"\n"},
+			vars: `web_app_users = [{ name = "a", password = "x" }]`,
+		},
+		"no_log": {
+			files: map[string]string{"site.yml": roles, "roles/web/defaults/main.yml": "rhsm_key: hunter2\n",
+				"roles/web/tasks/main.yml": "- name: register\n  no_log: true\n  community.general.redhat_subscription: {activationkey: \"{{ rhsm_key }}\", org_id: '1'}\n"},
+			vars: `web_rhsm_key = "x"`,
+			want: []string{"sensitive   = true"},
+		},
+		"Jinja parameter": {
+			files: map[string]string{"site.yml": "- hosts: all\n  vars:\n    pw: zz\n  roles:\n    - {role: web, db_password: \"{{ pw }}\"}\n",
+				"roles/web/defaults/main.yml": "db_password: hunter2\n", "roles/web/tasks/main.yml": line("db_password")},
+			vars: `web_db_password = "x"`,
+			want: []string{"db_password = var.web_db_password", "TODO(convert)"},
+		},
+		"names collide": {
+			files: map[string]string{"site.yml": "- hosts: all\n  roles:\n    - role: web\n    - role: web_db\n",
+				"roles/web/defaults/main.yml": "db_password: hunter2\n", "roles/web/tasks/main.yml": line("db_password"),
+				"roles/web_db/defaults/main.yml": "password: hunter3\n", "roles/web_db/tasks/main.yml": line("password")},
+			vars: "web_db_password = \"x\"\nweb_db__password = \"y\"",
+			want: []string{"db_password = var.web_db_password", "password = var.web_db__password"},
+		},
 	} {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, p), []byte(src), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for p, src := range tc.files {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, p), []byte(src), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := filepath.Join(dir, "out")
+			var convOut, stderr bytes.Buffer
+			if code := runConvert(filepath.Join(dir, "site.yml"), "", filepath.Join(out, "main.tf"), false, &convOut, &stderr); code != 0 && code != 3 { // 3: something needs review
+				t.Fatalf("convert exited %d: %s", code, stderr.String())
+			}
+			main, err := os.ReadFile(filepath.Join(out, "main.tf"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(string(main), w) {
+					t.Errorf("missing %q:\n%s", w, main)
+				}
+			}
+			if !slices.Contains(tc.want, "sensitive   = true") && strings.Contains(string(main), "sensitive") {
+				t.Errorf("a root variable is sensitive where the role's isn't:\n%s", main)
+			}
+			if err := filepath.WalkDir(out, func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				b, err := os.ReadFile(p)
+				if err == nil && (bytes.Contains(b, []byte("hunter2")) || bytes.Contains(b, []byte("hunter3"))) {
+					t.Errorf("%s holds the secret:\n%s", p, b)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			validates(t, out)
+			vars := "all_hosts = { web1 = \"203.0.113.10\" }\nssh_user = \"root\"\nssh_private_key_file = \"id\"\n" + tc.vars + "\n"
+			if err := os.WriteFile(filepath.Join(out, "test.auto.tfvars"), []byte(vars), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var got strings.Builder
+			stdout = &got
+			os.Args = []string{"conn3x", "plan", "-no-color", "-input=false"}
+			commands = nil
+			legacyOut := unitStdout(t)
+			if code := realMain(); code != 0 {
+				t.Fatalf("conn3x plan exited %d:\n%s%s", code, got.String(), legacyOut())
+			}
+		})
 	}
-	out := filepath.Join(dir, "out")
-	var stdout, stderr bytes.Buffer
-	if code := runConvert(filepath.Join(dir, "site.yml"), "", filepath.Join(out, "main.tf"), false, &stdout, &stderr); code != 0 {
-		t.Fatalf("convert exited %d: %s", code, stderr.String())
-	}
-	main, err := os.ReadFile(filepath.Join(out, "main.tf"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(main), "db_password = var.web_db_password") {
-		t.Errorf("the module isn't passed the secret:\n%s", main)
-	}
-	if err := filepath.WalkDir(out, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, err := os.ReadFile(p)
-		if err == nil && bytes.Contains(b, []byte("hunter2")) {
-			t.Errorf("%s holds the secret:\n%s", p, b)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	validates(t, out)
 }
 
 // validates runs conn3x init and validate in dir.

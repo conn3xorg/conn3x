@@ -60,8 +60,9 @@ type convertedRole struct {
 	vars map[string]bool
 	// withheld are its variables whose secret default it left out, which
 	// each call passes from a root variable.
-	withheld []string
-	deps     []*roleCall // its meta/ dependencies, which run before it
+	withheld  []string
+	sensitive map[string]bool // those of withheld a no_log task marks sensitive
+	deps      []*roleCall     // its meta/ dependencies, which run before it
 	// again is meta/'s allow_duplicates: the role runs each time it's
 	// listed, not once a play.
 	again bool
@@ -495,7 +496,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 	}
 	c.res.Converted += res.Converted
 	r := &convertedRole{dir: dir, vars: map[string]bool{}, deps: deps, again: truthy(scalar(mapping(meta)["allow_duplicates"])),
-		from: from, converted: res.Converted, handlers: res.handlers, notified: res.notified, withheld: res.withheld,
+		from: from, converted: res.Converted, handlers: res.handlers, notified: res.notified, withheld: res.withheld, sensitive: res.sensitive,
 		events: roleEvents(res.Files["main.circuit.hcl"])}
 	for _, v := range res.Variables {
 		r.vars[v] = true
@@ -571,6 +572,42 @@ func callKey(call *roleCall) string {
 		keys = append(keys, "family="+call.family)
 	}
 	return strings.Join(keys, " ")
+}
+
+// secretVar is a root variable a role's withheld secret comes from: id
+// is the role's directory and the variable's name.
+type secretVar struct {
+	id, desc  string
+	sensitive bool
+}
+
+// secretRoot is the root variable for the role r's withheld secret k,
+// declared the first time: <role>_<k>, or <role>__<k> if another role's
+// secret has that name, as web's db_password and web_db's password would.
+func (c *converter) secretRoot(r *convertedRole, k string) string {
+	id := r.dir + "/" + k
+	for name, v := range c.secretVars {
+		if v.id == id {
+			return name
+		}
+	}
+	base := strings.ReplaceAll(strings.TrimPrefix(r.dir, "circuit-"), "-", "_")
+	name := base + "_" + k
+	if c.secretVars[name] != nil {
+		name = base + "__" + k
+	}
+	for n := 2; c.secretVars[name] != nil; n++ {
+		name = fmt.Sprintf("%s__%s_%d", base, k, n)
+	}
+	if c.secretVars == nil {
+		c.secretVars = map[string]*secretVar{}
+	}
+	// Sensitive only where the role's own variable is: a when or a loop
+	// can't read a sensitive value, and the converter keeps those out of
+	// both.
+	c.secretVars[name] = &secretVar{id: id, sensitive: r.sensitive[k],
+		desc: fmt.Sprintf("%s for %s: a secret default in %sdefaults, which the converter leaves out, so set it yourself.", k, r.dir, r.from)}
+	return name
 }
 
 // module writes the block that calls a role's circuit. head is the play's
@@ -650,19 +687,14 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 	}
 	gap := true
 	for _, k := range r.withheld {
-		if vals[k] != nil {
-			continue
+		if _, _, why := plainValue(vals[k]); vals[k] != nil && why == "" {
+			continue // set above
 		}
 		if gap {
 			b.AppendNewline()
 			gap = false
 		}
-		root := strings.ReplaceAll(strings.TrimPrefix(r.dir, "circuit-"), "-", "_") + "_" + k
-		if c.secretVars == nil {
-			c.secretVars = map[string]string{}
-		}
-		c.secretVars[root] = fmt.Sprintf("%s for %s: a secret default in %sdefaults, which the converter leaves out, so set it yourself.", k, r.dir, r.from)
-		b.SetAttributeRaw(k, rawTokens("var."+root))
+		b.SetAttributeRaw(k, rawTokens("var."+c.secretRoot(r, k)))
 	}
 	if after != "" {
 		b.AppendNewline()
