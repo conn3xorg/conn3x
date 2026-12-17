@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -156,5 +157,43 @@ func TestUnregister(t *testing.T) {
 	r = &fakeRunner{replies: [][2]string{{"subscription-manager identity", "unregistered"}}}
 	if err := Unregister(ctx, r); err != nil || len(r.cmds) != 1 {
 		t.Errorf("unregistered host: %v, ran %d", err, len(r.cmds))
+	}
+}
+
+// The Python script parses, and turns bad input away with its own message,
+// before it imports dbus, so a host's python3 can run this part.
+func TestRegisterScriptRuns(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3")
+	}
+	for _, in := range []string{"not json", "[1, 2]", `"x"`} {
+		cmd := exec.Command(py, "-c", registerPy)
+		cmd.Stdin = strings.NewReader(in)
+		out, err := cmd.CombinedOutput()
+		if err == nil || strings.TrimSpace(string(out)) != "conn3x: the registration details on stdin are not valid JSON" {
+			t.Errorf("%q: %v: %s", in, err, out)
+		}
+	}
+}
+
+// Every spelling of a secret goes, the longest first, so one key that
+// holds another isn't left half shown.
+func TestScrubbedForms(t *testing.T) {
+	for _, c := range []struct{ msg, want string }{
+		{"key web-prod-9f3a refused", "key *** refused"},
+		{`body {"k":"pa\"ss"}`, `body {"k":"***"}`},
+		{"GET /x?activation_keys=a%2Bb", "GET /x?activation_keys=***"},
+		{`args ('pa\\ss',)`, `args ('***',)`},
+	} {
+		if got := scrubbed(c.msg, []string{"web", "web-prod-9f3a", `pa"ss`, "a+b", `pa\ss`}); got != c.want {
+			t.Errorf("%q: got %q, want %q", c.msg, got, c.want)
+		}
+	}
+}
+
+func TestValidateRefusesNUL(t *testing.T) {
+	if err := (Credentials{Username: "a\x00b", Password: "p"}).Validate(); err == nil || strings.Contains(err.Error(), "a\x00b") {
+		t.Errorf("NUL: %v", err)
 	}
 }

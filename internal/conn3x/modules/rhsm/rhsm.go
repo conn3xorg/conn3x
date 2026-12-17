@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -48,6 +49,11 @@ func (c Credentials) Validate() error {
 		return errors.New("registering with activation keys needs org_id")
 	case len(c.ActivationKeys) == 0 && (c.Username == "" || c.Password == ""):
 		return errors.New("registering needs org_id and activation_key_wo, or username and password_wo")
+	}
+	for _, s := range append([]string{c.OrgID, c.Username, c.Password}, c.ActivationKeys...) {
+		if strings.ContainsRune(s, 0) {
+			return errors.New("org_id, username, activation_key_wo and password_wo can't hold a NUL")
+		}
 	}
 	return nil
 }
@@ -89,12 +95,20 @@ exit 1
 // script nor any argv holds a secret. Errors are scrubbed of them too.
 // Names and signatures are rhsmlib/dbus/constants.py's and
 // rhsmlib/dbus/objects/register.py's.
-const registerPy = `import json, sys
+const registerPy = `import json, logging, sys, urllib.parse
+# dbus-python logs the arguments of a call it cannot send.
+logging.disable(logging.CRITICAL)
 try:
     d = json.load(sys.stdin)
+    if not isinstance(d, dict):
+        raise ValueError
 except Exception:
     sys.exit("conn3x: the registration details on stdin are not valid JSON")
-secrets = [s for s in [d.get("password")] + (d.get("keys") or []) if s]
+secrets = []
+for s in [d.get("password")] + (d.get("keys") or []):
+    if isinstance(s, str) and s:
+        secrets += [s, json.dumps(s)[1:-1], repr(s)[1:-1], urllib.parse.quote(s, safe=""), urllib.parse.quote_plus(s)]
+secrets.sort(key=len, reverse=True)
 srv = ("com.redhat.RHSM1", "/com/redhat/RHSM1/RegisterServer", "com.redhat.RHSM1.RegisterServer")
 reg = (None, "/com/redhat/RHSM1/Register", "com.redhat.RHSM1.Register")
 try:
@@ -113,7 +127,9 @@ try:
 except Exception as e:
     m = (e.get_dbus_message() if hasattr(e, "get_dbus_message") else "") or str(e) or type(e).__name__
     try:
-        m = json.loads(m)["message"]  # rhsm-service wraps its errors in JSON
+        w = json.loads(m)["message"]  # rhsm-service wraps its errors in JSON
+        if isinstance(w, str):
+            m = w
     except Exception:
         pass
     for s in secrets:
@@ -144,11 +160,25 @@ func run(ctx context.Context, r modules.Runner, script string, stdin []byte, scr
 	case notRHEL:
 		return "", &NotRHELError{ID: strings.TrimSpace(string(res.Stdout))}
 	}
-	msg := strings.TrimSpace(string(res.Stderr))
-	for _, s := range scrub {
-		msg = strings.ReplaceAll(msg, s, "***")
+	return "", errors.New(scrubbed(strings.TrimSpace(string(res.Stderr)), scrub))
+}
+
+// scrubbed takes each secret out of msg as it is and as JSON, Python's
+// repr and a URL would spell it, longest first, so a key that holds a
+// shorter one isn't left half shown.
+func scrubbed(msg string, secrets []string) string {
+	var forms []string
+	for _, s := range secrets {
+		j, _ := json.Marshal(s)
+		forms = append(forms, s, string(j[1:len(j)-1]), strings.ReplaceAll(s, `\`, `\\`), url.QueryEscape(s), url.PathEscape(s))
 	}
-	return "", errors.New(msg)
+	slices.SortFunc(forms, func(a, b string) int { return len(b) - len(a) })
+	for _, f := range forms {
+		if f != "" {
+			msg = strings.ReplaceAll(msg, f, "***")
+		}
+	}
+	return msg
 }
 
 // Registered reports whether the host is registered.

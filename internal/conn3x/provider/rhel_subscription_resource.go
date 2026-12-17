@@ -68,6 +68,9 @@ func validateRHELSubscription(cfg cty.Value) tfdiags.Diagnostics {
 			diags = diags.Append(attrError("activation_key_wo", "activation_key_wo holds no key"))
 		}
 	case set("password_wo"):
+		if cfg.GetAttr("password_wo").AsString() == "" {
+			diags = diags.Append(attrError("password_wo", "password_wo must not be empty"))
+		}
 		if !set("username") {
 			diags = diags.Append(attrError("username", "registering with password_wo needs username"))
 		}
