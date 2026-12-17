@@ -949,11 +949,6 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	if b, _ := becomeOf(vars); b {
 		ssh["become"] = cty.True
 	}
-	// Any method but sudo goes to the ssh block, where validation refuses
-	// what Conn3x can't use, -circuits' su included.
-	if m := lastVar(vars, "ansible_become_method"); m != "" && m != "sudo" {
-		ssh["become_method"] = cty.StringVal(m)
-	}
 	if p, err := strconv.Atoi(lastVar(vars, "ansible_port", "ansible_ssh_port")); err == nil {
 		ssh["port"] = cty.NumberIntVal(int64(p))
 	} else if o.port != 0 {
@@ -961,6 +956,15 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	}
 	if o.become || o.becomeUser != "" {
 		ssh["become"] = cty.True
+	}
+	// On a host that becomes, any method but sudo goes to the ssh block,
+	// where validation refuses what Conn3x can't use, -circuits' su
+	// included. A host that doesn't become keeps its method unread, as
+	// Windows group_vars with runas or network ones with enable often do.
+	if _, b := ssh["become"]; b {
+		if m := lastVar(vars, "ansible_become_method"); m != "" && m != "sudo" {
+			ssh["become_method"] = cty.StringVal(m)
+		}
 	}
 	if o.becomePasswordFile != "" {
 		ssh["become_password_file"] = cty.StringVal(o.becomePasswordFile)

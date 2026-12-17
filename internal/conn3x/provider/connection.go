@@ -310,11 +310,16 @@ type rootAgent struct {
 // give each user its own rules (NOEXEC, an SELinux role, logging), and a
 // command run as root must carry the rules and the name of whoever ran it.
 func (h *hostConn) attachRoot(ctx context.Context, c agent.Host, upload bool) (*agent.Client, error) {
+	// sudo and doas leave a command different PATHs, so each has its own.
+	key := h.rootKey
+	if h.become != nil {
+		key += "\x00" + h.become.Method
+	}
 	rootAgents.Lock()
-	r := rootAgents.m[h.rootKey]
+	r := rootAgents.m[key]
 	if r == nil {
 		r = &rootAgent{}
-		rootAgents.m[h.rootKey] = r
+		rootAgents.m[key] = r
 	}
 	rootAgents.Unlock()
 
@@ -542,7 +547,7 @@ func dialPooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*ho
 		close(entry.ready)
 		return nil, err
 	}
-	h := &hostConn{client: client, runner: client, useAgent: useAgent, require: require, host: cfg.Host, rootKey: rootKey(cfg) + "\x00" + method}
+	h := &hostConn{client: client, runner: client, useAgent: useAgent, require: require, host: cfg.Host, rootKey: rootKey(cfg)}
 	if useSudo {
 		h.become = &ssh.Become{Client: client, Password: password, Method: method}
 		h.runner = h.become
