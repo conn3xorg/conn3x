@@ -435,9 +435,10 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 			return nil, fmt.Errorf("ssh %s: %w", addr, err)
 		}
 		deadline, _ := ctx.Deadline()
-		_ = raw.SetDeadline(deadline)
+		hd := &handshakeDeadline{conn: raw}
+		hd.set(deadline)
 		if pw != nil {
-			pw.extend = func() { _ = raw.SetDeadline(time.Now().Add(cfg.Timeout)) }
+			pw.extend = func() { hd.set(time.Now().Add(cfg.Timeout)) }
 			pw.conn = &countingConn{Conn: raw}
 			raw = pw.conn
 		}
@@ -460,6 +461,13 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		}
 		conn, chans, reqs, err := gossh.NewClientConn(raw, addr, clientCfg)
 		release()
+		if hd.stop() { // the timer closed the connection
+			if err == nil {
+				conn.Close()
+				err = errors.New("the connection closed")
+			}
+			err = fmt.Errorf("%w: no login within %s (%v)", os.ErrDeadlineExceeded, cfg.Timeout, err)
+		}
 		if pw != nil {
 			err = pw.done(err)
 		}
@@ -479,6 +487,39 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	// The target authenticates last, so what signed last is its login key.
 	c.loginKey = login.get()
 	return c, nil
+}
+
+// handshakeDeadline ends a handshake at its deadline. A connection to a
+// host behind a jump host is an SSH channel, which takes no deadline, so
+// where SetDeadline fails the connection is closed from a timer instead;
+// otherwise a host that stalls mid-login would hold the dial for good.
+type handshakeDeadline struct {
+	conn  net.Conn
+	timer *time.Timer // set where conn takes no deadline
+	fired atomic.Bool
+}
+
+// set moves the deadline to at. Only the dialing goroutine calls it.
+func (d *handshakeDeadline) set(at time.Time) {
+	if d.conn.SetDeadline(at) == nil {
+		return
+	}
+	if d.timer == nil {
+		d.timer = time.AfterFunc(time.Until(at), func() {
+			d.fired.Store(true)
+			_ = d.conn.Close()
+		})
+		return
+	}
+	d.timer.Reset(time.Until(at))
+}
+
+// stop ends the timer and reports whether it had closed the connection.
+func (d *handshakeDeadline) stop() bool {
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	return d.fired.Load()
 }
 
 // maxJumpStartups is how many logins Conn3x has in progress through one

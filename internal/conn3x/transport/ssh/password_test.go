@@ -5,10 +5,16 @@ package ssh
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -775,6 +781,14 @@ func TestPasswordNeverWritten(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "was sent") || !retryable(err) || s.sent.Load() != 0 {
 		t.Fatalf("err = %v (retryable %v); sent %d", err, err != nil && retryable(err), s.sent.Load())
 	}
+	// Nor does it keep one of the host's tries.
+	sum := sha256.Sum256([]byte("unwritten-pw"))
+	logins.Lock()
+	pending := hostFor(s.Addr + "\x00unwritten\x00" + string(sum[:])).pending
+	logins.Unlock()
+	if pending != 0 {
+		t.Fatalf("%d tries still held", pending)
+	}
 }
 
 // Until a host accepts the password, hosts that hang up instead of
@@ -799,5 +813,166 @@ func TestPasswordSoftCapAcrossHosts(t *testing.T) {
 	}
 	if sent != softCap || !errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "run again once it's up") {
 		t.Fatalf("sent %d times to 10 hosts, want %d; last: %v", sent, softCap, err)
+	}
+}
+
+// A login that gives up waiting for another's answer is retried by
+// DialWait, and in the end logs in, without having sent anything while
+// it waited.
+func TestPasswordWaiterRetried(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	slow := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error { time.Sleep(2500 * time.Millisecond); return nil }, nil)
+	good := startFuncServer(t, rightPassword, nil)
+	go func() {
+		_, _ = Dial(context.Background(), userConfig(t, slow.Server, "retried", "retried-pw", 8*time.Second))
+	}()
+	time.Sleep(100 * time.Millisecond)
+	c, err := DialWait(context.Background(), userConfig(t, good.Server, "retried", "retried-pw", time.Second), 20*time.Second)
+	if err != nil {
+		t.Fatalf("DialWait: %v", err)
+	}
+	c.Close()
+	if good.sent.Load() != 1 {
+		t.Fatalf("sent %d times, want 1", good.sent.Load())
+	}
+}
+
+// Behind a jump host the connection to the target is an SSH channel, which
+// takes no deadline. A target that takes the password and never answers
+// still ends at the timeout, and lets the next login with it go.
+func TestPasswordStalledBehindJumpHost(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	release := make(chan struct{})
+	defer close(release)
+	stalled := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error { <-release; return nil }, nil)
+	jump := startPasswordServer(t, false, "", false, true)
+	good := startFuncServer(t, rightPassword, nil)
+	cfg := userConfig(t, stalled.Server, "jumpstall", "jumpstall-pw", time.Second)
+	cfg.KnownHostsFile = knownHostsFor(t, stalled.Server, jump.Server)
+	cfg.Jumps = []Jump{{Host: jump.Host, Port: jump.Port, User: "test", PrivateKey: jump.ClientKey}}
+	ended := make(chan error, 1)
+	start := time.Now()
+	go func() { _, err := Dial(context.Background(), cfg); ended <- err }()
+	select {
+	case err := <-ended:
+		if err == nil || !strings.Contains(err.Error(), "no login within 1s") {
+			t.Fatalf("the stalled dial: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the dial to a stalled target behind a jump host didn't end at its timeout")
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("the stalled dial took %s with a 1s timeout", took)
+	}
+	c, err := DialWait(context.Background(), userConfig(t, good.Server, "jumpstall", "jumpstall-pw", time.Second), 5*time.Second)
+	if err != nil {
+		t.Fatalf("a good host after it: %v", err)
+	}
+	c.Close()
+}
+
+// Dials to one host that start together share its softCap tries: after
+// an accept, twelve at once with a password since changed send it at most
+// softCap times.
+func TestPasswordCapHoldsInParallel(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	var changed atomic.Bool
+	s := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error {
+		if changed.Load() {
+			return errors.New("wrong")
+		}
+		return nil
+	}, nil)
+	cfg := userConfig(t, s.Server, "parallel", "parallel-pw", 5*time.Second)
+	dial(t, cfg).Close()
+	changed.Store(true)
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, _ = Dial(context.Background(), cfg) }()
+	}
+	wg.Wait()
+	if got := s.sent.Load() - 1; got > softCap {
+		t.Fatalf("sent %d times to 12 parallel dials, want at most %d", got, softCap)
+	}
+}
+
+// Only a disconnect that plainly says the connection is going for another
+// reason is no answer; text a callback quotes can't pass for one.
+func TestPasswordNoAnswer(t *testing.T) {
+	for text, want := range map[string]bool{
+		`ssh: handshake failed: ssh: disconnect, reason 2: "Too many authentication failures"`:                                   false,
+		`ssh: handshake failed: ssh: disconnect, reason 2: "bye"`:                                                                false,
+		`ssh: handshake failed: ssh: disconnect, reason 14: "No more methods"`:                                                   false,
+		`ssh: handshake failed: ssh: disconnect, reason 11: "Login failed"`:                                                      false,
+		`ssh: handshake failed: ssh: disconnect, reason 11: "Access denied"`:                                                     false,
+		`ssh: handshake failed: ssh: disconnect, reason 11: "Bye Bye"`:                                                           true,
+		`ssh: handshake failed: ssh: disconnect, reason 10: "connection lost"`:                                                   true,
+		`ssh: handshake failed: 10.0.0.1:22 asked "ssh: disconnect, reason 11: x", which isn't a password prompt`:                false,
+		`ssh: handshake failed: 10.0.0.1:22 asked "ssh: disconnect, reason 11: "bye""`:                                           false,
+		`ssh: handshake failed: ssh: unable to authenticate, attempted methods [none password], no supported methods remain`:     false,
+		`ssh: handshake failed: ssh: unexpected message type 51 (expected 60)`:                                                   false,
+		`ssh: handshake failed: 10.0.0.1:22 asked "connection reset by peer, use of closed network connection", which isn't one`: false,
+	} {
+		if got := noAnswer(errors.New(text)); got != want {
+			t.Errorf("noAnswer(%s) = %v, want %v", text, got, want)
+		}
+	}
+	for _, err := range []error{io.EOF, fmt.Errorf("ssh: handshake failed: %w", io.EOF), net.ErrClosed, syscall.ECONNRESET, os.ErrDeadlineExceeded} {
+		if !noAnswer(err) {
+			t.Errorf("noAnswer(%v) = false", err)
+		}
+	}
+}
+
+// Once a host has accepted the password, its hang-ups don't count: a reboot
+// whose /run/nologin window lasts 20 s, polled every 5 s, gets in at the
+// end, with nothing refused. Its refusals still count; see TestPasswordSoftCap.
+func TestPasswordLongNologinAfterAccept(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	var nologin atomic.Bool
+	s := startFuncServer(t, func(s *funcServer, m gossh.ConnMetadata) error {
+		if nologin.Load() {
+			return hangUp(s, m)
+		}
+		return nil
+	}, nil)
+	cfg := userConfig(t, s.Server, "longboot", "longboot-pw", 5*time.Second)
+	dial(t, cfg).Close()
+	nologin.Store(true)
+	for i := range 6 { // shutting down, then 20 s of boot at one poll per 5 s
+		if _, err := Dial(context.Background(), cfg); err == nil || errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "doesn't count that") {
+			t.Fatalf("hang-up %d: %v", i, err)
+		}
+	}
+	nologin.Store(false)
+	dial(t, cfg).Close()
+	if s.sent.Load() != 8 {
+		t.Fatalf("sent %d times, want 8", s.sent.Load())
+	}
+}
+
+// An accept starts a host's count of refusals again: two, an accept, and
+// two more leave it open.
+func TestPasswordAcceptResetsCount(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	var wrongNow atomic.Bool
+	s := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error {
+		if wrongNow.Load() {
+			return errors.New("wrong")
+		}
+		return nil
+	}, nil)
+	cfg := userConfig(t, s.Server, "resets", "resets-pw", 5*time.Second)
+	dial(t, cfg).Close()
+	for range 2 {
+		wrongNow.Store(true)
+		for range 2 {
+			if _, err := Dial(context.Background(), cfg); err == nil || errors.Is(err, ErrPasswordRefused) {
+				t.Fatalf("a refusal after an accept: %v", err)
+			}
+		}
+		wrongNow.Store(false)
+		dial(t, cfg).Close()
 	}
 }
