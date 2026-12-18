@@ -6,6 +6,8 @@ package storage
 import (
 	stdbytes "bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
@@ -48,6 +50,9 @@ exit "${STUB_BLKID_RC:-2}"`,
 exit "${STUB_WIPEFS_RC:-0}"`,
 	"lsblk": `echo "${STUB_LSBLK_OUT:-loop0 loop }"
 exit "${STUB_LSBLK_RC:-0}"`,
+	"blockdev": `echo "${STUB_SIZE:-268435456}"
+exit "${STUB_BLOCKDEV_RC:-0}"`,
+	"dd": `exit "${STUB_DD_RC:-0}"`,
 	"cryptsetup": `case $1 in
 isLuks) exit "${STUB_ISLUKS_RC:-1}" ;;
 luksDump) [ -z "${STUB_DUMP:-}" ] || printf '%s\n' "$STUB_DUMP"; exit "${STUB_DUMP_RC:-0}" ;;
@@ -65,23 +70,38 @@ func blockDevice(t *testing.T) string {
 			return d
 		}
 	}
+	if os.Getenv("CI") != "" {
+		t.Fatal("no block device here to point the scripts at, and CI must run these tests")
+	}
 	t.Skip("no block device here to point the scripts at")
 	return ""
 }
 
 func newStubHost(t *testing.T, missing ...string) *stubHost {
 	dir := t.TempDir()
-	for _, tool := range []string{"sh", "id", "readlink", "awk", "sed", "sort", "tr", "head", "cat"} {
+	gone := func(name string) bool { return strings.Contains(" "+strings.Join(missing, " ")+" ", " "+name+" ") }
+	for _, tool := range []string{"sh", "id", "readlink", "awk", "sed", "head", "cat"} {
 		p, err := exec.LookPath(tool)
 		if err != nil {
 			t.Skipf("no %s here", tool)
+		}
+		if gone(tool) {
+			continue
+		}
+		if tool == "awk" {
+			// awk that fails on the format's busy check, and only there.
+			wrap := "#!/bin/sh\ncase \"${STUB_AWK_FAIL_BUSY:-}:$1\" in 1:*'\"part\"'*) exit 2 ;; esac\nexec " + p + " \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(dir, tool), []byte(wrap), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			continue
 		}
 		if err := os.Symlink(p, filepath.Join(dir, tool)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for name, body := range luksStubs {
-		if !strings.Contains(" "+strings.Join(missing, " ")+" ", " "+name+" ") {
+		if !gone(name) {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -116,30 +136,44 @@ func TestLUKSToolFailuresNeverFormat(t *testing.T) {
 		"luksDump fails":          {env: []string{"STUB_ISLUKS_RC=0", "STUB_UUID=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "STUB_DUMP_RC=1"}, want: "luksDump failed"},
 		"a working LUKS header":   {env: []string{"STUB_ISLUKS_RC=0", "STUB_UUID=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "STUB_DUMP=" + luks2Dump}, want: "with a key slot"},
 		"isLuks fails":            {env: []string{"STUB_ISLUKS_RC=4"}, want: "isLuks failed"},
+		"no awk":                  {missing: []string{"awk"}, want: "awk isn't installed"},
+		"no blockdev":             {missing: []string{"blockdev"}, want: "blockdev isn't installed"},
+		"no dd":                   {missing: []string{"dd"}, want: "dd isn't installed"},
+		"blockdev fails":          {env: []string{"STUB_BLOCKDEV_RC=1"}, want: "blockdev failed"},
+		"a size that isn't one":   {env: []string{"STUB_SIZE=lots"}, want: "a size of"},
+		"an unreadable device":    {env: []string{"STUB_DD_RC=1"}, want: "reading the start or end"},
+		"awk fails on lsblk":      {env: []string{"STUB_AWK_FAIL_BUSY=1"}, want: "awk failed reading lsblk"},
 		"damaged LUKS header":     {env: []string{"STUB_BLKID_RC=0", "STUB_BLKID_OUT=crypto_LUKS"}, want: "can't read"},
 		"a newline in the UUID":   {env: []string{"STUB_ISLUKS_RC=0", "STUB_UUID=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0\nctline=data x none luks"}, want: "holds a newline"},
 		"a UUID that isn't one":   {env: []string{"STUB_ISLUKS_RC=0", "STUB_UUID=0f1e2d3c 4b5a"}, want: "isn't a UUID"},
 		"a mounted partition":     {env: []string{"STUB_LSBLK_OUT=loop0 loop \nloop0p1 part /srv"}, want: "in use"},
 		"a mapping on the device": {env: []string{"STUB_LSBLK_OUT=loop0 loop \nstray crypt "}, want: "in use"},
 	} {
-		for _, force := range []bool{false, true} {
-			h := newStubHost(t, c.missing...)
-			h.env = c.env
-			l := LUKS{Device: dev, Name: "data", State: LUKSPresent, Passphrase: secret, Force: force}
-			// A working header is present, so apply has nothing to do;
-			// only the format script's refusal matters for it.
-			if name != "a working LUKS header" {
-				if err := ApplyLUKS(ctx, h, l); err == nil || !strings.Contains(err.Error(), c.want) || h.formatted() {
-					t.Errorf("%s, force %v: apply: %v, formatted %v", name, force, err, h.formatted())
-				}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			toolFailureNeverFormats(t, dev, name, c.env, c.missing, c.want)
+		})
+	}
+}
+
+func toolFailureNeverFormats(t *testing.T, dev, name string, env, missing []string, want string) {
+	for _, force := range []bool{false, true} {
+		h := newStubHost(t, missing...)
+		h.env = env
+		l := LUKS{Device: dev, Name: "data", State: LUKSPresent, Passphrase: secret, Force: force}
+		// A working header is present, so apply has nothing to do; only
+		// the format script's refusal matters for it.
+		if name != "a working LUKS header" {
+			if err := ApplyLUKS(ctx, h, l); err == nil || !strings.Contains(err.Error(), want) || h.formatted() {
+				t.Errorf("force %v: apply: %v, formatted %v", force, err, h.formatted())
 			}
-			if strings.HasPrefix(name, "a newline") || strings.HasPrefix(name, "a UUID") || strings.HasPrefix(name, "a mapping") {
-				continue // read-only checks, or one the read reports as a holder
-			}
-			// The format script's own checks, as they run just before it.
-			if err := l.format(ctx, h); err == nil || !strings.Contains(err.Error(), c.want) || h.formatted() {
-				t.Errorf("%s, force %v: format: %v, formatted %v", name, force, err, h.formatted())
-			}
+		}
+		if strings.HasPrefix(name, "a newline") || strings.HasPrefix(name, "a UUID") || strings.HasPrefix(name, "a mapping") {
+			continue // read-only checks, or one the read reports as a holder
+		}
+		// The format script's own checks, as they run just before it.
+		if err := l.format(ctx, h); err == nil || !strings.Contains(err.Error(), want) || h.formatted() {
+			t.Errorf("force %v: format: %v, formatted %v", force, err, h.formatted())
 		}
 	}
 }
@@ -172,5 +206,115 @@ func TestLUKSStubbedFormat(t *testing.T) {
 	l.Force = true
 	if err := l.format(ctx, h); err != nil || !h.formatted() {
 		t.Errorf("no slot with force: %v, formatted %v", err, h.formatted())
+	}
+}
+
+// A key_file that isn't a non-empty regular file is refused before
+// cryptsetup reads it, for a format, an open and a key check.
+func TestLUKSKeyFileMustBeANonEmptyFile(t *testing.T) {
+	dev := blockDevice(t)
+	dir := t.TempDir()
+	empty, full := filepath.Join(dir, "empty.key"), filepath.Join(dir, "full.key")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{empty, dir, filepath.Join(dir, "missing.key")} {
+		h := newStubHost(t)
+		l := LUKS{Device: dev, Name: "data", State: LUKSOpened, KeyFile: k}
+		for doing, err := range map[string]error{
+			"format": l.format(ctx, h),
+			"open":   l.withKey(ctx, h, "open", "cryptsetup open --type luks {key} -- \"$d\" \"$n\""),
+			"check":  l.withKey(ctx, h, "check key_file on", "cryptsetup open --test-passphrase {key} -- \"$d\""),
+		} {
+			if err == nil || !strings.Contains(err.Error(), "isn't a non-empty regular file") {
+				t.Errorf("%s with %s: %v", doing, k, err)
+			}
+		}
+		if h.formatted() {
+			t.Errorf("%s: formatted", k)
+		}
+	}
+	h := newStubHost(t)
+	if err := (LUKS{Device: dev, Name: "data", State: LUKSPresent, KeyFile: full}).format(ctx, h); err != nil || !h.formatted() {
+		t.Errorf("a key in a file: %v, formatted %v", err, h.formatted())
+	}
+}
+
+// The crypttab write on the host's own flock, sha256sum, stat, mktemp and
+// mv, against a file in a temp dir: it replaces the file with its mode
+// kept only while the hash matches, and never writes through a link.
+func TestLUKSCrypttabWriteScriptOnRealTools(t *testing.T) {
+	for _, tool := range []string{"flock", "sha256sum", "stat", "mktemp", "mv", "chown", "chmod", "dirname"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			if os.Getenv("CI") != "" {
+				t.Fatalf("no %s here, and CI must run this test", tool)
+			}
+			t.Skipf("no %s here", tool)
+		}
+	}
+	if err := exec.Command("stat", "-c", "%a", "/").Run(); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("stat here isn't GNU's, and CI must run this test")
+		}
+		t.Skip("stat here isn't GNU's")
+	}
+	dir := t.TempDir()
+	ct, lock := filepath.Join(dir, "crypttab"), filepath.Join(dir, "lock")
+	write := func(want, content string) ssh.Result {
+		t.Helper()
+		c := exec.Command("/bin/sh", "-c", crypttabWrite(ct, lock, want))
+		c.Stdin = strings.NewReader(content)
+		var out, errb stdbytes.Buffer
+		c.Stdout, c.Stderr = &out, &errb
+		err := c.Run()
+		res := ssh.Result{Stdout: out.Bytes(), Stderr: errb.Bytes()}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			res.ExitCode = exit.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	old := "swap /dev/vda3 /dev/urandom swap\n"
+	if err := os.WriteFile(ct, []byte(old), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(old))
+	if res := write("0000", "data none\n"); res.ExitCode == 0 || !strings.Contains(string(res.Stdout), crypttabChanged) {
+		t.Errorf("a stale hash wrote: %+v", res)
+	}
+	if got, _ := os.ReadFile(ct); string(got) != old {
+		t.Errorf("a stale hash changed the file: %q", got)
+	}
+	if res := write(hex.EncodeToString(sum[:]), old+"data none\n"); res.ExitCode != 0 {
+		t.Fatalf("write: %s", res.Stderr)
+	}
+	fi, err := os.Lstat(ct)
+	if got, _ := os.ReadFile(ct); err != nil || string(got) != old+"data none\n" || fi.Mode().Perm() != 0o640 || !fi.Mode().IsRegular() {
+		t.Errorf("after the write: %q, %v, %v", got, fi.Mode(), err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".crypttab.conn3x.*")); len(left) != 0 {
+		t.Errorf("left %v", left)
+	}
+	// A link is refused, and what it points at is left alone.
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ct); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, ct); err != nil {
+		t.Fatal(err)
+	}
+	if res := write(hex.EncodeToString(sum[:]), "x\n"); res.ExitCode == 0 || !strings.Contains(string(res.Stderr), "symbolic link") {
+		t.Errorf("a link was written: %+v", res)
+	}
+	if got, _ := os.ReadFile(target); string(got) != old {
+		t.Errorf("the link's target changed: %q", got)
 	}
 }

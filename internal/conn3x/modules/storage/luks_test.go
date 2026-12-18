@@ -113,7 +113,7 @@ func (h *fakeLUKS) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 			sum := sha256.Sum256([]byte(h.ct))
 			have = hex.EncodeToString(sum[:])
 		}
-		if !strings.Contains(cmd, "want="+have+"\n") {
+		if !strings.Contains(cmd, "want='"+have+"'\n") {
 			return ssh.Result{ExitCode: 1, Stdout: []byte(crypttabChanged + "\n")}, nil
 		}
 		h.ct, h.ctExists = string(stdin), true
@@ -370,7 +370,7 @@ func TestLUKSCrypttabWriteTakesTheLockAndRetries(t *testing.T) {
 	}
 	n := 0
 	for _, c := range h.ran {
-		if strings.Contains(c, "flock -w 120 9") && strings.Contains(c, "exec 9>"+CrypttabLock) && strings.Contains(c, "sha256sum") {
+		if strings.Contains(c, "flock -w 120 9") && strings.Contains(c, `exec 9>"$lock"`) && strings.Contains(c, "lock='"+CrypttabLock+"'") && strings.Contains(c, "sha256sum") {
 			n++
 			for _, w := range []string{`[ ! -L "$ct" ]`, `chown -- "$owner"`, `chmod -- "$mode"`, "mv -fT", `stat -c %a`} {
 				if !strings.Contains(c, w) {
@@ -543,6 +543,18 @@ func TestEditCrypttab(t *testing.T) {
 		l.Crypttab = &c.keep
 		if got, err := l.EditCrypttab(c.in, a); err != nil || got != c.out {
 			t.Errorf("EditCrypttab(%q, %v) = %q, %v, want %q", c.in, c.keep, got, err, c.out)
+		}
+	}
+}
+
+func TestLUKSCrypttabRetriesABusyFileUpToALimit(t *testing.T) {
+	for race, ok := range map[int]bool{crypttabTries - 1: true, crypttabTries: false} {
+		h := &fakeLUKS{ctExists: true, ct: "", race: race}
+		l := luksData()
+		l.Crypttab = crypttabOn()
+		err := ApplyLUKS(ctx, h, l)
+		if ok != (err == nil) || !ok && !strings.Contains(err.Error(), fmt.Sprintf("changed under Conn3x %d times", crypttabTries)) {
+			t.Errorf("%d other writers: %v", race, err)
 		}
 	}
 }

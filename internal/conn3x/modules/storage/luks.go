@@ -9,10 +9,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/opentofu/opentofu/internal/conn3x/modules"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/file"
@@ -116,11 +118,12 @@ var (
 	sigName  = regexp.MustCompile(`^[A-Za-z0-9_.+-]+$`)
 )
 
-// luksTools stops a script on a host without cryptsetup or util-linux's
-// blkid, wipefs and lsblk. BusyBox's blkid ignores -p, -o and -s and exits
-// 0, and BusyBox has no wipefs or lsblk, so an empty answer from them
-// would read as an empty device.
-const luksTools = `for t in cryptsetup blkid wipefs lsblk; do
+// luksTools stops a script on a host without cryptsetup, util-linux's
+// blkid, wipefs, lsblk and blockdev, or the awk and dd the checks run.
+// BusyBox's blkid ignores -p, -o and -s and exits 0, and BusyBox has no
+// wipefs or lsblk, so an empty answer from them would read as an empty
+// device.
+const luksTools = `for t in cryptsetup blkid wipefs lsblk blockdev awk dd; do
   command -v "$t" >/dev/null 2>&1 || { echo "$t isn't installed; add a package step for cryptsetup and util-linux before this one" >&2; exit 1; }
 done
 case $(blkid --version 2>/dev/null </dev/null) in *util-linux*) ;; *) echo "blkid isn't util-linux's, which Conn3x needs to tell what a device holds; install util-linux" >&2; exit 1 ;; esac
@@ -175,7 +178,7 @@ if [ -b "$d" ]; then
   *) echo "cryptsetup isLuks failed on $d with exit status $rc" >&2; exit 1 ;;
   esac
   h=$(lsblk -nr -o NAME,TYPE -- "$d" </dev/null) || { echo "lsblk failed on $d" >&2; exit 1; }
-  printf '%s\n' "$h" | awk 'NR > 1 && $2 == "crypt" { print "holder=" $1 }'
+  printf '%s\n' "$h" | awk 'NR > 1 && $2 == "crypt" { print "holder=" $1 }' || exit 1
 fi
 if cryptsetup status -- "$n" </dev/null >/dev/null 2>&1; then
   echo open=1
@@ -430,6 +433,11 @@ func (l LUKS) withKey(ctx context.Context, r modules.Runner, doing, cmd string) 
 		stdin = []byte(l.Passphrase)
 	case l.KeyFile != "":
 		key = "--key-file=" + ssh.Quote(l.KeyFile)
+		// cryptsetup takes an empty file, or a directory's read error, as
+		// a key the step never meant.
+		cmd = "k=" + ssh.Quote(l.KeyFile) + `
+[ -f "$k" ] && [ -s "$k" ] || { echo "key_file $k isn't a non-empty regular file on this host" >&2; exit 1; }
+` + cmd
 	default:
 		return fmt.Errorf("to %s %s, set key_file or passphrase_wo", doing, l.Device)
 	}
@@ -470,7 +478,7 @@ func (l LUKS) format(ctx context.Context, r modules.Runner) error {
 [ -b "$d" ] || { echo "$d isn't a block device on this host" >&2; exit 1; }
 tree=$(lsblk -nr -o NAME,TYPE,MOUNTPOINT -- "$d" </dev/null) || { echo "lsblk failed on $d, so Conn3x can't tell whether it's in use" >&2; exit 1; }
 [ -n "$tree" ] || { echo "lsblk listed nothing for $d" >&2; exit 1; }
-busy=$(printf '%s\n' "$tree" | awk 'NR > 1 && $2 != "part" || $3 != "" {print $1}' | head -n 1)
+busy=$(printf '%s\n' "$tree" | awk 'NR > 1 && $2 != "part" || $3 != "" {print $1; exit}') || { echo "awk failed reading lsblk's list for $d" >&2; exit 1; }
 [ -z "$busy" ] || { echo "$d is in use: $busy is mounted or opened on it. Conn3x never formats a device in use" >&2; exit 1; }
 luks=
 cryptsetup isLuks -- "$d" </dev/null 2>/dev/null; rc=$?
@@ -481,8 +489,20 @@ case $rc in
 1) ;;
 *) echo "cryptsetup isLuks failed on $d with exit status $rc" >&2; exit 1 ;;
 esac
+size=$(blockdev --getsize64 "$d" </dev/null) || { echo "blockdev failed on $d" >&2; exit 1; }
+case $size in ''|*[!0-9]*) echo "blockdev gave $d a size of \"$size\"" >&2; exit 1 ;; esac
+[ "$size" -ge 512 ] || { echo "$d is $size bytes, too small to hold LUKS" >&2; exit 1; }
+# A device that can't be read would answer blkid and wipefs with nothing,
+# so its first and last MiB must read, bypassing the cache where dd can.
+rd() {
+  dd if="$d" of=/dev/null bs=512 skip="$1" count="$2" iflag=direct </dev/null 2>/dev/null ||
+    dd if="$d" of=/dev/null bs=512 skip="$1" count="$2" </dev/null 2>/dev/null
+}
+secs=$((size / 512)) want=2048
+[ "$secs" -ge "$want" ] || want=$secs
+rd 0 "$want" && rd $((secs - want)) "$want" || { echo "reading the start or end of $d failed, so Conn3x can't tell what it holds" >&2; exit 1; }
 found=$(sigs "$d") || exit 1
-found=$(printf '%s\n' "$found" | sed '/^$/d' | sort -u | tr '\n' ' ')
+found=$(printf '%s\n' "$found" | awk 'NF && !seen[$0]++ { printf "%s ", $0 }') || { echo "awk failed reading $d's signatures" >&2; exit 1; }
 if [ -z "$luks" ]; then
   case " $found " in *" crypto_LUKS "*) echo "$d holds a LUKS signature that cryptsetup can't read. The header may be damaged but repairable, so Conn3x never formats over it, even with force" >&2; exit 1 ;; esac
 fi
@@ -517,25 +537,27 @@ const CrypttabLock = "/run/conn3x-crypttab.lock"
 // step read, because something else wrote it in between.
 const crypttabChanged = "conn3x-crypttab-changed"
 
-// crypttabWrite replaces /etc/crypttab with stdin under the lock, only if
-// it still has the hash want ("absent" when it didn't exist), keeping its
-// owner and mode. A link is refused, before and just before the rename.
-const crypttabWrite = `ct=` + Crypttab + ` want=%s
+// crypttabWrite is the script that replaces ct with stdin under lock,
+// only if ct still has the hash want ("absent" when it didn't exist),
+// keeping its owner and mode. A link is refused, before and just before
+// the rename.
+func crypttabWrite(ct, lock, want string) string {
+	return "ct=" + ssh.Quote(ct) + " lock=" + ssh.Quote(lock) + " want=" + ssh.Quote(want) + `
 command -v flock >/dev/null 2>&1 || { echo "flock isn't installed; add a package step for util-linux before this one" >&2; exit 1; }
-exec 9>` + CrypttabLock + ` || exit 1
-flock -w 120 9 || { echo "timed out waiting for another step's lock on ` + Crypttab + `" >&2; exit 1; }
+exec 9>"$lock" || exit 1
+flock -w 120 9 || { echo "timed out waiting for another step's lock on $ct" >&2; exit 1; }
 [ ! -L "$ct" ] || { echo "$ct is a symbolic link, which Conn3x won't write through or replace; make it a regular file" >&2; exit 1; }
 if [ -e "$ct" ]; then
   [ -f "$ct" ] || { echo "$ct isn't a regular file" >&2; exit 1; }
   have=$(sha256sum < "$ct") || exit 1
-  have=${have%%%% *}
-  mode=$(stat -c %%a -- "$ct") && owner=$(stat -c %%u:%%g -- "$ct") || exit 1
+  have=${have%% *}
+  mode=$(stat -c %a -- "$ct") && owner=$(stat -c %u:%g -- "$ct") || exit 1
 else
   have=absent mode=644 owner=0:0
 fi
 [ "$have" = "$want" ] || { echo ` + crypttabChanged + `; exit 1; }
 p=$ct
-tmp=$(mktemp /etc/.crypttab.conn3x.XXXXXX) || exit 1
+tmp=$(mktemp "$(dirname -- "$ct")/.crypttab.conn3x.XXXXXX") || exit 1
 trap 'rm -f -- "$tmp"' EXIT
 cat > "$tmp" && chown -- "$owner" "$tmp" && chmod -- "$mode" "$tmp" || exit 1
 ` + file.SyncFile + `
@@ -545,6 +567,11 @@ trap - EXIT
 ` + file.SyncDir + `
 if command -v restorecon >/dev/null 2>&1; then restorecon -- "$ct" 2>/dev/null || true; fi
 `
+}
+
+// crypttabTries is how often a write is tried when other writers keep
+// changing the file between the read and the write.
+const crypttabTries = 32
 
 // writeCrypttab puts the line in, or takes it out, keeping every other
 // line as it is. It writes only if the file is still what it read, and
@@ -570,15 +597,22 @@ func (l LUKS) writeCrypttab(ctx context.Context, r modules.Runner, a LUKSActual)
 			h := sha256.Sum256([]byte(cur.Content))
 			sum = hex.EncodeToString(h[:])
 		}
-		res, err := r.Run(ctx, modules.GuardRoot(fmt.Sprintf(crypttabWrite, sum)), []byte(next))
+		res, err := r.Run(ctx, modules.GuardRoot(crypttabWrite(Crypttab, CrypttabLock, sum)), []byte(next))
 		switch {
 		case err != nil:
 			return fmt.Errorf("writing %s: %w", Crypttab, err)
 		case res.ExitCode == 0:
 			return nil
-		case !strings.Contains(string(res.Stdout), crypttabChanged) || try == 5:
-			msg := strings.TrimSpace(string(res.Stderr) + string(res.Stdout))
-			return fmt.Errorf("writing %s: %s", Crypttab, msg)
+		case !strings.Contains(string(res.Stdout), crypttabChanged):
+			return fmt.Errorf("writing %s: %s", Crypttab, strings.TrimSpace(string(res.Stderr)+string(res.Stdout)))
+		case try == crypttabTries:
+			return fmt.Errorf("writing %s: it changed under Conn3x %d times in a row; another writer keeps changing it", Crypttab, try)
+		}
+		// Jittered, so writers that collided don't collide again.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(10+rand.IntN(40)) * time.Millisecond):
 		}
 		if a, err = ReadLUKS(ctx, r, l); err != nil {
 			return err
