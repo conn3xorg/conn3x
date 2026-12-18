@@ -10,7 +10,7 @@ Install the tools, then join. Steps run in the order they're written. These are 
 
 ```hcl
 step "ad_tools" {
-  for_each = ["realmd", "sssd", "adcli", "oddjob", "oddjob-mkhomedir"]
+  for_each = ["realmd", "sssd", "adcli", "oddjob", "oddjob-mkhomedir", "krb5-workstation"]
   package {
     name = item.value
   }
@@ -25,7 +25,29 @@ step "join" {
 }
 ```
 
-On Ubuntu and Debian, install `realmd`, `sssd`, `sssd-tools`, `adcli`, `libnss-sss`, `libpam-sss` and `packagekit` instead: realmd there asks PackageKit whether its packages are installed, and without it says they aren't. adcli also needs `/etc/krb5.conf` to name the domain's realm as `default_realm`, which a `file` step can write.
+`krb5-workstation` brings `klist`, which the step needs to read a keytab the host already has, as **Another domain** below explains.
+
+Ubuntu and Debian need more. realmd there asks PackageKit whether its packages are installed, and without `packagekit` it says they aren't. adcli needs `/etc/krb5.conf` to name the domain's realm as `default_realm`, and `krb5-user` writes that file from a debconf answer. Installed without one, as the `package` step does, it doesn't stop to ask: it names `ATHENA.MIT.EDU`, MIT's example realm. So answer first:
+
+```hcl
+step "krb5_realm" {
+  debconf {
+    name     = "krb5-config"
+    question = "krb5-config/default_realm"
+    vtype    = "string"
+    value    = "AD.EXAMPLE.COM"
+  }
+}
+
+step "ad_tools" {
+  for_each = ["realmd", "sssd", "sssd-tools", "adcli", "libnss-sss", "libpam-sss", "packagekit", "krb5-user"]
+  package {
+    name = item.value
+  }
+}
+```
+
+The answer only counts when `krb5-user` is first installed. On a host that already has it, or has an `/etc/krb5.conf` you manage another way, check that `default_realm` names the domain's realm.
 
 Put the computer account in an OU of its own, under a name you choose, and take the host out of the domain when the step goes:
 
@@ -52,13 +74,13 @@ In a real configuration, set `password_wo` from a variable with `ephemeral = tru
 
 **Another domain.** A host that `realm list` shows in a different domain is refused, with the domain it's in. The step never leaves one domain to join another. If the host should move, run `realm leave` on it first.
 
-realmd only sees domains it joined itself, so when `realm list` shows none, the apply also looks for a membership made some other way, and refuses to join over one. It checks three things:
+realmd lists the domains it configured, and any sssd domain whose `id_provider` is `ad` or `ipa`. A host joined by hand with `adcli`, or set up with sssd's `ldap` provider, doesn't show. So when `realm list` shows none, the apply looks for a membership made some other way, and refuses to join over one. It checks three things:
 
-- `/etc/krb5.keytab` holding keys for another Kerberos realm, read with `klist -k`. Without `klist` the keytab isn't checked.
+- `/etc/krb5.keytab` holding keys for another Kerberos realm, read with MIT's `klist -k`. A keytab with keys and no `klist` to read it is an error that says which package to install. Heimdal's `klist` has no `-k`, so it's an error too.
 - A `[domain/...]` section in `/etc/sssd/sssd.conf` or `/etc/sssd/conf.d/*.conf` named for anything but `domain`, such as one for sssd's `ldap` provider.
-- `security = ads` in `/etc/samba/smb.conf` with another `realm`, or none.
+- `/etc/samba/smb.conf` with `security = ads` and another `realm`, or none, or with `security = domain`. Where `testparm` is installed, the step asks it for both, so Samba reads its own file, includes and defaults included; a file `testparm` can't load is an error. Without `testparm`, the step reads the file itself and follows its `include =` lines. An include it can't follow is an error: one that isn't a plain absolute path, such as one with a `%m` macro, one that includes itself, or one nested more than 8 deep. An included file that isn't there is skipped, as Samba skips it; Rocky Linux's own `smb.conf` includes one. A file with no `security` line, or one `testparm` reads as anything but `ADS` or `DOMAIN`, is no evidence.
 
-Anything else, such as a domain joined with winbind and its configuration somewhere else, isn't detected. A domain left with `realm leave` can leave its keytab behind, which this check then finds: remove the old keys before joining another domain.
+Anything else, such as a domain joined with winbind and its configuration somewhere else, isn't detected. `realm leave` removes its own realm's keys from the keytab, so leaving with realmd doesn't stand in the way of joining another domain.
 
 **Changing `domain`.** A joined step whose `domain` changes, or which now reaches another machine, is refused at apply, without touching the host. It's never replaced, because a replacement would run `realm leave` with `on_remove = "leave"`. Remove the step, apply, and add a new one.
 

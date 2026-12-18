@@ -162,28 +162,51 @@ var etcRoot = ""
 
 // evidenceScript prints what shows this host in a domain that realm list
 // can't see, one "kind value" line each: the realms in the host keytab's
-// principals, sssd's [domain/...] sections, and smb.conf's realm when
-// security is ads. A file that isn't there is no evidence; one that can't
-// be read is an error.
+// principals, sssd's [domain/...] sections, and Samba's security and
+// realm. A file that isn't there is no evidence; one that can't be read,
+// or a keytab with no MIT klist to read it, is an error.
 func evidenceScript() string {
 	return needRoot + "r=" + ssh.Quote(etcRoot) + `
-if [ -s "$r/etc/krb5.keytab" ] && command -v klist >/dev/null 2>&1; then
-  out=$(LC_ALL=C klist -k "$r/etc/krb5.keytab" 2>&1) || { printf 'klist -k /etc/krb5.keytab failed: %s\n' "$out" >&2; exit 1; }
+if [ -s "$r/etc/krb5.keytab" ]; then
+  command -v klist >/dev/null 2>&1 || { echo "/etc/krb5.keytab holds keys, and klist isn't installed to say which realm they're for: install krb5-workstation (Rocky Linux, Fedora) or krb5-user (Debian, Ubuntu)" >&2; exit 1; }
+  out=$(LC_ALL=C klist -k "$r/etc/krb5.keytab" 2>&1) || { printf 'klist -k /etc/krb5.keytab failed. Heimdal'"'"'s klist has no -k; MIT'"'"'s, in krb5-workstation or krb5-user, does: %s\n' "$out" >&2; exit 1; }
+  case $out in *"KVNO Principal"*) ;; *) printf 'klist -k /etc/krb5.keytab printed no key list Conn3x knows: %s\n' "$out" >&2; exit 1 ;; esac
   printf '%s\n' "$out" | sed -n 's/^ *[0-9][0-9]* .*@\([^@ ]*\)$/keytab \1/p'
 fi
 for f in "$r/etc/sssd/sssd.conf" "$r"/etc/sssd/conf.d/*.conf; do
   [ -f "$f" ] || continue
   sed -n 's/^[[:space:]]*\[domain\/\([^]]*\)\][[:space:]]*$/sssd \1/p' "$f" || exit 1
 done
-if [ -f "$r/etc/samba/smb.conf" ]; then
-  awk '{l = tolower($0); gsub(/[ \t]/, "", l)} l == "security=ads" {a = 1} l ~ /^realm=/ {v = substr(l, 7)} END {if (a) print "smb " v}' "$r/etc/samba/smb.conf" || exit 1
+f="$r/etc/samba/smb.conf"
+if [ -f "$f" ] && command -v testparm >/dev/null 2>&1; then
+  sec=$(testparm -s --parameter-name=security "$f" 2>/dev/null) && realm=$(testparm -s --parameter-name=realm "$f" 2>/dev/null) ||
+    { printf 'testparm failed to read smb.conf: %s\n' "$(testparm -s "$f" 2>&1 >/dev/null)" >&2; exit 1; }
+  case $sec in [Aa][Dd][Ss]) echo "smbads $realm" ;; [Dd][Oo][Mm][Aa][Ii][Nn]) echo "smbdomain $realm" ;; esac
+elif [ -f "$f" ]; then
+  awk '
+function rd(f, d,   line, l, p) {
+  inside[f] = 1
+  while ((getline line < f) > 0) {
+    l = tolower(line); sub(/\r$/, "", l); gsub(/[ \t]/, "", l)
+    if (l ~ /^include=/) {
+      p = substr(line, index(line, "=") + 1); sub(/^[ \t]+/, "", p); sub(/[ \t\r]+$/, "", p)
+      if (p !~ /^\// || p ~ /%/ || d >= 8 || p in inside) print "smbinclude " p; else rd(p, d + 1)
+    } else if (l == "security=ads" || l == "security=domain") s = substr(l, 10)
+    else if (l ~ /^realm=/) v = substr(l, 7)
+  }
+  close(f); delete inside[f]
+}
+BEGIN {rd(ARGV[1], 0); if (s != "") print "smb" s " " v}' "$f" || exit 1
 fi
 `
 }
 
 // otherDomains reads evidenceScript's output, and names each domain it
-// shows other than domain. An smb.conf with security = ads and no realm
-// counts as another.
+// shows other than domain. Samba's security = domain is an NT4-style
+// membership with no realm to compare, so it always counts, as ads with
+// no realm does. Without testparm, an smb.conf include that isn't a plain
+// absolute path, includes itself, or nests deeper than 8, is an error: what it pulls in
+// can't be checked. A missing include is skipped, as Samba skips it.
 func otherDomains(out, domain string) ([]string, error) {
 	var found []string
 	for _, line := range strings.Split(out, "\n") {
@@ -197,8 +220,15 @@ func otherDomains(out, domain string) ([]string, error) {
 			what = "/etc/krb5.keytab has keys for realm " + v
 		case "sssd":
 			what = "sssd.conf has a [domain/" + v + "] section"
-		case "smb":
+		case "smbads":
 			what = "smb.conf has security = ads with realm " + v
+			if v == "" {
+				what = "smb.conf has security = ads and no realm"
+			}
+		case "smbdomain":
+			what, v = "smb.conf has security = domain", ""
+		case "smbinclude":
+			return nil, fmt.Errorf("smb.conf includes %s, which Conn3x can't follow without testparm, since it isn't a plain absolute path, or loops or nests too deep: install samba-common-tools (Rocky Linux, Fedora) or samba-common-bin (Debian, Ubuntu) so Samba reads it itself", v)
 		default:
 			return nil, fmt.Errorf("the check for other domains printed %q", line)
 		}

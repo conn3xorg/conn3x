@@ -29,10 +29,10 @@ const (
 
 // realm_join against a Samba domain controller in a container, from Rocky
 // Linux 10 and Ubuntu 24.04: the step refuses a host without the tools,
-// with realmd masked, or with an sssd domain realmd doesn't know, then
-// joins with an ephemeral password that never reaches state, plans clean,
-// doesn't join again, resolves a domain user, and leaves with
-// on_remove = "leave", which keeps the computer account.
+// with realmd masked, or with an sssd domain or keytab realmd doesn't
+// know, then joins with an ephemeral password that never reaches state,
+// plans clean, doesn't join again, resolves a domain user, and leaves
+// with on_remove = "leave", which keeps the computer account.
 //
 // Samba's provisioning panics in a rootless container, and realmd needs
 // polkit, which needs privileges, so this runs only when asked, on rootful
@@ -47,13 +47,16 @@ func TestRealmJoin(t *testing.T) {
 	}
 	net, dc := startDomainController(t)
 	setups := map[string]string{
-		"rocky10": "dnf -y -q install realmd sssd adcli oddjob oddjob-mkhomedir",
-		// realmd on Debian and Ubuntu checks its packages through
-		// PackageKit, and adcli needs a default realm in krb5.conf. polkitd
-		// installed after D-Bus started needs D-Bus to read its policy.
+		"rocky10": "dnf -y -q install realmd sssd adcli oddjob oddjob-mkhomedir krb5-workstation",
+		// The packages the page lists. realmd on Debian and Ubuntu checks
+		// its packages through PackageKit, and adcli needs a default realm
+		// in krb5.conf, which krb5-user writes from its debconf answer.
+		// polkitd installed after D-Bus started needs D-Bus to read its
+		// policy.
 		"ubuntu2404": `export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq && apt-get install -y -qq realmd sssd sssd-tools adcli libnss-sss libpam-sss packagekit >/dev/null
-printf '[libdefaults]\n  default_realm = AD.C3X.TEST\n  rdns = false\n' > /etc/krb5.conf
+echo 'krb5-config krb5-config/default_realm string AD.C3X.TEST' | debconf-set-selections
+apt-get update -qq && apt-get install -y -qq realmd sssd sssd-tools adcli libnss-sss libpam-sss packagekit krb5-user >/dev/null
+grep -q 'default_realm = AD.C3X.TEST' /etc/krb5.conf
 systemctl reload dbus && systemctl restart polkit`,
 	}
 	for image, setup := range setups {
@@ -86,6 +89,12 @@ systemctl reload dbus && systemctl restart polkit`,
 				t.Errorf("an apply over another sssd domain should fail naming it (exit %d):\n%s", code, out)
 			}
 			sh("rm /etc/sssd/conf.d/corp.conf")
+			// So is a keytab made by hand for another realm.
+			sh(`printf 'addent -password -p host/web9@CORP.EXAMPLE.ORG -k 1 -e aes256-cts-hmac-sha1-96\nSome-pass1\nwkt /etc/krb5.keytab\n' | ktutil >/dev/null`)
+			if out, code := w.conn3x("apply", "-auto-approve", "-no-color"); code == 0 || !strings.Contains(out, "/etc/krb5.keytab has keys for realm CORP.EXAMPLE.ORG") {
+				t.Errorf("an apply over another realm's keytab should fail naming it (exit %d):\n%s", code, out)
+			}
+			sh("rm /etc/krb5.keytab")
 
 			w.mustConn3x("apply", "-auto-approve", "-no-color")
 			if got := sh("realm list --name-only"); got != "ad.c3x.test" {

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,6 +60,7 @@ var stubs = map[string]string{
 echo "v ao 0"`,
 	"gdbus": `exit "${STUB_GDBUS_RC:-0}"`,
 	"klist": `[ "${STUB_KLIST_RC:-0}" = 0 ] || { echo "klist: Bad format in keytab" >&2; exit 1; }
+[ -z "${STUB_KLIST_OUT:-}" ] || { printf '%s\n' "$STUB_KLIST_OUT"; exit 0; }
 printf 'Keytab name: FILE:%s\nKVNO Principal\n---- --------------------\n' "$2"
 for p in ${STUB_KEYTAB:-}; do printf '   2 %s\n' "$p"; done`,
 	"realm": `printf '%s\n' "$*" >> "$STUB_DIR/argv"
@@ -111,6 +113,18 @@ func (h *stubHost) file(name string) string {
 	return string(b)
 }
 
+// testparm answers as Samba's, from STUB_SEC and STUB_REALM; a test adds
+// it with add, since a host without it reads smb.conf another way.
+const testparm = `[ "${STUB_TESTPARM_RC:-0}" = 0 ] || { echo "Error loading services." >&2; exit 1; }
+case $2 in --parameter-name=security) echo "${STUB_SEC:-AUTO}" ;; --parameter-name=realm) echo "${STUB_REALM:-}" ;; esac`
+
+func (h *stubHost) add(t *testing.T, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(h.dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // etc writes a file under the evidence script's /etc.
 func etc(t *testing.T, name, content string) {
 	t.Helper()
@@ -118,7 +132,7 @@ func etc(t *testing.T, name, content string) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(strings.ReplaceAll(content, "@ROOT@", etcRoot)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -237,22 +251,46 @@ func TestJoinFailsClosed(t *testing.T) {
 // is refused; evidence of the same domain, or none, isn't.
 func TestJoinRefusesADomainRealmCantSee(t *testing.T) {
 	for name, c := range map[string]struct {
-		files map[string]string
-		env   []string
-		want  string
+		files    map[string]string
+		env      []string
+		want     string
+		testparm bool
+		missing  []string
 	}{
-		"keytab for another realm": {map[string]string{"krb5.keytab": "x"}, []string{"STUB_KEYTAB=WEB01$@CORP.EXAMPLE.ORG host/web01@CORP.EXAMPLE.ORG"}, "/etc/krb5.keytab has keys for realm CORP.EXAMPLE.ORG"},
-		"sssd ldap domain":         {map[string]string{"sssd/sssd.conf": "[sssd]\nservices = nss\n[domain/default]\nid_provider = ldap\n"}, nil, "[domain/default]"},
-		"sssd conf.d":              {map[string]string{"sssd/conf.d/corp.conf": "  [domain/corp.example.org]  \n"}, nil, "[domain/corp.example.org]"},
-		"smb ads":                  {map[string]string{"samba/smb.conf": "[global]\n  Security = ADS\n  realm = CORP.EXAMPLE.ORG\n"}, nil, "security = ads with realm corp.example.org"},
-		"smb ads, no realm":        {map[string]string{"samba/smb.conf": "[global]\nsecurity=ads\n"}, nil, "security = ads with realm"},
-		"unreadable keytab":        {map[string]string{"krb5.keytab": "x"}, []string{"STUB_KLIST_RC=1"}, "klist -k /etc/krb5.keytab failed"},
+		"keytab, no klist":         {files: map[string]string{"krb5.keytab": "x"}, missing: []string{"klist"}, want: "install krb5-workstation (Rocky Linux, Fedora) or krb5-user (Debian, Ubuntu)"},
+		"Heimdal klist":            {files: map[string]string{"krb5.keytab": "x"}, env: []string{"STUB_KLIST_RC=1"}, want: "Heimdal's klist has no -k"},
+		"klist layout unknown":     {files: map[string]string{"krb5.keytab": "x"}, env: []string{"STUB_KLIST_OUT=Vno  Type  Principal\n  2  aes256  WEB01$@CORP.EXAMPLE.ORG"}, want: "printed no key list"},
+		"smb CRLF":                 {files: map[string]string{"samba/smb.conf": "[global]\r\n  security = ads\r\n  realm = CORP.EXAMPLE.ORG\r\n"}, want: "security = ads with realm corp.example.org"},
+		"smb domain":               {files: map[string]string{"samba/smb.conf": "[global]\n  security = domain\n  workgroup = CORP\n"}, want: "security = domain"},
+		"smb include, macro":       {files: map[string]string{"samba/smb.conf": "[global]\n  include = /etc/samba/%m.conf\n"}, want: "includes /etc/samba/%m.conf, which Conn3x can't follow without testparm"},
+		"smb include, relative":    {files: map[string]string{"samba/smb.conf": "[global]\n  include = member.conf\n"}, want: "includes member.conf, which"},
+		"smb include, followed":    {files: map[string]string{"samba/smb.conf": "[global]\r\n  include = @ROOT@/etc/samba/member.conf\r\n", "samba/member.conf": "security = ADS\nrealm = CORP.EXAMPLE.ORG\n"}, want: "security = ads with realm corp.example.org"},
+		"smb include, too deep":    {files: map[string]string{"samba/smb.conf": "include = @ROOT@/etc/samba/0.conf\n"}, want: "/etc/samba/8.conf, which Conn3x can't follow"},
+		"smb include, loop":        {files: map[string]string{"samba/smb.conf": "include = @ROOT@/etc/samba/smb.conf\n"}, want: "/etc/samba/smb.conf, which Conn3x can't follow"},
+		"testparm ads":             {files: map[string]string{"samba/smb.conf": "x"}, testparm: true, env: []string{"STUB_SEC=ADS", "STUB_REALM=CORP.EXAMPLE.ORG"}, want: "security = ads with realm CORP.EXAMPLE.ORG"},
+		"testparm domain":          {files: map[string]string{"samba/smb.conf": "x"}, testparm: true, env: []string{"STUB_SEC=DOMAIN"}, want: "security = domain"},
+		"testparm domain, realm":   {files: map[string]string{"samba/smb.conf": "x"}, testparm: true, env: []string{"STUB_SEC=domain", "STUB_REALM=AD.EXAMPLE.COM"}, want: "security = domain"},
+		"testparm fails":           {files: map[string]string{"samba/smb.conf": "x"}, testparm: true, env: []string{"STUB_TESTPARM_RC=1"}, want: "testparm failed to read smb.conf: Error loading services."},
+		"keytab for another realm": {files: map[string]string{"krb5.keytab": "x"}, env: []string{"STUB_KEYTAB=WEB01$@CORP.EXAMPLE.ORG host/web01@CORP.EXAMPLE.ORG"}, want: "/etc/krb5.keytab has keys for realm CORP.EXAMPLE.ORG"},
+		"sssd ldap domain":         {files: map[string]string{"sssd/sssd.conf": "[sssd]\nservices = nss\n[domain/default]\nid_provider = ldap\n"}, want: "[domain/default]"},
+		"sssd conf.d":              {files: map[string]string{"sssd/conf.d/corp.conf": "  [domain/corp.example.org]  \r\n"}, want: "[domain/corp.example.org]"},
+		"smb ads":                  {files: map[string]string{"samba/smb.conf": "[global]\n  Security = ADS\n  realm = CORP.EXAMPLE.ORG\n"}, want: "security = ads with realm corp.example.org"},
+		"smb ads, no realm":        {files: map[string]string{"samba/smb.conf": "[global]\nsecurity=ads\n"}, want: "security = ads and no realm"},
+		"unreadable keytab":        {files: map[string]string{"krb5.keytab": "x"}, env: []string{"STUB_KLIST_RC=1"}, want: "klist -k /etc/krb5.keytab failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newStubHost(t)
+			h := newStubHost(t, c.missing...)
 			h.env = append(h.env, c.env...)
+			if c.testparm {
+				h.add(t, "testparm", testparm)
+			}
 			for f, body := range c.files {
 				etc(t, f, body)
+			}
+			if name == "smb include, too deep" {
+				for i := 0; i < 9; i++ {
+					etc(t, fmt.Sprintf("samba/%d.conf", i), fmt.Sprintf("include = @ROOT@/etc/samba/%d.conf\n", i+1))
+				}
 			}
 			if did, err := Apply(ctx, h, join, secret); err == nil || did || !strings.Contains(err.Error(), c.want) || h.joined() {
 				t.Errorf("got %v, %v, ran %q; want %q", did, err, h.file("argv"), c.want)
@@ -267,11 +305,33 @@ func TestJoinRefusesADomainRealmCantSee(t *testing.T) {
 	if did, err := Apply(ctx, h, join, secret); err != nil || !did {
 		t.Errorf("evidence of the same domain only: %v, %v", did, err)
 	}
-	// klist missing: the keytab can't be read, which is no evidence.
-	h = newStubHost(t, "klist")
-	etc(t, "krb5.keytab", "x")
-	if did, err := Apply(ctx, h, join, secret); err != nil || !did {
-		t.Errorf("a keytab without klist: %v, %v", did, err)
+	// What isn't evidence: a keytab realm leave emptied, a member with no
+	// security line, and what testparm reads as standalone or as the
+	// domain itself.
+	for name, c := range map[string]struct {
+		files    map[string]string
+		env      []string
+		testparm bool
+	}{
+		"empty keytab":          {files: map[string]string{"krb5.keytab": "x"}},
+		"no security line":      {files: map[string]string{"samba/smb.conf": "[global]\r\n  workgroup = CORP\r\n  realm = CORP.EXAMPLE.ORG\r\n"}},
+		"testparm auto":         {files: map[string]string{"samba/smb.conf": "x"}, testparm: true, env: []string{"STUB_REALM=CORP.EXAMPLE.ORG"}},
+		"testparm same domain":  {files: map[string]string{"samba/smb.conf": "x"}, testparm: true, env: []string{"STUB_SEC=ADS", "STUB_REALM=AD.EXAMPLE.COM"}},
+		"testparm with include": {files: map[string]string{"samba/smb.conf": "include = /etc/samba/x.conf\n"}, testparm: true},
+		// Rocky Linux's stock smb.conf includes a file that isn't there.
+		"missing include": {files: map[string]string{"samba/smb.conf": "[global]\n\tworkgroup = SAMBA\n\tsecurity = user\n\tinclude = @ROOT@/etc/samba/usershares.conf\n"}},
+	} {
+		h := newStubHost(t)
+		h.env = append(h.env, c.env...)
+		if c.testparm {
+			h.add(t, "testparm", testparm)
+		}
+		for f, body := range c.files {
+			etc(t, f, body)
+		}
+		if did, err := Apply(ctx, h, join, secret); err != nil || !did {
+			t.Errorf("%s: %v, %v", name, did, err)
+		}
 	}
 }
 
