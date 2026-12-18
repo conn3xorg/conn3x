@@ -529,11 +529,16 @@ func (p *Provider) planStep(ctx context.Context, rt resourceType, req providers.
 	if isAction(req.TypeName) && !resp.Diagnostics.HasErrors() {
 		resp.PlannedState = p.planRuns(req.PriorState, req.Config, resp.PlannedState)
 	}
-	if anotherMachine(req.PriorState, resp.PlannedState) {
+	if anotherMachine(req.PriorState, resp.PlannedState) && !keepsIdentity[req.TypeName] {
 		resp.RequiresReplace = append(resp.RequiresReplace, cty.GetAttrPath("ssh").GetAttr("port"))
 	}
 	return resp
 }
+
+// keepsIdentity are the types that are never replaced, since the removal
+// half of a replacement can destroy data: a change to what the step is, or
+// which machine it's on, plans an update that its apply refuses.
+var keepsIdentity = map[string]bool{"conn3x_zfs_dataset": true}
 
 // isAction reports the types a circuit's handler lowers to.
 func isAction(typeName string) bool {

@@ -74,13 +74,34 @@ func validDatasetName(n string) error {
 
 // validProperty checks a property's name and value before either reaches
 // a shell.
+// zfsAliases are the short names zfs takes for a property: the lowercased
+// column heading, as propname_match in zprop_common.c matches it, from the
+// zfs_prop.c registrations of OpenZFS 2.1 to 2.3. zfs get prints the full
+// name, so a step that set an alias would read as drift on every plan.
+var zfsAliases = map[string]string{
+	"avail": "available", "case": "casesensitivity", "compress": "compression", "dnsize": "dnodesize",
+	"encroot": "encryptionroot", "fscount": "filesystem_count", "fslimit": "filesystem_limit",
+	"lrefer": "logicalreferenced", "lused": "logicalused", "ratio": "compressratio", "rdonly": "readonly",
+	"recsize": "recordsize", "redund_md": "redundant_metadata", "refer": "referenced",
+	"refratio": "refcompressratio", "refreserv": "refreservation", "reserv": "reservation",
+	"resumetok": "receive_resume_token", "rsnaps": "redact_snaps", "sscount": "snapshot_count",
+	"sslimit": "snapshot_limit", "usedchild": "usedbychildren", "usedds": "usedbydataset",
+	"usedrefreserv": "usedbyrefreservation", "usedsnap": "usedbysnapshots", "volblock": "volblocksize",
+}
+
+// validProperty checks a property's name and value before either reaches
+// a shell. A name must be shorter than ZAP_MAXNAMELEN (256) and a value
+// than ZAP_MAXVALUELEN (8192), both counting the NUL.
 func validProperty(k, v string) error {
 	user := strings.Contains(k, ":") && zfsUserProp.MatchString(k)
-	if len(k) > 256 || !user && !zfsNative.MatchString(k) {
-		return fmt.Errorf("properties: %q isn't a ZFS property name: lowercase letters, digits and _ for a native one, and a user property also takes : . - and must have a colon", k)
+	if len(k) >= 256 || !user && !zfsNative.MatchString(k) {
+		return fmt.Errorf("properties: %q isn't a ZFS property name: lowercase letters, digits and _ for a native one, and a user property also takes : . - and must have a colon, in under 256 bytes", k)
 	}
-	if v == "" || strings.ContainsAny(v, "\n\r\x00") || len(v) > 8192 {
-		return fmt.Errorf("properties: %s must be set to 1 to 8192 bytes with no newline or NUL", k)
+	if full, ok := zfsAliases[k]; ok {
+		return fmt.Errorf("properties: %s is zfs's short name for %s; use %s, the name zfs get prints", k, full, full)
+	}
+	if v == "" || strings.ContainsAny(v, "\n\r\x00") || len(v) >= 8192 {
+		return fmt.Errorf("properties: %s must be set to 1 to 8191 bytes with no newline or NUL", k)
 	}
 	return nil
 }
@@ -125,25 +146,26 @@ func (d Dataset) Validate() error {
 }
 
 // zfsBytes reads a size as zfs does, in binary units; a fraction is
-// rounded down, as zfs_nicestrtonum does.
-func zfsBytes(s string) (uint64, bool) {
+// rounded down, as zfs_nicestrtonum does. A size past math.MaxInt64 is
+// refused, so nothing it's compared with can wrap.
+func zfsBytes(s string) (int64, bool) {
 	m := zfsSize.FindStringSubmatch(s)
 	if m == nil {
 		return 0, false
 	}
 	shift := uint(strings.IndexByte("BKMGTPEZ", strings.ToUpper(m[2] + "B")[0])) * 10
 	if !strings.Contains(m[1], ".") {
-		n, err := strconv.ParseUint(m[1], 10, 64)
-		if err != nil || shift >= 64 || n > math.MaxUint64>>shift {
+		n, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil || shift >= 63 || n > math.MaxInt64>>shift {
 			return 0, false
 		}
 		return n << shift, true
 	}
 	f, err := strconv.ParseFloat(m[1], 64)
-	if f *= math.Pow(2, float64(shift)); err != nil || f >= math.MaxUint64 {
+	if f *= math.Pow(2, float64(shift)); err != nil || f >= math.MaxInt64 {
 		return 0, false
 	}
-	return uint64(f), true
+	return int64(f), true
 }
 
 // ZFSProp is one property as zfs get reports it.
@@ -151,9 +173,10 @@ type ZFSProp struct{ Value, Source string }
 
 // DatasetActual is what the host has.
 type DatasetActual struct {
-	Exists bool
-	Type   string
-	Props  map[string]ZFSProp
+	Exists  bool
+	Type    string
+	Props   map[string]ZFSProp
+	Volsize int64 // a volume's size in bytes
 }
 
 // needZFS stops a script on a host without zfs.
@@ -164,7 +187,9 @@ export LC_ALL=C
 // ReadDataset reads every property of the dataset. Only zfs saying the
 // dataset doesn't exist, in exactly its words, reads as absent: a missing
 // zfs, an unloaded module or any other failure fails the read, so it never
-// turns into a create.
+// turns into a create. zfs says the same of a dataset in a pool that isn't
+// imported; a create then fails with zfs's own error, as the pool is
+// missing, and a forced destroy finds nothing to do.
 func ReadDataset(ctx context.Context, r modules.Runner, d Dataset) (DatasetActual, error) {
 	if err := d.Validate(); err != nil {
 		return DatasetActual{}, err
@@ -217,6 +242,15 @@ func parseZFSGet(name, out string) (DatasetActual, error) {
 	if a.Type != ZFSFilesystem && a.Type != ZFSVolume {
 		return DatasetActual{}, fmt.Errorf("reading %s: zfs get gave its type as %q, not filesystem or volume", name, a.Type)
 	}
+	if a.Type == ZFSVolume {
+		// A size that isn't a number, or is past math.MaxInt64, fails the
+		// read, so a shrink can never pass for a grow.
+		n, err := strconv.ParseInt(a.Props["volsize"].Value, 10, 64)
+		if err != nil || n < 0 {
+			return DatasetActual{}, fmt.Errorf("reading %s: zfs get gave its volsize as %q, which Conn3x can't read as a size", name, a.Props["volsize"].Value)
+		}
+		a.Volsize = n
+	}
 	return a, nil
 }
 
@@ -237,7 +271,7 @@ func zfsSame(k, want, have string) bool {
 		return true
 	}
 	n, ok := zfsBytes(want)
-	return ok && strconv.FormatUint(n, 10) == have
+	return ok && strconv.FormatInt(n, 10) == have
 }
 
 // drift returns the properties the step sets that the host doesn't have:
@@ -269,19 +303,13 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
-// volsize is the volume's size as zfs reports it, in bytes.
-func (a DatasetActual) volsize() uint64 {
-	n, _ := strconv.ParseUint(a.Props["volsize"].Value, 10, 64)
-	return n
-}
-
 // InSync reports whether the dataset exists, of its type and size, with
 // every property the step sets.
 func (d Dataset) InSync(a DatasetActual) bool {
 	if !a.Exists || a.Type != d.kind() {
 		return false
 	}
-	if want, _ := zfsBytes(d.Volsize); d.kind() == ZFSVolume && a.volsize() != want {
+	if want, _ := zfsBytes(d.Volsize); d.kind() == ZFSVolume && a.Volsize != want {
 		return false
 	}
 	set, fixed := d.drift(a)
@@ -319,9 +347,9 @@ func (d Dataset) setScript(a DatasetActual) (string, error) {
 	var cmds []string
 	if d.kind() == ZFSVolume {
 		want, _ := zfsBytes(d.Volsize)
-		switch have := a.volsize(); {
+		switch have := a.Volsize; {
 		case want < have:
-			return "", fmt.Errorf("%s is %s, bigger than volsize %s. Shrinking a volume destroys whatever is past the new end, so Conn3x never does", d.Name, bytes(int64(min(have, math.MaxInt64))), d.Volsize)
+			return "", fmt.Errorf("%s is %s, bigger than volsize %s. Shrinking a volume destroys whatever is past the new end, so Conn3x never does", d.Name, bytes(have), d.Volsize)
 		case want > have:
 			cmds = append(cmds, "zfs set "+ssh.Quote("volsize="+d.Volsize)+" "+ssh.Quote(d.Name))
 		}
@@ -361,7 +389,7 @@ func ApplyDataset(ctx context.Context, r modules.Runner, d Dataset) error {
 			p := after.Props[k]
 			return fmt.Errorf("dataset %s: after the change zfs reports %s=%q (%s), not %q. Write the value as zfs get prints it", d.Name, k, p.Value, p.Source, d.Properties[k])
 		}
-		return fmt.Errorf("dataset %s is a %s of %d bytes after the change, not what the step asks", d.Name, after.Type, after.volsize())
+		return fmt.Errorf("dataset %s is a %s of %d bytes after the change, not what the step asks", d.Name, after.Type, after.Volsize)
 	}
 	return nil
 }

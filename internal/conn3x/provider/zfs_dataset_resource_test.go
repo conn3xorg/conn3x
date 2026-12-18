@@ -4,8 +4,10 @@
 package provider
 
 import (
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -20,7 +22,10 @@ const zfsType = "conn3x_zfs_dataset"
 // zfsHost is a host whose zfs is a stub that keeps one dataset in dir,
 // run by the real shell so stderr stays apart from stdout, as zfs's
 // "dataset does not exist" needs.
-type zfsHost struct{ dir string }
+type zfsHost struct {
+	dir string
+	srv *sshtest.Server
+}
 
 const zfsHostStub = `#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_DIR/log"
@@ -40,6 +45,7 @@ func (z *zfsHost) ssh(t *testing.T) map[string]cty.Value {
 		t.Fatal(err)
 	}
 	s := sshtest.New(t)
+	z.srv = s
 	s.Env = []string{"PATH=" + z.dir + ":" + os.Getenv("PATH"), "STUB_DIR=" + z.dir}
 	return map[string]cty.Value{
 		"host":             cty.StringVal(s.Host),
@@ -95,9 +101,6 @@ func TestZFSDatasetPlanAndRemove(t *testing.T) {
 	if r := plan(cfg); !r.PlannedState.RawEquals(state) {
 		t.Errorf("an unchanged step planned a change:\n%#v\n%#v", state, r.PlannedState)
 	}
-	if r := plan(zfsStep(host, map[string]cty.Value{"name": cty.StringVal("tank/other")})); len(r.RequiresReplace) != 1 {
-		t.Errorf("a new name replaces: %v", r.RequiresReplace)
-	}
 	for name, extra := range map[string]map[string]cty.Value{
 		"type":       {"type": cty.StringVal("volume"), "volsize": cty.StringVal("1G")},
 		"properties": {"properties": cty.MapVal(map[string]cty.Value{"compression": cty.StringVal("zstd")})},
@@ -131,6 +134,73 @@ func TestZFSDatasetPlanAndRemove(t *testing.T) {
 	remove(cty.ObjectVal(vals))
 	if h.exists() || !strings.Contains(h.log(), "destroy -- tank/data\n") {
 		t.Errorf("removal with force left it:\n%s", h.log())
+	}
+}
+
+// No change to what the step is, or which machine it's on, replaces it,
+// since the removal half of a replacement destroys the old dataset with
+// force: each plans an update that apply refuses, leaving the host and
+// state alone.
+func TestZFSDatasetNeverReplaces(t *testing.T) {
+	h := &zfsHost{}
+	host := h.ssh(t)
+	cfg := zfsStep(host, map[string]cty.Value{"force": cty.True})
+	state, err := unitCreate(t, zfsType, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := New()
+	other := sshtest.NewKeys(t).Host.PublicKey()
+	port := int64(h.srv.Port)
+	addr := func(p int64) string { return net.JoinHostPort(host["host"].AsString(), strconv.FormatInt(p, 10)) }
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	lines := sshtest.KnownHostsLine(addr(port), h.srv.HostKey) + "\n" + sshtest.KnownHostsLine(addr(port+1), other) + "\n"
+	if err := os.WriteFile(kh, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prior := withSSHAttrs(state, map[string]cty.Value{"known_hosts_file": cty.StringVal(kh)})
+	for name, c := range map[string]struct {
+		ssh  map[string]cty.Value
+		name string
+		want string
+	}{
+		"a new name":                  {name: "tank/other", want: "name changed from tank/data to tank/other"},
+		"a new host":                  {ssh: map[string]cty.Value{"host": cty.StringVal("localhost")}, want: "another machine"},
+		"another machine, new port":   {ssh: map[string]cty.Value{"port": cty.NumberIntVal(port + 1)}, want: "another machine"},
+		"a new name, force taken off": {name: "tank/other", want: "Remove the step"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn := map[string]cty.Value{}
+			for k, v := range host {
+				conn[k] = v
+			}
+			conn["known_hosts_file"] = cty.StringVal(kh)
+			for k, v := range c.ssh {
+				conn[k] = v
+			}
+			extra := map[string]cty.Value{"force": cty.True}
+			if c.name != "" {
+				extra["name"] = cty.StringVal(c.name)
+			}
+			if strings.Contains(name, "force taken off") {
+				extra["force"] = cty.False
+			}
+			cfg := zfsStep(conn, extra)
+			proposed := cfg.AsValueMap()
+			proposed["id"], proposed["revision"], proposed["in_sync"] = prior.GetAttr("id"), prior.GetAttr("revision"), prior.GetAttr("in_sync")
+			plan := p.PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: zfsType, PriorState: prior, ProposedNewState: cty.ObjectVal(proposed), Config: cfg})
+			if plan.Diagnostics.HasErrors() || len(plan.RequiresReplace) != 0 {
+				t.Fatalf("plan: %v, replace %#v", plan.Diagnostics.Err(), plan.RequiresReplace)
+			}
+			before := h.log()
+			resp := p.ApplyResourceChange(ctx, providers.ApplyResourceChangeRequest{TypeName: zfsType, PriorState: prior, PlannedState: plan.PlannedState, Config: cfg})
+			if err := resp.Diagnostics.Err(); err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "Remove the step") {
+				t.Errorf("apply: %v", err)
+			}
+			if h.log() != before || !h.exists() {
+				t.Errorf("the host changed:\n%s", h.log())
+			}
+		})
 	}
 }
 

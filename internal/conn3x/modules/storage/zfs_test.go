@@ -85,7 +85,8 @@ func TestDatasetValidate(t *testing.T) {
 }
 
 func TestZFSBytes(t *testing.T) {
-	for in, want := range map[string]uint64{"512": 512, "1K": 1024, "1k": 1024, "1M": 1 << 20, "1MiB": 1 << 20, "1MB": 1 << 20, "1.5G": 3 << 29, "2T": 2 << 40, "10B": 10, "16E": 0} {
+	for in, want := range map[string]int64{"512": 512, "1K": 1024, "1k": 1024, "1M": 1 << 20, "1MiB": 1 << 20, "1MB": 1 << 20, "1.5G": 3 << 29, "2T": 2 << 40, "10B": 10, "9223372036854775807": 1<<63 - 1,
+		"16E": 0, "8E": 0, "9223372036854775808": 0, "18446744073709551615": 0, "8.0E": 0, "0.5Z": 0} {
 		got, ok := zfsBytes(in)
 		if want == 0 {
 			if ok {
@@ -184,7 +185,7 @@ func TestDatasetScripts(t *testing.T) {
 	if got := d.createScript(); got != want {
 		t.Errorf("create:\n%s\nwant\n%s", got, want)
 	}
-	a := DatasetActual{Exists: true, Type: ZFSVolume, Props: map[string]ZFSProp{"volsize": {"17179869184", "local"}, "volblocksize": {"16384", "-"}, "com.example:note": {"old", "local"}}}
+	a := DatasetActual{Exists: true, Type: ZFSVolume, Volsize: 17179869184, Props: map[string]ZFSProp{"volsize": {"17179869184", "local"}, "volblocksize": {"16384", "-"}, "com.example:note": {"old", "local"}}}
 	got, err := d.setScript(a)
 	if err != nil {
 		t.Fatal(err)
@@ -192,11 +193,11 @@ func TestDatasetScripts(t *testing.T) {
 	if got != `zfs set 'volsize=32G' 'tank/vm/disk' &&`+"\n"+`zfs set 'com.example:note=it'\''s $(here)' 'tank/vm/disk'` || strings.Contains(got, "--") {
 		t.Errorf("set:\n%s", got)
 	}
-	a.Props["volsize"] = ZFSProp{"68719476736", "local"}
+	a.Volsize = 68719476736
 	if _, err := d.setScript(a); err == nil || !strings.Contains(err.Error(), "Shrinking a volume") {
 		t.Errorf("a shrink: %v", err)
 	}
-	a.Props["volsize"] = ZFSProp{"34359738368", "local"}
+	a.Volsize = 34359738368
 	a.Props["volblocksize"] = ZFSProp{"8192", "-"}
 	if _, err := d.setScript(a); err == nil || !strings.Contains(err.Error(), "volblocksize=8192, not 16K") || !strings.Contains(err.Error(), "only when it makes the dataset") {
 		t.Errorf("a create-only change: %v", err)
@@ -250,5 +251,70 @@ func TestDestroyDatasetNeedsForce(t *testing.T) {
 	z = &zfsReplies{res: []ssh.Result{{Stdout: []byte("type\tvolume\t-\nvolsize\t1024\tlocal\n")}}}
 	if err := DestroyDataset(ctx, z, Dataset{Name: "tank/data", Force: true}); err == nil || len(z.ran) != 1 {
 		t.Errorf("a volume where the step says filesystem: %v, ran %v", err, z.ran)
+	}
+}
+
+// zfs takes a short name for some properties but zfs get prints the full
+// one, so each short name is refused with the name to use.
+func TestDatasetRefusesPropertyAliases(t *testing.T) {
+	for _, c := range [][2]string{
+		{"compress", "compression"}, {"recsize", "recordsize"}, {"rdonly", "readonly"}, {"reserv", "reservation"},
+		{"refreserv", "refreservation"}, {"case", "casesensitivity"}, {"volblock", "volblocksize"}, {"dnsize", "dnodesize"},
+		{"redund_md", "redundant_metadata"}, {"fslimit", "filesystem_limit"}, {"sslimit", "snapshot_limit"},
+	} {
+		err := (Dataset{Name: "tank/x", Properties: map[string]string{c[0]: "1"}}).Validate()
+		if err == nil || !strings.Contains(err.Error(), "use "+c[1]) {
+			t.Errorf("%s: %v", c[0], err)
+		}
+	}
+	for alias, full := range zfsAliases {
+		if err := (Dataset{Name: "tank/x", Properties: map[string]string{full: "1"}}).Validate(); err != nil && strings.Contains(err.Error(), "short name") {
+			t.Errorf("%s, the full name for %s, was refused as an alias: %v", full, alias, err)
+		}
+	}
+}
+
+// ZAP_MAXNAMELEN and ZAP_MAXVALUELEN count the NUL, so a name is at most
+// 255 bytes and a value at most 8191.
+func TestDatasetPropertyLimits(t *testing.T) {
+	name := func(n int) string { return "a:" + strings.Repeat("b", n-2) }
+	for k, v := range map[string]string{name(255): "1", "com.example:x": strings.Repeat("v", 8191)} {
+		if err := (Dataset{Name: "tank/x", Properties: map[string]string{k: v}}).Validate(); err != nil {
+			t.Errorf("%d-byte name, %d-byte value: %v", len(k), len(v), err)
+		}
+	}
+	for k, v := range map[string]string{name(256): "1", "com.example:x": strings.Repeat("v", 8192)} {
+		if err := (Dataset{Name: "tank/x", Properties: map[string]string{k: v}}).Validate(); err == nil {
+			t.Errorf("%d-byte name, %d-byte value passed", len(k), len(v))
+		}
+	}
+}
+
+// A volsize zfs reports past math.MaxInt64, or one that isn't a number,
+// fails the read rather than wrapping, so a shrink never passes for a
+// grow; a step's volsize past it is refused before anything runs.
+func TestDatasetVolsizeBounds(t *testing.T) {
+	d := Dataset{Name: "tank/vm/disk", Type: ZFSVolume, Volsize: "1G"}
+	for _, live := range []string{"9223372036854775808", "18446744073709551615", "-1", "1G", ""} {
+		out := "type\tvolume\t-\nvolsize\t" + live + "\tlocal\n"
+		if a, err := parseZFSGet(d.Name, out); err == nil {
+			t.Errorf("volsize %q: parsed %+v", live, a)
+		}
+		z := &zfsReplies{res: []ssh.Result{{Stdout: []byte(out)}}}
+		if err := ApplyDataset(ctx, z, d); err == nil || len(z.ran) != 1 {
+			t.Errorf("volsize %q: apply %v, ran %d", live, err, len(z.ran))
+		}
+	}
+	a, err := parseZFSGet(d.Name, "type\tvolume\t-\nvolsize\t9223372036854775807\tlocal\n")
+	if err != nil || a.Volsize != 1<<63-1 {
+		t.Fatalf("the largest volsize: %+v %v", a, err)
+	}
+	if _, err := d.setScript(a); err == nil || !strings.Contains(err.Error(), "Shrinking a volume") {
+		t.Errorf("a shrink from the largest volsize: %v", err)
+	}
+	for _, v := range []string{"9223372036854775808", "18446744073709551615", "8E", "16E"} {
+		if err := (Dataset{Name: "tank/x", Type: ZFSVolume, Volsize: v}).Validate(); err == nil {
+			t.Errorf("volsize %s passed", v)
+		}
 	}
 }

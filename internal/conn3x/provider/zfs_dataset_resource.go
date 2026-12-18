@@ -5,12 +5,14 @@ package provider
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/opentofu/opentofu/internal/configs/configschema"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/storage"
 	"github.com/opentofu/opentofu/internal/providers"
+	"github.com/opentofu/opentofu/internal/tfdiags"
 )
 
 func zfsDatasetSchema() providers.Schema {
@@ -39,10 +41,29 @@ func datasetFrom(v cty.Value) storage.Dataset {
 
 var validateZFSDataset = validateForce("destroys the dataset with zfs destroy when you take the step out of the circuit", func(v cty.Value) error { return datasetFrom(v).Validate() }, "name")
 
-// planZFSDataset keys on name alone: a new type is refused at apply, so
-// it never replaces, which would destroy the old dataset with force.
+// planZFSDataset never replaces: the removal half of a replacement runs
+// with the old state's force, so a new name or host would destroy the old
+// dataset as a side effect. It plans an update instead, which
+// sameDataset refuses at apply, as a new type is.
 func planZFSDataset(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
-	return planSynced(req, "zfs_dataset", []string{"name"}, []string{"type", "volsize", "properties", "force"})
+	resp := planSynced(req, "zfs_dataset", []string{"name"}, []string{"type", "volsize", "properties", "force"})
+	resp.RequiresReplace = nil
+	return resp
+}
+
+// sameDataset refuses an update that would make the step a different
+// dataset: another name, another host, or another machine on a new port.
+func sameDataset(prior, planned cty.Value) error {
+	was, now := stringOr(prior.GetAttr("name"), ""), stringOr(planned.GetAttr("name"), "")
+	how := "Remove the step and apply, with force = true first if you want the old dataset destroyed, then add a step for the new one"
+	if was != now {
+		return fmt.Errorf("the step's name changed from %s to %s. Conn3x never renames or replaces a dataset, since replacing one destroys the old one with force. %s", was, now, how)
+	}
+	wasHost, nowHost := prior.GetAttr("ssh").GetAttr("host"), planned.GetAttr("ssh").GetAttr("host")
+	if !wasHost.RawEquals(nowHost) || anotherMachine(prior, planned) {
+		return fmt.Errorf("the step for %s now reaches another machine than the one it was applied on. Conn3x never moves a dataset step to another machine, since that replaces it and destroys the old one with force. %s", now, how)
+	}
+	return nil
 }
 
 func readZFSDataset(ctx context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {
@@ -73,6 +94,11 @@ func applyZFSDataset(ctx context.Context, req providers.ApplyResourceChangeReque
 			resp.Diagnostics = resp.Diagnostics.Append(err)
 		}
 		return resp
+	}
+	if !req.PriorState.IsNull() {
+		if err := sameDataset(req.PriorState, req.PlannedState); err != nil {
+			return providers.ApplyResourceChangeResponse{NewState: req.PriorState, Diagnostics: tfdiags.Diagnostics{}.Append(err)}
+		}
 	}
 	return applyPathResource(ctx, req, func(ctx context.Context, h *hostConn, planned cty.Value) (cty.Value, error) {
 		if err := storage.ApplyDataset(ctx, h, datasetFrom(planned)); err != nil {

@@ -59,7 +59,10 @@ converter_budget=3843000
 # 3,795 KB.
 # 2,948 KB: room for zfs_dataset (#1963), about 44 KB, and 5 KB to spare.
 # The rest was 2,899 KB on main at 0b42ef79 and 2,943 KB with it.
-rest_budget=2948000
+# 2,955 KB: room for zfs_dataset's refusal to be replaced and its other
+# review fixes, about 7 KB, and 5 KB to spare. The rest was 2,943 KB at
+# bf70e8b6 and 2,950 KB with them.
+rest_budget=2955000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
