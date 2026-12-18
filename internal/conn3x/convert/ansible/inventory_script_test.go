@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -199,9 +200,20 @@ END
 // A script that leaves a child holding its output, as an ssh ControlMaster
 // does, and exits 0 has still listed its hosts.
 func TestReadInventoryScriptLeftChild(t *testing.T) {
-	path := writeScript(t, `sleep 5 &
+	// The child outlives the limit by far, so a slow runner can't pass a
+	// read that waited for it, and can't fail one that didn't.
+	path := writeScript(t, `sleep 60 &
+echo $! > "$(dirname "$0")/child.pid"
 echo '{"web": ["web1"], "_meta": {"hostvars": {}}}'
 `)
+	t.Cleanup(func() {
+		b, err := os.ReadFile(filepath.Join(filepath.Dir(path), "child.pid"))
+		if pid, err2 := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && err2 == nil && pid > 1 {
+			if p, err := os.FindProcess(pid); err == nil {
+				_ = p.Kill()
+			}
+		}
+	})
 	start := time.Now()
 	inv, err := ReadInventoryRunningScripts(path, nil, nil)
 	if err != nil {
@@ -210,7 +222,7 @@ echo '{"web": ["web1"], "_meta": {"hostvars": {}}}'
 	if got := inv.Group("web").Names(); !reflect.DeepEqual(got, []string{"web1"}) {
 		t.Errorf("web = %v", got)
 	}
-	if d := time.Since(start); d > 4*time.Second {
+	if d := time.Since(start); d > 20*time.Second {
 		t.Errorf("took %s; the child held the read up", d)
 	}
 }
