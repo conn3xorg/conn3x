@@ -4,6 +4,13 @@ FROM registry.fedoraproject.org/fedora:45
 # In a privileged container udev gives eth0 a new MAC address during boot, per
 # this link file. A host that already reached the old one sends everything there
 # until its neighbour entry goes stale, so SSH can stay silent for a minute.
+# Fedora 45 ships dnf5 5.4, which reads the same timeout, minrate and
+# retries from /etc/dnf/dnf.conf as dnf 4 does. A dnf install held
+# TestPostgreSQLExtension/fedora45 for the full 15-minute exec limit (PR
+# #2196's CI), as rocky10's did before #1907. Drop a transfer under 50 kB/s
+# for 20 seconds, and give up after 3 retries instead of 10.
+RUN printf 'timeout=20\nminrate=50k\nretries=3\n' >> /etc/dnf/dnf.conf
+
 RUN dnf -y install systemd openssh-server sudo procps-ng iproute policycoreutils \
  && dnf makecache \
  && ssh-keygen -A \
