@@ -51,6 +51,8 @@ In a real configuration, set `activation_key_wo` or `password_wo` from a variabl
 
 So the step doesn't run `subscription-manager register`. It talks to `rhsm-service`, the D-Bus service that `subscription-manager` ships. A short Python script asks the service for a private connection, passes the registration over it, and closes it. Conn3x sends the organization, key, username and password to that script as JSON on stdin. The script itself holds no secret, nothing secret is on any command line, and an error from the service has the secret taken out before you see it.
 
+**With `become` through sudo, check the host's sudoers.** If `log_input` or `log_stdin` is set for the account Conn3x logs in as, by a `Defaults` line or a `LOG_INPUT` tag, sudo records the standard input of every command it runs, so the activation key or password ends up in that I/O log. sudoers can set this per user, per command or per host, so Conn3x can't reliably tell from outside and doesn't check. Turn it off for that account, or log in as root. `doas` has no I/O logging, so it doesn't have this problem.
+
 State keeps `org_id`, `username` and whether the host is registered. It never holds the key or the password, not even a hash.
 
 ## Removal

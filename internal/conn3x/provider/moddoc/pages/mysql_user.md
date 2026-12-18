@@ -41,6 +41,8 @@ step "reports_user" {
 
 **Passwords.** A new account needs `password_wo`: without one, the server would let anyone log in as it with an empty password. The password reaches the server on the client's stdin, inside the `CREATE USER` or `ALTER USER` statement, so the server sees it as typed, and anything that records the statements it receives, such as a general query log turned on by hand, can hold it. If the server rejects the statement, Conn3x cuts the server's quote of it from the error. State keeps only a keyed hash, `password_hmac`. The password is set when the account is made and again whenever the value you give changes. A password changed on the server doesn't show as drift.
 
+**With `become` through sudo, check the host's sudoers.** If `log_input` or `log_stdin` is set for the account Conn3x logs in as, by a `Defaults` line or a `LOG_INPUT` tag, sudo records the standard input of every command it runs, so the password ends up in that I/O log. sudoers can set this per user, per command or per host, so Conn3x can't reliably tell from outside and doesn't check. Turn it off for that account, or log in as root. `doas` has no I/O logging, so it doesn't have this problem.
+
 ## Removal
 
 When you delete a `mysql_user` step, `on_remove` decides what happens on the host. The default, `"forget"`, leaves the account. `"delete"` drops it, and its grants with it.
