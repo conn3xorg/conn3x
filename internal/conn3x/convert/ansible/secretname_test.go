@@ -4,7 +4,9 @@
 package ansible
 
 import (
+	"math/rand"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -483,12 +485,75 @@ func TestArgNameEdges(t *testing.T) {
 			}
 		}
 	}
-	for _, in := range []string{} {
+	if got := hideSecretArgs("--org ACME --password-stdin"); !strings.Contains(got, "ACME") {
+		t.Errorf("--org hidden: %q", got)
+	}
+}
+
+// mainHideSecretArgs is hideSecretArgs as #2176 shipped it, kept here as
+// the oracle: the echo must hide at least what it hid.
+func mainHideSecretArgs(s string) string {
+	name := regexp.MustCompile(`-{0,2}[A-Za-z][\w-]*`)
+	value := regexp.MustCompile(`^(?:[^\s"']|"(?:[^"\\]|\\.)*"|'[^']*')*`)
+	space := regexp.MustCompile(`^(?:[ \t]|\\\r?\n)+`)
+	var b strings.Builder
+	last := 0
+	for _, m := range name.FindAllStringIndex(s, -1) {
+		if m[0] < last {
+			continue
+		}
+		n, rest := s[m[0]:m[1]], s[m[1]:]
+		var v int
+		switch {
+		case strings.HasPrefix(rest, "="):
+			v = 1
+		case n[0] == '-' && space.MatchString(rest):
+			v = len(space.FindString(rest))
+			if strings.HasPrefix(rest[v:], "-") {
+				continue
+			}
+		default:
+			continue
+		}
+		start := m[1] + v
+		val := value.FindString(s[start:])
+		if r := s[start+len(val):]; strings.HasPrefix(r, `"`) || strings.HasPrefix(r, "'") {
+			val += strings.SplitN(r, "\n", 2)[0]
+		}
+		if !secretArgName(strings.TrimLeft(n, "-")) || yaml11Bool.MatchString(val) {
+			continue
+		}
+		b.WriteString(s[last:start] + secretLeftOut)
+		last = start + len(val)
+	}
+	return b.String() + s[last:]
+}
+
+// The echo never shows a value the #2176 reading hid, over random command
+// lines built from the pieces that broke it before.
+func TestHideSecretArgsCoversMain(t *testing.T) {
+	toks := []string{"a", "\u00f1", "\u65e5", "\u0301", "\u0663", "-", "-", "--", "_", "9", "/", ":", "=", " ", " ", "\n", "\\\n", "\\ ",
+		"\"", "'", "$(", ")", "x=", "auth", "password", "token", "key", "otp", "pin", "yes", "x", "SEKRETa", "SEKRETa"}
+	r := rand.New(rand.NewSource(7))
+	for i := 0; i < 300000; i++ {
+		var sb strings.Builder
+		for j, k := 0, 3+r.Intn(9); j < k; j++ {
+			sb.WriteString(toks[r.Intn(len(toks))])
+		}
+		in := sb.String()
+		if strings.Count(hideSecretArgs(in), "SEKRETa") > strings.Count(mainHideSecretArgs(in), "SEKRETa") {
+			t.Fatalf("%q: shows a value #2176 hid\n got %q\nmain %q", in, hideSecretArgs(in), mainHideSecretArgs(in))
+		}
+	}
+	for _, in := range []string{
+		"docker login --password-stdin\nOPTS=--password SEKRETv1",
+		"foo --ask-pass\nEXTRA=--token SEKRETv1 ./run",
+		"foo --ask-pass\n  x=--token SEKRETv1", "--password=\\\n--token SEKRETv1", "--password a\\ --token SEKRETv1",
+		"/password:--token SEKRETv1", "--key=--token SEKRETv1",
+		"a\u00f1_-password SEKRETv1", "a\u00f19--token SEKRETv1", "a\u00f19-auth SEKRETv1", "a\u00f1__--auth SEKRETv1",
+	} {
 		if got := hideSecretArgs(in); strings.Contains(got, "SEKRET") {
 			t.Errorf("%q: %q", in, got)
 		}
-	}
-	if got := hideSecretArgs("--org ACME --password-stdin"); !strings.Contains(got, "ACME") {
-		t.Errorf("--org hidden: %q", got)
 	}
 }

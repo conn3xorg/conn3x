@@ -2533,6 +2533,79 @@ var argCont = regexp.MustCompile(`^(?:\\\r?\n[ \t]*)*`)
 // endOfOptions is -- alone, after which a flag's value may come.
 var endOfOptions = regexp.MustCompile(`^--(?:\s|\\\r?\n|$)`)
 
+// hideSecretArgs hides every value either reading finds in s: the first,
+// as #2176 read command lines, and the wider one after it. Both read the
+// same text and their spans are joined, so it never shows a value the
+// first one hid.
+func hideSecretArgs(s string) string {
+	spans := append(baseSecretSpans(s), moreSecretSpans(s)...)
+	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+	var b strings.Builder
+	last := 0
+	for _, sp := range spans {
+		switch {
+		case sp[1] <= last:
+			continue
+		case sp[0] < last, sp[0] == last && last > 0:
+			// Overlapping or touching the span before: one hidden stretch.
+		default:
+			b.WriteString(s[last:sp[0]])
+			b.WriteString(secretLeftOut)
+		}
+		last = sp[1]
+	}
+	return b.String() + s[last:]
+}
+
+// baseArgName, baseArgValue and baseArgSpace are the first reading's: a
+// name, a value up to a space outside quotes, and the gap after a flag.
+var (
+	baseArgName  = regexp.MustCompile(`-{0,2}[A-Za-z][\w-]*`)
+	baseArgValue = regexp.MustCompile(`^(?:[^\s"']|"(?:[^"\\]|\\.)*"|'[^']*')*`)
+	baseArgSpace = regexp.MustCompile(`^(?:[ \t]|\\\r?\n)+`)
+)
+
+// baseSecretSpans is the first reading: name=value, and a flag's value
+// after a gap. It checks the name before reading a value, so each value
+// is read at most once.
+func baseSecretSpans(s string) [][2]int {
+	var spans [][2]int
+	last := 0
+	for _, m := range baseArgName.FindAllStringIndex(s, -1) {
+		if m[0] < last {
+			continue
+		}
+		name, rest := s[m[0]:m[1]], s[m[1]:]
+		var v int
+		switch {
+		case strings.HasPrefix(rest, "="):
+			v = 1
+		case name[0] == '-' && baseArgSpace.MatchString(rest):
+			v = len(baseArgSpace.FindString(rest))
+			if strings.HasPrefix(rest[v:], "-") {
+				continue
+			}
+		default:
+			continue
+		}
+		if !secretArgName(strings.TrimLeft(name, "-")) {
+			continue
+		}
+		start := m[1] + v
+		val := baseArgValue.FindString(s[start:])
+		// A quote left open: the rest of the line may be the value.
+		if r := s[start+len(val):]; strings.HasPrefix(r, `"`) || strings.HasPrefix(r, "'") {
+			val += strings.SplitN(r, "\n", 2)[0]
+		}
+		if yaml11Bool.MatchString(val) {
+			continue
+		}
+		spans = append(spans, [2]int{start, start + len(val)})
+		last = start + len(val)
+	}
+	return spans
+}
+
 // hideSecretArgs replaces the value of each secret-named argument in
 // free-form text: password=x, password="a b", --db-password=x, a flag's
 // value after a space, --activation-key x, and /password:x. A flag
@@ -2544,8 +2617,8 @@ var endOfOptions = regexp.MustCompile(`^--(?:\s|\\\r?\n|$)`)
 //
 // A value is read only after a secret name, and the text it covers is
 // skipped, so a long run of names takes linear time.
-func hideSecretArgs(s string) string {
-	var b strings.Builder
+func moreSecretSpans(s string) [][2]int {
+	var spans [][2]int
 	last := 0
 	for _, m := range argName.FindAllStringIndex(s, -1) {
 		if m[0] < last {
@@ -2604,10 +2677,10 @@ func hideSecretArgs(s string) string {
 		if yaml11Bool.MatchString(val) {
 			continue
 		}
-		b.WriteString(s[last:start] + secretLeftOut)
+		spans = append(spans, [2]int{start, start + len(val)})
 		last = start + len(val)
 	}
-	return b.String() + s[last:]
+	return spans
 }
 
 // hasAnchors reports whether a task uses YAML anchors or aliases anywhere.
