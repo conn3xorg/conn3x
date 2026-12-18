@@ -290,7 +290,7 @@ func ApplySignedCert(ctx context.Context, r modules.Runner, c SignedCert, now ti
 		// openssl fails on a CA key with a passphrase rather than wait for
 		// one; -passin pass: answers OpenSSL 3, but 1.1.1 asks anyway.
 		stdin = []byte(extensions(have.CSR) + csrSplit + "\n" + string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: have.CSR.Raw})))
-		write = fmt.Sprintf(`awk -v d="$d" '$0 == "%s" { f = 1; next } { print > (f ? d "/csr" : d "/ext") }'
+		write = fmt.Sprintf(`d="$d" awk 'BEGIN { d = ENVIRON["d"] } $0 == "%s" { f = 1; next } { print > (f ? d "/csr" : d "/ext") }'
 openssl x509 -req -in "$d/csr" -CA "$ca" -CAkey "$cak" -passin pass: -set_serial %s -days %d -extfile "$d/ext" -out "$tmp" </dev/null 2>&1 >/dev/null || { echo "openssl couldn't sign with the CA key $cak: it must be the unencrypted key of the CA certificate" >&2; exit 1; }`,
 			csrSplit, sn, c.Days)
 	}

@@ -251,7 +251,7 @@ func TestApplySignedCert(t *testing.T) {
 	req, _ := x509.ParseCertificateRequest(parsePEM(t, f.csr))
 	sign := h.cmds[1]
 	for _, want := range []string{
-		`awk -v d="$d" '$0 == "--conn3x-csr--" { f = 1; next } { print > (f ? d "/csr" : d "/ext") }'` + "\n",
+		`d="$d" awk 'BEGIN { d = ENVIRON["d"] } $0 == "--conn3x-csr--" { f = 1; next } { print > (f ? d "/csr" : d "/ext") }'` + "\n",
 		`openssl x509 -req -in "$d/csr" -CA "$ca" -CAkey "$cak" -passin pass: -set_serial 0x`,
 		` -days 10 -extfile "$d/ext" -out "$tmp" </dev/null 2>&1 >/dev/null || { echo "openssl couldn't sign`,
 		`[ ! -L "$p" ]`, "umask 077", `d=$(mktemp -d "$(dirname -- "$p")/.conn3x.XXXXXX")`, "chmod 0644",
