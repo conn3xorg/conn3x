@@ -300,6 +300,7 @@ func readsIn(k string, n *yaml.Node, seen map[bareNode]bool, f func(string)) {
 		jinjaNames(n.Value, bare, f)
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(n.Content); i += 2 {
+			jinjaNames(n.Content[i].Value, false, f) // a key can hold Jinja too
 			readsIn(n.Content[i].Value, n.Content[i+1], seen, f)
 		}
 	case yaml.SequenceNode:
