@@ -162,12 +162,15 @@ func TestKernelArgsValidate(t *testing.T) {
 		attrs map[string]cty.Value
 		want  string
 	}{
-		"nothing":   {map[string]cty.Value{"args": cty.NullVal(cty.Map(cty.String)), "remove": cty.NullVal(cty.List(cty.String))}, "set args, remove or both"},
-		"injection": {map[string]cty.Value{"args": cty.MapVal(map[string]cty.Value{"quiet": str("$(reboot)")})}, "no spaces, quotes, $"},
-		"quote":     {map[string]cty.Value{"args": cty.MapVal(map[string]cty.Value{"a": str(`"`)})}, "no spaces, quotes"},
-		"name":      {map[string]cty.Value{"remove": cty.ListVal([]cty.Value{str("--help")})}, "isn't a kernel parameter name"},
-		"both":      {map[string]cty.Value{"remove": cty.ListVal([]cty.Value{str("quiet")})}, "in both args and remove"},
-		"on_remove": {map[string]cty.Value{"on_remove": str("purge")}, "on_remove must be"},
+		"nothing":    {map[string]cty.Value{"args": cty.NullVal(cty.Map(cty.String)), "remove": cty.NullVal(cty.List(cty.String))}, "set args, remove or both"},
+		"injection":  {map[string]cty.Value{"args": cty.MapVal(map[string]cty.Value{"quiet": str("$(reboot)")})}, "no spaces, quotes, $"},
+		"quote":      {map[string]cty.Value{"args": cty.MapVal(map[string]cty.Value{"a": str(`"`)})}, "no spaces, quotes"},
+		"name":       {map[string]cty.Value{"remove": cty.ListVal([]cty.Value{str("--help")})}, "isn't a kernel parameter name"},
+		"both":       {map[string]cty.Value{"remove": cty.ListVal([]cty.Value{str("quiet")})}, "in both args and remove"},
+		"on_remove":  {map[string]cty.Value{"on_remove": str("purge")}, "on_remove must be"},
+		"null value": {map[string]cty.Value{"args": cty.MapVal(map[string]cty.Value{"quiet": cty.NullVal(cty.String)})}, "holds a null"},
+		"null name":  {map[string]cty.Value{"remove": cty.ListVal([]cty.Value{cty.NullVal(cty.String)})}, "holds a null"},
+		"root":       {map[string]cty.Value{"args": cty.MapVal(map[string]cty.Value{"root": str("/dev/sda1")})}, "bootloader"},
 	} {
 		resp := p.ValidateResourceConfig(ctx, providers.ValidateResourceConfigRequest{TypeName: kernelArgsType, Config: kernelArgsStep(nil, c.attrs)})
 		if err := resp.Diagnostics.Err(); err == nil || !strings.Contains(err.Error(), c.want) {

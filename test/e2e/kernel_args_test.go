@@ -12,14 +12,15 @@ import (
 
 type kernelArgsVars struct {
 	Port, KeyFile, KnownHosts string
-	RPM                       bool
+	RPM, IOMMU                bool
 }
 
 // A container doesn't boot, so it has no boot entries and update-grub
 // can't find its root device: grub-probe fails on overlay. The Red Hat
 // images get two fixture entries for the real grubby to edit; Debian and
 // Ubuntu get an update-grub stand-in that writes grub.cfg from
-// GRUB_CMDLINE_LINUX, so the test sees it ran after the edit.
+// GRUB_CMDLINE_LINUX and _DEFAULT, as grub-mkconfig sources them, so the
+// test sees it ran after the edit. Their grub.cfg starts stale.
 const (
 	kernelArgsEntries = `mkdir -p /boot/loader/entries
 for v in 6.1.0 6.2.0; do
@@ -28,8 +29,9 @@ for v in 6.1.0 6.2.0; do
 done
 printf 'GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX="rhgb console=tty0 quiet"\nGRUB_ENABLE_BLSCFG=true\n' > /etc/default/grub`
 	kernelArgsGrub = `mkdir -p /etc/default /boot/grub
-printf 'GRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX_DEFAULT="splash"\nGRUB_CMDLINE_LINUX="rhgb console=tty0"  # serial later\n' > /etc/default/grub
-printf '#!/bin/sh\nset -e\n. /etc/default/grub\necho "linux /vmlinuz $GRUB_CMDLINE_LINUX $GRUB_CMDLINE_LINUX_DEFAULT" > /boot/grub/grub.cfg\n' > /usr/local/sbin/update-grub
+printf 'GRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\nGRUB_CMDLINE_LINUX="rhgb console=tty0"  # serial later\n' > /etc/default/grub
+echo stale > /boot/grub/grub.cfg
+printf '#!/bin/sh\nset -e\n. /etc/default/grub\nfor x in /etc/default/grub.d/*.cfg; do if [ -e "$x" ]; then . "$x"; fi; done\nprintf "menuentry x {\\n\\tlinux\\t/vmlinuz root=/dev/vda1 ro %%s %%s\\n}\\n" "$GRUB_CMDLINE_LINUX" "$GRUB_CMDLINE_LINUX_DEFAULT" > /boot/grub/grub.cfg\n' > /usr/local/sbin/update-grub
 chmod 755 /usr/local/sbin/update-grub`
 )
 
@@ -45,7 +47,7 @@ func TestKernelArgs(t *testing.T) {
 				h.exec("", "sh", "-c", kernelArgsGrub)
 			}
 			w := newWorkdir(t, "kernel_args")
-			w.writeAs("main.circuit.hcl", kernelArgsVars{h.port, h.keyFile, h.knownHosts, rpm})
+			w.writeAs("main.circuit.hcl", kernelArgsVars{h.port, h.keyFile, h.knownHosts, rpm, false})
 			w.mustConn3x("init", "-no-color")
 			w.mustConn3x("apply", "-auto-approve", "-no-color")
 
@@ -66,13 +68,24 @@ func TestKernelArgs(t *testing.T) {
 				if got := h.exec("", "cat", "/etc/default/grub"); !strings.Contains(got, `GRUB_CMDLINE_LINUX="`+want+`"  # serial later`) || !strings.Contains(got, `GRUB_CMDLINE_LINUX_DEFAULT="splash"`) {
 					t.Errorf("/etc/default/grub:\n%s", got)
 				}
-				if got := strings.TrimSpace(h.exec("", "cat", "/boot/grub/grub.cfg")); got != "linux /vmlinuz "+want+" splash" {
+				if got := h.exec("", "cat", "/boot/grub/grub.cfg"); !strings.Contains(got, "\tlinux\t/vmlinuz root=/dev/vda1 ro "+want+" splash\n") {
 					t.Errorf("grub.cfg = %q", got)
 				}
 			}
 			out := w.mustConn3x("plan", "-no-color")
 			if !strings.Contains(out, "No changes.") {
 				t.Fatalf("plan after apply:\n%s", out)
+			}
+
+			// A link at /etc/default/grub is refused before anything is
+			// written: replacing it would leave a 0777 file root sources.
+			h.exec("", "sh", "-c", "cp -p /etc/default/grub /etc/grub.real && chmod 600 /etc/grub.real && ln -sf /etc/grub.real /etc/default/grub")
+			w.writeAs("main.circuit.hcl", kernelArgsVars{h.port, h.keyFile, h.knownHosts, rpm, true})
+			if out, code := w.conn3x("apply", "-auto-approve", "-no-color"); code == 0 || !strings.Contains(out, "symbolic link") {
+				t.Errorf("apply through a link: exit %d\n%s", code, out)
+			}
+			if got := strings.TrimSpace(h.exec("", "stat", "-c", "%F %a", "/etc/default/grub", "/etc/grub.real")); got != "symbolic link 777\nregular file 600" {
+				t.Errorf("after: %q", got)
 			}
 		})
 	}

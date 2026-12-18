@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/zclconf/go-cty/cty"
 
@@ -22,10 +23,10 @@ func kernelArgsSchema() providers.Schema {
 		Attributes: map[string]*configschema.Attribute{
 			"id":              {Type: cty.String, Computed: true},
 			"revision":        revisionAttr(),
-			"args":            {Type: cty.Map(cty.String), Optional: true, Description: "Arguments to set, by name: \"\" for a bare flag such as quiet. Any other value of a name here is replaced. Values may hold letters, digits and _ . , : / = + @ % ~ -."},
+			"args":            {Type: cty.Map(cty.String), Optional: true, Description: "Arguments to set, by name: \"\" for a bare flag such as quiet. Any other value of a name here is replaced, and the kernel takes - and _ in a name alike. Values may hold letters, digits and _ . , : / = + @ % ~ -. root and BOOT_IMAGE are the bootloader's."},
 			"remove":          {Type: cty.List(cty.String), Optional: true, Description: "Names of arguments to take out, with whatever value they have."},
 			"on_remove":       {Type: cty.String, Optional: true, Computed: true, Description: "\"forget\" (default) leaves the arguments, \"delete\" takes those in args out when this step is removed."},
-			"in_sync":         {Type: cty.Bool, Computed: true, Description: "Whether every boot entry, and what new kernels and GRUB take their arguments from, has args and none of remove."},
+			"in_sync":         {Type: cty.Bool, Computed: true, Description: "Whether what the next boot and later kernels take has args and none of remove: on the Red Hat family every boot entry, /etc/kernel/cmdline and a set GRUB_CMDLINE_LINUX; on Debian and Ubuntu GRUB_CMDLINE_LINUX, GRUB_CMDLINE_LINUX_DEFAULT without any of their names, and each linux line of /boot/grub/grub.cfg."},
 			"reboot_required": {Type: cty.Bool, Computed: true, Description: "Whether the running kernel, by /proc/cmdline, lacks args or has one of remove: true until the host reboots into the new arguments."},
 		},
 		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
@@ -50,6 +51,15 @@ func validateKernelArgs(cfg cty.Value) tfdiags.Diagnostics {
 		return diags
 	}
 	diags = diags.Append(validateOnRemove(cfg))
+	for _, a := range []string{"args", "remove"} {
+		if v := cfg.GetAttr(a); !v.IsNull() {
+			for it := v.ElementIterator(); it.Next(); {
+				if k, e := it.Element(); e.IsNull() {
+					return diags.Append(attrError(a, fmt.Sprintf("%s holds a null at %s: use \"\" for a bare flag, or leave the argument out", a, k.GoString())))
+				}
+			}
+		}
+	}
 	if err := kernelArgsFrom(cfg).Validate(); err != nil {
 		diags = diags.Append(attrError("args", err.Error()))
 	}
@@ -109,6 +119,7 @@ func applyKernelArgs(ctx context.Context, req providers.ApplyResourceChangeReque
 			for n := range kernelArgsFrom(prior).Args {
 				s.Remove = append(s.Remove, n)
 			}
+			slices.Sort(s.Remove)
 			if len(s.Remove) == 0 {
 				return nil
 			}

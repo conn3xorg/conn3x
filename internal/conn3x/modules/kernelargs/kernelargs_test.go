@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,8 +22,9 @@ import (
 var ctx = context.Background()
 
 // fakeHost answers the read script from its fields, runs grubby on its
-// entries the way grubby does, and takes a file write as the new
-// /etc/default/grub. Every script is kept.
+// lines the way grubby 8.40 does, takes a file write as the new
+// /etc/default/grub, and writes grub.cfg on update-grub. Every script is
+// kept.
 type fakeHost struct {
 	id         string
 	nonRoot    bool
@@ -30,10 +33,14 @@ type fakeHost struct {
 	entries    []string // each entry's args, root= included
 	kernelLine *string
 	grub       *string // /etc/default/grub
-	dropIn     string  // a GRUB_CMDLINE_LINUX a grub.d file sets
+	link       bool    // which is a symbolic link
+	dropIn     string  // shell a grub.d file runs
 	mkconfig   string
 	mkFails    bool
-	grubbyNoop bool // grubby that exits 0 and changes nothing
+	grubCfg    []string // linux lines of grub.cfg
+	cfgExtra   string   // a linux line update-grub adds, as os-prober would
+	grubbyNoop bool     // grubby that exits 0 and changes nothing
+	mangle     func(string) string
 	cmds       []string
 }
 
@@ -48,6 +55,27 @@ func (f *fakeHost) family() string {
 }
 
 var quoted = regexp.MustCompile(`'--(args|remove-args)=([^']*)'`)
+
+// grubbyName is grubby's sed pattern for a name: . is any character.
+func grubbyName(n string) *regexp.Regexp {
+	return regexp.MustCompile("^" + strings.ReplaceAll(regexp.QuoteMeta(n), `\.`, ".") + "$")
+}
+
+// grubbyUpdate is grubby's update_args: each removed name goes, each added
+// one goes and is appended, matched as sed patterns.
+func (f *fakeHost) grubbyUpdate(tokens, add, remove []string) []string {
+	for _, n := range append(slices.Clone(remove), add...) {
+		re := grubbyName(key(n))
+		tokens = slices.DeleteFunc(slices.Clone(tokens), func(t string) bool { return re.MatchString(key(t)) })
+	}
+	tokens = append(tokens, add...)
+	if f.mangle != nil {
+		for i := range tokens {
+			tokens[i] = f.mangle(tokens[i])
+		}
+	}
+	return tokens
+}
 
 func (f *fakeHost) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result, error) {
 	f.cmds = append(f.cmds, cmd)
@@ -65,32 +93,32 @@ func (f *fakeHost) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 		if f.grubbyNoop {
 			return ssh.Result{}, nil
 		}
-		var s Spec
-		s.Args = map[string]string{}
+		var add, remove []string
 		for _, m := range quoted.FindAllStringSubmatch(cmd, -1) {
-			for _, a := range strings.Fields(m[2]) {
-				if m[1] == "args" {
-					k, v, _ := strings.Cut(a, "=")
-					s.Args[k] = v
-				} else {
-					s.Remove = append(s.Remove, a)
-				}
+			if m[1] == "args" {
+				add = strings.Fields(m[2])
+			} else {
+				remove = strings.Fields(m[2])
 			}
 		}
 		for i, e := range f.entries {
-			f.entries[i] = strings.Join(s.Update(strings.Fields(e)), " ")
+			f.entries[i] = strings.Join(f.grubbyUpdate(strings.Fields(e), add, remove), " ")
 		}
 		if f.kernelLine == nil {
 			l := f.entries[len(f.entries)-1]
 			f.kernelLine = &l
 		}
-		l := strings.Join(s.Update(strings.Fields(*f.kernelLine)), " ")
+		l := strings.Join(f.grubbyUpdate(strings.Fields(*f.kernelLine), add, remove), " ")
 		f.kernelLine = &l
-		if f.grub != nil && f.effective() != "" {
-			g, err := EditDefaultGrub(*f.grub, s)
-			if err != nil {
-				return ssh.Result{}, err
+		if v, _ := f.sourced(false); f.grub != nil && v[0] != "" {
+			opts := strings.Join(f.grubbyUpdate(strings.Fields(v[0]), add, remove), " ")
+			lines := strings.Split(*f.grub, "\n")
+			for i, l := range lines {
+				if strings.HasPrefix(l, "GRUB_CMDLINE_LINUX=") {
+					lines[i] = `GRUB_CMDLINE_LINUX="` + opts + `"`
+				}
 			}
+			g := strings.Join(lines, "\n")
 			f.grub = &g
 		}
 		return ssh.Result{}, nil
@@ -101,6 +129,11 @@ func (f *fakeHost) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 	case strings.HasPrefix(cmd, "set -e\nupdate-grub") || strings.HasPrefix(cmd, "set -e\ngrub-mkconfig"):
 		if f.mkFails {
 			return ssh.Result{Stderr: []byte("grub-probe: error: failed to get canonical path of `overlay'."), ExitCode: 1}, nil
+		}
+		v, _ := f.sourced(true)
+		f.grubCfg = []string{"\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro " + v[0] + " " + v[1], "\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro single " + v[0]}
+		if f.cfgExtra != "" {
+			f.grubCfg = append(f.grubCfg, f.cfgExtra)
 		}
 		return ssh.Result{}, nil
 	}
@@ -115,9 +148,21 @@ func (f *fakeHost) ReadFile(_ context.Context, p string) (modules.FileStat, erro
 	return modules.FileStat{Exists: true, Regular: true, Mode: 0o644, Owner: "root", Group: "root", Content: []byte(*f.grub)}, nil
 }
 
+var assignLine = regexp.MustCompile(`^[[:space:]]*(export[[:space:]]+)?GRUB_CMDLINE_LINUX[+]?=`)
+
 func (f *fakeHost) read() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "f %s\np %s\n", f.family(), f.proc)
+	if f.link {
+		b.WriteString("l\n")
+	}
+	if f.grub != nil {
+		for i, l := range strings.Split(*f.grub, "\n") {
+			if assignLine.MatchString(l) {
+				fmt.Fprintf(&b, "r %d:%s\n", i+1, l)
+			}
+		}
+	}
 	if f.family() == "redhat" {
 		for i, e := range f.entries {
 			var root string
@@ -137,9 +182,22 @@ func (f *fakeHost) read() string {
 		if f.kernelLine != nil {
 			fmt.Fprintf(&b, "k %s\n", *f.kernelLine)
 		}
+		if f.grub != nil {
+			v, _ := f.sourced(false)
+			fmt.Fprintf(&b, "d %s\n", v[0])
+		}
+		return b.String()
 	}
 	if f.grub != nil {
-		fmt.Fprintf(&b, "d %s\n", f.effective())
+		v0, _ := f.sourced(false)
+		v, _ := f.sourced(true)
+		fmt.Fprintf(&b, "d0 %s\nD0 %s\nd %s\nD %s\n", v0[0], v0[1], v[0], v[1])
+	}
+	if f.grubCfg != nil {
+		b.WriteString("C\n")
+	}
+	for i, l := range f.grubCfg {
+		fmt.Fprintf(&b, "c %d:%s\n", i+10, l)
 	}
 	if f.mkconfig != "" {
 		fmt.Fprintf(&b, "m %s\n", f.mkconfig)
@@ -147,19 +205,26 @@ func (f *fakeHost) read() string {
 	return b.String()
 }
 
-// effective is GRUB_CMDLINE_LINUX as sh sources it.
-func (f *fakeHost) effective() string {
-	if f.dropIn != "" {
-		return f.dropIn
+// sourced is GRUB_CMDLINE_LINUX and _DEFAULT as sh sources
+// /etc/default/grub, and with the drop-in after it.
+func (f *fakeHost) sourced(dropIn bool) ([2]string, error) {
+	script := *f.grub
+	if dropIn {
+		script += "\n" + f.dropIn
 	}
-	out, err := exec.Command("sh", "-c", `eval "$1" >/dev/null 2>&1; printf %s "$GRUB_CMDLINE_LINUX"`, "sh", *f.grub).Output()
+	out, err := exec.Command("sh", "-c", `eval "$1" >/dev/null 2>&1; printf '%s\n%s' "$GRUB_CMDLINE_LINUX" "$GRUB_CMDLINE_LINUX_DEFAULT"`, "sh", script).Output()
 	if err != nil {
 		panic(err)
 	}
-	return string(out)
+	a, b, _ := strings.Cut(string(out), "\n")
+	return [2]string{a, b}, nil
 }
 
 func ptr(s string) *string { return &s }
+
+func ranGrubby(h *fakeHost) bool {
+	return slices.ContainsFunc(h.cmds, func(c string) bool { return strings.Contains(c, "grubby --update-kernel") })
+}
 
 var cgroups = Spec{Args: map[string]string{"systemd.unified_cgroup_hierarchy": "1", "quiet": ""}, Remove: []string{"rhgb"}}
 
@@ -167,7 +232,7 @@ func TestValidate(t *testing.T) {
 	for _, good := range []Spec{
 		cgroups,
 		{Remove: []string{"quiet"}},
-		{Args: map[string]string{"console": "ttyS0,115200n8", "crashkernel": "1G-4G:192M,4G-64G:256M", "root": "/dev/mapper/rl-root", "resume": "UUID=0a1b", "8250.nr_uarts": "4", "video": "1920x1080@60", "isolcpus": "nohz,domain,2-7"}},
+		{Args: map[string]string{"console": "ttyS0,115200n8", "crashkernel": "1G-4G:192M,4G-64G:256M", "resume": "UUID=0a1b", "8250.nr_uarts": "4", "video": "1920x1080@60", "isolcpus": "nohz,domain,2-7", "rd.lvm.lv": "rl/root"}},
 	} {
 		if err := good.Validate(); err != nil {
 			t.Errorf("%v: %v", good, err)
@@ -176,11 +241,20 @@ func TestValidate(t *testing.T) {
 	for name, bad := range map[string]Spec{
 		"nothing":        {},
 		"both":           {Args: map[string]string{"quiet": ""}, Remove: []string{"quiet"}},
+		"both, - and _":  {Args: map[string]string{"intel-iommu": "on"}, Remove: []string{"intel_iommu"}},
+		"twice":          {Args: map[string]string{"intel-iommu": "on", "intel_iommu": "off"}},
+		"root":           {Args: map[string]string{"root": "/dev/mapper/rl-root"}},
+		"remove root":    {Remove: []string{"root"}},
+		"BOOT_IMAGE":     {Remove: []string{"BOOT_IMAGE"}},
+		"BOOT-IMAGE":     {Remove: []string{"BOOT-IMAGE"}},
 		"empty name":     {Args: map[string]string{"": "1"}},
 		"option":         {Args: map[string]string{"-c": "/etc/passwd"}},
 		"dot first":      {Remove: []string{".x"}},
 		"name with =":    {Remove: []string{"a=b"}},
 		"name with ;":    {Remove: []string{"quiet;reboot"}},
+		"name with *":    {Remove: []string{"a*"}},
+		"name with +":    {Remove: []string{"a+b"}},
+		"name with [":    {Remove: []string{"a[b]"}},
 		"space":          {Args: map[string]string{"a": "b c"}},
 		"double quote":   {Args: map[string]string{"a": `"b"`}},
 		"single quote":   {Args: map[string]string{"a": `b'`}},
@@ -216,7 +290,7 @@ func TestSatisfiedAndUpdate(t *testing.T) {
 	if !cgroups.Satisfied(got) {
 		t.Errorf("%q isn't satisfied", got)
 	}
-	// An owned name keeps one value, as grubby leaves it.
+	// An owned name keeps one value.
 	c := Spec{Args: map[string]string{"console": "ttyS1"}}
 	if got := c.Update(line); !slices.Equal(got, strings.Fields("ro rhgb console=ttyS1 quiet systemd.unified_cgroup_hierarchy=0 crashkernel=auto")) {
 		t.Errorf("Update = %q", got)
@@ -224,11 +298,27 @@ func TestSatisfiedAndUpdate(t *testing.T) {
 	if c.Satisfied(strings.Fields("console=ttyS1 console=tty0")) {
 		t.Error("a second console value is satisfied")
 	}
-	if !(Spec{Args: map[string]string{"quiet": ""}}).Satisfied([]string{"quiet"}) || (Spec{Args: map[string]string{"quiet": ""}}).Satisfied([]string{"quiet=1"}) {
+	q := Spec{Args: map[string]string{"quiet": ""}}
+	if !q.Satisfied([]string{"quiet"}) || q.Satisfied([]string{"quiet=1"}) || q.Satisfied([]string{"quiet="}) {
 		t.Error("a bare flag matches only itself")
 	}
 	if got := cgroups.Update(nil); !slices.Equal(got, []string{"quiet", "systemd.unified_cgroup_hierarchy=1"}) {
 		t.Errorf("Update(nil) = %q", got)
+	}
+	// The kernel takes - and _ alike.
+	i := Spec{Args: map[string]string{"intel_iommu": "on"}, Remove: []string{"nvme_core.default-ps-max-latency-us"}}
+	l := strings.Fields("intel-iommu=off nvme-core.default_ps_max_latency_us=0 ro")
+	if i.Satisfied(l) {
+		t.Error("intel-iommu=off satisfies intel_iommu=on")
+	}
+	if got := i.Update(l); !slices.Equal(got, strings.Fields("intel_iommu=on ro")) {
+		t.Errorf("Update = %q", got)
+	}
+	if !i.Satisfied(strings.Fields("intel-iommu=on")) {
+		t.Error("intel-iommu=on doesn't satisfy intel_iommu=on")
+	}
+	if (Spec{Remove: []string{"intel_iommu"}}).absent(strings.Fields("intel-iommu=on")) {
+		t.Error("intel-iommu=on is absent for remove intel_iommu")
 	}
 }
 
@@ -272,6 +362,9 @@ func TestRedHatReadAndApply(t *testing.T) {
 	if *h.kernelLine != "root=UUID=1f1c ro quiet systemd.unified_cgroup_hierarchy=1" {
 		t.Errorf("/etc/kernel/cmdline = %q", *h.kernelLine)
 	}
+	if !strings.Contains(*h.grub, `GRUB_CMDLINE_LINUX="quiet systemd.unified_cgroup_hierarchy=1"`) {
+		t.Errorf("/etc/default/grub = %q", *h.grub)
+	}
 
 	// In sync: no second grubby.
 	n := len(h.cmds)
@@ -292,7 +385,7 @@ func TestRedHatChecksWhatGrubbyDid(t *testing.T) {
 	h := rockyHost()
 	h.grubbyNoop = true
 	_, err := Apply(ctx, h, cgroups)
-	if err == nil || !strings.Contains(err.Error(), "boot entry 0") || !strings.Contains(err.Error(), "grubby reported success") {
+	if err == nil || !strings.Contains(err.Error(), `boot entry 0 (/boot/vmlinuz-0) holds ["rhgb" "quiet"]`) || !strings.Contains(err.Error(), "grubby reported success") {
 		t.Errorf("got %v", err)
 	}
 
@@ -313,6 +406,120 @@ func TestRedHatChecksWhatGrubbyDid(t *testing.T) {
 	}
 	if got, _ := Read(ctx, h); got.InSync(Spec{Remove: []string{"x"}}) {
 		t.Error("a host with no entries is in sync")
+	}
+	// New kernels take /proc/cmdline without /etc/kernel/cmdline.
+	if got, _ := Read(ctx, rockyHost()); got.InSync(Spec{Remove: []string{"x"}}) {
+		t.Error("a missing /etc/kernel/cmdline is in sync")
+	}
+}
+
+// grubby passes every argument through an unquoted echo and sed, so
+// arguments the step doesn't own with \ or & in them would change. The
+// scan's two repros.
+func TestRedHatRefusesWhatGrubbyWouldMangle(t *testing.T) {
+	for _, c := range []struct{ entry, kernel, grub, want string }{
+		{entry: `root=LABEL=my\x20disk ro rhgb`, want: `"root=LABEL=my\\x20disk"`},
+		{entry: "root=UUID=1 ro rhgb inst.ks=http://h/ks?a=1&b=2", want: `"inst.ks=http://h/ks?a=1&b=2"`},
+		{entry: "root=UUID=1 ro", kernel: "root=UUID=1 ro x=a&b", want: `/etc/kernel/cmdline holds "x=a&b"`},
+		{entry: "root=UUID=1 ro", grub: `GRUB_CMDLINE_LINUX='y=[a]'`, want: `GRUB_CMDLINE_LINUX holds "y=[a]"`},
+	} {
+		h := rockyHost()
+		h.entries = []string{c.entry}
+		if c.kernel != "" {
+			h.kernelLine = &c.kernel
+		}
+		if c.grub != "" {
+			h.grub = &c.grub
+		}
+		_, err := Apply(ctx, h, cgroups)
+		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "by hand") {
+			t.Errorf("%q: got %v", c.entry, err)
+		}
+		if ranGrubby(h) {
+			t.Errorf("%q: grubby ran", c.entry)
+		}
+	}
+}
+
+// Whatever else grubby changes, the apply sees and says so.
+func TestRedHatCatchesUnownedChanges(t *testing.T) {
+	h := rockyHost()
+	h.mangle = func(t string) string {
+		if t == "ro" {
+			return "rw"
+		}
+		return t
+	}
+	_, err := Apply(ctx, h, cgroups)
+	if err == nil || !strings.Contains(err.Error(), "changed arguments the step doesn't own in boot entry 0") || !strings.Contains(err.Error(), `"rw"`) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// grubby reads a . in a name as any character.
+func TestRedHatRegexpNames(t *testing.T) {
+	for _, tok := range []string{"aXb=1", "a-b", "a_b=2"} {
+		h := rockyHost()
+		h.entries = []string{"root=UUID=1 ro a.b " + tok}
+		_, err := Apply(ctx, h, Spec{Remove: []string{"a.b"}})
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q, which grubby would take for a.b", tok)) {
+			t.Errorf("%s: got %v", tok, err)
+		}
+		if ranGrubby(h) {
+			t.Errorf("%s: grubby ran", tok)
+		}
+	}
+	// The name itself, with any value, is what it's meant to match.
+	h := rockyHost()
+	h.entries = []string{"root=UUID=1 ro a.b=2 ab.c"}
+	if _, err := Apply(ctx, h, Spec{Args: map[string]string{"a.b": "1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if h.entries[0] != "root=UUID=1 ro ab.c a.b=1" {
+		t.Errorf("entry %q", h.entries[0])
+	}
+}
+
+// The kernel takes intel-iommu for intel_iommu; grubby doesn't, so the
+// other spelling is removed by name.
+func TestRedHatOtherSpelling(t *testing.T) {
+	h := rockyHost()
+	h.entries = []string{"root=UUID=1 ro intel-iommu=off"}
+	if _, err := Apply(ctx, h, Spec{Args: map[string]string{"intel_iommu": "on"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.cmds[1], `'--args=intel_iommu=on' '--remove-args=intel-iommu'`) || h.entries[0] != "root=UUID=1 ro intel_iommu=on" {
+		t.Errorf("entry %q after %s", h.entries[0], h.cmds[1])
+	}
+}
+
+// grubby rewrites only lines that start GRUB_CMDLINE_LINUX=.
+func TestRedHatAssignForms(t *testing.T) {
+	for _, g := range []string{"export GRUB_CMDLINE_LINUX=\"rhgb\"\n", "if true; then\n  GRUB_CMDLINE_LINUX=\"rhgb\"\nfi\n"} {
+		h := rockyHost()
+		h.grub = ptr(g)
+		_, err := Apply(ctx, h, cgroups)
+		if err == nil || !strings.Contains(err.Error(), "only rewrites a line that starts GRUB_CMDLINE_LINUX=") {
+			t.Errorf("%q: got %v", g, err)
+		}
+		if ranGrubby(h) {
+			t.Errorf("%q: grubby ran", g)
+		}
+	}
+}
+
+// A link at /etc/default/grub is never written through or replaced.
+func TestSymlinkRefused(t *testing.T) {
+	for _, h := range []*fakeHost{rockyHost(), debianHost()} {
+		h.link = true
+		was := *h.grub
+		_, err := Apply(ctx, h, cgroups)
+		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Errorf("%s: got %v", h.id, err)
+		}
+		if *h.grub != was || ranGrubby(h) || len(h.cmds) != 1 {
+			t.Errorf("%s: ran %d scripts", h.id, len(h.cmds))
+		}
 	}
 }
 
@@ -347,25 +554,26 @@ func debianHost() *fakeHost {
 		id:       "debian",
 		proc:     "BOOT_IMAGE=/boot/vmlinuz root=UUID=2b ro quiet",
 		mkconfig: "update-grub",
-		grub:     ptr("# If you change this file, run 'update-grub'\nGRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\nGRUB_CMDLINE_LINUX=\"rhgb console=ttyS0\"  # serial\n"),
+		grub:     ptr("# If you change this file, run 'update-grub'\nGRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX_DEFAULT=\"splash\"\nGRUB_CMDLINE_LINUX=\"rhgb console=ttyS0\"  # serial\n"),
+		grubCfg:  []string{"\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro rhgb console=ttyS0 splash"},
 	}
 }
 
 func TestDebianApply(t *testing.T) {
 	h := debianHost()
 	got, err := Read(ctx, h)
-	if err != nil || got.Family != Debian || got.InSync(cgroups) {
+	if err != nil || got.Family != Debian || got.InSync(cgroups) || got.DropIn {
 		t.Fatalf("read %+v, %v", got, err)
 	}
 	if _, err := Apply(ctx, h, cgroups); err != nil {
 		t.Fatal(err)
 	}
-	want := "# If you change this file, run 'update-grub'\nGRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\nGRUB_CMDLINE_LINUX=\"console=ttyS0 quiet systemd.unified_cgroup_hierarchy=1\"  # serial\n"
+	want := "# If you change this file, run 'update-grub'\nGRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX_DEFAULT=\"splash\"\nGRUB_CMDLINE_LINUX=\"console=ttyS0 quiet systemd.unified_cgroup_hierarchy=1\"  # serial\n"
 	if *h.grub != want {
 		t.Errorf("/etc/default/grub =\n%s\nwant\n%s", *h.grub, want)
 	}
-	if last := h.cmds[len(h.cmds)-2]; last != "set -e\nupdate-grub >/dev/null\n" {
-		t.Errorf("update-grub ran as %q", last)
+	if !slices.Contains(h.cmds, "set -e\nupdate-grub >/dev/null\n") {
+		t.Errorf("update-grub didn't run: %q", h.cmds)
 	}
 	n := len(h.cmds)
 	if _, err := Apply(ctx, h, cgroups); err != nil || len(h.cmds) != n+1 {
@@ -379,6 +587,62 @@ func TestDebianApply(t *testing.T) {
 	}
 	if !slices.Contains(h.cmds, "set -e\ngrub-mkconfig -o /boot/grub/grub.cfg >/dev/null\n") {
 		t.Errorf("no grub-mkconfig in %q", h.cmds)
+	}
+}
+
+// GRUB_CMDLINE_LINUX_DEFAULT is on the same command line: a name the step
+// owns comes out of it.
+func TestDebianDefaultLine(t *testing.T) {
+	for _, c := range []struct {
+		dflt, wantDflt string
+		s              Spec
+	}{
+		{`"quiet"`, `""`, Spec{Remove: []string{"quiet"}}},
+		{`"console=tty0 quiet"`, `"quiet"`, Spec{Args: map[string]string{"console": "ttyS0"}}},
+		{`'splash quiet'`, `"splash"`, Spec{Args: map[string]string{"quiet": ""}}},
+	} {
+		h := debianHost()
+		h.grub = ptr("GRUB_CMDLINE_LINUX_DEFAULT=" + c.dflt + "\nGRUB_CMDLINE_LINUX=\"\"\n")
+		if got, _ := Read(ctx, h); got.InSync(c.s) {
+			t.Errorf("%s: in sync before", c.dflt)
+		}
+		if _, err := Apply(ctx, h, c.s); err != nil {
+			t.Errorf("%s: %v", c.dflt, err)
+			continue
+		}
+		if !strings.Contains(*h.grub, "GRUB_CMDLINE_LINUX_DEFAULT="+c.wantDflt+"\n") {
+			t.Errorf("%s: /etc/default/grub =\n%s", c.dflt, *h.grub)
+		}
+	}
+}
+
+// grub.cfg is what GRUB boots: one that update-grub never wrote again is
+// out of sync, and an apply runs update-grub without touching the file.
+func TestDebianStaleGrubCfg(t *testing.T) {
+	h := debianHost()
+	h.grub = ptr("GRUB_CMDLINE_LINUX=\"quiet systemd.unified_cgroup_hierarchy=1\"\n")
+	got, _ := Read(ctx, h)
+	if got.InSync(cgroups) {
+		t.Fatal("a stale grub.cfg is in sync")
+	}
+	// One with no linux line, or none, is out of sync too.
+	for _, cfg := range [][]string{{}, nil} {
+		h := debianHost()
+		h.grub = ptr("GRUB_CMDLINE_LINUX=\"quiet systemd.unified_cgroup_hierarchy=1\"\n")
+		h.grubCfg = cfg
+		if got, _ := Read(ctx, h); got.InSync(Spec{Remove: []string{"rhgb"}}) {
+			t.Errorf("grub.cfg %v is in sync", cfg)
+		}
+	}
+	was := *h.grub
+	if _, err := Apply(ctx, h, cgroups); err != nil {
+		t.Fatal(err)
+	}
+	if *h.grub != was || !slices.Contains(h.cmds, "set -e\nupdate-grub >/dev/null\n") || slices.ContainsFunc(h.cmds, func(c string) bool { return strings.Contains(c, `cat > "$tmp"`) }) {
+		t.Errorf("ran %q", h.cmds)
+	}
+	if got, _ := Read(ctx, h); !got.InSync(cgroups) {
+		t.Errorf("not in sync after: %+v", got.Configured)
 	}
 }
 
@@ -397,10 +661,46 @@ func TestDebianMkconfigFailsPutsTheFileBack(t *testing.T) {
 
 func TestDebianDropInOverrides(t *testing.T) {
 	h := debianHost()
-	h.dropIn = "console=ttyS0"
+	was := *h.grub
+	h.dropIn = `GRUB_CMDLINE_LINUX="console=ttyS0"`
+	if got, _ := Read(ctx, h); !got.DropIn {
+		t.Error("the drop-in isn't seen")
+	}
 	_, err := Apply(ctx, h, cgroups)
-	if err == nil || !strings.Contains(err.Error(), "/etc/default/grub.d") {
+	if err == nil || !strings.Contains(err.Error(), "a file in /etc/default/grub.d sets it again") || !strings.Contains(err.Error(), "as it was") {
 		t.Errorf("got %v", err)
+	}
+	if *h.grub != was {
+		t.Errorf("/etc/default/grub left as\n%s", *h.grub)
+	}
+	// update-grub ran for the change, then again for the file put back.
+	if n := len(slices.DeleteFunc(slices.Clone(h.cmds), func(c string) bool { return c != "set -e\nupdate-grub >/dev/null\n" })); n != 2 {
+		t.Errorf("update-grub ran %d times", n)
+	}
+
+	// A drop-in that sets _DEFAULT with an owned name, which the file
+	// doesn't set.
+	h = debianHost()
+	h.grub = ptr("GRUB_CMDLINE_LINUX=\"\"\n")
+	h.dropIn = `GRUB_CMDLINE_LINUX_DEFAULT="console=tty1 console=ttyS0"`
+	_, err = Apply(ctx, h, Spec{Args: map[string]string{"console": "ttyS1"}})
+	if err == nil || !strings.Contains(err.Error(), "a file in /etc/default/grub.d does") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// A failed read-back that isn't a drop-in's doing says so, and the file is
+// put back.
+func TestDebianReadBackFails(t *testing.T) {
+	h := debianHost()
+	was := *h.grub
+	h.cfgExtra = "\tlinux\t/vmlinuz-other root=/dev/sdb1 ro rhgb"
+	_, err := Apply(ctx, h, cgroups)
+	if err == nil || strings.Contains(err.Error(), "/etc/default/grub.d") || !strings.Contains(err.Error(), "another system") || !strings.Contains(err.Error(), "line 12 of /boot/grub/grub.cfg") {
+		t.Errorf("got %v", err)
+	}
+	if *h.grub != was {
+		t.Errorf("/etc/default/grub left as\n%s", *h.grub)
 	}
 }
 
@@ -417,10 +717,14 @@ func TestEditDefaultGrub(t *testing.T) {
 		// The shell keeps the last one; _DEFAULT is another variable.
 		"GRUB_CMDLINE_LINUX=\"a\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"splash\"\nGRUB_CMDLINE_LINUX=\"b quiet iommu=on\"\n": "GRUB_CMDLINE_LINUX=\"a\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"splash\"\nGRUB_CMDLINE_LINUX=\"b quiet iommu=pt\"\n",
 	} {
-		got, err := EditDefaultGrub(in, s)
+		got, err := EditDefaultGrub(in, s, false)
 		if err != nil || got != want {
 			t.Errorf("%q:\n got %q, %v\nwant %q", in, got, err, want)
 		}
+	}
+	got, err := EditDefaultGrub("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash x\"\nGRUB_CMDLINE_LINUX=\"\"\n", s, true)
+	if want := "GRUB_CMDLINE_LINUX_DEFAULT=\"x\"\nGRUB_CMDLINE_LINUX=\"iommu=pt quiet\"\n"; err != nil || got != want {
+		t.Errorf("with _DEFAULT: %q, %v", got, err)
 	}
 	for _, bad := range []string{
 		`GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX quiet"`,
@@ -430,13 +734,22 @@ func TestEditDefaultGrub(t *testing.T) {
 		`GRUB_CMDLINE_LINUX='$x'`,
 		`GRUB_CMDLINE_LINUX="a`,
 		`GRUB_CMDLINE_LINUX=a b`,
+		`GRUB_CMDLINE_LINUX=a;reboot`,
 		`GRUB_CMDLINE_LINUX="a" ; reboot`,
 		`GRUB_CMDLINE_LINUX=$(cat /x)`,
 		`GRUB_CMDLINE_LINUX=a\`,
+		`GRUB_CMDLINE_LINUX+="quiet"`,
 	} {
-		if got, err := EditDefaultGrub(bad+"\n", s); err == nil {
+		if got, err := EditDefaultGrub(bad+"\n", s, false); err == nil {
 			t.Errorf("%s: rewrote it to %q", bad, got)
 		}
+	}
+	// _DEFAULT is refused only when it has to change.
+	if _, err := EditDefaultGrub("GRUB_CMDLINE_LINUX_DEFAULT=\"$X\"\n", s, false); err != nil {
+		t.Errorf("an untouched _DEFAULT: %v", err)
+	}
+	if _, err := EditDefaultGrub("GRUB_CMDLINE_LINUX_DEFAULT=\"$X quiet\"\n", s, true); err == nil {
+		t.Error("a _DEFAULT with $X was rewritten")
 	}
 }
 
@@ -454,7 +767,7 @@ func TestEditDefaultGrubThroughTheShell(t *testing.T) {
 	}
 	s := Spec{Args: map[string]string{"console": "ttyS0,115200n8", "crashkernel": "1G-4G:192M", "rd.lvm.lv": "rl/root", "x": "a=b+c@d%e~f"}}
 	in := "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX='keep=1 console=tty0'\nGRUB_DISABLE_RECOVERY=\"true\"\n"
-	out, err := EditDefaultGrub(in, s)
+	out, err := EditDefaultGrub(in, s, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,5 +791,115 @@ func TestGrubbyArgumentsAreQuoted(t *testing.T) {
 	line := h.cmds[1][strings.LastIndex(h.cmds[1], "grubby --update-kernel=ALL"):]
 	if line != "grubby --update-kernel=ALL '--args=a=1 b.c-d=x,y:z/w' '--remove-args=rhgb quiet' >/dev/null\n" {
 		t.Errorf("grubby line %q", line)
+	}
+}
+
+// fakeRoot is a directory the read script runs against, through sh, with
+// its absolute paths moved under it and id -u answering uid.
+func runReadScript(t *testing.T, root, uid string) (ssh.Result, string) {
+	t.Helper()
+	script := readScript
+	for _, p := range []string{"/etc/os-release", "/etc/default/grub", "/etc/kernel/cmdline", "/proc/cmdline", "/boot/grub/grub.cfg"} {
+		script = strings.ReplaceAll(script, p, root+p)
+	}
+	script = strings.ReplaceAll(script, "$(id -u)", uid)
+	cmd := exec.Command("sh", "-c", "set -e\n"+script)
+	cmd.Env = append(os.Environ(), "PATH=/usr/bin:/bin")
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	code := 0
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return ssh.Result{Stdout: []byte(stdout.String()), Stderr: []byte(stderr.String()), ExitCode: code}, script
+}
+
+func writeFiles(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for p, c := range files {
+		if err := os.MkdirAll(filepath.Dir(root+p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(root+p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The preamble refuses what it should, run through sh.
+func TestPreambleThroughTheShell(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"/etc/os-release": "ID=alpine\n", "/proc/cmdline": "ro\n"})
+	res, _ := runReadScript(t, root, "0")
+	if res.ExitCode != unsupported || string(res.Stdout) != "alpine" {
+		t.Errorf("alpine: %+v", res)
+	}
+	writeFiles(t, root, map[string]string{"/etc/os-release": "ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n"})
+	res, _ = runReadScript(t, root, "1000")
+	if res.ExitCode != 1 || !strings.Contains(string(res.Stderr), "root's to read and change") {
+		t.Errorf("non-root: %+v", res)
+	}
+	res, _ = runReadScript(t, root, "0")
+	if res.ExitCode != 0 || !strings.HasPrefix(string(res.Stdout), "f debian\np ro \n") {
+		t.Errorf("root: %+v", res)
+	}
+}
+
+// The Debian read, through sh: both variables, before and after the
+// drop-ins, grub.cfg's linux lines, a link, and a file that fails.
+func TestDebianReadThroughTheShell(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"/etc/os-release":                     "ID=debian\n",
+		"/proc/cmdline":                       "BOOT_IMAGE=/vmlinuz root=UUID=2b ro quiet\n",
+		"/etc/default/grub":                   "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\nGRUB_CMDLINE_LINUX=\"console=tty0\"\n",
+		"/etc/default/grub.d/50-cloudimg.cfg": "GRUB_CMDLINE_LINUX_DEFAULT=\"$GRUB_CMDLINE_LINUX_DEFAULT console=ttyS0\"\n",
+		"/etc/default/grub.d/README":          "GRUB_CMDLINE_LINUX=ignored\n",
+		"/boot/grub/grub.cfg":                 "menuentry 'Debian' {\n\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro console=tty0 quiet console=ttyS0\n\tinitrd\t/boot/initrd.img\n}\n",
+	})
+	res, _ := runReadScript(t, root, "0")
+	if res.ExitCode != 0 {
+		t.Fatalf("%+v", res)
+	}
+	h, err := parse(string(res.Stdout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Line{
+		{Where: whereLinux, Tokens: []string{"console=tty0"}},
+		{Where: whereDefault, Tokens: []string{"quiet", "console=ttyS0"}, Absent: true},
+		{Where: "the linux line on line 2 of /boot/grub/grub.cfg", Tokens: strings.Fields("root=UUID=2b ro console=tty0 quiet console=ttyS0")},
+	}
+	if !h.DropIn || !h.DefaultSet || h.DefaultLink || fmt.Sprint(h.Configured) != fmt.Sprint(want) {
+		t.Errorf("read %+v\nfrom %s", h, res.Stdout)
+	}
+	if len(h.Assigns) != 1 || h.Assigns[0] != `2:GRUB_CMDLINE_LINUX="console=tty0"` {
+		t.Errorf("assigns %q", h.Assigns)
+	}
+
+	// A drop-in that fails fails the read, as update-grub would.
+	writeFiles(t, root, map[string]string{"/etc/default/grub.d/60-bad.cfg": "false\n"})
+	res, _ = runReadScript(t, root, "0")
+	if res.ExitCode == 0 || !strings.Contains(string(res.Stderr), "/etc/default/grub.d failed") {
+		t.Errorf("failing drop-in: %+v", res)
+	}
+	if err := os.Remove(root + "/etc/default/grub.d/60-bad.cfg"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A link is reported.
+	if err := os.Rename(root+"/etc/default/grub", root+"/etc/default/grub.real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root+"/etc/default/grub.real", root+"/etc/default/grub"); err != nil {
+		t.Fatal(err)
+	}
+	res, _ = runReadScript(t, root, "0")
+	if h, err := parse(string(res.Stdout)); err != nil || !h.DefaultLink {
+		t.Errorf("link: %+v, %v", h, err)
 	}
 }

@@ -3,7 +3,7 @@
 
 // Package kernelargs owns some of a host's kernel boot arguments: on the
 // Red Hat family in every boot entry through grubby, on Debian and Ubuntu
-// in GRUB_CMDLINE_LINUX.
+// in GRUB_CMDLINE_LINUX and the GRUB menu written from it.
 package kernelargs
 
 import (
@@ -37,27 +37,41 @@ var nameRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 // special.
 var valueRE = regexp.MustCompile(`^[A-Za-z0-9_.,:/=+@%~-]*$`)
 
+// reserved are names the bootloader sets for itself.
+var reserved = []string{"root", "BOOT_IMAGE"}
+
+// norm is a name as the kernel compares it: it takes - and _ as the same.
+func norm(n string) string { return strings.ReplaceAll(n, "-", "_") }
+
 // Validate checks a Spec before anything runs on a host.
 func (s Spec) Validate() error {
 	if len(s.Args) == 0 && len(s.Remove) == 0 {
 		return errors.New("set args, remove or both")
 	}
+	seen := map[string]string{}
 	for _, n := range s.names() {
 		if !nameRE.MatchString(n) {
 			return fmt.Errorf("%q isn't a kernel parameter name: use letters, digits, _, . and -, not starting with . or -", n)
 		}
+		if slices.Contains(reserved, norm(n)) {
+			return fmt.Errorf("%s is set by the bootloader and the installer, not by this step", n)
+		}
+		if o, ok := seen[norm(n)]; ok && o == n {
+			return fmt.Errorf("%s is named twice: in both args and remove, or twice in remove", n)
+		} else if ok {
+			return fmt.Errorf("%s and %s are the same parameter to the kernel, which takes - and _ alike; name it once, in args or in remove", o, n)
+		}
+		seen[norm(n)] = n
 	}
 	for n, v := range s.Args {
 		if i := strings.IndexFunc(v, func(r rune) bool { return !valueRE.MatchString(string(r)) }); i >= 0 {
 			return fmt.Errorf("%s's value %q holds %q: a value may hold letters, digits and _ . , : / = + @ %% ~ -, so no spaces, quotes, $, backticks or shell patterns", n, v, []rune(v[i:])[0])
 		}
-		if slices.Contains(s.Remove, n) {
-			return fmt.Errorf("%s is in both args and remove", n)
-		}
 	}
 	return nil
 }
 
+// names is the names in Args, sorted, then those in Remove.
 func (s Spec) names() []string {
 	var ns []string
 	for n := range s.Args {
@@ -79,39 +93,63 @@ func key(tok string) string {
 	return k
 }
 
+// owned finds the name in Args a token stands for, as the kernel matches
+// names.
+func (s Spec) owned(tok string) (string, bool) {
+	k := norm(key(tok))
+	for n := range s.Args {
+		if norm(n) == k {
+			return n, true
+		}
+	}
+	return "", false
+}
+
+func (s Spec) removed(tok string) bool {
+	k := norm(key(tok))
+	return slices.ContainsFunc(s.Remove, func(n string) bool { return norm(n) == k })
+}
+
+func (s Spec) touches(tok string) bool {
+	_, ok := s.owned(tok)
+	return ok || s.removed(tok)
+}
+
 // Satisfied reports whether a command line has every owned argument, each
 // time it appears, with its value, and none of the removed ones.
 func (s Spec) Satisfied(tokens []string) bool {
 	seen := map[string]bool{}
 	for _, t := range tokens {
-		k := key(t)
-		if slices.Contains(s.Remove, k) {
+		if s.removed(t) {
 			return false
 		}
-		if v, ok := s.Args[k]; ok {
-			if t != render(k, v) {
+		if n, ok := s.owned(t); ok {
+			_, v, eq := strings.Cut(t, "=")
+			if v != s.Args[n] || eq != (s.Args[n] != "") {
 				return false
 			}
-			seen[k] = true
+			seen[n] = true
 		}
 	}
 	return len(seen) == len(s.Args)
 }
 
-// Update is tokens with s applied as grubby applies it: a removed name and
-// every other value of an owned one go; an owned argument takes the place
-// of the first one with its name, or is added at the end.
+// absent reports whether a command line holds none of the names s touches.
+func (s Spec) absent(tokens []string) bool { return !slices.ContainsFunc(tokens, s.touches) }
+
+// Update is tokens with s applied: a removed name and every other value of
+// an owned one go; an owned argument takes the place of the first one with
+// its name, or is added at the end.
 func (s Spec) Update(tokens []string) []string {
 	out := []string{}
 	placed := map[string]bool{}
 	for _, t := range tokens {
-		k := key(t)
-		v, owned := s.Args[k]
+		n, owned := s.owned(t)
 		switch {
-		case slices.Contains(s.Remove, k):
-		case owned && !placed[k]:
-			out = append(out, render(k, v))
-			placed[k] = true
+		case s.removed(t):
+		case owned && !placed[n]:
+			out = append(out, render(n, s.Args[n]))
+			placed[n] = true
 		case !owned:
 			out = append(out, t)
 		}
@@ -124,6 +162,14 @@ func (s Spec) Update(tokens []string) []string {
 	return out
 }
 
+// unowned is the tokens s doesn't touch, sorted, so two lines can be
+// compared whatever order a tool put them in.
+func (s Spec) unowned(tokens []string) []string {
+	out := slices.DeleteFunc(slices.Clone(tokens), s.touches)
+	slices.Sort(out)
+	return out
+}
+
 // Family is how a host's boot arguments are kept.
 type Family string
 
@@ -132,37 +178,78 @@ const (
 	Debian Family = "debian"
 )
 
-// Line is one command line the next boot, or a later kernel, takes.
+// Line is one command line the next boot, or a later kernel, takes. An
+// Absent line must hold none of the names a Spec touches; a Missing one is
+// a file that should be there and isn't, which is never in sync.
 type Line struct {
-	Where  string
-	Tokens []string
+	Where   string
+	Tokens  []string
+	Absent  bool
+	Missing bool
 }
+
+func (l Line) ok(s Spec) bool {
+	if l.Missing {
+		return false
+	}
+	if l.Absent {
+		return s.absent(l.Tokens)
+	}
+	return s.Satisfied(l.Tokens)
+}
+
+const (
+	whereKernelCmdline = "/etc/kernel/cmdline"
+	whereLinux         = "GRUB_CMDLINE_LINUX"
+	whereDefault       = "GRUB_CMDLINE_LINUX_DEFAULT"
+)
 
 // Host is what Read found.
 type Host struct {
 	Family  Family
 	Running []string // /proc/cmdline
-	// Configured are the lines that must hold the arguments: each boot
-	// entry, /etc/kernel/cmdline and a set GRUB_CMDLINE_LINUX on the Red
-	// Hat family; GRUB_CMDLINE_LINUX on Debian.
-	Configured []Line
-	Entries    int  // boot entries grubby listed
-	DefaultSet bool // /etc/default/grub exists
-	Mkconfig   string
+	// Configured are the lines that must hold the arguments. On the Red
+	// Hat family: each boot entry, /etc/kernel/cmdline and a set
+	// GRUB_CMDLINE_LINUX. On Debian: GRUB_CMDLINE_LINUX, with none of
+	// them in GRUB_CMDLINE_LINUX_DEFAULT, and each linux line of
+	// /boot/grub/grub.cfg.
+	Configured  []Line
+	Entries     int  // boot entries grubby listed
+	DefaultSet  bool // /etc/default/grub exists
+	DefaultLink bool // and is a symbolic link
+	// DropIn is whether a file in /etc/default/grub.d changes
+	// GRUB_CMDLINE_LINUX or GRUB_CMDLINE_LINUX_DEFAULT.
+	DropIn   bool
+	Assigns  []string // /etc/default/grub's lines that set GRUB_CMDLINE_LINUX, as N:line
+	Mkconfig string
 }
 
 // InSync reports whether every configured line has s.
 func (h Host) InSync(s Spec) bool {
-	return h.firstMissing(s) == "" && len(h.Configured) > 0 && (h.Family != RedHat || h.Entries > 0)
+	if _, bad := h.firstMissing(s); bad || len(h.Configured) == 0 {
+		return false
+	}
+	if h.Family == RedHat {
+		return h.Entries > 0
+	}
+	return h.DefaultSet
 }
 
-func (h Host) firstMissing(s Spec) string {
+func (h Host) firstMissing(s Spec) (Line, bool) {
 	for _, l := range h.Configured {
-		if !s.Satisfied(l.Tokens) {
-			return l.Where
+		if !l.ok(s) {
+			return l, true
 		}
 	}
-	return ""
+	return Line{}, false
+}
+
+func (h Host) line(where string) (Line, bool) {
+	i := slices.IndexFunc(h.Configured, func(l Line) bool { return l.Where == where })
+	if i < 0 {
+		return Line{}, false
+	}
+	return h.Configured[i], true
 }
 
 // RebootRequired reports whether the running kernel lacks s.
@@ -189,20 +276,38 @@ fi
 `
 
 // readScript prints one line each, with a tag: the family, the running
-// command line, grubby's entries, and what /etc/kernel/cmdline and
-// GRUB_CMDLINE_LINUX hold. GRUB_CMDLINE_LINUX is read the way the tool
-// that uses it does: grubby sources /etc/default/grub, grub-mkconfig that
-// and then /etc/default/grub.d/*.cfg.
+// command line, and every configured line. GRUB_CMDLINE_LINUX is read the
+// way the tool that uses it does. grubby sources /etc/default/grub and
+// ignores a failure. grub-mkconfig sources it, then
+// /etc/default/grub.d/*.cfg, under set -e, so on Debian a file that fails
+// fails the read too; d0 and D0 are the values before the drop-ins.
 const readScript = preamble + `echo "f $fam"
 printf 'p %s\n' "$(tr '\n' ' ' < /proc/cmdline)"
+g=/etc/default/grub
+if [ -L $g ]; then echo l; fi
+if [ -f $g ]; then grep -nE '^[[:space:]]*(export[[:space:]]+)?GRUB_CMDLINE_LINUX[+]?=' $g | sed 's/^/r /'; fi
 if [ $fam = redhat ]; then
   grubby --info=ALL 2>/dev/null | sed 's/^/g /'
   if [ -f /etc/kernel/cmdline ]; then l=; IFS= read -r l < /etc/kernel/cmdline || true; printf 'k %s\n' "$l"; fi
-  if [ -f /etc/default/grub ]; then printf 'd %s\n' "$(. /etc/default/grub >/dev/null 2>&1; printf %s "$GRUB_CMDLINE_LINUX" | tr '\n' ' ')"; fi
+  if [ -f $g ]; then printf 'd %s\n' "$(. $g >/dev/null 2>&1; printf %s "$GRUB_CMDLINE_LINUX" | tr '\n' ' ')"; fi
 else
-  if [ -f /etc/default/grub ]; then
-    printf 'd %s\n' "$(. /etc/default/grub >/dev/null 2>&1; for x in /etc/default/grub.d/*.cfg; do [ -e "$x" ] && . "$x" >/dev/null 2>&1; done; printf %s "$GRUB_CMDLINE_LINUX" | tr '\n' ' ')"
+  conn3x_src() {
+    . /etc/default/grub >/dev/null || return 1
+    if [ $1 = all ]; then
+      for x in /etc/default/grub.d/*.cfg; do
+        if [ -e "$x" ]; then . "$x" >/dev/null || return 1; fi
+      done
+    fi
+    printf '%s %s\n' $2 "$(printf %s "${GRUB_CMDLINE_LINUX:-}" | tr '\n' ' ')"
+    printf '%s %s\n' $3 "$(printf %s "${GRUB_CMDLINE_LINUX_DEFAULT:-}" | tr '\n' ' ')"
+  }
+  if [ -f $g ]; then
+    o=$(conn3x_src base d0 D0) || { echo "sourcing /etc/default/grub failed, as it would for update-grub" >&2; exit 1; }
+    printf '%s\n' "$o"
+    o=$(conn3x_src all d D) || { echo "sourcing a file in /etc/default/grub.d failed, as it would for update-grub" >&2; exit 1; }
+    printf '%s\n' "$o"
   fi
+  if [ -f /boot/grub/grub.cfg ]; then echo C; grep -nE '^[[:space:]]*linux[[:space:]]' /boot/grub/grub.cfg | sed 's/^/c /'; fi
   if command -v update-grub >/dev/null 2>&1; then echo "m update-grub"; elif command -v grub-mkconfig >/dev/null 2>&1; then echo "m grub-mkconfig"; fi
 fi
 `
@@ -239,7 +344,8 @@ func Read(ctx context.Context, r modules.Runner) (Host, error) {
 
 func parse(out string) (Host, error) {
 	var h Host
-	entry := -1
+	entry, cfgLines := -1, -1
+	vals := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
 		tag, rest, _ := strings.Cut(line, " ")
 		switch tag {
@@ -247,13 +353,23 @@ func parse(out string) (Host, error) {
 			h.Family = Family(rest)
 		case "p":
 			h.Running = strings.Fields(rest)
+		case "l":
+			h.DefaultLink = true
+		case "r":
+			h.Assigns = append(h.Assigns, rest)
 		case "k":
-			h.Configured = append(h.Configured, Line{"/etc/kernel/cmdline", strings.Fields(rest)})
-		case "d":
+			h.Configured = append(h.Configured, Line{Where: whereKernelCmdline, Tokens: strings.Fields(rest)})
+		case "d", "D", "d0", "D0":
 			h.DefaultSet = true
-			// grubby leaves an empty GRUB_CMDLINE_LINUX alone.
-			if h.Family == Debian || strings.TrimSpace(rest) != "" {
-				h.Configured = append(h.Configured, Line{"GRUB_CMDLINE_LINUX in /etc/default/grub", strings.Fields(rest)})
+			vals[tag] = rest
+		case "C":
+			cfgLines = 0
+		case "c":
+			cfgLines++
+			n, l, _ := strings.Cut(rest, ":")
+			// linux PATH ARGS...
+			if f := strings.Fields(l); len(f) >= 2 {
+				h.Configured = append(h.Configured, Line{Where: "the linux line on line " + n + " of /boot/grub/grub.cfg", Tokens: f[2:]})
 			}
 		case "m":
 			h.Mkconfig = rest
@@ -281,14 +397,30 @@ func parse(out string) (Host, error) {
 			}
 		}
 	}
-	if h.Family != RedHat && h.Family != Debian {
-		return Host{}, fmt.Errorf("reading the boot arguments printed %q", out)
-	}
-	if h.Family == RedHat {
-		if !slices.ContainsFunc(h.Configured, func(l Line) bool { return l.Where == "/etc/kernel/cmdline" }) {
-			// grubby writes it, and new kernels take their arguments from it.
-			h.Configured = append(h.Configured, Line{"/etc/kernel/cmdline, which is missing", nil})
+	switch h.Family {
+	case RedHat:
+		// grubby leaves an empty GRUB_CMDLINE_LINUX alone.
+		if v, ok := vals["d"]; ok && strings.TrimSpace(v) != "" {
+			h.Configured = append(h.Configured, Line{Where: whereLinux, Tokens: strings.Fields(v)})
 		}
+		if _, ok := h.line(whereKernelCmdline); !ok {
+			// grubby writes it, and new kernels take their arguments from it.
+			h.Configured = append(h.Configured, Line{Where: whereKernelCmdline + ", which is missing", Missing: true})
+		}
+	case Debian:
+		if h.DefaultSet {
+			h.DropIn = vals["d"] != vals["d0"] || vals["D"] != vals["D0"]
+			h.Configured = append([]Line{
+				{Where: whereLinux, Tokens: strings.Fields(vals["d"])},
+				{Where: whereDefault, Tokens: strings.Fields(vals["D"]), Absent: true},
+			}, h.Configured...)
+			// update-grub writes it; without a linux line it boots nothing.
+			if cfgLines < 1 {
+				h.Configured = append(h.Configured, Line{Where: "/boot/grub/grub.cfg, which is missing or has no linux line", Missing: true})
+			}
+		}
+	default:
+		return Host{}, fmt.Errorf("reading the boot arguments printed %q", out)
 	}
 	return h, nil
 }
@@ -305,121 +437,259 @@ func Apply(ctx context.Context, r modules.Runner, s Spec) (Host, error) {
 	if err != nil || h.InSync(s) {
 		return h, err
 	}
-	switch h.Family {
-	case RedHat:
-		if h.Entries == 0 {
-			return Host{}, errors.New("grubby found no boot entries in /boot/loader/entries: install a kernel first")
-		}
-		cmd := "grubby --update-kernel=ALL"
-		var add []string
-		for _, n := range s.names()[:len(s.Args)] {
-			add = append(add, render(n, s.Args[n]))
-		}
-		if len(add) > 0 {
-			cmd += " " + ssh.Quote("--args="+strings.Join(add, " "))
-		}
-		if len(s.Remove) > 0 {
-			cmd += " " + ssh.Quote("--remove-args="+strings.Join(s.Remove, " "))
-		}
-		// grubby matches names as sed regexps, so a . in one also matches
-		// any character: removing a.b removes aXb too. Validate keeps
-		// every other regexp character out.
-		// grubby exits 0 on most failures; the read below is the check.
-		if _, err := run(ctx, r, preamble+cmd+" >/dev/null\n"); err != nil {
-			return Host{}, fmt.Errorf("grubby: %w", err)
-		}
-	case Debian:
-		if err := applyDebian(ctx, r, h, s); err != nil {
-			return Host{}, err
-		}
+	// Replacing a link with a file would take the link's 0777 mode, or
+	// write where the link points.
+	if h.DefaultLink {
+		return Host{}, errors.New("/etc/default/grub is a symbolic link, which Conn3x won't write through or replace; make it a regular file")
 	}
-	h, err = Read(ctx, r)
+	if h.Family == RedHat {
+		return applyRedHat(ctx, r, h, s)
+	}
+	return applyDebian(ctx, r, h, s)
+}
+
+func applyRedHat(ctx context.Context, r modules.Runner, h Host, s Spec) (Host, error) {
+	if h.Entries == 0 {
+		return Host{}, errors.New("grubby found no boot entries in /boot/loader/entries: install a kernel first")
+	}
+	cmd, err := grubbyCommand(h, s)
 	if err != nil {
 		return Host{}, err
 	}
-	if w := h.firstMissing(s); w != "" {
-		hint := "grubby reported success"
-		if h.Family == Debian {
-			hint = "Conn3x set it in /etc/default/grub, so a file in /etc/default/grub.d may set GRUB_CMDLINE_LINUX again"
-		}
-		return Host{}, fmt.Errorf("%s still doesn't have the arguments after the change: %s", w, hint)
+	// grubby exits 0 on most failures; the read below is the check.
+	if _, err := run(ctx, r, preamble+cmd+" >/dev/null\n"); err != nil {
+		return Host{}, fmt.Errorf("grubby: %w", err)
 	}
-	return h, nil
+	after, err := Read(ctx, r)
+	if err != nil {
+		return Host{}, err
+	}
+	for _, l := range h.Configured {
+		before, where := l.Tokens, l.Where
+		if strings.HasPrefix(where, whereKernelCmdline+",") {
+			// grubby made it from the last entry.
+			before, where = h.Configured[h.Entries-1].Tokens, whereKernelCmdline
+		}
+		a, ok := after.line(where)
+		if !ok && where == whereKernelCmdline && l.Where != where {
+			continue // still missing: checked says so
+		}
+		if !ok {
+			return Host{}, fmt.Errorf("%s is gone after grubby ran", where)
+		}
+		if b, c := s.unowned(before), s.unowned(a.Tokens); !slices.Equal(b, c) {
+			return Host{}, fmt.Errorf("grubby changed arguments the step doesn't own in %s: %q became %q; check it before the next boot", where, b, c)
+		}
+	}
+	return after, checked(after, s, "grubby reported success")
 }
 
-func applyDebian(ctx context.Context, r modules.Runner, h Host, s Spec) error {
+// grubbyCommand is the grubby line for s, or why grubby can't be trusted
+// with this host's lines.
+func grubbyCommand(h Host, s Spec) (string, error) {
+	if l, ok := h.line(whereLinux); ok && !l.ok(s) {
+		for _, a := range h.Assigns {
+			_, text, _ := strings.Cut(a, ":")
+			if !strings.HasPrefix(text, "GRUB_CMDLINE_LINUX=") {
+				return "", fmt.Errorf("/etc/default/grub sets GRUB_CMDLINE_LINUX with %q, and grubby only rewrites a line that starts GRUB_CMDLINE_LINUX=, not one with export, indented or with +=; write it that way", strings.TrimSpace(text))
+			}
+		}
+	}
+	remove := slices.Clone(s.Remove)
+	for _, l := range h.Configured {
+		for _, t := range l.Tokens {
+			// grubby rewrites each line through an unquoted echo and sed.
+			if strings.ContainsAny(t, `\&*?[`) {
+				return "", fmt.Errorf("%s holds %q, which grubby would change as it rewrites the line, since it passes arguments through sed and an unquoted echo; change that argument by hand first", l.Where, t)
+			}
+			// The kernel takes intel-iommu for intel_iommu, grubby doesn't.
+			if k := key(t); s.touches(t) && !slices.Contains(s.names(), k) && !slices.Contains(remove, k) {
+				remove = append(remove, k)
+			}
+		}
+	}
+	add := []string{}
+	for _, n := range s.names()[:len(s.Args)] {
+		add = append(add, render(n, s.Args[n]))
+	}
+	// grubby matches each name as a sed regexp, where . is any character.
+	for _, n := range append(s.names(), remove...) {
+		if !strings.Contains(n, ".") {
+			continue
+		}
+		re := regexp.MustCompile("^" + strings.ReplaceAll(regexp.QuoteMeta(n), `\.`, ".") + "$")
+		for _, l := range h.Configured {
+			for _, t := range l.Tokens {
+				if k := key(t); k != n && re.MatchString(k) && !s.touches(t) {
+					return "", fmt.Errorf("%s holds %q, which grubby would take for %s, since it reads the . in a name as any character; rename or remove that argument by hand first", l.Where, t, n)
+				}
+			}
+		}
+	}
+	cmd := "grubby --update-kernel=ALL"
+	if len(add) > 0 {
+		cmd += " " + ssh.Quote("--args="+strings.Join(add, " "))
+	}
+	if len(remove) > 0 {
+		cmd += " " + ssh.Quote("--remove-args="+strings.Join(remove, " "))
+	}
+	return cmd, nil
+}
+
+// checked fails when a configured line still lacks s, naming what it has.
+func checked(h Host, s Spec, hint string) error {
+	l, bad := h.firstMissing(s)
+	if !bad {
+		return nil
+	}
+	if l.Missing {
+		return fmt.Errorf("after the change there's still %s: %s", l.Where, hint)
+	}
+	has := slices.DeleteFunc(slices.Clone(l.Tokens), func(t string) bool { return !s.touches(t) })
+	var want []string
+	if l.Absent {
+		want = []string{"none of " + strings.Join(s.names(), " ")}
+	} else {
+		var w []string
+		for _, n := range s.names()[:len(s.Args)] {
+			w = append(w, render(n, s.Args[n]))
+		}
+		if len(w) > 0 {
+			want = append(want, strings.Join(w, " "))
+		}
+		if len(s.Remove) > 0 {
+			want = append(want, "none of "+strings.Join(s.Remove, " "))
+		}
+	}
+	return fmt.Errorf("after the change %s holds %q of the arguments the step owns, not %s: %s", l.Where, has, strings.Join(want, ", and "), hint)
+}
+
+func applyDebian(ctx context.Context, r modules.Runner, h Host, s Spec) (Host, error) {
 	if !h.DefaultSet {
-		return errors.New("/etc/default/grub doesn't exist: GRUB isn't installed, or this host boots another way")
+		return Host{}, errors.New("/etc/default/grub doesn't exist: GRUB isn't installed, or this host boots another way")
 	}
 	if h.Mkconfig == "" {
-		return errors.New("neither update-grub nor grub-mkconfig is installed, so the GRUB menu can't be written again")
+		return Host{}, errors.New("neither update-grub nor grub-mkconfig is installed, so the GRUB menu can't be written again")
 	}
 	a, err := file.Read(ctx, r, defaultGrub)
 	if err != nil {
-		return err
+		return Host{}, err
 	}
-	next, err := EditDefaultGrub(a.Content, s)
+	if !a.Exists {
+		return Host{}, errors.New("/etc/default/grub went away while Conn3x read it")
+	}
+	d, _ := h.line(whereDefault)
+	next, err := EditDefaultGrub(a.Content, s, !d.ok(s))
 	if err != nil {
-		return err
+		return Host{}, err
 	}
-	d := file.Desired{Path: defaultGrub, Content: next, Mode: a.Mode, Owner: a.Owner, Group: a.Group}
+	// a.Mode is the regular file's own: Apply refused a link.
+	w := file.Desired{Path: defaultGrub, Content: next, Mode: a.Mode, Owner: a.Owner, Group: a.Group}
 	if next != a.Content {
-		if err := file.Apply(ctx, r, d); err != nil {
-			return err
+		if err := file.Apply(ctx, r, w); err != nil {
+			return Host{}, err
 		}
 	}
 	mk := "update-grub"
 	if h.Mkconfig == "grub-mkconfig" {
 		mk = "grub-mkconfig -o /boot/grub/grub.cfg"
 	}
+	// grub-mkconfig writes grub.cfg.new and moves it in only on success.
 	if _, err := run(ctx, r, mk+" >/dev/null\n"); err != nil {
-		return mkconfigFailed(ctx, r, d, a, mk, err)
+		return Host{}, putBack(ctx, r, w, a, "", fmt.Errorf("%s: %w", mk, err))
 	}
-	return nil
+	after, err := Read(ctx, r)
+	if err == nil {
+		hint := "update-grub ran; an entry it writes for another system, or a script in /etc/grub.d, may set its own arguments"
+		if l, _ := after.firstMissing(s); l.Where == whereLinux || l.Where == whereDefault {
+			hint = "Conn3x set it in /etc/default/grub"
+			if after.DropIn {
+				hint += ", and a file in /etc/default/grub.d sets it again"
+			}
+		}
+		err = checked(after, s, hint)
+	}
+	if err != nil {
+		return Host{}, putBack(ctx, r, w, a, mk, err)
+	}
+	return after, nil
 }
 
-// mkconfigFailed puts /etc/default/grub back, so the file never says what
-// the GRUB menu doesn't.
-func mkconfigFailed(ctx context.Context, r modules.Runner, d file.Desired, a file.Actual, mk string, err error) error {
-	if d.Content == a.Content {
-		return fmt.Errorf("%s: %w", mk, err)
+// putBack restores /etc/default/grub, and the menu from it when mk is set,
+// so the file never says what the GRUB menu doesn't.
+func putBack(ctx context.Context, r modules.Runner, w file.Desired, a file.Actual, mk string, err error) error {
+	if w.Content == a.Content {
+		return err
 	}
-	d.Content = a.Content
-	if rerr := file.Apply(ctx, r, d); rerr != nil {
-		return fmt.Errorf("%s: %w; putting /etc/default/grub back failed too: %v", mk, err, rerr)
+	w.Content = a.Content
+	if rerr := file.Apply(ctx, r, w); rerr != nil {
+		return fmt.Errorf("%w; putting /etc/default/grub back failed too: %v", err, rerr)
 	}
-	return fmt.Errorf("%s: %w; /etc/default/grub is as it was", mk, err)
+	if mk != "" {
+		if _, rerr := run(ctx, r, mk+" >/dev/null\n"); rerr != nil {
+			return fmt.Errorf("%w; /etc/default/grub is as it was, but running %s again for it failed: %v", err, mk, rerr)
+		}
+	}
+	return fmt.Errorf("%w; /etc/default/grub is as it was", err)
 }
-
-var cmdlineRE = regexp.MustCompile(`^(\s*(?:export\s+)?)GRUB_CMDLINE_LINUX=(.*)$`)
 
 // EditDefaultGrub sets s in the last GRUB_CMDLINE_LINUX line of a
 // /etc/default/grub, which is the one the shell keeps, and adds one when
-// there is none. Every other line, and every argument s doesn't own, stays
-// as it was. A value written with shell syntax it can't rewrite exactly,
-// such as a $variable or an escape, is refused.
-func EditDefaultGrub(content string, s Spec) (string, error) {
+// there is none. With dflt it also takes every name s touches out of the
+// last GRUB_CMDLINE_LINUX_DEFAULT line. Every other line, and every
+// argument s doesn't touch, stays as it was. A value written with shell
+// syntax it can't rewrite exactly, such as a $variable or an escape, is
+// refused.
+func EditDefaultGrub(content string, s Spec, dflt bool) (string, error) {
 	lines := strings.Split(content, "\n")
+	at, err := edit(lines, whereLinux, s.Update)
+	if err != nil {
+		return "", err
+	}
+	if dflt {
+		at, err := edit(lines, whereDefault, func(t []string) []string { return slices.DeleteFunc(t, s.touches) })
+		if err != nil {
+			return "", err
+		}
+		if at < 0 {
+			return "", errors.New("GRUB_CMDLINE_LINUX_DEFAULT holds arguments the step owns, but /etc/default/grub doesn't set it: a file in /etc/default/grub.d does, so change that one")
+		}
+	}
+	out := strings.Join(lines, "\n")
+	if at < 0 {
+		line := `GRUB_CMDLINE_LINUX="` + strings.Join(s.Update(nil), " ") + `"`
+		if out != "" && !strings.HasSuffix(out, "\n") {
+			out += "\n"
+		}
+		out += line + "\n"
+	}
+	return out, nil
+}
+
+// edit rewrites the last line that sets name with f applied to its value,
+// and returns its index, or -1 when there's none.
+func edit(lines []string, name string, f func([]string) []string) (int, error) {
+	re := regexp.MustCompile(`^(\s*(?:export\s+)?)` + name + `(\+?)=(.*)$`)
 	at := -1
 	for i, l := range lines {
-		if cmdlineRE.MatchString(l) {
+		if re.MatchString(l) {
 			at = i
 		}
 	}
 	if at < 0 {
-		line := `GRUB_CMDLINE_LINUX="` + strings.Join(s.Update(nil), " ") + `"`
-		if content == "" || strings.HasSuffix(content, "\n") {
-			return content + line + "\n", nil
-		}
-		return content + "\n" + line + "\n", nil
+		return -1, nil
 	}
-	m := cmdlineRE.FindStringSubmatch(lines[at])
-	val, after, err := shellWord(m[2])
+	m := re.FindStringSubmatch(lines[at])
+	where := fmt.Sprintf("line %d of /etc/default/grub, %s", at+1, strings.TrimSpace(lines[at]))
+	if m[2] != "" {
+		return 0, fmt.Errorf("%s: += is bash's, and update-grub reads the file with sh; set the whole value with =", where)
+	}
+	val, after, err := shellWord(m[3])
 	if err != nil {
-		return "", fmt.Errorf("line %d of /etc/default/grub, %s: %w", at+1, strings.TrimSpace(lines[at]), err)
+		return 0, fmt.Errorf("%s: %w", where, err)
 	}
-	lines[at] = m[1] + `GRUB_CMDLINE_LINUX="` + strings.Join(s.Update(strings.Fields(val)), " ") + `"` + after
-	return strings.Join(lines, "\n"), nil
+	lines[at] = m[1] + name + `="` + strings.Join(f(strings.Fields(val)), " ") + `"` + after
+	return at, nil
 }
 
 var errShell = errors.New("its value uses shell syntax Conn3x won't rewrite; write it as one double-quoted string of plain arguments")

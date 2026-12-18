@@ -16,7 +16,7 @@ circuit "boot" {
 {{end}}
   step "cgroups" {
     kernel_args {
-      args   = { "systemd.unified_cgroup_hierarchy" = "1", "quiet" = "", "console" = "ttyS0,115200n8" }
+      args   = { "systemd.unified_cgroup_hierarchy" = "1", "quiet" = "", "console" = "ttyS0,115200n8"{{if .IOMMU}}, "iommu" = "pt"{{end}} }
       remove = ["rhgb"]
     }
   }
