@@ -76,7 +76,12 @@ converter_budget=3843000
 # host that hung up, and refusing a password file others could read,
 # about 15 KB, and 5 KB to spare. The rest was 3,000 KB at dbecd109 and
 # 3,015 KB with them; the converters stayed at 3,839 KB.
-rest_budget=3020000
+# 3,034 KB: room for the second round of review fixes to password logins
+# (#2233): the default of counting a failure as a refusal, the cap on
+# logins that end with no answer, and password files checked before they
+# are read, about 14 KB, and 5 KB to spare. The rest was 3,015 KB at
+# 66bd2ec5 and 3,029 KB with them; the converters stayed at 3,839 KB.
+rest_budget=3034000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
