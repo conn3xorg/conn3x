@@ -4,6 +4,10 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -135,5 +139,27 @@ func TestRunSSHTimeout(t *testing.T) {
 	}
 	if got := runFlagHint("T"); got != "conn3x run spells Ansible's -T as -timeout." {
 		t.Errorf("hint for -T: %q", got)
+	}
+}
+
+// A task's host.vars leave out the login password, by every name, so no
+// step can template it into a command, a file or its output.
+func TestRunTaskHidesLoginPassword(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range loginPasswordVars {
+		inv := filepath.Join(dir, name+".ini")
+		task := filepath.Join(dir, name+".task.hcl")
+		if err := os.WriteFile(inv, []byte("[web]\nweb1 ansible_connection=local other=seen "+name+"=Canary-Pw\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		body := "task \"t\" {\n  step \"s\" {\n    command {\n      command = \"echo ${host.vars.other} ${host.vars." + name + "}\"\n    }\n  }\n}\n"
+		if err := os.WriteFile(task, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		code := runRun(context.Background(), runOptions{inventory: inv, pattern: "all", task: task, forks: 1}, &out, &errOut)
+		if code == 0 || strings.Contains(out.String()+errOut.String(), "Canary-Pw") || !strings.Contains(out.String()+errOut.String(), name) {
+			t.Errorf("%s: exit %d, %q, %q", name, code, out.String(), errOut.String())
+		}
 	}
 }

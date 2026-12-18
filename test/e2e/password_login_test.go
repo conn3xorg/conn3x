@@ -99,4 +99,17 @@ func TestPasswordLogin(t *testing.T) {
 	if out, code := run("vaulted.yml", "-vault-password-file", vaultFile); code != 0 || !strings.Contains(out, "\n  deploy\n") || strings.Contains(out, password) {
 		t.Errorf("a vault-encrypted ansible_password (exit %d):\n%s", code, out)
 	}
+
+	// While /run/nologin exists, sshd with PAM takes the right password,
+	// then refuses the account and hangs up. That isn't a refusal.
+	h.exec("", "sh", "-c", "sed -i 's/^UsePAM no$/UsePAM yes/' /etc/ssh/sshd_config.d/00-conn3x-test.conf && systemctl restart sshd")
+	if out, code := run("hosts.ini", "-password-file", pwFile); code != 0 {
+		t.Skipf("password logins through PAM don't work in this container, so the nologin check can't run:\n%s", out)
+	}
+	h.exec("", "touch", "/run/nologin")
+	out, code := run("hosts.ini", "-password-file", pwFile)
+	if code != 4 || !strings.Contains(out, "starting up or shutting down") || strings.Contains(out, "refused the password") {
+		t.Errorf("with /run/nologin (exit %d):\n%s", code, out)
+	}
+	h.exec("", "rm", "/run/nologin")
 }

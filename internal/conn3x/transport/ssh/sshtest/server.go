@@ -61,6 +61,7 @@ type Server struct {
 	// remote that drops packets does.
 	forwardDelay time.Duration
 
+	conns      sync.Map // client address: its net.Conn, for Drop
 	accepts    atomic.Int64
 	forwards   atomic.Int64
 	rejections atomic.Int64
@@ -161,6 +162,15 @@ func (c *delayConn) Write(b []byte) (int, error) {
 func (c *delayConn) Close() error {
 	c.once.Do(func() { close(c.stop) })
 	return c.Conn.Close()
+}
+
+// Drop closes the connection from client without a word, as sshd does
+// when it takes a password and the account is refused next, while
+// /run/nologin exists. Call it from an auth callback with its RemoteAddr.
+func (s *Server) Drop(client net.Addr) {
+	if c, ok := s.conns.LoadAndDelete(client.String()); ok {
+		_ = c.(net.Conn).Close()
+	}
 }
 
 // Forwards is how many connections the server has forwarded as a jump host.
@@ -267,6 +277,7 @@ func StartAuth(t testing.TB, addr string, keys Keys, auth func(*gossh.ServerConf
 			if d > 0 {
 				conn = newDelayConn(conn, d)
 			}
+			s.conns.Store(conn.RemoteAddr().String(), conn)
 			go s.serve(slowConn{conn, s}, cfg)
 		}
 	}()

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -67,7 +68,9 @@ func startPasswordServer(t *testing.T, password bool, prompt string, echo, keys 
 // passwordFrom returns pw as a Config's Password, counting reads.
 func passwordFrom(pw string, reads *atomic.Int64) func() ([]byte, error) {
 	return func() ([]byte, error) {
-		reads.Add(1)
+		if reads != nil {
+			reads.Add(1)
+		}
 		return []byte(pw), nil
 	}
 }
@@ -188,7 +191,13 @@ func TestWrongPasswordSentOnce(t *testing.T) {
 			sent := func() int64 { return s.passwords.Load() + s.answers.Load() }
 			var reads atomic.Int64
 			cfg := passwordConfig(t, s.Server, "wrong-"+c.name, &reads)
+			start := time.Now()
 			_, err := DialWait(context.Background(), cfg, 5*time.Second)
+			// A second prompt on the same connection is refused at once,
+			// not left to wait on this login's own answer.
+			if took := time.Since(start); took > 2*time.Second {
+				t.Fatalf("the refusal took %s", took)
+			}
 			if !errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "sent once") || sent() != 1 || s.Accepts() != 1 {
 				t.Fatalf("err = %v; sent %d times over %d connections, want once", err, sent(), s.Accepts())
 			}
@@ -207,8 +216,281 @@ func TestWrongPasswordSentOnce(t *testing.T) {
 	}
 }
 
-// A login that times out after the password went is not tried again, as
-// a slow TACACS+ server's would otherwise be: the try may have counted.
+// A prompt Conn3x refuses after the password went still counts the
+// password as refused: no later dial sends it again, and the error says
+// it was sent and names the prompt. Both ways a server can get there.
+func TestPasswordRefusedThenPrompt(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	for _, c := range []struct {
+		name     string
+		password bool // the password method first, then a code
+	}{{"password, then a code", true}, {"a password prompt, then a code", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			var sent atomic.Int64
+			s := sshtest.StartAuth(t, "127.0.0.1:0", sshtest.NewKeys(t), func(sc *gossh.ServerConfig) {
+				sc.PublicKeyCallback = nil
+				if c.password {
+					sc.PasswordCallback = func(gossh.ConnMetadata, []byte) (*gossh.Permissions, error) {
+						sent.Add(1)
+						return nil, errors.New("wrong")
+					}
+				}
+				sc.KeyboardInteractiveCallback = func(_ gossh.ConnMetadata, ask gossh.KeyboardInteractiveChallenge) (*gossh.Permissions, error) {
+					if !c.password {
+						if a, err := ask("", "", []string{"Password: "}, []bool{false}); err != nil {
+							return nil, err
+						} else if len(a) == 1 && a[0] != "" {
+							sent.Add(1)
+						}
+					}
+					if _, err := ask("", "", []string{"Verification code: "}, []bool{false}); err != nil {
+						return nil, err
+					}
+					return nil, errors.New("wrong")
+				}
+			})
+			var reads atomic.Int64
+			cfg := passwordConfig(t, s, "then-a-code", &reads)
+			cfg.User = "code-" + strings.Fields(c.name)[0]
+			for i := range 4 {
+				_, err := Dial(context.Background(), cfg)
+				if !errors.Is(err, ErrPasswordRefused) || retryable(err) {
+					t.Fatalf("dial %d: %v", i, err)
+				}
+				if i == 0 && (!strings.Contains(err.Error(), "sent once and refused") || !strings.Contains(err.Error(), `"Verification code: "`)) {
+					t.Fatalf("the first error doesn't say the password went and name the prompt: %v", err)
+				}
+			}
+			if sent.Load() != 1 {
+				t.Fatalf("the password went %d times over 4 dials, want 1", sent.Load())
+			}
+		})
+	}
+}
+
+// One account with one password behind many hosts, as TACACS+ and RADIUS
+// put it, gets one try per run: while the first login with it is in
+// flight the rest wait, a refusal stops them all without sending, and
+// once it's accepted they go on together.
+func TestPasswordOneTryPerAccount(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	var servers []*passwordServer
+	for range 20 {
+		servers = append(servers, startPasswordServer(t, true, "", false, false))
+	}
+	sent := func() (n int64) {
+		for _, s := range servers {
+			n += s.passwords.Load()
+		}
+		return n
+	}
+	dialAll := func(pw string) []error {
+		errs := make([]error, len(servers))
+		var wg sync.WaitGroup
+		for i, s := range servers {
+			cfg := passwordConfig(t, s.Server, pw, nil)
+			cfg.User = "fleet"
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				c, err := Dial(context.Background(), cfg)
+				if err == nil {
+					c.Close()
+				}
+				errs[i] = err
+			}()
+		}
+		wg.Wait()
+		return errs
+	}
+	for i, err := range dialAll("wrong-for-the-fleet") {
+		if !errors.Is(err, ErrPasswordRefused) {
+			t.Fatalf("host %d with a wrong password: %v", i, err)
+		}
+	}
+	if sent() != 1 {
+		t.Fatalf("a wrong password went %d times to 20 hosts on one account, want 1", sent())
+	}
+	for i, err := range dialAll(testPassword) {
+		if err != nil {
+			t.Fatalf("host %d with the right password: %v", i, err)
+		}
+	}
+	if sent() != 21 {
+		t.Fatalf("sent %d times in all, want 21", sent())
+	}
+	// A host that refuses a password other hosts took isn't sent it again.
+	var refused atomic.Int64
+	s := sshtest.StartAuth(t, "127.0.0.1:0", sshtest.NewKeys(t), func(c *gossh.ServerConfig) {
+		c.PublicKeyCallback = nil
+		c.PasswordCallback = func(gossh.ConnMetadata, []byte) (*gossh.Permissions, error) {
+			refused.Add(1)
+			return nil, errors.New("no such local user")
+		}
+	})
+	cfg := passwordConfig(t, s, testPassword, nil)
+	cfg.User = "fleet"
+	for range 3 {
+		if _, err := Dial(context.Background(), cfg); !errors.Is(err, ErrPasswordRefused) {
+			t.Fatalf("a host that refuses it: %v", err)
+		}
+	}
+	if refused.Load() != 1 {
+		t.Fatalf("a host that refused it got it %d times, want 1", refused.Load())
+	}
+}
+
+// sshd closes the connection without a failure answer when it takes a
+// password and the account is refused next, while /run/nologin exists
+// during boot and shutdown. That isn't a refusal: on a first contact or
+// after the host took the password, a later dial sends it again, as a
+// reboot step's polling needs.
+func TestPasswordClosedAfterSendIsNoRefusal(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	var srv atomic.Pointer[sshtest.Server]
+	var nologin, wrongNow atomic.Bool
+	var sent atomic.Int64
+	s := sshtest.StartAuth(t, "127.0.0.1:0", sshtest.NewKeys(t), func(c *gossh.ServerConfig) {
+		c.PublicKeyCallback = nil
+		c.PasswordCallback = func(m gossh.ConnMetadata, pw []byte) (*gossh.Permissions, error) {
+			sent.Add(1)
+			if nologin.Load() {
+				srv.Load().Drop(m.RemoteAddr())
+				return nil, errors.New("closed")
+			}
+			if string(pw) == testPassword && !wrongNow.Load() {
+				return nil, nil
+			}
+			return nil, errors.New("wrong")
+		}
+	})
+	srv.Store(s)
+	cfg := passwordConfig(t, s, testPassword, nil)
+	cfg.User = "booting"
+	try := func(step string, closed bool) {
+		t.Helper()
+		nologin.Store(closed)
+		c, err := DialWait(context.Background(), cfg, 3*time.Second)
+		switch {
+		case closed && (err == nil || errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "starting up or shutting down")):
+			t.Fatalf("%s: %v, want a close that isn't a refusal", step, err)
+		case !closed && err != nil:
+			t.Fatalf("%s: %v", step, err)
+		case err == nil:
+			c.Close()
+		}
+	}
+	try("first contact while booting", true)
+	try("booted", false)
+	try("shutting down", true)
+	try("back up", false)
+	// A PAM stack with pam_nologin under auth, as Ubuntu's, answers that
+	// the right password is wrong. Having taken it, the host isn't
+	// believed.
+	wrongNow.Store(true)
+	if _, err := Dial(context.Background(), cfg); err == nil || errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "accepted it earlier in this run") {
+		t.Fatalf("answered wrong after taking it: %v", err)
+	}
+	wrongNow.Store(false)
+	try("up again", false)
+	if sent.Load() != 6 {
+		t.Fatalf("sent %d times over 6 dials, want 6: one each, no retries within a dial", sent.Load())
+	}
+}
+
+// A host that takes the password and then wants a second factor, as
+// AuthenticationMethods password,keyboard-interactive asks, took a right
+// password: that isn't a refusal, though Conn3x can't give the factor.
+func TestPasswordThenSecondFactor(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	var sent atomic.Int64
+	s := sshtest.StartAuth(t, "127.0.0.1:0", sshtest.NewKeys(t), func(c *gossh.ServerConfig) {
+		c.PublicKeyCallback = nil
+		c.PasswordCallback = func(gossh.ConnMetadata, []byte) (*gossh.Permissions, error) {
+			sent.Add(1)
+			return nil, &gossh.PartialSuccessError{Next: gossh.ServerAuthCallbacks{
+				KeyboardInteractiveCallback: func(_ gossh.ConnMetadata, ask gossh.KeyboardInteractiveChallenge) (*gossh.Permissions, error) {
+					_, err := ask("", "", []string{"Verification code: "}, []bool{false})
+					if err == nil {
+						err = errors.New("wrong")
+					}
+					return nil, err
+				},
+			}}
+		}
+	})
+	cfg := passwordConfig(t, s, testPassword, nil)
+	cfg.User = "twofactor"
+	for i := range 2 {
+		if _, err := Dial(context.Background(), cfg); err == nil || errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "Verification code") {
+			t.Fatalf("dial %d: %v", i, err)
+		}
+	}
+	if sent.Load() != 2 {
+		t.Fatalf("sent %d times, want 2", sent.Load())
+	}
+}
+
+// Until a host accepts a password, the first refusal stops every other
+// host, and says what to do when hosts don't share one password.
+func TestPasswordRefusedForEveryHost(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	a := startPasswordServer(t, true, "", false, false)
+	b := startPasswordServer(t, true, "", false, false)
+	cfg := func(s *passwordServer) Config {
+		c := passwordConfig(t, s.Server, "a-local-password", nil)
+		c.User = "localadmin"
+		return c
+	}
+	if _, err := Dial(context.Background(), cfg(a)); !errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "to this host or any other") {
+		t.Fatalf("the first host: %v", err)
+	}
+	_, err := Dial(context.Background(), cfg(b))
+	if !errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "no host has accepted it") || !strings.Contains(err.Error(), "its own password_file") || b.passwords.Load() != 0 {
+		t.Fatalf("the second host: %v; sent %d times", err, b.passwords.Load())
+	}
+}
+
+// sshd at MaxAuthTries disconnects in place of the failure answer, which
+// is still the host saying the password was wrong.
+func TestPasswordRefusedAtMaxAuthTries(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	s := sshtest.StartAuth(t, "127.0.0.1:0", sshtest.NewKeys(t), func(c *gossh.ServerConfig) {
+		c.PublicKeyCallback = nil
+		c.MaxAuthTries = 1
+		c.PasswordCallback = func(gossh.ConnMetadata, []byte) (*gossh.Permissions, error) { return nil, errors.New("wrong") }
+	})
+	cfg := passwordConfig(t, s, "wrong-at-max", nil)
+	cfg.User = "maxtries"
+	if _, err := Dial(context.Background(), cfg); !errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "too many authentication failures") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// The second-factor words are looked for in the prompt, not in the user
+// or host name sshd or a device puts in front of it.
+func TestPasswordPromptNames(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	for _, prompt := range []string{"admin@code-01's password:", "pin@sw1's password: ", "(token@otp-gw) Password: "} {
+		s := startPasswordServer(t, false, prompt, false, false)
+		c, err := Dial(context.Background(), passwordConfig(t, s.Server, testPassword, nil))
+		if err != nil {
+			t.Fatalf("%q: %v", prompt, err)
+		}
+		c.Close()
+	}
+	for _, prompt := range []string{"admin@sw1's verification code:", "(admin@sw1) Passcode:"} {
+		s := startPasswordServer(t, false, prompt, false, false)
+		if _, err := Dial(context.Background(), passwordConfig(t, s.Server, testPassword, nil)); err == nil || !strings.Contains(err.Error(), "isn't a password prompt") {
+			t.Fatalf("%q: %v", prompt, err)
+		}
+	}
+}
+
+// A login that times out after the password went is not tried again in
+// that DialWait, as a slow TACACS+ server's would otherwise be: the try
+// may have counted. Nor is it a refusal: nothing said the password was
+// wrong.
 func TestPasswordNotRetriedAfterTimeout(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	var sent atomic.Int64
@@ -223,7 +505,8 @@ func TestPasswordNotRetriedAfterTimeout(t *testing.T) {
 	var reads atomic.Int64
 	cfg := passwordConfig(t, s, "slow-"+t.Name(), &reads)
 	cfg.Timeout = 300 * time.Millisecond
-	if _, err := DialWait(context.Background(), cfg, 5*time.Second); !errors.Is(err, ErrPasswordRefused) || sent.Load() != 1 || s.Accepts() != 1 {
+	_, err := DialWait(context.Background(), cfg, 5*time.Second)
+	if errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "without saying whether it was right") || sent.Load() != 1 || s.Accepts() != 1 {
 		t.Fatalf("err = %v; sent %d times over %d connections, want once", err, sent.Load(), s.Accepts())
 	}
 }

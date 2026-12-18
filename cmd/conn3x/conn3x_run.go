@@ -224,8 +224,11 @@ type runHost struct {
 	message string
 	result  provider.RunResult
 	vars    map[string]string
-	steps   []taskResult // with -task
-	facts   []fact       // with -m facts
+	// password is the inventory's login password, read from the same vars
+	// as ssh; runBatch gives it to the host's dials, in memory only.
+	password string
+	steps    []taskResult // with -task
+	facts    []fact       // with -m facts
 }
 
 func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
@@ -449,7 +452,8 @@ func runRun(ctx context.Context, o runOptions, stdout, stderr io.Writer) int {
 		var hosts []*runHost
 		for _, h := range inv.Ordered("all") {
 			if pattern.MatchIn(h, groups[h]) && (p == nil || p.MatchIn(h, groups[h])) {
-				hosts = append(hosts, &runHost{name: h, ssh: o.sshFor(h, hostVars(h)), vars: hostVars(h)})
+				vars := hostVars(h)
+				hosts = append(hosts, &runHost{name: h, ssh: o.sshFor(h, vars), vars: vars, password: inventoryPassword(vars)})
 			}
 		}
 		return hosts
@@ -555,8 +559,8 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 			// The inventory's login password stays in memory, in the
 			// context the host's dials get, and never reaches its ssh block.
 			ctx := ctx
-			if pw := inventoryPassword(h.vars); pw != "" {
-				ctx = ssh.WithPassword(ctx, []byte(pw))
+			if h.password != "" {
+				ctx = ssh.WithPassword(ctx, []byte(h.password))
 			}
 			// A host that can't be connected to or logged in to is
 			// unreachable, as Ansible says, rather than failed (#1639).
@@ -1006,8 +1010,12 @@ func lastVar(vars map[string]string, names ...string) string {
 // the names Ansible's ssh connection plugin reads, decrypted when it was
 // vault-encrypted and run has the vault password.
 func inventoryPassword(vars map[string]string) string {
-	return lastVar(vars, "ansible_password", "ansible_ssh_pass", "ansible_ssh_password")
+	return lastVar(vars, loginPasswordVars...)
 }
+
+// loginPasswordVars are the names Ansible's ssh plugin reads the login
+// password from, in its order.
+var loginPasswordVars = []string{"ansible_password", "ansible_ssh_pass", "ansible_ssh_password"}
 
 // becomeOf reports whether a host's commands run as root: -circuits'
 // conn3x_ssh_become, or the inventory's ansible_become, which takes

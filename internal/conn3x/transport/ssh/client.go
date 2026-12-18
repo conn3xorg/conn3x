@@ -404,7 +404,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		// and x/crypto checks the host key before any method is tried.
 		var pw *passwordLogin
 		if hop.Password != nil {
-			pw = &passwordLogin{addr: addr, user: hop.User, get: hop.Password}
+			pw = &passwordLogin{addr: addr, user: hop.User, get: hop.Password, wait: cfg.Timeout}
 			methods = append(methods, pw.methods()...)
 		}
 		release := func() {}
@@ -435,12 +435,18 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		}
 		deadline, _ := ctx.Deadline()
 		_ = raw.SetDeadline(deadline)
+		if pw != nil {
+			pw.extend = func() { _ = raw.SetDeadline(time.Now().Add(cfg.Timeout)) }
+		}
 		clientCfg := &gossh.ClientConfig{
 			User:              hop.User,
 			Auth:              methods,
 			HostKeyCallback:   hostKeyCallback,
 			HostKeyAlgorithms: algorithms,
 			Timeout:           cfg.Timeout,
+		}
+		if pw != nil {
+			clientCfg.AuthCallback = pw.after
 		}
 		if hop.LegacyAlgorithms {
 			clientCfg.Config = legacyConfig()
@@ -451,8 +457,8 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		}
 		conn, chans, reqs, err := gossh.NewClientConn(raw, addr, clientCfg)
 		release()
-		if err != nil && pw != nil {
-			err = pw.failed(err)
+		if pw != nil {
+			err = pw.done(err)
 		}
 		if err != nil {
 			raw.Close()

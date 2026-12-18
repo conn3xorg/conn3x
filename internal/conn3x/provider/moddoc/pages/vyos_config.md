@@ -64,7 +64,7 @@ Planning `lines_wo` needs the HMAC key, `CONN3X_HMAC_KEY` or `~/.config/conn3x/h
 
 ## Notes
 
-- Log in as a user in the `vyattacfg` group, such as VyOS's own `vyos` user, with a key, or with a password from `password_file` in the `ssh` block. `become` and `agent` are refused in the circuit's `ssh` block.
+- Log in as a user in the `vyattacfg` group, such as VyOS's own `vyos` user, with a key, or with a password from `password_file` in the `ssh` block, a file only you can read (`chmod 600`). `become` and `agent` are refused in the circuit's `ssh` block.
 - Every line must be a `set` statement, so no line can leave configuration mode, commit early or run another command.
 - Don't put secrets in `lines`: state keeps them as written, so a plan warns about a statement that ends in one. Use `lines_wo`. In logs and errors, Conn3x hides what follows `plaintext-password`, `encrypted-password`, `pre-shared-secret`, `secret`, `community` and `key`.
 

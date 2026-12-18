@@ -251,7 +251,8 @@ func runTaskOn(ctx context.Context, t *runTask, params cty.Value, name string, v
 	hv := cty.MapValEmpty(cty.String)
 	if m := map[string]cty.Value{}; len(vars) > 0 {
 		for k, v := range vars {
-			if !ansible.Encrypted(v) {
+			// The login password is for logging in only, not for templates.
+			if !ansible.Encrypted(v) && !slices.Contains(loginPasswordVars, k) {
 				m[k] = cty.StringVal(v)
 			}
 		}
