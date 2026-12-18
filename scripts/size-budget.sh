@@ -29,10 +29,12 @@ set -euo pipefail
 # the converters their string data. Measured this way, on main at 8c8714c1,
 # the converters were 3,654 KB and the rest 2,572 KB.
 converter_budget=3800000
-# 2,700 KB: room for ssh_certificate (#1966), about 67 KB: the rest was
-# 2,623 KB on main and 2,690 KB with it. The converters' budget is
-# unchanged.
-rest_budget=2700000
+# 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
+# tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
+# main before either, 2,690 KB with ssh_certificate at 592731a9, and
+# 2,731 KB with both. The converters' budget is unchanged: they were
+# 3,767 KB at 592731a9 and 3,775 KB with both.
+rest_budget=2740000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
