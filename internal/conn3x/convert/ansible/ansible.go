@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -2515,7 +2516,7 @@ const secretLeftOut = "(secret left out; see the playbook)"
 // slash: a key of key=value, or a command line's flag, /password as
 // Windows writes one. It starts with an ASCII letter, so ñ--password is
 // --password, and goes on in any language's.
-var argName = regexp.MustCompile(`(?:-{1,2}|/)?[A-Za-z][\w-]*(?:[\p{L}\p{N}_]+\w*)*`)
+var argName = regexp.MustCompile(`(?:-{1,2}|/)?[A-Za-z][\w-]*(?:[\p{L}\p{N}_]+[\w-]*)*`)
 
 // argValue is the value after a name: up to a space outside quotes, an
 // escape, a $(...) or a backquoted command, a backslash escaping a double
@@ -2557,7 +2558,20 @@ func hideSecretArgs(s string) string {
 		name, rest := s[m[0]:m[1]], s[m[1]:]
 		flag := name[0] == '-' || name[0] == '/'
 		bare := strings.TrimLeft(name, "-/")
-		if !secretArgName(bare) && (!flag || !strings.EqualFold(bare, "key")) {
+		// The text after the last non-ASCII letter is the name main read:
+		// a secret there counts too, and is a flag if it starts with a dash.
+		tailSecret, tailFlag := false, false
+		if i := strings.LastIndexFunc(name, func(r rune) bool { return r > unicode.MaxASCII }); i >= 0 {
+			_, size := utf8.DecodeRuneInString(name[i:])
+			tail := name[i+size:]
+			tb := strings.TrimLeft(tail, "-/_")
+			tailFlag = strings.HasPrefix(tail, "-")
+			tailSecret = tb != "" && (secretArgName(tb) || tailFlag && strings.EqualFold(tb, "key"))
+		}
+		if tailSecret && tailFlag {
+			flag = true
+		}
+		if !tailSecret && !secretArgName(bare) && (!flag || !strings.EqualFold(bare, "key")) {
 			continue
 		}
 		var v int

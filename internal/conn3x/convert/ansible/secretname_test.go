@@ -467,7 +467,23 @@ func TestArgNameEdges(t *testing.T) {
 		"--password- SEKRETv1", "--password-- SEKRETv1", "--token- SEKRETv1", "--key- SEKRETv1", "-password-file- SEKRETv1",
 		"x a\u00f1-password SEKRETv1", "x a\u00f1--password SEKRETv1", "--password_\u00f1=SEKRETv1",
 		"--contrase\u00f1a_password SEKRETv1", "--password-stdin --token SEKRETv1",
+		"x a\u00f1_password-=SEKRETv1",
 	} {
+		if got := hideSecretArgs(in); strings.Contains(got, "SEKRET") {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+	// A whole-word secret glued on after a non-ASCII letter is read as
+	// main read it, from the ASCII text after that letter.
+	for _, w := range []string{"auth", "bearer", "cookie", "session", "hash", "cert", "otp", "dsn", "jwt"} {
+		for _, pre := range []string{"a\u00f1", "a\u65e5", "a-\u00f1", "a_\u00f1"} {
+			in := "x " + pre + w + "=SEKRETv1"
+			if got := hideSecretArgs(in); strings.Contains(got, "SEKRET") {
+				t.Errorf("%q: %q", in, got)
+			}
+		}
+	}
+	for _, in := range []string{} {
 		if got := hideSecretArgs(in); strings.Contains(got, "SEKRET") {
 			t.Errorf("%q: %q", in, got)
 		}
