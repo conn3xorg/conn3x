@@ -441,7 +441,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	unread := false
 	for _, e := range seq(p["vars_files"]) {
-		for _, f := range append(seq(e), e) {
+		files := seq(e) // alternatives, or one file
+		if e.Kind == yaml.ScalarNode {
+			files = []*yaml.Node{e}
+		}
+		for _, f := range files {
 			if nodes, why := c.varsFiles(&yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{f}}); why == "" {
 				all = append(all, nodes...)
 			} else if _, err := os.Lstat(c.path(f.Value)); err == nil || strings.Contains(f.Value, "{{") {
