@@ -187,14 +187,21 @@ type Line struct {
 	Tokens  []string
 	Absent  bool
 	Missing bool
+	// Recovery is a recovery entry's linux line in grub.cfg. 10_linux
+	// writes GRUB_CMDLINE_LINUX_RECOVERY there, nomodeset on Ubuntu, then
+	// GRUB_CMDLINE_LINUX, so it must have the owned arguments but may
+	// keep a removed one.
+	Recovery bool
 }
 
 func (l Line) ok(s Spec) bool {
-	if l.Missing {
+	switch {
+	case l.Missing:
 		return false
-	}
-	if l.Absent {
+	case l.Absent:
 		return s.absent(l.Tokens)
+	case l.Recovery:
+		return Spec{Args: s.Args}.Satisfied(l.Tokens)
 	}
 	return s.Satisfied(l.Tokens)
 }
@@ -230,13 +237,24 @@ type Host struct {
 
 // InSync reports whether every configured line has s.
 func (h Host) InSync(s Spec) bool {
-	if _, bad := h.firstMissing(s); bad || len(h.Configured) == 0 {
+	if _, bad := h.firstMissing(s); bad || len(h.Configured) == 0 || h.dashes() != "" {
 		return false
 	}
 	if h.Family == RedHat {
 		return h.Entries > 0
 	}
 	return h.DefaultSet
+}
+
+// dashes names the first configured line with a bare --: the kernel
+// hands everything after it to init, so an argument there does nothing.
+func (h Host) dashes() string {
+	for _, l := range h.Configured {
+		if slices.Contains(l.Tokens, "--") {
+			return l.Where
+		}
+	}
+	return ""
 }
 
 func (h Host) firstMissing(s Spec) (Line, bool) {
@@ -316,7 +334,7 @@ printf "%s %s\n" $3 "$(printf %s "${GRUB_CMDLINE_LINUX_DEFAULT:-}" | tr "\n" " "
   # The images grub-mkconfig's 10_linux lists, in Debian 13's grub 2.12.
   for x in /boot/vmlinuz-* /boot/vmlinux-* /vmlinuz-* /vmlinux-* /boot/kernel-*; do if [ -f "$x" ]; then printf 'v %s\n' "${x##*/}"; fi; done
   if [ -e /boot/vmlinuz ] || [ -e /vmlinuz ]; then echo u; fi
-  if [ -f /boot/grub/grub.cfg ]; then echo C; grep -nE '^[[:space:]]*linux(efi)?[[:space:]]' /boot/grub/grub.cfg | sed 's/^/c /'; fi
+  if [ -f /boot/grub/grub.cfg ]; then echo C; grep -nE '^[[:space:]]*(menuentry[[:space:]]|linux(efi)?[[:space:]])' /boot/grub/grub.cfg | sed 's/^/c /'; fi
   if command -v update-grub >/dev/null 2>&1; then echo "m update-grub"; elif command -v grub-mkconfig >/dev/null 2>&1; then echo "m grub-mkconfig"; fi
 fi
 `
@@ -432,11 +450,20 @@ func parse(out string) (Host, error) {
 			// memtest86+ has a linux line of its own, and so does another
 			// system's entry unless its image has the same name.
 			n := 0
+			recovery := false
 			for _, c := range cfgLines {
 				at, l, _ := strings.Cut(c, ":")
+				f := strings.Fields(l)
+				if len(f) > 0 && f[0] == "menuentry" {
+					// 10_linux's id, gnulinux-VERSION-recovery-UUID, holds
+					// neither the translated title nor the arguments,
+					// which GRUB_CMDLINE_LINUX_RECOVERY can change.
+					recovery = recoveryID.MatchString(l)
+					continue
+				}
 				// linux PATH ARGS...
-				if f := strings.Fields(l); len(f) >= 2 && kernels[path.Base(f[1])] {
-					h.Configured = append(h.Configured, Line{Where: "the " + f[0] + " line on line " + at + " of /boot/grub/grub.cfg", Tokens: f[2:]})
+				if len(f) >= 2 && kernels[path.Base(f[1])] {
+					h.Configured = append(h.Configured, Line{Where: "the " + f[0] + " line on line " + at + " of /boot/grub/grub.cfg", Tokens: f[2:], Recovery: recovery})
 					n++
 				}
 			}
@@ -456,6 +483,8 @@ func parse(out string) (Host, error) {
 	return h, nil
 }
 
+var recoveryID = regexp.MustCompile(`\$menuentry_id_option 'gnulinux-[^' ]*-recovery-[^' ]*'`)
+
 const defaultGrub = "/etc/default/grub"
 
 // Apply makes the host's configured command lines hold s and returns what
@@ -470,6 +499,9 @@ func Apply(ctx context.Context, r modules.Runner, s Spec) (Host, error) {
 	}
 	// Replacing a link with a file would take the link's 0777 mode, or
 	// write where the link points.
+	if w := h.dashes(); w != "" {
+		return Host{}, fmt.Errorf("%s holds a bare --, and the kernel hands everything after it to init, so an argument set there would do nothing; move what follows -- by hand first", w)
+	}
 	if h.DefaultLink {
 		return Host{}, errors.New("/etc/default/grub is a symbolic link, which Conn3x won't write through or replace; make it a regular file")
 	}

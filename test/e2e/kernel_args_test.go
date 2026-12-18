@@ -102,3 +102,64 @@ func TestKernelArgs(t *testing.T) {
 		})
 	}
 }
+
+// grubProbeStub answers grub-probe for a container, whose root is on
+// overlay, as a real disk would; the rest of update-grub is Debian's or
+// Ubuntu's own.
+const grubProbeStub = `cat > /usr/sbin/grub-probe <<'P'
+#!/bin/sh
+case "$*" in
+  *--target=fs_uuid*) echo 1111-2222 ;;
+  *--target=fs*) echo ext2 ;;
+  *--target=partmap*) echo gpt ;;
+  *--target=abstraction*) ;;
+  *--target=drive*) echo '(hd0,gpt1)' ;;
+  *--target=compatibility_hint*) echo hd0,gpt1 ;;
+  *) echo /dev/vda1 ;;
+esac
+P
+chmod 755 /usr/sbin/grub-probe
+mkdir -p /boot/grub
+touch /boot/vmlinuz-6.1.0
+printf 'GRUB_DEFAULT=0\nGRUB_CMDLINE_LINUX_DEFAULT="splash"\nGRUB_CMDLINE_LINUX="console=tty0"\n' > /etc/default/grub`
+
+type kernelArgsGrubVars struct {
+	Port, KeyFile, KnownHosts string
+	Owned                     bool
+}
+
+// With the packaged update-grub, a step that owned nomodeset is removed
+// with on_remove = "delete", though Ubuntu's recovery entries keep
+// nomodeset from GRUB_CMDLINE_LINUX_RECOVERY.
+func TestKernelArgsRealUpdateGrub(t *testing.T) {
+	for _, image := range []string{"ubuntu2404", "debian13"} {
+		t.Run(image, func(t *testing.T) {
+			h := startHost(t, image)
+			w := newWorkdir(t, "kernel_args_grub")
+			w.writeAs("main.circuit.hcl", kernelArgsGrubVars{h.port, h.keyFile, h.knownHosts, false})
+			w.mustConn3x("init", "-no-color")
+			w.mustConn3x("apply", "-auto-approve", "-no-color")
+			h.exec("", "sh", "-c", grubProbeStub)
+
+			w.writeAs("main.circuit.hcl", kernelArgsGrubVars{h.port, h.keyFile, h.knownHosts, true})
+			w.mustConn3x("apply", "-auto-approve", "-no-color")
+			cfg := h.exec("", "cat", "/boot/grub/grub.cfg")
+			if !strings.Contains(cfg, "ro console=tty0 nomodeset quiet splash") || !strings.Contains(cfg, "-recovery-") {
+				t.Fatalf("grub.cfg after setting:\n%s", cfg)
+			}
+			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+				t.Fatalf("plan after setting:\n%s", out)
+			}
+
+			w.writeAs("main.circuit.hcl", kernelArgsGrubVars{h.port, h.keyFile, h.knownHosts, false})
+			w.mustConn3x("apply", "-auto-approve", "-no-color")
+			if got := h.exec("", "cat", "/etc/default/grub"); !strings.Contains(got, `GRUB_CMDLINE_LINUX="console=tty0"`) {
+				t.Errorf("/etc/default/grub after removing:\n%s", got)
+			}
+			cfg = h.exec("", "cat", "/boot/grub/grub.cfg")
+			if !strings.Contains(cfg, "ro console=tty0 splash") || (image == "ubuntu2404") != strings.Contains(cfg, "single nomodeset") {
+				t.Errorf("grub.cfg after removing:\n%s", cfg)
+			}
+		})
+	}
+}

@@ -155,6 +155,15 @@ func (f *fakeHost) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 		}
 		v, _ := f.sourced(true)
 		f.grubCfg = []string{"\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro " + v[0] + " " + v[1], "\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro single " + v[0], "\tlinux\t/boot/memtest86+x64.efi"}
+		if f.id == "ubuntu" {
+			// Ubuntu 24.04's 10_linux, as update-grub wrote it there.
+			f.grubCfg = []string{
+				"menuentry 'Ubuntu' --class ubuntu $menuentry_id_option 'gnulinux-simple-2b' {",
+				"\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro " + v[0] + " " + v[1] + " $vt_handoff",
+				"\tmenuentry 'Ubuntu, with Linux 6.12 (recovery mode)' --class ubuntu $menuentry_id_option 'gnulinux-6.12-recovery-2b' {",
+				"\t\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro single nomodeset dis_ucode_ldr " + v[0],
+			}
+		}
 		if f.cfgExtra != "" {
 			f.grubCfg = append(f.grubCfg, f.cfgExtra)
 		}
@@ -914,7 +923,7 @@ func TestDebianReadThroughTheShell(t *testing.T) {
 		"/etc/default/grub":                   "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\nGRUB_CMDLINE_LINUX=\"console=tty0\"\n",
 		"/etc/default/grub.d/50-cloudimg.cfg": "GRUB_CMDLINE_LINUX_DEFAULT=\"$GRUB_CMDLINE_LINUX_DEFAULT console=ttyS0\"\n",
 		"/etc/default/grub.d/README":          "GRUB_CMDLINE_LINUX=ignored\n",
-		"/boot/grub/grub.cfg":                 "menuentry 'Debian' {\n\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro console=tty0 quiet console=ttyS0\n\tinitrd\t/boot/initrd.img\n}\nmenuentry 'Memory test' {\n\tlinux\t/boot/memtest86+x64.efi\n}\n",
+		"/boot/grub/grub.cfg":                 "menuentry 'Debian' {\n\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro console=tty0 quiet console=ttyS0\n\tinitrd\t/boot/initrd.img\n}\nmenuentry 'Debian (recovery mode)' $menuentry_id_option 'gnulinux-6.12-recovery-2b' {\n\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro single console=tty0\n}\nmenuentry 'Memory test' {\n\tlinux\t/boot/memtest86+x64.efi\n}\n",
 		"/boot/vmlinuz-6.12":                  "",
 	})
 	res, _ := runReadScript(t, root, "0")
@@ -929,6 +938,7 @@ func TestDebianReadThroughTheShell(t *testing.T) {
 		{Where: whereLinux, Tokens: []string{"console=tty0"}},
 		{Where: whereDefault, Tokens: []string{"quiet", "console=ttyS0"}, Absent: true},
 		{Where: "the linux line on line 2 of /boot/grub/grub.cfg", Tokens: strings.Fields("root=UUID=2b ro console=tty0 quiet console=ttyS0")},
+		{Where: "the linux line on line 6 of /boot/grub/grub.cfg", Tokens: strings.Fields("root=UUID=2b ro single console=tty0"), Recovery: true},
 	}
 	if !h.DropIn || !h.DefaultSet || h.DefaultLink || fmt.Sprint(h.Configured) != fmt.Sprint(want) {
 		t.Errorf("read %+v\nfrom %s", h, res.Stdout)
@@ -1314,5 +1324,88 @@ func TestDebianKernelImagesThroughTheShell(t *testing.T) {
 	h, _ = parse(string(res.Stdout))
 	if l := h.Configured[len(h.Configured)-1]; !l.Missing || !strings.Contains(l.Where, "only an unversioned vmlinuz") {
 		t.Errorf("unversioned: %+v", h.Configured)
+	}
+}
+
+func ubuntuHost(linux string) *fakeHost {
+	h := debianHost()
+	h.id = "ubuntu"
+	h.grub = ptr("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash\"\nGRUB_CMDLINE_LINUX=\"" + linux + "\"\n")
+	h.grubCfg = nil
+	return h
+}
+
+// Ubuntu's recovery entries add nomodeset after GRUB_CMDLINE_LINUX_RECOVERY,
+// so a removed name may stay there; the owned ones still have to be on
+// them, since 10_linux copies GRUB_CMDLINE_LINUX in.
+func TestUbuntuRecoveryEntries(t *testing.T) {
+	h := ubuntuHost("nomodeset console=tty0")
+	if _, err := Apply(ctx, h, Spec{Remove: []string{"nomodeset"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(*h.grub, `GRUB_CMDLINE_LINUX="console=tty0"`) || !strings.Contains(h.grubCfg[3], "single nomodeset") {
+		t.Errorf("file %q, cfg %q", *h.grub, h.grubCfg)
+	}
+
+	// on_remove = "delete" of a step that owned nomodeset removes it the
+	// same way.
+	h = ubuntuHost("console=tty0")
+	if _, err := Apply(ctx, h, Spec{Args: map[string]string{"nomodeset": ""}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(ctx, h, Spec{Remove: []string{"nomodeset"}}); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if got, _ := Read(ctx, h); !got.InSync(Spec{Remove: []string{"nomodeset"}}) {
+		t.Errorf("not in sync after delete: %+v", got.Configured)
+	}
+
+	// A recovery line without an owned argument isn't in sync, and a
+	// normal line holding a removed one isn't either.
+	h = ubuntuHost("quiet")
+	h.grubCfg = []string{
+		"menuentry 'Ubuntu' $menuentry_id_option 'gnulinux-simple-2b' {",
+		"\tlinux\t/boot/vmlinuz-6.12 ro quiet",
+		"\tmenuentry 'Ubuntu (recovery mode)' $menuentry_id_option 'gnulinux-6.12-recovery-2b' {",
+		"\t\tlinux\t/boot/vmlinuz-6.12 ro single nomodeset",
+	}
+	if got, _ := Read(ctx, h); got.InSync(Spec{Args: map[string]string{"quiet": ""}}) {
+		t.Error("a recovery line without quiet is in sync")
+	}
+	h.grubCfg[1] = "\tlinux\t/boot/vmlinuz-6.12 ro quiet nomodeset"
+	h.grubCfg[3] = "\t\tlinux\t/boot/vmlinuz-6.12 ro single nomodeset quiet"
+	if got, _ := Read(ctx, h); got.InSync(Spec{Remove: []string{"nomodeset"}}) {
+		t.Error("a normal line with nomodeset is in sync")
+	}
+	// The recovery mark is the menuentry id, not the title or the text.
+	h.grubCfg[1] = "\tlinux\t/boot/vmlinuz-6.12 ro quiet"
+	h.grubCfg[2] = "\tmenuentry 'Ubuntu (recovery mode)' $menuentry_id_option 'gnulinux-6.12-advanced-2b' {"
+	if got, _ := Read(ctx, h); got.InSync(Spec{Remove: []string{"nomodeset"}}) {
+		t.Error("an advanced entry with nomodeset is in sync")
+	}
+}
+
+// The kernel hands everything after a bare -- to init.
+func TestDoubleDashRefused(t *testing.T) {
+	d := debianHost()
+	d.grub = ptr("GRUB_CMDLINE_LINUX=\"quiet -- single\"\n")
+	r := rockyHost()
+	r.entries = []string{"root=UUID=1 ro quiet -- single"}
+	// Everything else in sync, so only the -- keeps it out.
+	r.kernelLine = ptr("root=UUID=1 ro quiet -- single")
+	r.grub = ptr("GRUB_CMDLINE_LINUX=\"\"\n")
+	for _, h := range []*fakeHost{d, r} {
+		was := *h.grub
+		got, err := Read(ctx, h)
+		if err != nil || got.InSync(Spec{Args: map[string]string{"quiet": ""}}) {
+			t.Errorf("%s: in sync: %v", h.id, err)
+		}
+		_, err = Apply(ctx, h, Spec{Args: map[string]string{"iommu": "pt"}})
+		if err == nil || !strings.Contains(err.Error(), "holds a bare --") {
+			t.Errorf("%s: got %v", h.id, err)
+		}
+		if *h.grub != was || ranGrubby(h) || len(h.cmds) != 2 {
+			t.Errorf("%s: ran %q", h.id, h.cmds)
+		}
 	}
 }
