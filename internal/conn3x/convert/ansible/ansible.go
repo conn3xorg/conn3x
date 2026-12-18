@@ -2515,7 +2515,7 @@ const secretLeftOut = "(secret left out; see the playbook)"
 // slash: a key of key=value, or a command line's flag, /password as
 // Windows writes one. It starts with an ASCII letter, so ñ--password is
 // --password, and goes on in any language's.
-var argName = regexp.MustCompile(`(?:-{1,2}|/)?[A-Za-z][\p{L}\p{N}_]*(?:-[\p{L}\p{N}_]+)*`)
+var argName = regexp.MustCompile(`(?:-{1,2}|/)?[A-Za-z][\w-]*(?:[\p{L}\p{N}_]+\w*)*`)
 
 // argValue is the value after a name: up to a space outside quotes, an
 // escape, a $(...) or a backquoted command, a backslash escaping a double

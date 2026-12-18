@@ -458,3 +458,21 @@ func TestPrivateKeyPipeStaysSecret(t *testing.T) {
 		t.Errorf("a\u00f1--password: %q", got)
 	}
 }
+
+// Names as main read them: a trailing dash belongs to the name, and a
+// non-ASCII letter never carries a name across a dash.
+func TestArgNameEdges(t *testing.T) {
+	for _, in := range []string{
+		"password-=SEKRETv1", "password--=SEKRETv1", "token-=SEKRETv1", "api-key-=SEKRETv1", "key-=SEKRETv1",
+		"--password- SEKRETv1", "--password-- SEKRETv1", "--token- SEKRETv1", "--key- SEKRETv1", "-password-file- SEKRETv1",
+		"x a\u00f1-password SEKRETv1", "x a\u00f1--password SEKRETv1", "--password_\u00f1=SEKRETv1",
+		"--contrase\u00f1a_password SEKRETv1", "--password-stdin --token SEKRETv1",
+	} {
+		if got := hideSecretArgs(in); strings.Contains(got, "SEKRET") {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+	if got := hideSecretArgs("--org ACME --password-stdin"); !strings.Contains(got, "ACME") {
+		t.Errorf("--org hidden: %q", got)
+	}
+}
