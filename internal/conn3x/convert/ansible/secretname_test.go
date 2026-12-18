@@ -399,6 +399,10 @@ func TestReviewEchoFlagWithoutValue(t *testing.T) {
 // hideSecretArgs takes linear time: 64 KB of names, each with a value that
 // runs to the end, is read well under a second.
 func TestHideSecretArgsLinear(t *testing.T) {
+	if raceOn {
+		// Timing means little under -race, and the runs cost minutes there.
+		t.Skip("a timing test, skipped under -race")
+	}
 	for _, unit := range []string{"a=", "a=\"", "ñ=", "a=\\\n", "a=\\ ", "-a \\ ", "-a ", "-a $(x ", "a=$(x ", "-a `x ", "/a:", "--a\n", "-a -- ",
 		"password=", "password=\"", "--password ", "--password -- ", "--pass\n", "/password:"} {
 		// A ratio, not a fixed limit, so a slow runner can't fail it (#2218):
