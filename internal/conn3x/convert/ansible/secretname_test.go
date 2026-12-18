@@ -418,7 +418,7 @@ func TestHostModulesPublicKeyModules(t *testing.T) {
 		"community.general.pacman_key: {id: ABC, url: 'https://example.com/k'}",
 		"community.general.java_cert: {cert_path: /x, keystore_path: /y}",
 		"community.general.github_deploy_key: {owner: o, repo: r, name: n, key: 'ssh-ed25519 AAAA'}",
-		"community.crypto.openssh_cert: {type: host, path: /x}",
+		"community.crypto.openssl_publickey: {path: /x.pub}",
 	} {
 		res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      "+task+"\n")
 		if len(res.Review) != 0 {

@@ -95,3 +95,49 @@ func TestConvertX509SelfSigned(t *testing.T) {
 		}
 	}
 }
+
+func TestConvertSSHCert(t *testing.T) {
+	for task, wants := range map[string][]string{
+		"community.crypto.openssh_cert: {type: host, signing_key: /etc/ssh/ca, public_key: /etc/ssh/ssh_host_ed25519_key.pub, path: /etc/ssh/ssh_host_ed25519_key-cert.pub, valid_from: always, valid_to: forever}": {
+			"ssh_certificate {", `type             = "host"`, `signing_key_path = "/etc/ssh/ca"`, `public_key_path  = "/etc/ssh/ssh_host_ed25519_key.pub"`, `path             = "/etc/ssh/ssh_host_ed25519_key-cert.pub"`},
+		"openssh_cert: {type: user, signing_key: /ca, public_key: /k.pub, path: /k-cert.pub, valid_from: -5m, valid_to: +52w, valid_at: +4w, principals: [alice, root], serial_number: 7, identifier: alice, options: [no-pty, 'force-command=/bin/true']}": {
+			`valid_from       = "-5m"`, `valid_to         = "+52w"`, `renew_before     = "4w"`, `principals       = ["alice", "root"]`, "serial           = 7", `identifier       = "alice"`, `options          = ["no-pty", "force-command=/bin/true"]`},
+		"openssh_cert: {type: host, signing_key: /ca, public_key: /k.pub, path: /c, valid_from: '2026-01-01', valid_to: '2027-01-01T12:30:00', mode: '0640', owner: root, regenerate: full_idempotence, ignore_timestamps: true}": {
+			`valid_from       = "20260101"`, `valid_to         = "20270101123000"`, `mode             = "0640"`, `owner            = "root"`},
+	} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
+		if res.Converted != 1 || len(res.Review) != 0 {
+			t.Errorf("%s: converted %d, review %+v", task, res.Converted, res.Review)
+			continue
+		}
+		for _, want := range wants {
+			if !strings.Contains(string(res.HCL), want) {
+				t.Errorf("%s: output lacks %q:\n%s", task, want, res.HCL)
+			}
+		}
+	}
+	const base = "community.crypto.openssh_cert: {signing_key: /ca, public_key: /k.pub, path: /c, "
+	const host = "type: host, valid_from: always, valid_to: forever, "
+	for extra, reason := range map[string]string{
+		host + "state: absent":                              `state "absent"`,
+		host + "regenerate: always":                         "regenerate: always",
+		host + "force: true":                                "sets force",
+		host + "use_agent: true":                            "in an agent",
+		host + "pkcs11_provider: libpkcs11.so":              "PKCS#11",
+		host + "signature_algorithm: ssh-rsa":               "signature_algorithm ssh-rsa",
+		host + "valid_at: '2027-01-01'":                     "valid_at 2027-01-01",
+		host + "serial_number: abc":                         "isn't a whole number",
+		host + "options: [no-pty]":                          "options are for user certificates",
+		host + "some_future_option: 1":                      "some_future_option",
+		"type: ca, valid_from: always, valid_to: forever":   "sets type ca",
+		"type: host, valid_from: yesterday, valid_to: +52w": "valid_from yesterday",
+		"type: host, valid_from: always, valid_to: -1d":     "valid_to -1d",
+		"type: user, valid_from: always, valid_to: +4w, valid_at: +2w, options: [bogus]": `option "bogus"`,
+	} {
+		task := base + extra + "}"
+		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, reason) {
+			t.Errorf("%s: converted %d, review %+v, want %q", extra, res.Converted, res.Review, reason)
+		}
+	}
+}

@@ -100,6 +100,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_repository":           {repositorySchema, validateRepository, planRepository, readRepository, applyRepository, upgradeWith(repositorySchema)},
 	"conn3x_tls_private_key":      {tlsKeySchema, validateWith("path", func(v cty.Value) error { return tlsKeyFrom(v).Validate() }), planTLSKey, readTLSKey, applyTLSKey, upgradeWith(tlsKeySchema)},
 	"conn3x_tls_dh_params":        {tlsDHParamsSchema, validateWith("path", func(v cty.Value) error { return tlsDHParamsFrom(v).Validate() }), planTLSDHParams, readTLSDHParams, applyTLSDHParams, upgradeWith(tlsDHParamsSchema)},
+	"conn3x_ssh_certificate":      {sshCertificateSchema, validateWith("signing_key_path", validSSHCertificate), planSSHCertificate, readSSHCertificate, applySSHCertificate, upgradeWith(sshCertificateSchema)},
 	"conn3x_ssh_keypair":          {sshKeypairSchema, validateWith("path", func(v cty.Value) error { return sshKeypairFrom(v).Validate() }), planSSHKeypair, readSSHKeypair, applySSHKeypair, upgradeWith(sshKeypairSchema)},
 	"conn3x_tls_csr":              {tlsCSRSchema, validateWith("common_name", func(v cty.Value) error { return tlsCSRFrom(v).Validate() }), planTLSCSR, readTLSCSR, applyTLSCSR, upgradeWith(tlsCSRSchema)},
 	"conn3x_tls_self_signed_cert": {tlsCertSchema, validateWith("common_name", func(v cty.Value) error { return tlsCertFrom(v).Validate() }), planTLSCert, readTLSCert, applyTLSCert, upgradeWith(tlsCertSchema)},

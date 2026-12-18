@@ -1,0 +1,52 @@
+circuit "certs" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  step "host_cert" {
+    ssh_certificate {
+      type             = "host"
+      signing_key_path = "/etc/ssh/host_ca"
+      public_key_path  = "/etc/ssh/ssh_host_ed25519_key.pub"
+      principals       = ["127.0.0.1"]
+      identifier       = "box"
+      serial           = {{.Serial}}
+      valid_from       = "-5m"
+      valid_to         = "+52w"
+      renew_before     = "4w"
+    }
+  }
+
+  step "use_cert" {
+    line {
+      path   = "/etc/ssh/sshd_config"
+      regexp = "^HostCertificate "
+      line   = "HostCertificate /etc/ssh/ssh_host_ed25519_key-cert.pub"
+    }
+  }
+
+  step "deploy_key" {
+    ssh_keypair {
+      path = "/root/.ssh/id_deploy"
+    }
+  }
+
+  step "deploy_cert" {
+    ssh_certificate {
+      type             = "user"
+      signing_key_path = "/etc/ssh/host_ca"
+      public_key       = conn3x_ssh_keypair.certs__deploy_key[each.key].public_key
+      path             = "/var/lib/ssh-ca/deploy-cert.pub"
+      principals       = ["deploy"]
+      identifier       = "deploy@box"
+      options          = ["clear", "permit-pty", "source-address=10.0.0.0/8"]
+      mode             = "0600"
+      on_remove        = "delete"
+    }
+  }
+}

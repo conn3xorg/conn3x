@@ -45,6 +45,7 @@ var brHostSteps = map[string]map[string]cty.Value{
 	"conn3x_selinux_fcontext":    {"setype": cty.StringVal("httpd_sys_content_t"), "target": cty.StringVal("/srv/www(/.*)?")},
 	"conn3x_selinux_mode":        {"mode": cty.StringVal("enforcing")},
 	"conn3x_ssh_keypair":         {"path": cty.StringVal("/root/.ssh/id_ed25519")},
+	"conn3x_ssh_certificate":     {"type": cty.StringVal("host"), "signing_key_path": cty.StringVal("/etc/ssh/ca"), "public_key_path": cty.StringVal("/etc/ssh/ssh_host_ed25519_key.pub")},
 	"conn3x_sudoers":             {"commands": cty.ListVal([]cty.Value{cty.StringVal("/usr/bin/systemctl restart app")}), "name": cty.StringVal("deploy"), "user": cty.StringVal("deploy")},
 	"conn3x_timezone":            {"name": cty.StringVal("UTC")},
 	"conn3x_tls_private_key":     {"path": cty.StringVal("/etc/ssl/private/a.key")},

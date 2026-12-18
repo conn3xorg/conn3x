@@ -1106,6 +1106,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"openssl_privatekey":      privateKeyModule,
 	"openssl_dhparam":         dhParamsModule,
 	"openssh_keypair":         sshKeypairModule,
+	"openssh_cert":            sshCertModule,
 	"openssl_csr":             csrModule,
 	"x509_certificate":        x509Module,
 	"postgresql_db":           pgDatabaseModule,

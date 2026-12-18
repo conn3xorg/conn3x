@@ -5,11 +5,14 @@ package ansible
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/opentofu/opentofu/internal/conn3x/modules/sshkey"
 )
 
 // privateKeyModule converts community.crypto.openssl_privatekey. Ansible's
@@ -220,4 +223,100 @@ func x509Module(in *input) ([]step, string) {
 	}
 	in.ignore("csr_path", "provider", "selfsigned_digest", "selfsigned_version", "selfsigned_create_subject_key_identifier", "return_content", "backup", "select_crypto_backend", "force", "ignore_timestamps")
 	return one("tls_self_signed_cert", in.owners(attrs))
+}
+
+var (
+	ansibleDate     = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[T ]([0-9]{2}):([0-9]{2}):([0-9]{2}))?$`)
+	ansibleTimespec = regexp.MustCompile(`^[+-]([0-9]+[wdhms]?)+$`)
+)
+
+// sshCertTime turns one of openssh_cert's times into the form an
+// ssh_certificate step takes: a date as YYYYMMDD or YYYYMMDDHHMMSS, both
+// UTC in each; a timespec and always or forever as they are.
+func sshCertTime(v, word string) (string, bool) {
+	if m := ansibleDate.FindStringSubmatch(v); m != nil {
+		return strings.Join(m[1:], ""), true
+	}
+	return v, v == word || ansibleTimespec.MatchString(v)
+}
+
+// sshCertModule converts community.crypto.openssh_cert. Both sign on the
+// host with ssh-keygen; Ansible's default regenerate, partial_idempotence,
+// compares less than the step does, and full_idempotence the same. A
+// valid_at of +timespec with a valid_to relative to signing is the step's
+// renew_before: Ansible signs again when the certificate wouldn't be valid
+// then. Signing through an agent or a PKCS#11 token, or a signature
+// algorithm other than ssh-keygen's default, goes to review.
+func sshCertModule(in *input) ([]step, string) {
+	in.state("present", "present")
+	if r := in.str("regenerate"); r != "" && r != "partial_idempotence" && r != "full_idempotence" {
+		return nil, "sets regenerate: " + r + ", and an ssh_certificate step signs again when a setting, the key or the CA changes, and keeps the certificate otherwise"
+	}
+	if in.bool("force", false) {
+		return nil, "sets force, so Ansible signs a new certificate on every run; an ssh_certificate step signs again only when something changed or it's due"
+	}
+	if in.bool("use_agent", false) || in.has("pkcs11_provider") {
+		return nil, "signs with a CA key in an agent or on a PKCS#11 token, and an ssh_certificate step signs with a key file on the host"
+	}
+	if a := in.str("signature_algorithm"); a != "" && a != "rsa-sha2-512" {
+		return nil, "sets signature_algorithm " + a + "; an ssh_certificate step signs with ssh-keygen's default, rsa-sha2-512 for an RSA CA key"
+	}
+	typ := in.str("type")
+	if typ != "host" && typ != "user" {
+		return nil, "sets type " + cmp.Or(typ, "(none)") + "; an ssh_certificate step signs host and user certificates"
+	}
+	attrs := []attr{s("type", typ), s("signing_key_path", in.str("signing_key")), s("public_key_path", in.str("public_key")), s("path", in.str("path"))}
+	from, ok := sshCertTime(in.str("valid_from"), "always")
+	if !ok {
+		return nil, "sets valid_from " + from + ", which isn't always, a timespec such as -5m, or a date such as 2026-01-01"
+	}
+	to, ok := sshCertTime(in.str("valid_to"), "forever")
+	if !ok || strings.HasPrefix(to, "-") {
+		return nil, "sets valid_to " + to + ", which isn't forever, a timespec such as +52w, or a date such as 2027-01-01"
+	}
+	if from != "" && from != "always" {
+		attrs = append(attrs, s("valid_from", from))
+	}
+	if to != "" && to != "forever" {
+		attrs = append(attrs, s("valid_to", to))
+	}
+	if at := in.str("valid_at"); at != "" {
+		if !strings.HasPrefix(at, "+") || !ansibleTimespec.MatchString(at) || !strings.HasPrefix(to, "+") {
+			return nil, "sets valid_at " + at + "; an ssh_certificate step takes it as renew_before only as +timespec, with a valid_to such as +52w"
+		}
+		attrs = append(attrs, s("renew_before", at[1:]))
+	}
+	if p := in.list("principals"); len(p) > 0 {
+		vals := make([]cty.Value, len(p))
+		for i, v := range p {
+			vals[i] = cty.StringVal(v)
+		}
+		attrs = append(attrs, attr{key: "principals", val: cty.ListVal(vals)})
+	}
+	if v := in.str("serial_number"); v != "" {
+		n, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return nil, "sets serial_number " + v + ", which isn't a whole number"
+		}
+		attrs = append(attrs, attr{key: "serial", val: cty.NumberUIntVal(n)})
+	}
+	attrs = in.optional(attrs, "identifier", "identifier")
+	if o := in.list("options"); len(o) > 0 {
+		if !strings.Contains(strings.Join(o, ""), "\x00") {
+			if err := sshkey.ValidateOptions(typ, o); err != nil {
+				return nil, "sets options the step would refuse: " + err.Error()
+			}
+		}
+		vals := make([]cty.Value, len(o))
+		for i, v := range o {
+			vals[i] = cty.StringVal(v)
+		}
+		attrs = append(attrs, attr{key: "options", val: cty.ListVal(vals)})
+	}
+	if m, ok := in.mode("mode"); ok {
+		attrs = append(attrs, m)
+	}
+	// ignore_timestamps: the step never compares a time relative to signing.
+	in.ignore("ignore_timestamps")
+	return one("ssh_certificate", in.owners(attrs))
 }
