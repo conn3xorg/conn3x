@@ -84,6 +84,15 @@ func TestLUKSDeviceOnALoopDevice(t *testing.T) {
 	}
 	clean("opening")
 
+	// Options on the line are the host's: an edited line is rewritten by
+	// UUID with them kept, and luks added back.
+	sh("sed -i 's|^c3luks .*|c3luks " + dev + " none nofail,discard|' /etc/crypttab")
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := sh("grep -v '^#' /etc/crypttab"); got != "c3luks UUID="+uuid+" none luks,nofail,discard" {
+		t.Errorf("crypttab after the rewrite: %q", got)
+	}
+	clean("rewriting crypttab")
+
 	// Unmount, then close; the header stays.
 	write(luksVars{State: "opened", LUKS: true})
 	w.mustConn3x("apply", "-auto-approve", "-no-color")

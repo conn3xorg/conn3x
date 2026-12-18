@@ -34,10 +34,10 @@ func (l *luksHost) ssh(t *testing.T) map[string]cty.Value {
 		l.scripts = append(l.scripts, cmd)
 		l.ins = append(l.ins, string(stdin))
 		switch {
-		case strings.Contains(cmd, `echo "real=`):
+		case strings.Contains(cmd, `put real "$real"`):
 			out := "real=/dev/vdb\nblock=1\n"
 			if l.luks {
-				out += "luks=1\nuuid=u-1\nslots=1\n"
+				out += "luks=1\nuuid=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0\nslots=1\n"
 			}
 			if l.open {
 				out += "open=1\nbacking=/dev/vdb\n"

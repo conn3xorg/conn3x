@@ -5,6 +5,8 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,7 +15,10 @@ import (
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
 
-const secret = "correct horse $(battery) 'staple'"
+const (
+	secret   = "correct horse $(battery) 'staple'"
+	testUUID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+)
 
 // fakeLUKS answers the scripts this file runs as a host with one disk,
 // /dev/vdb, would.
@@ -31,6 +36,9 @@ type fakeLUKS struct {
 	ran           []string
 	stdin         [][]byte
 	echoesSecrets bool // stderr repeats what came on stdin, to check scrubbing
+	holders       []string
+	tested        bool // a key was checked with --test-passphrase
+	race          int  // crypttab writes another writer beats
 }
 
 func (h *fakeLUKS) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result, error) {
@@ -49,15 +57,21 @@ func (h *fakeLUKS) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 	}
 	var out strings.Builder
 	switch {
-	case strings.Contains(cmd, `echo "real=`):
+	case strings.Contains(cmd, `put real "$real"`):
 		out.WriteString("real=/dev/vdb\nblock=1\n")
 		if h.luks {
-			fmt.Fprintf(&out, "luks=1\nuuid=1111-2222\nslots=%d\n", h.slots)
+			fmt.Fprintf(&out, "luks=1\nuuid=%s\nslots=%d\n", testUUID, h.slots)
 		}
 		for _, s := range h.sigs {
 			out.WriteString("sig=" + s + "\n")
 		}
+		for _, x := range h.holders {
+			out.WriteString("holder=" + x + "\n")
+		}
 		if h.open {
+			if h.backing == "/dev/vdb" {
+				out.WriteString("holder=data\n")
+			}
 			out.WriteString("open=1\nbacking=" + h.backing + "\n")
 		}
 		if h.ctLink {
@@ -76,6 +90,11 @@ func (h *fakeLUKS) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 			return fail(1, h.refuse)
 		}
 		h.luks, h.slots, h.key, h.sigs = true, 1, key, nil
+	case strings.Contains(cmd, "--test-passphrase"):
+		h.tested = true
+		if key != h.key {
+			return fail(2, "No key available with this passphrase.")
+		}
 	case strings.Contains(cmd, "cryptsetup open"):
 		if key != h.key {
 			return fail(2, "No key available with this passphrase.")
@@ -83,7 +102,20 @@ func (h *fakeLUKS) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 		h.open, h.backing = true, "/dev/vdb"
 	case strings.Contains(cmd, "cryptsetup close"):
 		h.open = false
-	case strings.Contains(cmd, "/.conn3x.XXXXXX"):
+	case strings.Contains(cmd, CrypttabLock):
+		if h.race > 0 {
+			h.race--
+			h.ct += "late /dev/vdz none\n"
+			return ssh.Result{ExitCode: 1, Stdout: []byte(crypttabChanged + "\n")}, nil
+		}
+		have := "absent"
+		if h.ctExists {
+			sum := sha256.Sum256([]byte(h.ct))
+			have = hex.EncodeToString(sum[:])
+		}
+		if !strings.Contains(cmd, "want="+have+"\n") {
+			return ssh.Result{ExitCode: 1, Stdout: []byte(crypttabChanged + "\n")}, nil
+		}
 		h.ct, h.ctExists = string(stdin), true
 	}
 	return ssh.Result{Stdout: []byte(out.String())}, nil
@@ -112,7 +144,7 @@ func (h *fakeLUKS) noSecretInArgv(t *testing.T) {
 			t.Errorf("a command line holds the passphrase:\n%s", c)
 		}
 		if s := h.stdin[i]; s != nil && (string(s) != secret || !strings.Contains(c, "luksFormat") && !strings.Contains(c, "cryptsetup open")) {
-			if !strings.Contains(c, "/.conn3x.XXXXXX") || strings.Contains(string(s), secret) {
+			if !strings.Contains(c, CrypttabLock) || strings.Contains(string(s), secret) {
 				t.Errorf("stdin %q went to:\n%s", s, c)
 			}
 		}
@@ -220,7 +252,7 @@ func TestLUKSFormatChecksRunInTheSameScript(t *testing.T) {
 				t.Errorf("force %v: the format script lacks %q:\n%s", force, want, format)
 			}
 		}
-		if got := strings.Contains(format, `[ -z "$sigs" ]`) && strings.Contains(format, "no key slot, as a format"); got == force {
+		if got := strings.Contains(format, `[ -z "$found" ]`) && strings.Contains(format, "no key slot, as a format"); got == force {
 			t.Errorf("force %v: refusal of a used device present = %v:\n%s", force, got, format)
 		}
 	}
@@ -302,25 +334,75 @@ func TestLUKSClosesWhenClosed(t *testing.T) {
 	}
 }
 
-func TestLUKSCrypttabLineKeepsTheRest(t *testing.T) {
-	yes := true
-	h := &fakeLUKS{ctExists: true, ct: "# comment\nswap /dev/vda3 /dev/urandom swap\ndata /dev/old none\n\tdata /dev/older none"}
+func crypttabOn() *bool { b := true; return &b }
+
+func TestLUKSCrypttabKeepsOptionsAndOtherLines(t *testing.T) {
+	h := &fakeLUKS{ctExists: true, ct: "# comment\nswap /dev/vda3 /dev/urandom swap\ndata /dev/vdb none nofail,_netdev x-extra\n\tdata UUID=" + testUUID + " none luks"}
 	l := luksData()
-	l.KeyFile, l.Passphrase, l.Crypttab = "/root/k", "", &yes
+	l.KeyFile, l.Passphrase, l.Crypttab = "/root/k", "", crypttabOn()
+	h.key = "file:/root/k"
 	if err := ApplyLUKS(ctx, h, l); err != nil {
 		t.Fatal(err)
 	}
-	if want := "# comment\nswap /dev/vda3 /dev/urandom swap\ndata UUID=1111-2222 /root/k luks\n"; h.ct != want {
+	if want := "# comment\nswap /dev/vda3 /dev/urandom swap\ndata UUID=" + testUUID + " /root/k luks,nofail,_netdev x-extra\n"; h.ct != want {
 		t.Errorf("crypttab:\n%q\nwant\n%q", h.ct, want)
 	}
-	if !h.ranAny("[ ! -L /etc/crypttab ]") {
-		t.Errorf("the write doesn't check for a link: %q", h.ran)
+	if !h.tested {
+		t.Error("the key file wasn't checked against the header before crypttab named it")
 	}
-	// Removing the step takes the line out and closes the device.
+	// The host's own options stay in sync, as long as luks is there.
+	a, err := ReadLUKS(ctx, h, l)
+	if err != nil || !l.InSync(a) {
+		t.Errorf("after the write: %v, %+v", err, a)
+	}
+}
+
+func TestLUKSCrypttabWriteTakesTheLockAndRetries(t *testing.T) {
+	h := &fakeLUKS{ctExists: true, ct: "swap /dev/vda3 /dev/urandom swap\n", race: 2}
+	l := luksData()
+	l.Crypttab = crypttabOn()
+	if err := ApplyLUKS(ctx, h, l); err != nil {
+		t.Fatal(err)
+	}
+	// The two lines the racing writer added survive.
+	if want := "swap /dev/vda3 /dev/urandom swap\nlate /dev/vdz none\nlate /dev/vdz none\ndata UUID=" + testUUID + " none luks\n"; h.ct != want {
+		t.Errorf("crypttab:\n%q\nwant\n%q", h.ct, want)
+	}
+	n := 0
+	for _, c := range h.ran {
+		if strings.Contains(c, "flock -w 120 9") && strings.Contains(c, "exec 9>"+CrypttabLock) && strings.Contains(c, "sha256sum") {
+			n++
+			for _, w := range []string{`[ ! -L "$ct" ]`, `chown -- "$owner"`, `chmod -- "$mode"`, "mv -fT", `stat -c %a`} {
+				if !strings.Contains(c, w) {
+					t.Errorf("the write lacks %q:\n%s", w, c)
+				}
+			}
+		}
+	}
+	if n != 3 {
+		t.Errorf("%d locked writes, want 3", n)
+	}
+}
+
+func TestLUKSCrypttabRefusesALineForNameOnAnotherDevice(t *testing.T) {
+	h := &fakeLUKS{luks: true, slots: 1, key: secret, open: true, backing: "/dev/vdb", ctExists: true, ct: "data /dev/vdc none luks\n"}
+	l := luksData()
+	l.Crypttab = crypttabOn()
+	err := ApplyLUKS(ctx, h, l)
+	if err == nil || !strings.Contains(err.Error(), "already has a line for data on /dev/vdc") || h.ct != "data /dev/vdc none luks\n" {
+		t.Errorf("err %v, crypttab %q", err, h.ct)
+	}
+}
+
+func TestLUKSRemovalDropsOnlyItsOwnLines(t *testing.T) {
+	h := &fakeLUKS{luks: true, slots: 1, key: secret, open: true, backing: "/dev/vdb", ctExists: true,
+		ct: "data UUID=" + strings.ToUpper(testUUID) + " none luks\ndata /dev/vdc none luks\nother /dev/vdb none\ndata /dev/disk/by-uuid/" + testUUID + " none\n"}
+	l := luksData()
+	l.Crypttab = crypttabOn()
 	if err := RemoveLUKS(ctx, h, l); err != nil {
 		t.Fatal(err)
 	}
-	if want := "# comment\nswap /dev/vda3 /dev/urandom swap\n"; h.ct != want || h.open || !h.luks {
+	if want := "data /dev/vdc none luks\nother /dev/vdb none\n"; h.ct != want || h.open || !h.luks {
 		t.Errorf("after removal: crypttab %q, open %v, luks %v", h.ct, h.open, h.luks)
 	}
 	if h.ranAny("luksErase") {
@@ -329,26 +411,34 @@ func TestLUKSCrypttabLineKeepsTheRest(t *testing.T) {
 }
 
 func TestLUKSPassphraseCrypttabSaysNone(t *testing.T) {
-	yes := true
 	h := &fakeLUKS{}
 	l := luksData()
-	l.Crypttab = &yes
+	l.Crypttab = crypttabOn()
 	if err := ApplyLUKS(ctx, h, l); err != nil {
 		t.Fatal(err)
 	}
-	if h.ct != "data UUID=1111-2222 none luks\n" || strings.Contains(h.ct, "battery") {
-		t.Errorf("crypttab %q", h.ct)
+	if h.ct != "data UUID="+testUUID+" none luks\n" || strings.Contains(h.ct, "battery") || h.tested {
+		t.Errorf("crypttab %q, tested %v", h.ct, h.tested)
 	}
 	h.noSecretInArgv(t)
 }
 
-func TestLUKSCrypttabLinkIsRefused(t *testing.T) {
-	yes := true
-	h := &fakeLUKS{luks: true, slots: 1, key: secret, ctLink: true, ctExists: true}
+func TestLUKSWrongKeyFileIsNeverWrittenToCrypttab(t *testing.T) {
+	h := &fakeLUKS{luks: true, slots: 1, key: "other"}
 	l := luksData()
-	l.Crypttab = &yes
+	l.State, l.KeyFile, l.Passphrase, l.Crypttab = LUKSPresent, "/root/k", "", crypttabOn()
 	err := ApplyLUKS(ctx, h, l)
-	if err == nil || !strings.Contains(err.Error(), "symbolic link") || h.ranAny("/.conn3x.XXXXXX") {
+	if err == nil || !strings.Contains(err.Error(), "the key doesn't open it") || h.ctExists {
+		t.Errorf("err %v, crypttab %q", err, h.ct)
+	}
+}
+
+func TestLUKSCrypttabLinkIsRefused(t *testing.T) {
+	h := &fakeLUKS{luks: true, slots: 1, key: secret, open: true, backing: "/dev/vdb", ctLink: true, ctExists: true}
+	l := luksData()
+	l.Crypttab = crypttabOn()
+	err := ApplyLUKS(ctx, h, l)
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") || h.ranAny(CrypttabLock) {
 		t.Errorf("err %v, ran %q", err, h.ran)
 	}
 }
@@ -363,17 +453,96 @@ func TestLUKSRemovalLeavesAMappingOnAnotherDevice(t *testing.T) {
 	}
 }
 
-func TestEditCrypttab(t *testing.T) {
-	for _, c := range []struct{ in, want, out string }{
-		{"", "data UUID=x none luks", "data UUID=x none luks\n"},
-		{"a b c\n", "data UUID=x none luks", "a b c\ndata UUID=x none luks\n"},
-		{"a b c", "data UUID=x none luks", "a b c\ndata UUID=x none luks\n"},
-		{"# data x\ndata y\n", "data z", "# data x\ndata z\n"},
-		{"data y\nb\ndata y2\n", "", "b\n"},
-		{"database y\n", "", "database y\n"},
+func TestLUKSClosedRefusesADeviceOpenUnderAnotherName(t *testing.T) {
+	h := &fakeLUKS{luks: true, slots: 1, holders: []string{"stray"}}
+	l := luksData()
+	l.State = LUKSClosed
+	a, err := ReadLUKS(ctx, h, l)
+	if err != nil || l.InSync(a) {
+		t.Errorf("open as stray reads as closed: %v %+v", err, a)
+	}
+	err = ApplyLUKS(ctx, h, l)
+	if err == nil || !strings.Contains(err.Error(), "open as /dev/mapper/stray") || h.ranAny("cryptsetup close") {
+		t.Errorf("err %v, ran %q", err, h.ran)
+	}
+}
+
+func TestLUKSReadRefusesWhatItCantTrust(t *testing.T) {
+	l := luksData()
+	for name, out := range map[string]string{
+		"uuid with a space":       "real=/dev/vdb\nblock=1\nluks=1\nuuid=" + testUUID + " x\nslots=1\n",
+		"uuid not a uuid":         "real=/dev/vdb\nblock=1\nluks=1\nuuid=../../x\nslots=1\n",
+		"no uuid":                 "real=/dev/vdb\nblock=1\nluks=1\nslots=1\n",
+		"slots not a number":      "real=/dev/vdb\nblock=1\nluks=1\nuuid=" + testUUID + "\nslots=\n",
+		"a field twice":           "real=/dev/vdb\nblock=1\nreal=/dev/vdc\n",
+		"an injected field":       "real=/dev/vdb\nblock=1\nbacking=/dev/vdb\nopen=1\nbacking=/dev/vdc\n",
+		"a line with no =":        "real=/dev/vdb\nblock=1\n/dev/vdc\n",
+		"an unknown field":        "real=/dev/vdb\nfoo=1\n",
+		"a signature with spaces": "real=/dev/vdb\nblock=1\nsig=ext4 x\n",
 	} {
-		if got := EditCrypttab(c.in, "data", c.want); got != c.out {
-			t.Errorf("EditCrypttab(%q, %q) = %q, want %q", c.in, c.want, got, c.out)
+		if _, err := parseLUKS(l, out); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	// A value with a newline that forms a ctline can't be told from one
+	// here: put refuses it on the host, which the shell tests check.
+	a, err := parseLUKS(l, "real=/dev/vdb\nblock=1\nluks=1\nuuid="+strings.ToUpper(testUUID)+"\nslots=2\nholder=data\nctline=data UUID=x none luks\nctline=data /dev/vdc none\n")
+	if err != nil || a.UUID != testUUID || a.Slots != 2 || len(a.CTLines) != 2 {
+		t.Errorf("%v %+v", err, a)
+	}
+}
+
+func TestLUKSScriptsReadSafely(t *testing.T) {
+	h := &fakeLUKS{}
+	if err := ApplyLUKS(ctx, h, luksData()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`awk -v n="$n" '$1 "" == n "" { print "ctline=" $0 }'`, // a string compare, never numeric
+		`put uuid "$u"`, `put real "$real"`,
+		`d=$(readlink -f -- "$d") || {`, // the format checks the device it formats
+		`blkid --version`, `command -v "$t"`,
+	} {
+		if !h.ranAny(want) {
+			t.Errorf("no script holds %q", want)
+		}
+	}
+}
+
+func TestLUKSPassphraseLongerThanCryptsetupTakesIsRefused(t *testing.T) {
+	l := LUKS{Device: "/dev/vdb", Name: "data", State: LUKSPresent, Passphrase: strings.Repeat("ab", MaxPassphrase/2+1)}
+	err := l.Validate()
+	if err == nil || strings.Contains(err.Error(), "abab") {
+		t.Errorf("got %v", err)
+	}
+	l.Passphrase = strings.Repeat("a", MaxPassphrase)
+	if err := l.Validate(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestEditCrypttab(t *testing.T) {
+	a := LUKSActual{UUID: testUUID, Real: "/dev/vdb"}
+	u := "UUID=" + testUUID
+	for _, c := range []struct {
+		in   string
+		keep bool
+		out  string
+	}{
+		{"", true, "data " + u + " none luks\n"},
+		{"a b c\n", true, "a b c\ndata " + u + " none luks\n"},
+		{"a b c", true, "a b c\ndata " + u + " none luks\n"},
+		{"# data x\ndata " + u + "\n", true, "# data x\ndata " + u + " none luks\n"},
+		{"data " + u + " none nofail\n", true, "data " + u + " none luks,nofail\n"},
+		{"data /dev/vdb none discard,luks tail\n", true, "data " + u + " none discard,luks tail\n"},
+		{"data " + u + " x\nb\ndata /dev/vdb y\n", false, "b\n"},
+		{"database y\n", false, "database y\n"},
+		{"data /dev/vdc y\n", false, "data /dev/vdc y\n"},
+	} {
+		l := luksData()
+		l.Crypttab = &c.keep
+		if got, err := l.EditCrypttab(c.in, a); err != nil || got != c.out {
+			t.Errorf("EditCrypttab(%q, %v) = %q, %v, want %q", c.in, c.keep, got, err, c.out)
 		}
 	}
 }
