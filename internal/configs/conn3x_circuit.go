@@ -72,6 +72,7 @@ var circuitModules = map[string]string{
 	"repository":           "conn3x_repository",
 	"package_sources":      "conn3x_package_sources",
 	"rhel_subscription":    "conn3x_rhel_subscription",
+	"realm_join":           "conn3x_realm_join",
 	"kernel_args":          "conn3x_kernel_args",
 	"download":             "conn3x_download",
 	"tls_private_key":      "conn3x_tls_private_key",

@@ -34,6 +34,7 @@ var brHostSteps = map[string]map[string]cty.Value{
 	"conn3x_json_value":          {"key": cty.StringVal("a"), "path": cty.StringVal("/etc/a.json"), "value": cty.StringVal("1")},
 	"conn3x_known_hosts":         {"host": cty.StringVal("git.example"), "key": cty.StringVal(brKeyA)},
 	"conn3x_luks_device":         {"device": cty.StringVal("/dev/vdb"), "name": cty.StringVal("data"), "key_file": cty.StringVal("/root/data.key")},
+	"conn3x_realm_join":          {"domain": cty.StringVal("ad.example.com"), "user": cty.StringVal("joiner"), "on_remove": cty.StringVal("leave")},
 	"conn3x_zfs_dataset":         {"name": cty.StringVal("tank/data"), "properties": cty.MapVal(map[string]cty.Value{"compression": cty.StringVal("lz4")})},
 	"conn3x_limit":               {"domain": cty.StringVal("*"), "item": cty.StringVal("nofile"), "path": cty.StringVal("/etc/security/limits.d/90.conf"), "type": cty.StringVal("soft"), "value": cty.StringVal("1024")},
 	"conn3x_line":                {"path": cty.StringVal("/etc/a"), "line": cty.StringVal("x=1")},
@@ -107,7 +108,7 @@ func TestMoreHostStepsSurfaceHostFailures(t *testing.T) {
 				vals["in_sync"] = cty.True
 			}
 			_, removable := vals["on_remove"]
-			if removable {
+			if _, set := attrs["on_remove"]; removable && !set {
 				vals["on_remove"] = cty.StringVal(onRemoveDelete)
 			}
 			prior := cty.ObjectVal(vals)

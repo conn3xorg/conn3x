@@ -1,0 +1,7 @@
+# A Samba Active Directory domain controller for realm_join's e2e test. It
+# isn't a managed host: no sshd, and the test provisions the domain when it
+# starts the container.
+FROM docker.io/library/debian:trixie
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends samba samba-ad-dc samba-ad-provision winbind krb5-user \
+ && rm -rf /var/lib/apt/lists/* /etc/samba/smb.conf

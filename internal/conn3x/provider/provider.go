@@ -74,6 +74,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_crontab":              {crontabSchema, validateCrontab, planCrontab, readCrontab, applyCrontab, upgradeWith(crontabSchema)},
 	"conn3x_package_sources":      {packageSourcesSchema, validatePackageSources, planPackageSources, readPackageSources, applyPackageSources, upgradeWith(packageSourcesSchema)},
 	"conn3x_rhel_subscription":    {rhelSubscriptionSchema, validateRHELSubscription, planRHELSubscription, readRHELSubscription, applyRHELSubscription, upgradeWith(rhelSubscriptionSchema)},
+	"conn3x_realm_join":           {realmJoinSchema, validateRealmJoin, planRealmJoin, readRealmJoin, applyRealmJoin, upgradeWith(realmJoinSchema)},
 	"conn3x_kernel_args":          {kernelArgsSchema, validateKernelArgs, planKernelArgs, readKernelArgs, applyKernelArgs, upgradeWith(kernelArgsSchema)},
 	"conn3x_timer":                {timerSchema, validateTimer, planTimer, readTimer, applyTimer, upgradeWith(timerSchema)},
 	"conn3x_acl":                  {aclSchema, validateACL, planACL, readACL, applyACL, upgradeWith(aclSchema)},
@@ -538,7 +539,7 @@ func (p *Provider) planStep(ctx context.Context, rt resourceType, req providers.
 // keepsIdentity are the types that are never replaced, since the removal
 // half of a replacement can destroy data: a change to what the step is, or
 // which machine it's on, plans an update that its apply refuses.
-var keepsIdentity = map[string]bool{"conn3x_zfs_dataset": true}
+var keepsIdentity = map[string]bool{"conn3x_zfs_dataset": true, "conn3x_realm_join": true}
 
 // isAction reports the types a circuit's handler lowers to.
 func isAction(typeName string) bool {

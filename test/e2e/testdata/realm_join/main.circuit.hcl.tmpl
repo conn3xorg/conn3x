@@ -1,0 +1,27 @@
+variable "pass" {
+  type      = string
+  ephemeral = true
+  sensitive = true
+}
+
+circuit "ad" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+{{if .Join}}
+  step "join" {
+    realm_join {
+      domain        = "ad.c3x.test"
+      user          = "Administrator"
+      password_wo   = var.pass
+      ou            = "OU=Linux,DC=ad,DC=c3x,DC=test"
+      computer_name = "{{.Computer}}"
+      on_remove     = "{{.OnRemove}}"
+    }
+  }
+{{end}}}
