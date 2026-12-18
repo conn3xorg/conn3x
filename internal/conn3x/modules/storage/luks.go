@@ -49,6 +49,9 @@ type LUKS struct {
 	Passphrase string
 	Force      bool
 	Crypttab   *bool // nil leaves /etc/crypttab alone
+	// KnownUUID is the header's UUID as the step last read it, from state.
+	// It finds the step's crypttab lines when the device can't be read.
+	KnownUUID string
 }
 
 // keyFilePath is an absolute path without a crypttab separator, which is
@@ -279,13 +282,22 @@ func (l LUKS) keyField() string {
 	return l.KeyFile
 }
 
+// uuid is the header's UUID: the read's, or with no header to read, the
+// one in state.
+func (l LUKS) uuid(a LUKSActual) string {
+	if a.UUID != "" {
+		return a.UUID
+	}
+	return strings.ToLower(l.KnownUUID)
+}
+
 // ours reports whether crypttab fields f are this step's: name, on this
 // device by its LUKS UUID or its path.
 func (l LUKS) ours(f []string, a LUKSActual) bool {
 	if len(f) < 2 || f[0] != l.Name {
 		return false
 	}
-	if a.UUID != "" && (strings.EqualFold(f[1], "UUID="+a.UUID) || f[1] == "/dev/disk/by-uuid/"+a.UUID) {
+	if u := l.uuid(a); u != "" && (strings.EqualFold(f[1], "UUID="+u) || strings.EqualFold(f[1], "/dev/disk/by-uuid/"+u)) {
 		return true
 	}
 	return f[1] == l.Device || f[1] == a.Real
@@ -337,42 +349,45 @@ func (l LUKS) InSync(a LUKSActual) bool {
 
 // ApplyLUKS formats the device if it holds nothing, opens or closes it, and
 // writes its crypttab line.
-func ApplyLUKS(ctx context.Context, r modules.Runner, l LUKS) error {
+func ApplyLUKS(ctx context.Context, r modules.Runner, l LUKS) (LUKSActual, error) {
 	a, err := ReadLUKS(ctx, r, l)
-	if err != nil {
-		return err
+	if err != nil || l.InSync(a) {
+		return a, err
 	}
-	if l.InSync(a) {
-		return nil
-	}
+	return l.apply(ctx, r, a)
+}
+
+// apply makes the host match, from a read a that found it out of sync,
+// and returns the read after.
+func (l LUKS) apply(ctx context.Context, r modules.Runner, a LUKSActual) (LUKSActual, error) {
 	if !a.Block {
-		return fmt.Errorf("%s isn't a block device on this host", l.Device)
+		return LUKSActual{}, fmt.Errorf("%s isn't a block device on this host", l.Device)
 	}
 	if a.Open && !a.onDevice() && l.State == LUKSOpened {
-		return fmt.Errorf("/dev/mapper/%s is already open on %s, not %s; close it or give this step another name", l.Name, a.Backing, l.Device)
+		return LUKSActual{}, fmt.Errorf("/dev/mapper/%s is already open on %s, not %s; close it or give this step another name", l.Name, a.Backing, l.Device)
 	}
 	if h := a.otherHolder(l.Name); h != "" && l.State != LUKSPresent {
-		return fmt.Errorf("%s is open as /dev/mapper/%s, not %s; close that by hand, or set name to %s", l.Device, h, l.Name, h)
+		return LUKSActual{}, fmt.Errorf("%s is open as /dev/mapper/%s, not %s; close that by hand, or set name to %s", l.Device, h, l.Name, h)
 	}
 	if !a.IsLUKS || a.Slots == 0 {
 		if err := l.format(ctx, r); err != nil {
-			return err
+			return LUKSActual{}, err
 		}
 	}
 	switch {
 	case l.State == LUKSOpened && !a.onDevice():
 		if err := l.withKey(ctx, r, "open", "cryptsetup open --type luks {key} -- \"$d\" \"$n\""); err != nil {
-			return err
+			return LUKSActual{}, err
 		}
 	case l.State == LUKSClosed && a.onDevice():
 		if err := closeLUKS(ctx, r, l); err != nil {
-			return err
+			return LUKSActual{}, err
 		}
 	}
 	if l.Crypttab != nil {
 		now, err := ReadLUKS(ctx, r, l)
 		if err != nil {
-			return err
+			return LUKSActual{}, err
 		}
 		if !l.crypttabInSync(now) {
 			// A line naming a key file that doesn't open the header
@@ -381,22 +396,22 @@ func ApplyLUKS(ctx context.Context, r modules.Runner, l LUKS) error {
 				k := l
 				k.Passphrase = ""
 				if err := k.withKey(ctx, r, "check key_file on", "cryptsetup open --test-passphrase {key} -- \"$d\""); err != nil {
-					return err
+					return LUKSActual{}, err
 				}
 			}
 			if err := l.writeCrypttab(ctx, r, now); err != nil {
-				return err
+				return LUKSActual{}, err
 			}
 		}
 	}
 	after, err := ReadLUKS(ctx, r, l)
 	if err != nil {
-		return err
+		return LUKSActual{}, err
 	}
 	if !l.InSync(after) {
-		return fmt.Errorf("%s isn't %s as /dev/mapper/%s after the change: %s", l.Device, l.State, l.Name, after.describe(l))
+		return LUKSActual{}, fmt.Errorf("%s isn't %s as /dev/mapper/%s after the change: %s", l.Device, l.State, l.Name, after.describe(l))
 	}
-	return nil
+	return after, nil
 }
 
 // describe says what a read found, for an error.
@@ -480,6 +495,21 @@ tree=$(lsblk -nr -o NAME,TYPE,MOUNTPOINT -- "$d" </dev/null) || { echo "lsblk fa
 [ -n "$tree" ] || { echo "lsblk listed nothing for $d" >&2; exit 1; }
 busy=$(printf '%s\n' "$tree" | awk 'NR > 1 && $2 != "part" || $3 != "" {print $1; exit}') || { echo "awk failed reading lsblk's list for $d" >&2; exit 1; }
 [ -z "$busy" ] || { echo "$d is in use: $busy is mounted or opened on it. Conn3x never formats a device in use" >&2; exit 1; }
+# force covers a partition table, never a working LUKS volume on one of
+# its partitions: /dev/sdb for /dev/sdb1 is a one-character typo.
+kids=$(lsblk -nrp -o NAME -- "$d" </dev/null) || { echo "lsblk failed listing the partitions on $d" >&2; exit 1; }
+kids=$(printf '%s\n' "$kids" | awk 'NR > 1') || { echo "awk failed reading the partitions on $d" >&2; exit 1; }
+for c in $kids; do
+  [ -b "$c" ] || { echo "lsblk lists $c on $d, but it isn't a block device here, so Conn3x can't check it" >&2; exit 1; }
+  cryptsetup isLuks -- "$c" </dev/null 2>/dev/null; rc=$?
+  case $rc in
+  0) s=$(slots "$c") || exit 1
+     [ "$s" -eq 0 ] || { echo "$c, a partition on $d, holds a working LUKS header. Formatting $d would erase it, so Conn3x won't, even with force. Did you mean device = \"$c\"?" >&2; exit 1; } ;;
+  1) cs=$(sigs "$c") || exit 1
+     case " $(printf '%s ' $cs)" in *" crypto_LUKS "*) echo "$c, a partition on $d, holds a LUKS signature that cryptsetup can't read. The header may be damaged but repairable, so Conn3x never formats $d over it, even with force. Did you mean device = \"$c\"?" >&2; exit 1 ;; esac ;;
+  *) echo "cryptsetup isLuks failed on $c, a partition on $d, with exit status $rc" >&2; exit 1 ;;
+  esac
+done
 luks=
 cryptsetup isLuks -- "$d" </dev/null 2>/dev/null; rc=$?
 case $rc in
@@ -689,7 +719,28 @@ func RemoveLUKS(ctx context.Context, r modules.Runner, l LUKS) error {
 	if l.Crypttab != nil && *l.Crypttab {
 		off := false
 		l.Crypttab = &off
+		// With no UUID to match by, a line for name could be this step's on
+		// a disk that's gone; leaving it, and saying nothing, would have
+		// the next boot wait for that disk.
+		if l.uuid(a) == "" {
+			var left []string
+			for _, line := range a.CTLines {
+				if !l.ours(strings.Fields(line), a) {
+					left = append(left, strings.TrimSpace(line))
+				}
+			}
+			if len(left) > 0 {
+				return fmt.Errorf("%s can't be read, and the step has no LUKS UUID in state to find its line by, so Conn3x can't tell whether %s %q in %s is this step's. If it is, take it out by hand, then remove the step again", l.Device, plural(len(left), "the line", "the lines"), left, Crypttab)
+			}
+		}
 		return l.writeCrypttab(ctx, r, a)
 	}
 	return nil
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }

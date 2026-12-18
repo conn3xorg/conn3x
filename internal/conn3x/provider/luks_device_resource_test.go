@@ -21,6 +21,7 @@ const luksType = "conn3x_luks_device"
 type luksHost struct {
 	mu           sync.Mutex
 	luks, open   bool
+	gone         bool // the disk isn't there
 	key          string
 	scripts, ins []string
 }
@@ -35,7 +36,11 @@ func (l *luksHost) ssh(t *testing.T) map[string]cty.Value {
 		l.ins = append(l.ins, string(stdin))
 		switch {
 		case strings.Contains(cmd, `put real "$real"`):
-			out := "real=/dev/vdb\nblock=1\n"
+			out := "real=/dev/vdb\n"
+			if l.gone {
+				return out, 0
+			}
+			out += "block=1\n"
 			if l.luks {
 				out += "luks=1\nuuid=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0\nslots=1\n"
 			}
@@ -184,5 +189,62 @@ func TestLUKSDeviceValidate(t *testing.T) {
 	resp := p.ValidateResourceConfig(ctx, providers.ValidateResourceConfigRequest{TypeName: luksType, Config: luksStep(nil, map[string]cty.Value{"force": cty.True})})
 	if len(resp.Diagnostics) != 1 || !strings.Contains(resp.Diagnostics[0].Description().Summary, "force can destroy data") {
 		t.Errorf("force: %v", resp.Diagnostics)
+	}
+}
+
+// The header's UUID is kept in state, survives a refresh with the disk
+// gone, and plans no change, for a new state or one from before it.
+func TestLUKSDeviceKeepsTheUUIDInState(t *testing.T) {
+	const uuid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+	h := &luksHost{}
+	host := h.ssh(t)
+	cfg := luksStep(host, nil)
+	state, err := unitCreate(t, luksType, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.GetAttr("uuid"); !known(got) || got.AsString() != uuid {
+		t.Fatalf("uuid in state: %#v", got)
+	}
+	if l := luksFrom(state); l.KnownUUID != uuid {
+		t.Errorf("luksFrom: %q", l.KnownUUID)
+	}
+	p, _ := New()
+	plan := func(prior cty.Value) providers.PlanResourceChangeResponse {
+		proposed := cfg.AsValueMap()
+		proposed["passphrase_wo"] = cty.NullVal(cty.String)
+		for _, a := range []string{"id", "revision", "in_sync", "uuid"} {
+			proposed[a] = prior.GetAttr(a)
+		}
+		resp := p.PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: luksType, PriorState: prior, ProposedNewState: cty.ObjectVal(proposed), Config: cfg})
+		if resp.Diagnostics.HasErrors() {
+			t.Fatal(resp.Diagnostics.Err())
+		}
+		return resp
+	}
+	if r := plan(state); !r.PlannedState.RawEquals(state) {
+		t.Errorf("an unchanged step planned a change:\n%#v\n%#v", state, r.PlannedState)
+	}
+	// State from before the attribute: null until a refresh, and no diff.
+	vals := state.AsValueMap()
+	vals["uuid"] = cty.NullVal(cty.String)
+	old := cty.ObjectVal(vals)
+	if r := plan(old); !r.PlannedState.RawEquals(old) {
+		t.Errorf("old state planned a change:\n%#v\n%#v", old, r.PlannedState)
+	}
+	if got, err := unitRead(luksType, old); err != nil || got.GetAttr("uuid").AsString() != uuid {
+		t.Errorf("a refresh of old state: %v, %#v", err, got.GetAttr("uuid"))
+	}
+	// With the disk gone, a refresh keeps the last UUID.
+	h.mu.Lock()
+	h.gone = true
+	h.mu.Unlock()
+	got, err := unitRead(luksType, state)
+	if err != nil || got.GetAttr("uuid").AsString() != uuid || got.GetAttr("in_sync").True() {
+		t.Errorf("refresh with the disk gone: %v, %#v", err, got)
+	}
+	// A step that will apply doesn't know the UUID it will end with.
+	if r := plan(got); r.PlannedState.GetAttr("uuid").IsKnown() {
+		t.Errorf("an out-of-sync step planned a known uuid: %#v", r.PlannedState)
 	}
 }

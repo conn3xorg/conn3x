@@ -15,17 +15,18 @@ import (
 
 type luksVars struct {
 	Port, KeyFile, KnownHosts, Device, State string
-	LUKS, Mount                              bool
+	LUKS, Mount, Force                       bool
 }
 
 // luks_device on a real loop device: format, open, a file system mounted
-// on it, a clean plan, close, removal, and a refused format of a device
-// that holds ext4. The passphrase goes as an ephemeral variable and must
+// on it, a clean plan, close, removal, a refused format of a device that
+// holds ext4, and force refused on a GPT disk with a LUKS partition. The passphrase goes as an ephemeral variable and must
 // never reach state. Containers can't make loop devices, so this runs only
 // when CONN3X_E2E_LOOPS names one the container may use, as root, as for
-// TestStorageOnLoopDevices; it uses the first:
+// TestStorageOnLoopDevices; it uses the first, which needs partition
+// scanning, losetup -P, for the partition case:
 //
-//	podman machine ssh 'sudo truncate -s 256M /var/tmp/a.img; sudo losetup -f --show /var/tmp/a.img'
+//	podman machine ssh 'sudo truncate -s 256M /var/tmp/a.img; sudo losetup -fP --show /var/tmp/a.img'
 //	CONTAINER_CONNECTION=podman-machine-default-root CONN3X_E2E_LOOPS=/dev/loop0 go test -tags e2e ./test/e2e -run TestLUKSDevice
 func TestLUKSDeviceOnALoopDevice(t *testing.T) {
 	const pass = "e2e pass $(not run) 'quoted'"
@@ -120,4 +121,24 @@ func TestLUKSDeviceOnALoopDevice(t *testing.T) {
 	if got := sh("blkid -p -o value -s TYPE " + dev); got != "ext4" {
 		t.Errorf("the device holds %q after the refusal", got)
 	}
+
+	// force on the whole disk never formats over a LUKS volume on one of
+	// its partitions, closed or not: /dev/sdb for /dev/sdb1 is a typo.
+	p1 := dev + "p1"
+	box.exec("", "wipefs", "-a", dev)
+	box.exec("", "sh", "-c", "printf 'label: gpt\\n,,L\\n' | sfdisk -q "+dev)
+	// The container got its device nodes at start, so make the new one.
+	box.exec("", "sh", "-c", `n=${1##*/}; [ -b "$1" ] || { [ -e /sys/class/block/$n/dev ] && mknod "$1" b $(tr : ' ' < /sys/class/block/$n/dev); } || { echo "no $1 after partitioning; set the loop device up with losetup -P" >&2; exit 1; }`, "sh", p1)
+	box.exec("other key", "cryptsetup", "luksFormat", "--batch-mode", "--pbkdf-memory", "65536", "--key-file=-", p1)
+	write(luksVars{State: "present", LUKS: true, Force: true})
+	out, code := w.conn3x("apply", "-auto-approve", "-no-color")
+	// Diagnostics wrap long lines.
+	if flat := strings.Join(strings.Fields(out), " "); code == 0 || !strings.Contains(flat, p1+", a partition on "+dev+", holds a working LUKS header") || !strings.Contains(flat, `Did you mean device = "`+p1+`"?`) {
+		t.Errorf("force over a LUKS partition should be refused (exit %d):\n%s", code, out)
+	}
+	if got := sh("cryptsetup isLuks " + p1 + " && echo luks"); got != "luks" {
+		t.Errorf("the partition's header after the refusal: %q", got)
+	}
+	box.exec("", "wipefs", "-a", p1)
+	box.exec("", "wipefs", "-a", dev)
 }

@@ -39,6 +39,7 @@ type fakeLUKS struct {
 	holders       []string
 	tested        bool // a key was checked with --test-passphrase
 	race          int  // crypttab writes another writer beats
+	gone          bool // /dev/vdb isn't there
 }
 
 func (h *fakeLUKS) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result, error) {
@@ -58,8 +59,11 @@ func (h *fakeLUKS) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 	var out strings.Builder
 	switch {
 	case strings.Contains(cmd, `put real "$real"`):
-		out.WriteString("real=/dev/vdb\nblock=1\n")
-		if h.luks {
+		out.WriteString("real=/dev/vdb\n")
+		if !h.gone {
+			out.WriteString("block=1\n")
+		}
+		if h.luks && !h.gone {
 			fmt.Fprintf(&out, "luks=1\nuuid=%s\nslots=%d\n", testUUID, h.slots)
 		}
 		for _, s := range h.sigs {
@@ -201,7 +205,7 @@ func TestLUKSValidateRefusesWhatAShellOrCrypttabWouldRead(t *testing.T) {
 
 func TestLUKSFormatsAndOpensWithThePassphraseOnlyOnStdin(t *testing.T) {
 	h := &fakeLUKS{}
-	if err := ApplyLUKS(ctx, h, luksData()); err != nil {
+	if _, err := ApplyLUKS(ctx, h, luksData()); err != nil {
 		t.Fatal(err)
 	}
 	if !h.luks || !h.open || h.key != secret {
@@ -220,7 +224,7 @@ func TestLUKSKeyFileGoesAsAQuotedPath(t *testing.T) {
 	h := &fakeLUKS{}
 	l := luksData()
 	l.Passphrase, l.KeyFile = "", "/root/k"
-	if err := ApplyLUKS(ctx, h, l); err != nil {
+	if _, err := ApplyLUKS(ctx, h, l); err != nil {
 		t.Fatal(err)
 	}
 	if !h.ranAny("luksFormat --batch-mode --type luks2 --key-file='/root/k' --") || !h.ranAny("open --type luks --key-file='/root/k' --") {
@@ -238,7 +242,7 @@ func TestLUKSFormatChecksRunInTheSameScript(t *testing.T) {
 		h := &fakeLUKS{}
 		l := luksData()
 		l.Force = force
-		if err := ApplyLUKS(ctx, h, l); err != nil {
+		if _, err := ApplyLUKS(ctx, h, l); err != nil {
 			t.Fatal(err)
 		}
 		var format string
@@ -260,7 +264,7 @@ func TestLUKSFormatChecksRunInTheSameScript(t *testing.T) {
 
 func TestLUKSRefusalComesBack(t *testing.T) {
 	h := &fakeLUKS{sigs: []string{"ext4"}, refuse: "/dev/vdb already holds ext4. Formatting it as LUKS erases everything on it, so Conn3x won't unless you set force = true"}
-	err := ApplyLUKS(ctx, h, luksData())
+	_, err := ApplyLUKS(ctx, h, luksData())
 	if err == nil || !strings.Contains(err.Error(), "set force = true") || h.ranAny("cryptsetup open") {
 		t.Errorf("err %v, ran %q", err, h.ran)
 	}
@@ -268,7 +272,7 @@ func TestLUKSRefusalComesBack(t *testing.T) {
 
 func TestLUKSWrongKeyNeitherFormatsNorLeaksTheKey(t *testing.T) {
 	h := &fakeLUKS{luks: true, slots: 1, key: "other", echoesSecrets: true}
-	err := ApplyLUKS(ctx, h, luksData())
+	_, err := ApplyLUKS(ctx, h, luksData())
 	if err == nil || !strings.Contains(err.Error(), "the key doesn't open it") {
 		t.Fatalf("err %v", err)
 	}
@@ -301,7 +305,7 @@ func TestLUKSHalfFormattedHeaderIsNeverInSync(t *testing.T) {
 
 func TestLUKSAlreadyFormattedIsNotFormattedAgain(t *testing.T) {
 	h := &fakeLUKS{luks: true, slots: 1, key: secret}
-	if err := ApplyLUKS(ctx, h, luksData()); err != nil {
+	if _, err := ApplyLUKS(ctx, h, luksData()); err != nil {
 		t.Fatal(err)
 	}
 	if h.ranAny("luksFormat") || !h.open {
@@ -311,13 +315,13 @@ func TestLUKSAlreadyFormattedIsNotFormattedAgain(t *testing.T) {
 
 func TestLUKSNameOpenElsewhereIsLeftAlone(t *testing.T) {
 	h := &fakeLUKS{luks: true, slots: 1, key: secret, open: true, backing: "/dev/vdc"}
-	err := ApplyLUKS(ctx, h, luksData())
+	_, err := ApplyLUKS(ctx, h, luksData())
 	if err == nil || !strings.Contains(err.Error(), "already open on /dev/vdc") || h.ranAny("cryptsetup open") || h.ranAny("cryptsetup close") {
 		t.Errorf("err %v, ran %q", err, h.ran)
 	}
 	l := luksData()
 	l.State = LUKSClosed
-	if err := ApplyLUKS(ctx, h, l); err != nil || h.ranAny("cryptsetup close") {
+	if _, err := ApplyLUKS(ctx, h, l); err != nil || h.ranAny("cryptsetup close") {
 		t.Errorf("closed: err %v, ran %q", err, h.ran)
 	}
 }
@@ -326,7 +330,7 @@ func TestLUKSClosesWhenClosed(t *testing.T) {
 	h := &fakeLUKS{luks: true, slots: 1, key: secret, open: true, backing: "/dev/vdb"}
 	l := luksData()
 	l.State, l.Passphrase = LUKSClosed, ""
-	if err := ApplyLUKS(ctx, h, l); err != nil {
+	if _, err := ApplyLUKS(ctx, h, l); err != nil {
 		t.Fatal(err)
 	}
 	if h.open || !h.ranAny(`cryptsetup close -- "$n"`) {
@@ -341,7 +345,7 @@ func TestLUKSCrypttabKeepsOptionsAndOtherLines(t *testing.T) {
 	l := luksData()
 	l.KeyFile, l.Passphrase, l.Crypttab = "/root/k", "", crypttabOn()
 	h.key = "file:/root/k"
-	if err := ApplyLUKS(ctx, h, l); err != nil {
+	if _, err := ApplyLUKS(ctx, h, l); err != nil {
 		t.Fatal(err)
 	}
 	if want := "# comment\nswap /dev/vda3 /dev/urandom swap\ndata UUID=" + testUUID + " /root/k luks,nofail,_netdev x-extra\n"; h.ct != want {
@@ -361,7 +365,7 @@ func TestLUKSCrypttabWriteTakesTheLockAndRetries(t *testing.T) {
 	h := &fakeLUKS{ctExists: true, ct: "swap /dev/vda3 /dev/urandom swap\n", race: 2}
 	l := luksData()
 	l.Crypttab = crypttabOn()
-	if err := ApplyLUKS(ctx, h, l); err != nil {
+	if _, err := ApplyLUKS(ctx, h, l); err != nil {
 		t.Fatal(err)
 	}
 	// The two lines the racing writer added survive.
@@ -388,7 +392,7 @@ func TestLUKSCrypttabRefusesALineForNameOnAnotherDevice(t *testing.T) {
 	h := &fakeLUKS{luks: true, slots: 1, key: secret, open: true, backing: "/dev/vdb", ctExists: true, ct: "data /dev/vdc none luks\n"}
 	l := luksData()
 	l.Crypttab = crypttabOn()
-	err := ApplyLUKS(ctx, h, l)
+	_, err := ApplyLUKS(ctx, h, l)
 	if err == nil || !strings.Contains(err.Error(), "already has a line for data on /dev/vdc") || h.ct != "data /dev/vdc none luks\n" {
 		t.Errorf("err %v, crypttab %q", err, h.ct)
 	}
@@ -414,7 +418,7 @@ func TestLUKSPassphraseCrypttabSaysNone(t *testing.T) {
 	h := &fakeLUKS{}
 	l := luksData()
 	l.Crypttab = crypttabOn()
-	if err := ApplyLUKS(ctx, h, l); err != nil {
+	if _, err := ApplyLUKS(ctx, h, l); err != nil {
 		t.Fatal(err)
 	}
 	if h.ct != "data UUID="+testUUID+" none luks\n" || strings.Contains(h.ct, "battery") || h.tested {
@@ -427,7 +431,7 @@ func TestLUKSWrongKeyFileIsNeverWrittenToCrypttab(t *testing.T) {
 	h := &fakeLUKS{luks: true, slots: 1, key: "other"}
 	l := luksData()
 	l.State, l.KeyFile, l.Passphrase, l.Crypttab = LUKSPresent, "/root/k", "", crypttabOn()
-	err := ApplyLUKS(ctx, h, l)
+	_, err := ApplyLUKS(ctx, h, l)
 	if err == nil || !strings.Contains(err.Error(), "the key doesn't open it") || h.ctExists {
 		t.Errorf("err %v, crypttab %q", err, h.ct)
 	}
@@ -437,7 +441,7 @@ func TestLUKSCrypttabLinkIsRefused(t *testing.T) {
 	h := &fakeLUKS{luks: true, slots: 1, key: secret, open: true, backing: "/dev/vdb", ctLink: true, ctExists: true}
 	l := luksData()
 	l.Crypttab = crypttabOn()
-	err := ApplyLUKS(ctx, h, l)
+	_, err := ApplyLUKS(ctx, h, l)
 	if err == nil || !strings.Contains(err.Error(), "symbolic link") || h.ranAny(CrypttabLock) {
 		t.Errorf("err %v, ran %q", err, h.ran)
 	}
@@ -461,7 +465,7 @@ func TestLUKSClosedRefusesADeviceOpenUnderAnotherName(t *testing.T) {
 	if err != nil || l.InSync(a) {
 		t.Errorf("open as stray reads as closed: %v %+v", err, a)
 	}
-	err = ApplyLUKS(ctx, h, l)
+	_, err = ApplyLUKS(ctx, h, l)
 	if err == nil || !strings.Contains(err.Error(), "open as /dev/mapper/stray") || h.ranAny("cryptsetup close") {
 		t.Errorf("err %v, ran %q", err, h.ran)
 	}
@@ -494,7 +498,7 @@ func TestLUKSReadRefusesWhatItCantTrust(t *testing.T) {
 
 func TestLUKSScriptsReadSafely(t *testing.T) {
 	h := &fakeLUKS{}
-	if err := ApplyLUKS(ctx, h, luksData()); err != nil {
+	if _, err := ApplyLUKS(ctx, h, luksData()); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
@@ -552,9 +556,52 @@ func TestLUKSCrypttabRetriesABusyFileUpToALimit(t *testing.T) {
 		h := &fakeLUKS{ctExists: true, ct: "", race: race}
 		l := luksData()
 		l.Crypttab = crypttabOn()
-		err := ApplyLUKS(ctx, h, l)
+		_, err := ApplyLUKS(ctx, h, l)
 		if ok != (err == nil) || !ok && !strings.Contains(err.Error(), fmt.Sprintf("changed under Conn3x %d times", crypttabTries)) {
 			t.Errorf("%d other writers: %v", race, err)
 		}
+	}
+}
+
+// With the disk gone, removal finds the step's crypttab line by the UUID
+// in state; with none there, it fails and names the line rather than
+// leave it for the next boot to wait on.
+func TestLUKSRemovalWithTheDiskGone(t *testing.T) {
+	line := "data UUID=" + testUUID + " /root/k1 luks\n"
+	other := "swap /dev/vda3 /dev/urandom swap\n"
+	l := luksData()
+	l.Crypttab = crypttabOn()
+
+	h := &fakeLUKS{gone: true, ctExists: true, ct: other + line}
+	l.KnownUUID = strings.ToUpper(testUUID)
+	if err := RemoveLUKS(ctx, h, l); err != nil || h.ct != other {
+		t.Errorf("with the UUID in state: %v, crypttab %q", err, h.ct)
+	}
+
+	h = &fakeLUKS{gone: true, ctExists: true, ct: other + line}
+	l.KnownUUID = ""
+	err := RemoveLUKS(ctx, h, l)
+	if err == nil || !strings.Contains(err.Error(), strings.TrimSpace(line)) || !strings.Contains(err.Error(), "by hand") || h.ct != other+line {
+		t.Errorf("with no UUID: %v, crypttab %q", err, h.ct)
+	}
+
+	// A line by the device's path is the step's without a UUID.
+	h = &fakeLUKS{gone: true, ctExists: true, ct: other + "data /dev/vdb none luks\n"}
+	if err := RemoveLUKS(ctx, h, l); err != nil || h.ct != other {
+		t.Errorf("by path: %v, crypttab %q", err, h.ct)
+	}
+
+	// A line for another UUID is another disk's, and stays, quietly.
+	l.KnownUUID = testUUID
+	h = &fakeLUKS{gone: true, ctExists: true, ct: other + "data UUID=11111111-2222-3333-4444-555555555555 none luks\n"}
+	if err := RemoveLUKS(ctx, h, l); err != nil || h.ct != other+"data UUID=11111111-2222-3333-4444-555555555555 none luks\n" {
+		t.Errorf("another disk's line: %v, crypttab %q", err, h.ct)
+	}
+
+	// The read's UUID wins over the one in state.
+	h = &fakeLUKS{luks: true, slots: 1, ctExists: true, ct: other + line}
+	l.KnownUUID = "11111111-2222-3333-4444-555555555555"
+	if err := RemoveLUKS(ctx, h, l); err != nil || h.ct != other {
+		t.Errorf("read's UUID: %v, crypttab %q", err, h.ct)
 	}
 }

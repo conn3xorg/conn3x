@@ -28,9 +28,10 @@ func luksDeviceSchema() providers.Schema {
 			"state":         {Type: cty.String, Optional: true, Description: "\"present\" (default) formats it, \"opened\" also opens it, \"closed\" also closes it and wants it open under no name. Each formats a device that isn't LUKS yet."},
 			"key_file":      {Type: cty.String, Optional: true, Description: "A file on the host holding the key, such as /root/luks/data.key. Set this or passphrase_wo."},
 			"passphrase_wo": {Type: cty.String, Optional: true, WriteOnly: true, Sensitive: true, Description: "The passphrase. Set this or key_file. Never stored in state, and it reaches the host only on cryptsetup's stdin."},
-			"force":         {Type: cty.Bool, Optional: true, Description: "Format a device that holds a file system, a partition table or a LUKS header with no key slot, erasing it. Never one that's mounted or in use, one with a working LUKS header, or one with a LUKS signature cryptsetup can't read."},
+			"force":         {Type: cty.Bool, Optional: true, Description: "Format a device that holds a file system, a partition table or a LUKS header with no key slot, erasing it. Never one that's mounted or in use, or one where it or a partition on it has a working LUKS header or a LUKS signature cryptsetup can't read."},
 			"crypttab":      {Type: cty.Bool, Optional: true, Description: "true keeps a line in /etc/crypttab that opens it at boot, by its LUKS UUID, keeping the options an existing line for it has; false keeps none for name on this device. Unset leaves the file alone."},
 			"in_sync":       {Type: cty.Bool, Computed: true, Description: "Whether the device is LUKS with a key slot in use, open or closed as state says, with its /etc/crypttab line."},
+			"uuid":          {Type: cty.String, Computed: true, Description: "The LUKS header's UUID, as the last read found it. Removing the step finds its /etc/crypttab lines by it when the device is gone."},
 		},
 		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
 	}}
@@ -46,6 +47,9 @@ func luksFrom(v cty.Value) storage.LUKS {
 	if c := v.GetAttr("crypttab"); known(c) {
 		b := c.True()
 		l.Crypttab = &b
+	}
+	if u := v.GetAttr("uuid"); known(u) {
+		l.KnownUUID = u.AsString()
 	}
 	return l
 }
@@ -74,6 +78,13 @@ func planLUKSDevice(req providers.PlanResourceChangeRequest) providers.PlanResou
 	if p := resp.PlannedState; !p.IsNull() {
 		vals := p.AsValueMap()
 		vals["passphrase_wo"] = cty.NullVal(cty.String)
+		// An apply that runs may format the device, so the UUID it ends
+		// with isn't known until then; one that doesn't keeps the last.
+		if s := vals["in_sync"]; !s.IsKnown() || req.PriorState.IsNull() {
+			vals["uuid"] = cty.UnknownVal(cty.String)
+		} else {
+			vals["uuid"] = req.PriorState.GetAttr("uuid")
+		}
 		resp.PlannedState = cty.ObjectVal(vals)
 	}
 	return resp
@@ -86,8 +97,20 @@ func readLUKSDevice(ctx context.Context, req providers.ReadResourceRequest) prov
 		if err != nil {
 			return cty.NilVal, err
 		}
-		return withSync(prior, l.InSync(a)), nil
+		return withUUID(withSync(prior, l.InSync(a)), a), nil
 	})
+}
+
+// withUUID records the header's UUID when the read found one, and keeps
+// the last one when it didn't, as when the disk is gone.
+func withUUID(v cty.Value, a storage.LUKSActual) cty.Value {
+	vals := v.AsValueMap()
+	if a.UUID != "" {
+		vals["uuid"] = cty.StringVal(a.UUID)
+	} else if !vals["uuid"].IsKnown() {
+		vals["uuid"] = cty.NullVal(cty.String)
+	}
+	return cty.ObjectVal(vals)
 }
 
 // applyLUKSDevice takes the passphrase from config. Removing the step
@@ -114,9 +137,10 @@ func applyLUKSDevice(ctx context.Context, req providers.ApplyResourceChangeReque
 		if !req.Config.IsNull() {
 			l.Passphrase = stringOr(req.Config.GetAttr("passphrase_wo"), "")
 		}
-		if err := storage.ApplyLUKS(ctx, h, l); err != nil {
+		a, err := storage.ApplyLUKS(ctx, h, l)
+		if err != nil {
 			return cty.NilVal, err
 		}
-		return withSync(planned, true), nil
+		return withUUID(withSync(planned, true), a), nil
 	}, nil)
 }

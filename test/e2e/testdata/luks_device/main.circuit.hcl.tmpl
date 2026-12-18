@@ -28,6 +28,9 @@ circuit "crypt" {
       state         = "{{.State}}"
       passphrase_wo = var.pass
       crypttab      = true
+{{- if .Force}}
+      force         = true
+{{- end}}
     }
   }
 {{end}}{{if .Mount}}

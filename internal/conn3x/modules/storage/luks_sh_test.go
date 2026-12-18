@@ -42,23 +42,40 @@ func (h *stubHost) Run(ctx context.Context, cmd string, stdin []byte) (ssh.Resul
 	return res, err
 }
 
+// luksStubs answer for the device, and for a partition on it, a path
+// with "kid" in it, from their own STUB_KID_ variables.
 var luksStubs = map[string]string{
 	"blkid": `case $1 in --version) echo "${STUB_BLKID_VERSION:-blkid from util-linux 2.40.2  (libblkid 2.40.2)}"; exit 0 ;; esac
+eval "last=\${$#}"
+case $last in *kid*)
+  [ -z "${STUB_KID_BLKID_OUT:-}" ] || echo "$STUB_KID_BLKID_OUT"
+  exit "${STUB_KID_BLKID_RC:-2}" ;;
+esac
 [ -z "${STUB_BLKID_OUT:-}" ] || echo "$STUB_BLKID_OUT"
 exit "${STUB_BLKID_RC:-2}"`,
-	"wipefs": `[ -z "${STUB_WIPEFS_OUT:-}" ] || echo "$STUB_WIPEFS_OUT"
+	"wipefs": `eval "last=\${$#}"
+case $last in *kid*) exit "${STUB_KID_WIPEFS_RC:-0}" ;; esac
+[ -z "${STUB_WIPEFS_OUT:-}" ] || echo "$STUB_WIPEFS_OUT"
 exit "${STUB_WIPEFS_RC:-0}"`,
-	"lsblk": `echo "${STUB_LSBLK_OUT:-loop0 loop }"
+	"lsblk": `case $1 in -nrp)
+  eval "last=\${$#}"
+  echo "$last"
+  for k in ${STUB_KIDS:-}; do echo "$k"; done
+  exit "${STUB_KIDS_RC:-0}" ;;
+esac
+echo "${STUB_LSBLK_OUT:-loop0 loop }"
 exit "${STUB_LSBLK_RC:-0}"`,
 	"blockdev": `echo "${STUB_SIZE:-268435456}"
 exit "${STUB_BLOCKDEV_RC:-0}"`,
 	"dd": `exit "${STUB_DD_RC:-0}"`,
-	"cryptsetup": `case $1 in
-isLuks) exit "${STUB_ISLUKS_RC:-1}" ;;
-luksDump) [ -z "${STUB_DUMP:-}" ] || printf '%s\n' "$STUB_DUMP"; exit "${STUB_DUMP_RC:-0}" ;;
-luksUUID) printf '%s\n' "$STUB_UUID" ;;
-status) exit 4 ;;
-luksFormat) cat >/dev/null; : > "$STUB_DIR/formatted" ;;
+	"cryptsetup": `case $1:${3:-} in
+isLuks:*kid*) exit "${STUB_KID_ISLUKS_RC:-1}" ;;
+luksDump:*kid*) [ -z "${STUB_KID_DUMP:-}" ] || printf '%s\n' "$STUB_KID_DUMP"; exit "${STUB_KID_DUMP_RC:-0}" ;;
+isLuks:*) exit "${STUB_ISLUKS_RC:-1}" ;;
+luksDump:*) [ -z "${STUB_DUMP:-}" ] || printf '%s\n' "$STUB_DUMP"; exit "${STUB_DUMP_RC:-0}" ;;
+luksUUID:*) printf '%s\n' "$STUB_UUID" ;;
+status:*) exit 4 ;;
+luksFormat:*) cat >/dev/null; : > "$STUB_DIR/formatted" ;;
 esac`,
 }
 
@@ -164,7 +181,7 @@ func toolFailureNeverFormats(t *testing.T, dev, name string, env, missing []stri
 		// A working header is present, so apply has nothing to do; only
 		// the format script's refusal matters for it.
 		if name != "a working LUKS header" {
-			if err := ApplyLUKS(ctx, h, l); err == nil || !strings.Contains(err.Error(), want) || h.formatted() {
+			if _, err := ApplyLUKS(ctx, h, l); err == nil || !strings.Contains(err.Error(), want) || h.formatted() {
 				t.Errorf("force %v: apply: %v, formatted %v", force, err, h.formatted())
 			}
 		}
@@ -316,5 +333,56 @@ func TestLUKSCrypttabWriteScriptOnRealTools(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(target); string(got) != old {
 		t.Errorf("the link's target changed: %q", got)
+	}
+}
+
+// force on a whole disk never formats over a LUKS volume on one of its
+// partitions, and any failure checking one refuses.
+func TestLUKSForceNeverFormatsOverALUKSPartition(t *testing.T) {
+	dev := blockDevice(t)
+	for name, c := range map[string]struct {
+		env  []string
+		kid  bool // the partition is a block device
+		want string
+	}{
+		"a working LUKS partition": {env: []string{"STUB_KID_ISLUKS_RC=0", "STUB_KID_DUMP=" + luks2Dump}, kid: true, want: "a partition on " + dev + ", holds a working LUKS header"},
+		"a damaged LUKS partition": {env: []string{"STUB_KID_BLKID_RC=0", "STUB_KID_BLKID_OUT=crypto_LUKS"}, kid: true, want: "holds a LUKS signature that cryptsetup can't read"},
+		"isLuks fails on it":       {env: []string{"STUB_KID_ISLUKS_RC=4"}, kid: true, want: "isLuks failed on"},
+		"luksDump fails on it":     {env: []string{"STUB_KID_ISLUKS_RC=0", "STUB_KID_DUMP_RC=1"}, kid: true, want: "luksDump failed"},
+		"blkid fails on it":        {env: []string{"STUB_KID_BLKID_RC=4"}, kid: true, want: "blkid -p failed"},
+		"wipefs fails on it":       {env: []string{"STUB_KID_WIPEFS_RC=1"}, kid: true, want: "wipefs failed"},
+		"lsblk can't list them":    {env: []string{"STUB_KIDS_RC=1"}, kid: true, want: "lsblk failed listing the partitions"},
+		"one that isn't a device":  {kid: false, want: "isn't a block device here"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newStubHost(t)
+			kid := filepath.Join(h.dir, "kid1")
+			if c.kid {
+				if err := os.Symlink(dev, kid); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.env = append([]string{"STUB_KIDS=" + kid, "STUB_BLKID_RC=0", "STUB_BLKID_OUT=gpt"}, c.env...)
+			l := LUKS{Device: dev, Name: "data", State: LUKSPresent, Passphrase: secret, Force: true}
+			err := l.format(ctx, h)
+			if err == nil || !strings.Contains(err.Error(), c.want) || h.formatted() {
+				t.Errorf("format: %v, formatted %v", err, h.formatted())
+			}
+			if strings.HasPrefix(name, "a ") && (err == nil || !strings.Contains(err.Error(), `Did you mean device = "`+kid+`"?`)) {
+				t.Errorf("the error doesn't suggest the partition: %v", err)
+			}
+		})
+	}
+	// A partition with nothing on it is the partition table force covers.
+	h := newStubHost(t)
+	kid := filepath.Join(h.dir, "kid1")
+	if err := os.Symlink(dev, kid); err != nil {
+		t.Fatal(err)
+	}
+	h.env = []string{"STUB_KIDS=" + kid, "STUB_BLKID_RC=0", "STUB_BLKID_OUT=gpt"}
+	l := LUKS{Device: dev, Name: "data", State: LUKSPresent, Passphrase: secret, Force: true}
+	if err := l.format(ctx, h); err != nil || !h.formatted() {
+		t.Errorf("an empty partition, with force: %v, formatted %v", err, h.formatted())
 	}
 }
