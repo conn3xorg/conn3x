@@ -81,7 +81,12 @@ converter_budget=3843000
 # logins that end with no answer, and password files checked before they
 # are read, about 14 KB, and 5 KB to spare. The rest was 3,015 KB at
 # 66bd2ec5 and 3,029 KB with them; the converters stayed at 3,839 KB.
-rest_budget=3034000
+# 3,041 KB: room for the third round of review fixes to password logins
+# (#2233): the handshake deadline through jump hosts, the per-host hold on
+# tries in flight and the tighter disconnect rule, about 7 KB, and 5 KB to
+# spare. The rest was 3,029 KB at ba14a6a4 and 3,036 KB with them; the
+# converters stayed at 3,839 KB.
+rest_budget=3041000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
