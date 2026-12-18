@@ -423,6 +423,22 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	srcs := append([]*yaml.Node{p["vars"]}, c.playFiles...)
 	all := append([]*yaml.Node{inv}, srcs...)
+	// And what the play's tasks set, by set_fact or vars, at any depth.
+	var sets func(n *yaml.Node)
+	sets = func(n *yaml.Node) {
+		if n == nil {
+			return
+		}
+		if n.Kind == yaml.MappingNode {
+			all = append(all, setsOf(mapping(n))...)
+		}
+		for _, e := range n.Content {
+			sets(e)
+		}
+	}
+	for _, k := range []string{"pre_tasks", "tasks", "post_tasks", "handlers"} {
+		sets(p[k])
+	}
 	unread := false
 	for _, e := range seq(p["vars_files"]) {
 		for _, f := range append(seq(e), e) {
@@ -2562,6 +2578,7 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 		// Nor a value the role holds a secret in, as a set_fact's can be.
 		node = leftOut(node, func(k string, _ *yaml.Node) bool { return !c.role.secretVia[k] })
 	}
+	node = callsLeftOut(node)
 	out, _ := yaml.Marshal([]*yaml.Node{redactedTask(node)})
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
 		convert.Comment(body, "  "+line)

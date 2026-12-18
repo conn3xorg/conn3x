@@ -674,15 +674,9 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 			vals[k] = v
 		}
 	}
-	// An echo of the call gives only plain values the role has a plain
-	// variable for: it could read any other where no_log hides it.
-	echo := leftOut(call.node, func(k string, v *yaml.Node) bool {
-		_, _, why := plainValue(v)
-		return keywords[k] || k == "role" || strings.HasSuffix(k, "_role") || strings.HasSuffix(k, "_from") || r.vars[k] && why == "" && !slices.Contains(r.withheld, k) && !r.sensitive[k] && !c.playSecrets[k] && !secretNode(k, v)
-	})
 	for k, v := range call.vars {
 		if !r.vars[k] {
-			c.issue(b, what, echo, fmt.Sprintf("passes %s, which %s has no variable for, because the role fixes it in vars/ or its default isn't a plain value; set it in the circuit by hand", k, r.dir))
+			c.issue(b, what, call.node, fmt.Sprintf("passes %s, which %s has no variable for, because the role fixes it in vars/ or its default isn't a plain value; set it in the circuit by hand", k, r.dir))
 			continue
 		}
 		vals[k] = v
@@ -701,7 +695,7 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 		secretish := slices.Contains(r.withheld, k) || r.sensitive[k] || c.playSecrets[k] || secretNode(k, vals[k])
 		switch {
 		case why != "":
-			// Not echoed: it isn't a plain value, which echo keeps.
+			// Not echoed: a literal in it can be the secret.
 			n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: vals[k].Line}
 			c.issue(b, what, n, fmt.Sprintf("sets %s to %s, which the converter can't carry over yet", k, why))
 		case secretish && v != "":
@@ -1072,6 +1066,26 @@ func leftOut(n *yaml.Node, keep func(string, *yaml.Node) bool) *yaml.Node {
 		if n.Kind == yaml.MappingNode && i%2 == 1 && !keep(n.Content[i-1].Value, e) {
 			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut}
 		}
+	}
+	return &c
+}
+
+// callsLeftOut is n with each role call under it, a roles: entry or an
+// include_role or import_role task, given only its keywords' values: the
+// role can read any other where no_log hides it. It follows no alias.
+func callsLeftOut(n *yaml.Node) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode && n.Kind != yaml.SequenceNode {
+		return n
+	}
+	if mod, _ := taskModule(mapping(n)); mapping(n)["role"] != nil || strings.HasSuffix(mod, "_role") {
+		return leftOut(n, func(k string, _ *yaml.Node) bool {
+			return keywords[k] || k == "role" || strings.HasSuffix(k, "_role") || strings.HasSuffix(k, "_from")
+		})
+	}
+	c := *n
+	c.Content = slices.Clone(n.Content)
+	for i, e := range n.Content {
+		c.Content[i] = callsLeftOut(e)
 	}
 	return &c
 }

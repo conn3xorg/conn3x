@@ -129,6 +129,13 @@ func TestSecretPaths(t *testing.T) {
 			files: map[string]string{"tasks": "- name: c\n  command: \"x {{ seed }}\"\n"}},
 		"vars_files vaulted": {site: "- hosts: all\n  vars: {base: ZZS1}\n  vars_files:\n    - [vault.yml, nope.yml]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ base }}\"}\n",
 			files: map[string]string{"vault.yml": "$ANSIBLE_VAULT;1.1;AES256\n6162\n"}},
+		"call when echo":        {site: "- hosts: all\n  roles:\n    - {role: web, code: ZZS1, when: \"foo is weird\"}\n"},
+		"call environment echo": {site: "- hosts: all\n  roles:\n    - {role: web, code: ZZS1, environment: {A: b}}\n"},
+		"include_role echo":     {site: "- hosts: all\n  tasks:\n    - include_role: {name: web}\n      vars: {code: ZZS1}\n      environment: {A: b}\n"},
+		"play set_fact": {site: "- hosts: all\n  vars: {code: ZZS1}\n  tasks:\n    - set_fact: {db_password: \"{{ code }}\"}\n" +
+			"    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ code }}\"}\n"},
+		"play task vars": {site: "- hosts: all\n  vars: {code: ZZS1}\n  tasks:\n    - name: d\n      file: {path: /tmp/x, state: absent}\n      vars: {db_password: \"{{ code }}\"}\n" +
+			"    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ code }}\"}\n"},
 		"two unknown parameters":  {site: "- hosts: all\n  roles:\n    - {role: web, c1: ZZS1, c2: ZZS2}\n"},
 		"unknown in vars":         {site: "- hosts: all\n  roles:\n    - role: web\n      c1: ZZS1\n      vars: {c2: ZZS2}\n"},
 		"include_role unknown":    {site: "- hosts: all\n  tasks:\n    - include_role: {name: web}\n      vars: {c1: ZZS1, c2: ZZS2}\n"},

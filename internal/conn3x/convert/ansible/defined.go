@@ -126,9 +126,7 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 		}
 	}
 	m := mapping(n)
-	if m["vars"] != nil && m["vars"].Kind == yaml.MappingNode {
-		r.varNodes = append(r.varNodes, m["vars"]) // tied as vars/ files are; see scanSecrets
-	}
+	r.varNodes = append(r.varNodes, setsOf(m)...) // tied as vars/ files are; see scanSecrets
 	add(scalar(m["register"]), "register")
 	add(scalar(mapping(m["loop_control"])["loop_var"]), "loop_var")
 	for _, kv := range pairs(m["vars"]) {
@@ -136,14 +134,11 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 	}
 	switch mod, args := taskModule(m); mod {
 	case "set_fact":
-		sets := &yaml.Node{Kind: yaml.MappingNode} // in any form, tied as task vars are
-		for x, v := range args {
+		for x := range args {
 			if x != "_raw" && x != "cacheable" {
 				add(x, "set_fact")
-				sets.Content = append(sets.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: x}, v)
 			}
 		}
-		r.varNodes = append(r.varNodes, sets)
 	case "include_vars":
 		file := firstNode(args["file"], args["_raw"])
 		if f := scalar(file); !strings.Contains(f, "{{") {
@@ -528,4 +523,18 @@ func (c *converter) varsNode(p string) {
 	default:
 		c.role.varNodes = append(c.role.varNodes, doc.Content[0])
 	}
+}
+
+// setsOf are what task t sets, for a tie graph: its vars, and its
+// set_fact's arguments in any form.
+func setsOf(t map[string]*yaml.Node) []*yaml.Node {
+	sets := &yaml.Node{Kind: yaml.MappingNode}
+	if mod, args := taskModule(t); mod == "set_fact" {
+		for x, v := range args {
+			if x != "_raw" && x != "cacheable" {
+				sets.Content = append(sets.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: x}, v)
+			}
+		}
+	}
+	return []*yaml.Node{t["vars"], sets}
 }
