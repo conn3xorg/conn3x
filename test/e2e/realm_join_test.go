@@ -29,6 +29,7 @@ const (
 
 // realm_join against a Samba domain controller in a container, from Rocky
 // Linux 10 and Ubuntu 24.04: the step refuses a host without the tools,
+// with realmd masked, or with an sssd domain realmd doesn't know, then
 // joins with an ephemeral password that never reaches state, plans clean,
 // doesn't join again, resolves a domain user, and leaves with
 // on_remove = "leave", which keeps the computer account.
@@ -74,6 +75,17 @@ systemctl reload dbus && systemctl restart polkit`,
 				t.Fatalf("an apply without realmd should fail naming it (exit %d):\n%s", code, out)
 			}
 			sh(setup)
+			// A masked realmd, or an sssd domain realmd didn't make, is
+			// refused, never read as no domain.
+			sh("systemctl mask realmd && systemctl stop realmd")
+			if out, code := w.conn3x("apply", "-auto-approve", "-no-color"); code == 0 || !strings.Contains(out, "realmd is masked") {
+				t.Errorf("an apply with realmd masked should fail naming it (exit %d):\n%s", code, out)
+			}
+			sh("systemctl unmask realmd && mkdir -p /etc/sssd/conf.d && printf '[domain/corp.example.org]\\nid_provider = ldap\\n' > /etc/sssd/conf.d/corp.conf")
+			if out, code := w.conn3x("apply", "-auto-approve", "-no-color"); code == 0 || !strings.Contains(out, "[domain/corp.example.org]") {
+				t.Errorf("an apply over another sssd domain should fail naming it (exit %d):\n%s", code, out)
+			}
+			sh("rm /etc/sssd/conf.d/corp.conf")
 
 			w.mustConn3x("apply", "-auto-approve", "-no-color")
 			if got := sh("realm list --name-only"); got != "ad.c3x.test" {

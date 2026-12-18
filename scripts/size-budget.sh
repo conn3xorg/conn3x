@@ -65,7 +65,10 @@ converter_budget=3843000
 # 2,987 KB: room for realm_join (#1968), about 32 KB, and 5 KB to spare.
 # The rest was 2,950 KB on main at a41ead07 and 2,982 KB with it; the
 # converters stayed at 3,838 KB.
-rest_budget=2987000
+# 2,992 KB: room for realm_join's checks that realmd answers and that no
+# other domain's keytab or configuration is there, about 5 KB, and 5 KB
+# to spare. The rest was 2,982 KB at a59b2b4a and 2,987 KB with them.
+rest_budget=2992000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

@@ -52,6 +52,15 @@ var stubs = map[string]string{
 	"id":    `echo "${STUB_UID:-0}"`,
 	"sssd":  `exit 0`,
 	"adcli": `exit 0`,
+	// systemctl and busctl answer as realmd that's static and running,
+	// unless STUB_ENABLED or STUB_BUSCTL_RC say otherwise.
+	"systemctl": `echo "${STUB_ENABLED:-static}"`,
+	"busctl": `[ "${STUB_BUSCTL_RC:-0}" = 0 ] || { echo "Call failed: Could not activate remote peer 'org.freedesktop.realmd': activation request failed: unit is masked" >&2; exit "$STUB_BUSCTL_RC"; }
+echo "v ao 0"`,
+	"gdbus": `exit "${STUB_GDBUS_RC:-0}"`,
+	"klist": `[ "${STUB_KLIST_RC:-0}" = 0 ] || { echo "klist: Bad format in keytab" >&2; exit 1; }
+printf 'Keytab name: FILE:%s\nKVNO Principal\n---- --------------------\n' "$2"
+for p in ${STUB_KEYTAB:-}; do printf '   2 %s\n' "$p"; done`,
 	"realm": `printf '%s\n' "$*" >> "$STUB_DIR/argv"
 env >> "$STUB_DIR/env"
 case $1 in
@@ -73,7 +82,12 @@ esac`,
 func newStubHost(t *testing.T, missing ...string) *stubHost {
 	t.Helper()
 	dir := t.TempDir()
-	for _, tool := range []string{"sh", "cat", "env"} {
+	// The evidence script reads /etc from here: empty, unless a test
+	// writes to it.
+	old := etcRoot
+	etcRoot = t.TempDir()
+	t.Cleanup(func() { etcRoot = old })
+	for _, tool := range []string{"sh", "cat", "env", "sed", "awk"} {
 		p, err := exec.LookPath(tool)
 		if err != nil {
 			t.Skipf("no %s here", tool)
@@ -95,6 +109,18 @@ func newStubHost(t *testing.T, missing ...string) *stubHost {
 func (h *stubHost) file(name string) string {
 	b, _ := os.ReadFile(filepath.Join(h.dir, name))
 	return string(b)
+}
+
+// etc writes a file under the evidence script's /etc.
+func etc(t *testing.T, name, content string) {
+	t.Helper()
+	p := filepath.Join(etcRoot, "etc", name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (h *stubHost) joined() bool { return strings.Contains(h.file("argv"), "join ") }
@@ -149,16 +175,20 @@ func TestJoinFailsClosed(t *testing.T) {
 		missing []string
 		want    string
 	}{
-		"no realm":            {missing: []string{"realm"}, want: "install the realmd package"},
-		"no sssd":             {missing: []string{"sssd"}, want: "sssd (package sssd)"},
-		"no adcli":            {missing: []string{"adcli"}, want: "adcli (package adcli)"},
-		"no sssd nor adcli":   {missing: []string{"sssd", "adcli"}, want: "lacks: sssd (package sssd) adcli (package adcli)"},
-		"not root":            {env: []string{"STUB_UID=1000"}, want: "realm needs root"},
-		"realm list fails":    {env: []string{"STUB_LIST_ERR=realm: Couldn't connect to realm service"}, want: "Couldn't connect to realm service"},
-		"garbage":             {env: []string{"STUB_LIST=Error: org.freedesktop.DBus.Error.ServiceUnknown"}, want: "isn't a realm name"},
-		"no configured line":  {env: []string{"STUB_LIST=ad.example.com\n  type: kerberos"}, want: "didn't say whether"},
-		"another domain":      {env: []string{"STUB_LIST=corp.example.org\n  domain-name: corp.example.org\n  configured: kerberos-member"}, want: "already joined to corp.example.org"},
-		"join without effect": {env: []string{"STUB_JOIN_SILENT=1"}, want: "doesn't show ad.example.com"},
+		"no realm":               {missing: []string{"realm"}, want: "install the realmd package"},
+		"no sssd":                {missing: []string{"sssd"}, want: "sssd (package sssd)"},
+		"no adcli":               {missing: []string{"adcli"}, want: "adcli (package adcli)"},
+		"realmd masked":          {env: []string{"STUB_ENABLED=masked"}, want: "realmd is masked"},
+		"realmd unanswering":     {env: []string{"STUB_BUSCTL_RC=1"}, want: "realmd did not answer on D-Bus"},
+		"no busctl, gdbus fails": {missing: []string{"busctl"}, env: []string{"STUB_GDBUS_RC=1"}, want: "realmd did not answer"},
+		"no busctl nor gdbus":    {missing: []string{"busctl", "gdbus"}, want: "neither busctl nor gdbus"},
+		"no sssd nor adcli":      {missing: []string{"sssd", "adcli"}, want: "lacks: sssd (package sssd) adcli (package adcli)"},
+		"not root":               {env: []string{"STUB_UID=1000"}, want: "realm needs root"},
+		"realm list fails":       {env: []string{"STUB_LIST_ERR=realm: Couldn't connect to realm service"}, want: "Couldn't connect to realm service"},
+		"garbage":                {env: []string{"STUB_LIST=Error: org.freedesktop.DBus.Error.ServiceUnknown"}, want: "isn't a realm name"},
+		"no configured line":     {env: []string{"STUB_LIST=ad.example.com\n  type: kerberos"}, want: "didn't say whether"},
+		"another domain":         {env: []string{"STUB_LIST=corp.example.org\n  domain-name: corp.example.org\n  configured: kerberos-member"}, want: "already joined to corp.example.org"},
+		"join without effect":    {env: []string{"STUB_JOIN_SILENT=1"}, want: "doesn't show ad.example.com"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newStubHost(t, c.missing...)
@@ -195,6 +225,59 @@ func TestJoinFailsClosed(t *testing.T) {
 	h = newStubHost(t)
 	if _, err := Apply(ctx, h, join, ""); err == nil || !strings.Contains(err.Error(), "password_wo") || h.joined() {
 		t.Errorf("no password: %v, ran %q", err, h.file("argv"))
+	}
+	// gdbus stands in for busctl.
+	h = newStubHost(t, "busctl")
+	if did, err := Apply(ctx, h, join, secret); err != nil || !did {
+		t.Errorf("with gdbus only: %v, %v", did, err)
+	}
+}
+
+// A host realm list shows in no domain, but that something else joined,
+// is refused; evidence of the same domain, or none, isn't.
+func TestJoinRefusesADomainRealmCantSee(t *testing.T) {
+	for name, c := range map[string]struct {
+		files map[string]string
+		env   []string
+		want  string
+	}{
+		"keytab for another realm": {map[string]string{"krb5.keytab": "x"}, []string{"STUB_KEYTAB=WEB01$@CORP.EXAMPLE.ORG host/web01@CORP.EXAMPLE.ORG"}, "/etc/krb5.keytab has keys for realm CORP.EXAMPLE.ORG"},
+		"sssd ldap domain":         {map[string]string{"sssd/sssd.conf": "[sssd]\nservices = nss\n[domain/default]\nid_provider = ldap\n"}, nil, "[domain/default]"},
+		"sssd conf.d":              {map[string]string{"sssd/conf.d/corp.conf": "  [domain/corp.example.org]  \n"}, nil, "[domain/corp.example.org]"},
+		"smb ads":                  {map[string]string{"samba/smb.conf": "[global]\n  Security = ADS\n  realm = CORP.EXAMPLE.ORG\n"}, nil, "security = ads with realm corp.example.org"},
+		"smb ads, no realm":        {map[string]string{"samba/smb.conf": "[global]\nsecurity=ads\n"}, nil, "security = ads with realm"},
+		"unreadable keytab":        {map[string]string{"krb5.keytab": "x"}, []string{"STUB_KLIST_RC=1"}, "klist -k /etc/krb5.keytab failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newStubHost(t)
+			h.env = append(h.env, c.env...)
+			for f, body := range c.files {
+				etc(t, f, body)
+			}
+			if did, err := Apply(ctx, h, join, secret); err == nil || did || !strings.Contains(err.Error(), c.want) || h.joined() {
+				t.Errorf("got %v, %v, ran %q; want %q", did, err, h.file("argv"), c.want)
+			}
+		})
+	}
+	h := newStubHost(t)
+	h.env = append(h.env, "STUB_KEYTAB=WEB01$@AD.EXAMPLE.COM")
+	etc(t, "krb5.keytab", "x")
+	etc(t, "sssd/sssd.conf", "[domain/AD.example.com]\n")
+	etc(t, "samba/smb.conf", "security = user\nrealm = CORP.EXAMPLE.ORG\n")
+	if did, err := Apply(ctx, h, join, secret); err != nil || !did {
+		t.Errorf("evidence of the same domain only: %v, %v", did, err)
+	}
+	// klist missing: the keytab can't be read, which is no evidence.
+	h = newStubHost(t, "klist")
+	etc(t, "krb5.keytab", "x")
+	if did, err := Apply(ctx, h, join, secret); err != nil || !did {
+		t.Errorf("a keytab without klist: %v, %v", did, err)
+	}
+}
+
+func TestOtherDomainsRefusesGarbage(t *testing.T) {
+	if got, err := otherDomains("keytab AD.EXAMPLE.COM\nsomething else\n", "ad.example.com"); err == nil {
+		t.Errorf("read as %q", got)
 	}
 }
 

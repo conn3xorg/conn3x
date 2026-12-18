@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/opentofu/opentofu/internal/conn3x/modules"
@@ -137,8 +138,76 @@ done
 [ -z "$missing" ] || { echo "joining a domain needs tools this host lacks:$missing; install them with a package step first" >&2; exit 1; }
 `
 
-const listScript = needRealm + `LC_ALL=C realm list
+// realmdAnswers proves realmd is there to ask: on Rocky Linux 10, realm
+// list prints nothing and exits 0 when realmd is masked, as when it
+// knows no realm, since GLib's proxy ignores a service it can't start.
+const realmdAnswers = `if command -v systemctl >/dev/null 2>&1; then
+  case $(systemctl is-enabled realmd 2>/dev/null) in masked*) echo "realmd is masked, so realm list can't say which domain this host is in: unmask it with systemctl unmask realmd" >&2; exit 1 ;; esac
+fi
+if command -v busctl >/dev/null 2>&1; then
+  out=$(busctl --system call org.freedesktop.realmd /org/freedesktop/realmd org.freedesktop.DBus.Properties Get ss org.freedesktop.realmd.Provider Realms 2>&1)
+elif command -v gdbus >/dev/null 2>&1; then
+  out=$(gdbus call --system --dest org.freedesktop.realmd --object-path /org/freedesktop/realmd --method org.freedesktop.DBus.Properties.Get org.freedesktop.realmd.Provider Realms 2>&1)
+else
+  echo "neither busctl nor gdbus is installed, so there's no way to check realmd answers before trusting realm list" >&2; exit 1
+fi || { printf 'realmd did not answer on D-Bus, so realm list can not be trusted: %s\n' "$out" >&2; exit 1; }
 `
+
+const listScript = needRealm + realmdAnswers + `LC_ALL=C realm list
+`
+
+// etcRoot is where the evidence script looks for /etc; tests point it at
+// a directory of their own.
+var etcRoot = ""
+
+// evidenceScript prints what shows this host in a domain that realm list
+// can't see, one "kind value" line each: the realms in the host keytab's
+// principals, sssd's [domain/...] sections, and smb.conf's realm when
+// security is ads. A file that isn't there is no evidence; one that can't
+// be read is an error.
+func evidenceScript() string {
+	return needRoot + "r=" + ssh.Quote(etcRoot) + `
+if [ -s "$r/etc/krb5.keytab" ] && command -v klist >/dev/null 2>&1; then
+  out=$(LC_ALL=C klist -k "$r/etc/krb5.keytab" 2>&1) || { printf 'klist -k /etc/krb5.keytab failed: %s\n' "$out" >&2; exit 1; }
+  printf '%s\n' "$out" | sed -n 's/^ *[0-9][0-9]* .*@\([^@ ]*\)$/keytab \1/p'
+fi
+for f in "$r/etc/sssd/sssd.conf" "$r"/etc/sssd/conf.d/*.conf; do
+  [ -f "$f" ] || continue
+  sed -n 's/^[[:space:]]*\[domain\/\([^]]*\)\][[:space:]]*$/sssd \1/p' "$f" || exit 1
+done
+if [ -f "$r/etc/samba/smb.conf" ]; then
+  awk '{l = tolower($0); gsub(/[ \t]/, "", l)} l == "security=ads" {a = 1} l ~ /^realm=/ {v = substr(l, 7)} END {if (a) print "smb " v}' "$r/etc/samba/smb.conf" || exit 1
+fi
+`
+}
+
+// otherDomains reads evidenceScript's output, and names each domain it
+// shows other than domain. An smb.conf with security = ads and no realm
+// counts as another.
+func otherDomains(out, domain string) ([]string, error) {
+	var found []string
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		kind, v, _ := strings.Cut(line, " ")
+		var what string
+		switch kind {
+		case "keytab":
+			what = "/etc/krb5.keytab has keys for realm " + v
+		case "sssd":
+			what = "sssd.conf has a [domain/" + v + "] section"
+		case "smb":
+			what = "smb.conf has security = ads with realm " + v
+		default:
+			return nil, fmt.Errorf("the check for other domains printed %q", line)
+		}
+		if !strings.EqualFold(v, domain) && !slices.Contains(found, what) {
+			found = append(found, what)
+		}
+	}
+	return found, nil
+}
 
 func run(ctx context.Context, r modules.Runner, script string, stdin []byte, secret string) (string, error) {
 	res, err := r.Run(ctx, script, stdin)
@@ -216,6 +285,19 @@ func Apply(ctx context.Context, r modules.Runner, j Join, password string) (bool
 	}
 	if len(ds) > 0 {
 		return false, fmt.Errorf("this host is already joined to %s. Conn3x never takes a host out of a domain to join another, so it won't join %s: run realm leave on the host first if it should move", strings.Join(ds, ", "), j.Domain)
+	}
+	// realmd sees only what it joined: a join by hand with adcli, or
+	// sssd's ldap provider, leaves realm list empty.
+	out, err := run(ctx, r, evidenceScript(), nil, "")
+	if err != nil {
+		return false, fmt.Errorf("checking for another domain before joining %s: %w", j.Domain, err)
+	}
+	others, err := otherDomains(out, j.Domain)
+	if err != nil {
+		return false, err
+	}
+	if len(others) > 0 {
+		return false, fmt.Errorf("realm list shows no domain, but this host looks joined to another one: %s. Conn3x won't join %s over it: leave that domain, or remove what's left of it, first", strings.Join(others, "; "), j.Domain)
 	}
 	if err := CheckPassword(password); err != nil {
 		return false, fmt.Errorf("joining %s: %w", j.Domain, err)
