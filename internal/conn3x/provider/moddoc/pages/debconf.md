@@ -38,6 +38,8 @@ In a real configuration, set `value_wo` from a variable with `ephemeral = true`,
 
 **Passwords.** `debconf-show` prints `(password omitted)` for a password question, so for one Conn3x asks debconf itself, through `debconf-communicate`, for the answer the host has. With `value_wo`, state keeps only `value_hmac`, an HMAC of the answer keyed by `CONN3X_HMAC_KEY` or `~/.config/conn3x/hmac.key`; a refresh hashes the host's answer with the same key and compares. A password changed on the host shows up as drift and the next apply sets yours again, without the password ever reaching the plan or state. Every machine that runs this circuit needs the same key, as for a [file](/modules/file) with `content_wo`.
 
+**With `become` through sudo, check the host's sudoers.** If `log_input` or `log_stdin` is set for the account Conn3x logs in as, by a `Defaults` line or a `LOG_INPUT` tag, sudo records the standard input of every command it runs, so the answer from `value_wo` ends up in that I/O log. sudoers can set this per user, per command or per host, so Conn3x can't reliably tell from outside and doesn't check. Turn it off for that account, or log in as root. `doas` has no I/O logging, so it doesn't have this problem.
+
 **Types.** `vtype` is the type the package's templates declare: `boolean`, `select`, `multiselect`, `string`, `password`, `text`, `note`, `title` or `error`. `debconf-set-selections` writes whatever it's given, so a `boolean` must be `true` or `false` here. A changed `vtype` is an update, but a type changed on the host isn't drift: only the answer is compared.
 
 **Where it runs.** debconf is Debian and Ubuntu's. On a host in the Red Hat family the step fails and says so; give those hosts their own steps.

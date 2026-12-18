@@ -25,6 +25,8 @@ Set `password_wo` from a variable with `ephemeral = true`, so the password stays
 
 **The password.** `password_wo` is write-only, so neither state nor the plan holds it. State keeps `password_hmac`, an HMAC of the password made with Argon2id first and keyed with your Conn3x key. A new password changes that value, and the plan shows a change. Since a bcrypt hash has its own random salt, Conn3x can't tell from the file what password it holds. If someone changes the hash by hand, Conn3x doesn't notice until you give a new `password_wo`.
 
+**With `become` through sudo, check the host's sudoers.** If `log_input` or `log_stdin` is set for the account Conn3x logs in as, by a `Defaults` line or a `LOG_INPUT` tag, sudo records the standard input of every command it runs, so the password's bcrypt hash, which can be attacked offline, ends up in that I/O log. sudoers can set this per user, per command or per host, so Conn3x can't reliably tell from outside and doesn't check. Turn it off for that account, or log in as root. `doas` has no I/O logging, so it doesn't have this problem.
+
 **Reading.** On every plan, Conn3x checks that the user's line is in the file, and that the mode, owner and group are as set. A missing line puts the step out of sync, and the next apply writes it again. A change to only `mode`, `owner` or `group` keeps the hash that's there.
 
 **The file.** Without `create = true`, a missing file is an error. A file it creates gets `mode`, or `0644` if you don't set one, so set `mode` and `group` to keep the hashes from everyone on the host.

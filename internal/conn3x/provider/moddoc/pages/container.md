@@ -60,6 +60,8 @@ step "app" {
 
 **Secrets.** `env` is sensitive. Conn3x passes it to the engine on standard input with `--env-file /dev/stdin`, so the values don't appear in the host's process list. They're still in the container's configuration, where `inspect` shows them to anyone who can run the engine.
 
+**With `become` through sudo, check the host's sudoers.** If `log_input` or `log_stdin` is set for the account Conn3x logs in as, by a `Defaults` line or a `LOG_INPUT` tag, sudo records the standard input of every command it runs, so `env` ends up in that I/O log. sudoers can set this per user, per command or per host, so Conn3x can't reliably tell from outside and doesn't check. Turn it off for that account, or log in as root. `doas` has no I/O logging, so it doesn't have this problem.
+
 **Restarts after a reboot.** Docker's daemon starts containers again by their `restart` policy. Podman has no daemon, so with `restart` set to `always` or `unless-stopped`, Conn3x enables `podman-restart.service`, as root or with `systemctl --user` otherwise. If it can't, the apply says so.
 
 **Rules.** `name` starts with a letter or digit and holds letters, digits and `_ . -`. Each port is `host:container`, optionally with an address in front and `/tcp`, `/udp` or `/sctp` after. Each volume is `source:destination`, where the source is an absolute host path or a volume name, with options from `ro`, `rw`, `z` and `Z`. `env` keys are variable names, and values can't hold line breaks. `user` is a name or id, optionally with `:group` after. Label keys can't hold `=`, spaces or control characters, log option keys are option names such as `max-size`, and neither kind of value can hold a line break.
