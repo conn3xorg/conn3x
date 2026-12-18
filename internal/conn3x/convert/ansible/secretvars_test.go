@@ -53,6 +53,7 @@ func TestRoleSecretVars(t *testing.T) {
 		"htpasswd":        {"defaults/main.yml": "app_htpasswd: ZZS1\n"},
 		"salt":            {"defaults/main.yml": "app_salt: ZZS1\n"},
 		"secret_key_base": {"defaults/main.yml": "app_secret_key_base: ZZS1\n"},
+		"secretKeyBase":   {"defaults/main.yml": "appSecretKeyBase: ZZS1\n"},
 		"command rule":    {"defaults/main.yml": "app_token: \"ZZS1 x\"\n", "tasks/main.yml": "- name: c\n  command: \"setup --token {{ app_token }}\"\n  args: {creates: /etc/x}\n"},
 		"lower":           {"defaults/main.yml": "app_token: ZZS1É\n", "tasks/main.yml": line("app_token | lower")},
 		"enablerepo":      {"defaults/main.yml": "app_token: \"ZZS1*\"\n", "tasks/main.yml": "- name: p\n  yum: {name: x, enablerepo: \"{{ app_token }}\"}\n"},

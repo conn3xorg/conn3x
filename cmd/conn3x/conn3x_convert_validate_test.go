@@ -42,6 +42,7 @@ func TestConvertRoleSecretDefaultValidates(t *testing.T) {
 		files map[string]string
 		vars  string // the tfvars plan gets, besides the hosts and login
 		want  []string
+		not   []string // what main.tf mustn't hold
 	}{
 		"simple": {
 			files: map[string]string{"site.yml": roles, "roles/web/defaults/main.yml": "db_password: hunter2\n", "roles/web/tasks/main.yml": line("db_password")},
@@ -98,6 +99,25 @@ func TestConvertRoleSecretDefaultValidates(t *testing.T) {
 			vars: `web_rhsm_key = "x"`,
 			want: []string{"rhsm_key = var.web_rhsm_key", "sensitive   = true"},
 		},
+		"two calls": {
+			files: map[string]string{"site.yml": "- hosts: all\n  roles:\n    - {role: web, db_password: hunter2}\n    - {role: web, db_password: hunter3}\n",
+				"roles/web/defaults/main.yml": "db_password: \"\"\n", "roles/web/meta/main.yml": "allow_duplicates: true\n", "roles/web/tasks/main.yml": line("db_password")},
+			vars: "web_db_password = \"x\"\nweb_2_db_password = \"y\"",
+			want: []string{"db_password = var.web_db_password", "db_password = var.web_2_db_password"},
+		},
+		"two plays": {
+			files: map[string]string{"site.yml": "- hosts: all\n  vars: {db_password: hunter2}\n  roles: [web]\n- hosts: all\n  vars: {db_password: hunter3}\n  roles: [web]\n",
+				"roles/web/defaults/main.yml": "db_password: \"\"\n", "roles/web/tasks/main.yml": line("db_password")},
+			vars: "web_db_password = \"x\"\nweb_2_db_password = \"y\"",
+			want: []string{"db_password = var.web_db_password", "db_password = var.web_2_db_password"},
+		},
+		"same value twice": {
+			files: map[string]string{"site.yml": "- hosts: all\n  vars: {db_password: hunter2}\n  roles: [web]\n- hosts: all\n  roles:\n    - {role: web, db_password: hunter2}\n",
+				"roles/web/defaults/main.yml": "db_password: \"\"\n", "roles/web/tasks/main.yml": line("db_password")},
+			vars: `web_db_password = "x"`,
+			want: []string{"db_password = var.web_db_password"},
+			not:  []string{"var.web_2_db_password"},
+		},
 		"root name taken": {
 			files: map[string]string{"site.yml": "- hosts: all\n  roles:\n    - role: ssh\n", "roles/ssh/defaults/main.yml": "user: hunter2\n",
 				"roles/ssh/tasks/main.yml": "- name: register\n  no_log: true\n  community.general.redhat_subscription: {activationkey: \"{{ user }}\", org_id: '1'}\n"},
@@ -134,6 +154,11 @@ func TestConvertRoleSecretDefaultValidates(t *testing.T) {
 			for _, w := range tc.want {
 				if !strings.Contains(string(main), w) {
 					t.Errorf("missing %q:\n%s", w, main)
+				}
+			}
+			for _, w := range tc.not {
+				if strings.Contains(string(main), w) {
+					t.Errorf("holds %q:\n%s", w, main)
 				}
 			}
 			if !slices.Contains(tc.want, "sensitive   = true") && strings.Contains(string(main), "sensitive") {

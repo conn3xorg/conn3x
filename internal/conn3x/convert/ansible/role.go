@@ -1947,9 +1947,10 @@ func anchorsIn(n *yaml.Node) []*yaml.Node {
 }
 
 // secretName says whether k's last word names a secret, or k ends in
-// secret_key_base, as Rails' does.
+// secret_key_base, as Rails' does, or secretKeyBase.
 func secretName(k string) bool {
-	return secretNouns[lastWord(k)] || strings.HasSuffix(strings.ToLower(k), "secret_key_base")
+	w := strings.ToLower(strings.Join(nameWord.FindAllString(k, -1), "_"))
+	return secretNouns[lastWord(k)] || strings.HasSuffix(w, "secret_key_base")
 }
 
 // lastWord is a name's last word, lower case, as in db_password_1 or

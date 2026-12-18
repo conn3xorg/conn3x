@@ -581,18 +581,25 @@ type secretVar struct {
 	sensitive bool
 }
 
-// secretRoot is the root variable for the role r's secret k, which it
-// withholds or a play passes, declared the first time: <role>_<k>, or
-// <role>__<k> if another role's secret or the root's own variable has that
-// name, as web's db_password and web_db's password would.
-func (c *converter) secretRoot(r *convertedRole, k string) string {
+// secretRoot is the root variable for the role r's secret k, declared the
+// first time. For one r withholds, val is "" and every call shares
+// <role>_<k>. For one a call passes, val is the value and module the
+// call's module, so calls that pass the same value share <module>_<k> and
+// those that pass another each get their own. It's <base>__<k> instead if
+// another secret or the root's own variable has that name, as web's
+// db_password and web_db's password would.
+func (c *converter) secretRoot(r *convertedRole, k, val, module string) string {
 	id := r.dir + "/" + k
+	base := strings.ReplaceAll(strings.TrimPrefix(r.dir, "circuit-"), "-", "_")
+	if val != "" {
+		// Only an id: the value is never written.
+		id, base = id+"="+val, module
+	}
 	for name, v := range c.secretVars {
 		if v.id == id {
 			return name
 		}
 	}
-	base := strings.ReplaceAll(strings.TrimPrefix(r.dir, "circuit-"), "-", "_")
 	// The root declares these itself.
 	taken := func(n string) bool {
 		return c.secretVars[n] != nil || n == "ssh_user" || n == "ssh_private_key_file" || strings.HasSuffix(n, "_hosts")
@@ -611,8 +618,8 @@ func (c *converter) secretRoot(r *convertedRole, k string) string {
 	// can't read a sensitive value, and the converter keeps those out of
 	// both.
 	desc := fmt.Sprintf("%s for %s: a secret in %sdefaults or %svars, which the converter leaves out, so set it yourself.", k, r.dir, r.from, r.from)
-	if !slices.Contains(r.withheld, k) {
-		desc = fmt.Sprintf("%s for %s: a secret the playbook passes, which the converter leaves out, so set it yourself.", k, r.dir)
+	if val != "" {
+		desc = fmt.Sprintf("%s for module %s: a secret the playbook passes, which the converter leaves out, so set it yourself.", k, module)
 	}
 	c.secretVars[name] = &secretVar{id: id, sensitive: r.sensitive[k], desc: desc}
 	return name
@@ -709,7 +716,11 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 			b.AppendNewline()
 			gap = false
 		}
-		b.SetAttributeRaw(k, rawTokens("var."+c.secretRoot(r, k)))
+		val := ""
+		if vals[k] != nil {
+			val = vals[k].Value
+		}
+		b.SetAttributeRaw(k, rawTokens("var."+c.secretRoot(r, k, val, name)))
 	}
 	if after != "" {
 		b.AppendNewline()
