@@ -31,7 +31,11 @@ set -euo pipefail
 # 3,820 KB: room for the secret fixes of #2200, which follow every path a
 # secret can take to the output. The converters were 3,790 KB on main at
 # a3b77d07 and 3,800 KB with the first of those fixes at 06d9eb32.
-converter_budget=3820000
+# 3,832 KB: luks_device (#2209) added its converter on main while the
+# #2200 fixes were open. Rebased onto it at e93366b6, the converters were
+# 3,824 KB, over 3,820; this leaves about 8 KB for the dynamic-lookup
+# forms still open in #2200.
+converter_budget=3832000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
