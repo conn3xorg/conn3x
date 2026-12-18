@@ -2515,7 +2515,7 @@ const secretLeftOut = "(secret left out; see the playbook)"
 // slash: a key of key=value, or a command line's flag, /password as
 // Windows writes one. It starts with an ASCII letter, so ñ--password is
 // --password, and goes on in any language's.
-var argName = regexp.MustCompile(`(?:-{1,2}|/)?[A-Za-z][\p{L}\p{N}_-]*`)
+var argName = regexp.MustCompile(`(?:-{1,2}|/)?[A-Za-z][\p{L}\p{N}_]*(?:-[\p{L}\p{N}_]+)*`)
 
 // argValue is the value after a name: up to a space outside quotes, an
 // escape, a $(...) or a backquoted command, a backslash escaping a double
@@ -2682,13 +2682,14 @@ func redactedTask(n *yaml.Node) *yaml.Node {
 // publicKeyModule names modules whose name reads as a secret's, but whose
 // key is a public one, or one they make on the host, so their arguments are
 // read one by one.
-var publicKeyModule = map[string]bool{"authorized_key": true, "authorized_keys": true, "apt_key": true, "rpm_key": true,
-	"pacman_key": true, "gpg_key": true, "openssl_publickey": true, "openssh_cert": true, "java_cert": true,
+var publicKeyModule = map[string]bool{"authorized_key": true, "apt_key": true, "rpm_key": true,
+	"pacman_key": true, "openssl_publickey": true, "openssh_cert": true, "java_cert": true,
 	"github_key": true, "github_deploy_key": true, "gitlab_deploy_key": true, "digital_ocean_sshkey": true,
-	"hcloud_ssh_key": true, "ec2_key": true, "os_keypair": true, "sshd_hostkey": true,
+	"hcloud_ssh_key": true, "ec2_key": true, "os_keypair": true,
 	// These make a private key on the host, so it never passes through
-	// their arguments; a passphrase is still read by its name.
-	"openssl_privatekey": true, "openssl_privatekey_pipe": true, "openssh_keypair": true, "wireguard_keypair": true}
+	// their arguments; a passphrase is still read by its name. Not
+	// openssl_privatekey_pipe: its content is the current private key.
+	"openssl_privatekey": true, "openssh_keypair": true}
 
 // redacted copies a task for echoing, with every secret-named value, at any
 // depth, replaced by secretLeftOut.

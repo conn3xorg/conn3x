@@ -413,8 +413,6 @@ func TestHideSecretArgsLinear(t *testing.T) {
 // refused by its own.
 func TestHostModulesPublicKeyModules(t *testing.T) {
 	for _, task := range []string{
-		"community.crypto.openssl_privatekey_pipe: {path: /x}",
-		"community.general.wireguard_keypair: {path: /x}",
 		"community.general.pacman_key: {id: ABC, url: 'https://example.com/k'}",
 		"community.general.java_cert: {cert_path: /x, keystore_path: /y}",
 		"community.general.github_deploy_key: {owner: o, repo: r, name: n, key: 'ssh-ed25519 AAAA'}",
@@ -425,7 +423,7 @@ func TestHostModulesPublicKeyModules(t *testing.T) {
 			t.Errorf("%s: review %+v", task, res.Review)
 		}
 	}
-	for _, mod := range []string{"openssl_privatekey", "community.crypto.openssl_privatekey_pipe", "community.general.wireguard_keypair"} {
+	for _, mod := range []string{"openssl_privatekey"} {
 		res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      "+mod+": {path: /x, passphrase: SEKRETv1}\n")
 		if len(res.Review) != 1 || strings.Contains(shown(res), "SEKRET") {
 			t.Errorf("%s: review %+v\n%s", mod, res.Review, res.HCL)
@@ -434,5 +432,29 @@ func TestHostModulesPublicKeyModules(t *testing.T) {
 	res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      openssl_privatekey: {path: /x}\n")
 	if len(res.Review) != 0 {
 		t.Errorf("openssl_privatekey: review %+v\n%s", res.Review, res.HCL)
+	}
+}
+
+// openssl_privatekey_pipe takes the current private key as content, a
+// plain name, so it stays a secret module: hidden in the echo, refused
+// under -host-modules, in every form.
+func TestPrivateKeyPipeStaysSecret(t *testing.T) {
+	const key = "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JSUV2Z0lCQURBTkJna3Fo"
+	for _, task := range []string{
+		"community.crypto.openssl_privatekey_pipe: {content: " + key + ", content_base64: true}",
+		"openssl_privatekey_pipe: {content: " + key + "}",
+		"openssl_privatekey_pipe: content=" + key,
+	} {
+		res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      "+task+"\n")
+		if len(res.Review) != 1 || strings.Contains(shown(res), key) {
+			t.Errorf("host-modules %s: review %+v\n%s", task, res.Review, shown(res))
+		}
+		res = convertString(t, "- hosts: box\n  tasks:\n    - name: t\n      "+task+"\n      loop: \"{{ q }}\"\n")
+		if strings.Contains(shown(res), key) {
+			t.Errorf("echo %s:\n%s", task, shown(res))
+		}
+	}
+	if got := hideSecretArgs("x a\u00f1--password SEKRETv1"); strings.Contains(got, "SEKRET") {
+		t.Errorf("a\u00f1--password: %q", got)
 	}
 }
