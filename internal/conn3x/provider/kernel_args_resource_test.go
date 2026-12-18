@@ -32,6 +32,8 @@ func (g *grubbyHost) answer(script string) (string, int) {
 	defer g.mu.Unlock()
 	g.scripts = append(g.scripts, script)
 	switch {
+	case strings.Contains(script, "mktemp -d /var/tmp/conn3x-kernel-args"):
+		return "/var/tmp/conn3x-kernel-args.Ab12Cd\n", 0
 	case strings.Contains(script, "grubby --update-kernel=ALL"):
 		s := kernelargs.Spec{Args: map[string]string{}}
 		for _, m := range grubbyArgs.FindAllStringSubmatch(script, -1) {

@@ -26,22 +26,26 @@ var ctx = context.Background()
 // /etc/default/grub, and writes grub.cfg on update-grub. Every script is
 // kept.
 type fakeHost struct {
-	id         string
-	nonRoot    bool
-	noGrubby   bool
-	proc       string
-	entries    []string // each entry's args, root= included
-	kernelLine *string
-	grub       *string // /etc/default/grub
-	link       bool    // which is a symbolic link
-	dropIn     string  // shell a grub.d file runs
-	mkconfig   string
-	mkFails    bool
-	grubCfg    []string // linux lines of grub.cfg
-	cfgExtra   string   // a linux line update-grub adds, as os-prober would
-	grubbyNoop bool     // grubby that exits 0 and changes nothing
-	mangle     func(string) string
-	cmds       []string
+	id          string
+	nonRoot     bool
+	noGrubby    bool
+	proc        string
+	entries     []string // each entry's args, root= included
+	kernelLine  *string
+	grub        *string // /etc/default/grub
+	link        bool    // which is a symbolic link
+	dropIn      string  // shell a grub.d file runs
+	mkconfig    string
+	mkFails     bool
+	grubCfg     []string // linux lines of grub.cfg
+	cfgExtra    string   // a linux line update-grub adds, as os-prober would
+	grubbyNoop  bool     // grubby that exits 0 and changes nothing
+	mangle      func(string) string
+	grubbyFail  bool
+	linkOnWrite bool      // a link appears between the read and the write
+	snap        *fakeHost // what the snapshot copied
+	restored    bool
+	cmds        []string
 }
 
 func (f *fakeHost) family() string {
@@ -56,19 +60,18 @@ func (f *fakeHost) family() string {
 
 var quoted = regexp.MustCompile(`'--(args|remove-args)=([^']*)'`)
 
-// grubbyName is grubby's sed pattern for a name: . is any character.
-func grubbyName(n string) *regexp.Regexp {
-	return regexp.MustCompile("^" + strings.ReplaceAll(regexp.QuoteMeta(n), `\.`, ".") + "$")
-}
-
-// grubbyUpdate is grubby's update_args: each removed name goes, each added
-// one goes and is appended, matched as sed patterns.
+// grubbyUpdate is grubby 8.40's update_args: sed -E
+// "s/(^|[[:space:]])NAME(([[:space:]]|$)|([=][^ ]*([$]*)))/ /g" over the
+// joined line for each removed name, then each added one's, which is then
+// appended. Like sed, a match eats the space a next copy would need.
 func (f *fakeHost) grubbyUpdate(tokens, add, remove []string) []string {
+	line := strings.Join(tokens, " ")
 	for _, n := range append(slices.Clone(remove), add...) {
-		re := grubbyName(key(n))
-		tokens = slices.DeleteFunc(slices.Clone(tokens), func(t string) bool { return re.MatchString(key(t)) })
+		re := regexp.MustCompile(`(^|[[:space:]])` + strings.ReplaceAll(regexp.QuoteMeta(key(n)), `\.`, ".") + `(([[:space:]]|$)|([=][^ ]*([$]*)))`)
+		re.Longest()
+		line = re.ReplaceAllString(line, " ")
 	}
-	tokens = append(tokens, add...)
+	tokens = append(strings.Fields(line), add...)
 	if f.mangle != nil {
 		for i := range tokens {
 			tokens[i] = f.mangle(tokens[i])
@@ -89,7 +92,20 @@ func (f *fakeHost) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 		return ssh.Result{Stderr: []byte("grubby is not installed"), ExitCode: 1}, nil
 	case strings.Contains(cmd, `echo "f $fam"`):
 		return ssh.Result{Stdout: []byte(f.read())}, nil
+	case strings.Contains(cmd, "mktemp -d /var/tmp/conn3x-kernel-args"):
+		c := *f
+		c.entries = slices.Clone(f.entries)
+		f.snap = &c
+		return ssh.Result{Stdout: []byte("/var/tmp/conn3x-kernel-args.Ab12Cd\n")}, nil
+	case strings.Contains(cmd, "b='/var/tmp/conn3x-kernel-args.Ab12Cd'") && strings.Contains(cmd, "cp -p"):
+		f.entries, f.kernelLine, f.grub, f.restored = f.snap.entries, f.snap.kernelLine, f.snap.grub, true
+		return ssh.Result{}, nil
+	case cmd == "set -e\nrm -rf -- '/var/tmp/conn3x-kernel-args.Ab12Cd'\n":
+		return ssh.Result{}, nil
 	case strings.Contains(cmd, "grubby --update-kernel=ALL"):
+		if f.grubbyFail {
+			return ssh.Result{Stderr: []byte("grubby: boom"), ExitCode: 1}, nil
+		}
 		if f.grubbyNoop {
 			return ssh.Result{}, nil
 		}
@@ -122,6 +138,8 @@ func (f *fakeHost) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 			f.grub = &g
 		}
 		return ssh.Result{}, nil
+	case strings.Contains(cmd, `cat > "$tmp"`) && f.linkOnWrite && strings.Contains(cmd, "[ ! -L /etc/default/grub ]"):
+		return ssh.Result{Stderr: []byte("/etc/default/grub became a symbolic link"), ExitCode: 1}, nil
 	case strings.Contains(cmd, `cat > "$tmp"`):
 		g := string(stdin)
 		f.grub = &g
@@ -131,7 +149,7 @@ func (f *fakeHost) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 			return ssh.Result{Stderr: []byte("grub-probe: error: failed to get canonical path of `overlay'."), ExitCode: 1}, nil
 		}
 		v, _ := f.sourced(true)
-		f.grubCfg = []string{"\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro " + v[0] + " " + v[1], "\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro single " + v[0]}
+		f.grubCfg = []string{"\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro " + v[0] + " " + v[1], "\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro single " + v[0], "\tlinux\t/boot/memtest86+x64.efi"}
 		if f.cfgExtra != "" {
 			f.grubCfg = append(f.grubCfg, f.cfgExtra)
 		}
@@ -193,6 +211,7 @@ func (f *fakeHost) read() string {
 		v, _ := f.sourced(true)
 		fmt.Fprintf(&b, "d0 %s\nD0 %s\nd %s\nD %s\n", v0[0], v0[1], v[0], v[1])
 	}
+	b.WriteString("v vmlinuz-6.12\n")
 	if f.grubCfg != nil {
 		b.WriteString("C\n")
 	}
@@ -221,6 +240,15 @@ func (f *fakeHost) sourced(dropIn bool) ([2]string, error) {
 }
 
 func ptr(s string) *string { return &s }
+
+func grubbyCmd(h *fakeHost) string {
+	for _, c := range h.cmds {
+		if i := strings.LastIndex(c, "grubby --update-kernel=ALL"); i >= 0 {
+			return c[i:]
+		}
+	}
+	return ""
+}
 
 func ranGrubby(h *fakeHost) bool {
 	return slices.ContainsFunc(h.cmds, func(c string) bool { return strings.Contains(c, "grubby --update-kernel") })
@@ -355,7 +383,7 @@ func TestRedHatReadAndApply(t *testing.T) {
 	if !got.InSync(cgroups) || !got.RebootRequired(cgroups) {
 		t.Errorf("after apply %+v", got)
 	}
-	grubby := h.cmds[2]
+	grubby := grubbyCmd(h)
 	if !strings.Contains(grubby, `grubby --update-kernel=ALL '--args=quiet systemd.unified_cgroup_hierarchy=1' '--remove-args=rhgb' >/dev/null`) {
 		t.Errorf("grubby ran as:\n%s", grubby)
 	}
@@ -488,8 +516,8 @@ func TestRedHatOtherSpelling(t *testing.T) {
 	if _, err := Apply(ctx, h, Spec{Args: map[string]string{"intel_iommu": "on"}}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(h.cmds[1], `'--args=intel_iommu=on' '--remove-args=intel-iommu'`) || h.entries[0] != "root=UUID=1 ro intel_iommu=on" {
-		t.Errorf("entry %q after %s", h.entries[0], h.cmds[1])
+	if !strings.Contains(grubbyCmd(h), `'--args=intel_iommu=on' '--remove-args=intel-iommu'`) || h.entries[0] != "root=UUID=1 ro intel_iommu=on" {
+		t.Errorf("entry %q after %s", h.entries[0], grubbyCmd(h))
 	}
 }
 
@@ -690,13 +718,19 @@ func TestDebianDropInOverrides(t *testing.T) {
 }
 
 // A failed read-back that isn't a drop-in's doing says so, and the file is
-// put back.
+// put back. Another system's entry and memtest86+ don't count.
 func TestDebianReadBackFails(t *testing.T) {
 	h := debianHost()
+	h.cfgExtra = "\tlinuxefi\t/vmlinuz-5.10.0-other root=/dev/sdb1 ro rhgb"
+	if _, err := Apply(ctx, h, cgroups); err != nil {
+		t.Errorf("another system's entry: %v", err)
+	}
+
+	h = debianHost()
 	was := *h.grub
-	h.cfgExtra = "\tlinux\t/vmlinuz-other root=/dev/sdb1 ro rhgb"
+	h.cfgExtra = "\tlinuxefi\t/boot/vmlinuz-6.12 root=/dev/sdb1 ro rhgb"
 	_, err := Apply(ctx, h, cgroups)
-	if err == nil || strings.Contains(err.Error(), "/etc/default/grub.d") || !strings.Contains(err.Error(), "another system") || !strings.Contains(err.Error(), "line 12 of /boot/grub/grub.cfg") {
+	if err == nil || strings.Contains(err.Error(), "/etc/default/grub.d") || !strings.Contains(err.Error(), "a script in /etc/grub.d") || !strings.Contains(err.Error(), "the linuxefi line on line 13 of /boot/grub/grub.cfg") {
 		t.Errorf("got %v", err)
 	}
 	if *h.grub != was {
@@ -788,8 +822,7 @@ func TestGrubbyArgumentsAreQuoted(t *testing.T) {
 	if _, err := Apply(ctx, h, s); err != nil {
 		t.Fatal(err)
 	}
-	line := h.cmds[1][strings.LastIndex(h.cmds[1], "grubby --update-kernel=ALL"):]
-	if line != "grubby --update-kernel=ALL '--args=a=1 b.c-d=x,y:z/w' '--remove-args=rhgb quiet' >/dev/null\n" {
+	if line := grubbyCmd(h); line != "grubby --update-kernel=ALL '--args=a=1 b.c-d=x,y:z/w' '--remove-args=rhgb quiet' >/dev/null\n" {
 		t.Errorf("grubby line %q", line)
 	}
 }
@@ -799,7 +832,7 @@ func TestGrubbyArgumentsAreQuoted(t *testing.T) {
 func runReadScript(t *testing.T, root, uid string) (ssh.Result, string) {
 	t.Helper()
 	script := readScript
-	for _, p := range []string{"/etc/os-release", "/etc/default/grub", "/etc/kernel/cmdline", "/proc/cmdline", "/boot/grub/grub.cfg"} {
+	for _, p := range []string{"/etc/os-release", "/etc/default/grub", "/etc/kernel/cmdline", "/proc/cmdline", "/boot/grub/grub.cfg", "/boot/vmlinuz-"} {
 		script = strings.ReplaceAll(script, p, root+p)
 	}
 	script = strings.ReplaceAll(script, "$(id -u)", uid)
@@ -847,6 +880,12 @@ func TestPreambleThroughTheShell(t *testing.T) {
 	if res.ExitCode != 0 || !strings.HasPrefix(string(res.Stdout), "f debian\np ro \n") {
 		t.Errorf("root: %+v", res)
 	}
+	// The PATH the test runs with has no grubby.
+	writeFiles(t, root, map[string]string{"/etc/os-release": "ID=rocky\nID_LIKE=\"rhel centos fedora\"\n"})
+	res, _ = runReadScript(t, root, "0")
+	if res.ExitCode != 1 || !strings.Contains(string(res.Stderr), "grubby is not installed") {
+		t.Errorf("no grubby: %+v", res)
+	}
 }
 
 // The Debian read, through sh: both variables, before and after the
@@ -859,7 +898,8 @@ func TestDebianReadThroughTheShell(t *testing.T) {
 		"/etc/default/grub":                   "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\nGRUB_CMDLINE_LINUX=\"console=tty0\"\n",
 		"/etc/default/grub.d/50-cloudimg.cfg": "GRUB_CMDLINE_LINUX_DEFAULT=\"$GRUB_CMDLINE_LINUX_DEFAULT console=ttyS0\"\n",
 		"/etc/default/grub.d/README":          "GRUB_CMDLINE_LINUX=ignored\n",
-		"/boot/grub/grub.cfg":                 "menuentry 'Debian' {\n\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro console=tty0 quiet console=ttyS0\n\tinitrd\t/boot/initrd.img\n}\n",
+		"/boot/grub/grub.cfg":                 "menuentry 'Debian' {\n\tlinux\t/boot/vmlinuz-6.12 root=UUID=2b ro console=tty0 quiet console=ttyS0\n\tinitrd\t/boot/initrd.img\n}\nmenuentry 'Memory test' {\n\tlinux\t/boot/memtest86+x64.efi\n}\n",
+		"/boot/vmlinuz-6.12":                  "",
 	})
 	res, _ := runReadScript(t, root, "0")
 	if res.ExitCode != 0 {
@@ -881,14 +921,31 @@ func TestDebianReadThroughTheShell(t *testing.T) {
 		t.Errorf("assigns %q", h.Assigns)
 	}
 
-	// A drop-in that fails fails the read, as update-grub would.
-	writeFiles(t, root, map[string]string{"/etc/default/grub.d/60-bad.cfg": "false\n"})
+	// A drop-in that fails fails the read, as update-grub would, even
+	// with a command that succeeds after it.
+	writeFiles(t, root, map[string]string{"/etc/default/grub.d/60-bad.cfg": "false\nGRUB_X=1\n"})
 	res, _ = runReadScript(t, root, "0")
 	if res.ExitCode == 0 || !strings.Contains(string(res.Stderr), "/etc/default/grub.d failed") {
 		t.Errorf("failing drop-in: %+v", res)
 	}
 	if err := os.Remove(root + "/etc/default/grub.d/60-bad.cfg"); err != nil {
 		t.Fatal(err)
+	}
+	good, _ := os.ReadFile(root + "/etc/default/grub")
+	writeFiles(t, root, map[string]string{"/etc/default/grub": "false\n" + string(good)})
+	res, _ = runReadScript(t, root, "0")
+	if res.ExitCode == 0 || !strings.Contains(string(res.Stderr), "/etc/default/grub failed, as it would") {
+		t.Errorf("failing /etc/default/grub: %+v", res)
+	}
+	writeFiles(t, root, map[string]string{"/etc/default/grub": string(good)})
+
+	// Without a kernel in /boot, grub.cfg has no line that counts.
+	if err := os.Remove(root + "/boot/vmlinuz-6.12"); err != nil {
+		t.Fatal(err)
+	}
+	res, _ = runReadScript(t, root, "0")
+	if h, _ := parse(string(res.Stdout)); !h.Configured[len(h.Configured)-1].Missing {
+		t.Errorf("no kernel: %+v", h.Configured)
 	}
 
 	// A link is reported.
@@ -901,5 +958,161 @@ func TestDebianReadThroughTheShell(t *testing.T) {
 	res, _ = runReadScript(t, root, "0")
 	if h, err := parse(string(res.Stdout)); err != nil || !h.DefaultLink {
 		t.Errorf("link: %+v, %v", h, err)
+	}
+}
+
+// A host with no boot entries isn't in sync, however its other lines read.
+func TestRedHatNoEntriesNotInSync(t *testing.T) {
+	h := rockyHost()
+	h.entries = nil
+	h.kernelLine = ptr("root=UUID=1 ro quiet systemd.unified_cgroup_hierarchy=1")
+	h.grub = ptr("GRUB_CMDLINE_LINUX=\"\"\n")
+	if got, err := Read(ctx, h); err != nil || got.InSync(cgroups) {
+		t.Errorf("read %+v, %v", got, err)
+	}
+}
+
+// grubby makes a missing /etc/kernel/cmdline from the last entry, which
+// is what it's compared with.
+func TestRedHatNewKernelCmdlineFromTheLastEntry(t *testing.T) {
+	h := rockyHost()
+	h.entries = []string{"root=UUID=1 ro rhgb", "root=UUID=2 ro rhgb debug"}
+	if _, err := Apply(ctx, h, cgroups); err != nil {
+		t.Fatal(err)
+	}
+	if *h.kernelLine != "root=UUID=2 ro debug quiet systemd.unified_cgroup_hierarchy=1" {
+		t.Errorf("/etc/kernel/cmdline = %q", *h.kernelLine)
+	}
+}
+
+// Emptying GRUB_CMDLINE_LINUX leaves no line to read back, which is right.
+func TestRedHatEmptiesGrubCmdline(t *testing.T) {
+	for _, c := range []struct {
+		grub string
+		s    Spec
+	}{
+		{"GRUB_CMDLINE_LINUX=\"rhgb\"\n", Spec{Remove: []string{"rhgb"}}},
+		{"GRUB_CMDLINE_LINUX=\"intel-iommu=off\"\n", Spec{Remove: []string{"intel_iommu"}}},
+	} {
+		h := rockyHost()
+		h.entries = []string{"root=UUID=1 ro rhgb intel-iommu=off"}
+		h.grub = &c.grub
+		if _, err := Apply(ctx, h, c.s); err != nil {
+			t.Errorf("%q: %v", c.grub, err)
+		}
+		if !strings.Contains(*h.grub, `GRUB_CMDLINE_LINUX=""`) {
+			t.Errorf("%q: left %q", c.grub, *h.grub)
+		}
+	}
+}
+
+// grubby's sed runs over the whole line, where a . in a name matches = or
+// a space too. The scan's repros.
+func TestRedHatDotMatchesAcrossArguments(t *testing.T) {
+	for _, c := range []struct {
+		entry, want string
+		s           Spec
+	}{
+		{"root=UUID=1 ro a=b", `"a=b"`, Spec{Remove: []string{"a.b"}}},
+		{"root=UUID=1 ro rd rhgb", `"rd rhgb"`, Spec{Remove: []string{"rd.rhgb"}}},
+		{"root=UUID=1 ro a=b=c", `"a=b=c"`, Spec{Args: map[string]string{"a.b": "1"}}},
+		// After a.b goes, a later run would take aXb=1 too.
+		{"root=UUID=1 ro a.b aXb=1", `"aXb=1"`, Spec{Remove: []string{"a.b"}}},
+	} {
+		h := rockyHost()
+		h.entries = []string{c.entry}
+		_, err := Apply(ctx, h, c.s)
+		if err == nil || !strings.Contains(err.Error(), c.want+", which grubby would take") {
+			t.Errorf("%q: got %v", c.entry, err)
+		}
+		if ranGrubby(h) {
+			t.Errorf("%q: grubby ran", c.entry)
+		}
+	}
+}
+
+// grubby writes GRUB_CMDLINE_LINUX back in double quotes, so what single
+// quotes kept literal would run on the next read. Boot entries keep them.
+func TestRedHatQuotesInGrubCmdline(t *testing.T) {
+	for _, g := range []string{
+		"GRUB_CMDLINE_LINUX='rhgb x=$(touch /tmp/pwn-sub)'\n",
+		"GRUB_CMDLINE_LINUX='rhgb x=`id`'\n",
+		"GRUB_CMDLINE_LINUX='rhgb home=$HOME'\n",
+		"GRUB_CMDLINE_LINUX='rhgb dyndbg=\"file\"'\n",
+	} {
+		h := rockyHost()
+		h.grub = ptr(g)
+		_, err := Apply(ctx, h, Spec{Args: map[string]string{"quiet": ""}})
+		if err == nil || !strings.Contains(err.Error(), "inside double quotes") {
+			t.Errorf("%q: got %v", g, err)
+		}
+		if ranGrubby(h) {
+			t.Errorf("%q: grubby ran", g)
+		}
+	}
+	h := rockyHost()
+	h.entries = []string{"root=UUID=1 ro rhgb $tuned_params"}
+	if _, err := Apply(ctx, h, cgroups); err != nil {
+		t.Errorf("$tuned_params in an entry: %v", err)
+	}
+}
+
+// When grubby fails, or changes what the step doesn't own, the files it
+// can change are put back.
+func TestRedHatRestores(t *testing.T) {
+	for _, name := range []string{"fails", "mangles"} {
+		h := rockyHost()
+		if name == "fails" {
+			h.grubbyFail = true
+		} else {
+			h.mangle = func(t string) string { return strings.ReplaceAll(t, "ro", "rw") }
+		}
+		was := slices.Clone(h.entries)
+		wasGrub := *h.grub
+		_, err := Apply(ctx, h, cgroups)
+		if err == nil || !strings.Contains(err.Error(), "back as they were") || !h.restored {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if !slices.Equal(h.entries, was) || *h.grub != wasGrub || h.kernelLine != nil {
+			t.Errorf("%s: left %q, %q, %v", name, h.entries, *h.grub, h.kernelLine)
+		}
+	}
+	h := rockyHost()
+	if _, err := Apply(ctx, h, cgroups); err != nil || h.restored {
+		t.Errorf("a good run: %v, restored %v", err, h.restored)
+	}
+}
+
+// grubby's sed eats the space before a second copy of a name, so the copy
+// next to it survives a run; grubby runs again until it's gone.
+func TestRedHatAdjacentCopies(t *testing.T) {
+	h := rockyHost()
+	h.entries = []string{"root=UUID=1 ro rhgb rhgb rhgb"}
+	if _, err := Apply(ctx, h, Spec{Remove: []string{"rhgb"}}); err != nil {
+		t.Fatal(err)
+	}
+	if h.entries[0] != "ro root=UUID=1" && h.entries[0] != "root=UUID=1 ro" {
+		t.Errorf("entry %q", h.entries[0])
+	}
+}
+
+// A spelling with a leading - is never passed to grubby.
+func TestRedHatLeadingDash(t *testing.T) {
+	h := rockyHost()
+	h.entries = []string{"root=UUID=1 ro -x"}
+	_, err := Apply(ctx, h, Spec{Remove: []string{"_x"}})
+	if strings.Contains(grubbyCmd(h), "-x") || err == nil {
+		t.Errorf("ran %q: %v", grubbyCmd(h), err)
+	}
+}
+
+// A link that appears after the read is caught by the write itself.
+func TestDebianLinkBeforeWrite(t *testing.T) {
+	h := debianHost()
+	was := *h.grub
+	h.linkOnWrite = true
+	_, err := Apply(ctx, h, cgroups)
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") || *h.grub != was {
+		t.Errorf("got %v, file %q", err, *h.grub)
 	}
 }
