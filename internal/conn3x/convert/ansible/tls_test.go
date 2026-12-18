@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -154,5 +155,60 @@ func TestConvertSSHCert(t *testing.T) {
 		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, reason) {
 			t.Errorf("%s: converted %d, review %+v, want %q", extra, res.Converted, res.Review, reason)
 		}
+	}
+}
+
+func TestConvertX509OwnCA(t *testing.T) {
+	cert := func(extra string) string {
+		return "- hosts: all\n  tasks:\n    - community.crypto.x509_certificate: {path: /etc/ssl/a.crt, csr_path: /etc/ssl/a.csr, provider: ownca, ownca_path: /etc/ca.crt, ownca_privatekey_path: /etc/ca.key" + extra + "}\n"
+	}
+	for extra, wants := range map[string][]string{
+		"": {"tls_locally_signed_cert {", `path         = "/etc/ssl/a.crt"`, `csr_path     = "/etc/ssl/a.csr"`, `ca_cert_path = "/etc/ca.crt"`, `ca_key_path  = "/etc/ca.key"`, "days         = 3650"},
+		", ownca_not_after: '+90d', privatekey_path: /etc/ssl/a.key, ownca_digest: sha256, ownca_version: 3, mode: '0640', owner: www": {"days         = 90", `mode         = "0640"`, `owner        = "www"`},
+		", ownca_create_subject_key_identifier: always_create, ownca_create_authority_key_identifier: true, ownca_not_before: '+0s'":   {"days         = 3650"},
+	} {
+		res := convertString(t, cert(extra))
+		if res.Converted != 1 || len(res.Review) != 0 {
+			t.Errorf("%s: converted %d, review %+v", extra, res.Converted, res.Review)
+			continue
+		}
+		for _, want := range wants {
+			if !strings.Contains(string(res.HCL), want) {
+				t.Errorf("%s: output lacks %q:\n%s", extra, want, res.HCL)
+			}
+		}
+	}
+	for extra, reason := range map[string]string{
+		", ownca_privatekey_passphrase: hunter2-ca":           "sets a key passphrase",
+		", privatekey_passphrase: hunter2-ca":                 "sets a key passphrase",
+		", ownca_not_after: '+1y'":                            "takes a number of days",
+		", ownca_not_after: '+4000d'":                         "takes a number of days",
+		", ownca_not_before: '-1d'":                           "ownca_not_before -1d",
+		", force: true":                                       "sets force",
+		", ownca_digest: sha512":                              "ownca_digest sha512",
+		", ownca_version: 1":                                  "ownca_version 1",
+		", ownca_create_subject_key_identifier: never_create": "never_create",
+		", ownca_create_authority_key_identifier: false":      "ownca_create_authority_key_identifier: false",
+		", ownca_content: '-----BEGIN CERTIFICATE-----'":      "ownca_content",
+		", some_future_option: 1":                             "some_future_option",
+		", ownca_privatekey_path: ca.key":                     `ca_key_path "ca.key" must be an absolute path`,
+		", ownca_privatekey_path: /etc/ssl/a.csr":             "must be different files",
+	} {
+		res := convertString(t, cert(extra))
+		var got string
+		for _, r := range res.Review {
+			got += r.Reason
+		}
+		if res.Converted != 0 || !strings.Contains(got, reason) {
+			t.Errorf("%s: converted %d, review %q, want %q", extra, res.Converted, got, reason)
+		}
+		if strings.Contains(fmt.Sprintf("%s %+v", res.HCL, res), "hunter2-ca") {
+			t.Errorf("%s: the passphrase is in the output:\n%s\n%s", extra, res.HCL, got)
+		}
+	}
+	// Without the CA's paths it isn't an ownca step at all.
+	res := convertString(t, "- hosts: all\n  tasks:\n    - community.crypto.x509_certificate: {path: /a.crt, csr_path: /a.csr, provider: ownca}\n")
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "sets no ownca_path") {
+		t.Errorf("no CA: %+v", res.Review)
 	}
 }

@@ -213,6 +213,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_windows_service":              {winServiceSchema, validateWinService, planWinService, readWinService, applyWinService, upgradeWith(winServiceSchema)},
 	"conn3x_windows_user":                 {winUserSchema, validateWinUser, planWinUser, readWinUser, applyWinUser, upgradeWith(winUserSchema)},
 	"conn3x_windows_wait_for":             {winWaitForSchema, validateWinWaitFor, planWinWaitFor, readWinWaitFor, applyWinWaitFor, upgradeWith(winWaitForSchema)},
+	"conn3x_tls_locally_signed_cert":      {tlsSignedCertSchema, validateWith("csr_path", func(v cty.Value) error { return tlsSignedCertFrom(v).Validate() }), planTLSSignedCert, readTLSSignedCert, applyTLSSignedCert, upgradeWith(tlsSignedCertSchema)},
 }
 
 // New returns the built-in conn3x provider.

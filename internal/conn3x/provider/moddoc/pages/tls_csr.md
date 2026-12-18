@@ -2,7 +2,7 @@ Use `tls_csr` when your own CA signs the host's certificate. Conn3x writes the c
 
 ## Example usage
 
-A key and a request for the CA, which then reads `csr_pem`:
+A key and a request for the CA, which then reads `csr_pem`. When the CA is on the same host, a [`tls_locally_signed_cert`](/modules/tls_locally_signed_cert) step can sign it there:
 
 ```hcl
 step "web_key" {

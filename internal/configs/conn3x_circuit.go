@@ -190,6 +190,7 @@ var circuitModules = map[string]string{
 	"windows_service":              "conn3x_windows_service",
 	"windows_user":                 "conn3x_windows_user",
 	"windows_wait_for":             "conn3x_windows_wait_for",
+	"tls_locally_signed_cert":      "conn3x_tls_locally_signed_cert",
 }
 
 // Conn3xStepModules maps each circuit step module to its resource type.

@@ -168,6 +168,7 @@ func tlsCertSchema() providers.Schema {
 			"ip_addresses":      {Type: cty.List(cty.String), Optional: true, Description: "IP addresses in the subject alternative names."},
 			"days":              {Type: cty.Number, Optional: true, Description: "How long it's valid, from 1 to 3650 days. Defaults to 365."},
 			"renew_before_days": {Type: cty.Number, Optional: true, Description: "Refresh plans a new certificate when fewer days than this are left. Defaults to 30."},
+			"is_ca_certificate": {Type: cty.Bool, Optional: true, Description: "Make a CA certificate, which tls_locally_signed_cert signs with, instead of a server and client one. Defaults to false."},
 			"mode":              {Type: cty.String, Optional: true, Description: "Octal permissions. Defaults to \"0644\"."},
 			"owner":             {Type: cty.String, Optional: true, Description: "Owner. Unset keeps the file's."},
 			"group":             {Type: cty.String, Optional: true, Description: "Group. Unset keeps the file's."},
@@ -183,13 +184,13 @@ func tlsCertSchema() providers.Schema {
 func tlsCertFrom(v cty.Value) tls.Cert {
 	return tls.Cert{Path: stringOr(v.GetAttr("path"), ""), KeyPath: stringOr(v.GetAttr("key_path"), ""), CommonName: stringOr(v.GetAttr("common_name"), ""),
 		DNSNames: stringList(v.GetAttr("dns_names")), IPs: stringList(v.GetAttr("ip_addresses")),
-		Days: intOr(v.GetAttr("days"), 0), RenewDays: intOr(v.GetAttr("renew_before_days"), 0),
+		Days: intOr(v.GetAttr("days"), 0), RenewDays: intOr(v.GetAttr("renew_before_days"), 0), IsCA: boolOr(v.GetAttr("is_ca_certificate")),
 		Mode: stringOr(v.GetAttr("mode"), ""), Owner: stringOr(v.GetAttr("owner"), ""), Group: stringOr(v.GetAttr("group"), "")}
 }
 
 func planTLSCert(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
 	return unknownWhenStale(planSynced(req, "tls_self_signed_cert", []string{"path"},
-		[]string{"key_path", "common_name", "dns_names", "ip_addresses", "days", "renew_before_days", "mode", "owner", "group"}), "cert_pem", "not_after")
+		[]string{"key_path", "common_name", "dns_names", "ip_addresses", "days", "renew_before_days", "is_ca_certificate", "mode", "owner", "group"}), "cert_pem", "not_after")
 }
 
 func certAttrs(v cty.Value, s tls.CertState) cty.Value {
@@ -298,5 +299,75 @@ func applyTLSCSR(ctx context.Context, req providers.ApplyResourceChangeRequest) 
 		},
 		func(ctx context.Context, h *hostConn, prior cty.Value) error {
 			return tls.DeleteCert(ctx, h, tlsCSRFrom(prior).Path)
+		})
+}
+
+func tlsSignedCertSchema() providers.Schema {
+	return providers.Schema{Block: &configschema.Block{
+		Description: "Experimental. A certificate for a request already on the host, such as one from tls_csr, signed on the host with its openssl and a CA certificate and key already there, and renewed before it expires. The CA key never leaves the host and never reaches state.",
+		Attributes: map[string]*configschema.Attribute{
+			"id":                {Type: cty.String, Computed: true},
+			"revision":          revisionAttr(),
+			"path":              {Type: cty.String, Required: true, Description: "Absolute path of the certificate file."},
+			"csr_path":          {Type: cty.String, Required: true, Description: "Absolute path of the request to sign. The certificate takes its key, subject and subject alternative names."},
+			"ca_cert_path":      {Type: cty.String, Required: true, Description: "Absolute path of the CA certificate, such as a tls_self_signed_cert with is_ca_certificate."},
+			"ca_key_path":       {Type: cty.String, Required: true, Description: "Absolute path of the CA's private key, unencrypted and readable only by its owner. openssl reads it on the host; Conn3x only names it."},
+			"days":              {Type: cty.Number, Optional: true, Description: "How long it's valid, from 1 to 3650 days. Defaults to 365."},
+			"renew_before_days": {Type: cty.Number, Optional: true, Description: "Refresh plans a new certificate when fewer days than this are left. Defaults to 30."},
+			"mode":              {Type: cty.String, Optional: true, Description: "Octal permissions. Defaults to \"0644\"."},
+			"owner":             {Type: cty.String, Optional: true, Description: "Owner. Unset keeps the file's."},
+			"group":             {Type: cty.String, Optional: true, Description: "Group. Unset keeps the file's."},
+			"on_remove":         {Type: cty.String, Optional: true, Computed: true, Description: "\"forget\" (default) leaves the file, \"delete\" removes it."},
+			"cert_pem":          {Type: cty.String, Computed: true, Description: "The certificate, PEM-encoded."},
+			"not_after":         {Type: cty.String, Computed: true, Description: "When it expires, in RFC 3339."},
+			"in_sync":           {Type: cty.Bool, Computed: true, Description: "Whether the file holds a certificate for the request, signed by the CA, with enough days left."},
+		},
+		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
+	}}
+}
+
+func tlsSignedCertFrom(v cty.Value) tls.SignedCert {
+	return tls.SignedCert{Path: stringOr(v.GetAttr("path"), ""), CSRPath: stringOr(v.GetAttr("csr_path"), ""),
+		CACertPath: stringOr(v.GetAttr("ca_cert_path"), ""), CAKeyPath: stringOr(v.GetAttr("ca_key_path"), ""),
+		Days: intOr(v.GetAttr("days"), 0), RenewDays: intOr(v.GetAttr("renew_before_days"), 0),
+		Mode: stringOr(v.GetAttr("mode"), ""), Owner: stringOr(v.GetAttr("owner"), ""), Group: stringOr(v.GetAttr("group"), "")}
+}
+
+func planTLSSignedCert(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
+	return unknownWhenStale(planSynced(req, "tls_locally_signed_cert", []string{"path"},
+		[]string{"csr_path", "ca_cert_path", "ca_key_path", "days", "renew_before_days", "mode", "owner", "group"}), "cert_pem", "not_after")
+}
+
+func signedCertAttrs(v cty.Value, s tls.SignedCertState) cty.Value {
+	notAfter := ""
+	if t := s.NotAfter(); !t.IsZero() {
+		notAfter = t.UTC().Format(time.RFC3339)
+	}
+	return withAttr(withAttr(v, "cert_pem", s.PEM), "not_after", notAfter)
+}
+
+func readTLSSignedCert(ctx context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {
+	return readPathResource(ctx, req, func(ctx context.Context, h *hostConn, prior cty.Value) (cty.Value, error) {
+		c := tlsSignedCertFrom(prior)
+		s, err := tls.ReadSignedCert(ctx, h, c)
+		if err != nil {
+			return cty.NilVal, err
+		}
+		return withSync(signedCertAttrs(prior, s), c.Matches(s, tlsNow())), nil
+	})
+}
+
+func applyTLSSignedCert(ctx context.Context, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
+	return applyPathResource(ctx, req,
+		func(ctx context.Context, h *hostConn, planned cty.Value) (cty.Value, error) {
+			c := tlsSignedCertFrom(planned)
+			s, err := tls.ApplySignedCert(ctx, h, c, tlsNow())
+			if err != nil {
+				return cty.NilVal, fmt.Errorf("tls_locally_signed_cert %s: %w", c.Path, err)
+			}
+			return withSync(signedCertAttrs(planned, s), true), nil
+		},
+		func(ctx context.Context, h *hostConn, prior cty.Value) error {
+			return tls.DeleteCert(ctx, h, tlsSignedCertFrom(prior).Path)
 		})
 }

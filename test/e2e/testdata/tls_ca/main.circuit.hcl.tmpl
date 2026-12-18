@@ -1,0 +1,54 @@
+circuit "tls_ca" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  step "openssl" {
+    package {
+      name = "openssl"
+    }
+  }
+  step "ca_key" {
+    tls_private_key {
+      path = "/etc/conn3x-ca/ca.key"
+      type = "ecdsa"
+    }
+  }
+  step "ca_cert" {
+    tls_self_signed_cert {
+      path              = "/etc/conn3x-ca/ca.crt"
+      key_path          = "/etc/conn3x-ca/ca.key"
+      common_name       = "Conn3x Test CA"
+      is_ca_certificate = true
+      days              = 3650
+    }
+  }
+  step "web_key" {
+    tls_private_key {
+      path = "/etc/conn3x-tls/web.key"
+    }
+  }
+  step "web_csr" {
+    tls_csr {
+      path         = "/etc/conn3x-tls/web.csr"
+      key_path     = "/etc/conn3x-tls/web.key"
+      common_name  = "web1.test"
+      dns_names    = [{{.DNSNames}}]
+      ip_addresses = ["10.0.0.5"]
+    }
+  }
+  step "web_cert" {
+    tls_locally_signed_cert {
+      path         = "/etc/conn3x-tls/web.crt"
+      csr_path     = "/etc/conn3x-tls/web.csr"
+      ca_cert_path = "/etc/conn3x-ca/ca.crt"
+      ca_key_path  = "/etc/conn3x-ca/ca.key"
+      days         = 90
+    }
+  }
+}

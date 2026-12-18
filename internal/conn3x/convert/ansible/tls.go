@@ -13,6 +13,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/opentofu/opentofu/internal/conn3x/modules/sshkey"
+	"github.com/opentofu/opentofu/internal/conn3x/modules/tls"
 )
 
 // privateKeyModule converts community.crypto.openssl_privatekey. Ansible's
@@ -170,14 +171,18 @@ func sshKeypairModule(in *input) ([]step, string) {
 }
 
 // x509Module converts community.crypto.x509_certificate with provider:
-// selfsigned. Ansible reads the subject and the alternative names from the
+// selfsigned, and with ownca through ownCAModule. Ansible reads the subject and the alternative names from the
 // CSR at csr_path, so they come from the play's openssl_csr task that
 // writes it, converted as that task is. Its validity defaults to +3650d,
 // where the step's is 365 days, so the step is told.
 func x509Module(in *input) ([]step, string) {
 	in.state("present", "present")
-	if p := in.str("provider"); p != "selfsigned" {
-		return nil, "uses provider " + cmp.Or(p, "(none)") + "; only provider: selfsigned becomes a tls_self_signed_cert step"
+	p := in.str("provider")
+	if p == "ownca" {
+		return ownCAModule(in)
+	}
+	if p != "selfsigned" {
+		return nil, "uses provider " + cmp.Or(p, "(none)") + "; only provider: selfsigned becomes a tls_self_signed_cert step, and ownca a tls_locally_signed_cert step"
 	}
 	if in.has("privatekey_passphrase") {
 		return nil, "sets privatekey_passphrase, and a tls_self_signed_cert step signs with a key that has none"
@@ -346,4 +351,70 @@ func sshCertModule(in *input) ([]step, string) {
 	// ignore_timestamps: the step never compares a time relative to signing.
 	in.ignore("ignore_timestamps")
 	return one("ssh_certificate", in.owners(attrs))
+}
+
+// ownCAModule converts community.crypto.x509_certificate with provider:
+// ownca: the CSR at csr_path signed with the CA certificate at ownca_path
+// and its key at ownca_privatekey_path, as a tls_locally_signed_cert step
+// signs it on the host. Ansible's validity defaults to +3650d, where the
+// step's is 365 days, so the step is told. A CA key passphrase, which the
+// step can't give openssl, a start other than now, another digest or
+// version, or key identifiers the step doesn't write go to review.
+func ownCAModule(in *input) ([]step, string) {
+	if in.has("ownca_privatekey_passphrase") || in.has("privatekey_passphrase") {
+		return nil, "sets a key passphrase, and a tls_locally_signed_cert step signs with a CA key that has none"
+	}
+	if b := in.str("ownca_not_before"); b != "" && b != "+0s" && b != "0" {
+		return nil, "sets ownca_not_before " + b + ", and a tls_locally_signed_cert step is valid from when it's signed"
+	}
+	if in.bool("force", false) {
+		return nil, "sets force, so Ansible signs a new certificate on every run; a tls_locally_signed_cert step signs again only when the request or CA changes, or before it expires"
+	}
+	if d := in.str("ownca_digest"); d != "" && d != "sha256" {
+		return nil, "sets ownca_digest " + d + ", and a tls_locally_signed_cert step uses openssl's default digest, sha256 on current openssl"
+	}
+	if v := in.str("ownca_version"); v != "" && v != "3" {
+		return nil, "sets ownca_version " + v + ", and a tls_locally_signed_cert step makes version 3 certificates"
+	}
+	if v := in.str("ownca_create_subject_key_identifier"); v == "never_create" {
+		return nil, "sets ownca_create_subject_key_identifier: never_create, and a tls_locally_signed_cert step always writes one"
+	}
+	if !in.bool("ownca_create_authority_key_identifier", true) {
+		return nil, "sets ownca_create_authority_key_identifier: false, and a tls_locally_signed_cert step always writes one"
+	}
+	days := 3650
+	if a := in.str("ownca_not_after"); a != "" {
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(a, "+"), "d"))
+		if err != nil || !strings.HasPrefix(a, "+") || !strings.HasSuffix(a, "d") || n < 1 || n > 3650 {
+			return nil, "sets ownca_not_after " + a + "; a tls_locally_signed_cert step takes a number of days, from 1 to 3650, as +Nd"
+		}
+		days = n
+	}
+	c := tls.SignedCert{Path: in.str("path"), CSRPath: in.str("csr_path"), CACertPath: in.str("ownca_path"), CAKeyPath: in.str("ownca_privatekey_path"), Days: days}
+	for i, v := range []string{c.Path, c.CSRPath, c.CACertPath, c.CAKeyPath} {
+		if v == "" {
+			return nil, "sets no " + []string{"path", "csr_path", "ownca_path", "ownca_privatekey_path"}[i] + ", which a tls_locally_signed_cert step needs"
+		}
+	}
+	// What the step itself would refuse, such as a relative path or two
+	// arguments naming one file, goes to review here. A path holding a
+	// variable is checked as a stand-in.
+	probe := c
+	for i, p := range []*string{&probe.Path, &probe.CSRPath, &probe.CACertPath, &probe.CAKeyPath} {
+		if strings.Contains(*p, "\x00") {
+			*p = "/conn3x-stand-in-" + strconv.Itoa(i)
+		}
+	}
+	if err := probe.Validate(); err != nil {
+		return nil, "sets what a tls_locally_signed_cert step would refuse: " + err.Error()
+	}
+	attrs := []attr{s("path", c.Path), s("csr_path", c.CSRPath), s("ca_cert_path", c.CACertPath), s("ca_key_path", c.CAKeyPath), {key: "days", val: cty.NumberIntVal(int64(days))}}
+	if m, ok := in.mode("mode"); ok {
+		attrs = append(attrs, m)
+	}
+	// Ansible checks the certificate against privatekey_path; the step
+	// checks it against the request, which holds the same key's public half.
+	in.ignore("provider", "privatekey_path", "ownca_digest", "ownca_version", "ownca_create_subject_key_identifier", "ownca_create_authority_key_identifier",
+		"return_content", "backup", "select_crypto_backend", "force", "ignore_timestamps")
+	return one("tls_locally_signed_cert", in.owners(attrs))
 }

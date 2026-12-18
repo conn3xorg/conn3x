@@ -37,6 +37,8 @@ step "metrics_cert" {
 ```
 
 `cert_pem` holds the certificate, so another resource can hand it to the clients that should trust it.
+
+With `is_ca_certificate = true` it makes a CA instead, for [`tls_locally_signed_cert`](/modules/tls_locally_signed_cert) to sign server certificates with.
 <!-- reference -->
 ## How it works
 
@@ -54,6 +56,8 @@ When it gets within `renew_before_days` of expiring, the next plan shows an upda
 - the `serverAuth` and `clientAuth` extended uses;
 - your names as subject alternative names.
 
+With `is_ca_certificate`, it gets `CA:TRUE` and the `keyCertSign`, `cRLSign` and `digitalSignature` key uses instead, and no extended uses; turning it on or off makes a new certificate.
+
 It's written to a temporary file and moved into place. When the key changes, such as a `tls_private_key` step with a new `type`, the certificate was planned before it, so the next plan finds it's for the old key and makes a new one. If only the mode, owner or group is wrong, the certificate is kept and only those change. The key must already exist, so put the `tls_private_key` step first.
 
 **The host needs `openssl`** 1.1.1 or newer.
@@ -64,4 +68,4 @@ When you delete a `tls_self_signed_cert` step, `on_remove` decides what happens 
 
 ## From Ansible
 
-This is `community.crypto.x509_certificate` with `provider: selfsigned`. `conn3x convert ansible` translates it, taking `common_name` and the alternative names from the play's `openssl_csr` task that writes the task's `csr_path`, since Ansible reads them from that CSR. Ansible's validity defaults to `+3650d`, so a task without `selfsigned_not_after` gets `days = 3650`, and `+Nd` becomes `days = N`. A task stays a TODO, with the reason, when no `openssl_csr` task in its play writes its CSR, when that task can't convert, or when it uses another `provider`, `force`, a passphrase, a `selfsigned_not_before` other than now, or a digest other than `sha256`.
+This is `community.crypto.x509_certificate` with `provider: selfsigned`. `conn3x convert ansible` translates it, taking `common_name` and the alternative names from the play's `openssl_csr` task that writes the task's `csr_path`, since Ansible reads them from that CSR. Ansible's validity defaults to `+3650d`, so a task without `selfsigned_not_after` gets `days = 3650`, and `+Nd` becomes `days = N`. A task stays a TODO, with the reason, when no `openssl_csr` task in its play writes its CSR, when that task can't convert, or when it uses another `provider`, `force`, a passphrase, a `selfsigned_not_before` other than now, or a digest other than `sha256`. A task with `provider: ownca` becomes a [`tls_locally_signed_cert`](/modules/tls_locally_signed_cert) step instead.

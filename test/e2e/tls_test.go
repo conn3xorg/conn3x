@@ -114,3 +114,71 @@ func TestTLSKeyAndCert(t *testing.T) {
 		})
 	}
 }
+
+type tlsCAVars struct {
+	Port, KeyFile, KnownHosts, DNSNames string
+}
+
+// A CA made with the existing steps signs a request on the host: openssl
+// verifies the certificate against the CA, the request's names survive,
+// the next plan is clean, a new request is signed again, and so is a
+// certificate replaced by hand.
+func TestTLSLocallySignedCert(t *testing.T) {
+	for _, image := range linuxImages {
+		t.Run(image, func(t *testing.T) {
+			h := startHost(t, image)
+			w := newWorkdir(t, "tls_ca")
+			write := func(names string) { w.writeAs("main.circuit.hcl", tlsCAVars{h.port, h.keyFile, h.knownHosts, names}) }
+			write(`"web1.test", "web.test"`)
+			w.mustConn3x("init", "-no-color")
+			w.mustConn3x("apply", "-auto-approve", "-no-color")
+			verify := func() {
+				t.Helper()
+				if out := h.exec("", "sh", "-c", "openssl verify -CAfile /etc/conn3x-ca/ca.crt /etc/conn3x-tls/web.crt 2>&1"); !strings.Contains(out, "web.crt: OK") {
+					t.Fatalf("openssl verify:\n%s", out)
+				}
+			}
+			text := func() string {
+				return h.exec("", "sh", "-c", "openssl x509 -in /etc/conn3x-tls/web.crt -noout -text")
+			}
+			verify()
+			if out := text(); !strings.Contains(out, "DNS:web1.test, DNS:web.test, IP Address:10.0.0.5") || !strings.Contains(out, "CA:FALSE") || !strings.Contains(out, "Issuer: CN") || !strings.Contains(out, "Conn3x Test CA") {
+				t.Fatalf("certificate:\n%s", out)
+			}
+			if got := strings.TrimSpace(h.exec("", "stat", "-c", "%a", "/etc/conn3x-ca/ca.key")); got != "600" {
+				t.Fatalf("CA key mode %s, want 600", got)
+			}
+			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+				t.Fatalf("plan after apply:\n%s", out)
+			}
+			if out := w.mustConn3x("show", "-no-color"); strings.Contains(out, "PRIVATE KEY") {
+				t.Fatalf("a private key reached state:\n%s", out)
+			}
+
+			// A new request: the certificate was planned before it, so the
+			// next plan signs it again, and only it.
+			write(`"web1.test", "api.test"`)
+			w.mustConn3x("apply", "-auto-approve", "-no-color")
+			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "Plan: 0 to add, 1 to change, 0 to destroy.") || !strings.Contains(out, "tls_ca__web_cert") {
+				t.Fatalf("a new request should plan one new certificate:\n%s", out)
+			}
+			w.mustConn3x("apply", "-auto-approve", "-no-color")
+			verify()
+			if out := text(); !strings.Contains(out, "DNS:web1.test, DNS:api.test, IP Address:10.0.0.5") {
+				t.Fatalf("certificate after the new request:\n%s", out)
+			}
+			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+				t.Fatalf("plan after signing the new request:\n%s", out)
+			}
+
+			// A certificate replaced by hand, for the same key and names but
+			// not from the CA, is signed again.
+			h.exec("", "sh", "-c", `openssl req -x509 -new -key /etc/conn3x-tls/web.key -days 30 -subj /CN=web1.test -addext "subjectAltName=DNS:web1.test,DNS:api.test,IP:10.0.0.5" -out /etc/conn3x-tls/web.crt`)
+			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "tls_ca__web_cert") {
+				t.Fatalf("a certificate not from the CA should plan a new one:\n%s", out)
+			}
+			w.mustConn3x("apply", "-auto-approve", "-no-color")
+			verify()
+		})
+	}
+}

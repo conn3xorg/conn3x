@@ -53,6 +53,8 @@ var brHostSteps = map[string]map[string]cty.Value{
 	"conn3x_xml_value":           {"path": cty.StringVal("/etc/a.xml"), "xpath": cty.StringVal("/a/b"), "value": cty.StringVal("1")},
 	"conn3x_yaml_value":          {"key": cty.StringVal("a"), "path": cty.StringVal("/etc/a.yaml"), "value": cty.StringVal("1")},
 	"conn3x_package_sources":     {},
+
+	"conn3x_tls_locally_signed_cert": {"path": cty.StringVal("/etc/ssl/a.crt"), "csr_path": cty.StringVal("/etc/ssl/a.csr"), "ca_cert_path": cty.StringVal("/etc/ssl/ca.crt"), "ca_key_path": cty.StringVal("/etc/ssl/ca.key")},
 }
 
 // brReadsDrift are steps whose refresh on a host that fails every command

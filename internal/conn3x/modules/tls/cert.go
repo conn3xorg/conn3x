@@ -33,6 +33,7 @@ type Cert struct {
 	DNSNames, IPs      []string
 	Days               int // valid for, default 365
 	RenewDays          int // renewed this many days before it expires, default 30
+	IsCA               bool
 	Mode, Owner, Group string
 }
 
@@ -94,6 +95,7 @@ type CertState struct {
 	CommonName         string
 	DNSNames, IPs      []string
 	NotAfter           time.Time
+	IsCA               bool
 	KeyMatches         bool // signed with, and for, the key at key_path
 	Mode, Owner, Group string
 }
@@ -108,7 +110,7 @@ func (c Cert) Matches(s CertState, now time.Time) bool {
 		slices.Sort(b)
 		return slices.Equal(a, b)
 	}
-	return s.Exists && s.PEM != "" && s.KeyMatches && s.CommonName == c.CommonName && same(s.DNSNames, c.DNSNames) && same(s.IPs, normalIPs(c.IPs)) &&
+	return s.Exists && s.PEM != "" && s.KeyMatches && s.IsCA == c.IsCA && s.CommonName == c.CommonName && same(s.DNSNames, c.DNSNames) && same(s.IPs, normalIPs(c.IPs)) &&
 		s.NotAfter.Sub(now) > time.Duration(c.RenewDays)*24*time.Hour &&
 		s.Mode == c.Mode && (c.Owner == "" || s.Owner == c.Owner) && (c.Group == "" || s.Group == c.Group)
 }
@@ -163,7 +165,7 @@ route_settled "$k" || exit 0
 		return s, nil
 	}
 	s.PEM = string(pem.EncodeToMemory(block))
-	s.CommonName, s.DNSNames, s.NotAfter = cert.Subject.CommonName, cert.DNSNames, cert.NotAfter
+	s.CommonName, s.DNSNames, s.NotAfter, s.IsCA = cert.Subject.CommonName, cert.DNSNames, cert.NotAfter, cert.IsCA
 	for _, ip := range cert.IPAddresses {
 		s.IPs = append(s.IPs, ip.String())
 	}
@@ -176,11 +178,15 @@ route_settled "$k" || exit 0
 }
 
 // config is the openssl req config for c: no CA, the server and client
-// uses, and its names. A config of its own keeps the distribution's
-// defaults, which often make a CA, out of it.
+// uses, and its names; or, with IsCA, a CA that signs certificates. A
+// config of its own keeps the distribution's defaults out of it.
 func (c Cert) config() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = %s\n[ext]\nbasicConstraints = critical,CA:FALSE\nkeyUsage = critical,digitalSignature,keyEncipherment\nextendedKeyUsage = serverAuth,clientAuth\nsubjectKeyIdentifier = hash\n", c.CommonName)
+	use := "basicConstraints = critical,CA:FALSE\nkeyUsage = critical,digitalSignature,keyEncipherment\nextendedKeyUsage = serverAuth,clientAuth\n"
+	if c.IsCA {
+		use = "basicConstraints = critical,CA:TRUE\nkeyUsage = critical,keyCertSign,cRLSign,digitalSignature\n"
+	}
+	fmt.Fprintf(&b, "[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = %s\n[ext]\n%ssubjectKeyIdentifier = hash\n", c.CommonName, use)
 	var san []string
 	for _, d := range c.DNSNames {
 		san = append(san, "DNS:"+d)

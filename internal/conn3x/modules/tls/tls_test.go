@@ -88,4 +88,16 @@ func TestCertMatchesRenewal(t *testing.T) {
 	if c.Matches(s, now) {
 		t.Error("a certificate for another key matched")
 	}
+	s.KeyMatches = true
+	c.IsCA = true
+	if c.Matches(s, now) {
+		t.Error("a server certificate matched is_ca_certificate")
+	}
+	if s.IsCA = true; !c.Matches(s, now) {
+		t.Error("a CA certificate didn't match is_ca_certificate")
+	}
+	cfg := c.config()
+	if !strings.Contains(cfg, "basicConstraints = critical,CA:TRUE\nkeyUsage = critical,keyCertSign,cRLSign,digitalSignature\n") || strings.Contains(cfg, "serverAuth") {
+		t.Errorf("a CA's config:\n%s", cfg)
+	}
 }
