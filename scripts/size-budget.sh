@@ -28,7 +28,10 @@ set -euo pipefail
 # function tables by code share; #2112 splits them per function and gives
 # the converters their string data. Measured this way, on main at 8c8714c1,
 # the converters were 3,654 KB and the rest 2,572 KB.
-converter_budget=3800000
+# 3,820 KB: room for the secret fixes of #2200, which follow every path a
+# secret can take to the output. The converters were 3,790 KB on main at
+# a3b77d07 and 3,800 KB with the first of those fixes at 06d9eb32.
+converter_budget=3820000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
