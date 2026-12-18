@@ -448,3 +448,31 @@ func TestParseCertificateErrors(t *testing.T) {
 		t.Errorf("nothing there: %+v, %v", s, err)
 	}
 }
+
+// A certificate that names the CA but whose signature doesn't verify
+// against the CA's public key reads as out of sync, so it's signed again.
+// host-cert-badsig.pub is debian13's host-cert.pub with the last byte of
+// its signature flipped.
+func TestCertificateBadSignature(t *testing.T) {
+	dir := filepath.Join("testdata", "certs", "debian13")
+	c := Certificate{Type: "host", SigningKeyPath: "/k/ca", PublicKeyPath: "/k/host.pub", Identifier: "web1", Serial: 42,
+		Principals: []string{"web1.example.com", "10.0.0.5"}, ValidFrom: "20260101", ValidTo: "20270101123000"}
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	read := func(name string) CertificateState {
+		s, err := parseCertificate("/k/x", readOutput(readFixture(t, dir, name), readFixture(t, dir, "ca.pub"), readFixture(t, dir, "host.pub")))
+		if err != nil || s.Cert == nil {
+			t.Fatalf("%s: %+v, %v", name, s, err)
+		}
+		return s
+	}
+	good, bad := read("host-cert.pub"), read("host-cert-badsig.pub")
+	if !c.Matches(good, now) {
+		t.Fatal("the real certificate doesn't match")
+	}
+	if !sameKey(bad.Cert.SignatureKey, bad.CA) || string(bad.Cert.Signature.Blob) == string(good.Cert.Signature.Blob) {
+		t.Fatal("the fixture should name the CA and differ only in its signature")
+	}
+	if c.Matches(bad, now) {
+		t.Error("a certificate whose signature doesn't verify matched")
+	}
+}

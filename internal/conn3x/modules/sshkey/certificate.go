@@ -343,14 +343,28 @@ func (c Certificate) key(s CertificateState) gossh.PublicKey {
 	return s.Key
 }
 
+// signedBy reports whether cert's signature verifies against the CA's
+// public key. The signed bytes are the certificate without its signature,
+// as x/crypto/ssh's own bytesForSigning makes them.
+// shortcut: a FIDO (sk-) CA key's signature fails Verify without the
+// user-presence flag CertChecker clears, so such a CA re-signs every
+// apply; use CertChecker's skKeyWithoutUP path if one is ever needed.
+func signedBy(cert *gossh.Certificate, ca gossh.PublicKey) bool {
+	unsigned := *cert
+	unsigned.Signature = nil
+	b := unsigned.Marshal()
+	return cert.Signature != nil && ca.Verify(b[:len(b)-4], cert.Signature) == nil
+}
+
 func sameKey(a, b gossh.PublicKey) bool {
 	return a != nil && b != nil && string(a.Marshal()) == string(b.Marshal())
 }
 
 // Matches reports whether the certificate the host has is c, at now: the
-// key and CA, type, identifier, serial, principals, options and validity,
-// and the file's mode, owner and group. A valid_to relative to signing
-// matches until renew_before of it is left, or it has ended.
+// key, the CA and a signature that verifies against it, type, identifier,
+// serial, principals, options and validity, and the file's mode, owner and
+// group. A valid_to relative to signing matches until renew_before of it
+// is left, or it has ended.
 func (c Certificate) Matches(s CertificateState, now time.Time) bool {
 	c = c.WithDefaults()
 	cert := s.Cert
@@ -359,7 +373,7 @@ func (c Certificate) Matches(s CertificateState, now time.Time) bool {
 	}
 	want := map[string]uint32{"host": gossh.HostCert, "user": gossh.UserCert}[c.Type]
 	perms, err := c.permissions()
-	if err != nil || cert.CertType != want || !sameKey(cert.Key, c.key(s)) || !sameKey(cert.SignatureKey, s.CA) ||
+	if err != nil || cert.CertType != want || !sameKey(cert.Key, c.key(s)) || !sameKey(cert.SignatureKey, s.CA) || !signedBy(cert, s.CA) ||
 		cert.KeyId != c.Identifier || cert.Serial != c.Serial ||
 		!maps.Equal(cert.CriticalOptions, perms.CriticalOptions) || !maps.Equal(cert.Extensions, perms.Extensions) {
 		return false

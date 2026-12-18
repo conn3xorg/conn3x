@@ -116,7 +116,7 @@ circuit "fleet" {
 
 **Reading.** On every plan, Conn3x reads the certificate at `path` and parses it itself, rather than reading `ssh-keygen -L`, which prints times in the host's time zone. It asks `ssh-keygen -y` for the public half of the CA key, which prints nothing secret, and reads the key at `public_key_path`. `in_sync` is true when the certificate:
 
-- is for the key to sign, and signed by the CA key at `signing_key_path`;
+- is for the key to sign, and signed by the CA key at `signing_key_path`, with a signature that verifies against that key's public half;
 - has the `type`, `identifier`, `serial` and `principals` asked for, the principals in any order;
 - has the critical options and extensions `options` gives, worked out as `ssh-keygen` does;
 - starts and ends when `valid_from` and `valid_to` say, for a date, `always` or `forever`;
