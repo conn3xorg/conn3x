@@ -70,7 +70,7 @@ func (r *realmHost) ran(what string) int {
 const realmType = "conn3x_realm_join"
 
 func realmStep(host map[string]cty.Value, extra map[string]cty.Value) cty.Value {
-	attrs := map[string]cty.Value{"domain": cty.StringVal("ad.example.com"), "user": cty.StringVal("joiner"), "password_wo": cty.StringVal("s3cret-pw")}
+	attrs := map[string]cty.Value{"domain": cty.StringVal("ad.example.com"), "username": cty.StringVal("joiner"), "password_wo": cty.StringVal("s3cret-pw")}
 	for k, v := range extra {
 		attrs[k] = v
 	}
@@ -231,7 +231,7 @@ func TestRealmJoinValidate(t *testing.T) {
 		want  string
 	}{
 		"domain":        {map[string]cty.Value{"domain": str("ad;reboot")}, "Invalid domain"},
-		"user":          {map[string]cty.Value{"user": str("a b")}, "Invalid user"},
+		"username":      {map[string]cty.Value{"username": str("a b")}, "Invalid username"},
 		"ou":            {map[string]cty.Value{"ou": str("OU=a\nb")}, "Invalid ou"},
 		"computer_name": {map[string]cty.Value{"computer_name": str("much-too-long-name")}, "Invalid computer_name"},
 		"password":      {map[string]cty.Value{"password_wo": str("a\nb")}, "Invalid password_wo"},
@@ -248,7 +248,7 @@ func TestRealmJoinValidate(t *testing.T) {
 		"everything":     {"ou": str("OU=Linux,DC=ad,DC=example,DC=com"), "computer_name": str("WEB01"), "on_remove": str("leave")},
 		"no password":    {"password_wo": cty.NullVal(cty.String)},
 		"ephemeral":      {"password_wo": cty.UnknownVal(cty.String)},
-		"realm in user":  {"user": str("joiner@CORP.EXAMPLE.COM")},
+		"realm in name":  {"username": str("joiner@CORP.EXAMPLE.COM")},
 		"forget":         {"on_remove": str("forget")},
 		"shell password": {"password_wo": str(`p@ss;$(id)'"`)},
 	} {

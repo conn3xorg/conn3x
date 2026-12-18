@@ -99,7 +99,7 @@ func (h *stubHost) file(name string) string {
 
 func (h *stubHost) joined() bool { return strings.Contains(h.file("argv"), "join ") }
 
-var join = Join{Domain: domain, User: "joiner", OU: "OU=Linux,DC=ad,DC=example,DC=com", ComputerName: "WEB01"}
+var join = Join{Domain: domain, Username: "joiner", OU: "OU=Linux,DC=ad,DC=example,DC=com", ComputerName: "WEB01"}
 
 // The password goes on stdin, and nowhere else: not in realm's arguments
 // or environment, and not in an error.
@@ -187,9 +187,9 @@ func TestJoinFailsClosed(t *testing.T) {
 	// A Join that doesn't check out never reaches the host.
 	h = newStubHost(t)
 	bad := join
-	bad.User = "joiner --remove"
-	if _, err := Apply(ctx, h, bad, secret); err == nil || !strings.Contains(err.Error(), "user") || h.file("argv") != "" {
-		t.Errorf("a bad user: %v, ran %q", err, h.file("argv"))
+	bad.Username = "joiner --remove"
+	if _, err := Apply(ctx, h, bad, secret); err == nil || !strings.Contains(err.Error(), "username") || h.file("argv") != "" {
+		t.Errorf("a bad username: %v, ran %q", err, h.file("argv"))
 	}
 	// No password, nothing to join with.
 	h = newStubHost(t)

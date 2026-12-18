@@ -21,7 +21,7 @@ import (
 // Join is the domain a host should be in, and what joining it takes.
 type Join struct {
 	Domain       string // DNS name of the domain, such as ad.example.com
-	User         string // account that may join computers, such as joiner or joiner@AD.EXAMPLE.COM
+	Username     string // account that may join computers, such as joiner or joiner@AD.EXAMPLE.COM
 	OU           string // distinguished name of the OU for the computer account; "" for the domain's default
 	ComputerName string // NetBIOS name for the computer account; "" lets realmd derive it from the hostname
 }
@@ -48,9 +48,9 @@ func (j Join) Check() (attr string, err error) {
 	}
 	// realm adds @ and the Kerberos realm to a bare name; a name with its
 	// own realm, for an account in another domain, is used as it is.
-	name, krbRealm, hasRealm := strings.Cut(j.User, "@")
-	if !samName.MatchString(name) || hasRealm && windows.ValidateDomainName("user", krbRealm) != nil {
-		return "user", fmt.Errorf("user %q must be an account name, such as joiner, or one with its Kerberos realm, such as joiner@AD.EXAMPLE.COM: letters, digits, dots, hyphens and underscores", j.User)
+	name, krbRealm, hasRealm := strings.Cut(j.Username, "@")
+	if !samName.MatchString(name) || hasRealm && windows.ValidateDomainName("username", krbRealm) != nil {
+		return "username", fmt.Errorf("username %q must be an account name, such as joiner, or one with its Kerberos realm, such as joiner@AD.EXAMPLE.COM: letters, digits, dots, hyphens and underscores", j.Username)
 	}
 	if j.OU != "" {
 		ok := len(j.OU) <= 1024
@@ -190,7 +190,7 @@ func In(ctx context.Context, r modules.Runner, domain string) (bool, error) {
 // refuses to prompt on a terminal; with stdin not one, realm reads the
 // password as a line from it.
 func joinScript(j Join) string {
-	cmd := "LC_ALL=C realm join --unattended --user=" + ssh.Quote(j.User)
+	cmd := "LC_ALL=C realm join --unattended --user=" + ssh.Quote(j.Username)
 	if j.OU != "" {
 		cmd += " --computer-ou=" + ssh.Quote(j.OU)
 	}

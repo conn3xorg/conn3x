@@ -26,10 +26,10 @@ func realmJoinSchema() providers.Schema {
 			"id":       {Type: cty.String, Computed: true},
 			"revision": revisionAttr(),
 			"domain":   {Type: cty.String, Required: true, Description: "DNS name of the domain to join, such as ad.example.com. Changing it on a joined step is refused: remove the step and add a new one."},
-			"user":     {Type: cty.String, Required: true, Description: "Domain account that may join computers, such as joiner, or joiner@AD.EXAMPLE.COM for an account in another domain. Used only when joining."},
+			"username": {Type: cty.String, Required: true, Description: "Domain account that may join computers, such as joiner, or joiner@AD.EXAMPLE.COM for an account in another domain. Used only when joining."},
 			"password_wo": {
 				Type: cty.String, Optional: true, WriteOnly: true, Sensitive: true,
-				Description: "Password for user. Never stored in plan or state, and it reaches the host only on stdin. Needed to join, and used only then.",
+				Description: "Password for username. Never stored in plan or state, and it reaches the host only on stdin. Needed to join, and used only then.",
 			},
 			"ou":            {Type: cty.String, Optional: true, Description: "Distinguished name of the OU for the computer account, such as OU=Linux,DC=ad,DC=example,DC=com. Unset uses the domain's default. Used only when joining."},
 			"computer_name": {Type: cty.String, Optional: true, Description: "NetBIOS name for the computer account, up to 15 characters. Unset lets realm derive it from the hostname. Used only when joining."},
@@ -41,7 +41,7 @@ func realmJoinSchema() providers.Schema {
 }
 
 func realmJoinFrom(v cty.Value) realm.Join {
-	return realm.Join{Domain: stringOr(v.GetAttr("domain"), ""), User: stringOr(v.GetAttr("user"), ""), OU: stringOr(v.GetAttr("ou"), ""), ComputerName: stringOr(v.GetAttr("computer_name"), "")}
+	return realm.Join{Domain: stringOr(v.GetAttr("domain"), ""), Username: stringOr(v.GetAttr("username"), ""), OU: stringOr(v.GetAttr("ou"), ""), ComputerName: stringOr(v.GetAttr("computer_name"), "")}
 }
 
 func validateRealmJoin(cfg cty.Value) tfdiags.Diagnostics {

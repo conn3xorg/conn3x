@@ -10,11 +10,11 @@ import (
 )
 
 func TestCheck(t *testing.T) {
-	good := Join{Domain: "ad.example.com", User: "joiner"}
+	good := Join{Domain: "ad.example.com", Username: "joiner"}
 	for _, j := range []Join{
 		good,
-		{Domain: "AD.Example.com", User: "svc_join.1", OU: "OU=Linux Servers,DC=ad,DC=example,DC=com", ComputerName: "WEB-01"},
-		{Domain: "ad.example.com", User: "joiner@CORP.EXAMPLE.COM", ComputerName: "a"},
+		{Domain: "AD.Example.com", Username: "svc_join.1", OU: "OU=Linux Servers,DC=ad,DC=example,DC=com", ComputerName: "WEB-01"},
+		{Domain: "ad.example.com", Username: "joiner@CORP.EXAMPLE.COM", ComputerName: "a"},
 	} {
 		if attr, err := j.Check(); err != nil {
 			t.Errorf("%+v: %s: %v", j, attr, err)
@@ -22,22 +22,22 @@ func TestCheck(t *testing.T) {
 	}
 	for want, js := range map[string][]Join{
 		"domain": {
-			{Domain: "ad", User: "u"}, {Domain: "-ad.example.com", User: "u"}, {Domain: "ad.example.com;id", User: "u"},
-			{Domain: "ad.example.com\n", User: "u"}, {Domain: "ad .example.com", User: "u"}, {Domain: "ad.example.123", User: "u"},
-			{Domain: "", User: "u"}, {Domain: "ad.exa$mple.com", User: "u"},
+			{Domain: "ad", Username: "u"}, {Domain: "-ad.example.com", Username: "u"}, {Domain: "ad.example.com;id", Username: "u"},
+			{Domain: "ad.example.com\n", Username: "u"}, {Domain: "ad .example.com", Username: "u"}, {Domain: "ad.example.123", Username: "u"},
+			{Domain: "", Username: "u"}, {Domain: "ad.exa$mple.com", Username: "u"},
 		},
-		"user": {
-			{User: ""}, {User: "-U"}, {User: "a b"}, {User: "a;b"}, {User: "a\nb"}, {User: "a\x00b"}, {User: `LAB\joiner`},
-			{User: "a@"}, {User: "a@b"}, {User: "a@b.c@d.e"}, {User: "$(id)"}, {User: "a'b"}, {User: strings.Repeat("a", 65)},
+		"username": {
+			{Username: ""}, {Username: "-U"}, {Username: "a b"}, {Username: "a;b"}, {Username: "a\nb"}, {Username: "a\x00b"}, {Username: `LAB\joiner`},
+			{Username: "a@"}, {Username: "a@b"}, {Username: "a@b.c@d.e"}, {Username: "$(id)"}, {Username: "a'b"}, {Username: strings.Repeat("a", 65)},
 		},
 		"ou": {
-			{User: "u", OU: "Servers"}, {User: "u", OU: "OU=a\n,DC=b"}, {User: "u", OU: "OU=a;id,DC=b"}, {User: "u", OU: `OU=a\,b,DC=c`},
-			{User: "u", OU: "OU=a,,DC=b"}, {User: "u", OU: "OU= a,DC=b"}, {User: "u", OU: "OU=$(id),DC=b"}, {User: "u", OU: "OU=a\x00,DC=b"},
-			{User: "u", OU: "OU=" + strings.Repeat("a", 1100)}, {User: "u", OU: "OU=a'b,DC=c"},
+			{Username: "u", OU: "Servers"}, {Username: "u", OU: "OU=a\n,DC=b"}, {Username: "u", OU: "OU=a;id,DC=b"}, {Username: "u", OU: `OU=a\,b,DC=c`},
+			{Username: "u", OU: "OU=a,,DC=b"}, {Username: "u", OU: "OU= a,DC=b"}, {Username: "u", OU: "OU=$(id),DC=b"}, {Username: "u", OU: "OU=a\x00,DC=b"},
+			{Username: "u", OU: "OU=" + strings.Repeat("a", 1100)}, {Username: "u", OU: "OU=a'b,DC=c"},
 		},
 		"computer_name": {
-			{User: "u", ComputerName: "sixteen-chars-xx"}, {User: "u", ComputerName: "-web"}, {User: "u", ComputerName: "web-"},
-			{User: "u", ComputerName: "12345"}, {User: "u", ComputerName: "web.01"}, {User: "u", ComputerName: "w b"}, {User: "u", ComputerName: "web\n"},
+			{Username: "u", ComputerName: "sixteen-chars-xx"}, {Username: "u", ComputerName: "-web"}, {Username: "u", ComputerName: "web-"},
+			{Username: "u", ComputerName: "12345"}, {Username: "u", ComputerName: "web.01"}, {Username: "u", ComputerName: "w b"}, {Username: "u", ComputerName: "web\n"},
 		},
 	} {
 		for _, j := range js {
@@ -105,12 +105,12 @@ func TestParseList(t *testing.T) {
 }
 
 func TestJoinScriptQuotes(t *testing.T) {
-	s := joinScript(Join{Domain: "ad.example.com", User: "joiner@AD.EXAMPLE.COM", OU: "OU=Linux Servers,DC=ad,DC=example,DC=com", ComputerName: "WEB01"})
+	s := joinScript(Join{Domain: "ad.example.com", Username: "joiner@AD.EXAMPLE.COM", OU: "OU=Linux Servers,DC=ad,DC=example,DC=com", ComputerName: "WEB01"})
 	want := `LC_ALL=C realm join --unattended --user='joiner@AD.EXAMPLE.COM' --computer-ou='OU=Linux Servers,DC=ad,DC=example,DC=com' --computer-name='WEB01' 'ad.example.com'`
 	if !strings.Contains(s, want+"\n") {
 		t.Errorf("join script:\n%s", s)
 	}
-	if s := joinScript(Join{Domain: "ad.example.com", User: "u"}); strings.Contains(s, "--computer-") {
+	if s := joinScript(Join{Domain: "ad.example.com", Username: "u"}); strings.Contains(s, "--computer-") {
 		t.Errorf("unset ou and computer_name reached the command:\n%s", s)
 	}
 }

@@ -19,7 +19,7 @@ step "ad_tools" {
 step "join" {
   realm_join {
     domain      = "ad.example.com"
-    user        = "joiner"
+    username    = "joiner"
     password_wo = "use an ephemeral variable here"
   }
 }
@@ -33,7 +33,7 @@ Put the computer account in an OU of its own, under a name you choose, and take 
 step "join" {
   realm_join {
     domain        = "ad.example.com"
-    user          = "joiner"
+    username      = "joiner"
     password_wo   = "use an ephemeral variable here"
     ou            = "OU=Linux,OU=Servers,DC=ad,DC=example,DC=com"
     computer_name = "WEB01"
@@ -48,7 +48,7 @@ In a real configuration, set `password_wo` from a variable with `ephemeral = tru
 
 **Reading.** Every plan runs `realm list` and reads the domains the host is a member of. If `domain` is one of them, the plan is quiet. If it isn't, the plan shows a change and the apply joins. A `realm list` that fails, or prints something the step can't parse, is an error, never "not joined".
 
-**Joining.** Before it changes anything, the apply checks that it runs as root and that `realm`, `sssd` and `adcli` are installed, and names whatever is missing, with its package. realm itself names any other package it needs, such as `oddjob` on Rocky Linux. Then it runs `realm join --unattended` with `user`, `ou` and `computer_name`, and reads `realm list` again to check the host is in. `user`, `ou` and `computer_name` are used only then: changing them later doesn't join again.
+**Joining.** Before it changes anything, the apply checks that it runs as root and that `realm`, `sssd` and `adcli` are installed, and names whatever is missing, with its package. realm itself names any other package it needs, such as `oddjob` on Rocky Linux. Then it runs `realm join --unattended` with `username`, `ou` and `computer_name`, and reads `realm list` again to check the host is in. `username`, `ou` and `computer_name` are used only then: changing them later doesn't join again.
 
 **Another domain.** A host that's already in a different domain is refused, with the domain it's in. The step never leaves one domain to join another. If the host should move, run `realm leave` on it first.
 

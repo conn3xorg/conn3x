@@ -17,7 +17,7 @@ circuit "ad" {
   step "join" {
     realm_join {
       domain        = "ad.c3x.test"
-      user          = "Administrator"
+      username      = "Administrator"
       password_wo   = var.pass
       ou            = "OU=Linux,DC=ad,DC=c3x,DC=test"
       computer_name = "{{.Computer}}"
