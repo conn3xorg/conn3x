@@ -1,0 +1,36 @@
+circuit "zfs" {
+  hosts = { box = "{{.Host}}" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+{{if .Present}}
+  step "data" {
+    zfs_dataset {
+      name = "{{.Pool}}/data"
+      properties = {
+        compression     = "{{.Compression}}"
+        recordsize      = "1M"
+        casesensitivity = "{{.Case}}"
+      }
+{{- if .Force}}
+      force = true
+{{- end}}
+    }
+  }
+{{if .Child}}
+  step "child" {
+    zfs_dataset {
+      name = "{{.Pool}}/data/child"
+      properties = {
+        "com.example:role" = "child"
+      }
+{{- if .Force}}
+      force = true
+{{- end}}
+    }
+  }
+{{end}}{{end}}}

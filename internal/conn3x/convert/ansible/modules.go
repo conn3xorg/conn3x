@@ -1144,6 +1144,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"lvg":                     lvgModule,
 	"lvol":                    lvolModule,
 	"luks_device":             luksDeviceModule,
+	"zfs":                     zfsModule,
 	"docker_container":        containerModule("docker", "published_ports", "ports", "volumes"),
 	"podman_container":        containerModule("podman", "publish", "ports", "volume", "volumes"),
 	"docker_image":            containerImageModule("docker"),
@@ -3955,6 +3956,82 @@ func luksDeviceModule(in *input) ([]step, string) {
 		return one("luks_device", append(attrs, s("key_file", l.KeyFile)))
 	}
 	return one("luks_device", attrs, "TODO(convert): Set passphrase_wo from an ephemeral variable. The task's passphrase isn't copied here.")
+}
+
+// zfsModule converts community.general.zfs. Ansible's absent runs zfs
+// destroy -R, and a zfs_dataset step never destroys recursively, so it
+// stays for review, as clones from origin do. Ansible turns a YAML true or
+// false property into on or off, and makes a volume when volsize is set.
+func zfsModule(in *input) ([]step, string) {
+	if why := exactTask(in); why != "" {
+		return nil, why
+	}
+	switch in.state("present", "present", "absent") {
+	case "absent":
+		return nil, "has state \"absent\", which destroys the dataset and everything under it with zfs destroy -R; zfs_dataset destroys one only when its step is removed with force, never recursively, so destroy it by hand"
+	}
+	if in.has("origin") {
+		in.ignore("origin")
+		return nil, "clones the dataset from origin, which zfs_dataset doesn't do yet"
+	}
+	d := storage.Dataset{Name: in.str("name"), Type: storage.ZFSFilesystem, Properties: map[string]string{}}
+	filled := storage.Dataset{Name: fillMarks(d.Name, "conn3xpool/conn3xdataset"), Type: d.Type, Properties: map[string]string{}}
+	pairs := [][3]string{{"name", filled.Name, d.Name}}
+	var notes []string
+	if n, ok := in.args["extra_zfs_properties"]; ok {
+		in.used["extra_zfs_properties"] = true
+		if n.Kind != yaml.MappingNode {
+			return nil, "sets extra_zfs_properties as an expression, which the converter can't split into properties"
+		}
+		props := mapping(n)
+		for _, k := range sortedKeys(props) {
+			vn := props[k]
+			if vn.Kind != yaml.ScalarNode || vn.ShortTag() == "!!null" {
+				return nil, "sets extra_zfs_properties." + k + " to something other than one value"
+			}
+			v := in.render("extra_zfs_properties", vn.Value)
+			if vn.Style == 0 && !strings.Contains(vn.Value, "{{") {
+				if kind, passed := yaml11Scalar(v); kind == "bool" {
+					v = map[string]string{"True": "on", "False": "off"}[passed]
+				} else if kind != "" {
+					v = passed
+				}
+			} else if strings.Contains(vn.Value, "{{") && len(notes) == 0 {
+				notes = append(notes, "TODO(convert): A property comes from a variable. Ansible turns a true or false one into on or off; check the variable holds the value zfs takes.")
+			}
+			if k == "volsize" {
+				d.Type, d.Volsize = storage.ZFSVolume, v
+				filled.Type, filled.Volsize = d.Type, fillMarks(v, "1G")
+				pairs = append(pairs, [3]string{"volsize", filled.Volsize, v})
+				continue
+			}
+			d.Properties[k] = v
+			filled.Properties[k] = fillMarks(v, "conn3x")
+			pairs = append(pairs, [3]string{"properties", filled.Properties[k], v})
+		}
+	}
+	if m := in.str("create_only_mismatch"); m != "" && m != "fail" {
+		notes = append(notes, "create_only_mismatch = "+m+" dropped: zfs_dataset always fails when a property zfs sets only at creation differs.")
+	}
+	if strings.ContainsAny(d.Name, "@") {
+		return nil, "names a snapshot, " + d.Name + "; zfs_dataset makes file systems and volumes"
+	}
+	if err := filled.Validate(); err != nil {
+		return nil, quotedMarks(err, pairs...)
+	}
+	attrs := []attr{s("name", d.Name)}
+	if d.Type == storage.ZFSVolume {
+		attrs = append(attrs, s("type", d.Type), s("volsize", d.Volsize))
+	}
+	if len(d.Properties) > 0 {
+		vals := map[string]cty.Value{}
+		for k, v := range d.Properties {
+			vals[k] = cty.StringVal(v)
+		}
+		attrs = append(attrs, attr{key: "properties", val: cty.MapVal(vals)})
+	}
+	notes = append(notes, "Ansible's zfs makes missing parent datasets with zfs create -p; zfs_dataset doesn't, so a parent needs a step of its own before this one.")
+	return one("zfs_dataset", attrs, notes...)
 }
 
 // containerModule translates docker_container and podman_container, whose
