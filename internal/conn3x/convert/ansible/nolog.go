@@ -213,7 +213,7 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 		}
 	}
 	plan := func(n string) { r.planRead[n] = true }
-	hidden := map[string]bool{}
+	hidden, seen := map[string]bool{}, map[bareNode]bool{}
 	var walk func(tasks []*yaml.Node, file string, noLog bool)
 	hideFile := func(f string) {
 		if !hidden[f] {
@@ -234,13 +234,16 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 					scalarsIn(v, func(s string) { jinjaNames(s, true, plan) })
 				}
 				if hides && !noLogKeep[k] {
-					scalarsIn(v, func(s string) { jinjaNames(s, bare, hide) })
+					readsIn(k, v, seen, hide)
 				}
 			}
 			for _, k := range []string{"block", "rescue", "always"} {
 				walk(seq(t[k]), file, hides)
 			}
 			mod, args := moduleOf(t)
+			if v := mapping(args["apply"])["no_log"]; v != nil && !noLogOff(v) {
+				hides = true // apply gives it to every task the include reads
+			}
 			if !hides || mod != "include_tasks" && mod != "import_tasks" && mod != "include" {
 				continue
 			}
@@ -267,8 +270,44 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 
 // noLogKeep are a task's keywords no_log doesn't hide: its name and the
 // conditions Ansible tests before it runs.
-var noLogKeep = map[string]bool{"name": true, "when": true, "changed_when": true, "failed_when": true, "tags": true,
+var noLogKeep = map[string]bool{"name": true, "when": true, "tags": true,
 	"notify": true, "listen": true, "register": true, "no_log": true, "block": true, "rescue": true, "always": true}
+
+// bareKeys hold Jinja without braces, as until: o.rc == x and debug's
+// var: x do, as do with_ loops.
+var bareKeys = map[string]bool{"loop": true, "until": true, "changed_when": true, "failed_when": true, "that": true, "var": true}
+
+// bareNode is a node read with or without braces, as readsIn visits it.
+type bareNode struct {
+	bare bool
+	n    *yaml.Node
+}
+
+// readsIn calls f with each name the Jinja under n, the value of key k,
+// reads. It follows aliases and merges, and reads each node once a scan,
+// as seen keeps, so neither a cycle nor many aliases to one tree can
+// hold it.
+func readsIn(k string, n *yaml.Node, seen map[bareNode]bool, f func(string)) {
+	bare := bareKeys[k] || strings.HasPrefix(k, "with_")
+	if n == nil || seen[bareNode{bare, n}] {
+		return
+	}
+	seen[bareNode{bare, n}] = true
+	switch n.Kind {
+	case yaml.AliasNode:
+		readsIn(k, n.Alias, seen, f)
+	case yaml.ScalarNode:
+		jinjaNames(n.Value, bare, f)
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			readsIn(n.Content[i].Value, n.Content[i+1], seen, f)
+		}
+	case yaml.SequenceNode:
+		for _, e := range n.Content {
+			readsIn(k, e, seen, f)
+		}
+	}
+}
 
 // markSecret marks k a secret, and each name that holds its secret.
 func (r *role) markSecret(k string) { markTied(k, r.ties, r.secretVia) }

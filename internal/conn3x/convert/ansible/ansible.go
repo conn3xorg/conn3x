@@ -421,8 +421,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	c.retypedVars = map[string]string{}
 	// A value that holds a play var's secret, by an anchor or Jinja, is one.
 	c.playSecrets = map[string]bool{}
-	for _, src := range append([]*yaml.Node{p["vars"]}, c.playFiles...) {
-		ties := tieSecrets(src)
+	srcs := append([]*yaml.Node{p["vars"]}, c.playFiles...)
+	ties := tieSecrets(srcs...)
+	for _, src := range srcs {
 		for _, kv := range pairs(src) {
 			if secretNode(kv[0].Value, kv[1]) {
 				markTied(kv[0].Value, ties, c.playSecrets)
@@ -431,7 +432,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	// A vars_files file's values beat the play's vars, a later file
 	// winning, as Ansible's play vars_files outrank play vars.
-	for _, src := range append([]*yaml.Node{p["vars"]}, c.playFiles...) {
+	for _, src := range srcs {
 		for k, v := range mapping(src) {
 			if v.Kind == yaml.ScalarNode {
 				vars[k] = hideSecret(k, v.Value)
