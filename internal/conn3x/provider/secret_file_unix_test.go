@@ -53,6 +53,19 @@ func TestPasswordFilePermissions(t *testing.T) {
 	refused("0602", write("otherwrite", 0o602), "can be read by others")
 	refused("a symlink to a 0600 file", link, "is a symlink")
 	refused("a directory", filepath.Join(dir, "d"), "isn't a regular file")
+	big := write("big", 0o600)
+	if err := os.WriteFile(big, make([]byte, maxSecretFile+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPasswordFile(big); err == nil || !strings.Contains(err.Error(), "more than 4096 bytes") {
+		t.Errorf("a file over 4 KB: %v", err)
+	}
+	if err := CheckSecretFile("password_file", big); err == nil || !strings.Contains(err.Error(), "more than 4096 bytes") {
+		t.Errorf("a file over 4 KB, unread: %v", err)
+	}
+	if err := CheckSecretFile("-password-file", filepath.Join(dir, "world")); err == nil || !strings.HasPrefix(err.Error(), "-password-file ") {
+		t.Errorf("CheckSecretFile names the flag: %v", err)
+	}
 	uid := currentUID
 	t.Cleanup(func() { currentUID = uid })
 	currentUID = func() int { return uid() + 1 }

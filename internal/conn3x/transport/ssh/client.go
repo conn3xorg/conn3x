@@ -355,6 +355,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		// after it signs.
 		defer agentConn.Close()
 	}
+	caller := ctx // a wait for another login's answer ends with it, not the timeout
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
@@ -404,7 +405,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		// and x/crypto checks the host key before any method is tried.
 		var pw *passwordLogin
 		if hop.Password != nil {
-			pw = &passwordLogin{addr: addr, user: hop.User, get: hop.Password, wait: cfg.Timeout}
+			pw = &passwordLogin{ctx: caller, addr: addr, user: hop.User, get: hop.Password, wait: cfg.Timeout}
 			methods = append(methods, pw.methods()...)
 		}
 		release := func() {}
@@ -437,6 +438,8 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		_ = raw.SetDeadline(deadline)
 		if pw != nil {
 			pw.extend = func() { _ = raw.SetDeadline(time.Now().Add(cfg.Timeout)) }
+			pw.conn = &countingConn{Conn: raw}
+			raw = pw.conn
 		}
 		clientCfg := &gossh.ClientConfig{
 			User:              hop.User,

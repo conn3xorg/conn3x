@@ -199,6 +199,11 @@ func runFlagHint(name string) string {
 // runs, as ansible refuses --forks below 1. It runs where the flag defaults
 // have been applied, so -port 0 means -port wasn't given.
 func checkRunFlags(o runOptions) error {
+	if o.passwordFile != "" {
+		if err := provider.CheckSecretFile("-password-file", o.passwordFile); err != nil {
+			return err
+		}
+	}
 	if o.forks < 1 {
 		return errors.New("-forks must be at least 1")
 	}

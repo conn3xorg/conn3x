@@ -557,3 +557,247 @@ func TestPasswordThroughJumpHost(t *testing.T) {
 		}
 	}
 }
+
+// funcServer is a test server whose password callback answers with
+// onPw's error, counting each password it gets; kbd, when set, answers
+// keyboard-interactive.
+type funcServer struct {
+	*sshtest.Server
+	sent atomic.Int64
+}
+
+func startFuncServer(t *testing.T, onPw func(s *funcServer, m gossh.ConnMetadata) error, kbd func(gossh.KeyboardInteractiveChallenge) error) *funcServer {
+	t.Helper()
+	f := &funcServer{}
+	ready := make(chan struct{})
+	f.Server = sshtest.StartAuth(t, "127.0.0.1:0", sshtest.NewKeys(t), func(c *gossh.ServerConfig) {
+		c.PublicKeyCallback = nil
+		if onPw != nil {
+			c.PasswordCallback = func(m gossh.ConnMetadata, _ []byte) (*gossh.Permissions, error) {
+				<-ready
+				f.sent.Add(1)
+				return nil, onPw(f, m)
+			}
+		}
+		if kbd != nil {
+			c.KeyboardInteractiveCallback = func(_ gossh.ConnMetadata, ask gossh.KeyboardInteractiveChallenge) (*gossh.Permissions, error) {
+				<-ready
+				err := kbd(ask)
+				if err == nil {
+					f.sent.Add(1)
+				}
+				return nil, err
+			}
+		}
+	})
+	close(ready)
+	return f
+}
+
+func wrongPassword(*funcServer, gossh.ConnMetadata) error { return errors.New("wrong") }
+func rightPassword(*funcServer, gossh.ConnMetadata) error { return nil }
+func hangUp(s *funcServer, m gossh.ConnMetadata) error {
+	s.Drop(m.RemoteAddr())
+	return errors.New("closed")
+}
+
+func userConfig(t *testing.T, s *sshtest.Server, user, pw string, timeout time.Duration) Config {
+	c := passwordConfig(t, s, pw, nil)
+	c.User, c.Timeout = user, timeout
+	return c
+}
+
+// Any failure after the password went is the server's answer unless the
+// connection plainly went: here a wrong password, then keyboard-interactive
+// failing without a prompt, which x/crypto reports as an unexpected
+// message.
+func TestPasswordUnexpectedMessageIsRefusal(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	s := startFuncServer(t, wrongPassword, func(gossh.KeyboardInteractiveChallenge) error { return errors.New("no") })
+	for i := range 5 {
+		if _, err := Dial(context.Background(), userConfig(t, s.Server, "n2", "n2-wrong", 5*time.Second)); !errors.Is(err, ErrPasswordRefused) {
+			t.Fatalf("dial %d: %v", i, err)
+		}
+	}
+	if s.sent.Load() != 1 {
+		t.Fatalf("sent %d times over 5 dials, want 1", s.sent.Load())
+	}
+}
+
+// Logins that end with no answer, or with a refusal from a host that took
+// the password before, count as a refusal softCap times in a row: a host
+// that hangs up on a wrong password, answers after the timeout, or had its
+// password changed mid-run gets it no more often than that.
+func TestPasswordSoftCap(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	slow := func(*funcServer, gossh.ConnMetadata) error {
+		time.Sleep(700 * time.Millisecond)
+		return errors.New("wrong")
+	}
+	var changed atomic.Bool
+	rotated := func(*funcServer, gossh.ConnMetadata) error {
+		if changed.Load() {
+			return errors.New("wrong")
+		}
+		return nil
+	}
+	for _, c := range []struct {
+		name    string
+		onPw    func(*funcServer, gossh.ConnMetadata) error
+		timeout time.Duration
+		took    int64 // sends before the count starts
+	}{
+		{"hangs up", hangUp, 5 * time.Second, 0},
+		{"answers after the timeout", slow, 300 * time.Millisecond, 0},
+		{"password changed after an accept", rotated, 5 * time.Second, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			changed.Store(false)
+			s := startFuncServer(t, c.onPw, nil)
+			cfg := userConfig(t, s.Server, "cap-"+strings.Fields(c.name)[0], "cap-pw", c.timeout)
+			if c.took == 1 {
+				dial(t, cfg).Close()
+				changed.Store(true)
+			}
+			var err error
+			for range 10 {
+				_, err = Dial(context.Background(), cfg)
+			}
+			if got := s.sent.Load() - c.took; got != softCap || !errors.Is(err, ErrPasswordRefused) {
+				t.Fatalf("sent %d times over 10 dials, want %d; last: %v", got, softCap, err)
+			}
+		})
+	}
+}
+
+// A first host that stalls holds the others only until its answer is
+// overdue; then they take its place, on connections given their time back,
+// and all log in. A waiter that gives up first can be retried.
+func TestPasswordStalledFirstHost(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	stall := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error { time.Sleep(3 * time.Second); return nil }, nil)
+	var good []*funcServer
+	for range 6 {
+		good = append(good, startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error { time.Sleep(50 * time.Millisecond); return nil }, nil))
+	}
+	go func() {
+		_, _ = Dial(context.Background(), userConfig(t, stall.Server, "stalled", "stall-pw", time.Second))
+	}()
+	time.Sleep(20 * time.Millisecond)
+	var wg sync.WaitGroup
+	var ok atomic.Int64
+	for _, s := range good {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, err := DialWait(context.Background(), userConfig(t, s.Server, "stalled", "stall-pw", time.Second), 10*time.Second)
+			if err != nil {
+				t.Errorf("a good host: %v", err)
+				return
+			}
+			ok.Add(1)
+			c.Close()
+		}()
+	}
+	wg.Wait()
+	if ok.Load() != 6 {
+		t.Fatalf("%d of 6 good hosts logged in", ok.Load())
+	}
+	if !retryable(waitError{errors.New("still waiting")}) {
+		t.Fatal("a waiter that gave up isn't retried")
+	}
+}
+
+// A login waiting for another's answer stops when its caller's context
+// does, and a password that never went says so, not that it was sent.
+func TestPasswordWaiterCancelled(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	slow := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error { time.Sleep(2 * time.Second); return nil }, nil)
+	other := startFuncServer(t, rightPassword, nil)
+	go func() {
+		_, _ = Dial(context.Background(), userConfig(t, slow.Server, "cancel", "cancel-pw", 5*time.Second))
+	}()
+	time.Sleep(100 * time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start := time.Now()
+	_, err := Dial(ctx, userConfig(t, other.Server, "cancel", "cancel-pw", 5*time.Second))
+	if took := time.Since(start); !errors.Is(err, context.Canceled) || took > time.Second || strings.Contains(err.Error(), "was sent") || other.sent.Load() != 0 {
+		t.Fatalf("after %s: %v; sent %d", took, err, other.sent.Load())
+	}
+}
+
+// PAM asks for a code after the password whether it was right or not, so a
+// code prompt after the password in one exchange stops that host only.
+func TestPasswordPAMCodeStopsOneHost(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	var answered atomic.Int64
+	pam := func(ask gossh.KeyboardInteractiveChallenge) error {
+		if a, err := ask("", "", []string{"Password: "}, []bool{false}); err != nil {
+			return err
+		} else if len(a) == 1 && a[0] != "" {
+			answered.Add(1)
+		}
+		_, err := ask("", "", []string{"Verification code: "}, []bool{false})
+		if err == nil {
+			err = errors.New("wrong code")
+		}
+		return err
+	}
+	var servers []*funcServer
+	for range 3 {
+		servers = append(servers, startFuncServer(t, nil, pam))
+	}
+	for round := range 2 {
+		for i, s := range servers {
+			if _, err := Dial(context.Background(), userConfig(t, s.Server, "pam2fa", "pam-pw", 5*time.Second)); !errors.Is(err, ErrPasswordRefused) || (round == 0 && !strings.Contains(err.Error(), "stops only this host")) {
+				t.Fatalf("round %d, host %d: %v", round, i, err)
+			}
+		}
+	}
+	if answered.Load() != 3 {
+		t.Fatalf("%d password exchanges over 2 rounds of 3 hosts, want 3: one per host", answered.Load())
+	}
+}
+
+// A password that never left, because the connection's time ran out
+// before it could be written, isn't taken for one that was sent: the error
+// says nothing went, and DialWait may try again.
+func TestPasswordNeverWritten(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	s := startFuncServer(t, rightPassword, nil)
+	cfg := userConfig(t, s.Server, "unwritten", "unwritten-pw", 300*time.Millisecond)
+	cfg.Password = func() ([]byte, error) {
+		time.Sleep(500 * time.Millisecond) // a slow secret store
+		return []byte("unwritten-pw"), nil
+	}
+	_, err := Dial(context.Background(), cfg)
+	if err == nil || strings.Contains(err.Error(), "was sent") || !retryable(err) || s.sent.Load() != 0 {
+		t.Fatalf("err = %v (retryable %v); sent %d", err, err != nil && retryable(err), s.sent.Load())
+	}
+}
+
+// Until a host accepts the password, hosts that hang up instead of
+// answering share one count: ten devices that drop a wrong password get it
+// softCap times in all, not softCap each. The refusal says a host may only
+// have been starting up.
+func TestPasswordSoftCapAcrossHosts(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	var servers []*funcServer
+	for range 10 {
+		servers = append(servers, startFuncServer(t, hangUp, nil))
+	}
+	var err error
+	for range 2 {
+		for _, s := range servers {
+			_, err = Dial(context.Background(), userConfig(t, s.Server, "dropper", "dropped-pw", 5*time.Second))
+		}
+	}
+	var sent int64
+	for _, s := range servers {
+		sent += s.sent.Load()
+	}
+	if sent != softCap || !errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "run again once it's up") {
+		t.Fatalf("sent %d times to 10 hosts, want %d; last: %v", sent, softCap, err)
+	}
+}

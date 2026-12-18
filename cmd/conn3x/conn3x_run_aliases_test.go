@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -161,5 +162,26 @@ func TestRunTaskHidesLoginPassword(t *testing.T) {
 		if code == 0 || strings.Contains(out.String()+errOut.String(), "Canary-Pw") || !strings.Contains(out.String()+errOut.String(), name) {
 			t.Errorf("%s: exit %d, %q, %q", name, code, out.String(), errOut.String())
 		}
+	}
+}
+
+// A -password-file others can read is refused before any host runs, and
+// the error names the flag.
+func TestRunPasswordFileChecked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps a file's readers in its ACL, which Conn3x doesn't check")
+	}
+	f := filepath.Join(t.TempDir(), "login.txt")
+	if err := os.WriteFile(f, []byte("pw\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkRunFlags(runOptions{forks: 1, passwordFile: f}); err == nil || !strings.HasPrefix(err.Error(), "-password-file "+f) || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("a 0644 -password-file: %v", err)
+	}
+	if err := os.Chmod(f, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkRunFlags(runOptions{forks: 1, passwordFile: f}); err != nil {
+		t.Fatalf("a 0600 -password-file: %v", err)
 	}
 }

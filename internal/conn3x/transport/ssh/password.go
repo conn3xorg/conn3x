@@ -8,19 +8,23 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	gossh "golang.org/x/crypto/ssh"
 )
 
-// ErrPasswordRefused is wrapped by a login whose password the host
-// answered was wrong, and by one Conn3x didn't try because a host already
-// had. DialWait doesn't retry it. See passwordLogin for what a refusal
-// stops in the rest of the run.
+// ErrPasswordRefused is wrapped by a login whose password a host refused,
+// and by one Conn3x didn't try because a host already had. DialWait
+// doesn't retry it. See passwordLogin for what a refusal stops.
 var ErrPasswordRefused = errors.New("the host refused the password")
 
 // passwordError is a login Conn3x stopped itself, such as a prompt it
@@ -31,6 +35,10 @@ type passwordError struct{ err error }
 
 func (e passwordError) Error() string { return e.err.Error() }
 func (e passwordError) Unwrap() error { return e.err }
+
+// waitError is a login that gave up waiting for another login's answer
+// before sending anything, which DialWait may try again.
+type waitError struct{ error }
 
 type passwordKey struct{}
 
@@ -43,10 +51,21 @@ func WithPassword(ctx context.Context, password []byte) context.Context {
 
 // How a login with a password ended.
 const (
-	unanswered = iota // the connection closed or timed out first
+	unanswered = iota // no answer: the connection closed or timed out
 	accepted
 	refused
+	hostRefused // refused by this host, saying nothing of the others
 )
+
+// softCap is how many logins in a row may end without a clear answer, or
+// with a refusal from a host that took the password earlier in the run,
+// before Conn3x takes them for a refusal. sshd hangs up after taking a
+// right password while /run/nologin exists, at shutdown and early in
+// boot, and a reboot step polling every 5 s can land in both windows: one
+// close on the way down and one or two on the way up, then an accept,
+// which starts the count again. A host that hangs up on a wrong password
+// gets it this many times at most.
+const softCap = 3
 
 // accountLogin is a login with one user and password in this process,
 // whose answer every other login with them waits for: one TACACS+ or
@@ -59,12 +78,22 @@ type accountLogin struct {
 	result int           // read only after done
 }
 
+// hostLogin is what this run knows of one host, user and password.
+type hostLogin struct {
+	accepted, refused bool
+	soft              int // logins in a row that ended without a clear answer
+}
+
 var (
 	// accounts holds an *accountLogin for each user and password hash.
 	accounts sync.Map
-	// hostLogins holds, for each address, user and password hash, whether
-	// that host accepted the password (true) or refused it (false).
-	hostLogins sync.Map
+	// logins guards hosts and accountSoft.
+	logins sync.Mutex
+	// hosts holds a *hostLogin for each address, user and password hash.
+	hosts = map[string]*hostLogin{}
+	// accountSoft counts, per user and password hash, logins in a row
+	// that ended without a clear answer while no host had accepted it.
+	accountSoft = map[string]int{}
 )
 
 // passwordLogin offers the target's password, at most once per connection,
@@ -73,21 +102,52 @@ var (
 //
 // Across the run, per user and password: until a host accepts it, one host
 // at a time is sent it, and the first refusal stops every host, so a wrong
-// password costs the account one failed login. Once a host has accepted it,
-// any host may be sent it at once, and a refusal stops only the host that
-// refused. A host that accepted it is never taken to refuse it later: a
-// host starting up or shutting down can answer a right password as wrong.
+// password costs the account one failed login where hosts answer, and at
+// most softCap, counted across every host, where they hang up instead. Which host that is depends
+// on the order the dials come in: a host with its own local password that
+// happens to be first stops the others until they're given their own
+// password_file. Once a host has accepted it, any host may be sent it at
+// once, and a refusal stops only the host that refused. A refusal from a
+// host that accepted it earlier, and a login that ends with no answer,
+// count as a refusal only softCap times in a row: per host, and until a
+// host accepts it, per account too, across every host, so devices that
+// hang up on a wrong password can't each take their own softCap tries.
+// The account-wide count stops only before any accept, so a host that
+// reboots mid-run, after the password worked, only meets the per-host one.
+//
+// A host whose key verified can steer this for the password it is sent:
+// refuse a right password, so the others aren't sent it, or accept a
+// wrong one, so they are. It already has the password; the gate is there
+// against lockouts, not against the hosts.
 type passwordLogin struct {
+	ctx        context.Context // a wait ends with it
 	addr, user string
 	get        func() ([]byte, error)
 	wait       time.Duration // how long to wait for another login's answer
 	extend     func()        // gives the connection its time back after a wait
-	sent       bool
-	reasked    bool          // the server prompted again after the password went
-	partial    bool          // the server took the password but wants more
+	conn       *countingConn // tells whether the password was written
+	sent       bool          // the password was handed to x/crypto
+	mark       int64         // conn's writes before it was
+	viaPrompt  bool          // it went as the answer to a prompt
+	hostOnly   bool          // a prompt after it, in the same exchange, was refused
+	partial    bool          // the server took it but wants more
 	account    string        // the user and the password's hash, once read
 	lead       *accountLogin // set when this login is the account's answer
 	err        error         // why Conn3x stopped the login itself
+}
+
+// countingConn counts the writes that put bytes on the connection.
+type countingConn struct {
+	net.Conn
+	writes atomic.Int64
+}
+
+func (c *countingConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if n > 0 {
+		c.writes.Add(1)
+	}
+	return n, err
 }
 
 func (p *passwordLogin) methods() []gossh.AuthMethod {
@@ -115,17 +175,28 @@ func (p *passwordLogin) answer() (string, error) {
 		return "", err
 	}
 	p.sent = true
+	if p.conn != nil {
+		p.mark = p.conn.writes.Load()
+	}
 	return pw, nil
 }
 
-// waysOut is what to do when hosts don't share one password.
-const waysOut = "If hosts have different local passwords for %s, give each password its own password_file, in separate circuits, or set ansible_password per host; otherwise fix the password."
+// waysOut is what to do when hosts don't share one password, or one
+// answered while it was starting up or shutting down.
+const waysOut = "If hosts have different local passwords for %s, give each password its own password_file, in separate circuits, or set ansible_password per host; otherwise fix the password. A host that is starting up or shutting down can answer that a right password is wrong: if it was, run again once it's up."
 
 // claim lets this login send the password, waiting while another login
 // with the same user and password is waiting for its answer.
 func (p *passwordLogin) claim() error {
-	if took, ok := hostLogins.Load(p.host()); ok && !took.(bool) {
+	logins.Lock()
+	h := hosts[p.host()]
+	logins.Unlock()
+	if h != nil && h.refused {
 		return fmt.Errorf("%w: %s already refused this password for %s in this run, so Conn3x won't send it again", ErrPasswordRefused, p.addr, p.user)
+	}
+	ctx := p.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	for {
 		mine := &accountLogin{done: make(chan struct{})}
@@ -135,21 +206,27 @@ func (p *passwordLogin) claim() error {
 			return nil
 		}
 		other := v.(*accountLogin)
+		timer := time.NewTimer(p.wait)
 		select {
 		case <-other.done:
-		case <-time.After(p.wait):
-			return fmt.Errorf("another login as %s with this password is still waiting for its answer; until a host accepts a password, Conn3x sends it to one host at a time", p.user)
+			timer.Stop()
+		case <-timer.C:
+			return waitError{fmt.Errorf("another login as %s with this password is still waiting for its answer; until a host accepts a password, Conn3x sends it to one host at a time", p.user)}
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+		// The connection's deadline ran on while this login waited.
+		if p.extend != nil {
+			p.extend()
 		}
 		switch other.result {
 		case accepted:
-			if p.extend != nil {
-				p.extend()
-			}
 			return nil
 		case refused:
 			return fmt.Errorf("%w: another host refused this password for %s in this run, and no host has accepted it, so Conn3x won't send it to any host. "+waysOut, ErrPasswordRefused, p.user, p.user)
 		}
-		// unanswered: try to take its place
+		// no answer there: try to take its place
 	}
 }
 
@@ -162,53 +239,101 @@ func (p *passwordLogin) after(ctx *gossh.ClientAuthContext) (gossh.AuthMethod, e
 	return nil, nil // x/crypto picks the next method as it would anyway
 }
 
-// answered reports whether the server said the password was wrong, rather
-// than going away first. x/crypto ends with "unable to authenticate" only
-// when every method it tried got the server's failure answer; a prompt
-// after the password went is an answer too; and sshd's disconnect at
-// MaxAuthTries comes in place of the failure answer it would have sent.
-// A close, EOF or timeout without these is no answer at all: sshd closes
-// that way when it takes a password and the account is refused next, as
-// during boot or shutdown while /run/nologin exists.
-func (p *passwordLogin) answered(err error) bool {
+// disconnectReason reads the reason code of the SSH disconnect message
+// x/crypto reports, "ssh: disconnect, reason 14: ...".
+var disconnectReason = regexp.MustCompile(`ssh: disconnect, reason (\d+):`)
+
+// noAnswer reports whether a login failed because the connection went
+// rather than because the server answered: EOF, a closed or reset
+// connection, a timeout, or a disconnect for any reason but running out of
+// login methods. x/crypto returns these from reading or writing a packet;
+// anything else after the password went, such as "unable to
+// authenticate" or an unexpected message, is the server's answer.
+func noAnswer(err error) bool {
 	msg := strings.ToLower(err.Error())
-	return p.reasked || strings.Contains(msg, "unable to authenticate") || strings.Contains(msg, "too many authentication failures")
+	if strings.Contains(msg, "authentication") {
+		return false // "too many authentication failures"
+	}
+	if m := disconnectReason.FindStringSubmatch(msg); m != nil {
+		return m[1] != "14" // SSH_DISCONNECT_NO_MORE_AUTH_METHODS_AVAILABLE
+	}
+	var ne net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, os.ErrDeadlineExceeded) ||
+		errors.As(err, &ne) && ne.Timeout() ||
+		strings.Contains(msg, "connection reset") || strings.Contains(msg, "broken pipe") || strings.Contains(msg, "use of closed network connection")
 }
 
 // done records how a login ended, err nil when it succeeded, and explains
 // a failure.
 func (p *passwordLogin) done(err error) error {
-	if !p.sent {
-		if err != nil && p.err != nil {
+	written := p.sent && (p.conn == nil || p.conn.writes.Load() > p.mark)
+	if !written && err != nil {
+		if p.lead != nil { // it never went, so it tells nothing
+			accounts.CompareAndDelete(p.account, p.lead)
+			close(p.lead.done)
+		}
+		var w waitError
+		switch {
+		case errors.As(p.err, &w):
+			return w.error
+		case p.err != nil:
 			return passwordError{p.err}
 		}
 		return err
 	}
-	result := unanswered
+	result := refused
 	switch {
 	case err == nil || p.partial:
 		result = accepted
-	case p.answered(err):
-		result = refused
+	case p.hostOnly:
+		result = hostRefused
+	case noAnswer(err):
+		result = unanswered
 	}
-	took, before := hostLogins.Load(p.host())
-	tookBefore := result == refused && before && took.(bool)
-	if tookBefore {
-		result = unanswered // a right password, answered wrong while booting
+
+	logins.Lock()
+	h := hosts[p.host()]
+	if h == nil {
+		h = &hostLogin{}
+		hosts[p.host()] = h
 	}
-	switch result {
-	case accepted:
-		hostLogins.Store(p.host(), true)
-	case refused:
-		hostLogins.Store(p.host(), false)
+	tookBefore := result == refused && h.accepted
+	accountTook := p.lead == nil // waited for an accept, or would have led
+	capped := false
+	switch {
+	case result == accepted:
+		h.accepted, h.soft = true, 0
+		accountSoft[p.account] = 0
+	case result == unanswered || tookBefore:
+		h.soft++
+		if !accountTook {
+			accountSoft[p.account]++
+		}
+		if h.soft >= softCap {
+			h.refused, capped = true, true
+		}
+		if !accountTook && accountSoft[p.account] >= softCap {
+			capped = true
+		}
+	default: // refused, or refused by this host alone
+		h.refused = true
 	}
+	logins.Unlock()
+
 	if p.lead != nil {
-		p.lead.result = result
-		if result == unanswered {
+		switch {
+		case result == accepted:
+			p.lead.result = accepted
+		case result == refused || capped:
+			p.lead.result = refused
+		default:
+			p.lead.result = unanswered
 			accounts.CompareAndDelete(p.account, p.lead)
 		}
 		close(p.lead.done)
 	}
+
 	then := ""
 	if p.err != nil {
 		then = ", and then " + p.err.Error()
@@ -220,14 +345,18 @@ func (p *passwordLogin) done(err error) error {
 		return passwordError{p.err}
 	case result == accepted:
 		return passwordError{fmt.Errorf("%s took the password but asked for more, which Conn3x can't give (%v)", p.addr, err)}
+	case capped:
+		return passwordError{fmt.Errorf("%w for %s: %s ended the login %d times in a row after the password was sent, without accepting it (%v), so Conn3x takes that as a refusal and won't send it again in this run. "+waysOut, ErrPasswordRefused, p.user, p.addr, softCap, err, p.user)}
 	case tookBefore:
-		return passwordError{fmt.Errorf("%s answered that the password is wrong%s (%v), though it accepted it earlier in this run; it may be starting up or shutting down. Conn3x doesn't count that as a refusal, but doesn't send the password again in this attempt", p.addr, then, err)}
+		return passwordError{fmt.Errorf("%s answered that the password is wrong%s (%v), though it accepted it earlier in this run; it may be starting up or shutting down. Conn3x sends it again only if it accepts it before %d of these in a row", p.addr, then, err, softCap)}
 	case result == unanswered:
-		return passwordError{fmt.Errorf("%s ended the login after the password was sent, without saying whether it was right%s (%v); it may be starting up or shutting down. Conn3x doesn't count that as a refusal, but doesn't send the password again in this attempt", p.addr, then, err)}
-	case p.lead == nil:
-		return passwordError{fmt.Errorf("%w for %s: it was sent once and refused%s (%v), though another host accepted it in this run. Conn3x won't send it to this host again in this run; if it has its own local password, give it its own password_file", ErrPasswordRefused, p.user, then, err)}
+		return passwordError{fmt.Errorf("%s ended the login after the password was sent, without saying whether it was right%s (%v); it may be starting up or shutting down. Conn3x doesn't send it again in this attempt, and takes %d of these in a row as a refusal", p.addr, then, err, softCap)}
+	case result == hostRefused:
+		return passwordError{fmt.Errorf("%w for %s: it was sent once and refused%s (%v). A host asks for a code after the password whether it was right or not, so Conn3x stops only this host, and won't send it the password again in this run", ErrPasswordRefused, p.user, then, err)}
+	case !accountTook:
+		return passwordError{fmt.Errorf("%w for %s: it was sent once and refused%s (%v). Until a host accepts it, Conn3x won't send it again in this run, to this host or any other. "+waysOut, ErrPasswordRefused, p.user, then, err, p.user)}
 	}
-	return passwordError{fmt.Errorf("%w for %s: it was sent once and refused%s (%v). Until a host accepts it, Conn3x won't send it again in this run, to this host or any other, so a wrong password costs the account one failed login. "+waysOut, ErrPasswordRefused, p.user, then, err, p.user)}
+	return passwordError{fmt.Errorf("%w for %s: it was sent once and refused%s (%v), though another host accepted it in this run. Conn3x won't send it to this host again in this run; if it has its own local password, give it its own password_file", ErrPasswordRefused, p.user, then, err)}
 }
 
 // passwordPrompt is a prompt asking for the login's password, as sshd,
@@ -250,9 +379,6 @@ func (p *passwordLogin) challenge(_, _ string, questions []string, echos []bool)
 	if len(questions) == 0 {
 		return nil, nil
 	}
-	if p.sent {
-		p.reasked = true
-	}
 	var why error
 	prompt := whose.ReplaceAllString(questions[0], "")
 	switch {
@@ -267,7 +393,12 @@ func (p *passwordLogin) challenge(_, _ string, questions []string, echos []bool)
 		if err != nil {
 			return nil, err
 		}
+		p.viaPrompt = true
 		return []string{pw}, nil
+	}
+	// PAM asks for the code after the password whether it was right or not.
+	if p.sent && p.viaPrompt {
+		p.hostOnly = true
 	}
 	if p.err == nil { // the first reason is the one to report
 		p.err = why

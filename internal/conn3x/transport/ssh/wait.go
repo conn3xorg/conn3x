@@ -50,6 +50,9 @@ func Unreachable(err error) bool { return retryable(err) }
 
 // retryable reports whether a dial error could go away on its own.
 func retryable(err error) bool {
+	if errors.As(err, new(waitError)) {
+		return true // nothing was sent: it waited for another login's answer
+	}
 	if errors.Is(err, ErrHostKey) || errors.As(err, new(agentError)) || errors.As(err, new(passwordError)) {
 		return false
 	}
