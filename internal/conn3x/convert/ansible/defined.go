@@ -113,6 +113,11 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 		}
 	}
 	m := mapping(n)
+	for _, k := range []string{"vars", "set_fact", "ansible.builtin.set_fact"} {
+		if m[k] != nil && m[k].Kind == yaml.MappingNode {
+			r.varNodes = append(r.varNodes, m[k]) // tied as vars/ files are; see scanSecrets
+		}
+	}
 	add(scalar(m["register"]), "register")
 	add(scalar(mapping(m["loop_control"])["loop_var"]), "loop_var")
 	for _, kv := range pairs(m["vars"]) {

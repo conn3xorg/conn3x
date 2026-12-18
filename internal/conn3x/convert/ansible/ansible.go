@@ -409,25 +409,58 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		c.otherUser = c.filesChangeUser(p, become)
 	}
 	vars := map[string]string{}
-	// The inventory's variables, group_vars and host_vars included, come
-	// below the play's own, as in Ansible. Only one every host in the play
-	// shares can become a value in a step; one that differs by host stays
-	// for review.
-	if group != nil {
-		for k, v := range group.CommonVars() {
-			vars[k] = hideSecret(k, v)
-		}
-	}
 	c.retypedVars = map[string]string{}
 	// A value that holds a play var's secret, by an anchor or Jinja, is one.
+	// Ties run through the inventory too, where an anchor reads as the
+	// same text.
 	c.playSecrets = map[string]bool{}
+	common, inv := map[string]string{}, &yaml.Node{Kind: yaml.MappingNode}
+	if group != nil {
+		common = group.CommonVars()
+	}
+	for k, v := range common {
+		inv.Content = append(inv.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: k}, &yaml.Node{Kind: yaml.ScalarNode, Value: v})
+	}
 	srcs := append([]*yaml.Node{p["vars"]}, c.playFiles...)
-	ties := tieSecrets(srcs...)
-	for _, src := range srcs {
+	all := append([]*yaml.Node{inv}, srcs...)
+	ties, same := tieSecrets(all...), map[string]string{}
+	for _, kv := range pairs(inv) {
+		if o, ok := same[kv[1].Value]; ok {
+			ties[o], ties[kv[0].Value] = append(ties[o], kv[0].Value), append(ties[kv[0].Value], o)
+		} else {
+			same[kv[1].Value] = kv[0].Value
+		}
+	}
+	for _, src := range all {
 		for _, kv := range pairs(src) {
 			if secretNode(kv[0].Value, kv[1]) {
 				markTied(kv[0].Value, ties, c.playSecrets)
 			}
+		}
+	}
+	// So is one a no_log task reads, or any, for an include it can't read.
+	var tasks []taskFile
+	for _, k := range []string{"pre_tasks", "tasks", "post_tasks", "handlers"} {
+		tasks = append(tasks, taskFile{k, p[k]})
+	}
+	noLogReads(tasks, c.playNoLog, func(n string) {
+		if _, known := ties[n]; known {
+			markTied(n, ties, c.playSecrets)
+		} else if n == "" && !c.playSecrets[n] {
+			c.playSecrets[n] = true
+			for x := range ties {
+				markTied(x, ties, c.playSecrets)
+			}
+		}
+	}, func(string) {})
+	// The inventory's variables, group_vars and host_vars included, come
+	// below the play's own, as in Ansible. Only one every host in the play
+	// shares can become a value in a step; one that differs by host stays
+	// for review.
+	for k, v := range common {
+		vars[k] = hideSecret(k, v)
+		if c.playSecrets[k] && !convert.LooksSecret(v) {
+			vars[k] = secretMark
 		}
 	}
 	// A vars_files file's values beat the play's vars, a later file

@@ -76,7 +76,7 @@ func (c *converter) plainFacts() map[string]string {
 	}
 	facts := map[string]string{}
 	for x, v := range candidates {
-		if count[x] != 1 || registered[x] || reserved[x] || !identifier.MatchString(x) || r.defaults[x] != nil || len(r.varFiles[x]) > 0 || !plainFactValue.MatchString(v) {
+		if count[x] != 1 || registered[x] || reserved[x] || !identifier.MatchString(x) || r.defaults[x] != nil || len(r.varFiles[x]) > 0 || r.secretVia[x] || !plainFactValue.MatchString(v) {
 			continue
 		}
 		if _, isDefault := r.defaultOf[x]; isDefault {

@@ -80,7 +80,9 @@ func (c *converter) conditionalFacts(flat []taskAt, vars map[string]string) {
 			delete(args, "_raw") // x=y form, also read into args
 			sets = append(sets, setAt{t, args})
 			for k := range args {
-				names[k] = true
+				if !c.role.secretVia[k] { // a secret isn't written into locals
+					names[k] = true
+				}
 			}
 		}
 	}

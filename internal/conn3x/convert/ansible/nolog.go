@@ -194,27 +194,43 @@ type taskFile struct {
 // notes in planRead each name a when or a loop reads.
 func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 	r := c.role
-	r.ties, r.planRead = tieSecrets(defaults, vars), map[string]bool{}
-	for _, kv := range append(pairs(defaults), pairs(vars)...) {
-		if secretNode(kv[0].Value, kv[1]) {
-			// Its own default stays as secretNames says; what it's built
+	// What a set_fact, a task's vars or another file under vars/ sets ties
+	// as a default does, and is a secret itself as its name or text says.
+	srcs := append([]*yaml.Node{defaults, vars}, r.varNodes...)
+	r.ties, r.planRead = tieSecrets(srcs...), map[string]bool{}
+	for i, src := range srcs {
+		for _, kv := range pairs(src) {
+			if !secretNode(kv[0].Value, kv[1]) {
+				continue
+			}
+			if i > 1 {
+				r.markSecret(kv[0].Value)
+			}
+			// A default's own stays as secretNames says; what it's built
 			// from or shares an anchor with holds the secret.
 			for _, x := range r.ties[kv[0].Value] {
 				r.markSecret(x)
 			}
 		}
 	}
-	files := map[string]*yaml.Node{}
-	for _, f := range r.taskFiles {
-		files[f.path] = f.node
-	}
 	hide := func(n string) {
 		if _, known := r.ties[n]; known || len(r.varFiles[n]) > 0 {
 			r.markSecret(n)
 		}
 	}
-	plan := func(n string) { r.planRead[n] = true }
-	hidden, seen := map[string]bool{}, map[bareNode]bool{}
+	noLogReads(r.taskFiles, false, hide, func(n string) { r.planRead[n] = true })
+}
+
+// noLogReads walks the task files, calling hide with each name a no_log
+// task reads outside its conditions, in a block under no_log or a file a
+// no_log include reads, and plan with each a when or a loop reads. hide
+// gets "" for an include it can't find among them: it could read anything.
+func noLogReads(roots []taskFile, noLog bool, hide, plan func(string)) {
+	files := map[string]*yaml.Node{}
+	for _, f := range roots {
+		files[f.path] = f.node
+	}
+	hidden, seen, walked := map[string]bool{}, map[bareNode]bool{}, map[bareNode]bool{}
 	var walk func(tasks []*yaml.Node, file string, noLog bool)
 	hideFile := func(f string) {
 		if !hidden[f] {
@@ -224,6 +240,11 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 	}
 	walk = func(tasks []*yaml.Node, file string, noLog bool) {
 		for _, n := range tasks {
+			// A task can be an alias, or a block's list one, even of itself.
+			if n = deref(n); walked[bareNode{noLog, n}] {
+				continue
+			}
+			walked[bareNode{noLog, n}] = true
 			t := mapping(n)
 			hides := noLog
 			if v := noLogOf(n); v != nil {
@@ -239,10 +260,11 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 				}
 			}
 			for _, k := range []string{"block", "rescue", "always"} {
-				walk(seq(t[k]), file, hides)
+				walk(seq(deref(t[k])), file, hides)
 			}
+			walk([]*yaml.Node{t["<<"]}, file, hides) // what it merges, an include too
 			mod, args := moduleOf(t)
-			if v := mapping(args["apply"])["no_log"]; v != nil && !noLogOff(v) {
+			if v := mapping(deref(args["apply"]))["no_log"]; v != nil && !noLogOff(v) {
 				hides = true // apply gives it to every task the include reads
 			}
 			if !hides || mod != "include_tasks" && mod != "import_tasks" && mod != "include" {
@@ -257,15 +279,15 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 				}
 			}
 			if !found {
-				// It could read any of them.
-				for _, f := range r.taskFiles {
+				hide("")
+				for _, f := range roots {
 					hideFile(f.path)
 				}
 			}
 		}
 	}
-	for _, f := range r.taskFiles {
-		walk(seq(f.node), f.path, false)
+	for _, f := range roots {
+		walk(seq(f.node), f.path, noLog)
 	}
 }
 

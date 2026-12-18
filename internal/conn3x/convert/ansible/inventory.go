@@ -371,7 +371,7 @@ func (inv *Inventory) readVarsDir(root *os.Root, top, name string) (map[string]m
 			return nil
 		}
 		for k, v := range mapping(doc.Content[0]) {
-			if v.Kind == yaml.ScalarNode && v.Value != vaultMark {
+			if v = deref(v); v.Kind == yaml.ScalarNode && v.Value != vaultMark {
 				out[name][k] = v.Value
 			}
 		}
@@ -802,14 +802,14 @@ func (inv *Inventory) yamlGroup(name string, node *yaml.Node) error {
 	for host, hv := range hosts {
 		vars := map[string]string{}
 		for k, v := range mapping(hv) {
-			vars[k] = scalar(v)
+			vars[k] = scalar(deref(v))
 		}
 		if err := inv.addHost(name, host, vars); err != nil {
 			return err
 		}
 	}
 	for k, v := range groupVars {
-		g.vars[k] = scalar(v)
+		g.vars[k] = scalar(deref(v))
 	}
 	for child, cn := range children {
 		g.children = append(g.children, child)
