@@ -42,6 +42,8 @@ type fakeHost struct {
 	grubbyNoop  bool     // grubby that exits 0 and changes nothing
 	mangle      func(string) string
 	grubbyFail  bool
+	links       []string  // boot files grubby rewrites that are links
+	snapPath    string    // what the snapshot prints, if not the usual
 	linkOnWrite bool      // a link appears between the read and the write
 	snap        *fakeHost // what the snapshot copied
 	restored    bool
@@ -96,6 +98,9 @@ func (f *fakeHost) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 		c := *f
 		c.entries = slices.Clone(f.entries)
 		f.snap = &c
+		if f.snapPath != "" {
+			return ssh.Result{Stdout: []byte(f.snapPath + "\n")}, nil
+		}
 		return ssh.Result{Stdout: []byte("/var/tmp/conn3x-kernel-args.Ab12Cd\n")}, nil
 	case strings.Contains(cmd, "b='/var/tmp/conn3x-kernel-args.Ab12Cd'") && strings.Contains(cmd, "cp -p"):
 		f.entries, f.kernelLine, f.grub, f.restored = f.snap.entries, f.snap.kernelLine, f.snap.grub, true
@@ -196,6 +201,12 @@ func (f *fakeHost) read() string {
 			if root != "" {
 				fmt.Fprintf(&b, "g root=\"%s\"\n", root)
 			}
+		}
+		for _, e := range f.entries {
+			fmt.Fprintf(&b, "o %s\n", e)
+		}
+		for _, l := range f.links {
+			fmt.Fprintf(&b, "L %s\n", l)
 		}
 		if f.kernelLine != nil {
 			fmt.Fprintf(&b, "k %s\n", *f.kernelLine)
@@ -831,11 +842,16 @@ func TestGrubbyArgumentsAreQuoted(t *testing.T) {
 // its absolute paths moved under it and id -u answering uid.
 func runReadScript(t *testing.T, root, uid string) (ssh.Result, string) {
 	t.Helper()
-	script := readScript
-	for _, p := range []string{"/etc/os-release", "/etc/default/grub", "/etc/kernel/cmdline", "/proc/cmdline", "/boot/grub/grub.cfg", "/boot/vmlinuz-"} {
-		script = strings.ReplaceAll(script, p, root+p)
-	}
-	script = strings.ReplaceAll(script, "$(id -u)", uid)
+	return runScript(t, root, strings.ReplaceAll(readScript, "$(id -u)", uid))
+}
+
+// hostPath is an absolute path a script names on the host.
+var hostPath = regexp.MustCompile(`(^|[\s=<'"])(/(?:etc|proc|boot|vmlinu|var/tmp)[^\s"';]*)`)
+
+// runScript runs a script through sh with its host paths moved under root.
+func runScript(t *testing.T, root, script string) (ssh.Result, string) {
+	t.Helper()
+	script = hostPath.ReplaceAllString(script, "${1}"+root+"${2}")
 	cmd := exec.Command("sh", "-c", "set -e\n"+script)
 	cmd.Env = append(os.Environ(), "PATH=/usr/bin:/bin")
 	var stdout, stderr strings.Builder
@@ -1114,5 +1130,189 @@ func TestDebianLinkBeforeWrite(t *testing.T) {
 	_, err := Apply(ctx, h, cgroups)
 	if err == nil || !strings.Contains(err.Error(), "symbolic link") || *h.grub != was {
 		t.Errorf("got %v, file %q", err, *h.grub)
+	}
+}
+
+// The snapshot copies regular boot files, not links, and notes a missing
+// /etc/kernel/cmdline; the restore puts them back, removes a cmdline
+// grubby made and the copies, and fails, keeping them, when a copy
+// can't go back. Run through sh in a temp dir.
+func TestSnapshotAndRestoreThroughTheShell(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"/boot/loader/entries/a.conf": "options ro rhgb\n",
+		"/boot/loader/entries/b.conf": "options ro quiet\n",
+		"/etc/default/grub":           "GRUB_CMDLINE_LINUX=\"rhgb\"\n",
+		"/boot/grub2/grubenv":         "# GRUB Environment Block\n",
+	}
+	writeFiles(t, root, files)
+	if err := os.MkdirAll(root+"/var/tmp", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root+"/etc/default/grub", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a.conf", root+"/boot/loader/entries/c.conf"); err != nil {
+		t.Fatal(err)
+	}
+	res, _ := runScript(t, root, snapshotScript)
+	dir := strings.TrimSpace(string(res.Stdout))
+	if res.ExitCode != 0 || !strings.HasPrefix(dir, root+"/var/tmp/conn3x-kernel-args.") {
+		t.Fatalf("snapshot: %+v", res)
+	}
+	for p := range files {
+		// The snapshot keeps each file's full path, here under root.
+		if _, err := os.Stat(dir + "/files" + root + p); err != nil {
+			t.Errorf("%s wasn't copied: %v", p, err)
+		}
+	}
+	if _, err := os.Lstat(dir + "/files" + root + "/boot/loader/entries/c.conf"); err == nil {
+		t.Error("the link was copied")
+	}
+	if _, err := os.Stat(dir + "/no-kernel-cmdline"); err != nil {
+		t.Error("the missing /etc/kernel/cmdline isn't noted")
+	}
+
+	// What grubby would do, then the restore.
+	writeFiles(t, root, map[string]string{"/boot/loader/entries/a.conf": "options rw\n", "/etc/default/grub": "GRUB_CMDLINE_LINUX=\"\"\n", "/etc/kernel/cmdline": "rw\n"})
+	restore := fmt.Sprintf(restoreScript, ssh.Quote(dir))
+	if res, _ := runScript(t, root, restore); res.ExitCode != 0 {
+		t.Fatalf("restore: %+v", res)
+	}
+	for p, c := range files {
+		if got, _ := os.ReadFile(root + p); string(got) != c {
+			t.Errorf("%s = %q after the restore", p, got)
+		}
+	}
+	if st, _ := os.Stat(root + "/etc/default/grub"); st.Mode().Perm() != 0o600 {
+		t.Errorf("/etc/default/grub is %v", st.Mode())
+	}
+	if _, err := os.Stat(root + "/etc/kernel/cmdline"); err == nil {
+		t.Error("the cmdline grubby made is still there")
+	}
+	if _, err := os.Stat(dir); err == nil {
+		t.Error("the copies are still there")
+	}
+
+	// A copy that can't go back fails the restore, and the copies stay.
+	res, _ = runScript(t, root, snapshotScript)
+	dir = strings.TrimSpace(string(res.Stdout))
+	if err := os.RemoveAll(root + "/boot/loader/entries"); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, root, map[string]string{"/boot/loader/entries": "not a directory"})
+	restore = fmt.Sprintf(restoreScript, ssh.Quote(dir))
+	if res, _ := runScript(t, root, restore); res.ExitCode == 0 {
+		t.Error("a failed copy passed")
+	}
+	if _, err := os.Stat(dir + "/files" + root + "/etc/default/grub"); err != nil {
+		t.Errorf("the copies went: %v", err)
+	}
+
+	// A snapshot that fails part-way leaves nothing behind.
+	if err := os.RemoveAll(root + "/var/tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root+"/var/tmp", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := runScript(t, root, strings.Replace(snapshotScript, `cp -p -- "$f" "$b/files$f"`, "false", 1)); res.ExitCode == 0 {
+		t.Error("a failing snapshot passed")
+	}
+	if left, _ := filepath.Glob(root + "/var/tmp/*"); len(left) != 0 {
+		t.Errorf("left %q", left)
+	}
+}
+
+// A snapshot that prints anything but its own kind of path stops the
+// apply before grubby.
+func TestRedHatSnapshotPath(t *testing.T) {
+	h := rockyHost()
+	h.snapPath = "/etc"
+	if _, err := Apply(ctx, h, cgroups); err == nil || ranGrubby(h) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// grubby's sed -i replaces a link with a file.
+func TestRedHatLinksRefused(t *testing.T) {
+	for _, l := range []string{"/boot/loader/entries/x.conf", "/etc/kernel/cmdline", "/boot/grub2/grubenv"} {
+		h := rockyHost()
+		h.links = []string{l}
+		if _, err := Apply(ctx, h, cgroups); err == nil || !strings.Contains(err.Error(), l+" is a symbolic link") || ranGrubby(h) {
+			t.Errorf("%s: %v", l, err)
+		}
+	}
+}
+
+// The matcher sees each line as grubby does: root= where it stands, and
+// one byte to a dot.
+func TestRedHatMatcherAsGrubbySeesIt(t *testing.T) {
+	for _, c := range []struct {
+		entry string
+		s     Spec
+	}{
+		{"ro rd root=/dev/vda1 rhgb", Spec{Remove: []string{"rd.root"}}},
+		{"root=UUID=1 ro aéb=1", Spec{Remove: []string{"a..b"}}},
+		// a is the step's, but a.b would take b with it.
+		{"root=UUID=1 ro a b", Spec{Remove: []string{"a", "a.b"}}},
+	} {
+		h := rockyHost()
+		h.entries = []string{c.entry}
+		if _, err := Apply(ctx, h, c.s); err == nil || !strings.Contains(err.Error(), "which grubby would take") || ranGrubby(h) {
+			t.Errorf("%q: %v", c.entry, err)
+		}
+	}
+}
+
+// A host with no entries fails the apply, whatever else it holds.
+func TestRedHatNoEntriesApply(t *testing.T) {
+	h := rockyHost()
+	h.entries = nil
+	h.kernelLine = ptr("root=UUID=1 ro quiet systemd.unified_cgroup_hierarchy=1")
+	h.grub = ptr("GRUB_CMDLINE_LINUX=\"\"\n")
+	if _, err := Apply(ctx, h, cgroups); err == nil || !strings.Contains(err.Error(), "no boot entries") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// The images 10_linux lists, and only those on this host, count; an
+// unversioned vmlinuz alone says why it doesn't.
+func TestDebianKernelImagesThroughTheShell(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"/etc/os-release":      "ID=debian\n",
+		"/proc/cmdline":        "ro\n",
+		"/etc/default/grub":    "GRUB_CMDLINE_LINUX=\"quiet\"\n",
+		"/boot/vmlinux-6.1":    "",
+		"/boot/kernel-genkern": "",
+		"/vmlinuz-6.2":         "",
+		"/boot/grub/grub.cfg": "\tlinux\t/boot/vmlinux-6.1 ro quiet\n\tlinuxefi\t/boot/kernel-genkern ro quiet\n\tlinux\t/vmlinuz-6.2 ro quiet\n" +
+			"\tlinux\t/boot/vmlinuz-9.9 ro\n\tlinux\t/boot/memtest86+x64.efi\n",
+	})
+	res, _ := runReadScript(t, root, "0")
+	h, err := parse(string(res.Stdout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var where []string
+	for _, l := range h.Configured[2:] {
+		where = append(where, l.Where)
+	}
+	want := []string{"the linux line on line 1 of /boot/grub/grub.cfg", "the linuxefi line on line 2 of /boot/grub/grub.cfg", "the linux line on line 3 of /boot/grub/grub.cfg"}
+	if !slices.Equal(where, want) || !h.InSync(Spec{Args: map[string]string{"quiet": ""}}) {
+		t.Errorf("lines %q", where)
+	}
+
+	for _, k := range []string{"/boot/vmlinux-6.1", "/boot/kernel-genkern", "/vmlinuz-6.2"} {
+		if err := os.Remove(root + k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFiles(t, root, map[string]string{"/boot/vmlinuz": ""})
+	res, _ = runReadScript(t, root, "0")
+	h, _ = parse(string(res.Stdout))
+	if l := h.Configured[len(h.Configured)-1]; !l.Missing || !strings.Contains(l.Where, "only an unversioned vmlinuz") {
+		t.Errorf("unversioned: %+v", h.Configured)
 	}
 }
