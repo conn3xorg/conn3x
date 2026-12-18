@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -73,7 +74,7 @@ func (c *converter) protectSecrets(steps []step, args map[string]*yaml.Node, whe
 			// A secret whether the task converts or not, as one built
 			// from other defaults is.
 			if c.role != nil && (m[1] == "var" || m[1] == "local") {
-				c.role.secretVia[m[2]] = true
+				c.role.markSecret(m[2])
 			}
 		}
 		for _, m := range refs {
@@ -150,20 +151,25 @@ func (c *converter) protectSecrets(steps []step, args map[string]*yaml.Node, whe
 	if len(total) == 0 {
 		return noLogReason
 	}
+	names := make([]string, 0, len(total))
+	for n := range total {
+		names = append(names, n)
+	}
+	sort.Strings(names)
 	// A when that reads a secret runs at plan time and lowers to for_each,
 	// which refuses a sensitive value, and the value couldn't stay out of
 	// the plan anyway.
 	if when != nil {
 		text, _ := yaml.Marshal(when)
-		names := make([]string, 0, len(total))
-		for n := range total {
-			names = append(names, n)
-		}
-		sort.Strings(names)
 		for _, n := range names {
 			if regexp.MustCompile(`\b` + regexp.QuoteMeta(n) + `\b`).Match(text) {
 				return fmt.Sprintf("sets no_log and tests var.%s in when, which runs at plan time, so the value can't stay out of the plan", n)
 			}
+		}
+	}
+	for _, n := range names {
+		if c.role.planRead[n] {
+			return fmt.Sprintf("sets no_log and passes var.%s, which another task's when or loop reads at plan time, where a sensitive value can't go, so the converter can't mark it sensitive", n)
 		}
 	}
 	for n, k := range total {
@@ -172,22 +178,180 @@ func (c *converter) protectSecrets(steps []step, args map[string]*yaml.Node, whe
 	return ""
 }
 
-// noLogUses marks as secrets, whether the no_log task node converts or
-// not, the list it loops over and each map whose field or item it reads,
-// as {{ x.key }} or {{ x[0] }}: the default then holds what it hides.
-func (r *role) noLogUses(node *yaml.Node, t map[string]*yaml.Node) {
-	if m := bareRef.FindStringSubmatch(firstOf(scalar(t["loop"]), scalar(t["with_items"]))); m != nil {
-		r.secretVia[m[1]] = true
+// taskFile is a file of tasks or handlers, its path under the role and
+// its YAML.
+type taskFile struct {
+	path string
+	node *yaml.Node
+}
+
+// scanSecrets marks every secret the role holds, before anything is
+// written, so each writer asks the same set: a secret default or
+// vars/main.yml value, each name a no_log task reads outside its
+// conditions, in a block under no_log or a file a no_log include reads,
+// and every name that holds one of those's secret; see tieSecrets. It
+// notes in planRead each name a when or a loop reads.
+func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
+	r := c.role
+	r.ties, r.planRead = tieSecrets(defaults, vars), map[string]bool{}
+	for _, kv := range append(pairs(defaults), pairs(vars)...) {
+		if secretNode(kv[0].Value, kv[1]) {
+			// Its own default stays as secretNames says; what it's built
+			// from or shares an anchor with holds the secret.
+			for _, x := range r.ties[kv[0].Value] {
+				r.markSecret(x)
+			}
+		}
 	}
-	text, _ := yaml.Marshal(node)
-	for _, m := range fieldRef.FindAllStringSubmatch(string(text), -1) {
-		if m[1] != "item" {
-			r.secretVia[m[1]] = true
+	files := map[string]*yaml.Node{}
+	for _, f := range r.taskFiles {
+		files[f.path] = f.node
+	}
+	hide := func(n string) {
+		if _, known := r.ties[n]; known || len(r.varFiles[n]) > 0 {
+			r.markSecret(n)
+		}
+	}
+	plan := func(n string) { r.planRead[n] = true }
+	hidden := map[string]bool{}
+	var walk func(tasks []*yaml.Node, file string, noLog bool)
+	hideFile := func(f string) {
+		if !hidden[f] {
+			hidden[f] = true
+			walk(seq(files[f]), f, true)
+		}
+	}
+	walk = func(tasks []*yaml.Node, file string, noLog bool) {
+		for _, n := range tasks {
+			t := mapping(n)
+			hides := noLog
+			if v := noLogOf(n); v != nil {
+				hides = !noLogOff(v) // the nearest setting wins
+			}
+			for k, v := range t {
+				bare := k == "loop" || strings.HasPrefix(k, "with_")
+				if bare || k == "when" {
+					scalarsIn(v, func(s string) { jinjaNames(s, true, plan) })
+				}
+				if hides && !noLogKeep[k] {
+					scalarsIn(v, func(s string) { jinjaNames(s, bare, hide) })
+				}
+			}
+			for _, k := range []string{"block", "rescue", "always"} {
+				walk(seq(t[k]), file, hides)
+			}
+			mod, args := moduleOf(t)
+			if !hides || mod != "include_tasks" && mod != "import_tasks" && mod != "include" {
+				continue
+			}
+			name, found := firstOf(scalar(args["file"]), scalar(args["_raw"])), false
+			for _, d := range []string{path.Dir(file), "tasks"} {
+				if p := path.Join(d, name); files[p] != nil {
+					hideFile(p)
+					found = true
+					break
+				}
+			}
+			if !found {
+				// It could read any of them.
+				for _, f := range r.taskFiles {
+					hideFile(f.path)
+				}
+			}
+		}
+	}
+	for _, f := range r.taskFiles {
+		walk(seq(f.node), f.path, false)
+	}
+}
+
+// noLogKeep are a task's keywords no_log doesn't hide: its name and the
+// conditions Ansible tests before it runs.
+var noLogKeep = map[string]bool{"name": true, "when": true, "changed_when": true, "failed_when": true, "tags": true,
+	"notify": true, "listen": true, "register": true, "no_log": true, "block": true, "rescue": true, "always": true}
+
+// markSecret marks k a secret, and each name that holds its secret.
+func (r *role) markSecret(k string) { markTied(k, r.ties, r.secretVia) }
+
+// markTied sets k in secret, and each name ties says holds its secret.
+func markTied(k string, ties map[string][]string, secret map[string]bool) {
+	if secret[k] {
+		return
+	}
+	secret[k] = true
+	for _, x := range ties[k] {
+		markTied(x, ties, secret)
+	}
+}
+
+// tieSecrets is, for each name the files set, the names that hold its
+// secret if it holds one: each its Jinja reads, through a filter, ~, a
+// lookup('vars', ...) or a map's or a list's field, as a secret built from
+// them has it in them, and each sharing a YAML anchor with it either way.
+// It reads each node once and follows no alias, so a cycle can't hold it.
+func tieSecrets(files ...*yaml.Node) map[string][]string {
+	ties := map[string][]string{}
+	for _, f := range files {
+		for _, kv := range pairs(f) {
+			ties[kv[0].Value] = ties[kv[0].Value][:0:0]
+		}
+	}
+	anchors := map[*yaml.Node]string{}
+	for _, f := range files {
+		for _, kv := range pairs(f) {
+			k := kv[0].Value
+			for _, n := range anchorsIn(kv[1]) {
+				if o, ok := anchors[n]; !ok {
+					anchors[n] = k
+				} else if o != k {
+					ties[k], ties[o] = append(ties[k], o), append(ties[o], k)
+				}
+			}
+			scalarsIn(kv[1], func(s string) {
+				jinjaNames(s, false, func(x string) {
+					if _, known := ties[x]; known && x != k {
+						ties[k] = append(ties[k], x)
+					}
+				})
+			})
+		}
+	}
+	return ties
+}
+
+// scalarsIn calls f with each scalar's text under n, keys too, without
+// following an alias.
+func scalarsIn(n *yaml.Node, f func(string)) {
+	if n == nil {
+		return
+	}
+	if n.Kind == yaml.ScalarNode {
+		f(n.Value)
+	}
+	for _, e := range n.Content {
+		scalarsIn(e, f)
+	}
+}
+
+// jinjaNames calls f with each name the Jinja in s reads, quoted ones
+// too, as lookup('vars', 'x') reads x. When bare, all of s is Jinja, as a
+// when's or a loop's is.
+func jinjaNames(s string, bare bool, f func(string)) {
+	parts := []string{s}
+	if !bare {
+		parts = jinjaPart.FindAllString(s, -1)
+	}
+	for _, p := range parts {
+		for _, w := range jinjaWord.FindAllString(p, -1) {
+			f(w)
 		}
 	}
 }
 
-var fieldRef = regexp.MustCompile(`\{\{-?\s*([A-Za-z_][A-Za-z0-9_]*)\s*[.\[]`)
+var (
+	jinjaPart = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
+	jinjaWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+)
 
 // noLogNote says how a converted no_log task's secrets reach the host.
 func noLogNote(uses map[string]int) string {

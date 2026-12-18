@@ -88,6 +88,7 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 			}
 			rel, _ := filepath.Rel(c.path("."), p)
 			c.scanSetters(filepath.ToSlash(rel), doc.Content[0])
+			r.taskFiles = append(r.taskFiles, taskFile{filepath.ToSlash(rel), doc.Content[0]})
 			return nil
 		})
 	}

@@ -101,6 +101,9 @@ type converter struct {
 	// retypedVars are the play's variables that Ansible's YAML 1.1 reads
 	// as other text, such as an unquoted yes, with why.
 	retypedVars map[string]string
+	// playSecrets are the play's vars that hold a secret, by name, text,
+	// or through another's anchor or Jinja.
+	playSecrets map[string]bool
 	// jsonRead holds slurps that only feed a json_patch chain, by task;
 	// jsonEdits and jsonWhy that chain's copy, as steps or why not.
 	jsonRead  map[*yaml.Node]string
@@ -416,12 +419,25 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		}
 	}
 	c.retypedVars = map[string]string{}
+	// A value that holds a play var's secret, by an anchor or Jinja, is one.
+	c.playSecrets = map[string]bool{}
+	for _, src := range append([]*yaml.Node{p["vars"]}, c.playFiles...) {
+		ties := tieSecrets(src)
+		for _, kv := range pairs(src) {
+			if secretNode(kv[0].Value, kv[1]) {
+				markTied(kv[0].Value, ties, c.playSecrets)
+			}
+		}
+	}
 	// A vars_files file's values beat the play's vars, a later file
 	// winning, as Ansible's play vars_files outrank play vars.
 	for _, src := range append([]*yaml.Node{p["vars"]}, c.playFiles...) {
 		for k, v := range mapping(src) {
 			if v.Kind == yaml.ScalarNode {
 				vars[k] = hideSecret(k, v.Value)
+				if c.playSecrets[k] && v.Value != vaultMark && !convert.LooksSecret(v.Value) {
+					vars[k] = secretMark // the others have reasons of their own
+				}
 				delete(c.retypedVars, k)
 				if why := yaml11Retyped(k, v); why != "" {
 					c.retypedVars[k] = why
@@ -1521,9 +1537,6 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	}
 	name := hideName(scalar(t["name"]))
 	noLog := c.hidesValues(node)
-	if noLog && c.role != nil {
-		c.role.noLogUses(node, t)
-	}
 	if why := c.noLogFirst(node, t); noLog && why != "" {
 		c.issue(body, name, node, why)
 		return
@@ -2051,7 +2064,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 					}
 					break
 				}
-				if c.role.secretNames[n] || secretDefaultText(n, v) {
+				if c.role.secretDefault(n) || secretDefaultText(n, v) {
 					// Either value would be written into the step.
 					reason = fmt.Sprintf("refers to %q, a secret the role sets for each OS family, which the converter doesn't write into the circuit; set it yourself", n)
 					break

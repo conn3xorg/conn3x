@@ -185,8 +185,15 @@ type role struct {
 	secretNames map[string]bool
 	// secretVia are the defaults that hold a secret because another does:
 	// one built from them or sharing a YAML anchor with them is a secret,
-	// or vars/main.yml sets them to one.
+	// vars/main.yml sets them to one, or a no_log task reads them. ties
+	// are, for each name, those that hold its secret; see tieSecrets.
+	// planRead are the names a when or a loop reads, at plan time.
 	secretVia map[string]bool
+	ties      map[string][]string
+	planRead  map[string]bool
+	// taskFiles are the files under tasks/ and handlers/, as scanDefined
+	// reads them.
+	taskFiles []taskFile
 	// withheld are the variables left without their secret default, in
 	// the order written, which a caller must set.
 	withheld []string
@@ -495,12 +502,16 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 
 	vars := map[string]string{}
 	varsNode, varsFile := c.main(body, "vars")
+	defaultsNode, defaultsFile := c.main(body, "defaults")
+	c.scanDefined(defaultsNode, varsNode)
+	// Every secret is known before anything is written.
+	c.scanSecrets(defaultsNode, varsNode)
 	inVars := map[string]bool{}
 	// A secret vars/main.yml sets becomes a variable the caller must set,
 	// as a secret default does, rather than text in the steps.
 	var varsSecrets [][2]*yaml.Node
 	for _, kv := range pairs(varsNode) {
-		if _, _, why := plainValue(kv[1]); why == "" && secretNode(kv[0].Value, kv[1]) {
+		if _, _, why := plainValue(kv[1]); why == "" && (r.secretVia[kv[0].Value] || secretNode(kv[0].Value, kv[1])) {
 			r.secretVia[kv[0].Value] = true
 			varsSecrets = append(varsSecrets, kv)
 			continue
@@ -513,8 +524,6 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 
 	vf := hclwrite.NewEmptyFile()
 	vb := vf.Body()
-	defaultsNode, defaultsFile := c.main(body, "defaults")
-	c.scanDefined(defaultsNode, varsNode)
 	var order, listOrder []string
 	listWhere := map[string]string{}
 	var pending []pendingDefault
@@ -556,14 +565,14 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			for _, e := range kv[1].Content {
 				if _, _, w := plainValue(e); w == "a Jinja expression" {
 					why = "a list whose items use Jinja"
-					if !r.secretNames[k] {
+					if !r.secretNames[k] && !r.secretVia[k] {
 						why += fmt.Sprintf(", such as %q", e.Value)
 					}
 					break
 				}
 				if j := mapJinja(e); j != "" {
 					why = "a list of maps whose values use Jinja"
-					if !r.secretNames[k] {
+					if !r.secretNames[k] && !r.secretVia[k] {
 						why += fmt.Sprintf(", such as %q", j)
 					}
 					break
@@ -775,34 +784,6 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 		body.AppendUnstructuredTokens(rawTokens(packagesBlocks))
 	}
 
-	// A default a secret is built from, or that shares a YAML anchor with
-	// one, holds the secret too.
-	anchors := map[*yaml.Node][]string{}
-	for _, kv := range pairs(defaultsNode) {
-		for _, n := range anchorsIn(kv[1]) {
-			anchors[n] = append(anchors[n], kv[0].Value)
-		}
-	}
-	for changed := true; changed; {
-		changed = false
-		mark := func(ks []string) {
-			if slices.ContainsFunc(ks, r.secretDefault) {
-				for _, x := range ks {
-					if !r.secretVia[x] {
-						r.secretVia[x], changed = true, true
-					}
-				}
-			}
-		}
-		for k, refs := range r.computedRefs {
-			if r.secretDefault(k) {
-				mark(append([]string{k}, refs...))
-			}
-		}
-		for _, ks := range anchors {
-			mark(ks)
-		}
-	}
 	// A comma in a default a package's name is built from is one in the
 	// name.
 	for changed := true; changed; {

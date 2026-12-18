@@ -692,11 +692,18 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 	var secret []string
 	for _, k := range keys {
 		v, number, why := plainValue(vals[k])
+		secretish := slices.Contains(r.withheld, k) || r.sensitive[k] || c.playSecrets[k] || secretNode(k, vals[k])
 		switch {
 		case why != "":
-			c.issue(b, what, vals[k], fmt.Sprintf("sets %s to %s, which the converter can't carry over yet", k, why))
-		case slices.Contains(r.withheld, k) || r.sensitive[k] || secretNode(k, vals[k]):
+			n := vals[k]
+			if secretish {
+				// Not echoed: a literal in it can be the secret.
+				n = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: n.Line}
+			}
+			c.issue(b, what, n, fmt.Sprintf("sets %s to %s, which the converter can't carry over yet", k, why))
+		case secretish && v != "":
 			// A secret: the module gets it from a root variable instead.
+			// An empty value holds none, and the caller meant it.
 			secret = append(secret, k)
 		case number:
 			b.SetAttributeRaw(k, rawTokens(v))
@@ -717,7 +724,9 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 			gap = false
 		}
 		val := ""
-		if vals[k] != nil {
+		if _, _, why := plainValue(vals[k]); vals[k] != nil && why == "" {
+			// Only a value carried over: one left for review, as an
+			// alias, shares the withheld secret's.
 			val = vals[k].Value
 		}
 		b.SetAttributeRaw(k, rawTokens("var."+c.secretRoot(r, k, val, name)))

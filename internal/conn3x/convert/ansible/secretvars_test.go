@@ -101,3 +101,80 @@ func TestPlaySecretVars(t *testing.T) {
 		})
 	}
 }
+
+// No secret reaches a file or a review reason by a path the secret check
+// of #2193 missed: through another default's filter, lookup, map field,
+// vars/main.yml or alias; an anchor in vars/ or play vars; a no_log use
+// in another shape; a no_log task that stays for review; a reason on an
+// earlier task; family vars; or a parameter mixing Jinja (#2194).
+func TestSecretGraph(t *testing.T) {
+	line := func(v string) string {
+		return "- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ " + v + " }}\"}\n"
+	}
+	reg := func(expr string) string {
+		return "- name: register\n  no_log: true\n  community.general.redhat_subscription: {activationkey: \"" + expr + "\", org_id: '1'}\n"
+	}
+	readsM := "- name: gone\n  file: {path: /tmp/x, state: absent}\n  when: m.user == 'a'\n"
+	loopsL := "- name: gone\n  file: {path: \"/tmp/{{ item }}\", state: absent}\n  loop: \"{{ l }}\"\n"
+	for name, files := range map[string]map[string]string{
+		"default filter":   {"defaults/main.yml": "base_x: ZZS1\napp_password: \"{{ base_x | default('q') }}\"\n", "tasks/main.yml": line("base_x")},
+		"lookup vars":      {"defaults/main.yml": "base_x: ZZS1\napp_password: \"{{ lookup('vars', 'base_x') }}\"\n", "tasks/main.yml": line("base_x")},
+		"map field":        {"defaults/main.yml": "base_x: ZZS1\ndb: {password: \"{{ base_x }}\"}\n", "tasks/main.yml": line("base_x")},
+		"list of maps":     {"defaults/main.yml": "base_x: ZZS1\ndb:\n  - {password: \"{{ base_x }}\"}\n", "tasks/main.yml": line("base_x")},
+		"vars/main Jinja":  {"defaults/main.yml": "base_x: ZZS1\n", "vars/main.yml": "app_password: \"{{ base_x }}\"\n", "tasks/main.yml": line("base_x")},
+		"alias computed":   {"defaults/main.yml": "base_x: &a ZZS1\nother: *a\napp_password: \"{{ other }}\"\n", "tasks/main.yml": line("base_x")},
+		"vars/main anchor": {"vars/main.yml": "base: &pw ZZS1\ndb_password: *pw\n", "tasks/main.yml": line("base")},
+		"no_log concat":    {"defaults/main.yml": "m: {user: a, code: ZZS1}\n", "tasks/main.yml": readsM + reg("{{ 'x' ~ m.code }}")},
+		"no_log to_json":   {"defaults/main.yml": "m: {user: a, code: ZZS1}\n", "tasks/main.yml": readsM + reg("{{ m | to_json }}")},
+		"no_log list":      {"defaults/main.yml": "l: [ZZS1]\n", "tasks/main.yml": loopsL + reg("{{ item }}") + "  loop: \"{{ l | list }}\"\n"},
+		"no_log with_items": {"defaults/main.yml": "l: [ZZS1]\n",
+			"tasks/main.yml": loopsL + reg("{{ item }}") + "  with_items: [\"{{ l }}\"]\n"},
+		"no_log block": {"defaults/main.yml": "code: ZZS1\n",
+			"tasks/main.yml": "- no_log: true\n  block:\n    - name: register\n      community.general.redhat_subscription: {activationkey: \"{{ code }}\", org_id: '1'}\n"},
+		"no_log include_tasks": {"defaults/main.yml": "code: ZZS1\n",
+			"tasks/main.yml": "- include_tasks: reg.yml\n  no_log: true\n", "tasks/reg.yml": reg("{{ code }}")},
+		"no_log review": {"defaults/main.yml": "code: ZZS1\n",
+			"tasks/main.yml": "- name: register\n  no_log: true\n  command: \"register {{ code }}\"\n"},
+		"no_log loop review": {"defaults/main.yml": "code: ZZS1\n",
+			"tasks/main.yml": reg("{{ code }}{{ item }}") + "  loop: [a]\n"},
+		"reason command rule": {"defaults/main.yml": "code: \"ZZS1 x\"\n",
+			"tasks/main.yml": "- name: c\n  command: \"setup --code {{ code }}\"\n  args: {creates: /etc/x}\n" + reg("{{ code }}")},
+		"reason lower": {"defaults/main.yml": "code: ZZS1É\n", "tasks/main.yml": line("code | lower") + reg("{{ code }}")},
+		"family vars": {"vars/Debian.yml": "code: ZZS1\n", "vars/RedHat.yml": "code: ZZS2\n",
+			"tasks/main.yml": "- include_vars: \"{{ ansible_os_family }}.yml\"\n" + line("code") + reg("{{ code }}")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, files))
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+	role := map[string]string{"roles/web/defaults/main.yml": "db_password: \"\"\ncode: a\napp_password: ZZS9\n", "roles/web/meta/main.yml": "allow_duplicates: true\n",
+		"roles/web/tasks/main.yml": line("db_password") + line("app_password") + "- name: register\n  no_log: true\n  command: \"register {{ code }}\"\n"}
+	for name, tc := range map[string]struct{ site, want string }{
+		"play vars anchor": {"- hosts: all\n  vars: {base: &pw ZZS1, db_password: *pw}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ base }}\"}\n", "TODO(convert)"},
+		"no_log parameter": {"- hosts: all\n  roles:\n    - {role: web, code: ZZS1}\n", "= var.web_code"},
+		"mixed parameter":  {"- hosts: all\n  roles:\n    - {role: web, db_password: \"ZZS1{{ inventory_hostname }}\"}\n", "TODO(convert)"},
+		"empty parameter":  {"- hosts: all\n  roles:\n    - {role: web, app_password: \"\"}\n", "app_password = \"\""},
+		// The alias call shares the withheld secret's root; the literal pw
+		// gets its own, not one keyed on the anchor's name.
+		"alias parameter": {"- hosts: all\n  vars: {x: &pw ZZS1}\n  roles:\n    - {role: web, app_password: *pw}\n    - {role: web, app_password: pw}\n", "app_password = var.web_2_app_password"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"site.yml": tc.site}
+			for k, v := range role {
+				files[k] = v
+			}
+			res, err := ConvertWith(filepath.Join(writeRole(t, files), "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+			if !strings.Contains(string(res.HCL), tc.want) {
+				t.Errorf("missing %q:\n%s", tc.want, res.HCL)
+			}
+		})
+	}
+}

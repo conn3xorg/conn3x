@@ -32,7 +32,8 @@ func TestConvertSaltPillarValidates(t *testing.T) {
 // circuit, passes init, validate and plan: the root declares a variable
 // for it, sensitive only where the role's is, and passes it to the module
 // call, and no file holds the secret (#2190). So does a secret the role's
-// vars/ sets, or the play's vars or a role parameter pass (#2191).
+// vars/ sets, or the play's vars or a role parameter pass (#2191), or a
+// no_log task's that a later when reads (#2194).
 func TestConvertRoleSecretDefaultValidates(t *testing.T) {
 	line := func(v string) string {
 		return "- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ " + v + " }}\"}\n"
@@ -69,6 +70,15 @@ func TestConvertRoleSecretDefaultValidates(t *testing.T) {
 				"roles/web/tasks/main.yml": "- name: register\n  no_log: true\n  community.general.redhat_subscription: {activationkey: \"{{ rhsm_key }}\", org_id: '1'}\n"},
 			vars: `web_rhsm_key = "x"`,
 			want: []string{"sensitive   = true"},
+		},
+		// A when on a later task reads it at plan time, where for_each
+		// refuses a sensitive value, so the no_log task stays (#2194).
+		"no_log and a later when": {
+			files: map[string]string{"site.yml": roles, "roles/web/defaults/main.yml": "rhsm_key: hunter2\n",
+				"roles/web/tasks/main.yml": "- name: register\n  no_log: true\n  community.general.redhat_subscription: {activationkey: \"{{ rhsm_key }}\", org_id: '1'}\n" +
+					"- name: l\n  lineinfile: {path: /etc/x, line: a}\n  when: rhsm_key != ''\n"},
+			vars: `web_rhsm_key = "x"`,
+			want: []string{"TODO(convert)"},
 		},
 		"Jinja parameter": {
 			files: map[string]string{"site.yml": "- hosts: all\n  vars:\n    pw: zz\n  roles:\n    - {role: web, db_password: \"{{ pw }}\"}\n",
