@@ -35,7 +35,10 @@ set -euo pipefail
 # #2200 fixes were open. Rebased onto it at e93366b6, the converters were
 # 3,824 KB, over 3,820; this leaves about 8 KB for the dynamic-lookup
 # forms still open in #2200.
-converter_budget=3832000
+# 3,843 KB: room for zfs_dataset's converter (#1963), about 10 KB, and
+# 5 KB to spare. The converters were 3,828 KB on main at 0b42ef79 and
+# 3,838 KB with it.
+converter_budget=3843000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -54,7 +57,9 @@ converter_budget=3832000
 # in state (#2212), about 9 KB, and 5 KB to spare. The rest was 2,890 KB
 # on main at e93366b6 and 2,899 KB with them; the converters stayed at
 # 3,795 KB.
-rest_budget=2904000
+# 2,948 KB: room for zfs_dataset (#1963), about 44 KB, and 5 KB to spare.
+# The rest was 2,899 KB on main at 0b42ef79 and 2,943 KB with it.
+rest_budget=2948000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
