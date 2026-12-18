@@ -1,0 +1,49 @@
+variable "pass" {
+  type      = string
+  ephemeral = true
+  sensitive = true
+}
+
+circuit "crypt" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  step "tools" {
+    for_each = ["cryptsetup", "e2fsprogs"]
+    package {
+      name = item.value
+    }
+  }
+{{if .LUKS}}
+  step "data" {
+    luks_device {
+      device        = "{{.Device}}"
+      name          = "c3luks"
+      state         = "{{.State}}"
+      passphrase_wo = var.pass
+      crypttab      = true
+    }
+  }
+{{end}}{{if .Mount}}
+  step "fs" {
+    filesystem {
+      device = "/dev/mapper/c3luks"
+      type   = "ext4"
+    }
+  }
+
+  step "mnt" {
+    mount {
+      path      = "/srv/c3luks"
+      src       = "/dev/mapper/c3luks"
+      fstype    = "ext4"
+      on_remove = "delete"
+    }
+  }
+{{end}}}

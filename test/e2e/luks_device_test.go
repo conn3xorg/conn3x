@@ -1,0 +1,114 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+//go:build e2e
+
+package e2e
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type luksVars struct {
+	Port, KeyFile, KnownHosts, Device, State string
+	LUKS, Mount                              bool
+}
+
+// luks_device on a real loop device: format, open, a file system mounted
+// on it, a clean plan, close, removal, and a refused format of a device
+// that holds ext4. The passphrase goes as an ephemeral variable and must
+// never reach state. Containers can't make loop devices, so this runs only
+// when CONN3X_E2E_LOOPS names one the container may use, as root, as for
+// TestStorageOnLoopDevices; it uses the first:
+//
+//	podman machine ssh 'sudo truncate -s 256M /var/tmp/a.img; sudo losetup -f --show /var/tmp/a.img'
+//	CONTAINER_CONNECTION=podman-machine-default-root CONN3X_E2E_LOOPS=/dev/loop0 go test -tags e2e ./test/e2e -run TestLUKSDevice
+func TestLUKSDeviceOnALoopDevice(t *testing.T) {
+	const pass = "e2e pass $(not run) 'quoted'"
+	dev, _, _ := strings.Cut(os.Getenv("CONN3X_E2E_LOOPS"), ",")
+	if dev == "" {
+		t.Skip("set CONN3X_E2E_LOOPS to a loop device; see the comment above")
+	}
+	box := startHostWith(t, "rocky10", "--privileged", "--device", dev)
+	// Start from a blank device, whatever an earlier run left on it.
+	box.exec("", "wipefs", "-a", dev)
+	// The mapping belongs to the machine's kernel, not the container, so
+	// it would outlive the container and keep the loop device busy.
+	t.Cleanup(func() {
+		_ = exec.Command("podman", "exec", box.container, "sh", "-c", "umount /srv/c3luks; cryptsetup close c3luks").Run()
+	})
+	w := newWorkdir(t, "luks_device")
+	w.env = append(w.env, "TF_VAR_pass="+pass)
+	write := func(v luksVars) {
+		v.Port, v.KeyFile, v.KnownHosts, v.Device = box.port, box.keyFile, box.knownHosts, dev
+		w.writeAs("main.circuit.hcl", v)
+	}
+	clean := func(what string) {
+		t.Helper()
+		if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+			t.Errorf("a plan after %s should be clean:\n%s", what, out)
+		}
+	}
+	sh := func(script string) string { return strings.TrimSpace(box.exec("", "sh", "-c", script)) }
+
+	write(luksVars{State: "opened", LUKS: true, Mount: true})
+	w.mustConn3x("init", "-no-color")
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := sh("cryptsetup isLuks " + dev + " && echo luks"); got != "luks" {
+		t.Errorf("isLuks: %q", got)
+	}
+	if got := sh("cryptsetup status c3luks | sed -n 's/^ *device: *//p'"); got != dev {
+		t.Errorf("c3luks is on %q", got)
+	}
+	if got := sh("findmnt -n -o SOURCE,FSTYPE /srv/c3luks"); got != "/dev/mapper/c3luks ext4" {
+		t.Errorf("mount: %q", got)
+	}
+	uuid := sh("cryptsetup luksUUID " + dev)
+	if got := sh("grep -v '^#' /etc/crypttab"); got != "c3luks UUID="+uuid+" none luks" {
+		t.Errorf("crypttab: %q", got)
+	}
+	// The key opens the header as typed, with no newline after it.
+	if got := sh("printf '%s' '" + strings.ReplaceAll(pass, "'", `'\''`) + "' | cryptsetup open --test-passphrase --key-file=- " + dev + " && echo opens"); got != "opens" {
+		t.Errorf("the passphrase doesn't open it: %q", got)
+	}
+	state, err := os.ReadFile(filepath.Join(w.dir, "terraform.tfstate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(state), "e2e pass") {
+		t.Error("the passphrase reached state")
+	}
+	clean("opening")
+
+	// Unmount, then close; the header stays.
+	write(luksVars{State: "opened", LUKS: true})
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	write(luksVars{State: "closed", LUKS: true})
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := sh("cryptsetup status c3luks >/dev/null 2>&1 && echo open || echo closed"); got != "closed" {
+		t.Errorf("after closing: %s", got)
+	}
+	clean("closing")
+
+	// Removing the step takes its crypttab line out and leaves the header.
+	write(luksVars{})
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := sh("cryptsetup isLuks " + dev + " && echo luks; grep -c c3luks /etc/crypttab || true"); got != "luks\n0" {
+		t.Errorf("after removal: %q", got)
+	}
+
+	// A device with a file system on it isn't formatted.
+	box.exec("", "wipefs", "-a", dev)
+	box.exec("", "mkfs.ext4", "-q", dev)
+	write(luksVars{State: "opened", LUKS: true})
+	if out, code := w.conn3x("apply", "-auto-approve", "-no-color"); code == 0 || !strings.Contains(out, "already holds ext4") || !strings.Contains(out, "set force = true") {
+		t.Errorf("formatting over ext4 should be refused (exit %d):\n%s", code, out)
+	}
+	if got := sh("blkid -p -o value -s TYPE " + dev); got != "ext4" {
+		t.Errorf("the device holds %q after the refusal", got)
+	}
+}

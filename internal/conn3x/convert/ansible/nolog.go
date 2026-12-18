@@ -28,8 +28,8 @@ var writeOnlyFor = map[string]map[string]string{
 
 // passwordFor is, by step module, each Ansible argument the module never
 // copies and the write-only argument it goes to: the password, debconf's
-// value, or redhat_subscription's activation key. user's password is a
-// crypt hash.
+// value, redhat_subscription's activation key or luks_device's passphrase.
+// user's password is a crypt hash.
 var passwordFor = map[string][][2]string{
 	"mysql_user":        {{"password", "password_wo"}},
 	"postgresql_role":   {{"password", "password_wo"}},
@@ -37,6 +37,7 @@ var passwordFor = map[string][][2]string{
 	"user":              {{"password", "password_hash_wo"}},
 	"debconf":           {{"value", "value_wo"}},
 	"rhel_subscription": {{"activationkey", "activation_key_wo"}, {"password", "password_wo"}},
+	"luks_device":       {{"passphrase", "passphrase_wo"}},
 }
 
 // stepRef finds what an argument's expression reads; path.module is the

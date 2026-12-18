@@ -1143,6 +1143,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"parted":                  partedModule,
 	"lvg":                     lvgModule,
 	"lvol":                    lvolModule,
+	"luks_device":             luksDeviceModule,
 	"docker_container":        containerModule("docker", "published_ports", "ports", "volumes"),
 	"podman_container":        containerModule("podman", "publish", "ports", "volume", "volumes"),
 	"docker_image":            containerImageModule("docker"),
@@ -3911,6 +3912,49 @@ func lvolModule(in *input) ([]step, string) {
 		notes = append(notes, "TODO(convert): force = true lets this step shrink the volume, destroying what's past the new end, on every apply. Take it off once the hosts have their size.")
 	}
 	return one("lvm_logical_volume", attrs, notes...)
+}
+
+// luksDeviceModule converts community.crypto.luks_device. The passphrase
+// is never read, so it can't reach the output: a TODO asks for
+// passphrase_wo instead. Key slot changes, and absent, which erases the
+// header, stay for review.
+func luksDeviceModule(in *input) ([]step, string) {
+	if why := exactTask(in); why != "" {
+		return nil, why
+	}
+	st := in.str("state")
+	switch st {
+	case "":
+		st = storage.LUKSPresent
+	case "absent":
+		return nil, "has state \"absent\", which erases the LUKS header; luks_device never does, so wipe it by hand"
+	}
+	pw := in.has("passphrase")
+	in.ignore("passphrase")
+	if pw && in.has("keyfile") {
+		return nil, "sets both keyfile and passphrase; a luks_device step takes one or the other"
+	}
+	if !pw && !in.has("keyfile") {
+		return nil, "sets neither keyfile nor passphrase, so luks_device has no key to format or open with"
+	}
+	if !in.has("name") {
+		return nil, "has no name; luks_device needs the /dev/mapper name to open, close or find the device as"
+	}
+	l := storage.LUKS{Device: in.str("device"), Name: in.str("name"), State: st, KeyFile: in.str("keyfile")}
+	// A mark is a variable apply checks; the text around it is checked here.
+	filled := l
+	filled.Device, filled.Name = fillMarks(l.Device, "/dev/conn3xdev"), fillMarks(l.Name, "conn3xname")
+	if l.KeyFile != "" {
+		filled.KeyFile = fillMarks(l.KeyFile, "/conn3xkey")
+	}
+	if err := filled.Validate(); err != nil {
+		return nil, quotedMarks(err, [3]string{"device", filled.Device, l.Device}, [3]string{"name", filled.Name, l.Name}, [3]string{"state", filled.State, l.State}, [3]string{"key_file", filled.KeyFile, l.KeyFile})
+	}
+	attrs := []attr{s("device", l.Device), s("name", l.Name), s("state", l.State)}
+	if !pw {
+		return one("luks_device", append(attrs, s("key_file", l.KeyFile)))
+	}
+	return one("luks_device", attrs, "TODO(convert): Set passphrase_wo from an ephemeral variable. The task's passphrase isn't copied here.")
 }
 
 // containerModule translates docker_container and podman_container, whose

@@ -51,6 +51,10 @@ func TestNoLogRoleTask(t *testing.T) {
 			task:   "redhat_subscription: {org_id: \"1\", activationkey: hunter2}",
 			reason: "activationkey a value written into the role",
 		},
+		"luks_device passphrase": {
+			task: "community.crypto.luks_device: {device: /dev/sdb, name: data, state: opened, passphrase: \"{{ mysql_root_password }}\"}",
+			want: []string{"luks_device {", "passphrase_wo = var.mysql_root_password"}, ephemeral: true,
+		},
 		"template": {
 			task: "template: {src: my.cnf.j2, dest: /root/.my.cnf, mode: \"0600\"}",
 			want: []string{"mysql_root_password = var.mysql_root_password", "write_only = true"}, ephemeral: true,
