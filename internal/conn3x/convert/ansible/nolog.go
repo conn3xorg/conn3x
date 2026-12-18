@@ -214,18 +214,21 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 		}
 	}
 	hide := func(n string) {
-		if _, known := r.ties[n]; known || len(r.varFiles[n]) > 0 {
+		if _, known := r.ties[n]; known {
 			r.markSecret(n)
 		}
 	}
-	noLogReads(r.taskFiles, false, hide, func(n string) { r.planRead[n] = true })
+	noLogReads(r.taskFiles, false, hide, func(n string) { r.planRead[n] = true }, func(src string) string {
+		b, _ := c.readFile(c.path(path.Join("templates", src))) // a template's reads are the task's
+		return string(b)
+	})
 }
 
 // noLogReads walks the task files, calling hide with each name a no_log
 // task reads outside its conditions, in a block under no_log or a file a
 // no_log include reads, and plan with each a when or a loop reads. hide
 // gets "" for an include it can't find among them: it could read anything.
-func noLogReads(roots []taskFile, noLog bool, hide, plan func(string)) {
+func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func(string) string) {
 	files := map[string]*yaml.Node{}
 	for _, f := range roots {
 		files[f.path] = f.node
@@ -264,14 +267,28 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string)) {
 			}
 			walk([]*yaml.Node{t["<<"]}, file, hides) // what it merges, an include too
 			mod, args := moduleOf(t)
+			if hides && mod == "template" {
+				jinjaNames(read(scalar(args["src"])), false, hide)
+			}
 			if v := mapping(deref(args["apply"]))["no_log"]; v != nil && !noLogOff(v) {
 				hides = true // apply gives it to every task the include reads
 			}
-			if !hides || mod != "include_tasks" && mod != "import_tasks" && mod != "include" {
+			name, found := firstOf(scalar(args["file"]), scalar(args["_raw"])), false
+			if role := mod == "include_role" || mod == "import_role"; role && args["tasks_from"] != nil {
+				// The role's own file of that name, if it's this role: one
+				// of another role's isn't here to hide.
+				name, found = strings.TrimSuffix(scalar(args["tasks_from"]), ".yml")+".yml", true
+			} else if !hides || mod != "include_tasks" && mod != "import_tasks" && mod != "include" {
 				continue
 			}
-			name, found := firstOf(scalar(args["file"]), scalar(args["_raw"])), false
-			for _, d := range []string{path.Dir(file), "tasks"} {
+			if !hides {
+				continue
+			}
+			dirs := []string{"tasks", path.Dir(file)} // as ansible-core finds a dynamic one
+			if mod == "import_tasks" {
+				dirs[0], dirs[1] = dirs[1], dirs[0]
+			}
+			for _, d := range dirs {
 				if p := path.Join(d, name); files[p] != nil {
 					hideFile(p)
 					found = true
@@ -297,8 +314,8 @@ var noLogKeep = map[string]bool{"name": true, "when": true, "tags": true,
 	"notify": true, "listen": true, "register": true, "no_log": true, "block": true, "rescue": true, "always": true}
 
 // bareKeys hold Jinja without braces, as until: o.rc == x and debug's
-// var: x do, as do with_ loops.
-var bareKeys = map[string]bool{"loop": true, "until": true, "changed_when": true, "failed_when": true, "that": true, "var": true}
+// var: x do, as do with_ loops; debug: var=x too, read whole.
+var bareKeys = map[string]bool{"loop": true, "until": true, "changed_when": true, "failed_when": true, "that": true, "var": true, "debug": true}
 
 // bareNode is a node read with or without braces, as readsIn visits it.
 type bareNode struct {
@@ -359,6 +376,7 @@ func tieSecrets(files ...*yaml.Node) map[string][]string {
 			ties[kv[0].Value] = ties[kv[0].Value][:0:0]
 		}
 	}
+	ties["*"] = nil // every name, for one Jinja builds; see jinjaNames
 	anchors := map[*yaml.Node]string{}
 	for _, f := range files {
 		for _, kv := range pairs(f) {
@@ -378,6 +396,9 @@ func tieSecrets(files ...*yaml.Node) map[string][]string {
 				})
 			})
 		}
+	}
+	for k := range ties {
+		ties["*"] = append(ties["*"], k)
 	}
 	return ties
 }
@@ -401,7 +422,11 @@ func scalarsIn(n *yaml.Node, f func(string)) {
 // when's or a loop's is.
 func jinjaNames(s string, bare bool, f func(string)) {
 	parts := []string{s}
-	if !bare {
+	if dynVars.MatchString(s) {
+		f("*") // a name built at run time: it could be any
+	}
+	// Braces it can't pair, as in a string, can hide a name: read it all.
+	if !bare && strings.Count(s, "{{") == strings.Count(s, "}}") && strings.Count(s, "{%") == strings.Count(s, "%}") {
 		parts = jinjaPart.FindAllString(s, -1)
 	}
 	for _, p := range parts {
@@ -414,6 +439,9 @@ func jinjaNames(s string, bare bool, f func(string)) {
 var (
 	jinjaPart = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
 	jinjaWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+	// dynVars finds a variable looked up by a name Jinja builds, as
+	// lookup('vars', 'a' ~ b) or vars[x].
+	dynVars = regexp.MustCompile(`(['"]vars['"]\s*,|\bvars\s*\[)\s*([A-Za-z_]|[^}\])]*(~|\+|%|\bformat\b|\bjoin\b))`)
 )
 
 // noLogNote says how a converted no_log task's secrets reach the host.

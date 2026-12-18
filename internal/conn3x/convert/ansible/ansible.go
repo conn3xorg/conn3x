@@ -412,7 +412,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	c.retypedVars = map[string]string{}
 	// A value that holds a play var's secret, by an anchor or Jinja, is one.
 	// Ties run through the inventory too, where an anchor reads as the
-	// same text.
+	// same text, and through each of a vars_files list's alternatives.
 	c.playSecrets = map[string]bool{}
 	common, inv := map[string]string{}, &yaml.Node{Kind: yaml.MappingNode}
 	if group != nil {
@@ -423,6 +423,13 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	srcs := append([]*yaml.Node{p["vars"]}, c.playFiles...)
 	all := append([]*yaml.Node{inv}, srcs...)
+	for _, e := range seq(p["vars_files"]) {
+		for _, alt := range seq(e) {
+			if nodes, why := c.varsFiles(&yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{alt}}); why == "" {
+				all = append(all, nodes...)
+			}
+		}
+	}
 	ties, same := tieSecrets(all...), map[string]string{}
 	for _, kv := range pairs(inv) {
 		if o, ok := same[kv[1].Value]; ok {
@@ -452,7 +459,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 				markTied(x, ties, c.playSecrets)
 			}
 		}
-	}, func(string) {})
+	}, func(string) {}, func(string) string { return "" })
 	// The inventory's variables, group_vars and host_vars included, come
 	// below the play's own, as in Ansible. Only one every host in the play
 	// shares can become a value in a step; one that differs by host stays

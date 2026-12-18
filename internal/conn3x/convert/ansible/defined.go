@@ -74,6 +74,9 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 		var doc yaml.Node
 		if parse(meta, &doc) == nil && len(doc.Content) > 0 && len(seq(mapping(doc.Content[0])["dependencies"])) > 0 {
 			r.unknownVars = "the role has dependencies in meta/main.yml, whose defaults and vars Ansible reads too"
+			for _, d := range seq(mapping(doc.Content[0])["dependencies"]) {
+				r.varNodes = append(r.varNodes, d, mapping(d)["vars"]) // what it passes ties as task vars do
+			}
 		}
 	}
 	for _, dir := range []string{"tasks", "handlers"} {

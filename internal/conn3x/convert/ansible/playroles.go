@@ -676,7 +676,7 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 	}
 	for k, v := range call.vars {
 		if !r.vars[k] {
-			c.issue(b, what, call.node, fmt.Sprintf("passes %s, which %s has no variable for, because the role fixes it in vars/ or its default isn't a plain value; set it in the circuit by hand", k, r.dir))
+			c.issue(b, what, leftOut(call.node, k), fmt.Sprintf("passes %s, which %s has no variable for, because the role fixes it in vars/ or its default isn't a plain value; set it in the circuit by hand", k, r.dir))
 			continue
 		}
 		vals[k] = v
@@ -1054,4 +1054,21 @@ func (c *converter) early(file string, n *yaml.Node, call *roleCall) *roleCall {
 		return nil
 	}
 	return call
+}
+
+// leftOut is n with each value of the key k under it left out: a role can
+// read it where no_log hides it, with no variable to say so.
+func leftOut(n *yaml.Node, k string) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode && n.Kind != yaml.SequenceNode {
+		return n
+	}
+	c := *n
+	c.Content = slices.Clone(n.Content)
+	for i, e := range n.Content {
+		c.Content[i] = leftOut(e, k)
+		if n.Kind == yaml.MappingNode && i%2 == 1 && n.Content[i-1].Value == k {
+			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut}
+		}
+	}
+	return &c
 }

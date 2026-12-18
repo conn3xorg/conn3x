@@ -149,8 +149,12 @@ func TestSecretGraph(t *testing.T) {
 			"tasks/main.yml": "- include_tasks: a.yml\n  no_log: true\n", "tasks/a.yml": "- include_tasks: b.yml\n", "tasks/b.yml": line("code")},
 		"no_log dynamic include": {"defaults/main.yml": "code: ZZS1\nx: b\n",
 			"tasks/main.yml": "- include_tasks: \"{{ x }}.yml\"\n  no_log: true\n", "tasks/b.yml": line("code")},
-		"no_log include beside": {"defaults/main.yml": "code: ZZS1\n", "tasks/main.yml": "- include_tasks: sub/a.yml\n  no_log: true\n",
-			"tasks/sub/a.yml": "- include_tasks: b.yml\n", "tasks/sub/b.yml": line("code"), "tasks/b.yml": line("other")},
+		// ansible-core runs tasks/b.yml for a nested include_tasks, and
+		// tasks/sub/b.yml for a nested import_tasks (#2200).
+		"no_log include from tasks": {"defaults/main.yml": "code: ZZS1\n", "tasks/main.yml": "- include_tasks: sub/a.yml\n  no_log: true\n",
+			"tasks/sub/a.yml": "- include_tasks: b.yml\n", "tasks/b.yml": line("code"), "tasks/sub/b.yml": line("other")},
+		"no_log import beside": {"defaults/main.yml": "code: ZZS1\n", "tasks/main.yml": "- include_tasks: sub/a.yml\n  no_log: true\n",
+			"tasks/sub/a.yml": "- import_tasks: b.yml\n", "tasks/sub/b.yml": line("code"), "tasks/b.yml": line("other")},
 		"include apply no_log": {"defaults/main.yml": "code: ZZS1\n",
 			"tasks/main.yml": "- include_tasks: {file: inc.yml, apply: {no_log: true}}\n", "tasks/inc.yml": line("code")},
 		"include args apply no_log": {"defaults/main.yml": "code: ZZS1\n",

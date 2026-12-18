@@ -10,8 +10,10 @@ import (
 
 // No secret reaches a file or a review reason by the paths #2201 left
 // open: set_fact and task vars, vars files other than main, include_role
-// vars, the play's no_log tasks, the inventory, and tasks, blocks,
-// includes and apply reached by an alias or a merge (#2200).
+// vars and meta dependencies, the play's no_log tasks, the inventory,
+// tasks, blocks, includes and apply reached by an alias or a merge,
+// include_role's tasks_from, templates, free-form debug, a TODO echo of a
+// role parameter, and Jinja the scan can't split (#2200).
 func TestSecretPaths(t *testing.T) {
 	line := func(v string) string {
 		return "- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ " + v + " }}\"}\n"
@@ -19,9 +21,6 @@ func TestSecretPaths(t *testing.T) {
 	reg := func(expr string) string {
 		return "- name: register\n  no_log: true\n  community.general.redhat_subscription: {activationkey: \"" + expr + "\", org_id: '1'}\n"
 	}
-	// Still open, past the converters' size budget; see #2200.
-	left := map[string]bool{"template computed": true, "free-form debug": true, "unsplittable": true, "dynamic lookup": true,
-		"include_role own": true, "vars_files alternatives": true, "parameter echo": true, "role to role meta": true}
 	fam := "- include_vars: \"{{ ansible_os_family }}.yml\"\n"
 	for name, files := range map[string]map[string]string{
 		"set_fact reach":        {"defaults/main.yml": "code: ZZS1\n", "tasks/main.yml": "- set_fact: {mid: \"{{ code }}\"}\n" + reg("{{ mid }}")},
@@ -52,9 +51,6 @@ func TestSecretPaths(t *testing.T) {
 			"tasks/main.yml": "- no_log: true\n  include_role: {name: role, tasks_from: inner}\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if left[name] {
-				t.Skip("still leaks")
-			}
 			// include_role names the role by its directory.
 			in := map[string]string{}
 			for k, v := range files {
@@ -73,6 +69,10 @@ func TestSecretPaths(t *testing.T) {
 	for name, tc := range map[string]struct{ site, inv string }{
 		"play no_log": {site: "- hosts: all\n  vars: {code: ZZS1}\n  tasks:\n    - name: r\n      no_log: true\n      command: \"register {{ code }}\"\n" +
 			"    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ code }}\"}\n"},
+		"play dynamic include": {site: "- hosts: all\n  vars: {code: ZZS1, x: a}\n  tasks:\n    - include_tasks: \"{{ x }}.yml\"\n      no_log: true\n" +
+			"    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ code }}\"}\n"},
+		// The include could read any play var, which the role call passes.
+		"play dynamic include, role": {site: "- hosts: all\n  vars: {seed: ZZS1, x: a}\n  tasks:\n    - include_tasks: \"{{ x }}.yml\"\n      no_log: true\n  roles: [web]\n"},
 		"vars_files alternatives": {site: "- hosts: all\n  vars: {base: ZZS1}\n  vars_files:\n    - [nope.yml, v.yml]\n  tasks:\n" +
 			"    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ base }}\"}\n"},
 		"inventory anchor": {inv: "all:\n  hosts: {h1: {}}\n  vars: {base: &a ZZS1, db_password: *a}\n",
@@ -84,9 +84,6 @@ func TestSecretPaths(t *testing.T) {
 		"role to role meta": {site: "- hosts: all\n  roles: [outer2]\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if left[name] {
-				t.Skip("still leaks")
-			}
 			files := map[string]string{"site.yml": tc.site, "v.yml": "db_password: \"{{ base }}\"\n",
 				"roles/outer/defaults/main.yml": "seed: ZZS1\n", "roles/outer/tasks/main.yml": "- include_role: {name: web}\n  vars: {db_password: \"{{ seed }}\"}\n",
 				"roles/outer2/defaults/main.yml": "seed: ZZS1\n", "roles/outer2/meta/main.yml": "dependencies:\n  - {role: web, db_password: \"{{ seed }}\"}\n",
