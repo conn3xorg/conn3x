@@ -2513,8 +2513,9 @@ const secretLeftOut = "(secret left out; see the playbook)"
 
 // argName is a name in free-form text, with any leading dashes or a
 // slash: a key of key=value, or a command line's flag, /password as
-// Windows writes one. Its letters may be any language's.
-var argName = regexp.MustCompile(`(?:-{1,2}|/)?\p{L}[\p{L}\p{N}_-]*`)
+// Windows writes one. It starts with an ASCII letter, so ñ--password is
+// --password, and goes on in any language's.
+var argName = regexp.MustCompile(`(?:-{1,2}|/)?[A-Za-z][\p{L}\p{N}_-]*`)
 
 // argValue is the value after a name: up to a space outside quotes, an
 // escape, a $(...) or a backquoted command, a backslash escaping a double
@@ -2528,13 +2529,20 @@ var argSpace = regexp.MustCompile(`^(?:\s|\\\r?\n)+`)
 // argCont is a line's continuation after =, and the next line's indent.
 var argCont = regexp.MustCompile(`^(?:\\\r?\n[ \t]*)*`)
 
+// endOfOptions is -- alone, after which a flag's value may come.
+var endOfOptions = regexp.MustCompile(`^--(?:\s|\\\r?\n|$)`)
+
 // hideSecretArgs replaces the value of each secret-named argument in
 // free-form text: password=x, password="a b", --db-password=x, a flag's
-// value after a space, --activation-key x, and /password:x. A flag's value
-// is hidden even when it starts with -, as -- or -x may be the value, and
-// so is the word after --. key is a secret as a flag, --key x, but not as
-// key=x, authorized_key's public key. -p is left alone: it's a password
-// only to some programs, such as mysql.
+// value after a space, --activation-key x, and /password:x. A flag
+// followed by another flag has no value to hide, so the next one is read
+// as a name; -- alone and the word after it are hidden, unless that word
+// is a flag. key is a secret as a flag, --key x, but not as key=x,
+// authorized_key's public key. -p is left alone: it's a password only to
+// some programs, such as mysql.
+//
+// A value is read only after a secret name, and the text it covers is
+// skipped, so a long run of names takes linear time.
 func hideSecretArgs(s string) string {
 	var b strings.Builder
 	last := 0
@@ -2548,6 +2556,10 @@ func hideSecretArgs(s string) string {
 		}
 		name, rest := s[m[0]:m[1]], s[m[1]:]
 		flag := name[0] == '-' || name[0] == '/'
+		bare := strings.TrimLeft(name, "-/")
+		if !secretArgName(bare) && (!flag || !strings.EqualFold(bare, "key")) {
+			continue
+		}
 		var v int
 		switch {
 		case strings.HasPrefix(rest, "="), name[0] == '/' && strings.HasPrefix(rest, ":"):
@@ -2558,18 +2570,24 @@ func hideSecretArgs(s string) string {
 			continue
 		}
 		start := m[1] + v
-		val := argValue.FindString(s[start:])
-		if val == "--" {
-			if sp := argSpace.FindString(s[start+2:]); sp != "" {
-				val += sp + argValue.FindString(s[start+2+len(sp):])
+		var val string
+		if flag && rest[0] != '=' && rest[0] != ':' && strings.HasPrefix(s[start:], "-") {
+			if !endOfOptions.MatchString(s[start:]) {
+				continue
 			}
+			sp := argSpace.FindString(s[start+2:])
+			if strings.HasPrefix(s[start+2+len(sp):], "-") {
+				continue
+			}
+			val = "--" + sp + argValue.FindString(s[start+2+len(sp):])
+		} else {
+			val = argValue.FindString(s[start:])
 		}
 		// A quote left open: the rest of the line may be the value.
 		if r := s[start+len(val):]; strings.HasPrefix(r, `"`) || strings.HasPrefix(r, "'") {
 			val += strings.SplitN(r, "\n", 2)[0]
 		}
-		bare := strings.TrimLeft(name, "-/")
-		if secret := secretArgName(bare) || flag && strings.EqualFold(bare, "key"); !secret || yaml11Bool.MatchString(val) {
+		if yaml11Bool.MatchString(val) {
 			continue
 		}
 		b.WriteString(s[last:start] + secretLeftOut)
@@ -2661,9 +2679,16 @@ func redactedTask(n *yaml.Node) *yaml.Node {
 	return &c
 }
 
-// publicKeyModule names modules whose name has key in it for a public key,
-// so their arguments are read one by one.
-var publicKeyModule = map[string]bool{"authorized_key": true, "apt_key": true, "rpm_key": true}
+// publicKeyModule names modules whose name reads as a secret's, but whose
+// key is a public one, or one they make on the host, so their arguments are
+// read one by one.
+var publicKeyModule = map[string]bool{"authorized_key": true, "authorized_keys": true, "apt_key": true, "rpm_key": true,
+	"pacman_key": true, "gpg_key": true, "openssl_publickey": true, "openssh_cert": true, "java_cert": true,
+	"github_key": true, "github_deploy_key": true, "gitlab_deploy_key": true, "digital_ocean_sshkey": true,
+	"hcloud_ssh_key": true, "ec2_key": true, "os_keypair": true, "sshd_hostkey": true,
+	// These make a private key on the host, so it never passes through
+	// their arguments; a passphrase is still read by its name.
+	"openssl_privatekey": true, "openssl_privatekey_pipe": true, "openssh_keypair": true, "wireguard_keypair": true}
 
 // redacted copies a task for echoing, with every secret-named value, at any
 // depth, replaced by secretLeftOut.

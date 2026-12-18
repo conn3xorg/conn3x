@@ -5,8 +5,10 @@ package ansible
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A task that goes to review is echoed into the circuit with its secret
@@ -334,7 +336,9 @@ func TestReviewEchoHidesFlagForms(t *testing.T) {
 		"'foo --password $(echo a SEKRETv1) --org ACME'",
 		"'foo --password `echo a SEKRETv1` --org ACME'",
 		"'foo --password -- SEKRETv1 --org ACME'",
-		"'foo --password -SEKRETv1 --org ACME'",
+		"'foo --bindpw=-SEKRETv1 --org ACME'",
+		"'foo --password \"-SEKRETv1\" --org ACME'",
+		"'foo ñ--password SEKRETv1 --org ACME'",
 		"'foo --key SEKRETv1 --org ACME'",
 		"'foo /password SEKRETv1 /org ACME'",
 		"'foo /bindpw:SEKRETv1 /org ACME'",
@@ -352,5 +356,83 @@ func TestReviewEchoHidesFlagForms(t *testing.T) {
 		if out := shown(res); !strings.Contains(out, "VISIBLE1") {
 			t.Errorf("%s:\n%s", cmd, out)
 		}
+	}
+}
+
+// A secret-named flag with no value of its own, followed by another flag,
+// leaves that flag to be read: its value is hidden (#2192).
+func TestReviewEchoFlagWithoutValue(t *testing.T) {
+	cmds := []string{
+		"kubeadm join --discovery-token-unsafe-skip-ca-verification --token SEKRETv1 --org ACME",
+		"foo --no-password --token SEKRETv1 --org ACME",
+		"foo --ask-pass --token SEKRETv1 --org ACME",
+		"foo --password-stdin --password SEKRETv1 x --org ACME",
+		"foo --use-token --secret 'SEKRETv1' --org ACME",
+		"foo --skip-password\n  --api-key SEKRETv1 --org ACME",
+		"foo --ask-pass --token\tSEKRETv1 --org ACME",
+		"foo --ask-pass --token \\\n SEKRETv1 --org ACME",
+		"foo --password -- --token SEKRETv1 --org ACME",
+		"foo --pass --pass SEKRETv1 --org ACME",
+	}
+	for _, cmd := range cmds {
+		if out := hideSecretArgs(cmd); strings.Contains(out, "SEKRET") || !strings.Contains(out, "ACME") {
+			t.Errorf("%q => %q", cmd, out)
+		}
+	}
+	for _, mod := range []string{"shell", "command", "win_command", "raw"} {
+		for _, cmd := range cmds {
+			q := strconv.Quote(cmd)
+			res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      "+mod+": "+q+"\n      loop: \"{{ q }}\"\n")
+			if out := shown(res); len(res.Review) == 0 || strings.Contains(out, "SEKRET") {
+				t.Errorf("%s %s:\n%s", mod, cmd, out)
+			}
+			res = convertString(t, "- import_playbook: nothere.yml\n  tasks:\n    - "+mod+": "+q+"\n")
+			if out := shown(res); len(res.Review) == 0 || strings.Contains(out, "SEKRET") {
+				t.Errorf("play %s %s:\n%s", mod, cmd, out)
+			}
+		}
+	}
+}
+
+// hideSecretArgs takes linear time: 64 KB of names, each with a value that
+// runs to the end, is read well under a second.
+func TestHideSecretArgsLinear(t *testing.T) {
+	for _, unit := range []string{"a=", "a=\"", "ñ=", "a=\\\n", "a=\\ ", "-a \\ ", "-a ", "-a $(x ", "a=$(x ", "-a `x ", "/a:", "--a\n", "-a -- ",
+		"password=", "password=\"", "--password ", "--password -- ", "--pass\n", "/password:"} {
+		s := strings.Repeat(unit, (64<<10)/len(unit))
+		t0 := time.Now()
+		hideSecretArgs(s)
+		if d := time.Since(t0); d > 250*time.Millisecond {
+			t.Errorf("%q x %d: %v", unit, len(s)/len(unit), d)
+		}
+	}
+}
+
+// Under -host-modules, a module named like a key that holds a public key or
+// makes one on the host isn't refused for its name; a passphrase is still
+// refused by its own.
+func TestHostModulesPublicKeyModules(t *testing.T) {
+	for _, task := range []string{
+		"community.crypto.openssl_privatekey_pipe: {path: /x}",
+		"community.general.wireguard_keypair: {path: /x}",
+		"community.general.pacman_key: {id: ABC, url: 'https://example.com/k'}",
+		"community.general.java_cert: {cert_path: /x, keystore_path: /y}",
+		"community.general.github_deploy_key: {owner: o, repo: r, name: n, key: 'ssh-ed25519 AAAA'}",
+		"community.crypto.openssh_cert: {type: host, path: /x}",
+	} {
+		res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      "+task+"\n")
+		if len(res.Review) != 0 {
+			t.Errorf("%s: review %+v", task, res.Review)
+		}
+	}
+	for _, mod := range []string{"openssl_privatekey", "community.crypto.openssl_privatekey_pipe", "community.general.wireguard_keypair"} {
+		res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      "+mod+": {path: /x, passphrase: SEKRETv1}\n")
+		if len(res.Review) != 1 || strings.Contains(shown(res), "SEKRET") {
+			t.Errorf("%s: review %+v\n%s", mod, res.Review, res.HCL)
+		}
+	}
+	res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      openssl_privatekey: {path: /x}\n")
+	if len(res.Review) != 0 {
+		t.Errorf("openssl_privatekey: review %+v\n%s", res.Review, res.HCL)
 	}
 }
