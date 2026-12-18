@@ -4,8 +4,10 @@
 package ansible
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -70,7 +72,11 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 	for _, kv := range pairs(vars) {
 		r.varsKeys[kv[0].Value] = true
 	}
-	if meta, err := c.readFile(c.path("meta/main.yml")); err == nil {
+	meta, err := c.readFile(c.path("meta/main.yml"))
+	if err != nil {
+		meta, err = c.readFile(c.path("meta/main.yaml"))
+	}
+	if err == nil {
 		var doc yaml.Node
 		if parse(meta, &doc) == nil && len(doc.Content) > 0 && len(seq(mapping(doc.Content[0])["dependencies"])) > 0 {
 			r.unknownVars = "the role has dependencies in meta/main.yml, whose defaults and vars Ansible reads too"
@@ -79,9 +85,13 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 			}
 		}
 	}
-	for _, dir := range []string{"tasks", "handlers"} {
+	for _, dir := range []string{"tasks", "handlers", "vars"} {
 		_ = filepath.WalkDir(c.path(dir), func(p string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() {
+				return nil
+			}
+			if dir == "vars" {
+				c.varsNode(p) // tied as vars/main.yml is, at any depth
 				return nil
 			}
 			src, err := c.readFile(p)
@@ -116,25 +126,31 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 		}
 	}
 	m := mapping(n)
-	for _, k := range []string{"vars", "set_fact", "ansible.builtin.set_fact"} {
-		if m[k] != nil && m[k].Kind == yaml.MappingNode {
-			r.varNodes = append(r.varNodes, m[k]) // tied as vars/ files are; see scanSecrets
-		}
+	if m["vars"] != nil && m["vars"].Kind == yaml.MappingNode {
+		r.varNodes = append(r.varNodes, m["vars"]) // tied as vars/ files are; see scanSecrets
 	}
 	add(scalar(m["register"]), "register")
 	add(scalar(mapping(m["loop_control"])["loop_var"]), "loop_var")
 	for _, kv := range pairs(m["vars"]) {
 		add(kv[0].Value, "vars")
 	}
-	switch mod, args := moduleOf(m); mod {
+	switch mod, args := taskModule(m); mod {
 	case "set_fact":
-		for x := range args {
+		sets := &yaml.Node{Kind: yaml.MappingNode} // in any form, tied as task vars are
+		for x, v := range args {
 			if x != "_raw" && x != "cacheable" {
 				add(x, "set_fact")
+				sets.Content = append(sets.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: x}, v)
 			}
 		}
+		r.varNodes = append(r.varNodes, sets)
 	case "include_vars":
 		file := firstNode(args["file"], args["_raw"])
+		if f := scalar(file); !strings.Contains(f, "{{") {
+			for _, d := range []string{"vars", "."} {
+				c.varsNode(c.path(path.Join(d, f)))
+			}
+		}
 		if name := scalar(args["name"]); name != "" {
 			add(name, "include_vars")
 		} else if args["dir"] != nil || strings.Contains(scalar(file), "/") {
@@ -493,5 +509,23 @@ func (r *role) callerUses(expr string) {
 		if r.callerCand[m[1]] {
 			r.callerUsed[m[1]] = true
 		}
+	}
+}
+
+// varsNode adds the vars file at p, if there's one, to the role's tie
+// graph, or notes in varsUnread that it can't be read, as a vaulted one
+// can't: it could tie anything.
+func (c *converter) varsNode(p string) {
+	b, err := c.scan(p)
+	var doc yaml.Node
+	switch {
+	case errors.Is(err, fs.ErrNotExist) || strings.Contains(p, "/main."):
+	case err != nil || parse(b, &doc) != nil:
+		c.role.varsUnread = true
+	case len(doc.Content) == 0:
+	case doc.Content[0].Kind != yaml.MappingNode:
+		c.role.varsUnread = true
+	default:
+		c.role.varNodes = append(c.role.varNodes, doc.Content[0])
 	}
 }

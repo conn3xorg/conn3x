@@ -194,8 +194,9 @@ type role struct {
 	// taskFiles are the files under tasks/ and handlers/, as scanDefined
 	// reads them, and varNodes those under vars/ but main, the task vars
 	// and the set_facts.
-	taskFiles []taskFile
-	varNodes  []*yaml.Node
+	taskFiles  []taskFile
+	varNodes   []*yaml.Node
+	varsUnread bool
 	// withheld are the variables left without their secret default, in
 	// the order written, which a caller must set.
 	withheld []string
@@ -1343,7 +1344,6 @@ func (c *converter) otherVarFiles() map[string][]string {
 		for _, kv := range pairs(doc.Content[0]) {
 			out[kv[0].Value] = append(out[kv[0].Value], "vars/"+base)
 		}
-		c.role.varNodes = append(c.role.varNodes, doc.Content[0])
 	}
 	return out
 }

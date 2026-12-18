@@ -4,7 +4,9 @@
 package ansible
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"regexp"
 	"slices"
@@ -218,22 +220,36 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 			r.markSecret(n)
 		}
 	}
-	noLogReads(r.taskFiles, false, hide, func(n string) { r.planRead[n] = true }, func(src string) string {
-		b, _ := c.readFile(c.path(path.Join("templates", src))) // a template's reads are the task's
-		return string(b)
+	if r.varsUnread {
+		hide("*")
+	}
+	noLogReads(r.taskFiles, false, hide, func(n string) { r.planRead[n] = true }, func(src string) (string, bool) {
+		// Each place Ansible looks that holds it, each once a run, as
+		// scan keeps them; none, or one too big or out of the role, is
+		// one it can't read.
+		text, ok := "", false
+		for _, d := range []string{"templates", ".", "tasks/templates", "tasks"} {
+			b, err := c.scan(c.path(path.Join(d, src)))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return "", false
+			}
+			text, ok = text+string(b), ok || err == nil
+		}
+		return text, ok
 	})
 }
 
 // noLogReads walks the task files, calling hide with each name a no_log
 // task reads outside its conditions, in a block under no_log or a file a
-// no_log include reads, and plan with each a when or a loop reads. hide
-// gets "" for an include it can't find among them: it could read anything.
-func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func(string) string) {
+// no_log include or template reads, and plan with each a when or a loop
+// reads. hide gets "" for an include it can't find among them, and "*"
+// for a template read can't give whole: either could read anything.
+func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func(string) (string, bool)) {
 	files := map[string]*yaml.Node{}
 	for _, f := range roots {
 		files[f.path] = f.node
 	}
-	hidden, seen, walked := map[string]bool{}, map[bareNode]bool{}, map[bareNode]bool{}
+	hidden, seen, walked, tmpls := map[string]bool{}, map[bareNode]bool{}, map[bareNode]bool{}, map[string]bool{}
 	var walk func(tasks []*yaml.Node, file string, noLog bool)
 	hideFile := func(f string) {
 		if !hidden[f] {
@@ -266,36 +282,39 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 				walk(seq(deref(t[k])), file, hides)
 			}
 			walk([]*yaml.Node{t["<<"]}, file, hides) // what it merges, an include too
-			mod, args := moduleOf(t)
-			if hides && mod == "template" {
-				jinjaNames(read(scalar(args["src"])), false, hide)
+			mod, args := taskModule(t)
+			if src := scalar(args["src"]); hides && strings.HasSuffix(mod, "template") && !tmpls[src] {
+				// Its reads are the task's, read once a scan; one it can't
+				// read whole, as {{ item }} is, could read anything.
+				tmpls[src] = true
+				text, ok := read(src)
+				if !ok || jinjaTag.MatchString(text) {
+					hide("*")
+				}
+				jinjaNames(text, false, hide)
 			}
 			if v := mapping(deref(args["apply"]))["no_log"]; v != nil && !noLogOff(v) {
 				hides = true // apply gives it to every task the include reads
 			}
-			name, found := firstOf(scalar(args["file"]), scalar(args["_raw"])), false
-			if role := mod == "include_role" || mod == "import_role"; role && args["tasks_from"] != nil {
-				// The role's own file of that name, if it's this role: one
-				// of another role's isn't here to hide.
-				name, found = strings.TrimSuffix(scalar(args["tasks_from"]), ".yml")+".yml", true
-			} else if !hides || mod != "include_tasks" && mod != "import_tasks" && mod != "include" {
+			name, role := firstOf(scalar(args["file"]), scalar(args["_raw"])), mod == "include_role" || mod == "import_role"
+			if role {
+				name = firstOf(scalar(args["tasks_from"]), "main")
+			}
+			if !hides || !role && mod != "include_tasks" && mod != "import_tasks" && mod != "include" {
 				continue
 			}
-			if !hides {
-				continue
-			}
-			dirs := []string{"tasks", path.Dir(file)} // as ansible-core finds a dynamic one
-			if mod == "import_tasks" {
-				dirs[0], dirs[1] = dirs[1], dirs[0]
-			}
-			for _, d := range dirs {
-				if p := path.Join(d, name); files[p] != nil {
-					hideFile(p)
-					found = true
-					break
+			// Every file it could name, as Ansible's lookup differs by kind
+			// and place; one of another role's isn't here.
+			found := false
+			for _, d := range []string{path.Dir(file), "tasks"} {
+				for _, x := range []string{"", ".yml", ".yaml"} {
+					if p := path.Join(d, name+x); files[p] != nil {
+						hideFile(p)
+						found = true
+					}
 				}
 			}
-			if !found {
+			if !found && (!role || strings.Contains(name+scalar(args["name"]), "{{")) {
 				hide("")
 				for _, f := range roots {
 					hideFile(f.path)
@@ -306,6 +325,26 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 	for _, f := range roots {
 		walk(seq(f.node), f.path, noLog)
 	}
+}
+
+// jinjaTag finds a template's include, import or extends, whose file the
+// scan doesn't follow.
+var jinjaTag = regexp.MustCompile(`\{%-?\s*(include|import|extends|from)\b`)
+
+// taskModule is moduleOf, reading action: and local_action: too.
+func taskModule(t map[string]*yaml.Node) (string, map[string]*yaml.Node) {
+	a := deref(firstNode(t["action"], t["local_action"]))
+	if a == nil {
+		return moduleOf(t)
+	}
+	name, rest := scalar(mapping(a)["module"]), a
+	if a.Kind == yaml.ScalarNode {
+		name, _, _ = strings.Cut(a.Value, " ")
+		rest = &yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimPrefix(a.Value, name)}
+	}
+	mod, args := moduleOf(map[string]*yaml.Node{name: rest, "args": t["args"]})
+	delete(args, "module")
+	return mod, args
 }
 
 // noLogKeep are a task's keywords no_log doesn't hide: its name and the
@@ -328,7 +367,7 @@ type bareNode struct {
 // as seen keeps, so neither a cycle nor many aliases to one tree can
 // hold it.
 func readsIn(k string, n *yaml.Node, seen map[bareNode]bool, f func(string)) {
-	bare := bareKeys[k] || strings.HasPrefix(k, "with_")
+	bare := bareKeys[k[strings.LastIndex(k, ".")+1:]] || strings.HasPrefix(k, "with_")
 	if n == nil || seen[bareNode{bare, n}] {
 		return
 	}
@@ -423,10 +462,10 @@ func scalarsIn(n *yaml.Node, f func(string)) {
 func jinjaNames(s string, bare bool, f func(string)) {
 	parts := []string{s}
 	if dynVars.MatchString(s) {
-		f("*") // a name built at run time: it could be any
+		f("*") // a name built at run time, or a template's: it could be any
 	}
 	// Braces it can't pair, as in a string, can hide a name: read it all.
-	if !bare && strings.Count(s, "{{") == strings.Count(s, "}}") && strings.Count(s, "{%") == strings.Count(s, "%}") {
+	if !bare && !quotedBrace.MatchString(s) && strings.Count(s, "{{") == strings.Count(s, "}}") && strings.Count(s, "{%") == strings.Count(s, "%}") {
 		parts = jinjaPart.FindAllString(s, -1)
 	}
 	for _, p := range parts {
@@ -440,8 +479,10 @@ var (
 	jinjaPart = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
 	jinjaWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 	// dynVars finds a variable looked up by a name Jinja builds, as
-	// lookup('vars', 'a' ~ b) or vars[x].
-	dynVars = regexp.MustCompile(`(['"]vars['"]\s*,|\bvars\s*\[)\s*([A-Za-z_]|[^}\])]*(~|\+|%|\bformat\b|\bjoin\b))`)
+	// lookup('vars', 'a' ~ b) or vars[x], or a template lookup. quotedBrace
+	// finds braces in a string, which the scan can't tell from Jinja's.
+	dynVars     = regexp.MustCompile(`(['"]vars['"]\s*,|\bvars\s*\[)\s*([A-Za-z_]|[^}\])]*(~|\+|%|\bformat\b|\bjoin\b))|['"](ansible\.builtin\.)?template['"]\s*,`)
+	quotedBrace = regexp.MustCompile(`'[^']*([{}%]\}|\{[{%])[^']*'|"[^"]*([{}%]\}|\{[{%])[^"]*"`)
 )
 
 // noLogNote says how a converted no_log task's secrets reach the host.

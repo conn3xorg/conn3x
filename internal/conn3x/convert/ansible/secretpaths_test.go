@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -20,6 +21,20 @@ func TestSecretPaths(t *testing.T) {
 	}
 	reg := func(expr string) string {
 		return "- name: register\n  no_log: true\n  community.general.redhat_subscription: {activationkey: \"" + expr + "\", org_id: '1'}\n"
+	}
+	cmdc := "- name: c\n  command: \"register {{ code }}\"\n"
+	// A no_log task renders a template that reads conn, built from base_x.
+	tmpl := func(task, at string, more ...string) map[string]string {
+		f := map[string]string{"defaults/main.yml": "base_x: ZZS1\nconn: \"{{ base_x }}\"\n", at: "{{ conn }}\n",
+			"tasks/main.yml": "- name: t\n  no_log: true\n  " + task + "\n" + line("base_x")}
+		for i := 0; i+1 < len(more); i += 2 {
+			f[more[i]] = more[i+1]
+		}
+		return f
+	}
+	tf := func(from, at string) map[string]string {
+		return map[string]string{"defaults/main.yml": "code: ZZS1\nw: inner\n", at: cmdc,
+			"tasks/main.yml": "- no_log: true\n  include_role: {name: role, tasks_from: " + from + "}\n" + line("x")}
 	}
 	fam := "- include_vars: \"{{ ansible_os_family }}.yml\"\n"
 	for name, files := range map[string]map[string]string{
@@ -47,6 +62,44 @@ func TestSecretPaths(t *testing.T) {
 		"free-form debug": {"defaults/main.yml": "code: ZZS1\n", "tasks/main.yml": "- no_log: true\n  debug: var=code\n"},
 		"unsplittable":    {"defaults/main.yml": "seed: ZZS1\ndb_password: \"{{ '}}' ~ seed }}\"\n", "tasks/main.yml": line("seed")},
 		"dynamic lookup":  {"defaults/main.yml": "seed: ZZS1\ndb_password: \"{{ lookup('vars', 'se' ~ 'ed') }}\"\n", "tasks/main.yml": line("seed")},
+		// From the scan of #2208.
+		"handlers include beside": {"defaults/main.yml": "code: ZZS1\n", "handlers/main.yml": "- name: h\n  include_tasks: h2.yml\n  no_log: true\n",
+			"handlers/h2.yml": cmdc, "tasks/h2.yml": line("other"), "tasks/main.yml": line("x")},
+		"legacy include nested": {"defaults/main.yml": "code: ZZS1\n", "tasks/main.yml": "- include_tasks: sub/a.yml\n",
+			"tasks/sub/a.yml": "- include: b.yml\n  no_log: true\n", "tasks/sub/b.yml": cmdc, "tasks/b.yml": line("other")},
+		"import nested": {"defaults/main.yml": "code: ZZS1\n", "tasks/main.yml": "- import_tasks: sub/a.yml\n  no_log: true\n",
+			"tasks/sub/a.yml": "- import_tasks: b.yml\n", "tasks/sub/b.yml": line("other"), "tasks/b.yml": cmdc},
+		"template dynamic src":  tmpl("template: {src: \"{{ which }}.j2\", dest: /etc/x}", "templates/t.j2"),
+		"template missing":      tmpl("template: {src: gone.j2, dest: /etc/x}", "templates/t.j2"),
+		"template loop":         tmpl("template: {src: \"{{ item }}\", dest: /etc/x}\n  loop: [t.j2]", "templates/t.j2"),
+		"template include":      tmpl("template: {src: i.j2, dest: /etc/x}", "templates/t.j2", "templates/i.j2", "{% include 't.j2' %}\n"),
+		"template extends":      tmpl("template: {src: i.j2, dest: /etc/x}", "templates/t.j2", "templates/i.j2", "{% extends 't.j2' %}\n"),
+		"template lookup":       tmpl("copy: {content: \"{{ lookup('template', 't.j2') }}\", dest: /etc/x}", "templates/t.j2"),
+		"win_template":          tmpl("win_template: {src: t.j2, dest: 'C:\\x'}", "templates/t.j2"),
+		"template action":       tmpl("action: template src=t.j2 dest=/etc/x", "templates/t.j2"),
+		"template src prefixed": tmpl("template: {src: templates/t.j2, dest: /etc/x}", "templates/t.j2"),
+		"template in role root": tmpl("template: {src: t.j2, dest: /etc/x}", "t.j2"),
+		"template too big":      tmpl("template: {src: t.j2, dest: /etc/x}", "templates/t.j2", "templates/t.j2", strings.Repeat("#", 11<<20)+"{{ conn }}\n"),
+		"tasks_from yaml":       tf("inner", "tasks/inner.yaml"),
+		"tasks_from with .yml":  tf("inner.yml", "tasks/inner.yml"),
+		"tasks_from dynamic":    tf("\"{{ w }}\"", "tasks/inner.yml"),
+		"include_role main":     {"defaults/main.yml": "code: ZZS1\n", "tasks/main.yml": cmdc, "tasks/other.yml": "- no_log: true\n  include_role: {name: other}\n"},
+		"set_fact free form":    {"defaults/main.yml": "seed: ZZS1\n", "tasks/main.yml": "- name: s\n  set_fact: db_password={{ seed }}\n" + line("seed")},
+		"set_fact free literal": {"tasks/main.yml": "- name: s\n  set_fact: db_password=ZZS1hunter\n" + line("db_password")},
+		"set_fact action":       {"defaults/main.yml": "seed: ZZS1\n", "tasks/main.yml": "- name: s\n  action: {module: set_fact, db_password: \"{{ seed }}\"}\n" + line("seed")},
+		"set_fact legacy":       {"defaults/main.yml": "seed: ZZS1\n", "tasks/main.yml": "- name: s\n  ansible.legacy.set_fact: {db_password: \"{{ seed }}\"}\n" + line("seed")},
+		"set_fact args":         {"defaults/main.yml": "seed: ZZS1\n", "tasks/main.yml": "- name: s\n  set_fact:\n  args: {db_password: \"{{ seed }}\"}\n" + line("seed")},
+		"set_fact no_log list":  {"tasks/main.yml": "- name: s\n  set_fact: {l: [ZZS1]}\n- name: r\n  no_log: true\n  command: \"x {{ item }}\"\n  loop: \"{{ l }}\"\n"},
+		"set_fact no_log":       {"tasks/main.yml": "- name: s\n  set_fact: {code: ZZS1}\n" + reg("{{ code }}") + line("code")},
+		"balanced braces":       {"defaults/main.yml": "seed: ZZS1\ndb_password: \"{{ '}}' ~ seed ~ '{{' }}\"\n", "tasks/main.yml": line("seed")},
+		"no_log balanced":       {"defaults/main.yml": "seed: ZZS1\n", "tasks/main.yml": reg("{{ '}}' ~ seed ~ '{{' }}") + line("seed")},
+		"debug fqcn free form":  {"defaults/main.yml": "code: ZZS1\n", "tasks/main.yml": "- name: d\n  no_log: true\n  ansible.builtin.debug: var=code\n" + line("code")},
+		"meta main.yaml":        {"defaults/main.yml": "seed: ZZS1\n", "meta/main.yaml": "dependencies:\n  - {role: web, db_password: \"{{ seed }}\"}\n", "tasks/main.yml": line("seed")},
+		"vars subdir":           {"vars/sub/x.yml": "seed: ZZS1\ndb_password: \"{{ seed }}\"\n", "tasks/main.yml": "- include_vars: sub/x.yml\n" + line("seed")},
+		"vars json":             {"vars/x.json": "{\"seed\": \"ZZS1\", \"db_password\": \"{{ seed }}\"}\n", "tasks/main.yml": "- include_vars: x.json\n" + line("seed")},
+		"include_vars outside":  {"defaults/main.yml": "seed: ZZS1\n", "files/b.yml": "db_password: \"{{ seed }}\"\n", "tasks/main.yml": "- include_vars: ../files/b.yml\n" + line("seed")},
+		"vars vaulted":          {"defaults/main.yml": "seed: ZZS1\n", "vars/b.yml": "$ANSIBLE_VAULT;1.1;AES256\n6162\n", "tasks/main.yml": "- include_vars: b.yml\n" + line("seed")},
+		"vars broken":           {"defaults/main.yml": "seed: ZZS1\n", "vars/b.yml": "db_password: \"{{ seed }}\"\nx: [unclosed\n", "tasks/main.yml": "- include_vars: b.yml\n" + line("seed")},
 		"include_role own": {"defaults/main.yml": "code: ZZS1\n", "tasks/inner.yml": line("code"),
 			"tasks/main.yml": "- no_log: true\n  include_role: {name: role, tasks_from: inner}\n"},
 	} {
@@ -66,7 +119,20 @@ func TestSecretPaths(t *testing.T) {
 	}
 	web := map[string]string{"roles/web/defaults/main.yml": "seed: a\n",
 		"roles/web/tasks/main.yml": "- name: register\n  no_log: true\n  command: \"register {{ code }}\"\n"}
-	for name, tc := range map[string]struct{ site, inv string }{
+	for name, tc := range map[string]struct {
+		site, inv string
+		files     map[string]string
+	}{
+		"play template": {site: "- hosts: all\n  vars: {base: ZZS1}\n  tasks:\n    - name: t\n      no_log: true\n      template: {src: t.j2, dest: /etc/x}\n" +
+			"    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ base }}\"}\n", files: map[string]string{"templates/t.j2": "{{ base }}\n"}},
+		"play include named tasks": {site: "- hosts: all\n  vars: {seed: ZZS1}\n  tasks:\n    - include_tasks: tasks\n      no_log: true\n  roles: [web]\n",
+			files: map[string]string{"tasks": "- name: c\n  command: \"x {{ seed }}\"\n"}},
+		"vars_files vaulted": {site: "- hosts: all\n  vars: {base: ZZS1}\n  vars_files:\n    - [vault.yml, nope.yml]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ base }}\"}\n",
+			files: map[string]string{"vault.yml": "$ANSIBLE_VAULT;1.1;AES256\n6162\n"}},
+		"two unknown parameters":  {site: "- hosts: all\n  roles:\n    - {role: web, c1: ZZS1, c2: ZZS2}\n"},
+		"unknown in vars":         {site: "- hosts: all\n  roles:\n    - role: web\n      c1: ZZS1\n      vars: {c2: ZZS2}\n"},
+		"include_role unknown":    {site: "- hosts: all\n  tasks:\n    - include_role: {name: web}\n      vars: {c1: ZZS1, c2: ZZS2}\n"},
+		"known list with unknown": {site: "- hosts: all\n  roles:\n    - {role: web, seed: [ZZS1], c1: q}\n"},
 		"play no_log": {site: "- hosts: all\n  vars: {code: ZZS1}\n  tasks:\n    - name: r\n      no_log: true\n      command: \"register {{ code }}\"\n" +
 			"    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ code }}\"}\n"},
 		"play dynamic include": {site: "- hosts: all\n  vars: {code: ZZS1, x: a}\n  tasks:\n    - include_tasks: \"{{ x }}.yml\"\n      no_log: true\n" +
@@ -89,6 +155,9 @@ func TestSecretPaths(t *testing.T) {
 				"roles/outer2/defaults/main.yml": "seed: ZZS1\n", "roles/outer2/meta/main.yml": "dependencies:\n  - {role: web, db_password: \"{{ seed }}\"}\n",
 				"roles/outer2/tasks/main.yml": line("seed")}
 			for k, v := range web {
+				files[k] = v
+			}
+			for k, v := range tc.files {
 				files[k] = v
 			}
 			dir := writeRole(t, files)

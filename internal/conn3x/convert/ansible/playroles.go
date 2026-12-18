@@ -674,9 +674,15 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 			vals[k] = v
 		}
 	}
+	// An echo of the call gives only plain values the role has a plain
+	// variable for: it could read any other where no_log hides it.
+	echo := leftOut(call.node, func(k string, v *yaml.Node) bool {
+		_, _, why := plainValue(v)
+		return keywords[k] || k == "role" || strings.HasSuffix(k, "_role") || strings.HasSuffix(k, "_from") || r.vars[k] && why == "" && !slices.Contains(r.withheld, k) && !r.sensitive[k] && !c.playSecrets[k] && !secretNode(k, v)
+	})
 	for k, v := range call.vars {
 		if !r.vars[k] {
-			c.issue(b, what, leftOut(call.node, k), fmt.Sprintf("passes %s, which %s has no variable for, because the role fixes it in vars/ or its default isn't a plain value; set it in the circuit by hand", k, r.dir))
+			c.issue(b, what, echo, fmt.Sprintf("passes %s, which %s has no variable for, because the role fixes it in vars/ or its default isn't a plain value; set it in the circuit by hand", k, r.dir))
 			continue
 		}
 		vals[k] = v
@@ -695,11 +701,8 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 		secretish := slices.Contains(r.withheld, k) || r.sensitive[k] || c.playSecrets[k] || secretNode(k, vals[k])
 		switch {
 		case why != "":
-			n := vals[k]
-			if secretish {
-				// Not echoed: a literal in it can be the secret.
-				n = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: n.Line}
-			}
+			// Not echoed: it isn't a plain value, which echo keeps.
+			n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: vals[k].Line}
 			c.issue(b, what, n, fmt.Sprintf("sets %s to %s, which the converter can't carry over yet", k, why))
 		case secretish && v != "":
 			// A secret: the module gets it from a root variable instead.
@@ -1056,17 +1059,17 @@ func (c *converter) early(file string, n *yaml.Node, call *roleCall) *roleCall {
 	return call
 }
 
-// leftOut is n with each value of the key k under it left out: a role can
-// read it where no_log hides it, with no variable to say so.
-func leftOut(n *yaml.Node, k string) *yaml.Node {
+// leftOut is n with each value under it that keep refuses, by its key,
+// left out.
+func leftOut(n *yaml.Node, keep func(string, *yaml.Node) bool) *yaml.Node {
 	if n == nil || n.Kind != yaml.MappingNode && n.Kind != yaml.SequenceNode {
 		return n
 	}
 	c := *n
 	c.Content = slices.Clone(n.Content)
 	for i, e := range n.Content {
-		c.Content[i] = leftOut(e, k)
-		if n.Kind == yaml.MappingNode && i%2 == 1 && n.Content[i-1].Value == k {
+		c.Content[i] = leftOut(e, keep)
+		if n.Kind == yaml.MappingNode && i%2 == 1 && !keep(n.Content[i-1].Value, e) {
 			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut}
 		}
 	}

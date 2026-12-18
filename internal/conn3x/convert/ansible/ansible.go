@@ -423,10 +423,13 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	srcs := append([]*yaml.Node{p["vars"]}, c.playFiles...)
 	all := append([]*yaml.Node{inv}, srcs...)
+	unread := false
 	for _, e := range seq(p["vars_files"]) {
-		for _, alt := range seq(e) {
-			if nodes, why := c.varsFiles(&yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{alt}}); why == "" {
+		for _, f := range append(seq(e), e) {
+			if nodes, why := c.varsFiles(&yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{f}}); why == "" {
 				all = append(all, nodes...)
+			} else if _, err := os.Lstat(c.path(f.Value)); err == nil || strings.Contains(f.Value, "{{") {
+				unread = true // one it can't read could tie anything
 			}
 		}
 	}
@@ -445,13 +448,16 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			}
 		}
 	}
+	if unread {
+		markTied("*", ties, c.playSecrets)
+	}
 	// So is one a no_log task reads, or any, for an include it can't read.
 	var tasks []taskFile
 	for _, k := range []string{"pre_tasks", "tasks", "post_tasks", "handlers"} {
-		tasks = append(tasks, taskFile{k, p[k]})
+		tasks = append(tasks, taskFile{"\x00" + k, p[k]}) // no include names one
 	}
 	noLogReads(tasks, c.playNoLog, func(n string) {
-		if _, known := ties[n]; known {
+		if _, known := ties[n]; known { // "*" too, for a template
 			markTied(n, ties, c.playSecrets)
 		} else if n == "" && !c.playSecrets[n] {
 			c.playSecrets[n] = true
@@ -459,7 +465,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 				markTied(x, ties, c.playSecrets)
 			}
 		}
-	}, func(string) {}, func(string) string { return "" })
+	}, func(string) {}, func(string) (string, bool) { return "", false })
 	// The inventory's variables, group_vars and host_vars included, come
 	// below the play's own, as in Ansible. Only one every host in the play
 	// shares can become a value in a step; one that differs by host stays
@@ -2551,6 +2557,10 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	if hasAnchors(node) {
 		convert.Comment(body, "  Its contents are left out of this file because it uses YAML anchors or aliases, which could carry a secret past the redaction; see the playbook.")
 		return
+	}
+	if c.role != nil {
+		// Nor a value the role holds a secret in, as a set_fact's can be.
+		node = leftOut(node, func(k string, _ *yaml.Node) bool { return !c.role.secretVia[k] })
 	}
 	out, _ := yaml.Marshal([]*yaml.Node{redactedTask(node)})
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
