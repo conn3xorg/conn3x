@@ -1,0 +1,23 @@
+circuit "boot" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+{{if .RPM}}
+  step "grubby" {
+    package {
+      name = "grubby"
+    }
+  }
+{{end}}
+  step "cgroups" {
+    kernel_args {
+      args   = { "systemd.unified_cgroup_hierarchy" = "1", "quiet" = "", "console" = "ttyS0,115200n8" }
+      remove = ["rhgb"]
+    }
+  }
+}
