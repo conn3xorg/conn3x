@@ -151,10 +151,12 @@ func Reach(ctx context.Context, ssh map[string]cty.Value) error {
 	if _, err := sshConfig(conn); err != nil {
 		return nil
 	}
-	// Nor is a sudo password file this machine can't read.
-	if file := stringOr(conn.GetAttr("become_password_file"), ""); file != "" {
-		if _, err := os.Stat(expandHome(file)); err != nil {
-			return nil
+	// Nor is a sudo or login password file this machine can't read.
+	for _, attr := range []string{"become_password_file", "password_file"} {
+		if file := stringOr(conn.GetAttr(attr), ""); file != "" {
+			if _, err := os.Stat(expandHome(file)); err != nil {
+				return nil
+			}
 		}
 	}
 	_, err = pooled(ctx, conn, 0)

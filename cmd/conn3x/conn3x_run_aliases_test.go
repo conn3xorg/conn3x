@@ -4,6 +4,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
@@ -68,6 +69,33 @@ func TestRunBecomePasswordFile(t *testing.T) {
 		if _, ok := o.sshFor("web1", vars)["become_password_file"]; ok {
 			t.Errorf("%v: become_password_file set off the SSH path", vars)
 		}
+	}
+}
+
+// -password-file gives the login password where the inventory doesn't. An
+// inventory's own password, by any of the ssh plugin's names, wins, and
+// never reaches the ssh block: runBatch holds it in memory instead.
+func TestRunPasswordFile(t *testing.T) {
+	o := runOptions{passwordFile: "/run/secrets/login"}
+	if got := o.sshFor("web1", nil)["password_file"]; !got.RawEquals(cty.StringVal("/run/secrets/login")) {
+		t.Errorf("-password-file: %#v", got)
+	}
+	if got := (runOptions{}).sshFor("web1", map[string]string{"conn3x_ssh_password_file": "/c"})["password_file"]; !got.RawEquals(cty.StringVal("/c")) {
+		t.Errorf("a circuit's password_file: %#v", got)
+	}
+	for _, name := range []string{"ansible_password", "ansible_ssh_pass", "ansible_ssh_password"} {
+		vars := map[string]string{name: "Inline-Secret"}
+		if got := inventoryPassword(vars); got != "Inline-Secret" {
+			t.Errorf("%s: inventoryPassword = %q", name, got)
+		}
+		for k, v := range o.sshFor("web1", vars) {
+			if k == "password_file" || strings.Contains(v.GoString(), "Inline-Secret") {
+				t.Errorf("%s: the ssh block has %s = %#v", name, k, v)
+			}
+		}
+	}
+	if got := runFlagHint("k"); !strings.Contains(got, "-password-file") {
+		t.Errorf("-k hint: %q", got)
 	}
 }
 

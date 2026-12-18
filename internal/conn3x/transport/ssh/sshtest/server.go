@@ -220,6 +220,13 @@ func New(t testing.TB) *Server {
 // StartWith starts a server on addr with the given keys.
 func StartWith(t testing.TB, addr string, keys Keys) *Server {
 	t.Helper()
+	return StartAuth(t, addr, keys, nil)
+}
+
+// StartAuth is StartWith, with auth changing how the server lets clients
+// in, such as a password or keyboard-interactive callback, or no key.
+func StartAuth(t testing.TB, addr string, keys Keys, auth func(*gossh.ServerConfig)) *Server {
+	t.Helper()
 	cfg := &gossh.ServerConfig{
 		PublicKeyCallback: func(_ gossh.ConnMetadata, key gossh.PublicKey) (*gossh.Permissions, error) {
 			if string(key.Marshal()) == string(keys.client.Marshal()) {
@@ -229,6 +236,9 @@ func StartWith(t testing.TB, addr string, keys Keys) *Server {
 		},
 	}
 	cfg.AddHostKey(keys.Host)
+	if auth != nil {
+		auth(cfg)
+	}
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {

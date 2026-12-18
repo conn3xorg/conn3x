@@ -38,7 +38,7 @@ import (
 
 type runOptions struct {
 	inventory, circuits, module, task, plan, args, user, connection, keyFile, knownHosts, batchSize string
-	becomePasswordFile, becomeUser, maxFailures                                                     string
+	becomePasswordFile, becomeUser, maxFailures, passwordFile                                       string
 	port, forks, timeout, taskTimeout                                                               int
 	become, check, json, listHosts                                                                  bool
 	pattern                                                                                         string
@@ -120,6 +120,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.IntVar(&o.timeout, "timeout", 0, "Seconds to keep trying a host that isn't answering, where the inventory doesn't set ansible_ssh_timeout. Defaults to 10, or with -circuits to the circuit's own timeout.")
 	c.CommandLine.StringVar(&o.keyFile, "private-key-file", "", "Private key to log in with, where the inventory doesn't set one. Defaults to the SSH agent.")
 	c.CommandLine.StringVar(&o.knownHosts, "known-hosts-file", "", "known_hosts file to check hosts against. Defaults to ~/.ssh/known_hosts.")
+	c.CommandLine.StringVar(&o.passwordFile, "password-file", "", "File holding the login password, where the inventory doesn't set ansible_password. Keys are tried first; it is read only if a host still asks for a password.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo, or doas where the inventory's ansible_become_method says so.")
 	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command, or -m command, pip or gem, as this user, where the inventory doesn't set ansible_become_user. A user in -a beats it. Implies -become. Not with other modules, -task or -plan.")
 	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
@@ -148,17 +149,19 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 // cli/arguments/option_helpers.py) that conn3x run has a flag for, keyed
 // without their dashes, as the flag package reports them.
 var ansibleRunFlags = map[string]string{
-	"b":                "-become",
-	"C":                "-check",
-	"f":                "-forks",
-	"u":                "-user",
-	"c":                "-connection",
-	"connection":       "-connection",
-	"T":                "-timeout",
-	"private-key":      "-private-key-file",
-	"key-file":         "-private-key-file",
-	"become-pass-file": "-become-password-file",
-	"vault-pass-file":  "-vault-password-file",
+	"b":                        "-become",
+	"C":                        "-check",
+	"f":                        "-forks",
+	"u":                        "-user",
+	"c":                        "-connection",
+	"connection":               "-connection",
+	"T":                        "-timeout",
+	"private-key":              "-private-key-file",
+	"key-file":                 "-private-key-file",
+	"become-pass-file":         "-become-password-file",
+	"conn-pass-file":           "-password-file",
+	"connection-password-file": "-password-file",
+	"vault-pass-file":          "-vault-password-file",
 }
 
 // runFlagHint says which conn3x run flag does the job of an ansible flag
@@ -171,6 +174,8 @@ func runFlagHint(name string) string {
 	switch name {
 	case "J", "ask-vault-pass", "ask-vault-password":
 		return fmt.Sprintf("conn3x run has no %s%s: it reads the vault password from a file, with -vault-password-file.", dashes, name)
+	case "k", "ask-pass":
+		return fmt.Sprintf("conn3x run has no %s%s: it reads the login password from a file, with -password-file, or from the inventory's ansible_password.", dashes, name)
 	case "K", "ask-become-pass":
 		return fmt.Sprintf("conn3x run has no %s%s: it reads sudo's password from a file, with -become-password-file.", dashes, name)
 	case "l", "limit":
@@ -547,6 +552,12 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			// The inventory's login password stays in memory, in the
+			// context the host's dials get, and never reaches its ssh block.
+			ctx := ctx
+			if pw := inventoryPassword(h.vars); pw != "" {
+				ctx = ssh.WithPassword(ctx, []byte(pw))
+			}
 			// A host that can't be connected to or logged in to is
 			// unreachable, as Ansible says, rather than failed (#1639).
 			if err := provider.Reach(ctx, h.ssh); err != nil {
@@ -556,7 +567,6 @@ func (o runOptions) runBatch(ctx context.Context, hosts []*runHost, task *runTas
 			// -task-timeout limits the work on the host, not the connecting,
 			// which -timeout covers. A host that runs out fails, keeping
 			// whatever output came back (#1750).
-			ctx := ctx
 			if o.taskTimeout > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, time.Duration(o.taskTimeout)*time.Second)
@@ -919,6 +929,10 @@ func (o runOptions) sshFor(host string, vars map[string]string) map[string]cty.V
 	} else if v := vars["conn3x_ssh_known_hosts_file"]; v != "" {
 		ssh["known_hosts_file"] = cty.StringVal(v)
 	}
+	// A login password file, unless the inventory sets the password itself.
+	if inventoryPassword(vars) == "" {
+		str("password_file", o.passwordFile, "conn3x_ssh_password_file")
+	}
 	// What -circuits carries over from a circuit's ssh block.
 	for _, key := range []string{"host_key", "timeout", "become_password_file"} {
 		if v := vars["conn3x_ssh_"+key]; v != "" {
@@ -986,6 +1000,13 @@ func lastVar(vars map[string]string, names ...string) string {
 		}
 	}
 	return v
+}
+
+// inventoryPassword is the login password an inventory sets, by any of
+// the names Ansible's ssh connection plugin reads, decrypted when it was
+// vault-encrypted and run has the vault password.
+func inventoryPassword(vars map[string]string) string {
+	return lastVar(vars, "ansible_password", "ansible_ssh_pass", "ansible_ssh_password")
 }
 
 // becomeOf reports whether a host's commands run as root: -circuits'

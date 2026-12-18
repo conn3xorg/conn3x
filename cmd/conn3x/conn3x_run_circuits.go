@@ -32,6 +32,7 @@ var circuitSSHVars = map[string]string{
 	"become":               "conn3x_ssh_become",
 	"timeout":              "conn3x_ssh_timeout",
 	"become_password_file": "conn3x_ssh_become_password_file",
+	"password_file":        "conn3x_ssh_password_file",
 	"become_method":        "ansible_become_method",
 }
 
@@ -173,7 +174,7 @@ func addCircuit(inv *ansible.Inventory, b *hcl.Block, dir string) error {
 		}
 		// A relative path in a circuit is relative to its configuration, as
 		// when OpenTofu runs there, not to wherever conn3x run is started.
-		for _, k := range []string{"ansible_ssh_private_key_file", "conn3x_ssh_known_hosts_file", "conn3x_ssh_become_password_file"} {
+		for _, k := range []string{"ansible_ssh_private_key_file", "conn3x_ssh_known_hosts_file", "conn3x_ssh_become_password_file", "conn3x_ssh_password_file"} {
 			if p := vars[k]; p != "" && !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") {
 				vars[k] = filepath.Join(dir, p)
 			}

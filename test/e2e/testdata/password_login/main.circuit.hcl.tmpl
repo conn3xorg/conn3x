@@ -1,0 +1,21 @@
+circuit "box" {
+  hosts = { box = "127.0.0.1" }
+
+  # deploy has no authorized key: the key is refused, then the password
+  # from password_file logs in.
+  ssh {
+    port             = {{.Port}}
+    user             = "deploy"
+    become           = true
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+    password_file    = "{{.PasswordFile}}"
+  }
+
+  step "marker" {
+    file {
+      path    = "/etc/conn3x-password-login"
+      content = "in by password\n"
+    }
+  }
+}

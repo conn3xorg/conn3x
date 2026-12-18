@@ -108,6 +108,11 @@ func connectionBlock() *configschema.NestedBlock {
 					Optional:    true,
 					Description: "File holding the sudo password, when sudo needs one. The password itself never goes into configuration or state.",
 				},
+				"password_file": {
+					Type:        cty.String,
+					Optional:    true,
+					Description: "File holding the login password, for a host or device that takes no key. Keys are tried first; the file is read only if the host still asks for a password, which is then sent once per connection, by the password method or as the answer to one keyboard-interactive password prompt, and never to a jump host, which logs in with a key. A wrong password isn't sent again in the same run. The password itself never goes into configuration or state.",
+				},
 				"retry_attempts": {
 					Type:        cty.Number,
 					Optional:    true,
@@ -487,7 +492,7 @@ func dialPooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*ho
 		method = "" // the default, so both share one connection
 	}
 	useAgent, require := wantAgent(conn)
-	key := poolKey(cfg, useSudo, method, password, useAgent, require)
+	key := poolKey(cfg, useSudo, method, password, useAgent, require) + "\x00" + stringOr(optional(conn, "password_file"), "")
 
 	pool.Lock()
 	entry, ok := pool.conns[key]
@@ -718,7 +723,24 @@ func sshConfig(conn cty.Value) (ssh.Config, error) {
 		cfg.PrivateKey = key
 	}
 	cfg.Keys = currentProviderKeys()
+	if file := expandHome(stringOr(optional(conn, "password_file"), "")); file != "" {
+		cfg.Password = func() ([]byte, error) { return readPasswordFile(file) }
+	}
 	return cfg, nil
+}
+
+// readPasswordFile reads a login password, as become_password_file is
+// read: one trailing line ending comes off. An error never holds it.
+func readPasswordFile(file string) ([]byte, error) {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("reading password_file or -password-file: %w", err)
+	}
+	pw := bytes.TrimRight(raw, "\r\n")
+	if len(pw) == 0 {
+		return nil, fmt.Errorf("password_file %s is empty", file)
+	}
+	return pw, nil
 }
 
 // proxyJumps resolves a ProxyJump value the way OpenSSH does: each hop's

@@ -59,6 +59,11 @@ type Config struct {
 	// stdin and stdout instead of a TCP socket, as OpenSSH's ProxyCommand,
 	// with %h, %p and %r expanded. It can't be combined with Jumps.
 	ProxyCommand []string
+	// Password, when set, returns the target's login password, which is
+	// read only when the server still asks for one after the keys, and
+	// sent at most once. Jump hosts never get it. Dial clears what it
+	// returns as soon as it has the copy x/crypto sends.
+	Password func() ([]byte, error)
 }
 
 // Jump is a host to connect through on the way to the target.
@@ -333,8 +338,15 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	if len(cfg.ProxyCommand) > 0 && len(cfg.Jumps) > 0 {
 		return nil, errors.New("proxy_command and jump hosts can't be combined: each is a way to reach the host; use one")
 	}
+	if pw, ok := ctx.Value(passwordKey{}).([]byte); ok && cfg.Password == nil {
+		cfg.Password = func() ([]byte, error) { return slices.Clone(pw), nil }
+	}
 	login := &loginRecord{}
 	auth, agentConn, err := authMethod(cfg, login)
+	var noAgent agentError
+	if errors.As(err, &noAgent) && cfg.Password != nil {
+		auth, err = nil, nil // the password alone can log in to the target
+	}
 	if err != nil {
 		return nil, fmt.Errorf("ssh %s: %w", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)), err)
 	}
@@ -381,6 +393,20 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 				return nil, fmt.Errorf("ssh %s: %w", addr, err)
 			}
 		}
+		var methods []gossh.AuthMethod
+		if hopAuth != nil {
+			methods = append(methods, hopAuth)
+		} else if i < len(cfg.Jumps) {
+			closeAll() // a jump host logs in with a key only
+			return nil, fmt.Errorf("ssh %s: %w", addr, noAgent)
+		}
+		// Only the target, the last hop, has a password: keys go first,
+		// and x/crypto checks the host key before any method is tried.
+		var pw *passwordLogin
+		if hop.Password != nil {
+			pw = &passwordLogin{addr: addr, user: hop.User, get: hop.Password}
+			methods = append(methods, pw.methods()...)
+		}
 		release := func() {}
 		if i < len(cfg.Jumps) {
 			if release, err = startupSlot(ctx, addr); err != nil {
@@ -411,7 +437,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		_ = raw.SetDeadline(deadline)
 		clientCfg := &gossh.ClientConfig{
 			User:              hop.User,
-			Auth:              []gossh.AuthMethod{hopAuth},
+			Auth:              methods,
 			HostKeyCallback:   hostKeyCallback,
 			HostKeyAlgorithms: algorithms,
 			Timeout:           cfg.Timeout,
@@ -425,6 +451,9 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		}
 		conn, chans, reqs, err := gossh.NewClientConn(raw, addr, clientCfg)
 		release()
+		if err != nil && pw != nil {
+			err = pw.failed(err)
+		}
 		if err != nil {
 			raw.Close()
 			if proxy != nil && proxy.Stderr() != "" {

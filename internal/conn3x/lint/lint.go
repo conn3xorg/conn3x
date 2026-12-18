@@ -263,7 +263,7 @@ func installedModules(dir string) []string {
 // connectionSettings are what, in an ssh block, says where to connect and
 // as whom. A module you call that sets one itself, instead of taking it
 // from you, connects with it when you plan.
-var connectionSettings = []string{"host", "host_key", "private_key_file", "become_password_file", "known_hosts_file", "ssh_config_file", "jump_hosts"}
+var connectionSettings = []string{"host", "host_key", "private_key_file", "become_password_file", "password_file", "known_hosts_file", "ssh_config_file", "jump_hosts"}
 
 // moduleConnections checks the .hcl and .tf files directly in a called
 // module's directory for connection settings it gives itself: one in an ssh

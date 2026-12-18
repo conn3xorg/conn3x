@@ -817,7 +817,7 @@ var hostOverrides = []string{"user", "port", "private_key_file", "host_key", "ju
 // sshOnly are the ssh settings a host object can't set. Naming one in a host
 // object is an error, because it would otherwise do nothing; any other field
 // is the user's own data, read with each.value.
-var sshOnly = []string{"host", "controller", "ssh_config_file", "proxy_command", "known_hosts_file", "become", "become_method", "become_password_file", "agent", "timeout", "confirm_after", "container_engine", "kube_namespace", "kube_context", "retry_attempts", "retry_delay"}
+var sshOnly = []string{"host", "controller", "ssh_config_file", "proxy_command", "known_hosts_file", "become", "become_method", "become_password_file", "password_file", "agent", "timeout", "confirm_after", "container_engine", "kube_namespace", "kube_context", "retry_attempts", "retry_delay"}
 
 // Conn3xSSHSettings lists every ssh setting circuits know about, so the
 // provider can check it against its schema.

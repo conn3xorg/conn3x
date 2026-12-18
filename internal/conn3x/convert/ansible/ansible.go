@@ -314,6 +314,13 @@ func (c *converter) login(circuit, ssh *hclwrite.Body, play string, node *yaml.N
 			c.playIssue(circuit, play, node, fmt.Sprintf("has hosts with different %s (%s); a circuit logs in to all its hosts the same way, so split them into one circuit each", key, strings.Join(vals, ", ")))
 		}
 	}
+	// A login password is a secret: it is never copied, only pointed at.
+	for _, key := range []string{"ansible_password", "ansible_ssh_pass", "ansible_ssh_password"} {
+		if len(g.Values(key)) > 0 {
+			c.playIssue(circuit, play, node, "logs in with the inventory's "+key+", which the converter never copies into a circuit; put the password in a file only you can read, and set password_file in the ssh block to it")
+			break
+		}
+	}
 	if user, ok := g.Common("ansible_user"); ok {
 		ssh.SetAttributeValue("user", cty.StringVal(user))
 	} else {

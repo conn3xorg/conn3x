@@ -155,6 +155,29 @@ func TestConvertWithInventory(t *testing.T) {
 	}
 }
 
+// An inventory login password, by any of the ssh plugin's names, is never
+// copied: the play is marked for review, pointing at password_file.
+func TestConvertInventoryPassword(t *testing.T) {
+	for _, name := range []string{"ansible_password", "ansible_ssh_pass", "ansible_ssh_password"} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "hosts"), "[web]\nweb1 ansible_host=192.0.2.1 "+name+"=Canary-Login-Pw\n")
+		inv, err := ReadInventory(filepath.Join(dir, "hosts"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "play.yml")
+		writeFile(t, path, "- hosts: web\n  tasks:\n    - package: {name: nginx}\n")
+		res, err := ConvertWith(path, Options{Inventory: inv})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := string(res.HCL)
+		if strings.Contains(out, "Canary-Login-Pw") || !strings.Contains(out, "logs in with the inventory's "+name) || !strings.Contains(out, "password_file") || len(res.Review) != 1 {
+			t.Errorf("%s: review %+v\n%s", name, res.Review, out)
+		}
+	}
+}
+
 // group_vars/ and host_vars/ beside the inventory outrank the inventory
 // file's own variables, as in Ansible: group_vars/all over every group in
 // the file, a deeper group over a shallower one, and host_vars over all.
