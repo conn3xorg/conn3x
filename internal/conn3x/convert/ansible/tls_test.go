@@ -121,16 +121,16 @@ func TestConvertSSHCert(t *testing.T) {
 	for task, reason := range map[string]string{
 		"community.crypto.openssh_cert: {type: host, public_key: /k.pub, path: /c}": "sets no signing_key",
 		"community.crypto.openssh_cert: {type: host, signing_key: /ca, path: /c}":   "sets no public_key",
+		// Ansible requires both with state: present.
+		"community.crypto.openssh_cert: {type: host, signing_key: /ca, public_key: /k.pub, path: /c, valid_to: forever}":                         "sets no valid_from, which Ansible's openssh_cert requires",
+		"community.crypto.openssh_cert: {type: host, signing_key: /ca, public_key: /k.pub, path: /c, valid_from: always}":                        "sets no valid_to, which Ansible's openssh_cert requires",
+		"community.crypto.openssh_cert: {type: host, signing_key: ca, public_key: /k.pub, path: /c, valid_from: always, valid_to: forever}":      `signing_key_path "ca" must be a clean absolute path`,
+		"community.crypto.openssh_cert: {type: host, signing_key: /ca, public_key: /k.pub, path: /k.pub, valid_from: always, valid_to: forever}": "must be different files",
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
 		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, reason) {
 			t.Errorf("%s: converted %d, review %+v, want %q", task, res.Converted, res.Review, reason)
 		}
-	}
-	// Ansible requires valid_from and valid_to, but a task without them
-	// converts to the step's defaults rather than an odd reason.
-	if res := convertString(t, "- hosts: all\n  tasks:\n    - "+base+"type: host}\n"); res.Converted != 1 || len(res.Review) != 0 {
-		t.Errorf("without valid_from and valid_to: %+v", res.Review)
 	}
 	for extra, reason := range map[string]string{
 		host + "state: absent":                              `state "absent"`,
@@ -147,7 +147,7 @@ func TestConvertSSHCert(t *testing.T) {
 		"type: host, valid_from: yesterday, valid_to: +52w": "valid_from yesterday",
 		"type: host, valid_from: always, valid_to: -1d":     "valid_to -1d",
 		"type: user, valid_from: always, valid_to: +4w, valid_at: +2w, options: [bogus]": `option "bogus"`,
-		"type: host, valid_to: +4w, valid_at: +4w":                                       "renew_before 4w must be less than valid_to +4w",
+		"type: host, valid_from: always, valid_to: +4w, valid_at: +4w":                   "renew_before 4w must be less than valid_to +4w",
 	} {
 		task := base + extra + "}"
 		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")

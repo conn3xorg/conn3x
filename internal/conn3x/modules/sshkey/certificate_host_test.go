@@ -68,6 +68,14 @@ func TestCertificateOnHost(t *testing.T) {
 		t.Errorf("CA key read back as %v", s.CA)
 	}
 
+	// A certificate over 16 KB, from a long force-command, reads back whole.
+	long := user
+	long.Path = filepath.Join(dir, "out", "long-cert.pub")
+	long.Options = []string{"force-command=echo " + strings.Repeat("x", 20000)}
+	if s, err := ApplyCertificate(ctx, r, long, now); err != nil || len(s.Line) < 20000 {
+		t.Errorf("a 20 KB certificate: %d bytes, %v", len(s.Line), err)
+	}
+
 	// A CA key reached through a link is judged by the key's own mode.
 	link := filepath.Join(dir, "ca-link")
 	if err := os.Symlink(ca, link); err != nil {

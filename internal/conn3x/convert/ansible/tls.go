@@ -237,7 +237,7 @@ func sshCertTime(v, word string) (string, bool) {
 	if m := ansibleDate.FindStringSubmatch(v); m != nil {
 		return strings.Join(m[1:], ""), true
 	}
-	return v, v == "" || v == word || ansibleTimespec.MatchString(v)
+	return v, v == word || ansibleTimespec.MatchString(v)
 }
 
 // sshCertModule converts community.crypto.openssh_cert. Both sign on the
@@ -272,6 +272,11 @@ func sshCertModule(in *input) ([]step, string) {
 		}
 	}
 	attrs := []attr{s("type", typ), s("signing_key_path", signing), s("public_key_path", public), s("path", path)}
+	for _, arg := range []string{"valid_from", "valid_to"} {
+		if in.str(arg) == "" {
+			return nil, "sets no " + arg + ", which Ansible's openssh_cert requires with state: present; set valid_from and valid_to"
+		}
+	}
 	from, ok := sshCertTime(in.str("valid_from"), "always")
 	if !ok {
 		return nil, "sets valid_from " + from + ", which isn't always, a timespec such as -5m, or a date such as 2026-01-01"
@@ -308,10 +313,18 @@ func sshCertModule(in *input) ([]step, string) {
 		attrs = append(attrs, attr{key: "serial", val: cty.NumberUIntVal(n)})
 	}
 	attrs = in.optional(attrs, "identifier", "identifier")
-	// What the step itself would refuse, such as a renew_before as long as
-	// valid_to or an option it doesn't sign, goes to review here. Paths are
-	// stand-ins: they may hold a variable.
-	probe := sshkey.Certificate{Type: typ, SigningKeyPath: "/ca", PublicKeyPath: "/key.pub", ValidFrom: from, ValidTo: to, Options: options}
+	// What the step itself would refuse, such as a relative signing_key, a
+	// path that is the key, a renew_before as long as valid_to or an option
+	// it doesn't sign, goes to review here. A path holding a variable is
+	// checked as a stand-in.
+	literal := func(v, standIn string) string {
+		if strings.Contains(v, "\x00") {
+			return standIn
+		}
+		return v
+	}
+	probe := sshkey.Certificate{Type: typ, SigningKeyPath: literal(signing, "/ca"), PublicKeyPath: literal(public, "/key.pub"), Path: literal(path, "/key-cert.pub"),
+		ValidFrom: from, ValidTo: to, Options: options}
 	if at := in.str("valid_at"); at != "" {
 		probe.RenewBefore = at[1:]
 	}

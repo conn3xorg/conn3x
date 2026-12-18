@@ -304,6 +304,7 @@ type CertificateState struct {
 	CA                 gossh.PublicKey // nil unless ssh-keygen read an unencrypted key there
 	Key                gossh.PublicKey // the key at PublicKeyPath, nil if there's none
 	Now                time.Time       // the host's clock at the read; zero if it didn't say
+	TooLarge           bool            // the file at Path has a first line of maxLine bytes or more
 }
 
 // CAFingerprint is the CA key's SHA256 fingerprint, as ssh-keygen -l
@@ -366,8 +367,9 @@ func sameKey(a, b gossh.PublicKey) bool {
 // is left, or it has ended.
 func (c Certificate) Matches(s CertificateState, now time.Time) bool {
 	c = c.WithDefaults()
-	if !s.Now.IsZero() {
-		// The host's clock decides when its certificate ends, not this one.
+	// The host's clock decides when its certificate ends, unless it's
+	// clearly wrong: before 2020, or a day or more from this one.
+	if d := s.Now.Sub(now); s.Now.Year() >= 2020 && d < 24*time.Hour && d > -24*time.Hour {
 		now = s.Now
 	}
 	cert := s.Cert
@@ -421,9 +423,10 @@ func (c Certificate) Matches(s CertificateState, now time.Time) bool {
 
 const certSection = "--conn3x-section--"
 
-// maxLine bounds what a read takes from a file: a certificate signed with a
-// 16384-bit RSA CA for a key as big is under 12 KB.
-const maxLine = 16384
+// maxLine bounds what a read takes from a file. A certificate is one line,
+// a few KB unless options such as force-command are long; a line that
+// reaches the cap reads as too large rather than as a broken certificate.
+const maxLine = 1 << 20
 
 // ReadCertificate reports the certificate at c.Path, the public half of
 // the CA key, which ssh-keygen derives without printing anything secret,
@@ -477,6 +480,7 @@ func parseCertificate(p, out string) (CertificateState, error) {
 			return CertificateState{}, fmt.Errorf("reading %s: unexpected stat output %q", p, stat)
 		}
 		s.Exists, s.Mode, s.Owner, s.Group = true, octal(f[0]), f[1], f[2]
+		s.TooLarge = len(line) >= maxLine // head -c cut it
 		// Only a certificate is kept: path may hold anything, and the
 		// line goes to state.
 		if pub, _, _, _, err := gossh.ParseAuthorizedKey([]byte(line)); err == nil {
@@ -589,6 +593,9 @@ if command -v restorecon >/dev/null 2>&1; then restorecon -- "$p" 2>/dev/null ||
 	got, err := ReadCertificate(ctx, r, c)
 	if err != nil {
 		return CertificateState{}, err
+	}
+	if got.TooLarge {
+		return CertificateState{}, fmt.Errorf("the certificate at %s is larger than Conn3x reads, %d bytes; shorten its options, such as force-command", c.Path, maxLine)
 	}
 	if !c.Matches(got, now) {
 		return CertificateState{}, fmt.Errorf("%s doesn't hold the certificate asked for after signing it", c.Path)

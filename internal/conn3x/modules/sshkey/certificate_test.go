@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -506,13 +507,47 @@ func TestCertificateHostClock(t *testing.T) {
 	ca, host := newSigner(t), newSigner(t)
 	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
 	c := Certificate{Type: "host", SigningKeyPath: "/ca", PublicKey: line(host.PublicKey()), Path: "/c", Principals: []string{"web1"}, Identifier: "web1", ValidTo: "+52w", RenewBefore: "4w"}
-	cert := signed(t, ca, host.PublicKey(), func(x *gossh.Certificate) { x.ValidBefore = uint64(now.Add(10 * 7 * 24 * time.Hour).Unix()) })
+	cert := signed(t, ca, host.PublicKey(), func(x *gossh.Certificate) { x.ValidBefore = uint64(now.Add(4*7*24*time.Hour + 10*time.Hour).Unix()) })
 	s, err := parseCertificate("/c", readOutput(cert, line(ca.PublicKey()), ""))
 	if err != nil || !c.Matches(s, now) {
 		t.Fatalf("controller's clock: %v", err)
 	}
-	s.Now = now.Add(7 * 7 * 24 * time.Hour)
+	s.Now = now.Add(20 * time.Hour)
 	if c.Matches(s, now) {
-		t.Error("a host clock 7 weeks ahead didn't renew")
+		t.Error("a host clock 20 hours ahead didn't renew")
+	}
+}
+
+// A host clock that is clearly wrong is ignored for the controller's.
+func TestCertificateHostClockSanity(t *testing.T) {
+	ca, host := newSigner(t), newSigner(t)
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	c := Certificate{Type: "host", SigningKeyPath: "/ca", PublicKey: line(host.PublicKey()), Path: "/c", Principals: []string{"web1"}, Identifier: "web1", ValidTo: "+52w", RenewBefore: "4w"}
+	cert := signed(t, ca, host.PublicKey(), func(x *gossh.Certificate) { x.ValidBefore = uint64(now.Add(10 * 7 * 24 * time.Hour).Unix()) })
+	for _, clock := range []string{"0", "-1", "9223372036854775807", "4102444800", "1500000000", "garbage"} {
+		s, err := parseCertificate("/c", readOutput(cert, line(ca.PublicKey()), "")+clock+"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.Matches(s, now) {
+			t.Errorf("host clock %s was trusted", clock)
+		}
+	}
+	// Within a day, the host's clock is used.
+	s, _ := parseCertificate("/c", readOutput(cert, line(ca.PublicKey()), "")+strconv.FormatInt(now.Add(23*time.Hour).Unix(), 10)+"\n")
+	if !s.Now.Equal(now.Add(23 * time.Hour)) {
+		t.Errorf("host clock read as %v", s.Now)
+	}
+}
+
+// A first line as long as the read cap reads as too large, not as a
+// certificate.
+func TestCertificateTooLarge(t *testing.T) {
+	s, err := parseCertificate("/c", readOutput(strings.Repeat("A", maxLine), "", ""))
+	if err != nil || !s.TooLarge || s.Cert != nil || s.Line != "" {
+		t.Errorf("%v, %v", s.TooLarge, err)
+	}
+	if s, _ := parseCertificate("/c", readOutput(strings.Repeat("A", maxLine-1), "", "")); s.TooLarge {
+		t.Error("a line under the cap read as too large")
 	}
 }
