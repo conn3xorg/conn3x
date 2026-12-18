@@ -102,6 +102,10 @@ func TestSecretPaths(t *testing.T) {
 		"include_vars outside":   {"defaults/main.yml": "seed: ZZS1\n", "files/b.yml": "db_password: \"{{ seed }}\"\n", "tasks/main.yml": "- include_vars: ../files/b.yml\n" + line("seed")},
 		"vars vaulted":           {"defaults/main.yml": "seed: ZZS1\n", "vars/b.yml": "$ANSIBLE_VAULT;1.1;AES256\n6162\n", "tasks/main.yml": "- include_vars: b.yml\n" + line("seed")},
 		"vars broken":            {"defaults/main.yml": "seed: ZZS1\n", "vars/b.yml": "db_password: \"{{ seed }}\"\nx: [unclosed\n", "tasks/main.yml": "- include_vars: b.yml\n" + line("seed")},
+		// From the rescan of #2208.
+		"vars sub main":        {"vars/sub/main.yml": "seed: ZZS1\ndb_password: \"{{ seed }}\"\n", "tasks/main.yml": "- include_vars: sub/main.yml\n" + line("seed")},
+		"vars main.extra":      {"vars/main.extra.yml": "seed: ZZS1\ndb_password: \"{{ seed }}\"\n", "tasks/main.yml": "- include_vars: main.extra.yml\n" + line("seed")},
+		"set_fact free no_log": {"tasks/main.yml": "- name: s\n  set_fact: code=ZZS1 other=1\n  when: x\n" + reg("{{ code }}")},
 		"include_role own": {"defaults/main.yml": "code: ZZS1\n", "tasks/inner.yml": line("code"),
 			"tasks/main.yml": "- no_log: true\n  include_role: {name: role, tasks_from: inner}\n"},
 	} {
@@ -131,7 +135,10 @@ func TestSecretPaths(t *testing.T) {
 			files: map[string]string{"tasks": "- name: c\n  command: \"x {{ seed }}\"\n"}},
 		"vars_files vaulted": {site: "- hosts: all\n  vars: {base: ZZS1}\n  vars_files:\n    - [vault.yml, nope.yml]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ base }}\"}\n",
 			files: map[string]string{"vault.yml": "$ANSIBLE_VAULT;1.1;AES256\n6162\n"}},
-		"block echo":            {site: "- hosts: all\n  tasks:\n    - block:\n        - include_role: {name: web}\n          vars: {code: ZZS1}\n      rescue:\n        - {name: r, file: {path: /tmp/x, state: absent}}\n      when: x\n"},
+		"block echo":           {site: "- hosts: all\n  tasks:\n    - block:\n        - include_role: {name: web}\n          vars: {code: ZZS1}\n      rescue:\n        - {name: r, file: {path: /tmp/x, state: absent}}\n      when: x\n"},
+		"play set_fact no_log": {site: "- hosts: all\n  tasks:\n    - set_fact: {code: ZZS1}\n      when: x is weird\n    - name: r\n      no_log: true\n      command: \"x {{ code }}\"\n"},
+		"play include set_fact": {site: "- hosts: all\n  vars: {base: ZZS1}\n  tasks:\n    - include_tasks: inc.yml\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ base }}\"}\n",
+			files: map[string]string{"inc.yml": "- set_fact: {db_password: \"{{ base }}\"}\n"}},
 		"call when echo":        {site: "- hosts: all\n  roles:\n    - {role: web, code: ZZS1, when: \"foo is weird\"}\n"},
 		"call environment echo": {site: "- hosts: all\n  roles:\n    - {role: web, code: ZZS1, environment: {A: b}}\n"},
 		"include_role echo":     {site: "- hosts: all\n  tasks:\n    - include_role: {name: web}\n      vars: {code: ZZS1}\n      environment: {A: b}\n"},
@@ -185,6 +192,35 @@ func TestSecretPaths(t *testing.T) {
 				t.Fatal(err)
 			}
 			leaks(t, res, "ZZS")
+		})
+	}
+}
+
+// A role under a directory named main.something still ties its vars files
+// (#2200).
+func TestSecretPathsMainDir(t *testing.T) {
+	dir := filepath.Join(writeRole(t, map[string]string{"main.d/role/vars/extra.yml": "seed: ZZS1\ndb_password: \"{{ seed }}\"\n",
+		"main.d/role/tasks/main.yml": "- include_vars: extra.yml\n- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ seed }}\"}\n"}), "main.d", "role")
+	res, err := ConvertRole(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
+}
+
+// A file under vars/ that isn't a vars file doesn't withhold the role's
+// defaults (#2200).
+func TestVarsOtherFiles(t *testing.T) {
+	for _, f := range []string{"README.md", "notes.txt", "t.j2", "blob.bin"} {
+		t.Run(f, func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/" + f: "# not vars\n\x00\xff",
+				"tasks/main.yml": "- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+				t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+			}
 		})
 	}
 }

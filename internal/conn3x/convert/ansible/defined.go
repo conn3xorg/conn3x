@@ -91,7 +91,10 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 				return nil
 			}
 			if dir == "vars" {
-				c.varsNode(p) // tied as vars/main.yml is, at any depth
+				// Tied as vars/main.yml is, at any depth: a vars file only.
+				if rel, _ := filepath.Rel(c.path("."), p); strings.Contains(".yml.yaml.json", filepath.Ext(p)+".") {
+					c.varsNode(filepath.ToSlash(rel))
+				}
 				return nil
 			}
 			src, err := c.readFile(p)
@@ -143,7 +146,7 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 		file := firstNode(args["file"], args["_raw"])
 		if f := scalar(file); !strings.Contains(f, "{{") {
 			for _, d := range []string{"vars", "."} {
-				c.varsNode(c.path(path.Join(d, f)))
+				c.varsNode(path.Join(d, f))
 			}
 		}
 		if name := scalar(args["name"]); name != "" {
@@ -507,14 +510,14 @@ func (r *role) callerUses(expr string) {
 	}
 }
 
-// varsNode adds the vars file at p, if there's one, to the role's tie
-// graph, or notes in varsUnread that it can't be read, as a vaulted one
-// can't: it could tie anything.
-func (c *converter) varsNode(p string) {
-	b, err := c.scan(p)
+// varsNode adds the vars file at rel, under the role, if there's one, to
+// the role's tie graph, or notes in varsUnread that it can't be read, as a
+// vaulted one can't: it could tie anything. vars/main is already in it.
+func (c *converter) varsNode(rel string) {
+	b, err := c.scan(c.path(rel))
 	var doc yaml.Node
-	switch {
-	case errors.Is(err, fs.ErrNotExist) || strings.Contains(p, "/main."):
+	switch rel = path.Clean(rel); {
+	case errors.Is(err, fs.ErrNotExist) || rel == "vars/main" || rel == "vars/main.yml" || rel == "vars/main.yaml" || rel == "vars/main.json":
 	case err != nil || parse(b, &doc) != nil:
 		c.role.varsUnread = true
 	case len(doc.Content) == 0:

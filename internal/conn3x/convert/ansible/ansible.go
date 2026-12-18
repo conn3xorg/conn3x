@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -423,14 +424,24 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	srcs := append([]*yaml.Node{p["vars"]}, c.playFiles...)
 	all := append([]*yaml.Node{inv}, srcs...)
-	// And what the play's tasks set, by set_fact or vars, at any depth.
+	// And what the play's tasks set, by set_fact or vars, at any depth and
+	// in each file they include or import, read once.
 	var sets func(n *yaml.Node)
+	read := map[string]bool{}
 	sets = func(n *yaml.Node) {
 		if n == nil {
 			return
 		}
 		if n.Kind == yaml.MappingNode {
 			all = append(all, setsOf(mapping(n))...)
+			mod, args := taskModule(mapping(n))
+			var doc yaml.Node
+			if f := path.Clean(firstOf(scalar(args["file"]), scalar(args["_raw"]))); (strings.HasSuffix(mod, "_tasks") || mod == "include") && filepath.IsLocal(f) && !read[f] {
+				read[f] = true
+				if b, err := c.scan(c.path(f)); err == nil && parse(b, &doc) == nil {
+					sets(&doc)
+				}
+			}
 		}
 		for _, e := range n.Content {
 			sets(e)
@@ -2578,10 +2589,17 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 		convert.Comment(body, "  Its contents are left out of this file because it uses YAML anchors or aliases, which could carry a secret past the redaction; see the playbook.")
 		return
 	}
-	if c.role != nil {
-		// Nor a value the role holds a secret in, as a set_fact's can be.
-		node = leftOut(node, func(k string, _ *yaml.Node) bool { return !c.role.secretVia[k] })
+	// Nor a value the role or the play holds a secret in, as a set_fact's
+	// can be; a free-form set_fact's text holds them all.
+	keep := func(k string, _ *yaml.Node) bool { return !c.playSecrets[k] && (c.role == nil || !c.role.secretVia[k]) }
+	if mod, args := taskModule(mapping(node)); mod == "set_fact" {
+		for x := range args {
+			if !keep(x, nil) {
+				keep = func(k string, _ *yaml.Node) bool { return keywords[k] }
+			}
+		}
 	}
+	node = leftOut(node, keep)
 	node = callsLeftOut(node)
 	out, _ := yaml.Marshal([]*yaml.Node{redactedTask(node)})
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {

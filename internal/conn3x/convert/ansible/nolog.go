@@ -283,7 +283,7 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 			}
 			walk([]*yaml.Node{t["<<"]}, file, hides) // what it merges, an include too
 			mod, args := taskModule(t)
-			if src := scalar(args["src"]); hides && strings.HasSuffix(mod, "template") && !tmpls[src] {
+			if src := path.Clean(scalar(args["src"])); hides && strings.HasSuffix(mod, "template") && !tmpls[src] {
 				// Its reads are the task's, read once a scan; one it can't
 				// read whole, as {{ item }} is, could read anything.
 				tmpls[src] = true
