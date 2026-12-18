@@ -105,6 +105,7 @@ func TestSecretPaths(t *testing.T) {
 		// From the rescan of #2208.
 		"vars sub main":        {"vars/sub/main.yml": "seed: ZZS1\ndb_password: \"{{ seed }}\"\n", "tasks/main.yml": "- include_vars: sub/main.yml\n" + line("seed")},
 		"vars main.extra":      {"vars/main.extra.yml": "seed: ZZS1\ndb_password: \"{{ seed }}\"\n", "tasks/main.yml": "- include_vars: main.extra.yml\n" + line("seed")},
+		"vars family json":     {"defaults/main.yml": "seed: ZZS1\n", "vars/Debian.json": "{\"db_password\": \"{{ seed }}\"}\n", "tasks/main.yml": "- include_vars: \"{{ ansible_os_family }}.json\"\n" + line("seed")},
 		"set_fact free no_log": {"tasks/main.yml": "- name: s\n  set_fact: code=ZZS1 other=1\n  when: x\n" + reg("{{ code }}")},
 		"include_role own": {"defaults/main.yml": "code: ZZS1\n", "tasks/inner.yml": line("code"),
 			"tasks/main.yml": "- no_log: true\n  include_role: {name: role, tasks_from: inner}\n"},
@@ -211,7 +212,7 @@ func TestSecretPathsMainDir(t *testing.T) {
 // A file under vars/ that isn't a vars file doesn't withhold the role's
 // defaults (#2200).
 func TestVarsOtherFiles(t *testing.T) {
-	for _, f := range []string{"README.md", "notes.txt", "t.j2", "blob.bin"} {
+	for _, f := range []string{"README.md", "README", "notes.txt", "t.j2", "blob.bin"} {
 		t.Run(f, func(t *testing.T) {
 			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/" + f: "# not vars\n\x00\xff",
 				"tasks/main.yml": "- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}))

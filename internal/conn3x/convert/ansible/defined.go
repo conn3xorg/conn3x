@@ -92,7 +92,7 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 			}
 			if dir == "vars" {
 				// Tied as vars/main.yml is, at any depth: a vars file only.
-				if rel, _ := filepath.Rel(c.path("."), p); strings.Contains(".yml.yaml.json", filepath.Ext(p)+".") {
+				if rel, _ := filepath.Rel(c.path("."), p); slices.Contains([]string{".yml", ".yaml", ".json"}, filepath.Ext(p)) {
 					c.varsNode(filepath.ToSlash(rel))
 				}
 				return nil
