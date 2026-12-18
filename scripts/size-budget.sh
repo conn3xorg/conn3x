@@ -34,7 +34,10 @@ converter_budget=3800000
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
 # 2,731 KB with both. The converters' budget is unchanged: they were
 # 3,767 KB at 592731a9 and 3,775 KB with both.
-rest_budget=2740000
+# 2,830 KB: room for kernel_args (#1962), about 91 KB. The rest was
+# 2,731 KB on main at f5e41b01 and 2,822 KB with it; the converters
+# stayed at 3,775 KB.
+rest_budget=2830000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
