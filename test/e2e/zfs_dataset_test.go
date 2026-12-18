@@ -111,7 +111,8 @@ func TestZFSDataset(t *testing.T) {
 	v.Compression = "lz4"
 	w.writeAs("main.circuit.hcl", v)
 	out := w.mustConn3x("plan", "-no-color")
-	if !strings.Contains(out, "conn3x_zfs_dataset.zfs__data") || strings.Contains(out, "conn3x_zfs_dataset.zfs__child") {
+	// Refreshing names both; only a "# resource" header is a planned change.
+	if !strings.Contains(out, "# conn3x_zfs_dataset.zfs__data") || strings.Contains(out, "# conn3x_zfs_dataset.zfs__child") {
 		t.Fatalf("a parent's change shows on the child:\n%s", out)
 	}
 	if out, code := apply(v); code != 0 || must("zfs get -H -o value,source compression "+ds+"/child") != "lz4\tinherited from "+ds {
