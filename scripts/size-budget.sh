@@ -43,7 +43,11 @@ converter_budget=3800000
 # 2,892 KB: room for luks_device's checks on its tools, key slots and
 # crypttab writes, about 18 KB, and 5 KB to spare. The rest was 2,869 KB
 # at 66c65051 and 2,887 KB with them; the converters stayed at 3,795 KB.
-rest_budget=2892000
+# 2,904 KB: room for luks_device's partition checks and the UUID it keeps
+# in state (#2212), about 9 KB, and 5 KB to spare. The rest was 2,890 KB
+# on main at e93366b6 and 2,899 KB with them; the converters stayed at
+# 3,795 KB.
+rest_budget=2904000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
