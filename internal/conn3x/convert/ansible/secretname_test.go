@@ -401,11 +401,23 @@ func TestReviewEchoFlagWithoutValue(t *testing.T) {
 func TestHideSecretArgsLinear(t *testing.T) {
 	for _, unit := range []string{"a=", "a=\"", "ñ=", "a=\\\n", "a=\\ ", "-a \\ ", "-a ", "-a $(x ", "a=$(x ", "-a `x ", "/a:", "--a\n", "-a -- ",
 		"password=", "password=\"", "--password ", "--password -- ", "--pass\n", "/password:"} {
-		s := strings.Repeat(unit, (64<<10)/len(unit))
-		t0 := time.Now()
-		hideSecretArgs(s)
-		if d := time.Since(t0); d > 250*time.Millisecond {
-			t.Errorf("%q x %d: %v", unit, len(s)/len(unit), d)
+		// A ratio, not a fixed limit, so a slow runner can't fail it (#2218):
+		// four times the input takes about 4x as long if linear, 16x if
+		// quadratic. Below 64 KB fixed costs blur the ratio, and the best
+		// of three runs keeps out a stall.
+		best := func(n int) time.Duration {
+			s := strings.Repeat(unit, n/len(unit))
+			b := time.Duration(1<<63 - 1)
+			for range 3 {
+				t0 := time.Now()
+				hideSecretArgs(s)
+				b = min(b, time.Since(t0))
+			}
+			return max(b, time.Microsecond)
+		}
+		small, big := best(64<<10), best(256<<10)
+		if big > 6*small {
+			t.Errorf("%q: 64 KB took %v, 256 KB %v (%.1fx)", unit, small, big, float64(big)/float64(small))
 		}
 	}
 }
