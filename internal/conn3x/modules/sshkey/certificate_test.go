@@ -91,7 +91,7 @@ func readOutput(cert, ca, key string) string {
 	if ca != "" {
 		out += "600\n" + ca + "\n"
 	}
-	return out + certSection + "\n" + key
+	return out + certSection + "\n" + key + "\n" + certSection + "\n"
 }
 
 // The certificates in testdata/certs were signed by ssh-keygen in Debian 13
@@ -400,6 +400,9 @@ func TestApplyCertificate(t *testing.T) {
 		"there's no CA key at /etc/ssh/ca":            {Stdout: []byte(readOutput("", "", line(host.PublicKey())))},
 		"has mode 0644, so others can get at it":      {Stdout: []byte(strings.Replace(string(before.Stdout), "600\n", "644\n", 1))},
 		"has mode 0640, so others can get at it":      {Stdout: []byte(strings.Replace(string(before.Stdout), "600\n", "640\n", 1))},
+		"has mode 0604, so others can get at it":      {Stdout: []byte(strings.Replace(string(before.Stdout), "600\n", "604\n", 1))},
+		`couldn't read the mode of the CA key`:        {Stdout: []byte(strings.Replace(string(before.Stdout), "600\n", "6x0\n", 1))},
+		"can't read the CA key /etc/ssh/ca as deploy": {Stdout: []byte(strings.Replace(string(before.Stdout), "600\n"+line(ca.PublicKey())+"\n", "unreadable deploy\n", 1))},
 		"a CA key with a passphrase can't sign":       {Stdout: []byte(strings.Replace(string(before.Stdout), line(ca.PublicKey()), "", 1))},
 		"there's no public key at /etc/ssh/ssh_host_": {Stdout: []byte(readOutput("", line(ca.PublicKey()), ""))},
 		"ssh-keygen isn't installed":                  {ExitCode: 1, Stderr: []byte("ssh-keygen isn't installed")},
@@ -443,6 +446,14 @@ func TestParseCertificateErrors(t *testing.T) {
 	if _, err := parseCertificate("/c", readOutput("x", "", "")[len("644 root root\n"):]); err == nil || !strings.Contains(err.Error(), "unexpected stat output") {
 		t.Errorf("bad stat: %v", err)
 	}
+	// A file that isn't a certificate is never kept, since the line goes
+	// to state.
+	if s, err := parseCertificate("/c", readOutput("secret-token", "", "")); err != nil || !s.Exists || s.Line != "" || s.Cert != nil {
+		t.Errorf("not a certificate: %+v, %v", s, err)
+	}
+	if s, err := parseCertificate("/c", readOutput("", "", "")+"1798761600\n"); err != nil || !s.Now.Equal(time.Unix(1798761600, 0)) {
+		t.Errorf("host clock: %v, %v", s.Now, err)
+	}
 	s, err := parseCertificate("/c", readOutput("", "", ""))
 	if err != nil || s.Exists || s.CAMode != "" || s.Key != nil || s.CAFingerprint() != "" || !s.NotAfter().IsZero() {
 		t.Errorf("nothing there: %+v, %v", s, err)
@@ -474,5 +485,34 @@ func TestCertificateBadSignature(t *testing.T) {
 	}
 	if c.Matches(bad, now) {
 		t.Error("a certificate whose signature doesn't verify matched")
+	}
+}
+
+// clear, as ssh-keygen applies it, takes verify-required away too, but
+// keeps force-command and source-address.
+func TestCertificateClearOrder(t *testing.T) {
+	p, err := Certificate{Type: "user", Options: []string{"verify-required", "no-touch-required", "force-command=/bin/true", "clear", "permit-pty"}}.permissions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.CriticalOptions["verify-required"]; ok || p.CriticalOptions["force-command"] != "/bin/true" || len(p.Extensions) != 1 || p.Extensions["permit-pty"] != "" {
+		t.Errorf("got %+v", p)
+	}
+}
+
+// The host's clock, when the read has it, decides whether renew_before is
+// reached, not the controller's.
+func TestCertificateHostClock(t *testing.T) {
+	ca, host := newSigner(t), newSigner(t)
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	c := Certificate{Type: "host", SigningKeyPath: "/ca", PublicKey: line(host.PublicKey()), Path: "/c", Principals: []string{"web1"}, Identifier: "web1", ValidTo: "+52w", RenewBefore: "4w"}
+	cert := signed(t, ca, host.PublicKey(), func(x *gossh.Certificate) { x.ValidBefore = uint64(now.Add(10 * 7 * 24 * time.Hour).Unix()) })
+	s, err := parseCertificate("/c", readOutput(cert, line(ca.PublicKey()), ""))
+	if err != nil || !c.Matches(s, now) {
+		t.Fatalf("controller's clock: %v", err)
+	}
+	s.Now = now.Add(7 * 7 * 24 * time.Hour)
+	if c.Matches(s, now) {
+		t.Error("a host clock 7 weeks ahead didn't renew")
 	}
 }

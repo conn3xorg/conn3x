@@ -173,7 +173,10 @@ func (c Certificate) permissions() (gossh.Permissions, error) {
 		case strings.ContainsAny(o, "\x00\r\n"):
 			return p, fmt.Errorf("option %q must be one line", o)
 		case name == "clear" && !hasValue:
+			// ssh-keygen's clear resets every flag, verify-required among
+			// them, but keeps force-command and source-address.
 			clear(p.Extensions)
+			delete(p.CriticalOptions, "verify-required")
 		case strings.HasPrefix(name, "no-") && userExtensions[name[3:]] != "" && !hasValue:
 			delete(p.Extensions, userExtensions[name[3:]])
 		case strings.HasPrefix(name, "permit-") && userExtensions[name[7:]] != "" && !hasValue:
@@ -192,12 +195,6 @@ func (c Certificate) permissions() (gossh.Permissions, error) {
 		}
 	}
 	return p, nil
-}
-
-// ValidateOptions checks the options a certificate of type typ takes.
-func ValidateOptions(typ string, options []string) error {
-	_, err := Certificate{Type: typ, Options: options}.permissions()
-	return err
 }
 
 func cleanAbs(attr, p string) error {
@@ -303,8 +300,10 @@ type CertificateState struct {
 	Line               string             // the certificate, as the file has it
 	Mode, Owner, Group string
 	CAMode             string          // "" if there's no file at SigningKeyPath
+	CAUnreadableBy     string          // the user the read ran as, when it couldn't read the CA key
 	CA                 gossh.PublicKey // nil unless ssh-keygen read an unencrypted key there
 	Key                gossh.PublicKey // the key at PublicKeyPath, nil if there's none
+	Now                time.Time       // the host's clock at the read; zero if it didn't say
 }
 
 // CAFingerprint is the CA key's SHA256 fingerprint, as ssh-keygen -l
@@ -367,6 +366,10 @@ func sameKey(a, b gossh.PublicKey) bool {
 // is left, or it has ended.
 func (c Certificate) Matches(s CertificateState, now time.Time) bool {
 	c = c.WithDefaults()
+	if !s.Now.IsZero() {
+		// The host's clock decides when its certificate ends, not this one.
+		now = s.Now
+	}
 	cert := s.Cert
 	if !s.Exists || cert == nil || s.CA == nil {
 		return false
@@ -418,6 +421,10 @@ func (c Certificate) Matches(s CertificateState, now time.Time) bool {
 
 const certSection = "--conn3x-section--"
 
+// maxLine bounds what a read takes from a file: a certificate signed with a
+// 16384-bit RSA CA for a key as big is under 12 KB.
+const maxLine = 16384
+
 // ReadCertificate reports the certificate at c.Path, the public half of
 // the CA key, which ssh-keygen derives without printing anything secret,
 // and the key at c.PublicKeyPath.
@@ -430,16 +437,22 @@ command -v ssh-keygen >/dev/null 2>&1 || { echo "ssh-keygen isn't installed; add
 if route_settled "$p" && [ -e "$p" ]; then
   [ -f "$p" ] || { echo "$p is not a regular file" >&2; exit 1; }
   stat -c '%%a %%U %%G' -- "$p"
-  head -n 1 -- "$p"
+  head -c %[5]d -- "$p" | head -n 1
 fi
 echo %[4]s
 if route_settled "$ca" && [ -f "$ca" ]; then
-  stat -c '%%a' -- "$ca"
-  ssh-keygen -y -P '' -f "$ca" </dev/null 2>/dev/null | head -n 1 || true
+  if [ -r "$ca" ]; then
+    stat -L -c '%%a' -- "$ca"
+    ssh-keygen -y -P '' -f "$ca" </dev/null 2>/dev/null | head -n 1 || true
+  else
+    echo "unreadable $(id -un)"
+  fi
 fi
 echo %[4]s
-if [ -n "$k" ] && route_settled "$k" && [ -f "$k" ]; then head -n 1 -- "$k"; fi`,
-		ssh.Quote(c.Path), ssh.Quote(c.SigningKeyPath), ssh.Quote(c.PublicKeyPath), certSection)
+if [ -n "$k" ] && route_settled "$k" && [ -f "$k" ]; then head -c %[5]d -- "$k" | head -n 1; fi
+echo %[4]s
+date -u +%%s`,
+		ssh.Quote(c.Path), ssh.Quote(c.SigningKeyPath), ssh.Quote(c.PublicKeyPath), certSection, maxLine)
 	routes := []modules.Route{modules.Follow(c.Path), modules.Follow(c.SigningKeyPath)}
 	if c.PublicKeyPath != "" {
 		routes = append(routes, modules.Follow(c.PublicKeyPath))
@@ -453,7 +466,7 @@ if [ -n "$k" ] && route_settled "$k" && [ -f "$k" ]; then head -n 1 -- "$k"; fi`
 
 func parseCertificate(p, out string) (CertificateState, error) {
 	parts := strings.Split(out, certSection+"\n")
-	if len(parts) != 3 {
+	if len(parts) != 4 {
 		return CertificateState{}, fmt.Errorf("reading %s: unexpected output", p)
 	}
 	var s CertificateState
@@ -464,13 +477,20 @@ func parseCertificate(p, out string) (CertificateState, error) {
 			return CertificateState{}, fmt.Errorf("reading %s: unexpected stat output %q", p, stat)
 		}
 		s.Exists, s.Mode, s.Owner, s.Group = true, octal(f[0]), f[1], f[2]
-		s.Line = strings.TrimSpace(line)
-		if pub, _, _, _, err := gossh.ParseAuthorizedKey([]byte(s.Line)); err == nil {
-			s.Cert, _ = pub.(*gossh.Certificate)
+		// Only a certificate is kept: path may hold anything, and the
+		// line goes to state.
+		if pub, _, _, _, err := gossh.ParseAuthorizedKey([]byte(line)); err == nil {
+			if s.Cert, _ = pub.(*gossh.Certificate); s.Cert != nil {
+				s.Line = strings.TrimSpace(line)
+			}
 		}
 	}
 	if caPart := strings.TrimSpace(parts[1]); caPart != "" {
 		mode, line, _ := strings.Cut(caPart, "\n")
+		if who, ok := strings.CutPrefix(mode, "unreadable "); ok {
+			s.CAUnreadableBy = strings.TrimSpace(who)
+			mode = "unreadable"
+		}
 		s.CAMode = octal(strings.TrimSpace(mode))
 		if pub, _, _, _, err := gossh.ParseAuthorizedKey([]byte(line)); err == nil {
 			s.CA = pub
@@ -478,6 +498,9 @@ func parseCertificate(p, out string) (CertificateState, error) {
 	}
 	if keyPart := strings.TrimSpace(parts[2]); keyPart != "" {
 		s.Key, _ = certKey(keyPart)
+	}
+	if n, err := strconv.ParseInt(strings.TrimSpace(parts[3]), 10, 64); err == nil {
+		s.Now = time.Unix(n, 0).UTC()
 	}
 	return s, nil
 }
@@ -517,9 +540,14 @@ func ApplyCertificate(ctx context.Context, r modules.Runner, c Certificate, now 
 	if err != nil {
 		return CertificateState{}, err
 	}
-	switch m, _ := strconv.ParseUint(have.CAMode, 8, 32); {
+	m, modeErr := strconv.ParseUint(have.CAMode, 8, 32)
+	switch {
 	case have.CAMode == "":
 		return CertificateState{}, fmt.Errorf("there's no CA key at %s", c.SigningKeyPath)
+	case have.CAUnreadableBy != "":
+		return CertificateState{}, fmt.Errorf("can't read the CA key %s as %s: Conn3x signs as the user who owns a directory on the way to path or public_key_path, so keep both where only root can write, such as /var/lib/ssh-ca, and copy the certificate with a file step", c.SigningKeyPath, have.CAUnreadableBy)
+	case modeErr != nil:
+		return CertificateState{}, fmt.Errorf("couldn't read the mode of the CA key %s: %q", c.SigningKeyPath, have.CAMode)
 	case m&0o077 != 0:
 		// ssh-keygen refuses this too, but only when its owner signs.
 		return CertificateState{}, fmt.Errorf("the CA key %s has mode %s, so others can get at it; make it 0600 before signing with it", c.SigningKeyPath, have.CAMode)
@@ -530,13 +558,16 @@ func ApplyCertificate(ctx context.Context, r modules.Runner, c Certificate, now 
 	if key == nil {
 		return CertificateState{}, fmt.Errorf("there's no public key at %s", c.PublicKeyPath)
 	}
+	// Missing directories above path are made 0755, under the session's
+	// umask 022, as a file step's are: the certificate is public. Only the
+	// one it's signed in is private; mktemp -d makes it 0700.
 	script := fmt.Sprintf(`set -e
-umask 077
 p=%[1]s
 ca=%[2]s
 [ ! -L "$p" ] || { echo "$p is a link; a certificate goes in a regular file" >&2; exit 1; }
 command -v ssh-keygen >/dev/null 2>&1 || { echo "ssh-keygen isn't installed; add a package step for openssh-client first" >&2; exit 1; }
 mkdir -p -- "$(dirname -- "$p")"
+umask 077
 d=$(mktemp -d "$(dirname -- "$p")/.conn3x.XXXXXX")
 trap 'rm -rf -- "$d"' EXIT
 cat > "$d/key.pub"

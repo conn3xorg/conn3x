@@ -237,7 +237,7 @@ func sshCertTime(v, word string) (string, bool) {
 	if m := ansibleDate.FindStringSubmatch(v); m != nil {
 		return strings.Join(m[1:], ""), true
 	}
-	return v, v == word || ansibleTimespec.MatchString(v)
+	return v, v == "" || v == word || ansibleTimespec.MatchString(v)
 }
 
 // sshCertModule converts community.crypto.openssh_cert. Both sign on the
@@ -265,7 +265,13 @@ func sshCertModule(in *input) ([]step, string) {
 	if typ != "host" && typ != "user" {
 		return nil, "sets type " + cmp.Or(typ, "(none)") + "; an ssh_certificate step signs host and user certificates"
 	}
-	attrs := []attr{s("type", typ), s("signing_key_path", in.str("signing_key")), s("public_key_path", in.str("public_key")), s("path", in.str("path"))}
+	signing, public, path := in.str("signing_key"), in.str("public_key"), in.str("path")
+	for arg, v := range map[string]string{"signing_key": signing, "public_key": public, "path": path} {
+		if v == "" {
+			return nil, "sets no " + arg + ", which an ssh_certificate step needs"
+		}
+	}
+	attrs := []attr{s("type", typ), s("signing_key_path", signing), s("public_key_path", public), s("path", path)}
 	from, ok := sshCertTime(in.str("valid_from"), "always")
 	if !ok {
 		return nil, "sets valid_from " + from + ", which isn't always, a timespec such as -5m, or a date such as 2026-01-01"
@@ -286,6 +292,7 @@ func sshCertModule(in *input) ([]step, string) {
 		}
 		attrs = append(attrs, s("renew_before", at[1:]))
 	}
+	options := in.list("options")
 	if p := in.list("principals"); len(p) > 0 {
 		vals := make([]cty.Value, len(p))
 		for i, v := range p {
@@ -301,12 +308,19 @@ func sshCertModule(in *input) ([]step, string) {
 		attrs = append(attrs, attr{key: "serial", val: cty.NumberUIntVal(n)})
 	}
 	attrs = in.optional(attrs, "identifier", "identifier")
-	if o := in.list("options"); len(o) > 0 {
-		if !strings.Contains(strings.Join(o, ""), "\x00") {
-			if err := sshkey.ValidateOptions(typ, o); err != nil {
-				return nil, "sets options the step would refuse: " + err.Error()
-			}
+	// What the step itself would refuse, such as a renew_before as long as
+	// valid_to or an option it doesn't sign, goes to review here. Paths are
+	// stand-ins: they may hold a variable.
+	probe := sshkey.Certificate{Type: typ, SigningKeyPath: "/ca", PublicKeyPath: "/key.pub", ValidFrom: from, ValidTo: to, Options: options}
+	if at := in.str("valid_at"); at != "" {
+		probe.RenewBefore = at[1:]
+	}
+	if !strings.Contains(probe.ValidFrom+probe.ValidTo+probe.RenewBefore+strings.Join(options, ""), "\x00") {
+		if err := probe.Validate(); err != nil {
+			return nil, "sets what an ssh_certificate step would refuse: " + err.Error()
 		}
+	}
+	if o := options; len(o) > 0 {
 		vals := make([]cty.Value, len(o))
 		for i, v := range o {
 			vals[i] = cty.StringVal(v)

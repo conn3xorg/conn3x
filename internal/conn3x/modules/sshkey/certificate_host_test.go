@@ -68,6 +68,30 @@ func TestCertificateOnHost(t *testing.T) {
 		t.Errorf("CA key read back as %v", s.CA)
 	}
 
+	// A CA key reached through a link is judged by the key's own mode.
+	link := filepath.Join(dir, "ca-link")
+	if err := os.Symlink(ca, link); err != nil {
+		t.Fatal(err)
+	}
+	viaLink := host
+	viaLink.SigningKeyPath = link
+	if _, err := ApplyCertificate(ctx, r, viaLink, now); err != nil {
+		t.Errorf("a linked CA key: %v", err)
+	}
+
+	// A link at path is refused, not written through.
+	atLink := user
+	atLink.Path = filepath.Join(dir, "cert-link")
+	if err := os.Symlink(filepath.Join(dir, "elsewhere"), atLink.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyCertificate(ctx, r, atLink, now); err == nil || !strings.Contains(err.Error(), "is a link") {
+		t.Errorf("a link at path: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "elsewhere")); err == nil {
+		t.Error("wrote through the link")
+	}
+
 	// The step refuses a CA key others can get at, whoever signs.
 	if err := os.Chmod(ca, 0o640); err != nil {
 		t.Fatal(err)

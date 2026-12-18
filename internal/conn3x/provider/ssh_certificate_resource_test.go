@@ -67,7 +67,7 @@ func (c *certHost) answer(script string) (string, int) {
 		if c.cert != "" {
 			out = "644 root root\n" + c.cert + "\n"
 		}
-		return out + "--conn3x-section--\n" + c.caMode + "\n" + authLine(c.ca.PublicKey()) + "\n--conn3x-section--\n" + authLine(c.key.PublicKey()) + " root@web1\n", 0
+		return out + "--conn3x-section--\n" + c.caMode + "\n" + authLine(c.ca.PublicKey()) + "\n--conn3x-section--\n" + authLine(c.key.PublicKey()) + " root@web1\n--conn3x-section--\n", 0
 	}
 	return "", 0
 }
