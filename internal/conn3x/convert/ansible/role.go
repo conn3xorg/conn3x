@@ -1889,9 +1889,26 @@ func (r *role) shown(k string) string {
 // encrypts it, or its text, or a key's in it, is one by
 // secretDefaultText. A map whose name ends in a word for one is one whole.
 func secretNode(k string, n *yaml.Node) bool {
+	return secretNodeSeen(k, n, map[nodeName]bool{})
+}
+
+// nodeName is a node read under a name, as secretNodeSeen visits it.
+type nodeName struct {
+	k string
+	n *yaml.Node
+}
+
+// secretNodeSeen is secretNode, walking each node under each name once:
+// an alias can point back up its own tree (db: &a [*a]) or name the same
+// node many times over, and a pair seen before can't change the answer.
+func secretNodeSeen(k string, n *yaml.Node, seen map[nodeName]bool) bool {
+	if n == nil || seen[nodeName{k, n}] {
+		return false
+	}
+	seen[nodeName{k, n}] = true
 	switch n.Kind {
 	case yaml.AliasNode:
-		return secretNode(k, n.Alias)
+		return secretNodeSeen(k, n.Alias, seen)
 	case yaml.ScalarNode:
 		return n.Value == vaultMark || strings.HasPrefix(n.Tag, "!vault") || secretDefaultText(k, n.Value)
 	case yaml.MappingNode:
@@ -1899,13 +1916,13 @@ func secretNode(k string, n *yaml.Node) bool {
 			return true
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			if secretNode(n.Content[i].Value, n.Content[i+1]) {
+			if secretNodeSeen(n.Content[i].Value, n.Content[i+1], seen) {
 				return true
 			}
 		}
 	case yaml.SequenceNode:
 		for _, c := range n.Content {
-			if secretNode(k, c) {
+			if secretNodeSeen(k, c, seen) {
 				return true
 			}
 		}

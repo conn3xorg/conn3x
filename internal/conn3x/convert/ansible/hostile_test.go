@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -588,5 +589,60 @@ func TestHostileRoleValuesComeBackAsTheSameStrings(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An alias that points back up its own tree, or one node named many times
+// over, neither crashes nor hangs the secret check (#2193 review).
+func TestSecretCheckAliasCycles(t *testing.T) {
+	var deep strings.Builder
+	deep.WriteString("l0: &l0 [aaa, bbb, ccc, ddd, eee, fff, ggg, hhh]\n")
+	for i := 1; i <= 8; i++ {
+		fmt.Fprintf(&deep, "l%d: &l%d [", i, i)
+		for j := 0; j < 8; j++ {
+			if j > 0 {
+				deep.WriteString(", ")
+			}
+			fmt.Fprintf(&deep, "*l%d", i-1)
+		}
+		deep.WriteString("]\n")
+	}
+	for name, defaults := range map[string]string{
+		"list cycle": "db: &a [*a]\n",
+		"map cycle":  "db: &a {x: *a}\n",
+		"fan-out":    deep.String(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan error, 1)
+			go func() {
+				_, err := ConvertRole(writeRole(t, map[string]string{
+					"tasks/main.yml":    "- copy: {dest: /tmp/x, content: x}\n",
+					"defaults/main.yml": defaults,
+					"vars/main.yml":     defaults,
+				}))
+				done <- err
+			}()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("still running after 10 s")
+			}
+		})
+	}
+	// Play vars and role parameters reach the same check.
+	dir := writeRole(t, map[string]string{
+		"roles/r/tasks/main.yml":    "- copy: {dest: /tmp/x, content: x}\n",
+		"roles/r/defaults/main.yml": "db: \"\"\n",
+		"p.yml":                     "- hosts: all\n  vars:\n    db: &a [*a]\n  roles:\n    - {role: r, db: &b {x: *b}}\n",
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := ConvertWith(filepath.Join(dir, "p.yml"), Options{Roles: true})
+		done <- err
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("play: still running after 10 s")
 	}
 }
