@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -109,11 +110,19 @@ func (c SignedCert) Matches(s SignedCertState, now time.Time) bool {
 	}
 	want, have := san(req.Extensions), san(cert.Extensions)
 	sameSAN := want == nil && have == nil || want != nil && have != nil && want.Critical == have.Critical && bytes.Equal(want.Value, have.Value)
-	return sameSAN && bytes.Equal(cert.RawSubjectPublicKeyInfo, req.RawSubjectPublicKeyInfo) && bytes.Equal(cert.RawSubject, req.RawSubject) &&
+	// The uses this step gives, so a certificate from the same CA that
+	// is a CA itself, or for other uses, is signed again.
+	uses := !cert.IsCA && cert.KeyUsage == x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment &&
+		slices.Equal(cert.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}) && len(cert.UnknownExtKeyUsage) == 0
+	return uses && sameSAN && bytes.Equal(cert.RawSubjectPublicKeyInfo, req.RawSubjectPublicKeyInfo) && bytes.Equal(cert.RawSubject, req.RawSubject) &&
 		bytes.Equal(cert.RawIssuer, ca.RawSubject) && cert.CheckSignatureFrom(ca) == nil &&
 		cert.NotAfter.Sub(now) > time.Duration(c.RenewDays)*24*time.Hour &&
 		s.Mode == c.Mode && (c.Owner == "" || s.Owner == c.Owner) && (c.Group == "" || s.Group == c.Group)
 }
+
+// csrSplit ends the extensions file on a signing's stdin; the request
+// follows it.
+const csrSplit = "--conn3x-csr--"
 
 // maxPEM bounds what a read takes from each file: a certificate or
 // request is a few KB, a CA file with a chain some more.
@@ -249,7 +258,7 @@ func ApplySignedCert(ctx context.Context, r modules.Runner, c SignedCert, now ti
 	if err != nil {
 		return SignedCertState{}, err
 	}
-	write := `cp -- "$p" "$tmp"`
+	write, stdin := `cp -- "$p" "$tmp"`, []byte(nil)
 	keep := c
 	keep.Mode, keep.Owner, keep.Group = have.Mode, have.Owner, have.Group
 	if !keep.Matches(have, now) {
@@ -274,19 +283,23 @@ func ApplySignedCert(ctx context.Context, r modules.Runner, c SignedCert, now ti
 		if err != nil {
 			return SignedCertState{}, err
 		}
-		// -passin pass: fails on a key with a passphrase rather than wait
-		// for one.
-		write = fmt.Sprintf(`printf '%%s' %s > "$d/ext"
-openssl x509 -req -in "$csr" -CA "$ca" -CAkey "$cak" -passin pass: -set_serial %s -days %d -extfile "$d/ext" -out "$tmp" </dev/null 2>&1 >/dev/null || { echo "openssl couldn't sign with the CA key $cak: it must be the unencrypted key of the CA certificate" >&2; exit 1; }`,
-			ssh.Quote(extensions(have.CSR)), sn, c.Days)
+		// The request Go read, not the file, is signed, so a file that
+		// changed since, or holds two requests, can't sign something else.
+		// It and the extensions file come on stdin: in argv, many names
+		// would pass the limit on its length. With stdin at /dev/null,
+		// openssl fails on a CA key with a passphrase rather than wait for
+		// one; -passin pass: answers OpenSSL 3, but 1.1.1 asks anyway.
+		stdin = []byte(extensions(have.CSR) + csrSplit + "\n" + string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: have.CSR.Raw})))
+		write = fmt.Sprintf(`awk -v d="$d" '$0 == "%s" { f = 1; next } { print > (f ? d "/csr" : d "/ext") }'
+openssl x509 -req -in "$d/csr" -CA "$ca" -CAkey "$cak" -passin pass: -set_serial %s -days %d -extfile "$d/ext" -out "$tmp" </dev/null 2>&1 >/dev/null || { echo "openssl couldn't sign with the CA key $cak: it must be the unencrypted key of the CA certificate" >&2; exit 1; }`,
+			csrSplit, sn, c.Days)
 	}
 	// Missing directories above path are made 0755, as a file step's are:
 	// the certificate is public. Only the one it's signed in is private.
 	script := fmt.Sprintf(`set -e
 p=%[1]s
-csr=%[2]s
-ca=%[3]s
-cak=%[4]s
+ca=%[2]s
+cak=%[3]s
 [ ! -L "$p" ] || { echo "$p is a link; a certificate goes in a regular file" >&2; exit 1; }
 command -v openssl >/dev/null 2>&1 || { echo "openssl isn't installed; add a package step for it first" >&2; exit 1; }
 mkdir -p -- "$(dirname -- "$p")"
@@ -294,17 +307,17 @@ umask 077
 d=$(mktemp -d "$(dirname -- "$p")/.conn3x.XXXXXX")
 trap 'rm -rf -- "$d"' EXIT
 tmp=$d/cert
-%[5]s
-chmod %[6]s "$tmp"
-%[7]s`+file.SyncFile+`
+%[4]s
+chmod %[5]s "$tmp"
+%[6]s`+file.SyncFile+`
 `+file.Replace+`
 trap - EXIT
 rm -rf -- "$d"
 `+file.SyncDir+`
 if command -v restorecon >/dev/null 2>&1; then restorecon -- "$p" 2>/dev/null || true; fi`,
-		ssh.Quote(c.Path), ssh.Quote(c.CSRPath), ssh.Quote(c.CACertPath), ssh.Quote(c.CAKeyPath), write, c.Mode, file.Ownership(c.Owner, c.Group))
+		ssh.Quote(c.Path), ssh.Quote(c.CACertPath), ssh.Quote(c.CAKeyPath), write, c.Mode, file.Ownership(c.Owner, c.Group))
 	res, err := r.Run(ctx, modules.GuardWrite(script, modules.Write{Owner: c.Owner, Group: c.Group, Path: c.Path}, modules.Parent(c.Path),
-		modules.Follow(c.CSRPath), modules.Follow(c.CACertPath), modules.Follow(c.CAKeyPath)), nil)
+		modules.Follow(c.CACertPath), modules.Follow(c.CAKeyPath)), stdin)
 	if err := check(res, err); err != nil {
 		return SignedCertState{}, err
 	}

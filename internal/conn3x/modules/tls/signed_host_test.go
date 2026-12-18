@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,42 @@ func TestSignedCertOnHost(t *testing.T) {
 	}
 	if s, err := ApplySignedCert(ctx, r, c, now); err != nil || strings.Join(s.Cert.DNSNames, ",") != "web1.test" {
 		t.Errorf("signed for the new request: %v", err)
+	}
+
+	// 300 names, more than argv takes, are signed; and of a file with two
+	// requests, the one the read took.
+	csr.DNSNames = nil
+	for i := range 300 {
+		csr.DNSNames = append(csr.DNSNames, "host-"+strconv.Itoa(i)+".a-rather-long-internal-domain.example")
+	}
+	if err := ApplyCSR(ctx, r, csr); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := ApplySignedCert(ctx, r, c, now); err != nil || len(s.Cert.DNSNames) != 300 {
+		t.Fatalf("300 names: %v", err)
+	}
+	want, err := os.ReadFile(c.CSRPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr.DNSNames = []string{"decoy.test"}
+	csr.Path = p("decoy.csr")
+	if err := ApplyCSR(ctx, r, csr); err != nil {
+		t.Fatal(err)
+	}
+	decoy, err := os.ReadFile(csr.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := strings.ReplaceAll(string(decoy), "CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST") + string(want)
+	if err := os.WriteFile(c.CSRPath, []byte(two), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(c.Path); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := ApplySignedCert(ctx, r, c, now); err != nil || len(s.Cert.DNSNames) != 300 {
+		t.Errorf("two requests in one file: %v", err)
 	}
 
 	// A CA key others can read is refused; so is a link at path, and a CA

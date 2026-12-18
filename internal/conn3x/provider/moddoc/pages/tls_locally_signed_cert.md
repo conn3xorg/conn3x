@@ -57,13 +57,16 @@ This step signs on the host that holds the CA. Signing on one host for a certifi
 
 **Reading.** On every plan, Conn3x reads the certificate, the request at `csr_path` and the CA certificate at `ca_cert_path`, and parses them itself. It only checks the CA key's mode; it never opens the key. `in_sync` is true when the certificate:
 - is for the request's key, with its subject and subject alternative names, byte for byte;
+- is a server and client certificate, not a CA, with the uses below;
 - names the CA certificate as its issuer, and its signature verifies against that certificate, so a certificate changed by hand, or one from a CA that has since been replaced, is signed again;
 - has more than `renew_before_days` left, by the host's clock, unless that clock is a day or more from the controller's;
 - has the file mode, owner and group asked for.
 
+Changing `days` doesn't sign a new certificate by itself: the new validity applies from the next one, when the certificate is renewed or signed again for another reason. [`tls_self_signed_cert`](/modules/tls_self_signed_cert) works the same way.
+
 When the request changes, such as a `tls_csr` step with new `dns_names`, the certificate was planned before it, so the next plan finds it's for the old request and signs a new one. The same goes for a new CA.
 
-**Applying.** `openssl x509 -req` signs the request with `-CA` and `-CAkey`. Conn3x names the CA key's path to `openssl` and nothing more: the key never appears in a command line, in state, in a log or in an error. The certificate gets:
+**Applying.** `openssl x509 -req` signs the request with `-CA` and `-CAkey`: the very request Conn3x read and checked, sent over the connection with the extensions file, so a request file that changes in between can't be signed instead. Conn3x names the CA key's path to `openssl` and nothing more: the key never appears in a command line, in state, in a log or in an error. The certificate gets:
 - a random 128-bit serial number;
 - `CA:FALSE`, the `digitalSignature` and `keyEncipherment` key uses and the `serverAuth` and `clientAuth` extended uses, as [`tls_self_signed_cert`](/modules/tls_self_signed_cert) gives a server certificate;
 - the request's subject alternative names, copied through an extensions file, which works on OpenSSL 1.1.1 and 3 alike.

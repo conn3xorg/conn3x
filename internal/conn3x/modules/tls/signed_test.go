@@ -9,9 +9,11 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,12 +33,14 @@ type signedHost struct {
 	signed, signedStat             string
 	fail                           string
 	cmds                           []string
+	stdins                         []string
 }
 
 var readMarker = regexp.MustCompile(`--conn3x-[0-9a-f]{24}--`)
 
-func (h *signedHost) Run(_ context.Context, cmd string, _ []byte) (ssh.Result, error) {
-	h.cmds = append(h.cmds, cmd)
+func (h *signedHost) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result, error) {
+	// Guard quotes the script; tests read it as sh will.
+	h.cmds, h.stdins = append(h.cmds, strings.ReplaceAll(cmd, `'\''`, "'")), append(h.stdins, string(stdin))
 	if strings.Contains(cmd, `tmp=$d/cert`) {
 		if h.fail != "" {
 			return ssh.Result{ExitCode: 1, Stderr: []byte(h.fail)}, nil
@@ -99,6 +103,14 @@ func parsePEM(t *testing.T, s string) []byte {
 	return b.Bytes
 }
 
+// tamperedCSR is a request with its self-signature's last byte changed.
+func tamperedCSR(t *testing.T, csr string) string {
+	t.Helper()
+	der := parsePEM(t, csr)
+	der[len(der)-1] ^= 0xff
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+}
+
 // tampered is cert with its signature's last byte changed.
 func tampered(t *testing.T, cert string) string {
 	t.Helper()
@@ -159,12 +171,20 @@ func TestReadSignedCertFixtures(t *testing.T) {
 			if c.Matches(s, cert.NotAfter.Add(-4*24*time.Hour)) {
 				t.Error("4 days left with 5 days' notice should renew")
 			}
-			// The host's clock, when it's sane, decides.
-			if s.Now = cert.NotAfter.Add(-4 * 24 * time.Hour); c.Matches(s, s.Now.Add(-time.Hour)) {
+			// The host's clock, when it's sane, decides: an hour inside the
+			// notice by the host, an hour outside it by the controller.
+			inside, outside := cert.NotAfter.Add(-5*24*time.Hour+time.Hour), cert.NotAfter.Add(-5*24*time.Hour-time.Hour)
+			if !c.Matches(s, outside) {
+				t.Fatal("an hour outside the notice should match")
+			}
+			if s.Now = inside; c.Matches(s, outside) {
 				t.Error("the host's clock was ignored")
 			}
-			if s.Now = cert.NotAfter.Add(-4 * 24 * time.Hour); !c.Matches(s, start) {
-				t.Error("a host clock days away was trusted")
+			if s.Now = inside.Add(-48 * time.Hour); c.Matches(s, inside) {
+				t.Error("a host clock two days away was trusted")
+			}
+			if s.Now = time.Date(2019, 1, 1, 0, 0, 0, 0, time.UTC); !c.Matches(s, outside) {
+				t.Error("a host clock before 2020 was trusted")
 			}
 
 			for name, change := range map[string]func(h *signedHost){
@@ -173,6 +193,7 @@ func TestReadSignedCertFixtures(t *testing.T) {
 				"another subject":  func(h *signedHost) { h.csr = f.csr4 },
 				"another CA":       func(h *signedHost) { h.ca = f.ca2 },
 				"a tampered file":  func(h *signedHost) { h.cert = tampered(t, f.cert) },
+				"a bad request":    func(h *signedHost) { h.csr = tamperedCSR(t, f.csr) },
 				"no request":       func(h *signedHost) { h.csr = "" },
 				"no CA":            func(h *signedHost) { h.ca = "" },
 				"not a cert":       func(h *signedHost) { h.cert = "hello\n" },
@@ -201,7 +222,7 @@ func TestReadSignedCertFixtures(t *testing.T) {
 	if _, err := ReadSignedCert(ctx, &queue{res: []ssh.Result{out("garbage")}}, c); err == nil {
 		t.Error("output without sections read")
 	}
-	if !strings.Contains(h.cmds[0], "head -c 262144") || !strings.Contains(h.cmds[0], "stat -L -c") || strings.Contains(h.cmds[0], "openssl") {
+	if !strings.Contains(h.cmds[0], "\nif route_settled \"$csr\" && [ -f \"$csr\" ]; then head -c 262144 -- \"$csr\"; fi\n") || !strings.Contains(h.cmds[0], "stat -L -c") || strings.Contains(h.cmds[0], "openssl") {
 		t.Errorf("the read must be bounded, stat the CA key and never open it:\n%s", h.cmds[0])
 	}
 }
@@ -230,14 +251,51 @@ func TestApplySignedCert(t *testing.T) {
 	req, _ := x509.ParseCertificateRequest(parsePEM(t, f.csr))
 	sign := h.cmds[1]
 	for _, want := range []string{
-		`openssl x509 -req -in "$csr" -CA "$ca" -CAkey "$cak" -passin pass: -set_serial 0x`, "-days 10 -extfile",
-		"subjectAltName = DER:" + hex.EncodeToString(san(req.Extensions).Value), "basicConstraints = critical,CA:FALSE", "authorityKeyIdentifier = keyid,issuer",
-		`[ ! -L "$p" ]`, "umask 077", `d=$(mktemp -d "$(dirname -- "$p")/.conn3x.XXXXXX")`, "chmod 0644", "</dev/null",
+		`awk -v d="$d" '$0 == "--conn3x-csr--" { f = 1; next } { print > (f ? d "/csr" : d "/ext") }'` + "\n",
+		`openssl x509 -req -in "$d/csr" -CA "$ca" -CAkey "$cak" -passin pass: -set_serial 0x`,
+		` -days 10 -extfile "$d/ext" -out "$tmp" </dev/null 2>&1 >/dev/null || { echo "openssl couldn't sign`,
+		`[ ! -L "$p" ]`, "umask 077", `d=$(mktemp -d "$(dirname -- "$p")/.conn3x.XXXXXX")`, "chmod 0644",
 	} {
 		if !strings.Contains(sign, want) {
 			t.Errorf("signing lacks %q:\n%s", want, sign)
 		}
 	}
+	if strings.Contains(sign, "BEGIN CERTIFICATE REQUEST") || strings.Contains(sign, "subjectAltName") {
+		t.Errorf("the request or extensions went in argv:\n%s", sign)
+	}
+	ext, csrIn, ok := strings.Cut(h.stdins[1], "--conn3x-csr--\n")
+	if !ok || csrIn != f.csr || !strings.Contains(ext, "subjectAltName = DER:"+hex.EncodeToString(san(req.Extensions).Value)+"\n") ||
+		!strings.Contains(ext, "basicConstraints = critical,CA:FALSE\n") || !strings.Contains(ext, "authorityKeyIdentifier = keyid,issuer\n") {
+		t.Errorf("stdin, %v, request %q:\n%s", ok, csrIn, h.stdins[1])
+	}
+
+	// A file with two requests: the one Go read is the one signed, not
+	// the NEW CERTIFICATE REQUEST openssl would take first.
+	h = fresh()
+	h.csr = strings.Replace(f.csr2, "CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST", 2) + f.csr
+	if _, err := ApplySignedCert(ctx, h, c, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, csrIn, _ := strings.Cut(h.stdins[1], "--conn3x-csr--\n"); csrIn != f.csr {
+		t.Errorf("signed the wrong request:\n%s", csrIn)
+	}
+
+	// 300 names stay out of argv.
+	many := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "many"}}
+	for i := range 300 {
+		many.DNSNames = append(many.DNSNames, "host-"+strconv.Itoa(i)+".a-rather-long-internal-domain.example")
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, many, ecKey(t, elliptic.P256()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h = fresh()
+	h.csr, h.signed = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})), ""
+	_, _ = ApplySignedCert(ctx, h, c, now)
+	if len(h.cmds) < 2 || len(h.cmds[1]) > 20000 || len(h.stdins[1]) < 20000 {
+		t.Errorf("argv %d bytes, stdin %d bytes, want the names on stdin", len(h.cmds[1]), len(h.stdins[1]))
+	}
+
 	h2 := fresh()
 	if _, err := ApplySignedCert(ctx, h2, c, now); err != nil {
 		t.Fatal(err)
@@ -307,5 +365,65 @@ func TestExtensionsCopiesOnlyNames(t *testing.T) {
 	}})
 	if ext := extensions(critical); !strings.Contains(ext, "subjectAltName = critical,DER:3003820161\n") || strings.Contains(ext, "CA:TRUE") {
 		t.Errorf("an empty subject's critical names, and no CA:\n%s", ext)
+	}
+}
+
+// A certificate from the CA, for the request, matches only with the uses
+// this step gives and the request's names as they were asked for.
+func TestSignedCertMatchesUses(t *testing.T) {
+	caKey, key := ecKey(t, elliptic.P256()), ecKey(t, elliptic.P256())
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "CA"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(3650 * 24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := x509.ParseCertificate(caDER)
+	sanExt := pkix.Extension{Id: oidSAN, Value: []byte{0x30, 0x0b, 0x82, 0x09, 'w', 'e', 'b', '1', '.', 't', 'e', 's', 't'}}
+	request := func(ext pkix.Extension) *x509.CertificateRequest {
+		der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "web1.test"}, ExtraExtensions: []pkix.Extension{ext}}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _ := x509.ParseCertificateRequest(der)
+		return r
+	}
+	req := request(sanExt)
+	sign := func(change func(*x509.Certificate)) *x509.Certificate {
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "web1.test"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(90 * 24 * time.Hour),
+			BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, ExtraExtensions: []pkix.Extension{sanExt}}
+		change(tmpl)
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, _ := x509.ParseCertificate(der)
+		return cert
+	}
+	c := SignedCert{Path: "/c", CSRPath: "/r", CACertPath: "/ca", CAKeyPath: "/cak"}
+	state := func(cert *x509.Certificate, req *x509.CertificateRequest) SignedCertState {
+		return SignedCertState{Exists: true, Cert: cert, CSR: req, CA: ca, Mode: "0644"}
+	}
+	if !c.Matches(state(sign(func(*x509.Certificate) {}), req), now) {
+		t.Fatal("the certificate this step would sign doesn't match")
+	}
+	for name, change := range map[string]func(*x509.Certificate){
+		"a CA":           func(c *x509.Certificate) { c.IsCA = true },
+		"other key uses": func(c *x509.Certificate) { c.KeyUsage = x509.KeyUsageDigitalSignature },
+		"server only":    func(c *x509.Certificate) { c.ExtKeyUsage = c.ExtKeyUsage[:1] },
+		"another use":    func(c *x509.Certificate) { c.UnknownExtKeyUsage = []asn1.ObjectIdentifier{{1, 2, 3, 4}} },
+		"critical names": func(c *x509.Certificate) {
+			c.ExtraExtensions = []pkix.Extension{{Id: oidSAN, Critical: true, Value: sanExt.Value}}
+		},
+	} {
+		if c.Matches(state(sign(change), req), now) {
+			t.Errorf("%s matched", name)
+		}
+	}
+	critical := pkix.Extension{Id: oidSAN, Critical: true, Value: sanExt.Value}
+	if !c.Matches(state(sign(func(c *x509.Certificate) { c.ExtraExtensions = []pkix.Extension{critical} }), request(critical)), now) {
+		t.Error("critical names asked for and given didn't match")
 	}
 }
