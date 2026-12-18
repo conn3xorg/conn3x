@@ -149,7 +149,7 @@ func (r *role) objectVariables(vb *hclwrite.Body, defaultsFile string) {
 				obj[f] = cty.StringVal(o.values[f])
 			}
 			b.SetAttributeRaw("type", rawTokens("object({ "+strings.Join(typ, ", ")+" })"))
-			if r.secretNames[k] {
+			if r.secretDefault(k) {
 				r.withheld = append(r.withheld, k)
 			} else {
 				b.SetAttributeValue("default", cty.ObjectVal(obj))
@@ -184,7 +184,7 @@ func (r *role) mapLenVariable(vb *hclwrite.Body, k, defaultsFile string) {
 		}
 		items[i] = cty.ObjectVal(obj)
 	}
-	if r.secretNames[k] {
+	if r.secretDefault(k) {
 		r.withheld = append(r.withheld, k)
 	} else {
 		b.SetAttributeValue("default", cty.TupleVal(items))

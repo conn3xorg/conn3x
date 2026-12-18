@@ -677,6 +677,9 @@ func (in *input) render(key, s string) string {
 	if strings.Contains(out, vaultMark) {
 		in.fail(key + " is encrypted with Ansible Vault, which the converter can't read. Move the secret to a SOPS file, such as with ansible-vault view <file> | sops -e --input-type yaml --output-type yaml --age <recipient> /dev/stdin > secrets.sops.yaml, and read it with ephemeral \"conn3x_secrets\" into a write-only argument")
 	}
+	if strings.Contains(out, secretMark) {
+		in.fail(key + " uses a secret the play or inventory sets, which the converter doesn't write into the circuit; pass it to a write-only argument from a sensitive variable")
+	}
 	if strings.Contains(out, "{{") || strings.Contains(out, "{%") {
 		in.fail(key + " uses a Jinja expression the converter can't translate" + jinjaWhy(out))
 		// It reads item, so that, and not the loop, is what stops it.
@@ -1964,6 +1967,9 @@ func (in *input) repoDefault() (*attr, string) {
 		ids = append(ids, strings.TrimSpace(id))
 	}
 	if err := (pkg.Desired{Name: "x", State: pkg.Present, EnableRepositories: ids}).Validate(); d.value != "" && err != nil {
+		if in.role.secretDefault(name) {
+			return nil, fmt.Sprintf("can't be a package step: the role default %q, kept secret here, isn't repository IDs", name)
+		}
 		return nil, fmt.Sprintf("can't be a package step: %s, from the role default %q", err, name)
 	}
 	ref := in.role.ref(name)
@@ -4472,7 +4478,7 @@ func (in *input) cmdMark(expr string, w shlexWord, m shlexMark, expand bool) (st
 	}
 	for _, r := range rules {
 		if !cmdRuleOK(d.value, r) {
-			return "", fmt.Sprintf("puts the role default %q in its command, and with the role's own value, %q, Ansible's command module would %s; Conn3x keeps a default as one piece of one argument", name, d.value, cmdRules[r][1])
+			return "", fmt.Sprintf("puts the role default %q in its command, and with the role's own value, %s, Ansible's command module would %s; Conn3x keeps a default as one piece of one argument", name, in.role.shown(name), cmdRules[r][1])
 		}
 	}
 	if in.pathRules == nil {

@@ -39,7 +39,7 @@ type Result struct {
 	handlers handlerSet
 	notified map[string]bool
 	// withheld are a role's variables whose secret default it left out,
-	// and sensitive those of them its circuit marks sensitive.
+	// and sensitive those its circuit marks sensitive.
 	withheld  []string
 	sensitive map[string]bool
 }
@@ -412,7 +412,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// for review.
 	if group != nil {
 		for k, v := range group.CommonVars() {
-			vars[k] = v
+			vars[k] = hideSecret(k, v)
 		}
 	}
 	c.retypedVars = map[string]string{}
@@ -421,7 +421,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	for _, src := range append([]*yaml.Node{p["vars"]}, c.playFiles...) {
 		for k, v := range mapping(src) {
 			if v.Kind == yaml.ScalarNode {
-				vars[k] = v.Value
+				vars[k] = hideSecret(k, v.Value)
 				delete(c.retypedVars, k)
 				if why := yaml11Retyped(k, v); why != "" {
 					c.retypedVars[k] = why
@@ -1521,6 +1521,9 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	}
 	name := hideName(scalar(t["name"]))
 	noLog := c.hidesValues(node)
+	if noLog && c.role != nil {
+		c.role.noLogUses(node, t)
+	}
 	if why := c.noLogFirst(node, t); noLog && why != "" {
 		c.issue(body, name, node, why)
 		return
@@ -3058,6 +3061,20 @@ func moduleOf(t map[string]*yaml.Node) (string, map[string]*yaml.Node) {
 // notNFC is why the converter refuses text that isn't Unicode NFC. Ansible
 // writes text as given, and cty, under every OpenTofu string, composes it.
 const notNFC = "has text that isn't in Unicode NFC, such as e followed by U+0301, which OpenTofu would write composed, as U+00E9, where Ansible writes it as given; compose it and convert again"
+
+// secretMark stands in for a play or inventory value whose name says it's
+// a secret, so a step that uses it stays for review rather than hold it.
+const secretMark = "{{ a secret the converter leaves out }}"
+
+// hideSecret is v, the value of k, or secretMark when it's a secret by
+// secretDefaultText. Vault and convert.LooksSecret values have their own
+// reasons, so they stay as they are.
+func hideSecret(k, v string) string {
+	if v != vaultMark && !convert.LooksSecret(v) && secretDefaultText(k, v) {
+		return secretMark
+	}
+	return v
+}
 
 // vaultMark stands in for a value encrypted with Ansible Vault, which the
 // converter can't read. It's a Jinja expression nothing fills in, so whatever

@@ -161,7 +161,7 @@ func (c *converter) templateNames(names []string, args map[string]*yaml.Node, va
 		return names
 	}
 	src := scalar(args["src"])
-	if m := bareRef.FindStringSubmatch(src); m != nil && c.role.defaults[m[1]] != nil {
+	if m := bareRef.FindStringSubmatch(src); m != nil && c.role.defaults[m[1]] != nil && !c.role.secretDefault(m[1]) {
 		src = c.role.defaults[m[1]].value
 	}
 	srcs := familySrcs(src, "")

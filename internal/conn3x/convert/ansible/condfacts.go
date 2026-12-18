@@ -485,6 +485,8 @@ func (r *role) factExpr(x string) (ref, expr string, lits []string, ok bool) {
 		case d != nil:
 			base = r.ref(x)
 			lits = append(lits, d.value)
+			// A secret's value isn't one a reason can quote.
+			allLit = allLit && !r.secretDefault(x)
 		case r.callerCand[x]:
 			// Only the caller sets it, as the set_fact's own when tests.
 			base, allLit, null = "var."+x, false, true

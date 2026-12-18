@@ -70,6 +70,13 @@ func (c *converter) protectSecrets(steps []step, args map[string]*yaml.Node, whe
 			return fmt.Sprintf("sets no_log and gives %s a value written into the role, so the secret would be in this file too; pass it in a role default instead", key)
 		}
 		for _, m := range refs {
+			// A secret whether the task converts or not, as one built
+			// from other defaults is.
+			if c.role != nil && (m[1] == "var" || m[1] == "local") {
+				c.role.secretVia[m[2]] = true
+			}
+		}
+		for _, m := range refs {
 			if m[1] != "var" || !c.role.carried[m[2]] {
 				return fmt.Sprintf("sets no_log and gives %s %s, which isn't a role default the converter carries over, so it can't keep the value out of this file", key, m[0])
 			}
@@ -164,6 +171,23 @@ func (c *converter) protectSecrets(steps []step, args map[string]*yaml.Node, whe
 	}
 	return ""
 }
+
+// noLogUses marks as secrets, whether the no_log task node converts or
+// not, the list it loops over and each map whose field or item it reads,
+// as {{ x.key }} or {{ x[0] }}: the default then holds what it hides.
+func (r *role) noLogUses(node *yaml.Node, t map[string]*yaml.Node) {
+	if m := bareRef.FindStringSubmatch(firstOf(scalar(t["loop"]), scalar(t["with_items"]))); m != nil {
+		r.secretVia[m[1]] = true
+	}
+	text, _ := yaml.Marshal(node)
+	for _, m := range fieldRef.FindAllStringSubmatch(string(text), -1) {
+		if m[1] != "item" {
+			r.secretVia[m[1]] = true
+		}
+	}
+}
+
+var fieldRef = regexp.MustCompile(`\{\{-?\s*([A-Za-z_][A-Za-z0-9_]*)\s*[.\[]`)
 
 // noLogNote says how a converted no_log task's secrets reach the host.
 func noLogNote(uses map[string]int) string {

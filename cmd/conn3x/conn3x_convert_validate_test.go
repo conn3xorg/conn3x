@@ -31,7 +31,8 @@ func TestConvertSaltPillarValidates(t *testing.T) {
 // A playbook's role whose default is a secret, left out of the role's
 // circuit, passes init, validate and plan: the root declares a variable
 // for it, sensitive only where the role's is, and passes it to the module
-// call, and no file holds the secret (#2190).
+// call, and no file holds the secret (#2190). So does a secret the role's
+// vars/ sets, or the play's vars or a role parameter pass (#2191).
 func TestConvertRoleSecretDefaultValidates(t *testing.T) {
 	line := func(v string) string {
 		return "- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ " + v + " }}\"}\n"
@@ -73,6 +74,35 @@ func TestConvertRoleSecretDefaultValidates(t *testing.T) {
 				"roles/web/defaults/main.yml": "db_password: hunter2\n", "roles/web/tasks/main.yml": line("db_password")},
 			vars: `web_db_password = "x"`,
 			want: []string{"db_password = var.web_db_password", "TODO(convert)"},
+		},
+		"role vars": {
+			files: map[string]string{"site.yml": roles, "roles/web/vars/main.yml": "db_password: hunter2\n", "roles/web/tasks/main.yml": line("db_password")},
+			vars:  `web_db_password = "x"`,
+			want:  []string{"db_password = var.web_db_password"},
+		},
+		"play vars": {
+			files: map[string]string{"site.yml": "- hosts: all\n  vars: {db_password: hunter2}\n  roles: [web]\n",
+				"roles/web/defaults/main.yml": "db_password: \"\"\n", "roles/web/tasks/main.yml": line("db_password")},
+			vars: `web_db_password = "x"`,
+			want: []string{"db_password = var.web_db_password"},
+		},
+		"role parameter": {
+			files: map[string]string{"site.yml": "- hosts: all\n  roles:\n    - {role: web, db_password: hunter2}\n",
+				"roles/web/defaults/main.yml": "db_password: \"\"\n", "roles/web/tasks/main.yml": line("db_password") + "  when: db_password != ''\n"},
+			vars: `web_db_password = "x"`,
+			want: []string{"db_password = var.web_db_password"},
+		},
+		"no_log role parameter": {
+			files: map[string]string{"site.yml": "- hosts: all\n  roles:\n    - {role: web, rhsm_key: hunter2}\n", "roles/web/defaults/main.yml": "rhsm_key: \"\"\n",
+				"roles/web/tasks/main.yml": "- name: register\n  no_log: true\n  community.general.redhat_subscription: {activationkey: \"{{ rhsm_key }}\", org_id: '1'}\n"},
+			vars: `web_rhsm_key = "x"`,
+			want: []string{"rhsm_key = var.web_rhsm_key", "sensitive   = true"},
+		},
+		"root name taken": {
+			files: map[string]string{"site.yml": "- hosts: all\n  roles:\n    - role: ssh\n", "roles/ssh/defaults/main.yml": "user: hunter2\n",
+				"roles/ssh/tasks/main.yml": "- name: register\n  no_log: true\n  community.general.redhat_subscription: {activationkey: \"{{ user }}\", org_id: '1'}\n"},
+			vars: `ssh__user = "x"`,
+			want: []string{"user = var.ssh__user", "sensitive   = true"},
 		},
 		"names collide": {
 			files: map[string]string{"site.yml": "- hosts: all\n  roles:\n    - role: web\n    - role: web_db\n",

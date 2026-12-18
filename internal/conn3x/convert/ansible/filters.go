@@ -118,7 +118,7 @@ func (in *input) filter(key, f, v, m string, inPath, atStart, atEnd bool) string
 		return refMark(hclDirname("var." + name))
 	}
 	if !isASCII(d.value) {
-		in.fail(fmt.Sprintf("%s uses %s, and the role's own value, %q, isn't ASCII: Python and Conn3x lowercase some other letters differently, such as İ", key, expr, d.value))
+		in.fail(fmt.Sprintf("%s uses %s, and the role's own value, %s, isn't ASCII: Python and Conn3x lowercase some other letters differently, such as İ", key, expr, in.role.shown(name)))
 		return m
 	}
 	if in.pathRules == nil {

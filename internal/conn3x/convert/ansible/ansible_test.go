@@ -1322,7 +1322,8 @@ func TestSecretNotifyName(t *testing.T) {
 }
 
 // A lineinfile line is checked once its variables are filled in, from play
-// vars, a loop's items or the role's vars/main.yml.
+// vars or a loop's items. A secret in the role's vars/main.yml becomes a
+// variable the caller sets instead (#2191).
 func TestSecretLineRendered(t *testing.T) {
 	for _, play := range []string{
 		"- hosts: all\n  vars: {pw: password=hunter2xyz}\n  tasks:\n    - lineinfile: {path: /etc/a, line: \"{{ pw }}\"}\n",
@@ -1340,7 +1341,7 @@ func TestSecretLineRendered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, looksSecret) {
+	if res.Converted != 1 || len(res.Review) != 0 || strings.Contains(shown(res), "hunter2") {
 		t.Errorf("review %+v\n%s", res.Review, shown(res))
 	}
 }

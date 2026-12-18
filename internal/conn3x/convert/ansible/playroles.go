@@ -61,7 +61,7 @@ type convertedRole struct {
 	// withheld are its variables whose secret default it left out, which
 	// each call passes from a root variable.
 	withheld  []string
-	sensitive map[string]bool // those of withheld a no_log task marks sensitive
+	sensitive map[string]bool // its variables a no_log task marks sensitive
 	deps      []*roleCall     // its meta/ dependencies, which run before it
 	// again is meta/'s allow_duplicates: the role runs each time it's
 	// listed, not once a play.
@@ -581,9 +581,10 @@ type secretVar struct {
 	sensitive bool
 }
 
-// secretRoot is the root variable for the role r's withheld secret k,
-// declared the first time: <role>_<k>, or <role>__<k> if another role's
-// secret has that name, as web's db_password and web_db's password would.
+// secretRoot is the root variable for the role r's secret k, which it
+// withholds or a play passes, declared the first time: <role>_<k>, or
+// <role>__<k> if another role's secret or the root's own variable has that
+// name, as web's db_password and web_db's password would.
 func (c *converter) secretRoot(r *convertedRole, k string) string {
 	id := r.dir + "/" + k
 	for name, v := range c.secretVars {
@@ -592,11 +593,15 @@ func (c *converter) secretRoot(r *convertedRole, k string) string {
 		}
 	}
 	base := strings.ReplaceAll(strings.TrimPrefix(r.dir, "circuit-"), "-", "_")
+	// The root declares these itself.
+	taken := func(n string) bool {
+		return c.secretVars[n] != nil || n == "ssh_user" || n == "ssh_private_key_file" || strings.HasSuffix(n, "_hosts")
+	}
 	name := base + "_" + k
-	if c.secretVars[name] != nil {
+	if taken(name) {
 		name = base + "__" + k
 	}
-	for n := 2; c.secretVars[name] != nil; n++ {
+	for n := 2; taken(name); n++ {
 		name = fmt.Sprintf("%s__%s_%d", base, k, n)
 	}
 	if c.secretVars == nil {
@@ -605,8 +610,11 @@ func (c *converter) secretRoot(r *convertedRole, k string) string {
 	// Sensitive only where the role's own variable is: a when or a loop
 	// can't read a sensitive value, and the converter keeps those out of
 	// both.
-	c.secretVars[name] = &secretVar{id: id, sensitive: r.sensitive[k],
-		desc: fmt.Sprintf("%s for %s: a secret default in %sdefaults, which the converter leaves out, so set it yourself.", k, r.dir, r.from)}
+	desc := fmt.Sprintf("%s for %s: a secret in %sdefaults or %svars, which the converter leaves out, so set it yourself.", k, r.dir, r.from, r.from)
+	if !slices.Contains(r.withheld, k) {
+		desc = fmt.Sprintf("%s for %s: a secret the playbook passes, which the converter leaves out, so set it yourself.", k, r.dir)
+	}
+	c.secretVars[name] = &secretVar{id: id, sensitive: r.sensitive[k], desc: desc}
 	return name
 }
 
@@ -674,11 +682,15 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 	if len(keys) > 0 {
 		b.AppendNewline()
 	}
+	var secret []string
 	for _, k := range keys {
 		v, number, why := plainValue(vals[k])
 		switch {
 		case why != "":
 			c.issue(b, what, vals[k], fmt.Sprintf("sets %s to %s, which the converter can't carry over yet", k, why))
+		case slices.Contains(r.withheld, k) || r.sensitive[k] || secretNode(k, vals[k]):
+			// A secret: the module gets it from a root variable instead.
+			secret = append(secret, k)
 		case number:
 			b.SetAttributeRaw(k, rawTokens(v))
 		default:
@@ -688,8 +700,11 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 	gap := true
 	for _, k := range r.withheld {
 		if _, _, why := plainValue(vals[k]); vals[k] != nil && why == "" {
-			continue // set above
+			continue // in secret
 		}
+		secret = append(secret, k)
+	}
+	for _, k := range secret {
 		if gap {
 			b.AppendNewline()
 			gap = false
