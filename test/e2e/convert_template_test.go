@@ -117,7 +117,7 @@ func TestConvertRoleTemplates(t *testing.T) {
 		}
 	}
 	// A version Conn3x can't compare as LooseVersion does stops the plan.
-	w.write(vars{h.port, h.keyFile, h.knownHosts, `  jinja_version = "3.12b"` + "\n"})
+	w.write(vars{h.port, h.keyFile, h.knownHosts, `  jinja_version = "3.12b"` + "\n" + `  jinja_secret = "s3cret"` + "\n"})
 	if out, _ := w.conn3x("plan", "-no-color"); !strings.Contains(out, "jinja_version must be numbers") {
 		t.Fatalf("plan with jinja_version 3.12b:\n%s", out)
 	}
