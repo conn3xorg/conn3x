@@ -497,11 +497,11 @@ func Apply(ctx context.Context, r modules.Runner, s Spec) (Host, error) {
 	if err != nil || h.InSync(s) {
 		return h, err
 	}
-	// Replacing a link with a file would take the link's 0777 mode, or
-	// write where the link points.
 	if w := h.dashes(); w != "" {
 		return Host{}, fmt.Errorf("%s holds a bare --, and the kernel hands everything after it to init, so an argument set there would do nothing; move what follows -- by hand first", w)
 	}
+	// Replacing a link with a file would take the link's 0777 mode, or
+	// write where the link points.
 	if h.DefaultLink {
 		return Host{}, errors.New("/etc/default/grub is a symbolic link, which Conn3x won't write through or replace; make it a regular file")
 	}
