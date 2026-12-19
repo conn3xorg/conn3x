@@ -46,8 +46,9 @@ type Result struct {
 	withheld  []string
 	sensitive map[string]bool
 	// secretReads are the names a role reads as a secret, its own or a
-	// caller's, "*" or "" for any.
+	// caller's, "*" or "" for any, and roleCalls the roles its tasks run.
 	secretReads map[string]bool
+	roleCalls   []string
 }
 
 // Options change how a playbook converts.
@@ -447,9 +448,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	srcs := append([]*yaml.Node{p["vars"]}, c.playFiles...)
 	all := append(invs, srcs...)
 	// A role the play runs reads its vars: what a call passes ties as task
-	// vars do, and a name the role reads under no_log or holds a secret
-	// in is a secret here too. "" is any, for a role it can't read, or
-	// one run under no_log (#2220).
+	// vars do, and a name the role, or one it runs, reads under no_log or
+	// holds a secret in is a secret here too. "" is any, for a role it
+	// can't find or read, or one run under no_log (#2220).
 	var roleReads []string
 	ranRole := map[string]bool{}
 	var runs func(name string)
@@ -458,18 +459,20 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			return
 		}
 		ranRole[name] = true
-		r, why := c.convertRole(name, nil, "")
+		r, _ := c.convertRole(name, nil, "")
 		if r == nil {
-			// One that isn't there reads nothing the converter writes.
-			if !strings.HasPrefix(why, "runs the role "+name+", which isn't at ") {
-				roleReads = append(roleReads, "")
-			}
+			// Not found where Ansible looks, or not one it can read: it
+			// could read any.
+			roleReads = append(roleReads, "")
 			return
 		}
 		roleReads = append(roleReads, slices.Collect(maps.Keys(r.reads))...)
 		for _, d := range r.deps {
 			all = append(all, deref(d.node), mapping(d.node)["vars"])
 			runs(d.role)
+		}
+		for _, n := range r.calls {
+			runs(n)
 		}
 	}
 	for _, n := range seq(p["roles"]) {
@@ -486,6 +489,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// unread notes (#2220).
 	var sets func(n *yaml.Node, dir string)
 	read, unread := map[string]bool{}, false
+	// An include_vars ties as set_fact does, by the rule varsSink keeps.
+	vs := &varsSink{add: func(n *yaml.Node) { all = append(all, n) }, unread: func() { unread = true },
+		places: []string{".", "vars"}, family: []varsWalk{{"vars", true, false}, {".", false, true}}, seen: map[string]bool{}}
 	sets = func(n *yaml.Node, dir string) {
 		if n == nil {
 			return
@@ -493,8 +499,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		if n.Kind == yaml.MappingNode {
 			all = append(all, setsOf(mapping(n))...)
 			mod, args := taskModule(mapping(n))
-			if mod == "include_role" || mod == "import_role" {
+			switch mod {
+			case "include_role", "import_role":
 				runs(scalar(args["name"]))
+			case "include_vars":
+				c.includeVars(mapping(n), args, vs, dir)
 			}
 			if f := path.Clean(firstOf(scalar(args["file"]), scalar(args["_raw"]))); strings.HasSuffix(mod, "_tasks") || mod == "include" {
 				// Beside the file that includes it, or beside the playbook.

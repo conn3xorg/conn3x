@@ -16,6 +16,16 @@ variable "ssh_private_key_file" {
   description = "Private key Conn3x logs in with."
 }
 
+variable "web_2_web_port" {
+  type        = any
+  description = "web_port for module web_2: a secret the playbook passes, which the converter leaves out, so set it yourself."
+}
+
+variable "web_web_port" {
+  type        = any
+  description = "web_port for module web: a secret the playbook passes, which the converter leaves out, so set it yourself."
+}
+
 circuit "web" {
   hosts = var.web_hosts
 
@@ -40,7 +50,7 @@ module "web" {
   ssh_private_key_file = var.ssh_private_key_file
   ssh_become           = true
 
-  web_port = 8080
+  web_port = var.web_web_port
 
   depends_on = [conn3x_package.web__install_curl]
 }
@@ -80,7 +90,7 @@ module "web_2" {
   #       web_port: (secret left out; see the playbook)
   #       web_extra: (secret left out; see the playbook)
 
-  web_port = 9090
+  web_port = var.web_2_web_port
 
   depends_on = [conn3x_file.web_2__write_the_motd]
 }

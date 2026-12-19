@@ -313,3 +313,46 @@ func TestSecretPathsIncludeVarsRule(t *testing.T) {
 		})
 	}
 }
+
+// What a play's roles read reaches the play's vars however the role is
+// found or reads it: a role another role runs, one under roles/sub/ or
+// roles_path, a secret default, vars or set_fact built from a play var,
+// and the play's own include_vars. A role it can't find withholds every
+// play var (#2220 scan).
+func TestSecretPathsPlayRolesFound(t *testing.T) {
+	pt := func(v string) string {
+		return "    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ " + v + " }}\"}\n"
+	}
+	pl := func(v string) string { return "  tasks:\n" + pt(v) }
+	nl := "- name: register\n  no_log: true\n  command: \"register {{ x }}\"\n"
+	reg := "- name: register\n  no_log: true\n  command: \"register {{ code }}\"\n"
+	h := "- hosts: all\n  vars: {code: ZZS1}\n"
+	for name, tc := range map[string]playCase{
+		"nested include_role": {site: h + "  roles: [mid]\n" + pl("code"), files: map[string]string{"roles/mid/tasks/main.yml": "- include_role: {name: web}\n"}},
+		"nested import_role":  {site: h + "  roles: [mid]\n" + pl("code"), files: map[string]string{"roles/mid/tasks/main.yml": "- import_role: {name: web}\n"}},
+		"nested Jinja role":   {site: h + "  roles: [mid]\n" + pl("code"), files: map[string]string{"roles/mid/tasks/main.yml": "- include_role: {name: \"{{ r }}\"}\n"}},
+		"missing role":        {site: h + "  roles: [gone]\n" + pl("code")},
+		"missing dependency": {site: h + "  roles: [d]\n" + pl("code"),
+			files: map[string]string{"roles/d/meta/main.yml": "dependencies: [gone]\n", "roles/d/tasks/main.yml": ""}},
+		"roles sub":  {site: h + "  roles: [sub/w3]\n" + pl("code"), files: map[string]string{"roles/sub/w3/tasks/main.yml": reg}},
+		"roles_path": {site: h + "  roles: [w4]\n" + pl("code"), files: map[string]string{"ansible.cfg": "[defaults]\nroles_path = galaxy\n", "galaxy/w4/tasks/main.yml": reg}},
+		"secret default": {site: h + "  roles: [r]\n" + pl("code"),
+			files: map[string]string{"roles/r/defaults/main.yml": "db_password: \"{{ code }}\"\n", "roles/r/tasks/main.yml": "- name: c\n  command: \"true\"\n"}},
+		"no_log via default": {site: h + "  roles: [r]\n" + pl("code"),
+			files: map[string]string{"roles/r/defaults/main.yml": "x: \"{{ code }}\"\n", "roles/r/tasks/main.yml": nl}},
+		"no_log via vars": {site: h + "  roles: [r]\n" + pl("code"),
+			files: map[string]string{"roles/r/vars/main.yml": "x: \"{{ code }}\"\n", "roles/r/tasks/main.yml": nl}},
+		"set_fact secret": {site: h + "  roles: [r]\n" + pl("code"),
+			files: map[string]string{"roles/r/tasks/main.yml": "- set_fact: {db_password: \"{{ code }}\"}\n"}},
+		"play include_vars":         {site: h + "  tasks:\n    - include_vars: v.yml\n" + pt("code"), files: map[string]string{"v.yml": "db_password: \"{{ code }}\"\n"}},
+		"play include_vars vars/":   {site: h + "  tasks:\n    - include_vars: w.yml\n" + pt("code"), files: map[string]string{"vars/w.yml": "db_password: \"{{ code }}\"\n"}},
+		"play include_vars missing": {site: h + "  tasks:\n    - include_vars: gone.yml\n    - set_fact: {db_password: x}\n" + pt("code")},
+		"play include_vars Jinja":   {site: h + "  tasks:\n    - include_vars: \"{{ f }}\"\n" + pt("code")},
+		"role handler no_log": {site: h + "  roles: [r]\n" + pl("code"),
+			files: map[string]string{"roles/r/tasks/main.yml": "", "roles/r/handlers/main.yml": reg}},
+		"include_tasks in tasks/": {site: h + "  tasks:\n    - include_tasks: a.yml\n" + pt("code"),
+			files: map[string]string{"tasks/a.yml": "- set_fact: {db_password: \"{{ code }}\"}\n"}},
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+}

@@ -203,6 +203,10 @@ type role struct {
 	passed []*yaml.Node
 	hidden map[string]bool
 	sink   *varsSink // see varsSink
+	// tieSrcs are the nodes the tie graph is built from, and calls the
+	// roles its tasks run by include_role or import_role.
+	tieSrcs []*yaml.Node
+	calls   []string
 	// withheld are the variables left without their secret default, in
 	// the order written, which a caller must set.
 	withheld []string
@@ -1080,6 +1084,16 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			}
 		}
 	}
+	// And every name a secret's value reads, the role's or not: a caller's
+	// var it's built from holds the secret too (#2220).
+	for _, src := range r.tieSrcs {
+		for _, kv := range pairs(src) {
+			if r.secretNames[kv[0].Value] || r.secretVia[kv[0].Value] {
+				scalarsIn(kv[1], func(s string) { jinjaNames(s, false, func(n string) { c.res.secretReads[n] = true }) })
+			}
+		}
+	}
+	c.res.roleCalls = r.calls
 	for k, n := range r.secrets {
 		c.res.sensitive[k] = n > 0
 	}

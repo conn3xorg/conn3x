@@ -199,6 +199,7 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 	// What a set_fact, a task's vars or another file under vars/ sets ties
 	// as a default does, and is a secret itself as its name or text says.
 	srcs := append([]*yaml.Node{defaults, vars}, r.varNodes...)
+	r.tieSrcs = srcs
 	r.ties, r.planRead = tieSecrets(srcs...), map[string]bool{}
 	for i, src := range srcs {
 		for _, kv := range pairs(src) {

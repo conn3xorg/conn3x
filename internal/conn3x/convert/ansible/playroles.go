@@ -64,6 +64,7 @@ type convertedRole struct {
 	withheld  []string
 	sensitive map[string]bool // its variables a no_log task marks sensitive
 	reads     map[string]bool // Result.secretReads
+	calls     []string        // Result.roleCalls
 	deps      []*roleCall     // its meta/ dependencies, which run before it
 	// again is meta/'s allow_duplicates: the role runs each time it's
 	// listed, not once a play.
@@ -427,9 +428,14 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 		st, err := os.Stat(filepath.Join(c.path(rel), "tasks"))
 		return err == nil && st.IsDir()
 	}
-	// After roles/, Ansible looks beside the playbook itself.
-	if !strings.Contains(name, "/") && !isRole(rel) && isRole(name) {
-		rel = name
+	// Ansible looks in roles/, then roles_path, then beside the playbook.
+	if filepath.IsLocal(filepath.Clean(name)) {
+		for _, d := range append(append([]string{"roles"}, c.rolesPath()...), ".") {
+			if p := filepath.Join(d, name); isRole(p) {
+				rel = p
+				break
+			}
+		}
 	}
 	outside := fmt.Sprintf("runs the role %s, which is outside the playbook's directory, or is a link out of it or an absolute link, and the converter follows no link out of the directory, nor any absolute one; copy the role in if it belongs there", name)
 	if !filepath.IsLocal(rel) {
@@ -509,13 +515,41 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 	}
 	c.res.Converted += res.Converted
 	r := &convertedRole{dir: dir, vars: map[string]bool{}, deps: deps, again: truthy(scalar(mapping(meta)["allow_duplicates"])),
-		from: from, converted: res.Converted, handlers: res.handlers, notified: res.notified, withheld: res.withheld, sensitive: res.sensitive, reads: res.secretReads,
+		from: from, converted: res.Converted, handlers: res.handlers, notified: res.notified, withheld: res.withheld, sensitive: res.sensitive, reads: res.secretReads, calls: res.roleCalls,
 		events: roleEvents(res.Files["main.circuit.hcl"])}
 	for _, v := range res.Variables {
 		r.vars[v] = true
 	}
 	c.roles[key] = r
 	return r, ""
+}
+
+// rolesPath is ansible.cfg's roles_path, beside the playbook: each entry
+// inside the playbook's directory, as the converter reads no other.
+func (c *converter) rolesPath() []string {
+	b, err := c.readFile(c.path("ansible.cfg"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	section := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			section = strings.Trim(line, "[] ")
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || section != "defaults" || strings.TrimSpace(k) != "roles_path" {
+			continue
+		}
+		for _, d := range strings.Split(strings.TrimSpace(v), ":") {
+			if d = filepath.Clean(strings.TrimSpace(d)); d != "" && filepath.IsLocal(d) {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
 }
 
 // calls writes the blocks that call a role's circuit and, before it, its
@@ -721,7 +755,9 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 			b.SetAttributeValue(k, cty.StringVal(v))
 		}
 	}
-	gap := true
+	// One blank line before the secrets, unless only secrets follow the
+	// one above.
+	gap := len(keys) == 0 || len(secret) < len(keys)
 	for _, k := range r.withheld {
 		if _, _, why := plainValue(vals[k]); vals[k] != nil && why == "" {
 			continue // in secret

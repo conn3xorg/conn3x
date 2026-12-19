@@ -145,6 +145,7 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 	case "include_role", "import_role":
 		r.unknownVars = firstOf(r.unknownVars, at.where+" runs another role, whose defaults and vars Ansible reads too")
 		r.passed = append(r.passed, m["vars"])
+		r.calls = append(r.calls, scalar(args["name"]))
 	}
 }
 
