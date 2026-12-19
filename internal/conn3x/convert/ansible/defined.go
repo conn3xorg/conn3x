@@ -87,27 +87,10 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 			}
 		}
 	}
-	for _, dir := range []string{"tasks", "handlers", "vars"} {
+	c.varsWalk("vars")
+	for _, dir := range []string{"tasks", "handlers"} {
 		_ = filepath.WalkDir(c.path(dir), func(p string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() {
-				return nil
-			}
-			if dir == "vars" {
-				// Tied as vars/main.yml is, at any depth: a vars file only,
-				// and one with no extension that reads as one (#2220).
-				rel, _ := filepath.Rel(c.path("."), p)
-				switch ext := filepath.Ext(p); {
-				case slices.Contains([]string{".yml", ".yaml", ".json"}, ext):
-					c.varsNode(filepath.ToSlash(rel))
-				case ext == "":
-					b, err := c.scan(p)
-					var doc yaml.Node
-					if err != nil || bytes.HasPrefix(b, []byte("$ANSIBLE_VAULT")) {
-						r.varsUnread = true
-					} else if parse(b, &doc) == nil && len(doc.Content) > 0 && doc.Content[0].Kind == yaml.MappingNode {
-						c.varsNode(filepath.ToSlash(rel))
-					}
-				}
 				return nil
 			}
 			src, err := c.readFile(p)
@@ -121,6 +104,31 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 			return nil
 		})
 	}
+}
+
+// varsWalk ties every vars file under dir, in the role, as vars/main.yml
+// is, at any depth: a vars file only, and one with no extension that
+// reads as one (#2220).
+func (c *converter) varsWalk(dir string) {
+	_ = filepath.WalkDir(c.path(dir), func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(c.path("."), p)
+		switch ext := filepath.Ext(p); {
+		case slices.Contains([]string{".yml", ".yaml", ".json"}, ext):
+			c.varsNode(filepath.ToSlash(rel))
+		case ext == "":
+			b, err := c.scan(p)
+			var doc yaml.Node
+			if err != nil || bytes.HasPrefix(b, []byte("$ANSIBLE_VAULT")) {
+				c.role.varsUnread = true
+			} else if parse(b, &doc) == nil && len(doc.Content) > 0 && doc.Content[0].Kind == yaml.MappingNode {
+				c.varsNode(filepath.ToSlash(rel))
+			}
+		}
+		return nil
+	})
 }
 
 // scanSetters notes the names each mapping under n, in file, sets.
@@ -157,12 +165,26 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 		}
 	case "include_vars":
 		file := firstNode(args["file"], args["_raw"])
-		for _, f := range varsCandidates(scalar(file), m) {
+		files := varsCandidates(scalar(file), m)
+		if dir := args["dir"]; dir != nil {
+			// Each place it could be, in vars/ or the role, walked as vars/
+			// is; one with Jinja, or out of the role, could be anything.
+			files = nil
+			for _, d := range []string{path.Join("vars", scalar(dir)), scalar(dir)} {
+				if dir.Kind != yaml.ScalarNode || jinjaIn(d) || !filepath.IsLocal(d) {
+					r.varsUnread = true
+				} else {
+					c.varsWalk(d)
+				}
+			}
+		}
+		for _, f := range files {
 			switch {
 			case !jinjaIn(f) && !strings.ContainsAny(f, "*?["): // not a glob
 				for _, d := range []string{"vars", "."} {
 					c.varsNode(path.Join(d, f))
 				}
+			// shortcut: trusts a Jinja name like "{{ site }}.yml" to stay in vars/, but a value with ../ leaves it; withhold every name to close it.
 			case !walkedName(f):
 				r.varsUnread = true // it could load a file the scan doesn't read
 			}

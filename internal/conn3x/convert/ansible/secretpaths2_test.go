@@ -213,3 +213,28 @@ func TestSecretPathsPlayIncludes(t *testing.T) {
 		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
 	}
 }
+
+// include_vars dir: reads every vars file under a literal directory in
+// the role, and withholds every name for one with Jinja or out of it
+// (#2220).
+func TestSecretPathsIncludeVarsDir(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"in role": {"defaults/main.yml": "seed: ZZS1\n", "files/v/b.yml": "db_password: \"{{ seed }}\"\n",
+			"tasks/main.yml": "- include_vars: {dir: files/v}\n" + secretLine("seed")},
+		"in vars": {"defaults/main.yml": "seed: ZZS1\n", "vars/v/b": "db_password: \"{{ seed }}\"\n",
+			"tasks/main.yml": "- include_vars: {dir: v}\n" + secretLine("seed")},
+		"outside": {"defaults/main.yml": "seed: ZZS1\n", "tasks/main.yml": "- include_vars: {dir: ../../elsewhere}\n" + secretLine("seed")},
+		"Jinja":   {"defaults/main.yml": "seed: ZZS1\nd: v\n", "tasks/main.yml": "- include_vars: {dir: \"{{ d }}\"}\n" + secretLine("seed")},
+	} {
+		t.Run(name, func(t *testing.T) { roleLeaks(t, files) })
+	}
+	// A literal one in the role keeps a plain default that nothing ties.
+	res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "files/v/b.yml": "x: 1\n",
+		"tasks/main.yml": "- include_vars: {dir: files/v}\n- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+		t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+	}
+}
