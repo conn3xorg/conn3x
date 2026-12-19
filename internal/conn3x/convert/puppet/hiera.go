@@ -226,7 +226,7 @@ func convertComment(b *bytes.Buffer, text string) {
 func (h *hiera) modules() ([]string, error) {
 	modulepath := "modules:$basemodulepath"
 	conf := "environment.conf"
-	b, err := h.root.ReadFile(conf)
+	b, err := convert.ReadRegular(h.root, conf)
 	if convert.LinkOut(err) {
 		h.res.Review = append(h.res.Review, convert.Issue{Task: "modulepath", File: conf, Reason: linkOut + ", so the modulepath it may set isn't read, and Puppet's default is taken"})
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -482,7 +482,7 @@ const linkOut = "is a link out of the control repo, or an absolute link, and the
 
 // read reads a file in the repo.
 func (h *hiera) read(rel string) ([]byte, error) {
-	return h.root.ReadFile(rel)
+	return convert.ReadRegular(h.root, rel)
 }
 
 // entry is one top-level key of a data file.

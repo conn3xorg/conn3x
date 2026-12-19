@@ -70,7 +70,7 @@ func Convert(path string) (Result, error) { return ConvertWith(path, Options{}) 
 
 // ConvertWith is Convert with options.
 func ConvertWith(path string, opts Options) (Result, error) {
-	src, err := os.ReadFile(path)
+	src, err := convert.ReadRegular(nil, path)
 	if err != nil {
 		return Result{}, err
 	}

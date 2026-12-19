@@ -187,7 +187,10 @@ func find(dir, sls string) (string, []byte, error) {
 // out of it.
 func readRegular(path, rel, root string, max int) ([]byte, error) {
 	what := "isn't a regular file, such as a FIFO, which the converter doesn't read"
-	stat, open := os.Stat, os.Open
+	// Opened without waiting, and checked again: one swapped for a FIFO
+	// after the stat still mustn't hold the read.
+	var r *os.Root
+	stat := os.Stat
 	if root != "" {
 		real, err := filepath.EvalSymlinks(path)
 		if err != nil {
@@ -208,12 +211,11 @@ func readRegular(path, rel, root string, max int) ([]byte, error) {
 		if in != as {
 			what = "is a link to something other than a regular file, such as a FIFO, which the converter doesn't read"
 		}
-		r, err := os.OpenRoot(root)
-		if err != nil {
+		if r, err = os.OpenRoot(root); err != nil {
 			return nil, err
 		}
 		defer r.Close()
-		path, stat, open = as, r.Stat, r.Open
+		path, stat = as, r.Stat
 	}
 	tooBig := notRead{rel, fmt.Sprintf("is larger than %d MiB, which the converter doesn't read", max>>20)}
 	st, err := stat(path)
@@ -228,8 +230,10 @@ func readRegular(path, rel, root string, max int) ([]byte, error) {
 	case st.Size() > int64(max):
 		return nil, tooBig
 	}
-	f, err := open(path)
-	if err != nil {
+	f, err := convert.OpenRegular(r, path)
+	if errors.Is(err, convert.ErrNotRegular) {
+		return nil, notRead{rel, what}
+	} else if err != nil {
 		return nil, err
 	}
 	defer f.Close()

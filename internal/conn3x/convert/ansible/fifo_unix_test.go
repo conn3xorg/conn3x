@@ -44,3 +44,35 @@ func TestFIFONoHang(t *testing.T) {
 		})
 	}
 }
+
+// A FIFO among an inventory's group_vars or host_vars, or given as the
+// inventory or the playbook, doesn't hold the converter either (#2220).
+func TestFIFOInventoryNoHang(t *testing.T) {
+	for name, fifo := range map[string]string{"group_vars": "group_vars/all.yml", "host_vars": "host_vars/h1.yml",
+		"group_vars dir": "group_vars/all/x.yml", "inventory": "fifo.yml", "playbook": "site2.yml"} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, map[string]string{"hosts.yml": "all:\n  hosts: {h1: {}}\n", "site.yml": "- hosts: all\n  tasks: []\n",
+				"group_vars/other.yml": "", "group_vars/all/y.yml": "", "host_vars/h2.yml": ""})
+			if err := syscall.Mkfifo(filepath.Join(dir, fifo), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				switch name {
+				case "inventory":
+					_, _ = ReadInventory(filepath.Join(dir, fifo))
+				case "playbook":
+					_, _ = Convert(filepath.Join(dir, fifo))
+				default:
+					_, _ = ReadInventory(filepath.Join(dir, "hosts.yml"))
+				}
+			}()
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the converter waited on the FIFO")
+			}
+		})
+	}
+}

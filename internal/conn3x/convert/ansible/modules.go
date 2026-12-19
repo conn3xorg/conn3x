@@ -21,7 +21,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -902,9 +901,6 @@ func linksStayInside(dir, p string) bool {
 // absolute link, which os.Root refuses wherever it points.
 var errLinkOut = errors.New("it's outside the playbook's or role's directory, or a link out of it, or an absolute link, and the converter follows no link out of the directory, nor any absolute one")
 
-// errNotRegular is why a FIFO, a device or a directory isn't read.
-var errNotRegular = errors.New("it isn't a regular file")
-
 // linkOutWhy is ": " and errLinkOut's text when err is errLinkOut, for a
 // reason that otherwise leaves the error out.
 func linkOutWhy(err error) string {
@@ -940,25 +936,18 @@ func (c *converter) readMax(p string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	var b []byte
-	// Opened without waiting, and read only when it's a regular file: a
-	// FIFO or a device would otherwise hold the converter (#2220).
-	if f, oerr := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0); oerr != nil {
+	if max == 0 {
+		b, err = convert.ReadRegular(root, rel)
+	} else if f, oerr := convert.OpenRegular(root, rel); oerr != nil {
 		err = oerr
 	} else {
-		var st fs.FileInfo
-		if st, err = f.Stat(); err == nil && !st.Mode().IsRegular() {
-			err = errNotRegular
-		} else if err == nil && max == 0 {
-			b, err = io.ReadAll(f)
-		} else if err == nil {
-			// Read to one byte past max, not by a size taken first, which
-			// the file could outgrow before it's read.
-			b, err = io.ReadAll(io.LimitReader(f, max+1))
-			if err == nil && int64(len(b)) > max {
-				b, err = nil, tooBig(max)
-			}
-		}
+		// Read to one byte past max, not by a size taken first, which
+		// the file could outgrow before it's read.
+		b, err = io.ReadAll(io.LimitReader(f, max+1))
 		f.Close()
+		if err == nil && int64(len(b)) > max {
+			return nil, tooBig(max)
+		}
 	}
 	if convert.LinkOut(err) {
 		if c.linksOut == nil {
