@@ -34,11 +34,17 @@ step "ripgrep" {
 - has a control character, or `<`, `>`, `"`, `|`, `?` or `*`;
 - would land outside `dest` once Windows has read the path.
 
+**A damaged zip.** .NET Framework's zip reader doesn't check what it reads, so Conn3x does. Each entry is written to a temp file, then its length is compared with the size the zip states, and its CRC-32 with the zip's. A file that differs is deleted and the step fails before the rename, so a damaged entry never replaces a good file. With `sha256` set, Conn3x first hashes the zip, holding it so nobody can change it while it's read, and refuses one with another hash before reading any entry.
+
 **Zip bombs.** A zip with more than `max_entries` entries, 100,000 unless you set it, is refused before anything is written, and so is one whose entries say they unpack to more than `max_size_mb`, 4096 unless you set it. Conn3x also counts what it writes, so an entry that unpacks to more than it claims stops the step.
 
 **Links.** Conn3x makes `dest` if it's missing, and refuses it if it, or a folder on the way to it, is a link or junction. Inside `dest`, every folder already there that the zip writes into is opened and checked before anything is written, and one that's a link or junction is refused. Folders are opened one from the next, without following a link, and held so nobody can rename them during the unpack, so a junction made inside `dest` can't send a file anywhere else.
 
-**Writing.** Each file goes into a new temp file in its folder and is renamed over its name in one step, as [`windows_download`](/modules/windows_download) writes. Like `archive`, files already there are overwritten. A replaced file, like a new one, gets the access rules its folder passes down; nothing else is set. A file in the zip where `dest` has a folder is refused before anything is written. A step that fails partway, at a size check for example, leaves what it wrote so far.
+**Writing.** Each file goes into a new temp file in its folder and is renamed over its name in one step, as [`windows_download`](/modules/windows_download) writes. Like `archive`, files already there are overwritten. A replaced file, like a new one, gets the access rules its folder passes down, and the time it was written, not the time in the zip; nothing else is set. A file in the zip where `dest` has a folder is refused before anything is written. A read-only file already where the zip has one stops the unpack partway, with "Access is denied".
+
+**Stopping partway.** A step that fails partway, at a damaged entry or a size check, for example, leaves the files it wrote before it, and the step fails. The entry that is `creates` is written last, so a stopped unpack never reads as done, and the next apply unpacks again. Files aren't flushed to disk one by one, which would cost about 10 ms each; after a crash during an unpack, the next apply does the same.
+
+**Short names.** `dest`, `src` and `creates` must be written with their long names. An 8.3 short name such as `LONGFO~1` is refused, since Windows reads it as another path.
 
 **Requirements.** `src` must already be on the host, for example from a `windows_download` step earlier in the circuit. Only zip files are unpacked.
 

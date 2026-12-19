@@ -144,3 +144,99 @@ func TestArchiveUnpacksAndCaps(t *testing.T) {
 		t.Errorf("over max_entries: %v", err)
 	}
 }
+
+// storedZip builds a zip whose entries are stored, not compressed, so a test
+// can change their bytes: done.txt, then a.txt of 5,000 x's.
+func storedZip(t *testing.T, c *ssh.Client, path string) {
+	t.Helper()
+	run(t, c, `param($A)
+Add-Type -AssemblyName System.IO.Compression
+$f = [IO.File]::Open($A.p, 'CreateNew', 'ReadWrite', 'None')
+$z = New-Object IO.Compression.ZipArchive($f, [IO.Compression.ZipArchiveMode]::Create)
+foreach ($e in @(@('done.txt', 'done'), @('a.txt', ('x' * 5000)))) {
+  $w = New-Object IO.StreamWriter($z.CreateEntry($e[0], [IO.Compression.CompressionLevel]::NoCompression).Open())
+  $w.Write($e[1])
+  $w.Dispose()
+}
+$z.Dispose()
+$f.Dispose()`, map[string]any{"p": path})
+}
+
+// patchZip changes a.txt in a stored zip: with flip, one byte of its data;
+// otherwise its stated size, to 9,000, in both headers.
+func patchZip(t *testing.T, c *ssh.Client, path string, flip bool) {
+	t.Helper()
+	run(t, c, `param($A)
+$b = [IO.File]::ReadAllBytes($A.p)
+$name = [Text.Encoding]::ASCII.GetBytes('a.txt')
+for ($i = 0; $i -lt $b.Length - 46; $i++) {
+  $local = [BitConverter]::ToUInt32($b, $i) -eq 0x04034b50
+  $central = [BitConverter]::ToUInt32($b, $i) -eq 0x02014b50
+  if (-not ($local -or $central)) { continue }
+  $at = if ($local) { 30 } else { 46 }
+  $n = [BitConverter]::ToUInt16($b, $i + $(if ($local) { 26 } else { 28 }))
+  if ([Text.Encoding]::ASCII.GetString($b, $i + $at, $n) -ne 'a.txt') { continue }
+  if ($A.flip) {
+    if ($local) { $b[$i + 30 + $n + [BitConverter]::ToUInt16($b, $i + 28) + 100] = [byte][char]'y' }
+  } else {
+    [BitConverter]::GetBytes([uint32]9000).CopyTo($b, $i + $(if ($local) { 22 } else { 24 }))
+  }
+}
+[IO.File]::WriteAllBytes($A.p, $b)`, map[string]any{"p": path, "flip": flip})
+}
+
+// A damaged entry, or one shorter than it says, is refused before its
+// rename: the good file already there stays, and so does the absence of
+// creates, which is written last.
+func TestArchiveRefusesDamage(t *testing.T) {
+	c := connect(t)
+	dir := tempDir(t, c)
+	for _, tc := range []struct {
+		name string
+		flip bool
+		want string
+	}{{"a changed byte", true, "doesn't match its CRC-32"}, {"a short entry", false, "is 5000 bytes, not the 9000 it says"}} {
+		zip := fmt.Sprintf(`%s\%v.zip`, dir, tc.flip)
+		dest := fmt.Sprintf(`%s\dest%v`, dir, tc.flip)
+		storedZip(t, c, zip)
+		patchZip(t, c, zip, tc.flip)
+		run(t, c, `param($A) [void][IO.Directory]::CreateDirectory($A.d); [IO.File]::WriteAllText($A.d + '\a.txt', 'good')`, map[string]any{"d": dest})
+		err := windows.ApplyArchive(context.Background(), c, windows.Archive{Src: zip, Dest: dest, Creates: dest + `\done.txt`}, 2*time.Minute)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if got := strings.TrimSpace(run(t, c, `param($A) [IO.File]::ReadAllText($A.p)`, map[string]any{"p": dest + `\a.txt`}).Text); got != "good" {
+			t.Errorf("%s: a.txt became %q", tc.name, got)
+		}
+		if got := entries(t, c, dest); got != `\a.txt` {
+			t.Errorf("%s: dest has %q", tc.name, got)
+		}
+	}
+	// Unchanged, the same zip unpacks.
+	zip := dir + `\ok.zip`
+	storedZip(t, c, zip)
+	if err := windows.ApplyArchive(context.Background(), c, windows.Archive{Src: zip, Dest: dir + `\ok`, Creates: dir + `\ok\done.txt`}, 2*time.Minute); err != nil {
+		t.Errorf("an undamaged zip: %v", err)
+	}
+}
+
+// With sha256 set, a zip with another hash is refused before anything,
+// dest included, is made.
+func TestArchiveSHA256(t *testing.T) {
+	c := connect(t)
+	dir := tempDir(t, c)
+	zip := dir + `\a.zip`
+	makeZip(t, c, zip, "a.txt")
+	sum := strings.TrimSpace(run(t, c, `param($A) (Get-FileHash -LiteralPath $A.p -Algorithm SHA256).Hash`, map[string]any{"p": zip}).Text)
+	a := windows.Archive{Src: zip, Dest: dir + `\out\dest`, Creates: dir + `\out\dest\a.txt`, SHA256: strings.Repeat("0", 64)}
+	if err := windows.ApplyArchive(context.Background(), c, a, 2*time.Minute); err == nil || !strings.Contains(err.Error(), "SHA-256 is "+strings.ToLower(sum)) {
+		t.Errorf("a wrong sha256: %v", err)
+	}
+	if got := entries(t, c, dir+`\out`); got != "" {
+		t.Errorf("written %q", got)
+	}
+	a.SHA256 = sum
+	if err := windows.ApplyArchive(context.Background(), c, a, 2*time.Minute); err != nil {
+		t.Errorf("the right sha256: %v", err)
+	}
+}

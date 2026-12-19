@@ -16,13 +16,14 @@ func TestWinArchive(t *testing.T) {
 	winSvcOnApplied(h, "read_path.ps1", "apply_archive.ps1", map[string]any{"kind": "missing"}, map[string]any{"kind": "file"})
 	cfg := h.step("conn3x_windows_archive", map[string]cty.Value{
 		"src": cty.StringVal(`C:\dl\rg.zip`), "dest": cty.StringVal(`C:\Tools`), "creates": cty.StringVal(`C:\Tools\rg\rg.exe`), "max_entries": cty.NumberIntVal(10),
+		"sha256": cty.StringVal(strings.Repeat("AB", 32)),
 	})
 	state := h.create("conn3x_windows_archive", cfg)
 	if !winSynced(t, state) {
 		t.Errorf("state = %#v", state)
 	}
 	got := h.sent("apply_archive.ps1")
-	if len(got) != 1 || got[0]["src"] != `C:\dl\rg.zip` || got[0]["dest"] != `C:\Tools` || got[0]["max_entries"] != float64(10) || got[0]["max_bytes"] != float64(4096<<20) {
+	if len(got) != 1 || got[0]["src"] != `C:\dl\rg.zip` || got[0]["dest"] != `C:\Tools` || got[0]["max_entries"] != float64(10) || got[0]["sha256"] != strings.Repeat("ab", 32) || got[0]["creates"] != `C:\Tools\rg\rg.exe` || got[0]["max_bytes"] != float64(4096<<20) {
 		t.Fatalf("apply sent %v", got)
 	}
 	if r := h.sent("read_path.ps1"); r[0]["path"] != `C:\Tools\rg\rg.exe` {
@@ -58,6 +59,8 @@ func TestWinArchiveFailures(t *testing.T) {
 		"relative src": {"src": cty.StringVal(`a.zip`), "dest": cty.StringVal(`C:\T`), "creates": cty.StringVal(`C:\T\x`)},
 		"root dest":    {"src": cty.StringVal(`C:\a.zip`), "dest": cty.StringVal(`C:\`), "creates": cty.StringVal(`C:\x`)},
 		"bad timeout":  {"src": cty.StringVal(`C:\a.zip`), "dest": cty.StringVal(`C:\T`), "creates": cty.StringVal(`C:\T\x`), "timeout": cty.StringVal("soon")},
+		"huge cap":     {"src": cty.StringVal(`C:\a.zip`), "dest": cty.StringVal(`C:\T`), "creates": cty.StringVal(`C:\T\x`), "max_size_mb": cty.NumberIntVal(1 << 40)},
+		"bad sha256":   {"src": cty.StringVal(`C:\a.zip`), "dest": cty.StringVal(`C:\T`), "creates": cty.StringVal(`C:\T\x`), "sha256": cty.StringVal("x")},
 		"negative cap": {"src": cty.StringVal(`C:\a.zip`), "dest": cty.StringVal(`C:\T`), "creates": cty.StringVal(`C:\T\x`), "max_size_mb": cty.NumberIntVal(-1)},
 	} {
 		c := h.step("conn3x_windows_archive", a)

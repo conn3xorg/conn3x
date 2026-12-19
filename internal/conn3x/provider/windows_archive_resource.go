@@ -26,7 +26,8 @@ func winArchiveSchema() providers.Schema {
 			"revision":    revisionAttr(),
 			"src":         {Type: cty.String, Required: true, Description: "Full path of the zip on the host, such as a windows_download's dest."},
 			"dest":        {Type: cty.String, Required: true, Description: "Folder to unpack into, such as C:\\Tools. It's made if it's missing."},
-			"creates":     {Type: cty.String, Required: true, Description: "Full path of something the zip creates. While it exists, nothing is unpacked."},
+			"creates":     {Type: cty.String, Required: true, Description: "Full path of something the zip creates. While it exists, nothing is unpacked. The entry that is creates is written last."},
+			"sha256":      {Type: cty.String, Optional: true, Description: "The zip's SHA-256, as 64 hex characters. When set, a zip with another one is refused before any entry is read."},
 			"max_size_mb": {Type: cty.Number, Optional: true, Description: "Most the zip may unpack to, in MiB. Defaults to 4096."},
 			"max_entries": {Type: cty.Number, Optional: true, Description: "Most files and folders the zip may hold. Defaults to 100000."},
 			"timeout":     {Type: cty.String, Optional: true, Description: "How long to allow. Defaults to \"30m\"."},
@@ -37,7 +38,7 @@ func winArchiveSchema() providers.Schema {
 }
 
 func winArchiveFrom(v cty.Value) windows.Archive {
-	a := windows.Archive{Src: stringOr(v.GetAttr("src"), ""), Dest: stringOr(v.GetAttr("dest"), ""), Creates: stringOr(v.GetAttr("creates"), "")}
+	a := windows.Archive{Src: stringOr(v.GetAttr("src"), ""), Dest: stringOr(v.GetAttr("dest"), ""), Creates: stringOr(v.GetAttr("creates"), ""), SHA256: stringOr(v.GetAttr("sha256"), "")}
 	for name, to := range map[string]*int{"max_size_mb": &a.MaxSizeMB, "max_entries": &a.MaxEntries} {
 		if m := v.GetAttr(name); known(m) {
 			n, _ := m.AsBigFloat().Int64()
@@ -64,7 +65,7 @@ func validateWinArchive(cfg cty.Value) tfdiags.Diagnostics {
 }
 
 func planWinArchive(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
-	return planSynced(req, "windows_archive", []string{"dest"}, []string{"src", "creates"})
+	return planSynced(req, "windows_archive", []string{"dest"}, []string{"src", "creates", "sha256"})
 }
 
 func readWinArchive(ctx context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {
