@@ -171,17 +171,44 @@ func TestRunPasswordFileChecked(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows keeps a file's readers in its ACL, which Conn3x doesn't check")
 	}
-	f := filepath.Join(t.TempDir(), "login.txt")
-	if err := os.WriteFile(f, []byte("pw\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkRunFlags(runOptions{forks: 1, passwordFile: f}); err == nil || !strings.HasPrefix(err.Error(), "-password-file "+f) || !strings.Contains(err.Error(), "chmod 600") {
-		t.Fatalf("a 0644 -password-file: %v", err)
-	}
-	if err := os.Chmod(f, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkRunFlags(runOptions{forks: 1, passwordFile: f}); err != nil {
-		t.Fatalf("a 0600 -password-file: %v", err)
+	for _, flag := range []string{"-password-file", "-become-password-file"} {
+		dir := t.TempDir()
+		f := filepath.Join(dir, "secret.txt")
+		if err := os.WriteFile(f, []byte("pw\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opts := func(file string) runOptions {
+			if flag == "-password-file" {
+				return runOptions{forks: 1, passwordFile: file}
+			}
+			return runOptions{forks: 1, becomePasswordFile: file}
+		}
+		for _, mode := range []os.FileMode{0o600, 0o400} {
+			if err := os.Chmod(f, mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkRunFlags(opts(f)); err != nil {
+				t.Fatalf("%s at %04o: %v", flag, mode, err)
+			}
+		}
+		link := filepath.Join(dir, "link")
+		big := filepath.Join(dir, "big")
+		if err := os.Symlink(f, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(big, make([]byte, 5000), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for name, path := range map[string]string{"0644": f, "0640": f, "a symlink": link, "a directory": dir, "over 4 KB": big} {
+			switch name {
+			case "0644", "0640":
+				if err := os.Chmod(f, map[string]os.FileMode{"0644": 0o644, "0640": 0o640}[name]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := checkRunFlags(opts(path)); err == nil || !strings.HasPrefix(err.Error(), flag+" "+path) {
+				t.Errorf("%s, %s: %v", flag, name, err)
+			}
+		}
 	}
 }

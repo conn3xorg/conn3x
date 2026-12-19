@@ -123,7 +123,7 @@ Each host is checked against known_hosts, as a plan checks it. Exits 0 when ever
 	c.CommandLine.StringVar(&o.passwordFile, "password-file", "", "File holding the login password, where the inventory doesn't set ansible_password. Keys are tried first; it is read only if a host still asks for a password.")
 	c.CommandLine.BoolVar(&o.become, "become", false, "Run as root through sudo, or doas where the inventory's ansible_become_method says so.")
 	c.CommandLine.StringVar(&o.becomeUser, "become-user", "", "Run -a's command, or -m command, pip or gem, as this user, where the inventory doesn't set ansible_become_user. A user in -a beats it. Implies -become. Not with other modules, -task or -plan.")
-	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become.")
+	c.CommandLine.StringVar(&o.becomePasswordFile, "become-password-file", "", "File holding sudo's password, for -become or an inventory's ansible_become. It must be yours alone and not a symlink: chmod 600 it.")
 	c.CommandLine.StringArrayVar(&o.extraVars, "e", nil, "A variable for every host, above what the inventory sets, as NAME=VALUE, @FILE of YAML or JSON, or a JSON object. Repeat it for more; a later one wins.")
 	c.CommandLine.StringArrayVar(&o.extraVars, "extra-vars", nil, "Same as -e.")
 	c.CommandLine.StringVar(&o.vaultPasswordFile, "vault-password-file", "", "File holding the Ansible Vault password, to decrypt the inventory's encrypted vars files and !vault values. Defaults to $ANSIBLE_VAULT_PASSWORD_FILE.")
@@ -199,9 +199,11 @@ func runFlagHint(name string) string {
 // runs, as ansible refuses --forks below 1. It runs where the flag defaults
 // have been applied, so -port 0 means -port wasn't given.
 func checkRunFlags(o runOptions) error {
-	if o.passwordFile != "" {
-		if err := provider.CheckSecretFile("-password-file", o.passwordFile); err != nil {
-			return err
+	for _, f := range [][2]string{{"-password-file", o.passwordFile}, {"-become-password-file", o.becomePasswordFile}} {
+		if f[1] != "" {
+			if err := provider.CheckSecretFile(f[0], f[1]); err != nil {
+				return err
+			}
 		}
 	}
 	if o.forks < 1 {

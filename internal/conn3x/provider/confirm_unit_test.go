@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -181,6 +182,16 @@ func TestFreshLogin(t *testing.T) {
 		t.Errorf("runner %#v", r)
 	}
 
+	// One anyone else can read is refused, as the ssh block's is. Windows
+	// keeps a file's readers in its ACL, which isn't checked.
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(pw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := freshLogin(ctx, fullSSH(cty.ObjectVal(attrs))); err == nil || !strings.Contains(err.Error(), "chmod 600 "+pw) {
+			t.Errorf("a 0644 password file: %v", err)
+		}
+	}
 	attrs["become_password_file"] = cty.StringVal(filepath.Join(t.TempDir(), "missing"))
 	if _, _, err := freshLogin(ctx, fullSSH(cty.ObjectVal(attrs))); err == nil || !strings.Contains(err.Error(), "reading become_password_file") {
 		t.Errorf("a missing password file: %v", err)

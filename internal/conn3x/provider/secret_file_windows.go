@@ -3,23 +3,13 @@
 
 package provider
 
-import (
-	"fmt"
-	"os"
-)
+import "os"
 
 // openSecretFile opens a file holding a password, named by attr in
-// errors. Windows keeps who can read a file in its ACL, not in mode bits,
-// so the owner and permission checks the other systems make are left out:
-// restrict the file with its ACL.
+// errors, as openPlainSecretFile does. Windows keeps who can read a file
+// in its ACL, not in mode bits, and reading an ACL well takes more than a
+// check here can promise, so restricting it is left to its ACL, and to
+// you.
 func openSecretFile(attr, path string) (*os.File, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", attr, err)
-	}
-	if fi, err := f.Stat(); err == nil && fi.Size() > maxSecretFile {
-		f.Close()
-		return nil, tooBig(attr, path)
-	}
-	return f, nil
+	return openPlainSecretFile(attr, path)
 }

@@ -106,7 +106,7 @@ func connectionBlock() *configschema.NestedBlock {
 				"become_password_file": {
 					Type:        cty.String,
 					Optional:    true,
-					Description: "File holding the sudo password, when sudo needs one. The password itself never goes into configuration or state.",
+					Description: "File holding the sudo password, when sudo needs one, or the enable password on Arista EOS. Outside Windows it must be a regular file you own, not a symlink, with no group or other permissions (chmod 600), and at most 4096 bytes. A file others can read, or a symlink, is refused. On Windows, restrict it with its ACL. The password itself never goes into configuration or state.",
 				},
 				"password_file": {
 					Type:        cty.String,
@@ -481,11 +481,9 @@ func dialPooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*ho
 	useSudo := !become.IsNull() && become.True()
 	var password []byte
 	if file := stringOr(conn.GetAttr("become_password_file"), ""); useSudo && file != "" {
-		raw, err := os.ReadFile(expandHome(file))
-		if err != nil {
-			return nil, fmt.Errorf("reading become_password_file or -become-password-file: %w", err)
+		if password, err = readBecomePassword(file); err != nil {
+			return nil, err
 		}
-		password = []byte(strings.TrimRight(string(raw), "\r\n"))
 	}
 	method := stringOr(optional(conn, "become_method"), "")
 	if method == "sudo" {

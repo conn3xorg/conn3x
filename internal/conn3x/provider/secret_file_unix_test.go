@@ -10,12 +10,23 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zclconf/go-cty/cty"
+
+	"github.com/opentofu/opentofu/internal/conn3x/modules/eos"
 )
 
-// password_file is read only from a regular file the user owns, with no
-// group or other bits, and never through a symlink; each refusal names the
-// file and how to fix it, and never holds the password.
+// password_file and become_password_file are read only from a regular
+// file the user owns, with no group or other bits, and never through a
+// symlink; each refusal names the setting and the file and how to fix it,
+// and never holds the password.
 func TestPasswordFilePermissions(t *testing.T) {
+	for attr, read := range map[string]func(string) ([]byte, error){"password_file": readPasswordFile, "become_password_file": readBecomePassword} {
+		t.Run(attr, func(t *testing.T) { testSecretFile(t, attr, read) })
+	}
+}
+
+func testSecretFile(t *testing.T, attr string, readPasswordFile func(string) ([]byte, error)) {
 	dir := t.TempDir()
 	write := func(name string, mode os.FileMode) string {
 		p := filepath.Join(dir, name)
@@ -44,7 +55,7 @@ func TestPasswordFilePermissions(t *testing.T) {
 	refused := func(name, path, want string) {
 		t.Helper()
 		_, err := readPasswordFile(path)
-		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "chmod 600 "+path) || strings.Contains(err.Error(), "Secret-Pw") {
+		if err == nil || !strings.HasPrefix(err.Error(), attr+" "+path) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "chmod 600 "+path) || strings.Contains(err.Error(), "Secret-Pw") {
 			t.Errorf("%s: %v, want it to say %q", name, err, want)
 		}
 	}
@@ -60,7 +71,7 @@ func TestPasswordFilePermissions(t *testing.T) {
 	if _, err := readPasswordFile(big); err == nil || !strings.Contains(err.Error(), "more than 4096 bytes") {
 		t.Errorf("a file over 4 KB: %v", err)
 	}
-	if err := CheckSecretFile("password_file", big); err == nil || !strings.Contains(err.Error(), "more than 4096 bytes") {
+	if err := CheckSecretFile(attr, big); err == nil || !strings.Contains(err.Error(), "more than 4096 bytes") {
 		t.Errorf("a file over 4 KB, unread: %v", err)
 	}
 	if err := CheckSecretFile("-password-file", filepath.Join(dir, "world")); err == nil || !strings.HasPrefix(err.Error(), "-password-file ") {
@@ -70,4 +81,23 @@ func TestPasswordFilePermissions(t *testing.T) {
 	t.Cleanup(func() { currentUID = uid })
 	currentUID = func() int { return uid() + 1 }
 	refused("another owner", ok, "belongs to another user")
+}
+
+// An EOS enable password goes through the same check.
+func TestEOSEnablePasswordFileChecked(t *testing.T) {
+	pw := filepath.Join(t.TempDir(), "enable")
+	if err := os.WriteFile(pw, []byte("EnPass1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn := fullSSH(cty.ObjectVal(map[string]cty.Value{"host": cty.StringVal("sw1"), "become": cty.True, "become_password_file": cty.StringVal(pw)}))
+	d, err := eosEnable(nil, conn)
+	if e, ok := d.(eos.Enable); err != nil || !ok || string(e.Password) != "EnPass1" {
+		t.Fatalf("0600: %#v, %v", d, err)
+	}
+	if err := os.Chmod(pw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eosEnable(nil, conn); err == nil || !strings.HasPrefix(err.Error(), "become_password_file "+pw) {
+		t.Fatalf("0644: %v", err)
+	}
 }

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -112,11 +111,11 @@ func eosEnable(d eos.Device, conn cty.Value) (eos.Device, error) {
 	}
 	e := eos.Enable{Device: d}
 	if file := stringOr(conn.GetAttr("become_password_file"), ""); file != "" {
-		raw, err := os.ReadFile(expandHome(file))
+		pw, err := readBecomePassword(file)
 		if err != nil {
-			return nil, fmt.Errorf("reading become_password_file: %w", err)
+			return nil, err
 		}
-		e.Password = []byte(strings.TrimRight(string(raw), "\r\n"))
+		e.Password = pw
 	}
 	return e, nil
 }

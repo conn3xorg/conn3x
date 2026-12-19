@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -63,12 +62,12 @@ func freshLogin(ctx context.Context, conn cty.Value) (modules.Runner, func(), er
 	}
 	var password []byte
 	if file := stringOr(conn.GetAttr("become_password_file"), ""); file != "" {
-		raw, err := os.ReadFile(expandHome(file))
+		pw, err := readBecomePassword(file)
 		if err != nil {
 			closeIt()
-			return nil, nil, fmt.Errorf("reading become_password_file: %w", err)
+			return nil, nil, err
 		}
-		password = []byte(strings.TrimRight(string(raw), "\r\n"))
+		password = pw
 	}
 	return &ssh.Become{Client: client, Password: password, Method: stringOr(optional(conn, "become_method"), "")}, closeIt, nil
 }
