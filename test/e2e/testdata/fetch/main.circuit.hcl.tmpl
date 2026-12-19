@@ -46,7 +46,7 @@ circuit "fetch" {
 
   step "hello" {
     git {
-      repo = "https://github.com/octocat/Hello-World.git"
+      repo = "file:///srv/repos/hello.git"
       dest = "/srv/hello"
       ref  = "master"
     }
