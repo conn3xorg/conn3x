@@ -80,12 +80,13 @@ func TestArchiveScriptPinned(t *testing.T) {
 	for _, want := range []string{
 		// Each kind of name that could land elsewhere.
 		`$n = $name.Replace('/', '\')`,
-		`elseif ($n -match '[\x00-\x1f\x7f]') { $why = 'has a control character' }`,
+		`if ($c -lt 0x20 -or ($c -ge 0x7F -and $c -le 0x9F)) { $control = $true; break }`,
+		`elseif ($control) { $why = 'has a control character' }`,
 		`elseif ($n.StartsWith('\')) { $why = 'is absolute, or a UNC path' }`,
 		`elseif ($n.Contains(':')) { $why = 'has a drive letter or names a stream' }`,
-		`elseif ($n -match '[<>"|?*]')`,
+		`elseif ($n.IndexOfAny([char[]]@('<', '>', '"', '|', '?', '*')) -ge 0)`,
 		`if ($s -eq '' -or $s -eq '.' -or $s -eq '..')`,
-		`if ($s -match '[ .]$')`,
+		`if ($s.EndsWith(' ') -or $s.EndsWith('.'))`,
 		`if ($s -match '^(?i:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])( *\..*)?$')`,
 		`$full = [IO.Path]::GetFullPath([IO.Path]::Combine($dest, $n))`,
 		`if (-not $full.StartsWith($dest + '\', [StringComparison]::OrdinalIgnoreCase)) { $why = 'lands outside dest' }`,
@@ -141,6 +142,12 @@ func TestArchiveScriptPinned(t *testing.T) {
 	check, lock, write := strings.Index(body, "[void]$names.Add((Test-EntryName $e.FullName))"), strings.Index(body, "Lock-Folders $dest -Create"), strings.Index(body, "$p = Get-Folder $x.up -Create")
 	if check < 0 || lock < 0 || write < 0 || check > lock || lock > write {
 		t.Error("something can be written before every entry is checked")
+	}
+	// A character-class regex through -match ignored case and missed U+0001.
+	for _, re := range []string{`'[\x00-\x1f\x7f]'`, `'[<>"|?*]'`, `'[ .]$'`} {
+		if strings.Contains(body, re) {
+			t.Errorf("apply_archive.ps1 matches %s with a regex", re)
+		}
 	}
 	for _, bad := range []string{"ExtractToDirectory", "Expand-Archive", "ExtractToFile", "[IO.File]::Create", "[IO.File]::WriteAll"} {
 		if strings.Contains(body, bad) {

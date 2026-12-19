@@ -126,19 +126,39 @@ func TestArchiveFlow(t *testing.T) {
 func TestArchiveRefusesEscapes(t *testing.T) {
 	c := connect(t)
 	dir := tempDir(t, c)
-	for i, bad := range []string{
-		`..\evil.txt`, `../evil.txt`, `a/../../evil.txt`, `a\b\..\..\..\evil.txt`, `C:\evil.txt`, `C:evil.txt`, `\evil.txt`, `/evil.txt`,
-		`\\server\share\evil.txt`, `a:b`, `a.txt:stream`, `CON.txt`, `nul`, `a/com1.log`, `LPT9`, `a.`, `a /b.txt`, `a//b.txt`, `./a.txt`, "a\x01.txt", `a*.txt`,
+	const (
+		dots    = "has an empty, . or .. part"
+		drive   = "has a drive letter or names a stream"
+		rooted  = "is absolute, or a UNC path"
+		device  = "names a device"
+		trail   = "ending in a dot or a space"
+		control = "has a control character"
+		illegal = "has a character Windows does not allow in a name"
+	)
+	// Each name with the check that must refuse it, so every check is seen
+	// to work on its own, not only behind another.
+	for i, tc := range []struct{ name, why string }{
+		{`..\evil.txt`, dots}, {`../evil.txt`, dots}, {`a/../../evil.txt`, dots}, {`a\b\..\..\..\evil.txt`, dots},
+		{`C:\evil.txt`, drive}, {`C:evil.txt`, drive}, {`a:b`, drive}, {`a.txt:stream`, drive},
+		{`\evil.txt`, rooted}, {`/evil.txt`, rooted}, {`\\server\share\evil.txt`, rooted},
+		{`CON.txt`, device}, {`nul`, device}, {`a/com1.log`, device}, {`LPT9`, device},
+		{`a.`, trail}, {`a /b.txt`, trail}, {`a//b.txt`, dots}, {`./a.txt`, dots},
+		{"a\x01.txt", control}, {"a\x1f.txt", control}, {"a\t.txt", control}, {"a\x7f.txt", control}, {"a\u0085.txt", control},
+		{`a*.txt`, illegal}, {`a?.txt`, illegal}, {`a<b`, illegal}, {`a>b`, illegal}, {`a|b`, illegal}, {`a"b`, illegal},
 	} {
 		zip := fmt.Sprintf(`%s\bad%d.zip`, dir, i)
 		dest := fmt.Sprintf(`%s\out%d\dest`, dir, i)
-		makeZip(t, c, zip, "good.txt", "sub/good.txt", bad)
+		makeZip(t, c, zip, "good.txt", "sub/good.txt", tc.name)
 		err := windows.ApplyArchive(context.Background(), c, windows.Archive{Src: zip, Dest: dest, Creates: dest + `\good.txt`}, 2*time.Minute)
-		if err == nil || !strings.Contains(err.Error(), "nothing was unpacked") {
-			t.Errorf("%q: %v", bad, err)
+		// .NET Framework may refuse a name with a character Windows doesn't
+		// allow as it reads the zip, before the step's own check sees it;
+		// that fails closed too. Every other check must be the one to refuse.
+		readerRefused := tc.why == illegal && err != nil && strings.Contains(err.Error(), "the zip can't be read")
+		if err == nil || !strings.Contains(err.Error(), "nothing was unpacked") || !strings.Contains(err.Error(), tc.why) && !readerRefused {
+			t.Errorf("%q: %v, want %q", tc.name, err, tc.why)
 		}
 		if got := entries(t, c, fmt.Sprintf(`%s\out%d`, dir, i)); got != "" {
-			t.Errorf("%q: written %q", bad, got)
+			t.Errorf("%q: written %q", tc.name, got)
 		}
 	}
 	if got := strings.TrimSpace(run(t, c, `param($A) @(Get-ChildItem -LiteralPath $A.d -Recurse -Force -Filter 'evil*').Count`, map[string]any{"d": dir}).Text); got != "0" {

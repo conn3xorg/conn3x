@@ -57,18 +57,27 @@ if ([IO.Path]::GetFullPath($dest) -cne $dest) { throw "dest $dest isn't written 
 
 # Test-EntryName returns an entry's path below dest, with backslashes, or
 # refuses it. Fail-closed: anything Windows could read as another place is out.
+# Each check compares characters, not a regex class: through PowerShell's
+# -match, which ignores case, a class of control characters missed U+0001
+# on .NET Framework 4.8.
 function Test-EntryName([string]$name) {
   $n = $name.Replace('/', '\')
   $why = $null
+  $control = $false
+  foreach ($ch in $n.ToCharArray()) {
+    $c = [int]$ch
+    # C0 controls, DEL and C1 controls.
+    if ($c -lt 0x20 -or ($c -ge 0x7F -and $c -le 0x9F)) { $control = $true; break }
+  }
   if ($n.Length -eq 0) { $why = 'is empty' }
-  elseif ($n -match '[\x00-\x1f\x7f]') { $why = 'has a control character' }
+  elseif ($control) { $why = 'has a control character' }
   elseif ($n.StartsWith('\')) { $why = 'is absolute, or a UNC path' }
   elseif ($n.Contains(':')) { $why = 'has a drive letter or names a stream' }
-  elseif ($n -match '[<>"|?*]') { $why = 'has a character Windows does not allow in a name' }
+  elseif ($n.IndexOfAny([char[]]@('<', '>', '"', '|', '?', '*')) -ge 0) { $why = 'has a character Windows does not allow in a name' }
   else {
     foreach ($s in $n.TrimEnd('\').Split('\')) {
       if ($s -eq '' -or $s -eq '.' -or $s -eq '..') { $why = 'has an empty, . or .. part'; break }
-      if ($s -match '[ .]$') { $why = 'has a part ending in a dot or a space, which Windows would drop'; break }
+      if ($s.EndsWith(' ') -or $s.EndsWith('.')) { $why = 'has a part ending in a dot or a space, which Windows would drop'; break }
       if ($s -match '^(?i:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])( *\..*)?$') { $why = 'names a device'; break }
     }
   }
