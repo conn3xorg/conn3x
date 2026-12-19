@@ -90,6 +90,7 @@ func TestArchiveScriptPinned(t *testing.T) {
 		`$full = [IO.Path]::GetFullPath([IO.Path]::Combine($dest, $n))`,
 		`if (-not $full.StartsWith($dest + '\', [StringComparison]::OrdinalIgnoreCase)) { $why = 'lands outside dest' }`,
 		// The caps, the declared ones before writing and the real ones while.
+		"try { $entries = $zip.Entries } catch { throw \"the zip can't be read, so nothing was unpacked: $($_.Exception.Message)\" }",
 		`if ($entries.Count -gt [int]$A.max_entries)`,
 		`if ($total -gt $max) { throw`,
 		`$n = [Conn3xZip]::Copy($s, $out, [Math]::Min($x.entry.Length, $max - $written), [ref]$crc)`,

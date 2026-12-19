@@ -6,8 +6,13 @@
 package windowshost
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"hash/crc32"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -22,21 +27,65 @@ const (
 	ripgrepZipSum = "d0f534024c42afd6cb4d38907c25cd2b249b79bbe6cc1dbee8e3e37c2b6e25a1"
 )
 
-// makeZip builds a zip on the host whose entries have exactly these names,
-// each holding its own name as text.
+// putFile writes bytes to a path on the host.
+func putFile(t *testing.T, c *ssh.Client, path string, b []byte) {
+	t.Helper()
+	run(t, c, `param($A) [IO.File]::WriteAllBytes($A.p, [Convert]::FromBase64String($A.b))`, map[string]any{"p": path, "b": base64.StdEncoding.EncodeToString(b)})
+}
+
+// rawEntry is one entry of a zip built here, as it's stored: data with the
+// size and CRC-32 the zip states, which needn't match it.
+type rawEntry struct {
+	name       string
+	data       []byte
+	size       uint64
+	crc        uint32
+	compressed bool
+}
+
+// buildZip builds a zip in Go, where any name goes: .NET's CreateEntry
+// refuses some, such as those with < > | ? * or a control character, and a
+// real zip can still carry them.
+func buildZip(t *testing.T, entries ...rawEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for _, e := range entries {
+		var f io.Writer
+		var err error
+		if e.compressed {
+			f, err = w.Create(e.name)
+		} else {
+			f, err = w.CreateRaw(&zip.FileHeader{Name: e.name, Method: zip.Store, CRC32: e.crc, CompressedSize64: uint64(len(e.data)), UncompressedSize64: e.size})
+		}
+		// A folder entry holds nothing; Go's writer refuses data for one.
+		if err == nil && !strings.HasSuffix(e.name, "/") {
+			_, err = f.Write(e.data)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// stored is an entry stored as it is, with its true size and CRC-32.
+func stored(name string, data []byte) rawEntry {
+	return rawEntry{name: name, data: data, size: uint64(len(data)), crc: crc32.ChecksumIEEE(data)}
+}
+
+// makeZip puts a zip on the host whose entries have exactly these names,
+// each holding its own name as text, compressed.
 func makeZip(t *testing.T, c *ssh.Client, path string, names ...string) {
 	t.Helper()
-	run(t, c, `param($A)
-Add-Type -AssemblyName System.IO.Compression
-$f = [IO.File]::Open($A.p, 'CreateNew', 'ReadWrite', 'None')
-$z = New-Object IO.Compression.ZipArchive($f, [IO.Compression.ZipArchiveMode]::Create)
-foreach ($n in $A.names) {
-  $w = New-Object IO.StreamWriter($z.CreateEntry($n).Open())
-  $w.Write($n)
-  $w.Dispose()
-}
-$z.Dispose()
-$f.Dispose()`, map[string]any{"p": path, "names": names})
+	var es []rawEntry
+	for _, n := range names {
+		es = append(es, rawEntry{name: n, data: []byte(n), compressed: true})
+	}
+	putFile(t, c, path, buildZip(t, es...))
 }
 
 // entries lists everything under a folder, as relative paths.
@@ -145,61 +194,29 @@ func TestArchiveUnpacksAndCaps(t *testing.T) {
 	}
 }
 
-// storedZip builds a zip whose entries are stored, not compressed, so a test
-// can change their bytes: done.txt, then a.txt of 5,000 x's.
-func storedZip(t *testing.T, c *ssh.Client, path string) {
-	t.Helper()
-	run(t, c, `param($A)
-Add-Type -AssemblyName System.IO.Compression
-$f = [IO.File]::Open($A.p, 'CreateNew', 'ReadWrite', 'None')
-$z = New-Object IO.Compression.ZipArchive($f, [IO.Compression.ZipArchiveMode]::Create)
-foreach ($e in @(@('done.txt', 'done'), @('a.txt', ('x' * 5000)))) {
-  $w = New-Object IO.StreamWriter($z.CreateEntry($e[0], [IO.Compression.CompressionLevel]::NoCompression).Open())
-  $w.Write($e[1])
-  $w.Dispose()
-}
-$z.Dispose()
-$f.Dispose()`, map[string]any{"p": path})
-}
-
-// patchZip changes a.txt in a stored zip: with flip, one byte of its data;
-// otherwise its stated size, to 9,000, in both headers.
-func patchZip(t *testing.T, c *ssh.Client, path string, flip bool) {
-	t.Helper()
-	run(t, c, `param($A)
-$b = [IO.File]::ReadAllBytes($A.p)
-$name = [Text.Encoding]::ASCII.GetBytes('a.txt')
-for ($i = 0; $i -lt $b.Length - 46; $i++) {
-  $local = [BitConverter]::ToUInt32($b, $i) -eq 0x04034b50
-  $central = [BitConverter]::ToUInt32($b, $i) -eq 0x02014b50
-  if (-not ($local -or $central)) { continue }
-  $at = if ($local) { 30 } else { 46 }
-  $n = [BitConverter]::ToUInt16($b, $i + $(if ($local) { 26 } else { 28 }))
-  if ([Text.Encoding]::ASCII.GetString($b, $i + $at, $n) -ne 'a.txt') { continue }
-  if ($A.flip) {
-    if ($local) { $b[$i + 30 + $n + [BitConverter]::ToUInt16($b, $i + 28) + 100] = [byte][char]'y' }
-  } else {
-    [BitConverter]::GetBytes([uint32]9000).CopyTo($b, $i + $(if ($local) { 22 } else { 24 }))
-  }
-}
-[IO.File]::WriteAllBytes($A.p, $b)`, map[string]any{"p": path, "flip": flip})
-}
-
 // A damaged entry, or one shorter than it says, is refused before its
 // rename: the good file already there stays, and so does the absence of
 // creates, which is written last.
 func TestArchiveRefusesDamage(t *testing.T) {
 	c := connect(t)
 	dir := tempDir(t, c)
-	for _, tc := range []struct {
+	good := bytes.Repeat([]byte("x"), 5000)
+	changed := bytes.Clone(good)
+	changed[100] = 'y'
+	ok := stored("a.txt", good)
+	for i, tc := range []struct {
 		name string
-		flip bool
+		a    rawEntry
 		want string
-	}{{"a changed byte", true, "doesn't match its CRC-32"}, {"a short entry", false, "is 5000 bytes, not the 9000 it says"}} {
-		zip := fmt.Sprintf(`%s\%v.zip`, dir, tc.flip)
-		dest := fmt.Sprintf(`%s\dest%v`, dir, tc.flip)
-		storedZip(t, c, zip)
-		patchZip(t, c, zip, tc.flip)
+	}{
+		// The data changed, but not the CRC-32 the zip states.
+		{"a changed byte", rawEntry{name: "a.txt", data: changed, size: 5000, crc: ok.crc}, "doesn't match its CRC-32"},
+		// 5,000 bytes, stated as 9,000.
+		{"a short entry", rawEntry{name: "a.txt", data: good, size: 9000, crc: ok.crc}, "is 5000 bytes, not the 9000 it says"},
+	} {
+		zip := fmt.Sprintf(`%s\bad%d.zip`, dir, i)
+		dest := fmt.Sprintf(`%s\dest%d`, dir, i)
+		putFile(t, c, zip, buildZip(t, stored("done.txt", []byte("done")), tc.a))
 		run(t, c, `param($A) [void][IO.Directory]::CreateDirectory($A.d); [IO.File]::WriteAllText($A.d + '\a.txt', 'good')`, map[string]any{"d": dest})
 		err := windows.ApplyArchive(context.Background(), c, windows.Archive{Src: zip, Dest: dest, Creates: dest + `\done.txt`}, 2*time.Minute)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -214,7 +231,7 @@ func TestArchiveRefusesDamage(t *testing.T) {
 	}
 	// Unchanged, the same zip unpacks.
 	zip := dir + `\ok.zip`
-	storedZip(t, c, zip)
+	putFile(t, c, zip, buildZip(t, stored("done.txt", []byte("done")), ok))
 	if err := windows.ApplyArchive(context.Background(), c, windows.Archive{Src: zip, Dest: dir + `\ok`, Creates: dir + `\ok\done.txt`}, 2*time.Minute); err != nil {
 		t.Errorf("an undamaged zip: %v", err)
 	}

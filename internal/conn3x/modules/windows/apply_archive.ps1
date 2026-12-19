@@ -112,7 +112,9 @@ try {
   }
   $zip = New-Object IO.Compression.ZipArchive($in, [IO.Compression.ZipArchiveMode]::Read)
   try {
-    $entries = $zip.Entries
+    # .NET Framework reads every entry here, and refuses some names itself,
+    # such as one with * or a control character in it.
+    try { $entries = $zip.Entries } catch { throw "the zip can't be read, so nothing was unpacked: $($_.Exception.Message)" }
     if ($entries.Count -gt [int]$A.max_entries) { throw "the zip has $($entries.Count) entries, more than max_entries allows; nothing was unpacked" }
     # Everything is checked first: the names and sizes, before even dest is
     # made, and then what's already there.
