@@ -505,7 +505,6 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 type prescan struct {
 	reads     map[string]bool
 	hides     bool // it has a no_log task, or reads every name
-	incFiles  map[string]bool
 	ties      map[string][]string
 	calls     []string
 	deps      []*yaml.Node
@@ -536,7 +535,7 @@ func (c *converter) prescanRole(name string) *prescan {
 		return nil
 	}
 	meta, _ := (&converter{dir: c.path(rel), root: root, rootDir: c.path(rel)}).main(hclwrite.NewEmptyFile().Body(), "meta")
-	p := &prescan{reads: res.secretReads, hides: res.hides, ties: res.ties, incFiles: res.incFiles, calls: res.roleCalls, deps: seq(mapping(meta)["dependencies"]), readsVars: res.readsVars}
+	p := &prescan{reads: res.secretReads, hides: res.hides, ties: res.ties, calls: res.roleCalls, deps: seq(mapping(meta)["dependencies"]), readsVars: res.readsVars}
 	c.prescans[rel] = p
 	return p
 }

@@ -52,9 +52,6 @@ type Result struct {
 	readsVars   bool                // it uses include_vars
 	ties        map[string][]string // the role's tie graph
 	hides       bool                // a no_log task, or anything unread
-	// incFiles are the literal names its includes resolve, which a file
-	// beside the playbook could shadow; see roleTaskFiles.
-	incFiles map[string]bool
 }
 
 // Options change how a playbook converts.
@@ -594,7 +591,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// meta/ or include_role, reads as a secret; each role and the play
 	// withhold all of them. "" is any, for a role it can't find or read,
 	// or one run under no_log (#2220).
-	union, ranRole, readsVars, roleIncs := map[string]bool{}, map[string]bool{}, false, map[string]bool{}
+	union, ranRole, readsVars := map[string]bool{}, map[string]bool{}, false
 	var runs func(name string)
 	runs = func(name string) {
 		if ranRole[name] {
@@ -609,7 +606,6 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		maps.Copy(union, r.reads)
 		if c.graph != nil {
 			c.graph.add(r.ties)
-			maps.Copy(roleIncs, r.incFiles)
 		}
 		readsVars = readsVars || r.readsVars
 		for _, d := range r.deps {
@@ -776,21 +772,6 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		c.graph.add(nameEdges(all...))
 		w := newTaskWalker(c.graph, c.playTaskFiles, func(name string) bool { r := c.prescanRole(name); return r == nil || r.hides })
 		w.play(p, c.file, c.playNoLog)
-		// A role's include Ansible may find beside the playbook, or in its
-		// tasks/, instead: each one there is walked too.
-		for n := range roleIncs {
-			for _, rel := range []string{n, path.Join("tasks", n)} {
-				if !filepath.IsLocal(rel) {
-					c.graph.seeds["*"] = true
-					continue
-				}
-				if node, exists, ok := c.taskFileAt(rel); !ok {
-					c.graph.seeds["*"] = true
-				} else if exists {
-					w.file(taskFile{rel, node}, false)
-				}
-			}
-		}
 		c.graphVarsDirs()
 		maps.Copy(c.graph.seeds, c.playSecrets)
 		maps.Copy(c.graph.seeds, union)

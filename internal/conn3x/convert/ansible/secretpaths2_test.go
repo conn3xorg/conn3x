@@ -931,40 +931,38 @@ func TestSecretPathsJinjaIncludes(t *testing.T) {
 	S := "- hosts: all\n  roles: [c, r]\n"
 	inc := "- include_tasks: \"{{ my_tasks }}\"\n"
 	for name, tc := range map[string]playCase{
-		"P1 trim markers":               rs(S, "- include_tasks: \"{{- my_tasks -}}\"\n", "roles/r/defaults/main.yml", "my_tasks: ../files/x.yml\n"),
-		"P2 comment":                    rs(S, "- include_tasks: \"{# c #}{{ my_tasks }}\"\n", "roles/r/defaults/main.yml", "my_tasks: ../files/x.yml\n"),
-		"P3 adjacency":                  rs(S, "- include_tasks: \"{{ a }}{{ b }}\"\n", "roles/r/defaults/main.yml", "a: \"..\"\nb: /files/x.yml\n"),
-		"P4 subscript":                  rs(S, "- include_tasks: \"{{ cfg['t'] }}\"\n", "roles/r/defaults/main.yml", "cfg: {t: ../files/x.yml}\n"),
-		"P5 field":                      rs(S, "- include_tasks: \"{{ cfg.t }}\"\n", "roles/r/defaults/main.yml", "cfg: {t: ../files/x.yml}\n"),
-		"P6 newline in braces":          rs(S, "- include_tasks: \"{{\\n my_tasks \\n}}\"\n", "roles/r/defaults/main.yml", "my_tasks: ../files/x.yml\n"),
-		"G1 group_vars value":           rs(S, inc, "group_vars/all.yml", "my_tasks: ../files/x.yml\n"),
-		"G1b host_vars value":           rs(S, inc, "host_vars/h1.yml", "my_tasks: ../files/x.yml\n"),
-		"G2 outer loop_var":             rs(S, "- include_tasks: outer.yml\n  loop: [../files/x.yml]\n  loop_control: {loop_var: f}\n", "roles/r/tasks/outer.yml", "- include_tasks: \"{{ f }}\"\n"),
-		"G2b include_role loop":         rs("- hosts: all\n  roles: [c]\n  tasks:\n    - include_role: {name: r}\n      loop: [../files/x.yml]\n      loop_control: {loop_var: f}\n", "- include_tasks: \"{{ f }}\"\n"),
-		"G4 vars_prompt default":        rs("- hosts: all\n  vars_prompt:\n    - {name: my_tasks, default: ../files/x.yml}\n  roles: [c, r]\n", inc),
-		"G5 role param":                 rs("- hosts: all\n  roles:\n    - c\n    - {role: r, my_tasks: ../files/x.yml}\n", inc),
-		"G5b include_role vars":         rs("- hosts: all\n  roles: [c]\n  tasks:\n    - include_role: {name: r}\n      vars: {my_tasks: ../files/x.yml}\n", inc),
-		"G5c play vars":                 rs("- hosts: all\n  vars: {my_tasks: ../files/x.yml}\n  roles: [c, r]\n", inc),
-		"G5d vars_files":                rs("- hosts: all\n  vars_files: [vf.yml]\n  roles: [c, r]\n", inc, "vf.yml", "my_tasks: ../files/x.yml\n"),
-		"G5e other role default":        rs("- hosts: all\n  roles: [c, o, r]\n", inc, "roles/o/defaults/main.yml", "my_tasks: ../files/x.yml\n", "roles/o/tasks/main.yml", ""),
-		"G5f meta dep param":            rs("- hosts: all\n  roles: [c, o]\n", inc, "roles/o/meta/main.yml", "dependencies:\n  - {role: r, my_tasks: ../files/x.yml}\n", "roles/o/tasks/main.yml", ""),
-		"G6 set_fact kv":                rs(S, "- set_fact: my_tasks=../files/x.yml\n"+inc),
-		"G6b set_fact play":             rs("- hosts: all\n  pre_tasks:\n    - set_fact: {my_tasks: ../files/x.yml}\n  roles: [c, r]\n", inc),
-		"G6c add_host":                  rs("- hosts: all\n  pre_tasks:\n    - add_host: {name: \"{{ inventory_hostname }}\", my_tasks: ../files/x.yml}\n  roles: [c, r]\n", inc),
-		"G6d register":                  rs(S, "- command: echo ../files/x.yml\n  register: o\n- include_tasks: \"{{ o.stdout }}\"\n"),
-		"G6e set_fact args":             rs(S, "- set_fact:\n  args: {my_tasks: ../files/x.yml}\n"+inc),
-		"G6f action set_fact":           rs(S, "- action: set_fact my_tasks=../files/x.yml\n"+inc),
-		"G7 alias value":                rs(S, inc, "roles/r/defaults/main.yml", "p: &p ../files/x.yml\nmy_tasks: *p\n"),
-		"G7b iv file value":             rs(S, "- include_vars: o.yml\n"+inc, "roles/r/vars/o.yml", "my_tasks: ../files/x.yml\n"),
-		"G7c defaults alt":              rs(S, inc, "roles/r/defaults/alt.yml", "my_tasks: ../files/x.yml\n"),
-		"G7d inventory":                 {site: S, inv: "all:\n  hosts:\n    h1: {my_tasks: ../files/x.yml}\n", files: rs(S, inc).files},
-		"G8 bare name role root":        rs(S, inc, "roles/r/defaults/main.yml", "my_tasks: y.yml\n", "roles/r/y.yml", nl("seed")),
-		"G8b bare name playbook":        rs(S, inc, "roles/r/defaults/main.yml", "my_tasks: y.yml\n", "y.yml", nl("seed")),
-		"G8c family role root":          rs(S, "- include_tasks: \"{{ ansible_os_family }}.yml\"\n", "roles/r/Debian.yml", nl("seed")),
-		"G8d family playbook":           rs(S, "- include_tasks: \"{{ ansible_os_family }}.yml\"\n", "Debian.yml", nl("seed")),
-		"G8e literal role root":         rs(S, "- include_tasks: y.yml\n", "roles/r/y.yml", nl("seed")),
-		"literal loop shadowed at root": rs(S, "- include_tasks: \"{{ item }}\"\n  loop: [ok.yml]\n", "roles/r/ok.yml", nl("seed")),
-		"literal loop beside playbook":  rs(S, "- include_tasks: \"{{ item }}\"\n  loop: [ok.yml]\n", "ok.yml", nl("seed")),
+		"P1 trim markers":        rs(S, "- include_tasks: \"{{- my_tasks -}}\"\n", "roles/r/defaults/main.yml", "my_tasks: ../files/x.yml\n"),
+		"P2 comment":             rs(S, "- include_tasks: \"{# c #}{{ my_tasks }}\"\n", "roles/r/defaults/main.yml", "my_tasks: ../files/x.yml\n"),
+		"P3 adjacency":           rs(S, "- include_tasks: \"{{ a }}{{ b }}\"\n", "roles/r/defaults/main.yml", "a: \"..\"\nb: /files/x.yml\n"),
+		"P4 subscript":           rs(S, "- include_tasks: \"{{ cfg['t'] }}\"\n", "roles/r/defaults/main.yml", "cfg: {t: ../files/x.yml}\n"),
+		"P5 field":               rs(S, "- include_tasks: \"{{ cfg.t }}\"\n", "roles/r/defaults/main.yml", "cfg: {t: ../files/x.yml}\n"),
+		"P6 newline in braces":   rs(S, "- include_tasks: \"{{\\n my_tasks \\n}}\"\n", "roles/r/defaults/main.yml", "my_tasks: ../files/x.yml\n"),
+		"G1 group_vars value":    rs(S, inc, "group_vars/all.yml", "my_tasks: ../files/x.yml\n"),
+		"G1b host_vars value":    rs(S, inc, "host_vars/h1.yml", "my_tasks: ../files/x.yml\n"),
+		"G2 outer loop_var":      rs(S, "- include_tasks: outer.yml\n  loop: [../files/x.yml]\n  loop_control: {loop_var: f}\n", "roles/r/tasks/outer.yml", "- include_tasks: \"{{ f }}\"\n"),
+		"G2b include_role loop":  rs("- hosts: all\n  roles: [c]\n  tasks:\n    - include_role: {name: r}\n      loop: [../files/x.yml]\n      loop_control: {loop_var: f}\n", "- include_tasks: \"{{ f }}\"\n"),
+		"G4 vars_prompt default": rs("- hosts: all\n  vars_prompt:\n    - {name: my_tasks, default: ../files/x.yml}\n  roles: [c, r]\n", inc),
+		"G5 role param":          rs("- hosts: all\n  roles:\n    - c\n    - {role: r, my_tasks: ../files/x.yml}\n", inc),
+		"G5b include_role vars":  rs("- hosts: all\n  roles: [c]\n  tasks:\n    - include_role: {name: r}\n      vars: {my_tasks: ../files/x.yml}\n", inc),
+		"G5c play vars":          rs("- hosts: all\n  vars: {my_tasks: ../files/x.yml}\n  roles: [c, r]\n", inc),
+		"G5d vars_files":         rs("- hosts: all\n  vars_files: [vf.yml]\n  roles: [c, r]\n", inc, "vf.yml", "my_tasks: ../files/x.yml\n"),
+		"G5e other role default": rs("- hosts: all\n  roles: [c, o, r]\n", inc, "roles/o/defaults/main.yml", "my_tasks: ../files/x.yml\n", "roles/o/tasks/main.yml", ""),
+		"G5f meta dep param":     rs("- hosts: all\n  roles: [c, o]\n", inc, "roles/o/meta/main.yml", "dependencies:\n  - {role: r, my_tasks: ../files/x.yml}\n", "roles/o/tasks/main.yml", ""),
+		"G6 set_fact kv":         rs(S, "- set_fact: my_tasks=../files/x.yml\n"+inc),
+		"G6b set_fact play":      rs("- hosts: all\n  pre_tasks:\n    - set_fact: {my_tasks: ../files/x.yml}\n  roles: [c, r]\n", inc),
+		"G6c add_host":           rs("- hosts: all\n  pre_tasks:\n    - add_host: {name: \"{{ inventory_hostname }}\", my_tasks: ../files/x.yml}\n  roles: [c, r]\n", inc),
+		"G6d register":           rs(S, "- command: echo ../files/x.yml\n  register: o\n- include_tasks: \"{{ o.stdout }}\"\n"),
+		"G6e set_fact args":      rs(S, "- set_fact:\n  args: {my_tasks: ../files/x.yml}\n"+inc),
+		"G6f action set_fact":    rs(S, "- action: set_fact my_tasks=../files/x.yml\n"+inc),
+		"G7 alias value":         rs(S, inc, "roles/r/defaults/main.yml", "p: &p ../files/x.yml\nmy_tasks: *p\n"),
+		"G7b iv file value":      rs(S, "- include_vars: o.yml\n"+inc, "roles/r/vars/o.yml", "my_tasks: ../files/x.yml\n"),
+		"G7c defaults alt":       rs(S, inc, "roles/r/defaults/alt.yml", "my_tasks: ../files/x.yml\n"),
+		"G7d inventory":          {site: S, inv: "all:\n  hosts:\n    h1: {my_tasks: ../files/x.yml}\n", files: rs(S, inc).files},
+		"G8 bare name role root": rs(S, inc, "roles/r/defaults/main.yml", "my_tasks: y.yml\n", "roles/r/y.yml", nl("seed")),
+		"G8b bare name playbook": rs(S, inc, "roles/r/defaults/main.yml", "my_tasks: y.yml\n", "y.yml", nl("seed")),
+		"G8c family role root":   rs(S, "- include_tasks: \"{{ ansible_os_family }}.yml\"\n", "roles/r/Debian.yml", nl("seed")),
+		"G8d family playbook":    rs(S, "- include_tasks: \"{{ ansible_os_family }}.yml\"\n", "Debian.yml", nl("seed")),
+		"G8e literal role root":  rs(S, "- include_tasks: y.yml\n", "roles/r/y.yml", nl("seed")),
 	} {
 		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
 	}
@@ -1016,10 +1014,9 @@ func TestSecretPathsIncludeCandidates(t *testing.T) {
 		return m
 	}
 	for name, files := range map[string]map[string]string{
-		"-role sibling only":   role("- include_tasks: sub/a.yml\n", "role/tasks/sub/a.yml", "- include_tasks: b.yml\n", "role/tasks/sub/b.yml", ok),
-		"-role root only":      role("- include_tasks: y.yml\n", "role/y.yml", nl("seed")),
-		"-role no extension":   role("- include_tasks: b\n", "role/tasks/b.yml", ok),
-		"-role tasks and root": role("- include_tasks: y.yml\n", "role/tasks/y.yml", ok, "role/y.yml", nl("seed")),
+		"-role sibling only": role("- include_tasks: sub/a.yml\n", "role/tasks/sub/a.yml", "- include_tasks: b.yml\n", "role/tasks/sub/b.yml", ok),
+		"-role root only":    role("- include_tasks: y.yml\n", "role/y.yml", nl("seed")),
+		"-role no extension": role("- include_tasks: b\n", "role/tasks/b.yml", ok),
 	} {
 		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
 	}
@@ -1033,4 +1030,45 @@ func TestSecretPathsIncludeCandidates(t *testing.T) {
 	if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
 		t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
 	}
+}
+
+// An include inside a role, in a play as under -role, is trusted only as
+// the role's own tasks/<name>: anything else could be a file in the
+// directory Ansible runs from, which the converter can't know, so every
+// name is withheld (#2220 rescan 10).
+func TestSecretPathsRoleIncludeTasksOnly(t *testing.T) {
+	line := secretLine("seed")
+	nl := func(v string) string { return "- name: r\n  no_log: true\n  command: \"register {{ " + v + " }}\"\n" }
+	ok := "- debug: {msg: hi}\n"
+	mk := func(site string, kv ...string) playCase {
+		m := map[string]string{}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return playCase{site: site, files: m}
+	}
+	imp := "- import_playbook: plays/p2.yml\n"
+	p2 := "- hosts: all\n  roles: [c, r]\n"
+	base := []string{"plays/p2.yml", p2, "plays/roles/c/defaults/main.yml", "seed: ZZS1\n", "plays/roles/c/tasks/main.yml", line,
+		"plays/roles/r/tasks/main.yml", "- include_tasks: sub/a.yml\n", "plays/roles/r/tasks/sub/a.yml", "- include_tasks: b.yml\n", "plays/roles/r/tasks/sub/b.yml", ok}
+	top := []string{"roles/c/defaults/main.yml", "seed: ZZS1\n", "roles/c/tasks/main.yml", line,
+		"roles/r/tasks/main.yml", "- include_tasks: sub/a.yml\n", "roles/r/tasks/sub/a.yml", "- include_tasks: b.yml\n", "roles/r/tasks/sub/b.yml", ok}
+	S := "- hosts: all\n  roles: [c, r]\n"
+	for name, tc := range map[string]playCase{
+		"Z2 imported, top tasks":          mk(imp, append(base, "tasks/b.yml", nl("seed"))...),
+		"Z2c imported, plays tasks":       mk(imp, append(base, "plays/tasks/b.yml", nl("seed"))...),
+		"Z2d imported, plays root":        mk(imp, append(base, "plays/b.yml", nl("seed"))...),
+		"Z3 tasks_from nested":            mk("- hosts: all\n  roles: [c]\n  tasks:\n    - include_role: {name: r, tasks_from: sub/a.yml}\n", append(top, "tasks/b.yml", nl("seed"))...),
+		"Z5 pb tasks link":                mk(S, append(top, "tasks/b.yml", "- [unclosed\n")...),
+		"Z6 loop item pb tasks":           mk(S, "roles/c/defaults/main.yml", "seed: ZZS1\n", "roles/c/tasks/main.yml", line, "roles/r/tasks/main.yml", "- include_tasks: sub/a.yml\n", "roles/r/tasks/sub/a.yml", "- include_tasks: \"{{ item }}\"\n  loop: [b.yml]\n", "roles/r/tasks/sub/b.yml", ok, "tasks/b.yml", nl("seed")),
+		"Z7 pb tasks nested include":      mk(S, append(top, "tasks/b.yml", "- include_tasks: deep.yml\n", "tasks/deep.yml", nl("seed"))...),
+		"Z8 role root nested include":     mk(S, append(top, "roles/r/b.yml", "- include_tasks: deep.yml\n", "roles/r/deep.yml", nl("seed"))...),
+		"Z9 noext exact":                  mk(S, "roles/c/defaults/main.yml", "seed: ZZS1\n", "roles/c/tasks/main.yml", line, "roles/r/tasks/main.yml", "- include_tasks: b\n", "roles/r/tasks/b.yml", ok, "tasks/b", nl("seed")),
+		"handlers include, handlers file": mk(S, "roles/c/defaults/main.yml", "seed: ZZS1\n", "roles/c/tasks/main.yml", line, "roles/r/tasks/main.yml", "", "roles/r/handlers/main.yml", "- name: h\n  include_tasks: h2.yml\n", "roles/r/handlers/h2.yml", ok, "tasks/h2.yml", nl("seed")),
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+	t.Run("RZ1 -role sibling only", func(t *testing.T) {
+		treeLeaks(t, map[string]string{"role/defaults/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": "- include_tasks: sub/a.yml\n" + line, "role/tasks/sub/a.yml": "- include_tasks: b.yml\n", "role/tasks/sub/b.yml": ok}, nil)
+	})
 }
