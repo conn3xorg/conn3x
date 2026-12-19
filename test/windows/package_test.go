@@ -407,11 +407,31 @@ const (
 
 // TestPackageEXEFlow installs 7-Zip's EXE build silently through the binary,
 // checks the next plan is empty, and removes it with state = "absent". Before
-// that, a wrong SHA-256 must keep the file from ever running.
+// that, a wrong SHA-256 must keep the file from ever running. Every phase is
+// logged and bounded well inside the job's limit, so a hang shows where it
+// stopped: the whole test has 25 minutes, each module call 4 and each step 5.
 func TestPackageEXEFlow(t *testing.T) {
 	f := newFlow(t)
 	c := connect(t)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
+	defer cancel()
+	const call = 4 * time.Minute
+	phase := func(what string) {
+		t.Helper()
+		if ctx.Err() != nil {
+			t.Fatalf("out of time before %s", what)
+		}
+		t.Logf("%s: %s", time.Now().UTC().Format("15:04:05"), what)
+	}
+	// What is running from 7-Zip, Conn3x's staging or a temp folder, for a
+	// failure to show what an installer left behind.
+	procs := func() string {
+		res, err := ps.User(context.Background(), c, `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '7z|Uninst|Conn3x\\packages' } | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)" }`, nil, time.Minute)
+		if err != nil {
+			return err.Error()
+		}
+		return res.Text
+	}
 	// Its own folder, with no space, which 7-Zip's /D= can't take quoted.
 	dir := `C:\c3x7z` + suffix()
 	exists := func(p string) bool {
@@ -420,12 +440,19 @@ func TestPackageEXEFlow(t *testing.T) {
 	}
 	remove := windows.Package{ProductCode: sevenZipEXEKey, Type: "exe", Absent: true}
 	t.Cleanup(func() {
-		_, _ = windows.ApplyPackage(context.Background(), c, remove, 10*time.Minute)
+		_, _ = windows.ApplyPackage(context.Background(), c, remove, 3*time.Minute)
 		_, _ = ps.User(context.Background(), c, `param($A) if ([IO.Directory]::Exists($A.d)) { [IO.Directory]::Delete($A.d, $true) }`, map[string]any{"d": dir}, time.Minute)
+	})
+	// Registered last, so it runs first: before the clean-up changes what runs.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("processes at the failure:\n%s", procs())
+		}
 	})
 	// The runner image may come with 7-Zip, under the same key; it goes first,
 	// through the same removal.
-	if _, err := windows.ApplyPackage(ctx, c, remove, 10*time.Minute); err != nil {
+	phase("removing any 7-Zip the image has")
+	if _, err := windows.ApplyPackage(ctx, c, remove, call); err != nil {
 		t.Fatalf("removing the image's 7-Zip: %v", err)
 	}
 	if ok, err := windows.PackageInstalled(ctx, c, sevenZipEXEKey); err != nil || ok {
@@ -433,8 +460,9 @@ func TestPackageEXEFlow(t *testing.T) {
 	}
 
 	// A wrong SHA-256: had the file run, /S would have installed it into dir.
+	phase("a wrong SHA-256")
 	wrong := windows.Package{ProductCode: sevenZipEXEKey, URL: sevenZipEXEURL, SHA256: "f" + sevenZipEXESum[1:], Arguments: []string{"/S", "/D=" + dir}}
-	if _, err := windows.ApplyPackage(ctx, c, wrong, 10*time.Minute); err == nil || !strings.Contains(err.Error(), "nothing was installed") {
+	if _, err := windows.ApplyPackage(ctx, c, wrong, call); err == nil || !strings.Contains(err.Error(), "nothing was installed") {
 		t.Fatalf("wrong SHA-256: %v", err)
 	}
 	if ok, _ := windows.PackageInstalled(ctx, c, sevenZipEXEKey); ok || exists(dir) {
@@ -451,11 +479,16 @@ func TestPackageEXEFlow(t *testing.T) {
       url          = %q
       sha256       = %q
       arguments    = ["/S", %q]
+      timeout      = "5m"
     }
   }`, sevenZipEXEKey, sevenZipEXEURL, sevenZipEXESum, "/D="+dir))
+	phase("init")
 	f.expect(0, "init")
+	phase("plan the install")
 	f.expect(2, "plan", "-detailed-exitcode")
+	phase("apply the install")
 	f.expect(0, "apply", "-auto-approve")
+	phase("plan again")
 	if out := f.expect(0, "plan", "-detailed-exitcode"); !strings.Contains(out, "No changes.") {
 		t.Errorf("second plan:\n%s", out)
 	}
@@ -473,14 +506,19 @@ func TestPackageEXEFlow(t *testing.T) {
       product_code = %q
       type         = "exe"
       state        = "absent"
+      timeout      = "5m"
     }
   }`, sevenZipEXEKey))
+	phase("plan the removal")
 	f.expect(2, "plan", "-detailed-exitcode")
+	phase("apply the removal")
 	f.expect(0, "apply", "-auto-approve")
+	phase("plan after the removal")
 	if out := f.expect(0, "plan", "-detailed-exitcode"); !strings.Contains(out, "No changes.") {
 		t.Errorf("plan after the removal:\n%s", out)
 	}
 	if ok, _ := windows.PackageInstalled(ctx, c, sevenZipEXEKey); ok || exists(dir+`\7z.exe`) {
 		t.Errorf("after the removal: listed %v, 7z.exe there %v", ok, exists(dir+`\7z.exe`))
 	}
+	phase("done")
 }

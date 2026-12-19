@@ -387,6 +387,14 @@ func PackageRemovable(ctx context.Context, r ps.Runner, p Package) error {
 	return err
 }
 
+// installerWait is how long the script lets the installer, and the wait
+// for its key, run: the timeout less a minute, or a fifth of a short one,
+// which leaves it time to stop the installer's processes and say so before
+// the connection's own deadline.
+func installerWait(timeout time.Duration) time.Duration {
+	return timeout - min(timeout/5, time.Minute)
+}
+
 // ApplyPackage installs or removes a package and reports whether Windows
 // wants a reboot for it. It never reboots: a reboot it needs is recorded on
 // the host, where windows_reboot finds it, even if this run stops before then.
@@ -398,7 +406,7 @@ func ApplyPackage(ctx context.Context, r ps.Runner, p Package, timeout time.Dura
 	if success == nil {
 		success = []int{0}
 	}
-	args := map[string]any{"present": !p.Absent, "product_code": p.key(), "exe": p.EXE(), "success": success}
+	args := map[string]any{"present": !p.Absent, "product_code": p.key(), "exe": p.EXE(), "success": success, "wait_ms": installerWait(timeout).Milliseconds()}
 	switch {
 	case p.Absent && p.EXE():
 		e, err := readUninstall(ctx, r, p.ProductCode)

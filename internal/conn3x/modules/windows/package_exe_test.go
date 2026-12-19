@@ -291,3 +291,43 @@ func TestPackageScriptsPinned(t *testing.T) {
 		}
 	}
 }
+
+// The script's own deadline comes before the connection's, with room to
+// stop the installer and report.
+func TestInstallerWait(t *testing.T) {
+	for in, want := range map[time.Duration]time.Duration{
+		30 * time.Minute: 29 * time.Minute,
+		5 * time.Minute:  4 * time.Minute,
+		2 * time.Minute:  96 * time.Second,
+		10 * time.Second: 8 * time.Second,
+	} {
+		if got := installerWait(in); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+	f := &fake{answers: []map[string]any{{"ok": true, "value": map[string]any{"restart": false}}}}
+	if _, err := ApplyPackage(context.Background(), f, Package{ProductCode: "{23170F69-40C1-2702-2409-000001000000}", Absent: true}, 10*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.sent[0]["args"].(map[string]any)["wait_ms"]; got != float64(9*60*1000) {
+		t.Errorf("wait_ms %v", got)
+	}
+}
+
+// Invoke-Program keeps the installer off the session's own handles and
+// waits only until the deadline, then stops the tree.
+func TestInvokeProgramBounded(t *testing.T) {
+	body := script("apply_package.ps1").Body
+	for _, want := range []string{
+		"$psi.RedirectStandardInput = $true", "$psi.RedirectStandardOutput = $true", "$psi.RedirectStandardError = $true",
+		"$p.StandardInput.Close()", ".ReadToEndAsync()", "if (-not $p.WaitForExit((Get-Left))) {", "Stop-Tree $p.Id",
+		"if ($until -gt $deadline) { $until = $deadline }",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("apply_package.ps1 lacks %s", want)
+		}
+	}
+	if strings.Contains(body, "WaitForExit()") || strings.Contains(body, "ReadToEnd()") {
+		t.Error("apply_package.ps1 waits with no deadline")
+	}
+}

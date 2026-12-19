@@ -4,15 +4,39 @@ param($A)
 #include safepath
 #include download
 
+# Everything here ends by this deadline, which Go sets short of the step's
+# timeout, so a hang fails with a message rather than a dropped connection.
+$deadline = [DateTime]::UtcNow.AddMilliseconds([double]$A.wait_ms)
+function Get-Left { [Math]::Max(0, [int]($deadline - [DateTime]::UtcNow).TotalMilliseconds) }
+
+# Stop-Tree stops a process and everything it started that is still running.
+function Stop-Tree([int]$id) {
+  foreach ($c in @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $id")) { Stop-Tree ([int]$c.ProcessId) }
+  Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+}
+
 # The one way this module runs a native program: straight to CreateProcess,
 # never through cmd.exe or PowerShell. The line was built or checked in Go: a
 # GUID, a path below, quoted properties or arguments, or an uninstall command
-# whose program is an absolute path.
+# whose program is an absolute path. Its standard handles are pipes of its
+# own, not the SSH session's: stdin closed at once, so nothing waits on a
+# prompt, and output read in the background, so a process it leaves running
+# can't hold the session open. Only its own exit is waited for.
 function Invoke-Program([string]$exe, [string]$line) {
   $psi = New-Object Diagnostics.ProcessStartInfo($exe, $line)
   $psi.UseShellExecute = $false
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
   $p = [Diagnostics.Process]::Start($psi)
-  $p.WaitForExit()
+  $p.StandardInput.Close()
+  $out = $p.StandardOutput.ReadToEndAsync()
+  $err = $p.StandardError.ReadToEndAsync()
+  if (-not $p.WaitForExit((Get-Left))) {
+    Stop-Tree $p.Id
+    throw "$exe was still running at the step's timeout, less a margin; Conn3x stopped it and what it started"
+  }
+  $script:said = (@($out, $err) | Where-Object { $_.IsCompleted } | ForEach-Object { $_.Result.Trim() } | Where-Object { $_ }) -join "`n"
   $p.ExitCode
 }
 function Invoke-Msiexec([string]$line) { Invoke-Program (Join-Path $env:WINDIR 'System32\msiexec.exe') $line }
@@ -94,7 +118,8 @@ $restart = $code -eq 3010 -or $code -eq 1641
 $who = if ($A.program -or ($A.exe -and $A.present)) { 'the installer' } else { 'msiexec' }
 if (-not $restart -and @($A.success) -notcontains $code) {
   if ($code -eq 1618 -and $who -eq 'msiexec') { throw 'another installation is running (msiexec 1618); try again when it ends' }
-  throw "$who exited with $code"
+  $tail = if ($script:said) { ': ' + $(if ($script:said.Length -gt 2000) { $script:said.Substring($script:said.Length - 2000) } else { $script:said }) } else { '' }
+  throw "$who exited with $code$tail"
 }
 function Test-Listed {
   foreach ($v in 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\', 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\') {
@@ -104,8 +129,10 @@ function Test-Listed {
   $false
 }
 # An EXE often starts a copy of itself, or another installer, and exits, so
-# its key can come or go a little after it does. Five minutes at most.
+# its key can come or go a little after it does. Five minutes at most, and
+# never past the deadline.
 $until = [DateTime]::UtcNow.AddMinutes(5)
+if ($until -gt $deadline) { $until = $deadline }
 while ($A.exe -and (Test-Listed) -ne [bool]$A.present -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Seconds 2 }
 if ($restart) {
   # Volatile: the key goes with the next boot. windows_reboot's check finds it,
