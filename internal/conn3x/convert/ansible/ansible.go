@@ -138,6 +138,8 @@ type converter struct {
 	// their path, roleDirs and modules the names used, and callWhy why a
 	// role call couldn't convert, for flatten to leave it for review.
 	roleCalls bool
+	// callee is convertRoleDir's: what a role it runs reads as a secret.
+	callee func(string) (map[string]bool, bool)
 	// hostModules is Options.HostModules; playCollections the current
 	// play's collections keyword, which a short module name is looked up
 	// in first. A role's tasks don't see it, as in Ansible.
@@ -490,8 +492,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	var sets func(n *yaml.Node, dir string)
 	read, unread := map[string]bool{}, false
 	// An include_vars ties as set_fact does, by the rule varsSink keeps.
-	vs := &varsSink{add: func(n *yaml.Node) { all = append(all, n) }, unread: func() { unread = true },
-		places: []string{".", "vars"}, family: []varsWalk{{"vars", true, false}, {".", false, true}}, seen: map[string]bool{}}
+	vs := newVarsSink(func(n *yaml.Node) { all = append(all, n) }, func() { unread = true }, false)
 	sets = func(n *yaml.Node, dir string) {
 		if n == nil {
 			return

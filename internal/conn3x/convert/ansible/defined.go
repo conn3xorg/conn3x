@@ -6,6 +6,7 @@ package ansible
 import (
 	"fmt"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -84,7 +85,7 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 			}
 		}
 	}
-	c.walkVars("vars", true, false, r.varsSink())
+	c.walkVars("vars", r.varsSink())
 	for _, dir := range []string{"tasks", "handlers"} {
 		_ = filepath.WalkDir(c.path(dir), func(p string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() {
@@ -136,7 +137,7 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 			}
 		}
 	case "include_vars":
-		c.includeVars(m, args, r.varsSink(), ".")
+		c.includeVars(m, args, r.varsSink(), path.Dir(file))
 		if name := scalar(args["name"]); name != "" {
 			add(name, "include_vars")
 		} else if args["dir"] != nil || strings.Contains(scalar(firstNode(args["file"], args["_raw"])), "/") {

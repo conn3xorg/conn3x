@@ -4,6 +4,9 @@
 package ansible
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -354,5 +357,130 @@ func TestSecretPathsPlayRolesFound(t *testing.T) {
 			files: map[string]string{"tasks/a.yml": "- set_fact: {db_password: \"{{ code }}\"}\n"}},
 	} {
 		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+}
+
+// treeLeaks converts the role at role/ among files, after making each
+// link in links, and fails t if the secret ZZS reaches the result.
+func treeLeaks(t *testing.T, files, links map[string]string) {
+	t.Helper()
+	dir := writeRole(t, files)
+	for p, target := range links {
+		p = filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := ConvertRole(filepath.Join(dir, "role"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
+}
+
+// A role or play that uses include_vars has every vars file in its tree
+// read, so a file in any place Ansible looks ties; a name that could
+// leave the tree, or a role it runs and can't see, withholds every name
+// (#2220 rescan).
+func TestSecretPathsVarsTree(t *testing.T) {
+	b := "db_password: \"{{ seed }}\"\n"
+	iv := func(task string, extra ...string) map[string]string {
+		m := map[string]string{"role/defaults/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": task + secretLine("seed")}
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return m
+	}
+	for name, files := range map[string]map[string]string{
+		"literal path in Jinja":   iv("- include_vars: \"{{ '../files/sub/' ~ ansible_os_family }}.yml\"\n", "role/files/sub/Debian.yml", b),
+		"default literal":         iv("- include_vars: \"{{ site | default('../files/sub/b') }}.yml\"\n", "role/files/sub/b.yml", b),
+		"role includes sibling":   iv("- include_role: {name: web2}\n", "web2/tasks/main.yml", "- name: r\n  no_log: true\n  command: \"register {{ seed }}\"\n"),
+		"fileglob root and files": iv("- include_vars: \"{{ item }}\"\n  with_fileglob: [\"*.yml\"]\n", "role/files/a.yml", "x: 1\n", "role/b.yml", b),
+		"fileglob tasks":          iv("- include_vars: \"{{ item }}\"\n  with_fileglob: [\"*.yml\"]\n", "role/files/a.yml", "x: 1\n", "role/tasks/b.yml", b),
+		"family in tasks/sub":     iv("- include_tasks: sub/x.yml\n", "role/tasks/sub/x.yml", "- include_vars: \"{{ ansible_os_family }}.yml\"\n", "role/tasks/sub/Debian.yml", b),
+		"literal in tasks/sub":    iv("- include_tasks: sub/x.yml\n", "role/tasks/sub/x.yml", "- include_vars: b.yml\n", "role/tasks/sub/b.yml", b, "role/vars/b.yml", "x: 1\n"),
+		"family in handlers":      iv("", "role/handlers/main.yml", "- name: h\n  include_vars: \"{{ ansible_os_family }}.yml\"\n", "role/handlers/Debian.yml", b),
+		"family in files/sub":     iv("- include_vars: \"{{ ansible_os_family }}.yml\"\n", "role/vars/Debian.yml", "x: 1\n", "role/files/sub/Debian.yml", b),
+		"paths colon":             iv("- include_vars: \"{{ item }}\"\n  with_first_found:\n    - files: [b.yml]\n      paths: \"vars:../files/sub\"\n", "role/vars/b.yml", "x: 1\n", "role/files/sub/b.yml", b),
+		"shadowed by files/":      iv("- include_vars: b.yml\n", "role/files/b.yml", "x: 1\n", "vars/b.yml", b),
+		"dir odd ext":             iv("- include_vars: {dir: v}\n", "role/vars/v/b.YML", b),
+		"dir kv extensions":       iv("- include_vars: dir=v extensions=txt\n", "role/vars/v/b.txt", b),
+		"nested loop list":        iv("- include_vars:\n    file: \"{{ item }}\"\n  with_items:\n    - [../files/b.yml]\n", "role/files/b.yml", b),
+		"loop_var shadows item":   iv("- include_vars: \"{{ item }}\"\n  loop: [a.yml]\n  loop_control: {loop_var: f}\n  vars: {item: ../files/b.yml}\n", "role/vars/a.yml", "x: 1\n", "role/files/b.yml", b),
+		"first_found files Jinja": iv("- include_vars: \"{{ item }}\"\n  with_first_found:\n    - files: \"{{ l }}\"\n", "role/files/b.yml", b),
+		"args form":               iv("- include_vars:\n  args: {file: ../files/b.yml}\n", "role/files/b.yml", b),
+		"fqcn dir":                iv("- ansible.builtin.include_vars: {dir: ../files/v}\n", "role/files/v/b.yml", b),
+		"legacy fqcn":             iv("- ansible.legacy.include_vars: ../files/b.yml\n", "role/files/b.yml", b),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+}
+
+// A role another role runs, and a play's include_vars in an included
+// file, reach the play's vars and the caller's defaults (#2220 rescan).
+func TestSecretPathsVarsTreePlay(t *testing.T) {
+	pt := func(v string) string {
+		return "    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ " + v + " }}\"}\n"
+	}
+	pl := func(v string) string { return "  tasks:\n" + pt(v) }
+	web := "- name: register\n  no_log: true\n  command: \"register {{ code }}\"\n"
+	tie := "db_password: \"{{ code }}\"\n"
+	h := "- hosts: all\n  vars: {code: ZZS1, env: prod}\n"
+	for name, tc := range map[string]playCase{
+		"caller default read by callee": {site: "- hosts: all\n  roles: [mid]\n",
+			files: map[string]string{"roles/mid/defaults/main.yml": "seed: ZZS1\n", "roles/mid/tasks/main.yml": "- include_role: {name: w5}\n" + secretLine("seed"),
+				"roles/w5/tasks/main.yml": "- name: r\n  no_log: true\n  command: \"register {{ seed }}\"\n"}},
+		"caller default, callee's dependency": {site: "- hosts: all\n  roles: [mid]\n",
+			files: map[string]string{"roles/mid/defaults/main.yml": "seed: ZZS1\n", "roles/mid/tasks/main.yml": "- include_role: {name: w6}\n" + secretLine("seed"),
+				"roles/w6/tasks/main.yml": "", "roles/w6/meta/main.yml": "dependencies: [w5]\n",
+				"roles/w5/tasks/main.yml": "- name: r\n  no_log: true\n  command: \"register {{ seed }}\"\n"}},
+		"caller, callee missing": {site: "- hosts: all\n  roles: [mid]\n",
+			files: map[string]string{"roles/mid/defaults/main.yml": "seed: ZZS1\n", "roles/mid/tasks/main.yml": "- include_role: {name: gone}\n" + secretLine("seed")}},
+		"three levels": {site: h + "  roles: [m1]\n" + pl("code"),
+			files: map[string]string{"roles/m1/tasks/main.yml": "- include_role: {name: m2}\n", "roles/m2/handlers/main.yml": "- name: h\n  import_role: {name: web}\n", "roles/m2/tasks/main.yml": ""}},
+		"cycle": {site: h + "  roles: [c1]\n" + pl("code"),
+			files: map[string]string{"roles/c1/tasks/main.yml": "- include_role: {name: c2}\n", "roles/c2/tasks/main.yml": "- include_role: {name: c1}\n- include_role: {name: web}\n"}},
+		"tasks_from callee": {site: h + "  roles: [m1]\n" + pl("code"),
+			files: map[string]string{"roles/m1/tasks/main.yml": "- include_role: {name: w6, tasks_from: sec}\n", "roles/w6/tasks/main.yml": "", "roles/w6/tasks/sec.yml": web}},
+		"role in block":  {site: h + "  roles: [m1]\n" + pl("code"), files: map[string]string{"roles/m1/tasks/main.yml": "- block:\n    - include_role:\n        name: web\n"}},
+		"role action":    {site: h + "  roles: [m1]\n" + pl("code"), files: map[string]string{"roles/m1/tasks/main.yml": "- action: include_role name=web\n"}},
+		"included tasks": {site: h + "  roles: [m1]\n" + pl("code"), files: map[string]string{"roles/m1/tasks/main.yml": "- include_tasks: o.yml\n", "roles/m1/tasks/o.yml": "- include_role: {name: web}\n"}},
+		"dep of callee":  {site: h + "  roles: [m1]\n" + pl("code"), files: map[string]string{"roles/m1/tasks/main.yml": "- include_role: {name: m2}\n", "roles/m2/tasks/main.yml": "", "roles/m2/meta/main.yml": "dependencies: [web]\n"}},
+		"fqcn":           {site: h + "  roles: [m1]\n" + pl("code"), files: map[string]string{"roles/m1/tasks/main.yml": "- ansible.builtin.include_role: {name: web}\n"}},
+		"family beside include": {site: h + "  tasks:\n    - include_tasks: sub/a.yml\n" + pt("code"),
+			files: map[string]string{"sub/a.yml": "- include_vars: \"{{ env }}.yml\"\n", "sub/prod.yml": tie}},
+		"literal beside include": {site: h + "  tasks:\n    - include_tasks: sub/a.yml\n" + pt("code"),
+			files: map[string]string{"sub/a.yml": "- include_vars: v2.yml\n", "sub/v2.yml": tie}},
+		"sub/vars": {site: h + "  tasks:\n    - include_tasks: sub/a.yml\n" + pt("code"),
+			files: map[string]string{"sub/a.yml": "- include_vars: v2.yml\n", "sub/vars/v2.yml": tie, "vars/v2.yml": "x: 1\n"}},
+		"Jinja name":         {site: h + "  tasks:\n    - include_vars: \"{{ env }}\"\n" + pt("code"), files: map[string]string{"prod": tie}},
+		"gone":               {site: h + "  tasks:\n    - include_vars: gone.yml\n" + pt("code")},
+		"dir":                {site: h + "  tasks:\n    - include_vars: {dir: v}\n" + pt("code"), files: map[string]string{"v/b.yml": tie}},
+		"handler no match":   {site: h + "  handlers:\n    - name: h\n      include_vars: \"{{ env }}/x.yml\"\n" + pl("code")},
+		"roles_path comment": {site: h + "  roles: [w4]\n" + pl("code"), files: map[string]string{"ansible.cfg": "[defaults]\nroles_path = galaxy  ; c\n", "galaxy/w4/tasks/main.yml": web}},
+		"roles_path outside": {site: h + "  roles: [w4]\n" + pl("code"), files: map[string]string{"ansible.cfg": "[defaults]\nroles_path=../x:/abs:~/r\n"}},
+		"collection role":    {site: h + "  roles: [ns.col.w]\n" + pl("code")},
+		"shadow beside":      {site: h + "  roles: [w7]\n" + pl("code"), files: map[string]string{"w7/tasks/main.yml": "", "ansible.cfg": "[defaults]\nroles_path = galaxy\n", "galaxy/w7/tasks/main.yml": web}},
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+}
+
+// A tree past the walk's caps withholds every name (#2220 rescan).
+func TestVarsTreeCap(t *testing.T) {
+	files := map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/b.yml": "x: 1\n",
+		"tasks/main.yml": "- include_vars: b.yml\n- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}
+	for i := 0; i <= maxTreeFiles; i++ {
+		files[fmt.Sprintf("files/f%d.yml", i)] = "y: 1\n"
+	}
+	res, err := ConvertRole(writeRole(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+		t.Errorf("flag kept its default past the cap:\n%s", res.Files["README.md"])
 	}
 }

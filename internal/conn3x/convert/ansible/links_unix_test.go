@@ -208,3 +208,40 @@ func TestIncludeVarsLinksTie(t *testing.T) {
 		})
 	}
 }
+
+// A link anywhere in a role that uses include_vars withholds every name:
+// the tree walk can't read past it (#2220 rescan).
+func TestVarsTreeLinks(t *testing.T) {
+	b := "db_password: \"{{ seed }}\"\n"
+	out := t.TempDir()
+	for _, d := range []string{"d", "x"} {
+		if err := os.MkdirAll(filepath.Join(out, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(out, "d", "Debian.yml"), b)
+	writeFile(t, filepath.Join(out, "x", "b.yml"), b)
+	writeFile(t, filepath.Join(out, "b.yml"), b)
+	iv := func(task string, extra ...string) map[string]string {
+		m := map[string]string{"role/defaults/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": task + secretLine("seed")}
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return m
+	}
+	fam := "- include_vars: \"{{ ansible_os_family }}.yml\"\n"
+	for name, tc := range map[string]struct{ files, links map[string]string }{
+		"vars is a link":        {iv(fam), map[string]string{"role/vars": filepath.Join(out, "d")}},
+		"tasks/vars is a link":  {iv(fam), map[string]string{"role/tasks/vars": filepath.Join(out, "d")}},
+		"files is a link":       {iv(fam), map[string]string{"role/files": filepath.Join(out, "d")}},
+		"root file link":        {iv(fam), map[string]string{"role/Debian.yml": filepath.Join(out, "b.yml")}},
+		"vars sub link in role": {iv(fam, "role/files/d/Debian.yml", b), map[string]string{"role/vars/os": "../files/d"}},
+		"literal via link dir":  {iv("- include_vars: os/Debian.yml\n", "role/files/d/Debian.yml", b), map[string]string{"role/vars/os": "../files/d"}},
+		"literal link out dir":  {iv("- include_vars: os/Debian.yml\n"), map[string]string{"role/vars/os": filepath.Join(out, "d")}},
+		"glob via link dir":     {iv("- include_vars: \"{{ item }}\"\n  with_fileglob: [\"os/*.yml\"]\n"), map[string]string{"role/files/os": filepath.Join(out, "d")}},
+		"dir under a link":      {iv("- include_vars: {dir: os/x}\n"), map[string]string{"role/vars/os": out}},
+		"handlers is a link":    {iv(fam), map[string]string{"role/handlers": filepath.Join(out, "d")}},
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, tc.files, tc.links) })
+	}
+}

@@ -492,7 +492,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 		dep.file = filepath.ToSlash(filepath.Join(rel, metaFile))
 		deps = append(deps, dep)
 	}
-	res, err := convertRoleDir(c.path(rel), root, true, entry, loopVar, c.hostModules, c.spent)
+	res, err := convertRoleDir(c.path(rel), root, true, entry, loopVar, c.hostModules, c.spent, c.calleeReads)
 	if err != nil {
 		return nil, fmt.Sprintf("runs the role %s, which can't be converted: %s", name, err)
 	}
@@ -522,6 +522,24 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 	}
 	c.roles[key] = r
 	return r, ""
+}
+
+// calleeReads is the secretReads of the role named, and of each it depends
+// on, converting it if need be; false for one it can't find or convert.
+func (c *converter) calleeReads(name string) (map[string]bool, bool) {
+	r, _ := c.convertRole(name, nil, "")
+	if r == nil {
+		return nil, false
+	}
+	out := maps.Clone(r.reads)
+	for _, d := range r.deps {
+		reads, ok := c.calleeReads(d.role)
+		if !ok {
+			return nil, false
+		}
+		maps.Copy(out, reads)
+	}
+	return out, true
 }
 
 // rolesPath is ansible.cfg's roles_path, beside the playbook: each entry

@@ -16,42 +16,43 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// An include_vars file the secret scan doesn't read could tie anything, so
-// one rule decides what's read: a name is trusted only once it resolves
-// to a literal, relative path to a regular file, not a link, that's there
-// and parses. Anything else withholds every name: an absolute or outside
-// path, a missing file, a link, Jinja left over, a name built from the
-// loop variable other than {{ item }} itself, a first_found string with a
-// comma or a semicolon, or extensions: set. The one exception is the
-// family pattern, {{ ansible_os_family }}.yml and the like, which the
-// walk of every place Ansible looks covers (#2220).
+// An include_vars file the secret scan doesn't read could tie anything.
+// Rather than follow each place Ansible looks, a role or play that uses
+// include_vars at all has every vars file in its whole tree read: each
+// YAML or JSON file, and each one with no extension that reads as a
+// mapping, once a conversion. A tree with a link anywhere in it, or too
+// big to read, withholds every name. What's left is whether the name can
+// leave the tree, and anything that can withholds every name: an absolute
+// or outside path, a literal that isn't where Ansible looks first, Jinja
+// with a path in its strings, a name built from the loop variable other
+// than {{ item }} itself, a first_found string with a list in it, a vault,
+// or extensions: (#2220).
+
+// Caps on the tree read: past either, every name is withheld.
+const (
+	maxTreeFiles = 5000
+	maxTreeBytes = 64 << 20
+)
 
 // varsSink is where the vars files an include_vars loads are tied: a
 // role's graph, or a play's. Each path is read once.
 type varsSink struct {
 	add    func(*yaml.Node)
 	unread func()
-	role   bool       // a role's, where {{ role_path }}/ is its root and vars/main is in the graph
-	places []string   // where a relative name is looked for
-	family []varsWalk // what the walk reads for a name with Jinja left in it
+	role   bool // a role's, where {{ role_path }}/ is its root and vars/main is in the graph
 	walked bool
 	seen   map[string]bool
+	bad    map[string]bool // read, but not as a vars file
 }
 
-// varsWalk is a directory the family walk reads, to any depth or not; a
-// lenient one skips a file that isn't a mapping, as a task list isn't.
-type varsWalk struct {
-	dir           string
-	deep, lenient bool
+func newVarsSink(add func(*yaml.Node), unread func(), role bool) *varsSink {
+	return &varsSink{add: add, unread: unread, role: role, seen: map[string]bool{}, bad: map[string]bool{}}
 }
 
 // varsSink is the role's sink, made once.
 func (r *role) varsSink() *varsSink {
 	if r.sink == nil {
-		r.sink = &varsSink{add: func(n *yaml.Node) { r.varNodes = append(r.varNodes, n) }, unread: func() { r.varsUnread = true }, role: true,
-			places: []string{"vars", ".", "tasks", "tasks/vars", "files"},
-			family: []varsWalk{{"vars", true, false}, {".", false, true}, {"tasks", false, true}, {"tasks/vars", true, true}, {"files", false, true}},
-			seen:   map[string]bool{}}
+		r.sink = newVarsSink(func(n *yaml.Node) { r.varNodes = append(r.varNodes, n) }, func() { r.varsUnread = true }, true)
 	}
 	return r.sink
 }
@@ -59,24 +60,14 @@ func (r *role) varsSink() *varsSink {
 // includeVars ties what the include_vars task t, with args, loads, as the
 // rule above reads it. from is the directory of the file it's in.
 func (c *converter) includeVars(t, args map[string]*yaml.Node, s *varsSink, from string) {
+	c.walkTree(s)
 	if args["extensions"] != nil {
 		s.unread()
 		return
 	}
 	if dir := args["dir"]; dir != nil {
 		d := scalar(dir)
-		if dir.Kind != yaml.ScalarNode || d == "" || jinjaIn(d) || !filepath.IsLocal(d) {
-			s.unread()
-			return
-		}
-		found := false
-		for _, p := range s.where(from) {
-			if _, err := os.Lstat(c.path(path.Join(p, d))); err == nil {
-				found = true
-				c.walkVars(path.Join(p, d), true, false, s)
-			}
-		}
-		if !found {
+		if dir.Kind != yaml.ScalarNode || d == "" || jinjaIn(d) || !c.foundIn(s, from, d, true) {
 			s.unread()
 		}
 		return
@@ -87,84 +78,109 @@ func (c *converter) includeVars(t, args map[string]*yaml.Node, s *varsSink, from
 		return
 	}
 	for _, f := range slices.Compact(slices.Sorted(slices.Values(cands))) {
-		c.varsCandidate(f, glob, s, from)
-	}
-}
-
-// where are the places a relative name is looked for, from the file
-// that names it first.
-func (s *varsSink) where(from string) []string {
-	return slices.Compact(append([]string{path.Clean(from)}, s.places...))
-}
-
-// varsCandidate ties the one file f names, or withholds every name.
-func (c *converter) varsCandidate(f string, glob bool, s *varsSink, from string) {
-	places := s.where(from)
-	if m := rolePath.FindString(f); m != "" && s.role {
-		f, places = f[len(m):], []string{"."}
-	} else if glob && path.Dir(f) == "." {
-		f, places = "files/"+f, []string{"."} // with_fileglob's own place
-	}
-	switch {
-	case f == "" || path.IsAbs(f) || filepath.IsAbs(f) || !filepath.IsLocal(f):
-		s.unread()
-	case jinjaIn(f):
-		// shortcut: trusts a Jinja name like "{{ site }}.yml" to stay in vars/, but a value with ../ leaves it; withhold every name to close it.
-		if !walkedName(f) {
+		if !c.trustedName(f, glob, s, from) {
 			s.unread()
 			return
 		}
-		if !s.walked {
-			s.walked = true
-			for _, w := range s.family {
-				c.walkVars(w.dir, w.deep, w.lenient, s)
-			}
-		}
-	case strings.ContainsAny(f, "*?["):
-		matched := false
-		for _, p := range places {
-			ms, _ := filepath.Glob(c.path(path.Join(p, f)))
-			for _, m := range ms {
-				rel, _ := filepath.Rel(c.path("."), m)
-				matched = c.varsFile(filepath.ToSlash(rel), s) || matched
-			}
-		}
-		if !matched {
-			s.unread()
-		}
-	default:
-		found := false
-		for _, p := range places {
-			found = c.varsFile(path.Join(p, f), s) || found
-		}
-		if !found {
-			s.unread()
-		}
 	}
 }
 
-// varsFile ties the vars file at rel, if it's there: it must be a regular
-// file and not a link, and parse.
-func (c *converter) varsFile(rel string, s *varsSink) bool {
-	rel = path.Clean(rel)
-	st, err := os.Lstat(c.path(rel))
+// trustedName reports whether the file f names stays in the tree, which
+// walkTree has read.
+func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) bool {
+	if m := rolePath.FindString(f); m != "" && s.role {
+		f, from = f[len(m):], "\x00root"
+	}
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case f == "" || path.IsAbs(f) || filepath.IsAbs(f) || strings.Contains(f, `\`):
 		return false
-	case s.seen[rel]:
-	case err != nil || !st.Mode().IsRegular():
-		s.seen[rel] = true
-		s.unread()
+	case jinjaIn(f):
+		// shortcut: trusts a Jinja name like "{{ site }}.yml" to stay in the tree, but a value with ../ leaves it; withhold every name to close it.
+		// One under {{ role_path }}/ that matches nothing loads nothing;
+		// any other could be found outside the tree.
+		return stays(f) && (from == "\x00root" || c.matchIn(s, from, jinjaPart.ReplaceAllString(f, "*")))
+	case glob:
+		return !strings.Contains(path.Clean(f), "..") && c.globIn(from, f)
 	default:
-		s.seen[rel] = true
-		c.tieVars(rel, false, s)
+		return c.foundIn(s, from, f, false)
 	}
-	return true
 }
 
-// tieVars parses the vars file at rel into s. A lenient read skips one
-// that isn't a mapping; a vaulted one is never read.
-func (c *converter) tieVars(rel string, lenient bool, s *varsSink) {
+// bases are the directories in the tree a relative name is looked for in
+// first: beside the file that names it, its vars/, and the role's or the
+// playbook's own and vars/. One that's in none of them could be found
+// outside the tree.
+func bases(from string) []string {
+	if from == "\x00root" {
+		return []string{"."}
+	}
+	return slices.Compact([]string{path.Clean(from), path.Join(from, "vars"), ".", "vars"})
+}
+
+// foundIn reports whether name, a file or a dir when dir, is in one of
+// bases(from), every join of it staying in the tree; a file found is read
+// strictly, so one that isn't a vars file withholds.
+func (c *converter) foundIn(s *varsSink, from, name string, dir bool) bool {
+	found := false
+	for _, b := range bases(from) {
+		p := path.Join(b, name)
+		if !filepath.IsLocal(p) {
+			return false
+		}
+		st, err := os.Lstat(c.path(p))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil || st.Mode()&fs.ModeSymlink != 0 || st.IsDir() != dir || !dir && !st.Mode().IsRegular():
+			return false
+		case !dir && (s.bad[p] || !s.seen[p]):
+			// Not one walkTree read as a vars file, as one named
+			// directly, whatever its extension, has to be.
+			if !s.seen[p] {
+				s.seen[p] = true
+				c.tieVars(p, false, s)
+			}
+			if s.bad[p] {
+				return false
+			}
+		}
+		found = true
+	}
+	return found
+}
+
+// matchIn reports whether a vars file the tree walk read matches pattern
+// in one of bases(from): one that matches none could be found outside
+// the tree.
+func (c *converter) matchIn(s *varsSink, from, pattern string) bool {
+	for _, b := range bases(from) {
+		for rel := range s.seen {
+			if ok, _ := path.Match(path.Join(b, pattern), rel); ok && !s.bad[rel] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// globIn reports whether with_fileglob's pattern f, in files/ when it
+// names no dir, matches a file in the tree.
+func (c *converter) globIn(from, f string) bool {
+	if path.Dir(f) == "." {
+		f = path.Join("files", f)
+	}
+	for _, b := range []string{".", path.Clean(from)} {
+		if ms, _ := filepath.Glob(c.path(path.Join(b, f))); len(ms) > 0 && filepath.IsLocal(path.Join(b, f)) {
+			return true
+		}
+	}
+	return false
+}
+
+// tieVars parses the vars file at rel into s, noting in bad one that
+// isn't a mapping, and withholding every name for one that's strict, a
+// vault or unreadable.
+func (c *converter) tieVars(rel string, strict bool, s *varsSink) {
 	if s.role && slices.Contains([]string{"vars/main", "vars/main.yml", "vars/main.yaml", "vars/main.json"}, rel) {
 		return // already in the graph
 	}
@@ -174,7 +190,8 @@ func (c *converter) tieVars(rel string, lenient bool, s *varsSink) {
 	case err != nil || isVault(b):
 		s.unread()
 	case parse(b, &doc) != nil || len(doc.Content) > 0 && doc.Content[0].Kind != yaml.MappingNode:
-		if !lenient {
+		s.bad[rel] = true
+		if strict {
 			s.unread()
 		}
 	case len(doc.Content) > 0:
@@ -182,15 +199,25 @@ func (c *converter) tieVars(rel string, lenient bool, s *varsSink) {
 	}
 }
 
-// walkVars ties every vars file under dir, to any depth when deep: one
-// with a vars file's extension, or none and reading as one. A link, or a
-// dir that isn't one, withholds every name.
-func (c *converter) walkVars(dir string, deep, lenient bool, s *varsSink) {
-	key := "\x00walk " + path.Clean(dir)
-	if s.seen[key] {
-		return
+// walkVars ties every vars file under dir, to any depth, strictly but for
+// one with no extension. A link, or a dir that isn't one, withholds.
+func (c *converter) walkVars(dir string, s *varsSink) {
+	c.walk(dir, s, func(rel string) bool { return true })
+}
+
+// walkTree reads, once, every vars file in the whole tree, strictly under
+// vars/, as walkVars does there.
+func (c *converter) walkTree(s *varsSink) {
+	if !s.walked {
+		s.walked = true
+		c.walk(".", s, func(rel string) bool { return rel == "vars" || strings.HasPrefix(rel, "vars/") })
 	}
-	s.seen[key] = true
+}
+
+// walk ties each vars file under dir, strictly where strict says, and
+// withholds every name for a link, a dir that isn't one, or a tree past
+// the caps. A .git directory isn't a vars file's place.
+func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 	top := c.path(dir)
 	if st, err := os.Lstat(top); errors.Is(err, fs.ErrNotExist) {
 		return
@@ -198,6 +225,7 @@ func (c *converter) walkVars(dir string, deep, lenient bool, s *varsSink) {
 		s.unread()
 		return
 	}
+	files, size := 0, int64(0)
 	_ = filepath.WalkDir(top, func(p string, e fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
@@ -208,19 +236,28 @@ func (c *converter) walkVars(dir string, deep, lenient bool, s *varsSink) {
 		case e.Type()&fs.ModeSymlink != 0:
 			s.unread()
 			return nil
-		case e.IsDir() && !deep:
+		case e.IsDir() && e.Name() == ".git":
 			return fs.SkipDir
 		case e.IsDir():
 			return nil
 		}
-		rel, _ := filepath.Rel(c.path("."), p)
-		if rel = filepath.ToSlash(rel); s.seen[rel] {
+		ext := strings.ToLower(filepath.Ext(p))
+		if ext != ".yml" && ext != ".yaml" && ext != ".json" && ext != "" {
 			return nil
 		}
-		switch ext := strings.ToLower(filepath.Ext(p)); ext {
-		case ".yml", ".yaml", ".json", "":
+		info, err := e.Info()
+		if files++; err != nil || files > maxTreeFiles {
+			s.unread()
+			return fs.SkipAll
+		}
+		if size += info.Size(); size > maxTreeBytes {
+			s.unread()
+			return fs.SkipAll
+		}
+		rel, _ := filepath.Rel(c.path("."), p)
+		if rel = filepath.ToSlash(rel); !s.seen[rel] {
 			s.seen[rel] = true
-			c.tieVars(rel, lenient || ext == "", s)
+			c.tieVars(rel, ext != "" && strict(rel), s)
 		}
 		return nil
 	})
@@ -264,10 +301,10 @@ func varsCandidates(file string, t map[string]*yaml.Node) (cands []string, glob,
 		return []string{file}, false, true
 	}
 	ok = true
-	// A first_found string can hold several names, split on , and ;.
+	// A first_found string can hold several names, split on , ; or :.
 	str := func(n *yaml.Node) (string, bool) {
 		n = deref(n)
-		if n == nil || n.Kind != yaml.ScalarNode || found && strings.ContainsAny(n.Value, ",;") {
+		if n == nil || n.Kind != yaml.ScalarNode || found && strings.ContainsAny(n.Value, ",;:") {
 			return "", false
 		}
 		return n.Value, true
@@ -323,23 +360,29 @@ func reads(s, name string) bool {
 	return found
 }
 
-// walkedName reports whether a vars file named f with Jinja in it is one
-// the family walk reads: its text outside the Jinja is more than a path's
-// separators, has no .. and no / but in a leading vars/, and ends as a
-// file the walk reads, as {{ ansible_os_family }}.yml and
-// vars/{{ x }}-{{ y }}.yml do.
-func walkedName(f string) bool {
-	lit := jinjaPart.ReplaceAllString(f, "\x00")
-	lit = strings.TrimPrefix(path.Clean(lit), "vars/")
-	return !strings.Contains(lit, "..") && !strings.Contains(lit, "/") && strings.Trim(lit, "\x00") != "" && !strings.Contains(lit, "{") &&
-		slices.Contains([]string{".yml", ".yaml", ".json", ""}, strings.ToLower(path.Ext(lit)))
+// stays reports whether a vars file named f with Jinja in it stays in the
+// tree, as {{ ansible_os_family }}.yml and vars/{{ x }}-{{ y }}.yml do:
+// its text outside the Jinja is more than a path's separators, has no ..
+// and no \, and ends as a file the walk reads, and no string inside the
+// Jinja holds a /, a \ or a .., as '../files/' ~ x would.
+func stays(f string) bool {
+	for _, p := range jinjaPart.FindAllString(f, -1) {
+		for _, q := range quotedLit.FindAllString(p, -1) {
+			if strings.ContainsAny(q, `/\`) || strings.Contains(q, "..") {
+				return false
+			}
+		}
+	}
+	lit := path.Clean(jinjaPart.ReplaceAllString(f, "\x00"))
+	return !path.IsAbs(lit) && !strings.Contains(lit, "..") && !strings.Contains(lit, `\`) && strings.Trim(lit, "\x00/") != "" &&
+		!strings.Contains(lit, "{") && slices.Contains([]string{".yml", ".yaml", ".json", ""}, strings.ToLower(path.Ext(lit)))
 }
 
 func jinjaIn(s string) bool { return strings.Contains(s, "{{") || strings.Contains(s, "{%") }
 
 var (
 	firstFound = regexp.MustCompile(`^\{\{\s*(?:lookup|query|q)\(\s*['"](?:ansible\.builtin\.)?first_found['"]\s*,\s*(.*?)\s*\)\s*\}\}$`)
-	litList    = regexp.MustCompile(`^\[\s*(?:'[^',;]*'|"[^",;]*")(?:\s*,\s*(?:'[^',;]*'|"[^",;]*"))*\s*,?\s*\]$`)
+	litList    = regexp.MustCompile(`^\[\s*(?:'[^',;:]*'|"[^",;:]*")(?:\s*,\s*(?:'[^',;:]*'|"[^",;:]*"))*\s*,?\s*\]$`)
 	quotedLit  = regexp.MustCompile(`'([^']*)'|"([^"]*)"`)
 	rolePath   = regexp.MustCompile(`^\{\{\s*role_path\s*\}\}/`)
 )

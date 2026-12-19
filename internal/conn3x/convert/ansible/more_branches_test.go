@@ -267,6 +267,10 @@ func TestRoleFamilySetFactForms(t *testing.T) {
 		"tasks/main.yml":  fam + "- include_vars: \"{{ ansible_facts.distribution }}-{{ flavour }}.yml\"\n" + sets[:strings.Index(sets, "- set_fact: {p")],
 		"vars/RedHat.yml": "other: x\n",
 		"vars/Ubuntu.yml": "__u: www\n",
+		// A file the second include's name matches: one that matches
+		// none could be found outside the role, which withholds every
+		// name (#2220).
+		"vars/Other-x.yml": "other: y\n",
 	}
 	res = role(dead)
 	hcl = string(res.Files["main.circuit.hcl"])
