@@ -139,6 +139,9 @@ func TestFamilyArgLiteralIncludeOnlyBlocksChangedValue(t *testing.T) {
 		files["vars/Debian.yml"] = "web_pkg: apache2\n"
 		files["vars/RedHat.yml"] = "web_pkg: httpd\n"
 		files["vars/AmazonLinux.yml"] = "web_pkg: httpd\n"
+		// The override must be there: a missing include_vars file
+		// withholds every name (#2220).
+		files["vars/custom.yml"] = ""
 		res, err := ConvertRole(writeRole(t, files))
 		if err != nil {
 			t.Fatal(err)

@@ -151,17 +151,18 @@ func TestSecretPathsIncludeVarsNames(t *testing.T) {
 			"tasks/main.yml": task + secretLine("seed")}
 	}
 	for name, files := range map[string]map[string]string{
-		"loop outside":       iv("- include_vars: \"{{ item }}\"\n  loop: [../files/b.yml]\n"),
-		"with_items outside": iv("- include_vars: \"{{ item }}\"\n  with_items: [../files/b.yml]\n"),
-		"first_found":        iv("- include_vars: \"{{ lookup('first_found', ['../files/b.yml']) }}\"\n"),
-		"first_found params": iv("- include_vars: \"{{ lookup('first_found', params) }}\"\n  vars:\n    params: {files: [b.yml], paths: [../files]}\n"),
-		"first_found var":    iv("- include_vars: \"{{ lookup('first_found', l) }}\"\n"),
-		"found paths":        iv("- include_vars: \"{{ item }}\"\n  with_first_found:\n    - files: [b.yml]\n      paths: [../files]\n"),
-		"found Jinja path":   iv("- include_vars: \"{{ item }}\"\n  with_first_found:\n    - files: [\"{{ ansible_os_family }}.yml\"]\n      paths: [../files]\n"),
-		"loop var":           iv("- include_vars: \"{{ item }}\"\n  loop: \"{{ [l] }}\"\n"),
-		"var name":           iv("- include_vars: \"{{ l }}\"\n"),
-		"Jinja outside":      iv("- include_vars: \"../files/{{ ansible_os_family }}.yml\"\n"),
-		"fileglob outside":   iv("- include_vars: \"{{ item }}\"\n  with_fileglob: [\"../files/*.yml\"]\n"),
+		"loop outside":        iv("- include_vars: \"{{ item }}\"\n  loop: [../files/b.yml]\n"),
+		"with_items outside":  iv("- include_vars: \"{{ item }}\"\n  with_items: [../files/b.yml]\n"),
+		"first_found":         iv("- include_vars: \"{{ lookup('first_found', ['../files/b.yml']) }}\"\n"),
+		"first_found params":  iv("- include_vars: \"{{ lookup('first_found', params) }}\"\n  vars:\n    params: {files: [b.yml], paths: [../files]}\n"),
+		"first_found var":     iv("- include_vars: \"{{ lookup('first_found', l) }}\"\n"),
+		"found paths":         iv("- include_vars: \"{{ item }}\"\n  with_first_found:\n    - files: [b.yml]\n      paths: [../files]\n"),
+		"found Jinja path":    iv("- include_vars: \"{{ item }}\"\n  with_first_found:\n    - files: [\"{{ ansible_os_family }}.yml\"]\n      paths: [../files]\n"),
+		"loop var":            iv("- include_vars: \"{{ item }}\"\n  loop: \"{{ [l] }}\"\n"),
+		"var name":            iv("- include_vars: \"{{ l }}\"\n"),
+		"Jinja outside":       iv("- include_vars: \"../files/{{ ansible_os_family }}.yml\"\n"),
+		"first_found missing": iv("- include_vars: \"{{ lookup('first_found', ['a.yml', 'gone.yml']) }}\"\n"),
+		"fileglob outside":    iv("- include_vars: \"{{ item }}\"\n  with_fileglob: [\"../files/*.yml\"]\n"),
 		"no extension": {"defaults/main.yml": "seed: ZZS1\n", "vars/Debian": "db_password: \"{{ seed }}\"\n",
 			"tasks/main.yml": "- include_vars: \"{{ ansible_os_family }}\"\n" + secretLine("seed")},
 		"no extension vaulted": {"defaults/main.yml": "seed: ZZS1\n", "vars/Debian": "$ANSIBLE_VAULT;1.1;AES256\n6162\n",
@@ -178,7 +179,7 @@ func TestIncludeVarsFamilyKeepsDefaults(t *testing.T) {
 		"family":      "- include_vars: \"{{ ansible_os_family }}.yml\"\n",
 		"first_found": "- include_vars: \"{{ item }}\"\n  with_first_found:\n    - \"{{ ansible_distribution }}.yml\"\n    - \"{{ ansible_os_family }}.yml\"\n    - default.yml\n",
 		"paths":       "- include_vars: \"{{ item }}\"\n  with_first_found:\n    - files: [\"{{ ansible_os_family }}.yml\", default.yml]\n      paths: [\"{{ role_path }}/vars\"]\n",
-		"lookup":      "- include_vars: \"{{ lookup('first_found', ['a.yml', 'b.yml']) }}\"\n",
+		"lookup":      "- include_vars: \"{{ lookup('first_found', ['Debian.yml', 'default.yml']) }}\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/Debian.yml": "x: 1\n", "vars/default.yml": "x: 2\n",
@@ -236,5 +237,69 @@ func TestSecretPathsIncludeVarsDir(t *testing.T) {
 	}
 	if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
 		t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+	}
+}
+
+// One rule for include_vars: a file is trusted only once its name
+// resolves to a literal, relative path to a regular file that's there and
+// parses; anything else withholds every name, but for the family pattern,
+// which the walk of every place Ansible looks covers (#2220 scan).
+func TestSecretPathsIncludeVarsRule(t *testing.T) {
+	b := "db_password: \"{{ seed }}\"\n"
+	iv := func(task string, extra ...string) map[string]string {
+		m := map[string]string{"defaults/main.yml": "seed: ZZS1\n", "tasks/main.yml": task + secretLine("seed")}
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return m
+	}
+	for name, files := range map[string]map[string]string{
+		"item suffix":        iv("- include_vars: \"{{ item }}.yml\"\n  loop: [../files/b]\n", "files/b.yml", b),
+		"item prefix":        iv("- include_vars: \"vars/{{ item }}\"\n  loop: [../files/b.yml]\n", "files/b.yml", b),
+		"item in file key":   iv("- include_vars: {file: \"{{ item }}.yml\"}\n  loop: [../files/b]\n", "files/b.yml", b),
+		"item filter":        iv("- include_vars: \"{{ item | basename }}\"\n  loop: [../files/b.yml]\n", "files/b.yml", b),
+		"item kv":            iv("- include_vars: \"file={{ item }}\"\n  loop: [../files/b.yml]\n", "files/b.yml", b),
+		"loop_var":           iv("- include_vars: \"{{ f }}.yml\"\n  loop: [../files/b]\n  loop_control: {loop_var: f}\n", "files/b.yml", b),
+		"family at root":     iv("- include_vars: \"{{ ansible_os_family }}.yml\"\n", "Debian.yml", b),
+		"family in tasks":    iv("- include_vars: \"{{ ansible_os_family }}.yml\"\n", "tasks/vars/Debian.yml", b),
+		"family upper ext":   iv("- include_vars: \"{{ ansible_os_family }}.YML\"\n", "vars/Debian.YML", b),
+		"family nested":      iv("- include_vars: \"{{ ansible_os_family }}/main.yml\"\n", "vars/Debian/main.yml", b),
+		"role_path root":     iv("- include_vars: \"{{ role_path }}/b.yml\"\n", "b.yml", b),
+		"fileglob bare":      iv("- include_vars: \"{{ item }}\"\n  with_fileglob: [\"*.yml\"]\n", "files/b.yml", b),
+		"fileglob ?":         iv("- include_vars: \"{{ item }}\"\n  with_fileglob: [\"b.y?l\"]\n", "files/b.yml", b),
+		"lookup in files":    iv("- include_vars: \"{{ lookup('first_found', ['b.yml']) }}\"\n", "files/b.yml", b),
+		"lookup dict":        iv("- include_vars: \"{{ lookup('first_found', {'files': ['b.yml'], 'paths': ['../files']}) }}\"\n", "files/b.yml", b),
+		"first_found comma":  iv("- include_vars: \"{{ item }}\"\n  with_first_found: [\"../files/b.yml,a.yml\"]\n", "files/b.yml", b),
+		"first_found ;":      iv("- include_vars: \"{{ item }}\"\n  with_first_found: [\"a.yml;../files/b.yml\"]\n", "files/b.yml", b),
+		"found files string": iv("- include_vars: \"{{ item }}\"\n  with_first_found:\n    - files: \"zz.yml,b.yml\"\n      paths: \"../files\"\n", "files/b.yml", b),
+		"first_found tasks":  iv("- include_vars: \"{{ item }}\"\n  with_first_found: [b.yml]\n", "tasks/vars/b.yml", b),
+		"item in vars sub":   iv("- include_vars: \"{{ item }}\"\n  loop: [sub/b.yml]\n", "vars/sub/b.yml", b),
+		"extensions":         iv("- include_vars: {file: b.txt, extensions: [txt]}\n", "vars/b.txt", b),
+		"dir extensions":     iv("- include_vars: {dir: v, extensions: [txt]}\n", "vars/v/b.txt", b),
+		"literal txt":        iv("- include_vars: b.txt\n", "vars/b.txt", b),
+		"literal missing":    iv("- include_vars: gone.yml\n"),
+		"kv form":            iv("- include_vars: file=../files/b.yml\n", "files/b.yml", b),
+		"action form":        iv("- action: include_vars ../files/b.yml\n", "files/b.yml", b),
+		"name scoped":        iv("- include_vars: {file: b.yml, name: box}\n- set_fact: {db_password: \"{{ box.k }}\"}\n", "vars/b.yml", "k: \"{{ seed }}\"\n"),
+	} {
+		t.Run(name, func(t *testing.T) { roleLeaks(t, files) })
+	}
+	// The same files the rule trusts keep a plain default nothing ties.
+	for name, task := range map[string]string{
+		"action form": "- action: include_vars b.yml\n",
+		"tasks/vars":  "- include_vars: \"{{ item }}\"\n  with_first_found: [b.yml]\n",
+		"dir":         "- include_vars: {dir: v}\n",
+		"many":        "- include_vars: \"{{ item }}\"\n  loop: [b.yml, b.yml, b.yml]\n",
+	} {
+		t.Run("keeps "+name, func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/b.yml": "x: 1\n", "vars/v/c.yml": "y: 1\n",
+				"tasks/main.yml": task + "- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+				t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+			}
+		})
 	}
 }

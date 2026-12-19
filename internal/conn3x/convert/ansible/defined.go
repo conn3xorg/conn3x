@@ -4,11 +4,8 @@
 package ansible
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
 	"io/fs"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -87,7 +84,7 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 			}
 		}
 	}
-	c.varsWalk("vars")
+	c.walkVars("vars", true, false, r.varsSink())
 	for _, dir := range []string{"tasks", "handlers"} {
 		_ = filepath.WalkDir(c.path(dir), func(p string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() {
@@ -104,31 +101,6 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 			return nil
 		})
 	}
-}
-
-// varsWalk ties every vars file under dir, in the role, as vars/main.yml
-// is, at any depth: a vars file only, and one with no extension that
-// reads as one (#2220).
-func (c *converter) varsWalk(dir string) {
-	_ = filepath.WalkDir(c.path(dir), func(p string, e fs.DirEntry, err error) error {
-		if err != nil || e.IsDir() {
-			return nil
-		}
-		rel, _ := filepath.Rel(c.path("."), p)
-		switch ext := filepath.Ext(p); {
-		case slices.Contains([]string{".yml", ".yaml", ".json"}, ext):
-			c.varsNode(filepath.ToSlash(rel))
-		case ext == "":
-			b, err := c.scan(p)
-			var doc yaml.Node
-			if err != nil || bytes.HasPrefix(b, []byte("$ANSIBLE_VAULT")) {
-				c.role.varsUnread = true
-			} else if parse(b, &doc) == nil && len(doc.Content) > 0 && doc.Content[0].Kind == yaml.MappingNode {
-				c.varsNode(filepath.ToSlash(rel))
-			}
-		}
-		return nil
-	})
 }
 
 // scanSetters notes the names each mapping under n, in file, sets.
@@ -164,34 +136,10 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 			}
 		}
 	case "include_vars":
-		file := firstNode(args["file"], args["_raw"])
-		files := varsCandidates(scalar(file), m)
-		if dir := args["dir"]; dir != nil {
-			// Each place it could be, in vars/ or the role, walked as vars/
-			// is; one with Jinja, or out of the role, could be anything.
-			files = nil
-			for _, d := range []string{path.Join("vars", scalar(dir)), scalar(dir)} {
-				if dir.Kind != yaml.ScalarNode || jinjaIn(d) || !filepath.IsLocal(d) {
-					r.varsUnread = true
-				} else {
-					c.varsWalk(d)
-				}
-			}
-		}
-		for _, f := range files {
-			switch {
-			case !jinjaIn(f) && !strings.ContainsAny(f, "*?["): // not a glob
-				for _, d := range []string{"vars", "."} {
-					c.varsNode(path.Join(d, f))
-				}
-			// shortcut: trusts a Jinja name like "{{ site }}.yml" to stay in vars/, but a value with ../ leaves it; withhold every name to close it.
-			case !walkedName(f):
-				r.varsUnread = true // it could load a file the scan doesn't read
-			}
-		}
+		c.includeVars(m, args, r.varsSink(), ".")
 		if name := scalar(args["name"]); name != "" {
 			add(name, "include_vars")
-		} else if args["dir"] != nil || strings.Contains(scalar(file), "/") {
+		} else if args["dir"] != nil || strings.Contains(scalar(firstNode(args["file"], args["_raw"])), "/") {
 			r.unknownVars = firstOf(r.unknownVars, at.where+" loads variables with include_vars from outside vars/, which the converter doesn't read")
 		}
 	case "include_role", "import_role":
@@ -199,100 +147,6 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 		r.passed = append(r.passed, m["vars"])
 	}
 }
-
-// varsCandidates are the files an include_vars that names file could
-// load, as written, with t its task: those of a loop over literal items
-// for {{ item }}, with_fileglob's patterns among them, or of a first_found lookup's literal terms or task
-// vars. A first_found term's files go under each of its paths. "" is one
-// it can't tell, which could be any file.
-func varsCandidates(file string, t map[string]*yaml.Node) []string {
-	var terms []*yaml.Node
-	switch ff := firstFound.FindStringSubmatch(file); {
-	case !jinjaIn(file):
-		return []string{file}
-	case itemName.MatchString(file):
-		loop := deref(firstNode(t["loop"], t["with_items"], t["with_list"], t["with_first_found"], t["with_fileglob"]))
-		if loop == nil || loop.Kind == yaml.ScalarNode {
-			return []string{""}
-		}
-		terms = []*yaml.Node{loop}
-	case ff != nil && identifier.MatchString(ff[1]):
-		terms = []*yaml.Node{mapping(t["vars"])[ff[1]]}
-	case ff != nil && litList.MatchString(ff[1]):
-		for _, q := range quotedLit.FindAllStringSubmatch(ff[1], -1) {
-			terms = append(terms, &yaml.Node{Kind: yaml.ScalarNode, Value: q[1] + q[2]})
-		}
-	case ff != nil:
-		return []string{""}
-	default:
-		return []string{file}
-	}
-	var out []string
-	var add func(n *yaml.Node)
-	add = func(n *yaml.Node) {
-		switch n = deref(n); {
-		case n == nil:
-			out = append(out, "")
-		case n.Kind == yaml.ScalarNode:
-			out = append(out, n.Value)
-		case n.Kind == yaml.SequenceNode:
-			for _, e := range n.Content {
-				add(e)
-			}
-		case n.Kind == yaml.MappingNode:
-			m := mapping(n)
-			files, paths := seq(deref(m["files"])), seq(deref(m["paths"]))
-			if s := deref(m["files"]); s != nil && s.Kind == yaml.ScalarNode {
-				files = []*yaml.Node{s}
-			}
-			if s := deref(m["paths"]); s != nil && s.Kind == yaml.ScalarNode {
-				paths = []*yaml.Node{s}
-			}
-			if len(paths) == 0 {
-				paths = []*yaml.Node{{Kind: yaml.ScalarNode}}
-			}
-			if len(files) == 0 {
-				out = append(out, "")
-			}
-			for _, f := range files {
-				for _, p := range paths {
-					if deref(f).Kind != yaml.ScalarNode || deref(p).Kind != yaml.ScalarNode {
-						out = append(out, "")
-						continue
-					}
-					out = append(out, path.Join(deref(p).Value, deref(f).Value))
-				}
-			}
-		}
-	}
-	for _, n := range terms {
-		add(n)
-	}
-	return out
-}
-
-// walkedName reports whether a vars file named f with Jinja in it is one
-// the scan of vars/ reads: its text outside the Jinja is more than a
-// path's separators, has no .. and no / but in a leading vars/, and ends
-// as a file the walk reads, as {{ ansible_os_family }}.yml and
-// vars/{{ x }}-{{ y }}.yml do. {{ role_path }}/ is the role's own.
-func walkedName(f string) bool {
-	f = rolePath.ReplaceAllString(f, "")
-	lit := jinjaPart.ReplaceAllString(f, "\x00")
-	lit = strings.TrimPrefix(path.Clean(lit), "vars/")
-	return !strings.Contains(lit, "..") && !strings.Contains(lit, "/") && strings.Trim(lit, "\x00") != "" && !strings.Contains(lit, "{") &&
-		slices.Contains([]string{".yml", ".yaml", ".json", ""}, path.Ext(lit))
-}
-
-func jinjaIn(s string) bool { return strings.Contains(s, "{{") || strings.Contains(s, "{%") }
-
-var (
-	itemName   = regexp.MustCompile(`^\{\{\s*item\s*\}\}$`)
-	firstFound = regexp.MustCompile(`^\{\{\s*(?:lookup|query|q)\(\s*['"](?:ansible\.builtin\.)?first_found['"]\s*,\s*(.*?)\s*\)\s*\}\}$`)
-	litList    = regexp.MustCompile(`^\[\s*(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))*\s*,?\s*\]$`)
-	quotedLit  = regexp.MustCompile(`'([^']*)'|"([^"]*)"`)
-	rolePath   = regexp.MustCompile(`^\{\{\s*role_path\s*\}\}/`)
-)
 
 // defined is whether x is always defined in the role, defined only where
 // the caller sets it, or neither, with why.
@@ -642,24 +496,6 @@ func (r *role) callerUses(expr string) {
 		if r.callerCand[m[1]] {
 			r.callerUsed[m[1]] = true
 		}
-	}
-}
-
-// varsNode adds the vars file at rel, under the role, if there's one, to
-// the role's tie graph, or notes in varsUnread that it can't be read, as a
-// vaulted one can't: it could tie anything. vars/main is already in it.
-func (c *converter) varsNode(rel string) {
-	b, err := c.scan(c.path(rel))
-	var doc yaml.Node
-	switch rel = path.Clean(rel); {
-	case errors.Is(err, fs.ErrNotExist) || rel == "vars/main" || rel == "vars/main.yml" || rel == "vars/main.yaml" || rel == "vars/main.json":
-	case err != nil || parse(b, &doc) != nil:
-		c.role.varsUnread = true
-	case len(doc.Content) == 0:
-	case doc.Content[0].Kind != yaml.MappingNode:
-		c.role.varsUnread = true
-	default:
-		c.role.varNodes = append(c.role.varNodes, doc.Content[0])
 	}
 }
 

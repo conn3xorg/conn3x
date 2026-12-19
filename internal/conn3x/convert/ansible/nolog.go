@@ -348,8 +348,8 @@ func taskModule(t map[string]*yaml.Node) (string, map[string]*yaml.Node) {
 	}
 	name, rest := scalar(mapping(a)["module"]), a
 	if a.Kind == yaml.ScalarNode {
-		name, _, _ = strings.Cut(a.Value, " ")
-		rest = &yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimPrefix(a.Value, name)}
+		name, _, _ = strings.Cut(strings.TrimSpace(a.Value), " ")
+		rest = &yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(a.Value), name))}
 	}
 	mod, args := moduleOf(map[string]*yaml.Node{name: rest, "args": t["args"]})
 	delete(args, "module")

@@ -202,6 +202,7 @@ type role struct {
 	// its no_log tasks read, known or not, "*" or "" for any.
 	passed []*yaml.Node
 	hidden map[string]bool
+	sink   *varsSink // see varsSink
 	// withheld are the variables left without their secret default, in
 	// the order written, which a caller must set.
 	withheld []string

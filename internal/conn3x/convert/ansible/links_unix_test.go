@@ -167,3 +167,44 @@ func TestPlayIncludeOutsideTies(t *testing.T) {
 		})
 	}
 }
+
+// An include_vars file or dir that's a link, or that sits out of the role,
+// withholds every name, as does a link under a dir the walk reads (#2220).
+func TestIncludeVarsLinksTie(t *testing.T) {
+	out := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(out, "d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(out, "b.yml"), "db_password: \"{{ seed }}\"\n")
+	writeFile(t, filepath.Join(out, "d", "b.yml"), "db_password: \"{{ seed }}\"\n")
+	for name, tc := range map[string][3]string{
+		"abs literal":   {"- include_vars: " + filepath.Join(out, "b.yml") + "\n", "", ""},
+		"file link out": {"- include_vars: \"{{ ansible_os_family }}.yml\"\n", "vars/Debian.yml", filepath.Join(out, "b.yml")},
+		"dir link":      {"- include_vars: {dir: conf.d}\n", "vars/conf.d", filepath.Join(out, "d")},
+		"dir link in":   {"- include_vars: {dir: conf.d}\n", "vars/conf.d", "../files/d"},
+		"link under":    {"- include_vars: \"{{ ansible_os_family }}.yml\"\n", "vars/x.d", filepath.Join(out, "d")},
+		"abs dir":       {"- include_vars: {dir: " + filepath.Join(out, "d") + "}\n", "", ""},
+		"item abs":      {"- include_vars: \"{{ item }}\"\n  loop: [" + filepath.Join(out, "b.yml") + "]\n", "", ""},
+		"literal link":  {"- include_vars: b.yml\n", "vars/b.yml", "../files/d/b.yml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, map[string]string{"role/defaults/main.yml": "seed: ZZS1\n",
+				"role/tasks/main.yml": tc[0] + "- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ seed }}\"}\n",
+				"role/files/d/b.yml":  "db_password: \"{{ seed }}\"\n"})
+			if tc[1] != "" {
+				p := filepath.Join(dir, "role", tc[1])
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(tc[2], p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := ConvertRole(filepath.Join(dir, "role"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}
