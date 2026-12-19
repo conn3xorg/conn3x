@@ -52,6 +52,13 @@ func newVarsSink(add func(*yaml.Node), unread func(), role bool) *varsSink {
 	return &varsSink{add: add, unread: unread, role: role, seen: map[string]bool{}, bad: map[string]bool{}, files: map[string]bool{}}
 }
 
+// mainFile reports whether rel is a role's vars/main or defaults/main,
+// which the role reads itself, through any link inside it.
+func (s *varsSink) mainFile(rel string) bool {
+	d, f, _ := strings.Cut(rel, "/")
+	return s.role && (d == "vars" || d == "defaults") && slices.Contains([]string{"main", "main.yml", "main.yaml", "main.json"}, f)
+}
+
 // varsSink is the role's sink, made once.
 func (r *role) varsSink() *varsSink {
 	if r.sink == nil {
@@ -229,7 +236,7 @@ func (c *converter) globIn(s *varsSink, from, f string) bool {
 // isn't a mapping, and withholding every name for one that's strict, a
 // vault or unreadable.
 func (c *converter) tieVars(rel string, strict bool, s *varsSink) {
-	if s.role && slices.Contains([]string{"vars/main", "vars/main.yml", "vars/main.yaml", "vars/main.json"}, rel) {
+	if s.mainFile(rel) {
 		return // already in the graph
 	}
 	b, err := c.scan(c.path(rel))
@@ -245,6 +252,12 @@ func (c *converter) tieVars(rel string, strict bool, s *varsSink) {
 	case len(doc.Content) > 0:
 		s.add(doc.Content[0])
 	}
+}
+
+// relTo is p relative to dir, with slashes.
+func relTo(dir, p string) string {
+	rel, _ := filepath.Rel(dir, p)
+	return filepath.ToSlash(rel)
 }
 
 // manyDocs reports whether b holds more than one YAML document.
@@ -287,6 +300,8 @@ func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 			s.unread()
 			return nil
 		case p == top:
+			return nil
+		case s.mainFile(relTo(c.path("."), p)):
 			return nil
 		case e.Type()&fs.ModeSymlink != 0:
 			s.unread()

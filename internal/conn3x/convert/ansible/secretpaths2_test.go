@@ -640,3 +640,69 @@ func TestSecretPathsGraph(t *testing.T) {
 		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
 	}
 }
+
+// The graph's seeds and edges come from each task's shape: a no_log
+// task anywhere seeds what it, its blocks and its play read, and any
+// name a task can set ties to everything the task reads. Every file
+// under a role's defaults/ and vars/, group_vars/ and host_vars/ beside
+// the playbook, and an import_playbook it can't read fully count too
+// (#2220 rescan 4).
+func TestSecretPathsGraphShape(t *testing.T) {
+	nl := func(v string) string { return "- name: r\n  no_log: true\n  command: \"register {{ " + v + " }}\"\n" }
+	pnl := func(v string) string {
+		return "    - name: r\n      no_log: true\n      command: \"register {{ " + v + " }}\"\n"
+	}
+	c := map[string]string{"roles/c/defaults/main.yml": "seed: ZZS1\n", "roles/c/tasks/main.yml": secretLine("seed"), "roles/a/tasks/main.yml": nl("x")}
+	with := func(site string, extra ...string) playCase {
+		m := maps.Clone(c)
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return playCase{site: site, files: m}
+	}
+	h := "- hosts: all\n"
+	for name, tc := range map[string]playCase{
+		"register flow":         with(h + "  roles: [c]\n  tasks:\n    - command: \"echo {{ seed }}\"\n      register: out\n" + pnl("out.stdout")),
+		"loop item include":     with(h+"  roles: [c]\n  tasks:\n    - include_tasks: t.yml\n      loop: [\"{{ seed }}\"]\n", "t.yml", nl("item")),
+		"loop_var include":      with(h+"  roles: [c]\n  tasks:\n    - include_tasks: t.yml\n      loop: [\"{{ seed }}\"]\n      loop_control: {loop_var: x}\n", "t.yml", nl("x")),
+		"role loop include":     with(h+"  roles: [c, l]\n", "roles/l/tasks/main.yml", "- include_tasks: t.yml\n  loop: [\"{{ seed }}\"]\n", "roles/l/tasks/t.yml", nl("item")),
+		"include_role loop":     with(h + "  roles: [c]\n  tasks:\n    - include_role: {name: a}\n      loop: [\"{{ seed }}\"]\n      loop_control: {loop_var: x}\n"),
+		"with_items include":    with(h+"  roles: [c]\n  tasks:\n    - include_tasks: t.yml\n      with_items: \"{{ [seed] }}\"\n", "t.yml", nl("item")),
+		"block environment":     with(h + "  roles: [c]\n  tasks:\n    - block:\n        - name: r\n          no_log: true\n          command: deploy\n      environment: {T: \"{{ seed }}\"}\n"),
+		"module_defaults":       with(h + "  roles: [c]\n  module_defaults:\n    uri: {url_password: \"{{ seed }}\"}\n  tasks:\n    - name: r\n      no_log: true\n      uri: {url: \"http://x\"}\n"),
+		"block module_defaults": with(h + "  roles: [c]\n  tasks:\n    - block:\n        - name: r\n          no_log: true\n          uri: {url: \"http://x\"}\n      module_defaults:\n        uri: {url_password: \"{{ seed }}\"}\n"),
+		"add_host var":          with(h + "  roles: [c, a]\n  pre_tasks:\n    - add_host: {name: h9, x: \"{{ seed }}\"}\n"),
+		"import_playbook vars":  with("- import_playbook: o.yml\n  vars: {x: \"{{ seed }}\"}\n", "o.yml", h+"  roles: [c, a]\n"),
+		"defaults_from":         with(h+"  roles: [c, a]\n  tasks:\n    - include_role: {name: b, defaults_from: alt}\n", "roles/b/tasks/main.yml", "", "roles/b/defaults/alt.yml", "x: \"{{ seed }}\"\n"),
+		"vars_from":             with(h+"  roles: [c, a]\n  tasks:\n    - include_role: {name: b, vars_from: alt}\n", "roles/b/tasks/main.yml", "", "roles/b/vars/alt.yml", "x: \"{{ seed }}\"\n"),
+		"group_vars":            with(h+"  roles: [c, a]\n", "group_vars/all.yml", "x: \"{{ seed }}\"\n"),
+		"host_vars":             with(h+"  roles: [c, a]\n", "host_vars/h1.yml", "x: \"{{ seed }}\"\n"),
+		"group_vars secret":     with(h+"  roles: [c]\n", "group_vars/all.yml", "db_password: \"{{ seed }}\"\n"),
+		"group_vars play var":   {site: h + "  vars: {code: ZZS1}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ code }}\"}\n", files: map[string]string{"group_vars/all.yml": "db_password: \"{{ code }}\"\n"}},
+		"block vars":            with(h + "  roles: [c]\n  tasks:\n    - block:\n        - include_role: {name: a}\n      vars: {x: \"{{ seed }}\"}\n"),
+		"include_tasks vars":    with(h+"  roles: [c]\n  tasks:\n    - include_tasks: t.yml\n      vars: {x: \"{{ seed }}\"}\n", "t.yml", nl("x")),
+		"play no_log":           with(h + "  no_log: true\n  roles: [a]\n- hosts: all\n  vars: {x: \"{{ seed }}\"}\n  roles: [c]\n"),
+		"vars_prompt default":   with(h + "  vars_prompt:\n    - {name: x, default: \"{{ seed }}\"}\n  roles: [c, a]\n"),
+		"handler vars":          with(h + "  roles: [c, a]\n  handlers:\n    - name: h\n      debug: {msg: hi}\n      vars: {x: \"{{ seed }}\"}\n"),
+		"register set":          with(h + "  roles: [c, a]\n  pre_tasks:\n    - debug: {msg: \"{{ seed }}\"}\n      register: x\n"),
+		"set_fact kv":           with(h + "  roles: [c, a]\n  pre_tasks:\n    - set_fact: x={{ seed }}\n"),
+		"action set_fact":       with(h + "  roles: [c, a]\n  pre_tasks:\n    - action: set_fact x={{ seed }}\n"),
+		"set_fact args":         with(h + "  roles: [c, a]\n  pre_tasks:\n    - set_fact:\n      args: {x: \"{{ seed }}\"}\n"),
+		"dependency param":      with(h+"  roles: [c, a, b]\n", "roles/b/tasks/main.yml", "", "roles/b/meta/main.yml", "dependencies:\n  - {role: d, x: \"{{ seed }}\"}\n", "roles/d/tasks/main.yml", ""),
+		"import with vars":      with("- import_playbook: o.yml\n  vars: {q: 1}\n- hosts: all\n  roles: [c]\n", "o.yml", h+"  roles: [c, s]\n", "roles/s/tasks/main.yml", nl("seed")),
+		"import with when":      with("- import_playbook: o.yml\n  when: true\n- hosts: all\n  roles: [c]\n", "o.yml", h+"  roles: [c, s]\n", "roles/s/tasks/main.yml", nl("seed")),
+		"import Jinja":          with("- import_playbook: \"{{ p }}.yml\"\n- hosts: all\n  roles: [c]\n", "o.yml", h+"  roles: [c, s]\n", "roles/s/tasks/main.yml", nl("seed")),
+		"import unparseable":    with("- import_playbook: o.yml\n- hosts: all\n  roles: [c]\n", "o.yml", "- hosts: all\n  roles: [c, s\n"),
+		"play hosts Jinja":      with("- hosts: \"{{ h }}\"\n  roles: [c, s]\n- hosts: all\n  roles: [c]\n", "roles/s/tasks/main.yml", nl("seed")),
+		"play odd keys":         with("- hosts: all\n  serial: 1\n  strategy: free\n  roles: [c, s]\n- hosts: all\n  roles: [c]\n", "roles/s/tasks/main.yml", nl("seed")),
+		"play become_user":      with("- hosts: all\n  become: true\n  become_user: app\n  roles: [c, s]\n- hosts: all\n  roles: [c]\n", "roles/s/tasks/main.yml", nl("seed")),
+		"play no hosts":         with("- name: x\n  roles: [c, s]\n- hosts: all\n  roles: [c]\n", "roles/s/tasks/main.yml", nl("seed")),
+		"localhost play":        with("- hosts: localhost\n  connection: local\n  roles: [c, s]\n- hosts: all\n  roles: [c]\n", "roles/s/tasks/main.yml", nl("seed")),
+		"inventory hop":         {site: h + "  roles: [c, a]\n", files: c, inv: "all:\n  hosts:\n    h1: {x: \"{{ seed }}\"}\n    h2: {x: b}\n"},
+		"play include no_log":   {site: h + "  vars: {code: ZZS1}\n  tasks:\n    - include_tasks: t.yml\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ code }}\"}\n", files: map[string]string{"t.yml": nl("code")}},
+		"play import no_log":    {site: h + "  vars: {code: ZZS1}\n  tasks:\n    - import_tasks: t.yml\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ code }}\"}\n", files: map[string]string{"t.yml": nl("code")}},
+		"defaults_from no_log":  with(h+"  roles: [c]\n  tasks:\n    - include_role: {name: b, defaults_from: alt}\n", "roles/b/tasks/main.yml", nl("x"), "roles/b/defaults/alt.yml", "x: \"{{ seed }}\"\n"),
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+}

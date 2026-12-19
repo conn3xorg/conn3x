@@ -51,6 +51,7 @@ type Result struct {
 	roleCalls   []string
 	readsVars   bool                // it uses include_vars
 	ties        map[string][]string // the role's tie graph
+	hides       bool                // a no_log task, or anything unread
 }
 
 // Options change how a playbook converts.
@@ -74,6 +75,7 @@ type Options struct {
 type secretGraph struct {
 	edges map[string][]string
 	seeds map[string]bool
+	dirs  map[string]bool // whose group_vars/ and host_vars/ it read
 }
 
 // add merges ties, as tieSecrets makes them, into g.
@@ -102,6 +104,57 @@ func (g *secretGraph) closure() map[string]bool {
 	return marked
 }
 
+// playTaskFiles resolves an include in a play's file: beside that file,
+// then beside the playbook. One it can't find, read or parse, or named
+// with Jinja, is false.
+func (c *converter) playTaskFiles(name, file string) ([]taskFile, bool) {
+	if name == "" || jinjaIn(name) {
+		return nil, false
+	}
+	var out []taskFile
+	for _, p := range []string{path.Join(path.Dir(file), name), name} {
+		if !filepath.IsLocal(p) {
+			return nil, false
+		}
+		b, err := c.scan(c.path(p))
+		var doc yaml.Node
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil || parse(b, &doc) != nil:
+			return nil, false
+		case len(doc.Content) > 0:
+			out = append(out, taskFile{p, doc.Content[0]})
+		}
+	}
+	return out, len(out) > 0
+}
+
+// graphVarsDirs reads group_vars/ and host_vars/ beside the playbook into
+// the graph, once a directory, whether an inventory names them or not.
+func (c *converter) graphVarsDirs() {
+	if c.graph.dirs == nil {
+		c.graph.dirs = map[string]bool{}
+	}
+	if c.graph.dirs[c.dir] {
+		return
+	}
+	c.graph.dirs[c.dir] = true
+	var nodes []*yaml.Node
+	s := newVarsSink(func(n *yaml.Node) { nodes = append(nodes, n) }, func() { c.graph.seeds["*"] = true }, false)
+	for _, d := range []string{"group_vars", "host_vars"} {
+		c.walkVars(d, s)
+	}
+	c.graph.add(nameEdges(nodes...))
+	for _, n := range nodes {
+		for _, kv := range pairs(n) {
+			if secretNode(kv[0].Value, kv[1]) {
+				c.graph.seeds[kv[0].Value] = true
+			}
+		}
+	}
+}
+
 // Convert reads the playbook at path and translates it.
 func Convert(path string) (Result, error) { return ConvertWith(path, Options{}) }
 
@@ -126,7 +179,7 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	conv := func() *converter {
 		return &converter{dir: filepath.Dir(path), root: root, rootDir: filepath.Dir(path), file: filepath.Base(path), inv: opts.Inventory, roleCalls: opts.Roles, hostModules: opts.HostModules,
 			roles: map[string]*convertedRole{}, roleDirs: map[string]int{}, converting: map[string]bool{}, called: map[string]bool{}, modules: map[string]int{}, callWhy: map[*yaml.Node]string{},
-			facts: map[string]string{}, factsNames: map[string]int{}, spent: &spend{}}
+			facts: map[string]string{}, factsNames: map[string]int{}, spent: &spend{}, tieCache: map[*yaml.Node]map[string][]string{}, groups: map[string]*Group{}}
 	}
 	// A first pass reads every play, imported ones too, and every role they
 	// run into one tie graph of names; the second converts, every play
@@ -135,7 +188,7 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	first.graph = &secretGraph{edges: map[string][]string{}, seeds: map[string]bool{}}
 	first.run(doc.Content[0])
 	c := conv()
-	c.union, c.prescans = first.graph.closure(), first.prescans
+	c.union, c.prescans, c.tieCache, c.groups = first.graph.closure(), first.prescans, first.tieCache, first.groups
 	if first.spent.full {
 		c.union = map[string]bool{"*": true} // what it didn't read could hold any
 	}
@@ -195,6 +248,9 @@ type converter struct {
 	// graph, in ConvertWith's first pass, gathers every play's and role's
 	// ties and secrets; the pass converts nothing.
 	graph *secretGraph
+	// tieCache are each play's ties, by its node, from the first pass.
+	tieCache map[*yaml.Node]map[string][]string
+	groups   map[string]*Group // the inventory's, by hosts pattern
 	// hostModules is Options.HostModules; playCollections the current
 	// play's collections keyword, which a short module name is looked up
 	// in first. A role's tasks don't see it, as in Ansible.
@@ -442,7 +498,13 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	var group *Group
 	if c.inv != nil {
-		group = c.inv.Group(hosts)
+		// The first pass's groups serve the second: each is resolved once.
+		if g, ok := c.groups[hosts]; ok {
+			group = g
+		} else {
+			group = c.inv.Group(hosts)
+			c.groups[hosts] = group
+		}
 	}
 	if group != nil && len(group.hosts) > 0 {
 		addrs := map[string]cty.Value{}
@@ -612,16 +674,21 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			}
 		}
 	}
-	ties := tieSecrets(all...)
-	for _, inv := range invs {
-		same := map[string]string{}
-		for _, kv := range pairs(inv) {
-			if o, ok := same[kv[1].Value]; ok {
-				ties[o], ties[kv[0].Value] = append(ties[o], kv[0].Value), append(ties[kv[0].Value], o)
-			} else {
-				same[kv[1].Value] = kv[0].Value
+	// The first pass's ties serve the second: the inventory is read once.
+	ties := c.tieCache[node]
+	if ties == nil {
+		ties = tieSecrets(all...)
+		for _, inv := range invs {
+			same := map[string]string{}
+			for _, kv := range pairs(inv) {
+				if o, ok := same[kv[1].Value]; ok {
+					ties[o], ties[kv[0].Value] = append(ties[o], kv[0].Value), append(ties[kv[0].Value], o)
+				} else {
+					same[kv[1].Value] = kv[0].Value
+				}
 			}
 		}
+		c.tieCache[node] = ties
 	}
 	for _, src := range all {
 		for _, kv := range pairs(src) {
@@ -683,6 +750,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	if c.graph != nil {
 		c.graph.add(ties)
 		c.graph.add(nameEdges(all...))
+		w := newTaskWalker(c.graph, c.playTaskFiles, func(name string) bool { r := c.prescanRole(name); return r == nil || r.hides })
+		w.play(p, c.file, c.playNoLog)
+		c.graphVarsDirs()
 		maps.Copy(c.graph.seeds, c.playSecrets)
 		maps.Copy(c.graph.seeds, union)
 		if unread {
@@ -3689,6 +3759,9 @@ func (c *converter) expandPlays(body *hclwrite.Body, plays *yaml.Node, top strin
 		}
 		if why != "" {
 			c.issue(body, "import_playbook", play, why)
+			if c.graph != nil {
+				c.graph.seeds["*"] = true // its plays could read anything
+			}
 			continue
 		}
 		dir, file := c.dir, c.file

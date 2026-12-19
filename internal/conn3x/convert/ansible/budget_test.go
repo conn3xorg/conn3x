@@ -118,7 +118,13 @@ func TestFactUnscanned(t *testing.T) {
 		for _, dir := range []string{"defaults", "templates"} {
 			t.Run(name+" "+dir, func(t *testing.T) {
 				res := convertFiles(t, map[string]string{"tasks/main.yml": tasks, dir + "/big.yml": big})
-				if !strings.Contains(reasons(res), "sets myfact, and "+dir+"/big.yml is larger than 0 MiB, so the converter can't tell whether it reads it") {
+				want := "sets myfact, and " + dir + "/big.yml is larger than 0 MiB, so the converter can't tell whether it reads it"
+				if dir == "defaults" {
+					// The secret scan can't read it either, so every name,
+					// the fact too, is withheld, and the fact stays (#2220).
+					want = "uses the set_fact module"
+				}
+				if !strings.Contains(reasons(res), want) {
 					t.Fatalf("review %+v", res.Review)
 				}
 			})

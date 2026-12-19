@@ -71,10 +71,11 @@ func TestLinksOutOfTree(t *testing.T) {
 			role:  nil,
 			links: map[string]string{"roles/web": "out/role"},
 		},
+		// The walk of defaults/ for the secret scan follows no link, so
+		// every name is withheld, the linked value too (#2220).
 		"role defaults linked inside": {
 			role:  map[string]string{"tasks/main.yml": pkg, "shared/main.yml": "web_pkg: inside-value\n"},
 			links: map[string]string{"defaults": "shared"},
-			want:  "inside-value",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

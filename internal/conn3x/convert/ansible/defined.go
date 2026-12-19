@@ -87,6 +87,7 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 		}
 	}
 	c.walkVars("vars", r.varsSink())
+	c.walkVars("defaults", r.varsSink()) // defaults_from can name any
 	for _, dir := range []string{"tasks", "handlers"} {
 		_ = filepath.WalkDir(c.path(dir), func(p string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() {
