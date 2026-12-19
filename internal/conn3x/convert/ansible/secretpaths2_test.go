@@ -795,3 +795,68 @@ func TestSecretPathsRoleGraph(t *testing.T) {
 		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
 	}
 }
+
+// A Jinja-named include in a role could be any of its task files only
+// when it can't leave tasks/ and handlers/; a loop over literal files is
+// read item by item; anything else withholds every name. group_by ties
+// group_names and groups to what it reads (#2220 rescan 6).
+func TestSecretPathsRoleIncludes(t *testing.T) {
+	line := secretLine("seed")
+	nl := func(v string) string { return "- name: r\n  no_log: true\n  command: \"register {{ " + v + " }}\"\n" }
+	c := map[string]string{"roles/c/defaults/main.yml": "seed: ZZS1\n", "roles/c/tasks/main.yml": line, "roles/a/tasks/main.yml": nl("x")}
+	with := func(site string, extra ...string) playCase {
+		m := maps.Clone(c)
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return playCase{site: site, files: m}
+	}
+	H := "- hosts: all\n"
+	for name, tc := range map[string]playCase{
+		"C1 Jinja include to files":  with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- include_tasks: \"../files/{{ ansible_os_family }}.yml\"\n", "roles/r/files/Debian.yml", nl("seed")),
+		"C2 role_path include":       with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- include_tasks: \"{{ role_path }}/files/x.yml\"\n", "roles/r/files/x.yml", nl("seed")),
+		"C3 Jinja include handlers":  with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- include_tasks: \"../handlers/{{ h }}.yml\"\n", "roles/r/handlers/extra.yml", nl("seed")),
+		"C4 Jinja include odd ext":   with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- include_tasks: \"{{ n }}.tasks\"\n", "roles/r/tasks/x.tasks", nl("seed")),
+		"C5 Jinja include dup keys":  with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- include_tasks: \"{{ n }}.yml\"\n", "roles/r/tasks/x.yml", "- name: r\n  no_log: true\n  command: \"register {{ seed }}\"\n  tags: a\n  tags: b\n"),
+		"C5b main dup keys":          with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- name: r\n  no_log: true\n  command: \"register {{ seed }}\"\n  tags: a\n  tags: b\n"),
+		"C5c play include dup keys":  with(H+"  roles: [c]\n  tasks:\n    - include_tasks: t.yml\n", "t.yml", "- name: r\n  no_log: true\n  command: \"register {{ seed }}\"\n  tags: a\n  tags: b\n"),
+		"C6 Jinja include vars":      with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- include_tasks: \"{{ n }}.yml\"\n  vars: {x: \"{{ seed }}\"}\n", "roles/r/tasks/o.yml", nl("x")),
+		"C7 Jinja include playbook":  with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- include_tasks: \"{{ playbook_dir }}/t.yml\"\n", "t.yml", nl("seed")),
+		"C8 Jinja include loop item": with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- include_tasks: \"{{ item }}\"\n  loop: [../files/x.yml]\n", "roles/r/files/x.yml", nl("seed")),
+		"A1 action map set_fact":     with(H + "  roles: [c, a]\n  pre_tasks:\n    - action: {module: set_fact, x: \"{{ seed }}\"}\n"),
+		"A2 local_action set_fact":   with(H + "  roles: [c, a]\n  pre_tasks:\n    - local_action: set_fact x={{ seed }}\n"),
+		"A3 legacy set_fact":         with(H + "  roles: [c, a]\n  pre_tasks:\n    - ansible.legacy.set_fact: {x: \"{{ seed }}\"}\n"),
+		"A4 set_fact nested":         with(H + "  roles: [c, a]\n  pre_tasks:\n    - set_fact:\n        x: {k: \"{{ seed }}\"}\n"),
+		"A5 group_by":                with(H + "  roles: [c]\n  tasks:\n    - group_by: {key: \"g_{{ seed }}\"}\n" + "    - name: r\n      no_log: true\n      command: \"register {{ group_names }}\"\n"),
+		"B1 secret name tmpl src":    with(H+"  vars: {code: ZZS1}\n  roles: [r]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ code }}\"}\n", "roles/r/defaults/main.yml", "db_password: \"{{ code }}\"\n", "roles/r/tasks/main.yml", "- template: {src: \"{{ db_password }}\", dest: /etc/t}\n", "roles/r/templates/ZZS1", "x\n"),
+		"B2 secret name number":      with(H+"  roles: [r]\n", "roles/r/defaults/main.yml", "db_password: 99117733\n", "roles/r/tasks/main.yml", nl("db_password")+"- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ db_password }}\"}\n"),
+		"C9 literal loop in tasks":   with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- include_tasks: \"{{ item }}\"\n  loop: [x.yml]\n", "roles/r/tasks/x.yml", nl("seed")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			playLeaks(t, tc)
+		})
+	}
+	t.Run("B2 number", func(t *testing.T) {
+		dir := writeRole(t, map[string]string{"site.yml": H + "  roles: [r]\n", "roles/r/defaults/main.yml": "db_password: 99117733\n",
+			"roles/r/tasks/main.yml": nl("db_password") + "- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ db_password }}\"}\n"})
+		res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, "99117733")
+	})
+	iv := func(task string, extra ...string) map[string]string {
+		m := map[string]string{"role/defaults/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": task + line}
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return m
+	}
+	for name, files := range map[string]map[string]string{
+		"RC1 -role Jinja include files": iv("- include_tasks: \"../files/{{ ansible_os_family }}.yml\"\n", "role/files/Debian.yml", nl("seed")),
+		"RC2 -role role_path include":   iv("- include_tasks: \"{{ role_path }}/files/x.yml\"\n", "role/files/x.yml", nl("seed")),
+		"RC5 -role main dup keys":       iv("- name: r\n  no_log: true\n  command: \"register {{ seed }}\"\n  tags: a\n  tags: b\n"),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+}

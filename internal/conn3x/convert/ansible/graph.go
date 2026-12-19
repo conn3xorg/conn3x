@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -23,8 +24,9 @@ import (
 type taskWalker struct {
 	g *secretGraph
 	// resolve gives the files an include in file naming name could be,
-	// each with its tasks, or false for one it can't read.
-	resolve func(name, file string) ([]taskFile, bool)
+	// each with its tasks, or false for one it can't read; t is the
+	// include task.
+	resolve func(name, file string, t map[string]*yaml.Node) ([]taskFile, bool)
 	// roleHides reports whether the role named has a no_log task, or
 	// can't be read.
 	roleHides func(name string) bool
@@ -37,7 +39,7 @@ type bareFile struct {
 	path  string
 }
 
-func newTaskWalker(g *secretGraph, resolve func(name, file string) ([]taskFile, bool), roleHides func(string) bool) *taskWalker {
+func newTaskWalker(g *secretGraph, resolve func(name, file string, t map[string]*yaml.Node) ([]taskFile, bool), roleHides func(string) bool) *taskWalker {
 	return &taskWalker{g: g, resolve: resolve, roleHides: roleHides, files: map[bareFile]bool{}, nodes: map[bareNode]bool{}}
 }
 
@@ -132,8 +134,12 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		inner := false
 		switch mod {
 		case "include_tasks", "import_tasks", "include":
-			name, _, _ := strings.Cut(strings.TrimSpace(firstOf(scalar(args["file"]), scalar(args["_raw"]))), " ")
-			files, ok := w.resolve(name, file)
+			// The free form's first word, its Jinja kept whole.
+			name := strings.TrimSpace(firstOf(scalar(args["file"]), scalar(args["_raw"])))
+			if i := strings.IndexByte(jinjaPart.ReplaceAllStringFunc(name, func(m string) string { return strings.Repeat("x", len(m)) }), ' '); i >= 0 {
+				name = name[:i]
+			}
+			files, ok := w.resolve(name, file, t)
 			if !ok {
 				w.g.seeds["*"] = true
 			}
@@ -142,6 +148,11 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 			}
 		case "include_role", "import_role":
 			inner = hide || w.roleHides(scalar(args["name"]))
+		case "group_by":
+			// The groups it builds are read through these.
+			for _, g := range []string{"group_names", "groups"} {
+				w.g.edges[g] = append(w.g.edges[g], reads...)
+			}
 		}
 		if inner {
 			hides = true
@@ -189,27 +200,64 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 }
 
 // roleTaskFiles resolves an include in a role's file among the role's
-// own task files, as noLogReads does; one named with Jinja could be any.
-func roleTaskFiles(files []taskFile) func(name, file string) ([]taskFile, bool) {
+// own task files, as noLogReads does. A name with Jinja could be any of
+// them only when its text outside the Jinja has no /, \ or .., and it
+// reads no path-like variable or the loop variable; a literal loop over
+// the files, {{ item }} itself, is resolved item by item. Anything else
+// could be a file outside tasks/ and handlers/.
+func roleTaskFiles(files []taskFile) func(name, file string, t map[string]*yaml.Node) ([]taskFile, bool) {
 	byPath := map[string]*yaml.Node{}
 	for _, f := range files {
 		byPath[f.path] = f.node
 	}
-	return func(name, file string) ([]taskFile, bool) {
-		switch {
-		case name == "":
+	find := func(name, file string) ([]taskFile, bool) {
+		if name == "" || path.IsAbs(name) || strings.Contains(name, `\`) {
 			return nil, false
-		case jinjaIn(name):
-			return files, true // it could be any of them, each walked too
 		}
 		var out []taskFile
 		for _, d := range []string{path.Dir(file), "tasks"} {
+			p := path.Join(d, name)
+			if !filepath.IsLocal(p) || !strings.HasPrefix(p, "tasks/") && !strings.HasPrefix(p, "handlers/") {
+				return nil, false
+			}
 			for _, x := range []string{"", ".yml", ".yaml"} {
-				if p := path.Join(d, name+x); byPath[p] != nil {
-					out = append(out, taskFile{p, byPath[p]})
+				if byPath[p+x] != nil {
+					out = append(out, taskFile{p + x, byPath[p+x]})
 				}
 			}
 		}
 		return out, len(out) > 0
+	}
+	return func(name, file string, t map[string]*yaml.Node) ([]taskFile, bool) {
+		if !jinjaIn(name) {
+			return find(name, file)
+		}
+		loopVar := firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")
+		if regexp.MustCompile(`^\{\{\s*` + regexp.QuoteMeta(loopVar) + `\s*\}\}$`).MatchString(name) {
+			loop := deref(firstNode(t["loop"], t["with_items"], t["with_list"]))
+			var out []taskFile
+			for _, e := range seq(loop) {
+				if e = deref(e); e.Kind != yaml.ScalarNode || jinjaIn(e.Value) {
+					return nil, false
+				}
+				f, ok := find(e.Value, file)
+				if !ok {
+					return nil, false
+				}
+				out = append(out, f...)
+			}
+			return out, loop != nil && loop.Kind == yaml.SequenceNode
+		}
+		lit := jinjaPart.ReplaceAllString(name, "")
+		if strings.ContainsAny(lit, `/\`) || strings.Contains(lit, "..") {
+			return nil, false
+		}
+		ok := true
+		jinjaNames(name, false, func(x string) {
+			if x == loopVar || x == "*" || strings.HasSuffix(x, "_dir") || strings.HasSuffix(x, "_path") {
+				ok = false
+			}
+		})
+		return files, ok // any of them, each walked too
 	}
 }

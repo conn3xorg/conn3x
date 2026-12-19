@@ -107,7 +107,7 @@ func (g *secretGraph) closure() map[string]bool {
 // playTaskFiles resolves an include in a play's file: beside that file,
 // then beside the playbook. One it can't find, read or parse, or named
 // with Jinja, is false.
-func (c *converter) playTaskFiles(name, file string) ([]taskFile, bool) {
+func (c *converter) playTaskFiles(name, file string, _ map[string]*yaml.Node) ([]taskFile, bool) {
 	if name == "" || jinjaIn(name) {
 		return nil, false
 	}
