@@ -492,7 +492,9 @@ var (
 	quotedBrace = regexp.MustCompile(`'[^']*([{}%]\}|\{[{%])[^']*'|"[^"]*([{}%]\}|\{[{%])[^"]*"`)
 	// See builtName.
 	tmplLookup = regexp.MustCompile(`['"](ansible\.builtin\.)?template['"]\s*,`)
-	varsLookup = regexp.MustCompile(`['"](ansible\.builtin\.)?vars['"]\s*,`)
+	varsLookup = regexp.MustCompile(`['"](?:[A-Za-z_]\w*\.)*vars['"]\s*,`)
+	anyLookup  = regexp.MustCompile(`\b(?:lookup|query|q)\s*\(\s*[^'"\s]`)
+	varsMethod = regexp.MustCompile(`^\s*\.\s*(?:get|items|keys|values|pop|popitem|setdefault|update|copy|fromkeys|clear|_\w*)\b`)
 	litTerms   = regexp.MustCompile(`^\s*(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))*\s*(?:\)|,\s*default\s*=)`)
 	varsWord   = regexp.MustCompile(`\b(host)?vars\b`)
 	hostKey    = regexp.MustCompile(`^\s*\[[^\[\]]*\]`)
@@ -501,14 +503,15 @@ var (
 
 // builtName reports whether the Jinja in p could read a variable by a name
 // it builds at run time, or a template, either of which could read any:
-// a vars lookup whose names aren't all string literals, and any use of
-// vars or hostvars but a literal subscript or field, as vars['x'],
-// vars.x or hostvars[h]['x'] are. vars.get(...), vars | f, {% set v =
+// a vars lookup, by any plugin name ending in vars, whose names aren't
+// all string literals, a lookup whose plugin isn't a literal, and any use
+// of vars or hostvars but a literal subscript or field, as vars['x'],
+// vars.x or hostvars[h]['x'] are; a dict method, as vars.get, isn't one. vars.get(...), vars | f, {% set v =
 // vars %}, adjacent literals and a name built by ~, join or replace all
 // count.
 func builtName(p string) bool {
-	if tmplLookup.MatchString(p) {
-		return true
+	if tmplLookup.MatchString(p) || anyLookup.MatchString(p) {
+		return true // a template, or a plugin named at run time
 	}
 	for _, m := range varsLookup.FindAllStringIndex(p, -1) {
 		if !litTerms.MatchString(p[m[1]:]) {
@@ -527,7 +530,7 @@ func builtName(p string) bool {
 			}
 			rest = rest[at[1]:]
 		}
-		if !litKey.MatchString(rest) {
+		if !litKey.MatchString(rest) || varsMethod.MatchString(rest) {
 			return true
 		}
 	}
