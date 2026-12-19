@@ -434,7 +434,7 @@ func TestHotfixRealLayout(t *testing.T) {
 	sum := makeCabs(t, c, dir,
 		cabSpec{name: "Windows10.0-KB5012170-x64_PSFX.cab", files: map[string]string{"other.mum": mum("Package_for_KB5012170", "20348.880.1.1"), "a.manifest": manifest}},
 		cabSpec{name: "kb.msu", files: map[string]string{"Windows10.0-KB5012170-x64_PSFX.xml": kb5012170XML, "p.txt": props("KB5012170")}, include: []string{"Windows10.0-KB5012170-x64_PSFX.cab"}})
-	if _, _, err := windows.ApplyHotfix(ctx, c, windows.Hotfix{KB: "KB5012170", Source: dir + `\kb.msu`, SHA256: sum}, nil, 3*time.Minute); err == nil || !strings.Contains(err.Error(), "holds no update.mum") {
+	if _, _, err := windows.ApplyHotfix(ctx, c, windows.Hotfix{KB: "KB5012170", Source: dir + `\kb.msu`, SHA256: sum}, nil, 3*time.Minute); err == nil || !strings.Contains(err.Error(), "doesn't hold one update.mum, at the top") {
 		t.Errorf("no update.mum: %v", err)
 	}
 }
