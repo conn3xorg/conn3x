@@ -15,13 +15,14 @@ param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Files)
 
 $readCommands = 'Get-Acl', 'Get-ADDomain', 'Get-CimClass', 'Get-DscResource', 'Test-WSMan', 'Get-Disk', 'Get-Partition', 'Get-Volume', 'Get-ADGroup', 'Get-ADObject', 'Get-ADOrganizationalUnit', 'Get-ADUser', 'Get-CimInstance', 'Get-DnsClientServerAddress', 'Get-FileHash', 'Get-Item', 'Get-ItemProperty', 'Get-NetIPAddress', 'Get-NetRoute', 'Get-WindowsFeature', 'Get-WindowsOptionalFeature', 'Get-TimeZone',
   'Get-LocalGroup', 'Get-LocalGroupMember', 'Get-LocalUser', 'Get-NetFirewallAddressFilter', 'Get-NetFirewallPortFilter', 'Get-NetFirewallRule', 'Get-NetFirewallProfile', 'Get-NetFirewallApplicationFilter', 'Get-NetFirewallServiceFilter', 'Get-NetConnectionProfile',
-  'Get-NetTCPConnection', 'Get-ScheduledTask', 'Get-Service', 'Get-SmbShare', 'Get-SmbShareAccess', 'Get-DnsServerZone', 'Get-DnsServerResourceRecord', 'Import-Module', 'Select-Object', 'Sort-Object', 'Start-Sleep', 'Test-Path', 'Where-Object', 'ForEach-Object'
+  'Get-NetTCPConnection', 'Get-ScheduledTask', 'Get-Service', 'Get-WindowsPackage', 'Get-SmbShare', 'Get-SmbShareAccess', 'Get-DnsServerZone', 'Get-DnsServerResourceRecord', 'Import-Module', 'Select-Object', 'Sort-Object', 'Start-Sleep', 'Test-Path', 'Where-Object', 'ForEach-Object'
 # Start-Sleep only waits: read_pending_reboot.ps1 waits out Windows servicing.
 # Get-TimeZone only reads: read_timezone.ps1 lists the zones with -ListAvailable.
 # The firewall profile, filter and connection-profile commands only read: read_firewall_profile.ps1
 # lists the rules in force for the lockout check, and ExpandEnvironmentVariables only expands a
 # rule's program path to compare it with sshd's.
 # Get-WindowsOptionalFeature only reads DISM's list of features.
+# Get-WindowsPackage only reads DISM's list of packages: read_hotfix.ps1 finds a KB's with -Online.
 # Get-Disk, Get-Partition and Get-Volume only list: read_volume.ps1 reads a data disk with them.
 # Get-DscResource and Get-CimClass list a DSC resource and its properties, and Test-WSMan
 # asks WinRM's listener who it is: read_dsc_resource.ps1 checks the DSC engine can be reached.

@@ -67,9 +67,10 @@ func TestWindowsMappings(t *testing.T) {
 		`community.windows.win_unzip: {src: 'C:\a.zip', dest: 'C:\a', creates: 'C:\a\bin\a.exe', delete_archive: false}`: {
 			"windows_archive {", `src     = "C:\\a.zip"`, `dest    = "C:\\a"`, `creates = "C:\\a\\bin\\a.exe"`,
 		},
-		`ansible.windows.win_wait_for: {path: 'C:\ready'}`:                                    {"windows_wait_for {"},
-		`win_user: {name: appsvc, fullname: App, description: Runs it, account_disabled: no}`: {"windows_user {", `full_name   = "App"`, "disabled    = false"},
-		`win_group: {name: AppAdmins, description: Admins}`:                                   {"windows_group {", `description = "Admins"`},
+		`community.windows.win_hotfix: {hotfix_kb: kb5034439, source: 'C:\kb.msu', state: absent}`: {"windows_hotfix {", `kb    = "KB5034439"`, `state = "absent"`},
+		`ansible.windows.win_wait_for: {path: 'C:\ready'}`:                                         {"windows_wait_for {"},
+		`win_user: {name: appsvc, fullname: App, description: Runs it, account_disabled: no}`:      {"windows_user {", `full_name   = "App"`, "disabled    = false"},
+		`win_group: {name: AppAdmins, description: Admins}`:                                        {"windows_group {", `description = "Admins"`},
 		`community.windows.win_scheduled_task: {name: Nightly, username: SYSTEM, run_level: highest, actions: [{path: 'C:\Windows\System32\cmd.exe', arguments: '/c echo hi'}], triggers: [{type: daily, start_boundary: '2026-01-01T03:00:00', days_interval: 2}, {type: boot}]}`: {
 			"windows_scheduled_task {", `execute           = "C:\\Windows\\System32\\cmd.exe"`, `arguments         = "/c echo hi"`, `user              = "SYSTEM"`, `run_level         = "highest"`, "allow_interpreter = true", "runs an interpreter", "trigger {", `type          = "daily"`, `at            = "2026-01-01T03:00:00"`, "days_interval = 2", `type = "boot"`,
 		},
@@ -142,6 +143,9 @@ func TestWindowsLeftForAPerson(t *testing.T) {
 		"deletes the zip":                   `win_unzip: {src: 'C:\a.zip', dest: 'C:\a', creates: 'C:\a\x', delete_archive: true}`,
 		"has no creates guard":              `win_unzip: {src: 'C:\a.zip', dest: 'C:\a'}`,
 		"sets recurse, which the converter": `win_unzip: {src: 'C:\a.zip', dest: 'C:\a', creates: 'C:\a\x', recurse: true}`,
+		"has no SHA-256 for the .msu":       `win_hotfix: {source: 'C:\kb.msu', hotfix_kb: KB5034439, state: present}`,
+		"without hotfix_kb":                 `win_hotfix: {hotfix_identifier: Package_for_KB5034439~31bf3856ad364e35~amd64~~10.0.1.0, state: absent}`,
+		"isn't KB and 6 to 8 digits":        `win_hotfix: {hotfix_kb: KB123, state: absent}`,
 		"removes by product_code":           `win_package: {path: 'C:\a.msi', state: absent}`,
 		"has no sha256 checksum":            `win_package: {path: 'https://e/a.exe', product_id: x, checksum: 9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec}`,
 		"isn't an EXE with a product_id":    `win_package: {path: 'https://e/a.exe', checksum: 9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec, checksum_algorithm: sha256}`,

@@ -98,7 +98,12 @@ func validateWinPackage(cfg cty.Value) tfdiags.Diagnostics {
 }
 
 func planWinPackage(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
-	resp := planSyncedFold(req, "windows_package", []string{"product_code"}, []string{"type", "state", "source", "url", "sha256", "properties", "arguments", "uninstall_arguments", "success_exit_codes"})
+	return planRebootFlag(req, planSyncedFold(req, "windows_package", []string{"product_code"}, []string{"type", "state", "source", "url", "sha256", "properties", "arguments", "uninstall_arguments", "success_exit_codes"}))
+}
+
+// planRebootFlag keeps reboot_required while nothing changes, and leaves it
+// for the apply to say when something does.
+func planRebootFlag(req providers.PlanResourceChangeRequest, resp providers.PlanResourceChangeResponse) providers.PlanResourceChangeResponse {
 	if resp.PlannedState.IsNull() {
 		return resp
 	}

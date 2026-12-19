@@ -451,6 +451,27 @@ func winUnzipModule(in *input) ([]step, string) {
 	return one("windows_archive", []attr{s("src", in.str("src")), s("dest", in.str("dest")), s("creates", in.str("creates"))})
 }
 
+// winHotfixModule converts community.windows.win_hotfix. Its removal by
+// hotfix_kb becomes a step. An install doesn't: win_hotfix takes no
+// checksum, and windows_hotfix installs only an .msu it can check.
+func winHotfixModule(in *input) ([]step, string) {
+	kb := strings.ToUpper(in.str("hotfix_kb"))
+	if in.problem != "" {
+		return nil, in.problem
+	}
+	if kb != "" && !winKB.MatchString(kb) {
+		return nil, fmt.Sprintf("has the hotfix_kb %q, which isn't KB and 6 to 8 digits", kb)
+	}
+	if in.state("present", "present", "absent") == "absent" {
+		if kb == "" {
+			return nil, "removes a hotfix without hotfix_kb; windows_hotfix removes by kb"
+		}
+		in.ignore("source", "hotfix_identifier")
+		return one("windows_hotfix", []attr{s("kb", kb), s("state", "absent")})
+	}
+	return nil, "has no SHA-256 for the .msu, which win_hotfix doesn't take; write a windows_hotfix with kb, source or url, and sha256"
+}
+
 // sha256HexRe is a SHA-256 written as hex.
 var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 

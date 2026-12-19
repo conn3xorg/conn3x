@@ -181,6 +181,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_windows_firewall_profile":     {winFirewallProfileSchema, validateWinFirewallProfile, planWinFirewallProfile, readWinFirewallProfile, applyWinFirewallProfile, upgradeWith(winFirewallProfileSchema)},
 	"conn3x_windows_timezone":             {winTimezoneSchema, validateWinTimezone, planWinTimezone, readWinTimezone, applyWinTimezone, upgradeWith(winTimezoneSchema)},
 	"conn3x_windows_download":             {winDownloadSchema, validateWinDownload, planWinDownload, readWinDownload, applyWinDownload, upgradeWith(winDownloadSchema)},
+	"conn3x_windows_hotfix":               {winHotfixSchema, validateWinHotfix, planWinHotfix, readWinHotfix, applyWinHotfix, upgradeWith(winHotfixSchema)},
 	"conn3x_windows_archive":              {winArchiveSchema, validateWinArchive, planWinArchive, readWinArchive, applyWinArchive, upgradeWith(winArchiveSchema)},
 	"conn3x_windows_hostname":             {winHostnameSchema, validateWinHostname, planWinHostname, readWinHostname, applyWinHostname, upgradeWith(winHostnameSchema)},
 	"conn3x_windows_optional_feature":     {winOptionalFeatureSchema, validateWinOptionalFeature, planWinOptionalFeature, readWinOptionalFeature, applyWinOptionalFeature, upgradeWith(winOptionalFeatureSchema)},
