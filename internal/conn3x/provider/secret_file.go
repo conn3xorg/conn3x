@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"os"
 )
 
 // maxSecretFile is the most a password file may hold. A password is far
@@ -41,46 +40,33 @@ func readSecretFile(attr, path string) ([]byte, error) {
 // become_password_file, checked as password_file is, with one trailing
 // line ending off.
 func readBecomePassword(file string) ([]byte, error) {
-	raw, err := readSecretFile("become_password_file", expandHome(file))
+	raw, err := readSecretFile("become_password_file (or -become-password-file)", expandHome(file))
 	if err != nil {
 		return nil, err
 	}
 	return bytes.TrimRight(raw, "\r\n"), nil
 }
 
-// openPlainSecretFile opens a password file where there are no mode bits
-// to check, as on Windows: a symlink or other reparse point is refused, as
-// is anything but a regular file, and the file opened must be the one
-// checked. Kept here, untagged, so every system's tests run it.
-func openPlainSecretFile(attr, path string) (*os.File, error) {
-	link, err := os.Lstat(path)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", attr, err)
-	}
-	if link.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		return nil, fmt.Errorf("%s %s is a symlink or another reparse point, which Conn3x won't read a password through; point %s at the file itself", attr, path, attr)
-	}
-	if !link.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s %s isn't a regular file; put the password in one", attr, path)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", attr, err)
-	}
-	fi, err := f.Stat()
+// Windows file attributes secretFileAttrs reads, as in winnt.h.
+const (
+	fileAttributeDirectory    = 0x10
+	fileAttributeReparsePoint = 0x400
+)
+
+// secretFileAttrs checks what Windows says of a password file it has
+// opened without following a reparse point: not a symlink or other
+// reparse point, not a directory, and at most 4096 bytes. It is kept here,
+// untagged, so every system's tests run it.
+func secretFileAttrs(attr, path string, attrs uint32, size int64) error {
 	switch {
-	case err != nil:
-		err = fmt.Errorf("reading %s: %w", attr, err)
-	case !os.SameFile(link, fi): // swapped between the check and the open
-		err = fmt.Errorf("%s %s changed while Conn3x opened it; try again", attr, path)
-	case fi.Size() > maxSecretFile:
-		err = tooBig(attr, path)
+	case attrs&fileAttributeReparsePoint != 0:
+		return fmt.Errorf("%s %s is a symlink or another reparse point, which Conn3x won't read a password through; point it at the file itself", attr, path)
+	case attrs&fileAttributeDirectory != 0:
+		return fmt.Errorf("%s %s isn't a regular file; put the password in one", attr, path)
+	case size > maxSecretFile:
+		return tooBig(attr, path)
 	}
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f, nil
+	return nil
 }
 
 // CheckSecretFile checks a password file as reading it would, without

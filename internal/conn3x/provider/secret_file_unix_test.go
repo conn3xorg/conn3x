@@ -55,7 +55,8 @@ func testSecretFile(t *testing.T, attr string, readPasswordFile func(string) ([]
 	refused := func(name, path, want string) {
 		t.Helper()
 		_, err := readPasswordFile(path)
-		if err == nil || !strings.HasPrefix(err.Error(), attr) || !strings.Contains(err.Error(), " "+path+" ") || attr == "password_file" && !strings.Contains(err.Error(), "(or -password-file)") || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "chmod 600 "+path) || strings.Contains(err.Error(), "Secret-Pw") {
+		// Each names the flag the path may have come from, too.
+		if err == nil || !strings.HasPrefix(err.Error(), attr+" (or -"+strings.ReplaceAll(attr, "_", "-")+") "+path+" ") || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "chmod 600 "+path) || strings.Contains(err.Error(), "Secret-Pw") {
 			t.Errorf("%s: %v, want it to say %q", name, err, want)
 		}
 	}
@@ -97,7 +98,7 @@ func TestEOSEnablePasswordFileChecked(t *testing.T) {
 	if err := os.Chmod(pw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eosEnable(nil, conn); err == nil || !strings.HasPrefix(err.Error(), "become_password_file "+pw) {
+	if _, err := eosEnable(nil, conn); err == nil || !strings.HasPrefix(err.Error(), "become_password_file (or -become-password-file) "+pw) {
 		t.Fatalf("0644: %v", err)
 	}
 }
