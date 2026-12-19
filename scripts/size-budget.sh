@@ -41,7 +41,8 @@ set -euo pipefail
 # 3,851 KB: room for win_package's EXE installs (#1971), about 7 KB, and
 # 5 KB to spare. The converters were 3,839 KB on main at e5d64331 and
 # 3,846 KB with them.
-converter_budget=3851000
+# 3,856 KB: room for selinux_permissive (#1976), with about 5 KB to spare.
+converter_budget=3856000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -115,7 +116,8 @@ converter_budget=3851000
 # check that each installed, and refusing cabinet sets and device names,
 # about 8 KB, and 5 KB to spare. The rest was 3,135 KB at 042c95c3 and
 # 3,143 KB with them; the converters stayed at 3,850 KB.
-rest_budget=3148000
+# 3,165 KB: room for selinux_permissive (#1976), with about 5 KB to spare.
+rest_budget=3165000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

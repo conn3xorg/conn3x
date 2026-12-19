@@ -98,6 +98,7 @@ var resourceTypes = map[string]resourceType{
 	"conn3x_selinux_boolean":      {selinuxBooleanSchema, validateSELinuxBoolean, planSELinuxBoolean, readSELinuxBoolean, applySELinuxBoolean, upgradeWith(selinuxBooleanSchema)},
 	"conn3x_selinux_fcontext":     {selinuxFcontextSchema, validateSELinuxFcontext, planSELinuxFcontext, readSELinuxFcontext, applySELinuxFcontext, upgradeWith(selinuxFcontextSchema)},
 	"conn3x_selinux_port":         {selinuxPortSchema, validateSELinuxPort, planSELinuxPort, readSELinuxPort, applySELinuxPort, upgradeWith(selinuxPortSchema)},
+	"conn3x_selinux_permissive":   {selinuxPermissiveSchema, validateSELinuxPermissive, planSELinuxPermissive, readSELinuxPermissive, applySELinuxPermissive, upgradeWith(selinuxPermissiveSchema)},
 	"conn3x_selinux_mode":         {selinuxModeSchema, validateSELinuxMode, planSELinuxMode, readSELinuxMode, applySELinuxMode, upgradeWith(selinuxModeSchema)},
 	"conn3x_repository":           {repositorySchema, validateRepository, planRepository, readRepository, applyRepository, upgradeWith(repositorySchema)},
 	"conn3x_tls_private_key":      {tlsKeySchema, validateWith("path", func(v cty.Value) error { return tlsKeyFrom(v).Validate() }), planTLSKey, readTLSKey, applyTLSKey, upgradeWith(tlsKeySchema)},

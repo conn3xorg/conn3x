@@ -1129,6 +1129,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"iptables":                iptablesModule,
 	"seboolean":               sebooleanModule,
 	"sefcontext":              sefcontextModule,
+	"selinux_permissive":      selinuxPermissiveModule,
 	"nmcli":                   nmcliModule,
 	"seport":                  seportModule,
 	"get_url":                 getURLModule,
@@ -3224,6 +3225,27 @@ func sefcontextModule(in *input) ([]step, string) {
 	in.state("present", "present")
 	in.ignore("reload")
 	return one("selinux_fcontext", []attr{s("target", in.str("target")), s("setype", in.str("setype"))})
+}
+
+func selinuxPermissiveModule(in *input) ([]step, string) {
+	if !in.has("permissive") {
+		return nil, "requires permissive to be set"
+	}
+	domain := in.str("domain")
+	if in.has("domain") {
+		if in.has("name") && in.str("name") != domain {
+			return nil, "sets different values for domain and its name alias; check which domain Ansible will use"
+		}
+	} else {
+		domain = in.str("name")
+	}
+	if domain == "" {
+		return nil, "requires domain or name"
+	}
+	return one("selinux_permissive", []attr{
+		s("domain", domain),
+		{key: "permissive", val: cty.BoolVal(in.bool("permissive", false))},
+	})
 }
 
 // seportModule converts community.general.seport for one port or range.

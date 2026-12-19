@@ -16,6 +16,7 @@ import (
 )
 
 var ident = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+var domainIdent = regexp.MustCompile(`^[A-Za-z0-9_]+_t$`)
 
 const enabled = `test -d /sys/fs/selinux || { echo "SELinux is not enabled on this host" >&2; exit 1; }`
 

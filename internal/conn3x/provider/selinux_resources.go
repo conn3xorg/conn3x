@@ -246,3 +246,75 @@ func applySELinuxPort(ctx context.Context, req providers.ApplyResourceChangeRequ
 			return selinux.DeletePort(ctx, h, portFrom(prior))
 		})
 }
+
+func selinuxPermissiveSchema() providers.Schema {
+	return providers.Schema{Block: &configschema.Block{
+		Description: "A permissive SELinux domain. On a host without SELinux this step reads in sync and does nothing.",
+		Attributes: map[string]*configschema.Attribute{
+			"id":         {Type: cty.String, Computed: true},
+			"revision":   revisionAttr(),
+			"domain":     {Type: cty.String, Required: true, Description: "SELinux domain ending in _t, such as httpd_t."},
+			"permissive": {Type: cty.Bool, Optional: true, Computed: true, Description: "Whether the domain should be permissive. Defaults to true."},
+			"on_remove":  {Type: cty.String, Optional: true, Computed: true, Description: "\"forget\" (default) leaves the customization, \"delete\" removes it when permissive is true."},
+			"in_sync":    {Type: cty.Bool, Computed: true, Description: "Whether the domain has the requested permissive state, or SELinux is disabled."},
+		},
+		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
+	}}
+}
+
+func permissiveFrom(v cty.Value) selinux.Permissive {
+	return selinux.Permissive{Domain: v.GetAttr("domain").AsString()}
+}
+
+func validateSELinuxPermissive(cfg cty.Value) tfdiags.Diagnostics {
+	var diags tfdiags.Diagnostics
+	if cfg.IsNull() || !settled(cfg) {
+		return diags
+	}
+	diags = diags.Append(validateOnRemove(cfg))
+	if err := permissiveFrom(cfg).Validate(); err != nil {
+		diags = diags.Append(attrError("domain", err.Error()))
+	}
+	return diags
+}
+
+func planSELinuxPermissive(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
+	if !req.ProposedNewState.IsNull() && req.ProposedNewState.GetAttr("permissive").IsNull() {
+		vals := req.ProposedNewState.AsValueMap()
+		vals["permissive"] = cty.True
+		req.ProposedNewState = cty.ObjectVal(vals)
+	}
+	return planSynced(req, "selinux_permissive", []string{"domain"}, []string{"permissive"})
+}
+
+func readSELinuxPermissive(ctx context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {
+	return readPathResource(ctx, req, func(ctx context.Context, h *hostConn, prior cty.Value) (cty.Value, error) {
+		enabled, active, err := selinux.ReadPermissive(ctx, h, permissiveFrom(prior))
+		if err != nil {
+			return cty.NilVal, err
+		}
+		desired := prior.GetAttr("permissive").True()
+		return withSync(prior, !enabled || active == desired), nil
+	})
+}
+
+func applySELinuxPermissive(ctx context.Context, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
+	return applyPathResource(ctx, req,
+		func(ctx context.Context, h *hostConn, planned cty.Value) (cty.Value, error) {
+			p := permissiveFrom(planned)
+			if err := selinux.ApplyPermissive(ctx, h, p, planned.GetAttr("permissive").True()); err != nil {
+				return cty.NilVal, fmt.Errorf("selinux_permissive %s: %w", p.Domain, err)
+			}
+			return withSync(planned, true), nil
+		},
+		func(ctx context.Context, h *hostConn, prior cty.Value) error {
+			return removeSELinuxPermissive(ctx, h, prior)
+		})
+}
+
+func removeSELinuxPermissive(ctx context.Context, h *hostConn, prior cty.Value) error {
+	if !prior.GetAttr("permissive").True() {
+		return nil
+	}
+	return selinux.DeletePermissive(ctx, h, permissiveFrom(prior))
+}

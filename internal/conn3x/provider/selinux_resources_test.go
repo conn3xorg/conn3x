@@ -4,12 +4,54 @@
 package provider
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/opentofu/opentofu/internal/providers"
 )
+
+func TestSELinuxPermissiveDestroyHonorsPriorState(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		permissive bool
+		wantDelete bool
+	}{
+		{"false leaves later customization", false, false},
+		{"true deletes customization", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deleted := false
+			ssh := unitHost(t, func(script string) (string, int) {
+				if strings.Contains(script, "semanage permissive -l") {
+					return "Builtin Permissive Types\nCustomized Permissive Types\nhttpd_t\n", 0
+				}
+				if strings.Contains(script, "semanage permissive -d ") {
+					deleted = true
+				}
+				return "", 0
+			})
+			permissive := cty.False
+			if tc.permissive {
+				permissive = cty.True
+			}
+			prior := eosStep("conn3x_selinux_permissive", map[string]cty.Value{
+				"domain": cty.StringVal("httpd_t"), "permissive": permissive, "on_remove": cty.StringVal(onRemoveDelete),
+			}, ssh)
+			resp := applySELinuxPermissive(context.Background(), providers.ApplyResourceChangeRequest{
+				PriorState: prior, PlannedState: cty.NullVal(prior.Type()),
+			})
+			if resp.Diagnostics.HasErrors() {
+				t.Fatal(resp.Diagnostics.Err())
+			}
+			if deleted != tc.wantDelete {
+				t.Errorf("delete command ran = %t, want %t", deleted, tc.wantDelete)
+			}
+		})
+	}
+}
 
 func TestSELinuxPlan(t *testing.T) {
 	for rt, c := range map[string]struct {
@@ -46,6 +88,40 @@ func TestSELinuxValidate(t *testing.T) {
 		if diags := resourceTypes[rt].validate(objFor(resourceTypes[rt].schema(), cfg)); !diags.HasErrors() {
 			t.Errorf("%s accepted %v", rt, cfg)
 		}
+	}
+}
+
+func TestSELinuxPermissivePlanAndValidate(t *testing.T) {
+	r := resourceTypes["conn3x_selinux_permissive"]
+	cfg := objFor(r.schema(), map[string]cty.Value{"domain": cty.StringVal("httpd_t")})
+	created := r.plan(providers.PlanResourceChangeRequest{PriorState: cty.NullVal(cfg.Type()), ProposedNewState: cfg, Config: cfg}).PlannedState
+	if got := created.GetAttr("id"); !got.RawEquals(cty.StringVal("203.0.113.10:selinux_permissive:httpd_t")) {
+		t.Fatalf("id = %#v", got)
+	}
+	if got := created.GetAttr("permissive"); !got.RawEquals(cty.True) {
+		t.Fatalf("permissive default = %#v", got)
+	}
+	if got := created.GetAttr("on_remove"); !got.RawEquals(cty.StringVal(onRemoveForget)) {
+		t.Fatalf("on_remove default = %#v, want forget", got)
+	}
+	prior := withSync(created, true)
+	next := objFor(r.schema(), map[string]cty.Value{"domain": cty.StringVal("httpd_t"), "permissive": cty.False})
+	resp := r.plan(providers.PlanResourceChangeRequest{PriorState: prior, ProposedNewState: next, Config: next})
+	if len(resp.RequiresReplace) != 0 || resp.PlannedState.GetAttr("in_sync").IsKnown() {
+		t.Errorf("changing permissive to false must update in place: replace %v, in_sync %#v", resp.RequiresReplace, resp.PlannedState.GetAttr("in_sync"))
+	}
+	for _, domain := range []string{"bad-domain_t", "no_suffix"} {
+		bad := objFor(r.schema(), map[string]cty.Value{"domain": cty.StringVal(domain)})
+		if diags := r.validate(bad); !diags.HasErrors() {
+			t.Errorf("accepted domain %q", domain)
+		}
+	}
+	badRemoval := objFor(r.schema(), map[string]cty.Value{"domain": cty.StringVal("httpd_t"), "on_remove": cty.StringVal("purge")})
+	if diags := r.validate(badRemoval); !diags.HasErrors() || !strings.Contains(diags.Err().Error(), "on_remove must") {
+		t.Errorf("invalid on_remove was accepted: %v", diags.Err())
+	}
+	if !r.schema().Block.Attributes["in_sync"].Computed || !r.schema().Block.Attributes["id"].Computed {
+		t.Fatal("expected in_sync and id to be computed read-only attributes")
 	}
 }
 

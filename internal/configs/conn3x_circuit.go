@@ -69,6 +69,7 @@ var circuitModules = map[string]string{
 	"selinux_fcontext":     "conn3x_selinux_fcontext",
 	"selinux_mode":         "conn3x_selinux_mode",
 	"selinux_port":         "conn3x_selinux_port",
+	"selinux_permissive":   "conn3x_selinux_permissive",
 	"repository":           "conn3x_repository",
 	"package_sources":      "conn3x_package_sources",
 	"rhel_subscription":    "conn3x_rhel_subscription",
