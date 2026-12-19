@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -573,5 +574,69 @@ func TestSecretPathsPlayUnion(t *testing.T) {
 			"roles/r/tasks/main.yml": "- include_vars: \"{{ env }}.yml\"\n" + secretLine("seed"), "roles/r/vars/dev.yml": "x: 1\n", "vars/prod.yml": "db_password: \"{{ seed }}\"\n"}},
 	} {
 		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+}
+
+// One tie graph of names covers the whole conversion: every play,
+// imported ones too, every role, the inventory, play vars, vars_files,
+// set_fact, role call parameters and vars files. A name any no_log task
+// reads, or any secret, marks every name its value reads, to a fixed
+// point, and every role and play withholds them (#2220 rescan 3).
+func TestSecretPathsGraph(t *testing.T) {
+	line := secretLine("seed")
+	nlx := "- name: r\n  no_log: true\n  command: \"register {{ x }}\"\n"
+	nls := "- name: r\n  no_log: true\n  command: \"register {{ seed }}\"\n"
+	c := map[string]string{"roles/c/defaults/main.yml": "seed: ZZS1\n", "roles/c/tasks/main.yml": line}
+	with := func(site string, extra ...string) playCase {
+		m := maps.Clone(c)
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return playCase{site: site, files: m}
+	}
+	big := "- name: b\n  command: \"echo {{ item }}\"\n  loop: [" + strings.Repeat("0,", 250100) + "0]\n"
+	for name, tc := range map[string]playCase{
+		"three hop roles":     with("- hosts: all\n  roles: [a, b, c]\n", "roles/a/tasks/main.yml", nlx, "roles/b/defaults/main.yml", "x: \"{{ seed }}\"\n", "roles/b/tasks/main.yml", ""),
+		"play var hop":        with("- hosts: all\n  vars: {x: \"{{ seed }}\"}\n  roles: [a, c]\n", "roles/a/tasks/main.yml", nlx),
+		"vars_files hop":      with("- hosts: all\n  vars_files: [vf.yml]\n  roles: [a, c]\n", "roles/a/tasks/main.yml", nlx, "vf.yml", "x: \"{{ seed }}\"\n"),
+		"play no_log":         with("- hosts: all\n  roles: [c]\n  tasks:\n    - name: r\n      no_log: true\n      command: \"register {{ seed }}\"\n"),
+		"play no_log via var": with("- hosts: all\n  vars: {x: \"{{ seed }}\"}\n  roles: [c]\n  tasks:\n    - name: r\n      no_log: true\n      command: \"register {{ x }}\"\n"),
+		"play secret name":    with("- hosts: all\n  vars: {db_password: \"{{ seed }}\"}\n  roles: [c]\n"),
+		"set_fact secret":     with("- hosts: all\n  roles: [c]\n  post_tasks:\n    - set_fact: {db_password: \"{{ seed }}\"}\n"),
+		"inventory secret":    {site: "- hosts: all\n  roles: [c]\n", files: c, inv: "all:\n  hosts:\n    h1: {ansible_password: \"{{ seed }}\"}\n"},
+		"call parameter":      with("- hosts: all\n  roles:\n    - c\n    - {role: a, x: \"{{ seed }}\"}\n", "roles/a/tasks/main.yml", nlx),
+		"role over budget":    with("- hosts: all\n  roles: [bigr, c]\n", "roles/bigr/tasks/main.yml", big+nls),
+		"playbook vars hop":   with("- hosts: all\n  vars: {env: prod}\n  roles: [r, c]\n", "roles/r/tasks/main.yml", "- include_vars: \"{{ env }}.yml\"\n"+nlx, "roles/r/vars/dev.yml", "y: 1\n", "vars/prod.yml", "x: \"{{ seed }}\"\n"),
+		"pre_tasks role":      with("- hosts: all\n  roles: [c]\n  pre_tasks:\n    - include_role: {name: a}\n", "roles/a/tasks/main.yml", nls),
+		"post_tasks import":   with("- hosts: all\n  roles: [c]\n  post_tasks:\n    - block:\n        - import_role: {name: a}\n", "roles/a/tasks/main.yml", nls),
+		"handler role":        with("- hosts: all\n  roles: [c]\n  handlers:\n    - name: h\n      include_role: {name: a}\n", "roles/a/tasks/main.yml", nls),
+		"included file role":  with("- hosts: all\n  roles: [c]\n  tasks:\n    - include_tasks: t.yml\n", "t.yml", "- include_role: {name: a}\n", "roles/a/tasks/main.yml", nls),
+		"two plays":           with("- hosts: all\n  roles: [c]\n- hosts: all\n  roles: [a]\n", "roles/a/tasks/main.yml", nls),
+		"two plays shared":    with("- hosts: all\n  roles: [c]\n- hosts: all\n  roles: [c, a]\n", "roles/a/tasks/main.yml", nls),
+		"import_playbook":     with("- import_playbook: other.yml\n- hosts: all\n  roles: [c]\n", "other.yml", "- hosts: all\n  roles: [c, a]\n", "roles/a/tasks/main.yml", nls),
+		"role vars hop":       with("- hosts: all\n  roles: [a, b, c]\n", "roles/a/tasks/main.yml", nlx, "roles/b/vars/main.yml", "x: \"{{ seed }}\"\n", "roles/b/tasks/main.yml", ""),
+		"role set_fact hop":   with("- hosts: all\n  roles: [b, a, c]\n", "roles/a/tasks/main.yml", nlx, "roles/b/tasks/main.yml", "- set_fact: {x: \"{{ seed }}\"}\n"),
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+	b := "db_password: \"{{ seed }}\"\n"
+	iv := func(task string, extra ...string) map[string]string {
+		m := map[string]string{"role/defaults/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": task + secretLine("seed")}
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return m
+	}
+	g := func(p string) string { return "- include_vars: \"{{ item }}\"\n  with_fileglob: [\"" + p + "\"]\n" }
+	for name, files := range map[string]map[string]string{
+		"glob dir in files":   iv(g("sub/*"), "role/sub/a.yml", "y: 1\n", "role/files/sub/b.txt", b),
+		"glob dir yml":        iv(g("sub/*.yml"), "role/sub/a.yml", "y: 1\n", "role/files/sub/b.yml", b),
+		"role_path root glob": iv(g("{{ role_path }}/*.txt"), "role/files/a.txt", "y: 1\n", "role/b.txt", b),
+		"role_path Jinja dir": iv(g("{{ role_path }}/{{ d }}/*"), "role/x/b.txt", b),
+		"role_path star":      iv(g("{{ role_path }}/*"), "role/b.txt", b),
+		"Jinja crosses /":     iv("- include_vars: \"vars/{{ f }}\"\n", "role/vars/a.yml", "y: 1\n", "role/vars/sub/b.txt", b),
+		"two docs":            iv("- include_vars: \"{{ ansible_os_family }}.yml\"\n", "role/RedHat.yml", "y: 1\n", "role/Debian.yml", "---\ny: 1\n---\n"+b),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
 	}
 }

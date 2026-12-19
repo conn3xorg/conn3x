@@ -461,6 +461,20 @@ func tieSecrets(files ...*yaml.Node) map[string][]string {
 	return ties
 }
 
+// nameEdges is, for each name the files set, every name its Jinja reads,
+// whether any file sets it or not, for a graph across roles and plays.
+func nameEdges(files ...*yaml.Node) map[string][]string {
+	e := map[string][]string{}
+	for _, f := range files {
+		for _, kv := range pairs(f) {
+			k := kv[0].Value
+			e[k] = append(e[k], k)
+			scalarsIn(kv[1], func(s string) { jinjaNames(s, false, func(x string) { e[k] = append(e[k], x) }) })
+		}
+	}
+	return e
+}
+
 // scalarsIn calls f with each scalar's text under n, keys too, without
 // following an alias.
 func scalarsIn(n *yaml.Node, f func(string)) {

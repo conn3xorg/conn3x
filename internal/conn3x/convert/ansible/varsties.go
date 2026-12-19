@@ -98,7 +98,7 @@ func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) b
 	case f == "" || path.IsAbs(f) || filepath.IsAbs(f) || strings.Contains(f, `\`):
 		return false
 	case jinjaIn(f):
-		// shortcut: trusts a variable in a Jinja name, as "{{ site }}.yml" has, to stay in the tree, but a value with ../ leaves it; withhold every name to close it.
+		// shortcut: trusts that a variable in a Jinja name, as "{{ site }}.yml" has, holds no ../ that leaves the tree; every file in it the name could match must be a vars file. Withhold every name to close it (#2262).
 		// A with_fileglob pattern under {{ role_path }}/ is the role's own
 		// path, which nothing outside can match, so it may match none.
 		return stays(f) && c.matchIn(s, from, f, glob)
@@ -152,20 +152,20 @@ func (c *converter) foundIn(s *varsSink, from, name string, dir bool) bool {
 	return found
 }
 
-// matchIn reports whether the Jinja name f, its Jinja read as *, matches
-// a vars file the tree walk read in one of bases(from): one that matches
-// none could be found outside the tree. Unless f ends in a literal vars
-// file extension, every file it matches must be one, as the Jinja could
-// pick any of them, as with_fileglob's glob does; a glob under
-// {{ role_path }}/ may match none.
+// matchIn reports whether the Jinja name f matches a vars file the tree
+// walk read in one of bases(from): one that matches none could be found
+// outside the tree. Its Jinja matches any text, / too, as a value could
+// hold one. Unless f ends in a literal vars file extension, every file it
+// matches must be one, as the Jinja could pick any of them, as
+// with_fileglob's glob does; a glob under {{ role_path }}/ may match none.
 func (c *converter) matchIn(s *varsSink, from, f string, glob bool) bool {
-	pattern := jinjaPart.ReplaceAllString(f, "*")
 	ext := strings.ToLower(path.Ext(f))
 	anyExt := ext != ".yml" && ext != ".yaml" && ext != ".json" || strings.Contains(path.Ext(f), "}")
 	found := false
 	for _, b := range bases(from) {
+		re := nameRegexp(path.Join(b, "\x00"), f)
 		for rel := range s.files {
-			if ok, _ := path.Match(path.Join(b, pattern), rel); !ok {
+			if !re.MatchString(rel) {
 				continue
 			} else if s.seen[rel] && !s.bad[rel] {
 				found = true
@@ -177,24 +177,49 @@ func (c *converter) matchIn(s *varsSink, from, f string, glob bool) bool {
 	return found || glob && from == "\x00root"
 }
 
-// globIn reports whether with_fileglob's pattern f, in files/ when it
-// names no dir, matches only vars files the tree walk read, and one.
-func (c *converter) globIn(s *varsSink, from, f string) bool {
-	if path.Dir(f) == "." {
-		f = path.Join("files", f)
-	}
-	found := false
-	for _, b := range []string{".", path.Clean(from)} {
-		if !filepath.IsLocal(path.Join(b, f)) {
-			return false
+// nameRegexp matches the paths base/f names, base ending in a NUL for
+// where f starts: f's Jinja is any text, its * and ? a glob's.
+func nameRegexp(base, f string) *regexp.Regexp {
+	var b strings.Builder
+	b.WriteString("^")
+	b.WriteString(regexp.QuoteMeta(strings.TrimSuffix(strings.TrimSuffix(base, "\x00"), ".")))
+	lit := jinjaPart.Split(f, -1)
+	for i, l := range lit {
+		if i > 0 {
+			b.WriteString(".*")
 		}
-		for rel := range s.files {
-			if ok, _ := path.Match(path.Join(b, f), rel); !ok {
-				continue
-			} else if !s.seen[rel] || s.bad[rel] {
+		for _, r := range l {
+			switch r {
+			case '*':
+				b.WriteString("[^/]*")
+			case '?':
+				b.WriteString("[^/]")
+			default:
+				b.WriteString(regexp.QuoteMeta(string(r)))
+			}
+		}
+	}
+	b.WriteString("$")
+	return regexp.MustCompile(b.String())
+}
+
+// globIn reports whether with_fileglob's pattern f, as it is and under
+// files/, matches only vars files the tree walk read, and one.
+func (c *converter) globIn(s *varsSink, from, f string) bool {
+	found := false
+	for _, b := range slices.Compact([]string{".", path.Clean(from)}) {
+		for _, g := range []string{f, path.Join("files", f)} {
+			if !filepath.IsLocal(path.Join(b, g)) {
 				return false
 			}
-			found = true
+			for rel := range s.files {
+				if ok, _ := path.Match(path.Join(b, g), rel); !ok {
+					continue
+				} else if !s.seen[rel] || s.bad[rel] {
+					return false
+				}
+				found = true
+			}
 		}
 	}
 	return found

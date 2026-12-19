@@ -1095,7 +1095,10 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			}
 		}
 	}
-	c.res.roleCalls, c.res.readsVars = r.calls, r.sink != nil && r.sink.walked
+	c.res.roleCalls, c.res.readsVars, c.res.ties = r.calls, r.sink != nil && r.sink.walked, nameEdges(r.tieSrcs...)
+	for k, v := range r.ties {
+		c.res.ties[k] = append(c.res.ties[k], v...)
+	}
 	for k, n := range r.secrets {
 		c.res.sensitive[k] = n > 0
 	}

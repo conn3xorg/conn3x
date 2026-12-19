@@ -49,7 +49,8 @@ type Result struct {
 	// caller's, "*" or "" for any, and roleCalls the roles its tasks run.
 	secretReads map[string]bool
 	roleCalls   []string
-	readsVars   bool // it uses include_vars
+	readsVars   bool                // it uses include_vars
+	ties        map[string][]string // the role's tie graph
 }
 
 // Options change how a playbook converts.
@@ -65,6 +66,40 @@ type Options struct {
 	// script step that runs the module installed on the host, through
 	// HostModuleFile, which is then in Result.Files.
 	HostModules bool
+}
+
+// secretGraph is one tie graph of names for a whole conversion: an edge
+// from a name to each its value reads, and the names that are secrets
+// themselves. "*" is every name.
+type secretGraph struct {
+	edges map[string][]string
+	seeds map[string]bool
+}
+
+// add merges ties, as tieSecrets makes them, into g.
+func (g *secretGraph) add(ties map[string][]string) {
+	for k, v := range ties {
+		g.edges[k] = append(g.edges[k], v...)
+	}
+}
+
+// closure is every name a seed marks, to a fixed point, or only "*" when
+// that's among them.
+func (g *secretGraph) closure() map[string]bool {
+	g.edges["*"] = nil
+	for k := range g.edges {
+		if k != "*" {
+			g.edges["*"] = append(g.edges["*"], k)
+		}
+	}
+	marked := map[string]bool{}
+	for s := range g.seeds {
+		markTied(firstOf(s, "*"), g.edges, marked)
+	}
+	if marked["*"] {
+		return map[string]bool{"*": true}
+	}
+	return marked
 }
 
 // Convert reads the playbook at path and translates it.
@@ -88,9 +123,22 @@ func ConvertWith(path string, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	defer root.Close()
-	c := &converter{dir: filepath.Dir(path), root: root, rootDir: filepath.Dir(path), file: filepath.Base(path), inv: opts.Inventory, roleCalls: opts.Roles, hostModules: opts.HostModules,
-		roles: map[string]*convertedRole{}, roleDirs: map[string]int{}, converting: map[string]bool{}, called: map[string]bool{}, modules: map[string]int{}, callWhy: map[*yaml.Node]string{},
-		facts: map[string]string{}, factsNames: map[string]int{}, spent: &spend{}}
+	conv := func() *converter {
+		return &converter{dir: filepath.Dir(path), root: root, rootDir: filepath.Dir(path), file: filepath.Base(path), inv: opts.Inventory, roleCalls: opts.Roles, hostModules: opts.HostModules,
+			roles: map[string]*convertedRole{}, roleDirs: map[string]int{}, converting: map[string]bool{}, called: map[string]bool{}, modules: map[string]int{}, callWhy: map[*yaml.Node]string{},
+			facts: map[string]string{}, factsNames: map[string]int{}, spent: &spend{}}
+	}
+	// A first pass reads every play, imported ones too, and every role they
+	// run into one tie graph of names; the second converts, every play
+	// and role withholding all the graph marks (#2220).
+	first := conv()
+	first.graph = &secretGraph{edges: map[string][]string{}, seeds: map[string]bool{}}
+	first.run(doc.Content[0])
+	c := conv()
+	c.union, c.prescans = first.graph.closure(), first.prescans
+	if first.spent.full {
+		c.union = map[string]bool{"*": true} // what it didn't read could hold any
+	}
 	res := c.run(doc.Content[0])
 	if c.spent.full {
 		return spentResult(c.file, c.file), nil
@@ -144,6 +192,9 @@ type converter struct {
 	// are prescan's, by role.
 	union    map[string]bool
 	prescans map[string]*prescan
+	// graph, in ConvertWith's first pass, gathers every play's and role's
+	// ties and secrets; the pass converts nothing.
+	graph *secretGraph
 	// hostModules is Options.HostModules; playCollections the current
 	// play's collections keyword, which a short module name is looked up
 	// in first. A role's tasks don't see it, as in Ansible.
@@ -471,6 +522,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			return
 		}
 		maps.Copy(union, r.reads)
+		if c.graph != nil {
+			c.graph.add(r.ties)
+		}
 		readsVars = readsVars || r.readsVars
 		for _, d := range r.deps {
 			all = append(all, deref(d), mapping(d)["vars"])
@@ -601,13 +655,22 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			markTied(firstOf(n, "*"), ties, c.playSecrets)
 		}
 	}
-	c.union = union
+	// And all the whole conversion's graph marks, whatever role or play
+	// it came from.
+	for n := range c.union {
+		if _, known := ties[n]; known || n == "*" {
+			markTied(n, ties, c.playSecrets)
+		}
+	}
 	// So is one a no_log task reads, or any, for an include it can't read.
 	var tasks []taskFile
 	for _, k := range []string{"pre_tasks", "tasks", "post_tasks", "handlers"} {
 		tasks = append(tasks, taskFile{"\x00" + k, p[k]}) // no include names one
 	}
 	noLogReads(tasks, c.playNoLog, func(n string) {
+		if c.graph != nil {
+			c.graph.seeds[n] = true // a role's own name too
+		}
 		if _, known := ties[n]; known { // "*" too, for a template
 			markTied(n, ties, c.playSecrets)
 		} else if n == "" && !c.playSecrets[n] {
@@ -617,6 +680,16 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			}
 		}
 	}, func(string) {}, func(string) (string, bool) { return "", false })
+	if c.graph != nil {
+		c.graph.add(ties)
+		c.graph.add(nameEdges(all...))
+		maps.Copy(c.graph.seeds, c.playSecrets)
+		maps.Copy(c.graph.seeds, union)
+		if unread {
+			c.graph.seeds["*"] = true
+		}
+		return nil
+	}
 	// The inventory's variables, group_vars and host_vars included, come
 	// below the play's own, as in Ansible. Only one every host in the play
 	// shares can become a value in a step; one that differs by host stays

@@ -448,8 +448,6 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 		key += " loop=" + loopVar
 		suffix += "-each"
 	}
-	// What it withholds turns on the play's union too.
-	key += " union=" + strings.Join(slices.Sorted(maps.Keys(c.union)), ",")
 	if r, ok := c.roles[key]; ok {
 		return r, ""
 	}
@@ -506,6 +504,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 // dependencies' entries, and whether it uses include_vars.
 type prescan struct {
 	reads     map[string]bool
+	ties      map[string][]string
 	calls     []string
 	deps      []*yaml.Node
 	readsVars bool
@@ -530,12 +529,12 @@ func (c *converter) prescanRole(name string) *prescan {
 		return nil
 	}
 	defer root.Close()
-	res, err := convertRoleDir(c.path(rel), root, true, nil, "", c.hostModules, &spend{}, map[string]bool{})
+	res, err := convertRoleDir(c.path(rel), root, true, nil, "", c.hostModules, c.spent, map[string]bool{})
 	if err != nil {
 		return nil
 	}
 	meta, _ := (&converter{dir: c.path(rel), root: root, rootDir: c.path(rel)}).main(hclwrite.NewEmptyFile().Body(), "meta")
-	p := &prescan{reads: res.secretReads, calls: res.roleCalls, deps: seq(mapping(meta)["dependencies"]), readsVars: res.readsVars}
+	p := &prescan{reads: res.secretReads, ties: res.ties, calls: res.roleCalls, deps: seq(mapping(meta)["dependencies"]), readsVars: res.readsVars}
 	c.prescans[rel] = p
 	return p
 }
