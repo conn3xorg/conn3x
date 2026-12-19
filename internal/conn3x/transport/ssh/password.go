@@ -67,9 +67,16 @@ const (
 // really hangs up on a changed password is dialled every few seconds, and
 // one going down and coming up in a long reboot answers twice, minutes
 // apart.
+//
+// quietRuns caps the runs since the last accept: hang-ups just over
+// quietGap apart, as separate steps re-dialling a host whose password
+// changed make, each start a run, and would never reach quietLimit. A
+// long reboot is one run, or two, going down and coming up, and ends in an
+// accept, which starts the count again.
 var (
 	quietLimit = 15 * time.Minute
 	quietGap   = 2 * time.Minute
+	quietRuns  = 5
 	now        = time.Now
 )
 
@@ -100,6 +107,7 @@ type hostLogin struct {
 	soft              int           // logins in a row that ended without a clear answer
 	quietSince        time.Time     // first of the no-answers running now
 	quietLast         time.Time     // the latest of them
+	quietRuns         int           // runs of them since its last accept
 	pending           int           // passwords sent whose answer isn't in yet
 	changed           chan struct{} // closed, and replaced, when one comes in
 }
@@ -403,7 +411,7 @@ func (p *passwordLogin) done(err error) error {
 	capped, quiet := false, false
 	switch {
 	case result == accepted:
-		h.accepted, h.soft, h.quietSince, h.quietLast = true, 0, time.Time{}, time.Time{}
+		h.accepted, h.soft, h.quietSince, h.quietLast, h.quietRuns = true, 0, time.Time{}, time.Time{}, 0
 		accountSoft[p.account] = 0
 	case result == unanswered && wasAccepted:
 		// Not counted: the host took this password, and a reboot's
@@ -411,9 +419,10 @@ func (p *passwordLogin) done(err error) error {
 		t := now()
 		if h.quietSince.IsZero() || t.Sub(h.quietLast) > quietGap {
 			h.quietSince = t // a new run of them
+			h.quietRuns++
 		}
 		h.quietLast = t
-		if t.Sub(h.quietSince) >= quietLimit {
+		if t.Sub(h.quietSince) >= quietLimit || h.quietRuns >= quietRuns {
 			h.refused, capped, quiet = true, true, true
 		}
 	case result == hostRefused && !accountTook:
@@ -468,7 +477,7 @@ func (p *passwordLogin) done(err error) error {
 	case result == accepted:
 		return passwordError{fmt.Errorf("%s took the password but asked for more, which Conn3x can't give (%v)", p.addr, err)}
 	case quiet:
-		return passwordError{fmt.Errorf("%w for %s: %s has ended every login with no answer for %s, with no gap of more than %s, though it accepted the password earlier in this run (%v), so Conn3x takes that as a refusal and won't send it again in this run; if the password changed, update it", ErrPasswordRefused, p.user, p.addr, quietLimit, quietGap, err)}
+		return passwordError{fmt.Errorf("%w for %s: %s has ended every login with no answer for %s, with no gap of more than %s, or in %d runs of them, though it accepted the password earlier in this run (%v), so Conn3x takes that as a refusal and won't send it again in this run; if the password changed, update it", ErrPasswordRefused, p.user, p.addr, quietLimit, quietGap, quietRuns, err)}
 	case capped && result == hostRefused:
 		return passwordError{fmt.Errorf("%w for %s: %s asked for a code after the password was sent%s (%v), so Conn3x can't tell whether the password was right. Until a host accepts a password, that counts as a hang-up does, and %d of them in a row, across every host, are taken as a refusal; it won't be sent again in this run, to any host. Log in with a key to hosts that ask for a code. "+waysOut, ErrPasswordRefused, p.user, p.addr, then, err, softCap, p.user)}
 	case capped:

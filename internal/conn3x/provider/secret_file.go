@@ -54,11 +54,14 @@ const (
 )
 
 // secretFileAttrs checks what Windows says of a password file it has
-// opened without following a reparse point: not a symlink or other
-// reparse point, not a directory, and at most 4096 bytes. It is kept here,
-// untagged, so every system's tests run it.
-func secretFileAttrs(attr, path string, attrs uint32, size int64) error {
+// opened without following a reparse point: a file on disk, not a pipe or
+// a device, not a symlink or other reparse point, not a directory, and at
+// most 4096 bytes. It is kept here, untagged, so every system's tests run
+// it.
+func secretFileAttrs(attr, path string, disk bool, attrs uint32, size int64) error {
 	switch {
+	case !disk:
+		return fmt.Errorf("%s %s isn't a file on disk, such as a pipe or a device, which Conn3x won't read a password from; point it at a regular file", attr, path)
 	case attrs&fileAttributeReparsePoint != 0:
 		return fmt.Errorf("%s %s is a symlink or another reparse point, which Conn3x won't read a password through; point it at the file itself", attr, path)
 	case attrs&fileAttributeDirectory != 0:

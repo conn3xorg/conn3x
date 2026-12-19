@@ -1228,3 +1228,67 @@ func TestPasswordWaitRearms(t *testing.T) {
 		}
 	}
 }
+
+// After an accept, hang-ups just over quietGap apart each start a run and
+// never reach quietLimit, so quietRuns of them refuse the host: a hang-up
+// every 2m01s for 2 h is sent the password quietRuns times. Long reboots,
+// a run or two each and ending in an accept, still get in, one after
+// another.
+func TestPasswordQuietRuns(t *testing.T) {
+	resetLogins(t)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	clock := time.Now()
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = time.Now })
+	var hang atomic.Bool
+	s := startFuncServer(t, func(s *funcServer, m gossh.ConnMetadata) error {
+		if hang.Load() {
+			return hangUp(s, m)
+		}
+		return nil
+	}, nil)
+	cfg := userConfig(t, s.Server, "runs", "runs-pw", 5*time.Second)
+	accept := func(what string) {
+		t.Helper()
+		hang.Store(false)
+		if _, err := Dial(context.Background(), cfg); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		hang.Store(true)
+	}
+	hangUpAt := func(step time.Duration) error {
+		clock = clock.Add(step)
+		_, err := Dial(context.Background(), cfg)
+		return err
+	}
+
+	// Two long reboots, each going down and coming up 16 min apart.
+	accept("before")
+	for reboot := range 2 {
+		for _, step := range []time.Duration{time.Hour, 16 * time.Minute} {
+			if err := hangUpAt(step); errors.Is(err, ErrPasswordRefused) {
+				t.Fatalf("reboot %d: %v", reboot, err)
+			}
+		}
+		clock = clock.Add(5 * time.Second)
+		accept(fmt.Sprintf("after reboot %d", reboot))
+	}
+
+	// A hang-up every 2m01s, for 2 h.
+	sent := s.sent.Load()
+	var err error
+	for range 60 {
+		if err = hangUpAt(quietGap + time.Second); errors.Is(err, ErrPasswordRefused) && s.sent.Load()-sent >= int64(quietRuns) {
+			break
+		}
+	}
+	if got := s.sent.Load() - sent; got != int64(quietRuns) || !strings.Contains(err.Error(), "in 5 runs of them") {
+		t.Fatalf("hang-ups every 2m01s were sent the password %d times, want %d: %v", got, quietRuns, err)
+	}
+	for range 10 {
+		_ = hangUpAt(quietGap + time.Second)
+	}
+	if got := s.sent.Load() - sent; got != int64(quietRuns) {
+		t.Fatalf("sent %d times after the refusal, want %d in all", got, quietRuns)
+	}
+}
