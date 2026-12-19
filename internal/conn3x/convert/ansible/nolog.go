@@ -199,6 +199,7 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 	// What a set_fact, a task's vars or another file under vars/ sets ties
 	// as a default does, and is a secret itself as its name or text says.
 	srcs := append([]*yaml.Node{defaults, vars}, r.varNodes...)
+	r.tieSrcs = srcs
 	r.ties, r.planRead = tieSecrets(srcs...), map[string]bool{}
 	for i, src := range srcs {
 		for _, kv := range pairs(src) {
@@ -215,13 +216,30 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 			}
 		}
 	}
+	r.hidden = map[string]bool{}
 	hide := func(n string) {
+		r.hidden[n] = true
 		if _, known := r.ties[n]; known {
 			r.markSecret(n)
 		}
 	}
 	if r.varsUnread {
 		hide("*")
+	}
+	// A role it runs, or that runs beside it, reads its vars: in a play,
+	// what any role the play runs reads as a secret is one here too.
+	// Under -role it can't see them, so any could read every name (#2220).
+	if c.union == nil && len(r.calls) > 0 {
+		hide("*")
+	}
+	for x := range c.union {
+		hide(firstOf(x, "*"))
+	}
+	// The role it passes them to can't be seen from here, and may read
+	// them under no_log: what they read is a secret (#2220).
+	seen := map[bareNode]bool{}
+	for _, n := range r.passed {
+		readsIn("", n, seen, hide)
 	}
 	noLogReads(r.taskFiles, false, hide, func(n string) { r.planRead[n] = true }, func(src string) (string, bool) {
 		// Each place Ansible looks that holds it, each once a run, as
@@ -314,7 +332,8 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 					}
 				}
 			}
-			if !found && (!role || strings.Contains(name+scalar(args["name"]), "{{")) {
+			// Another role's, or one it can't find, could read anything.
+			if !found {
 				hide("")
 				for _, f := range roots {
 					hideFile(f.path)
@@ -339,8 +358,8 @@ func taskModule(t map[string]*yaml.Node) (string, map[string]*yaml.Node) {
 	}
 	name, rest := scalar(mapping(a)["module"]), a
 	if a.Kind == yaml.ScalarNode {
-		name, _, _ = strings.Cut(a.Value, " ")
-		rest = &yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimPrefix(a.Value, name)}
+		name, _, _ = strings.Cut(strings.TrimSpace(a.Value), " ")
+		rest = &yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(a.Value), name))}
 	}
 	mod, args := moduleOf(map[string]*yaml.Node{name: rest, "args": t["args"]})
 	delete(args, "module")
@@ -442,6 +461,20 @@ func tieSecrets(files ...*yaml.Node) map[string][]string {
 	return ties
 }
 
+// nameEdges is, for each name the files set, every name its Jinja reads,
+// whether any file sets it or not, for a graph across roles and plays.
+func nameEdges(files ...*yaml.Node) map[string][]string {
+	e := map[string][]string{}
+	for _, f := range files {
+		for _, kv := range pairs(f) {
+			k := kv[0].Value
+			e[k] = append(e[k], k)
+			scalarsIn(kv[1], func(s string) { jinjaNames(s, false, func(x string) { e[k] = append(e[k], x) }) })
+		}
+	}
+	return e
+}
+
 // scalarsIn calls f with each scalar's text under n, keys too, without
 // following an alias.
 func scalarsIn(n *yaml.Node, f func(string)) {
@@ -461,14 +494,14 @@ func scalarsIn(n *yaml.Node, f func(string)) {
 // when's or a loop's is.
 func jinjaNames(s string, bare bool, f func(string)) {
 	parts := []string{s}
-	if dynVars.MatchString(s) {
-		f("*") // a name built at run time, or a template's: it could be any
-	}
 	// Braces it can't pair, as in a string, can hide a name: read it all.
 	if !bare && !quotedBrace.MatchString(s) && strings.Count(s, "{{") == strings.Count(s, "}}") && strings.Count(s, "{%") == strings.Count(s, "%}") {
 		parts = jinjaPart.FindAllString(s, -1)
 	}
 	for _, p := range parts {
+		if builtName(p) {
+			f("*") // a name built at run time, or a template's: it could be any
+		}
 		for _, w := range jinjaWord.FindAllString(p, -1) {
 			f(w)
 		}
@@ -478,12 +511,63 @@ func jinjaNames(s string, bare bool, f func(string)) {
 var (
 	jinjaPart = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
 	jinjaWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
-	// dynVars finds a variable looked up by a name Jinja builds, as
-	// lookup('vars', 'a' ~ b) or vars[x], or a template lookup. quotedBrace
-	// finds braces in a string, which the scan can't tell from Jinja's.
-	dynVars     = regexp.MustCompile(`(['"]vars['"]\s*,|\bvars\s*\[)\s*([A-Za-z_]|[^}\])]*(~|\+|%|\bformat\b|\bjoin\b))|['"](ansible\.builtin\.)?template['"]\s*,`)
+	// quotedBrace finds braces in a string, which the scan can't tell
+	// from Jinja's.
 	quotedBrace = regexp.MustCompile(`'[^']*([{}%]\}|\{[{%])[^']*'|"[^"]*([{}%]\}|\{[{%])[^"]*"`)
+	// See builtName.
+	tmplLookup = regexp.MustCompile(`['"](ansible\.builtin\.)?template['"]\s*,`)
+	varsLookup = regexp.MustCompile(`['"](?:[A-Za-z_]\w*\.)*vars['"]\s*,`)
+	anyLookup  = regexp.MustCompile(`\b(?:lookup|query|q)\s*\(`)
+	litPlugin  = regexp.MustCompile(`^\s*(?:'[^']*'|"[^"]*")\s*[,)]`)
+	varsMethod = regexp.MustCompile(`^\s*(?:\.\s*|\[\s*['"])(?:get|items|keys|values|pop|popitem|setdefault|update|copy|fromkeys|clear|_)`)
+	litTerms   = regexp.MustCompile(`^\s*(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))*\s*(?:\)|,\s*default\s*=)`)
+	varsWord   = regexp.MustCompile(`\b(host)?vars\b`)
+	hostKey    = regexp.MustCompile(`^\s*\[[^\[\]]*\]`)
+	litKey     = regexp.MustCompile(`^\s*(?:\[\s*(?:'[^']*'|"[^"]*")\s*\]|\.[A-Za-z_]\w*\s*(?:[^\w\s(]|$))`)
 )
+
+// builtName reports whether the Jinja in p could read a variable by a name
+// it builds at run time, or a template, either of which could read any:
+// a vars lookup, by any plugin name ending in vars, whose names aren't
+// all string literals, a lookup whose plugin isn't a quoted literal
+// followed by , or ), and any use of vars or hostvars but a literal
+// subscript or field, as vars['x'], vars.x or hostvars[h]['x'] are; a
+// dict method, as vars.get or vars['get'], or a name starting with _,
+// isn't one. vars.get(...), vars | f, {% set v =
+// vars %}, adjacent literals and a name built by ~, join or replace all
+// count.
+func builtName(p string) bool {
+	if tmplLookup.MatchString(p) {
+		return true
+	}
+	for _, m := range anyLookup.FindAllStringIndex(p, -1) {
+		if !litPlugin.MatchString(p[m[1]:]) {
+			return true // a plugin named at run time, as 'vars' | trim is
+		}
+	}
+	for _, m := range varsLookup.FindAllStringIndex(p, -1) {
+		if !litTerms.MatchString(p[m[1]:]) {
+			return true
+		}
+	}
+	for _, m := range varsWord.FindAllStringSubmatchIndex(p, -1) {
+		if m[0] > 0 && strings.ContainsRune(`'".`, rune(p[m[0]-1])) {
+			continue // a string, as a lookup's name is, or another's field
+		}
+		rest := p[m[1]:]
+		if m[2] >= 0 { // hostvars: a host, then a name
+			at := hostKey.FindStringIndex(rest)
+			if at == nil {
+				return true
+			}
+			rest = rest[at[1]:]
+		}
+		if !litKey.MatchString(rest) || varsMethod.MatchString(rest) {
+			return true
+		}
+	}
+	return false
+}
 
 // noLogNote says how a converted no_log task's secrets reach the host.
 func noLogNote(uses map[string]int) string {

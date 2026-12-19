@@ -8,7 +8,9 @@ package ansible
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -43,6 +45,12 @@ type Result struct {
 	// and sensitive those its circuit marks sensitive.
 	withheld  []string
 	sensitive map[string]bool
+	// secretReads are the names a role reads as a secret, its own or a
+	// caller's, "*" or "" for any, and roleCalls the roles its tasks run.
+	secretReads map[string]bool
+	roleCalls   []string
+	readsVars   bool                // it uses include_vars
+	ties        map[string][]string // the role's tie graph
 }
 
 // Options change how a playbook converts.
@@ -60,12 +68,46 @@ type Options struct {
 	HostModules bool
 }
 
+// secretGraph is one tie graph of names for a whole conversion: an edge
+// from a name to each its value reads, and the names that are secrets
+// themselves. "*" is every name.
+type secretGraph struct {
+	edges map[string][]string
+	seeds map[string]bool
+}
+
+// add merges ties, as tieSecrets makes them, into g.
+func (g *secretGraph) add(ties map[string][]string) {
+	for k, v := range ties {
+		g.edges[k] = append(g.edges[k], v...)
+	}
+}
+
+// closure is every name a seed marks, to a fixed point, or only "*" when
+// that's among them.
+func (g *secretGraph) closure() map[string]bool {
+	g.edges["*"] = nil
+	for k := range g.edges {
+		if k != "*" {
+			g.edges["*"] = append(g.edges["*"], k)
+		}
+	}
+	marked := map[string]bool{}
+	for s := range g.seeds {
+		markTied(firstOf(s, "*"), g.edges, marked)
+	}
+	if marked["*"] {
+		return map[string]bool{"*": true}
+	}
+	return marked
+}
+
 // Convert reads the playbook at path and translates it.
 func Convert(path string) (Result, error) { return ConvertWith(path, Options{}) }
 
 // ConvertWith is Convert with options.
 func ConvertWith(path string, opts Options) (Result, error) {
-	src, err := os.ReadFile(path)
+	src, err := convert.ReadRegular(nil, path)
 	if err != nil {
 		return Result{}, err
 	}
@@ -81,9 +123,22 @@ func ConvertWith(path string, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	defer root.Close()
-	c := &converter{dir: filepath.Dir(path), root: root, rootDir: filepath.Dir(path), file: filepath.Base(path), inv: opts.Inventory, roleCalls: opts.Roles, hostModules: opts.HostModules,
-		roles: map[string]*convertedRole{}, roleDirs: map[string]int{}, converting: map[string]bool{}, called: map[string]bool{}, modules: map[string]int{}, callWhy: map[*yaml.Node]string{},
-		facts: map[string]string{}, factsNames: map[string]int{}, spent: &spend{}}
+	conv := func() *converter {
+		return &converter{dir: filepath.Dir(path), root: root, rootDir: filepath.Dir(path), file: filepath.Base(path), inv: opts.Inventory, roleCalls: opts.Roles, hostModules: opts.HostModules,
+			roles: map[string]*convertedRole{}, roleDirs: map[string]int{}, converting: map[string]bool{}, called: map[string]bool{}, modules: map[string]int{}, callWhy: map[*yaml.Node]string{},
+			facts: map[string]string{}, factsNames: map[string]int{}, spent: &spend{}}
+	}
+	// A first pass reads every play, imported ones too, and every role they
+	// run into one tie graph of names; the second converts, every play
+	// and role withholding all the graph marks (#2220).
+	first := conv()
+	first.graph = &secretGraph{edges: map[string][]string{}, seeds: map[string]bool{}}
+	first.run(doc.Content[0])
+	c := conv()
+	c.union, c.prescans = first.graph.closure(), first.prescans
+	if first.spent.full {
+		c.union = map[string]bool{"*": true} // what it didn't read could hold any
+	}
 	res := c.run(doc.Content[0])
 	if c.spent.full {
 		return spentResult(c.file, c.file), nil
@@ -132,6 +187,14 @@ type converter struct {
 	// their path, roleDirs and modules the names used, and callWhy why a
 	// role call couldn't convert, for flatten to leave it for review.
 	roleCalls bool
+	// union is, in a play, every name a role the play runs reads as a
+	// secret, which each role withholds too; nil under -role. prescans
+	// are prescan's, by role.
+	union    map[string]bool
+	prescans map[string]*prescan
+	// graph, in ConvertWith's first pass, gathers every play's and role's
+	// ties and secrets; the pass converts nothing.
+	graph *secretGraph
 	// hostModules is Options.HostModules; playCollections the current
 	// play's collections keyword, which a short module name is looked up
 	// in first. A role's tasks don't see it, as in Ansible.
@@ -374,7 +437,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		case k == "<<":
 			c.playIssue(cb, name, node, "merges in keys with <<, which the converter doesn't read, so the steps below are written without whatever they set")
 		default:
-			c.playIssue(cb, name, node, "sets "+k+", which the converter doesn't carry over, so the steps below are written as if the play didn't set it")
+			c.playIssue(cb, name, node, "sets "+keyText(k)+", which the converter doesn't carry over, so the steps below are written as if the play didn't set it")
 		}
 	}
 	var group *Group
@@ -422,42 +485,120 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// Ties run through the inventory too, where an anchor reads as the
 	// same text, and through each of a vars_files list's alternatives.
 	c.playSecrets = map[string]bool{}
-	common, inv := map[string]string{}, &yaml.Node{Kind: yaml.MappingNode}
+	// Each host's own values tie too, as one that differs by host can
+	// still hold a secret a shared one has.
+	common, invs := map[string]string{}, []*yaml.Node{}
+	vals := []map[string]string{}
 	if group != nil {
 		common = group.CommonVars()
+		for _, h := range group.Names() {
+			vals = append(vals, group.Vars(h))
+		}
 	}
-	for k, v := range common {
-		inv.Content = append(inv.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: k}, &yaml.Node{Kind: yaml.ScalarNode, Value: v})
+	for _, m := range append(vals, common) {
+		inv := &yaml.Node{Kind: yaml.MappingNode}
+		for k, v := range m {
+			inv.Content = append(inv.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: k}, &yaml.Node{Kind: yaml.ScalarNode, Value: v})
+		}
+		invs = append(invs, inv)
 	}
 	srcs := append([]*yaml.Node{p["vars"]}, c.playFiles...)
-	all := append([]*yaml.Node{inv}, srcs...)
+	all := append(invs, srcs...)
+	// A role the play runs reads its vars: what a call passes ties as task
+	// vars do. union is every name any role the play runs, to any depth by
+	// meta/ or include_role, reads as a secret; each role and the play
+	// withhold all of them. "" is any, for a role it can't find or read,
+	// or one run under no_log (#2220).
+	union, ranRole, readsVars := map[string]bool{}, map[string]bool{}, false
+	var runs func(name string)
+	runs = func(name string) {
+		if ranRole[name] {
+			return
+		}
+		ranRole[name] = true
+		r := c.prescanRole(name)
+		if r == nil {
+			union[""] = true // not found where Ansible looks, or not one it can read
+			return
+		}
+		maps.Copy(union, r.reads)
+		if c.graph != nil {
+			c.graph.add(r.ties)
+		}
+		readsVars = readsVars || r.readsVars
+		for _, d := range r.deps {
+			all = append(all, deref(d), mapping(d)["vars"])
+		}
+		for _, n := range r.calls {
+			runs(n)
+		}
+	}
+	for _, n := range seq(p["roles"]) {
+		m := mapping(n)
+		if v := noLogOf(n); v != nil && !noLogOff(v) {
+			union[""] = true
+		}
+		all = append(all, deref(n), m["vars"])
+		runs(firstNonEmpty(scalar(m["role"]), scalar(m["name"]), scalar(n)))
+	}
 	// And what the play's tasks set, by set_fact or vars, at any depth and
 	// in each file they include or import, read once.
-	var sets func(n *yaml.Node)
-	read := map[string]bool{}
-	sets = func(n *yaml.Node) {
+	// One it can't read, by its name or its file, could set anything, as
+	// unread notes (#2220).
+	var sets func(n *yaml.Node, dir string)
+	read, unread := map[string]bool{}, false
+	// An include_vars ties as set_fact does, by the rule varsSink keeps.
+	// What it reads ties every role's names too, as a role's own
+	// include_vars can load a file beside the playbook.
+	var tree []*yaml.Node
+	vs := newVarsSink(func(n *yaml.Node) { all, tree = append(all, n), append(tree, n) }, func() { unread, union[""] = true, true }, false)
+	sets = func(n *yaml.Node, dir string) {
 		if n == nil {
 			return
 		}
 		if n.Kind == yaml.MappingNode {
 			all = append(all, setsOf(mapping(n))...)
 			mod, args := taskModule(mapping(n))
-			var doc yaml.Node
-			if f := path.Clean(firstOf(scalar(args["file"]), scalar(args["_raw"]))); (strings.HasSuffix(mod, "_tasks") || mod == "include") && filepath.IsLocal(f) && !read[f] {
-				read[f] = true
-				if b, err := c.scan(c.path(f)); err == nil && parse(b, &doc) == nil {
-					sets(&doc)
+			switch mod {
+			case "include_role", "import_role":
+				runs(scalar(args["name"]))
+			case "include_vars":
+				c.includeVars(mapping(n), args, vs, dir)
+			}
+			if f := path.Clean(firstOf(scalar(args["file"]), scalar(args["_raw"]))); strings.HasSuffix(mod, "_tasks") || mod == "include" {
+				// Beside the file that includes it, or beside the playbook.
+				found := false
+				for _, p := range []string{path.Join(dir, f), f} {
+					if !filepath.IsLocal(p) || jinjaIn(p) {
+						unread = true
+						continue
+					}
+					var doc yaml.Node
+					b, err := c.scan(c.path(p))
+					switch {
+					case errors.Is(err, fs.ErrNotExist):
+						continue
+					case err != nil || parse(b, &doc) != nil:
+						unread = true
+					case !read[p]:
+						read[p] = true
+						sets(&doc, path.Dir(p))
+					}
+					found = true
 				}
+				unread = unread || !found
 			}
 		}
 		for _, e := range n.Content {
-			sets(e)
+			sets(e, dir)
 		}
 	}
 	for _, k := range []string{"pre_tasks", "tasks", "post_tasks", "handlers"} {
-		sets(p[k])
+		sets(p[k], ".")
 	}
-	unread := false
+	if readsVars {
+		c.walkTree(vs) // a role's include_vars can find a file anywhere here
+	}
 	for _, e := range seq(p["vars_files"]) {
 		files := seq(e) // alternatives, or one file
 		if e.Kind == yaml.ScalarNode {
@@ -471,12 +612,15 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			}
 		}
 	}
-	ties, same := tieSecrets(all...), map[string]string{}
-	for _, kv := range pairs(inv) {
-		if o, ok := same[kv[1].Value]; ok {
-			ties[o], ties[kv[0].Value] = append(ties[o], kv[0].Value), append(ties[kv[0].Value], o)
-		} else {
-			same[kv[1].Value] = kv[0].Value
+	ties := tieSecrets(all...)
+	for _, inv := range invs {
+		same := map[string]string{}
+		for _, kv := range pairs(inv) {
+			if o, ok := same[kv[1].Value]; ok {
+				ties[o], ties[kv[0].Value] = append(ties[o], kv[0].Value), append(ties[kv[0].Value], o)
+			} else {
+				same[kv[1].Value] = kv[0].Value
+			}
 		}
 	}
 	for _, src := range all {
@@ -489,12 +633,44 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	if unread {
 		markTied("*", ties, c.playSecrets)
 	}
+	// A name a secret in those files reads is the union's too, as a role's
+	// default it's built from holds it.
+	treeTies, marked := tieSecrets(tree...), map[string]bool{}
+	for _, n := range tree {
+		for _, kv := range pairs(n) {
+			if secretNode(kv[0].Value, kv[1]) {
+				markTied(kv[0].Value, treeTies, marked)
+			}
+		}
+	}
+	for _, n := range tree {
+		for _, kv := range pairs(n) {
+			if marked[kv[0].Value] {
+				scalarsIn(kv[1], func(s string) { jinjaNames(s, false, func(x string) { union[x] = true }) })
+			}
+		}
+	}
+	for n := range union {
+		if _, known := ties[n]; known || n == "" {
+			markTied(firstOf(n, "*"), ties, c.playSecrets)
+		}
+	}
+	// And all the whole conversion's graph marks, whatever role or play
+	// it came from.
+	for n := range c.union {
+		if _, known := ties[n]; known || n == "*" {
+			markTied(n, ties, c.playSecrets)
+		}
+	}
 	// So is one a no_log task reads, or any, for an include it can't read.
 	var tasks []taskFile
 	for _, k := range []string{"pre_tasks", "tasks", "post_tasks", "handlers"} {
 		tasks = append(tasks, taskFile{"\x00" + k, p[k]}) // no include names one
 	}
 	noLogReads(tasks, c.playNoLog, func(n string) {
+		if c.graph != nil {
+			c.graph.seeds[n] = true // a role's own name too
+		}
 		if _, known := ties[n]; known { // "*" too, for a template
 			markTied(n, ties, c.playSecrets)
 		} else if n == "" && !c.playSecrets[n] {
@@ -504,6 +680,16 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			}
 		}
 	}, func(string) {}, func(string) (string, bool) { return "", false })
+	if c.graph != nil {
+		c.graph.add(ties)
+		c.graph.add(nameEdges(all...))
+		maps.Copy(c.graph.seeds, c.playSecrets)
+		maps.Copy(c.graph.seeds, union)
+		if unread {
+			c.graph.seeds["*"] = true
+		}
+		return nil
+	}
 	// The inventory's variables, group_vars and host_vars included, come
 	// below the play's own, as in Ansible. Only one every host in the play
 	// shares can become a value in a step; one that differs by host stays
@@ -2879,7 +3065,7 @@ func redactedTask(n *yaml.Node) *yaml.Node {
 		m := k[strings.LastIndex(k, ".")+1:]
 		switch {
 		case i%2 == 0:
-			c.Content[i] = redacted(e)
+			c.Content[i] = redactedKey(e)
 		// A block's tasks, or a play's, when a whole play is echoed.
 		case e.Kind == yaml.SequenceNode && (k == "block" || k == "rescue" || k == "always" || k == "tasks" || k == "pre_tasks" || k == "post_tasks" || k == "handlers"):
 			l := *e
@@ -2929,13 +3115,25 @@ func redacted(n *yaml.Node) *yaml.Node {
 	}
 	c.Content = make([]*yaml.Node, len(n.Content))
 	for i, e := range n.Content {
-		if n.Kind == yaml.MappingNode && i%2 == 1 && secretArgValue(n.Content[i-1].Value, e) {
+		switch {
+		case n.Kind == yaml.MappingNode && i%2 == 0:
+			c.Content[i] = redactedKey(e)
+		case n.Kind == yaml.MappingNode && secretArgValue(n.Content[i-1].Value, e):
 			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: e.Line}
-			continue
+		default:
+			c.Content[i] = redacted(e)
 		}
-		c.Content[i] = redacted(e)
 	}
 	return &c
+}
+
+// redactedKey is redacted for a mapping's key: one with Jinja in it could
+// evaluate to a secret, so it's left out (#2220).
+func redactedKey(k *yaml.Node) *yaml.Node {
+	if k != nil && k.Kind == yaml.ScalarNode && (strings.Contains(k.Value, "{{") || strings.Contains(k.Value, "{%")) {
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: k.Line}
+	}
+	return redacted(k)
 }
 
 // noLogReason is why a task under no_log stays behind. Ansible keeps these

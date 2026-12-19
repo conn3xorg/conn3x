@@ -539,7 +539,7 @@ func TestHostileRoleValuesComeBackAsTheSameStrings(t *testing.T) {
 				"vars/main.yml":         "fixed: " + q + "\n",
 				"tasks/main.yml":        "- name: motd\n  copy: {dest: /etc/motd, content: \"{{ greeting }}\", owner: \"{{ fixed }}\", mode: '0644'}\n- name: conf\n  template: {src: conf.j2, dest: /etc/conf, mode: '0644'}\n",
 				"templates/conf.j2":     "a={{ fixed }}\n" + strings.ReplaceAll(h, "\r", "") + "\n",
-				"meta/main.yml":         "dependencies: [" + q + "]\n",
+				"meta/main.yml":         "galaxy_info: {description: " + q + "}\n",
 				"files/.keep":           "",
 				"handlers/main.yml":     "[]\n",
 				"meta/argument_specs.x": "",
@@ -585,6 +585,28 @@ func TestHostileRoleValuesComeBackAsTheSameStrings(t *testing.T) {
 						}
 					case b.Type != "variable" && b.Type != "locals" && b.Type != "output" && b.Type != "terraform":
 						t.Errorf("unexpected block %s %v in %s:\n%s", b.Type, b.Labels, name, src)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A hostile name for a meta/ dependency still leaves valid HCL, though
+// under -role a dependency withholds every name (#2220).
+func TestHostileDependencyName(t *testing.T) {
+	for i, h := range hostile {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "greeting: hi\n",
+				"tasks/main.yml": "- name: motd\n  copy: {dest: /etc/motd, content: \"{{ greeting }}\"}\n",
+				"meta/main.yml":  "dependencies: [" + yamlQuote(h) + "]\n"}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, src := range res.Files {
+				if strings.HasSuffix(name, ".hcl") || strings.HasSuffix(name, ".tf") {
+					if _, diags := hclsyntax.ParseConfig(src, name, hcl.InitialPos); diags.HasErrors() {
+						t.Fatalf("%s is not valid HCL: %s\n%s", name, diags, src)
 					}
 				}
 			}

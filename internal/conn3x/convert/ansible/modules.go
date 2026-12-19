@@ -937,8 +937,8 @@ func (c *converter) readMax(p string, max int64) ([]byte, error) {
 	}
 	var b []byte
 	if max == 0 {
-		b, err = root.ReadFile(rel)
-	} else if f, oerr := root.Open(rel); oerr != nil {
+		b, err = convert.ReadRegular(root, rel)
+	} else if f, oerr := convert.OpenRegular(root, rel); oerr != nil {
 		err = oerr
 	} else {
 		// Read to one byte past max, not by a size taken first, which

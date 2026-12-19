@@ -213,7 +213,7 @@ func (inv *Inventory) readFile(path string) error {
 
 // readInventoryFile reads one INI, YAML or JSON inventory file into inv.
 func (inv *Inventory) readInventoryFile(path string) error {
-	src, err := os.ReadFile(path)
+	src, err := convert.ReadRegular(nil, path)
 	if err != nil {
 		return err
 	}
@@ -343,7 +343,7 @@ func (inv *Inventory) readVarsDir(root *os.Root, top, name string) (map[string]m
 			return nil
 		}
 		path := filepath.Join(top, filepath.FromSlash(rel))
-		src, err := root.ReadFile(rel)
+		src, err := convert.ReadRegular(root, rel)
 		if convert.LinkOut(err) {
 			linkOut(rel)
 			return nil

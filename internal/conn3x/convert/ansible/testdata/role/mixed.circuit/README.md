@@ -15,6 +15,12 @@ module "mixed" {
   }
 
   ssh_private_key_file = "~/.ssh/id_ed25519"
+
+  # Secrets the role kept as defaults; set them yourself.
+  mixed_enabled = var.mixed_enabled
+  mixed_mode = var.mixed_mode
+  mixed_conf_dir = var.mixed_conf_dir
+  mixed_conf = var.mixed_conf
 }
 ```
 
@@ -26,9 +32,9 @@ Then run `conn3x init` and `conn3x apply`.
 
 | Name | Default |
 | --- | --- |
-| `mixed_enabled` | `true` |
-| `mixed_mode` | `"0644"` |
-| `mixed_conf_dir` | `"/etc/mixed"` |
-| `mixed_conf` | `"${var.mixed_conf_dir}/mixed.conf"` |
+| `mixed_enabled` | (secret: set it yourself) |
+| `mixed_mode` | (secret: set it yourself) |
+| `mixed_conf_dir` | (secret: set it yourself) |
+| `mixed_conf` | (secret: set it yourself) |
 
 OpenTofu stores every string in Unicode NFC, so a value you pass with `e` followed by U+0301 reaches the host as `é`, U+00E9, where Ansible writes it as given.

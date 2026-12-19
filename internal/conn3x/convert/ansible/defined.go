@@ -4,7 +4,6 @@
 package ansible
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -82,19 +81,15 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 			r.unknownVars = "the role has dependencies in meta/main.yml, whose defaults and vars Ansible reads too"
 			for _, d := range seq(mapping(doc.Content[0])["dependencies"]) {
 				r.varNodes = append(r.varNodes, d, mapping(d)["vars"]) // what it passes ties as task vars do
+				r.passed = append(r.passed, d)
+				r.calls = append(r.calls, firstOf(scalar(mapping(d)["role"]), firstOf(scalar(mapping(d)["name"]), scalar(d))))
 			}
 		}
 	}
-	for _, dir := range []string{"tasks", "handlers", "vars"} {
+	c.walkVars("vars", r.varsSink())
+	for _, dir := range []string{"tasks", "handlers"} {
 		_ = filepath.WalkDir(c.path(dir), func(p string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() {
-				return nil
-			}
-			if dir == "vars" {
-				// Tied as vars/main.yml is, at any depth: a vars file only.
-				if rel, _ := filepath.Rel(c.path("."), p); slices.Contains([]string{".yml", ".yaml", ".json"}, filepath.Ext(p)) {
-					c.varsNode(filepath.ToSlash(rel))
-				}
 				return nil
 			}
 			src, err := c.readFile(p)
@@ -143,19 +138,16 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 			}
 		}
 	case "include_vars":
-		file := firstNode(args["file"], args["_raw"])
-		if f := scalar(file); !strings.Contains(f, "{{") {
-			for _, d := range []string{"vars", "."} {
-				c.varsNode(path.Join(d, f))
-			}
-		}
+		c.includeVars(m, args, r.varsSink(), path.Dir(file))
 		if name := scalar(args["name"]); name != "" {
 			add(name, "include_vars")
-		} else if args["dir"] != nil || strings.Contains(scalar(file), "/") {
+		} else if args["dir"] != nil || strings.Contains(scalar(firstNode(args["file"], args["_raw"])), "/") {
 			r.unknownVars = firstOf(r.unknownVars, at.where+" loads variables with include_vars from outside vars/, which the converter doesn't read")
 		}
 	case "include_role", "import_role":
 		r.unknownVars = firstOf(r.unknownVars, at.where+" runs another role, whose defaults and vars Ansible reads too")
+		r.passed = append(r.passed, m["vars"])
+		r.calls = append(r.calls, scalar(args["name"]))
 	}
 }
 
@@ -507,24 +499,6 @@ func (r *role) callerUses(expr string) {
 		if r.callerCand[m[1]] {
 			r.callerUsed[m[1]] = true
 		}
-	}
-}
-
-// varsNode adds the vars file at rel, under the role, if there's one, to
-// the role's tie graph, or notes in varsUnread that it can't be read, as a
-// vaulted one can't: it could tie anything. vars/main is already in it.
-func (c *converter) varsNode(rel string) {
-	b, err := c.scan(c.path(rel))
-	var doc yaml.Node
-	switch rel = path.Clean(rel); {
-	case errors.Is(err, fs.ErrNotExist) || rel == "vars/main" || rel == "vars/main.yml" || rel == "vars/main.yaml" || rel == "vars/main.json":
-	case err != nil || parse(b, &doc) != nil:
-		c.role.varsUnread = true
-	case len(doc.Content) == 0:
-	case doc.Content[0].Kind != yaml.MappingNode:
-		c.role.varsUnread = true
-	default:
-		c.role.varNodes = append(c.role.varNodes, doc.Content[0])
 	}
 }
 

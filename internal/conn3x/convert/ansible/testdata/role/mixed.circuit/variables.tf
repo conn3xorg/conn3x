@@ -47,19 +47,16 @@ variable "ssh_become" {
 
 variable "mixed_enabled" {
   type        = bool
-  default     = true
   description = "From the role's defaults/main.yml."
 }
 
 variable "mixed_mode" {
   type        = string
-  default     = "0644"
   description = "From the role's defaults/main.yml."
 }
 
 variable "mixed_conf_dir" {
   type        = string
-  default     = "/etc/mixed"
   description = "From the role's defaults/main.yml."
   validation {
     condition     = startswith(var.mixed_conf_dir, "/")
@@ -77,12 +74,11 @@ variable "mixed_conf_dir" {
 
 variable "mixed_conf" {
   type        = string
-  default     = null
-  description = "From the role's defaults/main.yml. Left null, it's built from mixed_conf_dir as the role builds it, in local.mixed_conf."
+  description = "From the role's defaults/main.yml."
 }
 
 locals {
-  mixed_conf = var.mixed_conf != null ? var.mixed_conf : "${var.mixed_conf_dir}/mixed.conf"
+  mixed_conf = var.mixed_conf
 }
 
 # Default "mixed_ports" (defaults/main.yml line 5) is a list, which the converter carries over as a variable only for a loop over it. Tasks that use it are marked TODO(convert).

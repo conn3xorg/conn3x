@@ -41,7 +41,29 @@ set -euo pipefail
 # 3,851 KB: room for win_package's EXE installs (#1971), about 7 KB, and
 # 5 KB to spare. The converters were 3,839 KB on main at e5d64331 and
 # 3,846 KB with them.
-converter_budget=3851000
+# 3,879 KB: room for the secret fixes of #2220, which follow a secret
+# through a play's role calls, per-host inventory values, variable names
+# built at run time, include_vars by a Jinja name and play includes the
+# scan can't read, about 24 KB, and 5 KB to spare. The converters were
+# 3,850 KB on main at eb5c255c and 3,874 KB with them.
+# 3,901 KB: room for the fixes from #2220's security scan: one rule for
+# every include_vars name, the walk of each place Ansible looks, roles
+# run by other roles or found by roles_path, and more built-name forms,
+# about 19 KB, and 5 KB to spare. The converters were 3,877 KB at
+# 98112798 and 3,896 KB with them.
+# 3,907 KB: room for the fixes from #2220's rescan: the tree read for
+# include_vars, a role run by another taking its callee's reads, and two
+# more built-name forms, about 6 KB, and 5 KB to spare. The converters
+# were 3,896 KB at 75598d33 and 3,902 KB with them.
+# 3,921 KB: room for the fixes from #2220's second rescan: the play's
+# union of what its roles read, the first pass that reads them, and the
+# tighter tree read, about 14 KB, and 5 KB to spare. The converters were
+# 3,902 KB at da8e3ee2 and 3,916 KB with them.
+# 3,934 KB: room for the fixes from #2220's third rescan: one tie graph
+# of names for the whole conversion, read in a first pass, and the
+# tighter fileglob and Jinja name matching, about 13 KB, and 5 KB to
+# spare. The converters were 3,916 KB at 32a89847 and 3,929 KB with them.
+converter_budget=3934000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -115,7 +137,10 @@ converter_budget=3851000
 # check that each installed, and refusing cabinet sets and device names,
 # about 8 KB, and 5 KB to spare. The rest was 3,135 KB at 042c95c3 and
 # 3,143 KB with them; the converters stayed at 3,850 KB.
-rest_budget=3148000
+# 3,153 KB: the #2220 fixes from its second rescan put the rest at
+# 3,148 KB, from 3,147 KB at da8e3ee2, over its budget by under 1 KB;
+# 5 KB to spare.
+rest_budget=3153000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
