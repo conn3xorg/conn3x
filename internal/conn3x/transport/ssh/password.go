@@ -62,8 +62,14 @@ const (
 // longer than a reboot step's 10-minute default, short enough that a
 // password changed mid-run, on a host that hangs up on it, stops going out
 // every few seconds for an hour. now is for tests.
+//
+// A run of no-answers ends when quietGap passes without one: a host that
+// really hangs up on a changed password is dialled every few seconds, and
+// one going down and coming up in a long reboot answers twice, minutes
+// apart.
 var (
 	quietLimit = 15 * time.Minute
+	quietGap   = 2 * time.Minute
 	now        = time.Now
 )
 
@@ -92,7 +98,8 @@ type accountLogin struct {
 type hostLogin struct {
 	accepted, refused bool
 	soft              int           // logins in a row that ended without a clear answer
-	quietSince        time.Time     // first no-answer since its last accept
+	quietSince        time.Time     // first of the no-answers running now
+	quietLast         time.Time     // the latest of them
 	pending           int           // passwords sent whose answer isn't in yet
 	changed           chan struct{} // closed, and replaced, when one comes in
 }
@@ -236,7 +243,6 @@ func (p *passwordLogin) claim() error {
 	if stopped {
 		return p.hostRefusedErr()
 	}
-	ctx := p.context()
 	for {
 		mine := &accountLogin{done: make(chan struct{})}
 		v, loaded := accounts.LoadOrStore(p.account, mine)
@@ -245,22 +251,8 @@ func (p *passwordLogin) claim() error {
 			return nil
 		}
 		other := v.(*accountLogin)
-		if p.pause != nil {
-			p.pause()
-		}
-		timer := time.NewTimer(p.wait)
-		select {
-		case <-other.done:
-			timer.Stop()
-		case <-timer.C:
-			return waitError{fmt.Errorf("another login as %s with this password is still waiting for its answer; until a host accepts a password, Conn3x sends it to one host at a time", p.user)}
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		}
-		// The connection's deadline ran on while this login waited.
-		if p.extend != nil {
-			p.extend()
+		if err := p.await(other.done, waitError{fmt.Errorf("another login as %s with this password is still waiting for its answer; until a host accepts a password, Conn3x sends it to one host at a time", p.user)}); err != nil {
+			return err
 		}
 		switch other.result {
 		case accepted:
@@ -302,22 +294,32 @@ func (p *passwordLogin) reserve() error {
 		}
 		changed := h.changed
 		logins.Unlock()
-		if p.pause != nil {
-			p.pause()
+		if err := p.await(changed, waitError{fmt.Errorf("other logins to %s as %s with this password are still waiting for their answers", p.addr, p.user)}); err != nil {
+			return err
 		}
-		timer := time.NewTimer(p.wait)
-		select {
-		case <-changed:
-			timer.Stop()
-		case <-timer.C:
-			return waitError{fmt.Errorf("other logins to %s as %s with this password are still waiting for their answers", p.addr, p.user)}
-		case <-p.context().Done():
-			timer.Stop()
-			return p.context().Err()
-		}
-		if p.extend != nil {
-			p.extend()
-		}
+	}
+}
+
+// await waits for ch, for p.wait at most, returning late when that runs
+// out, or until the caller's context ends. The connection's timer is held
+// meanwhile, and however the wait ends it gets its time back: x/crypto may
+// try another login method after a wait that failed.
+func (p *passwordLogin) await(ch <-chan struct{}, late error) error {
+	if p.pause != nil {
+		p.pause()
+	}
+	if p.extend != nil {
+		defer p.extend()
+	}
+	timer := time.NewTimer(p.wait)
+	defer timer.Stop()
+	select {
+	case <-ch:
+		return nil
+	case <-timer.C:
+		return late
+	case <-p.context().Done():
+		return p.context().Err()
 	}
 }
 
@@ -401,15 +403,17 @@ func (p *passwordLogin) done(err error) error {
 	capped, quiet := false, false
 	switch {
 	case result == accepted:
-		h.accepted, h.soft, h.quietSince = true, 0, time.Time{}
+		h.accepted, h.soft, h.quietSince, h.quietLast = true, 0, time.Time{}, time.Time{}
 		accountSoft[p.account] = 0
 	case result == unanswered && wasAccepted:
 		// Not counted: the host took this password, and a reboot's
 		// /run/nologin window can run long; only for quietLimit, though.
-		if h.quietSince.IsZero() {
-			h.quietSince = now()
+		t := now()
+		if h.quietSince.IsZero() || t.Sub(h.quietLast) > quietGap {
+			h.quietSince = t // a new run of them
 		}
-		if now().Sub(h.quietSince) >= quietLimit {
+		h.quietLast = t
+		if t.Sub(h.quietSince) >= quietLimit {
 			h.refused, capped, quiet = true, true, true
 		}
 	case result == hostRefused && !accountTook:
@@ -464,7 +468,9 @@ func (p *passwordLogin) done(err error) error {
 	case result == accepted:
 		return passwordError{fmt.Errorf("%s took the password but asked for more, which Conn3x can't give (%v)", p.addr, err)}
 	case quiet:
-		return passwordError{fmt.Errorf("%w for %s: %s has ended every login with no answer for %s since its first, though it accepted the password earlier in this run (%v), so Conn3x takes that as a refusal and won't send it again in this run; if the password changed, update it", ErrPasswordRefused, p.user, p.addr, quietLimit, err)}
+		return passwordError{fmt.Errorf("%w for %s: %s has ended every login with no answer for %s, with no gap of more than %s, though it accepted the password earlier in this run (%v), so Conn3x takes that as a refusal and won't send it again in this run; if the password changed, update it", ErrPasswordRefused, p.user, p.addr, quietLimit, quietGap, err)}
+	case capped && result == hostRefused:
+		return passwordError{fmt.Errorf("%w for %s: %s asked for a code after the password was sent%s (%v), so Conn3x can't tell whether the password was right. Until a host accepts a password, that counts as a hang-up does, and %d of them in a row, across every host, are taken as a refusal; it won't be sent again in this run, to any host. Log in with a key to hosts that ask for a code. "+waysOut, ErrPasswordRefused, p.user, p.addr, then, err, softCap, p.user)}
 	case capped:
 		return passwordError{fmt.Errorf("%w for %s: %s ended the login %d times in a row after the password was sent, without accepting it (%v), so Conn3x takes that as a refusal and won't send it again in this run, to any host: until a host accepts a password, these count across every host. "+waysOut, ErrPasswordRefused, p.user, p.addr, softCap, err, p.user)}
 	case tookBefore:

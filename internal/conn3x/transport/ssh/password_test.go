@@ -777,7 +777,8 @@ func TestPasswordPAMCode(t *testing.T) {
 		servers = append(servers, startFuncServer(t, nil, pam))
 	}
 	for i, s := range servers {
-		if _, err := Dial(context.Background(), userConfig(t, s.Server, "pam2fa", "pam-wrong", 5*time.Second)); !errors.Is(err, ErrPasswordRefused) {
+		_, err := Dial(context.Background(), userConfig(t, s.Server, "pam2fa", "pam-wrong", 5*time.Second))
+		if !errors.Is(err, ErrPasswordRefused) || i == softCap-1 && !strings.Contains(err.Error(), "asked for a code after the password was sent") {
 			t.Fatalf("host %d: %v", i, err)
 		}
 	}
@@ -1032,10 +1033,10 @@ func resetLogins(t *testing.T) {
 }
 
 // A host that accepted the password and then hangs up on every login for
-// quietLimit is taken to refuse it, so a password changed mid-run stops
-// going to it; up to then, its hang-ups don't count.
+// quietLimit, with no gap longer than quietGap, is taken to refuse it, so
+// a password changed mid-run stops going to it; hang-ups farther apart,
+// as a long reboot gives going down and coming up, start the count again.
 func TestPasswordQuietLimit(t *testing.T) {
-	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	clock := time.Now()
 	now = func() time.Time { return clock }
@@ -1048,35 +1049,68 @@ func TestPasswordQuietLimit(t *testing.T) {
 		return nil
 	}, nil)
 	cfg := userConfig(t, s.Server, "quiet", "quiet-pw", 5*time.Second)
-	dial(t, cfg).Close()
-	hang.Store(true)
-	for _, at := range []time.Duration{0, 5 * time.Minute, 14 * time.Minute} {
+	start := func() {
+		resetLogins(t)
+		hang.Store(false)
+		dial(t, cfg).Close()
+		hang.Store(true)
+	}
+	hangUpAt := func(at time.Duration) error {
 		clock = clock.Add(at)
-		if _, err := Dial(context.Background(), cfg); errors.Is(err, ErrPasswordRefused) {
-			t.Fatalf("a hang-up %s in: %v", at, err)
+		_, err := Dial(context.Background(), cfg)
+		return err
+	}
+
+	// Going down at 0, coming up at 16 min, up at 16 min 5 s.
+	start()
+	for _, step := range []time.Duration{0, 16 * time.Minute} {
+		if err := hangUpAt(step); errors.Is(err, ErrPasswordRefused) {
+			t.Fatalf("a hang-up %s on: %v", step, err)
 		}
-		clock = clock.Add(-at)
 	}
-	clock = clock.Add(quietLimit)
-	if _, err := Dial(context.Background(), cfg); !errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "no answer for 15m0s") {
-		t.Fatalf("after %s: %v", quietLimit, err)
-	}
-	sent := s.sent.Load()
-	if _, err := Dial(context.Background(), cfg); !errors.Is(err, ErrPasswordRefused) || s.sent.Load() != sent {
-		t.Fatalf("after the limit: %v; sent again", err)
-	}
-	// An accept starts the clock again.
-	resetLogins(t)
 	hang.Store(false)
-	dial(t, cfg).Close()
-	hang.Store(true)
-	_, _ = Dial(context.Background(), cfg)
-	hang.Store(false)
-	dial(t, cfg).Close()
-	hang.Store(true)
-	clock = clock.Add(quietLimit + time.Minute)
-	if _, err := Dial(context.Background(), cfg); errors.Is(err, ErrPasswordRefused) {
-		t.Fatalf("the clock didn't start again at the accept: %v", err)
+	clock = clock.Add(5 * time.Second)
+	if _, err := Dial(context.Background(), cfg); err != nil {
+		t.Fatalf("up again after a long reboot: %v", err)
+	}
+
+	// Steady hang-ups, as a reboot poll every 5 s and a confirm loop every
+	// 2 s make on a password changed mid-run, stop at quietLimit.
+	for _, every := range []time.Duration{5 * time.Second, 2 * time.Second} {
+		start()
+		var took time.Duration
+		var err error
+		for err = hangUpAt(0); !errors.Is(err, ErrPasswordRefused); err = hangUpAt(every) {
+			took += every
+			if took > quietLimit+time.Minute {
+				t.Fatalf("every %s: still sending after %s: %v", every, took, err)
+			}
+		}
+		if took < quietLimit || !strings.Contains(err.Error(), "no gap of more than 2m0s") {
+			t.Fatalf("every %s: refused after %s: %v", every, took, err)
+		}
+		sent := s.sent.Load()
+		if err := hangUpAt(every); !errors.Is(err, ErrPasswordRefused) || s.sent.Load() != sent {
+			t.Fatalf("every %s, after the limit: %v; sent again", every, err)
+		}
+	}
+
+	// An accept starts the count again: two runs of 9 min, an accept
+	// between them, are 18 min of hang-ups and no refusal.
+	start()
+	for half := range 2 {
+		for i := range 6 {
+			step := 110 * time.Second
+			if i == 0 {
+				step = 0
+			}
+			if err := hangUpAt(step); errors.Is(err, ErrPasswordRefused) {
+				t.Fatalf("run %d, hang-up %d: %v", half, i, err)
+			}
+		}
+		hang.Store(false)
+		dial(t, cfg).Close()
+		hang.Store(true)
 	}
 }
 
@@ -1163,5 +1197,34 @@ func TestPasswordWaiterBehindJumpHost(t *testing.T) {
 	c.Close()
 	if took := time.Since(start); took < 1500*time.Millisecond {
 		t.Logf("it logged in after %s, before its first deadline, so this run didn't test the wait", took)
+	}
+}
+
+// However a wait for another login's answer ends, by the answer, by
+// running out or by the caller giving up, the connection's timer runs
+// again: x/crypto may go on to another method, and a stalled host must
+// still be cut off.
+func TestPasswordWaitRearms(t *testing.T) {
+	answered := make(chan struct{})
+	close(answered)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, c := range map[string]struct {
+		ch  <-chan struct{}
+		ctx context.Context
+	}{
+		"answered":  {answered, context.Background()},
+		"timed out": {make(chan struct{}), context.Background()},
+		"cancelled": {make(chan struct{}), ctx},
+	} {
+		conn := &deadlineConn{}
+		d := &handshakeDeadline{conn: conn}
+		d.set(time.Now().Add(time.Hour))
+		p := &passwordLogin{ctx: c.ctx, wait: 20 * time.Millisecond, pause: d.pause, extend: func() { d.set(time.Now().Add(30 * time.Millisecond)) }}
+		_ = p.await(c.ch, errors.New("late"))
+		time.Sleep(100 * time.Millisecond)
+		if !conn.closed.Load() || !d.stop() {
+			t.Errorf("%s: the timer didn't run again after the wait", name)
+		}
 	}
 }

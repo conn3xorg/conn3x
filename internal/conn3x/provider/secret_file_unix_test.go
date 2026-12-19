@@ -55,7 +55,7 @@ func testSecretFile(t *testing.T, attr string, readPasswordFile func(string) ([]
 	refused := func(name, path, want string) {
 		t.Helper()
 		_, err := readPasswordFile(path)
-		if err == nil || !strings.HasPrefix(err.Error(), attr+" "+path) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "chmod 600 "+path) || strings.Contains(err.Error(), "Secret-Pw") {
+		if err == nil || !strings.HasPrefix(err.Error(), attr) || !strings.Contains(err.Error(), " "+path+" ") || attr == "password_file" && !strings.Contains(err.Error(), "(or -password-file)") || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "chmod 600 "+path) || strings.Contains(err.Error(), "Secret-Pw") {
 			t.Errorf("%s: %v, want it to say %q", name, err, want)
 		}
 	}
