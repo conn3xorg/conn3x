@@ -57,9 +57,6 @@ if ([IO.Path]::GetFullPath($dest) -cne $dest) { throw "dest $dest isn't written 
 
 # Test-EntryName returns an entry's path below dest, with backslashes, or
 # refuses it. Fail-closed: anything Windows could read as another place is out.
-# Each check compares characters, not a regex class: through PowerShell's
-# -match, which ignores case, a class of control characters missed U+0001
-# on .NET Framework 4.8.
 function Test-EntryName([string]$name) {
   $n = $name.Replace('/', '\')
   $why = $null
@@ -122,8 +119,11 @@ try {
   $zip = New-Object IO.Compression.ZipArchive($in, [IO.Compression.ZipArchiveMode]::Read)
   try {
     # .NET Framework reads every entry here, and refuses some names itself,
-    # such as one with * or a control character in it.
-    try { $entries = $zip.Entries } catch { throw "the zip can't be read, so nothing was unpacked: $($_.Exception.Message)" }
+    # such as one with a control character or < > | " in it. Through the
+    # property, PowerShell would swallow that and give $null: zero entries,
+    # unpacked successfully. Called as a method, the getter throws.
+    try { $entries = $zip.get_Entries() } catch { throw "the zip can't be read, so nothing was unpacked: $($_.Exception.Message)" }
+    if ($null -eq $entries) { throw "the zip can't be read, so nothing was unpacked" }
     if ($entries.Count -gt [int]$A.max_entries) { throw "the zip has $($entries.Count) entries, more than max_entries allows; nothing was unpacked" }
     # Everything is checked first: the names and sizes, before even dest is
     # made, and then what's already there.

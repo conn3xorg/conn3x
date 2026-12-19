@@ -327,6 +327,7 @@ func TestInvokeProgramBounded(t *testing.T) {
 		"if (!AssignProcessToJobObject(j.job, pi.Process)) {",
 		"TerminateJobObject(job, 1); WaitForSingleObject(process, 5000);",
 		"if ((Get-Left) -lt 1000) { throw",
+		"$script:job.get_ExitCode()",
 		"if (-not $script:job.Wait((Get-Left))) {",
 		"[int][Math]::Min([double][int]::MaxValue, [Math]::Max(0.0,",
 		"the Windows Installer service may still finish or roll back",
@@ -343,7 +344,7 @@ func TestInvokeProgramBounded(t *testing.T) {
 	if strings.Index(body, "ResumeThread(pi.Thread);") < strings.Index(body, "if (!AssignProcessToJobObject(j.job, pi.Process)) {") {
 		t.Error("the installer runs before it joins its job")
 	}
-	for _, bad := range []string{"WaitForExit(", "ReadToEnd", "ParentProcessId", "Stop-Process", "Diagnostics.Process", "KILL_ON_JOB_CLOSE", "0x2000"} {
+	for _, bad := range []string{"$script:job.ExitCode", "WaitForExit(", "ReadToEnd", "ParentProcessId", "Stop-Process", "Diagnostics.Process", "KILL_ON_JOB_CLOSE", "0x2000"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("apply_package.ps1 has %s", bad)
 		}

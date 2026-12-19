@@ -95,7 +95,9 @@ function Invoke-Program([string]$exe, [string]$line) {
     if ($exe -like '*\msiexec.exe') { throw "msiexec was still running at the step's timeout, less a margin. Conn3x stopped it, but the Windows Installer service may still finish or roll back the installation: check before running this again" }
     throw "$exe was still running at the step's timeout, less a margin. Conn3x stopped it and every process it started, which may leave a partial install"
   }
-  $script:job.ExitCode
+  # A method call, not the property: PowerShell would swallow the
+  # property getter's exception and give $null.
+  $script:job.get_ExitCode()
 }
 function Invoke-Msiexec([string]$line) { Invoke-Program (Join-Path $env:WINDIR 'System32\msiexec.exe') $line }
 

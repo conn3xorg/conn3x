@@ -150,10 +150,12 @@ func TestArchiveRefusesEscapes(t *testing.T) {
 		dest := fmt.Sprintf(`%s\out%d\dest`, dir, i)
 		makeZip(t, c, zip, "good.txt", "sub/good.txt", tc.name)
 		err := windows.ApplyArchive(context.Background(), c, windows.Archive{Src: zip, Dest: dest, Creates: dest + `\good.txt`}, 2*time.Minute)
-		// .NET Framework may refuse a name with a character Windows doesn't
-		// allow as it reads the zip, before the step's own check sees it;
-		// that fails closed too. Every other check must be the one to refuse.
-		readerRefused := tc.why == illegal && err != nil && strings.Contains(err.Error(), "the zip can't be read")
+		// .NET Framework refuses a name with a control character, or one of
+		// < > | ", as it reads the zip's entries, before the step's own check
+		// sees it; the step fails with "the zip can't be read, so nothing was
+		// unpacked". That fails closed too. Every other check must be the one
+		// to refuse.
+		readerRefused := (tc.why == illegal || tc.why == control) && err != nil && strings.Contains(err.Error(), "the zip can't be read, so nothing was unpacked")
 		if err == nil || !strings.Contains(err.Error(), "nothing was unpacked") || !strings.Contains(err.Error(), tc.why) && !readerRefused {
 			t.Errorf("%q: %v, want %q", tc.name, err, tc.why)
 		}

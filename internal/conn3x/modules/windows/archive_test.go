@@ -91,7 +91,8 @@ func TestArchiveScriptPinned(t *testing.T) {
 		`$full = [IO.Path]::GetFullPath([IO.Path]::Combine($dest, $n))`,
 		`if (-not $full.StartsWith($dest + '\', [StringComparison]::OrdinalIgnoreCase)) { $why = 'lands outside dest' }`,
 		// The caps, the declared ones before writing and the real ones while.
-		"try { $entries = $zip.Entries } catch { throw \"the zip can't be read, so nothing was unpacked: $($_.Exception.Message)\" }",
+		"try { $entries = $zip.get_Entries() } catch { throw \"the zip can't be read, so nothing was unpacked: $($_.Exception.Message)\" }",
+		`if ($null -eq $entries) { throw "the zip can't be read, so nothing was unpacked" }`,
 		`if ($entries.Count -gt [int]$A.max_entries)`,
 		`if ($total -gt $max) { throw`,
 		`$n = [Conn3xZip]::Copy($s, $out, [Math]::Min($x.entry.Length, $max - $written), [ref]$crc)`,
@@ -138,6 +139,14 @@ func TestArchiveScriptPinned(t *testing.T) {
 		t.Error("each file is flushed to disk")
 	}
 	// Every entry is checked before the first write.
+	// PowerShell swallows a property getter's exception into $null, which
+	// here would read as a zip with no entries.
+	if strings.Contains(body, "$zip.Entries") {
+		t.Error("apply_archive.ps1 reads $zip.Entries as a property")
+	}
+	if i, lock := strings.Index(body, "if ($null -eq $entries) { throw"), strings.Index(body, "Lock-Folders $dest -Create"); i < 0 || i > lock {
+		t.Error("the zip's entries aren't read before dest is made")
+	}
 	// Every name is checked before dest is made, and every entry before the first write.
 	check, lock, write := strings.Index(body, "[void]$names.Add((Test-EntryName $e.FullName))"), strings.Index(body, "Lock-Folders $dest -Create"), strings.Index(body, "$p = Get-Folder $x.up -Create")
 	if check < 0 || lock < 0 || write < 0 || check > lock || lock > write {
