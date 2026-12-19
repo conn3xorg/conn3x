@@ -466,7 +466,21 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	defer root.Close()
-	return convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, nil)
+	// The same two passes as a playbook's, the role the only root: the
+	// first builds the tie graph, the second withholds all it marks.
+	sp := &spend{}
+	first, err := convertRoleDir(dir, root, false, nil, "", opts.HostModules, sp, nil)
+	if err != nil || sp.full {
+		return first, err // past the budget, the role is too
+	}
+	g := &secretGraph{edges: maps.Clone(first.ties), seeds: maps.Clone(first.secretReads)}
+	if g.edges == nil {
+		g.edges = map[string][]string{}
+	}
+	if g.seeds == nil {
+		g.seeds = map[string]bool{}
+	}
+	return convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, g.closure())
 }
 
 // convertRoleDir is ConvertRole. depsCalled says the caller calls the role's
@@ -1079,9 +1093,12 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	c.res.Variables = slices.Concat(order, used, looped, slices.Sorted(maps.Keys(r.factUsed)))
 	c.res.withheld, c.res.sensitive = r.withheld, map[string]bool{}
 	c.res.secretReads = maps.Clone(r.hidden)
+	// A secret is one the role withholds: a name that reads as one with
+	// a path or a number for its value, as ssl_key_path: /x has, isn't.
+	secret := func(k string) bool { return r.secretVia[k] || r.secretNames[k] && r.secretDefault(k) }
 	for _, m := range []map[string]bool{r.secretNames, r.secretVia} {
-		for k, secret := range m {
-			if secret {
+		for k := range m {
+			if secret(k) {
 				c.res.secretReads[k] = true
 			}
 		}
@@ -1090,7 +1107,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	// var it's built from holds the secret too (#2220).
 	for _, src := range r.tieSrcs {
 		for _, kv := range pairs(src) {
-			if r.secretNames[kv[0].Value] || r.secretVia[kv[0].Value] {
+			if secret(kv[0].Value) {
 				scalarsIn(kv[1], func(s string) { jinjaNames(s, false, func(n string) { c.res.secretReads[n] = true }) })
 			}
 		}

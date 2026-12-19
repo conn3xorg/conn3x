@@ -706,3 +706,92 @@ func TestSecretPathsGraphShape(t *testing.T) {
 		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
 	}
 }
+
+// Seeds and edges from shape, the rescan's cases: Jinja and string
+// no_log values, action and local_action, include forms, rescue and
+// always, handlers, include_vars with name:, set_stats, a set name built
+// with Jinja, and literals any play or role holds (#2220 rescan 5).
+func TestSecretPathsGraphShape2(t *testing.T) {
+	line := secretLine("seed")
+	nl := func(v string) string { return "- name: r\n  no_log: true\n  command: \"register {{ " + v + " }}\"\n" }
+	c := map[string]string{"roles/c/defaults/main.yml": "seed: ZZS1\n", "roles/c/tasks/main.yml": line, "roles/a/tasks/main.yml": nl("x"), "roles/a2/tasks/main.yml": nl("tok")}
+	with := func(site string, extra ...string) playCase {
+		m := maps.Clone(c)
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return playCase{site: site, files: m}
+	}
+	H := "- hosts: all\n"
+	pt := "    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ tok }}\"}\n"
+	for name, tc := range map[string]playCase{
+		"T1 no_log Jinja":              with(H + "  vars: {hide: true}\n  roles: [c]\n  tasks:\n    - name: r\n      no_log: \"{{ hide }}\"\n      command: \"register {{ seed }}\"\n"),
+		"T1b no_log Jinja block":       with(H + "  vars: {hide: true}\n  roles: [c]\n  tasks:\n    - block:\n        - command: \"register {{ seed }}\"\n      no_log: \"{{ hide | bool }}\"\n"),
+		"T1c no_log yes string":        with(H + "  roles: [c]\n  tasks:\n    - command: \"register {{ seed }}\"\n      no_log: 'yes'\n"),
+		"T1d no_log on/1":              with(H + "  roles: [c]\n  tasks:\n    - command: \"register {{ seed }}\"\n      no_log: 1\n"),
+		"T1e play no_log Jinja":        with(H + "  no_log: \"{{ h }}\"\n  roles: [c]\n  tasks:\n    - command: \"register {{ seed }}\"\n"),
+		"T1f no_log false Jinja":       with(H + "  roles: [c]\n  tasks:\n    - command: \"register {{ seed }}\"\n      no_log: \"{{ not debug_mode | default(false) }}\"\n"),
+		"T1g no_log False str":         with(H + "  roles: [c]\n  tasks:\n    - block:\n        - command: \"register {{ seed }}\"\n          no_log: \"{{ false if dbg else true }}\"\n"),
+		"T3 local_action":              with(H + "  roles: [c]\n  tasks:\n    - local_action: command echo {{ seed }}\n      no_log: true\n"),
+		"T3b local_action map":         with(H + "  roles: [c]\n  tasks:\n    - local_action:\n        module: command\n        cmd: \"echo {{ seed }}\"\n      no_log: true\n"),
+		"T4 action string":             with(H + "  roles: [c]\n  tasks:\n    - action: command echo {{ seed }}\n      no_log: true\n"),
+		"T5 legacy include":            with(H+"  roles: [c]\n  tasks:\n    - include: t.yml\n", "t.yml", nl("seed")),
+		"T5b include kv":               with(H+"  roles: [c]\n  tasks:\n    - include_tasks: file=t.yml\n", "t.yml", nl("seed")),
+		"T5c include args":             with(H+"  roles: [c]\n  tasks:\n    - include_tasks:\n      args: {file: t.yml}\n", "t.yml", nl("seed")),
+		"T5d fqcn include":             with(H+"  roles: [c]\n  tasks:\n    - ansible.builtin.import_tasks: t.yml\n", "t.yml", nl("seed")),
+		"T5e legacy fqcn":              with(H+"  roles: [c]\n  tasks:\n    - ansible.legacy.include_tasks: t.yml\n", "t.yml", nl("seed")),
+		"T5f action include":           with(H+"  roles: [c]\n  tasks:\n    - action: include_tasks t.yml\n", "t.yml", nl("seed")),
+		"T6 rescue always":             with(H + "  roles: [c]\n  tasks:\n    - block:\n        - debug: {msg: x}\n      rescue:\n        - debug: {msg: y}\n      always:\n        - command: \"register {{ seed }}\"\n          no_log: true\n"),
+		"T7 handler listen":            with(H + "  roles: [c]\n  handlers:\n    - name: h\n      listen: go\n      no_log: true\n      command: \"register {{ seed }}\"\n"),
+		"T8 include_vars name":         with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- include_vars: {file: f.yml, name: box}\n- name: r\n  no_log: true\n  command: \"register {{ box | to_json }}\"\n", "roles/r/vars/f.yml", "k: \"{{ seed }}\"\n"),
+		"T8b play iv name":             with(H+"  roles: [c]\n  tasks:\n    - include_vars: {file: f.yml, name: box}\n    - name: r\n      no_log: true\n      command: \"register {{ box | to_json }}\"\n", "f.yml", "k: \"{{ seed }}\"\n"),
+		"T8c iv name Jinja":            with(H+"  roles: [c]\n  tasks:\n    - include_vars: {file: f.yml, name: \"{{ 'b' ~ 'ox' }}\"}\n    - name: r\n      no_log: true\n      command: \"register {{ box | to_json }}\"\n", "f.yml", "k: \"{{ seed }}\"\n"),
+		"T9 set_stats":                 with(H + "  roles: [c]\n  tasks:\n    - set_stats: {data: {x: \"{{ seed }}\"}}\n    - name: r\n      no_log: true\n      debug: {msg: \"{{ ansible_stats }}\"}\n"),
+		"T10 set_fact Jinja key":       with(H + "  roles: [c, a]\n  pre_tasks:\n    - set_fact: {\"{{ 'x' }}\": \"{{ seed }}\"}\n"),
+		"T10b set_fact dict":           with(H + "  roles: [c, a]\n  pre_tasks:\n    - set_fact: \"{{ {'x': seed} }}\"\n"),
+		"T11 slurp":                    with(H + "  roles: [c]\n  tasks:\n    - copy: {content: \"{{ seed }}\", dest: /tmp/s}\n    - slurp: {src: /tmp/s}\n      register: sl\n    - name: r\n      no_log: true\n      command: \"register {{ sl.content | b64decode }}\"\n"),
+		"T12 role apply no_log":        with(H+"  roles: [c]\n  tasks:\n    - include_tasks:\n        file: t.yml\n        apply: {no_log: true}\n", "t.yml", "- command: \"register {{ seed }}\"\n"),
+		"T13 role block no_log":        with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- block:\n    - include_tasks: t.yml\n  no_log: true\n", "roles/r/tasks/t.yml", "- command: \"register {{ seed }}\"\n"),
+		"T14 meta + template":          with(H+"  roles: [c, r]\n", "roles/r/tasks/main.yml", "- name: t\n  no_log: true\n  template: {src: t.j2, dest: /etc/t}\n", "roles/r/templates/t.j2", "{{ seed }}\n"),
+		"T14b play template":           with(H+"  roles: [c]\n  tasks:\n    - name: t\n      no_log: true\n      template: {src: t.j2, dest: /etc/t}\n", "templates/t.j2", "{{ seed }}\n"),
+		"T15 name templated":           with(H + "  roles: [c]\n  tasks:\n    - name: \"use {{ seed }}\"\n      no_log: true\n      command: x\n"),
+		"T33 set_fact literal include": {site: H + "  tasks:\n    - set_fact: {tok: ZZS1}\n    - include_tasks: t.yml\n" + pt, files: map[string]string{"t.yml": nl("tok")}},
+		"T34 role set_fact literal":    {site: H + "  roles: [b, a2]\n", files: map[string]string{"roles/b/tasks/main.yml": "- set_fact: {tok: ZZS1}\n" + secretLine("tok"), "roles/a2/tasks/main.yml": nl("tok")}},
+		"T35 role vars literal":        {site: H + "  roles: [b, a2]\n", files: map[string]string{"roles/b/vars/main.yml": "tok: ZZS1\n", "roles/b/tasks/main.yml": secretLine("tok"), "roles/a2/tasks/main.yml": nl("tok")}},
+		"T35b role vars other file":    {site: H + "  roles: [b, a2]\n", files: map[string]string{"roles/b/vars/o.yml": "tok: ZZS1\n", "roles/b/tasks/main.yml": "- include_vars: o.yml\n" + secretLine("tok"), "roles/a2/tasks/main.yml": nl("tok")}},
+		"T35c role defaults alt":       {site: H + "  roles: [a2]\n  tasks:\n    - include_role: {name: b, defaults_from: alt}\n", files: map[string]string{"roles/b/defaults/alt.yml": "tok: ZZS1\n", "roles/b/tasks/main.yml": secretLine("tok"), "roles/a2/tasks/main.yml": nl("tok")}},
+		"T36 inventory literal":        {site: H + "  roles: [a2]\n  tasks:\n" + pt, files: map[string]string{"roles/a2/tasks/main.yml": nl("tok")}, inv: "all:\n  hosts:\n    h1: {tok: ZZS1}\n"},
+		"T37 group_vars literal":       {site: H + "  roles: [a2]\n  tasks:\n" + pt, files: map[string]string{"roles/a2/tasks/main.yml": nl("tok"), "group_vars/all.yml": "tok: ZZS1\n"}},
+		"T38 task vars literal":        {site: H + "  tasks:\n    - include_tasks: t.yml\n      vars: {tok: ZZS1}\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ tok }}\"}\n      vars: {tok: ZZS1}\n", files: map[string]string{"t.yml": nl("tok")}},
+		"T39 role param literal":       {site: H + "  roles:\n    - {role: a2, tok: ZZS1}\n"},
+		"T39b include_role literal":    {site: H + "  tasks:\n    - include_role: {name: a2}\n      vars: {tok: ZZS1}\n"},
+		"T40 register literal echo":    {site: H + "  vars: {v: ZZS1}\n  tasks:\n    - command: \"echo {{ v }}\"\n      register: o\n    - include_tasks: t.yml\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ v }}\"}\n", files: map[string]string{"t.yml": nl("o.stdout")}},
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+}
+
+// -role runs the same graph, the role its only root (#2220 rescan 5).
+func TestSecretPathsRoleGraph(t *testing.T) {
+	nl := func(v string) string { return "- name: r\n  no_log: true\n  command: \"register {{ " + v + " }}\"\n" }
+	iv := func(task string, extra ...string) map[string]string {
+		m := map[string]string{"role/defaults/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": task + secretLine("seed")}
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return m
+	}
+	for name, files := range map[string]map[string]string{
+		"V1 -role loop item":       iv("- include_tasks: t.yml\n  loop: [\"{{ seed }}\"]\n", "role/tasks/t.yml", nl("item")),
+		"V2 -role register":        iv("- command: \"echo {{ seed }}\"\n  register: out\n" + nl("out.stdout")),
+		"V3 -role module_defaults": iv("- block:\n    - name: r\n      no_log: true\n      uri: {url: \"http://x\"}\n  module_defaults:\n    uri: {url_password: \"{{ seed }}\"}\n"),
+		"V4 -role add_host":        iv("- add_host: {name: h9, x: \"{{ seed }}\"}\n" + nl("hostvars['h9'].x")),
+		"V5 -role iv name":         iv("- include_vars: {file: f.yml, name: box}\n"+nl("box | to_json"), "role/vars/f.yml", "k: \"{{ seed }}\"\n"),
+		"V6 -role no_log Jinja":    iv("- name: r\n  no_log: \"{{ hide }}\"\n  command: \"register {{ seed }}\"\n"),
+		"V7 -role defaults alt":    iv(nl("x"), "role/defaults/alt.yml", "x: \"{{ seed }}\"\n"),
+		"V8 -role loop_var":        iv("- include_tasks: t.yml\n  with_items: [\"{{ seed }}\"]\n  loop_control: {loop_var: y}\n", "role/tasks/t.yml", nl("y")),
+		"V9 -role block env":       iv("- block:\n    - name: r\n      no_log: true\n      command: deploy\n  environment: {T: \"{{ seed }}\"}\n"),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+}

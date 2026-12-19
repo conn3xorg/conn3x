@@ -44,6 +44,7 @@ type varsSink struct {
 	role   bool // a role's, where {{ role_path }}/ is its root and vars/main is in the graph
 	walked bool
 	seen   map[string]bool
+	added  []*yaml.Node    // every file read
 	bad    map[string]bool // read, but not as a vars file
 	files  map[string]bool // every file the walk found
 }
@@ -71,6 +72,16 @@ func (r *role) varsSink() *varsSink {
 // rule above reads it. from is the directory of the file it's in.
 func (c *converter) includeVars(t, args map[string]*yaml.Node, s *varsSink, from string) {
 	c.walkTree(s)
+	// What it loads under name: is name's, from every file the walk read.
+	defer func() {
+		if n := args["name"]; n != nil {
+			if n.Kind != yaml.ScalarNode || jinjaIn(n.Value) {
+				s.unread()
+				return
+			}
+			s.add(&yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{n, {Kind: yaml.SequenceNode, Content: slices.Clone(s.added)}}})
+		}
+	}()
 	if args["extensions"] != nil {
 		s.unread()
 		return
@@ -251,6 +262,7 @@ func (c *converter) tieVars(rel string, strict bool, s *varsSink) {
 		}
 	case len(doc.Content) > 0:
 		s.add(doc.Content[0])
+		s.added = append(s.added, doc.Content[0])
 	}
 }
 
@@ -301,10 +313,10 @@ func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 			return nil
 		case p == top:
 			return nil
-		case s.mainFile(relTo(c.path("."), p)):
-			return nil
 		case e.Type()&fs.ModeSymlink != 0:
-			s.unread()
+			s.unread() // a link, a linked vars/main or defaults/main too
+			return nil
+		case e.Type().IsRegular() && s.mainFile(relTo(c.path("."), p)):
 			return nil
 		case e.IsDir():
 			return nil

@@ -246,3 +246,38 @@ func TestVarsTreeLinks(t *testing.T) {
 		t.Run(name, func(t *testing.T) { treeLeaks(t, tc.files, tc.links) })
 	}
 }
+
+// A linked vars/main or defaults/main, a directory or a file, withholds
+// every name, in a play and under -role (#2220 rescan 5).
+func TestMainVarsLinks(t *testing.T) {
+	nl := "- name: r\n  no_log: true\n  command: \"register {{ x }}\"\n"
+	t.Run("vars/main dir", func(t *testing.T) {
+		treeLeaks(t, map[string]string{"role/defaults/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": nl + secretLine("seed"),
+			"role/files/d/b.yml": "x: \"{{ seed }}\"\n"}, map[string]string{"role/vars/main": "../files/d"})
+	})
+	t.Run("defaults/main dir", func(t *testing.T) {
+		treeLeaks(t, map[string]string{"role/vars/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": nl + secretLine("seed"),
+			"role/files/d/b.yml": "x: \"{{ seed }}\"\n"}, map[string]string{"role/defaults/main": "../files/d"})
+	})
+	t.Run("defaults/main.yml file", func(t *testing.T) {
+		treeLeaks(t, map[string]string{"role/tasks/main.yml": secretLine("seed"), "role/files/m.yml": "seed: ZZS1\ndb_password: \"{{ seed }}\"\n"},
+			map[string]string{"role/defaults/main.yml": "../files/m.yml"})
+	})
+	t.Run("play vars/main dir", func(t *testing.T) {
+		dir := writeRole(t, map[string]string{"site.yml": "- hosts: all\n  roles: [c, a]\n", "roles/c/defaults/main.yml": "seed: ZZS1\n",
+			"roles/c/tasks/main.yml": secretLine("seed"), "roles/a/tasks/main.yml": nl, "roles/a/files/d/b.yml": "x: \"{{ seed }}\"\n"})
+		if err := os.Symlink("../files/d", filepath.Join(dir, "roles/a/vars/main")); err != nil {
+			if err := os.MkdirAll(filepath.Join(dir, "roles/a/vars"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("../files/d", filepath.Join(dir, "roles/a/vars/main")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, "ZZS")
+	})
+}

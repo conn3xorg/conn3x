@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"path"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -54,6 +55,15 @@ func readsOf(m map[string]*yaml.Node, skip func(string) bool) []string {
 	return out
 }
 
+// jinjaDict finds free-form arguments that are a Jinja dict, as
+// set_fact: "{{ {'x': y} }}" is, whose names the walker can't see.
+var jinjaDict = regexp.MustCompile(`^\s*\{\{-?\s*(\{|dict\s*\()`)
+
+// setsVars are modules whose mapping-valued arguments' keys are names
+// they set.
+var setsVars = map[string]bool{"set_fact": true, "set_stats": true, "add_host": true, "group_by": true,
+	"include_role": true, "import_role": true, "include_vars": true, "include_tasks": true, "import_tasks": true, "include": true}
+
 var taskLists = map[string]bool{"block": true, "rescue": true, "always": true}
 
 // tasks walks a list of tasks in file, under ctx, the names its blocks
@@ -81,8 +91,11 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		}
 		for k, v := range args {
 			sets = append(sets, k)
-			for _, kv := range pairs(deref(v)) {
-				sets = append(sets, kv[0].Value)
+			// A module that sets vars from a mapping, as set_stats's data is.
+			if setsVars[mod[strings.LastIndex(mod, ".")+1:]] {
+				for _, kv := range pairs(deref(v)) {
+					sets = append(sets, kv[0].Value)
+				}
 			}
 		}
 		if r := scalar(t["register"]); r != "" {
@@ -94,7 +107,13 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 			}
 		}
 		for _, s := range sets {
+			if jinjaIn(s) {
+				w.g.seeds["*"] = true // a name built at run time could be any
+			}
 			w.g.edges[s] = append(w.g.edges[s], reads...)
+		}
+		if jinjaDict.MatchString(scalar(args["_raw"])) {
+			w.g.seeds["*"] = true // free-form arguments a Jinja dict builds
 		}
 		if hide {
 			hides = true
@@ -170,15 +189,18 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 }
 
 // roleTaskFiles resolves an include in a role's file among the role's
-// own task files, as noLogReads does.
+// own task files, as noLogReads does; one named with Jinja could be any.
 func roleTaskFiles(files []taskFile) func(name, file string) ([]taskFile, bool) {
 	byPath := map[string]*yaml.Node{}
 	for _, f := range files {
 		byPath[f.path] = f.node
 	}
 	return func(name, file string) ([]taskFile, bool) {
-		if name == "" || jinjaIn(name) {
+		switch {
+		case name == "":
 			return nil, false
+		case jinjaIn(name):
+			return files, true // it could be any of them, each walked too
 		}
 		var out []taskFile
 		for _, d := range []string{path.Dir(file), "tasks"} {

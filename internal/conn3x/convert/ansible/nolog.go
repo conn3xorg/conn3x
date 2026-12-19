@@ -522,6 +522,7 @@ var (
 	varsMethod = regexp.MustCompile(`^\s*(?:\.\s*|\[\s*['"])(?:get|items|keys|values|pop|popitem|setdefault|update|copy|fromkeys|clear|_)`)
 	litTerms   = regexp.MustCompile(`^\s*(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))*\s*(?:\)|,\s*default\s*=)`)
 	varsWord   = regexp.MustCompile(`\b(host)?vars\b`)
+	statsWord  = regexp.MustCompile(`\bansible_stats\b`)
 	hostKey    = regexp.MustCompile(`^\s*\[[^\[\]]*\]`)
 	litKey     = regexp.MustCompile(`^\s*(?:\[\s*(?:'[^']*'|"[^"]*")\s*\]|\.[A-Za-z_]\w*\s*(?:[^\w\s(]|$))`)
 )
@@ -537,8 +538,8 @@ var (
 // vars %}, adjacent literals and a name built by ~, join or replace all
 // count.
 func builtName(p string) bool {
-	if tmplLookup.MatchString(p) {
-		return true
+	if tmplLookup.MatchString(p) || statsWord.MatchString(p) {
+		return true // a template, or set_stats's data, which any task sets
 	}
 	for _, m := range anyLookup.FindAllStringIndex(p, -1) {
 		if !litPlugin.MatchString(p[m[1]:]) {
