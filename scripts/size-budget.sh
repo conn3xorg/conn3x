@@ -38,7 +38,10 @@ set -euo pipefail
 # 3,843 KB: room for zfs_dataset's converter (#1963), about 10 KB, and
 # 5 KB to spare. The converters were 3,828 KB on main at 0b42ef79 and
 # 3,838 KB with it.
-converter_budget=3843000
+# 3,851 KB: room for win_package's EXE installs (#1971), about 7 KB, and
+# 5 KB to spare. The converters were 3,839 KB on main at e5d64331 and
+# 3,846 KB with them.
+converter_budget=3851000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -96,7 +99,12 @@ converter_budget=3843000
 # partition-start checks, and dd's byte count, about 7 KB, and 5 KB to
 # spare. The rest was 3,042 KB on main at 3805c2f5 and 3,049 KB with
 # them; the converters were 3,839 KB there and 3,837 KB with them.
-rest_budget=3054000
+# 3,081 KB: room for windows_package's EXE installers (#1971): the quoting
+# of their arguments, the reading of an Uninstall key's command, the
+# plan's check that it can run and the job that bounds an installer, and
+# 5 KB to spare. The rest was 3,049 KB on main at 411048e0 and 3,076 KB
+# with them.
+rest_budget=3081000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
