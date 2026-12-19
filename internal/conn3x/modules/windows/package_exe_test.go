@@ -119,6 +119,11 @@ func TestUninstallCommand(t *testing.T) {
 		"msiexec i":            {uninstall: `MsiExec.exe /I{23170F69-40C1-2702-2409-000001000000}`, extra: []string{"/S"}, want: want{"", "", "{23170F69-40C1-2702-2409-000001000000}"}},
 		"msiexec path":         {quiet: `"C:\Windows\SysWOW64\msiexec.exe" /x {23170F69-40C1-2702-2409-000001000000}`, want: want{"", "", "{23170F69-40C1-2702-2409-000001000000}"}},
 		"msiexec bare":         {quiet: `msiexec /x{23170F69-40C1-2702-2409-000001000000}`, want: want{"", "", "{23170F69-40C1-2702-2409-000001000000}"}},
+		"growing rune":         {quiet: `C:\ȺȺ\a.exe /S`, want: want{`C:\ȺȺ\a.exe`, `/S`, ""}},
+		"growing rune quoted":  {quiet: `"C:\ȺȺȺ\u.EXE" /S`, want: want{`C:\ȺȺȺ\u.EXE`, `/S`, ""}},
+		"shrinking rune":       {quiet: `C:\ẞ\İı\a.Exe /S x.exe`, want: want{`C:\ẞ\İı\a.Exe`, `/S x.exe`, ""}},
+		"kelvin in a folder":   {quiet: `C:\K\a.exe /S`, want: want{"C:\\K\\a.exe", `/S`, ""}},
+		"long s isn't s":       {quiet: "\"C:\\x\\mſiexec.exe\" /x{23170F69-40C1-2702-2409-000001000000}", want: want{"C:\\x\\mſiexec.exe", "/x{23170F69-40C1-2702-2409-000001000000}", ""}},
 		"cmd chars stay args":  {quiet: `"C:\p\u.exe" /S & calc | x %PATH% $(y)`, want: want{`C:\p\u.exe`, `/S & calc | x %PATH% $(y)`, ""}},
 	} {
 		p, l, m, err := uninstallCommand(c.quiet, c.uninstall, c.extra)
@@ -126,26 +131,45 @@ func TestUninstallCommand(t *testing.T) {
 			t.Errorf("%s: %q, %v", name, got, err)
 		}
 	}
+	// A long command is quoted in an error, but not all of it.
+	if _, _, _, err := uninstallCommand(`"C:\p\u.bat" `+strings.Repeat("x", 5000), "", nil); err == nil || len(err.Error()) > 400 {
+		t.Errorf("long command: %d characters", len(err.Error()))
+	}
+	if _, _, _, err := uninstallCommand(`C:\p\`+strings.Repeat("ȺȺ", 3000), "", nil); err == nil || len(err.Error()) > 1000 {
+		t.Errorf("long command without .exe: %v", err)
+	}
 	for name, c := range map[string]struct {
 		quiet, uninstall string
 		extra            []string
 		why              string
 	}{
-		"neither":          {uninstall: `"C:\p\u.exe"`, why: "no QuietUninstallString"},
-		"empty":            {extra: []string{"/S"}, why: "no UninstallString"},
-		"relative":         {quiet: `uninst.exe /S`, why: "absolute path"},
-		"quoted relative":  {quiet: `"..\u.exe" /S`, why: "absolute path"},
-		"unc":              {quiet: `"\\srv\share\u.exe" /S`, why: "absolute path"},
-		"device":           {quiet: `"\\?\C:\u.exe" /S`, why: "absolute path"},
-		"env var":          {quiet: `"%ProgramFiles%\u.exe" /S`, why: "absolute path"},
-		"cmd":              {quiet: `cmd /c del C:\x`, why: "where the program ends"},
-		"no exe":           {quiet: `C:\Program Files\App\uninst /S`, why: "where the program ends"},
-		"open quote":       {quiet: `"C:\p\u.exe /S`, why: "out of place"},
-		"glued quote":      {quiet: `"C:\p\u.exe"/S`, why: "out of place"},
-		"newline":          {quiet: "\"C:\\p\\u.exe\" /S\r\ncalc", why: "control character"},
-		"msiexec no code":  {quiet: `MsiExec.exe /X`, why: "no /X or /I"},
-		"msiexec other":    {quiet: `msiexec.exe /fa {23170F69-40C1-2702-2409-000001000000}`, why: "no /X or /I"},
-		"bad char in path": {quiet: `C:\p|q\u.exe /S`, why: "doesn't allow"},
+		"neither":              {uninstall: `"C:\p\u.exe"`, why: "no QuietUninstallString"},
+		"empty":                {extra: []string{"/S"}, why: "no UninstallString"},
+		"relative":             {quiet: `uninst.exe /S`, why: "absolute path"},
+		"quoted relative":      {quiet: `"..\u.exe" /S`, why: "absolute path"},
+		"unc":                  {quiet: `"\\srv\share\u.exe" /S`, why: "absolute path"},
+		"device":               {quiet: `"\\?\C:\u.exe" /S`, why: "absolute path"},
+		"env var":              {quiet: `"%ProgramFiles%\u.exe" /S`, why: "absolute path"},
+		"cmd":                  {quiet: `cmd /c del C:\x`, why: "where the program ends"},
+		"no exe":               {quiet: `C:\Program Files\App\uninst /S`, why: "where the program ends"},
+		"open quote":           {quiet: `"C:\p\u.exe /S`, why: "out of place"},
+		"glued quote":          {quiet: `"C:\p\u.exe"/S`, why: "out of place"},
+		"newline":              {quiet: "\"C:\\p\\u.exe\" /S\r\ncalc", why: "control character"},
+		"msiexec no code":      {quiet: `MsiExec.exe /X`, why: "no /X or /I"},
+		"msiexec other":        {quiet: `msiexec.exe /fa {23170F69-40C1-2702-2409-000001000000}`, why: "no /X or /I"},
+		"kelvin isn't k":       {quiet: "msieKec /x{23170F69-40C1-2702-2409-000001000000}", why: "where the program ends"},
+		"kelvin exe":           {quiet: "\"C:\\p\\u.exK\" /S", why: "must be an .exe"},
+		"growing rune, no exe": {quiet: `C:\ȺȺ\ȺȺȺȺ.ex /S`, why: "where the program ends"},
+		"msiexec space":        {quiet: `"C:\Windows\System32\msiexec.exe " /x {23170F69-40C1-2702-2409-000001000000}`, why: "space or a dot"},
+		"msiexec dot":          {quiet: `"C:\Windows\System32\msiexec.exe." /x {23170F69-40C1-2702-2409-000001000000}`, why: "space or a dot"},
+		"program dot":          {quiet: `"C:\p\u.exe." /S`, why: "space or a dot"},
+		"cmd file":             {quiet: `"C:\p\uninstall.cmd" /S & calc`, why: "must be an .exe"},
+		"bat file":             {quiet: `"C:\p\u.bat"`, why: "must be an .exe"},
+		"com file":             {quiet: `"C:\p\u.com" /S`, why: "must be an .exe"},
+		"ps1 file":             {quiet: `"C:\p\u.ps1"`, why: "must be an .exe"},
+		"no extension":         {quiet: `"C:\p\uninst" /S`, why: "must be an .exe"},
+		"stream":               {quiet: `"C:\p\u.bat:x.exe" /S`, why: "must be an .exe"},
+		"bad char in path":     {quiet: `C:\p|q\u.exe /S`, why: "absolute path"},
 	} {
 		if _, _, _, err := uninstallCommand(c.quiet, c.uninstall, c.extra); err == nil || !strings.Contains(err.Error(), c.why) {
 			t.Errorf("%s: %v, want %q", name, err, c.why)
@@ -245,5 +269,25 @@ func TestApplyPackageEXE(t *testing.T) {
 	}
 	if a := f.sent[0]["args"].(map[string]any); a["msi"] != "{23170F69-40C1-2702-2409-000001000000}" || a["exe"] != false || a["program"] != nil {
 		t.Errorf("sent %v", a)
+	}
+}
+
+// What only a Windows host can run, pinned as text here: the read leaves
+// %VAR% in a command for Go to refuse, and an EXE stages in a folder made
+// new (FILE_CREATE, a folder) with only the admins' rules, removed after.
+func TestPackageScriptsPinned(t *testing.T) {
+	read := script("read_package.ps1").Body
+	if n := strings.Count(read, ".GetValue("); n != 2 || strings.Count(read, "'DoNotExpandEnvironmentNames')") != n {
+		t.Errorf("read_package.ps1 reads a value with its %%VAR%% expanded:\n%s", read)
+	}
+	apply := script("apply_package.ps1").Body
+	for _, want := range []string{
+		"$sub = [Conn3xFs]::OpenIn($pkgs, $name, 0x30081, 3, 2, 1, $own.GetSecurityDescriptorBinaryForm())",
+		"$script:folder = $sub",
+		"[Conn3xFs]::Remove($sub)",
+	} {
+		if !strings.Contains(apply, want) {
+			t.Errorf("apply_package.ps1 lacks %s", want)
+		}
 	}
 }

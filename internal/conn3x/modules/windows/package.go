@@ -212,6 +212,8 @@ func commandLine(attr string, args []string) (string, error) {
 // removal: QuietUninstallString as it is, or else UninstallString with extra
 // after it. It returns the program and the rest of its line, which run with
 // no shell; or, for msiexec, only the product code, for Conn3x's own msiexec.
+// Every match is ASCII on s itself: a lowered copy can differ in length, and
+// its offsets would cut s in the wrong place.
 func uninstallCommand(quiet, uninstall string, extra []string) (program, line, msi string, err error) {
 	s := quiet
 	if s == "" {
@@ -224,51 +226,84 @@ func uninstallCommand(quiet, uninstall string, extra []string) (program, line, m
 		return "", "", "", errors.New("its uninstall command has a control character in it")
 	}
 	s = strings.TrimSpace(s)
-	lower := strings.ToLower(s)
 	switch {
 	case s == "":
 		return "", "", "", errors.New("its Uninstall key has no UninstallString")
 	case s[0] == '"':
 		end := strings.IndexByte(s[1:], '"')
 		if end < 0 || (end+2 < len(s) && s[end+2] != ' ' && s[end+2] != '\t') {
-			return "", "", "", fmt.Errorf("its uninstall command %q has a quote out of place", s)
+			return "", "", "", fmt.Errorf("its uninstall command %q has a quote out of place", short(s))
 		}
 		program, line = s[1:end+1], s[end+2:]
-	case strings.HasPrefix(lower, "msiexec ") || strings.HasPrefix(lower, "msiexec/"):
+	case len(s) > 7 && asciiFold(s[:7], "msiexec") && (s[7] == ' ' || s[7] == '/'):
 		program, line = "msiexec", s[7:]
 	default:
 		// Unquoted, the program ends at the first .exe before a space or the
 		// end, never at an earlier space: that's how C:\Program.exe runs in
 		// place of C:\Program Files\...
-		i := 0
-		for {
-			j := strings.Index(lower[i:], ".exe")
-			if j < 0 {
-				return "", "", "", fmt.Errorf("can't tell where the program ends in its uninstall command %q", s)
-			}
-			i += j + 4
-			if i == len(s) || s[i] == ' ' || s[i] == '\t' {
+		i := 4
+		for ; i <= len(s); i++ {
+			if asciiFold(s[i-4:i], ".exe") && (i == len(s) || s[i] == ' ' || s[i] == '\t') {
 				break
 			}
+		}
+		if i > len(s) {
+			return "", "", "", fmt.Errorf("can't tell where the program ends in its uninstall command %q", short(s))
 		}
 		program, line = s[:i], s[i:]
 	}
 	line = strings.TrimSpace(line)
-	if base := strings.ToLower(program[strings.LastIndexAny(program, `\/`)+1:]); base == "msiexec" || base == "msiexec.exe" {
+	// Windows drops a trailing space or dot, so msiexec.exe. is msiexec.exe.
+	if strings.HasSuffix(program, " ") || strings.HasSuffix(program, ".") {
+		return "", "", "", fmt.Errorf("its uninstall program %q ends in a space or a dot", short(program))
+	}
+	if base := program[strings.LastIndexAny(program, `\/`)+1:]; asciiFold(base, "msiexec") || asciiFold(base, "msiexec.exe") {
 		m := msiUninstall.FindStringSubmatch(line)
 		if m == nil {
-			return "", "", "", fmt.Errorf("its uninstall command %q runs msiexec with no /X or /I and product code", s)
+			return "", "", "", fmt.Errorf("its uninstall command %q runs msiexec with no /X or /I and product code", short(s))
 		}
 		return "", "", strings.ToUpper(m[1]), nil
 	}
-	if err := ValidatePath("its uninstall program", program); err != nil {
-		return "", "", "", err
+	if ValidatePath("", program) != nil {
+		return "", "", "", fmt.Errorf("its uninstall program %q must be an absolute path on a local drive, with none of < > \" | ? *", short(program))
+	}
+	// Only an .exe starts with no shell: CreateProcess runs a .bat or .cmd
+	// through cmd.exe, where & | and % mean something. A : past the drive
+	// would name a stream.
+	if len(program) < 4 || !asciiFold(program[len(program)-4:], ".exe") || strings.Contains(program[2:], ":") {
+		return "", "", "", fmt.Errorf("its uninstall program %q must be an .exe", short(program))
 	}
 	if quiet == "" {
 		more, _ := commandLine("uninstall_arguments", extra)
 		line = strings.TrimSpace(line + " " + more)
 	}
 	return program, line, "", nil
+}
+
+// asciiFold reports whether s is lower, an ASCII string, ignoring ASCII
+// case only: no other letter, such as the Kelvin sign, matches k.
+func asciiFold(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// short keeps a value from the host short enough to quote in an error.
+func short(s string) string {
+	if r := []rune(s); len(r) > 300 {
+		return string(r[:300]) + "..."
+	}
+	return s
 }
 
 // validDownloadURL checks a URL a download starts from: https, or http

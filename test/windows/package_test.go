@@ -462,6 +462,10 @@ func TestPackageEXEFlow(t *testing.T) {
 	if ok, _ := windows.PackageInstalled(ctx, c, sevenZipEXEKey); !ok || !exists(dir+`\7z.exe`) {
 		t.Fatalf("after the install: listed %v, 7z.exe there %v", ok, exists(dir+`\7z.exe`))
 	}
+	// The installer's own folder in packages went with it.
+	if got := strings.TrimSpace(run(t, c, `@(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'Conn3x\packages') -Force).Count`, nil).Text); got != "0" {
+		t.Errorf("%s entries left in the staging folder after the install", got)
+	}
 
 	// Removed with the key's QuietUninstallString, then in sync.
 	f.write(fmt.Sprintf(`step "seven_zip" {

@@ -36,8 +36,20 @@ if (-not $A.present) {
     Assert-Folder $d $script:folder
     Set-Rules $script:folder $true $admins $true $false $null
   }
+  $pkgs = $script:folder
+  $here = $stage
+  $sub = $null
+  if ($A.exe) {
+    # An EXE runs from a folder of its own, made new (FILE_CREATE) with only
+    # these rules, so no handle anyone held on packages can add a DLL beside
+    # it. Held with DELETE, to remove it after, and shared for no deleting.
+    $name = [guid]::NewGuid().ToString('N')
+    $sub = [Conn3xFs]::OpenIn($pkgs, $name, 0x30081, 3, 2, 1, $own.GetSecurityDescriptorBinaryForm())
+    $script:folder = $sub
+    $here = Join-Path $stage $name
+  }
   $leaf = [guid]::NewGuid().ToString('N') + $(if ($A.exe) { '.exe' } else { '.msi' })
-  $file = Join-Path $stage $leaf
+  $file = Join-Path $here $leaf
   # Made in the held folder, not by its name, with the same access as a temp
   # file in apply_file.ps1 but shared for reading.
   $made = [Conn3xFs]::OpenIn($script:folder, $leaf, 0x17019F, 0, 2, 0x40, $null)
@@ -46,11 +58,12 @@ if (-not $A.present) {
     try {
       # Someone who opened the folder while they could still write to it could
       # have made it a junction while it was empty. With our file in it, not any more.
-      Assert-NotLink $stage (Get-Info $script:folder)
+      Assert-NotLink $stage (Get-Info $pkgs)
       # What a run that died left behind. A file another run still holds can't
       # be deleted, and stays. Only now: with a file of ours in it the folder
       # can't be turned into a junction, so its name still means this folder.
       foreach ($f in [IO.Directory]::GetFiles($stage)) { if ($f -ne $file) { try { [IO.File]::Delete($f) } catch { } } }
+      foreach ($f in [IO.Directory]::GetDirectories($stage)) { if ($f -ne $here) { try { [IO.Directory]::Delete($f, $true) } catch { } } }
       if ($A.url) {
         Save-Download ([string]$A.url) $out ([long]$A.max_bytes) ([bool]$A.allow_http)
       } else {
@@ -72,6 +85,8 @@ if (-not $A.present) {
     # DELETE, through the held folder.
     $gone = Open-In $leaf 0x10080 7
     if ($gone) { try { [Conn3xFs]::Remove($gone) } finally { $gone.Dispose() } }
+    # Its folder too, once empty; if anything is left in it, the next run clears it.
+    if ($sub) { try { [Conn3xFs]::Remove($sub) } catch { } finally { $sub.Dispose() } }
   }
 }
 
