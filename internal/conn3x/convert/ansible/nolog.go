@@ -513,8 +513,9 @@ var (
 	// See builtName.
 	tmplLookup = regexp.MustCompile(`['"](ansible\.builtin\.)?template['"]\s*,`)
 	varsLookup = regexp.MustCompile(`['"](?:[A-Za-z_]\w*\.)*vars['"]\s*,`)
-	anyLookup  = regexp.MustCompile(`\b(?:lookup|query|q)\s*\(\s*[^'"\s]`)
-	varsMethod = regexp.MustCompile(`^\s*\.\s*(?:get|items|keys|values|pop|popitem|setdefault|update|copy|fromkeys|clear|_\w*)\b`)
+	anyLookup  = regexp.MustCompile(`\b(?:lookup|query|q)\s*\(`)
+	litPlugin  = regexp.MustCompile(`^\s*(?:'[^']*'|"[^"]*")\s*[,)]`)
+	varsMethod = regexp.MustCompile(`^\s*(?:\.\s*|\[\s*['"])(?:get|items|keys|values|pop|popitem|setdefault|update|copy|fromkeys|clear|_)`)
 	litTerms   = regexp.MustCompile(`^\s*(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))*\s*(?:\)|,\s*default\s*=)`)
 	varsWord   = regexp.MustCompile(`\b(host)?vars\b`)
 	hostKey    = regexp.MustCompile(`^\s*\[[^\[\]]*\]`)
@@ -524,14 +525,21 @@ var (
 // builtName reports whether the Jinja in p could read a variable by a name
 // it builds at run time, or a template, either of which could read any:
 // a vars lookup, by any plugin name ending in vars, whose names aren't
-// all string literals, a lookup whose plugin isn't a literal, and any use
-// of vars or hostvars but a literal subscript or field, as vars['x'],
-// vars.x or hostvars[h]['x'] are; a dict method, as vars.get, isn't one. vars.get(...), vars | f, {% set v =
+// all string literals, a lookup whose plugin isn't a quoted literal
+// followed by , or ), and any use of vars or hostvars but a literal
+// subscript or field, as vars['x'], vars.x or hostvars[h]['x'] are; a
+// dict method, as vars.get or vars['get'], or a name starting with _,
+// isn't one. vars.get(...), vars | f, {% set v =
 // vars %}, adjacent literals and a name built by ~, join or replace all
 // count.
 func builtName(p string) bool {
-	if tmplLookup.MatchString(p) || anyLookup.MatchString(p) {
-		return true // a template, or a plugin named at run time
+	if tmplLookup.MatchString(p) {
+		return true
+	}
+	for _, m := range anyLookup.FindAllStringIndex(p, -1) {
+		if !litPlugin.MatchString(p[m[1]:]) {
+			return true // a plugin named at run time, as 'vars' | trim is
+		}
 	}
 	for _, m := range varsLookup.FindAllStringIndex(p, -1) {
 		if !litTerms.MatchString(p[m[1]:]) {

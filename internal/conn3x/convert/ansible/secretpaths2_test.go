@@ -39,6 +39,8 @@ func TestSecretPathsBuiltNames(t *testing.T) {
 		"vars method ref":     dyn("{% set f = vars.get %}{{ f('se' ~ 'ed') }}"),
 		"lookup plugin var":   dyn("{% set l = 'vars' %}{{ lookup(l, 'se' ~ 'ed') }}"),
 		"hostvars method":     dyn("{{ hostvars[inventory_hostname].items() | list }}"),
+		"vars subscript get":  dyn("{{ vars['get']('se' ~ 'ed') }}"),
+		"lookup filtered":     dyn("{{ lookup('vars' | trim, 'se' ~ 'ed') }}"),
 		"hostvars no_log": {"defaults/main.yml": "seed: ZZS1\nw: seed\n", "tasks/main.yml": "- name: r\n  no_log: true\n" +
 			"  community.general.redhat_subscription: {activationkey: \"{{ hostvars[inventory_hostname][w] }}\", org_id: '1'}\n" + secretLine("seed")},
 	} {
@@ -73,6 +75,11 @@ func TestBuiltNameLiteral(t *testing.T) {
 		"{{ lookup(name, 'x') }}":                       true,
 		"{{ lookup('ansible.legacy.vars', 'a') }}":      false,
 		"{{ hostvars[h].seed }}":                        false,
+		"{{ vars['__class__'] }}":                       true,
+		"{{ hostvars[h]['items'] }}":                    true,
+		"{{ query('vars' | trim, 'a') }}":               true,
+		"{{ lookup('env', 'HOME') }}":                   false,
+		"{{ vars['db_password'] }}":                     false,
 	} {
 		if got := builtName(p); got != want {
 			t.Errorf("builtName(%q) = %v, want %v", p, got, want)
