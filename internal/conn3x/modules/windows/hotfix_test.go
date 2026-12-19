@@ -261,7 +261,20 @@ func TestHotfixScriptsPinned(t *testing.T) {
 			t.Errorf("%q doesn't come before %q", order[i-1], order[i])
 		}
 	}
-	for _, bad := range []string{"wusa", "cmd.exe /c", "cmd /c", "Add-WindowsPackage", "Expand-Archive", "Invoke-Expression"} {
+	// A real .msu's .xml has a default namespace and may say .CAB: the
+	// elements are found by name, not an XPath that would miss them, and
+	// names compare without case. test/windows packs a real one's files.
+	for _, want := range []string{
+		"foreach ($p in $doc.GetElementsByTagName('package')) {",
+		"$src = $p.GetElementsByTagName('source')",
+		"$who = $p.GetElementsByTagName('assemblyIdentity')",
+		"$cab.EndsWith('.cab', [StringComparison]::OrdinalIgnoreCase)",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("apply_hotfix.ps1 lacks %s", want)
+		}
+	}
+	for _, bad := range []string{"SelectNodes", "SelectSingleNode", "-ceq", "-ccontains", "-cnotcontains", "wusa", "cmd.exe /c", "cmd /c", "Add-WindowsPackage", "Expand-Archive", "Invoke-Expression"} {
 		if strings.Contains(strings.ToLower(body), strings.ToLower(bad)) {
 			t.Errorf("apply_hotfix.ps1 uses %s", bad)
 		}

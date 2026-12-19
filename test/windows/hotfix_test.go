@@ -239,3 +239,53 @@ circuit "win" {
 		t.Errorf("plan after the removal:\n%s", out)
 	}
 }
+
+// The .xml and properties file of a real catalog .msu, KB5012170 for
+// Windows Server 2022, exactly as they are: a default namespace, and a
+// source that says .CAB where the file is .cab.
+const (
+	kb5012170XML = `<?xml version="1.0" encoding="UTF-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend"><servicing><package action="install">
+<assemblyIdentity name="Package_for_KB5012170" version="20348.880.1.1" language="neutral" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35"/>
+<source location="%configsetroot%\Windows10.0-KB5012170-x64_PSFX.CAB" />
+</package></servicing></unattend>
+`
+	kb5012170TXT = "Installation Type=\"Server\"\r\nKB Article Number=\"5012170\"\r\n"
+)
+
+// TestHotfixRealLayout packs those two files, with stand-ins for the two
+// .cab files, into an .msu with makecab.exe, and checks Conn3x reads it all
+// the way to DISM: the KB, the .CAB in any case, the package's identity.
+// DISM then refuses the stand-in update, so nothing installs.
+func TestHotfixRealLayout(t *testing.T) {
+	c := connect(t)
+	dir := tempDir(t, c)
+	res := run(t, c, `param($A)
+$d = $A.d
+[IO.File]::WriteAllText("$d\Windows10.0-KB5012170-x64_PSFX.xml", $A.xml)
+[IO.File]::WriteAllText("$d\Windows10.0-KB5012170-x64-pkgProperties_PSFX.txt", $A.txt)
+[IO.File]::WriteAllText("$d\stand-in.txt", 'not an update')
+foreach ($cab in 'WSUSSCAN.cab', 'Windows10.0-KB5012170-x64_PSFX.cab') {
+  & "$env:WINDIR\System32\makecab.exe" "$d\stand-in.txt" "$d\$cab" | Out-Null
+  if ($LASTEXITCODE) { throw "makecab $cab exited with $LASTEXITCODE" }
+}
+$ddf = @('.Set CabinetNameTemplate=kb5012170.msu', ".Set DiskDirectoryTemplate=$d", '.Set Cabinet=on', '.Set Compress=on', '.Set MaxDiskSize=0',
+  """$d\WSUSSCAN.cab""", """$d\Windows10.0-KB5012170-x64_PSFX.cab""", """$d\Windows10.0-KB5012170-x64_PSFX.xml""", """$d\Windows10.0-KB5012170-x64-pkgProperties_PSFX.txt""")
+[IO.File]::WriteAllLines("$d\msu.ddf", $ddf)
+Push-Location $d
+try { & "$env:WINDIR\System32\makecab.exe" /F "$d\msu.ddf" | Out-Null; if ($LASTEXITCODE) { throw "makecab exited with $LASTEXITCODE" } } finally { Pop-Location }
+(Get-FileHash -LiteralPath "$d\kb5012170.msu" -Algorithm SHA256).Hash.ToLowerInvariant()`, map[string]any{"d": dir, "xml": kb5012170XML, "txt": kb5012170TXT})
+	sum := strings.TrimSpace(res.Text)
+	_, _, err := windows.ApplyHotfix(context.Background(), c, windows.Hotfix{KB: "KB5012170", Source: dir + `\kb5012170.msu`, SHA256: sum}, nil, 10*time.Minute)
+	t.Logf("result: %v", err)
+	// Past every check of Conn3x's own: the only refusal left is DISM's, or
+	// the check after it, which names the identity read from the .xml.
+	dismSaid := err != nil && (strings.Contains(err.Error(), "dism.exe exited with") || strings.Contains(err.Error(), "doesn't apply to this host") || strings.Contains(err.Error(), "DISM finished, but its package Package_for_KB5012170~31bf3856ad364e35~amd64~~20348.880.1.1 is"))
+	if !dismSaid {
+		t.Errorf("err = %v, want DISM's own refusal", err)
+	}
+	// The wrong KB is refused before DISM, from the same properties file.
+	if _, _, err := windows.ApplyHotfix(context.Background(), c, windows.Hotfix{KB: "KB5012171", Source: dir + `\kb5012170.msu`, SHA256: sum}, nil, 3*time.Minute); err == nil || !strings.Contains(err.Error(), "the .msu is KB5012170, not KB5012171") {
+		t.Errorf("another KB: %v", err)
+	}
+}
