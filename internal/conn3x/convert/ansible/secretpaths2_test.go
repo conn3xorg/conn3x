@@ -192,3 +192,24 @@ func TestIncludeVarsFamilyKeepsDefaults(t *testing.T) {
 		})
 	}
 }
+
+// A play's include_tasks or import_tasks file the scan can't read could
+// set any play var from one, so every play var is withheld (#2220).
+func TestSecretPathsPlayIncludes(t *testing.T) {
+	sf := "- set_fact: {db_password: \"{{ code }}\"}\n"
+	site := func(task string) string {
+		return "- hosts: all\n  vars: {code: ZZS1, x: a}\n  tasks:\n    - " + task + "\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ code }}\"}\n"
+	}
+	for name, tc := range map[string]playCase{
+		"nested":        {site: site("include_tasks: sub/a.yml"), files: map[string]string{"sub/a.yml": "- include_tasks: b.yml\n", "sub/b.yml": sf}},
+		"nested legacy": {site: site("import_tasks: sub/a.yml"), files: map[string]string{"sub/a.yml": "- include: b.yml\n", "sub/b.yml": sf}},
+		"Jinja":         {site: site("include_tasks: \"{{ x }}.yml\""), files: map[string]string{"a.yml": sf}},
+		"big":           {site: site("include_tasks: a.yml"), files: map[string]string{"a.yml": sf + "#" + strings.Repeat("x", 11<<20) + "\n"}},
+		"broken":        {site: site("import_tasks: a.yml"), files: map[string]string{"a.yml": sf + "x: [unclosed\n"}},
+		"missing":       {site: site("include_tasks: gone.yml")},
+		"outside":       {site: site("include_tasks: ../a.yml")},
+		"absolute":      {site: site("include_tasks: /etc/a.yml")},
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+}

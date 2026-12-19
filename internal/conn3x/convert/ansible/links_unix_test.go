@@ -144,3 +144,26 @@ func TestDoasLinkOutEveryPlay(t *testing.T) {
 		t.Errorf("review %v\n%s", res.Review, res.HCL)
 	}
 }
+
+// A play's include_tasks file that links out of the tree, or sits out of
+// it, isn't read for what it sets, so every play var is withheld (#2220).
+func TestPlayIncludeOutsideTies(t *testing.T) {
+	out := t.TempDir()
+	if err := os.WriteFile(filepath.Join(out, "a.yml"), []byte("- set_fact: {db_password: \"{{ code }}\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, inc := range map[string]string{"link": "a.yml", "absolute": filepath.Join(out, "a.yml")} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, map[string]string{"site.yml": "- hosts: all\n  vars: {code: ZZS1}\n  tasks:\n    - include_tasks: " + inc + "\n" +
+				"    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ code }}\"}\n"})
+			if err := os.Symlink(filepath.Join(out, "a.yml"), filepath.Join(dir, "a.yml")); err != nil {
+				t.Fatal(err)
+			}
+			res, err := Convert(filepath.Join(dir, "site.yml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}

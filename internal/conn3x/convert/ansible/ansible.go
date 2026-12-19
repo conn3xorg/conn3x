@@ -8,7 +8,9 @@ package ansible
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -480,9 +482,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	// And what the play's tasks set, by set_fact or vars, at any depth and
 	// in each file they include or import, read once.
-	var sets func(n *yaml.Node)
-	read := map[string]bool{}
-	sets = func(n *yaml.Node) {
+	// One it can't read, by its name or its file, could set anything, as
+	// unread notes (#2220).
+	var sets func(n *yaml.Node, dir string)
+	read, unread := map[string]bool{}, false
+	sets = func(n *yaml.Node, dir string) {
 		if n == nil {
 			return
 		}
@@ -492,22 +496,37 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			if mod == "include_role" || mod == "import_role" {
 				runs(scalar(args["name"]))
 			}
-			var doc yaml.Node
-			if f := path.Clean(firstOf(scalar(args["file"]), scalar(args["_raw"]))); (strings.HasSuffix(mod, "_tasks") || mod == "include") && filepath.IsLocal(f) && !read[f] {
-				read[f] = true
-				if b, err := c.scan(c.path(f)); err == nil && parse(b, &doc) == nil {
-					sets(&doc)
+			if f := path.Clean(firstOf(scalar(args["file"]), scalar(args["_raw"]))); strings.HasSuffix(mod, "_tasks") || mod == "include" {
+				// Beside the file that includes it, or beside the playbook.
+				found := false
+				for _, p := range []string{path.Join(dir, f), f} {
+					if !filepath.IsLocal(p) || jinjaIn(p) {
+						unread = true
+						continue
+					}
+					var doc yaml.Node
+					b, err := c.scan(c.path(p))
+					switch {
+					case errors.Is(err, fs.ErrNotExist):
+						continue
+					case err != nil || parse(b, &doc) != nil:
+						unread = true
+					case !read[p]:
+						read[p] = true
+						sets(&doc, path.Dir(p))
+					}
+					found = true
 				}
+				unread = unread || !found
 			}
 		}
 		for _, e := range n.Content {
-			sets(e)
+			sets(e, dir)
 		}
 	}
 	for _, k := range []string{"pre_tasks", "tasks", "post_tasks", "handlers"} {
-		sets(p[k])
+		sets(p[k], ".")
 	}
-	unread := false
 	for _, e := range seq(p["vars_files"]) {
 		files := seq(e) // alternatives, or one file
 		if e.Kind == yaml.ScalarNode {
