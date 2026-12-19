@@ -1,15 +1,10 @@
 variable "hosts" {
   type        = any
-  description = "The hosts to configure: a map of names to addresses, or to host objects with an address and settings such as host_key, and os (debian, ubuntu, rocky, almalinux, rhel or fedora) for a host whose facts can't be read yet."
+  description = "The hosts to configure: a map of names to addresses, or to host objects with an address and settings such as host_key."
 
   validation {
     condition     = can(keys(var.hosts)) && alltrue([for v in values(var.hosts) : can(tostring(v)) || can(tostring(v.address))])
     error_message = "hosts must be a map whose values are addresses, or objects with an address."
-  }
-
-  validation {
-    condition     = alltrue([for h in var.hosts : contains(["debian", "ubuntu", "rocky", "almalinux", "rhel", "fedora"], try(h.os, "debian"))])
-    error_message = "A host object's os must be one of debian, ubuntu, rocky, almalinux, rhel or fedora. CentOS Linux reached end of life on 30 June 2024: use Rocky Linux."
   }
 }
 
@@ -45,7 +40,6 @@ variable "ssh_become" {
 
 variable "setfact_marker" {
   type        = string
-  default     = "/etc/setfact-default"
   description = "From the role's defaults/main.yml."
   validation {
     condition     = startswith(var.setfact_marker, "/")

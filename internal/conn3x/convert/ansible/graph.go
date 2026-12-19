@@ -200,22 +200,28 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 }
 
 // roleTaskFiles resolves an include in a role's file among the role's
-// own task files, as noLogReads does. A name with Jinja could be any of
-// them only when its text outside the Jinja has no /, \ or .., and it
-// holds only bare variables, none path-like, the loop variable, or one
-// whose known value is a path (note gets each); a literal loop over
-// the files, {{ item }} itself, is resolved item by item. Anything else
-// could be a file outside tasks/ and handlers/.
-func roleTaskFiles(files []taskFile, note func(string)) func(name, file string, t map[string]*yaml.Node) ([]taskFile, bool) {
+// own task files, as noLogReads does. A name with Jinja could be any file
+// at all, so it's false, but for a literal loop over the files with
+// {{ item }} itself, read item by item. A name that's also a file at the
+// role's root could be that one instead, so it's false too; exists
+// reports whether rel is in the role, and note gets each name, for the
+// play to check beside the playbook.
+func roleTaskFiles(files []taskFile, exists func(string) bool, note func(string)) func(name, file string, t map[string]*yaml.Node) ([]taskFile, bool) {
 	byPath := map[string]*yaml.Node{}
 	for _, f := range files {
 		byPath[f.path] = f.node
 	}
 	find := func(name, file string) ([]taskFile, bool) {
-		if name == "" || path.IsAbs(name) || strings.Contains(name, `\`) {
+		if name == "" || jinjaIn(name) || path.IsAbs(name) || strings.Contains(name, `\`) {
 			return nil, false
 		}
 		var out []taskFile
+		for _, x := range []string{"", ".yml", ".yaml"} {
+			if filepath.IsLocal(name) && exists(name+x) {
+				return nil, false // Ansible may pick the one at the role's root
+			}
+		}
+		note(name)
 		for _, d := range []string{path.Dir(file), "tasks"} {
 			p := path.Join(d, name)
 			if !filepath.IsLocal(p) || !strings.HasPrefix(p, "tasks/") && !strings.HasPrefix(p, "handlers/") {
@@ -234,54 +240,21 @@ func roleTaskFiles(files []taskFile, note func(string)) func(name, file string, 
 			return find(name, file)
 		}
 		loopVar := firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")
-		if regexp.MustCompile(`^\{\{\s*` + regexp.QuoteMeta(loopVar) + `\s*\}\}$`).MatchString(name) {
-			loop := deref(firstNode(t["loop"], t["with_items"], t["with_list"]))
-			var out []taskFile
-			for _, e := range seq(loop) {
-				if e = deref(e); e.Kind != yaml.ScalarNode || jinjaIn(e.Value) {
-					return nil, false
-				}
-				f, ok := find(e.Value, file)
-				if !ok {
-					return nil, false
-				}
-				out = append(out, f...)
-			}
-			return out, loop != nil && loop.Kind == yaml.SequenceNode
-		}
-		// shortcut: trusts a variable with no value the converter can see, as an extra var, a fact or another host's has, to hold no path; withhold every name to close it (#2262).
-		lit := jinjaPart.ReplaceAllString(name, "")
-		if strings.Contains(name, "{%") || pathy(lit) || strings.ContainsAny(lit, "{}") {
+		loop := deref(firstNode(t["loop"], t["with_items"], t["with_list"]))
+		if !regexp.MustCompile(`^\{\{\s*`+regexp.QuoteMeta(loopVar)+`\s*\}\}$`).MatchString(name) || loop == nil || loop.Kind != yaml.SequenceNode {
 			return nil, false
 		}
-		for _, p := range jinjaPart.FindAllString(name, -1) {
-			m := bareRefPart.FindStringSubmatch(p)
-			if m == nil || strings.Contains(m[0], "..") || m[1] == loopVar || strings.HasSuffix(m[1], "_dir") || strings.HasSuffix(m[1], "_path") {
+		var out []taskFile
+		for _, e := range seq(loop) {
+			if e = deref(e); e.Kind != yaml.ScalarNode {
 				return nil, false
 			}
-			note(m[1]) // its value, where the graph knows one, mustn't be a path
+			f, ok := find(e.Value, file)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, f...)
 		}
-		return files, true // any of them, each walked too
-	}
-}
-
-// bareRefPart is a {{ }} that holds only a variable, with fields or
-// literal subscripts that name no path; its first group is the name.
-var bareRefPart = regexp.MustCompile(`^\{\{-?\s*([A-Za-z_][A-Za-z0-9_]*)(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\s*(?:'[^'/\\]*'|"[^"/\\]*")\s*\])*\s*-?\}\}$`)
-
-// pathy reports whether s holds a path's /, \ or ...
-func pathy(s string) bool { return strings.ContainsAny(s, `/\`) || strings.Contains(s, "..") }
-
-// pathValues adds to bad each name the files set whose value holds a
-// path or Jinja, so a Jinja include name that reads it fails closed.
-func pathValues(bad map[string]bool, files ...*yaml.Node) {
-	for _, f := range files {
-		for _, kv := range pairs(f) {
-			scalarsIn(kv[1], func(s string) {
-				if pathy(s) || jinjaIn(s) {
-					bad[kv[0].Value] = true
-				}
-			})
-		}
+		return out, true
 	}
 }

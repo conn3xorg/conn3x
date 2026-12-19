@@ -8,12 +8,14 @@ import (
 	"testing"
 )
 
-// The role in testdata/role/setfact, which the e2e test applies, converts
-// in full, and the same each time.
+// The role in testdata/role/setfact converts the same each time. It
+// includes setup-{{ ansible_facts.os_family }}.yml, which could name any
+// file, so every name is withheld and its set_facts stay for review
+// (#2220).
 func TestRoleSetFactGolden(t *testing.T) {
 	res := goldenRole(t, "setfact")
-	if len(res.Review) != 0 || res.Converted != 7 {
-		t.Errorf("converted %d, review %+v", res.Converted, res.Review)
+	if len(res.Review) == 0 || !strings.Contains(string(res.Files["README.md"]), "`setfact_marker` | (secret: set it yourself)") {
+		t.Errorf("converted %d, review %+v\n%s", res.Converted, res.Review, res.Files["README.md"])
 	}
 }
 
@@ -116,7 +118,9 @@ func TestRoleSetFact(t *testing.T) {
 			want: []string{`path = local.conf[each.key]`, `condition     = startswith(var.conf, "/")`},
 		},
 		{
-			name: "plain text in a family's file, read there, expands",
+			// An include named with Jinja could be any file, so every
+			// name is withheld and the fact isn't written out (#2220).
+			name: "plain text in a family's file, read there, is withheld",
 			files: map[string]string{
 				"tasks/main.yml": "- include_tasks: \"setup-{{ ansible_os_family }}.yml\"\n",
 				"tasks/setup-Debian.yml": `- set_fact: {repo: "https://example.com/deb"}
@@ -125,8 +129,8 @@ func TestRoleSetFact(t *testing.T) {
 `,
 				"tasks/setup-RedHat.yml": "- name: Nothing\n  file: {path: /srv/x, state: directory}\n",
 			},
-			want: []string{`names repo: the steps below write its text where they use it`, `content = "https://example.com/deb"`},
-			not:  []string{"local.repo"},
+			not: []string{`content = "https://example.com/deb"`},
+			why: []string{"uses the set_fact module"},
 		},
 		{
 			name: "built from a registered result",
