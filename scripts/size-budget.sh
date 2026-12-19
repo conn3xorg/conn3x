@@ -53,7 +53,11 @@ set -euo pipefail
 # run by other roles or found by roles_path, and more built-name forms,
 # about 19 KB, and 5 KB to spare. The converters were 3,877 KB at
 # 98112798 and 3,896 KB with them.
-converter_budget=3901000
+# 3,907 KB: room for the fixes from #2220's rescan: the tree read for
+# include_vars, a role run by another taking its callee's reads, and two
+# more built-name forms, about 6 KB, and 5 KB to spare. The converters
+# were 3,896 KB at 75598d33 and 3,902 KB with them.
+converter_budget=3907000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
