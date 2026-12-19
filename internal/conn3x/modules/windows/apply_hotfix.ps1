@@ -54,6 +54,7 @@ function Get-CabNames([string]$path, [string]$what = 'the .msu') {
     $count = $br.ReadUInt16() # cFiles
     $fs.Position = $files
     for ($i = 0; $i -lt $count; $i++) {
+      if (($i -band 255) -eq 0 -and (Get-Left) -le 0) { throw "the step's time ran out reading $what's file list; nothing was installed" }
       [void]$br.ReadBytes(16) # cbFile, uoffFolderStart, iFolder, date, time, attribs
       $b = New-Object Collections.Generic.List[byte]
       while (($c = $br.ReadByte()) -ne 0) {
@@ -133,7 +134,14 @@ if (-not $A.present) {
       for ($i = 0; $i -lt $cabs.Count; $i++) {
         $cab = $cabs[$i]
         $inner = @(Get-CabNames (Join-Path $here $cab) "the .msu's $cab")
-        if (@($inner | Where-Object { $_ -eq 'update.mum' }).Count -ne 1) { throw "the .msu's $cab holds no update.mum, which every update does; nothing was installed" }
+        # An update's .cab holds folders of files, but each name has to stay
+        # inside it, and its update.mum has to be the only one, at the top:
+        # expand -F:update.mum takes every file of that name, path and all.
+        foreach ($n in $inner) {
+          if ($n.Contains('..') -or $n.StartsWith('\') -or $n.StartsWith('/') -or $n.Contains(':')) { throw "the .msu's $cab holds $(ConvertTo-Json $n), which climbs out of where it's expanded; nothing was installed" }
+        }
+        $mums = @($inner | Where-Object { $_.Split([char[]]@('\', '/'))[-1] -eq 'update.mum' })
+        if ($mums.Count -ne 1 -or $mums[0] -ne 'update.mum') { throw "the .msu's $cab doesn't hold one update.mum, at the top, as every update does; nothing was installed" }
         $mumDir = 'mum' + $i
         $mh = [Conn3xFs]::OpenIn($script:folder, $mumDir, 0x20081, 3, 2, 1, $own.GetSecurityDescriptorBinaryForm())
         $mumMade = $false
@@ -170,7 +178,7 @@ if (-not $A.present) {
       $script:ids = $ids
       # Only packages that weren't in before are this update's to remember,
       # and later to remove.
-      $script:before = @($ids | Where-Object { (Get-PackageState $_) -eq 'Installed' })
+      $script:before = @($ids | Where-Object { @('Installed', 'InstallPending') -contains (Get-PackageState $_) })
       if (-not $cabs.Count) { throw "the .msu's .xml names no .cab update; nothing was installed" }
       Invoke-Program $dism ('/Online /Add-Package /NoRestart /Quiet' + (-join @($cabs | ForEach-Object { ' "/PackagePath:' + (Join-Path $here $_) + '"' })))
     } finally {

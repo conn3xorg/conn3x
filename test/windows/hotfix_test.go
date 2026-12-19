@@ -374,6 +374,42 @@ func TestHotfixRealLayout(t *testing.T) {
 			t.Errorf("%s as another KB: %v", tc.kb, err)
 		}
 	}
+	// An update .cab whose names climb out, or with another update.mum in a
+	// folder of it, is refused before expand.exe takes update.mum out of it.
+	// The inner cabinet is built here, header and file list only, which is
+	// all Conn3x reads of it before then.
+	for i, tc := range []struct {
+		names []string
+		want  string
+	}{
+		{[]string{"update.mum", `..\x\update.mum`}, "climbs out of where it's expanded"},
+		{[]string{"update.mum", `C:\x\update.mum`}, "climbs out of where it's expanded"},
+		{[]string{"update.mum", `/x/update.mum`}, "climbs out of where it's expanded"},
+		{[]string{"update.mum", `sub\update.mum`}, "doesn't hold one update.mum, at the top"},
+		{[]string{`sub\update.mum`}, "doesn't hold one update.mum, at the top"},
+		{[]string{"amd64_x\\a.manifest", "update.mum"}, ""},
+	} {
+		dir := tempDir(t, c)
+		putFile(t, c, dir+`\Windows10.0-KB5012170-x64_PSFX.cab`, cabinet(0, tc.names...))
+		sum := makeCabs(t, c, dir, cabSpec{name: "kb.msu", files: map[string]string{"Windows10.0-KB5012170-x64_PSFX.xml": kb5012170XML, "p.txt": props("KB5012170")}, include: []string{"Windows10.0-KB5012170-x64_PSFX.cab"}})
+		_, _, err := windows.ApplyHotfix(ctx, c, windows.Hotfix{KB: "KB5012170", Source: dir + `\kb.msu`, SHA256: sum}, nil, 5*time.Minute)
+		if tc.want == "" {
+			// Plain folders inside the .cab are fine: it gets as far as
+			// expand.exe, which finds no data in this stand-in.
+			if err == nil || strings.Contains(err.Error(), "climbs out") || strings.Contains(err.Error(), "update.mum, at the top") {
+				t.Errorf("%d %q: %v", i, tc.names, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "nothing was installed") {
+			t.Errorf("%d %q: %v", i, tc.names, err)
+		}
+		left := strings.TrimSpace(run(t, c, `$d = Join-Path $env:ProgramData 'Conn3x'
+"$(@(Get-ChildItem -LiteralPath (Join-Path $d 'packages') -Force).Count) $([IO.Directory]::Exists((Join-Path $d 'x'))) $([IO.Directory]::Exists((Join-Path $d 'packages\x'))) $([IO.Directory]::Exists('C:\x'))"`, nil).Text)
+		if left != "0 False False False" {
+			t.Errorf("%d %q: left behind %s", i, tc.names, left)
+		}
+	}
 	// An update .cab without its update.mum is refused before DISM.
 	dir := tempDir(t, c)
 	sum := makeCabs(t, c, dir,

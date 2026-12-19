@@ -141,10 +141,11 @@ func hotfixState(kb string, ids []string, raw json.RawMessage) (HotfixState, err
 	if len(ids) > 0 && have == len(ids) {
 		s.Installed = true
 	}
-	// Windows' hotfix list keeps a removed update until the reboot: a
-	// package of it waiting to go means it's removed.
+	// Windows' hotfix list keeps a removed update until the reboot: its
+	// packages waiting to go, with none of them still in, mean it's removed.
+	s.Removing = s.Removing && len(s.Packages) == 0
 	if s.Removing {
-		s.Installed, s.Packages = false, nil
+		s.Installed = false
 	}
 	return s, nil
 }

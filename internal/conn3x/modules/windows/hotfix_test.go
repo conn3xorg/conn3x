@@ -112,9 +112,14 @@ func TestHotfixState(t *testing.T) {
 	}
 	// A removal waiting for the reboot is removed, though Windows' hotfix
 	// list keeps the KB until then.
-	removing := raw(map[string]any{"hotfixes": []string{"KB5034439"}, "packages": []any{map[string]any{"name": ids[0], "state": "UninstallPending"}, map[string]any{"name": ids[1], "state": "Installed"}}})
+	removing := raw(map[string]any{"hotfixes": []string{"KB5034439"}, "packages": []any{map[string]any{"name": ids[0], "state": "UninstallPending"}, map[string]any{"name": ids[1], "state": "UninstallPending"}}})
 	if got, _ := hotfixState("KB5034439", ids, removing); got.Installed || !got.Removing || len(got.Packages) != 0 {
 		t.Errorf("a pending removal: %+v", got)
+	}
+	// One package waiting to go while another is still in: not removed.
+	half := raw(map[string]any{"hotfixes": []string{"KB5034439"}, "packages": []any{map[string]any{"name": ids[0], "state": "UninstallPending"}, map[string]any{"name": "Package_for_KB5034439~x", "state": "Installed"}}})
+	if got, _ := hotfixState("KB5034439", ids, half); !got.Installed || got.Removing {
+		t.Errorf("one of two packages waiting to go: %+v", got)
 	}
 	// Remembered identities don't loosen the KB match.
 	other := raw(map[string]any{"packages": []any{map[string]any{"name": "Package_for_KB50344390~x", "state": "Installed"}}})
@@ -231,7 +236,10 @@ func TestHotfixScriptsPinned(t *testing.T) {
 		// Each identity from the .cab's own update.mum, the only one in it,
 		// expanded into a new admin-only folder, parsed with no DTD.
 		`$inner = @(Get-CabNames (Join-Path $here $cab) "the .msu's $cab")`,
-		"if (@($inner | Where-Object { $_ -eq 'update.mum' }).Count -ne 1) { throw",
+		"if ($n.Contains('..') -or $n.StartsWith('\\') -or $n.StartsWith('/') -or $n.Contains(':')) { throw",
+		"$mums = @($inner | Where-Object { $_.Split([char[]]@('\\', '/'))[-1] -eq 'update.mum' })",
+		"if ($mums.Count -ne 1 -or $mums[0] -ne 'update.mum') { throw",
+		"if (($i -band 255) -eq 0 -and (Get-Left) -le 0) { throw",
 		"$mh = [Conn3xFs]::OpenIn($script:folder, $mumDir, 0x20081, 3, 2, 1, $own.GetSecurityDescriptorBinaryForm())",
 		`$x = Invoke-Program (Join-Path $env:WINDIR 'System32\expand.exe') ('-F:update.mum "' + (Join-Path $here $cab) + '" "' + (Join-Path $here $mumDir) + '"')`,
 		"if ($x -ne 0 -or $got.Count -ne 1 -or $got[0] -ne 'update.mum') { throw",
@@ -240,7 +248,7 @@ func TestHotfixScriptsPinned(t *testing.T) {
 		"if ($who.Count -ne 1) { throw",
 		// Only what wasn't installed before is remembered; a removal waiting
 		// for the reboot records it.
-		"$script:before = @($ids | Where-Object { (Get-PackageState $_) -eq 'Installed' })",
+		"$script:before = @($ids | Where-Object { @('Installed', 'InstallPending') -contains (Get-PackageState $_) })",
 		"$packages = @($script:ids | Where-Object { $script:before -notcontains $_ })",
 		"if ((Get-PackageState $id) -eq 'UninstallPending') { $restart = $true }",
 		"if ($lang -eq 'neutral') { $lang = '' }",
