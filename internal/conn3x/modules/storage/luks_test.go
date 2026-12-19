@@ -341,7 +341,7 @@ func TestLUKSClosesWhenClosed(t *testing.T) {
 func crypttabOn() *bool { b := true; return &b }
 
 func TestLUKSCrypttabKeepsOptionsAndOtherLines(t *testing.T) {
-	h := &fakeLUKS{ctExists: true, ct: "# comment\nswap /dev/vda3 /dev/urandom swap\ndata /dev/vdb none nofail,_netdev x-extra\n\tdata UUID=" + testUUID + " none luks"}
+	h := &fakeLUKS{ctExists: true, ct: "# comment\nswap /dev/vda3 /dev/urandom swap\ndata /dev/vdb none nofail,_netdev x-extra\n\tdata /dev/vdb none luks"}
 	l := luksData()
 	l.KeyFile, l.Passphrase, l.Crypttab = "/root/k", "", crypttabOn()
 	h.key = "file:/root/k"
@@ -393,7 +393,7 @@ func TestLUKSCrypttabRefusesALineForNameOnAnotherDevice(t *testing.T) {
 	l := luksData()
 	l.Crypttab = crypttabOn()
 	_, err := ApplyLUKS(ctx, h, l)
-	if err == nil || !strings.Contains(err.Error(), "already has a line for data on /dev/vdc") || h.ct != "data /dev/vdc none luks\n" {
+	if err == nil || !strings.Contains(err.Error(), `already has a line for data, which isn't this device's: ["data /dev/vdc none luks"]`) || h.ct != "data /dev/vdc none luks\n" {
 		t.Errorf("err %v, crypttab %q", err, h.ct)
 	}
 }
@@ -403,8 +403,11 @@ func TestLUKSRemovalDropsOnlyItsOwnLines(t *testing.T) {
 		ct: "data UUID=" + strings.ToUpper(testUUID) + " none luks\ndata /dev/vdc none luks\nother /dev/vdb none\ndata /dev/disk/by-uuid/" + testUUID + " none\n"}
 	l := luksData()
 	l.Crypttab = crypttabOn()
-	if err := RemoveLUKS(ctx, h, l); err != nil {
-		t.Fatal(err)
+	// Its own lines go; another device's line for the name stays, and
+	// the removal says so rather than succeed.
+	err := RemoveLUKS(ctx, h, l)
+	if err == nil || !strings.Contains(err.Error(), `still has a line for data that isn't on /dev/vdb by its LUKS UUID or its path: ["data /dev/vdc none luks"]`) || !strings.Contains(err.Error(), "conn3x state rm") {
+		t.Errorf("removal: %v", err)
 	}
 	if want := "data /dev/vdc none luks\nother /dev/vdb none\n"; h.ct != want || h.open || !h.luks {
 		t.Errorf("after removal: crypttab %q, open %v, luks %v", h.ct, h.open, h.luks)
@@ -491,7 +494,7 @@ func TestLUKSReadRefusesWhatItCantTrust(t *testing.T) {
 	// A value with a newline that forms a ctline can't be told from one
 	// here: put refuses it on the host, which the shell tests check.
 	a, err := parseLUKS(l, "real=/dev/vdb\nblock=1\nluks=1\nuuid="+strings.ToUpper(testUUID)+"\nslots=2\nholder=data\nctline=data UUID=x none luks\nctline=data /dev/vdc none\n")
-	if err != nil || a.UUID != testUUID || a.Slots != 2 || len(a.CTLines) != 2 {
+	if err != nil || a.UUID != strings.ToUpper(testUUID) || a.Slots != 2 || len(a.CTLines) != 2 {
 		t.Errorf("%v %+v", err, a)
 	}
 }
@@ -591,10 +594,10 @@ func TestLUKSRemovalWithTheDiskGone(t *testing.T) {
 		t.Errorf("by path: %v, crypttab %q", err, h.ct)
 	}
 
-	// A line for another UUID is another disk's, and stays, quietly.
+	// A line for another UUID stays, and the removal says so.
 	l.KnownUUID = testUUID
 	h = &fakeLUKS{gone: true, ctExists: true, ct: other + "data UUID=11111111-2222-3333-4444-555555555555 none luks\n"}
-	if err := RemoveLUKS(ctx, h, l); err != nil || h.ct != other+"data UUID=11111111-2222-3333-4444-555555555555 none luks\n" {
+	if err := RemoveLUKS(ctx, h, l); err == nil || !strings.Contains(err.Error(), "UUID=11111111-2222-3333-4444-555555555555") || h.ct != other+"data UUID=11111111-2222-3333-4444-555555555555 none luks\n" {
 		t.Errorf("another disk's line: %v, crypttab %q", err, h.ct)
 	}
 
@@ -603,5 +606,39 @@ func TestLUKSRemovalWithTheDiskGone(t *testing.T) {
 	l.KnownUUID = "11111111-2222-3333-4444-555555555555"
 	if err := RemoveLUKS(ctx, h, l); err != nil || h.ct != other {
 		t.Errorf("read's UUID: %v, crypttab %q", err, h.ct)
+	}
+}
+
+// Another LUKS disk at the device's path, as after /dev/sdX names shift:
+// the old line is reported, not left behind with a success.
+func TestLUKSRemovalReportsTheOldDisksLine(t *testing.T) {
+	old := "data UUID=e4df0000-1111-2222-3333-444455556666 /root/k1 luks\n"
+	h := &fakeLUKS{luks: true, slots: 1, ctExists: true, ct: old}
+	l := luksData()
+	l.Crypttab, l.KnownUUID = crypttabOn(), testUUID // the refresh saw the new disk
+	err := RemoveLUKS(ctx, h, l)
+	if err == nil || !strings.Contains(err.Error(), strings.TrimSpace(old)) || h.ct != old {
+		t.Errorf("err %v, crypttab %q", err, h.ct)
+	}
+}
+
+// A blank disk in place of the step's old one: the old UUID= line stops
+// the apply before anything is formatted or opened.
+func TestLUKSOldLineStopsAFormatBeforeItStarts(t *testing.T) {
+	old := "data UUID=e4df0000-1111-2222-3333-444455556666 none luks\n"
+	h := &fakeLUKS{ctExists: true, ct: old}
+	l := luksData()
+	l.Crypttab, l.KnownUUID = crypttabOn(), "e4df0000-1111-2222-3333-444455556666"
+	_, err := ApplyLUKS(ctx, h, l)
+	if err == nil || !strings.Contains(err.Error(), "a format would leave pointing at a UUID") || !strings.Contains(err.Error(), "Nothing was changed") {
+		t.Errorf("err %v", err)
+	}
+	if h.ranAny("luksFormat") || h.ranAny("cryptsetup open") || h.luks || h.ct != old {
+		t.Errorf("changed the host: ran %q, crypttab %q", h.ran, h.ct)
+	}
+	// A line by the device's path is the step's whatever its UUID.
+	h = &fakeLUKS{ctExists: true, ct: "data /dev/vdb none luks,nofail\n"}
+	if _, err := ApplyLUKS(ctx, h, l); err != nil || h.ct != "data UUID="+testUUID+" none luks,nofail\n" {
+		t.Errorf("by path: %v, crypttab %q", err, h.ct)
 	}
 }

@@ -119,6 +119,9 @@ func (a LUKSActual) otherHolder(name string) string {
 var (
 	luksUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	sigName  = regexp.MustCompile(`^[A-Za-z0-9_.+-]+$`)
+	// holderName is any mapping name lsblk -r prints: it escapes spaces
+	// and control characters, so they never reach here as they are.
+	holderName = regexp.MustCompile(`^[!-~]+$`)
 )
 
 // luksTools stops a script on a host without cryptsetup, util-linux's
@@ -126,7 +129,7 @@ var (
 // BusyBox's blkid ignores -p, -o and -s and exits 0, and BusyBox has no
 // wipefs or lsblk, so an empty answer from them would read as an empty
 // device.
-const luksTools = `for t in cryptsetup blkid wipefs lsblk blockdev awk dd; do
+const luksTools = `for t in cryptsetup blkid wipefs lsblk blockdev awk dd wc; do
   command -v "$t" >/dev/null 2>&1 || { echo "$t isn't installed; add a package step for cryptsetup and util-linux before this one" >&2; exit 1; }
 done
 case $(blkid --version 2>/dev/null </dev/null) in *util-linux*) ;; *) echo "blkid isn't util-linux's, which Conn3x needs to tell what a device holds; install util-linux" >&2; exit 1 ;; esac
@@ -180,8 +183,10 @@ if [ -b "$d" ]; then
     for x in $s; do put sig "$x"; done ;;
   *) echo "cryptsetup isLuks failed on $d with exit status $rc" >&2; exit 1 ;;
   esac
-  h=$(lsblk -nr -o NAME,TYPE -- "$d" </dev/null) || { echo "lsblk failed on $d" >&2; exit 1; }
-  printf '%s\n' "$h" | awk 'NR > 1 && $2 == "crypt" { print "holder=" $1 }' || exit 1
+  # Holders are crypt mappings right on the device; one nested on a
+  # mapping, or on a partition, isn't the device open twice.
+  h=$(lsblk -nr -o KNAME,TYPE,PKNAME,NAME -- "$d" </dev/null) || { echo "lsblk failed on $d" >&2; exit 1; }
+  printf '%s\n' "$h" | awk 'NR == 1 { k = $1 } NR > 1 && $2 == "crypt" && $3 == k { print "holder=" $4 }' || exit 1
 fi
 if cryptsetup status -- "$n" </dev/null >/dev/null 2>&1; then
   echo open=1
@@ -234,7 +239,7 @@ func parseLUKS(l LUKS, out string) (LUKSActual, error) {
 			if !luksUUID.MatchString(v) {
 				return LUKSActual{}, fmt.Errorf("the LUKS header on %s gives its UUID as %q, which isn't a UUID, so Conn3x won't use it", l.Device, v)
 			}
-			a.UUID = strings.ToLower(v)
+			a.UUID = v
 		case "slots":
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 0 {
@@ -249,7 +254,7 @@ func parseLUKS(l LUKS, out string) (LUKSActual, error) {
 				a.Sigs = append(a.Sigs, v)
 			}
 		case "holder":
-			if !lvmName.MatchString(v) {
+			if !holderName.MatchString(v) {
 				return LUKSActual{}, fmt.Errorf("reading %s: lsblk gave the mapping %q", l.Device, v)
 			}
 			a.Holders = append(a.Holders, v)
@@ -288,19 +293,35 @@ func (l LUKS) uuid(a LUKSActual) string {
 	if a.UUID != "" {
 		return a.UUID
 	}
-	return strings.ToLower(l.KnownUUID)
+	return l.KnownUUID
 }
 
 // ours reports whether crypttab fields f are this step's: name, on this
 // device by its LUKS UUID or its path.
-func (l LUKS) ours(f []string, a LUKSActual) bool {
+func (l LUKS) ours(f []string, a LUKSActual) bool { return l.onThis(f, a, l.uuid(a)) }
+
+// onThis reports whether crypttab fields f are a line for name on this
+// device, by uuid, if it's not "", or by its path.
+func (l LUKS) onThis(f []string, a LUKSActual, uuid string) bool {
 	if len(f) < 2 || f[0] != l.Name {
 		return false
 	}
-	if u := l.uuid(a); u != "" && (strings.EqualFold(f[1], "UUID="+u) || strings.EqualFold(f[1], "/dev/disk/by-uuid/"+u)) {
+	if uuid != "" && (strings.EqualFold(f[1], "UUID="+uuid) || strings.EqualFold(f[1], "/dev/disk/by-uuid/"+uuid)) {
 		return true
 	}
 	return f[1] == l.Device || f[1] == a.Real
+}
+
+// others are the crypttab lines for name that aren't on this device by
+// uuid or its path.
+func (l LUKS) others(a LUKSActual, uuid string) []string {
+	var left []string
+	for _, line := range a.CTLines {
+		if !l.onThis(strings.Fields(line), a, uuid) {
+			left = append(left, strings.TrimSpace(line))
+		}
+	}
+	return left
 }
 
 // hasLUKS reports whether a crypttab options field has the luks option.
@@ -369,7 +390,24 @@ func (l LUKS) apply(ctx context.Context, r modules.Runner, a LUKSActual) (LUKSAc
 	if h := a.otherHolder(l.Name); h != "" && l.State != LUKSPresent {
 		return LUKSActual{}, fmt.Errorf("%s is open as /dev/mapper/%s, not %s; close that by hand, or set name to %s", l.Device, h, l.Name, h)
 	}
-	if !a.IsLUKS || a.Slots == 0 {
+	format := !a.IsLUKS || a.Slots == 0
+	// A line the crypttab write would refuse stops the apply before it
+	// formats or opens anything. A format gives the device a new UUID, so
+	// then only a line by its path can be this step's.
+	if l.Crypttab != nil && *l.Crypttab {
+		uuid := a.UUID
+		if format {
+			uuid = ""
+		}
+		if left := l.others(a, uuid); len(left) > 0 {
+			why := "which isn't this device's"
+			if format {
+				why = "which a format would leave pointing at a UUID that isn't this device's"
+			}
+			return LUKSActual{}, fmt.Errorf("%s already has %s for %s, %s: %q. Nothing was changed. If %s replaced the disk the line was for, take the line out by hand and apply again; otherwise give this step another name", Crypttab, plural(len(left), "a line", "lines"), l.Name, why, left, l.Device)
+		}
+	}
+	if format {
 		if err := l.format(ctx, r); err != nil {
 			return LUKSActual{}, err
 		}
@@ -490,6 +528,20 @@ func (l LUKS) runKeyed(ctx context.Context, r modules.Runner, doing, script stri
 // device the path resolves to then. A tool that fails stops it.
 func (l LUKS) format(ctx context.Context, r modules.Runner) error {
 	check := `d=$(readlink -f -- "$d") || { echo "can't resolve $d" >&2; exit 1; }
+# rd DEV SKIP COUNT reads COUNT 512-byte sectors from SKIP, bypassing the
+# cache where dd can, and fails unless exactly every byte came back: dd
+# exits 0 on a read that returned nothing, and a dd that fails adds a
+# byte. A device that can't be read would answer blkid and wipefs with
+# nothing, and look empty.
+rd() {
+  got=$( { dd if="$1" bs=512 skip="$2" count="$3" iflag=direct </dev/null 2>/dev/null || printf x; } | wc -c) && [ $((got)) -eq $(($3 * 512)) ] && return 0
+  got=$( { dd if="$1" bs=512 skip="$2" count="$3" </dev/null 2>/dev/null || printf x; } | wc -c) && [ $((got)) -eq $(($3 * 512)) ]
+}
+sizeof() {
+  z=$(blockdev --getsize64 "$1" </dev/null) || { echo "blockdev failed on $1" >&2; return 1; }
+  case $z in ''|*[!0-9]*) echo "blockdev gave $1 a size of \"$z\"" >&2; return 1 ;; esac
+  printf '%s\n' "$z"
+}
 [ -b "$d" ] || { echo "$d isn't a block device on this host" >&2; exit 1; }
 tree=$(lsblk -nr -o NAME,TYPE,MOUNTPOINT -- "$d" </dev/null) || { echo "lsblk failed on $d, so Conn3x can't tell whether it's in use" >&2; exit 1; }
 [ -n "$tree" ] || { echo "lsblk listed nothing for $d" >&2; exit 1; }
@@ -501,6 +553,9 @@ kids=$(lsblk -nrp -o NAME -- "$d" </dev/null) || { echo "lsblk failed listing th
 kids=$(printf '%s\n' "$kids" | awk 'NR > 1') || { echo "awk failed reading the partitions on $d" >&2; exit 1; }
 for c in $kids; do
   [ -b "$c" ] || { echo "lsblk lists $c on $d, but it isn't a block device here, so Conn3x can't check it" >&2; exit 1; }
+  ks=$(sizeof "$c") || exit 1
+  kn=$((ks / 512)); [ "$kn" -le 2048 ] || kn=2048
+  [ "$kn" -gt 0 ] && rd "$c" 0 "$kn" || { echo "reading the start of $c, a partition on $d, failed, so Conn3x can't tell what it holds" >&2; exit 1; }
   cryptsetup isLuks -- "$c" </dev/null 2>/dev/null; rc=$?
   case $rc in
   0) s=$(slots "$c") || exit 1
@@ -510,6 +565,14 @@ for c in $kids; do
   *) echo "cryptsetup isLuks failed on $c, a partition on $d, with exit status $rc" >&2; exit 1 ;;
   esac
 done
+# A table the kernel hasn't read, as on a loop device attached without
+# -P or a dm device without kpartx maps, has partitions lsblk can't list,
+# so none of them was checked.
+pt=$(blkid -p -o value -s PTTYPE -- "$d" </dev/null); rc=$?
+case $rc in 0|2) ;; *) echo "blkid -p failed on $d with exit status $rc, so Conn3x can't tell what it holds" >&2; exit 1 ;; esac
+if [ -n "$pt" ] && [ -z "$kids" ]; then
+  echo "$d holds a $pt partition table, but the kernel lists no partitions on it, so Conn3x can't check what they hold, and won't format $d, even with force. Have the kernel read the table, with partprobe, kpartx or losetup -P, or wipe the table by hand if it's empty" >&2; exit 1
+fi
 luks=
 cryptsetup isLuks -- "$d" </dev/null 2>/dev/null; rc=$?
 case $rc in
@@ -519,18 +582,11 @@ case $rc in
 1) ;;
 *) echo "cryptsetup isLuks failed on $d with exit status $rc" >&2; exit 1 ;;
 esac
-size=$(blockdev --getsize64 "$d" </dev/null) || { echo "blockdev failed on $d" >&2; exit 1; }
-case $size in ''|*[!0-9]*) echo "blockdev gave $d a size of \"$size\"" >&2; exit 1 ;; esac
+size=$(sizeof "$d") || exit 1
 [ "$size" -ge 512 ] || { echo "$d is $size bytes, too small to hold LUKS" >&2; exit 1; }
-# A device that can't be read would answer blkid and wipefs with nothing,
-# so its first and last MiB must read, bypassing the cache where dd can.
-rd() {
-  dd if="$d" of=/dev/null bs=512 skip="$1" count="$2" iflag=direct </dev/null 2>/dev/null ||
-    dd if="$d" of=/dev/null bs=512 skip="$1" count="$2" </dev/null 2>/dev/null
-}
 secs=$((size / 512)) want=2048
 [ "$secs" -ge "$want" ] || want=$secs
-rd 0 "$want" && rd $((secs - want)) "$want" || { echo "reading the start or end of $d failed, so Conn3x can't tell what it holds" >&2; exit 1; }
+rd "$d" 0 "$want" && rd "$d" $((secs - want)) "$want" || { echo "reading the start or end of $d failed, so Conn3x can't tell what it holds" >&2; exit 1; }
 found=$(sigs "$d") || exit 1
 found=$(printf '%s\n' "$found" | awk 'NF && !seen[$0]++ { printf "%s ", $0 }') || { echo "awk failed reading $d's signatures" >&2; exit 1; }
 if [ -z "$luks" ]; then
@@ -716,26 +772,26 @@ func RemoveLUKS(ctx context.Context, r modules.Runner, l LUKS) error {
 			return err
 		}
 	}
-	if l.Crypttab != nil && *l.Crypttab {
-		off := false
-		l.Crypttab = &off
-		// With no UUID to match by, a line for name could be this step's on
-		// a disk that's gone; leaving it, and saying nothing, would have
-		// the next boot wait for that disk.
-		if l.uuid(a) == "" {
-			var left []string
-			for _, line := range a.CTLines {
-				if !l.ours(strings.Fields(line), a) {
-					left = append(left, strings.TrimSpace(line))
-				}
-			}
-			if len(left) > 0 {
-				return fmt.Errorf("%s can't be read, and the step has no LUKS UUID in state to find its line by, so Conn3x can't tell whether %s %q in %s is this step's. If it is, take it out by hand, then remove the step again", l.Device, plural(len(left), "the line", "the lines"), left, Crypttab)
-			}
-		}
-		return l.writeCrypttab(ctx, r, a)
+	if l.Crypttab == nil || !*l.Crypttab {
+		return nil
 	}
-	return nil
+	// A line for name left behind, on a disk that's gone or one that took
+	// the path when /dev/sdX names shifted, would have the next boot wait
+	// for it, so removal says so rather than succeed.
+	left := l.others(a, l.uuid(a))
+	off := false
+	l.Crypttab = &off
+	if err := l.writeCrypttab(ctx, r, a); err != nil {
+		return err
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	why := "isn't on " + l.Device + " by its LUKS UUID or its path"
+	if l.uuid(a) == "" {
+		why = "may be this step's: " + l.Device + " can't be read, and the step has no LUKS UUID in state to tell"
+	}
+	return fmt.Errorf("%s still has %s for %s that %s: %q. If %s from a disk this step used, take it out by hand, then remove the step again. If %s another disk's, keep it, and drop this step from state with conn3x state rm instead", Crypttab, plural(len(left), "a line", "lines"), l.Name, why, left, plural(len(left), "it's", "they're"), plural(len(left), "it's", "they're"))
 }
 
 func plural(n int, one, many string) string {

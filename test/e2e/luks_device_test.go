@@ -20,8 +20,9 @@ type luksVars struct {
 
 // luks_device on a real loop device: format, open, a file system mounted
 // on it, a clean plan, close, removal, a refused format of a device that
-// holds ext4, and force refused on a GPT disk with a LUKS partition. The passphrase goes as an ephemeral variable and must
-// never reach state. Containers can't make loop devices, so this runs only
+// holds ext4, force refused on a GPT disk with a LUKS partition, removal
+// with another disk at the path, and a blank disk with the old line. The
+// passphrase goes as an ephemeral variable and must never reach state. Containers can't make loop devices, so this runs only
 // when CONN3X_E2E_LOOPS names one the container may use, as root, as for
 // TestStorageOnLoopDevices; it uses the first, which needs partition
 // scanning, losetup -P, for the partition case:
@@ -141,4 +142,37 @@ func TestLUKSDeviceOnALoopDevice(t *testing.T) {
 	}
 	box.exec("", "wipefs", "-a", p1)
 	box.exec("", "wipefs", "-a", dev)
+
+	// Another LUKS disk at the device's path, as when /dev/sdX names
+	// shift: removing the step reports the old disk's line, never leaves
+	// it with a success.
+	write(luksVars{State: "present", LUKS: true})
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	oldLine := sh("grep '^c3luks ' /etc/crypttab")
+	box.exec("", "wipefs", "-a", dev)
+	box.exec("another disk", "cryptsetup", "luksFormat", "--batch-mode", "--pbkdf-memory", "65536", "--key-file=-", dev)
+	write(luksVars{})
+	out, code = w.conn3x("apply", "-auto-approve", "-no-color")
+	if flat := strings.Join(strings.Fields(out), " "); code == 0 || !strings.Contains(flat, oldLine) || !strings.Contains(flat, "conn3x state rm") {
+		t.Errorf("removal with another disk at the path should name the old line (exit %d):\n%s", code, out)
+	}
+	if got := sh("grep '^c3luks ' /etc/crypttab || true"); got != oldLine {
+		t.Errorf("crypttab after the failed removal: %q", got)
+	}
+	sh("sed -i '/^c3luks /d' /etc/crypttab")
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+
+	// A blank disk in place of the old one, with its UUID= line still
+	// there: the apply stops before it formats anything.
+	box.exec("", "wipefs", "-a", dev)
+	sh("echo '" + oldLine + "' >> /etc/crypttab")
+	write(luksVars{State: "opened", LUKS: true})
+	out, code = w.conn3x("apply", "-auto-approve", "-no-color")
+	if flat := strings.Join(strings.Fields(out), " "); code == 0 || !strings.Contains(flat, "a format would leave pointing at a UUID") || !strings.Contains(flat, "Nothing was changed") {
+		t.Errorf("a blank disk with the old line should stop before a format (exit %d):\n%s", code, out)
+	}
+	if got := sh("blkid -p -o value -s TYPE " + dev + " || true"); got != "" {
+		t.Errorf("the blank disk holds %q after the refusal", got)
+	}
+	sh("sed -i '/^c3luks /d' /etc/crypttab")
 }

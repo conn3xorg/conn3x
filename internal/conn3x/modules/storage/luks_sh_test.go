@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,6 +52,11 @@ case $last in *kid*)
   [ -z "${STUB_KID_BLKID_OUT:-}" ] || echo "$STUB_KID_BLKID_OUT"
   exit "${STUB_KID_BLKID_RC:-2}" ;;
 esac
+# -s PTTYPE answers STUB_PTTYPE; STUB_BLKID_OUT is the TYPE.
+case " $* " in *" PTTYPE "*)
+  [ -z "${STUB_PTTYPE:-}" ] || { echo "$STUB_PTTYPE"; exit 0; }
+  exit "${STUB_BLKID_RC:-2}" ;;
+esac
 [ -z "${STUB_BLKID_OUT:-}" ] || echo "$STUB_BLKID_OUT"
 exit "${STUB_BLKID_RC:-2}"`,
 	"wipefs": `eval "last=\${$#}"
@@ -67,7 +73,13 @@ echo "${STUB_LSBLK_OUT:-loop0 loop }"
 exit "${STUB_LSBLK_RC:-0}"`,
 	"blockdev": `echo "${STUB_SIZE:-268435456}"
 exit "${STUB_BLOCKDEV_RC:-0}"`,
-	"dd": `exit "${STUB_DD_RC:-0}"`,
+	// dd writes the sectors asked for, STUB_DD_SHORT bytes fewer, and
+	// STUB_DD_KID_SHORT fewer on a partition.
+	"dd": `count=0 short=${STUB_DD_SHORT:-0}
+for a; do case $a in count=*) count=${a#count=} ;; if=*kid*) short=${STUB_DD_KID_SHORT:-0} ;; esac; done
+n=$((count * 512 - short))
+[ "$n" -le 0 ] || head -c "$n" /dev/zero
+exit "${STUB_DD_RC:-0}"`,
 	"cryptsetup": `case $1:${3:-} in
 isLuks:*kid*) exit "${STUB_KID_ISLUKS_RC:-1}" ;;
 luksDump:*kid*) [ -z "${STUB_KID_DUMP:-}" ] || printf '%s\n' "$STUB_KID_DUMP"; exit "${STUB_KID_DUMP_RC:-0}" ;;
@@ -94,34 +106,60 @@ func blockDevice(t *testing.T) string {
 	return ""
 }
 
+// stubSrc holds the stubs and the awk wrapper, written once before any
+// test runs. Writing an executable while a parallel test forks can leave
+// the fork holding it open, and its exec then fails with ETXTBSY, so each
+// host's PATH only links to these.
+var stubSrc string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "conn3x-luks-stubs-")
+	if err == nil {
+		stubSrc = dir
+		for name, body := range luksStubs {
+			if err = os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+				break
+			}
+		}
+		if p, lerr := exec.LookPath("awk"); lerr == nil && err == nil {
+			// awk that fails on the format's busy check, and only there.
+			wrap := "#!/bin/sh\ncase \"${STUB_AWK_FAIL_BUSY:-}:$1\" in 1:*'\"part\"'*) exit 2 ;; esac\nexec " + p + " \"$@\"\n"
+			err = os.WriteFile(filepath.Join(dir, "awk"), []byte(wrap), 0o755)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "writing the LUKS stubs:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(stubSrc)
+	os.Exit(code)
+}
+
 func newStubHost(t *testing.T, missing ...string) *stubHost {
 	dir := t.TempDir()
 	gone := func(name string) bool { return strings.Contains(" "+strings.Join(missing, " ")+" ", " "+name+" ") }
-	for _, tool := range []string{"sh", "id", "readlink", "awk", "sed", "head", "cat"} {
+	link := func(from, name string) {
+		if err := os.Symlink(from, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tool := range []string{"sh", "id", "readlink", "awk", "sed", "head", "cat", "wc"} {
 		p, err := exec.LookPath(tool)
 		if err != nil {
 			t.Skipf("no %s here", tool)
 		}
-		if gone(tool) {
-			continue
-		}
-		if tool == "awk" {
-			// awk that fails on the format's busy check, and only there.
-			wrap := "#!/bin/sh\ncase \"${STUB_AWK_FAIL_BUSY:-}:$1\" in 1:*'\"part\"'*) exit 2 ;; esac\nexec " + p + " \"$@\"\n"
-			if err := os.WriteFile(filepath.Join(dir, tool), []byte(wrap), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
-		if err := os.Symlink(p, filepath.Join(dir, tool)); err != nil {
-			t.Fatal(err)
+		switch {
+		case gone(tool):
+		case tool == "awk":
+			link(filepath.Join(stubSrc, "awk"), tool)
+		default:
+			link(p, tool)
 		}
 	}
-	for name, body := range luksStubs {
+	for name := range luksStubs {
 		if !gone(name) {
-			if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			link(filepath.Join(stubSrc, name), name)
 		}
 	}
 	return &stubHost{dir: dir}
@@ -159,6 +197,8 @@ func TestLUKSToolFailuresNeverFormat(t *testing.T) {
 		"blockdev fails":          {env: []string{"STUB_BLOCKDEV_RC=1"}, want: "blockdev failed"},
 		"a size that isn't one":   {env: []string{"STUB_SIZE=lots"}, want: "a size of"},
 		"an unreadable device":    {env: []string{"STUB_DD_RC=1"}, want: "reading the start or end"},
+		"a short read":            {env: []string{"STUB_DD_SHORT=512"}, want: "reading the start or end"},
+		"an unscanned table":      {env: []string{"STUB_PTTYPE=gpt"}, want: "the kernel lists no partitions on it"},
 		"awk fails on lsblk":      {env: []string{"STUB_AWK_FAIL_BUSY=1"}, want: "awk failed reading lsblk"},
 		"damaged LUKS header":     {env: []string{"STUB_BLKID_RC=0", "STUB_BLKID_OUT=crypto_LUKS"}, want: "can't read"},
 		"a newline in the UUID":   {env: []string{"STUB_ISLUKS_RC=0", "STUB_UUID=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0\nctline=data x none luks"}, want: "holds a newline"},
@@ -353,6 +393,7 @@ func TestLUKSForceNeverFormatsOverALUKSPartition(t *testing.T) {
 		"wipefs fails on it":       {env: []string{"STUB_KID_WIPEFS_RC=1"}, kid: true, want: "wipefs failed"},
 		"lsblk can't list them":    {env: []string{"STUB_KIDS_RC=1"}, kid: true, want: "lsblk failed listing the partitions"},
 		"one that isn't a device":  {kid: false, want: "isn't a block device here"},
+		"its start can't be read":  {env: []string{"STUB_DD_KID_SHORT=1"}, kid: true, want: "reading the start of"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -363,7 +404,7 @@ func TestLUKSForceNeverFormatsOverALUKSPartition(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			h.env = append([]string{"STUB_KIDS=" + kid, "STUB_BLKID_RC=0", "STUB_BLKID_OUT=gpt"}, c.env...)
+			h.env = append([]string{"STUB_KIDS=" + kid, "STUB_BLKID_RC=0", "STUB_BLKID_OUT=gpt", "STUB_PTTYPE=gpt"}, c.env...)
 			l := LUKS{Device: dev, Name: "data", State: LUKSPresent, Passphrase: secret, Force: true}
 			err := l.format(ctx, h)
 			if err == nil || !strings.Contains(err.Error(), c.want) || h.formatted() {
@@ -380,9 +421,21 @@ func TestLUKSForceNeverFormatsOverALUKSPartition(t *testing.T) {
 	if err := os.Symlink(dev, kid); err != nil {
 		t.Fatal(err)
 	}
-	h.env = []string{"STUB_KIDS=" + kid, "STUB_BLKID_RC=0", "STUB_BLKID_OUT=gpt"}
+	h.env = []string{"STUB_KIDS=" + kid, "STUB_BLKID_RC=0", "STUB_BLKID_OUT=gpt", "STUB_PTTYPE=gpt"}
 	l := LUKS{Device: dev, Name: "data", State: LUKSPresent, Passphrase: secret, Force: true}
 	if err := l.format(ctx, h); err != nil || !h.formatted() {
 		t.Errorf("an empty partition, with force: %v, formatted %v", err, h.formatted())
+	}
+}
+
+// A holder is a crypt mapping right on the device: one nested on it, or
+// on a partition, isn't, and a name lsblk prints with an @ reads fine.
+func TestLUKSHoldersAreOnlyDirectMappings(t *testing.T) {
+	dev := blockDevice(t)
+	h := newStubHost(t)
+	h.env = []string{"STUB_LSBLK_OUT=loop0 loop  \ndm-0 crypt loop0 data@1\ndm-1 crypt dm-0 inner\nloop0p1 part loop0 loop0p1\ndm-2 crypt loop0p1 onpart"}
+	a, err := ReadLUKS(ctx, h, LUKS{Device: dev, Name: "data", State: LUKSPresent})
+	if err != nil || len(a.Holders) != 1 || a.Holders[0] != "data@1" {
+		t.Errorf("holders %q, %v", a.Holders, err)
 	}
 }
