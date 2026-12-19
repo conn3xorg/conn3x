@@ -110,26 +110,9 @@ func TestSecretPaths(t *testing.T) {
 		"include_role own": {"defaults/main.yml": "code: ZZS1\n", "tasks/inner.yml": line("code"),
 			"tasks/main.yml": "- no_log: true\n  include_role: {name: role, tasks_from: inner}\n"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			// include_role names the role by its directory.
-			in := map[string]string{}
-			for k, v := range files {
-				in["role/"+k] = v
-			}
-			dir := filepath.Join(writeRole(t, in), "role")
-			res, err := ConvertRole(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			leaks(t, res, "ZZS")
-		})
+		t.Run(name, func(t *testing.T) { roleLeaks(t, files) })
 	}
-	web := map[string]string{"roles/web/defaults/main.yml": "seed: a\n",
-		"roles/web/tasks/main.yml": "- name: register\n  no_log: true\n  command: \"register {{ code }}\"\n"}
-	for name, tc := range map[string]struct {
-		site, inv string
-		files     map[string]string
-	}{
+	for name, tc := range map[string]playCase{
 		"play template": {site: "- hosts: all\n  vars: {base: ZZS1}\n  tasks:\n    - name: t\n      no_log: true\n      template: {src: t.j2, dest: /etc/x}\n" +
 			"    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ base }}\"}\n", files: map[string]string{"templates/t.j2": "{{ base }}\n"}},
 		"play include named tasks": {site: "- hosts: all\n  vars: {seed: ZZS1}\n  tasks:\n    - include_tasks: tasks\n      no_log: true\n  roles: [web]\n",
@@ -167,34 +150,60 @@ func TestSecretPaths(t *testing.T) {
 		"role to role vars": {site: "- hosts: all\n  roles: [outer]\n"},
 		"role to role meta": {site: "- hosts: all\n  roles: [outer2]\n"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			files := map[string]string{"site.yml": tc.site, "v.yml": "db_password: \"{{ base }}\"\n",
-				"roles/outer/defaults/main.yml": "seed: ZZS1\n", "roles/outer/tasks/main.yml": "- include_role: {name: web}\n  vars: {db_password: \"{{ seed }}\"}\n",
-				"roles/outer2/defaults/main.yml": "seed: ZZS1\n", "roles/outer2/meta/main.yml": "dependencies:\n  - {role: web, db_password: \"{{ seed }}\"}\n",
-				"roles/outer2/tasks/main.yml": line("seed")}
-			for k, v := range web {
-				files[k] = v
-			}
-			for k, v := range tc.files {
-				files[k] = v
-			}
-			dir := writeRole(t, files)
-			opts := Options{Roles: true}
-			if tc.inv != "" {
-				writeFile(t, filepath.Join(dir, "hosts.yml"), tc.inv)
-				inv, err := ReadInventory(filepath.Join(dir, "hosts.yml"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				opts.Inventory = inv
-			}
-			res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			leaks(t, res, "ZZS")
-		})
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
 	}
+}
+
+// roleLeaks converts the role files make up, in a directory named role,
+// and fails t if the secret ZZS reaches the result.
+func roleLeaks(t *testing.T, files map[string]string) {
+	t.Helper()
+	// include_role names the role by its directory.
+	in := map[string]string{}
+	for k, v := range files {
+		in["role/"+k] = v
+	}
+	res, err := ConvertRole(filepath.Join(writeRole(t, in), "role"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
+}
+
+// playCase is a playbook, an inventory if not empty, and more files.
+type playCase struct {
+	site, inv string
+	files     map[string]string
+}
+
+// playLeaks converts the playbook beside roles web, outer and outer2, and
+// fails t if the secret ZZS reaches the result. web's no_log task reads
+// code; outer and outer2 pass their secret to web.
+func playLeaks(t *testing.T, tc playCase) {
+	t.Helper()
+	files := map[string]string{"site.yml": tc.site, "v.yml": "db_password: \"{{ base }}\"\n",
+		"roles/web/defaults/main.yml": "seed: a\n", "roles/web/tasks/main.yml": "- name: register\n  no_log: true\n  command: \"register {{ code }}\"\n",
+		"roles/outer/defaults/main.yml": "seed: ZZS1\n", "roles/outer/tasks/main.yml": "- include_role: {name: web}\n  vars: {db_password: \"{{ seed }}\"}\n",
+		"roles/outer2/defaults/main.yml": "seed: ZZS1\n", "roles/outer2/meta/main.yml": "dependencies:\n  - {role: web, db_password: \"{{ seed }}\"}\n",
+		"roles/outer2/tasks/main.yml": "- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ seed }}\"}\n"}
+	for k, v := range tc.files {
+		files[k] = v
+	}
+	dir := writeRole(t, files)
+	opts := Options{Roles: true}
+	if tc.inv != "" {
+		writeFile(t, filepath.Join(dir, "hosts.yml"), tc.inv)
+		inv, err := ReadInventory(filepath.Join(dir, "hosts.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.Inventory = inv
+	}
+	res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
 }
 
 // A role under a directory named main.something still ties its vars files

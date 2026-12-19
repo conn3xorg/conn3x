@@ -461,14 +461,14 @@ func scalarsIn(n *yaml.Node, f func(string)) {
 // when's or a loop's is.
 func jinjaNames(s string, bare bool, f func(string)) {
 	parts := []string{s}
-	if dynVars.MatchString(s) {
-		f("*") // a name built at run time, or a template's: it could be any
-	}
 	// Braces it can't pair, as in a string, can hide a name: read it all.
 	if !bare && !quotedBrace.MatchString(s) && strings.Count(s, "{{") == strings.Count(s, "}}") && strings.Count(s, "{%") == strings.Count(s, "%}") {
 		parts = jinjaPart.FindAllString(s, -1)
 	}
 	for _, p := range parts {
+		if builtName(p) {
+			f("*") // a name built at run time, or a template's: it could be any
+		}
 		for _, w := range jinjaWord.FindAllString(p, -1) {
 			f(w)
 		}
@@ -478,12 +478,52 @@ func jinjaNames(s string, bare bool, f func(string)) {
 var (
 	jinjaPart = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
 	jinjaWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
-	// dynVars finds a variable looked up by a name Jinja builds, as
-	// lookup('vars', 'a' ~ b) or vars[x], or a template lookup. quotedBrace
-	// finds braces in a string, which the scan can't tell from Jinja's.
-	dynVars     = regexp.MustCompile(`(['"]vars['"]\s*,|\bvars\s*\[)\s*([A-Za-z_]|[^}\])]*(~|\+|%|\bformat\b|\bjoin\b))|['"](ansible\.builtin\.)?template['"]\s*,`)
+	// quotedBrace finds braces in a string, which the scan can't tell
+	// from Jinja's.
 	quotedBrace = regexp.MustCompile(`'[^']*([{}%]\}|\{[{%])[^']*'|"[^"]*([{}%]\}|\{[{%])[^"]*"`)
+	// See builtName.
+	tmplLookup = regexp.MustCompile(`['"](ansible\.builtin\.)?template['"]\s*,`)
+	varsLookup = regexp.MustCompile(`['"](ansible\.builtin\.)?vars['"]\s*,`)
+	litTerms   = regexp.MustCompile(`^\s*(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))*\s*(?:\)|,\s*default\s*=)`)
+	varsWord   = regexp.MustCompile(`\b(host)?vars\b`)
+	hostKey    = regexp.MustCompile(`^\s*\[[^\[\]]*\]`)
+	litKey     = regexp.MustCompile(`^\s*(?:\[\s*(?:'[^']*'|"[^"]*")\s*\]|\.[A-Za-z_]\w*\s*(?:[^\w\s(]|$))`)
 )
+
+// builtName reports whether the Jinja in p could read a variable by a name
+// it builds at run time, or a template, either of which could read any:
+// a vars lookup whose names aren't all string literals, and any use of
+// vars or hostvars but a literal subscript or field, as vars['x'],
+// vars.x or hostvars[h]['x'] are. vars.get(...), vars | f, {% set v =
+// vars %}, adjacent literals and a name built by ~, join or replace all
+// count.
+func builtName(p string) bool {
+	if tmplLookup.MatchString(p) {
+		return true
+	}
+	for _, m := range varsLookup.FindAllStringIndex(p, -1) {
+		if !litTerms.MatchString(p[m[1]:]) {
+			return true
+		}
+	}
+	for _, m := range varsWord.FindAllStringSubmatchIndex(p, -1) {
+		if m[0] > 0 && strings.ContainsRune(`'".`, rune(p[m[0]-1])) {
+			continue // a string, as a lookup's name is, or another's field
+		}
+		rest := p[m[1]:]
+		if m[2] >= 0 { // hostvars: a host, then a name
+			at := hostKey.FindStringIndex(rest)
+			if at == nil {
+				return true
+			}
+			rest = rest[at[1]:]
+		}
+		if !litKey.MatchString(rest) {
+			return true
+		}
+	}
+	return false
+}
 
 // noLogNote says how a converted no_log task's secrets reach the host.
 func noLogNote(uses map[string]int) string {
