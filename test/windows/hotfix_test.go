@@ -290,12 +290,17 @@ foreach ($cab in $A.cabs) {
 	return strings.TrimSpace(res.Text)
 }
 
-// mum is an update.mum with this identity, as a cabinet's own manifest.
+// mum is an update.mum with this identity, as a cabinet's own manifest. A
+// servicing stack's says permanence="permanent".
 func mum(name, version string) string {
+	permanence := ""
+	if strings.Contains(name, "ServicingStack") {
+		permanence = ` permanence="permanent"`
+	}
 	return `<?xml version="1.0" encoding="utf-8"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v3" manifestVersion="1.0">
   <assemblyIdentity name="` + name + `" version="` + version + `" processorArchitecture="amd64" language="neutral" publicKeyToken="31bf3856ad364e35"/>
-  <package identifier="KB" releaseType="Update"><update name="x"><package integrate="hidden"><assemblyIdentity name="Inner" version="1.0.0.0" processorArchitecture="amd64" language="neutral" publicKeyToken="31bf3856ad364e35"/></package></update></package>
+  <package identifier="KB" releaseType="Update"` + permanence + `><update name="x"><package integrate="hidden"><assemblyIdentity name="Inner" version="1.0.0.0" processorArchitecture="amd64" language="neutral" publicKeyToken="31bf3856ad364e35"/></package></update></package>
 </assembly>
 `
 }
@@ -387,7 +392,15 @@ func TestHotfixRealLayout(t *testing.T) {
 		{[]string{"update.mum", `/x/update.mum`}, "climbs out of where it's expanded"},
 		{[]string{"update.mum", `sub\update.mum`}, "doesn't hold one update.mum, at the top"},
 		{[]string{`sub\update.mum`}, "doesn't hold one update.mum, at the top"},
+		{[]string{"update.mum", `a\..\b`}, "climbs out of where it's expanded"},
+		{[]string{"update.mum", `/..`}, "climbs out of where it's expanded"},
+		{[]string{"update.mum", `a\.\b`}, "climbs out of where it's expanded"},
+		{[]string{"update.mum", `a\\b`}, "climbs out of where it's expanded"},
 		{[]string{"amd64_x\\a.manifest", "update.mum"}, ""},
+		// Real names, from KB5137284 and KB5071547's servicing stack: Windows
+		// shortens a long part with two dots in the middle.
+		{[]string{"x86_netfx4-workflowserv..ormancecounters_dll_b03f5f7f11d50a3a_4.0.15920.100_none_f655db3893d2eaba.manifest", "update.mum"}, ""},
+		{[]string{"amd64_deployment-4bc5e747..ee930496d8b4658bcdb_31bf3856ad364e35_10.0.20348.4400_none_23decec06c95592c.manifest", "update.mum"}, ""},
 	} {
 		dir := tempDir(t, c)
 		putFile(t, c, dir+`\Windows10.0-KB5012170-x64_PSFX.cab`, cabinet(0, tc.names...))

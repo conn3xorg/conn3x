@@ -114,7 +114,7 @@ func readWinHotfix(ctx context.Context, req providers.ReadResourceRequest) provi
 		resp.Diagnostics = resp.Diagnostics.Append(fmt.Errorf("windows_hotfix: %w", err))
 		return resp
 	}
-	resp.NewState = withSync(req.PriorState, s.Installed != hf.Absent)
+	resp.NewState = withSync(req.PriorState, s.In(hf.Absent) != hf.Absent)
 	return resp
 }
 
@@ -148,7 +148,7 @@ func applyWinHotfix(ctx context.Context, req providers.ApplyResourceChangeReques
 		return fail(err)
 	}
 	restart, installed := false, false
-	if s.Installed == hf.Absent {
+	if s.In(hf.Absent) == hf.Absent {
 		var carried []string
 		if restart, carried, err = windows.ApplyHotfix(ctx, h.raw(), hf, ids, timeout); err != nil {
 			return fail(fmt.Errorf("%s: %w", hf.KB, err))
@@ -161,7 +161,7 @@ func applyWinHotfix(ctx context.Context, req providers.ApplyResourceChangeReques
 		}
 		// A removal waiting for the reboot is done; the reboot is recorded.
 		restart = restart || hf.Absent && s.Removing
-		if s.Installed == hf.Absent {
+		if s.In(hf.Absent) == hf.Absent {
 			if hf.Absent {
 				return fail(fmt.Errorf("%s is still installed after DISM removed it", hf.KB))
 			}

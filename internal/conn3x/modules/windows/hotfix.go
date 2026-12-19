@@ -70,6 +70,7 @@ type HotfixState struct {
 	Installed bool     // listed by Win32_QuickFixEngineering, or as an installed DISM package
 	Pending   bool     // a DISM package for it waits for a reboot to install
 	Removing  bool     // a DISM package for it waits for a reboot to go: removed, as far as a step goes
+	Some      bool     // some of the packages its .msu carried are in, if not all
 	Packages  []string // its DISM packages, installed or pending: named for it, or ones its .msu carried
 }
 
@@ -141,13 +142,20 @@ func hotfixState(kb string, ids []string, raw json.RawMessage) (HotfixState, err
 	if len(ids) > 0 && have == len(ids) {
 		s.Installed = true
 	}
+	s.Some = have > 0
 	// Windows' hotfix list keeps a removed update until the reboot: its
 	// packages waiting to go, with none of them still in, mean it's removed.
 	s.Removing = s.Removing && len(s.Packages) == 0
 	if s.Removing {
-		s.Installed = false
+		s.Installed = false // and Some is false: nothing matched is in
 	}
 	return s, nil
+}
+
+// In reports whether the update counts as installed: for an install, all
+// of it; for a removal, any of it, so a part left behind is removed too.
+func (s HotfixState) In(removing bool) bool {
+	return s.Installed || removing && s.Some
 }
 
 // ReadHotfix reports whether kb is installed. It asks both
@@ -182,7 +190,7 @@ func ApplyHotfix(ctx context.Context, r ps.Runner, h Hotfix, ids []string, timeo
 	args := map[string]any{"present": !h.Absent, "kb": h.KB, "wait_ms": installerWait(timeout).Milliseconds()}
 	if h.Absent {
 		s, err := ReadHotfix(ctx, r, h.KB, ids)
-		if err != nil || !s.Installed {
+		if err != nil || !s.In(true) {
 			return false, nil, err
 		}
 		if len(s.Packages) == 0 {

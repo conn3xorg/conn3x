@@ -121,6 +121,20 @@ func TestHotfixState(t *testing.T) {
 	if got, _ := hotfixState("KB5034439", ids, half); !got.Installed || got.Removing {
 		t.Errorf("one of two packages waiting to go: %+v", got)
 	}
+	// Removing a cumulative update leaves its permanent servicing stack,
+	// which isn't remembered and has no KB in its name: still removed.
+	ssu := raw(map[string]any{"hotfixes": []string{"KB5071547"}, "packages": []any{
+		map[string]any{"name": "Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.4529.1.9", "state": "UninstallPending"},
+		map[string]any{"name": "Package_for_ServicingStack_4529~31bf3856ad364e35~amd64~~20348.4529.1.1", "state": "Installed"},
+	}})
+	if got, _ := hotfixState("KB5071547", []string{"Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.4529.1.9"}, ssu); got.In(true) || got.In(false) || !got.Removing {
+		t.Errorf("a removed cumulative update beside its servicing stack: %+v", got)
+	}
+	// Part of what the .msu carried: installed for a removal, not for an install.
+	part := raw(map[string]any{"packages": []any{map[string]any{"name": ids[0], "state": "Installed"}}})
+	if got, _ := hotfixState("KB5034439", ids, part); got.In(false) || !got.In(true) || !reflect.DeepEqual(got.Packages, []string{ids[0]}) {
+		t.Errorf("one of two carried packages: %+v", got)
+	}
 	// Remembered identities don't loosen the KB match.
 	other := raw(map[string]any{"packages": []any{map[string]any{"name": "Package_for_KB50344390~x", "state": "Installed"}}})
 	if got, _ := hotfixState("KB5034439", ids, other); got.Installed || len(got.Packages) != 0 {
@@ -236,7 +250,18 @@ func TestHotfixScriptsPinned(t *testing.T) {
 		// Each identity from the .cab's own update.mum, the only one in it,
 		// expanded into a new admin-only folder, parsed with no DTD.
 		`$inner = @(Get-CabNames (Join-Path $here $cab) "the .msu's $cab")`,
-		"if ($n.Contains('..') -or $n.StartsWith('\\') -or $n.StartsWith('/') -or $n.Contains(':')) { throw",
+		"$steps = $n.Split([char[]]@('\\', '/'))",
+		"if ($n.StartsWith('\\') -or $n.StartsWith('/') -or $n.Contains(':') -or $steps -contains '..' -or $steps -contains '.' -or $steps -contains '') { throw",
+		// A permanent package, a servicing stack, is never remembered or removed.
+		"$permanent = [string]$mum.DocumentElement.GetAttribute('permanence') -eq 'permanent'",
+		"if ($n.LocalName -eq 'package' -and [string]$n.GetAttribute('permanence') -eq 'permanent') { $permanent = $true }",
+		"if (-not $permanent) { [void]$ids.Add($id) }",
+		"$ident = $who[0]",
+		// A retry before the reboot remembers what an earlier try left pending.
+		"$script:before = @($ids | Where-Object { (Get-PackageState $_) -eq 'Installed' })",
+		"$script:pending = @($ids | Where-Object { (Get-PackageState $_) -eq 'InstallPending' })",
+		"$packages = @($script:ids | Where-Object { $script:before -notcontains $_ -and $script:pending -notcontains $_ })",
+		"if (-not $packages.Count) { $packages = @($script:pending) }",
 		"$mums = @($inner | Where-Object { $_.Split([char[]]@('\\', '/'))[-1] -eq 'update.mum' })",
 		"if ($mums.Count -ne 1 -or $mums[0] -ne 'update.mum') { throw",
 		"if (($i -band 255) -eq 0 -and (Get-Left) -le 0) { throw",
@@ -248,8 +273,6 @@ func TestHotfixScriptsPinned(t *testing.T) {
 		"if ($who.Count -ne 1) { throw",
 		// Only what wasn't installed before is remembered; a removal waiting
 		// for the reboot records it.
-		"$script:before = @($ids | Where-Object { @('Installed', 'InstallPending') -contains (Get-PackageState $_) })",
-		"$packages = @($script:ids | Where-Object { $script:before -notcontains $_ })",
 		"if ((Get-PackageState $id) -eq 'UninstallPending') { $restart = $true }",
 		"if ($lang -eq 'neutral') { $lang = '' }",
 		"$id = $parts[0] + '~' + $parts[1] + '~' + $parts[2] + '~' + $lang + '~' + $parts[3]",
@@ -318,7 +341,7 @@ func TestHotfixScriptsPinned(t *testing.T) {
 			t.Errorf("apply_hotfix.ps1 lacks %s", want)
 		}
 	}
-	for _, bad := range []string{"SelectNodes", "SelectSingleNode", "-ceq", "-ccontains", "-cnotcontains", "wusa", "cmd.exe /c", "cmd /c", "Add-WindowsPackage", "Expand-Archive", "Invoke-Expression"} {
+	for _, bad := range []string{"$a = ", "$n.Contains('..')", "SelectNodes", "SelectSingleNode", "-ceq", "-ccontains", "-cnotcontains", "wusa", "cmd.exe /c", "cmd /c", "Add-WindowsPackage", "Expand-Archive", "Invoke-Expression"} {
 		if strings.Contains(strings.ToLower(body), strings.ToLower(bad)) {
 			t.Errorf("apply_hotfix.ps1 uses %s", bad)
 		}

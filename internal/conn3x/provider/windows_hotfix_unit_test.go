@@ -160,3 +160,39 @@ func TestWinHotfixRemovalPendingReboot(t *testing.T) {
 		t.Error("a pending removal read as out of sync")
 	}
 }
+
+// Removing an update of which only part is still in removes that part.
+func TestWinHotfixRemovesWhatsLeft(t *testing.T) {
+	h := newWinFakeHost(t)
+	a, b := "Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.4529.1.9", "Package_for_Other~31bf3856ad364e35~amd64~~1.0"
+	h.on("apply_hotfix.ps1", map[string]any{"restart": true, "packages": []string{a, b}})
+	winSvcOnApplied(h, "read_hotfix.ps1", "apply_hotfix.ps1", map[string]any{},
+		map[string]any{"packages": []any{map[string]any{"name": a, "state": "InstallPending"}, map[string]any{"name": b, "state": "InstallPending"}}})
+	present := h.step("conn3x_windows_hotfix", map[string]cty.Value{"kb": cty.StringVal("KB5071547"), "source": cty.StringVal(`C:\kb\x.msu`), "sha256": cty.StringVal(winSvcSHA)})
+	state := h.create("conn3x_windows_hotfix", present)
+	// Only a is still in.
+	h.onFunc("read_hotfix.ps1", func(map[string]any) (any, string) {
+		if len(h.sent("apply_hotfix.ps1")) > 1 {
+			return map[string]any{}, ""
+		}
+		return map[string]any{"packages": []any{map[string]any{"name": a, "state": "Installed"}}}, ""
+	})
+	h.on("apply_hotfix.ps1", map[string]any{"restart": false})
+	absent := h.step("conn3x_windows_hotfix", map[string]cty.Value{"kb": cty.StringVal("KB5071547"), "state": cty.StringVal("absent")})
+	if r := h.read("conn3x_windows_hotfix", state); winSynced(t, r.NewState) {
+		t.Error("half an update read as all of it")
+	}
+	// For a removal, the half that's left reads as installed.
+	vals := state.AsValueMap()
+	vals["state"] = cty.StringVal("absent")
+	if r := h.read("conn3x_windows_hotfix", cty.ObjectVal(vals)); winSynced(t, r.NewState) {
+		t.Error("half an update read as removed")
+	}
+	r := h.update("conn3x_windows_hotfix", state, absent)
+	if r.Diagnostics.HasErrors() {
+		t.Fatal(r.Diagnostics.Err())
+	}
+	if got := h.sent("apply_hotfix.ps1"); len(got) != 2 || got[1]["present"] != false || len(got[1]["packages"].([]any)) != 1 || got[1]["packages"].([]any)[0] != a {
+		t.Errorf("removal sent %v", got)
+	}
+}

@@ -15,6 +15,7 @@ param($A)
 $dism = Join-Path $env:WINDIR 'System32\dism.exe'
 $script:ids = @()
 $script:before = @()
+$script:pending = @()
 
 # Test-PlainName: letters, digits, . _ and - only (and ~ with -Tilde, for a
 # DISM package identity), not starting with a dot, so no path or stream fits
@@ -137,8 +138,12 @@ if (-not $A.present) {
         # An update's .cab holds folders of files, but each name has to stay
         # inside it, and its update.mum has to be the only one, at the top:
         # expand -F:update.mum takes every file of that name, path and all.
+        # A name may hold two dots, as Windows shortens a long part, such as
+        # amd64_deployment-4bc5e747..ee930496d8b4658bcdb_...manifest; only a
+        # whole part of . or .., or an empty one, moves out of place.
         foreach ($n in $inner) {
-          if ($n.Contains('..') -or $n.StartsWith('\') -or $n.StartsWith('/') -or $n.Contains(':')) { throw "the .msu's $cab holds $(ConvertTo-Json $n), which climbs out of where it's expanded; nothing was installed" }
+          $steps = $n.Split([char[]]@('\', '/'))
+          if ($n.StartsWith('\') -or $n.StartsWith('/') -or $n.Contains(':') -or $steps -contains '..' -or $steps -contains '.' -or $steps -contains '') { throw "the .msu's $cab holds $(ConvertTo-Json $n), which climbs out of where it's expanded; nothing was installed" }
         }
         $mums = @($inner | Where-Object { $_.Split([char[]]@('\', '/'))[-1] -eq 'update.mum' })
         if ($mums.Count -ne 1 -or $mums[0] -ne 'update.mum') { throw "the .msu's $cab doesn't hold one update.mum, at the top, as every update does; nothing was installed" }
@@ -154,13 +159,20 @@ if (-not $A.present) {
           try { $mum = New-Object Xml.XmlDocument; $mum.Load($r) } finally { $r.Close() }
           $who = @(foreach ($n in $mum.DocumentElement.ChildNodes) { if ($n.LocalName -eq 'assemblyIdentity') { $n } })
           if ($who.Count -ne 1) { throw "$cab's update.mum has no one assemblyIdentity; nothing was installed" }
-          $a = $who[0]
-          $lang = [string]$a.GetAttribute('language')
+          $ident = $who[0] # not $a: PowerShell would read it as the script's $A
+          $lang = [string]$ident.GetAttribute('language')
           if ($lang -eq 'neutral') { $lang = '' }
-          $parts = @([string]$a.GetAttribute('name'), [string]$a.GetAttribute('publicKeyToken'), [string]$a.GetAttribute('processorArchitecture'), [string]$a.GetAttribute('version'))
+          $parts = @([string]$ident.GetAttribute('name'), [string]$ident.GetAttribute('publicKeyToken'), [string]$ident.GetAttribute('processorArchitecture'), [string]$ident.GetAttribute('version'))
           $id = $parts[0] + '~' + $parts[1] + '~' + $parts[2] + '~' + $lang + '~' + $parts[3]
           if (@($parts | Where-Object { -not $_ }).Count -or -not (Test-PlainName $id -Tilde)) { throw "$cab's update.mum gives no plain identity; nothing was installed" }
-          [void]$ids.Add($id)
+          # A servicing stack's package is permanent: Windows never removes
+          # it, so it's never one to remember, check for, or remove. Either
+          # the manifest or its package says so.
+          $permanent = [string]$mum.DocumentElement.GetAttribute('permanence') -eq 'permanent'
+          foreach ($n in $mum.DocumentElement.ChildNodes) {
+            if ($n.LocalName -eq 'package' -and [string]$n.GetAttribute('permanence') -eq 'permanent') { $permanent = $true }
+          }
+          if (-not $permanent) { [void]$ids.Add($id) }
         } finally {
           if ($mumMade) {
             try {
@@ -176,9 +188,11 @@ if (-not $A.present) {
         }
       }
       $script:ids = $ids
-      # Only packages that weren't in before are this update's to remember,
-      # and later to remove.
-      $script:before = @($ids | Where-Object { @('Installed', 'InstallPending') -contains (Get-PackageState $_) })
+      # What was in before is someone else's to remember, unless it's all
+      # waiting for a reboot: since the KB read as missing, that's this
+      # update from an earlier try whose result was lost.
+      $script:before = @($ids | Where-Object { (Get-PackageState $_) -eq 'Installed' })
+      $script:pending = @($ids | Where-Object { (Get-PackageState $_) -eq 'InstallPending' })
       if (-not $cabs.Count) { throw "the .msu's .xml names no .cab update; nothing was installed" }
       Invoke-Program $dism ('/Online /Add-Package /NoRestart /Quiet' + (-join @($cabs | ForEach-Object { ' "/PackagePath:' + (Join-Path $here $_) + '"' })))
     } finally {
@@ -207,7 +221,8 @@ if ($A.present) {
     $state = Get-PackageState $id
     if ($state -ne 'Installed' -and $state -ne 'InstallPending') { throw "DISM finished, but its package $id is $(if ($state) { $state } else { 'not listed' })" }
   }
-  $packages = @($script:ids | Where-Object { $script:before -notcontains $_ })
+  $packages = @($script:ids | Where-Object { $script:before -notcontains $_ -and $script:pending -notcontains $_ })
+  if (-not $packages.Count) { $packages = @($script:pending) }
 } else {
   foreach ($id in $A.packages) {
     if ((Get-PackageState $id) -eq 'UninstallPending') { $restart = $true }
