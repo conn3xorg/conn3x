@@ -439,6 +439,18 @@ func winGetURLModule(in *input) ([]step, string) {
 	return one("windows_download", []attr{s("url", in.str("url")), s("dest", in.str("dest")), s("sha256", sum)})
 }
 
+// winUnzipModule converts community.windows.win_unzip as unarchive is: a
+// windows_archive step needs creates to know when the zip is unpacked.
+func winUnzipModule(in *input) ([]step, string) {
+	switch {
+	case in.bool("delete_archive", false):
+		return nil, "sets delete_archive: true, which deletes the zip once it's unpacked; windows_archive leaves it. Remove it in a step of its own if that's meant"
+	case !in.has("creates"):
+		return nil, "has no creates guard; Conn3x needs one to know when the zip is unpacked"
+	}
+	return one("windows_archive", []attr{s("src", in.str("src")), s("dest", in.str("dest")), s("creates", in.str("creates"))})
+}
+
 // sha256HexRe is a SHA-256 written as hex.
 var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 

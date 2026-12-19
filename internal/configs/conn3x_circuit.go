@@ -166,6 +166,7 @@ var circuitModules = map[string]string{
 	"windows_firewall_profile":     "conn3x_windows_firewall_profile",
 	"windows_timezone":             "conn3x_windows_timezone",
 	"windows_download":             "conn3x_windows_download",
+	"windows_archive":              "conn3x_windows_archive",
 	"windows_hostname":             "conn3x_windows_hostname",
 	"windows_optional_feature":     "conn3x_windows_optional_feature",
 	"windows_file":                 "conn3x_windows_file",

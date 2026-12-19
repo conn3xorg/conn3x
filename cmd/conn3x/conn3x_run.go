@@ -1181,6 +1181,7 @@ var ansibleModuleHints = map[string]string{
 	"win_updates":        "it's -m windows_update, with -m windows_reboot for any restart",
 	"win_regedit":        "it's -m windows_registry_value, which sets one value under HKLM",
 	"win_get_url":        "it's -m windows_download, with url, dest and the file's sha256",
+	"win_unzip":          "it's -m windows_archive, with src, dest and creates",
 	"win_wait_for":       "it's -m windows_wait_for, for a path, service or TCP port",
 	"win_group":          "it's -m windows_group, for local groups and their members",
 	"win_firewall_rule":  "it's -m windows_firewall_rule",

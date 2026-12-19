@@ -1,6 +1,6 @@
 # Windows modules: what each needs before it leaves experimental
 
-Each `windows_*` module starts out experimental. That's honest, but it's also a reason teams won't try them, so this page says what "ready" means and where each module stands. The first 25 modules met every point in v0.19.0, and the five added in v0.20.0 did on 4 December 2026, after a run on an AWS EC2 Windows Server 2022 instance. Thirteen are experimental: the eight added in v0.28.0, `windows_choco_package`, `windows_download`, `windows_firewall_profile`, `windows_hostname`, `windows_line`, `windows_optional_feature`, `windows_timezone` and `windows_user_right`, and the five added in v0.53.0, `windows_audit_policy`, `windows_security_policy`, `windows_volume`, `windows_dsc` and `windows_pagefile`. They pass on both runners but haven't been on a real server yet. The other 30 are out of experimental. A new module starts out experimental and joins the table with what it still needs. Pick a gap, and the linked issue says how to close it.
+Each `windows_*` module starts out experimental. That's honest, but it's also a reason teams won't try them, so this page says what "ready" means and where each module stands. The first 25 modules met every point in v0.19.0, and the five added in v0.20.0 did on 4 December 2026, after a run on an AWS EC2 Windows Server 2022 instance. Fourteen are experimental: the eight added in v0.28.0, `windows_choco_package`, `windows_download`, `windows_firewall_profile`, `windows_hostname`, `windows_line`, `windows_optional_feature`, `windows_timezone` and `windows_user_right`, and the five added in v0.53.0, `windows_audit_policy`, `windows_security_policy`, `windows_volume`, `windows_dsc` and `windows_pagefile`, and `windows_archive`, which is new. They pass on both runners but haven't been on a real server yet. The other 30 are out of experimental. A new module starts out experimental and joins the table with what it still needs. Pick a gap, and the linked issue says how to close it.
 
 ## What "ready" means
 
@@ -53,6 +53,7 @@ A module drops the experimental label when all of these hold:
 | `windows_volume` | no | yes | not yet | yes, in unit tests; not yet on a runner or a real server | a real server, and `import` tried on one |
 | `windows_pagefile` | no | yes | not yet | yes, in unit tests; not yet on a runner or a real server | a real server, and `import` tried on one |
 | `windows_dsc` | no | yes, with the `Environment` and `Registry` resources | not yet | no | a real server, and `import` |
+| `windows_archive` | no | yes | not yet | n/a: it unpacks a zip once, guarded by `creates`, and owns nothing to adopt | a real server |
 | `windows_choco_package` | no | yes | not yet | yes, on the runners | a real server, and `import` tried on one |
 | `windows_download` | no | yes | not yet | no | a real server, and `import` |
 | `windows_firewall_profile` | no | yes | not yet | yes, on the runners | a real server, and `import` tried on one |
