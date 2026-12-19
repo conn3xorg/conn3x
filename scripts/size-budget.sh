@@ -110,7 +110,12 @@ converter_budget=3851000
 # 3,140 KB: room for windows_hotfix (#1972), about 31 KB, and 5 KB to
 # spare. The rest was 3,104 KB on main at e8a7a0af and 3,135 KB with it;
 # the converters went from 3,847 KB to 3,850 KB.
-rest_budget=3140000
+# 3,148 KB: room for windows_hotfix's review fixes (#2257): the packages
+# an .msu carried, kept in state so a cumulative update is found, the
+# check that each installed, and refusing cabinet sets and device names,
+# about 8 KB, and 5 KB to spare. The rest was 3,135 KB at 042c95c3 and
+# 3,143 KB with them; the converters stayed at 3,850 KB.
+rest_budget=3148000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
