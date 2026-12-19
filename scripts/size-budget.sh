@@ -86,7 +86,12 @@ converter_budget=3843000
 # tries in flight and the tighter disconnect rule, about 7 KB, and 5 KB to
 # spare. The rest was 3,029 KB at ba14a6a4 and 3,036 KB with them; the
 # converters stayed at 3,839 KB.
-rest_budget=3041000
+# 3,048 KB: room for #2239's fixes to password logins: hang-up runs that
+# end at a gap, the code-prompt refusal and a wait that always gives the
+# connection its time back, and 5 KB to spare. The rest was 3,040 KB on
+# main at a727418c and 3,043 KB with them; the converters stayed at
+# 3,839 KB.
+rest_budget=3048000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
