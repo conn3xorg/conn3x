@@ -8,14 +8,14 @@ import (
 	"testing"
 )
 
-// The role in testdata/role/setfact converts the same each time. It
-// includes setup-{{ ansible_facts.os_family }}.yml, which could name any
-// file, so every name is withheld and its set_facts stay for review
-// (#2220).
+// The role in testdata/role/setfact, which the e2e test applies, converts
+// in full, and the same each time. Its per-family includes are literal,
+// each under a when: one named with Jinja would withhold every name
+// (#2220), as TestSecretPathsJinjaIncludes and TestRoleSetFact cover.
 func TestRoleSetFactGolden(t *testing.T) {
 	res := goldenRole(t, "setfact")
-	if len(res.Review) == 0 || !strings.Contains(string(res.Files["README.md"]), "`setfact_marker` | (secret: set it yourself)") {
-		t.Errorf("converted %d, review %+v\n%s", res.Converted, res.Review, res.Files["README.md"])
+	if len(res.Review) != 0 || res.Converted != 7 {
+		t.Errorf("converted %d, review %+v", res.Converted, res.Review)
 	}
 }
 

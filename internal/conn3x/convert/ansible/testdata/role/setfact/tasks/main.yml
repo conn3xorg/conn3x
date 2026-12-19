@@ -14,5 +14,10 @@
     path: "{{ setfact_marker }}-after"
     state: directory
 
-- name: Per-family tasks.
-  include_tasks: "setup-{{ ansible_facts.os_family }}.yml"
+- name: Debian family tasks.
+  include_tasks: setup-Debian.yml
+  when: ansible_facts.os_family == 'Debian'
+
+- name: Red Hat family tasks.
+  include_tasks: setup-RedHat.yml
+  when: ansible_facts.os_family == 'RedHat'
