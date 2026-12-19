@@ -51,7 +51,7 @@ step "no_kb5034439" {
 
 ## Removal
 
-Deleting a `windows_hotfix` step leaves the update installed. To remove it, set `state = "absent"`: Conn3x removes the DISM packages named for the KB, and those in `packages`, with `dism.exe /Online /Remove-Package /NoRestart`. A cumulative update Conn3x didn't install is listed as `Package_for_RollupFix`, with no KB in its name and none in `packages`, so it can't be removed this way, and the step says so.
+Deleting a `windows_hotfix` step leaves the update installed. To remove it, set `state = "absent"`: Conn3x removes the DISM packages named for the KB, and those in `packages`, with `dism.exe /Online /Remove-Package /NoRestart`. A cumulative update Conn3x didn't install is listed as `Package_for_RollupFix`, with no KB in its name and none in `packages`, so it can't be removed this way, and the step says so. Until the host reboots, a removal can fail saying the KB is still installed, since Windows' hotfix list keeps it until then. Nothing is lost: the next apply after the reboot finds it gone.
 
 ## What isn't tested yet
 
