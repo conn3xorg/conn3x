@@ -4,7 +4,9 @@
 package ansible
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -43,10 +45,11 @@ type varsSink struct {
 	walked bool
 	seen   map[string]bool
 	bad    map[string]bool // read, but not as a vars file
+	files  map[string]bool // every file the walk found
 }
 
 func newVarsSink(add func(*yaml.Node), unread func(), role bool) *varsSink {
-	return &varsSink{add: add, unread: unread, role: role, seen: map[string]bool{}, bad: map[string]bool{}}
+	return &varsSink{add: add, unread: unread, role: role, seen: map[string]bool{}, bad: map[string]bool{}, files: map[string]bool{}}
 }
 
 // varsSink is the role's sink, made once.
@@ -95,12 +98,12 @@ func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) b
 	case f == "" || path.IsAbs(f) || filepath.IsAbs(f) || strings.Contains(f, `\`):
 		return false
 	case jinjaIn(f):
-		// shortcut: trusts a Jinja name like "{{ site }}.yml" to stay in the tree, but a value with ../ leaves it; withhold every name to close it.
-		// One under {{ role_path }}/ that matches nothing loads nothing;
-		// any other could be found outside the tree.
-		return stays(f) && (from == "\x00root" || c.matchIn(s, from, jinjaPart.ReplaceAllString(f, "*")))
+		// shortcut: trusts a variable in a Jinja name, as "{{ site }}.yml" has, to stay in the tree, but a value with ../ leaves it; withhold every name to close it.
+		// A with_fileglob pattern under {{ role_path }}/ is the role's own
+		// path, which nothing outside can match, so it may match none.
+		return stays(f) && c.matchIn(s, from, f, glob)
 	case glob:
-		return !strings.Contains(path.Clean(f), "..") && c.globIn(from, f)
+		return !strings.Contains(path.Clean(f), "..") && c.globIn(s, from, f)
 	default:
 		return c.foundIn(s, from, f, false)
 	}
@@ -149,32 +152,52 @@ func (c *converter) foundIn(s *varsSink, from, name string, dir bool) bool {
 	return found
 }
 
-// matchIn reports whether a vars file the tree walk read matches pattern
-// in one of bases(from): one that matches none could be found outside
-// the tree.
-func (c *converter) matchIn(s *varsSink, from, pattern string) bool {
+// matchIn reports whether the Jinja name f, its Jinja read as *, matches
+// a vars file the tree walk read in one of bases(from): one that matches
+// none could be found outside the tree. Unless f ends in a literal vars
+// file extension, every file it matches must be one, as the Jinja could
+// pick any of them, as with_fileglob's glob does; a glob under
+// {{ role_path }}/ may match none.
+func (c *converter) matchIn(s *varsSink, from, f string, glob bool) bool {
+	pattern := jinjaPart.ReplaceAllString(f, "*")
+	ext := strings.ToLower(path.Ext(f))
+	anyExt := ext != ".yml" && ext != ".yaml" && ext != ".json" || strings.Contains(path.Ext(f), "}")
+	found := false
 	for _, b := range bases(from) {
-		for rel := range s.seen {
-			if ok, _ := path.Match(path.Join(b, pattern), rel); ok && !s.bad[rel] {
-				return true
+		for rel := range s.files {
+			if ok, _ := path.Match(path.Join(b, pattern), rel); !ok {
+				continue
+			} else if s.seen[rel] && !s.bad[rel] {
+				found = true
+			} else if anyExt || glob {
+				return false
 			}
 		}
 	}
-	return false
+	return found || glob && from == "\x00root"
 }
 
 // globIn reports whether with_fileglob's pattern f, in files/ when it
-// names no dir, matches a file in the tree.
-func (c *converter) globIn(from, f string) bool {
+// names no dir, matches only vars files the tree walk read, and one.
+func (c *converter) globIn(s *varsSink, from, f string) bool {
 	if path.Dir(f) == "." {
 		f = path.Join("files", f)
 	}
+	found := false
 	for _, b := range []string{".", path.Clean(from)} {
-		if ms, _ := filepath.Glob(c.path(path.Join(b, f))); len(ms) > 0 && filepath.IsLocal(path.Join(b, f)) {
-			return true
+		if !filepath.IsLocal(path.Join(b, f)) {
+			return false
+		}
+		for rel := range s.files {
+			if ok, _ := path.Match(path.Join(b, f), rel); !ok {
+				continue
+			} else if !s.seen[rel] || s.bad[rel] {
+				return false
+			}
+			found = true
 		}
 	}
-	return false
+	return found
 }
 
 // tieVars parses the vars file at rel into s, noting in bad one that
@@ -187,8 +210,8 @@ func (c *converter) tieVars(rel string, strict bool, s *varsSink) {
 	b, err := c.scan(c.path(rel))
 	var doc yaml.Node
 	switch {
-	case err != nil || isVault(b):
-		s.unread()
+	case err != nil || isVault(b) || manyDocs(b):
+		s.unread() // a second YAML document isn't one the scan reads
 	case parse(b, &doc) != nil || len(doc.Content) > 0 && doc.Content[0].Kind != yaml.MappingNode:
 		s.bad[rel] = true
 		if strict {
@@ -197,6 +220,13 @@ func (c *converter) tieVars(rel string, strict bool, s *varsSink) {
 	case len(doc.Content) > 0:
 		s.add(doc.Content[0])
 	}
+}
+
+// manyDocs reports whether b holds more than one YAML document.
+func manyDocs(b []byte) bool {
+	d := yaml.NewDecoder(bytes.NewReader(b))
+	var n yaml.Node
+	return d.Decode(&n) == nil && d.Decode(&n) != io.EOF
 }
 
 // walkVars ties every vars file under dir, to any depth, strictly but for
@@ -216,7 +246,7 @@ func (c *converter) walkTree(s *varsSink) {
 
 // walk ties each vars file under dir, strictly where strict says, and
 // withholds every name for a link, a dir that isn't one, or a tree past
-// the caps. A .git directory isn't a vars file's place.
+// the caps. It notes every regular file in files, for matchIn.
 func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 	top := c.path(dir)
 	if st, err := os.Lstat(top); errors.Is(err, fs.ErrNotExist) {
@@ -236,11 +266,12 @@ func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 		case e.Type()&fs.ModeSymlink != 0:
 			s.unread()
 			return nil
-		case e.IsDir() && e.Name() == ".git":
-			return fs.SkipDir
 		case e.IsDir():
 			return nil
 		}
+		rel, _ := filepath.Rel(c.path("."), p)
+		rel = filepath.ToSlash(rel)
+		s.files[rel] = true
 		ext := strings.ToLower(filepath.Ext(p))
 		if ext != ".yml" && ext != ".yaml" && ext != ".json" && ext != "" {
 			return nil
@@ -254,8 +285,7 @@ func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 			s.unread()
 			return fs.SkipAll
 		}
-		rel, _ := filepath.Rel(c.path("."), p)
-		if rel = filepath.ToSlash(rel); !s.seen[rel] {
+		if !s.seen[rel] {
 			s.seen[rel] = true
 			c.tieVars(rel, ext != "" && strict(rel), s)
 		}

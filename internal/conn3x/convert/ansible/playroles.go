@@ -414,36 +414,11 @@ func (c *converter) checkCall(call *roleCall, why string) *roleCall {
 // convertRole converts the named role once for each set of entry files and
 // loop variable, into Result.Files, and returns it, or why it can't.
 func (c *converter) convertRole(name string, entry map[string]string, loopVar string) (*convertedRole, string) {
-	switch {
-	case name == "":
-		return nil, "runs a role without naming it"
-	case strings.Contains(name, "{{") || strings.Contains(name, "{%"):
-		return nil, "names its role with a Jinja expression, which the converter can't translate"
-	}
-	rel := filepath.Join("roles", name)
-	if strings.Contains(name, "/") {
-		rel = filepath.Clean(name)
-	}
-	isRole := func(rel string) bool {
-		st, err := os.Stat(filepath.Join(c.path(rel), "tasks"))
-		return err == nil && st.IsDir()
-	}
-	// Ansible looks in roles/, then roles_path, then beside the playbook.
-	if filepath.IsLocal(filepath.Clean(name)) {
-		for _, d := range append(append([]string{"roles"}, c.rolesPath()...), ".") {
-			if p := filepath.Join(d, name); isRole(p) {
-				rel = p
-				break
-			}
-		}
+	rel, why := c.findRole(name)
+	if why != "" {
+		return nil, why
 	}
 	outside := fmt.Sprintf("runs the role %s, which is outside the playbook's directory, or is a link out of it or an absolute link, and the converter follows no link out of the directory, nor any absolute one; copy the role in if it belongs there", name)
-	if !filepath.IsLocal(rel) {
-		return nil, outside
-	}
-	if !isRole(rel) {
-		return nil, fmt.Sprintf("runs the role %s, which isn't at %s beside the playbook; install it there, as with ansible-galaxy role install -p roles, and convert again", name, rel)
-	}
 	// Held open from here, so a link swapped in after this can't move it.
 	root, err := c.subRoot(c.path(rel))
 	if convert.LinkOut(err) {
@@ -473,6 +448,8 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 		key += " loop=" + loopVar
 		suffix += "-each"
 	}
+	// What it withholds turns on the play's union too.
+	key += " union=" + strings.Join(slices.Sorted(maps.Keys(c.union)), ",")
 	if r, ok := c.roles[key]; ok {
 		return r, ""
 	}
@@ -492,7 +469,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 		dep.file = filepath.ToSlash(filepath.Join(rel, metaFile))
 		deps = append(deps, dep)
 	}
-	res, err := convertRoleDir(c.path(rel), root, true, entry, loopVar, c.hostModules, c.spent, c.calleeReads)
+	res, err := convertRoleDir(c.path(rel), root, true, entry, loopVar, c.hostModules, c.spent, c.unionOrEmpty())
 	if err != nil {
 		return nil, fmt.Sprintf("runs the role %s, which can't be converted: %s", name, err)
 	}
@@ -524,22 +501,52 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 	return r, ""
 }
 
-// calleeReads is the secretReads of the role named, and of each it depends
-// on, converting it if need be; false for one it can't find or convert.
-func (c *converter) calleeReads(name string) (map[string]bool, bool) {
-	r, _ := c.convertRole(name, nil, "")
-	if r == nil {
-		return nil, false
+// prescan is what a role reads as a secret before any play's union is
+// applied, the roles it runs, by meta/ or include_role, its meta/
+// dependencies' entries, and whether it uses include_vars.
+type prescan struct {
+	reads     map[string]bool
+	calls     []string
+	deps      []*yaml.Node
+	readsVars bool
+}
+
+// prescanRole reads the role named for prescan, once a conversion, or
+// returns nil for one it can't find or read.
+func (c *converter) prescanRole(name string) *prescan {
+	rel, why := c.findRole(name)
+	if why != "" {
+		return nil
 	}
-	out := maps.Clone(r.reads)
-	for _, d := range r.deps {
-		reads, ok := c.calleeReads(d.role)
-		if !ok {
-			return nil, false
-		}
-		maps.Copy(out, reads)
+	if p, ok := c.prescans[rel]; ok {
+		return p
 	}
-	return out, true
+	if c.prescans == nil {
+		c.prescans = map[string]*prescan{}
+	}
+	c.prescans[rel] = nil // a cycle reads as one it can't read
+	root, err := c.subRoot(c.path(rel))
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	res, err := convertRoleDir(c.path(rel), root, true, nil, "", c.hostModules, &spend{}, map[string]bool{})
+	if err != nil {
+		return nil
+	}
+	meta, _ := (&converter{dir: c.path(rel), root: root, rootDir: c.path(rel)}).main(hclwrite.NewEmptyFile().Body(), "meta")
+	p := &prescan{reads: res.secretReads, calls: res.roleCalls, deps: seq(mapping(meta)["dependencies"]), readsVars: res.readsVars}
+	c.prescans[rel] = p
+	return p
+}
+
+// unionOrEmpty is the play's union, empty but not nil outside a play scan,
+// so a role a play runs never reads as one under -role.
+func (c *converter) unionOrEmpty() map[string]bool {
+	if c.union == nil {
+		return map[string]bool{}
+	}
+	return c.union
 }
 
 // rolesPath is ansible.cfg's roles_path, beside the playbook: each entry
@@ -568,6 +575,43 @@ func (c *converter) rolesPath() []string {
 		}
 	}
 	return out
+}
+
+// findRole is where the role named is, relative to the playbook, as
+// Ansible looks: roles/, then roles_path, then beside the playbook; or
+// why it isn't one the converter can read.
+func (c *converter) findRole(name string) (string, string) {
+	switch {
+	case name == "":
+		return "", "runs a role without naming it"
+	case strings.Contains(name, "{{") || strings.Contains(name, "{%"):
+		return "", "names its role with a Jinja expression, which the converter can't translate"
+	}
+	rel := filepath.Join("roles", name)
+	if strings.Contains(name, "/") {
+		rel = filepath.Clean(name)
+	}
+	isRole := func(rel string) bool {
+		st, err := os.Stat(filepath.Join(c.path(rel), "tasks"))
+		return err == nil && st.IsDir()
+	}
+	// Ansible looks in roles/, then roles_path, then beside the playbook.
+	if filepath.IsLocal(filepath.Clean(name)) {
+		for _, d := range append(append([]string{"roles"}, c.rolesPath()...), ".") {
+			if p := filepath.Join(d, name); isRole(p) {
+				rel = p
+				break
+			}
+		}
+	}
+	outside := fmt.Sprintf("runs the role %s, which is outside the playbook's directory, or is a link out of it or an absolute link, and the converter follows no link out of the directory, nor any absolute one; copy the role in if it belongs there", name)
+	if !filepath.IsLocal(rel) {
+		return "", outside
+	}
+	if !isRole(rel) {
+		return "", fmt.Sprintf("runs the role %s, which isn't at %s beside the playbook; install it there, as with ansible-galaxy role install -p roles, and convert again", name, rel)
+	}
+	return rel, ""
 }
 
 // calls writes the blocks that call a role's circuit and, before it, its

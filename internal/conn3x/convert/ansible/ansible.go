@@ -49,6 +49,7 @@ type Result struct {
 	// caller's, "*" or "" for any, and roleCalls the roles its tasks run.
 	secretReads map[string]bool
 	roleCalls   []string
+	readsVars   bool // it uses include_vars
 }
 
 // Options change how a playbook converts.
@@ -138,8 +139,11 @@ type converter struct {
 	// their path, roleDirs and modules the names used, and callWhy why a
 	// role call couldn't convert, for flatten to leave it for review.
 	roleCalls bool
-	// callee is convertRoleDir's: what a role it runs reads as a secret.
-	callee func(string) (map[string]bool, bool)
+	// union is, in a play, every name a role the play runs reads as a
+	// secret, which each role withholds too; nil under -role. prescans
+	// are prescan's, by role.
+	union    map[string]bool
+	prescans map[string]*prescan
 	// hostModules is Options.HostModules; playCollections the current
 	// play's collections keyword, which a short module name is looked up
 	// in first. A role's tasks don't see it, as in Ansible.
@@ -450,28 +454,26 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	srcs := append([]*yaml.Node{p["vars"]}, c.playFiles...)
 	all := append(invs, srcs...)
 	// A role the play runs reads its vars: what a call passes ties as task
-	// vars do, and a name the role, or one it runs, reads under no_log or
-	// holds a secret in is a secret here too. "" is any, for a role it
-	// can't find or read, or one run under no_log (#2220).
-	var roleReads []string
-	ranRole := map[string]bool{}
+	// vars do. union is every name any role the play runs, to any depth by
+	// meta/ or include_role, reads as a secret; each role and the play
+	// withhold all of them. "" is any, for a role it can't find or read,
+	// or one run under no_log (#2220).
+	union, ranRole, readsVars := map[string]bool{}, map[string]bool{}, false
 	var runs func(name string)
 	runs = func(name string) {
-		if ranRole[name] || c.roles == nil {
+		if ranRole[name] {
 			return
 		}
 		ranRole[name] = true
-		r, _ := c.convertRole(name, nil, "")
+		r := c.prescanRole(name)
 		if r == nil {
-			// Not found where Ansible looks, or not one it can read: it
-			// could read any.
-			roleReads = append(roleReads, "")
+			union[""] = true // not found where Ansible looks, or not one it can read
 			return
 		}
-		roleReads = append(roleReads, slices.Collect(maps.Keys(r.reads))...)
+		maps.Copy(union, r.reads)
+		readsVars = readsVars || r.readsVars
 		for _, d := range r.deps {
-			all = append(all, deref(d.node), mapping(d.node)["vars"])
-			runs(d.role)
+			all = append(all, deref(d), mapping(d)["vars"])
 		}
 		for _, n := range r.calls {
 			runs(n)
@@ -480,7 +482,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	for _, n := range seq(p["roles"]) {
 		m := mapping(n)
 		if v := noLogOf(n); v != nil && !noLogOff(v) {
-			roleReads = append(roleReads, "")
+			union[""] = true
 		}
 		all = append(all, deref(n), m["vars"])
 		runs(firstNonEmpty(scalar(m["role"]), scalar(m["name"]), scalar(n)))
@@ -492,7 +494,10 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	var sets func(n *yaml.Node, dir string)
 	read, unread := map[string]bool{}, false
 	// An include_vars ties as set_fact does, by the rule varsSink keeps.
-	vs := newVarsSink(func(n *yaml.Node) { all = append(all, n) }, func() { unread = true }, false)
+	// What it reads ties every role's names too, as a role's own
+	// include_vars can load a file beside the playbook.
+	var tree []*yaml.Node
+	vs := newVarsSink(func(n *yaml.Node) { all, tree = append(all, n), append(tree, n) }, func() { unread, union[""] = true, true }, false)
 	sets = func(n *yaml.Node, dir string) {
 		if n == nil {
 			return
@@ -537,6 +542,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	for _, k := range []string{"pre_tasks", "tasks", "post_tasks", "handlers"} {
 		sets(p[k], ".")
 	}
+	if readsVars {
+		c.walkTree(vs) // a role's include_vars can find a file anywhere here
+	}
 	for _, e := range seq(p["vars_files"]) {
 		files := seq(e) // alternatives, or one file
 		if e.Kind == yaml.ScalarNode {
@@ -571,11 +579,29 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	if unread {
 		markTied("*", ties, c.playSecrets)
 	}
-	for _, n := range roleReads {
+	// A name a secret in those files reads is the union's too, as a role's
+	// default it's built from holds it.
+	treeTies, marked := tieSecrets(tree...), map[string]bool{}
+	for _, n := range tree {
+		for _, kv := range pairs(n) {
+			if secretNode(kv[0].Value, kv[1]) {
+				markTied(kv[0].Value, treeTies, marked)
+			}
+		}
+	}
+	for _, n := range tree {
+		for _, kv := range pairs(n) {
+			if marked[kv[0].Value] {
+				scalarsIn(kv[1], func(s string) { jinjaNames(s, false, func(x string) { union[x] = true }) })
+			}
+		}
+	}
+	for n := range union {
 		if _, known := ties[n]; known || n == "" {
 			markTied(firstOf(n, "*"), ties, c.playSecrets)
 		}
 	}
+	c.union = union
 	// So is one a no_log task reads, or any, for an include it can't read.
 	var tasks []taskFile
 	for _, k := range []string{"pre_tasks", "tasks", "post_tasks", "handlers"} {

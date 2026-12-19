@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -227,23 +226,14 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 	if r.varsUnread {
 		hide("*")
 	}
-	// A role it runs reads its vars: what that role reads as a secret is
-	// one here too, and one it can't read, or this one can't see, as
-	// with -role, could read any (#2220).
-	for _, n := range r.calls {
-		if n == filepath.Base(c.dir) {
-			continue // its own, scanned here
-		}
-		reads, ok := map[string]bool(nil), false
-		if c.callee != nil && !jinjaIn(n) {
-			reads, ok = c.callee(n)
-		}
-		if !ok {
-			hide("*")
-		}
-		for x := range reads {
-			hide(firstOf(x, "*"))
-		}
+	// A role it runs, or that runs beside it, reads its vars: in a play,
+	// what any role the play runs reads as a secret is one here too.
+	// Under -role it can't see them, so any could read every name (#2220).
+	if c.union == nil && len(r.calls) > 0 {
+		hide("*")
+	}
+	for x := range c.union {
+		hide(firstOf(x, "*"))
 	}
 	// The role it passes them to can't be seen from here, and may read
 	// them under no_log: what they read is a secret (#2220).

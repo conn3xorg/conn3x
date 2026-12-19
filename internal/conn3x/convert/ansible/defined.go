@@ -82,6 +82,7 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 			for _, d := range seq(mapping(doc.Content[0])["dependencies"]) {
 				r.varNodes = append(r.varNodes, d, mapping(d)["vars"]) // what it passes ties as task vars do
 				r.passed = append(r.passed, d)
+				r.calls = append(r.calls, firstOf(scalar(mapping(d)["role"]), firstOf(scalar(mapping(d)["name"]), scalar(d))))
 			}
 		}
 	}
