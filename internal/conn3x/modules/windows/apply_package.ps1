@@ -7,37 +7,95 @@ param($A)
 # Everything here ends by this deadline, which Go sets short of the step's
 # timeout, so a hang fails with a message rather than a dropped connection.
 $deadline = [DateTime]::UtcNow.AddMilliseconds([double]$A.wait_ms)
-function Get-Left { [Math]::Max(0, [int]($deadline - [DateTime]::UtcNow).TotalMilliseconds) }
+$script:job = $null
+function Get-Left { [int][Math]::Min([double][int]::MaxValue, [Math]::Max(0.0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)) }
 
-# Stop-Tree stops a process and everything it started that is still running.
-function Stop-Tree([int]$id) {
-  foreach ($c in @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $id")) { Stop-Tree ([int]$c.ProcessId) }
-  Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+# Conn3xJob starts a program in a job object of its own, so whatever it
+# starts is in the job too, and stopping the job stops exactly that tree:
+# no guessing from parent process IDs, which Windows reuses. It's started
+# suspended and joins the job before it runs a line. It inherits no handle
+# at all and has no console or standard handles, so it can't hold the SSH
+# session's pipes open or wait on a prompt. Stopping the job is only for a
+# timeout: an installer may hand over to a copy of itself and exit, and that
+# copy has to be left to finish.
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+public sealed class Conn3xJob : IDisposable {
+  // Public, as Conn3xFs.Info is: Add-Type treats the warning a private
+  // struct's never-assigned fields raise as an error.
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct StartupInfo {
+    public int Cb; public string Reserved, Desktop, Title;
+    public int X, Y, XSize, YSize, XChars, YChars, Fill, Flags;
+    public short Show, Reserved2; public IntPtr Reserved3, StdIn, StdOut, StdErr;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  public struct ProcessInfo { public IntPtr Process, Thread; public int Pid, Tid; }
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool CreateProcessW(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string dir, ref StartupInfo si, out ProcessInfo pi);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateJobObjectW(IntPtr sa, IntPtr name);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateJobObject(IntPtr job, uint code);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr process, uint code);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern uint ResumeThread(IntPtr thread);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr process, out int code);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  IntPtr job, process;
+
+  public static Conn3xJob Start(string exe, string line) {
+    var j = new Conn3xJob();
+    j.job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
+    if (j.job == IntPtr.Zero) throw new Win32Exception();
+    // STARTF_USESTDHANDLES, every handle null.
+    var si = new StartupInfo { Cb = Marshal.SizeOf(typeof(StartupInfo)), Flags = 0x100 };
+    var cmd = new StringBuilder("\"" + exe + "\"" + (line.Length > 0 ? " " + line : ""));
+    ProcessInfo pi;
+    // No handles inherited; CREATE_SUSPENDED | DETACHED_PROCESS.
+    if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4 | 0x8, IntPtr.Zero, null, ref si, out pi)) {
+      int e = Marshal.GetLastWin32Error(); j.Dispose(); throw new Win32Exception(e);
+    }
+    j.process = pi.Process;
+    if (!AssignProcessToJobObject(j.job, pi.Process)) {
+      int e = Marshal.GetLastWin32Error(); TerminateProcess(pi.Process, 1); CloseHandle(pi.Thread); j.Dispose(); throw new Win32Exception(e);
+    }
+    ResumeThread(pi.Thread);
+    CloseHandle(pi.Thread);
+    return j;
+  }
+  // Wait reports whether the program itself exited within ms.
+  public bool Wait(int ms) {
+    uint r = WaitForSingleObject(process, (uint)Math.Max(0, ms));
+    if (r == 0xFFFFFFFF) throw new Win32Exception();
+    return r == 0;
+  }
+  public int ExitCode { get { int c; if (!GetExitCodeProcess(process, out c)) throw new Win32Exception(); return c; } }
+  // Kill stops every process in the job, and gives the program five seconds to be gone.
+  public void Kill() { TerminateJobObject(job, 1); WaitForSingleObject(process, 5000); }
+  public void Dispose() {
+    if (process != IntPtr.Zero) { CloseHandle(process); process = IntPtr.Zero; }
+    if (job != IntPtr.Zero) { CloseHandle(job); job = IntPtr.Zero; }
+  }
 }
+'@
 
 # The one way this module runs a native program: straight to CreateProcess,
 # never through cmd.exe or PowerShell. The line was built or checked in Go: a
 # GUID, a path below, quoted properties or arguments, or an uninstall command
-# whose program is an absolute path. Its standard handles are pipes of its
-# own, not the SSH session's: stdin closed at once, so nothing waits on a
-# prompt, and output read in the background, so a process it leaves running
-# can't hold the session open. Only its own exit is waited for.
+# whose program is an absolute path. Its job stays in $script:job, so the
+# wait for its key below can stop what it handed over to as well.
 function Invoke-Program([string]$exe, [string]$line) {
-  $psi = New-Object Diagnostics.ProcessStartInfo($exe, $line)
-  $psi.UseShellExecute = $false
-  $psi.RedirectStandardInput = $true
-  $psi.RedirectStandardOutput = $true
-  $psi.RedirectStandardError = $true
-  $p = [Diagnostics.Process]::Start($psi)
-  $p.StandardInput.Close()
-  $out = $p.StandardOutput.ReadToEndAsync()
-  $err = $p.StandardError.ReadToEndAsync()
-  if (-not $p.WaitForExit((Get-Left))) {
-    Stop-Tree $p.Id
-    throw "$exe was still running at the step's timeout, less a margin; Conn3x stopped it and what it started"
+  if ((Get-Left) -lt 1000) { throw "no time was left of the step's timeout to start $exe; nothing ran" }
+  $script:job = [Conn3xJob]::Start($exe, $line)
+  if (-not $script:job.Wait((Get-Left))) {
+    $script:job.Kill()
+    if ($exe -like '*\msiexec.exe') { throw "msiexec was still running at the step's timeout, less a margin. Conn3x stopped it, but the Windows Installer service may still finish or roll back the installation: check before running this again" }
+    throw "$exe was still running at the step's timeout, less a margin. Conn3x stopped it and every process it started, which may leave a partial install"
   }
-  $script:said = (@($out, $err) | Where-Object { $_.IsCompleted } | ForEach-Object { $_.Result.Trim() } | Where-Object { $_ }) -join "`n"
-  $p.ExitCode
+  $script:job.ExitCode
 }
 function Invoke-Msiexec([string]$line) { Invoke-Program (Join-Path $env:WINDIR 'System32\msiexec.exe') $line }
 
@@ -66,9 +124,11 @@ if (-not $A.present) {
   if ($A.exe) {
     # An EXE runs from a folder of its own, made new (FILE_CREATE) with only
     # these rules, so no handle anyone held on packages can add a DLL beside
-    # it. Held with DELETE, to remove it after, and shared for no deleting.
+    # it. Held as the folders above are, without DELETE, so nobody else's
+    # open needs to share deleting, and shared for no deleting, so nobody can
+    # rename or remove it while it's held.
     $name = [guid]::NewGuid().ToString('N')
-    $sub = [Conn3xFs]::OpenIn($pkgs, $name, 0x30081, 3, 2, 1, $own.GetSecurityDescriptorBinaryForm())
+    $sub = [Conn3xFs]::OpenIn($pkgs, $name, 0x20081, 3, 2, 1, $own.GetSecurityDescriptorBinaryForm())
     $script:folder = $sub
     $here = Join-Path $stage $name
   }
@@ -106,11 +166,23 @@ if (-not $A.present) {
       if ($A.exe) { $code = Invoke-Program $file $A.line } else { $code = Invoke-Msiexec ('/i "' + $file + '" /qn /norestart ' + $A.properties) }
     } finally { $held.Dispose() }
   } finally {
-    # DELETE, through the held folder.
-    $gone = Open-In $leaf 0x10080 7
-    if ($gone) { try { [Conn3xFs]::Remove($gone) } finally { $gone.Dispose() } }
-    # Its folder too, once empty; if anything is left in it, the next run clears it.
-    if ($sub) { try { [Conn3xFs]::Remove($sub) } catch { } finally { $sub.Dispose() } }
+    # DELETE, through the held folder. A file a stopped installer still holds
+    # stays for the next run to clear, and the error that stopped it is the
+    # one reported.
+    try {
+      $gone = Open-In $leaf 0x10080 7
+      if ($gone) { try { [Conn3xFs]::Remove($gone) } finally { $gone.Dispose() } }
+    } catch { }
+    # Its folder too, once empty: let go of the hold, which shares no
+    # deleting, and open it again from packages for DELETE. If anything is
+    # left in it, the next run clears it.
+    if ($sub) {
+      $sub.Dispose()
+      try {
+        $gone = [Conn3xFs]::OpenIn($pkgs, $name, 0x10080, 7, 1, 1, $null)
+        if ($gone) { try { [Conn3xFs]::Remove($gone) } finally { $gone.Dispose() } }
+      } catch { }
+    }
   }
 }
 
@@ -118,8 +190,7 @@ $restart = $code -eq 3010 -or $code -eq 1641
 $who = if ($A.program -or ($A.exe -and $A.present)) { 'the installer' } else { 'msiexec' }
 if (-not $restart -and @($A.success) -notcontains $code) {
   if ($code -eq 1618 -and $who -eq 'msiexec') { throw 'another installation is running (msiexec 1618); try again when it ends' }
-  $tail = if ($script:said) { ': ' + $(if ($script:said.Length -gt 2000) { $script:said.Substring($script:said.Length - 2000) } else { $script:said }) } else { '' }
-  throw "$who exited with $code$tail"
+  throw "$who exited with $code"
 }
 function Test-Listed {
   foreach ($v in 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\', 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\') {
@@ -134,6 +205,8 @@ function Test-Listed {
 $until = [DateTime]::UtcNow.AddMinutes(5)
 if ($until -gt $deadline) { $until = $deadline }
 while ($A.exe -and (Test-Listed) -ne [bool]$A.present -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Seconds 2 }
+# Still waiting at the deadline: stop what the installer handed over to.
+if ($A.exe -and $script:job -and (Test-Listed) -ne [bool]$A.present -and [DateTime]::UtcNow -ge $deadline) { $script:job.Kill() }
 if ($restart) {
   # Volatile: the key goes with the next boot. windows_reboot's check finds it,
   # so a run that stops before its reboot step plans that reboot next time.

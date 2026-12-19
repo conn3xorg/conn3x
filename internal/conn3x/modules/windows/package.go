@@ -388,11 +388,12 @@ func PackageRemovable(ctx context.Context, r ps.Runner, p Package) error {
 }
 
 // installerWait is how long the script lets the installer, and the wait
-// for its key, run: the timeout less a minute, or a fifth of a short one,
-// which leaves it time to stop the installer's processes and say so before
-// the connection's own deadline.
+// for its key, run: the timeout less a fifth of it, kept between 15 seconds
+// and a minute, which leaves time to stop the installer's processes and say
+// so before the connection's own deadline. A timeout too short for that
+// leaves none, and the script refuses to start anything.
 func installerWait(timeout time.Duration) time.Duration {
-	return timeout - min(timeout/5, time.Minute)
+	return max(0, timeout-min(max(timeout/5, 15*time.Second), time.Minute))
 }
 
 // ApplyPackage installs or removes a package and reports whether Windows

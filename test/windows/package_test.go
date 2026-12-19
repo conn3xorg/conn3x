@@ -522,3 +522,34 @@ func TestPackageEXEFlow(t *testing.T) {
 	}
 	phase("done")
 }
+
+// TestPackageEXETimeout runs an "installer" that never finishes, cmd.exe
+// running ping, with a short timeout. The step fails at its deadline with
+// its own message, and the job stops cmd.exe and the ping it started too.
+func TestPackageEXETimeout(t *testing.T) {
+	c := connect(t)
+	dir := tempDir(t, c)
+	src := dir + `\hang.exe`
+	sum := strings.TrimSpace(run(t, c, `param($A) Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\cmd.exe') -Destination $A.p; (Get-FileHash -LiteralPath $A.p -Algorithm SHA256).Hash.ToLowerInvariant()`, map[string]any{"p": src}).Text)
+	pings := func() string {
+		t.Helper()
+		return strings.TrimSpace(run(t, c, `@(Get-CimInstance Win32_Process -Filter "Name = 'PING.EXE'" | Where-Object { $_.CommandLine -match '-n 601 ' }).Count`, nil).Text)
+	}
+	t.Cleanup(func() {
+		_, _ = ps.User(context.Background(), c, `Get-CimInstance Win32_Process -Filter "Name = 'PING.EXE'" | Where-Object { $_.CommandLine -match '-n 601 ' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`, nil, time.Minute)
+	})
+	p := windows.Package{ProductCode: "Conn3xHang" + suffix(), Source: src, SHA256: sum, Arguments: []string{"/c", "ping -n 601 127.0.0.1"}}
+	start := time.Now()
+	_, err := windows.ApplyPackage(context.Background(), c, p, 40*time.Second)
+	t.Logf("failed after %s: %v", time.Since(start).Round(time.Second), err)
+	if err == nil || !strings.Contains(err.Error(), "still running at the step's timeout") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := pings(); n != "0" {
+		t.Errorf("%s pings the installer started are still running", n)
+	}
+	// With no time left, nothing starts.
+	if _, err := windows.ApplyPackage(context.Background(), c, p, 10*time.Second); err == nil || !strings.Contains(err.Error(), "no time was left") {
+		t.Errorf("a 10s timeout: %v", err)
+	}
+}

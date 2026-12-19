@@ -282,9 +282,7 @@ func TestPackageScriptsPinned(t *testing.T) {
 	}
 	apply := script("apply_package.ps1").Body
 	for _, want := range []string{
-		"$sub = [Conn3xFs]::OpenIn($pkgs, $name, 0x30081, 3, 2, 1, $own.GetSecurityDescriptorBinaryForm())",
 		"$script:folder = $sub",
-		"[Conn3xFs]::Remove($sub)",
 	} {
 		if !strings.Contains(apply, want) {
 			t.Errorf("apply_package.ps1 lacks %s", want)
@@ -299,7 +297,9 @@ func TestInstallerWait(t *testing.T) {
 		30 * time.Minute: 29 * time.Minute,
 		5 * time.Minute:  4 * time.Minute,
 		2 * time.Minute:  96 * time.Second,
-		10 * time.Second: 8 * time.Second,
+		time.Minute:      45 * time.Second,
+		20 * time.Second: 5 * time.Second,
+		10 * time.Second: 0,
 	} {
 		if got := installerWait(in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
@@ -314,20 +314,38 @@ func TestInstallerWait(t *testing.T) {
 	}
 }
 
-// Invoke-Program keeps the installer off the session's own handles and
-// waits only until the deadline, then stops the tree.
+// Invoke-Program runs the installer in a job of its own, with no handles
+// of the session's, waits only until the deadline, and then stops exactly
+// the job. The staging folder is held without DELETE.
 func TestInvokeProgramBounded(t *testing.T) {
 	body := script("apply_package.ps1").Body
 	for _, want := range []string{
-		"$psi.RedirectStandardInput = $true", "$psi.RedirectStandardOutput = $true", "$psi.RedirectStandardError = $true",
-		"$p.StandardInput.Close()", ".ReadToEndAsync()", "if (-not $p.WaitForExit((Get-Left))) {", "Stop-Tree $p.Id",
+		// Suspended and detached, inheriting nothing, null standard handles.
+		"CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4 | 0x8, IntPtr.Zero, null, ref si, out pi)",
+		"Flags = 0x100 }",
+		// In the job before it runs a line.
+		"if (!AssignProcessToJobObject(j.job, pi.Process)) {",
+		"TerminateJobObject(job, 1); WaitForSingleObject(process, 5000);",
+		"if ((Get-Left) -lt 1000) { throw",
+		"if (-not $script:job.Wait((Get-Left))) {",
+		"[int][Math]::Min([double][int]::MaxValue, [Math]::Max(0.0,",
+		"the Windows Installer service may still finish or roll back",
 		"if ($until -gt $deadline) { $until = $deadline }",
+		"[DateTime]::UtcNow -ge $deadline) { $script:job.Kill() }",
+		"$sub = [Conn3xFs]::OpenIn($pkgs, $name, 0x20081, 3, 2, 1, $own.GetSecurityDescriptorBinaryForm())",
+		"$gone = [Conn3xFs]::OpenIn($pkgs, $name, 0x10080, 7, 1, 1, $null)",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("apply_package.ps1 lacks %s", want)
 		}
 	}
-	if strings.Contains(body, "WaitForExit()") || strings.Contains(body, "ReadToEnd()") {
-		t.Error("apply_package.ps1 waits with no deadline")
+	// The ResumeThread comes after the job is joined.
+	if strings.Index(body, "ResumeThread(pi.Thread);") < strings.Index(body, "if (!AssignProcessToJobObject(j.job, pi.Process)) {") {
+		t.Error("the installer runs before it joins its job")
+	}
+	for _, bad := range []string{"WaitForExit(", "ReadToEnd", "ParentProcessId", "Stop-Process", "Diagnostics.Process", "KILL_ON_JOB_CLOSE", "0x2000"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("apply_package.ps1 has %s", bad)
+		}
 	}
 }
