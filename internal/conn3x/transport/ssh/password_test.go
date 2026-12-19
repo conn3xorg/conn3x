@@ -86,6 +86,7 @@ func passwordConfig(t *testing.T, s *sshtest.Server, pw string, reads *atomic.In
 }
 
 func TestPasswordLogin(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "") // no agent: the password alone
 	for _, c := range []struct {
 		name     string
@@ -123,6 +124,7 @@ func TestPasswordLogin(t *testing.T) {
 
 // A key that logs in means the password is never read, let alone sent.
 func TestPasswordAfterKeys(t *testing.T) {
+	resetLogins(t)
 	s := startPasswordServer(t, true, "Password:", false, true)
 	var reads atomic.Int64
 	cfg := passwordConfig(t, s.Server, testPassword, &reads)
@@ -136,6 +138,7 @@ func TestPasswordAfterKeys(t *testing.T) {
 // Prompts that aren't a plain password prompt get no answer: the login
 // stops with an error that says why, and the password isn't even read.
 func TestPasswordPromptsRefused(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	for _, c := range []struct {
 		prompt string
@@ -173,7 +176,7 @@ func TestPasswordPromptsRefused(t *testing.T) {
 		}
 	})
 	var reads atomic.Int64
-	if _, err := Dial(context.Background(), passwordConfig(t, s, testPassword, &reads)); err == nil || !strings.Contains(err.Error(), "2 questions") || reads.Load() != 0 {
+	if _, err := Dial(context.Background(), passwordConfig(t, s, testPassword, &reads)); err == nil || !strings.Contains(err.Error(), `2 questions at once, "Password:", "Password:"`) || reads.Load() != 0 {
 		t.Fatalf("two questions: %v, read %d times", err, reads.Load())
 	}
 }
@@ -182,6 +185,7 @@ func TestPasswordPromptsRefused(t *testing.T) {
 // login fails with an error that says so. Neither DialWait nor a later dial
 // sends it again; another password still gets its one try.
 func TestWrongPasswordSentOnce(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	for _, c := range []struct {
 		name     string
@@ -226,6 +230,7 @@ func TestWrongPasswordSentOnce(t *testing.T) {
 // password as refused: no later dial sends it again, and the error says
 // it was sent and names the prompt. Both ways a server can get there.
 func TestPasswordRefusedThenPrompt(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	for _, c := range []struct {
 		name     string
@@ -279,6 +284,7 @@ func TestPasswordRefusedThenPrompt(t *testing.T) {
 // flight the rest wait, a refusal stops them all without sending, and
 // once it's accepted they go on together.
 func TestPasswordOneTryPerAccount(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	var servers []*passwordServer
 	for range 20 {
@@ -352,6 +358,7 @@ func TestPasswordOneTryPerAccount(t *testing.T) {
 // after the host took the password, a later dial sends it again, as a
 // reboot step's polling needs.
 func TestPasswordClosedAfterSendIsNoRefusal(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	var srv atomic.Pointer[sshtest.Server]
 	var nologin, wrongNow atomic.Bool
@@ -408,6 +415,7 @@ func TestPasswordClosedAfterSendIsNoRefusal(t *testing.T) {
 // AuthenticationMethods password,keyboard-interactive asks, took a right
 // password: that isn't a refusal, though Conn3x can't give the factor.
 func TestPasswordThenSecondFactor(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	var sent atomic.Int64
 	s := sshtest.StartAuth(t, "127.0.0.1:0", sshtest.NewKeys(t), func(c *gossh.ServerConfig) {
@@ -440,6 +448,7 @@ func TestPasswordThenSecondFactor(t *testing.T) {
 // Until a host accepts a password, the first refusal stops every other
 // host, and says what to do when hosts don't share one password.
 func TestPasswordRefusedForEveryHost(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	a := startPasswordServer(t, true, "", false, false)
 	b := startPasswordServer(t, true, "", false, false)
@@ -460,6 +469,7 @@ func TestPasswordRefusedForEveryHost(t *testing.T) {
 // sshd at MaxAuthTries disconnects in place of the failure answer, which
 // is still the host saying the password was wrong.
 func TestPasswordRefusedAtMaxAuthTries(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	s := sshtest.StartAuth(t, "127.0.0.1:0", sshtest.NewKeys(t), func(c *gossh.ServerConfig) {
 		c.PublicKeyCallback = nil
@@ -476,6 +486,7 @@ func TestPasswordRefusedAtMaxAuthTries(t *testing.T) {
 // The second-factor words are looked for in the prompt, not in the user
 // or host name sshd or a device puts in front of it.
 func TestPasswordPromptNames(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	for _, prompt := range []string{"admin@code-01's password:", "pin@sw1's password: ", "(token@otp-gw) Password: "} {
 		s := startPasswordServer(t, false, prompt, false, false)
@@ -498,6 +509,7 @@ func TestPasswordPromptNames(t *testing.T) {
 // may have counted. Nor is it a refusal: nothing said the password was
 // wrong.
 func TestPasswordNotRetriedAfterTimeout(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	var sent atomic.Int64
 	s := sshtest.StartAuth(t, "127.0.0.1:0", sshtest.NewKeys(t), func(c *gossh.ServerConfig) {
@@ -520,6 +532,7 @@ func TestPasswordNotRetriedAfterTimeout(t *testing.T) {
 // The host key is checked before any login method, so a host Conn3x can't
 // verify never sees the password, which isn't even read.
 func TestPasswordNotSentToUnverifiedHost(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	s := startPasswordServer(t, true, "Password:", false, false)
 	other := sshtest.New(t) // known_hosts records another host at this address
@@ -542,6 +555,7 @@ func TestPasswordNotSentToUnverifiedHost(t *testing.T) {
 // Through a jump host, only the target gets the password; the jump host
 // logs in with a key, and without one the dial fails before the target.
 func TestPasswordThroughJumpHost(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	target := startPasswordServer(t, true, "", false, false)
 	jump := startPasswordServer(t, true, "Password:", false, true)
@@ -618,6 +632,7 @@ func userConfig(t *testing.T, s *sshtest.Server, user, pw string, timeout time.D
 // failing without a prompt, which x/crypto reports as an unexpected
 // message.
 func TestPasswordUnexpectedMessageIsRefusal(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	s := startFuncServer(t, wrongPassword, func(gossh.KeyboardInteractiveChallenge) error { return errors.New("no") })
 	for i := range 5 {
@@ -635,6 +650,7 @@ func TestPasswordUnexpectedMessageIsRefusal(t *testing.T) {
 // that hangs up on a wrong password, answers after the timeout, or had its
 // password changed mid-run gets it no more often than that.
 func TestPasswordSoftCap(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	slow := func(*funcServer, gossh.ConnMetadata) error {
 		time.Sleep(700 * time.Millisecond)
@@ -680,6 +696,7 @@ func TestPasswordSoftCap(t *testing.T) {
 // overdue; then they take its place, on connections given their time back,
 // and all log in. A waiter that gives up first can be retried.
 func TestPasswordStalledFirstHost(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	stall := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error { time.Sleep(3 * time.Second); return nil }, nil)
 	var good []*funcServer
@@ -717,6 +734,7 @@ func TestPasswordStalledFirstHost(t *testing.T) {
 // A login waiting for another's answer stops when its caller's context
 // does, and a password that never went says so, not that it was sent.
 func TestPasswordWaiterCancelled(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	slow := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error { time.Sleep(2 * time.Second); return nil }, nil)
 	other := startFuncServer(t, rightPassword, nil)
@@ -733,9 +751,13 @@ func TestPasswordWaiterCancelled(t *testing.T) {
 	}
 }
 
-// PAM asks for a code after the password whether it was right or not, so a
-// code prompt after the password in one exchange stops that host only.
-func TestPasswordPAMCodeStopsOneHost(t *testing.T) {
+// PAM asks for a code after the password whether it was right or not, so
+// a code prompt after it in one exchange can't say whether it was right.
+// Before any host accepts the password, that counts towards the account's
+// cap: ten such hosts get a wrong one 3 times in all. After an accept, it
+// stops only that host.
+func TestPasswordPAMCode(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	var answered atomic.Int64
 	pam := func(ask gossh.KeyboardInteractiveChallenge) error {
@@ -751,12 +773,24 @@ func TestPasswordPAMCodeStopsOneHost(t *testing.T) {
 		return err
 	}
 	var servers []*funcServer
-	for range 3 {
+	for range 10 {
 		servers = append(servers, startFuncServer(t, nil, pam))
 	}
+	for i, s := range servers {
+		if _, err := Dial(context.Background(), userConfig(t, s.Server, "pam2fa", "pam-wrong", 5*time.Second)); !errors.Is(err, ErrPasswordRefused) {
+			t.Fatalf("host %d: %v", i, err)
+		}
+	}
+	if answered.Load() != softCap {
+		t.Fatalf("a wrong password went to 10 code-asking hosts %d times, want %d", answered.Load(), softCap)
+	}
+
+	// After an accept elsewhere, each such host is stopped alone.
+	answered.Store(0)
+	dial(t, userConfig(t, startFuncServer(t, rightPassword, nil).Server, "pam2fa", "pam-right", 5*time.Second)).Close()
 	for round := range 2 {
-		for i, s := range servers {
-			if _, err := Dial(context.Background(), userConfig(t, s.Server, "pam2fa", "pam-pw", 5*time.Second)); !errors.Is(err, ErrPasswordRefused) || (round == 0 && !strings.Contains(err.Error(), "stops only this host")) {
+		for i, s := range servers[:3] {
+			if _, err := Dial(context.Background(), userConfig(t, s.Server, "pam2fa", "pam-right", 5*time.Second)); !errors.Is(err, ErrPasswordRefused) || (round == 0 && !strings.Contains(err.Error(), "stops only this host")) {
 				t.Fatalf("round %d, host %d: %v", round, i, err)
 			}
 		}
@@ -770,6 +804,7 @@ func TestPasswordPAMCodeStopsOneHost(t *testing.T) {
 // before it could be written, isn't taken for one that was sent: the error
 // says nothing went, and DialWait may try again.
 func TestPasswordNeverWritten(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	s := startFuncServer(t, rightPassword, nil)
 	cfg := userConfig(t, s.Server, "unwritten", "unwritten-pw", 300*time.Millisecond)
@@ -796,6 +831,7 @@ func TestPasswordNeverWritten(t *testing.T) {
 // softCap times in all, not softCap each. The refusal says a host may only
 // have been starting up.
 func TestPasswordSoftCapAcrossHosts(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	var servers []*funcServer
 	for range 10 {
@@ -820,6 +856,7 @@ func TestPasswordSoftCapAcrossHosts(t *testing.T) {
 // DialWait, and in the end logs in, without having sent anything while
 // it waited.
 func TestPasswordWaiterRetried(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	slow := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error { time.Sleep(2500 * time.Millisecond); return nil }, nil)
 	good := startFuncServer(t, rightPassword, nil)
@@ -841,6 +878,7 @@ func TestPasswordWaiterRetried(t *testing.T) {
 // takes no deadline. A target that takes the password and never answers
 // still ends at the timeout, and lets the next login with it go.
 func TestPasswordStalledBehindJumpHost(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	release := make(chan struct{})
 	defer close(release)
@@ -875,6 +913,7 @@ func TestPasswordStalledBehindJumpHost(t *testing.T) {
 // an accept, twelve at once with a password since changed send it at most
 // softCap times.
 func TestPasswordCapHoldsInParallel(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	var changed atomic.Bool
 	s := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error {
@@ -906,6 +945,8 @@ func TestPasswordNoAnswer(t *testing.T) {
 		`ssh: handshake failed: ssh: disconnect, reason 14: "No more methods"`:                                                   false,
 		`ssh: handshake failed: ssh: disconnect, reason 11: "Login failed"`:                                                      false,
 		`ssh: handshake failed: ssh: disconnect, reason 11: "Access denied"`:                                                     false,
+		`ssh: handshake failed: ssh: disconnect, reason 11: "Bad credentials"`:                                                   false,
+		`ssh: handshake failed: ssh: disconnect, reason 12: "Wrong secret"`:                                                      false,
 		`ssh: handshake failed: ssh: disconnect, reason 11: "Bye Bye"`:                                                           true,
 		`ssh: handshake failed: ssh: disconnect, reason 10: "connection lost"`:                                                   true,
 		`ssh: handshake failed: 10.0.0.1:22 asked "ssh: disconnect, reason 11: x", which isn't a password prompt`:                false,
@@ -929,6 +970,7 @@ func TestPasswordNoAnswer(t *testing.T) {
 // whose /run/nologin window lasts 20 s, polled every 5 s, gets in at the
 // end, with nothing refused. Its refusals still count; see TestPasswordSoftCap.
 func TestPasswordLongNologinAfterAccept(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	var nologin atomic.Bool
 	s := startFuncServer(t, func(s *funcServer, m gossh.ConnMetadata) error {
@@ -955,6 +997,7 @@ func TestPasswordLongNologinAfterAccept(t *testing.T) {
 // An accept starts a host's count of refusals again: two, an accept, and
 // two more leave it open.
 func TestPasswordAcceptResetsCount(t *testing.T) {
+	resetLogins(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
 	var wrongNow atomic.Bool
 	s := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error {
@@ -974,5 +1017,151 @@ func TestPasswordAcceptResetsCount(t *testing.T) {
 		}
 		wrongNow.Store(false)
 		dial(t, cfg).Close()
+	}
+}
+
+// resetLogins forgets what earlier tests' logins taught the process, so a
+// test sees a fresh run, -count=2 included.
+func resetLogins(t *testing.T) {
+	t.Helper()
+	logins.Lock()
+	defer logins.Unlock()
+	accounts.Clear()
+	clear(hosts)
+	clear(accountSoft)
+}
+
+// A host that accepted the password and then hangs up on every login for
+// quietLimit is taken to refuse it, so a password changed mid-run stops
+// going to it; up to then, its hang-ups don't count.
+func TestPasswordQuietLimit(t *testing.T) {
+	resetLogins(t)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	clock := time.Now()
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = time.Now })
+	var hang atomic.Bool
+	s := startFuncServer(t, func(s *funcServer, m gossh.ConnMetadata) error {
+		if hang.Load() {
+			return hangUp(s, m)
+		}
+		return nil
+	}, nil)
+	cfg := userConfig(t, s.Server, "quiet", "quiet-pw", 5*time.Second)
+	dial(t, cfg).Close()
+	hang.Store(true)
+	for _, at := range []time.Duration{0, 5 * time.Minute, 14 * time.Minute} {
+		clock = clock.Add(at)
+		if _, err := Dial(context.Background(), cfg); errors.Is(err, ErrPasswordRefused) {
+			t.Fatalf("a hang-up %s in: %v", at, err)
+		}
+		clock = clock.Add(-at)
+	}
+	clock = clock.Add(quietLimit)
+	if _, err := Dial(context.Background(), cfg); !errors.Is(err, ErrPasswordRefused) || !strings.Contains(err.Error(), "no answer for 15m0s") {
+		t.Fatalf("after %s: %v", quietLimit, err)
+	}
+	sent := s.sent.Load()
+	if _, err := Dial(context.Background(), cfg); !errors.Is(err, ErrPasswordRefused) || s.sent.Load() != sent {
+		t.Fatalf("after the limit: %v; sent again", err)
+	}
+	// An accept starts the clock again.
+	resetLogins(t)
+	hang.Store(false)
+	dial(t, cfg).Close()
+	hang.Store(true)
+	_, _ = Dial(context.Background(), cfg)
+	hang.Store(false)
+	dial(t, cfg).Close()
+	hang.Store(true)
+	clock = clock.Add(quietLimit + time.Minute)
+	if _, err := Dial(context.Background(), cfg); errors.Is(err, ErrPasswordRefused) {
+		t.Fatalf("the clock didn't start again at the accept: %v", err)
+	}
+}
+
+// deadlineConn takes no deadline, as an SSH channel doesn't, and its Close
+// waits for release, to hold the timer's function in the middle of firing.
+type deadlineConn struct {
+	net.Conn
+	closed  atomic.Bool
+	release chan struct{}
+}
+
+func (c *deadlineConn) SetDeadline(time.Time) error { return errors.New("deadline not supported") }
+func (c *deadlineConn) Close() error {
+	if c.release != nil {
+		<-c.release
+	}
+	c.closed.Store(true)
+	return nil
+}
+
+// A timer that has started to close the connection when the login ends
+// counts as fired, even before it has said so.
+func TestHandshakeDeadlineFiring(t *testing.T) {
+	c := &deadlineConn{release: make(chan struct{})}
+	defer close(c.release)
+	d := &handshakeDeadline{conn: c}
+	d.set(time.Now())
+	time.Sleep(50 * time.Millisecond) // the timer is in Close now
+	if !d.stop() {
+		t.Fatal("a timer in the middle of closing the connection wasn't counted")
+	}
+}
+
+// pause holds the timer while a login waits for another's answer, and set
+// starts it again, so the wait can't cost the connection.
+func TestHandshakeDeadlinePause(t *testing.T) {
+	c := &deadlineConn{}
+	d := &handshakeDeadline{conn: c}
+	d.set(time.Now().Add(30 * time.Millisecond))
+	d.pause()
+	time.Sleep(80 * time.Millisecond)
+	if c.closed.Load() {
+		t.Fatal("the paused timer closed the connection")
+	}
+	d.set(time.Now().Add(time.Second))
+	if d.stop() || c.closed.Load() {
+		t.Fatal("the timer set again closed the connection")
+	}
+	// Paused and never set again, it stays stopped.
+	d = &handshakeDeadline{conn: c}
+	d.set(time.Now().Add(time.Second))
+	d.pause()
+	if d.stop() {
+		t.Fatal("a paused timer counted as fired")
+	}
+}
+
+// Behind a jump host the connection's deadline is a timer that closes it.
+// A login that waits for another's answer past that deadline still gets
+// its time back and logs in, with a plain Dial, as confirm and the tunnel
+// make: the timer is held while it waits.
+func TestPasswordWaiterBehindJumpHost(t *testing.T) {
+	resetLogins(t)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	start := time.Now()
+	lead := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error {
+		time.Sleep(time.Until(start.Add(1800 * time.Millisecond)))
+		return nil
+	}, nil)
+	target := startFuncServer(t, rightPassword, nil)
+	target.SetDelay(150 * time.Millisecond) // its login reaches the wait late
+	jump := startPasswordServer(t, false, "", false, true)
+	go func() {
+		_, _ = Dial(context.Background(), userConfig(t, lead.Server, "jumpwait", "jumpwait-pw", 5*time.Second))
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cfg := userConfig(t, target.Server, "jumpwait", "jumpwait-pw", 1500*time.Millisecond)
+	cfg.KnownHostsFile = knownHostsFor(t, target.Server, jump.Server)
+	cfg.Jumps = []Jump{{Host: jump.Host, Port: jump.Port, User: "test", PrivateKey: jump.ClientKey}}
+	c, err := Dial(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("after %s: %v", time.Since(start).Round(time.Millisecond), err)
+	}
+	c.Close()
+	if took := time.Since(start); took < 1500*time.Millisecond {
+		t.Logf("it logged in after %s, before its first deadline, so this run didn't test the wait", took)
 	}
 }

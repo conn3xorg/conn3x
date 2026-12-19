@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -56,6 +57,16 @@ const (
 	hostRefused // refused by this host, saying nothing of the others
 )
 
+// quietLimit is how long a host that accepted the password may go on
+// ending logins with no answer before Conn3x takes that for a refusal:
+// longer than a reboot step's 10-minute default, short enough that a
+// password changed mid-run, on a host that hangs up on it, stops going out
+// every few seconds for an hour. now is for tests.
+var (
+	quietLimit = 15 * time.Minute
+	now        = time.Now
+)
+
 // softCap is how many logins in a row may end without a clear answer, or
 // with a refusal from a host that took the password earlier in the run,
 // before Conn3x takes them for a refusal. sshd hangs up after taking a
@@ -81,6 +92,7 @@ type accountLogin struct {
 type hostLogin struct {
 	accepted, refused bool
 	soft              int           // logins in a row that ended without a clear answer
+	quietSince        time.Time     // first no-answer since its last accept
 	pending           int           // passwords sent whose answer isn't in yet
 	changed           chan struct{} // closed, and replaced, when one comes in
 }
@@ -134,8 +146,10 @@ var (
 // accepted it, its hang-ups don't count at all, so a reboot gets through
 // however long its /run/nologin window, bounded by the caller's deadline;
 // its refusals still count, softCap in a row, against a password changed
-// mid-run. Ubuntu's pam_nologin answers "wrong" during that window, so a
-// long boot there with a password login fails as refused; a key avoids it.
+// mid-run, and after quietLimit its hang-ups are a refusal too. A host that
+// takes passwords only by keyboard-interactive answers "wrong" during that
+// window, through pam_nologin, so a long boot there with a password login
+// fails as refused; a key avoids it.
 //
 // A host whose key verified can steer this for the password it is sent:
 // refuse a right password, so the others aren't sent it, or accept a
@@ -147,6 +161,7 @@ type passwordLogin struct {
 	get        func() ([]byte, error)
 	wait       time.Duration // how long to wait for another login's answer
 	extend     func()        // gives the connection its time back after a wait
+	pause      func()        // holds a timer that would close it meanwhile
 	conn       *countingConn // tells whether the password was written
 	sent       bool          // the password was handed to x/crypto
 	reserved   bool          // it holds one of the host's tries; see reserve
@@ -230,6 +245,9 @@ func (p *passwordLogin) claim() error {
 			return nil
 		}
 		other := v.(*accountLogin)
+		if p.pause != nil {
+			p.pause()
+		}
 		timer := time.NewTimer(p.wait)
 		select {
 		case <-other.done:
@@ -284,6 +302,9 @@ func (p *passwordLogin) reserve() error {
 		}
 		changed := h.changed
 		logins.Unlock()
+		if p.pause != nil {
+			p.pause()
+		}
 		timer := time.NewTimer(p.wait)
 		select {
 		case <-changed:
@@ -314,7 +335,7 @@ func (p *passwordLogin) after(ctx *gossh.ClientAuthContext) (gossh.AuthMethod, e
 var disconnected = regexp.MustCompile(`\Assh: handshake failed: ssh: disconnect, reason (\d+): (".*")\z`)
 
 // loginWords in a disconnect's text say it is about the login.
-var loginWords = regexp.MustCompile(`(?i)pass|login|denied|fail|auth|user|permi|account|lock`)
+var loginWords = regexp.MustCompile(`(?i)pass|login|denied|fail|auth|user|permi|account|lock|credential|secret|wrong`)
 
 // noAnswer reports whether a login failed because the connection went
 // rather than because the server answered: EOF, a closed or reset
@@ -377,14 +398,28 @@ func (p *passwordLogin) done(err error) error {
 	tookBefore := result == refused && h.accepted
 	wasAccepted := h.accepted
 	accountTook := p.lead == nil // waited for an accept, or would have led
-	capped := false
+	capped, quiet := false, false
 	switch {
 	case result == accepted:
-		h.accepted, h.soft = true, 0
+		h.accepted, h.soft, h.quietSince = true, 0, time.Time{}
 		accountSoft[p.account] = 0
 	case result == unanswered && wasAccepted:
 		// Not counted: the host took this password, and a reboot's
-		// /run/nologin window can run long. The caller's deadline bounds it.
+		// /run/nologin window can run long; only for quietLimit, though.
+		if h.quietSince.IsZero() {
+			h.quietSince = now()
+		}
+		if now().Sub(h.quietSince) >= quietLimit {
+			h.refused, capped, quiet = true, true, true
+		}
+	case result == hostRefused && !accountTook:
+		// Can't tell whether the password was right, so before any host
+		// accepts it this counts towards the account's cap like a hang-up.
+		h.refused = true
+		accountSoft[p.account]++
+		if accountSoft[p.account] >= softCap {
+			capped = true
+		}
 	case result == unanswered || tookBefore:
 		h.soft++
 		if !accountTook {
@@ -428,10 +463,12 @@ func (p *passwordLogin) done(err error) error {
 		return passwordError{p.err}
 	case result == accepted:
 		return passwordError{fmt.Errorf("%s took the password but asked for more, which Conn3x can't give (%v)", p.addr, err)}
+	case quiet:
+		return passwordError{fmt.Errorf("%w for %s: %s has ended every login with no answer for %s since its first, though it accepted the password earlier in this run (%v), so Conn3x takes that as a refusal and won't send it again in this run; if the password changed, update it", ErrPasswordRefused, p.user, p.addr, quietLimit, err)}
 	case capped:
 		return passwordError{fmt.Errorf("%w for %s: %s ended the login %d times in a row after the password was sent, without accepting it (%v), so Conn3x takes that as a refusal and won't send it again in this run, to any host: until a host accepts a password, these count across every host. "+waysOut, ErrPasswordRefused, p.user, p.addr, softCap, err, p.user)}
 	case tookBefore:
-		return passwordError{fmt.Errorf("%s answered that the password is wrong%s (%v), though it accepted it earlier in this run; it may be starting up or shutting down, as Ubuntu's pam_nologin answers while it boots, or the password changed. Conn3x sends it again only until %d of these in a row; log in with a key to hosts you reboot", p.addr, then, err, softCap)}
+		return passwordError{fmt.Errorf("%s answered that the password is wrong%s (%v), though it accepted it earlier in this run; it may be starting up or shutting down, as a host that takes passwords only by keyboard-interactive answers while it boots, or the password changed. Conn3x sends it again only until %d of these in a row; log in with a key to hosts you reboot", p.addr, then, err, softCap)}
 	case result == unanswered && wasAccepted:
 		return passwordError{fmt.Errorf("%s ended the login after the password was sent, without saying whether it was right%s (%v); it may be starting up or shutting down. It accepted this password earlier in this run, so Conn3x doesn't count that, but doesn't send it again in this attempt", p.addr, then, err)}
 	case result == unanswered:
@@ -468,7 +505,11 @@ func (p *passwordLogin) challenge(_, _ string, questions []string, echos []bool)
 	prompt := whose.ReplaceAllString(questions[0], "")
 	switch {
 	case len(questions) > 1:
-		why = fmt.Errorf("%s asked %d questions at once; Conn3x answers one password prompt only", p.addr, len(questions))
+		quoted := make([]string, len(questions))
+		for i, q := range questions {
+			quoted[i] = fmt.Sprintf("%q", q)
+		}
+		why = fmt.Errorf("%s asked %d questions at once, %s; Conn3x answers one password prompt only", p.addr, len(questions), strings.Join(quoted, ", "))
 	case echos[0]:
 		why = fmt.Errorf("%s asked %q with echo on; Conn3x never answers a prompt that shows what is typed", p.addr, questions[0])
 	case !passwordPrompt.MatchString(prompt) || notPassword.MatchString(prompt):

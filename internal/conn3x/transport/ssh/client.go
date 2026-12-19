@@ -439,6 +439,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		hd.set(deadline)
 		if pw != nil {
 			pw.extend = func() { hd.set(time.Now().Add(cfg.Timeout)) }
+			pw.pause = hd.pause
 			pw.conn = &countingConn{Conn: raw}
 			raw = pw.conn
 		}
@@ -496,28 +497,41 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 type handshakeDeadline struct {
 	conn  net.Conn
 	timer *time.Timer // set where conn takes no deadline
+	armed bool        // the timer is running
 	fired atomic.Bool
 }
 
-// set moves the deadline to at. Only the dialing goroutine calls it.
+// set moves the deadline to at. Only the dialing goroutine calls set,
+// pause and stop.
 func (d *handshakeDeadline) set(at time.Time) {
 	if d.conn.SetDeadline(at) == nil {
 		return
 	}
+	d.armed = true
 	if d.timer == nil {
 		d.timer = time.AfterFunc(time.Until(at), func() {
-			d.fired.Store(true)
 			_ = d.conn.Close()
+			d.fired.Store(true)
 		})
 		return
 	}
 	d.timer.Reset(time.Until(at))
 }
 
-// stop ends the timer and reports whether it had closed the connection.
+// pause holds the timer while a login waits for another's answer, which
+// has a limit of its own; set starts it again. A deadline that conn takes
+// can pass meanwhile, as set moves it on before conn is used again.
+func (d *handshakeDeadline) pause() {
+	if d.timer != nil && d.armed {
+		d.armed = !d.timer.Stop() // false: it has fired, or is firing
+	}
+}
+
+// stop ends the timer and reports whether it closed, or is closing, the
+// connection: a running timer that Stop can't stop has started to fire.
 func (d *handshakeDeadline) stop() bool {
-	if d.timer != nil {
-		d.timer.Stop()
+	if d.timer != nil && d.armed && !d.timer.Stop() {
+		return true
 	}
 	return d.fired.Load()
 }
