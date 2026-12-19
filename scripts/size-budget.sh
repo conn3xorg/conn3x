@@ -104,7 +104,10 @@ converter_budget=3851000
 # plan's check that it can run and the job that bounds an installer, and
 # 5 KB to spare. The rest was 3,049 KB on main at 411048e0 and 3,076 KB
 # with them.
-rest_budget=3081000
+# 3,106 KB: room for windows_archive (#1973), about 22 KB, and 5 KB to
+# spare. The rest was 3,079 KB on main at b0f6c802 and 3,101 KB with it;
+# the converters went from 3,846 KB to 3,847 KB.
+rest_budget=3106000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
