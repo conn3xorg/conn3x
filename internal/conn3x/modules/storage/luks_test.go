@@ -40,6 +40,7 @@ type fakeLUKS struct {
 	tested        bool // a key was checked with --test-passphrase
 	race          int  // crypttab writes another writer beats
 	gone          bool // /dev/vdb isn't there
+	noFlock       bool // the host has no flock
 }
 
 func (h *fakeLUKS) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result, error) {
@@ -80,6 +81,9 @@ func (h *fakeLUKS) Run(_ context.Context, cmd string, stdin []byte) (ssh.Result,
 		}
 		if h.ctLink {
 			out.WriteString("ctlink=1\n")
+		}
+		if h.noFlock {
+			out.WriteString("noflock=1\n")
 		}
 		if h.ctExists {
 			out.WriteString("ctexists=1\n")
@@ -509,6 +513,7 @@ func TestLUKSScriptsReadSafely(t *testing.T) {
 		`put uuid "$u"`, `put real "$real"`,
 		`d=$(readlink -f -- "$d") || {`, // the format checks the device it formats
 		`blkid --version`, `command -v "$t"`,
+		`command -v flock >/dev/null 2>&1 || echo noflock=1`, // so the apply can stop before a format
 	} {
 		if !h.ranAny(want) {
 			t.Errorf("no script holds %q", want)
@@ -640,5 +645,29 @@ func TestLUKSOldLineStopsAFormatBeforeItStarts(t *testing.T) {
 	h = &fakeLUKS{ctExists: true, ct: "data /dev/vdb none luks,nofail\n"}
 	if _, err := ApplyLUKS(ctx, h, l); err != nil || h.ct != "data UUID="+testUUID+" none luks,nofail\n" {
 		t.Errorf("by path: %v, crypttab %q", err, h.ct)
+	}
+}
+
+// A crypttab write that would fail, on a link or with no flock, stops the
+// apply before anything is formatted or opened.
+func TestLUKSUnwritableCrypttabStopsBeforeAFormat(t *testing.T) {
+	for name, h := range map[string]*fakeLUKS{
+		"a link":   {ctLink: true, ctExists: true},
+		"no flock": {noFlock: true},
+	} {
+		l := luksData()
+		l.Crypttab = crypttabOn()
+		_, err := ApplyLUKS(ctx, h, l)
+		if err == nil || !strings.Contains(err.Error(), "Nothing was changed") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if h.ranAny("luksFormat") || h.ranAny("cryptsetup open") || h.ranAny(CrypttabLock) {
+			t.Errorf("%s: changed the host: %q", name, h.ran)
+		}
+	}
+	// With crypttab unset, neither matters.
+	h := &fakeLUKS{ctLink: true, ctExists: true, noFlock: true}
+	if _, err := ApplyLUKS(ctx, h, luksData()); err != nil || !h.open {
+		t.Errorf("crypttab unset: %v", err)
 	}
 }

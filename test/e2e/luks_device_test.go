@@ -21,11 +21,13 @@ type luksVars struct {
 // luks_device on a real loop device: format, open, a file system mounted
 // on it, a clean plan, close, removal, a refused format of a device that
 // holds ext4, force refused on a GPT disk with a LUKS partition, removal
-// with another disk at the path, and a blank disk with the old line. The
-// passphrase goes as an ephemeral variable and must never reach state. Containers can't make loop devices, so this runs only
-// when CONN3X_E2E_LOOPS names one the container may use, as root, as for
-// TestStorageOnLoopDevices; it uses the first, which needs partition
-// scanning, losetup -P, for the partition case:
+// with another disk at the path, a blank disk with the old line, a table
+// the kernel hasn't reread, and a linked crypttab. The passphrase goes as
+// an ephemeral variable and must never reach state. Containers can't make
+// loop devices, so this runs only when CONN3X_E2E_LOOPS names one the
+// container may use, as root, as for TestStorageOnLoopDevices; it uses
+// the first, which needs partition scanning, losetup -P, for the
+// partition cases:
 //
 //	podman machine ssh 'sudo truncate -s 256M /var/tmp/a.img; sudo losetup -fP --show /var/tmp/a.img'
 //	CONTAINER_CONNECTION=podman-machine-default-root CONN3X_E2E_LOOPS=/dev/loop0 go test -tags e2e ./test/e2e -run TestLUKSDevice
@@ -127,7 +129,7 @@ func TestLUKSDeviceOnALoopDevice(t *testing.T) {
 	// its partitions, closed or not: /dev/sdb for /dev/sdb1 is a typo.
 	p1 := dev + "p1"
 	box.exec("", "wipefs", "-a", dev)
-	box.exec("", "sh", "-c", "printf 'label: gpt\\n,,L\\n' | sfdisk -q "+dev)
+	box.exec("", "sh", "-c", "printf 'label: gpt\\n,100M,L\\n' | sfdisk -q "+dev)
 	// The container got its device nodes at start, so make the new one.
 	box.exec("", "sh", "-c", `n=${1##*/}; [ -b "$1" ] || { [ -e /sys/class/block/$n/dev ] && mknod "$1" b $(tr : ' ' < /sys/class/block/$n/dev); } || { echo "no $1 after partitioning; set the loop device up with losetup -P" >&2; exit 1; }`, "sh", p1)
 	box.exec("other key", "cryptsetup", "luksFormat", "--batch-mode", "--pbkdf-memory", "65536", "--key-file=-", p1)
@@ -141,6 +143,18 @@ func TestLUKSDeviceOnALoopDevice(t *testing.T) {
 		t.Errorf("the partition's header after the refusal: %q", got)
 	}
 	box.exec("", "wipefs", "-a", p1)
+
+	// A partition added to the table without the kernel reading it again
+	// can't be checked, so force stops when the table and the kernel
+	// disagree.
+	box.exec("", "sh", "-c", "printf ',100M,L\\n' | sfdisk -q --append --no-reread --no-tell-kernel "+dev)
+	out, code = w.conn3x("apply", "-auto-approve", "-no-color")
+	if flat := strings.Join(strings.Fields(out), " "); code == 0 || !strings.Contains(flat, "doesn't match the partitions the kernel lists") || !strings.Contains(flat, "run partprobe "+dev) {
+		t.Errorf("force with a partition the kernel doesn't list should be refused (exit %d):\n%s", code, out)
+	}
+	if got := sh("blkid -p -o value -s PTTYPE " + dev); got != "gpt" {
+		t.Errorf("the table after the refusal: %q", got)
+	}
 	box.exec("", "wipefs", "-a", dev)
 
 	// Another LUKS disk at the device's path, as when /dev/sdX names
@@ -175,4 +189,16 @@ func TestLUKSDeviceOnALoopDevice(t *testing.T) {
 		t.Errorf("the blank disk holds %q after the refusal", got)
 	}
 	sh("sed -i '/^c3luks /d' /etc/crypttab")
+
+	// A crypttab write that would fail stops the apply before it formats
+	// the disk.
+	sh("mv /etc/crypttab /etc/crypttab.real && ln -s crypttab.real /etc/crypttab")
+	out, code = w.conn3x("apply", "-auto-approve", "-no-color")
+	if flat := strings.Join(strings.Fields(out), " "); code == 0 || !strings.Contains(flat, "is a symbolic link") || !strings.Contains(flat, "Nothing was changed") {
+		t.Errorf("a linked crypttab should stop the apply first (exit %d):\n%s", code, out)
+	}
+	if got := sh("blkid -p -o value -s TYPE " + dev + " || true"); got != "" {
+		t.Errorf("the disk holds %q after the refusal", got)
+	}
+	sh("rm /etc/crypttab && mv /etc/crypttab.real /etc/crypttab")
 }

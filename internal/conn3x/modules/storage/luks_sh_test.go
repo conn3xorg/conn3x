@@ -75,6 +75,8 @@ exit "${STUB_LSBLK_RC:-0}"`,
 exit "${STUB_BLOCKDEV_RC:-0}"`,
 	// dd writes the sectors asked for, STUB_DD_SHORT bytes fewer, and
 	// STUB_DD_KID_SHORT fewer on a partition.
+	"partx": `[ -z "${STUB_PARTX-1 2048}" ] || printf '%b\n' "${STUB_PARTX-1 2048}"
+exit "${STUB_PARTX_RC:-0}"`,
 	"dd": `count=0 short=${STUB_DD_SHORT:-0}
 for a; do case $a in count=*) count=${a#count=} ;; if=*kid*) short=${STUB_DD_KID_SHORT:-0} ;; esac; done
 n=$((count * 512 - short))
@@ -94,10 +96,8 @@ esac`,
 // blockDevice finds a block device on the machine running the tests; the
 // stubs answer for it, but the scripts' [ -b ] is the shell's own.
 func blockDevice(t *testing.T) string {
-	for _, d := range []string{"/dev/loop0", "/dev/sda", "/dev/vda", "/dev/xvda", "/dev/nvme0n1", "/dev/disk0"} {
-		if fi, err := os.Stat(d); err == nil && fi.Mode()&os.ModeDevice != 0 && fi.Mode()&os.ModeCharDevice == 0 {
-			return d
-		}
+	if d := findBlockDevice(); d != "" {
+		return d
 	}
 	if os.Getenv("CI") != "" {
 		t.Fatal("no block device here to point the scripts at, and CI must run these tests")
@@ -112,10 +112,38 @@ func blockDevice(t *testing.T) string {
 // host's PATH only links to these.
 var stubSrc string
 
+func findBlockDevice() string {
+	for _, d := range []string{"/dev/loop0", "/dev/sda", "/dev/vda", "/dev/xvda", "/dev/nvme0n1", "/dev/disk0"} {
+		if fi, err := os.Stat(d); err == nil && fi.Mode()&os.ModeDevice != 0 && fi.Mode()&os.ModeCharDevice == 0 {
+			return d
+		}
+	}
+	return ""
+}
+
+// stubPartition is the kernel's view, in the sysfs fixture, of the
+// partitions the stub tests link to the block device: partition 1 at
+// sector 2048, as partx answers by default.
+const stubPartition = "1 2048"
+
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "conn3x-luks-stubs-")
 	if err == nil {
 		stubSrc = dir
+		// The scripts read the kernel's partitions from sysfs; a partition
+		// stub resolves to the block device, so its entry is that name.
+		sysfs = filepath.Join(dir, "sys")
+		if d := findBlockDevice(); d != "" {
+			if real, rerr := filepath.EvalSymlinks(d); rerr == nil {
+				k := filepath.Join(sysfs, "class", "block", filepath.Base(real))
+				nr, start, _ := strings.Cut(stubPartition, " ")
+				if err = os.MkdirAll(k, 0o755); err == nil {
+					if err = os.WriteFile(filepath.Join(k, "partition"), []byte(nr+"\n"), 0o644); err == nil {
+						err = os.WriteFile(filepath.Join(k, "start"), []byte(start+"\n"), 0o644)
+					}
+				}
+			}
+		}
 		for name, body := range luksStubs {
 			if err = os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 				break
@@ -381,23 +409,29 @@ func TestLUKSCrypttabWriteScriptOnRealTools(t *testing.T) {
 func TestLUKSForceNeverFormatsOverALUKSPartition(t *testing.T) {
 	dev := blockDevice(t)
 	for name, c := range map[string]struct {
-		env  []string
-		kid  bool // the partition is a block device
-		want string
+		env     []string
+		missing []string
+		kid     bool // the partition is a block device
+		want    string
 	}{
-		"a working LUKS partition": {env: []string{"STUB_KID_ISLUKS_RC=0", "STUB_KID_DUMP=" + luks2Dump}, kid: true, want: "a partition on " + dev + ", holds a working LUKS header"},
-		"a damaged LUKS partition": {env: []string{"STUB_KID_BLKID_RC=0", "STUB_KID_BLKID_OUT=crypto_LUKS"}, kid: true, want: "holds a LUKS signature that cryptsetup can't read"},
-		"isLuks fails on it":       {env: []string{"STUB_KID_ISLUKS_RC=4"}, kid: true, want: "isLuks failed on"},
-		"luksDump fails on it":     {env: []string{"STUB_KID_ISLUKS_RC=0", "STUB_KID_DUMP_RC=1"}, kid: true, want: "luksDump failed"},
-		"blkid fails on it":        {env: []string{"STUB_KID_BLKID_RC=4"}, kid: true, want: "blkid -p failed"},
-		"wipefs fails on it":       {env: []string{"STUB_KID_WIPEFS_RC=1"}, kid: true, want: "wipefs failed"},
-		"lsblk can't list them":    {env: []string{"STUB_KIDS_RC=1"}, kid: true, want: "lsblk failed listing the partitions"},
-		"one that isn't a device":  {kid: false, want: "isn't a block device here"},
-		"its start can't be read":  {env: []string{"STUB_DD_KID_SHORT=1"}, kid: true, want: "reading the start of"},
+		"a working LUKS partition":  {env: []string{"STUB_KID_ISLUKS_RC=0", "STUB_KID_DUMP=" + luks2Dump}, kid: true, want: "a partition on " + dev + ", holds a working LUKS header"},
+		"a damaged LUKS partition":  {env: []string{"STUB_KID_BLKID_RC=0", "STUB_KID_BLKID_OUT=crypto_LUKS"}, kid: true, want: "holds a LUKS signature that cryptsetup can't read"},
+		"isLuks fails on it":        {env: []string{"STUB_KID_ISLUKS_RC=4"}, kid: true, want: "isLuks failed on"},
+		"luksDump fails on it":      {env: []string{"STUB_KID_ISLUKS_RC=0", "STUB_KID_DUMP_RC=1"}, kid: true, want: "luksDump failed"},
+		"blkid fails on it":         {env: []string{"STUB_KID_BLKID_RC=4"}, kid: true, want: "blkid -p failed"},
+		"wipefs fails on it":        {env: []string{"STUB_KID_WIPEFS_RC=1"}, kid: true, want: "wipefs failed"},
+		"lsblk can't list them":     {env: []string{"STUB_KIDS_RC=1"}, kid: true, want: "lsblk failed listing the partitions"},
+		"one that isn't a device":   {kid: false, want: "isn't a block device here"},
+		"its start can't be read":   {env: []string{"STUB_DD_KID_SHORT=1"}, kid: true, want: "reading the start of"},
+		"an entry the kernel lacks": {env: []string{`STUB_PARTX=1 2048\n2 409600`}, kid: true, want: "doesn't match the partitions the kernel lists"},
+		"an entry that moved":       {env: []string{"STUB_PARTX=1 4096"}, kid: true, want: "run partprobe"},
+		"no entries on disk":        {env: []string{"STUB_PARTX="}, kid: true, want: "doesn't match the partitions the kernel lists"},
+		"partx fails":               {env: []string{"STUB_PARTX_RC=1"}, kid: true, want: "partx failed reading"},
+		"no partx":                  {missing: []string{"partx"}, kid: true, want: "partx isn't installed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			h := newStubHost(t)
+			h := newStubHost(t, c.missing...)
 			kid := filepath.Join(h.dir, "kid1")
 			if c.kid {
 				if err := os.Symlink(dev, kid); err != nil {

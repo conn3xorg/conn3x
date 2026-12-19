@@ -99,6 +99,7 @@ type LUKSActual struct {
 	Open     bool     // Name is an active mapping
 	Backing  string   // the device it's on, resolved
 	CTLink   bool     // /etc/crypttab is a symbolic link
+	NoFlock  bool     // the host has no flock to lock /etc/crypttab with
 	CTLines  []string // /etc/crypttab lines for Name
 	CTExists bool
 }
@@ -194,6 +195,7 @@ if cryptsetup status -- "$n" </dev/null >/dev/null 2>&1; then
   [ -z "$b" ] || put backing "$(readlink -f -- "$b")"
 fi
 if [ -L "$ct" ]; then echo ctlink=1; fi
+command -v flock >/dev/null 2>&1 || echo noflock=1
 if [ -f "$ct" ]; then
   echo ctexists=1
   awk -v n="$n" '$1 "" == n "" { print "ctline=" $0 }' "$ct" || exit 1
@@ -262,6 +264,8 @@ func parseLUKS(l LUKS, out string) (LUKSActual, error) {
 			a.Open = true
 		case "backing":
 			a.Backing = v
+		case "noflock":
+			a.NoFlock = true
 		case "ctlink":
 			a.CTLink = true
 		case "ctexists":
@@ -391,6 +395,16 @@ func (l LUKS) apply(ctx context.Context, r modules.Runner, a LUKSActual) (LUKSAc
 		return LUKSActual{}, fmt.Errorf("%s is open as /dev/mapper/%s, not %s; close that by hand, or set name to %s", l.Device, h, l.Name, h)
 	}
 	format := !a.IsLUKS || a.Slots == 0
+	// A crypttab write that would fail stops the apply before it formats
+	// or opens anything, not after.
+	if l.Crypttab != nil && (format || !l.crypttabInSync(a)) {
+		switch {
+		case a.CTLink:
+			return LUKSActual{}, fmt.Errorf("%s is a symbolic link, which Conn3x won't write through or replace; make it a regular file. Nothing was changed", Crypttab)
+		case a.NoFlock:
+			return LUKSActual{}, fmt.Errorf("flock isn't installed, and Conn3x takes a lock to write %s; add a package step for util-linux before this one. Nothing was changed", Crypttab)
+		}
+	}
 	// A line the crypttab write would refuse stops the apply before it
 	// formats or opens anything. A format gives the device a new UUID, so
 	// then only a line by its path can be this step's.
@@ -523,6 +537,10 @@ func (l LUKS) runKeyed(ctx context.Context, r modules.Runner, doing, script stri
 	return fmt.Errorf("%s %s: %s", doing, l.Device, msg)
 }
 
+// sysfs is where the format reads the kernel's partitions; tests point it
+// at a fixture.
+var sysfs = "/sys"
+
 // format makes the LUKS header. The checks run in the same script, just
 // before luksFormat, whose --batch-mode would write over anything, on the
 // device the path resolves to then. A tool that fails stops it.
@@ -593,7 +611,29 @@ if [ -z "$luks" ]; then
   case " $found " in *" crypto_LUKS "*) echo "$d holds a LUKS signature that cryptsetup can't read. The header may be damaged but repairable, so Conn3x never formats over it, even with force" >&2; exit 1 ;; esac
 fi
 `
-	if !l.Force {
+	if l.Force {
+		// The kernel's partitions are what the loop above checked. A table
+		// rewritten without the kernel reading it again can hold one it
+		// doesn't list, so under force the table on disk, by partx, must
+		// list the same partitions, by number and start, as sysfs does.
+		check += "sys=" + ssh.Quote(sysfs) + `
+if [ -n "$pt" ]; then
+  command -v partx >/dev/null 2>&1 || { echo "partx isn't installed, so Conn3x can't compare $d's $pt partition table with the partitions the kernel lists, and won't format $d with force; install util-linux" >&2; exit 1; }
+  disk=$(partx -g -r -o NR,START -- "$d" </dev/null) || { echo "partx failed reading $d's $pt partition table" >&2; exit 1; }
+  kern=
+  for c in $kids; do
+    k=$(readlink -f -- "$c") || exit 1
+    k=${k##*/}
+    pn=$(cat "$sys/class/block/$k/partition" 2>/dev/null) && ps=$(cat "$sys/class/block/$k/start" 2>/dev/null) || { echo "$c, on $d, isn't a partition the kernel numbers, so Conn3x can't compare it with the table" >&2; exit 1; }
+    kern="$kern$pn $ps
+"
+  done
+  { printf '%s\n' "$kern"; echo --; printf '%s\n' "$disk"; } |
+    awk 'NF == 0 { next } $0 == "--" { s = 1; next } !s { k[$1 " " $2]++; n++; next } { if (!(k[$1 " " $2]-- > 0)) bad = 1; m++ } END { exit (bad || n != m) }' ||
+    { echo "$d's $pt partition table doesn't match the partitions the kernel lists, as after the table is rewritten without the kernel reading it again. Conn3x can't check a partition the kernel doesn't list, so it won't format $d, even with force; run partprobe $d, then apply again" >&2; exit 1; }
+fi
+`
+	} else {
 		check += `[ -z "$luks" ] || { echo "$d holds a LUKS header with no key slot, as a format that stopped part-way leaves. Formatting it again erases it, so Conn3x won't unless you set force = true" >&2; exit 1; }
 [ -z "$found" ] || { echo "$d already holds ${found% }. Formatting it as LUKS erases everything on it, so Conn3x won't unless you set force = true" >&2; exit 1; }
 `
