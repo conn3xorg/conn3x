@@ -473,7 +473,7 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 	if err != nil || sp.full {
 		return first, err // past the budget, the role is too
 	}
-	g := &secretGraph{edges: maps.Clone(first.ties), seeds: maps.Clone(first.secretReads)}
+	g := &secretGraph{edges: maps.Clone(first.ties), seeds: maps.Clone(first.secretReads), incNames: first.incNames, pathVals: first.pathVals}
 	if g.edges == nil {
 		g.edges = map[string][]string{}
 	}
@@ -1118,7 +1118,9 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	}
 	// What its tasks set and read, by their shape; see taskWalker.
 	g := &secretGraph{edges: c.res.ties, seeds: c.res.secretReads}
-	w := newTaskWalker(g, roleTaskFiles(r.taskFiles), func(string) bool { return true })
+	c.res.incNames, c.res.pathVals = map[string]bool{}, map[string]bool{}
+	pathValues(c.res.pathVals, r.tieSrcs...)
+	w := newTaskWalker(g, roleTaskFiles(r.taskFiles, func(n string) { c.res.incNames[n] = true }), func(string) bool { return true })
 	for _, f := range r.taskFiles {
 		c.res.hides = w.file(f, false) || c.res.hides
 	}

@@ -52,6 +52,9 @@ type Result struct {
 	readsVars   bool                // it uses include_vars
 	ties        map[string][]string // the role's tie graph
 	hides       bool                // a no_log task, or anything unread
+	// incNames are the names a Jinja include name reads, and pathVals
+	// those whose value holds a path or Jinja; see roleTaskFiles.
+	incNames, pathVals map[string]bool
 }
 
 // Options change how a playbook converts.
@@ -75,7 +78,9 @@ type Options struct {
 type secretGraph struct {
 	edges map[string][]string
 	seeds map[string]bool
-	dirs  map[string]bool // whose group_vars/ and host_vars/ it read
+	// incNames and pathVals are Result's, gathered; one in both is "*".
+	incNames, pathVals map[string]bool
+	dirs               map[string]bool // whose group_vars/ and host_vars/ it read
 }
 
 // add merges ties, as tieSecrets makes them, into g.
@@ -92,6 +97,11 @@ func (g *secretGraph) closure() map[string]bool {
 	for k := range g.edges {
 		if k != "*" {
 			g.edges["*"] = append(g.edges["*"], k)
+		}
+	}
+	for n := range g.incNames {
+		if g.pathVals[n] {
+			g.seeds["*"] = true // an include could name a file outside the role
 		}
 	}
 	marked := map[string]bool{}
@@ -185,7 +195,7 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	// run into one tie graph of names; the second converts, every play
 	// and role withholding all the graph marks (#2220).
 	first := conv()
-	first.graph = &secretGraph{edges: map[string][]string{}, seeds: map[string]bool{}}
+	first.graph = &secretGraph{edges: map[string][]string{}, seeds: map[string]bool{}, incNames: map[string]bool{}, pathVals: map[string]bool{}}
 	first.run(doc.Content[0])
 	c := conv()
 	c.union, c.prescans, c.tieCache, c.groups = first.graph.closure(), first.prescans, first.tieCache, first.groups
@@ -586,6 +596,8 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		maps.Copy(union, r.reads)
 		if c.graph != nil {
 			c.graph.add(r.ties)
+			maps.Copy(c.graph.incNames, r.incNames)
+			maps.Copy(c.graph.pathVals, r.pathVals)
 		}
 		readsVars = readsVars || r.readsVars
 		for _, d := range r.deps {
@@ -750,6 +762,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	if c.graph != nil {
 		c.graph.add(ties)
 		c.graph.add(nameEdges(all...))
+		pathValues(c.graph.pathVals, all...)
 		w := newTaskWalker(c.graph, c.playTaskFiles, func(name string) bool { r := c.prescanRole(name); return r == nil || r.hides })
 		w.play(p, c.file, c.playNoLog)
 		c.graphVarsDirs()

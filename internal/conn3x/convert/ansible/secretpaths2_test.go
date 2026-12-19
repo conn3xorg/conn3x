@@ -860,3 +860,53 @@ func TestSecretPathsRoleIncludes(t *testing.T) {
 		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
 	}
 }
+
+// A Jinja include name in a role resolves to its task files only when
+// every {{ }} holds a bare variable, none path-like, the loop variable,
+// or one whose known value is a path or Jinja (#2220 rescan 7).
+func TestSecretPathsIncludeAllowList(t *testing.T) {
+	line := secretLine("seed")
+	nl := func(v string) string { return "- name: r\n  no_log: true\n  command: \"register {{ " + v + " }}\"\n" }
+	c := map[string]string{"roles/c/defaults/main.yml": "seed: ZZS1\n", "roles/c/tasks/main.yml": line}
+	rr := func(task string, extra ...string) playCase {
+		m := map[string]string{"roles/r/tasks/main.yml": task, "roles/r/files/x.yml": nl("seed"), "roles/r/files/Debian.yml": nl("seed"), "roles/r/tasks/ok.yml": "- debug: {msg: hi}\n"}
+		maps.Copy(m, c)
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return playCase{site: "- hosts: all\n  roles: [c, r]\n", files: m}
+	}
+	for name, tc := range map[string]playCase{
+		"F1 literal concat":      rr("- include_tasks: \"{{ '../files/' ~ ansible_os_family ~ '.yml' }}\"\n"),
+		"F1b default literal":    rr("- include_tasks: \"{{ f | default('../files/x.yml') }}\"\n"),
+		"F1c join slash":         rr("- include_tasks: \"{{ ['..', 'files', 'x.yml'] | join('/') }}\"\n"),
+		"F1d path_join":          rr("- include_tasks: \"{{ ['..', 'files', 'x.yml'] | path_join }}\"\n"),
+		"F1e ternary literal":    rr("- include_tasks: \"{{ (ansible_os_family == 'Debian') | ternary('../files/x.yml', 'ok.yml') }}\"\n"),
+		"F1f if literal":         rr("- include_tasks: \"{% if a %}ok.yml{% else %}{{ '../files/x.yml' }}{% endif %}\"\n"),
+		"F1g files prefix":       rr("- include_tasks: \"{{ 'files/x' }}.yml\"\n", "roles/r/tasks/files/x.yml", "- debug: {msg: hi}\n"),
+		"F2 value default":       rr("- include_tasks: \"{{ my_tasks }}\"\n", "roles/r/defaults/main.yml", "my_tasks: ../files/x.yml\n"),
+		"F2b value task vars":    rr("- include_tasks: \"{{ my_tasks }}\"\n  vars: {my_tasks: ../files/x.yml}\n"),
+		"F3 first_found params":  rr("- include_tasks: \"{{ lookup('first_found', params) }}\"\n  vars:\n    params: {files: [x.yml], paths: [../files]}\n"),
+		"F3b first_found inline": rr("- include_tasks: \"{{ lookup('first_found', ['../files/x.yml']) }}\"\n"),
+		"F4 with_first_found":    rr("- include_tasks: \"{{ item }}\"\n  with_first_found: [../files/x.yml]\n"),
+		"F5 dirname filter":      rr("- include_tasks: \"{{ role_path | dirname }}x.yml\"\n"),
+		"F5b magic paths":        rr("- include_tasks: \"{{ ansible_parent_role_paths | first }}x.yml\"\n"),
+		"F6 loop item files":     rr("- include_tasks: \"{{ item }}\"\n  loop: [ok.yml, ../files/x.yml]\n"),
+		"F6b loop item abs":      rr("- include_tasks: \"{{ item }}\"\n  loop: [/etc/x.yml]\n"),
+		"F6c loop item suffix":   rr("- include_tasks: \"{{ item }}.yml\"\n  loop: [../files/x]\n"),
+		"F6d with_items nested":  rr("- include_tasks: \"{{ item }}\"\n  with_items:\n    - [../files/x.yml]\n"),
+		"F7 space in Jinja":      rr("- include_tasks: \"{{ 'ok.yml' if a else '../files/x.yml' }}\"\n"),
+		"F7b free form kv":       rr("- include: \"{{ 'ok.yml' if a else '../files/x.yml' }} y=1\"\n"),
+		"F8 file key literal":    rr("- include_tasks: {file: \"{{ '../files/x.yml' }}\"}\n"),
+		"value in play vars":     {site: "- hosts: all\n  vars: {my_tasks: ../files/x.yml}\n  roles: [c, r]\n", files: rr("- include_tasks: \"{{ my_tasks }}\"\n").files},
+		"value in inventory":     {site: "- hosts: all\n  roles: [c, r]\n", files: rr("- include_tasks: \"{{ my_tasks }}\"\n").files, inv: "all:\n  hosts:\n    h1: {my_tasks: ../files/x.yml}\n"},
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+	t.Run("RF1 -role literal concat", func(t *testing.T) {
+		treeLeaks(t, map[string]string{"role/defaults/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": "- include_tasks: \"{{ '../files/' ~ ansible_os_family ~ '.yml' }}\"\n" + line, "role/files/Debian.yml": nl("seed")}, nil)
+	})
+	t.Run("-role value in defaults", func(t *testing.T) {
+		treeLeaks(t, map[string]string{"role/defaults/main.yml": "seed: ZZS1\nmy_tasks: ../files/x.yml\n", "role/tasks/main.yml": "- include_tasks: \"{{ my_tasks }}\"\n" + line, "role/files/x.yml": nl("seed")}, nil)
+	})
+}
