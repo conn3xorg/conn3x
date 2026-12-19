@@ -48,7 +48,12 @@ set -euo pipefail
 # built at run time, include_vars by a Jinja name and play includes the
 # scan can't read, about 24 KB, and 5 KB to spare. The converters were
 # 3,850 KB on main at eb5c255c and 3,874 KB with them.
-converter_budget=3879000
+# 3,901 KB: room for the fixes from #2220's security scan: one rule for
+# every include_vars name, the walk of each place Ansible looks, roles
+# run by other roles or found by roles_path, and more built-name forms,
+# about 19 KB, and 5 KB to spare. The converters were 3,877 KB at
+# 98112798 and 3,896 KB with them.
+converter_budget=3901000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
