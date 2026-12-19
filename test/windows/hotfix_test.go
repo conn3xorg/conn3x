@@ -276,7 +276,8 @@ foreach ($cab in $A.cabs) {
   $n++
   $src = Join-Path $d ('src' + $n)
   [void][IO.Directory]::CreateDirectory($src)
-  $lines = @('.Set CabinetNameTemplate=' + $cab['name'], ".Set DiskDirectoryTemplate=$d", '.Set Cabinet=on', '.Set Compress=on', '.Set MaxDiskSize=0')
+  # Each + in its own parentheses: in an array, a comma binds tighter.
+  $lines = @(('.Set CabinetNameTemplate=' + $cab['name']), ".Set DiskDirectoryTemplate=$d", '.Set Cabinet=on', '.Set Compress=on', '.Set MaxDiskSize=0')
   foreach ($k in $cab['files'].Keys) {
     [IO.File]::WriteAllText((Join-Path $src $k), [string]$cab['files'][$k])
     $lines += '"' + (Join-Path $src $k) + '"'
@@ -304,6 +305,11 @@ func mum(name, version string) string {
 </assembly>
 `
 }
+
+// manifest is a second file for every stand-in update .cab, as real ones
+// hold many: expand.exe writes a one-file cabinet's file under the
+// cabinet's own name, which the step refuses.
+const manifest = "<assembly/>"
 
 // Two .xml shapes from real catalog .msu files for Windows Server 2022: a
 // fix whose package the .xml names properly (KB5012170, with a source that
@@ -351,14 +357,14 @@ func TestHotfixRealLayout(t *testing.T) {
 	}{
 		{"KB5012170", []cabSpec{
 			{name: "WSUSSCAN.cab", files: map[string]string{"wsusscan.xml": "<x/>"}},
-			{name: "Windows10.0-KB5012170-x64_PSFX.cab", files: map[string]string{"update.mum": mum("Package_for_KB5012170", "20348.880.1.1")}},
+			{name: "Windows10.0-KB5012170-x64_PSFX.cab", files: map[string]string{"update.mum": mum("Package_for_KB5012170", "20348.880.1.1"), "a.manifest": manifest}},
 			{name: "kb5012170.msu", files: map[string]string{"Windows10.0-KB5012170-x64_PSFX.xml": kb5012170XML, "Windows10.0-KB5012170-x64-pkgProperties_PSFX.txt": props("KB5012170")},
 				include: []string{"WSUSSCAN.cab", "Windows10.0-KB5012170-x64_PSFX.cab"}},
 		}, "Package_for_KB5012170~31bf3856ad364e35~amd64~~20348.880.1.1"},
 		{"KB5071547", []cabSpec{
 			{name: "WSUSSCAN.cab", files: map[string]string{"wsusscan.xml": "<x/>"}},
-			{name: "SSU-20348.4529-x64.cab", files: map[string]string{"update.mum": mum("Package_for_ServicingStack_4529", "20348.4529.1.1")}},
-			{name: "Windows10.0-KB5071547-x64.cab", files: map[string]string{"update.mum": mum("Package_for_RollupFix", "20348.4529.1.9")}},
+			{name: "SSU-20348.4529-x64.cab", files: map[string]string{"update.mum": mum("Package_for_ServicingStack_4529", "20348.4529.1.1"), "a.manifest": manifest}},
+			{name: "Windows10.0-KB5071547-x64.cab", files: map[string]string{"update.mum": mum("Package_for_RollupFix", "20348.4529.1.9"), "a.manifest": manifest}},
 			{name: "kb5071547.msu", files: map[string]string{"Windows10.0-KB5071547-x64.xml": kb5071547XML, "Windows10.0-KB5071547-x64-pkgProperties.txt": props("KB5071547")},
 				include: []string{"WSUSSCAN.cab", "SSU-20348.4529-x64.cab", "Windows10.0-KB5071547-x64.cab"}},
 		}, "Package_for_"},
@@ -426,7 +432,7 @@ func TestHotfixRealLayout(t *testing.T) {
 	// An update .cab without its update.mum is refused before DISM.
 	dir := tempDir(t, c)
 	sum := makeCabs(t, c, dir,
-		cabSpec{name: "Windows10.0-KB5012170-x64_PSFX.cab", files: map[string]string{"other.mum": mum("Package_for_KB5012170", "20348.880.1.1")}},
+		cabSpec{name: "Windows10.0-KB5012170-x64_PSFX.cab", files: map[string]string{"other.mum": mum("Package_for_KB5012170", "20348.880.1.1"), "a.manifest": manifest}},
 		cabSpec{name: "kb.msu", files: map[string]string{"Windows10.0-KB5012170-x64_PSFX.xml": kb5012170XML, "p.txt": props("KB5012170")}, include: []string{"Windows10.0-KB5012170-x64_PSFX.cab"}})
 	if _, _, err := windows.ApplyHotfix(ctx, c, windows.Hotfix{KB: "KB5012170", Source: dir + `\kb.msu`, SHA256: sum}, nil, 3*time.Minute); err == nil || !strings.Contains(err.Error(), "holds no update.mum") {
 		t.Errorf("no update.mum: %v", err)
