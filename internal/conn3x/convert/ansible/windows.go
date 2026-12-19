@@ -1009,23 +1009,97 @@ func strList(list []string) cty.Value {
 	return cty.ListVal(v)
 }
 
+// winPackageModule converts ansible.windows.win_package: any removal by
+// product_id, and the install of an EXE with a sha256 checksum. An EXE's
+// product_id is its Uninstall key's name, which is often not a GUID.
 func winPackageModule(in *input) ([]step, string) {
-	code := strings.ToUpper(in.str("product_id"))
-	if in.state("present", "present", "absent") == "absent" {
-		if code == "" {
-			return nil, "removes a package by its path; windows_package removes by product_code, so give it the MSI's ProductCode"
-		}
-		in.ignore("path", "arguments", "creates_path", "creates_service", "creates_version", "log_path")
-		return one("windows_package", []attr{s("product_code", code), s("state", "absent")})
+	id := in.str("product_id")
+	guid := winGUID.MatchString(id)
+	if guid {
+		id = strings.ToUpper(id)
 	}
-	// Ansible's task has no checksum, and Conn3x installs only what it can check.
-	return nil, "has no SHA-256 for the package; write a windows_package with product_code, source or url, and sha256"
+	if in.state("present", "present", "absent") == "absent" {
+		if id == "" {
+			return nil, "removes a package by its path; windows_package removes by product_code, so give it the MSI's ProductCode or the EXE's Uninstall key"
+		}
+		in.ignore("path", "creates_path", "creates_service", "creates_version", "log_path")
+		if guid {
+			in.ignore("arguments")
+			return one("windows_package", []attr{s("product_code", id), s("state", "absent")})
+		}
+		attrs := []attr{s("product_code", id), s("type", "exe"), s("state", "absent")}
+		args, reason := in.winArguments()
+		if reason != "" {
+			return nil, reason
+		}
+		if len(args) > 0 {
+			attrs = append(attrs, attr{key: "uninstall_arguments", val: strList(args)})
+		}
+		return one("windows_package", attrs)
+	}
+	path := in.str("path")
+	algo, sum := strings.ToLower(in.str("checksum_algorithm")), strings.ToLower(in.str("checksum"))
+	if in.problem != "" {
+		return nil, in.problem
+	}
+	// Ansible's checksum is optional, and sha1 unless it says otherwise; Conn3x installs only what it can check.
+	if algo != "sha256" || !sha256HexRe.MatchString(sum) {
+		return nil, "has no sha256 checksum (checksum with checksum_algorithm: sha256); write a windows_package with product_code, source or url, and sha256"
+	}
+	if !strings.HasSuffix(strings.ToLower(path), ".exe") || id == "" {
+		return nil, "isn't an EXE with a product_id; write a windows_package with product_code, source or url, and sha256"
+	}
+	from := "source"
+	if strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://") {
+		from = "url"
+	} else if !winAbsolute.MatchString(path) {
+		return nil, "installs from a path that's neither a URL nor a local absolute path; windows_package takes a url or a source on the host"
+	}
+	attrs := []attr{s("product_code", id), s(from, path), s("sha256", sum)}
+	args, reason := in.winArguments()
+	if reason != "" {
+		return nil, reason
+	}
+	if len(args) > 0 {
+		attrs = append(attrs, attr{key: "arguments", val: strList(args)})
+	}
+	if in.has("expected_return_code") {
+		var codes []cty.Value
+		for _, c := range in.list("expected_return_code") {
+			n, err := strconv.ParseInt(c, 10, 32)
+			if err != nil {
+				return nil, fmt.Sprintf("has the expected_return_code %q, which isn't a whole number", c)
+			}
+			codes = append(codes, cty.NumberIntVal(n))
+		}
+		attrs = append(attrs, attr{key: "success_exit_codes", val: cty.ListVal(codes)})
+	}
+	return one("windows_package", attrs)
+}
+
+// winArguments reads win_package's arguments: a list, an argument each, or a
+// string, which Ansible passes as it is and is split here at spaces only
+// when it has no quotes for that to get wrong.
+func (in *input) winArguments() ([]string, string) {
+	n, ok := in.args["arguments"]
+	if !ok {
+		return nil, ""
+	}
+	if n.Kind == yaml.SequenceNode {
+		return in.list("arguments"), ""
+	}
+	v := in.str("arguments")
+	if strings.Contains(v, `"`) {
+		return nil, "has quotes in its arguments string; write arguments as a list, one argument per item"
+	}
+	return strings.Fields(v), ""
 }
 
 var (
 	winTaskTriggers = map[string]string{"boot": "boot", "logon": "logon", "daily": "daily", "time": "once"}
 	winTaskTime     = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$`)
 	winAbsolute     = regexp.MustCompile(`^[A-Za-z]:\\`)
+	winGUID         = regexp.MustCompile(`^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$`)
 )
 
 // winSubMap reads one entry of a list of maps, refusing any key not in keys,

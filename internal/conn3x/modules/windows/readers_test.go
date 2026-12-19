@@ -382,7 +382,7 @@ func TestInventoryAndUpdates(t *testing.T) {
 func TestPackageAndTaskMore(t *testing.T) {
 	ctx := context.Background()
 	f := &fake{answers: []map[string]any{ok(map[string]any{"installed": true})}}
-	if in, err := PackageInstalled(ctx, f, "{abc}"); err != nil || !in || args(f, 0)["code"] != "{ABC}" {
+	if in, err := PackageInstalled(ctx, f, "{23170f69-40c1-2702-2409-000001000000}"); err != nil || !in || args(f, 0)["code"] != "{23170F69-40C1-2702-2409-000001000000}" {
 		t.Errorf("installed: %v, %v", in, err)
 	}
 	f = &fake{answers: []map[string]any{ok(nil)}}

@@ -4,19 +4,21 @@ param($A)
 #include safepath
 #include download
 
-# The one way this module runs a native program. Every value on the line is
-# Conn3x's own or was checked in Go: a GUID, a path below, or quoted properties.
-function Invoke-Msiexec([string]$line) {
-  $psi = New-Object Diagnostics.ProcessStartInfo((Join-Path $env:WINDIR 'System32\msiexec.exe'), $line)
+# The one way this module runs a native program: straight to CreateProcess,
+# never through cmd.exe or PowerShell. The line was built or checked in Go: a
+# GUID, a path below, quoted properties or arguments, or an uninstall command
+# whose program is an absolute path.
+function Invoke-Program([string]$exe, [string]$line) {
+  $psi = New-Object Diagnostics.ProcessStartInfo($exe, $line)
   $psi.UseShellExecute = $false
   $p = [Diagnostics.Process]::Start($psi)
   $p.WaitForExit()
   $p.ExitCode
 }
-
+function Invoke-Msiexec([string]$line) { Invoke-Program (Join-Path $env:WINDIR 'System32\msiexec.exe') $line }
 
 if (-not $A.present) {
-  $code = Invoke-Msiexec ('/x ' + $A.product_code + ' /qn /norestart')
+  if ($A.program) { $code = Invoke-Program $A.program $A.line } else { $code = Invoke-Msiexec ('/x ' + $A.msi + ' /qn /norestart') }
 } else {
   # Packages wait in a folder only SYSTEM and Administrators can write to, and
   # whose folders on the way nobody else can rename or replace.
@@ -34,7 +36,7 @@ if (-not $A.present) {
     Assert-Folder $d $script:folder
     Set-Rules $script:folder $true $admins $true $false $null
   }
-  $leaf = [guid]::NewGuid().ToString('N') + '.msi'
+  $leaf = [guid]::NewGuid().ToString('N') + $(if ($A.exe) { '.exe' } else { '.msi' })
   $file = Join-Path $stage $leaf
   # Made in the held folder, not by its name, with the same access as a temp
   # file in apply_file.ps1 but shared for reading.
@@ -57,14 +59,14 @@ if (-not $A.present) {
       }
       $out.Flush($true)
     } finally { $out.Dispose() }
-    # From here until msiexec is done, this handle lets others read the file
+    # From here until the installer is done, this handle lets others read the file
     # but not change, rename or delete it: what was hashed is what installs.
     # FILE_GENERIC_READ, shared for reading.
     $held = New-Object IO.FileStream((Open-In $leaf 0x120089 1), [IO.FileAccess]::Read)
     try {
       $sum = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($held))).Replace('-', '').ToLowerInvariant()
       if ($sum -ne $A.sha256) { throw "the package's SHA-256 is $sum, not $($A.sha256) as configured; nothing was installed" }
-      $code = Invoke-Msiexec ('/i "' + $file + '" /qn /norestart ' + $A.properties)
+      if ($A.exe) { $code = Invoke-Program $file $A.line } else { $code = Invoke-Msiexec ('/i "' + $file + '" /qn /norestart ' + $A.properties) }
     } finally { $held.Dispose() }
   } finally {
     # DELETE, through the held folder.
@@ -73,14 +75,23 @@ if (-not $A.present) {
   }
 }
 
-$restart = $false
-switch ($code) {
-  0 {}
-  3010 { $restart = $true }
-  1641 { $restart = $true }
-  1618 { throw 'another installation is running (msiexec 1618); try again when it ends' }
-  default { throw "msiexec exited with $code" }
+$restart = $code -eq 3010 -or $code -eq 1641
+$who = if ($A.program -or ($A.exe -and $A.present)) { 'the installer' } else { 'msiexec' }
+if (-not $restart -and @($A.success) -notcontains $code) {
+  if ($code -eq 1618 -and $who -eq 'msiexec') { throw 'another installation is running (msiexec 1618); try again when it ends' }
+  throw "$who exited with $code"
 }
+function Test-Listed {
+  foreach ($v in 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\', 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\') {
+    $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($v + $A.product_code, $false)
+    if ($k) { $k.Close(); return $true }
+  }
+  $false
+}
+# An EXE often starts a copy of itself, or another installer, and exits, so
+# its key can come or go a little after it does. Five minutes at most.
+$until = [DateTime]::UtcNow.AddMinutes(5)
+while ($A.exe -and (Test-Listed) -ne [bool]$A.present -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Seconds 2 }
 if ($restart) {
   # Volatile: the key goes with the next boot. windows_reboot's check finds it,
   # so a run that stops before its reboot step plans that reboot next time.

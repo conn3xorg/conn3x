@@ -395,3 +395,88 @@ circuit "win" {
 		t.Errorf("plan after the reboot: exit %d\n%s", code, out)
 	}
 }
+
+// 7-Zip 26.06's EXE installer, from 7-zip.org. Its installer makes the
+// Uninstall key 7-Zip, with a QuietUninstallString of Uninstall.exe /S, and
+// that uninstaller copies itself to a temp folder, starts the copy and exits.
+const (
+	sevenZipEXEURL = "https://www.7-zip.org/a/7z2606-x64.exe"
+	sevenZipEXESum = "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec"
+	sevenZipEXEKey = "7-Zip"
+)
+
+// TestPackageEXEFlow installs 7-Zip's EXE build silently through the binary,
+// checks the next plan is empty, and removes it with state = "absent". Before
+// that, a wrong SHA-256 must keep the file from ever running.
+func TestPackageEXEFlow(t *testing.T) {
+	f := newFlow(t)
+	c := connect(t)
+	ctx := context.Background()
+	// Its own folder, with no space, which 7-Zip's /D= can't take quoted.
+	dir := `C:\c3x7z` + suffix()
+	exists := func(p string) bool {
+		t.Helper()
+		return strings.TrimSpace(run(t, c, `param($A) Test-Path -LiteralPath $A.p`, map[string]any{"p": p}).Text) == "True"
+	}
+	remove := windows.Package{ProductCode: sevenZipEXEKey, Type: "exe", Absent: true}
+	t.Cleanup(func() {
+		_, _ = windows.ApplyPackage(context.Background(), c, remove, 10*time.Minute)
+		_, _ = ps.User(context.Background(), c, `param($A) if ([IO.Directory]::Exists($A.d)) { [IO.Directory]::Delete($A.d, $true) }`, map[string]any{"d": dir}, time.Minute)
+	})
+	// The runner image may come with 7-Zip, under the same key; it goes first,
+	// through the same removal.
+	if _, err := windows.ApplyPackage(ctx, c, remove, 10*time.Minute); err != nil {
+		t.Fatalf("removing the image's 7-Zip: %v", err)
+	}
+	if ok, err := windows.PackageInstalled(ctx, c, sevenZipEXEKey); err != nil || ok {
+		t.Fatalf("7-Zip before the test: %v, %v", ok, err)
+	}
+
+	// A wrong SHA-256: had the file run, /S would have installed it into dir.
+	wrong := windows.Package{ProductCode: sevenZipEXEKey, URL: sevenZipEXEURL, SHA256: "f" + sevenZipEXESum[1:], Arguments: []string{"/S", "/D=" + dir}}
+	if _, err := windows.ApplyPackage(ctx, c, wrong, 10*time.Minute); err == nil || !strings.Contains(err.Error(), "nothing was installed") {
+		t.Fatalf("wrong SHA-256: %v", err)
+	}
+	if ok, _ := windows.PackageInstalled(ctx, c, sevenZipEXEKey); ok || exists(dir) {
+		t.Fatalf("a file with the wrong SHA-256 ran: listed %v, %s there %v", ok, dir, exists(dir))
+	}
+	if got := strings.TrimSpace(run(t, c, `@(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'Conn3x\packages') -Force).Count`, nil).Text); got != "0" {
+		t.Errorf("%s files left in the staging folder", got)
+	}
+
+	// Installed silently, then in sync.
+	f.write(fmt.Sprintf(`step "seven_zip" {
+    windows_package {
+      product_code = %q
+      url          = %q
+      sha256       = %q
+      arguments    = ["/S", %q]
+    }
+  }`, sevenZipEXEKey, sevenZipEXEURL, sevenZipEXESum, "/D="+dir))
+	f.expect(0, "init")
+	f.expect(2, "plan", "-detailed-exitcode")
+	f.expect(0, "apply", "-auto-approve")
+	if out := f.expect(0, "plan", "-detailed-exitcode"); !strings.Contains(out, "No changes.") {
+		t.Errorf("second plan:\n%s", out)
+	}
+	if ok, _ := windows.PackageInstalled(ctx, c, sevenZipEXEKey); !ok || !exists(dir+`\7z.exe`) {
+		t.Fatalf("after the install: listed %v, 7z.exe there %v", ok, exists(dir+`\7z.exe`))
+	}
+
+	// Removed with the key's QuietUninstallString, then in sync.
+	f.write(fmt.Sprintf(`step "seven_zip" {
+    windows_package {
+      product_code = %q
+      type         = "exe"
+      state        = "absent"
+    }
+  }`, sevenZipEXEKey))
+	f.expect(2, "plan", "-detailed-exitcode")
+	f.expect(0, "apply", "-auto-approve")
+	if out := f.expect(0, "plan", "-detailed-exitcode"); !strings.Contains(out, "No changes.") {
+		t.Errorf("plan after the removal:\n%s", out)
+	}
+	if ok, _ := windows.PackageInstalled(ctx, c, sevenZipEXEKey); ok || exists(dir+`\7z.exe`) {
+		t.Errorf("after the removal: listed %v, 7z.exe there %v", ok, exists(dir+`\7z.exe`))
+	}
+}

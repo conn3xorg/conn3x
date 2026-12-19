@@ -1184,7 +1184,7 @@ var ansibleModuleHints = map[string]string{
 	"win_wait_for":       "it's -m windows_wait_for, for a path, service or TCP port",
 	"win_group":          "it's -m windows_group, for local groups and their members",
 	"win_firewall_rule":  "it's -m windows_firewall_rule",
-	"win_package":        "it's -m windows_package, for MSI packages",
+	"win_package":        "it's -m windows_package, for MSI and EXE installers",
 	"win_scheduled_task": "it's -m windows_scheduled_task for on-demand tasks, or a windows_scheduled_task step with a trigger block for schedules",
 }
 

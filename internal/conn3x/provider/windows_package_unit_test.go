@@ -4,10 +4,13 @@
 package provider
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/opentofu/opentofu/internal/providers"
 )
 
 const winSvcSHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -63,7 +66,7 @@ func TestWinPackageApplyFailures(t *testing.T) {
 
 	// msiexec succeeding isn't enough: the product code must then be listed.
 	h.on("read_package.ps1", map[string]any{"installed": false})
-	if r := h.update("conn3x_windows_package", null, present); !r.Diagnostics.HasErrors() || !strings.Contains(r.Diagnostics.Err().Error(), "check product_code against the .msi") {
+	if r := h.update("conn3x_windows_package", null, present); !r.Diagnostics.HasErrors() || !strings.Contains(r.Diagnostics.Err().Error(), "check product_code against the installer's Uninstall key") {
 		t.Errorf("unlisted after install: %v", r.Diagnostics.Err())
 	}
 	h.on("read_package.ps1", map[string]any{"installed": true})
@@ -98,5 +101,100 @@ func TestWinPackageApplyFailures(t *testing.T) {
 	}
 	if len(h.sent("read_package.ps1")) != n {
 		t.Error("a refused package reached the host")
+	}
+}
+
+func TestWinPackageEXE(t *testing.T) {
+	h := newWinFakeHost(t)
+	h.on("apply_package.ps1", map[string]any{"restart": false})
+	winSvcOnApplied(h, "read_package.ps1", "apply_package.ps1", map[string]any{"installed": false}, map[string]any{"installed": true})
+	cfg := h.step("conn3x_windows_package", map[string]cty.Value{
+		"product_code": cty.StringVal("7-Zip"), "url": cty.StringVal("https://www.7-zip.org/a/7z2606-x64.exe"), "sha256": cty.StringVal(winSvcSHA),
+		"arguments":          cty.ListVal([]cty.Value{cty.StringVal("/S"), cty.StringVal(`/D=C:\7 Zip`)}),
+		"success_exit_codes": cty.ListVal([]cty.Value{cty.NumberIntVal(0), cty.NumberIntVal(1)}),
+	})
+	state := h.create("conn3x_windows_package", cfg)
+	if !winSynced(t, state) || state.GetAttr("reboot_required").True() {
+		t.Errorf("state = %#v", state)
+	}
+	got := h.sent("apply_package.ps1")
+	if len(got) != 1 || got[0]["exe"] != true || got[0]["product_code"] != "7-Zip" || got[0]["line"] != `/S "/D=C:\7 Zip"` || got[0]["sha256"] != winSvcSHA ||
+		len(got[0]["success"].([]any)) != 2 {
+		t.Fatalf("apply sent %v", got)
+	}
+	if got := h.sent("read_package.ps1"); got[0]["code"] != "7-Zip" {
+		t.Errorf("read sent %v", got[0])
+	}
+}
+
+func TestWinPackageEXEValidate(t *testing.T) {
+	r := resourceTypes["conn3x_windows_package"]
+	sum := cty.StringVal(winSvcSHA)
+	for name, a := range map[string]map[string]cty.Value{
+		"exe":    {"product_code": cty.StringVal("7-Zip"), "url": cty.StringVal("https://e/7z.exe"), "sha256": sum, "arguments": cty.ListVal([]cty.Value{cty.StringVal("/S")})},
+		"absent": {"product_code": cty.StringVal("Notepad++"), "type": cty.StringVal("exe"), "state": cty.StringVal("absent"), "uninstall_arguments": cty.ListVal([]cty.Value{cty.StringVal("/S")})},
+	} {
+		if d := r.validate(objFor(r.schema(), a)); d.HasErrors() {
+			t.Errorf("%s: %v", name, d.Err())
+		}
+	}
+	for name, a := range map[string]map[string]cty.Value{
+		"absent without type": {"product_code": cty.StringVal("7-Zip"), "state": cty.StringVal("absent")},
+		"absent + arguments":  {"product_code": cty.StringVal("7-Zip"), "type": cty.StringVal("exe"), "state": cty.StringVal("absent"), "arguments": cty.ListVal([]cty.Value{cty.StringVal("/S")})},
+		"backslash":           {"product_code": cty.StringVal(`a\b`), "url": cty.StringVal("https://e/7z.exe"), "sha256": sum},
+		"newline argument":    {"product_code": cty.StringVal("7-Zip"), "url": cty.StringVal("https://e/7z.exe"), "sha256": sum, "arguments": cty.ListVal([]cty.Value{cty.StringVal("/S\n")})},
+		"fractional code":     {"product_code": cty.StringVal("7-Zip"), "url": cty.StringVal("https://e/7z.exe"), "sha256": sum, "success_exit_codes": cty.ListVal([]cty.Value{cty.NumberFloatVal(0.5)})},
+		"bad type":            {"product_code": cty.StringVal("7-Zip"), "type": cty.StringVal("msix"), "url": cty.StringVal("https://e/7z.exe"), "sha256": sum},
+	} {
+		if d := r.validate(objFor(r.schema(), a)); !d.HasErrors() {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// Removing an EXE with no silent way to do it is refused at plan, before
+// anything runs; one that has a way plans quietly.
+func TestWinPackageEXERemovalPlan(t *testing.T) {
+	h := newWinFakeHost(t)
+	cfg := h.step("conn3x_windows_package", map[string]cty.Value{"product_code": cty.StringVal("7-Zip"), "type": cty.StringVal("exe"), "state": cty.StringVal("absent")})
+	plan := func(c cty.Value) providers.PlanResourceChangeResponse {
+		req := providers.PlanResourceChangeRequest{PriorState: cty.NullVal(c.Type()), ProposedNewState: c, Config: c}
+		resp := planWinPackage(req)
+		planWinPackageReads(context.Background(), req, &resp)
+		return resp
+	}
+	h.on("read_package.ps1", map[string]any{"installed": true, "uninstall": `"C:\Program Files\7-Zip\Uninstall.exe"`})
+	if d := plan(cfg).Diagnostics; !d.HasErrors() || !strings.Contains(d.Err().Error(), "no QuietUninstallString") {
+		t.Errorf("neither: %v", d.Err())
+	}
+	h.on("read_package.ps1", map[string]any{"installed": true, "quiet": `Uninstall.exe /S`})
+	if d := plan(cfg).Diagnostics; !d.HasErrors() || !strings.Contains(d.Err().Error(), "absolute path") {
+		t.Errorf("relative: %v", d.Err())
+	}
+	h.on("read_package.ps1", map[string]any{"installed": true, "quiet": `"C:\Program Files\7-Zip\Uninstall.exe" /S`})
+	if d := plan(cfg).Diagnostics; d.HasErrors() {
+		t.Errorf("quiet: %v", d.Err())
+	}
+	h.on("read_package.ps1", map[string]any{"installed": false})
+	if d := plan(cfg).Diagnostics; d.HasErrors() {
+		t.Errorf("not installed: %v", d.Err())
+	}
+	// An MSI isn't read at plan.
+	n := len(h.sent("read_package.ps1"))
+	plan(h.step("conn3x_windows_package", map[string]cty.Value{"product_code": cty.StringVal("{23170F69-40C1-2702-2409-000001000000}"), "state": cty.StringVal("absent")}))
+	if len(h.sent("read_package.ps1")) != n {
+		t.Error("an MSI's removal read the host at plan")
+	}
+
+	// The apply runs the quiet command, and checks it's gone.
+	h.on("read_package.ps1", map[string]any{"installed": true, "quiet": `"C:\Program Files\7-Zip\Uninstall.exe" /S`})
+	h.on("apply_package.ps1", map[string]any{"restart": false})
+	winSvcOnApplied(h, "read_package.ps1", "apply_package.ps1", map[string]any{"installed": true, "quiet": `"C:\Program Files\7-Zip\Uninstall.exe" /S`}, map[string]any{"installed": false})
+	state := h.create("conn3x_windows_package", cfg)
+	if !winSynced(t, state) {
+		t.Errorf("state = %#v", state)
+	}
+	if got := h.sent("apply_package.ps1"); len(got) != 1 || got[0]["program"] != `C:\Program Files\7-Zip\Uninstall.exe` || got[0]["line"] != "/S" || got[0]["present"] != false {
+		t.Errorf("apply sent %v", got)
 	}
 }

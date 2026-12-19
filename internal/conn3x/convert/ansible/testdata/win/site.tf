@@ -119,7 +119,7 @@ circuit "shop_web_servers" {
     }
   }
 
-  # TODO(convert): Task "7-Zip" (site.yml line 89) has no SHA-256 for the package; write a windows_package with product_code, source or url, and sha256.
+  # TODO(convert): Task "7-Zip" (site.yml line 89) has no sha256 checksum (checksum with checksum_algorithm: sha256); write a windows_package with product_code, source or url, and sha256.
   #   - name: 7-Zip
   #     ansible.windows.win_package:
   #       path: https://www.7-zip.org/a/7z2409-x64.msi

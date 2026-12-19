@@ -6,6 +6,9 @@ package provider
 import (
 	"context"
 	"fmt"
+	"log"
+	"math"
+	"math/big"
 	"time"
 
 	"github.com/zclconf/go-cty/cty"
@@ -20,21 +23,25 @@ const defaultPackageTimeout = 30 * time.Minute
 
 func winPackageSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "An MSI package on a Windows host, found by its product code. It never reboots: reboot_required says whether Windows wants one, and windows_reboot with only_if_pending does it.",
+		Description: "An MSI or EXE installer's package on a Windows host, found by its Uninstall key. It never reboots: reboot_required says whether Windows wants one, and windows_reboot with only_if_pending does it.",
 		Attributes: map[string]*configschema.Attribute{
-			"id":              {Type: cty.String, Computed: true},
-			"revision":        revisionAttr(),
-			"product_code":    {Type: cty.String, Required: true, Description: "The MSI's ProductCode, a GUID in braces. Windows lists the package under it once installed."},
-			"state":           {Type: cty.String, Optional: true, Description: "\"present\" (default) or \"absent\"."},
-			"source":          {Type: cty.String, Optional: true, Description: "Path of the .msi already on the host. Set this or url."},
-			"url":             {Type: cty.String, Optional: true, Description: "http or https address the host downloads the .msi from. Set this or source."},
-			"sha256":          {Type: cty.String, Optional: true, Description: "SHA-256 of the .msi. Required with source or url: nothing installs unless the file matches."},
-			"properties":      {Type: cty.Map(cty.String), Optional: true, Description: "Public MSI properties, such as INSTALLDIR. They're on msiexec's command line and in state: never secrets."},
-			"allow_http":      {Type: cty.Bool, Optional: true, Description: "Let url be, or redirect to, plain http. sha256 still has to match. Off by default."},
-			"max_size_mb":     {Type: cty.Number, Optional: true, Description: "Largest download, in MiB. Defaults to 2048."},
-			"timeout":         {Type: cty.String, Optional: true, Description: "How long to allow. Defaults to \"30m\"."},
-			"reboot_required": {Type: cty.Bool, Computed: true, Description: "Whether msiexec asked for a reboot (3010 or 1641) at the last change."},
-			"in_sync":         {Type: cty.Bool, Computed: true, Description: "Whether the package matched at the last refresh."},
+			"id":                  {Type: cty.String, Computed: true},
+			"revision":            revisionAttr(),
+			"product_code":        {Type: cty.String, Required: true, Description: "For an MSI, its ProductCode, a GUID in braces. For an EXE, the name of the Uninstall key it makes, such as 7-Zip. Windows lists the package under it once installed."},
+			"type":                {Type: cty.String, Optional: true, Description: "\"msi\" or \"exe\". Defaults to \"exe\" when source or url ends in .exe, and \"msi\" otherwise. Set it for an EXE with state = \"absent\"."},
+			"state":               {Type: cty.String, Optional: true, Description: "\"present\" (default) or \"absent\"."},
+			"source":              {Type: cty.String, Optional: true, Description: "Path of the installer already on the host. Set this or url."},
+			"url":                 {Type: cty.String, Optional: true, Description: "http or https address the host downloads the installer from. Set this or source."},
+			"sha256":              {Type: cty.String, Optional: true, Description: "SHA-256 of the installer. Required with source or url: nothing runs unless the file matches."},
+			"properties":          {Type: cty.Map(cty.String), Optional: true, Description: "MSI only. Public MSI properties, such as INSTALLDIR. They're on msiexec's command line and in state: never secrets."},
+			"arguments":           {Type: cty.List(cty.String), Optional: true, Description: "EXE only. The installer's arguments, such as [\"/S\"], each quoted the way Windows programs split their command line. They're in state and process audit logs: never secrets."},
+			"uninstall_arguments": {Type: cty.List(cty.String), Optional: true, Description: "EXE only. With state = \"absent\", the arguments added to the Uninstall key's UninstallString when it has no QuietUninstallString."},
+			"success_exit_codes":  {Type: cty.List(cty.Number), Optional: true, Description: "The installer's exit codes that mean it worked. Defaults to [0]. 3010 and 1641 always do, and set reboot_required."},
+			"allow_http":          {Type: cty.Bool, Optional: true, Description: "Let url be, or redirect to, plain http. sha256 still has to match. Off by default."},
+			"max_size_mb":         {Type: cty.Number, Optional: true, Description: "Largest download, in MiB. Defaults to 2048."},
+			"timeout":             {Type: cty.String, Optional: true, Description: "How long to allow. Defaults to \"30m\"."},
+			"reboot_required":     {Type: cty.Bool, Computed: true, Description: "Whether the installer asked for a reboot (3010 or 1641) at the last change."},
+			"in_sync":             {Type: cty.Bool, Computed: true, Description: "Whether the package matched at the last refresh."},
 		},
 		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
 	}}
@@ -44,6 +51,16 @@ func winPackageFrom(v cty.Value) windows.Package {
 	p := windows.Package{
 		ProductCode: stringOr(v.GetAttr("product_code"), ""), Absent: isAbsent(v),
 		Source: stringOr(v.GetAttr("source"), ""), URL: stringOr(v.GetAttr("url"), ""), SHA256: stringOr(v.GetAttr("sha256"), ""),
+		Type: stringOr(v.GetAttr("type"), ""), Arguments: stringList(v.GetAttr("arguments")), UninstallArguments: stringList(v.GetAttr("uninstall_arguments")),
+	}
+	if codes := v.GetAttr("success_exit_codes"); known(codes) {
+		for _, c := range codes.AsValueSlice() {
+			n, acc := c.AsBigFloat().Int64()
+			if acc != big.Exact {
+				n = math.MaxInt64 // not a whole number, which Validate refuses
+			}
+			p.SuccessExitCodes = append(p.SuccessExitCodes, int(n))
+		}
 	}
 	if props := v.GetAttr("properties"); known(props) {
 		p.Properties = stringMap(props)
@@ -63,13 +80,13 @@ func validateWinPackage(cfg cty.Value) tfdiags.Diagnostics {
 	if cfg.IsNull() {
 		return diags
 	}
-	diags = diags.Append(validateState(cfg, "source", "url", "sha256", "properties", "allow_http", "max_size_mb"))
+	diags = diags.Append(validateState(cfg, "source", "url", "sha256", "properties", "arguments", "allow_http", "max_size_mb"))
 	if t := cfg.GetAttr("timeout"); t.IsKnown() {
 		if _, err := durationOr(t, defaultPackageTimeout); err != nil {
 			diags = diags.Append(attrError("timeout", err.Error()))
 		}
 	}
-	for _, a := range []string{"product_code", "state", "source", "url", "sha256", "properties", "allow_http", "max_size_mb"} {
+	for _, a := range []string{"product_code", "type", "state", "source", "url", "sha256", "properties", "arguments", "uninstall_arguments", "success_exit_codes", "allow_http", "max_size_mb"} {
 		if !cfg.GetAttr(a).IsWhollyKnown() {
 			return diags
 		}
@@ -81,7 +98,7 @@ func validateWinPackage(cfg cty.Value) tfdiags.Diagnostics {
 }
 
 func planWinPackage(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
-	resp := planSyncedFold(req, "windows_package", []string{"product_code"}, []string{"state", "source", "url", "sha256", "properties"})
+	resp := planSyncedFold(req, "windows_package", []string{"product_code"}, []string{"type", "state", "source", "url", "sha256", "properties", "arguments", "uninstall_arguments", "success_exit_codes"})
 	if resp.PlannedState.IsNull() {
 		return resp
 	}
@@ -93,6 +110,29 @@ func planWinPackage(req providers.PlanResourceChangeRequest) providers.PlanResou
 	}
 	resp.PlannedState = cty.ObjectVal(vals)
 	return resp
+}
+
+// planWinPackageReads refuses, at plan, removing an EXE the host has no
+// silent way to remove: no QuietUninstallString and no uninstall_arguments,
+// or an uninstall command Conn3x won't run. A host it can't reach is left to
+// the apply, which checks again.
+func planWinPackageReads(ctx context.Context, req providers.PlanResourceChangeRequest, resp *providers.PlanResourceChangeResponse) {
+	planned := resp.PlannedState
+	if planned.IsNull() || !req.ProposedNewState.IsWhollyKnown() || planned.GetAttr("in_sync").IsKnown() || !isAbsent(planned) {
+		return
+	}
+	p := winPackageFrom(planned)
+	if !p.EXE() {
+		return
+	}
+	h, err := winHost(ctx, planned.GetAttr("ssh"))
+	if err != nil {
+		log.Printf("[DEBUG] conn3x: windows_package: can't check the uninstall command in the plan: %v", err)
+		return
+	}
+	if err := windows.PackageRemovable(ctx, h.raw(), p); err != nil {
+		resp.Diagnostics = resp.Diagnostics.Append(attrError("uninstall_arguments", fmt.Sprintf("%s on %s can't be removed: %v", p.ProductCode, h.host, err)))
+	}
 }
 
 func readWinPackage(ctx context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {
@@ -153,9 +193,9 @@ func applyWinPackage(ctx context.Context, req providers.ApplyResourceChangeReque
 		}
 		if installed == p.Absent {
 			if p.Absent {
-				return fail(fmt.Errorf("%s is still listed as installed after msiexec removed it", p.ProductCode))
+				return fail(fmt.Errorf("%s is still listed as installed after its removal", p.ProductCode))
 			}
-			return fail(fmt.Errorf("msiexec succeeded, but no package with product code %s is installed; check product_code against the .msi", p.ProductCode))
+			return fail(fmt.Errorf("the installer succeeded, but no package with product code %s is installed; check product_code against the installer's Uninstall key", p.ProductCode))
 		}
 	}
 	vals := withSync(req.PlannedState, true).AsValueMap()
