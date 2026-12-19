@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -62,6 +63,7 @@ type convertedRole struct {
 	// each call passes from a root variable.
 	withheld  []string
 	sensitive map[string]bool // its variables a no_log task marks sensitive
+	reads     map[string]bool // Result.secretReads
 	deps      []*roleCall     // its meta/ dependencies, which run before it
 	// again is meta/'s allow_duplicates: the role runs each time it's
 	// listed, not once a play.
@@ -156,7 +158,7 @@ func (call *roleCall) setApply(n *yaml.Node, taskBecome *bool) string {
 	var reasons []string
 	for _, k := range sortedKeys(m) {
 		if k != "become" {
-			reasons = append(reasons, "sets "+k+" in include_role apply, which the converter can't translate yet")
+			reasons = append(reasons, "sets "+keyText(k)+" in include_role apply, which the converter can't translate yet")
 		}
 	}
 	become, ok := m["become"]
@@ -177,6 +179,17 @@ func (call *roleCall) setApply(n *yaml.Node, taskBecome *bool) string {
 	}
 	return strings.Join(reasons, "; ")
 }
+
+// keyText is key k for a review reason: a key that isn't a plain name,
+// as Jinja is, could evaluate to a secret, so it's not quoted (#2220).
+func keyText(k string) string {
+	if plainKey.MatchString(k) {
+		return k
+	}
+	return "a key that isn't a plain name"
+}
+
+var plainKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*$`)
 
 // segments splits a play's tasks around the roles it runs, in the order
 // Ansible runs them: pre_tasks, roles, tasks, post_tasks. A call that can't
@@ -318,7 +331,7 @@ func (c *converter) includeRole(n *yaml.Node, mod string, args map[string]*yaml.
 		case k == "apply" && mod == "include_role":
 			why = firstNonEmpty(why, call.setApply(args[k], taskBecome))
 		default:
-			why = firstNonEmpty(why, "sets "+k+" on "+mod+", which the converter can't translate yet")
+			why = firstNonEmpty(why, "sets "+keyText(k)+" on "+mod+", which the converter can't translate yet")
 		}
 	}
 	for _, k := range sortedKeys(m) {
@@ -346,7 +359,7 @@ func (c *converter) includeRole(n *yaml.Node, mod string, args map[string]*yaml.
 		case k == "when":
 			why = firstNonEmpty(why, call.setWhen(m[k], mod))
 		default:
-			why = firstNonEmpty(why, "sets "+k+" on "+mod+", which the converter can't translate yet")
+			why = firstNonEmpty(why, "sets "+keyText(k)+" on "+mod+", which the converter can't translate yet")
 		}
 	}
 	if call.items != nil && call.loopVar == "" {
@@ -496,7 +509,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 	}
 	c.res.Converted += res.Converted
 	r := &convertedRole{dir: dir, vars: map[string]bool{}, deps: deps, again: truthy(scalar(mapping(meta)["allow_duplicates"])),
-		from: from, converted: res.Converted, handlers: res.handlers, notified: res.notified, withheld: res.withheld, sensitive: res.sensitive,
+		from: from, converted: res.Converted, handlers: res.handlers, notified: res.notified, withheld: res.withheld, sensitive: res.sensitive, reads: res.secretReads,
 		events: roleEvents(res.Files["main.circuit.hcl"])}
 	for _, v := range res.Variables {
 		r.vars[v] = true
@@ -676,7 +689,7 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 	}
 	for k, v := range call.vars {
 		if !r.vars[k] {
-			c.issue(b, what, call.node, fmt.Sprintf("passes %s, which %s has no variable for, because the role fixes it in vars/ or its default isn't a plain value; set it in the circuit by hand", k, r.dir))
+			c.issue(b, what, call.node, fmt.Sprintf("passes %s, which %s has no variable for, because the role fixes it in vars/ or its default isn't a plain value; set it in the circuit by hand", keyText(k), r.dir))
 			continue
 		}
 		vals[k] = v

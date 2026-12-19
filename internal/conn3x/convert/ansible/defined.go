@@ -82,6 +82,7 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 			r.unknownVars = "the role has dependencies in meta/main.yml, whose defaults and vars Ansible reads too"
 			for _, d := range seq(mapping(doc.Content[0])["dependencies"]) {
 				r.varNodes = append(r.varNodes, d, mapping(d)["vars"]) // what it passes ties as task vars do
+				r.passed = append(r.passed, d)
 			}
 		}
 	}
@@ -156,6 +157,7 @@ func (c *converter) scanSetters(file string, n *yaml.Node) {
 		}
 	case "include_role", "import_role":
 		r.unknownVars = firstOf(r.unknownVars, at.where+" runs another role, whose defaults and vars Ansible reads too")
+		r.passed = append(r.passed, m["vars"])
 	}
 }
 

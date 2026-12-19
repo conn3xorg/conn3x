@@ -43,6 +43,9 @@ type Result struct {
 	// and sensitive those its circuit marks sensitive.
 	withheld  []string
 	sensitive map[string]bool
+	// secretReads are the names a role reads as a secret, its own or a
+	// caller's, "*" or "" for any.
+	secretReads map[string]bool
 }
 
 // Options change how a playbook converts.
@@ -374,7 +377,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		case k == "<<":
 			c.playIssue(cb, name, node, "merges in keys with <<, which the converter doesn't read, so the steps below are written without whatever they set")
 		default:
-			c.playIssue(cb, name, node, "sets "+k+", which the converter doesn't carry over, so the steps below are written as if the play didn't set it")
+			c.playIssue(cb, name, node, "sets "+keyText(k)+", which the converter doesn't carry over, so the steps below are written as if the play didn't set it")
 		}
 	}
 	var group *Group
@@ -441,6 +444,40 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	srcs := append([]*yaml.Node{p["vars"]}, c.playFiles...)
 	all := append(invs, srcs...)
+	// A role the play runs reads its vars: what a call passes ties as task
+	// vars do, and a name the role reads under no_log or holds a secret
+	// in is a secret here too. "" is any, for a role it can't read, or
+	// one run under no_log (#2220).
+	var roleReads []string
+	ranRole := map[string]bool{}
+	var runs func(name string)
+	runs = func(name string) {
+		if ranRole[name] || c.roles == nil {
+			return
+		}
+		ranRole[name] = true
+		r, why := c.convertRole(name, nil, "")
+		if r == nil {
+			// One that isn't there reads nothing the converter writes.
+			if !strings.HasPrefix(why, "runs the role "+name+", which isn't at ") {
+				roleReads = append(roleReads, "")
+			}
+			return
+		}
+		roleReads = append(roleReads, slices.Collect(maps.Keys(r.reads))...)
+		for _, d := range r.deps {
+			all = append(all, deref(d.node), mapping(d.node)["vars"])
+			runs(d.role)
+		}
+	}
+	for _, n := range seq(p["roles"]) {
+		m := mapping(n)
+		if v := noLogOf(n); v != nil && !noLogOff(v) {
+			roleReads = append(roleReads, "")
+		}
+		all = append(all, deref(n), m["vars"])
+		runs(firstNonEmpty(scalar(m["role"]), scalar(m["name"]), scalar(n)))
+	}
 	// And what the play's tasks set, by set_fact or vars, at any depth and
 	// in each file they include or import, read once.
 	var sets func(n *yaml.Node)
@@ -452,6 +489,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		if n.Kind == yaml.MappingNode {
 			all = append(all, setsOf(mapping(n))...)
 			mod, args := taskModule(mapping(n))
+			if mod == "include_role" || mod == "import_role" {
+				runs(scalar(args["name"]))
+			}
 			var doc yaml.Node
 			if f := path.Clean(firstOf(scalar(args["file"]), scalar(args["_raw"]))); (strings.HasSuffix(mod, "_tasks") || mod == "include") && filepath.IsLocal(f) && !read[f] {
 				read[f] = true
@@ -501,6 +541,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	if unread {
 		markTied("*", ties, c.playSecrets)
+	}
+	for _, n := range roleReads {
+		if _, known := ties[n]; known || n == "" {
+			markTied(firstOf(n, "*"), ties, c.playSecrets)
+		}
 	}
 	// So is one a no_log task reads, or any, for an include it can't read.
 	var tasks []taskFile
@@ -2892,7 +2937,7 @@ func redactedTask(n *yaml.Node) *yaml.Node {
 		m := k[strings.LastIndex(k, ".")+1:]
 		switch {
 		case i%2 == 0:
-			c.Content[i] = redacted(e)
+			c.Content[i] = redactedKey(e)
 		// A block's tasks, or a play's, when a whole play is echoed.
 		case e.Kind == yaml.SequenceNode && (k == "block" || k == "rescue" || k == "always" || k == "tasks" || k == "pre_tasks" || k == "post_tasks" || k == "handlers"):
 			l := *e
@@ -2942,13 +2987,25 @@ func redacted(n *yaml.Node) *yaml.Node {
 	}
 	c.Content = make([]*yaml.Node, len(n.Content))
 	for i, e := range n.Content {
-		if n.Kind == yaml.MappingNode && i%2 == 1 && secretArgValue(n.Content[i-1].Value, e) {
+		switch {
+		case n.Kind == yaml.MappingNode && i%2 == 0:
+			c.Content[i] = redactedKey(e)
+		case n.Kind == yaml.MappingNode && secretArgValue(n.Content[i-1].Value, e):
 			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: e.Line}
-			continue
+		default:
+			c.Content[i] = redacted(e)
 		}
-		c.Content[i] = redacted(e)
 	}
 	return &c
+}
+
+// redactedKey is redacted for a mapping's key: one with Jinja in it could
+// evaluate to a secret, so it's left out (#2220).
+func redactedKey(k *yaml.Node) *yaml.Node {
+	if k != nil && k.Kind == yaml.ScalarNode && (strings.Contains(k.Value, "{{") || strings.Contains(k.Value, "{%")) {
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: k.Line}
+	}
+	return redacted(k)
 }
 
 // noLogReason is why a task under no_log stays behind. Ansible keeps these

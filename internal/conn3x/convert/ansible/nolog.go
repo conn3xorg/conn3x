@@ -215,13 +215,21 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 			}
 		}
 	}
+	r.hidden = map[string]bool{}
 	hide := func(n string) {
+		r.hidden[n] = true
 		if _, known := r.ties[n]; known {
 			r.markSecret(n)
 		}
 	}
 	if r.varsUnread {
 		hide("*")
+	}
+	// The role it passes them to can't be seen from here, and may read
+	// them under no_log: what they read is a secret (#2220).
+	seen := map[bareNode]bool{}
+	for _, n := range r.passed {
+		readsIn("", n, seen, hide)
 	}
 	noLogReads(r.taskFiles, false, hide, func(n string) { r.planRead[n] = true }, func(src string) (string, bool) {
 		// Each place Ansible looks that holds it, each once a run, as
@@ -314,7 +322,8 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 					}
 				}
 			}
-			if !found && (!role || strings.Contains(name+scalar(args["name"]), "{{")) {
+			// Another role's, or one it can't find, could read anything.
+			if !found {
 				hide("")
 				for _, f := range roots {
 					hideFile(f.path)

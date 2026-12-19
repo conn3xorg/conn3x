@@ -77,3 +77,64 @@ func TestSecretPathsInventoryHosts(t *testing.T) {
 		t.Run(name, func(t *testing.T) { playLeaks(t, playCase{site: site, inv: inv}) })
 	}
 }
+
+// A play's role calls reach its vars: what a call passes, a name the role
+// reads under no_log, and anything a role run under no_log reads (#2220).
+func TestSecretPathsPlayRoles(t *testing.T) {
+	pt := func(v string) string {
+		return "    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ " + v + " }}\"}\n"
+	}
+	pl := func(v string) string { return "  tasks:\n" + pt(v) }
+	plain := map[string]string{"roles/plain/tasks/main.yml": "- name: c\n  command: \"x {{ base }}\"\n"}
+	for name, tc := range map[string]playCase{
+		"call parameter":   {site: "- hosts: all\n  vars: {base: ZZS1}\n  roles:\n    - {role: web, db_password: \"{{ base }}\"}\n" + pl("base")},
+		"call anchor":      {site: "- hosts: all\n  vars: {base: &a ZZS1}\n  roles:\n    - {role: web, db_password: *a}\n" + pl("base")},
+		"call vars":        {site: "- hosts: all\n  vars: {base: ZZS1}\n  roles:\n    - role: web\n      vars: {db_password: \"{{ base }}\"}\n" + pl("base")},
+		"call alias entry": {site: "- hosts: all\n  vars: {base: ZZS1, r: &r {role: web, db_password: \"{{ base }}\"}}\n  roles:\n    - *r\n" + pl("base")},
+		"role reads":       {site: "- hosts: all\n  vars: {code: ZZS1}\n  roles: [web]\n" + pl("code")},
+		"dependency reads": {site: "- hosts: all\n  vars: {code: ZZS1}\n  roles: [dep]\n" + pl("code"),
+			files: map[string]string{"roles/dep/meta/main.yml": "dependencies: [web]\n", "roles/dep/tasks/main.yml": ""}},
+		"include_role reads": {site: "- hosts: all\n  vars: {code: ZZS1}\n  tasks:\n    - include_role: {name: web}\n" + pt("code")},
+		"include_role vars":  {site: "- hosts: all\n  vars: {base: ZZS1}\n  tasks:\n    - include_role: {name: web}\n      vars: {db_password: \"{{ base }}\"}\n" + pt("base")},
+		"include_role no_log": {site: "- hosts: all\n  vars: {base: ZZS1}\n  tasks:\n    - include_role: {name: plain}\n      no_log: true\n" + pt("base"),
+			files: plain},
+		"entry no_log": {site: "- hosts: all\n  vars: {base: ZZS1}\n  roles:\n    - {role: plain, no_log: true}\n" + pl("base"), files: plain},
+		"Jinja role":   {site: "- hosts: all\n  vars: {base: ZZS1, r: web}\n  tasks:\n    - include_role: {name: \"{{ r }}\"}\n" + pt("base")},
+		// A key that's Jinja isn't quoted in a review reason.
+		"call key Jinja":         {site: "- hosts: all\n  roles:\n    - role: web\n      \"{{ 'ZZS1' }}\": 1\n"},
+		"include_role key Jinja": {site: "- hosts: all\n  tasks:\n    - include_role: {name: web}\n      vars: {\"{{ 'ZZS1' }}\": 1}\n"},
+		"include_role arg Jinja": {site: "- hosts: all\n  tasks:\n    - include_role: {name: web, \"{{ 'ZZS1' }}\": 1}\n"},
+		"play key Jinja":         {site: "- hosts: all\n  \"{{ 'ZZS1' }}\": 1\n  tasks:\n" + pt("x")},
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+}
+
+// A parameter a role passes another role, by meta/ or include_role, is a
+// secret when the callee could read it under no_log, which the converter
+// can't see from the caller, so what it reads is withheld (#2220).
+func TestSecretPathsRoleParameters(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"meta": {"defaults/main.yml": "seed: ZZS1\n", "meta/main.yml": "dependencies:\n  - {role: web, code: \"{{ seed }}\"}\n", "tasks/main.yml": secretLine("seed")},
+		"meta vars": {"defaults/main.yml": "seed: ZZS1\n", "meta/main.yml": "dependencies:\n  - role: web\n    vars: {code: \"{{ seed }}\"}\n",
+			"tasks/main.yml": secretLine("seed")},
+		"include_role": {"defaults/main.yml": "seed: ZZS1\n", "tasks/main.yml": "- include_role: {name: web}\n  vars: {code: \"{{ seed }}\"}\n" + secretLine("seed")},
+		"include_role no_log": {"defaults/main.yml": "seed: ZZS1\n",
+			"tasks/main.yml": "- include_role: {name: web}\n  no_log: true\n" + secretLine("seed")},
+	} {
+		t.Run(name, func(t *testing.T) { roleLeaks(t, files) })
+	}
+	outer := func(tasks, meta string) map[string]string {
+		f := map[string]string{"roles/o/defaults/main.yml": "seed: ZZS1\n", "roles/o/tasks/main.yml": tasks + secretLine("seed")}
+		if meta != "" {
+			f["roles/o/meta/main.yml"] = meta
+		}
+		return f
+	}
+	for name, files := range map[string]map[string]string{
+		"meta":         outer("", "dependencies:\n  - {role: web, code: \"{{ seed }}\"}\n"),
+		"include_role": outer("- include_role: {name: web}\n  vars: {code: \"{{ seed }}\"}\n", ""),
+	} {
+		t.Run("play "+name, func(t *testing.T) { playLeaks(t, playCase{site: "- hosts: all\n  roles: [o]\n", files: files}) })
+	}
+}

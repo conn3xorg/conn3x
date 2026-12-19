@@ -197,6 +197,11 @@ type role struct {
 	taskFiles  []taskFile
 	varNodes   []*yaml.Node
 	varsUnread bool
+	// passed are what the role passes a role it runs, by meta/ or
+	// include_role, which may read it under no_log. hidden are the names
+	// its no_log tasks read, known or not, "*" or "" for any.
+	passed []*yaml.Node
+	hidden map[string]bool
 	// withheld are the variables left without their secret default, in
 	// the order written, which a caller must set.
 	withheld []string
@@ -1066,6 +1071,14 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	c.res.Files = files
 	c.res.Variables = slices.Concat(order, used, looped, slices.Sorted(maps.Keys(r.factUsed)))
 	c.res.withheld, c.res.sensitive = r.withheld, map[string]bool{}
+	c.res.secretReads = maps.Clone(r.hidden)
+	for _, m := range []map[string]bool{r.secretNames, r.secretVia} {
+		for k, secret := range m {
+			if secret {
+				c.res.secretReads[k] = true
+			}
+		}
+	}
 	for k, n := range r.secrets {
 		c.res.sensitive[k] = n > 0
 	}
