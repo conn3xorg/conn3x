@@ -43,7 +43,12 @@ set -euo pipefail
 # 3,846 KB with them.
 # 3,858 KB: room for ios_user's converter (#1172), and 5 KB to spare.
 # The converters were 3,853 KB with it, rebased onto main at 8c108a80.
-converter_budget=3858000
+# 3,879 KB: room for the secret fixes of #2220, which follow a secret
+# through a play's role calls, per-host inventory values, variable names
+# built at run time, include_vars by a Jinja name and play includes the
+# scan can't read, about 24 KB, and 5 KB to spare. The converters were
+# 3,850 KB on main at eb5c255c and 3,874 KB with them.
+converter_budget=3879000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
