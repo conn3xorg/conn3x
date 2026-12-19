@@ -91,7 +91,12 @@ converter_budget=3843000
 # connection its time back, and 5 KB to spare. The rest was 3,040 KB on
 # main at a727418c and 3,043 KB with them; the converters stayed at
 # 3,839 KB.
-rest_budget=3048000
+# 3,054 KB: room for luks_device's follow-ups (#2211): crypttab checks
+# before a format and after a removal, the partition-table and
+# partition-start checks, and dd's byte count, about 7 KB, and 5 KB to
+# spare. The rest was 3,042 KB on main at 3805c2f5 and 3,049 KB with
+# them; the converters were 3,839 KB there and 3,837 KB with them.
+rest_budget=3054000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
