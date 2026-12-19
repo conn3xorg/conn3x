@@ -7,6 +7,9 @@ package windowshost
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -35,12 +38,12 @@ func TestHotfixReads(t *testing.T) {
 	if kb == "" {
 		t.Fatal("the runner lists no hotfix")
 	}
-	s, err := windows.ReadHotfix(ctx, c, kb)
+	s, err := windows.ReadHotfix(ctx, c, kb, nil)
 	if err != nil || !s.Installed {
 		t.Errorf("%s: %+v, %v", kb, s, err)
 	}
 	t.Logf("%s reads as %+v", kb, s)
-	if s, err := windows.ReadHotfix(ctx, c, "KB19999999"); err != nil || s.Installed || len(s.Packages) != 0 {
+	if s, err := windows.ReadHotfix(ctx, c, "KB19999999", nil); err != nil || s.Installed || len(s.Packages) != 0 {
 		t.Errorf("KB19999999: %+v, %v", s, err)
 	}
 }
@@ -62,7 +65,7 @@ func TestHotfixRefuses(t *testing.T) {
 		{"a wrong SHA-256", strings.Repeat("0", 64), "the hotfix's SHA-256 is " + sum},
 		{"not a cabinet", sum, "the .msu isn't a cabinet"},
 	} {
-		_, err := windows.ApplyHotfix(ctx, c, windows.Hotfix{KB: "KB19999999", Source: src, SHA256: tc.sha}, 3*time.Minute)
+		_, _, err := windows.ApplyHotfix(ctx, c, windows.Hotfix{KB: "KB19999999", Source: src, SHA256: tc.sha}, nil, 3*time.Minute)
 		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "nothing was installed") {
 			t.Errorf("%s: %v", tc.name, err)
 		}
@@ -70,6 +73,51 @@ func TestHotfixRefuses(t *testing.T) {
 			t.Errorf("%s: %s entries left in the staging folder", tc.name, got)
 		}
 	}
+	// Cabinets built here, with only the header and file list Conn3x reads
+	// before expand.exe runs, which never gets to.
+	for i, tc := range []struct {
+		name  string
+		flags uint16
+		files []string
+		want  string
+	}{
+		{"one of a set", 1, []string{"a.cab"}, "one of a set of cabinets"},
+		{"the last of a set", 2, []string{"a.cab"}, "one of a set of cabinets"},
+		{"a device name", 0, []string{"a.cab", "CON.txt"}, "isn't a plain file name"},
+		{"a device name, no extension", 0, []string{"com1"}, "isn't a plain file name"},
+		{"a path", 0, []string{`..\evil.cab`}, "isn't a plain file name"},
+		{"a stream", 0, []string{"a.cab:x"}, "isn't a plain file name"},
+	} {
+		b := cabinet(tc.flags, tc.files...)
+		path := fmt.Sprintf(`%s\crafted%d.msu`, dir, i)
+		putFile(t, c, path, b)
+		h := sha256.Sum256(b)
+		_, _, err := windows.ApplyHotfix(ctx, c, windows.Hotfix{KB: "KB19999999", Source: path, SHA256: hex.EncodeToString(h[:])}, nil, 3*time.Minute)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "nothing was installed") {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if got := staged(); got != "0" {
+			t.Errorf("%s: %s entries left in the staging folder", tc.name, got)
+		}
+	}
+}
+
+// cabinet builds a cabinet's CFHEADER and CFFILE entries, with no data: all
+// Conn3x reads of an .msu before it's expanded.
+func cabinet(flags uint16, files ...string) []byte {
+	b := make([]byte, 36)
+	copy(b, "MSCF")
+	binary.LittleEndian.PutUint32(b[16:], 36) // coffFiles
+	b[24], b[25] = 3, 1                       // version 1.3
+	binary.LittleEndian.PutUint16(b[28:], uint16(len(files)))
+	binary.LittleEndian.PutUint16(b[30:], flags)
+	for _, f := range files {
+		b = append(b, make([]byte, 16)...)
+		b = append(b, f...)
+		b = append(b, 0)
+	}
+	binary.LittleEndian.PutUint32(b[8:], uint32(len(b))) // cbCabinet
+	return b
 }
 
 // TestHotfixInstallOnEC2 installs a real .msu on a host that's behind, and
@@ -80,8 +128,7 @@ func TestHotfixRefuses(t *testing.T) {
 //	CONN3X_WIN_HOST_KEY and CONN3X_WIN_REBOOT, as for TestPackageRebootFlow;
 //	CONN3X_HOTFIX_KB, CONN3X_HOTFIX_URL and CONN3X_HOTFIX_SHA256 for an .msu
 //	from the Microsoft Update Catalog the host doesn't have yet;
-//	CONN3X_HOTFIX_REMOVE=1 to remove it again after, for an update that
-//	isn't a cumulative one.
+//	CONN3X_HOTFIX_REMOVE=1 to remove it again after.
 func TestHotfixInstallOnEC2(t *testing.T) {
 	bin := os.Getenv("CONN3X_WIN_BIN")
 	kb, url, sum := os.Getenv("CONN3X_HOTFIX_KB"), os.Getenv("CONN3X_HOTFIX_URL"), os.Getenv("CONN3X_HOTFIX_SHA256")
@@ -89,7 +136,7 @@ func TestHotfixInstallOnEC2(t *testing.T) {
 		t.Skip("needs CONN3X_WIN_BIN, CONN3X_WIN_REBOOT and CONN3X_HOTFIX_KB, _URL and _SHA256")
 	}
 	c := connect(t)
-	if s, err := windows.ReadHotfix(context.Background(), c, kb); err != nil || s.Installed {
+	if s, err := windows.ReadHotfix(context.Background(), c, kb, nil); err != nil || s.Installed {
 		t.Fatalf("%s before the test: %+v, %v", kb, s, err)
 	}
 	dir := t.TempDir()
@@ -154,8 +201,15 @@ circuit "win" {
 	tool(0, "init")
 	tool(2, "plan", "-detailed-exitcode")
 	tool(0, "apply", "-auto-approve")
-	if s, err := windows.ReadHotfix(context.Background(), c, kb); err != nil || !s.Installed {
-		t.Fatalf("%s after the install: %+v, %v", kb, s, err)
+	// Read as the step reads it: by the KB, or by the packages its .msu
+	// carried, which is how a cumulative update is found before a reboot.
+	if s, err := windows.ReadHotfix(context.Background(), c, kb, nil); err != nil {
+		t.Fatal(err)
+	} else {
+		t.Logf("%s by its KB alone: %+v", kb, s)
+	}
+	if out := tool(0, "plan", "-detailed-exitcode"); !strings.Contains(out, "No changes.") {
+		t.Errorf("plan after the install, before the reboot:\n%s", out)
 	}
 	pending, _ := windows.PendingReboot(context.Background(), c)
 	t.Logf("pending reboot after the install: %v", pending)
@@ -178,7 +232,7 @@ circuit "win" {
 	write(strings.Replace(hotfix, `url     = `+fmt.Sprintf("%q", url)+"\n      sha256  = "+fmt.Sprintf("%q", sum), `state   = "absent"`, 1) + reboot)
 	tool(0, "apply", "-auto-approve")
 	c = connect(t)
-	if s, err := windows.ReadHotfix(context.Background(), c, kb); err != nil || s.Installed {
+	if s, err := windows.ReadHotfix(context.Background(), c, kb, nil); err != nil || s.Installed {
 		t.Errorf("%s after the removal: %+v, %v", kb, s, err)
 	}
 	if out := tool(0, "plan", "-detailed-exitcode"); !strings.Contains(out, "No changes.") {

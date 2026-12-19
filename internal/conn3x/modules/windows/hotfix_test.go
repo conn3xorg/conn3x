@@ -88,21 +88,49 @@ func TestHotfixState(t *testing.T) {
 		"odd name": {map[string]any{"packages": []any{map[string]any{"name": "Package_for_KB5034439 /x", "state": "Installed"}}}, HotfixState{}},
 		"nothing":  {map[string]any{}, HotfixState{}},
 	} {
-		got, err := hotfixState("KB5034439", raw(c.in))
+		got, err := hotfixState("KB5034439", nil, raw(c.in))
 		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
 	}
-	if _, err := hotfixState("KB5034439", json.RawMessage(`[]`)); err == nil {
+	if _, err := hotfixState("KB5034439", nil, json.RawMessage(`[]`)); err == nil {
 		t.Error("a malformed answer was read")
+	}
+	// A cumulative update is Package_for_RollupFix, which only the identities
+	// its .msu carried find, and all of them have to be there.
+	ids := []string{"Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.2227.1.6", "Package_for_ServicingStack_2227~31bf3856ad364e35~amd64~~20348.2227.1.1"}
+	both := raw(map[string]any{"packages": []any{
+		map[string]any{"name": "package_for_rollupfix~31bf3856ad364e35~amd64~~20348.2227.1.6", "state": "InstallPending"},
+		map[string]any{"name": ids[1], "state": "Installed"},
+	}})
+	if got, err := hotfixState("KB5034439", ids, both); err != nil || !got.Installed || !got.Pending || len(got.Packages) != 2 {
+		t.Errorf("both carried packages: %+v, %v", got, err)
+	}
+	one := raw(map[string]any{"packages": []any{map[string]any{"name": ids[0], "state": "Installed"}, map[string]any{"name": ids[1], "state": "Staged"}}})
+	if got, _ := hotfixState("KB5034439", ids, one); got.Installed {
+		t.Errorf("one of two carried packages read as installed: %+v", got)
+	}
+	// Remembered identities don't loosen the KB match.
+	other := raw(map[string]any{"packages": []any{map[string]any{"name": "Package_for_KB50344390~x", "state": "Installed"}}})
+	if got, _ := hotfixState("KB5034439", ids, other); got.Installed || len(got.Packages) != 0 {
+		t.Errorf("KB50344390 matched KB5034439: %+v", got)
 	}
 }
 
 func TestApplyHotfixSends(t *testing.T) {
-	f := &fake{answers: []map[string]any{{"ok": true, "value": map[string]any{"restart": true}}}}
-	restart, err := ApplyHotfix(context.Background(), f, Hotfix{KB: "KB5034439", URL: "https://e/x.msu", SHA256: strings.ToUpper(goodSum), MaxSizeMB: 10}, 10*time.Minute)
-	if err != nil || !restart {
-		t.Fatalf("%v, %v", restart, err)
+	rollup := "Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.2227.1.6"
+	f := &fake{answers: []map[string]any{{"ok": true, "value": map[string]any{"restart": true, "packages": []string{rollup}}}}}
+	restart, carried, err := ApplyHotfix(context.Background(), f, Hotfix{KB: "KB5034439", URL: "https://e/x.msu", SHA256: strings.ToUpper(goodSum), MaxSizeMB: 10}, nil, 10*time.Minute)
+	if err != nil || !restart || !reflect.DeepEqual(carried, []string{rollup}) {
+		t.Fatalf("%v, %v, %v", restart, carried, err)
+	}
+	f = &fake{answers: []map[string]any{{"ok": true, "value": map[string]any{"packages": []string{"Package /x"}}}}}
+	if _, _, err := ApplyHotfix(context.Background(), f, Hotfix{KB: "KB5034439", URL: "https://e/x.msu", SHA256: goodSum}, nil, time.Minute); err == nil {
+		t.Error("an odd package name came back as carried")
+	}
+	f = &fake{answers: []map[string]any{{"ok": true, "value": map[string]any{"restart": true}}}}
+	if _, _, err := ApplyHotfix(context.Background(), f, Hotfix{KB: "KB5034439", URL: "https://e/x.msu", SHA256: strings.ToUpper(goodSum), MaxSizeMB: 10}, nil, 10*time.Minute); err != nil {
+		t.Fatal(err)
 	}
 	a := f.sent[0]["args"].(map[string]any)
 	if a["present"] != true || a["kb"] != "KB5034439" || a["url"] != "https://e/x.msu" || a["sha256"] != goodSum || a["max_bytes"] != float64(10<<20) || a["wait_ms"] != float64(9*60*1000) {
@@ -116,7 +144,7 @@ func TestApplyHotfixSends(t *testing.T) {
 		}}},
 		{"ok": true, "value": map[string]any{"restart": false}},
 	}}
-	if _, err := ApplyHotfix(context.Background(), f, Hotfix{KB: "KB5034439", Absent: true}, time.Minute); err != nil {
+	if _, _, err := ApplyHotfix(context.Background(), f, Hotfix{KB: "KB5034439", Absent: true}, nil, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if r := f.sent[0]["args"].(map[string]any); r["kb"] != "KB5034439" {
@@ -127,19 +155,37 @@ func TestApplyHotfixSends(t *testing.T) {
 	}
 	// Listed only by Win32_QuickFixEngineering: nothing to name, so refused.
 	f = &fake{answers: []map[string]any{{"ok": true, "value": map[string]any{"hotfixes": []string{"KB5034439"}}}}}
-	if _, err := ApplyHotfix(context.Background(), f, Hotfix{KB: "KB5034439", Absent: true}, time.Minute); err == nil || !strings.Contains(err.Error(), "RollupFix") || len(f.sent) != 1 {
+	if _, _, err := ApplyHotfix(context.Background(), f, Hotfix{KB: "KB5034439", Absent: true}, nil, time.Minute); err == nil || !strings.Contains(err.Error(), "RollupFix") || len(f.sent) != 1 {
 		t.Errorf("no package to remove: %v", err)
+	}
+	// Installed by Conn3x: the packages its .msu carried are removed, by
+	// their identities, RollupFix included.
+	f = &fake{answers: []map[string]any{
+		{"ok": true, "value": map[string]any{"hotfixes": []string{"KB5034439"}, "packages": []any{map[string]any{"name": rollup, "state": "Installed"}}}},
+		{"ok": true, "value": map[string]any{"restart": true}},
+	}}
+	if _, _, err := ApplyHotfix(context.Background(), f, Hotfix{KB: "KB5034439", Absent: true}, []string{rollup}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.sent[0]["args"].(map[string]any); !reflect.DeepEqual(r["ids"], []any{rollup}) {
+		t.Errorf("read %v", r)
+	}
+	if a := f.sent[1]["args"].(map[string]any); !reflect.DeepEqual(a["packages"], []any{rollup}) {
+		t.Errorf("sent %v", a)
 	}
 	// Not installed: nothing to remove.
 	f = &fake{answers: []map[string]any{{"ok": true, "value": map[string]any{}}}}
-	if _, err := ApplyHotfix(context.Background(), f, Hotfix{KB: "KB5034439", Absent: true}, time.Minute); err != nil || len(f.sent) != 1 {
+	if _, _, err := ApplyHotfix(context.Background(), f, Hotfix{KB: "KB5034439", Absent: true}, nil, time.Minute); err != nil || len(f.sent) != 1 {
 		t.Errorf("%v, sent %d", err, len(f.sent))
 	}
-	if _, err := ApplyHotfix(context.Background(), &fake{}, Hotfix{KB: "KB1"}, time.Minute); err == nil {
+	if _, _, err := ApplyHotfix(context.Background(), &fake{}, Hotfix{KB: "KB1"}, nil, time.Minute); err == nil {
 		t.Error("an invalid hotfix reached the host")
 	}
-	if _, err := ReadHotfix(context.Background(), &fake{}, "KB1*"); err == nil {
+	if _, err := ReadHotfix(context.Background(), &fake{}, "KB1*", nil); err == nil {
 		t.Error("an invalid kb was read")
+	}
+	if _, err := ReadHotfix(context.Background(), &fake{}, "KB5034439", []string{"a b"}); err == nil {
+		t.Error("an invalid package name was sent")
 	}
 }
 
@@ -148,7 +194,7 @@ func TestHotfixScriptsPinned(t *testing.T) {
 	read := script("read_hotfix.ps1").Body
 	for _, want := range []string{
 		"Get-CimInstance -ClassName Win32_QuickFixEngineering",
-		"Get-WindowsPackage -Online | Where-Object { $_.PackageName -like ('*' + $A.kb + '*') }",
+		"Get-WindowsPackage -Online | Where-Object { $_.PackageName -like ('*' + $A.kb + '*') -or @($A.ids) -contains $_.PackageName }",
 	} {
 		if !strings.Contains(read, want) {
 			t.Errorf("read_hotfix.ps1 lacks %s", want)
@@ -166,8 +212,20 @@ func TestHotfixScriptsPinned(t *testing.T) {
 		"$fs.Position = 16",
 		"$fs.Position = 28",
 		"[void]$br.ReadBytes(16)",
+		// A cabinet set, and device names, are refused.
+		"$fs.Position = 30",
+		`if ($br.ReadUInt16() -band 3) { throw "the .msu is one of a set of cabinets`,
+		"if (@('CON', 'PRN', 'AUX', 'NUL') -contains $stem) { return $false }",
+		"if ($stem.Length -eq 4 -and @('COM', 'LPT') -contains $stem.Substring(0, 3) -and '0123456789'.IndexOf($stem[3]) -ge 0) { return $false }",
+		// Each package's identity from the .xml, every one checked after DISM.
+		"if ($src.Count -ne 1 -or $who.Count -ne 1) { throw",
+		"if ($lang -eq 'neutral') { $lang = '' }",
+		"$id = $parts[0] + '~' + $parts[1] + '~' + $parts[2] + '~' + $lang + '~' + $parts[3]",
+		"if (@($parts | Where-Object { -not $_ }).Count -or -not (Test-PlainName $id -Tilde)) { throw",
+		"try { $state = [string](Get-WindowsPackage -Online -PackageName $id).PackageState } catch { }",
+		"if ($state -ne 'Installed' -and $state -ne 'InstallPending') { throw",
 		"if (-not (Test-PlainName $n)) { throw",
-		"if (-not (($o -ge 0x61 -and $o -le 0x7A) -or ($o -ge 0x41 -and $o -le 0x5A) -or ($o -ge 0x30 -and $o -le 0x39) -or $o -eq 0x2E -or $o -eq 0x5F -or $o -eq 0x2D)) { return $false }",
+		"if (-not (($o -ge 0x61 -and $o -le 0x7A) -or ($o -ge 0x41 -and $o -le 0x5A) -or ($o -ge 0x30 -and $o -le 0x39) -or $o -eq 0x2E -or $o -eq 0x5F -or $o -eq 0x2D -or ($Tilde -and $o -eq 0x7E))) { return $false }",
 		"$x = Invoke-Program (Join-Path $env:WINDIR 'System32\\expand.exe') ('-F:* \"' + $file + '\" \"' + $here + '\"')",
 		"if ($x -ne 0) { throw",
 		"if ($names -notcontains $m) { throw",

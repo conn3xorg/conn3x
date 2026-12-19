@@ -31,17 +31,19 @@ step "no_kb5034439" {
 <!-- reference -->
 ## How it works
 
-**Installed or not.** Every plan asks Windows two ways: the hotfix list that `Get-HotFix` reads (`Win32_QuickFixEngineering`), and DISM's package list, for updates that don't show there. A KB is found only as itself, so `KB123456` never matches `KB1234567`. A DISM package waiting for a reboot counts as installed. Changing `source`, `url` or `sha256` alone doesn't reinstall.
+**Installed or not.** Every plan asks Windows two ways: the hotfix list that `Get-HotFix` reads (`Win32_QuickFixEngineering`), and DISM's package list, for updates that don't show there. A KB is found only as itself, so `KB123456` never matches `KB1234567`. A cumulative update has no KB in its DISM name: it installs as `Package_for_RollupFix~...`, and until the reboot it may not be in the hotfix list either. So the install remembers, in `packages`, the DISM packages the `.msu` carried, and the update counts as installed while every one of them is. A DISM package waiting for a reboot counts as installed. Changing `source`, `url` or `sha256` alone doesn't reinstall.
 
 **Checking the file.** The `.msu` is downloaded or copied, and its SHA-256 checked, exactly as [`windows_package`](/modules/windows_package) does, into a new folder of its own that only SYSTEM and Administrators can write to. A file that doesn't match is deleted and nothing is expanded or installed.
 
 **Installing.** The Windows Update Standalone Installer (`wusa.exe`) fails in a remote session such as SSH, and DISM takes an `.msu` on a running Windows only from Windows 11, version 21H2, so Conn3x does what Ansible's `win_hotfix` did: it expands the `.msu` and gives the updates inside to DISM. An `.msu` holds Windows Update metadata, one `.cab` file per update, an `.xml` file that describes the package, and a properties file ([KB934307](https://support.microsoft.com/help/934307)). Conn3x, in order:
-- reads the names of the files the `.msu` holds from the cabinet's own directory, and refuses the `.msu` if any isn't a plain file name, before anything is expanded;
+- reads the names of the files the `.msu` holds from the cabinet's own directory, and refuses the `.msu` if any isn't a plain file name, or is a device name such as `CON` or `COM1`, or if it's one of a set of cabinets, before anything is expanded;
 - expands it with `expand.exe -F:*` into its folder, and refuses anything there the `.msu` didn't list;
 - reads the KB number from the properties file, and refuses an `.msu` for another KB than `kb`;
-- installs the `.cab` files the `.xml` names, in the order it names them, skipping `WSUSSCAN.cab`, the metadata. Each has to be a plain `.cab` name the `.msu` held, so no other file can be installed. They go to DISM in one `dism.exe /Online /Add-Package /NoRestart` command, since DISM installs packages in the order it's given them and takes dependent ones best together ([DISM package servicing](https://learn.microsoft.com/windows-hardware/manufacture/desktop/dism-operating-system-package-servicing-command-line-options), [Add updates to a Windows image](https://learn.microsoft.com/windows-hardware/manufacture/desktop/servicing-the-image-with-windows-updates-sxs)).
+- installs the `.cab` files the `.xml` names, in the order it names them, skipping `WSUSSCAN.cab`, the metadata. Each has to be a plain `.cab` name the `.msu` held, so no other file can be installed. Each package must have an identity in the `.xml`, the name DISM lists it under once it's in. They go to DISM in one `dism.exe /Online /Add-Package /NoRestart` command, since DISM installs packages in the order it's given them and takes dependent ones best together ([DISM package servicing](https://learn.microsoft.com/windows-hardware/manufacture/desktop/dism-operating-system-package-servicing-command-line-options), [Add updates to a Windows image](https://learn.microsoft.com/windows-hardware/manufacture/desktop/servicing-the-image-with-windows-updates-sxs)).
 
 `expand.exe` and `dism.exe` run without a shell, in a job object, as `windows_package`'s installers do, and stop at the step's `timeout`, less a margin. Since February 2021 a cumulative update carries its servicing stack update inside it ([Servicing stack updates](https://learn.microsoft.com/windows/deployment/update/servicing-stack-updates)).
+
+**Checking the install.** After DISM, every package the `.msu` carried has to be listed as installed, or waiting for the reboot. One that isn't, in an `.msu` of several, fails the step, naming it.
 
 **Reboots.** DISM runs with `/NoRestart`. Exit code 3010 sets `reboot_required`, and records the need in the registry key `windows_reboot` with `only_if_pending` checks, as `windows_package` does. An update that doesn't apply to the host (DISM's `0x800F081E`) fails the step, saying so.
 
@@ -49,7 +51,7 @@ step "no_kb5034439" {
 
 ## Removal
 
-Deleting a `windows_hotfix` step leaves the update installed. To remove it, set `state = "absent"`: Conn3x removes the DISM packages named for the KB with `dism.exe /Online /Remove-Package /NoRestart`. A cumulative update is listed as `Package_for_RollupFix`, with no KB in its name, so it can't be removed this way, and the step says so.
+Deleting a `windows_hotfix` step leaves the update installed. To remove it, set `state = "absent"`: Conn3x removes the DISM packages named for the KB, and those in `packages`, with `dism.exe /Online /Remove-Package /NoRestart`. A cumulative update Conn3x didn't install is listed as `Package_for_RollupFix`, with no KB in its name and none in `packages`, so it can't be removed this way, and the step says so.
 
 ## What isn't tested yet
 

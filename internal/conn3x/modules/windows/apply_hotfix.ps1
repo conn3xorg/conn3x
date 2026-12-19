@@ -13,15 +13,21 @@ param($A)
 # lists them and a properties file (KB934307). DISM installs packages in
 # the order given, and takes dependent packages best in one command.
 $dism = Join-Path $env:WINDIR 'System32\dism.exe'
+$script:ids = @()
 
-# Test-PlainName: letters, digits, . _ and - only, not starting with a dot,
-# so no path, stream or device trick fits in it.
-function Test-PlainName([string]$n) {
+# Test-PlainName: letters, digits, . _ and - only (and ~ with -Tilde, for a
+# DISM package identity), not starting with a dot, so no path or stream fits
+# in it. A device name, such as CON or COM1, with or without an extension,
+# is refused too.
+function Test-PlainName([string]$n, [switch]$Tilde) {
   if ($n.Length -lt 1 -or $n.Length -gt 255 -or $n[0] -eq '.') { return $false }
   foreach ($c in $n.ToCharArray()) {
     $o = [int]$c
-    if (-not (($o -ge 0x61 -and $o -le 0x7A) -or ($o -ge 0x41 -and $o -le 0x5A) -or ($o -ge 0x30 -and $o -le 0x39) -or $o -eq 0x2E -or $o -eq 0x5F -or $o -eq 0x2D)) { return $false }
+    if (-not (($o -ge 0x61 -and $o -le 0x7A) -or ($o -ge 0x41 -and $o -le 0x5A) -or ($o -ge 0x30 -and $o -le 0x39) -or $o -eq 0x2E -or $o -eq 0x5F -or $o -eq 0x2D -or ($Tilde -and $o -eq 0x7E))) { return $false }
   }
+  $stem = $n.Split('.')[0]
+  if (@('CON', 'PRN', 'AUX', 'NUL') -contains $stem) { return $false }
+  if ($stem.Length -eq 4 -and @('COM', 'LPT') -contains $stem.Substring(0, 3) -and '0123456789'.IndexOf($stem[3]) -ge 0) { return $false }
   $true
 }
 
@@ -33,6 +39,10 @@ function Get-CabNames([string]$path) {
   try {
     $br = New-Object IO.BinaryReader($fs)
     if ($br.ReadUInt32() -ne 0x4643534D) { throw "the .msu isn't a cabinet; nothing was installed" } # MSCF
+    $fs.Position = 30
+    # cfhdrPREV_CABINET or cfhdrNEXT_CABINET: one of a set, whose files the
+    # other cabinets hold. An .msu stands alone.
+    if ($br.ReadUInt16() -band 3) { throw "the .msu is one of a set of cabinets; nothing was installed" }
     $fs.Position = 16
     $files = $br.ReadUInt32() # coffFiles
     $fs.Position = 28
@@ -90,15 +100,31 @@ if (-not $A.present) {
       $r = [Xml.XmlReader]::Create((Join-Path $here $xml[0]), $settings)
       try { $doc = New-Object Xml.XmlDocument; $doc.Load($r) } finally { $r.Close() }
       $cabs = New-Object Collections.ArrayList
-      foreach ($n in $doc.GetElementsByTagName('source')) {
-        $loc = [string]$n.GetAttribute('location')
+      $ids = New-Object Collections.ArrayList
+      foreach ($p in $doc.GetElementsByTagName('package')) {
+        $src = $p.GetElementsByTagName('source')
+        $who = $p.GetElementsByTagName('assemblyIdentity')
+        if ($src.Count -ne 1 -or $who.Count -ne 1) { throw "the .msu's .xml has a package without one source and one assemblyIdentity; nothing was installed" }
+        $loc = [string]$src[0].GetAttribute('location')
         $cab = $loc.Substring($loc.LastIndexOf('\') + 1)
         $plain = $cab.Length -gt 4 -and $cab.EndsWith('.cab', [StringComparison]::OrdinalIgnoreCase) -and (Test-PlainName $cab)
         if (-not $plain -or $cab -eq 'WSUSSCAN.cab' -or $made -notcontains $cab -or $cabs -contains $cab) {
           throw "the .msu's .xml names $(ConvertTo-Json $loc), not a .cab update it holds; nothing was installed"
         }
         [void]$cabs.Add($cab)
+        # The identity DISM lists the package under once it's in:
+        # name~publicKeyToken~architecture~language~version, the language
+        # empty when it's neutral. A cumulative update's is
+        # Package_for_RollupFix~..., with no KB in it.
+        $a = $who[0]
+        $lang = [string]$a.GetAttribute('language')
+        if ($lang -eq 'neutral') { $lang = '' }
+        $parts = @([string]$a.GetAttribute('name'), [string]$a.GetAttribute('publicKeyToken'), [string]$a.GetAttribute('processorArchitecture'), [string]$a.GetAttribute('version'))
+        $id = $parts[0] + '~' + $parts[1] + '~' + $parts[2] + '~' + $lang + '~' + $parts[3]
+        if (@($parts | Where-Object { -not $_ }).Count -or -not (Test-PlainName $id -Tilde)) { throw "the .msu's .xml gives the package for $cab no plain identity; nothing was installed" }
+        [void]$ids.Add($id)
       }
+      $script:ids = $ids
       if (-not $cabs.Count) { throw "the .msu's .xml names no .cab update; nothing was installed" }
       Invoke-Program $dism ('/Online /Add-Package /NoRestart /Quiet' + (-join @($cabs | ForEach-Object { ' "/PackagePath:' + (Join-Path $here $_) + '"' })))
     } finally {
@@ -118,4 +144,15 @@ $restart = $code -eq 3010
 if ($code -eq -2146498530) { throw "the update doesn't apply to this host (DISM 0x800F081E); nothing was installed" }
 if ($code -ne 0 -and -not $restart) { throw ("dism.exe exited with 0x{0:X8}" -f $code) }
 if ($restart) { Set-RebootPending }
-@{ restart = $restart }
+# Each package the .msu carried must now be installed, or wait for the
+# reboot: one that failed in a set of several fails the step.
+$packages = @()
+if ($A.present) {
+  foreach ($id in $script:ids) {
+    $state = $null
+    try { $state = [string](Get-WindowsPackage -Online -PackageName $id).PackageState } catch { }
+    if ($state -ne 'Installed' -and $state -ne 'InstallPending') { throw "DISM finished, but its package $id is $(if ($state) { $state } else { 'not listed' })" }
+  }
+  $packages = @($script:ids)
+}
+@{ restart = $restart; packages = $packages }

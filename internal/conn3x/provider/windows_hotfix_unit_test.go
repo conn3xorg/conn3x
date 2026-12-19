@@ -89,3 +89,50 @@ func TestWinHotfixFailures(t *testing.T) {
 		t.Error("a refused step reached the host")
 	}
 }
+
+// A cumulative update installs as Package_for_RollupFix, with no KB in its
+// name, and before the reboot Windows' hotfix list may not show it. The
+// identities the install carried find it, then and on every refresh, and
+// removal removes them.
+func TestWinHotfixRollup(t *testing.T) {
+	h := newWinFakeHost(t)
+	rollup := "Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.2227.1.6"
+	h.on("apply_hotfix.ps1", map[string]any{"restart": true, "packages": []string{rollup}})
+	listed := map[string]any{"packages": []any{map[string]any{"name": rollup, "state": "InstallPending"}}}
+	winSvcOnApplied(h, "read_hotfix.ps1", "apply_hotfix.ps1", map[string]any{}, listed)
+	cfg := h.step("conn3x_windows_hotfix", map[string]cty.Value{"kb": cty.StringVal("KB5034439"), "source": cty.StringVal(`C:\kb\x.msu`), "sha256": cty.StringVal(winSvcSHA)})
+	state := h.create("conn3x_windows_hotfix", cfg)
+	if !winSynced(t, state) || !state.GetAttr("packages").RawEquals(cty.ListVal([]cty.Value{cty.StringVal(rollup)})) {
+		t.Fatalf("state = %#v", state)
+	}
+	if got := h.sent("read_hotfix.ps1"); len(got) != 2 || len(got[0]["ids"].([]any)) != 0 || got[1]["ids"].([]any)[0] != rollup {
+		t.Errorf("reads sent %v", got)
+	}
+	if r := h.read("conn3x_windows_hotfix", state); !winSynced(t, r.NewState) || r.NewState.GetAttr("packages").LengthInt() != 1 {
+		t.Errorf("refresh: %#v", r.NewState)
+	}
+	// Nothing changes: the plan keeps them.
+	p := h.plan("conn3x_windows_hotfix", state, cfg).PlannedState
+	if !p.GetAttr("packages").RawEquals(state.GetAttr("packages")) {
+		t.Errorf("plan: %#v", p.GetAttr("packages"))
+	}
+	// Removal removes the RollupFix package by its identity.
+	absent := h.step("conn3x_windows_hotfix", map[string]cty.Value{"kb": cty.StringVal("KB5034439"), "state": cty.StringVal("absent")})
+	h.on("apply_hotfix.ps1", map[string]any{"restart": true})
+	h.onFunc("read_hotfix.ps1", func(map[string]any) (any, string) {
+		if len(h.sent("apply_hotfix.ps1")) > 1 {
+			return map[string]any{}, ""
+		}
+		return listed, ""
+	})
+	r := h.update("conn3x_windows_hotfix", state, absent)
+	if r.Diagnostics.HasErrors() {
+		t.Fatal(r.Diagnostics.Err())
+	}
+	if got := h.sent("apply_hotfix.ps1"); got[1]["present"] != false || got[1]["packages"].([]any)[0] != rollup {
+		t.Errorf("removal sent %v", got[1])
+	}
+	if !r.NewState.GetAttr("packages").RawEquals(state.GetAttr("packages")) {
+		t.Errorf("removal lost the packages: %#v", r.NewState)
+	}
+}

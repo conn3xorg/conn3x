@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,7 +69,7 @@ func (h Hotfix) Validate() error {
 type HotfixState struct {
 	Installed bool     // listed by Win32_QuickFixEngineering, or as an installed DISM package
 	Pending   bool     // a DISM package for it waits for a reboot
-	Packages  []string // the DISM packages named for it, installed or pending
+	Packages  []string // its DISM packages, installed or pending: named for it, or ones its .msu carried
 }
 
 // hasKB reports whether name names kb: the number whole, not the start of a
@@ -92,8 +93,11 @@ func isAlnum(c byte) bool {
 }
 
 // hotfixState reads the host's answer for kb: the hotfix IDs Windows lists,
-// and the DISM packages whose names hold kb's text, matched here exactly.
-func hotfixState(kb string, raw json.RawMessage) (HotfixState, error) {
+// and the DISM packages whose names hold kb's text, matched here exactly, or
+// that are one of ids, the packages an install of its .msu carried. A
+// cumulative update installs as Package_for_RollupFix~..., which only its
+// identity finds. Every one of ids has to be there for those to count.
+func hotfixState(kb string, ids []string, raw json.RawMessage) (HotfixState, error) {
 	var a struct {
 		Hotfixes []string `json:"hotfixes"`
 		Packages []struct {
@@ -110,52 +114,69 @@ func hotfixState(kb string, raw json.RawMessage) (HotfixState, error) {
 			s.Installed = true
 		}
 	}
+	have := 0
 	for _, p := range a.Packages {
-		if !hasKB(p.Name, kb) || !dismPackageName.MatchString(p.Name) {
+		carried := slices.ContainsFunc(ids, func(id string) bool { return strings.EqualFold(id, p.Name) })
+		if !hasKB(p.Name, kb) && !carried || !dismPackageName.MatchString(p.Name) {
 			continue
 		}
 		switch p.State {
 		case "Installed":
-			s.Installed = true
 		case "InstallPending":
-			s.Installed, s.Pending = true, true
+			s.Pending = true
 		default:
 			continue
 		}
+		if carried {
+			have++
+		} else {
+			s.Installed = true
+		}
 		s.Packages = append(s.Packages, p.Name)
+	}
+	if len(ids) > 0 && have == len(ids) {
+		s.Installed = true
 	}
 	return s, nil
 }
 
 // ReadHotfix reports whether kb is installed. It asks both
 // Win32_QuickFixEngineering, which Get-HotFix reads, and DISM's package
-// list, which has updates the other doesn't.
-func ReadHotfix(ctx context.Context, r ps.Runner, kb string) (HotfixState, error) {
+// list, which has updates the other doesn't. ids are the DISM packages an
+// earlier install of its .msu carried, from state.
+func ReadHotfix(ctx context.Context, r ps.Runner, kb string, ids []string) (HotfixState, error) {
 	if !kbID.MatchString(kb) {
 		return HotfixState{}, fmt.Errorf("kb %q must be KB and its 6 to 8 digits", kb)
 	}
-	res, err := ps.Read(ctx, r, script("read_hotfix.ps1"), map[string]any{"kb": kb})
+	for _, id := range ids {
+		if !dismPackageName.MatchString(id) {
+			return HotfixState{}, fmt.Errorf("%q isn't a DISM package name", id)
+		}
+	}
+	res, err := ps.Read(ctx, r, script("read_hotfix.ps1"), map[string]any{"kb": kb, "ids": append([]string{}, ids...)})
 	if err != nil {
 		return HotfixState{}, err
 	}
-	return hotfixState(kb, res.Value)
+	return hotfixState(kb, ids, res.Value)
 }
 
 // ApplyHotfix installs or removes a hotfix and reports whether Windows wants
-// a reboot for it. It never reboots; a reboot it needs is recorded where
-// windows_reboot finds it.
-func ApplyHotfix(ctx context.Context, r ps.Runner, h Hotfix, timeout time.Duration) (restart bool, err error) {
+// a reboot for it, and for an install, the DISM packages the .msu carried,
+// each checked as installed or pending. It never reboots; a reboot it needs
+// is recorded where windows_reboot finds it. ids are the packages an earlier
+// install carried, which removal removes too.
+func ApplyHotfix(ctx context.Context, r ps.Runner, h Hotfix, ids []string, timeout time.Duration) (restart bool, packages []string, err error) {
 	if err := h.Validate(); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	args := map[string]any{"present": !h.Absent, "kb": h.KB, "wait_ms": installerWait(timeout).Milliseconds()}
 	if h.Absent {
-		s, err := ReadHotfix(ctx, r, h.KB)
+		s, err := ReadHotfix(ctx, r, h.KB, ids)
 		if err != nil || !s.Installed {
-			return false, err
+			return false, nil, err
 		}
 		if len(s.Packages) == 0 {
-			return false, fmt.Errorf("%s is installed, but no DISM package is named for it, so Conn3x can't remove it; a cumulative update is listed as Package_for_RollupFix", h.KB)
+			return false, nil, fmt.Errorf("%s is installed, but no DISM package is named for it, and Conn3x didn't install it, so it can't tell which to remove; a cumulative update is listed as Package_for_RollupFix", h.KB)
 		}
 		args["packages"] = s.Packages
 	} else {
@@ -167,13 +188,19 @@ func ApplyHotfix(ctx context.Context, r ps.Runner, h Hotfix, timeout time.Durati
 	}
 	res, err := ps.Apply(ctx, r, script("apply_hotfix.ps1"), args, timeout)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	var a struct {
-		Restart bool `json:"restart"`
+		Restart  bool     `json:"restart"`
+		Packages []string `json:"packages"`
 	}
 	if err := json.Unmarshal(res.Value, &a); err != nil {
-		return false, fmt.Errorf("reading the result for %s: %w", h.KB, err)
+		return false, nil, fmt.Errorf("reading the result for %s: %w", h.KB, err)
 	}
-	return a.Restart, nil
+	for _, p := range a.Packages {
+		if !dismPackageName.MatchString(p) {
+			return false, nil, fmt.Errorf("reading the result for %s: %q isn't a DISM package name", h.KB, p)
+		}
+	}
+	return a.Restart, a.Packages, nil
 }

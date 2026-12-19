@@ -30,6 +30,7 @@ func winHotfixSchema() providers.Schema {
 			"max_size_mb":     {Type: cty.Number, Optional: true, Description: "Largest download, in MiB. Defaults to 2048."},
 			"timeout":         {Type: cty.String, Optional: true, Description: "How long to allow. Defaults to \"30m\"."},
 			"reboot_required": {Type: cty.Bool, Computed: true, Description: "Whether DISM asked for a reboot (3010) at the last change."},
+			"packages":        {Type: cty.List(cty.String), Computed: true, Description: "The DISM packages the .msu carried, from the install, such as Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.2227.1.6 for a cumulative update. While all of them are installed, so is the update, and state = \"absent\" removes them."},
 			"in_sync":         {Type: cty.Bool, Computed: true, Description: "Whether the update matched state at the last refresh."},
 		},
 		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
@@ -72,7 +73,29 @@ func validateWinHotfix(cfg cty.Value) tfdiags.Diagnostics {
 }
 
 func planWinHotfix(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
-	return planRebootFlag(req, planSyncedFold(req, "windows_hotfix", []string{"kb"}, []string{"state", "source", "url", "sha256"}))
+	resp := planRebootFlag(req, planSyncedFold(req, "windows_hotfix", []string{"kb"}, []string{"state", "source", "url", "sha256"}))
+	if resp.PlannedState.IsNull() {
+		return resp
+	}
+	// An install says which packages it carried; anything else keeps them.
+	vals := resp.PlannedState.AsValueMap()
+	vals["packages"] = cty.NullVal(cty.List(cty.String))
+	if !req.PriorState.IsNull() {
+		vals["packages"] = req.PriorState.GetAttr("packages")
+	}
+	if !vals["in_sync"].IsKnown() && !isAbsent(resp.PlannedState) {
+		vals["packages"] = cty.UnknownVal(cty.List(cty.String))
+	}
+	resp.PlannedState = cty.ObjectVal(vals)
+	return resp
+}
+
+// hotfixIDs is the packages state remembers.
+func hotfixIDs(v cty.Value) []string {
+	if v.IsNull() {
+		return nil
+	}
+	return stringList(v.GetAttr("packages"))
 }
 
 func readWinHotfix(ctx context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {
@@ -86,7 +109,7 @@ func readWinHotfix(ctx context.Context, req providers.ReadResourceRequest) provi
 		return resp
 	}
 	hf := winHotfixFrom(req.PriorState)
-	s, err := windows.ReadHotfix(ctx, h.raw(), hf.KB)
+	s, err := windows.ReadHotfix(ctx, h.raw(), hf.KB, hotfixIDs(req.PriorState))
 	if err != nil {
 		resp.Diagnostics = resp.Diagnostics.Append(fmt.Errorf("windows_hotfix: %w", err))
 		return resp
@@ -119,16 +142,21 @@ func applyWinHotfix(ctx context.Context, req providers.ApplyResourceChangeReques
 	}
 	// Windows services one package at a time, MSI or update.
 	defer lockHost(h, "windows_package")()
-	s, err := windows.ReadHotfix(ctx, h.raw(), hf.KB)
+	ids := hotfixIDs(req.PriorState)
+	s, err := windows.ReadHotfix(ctx, h.raw(), hf.KB, ids)
 	if err != nil {
 		return fail(err)
 	}
-	restart := false
+	restart, installed := false, false
 	if s.Installed == hf.Absent {
-		if restart, err = windows.ApplyHotfix(ctx, h.raw(), hf, timeout); err != nil {
+		var carried []string
+		if restart, carried, err = windows.ApplyHotfix(ctx, h.raw(), hf, ids, timeout); err != nil {
 			return fail(fmt.Errorf("%s: %w", hf.KB, err))
 		}
-		if s, err = windows.ReadHotfix(ctx, h.raw(), hf.KB); err != nil {
+		if !hf.Absent {
+			ids, installed = carried, true
+		}
+		if s, err = windows.ReadHotfix(ctx, h.raw(), hf.KB, ids); err != nil {
 			return fail(err)
 		}
 		if s.Installed == hf.Absent {
@@ -140,6 +168,15 @@ func applyWinHotfix(ctx context.Context, req providers.ApplyResourceChangeReques
 	}
 	vals := withSync(req.PlannedState, true).AsValueMap()
 	vals["reboot_required"] = cty.BoolVal(restart)
+	// What the install carried; otherwise what the plan kept, made known.
+	switch {
+	case installed:
+		vals["packages"] = stringListVal(ids)
+	case !vals["packages"].IsKnown() && !req.PriorState.IsNull() && !req.PriorState.GetAttr("packages").IsNull():
+		vals["packages"] = req.PriorState.GetAttr("packages")
+	case !vals["packages"].IsKnown():
+		vals["packages"] = cty.NullVal(cty.List(cty.String))
+	}
 	resp.NewState = cty.ObjectVal(vals)
 	return resp
 }
