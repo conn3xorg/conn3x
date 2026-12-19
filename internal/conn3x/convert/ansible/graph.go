@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -199,14 +200,17 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 	}
 }
 
-// roleTaskFiles resolves an include in a role's file among the role's
-// own task files, as noLogReads does. A name with Jinja could be any file
-// at all, so it's false, but for a literal loop over the files with
-// {{ item }} itself, read item by item. A name that's also a file at the
-// role's root could be that one instead, so it's false too; exists
-// reports whether rel is in the role, and note gets each name, for the
-// play to check beside the playbook.
-func roleTaskFiles(files []taskFile, exists func(string) bool, note func(string)) func(name, file string, t map[string]*yaml.Node) ([]taskFile, bool) {
+// roleTaskFiles resolves an include in a role's file to every file in
+// the role its name could be, by its exact name: beside the including
+// file, in tasks/, and at the role's root, each walked, rather than the
+// one Ansible's version picks. read gives a file in the role that isn't
+// a task file the role scanned, false for a link or one it can't read or
+// parse. Under -role (alone), a name not in tasks/ is false, as the
+// playbook Ansible might also look beside isn't known; in a play, note
+// gets each name, which the play walks beside the playbook. A name with
+// Jinja could be any file at all, so it's false, but for a literal loop
+// over the files with {{ item }} itself, read item by item.
+func roleTaskFiles(files []taskFile, read func(string) (*yaml.Node, bool, bool), alone bool, note func(string)) func(name, file string, t map[string]*yaml.Node) ([]taskFile, bool) {
 	byPath := map[string]*yaml.Node{}
 	for _, f := range files {
 		byPath[f.path] = f.node
@@ -215,25 +219,26 @@ func roleTaskFiles(files []taskFile, exists func(string) bool, note func(string)
 		if name == "" || jinjaIn(name) || path.IsAbs(name) || strings.Contains(name, `\`) {
 			return nil, false
 		}
-		var out []taskFile
-		for _, x := range []string{"", ".yml", ".yaml"} {
-			if filepath.IsLocal(name) && exists(name+x) {
-				return nil, false // Ansible may pick the one at the role's root
-			}
-		}
 		note(name)
-		for _, d := range []string{path.Dir(file), "tasks"} {
-			p := path.Join(d, name)
-			if !filepath.IsLocal(p) || !strings.HasPrefix(p, "tasks/") && !strings.HasPrefix(p, "handlers/") {
+		var out []taskFile
+		inTasks := false
+		for _, p := range slices.Compact([]string{path.Join(path.Dir(file), name), path.Join("tasks", name), path.Clean(name)}) {
+			if !filepath.IsLocal(p) {
 				return nil, false
 			}
-			for _, x := range []string{"", ".yml", ".yaml"} {
-				if byPath[p+x] != nil {
-					out = append(out, taskFile{p + x, byPath[p+x]})
+			n := byPath[p]
+			if n == nil {
+				var exists, ok bool
+				if n, exists, ok = read(p); !exists {
+					continue
+				} else if !ok {
+					return nil, false
 				}
 			}
+			inTasks = inTasks || p == path.Join("tasks", name)
+			out = append(out, taskFile{p, n})
 		}
-		return out, len(out) > 0
+		return out, len(out) > 0 && (inTasks || !alone)
 	}
 	return func(name, file string, t map[string]*yaml.Node) ([]taskFile, bool) {
 		if !jinjaIn(name) {

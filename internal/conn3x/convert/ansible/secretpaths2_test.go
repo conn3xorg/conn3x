@@ -972,3 +972,65 @@ func TestSecretPathsJinjaIncludes(t *testing.T) {
 		treeLeaks(t, map[string]string{"role/defaults/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": "- include_tasks: \"{{ ansible_os_family }}.yml\"\n" + line, "role/Debian.yml": nl("seed")}, nil)
 	})
 }
+
+// A literal include in a role is every file its exact name could be:
+// beside the including file, in tasks/, at the role's root, and beside
+// the playbook or in its tasks/, each walked. Under -role, where the
+// playbook isn't known, one not in the role's tasks/ withholds every
+// name (#2220 rescan 9).
+func TestSecretPathsIncludeCandidates(t *testing.T) {
+	line := secretLine("seed")
+	nl := func(v string) string { return "- name: r\n  no_log: true\n  command: \"register {{ " + v + " }}\"\n" }
+	ok := "- debug: {msg: hi}\n"
+	c := map[string]string{"roles/c/defaults/main.yml": "seed: ZZS1\n", "roles/c/tasks/main.yml": line}
+	rs := func(site string, extra ...string) playCase {
+		m := maps.Clone(c)
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return playCase{site: site, files: m}
+	}
+	S := "- hosts: all\n  roles: [c, r]\n"
+	sub := []string{"roles/r/tasks/main.yml", "- include_tasks: sub/a.yml\n", "roles/r/tasks/sub/a.yml", "- include_tasks: b.yml\n", "roles/r/tasks/sub/b.yml", ok}
+	for name, tc := range map[string]playCase{
+		"E9h sibling vs playbook tasks": rs(S, append(sub, "tasks/b.yml", nl("seed"))...),
+		"E9e sibling vs playbook root":  rs(S, append(sub, "b.yml", nl("seed"))...),
+		"E9f sibling vs role root":      rs(S, append(sub, "roles/r/b.yml", nl("seed"))...),
+		"E9i loop sibling vs pb tasks":  rs(S, "roles/r/tasks/main.yml", "- include_tasks: sub/a.yml\n", "roles/r/tasks/sub/a.yml", "- include_tasks: \"{{ item }}\"\n  loop: [b.yml]\n", "roles/r/tasks/sub/b.yml", ok, "tasks/b.yml", nl("seed")),
+		"E9j import sibling":            rs(S, "roles/r/tasks/main.yml", "- import_tasks: sub/a.yml\n", "roles/r/tasks/sub/a.yml", "- import_tasks: b.yml\n", "roles/r/tasks/sub/b.yml", ok, "tasks/b.yml", nl("seed")),
+		"E9k handlers sibling":          rs(S, "roles/r/tasks/main.yml", "", "roles/r/handlers/main.yml", "- name: h\n  include_tasks: h2.yml\n", "roles/r/handlers/h2.yml", ok, "tasks/h2.yml", nl("seed")),
+		"E2 noext vs playbook tasks":    rs(S, "roles/r/tasks/main.yml", "- include_tasks: b\n", "roles/r/tasks/b.yml", ok, "tasks/b", nl("seed")),
+		"E2d noext vs playbook root":    rs(S, "roles/r/tasks/main.yml", "- include_tasks: b\n", "roles/r/tasks/b.yml", ok, "b", nl("seed")),
+		"E2c only playbook tasks":       rs(S, "roles/r/tasks/main.yml", "- include_tasks: y.yml\n", "tasks/y.yml", nl("seed")),
+		"E11 play nested x":             rs("- hosts: all\n  roles: [c]\n  tasks:\n    - include_tasks: x/a.yml\n", "x/a.yml", "- include_tasks: c.yml\n", "c.yml", ok, "x/c.yml", nl("seed")),
+		"E11b play nested xy":           rs("- hosts: all\n  roles: [c]\n  tasks:\n    - include_tasks: x/a.yml\n", "x/a.yml", "- include_tasks: y/b.yml\n", "x/y/b.yml", "- include_tasks: c.yml\n", "c.yml", ok, "x/y/c.yml", nl("seed")),
+		"E12 imported playbook dir":     rs("- import_playbook: plays/p2.yml\n- hosts: all\n  roles: [c]\n", "plays/p2.yml", "- hosts: all\n  roles: [c]\n  tasks:\n    - include_tasks: t.yml\n", "plays/t.yml", nl("seed"), "t.yml", ok),
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+	role := func(task string, extra ...string) map[string]string {
+		m := map[string]string{"role/defaults/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": task + line}
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return m
+	}
+	for name, files := range map[string]map[string]string{
+		"-role sibling only":   role("- include_tasks: sub/a.yml\n", "role/tasks/sub/a.yml", "- include_tasks: b.yml\n", "role/tasks/sub/b.yml", ok),
+		"-role root only":      role("- include_tasks: y.yml\n", "role/y.yml", nl("seed")),
+		"-role no extension":   role("- include_tasks: b\n", "role/tasks/b.yml", ok),
+		"-role tasks and root": role("- include_tasks: y.yml\n", "role/tasks/y.yml", ok, "role/y.yml", nl("seed")),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+	// One in the role's tasks/ is trusted under -role: a plain default
+	// stays.
+	res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "tasks/y.yml": ok,
+		"tasks/main.yml": "- include_tasks: y.yml\n- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+		t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+	}
+}

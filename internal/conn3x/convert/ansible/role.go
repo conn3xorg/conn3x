@@ -1119,8 +1119,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	// What its tasks set and read, by their shape; see taskWalker.
 	g := &secretGraph{edges: c.res.ties, seeds: c.res.secretReads}
 	c.res.incFiles = map[string]bool{}
-	exists := func(rel string) bool { _, err := os.Lstat(c.path(rel)); return err == nil }
-	w := newTaskWalker(g, roleTaskFiles(r.taskFiles, exists, func(n string) { c.res.incFiles[n] = true }), func(string) bool { return true })
+	w := newTaskWalker(g, roleTaskFiles(r.taskFiles, c.taskFileAt, c.union == nil, func(n string) { c.res.incFiles[n] = true }), func(string) bool { return true })
 	for _, f := range r.taskFiles {
 		c.res.hides = w.file(f, false) || c.res.hides
 	}

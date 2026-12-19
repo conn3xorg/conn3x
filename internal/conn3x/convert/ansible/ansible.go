@@ -133,6 +133,26 @@ func (c *converter) playTaskFiles(name, file string, _ map[string]*yaml.Node) ([
 	return out, len(out) > 0
 }
 
+// taskFileAt reads the task file at rel: whether it's there, and false
+// for a link, one not a regular file, or one it can't read or parse.
+func (c *converter) taskFileAt(rel string) (*yaml.Node, bool, bool) {
+	st, err := os.Lstat(c.path(rel))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, true
+	} else if err != nil || !st.Mode().IsRegular() {
+		return nil, true, false
+	}
+	b, err := c.scan(c.path(rel))
+	var doc yaml.Node
+	if err != nil || parse(b, &doc) != nil {
+		return nil, true, false
+	}
+	if len(doc.Content) == 0 {
+		return &yaml.Node{Kind: yaml.SequenceNode}, true, true
+	}
+	return doc.Content[0], true, true
+}
+
 // graphVarsDirs reads group_vars/ and host_vars/ beside the playbook into
 // the graph, once a directory, whether an inventory names them or not.
 func (c *converter) graphVarsDirs() {
@@ -574,7 +594,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// meta/ or include_role, reads as a secret; each role and the play
 	// withhold all of them. "" is any, for a role it can't find or read,
 	// or one run under no_log (#2220).
-	union, ranRole, readsVars := map[string]bool{}, map[string]bool{}, false
+	union, ranRole, readsVars, roleIncs := map[string]bool{}, map[string]bool{}, false, map[string]bool{}
 	var runs func(name string)
 	runs = func(name string) {
 		if ranRole[name] {
@@ -589,14 +609,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		maps.Copy(union, r.reads)
 		if c.graph != nil {
 			c.graph.add(r.ties)
-			// A role's include Ansible may find beside the playbook instead.
-			for n := range r.incFiles {
-				for _, x := range []string{"", ".yml", ".yaml"} {
-					if _, err := os.Lstat(c.path(n + x)); err == nil {
-						c.graph.seeds["*"] = true
-					}
-				}
-			}
+			maps.Copy(roleIncs, r.incFiles)
 		}
 		readsVars = readsVars || r.readsVars
 		for _, d := range r.deps {
@@ -763,6 +776,21 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		c.graph.add(nameEdges(all...))
 		w := newTaskWalker(c.graph, c.playTaskFiles, func(name string) bool { r := c.prescanRole(name); return r == nil || r.hides })
 		w.play(p, c.file, c.playNoLog)
+		// A role's include Ansible may find beside the playbook, or in its
+		// tasks/, instead: each one there is walked too.
+		for n := range roleIncs {
+			for _, rel := range []string{n, path.Join("tasks", n)} {
+				if !filepath.IsLocal(rel) {
+					c.graph.seeds["*"] = true
+					continue
+				}
+				if node, exists, ok := c.taskFileAt(rel); !ok {
+					c.graph.seeds["*"] = true
+				} else if exists {
+					w.file(taskFile{rel, node}, false)
+				}
+			}
+		}
 		c.graphVarsDirs()
 		maps.Copy(c.graph.seeds, c.playSecrets)
 		maps.Copy(c.graph.seeds, union)
