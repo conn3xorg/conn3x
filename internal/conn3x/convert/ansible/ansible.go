@@ -422,15 +422,25 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// Ties run through the inventory too, where an anchor reads as the
 	// same text, and through each of a vars_files list's alternatives.
 	c.playSecrets = map[string]bool{}
-	common, inv := map[string]string{}, &yaml.Node{Kind: yaml.MappingNode}
+	// Each host's own values tie too, as one that differs by host can
+	// still hold a secret a shared one has.
+	common, invs := map[string]string{}, []*yaml.Node{}
+	vals := []map[string]string{}
 	if group != nil {
 		common = group.CommonVars()
+		for _, h := range group.Names() {
+			vals = append(vals, group.Vars(h))
+		}
 	}
-	for k, v := range common {
-		inv.Content = append(inv.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: k}, &yaml.Node{Kind: yaml.ScalarNode, Value: v})
+	for _, m := range append(vals, common) {
+		inv := &yaml.Node{Kind: yaml.MappingNode}
+		for k, v := range m {
+			inv.Content = append(inv.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: k}, &yaml.Node{Kind: yaml.ScalarNode, Value: v})
+		}
+		invs = append(invs, inv)
 	}
 	srcs := append([]*yaml.Node{p["vars"]}, c.playFiles...)
-	all := append([]*yaml.Node{inv}, srcs...)
+	all := append(invs, srcs...)
 	// And what the play's tasks set, by set_fact or vars, at any depth and
 	// in each file they include or import, read once.
 	var sets func(n *yaml.Node)
@@ -471,12 +481,15 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			}
 		}
 	}
-	ties, same := tieSecrets(all...), map[string]string{}
-	for _, kv := range pairs(inv) {
-		if o, ok := same[kv[1].Value]; ok {
-			ties[o], ties[kv[0].Value] = append(ties[o], kv[0].Value), append(ties[kv[0].Value], o)
-		} else {
-			same[kv[1].Value] = kv[0].Value
+	ties := tieSecrets(all...)
+	for _, inv := range invs {
+		same := map[string]string{}
+		for _, kv := range pairs(inv) {
+			if o, ok := same[kv[1].Value]; ok {
+				ties[o], ties[kv[0].Value] = append(ties[o], kv[0].Value), append(ties[kv[0].Value], o)
+			} else {
+				same[kv[1].Value] = kv[0].Value
+			}
 		}
 	}
 	for _, src := range all {

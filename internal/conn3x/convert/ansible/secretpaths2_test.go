@@ -63,3 +63,17 @@ func TestBuiltNameLiteral(t *testing.T) {
 		}
 	}
 }
+
+// An inventory value that differs by host ties as a shared one does
+// (#2220).
+func TestSecretPathsInventoryHosts(t *testing.T) {
+	site := "- hosts: all\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ base }}\"}\n"
+	for name, inv := range map[string]string{
+		"Jinja":          "all:\n  hosts:\n    h1: {base: ZZS1, db_password: \"{{ base }}\"}\n    h2: {base: ZZS1, db_password: \"x{{ base }}\"}\n",
+		"anchor":         "all:\n  hosts:\n    h1: {base: &a ZZS1, db_password: *a}\n    h2: {base: ZZS1, db_password: y}\n",
+		"login password": "all:\n  hosts:\n    h1: {base: ZZS1, ansible_password: \"{{ base }}\"}\n",
+		"login shared":   "all:\n  hosts:\n    h1: {base: ZZS1, ansible_password: \"{{ base }}\"}\n    h2: {base: ZZS1, ansible_password: \"{{ base }}\"}\n",
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, playCase{site: site, inv: inv}) })
+	}
+}
