@@ -110,6 +110,12 @@ func TestHotfixState(t *testing.T) {
 	if got, _ := hotfixState("KB5034439", ids, one); got.Installed {
 		t.Errorf("one of two carried packages read as installed: %+v", got)
 	}
+	// A removal waiting for the reboot is removed, though Windows' hotfix
+	// list keeps the KB until then.
+	removing := raw(map[string]any{"hotfixes": []string{"KB5034439"}, "packages": []any{map[string]any{"name": ids[0], "state": "UninstallPending"}, map[string]any{"name": ids[1], "state": "Installed"}}})
+	if got, _ := hotfixState("KB5034439", ids, removing); got.Installed || !got.Removing || len(got.Packages) != 0 {
+		t.Errorf("a pending removal: %+v", got)
+	}
 	// Remembered identities don't loosen the KB match.
 	other := raw(map[string]any{"packages": []any{map[string]any{"name": "Package_for_KB50344390~x", "state": "Installed"}}})
 	if got, _ := hotfixState("KB5034439", ids, other); got.Installed || len(got.Packages) != 0 {
@@ -208,21 +214,40 @@ func TestHotfixScriptsPinned(t *testing.T) {
 		"$sub = [Conn3xFs]::OpenIn($pkgs, $name, 0x20081, 3, 2, 1, $own.GetSecurityDescriptorBinaryForm())",
 		`if ($sum -ne $A.sha256) { throw "the $what's SHA-256 is $sum`,
 		// The cabinet's own list, checked before expand writes anything.
-		"if ($br.ReadUInt32() -ne 0x4643534D) { throw",
+		"if ($magic.Length -lt 4 -or [BitConverter]::ToUInt32($magic, 0) -ne 0x4643534D) { throw",
+		// Server 2025's WIM-format .msu, refused by its magic, for now.
+		"if ([Text.Encoding]::ASCII.GetString($magic) -eq 'MSWIM') {",
+		"WIM-format .msu files (Windows Server 2025 cumulative and checkpoint updates) aren't supported yet; nothing was installed",
 		"$fs.Position = 16",
 		"$fs.Position = 28",
 		"[void]$br.ReadBytes(16)",
 		// A cabinet set, and device names, are refused.
 		"$fs.Position = 30",
-		`if ($br.ReadUInt16() -band 3) { throw "the .msu is one of a set of cabinets`,
+		`if ($br.ReadUInt16() -band 3) { throw "$what is one of a set of cabinets`,
 		"if (@('CON', 'PRN', 'AUX', 'NUL') -contains $stem) { return $false }",
 		"if ($stem.Length -eq 4 -and @('COM', 'LPT') -contains $stem.Substring(0, 3) -and '0123456789'.IndexOf($stem[3]) -ge 0) { return $false }",
 		// Each package's identity from the .xml, every one checked after DISM.
-		"if ($src.Count -ne 1 -or $who.Count -ne 1) { throw",
+		"if ($src.Count -ne 1) { throw",
+		// Each identity from the .cab's own update.mum, the only one in it,
+		// expanded into a new admin-only folder, parsed with no DTD.
+		`$inner = @(Get-CabNames (Join-Path $here $cab) "the .msu's $cab")`,
+		"if (@($inner | Where-Object { $_ -eq 'update.mum' }).Count -ne 1) { throw",
+		"$mh = [Conn3xFs]::OpenIn($script:folder, $mumDir, 0x20081, 3, 2, 1, $own.GetSecurityDescriptorBinaryForm())",
+		`$x = Invoke-Program (Join-Path $env:WINDIR 'System32\expand.exe') ('-F:update.mum "' + (Join-Path $here $cab) + '" "' + (Join-Path $here $mumDir) + '"')`,
+		"if ($x -ne 0 -or $got.Count -ne 1 -or $got[0] -ne 'update.mum') { throw",
+		"$r = [Xml.XmlReader]::Create((Join-Path (Join-Path $here $mumDir) 'update.mum'), $settings)",
+		"$who = @(foreach ($n in $mum.DocumentElement.ChildNodes) { if ($n.LocalName -eq 'assemblyIdentity') { $n } })",
+		"if ($who.Count -ne 1) { throw",
+		// Only what wasn't installed before is remembered; a removal waiting
+		// for the reboot records it.
+		"$script:before = @($ids | Where-Object { (Get-PackageState $_) -eq 'Installed' })",
+		"$packages = @($script:ids | Where-Object { $script:before -notcontains $_ })",
+		"if ((Get-PackageState $id) -eq 'UninstallPending') { $restart = $true }",
 		"if ($lang -eq 'neutral') { $lang = '' }",
 		"$id = $parts[0] + '~' + $parts[1] + '~' + $parts[2] + '~' + $lang + '~' + $parts[3]",
 		"if (@($parts | Where-Object { -not $_ }).Count -or -not (Test-PlainName $id -Tilde)) { throw",
-		"try { $state = [string](Get-WindowsPackage -Online -PackageName $id).PackageState } catch { }",
+		"try { [string](Get-WindowsPackage -Online -PackageName $id).PackageState } catch { $null }",
+		"$state = Get-PackageState $id",
 		"if ($state -ne 'Installed' -and $state -ne 'InstallPending') { throw",
 		"if (-not (Test-PlainName $n)) { throw",
 		"if (-not (($o -ge 0x61 -and $o -le 0x7A) -or ($o -ge 0x41 -and $o -le 0x5A) -or ($o -ge 0x30 -and $o -le 0x39) -or $o -eq 0x2E -or $o -eq 0x5F -or $o -eq 0x2D -or ($Tilde -and $o -eq 0x7E))) { return $false }",
@@ -253,6 +278,18 @@ func TestHotfixScriptsPinned(t *testing.T) {
 			t.Errorf("apply_hotfix.ps1 lacks %s", want)
 		}
 	}
+	// The update.mum is read before DISM runs, and the identity from the
+	// .xml is gone.
+	if strings.Index(body, "$who = @(foreach ($n in $mum.DocumentElement.ChildNodes)") > strings.Index(body, "Invoke-Program $dism ('/Online /Add-Package") {
+		t.Error("an identity is read after DISM runs")
+	}
+	if strings.Contains(body, "$p.GetElementsByTagName('assemblyIdentity')") {
+		t.Error("apply_hotfix.ps1 still takes an identity from the .msu's .xml")
+	}
+	// A pending removal decides the restart before it's recorded.
+	if strings.Index(body, "if ((Get-PackageState $id) -eq 'UninstallPending')") > strings.Index(body, "if ($restart) { Set-RebootPending }") {
+		t.Error("a pending removal's reboot isn't recorded")
+	}
 	// The cabinet's names are checked before expand runs, and the hash
 	// before both.
 	order := []string{"if ($sum -ne $A.sha256) { throw", "if (-not (Test-PlainName $n)) { throw", "$x = Invoke-Program", "Invoke-Program $dism ('/Online /Add-Package"}
@@ -267,7 +304,6 @@ func TestHotfixScriptsPinned(t *testing.T) {
 	for _, want := range []string{
 		"foreach ($p in $doc.GetElementsByTagName('package')) {",
 		"$src = $p.GetElementsByTagName('source')",
-		"$who = $p.GetElementsByTagName('assemblyIdentity')",
 		"$cab.EndsWith('.cab', [StringComparison]::OrdinalIgnoreCase)",
 	} {
 		if !strings.Contains(body, want) {

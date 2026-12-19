@@ -136,3 +136,27 @@ func TestWinHotfixRollup(t *testing.T) {
 		t.Errorf("removal lost the packages: %#v", r.NewState)
 	}
 }
+
+// A removal that waits for the reboot: Windows' hotfix list still has the
+// KB, and the package is UninstallPending. The step is done, wants the
+// reboot, and the next apply finds nothing left to do.
+func TestWinHotfixRemovalPendingReboot(t *testing.T) {
+	h := newWinFakeHost(t)
+	pkg := "Package_for_KB5034439~31bf3856ad364e35~amd64~~1.0"
+	h.on("apply_hotfix.ps1", map[string]any{"restart": false})
+	winSvcOnApplied(h, "read_hotfix.ps1", "apply_hotfix.ps1",
+		map[string]any{"hotfixes": []string{"KB5034439"}, "packages": []any{map[string]any{"name": pkg, "state": "Installed"}}},
+		map[string]any{"hotfixes": []string{"KB5034439"}, "packages": []any{map[string]any{"name": pkg, "state": "UninstallPending"}}})
+	absent := h.step("conn3x_windows_hotfix", map[string]cty.Value{"kb": cty.StringVal("KB5034439"), "state": cty.StringVal("absent")})
+	state := h.create("conn3x_windows_hotfix", absent)
+	if !winSynced(t, state) || !state.GetAttr("reboot_required").True() {
+		t.Errorf("state = %#v", state)
+	}
+	again := h.create("conn3x_windows_hotfix", absent)
+	if n := len(h.sent("apply_hotfix.ps1")); n != 1 || !winSynced(t, again) {
+		t.Errorf("the next apply ran DISM %d times", n)
+	}
+	if r := h.read("conn3x_windows_hotfix", state); !winSynced(t, r.NewState) {
+		t.Error("a pending removal read as out of sync")
+	}
+}

@@ -14,6 +14,7 @@ param($A)
 # the order given, and takes dependent packages best in one command.
 $dism = Join-Path $env:WINDIR 'System32\dism.exe'
 $script:ids = @()
+$script:before = @()
 
 # Test-PlainName: letters, digits, . _ and - only (and ~ with -Tilde, for a
 # DISM package identity), not starting with a dot, so no path or stream fits
@@ -33,16 +34,20 @@ function Test-PlainName([string]$n, [switch]$Tilde) {
 
 # Get-CabNames lists the files a cabinet holds, from its own directory
 # (CFHEADER, then CFFILE entries), so a name with a path in it is refused
-# before expand.exe writes anything.
-function Get-CabNames([string]$path) {
+# before expand.exe writes anything. $what names the cabinet in an error.
+function Get-CabNames([string]$path, [string]$what = 'the .msu') {
   $fs = [IO.File]::Open($path, 'Open', 'Read', 'Read')
   try {
     $br = New-Object IO.BinaryReader($fs)
-    if ($br.ReadUInt32() -ne 0x4643534D) { throw "the .msu isn't a cabinet; nothing was installed" } # MSCF
+    $magic = $br.ReadBytes(5)
+    if ([Text.Encoding]::ASCII.GetString($magic) -eq 'MSWIM') {
+      throw "WIM-format .msu files (Windows Server 2025 cumulative and checkpoint updates) aren't supported yet; nothing was installed"
+    }
+    if ($magic.Length -lt 4 -or [BitConverter]::ToUInt32($magic, 0) -ne 0x4643534D) { throw "$what isn't a cabinet; nothing was installed" } # MSCF
     $fs.Position = 30
     # cfhdrPREV_CABINET or cfhdrNEXT_CABINET: one of a set, whose files the
-    # other cabinets hold. An .msu stands alone.
-    if ($br.ReadUInt16() -band 3) { throw "the .msu is one of a set of cabinets; nothing was installed" }
+    # other cabinets hold. An .msu, and an update in it, stands alone.
+    if ($br.ReadUInt16() -band 3) { throw "$what is one of a set of cabinets; nothing was installed" }
     $fs.Position = 16
     $files = $br.ReadUInt32() # coffFiles
     $fs.Position = 28
@@ -52,12 +57,17 @@ function Get-CabNames([string]$path) {
       [void]$br.ReadBytes(16) # cbFile, uoffFolderStart, iFolder, date, time, attribs
       $b = New-Object Collections.Generic.List[byte]
       while (($c = $br.ReadByte()) -ne 0) {
-        if ($b.Count -ge 256) { throw "the .msu holds a name too long for a file; nothing was installed" }
+        if ($b.Count -ge 256) { throw "$what holds a name too long for a file; nothing was installed" }
         $b.Add($c)
       }
       [Text.Encoding]::UTF8.GetString($b.ToArray())
     }
   } finally { $fs.Dispose() }
+}
+
+# Get-PackageState is the state DISM lists a package in, or $null.
+function Get-PackageState([string]$id) {
+  try { [string](Get-WindowsPackage -Online -PackageName $id).PackageState } catch { $null }
 }
 
 if (-not $A.present) {
@@ -100,11 +110,11 @@ if (-not $A.present) {
       $r = [Xml.XmlReader]::Create((Join-Path $here $xml[0]), $settings)
       try { $doc = New-Object Xml.XmlDocument; $doc.Load($r) } finally { $r.Close() }
       $cabs = New-Object Collections.ArrayList
-      $ids = New-Object Collections.ArrayList
       foreach ($p in $doc.GetElementsByTagName('package')) {
+        # The .xml only lists the updates and their order: its identity for
+        # a cumulative update is a placeholder, Multiple_Packages 0.0.0.0.
         $src = $p.GetElementsByTagName('source')
-        $who = $p.GetElementsByTagName('assemblyIdentity')
-        if ($src.Count -ne 1 -or $who.Count -ne 1) { throw "the .msu's .xml has a package without one source and one assemblyIdentity; nothing was installed" }
+        if ($src.Count -ne 1) { throw "the .msu's .xml has a package without one source; nothing was installed" }
         $loc = [string]$src[0].GetAttribute('location')
         $cab = $loc.Substring($loc.LastIndexOf('\') + 1)
         $plain = $cab.Length -gt 4 -and $cab.EndsWith('.cab', [StringComparison]::OrdinalIgnoreCase) -and (Test-PlainName $cab)
@@ -112,19 +122,55 @@ if (-not $A.present) {
           throw "the .msu's .xml names $(ConvertTo-Json $loc), not a .cab update it holds; nothing was installed"
         }
         [void]$cabs.Add($cab)
-        # The identity DISM lists the package under once it's in:
-        # name~publicKeyToken~architecture~language~version, the language
-        # empty when it's neutral. A cumulative update's is
-        # Package_for_RollupFix~..., with no KB in it.
-        $a = $who[0]
-        $lang = [string]$a.GetAttribute('language')
-        if ($lang -eq 'neutral') { $lang = '' }
-        $parts = @([string]$a.GetAttribute('name'), [string]$a.GetAttribute('publicKeyToken'), [string]$a.GetAttribute('processorArchitecture'), [string]$a.GetAttribute('version'))
-        $id = $parts[0] + '~' + $parts[1] + '~' + $parts[2] + '~' + $lang + '~' + $parts[3]
-        if (@($parts | Where-Object { -not $_ }).Count -or -not (Test-PlainName $id -Tilde)) { throw "the .msu's .xml gives the package for $cab no plain identity; nothing was installed" }
-        [void]$ids.Add($id)
+      }
+      # Each update's identity is its own update.mum's, the name DISM lists
+      # the package under once it's in: name~publicKeyToken~architecture~
+      # language~version, the language empty when it's neutral. A cumulative
+      # update's is Package_for_RollupFix~..., with no KB in it. Each
+      # update.mum comes out with expand.exe, into a new folder of its own
+      # inside this one, made with the same rules ($own, from Invoke-Staged).
+      $ids = New-Object Collections.ArrayList
+      for ($i = 0; $i -lt $cabs.Count; $i++) {
+        $cab = $cabs[$i]
+        $inner = @(Get-CabNames (Join-Path $here $cab) "the .msu's $cab")
+        if (@($inner | Where-Object { $_ -eq 'update.mum' }).Count -ne 1) { throw "the .msu's $cab holds no update.mum, which every update does; nothing was installed" }
+        $mumDir = 'mum' + $i
+        $mh = [Conn3xFs]::OpenIn($script:folder, $mumDir, 0x20081, 3, 2, 1, $own.GetSecurityDescriptorBinaryForm())
+        $mumMade = $false
+        try {
+          $x = Invoke-Program (Join-Path $env:WINDIR 'System32\expand.exe') ('-F:update.mum "' + (Join-Path $here $cab) + '" "' + (Join-Path $here $mumDir) + '"')
+          $mumMade = $true
+          $got = @([IO.Directory]::GetFileSystemEntries((Join-Path $here $mumDir)) | ForEach-Object { [IO.Path]::GetFileName($_) })
+          if ($x -ne 0 -or $got.Count -ne 1 -or $got[0] -ne 'update.mum') { throw "expand.exe didn't give $cab's update.mum alone; nothing was installed" }
+          $r = [Xml.XmlReader]::Create((Join-Path (Join-Path $here $mumDir) 'update.mum'), $settings)
+          try { $mum = New-Object Xml.XmlDocument; $mum.Load($r) } finally { $r.Close() }
+          $who = @(foreach ($n in $mum.DocumentElement.ChildNodes) { if ($n.LocalName -eq 'assemblyIdentity') { $n } })
+          if ($who.Count -ne 1) { throw "$cab's update.mum has no one assemblyIdentity; nothing was installed" }
+          $a = $who[0]
+          $lang = [string]$a.GetAttribute('language')
+          if ($lang -eq 'neutral') { $lang = '' }
+          $parts = @([string]$a.GetAttribute('name'), [string]$a.GetAttribute('publicKeyToken'), [string]$a.GetAttribute('processorArchitecture'), [string]$a.GetAttribute('version'))
+          $id = $parts[0] + '~' + $parts[1] + '~' + $parts[2] + '~' + $lang + '~' + $parts[3]
+          if (@($parts | Where-Object { -not $_ }).Count -or -not (Test-PlainName $id -Tilde)) { throw "$cab's update.mum gives no plain identity; nothing was installed" }
+          [void]$ids.Add($id)
+        } finally {
+          if ($mumMade) {
+            try {
+              $gone = [Conn3xFs]::OpenIn($mh, 'update.mum', 0x10080, 7, 1, 0, $null)
+              if ($gone) { try { [Conn3xFs]::Remove($gone) } finally { $gone.Dispose() } }
+            } catch { }
+          }
+          $mh.Dispose()
+          try {
+            $gone = [Conn3xFs]::OpenIn($script:folder, $mumDir, 0x10080, 7, 1, 1, $null)
+            if ($gone) { try { [Conn3xFs]::Remove($gone) } finally { $gone.Dispose() } }
+          } catch { }
+        }
       }
       $script:ids = $ids
+      # Only packages that weren't in before are this update's to remember,
+      # and later to remove.
+      $script:before = @($ids | Where-Object { (Get-PackageState $_) -eq 'Installed' })
       if (-not $cabs.Count) { throw "the .msu's .xml names no .cab update; nothing was installed" }
       Invoke-Program $dism ('/Online /Add-Package /NoRestart /Quiet' + (-join @($cabs | ForEach-Object { ' "/PackagePath:' + (Join-Path $here $_) + '"' })))
     } finally {
@@ -143,16 +189,21 @@ if (-not $A.present) {
 $restart = $code -eq 3010
 if ($code -eq -2146498530) { throw "the update doesn't apply to this host (DISM 0x800F081E); nothing was installed" }
 if ($code -ne 0 -and -not $restart) { throw ("dism.exe exited with 0x{0:X8}" -f $code) }
-if ($restart) { Set-RebootPending }
 # Each package the .msu carried must now be installed, or wait for the
-# reboot: one that failed in a set of several fails the step.
+# reboot: one that failed in a set of several fails the step. A removal
+# that waits for the reboot is done as far as this step goes, and the
+# reboot is recorded for windows_reboot to do.
 $packages = @()
 if ($A.present) {
   foreach ($id in $script:ids) {
-    $state = $null
-    try { $state = [string](Get-WindowsPackage -Online -PackageName $id).PackageState } catch { }
+    $state = Get-PackageState $id
     if ($state -ne 'Installed' -and $state -ne 'InstallPending') { throw "DISM finished, but its package $id is $(if ($state) { $state } else { 'not listed' })" }
   }
-  $packages = @($script:ids)
+  $packages = @($script:ids | Where-Object { $script:before -notcontains $_ })
+} else {
+  foreach ($id in $A.packages) {
+    if ((Get-PackageState $id) -eq 'UninstallPending') { $restart = $true }
+  }
 }
+if ($restart) { Set-RebootPending }
 @{ restart = $restart; packages = $packages }

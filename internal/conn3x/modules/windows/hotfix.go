@@ -68,7 +68,8 @@ func (h Hotfix) Validate() error {
 // HotfixState is what a host says about a KB.
 type HotfixState struct {
 	Installed bool     // listed by Win32_QuickFixEngineering, or as an installed DISM package
-	Pending   bool     // a DISM package for it waits for a reboot
+	Pending   bool     // a DISM package for it waits for a reboot to install
+	Removing  bool     // a DISM package for it waits for a reboot to go: removed, as far as a step goes
 	Packages  []string // its DISM packages, installed or pending: named for it, or ones its .msu carried
 }
 
@@ -124,6 +125,9 @@ func hotfixState(kb string, ids []string, raw json.RawMessage) (HotfixState, err
 		case "Installed":
 		case "InstallPending":
 			s.Pending = true
+		case "UninstallPending":
+			s.Removing = true
+			continue
 		default:
 			continue
 		}
@@ -136,6 +140,11 @@ func hotfixState(kb string, ids []string, raw json.RawMessage) (HotfixState, err
 	}
 	if len(ids) > 0 && have == len(ids) {
 		s.Installed = true
+	}
+	// Windows' hotfix list keeps a removed update until the reboot: a
+	// package of it waiting to go means it's removed.
+	if s.Removing {
+		s.Installed, s.Packages = false, nil
 	}
 	return s, nil
 }

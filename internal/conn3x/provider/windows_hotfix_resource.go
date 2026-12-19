@@ -30,7 +30,7 @@ func winHotfixSchema() providers.Schema {
 			"max_size_mb":     {Type: cty.Number, Optional: true, Description: "Largest download, in MiB. Defaults to 2048."},
 			"timeout":         {Type: cty.String, Optional: true, Description: "How long to allow. Defaults to \"30m\"."},
 			"reboot_required": {Type: cty.Bool, Computed: true, Description: "Whether DISM asked for a reboot (3010) at the last change."},
-			"packages":        {Type: cty.List(cty.String), Computed: true, Description: "The DISM packages the .msu carried, from the install, such as Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.2227.1.6 for a cumulative update. While all of them are installed, so is the update, and state = \"absent\" removes them."},
+			"packages":        {Type: cty.List(cty.String), Computed: true, Description: "The DISM packages the .msu carried that weren't installed before it, from the install, such as Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.2227.1.6 for a cumulative update. While all of them are installed, so is the update, and state = \"absent\" removes them."},
 			"in_sync":         {Type: cty.Bool, Computed: true, Description: "Whether the update matched state at the last refresh."},
 		},
 		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
@@ -159,6 +159,8 @@ func applyWinHotfix(ctx context.Context, req providers.ApplyResourceChangeReques
 		if s, err = windows.ReadHotfix(ctx, h.raw(), hf.KB, ids); err != nil {
 			return fail(err)
 		}
+		// A removal waiting for the reboot is done; the reboot is recorded.
+		restart = restart || hf.Absent && s.Removing
 		if s.Installed == hf.Absent {
 			if hf.Absent {
 				return fail(fmt.Errorf("%s is still installed after DISM removed it", hf.KB))

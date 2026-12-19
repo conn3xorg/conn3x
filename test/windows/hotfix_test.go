@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/opentofu/opentofu/internal/conn3x/modules/windows"
+	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
 
 // A KB the runner certainly has, from its own hotfix list, reads as
@@ -72,6 +73,18 @@ func TestHotfixRefuses(t *testing.T) {
 		if got := staged(); got != "0" {
 			t.Errorf("%s: %s entries left in the staging folder", tc.name, got)
 		}
+	}
+	// Windows Server 2025's cumulative .msu files are WIM files, refused
+	// by their magic before anything is expanded.
+	wim := append([]byte("MSWIM\x00\x00\x00"), make([]byte, 200)...)
+	wimPath := dir + `\wim.msu`
+	putFile(t, c, wimPath, wim)
+	wh := sha256.Sum256(wim)
+	if _, _, err := windows.ApplyHotfix(ctx, c, windows.Hotfix{KB: "KB5043080", Source: wimPath, SHA256: hex.EncodeToString(wh[:])}, nil, 3*time.Minute); err == nil || !strings.Contains(err.Error(), "WIM-format .msu files (Windows Server 2025 cumulative and checkpoint updates) aren't supported yet; nothing was installed") {
+		t.Errorf("a WIM .msu: %v", err)
+	}
+	if got := staged(); got != "0" {
+		t.Errorf("a WIM .msu: %s entries left in the staging folder", got)
 	}
 	// Cabinets built here, with only the header and file list Conn3x reads
 	// before expand.exe runs, which never gets to.
@@ -240,9 +253,59 @@ circuit "win" {
 	}
 }
 
-// The .xml and properties file of a real catalog .msu, KB5012170 for
-// Windows Server 2022, exactly as they are: a default namespace, and a
-// source that says .CAB where the file is .cab.
+// cabSpec is one cabinet to build on the host with makecab.exe: text files
+// by name, and cabinets built before it, by name.
+type cabSpec struct {
+	name    string
+	files   map[string]string
+	include []string
+}
+
+// makeCabs builds the cabinets in dir, in order, and returns the last one's
+// SHA-256.
+func makeCabs(t *testing.T, c *ssh.Client, dir string, cabs ...cabSpec) string {
+	t.Helper()
+	var specs []map[string]any
+	for _, cb := range cabs {
+		specs = append(specs, map[string]any{"name": cb.name, "files": cb.files, "include": append([]string{}, cb.include...)})
+	}
+	res := run(t, c, `param($A)
+$d = $A.d
+$n = 0
+foreach ($cab in $A.cabs) {
+  $n++
+  $src = Join-Path $d ('src' + $n)
+  [void][IO.Directory]::CreateDirectory($src)
+  $lines = @('.Set CabinetNameTemplate=' + $cab['name'], ".Set DiskDirectoryTemplate=$d", '.Set Cabinet=on', '.Set Compress=on', '.Set MaxDiskSize=0')
+  foreach ($k in $cab['files'].Keys) {
+    [IO.File]::WriteAllText((Join-Path $src $k), [string]$cab['files'][$k])
+    $lines += '"' + (Join-Path $src $k) + '"'
+  }
+  foreach ($k in $cab['include']) { $lines += '"' + (Join-Path $d $k) + '"' }
+  [IO.File]::WriteAllLines((Join-Path $src 'cab.ddf'), $lines)
+  Push-Location $src
+  try { & "$env:WINDIR\System32\makecab.exe" /F (Join-Path $src 'cab.ddf') | Out-Null; if ($LASTEXITCODE) { throw "makecab exited with $LASTEXITCODE" } } finally { Pop-Location }
+}
+(Get-FileHash -LiteralPath (Join-Path $d $A.cabs[-1]['name']) -Algorithm SHA256).Hash.ToLowerInvariant()`, map[string]any{"d": dir, "cabs": specs})
+	return strings.TrimSpace(res.Text)
+}
+
+// mum is an update.mum with this identity, as a cabinet's own manifest.
+func mum(name, version string) string {
+	return `<?xml version="1.0" encoding="utf-8"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v3" manifestVersion="1.0">
+  <assemblyIdentity name="` + name + `" version="` + version + `" processorArchitecture="amd64" language="neutral" publicKeyToken="31bf3856ad364e35"/>
+  <package identifier="KB" releaseType="Update"><update name="x"><package integrate="hidden"><assemblyIdentity name="Inner" version="1.0.0.0" processorArchitecture="amd64" language="neutral" publicKeyToken="31bf3856ad364e35"/></package></update></package>
+</assembly>
+`
+}
+
+// Two .xml shapes from real catalog .msu files for Windows Server 2022: a
+// fix whose package the .xml names properly (KB5012170, with a source that
+// says .CAB where the file is .cab), and a cumulative update whose own
+// package it names only by a placeholder, Multiple_Packages 0.0.0.0
+// (KB5071547), beside a servicing stack it names properly. Both have the
+// unattend default namespace.
 const (
 	kb5012170XML = `<?xml version="1.0" encoding="UTF-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend"><servicing><package action="install">
@@ -250,42 +313,73 @@ const (
 <source location="%configsetroot%\Windows10.0-KB5012170-x64_PSFX.CAB" />
 </package></servicing></unattend>
 `
-	kb5012170TXT = "Installation Type=\"Server\"\r\nKB Article Number=\"5012170\"\r\n"
+	kb5071547XML = `<?xml version="1.0" encoding="UTF-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend"><servicing>
+<package action="install">
+<assemblyIdentity name="Package_for_ServicingStack_4529" version="20348.4529.1.1" language="neutral" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" />
+<source location="%configsetroot%\SSU-20348.4529-x64.cab" />
+</package>
+<package action="install">
+<assemblyIdentity name="Multiple_Packages" version="0.0.0.0" language="neutral" processorArchitecture="" publicKeyToken="" />
+<source location="%configsetroot%\Windows10.0-KB5071547-x64.cab" />
+</package>
+</servicing></unattend>
+`
 )
 
-// TestHotfixRealLayout packs those two files, with stand-ins for the two
-// .cab files, into an .msu with makecab.exe, and checks Conn3x reads it all
-// the way to DISM: the KB, the .CAB in any case, the package's identity.
-// DISM then refuses the stand-in update, so nothing installs.
+func props(kb string) string {
+	return "Installation Type=\"Server\"\r\nKB Article Number=\"" + strings.TrimPrefix(kb, "KB") + "\"\r\n"
+}
+
+// TestHotfixRealLayout packs those .xml shapes, with stand-in .cab files
+// that hold an update.mum each, into .msu files with makecab.exe, and checks
+// Conn3x reads them all the way to DISM: the KB, the .CAB in any case, and
+// each identity from its update.mum, not the placeholder. DISM then refuses
+// the stand-ins, so nothing installs.
 func TestHotfixRealLayout(t *testing.T) {
 	c := connect(t)
-	dir := tempDir(t, c)
-	res := run(t, c, `param($A)
-$d = $A.d
-[IO.File]::WriteAllText("$d\Windows10.0-KB5012170-x64_PSFX.xml", $A.xml)
-[IO.File]::WriteAllText("$d\Windows10.0-KB5012170-x64-pkgProperties_PSFX.txt", $A.txt)
-[IO.File]::WriteAllText("$d\stand-in.txt", 'not an update')
-foreach ($cab in 'WSUSSCAN.cab', 'Windows10.0-KB5012170-x64_PSFX.cab') {
-  & "$env:WINDIR\System32\makecab.exe" "$d\stand-in.txt" "$d\$cab" | Out-Null
-  if ($LASTEXITCODE) { throw "makecab $cab exited with $LASTEXITCODE" }
-}
-$ddf = @('.Set CabinetNameTemplate=kb5012170.msu', ".Set DiskDirectoryTemplate=$d", '.Set Cabinet=on', '.Set Compress=on', '.Set MaxDiskSize=0',
-  """$d\WSUSSCAN.cab""", """$d\Windows10.0-KB5012170-x64_PSFX.cab""", """$d\Windows10.0-KB5012170-x64_PSFX.xml""", """$d\Windows10.0-KB5012170-x64-pkgProperties_PSFX.txt""")
-[IO.File]::WriteAllLines("$d\msu.ddf", $ddf)
-Push-Location $d
-try { & "$env:WINDIR\System32\makecab.exe" /F "$d\msu.ddf" | Out-Null; if ($LASTEXITCODE) { throw "makecab exited with $LASTEXITCODE" } } finally { Pop-Location }
-(Get-FileHash -LiteralPath "$d\kb5012170.msu" -Algorithm SHA256).Hash.ToLowerInvariant()`, map[string]any{"d": dir, "xml": kb5012170XML, "txt": kb5012170TXT})
-	sum := strings.TrimSpace(res.Text)
-	_, _, err := windows.ApplyHotfix(context.Background(), c, windows.Hotfix{KB: "KB5012170", Source: dir + `\kb5012170.msu`, SHA256: sum}, nil, 10*time.Minute)
-	t.Logf("result: %v", err)
-	// Past every check of Conn3x's own: the only refusal left is DISM's, or
-	// the check after it, which names the identity read from the .xml.
-	dismSaid := err != nil && (strings.Contains(err.Error(), "dism.exe exited with") || strings.Contains(err.Error(), "doesn't apply to this host") || strings.Contains(err.Error(), "DISM finished, but its package Package_for_KB5012170~31bf3856ad364e35~amd64~~20348.880.1.1 is"))
-	if !dismSaid {
-		t.Errorf("err = %v, want DISM's own refusal", err)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		kb    string
+		cabs  []cabSpec
+		after string // what DISM's refusal, or the check after it, may name
+	}{
+		{"KB5012170", []cabSpec{
+			{name: "WSUSSCAN.cab", files: map[string]string{"wsusscan.xml": "<x/>"}},
+			{name: "Windows10.0-KB5012170-x64_PSFX.cab", files: map[string]string{"update.mum": mum("Package_for_KB5012170", "20348.880.1.1")}},
+			{name: "kb5012170.msu", files: map[string]string{"Windows10.0-KB5012170-x64_PSFX.xml": kb5012170XML, "Windows10.0-KB5012170-x64-pkgProperties_PSFX.txt": props("KB5012170")},
+				include: []string{"WSUSSCAN.cab", "Windows10.0-KB5012170-x64_PSFX.cab"}},
+		}, "Package_for_KB5012170~31bf3856ad364e35~amd64~~20348.880.1.1"},
+		{"KB5071547", []cabSpec{
+			{name: "WSUSSCAN.cab", files: map[string]string{"wsusscan.xml": "<x/>"}},
+			{name: "SSU-20348.4529-x64.cab", files: map[string]string{"update.mum": mum("Package_for_ServicingStack_4529", "20348.4529.1.1")}},
+			{name: "Windows10.0-KB5071547-x64.cab", files: map[string]string{"update.mum": mum("Package_for_RollupFix", "20348.4529.1.9")}},
+			{name: "kb5071547.msu", files: map[string]string{"Windows10.0-KB5071547-x64.xml": kb5071547XML, "Windows10.0-KB5071547-x64-pkgProperties.txt": props("KB5071547")},
+				include: []string{"WSUSSCAN.cab", "SSU-20348.4529-x64.cab", "Windows10.0-KB5071547-x64.cab"}},
+		}, "Package_for_"},
+	} {
+		dir := tempDir(t, c)
+		sum := makeCabs(t, c, dir, tc.cabs...)
+		msu := dir + `\` + tc.cabs[len(tc.cabs)-1].name
+		_, _, err := windows.ApplyHotfix(ctx, c, windows.Hotfix{KB: tc.kb, Source: msu, SHA256: sum}, nil, 10*time.Minute)
+		t.Logf("%s: %v", tc.kb, err)
+		// Past every check of Conn3x's own: the only refusal left is DISM's,
+		// or the check after it, which names an identity from an update.mum.
+		dismSaid := err != nil && (strings.Contains(err.Error(), "dism.exe exited with") || strings.Contains(err.Error(), "doesn't apply to this host") || strings.Contains(err.Error(), "DISM finished, but its package "+tc.after))
+		if !dismSaid || strings.Contains(err.Error(), "Multiple_Packages") {
+			t.Errorf("%s: err = %v, want DISM's own refusal", tc.kb, err)
+		}
+		// Another KB is refused by the same properties file, before DISM.
+		if _, _, err := windows.ApplyHotfix(ctx, c, windows.Hotfix{KB: "KB1999999", Source: msu, SHA256: sum}, nil, 3*time.Minute); err == nil || !strings.Contains(err.Error(), "the .msu is "+tc.kb+", not KB1999999") {
+			t.Errorf("%s as another KB: %v", tc.kb, err)
+		}
 	}
-	// The wrong KB is refused before DISM, from the same properties file.
-	if _, _, err := windows.ApplyHotfix(context.Background(), c, windows.Hotfix{KB: "KB5012171", Source: dir + `\kb5012170.msu`, SHA256: sum}, nil, 3*time.Minute); err == nil || !strings.Contains(err.Error(), "the .msu is KB5012170, not KB5012171") {
-		t.Errorf("another KB: %v", err)
+	// An update .cab without its update.mum is refused before DISM.
+	dir := tempDir(t, c)
+	sum := makeCabs(t, c, dir,
+		cabSpec{name: "Windows10.0-KB5012170-x64_PSFX.cab", files: map[string]string{"other.mum": mum("Package_for_KB5012170", "20348.880.1.1")}},
+		cabSpec{name: "kb.msu", files: map[string]string{"Windows10.0-KB5012170-x64_PSFX.xml": kb5012170XML, "p.txt": props("KB5012170")}, include: []string{"Windows10.0-KB5012170-x64_PSFX.cab"}})
+	if _, _, err := windows.ApplyHotfix(ctx, c, windows.Hotfix{KB: "KB5012170", Source: dir + `\kb.msu`, SHA256: sum}, nil, 3*time.Minute); err == nil || !strings.Contains(err.Error(), "holds no update.mum") {
+		t.Errorf("no update.mum: %v", err)
 	}
 }
