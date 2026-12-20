@@ -77,6 +77,9 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		}
 		w.nodes[bareNode{noLog, n}] = true
 		t := mapping(n)
+		if !plainTask(t) {
+			w.g.seeds["*"] = true
+		}
 		hide := noLog
 		if v := noLogOf(n); v != nil {
 			hide = !noLogOff(v)
@@ -133,20 +136,20 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		inner := false
 		switch mod {
 		case "include_tasks", "import_tasks", "include":
-			// The free form's first word, its Jinja kept whole.
-			name := strings.TrimSpace(firstOf(scalar(args["file"]), scalar(args["_raw"])))
-			if i := strings.IndexByte(jinjaPart.ReplaceAllStringFunc(name, func(m string) string { return strings.Repeat("x", len(m)) }), ' '); i >= 0 {
-				name = name[:i]
-			}
-			files, ok := w.resolve(name, file, t)
-			if !ok {
+			name, ok := includeTarget(t, "file")
+			files, found := w.resolve(name, file, t)
+			if !ok || !found {
 				w.g.seeds["*"] = true
 			}
 			for _, f := range files {
 				inner = w.file(f, hide) || inner
 			}
 		case "include_role", "import_role":
-			inner = hide || w.roleHides(scalar(args["name"]))
+			name, ok := includeTarget(t, "name")
+			if !ok {
+				w.g.seeds["*"] = true
+			}
+			inner = hide || w.roleHides(name)
 		case "group_by":
 			// The groups it builds are read through these.
 			for _, g := range []string{"group_names", "groups"} {
@@ -161,6 +164,73 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		}
 	}
 	return hides
+}
+
+// The walker trusts only the shapes below; anything else withholds every
+// name (#2220 rescan 14).
+var (
+	// safeName is a file or role name as one word, with nothing a free
+	// form could split on or a template rewrite; loopItem is {{ item }}
+	// itself, read item by item.
+	safeName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@+/-]*$`)
+	loopItem = regexp.MustCompile(`^\{\{\s*[A-Za-z_]\w*\s*\}\}$`)
+	// plainLoops are with_ lookups that give their terms back, or paths,
+	// and read no variable or file text by a name.
+	plainLoops = map[string]bool{"items": true, "list": true, "dict": true, "indexed_items": true, "nested": true, "cartesian": true,
+		"together": true, "sequence": true, "subelements": true, "flattened": true, "random_choice": true, "first_found": true, "fileglob": true}
+)
+
+// plainTask reports whether a task, block or play has only shapes the
+// walker reads: no YAML merge, whose keys it doesn't see, no collections,
+// which change what a module or role name finds, and no with_ lookup but
+// a plain one.
+func plainTask(t map[string]*yaml.Node) bool {
+	if t["<<"] != nil || t["collections"] != nil {
+		return false
+	}
+	for k := range t {
+		if l, ok := strings.CutPrefix(k, "with_"); ok && !plainLoops[l] {
+			return false
+		}
+	}
+	return true
+}
+
+// includeTarget is the file, or the role by key "name", an include names,
+// given once as one plain word or {{ item }}, and false for any other
+// shape: by action:, in more than one place, as module value and args:
+// or the free form and a key, or with a space, a quote or an =.
+func includeTarget(t map[string]*yaml.Node, key string) (string, bool) {
+	if t["action"] != nil || t["local_action"] != nil {
+		return "", false
+	}
+	var names []string
+	for _, k := range sortedKeys(t) {
+		if keywords[k] || strings.HasPrefix(k, "with_") || k == "<<" {
+			continue
+		}
+		switch v := deref(t[k]); {
+		case v == nil:
+		case v.Kind == yaml.ScalarNode:
+			names = append(names, v.Value)
+		default:
+			for _, a := range []string{key, "_raw_params"} {
+				if n := mapping(v)[a]; n != nil {
+					names = append(names, scalar(n))
+				}
+			}
+		}
+		break // the module's key, as moduleOf takes it
+	}
+	for _, a := range []string{key, "_raw_params", "_raw"} {
+		if n := mapping(deref(t["args"]))[a]; n != nil {
+			names = append(names, scalar(n))
+		}
+	}
+	if len(names) != 1 || !safeName.MatchString(names[0]) && !loopItem.MatchString(names[0]) {
+		return "", false
+	}
+	return names[0], true
 }
 
 // file walks the tasks of f once for each no_log setting, and reports
@@ -180,6 +250,9 @@ func (w *taskWalker) file(f taskFile, noLog bool) bool {
 // and ties each vars_prompt name to what its entry reads.
 func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 	lists := map[string]bool{"pre_tasks": true, "tasks": true, "post_tasks": true, "handlers": true, "roles": true}
+	if !plainTask(p) {
+		w.g.seeds["*"] = true
+	}
 	ctx := readsOf(p, func(k string) bool { return lists[k] })
 	for _, e := range seq(p["vars_prompt"]) {
 		name := scalar(mapping(e)["name"])

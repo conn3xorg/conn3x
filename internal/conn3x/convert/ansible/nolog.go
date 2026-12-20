@@ -376,7 +376,7 @@ var noLogKeep = map[string]bool{"name": true, "when": true, "tags": true,
 // form action: or local_action:, as action: debug var=x is, too, read
 // whole.
 var bareKeys = map[string]bool{"loop": true, "until": true, "changed_when": true, "failed_when": true, "that": true, "var": true, "debug": true,
-	"assert": true, "action": true, "local_action": true}
+	"assert": true, "break_when": true, "action": true, "local_action": true}
 
 // bareNode is a node read with or without braces, as readsIn visits it.
 type bareNode struct {
@@ -521,13 +521,17 @@ var (
 	tmplLookup = regexp.MustCompile(`['"](ansible\.builtin\.)?template['"]\s*,`)
 	varsLookup = regexp.MustCompile(`['"](?:[A-Za-z_]\w*\.)*vars['"]\s*,`)
 	anyLookup  = regexp.MustCompile(`\b(?:lookup|query|q)\b\s*\(?`)
-	litPlugin  = regexp.MustCompile(`^\s*(?:'[^']*'|"[^"]*")\s*[,)]`)
+	litPlugin  = regexp.MustCompile(`^\s*['"]([^'"\\]*)['"]\s*[,)]`)
+	// plainLookups, with plainLoops, are lookups that read no variable
+	// by a name they build, nor a template; vars has its own rule.
+	plainLookups = map[string]bool{"vars": true, "env": true, "file": true, "pipe": true, "password": true, "ini": true, "csvfile": true,
+		"lines": true, "url": true, "config": true, "inventory_hostnames": true, "unvault": true, "varnames": true}
 	varsMethod = regexp.MustCompile(`^\s*(?:\.\s*|\[\s*['"])(?:get|items|keys|values|pop|popitem|setdefault|update|copy|fromkeys|clear|_)`)
-	litTerms   = regexp.MustCompile(`^\s*(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))*\s*(?:\)|,\s*default\s*=)`)
+	litTerms   = regexp.MustCompile(`^\s*(?:'[^'\\]*'|"[^"\\]*")(?:\s*,\s*(?:'[^'\\]*'|"[^"\\]*"))*\s*(?:\)|,\s*default\s*=)`)
 	varsWord   = regexp.MustCompile(`\b(host)?vars\b`)
 	statsWord  = regexp.MustCompile(`\bansible_stats\b`)
 	hostKey    = regexp.MustCompile(`^\s*\[[^\[\]]*\]`)
-	litKey     = regexp.MustCompile(`^\s*(?:\[\s*(?:'[^']*'|"[^"]*")\s*\]|\.[A-Za-z_]\w*\s*(?:[^\w\s(]|$))`)
+	litKey     = regexp.MustCompile(`^\s*(?:\[\s*(?:'[^'\\]*'|"[^"\\]*")\s*\]|\.[A-Za-z_]\w*\s*(?:[^\w\s(]|$))`)
 )
 
 // builtName reports whether the Jinja in p could read a variable by a name
@@ -535,7 +539,9 @@ var (
 // a vars lookup, by any plugin name ending in vars, whose names aren't
 // all string literals, a lookup whose plugin isn't a quoted literal
 // followed by , or ), lookup, query or q not called at once, as
-// (lookup)(...) isn't, and any use of vars or hostvars but a literal
+// (lookup)(...) isn't, a lookup not known to read no variable or
+// template (#2220 rescan 14), a literal with a backslash, which an older
+// Jinja reads as an escape, and any use of vars or hostvars but a literal
 // subscript or field, as vars['x'], vars.x or hostvars[h]['x'] are; a
 // dict method, as vars.get or vars['get'], or a name starting with _,
 // isn't one. vars.get(...), vars | f, {% set v =
@@ -549,8 +555,13 @@ func builtName(p string) bool {
 		if m[0] > 0 && strings.ContainsRune(`'".`, rune(p[m[0]-1])) {
 			continue // a string, or another's field
 		}
-		if !strings.HasSuffix(p[m[0]:m[1]], "(") || !litPlugin.MatchString(p[m[1]:]) {
+		lit := litPlugin.FindStringSubmatch(p[m[1]:])
+		if !strings.HasSuffix(p[m[0]:m[1]], "(") || lit == nil {
 			return true // a plugin named at run time, as 'vars' | trim is, or lookup itself passed on, as (lookup)(...) is
+		}
+		// One not known to read no variable or template, by any name.
+		if l := strings.TrimPrefix(strings.TrimPrefix(lit[1], "ansible.builtin."), "ansible.legacy."); !plainLoops[l] && !plainLookups[l] {
+			return true
 		}
 	}
 	for _, m := range varsLookup.FindAllStringIndex(p, -1) {

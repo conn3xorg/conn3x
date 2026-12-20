@@ -1141,3 +1141,51 @@ func TestSecretPathsFreeFormNoLog(t *testing.T) {
 		})
 	}
 }
+
+// The walker trusts only shapes on its allow-list: an include named with
+// a space, given in more than one place or by a YAML merge, a with_ or
+// lookup plugin that could read a variable or template, a literal with a
+// backslash, collections and a collection's role, and a meta dependency
+// looked for beside a role outside roles/, all withhold every name
+// (#2220 rescan 14).
+func TestSecretPathsAllowList(t *testing.T) {
+	ok := "- debug: {msg: hi}\n"
+	for name, files := range map[string]map[string]string{
+		"space raw":         rescan13("role/tasks/main.yml", "- include_tasks: \"in.yml x\"\n", "role/tasks/in.yml", ok),
+		"space file":        rescan13("role/tasks/main.yml", "- include_tasks:\n    file: \"in.yml x\"\n", "role/tasks/in.yml", ok),
+		"import space":      rescan13("role/tasks/main.yml", "- import_tasks: \"in.yml x\"\n", "role/tasks/in.yml", ok),
+		"raw plus args":     rescan13("role/tasks/main.yml", "- include_tasks: evil.yml\n  args:\n    file: in.yml\n", "role/tasks/in.yml", ok),
+		"raw plus kv":       rescan13("role/tasks/main.yml", "- include_tasks: evil.yml file=in.yml\n", "role/tasks/in.yml", ok),
+		"map plus args":     rescan13("role/tasks/main.yml", "- include_tasks:\n    file: evil.yml\n  args:\n    file: in.yml\n", "role/tasks/in.yml", ok),
+		"merge":             rescan13("role/tasks/main.yml", "- name: a\n  debug:\n    msg: hi\n  vars:\n    m: &m\n      include_tasks: evil.yml\n- <<: *m\n"),
+		"break_when":        rescan13("role/tasks/main.yml", "- debug:\n    msg: x\n  loop: [1, 2]\n  loop_control:\n    break_when:\n      - seed == \"q\"\n  no_log: true\n"),
+		"with_template":     rescan13("role/tasks/main.yml", "- debug:\n    msg: \"{{ item }}\"\n  with_template: t.j2\n  no_log: true\n", "role/templates/t.j2", "{{ seed }}\n"),
+		"with_vars":         rescan13("role/tasks/main.yml", "- debug:\n    msg: \"{{ item }}\"\n  with_vars: \"{{ names }}\"\n  no_log: true\n", "role/vars/main.yml", "names: [seed]\n"),
+		"legacy template":   rescan13("role/tasks/main.yml", "- debug:\n    msg: \"{{ lookup('ansible.legacy.template', 't.j2') }}\"\n  no_log: true\n", "role/templates/t.j2", "{{ seed }}\n"),
+		"escaped vars term": rescan13("role/tasks/main.yml", "- debug:\n    msg: >-\n      {{ lookup('vars', 'se\\x65d') }}\n  no_log: true\n"),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+	sink := "    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n"
+	evil := "- debug: {msg: \"{{ pv }}\"}\n  no_log: true\n"
+	play := func(head, task string, kv ...string) playCase {
+		m := map[string]string{"roles/benign/tasks/main.yml": ok, "roles/evil/tasks/main.yml": evil}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return playCase{site: "- hosts: all\n  vars: {pv: ZZS1}\n" + head + "  tasks:\n" + sink + task, files: m}
+	}
+	for name, tc := range map[string]playCase{
+		"play space":         play("", "    - include_tasks: \"in.yml x\"\n", "in.yml", ok, "in.yml x", evil),
+		"play raw plus args": play("", "    - include_tasks: evil.yml\n      args:\n        file: in.yml\n", "in.yml", ok),
+		"play map plus args": play("", "    - include_tasks:\n        file: evil.yml\n      args:\n        file: in.yml\n", "in.yml", ok),
+		"play merge":         play("", "    - name: a\n      debug:\n        msg: hi\n      vars:\n        m: &m\n          include_tasks: evil.yml\n    - <<: *m\n", "evil.yml", evil),
+		"include_role args":  play("", "    - include_role:\n        name: evil\n      args:\n        name: benign\n"),
+		"include_role kv":    play("", "    - include_role: name=evil\n      args:\n        name: benign\n"),
+		"collections":        play("  collections: [my.coll]\n  roles: [benign]\n", ""),
+		"fqcn role":          play("  roles: [my.coll.benign]\n", "", "roles/my.coll.benign/tasks/main.yml", ok),
+		"dep beside role":    play("  roles: [sub/r]\n", "", "sub/r/tasks/main.yml", ok, "sub/r/meta/main.yml", "dependencies: [d]\n", "sub/d/tasks/main.yml", "- debug: {msg: \"{{ pv }}\"}\n  no_log: true\n", "d/tasks/main.yml", ok),
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+}

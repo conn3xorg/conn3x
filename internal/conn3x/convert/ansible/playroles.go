@@ -535,6 +535,12 @@ func (c *converter) prescanRole(name string) *prescan {
 		return nil
 	}
 	meta, _ := (&converter{dir: c.path(rel), root: root, rootDir: c.path(rel)}).main(hclwrite.NewEmptyFile().Body(), "meta")
+	// A dependency is looked for beside the role too, before beside the
+	// playbook, and collections change what any name finds: neither is a
+	// place the converter looks, so the role reads as one it can't read.
+	if d := filepath.Dir(rel); mapping(meta)["collections"] != nil || len(seq(mapping(meta)["dependencies"])) > 0 && d != "roles" && d != "." && !slices.Contains(c.rolesPath(), d) {
+		return nil
+	}
 	p := &prescan{reads: res.secretReads, hides: res.hides, ties: res.ties, calls: res.roleCalls, deps: seq(mapping(meta)["dependencies"]), readsVars: res.readsVars}
 	c.prescans[rel] = p
 	return p
@@ -577,6 +583,9 @@ func (c *converter) rolesPath() []string {
 	return out
 }
 
+// fqcnRole is a role named namespace.collection.role.
+var fqcnRole = regexp.MustCompile(`^[^./]+\.[^./]+\.[^/]+$`)
+
 // findRole is where the role named is, relative to the playbook, as
 // Ansible looks: roles/, then roles_path, then beside the playbook; or
 // why it isn't one the converter can read.
@@ -586,6 +595,9 @@ func (c *converter) findRole(name string) (string, string) {
 		return "", "runs a role without naming it"
 	case strings.Contains(name, "{{") || strings.Contains(name, "{%"):
 		return "", "names its role with a Jinja expression, which the converter can't translate"
+	case fqcnRole.MatchString(name):
+		// Ansible looks in the collection first, which the converter doesn't read.
+		return "", fmt.Sprintf("runs the role %s from a collection, which the converter doesn't read; convert the role's directory with -role", name)
 	}
 	rel := filepath.Join("roles", name)
 	if strings.Contains(name, "/") {
