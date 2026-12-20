@@ -81,6 +81,12 @@ func TestBuiltNameLiteral(t *testing.T) {
 		"{{ query('vars' | trim, 'a') }}":               true,
 		"{{ lookup('env', 'HOME') }}":                   false,
 		"{{ vars['db_password'] }}":                     false,
+		"{{ (lookup)('va' ~ 'rs', 'seed') }}":           true,
+		"{% set l = lookup %}{{ l('vars', 'seed') }}":   true,
+		"{{ [lookup][0]('vars', 'seed') }}":             true,
+		"{{ (query)('vars', 'seed') }}":                 true,
+		"{{ x.lookup }}":                                false,
+		"{{ 'q' }}":                                     false,
 	} {
 		if got := builtName(p); got != want {
 			t.Errorf("builtName(%q) = %v, want %v", p, got, want)
@@ -1071,4 +1077,42 @@ func TestSecretPathsRoleIncludeTasksOnly(t *testing.T) {
 	t.Run("RZ1 -role sibling only", func(t *testing.T) {
 		treeLeaks(t, map[string]string{"role/defaults/main.yml": "seed: ZZS1\n", "role/tasks/main.yml": "- include_tasks: sub/a.yml\n" + line, "role/tasks/sub/a.yml": "- include_tasks: b.yml\n", "role/tasks/sub/b.yml": ok}, nil)
 	})
+}
+
+// rescan13 is a role, or a playbook, whose secret ZZS1 a no_log task reads
+// in a way the scan missed (#2220 rescan 13).
+func rescan13(kv ...string) map[string]string {
+	m := map[string]string{"role/defaults/main.yml": "seed: ZZS1\n"}
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[kv[i]] = kv[i+1]
+	}
+	return m
+}
+
+// A no_log task's free-form debug or assert, by action: and local_action:
+// too, and a lookup called by another name, read their names (#2220
+// rescan 13).
+func TestSecretPathsFreeFormNoLog(t *testing.T) {
+	for name, task := range map[string]string{
+		"action debug":       "- action: debug var=seed\n",
+		"local_action debug": "- local_action: debug var=seed\n",
+		"assert that":        "- assert: that=\"seed == 1\"\n",
+		"(lookup)":           "- debug:\n    msg: \"{{ (lookup)('va' ~ 'rs', 'se' ~ 'ed') }}\"\n",
+		"set lookup":         "- debug:\n    msg: \"{% set l = lookup %}{{ l('va' ~ 'rs', 'se' ~ 'ed') }}\"\n",
+		"[lookup][0]":        "- debug:\n    msg: \"{{ [lookup][0]('va' ~ 'rs', 'se' ~ 'ed') }}\"\n",
+		"(query)":            "- debug:\n    msg: \"{{ (query)('va' ~ 'rs', 'se' ~ 'ed') }}\"\n",
+		"lookup default":     "- debug:\n    msg: \"{{ lookup('vars', 'a', default=(lookup)('va'~'rs', 'se'~'ed')) }}\"\n",
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, rescan13("role/tasks/main.yml", task+"  no_log: true\n"), nil) })
+	}
+	sink := "    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n"
+	for name, task := range map[string]string{
+		"play action debug": "    - action: debug var=pv\n",
+		"play assert":       "    - assert: that=\"pv != ''\"\n",
+		"play (lookup)":     "    - debug:\n        msg: \"{{ (lookup)('va' ~ 'rs', 'p' ~ 'v') }}\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			playLeaks(t, playCase{site: "- hosts: all\n  vars: {pv: ZZS1}\n  tasks:\n" + sink + task + "      no_log: true\n"})
+		})
+	}
 }

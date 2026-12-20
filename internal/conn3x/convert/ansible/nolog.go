@@ -372,8 +372,11 @@ var noLogKeep = map[string]bool{"name": true, "when": true, "tags": true,
 	"notify": true, "listen": true, "register": true, "no_log": true, "block": true, "rescue": true, "always": true}
 
 // bareKeys hold Jinja without braces, as until: o.rc == x and debug's
-// var: x do, as do with_ loops; debug: var=x too, read whole.
-var bareKeys = map[string]bool{"loop": true, "until": true, "changed_when": true, "failed_when": true, "that": true, "var": true, "debug": true}
+// var: x do, as do with_ loops; debug: var=x, assert: that=x and a free
+// form action: or local_action:, as action: debug var=x is, too, read
+// whole.
+var bareKeys = map[string]bool{"loop": true, "until": true, "changed_when": true, "failed_when": true, "that": true, "var": true, "debug": true,
+	"assert": true, "action": true, "local_action": true}
 
 // bareNode is a node read with or without braces, as readsIn visits it.
 type bareNode struct {
@@ -517,7 +520,7 @@ var (
 	// See builtName.
 	tmplLookup = regexp.MustCompile(`['"](ansible\.builtin\.)?template['"]\s*,`)
 	varsLookup = regexp.MustCompile(`['"](?:[A-Za-z_]\w*\.)*vars['"]\s*,`)
-	anyLookup  = regexp.MustCompile(`\b(?:lookup|query|q)\s*\(`)
+	anyLookup  = regexp.MustCompile(`\b(?:lookup|query|q)\b\s*\(?`)
 	litPlugin  = regexp.MustCompile(`^\s*(?:'[^']*'|"[^"]*")\s*[,)]`)
 	varsMethod = regexp.MustCompile(`^\s*(?:\.\s*|\[\s*['"])(?:get|items|keys|values|pop|popitem|setdefault|update|copy|fromkeys|clear|_)`)
 	litTerms   = regexp.MustCompile(`^\s*(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))*\s*(?:\)|,\s*default\s*=)`)
@@ -531,7 +534,8 @@ var (
 // it builds at run time, or a template, either of which could read any:
 // a vars lookup, by any plugin name ending in vars, whose names aren't
 // all string literals, a lookup whose plugin isn't a quoted literal
-// followed by , or ), and any use of vars or hostvars but a literal
+// followed by , or ), lookup, query or q not called at once, as
+// (lookup)(...) isn't, and any use of vars or hostvars but a literal
 // subscript or field, as vars['x'], vars.x or hostvars[h]['x'] are; a
 // dict method, as vars.get or vars['get'], or a name starting with _,
 // isn't one. vars.get(...), vars | f, {% set v =
@@ -542,8 +546,11 @@ func builtName(p string) bool {
 		return true // a template, or set_stats's data, which any task sets
 	}
 	for _, m := range anyLookup.FindAllStringIndex(p, -1) {
-		if !litPlugin.MatchString(p[m[1]:]) {
-			return true // a plugin named at run time, as 'vars' | trim is
+		if m[0] > 0 && strings.ContainsRune(`'".`, rune(p[m[0]-1])) {
+			continue // a string, or another's field
+		}
+		if !strings.HasSuffix(p[m[0]:m[1]], "(") || !litPlugin.MatchString(p[m[1]:]) {
+			return true // a plugin named at run time, as 'vars' | trim is, or lookup itself passed on, as (lookup)(...) is
 		}
 	}
 	for _, m := range varsLookup.FindAllStringIndex(p, -1) {
