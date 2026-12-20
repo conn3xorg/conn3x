@@ -191,6 +191,38 @@ func TestPackageWrongHash(t *testing.T) {
 	}
 }
 
+// A leftover folder in staging is cleared without following a link inside
+// it: a junction or a symlink there goes, and what it points to stays. A
+// junction in place of a leftover folder goes the same way.
+func TestPackageLeftoverLinksNotFollowed(t *testing.T) {
+	c := connect(t)
+	ctx := context.Background()
+	dir := tempDir(t, c)
+	m := buildMSI(t, c, dir, false)
+	target, targetDir := mklinks(t, c, dir)
+	run(t, c, `param($A)
+$d = Join-Path $env:ProgramData 'Conn3x\packages\leftover'
+[void][IO.Directory]::CreateDirectory($d)
+[IO.File]::WriteAllText("$d\stray.exe", 'x')
+& cmd.exe /c mklink /J "$d\junction" "$($A.targetDir)" | Out-Null
+if ($LASTEXITCODE) { throw 'mklink /J' }
+& cmd.exe /c mklink "$d\sym.txt" "$($A.target)" | Out-Null
+if ($LASTEXITCODE) { throw 'mklink' }
+& cmd.exe /c mklink /J (Join-Path $env:ProgramData 'Conn3x\packages\swapped') "$($A.targetDir)" | Out-Null
+if ($LASTEXITCODE) { throw 'mklink /J' }
+$global:LASTEXITCODE = 0`, map[string]any{"target": target, "targetDir": targetDir})
+	// The leftovers are cleared before the hash is checked.
+	_, err := windows.ApplyPackage(ctx, c, windows.Package{ProductCode: m.Code, Source: m.Path, SHA256: strings.Repeat("0", 64)}, 10*time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "nothing was installed") {
+		t.Fatalf("err = %v", err)
+	}
+	res := run(t, c, `param($A)
+"left=$(@(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'Conn3x\packages') -Force).Count) target=$([IO.File]::Exists($A.target)) inside=$([IO.File]::Exists($A.targetDir + '\inside.txt'))"`, map[string]any{"target": target, "targetDir": targetDir})
+	if got := strings.TrimSpace(res.Text); got != "left=0 target=True inside=True" {
+		t.Errorf("after cleanup: %s", got)
+	}
+}
+
 // A staging folder someone else could change is refused, not used.
 func TestPackageRefusesOpenStagingFolder(t *testing.T) {
 	c := connect(t)

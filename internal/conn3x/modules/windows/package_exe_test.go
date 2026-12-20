@@ -288,6 +288,11 @@ func TestPackageScriptsPinned(t *testing.T) {
 			t.Errorf("apply_package.ps1 lacks %s", want)
 		}
 	}
+	// Leftover staging folders are cleared one level deep through handles
+	// that stop at a link, never by a recursive delete by path (#2248).
+	if !strings.Contains(apply, "[Conn3xFs]::OpenIn($d, [IO.Path]::GetFileName($e), 0x10080, 7, 1, 0, $null)") || strings.Contains(apply, "Delete($f, $true)") {
+		t.Errorf("apply_package.ps1 clears leftover staging folders by path")
+	}
 }
 
 // The script's own deadline comes before the connection's, with room to
