@@ -104,11 +104,13 @@ func (g *secretGraph) closure() map[string]bool {
 	return marked
 }
 
-// playTaskFiles resolves an include in a play's file: beside that file,
-// then beside the playbook. One it can't find, read or parse, or named
-// with Jinja, is false.
+// playTaskFiles resolves an include in the playbook itself, beside it.
+// One in a file another include reached is false, as Ansible looks for
+// it in more places, the directory it runs from among them, than the
+// converter can know (#2220 rescan 13); so is one it can't find, read or
+// parse, or named with Jinja or from ~.
 func (c *converter) playTaskFiles(name, file string, _ map[string]*yaml.Node) ([]taskFile, bool) {
-	if name == "" || jinjaIn(name) {
+	if name == "" || jinjaIn(name) || strings.HasPrefix(name, "~") || file != c.file {
 		return nil, false
 	}
 	var out []taskFile

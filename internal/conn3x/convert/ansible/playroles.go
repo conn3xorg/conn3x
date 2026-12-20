@@ -591,14 +591,23 @@ func (c *converter) findRole(name string) (string, string) {
 	if strings.Contains(name, "/") {
 		rel = filepath.Clean(name)
 	}
-	isRole := func(rel string) bool {
-		st, err := os.Stat(filepath.Join(c.path(rel), "tasks"))
+	isDir := func(p string) bool {
+		st, err := os.Stat(p)
 		return err == nil && st.IsDir()
 	}
-	// Ansible looks in roles/, then roles_path, then beside the playbook.
+	isRole := func(rel string) bool { return isDir(filepath.Join(c.path(rel), "tasks")) }
+	// Ansible looks in roles/, then roles_path, then beside the playbook,
+	// and takes the first directory there, with tasks/ or not: one without
+	// isn't one the converter reads, so the play withholds every var.
+	// shortcut: a roles_path set outside ansible.cfg beside the playbook,
+	// by ANSIBLE_ROLES_PATH, another ansible.cfg or the defaults such as
+	// ~/.ansible/roles, comes before beside the playbook on the machine
+	// Ansible runs on, which the converter can't see; a role found beside
+	// the playbook is trusted as that one, until the converter is told the
+	// roles path.
 	if filepath.IsLocal(filepath.Clean(name)) {
 		for _, d := range append(append([]string{"roles"}, c.rolesPath()...), ".") {
-			if p := filepath.Join(d, name); isRole(p) {
+			if p := filepath.Join(d, name); isDir(c.path(p)) {
 				rel = p
 				break
 			}

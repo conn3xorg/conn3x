@@ -1089,6 +1089,31 @@ func rescan13(kv ...string) map[string]string {
 	return m
 }
 
+// A static import in a file another include reached, in a role or a
+// play, or one named from ~, can be a file the converter can't see, so it
+// withholds every name; so does a role whose first directory where
+// Ansible looks has no tasks/ (#2220 rescan 13).
+func TestSecretPathsNestedImports(t *testing.T) {
+	ok := "- debug: {msg: hi}\n"
+	for name, files := range map[string]map[string]string{
+		"nested import":     rescan13("role/tasks/main.yml", "- import_tasks: c.yml\n", "role/tasks/c.yml", "- import_tasks: d.yml\n  no_log: true\n", "role/tasks/d.yml", ok),
+		"sub nested import": rescan13("role/tasks/main.yml", "- import_tasks: sub/a.yml\n", "role/tasks/sub/a.yml", "- import_tasks: b.yml\n  no_log: true\n", "role/tasks/b.yml", ok),
+		"tilde import":      rescan13("role/tasks/main.yml", "- import_tasks: ~/x.yml\n  no_log: true\n", "role/tasks/~/x.yml", ok),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+	sink := "    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n"
+	play := func(task string) string { return "- hosts: all\n  vars: {pv: ZZS1}\n  tasks:\n" + task + sink }
+	for name, tc := range map[string]playCase{
+		"play nested import": {site: play("    - import_tasks: sub/a.yml\n"), files: map[string]string{"sub/a.yml": "- import_tasks: b.yml\n  no_log: true\n", "b.yml": ok}},
+		"play tilde import":  {site: play("    - import_tasks: ~/x.yml\n"), files: map[string]string{"~/x.yml": ok}},
+		"role dir without tasks": {site: "- hosts: all\n  vars: {pv: ZZS1}\n  roles: [x]\n  tasks:\n" + sink, files: map[string]string{
+			"roles/x/meta/main.yml": "dependencies: [evil]\n", "roles/evil/tasks/main.yml": "- debug: {msg: \"{{ pv }}\"}\n  no_log: true\n", "x/tasks/main.yml": ok}},
+	} {
+		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
+	}
+}
+
 // A no_log task's free-form debug or assert, by action: and local_action:
 // too, and a lookup called by another name, read their names (#2220
 // rescan 13).

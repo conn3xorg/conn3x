@@ -199,9 +199,13 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 }
 
 // roleTaskFiles resolves an include in a role's file by its exact name,
-// trusting only the role's own tasks/<name>, which Ansible finds first;
-// a handlers file's include too, as which of handlers/ and the playbook's
-// tasks/ wins isn't settled. Anywhere else it could
+// trusting only the role's own tasks/<name>, which Ansible finds first
+// for an include_tasks, and for an import_tasks only in tasks/main.yml:
+// one in a file another include reached looks first beside that include,
+// in the playbook's tasks/ and the directory Ansible runs from, so it's
+// false, as an include naming tasks/main.yml, whose imports then nest,
+// is (#2220 rescan 13); a handlers file's include too, as which of
+// handlers/ and the playbook's tasks/ wins isn't settled. Anywhere else it could
 // be a file beside the playbook, in its tasks/ or in the directory
 // Ansible runs from, none of which the converter can know, so it's
 // false. read gives a file in the role the scan didn't parse as tasks,
@@ -213,12 +217,13 @@ func roleTaskFiles(files []taskFile, read func(string) (*yaml.Node, bool, bool))
 	for _, f := range files {
 		byPath[f.path] = f.node
 	}
-	find := func(name, file string) ([]taskFile, bool) {
-		if name == "" || jinjaIn(name) || path.IsAbs(name) || strings.Contains(name, `\`) {
+	find := func(name, file string, static bool) ([]taskFile, bool) {
+		// ~ is a home directory to Ansible, as an absolute path is.
+		if name == "" || jinjaIn(name) || path.IsAbs(name) || strings.HasPrefix(name, "~") || strings.Contains(name, `\`) || static && file != "tasks/main.yml" {
 			return nil, false
 		}
 		p := path.Join("tasks", name)
-		if !strings.HasPrefix(p, "tasks/") {
+		if !strings.HasPrefix(p, "tasks/") || p == "tasks/main.yml" {
 			return nil, false
 		}
 		if n := byPath[p]; n != nil {
@@ -228,8 +233,10 @@ func roleTaskFiles(files []taskFile, read func(string) (*yaml.Node, bool, bool))
 		return []taskFile{{p, n}}, exists && ok
 	}
 	return func(name, file string, t map[string]*yaml.Node) ([]taskFile, bool) {
+		mod, _ := taskModule(t)
+		static := mod != "include_tasks"
 		if !jinjaIn(name) {
-			return find(name, file)
+			return find(name, file, static)
 		}
 		loopVar := firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")
 		loop := deref(firstNode(t["loop"], t["with_items"], t["with_list"]))
@@ -241,7 +248,7 @@ func roleTaskFiles(files []taskFile, read func(string) (*yaml.Node, bool, bool))
 			if e = deref(e); e.Kind != yaml.ScalarNode {
 				return nil, false
 			}
-			f, ok := find(e.Value, file)
+			f, ok := find(e.Value, file, static)
 			if !ok {
 				return nil, false
 			}
