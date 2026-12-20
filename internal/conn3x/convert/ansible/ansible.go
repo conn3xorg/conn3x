@@ -211,8 +211,8 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	first.run(doc.Content[0])
 	c := conv()
 	c.union, c.prescans, c.tieCache, c.groups = first.graph.closure(), first.prescans, first.tieCache, first.groups
-	if first.spent.full {
-		c.union = map[string]bool{"*": true} // what it didn't read could hold any
+	if first.spent.full || noLogAnywhere(root, filepath.Dir(path)) {
+		c.union = map[string]bool{"*": true} // what it didn't read could hold any, as could no_log anywhere
 	}
 	res := c.run(doc.Content[0])
 	if c.spent.full {

@@ -36,6 +36,15 @@ func TestConvertVarsFiles(t *testing.T) {
 		t.Errorf("converted %d, review %+v:\n%s", res.Converted, res.Review, hcl)
 	}
 
+	// One inside the directory is fine; one out of it, made below, withholds every var, as
+	// the no_log gate can't read it.
+	if err := os.Symlink("a.yml", filepath.Join(dir, "inside.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if res := convert("- hosts: all\n  vars: {y: vars, z: vars}\n  vars_files: [inside.yml]\n" + task); res.Converted != 1 {
+		t.Errorf("a link inside: converted %d, review %+v", res.Converted, res.Review)
+	}
+
 	if err := os.Symlink(filepath.Join(t.TempDir(), "a.yml"), filepath.Join(dir, "link.yml")); err != nil {
 		t.Fatal(err)
 	}
@@ -44,13 +53,6 @@ func TestConvertVarsFiles(t *testing.T) {
 	writeFile(t, filepath.Join(outside, "v.yml"), "x: secret-outside\n")
 	if err := os.Symlink(outside, filepath.Join(dir, "sub")); err != nil {
 		t.Fatal(err)
-	}
-	// One inside the directory is fine.
-	if err := os.Symlink("a.yml", filepath.Join(dir, "inside.yml")); err != nil {
-		t.Fatal(err)
-	}
-	if res := convert("- hosts: all\n  vars: {y: vars, z: vars}\n  vars_files: [inside.yml]\n" + task); res.Converted != 1 {
-		t.Errorf("a link inside: converted %d, review %+v", res.Converted, res.Review)
 	}
 	for files, want := range map[string]string{
 		"['{{ env }}.yml']": "a file named by a Jinja expression",

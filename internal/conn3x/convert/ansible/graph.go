@@ -199,7 +199,8 @@ func plainTask(t map[string]*yaml.Node) bool {
 // includeTarget is the file, or the role by key "name", an include names,
 // given once as one plain word or {{ item }}, and false for any other
 // shape: by action:, in more than one place, as module value and args:
-// or the free form and a key, or with a space, a quote or an =.
+// or the free form and a key, by a YAML merge, or with a space, a quote
+// or an =.
 func includeTarget(t map[string]*yaml.Node, key string) (string, bool) {
 	if t["action"] != nil || t["local_action"] != nil {
 		return "", false
@@ -213,6 +214,8 @@ func includeTarget(t map[string]*yaml.Node, key string) (string, bool) {
 		case v == nil:
 		case v.Kind == yaml.ScalarNode:
 			names = append(names, v.Value)
+		case mapping(v)["<<"] != nil:
+			return "", false // a merge, whose keys it doesn't count
 		default:
 			for _, a := range []string{key, "_raw_params"} {
 				if n := mapping(v)[a]; n != nil {
@@ -221,6 +224,9 @@ func includeTarget(t map[string]*yaml.Node, key string) (string, bool) {
 			}
 		}
 		break // the module's key, as moduleOf takes it
+	}
+	if mapping(deref(t["args"]))["<<"] != nil {
+		return "", false
 	}
 	for _, a := range []string{key, "_raw_params", "_raw"} {
 		if n := mapping(deref(t["args"]))[a]; n != nil {

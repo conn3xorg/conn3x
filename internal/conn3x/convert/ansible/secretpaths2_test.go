@@ -1189,3 +1189,70 @@ func TestSecretPathsAllowList(t *testing.T) {
 		t.Run(name, func(t *testing.T) { playLeaks(t, tc) })
 	}
 }
+
+// no_log anywhere in what the converter can reach, in any case and any
+// file, an ansible.cfg above it or ANSIBLE_NO_LOG, withholds every default,
+// whatever shape the task that reads it has (#2220 rescan 15).
+func TestSecretPathsNoLogGate(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	tmpl := []string{"role/templates/t.j2", "{{ seed }}\n"}
+	for name, files := range map[string]map[string]string{
+		"loop_with":           rescan13(append([]string{"role/tasks/main.yml", "- debug: {msg: \"{{ item }}\"}\n  loop: t.j2\n  loop_with: template\n  no_log: true\n"}, tmpl...)...),
+		"include tag":         rescan13(append([]string{"role/tasks/main.yml", "- debug: {msg: \"{% include 't.j2' %}\"}\n  no_log: true\n"}, tmpl...)...),
+		"import tag":          rescan13("role/tasks/main.yml", "- debug: {msg: \"{% import 'm.j2' as m with context %}{{ m.f() }}\"}\n  no_log: true\n", "role/templates/m.j2", "{% macro f() %}{{ seed }}{% endmacro %}\n"),
+		"star after default":  rescan13("role/tasks/main.yml", "- debug: {msg: \"{{ lookup('vars', 'a', default='', *['se' ~ 'ed']) }}\"}\n  no_log: true\n"),
+		"apply merge":         rescan13("role/tasks/main.yml", "- include_tasks:\n    file: in.yml\n    apply:\n      <<:\n        no_log: true\n", "role/tasks/in.yml", "- debug: {msg: \"{{ seed }}\"}\n"),
+		"k8s template":        rescan13(append([]string{"role/tasks/main.yml", "- kubernetes.core.k8s: {template: t.j2, state: present}\n  no_log: true\n"}, tmpl...)...),
+		"config src":          rescan13(append([]string{"role/tasks/main.yml", "- cisco.ios.ios_config: {src: t.j2}\n  no_log: true\n"}, tmpl...)...),
+		"argument spec":       rescan13("role/tasks/main.yml", "- validate_argument_spec:\n    argument_spec:\n      seed: {type: str, choices: [a]}\n  ignore_errors: true\n  no_log: true\n"),
+		"failed result":       rescan13("role/tasks/main.yml", "- block:\n    - command: \"false {{ seed }}\"\n  rescue:\n    - debug: {msg: \"{{ ansible_failed_result }}\"}\n      no_log: true\n"),
+		"only in a template":  rescan13(append([]string{"role/tasks/main.yml", secretLine("seed")}, "role/templates/t.j2", "# no_log\n")...),
+		"only in ansible.cfg": rescan13("role/tasks/main.yml", secretLine("seed"), "ansible.cfg", "[defaults]\nno_log = True\n"),
+		"behind a merge":      rescan13("role/tasks/main.yml", "- name: a\n  debug: {msg: hi}\n  vars:\n    m: &m {no_log: true}\n- <<: *m\n  debug: {msg: \"{{ seed }}\"}\n"),
+		"uppercase":           rescan13("role/tasks/main.yml", "# NO_LOG\n"+secretLine("seed")),
+		// No no_log at all, but an include whose args: merge names its
+		// file: the allow-list withholds every name.
+		"args merge": rescan13("role/tasks/main.yml", "- include_tasks: in.yml\n  args:\n    <<:\n      file: evil.yml\n", "role/tasks/in.yml", "- debug: {msg: hi}\n"),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+	play := func(t *testing.T, files map[string]string) Result {
+		t.Helper()
+		res, err := ConvertWith(filepath.Join(writeRole(t, files), "site.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	site := "- hosts: all\n  vars: {pv: ZZS1}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n"
+	t.Run("play ansible.cfg", func(t *testing.T) {
+		leaks(t, play(t, map[string]string{"site.yml": site, "ansible.cfg": "[defaults]\nno_log = True\n"}), "ZZS")
+	})
+	t.Run("play tasks alias", func(t *testing.T) {
+		leaks(t, play(t, map[string]string{"site.yml": "- hosts: all\n  vars:\n    pv: ZZS1\n    x: &t\n      - debug: {msg: \"{{ lookup('vars', 'pv') }}\"}\n        no_log: true\n  tasks: *t\n" +
+			"  pre_tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n"}), "ZZS")
+	})
+	t.Run("play roles alias", func(t *testing.T) {
+		leaks(t, play(t, map[string]string{"site.yml": "- hosts: all\n  vars:\n    pv: ZZS1\n    x: &r [evil]\n  roles: *r\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n",
+			"roles/evil/tasks/main.yml": "- debug: {msg: \"{{ pv }}\"}\n  no_log: true\n"}), "ZZS")
+	})
+	t.Run("ANSIBLE_NO_LOG", func(t *testing.T) {
+		t.Setenv("ANSIBLE_NO_LOG", "1")
+		leaks(t, play(t, map[string]string{"site.yml": site}), "ZZS")
+		treeLeaks(t, rescan13("role/tasks/main.yml", secretLine("seed")), nil)
+	})
+	// With no no_log anywhere, a plain default and play var still convert.
+	t.Run("none", func(t *testing.T) {
+		res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "tasks/main.yml": secretLine("flag")}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+			t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+		}
+		if hcl := string(play(t, map[string]string{"site.yml": strings.ReplaceAll(site, "ZZS1", "plain")}).HCL); !strings.Contains(hcl, "pw=plain") {
+			t.Errorf("the play var was withheld:\n%s", hcl)
+		}
+	})
+}

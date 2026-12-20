@@ -235,9 +235,10 @@ func TestNoLogPlanRead(t *testing.T) {
 	}
 }
 
-// What no_log doesn't cover keeps its default: a when on a no_log task,
-// a task that turns its block's no_log off (#2194), and what a no_log
-// template found in the role's own directory doesn't read (#2200).
+// What no_log doesn't cover kept its default under the per-name scan: a
+// when on a no_log task, a task that turns its block's no_log off (#2194),
+// and what a no_log template doesn't read (#2200). The no_log gate now
+// withholds them all (#2220 rescan 15).
 func TestNoLogKeeps(t *testing.T) {
 	for name, task := range map[string]string{
 		"when":         "- name: r\n  no_log: true\n  community.general.redhat_subscription: {activationkey: \"{{ code }}\", org_id: '1'}\n  when: flag == 'on'\n",
@@ -249,8 +250,10 @@ func TestNoLogKeeps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
-				t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+			// no_log anywhere in the role now withholds every default
+			// (#2220 rescan 15), where the per-name scan kept flag.
+			if strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+				t.Errorf("flag kept its default:\n%s", res.Files["README.md"])
 			}
 		})
 	}
