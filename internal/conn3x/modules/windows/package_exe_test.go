@@ -288,9 +288,11 @@ func TestPackageScriptsPinned(t *testing.T) {
 			t.Errorf("apply_package.ps1 lacks %s", want)
 		}
 	}
-	// Leftover staging folders are cleared one level deep through handles
-	// that stop at a link, never by a recursive delete by path (#2248).
-	if !strings.Contains(apply, "[Conn3xFs]::OpenIn($d, [IO.Path]::GetFileName($e), 0x10080, 7, 1, 0, $null)") || strings.Contains(apply, "Delete($f, $true)") {
+	// Leftovers in staging are listed and cleared through handles that stop
+	// at a link, two levels deep, never by a recursive delete by path (#2248).
+	if !strings.Contains(apply, "foreach ($n in [Conn3xFs]::List($pkgs)) { if ($n -ne $leaf -and $n -ne $name) { Clear-In $pkgs $n 2 } }") ||
+		!strings.Contains(apply, "foreach ($n in [Conn3xFs]::List($h)) { Clear-In $h $n ($depth - 1) }") ||
+		strings.Contains(apply, "GetDirectories(") || strings.Contains(apply, "Delete($f, $true)") {
 		t.Errorf("apply_package.ps1 clears leftover staging folders by path")
 	}
 }

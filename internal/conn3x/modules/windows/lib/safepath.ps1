@@ -10,6 +10,7 @@
 # folder that's held, never walked to again from the drive.
 Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -90,6 +91,31 @@ public static class Conn3xFs {
       if (status != 0) throw new Win32Exception(RtlNtStatusToDosError(status));
     } finally { Marshal.FreeHGlobal(buf); }
   }
+
+  // List names what's in a folder that's open, read from the handle itself,
+  // so whatever a path leads to by now is never listed. FILE_LIST_DIRECTORY.
+  public static List<string> List(SafeFileHandle dir) {
+    var names = new List<string>();
+    IntPtr buf = Marshal.AllocHGlobal(65536);
+    try {
+      // 14 is FileFullDirectoryInfo: each call carries on from the last.
+      while (GetFileInformationByHandleEx(dir, 14, buf, 65536)) {
+        for (int at = 0; ; ) {
+          // FILE_FULL_DIR_INFO: the name's length in bytes at 60, the name at 68.
+          string n = Marshal.PtrToStringUni(IntPtr.Add(buf, at + 68), Marshal.ReadInt32(buf, at + 60) / 2);
+          if (n != "." && n != "..") names.Add(n);
+          int next = Marshal.ReadInt32(buf, at);
+          if (next == 0) break;
+          at += next;
+        }
+      }
+      // ERROR_NO_MORE_FILES
+      if (Marshal.GetLastWin32Error() != 18) throw new Win32Exception();
+    } finally { Marshal.FreeHGlobal(buf); }
+    return names;
+  }
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int cls, IntPtr info, uint size);
 
   // Remove deletes what the handle is on, once the handle closes.
   public static void Remove(SafeFileHandle h) {

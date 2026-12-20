@@ -191,35 +191,56 @@ func TestPackageWrongHash(t *testing.T) {
 	}
 }
 
-// A leftover folder in staging is cleared without following a link inside
-// it: a junction or a symlink there goes, and what it points to stays. A
-// junction in place of a leftover folder goes the same way.
+// Leftovers in staging are cleared two levels deep through handles, without
+// following a link: a junction, a symlink or a hard link there goes, and what
+// it points to stays. What lies deeper stays, and so do the folders above it.
 func TestPackageLeftoverLinksNotFollowed(t *testing.T) {
 	c := connect(t)
 	ctx := context.Background()
 	dir := tempDir(t, c)
 	m := buildMSI(t, c, dir, false)
 	target, targetDir := mklinks(t, c, dir)
+	id := strings.Trim(newGUID(), "{}")
+	args := map[string]any{"target": target, "targetDir": targetDir, "id": id}
+	t.Cleanup(func() {
+		// rmdir /s removes a junction, not what's in its target.
+		_, _ = ps.User(context.Background(), c, `param($A)
+$p = Join-Path $env:ProgramData 'Conn3x\packages'
+foreach ($n in 'kept', 'cleared', 'swapped') { $d = Join-Path $p "$n-$($A.id)"; if (Test-Path -LiteralPath $d) { & cmd.exe /c rmdir /s /q "$d" } }
+$global:LASTEXITCODE = 0`, args, time.Minute)
+	})
 	run(t, c, `param($A)
-$d = Join-Path $env:ProgramData 'Conn3x\packages\leftover'
-[void][IO.Directory]::CreateDirectory($d)
+$p = Join-Path $env:ProgramData 'Conn3x\packages'
+$d = Join-Path $p "kept-$($A.id)"
+[void][IO.Directory]::CreateDirectory("$d\sub\deeper")
 [IO.File]::WriteAllText("$d\stray.exe", 'x')
-& cmd.exe /c mklink /J "$d\junction" "$($A.targetDir)" | Out-Null
-if ($LASTEXITCODE) { throw 'mklink /J' }
+[IO.File]::WriteAllText("$d\sub\keep.txt", 'x')
+[IO.File]::WriteAllText("$d\sub\deeper\keep.txt", 'x')
 & cmd.exe /c mklink "$d\sym.txt" "$($A.target)" | Out-Null
 if ($LASTEXITCODE) { throw 'mklink' }
-& cmd.exe /c mklink /J (Join-Path $env:ProgramData 'Conn3x\packages\swapped') "$($A.targetDir)" | Out-Null
+& cmd.exe /c mklink /H "$d\hard.txt" "$($A.target)" | Out-Null
+if ($LASTEXITCODE) { throw 'mklink /H' }
+& cmd.exe /c mklink /J "$d\sub\junction" "$($A.targetDir)" | Out-Null
 if ($LASTEXITCODE) { throw 'mklink /J' }
-$global:LASTEXITCODE = 0`, map[string]any{"target": target, "targetDir": targetDir})
+$e = Join-Path $p "cleared-$($A.id)"
+[void][IO.Directory]::CreateDirectory("$e\sub")
+[IO.File]::WriteAllText("$e\sub\update.mum", 'x')
+& cmd.exe /c mklink /J (Join-Path $p "swapped-$($A.id)") "$($A.targetDir)" | Out-Null
+if ($LASTEXITCODE) { throw 'mklink /J' }
+$global:LASTEXITCODE = 0`, args)
 	// The leftovers are cleared before the hash is checked.
 	_, err := windows.ApplyPackage(ctx, c, windows.Package{ProductCode: m.Code, Source: m.Path, SHA256: strings.Repeat("0", 64)}, 10*time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "nothing was installed") {
 		t.Fatalf("err = %v", err)
 	}
 	res := run(t, c, `param($A)
-"left=$(@(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'Conn3x\packages') -Force).Count) target=$([IO.File]::Exists($A.target)) inside=$([IO.File]::Exists($A.targetDir + '\inside.txt'))"`, map[string]any{"target": target, "targetDir": targetDir})
-	if got := strings.TrimSpace(res.Text); got != "left=0 target=True inside=True" {
-		t.Errorf("after cleanup: %s", got)
+$p = Join-Path $env:ProgramData 'Conn3x\packages'
+$d = Join-Path $p "kept-$($A.id)"
+function Names($f) { (@(Get-ChildItem -LiteralPath $f -Force | ForEach-Object Name) | Sort-Object) -join ',' }
+"kept=$(Names $d) sub=$(Names "$d\sub") deeper=$(Names "$d\sub\deeper") cleared=$(Test-Path -LiteralPath (Join-Path $p "cleared-$($A.id)")) swapped=$(Test-Path -LiteralPath (Join-Path $p "swapped-$($A.id)")) target=$([IO.File]::ReadAllText($A.target)) inside=$([IO.File]::Exists($A.targetDir + '\inside.txt'))"`, args)
+	want := "kept=sub sub=deeper deeper=keep.txt cleared=False swapped=False target=original inside=True"
+	if got := strings.TrimSpace(res.Text); got != want {
+		t.Errorf("after cleanup:\n got %s\nwant %s", got, want)
 	}
 }
 
