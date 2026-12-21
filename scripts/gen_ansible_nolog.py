@@ -29,7 +29,10 @@ routing, are modules too, followed to the end of their chain.
 
 The output, kept small as it's embedded in conn3x: a header of # lines
 with the versions read; a line "!name,name,..." of every argument name;
-a line "=i,i,..." for each set of arguments, the first empty, each i a
+a line "%NAME,..." of every environment variable a no_log argument falls
+back to; a line "?name,..." of every ansible.builtin name ansible-core
+routes to a collection that isn't installed; a line "=i,i,..." for each
+set of arguments, the first empty, each i a
 name's place in the ! line; then, for each collection, a line
 "@namespace.collection<TAB>set", the collection's arguments, followed
 by a line "n<TAB>rest<TAB>set" for each of its modules, in order,
@@ -58,9 +61,16 @@ def literal(n):
         return None
 
 
+# NOLOG_ENVS are the environment variables a no_log argument falls back
+# to, as google.cloud's service_account_contents does to
+# GCP_SERVICE_ACCOUNT_CONTENTS: a task's environment can give one.
+NOLOG_ENVS = set()
+
+
 def spec(n):
-    """Whether a dict node or a dict() call sets no_log=True, and its aliases."""
-    no_log, aliases = False, []
+    """Whether a dict node or a dict() call sets no_log=True, and its
+    aliases; the environment variables it falls back to go to NOLOG_ENVS."""
+    no_log, aliases, envs = False, [], []
     if isinstance(n, ast.Dict):
         items = [(k.value, v) for k, v in zip(n.keys, n.values) if isinstance(k, ast.Constant)]
     elif isinstance(n, ast.Call) and getattr(n.func, "id", None) == "dict":
@@ -72,6 +82,10 @@ def spec(n):
             no_log = True
         if k == "aliases":
             aliases = [a for a in (literal(v) or []) if isinstance(a, str)]
+        if k == "fallback" and isinstance(v, ast.Tuple) and len(v.elts) > 1:
+            envs = [e for e in (literal(v.elts[1]) or []) if isinstance(e, str)]
+    if no_log:
+        NOLOG_ENVS.update(envs)
     return no_log, aliases
 
 
@@ -341,6 +355,7 @@ def main():
         tcoll, _, tmod = target.rpartition(".")
         return follow(tcoll, tmod, hops + 1)
 
+    routed = set()  # ansible.builtin names routed to a collection that isn't here
     for name, rs in redirects.items():
         mods = table.setdefault(name, {})
         for short in list(rs):
@@ -349,6 +364,8 @@ def main():
                 args = follow(name, short)
                 if args is not None:
                     mods[short] = set(args)
+                elif name == "ansible.builtin":
+                    routed.add(short)
 
     # Another version of a module can take an argument this one doesn't,
     # which another module of its collection, or of one it depends on, as
@@ -371,6 +388,8 @@ def main():
     for v in versions:
         print("# " + v)
     print("!" + ",".join(names))
+    print("%" + ",".join(sorted(NOLOG_ENVS)))
+    print("?" + ",".join(sorted(routed)))
     for x in sets:
         print("=" + x)
     for name in sorted(table):

@@ -384,6 +384,9 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 	if mod, _ := taskModule(t); !publicKeyModule[mod[strings.LastIndex(mod, ".")+1:]] && secretArgName(mod[strings.LastIndex(mod, ".")+1:]) {
 		g("*")
 	}
+	if envSignal(t["environment"]) {
+		g("*")
+	}
 	for k, v := range t {
 		if k == "vars" || k == "environment" {
 			secretArgReads(k, v, seen, g)
@@ -876,9 +879,22 @@ func moduleSignal(t map[string]*yaml.Node, args map[string]*yaml.Node) bool {
 		return true
 	}
 	short := key[strings.LastIndex(key, ".")+1:]
+	free := freeForm(key)
 	if d := deref(v); d != nil && d.Kind == yaml.ScalarNode {
 		trim := strings.TrimSpace(d.Value)
-		if !freeFormModules[short] && (kvJinja(d.Value) || kvOdd(d.Value)) || freeFormModules[short] && !includeModules[short] && strings.HasPrefix(trim, "{{") && strings.HasSuffix(trim, "}}") && strings.Count(trim, "{{") == 1 {
+		if !free && (kvJinja(d.Value) || kvOdd(d.Value)) || free && !includeModules[short] && strings.HasPrefix(trim, "{{") && strings.HasSuffix(trim, "}}") && strings.Count(trim, "{{") == 1 {
+			return true
+		}
+	}
+	// _raw_params or _variable_params given as a key builds the arguments
+	// from what it holds (#2220 rescan 41); only a free-form module's
+	// literal line is plain.
+	for _, m := range []*yaml.Node{deref(v), deref(t["args"]), deref(mapping(deref(v))["args"])} {
+		mm := mapping(m)
+		if mm["_variable_params"] != nil {
+			return true
+		}
+		if p := deref(mm["_raw_params"]); p != nil && (!free || p.Kind != yaml.ScalarNode || jinjaIn(p.Value)) {
 			return true
 		}
 	}
@@ -901,7 +917,21 @@ func moduleSignal(t map[string]*yaml.Node, args map[string]*yaml.Node) bool {
 		if strings.Contains(key, ".") && !builtin {
 			return true
 		}
-		return modules[bare] == nil
+		// One ansible-core routes to a collection that wasn't installed
+		// when the table was made, as junos_config, isn't known either.
+		return modules[bare] == nil || routedAway(bare)
+	}
+	// An args: string's keys, the task's or an action's, which args
+	// doesn't split into its map.
+	for _, a := range []*yaml.Node{t["args"], mapping(deref(v))["args"]} {
+		if a = deref(a); a != nil && a.Kind == yaml.ScalarNode {
+			words, _ := splitArgs(a.Value)
+			for _, w := range words {
+				if k, _, ok := strings.Cut(w, "="); ok && hidden[strings.TrimSpace(k)] {
+					return true
+				}
+			}
+		}
 	}
 	found := false
 	var walk func(n *yaml.Node, depth int)
@@ -969,6 +999,26 @@ func kvJinja(line string) bool {
 	return false
 }
 
+// freeForm reports whether the module a task names, resolved as Ansible
+// does, takes a line of text: a bare or ansible.legacy name is
+// ansible.builtin's; community.routeros.command and the like are not.
+func freeForm(key string) bool {
+	if bare, ok := strings.CutPrefix(key, "ansible.legacy."); ok {
+		key = bare
+	}
+	short, coll := key, "ansible.builtin"
+	if i := strings.LastIndex(key, "."); i >= 0 {
+		short, coll = key[i+1:], key[:i]
+	}
+	switch coll {
+	case "ansible.builtin":
+		return freeFormModules[short]
+	case "ansible.windows":
+		return short == "win_command" || short == "win_shell"
+	}
+	return false
+}
+
 // freeFormModules take a line of text, where Jinja is a value's; in any
 // other module's line Jinja can build the arguments themselves.
 var freeFormModules = map[string]bool{"command": true, "shell": true, "script": true, "raw": true, "win_command": true, "win_shell": true,
@@ -979,3 +1029,22 @@ var freeFormModules = map[string]bool{"command": true, "shell": true, "script": 
 // withholds every name for one it can't.
 var includeModules = map[string]bool{"include": true, "include_vars": true, "include_tasks": true, "include_role": true,
 	"import_tasks": true, "import_role": true, "import_playbook": true}
+
+// envSignal reports whether an environment: sets a variable a no_log
+// argument falls back to, which no name gives away, as
+// GCP_SERVICE_ACCOUNT_CONTENTS (#2220 rescan 41); or is anything but a
+// plain mapping, whose names the scan can't read.
+func envSignal(env *yaml.Node) bool {
+	if env = deref(env); env == nil {
+		return false
+	}
+	if env.Kind != yaml.MappingNode {
+		return true
+	}
+	for _, kv := range pairs(env) {
+		if noLogEnvs()[kv[0].Value] || jinjaIn(kv[0].Value) {
+			return true
+		}
+	}
+	return false
+}

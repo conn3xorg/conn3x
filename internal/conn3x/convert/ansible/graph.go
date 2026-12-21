@@ -351,8 +351,16 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 		w.g.markStatic(name)
 		scalarsIn(e, func(s string) { jinjaNames(s, false, func(x string) { w.g.edges[name] = append(w.g.edges[name], x) }) })
 	}
+	// An environment: that gives a no_log argument's fallback, the play's
+	// or a role entry's, as a task's does (envSignal).
+	if envSignal(p["environment"]) {
+		w.g.seeds["*"] = true
+	}
 	for _, e := range seq(p["roles"]) {
 		m := mapping(e)
+		if envSignal(m["environment"]) {
+			w.g.seeds["*"] = true
+		}
 		if w.roleHides(firstNonEmpty(scalar(m["role"]), scalar(m["name"]), scalar(e))) {
 			for _, r := range append(readsOf(m, func(string) bool { return false }), ctx...) {
 				w.g.seeds[r] = true

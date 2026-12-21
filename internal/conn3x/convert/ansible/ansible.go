@@ -3714,6 +3714,11 @@ func moduleOf(t map[string]*yaml.Node) (string, map[string]*yaml.Node) {
 				mod = k // unlisted ones go to review as unknown modules
 			}
 		}
+		// Another collection's command, as community.routeros.command,
+		// isn't ansible.builtin's free-form one (#2220 rescan 41).
+		if freeFormModules[mod] && strings.Contains(k, ".") && !freeForm(k) {
+			mod = k
+		}
 		args := map[string]*yaml.Node{}
 		var inline map[string]*yaml.Node
 		switch v := deref(t[k]); v.Kind {

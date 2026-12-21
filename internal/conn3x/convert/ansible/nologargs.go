@@ -40,6 +40,13 @@ var noLogArgs = sync.OnceValue(func() map[string]map[string]bool {
 		case line == "" || strings.HasPrefix(line, "#"):
 		case strings.HasPrefix(line, "!"):
 			names = strings.Split(line[1:], ",")
+		case strings.HasPrefix(line, "%"), strings.HasPrefix(line, "?"):
+			// Kept under keys no module's name can be (noLogEnvs, routedAway).
+			set := map[string]bool{}
+			for _, n := range strings.Split(line[1:], ",") {
+				set[n] = n != ""
+			}
+			t[line[:1]] = set
 		case strings.HasPrefix(line, "="):
 			var set []string
 			for _, i := range strings.Split(line[1:], ",") {
@@ -106,3 +113,14 @@ func moduleNoLogArgs(name string) (map[string]bool, bool) {
 	}
 	return args, ok
 }
+
+// noLogEnvs is every environment variable a no_log argument falls back
+// to, as google.cloud's service_account_contents does to
+// GCP_SERVICE_ACCOUNT_CONTENTS: an environment: that sets one gives a
+// module that secret (#2220 rescan 41).
+func noLogEnvs() map[string]bool { return noLogArgs()["%"] }
+
+// routedAway reports whether ansible-core routes ansible.builtin's name to
+// a collection that wasn't installed when the table was made, as it does
+// junos_config: the converter can't know that module's arguments.
+func routedAway(name string) bool { return noLogArgs()["?"][name] }

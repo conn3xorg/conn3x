@@ -854,3 +854,82 @@ func TestSecretPathsRescan40(t *testing.T) {
 		t.Error("microsoft.ad.user hides Option")
 	}
 }
+
+// Rescan 41's routes: _raw_params or _variable_params as a key, the
+// #jinja2: header, an environment variable a no_log argument falls back
+// to, another collection's command module, and an args: string naming a
+// hidden argument. Each holds a secret, ZZS, which must not reach the
+// output.
+func TestSecretPathsRescan41(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	t.Setenv("ANSIBLE_FACTS_MODULES", "")
+	t.Setenv("ANSIBLE_INVENTORY", "")
+	for name, files := range map[string]map[string]string{
+		"F1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    cargs:\n      dest: /etc/app.conf\n      content: \"token {{ sv }}\\n\"\n  tasks:\n    - name: write the config, arguments from a var\n      copy:\n        _raw_params: \"{{ cargs }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"F2": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    cargs:\n      dest: /etc/app.conf\n      content: \"token {{ sv }}\\n\"\n  tasks:\n    - name: write the config, arguments from a var\n      action: {module: copy, _raw_params: \"{{ cargs }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"F3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    cargs:\n      content: \"token {{ sv }}\\n\"\n  tasks:\n    - name: write the config, arguments from a var\n      copy:\n        dest: /etc/app.conf\n      args:\n        _raw_params: \"{{ cargs }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"F7": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    ntp:\n      ntp_keys:\n        - key_id: 1\n          key_type: NTP_AUTH_MD5\n          key_value: \"{{ sv }}\"\n  tasks:\n    - name: ntp keys, config from a var with other delimiters\n      dellemc.enterprise_sonic.sonic_ntp:\n        config: \"#jinja2:variable_start_string:'[[',variable_end_string:']]'\\n[[ ntp ]]\"\n        state: merged\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"F9": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    cargs:\n      dest: /etc/app.conf\n      content: \"token {{ sv }}\\n\"\n  tasks:\n    - name: write the config, arguments from a var\n      copy:\n        _variable_params: \"{{ cargs }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"F10": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    cargs:\n      content: \"token {{ sv }}\\n\"\n  tasks:\n    - name: write the config, arguments from a var\n      copy:\n        dest: /etc/app.conf\n      args:\n        _variable_params: \"{{ cargs }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"F11": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    cargs:\n      dest: /etc/app.conf\n      content: \"token {{ sv }}\\n\"\n  tasks:\n    - name: write the config, arguments from a var\n      copy:\n        _raw_params: \"#jinja2:variable_start_string:'[[',variable_end_string:']]'\\n[[ cargs ]]\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"F12": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    cargs:\n      dest: /etc/app.conf\n      content: \"token {{ sv }}\\n\"\n  tasks:\n    - name: write the config, arguments from a var\n      local_action: {module: copy, _raw_params: \"{{ cargs }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"E6": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: gcp\n      google.cloud.gcp_compute_address:\n        region: us-central1\n        state: present\n      environment:\n        GCP_SERVICE_ACCOUNT_CONTENTS: \"{{ sv }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"ff2": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: routeros kv escaped key\n      community.routeros.command: commands=/system/identity/print pass\\x77ord={{ sv }}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"m18": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - action: copy\n      args: \"dest=/tmp/x content=abc\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"m25": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: copy args literal string\n      copy: dest=/etc/app.conf\n      args: \"content=topsecretliteral mode=0600\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertWith(filepath.Join(writeRole(t, files), "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+	// The same at a play's and a role entry's environment.
+	for _, play := range []string{
+		"- hosts: all\n  vars: {sv: ZZS1}\n  environment: {GCP_SERVICE_ACCOUNT_CONTENTS: x}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ sv }}\", create: true}\n",
+		"- hosts: all\n  vars: {sv: ZZS1}\n  roles: [{role: r, environment: {GCP_SERVICE_ACCOUNT_CONTENTS: x}}]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ sv }}\", create: true}\n",
+	} {
+		dir := writeRole(t, map[string]string{"site.yml": play, "roles/r/tasks/main.yml": "- debug: {msg: hi}\n"})
+		res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, "ZZS")
+	}
+	if !jinjaIn("#jinja2:variable_start_string:'[['\n[[ x ]]") {
+		t.Error("the #jinja2: header isn't Jinja")
+	}
+	if freeForm("community.routeros.command") || !freeForm("command") || !freeForm("ansible.windows.win_shell") {
+		t.Error("freeForm resolves names wrong")
+	}
+	if !noLogEnvs()["GCP_SERVICE_ACCOUNT_CONTENTS"] || !routedAway("junos_config") {
+		t.Error("the table lacks its environment variables or routed names")
+	}
+}

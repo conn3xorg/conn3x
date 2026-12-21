@@ -487,7 +487,9 @@ func underTasks(dir string, n int) bool {
 }
 
 func jinjaIn(s string) bool {
-	return strings.Contains(s, "{{") || strings.Contains(s, "{%") || strings.Contains(s, "{#")
+	// #jinja2: overrides the delimiters, so [[ x ]] can be Jinja too
+	// (#2220 rescan 41); anywhere, as broader than Ansible's own check.
+	return strings.Contains(s, "{{") || strings.Contains(s, "{%") || strings.Contains(s, "{#") || strings.Contains(s, "#jinja2:")
 }
 
 var (
