@@ -1107,11 +1107,13 @@ func envSignal(env *yaml.Node) bool {
 // cmdSecret finds a password in a command line's places hideSecretArgs
 // doesn't read, a quote before a flag or not (#2220 rescans 43 and 44):
 // curl's -u, --user or a combined -su with user:password, or attached as
-// -uadmin:x; mysql's -pPASSWORD; -p with a space after a login, as
-// docker, podman and helm take it; sshpass's -p; a .netrc line's
-// password; and a quoted flag named like a secret before its value.
-var cmdSecret = regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u['"]?\s*['"]?[^\s'":]*:\S|--user[\s=]+['"]?[^\s'":]*:\S|-p[^\s'"])` +
-	`|\blogin\b.*?\s['"]?-p['"]?\s+\S|\bsshpass\s+(?:-\S+\s+)*-p\s*\S|\blogin\s+\S+\s+password\s+\S` +
+// -uadmin:x, quoted or not; mysql's -pPASSWORD, quoted or not; -p with
+// a space after a login, as docker, podman and helm take it, or for
+// mongo, useradd, usermod, mysql and mariadb; sshpass's -p; a .netrc
+// line's password; and a quoted flag named like a secret before its
+// value.
+var cmdSecret = regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u['"]?\s*['"]?[^\s'":]*['"]?:['"]?[^\s'"]|--user[\s=]+['"]?[^\s'":]*['"]?:['"]?[^\s'"]|-p(?:['"][^'"\s]|[^\s'"]))` +
+	`|\b(?:login|mongo\w*|useradd|usermod|mysql\w*|mariadb\w*)\b.*?\s['"]?-p['"]?\s+\S|\bsshpass\s+(?:-\S+\s+)*-p\s*\S|\blogin\s+\S+\s+password\s+\S` +
 	`|['"]-{1,2}[A-Za-z_-]*(?:pass|token|secret|key)[A-Za-z_-]*['"][\s=]+\S`)
 
 // urlSecret reports whether s has a URL with a password, or anything Jinja
@@ -1217,9 +1219,18 @@ func secretGate(module string, t, args map[string]*yaml.Node, attrs [][]attr, no
 	return textGate(append(texts, notes...))
 }
 
-// textGate is secretGate's check on text a step would write.
+// textGate is secretGate's check on text a step would write, each text
+// as written and as a shell reads its words, without backslashes or the
+// empty quotes that only join a word's parts, as --pass""word does.
 func textGate(texts []string) string {
-	for _, text := range texts {
+	var all []string
+	for _, t := range texts {
+		all = append(all, t)
+		if u := shellJoined.Replace(t); u != t {
+			all = append(all, u)
+		}
+	}
+	for _, text := range all {
 		if urlSecret(text) {
 			return "has a password in a URL, which " + looksSecret + "; a step would write it into the plan and state, so pass it from a sensitive variable where the module takes one"
 		}
@@ -1229,6 +1240,8 @@ func textGate(texts []string) string {
 	}
 	return ""
 }
+
+var shellJoined = strings.NewReplacer(`\`, "", `""`, "", `''`, "")
 
 // commandTexts are a command's line as Ansible reads it, before the
 // converter quotes any word: its free form, cmd and argv joined with
