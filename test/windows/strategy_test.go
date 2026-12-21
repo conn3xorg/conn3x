@@ -45,6 +45,8 @@ func TestRebootLockPerHost(t *testing.T) {
 		t.Skipf("a reboot is pending, and the reboot step would restart the runner:\n%s", run(t, host, `$n = 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName'
 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired', 'HKLM:\SOFTWARE\Conn3x\RebootRequired' | Where-Object { Test-Path -LiteralPath $_ }
 (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).PendingFileRenameOperations
+(Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon' -ErrorAction SilentlyContinue).PSObject.Properties.Name | Where-Object { $_ -in 'JoinDomain', 'AvoidSpnSet' }
+(Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\ServerManager\ServicingStorage\ServerComponentCache' -ErrorAction SilentlyContinue).RestartRequired
 "name $((Get-ItemProperty -LiteralPath "$n\ActiveComputerName").ComputerName) to $((Get-ItemProperty -LiteralPath "$n\ComputerName").ComputerName)"`, nil).Text)
 	}
 	key := env(t, "CONN3X_WIN_KEY")

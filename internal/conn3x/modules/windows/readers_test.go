@@ -694,3 +694,27 @@ func TestFileWritesSend(t *testing.T) {
 		t.Errorf("exit 2: %v", err)
 	}
 }
+
+// The pending-reboot read checks every source ansible.windows'
+// win_reboot_info does, and writes nothing (#2278).
+func TestPendingRebootSources(t *testing.T) {
+	body := script("read_pending_reboot.ps1").Body
+	for _, want := range []string{
+		`Component Based Servicing\RebootPending`,
+		`WindowsUpdate\Auto Update\RebootRequired`,
+		`SOFTWARE\Conn3x\RebootRequired`,
+		`PendingFileRenameOperations`,
+		`ComputerName\ActiveComputerName`,
+		`Services\Netlogon`, `'JoinDomain'`, `'AvoidSpnSet'`,
+		`ServicingStorage\ServerComponentCache`, `.RestartRequired`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("read_pending_reboot.ps1 lacks %s", want)
+		}
+	}
+	for _, write := range []string{"Set-Item", "New-Item", "Remove-Item", "Clear-Item"} {
+		if strings.Contains(body, write) {
+			t.Errorf("read_pending_reboot.ps1 writes: %s", write)
+		}
+	}
+}

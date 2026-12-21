@@ -16,9 +16,14 @@ while ((Test-Path -LiteralPath $cbs) -and (Get-Service -Name TrustedInstaller).S
 $session = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue
 $active = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName' -ErrorAction SilentlyContinue
 $next = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' -ErrorAction SilentlyContinue
+$netlogon = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon' -ErrorAction SilentlyContinue
+$servicing = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\ServerManager\ServicingStorage\ServerComponentCache' -ErrorAction SilentlyContinue
 [bool]((Test-Path -LiteralPath $cbs) -or
   (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
   # Set by windows_package, and volatile, so the next boot clears it.
   (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Conn3x\RebootRequired') -or
   ($session -and $session.PendingFileRenameOperations) -or
-  ($active -and $next -and $active.ComputerName -ne $next.ComputerName))
+  ($active -and $next -and $active.ComputerName -ne $next.ComputerName) -or
+  # A domain join waiting for its reboot: the value counts whatever it holds.
+  ($netlogon -and ($netlogon.PSObject.Properties.Name -contains 'JoinDomain' -or $netlogon.PSObject.Properties.Name -contains 'AvoidSpnSet')) -or
+  ($servicing -and $servicing.RestartRequired))
