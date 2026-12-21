@@ -115,7 +115,10 @@ converter_budget=3851000
 # check that each installed, and refusing cabinet sets and device names,
 # about 8 KB, and 5 KB to spare. The rest was 3,135 KB at 042c95c3 and
 # 3,143 KB with them; the converters stayed at 3,850 KB.
-rest_budget=3148000
+# 3,154 KB: room for building one locale with localedef instead of a
+# full locale-gen (#2272), about 1 KB, and 5 KB to spare. Main had
+# already used the 3,148 KB to the last kilobyte by 6b27c95c.
+rest_budget=3154000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
