@@ -259,8 +259,8 @@ func (inv *Inventory) readInventoryFile(path string) error {
 	case "", ".yml", ".yaml", ".json":
 		// Ansible's yaml plugin reads one document; a file of several it
 		// reads as INI, which the converter wouldn't (#2220 rescan 36).
-		if docs := yamlDocs(src); docs > 1 {
-			return fmt.Errorf("%s has %d YAML documents; an inventory file has one", path, docs)
+		if docs := yamlDocs(src); docs > 1 || moreDocs(src) {
+			return fmt.Errorf("%s has more than one YAML document; an inventory file has one", path)
 		}
 		var doc yaml.Node
 		err = inv.parse(src, &doc)
@@ -1199,4 +1199,24 @@ func yamlDocs(src []byte) int {
 		}
 		n++
 	}
+}
+
+// moreDocs reports whether src ends a YAML document with ... or starts
+// another with --- after content, whatever follows parses as: Ansible
+// would read the file another way (#2220 rescan 37).
+func moreDocs(src []byte) bool {
+	content := false
+	for _, line := range strings.Split(string(src), "\n") {
+		t := strings.TrimSpace(line)
+		switch {
+		case t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "%") && !content:
+		case t == "..." || strings.HasPrefix(t, "... "):
+			return true
+		case strings.HasPrefix(t, "---") && content:
+			return true
+		default:
+			content = true
+		}
+	}
+	return false
 }

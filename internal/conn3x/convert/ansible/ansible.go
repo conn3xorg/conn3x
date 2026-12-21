@@ -85,6 +85,11 @@ type secretGraph struct {
 	// (#2220 rescan 36).
 	inventory bool
 	static    map[string]bool
+	// playStatic are, for each play, the names its vars, vars_files and
+	// vars_prompt define, which rank above the inventory: a name only
+	// counts as static when every play defines it, as which play a read is
+	// in the graph doesn't keep (#2220 rescan 37).
+	playStatic []map[string]bool
 	// factMods is whether the tree runs a module that can set facts
 	// without the ansible_ prefix whose names the converter doesn't know:
 	// any name a secret reaches could be one, which beats any file's value
@@ -148,7 +153,7 @@ func (g *secretGraph) closure() map[string]bool {
 	// magic variable or a registered result, could hold any (#2220
 	// rescan 28).
 	for k := range marked {
-		if runTimeName(k) || g.factMods || g.inventory && k != "*" && !g.static[k] && !jinjaNonName[k] {
+		if runTimeName(k) || g.factMods || g.inventory && k != "*" && !g.everyPlay(k) && !jinjaNonName[k] {
 			return map[string]bool{"*": true}
 		}
 	}
@@ -217,17 +222,21 @@ func init() {
 }
 
 // jinjaNonName are words the scan reads that name no variable: Jinja's
-// literals and operators and the pure filters a hidden value may use.
-var jinjaNonName = func() map[string]bool {
-	m := map[string]bool{}
-	for _, w := range strings.Fields(`true false none True False None omit and or not in is if else defined undefined default d lower upper trim
-		string int float bool password_hash b64encode b64decode to_json to_nice_json to_yaml to_nice_yaml from_json from_yaml quote hash checksum
-		length count first last join list unique sort reverse regex_replace replace capitalize title urlencode mandatory dict2items items2dict
-		flatten min max sha1 md5 ansible builtin item`) {
-		m[w] = true
+// literals and keywords, and omit. A filter's or a test's name never
+// reaches the graph; see jinjaNames.
+var jinjaNonName = map[string]bool{"true": true, "false": true, "none": true, "True": true, "False": true, "None": true,
+	"and": true, "or": true, "not": true, "in": true, "is": true, "if": true, "else": true, "omit": true}
+
+// everyPlay reports whether every play's vars, vars_files or vars_prompt
+// define k.
+func (g *secretGraph) everyPlay(k string) bool {
+	for _, p := range g.playStatic {
+		if !p[k] {
+			return false
+		}
 	}
-	return m
-}()
+	return len(g.playStatic) > 0
+}
 
 // static marks names as defined by a file outside the inventory.
 func (g *secretGraph) markStatic(names ...string) {
@@ -1005,6 +1014,16 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 				c.graph.markStatic(kv[0].Value)
 			}
 		}
+		ps := map[string]bool{}
+		for _, n := range srcs {
+			for _, kv := range pairs(deref(n)) {
+				ps[kv[0].Value] = true
+			}
+		}
+		for _, e := range seq(p["vars_prompt"]) {
+			ps[scalar(mapping(e)["name"])] = true
+		}
+		c.graph.playStatic = append(c.graph.playStatic, ps)
 		w := newTaskWalker(c.graph, c.playTaskFiles, func(name string) bool { r := c.prescanRole(name); return r == nil || r.hides })
 		w.play(p, c.file, c.playNoLog)
 		c.graphVarsDirs()

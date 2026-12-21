@@ -608,11 +608,24 @@ func jinjaNames(s string, bare bool, f func(string)) {
 		if builtName(p) {
 			f("*") // a name built at run time, or a template's: it could be any
 		}
-		for _, w := range jinjaWord.FindAllString(p, -1) {
-			f(w)
+		// A filter's or a test's name names no variable (#2220 rescan 37).
+		skip := map[int]bool{}
+		for _, m := range filterOrTest.FindAllStringSubmatchIndex(p, -1) {
+			for i := m[2]; i < m[3]; i++ {
+				skip[i] = true
+			}
+		}
+		for _, m := range jinjaWord.FindAllStringIndex(p, -1) {
+			if !skip[m[0]] {
+				f(p[m[0]:m[1]])
+			}
 		}
 	}
 }
+
+// filterOrTest finds a filter's name, after |, or a test's, after is or
+// is not, by its full name too.
+var filterOrTest = regexp.MustCompile(`(?:\||\bis\s+(?:not\s+)?)\s*([A-Za-z_][\w.]*)`)
 
 // plainJinja reports whether the scan reads every name s could: s has no
 // brace, or each {{ }} in it is one plainExpr, with no {% or {# and no
