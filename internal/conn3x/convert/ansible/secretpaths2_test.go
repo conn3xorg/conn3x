@@ -1684,3 +1684,124 @@ func TestSecretPathsRescan22(t *testing.T) {
 		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
 	}
 }
+
+// Values per OS family, a fact-built default's text, a retyped play var's
+// reason, and the inventory's ansible_user and ansible_host are withheld
+// where a hidden argument or the no_log gate withholds them (#2220
+// rescan 23).
+func TestSecretPathsRescan23(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	for name, files := range map[string]map[string]string{
+		"s04__gate": {
+			"site.yml":                    "- hosts: all\n  roles: [r]\n",
+			"roles/r/vars/Debian.yml":     "__f_svc: ZZS_fsvc_deb\n__f_probe: ZZS_fprobe_deb\n__f_list: [ZZS_fl_deb1, ZZS_fl_deb2]\n__f_tv: ZZS_ftv_deb\n",
+			"roles/r/vars/RedHat.yml":     "__f_svc: ZZS_fsvc_rh\n__f_probe: ZZS_fprobe_rh\n__f_list: [ZZS_fl_rh1]\n__f_tv: ZZS_ftv_rh\n",
+			"roles/r/tasks/main.yml":      "- name: load\n  include_vars: \"{{ ansible_os_family }}.yml\"\n- name: dfltl\n  set_fact:\n    f_list: \"{{ __f_list }}\"\n  when: f_list is not defined\n- name: t flist\n  package:\n    name: \"{{ item }}\"\n  loop: \"{{ f_list }}\"\n- name: t probe\n  stat:\n    path: \"/etc/{{ __f_probe }}\"\n  register: st\n- name: t afterprobe\n  file:\n    path: /etc/after\n    state: directory\n  when: not st.stat.exists\n- name: t tmpl\n  template:\n    src: a.conf.j2\n    dest: /etc/a.conf\n  notify: restart it\n- name: quiet\n  command: /bin/true\n  no_log: true\n",
+			"roles/r/defaults/main.yml":   "d_plain: plainvalue\nd_cpu: \"ZZS_d_cpu-{{ ansible_processor_vcpus }}\"\n",
+			"roles/r/templates/a.conf.j2": "x={{ __f_tv }}\nw={{ d_cpu }}\n",
+			"roles/r/handlers/main.yml":   "- name: restart it\n  service:\n    name: \"{{ __f_svc }}\"\n    state: restarted\n",
+		},
+		"s04__hid": {
+			"site.yml":                    "- hosts: all\n  roles: [r]\n",
+			"roles/r/vars/Debian.yml":     "__f_svc: ZZS_fsvc_deb\n__f_probe: ZZS_fprobe_deb\n__f_list: [ZZS_fl_deb1, ZZS_fl_deb2]\n__f_tv: ZZS_ftv_deb\n",
+			"roles/r/vars/RedHat.yml":     "__f_svc: ZZS_fsvc_rh\n__f_probe: ZZS_fprobe_rh\n__f_list: [ZZS_fl_rh1]\n__f_tv: ZZS_ftv_rh\n",
+			"roles/r/tasks/main.yml":      "- name: load\n  include_vars: \"{{ ansible_os_family }}.yml\"\n- name: dfltl\n  set_fact:\n    f_list: \"{{ __f_list }}\"\n  when: f_list is not defined\n- name: t flist\n  package:\n    name: \"{{ item }}\"\n  loop: \"{{ f_list }}\"\n- name: t probe\n  stat:\n    path: \"/etc/{{ __f_probe }}\"\n  register: st\n- name: t afterprobe\n  file:\n    path: /etc/after\n    state: directory\n  when: not st.stat.exists\n- name: t tmpl\n  template:\n    src: a.conf.j2\n    dest: /etc/a.conf\n  notify: restart it\n- name: hid1\n  user:\n    name: u1\n    password: \"{{ __f_svc }}\"\n- name: hid2\n  user:\n    name: u2\n    password: \"{{ __f_probe }}\"\n- name: hid3\n  user:\n    name: u3\n    password: \"{{ __f_list[0] }}\"\n- name: hid4\n  user:\n    name: u4\n    password: \"{{ __f_tv }}\"\n- name: hid5\n  user:\n    name: u5\n    password: \"{{ d_cpu }}\"\n",
+			"roles/r/defaults/main.yml":   "d_plain: plainvalue\nd_cpu: \"ZZS_d_cpu-{{ ansible_processor_vcpus }}\"\n",
+			"roles/r/templates/a.conf.j2": "x={{ __f_tv }}\nw={{ d_cpu }}\n",
+			"roles/r/handlers/main.yml":   "- name: restart it\n  service:\n    name: \"{{ __f_svc }}\"\n    state: restarted\n",
+		},
+		"s05__gate": {
+			"site.yml":                            "- hosts: all\n  roles: [r]\n",
+			"roles/r/vars/Debian.yml":             "__f_tv: ZZS_ftv_deb\n",
+			"roles/r/vars/RedHat.yml":             "__f_tv: ZZS_ftv_rh\n",
+			"roles/r/vars/main.yml":               "v_fixed: ZZS_v_fixed\n",
+			"roles/r/tasks/main.yml":              "- name: load\n  include_vars: \"{{ ansible_os_family }}.yml\"\n- name: sf\n  set_fact:\n    sf_plain: ZZS_sf_plain\n- name: t tmpl a\n  template:\n    src: a.conf.j2\n    dest: /etc/a.conf\n- name: t tmpl b\n  template:\n    src: b.conf.j2\n    dest: /etc/b.conf\n- name: t tmpl c\n  template:\n    src: c.conf.j2\n    dest: /etc/c.conf\n- name: t tmpl d\n  template:\n    src: \"{{ d_src }}\"\n    dest: /etc/d.conf\n- name: quiet\n  command: /bin/true\n  no_log: true\n",
+			"roles/r/defaults/main.yml":           "d_plain: plainvalue\nd_cpu: \"ZZS_d_cpu-{{ ansible_processor_vcpus }}\"\nd_list: [ZZS_d_list1, ZZS_d_list2]\nd_maps:\n  - {name: ZZS_d_map1, port: \"80\"}\nd_src: ZZS_d_src.conf.j2\n",
+			"roles/r/templates/a.conf.j2":         "x={{ __f_tv }}\nend\n",
+			"roles/r/templates/b.conf.j2":         "w={{ d_cpu }}\nend\n",
+			"roles/r/templates/c.conf.j2":         "v={{ v_fixed }}\ns={{ sf_plain }}\n{% for i in d_list %}\nl={{ i }}\n{% endfor %}\n{% for m in d_maps %}\nm={{ m.name }}:{{ m.port }}\n{% endfor %}\nend\n",
+			"roles/r/templates/ZZS_d_src.conf.j2": "p={{ d_plain }}\nend\n",
+		},
+		"s05__hid": {
+			"site.yml":                            "- hosts: all\n  roles: [r]\n",
+			"roles/r/vars/Debian.yml":             "__f_tv: ZZS_ftv_deb\n",
+			"roles/r/vars/RedHat.yml":             "__f_tv: ZZS_ftv_rh\n",
+			"roles/r/vars/main.yml":               "v_fixed: ZZS_v_fixed\n",
+			"roles/r/tasks/main.yml":              "- name: load\n  include_vars: \"{{ ansible_os_family }}.yml\"\n- name: sf\n  set_fact:\n    sf_plain: ZZS_sf_plain\n- name: t tmpl a\n  template:\n    src: a.conf.j2\n    dest: /etc/a.conf\n- name: t tmpl b\n  template:\n    src: b.conf.j2\n    dest: /etc/b.conf\n- name: t tmpl c\n  template:\n    src: c.conf.j2\n    dest: /etc/c.conf\n- name: t tmpl d\n  template:\n    src: \"{{ d_src }}\"\n    dest: /etc/d.conf\n- name: hid1\n  user:\n    name: u1\n    password: \"{{ __f_tv }}\"\n- name: hid2\n  user:\n    name: u2\n    password: \"{{ d_cpu }}\"\n- name: hid3\n  user:\n    name: u3\n    password: \"{{ v_fixed }}\"\n- name: hid4\n  user:\n    name: u4\n    password: \"{{ sf_plain }}\"\n- name: hid5\n  user:\n    name: u5\n    password: \"{{ d_list[0] }}\"\n- name: hid6\n  user:\n    name: u6\n    password: \"{{ d_maps[0].name }}\"\n- name: hid7\n  user:\n    name: u7\n    password: \"{{ d_src }}\"\n",
+			"roles/r/defaults/main.yml":           "d_plain: plainvalue\nd_cpu: \"ZZS_d_cpu-{{ ansible_processor_vcpus }}\"\nd_list: [ZZS_d_list1, ZZS_d_list2]\nd_maps:\n  - {name: ZZS_d_map1, port: \"80\"}\nd_src: ZZS_d_src.conf.j2\n",
+			"roles/r/templates/a.conf.j2":         "x={{ __f_tv }}\nend\n",
+			"roles/r/templates/b.conf.j2":         "w={{ d_cpu }}\nend\n",
+			"roles/r/templates/c.conf.j2":         "v={{ v_fixed }}\ns={{ sf_plain }}\n{% for i in d_list %}\nl={{ i }}\n{% endfor %}\n{% for m in d_maps %}\nm={{ m.name }}:{{ m.port }}\n{% endfor %}\nend\n",
+			"roles/r/templates/ZZS_d_src.conf.j2": "p={{ d_plain }}\nend\n",
+		},
+		"s07__gate": {
+			"site.yml":                  "- hosts: all\n  roles: [r]\n",
+			"roles/r/vars/Debian.yml":   "__f_svc: ZZS_fsvc_deb\n",
+			"roles/r/vars/RedHat.yml":   "__f_svc: ZZS_fsvc_rh\n",
+			"roles/r/tasks/main.yml":    "- name: load\n  include_vars: \"{{ ansible_os_family }}.yml\"\n- name: dflt\n  set_fact:\n    f_svc: \"{{ __f_svc }}\"\n  when: f_svc is not defined\n- name: t dir\n  file:\n    path: /etc/zz\n    state: directory\n  notify: restart it\n- name: quiet\n  command: /bin/true\n  no_log: true\n",
+			"roles/r/defaults/main.yml": "d_plain: plainvalue\n",
+			"roles/r/handlers/main.yml": "- name: restart it\n  service:\n    name: \"{{ f_svc }}\"\n    state: restarted\n",
+		},
+		"s07__hid": {
+			"site.yml":                  "- hosts: all\n  roles: [r]\n",
+			"roles/r/vars/Debian.yml":   "__f_svc: ZZS_fsvc_deb\n",
+			"roles/r/vars/RedHat.yml":   "__f_svc: ZZS_fsvc_rh\n",
+			"roles/r/tasks/main.yml":    "- name: load\n  include_vars: \"{{ ansible_os_family }}.yml\"\n- name: dflt\n  set_fact:\n    f_svc: \"{{ __f_svc }}\"\n  when: f_svc is not defined\n- name: t dir\n  file:\n    path: /etc/zz\n    state: directory\n  notify: restart it\n- name: hid1\n  user:\n    name: u1\n    password: \"{{ __f_svc }}\"\n",
+			"roles/r/defaults/main.yml": "d_plain: plainvalue\n",
+			"roles/r/handlers/main.yml": "- name: restart it\n  service:\n    name: \"{{ f_svc }}\"\n    state: restarted\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, files)
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+			if res, err = ConvertRole(filepath.Join(dir, "roles", "r")); err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+	for name, files := range map[string]map[string]string{
+		"p01_user_hidden": {
+			"hosts.ini": "[web]\nw1 ansible_host=10.0.0.1 ansible_user=ZZS_user\nw2 ansible_host=10.0.0.2 ansible_user=ZZS_user\n",
+			"site.yml":  "- hosts: web\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_user }}\"\n",
+		},
+		"p02_user_differs_gate": {
+			"hosts.ini": "[web]\nw1 ansible_host=10.0.0.1 ansible_user=ZZS_user1\nw2 ansible_host=10.0.0.2 ansible_user=ZZS_user2\n",
+			"site.yml":  "- hosts: web\n  tasks:\n    - name: hid\n      command: /bin/true\n      no_log: true\n",
+		},
+		"p03_host_hidden": {
+			"hosts.ini": "[web]\nw1 ansible_host=ZZS_host1.example\n",
+			"site.yml":  "- hosts: web\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_host }}\"\n",
+		},
+		"p05_retyped_gate": {
+			"site.yml": "- hosts: all\n  vars:\n    pin: 01234567\n    ver: 1:30:59\n  tasks:\n    - name: quiet\n      command: /bin/true\n      no_log: true\n    - name: use\n      lineinfile:\n        path: /etc/app.conf\n        line: \"{{ pin }}\"\n    - name: use2\n      copy:\n        dest: /etc/app2.conf\n        content: \"{{ ver }}\"\n    - name: use3\n      sysctl:\n        name: a.b\n        value: \"{{ pin }}\"\n",
+		},
+		"p06_retyped_hidden": {
+			"site.yml": "- hosts: all\n  vars:\n    pin: 01234567\n  tasks:\n    - name: hid\n      user:\n        name: u\n        password: \"{{ pin }}\"\n    - name: use\n      lineinfile:\n        path: /etc/app.conf\n        line: \"{{ pin }}\"\n    - name: use3\n      sysctl:\n        name: a.b\n        value: \"{{ pin }}\"\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, files)
+			opts := Options{Roles: true}
+			if _, ok := files["hosts.ini"]; ok {
+				inv, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.Inventory = inv
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+			leaks(t, res, "01234567") // the retyped values
+			leaks(t, res, "1:30:59")
+		})
+	}
+}

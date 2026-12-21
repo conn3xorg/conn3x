@@ -455,7 +455,11 @@ func (c *converter) login(circuit, ssh *hclwrite.Body, play string, node *yaml.N
 			if len(vals) == 1 {
 				vals = append(vals, "the default")
 			}
-			c.playIssue(circuit, play, node, fmt.Sprintf("has hosts with different %s (%s); a circuit logs in to all its hosts the same way, so split them into one circuit each", key, strings.Join(vals, ", ")))
+			shown := " (" + strings.Join(vals, ", ") + ")"
+			if c.withholdsAny() {
+				shown = " values" // they could be what's withheld
+			}
+			c.playIssue(circuit, play, node, fmt.Sprintf("has hosts with different %s%s; a circuit logs in to all its hosts the same way, so split them into one circuit each", key, shown))
 		}
 	}
 	// A login password is a secret: it is never copied, only pointed at.
@@ -465,13 +469,18 @@ func (c *converter) login(circuit, ssh *hclwrite.Body, play string, node *yaml.N
 			break
 		}
 	}
-	if user, ok := g.Common("ansible_user"); ok {
+	// One a hidden argument or a no_log task reads is a secret: a variable
+	// with no default (#2220 rescan 23). Under the no_log gate alone
+	// they're kept, as the circuit needs them to connect.
+	if user, ok := g.Common("ansible_user"); ok && !c.union["ansible_user"] {
 		ssh.SetAttributeValue("user", cty.StringVal(user))
 	} else {
 		c.needUser = true
 		ssh.SetAttributeRaw("user", rawTokens("var.ssh_user"))
 	}
-	if port, ok := g.Common("ansible_port"); ok && digits.MatchString(port) {
+	if c.union["ansible_port"] {
+		c.playIssue(circuit, play, node, "reads ansible_port where the converter withholds it, so the ssh block leaves the port to you; set port in it")
+	} else if port, ok := g.Common("ansible_port"); ok && digits.MatchString(port) {
 		ssh.SetAttributeRaw("port", rawTokens(port))
 	}
 }
@@ -531,14 +540,17 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			c.groups[hosts] = group
 		}
 	}
-	if group != nil && len(group.hosts) > 0 {
+	if group != nil && len(group.hosts) > 0 && !c.union["ansible_host"] {
 		addrs := map[string]cty.Value{}
 		for h, a := range group.Addresses() {
 			addrs[h] = cty.StringVal(a)
 		}
 		cb.SetAttributeValue("hosts", cty.ObjectVal(addrs))
 	} else {
-		if c.inv != nil {
+		switch {
+		case group != nil && len(group.hosts) > 0:
+			c.playIssue(cb, name, node, fmt.Sprintf("reads ansible_host where the converter withholds it, so the hosts' addresses aren't written; set var.%s", hostsVar(hosts)))
+		case c.inv != nil:
 			c.playIssue(cb, name, node, fmt.Sprintf("targets %q, which the inventory doesn't define as a group; set var.%s", hosts, hostsVar(hosts)))
 		}
 		c.hostVars[hosts] = true
@@ -809,8 +821,8 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 					vars[k] = secretMark // a vault value has a reason of its own
 				}
 				delete(c.retypedVars, k)
-				if why := yaml11Retyped(k, v); why != "" {
-					c.retypedVars[k] = why
+				if why := yaml11Retyped(k, v); why != "" && !withheld(k) {
+					c.retypedVars[k] = why // its reason quotes the value
 				}
 			}
 		}

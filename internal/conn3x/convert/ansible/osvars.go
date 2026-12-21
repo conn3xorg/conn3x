@@ -230,6 +230,10 @@ func (c *converter) familyValues(task *yaml.Node, f osFamily, names []string, va
 		if len(includes) > 0 {
 			return nil, nil, fmt.Sprintf("refers to %q, which an include_vars the converter doesn't follow (%s) can set to a different value, so its value isn't known until the play runs", n, joinAnd(slices.Compact(slices.Sorted(slices.Values(includes)))))
 		}
+		// The value would be written into the step (#2220 rescan 23).
+		if c.role.secretDefault(n) || c.role.secretDefault(src) || c.role.secretVia[src] || secretDefaultText(n, v) {
+			return nil, nil, fmt.Sprintf("refers to %q, a secret the role sets for each OS family, which the converter doesn't write into the circuit; set it yourself", n)
+		}
 		fv[n] = v
 	}
 	if len(defaults) == 0 {

@@ -294,6 +294,9 @@ func (t *tmplParse) print(expr string, start int) (tmplNode, string) {
 		// without the line break after it; its line breaks are known.
 		nl := len(v) - len(strings.TrimRight(v, "\n"))
 		pass, shapes = string(hclwrite.TokensForValue(cty.StringVal(v)).Bytes()), []tmplShape{{chunks: 1, kind: 'u', nl: nl, open: nl == len(v)}}
+	case d == nil && in.role.factDefaults[name].expr != "" && filter == "" && in.role.secretDefault(name):
+		// Its expression holds the default's text (#2220 rescan 23).
+		return tmplNode{}, fmt.Sprintf("prints %q (%s), a value built from host facts and a default the converter withholds", name, j2.At(t.path, t.src, start))
 	case d == nil && in.role.factDefaults[name].expr != "" && filter == "":
 		// Built from the step's host's facts unless the caller sets it.
 		if in.role.probes["ansible_processor_vcpus"] != nil {

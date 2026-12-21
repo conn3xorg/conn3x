@@ -21,7 +21,6 @@ import (
 
 const muninPackages = `- include_vars: "{{ item }}"
   with_first_found:
-    - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
     - "{{ ansible_facts.os_family }}.yml"
 - name: gather required munin packages
   set_fact:

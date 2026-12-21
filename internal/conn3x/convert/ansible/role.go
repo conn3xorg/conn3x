@@ -1065,7 +1065,9 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			y := r.defaultOf[x]
 			fmt.Fprintf(&b, "| `%s` |", x)
 			for _, f := range axis {
-				if v, ok := r.familyVars[f.id()][y]; ok {
+				if v, ok := r.familyVars[f.id()][y]; ok && (r.secretDefault(x) || r.secretDefault(y) || r.secretVia[y] || secretDefaultText(x, v)) {
+					b.WriteString(" kept secret here |")
+				} else if ok {
 					fmt.Fprintf(&b, " `%s` |", v)
 				} else {
 					b.WriteString(" not set: the caller sets it |")

@@ -183,6 +183,10 @@ func (c *converter) mentionedOutsideTasks(y string) bool {
 // axis entries that set it. why is set when an entry's list can't be used.
 func (c *converter) listForEach(x string) (expr string, present []osFamily, why string) {
 	d := c.role.listDefaults[x]
+	// Its items would be written into the step (#2220 rescan 23).
+	if c.role.secretDefault(x) || c.role.secretDefault(d.src) || c.role.secretVia[d.src] {
+		return "", nil, fmt.Sprintf("loops over %q, a list the role sets for each OS family that the converter withholds, so it doesn't write its items into the circuit; set it yourself", x)
+	}
 	var parts []string
 	for _, f := range c.axisFor(osFamilies) {
 		items, ok := c.role.familyLists[f.id()][d.src]
