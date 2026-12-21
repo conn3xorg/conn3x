@@ -387,6 +387,18 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 	if envSignal(t["environment"]) {
 		g("*")
 	}
+	// An include's apply: is a block Ansible wraps what it includes in, so
+	// its keywords count as a block's do; one that isn't a plain mapping
+	// can't be read (#2220 rescan 42).
+	if ap := deref(args["apply"]); ap != nil {
+		m := mapping(ap)
+		if ap.Kind != yaml.MappingNode || envSignal(m["environment"]) || m["collections"] != nil || m["module_defaults"] != nil {
+			g("*")
+		}
+		for _, k := range []string{"vars", "environment"} {
+			secretArgReads(k, m[k], seen, g)
+		}
+	}
 	for k, v := range t {
 		if k == "vars" || k == "environment" {
 			secretArgReads(k, v, seen, g)
@@ -904,6 +916,18 @@ func moduleSignal(t map[string]*yaml.Node, args map[string]*yaml.Node) bool {
 			return true
 		}
 	}
+	// The same on the argument map the forms merge into, so a key=value
+	// line's _raw_params= counts too, and an args= in one, which Ansible
+	// merges in (#2220 rescan 42).
+	if args["_variable_params"] != nil {
+		return true
+	}
+	if p := deref(args["_raw_params"]); p != nil && (!free || p.Kind != yaml.ScalarNode || jinjaIn(p.Value)) {
+		return true
+	}
+	if a := deref(args["args"]); a != nil && a.Kind == yaml.ScalarNode {
+		return true
+	}
 	hidden, known := moduleNoLogArgs(key)
 	if !known {
 		// Known by the name as written: a collection's module the table
@@ -1042,7 +1066,8 @@ func envSignal(env *yaml.Node) bool {
 		return true
 	}
 	for _, kv := range pairs(env) {
-		if noLogEnvs()[kv[0].Value] || jinjaIn(kv[0].Value) {
+		// Windows reads its environment's names in any case.
+		if noLogEnvs()[strings.ToUpper(kv[0].Value)] || jinjaIn(kv[0].Value) {
 			return true
 		}
 	}

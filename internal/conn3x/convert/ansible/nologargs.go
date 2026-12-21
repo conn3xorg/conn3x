@@ -44,6 +44,9 @@ var noLogArgs = sync.OnceValue(func() map[string]map[string]bool {
 			// Kept under keys no module's name can be (noLogEnvs, routedAway).
 			set := map[string]bool{}
 			for _, n := range strings.Split(line[1:], ",") {
+				if line[0] == '%' {
+					n = strings.ToUpper(n) // matched in any case (envSignal)
+				}
 				set[n] = n != ""
 			}
 			t[line[:1]] = set
@@ -97,7 +100,7 @@ func moduleNoLogArgs(name string) (map[string]bool, bool) {
 		name = "ansible.builtin." + name
 	}
 	args, ok := noLogArgs()[name]
-	if !ok && short {
+	if !ok && short && !routedAway(strings.TrimPrefix(name, "ansible.builtin.")) {
 		// One Ansible can't find, which the converter still translates as
 		// a collection's, as win_powershell is: every module of that name.
 		bare := strings.TrimPrefix(name, "ansible.builtin.")

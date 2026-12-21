@@ -933,3 +933,132 @@ func TestSecretPathsRescan41(t *testing.T) {
 		t.Error("the table lacks its environment variables or routed names")
 	}
 }
+
+// Rescan 42's routes: _raw_params=, _variable_params= or args= in a
+// key=value line; an include's apply: with a block's keywords; and a
+// name ansible-core routes to a collection that isn't installed. Each
+// holds a secret, ZZS, which must not reach the output, in a play and,
+// for cr, under -role.
+func TestSecretPathsRescan42(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	t.Setenv("ANSIBLE_FACTS_MODULES", "")
+	t.Setenv("ANSIBLE_INVENTORY", "")
+	for name, files := range map[string]map[string]string{
+		"b11": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    uargs: {content: \"{{ sv }}\"}\n  tasks:\n    - copy: dest=/tmp/x _raw_params={{ uargs }}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"b12": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    uargs: {content: \"{{ sv }}\"}\n  tasks:\n    - copy: dest=/tmp/x _variable_params={{ uargs }}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"b13": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    uargs: {content: \"{{ sv }}\"}\n  tasks:\n    - action: copy dest=/tmp/x _raw_params={{ uargs }}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"f11": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    uargs: {content: \"{{ sv }}\"}\n  tasks:\n    - copy: 'dest=/tmp/x _raw_params=\"{{ uargs }}\"'\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"f12": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    uargs: {content: \"{{ sv }}\"}\n  tasks:\n    - ansible.builtin.copy: dest=/tmp/x  _variable_params={{ uargs }}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"f13": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    uargs: {content: \"{{ sv }}\"}\n  tasks:\n    - local_action: ansible.builtin.copy dest=/tmp/x _variable_params={{ uargs }}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"f14": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    uargs: {content: \"{{ sv }}\"}\n  tasks:\n    - uri: url=http://x _raw_params={{ uargs }}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c6": {
+			"g.yml":    "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - include_tasks: {file: g.yml, apply: {environment: {GCP_SERVICE_ACCOUNT_CONTENTS: \"{{ sv }}\"}}}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c6b": {
+			"g.yml":    "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - include_tasks: g.yml\n      args: {apply: {environment: {GCP_SERVICE_ACCOUNT_CONTENTS: \"{{ sv }}\"}}}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c6c": {
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - include_role: {name: r, apply: {environment: {GCP_SERVICE_ACCOUNT_CONTENTS: \"{{ sv }}\"}}}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c6d": {
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - include_role:\n        name: r\n        apply:\n          environment:\n            GCP_SERVICE_ACCOUNT_CONTENTS: \"{{ sv }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"ap2": {
+			"inc.yml":  "- copy: {dest: /tmp/x}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - include_tasks: {file: inc.yml, apply: {collections: [community.routeros]}}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"ap5": {
+			"inc.yml":  "- copy: {dest: /tmp/x}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - include_tasks: {file: inc.yml, apply: {environment: \"{{ sv }}\"}}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"ap6": {
+			"inc.yml":  "- copy: {dest: /tmp/x}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - include_tasks:\n        file: inc.yml\n        apply:\n          environment:\n            - GCP_SERVICE_ACCOUNT_CONTENTS: \"{{ sv }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"ap7": {
+			"roles/r/tasks/main.yml": "- debug: {msg: hi}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - ansible.builtin.include_role:\n        name: r\n        apply:\n          environment:\n            GCP_SERVICE_ACCOUNT_CONTENTS: \"{{ sv }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"e2": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - action: copy dest=/tmp/x args=\"content=ZZS_lit\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"a1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - action: copy dest=/tmp/x args=\"content={{ sv }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"a2": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - local_action: copy dest=/tmp/x args=\"content={{ sv }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"a3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    uargs: {content: \"{{ sv }}\"}\n  tasks:\n    - action: copy dest=/tmp/x args={{ uargs }}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"e11": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    other: ZZS_other\n  tasks:\n    - local_action: copy dest=/tmp/x args=\"content={{ sv }}\"\n    - debug: {msg: \"{{ other }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"q1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - kubevirt_vm: {name: x, namespace: d}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"q3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - helm: {name: x, chart_ref: c, release_namespace: d}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"q5": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - ansible.legacy.helm: {name: x, chart_ref: c, release_namespace: d}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c9": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: gcp\n      google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n      environment:\n        gcp_service_account_contents: \"{{ sv }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertWith(filepath.Join(writeRole(t, files), "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+	for name, files := range map[string]map[string]string{
+		"cr/r1": {
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nuargs: {content: \"{{ sv }}\"}\nplainv: plainvalue\n",
+			"roles/r/tasks/main.yml":    "- copy: dest=/tmp/x _raw_params={{ uargs }}\n- name: ctl2\n  file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"cr/r2": {
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nuargs: {content: \"{{ sv }}\"}\nplainv: plainvalue\n",
+			"roles/r/tasks/main.yml":    "- copy: dest=/tmp/x _variable_params={{ uargs }}\n- name: ctl2\n  file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"cr/r3": {
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nuargs: {content: \"{{ sv }}\"}\nplainv: plainvalue\n",
+			"roles/r/tasks/g.yml":       "- google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"roles/r/tasks/main.yml":    "- include_tasks: {file: g.yml, apply: {environment: {GCP_SERVICE_ACCOUNT_CONTENTS: \"{{ sv }}\"}}}\n- name: ctl2\n  file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"cr/r4": {
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nuargs: {content: \"{{ sv }}\"}\nplainv: plainvalue\n",
+			"roles/r/tasks/main.yml":    "- action: copy dest=/tmp/x args=\"content=ZZS_lit\"\n- name: ctl2\n  file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertRole(filepath.Join(writeRole(t, files), "roles", "r"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}
