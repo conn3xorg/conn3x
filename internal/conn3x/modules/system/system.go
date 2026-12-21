@@ -211,8 +211,9 @@ func langFrom(conf string) string {
 }
 
 // ApplyLocale sets the system's LANG. A locale that isn't installed is
-// generated where locale-gen exists (Debian, Ubuntu); on the Red Hat family
-// it needs its glibc-langpack package first.
+// generated where locale-gen exists (Debian, Ubuntu): it's enabled in
+// /etc/locale.gen and built alone with localedef, so other compiled locales
+// stay. On the Red Hat family it needs its glibc-langpack package first.
 func ApplyLocale(ctx context.Context, r modules.Runner, name string) error {
 	if err := ValidateLocale(name); err != nil {
 		return err
@@ -224,7 +225,19 @@ if ! have; then
   if command -v locale-gen >/dev/null 2>&1; then
     if [ -f /etc/locale.gen ]; then
       grep -q "^[# ]*$want " /etc/locale.gen && sed -i "s/^[# ]*\($want \)/\1/" /etc/locale.gen || echo "$want UTF-8" >> /etc/locale.gen
-      locale-gen >/dev/null
+      # Build just this locale, the way locale-gen builds each line. A bare
+      # locale-gen deletes every compiled locale locale.gen doesn't list,
+      # such as ones made with localedef or from locales-all (#2272).
+      charset=$(sed -n "s/^$want[[:space:]][[:space:]]*\([^[:space:]]*\).*/\1/p" /etc/locale.gen | head -n 1)
+      base=${want%%%%.*}; base=${base%%%%@*}
+      at=${want#*@}; if [ "$at" = "$want" ]; then at=; else at="@$at"; fi
+      if [ -e "/usr/local/share/i18n/locales/$want" ]; then input="/usr/local/share/i18n/locales/$want"
+      elif [ -e "/usr/share/i18n/locales/$want" ]; then input=$want
+      elif [ -e "/usr/local/share/i18n/locales/$base$at" ]; then input="/usr/local/share/i18n/locales/$base$at"
+      else input=$base$at; fi
+      alias=; if [ -r /usr/share/locale/locale.alias ]; then alias=/usr/share/locale/locale.alias; fi
+      # -c and || : as locale-gen does: localedef exits non-zero on warnings; have() below decides.
+      localedef -i "$input" -c -f "$charset" ${alias:+-A "$alias"} "$want" >/dev/null || :
     else
       locale-gen "$want" >/dev/null
     fi

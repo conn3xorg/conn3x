@@ -32,7 +32,7 @@ step "locale" {
 
 **Reading.** On every plan, Conn3x reads `LANG` from `/etc/default/locale` where `update-locale` exists, as on Debian and Ubuntu, and from `/etc/locale.conf` elsewhere. Encodings compare the way `locale -a` spells them, so `en_US.UTF-8` matches `en_US.utf8`.
 
-**Installing the locale.** If `locale -a` doesn't list the locale and `locale-gen` exists, Conn3x enables it in `/etc/locale.gen` and runs `locale-gen`. On the Red Hat family there's no `locale-gen`, so the locale has to come from a `glibc-langpack-<language>` package; without it the step fails and names the package to install.
+**Installing the locale.** If `locale -a` doesn't list the locale and `locale-gen` exists, Conn3x enables it in `/etc/locale.gen`, so a later `locale-gen` keeps it, and builds just that locale with `localedef`, the way `locale-gen` builds each line. It doesn't run a full `locale-gen`, which would delete compiled locales that `/etc/locale.gen` doesn't list, such as ones made with `localedef` or from `locales-all`. On the Red Hat family there's no `locale-gen`, so the locale has to come from a `glibc-langpack-<language>` package; without it the step fails and names the package to install.
 
 **Applying.** Conn3x runs `update-locale` where it exists, then `localectl set-locale`, and writes `/etc/locale.conf` itself if neither works. All three keep the setting across reboots.
 

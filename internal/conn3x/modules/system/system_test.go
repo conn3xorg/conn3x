@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -161,4 +162,29 @@ func readFileString(t *testing.T, p string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// TestApplyLocaleBuildsOnlyThatLocale guards #2272: a bare locale-gen
+// deletes every compiled locale /etc/locale.gen doesn't list.
+func TestApplyLocaleBuildsOnlyThatLocale(t *testing.T) {
+	h := &sysctlHost{}
+	if err := ApplyLocale(context.Background(), h, "sr_RS.UTF-8@latin"); err != nil {
+		t.Fatal(err)
+	}
+	script := h.ran[0]
+	if !strings.Contains(script, "\nwant='sr_RS.UTF-8@latin'\n") {
+		t.Fatalf("locale not quoted into the script:\n%s", script)
+	}
+	if !strings.Contains(script, `localedef -i "$input" -c -f "$charset" ${alias:+-A "$alias"} "$want"`) {
+		t.Fatalf("no localedef for just the one locale:\n%s", script)
+	}
+	if regexp.MustCompile(`(?m)^\s*locale-gen\s*(>|$)`).MatchString(script) {
+		t.Fatalf("script still runs a bare locale-gen:\n%s", script)
+	}
+	if strings.Contains(script, "%!") {
+		t.Fatalf("format error in script:\n%s", script)
+	}
+	if ApplyLocale(context.Background(), h, "de_DE.UTF-8'; rm -rf /'") == nil || len(h.ran) != 1 {
+		t.Fatal("an unsafe locale name reached the host")
+	}
 }
