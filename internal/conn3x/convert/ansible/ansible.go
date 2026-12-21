@@ -101,6 +101,11 @@ func (g *secretGraph) closure() map[string]bool {
 	if _, ok := g.edges["ansible_facts_modules"]; ok {
 		g.factMods = true
 	}
+	// ansible_facts set as a variable gives any fact, pkg_mgr and
+	// service_mgr among them, by a name no module sets (#2220 rescan 32).
+	if _, ok := g.edges["ansible_facts"]; ok {
+		g.factMods = true
+	}
 	if _, ok := g.edges[pkgSvcMark]; ok {
 		for _, k := range []string{"ansible_package_use", "ansible_service_mgr", "ansible_pkg_mgr", "pkg_mgr", "service_mgr"} {
 			if _, set := g.edges[k]; set {
@@ -170,7 +175,8 @@ func factModule(k string) bool {
 var (
 	// builtinModules are ansible-core 2.21.3's ansible.builtin modules.
 	builtinModules = map[string]bool{}
-	factBuiltins   = map[string]bool{"package_facts": true, "service_facts": true, "mount_facts": true, "getent": true, "setup": true, "gather_facts": true}
+	factBuiltins   = map[string]bool{"package_facts": true, "service_facts": true, "mount_facts": true, "getent": true, "setup": true, "gather_facts": true,
+		"async_status": true} // async_status returns the job's facts, whatever their names
 	// factOutputs are the names a builtin fact module sets without the
 	// ansible_ prefix: getent's getent_<db> and setup's are run-time names
 	// already.
@@ -214,7 +220,7 @@ func runTimeName(k string) bool {
 		return true // a host key fact, not the inventory's ssh settings
 	case inventoryConn.MatchString(k), k == "ansible_loop":
 		return false
-	case strings.HasPrefix(k, "ansible_"), strings.HasPrefix(k, "getent_"):
+	case strings.HasPrefix(k, "ansible_"), strings.HasPrefix(k, "getent_"), strings.HasPrefix(k, "facter_"), strings.HasPrefix(k, "ohai_"):
 		return true
 	}
 	return runMagicVars[k]
@@ -353,7 +359,10 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	}
 	c := conv()
 	c.union, c.prescans, c.tieCache, c.groups = first.graph.closure(), first.prescans, first.tieCache, first.groups
-	if first.spent.full || first.spent.git || noLogAnywhere(root, filepath.Dir(path)) {
+	// An inventory ansible.cfg or the environment names, unread without -i,
+	// could set anything.
+	noInv := opts.Inventory == nil && cfgNamesInventory(filepath.Dir(path))
+	if first.spent.full || first.spent.git || noInv || noLogAnywhere(root, filepath.Dir(path)) {
 		c.union["*"] = true // what it didn't read could hold any, as could no_log anywhere
 	}
 	res := c.run(doc.Content[0])

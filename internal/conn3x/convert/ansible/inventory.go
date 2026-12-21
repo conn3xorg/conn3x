@@ -374,9 +374,10 @@ func (inv *Inventory) readVarsDir(root *os.Root, top, name string) (map[string]m
 		if len(doc.Content) == 0 {
 			return nil
 		}
-		for k, v := range mapping(doc.Content[0]) {
-			if v = deref(v); v.Kind == yaml.ScalarNode && v.Value != vaultMark {
-				out[name][k] = v.Value
+		// pairs merges in a YAML merge key's mappings (#2220 rescan 32).
+		for _, kv := range pairs(doc.Content[0]) {
+			if v := deref(kv[1]); v.Kind == yaml.ScalarNode && v.Value != vaultMark {
+				out[name][kv[0].Value] = v.Value
 			}
 		}
 		return nil
@@ -805,8 +806,8 @@ func (inv *Inventory) yamlGroup(name string, node *yaml.Node) error {
 	}
 	for host, hv := range hosts {
 		vars := map[string]string{}
-		for k, v := range mapping(hv) {
-			vars[k] = scalar(deref(v))
+		for _, kv := range pairs(hv) {
+			vars[kv[0].Value] = scalar(deref(kv[1]))
 		}
 		if err := inv.addHost(name, host, vars); err != nil {
 			return err
@@ -837,7 +838,11 @@ func yamlGroupEntries(group, key string, n *yaml.Node) (map[string]*yaml.Node, e
 	}
 	switch {
 	case n.Kind == yaml.MappingNode:
-		return mapping(n), nil
+		out := map[string]*yaml.Node{}
+		for _, kv := range pairs(n) {
+			out[kv[0].Value] = kv[1]
+		}
+		return out, nil
 	case n.Kind == yaml.ScalarNode && (n.Tag == "!!null" || n.Value == ""):
 		return nil, nil
 	case n.Kind == yaml.ScalarNode:

@@ -1842,12 +1842,40 @@ func (in *input) copy(p string) {
 
 // pairs lists a mapping's keys and values in the order they're written.
 func pairs(n *yaml.Node) [][2]*yaml.Node {
-	if n == nil || n.Kind != yaml.MappingNode {
+	return mergedPairs(n, map[*yaml.Node]bool{})
+}
+
+// mergedPairs are n's key and value pairs with a YAML merge key's mappings
+// merged in, as Ansible's loader merges them: n's own keys win, then the
+// mappings in the order a merge key lists them (#2220 rescan 32).
+func mergedPairs(n *yaml.Node, seen map[*yaml.Node]bool) [][2]*yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode || seen[n] {
 		return nil
 	}
-	var out [][2]*yaml.Node
+	seen[n] = true
+	defer delete(seen, n)
+	var out, merged [][2]*yaml.Node
+	have := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		out = append(out, [2]*yaml.Node{n.Content[i], n.Content[i+1]})
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Value == "<<" && k.Tag != "!!str" && k.Style == 0 {
+			from := []*yaml.Node{deref(v)}
+			if d := deref(v); d != nil && d.Kind == yaml.SequenceNode {
+				from = d.Content
+			}
+			for _, m := range from {
+				merged = append(merged, mergedPairs(deref(m), seen)...)
+			}
+			continue
+		}
+		have[k.Value] = true
+		out = append(out, [2]*yaml.Node{k, v})
+	}
+	for _, kv := range merged {
+		if !have[kv[0].Value] {
+			have[kv[0].Value] = true
+			out = append(out, kv)
+		}
 	}
 	return out
 }

@@ -2678,3 +2678,170 @@ func TestSecretPathsRescan31(t *testing.T) {
 		})
 	}
 }
+
+// A YAML merge key in any vars mapping merges its names in; an
+// ansible.cfg's inventory, unread without -i, or fact cache, ansible_facts
+// set as a variable, a vars_prompt with a literal default, async_status
+// and facter_ or ohai_ facts all withhold what they could hide (#2220
+// rescan 32).
+func TestSecretPathsRescan32(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	t.Setenv("ANSIBLE_FACTS_MODULES", "")
+	t.Setenv("ANSIBLE_INVENTORY", "")
+	for name, files := range map[string]map[string]string{
+		"m10_anchor_merge": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    p_map: &a {x: \"{{ p_sec }}\"}\n    <<: *a\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m11_merge_list": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    <<: [{x: \"{{ p_sec }}\"}]\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m12_role_only": {
+			"inv/hosts.ini":                  "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/roles/r/defaults/main.yml": "r_sec: ZZSpv\nr_ctl: ctlv4lue\n<<: {x: \"{{ r_sec }}\"}\n",
+			"play/roles/r/tasks/main.yml":    "- name: hid\n  user:\n    name: deploy\n    password: \"{{ x }}\"\n",
+			"play/site.yml":                  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  roles:\n    - role: r\n  tasks:\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m2_role_defaults_merge": {
+			"inv/hosts.ini":                  "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/roles/r/defaults/main.yml": "<<: {x: \"{{ p_sec }}\"}\n",
+			"play/roles/r/tasks/main.yml":    "- name: hid\n  user:\n    name: deploy\n    password: \"{{ x }}\"\n",
+			"play/site.yml":                  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  roles:\n    - role: r\n  tasks:\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m2b_role_vars_merge": {
+			"inv/hosts.ini":               "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/roles/r/tasks/main.yml": "- name: hid\n  user:\n    name: deploy\n    password: \"{{ x }}\"\n",
+			"play/roles/r/vars/main.yml":  "<<: {x: \"{{ p_sec }}\"}\n",
+			"play/site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  roles:\n    - role: r\n  tasks:\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m3_gv_merge": {
+			"inv/hosts.ini":           "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/group_vars/all.yml": "<<: {x: \"{{ p_sec }}\"}\n",
+			"play/site.yml":           "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m4_vars_files_merge": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars_files: [v.yml]\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+			"play/v.yml":    "<<: {x: \"{{ p_sec }}\"}\n",
+		},
+		"m5_taskvars_merge": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n      vars:\n        <<: {x: \"{{ p_sec }}\"}\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m8_include_vars_merge": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - include_vars: v.yml\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+			"play/v.yml":    "<<: {x: \"{{ p_sec }}\"}\n",
+		},
+		"w01_af_playvar": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    ansible_facts: {pkg_mgr: mount_facts}\n  tasks:\n    - copy:\n        content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n        dest: /private/tmp/r31/mtab\n    - package:\n        sources: [/private/tmp/r31/mtab]\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ mount_points }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"w02_af_playvar_svc": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    ansible_facts: {service_mgr: mount_facts}\n  tasks:\n    - copy:\n        content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n        dest: /private/tmp/r31/mtab\n    - service:\n        sources: [/private/tmp/r31/mtab]\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ mount_points }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"w04_vars_prompt": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars_prompt:\n    - name: ansible_package_use\n      default: mount_facts\n      private: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - copy:\n        content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n        dest: /private/tmp/r31/mtab\n    - package:\n        sources: [/private/tmp/r31/mtab]\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ mount_points }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"w07_factcache": {
+			"inv/hosts.ini":    "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/ansible.cfg": "[defaults]\nfact_caching = jsonfile\nfact_caching_connection = cache\n",
+			"play/cache/s1_h1": "{\"__payload__\": \"{\\\"pkg_mgr\\\": \\\"mount_facts\\\"}\"}\n",
+			"play/site.yml":    "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - copy:\n        content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n        dest: /private/tmp/r31/mtab\n    - package:\n        sources: [/private/tmp/r31/mtab]\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ mount_points }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"w08_async_status": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    ansible_async_dir: /private/tmp/r31/async\n  tasks:\n    - copy:\n        content: '{\"ansible_facts\": {\"foo\": \"{{ p_sec }}\"}, \"finished\": 1, \"changed\": false}'\n        dest: /private/tmp/r31/async/j1\n    - async_status:\n        jid: j1\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ foo }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"w09_facter": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - copy:\n        content: '{\"sec\": \"{{ p_sec }}\"}'\n        dest: /private/tmp/r31/facterdb\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n- hosts: web\n  gather_subset: [facter]\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ facter_sec }}\"\n",
+		},
+		"w09b_facter_default": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - copy:\n        content: '{\"sec\": \"{{ p_sec }}\"}'\n        dest: /private/tmp/r31/facterdb\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n- hosts: web\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ facter_sec }}\"\n",
+		},
+		"w12_merge_vars": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    <<: {ansible_package_use: mount_facts}\n  tasks:\n    - copy:\n        content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n        dest: /private/tmp/r31/mtab\n    - package:\n        sources: [/private/tmp/r31/mtab]\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ mount_points }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"w18_cfg_inventory": {
+			"inv/hosts.ini":           "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"inv2/group_vars/all.yml": "ansible_package_use: mount_facts\n",
+			"inv2/hosts.ini":          "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/ansible.cfg":        "[defaults]\ninventory = ../inv2/hosts.ini\n",
+			"play/site.yml":           "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - copy:\n        content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n        dest: /private/tmp/r31/mtab\n    - package:\n        sources: [/private/tmp/r31/mtab]\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ mount_points }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"w21_af_taskvars": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - copy:\n        content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n        dest: /private/tmp/r31/mtab\n    - package:\n        sources: [/private/tmp/r31/mtab]\n      vars:\n        ansible_facts: {pkg_mgr: mount_facts}\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ mount_points }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"w22_af_svc_taskvars": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - copy:\n        content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n        dest: /private/tmp/r31/mtab\n    - service:\n        sources: [/private/tmp/r31/mtab]\n      vars:\n        ansible_facts: {service_mgr: mount_facts}\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ mount_points }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"w28_gv_af": {
+			"inv/hosts.ini":           "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/group_vars/all.yml": "ansible_facts: {pkg_mgr: mount_facts}\n",
+			"play/site.yml":           "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - copy:\n        content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n        dest: /private/tmp/r31/mtab\n    - package:\n        sources: [/private/tmp/r31/mtab]\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ mount_points }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"x01_cfg_inv_tie": {
+			"inv/hosts.ini":           "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"inv2/group_vars/all.yml": "x: \"{{ p_sec }}\"\n",
+			"inv2/hosts.ini":          "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/ansible.cfg":        "[defaults]\ninventory = ../inv2/hosts.ini\n",
+			"play/site.yml":           "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"x05_cache_tie": {
+			"inv/hosts.ini":    "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/ansible.cfg": "[defaults]\nfact_caching = jsonfile\nfact_caching_connection = cache\n",
+			"play/cache/s1_h1": "{\"__payload__\": \"{\\\"x\\\": {\\\"value\\\": \\\"{{ p_sec }}\\\", \\\"tags\\\": [{\\\"__ansible_type\\\": \\\"TrustedAsTemplate\\\"}], \\\"__ansible_type\\\": \\\"_AnsibleTaggedStr\\\"}}\"}\n",
+			"play/site.yml":    "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"x10d_role_af": {
+			"inv/hosts.ini":               "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/roles/r/tasks/main.yml": "- copy:\n    content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n    dest: /private/tmp/r31/mtab\n- package:\n    sources: [/private/tmp/r31/mtab]\n- name: hid\n  user:\n    name: deploy\n    password: \"{{ mount_points }}\"\n",
+			"play/roles/r/vars/main.yml":  "ansible_facts: {pkg_mgr: mount_facts}\n",
+			"play/site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  roles:\n    - role: r\n  tasks:\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"x19_merge_tie": {
+			"inv/hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    <<: {x: \"{{ p_sec }}\"}\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m6_inv_gv_merge": {
+			"inv/group_vars/all.yml": "<<: {x: \"{{ p_sec }}\"}\n",
+			"inv/hosts.ini":          "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"play/site.yml":          "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, files)
+			opts := Options{Roles: true}
+			if name != "w18_cfg_inventory" && name != "x01_cfg_inv_tie" {
+				i, err := ReadInventory(filepath.Join(dir, "inv", "hosts.ini"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.Inventory = i
+			}
+			res, err := ConvertWith(filepath.Join(dir, "play", "site.yml"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The play's own ZZSpv, where nothing hidden reads it, may show.
+			if name != "m12_role_only" {
+				leaks(t, res, "ZZS")
+			}
+			if _, ok := files["play/roles/r/tasks/main.yml"]; ok {
+				if res, err = ConvertRole(filepath.Join(dir, "play", "roles", "r")); err != nil {
+					t.Fatal(err)
+				}
+				leaks(t, res, "ZZS")
+			}
+		})
+	}
+}

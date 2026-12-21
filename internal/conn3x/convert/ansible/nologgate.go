@@ -159,8 +159,11 @@ func nodeNoLog(n *yaml.Node) bool {
 // collections from, outside the tree the gate reads, in an ansible.cfg
 // or the environment.
 var (
-	cfgCode = regexp.MustCompile(`(?im)^(?:library|module_utils|[a-z_]*_plugins|collections_paths?|home)[=:]`)
-	envCode = regexp.MustCompile(`^ANSIBLE_(?:LIBRARY|MODULE_UTILS|[A-Z_]*_PLUGINS|COLLECTIONS_PATHS?|HOME)$`)
+	cfgCode = regexp.MustCompile(`(?im)^(?:library|module_utils|[a-z_]*_plugins|collections_paths?|home|fact_caching[a-z_]*)[=:]`)
+	envCode = regexp.MustCompile(`^ANSIBLE_(?:LIBRARY|MODULE_UTILS|[A-Z_]*_PLUGINS|COLLECTIONS_PATHS?|HOME|CACHE_PLUGIN[A-Z_]*)$`)
+	// cfgInventory names an inventory, which the converter reads only when
+	// it's given one (#2220 rescan 32).
+	cfgInventory = regexp.MustCompile(`(?im)^inventory[=:]`)
 )
 
 // dropSpace drops every space but a line break from an ansible.cfg before
@@ -188,6 +191,22 @@ func cfgNoLog(dir string) bool {
 			return true
 		}
 	}
+	return cfgMatch(dir, func(b []byte) bool {
+		return fileNoLog(bytes.NewReader(b), "ansible.cfg") || cfgCode.MatchString(strings.Map(dropSpace, string(b)))
+	})
+}
+
+// cfgNamesInventory reports whether an ansible.cfg Ansible could read, run
+// from dir, or ANSIBLE_INVENTORY names an inventory, or a cfg can't be
+// read.
+func cfgNamesInventory(dir string) bool {
+	return os.Getenv("ANSIBLE_INVENTORY") != "" || cfgMatch(dir, func(b []byte) bool { return cfgInventory.MatchString(strings.Map(dropSpace, string(b))) })
+}
+
+// cfgMatch reports whether match holds for an ansible.cfg Ansible could
+// read, run from dir, any directory above it or the converter's own, or
+// one of them can't be read.
+func cfgMatch(dir string, match func([]byte) bool) bool {
 	var files []string
 	if d, err := filepath.Abs(dir); err == nil {
 		for ; ; d = filepath.Dir(d) {
@@ -212,7 +231,7 @@ func cfgNoLog(dir string) bool {
 		}
 		b, err := io.ReadAll(io.LimitReader(r, maxGateFile+1))
 		r.Close()
-		if err != nil || fileNoLog(bytes.NewReader(b), "ansible.cfg") || cfgCode.MatchString(strings.Map(dropSpace, string(b))) {
+		if err != nil || match(b) {
 			return true
 		}
 	}

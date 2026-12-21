@@ -346,6 +346,7 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 	}
 	for _, e := range seq(p["vars_prompt"]) {
 		name := scalar(mapping(e)["name"])
+		w.g.edges[name] = append(w.g.edges[name], name) // defined, even with a literal default
 		scalarsIn(e, func(s string) { jinjaNames(s, false, func(x string) { w.g.edges[name] = append(w.g.edges[name], x) }) })
 	}
 	for _, e := range seq(p["roles"]) {

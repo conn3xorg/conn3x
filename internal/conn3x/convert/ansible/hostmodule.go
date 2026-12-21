@@ -147,8 +147,13 @@ func (in *input) hostValue(key string, n *yaml.Node) (string, string) {
 		return "[" + strings.Join(items, ", ") + "]", ""
 	case yaml.MappingNode:
 		var fields []string
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value == "<<" {
+				return "", key + " merges in or builds keys, which the converter can't write out"
+			}
+		}
 		for _, kv := range pairs(n) {
-			if kv[0].Kind != yaml.ScalarNode || kv[0].Value == "<<" {
+			if kv[0].Kind != yaml.ScalarNode {
 				return "", key + " merges in or builds keys, which the converter can't write out"
 			}
 			v, why := in.hostValue(kv[0].Value, kv[1])
