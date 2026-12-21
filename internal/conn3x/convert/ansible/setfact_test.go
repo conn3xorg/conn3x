@@ -48,12 +48,12 @@ func TestRoleSetFact(t *testing.T) {
 - name: Install
   package: {name: "{{ tool }}"}
 - name: Mark
-  copy: {dest: /etc/tool, content: "{{ tool }}\n"}
+  lineinfile: {path: /etc/tool, line: "{{ tool }}", create: true}
 `},
 			want: []string{
 				// Alone, a null would leave the name out: quoted, it stops the plan.
 				`name = "${local.tool[each.key]}"`,
-				`content = "${local.tool[each.key]}\n"`,
+				`line   = "${local.tool[each.key]}"`,
 				`tool = { for name, h in var.hosts : name => (try(tonumber(split(".", data.conn3x_host.facts[name].os_version)[0]), 0) <= 7) ? "yum-cron" : (try(tonumber(split(".", data.conn3x_host.facts[name].os_version)[0]), 0) >= 8) ? "dnf-automatic" : null }`,
 				`data "conn3x_host" "facts"`,
 				"a host none of them holds for stops at plan",
@@ -88,23 +88,23 @@ func TestRoleSetFact(t *testing.T) {
 - set_fact: {script: /usr/bin/app}
   when: method == 'package'
 - name: Note
-  copy: {dest: /etc/app-script, content: "{{ script }}"}
+  lineinfile: {path: /etc/app-script, line: "{{ script }}", create: true}
 `},
 			want: []string{
 				`script = (var.method == "package") ? "/usr/bin/app" : (var.method == "source") ? "${var.dir}/run" : null`,
-				`content = "${local.script}"`,
+				`line   = "${local.script}"`,
 			},
 		},
 		{
 			name: "a step between two set_facts reads its own local",
 			files: map[string]string{"tasks/main.yml": `- set_fact: {msg: one}
 - name: First
-  copy: {dest: /etc/one, content: "{{ msg }}"}
+  lineinfile: {path: /etc/one, line: "{{ msg }}", create: true}
 - set_fact: {msg: two}
 - name: Second
-  copy: {dest: /etc/two, content: "{{ msg }}"}
+  lineinfile: {path: /etc/two, line: "{{ msg }}", create: true}
 `},
-			want: []string{`content = local.msg_1`, `content = local.msg`, `msg_1 = "one"`, `msg   = "two"`},
+			want: []string{`line   = local.msg_1`, `line   = local.msg`, `msg_1 = "one"`, `msg   = "two"`},
 		},
 		{
 			name: "in a path, the values held to it",
@@ -125,11 +125,11 @@ func TestRoleSetFact(t *testing.T) {
 				"tasks/main.yml": "- include_tasks: \"setup-{{ ansible_os_family }}.yml\"\n",
 				"tasks/setup-Debian.yml": `- set_fact: {repo: "https://example.com/deb"}
 - name: Mark
-  copy: {dest: /etc/repo, content: "{{ repo }}"}
+  lineinfile: {path: /etc/repo, line: "{{ repo }}", create: true}
 `,
 				"tasks/setup-RedHat.yml": "- name: Nothing\n  file: {path: /srv/x, state: directory}\n",
 			},
-			not: []string{`content = "https://example.com/deb"`},
+			not: []string{`line   = "https://example.com/deb"`},
 			why: []string{"uses the set_fact module"},
 		},
 		{
@@ -139,7 +139,7 @@ func TestRoleSetFact(t *testing.T) {
   changed_when: false
 - set_fact: {ver: "{{ out.stdout_lines[0] | regex_replace('x', 'y') }}"}
 - name: Use
-  copy: {dest: /etc/v, content: "{{ ver }}"}
+  lineinfile: {path: /etc/v, line: "{{ ver }}", create: true}
 `},
 			why: []string{"builds ver from out, which a task registers as the play runs; a step's arguments are fixed when Conn3x plans, and only a when or an only_if can read a probe's result"},
 		},
@@ -147,13 +147,13 @@ func TestRoleSetFact(t *testing.T) {
 			name: "built with a filter",
 			files: map[string]string{
 				"defaults/main.yml": "version: \"6.6\"\n",
-				"tasks/main.yml":    "- set_fact: {repo: \"v{{ version | replace('.', '') }}\"}\n- name: Use\n  copy: {dest: /etc/v, content: \"{{ repo }}\"}\n",
+				"tasks/main.yml":    "- set_fact: {repo: \"v{{ version | replace('.', '') }}\"}\n- name: Use\n  lineinfile: {path: /etc/v, line: \"{{ repo }}\", create: true}\n",
 			},
 			why: []string{"builds repo with the replace filter, which the converter can't translate yet"},
 		},
 		{
 			name:  "built with a lookup",
-			files: map[string]string{"tasks/main.yml": "- set_fact: {k: \"{{ lookup('env', 'HOME') }}\"}\n- name: Use\n  copy: {dest: /etc/v, content: \"{{ k }}\"}\n"},
+			files: map[string]string{"tasks/main.yml": "- set_fact: {k: \"{{ lookup('env', 'HOME') }}\"}\n- name: Use\n  lineinfile: {path: /etc/v, line: \"{{ k }}\", create: true}\n"},
 			why:   []string{"builds k with a lookup, which the converter can't translate yet"},
 		},
 		{
@@ -163,12 +163,12 @@ func TestRoleSetFact(t *testing.T) {
 		},
 		{
 			name:  "cacheable",
-			files: map[string]string{"tasks/main.yml": "- set_fact: {k: x, cacheable: true}\n- name: Use\n  copy: {dest: /etc/v, content: \"{{ k }}\"}\n"},
+			files: map[string]string{"tasks/main.yml": "- set_fact: {k: x, cacheable: true}\n- name: Use\n  lineinfile: {path: /etc/v, line: \"{{ k }}\", create: true}\n"},
 			why:   []string{"sets cacheable, which keeps the facts for later plays, and a circuit has no fact cache"},
 		},
 		{
 			name:  "a when the plan can't know",
-			files: map[string]string{"tasks/main.yml": "- set_fact: {k: x}\n  when: other | int > 3\n- name: Use\n  copy: {dest: /etc/v, content: \"{{ k }}\"}\n"},
+			files: map[string]string{"tasks/main.yml": "- set_fact: {k: x}\n  when: other | int > 3\n- name: Use\n  lineinfile: {path: /etc/v, line: \"{{ k }}\", create: true}\n"},
 			why:   []string{"sets k only where its when holds, and the converter can't work that when out at plan"},
 		},
 		{
@@ -204,14 +204,14 @@ func TestRoleSetFact(t *testing.T) {
 		},
 		{
 			name:  "true or false",
-			files: map[string]string{"tasks/main.yml": "- set_fact: {k: true}\n  when: ansible_os_family == 'RedHat'\n- name: Use\n  copy: {dest: /etc/v, content: \"{{ k }}\"}\n"},
+			files: map[string]string{"tasks/main.yml": "- set_fact: {k: true}\n  when: ansible_os_family == 'RedHat'\n- name: Use\n  lineinfile: {path: /etc/v, line: \"{{ k }}\", create: true}\n"},
 			why:   []string{"sets k to true or false, which Ansible prints as True or False and Conn3x as true or false"},
 		},
 		{
 			name: "a vars file sets it too",
 			files: map[string]string{
 				"vars/main.yml":  "k: \"{{ other }}\"\n",
-				"tasks/main.yml": "- set_fact: {k: x}\n  when: ansible_os_family == 'RedHat'\n- name: Use\n  copy: {dest: /etc/v, content: \"{{ k }}\"}\n",
+				"tasks/main.yml": "- set_fact: {k: x}\n  when: ansible_os_family == 'RedHat'\n- name: Use\n  lineinfile: {path: /etc/v, line: \"{{ k }}\", create: true}\n",
 			},
 			why: []string{"sets k, which the role's vars files also set, so its value depends on which loaded last"},
 		},

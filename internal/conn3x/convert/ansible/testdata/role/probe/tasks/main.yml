@@ -12,19 +12,22 @@
   register: kernel
 
 - name: Say the marker was missing.
-  copy:
-    dest: /etc/probe-missing
-    content: "missing\n"
+  lineinfile:
+    path: /etc/probe-missing
+    line: "missing"
+    create: true
   when: marker.rc != 0
 
 - name: Say the marker was there.
-  copy:
-    dest: /etc/probe-found
-    content: "found\n"
+  lineinfile:
+    path: /etc/probe-found
+    line: "found"
+    create: true
   when: marker.rc == 0
 
 - name: Linux only.
-  copy:
-    dest: /etc/probe-linux
-    content: "linux\n"
+  lineinfile:
+    path: /etc/probe-linux
+    line: "linux"
+    create: true
   when: kernel.stdout == 'Linux'

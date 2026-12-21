@@ -16,38 +16,42 @@ circuit "defined" {
 
   step "mark_that_the_caller_set_a_site" {
     when = var.defined_site != null
-    file {
-      path    = "/etc/defined-site"
-      content = "set\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/defined-site"
+      create = true
+      line   = "set"
+      mode   = "0644"
     }
   }
 
   step "mark_that_no_site_was_set" {
     when = var.defined_site == null
-    file {
-      path    = "/etc/defined-nosite"
-      content = "unset\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/defined-nosite"
+      create = true
+      line   = "unset"
+      mode   = "0644"
     }
   }
 
   step "write_the_label_if_there_is_one" {
     when = var.defined_label != ""
-    file {
-      path    = "/etc/defined-label"
-      content = "${var.defined_label}\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/defined-label"
+      create = true
+      line   = var.defined_label
+      mode   = "0644"
     }
   }
 
-  # Task "Never runs, as the role always defines its default." (tasks/main.yml line 28) tests whether defined_dir is defined, and inside the role it always is: a caller can override a role default but not undefine it, so the when is false and the task never runs, and converts to nothing.
+  # Task "Never runs, as the role always defines its default." (tasks/main.yml line 31) tests whether defined_dir is defined, and inside the role it always is: a caller can override a role default but not undefine it, so the when is false and the task never runs, and converts to nothing.
 
   step "write_the_marker" {
-    file {
-      path    = "/etc/defined-marker"
-      content = "${local.defined_marker}\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/defined-marker"
+      create = true
+      line   = "${local.defined_marker}"
+      mode   = "0644"
     }
   }
 }

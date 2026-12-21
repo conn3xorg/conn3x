@@ -16,30 +16,30 @@ circuit "probe" {
 
   # Task "Read the kernel name." (tasks/main.yml line 9) probes each host: data.conn3x_command.kernel, after the circuit, runs it at plan time, and the steps whose when read kernel test its result.
 
-  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
   step "say_the_marker_was_missing" {
     when = data.conn3x_command.marker[each.key].exit_code != 0
-    file {
-      path    = "/etc/probe-missing"
-      content = "missing\n"
+    line {
+      path   = "/etc/probe-missing"
+      create = true
+      line   = "missing"
     }
   }
 
-  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
   step "say_the_marker_was_there" {
     when = data.conn3x_command.marker[each.key].exit_code == 0
-    file {
-      path    = "/etc/probe-found"
-      content = "found\n"
+    line {
+      path   = "/etc/probe-found"
+      create = true
+      line   = "found"
     }
   }
 
-  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
   step "linux_only" {
     when = nonsensitive(chomp(data.conn3x_command.kernel[each.key].stdout) == "Linux")
-    file {
-      path    = "/etc/probe-linux"
-      content = "linux\n"
+    line {
+      path   = "/etc/probe-linux"
+      create = true
+      line   = "linux"
     }
   }
 }

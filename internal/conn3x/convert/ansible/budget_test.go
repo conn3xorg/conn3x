@@ -45,7 +45,7 @@ func TestTaskBudget(t *testing.T) {
 	copies := func(n int) string {
 		s := ""
 		for i := range n {
-			s += fmt.Sprintf("  - copy:\n      content: \"{{ big }}\"\n      dest: /etc/f%d\n", i)
+			s += fmt.Sprintf("  - lineinfile:\n      line: \"{{ big }}\"\n      path: /etc/f%d\n      create: true\n", i)
 		}
 		return s
 	}

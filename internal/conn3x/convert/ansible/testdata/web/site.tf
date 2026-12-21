@@ -45,10 +45,11 @@ circuit "web_servers" {
   }
 
   step "write_the_home_page" {
-    file {
-      path    = "/usr/share/nginx/html/index.html"
-      content = "<h1>Hello</h1>\n"
-      mode    = "0644"
+    line {
+      path   = "/usr/share/nginx/html/index.html"
+      create = true
+      line   = "<h1>Hello</h1>"
+      mode   = "0644"
     }
     notify = [handler.reload_nginx]
   }
@@ -109,9 +110,9 @@ circuit "web_servers" {
     }
   }
 
-  # Task "Say hello" (site.yml line 69): debug only prints, so it changes nothing on hosts and is left out. Its message isn't copied here, in case it holds a secret; see the playbook.
+  # Task "Say hello" (site.yml line 70): debug only prints, so it changes nothing on hosts and is left out. Its message isn't copied here, in case it holds a secret; see the playbook.
 
-  # TODO(convert): Task "Check the disk" (site.yml line 72) uses the stat module, which has no Conn3x equivalent yet.
+  # TODO(convert): Task "Check the disk" (site.yml line 73) uses the stat module, which has no Conn3x equivalent yet.
   #   - name: Check the disk
   #     stat:
   #       path: /srv

@@ -3,9 +3,10 @@
   include_vars: "{{ ansible_facts.os_family }}.yml"
 
 - name: Debian only.
-  copy:
-    dest: /etc/famwhen-debian
-    content: "debian\n"
+  lineinfile:
+    path: /etc/famwhen-debian
+    line: "debian"
+    create: true
   when: ansible_os_family == 'Debian'
 
 - name: Red Hat only.
@@ -15,7 +16,8 @@
   when: ansible_facts['os_family'] in ['RedHat']
 
 - name: Everywhere.
-  copy:
-    dest: /etc/famwhen-all
-    content: "all\n"
+  lineinfile:
+    path: /etc/famwhen-all
+    line: "all"
+    create: true
   when: ansible_facts.os_family != "Suse_never_named"

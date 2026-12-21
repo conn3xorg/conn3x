@@ -521,7 +521,8 @@ func TestEchoedTaskLeavesOutSecretsByAnyCommonName(t *testing.T) {
 			}
 		}
 	}
-	res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      some.unknown.module: {key: ssh-ed25519 AAAA, keyboard: us, bypass: x}\n")
+	// A known module, as an unknown one is a secret signal (#2220).
+	res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      community.general.xattr: {key: ssh-ed25519 AAAA, keyboard: us, bypass: x}\n")
 	for _, kept := range []string{"ssh-ed25519 AAAA", "keyboard: us", "bypass: x"} {
 		if !strings.Contains(string(res.HCL), kept) {
 			t.Errorf("%q was left out:\n%s", kept, res.HCL)
@@ -537,7 +538,7 @@ func TestHostileRoleValuesComeBackAsTheSameStrings(t *testing.T) {
 			dir := writeRole(t, map[string]string{
 				"defaults/main.yml":     "greeting: " + q + "\n",
 				"vars/main.yml":         "fixed: " + q + "\n",
-				"tasks/main.yml":        "- name: motd\n  copy: {dest: /etc/motd, content: \"{{ greeting }}\", owner: \"{{ fixed }}\", mode: '0644'}\n- name: conf\n  template: {src: conf.j2, dest: /etc/conf, mode: '0644'}\n",
+				"tasks/main.yml":        "- name: motd\n  lineinfile: {path: /etc/motd, line: \"{{ greeting }}\", owner: \"{{ fixed }}\", mode: '0644', create: true}\n- name: conf\n  template: {src: conf.j2, dest: /etc/conf, mode: '0644'}\n",
 				"templates/conf.j2":     "a={{ fixed }}\n" + strings.ReplaceAll(h, "\r", "") + "\n",
 				"meta/main.yml":         "galaxy_info: {description: " + q + "}\n",
 				"files/.keep":           "",

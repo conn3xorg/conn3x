@@ -10,10 +10,11 @@
   when: famfact_dirs is not defined
 
 - name: Write the config file.
-  copy:
-    dest: /etc/famfact.conf
-    content: "{{ famfact_file }}"
+  lineinfile:
+    path: /etc/famfact.conf
+    line: "{{ famfact_file }}"
     mode: "0644"
+    create: true
 
 - name: Make the directories.
   file:

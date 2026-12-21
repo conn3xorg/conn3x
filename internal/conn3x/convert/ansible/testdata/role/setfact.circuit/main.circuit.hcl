@@ -28,23 +28,23 @@ circuit "setfact" {
 
   # Task "Pick the tool on Ubuntu." (tasks/setup-Debian.yml line 2) sets setfact_tool where its when holds: the steps after it that read it use a local named after it, which holds for each host the value of the last such set_fact whose when holds, and a host none of them holds for stops at plan, as Ansible stops on the undefined name.
 
-  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
   step "record_the_tool" {
     when = local.os_family[each.key] == "debian"
-    file {
-      path    = "/etc/setfact-tool"
-      content = "${local.setfact_tool_1[each.key]}\n"
+    line {
+      path   = "/etc/setfact-tool"
+      create = true
+      line   = "${local.setfact_tool_1[each.key]}"
     }
   }
 
   # Task "Pick the tool." (tasks/setup-RedHat.yml line 2) sets setfact_tool where its when holds: the steps after it that read it use a local named after it, which holds for each host the value of the last such set_fact whose when holds, and a host none of them holds for stops at plan, as Ansible stops on the undefined name.
 
-  # TODO(convert): Set mode if this file isn't meant to be 0644. The task set none, so Ansible left a file that was already there as it was; this step sets 0644.
   step "record_the_tool_2" {
     when = local.os_family[each.key] == "redhat"
-    file {
-      path    = "/etc/setfact-tool"
-      content = "${local.setfact_tool[each.key]}\n"
+    line {
+      path   = "/etc/setfact-tool"
+      create = true
+      line   = "${local.setfact_tool[each.key]}"
     }
   }
 }

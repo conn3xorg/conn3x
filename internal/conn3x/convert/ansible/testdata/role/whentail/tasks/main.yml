@@ -6,32 +6,36 @@
   register: whentail_installed
 
 - name: Mark that the system is Linux.
-  copy:
-    dest: /etc/whentail-linux
-    content: "linux\n"
+  lineinfile:
+    path: /etc/whentail-linux
+    line: "linux"
     mode: "0644"
+    create: true
   when: ansible_facts.system == "Linux"
 
 - name: Mark an installed version that isn't the one wanted.
-  copy:
-    dest: /etc/whentail-stale
-    content: "stale\n"
+  lineinfile:
+    path: /etc/whentail-stale
+    line: "stale"
     mode: "0644"
+    create: true
   when:
     - whentail_installed is succeeded
     - whentail_version not in whentail_installed.stdout
 
 - name: Mark a version to install.
-  copy:
-    dest: /etc/whentail-install
-    content: "install\n"
+  lineinfile:
+    path: /etc/whentail-install
+    line: "install"
     mode: "0644"
+    create: true
   when: whentail_installed is failed
         or whentail_version not in whentail_installed.stdout
 
 - name: Mark exactly one file.
-  copy:
-    dest: /etc/whentail-one
-    content: "one\n"
+  lineinfile:
+    path: /etc/whentail-one
+    line: "one"
     mode: "0644"
+    create: true
   when: whentail_files | length | bool

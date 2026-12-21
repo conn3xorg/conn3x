@@ -8,10 +8,11 @@
     state: present
 
 - name: Write the cron defaults file.
-  copy:
-    dest: "{{ cron_defaults_file }}"
-    content: "# Managed by the cron role\n"
+  lineinfile:
+    path: "{{ cron_defaults_file }}"
+    line: "# Managed by the cron role"
     mode: "0644"
+    create: true
 
 - name: Start cron.
   service:

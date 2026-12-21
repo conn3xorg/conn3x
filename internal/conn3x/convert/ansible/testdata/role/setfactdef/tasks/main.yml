@@ -17,8 +17,9 @@
     mode: "0755"
 
 - name: Write one file per name.
-  copy:
-    dest: "/tmp/setfactdef/{{ item }}"
-    content: "x\n"
+  lineinfile:
+    path: "/tmp/setfactdef/{{ item }}"
+    line: "x"
     mode: "0644"
+    create: true
   loop: "{{ setfactdef_wanted }}"

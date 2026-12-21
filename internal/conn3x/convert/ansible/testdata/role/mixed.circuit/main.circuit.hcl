@@ -47,10 +47,11 @@ circuit "mixed" {
 
   # TODO(convert): Task "Mode from a default" (tasks/main.yml line 23) mode refers to the role default "mixed_mode", and the converter keeps a default as a variable only where Conn3x uses its value exactly as Ansible does, whatever it is set to; here it would have to check the value first.
   #   - name: (secret left out; see the playbook)
-  #     copy:
-  #       dest: (secret left out; see the playbook)
-  #       content: (secret left out; see the playbook)
+  #     lineinfile:
+  #       path: (secret left out; see the playbook)
+  #       line: (secret left out; see the playbook)
   #       mode: (secret left out; see the playbook)
+  #       create: (secret left out; see the playbook)
 
   step "path_from_a_default" {
     directory {
@@ -58,13 +59,13 @@ circuit "mixed" {
     }
   }
 
-  # TODO(convert): Task "Templated config" (tasks/main.yml line 34) renders a template that uses {% set %} (templates/logic.conf.j2 line 4), which the converter can't translate yet; rewrite it in templatefile syntax (${var}, %{ if }) and use a template step.
+  # TODO(convert): Task "Templated config" (tasks/main.yml line 35) renders a template that uses {% set %} (templates/logic.conf.j2 line 4), which the converter can't translate yet; rewrite it in templatefile syntax (${var}, %{ if }) and use a template step.
   #   - name: (secret left out; see the playbook)
   #     template:
   #       src: (secret left out; see the playbook)
   #       dest: (secret left out; see the playbook)
 
-  # TODO(convert): Task "Outside the role" (tasks/main.yml line 39) ../../etc/passwd is outside the role's files/.
+  # TODO(convert): Task "Outside the role" (tasks/main.yml line 40) ../../etc/passwd is outside the role's files/.
   #   - name: (secret left out; see the playbook)
   #     copy:
   #       src: (secret left out; see the playbook)

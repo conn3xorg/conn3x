@@ -20,10 +20,11 @@ circuit "famfact" {
 
   step "write_the_config_file" {
     when = var.famfact_enabled
-    file {
-      path    = "/etc/famfact.conf"
-      content = var.famfact_file != null ? var.famfact_file : { debian = "20-famfact.conf", redhat = "50-famfact.conf" }[local.os_family[each.key]]
-      mode    = "0644"
+    line {
+      path   = "/etc/famfact.conf"
+      create = true
+      line   = var.famfact_file != null ? var.famfact_file : { debian = "20-famfact.conf", redhat = "50-famfact.conf" }[local.os_family[each.key]]
+      mode   = "0644"
     }
   }
 

@@ -6,6 +6,7 @@ package ansible
 import (
 	"cmp"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -481,7 +482,7 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 		g.seeds = map[string]bool{}
 	}
 	g.factMods = first.factMods
-	if sp.git || underTasks(filepath.Dir(dir), 1) || noLogAnywhere(root, dir) {
+	if sp.git || underTasks(filepath.Dir(dir), 1) || roleHasDeps(root) || noLogAnywhere(root, dir) {
 		g.seeds["*"] = true
 	}
 	return convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, g.closure())
@@ -1417,8 +1418,8 @@ func (c *converter) otherVarFiles() map[string][]string {
 // or f. It's empty when there's none.
 func entryFile(dir, sub, f string) string {
 	names := []string{f}
-	if ext := filepath.Ext(f); ext != ".yml" && ext != ".yaml" {
-		names = []string{f + ".yml", f + ".yaml", f}
+	if ext := filepath.Ext(f); ext != ".yml" && ext != ".yaml" && ext != ".json" {
+		names = []string{f + ".yml", f + ".yaml", f + ".json", f}
 	}
 	for _, n := range names {
 		rel := filepath.ToSlash(filepath.Join(sub, n))
@@ -1429,11 +1430,15 @@ func entryFile(dir, sub, f string) string {
 	return ""
 }
 
-// main reads a role's sub/main.yml, or .yaml, or main, as Ansible does,
-// returning the document and the file it read. With an entry for sub, it
-// reads that file instead.
+// roleMainNames are the names Ansible reads a role's tasks, handlers,
+// meta, defaults or vars from, in its order (#2220 rescan 39).
+var roleMainNames = []string{"main.yml", "main.yaml", "main.json", "main"}
+
+// main reads a role's sub/main.yml, or .yaml, .json, or main, as Ansible
+// does, returning the document and the file it read. With an entry for
+// sub, it reads that file instead.
 func (c *converter) main(body *hclwrite.Body, sub string) (*yaml.Node, string) {
-	names := []string{"main.yml", "main.yaml", "main"}
+	names := roleMainNames
 	if f, ok := c.entry[sub]; ok {
 		names = []string{strings.TrimPrefix(entryFile(c.dir, sub, f), sub+"/")}
 	}
@@ -2303,4 +2308,19 @@ func (r *role) isFamilyInclude(node *yaml.Node, file string) bool {
 		}
 	}
 	return slices.Contains(r.familyIncludeAt, fmt.Sprintf("%s:%d", file, node.Line))
+}
+
+// roleHasDeps reports whether a role's meta names dependencies: under
+// -role they're outside what the converter reads, so they could do
+// anything with what the role passes them (#2220 rescan 39).
+func roleHasDeps(root *os.Root) bool {
+	for _, n := range roleMainNames {
+		b, err := fs.ReadFile(root.FS(), "meta/"+n)
+		if err != nil {
+			continue
+		}
+		var doc yaml.Node
+		return parse(b, &doc) != nil || len(doc.Content) > 0 && len(seq(mapping(doc.Content[0])["dependencies"])) > 0
+	}
+	return false
 }

@@ -65,11 +65,12 @@ func TestYAML11FreeText(t *testing.T) {
 			t.Errorf("%s: converted %d, review %+v", task, res.Converted, res.Review)
 		}
 	}
-	if res := convertString(t, play+"copy: {dest: /a, content: \"{{ flag }}\"}\n"); res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "content reads {{ flag }}") {
+	// A copy's content is a secret signal, which would withhold the var.
+	if res := convertString(t, play+"lineinfile: {path: /a, line: \"{{ flag }}\"}\n"); res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "line reads {{ flag }}") {
 		t.Errorf("play variable: converted %d, review %+v", res.Converted, res.Review)
 	}
 	for _, task := range []string{
-		"copy: {dest: /a, content: \"{{ ver }}\"}",
+		"lineinfile: {path: /a, line: \"{{ ver }}\"}",
 		"copy: {dest: /a, content: 10}",
 		"copy: {dest: /a, content: 1.5, mode: 0644}",
 		"file: {path: /a, state: directory, mode: 0755}",

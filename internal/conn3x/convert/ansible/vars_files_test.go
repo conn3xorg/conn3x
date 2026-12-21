@@ -29,9 +29,9 @@ func TestConvertVarsFiles(t *testing.T) {
 		}
 		return res
 	}
-	task := "  tasks:\n    - copy: {dest: /etc/motd, content: '{{ x }} {{ y }} {{ z }}', mode: '0644'}\n"
+	task := "  tasks:\n    - lineinfile: {path: /etc/motd, line: '{{ x }} {{ y }} {{ z }}', mode: '0644', create: true}\n"
 	res := convert("- hosts: all\n  vars: {x: vars, y: vars, z: vars}\n  vars_files: [a.yml, b.yml]\n" + task)
-	if hcl := string(res.HCL); res.Converted != 1 || !strings.Contains(hcl, `content = "file1 file2 vars"`) || strings.Contains(hcl, "TODO(convert):") {
+	if hcl := string(res.HCL); res.Converted != 1 || !strings.Contains(hcl, `line   = "file1 file2 vars"`) || strings.Contains(hcl, "TODO(convert):") {
 		t.Errorf("converted %d, review %+v:\n%s", res.Converted, res.Review, hcl)
 	}
 

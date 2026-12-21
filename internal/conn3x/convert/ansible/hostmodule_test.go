@@ -32,14 +32,15 @@ func convertHostModules(t *testing.T, playbook string) Result {
 // that runs it on the host, with its arguments typed as Ansible reads them
 // and play variables filled in; the program is written once (#1770).
 func TestHostModules(t *testing.T) {
+	// No play var: wait_for_x, a module nothing knows, is a secret signal,
+	// which would withhold one (#2220).
 	const play = `- hosts: box
-  vars: { owner: finance }
   tasks:
     - name: Tag the report
       community.general.xattr:
         path: /srv/report.csv
         key: owner
-        value: "{{ owner }}"
+        value: finance
         follow: yes
         mode: 0644
         extra: { "a-b": [1, "x", null] }

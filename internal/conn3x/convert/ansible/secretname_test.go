@@ -89,7 +89,7 @@ func TestHostModulesRefusesSecretValue(t *testing.T) {
 // key alone is not a secret: authorized_key's is a public key, and
 // xattr's is an attribute name.
 func TestBareKeyStaysVisible(t *testing.T) {
-	res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      community.general.foo: {key: PUBLICvalue1, path: /a}\n")
+	res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      community.general.xattr: {key: PUBLICvalue1, path: /a}\n")
 	if !strings.Contains(shown(res), "PUBLICvalue1") {
 		t.Errorf("bare key hidden:\n%s", shown(res))
 	}
@@ -145,15 +145,16 @@ func TestSecretNamesThatHoldNone(t *testing.T) {
 	const play = `- hosts: all
   tasks:
     - name: t
-      community.general.foo: {use_psk: true, validate_certs: no, ca_cert: /etc/CAfile1, ssh_key_bits: 4096%s}
+      community.general.xattr: {use_psk: true, validate_certs: no, ca_cert: /etc/CAfile1, ssh_key_bits: 4096%s}
       loop: "{{ q }}"
     - name: u
       authorized_key: {user: bob, key: PUBLICvalue1, path: /x}
       loop: "{{ q }}"
     - name: v
-      community.general.foo: %s
+      community.general.xattr: %s
 `
-	// None of these is a secret signal, so the echo keeps them. A free
+	// None of these is a secret signal, so the echo keeps them, from a
+	// module the converter knows, as one it doesn't is a signal. A free
 	// form's use_psk=yes is one: its value has no tag, so it may be the
 	// string "yes".
 	out := shown(convertString(t, fmt.Sprintf(play, "", "x=1")))
@@ -256,7 +257,7 @@ func TestReviewEchoHidesSecretWithLoops(t *testing.T) {
 			t.Errorf("%s:\n%s", k, shown(res))
 		}
 	}
-	res := convertString(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.foo: {a: 1}\n      with_items: [shown_item]\n")
+	res := convertString(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.xattr: {a: 1}\n      with_items: [shown_item]\n")
 	if !strings.Contains(shown(res), "shown_item") {
 		t.Errorf("with_items hidden:\n%s", shown(res))
 	}

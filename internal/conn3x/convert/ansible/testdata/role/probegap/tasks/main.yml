@@ -14,35 +14,39 @@
     mode: "0755"
 
 - name: Run the release's program.
-  command: "{{ probegap_bin }}"
+  command: "{{ probegap_bin }} --version"
   changed_when: false
   failed_when: false
   register: gap_run
 
 - name: Say stat found it.
-  copy:
-    dest: "{{ probegap_dir }}/stat-found"
-    content: "found\n"
+  lineinfile:
+    path: "{{ probegap_dir }}/stat-found"
+    line: "found"
     mode: "0644"
+    create: true
   when: gap_stat.stat.exists
 
 - name: Say stat missed it.
-  copy:
-    dest: "{{ probegap_dir }}/stat-missing"
-    content: "missing\n"
+  lineinfile:
+    path: "{{ probegap_dir }}/stat-missing"
+    line: "missing"
     mode: "0644"
+    create: true
   when: not gap_stat.stat.exists
 
 - name: Say the program passed.
-  copy:
-    dest: "{{ probegap_dir }}/run-passed"
-    content: "passed\n"
+  lineinfile:
+    path: "{{ probegap_dir }}/run-passed"
+    line: "passed"
     mode: "0644"
+    create: true
   when: gap_run.rc == 0
 
 - name: Say the program failed.
-  copy:
-    dest: "{{ probegap_dir }}/run-failed"
-    content: "failed\n"
+  lineinfile:
+    path: "{{ probegap_dir }}/run-failed"
+    line: "failed"
     mode: "0644"
+    create: true
   when: gap_run.rc != 0

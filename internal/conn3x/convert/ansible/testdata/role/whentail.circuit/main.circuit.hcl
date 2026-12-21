@@ -16,37 +16,41 @@ circuit "whentail" {
 
   step "mark_that_the_system_is_linux" {
     when = true
-    file {
-      path    = "/etc/whentail-linux"
-      content = "linux\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/whentail-linux"
+      create = true
+      line   = "linux"
+      mode   = "0644"
     }
   }
 
   step "mark_an_installed_version_that_isn_t_the_one_wanted" {
     when = data.conn3x_command.whentail_installed[each.key].exit_code == 0 && !nonsensitive(strcontains(chomp(data.conn3x_command.whentail_installed[each.key].stdout), var.whentail_version))
-    file {
-      path    = "/etc/whentail-stale"
-      content = "stale\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/whentail-stale"
+      create = true
+      line   = "stale"
+      mode   = "0644"
     }
   }
 
   step "mark_a_version_to_install" {
     when = (data.conn3x_command.whentail_installed[each.key].exit_code != 0) || (!nonsensitive(strcontains(chomp(data.conn3x_command.whentail_installed[each.key].stdout), var.whentail_version)))
-    file {
-      path    = "/etc/whentail-install"
-      content = "install\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/whentail-install"
+      create = true
+      line   = "install"
+      mode   = "0644"
     }
   }
 
   step "mark_exactly_one_file" {
     when = length(var.whentail_files) == 1
-    file {
-      path    = "/etc/whentail-one"
-      content = "one\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/whentail-one"
+      create = true
+      line   = "one"
+      mode   = "0644"
     }
   }
 }

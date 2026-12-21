@@ -333,7 +333,7 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 			// and place; one of another role's isn't here.
 			found := false
 			for _, d := range []string{path.Dir(file), "tasks"} {
-				for _, x := range []string{"", ".yml", ".yaml"} {
+				for _, x := range []string{"", ".yml", ".yaml", ".json"} {
 					if p := path.Join(d, name+x); files[p] != nil {
 						hideFile(p)
 						found = true
@@ -374,6 +374,9 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 	}
 	for k, v := range args {
 		secretArgReads(k, v, seen, g)
+	}
+	if moduleSignal(t, args) {
+		g("*")
 	}
 	// Any argument that holds a secret, a literal too, by its name, its
 	// module's or a flag in free-form text, is a signal: every name is
@@ -849,3 +852,90 @@ func aggregateRead(p string) bool {
 	}
 	return false
 }
+
+// moduleSignal reports whether a task's module or its arguments are a
+// secret signal (#2220, the blunt rule, rescan 39): arguments given as a
+// YAML alias, whose anchor the scan reads elsewhere; arguments given whole
+// by a template, which can build any argument, as user: "{{ uargs }}" or
+// a module's key=value line with Jinja in it does; one of the arguments
+// the module's argspec marks no_log, at any depth, whatever its value; or
+// a module the converter neither translates nor knows the argspec of.
+func moduleSignal(t map[string]*yaml.Node, args map[string]*yaml.Node) bool {
+	key := moduleKey(t)
+	if key == "" || key == "?" {
+		return false
+	}
+	v := t[key]
+	if a := firstNode(t["action"], t["local_action"]); a != nil {
+		v = a
+		if d := deref(a); d.Kind == yaml.ScalarNode {
+			v = &yaml.Node{Kind: yaml.ScalarNode, Value: strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(d.Value), key))}
+		}
+	}
+	if v != nil && v.Kind == yaml.AliasNode || t["args"] != nil && t["args"].Kind == yaml.AliasNode {
+		return true
+	}
+	short := key[strings.LastIndex(key, ".")+1:]
+	if d := deref(v); d != nil && d.Kind == yaml.ScalarNode && jinjaIn(d.Value) {
+		trim := strings.TrimSpace(d.Value)
+		if !freeFormModules[short] && kvJinja(d.Value) || freeFormModules[short] && !includeModules[short] && strings.HasPrefix(trim, "{{") && strings.HasSuffix(trim, "}}") && strings.Count(trim, "{{") == 1 {
+			return true
+		}
+	}
+	if a := deref(t["args"]); a != nil && a.Kind == yaml.ScalarNode && jinjaIn(a.Value) {
+		return true
+	}
+	hidden, known := moduleNoLogArgs(key)
+	if !known {
+		mod, _ := taskModule(t)
+		return modules[mod] == nil
+	}
+	found := false
+	var walk func(n *yaml.Node, depth int)
+	walk = func(n *yaml.Node, depth int) {
+		if n = deref(n); n == nil || found || depth > 64 {
+			return
+		}
+		for i, c := range n.Content {
+			if n.Kind == yaml.MappingNode && i%2 == 0 && hidden[c.Value] {
+				found = true
+			}
+			walk(c, depth+1)
+		}
+	}
+	for k, a := range args {
+		if hidden[k] {
+			return true
+		}
+		walk(a, 0)
+	}
+	return found
+}
+
+// kvJinja reports whether a module's key=value line has Jinja anywhere
+// but in a value: a word with no =, as "{{ uargs }}" is, or a key, can
+// build arguments; a value's Jinja only fills that value. A line that
+// doesn't split as Ansible's would counts too.
+func kvJinja(line string) bool {
+	words, split := splitArgs(line)
+	if !split {
+		return true
+	}
+	for _, w := range words {
+		if k, _, ok := strings.Cut(w, "="); !ok && jinjaIn(w) || ok && jinjaIn(k) {
+			return true
+		}
+	}
+	return false
+}
+
+// freeFormModules take a line of text, where Jinja is a value's; in any
+// other module's line Jinja can build the arguments themselves.
+var freeFormModules = map[string]bool{"command": true, "shell": true, "script": true, "raw": true, "win_command": true, "win_shell": true,
+	"include": true, "include_vars": true, "include_tasks": true, "include_role": true, "import_tasks": true, "import_role": true,
+	"import_playbook": true, "add_host": true, "group_by": true, "set_fact": true, "meta": true}
+
+// includeModules name a file in their line, which the scan resolves, or
+// withholds every name for one it can't.
+var includeModules = map[string]bool{"include": true, "include_vars": true, "include_tasks": true, "include_role": true,
+	"import_tasks": true, "import_role": true, "import_playbook": true}

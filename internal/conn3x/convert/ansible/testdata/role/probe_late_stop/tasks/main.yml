@@ -1,9 +1,10 @@
 ---
 - name: Write the config.
-  copy:
-    dest: /etc/late-stop.conf
-    content: "{{ late_conf }}\n"
+  lineinfile:
+    path: /etc/late-stop.conf
+    line: "{{ late_conf }}"
     mode: "0644"
+    create: true
 
 - name: Check the config.
   command: grep -qx ok /etc/late-stop.conf
@@ -11,7 +12,8 @@
   register: conf_ok
 
 - name: Write after the check.
-  copy:
-    dest: /etc/late-stop.after
-    content: "after\n"
+  lineinfile:
+    path: /etc/late-stop.after
+    line: "after"
     mode: "0644"
+    create: true

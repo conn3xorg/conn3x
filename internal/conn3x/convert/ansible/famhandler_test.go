@@ -40,7 +40,7 @@ func TestHandlerFamilyDefault(t *testing.T) {
 // and a release whose vars file doesn't set it.
 func TestHandlerFamilyDefaultStays(t *testing.T) {
 	setFact := "- set_fact:\n    d: \"{{ __d }}\"\n  when: d is not defined\n"
-	notify := "- copy: {dest: /etc/x, content: x}\n  notify: h\n"
+	notify := "- lineinfile: {path: /etc/x, line: x, create: true}\n  notify: h\n"
 	handler := "- name: h\n  service: {name: \"{{ d }}\", state: restarted}\n"
 	for name, c := range map[string]struct {
 		files map[string]string

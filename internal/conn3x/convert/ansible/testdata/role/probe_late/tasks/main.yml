@@ -1,9 +1,10 @@
 ---
 - name: Write the config.
-  copy:
-    dest: /etc/late.conf
-    content: "on\n"
+  lineinfile:
+    path: /etc/late.conf
+    line: "on"
     mode: "0644"
+    create: true
 
 - name: Check for the config.
   stat:
@@ -17,17 +18,19 @@
   register: tool
 
 - name: Say the config is there.
-  copy:
-    dest: /etc/late-found
-    content: "found\n"
+  lineinfile:
+    path: /etc/late-found
+    line: "found"
     mode: "0644"
+    create: true
   when: conf.stat.exists
 
 - name: Say the config is missing.
-  copy:
-    dest: /etc/late-missing
-    content: "missing\n"
+  lineinfile:
+    path: /etc/late-missing
+    line: "missing"
     mode: "0644"
+    create: true
   when: not conf.stat.exists
 
 - name: Install the tool.

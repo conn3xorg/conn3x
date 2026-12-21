@@ -563,3 +563,172 @@ func TestSecretPathsRescan38Fixtures(t *testing.T) {
 		})
 	}
 }
+
+// Rescan 39's routes past the blunt rule's signals: module arguments
+// given as a YAML alias or built whole by a template, a role's meta or
+// tasks read from main.json or main, a JSON Vault value, and arguments
+// only a module's argspec marks no_log. Each fixture holds a secret,
+// ZZS, and a plain value, plainvalue; neither may reach the output.
+func TestSecretPathsRescan39(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	t.Setenv("ANSIBLE_FACTS_MODULES", "")
+	t.Setenv("ANSIBLE_INVENTORY", "")
+	for name, files := range map[string]map[string]string{
+		"q1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - debug: {msg: \"{{ item.name }}\"}\n      loop:\n        - &u {name: d, password: \"{{ sv }}\"}\n    - user: *u\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"q2": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - debug: {msg: hi}\n      loop: [1]\n      loop_control:\n        label: &u {name: d, password: \"{{ sv }}\"}\n    - user: *u\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"q3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - debug: {msg: hi}\n      with_items:\n        - &u {name: d, password: \"{{ sv }}\"}\n    - user:\n      args: *u\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"q4": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - debug: {msg: hi}\n      when: &u {name: d, password: \"{{ sv }}\"}\n    - user: *u\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"q5": {
+			"site.yml": "- hosts: db\n  gather_facts: false\n  tasks:\n    - debug: {msg: \"{{ item.name }}\"}\n      loop:\n        - &u {name: d, password: \"{{ sv }}\"}\n- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - user: *u\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"q1r": {
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\n",
+			"roles/r/tasks/main.yml":    "- debug: {msg: \"{{ item.name }}\"}\n  loop:\n    - &u {name: d, password: \"{{ sv }}\"}\n- user: *u\n",
+		},
+		"m3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    uargs: \"{{ dict([['name','d'],['pass'~'word', sv]]) }}\"\n  tasks:\n    - user: \"{{ uargs }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"m11": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    uargs: \"{{ base | combine(extra) }}\"\n    base: {name: d}\n    extra: \"{{ dict([['pass'~'word', sv]]) }}\"\n  tasks:\n    - ansible.builtin.user: \"{{ uargs }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"m12": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - set_fact:\n        uargs: \"{{ dict([['name','d'],['pass'~'word', sv]]) }}\"\n    - user: \"{{ uargs }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"m13": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - user: \"{{ lookup('vars', 'uargs') }}\"\n      vars:\n        uargs: \"{{ dict([['name','d'],['pass'~'word', sv]]) }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"m14": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    ulist:\n      - \"{{ dict([['name','d'],['pass'~'word', sv]]) }}\"\n  tasks:\n    - user: \"{{ item }}\"\n      loop: \"{{ ulist }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"m15": {
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nplainv: plainvalue\nuargs: \"{{ dict([['name','d'],['pass'~'word', sv]]) }}\"\n",
+			"roles/r/tasks/main.yml":    "- user: \"{{ uargs }}\"\n- name: ctl2\n  file: {path: \"/srv/{{ sv }}\", state: directory}\n- name: ctl\n  file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+		},
+		"fm_main.json": {
+			"roles/dep/tasks/main.yml": "- user: {name: d, password: \"{{ sv }}\"}\n",
+			"roles/r/meta/main.json":   "{\"dependencies\":[\"dep\"]}\n",
+			"roles/r/tasks/main.yml":   "- debug: {msg: x}\n",
+			"site.yml":                 "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  roles: [r]\n  tasks:\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"fm_main": {
+			"roles/dep/tasks/main.yml": "- user: {name: d, password: \"{{ sv }}\"}\n",
+			"roles/r/meta/main":        "dependencies: [dep]\n",
+			"roles/r/tasks/main.yml":   "- debug: {msg: x}\n",
+			"site.yml":                 "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  roles: [r]\n  tasks:\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"rm_main.json": {
+			"roles/dep/tasks/main.yml":  "- user: {name: d, password: \"{{ dbpw }}\"}\n",
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nplainv: plainvalue\n",
+			"roles/r/meta/main.json":    "{\"dependencies\":[{\"role\":\"dep\",\"dbpw\":\"{{ sv }}\"}]}\n",
+			"roles/r/tasks/main.yml":    "- name: ctl\n  file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+		},
+		"rm_main": {
+			"roles/dep/tasks/main.yml":  "- user: {name: d, password: \"{{ dbpw }}\"}\n",
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nplainv: plainvalue\n",
+			"roles/r/meta/main":         "dependencies: [{role: dep, dbpw: \"{{ sv }}\"}]\n",
+			"roles/r/tasks/main.yml":    "- name: ctl\n  file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+		},
+		"v1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars_files: [v.json]\n  tasks:\n    - name: show\n      debug: {msg: \"X={{ sv }} {{ plainv }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      copy: {dest: /etc/x, content: \"{{ sv }}\"}\n",
+			"v.json":   "{\"sv\": {\"__ansible_vault\": \"\\u0024ANSIBLE_VAULT;1.1;AES256\\n37666632326332383664313032303365326631376232653464366230613931373462623665366461\\n3334333136313739386361303761646132323438363435390a633465653063313162613231643962\\n64303333633765656130393265373130313466323065666639646565376261373265626236353337\\n3738373537326262350a643963383435653039623830613531303934626166386439303665303563\\n3739\\n\"}, \"plainv\": \"plainvalue\"}",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, files)
+			var res Result
+			var err error
+			if _, ok := files["site.yml"]; ok {
+				res, err = ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+			} else {
+				res, err = ConvertRole(filepath.Join(dir, "roles", "r"))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+			if name == "v1" {
+				leaks(t, res, "plainvalue")
+			}
+		})
+	}
+	// A JSON Vault value alone, its $ escaped, is a signal.
+	res, err := ConvertWith(filepath.Join(writeRole(t, map[string]string{
+		"site.yml": "- hosts: all\n  vars_files: [v.json]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ plainv }}\", create: true}\n",
+		"v.json":   "{\"sv\": {\"__ansible_vault\": \"\\u0024ANSIBLE_VAULT;1.1;AES256\\n6162\\n\"}, \"plainv\": \"ZZSplain\"}",
+	}), "site.yml"), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
+}
+
+// An argument a module's argspec marks no_log is a signal whatever its
+// name and value, from the generated table: one from the module, one its
+// collection shares, one a collection it depends on shares, and copy's
+// content (#2273). So is a module the table doesn't know; a known one
+// with none of them isn't.
+func TestSecretSignalsTable(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	t.Setenv("ANSIBLE_FACTS_MODULES", "")
+	t.Setenv("ANSIBLE_INVENTORY", "")
+	play := func(task string) string {
+		return "- hosts: all\n  vars: {flag: ZZS1}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ flag }}\", create: true}\n    - " + task + "\n"
+	}
+	for _, task := range []string{
+		"cisco.nxos.nxos_vrrp: {group: 1, authentication: abc}",
+		"purestorage.flasharray.purefa_kmip: {name: k, ca_certificate: abc}",
+		"purestorage.flasharray.purefa_kmip: {name: k, api_token: abc}",
+		"arista.eos.eos_config: {lines: [x], provider: abc}",
+		"copy: {dest: /etc/y, content: literal}",
+		"ansible.windows.win_powershell: {script: x, parameters: {value: abc}}",
+		"win_powershell: {script: x, value: abc}",
+		"some.uninstalled.module: {a: 1}",
+		"user: {name: u, password: \"{{ flag }}\"}",
+		"user: *u",
+		"user:\n      args: *u",
+		"user: \"{{ uargs }}\"",
+		"user: name=u {{ extra }}",
+		"ansible.builtin.user: \"{{ item }}\"\n      loop: [a]",
+		"command: \"{{ cmd }}\"",
+	} {
+		src := play(task)
+		if strings.Contains(task, "*u") {
+			src = strings.Replace(src, "  tasks:\n", "  tasks:\n    - debug: {msg: hi}\n      loop: [&u {name: u}]\n", 1)
+		}
+		res, err := ConvertWith(filepath.Join(writeRole(t, map[string]string{"site.yml": src}), "site.yml"), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(res.HCL), "v=ZZS1") {
+			t.Errorf("%s: the play var was written:\n%s", task, res.HCL)
+		}
+	}
+	for _, task := range []string{"community.general.xattr: {path: /a, key: k, value: v}", "user: name=u shell={{ sh }}", "command: \"{{ cmd }} --version\""} {
+		res, err := ConvertWith(filepath.Join(writeRole(t, map[string]string{"site.yml": play(task)}), "site.yml"), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(res.HCL), "v=ZZS1") {
+			t.Errorf("%s: the play var was withheld:\n%s", task, res.HCL)
+		}
+	}
+	// The table parses whole: ansible-core's modules and every collection's.
+	if n := len(noLogArgs()); n < 10000 {
+		t.Errorf("the table holds %d modules", n)
+	}
+	for mod, arg := range map[string]string{"ansible.builtin.copy": "content", "ansible.builtin.user": "password", "cisco.nxos.nxos_vrrp": "authentication", "arista.eos.eos_config": "provider"} {
+		if args, ok := moduleNoLogArgs(mod); !ok || !args[arg] {
+			t.Errorf("%s: %s isn't in the table", mod, arg)
+		}
+	}
+}

@@ -71,9 +71,12 @@ func (c *converter) scanDefined(defaults, vars *yaml.Node) {
 	for _, kv := range pairs(vars) {
 		r.varsKeys[kv[0].Value] = true
 	}
-	meta, err := c.readFile(c.path("meta/main.yml"))
-	if err != nil {
-		meta, err = c.readFile(c.path("meta/main.yaml"))
+	var meta []byte
+	err := fs.ErrNotExist
+	for _, n := range roleMainNames {
+		if meta, err = c.readFile(c.path("meta/" + n)); err == nil {
+			break
+		}
 	}
 	if err == nil {
 		var doc yaml.Node

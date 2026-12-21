@@ -3716,7 +3716,7 @@ func moduleOf(t map[string]*yaml.Node) (string, map[string]*yaml.Node) {
 		}
 		args := map[string]*yaml.Node{}
 		var inline map[string]*yaml.Node
-		switch v := t[k]; v.Kind {
+		switch v := deref(t[k]); v.Kind {
 		case yaml.MappingNode:
 			args = mapping(v)
 		case yaml.ScalarNode:
@@ -3748,7 +3748,7 @@ func moduleOf(t map[string]*yaml.Node) (string, map[string]*yaml.Node) {
 				args["_raw"] = v
 			}
 		}
-		for ak, av := range mapping(t["args"]) {
+		for ak, av := range mapping(deref(t["args"])) {
 			args[ak] = av
 		}
 		// Ansible lets an option written in the line win over args:.

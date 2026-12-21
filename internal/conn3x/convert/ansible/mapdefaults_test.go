@@ -14,7 +14,7 @@ import (
 // says why.
 func TestRoleMapDefaults(t *testing.T) {
 	task := func(when string) string {
-		return "- name: T\n  copy: {dest: /etc/t, content: x}\n  when: " + when + "\n"
+		return "- name: T\n  lineinfile: {path: /etc/t, line: x, create: true}\n  when: " + when + "\n"
 	}
 	net := "net:\n  cni: 'flannel'\n  cidr: '10.244.0.0/16'\n  port: 80\n"
 	for _, tc := range []struct {
@@ -75,12 +75,12 @@ func TestRoleMapDefaults(t *testing.T) {
 		},
 		{
 			name:  "a map default printed through to_nice_json",
-			files: map[string]string{"defaults/main.yml": "opts: {}\n", "tasks/main.yml": "- name: T\n  copy: {dest: /etc/t, content: \"{{ opts | to_nice_json }}\"}\n"},
+			files: map[string]string{"defaults/main.yml": "opts: {}\n", "tasks/main.yml": "- name: T\n  lineinfile: {path: /etc/t, line: \"{{ opts | to_nice_json }}\", create: true}\n"},
 			why:   "the filter to_nice_json, in {{ opts | to_nice_json }}, which writes JSON over several lines indented by 4",
 		},
 		{
 			name:  "a map default no task reads",
-			files: map[string]string{"defaults/main.yml": net, "tasks/main.yml": "- name: T\n  copy: {dest: /etc/t, content: x}\n"},
+			files: map[string]string{"defaults/main.yml": net, "tasks/main.yml": "- name: T\n  lineinfile: {path: /etc/t, line: x, create: true}\n"},
 			want:  []string{`# Default "net" (defaults/main.yml line 1) is a map, which`},
 			not:   []string{`variable "net"`},
 		},

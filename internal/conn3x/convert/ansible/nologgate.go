@@ -82,8 +82,9 @@ var (
 // naming it (#2220 rescan 19); and facts_modules, as ansible_facts_modules
 // or ansible.cfg's facts_modules, which runs fact modules the converter
 // can't see when a play gathers facts (#2220 rescan 30), as
-// ANSIBLE_FACTS_MODULES in the environment does.
-var gateWords = []string{"no_log", "module_defaults", "facts_modules"}
+// ANSIBLE_FACTS_MODULES in the environment does; and __ansible_vault, a
+// Vault value in JSON, whose $ can be written \u0024 (#2220 rescan 39).
+var gateWords = []string{"no_log", "module_defaults", "facts_modules", "__ansible_vault"}
 
 // escapedNoLog is a gate word with any letter written as a YAML or JSON escape,
 // \x, \u or \U, or broken by a \ line continuation at any line break

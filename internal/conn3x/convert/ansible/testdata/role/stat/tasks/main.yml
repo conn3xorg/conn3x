@@ -18,10 +18,11 @@
     state: directory
   when: missing.stat.exists
 - name: Write a starter config
-  ansible.builtin.copy:
-    content: "listen = 8080\n"
-    dest: /tmp/stat-app.conf
+  ansible.builtin.lineinfile:
+    line: "listen = 8080"
+    path: /tmp/stat-app.conf
     mode: "0644"
+    create: true
   when:
     - passwd.stat.exists
     - not missing.stat.exists

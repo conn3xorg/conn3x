@@ -10,9 +10,10 @@
     - web
   tasks:
     - name: Write the motd
-      copy:
-        content: "Managed by Conn3x\n"
-        dest: /etc/motd
+      lineinfile:
+        line: "Managed by Conn3x"
+        path: /etc/motd
+        create: true
     - name: Second site
       include_role:
         name: web

@@ -21,10 +21,11 @@ circuit "cron" {
   }
 
   step "write_the_cron_defaults_file" {
-    file {
-      path    = { debian = "/etc/default/cron-role", redhat = "/etc/sysconfig/cron-role" }[local.os_family[each.key]]
-      content = "# Managed by the cron role\n"
-      mode    = "0644"
+    line {
+      path   = { debian = "/etc/default/cron-role", redhat = "/etc/sysconfig/cron-role" }[local.os_family[each.key]]
+      create = true
+      line   = "# Managed by the cron role"
+      mode   = "0644"
     }
   }
 

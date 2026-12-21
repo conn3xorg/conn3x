@@ -116,14 +116,14 @@ func TestFreeFormGalaxyTasks(t *testing.T) {
 	hcl := map[string]string{}
 	for role, files := range map[string]map[string]string{
 		"geerlingguy.redis": {
-			"tasks/main.yml":    "- name: Include OS-specific variables.\n  include_vars: \"{{ ansible_os_family }}.yml\"\n- name: Configure.\n  copy: {dest: /etc/redis.conf, content: x}\n  notify: restart redis\n",
+			"tasks/main.yml":    "- name: Include OS-specific variables.\n  include_vars: \"{{ ansible_os_family }}.yml\"\n- name: Configure.\n  lineinfile: {path: /etc/redis.conf, line: x, create: true}\n  notify: restart redis\n",
 			"handlers/main.yml": "---\n- name: restart redis\n  service: \"name={{ redis_daemon }} state=restarted\"\n",
 			"vars/Debian.yml":   "redis_daemon: redis-server\n",
 			"vars/RedHat.yml":   "redis_daemon: redis\n",
 		},
 		"geerlingguy.rabbitmq": {
 			"defaults/main.yml": "rabbitmq_daemon: rabbitmq-server\n",
-			"tasks/main.yml":    "- name: Configure.\n  copy: {dest: /etc/rabbitmq.conf, content: x}\n  notify: restart rabbitmq\n",
+			"tasks/main.yml":    "- name: Configure.\n  lineinfile: {path: /etc/rabbitmq.conf, line: x, create: true}\n  notify: restart rabbitmq\n",
 			"handlers/main.yml": "---\n- name: restart rabbitmq\n  service: \"name={{ rabbitmq_daemon }} state=restarted\"\n",
 		},
 		"geerlingguy.nfs": {

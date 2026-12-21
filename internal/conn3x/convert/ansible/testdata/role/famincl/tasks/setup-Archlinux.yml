@@ -1,2 +1,2 @@
 - name: Arch setup.
-  copy: {dest: /etc/famincl-arch, content: "arch\n"}
+  lineinfile: {path: /etc/famincl-arch, line: "arch", create: true}

@@ -18,7 +18,7 @@ func TestPathUnderHomeStaysForReview(t *testing.T) {
 		"file: {name: ~/.kube, state: directory}",
 		"file: {src: ~/app, dest: /usr/local/app, state: link}",
 		"copy: {src: ~/x, dest: /x, remote_src: true}",
-		"copy: {dest: ~/x, content: x}",
+		"lineinfile: {path: ~/x, line: x, create: true}",
 		"template: {src: a.j2, dest: ~/x}",
 		"lineinfile: {path: ~/.bashrc, line: x}",
 		"blockinfile: {dest: ~/.bashrc, block: x}",
@@ -30,7 +30,7 @@ func TestPathUnderHomeStaysForReview(t *testing.T) {
 		dir := writeRole(t, map[string]string{
 			"vars/main.yml":  "home: '~'\n",
 			"templates/a.j2": "x\n",
-			"tasks/main.yml": "- name: Ensure motd.\n  copy: {dest: /etc/motd, content: hi}\n\n- name: Ensure .kube directory exists.\n  " + task + "\n",
+			"tasks/main.yml": "- name: Ensure motd.\n  lineinfile: {path: /etc/motd, line: hi, create: true}\n\n- name: Ensure .kube directory exists.\n  " + task + "\n",
 		})
 		res, err := ConvertRole(dir)
 		if err != nil {
@@ -74,7 +74,7 @@ func TestControllerSrcUnderHomeKeepsItsReason(t *testing.T) {
 func TestPathWithTildeElsewhereConverts(t *testing.T) {
 	for _, task := range []string{
 		"file: {path: /opt/a~b, state: directory}",
-		"copy: {dest: /etc/x~, content: x}",
+		"lineinfile: {path: /etc/x~, line: x, create: true}",
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
 		if res.Converted != 1 || len(res.Review) != 0 {

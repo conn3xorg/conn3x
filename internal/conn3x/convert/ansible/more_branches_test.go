@@ -223,7 +223,7 @@ func TestRoleFamilyDefaultsMore(t *testing.T) {
 	}
 
 	both := "- set_fact: {u: '{{ __u }}'}\n  when: u is not defined\n- set_fact: {g: '{{ __g }}'}\n  when: g is not defined\n"
-	if res := role(both + "- name: C\n  copy: {dest: /etc/a, content: '{{ u }}:{{ g }}'}\n"); !strings.Contains(reasons(res), "content combines several values the caller can set") {
+	if res := role(both + "- name: C\n  lineinfile: {path: /etc/a, line: '{{ u }}:{{ g }}', create: true}\n"); !strings.Contains(reasons(res), "line combines several values the caller can set") {
 		t.Errorf("two caller values: review %+v", res.Review)
 	}
 }
@@ -333,7 +333,7 @@ func TestRoleFamilySetFactListGap(t *testing.T) {
 		t.Errorf("review:\n%s\n%s", why, res.Files["main.circuit.hcl"])
 	}
 	// The file default, read by no loop, still converts.
-	if !strings.Contains(string(res.Files["main.circuit.hcl"]), `content = var.famfact_file != null ? var.famfact_file : { debian = "20-famfact.conf", redhat = "50-famfact.conf" }`) {
+	if !strings.Contains(string(res.Files["main.circuit.hcl"]), `line   = var.famfact_file != null ? var.famfact_file : { debian = "20-famfact.conf", redhat = "50-famfact.conf" }`) {
 		t.Errorf("famfact_file:\n%s", res.Files["main.circuit.hcl"])
 	}
 }

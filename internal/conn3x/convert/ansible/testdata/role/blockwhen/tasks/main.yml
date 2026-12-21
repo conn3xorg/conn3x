@@ -9,10 +9,11 @@
 - name: Red Hat 8 or later
   block:
     - name: Mark el8plus
-      copy:
-        dest: "{{ blockwhen_dir }}/el8plus"
-        content: "x\n"
+      lineinfile:
+        path: "{{ blockwhen_dir }}/el8plus"
+        line: "x"
         mode: "0644"
+        create: true
   when:
     - ansible_facts.os_family == 'RedHat'
     - ansible_facts.distribution_major_version | int >= 8
@@ -21,20 +22,22 @@
 - name: Red Hat 8 only
   block:
     - name: Mark el8
-      copy:
-        dest: "{{ blockwhen_dir }}/el8"
-        content: "x\n"
+      lineinfile:
+        path: "{{ blockwhen_dir }}/el8"
+        line: "x"
         mode: "0644"
+        create: true
   when: ansible_facts.distribution_major_version | int == 8
 
 - name: Debian family
   when: ansible_facts.os_family == 'Debian'
   block:
     - name: Mark debian
-      copy:
-        dest: "{{ blockwhen_dir }}/debian"
-        content: "x\n"
+      lineinfile:
+        path: "{{ blockwhen_dir }}/debian"
+        line: "x"
         mode: "0644"
+        create: true
 
 # geerlingguy.varnish's: a switch default, here with a task's own when and
 # a block inside with its own.
@@ -42,21 +45,24 @@
   when: blockwhen_on
   block:
     - name: Mark on
-      copy:
-        dest: "{{ blockwhen_dir }}/on"
-        content: "x\n"
+      lineinfile:
+        path: "{{ blockwhen_dir }}/on"
+        line: "x"
         mode: "0644"
+        create: true
     - name: Mark extra
-      copy:
-        dest: "{{ blockwhen_dir }}/extra"
-        content: "x\n"
+      lineinfile:
+        path: "{{ blockwhen_dir }}/extra"
+        line: "x"
         mode: "0644"
+        create: true
       when: blockwhen_extra
     - name: Inner
       when: [blockwhen_inner, "not blockwhen_extra"]
       block:
         - name: Mark inner
-          copy:
-            dest: "{{ blockwhen_dir }}/inner"
-            content: "x\n"
+          lineinfile:
+            path: "{{ blockwhen_dir }}/inner"
+            line: "x"
             mode: "0644"
+            create: true

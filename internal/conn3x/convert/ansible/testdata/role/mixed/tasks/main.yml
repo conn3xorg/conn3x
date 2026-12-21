@@ -21,10 +21,11 @@
   become: true
 
 - name: Mode from a default
-  copy:
-    dest: /etc/mixed.txt
-    content: "hi\n"
+  lineinfile:
+    path: /etc/mixed.txt
+    line: "hi"
     mode: "{{ mixed_mode }}"
+    create: true
 
 - name: Path from a default
   file:

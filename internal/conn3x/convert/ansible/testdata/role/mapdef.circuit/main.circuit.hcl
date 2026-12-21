@@ -14,37 +14,41 @@ circuit "mapdef" {
 
   step "mark_the_flannel_network" {
     when = var.mapdef_net.cni == "flannel"
-    file {
-      path    = "/etc/mapdef-flannel"
-      content = "flannel\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/mapdef-flannel"
+      create = true
+      line   = "flannel"
+      mode   = "0644"
     }
   }
 
   step "mark_another_network" {
     when = var.mapdef_net.cni != "flannel"
-    file {
-      path    = "/etc/mapdef-other"
-      content = "other\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/mapdef-other"
+      create = true
+      line   = "other"
+      mode   = "0644"
     }
   }
 
   step "mark_options_set" {
     when = length(keys(var.mapdef_opts)) > 0
-    file {
-      path    = "/etc/mapdef-opts"
-      content = "opts\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/mapdef-opts"
+      create = true
+      line   = "opts"
+      mode   = "0644"
     }
   }
 
   step "mark_entries_set" {
     when = length(var.mapdef_hba) > 0
-    file {
-      path    = "/etc/mapdef-hba"
-      content = "hba\n"
-      mode    = "0644"
+    line {
+      path   = "/etc/mapdef-hba"
+      create = true
+      line   = "hba"
+      mode   = "0644"
     }
   }
 }

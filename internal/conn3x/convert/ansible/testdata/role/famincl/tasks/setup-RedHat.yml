@@ -1,2 +1,2 @@
 - name: Red Hat setup.
-  copy: {dest: /etc/famincl-redhat, content: "redhat\n"}
+  lineinfile: {path: /etc/famincl-redhat, line: "redhat", create: true}

@@ -39,7 +39,7 @@ func TestProbeDefaultMissingForSomeReleases(t *testing.T) {
 	for _, want := range []string{
 		`data "conn3x_command" "gap_stat" { for_each = var.hosts command = var.probegap_path != null ? "[ -e '${replace(var.probegap_path, "'", "'\\''")}' ]`,
 		`lifecycle { precondition { condition = var.probegap_path != null || contains(["debian/Debian-13.yml", "redhat/RedHat-10.yml"], local.vars_file[each.key]) error_message = "${each.key} loads none of the role's vars files that set probegap_path, so Ansible would stop here too. Set var.probegap_path for it." } }`,
-		`probe "gap_run" { command = var.probegap_bin != null ? "exec '${replace(var.probegap_bin, "'", "'\\''")}'" : { "debian/Debian-13.yml" = "exec /usr/bin/false", "redhat/RedHat-10.yml" = "exec /usr/bin/true" }[local.vars_file[each.key]]`,
+		`probe "gap_run" { command = var.probegap_bin != null ? "exec '${replace(var.probegap_bin, "'", "'\\''")}' --version" : { "debian/Debian-13.yml" = "exec /usr/bin/false --version", "redhat/RedHat-10.yml" = "exec /usr/bin/true --version" }[local.vars_file[each.key]]`,
 		`precondition { condition = var.probegap_bin != null || contains(["debian/Debian-13.yml", "redhat/RedHat-10.yml"], local.vars_file[each.key])`,
 	} {
 		if !strings.Contains(main, want) {
@@ -77,7 +77,7 @@ func TestProbeDefaultMissingStays(t *testing.T) {
 			`refers to "probegap_bin", defaulted by a set_fact to __probegap_bin, which vars/RedHat-10.yml sets to a Jinja expression, and a probe needs it as plain text for every family`},
 		"unfollowed": {"tasks/variables.yml", "- name: Define probegap_path.", "- include_vars: \"{{ lookup('env', 'X') }}\"\n- name: Define probegap_path.",
 			`path refers to "probegap_path", which isn't a role variable the converter can fill in`},
-		"two callers": {"tasks/main.yml", `command: "{{ probegap_bin }}"`, `command: "{{ probegap_bin }} {{ probegap_path }}"`,
+		"two callers": {"tasks/main.yml", `command: "{{ probegap_bin }} --version"`, `command: "{{ probegap_bin }} {{ probegap_path }}"`,
 			"combines several values the caller can set, which the converter can't write in a probe yet"},
 	} {
 		files := map[string]string{}
