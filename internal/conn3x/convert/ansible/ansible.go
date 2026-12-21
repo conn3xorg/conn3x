@@ -2921,8 +2921,9 @@ var plainArg = map[string]bool{"key": true, "ca_cert": true, "cacert": true, "cl
 
 // secretArgWord is a word convert.Secretish doesn't read as a secret: a
 // pre-shared key (psk), an SNMP community, a PIN, a keytab, an
-// Authorization header, a webhook's URL or a connection string.
-var secretArgWord = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:communit(?:y|ies)|psks?|pins?|keytabs?|authorization|webhooks?|connection_?strings?)(?:[^a-z]|$)`)
+// Authorization header, a webhook's URL, a connection string, an offline
+// domain join blob or a Wi-Fi security block.
+var secretArgWord = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:communit(?:y|ies)|psks?|pins?|keytabs?|authorization|webhooks?|connection_?strings?|offline_join_blob|wifi_sec)(?:[^a-z]|$)`)
 
 const secretLeftOut = "(secret left out; see the playbook)"
 

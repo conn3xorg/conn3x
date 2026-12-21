@@ -629,6 +629,10 @@ func (c *converter) findRole(name string) (string, string) {
 	if !filepath.IsLocal(rel) {
 		return "", outside
 	}
+	if slices.Contains(strings.Split(filepath.ToSlash(rel), "/"), ".git") {
+		// The no_log gate skips the top .git, so it can't vouch for one there.
+		return "", fmt.Sprintf("runs the role %s, from a .git directory, which the converter doesn't read", name)
+	}
 	if !isRole(rel) {
 		return "", fmt.Sprintf("runs the role %s, which isn't at %s beside the playbook; install it there, as with ansible-galaxy role install -p roles, and convert again", name, rel)
 	}

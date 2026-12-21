@@ -1367,3 +1367,44 @@ func TestSecretPathsNoLogGateFiles(t *testing.T) {
 		}
 	})
 }
+
+// A .git file, as a worktree or submodule has, doesn't stop the no_log
+// gate's walk; a role in .git, which the gate skips, isn't read; and an
+// argument the module hides, as user's password is, withholds what it
+// reads, no_log or not (#2220 rescan 18).
+func TestSecretPathsGitAndArgs(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	k8s := "- kubernetes.core.k8s: {template: t.j2, state: present}\n  no_log: true\n"
+	for name, files := range map[string]map[string]string{
+		".git file":         rescan13("role/tasks/main.yml", k8s, "role/templates/t.j2", "{{ seed }}\n", "role/.git", "gitdir: ../x\n"),
+		"user password":     rescan13("role/tasks/main.yml", "- user: {name: bob, password: \"{{ seed }}\"}\n"),
+		"nested secret":     rescan13("role/tasks/main.yml", "- uri:\n    url: http://x\n    headers: {Authorization: \"{{ seed }}\"}\n"),
+		"free-form secret":  rescan13("role/tasks/main.yml", "- htpasswd: path=/etc/ht name=bob password={{ seed }}\n"),
+		"wifi_sec":          rescan13("role/tasks/main.yml", "- nmcli: {conn_name: w, type: wifi, ifname: wlan0, ssid: s, wifi_sec: \"{{ seed }}\", state: present}\n"),
+		"offline_join_blob": rescan13("role/tasks/main.yml", "- microsoft.ad.membership: {dns_domain_name: example.com, offline_join_blob: \"{{ seed }}\", state: domain}\n"),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+	sink := "    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n"
+	play := func(t *testing.T, files map[string]string) {
+		t.Helper()
+		res, err := ConvertWith(filepath.Join(writeRole(t, files), "site.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, "ZZS")
+	}
+	t.Run("play .git file", func(t *testing.T) {
+		play(t, map[string]string{".git": "gitdir: ../x\n", "site.yml": "- hosts: all\n  vars:\n    pv: ZZS1\n    x: &t\n      - debug: {msg: \"{{ lookup('vars', 'pv') }}\"}\n        no_log: true\n  tasks: *t\n  pre_tasks:\n" + sink})
+	})
+	t.Run("play user password", func(t *testing.T) {
+		play(t, map[string]string{"site.yml": "- hosts: all\n  vars: {pv: ZZS1}\n  tasks:\n" + sink + "    - user: {name: bob, password: \"{{ pv }}\"}\n"})
+	})
+	t.Run("play role's user password", func(t *testing.T) {
+		play(t, map[string]string{"site.yml": "- hosts: all\n  vars: {pv: ZZS1}\n  roles: [r]\n  tasks:\n" + sink, "roles/r/tasks/main.yml": "- user: {name: bob, password: \"{{ pv }}\"}\n"})
+	})
+	t.Run("role named .git", func(t *testing.T) {
+		play(t, map[string]string{"site.yml": "- hosts: all\n  vars: {pv: ZZS1}\n  roles: [.git]\n  tasks:\n" + sink, ".git/tasks/main.yml": "- kubernetes.core.k8s: {template: t.j2}\n  no_log: true\n", ".git/templates/t.j2": "{{ pv }}\n"})
+	})
+}

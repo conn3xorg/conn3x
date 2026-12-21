@@ -37,7 +37,7 @@ func noLogAnywhere(root *os.Root, dir string) bool {
 		switch {
 		case err != nil:
 			return err
-		case p == ".git":
+		case p == ".git" && d.IsDir():
 			return fs.SkipDir // Ansible reads nothing there; a role named .git deeper it does
 		case d.IsDir() && codeDirs[d.Name()], codeExts[strings.ToLower(path.Ext(p))]:
 			found = true // code, or a collection, which can set no_log itself

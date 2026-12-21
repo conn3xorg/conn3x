@@ -296,6 +296,15 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 					readsIn(k, v, seen, hide)
 				}
 			}
+			// An argument the module hides, as its argspec's no_log does,
+			// is read as a no_log task's is, no_log or not (#2220 rescan
+			// 18).
+			if !hides {
+				_, args := taskModule(t)
+				for k, v := range args {
+					secretArgReads(k, v, seen, hide)
+				}
+			}
 			for _, k := range []string{"block", "rescue", "always"} {
 				walk(seq(deref(t[k])), file, hides)
 			}
@@ -343,6 +352,24 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 	}
 	for _, f := range roots {
 		walk(seq(f.node), f.path, noLog)
+	}
+}
+
+// secretArgReads calls f with each name an argument k, with value v, or
+// one nested in it, that secretArgValue calls a secret reads.
+func secretArgReads(k string, v *yaml.Node, seen map[bareNode]bool, f func(string)) {
+	switch v = deref(v); {
+	case v == nil:
+	case secretArgValue(k, v):
+		readsIn(k, v, seen, f)
+	case v.Kind == yaml.MappingNode:
+		for _, kv := range pairs(v) {
+			secretArgReads(kv[0].Value, kv[1], seen, f)
+		}
+	case v.Kind == yaml.SequenceNode:
+		for _, e := range v.Content {
+			secretArgReads(k, e, seen, f)
+		}
 	}
 }
 
