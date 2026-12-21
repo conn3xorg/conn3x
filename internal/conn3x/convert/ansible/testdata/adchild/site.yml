@@ -1,12 +1,12 @@
 - name: EMEA child domain
   hosts: emea_dc
-  vars:
-    parent: lab.example.com
+  # Literals, not a play var: a password argument is a secret signal,
+  # which withholds every play var (#2220).
   tasks:
     - name: Make emea.lab.example.com
       microsoft.ad.domain_child:
-        dns_domain_name: emea.{{ parent }}
-        domain_admin_user: 'admin@{{ parent }}'
+        dns_domain_name: emea.lab.example.com
+        domain_admin_user: 'admin@lab.example.com'
         domain_admin_password: '{{ enterprise_admin_password }}'
         safe_mode_password: '{{ dsrm_password }}'
         database_path: 'D:\NTDS'
@@ -17,7 +17,7 @@
       microsoft.ad.domain_child:
         dns_domain_name: corp.example.net
         domain_type: tree
-        parent_domain_name: '{{ parent }}'
-        domain_admin_user: 'admin@{{ parent }}'
+        parent_domain_name: 'lab.example.com'
+        domain_admin_user: 'admin@lab.example.com'
         domain_admin_password: '{{ enterprise_admin_password }}'
         safe_mode_password: '{{ dsrm_password }}'
