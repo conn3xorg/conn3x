@@ -132,6 +132,8 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		}
 		if v := mapping(deref(args["apply"]))["no_log"]; v != nil && !noLogOff(v) {
 			hide = true
+		} else if a := deref(args["apply"]); a != nil && a.Kind != yaml.MappingNode {
+			w.g.seeds["*"] = true // apply: built by Jinja could set no_log
 		}
 		inner := false
 		switch mod {

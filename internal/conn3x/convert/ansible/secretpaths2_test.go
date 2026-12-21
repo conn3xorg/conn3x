@@ -1310,3 +1310,60 @@ func TestSecretPathsNoLogGateSpellings(t *testing.T) {
 		play(t, map[string]string{"site.yml": head, "roles/.git/tasks/main.yml": "- debug: {msg: \"{{ pv }}\"}\n  no_log: true\n"})
 	})
 }
+
+// The no_log gate reads every file whole, parses each as YAML whatever its
+// name, as Ansible parses any file it includes, matches a \ continuation
+// at a CR, NEL, LS or PS line break too, and trips on code or a collection
+// in the tree, a !!binary scalar and an apply: built by Jinja (#2220
+// rescan 17).
+func TestSecretPathsNoLogGateFiles(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	task := func(key string) string {
+		return "- debug:\n    msg: \"{{ lookup('vars', 'a', default='', *['se' ~ 'ed']) }}\"\n  ? " + key + "\n  : true\n"
+	}
+	inc := func(name, body string) map[string]string {
+		return rescan13("role/tasks/main.yml", "- include_tasks: "+name+"\n", "role/tasks/"+name, body)
+	}
+	// The escape starts 300 bytes before the 64 KiB a chunked read stopped
+	// at, and runs past it.
+	pad := strings.Repeat("#", 65536-300-len(strings.TrimSuffix(task("X"), "X\n  : true\n"))-1) + "\n"
+	cases := map[string]map[string]string{
+		"txt CR":      inc("t.txt", task("\"no\\\r    _log\"")),
+		"txt NEL":     inc("t.txt", task("\"no\\\u0085    _log\"")),
+		"txt LS":      inc("t.txt", task("\"no\\\u2028    _log\"")),
+		"txt PS":      inc("t.txt", task("\"no\\\u2029    _log\"")),
+		"YML":         inc("t.YML", task("\"no\\\r    _log\"")),
+		"yml.j2":      inc("t.yml.j2", task("\"no\\\r    _log\"")),
+		"tasks":       inc("t.tasks", task("\"no\\\r    _log\"")),
+		"long break":  inc("t.txt", pad+task("\"no\\\n"+strings.Repeat(" ", 700)+"_log\"")),
+		"many breaks": inc("t.txt", pad+task("\"no"+strings.Repeat("\\\n  ", 250)+"_log\"")),
+		"module":      rescan13("role/tasks/main.yml", "- mymod: {pw: \"{{ seed }}\"}\n", "role/library/mymod.py", "# a module\n"),
+		"collections": rescan13("role/tasks/main.yml", secretLine("seed"), "role/collections/x", "a\n"),
+		"binary key":  rescan13("role/tasks/main.yml", task("!!binary bm9fbG9n")),
+		"apply jinja": rescan13("role/tasks/main.yml", "- include_tasks:\n    file: t.yml\n    apply: \"{{ ap }}\"\n", "role/tasks/t.yml", "- shell: echo {{ seed }}\n"),
+	}
+	for name, files := range cases {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+	t.Run("play txt NEL", func(t *testing.T) {
+		res, err := ConvertWith(filepath.Join(writeRole(t, map[string]string{
+			"site.yml": "- hosts: all\n  vars: {pv: ZZS1}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n    - include_tasks: t.txt\n",
+			"t.txt":    "- debug:\n    msg: \"{{ lookup('vars', 'a', default='', *['p' ~ 'v']) }}\"\n  ? \"no\\\u0085    _log\"\n  : true\n"}), "site.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, "ZZS")
+	})
+	// A binary file and a template with no no_log keep a plain default.
+	t.Run("none", func(t *testing.T) {
+		res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "tasks/main.yml": secretLine("flag"),
+			"templates/t.j2": "{% if flag %}{{ flag }}{% endif %}\n", "files/blob.bin": "\x00\xff\x89PNG\r\n\x1a\n{{"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+			t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+		}
+	})
+}
