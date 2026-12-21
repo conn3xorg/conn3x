@@ -128,7 +128,8 @@ func TestReviewEchoHidesSecretFlags(t *testing.T) {
 // A secret a play variable holds counts once filled in.
 func TestHostModulesRefusesSecretVariable(t *testing.T) {
 	res := convertHostModules(t, "- hosts: box\n  vars: {repo: 'https://bob:SEKRETvalue1@example.com/'}\n  tasks:\n    - name: t\n      community.general.foo: {url: '{{ repo }}'}\n")
-	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like a secret") || strings.Contains(shown(res), "SEKRET") {
+	// The play withholds it, so the step reads its secret mark (#2220).
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "uses a secret the play") || strings.Contains(shown(res), "SEKRET") {
 		t.Errorf("review %+v\n%s", res.Review, res.HCL)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -788,9 +789,13 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// below the play's own, as in Ansible. Only one every host in the play
 	// shares can become a value in a step; one that differs by host stays
 	// for review.
+	// A value the play withholds is always secretMark, one that looks like
+	// a secret too, which a step or a reason would otherwise print (#2220
+	// rescan 22; so since #2208).
+	withheld := func(k string) bool { return c.playSecrets[k] || c.union["*"] || c.union[""] }
 	for k, v := range common {
 		vars[k] = hideSecret(k, v)
-		if c.playSecrets[k] && !convert.LooksSecret(v) {
+		if withheld(k) {
 			vars[k] = secretMark
 		}
 	}
@@ -800,8 +805,8 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		for k, v := range mapping(src) {
 			if v.Kind == yaml.ScalarNode {
 				vars[k] = hideSecret(k, v.Value)
-				if c.playSecrets[k] && v.Value != vaultMark && !convert.LooksSecret(v.Value) {
-					vars[k] = secretMark // the others have reasons of their own
+				if withheld(k) && v.Value != vaultMark {
+					vars[k] = secretMark // a vault value has a reason of its own
 				}
 				delete(c.retypedVars, k)
 				if why := yaml11Retyped(k, v); why != "" {
@@ -2289,9 +2294,9 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 				// The item may be the secret, which the pattern can't see alone.
 				reason = "loops over items, and for one of them: " + why
 			case why != "":
-				reason = fmt.Sprintf("loops over %q, and for that item: %s", hideName(it), why)
+				reason = fmt.Sprintf("loops over %s, and for that item: %s", c.quotedItem(it), why)
 			case !sameForItem(steps, got, markRefs(it, vars, c.role)):
-				reason = fmt.Sprintf("loops over %q, which Ansible reads differently from the other items, such as a package name it splits at a comma; write the task once per item", hideName(it))
+				reason = fmt.Sprintf("loops over %s, which Ansible reads differently from the other items, such as a package name it splits at a comma; write the task once per item", c.quotedItem(it))
 			}
 		}
 		// Written maps can be checked the same way, each item's fields
@@ -2846,6 +2851,32 @@ func (c *converter) playIssue(body *hclwrite.Body, play string, node *yaml.Node,
 	convert.Comment(body, fmt.Sprintf("TODO(convert): Play %q (%s line %d) %s.", play, c.file, node.Line, reason))
 }
 
+// withholdsAny reports whether the conversion withholds any value, by the
+// no_log gate or a secret: then no review reason or echo quotes a value
+// that could be one (#2220 rescan 22).
+func (c *converter) withholdsAny() bool {
+	if len(c.union) > 0 || len(c.playSecrets) > 0 || c.role != nil && len(c.role.secretVia) > 0 {
+		return true
+	}
+	if c.role != nil {
+		for k := range c.role.secretNames {
+			if c.role.secretDefault(k) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// quotedItem is a loop item for a review reason: quoted, unless the
+// conversion withholds any value, when it isn't shown.
+func (c *converter) quotedItem(it string) string {
+	if c.withholdsAny() {
+		return "an item"
+	}
+	return strconv.Quote(hideName(it))
+}
+
 // issue records a task for review and leaves it in the output as comments.
 func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, reason string) {
 	name = hideName(name)
@@ -2891,7 +2922,7 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	node = varsLeftOut(node)
 	// Where the conversion withholds any value, the no_log gate's or a
 	// secret's, only the task's keys are echoed.
-	if len(c.union) > 0 || len(c.playSecrets) > 0 || c.role != nil && len(c.role.secretVia) > 0 {
+	if c.withholdsAny() {
 		node = valuesLeftOut(node)
 	}
 	out, _ := yaml.Marshal([]*yaml.Node{redactedTask(node)})

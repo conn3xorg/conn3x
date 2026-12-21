@@ -107,7 +107,7 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		}
 		for k := range t {
 			if k == "loop" || strings.HasPrefix(k, "with_") {
-				sets = append(sets, firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item"))
+				sets = append(sets, firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item"), "ansible_loop")
 			}
 		}
 		for _, s := range sets {
@@ -156,7 +156,7 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 				w.g.seeds["*"] = true
 			}
 			inner = hide || w.roleHides(name)
-		case "group_by":
+		case "group_by", "add_host":
 			// The groups it builds are read through these.
 			for _, g := range []string{"group_names", "groups"} {
 				w.g.edges[g] = append(w.g.edges[g], reads...)
@@ -266,6 +266,12 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 		w.g.seeds["*"] = true
 	}
 	ctx := readsOf(p, func(k string) bool { return lists[k] })
+	// What the play's name and hosts read, these magic variables hold.
+	for k, names := range map[string][]string{"name": {"ansible_play_name"}, "hosts": {"ansible_play_hosts", "ansible_play_hosts_all", "ansible_play_batch", "play_hosts"}} {
+		for _, n := range names {
+			readsIn(k, p[k], map[bareNode]bool{}, func(x string) { w.g.edges[n] = append(w.g.edges[n], x) })
+		}
+	}
 	for _, e := range seq(p["vars_prompt"]) {
 		name := scalar(mapping(e)["name"])
 		scalarsIn(e, func(s string) { jinjaNames(s, false, func(x string) { w.g.edges[name] = append(w.g.edges[name], x) }) })

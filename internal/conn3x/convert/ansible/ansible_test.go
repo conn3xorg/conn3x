@@ -1330,7 +1330,9 @@ func TestSecretLineRendered(t *testing.T) {
 		"- hosts: all\n  tasks:\n    - lineinfile: {path: /etc/a, line: \"{{ item }}\"}\n      loop: [password=hunter2xyz]\n",
 	} {
 		res := convertString(t, play)
-		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, looksSecret) || strings.Contains(string(res.HCL), "hunter2xyz\"") || strings.Contains(res.Review[0].Reason, "hunter2") {
+		// A play var the play withholds reads as its secret; a loop item
+		// that looks like one, as one.
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, looksSecret) && !strings.Contains(res.Review[0].Reason, "uses a secret the play") || strings.Contains(string(res.HCL), "hunter2xyz\"") || strings.Contains(res.Review[0].Reason, "hunter2") {
 			t.Errorf("review %+v\n%s", res.Review, res.HCL)
 		}
 	}

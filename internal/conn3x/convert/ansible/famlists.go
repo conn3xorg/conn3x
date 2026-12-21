@@ -193,7 +193,7 @@ func (c *converter) listForEach(x string) (expr string, present []osFamily, why 
 		var quoted []string
 		for _, it := range items {
 			if seen[it] {
-				return "", nil, fmt.Sprintf("loops over %q, which %s lists %q in twice, and a step runs once per item", x, f.where(), it)
+				return "", nil, fmt.Sprintf("loops over %q, which %s lists %s in twice, and a step runs once per item", x, f.where(), c.quotedItem(it))
 			}
 			seen[it] = true
 			quoted = append(quoted, hclString(it))

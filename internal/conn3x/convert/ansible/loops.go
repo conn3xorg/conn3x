@@ -541,8 +541,9 @@ func (c *converter) loopOverWhy(v string) string {
 		return ""
 	}
 	if why := c.role.defaultWhy[x]; why != "" {
-		if j := jinjaItem(c.role.defaultNodes[x]); j != "" {
-			return fmt.Sprintf("loops over %s, a role default whose items are maps with Jinja in them, such as %q, and the converter builds a default from others only as text or a list of text", x, j)
+		// Not its items' text, which can hold a secret (#2220 rescan 22).
+		if jinjaItem(c.role.defaultNodes[x]) != "" {
+			return fmt.Sprintf("loops over %s, a role default whose items are maps with Jinja in them, and the converter builds a default from others only as text or a list of text", x)
 		}
 		return fmt.Sprintf("loops over %s, a role default that %s", x, why)
 	}

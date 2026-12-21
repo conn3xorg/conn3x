@@ -1600,6 +1600,11 @@ func templateModule(in *input) ([]step, string) {
 	if d == nil || d.boolean || d.number || in.role.computed[name] != "" || strings.ContainsAny(d.value, "{}~") {
 		name = ""
 	}
+	// One the role withholds, the no_log gate's every default too, would
+	// print its value in the step and the variable's description.
+	if name != "" && (in.role.secrets[name] > 0 || in.role.secretVia[name]) {
+		return nil, "renders a template named by a role default the converter withholds, whose name would show its value; set src to the template's path"
+	}
 	// src named by the host's family, as memcached-{{ ansible_facts.os_family }}.conf.j2,
 	// is one template per family, each converted, and the step picks by family.
 	files := familySrcs(scalar(in.args["src"]), in.family)

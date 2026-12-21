@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -357,14 +358,36 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 // module's arguments, whose keys the converter doesn't split, could be
 // any, so all it reads.
 func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(string)) {
+	read := map[string]bool{}
+	g := func(x string) { read[x] = true; f(x) }
 	_, args := taskModule(t)
 	for _, a := range []*yaml.Node{t["args"], args["args"]} {
 		if a = deref(a); a != nil && a.Kind == yaml.ScalarNode {
-			readsIn("args", a, seen, f)
+			readsIn("args", a, seen, g)
 		}
 	}
+	// Ansible splits a free form only at a space or a line break, where the
+	// converter splits at any space: one with another can't be read.
+	if strings.ContainsFunc(scalar(args["_raw"]), func(r rune) bool { return r != ' ' && r != '\n' && unicode.IsSpace(r) }) {
+		g("*")
+	}
 	for k, v := range args {
-		secretArgReads(k, v, seen, f)
+		secretArgReads(k, v, seen, g)
+	}
+	// A hidden argument that reads the loop's item, or ansible_loop, reads
+	// what the loop does: past the allow-list, as a password lookup's file
+	// is, every name (#2220 rescan 22).
+	if read[firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")] || read["ansible_loop"] {
+		for k, v := range t {
+			if k == "loop" || k == "until" || strings.HasPrefix(k, "with_") {
+				scalarsIn(v, func(s string) {
+					if !plainJinja(s) {
+						f("*")
+					}
+				})
+				readsIn(k, v, map[bareNode]bool{}, f)
+			}
+		}
 	}
 }
 
@@ -604,10 +627,10 @@ var (
 	litPlugin  = regexp.MustCompile(`^\s*['"]([^'"\\]*)['"]\s*[,)]`)
 	// plainLookups, with plainLoops, are lookups that read no variable
 	// by a name they build, nor a template; vars has its own rule.
-	// Not file, lines, pipe, ini, csvfile, url or unvault: what they read
-	// can be the role's own defaults, as lookup('file', role_path ~
-	// '/defaults/main.yml') is.
-	plainLookups = map[string]bool{"vars": true, "env": true, "password": true, "config": true, "inventory_hostnames": true, "varnames": true}
+	// Not file, lines, pipe, ini, csvfile, url, unvault, password or
+	// config: what they read can be the role's own defaults, as
+	// lookup('file', role_path ~ '/defaults/main.yml') is, or a setting.
+	plainLookups = map[string]bool{"vars": true, "env": true, "inventory_hostnames": true, "varnames": true}
 	varsMethod   = regexp.MustCompile(`^\s*(?:\.\s*|\[\s*['"])(?:get|items|keys|values|pop|popitem|setdefault|update|copy|fromkeys|clear|_)`)
 	litTerms     = regexp.MustCompile(`^\s*(?:'[^'\\]*'|"[^"\\]*")(?:\s*,\s*(?:'[^'\\]*'|"[^"\\]*"))*\s*(?:\)|,\s*default\s*=)`)
 	varsWord     = regexp.MustCompile(`\b(host)?vars\b`)

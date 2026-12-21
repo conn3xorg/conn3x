@@ -1618,3 +1618,69 @@ func TestSecretPathsRescan21(t *testing.T) {
 		})
 	}
 }
+
+// A withheld play value that looks like a secret is never written into a
+// step or a reason; a password or config lookup, or ansible_loop, feeding
+// a hidden argument through a loop withholds every name; a free form with
+// a space Ansible doesn't split at can't be read; a loop reason quotes no
+// default's items; add_host ties groups, a play's name ties
+// ansible_play_name; and a template named by a withheld default isn't
+// converted (#2220 rescan 22).
+func TestSecretPathsRescan22(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	play := func(t *testing.T, inv string, files map[string]string) {
+		t.Helper()
+		dir := writeRole(t, files)
+		opts := Options{Roles: true}
+		if inv != "" {
+			writeFile(t, filepath.Join(dir, "hosts.yml"), inv)
+			i, err := ReadInventory(filepath.Join(dir, "hosts.yml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts.Inventory = i
+		}
+		res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, "ZZS")
+	}
+	uses := "    - file: {path: \"/etc/{{ seed }}\", state: directory}\n    - sysctl: {name: a.b, value: \"{{ seed }}\"}\n    - cron: {name: x, job: \"run {{ seed }}\", minute: \"5\"}\n"
+	hidden := "    - user: {name: bob, password: \"{{ seed }}\"}\n"
+	gate := "    - command: \"login {{ seed }}\"\n      no_log: true\n"
+	for name, files := range map[string]map[string]string{
+		"looks":             {"site.yml": "- hosts: all\n  vars: {seed: \"token=ZZS1e02zzzqq\"}\n  tasks:\n" + hidden + uses},
+		"looks url":         {"site.yml": "- hosts: all\n  vars: {seed: \"https://u:ZZS1e04zzzqq@h/x\"}\n  tasks:\n" + hidden + uses},
+		"gate":              {"site.yml": "- hosts: all\n  vars: {seed: \"token=ZZS1e02zzzqq\"}\n  tasks:\n" + gate + uses},
+		"vars_files":        {"site.yml": "- hosts: all\n  vars_files: [v.yml]\n  tasks:\n" + hidden + uses, "v.yml": "seed: \"token=ZZS1e02zzzqq\"\n"},
+		"password lookup":   {"site.yml": "- hosts: all\n  vars: {seed: ZZS1}\n  tasks:\n    - user: {name: bob, password: \"{{ item }}\"}\n      loop: \"{{ [lookup('password', 'site.yml')] }}\"\n    - copy: {dest: /etc/x, content: \"{{ seed }}\"}\n"},
+		"config lookup":     {"site.yml": "- hosts: all\n  vars: {ansible_user: ZZS1}\n  tasks:\n    - user: {name: bob, password: \"{{ item }}\"}\n      loop: \"{{ [lookup('config', 'remote_user', plugin_type='connection', plugin_name='ssh')] }}\"\n"},
+		"ansible_loop":      {"site.yml": "- hosts: all\n  vars: {seed: ZZS1}\n  tasks:\n    - user: {name: bob, password: \"{{ ansible_loop.allitems | first }}\"}\n      loop: [\"{{ seed }}\"]\n      loop_control: {extended: true}\n    - copy: {dest: /etc/x, content: \"{{ seed }}\"}\n"},
+		"add_host":          {"site.yml": "- hosts: all\n  vars: {seed: ZZS1}\n  tasks:\n    - add_host: {name: \"{{ seed }}\"}\n    - user: {name: bob, password: \"{{ groups.all | first }}\"}\n    - copy: {dest: /etc/x, content: \"{{ seed }}\"}\n"},
+		"ansible_play_name": {"site.yml": "- hosts: all\n  name: \"{{ seed }}\"\n  vars: {seed: ZZS1}\n  tasks:\n    - user: {name: bob, password: \"{{ ansible_play_name }}\"}\n    - copy: {dest: /etc/x, content: \"{{ seed }}\"}\n"},
+	} {
+		t.Run(name, func(t *testing.T) { play(t, "", files) })
+	}
+	t.Run("inventory gate", func(t *testing.T) {
+		play(t, "all:\n  hosts: {h1: {}}\n  vars: {seed: \"token=ZZS1e02zzzqq\"}\n", map[string]string{"site.yml": "- hosts: all\n  tasks:\n" + gate + uses})
+	})
+	for name, files := range map[string]map[string]string{
+		"loop password":  rescan13("role/tasks/main.yml", "- user: {name: bob, password: \"{{ item }}\"}\n  loop: \"{{ [lookup('password', role_path ~ '/defaults/main.yml')] }}\"\n"),
+		"with_items pw":  rescan13("role/tasks/main.yml", "- user: {name: bob, password: \"{{ item }}\"}\n  with_items: \"{{ lookup('password', role_path ~ '/defaults/main.yml') }}\"\n"),
+		"query pw":       rescan13("role/tasks/main.yml", "- user: {name: bob, password: \"{{ item }}\"}\n  loop: \"{{ query('password', role_path ~ '/defaults/main.yml') }}\"\n"),
+		"set_fact pw":    rescan13("role/tasks/main.yml", "- set_fact: {p: \"{{ item }}\"}\n  loop: \"{{ [lookup('password', role_path ~ '/defaults/main.yml')] }}\"\n- user: {name: bob, password: \"{{ p }}\"}\n"),
+		"mysql pw":       rescan13("role/tasks/main.yml", "- mysql_user: {name: bob, password: \"{{ item }}\"}\n  loop: \"{{ [lookup('password', role_path ~ '/defaults/main.yml')] }}\"\n"),
+		"previtem":       rescan13("role/tasks/main.yml", "- user: {name: bob, password: \"{{ ansible_loop.previtem | default('x') }}\"}\n  loop: [\"{{ seed }}\", b]\n  loop_control: {extended: true}\n"),
+		"tab":            rescan13("role/tasks/main.yml", "- user: \"name=bob password=x\\t{{ seed }}\"\n"),
+		"nbsp":           rescan13("role/tasks/main.yml", "- user: \"name=bob password=x\u00a0{{ seed }}\"\n"),
+		"action tab":     rescan13("role/tasks/main.yml", "- action: \"user name=bob password=x\\t{{ seed }}\"\n"),
+		"quote tab":      rescan13("role/tasks/main.yml", "- user: \"name=bob password='x' \\t{{ seed }}\"\n"),
+		"loop why items": {"role/defaults/main.yml": "region: eu\naccts: [{name: app, pw: \"ZZS1-{{ region }}\"}]\n", "role/tasks/main.yml": "- mysql_user: {name: \"{{ item.name }}\", password: \"{{ item.pw }}\"}\n  loop: \"{{ accts }}\"\n"},
+		"loop why gate":  {"role/defaults/main.yml": "region: eu\ndb_users: [{name: app, password: \"ZZS1-{{ region }}\"}]\n", "role/tasks/main.yml": "- command: \"login {{ db_users }}\"\n  no_log: true\n- group: {name: \"{{ item.name }}\"}\n  loop: \"{{ db_users }}\"\n"},
+		"template gate":  {"role/defaults/main.yml": "conf: ZZS1.j2\n", "role/templates/ZZS1.j2": "x\n", "role/tasks/main.yml": "- template: {src: \"{{ conf }}\", dest: /etc/t}\n- command: \"login {{ conf }}\"\n  no_log: true\n"},
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+}
