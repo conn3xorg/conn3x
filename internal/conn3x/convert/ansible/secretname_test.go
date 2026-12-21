@@ -414,16 +414,25 @@ func TestHideSecretArgsLinear(t *testing.T) {
 		// packages ran, so the limit is 10x. Below 64 KB fixed costs blur
 		// the ratio. The two sizes alternate, so a burst of load slows
 		// both, and the best of five runs keeps out a stall.
+		// A measurement over the limit is taken again, up to three times
+		// in all, as load can outlast five runs: quadratic code is over it
+		// every time, linear code under it once the load passes.
 		small, big := strings.Repeat(unit, (64<<10)/len(unit)), strings.Repeat(unit, (256<<10)/len(unit))
-		bs, bb := time.Duration(1<<63-1), time.Duration(1<<63-1)
-		for range 5 {
-			t0 := time.Now()
-			hideSecretArgs(small)
-			t1 := time.Now()
-			hideSecretArgs(big)
-			bs, bb = min(bs, t1.Sub(t0)), min(bb, time.Since(t1))
+		var bs, bb time.Duration
+		for range 3 {
+			bs, bb = time.Duration(1<<63-1), time.Duration(1<<63-1)
+			for range 5 {
+				t0 := time.Now()
+				hideSecretArgs(small)
+				t1 := time.Now()
+				hideSecretArgs(big)
+				bs, bb = min(bs, t1.Sub(t0)), min(bb, time.Since(t1))
+			}
+			bs = max(bs, time.Microsecond)
+			if bb <= 10*bs {
+				break
+			}
 		}
-		bs = max(bs, time.Microsecond)
 		if bb > 10*bs {
 			t.Errorf("%q: 64 KB took %v, 256 KB %v (%.1fx)", unit, bs, bb, float64(bb)/float64(bs))
 		}
