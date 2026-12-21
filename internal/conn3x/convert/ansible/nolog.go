@@ -552,15 +552,35 @@ func nameEdges(files ...*yaml.Node) map[string][]string {
 // scalarsIn calls f with each scalar's text under n, keys too, without
 // following an alias.
 func scalarsIn(n *yaml.Node, f func(string)) {
-	if n == nil {
+	scalarsSeen(n, map[*yaml.Node]bool{}, f)
+}
+
+// scalarsSeen is scalarsIn, following each alias to its anchor once, so an
+// alias gives its anchor's text wherever the anchor is written (#2220
+// rescan 34).
+func scalarsSeen(n *yaml.Node, seen map[*yaml.Node]bool, f func(string)) {
+	if n == nil || seen[n] {
+		return
+	}
+	seen[n] = true
+	if n.Kind == yaml.AliasNode {
+		scalarsSeen(n.Alias, seen, f)
 		return
 	}
 	if n.Kind == yaml.ScalarNode {
 		f(n.Value)
 	}
 	for _, e := range n.Content {
-		scalarsIn(e, f)
+		scalarsSeen(e, seen, f)
 	}
+}
+
+// valueText is a value's text for its ties: a scalar's, or every scalar's
+// under a list or a map, aliases followed, joined.
+func valueText(n *yaml.Node) string {
+	var text []string
+	scalarsIn(n, func(x string) { text = append(text, x) })
+	return strings.Join(text, " ")
 }
 
 // jinjaNames calls f with each name the Jinja in s reads, quoted ones

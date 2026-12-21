@@ -386,10 +386,7 @@ func (inv *Inventory) readVarsDir(root *os.Root, top, name string) (map[string]m
 				out[name][kv[0].Value] = v.Value
 				file[kv[0].Value] = v.Value
 			} else if v != nil && v.Kind != yaml.ScalarNode {
-				// A list's or a map's text, for the names its Jinja reads.
-				var text []string
-				scalarsIn(v, func(x string) { text = append(text, x) })
-				file[kv[0].Value] = strings.Join(text, " ")
+				file[kv[0].Value] = valueText(v) // a list's or a map's text
 			}
 		}
 		inv.defs = append(inv.defs, file) // each file's, whichever wins
@@ -846,16 +843,19 @@ func (inv *Inventory) yamlGroup(name string, node *yaml.Node) error {
 	}
 	for host, hv := range hosts {
 		vars := map[string]string{}
+		def := map[string]string{}
 		for _, kv := range pairs(hv) {
 			vars[kv[0].Value] = scalar(deref(kv[1]))
+			def[kv[0].Value] = valueText(kv[1]) // a map's or list's text ties too
 		}
+		inv.defs = append(inv.defs, def)
 		if err := inv.addHost(name, host, vars); err != nil {
 			return err
 		}
 	}
 	for k, v := range groupVars {
 		g.vars[k] = scalar(deref(v))
-		inv.defs = append(inv.defs, map[string]string{k: scalar(deref(v))})
+		inv.defs = append(inv.defs, map[string]string{k: valueText(v)})
 	}
 	for child, cn := range children {
 		g.children = append(g.children, child)

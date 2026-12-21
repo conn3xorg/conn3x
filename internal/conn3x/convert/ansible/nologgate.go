@@ -159,8 +159,8 @@ func nodeNoLog(n *yaml.Node) bool {
 // collections from, outside the tree the gate reads, in an ansible.cfg
 // or the environment.
 var (
-	cfgCode = regexp.MustCompile(`(?im)^(?:library|module_utils|[a-z_]*_plugins|collections_paths?|home|fact_caching[a-z_]*)[=:]`)
-	envCode = regexp.MustCompile(`^ANSIBLE_(?:LIBRARY|MODULE_UTILS|[A-Z_]*_PLUGINS|COLLECTIONS_PATHS?|HOME|CACHE_PLUGIN[A-Z_]*)$`)
+	cfgCode = regexp.MustCompile(`(?im)^(?:library|module_utils|[a-z_]*_plugins|collections_paths?|home|fact_caching[a-z_]*|yaml_valid_extensions|(?:inventory_)?ignore_(?:extensions|patterns)|enable_plugins)[=:]`)
+	envCode = regexp.MustCompile(`^ANSIBLE_(?:LIBRARY|MODULE_UTILS|[A-Z_]*_PLUGINS|COLLECTIONS_PATHS?|HOME|CACHE_PLUGIN[A-Z_]*|YAML_FILENAME_EXT|INVENTORY_IGNORE(?:_REGEX)?|INVENTORY_ENABLED)$`)
 	// cfgInventory names an inventory, which the converter reads only when
 	// it's given one (#2220 rescan 32).
 	cfgInventory = regexp.MustCompile(`(?im)^inventory[=:]`)
@@ -373,10 +373,25 @@ func plainMerge(n *yaml.Node) bool {
 // allowed is whether n is such a mapping. It follows no alias: what an
 // anchor holds is walked where it's written.
 func mergeTrips(n *yaml.Node, allowed bool) bool {
+	return mergeTripsIn(n, allowed, false, false)
+}
+
+// mergeTripsIn is mergeTrips, where item is whether n is a list's item,
+// as a play, a task, a block or a role entry is, whose vars: pairs reads,
+// and data whether n lies inside a vars value, where nothing is a keyword
+// (#2220 rescan 34).
+func mergeTripsIn(n *yaml.Node, allowed, item, data bool) bool {
 	switch n.Kind {
-	case yaml.DocumentNode, yaml.SequenceNode:
+	case yaml.DocumentNode:
 		for _, c := range n.Content {
-			if mergeTrips(c, allowed && n.Kind == yaml.DocumentNode) {
+			// A vars file's top level: what's under it is data.
+			if mergeTripsIn(c, allowed, false, allowed && c.Kind == yaml.MappingNode) {
+				return true
+			}
+		}
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			if mergeTripsIn(c, false, !data, data) {
 				return true
 			}
 		}
@@ -389,7 +404,8 @@ func mergeTrips(n *yaml.Node, allowed bool) bool {
 			if k.Kind == yaml.AliasNode && isMergeKey(k) {
 				return true
 			}
-			if mergeTrips(n.Content[i+1], k.Value == "vars") {
+			vars := item && !data && k.Value == "vars"
+			if mergeTripsIn(n.Content[i+1], vars, false, data || vars) {
 				return true
 			}
 		}

@@ -107,9 +107,12 @@ func (inv *Inventory) readScript(path string) error {
 			if vars.Kind != yaml.MappingNode {
 				return fail("group %q: vars must be an object", name)
 			}
+			def := map[string]string{}
 			for k, v := range mapping(vars) {
 				grp.vars[k] = scalar(v)
+				def[k] = valueText(v)
 			}
+			inv.defs = append(inv.defs, def)
 		}
 		if children != nil {
 			if children.Kind != yaml.SequenceNode {
@@ -156,9 +159,12 @@ func (inv *Inventory) readScript(path string) error {
 		if vars.Kind != yaml.MappingNode {
 			return fmt.Errorf("inventory script %s: host %q's variables must be an object", path, h)
 		}
+		def := map[string]string{}
 		for k, v := range mapping(vars) {
 			inv.hostVars[h][k] = scalar(v)
+			def[k] = valueText(v)
 		}
+		inv.defs = append(inv.defs, def)
 	}
 	return nil
 }
