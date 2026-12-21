@@ -588,8 +588,8 @@ var (
 // vars %}, adjacent literals and a name built by ~, join or replace all
 // count.
 func builtName(p string) bool {
-	if tmplLookup.MatchString(p) || statsWord.MatchString(p) {
-		return true // a template, or set_stats's data, which any task sets
+	if tmplLookup.MatchString(p) || statsWord.MatchString(p) || jinjaTag.MatchString(p) {
+		return true // a template, an include, import, from or extends of one, or set_stats's data, which any task sets
 	}
 	for _, m := range anyLookup.FindAllStringIndex(p, -1) {
 		if m[0] > 0 && strings.ContainsRune(`'".`, rune(p[m[0]-1])) {

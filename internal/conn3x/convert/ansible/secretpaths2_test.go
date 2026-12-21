@@ -1487,3 +1487,64 @@ func TestSecretPathsRescan19(t *testing.T) {
 		treeLeaks(t, rescan13("role/tasks/main.yml", secretLine("seed")), nil)
 	})
 }
+
+// A Jinja include, import, from or extends reads names the scan can't
+// see; an import_playbook's vars: aren't echoed in its review comment; an
+// ansible.cfg key behind U+001C to U+001F is read; and .git in any case is
+// .git (#2220 rescan 20).
+func TestSecretPathsRescan20(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	for name, tag := range map[string]string{
+		"include": "{% include 't.j2' %}",
+		"import":  "{% import 't.j2' as m %}{{ m.x }}",
+		"from":    "{% from 't.j2' import x %}{{ x }}",
+		"extends": "{%- extends 't.j2' %}",
+	} {
+		t.Run("jinja "+name, func(t *testing.T) {
+			treeLeaks(t, rescan13("role/tasks/main.yml", "- user: {name: bob, password: \""+tag+"\"}\n"+secretLine("seed"), "role/templates/t.j2", "{{ seed }}\n"), nil)
+		})
+	}
+	for _, c := range []string{"\x1c", "\x1f"} {
+		t.Run(fmt.Sprintf("cfg %U", []rune(c)[0]), func(t *testing.T) {
+			treeLeaks(t, rescan13("role/tasks/main.yml", secretLine("seed"), "ansible.cfg", "[defaults]\n"+c+"library = /x\n"), nil)
+		})
+	}
+	play := func(t *testing.T, files map[string]string) Result {
+		t.Helper()
+		res, err := ConvertWith(filepath.Join(writeRole(t, files), "site.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	t.Run("import_playbook vars", func(t *testing.T) {
+		leaks(t, play(t, map[string]string{"site.yml": "- import_playbook: p.yml\n  vars:\n    p: ZZS1\n    q: {r: ZZS2}\n", "p.yml": "- hosts: all\n  tasks: []\n"}), "ZZS")
+	})
+	t.Run("task vars", func(t *testing.T) {
+		leaks(t, play(t, map[string]string{"site.yml": "- hosts: all\n  tasks:\n    - name: t\n      some.unknown.module: {}\n      vars: {p: ZZS1}\n    - set_fact: {q: ZZS2}\n      some.other.module: {}\n"}), "ZZS")
+	})
+	k8s := "  tasks:\n    - kubernetes.core.k8s: {template: t.j2}\n      no_log: true\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n"
+	t.Run(".GIT import_playbook", func(t *testing.T) {
+		if !caseInsensitiveFS(t) {
+			t.Skip("needs a case-insensitive file system")
+		}
+		leaks(t, play(t, map[string]string{"site.yml": "- import_playbook: .GIT/p.yml\n", ".git/p.yml": "- hosts: all\n  vars: {pv: ZZS1}\n" + k8s, ".git/templates/t.j2": "{{ pv }}\n"}), "ZZS")
+	})
+	t.Run(".GIT role", func(t *testing.T) {
+		if !caseInsensitiveFS(t) {
+			t.Skip("needs a case-insensitive file system")
+		}
+		leaks(t, play(t, map[string]string{"site.yml": "- hosts: all\n  vars: {pv: ZZS1}\n  roles: [.GIT/rr]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n",
+			".git/rr/tasks/main.yml": "- kubernetes.core.k8s: {template: t.j2}\n  no_log: true\n", ".git/rr/templates/t.j2": "{{ pv }}\n"}), "ZZS")
+	})
+}
+
+// caseInsensitiveFS reports whether the temporary directory's file system
+// folds case, as macOS's and Windows's do by default.
+func caseInsensitiveFS(t *testing.T) bool {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a"), "")
+	_, err := os.Stat(filepath.Join(dir, "A"))
+	return err == nil
+}

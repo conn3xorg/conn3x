@@ -59,6 +59,10 @@ func noLogAnywhere(root *os.Root, dir string) bool {
 	return found || err != nil
 }
 
+// isGit reports whether a path's part names .git, in any case, as a
+// case-insensitive file system reads .GIT (#2220 rescan 20).
+func isGit(part string) bool { return strings.EqualFold(part, ".git") }
+
 // maxGateFile is the most of a file the gate reads; a bigger one trips
 // it.
 const maxGateFile = 16 << 20
@@ -157,7 +161,9 @@ func dropSpace(r rune) rune {
 	switch {
 	case r == '\r':
 		return '\n'
-	case r != '\n' && unicode.IsSpace(r):
+	// Python's str.isspace, which configparser strips by: Go's
+	// unicode.IsSpace and the separators U+001C to U+001F.
+	case r != '\n' && (unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f):
 		return -1
 	}
 	return r

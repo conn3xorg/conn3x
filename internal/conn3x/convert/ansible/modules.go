@@ -935,7 +935,7 @@ func (c *converter) readMax(p string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.spent != nil && slices.Contains(strings.Split(filepath.ToSlash(rel), "/"), ".git") {
+	if c.spent != nil && slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), isGit) {
 		c.spent.git = true
 	}
 	var b []byte

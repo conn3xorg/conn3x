@@ -629,7 +629,7 @@ func (c *converter) findRole(name string) (string, string) {
 	if !filepath.IsLocal(rel) {
 		return "", outside
 	}
-	if slices.Contains(strings.Split(filepath.ToSlash(rel), "/"), ".git") {
+	if slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), isGit) {
 		// The no_log gate skips the top .git, so it can't vouch for one there.
 		return "", fmt.Sprintf("runs the role %s, from a .git directory, which the converter doesn't read", name)
 	}
@@ -1202,6 +1202,34 @@ func leftOut(n *yaml.Node, keep func(string, *yaml.Node) bool) *yaml.Node {
 		if n.Kind == yaml.MappingNode && i%2 == 1 && !keep(n.Content[i-1].Value, e) {
 			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut}
 		}
+	}
+	return &c
+}
+
+// varsLeftOut is n with each value it sets as a variable left out: a vars:
+// mapping's at any depth, an import_playbook's too, and a set_fact's or
+// set_stats's arguments, whose literal values a review echo would print
+// even where the no_log gate withholds every var (#2220 rescan 20). It
+// follows no alias.
+func varsLeftOut(n *yaml.Node) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode && n.Kind != yaml.SequenceNode {
+		return n
+	}
+	c := *n
+	c.Content = slices.Clone(n.Content)
+	for i, e := range n.Content {
+		k := ""
+		if n.Kind == yaml.MappingNode && i%2 == 1 {
+			k = n.Content[i-1].Value
+		}
+		if m := k[strings.LastIndex(k, ".")+1:]; m == "vars" || m == "set_fact" || m == "set_stats" {
+			c.Content[i] = leftOut(e, func(string, *yaml.Node) bool { return false })
+			if e.Kind != yaml.MappingNode {
+				c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut}
+			}
+			continue
+		}
+		c.Content[i] = varsLeftOut(e)
 	}
 	return &c
 }

@@ -2888,6 +2888,7 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	}
 	node = leftOut(node, keep)
 	node = callsLeftOut(node)
+	node = varsLeftOut(node)
 	out, _ := yaml.Marshal([]*yaml.Node{redactedTask(node)})
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
 		convert.Comment(body, "  "+line)
