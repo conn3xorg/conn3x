@@ -379,6 +379,9 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 	// is, every name (#2220 rescan 22).
 	if read[firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")] || read["ansible_loop"] {
 		for k, v := range t {
+			if k == "with_fileglob" {
+				f("*") // paths on the controller, which the converter can't list
+			}
 			if k == "loop" || k == "until" || strings.HasPrefix(k, "with_") {
 				scalarsIn(v, func(s string) {
 					if !plainJinja(s) {
@@ -613,12 +616,14 @@ var (
 	// plainExpr is one {{ }} the scan reads whole: a name, its fields or
 	// literal subscripts, then filters, each with at most one literal
 	// argument or omit, as {{ pw | password_hash('sha512') }} and
-	// {{ x | default(omit) }} have.
+	// {{ x | default(omit) }} have. Its filters are pure ones only: not
+	// fileglob, realpath, expanduser, expandvars or any other that reads
+	// the controller's files or environment (#2220 rescan 29).
 	// varsSelf is vars, or hostvars, read through a field or a literal
 	// key that is itself vars, hostvars or ansible_delegated_vars, which
 	// Ansible gives whole (#2220 rescan 26).
 	varsSelf  = regexp.MustCompile(`\b(?:host|ansible_delegated_)?vars\s*(?:\.\s*|\[\s*['"])(?:host|ansible_delegated_)?vars\b`)
-	plainExpr = regexp.MustCompile(`^\s*\{\{-?\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[\s*'\w+'\s*\])*\s*(?:\|\s*[A-Za-z_][\w.]*\s*(?:\(\s*(?:omit|'[^'{}\\%#]*'|"[^"{}\\%#]*")\s*\))?\s*)*-?\}\}\s*$`)
+	plainExpr = regexp.MustCompile(`^\s*\{\{-?\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[\s*'\w+'\s*\])*\s*(?:\|\s*(?:ansible\.builtin\.)?(?:default|d|lower|upper|trim|string|int|float|bool|password_hash|b64encode|b64decode|to_json|to_nice_json|to_yaml|to_nice_yaml|from_json|from_yaml|quote|hash|checksum|length|count|first|last|join|list|unique|sort|reverse|regex_replace|replace|capitalize|title|urlencode|mandatory|dict2items|items2dict|flatten|min|max|sha1|md5)\b\s*(?:\(\s*(?:omit|'[^'{}\\%#]*'|"[^"{}\\%#]*")\s*\))?\s*)*-?\}\}\s*$`)
 	jinjaPart = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
 	jinjaWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 	// quotedBrace finds braces in a string, which the scan can't tell

@@ -86,6 +86,10 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		}
 		reads := append(readsOf(t, func(k string) bool { return taskLists[k] }), ctx...)
 		mod, args := taskModule(t)
+		if k := moduleKey(t); k != "" && factModule(k) {
+			w.g.factMods = true
+		}
+		keywordTies(t, w.g)
 		// What it can set.
 		var sets []string
 		for _, m := range []*yaml.Node{t["vars"], t["args"]} {
@@ -172,6 +176,54 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		}
 	}
 	return hides
+}
+
+// moduleKey is the key that names the module a task runs, the module an
+// action: or local_action: names, or "" for a block.
+func moduleKey(t map[string]*yaml.Node) string {
+	for _, k := range sortedKeys(t) {
+		switch {
+		case k == "action" || k == "local_action":
+			a := deref(t[k])
+			if f := strings.Fields(scalar(a)); len(f) > 0 {
+				return f[0]
+			}
+			return firstOf(scalar(mapping(a)["module"]), "?")
+		case keywords[k] || strings.HasPrefix(k, "with_") || k == "<<" || taskLists[k]:
+		default:
+			return k
+		}
+	}
+	return ""
+}
+
+// keywordVars are the variables a play's, a block's or a task's keyword
+// sets for the connection when the inventory doesn't, as Ansible's
+// PlayContext does by MAGIC_VARIABLE_MAPPING (#2220 rescan 29).
+var keywordVars = map[string][]string{
+	"remote_user":   {"ansible_user", "ansible_ssh_user"},
+	"port":          {"ansible_port", "ansible_ssh_port"},
+	"connection":    {"ansible_connection"},
+	"become_user":   {"ansible_become_user"},
+	"become_method": {"ansible_become_method"},
+	"become_exe":    {"ansible_become_exe"},
+	"become_flags":  {"ansible_become_flags"},
+	"timeout":       {"ansible_timeout", "ansible_ssh_timeout"},
+}
+
+// keywordTies ties each variable keywordVars gives to what the keyword's
+// value in m reads.
+func keywordTies(m map[string]*yaml.Node, g *secretGraph) {
+	for k, vars := range keywordVars {
+		if m[k] == nil {
+			continue
+		}
+		readsIn(k, m[k], map[bareNode]bool{}, func(x string) {
+			for _, v := range vars {
+				g.edges[v] = append(g.edges[v], x)
+			}
+		})
+	}
 }
 
 // The walker trusts only the shapes below; anything else withholds every
@@ -268,6 +320,7 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 		w.g.seeds["*"] = true
 	}
 	ctx := readsOf(p, func(k string) bool { return lists[k] })
+	keywordTies(p, w.g)
 	// What the play's name and hosts read, these magic variables hold.
 	for k, names := range map[string][]string{"name": {"ansible_play_name"}, "hosts": {"ansible_play_hosts", "ansible_play_hosts_all", "ansible_play_batch", "play_hosts"}} {
 		for _, n := range names {

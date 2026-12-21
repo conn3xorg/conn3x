@@ -2302,3 +2302,129 @@ func TestSecretPathsRescan28(t *testing.T) {
 		})
 	}
 }
+
+// A name no file defines may be a fact a module sets without the
+// ansible_ prefix, as package_facts sets packages, where the tree runs
+// one that can; a task's or a block's remote_user sets ansible_user; and
+// a filter or loop that reads the controller's files isn't trusted
+// (#2220 rescan 29).
+func TestSecretPathsRescan29(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	for name, tc := range map[string]struct {
+		files  map[string]string
+		absent []string
+	}{
+		"b02_mount_lit": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - copy:\n        content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n        dest: /private/tmp/r28/mtab\n    - mount_facts:\n        sources: [/private/tmp/r28/mtab]\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ mount_points }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"b03_services": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - service:\n        name: \"{{ p_sec }}\"\n        state: started\n      when: false\n    - service_facts:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ services }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"b04_packages": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - package_facts:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ packages }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"b06_via_var": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    y: \"{{ mount_points }}\"\n\n  tasks:\n    - copy:\n        content: \"{{ p_sec }} /mnt/x ext4 defaults 0 0\\n\"\n        dest: /private/tmp/r28/mtab\n    - mount_facts:\n        sources: [/private/tmp/r28/mtab]\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ y }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"b08_discovered": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ discovered_interpreter_python }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"b09_packages_apk": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - copy:\n        content: '[{\"name\": \"{{ p_sec }}\", \"version\": \"1.0-r0\"}]'\n        dest: /private/tmp/r28/apkdb\n    - package_facts:\n        manager: apk\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ packages }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"h01_role_mount": {map[string]string{
+			"hosts.ini":                 "[web]\nh1 ansible_host=10.0.0.1\n",
+			"roles/r/defaults/main.yml": "d_sec: ZZSpv\n",
+			"roles/r/tasks/main.yml":    "- copy:\n    content: \"{{ d_sec }} /mnt/x ext4 defaults 0 0\\n\"\n    dest: /private/tmp/r28/mtab\n- mount_facts:\n    sources: [/private/tmp/r28/mtab]\n- name: hid\n  user:\n    name: deploy\n    password: \"{{ mount_points }}\"\n- name: ctl2\n  file:\n    path: \"/opt/{{ d_sec }}\"\n    state: directory\n",
+			"site.yml":                  "- hosts: web\n  gather_facts: false\n  roles:\n    - r\n",
+		}, []string{"ZZSpv"}},
+		"d01_task_remote_user": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_user }}\"\n      remote_user: \"{{ p_sec }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"d02_block_remote_user": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - block:\n        - name: hid\n          user:\n            name: deploy\n            password: \"{{ ansible_ssh_user }}\"\n      remote_user: \"{{ p_sec }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"h02_role_remote_user": {map[string]string{
+			"hosts.ini":                 "[web]\nh1 ansible_host=10.0.0.1\n",
+			"roles/r/defaults/main.yml": "d_sec: ZZSpv\n",
+			"roles/r/tasks/main.yml":    "- name: hid\n  user:\n    name: deploy\n    password: \"{{ ansible_user }}\"\n  remote_user: \"{{ d_sec }}\"\n- name: ctl2\n  file:\n    path: \"/opt/{{ d_sec }}\"\n    state: directory\n",
+			"site.yml":                  "- hosts: web\n  gather_facts: false\n  roles:\n    - r\n",
+		}, []string{"ZZSpv"}},
+		"e01_fileglob_filter": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    pat: /private/tmp/r28/gl/*\n\n  tasks:\n    - file:\n        path: \"/private/tmp/r28/gl/{{ p_sec }}\"\n        state: touch\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ pat | fileglob }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"e02_with_fileglob": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - file:\n        path: \"/private/tmp/r28/gl/{{ p_sec }}\"\n        state: touch\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ item }}\"\n      with_fileglob: /private/tmp/r28/gl/*\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"e04_realpath": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    lk: /private/tmp/r28/lk\n\n  tasks:\n    - file:\n        src: \"/private/tmp/r28/gl/{{ p_sec }}\"\n        dest: /private/tmp/r28/lk\n        state: link\n        force: true\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ lk | realpath }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"d08_ssh_hostkey": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: true\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_ssh_host_key_rsa_public }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, tc.files)
+			opts := Options{Roles: true}
+			if _, ok := tc.files["hosts.ini"]; ok {
+				i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.Inventory = i
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range tc.absent {
+				leaks(t, res, s)
+			}
+			if _, ok := tc.files["roles/r/tasks/main.yml"]; ok {
+				if res, err = ConvertRole(filepath.Join(dir, "roles", "r")); err != nil {
+					t.Fatal(err)
+				}
+				for _, s := range tc.absent {
+					leaks(t, res, s)
+				}
+			}
+		})
+	}
+	// A required input no file defines stays one where the role runs only
+	// builtin modules, and withholds every name where it runs one that
+	// can set a fact, under -role as in a play.
+	role := map[string]string{"role/defaults/main.yml": "flag: \"on\"\n", "role/tasks/main.yml": "- user: {name: u, password: \"{{ app_password }}\"}\n" + secretLine("flag")}
+	t.Run("input, builtin only", func(t *testing.T) {
+		res, err := ConvertRole(filepath.Join(writeRole(t, role), "role"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+			t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+		}
+	})
+	t.Run("input, package_facts", func(t *testing.T) {
+		withFacts := maps.Clone(role)
+		withFacts["role/tasks/main.yml"] = "- package_facts:\n" + role["role/tasks/main.yml"]
+		res, err := ConvertRole(filepath.Join(writeRole(t, withFacts), "role"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+			t.Errorf("flag kept its default:\n%s", res.Files["README.md"])
+		}
+	})
+}

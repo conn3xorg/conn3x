@@ -480,6 +480,7 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 	if g.seeds == nil {
 		g.seeds = map[string]bool{}
 	}
+	g.factMods = first.factMods
 	if sp.git || noLogAnywhere(root, dir) {
 		g.seeds["*"] = true
 	}
@@ -1127,6 +1128,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	for _, f := range r.taskFiles {
 		c.res.hides = w.file(f, false) || c.res.hides
 	}
+	c.res.factMods = g.factMods
 	c.res.hides = c.res.hides || len(r.hidden) > 0
 	for k, n := range r.secrets {
 		c.res.sensitive[k] = n > 0

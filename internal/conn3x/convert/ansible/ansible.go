@@ -51,6 +51,7 @@ type Result struct {
 	secretReads map[string]bool
 	roleCalls   []string
 	readsVars   bool                // it uses include_vars
+	factMods    bool                // see secretGraph
 	ties        map[string][]string // the role's tie graph
 	hides       bool                // a no_log task, or anything unread
 }
@@ -77,6 +78,10 @@ type secretGraph struct {
 	edges map[string][]string
 	seeds map[string]bool
 	dirs  map[string]bool // whose group_vars/ and host_vars/ it read
+	// factMods is whether the tree runs a module that can set facts
+	// without the ansible_ prefix, as package_facts sets packages: then a
+	// name no file defines could be one (#2220 rescan 29).
+	factMods bool
 }
 
 // add merges ties, as tieSecrets makes them, into g.
@@ -89,6 +94,10 @@ func (g *secretGraph) add(ties map[string][]string) {
 // closure is every name a seed marks, to a fixed point, or only "*" when
 // that's among them.
 func (g *secretGraph) closure() map[string]bool {
+	defined := map[string]bool{}
+	for k := range g.edges {
+		defined[k] = true
+	}
 	g.edges["*"] = nil
 	for k := range g.edges {
 		if k != "*" {
@@ -107,11 +116,52 @@ func (g *secretGraph) closure() map[string]bool {
 	// magic variable or a registered result, could hold any (#2220
 	// rescan 28).
 	for k := range marked {
-		if runTimeName(k) {
+		if runTimeName(k) || g.factMods && !defined[k] {
 			return map[string]bool{"*": true}
 		}
 	}
 	return marked
+}
+
+// factModule reports whether the module a task runs, by the key it's
+// named by, can return facts without the ansible_ prefix, which Ansible
+// injects as variables: one outside ansible.builtin, which a short name
+// can be routed to, or a builtin one that does. From ansible-core
+// 2.21.3's modules: package_facts sets packages, service_facts services,
+// mount_facts mount_points and aggregate_mounts, getent getent_<db>, and
+// setup and gather_facts any facts.d fact and the rest.
+//
+// A module the converter translates, by its full or short name, isn't one
+// unless its name ends in _facts or _info: none of those returns facts in
+// the collections ansible 14.3.1 installs.
+func factModule(k string) bool {
+	short := k[strings.LastIndex(k, ".")+1:]
+	switch {
+	case factBuiltins[short] || strings.HasSuffix(short, "_facts") || strings.HasSuffix(short, "_info"):
+		return true
+	case modules[k] != nil || modules[short] != nil:
+		return false
+	case strings.Contains(k, ".") && !strings.HasPrefix(k, "ansible.builtin.") && !strings.HasPrefix(k, "ansible.legacy."):
+		return true
+	}
+	return !builtinModules[short]
+}
+
+var (
+	// builtinModules are ansible-core 2.21.3's ansible.builtin modules.
+	builtinModules = map[string]bool{}
+	factBuiltins   = map[string]bool{"package_facts": true, "service_facts": true, "mount_facts": true, "getent": true, "setup": true, "gather_facts": true}
+)
+
+func init() {
+	for _, m := range strings.Fields(`add_host apt apt_key apt_repository assemble assert async_status async_wrapper blockinfile command copy cron
+		deb822_repository debconf debug dnf dnf5 dpkg_selections expect fail fetch file find gather_facts get_url getent git group group_by
+		hostname import_playbook import_role import_tasks include_role include_tasks include_vars iptables known_hosts lineinfile meta
+		mount_facts package package_facts pause ping pip raw reboot replace rpm_key script service service_facts set_fact set_stats setup
+		shell slurp stat subversion systemd systemd_service sysvinit tempfile template unarchive uri user validate_argument_spec wait_for
+		wait_for_connection yum_repository include action local_action`) {
+		builtinModules[m] = true
+	}
 }
 
 // runTimeName reports whether only a run gives the name a value: a fact
@@ -121,6 +171,8 @@ func (g *secretGraph) closure() map[string]bool {
 // reads. A registered result ties to "*" where it's set.
 func runTimeName(k string) bool {
 	switch {
+	case strings.HasPrefix(k, "ansible_ssh_host_key_"):
+		return true // a host key fact, not the inventory's ssh settings
 	case inventoryConn.MatchString(k), k == "ansible_loop":
 		return false
 	case strings.HasPrefix(k, "ansible_"), strings.HasPrefix(k, "getent_"):
@@ -136,7 +188,9 @@ var (
 	// runMagicVars are Ansible's special variables without the ansible_
 	// prefix that a run, not a file, sets.
 	runMagicVars = map[string]bool{"group_names": true, "groups": true, "hostvars": true, "inventory_hostname": true, "inventory_hostname_short": true,
-		"inventory_dir": true, "inventory_file": true, "play_hosts": true, "role_names": true, "environment": true}
+		"inventory_dir": true, "inventory_file": true, "play_hosts": true, "role_names": true, "environment": true,
+		// Facts any module run can set, without the prefix.
+		"discovered_interpreter_python": true, "module_setup": true}
 )
 
 // playTaskFiles resolves an include in the playbook itself, beside it.
@@ -682,6 +736,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			c.graph.add(r.ties)
 		}
 		readsVars = readsVars || r.readsVars
+		if c.graph != nil && r.factMods {
+			c.graph.factMods = true
+		}
 		for _, d := range r.deps {
 			all = append(all, deref(d), mapping(d)["vars"])
 		}
