@@ -594,7 +594,7 @@ func plainJinja(s string) bool {
 	}
 	rest := s
 	for _, p := range jinjaPart.FindAllString(s, -1) {
-		if !plainExpr.MatchString(p) {
+		if !plainExpr.MatchString(p) || varsSelf.MatchString(p) {
 			return false
 		}
 		rest = strings.Replace(rest, p, "", 1)
@@ -606,7 +606,7 @@ func plainJinja(s string) bool {
 // scan reads whole: no brace and no #jinja2: header, or exactly one
 // plainExpr.
 func hiddenTrusted(s string) bool {
-	return !strings.ContainsAny(s, "{}") && !strings.HasPrefix(s, "#jinja2:") || plainExpr.MatchString(s)
+	return !strings.ContainsAny(s, "{}") && !strings.HasPrefix(s, "#jinja2:") || plainExpr.MatchString(s) && !varsSelf.MatchString(s)
 }
 
 var (
@@ -614,6 +614,10 @@ var (
 	// literal subscripts, then filters, each with at most one literal
 	// argument or omit, as {{ pw | password_hash('sha512') }} and
 	// {{ x | default(omit) }} have.
+	// varsSelf is vars, or hostvars, read through a field or a literal
+	// key that is itself vars, hostvars or ansible_delegated_vars, which
+	// Ansible gives whole (#2220 rescan 26).
+	varsSelf  = regexp.MustCompile(`\b(?:host|ansible_delegated_)?vars\s*(?:\.\s*|\[\s*['"])(?:host|ansible_delegated_)?vars\b`)
 	plainExpr = regexp.MustCompile(`^\s*\{\{-?\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[\s*'\w+'\s*\])*\s*(?:\|\s*[A-Za-z_][\w.]*\s*(?:\(\s*(?:omit|'[^'{}\\%#]*'|"[^"{}\\%#]*")\s*\))?\s*)*-?\}\}\s*$`)
 	jinjaPart = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
 	jinjaWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
@@ -673,6 +677,9 @@ func builtName(p string) bool {
 		if !litTerms.MatchString(p[m[1]:]) {
 			return true
 		}
+	}
+	if varsSelf.MatchString(p) {
+		return true // vars.hostvars or vars['vars'] is every host's or play's names
 	}
 	for _, m := range varsWord.FindAllStringSubmatchIndex(p, -1) {
 		if m[0] > 0 && strings.ContainsRune(`'".`, rune(p[m[0]-1])) {

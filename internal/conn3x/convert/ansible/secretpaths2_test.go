@@ -81,6 +81,11 @@ func TestBuiltNameLiteral(t *testing.T) {
 		"{{ query('vars' | trim, 'a') }}":               true,
 		"{{ lookup('env', 'HOME') }}":                   false,
 		"{{ vars['db_password'] }}":                     false,
+		"{{ vars.hostvars | to_json }}":                 true,
+		"{{ vars['hostvars'] }}":                        true,
+		"{{ vars.vars }}":                               true,
+		"{{ vars [ \"vars\" ] }}":                       true,
+		"{{ hostvars.ansible_delegated_vars }}":         true,
 		"{{ (lookup)('va' ~ 'rs', 'seed') }}":           true,
 		"{% set l = lookup %}{{ l('vars', 'seed') }}":   true,
 		"{{ [lookup][0]('vars', 'seed') }}":             true,
@@ -1972,6 +1977,80 @@ func TestSecretPathsRescan25(t *testing.T) {
 			}
 			for _, s := range tc.absent {
 				leaks(t, res, s)
+			}
+		})
+	}
+}
+
+// vars.hostvars, vars['vars'] and the like are every host's or every
+// play's names, not one: they withhold every name, in a hidden argument
+// and through a var it reads (#2220 rescan 26).
+func TestSecretPathsRescan26(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	for name, tc := range map[string]struct {
+		files  map[string]string
+		absent []string
+	}{
+		"x/x01_vars_hostvars": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ vars.hostvars | to_json }}\"\n\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"x/x02_vars_sub_hostvars": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ vars['hostvars'] }}\"\n\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"x/x06_vars_vars": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ vars.vars | to_json }}\"\n\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"x/x16_vars_hostvars_sub": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ vars.hostvars['ZZSh1'] }}\"\n\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"y/y11_tie_vars_vars": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_sec: ZZSpv\n    everything: \"{{ vars.vars }}\"\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ everything }}\"\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"y/y12_tie_vars_hostvars": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    everything: \"{{ vars.hostvars }}\"\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ everything }}\"\n",
+		}, []string{"54321", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSuser"}},
+		"z/z01_role_vars_vars": {map[string]string{
+			"roles/r/defaults/main.yml": "d_sec: ZZSdef\nd_ctl: ZZSctl\n",
+			"roles/r/tasks/main.yml":    "- name: hid\n  user:\n    name: deploy\n    password: \"{{ vars.vars | to_json }}\"\n- name: ctl\n  file:\n    path: \"/etc/{{ d_sec }}\"\n    state: directory\n",
+			"site.yml":                  "- hosts: web\n  roles: [r]\n",
+		}, []string{"ZZSctl", "ZZSdef"}},
+		"z/z02_role_vars_sub": {map[string]string{
+			"roles/r/defaults/main.yml": "d_sec: ZZSdef\nd_ctl: ZZSctl\n",
+			"roles/r/tasks/main.yml":    "- name: hid\n  user:\n    name: deploy\n    password: \"{{ vars['vars'] }}\"\n- name: ctl\n  file:\n    path: \"/etc/{{ d_sec }}\"\n    state: directory\n",
+			"site.yml":                  "- hosts: web\n  roles: [r]\n",
+		}, []string{"ZZSctl", "ZZSdef"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, tc.files)
+			opts := Options{Roles: true}
+			if _, ok := tc.files["hosts.ini"]; ok {
+				i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.Inventory = i
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range tc.absent {
+				leaks(t, res, s)
+			}
+			if _, ok := tc.files["roles/r/tasks/main.yml"]; ok {
+				if res, err = ConvertRole(filepath.Join(dir, "roles", "r")); err != nil {
+					t.Fatal(err)
+				}
+				for _, s := range tc.absent {
+					leaks(t, res, s)
+				}
 			}
 		})
 	}
