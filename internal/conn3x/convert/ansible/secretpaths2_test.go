@@ -1805,3 +1805,100 @@ func TestSecretPathsRescan23(t *testing.T) {
 		})
 	}
 }
+
+// A step per OS family is refused for a value the role withholds through
+// the vars/ name a set_fact defaults to, and where the conversion
+// withholds every name, the inventory's addresses and logins are
+// withheld too (#2220 rescan 24).
+func TestSecretPathsRescan24(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	files := func(m map[string]string) map[string]string { return m }
+	for name, tc := range map[string]struct {
+		files  map[string]string
+		secret string
+	}{
+		"n/n05__hid": {files(map[string]string{
+			"roles/r/defaults/main.yml":          "d_plain: plainvalue\n",
+			"roles/r/handlers/main.yml":          "- name: restart it\n  service:\n    name: \"{{ f_svc }}\"\n    state: restarted\n",
+			"roles/r/tasks/main.yml":             "- name: load\n  include_vars: \"{{ ansible_os_family }}.yml\"\n- name: dflt\n  set_fact:\n    f_svc: \"{{ __f_svc }}\"\n  when: f_svc is not defined\n- name: dfltc\n  set_fact:\n    f_conf: \"{{ __f_conf }}\"\n  when: f_conf is not defined\n- name: dfltp\n  set_fact:\n    f_probe: \"{{ __f_probe }}\"\n  when: f_probe is not defined\n- name: t dir\n  file:\n    path: /etc/zz\n    state: directory\n  notify: restart it\n- name: t path\n  file:\n    path: \"/etc/{{ f_svc }}\"\n    state: directory\n- name: t pkg\n  package:\n    name: \"{{ f_svc }}\"\n- name: t svc\n  service:\n    name: \"{{ f_svc }}\"\n    state: started\n- name: t cmd\n  command: \"touch /etc/{{ f_svc }}\"\n  args:\n    creates: /etc/q\n- name: t line\n  lineinfile:\n    path: /etc/l\n    line: \"s={{ f_svc }}\"\n- name: t copy\n  copy:\n    dest: /etc/cc\n    content: \"{{ f_svc }}\"\n- name: t tmpl\n  template:\n    src: a.conf.j2\n    dest: /etc/a.conf\n- name: t tmplsrc\n  template:\n    src: \"{{ f_conf }}.j2\"\n    dest: /etc/b.conf\n- name: t when\n  file:\n    path: /etc/w\n    state: directory\n  when: f_svc == 'zz'\n- name: t loop\n  file:\n    path: \"/etc/{{ item }}\"\n    state: directory\n  loop:\n    - \"{{ f_svc }}\"\n    - other\n- name: probe\n  command: \"cat /etc/{{ f_probe }}\"\n  register: pr\n  changed_when: false\n- name: t afterprobe\n  file:\n    path: /etc/yy\n    state: directory\n  when: pr.rc == 0\n- name: \"t name {{ f_svc }}\"\n  file:\n    path: /etc/nn\n    state: directory\n- name: hid1\n  user:\n    name: u1\n    password: \"{{ __f_svc }}\"\n",
+			"roles/r/templates/a.conf.j2":        "x={{ f_svc }}\n{% if f_svc == 'q' %}\nq\n{% endif %}\nend\n",
+			"roles/r/templates/val_fconf_deb.j2": "deb\n",
+			"roles/r/templates/val_fconf_rh.j2":  "rh\n",
+			"roles/r/vars/Debian.yml":            "__f_svc: ZZSfsvc_deb\n__f_conf: val_fconf_deb\n__f_probe: val_fprobe_deb\n",
+			"roles/r/vars/RedHat.yml":            "__f_svc: ZZSfsvc_rh\n__f_conf: val_fconf_rh\n__f_probe: val_fprobe_rh\n",
+			"site.yml":                           "- hosts: all\n  roles: [r]\n",
+		}), "ZZS"},
+		"n1/n05__usvc": {files(map[string]string{
+			"roles/r/defaults/main.yml":          "d_plain: plainvalue\nd_ctl: val_ctl\n",
+			"roles/r/handlers/main.yml":          "- name: restart it\n  service:\n    name: \"{{ f_svc }}\"\n    state: restarted\n",
+			"roles/r/tasks/main.yml":             "- name: load\n  include_vars: \"{{ ansible_os_family }}.yml\"\n- name: dflt\n  set_fact:\n    f_svc: \"{{ __f_svc }}\"\n  when: f_svc is not defined\n- name: dfltc\n  set_fact:\n    f_conf: \"{{ __f_conf }}\"\n  when: f_conf is not defined\n- name: dfltp\n  set_fact:\n    f_probe: \"{{ __f_probe }}\"\n  when: f_probe is not defined\n- name: t dir\n  file:\n    path: /etc/zz\n    state: directory\n  notify: restart it\n- name: t path\n  file:\n    path: \"/etc/{{ f_svc }}\"\n    state: directory\n- name: t pkg\n  package:\n    name: \"{{ f_svc }}\"\n- name: t svc\n  service:\n    name: \"{{ f_svc }}\"\n    state: started\n- name: t cmd\n  command: \"touch /etc/{{ f_svc }}\"\n  args:\n    creates: /etc/q\n- name: t line\n  lineinfile:\n    path: /etc/l\n    line: \"s={{ f_svc }}\"\n- name: t copy\n  copy:\n    dest: /etc/cc\n    content: \"{{ f_svc }}\"\n- name: t tmpl\n  template:\n    src: a.conf.j2\n    dest: /etc/a.conf\n- name: t tmplsrc\n  template:\n    src: \"{{ f_conf }}.j2\"\n    dest: /etc/b.conf\n- name: t when\n  file:\n    path: /etc/w\n    state: directory\n  when: f_svc == 'zz'\n- name: t loop\n  file:\n    path: \"/etc/{{ item }}\"\n    state: directory\n  loop:\n    - \"{{ f_svc }}\"\n    - other\n- name: probe\n  command: \"cat /etc/{{ f_probe }}\"\n  register: pr\n  changed_when: false\n- name: t afterprobe\n  file:\n    path: /etc/yy\n    state: directory\n  when: pr.rc == 0\n- name: \"t name {{ f_svc }}\"\n  file:\n    path: /etc/nn\n    state: directory\n- name: ctl\n  file:\n    path: \"/etc/{{ d_ctl }}\"\n    state: directory\n- name: hid\n  user:\n    name: u\n    password: \"{{ __f_svc }}\"\n",
+			"roles/r/templates/a.conf.j2":        "x={{ f_svc }}\n{% if f_svc == 'q' %}\nq\n{% endif %}\nend\n",
+			"roles/r/templates/val_fconf_deb.j2": "deb\n",
+			"roles/r/templates/val_fconf_rh.j2":  "rh\n",
+			"roles/r/vars/Debian.yml":            "__f_svc: ZZSfsvc_deb\n__f_conf: val_fconf_deb\n__f_probe: val_fprobe_deb\n",
+			"roles/r/vars/RedHat.yml":            "__f_svc: ZZSfsvc_rh\n__f_conf: val_fconf_rh\n__f_probe: val_fprobe_rh\n",
+			"site.yml":                           "- hosts: all\n  roles: [r]\n",
+		}), "ZZS"},
+		"n1/n01__usvc": {files(map[string]string{
+			"roles/r/defaults/main.yml": "d_plain: plainvalue\nd_ctl: val_ctl\n",
+			"roles/r/handlers/main.yml": "- name: restart it\n  service:\n    name: \"{{ f_svc }}\"\n    state: restarted\n",
+			"roles/r/tasks/main.yml":    "- name: load\n  include_vars: \"{{ ansible_os_family }}.yml\"\n- name: dflt\n  set_fact:\n    f_svc: \"{{ __f_svc }}\"\n  when: f_svc is not defined\n- name: dfltl\n  set_fact:\n    f_list: \"{{ __f_list }}\"\n  when: f_list is not defined\n- name: chain\n  set_fact:\n    alias: \"{{ f_svc }}\"\n    lalias: \"{{ f_list }}\"\n    palias: \"{{ __f_probe }}\"\n- name: t dir\n  file:\n    path: /etc/zz\n    state: directory\n  notify: restart it\n- name: t direct\n  file:\n    path: \"/etc/{{ __f_svc }}\"\n    state: directory\n- name: t list\n  package:\n    name: \"{{ item }}\"\n  loop: \"{{ f_list }}\"\n- name: t list2\n  file:\n    path: \"/etc/{{ item }}\"\n    state: directory\n  loop: \"{{ __f_list }}\"\n- name: probe\n  command: \"cat /etc/{{ __f_probe }}\"\n  register: pr\n  changed_when: false\n- name: t afterprobe\n  file:\n    path: /etc/yy\n    state: directory\n  when: pr.rc == 0\n- name: t svc\n  service:\n    name: \"{{ f_svc }}\"\n    state: started\n- name: ctl\n  file:\n    path: \"/etc/{{ d_ctl }}\"\n    state: directory\n- name: hid\n  user:\n    name: u\n    password: \"{{ __f_svc }}\"\n",
+			"roles/r/vars/Debian.yml":   "__f_svc: ZZSfsvc_deb\n__f_list: [val_fl_deb1, val_fl_deb2]\n__f_probe: val_fprobe_deb\n",
+			"roles/r/vars/RedHat.yml":   "__f_svc: ZZSfsvc_rh\n__f_list: [val_fl_rh1]\n__f_probe: val_fprobe_rh\n",
+			"site.yml":                  "- hosts: all\n  roles: [r]\n",
+		}), "ZZS"},
+		"q01_hv_user": {files(map[string]string{
+			"hosts.ini": "[web]\nw1 ansible_host=ZZS_host1 ansible_user=ZZS_user ansible_port=ZZS4321\nw2 ansible_host=ZZS_host2 ansible_user=ZZS_user ansible_port=ZZS4321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZS_ctl\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ hostvars[inventory_hostname].ansible_user }}\"\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n",
+		}), "ZZS"},
+		"q03_hv_host": {files(map[string]string{
+			"hosts.ini": "[web]\nw1 ansible_host=ZZS_host1 ansible_user=ZZS_user ansible_port=ZZS4321\nw2 ansible_host=ZZS_host2 ansible_user=ZZS_user ansible_port=ZZS4321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZS_ctl\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ hostvars[inventory_hostname]['ansible_host'] }}\"\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n",
+		}), "ZZS"},
+		"q10_dyn": {files(map[string]string{
+			"hosts.ini": "[web]\nw1 ansible_host=ZZS_host1 ansible_user=ZZS_user ansible_port=ZZS4321\nw2 ansible_host=ZZS_host2 ansible_user=ZZS_user ansible_port=ZZS4321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZS_ctl\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ hostvars[inventory_hostname]['ansible_' + 'user'] }}\"\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n",
+		}), "ZZS"},
+		"q11_varslookup": {files(map[string]string{
+			"hosts.ini": "[web]\nw1 ansible_host=ZZS_host1 ansible_user=ZZS_user ansible_port=ZZS4321\nw2 ansible_host=ZZS_host2 ansible_user=ZZS_user ansible_port=ZZS4321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZS_ctl\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ lookup('vars', 'ansible_user') }}\"\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n",
+		}), "ZZS"},
+		"q15_role": {files(map[string]string{
+			"hosts.ini":              "[web]\nw1 ansible_host=ZZS_host1 ansible_user=ZZS_user ansible_port=ZZS4321\nw2 ansible_host=ZZS_host2 ansible_user=ZZS_user ansible_port=ZZS4321\n",
+			"roles/r/tasks/main.yml": "- name: hid\n  user:\n    name: u\n    password: \"{{ ansible_user }}{{ ansible_host }}\"\n",
+			"site.yml":               "- hosts: web\n  vars:\n    p_ctl: ZZS_ctl\n  roles: [r]\n  tasks:\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n",
+		}), "ZZS"},
+		"q18_nolog": {files(map[string]string{
+			"hosts.ini": "[web]\nw1 ansible_host=ZZS_host1 ansible_user=ZZS_user ansible_port=ZZS4321\nw2 ansible_host=ZZS_host2 ansible_user=ZZS_user ansible_port=ZZS4321\n",
+			"site.yml":  "- hosts: web\n  tasks:\n    - name: q\n      debug:\n        msg: \"{{ ansible_user }} {{ ansible_host }} {{ ansible_port }}\"\n      no_log: true\n",
+		}), "ZZS"},
+		"q19_hid_plus_gate": {files(map[string]string{
+			"hosts.ini": "[web]\nw1 ansible_host=ZZS_host1 ansible_user=ZZS_user ansible_port=ZZS4321\nw2 ansible_host=ZZS_host2 ansible_user=ZZS_user ansible_port=ZZS4321\n",
+			"site.yml":  "- hosts: web\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_user }}\"\n    - name: hid2\n      user:\n        name: deploy2\n        password: \"{{ ansible_host }}\"\n    - name: quiet\n      command: /bin/true\n      no_log: true\n",
+		}), "ZZS"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, tc.files)
+			opts := Options{Roles: true}
+			if _, ok := tc.files["hosts.ini"]; ok {
+				inv, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.Inventory = inv
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, tc.secret)
+			if _, ok := tc.files["roles/r/tasks/main.yml"]; ok && !strings.HasPrefix(name, "q") {
+				if res, err = ConvertRole(filepath.Join(dir, "roles", "r")); err != nil {
+					t.Fatal(err)
+				}
+				leaks(t, res, tc.secret)
+			}
+		})
+	}
+}

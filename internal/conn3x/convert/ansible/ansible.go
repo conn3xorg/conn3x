@@ -215,7 +215,7 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	c := conv()
 	c.union, c.prescans, c.tieCache, c.groups = first.graph.closure(), first.prescans, first.tieCache, first.groups
 	if first.spent.full || first.spent.git || noLogAnywhere(root, filepath.Dir(path)) {
-		c.union = map[string]bool{"*": true} // what it didn't read could hold any, as could no_log anywhere
+		c.union["*"] = true // what it didn't read could hold any, as could no_log anywhere
 	}
 	res := c.run(doc.Content[0])
 	if c.spent.full {
@@ -440,6 +440,13 @@ func (c *converter) run(plays *yaml.Node) Result {
 
 func hostsVar(group string) string { return convert.Slug(group) + "_hosts" }
 
+// connWithheld reports whether the connection value key, as ansible_user,
+// is withheld: a hidden read of it, or of every name, the no_log gate's
+// included, so a host's address or login isn't written (#2220 rescan 24).
+func (c *converter) connWithheld(key string) bool {
+	return c.union[key] || c.union["*"] || c.union[""]
+}
+
 // login sets the ssh user and port from the inventory when every host in the
 // group agrees on them, and otherwise leaves a variable.
 func (c *converter) login(circuit, ssh *hclwrite.Body, play string, node *yaml.Node, g *Group) {
@@ -472,14 +479,14 @@ func (c *converter) login(circuit, ssh *hclwrite.Body, play string, node *yaml.N
 	// One a hidden argument or a no_log task reads is a secret: a variable
 	// with no default (#2220 rescan 23). Under the no_log gate alone
 	// they're kept, as the circuit needs them to connect.
-	if user, ok := g.Common("ansible_user"); ok && !c.union["ansible_user"] {
+	if user, ok := g.Common("ansible_user"); ok && !c.connWithheld("ansible_user") {
 		ssh.SetAttributeValue("user", cty.StringVal(user))
 	} else {
 		c.needUser = true
 		ssh.SetAttributeRaw("user", rawTokens("var.ssh_user"))
 	}
-	if c.union["ansible_port"] {
-		c.playIssue(circuit, play, node, "reads ansible_port where the converter withholds it, so the ssh block leaves the port to you; set port in it")
+	if c.connWithheld("ansible_port") && len(g.Values("ansible_port")) > 0 {
+		c.playIssue(circuit, play, node, "has an inventory ansible_port the converter withholds, so the ssh block leaves the port to you; set port in it")
 	} else if port, ok := g.Common("ansible_port"); ok && digits.MatchString(port) {
 		ssh.SetAttributeRaw("port", rawTokens(port))
 	}
@@ -540,7 +547,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			c.groups[hosts] = group
 		}
 	}
-	if group != nil && len(group.hosts) > 0 && !c.union["ansible_host"] {
+	if group != nil && len(group.hosts) > 0 && !c.connWithheld("ansible_host") {
 		addrs := map[string]cty.Value{}
 		for h, a := range group.Addresses() {
 			addrs[h] = cty.StringVal(a)
@@ -549,7 +556,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	} else {
 		switch {
 		case group != nil && len(group.hosts) > 0:
-			c.playIssue(cb, name, node, fmt.Sprintf("reads ansible_host where the converter withholds it, so the hosts' addresses aren't written; set var.%s", hostsVar(hosts)))
+			c.playIssue(cb, name, node, fmt.Sprintf("has inventory addresses the converter withholds, so they aren't written; set var.%s", hostsVar(hosts)))
 		case c.inv != nil:
 			c.playIssue(cb, name, node, fmt.Sprintf("targets %q, which the inventory doesn't define as a group; set var.%s", hosts, hostsVar(hosts)))
 		}
@@ -2446,8 +2453,9 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 					}
 					break
 				}
-				if c.role.secretDefault(n) || secretDefaultText(n, v) {
-					// Either value would be written into the step.
+				if c.role.secretDefault(n) || c.role.secretDefault(src) || c.role.secretVia[src] || secretDefaultText(n, v) {
+					// Either value would be written into the step, the
+					// vars/ name's a set_fact defaults it to too.
 					reason = fmt.Sprintf("refers to %q, a secret the role sets for each OS family, which the converter doesn't write into the circuit; set it yourself", n)
 					break
 				}

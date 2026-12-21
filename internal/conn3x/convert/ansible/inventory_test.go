@@ -172,7 +172,9 @@ func TestConvertInventoryPassword(t *testing.T) {
 			t.Fatal(err)
 		}
 		out := string(res.HCL)
-		if strings.Contains(out, "Canary-Login-Pw") || !strings.Contains(out, "logs in with the inventory's "+name) || !strings.Contains(out, "password_file") || len(res.Review) != 1 {
+		// The login password withholds every name, so the hosts'
+		// addresses are withheld too (#2220 rescan 24).
+		if strings.Contains(out, "Canary-Login-Pw") || strings.Contains(out, "192.0.2.1") || !strings.Contains(out, "logs in with the inventory's "+name) || !strings.Contains(out, "password_file") || len(res.Review) != 2 {
 			t.Errorf("%s: review %+v\n%s", name, res.Review, out)
 		}
 	}
