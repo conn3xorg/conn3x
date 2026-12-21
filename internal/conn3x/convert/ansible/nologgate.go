@@ -130,10 +130,26 @@ func fileNoLog(r io.Reader, p string) bool {
 				return true
 			}
 			return false // a template or a binary, read raw above
-		} else if nodeNoLog(&n) || mergeTrips(&n, varsFileName(p)) || structAlias(&n, p) {
+		} else if nodeNoLog(&n) || mergeTrips(&n, varsFileName(p)) || structAlias(&n, p) || varsTrip(&n, p) {
 			return true
 		}
 	}
+}
+
+// varsTrip reports whether a document of vars data, a vars file, a
+// role's defaults or vars, group_vars or an inventory, holds a value the
+// gate a step passes would trip on, as "--password x" or a URL with a
+// token: that's a secret signal as a password argument is (#2220
+// rescan 46).
+func varsTrip(doc *yaml.Node, p string) bool {
+	root := doc
+	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
+		root = root.Content[0]
+	}
+	if !varsFileName(p) || root.Kind != yaml.MappingNode {
+		return false
+	}
+	return textGate(nodeTexts(root)) != ""
 }
 
 // structAlias reports whether a document holds a YAML alias outside pure

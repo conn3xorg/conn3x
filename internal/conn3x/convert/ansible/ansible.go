@@ -3213,7 +3213,7 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	if c.withholdsAny() {
 		node = valuesLeftOut(node)
 	}
-	out, _ := yaml.Marshal([]*yaml.Node{redactedTask(node)})
+	out, _ := yaml.Marshal([]*yaml.Node{withoutComments(redactedTask(node))})
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
 		convert.Comment(body, "  "+line)
 	}
@@ -4294,4 +4294,30 @@ func holdsHidden(n *yaml.Node, hidden map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// withoutComments is a copy of n without its YAML comments, which the echo
+// would otherwise write as they are, a secret in one too (#2220 rescan
+// 46).
+func withoutComments(n *yaml.Node) *yaml.Node {
+	seen := map[*yaml.Node]*yaml.Node{}
+	var cp func(n *yaml.Node) *yaml.Node
+	cp = func(n *yaml.Node) *yaml.Node {
+		if n == nil {
+			return nil
+		}
+		if c, ok := seen[n]; ok {
+			return c
+		}
+		c := *n
+		seen[n] = &c
+		c.HeadComment, c.LineComment, c.FootComment = "", "", ""
+		c.Alias = cp(n.Alias)
+		c.Content = make([]*yaml.Node, len(n.Content))
+		for i, e := range n.Content {
+			c.Content[i] = cp(e)
+		}
+		return &c
+	}
+	return cp(n)
 }

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -1122,7 +1123,8 @@ var cmdSecret = regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u['"]?\s*['"]?[^\s'
 	`|\b(?:login|mongo\w*|useradd|usermod|mysql\w*|mariadb\w*)\b.*?\s['"]?-p['"]?\s+\S|\bsshpass\s+(?:-\S+\s+)*-p\s*\S|\blogin\s+\S+\s+password\s+\S` +
 	`|['"]-{1,2}[A-Za-z_-]*(?:pass|token|secret|key)[A-Za-z_-]*['"][\s=]+\S` +
 	`|(?:^|\s)(?:--proxy-user|-U)[\s=]*['"]?[^\s'":]*['"]?:\S` +
-	`|(?:^|\s)--?[A-Za-z_-]*(?:pass|token|secret)[A-Za-z_-]*[\s=]+-\S`)
+	`|(?:^|\s)--?[A-Za-z_-]*(?:pass|token|secret)[A-Za-z_-]*[\s=]+-\S` +
+	`|(?:^|\s)--(?:pas|pw)[A-Za-z]*[\s=]+\S`)
 
 // urlSecret reports whether s has a URL with a password, or anything Jinja
 // builds, in its user information, as https://u:{{ pw }}@h/ or CIFS's
@@ -1273,6 +1275,19 @@ func argsTrip(module string, t, args map[string]*yaml.Node) string {
 			}
 		}
 	}
+	// Every other key of the task too: its loop, when, become_user,
+	// delegate_to, vars and environment, any of which a step writes or
+	// an echo quotes (#2220 rescan 46).
+	key := moduleKey(t)
+	for k, v := range t {
+		switch k {
+		case "name", "block", "rescue", "always", "args", "action", "local_action", key:
+			continue
+		}
+		if why := textGate(nodeTexts(v)); why != "" {
+			return strings.Replace(why, "has ", "has, in "+k+", ", 1)
+		}
+	}
 	return textGate(commandTexts(args))
 }
 
@@ -1377,10 +1392,26 @@ func shellWords(line string) string {
 			} else {
 				b.WriteRune(inWord(r))
 			}
+		case quote == '$':
+			// $'…', ANSI-C quoting: its escapes decoded (#2220 rescan 46).
+			switch {
+			case r == '\'':
+				quote = 0
+			case r == '\\' && i < len(line):
+				d, m := ansiEscape(line[i:])
+				i += m
+				for _, x := range d {
+					b.WriteRune(inWord(x))
+				}
+			default:
+				b.WriteRune(inWord(r))
+			}
 		case quote == '"':
 			switch {
 			case r == '"':
 				quote = 0
+			case r == '\\' && strings.HasPrefix(line[i:], "\n"):
+				i++ // a line continuation, which the shell deletes
 			case r == '\\' && i < len(line):
 				r2, n2 := utf8.DecodeRuneInString(line[i:])
 				i += n2
@@ -1388,8 +1419,13 @@ func shellWords(line string) string {
 			default:
 				b.WriteRune(inWord(r))
 			}
+		case r == '$' && strings.HasPrefix(line[i:], "'"):
+			quote = '$'
+			i++
 		case r == '\'' || r == '"':
 			quote = r
+		case r == '\\' && strings.HasPrefix(line[i:], "\n"):
+			i++ // a line continuation, which the shell deletes
 		case r == '\\' && i < len(line):
 			r2, n2 := utf8.DecodeRuneInString(line[i:])
 			i += n2
@@ -1399,6 +1435,41 @@ func shellWords(line string) string {
 		}
 	}
 	return b.String()
+}
+
+// ansiEscape decodes one escape of $'…' at the start of s, after its
+// backslash: \xNN, \NNN, \n, \t, \r, \\ and \', or the character itself.
+// It returns the text and how many bytes it read.
+func ansiEscape(s string) (string, int) {
+	switch {
+	case s == "":
+		return "", 0
+	case s[0] == 'x':
+		j := 1
+		for j < len(s) && j < 3 && strings.ContainsRune("0123456789abcdefABCDEF", rune(s[j])) {
+			j++
+		}
+		if v, err := strconv.ParseUint(s[1:j], 16, 8); err == nil && j > 1 {
+			return string(rune(v)), j
+		}
+		return "x", 1
+	case s[0] >= '0' && s[0] <= '7':
+		j := 0
+		for j < len(s) && j < 3 && s[j] >= '0' && s[j] <= '7' {
+			j++
+		}
+		v, _ := strconv.ParseUint(s[:j], 8, 8)
+		return string(rune(v)), j
+	}
+	switch s[0] {
+	case 'n':
+		return "\n", 1
+	case 't':
+		return "\t", 1
+	case 'r':
+		return "\r", 1
+	}
+	return s[:1], 1
 }
 
 // inWord is a rune inside a quoted word: a space is a no-break space.

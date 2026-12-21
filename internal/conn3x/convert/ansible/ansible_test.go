@@ -1292,7 +1292,9 @@ func TestSecretTaskName(t *testing.T) {
 	if strings.Contains(all, "zq8xk2mn4pr7") {
 		t.Errorf("the token is shown:\n%s", all)
 	}
-	if res.Converted != 2 || len(res.Review) != 3 || res.Review[0].Task != "play unnamed" || res.Review[1].Task != "…" || res.Review[2].Task != "…" {
+	// A notify holding the token trips the gate, which every task key
+	// passes now (#2220 rescan 46): that task stays for review too.
+	if res.Converted != 0 || len(res.Review) != 5 || res.Review[0].Task != "play unnamed" || res.Review[1].Task != "…" || res.Review[2].Task != "…" {
 		t.Errorf("converted %d, review %+v\n%s", res.Converted, res.Review, res.HCL)
 	}
 }
@@ -1314,7 +1316,7 @@ func shown(res Result) string {
 func TestSecretNotifyName(t *testing.T) {
 	const tok = "ghp_Zq8xK2mN4pR7tV1wY3bC6dF9gH0jL5sA2eU8"
 	res := convertString(t, "- hosts: all\n  tasks:\n    - lineinfile: {path: /etc/a, line: x, create: true}\n      notify: restart token="+tok+"\n")
-	if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, `notifies "…"`) || strings.Contains(shown(res), "Zq8x") {
+	if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, `notifies "…"`) && !strings.Contains(res.Review[0].Reason, looksSecret) || strings.Contains(shown(res), "Zq8x") {
 		t.Errorf("review %+v\n%s", res.Review, shown(res))
 	}
 	dir := writeRole(t, map[string]string{
@@ -1326,7 +1328,7 @@ func TestSecretNotifyName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Review) == 0 || !strings.Contains(res.Review[0].Reason, `whose tasks notify "…"`) || strings.Contains(strings.ToLower(shown(res)), "zq8x") {
+	if len(res.Review) == 0 || !strings.Contains(res.Review[0].Reason, `whose tasks notify "…"`) && !strings.Contains(res.Review[0].Reason, looksSecret) || strings.Contains(strings.ToLower(shown(res)), "zq8x") {
 		t.Errorf("review %+v\n%s", res.Review, shown(res))
 	}
 }

@@ -356,6 +356,11 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 	if envSignal(p["environment"]) {
 		w.g.seeds["*"] = true
 	}
+	// A play var the gate a step passes would trip on, as "--password x"
+	// or a URL with a token, is a signal too (#2220 rescan 46).
+	if textGate(nodeTexts(p["vars"])) != "" {
+		w.g.seeds["*"] = true
+	}
 	for _, e := range seq(p["roles"]) {
 		m := mapping(e)
 		if envSignal(m["environment"]) {
