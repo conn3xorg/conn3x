@@ -40,8 +40,8 @@ circuit "famincl" {
   }
 
   # TODO(convert): This task (tasks/main.yml line 8) includes setup-Archlinux.yml with a when no Debian or Red Hat family host meets, so none of it would run.
-  #   - include_tasks: setup-Archlinux.yml
-  #     when: ansible_facts.os_family == 'Archlinux'
+  #   - include_tasks: (secret left out; see the playbook)
+  #     when: (secret left out; see the playbook)
 }
 
 # Each host's OS family, for the values the role loads per family. A host

@@ -2889,6 +2889,11 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	node = leftOut(node, keep)
 	node = callsLeftOut(node)
 	node = varsLeftOut(node)
+	// Where the conversion withholds any value, the no_log gate's or a
+	// secret's, only the task's keys are echoed.
+	if len(c.union) > 0 || len(c.playSecrets) > 0 || c.role != nil && len(c.role.secretVia) > 0 {
+		node = valuesLeftOut(node)
+	}
 	out, _ := yaml.Marshal([]*yaml.Node{redactedTask(node)})
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
 		convert.Comment(body, "  "+line)
@@ -3766,6 +3771,9 @@ func (c *converter) expandPlays(body *hclwrite.Body, plays *yaml.Node, top strin
 		case why != "":
 		case target == "" || strings.Contains(target, "{{"):
 			why = "imports a playbook named by a Jinja expression, which the converter can't read"
+		case strings.ContainsFunc(target, unicode.IsSpace) || strings.Contains(target, "="):
+			// Not quoted: its key=value arguments can hold a value.
+			why = "imports a playbook with free-form arguments, which the converter doesn't read"
 		case err != nil || !filepath.IsLocal(rel):
 			why = "imports " + target + ", outside the playbook's directory, which the converter doesn't read"
 		case reading[path]:

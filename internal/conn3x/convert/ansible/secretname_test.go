@@ -307,7 +307,9 @@ func TestReviewEchoHidesPlayTasks(t *testing.T) {
 	for _, k := range []string{"tasks", "pre_tasks", "post_tasks", "handlers"} {
 		res := convertString(t, "- import_playbook: nothere.yml\n  "+k+":\n    - action: docker_secret name=x data=SEKRETv1\n    - authorized_key: {user: bob, key: PUBLICvalue1}\n")
 		out := shown(res)
-		if len(res.Review) == 0 || strings.Contains(out, "SEKRET") || !strings.Contains(out, "PUBLICvalue1") {
+		// The import it can't read withholds every value, so the echo
+		// keeps only keys (#2220 rescan 21).
+		if len(res.Review) == 0 || strings.Contains(out, "SEKRET") || strings.Contains(out, "PUBLICvalue1") || !strings.Contains(out, "authorized_key") {
 			t.Errorf("%s:\n%s", k, out)
 		}
 	}

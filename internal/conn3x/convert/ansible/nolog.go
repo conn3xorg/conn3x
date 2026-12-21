@@ -374,6 +374,11 @@ func secretArgReads(k string, v *yaml.Node, seen map[bareNode]bool, f func(strin
 	switch v = deref(v); {
 	case v == nil:
 	case secretArgValue(k, v):
+		scalarsIn(v, func(s string) {
+			if !hiddenTrusted(s) {
+				f("*")
+			}
+		})
 		readsIn(k, v, seen, f)
 	case v.Kind == yaml.MappingNode:
 		for _, kv := range pairs(v) {
@@ -388,7 +393,7 @@ func secretArgReads(k string, v *yaml.Node, seen map[bareNode]bool, f func(strin
 
 // jinjaTag finds a template's include, import or extends, whose file the
 // scan doesn't follow.
-var jinjaTag = regexp.MustCompile(`\{%-?\s*(include|import|extends|from)\b`)
+var jinjaTag = regexp.MustCompile(`\{%[^A-Za-z]*(include|import|extends|from)\b`)
 
 // taskModule is moduleOf, reading action: and local_action: too.
 func taskModule(t map[string]*yaml.Node) (string, map[string]*yaml.Node) {
@@ -536,6 +541,12 @@ func scalarsIn(n *yaml.Node, f func(string)) {
 // too, as lookup('vars', 'x') reads x. When bare, all of s is Jinja, as a
 // when's or a loop's is.
 func jinjaNames(s string, bare bool, f func(string)) {
+	if strings.HasPrefix(s, "#jinja2:") {
+		f("*") // a header that changes Jinja's own delimiters
+	}
+	if !bare && !plainJinja(s) {
+		f("*") // Jinja past the allow-list could read any name
+	}
 	parts := []string{s}
 	// Braces it can't pair, as in a string, can hide a name: read it all.
 	if !bare && !quotedBrace.MatchString(s) && strings.Count(s, "{{") == strings.Count(s, "}}") && strings.Count(s, "{%") == strings.Count(s, "%}") {
@@ -551,7 +562,36 @@ func jinjaNames(s string, bare bool, f func(string)) {
 	}
 }
 
+// plainJinja reports whether the scan reads every name s could: s has no
+// brace, or each {{ }} in it is one plainExpr, with no {% or {# and no
+// brace left outside them (#2220 rescan 21).
+func plainJinja(s string) bool {
+	if !strings.ContainsAny(s, "{}") {
+		return true
+	}
+	rest := s
+	for _, p := range jinjaPart.FindAllString(s, -1) {
+		if !plainExpr.MatchString(p) {
+			return false
+		}
+		rest = strings.Replace(rest, p, "", 1)
+	}
+	return !strings.ContainsAny(rest, "{}")
+}
+
+// hiddenTrusted reports whether a hidden argument's value s is one the
+// scan reads whole: no brace and no #jinja2: header, or exactly one
+// plainExpr.
+func hiddenTrusted(s string) bool {
+	return !strings.ContainsAny(s, "{}") && !strings.HasPrefix(s, "#jinja2:") || plainExpr.MatchString(s)
+}
+
 var (
+	// plainExpr is one {{ }} the scan reads whole: a name, its fields or
+	// literal subscripts, then filters, each with at most one literal
+	// argument or omit, as {{ pw | password_hash('sha512') }} and
+	// {{ x | default(omit) }} have.
+	plainExpr = regexp.MustCompile(`^\s*\{\{-?\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[\s*'\w+'\s*\])*\s*(?:\|\s*[A-Za-z_][\w.]*\s*(?:\(\s*(?:omit|'[^'{}\\%#]*'|"[^"{}\\%#]*")\s*\))?\s*)*-?\}\}\s*$`)
 	jinjaPart = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
 	jinjaWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 	// quotedBrace finds braces in a string, which the scan can't tell
@@ -564,14 +604,16 @@ var (
 	litPlugin  = regexp.MustCompile(`^\s*['"]([^'"\\]*)['"]\s*[,)]`)
 	// plainLookups, with plainLoops, are lookups that read no variable
 	// by a name they build, nor a template; vars has its own rule.
-	plainLookups = map[string]bool{"vars": true, "env": true, "file": true, "pipe": true, "password": true, "ini": true, "csvfile": true,
-		"lines": true, "url": true, "config": true, "inventory_hostnames": true, "unvault": true, "varnames": true}
-	varsMethod = regexp.MustCompile(`^\s*(?:\.\s*|\[\s*['"])(?:get|items|keys|values|pop|popitem|setdefault|update|copy|fromkeys|clear|_)`)
-	litTerms   = regexp.MustCompile(`^\s*(?:'[^'\\]*'|"[^"\\]*")(?:\s*,\s*(?:'[^'\\]*'|"[^"\\]*"))*\s*(?:\)|,\s*default\s*=)`)
-	varsWord   = regexp.MustCompile(`\b(host)?vars\b`)
-	statsWord  = regexp.MustCompile(`\bansible_stats\b`)
-	hostKey    = regexp.MustCompile(`^\s*\[[^\[\]]*\]`)
-	litKey     = regexp.MustCompile(`^\s*(?:\[\s*(?:'[^'\\]*'|"[^"\\]*")\s*\]|\.[A-Za-z_]\w*\s*(?:[^\w\s(]|$))`)
+	// Not file, lines, pipe, ini, csvfile, url or unvault: what they read
+	// can be the role's own defaults, as lookup('file', role_path ~
+	// '/defaults/main.yml') is.
+	plainLookups = map[string]bool{"vars": true, "env": true, "password": true, "config": true, "inventory_hostnames": true, "varnames": true}
+	varsMethod   = regexp.MustCompile(`^\s*(?:\.\s*|\[\s*['"])(?:get|items|keys|values|pop|popitem|setdefault|update|copy|fromkeys|clear|_)`)
+	litTerms     = regexp.MustCompile(`^\s*(?:'[^'\\]*'|"[^"\\]*")(?:\s*,\s*(?:'[^'\\]*'|"[^"\\]*"))*\s*(?:\)|,\s*default\s*=)`)
+	varsWord     = regexp.MustCompile(`\b(host)?vars\b`)
+	statsWord    = regexp.MustCompile(`\bansible_stats\b`)
+	hostKey      = regexp.MustCompile(`^\s*\[[^\[\]]*\]`)
+	litKey       = regexp.MustCompile(`^\s*(?:\[\s*(?:'[^'\\]*'|"[^"\\]*")\s*\]|\.[A-Za-z_]\w*\s*(?:[^\w\s(]|$))`)
 )
 
 // builtName reports whether the Jinja in p could read a variable by a name

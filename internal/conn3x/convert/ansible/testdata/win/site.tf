@@ -25,17 +25,17 @@ circuit "shop_web_servers" {
   }
 
   # TODO(convert): Task "Install IIS" (site.yml line 7) uses register, which the converter can't translate yet.
-  #   - name: Install IIS
+  #   - name: (secret left out; see the playbook)
   #     ansible.windows.win_feature:
-  #       name: Web-Server
-  #       include_management_tools: true
-  #       state: present
-  #     register: iis
+  #       name: (secret left out; see the playbook)
+  #       include_management_tools: (secret left out; see the playbook)
+  #       state: (secret left out; see the playbook)
+  #     register: (secret left out; see the playbook)
 
   # TODO(convert): Task "Reboot if IIS asked for it" (site.yml line 14) uses when, which the converter can't translate yet.
-  #   - name: Reboot if IIS asked for it
-  #     ansible.windows.win_reboot:
-  #     when: iis.reboot_required
+  #   - name: (secret left out; see the playbook)
+  #     ansible.windows.win_reboot: (secret left out; see the playbook)
+  #     when: (secret left out; see the playbook)
 
   step "site_folder" {
     windows_directory {
@@ -51,10 +51,10 @@ circuit "shop_web_servers" {
   }
 
   # TODO(convert): Task "App settings" (site.yml line 28) is a Jinja template; render it with templatefile() into a windows_file, whose line endings are written as they are, where win_template defaults to CRLF.
-  #   - name: App settings
+  #   - name: (secret left out; see the playbook)
   #     ansible.windows.win_template:
-  #       src: appsettings.json.j2
-  #       dest: 'C:\inetpub\shop\appsettings.json'
+  #       src: (secret left out; see the playbook)
+  #       dest: (secret left out; see the playbook)
 
   step "app_pool" {
     windows_iis_app_pool {
@@ -89,13 +89,13 @@ circuit "shop_web_servers" {
   }
 
   # TODO(convert): Task "Service account" (site.yml line 62) sets password_never_expires, which the converter can't translate yet.
-  #   - name: Service account
+  #   - name: (secret left out; see the playbook)
   #     ansible.windows.win_user:
-  #       name: shopsvc
-  #       fullname: Shop service
+  #       name: (secret left out; see the playbook)
+  #       fullname: (secret left out; see the playbook)
   #       password: (secret left out; see the playbook)
-  #       password_never_expires: true
-  #       state: present
+  #       password_never_expires: (secret left out; see the playbook)
+  #       state: (secret left out; see the playbook)
 
   step "operators_group" {
     windows_group {
@@ -120,11 +120,11 @@ circuit "shop_web_servers" {
   }
 
   # TODO(convert): Task "7-Zip" (site.yml line 89) has no sha256 checksum (checksum with checksum_algorithm: sha256); write a windows_package with product_code, source or url, and sha256.
-  #   - name: 7-Zip
+  #   - name: (secret left out; see the playbook)
   #     ansible.windows.win_package:
-  #       path: https://www.7-zip.org/a/7z2409-x64.msi
-  #       product_id: '{23170F69-40C1-2702-2409-000001000000}'
-  #       state: present
+  #       path: (secret left out; see the playbook)
+  #       product_id: (secret left out; see the playbook)
+  #       state: (secret left out; see the playbook)
 
   step "long_paths_on" {
     windows_registry_value {
@@ -160,10 +160,10 @@ circuit "shop_web_servers" {
   }
 
   # TODO(convert): Task "Telnet client on test boxes only" (site.yml line 124) uses when, which the converter can't translate yet.
-  #   - name: Telnet client on test boxes only
+  #   - name: (secret left out; see the playbook)
   #     ansible.windows.win_feature:
-  #       name: Telnet-Client
-  #     when: env == 'test'
+  #       name: (secret left out; see the playbook)
+  #     when: (secret left out; see the playbook)
 
   step "wait_for_the_site" {
     windows_wait_for {

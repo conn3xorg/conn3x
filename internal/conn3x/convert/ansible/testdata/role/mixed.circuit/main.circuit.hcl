@@ -16,8 +16,8 @@ circuit "mixed" {
   }
 
   # TODO(convert): Task "Pick the OS tasks" (tasks/main.yml line 1) includes a file per family, and for Debian hosts it imports Debian.yml, which wasn't found beside tasks/main.yml.
-  #   - name: Pick the OS tasks
-  #     include_tasks: "{{ ansible_os_family }}.yml"
+  #   - name: (secret left out; see the playbook)
+  #     include_tasks: (secret left out; see the playbook)
 
   step "package" {
     when = local.os_family[each.key] == "debian"
@@ -27,30 +27,30 @@ circuit "mixed" {
   }
 
   # TODO(convert): Task "Missing file" (tasks/main.yml line 8) imports nowhere.yml, which wasn't found beside tasks/main.yml.
-  #   - name: Missing file
-  #     import_tasks: nowhere.yml
+  #   - name: (secret left out; see the playbook)
+  #     import_tasks: (secret left out; see the playbook)
 
   # TODO(convert): Task "Back again" (tasks/loop.yml line 1) imports tasks/loop.yml, which is already being imported, so it would never finish.
-  #   - name: Back again
-  #     import_tasks: loop.yml
+  #   - name: (secret left out; see the playbook)
+  #     import_tasks: (secret left out; see the playbook)
 
   # TODO(convert): Task "Another role" (tasks/main.yml line 14) uses include_role, which runs another role here; the converter only calls roles run from a play's own task lists, with -out, so convert that role with -role and call its circuit as a module.
-  #   - name: Another role
+  #   - name: (secret left out; see the playbook)
   #     include_role:
-  #       name: common
+  #       name: (secret left out; see the playbook)
 
   # TODO(convert): Task "As root" (tasks/main.yml line 18) sets become, which in a circuit the ssh block decides for every step; take it off the task, and log in as root or set ssh_become.
-  #   - name: As root
+  #   - name: (secret left out; see the playbook)
   #     package:
-  #       name: vim
-  #     become: true
+  #       name: (secret left out; see the playbook)
+  #     become: (secret left out; see the playbook)
 
   # TODO(convert): Task "Mode from a default" (tasks/main.yml line 23) mode refers to the role default "mixed_mode", and the converter keeps a default as a variable only where Conn3x uses its value exactly as Ansible does, whatever it is set to; here it would have to check the value first.
-  #   - name: Mode from a default
+  #   - name: (secret left out; see the playbook)
   #     copy:
-  #       dest: /etc/mixed.txt
-  #       content: "hi\n"
-  #       mode: "{{ mixed_mode }}"
+  #       dest: (secret left out; see the playbook)
+  #       content: (secret left out; see the playbook)
+  #       mode: (secret left out; see the playbook)
 
   step "path_from_a_default" {
     directory {
@@ -59,16 +59,16 @@ circuit "mixed" {
   }
 
   # TODO(convert): Task "Templated config" (tasks/main.yml line 34) renders a template that uses {% set %} (templates/logic.conf.j2 line 4), which the converter can't translate yet; rewrite it in templatefile syntax (${var}, %{ if }) and use a template step.
-  #   - name: Templated config
+  #   - name: (secret left out; see the playbook)
   #     template:
-  #       src: logic.conf.j2
-  #       dest: /etc/mixed/logic.conf
+  #       src: (secret left out; see the playbook)
+  #       dest: (secret left out; see the playbook)
 
   # TODO(convert): Task "Outside the role" (tasks/main.yml line 39) ../../etc/passwd is outside the role's files/.
-  #   - name: Outside the role
+  #   - name: (secret left out; see the playbook)
   #     copy:
-  #       src: ../../etc/passwd
-  #       dest: /tmp/passwd
+  #       src: (secret left out; see the playbook)
+  #       dest: (secret left out; see the playbook)
 }
 
 # Each host's OS family, for the values the role loads per family. A host

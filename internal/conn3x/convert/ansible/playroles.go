@@ -1217,12 +1217,20 @@ func varsLeftOut(n *yaml.Node) *yaml.Node {
 	}
 	c := *n
 	c.Content = slices.Clone(n.Content)
+	// A task that sets variables, by any form: its module's value, action:,
+	// local_action: and args: all go.
+	mod := ""
+	if n.Kind == yaml.MappingNode {
+		mod, _ = taskModule(mapping(n))
+	}
+	setter := mod == "set_fact" || mod == "set_stats" || mod == "add_host"
 	for i, e := range n.Content {
 		k := ""
 		if n.Kind == yaml.MappingNode && i%2 == 1 {
 			k = n.Content[i-1].Value
 		}
-		if m := k[strings.LastIndex(k, ".")+1:]; m == "vars" || m == "set_fact" || m == "set_stats" {
+		if m := k[strings.LastIndex(k, ".")+1:]; m == "vars" || m == "set_fact" || m == "set_stats" || m == "add_host" ||
+			setter && (k == "action" || k == "local_action" || k == "args" || !keywords[k]) {
 			c.Content[i] = leftOut(e, func(string, *yaml.Node) bool { return false })
 			if e.Kind != yaml.MappingNode {
 				c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut}
@@ -1230,6 +1238,36 @@ func varsLeftOut(n *yaml.Node) *yaml.Node {
 			continue
 		}
 		c.Content[i] = varsLeftOut(e)
+	}
+	return &c
+}
+
+// valuesLeftOut is n with every scalar value under it left out, keys
+// kept, and an action:'s or local_action:'s free form cut to its module's
+// name: what a review echo prints where the conversion withholds any
+// value (#2220 rescan 21). It follows no alias.
+func valuesLeftOut(n *yaml.Node) *yaml.Node {
+	if n == nil {
+		return n
+	}
+	switch n.Kind {
+	case yaml.ScalarNode, yaml.AliasNode:
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut}
+	case yaml.MappingNode, yaml.SequenceNode:
+	default:
+		return n
+	}
+	c := *n
+	c.Content = slices.Clone(n.Content)
+	for i, e := range n.Content {
+		switch {
+		case n.Kind == yaml.MappingNode && i%2 == 0:
+		case n.Kind == yaml.MappingNode && (n.Content[i-1].Value == "action" || n.Content[i-1].Value == "local_action") && e.Kind == yaml.ScalarNode:
+			mod, _, _ := strings.Cut(strings.TrimSpace(e.Value), " ")
+			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: mod + " " + secretLeftOut}
+		default:
+			c.Content[i] = valuesLeftOut(e)
+		}
 	}
 	return &c
 }

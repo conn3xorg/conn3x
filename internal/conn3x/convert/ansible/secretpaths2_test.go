@@ -1548,3 +1548,73 @@ func caseInsensitiveFS(t *testing.T) bool {
 	_, err := os.Stat(filepath.Join(dir, "A"))
 	return err == nil
 }
+
+// A hidden argument's value is trusted only as plain text or one plain
+// {{ name }}, with filters taking at most one literal or omit: anything
+// else, a #jinja2: header, a Jinja tag however spaced, a lookup that reads
+// a file, adjacent literals or braces the scan can't pair, withholds every
+// name. Review echoes keep only keys where anything is withheld, and an
+// import_playbook's free-form arguments aren't quoted (#2220 rescan 21).
+func TestSecretPathsRescan21(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	tmpl := []string{"role/templates/t.j2", "{{ seed }}\n"}
+	pw := func(v string) string { return "- user: {name: bob, password: \"" + v + "\"}\n" }
+	for name, files := range map[string]map[string]string{
+		"plus":         rescan13(append([]string{"role/tasks/main.yml", pw("{%+ include 't.j2' %}")}, tmpl...)...),
+		"vt":           rescan13(append([]string{"role/tasks/main.yml", pw("{%\\v include 't.j2' %}")}, tmpl...)...),
+		"nbsp":         rescan13(append([]string{"role/tasks/main.yml", pw("{%\u00a0include 't.j2' %}")}, tmpl...)...),
+		"fs":           rescan13(append([]string{"role/tasks/main.yml", pw("{%\\x1cinclude 't.j2' %}")}, tmpl...)...),
+		"override":     rescan13("role/tasks/main.yml", pw("#jinja2: variable_start_string:'[[', variable_end_string:']]'\\n[[ seed ]]")),
+		"override tag": rescan13(append([]string{"role/tasks/main.yml", pw("#jinja2: block_start_string:'<%', block_end_string:'%>'\\n<% include 't.j2' %>")}, tmpl...)...),
+		"plus from":    rescan13(append([]string{"role/tasks/main.yml", pw("{%+ from 't.j2' import x %}{{ x }}")}, tmpl...)...),
+		"via var":      rescan13(append([]string{"role/tasks/main.yml", pw("{{ pw }}") + "  vars:\n    pw: \"{%+ include 't.j2' %}\"\n"}, tmpl...)...),
+		"file lookup":  rescan13("role/tasks/main.yml", pw("{{ (lookup('file', role_path ~ '/defaults/main.yml') | from_yaml)['se' ~ 'ed'] }}")),
+		"raw":          rescan13("role/tasks/main.yml", pw("{% raw %}{% endraw %}{{ seed }}")),
+		"comment":      rescan13("role/tasks/main.yml", pw("{# {{ #}{{ seed }}{# }} #}")),
+		"balance":      rescan13("role/tasks/main.yml", pw("{{ [{'a':{'b':1}}, seed] }}{# {{ #}")),
+		"adjacent":     rescan13("role/tasks/main.yml", pw("{{ lookup('items', '{' '{ se' 'ed }' '}') }}")),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+	play := func(t *testing.T, files map[string]string) Result {
+		t.Helper()
+		res, err := ConvertWith(filepath.Join(writeRole(t, files), "site.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	t.Run("play var tag", func(t *testing.T) {
+		leaks(t, play(t, map[string]string{"site.yml": "- hosts: all\n  vars: {seed: ZZS1}\n  tasks:\n    - " + strings.TrimPrefix(pw("{%+ include 't.j2' %}"), "- ") + "    - copy: {dest: /etc/x, content: \"{{ seed }}\"}\n", "t.j2": "{{ seed }}\n"}), "ZZS")
+	})
+	gate := "    - name: gate\n      command: /bin/true\n      no_log: true\n"
+	for name, task := range map[string]string{
+		"action set_fact":       "    - action: set_fact p=ZZS1\n",
+		"action map set_fact":   "    - action: {module: set_fact, p: ZZS1}\n",
+		"local_action set_fact": "    - local_action: set_fact p=ZZS1\n",
+		"set_fact args":         "    - set_fact:\n      args: {p: ZZS1}\n",
+		"add_host":              "    - add_host: {name: h, pv: ZZS1}\n",
+	} {
+		t.Run("echo "+name, func(t *testing.T) {
+			leaks(t, play(t, map[string]string{"site.yml": "- hosts: all\n  tasks:\n" + gate + task}), "ZZS")
+		})
+	}
+	t.Run("import_playbook free form", func(t *testing.T) {
+		leaks(t, play(t, map[string]string{"site.yml": "- import_playbook: p.yml p=ZZS1\n", "p.yml": "- hosts: all\n  tasks: []\n"}), "ZZS")
+	})
+	// A plain name with a filter taking a literal, or omit, is trusted:
+	// another default keeps its value.
+	for _, v := range []string{"{{ user_pw | password_hash('sha512') }}", "{{ user_pw | default(omit) }}", "{{ user_pw }}"} {
+		t.Run("trusted "+v, func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "user_pw: ZZS1\nflag: \"on\"\n", "tasks/main.yml": pw(v) + secretLine("flag")}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+			if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+				t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+			}
+		})
+	}
+}

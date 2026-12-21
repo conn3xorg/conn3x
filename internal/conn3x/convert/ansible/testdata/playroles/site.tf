@@ -83,9 +83,9 @@ module "web_2" {
   ssh_become           = true
 
   # TODO(convert): Task "Second site" (site.yml line 16) passes web_extra, which circuit-web has no variable for, because the role fixes it in vars/ or its default isn't a plain value; set it in the circuit by hand.
-  #   - name: Second site
+  #   - name: (secret left out; see the playbook)
   #     include_role:
-  #       name: web
+  #       name: (secret left out; see the playbook)
   #     vars:
   #       web_port: (secret left out; see the playbook)
   #       web_extra: (secret left out; see the playbook)
@@ -105,7 +105,7 @@ circuit "web_3" {
   }
 
   # TODO(convert): Task "Something else" (site.yml line 22) runs the role missing, which isn't at roles/missing beside the playbook; install it there, as with ansible-galaxy role install -p roles, and convert again.
-  #   - name: Something else
+  #   - name: (secret left out; see the playbook)
   #     include_role:
-  #       name: missing
+  #       name: (secret left out; see the playbook)
 }
