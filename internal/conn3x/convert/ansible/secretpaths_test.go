@@ -219,7 +219,8 @@ func TestSecretPathsMainDir(t *testing.T) {
 }
 
 // A file under vars/ that isn't a vars file doesn't withhold the role's
-// defaults (#2200).
+// defaults (#2200), but for one with no extension that doesn't parse as
+// YAML, which trips the no_log gate.
 func TestVarsOtherFiles(t *testing.T) {
 	for _, f := range []string{"README.md", "README", "notes.txt", "t.j2", "blob.bin"} {
 		t.Run(f, func(t *testing.T) {
@@ -228,8 +229,11 @@ func TestVarsOtherFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
-				t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+			// A file with no extension is read as YAML by the no_log gate,
+			// and one that doesn't parse withholds every default (#2220
+			// rescan 16).
+			if kept := strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`"); kept != (f != "README") {
+				t.Errorf("flag kept its default: %v:\n%s", kept, res.Files["README.md"])
 			}
 		})
 	}

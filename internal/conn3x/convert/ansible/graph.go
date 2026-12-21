@@ -306,7 +306,7 @@ func roleTaskFiles(files []taskFile, read func(string) (*yaml.Node, bool, bool))
 			return nil, false
 		}
 		if n := byPath[p]; n != nil {
-			return []taskFile{{p, n}}, true
+			return []taskFile{{p, n}}, n.Kind == yaml.SequenceNode // one not a list of tasks the scan can't read
 		}
 		n, exists, ok := read(p)
 		return []taskFile{{p, n}}, exists && ok

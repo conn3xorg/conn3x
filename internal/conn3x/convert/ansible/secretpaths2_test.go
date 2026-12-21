@@ -1256,3 +1256,57 @@ func TestSecretPathsNoLogGate(t *testing.T) {
 		}
 	})
 }
+
+// The no_log gate reads no_log however YAML or JSON spells it, \x, \u
+// or a line continuation in a double-quoted key, trips on a
+// Vault-encrypted file, which it can't read, and skips only the top
+// .git (#2220 rescan 16).
+func TestSecretPathsNoLogGateSpellings(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	vault := "$ANSIBLE_VAULT;1.1;AES256\n3132\n"
+	keys := map[string]string{
+		`\x`:           `"no\x5flog": true`,
+		`\u`:           `"no\u005Flog": true`,
+		"continuation": "? \"no\\\n    _log\"\n  : true",
+	}
+	for name, key := range keys {
+		t.Run("role "+name, func(t *testing.T) {
+			treeLeaks(t, rescan13("role/tasks/main.yml", "- kubernetes.core.k8s: {template: t.j2, state: present}\n  "+key+"\n", "role/templates/t.j2", "{{ seed }}\n"), nil)
+		})
+	}
+	for name, files := range map[string]map[string]string{
+		"role json":               rescan13("role/tasks/main.yml", "- include_tasks: x.json\n", "role/tasks/x.json", `[{"kubernetes.core.k8s": {"template": "t.j2"}, "no\u005flog": true}]`, "role/templates/t.j2", "{{ seed }}\n"),
+		"role vault":              rescan13("role/tasks/main.yml", "- include_tasks: enc.yml\n"+secretLine("seed"), "role/tasks/enc.yml", vault),
+		"role vault main":         rescan13("role/tasks/main.yml", vault),
+		"role nested .git":        rescan13("role/tasks/main.yml", secretLine("seed"), "role/files/.git/notes", "no_log\n"),
+		"role include not a list": rescan13("role/tasks/main.yml", "- include_tasks: x.yml\n"+secretLine("seed"), "role/tasks/x.yml", "a: 1\n"),
+		"role unparseable":        rescan13("role/tasks/main.yml", secretLine("seed"), "role/README", "a: [\n"),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+	play := func(t *testing.T, files map[string]string) {
+		t.Helper()
+		res, err := ConvertWith(filepath.Join(writeRole(t, files), "site.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, "ZZS")
+	}
+	head := "- hosts: all\n  vars: {pv: ZZS1}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n"
+	for name, key := range keys {
+		t.Run("play "+name, func(t *testing.T) {
+			play(t, map[string]string{"site.yml": "- hosts: all\n  vars:\n    pv: ZZS1\n    x: &t\n      - debug: {msg: \"{{ lookup('vars', 'pv') }}\"}\n        " +
+				strings.ReplaceAll(key, "\n", "\n      ") + "\n  tasks: *t\n  pre_tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n"})
+		})
+	}
+	t.Run("play vault", func(t *testing.T) {
+		play(t, map[string]string{"site.yml": head + "    - include_tasks: enc.yml\n", "enc.yml": vault})
+	})
+	t.Run("play include not a list", func(t *testing.T) {
+		play(t, map[string]string{"site.yml": head + "    - include_tasks: x.yml\n", "x.yml": "a: 1\n"})
+	})
+	t.Run("play nested .git", func(t *testing.T) {
+		play(t, map[string]string{"site.yml": head, "roles/.git/tasks/main.yml": "- debug: {msg: \"{{ pv }}\"}\n  no_log: true\n"})
+	})
+}

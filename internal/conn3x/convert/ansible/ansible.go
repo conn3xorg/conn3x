@@ -123,8 +123,8 @@ func (c *converter) playTaskFiles(name, file string, _ map[string]*yaml.Node) ([
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			continue
-		case err != nil || parse(b, &doc) != nil:
-			return nil, false
+		case err != nil || parse(b, &doc) != nil || len(doc.Content) > 0 && doc.Content[0].Kind != yaml.SequenceNode:
+			return nil, false // not a list of tasks, as a Vault-encrypted file isn't
 		case len(doc.Content) > 0:
 			out = append(out, taskFile{p, doc.Content[0]})
 		}
@@ -149,7 +149,9 @@ func (c *converter) taskFileAt(rel string) (*yaml.Node, bool, bool) {
 	if len(doc.Content) == 0 {
 		return &yaml.Node{Kind: yaml.SequenceNode}, true, true
 	}
-	return doc.Content[0], true, true
+	// Not a list of tasks, as a Vault-encrypted file isn't: what Ansible
+	// reads there the scan can't.
+	return doc.Content[0], true, doc.Content[0].Kind == yaml.SequenceNode
 }
 
 // graphVarsDirs reads group_vars/ and host_vars/ beside the playbook into

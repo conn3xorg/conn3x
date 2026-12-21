@@ -19,7 +19,6 @@ func TestConvertVarsFiles(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a.yml"), "x: file1\ny: file1\n")
 	writeFile(t, filepath.Join(dir, "b.yml"), "y: file2\n")
-	writeFile(t, filepath.Join(dir, "vault.yml"), "$ANSIBLE_VAULT;1.1;AES256\n3132\n")
 	writeFile(t, filepath.Join(dir, "list.yml"), "- a\n")
 	convert := func(play string) Result {
 		t.Helper()
@@ -45,6 +44,9 @@ func TestConvertVarsFiles(t *testing.T) {
 		t.Errorf("a link inside: converted %d, review %+v", res.Converted, res.Review)
 	}
 
+	// A Vault-encrypted file anywhere trips the no_log gate too, so it
+	// comes after the cases that convert.
+	writeFile(t, filepath.Join(dir, "vault.yml"), "$ANSIBLE_VAULT;1.1;AES256\n3132\n")
 	if err := os.Symlink(filepath.Join(t.TempDir(), "a.yml"), filepath.Join(dir, "link.yml")); err != nil {
 		t.Fatal(err)
 	}
