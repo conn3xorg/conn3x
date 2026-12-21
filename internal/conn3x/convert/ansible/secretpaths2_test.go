@@ -1902,3 +1902,77 @@ func TestSecretPathsRescan24(t *testing.T) {
 		})
 	}
 }
+
+// Ansible reads ansible_ssh_user, ansible_ssh_host and ansible_ssh_port as
+// the inventory's ansible_user, ansible_host and ansible_port, so a hidden
+// read of either name withholds the value; and a bare
+// ansible_delegated_vars, as a bare hostvars, reads every name (#2220
+// rescan 25).
+func TestSecretPathsRescan25(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	for name, tc := range map[string]struct {
+		files  map[string]string
+		absent []string
+	}{
+		"a12_sshuser_alias": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZSctl\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_ssh_user }}\"\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n",
+		}, []string{"ZZSuser"}},
+		"a13_sshhost_alias": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZSctl\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_ssh_host }}\"\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n",
+		}, []string{"ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2"}},
+		"a14_sshport_alias": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZSctl\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_ssh_port }}\"\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n",
+		}, []string{"54321"}},
+		"c26_rolealias": {map[string]string{
+			"hosts.ini":              "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"roles/r/tasks/main.yml": "- name: h\n  user:\n    name: d\n    password: \"{{ ansible_ssh_user }}\"\n",
+			"site.yml":               "- hosts: web\n  roles: [r]\n",
+		}, []string{"ZZSuser"}},
+		"e02_yaml_alias": {map[string]string{
+			"group_vars/web.yml": "ansible_user: ZZSuser\nansible_port: 54321\n",
+			"hosts.yml":          "all:\n  children:\n    web:\n      hosts:\n        w1: {ansible_host: ZZShost1}\n        w2: {ansible_host: ZZShost2}\n",
+			"site.yml":           "- hosts: web\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_ssh_port }}\"\n",
+		}, []string{"54321"}},
+		"e03_yaml_hostalias": {map[string]string{
+			"group_vars/web.yml": "ansible_user: ZZSuser\nansible_port: 54321\n",
+			"hosts.yml":          "all:\n  children:\n    web:\n      hosts:\n        w1: {ansible_host: ZZShost1}\n        w2: {ansible_host: ZZShost2}\n",
+			"site.yml":           "- hosts: web\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_ssh_host }}\"\n",
+		}, []string{"ZZShost1", "ZZShost2"}},
+		"d04_dv_json": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZSctl\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_delegated_vars | to_json }}\"\n      delegate_to: ZZSh2\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZShost1", "ZZShost2", "ZZSuser"}},
+		"a08_delegvars": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  vars:\n    p_ctl: ZZSctl\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_delegated_vars }}\"\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSuser"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, tc.files)
+			opts := Options{Roles: true}
+			for _, inv := range []string{"hosts.ini", "hosts.yml"} {
+				if _, ok := tc.files[inv]; ok {
+					i, err := ReadInventory(filepath.Join(dir, inv))
+					if err != nil {
+						t.Fatal(err)
+					}
+					opts.Inventory = i
+				}
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tc.absent) == 0 {
+				t.Fatal("no value to check")
+			}
+			for _, s := range tc.absent {
+				leaks(t, res, s)
+			}
+		})
+	}
+}

@@ -444,7 +444,23 @@ func hostsVar(group string) string { return convert.Slug(group) + "_hosts" }
 // is withheld: a hidden read of it, or of every name, the no_log gate's
 // included, so a host's address or login isn't written (#2220 rescan 24).
 func (c *converter) connWithheld(key string) bool {
-	return c.union[key] || c.union["*"] || c.union[""]
+	if c.union["*"] || c.union[""] {
+		return true
+	}
+	for _, k := range connAliases[key] {
+		if c.union[k] {
+			return true
+		}
+	}
+	return c.union[key]
+}
+
+// connAliases are the names Ansible reads each connection value by, as
+// its MAGIC_VARIABLE_MAPPING has them: ansible_ssh_user is ansible_user.
+var connAliases = map[string][]string{
+	"ansible_user": {"ansible_user", "ansible_ssh_user"},
+	"ansible_host": {"ansible_host", "ansible_ssh_host"},
+	"ansible_port": {"ansible_port", "ansible_ssh_port"},
 }
 
 // login sets the ssh user and port from the inventory when every host in the
