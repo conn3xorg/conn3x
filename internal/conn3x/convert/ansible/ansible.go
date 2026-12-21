@@ -102,8 +102,42 @@ func (g *secretGraph) closure() map[string]bool {
 	if marked["*"] {
 		return map[string]bool{"*": true}
 	}
+	// A secret, or a hidden read, may reach only a name a file the
+	// converter reads defines: one only the run gives a value, a fact, a
+	// magic variable or a registered result, could hold any (#2220
+	// rescan 28).
+	for k := range marked {
+		if runTimeName(k) {
+			return map[string]bool{"*": true}
+		}
+	}
 	return marked
 }
+
+// runTimeName reports whether only a run gives the name a value: a fact
+// or a magic variable, ansible_ or not, a getent result, but not a
+// connection setting the inventory sets, as ansible_user or
+// ansible_become_password is, nor ansible_loop, whose items the scan
+// reads. A registered result ties to "*" where it's set.
+func runTimeName(k string) bool {
+	switch {
+	case inventoryConn.MatchString(k), k == "ansible_loop":
+		return false
+	case strings.HasPrefix(k, "ansible_"), strings.HasPrefix(k, "getent_"):
+		return true
+	}
+	return runMagicVars[k]
+}
+
+var (
+	// inventoryConn are the connection settings an inventory, or a play's
+	// vars, sets, which the scan reads.
+	inventoryConn = regexp.MustCompile(`^ansible_(?:connection|host|port|user|password|ssh_[a-z_]+|become[a-z_]*|private_key_file|shell_type|shell_executable|[a-z0-9_]*_interpreter|network_os|winrm_[a-z_]+|psrp_[a-z_]+)$`)
+	// runMagicVars are Ansible's special variables without the ansible_
+	// prefix that a run, not a file, sets.
+	runMagicVars = map[string]bool{"group_names": true, "groups": true, "hostvars": true, "inventory_hostname": true, "inventory_hostname_short": true,
+		"inventory_dir": true, "inventory_file": true, "play_hosts": true, "role_names": true, "environment": true}
+)
 
 // playTaskFiles resolves an include in the playbook itself, beside it.
 // One in a file another include reached is false, as Ansible looks for

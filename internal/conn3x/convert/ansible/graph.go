@@ -104,6 +104,8 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		}
 		if r := scalar(t["register"]); r != "" {
 			sets = append(sets, r)
+			// What the host returns, which no file shows (#2220 rescan 28).
+			w.g.edges[r] = append(w.g.edges[r], "*")
 		}
 		for k := range t {
 			if k == "loop" || strings.HasPrefix(k, "with_") {

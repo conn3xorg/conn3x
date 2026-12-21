@@ -2152,3 +2152,153 @@ func TestSecretPathsRescan27(t *testing.T) {
 		})
 	}
 }
+
+// A hidden argument, or a secret, may reach only a name a file the
+// converter reads defines: a fact, a cached set_fact read through
+// ansible_facts, ansible_env, ansible_failed_*, a getent result, a vars
+// lookup of one, or a registered result, which only the run gives,
+// withholds every name (#2220 rescan 28).
+func TestSecretPathsRescan28(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	for name, tc := range map[string]struct {
+		files  map[string]string
+		absent []string
+	}{
+		"86_reg_debug_lkfacts": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - set_fact:\n        fx:\n          a: \"{{ p_sec }}\"\n          b: [1, 2]\n        cacheable: true\n\n    - debug:\n        var: lookup('vars', 'ansible_facts')\n      register: r\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ r }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"88_reg_debug_lkvars": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - debug:\n        var: lookup('vars', 'vars')\n      register: r\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ r }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"10_facts_strip": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - set_fact:\n        ansible_zz: \"{{ p_sec }}\"\n        cacheable: true\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_facts.zz }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"11_facts_strip_dict": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - set_fact:\n        ansible_zz: {k: \"{{ p_sec }}\"}\n        cacheable: true\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_facts['zz'] }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"68_strip_hv": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - set_fact:\n        ansible_zz: \"{{ p_sec }}\"\n        cacheable: true\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ hostvars['h1'].ansible_facts.zz }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"76_strip_via_var": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    y: \"{{ ansible_facts.zz }}\"\n\n  tasks:\n    - set_fact:\n        ansible_zz: \"{{ p_sec }}\"\n        cacheable: true\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ y }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"63_role_strip": {map[string]string{
+			"hosts.ini":                 "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"roles/r/defaults/main.yml": "d_sec: ZZSpv\n",
+			"roles/r/tasks/main.yml":    "- set_fact:\n    ansible_zz: \"{{ d_sec }}\"\n    cacheable: true\n- name: hid\n  user:\n    name: deploy\n    password: \"{{ ansible_facts.zz }}\"\n- name: ctl2\n  file:\n    path: \"/opt/{{ d_sec }}\"\n    state: directory\n",
+			"site.yml":                  "- hosts: web\n  gather_facts: false\n  roles:\n    - r\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"31_failed_task": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - block:\n        - fail:\n            msg: \"{{ p_sec }}\"\n      rescue:\n        - name: hid\n          user:\n            name: deploy\n            password: \"{{ ansible_failed_task }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"61_failed_result_whole": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - block:\n        - fail:\n            msg: \"{{ p_sec }}\"\n      rescue:\n        - name: hid\n          user:\n            name: deploy\n            password: \"{{ ansible_failed_result }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"62_failed_result_cmd": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - block:\n        - command: \"false {{ p_sec }}\"\n      rescue:\n        - name: hid\n          user:\n            name: deploy\n            password: \"{{ ansible_failed_result.cmd }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"79_task_name_failed": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - block:\n        - name: \"n {{ p_sec }}\"\n          command: \"false\"\n      rescue:\n        - name: hid\n          user:\n            name: deploy\n            password: \"{{ ansible_failed_task.name }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"65_role_failed": {map[string]string{
+			"hosts.ini":                 "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"roles/r/defaults/main.yml": "d_sec: ZZSpv\n",
+			"roles/r/tasks/main.yml":    "- block:\n    - fail:\n        msg: \"{{ d_sec }}\"\n  rescue:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_failed_task }}\"\n- name: ctl2\n  file:\n    path: \"/opt/{{ d_sec }}\"\n    state: directory\n",
+			"site.yml":                  "- hosts: web\n  gather_facts: false\n  roles:\n    - r\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"32_env_fact": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: true\n  environment:\n    ZZS: \"{{ p_sec }}\"\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_facts.env.ZZS }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"33_env_top": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: true\n  environment:\n    ZZS: \"{{ p_sec }}\"\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_env.ZZS }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"66_env_whole": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: true\n  environment:\n    ZZS: \"{{ p_sec }}\"\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_env }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"34_env_task": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - setup:\n      environment:\n        ZZS: \"{{ p_sec }}\"\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_env.ZZS }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"77_env_via_var": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: true\n  environment:\n    ZZS: \"{{ p_sec }}\"\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n    y: \"{{ ansible_env.ZZS }}\"\n\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ y }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"64_role_env": {map[string]string{
+			"hosts.ini":                 "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"roles/r/defaults/main.yml": "d_sec: ZZSpv\n",
+			"roles/r/tasks/main.yml":    "- setup:\n  environment:\n    ZZS: \"{{ d_sec }}\"\n- name: hid\n  user:\n    name: deploy\n    password: \"{{ ansible_env.ZZS }}\"\n- name: ctl2\n  file:\n    path: \"/opt/{{ d_sec }}\"\n    state: directory\n",
+			"site.yml":                  "- hosts: web\n  gather_facts: false\n  roles:\n    - r\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"41_getent": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - getent:\n        database: passwd\n        key: \"{{ p_sec }}\"\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ getent_passwd }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"42_getent_facts": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - getent:\n        database: passwd\n        key: \"{{ p_sec }}\"\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_facts.getent_passwd }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"69_shell_roundtrip": {map[string]string{
+			"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - shell: \"echo {{ p_sec }} > {{ playbook_dir }}/tmpf\"\n    - command: \"cat {{ playbook_dir }}/tmpf\"\n      register: r\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ r.stdout }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+		"70_lineinfile_local": {map[string]string{
+			"facts.d/.keep": "",
+			"hosts.ini":     "[web]\nh1 ansible_host=10.0.0.1 ansible_user=deploy\n",
+			"site.yml":      "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ctlv4lue\n    p_other: plain\n    p_sec: ZZSpv\n\n  tasks:\n    - lineinfile:\n        path: \"{{ playbook_dir }}/facts.d/x.fact\"\n        line: '{\"k\": \"{{ p_sec }}\"}'\n        create: true\n    - setup:\n        fact_path: \"{{ playbook_dir }}/facts.d\"\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_local.x.k }}\"\n    - name: ctl1\n      file:\n        path: \"/etc/{{ p_ctl }}\"\n        state: directory\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"ZZSpv"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, tc.files)
+			opts := Options{Roles: true}
+			if _, ok := tc.files["hosts.ini"]; ok {
+				i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.Inventory = i
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range tc.absent {
+				leaks(t, res, s)
+			}
+			if _, ok := tc.files["roles/r/tasks/main.yml"]; ok {
+				if res, err = ConvertRole(filepath.Join(dir, "roles", "r")); err != nil {
+					t.Fatal(err)
+				}
+				for _, s := range tc.absent {
+					leaks(t, res, s)
+				}
+			}
+		})
+	}
+	// Under -role too.
+	for name, task := range map[string]string{
+		"role fact":       "- user: {name: u, password: \"{{ ansible_hostname }}\"}\n",
+		"role env":        "- user: {name: u, password: \"{{ ansible_env.HOME }}\"}\n",
+		"role register":   "- command: cat /etc/pw\n  register: out\n- user: {name: u, password: \"{{ out.stdout }}\"}\n",
+		"role getent":     "- getent: {database: passwd, key: root}\n- user: {name: u, password: \"{{ getent_passwd.root[0] }}\"}\n",
+		"role lookup env": "- user: {name: u, password: \"{{ lookup('vars', 'ansible_env') }}\"}\n",
+		"role local":      "- user: {name: u, password: \"{{ ansible_local.app.pw }}\"}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			treeLeaks(t, rescan13("role/tasks/main.yml", task+secretLine("seed")), nil)
+		})
+	}
+}
