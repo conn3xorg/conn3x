@@ -55,7 +55,7 @@ function Invoke-Staged([string]$ext, [bool]$alone, [string]$what, [scriptblock]$
       # What a run that died left behind. A file another run still holds can't
       # be deleted, and stays. Only now: with a file of ours in it the folder
       # can't be turned into a junction, so its name still means this folder.
-      foreach ($n in [Conn3xFs]::List($pkgs)) { if ($n -ne $leaf -and $n -ne $name) { Clear-In $pkgs $n 2 } }
+      foreach ($n in [Conn3xFs]::List($pkgs)) { if ($n -ne $leaf -and $n -ne $name) { Clear-In $pkgs $n 8 } }
       if ($A.url) {
         Save-Download ([string]$A.url) $out ([long]$A.max_bytes) ([bool]$A.allow_http)
       } else {
@@ -66,8 +66,11 @@ function Invoke-Staged([string]$ext, [bool]$alone, [string]$what, [scriptblock]$
     } finally { $out.Dispose() }
     # From here until the installer is done, this handle lets others read the file
     # but not change, rename or delete it: what was hashed is what installs.
-    # FILE_GENERIC_READ, shared for reading.
-    $held = New-Object IO.FileStream((Open-In $leaf 0x120089 1), [IO.FileAccess]::Read)
+    # FILE_GENERIC_READ, shared for reading. Between the two handles nothing
+    # held the file, so another run's cleanup may have deleted it.
+    $read = Open-In $leaf 0x120089 1
+    if (-not $read) { throw "another run removed the staged $what; run again" }
+    $held = New-Object IO.FileStream($read, [IO.FileAccess]::Read)
     try {
       $sum = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($held))).Replace('-', '').ToLowerInvariant()
       if ($sum -ne $A.sha256) { throw "the $what's SHA-256 is $sum, not $($A.sha256) as configured; nothing was installed" }
@@ -98,7 +101,8 @@ function Invoke-Staged([string]$ext, [bool]$alone, [string]$what, [scriptblock]$
 # only, never by a path, which a folder swapped for a junction after it was
 # listed would lead somewhere else. A file or a link goes, never what a link
 # points to. A folder goes once it's empty: what's in it, listed from its
-# handle, is cleared the same way, $depth levels down at most. Anything
+# handle, is cleared the same way. Folders are listed $depth levels below
+# $leaf at most, so what's $depth + 1 levels below $in still goes. Anything
 # deeper, or that can't be deleted, stays, and so does each folder above it.
 function Clear-In($in, [string]$leaf, [int]$depth) {
   try {

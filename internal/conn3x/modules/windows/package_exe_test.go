@@ -283,14 +283,18 @@ func TestPackageScriptsPinned(t *testing.T) {
 	apply := script("apply_package.ps1").Body
 	for _, want := range []string{
 		"$script:folder = $sub",
+		// A read-only leftover is deleted too, and a staged file another
+		// run's cleanup took is reported as that (#2271).
+		"SetFileInformationByHandle(h, 21, buf, 4)",
+		`if (-not $read) { throw "another run removed the staged $what; run again" }`,
 	} {
 		if !strings.Contains(apply, want) {
 			t.Errorf("apply_package.ps1 lacks %s", want)
 		}
 	}
 	// Leftovers in staging are listed and cleared through handles that stop
-	// at a link, two levels deep, never by a recursive delete by path (#2248).
-	if !strings.Contains(apply, "foreach ($n in [Conn3xFs]::List($pkgs)) { if ($n -ne $leaf -and $n -ne $name) { Clear-In $pkgs $n 2 } }") ||
+	// at a link, eight levels deep, never by a recursive delete by path (#2248).
+	if !strings.Contains(apply, "foreach ($n in [Conn3xFs]::List($pkgs)) { if ($n -ne $leaf -and $n -ne $name) { Clear-In $pkgs $n 8 } }") ||
 		!strings.Contains(apply, "foreach ($n in [Conn3xFs]::List($h)) { Clear-In $h $n ($depth - 1) }") ||
 		strings.Contains(apply, "GetDirectories(") || strings.Contains(apply, "Delete($f, $true)") {
 		t.Errorf("apply_package.ps1 clears leftover staging folders by path")

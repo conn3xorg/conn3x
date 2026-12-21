@@ -191,9 +191,9 @@ func TestPackageWrongHash(t *testing.T) {
 	}
 }
 
-// Leftovers in staging are cleared two levels deep through handles, without
-// following a link: a junction, a symlink or a hard link there goes, and what
-// it points to stays. What lies deeper stays, and so do the folders above it.
+// Leftovers in staging are cleared through handles, without following a
+// link: a junction, a symlink or a hard link there goes, and what it points to
+// stays. A read-only file goes too, and so does a tree five levels deep.
 // Named to sort last, so CI's every-other-name shards stay as they were.
 func TestWritesDontFollowLinksInStagingCleanup(t *testing.T) {
 	c := connect(t)
@@ -213,10 +213,12 @@ $global:LASTEXITCODE = 0`, args, time.Minute)
 	run(t, c, `param($A)
 $p = Join-Path $env:ProgramData 'Conn3x\packages'
 $d = Join-Path $p "kept-$($A.id)"
-[void][IO.Directory]::CreateDirectory("$d\sub\deeper")
+[void][IO.Directory]::CreateDirectory("$d\sub\deeper\deepest")
 [IO.File]::WriteAllText("$d\stray.exe", 'x')
+[IO.File]::SetAttributes("$d\stray.exe", 'ReadOnly')
 [IO.File]::WriteAllText("$d\sub\keep.txt", 'x')
 [IO.File]::WriteAllText("$d\sub\deeper\keep.txt", 'x')
+[IO.File]::WriteAllText("$d\sub\deeper\deepest\keep.txt", 'x')
 & cmd.exe /c mklink "$d\sym.txt" "$($A.target)" | Out-Null
 if ($LASTEXITCODE) { throw 'mklink' }
 & cmd.exe /c mklink /H "$d\hard.txt" "$($A.target)" | Out-Null
@@ -237,9 +239,8 @@ $global:LASTEXITCODE = 0`, args)
 	res := run(t, c, `param($A)
 $p = Join-Path $env:ProgramData 'Conn3x\packages'
 $d = Join-Path $p "kept-$($A.id)"
-function Names($f) { (@(Get-ChildItem -LiteralPath $f -Force | ForEach-Object Name) | Sort-Object) -join ',' }
-"kept=$(Names $d) sub=$(Names "$d\sub") deeper=$(Names "$d\sub\deeper") cleared=$(Test-Path -LiteralPath (Join-Path $p "cleared-$($A.id)")) swapped=$(Test-Path -LiteralPath (Join-Path $p "swapped-$($A.id)")) target=$([IO.File]::ReadAllText($A.target)) inside=$([IO.File]::Exists($A.targetDir + '\inside.txt'))"`, args)
-	want := "kept=sub sub=deeper deeper=keep.txt cleared=False swapped=False target=original inside=True"
+"kept=$(Test-Path -LiteralPath $d) cleared=$(Test-Path -LiteralPath (Join-Path $p "cleared-$($A.id)")) swapped=$(Test-Path -LiteralPath (Join-Path $p "swapped-$($A.id)")) target=$([IO.File]::ReadAllText($A.target)) inside=$([IO.File]::Exists($A.targetDir + '\inside.txt'))"`, args)
+	want := "kept=False cleared=False swapped=False target=original inside=True"
 	if got := strings.TrimSpace(res.Text); got != want {
 		t.Errorf("after cleanup:\n got %s\nwant %s", got, want)
 	}

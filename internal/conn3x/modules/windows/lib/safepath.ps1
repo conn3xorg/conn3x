@@ -125,12 +125,22 @@ public static class Conn3xFs {
   [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int cls, IntPtr info, uint size);
 
-  // Remove deletes what the handle is on, once the handle closes.
+  // Remove deletes what the handle is on, once the handle closes, even when
+  // it's marked read-only.
   public static void Remove(SafeFileHandle h) {
-    IntPtr buf = Marshal.AllocHGlobal(1);
+    IntPtr buf = Marshal.AllocHGlobal(4);
     try {
-      Marshal.WriteByte(buf, 0, 1);
+      // 21 is FileDispositionInfoEx, whose one field is its flags: DELETE,
+      // POSIX_SEMANTICS and IGNORE_READONLY_ATTRIBUTE.
+      Marshal.WriteInt32(buf, 0, 0x13);
+      if (SetFileInformationByHandle(h, 21, buf, 4)) return;
+      int e = Marshal.GetLastWin32Error();
+      // Windows before 10 1809 knows neither the class nor the flag, and says
+      // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED or ERROR_INVALID_PARAMETER.
+      // There a read-only file stays.
+      if (e != 1 && e != 50 && e != 87) throw new Win32Exception(e);
       // 4 is FileDispositionInfo.
+      Marshal.WriteByte(buf, 0, 1);
       if (!SetFileInformationByHandle(h, 4, buf, 1)) throw new Win32Exception();
     } finally { Marshal.FreeHGlobal(buf); }
   }
