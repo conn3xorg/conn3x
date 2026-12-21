@@ -610,6 +610,11 @@ func jinjaNames(s string, bare bool, f func(string)) {
 		}
 		// A filter's or a test's name names no variable (#2220 rescan 37).
 		skip := map[int]bool{}
+		// omit as a filter's argument, as default(omit) has, is Ansible's
+		// placeholder, not a variable read.
+		for _, m := range omitArg.FindAllStringSubmatchIndex(p, -1) {
+			skip[m[2]] = true
+		}
 		for _, m := range filterOrTest.FindAllStringSubmatchIndex(p, -1) {
 			for i := m[2]; i < m[3]; i++ {
 				skip[i] = true
@@ -622,6 +627,9 @@ func jinjaNames(s string, bare bool, f func(string)) {
 		}
 	}
 }
+
+// omitArg finds omit as a filter's whole argument.
+var omitArg = regexp.MustCompile(`\|\s*[A-Za-z_][\w.]*\s*\(\s*(omit)\s*\)`)
 
 // filterOrTest finds a filter's name, after |, or a test's, after is or
 // is not, by its full name too.

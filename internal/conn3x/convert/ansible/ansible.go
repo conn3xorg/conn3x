@@ -222,10 +222,10 @@ func init() {
 }
 
 // jinjaNonName are words the scan reads that name no variable: Jinja's
-// literals and keywords, and omit. A filter's or a test's name never
-// reaches the graph; see jinjaNames.
-var jinjaNonName = map[string]bool{"true": true, "false": true, "none": true, "True": true, "False": true, "None": true,
-	"and": true, "or": true, "not": true, "in": true, "is": true, "if": true, "else": true, "omit": true}
+// literals only, as {{ is }} or {{ omit }} reads a variable (#2220 rescan
+// 38). A filter's or a test's name never reaches the graph; see
+// jinjaNames.
+var jinjaNonName = map[string]bool{"true": true, "false": true, "none": true, "True": true, "False": true, "None": true}
 
 // everyPlay reports whether every play's vars, vars_files or vars_prompt
 // define k.
@@ -730,6 +730,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			var why string
 			if c.playFiles, why = c.varsFiles(p[k]); why != "" {
 				c.playIssue(cb, name, node, "sets vars_files, "+why+", so the steps below are written as if the play didn't set it")
+				if c.graph != nil {
+					c.graph.seeds["*"] = true // a file it didn't read could set any name (#2220 rescan 38)
+				}
 			}
 		case playKeys[k] || (k == "become_method" && scalar(p[k]) == "sudo"):
 		// doas is decided below, once the inventory is known (#1961).
@@ -1017,6 +1020,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		ps := map[string]bool{}
 		for _, n := range srcs {
 			for _, kv := range pairs(deref(n)) {
+				// A plain yes, on, null or number is no string to PyYAML,
+				// so it defines no variable of that name (#2220 rescan 38).
+				if kind, _ := yaml11Scalar(kv[0].Value); kv[0].Style == 0 && (kind != "" || kv[0].Value == "") {
+					continue
+				}
 				ps[kv[0].Value] = true
 			}
 		}
@@ -4095,6 +4103,10 @@ func (c *converter) expandPlays(body *hclwrite.Body, plays *yaml.Node, top strin
 // named by Jinja, is a list (Ansible's first-found form), leaves the
 // playbook's directory, is missing, is encrypted, or isn't a mapping.
 func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
+	// A single file is a list of one, as Ansible reads it.
+	if n != nil && n.Kind == yaml.ScalarNode && n.Value != "" {
+		n = &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{n}}
+	}
 	if n == nil || n.Kind != yaml.SequenceNode {
 		return nil, "which isn't a list of files"
 	}
@@ -4103,10 +4115,17 @@ func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
 		switch {
 		case e.Kind != yaml.ScalarNode:
 			return nil, "with a list that picks the first file that exists, which the converter doesn't follow"
-		case strings.Contains(e.Value, "{{"):
-			return nil, "to " + e.Value + ", a file named by a Jinja expression, which the converter can't read"
+		case strings.Contains(e.Value, "{{") || strings.Contains(e.Value, "{%") || strings.ContainsAny(e.Value, "~$"):
+			return nil, "to " + e.Value + ", a file named by a Jinja expression, ~ or a variable, which the converter can't read"
 		case !filepath.IsLocal(e.Value):
 			return nil, "to " + e.Value + ", outside the playbook's directory, which the converter doesn't read"
+		}
+		// Ansible looks in vars/ beside the playbook first (#2220 rescan
+		// 38): the first that exists is the one it loads.
+		if p := path.Join("vars", e.Value); filepath.IsLocal(p) {
+			if _, err := os.Lstat(c.path(p)); err == nil {
+				e = &yaml.Node{Kind: yaml.ScalarNode, Value: p, Line: e.Line}
+			}
 		}
 		// A link anywhere in the path, a directory's too, must lead inside
 		// the playbook's directory, as for a copy's src: a playbook from

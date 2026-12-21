@@ -1210,7 +1210,7 @@ func moreDocs(src []byte) bool {
 		t := strings.TrimSpace(line)
 		switch {
 		case t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "%") && !content:
-		case t == "..." || strings.HasPrefix(t, "... "):
+		case t == "..." || strings.HasPrefix(t, "...") && unicode.IsSpace(rune(t[3])):
 			return true
 		case strings.HasPrefix(t, "---") && content:
 			return true

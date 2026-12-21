@@ -3543,3 +3543,122 @@ func TestSecretPathsRescan37(t *testing.T) {
 		})
 	}
 }
+
+// vars_files is read as Ansible reads it, vars/<name> first, a single file
+// as a list of one, and one it can't read, by ~, Jinja or a variable in
+// its name, withholds every name; {{ is }} or {{ omit }} reads a variable;
+// a YAML 1.1 non-string key defines none; and ... with a comment after it
+// ends a document (#2220 rescan 38).
+func TestSecretPathsRescan38(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	t.Setenv("ANSIBLE_FACTS_MODULES", "")
+	t.Setenv("ANSIBLE_INVENTORY", "")
+	noInventory := map[string]bool{"C2b": true, "C14": true, "C15": true, "C17": true}
+	refused := map[string]bool{"T7": true}
+	for name, files := range map[string]map[string]string{
+		"C2": {
+			"inv/hosts.ini":        "[web]\nh1 y=a;b x=\"{{ p_sec }}\"\n",
+			"play/common.yml":      "x: pub\n",
+			"play/site.yml":        "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  vars_files:\n    - common.yml\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+			"play/vars/common.yml": "u: 1\n",
+		},
+		"C2c": {
+			"inv/hosts.ini":        "[web]\nh1\n",
+			"play/common.yml":      "x: pub\n",
+			"play/site.yml":        "- hosts: web\n  gather_facts: false\n  vars: {p_sec: ZZS_pv}\n  vars_files: [common.yml]\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+			"play/vars/common.yml": "x: \"{{ p_sec }}\"\n",
+		},
+		"C3a_yes": {
+			"inv/hosts.ini": "[web]\nh1 y=a;b yes=\"{{ p_sec }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  vars_files:\n    - v.yml\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ yes }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+			"play/v.yml":    "yes: pub\n",
+		},
+		"C3a_on": {
+			"inv/hosts.ini": "[web]\nh1 y=a;b on=\"{{ p_sec }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  vars_files:\n    - v.yml\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ on }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+			"play/v.yml":    "on: pub\n",
+		},
+		"C3a_null": {
+			"inv/hosts.ini": "[web]\nh1 y=a;b null=\"{{ p_sec }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  vars_files:\n    - v.yml\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ null }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+			"play/v.yml":    "null: pub\n",
+		},
+		"K_is": {
+			"inv/hosts.ini": "[web]\nh1 y=a;b is=\"{{ p_sec }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ is }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"K_in": {
+			"inv/hosts.ini": "[web]\nh1 y=a;b in=\"{{ p_sec }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ in }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"K_and": {
+			"inv/hosts.ini": "[web]\nh1 y=a;b and=\"{{ p_sec }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ and }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"K_or": {
+			"inv/hosts.ini": "[web]\nh1 y=a;b or=\"{{ p_sec }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ or }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"K_if": {
+			"inv/hosts.ini": "[web]\nh1 y=a;b if=\"{{ p_sec }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ if }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"K_else": {
+			"inv/hosts.ini": "[web]\nh1 y=a;b else=\"{{ p_sec }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ else }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"K_omit": {
+			"inv/hosts.ini": "[web]\nh1 y=a;b omit=\"{{ p_sec }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ omit }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"T7": {
+			"inv/hosts.yml": "{}\n...\t# c\n[web]\nh1 x=\"{{ p_sec }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"C2b": {
+			"inv/hosts.ini":        "[web]\nh1\n",
+			"play/site.yml":        "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  vars_files:\n    - common.yml\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+			"play/vars/common.yml": "x: \"{{ p_sec }}\"\n",
+		},
+		"C14": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  vars_files:\n    - \"{% if true %}v.yml{% endif %}\"\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+			"play/v.yml":    "x: \"{{ p_sec }}\"\n",
+		},
+		"C15": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars: {p_sec: ZZS_pv}\n  vars_files: v.yml\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+			"play/v.yml":    "x: \"{{ p_sec }}\"\n",
+		},
+		"C17": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars: {p_sec: ZZS_pv}\n  vars_files: [\"~/r37v.yml\"]\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, files)
+			t.Setenv("HOME", filepath.Join(dir, "home"))
+			opts := Options{Roles: true}
+			if !noInventory[name] {
+				m, _ := filepath.Glob(filepath.Join(dir, "inv", "hosts*"))
+				i, err := ReadInventory(m[0])
+				if refused[name] {
+					if err == nil {
+						t.Fatal("read the inventory")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.Inventory = i
+			}
+			res, err := ConvertWith(filepath.Join(dir, "play", "site.yml"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}
