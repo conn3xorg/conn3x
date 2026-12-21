@@ -1188,6 +1188,13 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		if attrs == nil {
 			continue
 		}
+		// The one gate every written step passes, a handler's too (#2220
+		// rescan 44).
+		_, hargs := taskModule(mapping(h))
+		if why := secretGate(moduleKey(mapping(h)), mapping(h), hargs, [][]attr{attrs}, nil); why != "" {
+			c.issue(cb, hname, h, why)
+			continue
+		}
 		id := convert.Unique(convert.Slug(hideName(hname)), usedH)
 		handlers[hname] = id
 		c.listening(hname, id)
@@ -2614,7 +2621,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 		// Last, so a reason that says what else is wrong comes first.
 		if reason == "" {
-			reason = leakedLiteral(module, args, steps)
+			reason = leakedLiteral(module, t, args, steps)
 		}
 		return in, steps, reason
 	}

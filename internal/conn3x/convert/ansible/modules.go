@@ -4046,7 +4046,7 @@ func zfsModule(in *input) ([]step, string) {
 		}
 		attrs = append(attrs, attr{key: "properties", val: cty.MapVal(vals)})
 	}
-	notes = append(notes, "Ansible's zfs makes missing parent datasets with zfs create -p; zfs_dataset doesn't, so a parent needs a step of its own before this one.")
+	notes = append(notes, "Ansible's zfs makes missing parent datasets, as zfs create does with its p flag; zfs_dataset doesn't, so a parent needs a step of its own before this one.")
 	return one("zfs_dataset", attrs, notes...)
 }
 

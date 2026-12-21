@@ -271,6 +271,11 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 	// Ansible stops the play on a non-zero exit unless the task says
 	// otherwise; the data source doesn't, so a postcondition does.
 	// A stat probe's test exits 1 for a missing path, which isn't a failure.
+	// The one gate every written step passes (secretGate).
+	_, pargs := taskModule(m)
+	if why := secretGate(moduleKey(m), m, pargs, nil, []string{cmd}); why != "" {
+		return why
+	}
 	p := &probe{mayFail: m["failed_when"] != nil, stat: mod == "stat", late: late, guarded: m["when"] != nil, cmd: cmd, stops: !quiet, gaps: gaps}
 	c.role.probes[name] = p
 	if late {

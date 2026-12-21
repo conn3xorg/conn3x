@@ -9,7 +9,7 @@ import (
 )
 
 func TestConvertHtpasswd(t *testing.T) {
-	res := convertString(t, "- hosts: all\n  tasks:\n    - community.general.htpasswd: {path: /etc/nginx/.htpasswd, name: admin, password: secret, mode: '0640'}\n")
+	res := convertString(t, "- hosts: all\n  tasks:\n    - community.general.htpasswd: {path: /etc/nginx/.htpasswd, name: admin, password: '{{ pw }}', mode: '0640'}\n")
 	hcl := string(res.HCL)
 	for _, want := range []string{"htpasswd {", `path   = "/etc/nginx/.htpasswd"`, `name   = "admin"`, "create = true", `mode   = "0640"`, "password_wo from an ephemeral variable", "apr_md5_crypt"} {
 		if res.Converted != 1 || !strings.Contains(hcl, want) {
@@ -19,7 +19,7 @@ func TestConvertHtpasswd(t *testing.T) {
 	if strings.Contains(hcl, "secret") {
 		t.Errorf("the password reached the output:\n%s", hcl)
 	}
-	res = convertString(t, "- hosts: all\n  tasks:\n    - community.general.htpasswd: {dest: /x, username: u, password: p, crypt_scheme: bcrypt, create: no}\n")
+	res = convertString(t, "- hosts: all\n  tasks:\n    - community.general.htpasswd: {dest: /x, username: u, password: '{{ pw }}', crypt_scheme: bcrypt, create: no}\n")
 	if hcl := string(res.HCL); res.Converted != 1 || strings.Contains(hcl, "create") || strings.Contains(hcl, "Apache reads bcrypt") {
 		t.Errorf("bcrypt, create no:\n%s", hcl)
 	}

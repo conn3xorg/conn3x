@@ -613,5 +613,7 @@ var (
 	// urlUserinfo is a URL's user information, scheme:// or a CIFS //, up
 	// to its @, with any spaces a reference to it written in a step has: a
 	// password there is a secret wherever it's written.
-	urlUserinfo = regexp.MustCompile(`(//)[^/@\n]+@`)
+	// A line break or a tab in it counts too, as urlsplit drops them
+	// (#2220 rescan 44).
+	urlUserinfo = regexp.MustCompile(`(//)[^/@]+@`)
 )

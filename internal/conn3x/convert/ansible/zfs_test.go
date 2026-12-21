@@ -15,7 +15,7 @@ func TestConvertZFS(t *testing.T) {
 	}{
 		"the issue's task": {
 			"community.general.zfs: {name: tank/data, state: present, extra_zfs_properties: {compression: lz4}}",
-			[]string{"zfs_dataset {", `name = "tank/data"`, `properties = { compression = "lz4" }`, "zfs create -p"},
+			[]string{"zfs_dataset {", `name = "tank/data"`, `properties = { compression = "lz4" }`, "zfs create does with its p flag"},
 		},
 		"booleans and sizes": {
 			"zfs: {name: tank/data, state: present, extra_zfs_properties: {atime: off, exec: yes, recordsize: 1M, quota: 0x10, 'com.example:x': 'yes'}}",

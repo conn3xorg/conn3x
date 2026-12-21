@@ -18,7 +18,7 @@ func TestConvertLUKSDevice(t *testing.T) {
 			[]string{"luks_device {", `device = "/dev/sdb"`, `name = "data"`, `state = "opened"`, `key_file = "/root/k"`},
 		},
 		"passphrase": {
-			"luks_device: {device: /dev/sdb, name: data, passphrase: hunter2}",
+			"luks_device: {device: /dev/sdb, name: data, passphrase: '{{ pw }}'}",
 			[]string{`state = "present"`, "passphrase_wo from an ephemeral variable"},
 		},
 	} {

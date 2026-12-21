@@ -2018,7 +2018,9 @@ func secretNodeSeen(k string, n *yaml.Node, seen map[nodeName]bool) bool {
 // a password's URL, as a webhook's, is the secret.
 func secretDefaultText(k, v string) bool {
 	w := lastWord(k)
-	if convert.LooksSecret(v) {
+	// The same as a step's text: a default a step would refuse to write
+	// isn't written as a default either (#2220 rescan 44).
+	if convert.LooksSecret(v) || textGate([]string{v}) != "" {
 		return true
 	}
 	return secretName(k) && v != "" && !wholeNumber.MatchString(v) && !yaml11Bool.MatchString(v) && !realPath(v) &&

@@ -48,8 +48,9 @@ func TestNoLogRoleTask(t *testing.T) {
 			want: []string{"password_wo = var.mysql_root_password"}, ephemeral: true,
 		},
 		"redhat_subscription literal key": {
-			task:   "redhat_subscription: {org_id: \"1\", activationkey: hunter2}",
-			reason: "activationkey a value written into the role",
+			task: "redhat_subscription: {org_id: \"1\", activationkey: hunter2}",
+			// A literal in an argument the argspec hides (#2220 rescan 44).
+			reason: "sets no_log, so its values are meant to stay out of sight",
 		},
 		"luks_device passphrase": {
 			task: "community.crypto.luks_device: {device: /dev/sdb, name: data, state: opened, passphrase: \"{{ mysql_root_password }}\"}",
@@ -66,8 +67,9 @@ func TestNoLogRoleTask(t *testing.T) {
 			reason: "sets no_log, so its values are meant to stay out of sight",
 		},
 		"literal password": {
-			task:   "mysql_user: {name: app, password: hunter2}",
-			reason: "password a value written into the role",
+			task: "mysql_user: {name: app, password: hunter2}",
+			// A literal in an argument the argspec hides (#2220 rescan 44).
+			reason: "sets no_log, so its values are meant to stay out of sight",
 		},
 		"password expression": {
 			task:   "mysql_user: {name: app, password: \"{{ mysql_root_password | default('hunter2') }}\"}",

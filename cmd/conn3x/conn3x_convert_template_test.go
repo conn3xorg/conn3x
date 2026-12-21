@@ -93,7 +93,7 @@ func TestConvertDollarBeforeVar(t *testing.T) {
 	for p, s := range map[string]string{
 		"site.yml":                    "- hosts: all\n  roles: [web]\n",
 		"roles/web/defaults/main.yml": "price: \"5\"\n",
-		"roles/web/tasks/main.yml":    "- ansible.builtin.copy:\n    dest: /tmp/x\n    content: \"cost ${{ price }}\\n\"\n",
+		"roles/web/tasks/main.yml":    "- ansible.builtin.lineinfile:\n    path: /tmp/x\n    create: true\n    line: \"cost ${{ price }}\"\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
 			t.Fatal(err)
@@ -110,7 +110,7 @@ func TestConvertDollarBeforeVar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `"cost ${"$"}${var.price}\n"`
+	const want = `"cost ${"$"}${var.price}"`
 	if !bytes.Contains(b, []byte("= "+want)) {
 		t.Fatalf("missing %s in\n%s", want, b)
 	}
@@ -119,7 +119,7 @@ func TestConvertDollarBeforeVar(t *testing.T) {
 		t.Fatal(diags)
 	}
 	v, diags := e.Value(&hcl.EvalContext{Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{"price": cty.StringVal("5")})}})
-	if diags.HasErrors() || v.AsString() != "cost $5\n" {
-		t.Errorf("renders %#v (%s), Ansible writes \"cost $5\\n\"", v, diags)
+	if diags.HasErrors() || v.AsString() != "cost $5" {
+		t.Errorf("renders %#v (%s), Ansible writes \"cost $5\"", v, diags)
 	}
 }

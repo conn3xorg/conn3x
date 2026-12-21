@@ -14,11 +14,11 @@ func TestConvertRedhatSubscription(t *testing.T) {
 		want []string
 	}{
 		"key": {
-			"community.general.redhat_subscription: {state: present, activationkey: hunter2, org_id: 1234567}",
+			"community.general.redhat_subscription: {state: present, activationkey: '{{ ak }}', org_id: 1234567}",
 			[]string{"rhel_subscription {", `org_id = "1234567"`, "activation_key_wo from an ephemeral variable"},
 		},
 		"password": {
-			"redhat_subscription: {username: admin, password: hunter2}",
+			"redhat_subscription: {username: admin, password: '{{ pw }}'}",
 			[]string{`username = "admin"`, "password_wo from an ephemeral variable"},
 		},
 	} {
@@ -55,7 +55,7 @@ func TestConvertRedhatSubscription(t *testing.T) {
 			t.Errorf("%s: the secret reached the output:\n%s", task, res.HCL)
 		}
 	}
-	res := convertString(t, "- hosts: all\n  tasks:\n    - name: rhsm\n      redhat_subscription: activationkey=hunter2 org_id=1\n")
+	res := convertString(t, "- hosts: all\n  tasks:\n    - name: rhsm\n      redhat_subscription: activationkey={{ ak }} org_id=1\n")
 	if res.Converted != 0 || strings.Contains(string(res.HCL), "hunter2") {
 		t.Errorf("key=value text:\n%s", res.HCL)
 	}

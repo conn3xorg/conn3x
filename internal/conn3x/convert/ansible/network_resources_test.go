@@ -165,7 +165,7 @@ func TestConvertNetworkRoutesAndUsers(t *testing.T) {
 	}
 
 	// A configured_password becomes a TODO, and its value isn't copied.
-	res := convertString(t, netPlay+"    - arista.eos.eos_user: {name: ops, role: network-admin, configured_password: Hunter2-secret}\n")
+	res := convertString(t, netPlay+"    - arista.eos.eos_user: {name: ops, role: network-admin, configured_password: '{{ pw }}'}\n")
 	if hcl := string(res.HCL); strings.Contains(hcl, "Hunter2") || !strings.Contains(hcl, "TODO(convert): Set password_wo") {
 		t.Errorf("configured_password:\n%s", hcl)
 	}

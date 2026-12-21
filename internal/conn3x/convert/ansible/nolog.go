@@ -1105,9 +1105,14 @@ func envSignal(env *yaml.Node) bool {
 }
 
 // cmdSecret finds a password in a command line's places hideSecretArgs
-// doesn't read: curl's -u user:password, mysql's -pPASSWORD, sshpass's
-// -p, and a .netrc line's password (#2220 rescan 43).
-var cmdSecret = regexp.MustCompile(`(?:^|\s)-u\s+\S*:\S|(?:^|\s)-p[^\s\-;,.)]|\bsshpass\s+(?:-\S+\s+)*-p\s*\S|\blogin\s+\S+\s+password\s+\S`)
+// doesn't read, a quote before a flag or not (#2220 rescans 43 and 44):
+// curl's -u, --user or a combined -su with user:password, or attached as
+// -uadmin:x; mysql's -pPASSWORD; -p with a space after a login, as
+// docker, podman and helm take it; sshpass's -p; a .netrc line's
+// password; and a quoted flag named like a secret before its value.
+var cmdSecret = regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u['"]?\s*['"]?[^\s'":]*:\S|--user[\s=]+['"]?[^\s'":]*:\S|-p[^\s'"])` +
+	`|\blogin\b.*?\s['"]?-p['"]?\s+\S|\bsshpass\s+(?:-\S+\s+)*-p\s*\S|\blogin\s+\S+\s+password\s+\S` +
+	`|['"]-{1,2}[A-Za-z_-]*(?:pass|token|secret|key)[A-Za-z_-]*['"][\s=]+\S`)
 
 // urlSecret reports whether s has a URL with a password, or anything Jinja
 // builds, in its user information, as https://u:{{ pw }}@h/ or CIFS's
@@ -1121,11 +1126,33 @@ func urlSecret(s string) bool {
 	return false
 }
 
-// leakedLiteral is why a module's steps can't be written: they hold the
-// literal value of an argument its argspec marks no_log, as copy's content
-// is, a URL's password, or a value hideSecretArgs would hide (#2220 rescan
-// 43). It's "" when they hold none.
-func leakedLiteral(module string, args map[string]*yaml.Node, steps []step) string {
+// leakedLiteral is why a module's steps can't be written: secretGate on
+// the task's steps, by its module, map and arguments.
+func leakedLiteral(module string, t, args map[string]*yaml.Node, steps []step) string {
+	var attrs [][]attr
+	var notes []string
+	for _, s := range steps {
+		attrs = append(attrs, s.attrs)
+		for _, b := range s.blocks {
+			attrs = append(attrs, b.attrs)
+		}
+		notes = append(notes, s.notes...)
+	}
+	return secretGate(module, t, args, attrs, notes)
+}
+
+// secretGate is the one check every step, handler and probe passes
+// before it's written (#2220 rescan 44). It's why the task can't be
+// written, or "":
+//
+//   - An argument the module's own argspec hides (no_log), or
+//     win_copy's content, has any text outside Jinja, a literal however
+//     short, or reads the loop's item where the loop lists a literal:
+//     the task stays for review before any step is built from it.
+//   - A command's line or argv, read as Ansible splits it, before any
+//     quoting, or any text a step would write, holds a URL's password,
+//     a password flag's value hideSecretArgs hides, or one of cmdSecret's.
+func secretGate(module string, t, args map[string]*yaml.Node, attrs [][]attr, notes []string) string {
 	hidden := moduleOwnNoLogArgs(module)
 	if strings.HasSuffix(module, "win_copy") {
 		// win_copy's argspec doesn't mark content no_log, as copy's does,
@@ -1136,28 +1163,50 @@ func leakedLiteral(module string, args map[string]*yaml.Node, steps []step) stri
 		}
 		hidden["content"] = true
 	}
-	type lit struct{ arg, text string }
-	var lits []lit
-	for k, v := range args {
-		if !hidden[k] {
-			continue
-		}
-		scalarsIn(v, func(s string) {
-			if s = strings.TrimSpace(s); s != "" && !jinjaIn(s) {
-				lits = append(lits, lit{k, s})
-			}
-		})
+	maps := []map[string]*yaml.Node{args}
+	if t != nil {
+		maps = argMaps(t, args)
 	}
-	var texts []string
-	add := func(attrs []attr) {
-		for _, a := range attrs {
-			if a.raw != "" {
-				texts = append(texts, a.raw)
-			}
-			if a.val == cty.NilVal {
+	loopVar := firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")
+	itemRef := regexp.MustCompile(`\b(?:` + regexp.QuoteMeta(loopVar) + `|ansible_loop)\b`)
+	literalLoop := false
+	for k, v := range t {
+		if k == "loop" || strings.HasPrefix(k, "with_") {
+			scalarsIn(v, func(s string) {
+				literalLoop = literalLoop || strings.TrimSpace(jinjaSpan.ReplaceAllString(s, "")) != ""
+			})
+		}
+	}
+	for _, m := range maps {
+		for k, v := range m {
+			if !hidden[k] {
 				continue
 			}
-			_ = cty.Walk(a.val, func(_ cty.Path, v cty.Value) (bool, error) {
+			why := ""
+			scalarsIn(v, func(s string) {
+				switch {
+				case why != "":
+				case strings.TrimSpace(jinjaSpan.ReplaceAllString(s, "")) != "":
+					why = "gives " + k + " a literal value, which the module's argspec hides (no_log) or which is a file's whole text, and a step would write it into the plan and state; pass it to a write-only argument from a sensitive variable"
+				case literalLoop && itemRef.MatchString(s):
+					why = "gives " + k + " a loop item the loop lists as a literal, which the module's argspec hides (no_log), and a step would write it into the plan and state; pass it to a write-only argument from a sensitive variable"
+				}
+			})
+			if why != "" {
+				return why
+			}
+		}
+	}
+	texts := commandTexts(args)
+	for _, a := range attrs {
+		for _, x := range a {
+			if x.raw != "" {
+				texts = append(texts, x.raw)
+			}
+			if x.val == cty.NilVal {
+				continue
+			}
+			_ = cty.Walk(x.val, func(_ cty.Path, v cty.Value) (bool, error) {
 				if v.IsKnown() && !v.IsNull() && v.Type() == cty.String {
 					texts = append(texts, v.AsString())
 				}
@@ -1165,21 +1214,12 @@ func leakedLiteral(module string, args map[string]*yaml.Node, steps []step) stri
 			})
 		}
 	}
-	for _, s := range steps {
-		add(s.attrs)
-		for _, b := range s.blocks {
-			add(b.attrs)
-		}
-		texts = append(texts, s.notes...)
-	}
+	return textGate(append(texts, notes...))
+}
+
+// textGate is secretGate's check on text a step would write.
+func textGate(texts []string) string {
 	for _, text := range texts {
-		for _, l := range lits {
-			// A short value, as x is, is in plenty of text by chance: it
-			// counts written whole.
-			if text == l.text || len(l.text) >= 4 && strings.Contains(text, l.text) {
-				return "gives " + l.arg + " a literal value, which the module's argspec hides (no_log) or which is a file's whole text, and a step would write it into the plan and state; pass it to a write-only argument from a sensitive variable"
-			}
-		}
 		if urlSecret(text) {
 			return "has a password in a URL, which " + looksSecret + "; a step would write it into the plan and state, so pass it from a sensitive variable where the module takes one"
 		}
@@ -1188,4 +1228,24 @@ func leakedLiteral(module string, args map[string]*yaml.Node, steps []step) stri
 		}
 	}
 	return ""
+}
+
+// commandTexts are a command's line as Ansible reads it, before the
+// converter quotes any word: its free form, cmd and argv joined with
+// spaces (#2220 rescan 44).
+func commandTexts(args map[string]*yaml.Node) []string {
+	var out []string
+	for _, k := range []string{"_raw", "_raw_params", "cmd"} {
+		if v := deref(args[k]); v != nil && v.Kind == yaml.ScalarNode {
+			out = append(out, v.Value)
+		}
+	}
+	var words []string
+	for _, w := range seq(args["argv"]) {
+		words = append(words, scalar(w))
+	}
+	if len(words) > 0 {
+		out = append(out, strings.Join(words, " "))
+	}
+	return out
 }

@@ -93,8 +93,8 @@ func TestWindowsMappings(t *testing.T) {
 			"windows_ad_forest {", `domain_name   = "lab.example.com"`, `netbios_name  = "LAB"`, `database_path = "F:\\NTDS"`, "TODO(convert): Set safe_mode_password_wo",
 			"windows_reboot {", `timeout         = "900s"`, "windows_wait_for {", "port = 9389",
 		},
-		`ansible.windows.win_domain: {dns_domain_name: lab.example.com, safe_mode_password: x}`: {"windows_ad_forest {"},
-		`microsoft.ad.domain_child: {dns_domain_name: emea.lab.example.com, domain_admin_user: 'lab.example.com\admin', domain_admin_password: x, safe_mode_password: x, domain_type: child, log_path: 'E:\Logs'}`: {
+		`ansible.windows.win_domain: {dns_domain_name: lab.example.com, safe_mode_password: '{{ pw }}'}`: {"windows_ad_forest {"},
+		`microsoft.ad.domain_child: {dns_domain_name: emea.lab.example.com, domain_admin_user: 'lab.example.com\admin', domain_admin_password: '{{ pw }}', safe_mode_password: '{{ pw }}', domain_type: child, log_path: 'E:\Logs'}`: {
 			"windows_ad_domain {", `domain_name = "emea.lab.example.com"`, `username    = "lab.example.com\\admin"`, `log_path    = "E:\\Logs"`, "TODO(convert): Set password_wo and safe_mode_password_wo",
 		},
 		`win_firewall_rule: {name: Lab, protocol: any, action: allow, direction: in}`:  {`protocol = "any"`},
@@ -168,8 +168,8 @@ func TestWindowsLeftForAPerson(t *testing.T) {
 		"can't take":                        `win_firewall_rule: {name: 'a*b', localport: 80, protocol: tcp}`,
 		"sets program":                      `win_firewall_rule: {name: a, program: 'C:\x.exe', localport: 80, protocol: tcp}`,
 		"allows all inbound traffic":        `win_firewall_rule: {name: a, action: allow, direction: in}`,
-		"without DNS":                       `microsoft.ad.domain: {dns_domain_name: lab.test, safe_mode_password: x, install_dns: false}`,
-		"sets forest_mode":                  `microsoft.ad.domain: {dns_domain_name: lab.test, safe_mode_password: x, forest_mode: WinThreshold}`,
+		"without DNS":                       `microsoft.ad.domain: {dns_domain_name: lab.test, safe_mode_password: '{{ pw }}', install_dns: false}`,
+		"sets forest_mode":                  `microsoft.ad.domain: {dns_domain_name: lab.test, safe_mode_password: '{{ pw }}', forest_mode: WinThreshold}`,
 		"without parent_domain_name":        `microsoft.ad.domain_child: {dns_domain_name: corp.test, domain_type: tree, domain_admin_user: a@lab.test}`,
 		"not under the domain its name":     `microsoft.ad.domain_child: {dns_domain_name: emea.lab.test, parent_domain_name: other.test, domain_admin_user: a@lab.test}`,
 		"makes the domain without DNS":      `microsoft.ad.domain_child: {dns_domain_name: emea.lab.test, domain_admin_user: a@lab.test, install_dns: false}`,
@@ -199,7 +199,7 @@ func TestWindowsLeftForAPerson(t *testing.T) {
 // A password is never copied: the step gets a note to wire one in instead.
 func TestWinUserPasswordNotCopied(t *testing.T) {
 	const secret = "s3ntinel-convert-pw"
-	res := convertString(t, "- hosts: all\n  tasks:\n    - win_user: {name: appsvc, password: "+secret+", update_password: on_create}\n")
+	res := convertString(t, "- hosts: all\n  tasks:\n    - win_user: {name: appsvc, password: '{{ pw }}', update_password: on_create}\n")
 	if res.Converted != 1 || strings.Contains(string(res.HCL), secret) || !strings.Contains(string(res.HCL), "password_wo") {
 		t.Errorf("converted %d, review %+v:\n%s", res.Converted, res.Review, res.HCL)
 	}
@@ -352,14 +352,14 @@ func TestWindowsJoinAndDC(t *testing.T) {
 			"windows_domain_membership {", `domain   = "lab.example.com"`, `username = "LAB\\joiner"`, `ou       = "OU=Servers,DC=lab,DC=example,DC=com"`, "TODO(convert): Set password_wo",
 			"windows_reboot {", "only_if_pending = true",
 		},
-		`ansible.windows.win_domain_membership: {dns_domain_name: lab.example.com, domain_admin_user: joiner@lab.example.com, domain_admin_password: x, state: domain}`: {
+		`ansible.windows.win_domain_membership: {dns_domain_name: lab.example.com, domain_admin_user: joiner@lab.example.com, domain_admin_password: '{{ pw }}', state: domain}`: {
 			"windows_domain_membership {", `username = "joiner@lab.example.com"`,
 		},
-		`microsoft.ad.domain_controller: {dns_domain_name: lab.example.com, domain_admin_user: 'LAB\admin', domain_admin_password: x, safe_mode_password: y, state: domain_controller, database_path: 'F:\NTDS', domain_log_path: 'F:\NTDSLOG', reboot: true, reboot_timeout: 900}`: {
+		`microsoft.ad.domain_controller: {dns_domain_name: lab.example.com, domain_admin_user: 'LAB\admin', domain_admin_password: '{{ pw }}', safe_mode_password: '{{ pw }}', state: domain_controller, database_path: 'F:\NTDS', domain_log_path: 'F:\NTDSLOG', reboot: true, reboot_timeout: 900}`: {
 			"windows_ad_domain_controller {", `domain_name   = "lab.example.com"`, `log_path      = "F:\\NTDSLOG"`, "TODO(convert): Set password_wo and safe_mode_password_wo",
 			`timeout         = "900s"`, "windows_wait_for {", "port = 9389",
 		},
-		`win_domain_controller: {dns_domain_name: lab.example.com, domain_admin_user: 'LAB\admin', domain_admin_password: x, safe_mode_password: y, state: domain_controller, install_dns: true}`: {
+		`win_domain_controller: {dns_domain_name: lab.example.com, domain_admin_user: 'LAB\admin', domain_admin_password: '{{ pw }}', safe_mode_password: '{{ pw }}', state: domain_controller, install_dns: true}`: {
 			"windows_ad_domain_controller {",
 		},
 	} {
