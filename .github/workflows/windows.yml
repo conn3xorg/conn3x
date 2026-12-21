@@ -117,10 +117,18 @@ jobs:
             $flags = '-cover', '-coverpkg=./internal/conn3x/...,./cmd/conn3x/...'
             $cargs = '-args', "-test.gocoverdir=$env:GOCOVERDIR"
           }
-          # Every other test, in name order, goes to this shard.
+          # A test's shard is the first byte of SHA-256(salt + name), mod 2, so
+          # adding a test never moves another (#2274). The salt keeps the
+          # tests shard 1 always held (TestHostnameFlow, TestIISFlow,
+          # TestFirewallProfileFlow, TestDeadlineStopsTheTree,
+          # TestPackageEXEFlow) apart from the ones that hung beside them in
+          # #2270, with TestPlanAndApply on the other side; on the last run's
+          # timings the shards came to 17.1/13.5 min (2022), 20.6/20.7 (2025).
+          $salt = 'conn3x-159341:'
           $all = @(go test -tags windowshost -list '.' ./test/windows/ | Where-Object { $_ -match '^Test' } | Sort-Object)
           if ($LASTEXITCODE -or $all.Count -eq 0) { Write-Error 'no tests listed'; exit 1 }
-          $mine = @(for ($i = [int]$env:SHARD; $i -lt $all.Count; $i += 2) { $all[$i] })
+          $mine = @($all | Where-Object { [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($salt + $_))[0] % 2 -eq [int]$env:SHARD })
+          if ($mine.Count -eq 0) { Write-Error "no tests in shard $env:SHARD"; exit 1 }
           Write-Output "shard $env:SHARD of 2: $($mine -join ' ')"
           # Well inside the job's 50 minutes with setup, so a hung test is
           # named, with every goroutine's stack, before the job is killed.

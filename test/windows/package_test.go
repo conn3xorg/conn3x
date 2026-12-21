@@ -194,7 +194,6 @@ func TestPackageWrongHash(t *testing.T) {
 // Leftovers in staging are cleared through handles, without following a
 // link: a junction, a symlink or a hard link there goes, and what it points to
 // stays. A read-only file goes too, and so does a tree five levels deep.
-// Named to sort last, so CI's every-other-name shards stay as they were.
 func TestWritesDontFollowLinksInStagingCleanup(t *testing.T) {
 	c := connect(t)
 	ctx := context.Background()
