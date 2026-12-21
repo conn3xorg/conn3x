@@ -122,9 +122,10 @@ func TestChangedWhen(t *testing.T) {
 			name: "a handler's changed_when",
 			tasks: `
 - name: Write the config.
-  copy:
-    content: "x\n"
-    dest: /etc/example.conf
+  lineinfile:
+    line: "x"
+    path: /etc/example.conf
+    create: true
   notify: restart example
 `,
 			handlers: `

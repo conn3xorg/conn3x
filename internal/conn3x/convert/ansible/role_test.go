@@ -925,15 +925,16 @@ func TestListDefaultItemIsHeldLikeADefault(t *testing.T) {
 func TestRoleDefaultsInPaths(t *testing.T) {
 	res, err := ConvertRole(writeRole(t, map[string]string{
 		"defaults/main.yml": "conf_dir: /etc/app\nmods: [rewrite, ssl]\nrel: etc/app\nslashed: /etc/app/\n",
+		"files/f":           "x\n",
 		"tasks/main.yml": `- name: Conf
-  copy: {dest: "{{ conf_dir }}/app.conf", content: x}
+  copy: {dest: "{{ conf_dir }}/app.conf", src: f}
 - name: Mods
   file: {path: "/etc/app/mods/{{ item }}.load", state: absent}
   with_items: "{{ mods }}"
 - name: Relative
-  copy: {dest: "{{ rel }}/x", content: x}
+  copy: {dest: "{{ rel }}/x", src: f}
 - name: Trailing
-  copy: {dest: "/srv/{{ slashed }}", content: x}
+  copy: {dest: "/srv/{{ slashed }}", src: f}
 - name: Not absolute
   file: {path: "srv/{{ conf_dir }}", state: directory}
 `,

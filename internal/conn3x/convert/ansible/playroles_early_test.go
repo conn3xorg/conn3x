@@ -18,8 +18,8 @@ import (
 // meta/ dependency on hx.
 func TestConvertPlayRolesEarlyHandlers(t *testing.T) {
 	const (
-		step    = "    - copy: {dest: /etc/b, content: y, mode: '0644'}\n"
-		notify  = "    - copy: {dest: /etc/a, content: x, mode: '0644'}\n      notify: h\n"
+		step    = "    - lineinfile: {path: /etc/b, line: y, mode: '0644', create: true}\n"
+		notify  = "    - lineinfile: {path: /etc/a, line: x, mode: '0644', create: true}\n      notify: h\n"
 		handler = "  handlers:\n    - name: h\n      service: {name: app, state: restarted}\n"
 		after   = "add meta: flush_handlers after it"
 		above   = "add meta: flush_handlers above this call"
@@ -59,8 +59,8 @@ func TestConvertPlayRolesEarlyHandlers(t *testing.T) {
 // A refused call in an imported file is reported there, where it's
 // written, though the file is read again each time the play splits.
 func TestConvertPlayRolesEarlyHandlersInImports(t *testing.T) {
-	res := convertEarly(t, "- hosts: all\n  tasks:\n    - import_tasks: more.yml\n    - copy: {dest: /etc/b, content: y, mode: '0644'}\n",
-		"more.yml", "- copy: {dest: /etc/a, content: x, mode: '0644'}\n- include_role: {name: hx}\n")
+	res := convertEarly(t, "- hosts: all\n  tasks:\n    - import_tasks: more.yml\n    - lineinfile: {path: /etc/b, line: y, mode: '0644', create: true}\n",
+		"more.yml", "- lineinfile: {path: /etc/a, line: x, mode: '0644', create: true}\n- include_role: {name: hx}\n")
 	if len(res.Review) != 1 || res.Review[0].File != "more.yml" || res.Review[0].Line != 2 || !strings.Contains(res.Review[0].Reason, "flush_handlers after it") {
 		t.Errorf("review: %+v\n%s", res.Review, res.HCL)
 	}

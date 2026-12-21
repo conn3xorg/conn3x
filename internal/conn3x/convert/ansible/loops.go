@@ -31,6 +31,7 @@ var marks = regexp.MustCompile("\x00([^\x00]*)\x00")
 // readableReason displays references in diagnostic text without leaking the
 // converter's internal markers into summaries or TODO comments.
 func readableReason(reason string) string {
+	reason = redactedText(reason)
 	reason = marks.ReplaceAllStringFunc(reason, func(mark string) string {
 		return "${" + mark[1:len(mark)-1] + "}"
 	})
@@ -589,3 +590,25 @@ func (c *converter) readElsewhere(names []string, node *yaml.Node) bool {
 	}
 	return false
 }
+
+// redactedText is text a reason, a note or the summary quotes from a task,
+// with what could be a secret left out, as the body leaves it out (#2220
+// rescan 43): every literal inside a Jinja expression, as default('x') or
+// a lookup's token='x' has; a URL's user information; and every value
+// hideSecretArgs hides, as --password=x has.
+func redactedText(s string) string {
+	s = jinjaSpan.ReplaceAllStringFunc(s, func(span string) string {
+		return jinjaLiteral.ReplaceAllString(span, "'…'")
+	})
+	s = urlUserinfo.ReplaceAllString(s, "${1}…@")
+	return hideSecretArgs(s)
+}
+
+var (
+	jinjaSpan    = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}`)
+	jinjaLiteral = regexp.MustCompile(`'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"`)
+	// urlUserinfo is a URL's user information, scheme:// or a CIFS //, up
+	// to its @, with any spaces a reference to it written in a step has: a
+	// password there is a secret wherever it's written.
+	urlUserinfo = regexp.MustCompile(`(//)[^/@\n]+@`)
+)

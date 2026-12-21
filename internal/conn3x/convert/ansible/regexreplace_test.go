@@ -183,7 +183,7 @@ func TestRegexReplaceLeftForReview(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, want) {
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, redactedText(want)) {
 			t.Errorf("%s: converted %d, review %+v", task, res.Converted, res.Review)
 		}
 	}

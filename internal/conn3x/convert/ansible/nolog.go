@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
+	"github.com/zclconf/go-cty/cty"
 	"gopkg.in/yaml.v3"
 )
 
@@ -372,8 +373,10 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 	if strings.ContainsFunc(scalar(args["_raw"]), func(r rune) bool { return r != ' ' && r != '\n' && unicode.IsSpace(r) }) {
 		g("*")
 	}
-	for k, v := range args {
-		secretArgReads(k, v, seen, g)
+	for _, m := range argMaps(t, args) {
+		for k, v := range m {
+			secretArgReads(k, v, seen, g)
+		}
 	}
 	if moduleSignal(t, args) {
 		g("*")
@@ -390,7 +393,11 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 	// An include's apply: is a block Ansible wraps what it includes in, so
 	// its keywords count as a block's do; one that isn't a plain mapping
 	// can't be read (#2220 rescan 42).
-	if ap := deref(args["apply"]); ap != nil {
+	for _, am := range argMaps(t, args) {
+		ap := deref(am["apply"])
+		if ap == nil {
+			continue
+		}
 		m := mapping(ap)
 		if ap.Kind != yaml.MappingNode || envSignal(m["environment"]) || m["collections"] != nil || m["module_defaults"] != nil {
 			g("*")
@@ -404,7 +411,7 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 			secretArgReads(k, v, seen, g)
 		}
 		scalarsIn(v, func(s string) {
-			if hideSecretArgs(s) != s || convert.LooksSecret(s) {
+			if hideSecretArgs(s) != s || convert.LooksSecret(s) || urlSecret(s) {
 				g("*")
 			}
 		})
@@ -919,14 +926,17 @@ func moduleSignal(t map[string]*yaml.Node, args map[string]*yaml.Node) bool {
 	// The same on the argument map the forms merge into, so a key=value
 	// line's _raw_params= counts too, and an args= in one, which Ansible
 	// merges in (#2220 rescan 42).
-	if args["_variable_params"] != nil {
-		return true
-	}
-	if p := deref(args["_raw_params"]); p != nil && (!free || p.Kind != yaml.ScalarNode || jinjaIn(p.Value)) {
-		return true
-	}
-	if a := deref(args["args"]); a != nil && a.Kind == yaml.ScalarNode {
-		return true
+	maps := argMaps(t, args)
+	for _, m := range maps {
+		if m["_variable_params"] != nil {
+			return true
+		}
+		if p := deref(m["_raw_params"]); p != nil && (!free || p.Kind != yaml.ScalarNode || jinjaIn(p.Value)) {
+			return true
+		}
+		if a := deref(m["args"]); a != nil && a.Kind == yaml.ScalarNode && m["module"] == nil {
+			return true
+		}
 	}
 	hidden, known := moduleNoLogArgs(key)
 	if !known {
@@ -970,22 +980,36 @@ func moduleSignal(t map[string]*yaml.Node, args map[string]*yaml.Node) bool {
 			walk(c, depth+1)
 		}
 	}
-	for k, a := range args {
-		if hidden[k] {
-			return true
-		}
-		walk(a, 0)
-		// A module with an option's suboption it hides takes that option
-		// as a template, JSON or a key=value line too, which can hold one
-		// (#2220 rescan 40).
-		if hidden["^"] && k != "_raw" {
-			scalarsIn(a, func(s string) {
-				s = strings.TrimSpace(s)
-				found = found || jinjaIn(s) || strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") || strings.Contains(s, "=")
-			})
+	for _, m := range maps {
+		for k, a := range m {
+			if hidden[k] {
+				return true
+			}
+			walk(a, 0)
+			// A module with an option's suboption it hides takes that
+			// option as a template, JSON or a key=value line too, which can
+			// hold one (#2220 rescan 40).
+			if hidden["^"] && k != "_raw" && k != "module" && k != "args" {
+				scalarsIn(a, func(s string) {
+					s = strings.TrimSpace(s)
+					found = found || jinjaIn(s) || strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") || strings.Contains(s, "=")
+				})
+			}
 		}
 	}
 	return found
+}
+
+// argMaps are a task's arguments in each form they take, the map they
+// merge into first: the module's own value, args:, an action's mapping
+// and its args. Every check runs on each, so no form a merge overwrites
+// can hide a value (#2220 rescan 43).
+func argMaps(t, args map[string]*yaml.Node) []map[string]*yaml.Node {
+	v := t[moduleKey(t)]
+	if a := firstNode(t["action"], t["local_action"]); a != nil {
+		v = a
+	}
+	return []map[string]*yaml.Node{args, mapping(deref(v)), mapping(deref(t["args"])), mapping(deref(mapping(deref(v))["args"]))}
 }
 
 // kvOdd reports whether a key=value line has what Ansible's parser reads
@@ -1054,6 +1078,11 @@ var freeFormModules = map[string]bool{"command": true, "shell": true, "script": 
 var includeModules = map[string]bool{"include": true, "include_vars": true, "include_tasks": true, "include_role": true,
 	"import_tasks": true, "import_role": true, "import_playbook": true}
 
+// envName is a plain environment variable's name. Ansible's shell plugin
+// writes any other unquoted, so ' NAME' or 'A=1 NAME' sets NAME too
+// (#2220 rescan 43).
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 // envSignal reports whether an environment: sets a variable a no_log
 // argument falls back to, which no name gives away, as
 // GCP_SERVICE_ACCOUNT_CONTENTS (#2220 rescan 41); or is anything but a
@@ -1067,9 +1096,81 @@ func envSignal(env *yaml.Node) bool {
 	}
 	for _, kv := range pairs(env) {
 		// Windows reads its environment's names in any case.
-		if noLogEnvs()[strings.ToUpper(kv[0].Value)] || jinjaIn(kv[0].Value) {
+		if noLogEnvs()[strings.ToUpper(kv[0].Value)] || !envName.MatchString(kv[0].Value) {
 			return true
 		}
 	}
 	return false
+}
+
+// urlSecret reports whether s has a URL with a password, or anything Jinja
+// builds, in its user information, as https://u:{{ pw }}@h/ or CIFS's
+// //u:x@h/ do: a secret's place wherever it's written (#2220 rescan 43).
+func urlSecret(s string) bool {
+	for _, m := range urlUserinfo.FindAllString(s, -1) {
+		if strings.Contains(m, ":") || jinjaIn(m) {
+			return true
+		}
+	}
+	return false
+}
+
+// leakedLiteral is why a module's steps can't be written: they hold the
+// literal value of an argument its argspec marks no_log, as copy's content
+// is, a URL's password, or a value hideSecretArgs would hide (#2220 rescan
+// 43). It's "" when they hold none.
+func leakedLiteral(module string, args map[string]*yaml.Node, steps []step) string {
+	hidden := moduleOwnNoLogArgs(module)
+	type lit struct{ arg, text string }
+	var lits []lit
+	for k, v := range args {
+		if !hidden[k] {
+			continue
+		}
+		scalarsIn(v, func(s string) {
+			if s = strings.TrimSpace(s); s != "" && !jinjaIn(s) {
+				lits = append(lits, lit{k, s})
+			}
+		})
+	}
+	var texts []string
+	add := func(attrs []attr) {
+		for _, a := range attrs {
+			if a.raw != "" {
+				texts = append(texts, a.raw)
+			}
+			if a.val == cty.NilVal {
+				continue
+			}
+			_ = cty.Walk(a.val, func(_ cty.Path, v cty.Value) (bool, error) {
+				if v.IsKnown() && !v.IsNull() && v.Type() == cty.String {
+					texts = append(texts, v.AsString())
+				}
+				return true, nil
+			})
+		}
+	}
+	for _, s := range steps {
+		add(s.attrs)
+		for _, b := range s.blocks {
+			add(b.attrs)
+		}
+		texts = append(texts, s.notes...)
+	}
+	for _, text := range texts {
+		for _, l := range lits {
+			// A short value, as x is, is in plenty of text by chance: it
+			// counts written whole.
+			if text == l.text || len(l.text) >= 4 && strings.Contains(text, l.text) {
+				return "gives " + l.arg + " a value its module's argspec hides (no_log), which a step would write into the plan and state; pass it to a write-only argument from a sensitive variable"
+			}
+		}
+		if urlSecret(text) {
+			return "has a password in a URL, which " + looksSecret + "; a step would write it into the plan and state, so pass it from a sensitive variable where the module takes one"
+		}
+		if hideSecretArgs(text) != text {
+			return "has an argument that " + looksSecret + ", such as a password flag; a step would write it into the plan and state, so pass it to a write-only argument from a sensitive variable"
+		}
+	}
+	return ""
 }

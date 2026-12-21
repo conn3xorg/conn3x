@@ -330,10 +330,10 @@ func TestConvertPlayRolesNamesDontCollide(t *testing.T) {
 // A handler that can't convert is listed for review once, though each
 // circuit carries the play's handlers.
 func TestConvertPlayRolesWaitsForHandlers(t *testing.T) {
-	res := convertPlay(t, "- hosts: web\n  pre_tasks:\n    - name: Conf\n      copy:\n        content: x\n        dest: /etc/x\n      notify: [Restart x, Reexport]\n  roles:\n    - web\n  tasks:\n    - name: After\n      package:\n        name: curl\n  handlers:\n    - name: Restart x\n      service:\n        name: x\n        state: restarted\n    - name: Reexport\n      command: exportfs -ra\n    - name: Unused\n      command: exportfs -r\n    - name: Odd\n      raw: /bin/true\n")
+	res := convertPlay(t, "- hosts: web\n  pre_tasks:\n    - name: Conf\n      lineinfile:\n        line: x\n        path: /etc/x\n        create: true\n      notify: [Restart x, Reexport]\n  roles:\n    - web\n  tasks:\n    - name: After\n      package:\n        name: curl\n  handlers:\n    - name: Restart x\n      service:\n        name: x\n        state: restarted\n    - name: Reexport\n      command: exportfs -ra\n    - name: Unused\n      command: exportfs -r\n    - name: Odd\n      raw: /bin/true\n")
 	hcl := string(res.HCL)
 	// Unused converts, but no step notifies it, so it has no resource to wait for.
-	if !strings.Contains(hcl, "depends_on = [conn3x_file.web__conf, conn3x_service_action.web__restart_x, conn3x_command_action.web__reexport]") || !strings.Contains(hcl, "depends_on = [module.web]") {
+	if !strings.Contains(hcl, "depends_on = [conn3x_line.web__conf, conn3x_service_action.web__restart_x, conn3x_command_action.web__reexport]") || !strings.Contains(hcl, "depends_on = [module.web]") {
 		t.Errorf("waits:\n%s", hcl)
 	}
 	odd := 0
@@ -545,10 +545,10 @@ func TestConvertPlayRolesInImports(t *testing.T) {
 		"p.yml": `- hosts: web
   tasks:
     - name: Before
-      copy: {content: "a\n", dest: /etc/a}
+      lineinfile: {line: "a", path: /etc/a, create: true}
     - import_tasks: more.yml
     - name: After
-      copy: {content: "c\n", dest: /etc/c}
+      lineinfile: {line: "c", path: /etc/c, create: true}
     - import_tasks: plain.yml
     - import_tasks: deeper.yml
       when: x
@@ -557,7 +557,7 @@ func TestConvertPlayRolesInImports(t *testing.T) {
       service: {name: app, state: reloaded}
 `,
 		"more.yml": `- name: In the import
-  copy: {content: "b\n", dest: /etc/b}
+  lineinfile: {line: "b", path: /etc/b, create: true}
   notify: Reload app
 - meta: flush_handlers
 - import_tasks: deeper.yml
@@ -565,7 +565,7 @@ func TestConvertPlayRolesInImports(t *testing.T) {
   community.example.nothing: {}
 `,
 		"deeper.yml": "- include_role:\n    name: web\n",
-		"plain.yml":  "- name: Plain\n  copy: {content: \"d\\n\", dest: /etc/d}\n",
+		"plain.yml":  "- name: Plain\n  lineinfile: {line: \"d\\n\", dest: /etc/d, create: true}\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)

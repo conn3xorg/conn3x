@@ -142,8 +142,8 @@ func TestConvertNetworkRoutesAndUsers(t *testing.T) {
 			"ios_static_route {", `prefix    = "2001:db8:20::/48"`},
 		"arista.eos.eos_static_routes: {config: [{address_families: [{afi: ipv4, routes: [{dest: 10.20.0.0/16, next_hops: [{forward_router_address: 192.0.2.1, admin_distance: 200}]}]}]}], state: replaced}": {
 			"eos_static_route {", `prefix    = "10.20.0.0/16"`, "distance  = 200"},
-		"arista.eos.eos_user: {name: ops, role: network-admin, privilege: 15, sshkey: 'ssh-ed25519 AAAA ops'}": {
-			"eos_user {", `role      = "network-admin"`, "privilege = 15", `ssh_key   = "ssh-ed25519 AAAA ops"`},
+		"arista.eos.eos_user: {name: ops, role: network-admin, privilege: 15}": {
+			"eos_user {", `role      = "network-admin"`, "privilege = 15"},
 		"junipernetworks.junos.junos_user: {name: alice, role: operator}": {"junos_user {", `class = "operator"`},
 		"cisco.ios.ios_user: {name: ops, privilege: 15, view: netops, sshkey: ['ssh-rsa AAAA ops'], purge_keys: true, password_type: secret}": {
 			"ios_user {", "privilege = 15", `view      = "netops"`, `ssh_keys  = ["ssh-rsa AAAA ops"]`},
@@ -203,6 +203,12 @@ func TestConvertNetworkRoutesAndUsers(t *testing.T) {
 		if res.Converted != 0 || !strings.Contains(reasons(res), reason) {
 			t.Errorf("%s: converted %d, review %q, want %q", task, res.Converted, reasons(res), reason)
 		}
+	}
+	// eos_user's argspec hides sshkey (no_log), so its literal stays out
+	// (#2220 rescan 43).
+	res = convertString(t, netPlay+"    - arista.eos.eos_user: {name: ops, sshkey: 'ssh-ed25519 AAAA ops'}\n")
+	if res.Converted != 0 || strings.Contains(string(res.HCL), "AAAA") && !strings.Contains(string(res.HCL), "secret left out") {
+		t.Errorf("sshkey written: review %+v\n%s", res.Review, res.HCL)
 	}
 }
 

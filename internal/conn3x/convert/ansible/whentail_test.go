@@ -21,7 +21,7 @@ func TestRoleWhenTailGolden(t *testing.T) {
 // only where Ansible's meaning is kept, and each that stays says why.
 func TestRoleWhenTail(t *testing.T) {
 	task := func(when string) string {
-		return "- name: T\n  copy: {dest: /etc/t, content: x}\n  when: " + when + "\n"
+		return "- name: T\n  lineinfile: {path: /etc/t, line: x, create: true}\n  when: " + when + "\n"
 	}
 	probe := "- name: P\n  command: /usr/local/go/bin/go version\n  ignore_errors: true\n  changed_when: false\n  register: out\n"
 	for _, tc := range []struct {

@@ -30,7 +30,7 @@ func loads(t *testing.T, res Result) {
 // above it there; other meta actions keep the generic reason.
 func TestFlushHandlers(t *testing.T) {
 	const (
-		notify  = "    - copy: {dest: /etc/a, content: x, mode: '0644'}\n      notify: h\n"
+		notify  = "    - lineinfile: {path: /etc/a, line: x, mode: '0644', create: true}\n      notify: h\n"
 		handler = "  handlers:\n    - name: h\n      listen: topic\n      service: {name: app, state: restarted}\n"
 	)
 	for _, tc := range []struct{ name, meta, want, review string }{
@@ -42,9 +42,9 @@ func TestFlushHandlers(t *testing.T) {
 		{"play when", "    - meta: flush_handlers\n      when: x | bool\n", "", "a when the converter can't translate"},
 		{"notifier for review", "    - mystery_module: {a: b}\n      notify: h\n    - meta: flush_handlers\n", "", "below a task that notifies a handler and stays for review"},
 		// A notify of a listen topic converts, so the flush below it does too.
-		{"listen topic", "    - copy: {dest: /etc/b, content: y, mode: '0644'}\n      notify: topic\n    - meta: flush_handlers\n", "flush \"flush\" {", ""},
+		{"listen topic", "    - lineinfile: {path: /etc/b, line: y, mode: '0644', create: true}\n      notify: topic\n    - meta: flush_handlers\n", "flush \"flush\" {", ""},
 	} {
-		res := convertString(t, "- hosts: all\n  tasks:\n"+notify+tc.meta+"    - copy: {dest: /etc/c, content: z, mode: '0644'}\n"+handler)
+		res := convertString(t, "- hosts: all\n  tasks:\n"+notify+tc.meta+"    - lineinfile: {path: /etc/c, line: z, mode: '0644', create: true}\n"+handler)
 		hcl := string(res.HCL)
 		if tc.want != "" && !strings.Contains(hcl, tc.want) {
 			t.Errorf("%s: missing %s:\n%s", tc.name, tc.want, hcl)
@@ -68,7 +68,7 @@ func TestFlushHandlersWhenInRole(t *testing.T) {
 	for path, body := range map[string]string{
 		"defaults/main.yml": "app_restart: true\n",
 		"handlers/main.yml": "- name: restart app\n  service: {name: app, state: restarted}\n",
-		"tasks/main.yml":    "- copy: {dest: /etc/a, content: x, mode: '0644'}\n  notify: restart app\n- meta: flush_handlers\n  when: app_restart | bool\n- copy: {dest: /etc/b, content: y, mode: '0644'}\n",
+		"tasks/main.yml":    "- lineinfile: {path: /etc/a, line: x, mode: '0644', create: true}\n  notify: restart app\n- meta: flush_handlers\n  when: app_restart | bool\n- lineinfile: {path: /etc/b, line: y, mode: '0644', create: true}\n",
 	} {
 		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(path)), 0o755); err != nil {
 			t.Fatal(err)

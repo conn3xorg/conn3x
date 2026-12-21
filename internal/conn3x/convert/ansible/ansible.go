@@ -2612,6 +2612,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		if reason == "" && listVar != "" {
 			reason = c.role.checkLoop(listVar, in.itemFields)
 		}
+		// Last, so a reason that says what else is wrong comes first.
+		if reason == "" {
+			reason = leakedLiteral(module, args, steps)
+		}
 		return in, steps, reason
 	}
 	var in *input
@@ -3434,6 +3438,7 @@ func redactedTask(n *yaml.Node) *yaml.Node {
 	if n == nil || n.Kind != yaml.MappingNode {
 		return redacted(n)
 	}
+	hidden, _ := moduleNoLogArgs(moduleKey(mapping(n)))
 	secretModule := false
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, e := n.Content[i].Value, n.Content[i+1]
@@ -3472,6 +3477,10 @@ func redactedTask(n *yaml.Node) *yaml.Node {
 		case strings.HasPrefix(k, "with_") && secretArgValue(k, e):
 			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: e.Line}
 		case secretModule && (k == "args" || k == "action" || k == "local_action" || !keywords[k] && !strings.HasPrefix(k, "with_") && !publicKeyModule[m] && secretArgValue(m, e)):
+			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: e.Line}
+		// The module's value, args: or an action: with an argument its
+		// argspec hides (no_log), literal or not (#2220 rescan 43).
+		case (k == "args" || k == "action" || k == "local_action" || !keywords[k] && !strings.HasPrefix(k, "with_")) && holdsHidden(e, hidden):
 			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: e.Line}
 		default:
 			c.Content[i] = redacted(e)
@@ -3753,10 +3762,13 @@ func moduleOf(t map[string]*yaml.Node) (string, map[string]*yaml.Node) {
 				args["_raw"] = v
 			}
 		}
+		// The module's own value wins over args:, as Ansible merges them
+		// (#2220 rescan 43); an option written in the line wins over both.
 		for ak, av := range mapping(deref(t["args"])) {
-			args[ak] = av
+			if _, ok := args[ak]; !ok {
+				args[ak] = av
+			}
 		}
-		// Ansible lets an option written in the line win over args:.
 		maps.Copy(args, inline)
 		return mod, args
 	}
@@ -4226,4 +4238,32 @@ func (c *converter) notifyTargets(handlers map[string]string, n string) (ids []s
 		}
 	}
 	return ids, true
+}
+
+// holdsHidden reports whether n, a task's module value, args: or action,
+// gives any of hidden, the arguments its module's argspec hides: as a key
+// at any depth, or a key=value line's key.
+func holdsHidden(n *yaml.Node, hidden map[string]bool) bool {
+	if len(hidden) == 0 {
+		return false
+	}
+	n = deref(n)
+	if n == nil {
+		return false
+	}
+	if n.Kind == yaml.ScalarNode {
+		words, _ := splitArgs(n.Value)
+		for _, w := range words {
+			if k, _, ok := strings.Cut(w, "="); ok && hidden[strings.TrimSpace(k)] {
+				return true
+			}
+		}
+		return false
+	}
+	for i, c := range n.Content {
+		if n.Kind == yaml.MappingNode && i%2 == 0 && hidden[c.Value] || holdsHidden(c, hidden) {
+			return true
+		}
+	}
+	return false
 }

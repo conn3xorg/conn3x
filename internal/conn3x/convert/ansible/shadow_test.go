@@ -17,11 +17,11 @@ import (
 // play's. Each case was run on ansible-core 2.22.0 (#1588).
 func TestConvertPlayRolesHandlerShadowing(t *testing.T) {
 	const (
-		touch    = "- name: Touch\n  copy: {dest: /tmp/t, content: x, mode: '0644'}\n"
+		touch    = "- name: Touch\n  lineinfile: {path: /tmp/t, line: x, mode: '0644', create: true}\n"
 		roleH    = "- name: restart x\n  command: echo role\n"
 		playH    = "  handlers:\n    - name: restart x\n      command: echo play\n"
-		fileTask = "- name: Play touch\n  copy: {dest: /tmp/p, content: x, mode: '0644'}\n  notify: restart x\n"
-		playTask = "    - name: Play touch\n      copy: {dest: /tmp/p, content: x, mode: '0644'}\n      notify: restart x\n"
+		fileTask = "- name: Play touch\n  lineinfile: {path: /tmp/p, line: x, mode: '0644', create: true}\n  notify: restart x\n"
+		playTask = "    - name: Play touch\n      lineinfile: {path: /tmp/p, line: x, mode: '0644', create: true}\n      notify: restart x\n"
 	)
 	for _, tc := range []struct {
 		name, tasks, handlers, play, want string

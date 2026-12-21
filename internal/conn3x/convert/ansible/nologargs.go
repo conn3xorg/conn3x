@@ -74,10 +74,12 @@ var noLogArgs = sync.OnceValue(func() map[string]map[string]bool {
 					}
 				}
 			}
-			add(shared)
 			if len(f) > 2 {
 				add(sets[num(f[2])])
 			}
+			// Its own, without its collection's, under = (moduleOwnNoLogArgs).
+			t["="+coll+"."+name] = maps.Clone(args)
+			add(shared)
 			t[coll+"."+name] = args
 			prev = name
 		}
@@ -91,7 +93,18 @@ var noLogArgs = sync.OnceValue(func() map[string]map[string]bool {
 // which the table holds as ansible.builtin's too: a collections: keyword,
 // which could send it elsewhere, already withholds every name, as does a
 // library/ beside the playbook.
-func moduleNoLogArgs(name string) (map[string]bool, bool) {
+func moduleNoLogArgs(name string) (map[string]bool, bool) { return lookupNoLog(name, "") }
+
+// moduleOwnNoLogArgs is moduleNoLogArgs without the arguments the module's
+// collection shares: what this module's own argspec, and what it imports,
+// hides.
+func moduleOwnNoLogArgs(name string) map[string]bool {
+	args, _ := lookupNoLog(name, "=")
+	return args
+}
+
+// lookupNoLog is moduleNoLogArgs from the table's entries under prefix.
+func lookupNoLog(name, prefix string) (map[string]bool, bool) {
 	if bare, ok := strings.CutPrefix(name, "ansible.legacy."); ok {
 		name = bare
 	}
@@ -99,13 +112,13 @@ func moduleNoLogArgs(name string) (map[string]bool, bool) {
 	if short {
 		name = "ansible.builtin." + name
 	}
-	args, ok := noLogArgs()[name]
+	args, ok := noLogArgs()[prefix+name]
 	if !ok && short && !routedAway(strings.TrimPrefix(name, "ansible.builtin.")) {
 		// One Ansible can't find, which the converter still translates as
 		// a collection's, as win_powershell is: every module of that name.
 		bare := strings.TrimPrefix(name, "ansible.builtin.")
 		for fq, a := range noLogArgs() {
-			if strings.HasSuffix(fq, "."+bare) {
+			if strings.HasSuffix(fq, "."+bare) && strings.HasPrefix(fq, prefix) && (prefix != "" || !strings.HasPrefix(fq, "=")) {
 				args, ok = maps.Clone(args), true
 				if args == nil {
 					args = map[string]bool{}

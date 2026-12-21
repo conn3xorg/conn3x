@@ -82,10 +82,10 @@ func TestRoleChangedReaders(t *testing.T) {
 			name: "the source's revision isn't checked against Ansible's changed",
 			tasks: `
 - name: Write.
-  copy: { dest: /etc/x, content: "x\n", mode: "0644" }
+  lineinfile: {path: /etc/x, line: "x", mode: "0644", create: true}
   register: src
 ` + reader,
-			want: "at tasks/main.yml line 2, runs copy, and the converter reads a step's revision as Ansible's changed only for command, shell, package, apt, dnf and yum",
+			want: "at tasks/main.yml line 2, runs lineinfile, and the converter reads a step's revision as Ansible's changed only for command, shell, package, apt, dnf and yum",
 		},
 		{
 			name: "the source is in a block with a rescue",

@@ -26,7 +26,7 @@ func TestConvertSymbolicMode(t *testing.T) {
 		"ug=rw,o=":           `mode = "0660"`,
 		"a=":                 `mode = "0000"`,
 	} {
-		res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {content: x, dest: /etc/app.conf, mode: '"+mode+"'}\n")
+		res := convertString(t, "- hosts: all\n  tasks:\n    - lineinfile: {line: x, path: /etc/app.conf, mode: '"+mode+"', create: true}\n")
 		if res.Converted != 1 || len(res.Review) != 0 {
 			t.Errorf("%s: converted %d, review %+v", mode, res.Converted, res.Review)
 			continue
@@ -54,7 +54,7 @@ func TestConvertSymbolicModeRefusals(t *testing.T) {
 		"u=rw,g=r,o=r ",    // trailing space, not a mode
 		"u=rw,g=r,o=r,",    // empty clause
 	} {
-		res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {content: x, dest: /etc/app.conf, mode: '"+mode+"'}\n")
+		res := convertString(t, "- hosts: all\n  tasks:\n    - lineinfile: {line: x, path: /etc/app.conf, mode: '"+mode+"', create: true}\n")
 		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "is not an octal mode") {
 			t.Errorf("%s: converted %d, review %+v", mode, res.Converted, res.Review)
 		}

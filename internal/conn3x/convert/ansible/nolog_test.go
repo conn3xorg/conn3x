@@ -60,8 +60,10 @@ func TestNoLogRoleTask(t *testing.T) {
 			want: []string{"mysql_root_password = var.mysql_root_password", "write_only = true"}, ephemeral: true,
 		},
 		"literal": {
-			task:   "copy: {dest: /root/.pw, content: hunter2}",
-			reason: "content a value written into the role",
+			task: "copy: {dest: /root/.pw, content: hunter2}",
+			// A literal in an argument the argspec hides stays out
+			// (#2220 rescan 43).
+			reason: "sets no_log, so its values are meant to stay out of sight",
 		},
 		"literal password": {
 			task:   "mysql_user: {name: app, password: hunter2}",
@@ -72,8 +74,9 @@ func TestNoLogRoleTask(t *testing.T) {
 			reason: "password an expression rather than one role default",
 		},
 		"no write-only form": {
-			task:   "lineinfile: {path: /etc/app.conf, line: \"pw={{ mysql_root_password }}\"}",
-			reason: "passes var.mysql_root_password to the line step's line, which has no write-only form",
+			task: "lineinfile: {path: /etc/app.conf, line: \"pw={{ mysql_root_password }}\"}",
+			// pw= is a secret's place, which no step writes (#2220 rescan 43).
+			reason: "sets no_log, so its values are meant to stay out of sight",
 		},
 		"mixed": {
 			task:   "copy: {dest: \"{{ app_dir }}/pw\", content: \"{{ mysql_root_password }}\"}",

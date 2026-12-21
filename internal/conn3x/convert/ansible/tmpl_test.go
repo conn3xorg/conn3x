@@ -286,7 +286,8 @@ func TestTemplateRefuses(t *testing.T) {
 		{"{% for s in sites %}{{ s.alias | indent(2) }}\n{% endfor %}", "{{ s.alias | indent(2) }}"},
 	} {
 		got, out := templateReason(t, defaults, c.tmpl)
-		if !strings.Contains(got, c.want) {
+		// Reasons leave a template's literals out (#2220 rescan 43).
+		if !strings.Contains(got, redactedText(c.want)) {
 			t.Errorf("%q: reason %q, want %q (template %q)", c.tmpl, got, c.want, out)
 		}
 	}
@@ -314,7 +315,8 @@ func TestTemplateNestedRefuses(t *testing.T) {
 		{"{{ cores }}\n", `refers to "cores" (templates/t.j2 line 1), which isn't a role variable`},
 	} {
 		got, out := templateReason(t, defaults, c.tmpl)
-		if !strings.Contains(got, c.want) {
+		// Reasons leave a template's literals out (#2220 rescan 43).
+		if !strings.Contains(got, redactedText(c.want)) {
 			t.Errorf("%q: reason %q, want %q (template %q)", c.tmpl, got, c.want, out)
 		}
 	}
@@ -455,7 +457,8 @@ func TestTemplateFamilySrc(t *testing.T) {
 		if len(res.Review) > 0 {
 			got = res.Review[0].Reason
 		}
-		if !strings.Contains(got, c.want) {
+		// Reasons leave a template's literals out (#2220 rescan 43).
+		if !strings.Contains(got, redactedText(c.want)) {
 			t.Errorf("%q %q: got\n%s\nwant %q", c.when, c.files, got, c.want)
 		}
 		if c.files == "Debian RedHat" && string(res.Files["templates/t-RedHat.tftpl"]) != "RedHat ${name}\n" {

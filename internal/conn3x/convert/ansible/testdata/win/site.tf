@@ -90,12 +90,7 @@ circuit "shop_web_servers" {
 
   # TODO(convert): Task "Service account" (site.yml line 62) sets password_never_expires, which the converter can't translate yet.
   #   - name: (secret left out; see the playbook)
-  #     ansible.windows.win_user:
-  #       name: (secret left out; see the playbook)
-  #       fullname: (secret left out; see the playbook)
-  #       password: (secret left out; see the playbook)
-  #       password_never_expires: (secret left out; see the playbook)
-  #       state: (secret left out; see the playbook)
+  #     ansible.windows.win_user: (secret left out; see the playbook)
 
   step "operators_group" {
     windows_group {

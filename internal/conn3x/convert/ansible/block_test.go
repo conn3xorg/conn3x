@@ -22,10 +22,10 @@ func TestConvertBlockRescueAlways(t *testing.T) {
     - name: config
       block:
         - name: write config
-          copy: { dest: /etc/app.conf, content: "x\n" }
+          lineinfile: {path: /etc/app.conf, line: "x", create: true}
         - block:
             - name: write extra
-              copy: { dest: /etc/app.d/extra.conf, content: "y\n" }
+              lineinfile: {path: /etc/app.d/extra.conf, line: "y", create: true}
       rescue:
         - name: restore config
           command: cp /var/backups/app.conf /etc/app.conf
@@ -57,7 +57,7 @@ func TestConvertBlockRescueAlways(t *testing.T) {
 }
 
 func TestConvertBlockLeftForReview(t *testing.T) {
-	const copyTask = "copy: { dest: /etc/app.conf, content: \"x\\n\" }"
+	const copyTask = "lineinfile: {path: /etc/app.conf, line: \"x\", create: true}"
 	for want, tasks := range map[string]string{
 		"sets when on a block with rescue or always": "    - when: x\n      block:\n        - " + copyTask + "\n      always:\n        - " + copyTask + "\n",
 		"ansible_failed_task":                        "    - block:\n        - " + copyTask + "\n      rescue:\n        - debug: { msg: \"{{ ansible_failed_task.name }}\" }\n",
@@ -84,15 +84,15 @@ func TestConvertBlockWhen(t *testing.T) {
   when: app_on
   block:
     - name: write a
-      copy: { dest: /etc/a, content: "a\n" }
+      lineinfile: {path: /etc/a, line: "a", create: true}
     - name: write b
-      copy: { dest: /etc/b, content: "b\n" }
+      lineinfile: {path: /etc/b, line: "b", create: true}
       when: app_b
     - name: inner
       when: [app_c, "not app_b"]
       block:
         - name: write c
-          copy: { dest: /etc/c, content: "c\n" }
+          lineinfile: {path: /etc/c, line: "c", create: true}
 `,
 	}))
 	if err != nil {
@@ -121,7 +121,7 @@ func TestConvertImportWhenFirst(t *testing.T) {
 		"defaults/main.yml": "app_on: true\napp_b: false\n",
 		"tasks/main.yml":    "- import_tasks: inner.yml\n  when: app_on\n",
 		"tasks/inner.yml": `- name: write b
-  copy: { dest: /etc/b, content: "b\n" }
+  lineinfile: {path: /etc/b, line: "b", create: true}
   when: [app_b, "not app_on"]
 `,
 	}))

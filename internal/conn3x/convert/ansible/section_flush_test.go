@@ -14,8 +14,8 @@ import (
 // it ends in a flush.
 func TestSectionFlush(t *testing.T) {
 	const (
-		notify  = "    - copy: {dest: /etc/a, content: x, mode: '0644'}\n      notify: h\n"
-		step    = "    - copy: {dest: /etc/b, content: y, mode: '0644'}\n"
+		notify  = "    - lineinfile: {path: /etc/a, line: x, mode: '0644', create: true}\n      notify: h\n"
+		step    = "    - lineinfile: {path: /etc/b, line: y, mode: '0644', create: true}\n"
 		debug   = "    - debug: {msg: hi}\n"
 		handler = "  handlers:\n    - name: h\n      service: {name: app, state: restarted}\n"
 	)
@@ -48,8 +48,8 @@ func TestSectionFlush(t *testing.T) {
 // handler has none at the end.
 func TestSectionFlushRoleCalls(t *testing.T) {
 	const (
-		notify  = "    - copy: {dest: /etc/a, content: x, mode: '0644'}\n      notify: h\n"
-		step    = "    - copy: {dest: /etc/b, content: y, mode: '0644'}\n"
+		notify  = "    - lineinfile: {path: /etc/a, line: x, mode: '0644', create: true}\n      notify: h\n"
+		step    = "    - lineinfile: {path: /etc/b, line: y, mode: '0644', create: true}\n"
 		handler = "  handlers:\n    - name: h\n      service: {name: app, state: restarted}\n"
 	)
 	for _, tc := range []struct{ name, play, want string }{

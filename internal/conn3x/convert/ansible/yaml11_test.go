@@ -49,7 +49,9 @@ func TestYAML11FreeText(t *testing.T) {
 			}
 			quoted := strings.Replace(task, ": "+v+",", ": '"+v+"',", 1)
 			quoted = strings.Replace(quoted, ": "+v+"}", ": '"+v+"'}", 1)
-			if res := convertString(t, play+quoted+"\n"); res.Converted != 1 {
+			// A copy's content is left out however it's written (#2220
+			// rescan 43).
+			if res := convertString(t, play+quoted+"\n"); res.Converted != 1 && (key != "content" || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "argspec hides")) {
 				t.Errorf("%s: converted %d, review %+v", quoted, res.Converted, res.Review)
 			}
 		}
@@ -71,12 +73,12 @@ func TestYAML11FreeText(t *testing.T) {
 	}
 	for _, task := range []string{
 		"lineinfile: {path: /a, line: \"{{ ver }}\"}",
-		"copy: {dest: /a, content: 10}",
-		"copy: {dest: /a, content: 1.5, mode: 0644}",
+		"lineinfile: {path: /a, line: 10}",
+		"lineinfile: {path: /a, line: 1.5, mode: 0644}",
 		"file: {path: /a, state: directory, mode: 0755}",
 		"service: {name: nginx, state: started, enabled: yes}",
 		"lineinfile: {path: /a, line: x, create: yes}",
-		"copy: dest=/a content=yes",
+		"lineinfile: path=/a line=yes",
 	} {
 		if res := convertString(t, "- hosts: all\n  become: yes\n  vars: {ver: '1.10'}\n  tasks:\n    - "+task+"\n"); res.Converted != 1 {
 			t.Errorf("%s: converted %d, review %+v", task, res.Converted, res.Review)

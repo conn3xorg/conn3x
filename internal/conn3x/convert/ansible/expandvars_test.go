@@ -46,7 +46,7 @@ func TestRolePathExpandVars(t *testing.T) {
 		{
 			name: "a $ in content isn't a path",
 			files: map[string]string{
-				"tasks/main.yml": "- name: T\n  copy: {dest: /etc/app.conf, content: \"PATH=$PATH\"}\n",
+				"tasks/main.yml": "- name: T\n  lineinfile: {path: /etc/app.conf, line: \"PATH=$PATH\", create: true}\n",
 			},
 		},
 	} {

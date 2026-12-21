@@ -54,7 +54,7 @@ func TestTasksSameForAnyUser(t *testing.T) {
 // nothing; every way it writes true turns an option on.
 func TestFalseAndTrueWords(t *testing.T) {
 	for _, off := range []string{"'off'", "'n'", "'f'", "'0'", "'No'"} {
-		res := convertString(t, "- hosts: all\n  become: "+off+"\n  become_user: postgres\n  tasks:\n    - copy: { dest: /a, content: x }\n")
+		res := convertString(t, "- hosts: all\n  become: "+off+"\n  become_user: postgres\n  tasks:\n    - lineinfile: {path: /a, line: x, create: true}\n")
 		if res.Converted != 1 || len(res.Review) != 0 {
 			t.Errorf("become: %s: converted %d, review %+v", off, res.Converted, res.Review)
 		}
@@ -71,7 +71,7 @@ func TestFalseAndTrueWords(t *testing.T) {
 }
 
 func TestPlayVarsFilesNamedByJinja(t *testing.T) {
-	res := convertString(t, "- hosts: all\n  vars_files: ['{{ env }}.yml']\n  tasks:\n    - copy: { dest: /a, content: x }\n")
+	res := convertString(t, "- hosts: all\n  vars_files: ['{{ env }}.yml']\n  tasks:\n    - lineinfile: {path: /a, line: x, create: true}\n")
 	found := false
 	for _, r := range res.Review {
 		found = found || strings.Contains(r.Reason, "vars_files to a file named by a Jinja expression")
@@ -82,7 +82,7 @@ func TestPlayVarsFilesNamedByJinja(t *testing.T) {
 }
 
 func TestHandlerTaggedNever(t *testing.T) {
-	res := convertString(t, "- hosts: all\n  tasks:\n    - copy: { dest: /a, content: x }\n      notify: restart\n  handlers:\n    - name: restart\n      service: { name: a, state: restarted }\n      tags: [never]\n")
+	res := convertString(t, "- hosts: all\n  tasks:\n    - lineinfile: {path: /a, line: x, create: true}\n      notify: restart\n  handlers:\n    - name: restart\n      service: { name: a, state: restarted }\n      tags: [never]\n")
 	found := false
 	for _, r := range res.Review {
 		found = found || r.Reason == neverReason && r.Task == "restart"

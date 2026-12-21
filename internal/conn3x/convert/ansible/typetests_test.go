@@ -67,7 +67,7 @@ func TestTemplateTypeBranches(t *testing.T) {
 		{"{% if flag is sameas 1 %}x{% endif %}\n", `tests "flag is sameas 1" in an if`},
 	} {
 		got, out := templateReason(t, defaults, c.tmpl)
-		if !strings.Contains(got, c.want) {
+		if !strings.Contains(got, redactedText(c.want)) {
 			t.Errorf("%q: reason %q, want %q (template %q)", c.tmpl, got, c.want, out)
 		}
 	}

@@ -16,7 +16,7 @@ func TestDaemonReloadHandler(t *testing.T) {
   become: true
   tasks:
     - name: Unit
-      copy: {dest: /etc/systemd/system/app.service, content: "[Service]\nExecStart=/bin/true\n", mode: "0644"}
+      lineinfile: {path: /etc/systemd/system/app.service, line: "[Service]\nExecStart=/bin/true\n", mode: "0644", create: true}
       notify: [reload systemd, restart app]
   handlers:
     - name: reload systemd

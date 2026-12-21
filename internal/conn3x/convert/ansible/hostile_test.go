@@ -82,14 +82,14 @@ func TestHostileStringsComeBackAsTheSameStrings(t *testing.T) {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			q := yamlQuote(h)
 			res := convertString(t, "- hosts: all\n  tasks:\n"+
-				"    - name: motd\n      copy: {dest: /etc/motd, content: "+q+", owner: "+q+"}\n"+
-				"    - name: looped\n      copy: {dest: \"/etc/{{ item }}\", content: "+q+"}\n      loop: [a, b]\n"+
+				"    - name: motd\n      lineinfile: {path: /etc/motd, line: "+q+", owner: "+q+", create: true}\n"+
+				"    - name: looped\n      lineinfile: {path: \"/etc/{{ item }}\", line: "+q+", create: true}\n      loop: [a, b]\n"+
 				"    - name: line\n      lineinfile: {path: /etc/x, line: "+q+", regexp: "+q+"}\n"+
 				"    - name: run\n      shell: {cmd: "+q+", creates: /etc/done}\n")
 			if len(res.Review) != 0 {
 				t.Fatalf("review: %v", res.Review)
 			}
-			for step, keys := range map[string][]string{"motd": {"content", "owner"}, "looped": {"content"}, "line": {"line", "regexp"}, "run": {"command"}} {
+			for step, keys := range map[string][]string{"motd": {"line", "owner"}, "looped": {"line"}, "line": {"line", "regexp"}, "run": {"command"}} {
 				attrs := stepAttrs(t, res.HCL, step)
 				for _, k := range keys {
 					if got := literal(t, attrs, k); got.Type() != cty.String || got.AsString() != h {
@@ -115,7 +115,7 @@ func uncommented(src []byte, marker string) []string {
 
 func TestNULInAPlaybookIsRefused(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "play.yml")
-	playbook := "- hosts: all\n  tasks:\n    - name: motd\n      copy: {dest: /etc/motd, content: \"\\0upper(\\\"marker\\\")\\0\"}\n"
+	playbook := "- hosts: all\n  tasks:\n    - name: motd\n      lineinfile: {path: /etc/motd, line: \"\\0upper(\\\"marker\\\")\\0\", create: true}\n"
 	if err := os.WriteFile(path, []byte(playbook), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -210,8 +210,8 @@ func TestFileNamesAreEscaped(t *testing.T) {
 func TestVaultValuesStayForReview(t *testing.T) {
 	const cipher = "$ANSIBLE_VAULT;1.1;AES256"
 	res := convertString(t, "- hosts: all\n  vars:\n    secret: !vault |\n      "+cipher+"\n      6162\n  tasks:\n"+
-		"    - name: a\n      copy: {dest: /etc/a, content: !vault \""+cipher+" 6162\"}\n"+
-		"    - name: b\n      copy: {dest: /etc/b, content: \"{{ secret }}\"}\n")
+		"    - name: a\n      lineinfile: {path: /etc/a, line: !vault \""+cipher+" 6162\", create: true}\n"+
+		"    - name: b\n      lineinfile: {path: /etc/b, line: \"{{ secret }}\", create: true}\n")
 	if res.Converted != 0 || len(res.Review) != 2 {
 		t.Fatalf("converted %d, review %v\n%s", res.Converted, res.Review, res.HCL)
 	}
@@ -372,7 +372,7 @@ func TestPlayBecomeMethodDoas(t *testing.T) {
 // review.
 func TestPlayBecomeMethodDoasRolesAndInventory(t *testing.T) {
 	const play = "- hosts: web\n  become: true\n  become_method: doas\n  roles: [r]\n"
-	dir := writeRole(t, map[string]string{"roles/r/tasks/main.yml": "- copy: {dest: /tmp/t, content: x}\n", "p.yml": play})
+	dir := writeRole(t, map[string]string{"roles/r/tasks/main.yml": "- lineinfile: {path: /tmp/t, line: x, create: true}\n", "p.yml": play})
 	res, err := ConvertWith(filepath.Join(dir, "p.yml"), Options{Roles: true})
 	if err != nil {
 		t.Fatal(err)
@@ -380,7 +380,7 @@ func TestPlayBecomeMethodDoasRolesAndInventory(t *testing.T) {
 	if !slices.ContainsFunc(res.Review, func(i convert.Issue) bool { return strings.Contains(i.Reason, "a role's circuit can't take yet") }) {
 		t.Errorf("roles: review %v\n%s", res.Review, shown(res))
 	}
-	dir = writeRole(t, map[string]string{"roles/r/tasks/main.yml": "- copy: {dest: /tmp/t, content: x}\n",
+	dir = writeRole(t, map[string]string{"roles/r/tasks/main.yml": "- lineinfile: {path: /tmp/t, line: x, create: true}\n",
 		"p.yml": "- hosts: web\n  become: true\n  become_method: doas\n  tasks:\n    - ansible.legacy.include_role: {name: r}\n"})
 	if res, err = ConvertWith(filepath.Join(dir, "p.yml"), Options{Roles: true}); err != nil {
 		t.Fatal(err)
@@ -392,7 +392,7 @@ func TestPlayBecomeMethodDoasRolesAndInventory(t *testing.T) {
 		"group_vars/all.json": `{"ansible_become_method": "sudo"}`, "group_vars/all.yml  ": "\ufeff'ansible_become_method': sudo\n",
 		"group_vars/all.yml   ": `"ansible_become\u005fmethod": sudo` + "\n"} {
 		dir = writeRole(t, map[string]string{strings.TrimSpace(file): body,
-			"p.yml": "- hosts: all\n  become: true\n  become_method: doas\n  tasks:\n    - copy: {dest: /tmp/t, content: x}\n"})
+			"p.yml": "- hosts: all\n  become: true\n  become_method: doas\n  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n"})
 		res, err := Convert(filepath.Join(dir, "p.yml"))
 		if err != nil {
 			t.Fatal(err)
@@ -403,7 +403,7 @@ func TestPlayBecomeMethodDoasRolesAndInventory(t *testing.T) {
 	}
 	dir = writeRole(t, map[string]string{
 		"hosts.ini": "[web]\nh1 ansible_host=10.0.0.1 ansible_become_method=sudo\n",
-		"p.yml":     "- hosts: web\n  become: true\n  become_method: doas\n  tasks:\n    - copy: {dest: /tmp/t, content: x}\n",
+		"p.yml":     "- hosts: web\n  become: true\n  become_method: doas\n  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n",
 	})
 	inv, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
 	if err != nil {
@@ -422,7 +422,7 @@ func TestPlayBecomeMethodDoasRolesAndInventory(t *testing.T) {
 // Who a play's tasks run as can be set in files beside it, not only in the
 // play, and a step would then run as someone else.
 func TestFilesBesideThePlayThatChangeTheUser(t *testing.T) {
-	const play = "- hosts: all\n  become: true\n  tasks:\n    - name: conf\n      copy: {dest: /srv/app/conf, content: x, mode: '0600'}\n    - name: pkg\n      package: {name: nginx}\n"
+	const play = "- hosts: all\n  become: true\n  tasks:\n    - name: conf\n      lineinfile: {path: /srv/app/conf, line: x, mode: '0600', create: true}\n    - name: pkg\n      package: {name: nginx}\n"
 	for name, tc := range map[string]struct{ file, content, play, want string }{
 		"group_vars file":  {"group_vars/all.yml", "ansible_become_user: app\n", play, "group_vars/all.yml"},
 		"group_vars dir":   {"group_vars/web/main.yml", "x: 1\nansible_become_user: app\n", play, "group_vars/web/main.yml"},
@@ -470,7 +470,12 @@ func TestFilesBesideThePlayThatChangeTheUser(t *testing.T) {
 // Without mode, Ansible leaves an existing file's mode alone and a file step
 // sets 0644, so the step says so.
 func TestCopyWithoutModeGetsANote(t *testing.T) {
-	res := convertString(t, "- hosts: all\n  tasks:\n    - name: key\n      copy: {dest: /etc/app.key, content: x}\n    - name: conf\n      copy: {dest: /etc/app.conf, content: x, mode: '0600'}\n")
+	// From files: a literal content is left out (#2220 rescan 43).
+	res, err := Convert(filepath.Join(writeRole(t, map[string]string{"files/x": "x\n",
+		"play.yml": "- hosts: all\n  tasks:\n    - name: key\n      copy: {dest: /etc/app.key, src: x}\n    - name: conf\n      copy: {dest: /etc/app.conf, src: x, mode: '0600'}\n"}), "play.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if res.Converted != 2 || len(res.Review) != 0 || len(res.Notes) != 1 || res.Notes[0].Task != "key" || !strings.Contains(res.Notes[0].Reason, "0644") {
 		t.Fatalf("converted %d, review %v, notes %v", res.Converted, res.Review, res.Notes)
 	}
@@ -599,7 +604,7 @@ func TestHostileDependencyName(t *testing.T) {
 	for i, h := range hostile {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "greeting: hi\n",
-				"tasks/main.yml": "- name: motd\n  copy: {dest: /etc/motd, content: \"{{ greeting }}\"}\n",
+				"tasks/main.yml": "- name: motd\n  lineinfile: {path: /etc/motd, line: \"{{ greeting }}\", create: true}\n",
 				"meta/main.yml":  "dependencies: [" + yamlQuote(h) + "]\n"}))
 			if err != nil {
 				t.Fatal(err)
@@ -639,7 +644,7 @@ func TestSecretCheckAliasCycles(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				_, err := ConvertRole(writeRole(t, map[string]string{
-					"tasks/main.yml":    "- copy: {dest: /tmp/x, content: x}\n",
+					"tasks/main.yml":    "- lineinfile: {path: /tmp/x, line: x, create: true}\n",
 					"defaults/main.yml": defaults,
 					"vars/main.yml":     defaults,
 				}))
@@ -654,7 +659,7 @@ func TestSecretCheckAliasCycles(t *testing.T) {
 	}
 	// Play vars and role parameters reach the same check.
 	dir := writeRole(t, map[string]string{
-		"roles/r/tasks/main.yml":    "- copy: {dest: /tmp/x, content: x}\n",
+		"roles/r/tasks/main.yml":    "- lineinfile: {path: /tmp/x, line: x, create: true}\n",
 		"roles/r/defaults/main.yml": "db: \"\"\n",
 		"p.yml":                     "- hosts: all\n  vars:\n    db: &a [*a]\n  roles:\n    - {role: r, db: &b {x: *b}}\n",
 	})

@@ -27,7 +27,7 @@ func TestNotifyListenTopic(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			res, err := ConvertRole(writeRole(t, map[string]string{
-				"tasks/main.yml":    "- name: conf\n  copy: {dest: /etc/web.conf, content: \"x\\n\"}\n  notify: restart web\n",
+				"tasks/main.yml":    "- name: conf\n  lineinfile: {path: /etc/web.conf, line: \"x\", create: true}\n  notify: restart web\n",
 				"handlers/main.yml": strings.ReplaceAll(tc.handlers, "restart postfix", "restart web"),
 			}))
 			if err != nil {

@@ -40,7 +40,7 @@ func TestFactInArgument(t *testing.T) {
 		}
 	}
 	// The data source is declared for a fact read only in an argument.
-	res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": "- copy: {dest: /etc/arch, content: \"{{ ansible_architecture }}\\n\"}\n"}))
+	res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": "- lineinfile: {path: /etc/arch, line: \"{{ ansible_architecture }}\", create: true}\n"}))
 	if err != nil {
 		t.Fatal(err)
 	}

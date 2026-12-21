@@ -117,7 +117,7 @@ func TestArgumentFilters(t *testing.T) {
 			task:   `file: {path: "{{ f | basename }}", state: absent}`,
 			review: "has no / in it, so it isn't an absolute path"},
 		{name: "dirname ends a dest", defaults: "f: /opt/app.conf",
-			task:   `copy: {content: x, dest: "/srv/{{ f | dirname }}"}`,
+			task:   `copy: {src: f, dest: "/srv/{{ f | dirname }}"}`,
 			review: "which can end in /"},
 		{name: "built from defaults", defaults: "a: /x\nf: \"{{ a }}/y\"",
 			task:   `file: {path: "{{ f | dirname }}", state: directory}`,
@@ -129,10 +129,10 @@ func TestArgumentFilters(t *testing.T) {
 			task:   `package: {name: "nodejs-{{ v | regex_replace('x', '', ignorecase=True) }}"}`,
 			review: "the filter regex_replace, in {{ v | regex_replace('x', '', ignorecase=True) }}"},
 		{name: "ternary", defaults: "d: true",
-			task:   `copy: {content: "{{ d | ternary(0, 1) }}", dest: /etc/x}`,
+			task:   `lineinfile: {line: "{{ d | ternary(0, 1) }}", path: /etc/x, create: true}`,
 			review: "the filter ternary, in {{ d | ternary(0, 1) }}"},
 		{name: "inline if", defaults: "d: true",
-			task:   `copy: {content: "{{ 'a' if d | bool else 'b' }}", dest: /etc/x}`,
+			task:   `lineinfile: {line: "{{ 'a' if d | bool else 'b' }}", path: /etc/x, create: true}`,
 			review: "an inline if, in {{ 'a' if d | bool else 'b' }}"},
 		{name: "host fact", task: `file: {path: "/usr/lib/python3.{{ ansible_facts['python']['version']['minor'] }}/x", state: absent}`,
 			review: "the host fact ansible_facts['python']['version']['minor'], in"},
@@ -140,13 +140,14 @@ func TestArgumentFilters(t *testing.T) {
 			task:   `package: {name: "{{ a + b }}"}`,
 			review: "the operator +, in {{ a + b }}"},
 		{name: "statement", defaults: "a: x",
-			task:   `copy: {content: "{% if a %}x{% endif %}", dest: /etc/x}`,
+			task:   `lineinfile: {line: "{% if a %}x{% endif %}", path: /etc/x, create: true}`,
 			review: "the statement {% if a %}"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			files := map[string]string{
 				"defaults/main.yml": c.defaults + "\n",
 				"tasks/main.yml":    "- name: t\n  " + c.task + "\n",
+				"files/f":           "x\n",
 			}
 			if c.vars != "" {
 				files["vars/main.yml"] = c.vars + "\n"
@@ -157,7 +158,7 @@ func TestArgumentFilters(t *testing.T) {
 			}
 			hcl := string(res.Files["main.circuit.hcl"]) + string(res.Files["variables.tf"])
 			if c.review != "" {
-				if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, c.review) {
+				if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, redactedText(c.review)) {
 					t.Fatalf("want review %q, got %+v\n%s", c.review, res.Review, hcl)
 				}
 				return

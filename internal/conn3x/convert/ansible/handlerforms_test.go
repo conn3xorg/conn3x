@@ -36,7 +36,7 @@ func TestHandlerForms(t *testing.T) {
 		{handler: "raw: exportfs -ra", review: "runs raw rather than restarting or reloading a service; Conn3x handlers restart or reload a service, or run a command"},
 		{handler: "include_tasks: tasks/restart.yml", review: "runs other tasks, from tasks/restart.yml"},
 	} {
-		res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: x, mode: '0644'}\n      notify: h\n  handlers:\n    - name: h\n      "+tc.handler+"\n")
+		res := convertString(t, "- hosts: all\n  tasks:\n    - lineinfile: {path: /etc/a, line: x, mode: '0644', create: true}\n      notify: h\n  handlers:\n    - name: h\n      "+tc.handler+"\n")
 		hcl := string(res.HCL)
 		switch {
 		case tc.note != "":
@@ -61,7 +61,7 @@ func TestHandlerForms(t *testing.T) {
 func TestRoleHandlerWhenAndSleep(t *testing.T) {
 	res, err := ConvertRole(writeRole(t, map[string]string{
 		"defaults/main.yml": "solr_service_name: solr\nsolr_restart_handler_enabled: true\n",
-		"tasks/main.yml":    "- copy: {dest: /etc/solr.conf, content: x}\n  notify: restart solr\n",
+		"tasks/main.yml":    "- lineinfile: {path: /etc/solr.conf, line: x, create: true}\n  notify: restart solr\n",
 		"handlers/main.yml": "- name: restart solr\n  service:\n    name: \"{{ solr_service_name }}\"\n    state: restarted\n    sleep: 5\n  when: solr_restart_handler_enabled\n",
 	}))
 	if err != nil {
@@ -83,7 +83,7 @@ func TestRoleHandlerWhenAndSleep(t *testing.T) {
 func TestRoleCommandHandler(t *testing.T) {
 	res, err := ConvertRole(writeRole(t, map[string]string{
 		"defaults/main.yml": "nfs_reload: true\n",
-		"tasks/main.yml":    "- name: Copy exports file.\n  copy: {dest: /etc/exports, content: \"/srv *(rw)\\n\", mode: '0644'}\n  notify: reload nfs\n",
+		"tasks/main.yml":    "- name: Copy exports file.\n  lineinfile: {path: /etc/exports, line: \"/srv *(rw)\", mode: '0644', create: true}\n  notify: reload nfs\n",
 		"handlers/main.yml": "- name: reload nfs\n  command: 'exportfs -ra'\n  when: nfs_reload\n",
 	}))
 	if err != nil {

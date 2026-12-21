@@ -84,7 +84,7 @@ func TestRefusesWhatItCantProve(t *testing.T) {
 		"no sha256 checksum":      "get_url: {url: 'https://example.com/a', dest: /opt/a}",
 		"sets backup_dir":         "copy: {dest: /etc/a, content: x, backup_dir: /tmp}",
 		`refers to "port"`:        "lineinfile: {path: /etc/a, line: 'listen {{ port }}'}",
-		"Jinja expression":        "copy: {dest: /etc/a, content: \"{{ name | upper }}\"}",
+		"Jinja expression":        "lineinfile: {path: /etc/a, line: \"{{ name | upper }}\", create: true}",
 		"uses when":               "package: {name: vim}\n      when: ansible_os_family == 'Debian'",
 		"uses register":           "command: {cmd: id, creates: /x}\n      register: out",
 		"Jinja template":          "template: {src: a.j2, dest: /etc/a}",
@@ -97,14 +97,14 @@ func TestRefusesWhatItCantProve(t *testing.T) {
 		"uses become_flags":       "package: {name: vim}\n      become_flags: -H",
 		"which is the module":     "package: {name: vim}\n      pip: {name: requests}",
 		"force: no":               "copy: {dest: /etc/a, content: x, force: no}",
-		"holds a secret":          "copy: {dest: /etc/a, content: \"user = app\\npassword = hunter2\\n\"}",
+		"holds a secret":          "lineinfile: {path: /etc/a, line: \"user = app\\npassword = hunter2\", create: true}",
 		"creates is a glob":       "command: {cmd: make, creates: /opt/*.done}",
 		"removes is a glob":       "command: {cmd: make clean, removes: '/opt/build[0-9]'}",
-		"validate has no %s":      "copy: {dest: /etc/a, content: x, validate: 'visudo -c'}",
-		"shell syntax":            "copy: {dest: /etc/a, content: x, validate: 'visudo -cf %s | grep ok'}",
-		"uses shell syntax":       "copy: {dest: /etc/a, content: x, validate: \"visudo -cf %s\\nrm -f /etc/a\"}",
-		"syntax, which Ansible":   "copy: {dest: /etc/a, content: x, validate: 'check -f %s [ab]'}",
-		"syntax, which Ansible p": "copy: {dest: /etc/a, content: x, validate: \"visudo -cf %s\\r\"}",
+		"validate has no %s":      "lineinfile: {path: /etc/a, line: x, validate: 'visudo -c', create: true}",
+		"shell syntax":            "lineinfile: {path: /etc/a, line: x, validate: 'visudo -cf %s | grep ok', create: true}",
+		"uses shell syntax":       "lineinfile: {path: /etc/a, line: x, validate: \"visudo -cf %s\\nrm -f /etc/a\", create: true}",
+		"syntax, which Ansible":   "lineinfile: {path: /etc/a, line: x, validate: 'check -f %s [ab]', create: true}",
+		"syntax, which Ansible p": "lineinfile: {path: /etc/a, line: x, validate: \"visudo -cf %s\\r\", create: true}",
 		"data: crash":             "ping: {data: crash}",
 		"data from a template":    "ping: {data: '{{ ping_data }}'}",
 		"data: crash, which":      "win_ping: {data: crash}",
@@ -135,7 +135,7 @@ func TestCronSaysToRemoveTheOldJob(t *testing.T) {
 func TestHandlerThatIsNotAServiceIsLeft(t *testing.T) {
 	res := convertString(t, `- hosts: all
   tasks:
-    - copy: {dest: /etc/a, content: x}
+    - lineinfile: {path: /etc/a, line: x, create: true}
       notify: rebuild
   handlers:
     - name: rebuild
@@ -150,7 +150,7 @@ func TestHandlerThatIsNotAServiceIsLeft(t *testing.T) {
 func TestHandlerWrittenAsKeyValueText(t *testing.T) {
 	res := convertString(t, `- hosts: all
   tasks:
-    - copy: {dest: /etc/nginx/nginx.conf, content: x}
+    - lineinfile: {path: /etc/nginx/nginx.conf, line: x, create: true}
       notify: restart nginx
   handlers:
     - name: restart nginx
@@ -195,9 +195,10 @@ func TestConvertsLiteralLoops(t *testing.T) {
         name: "{{ item }}"
       loop: [git, jq]
     - name: Config files
-      copy:
-        dest: "/etc/app/{{ item }}.conf"
-        content: "managed\n"
+      lineinfile:
+        path: "/etc/app/{{ item }}.conf"
+        line: "managed"
+        create: true
       loop:
         - api
         - worker
@@ -209,7 +210,7 @@ func TestConvertsLiteralLoops(t *testing.T) {
 		`for_each = ["git", "jq"]`,
 		`name = item.value`,
 		`for_each = ["api", "worker"]`,
-		`path    = "/etc/app/${item.value}.conf"`,
+		`path   = "/etc/app/${item.value}.conf"`,
 	} {
 		if !strings.Contains(string(res.HCL), want) {
 			t.Errorf("output lacks %q:\n%s", want, res.HCL)
@@ -566,7 +567,7 @@ func TestNoLogIsLeftForReview(t *testing.T) {
 // no_log false hides nothing, and the task's own setting beats its play's.
 func TestNoLogFalseStillConverts(t *testing.T) {
 	task := func(noLog string) string {
-		return "  tasks:\n    - name: open\n      no_log: " + noLog + "\n      copy:\n        dest: /etc/app.conf\n        content: fine\n"
+		return "  tasks:\n    - name: open\n      no_log: " + noLog + "\n      lineinfile:\n        path: /etc/app.conf\n        line: fine\n        create: true\n"
 	}
 	for name, playbook := range map[string]string{
 		"false":         "- hosts: web\n" + task("false"),
@@ -574,7 +575,7 @@ func TestNoLogFalseStillConverts(t *testing.T) {
 		"no":            "- hosts: web\n" + task("no"),
 		"quoted":        "- hosts: web\n" + task(`"false"`),
 		"over its play": "- hosts: web\n  no_log: true\n" + task("false"),
-		"play false":    "- hosts: web\n  no_log: false\n  tasks:\n    - name: open\n      copy:\n        dest: /etc/app.conf\n        content: fine\n",
+		"play false":    "- hosts: web\n  no_log: false\n  tasks:\n    - name: open\n      lineinfile:\n        path: /etc/app.conf\n        line: fine\n        create: true\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			res := convertString(t, playbook)
@@ -587,7 +588,7 @@ func TestNoLogFalseStillConverts(t *testing.T) {
 
 // One play's no_log doesn't reach the next.
 func TestNoLogStaysInItsPlay(t *testing.T) {
-	res := convertString(t, "- hosts: a\n  no_log: true\n  tasks:\n    - name: secret\n      copy:\n        dest: /a\n        content: hunter2\n- hosts: b\n  tasks:\n    - name: open\n      copy:\n        dest: /b\n        content: fine\n")
+	res := convertString(t, "- hosts: a\n  no_log: true\n  tasks:\n    - name: secret\n      copy:\n        dest: /a\n        content: hunter2\n- hosts: b\n  tasks:\n    - name: open\n      lineinfile:\n        path: /b\n        line: fine\n        create: true\n")
 	if res.Converted != 1 || len(res.Review) != 1 || strings.Contains(string(res.HCL), "hunter2") {
 		t.Fatalf("converted %d, review %v:\n%s", res.Converted, res.Review, res.HCL)
 	}
@@ -771,11 +772,11 @@ func TestFactTasksAreDropped(t *testing.T) {
 // review, and the dropped task's note says one does.
 func TestFactTaskNotesALaterTaskThatReadsFacts(t *testing.T) {
 	for later, reads := range map[string]bool{
-		"copy: {dest: /etc/a, content: \"{{ ansible_facts.os_family }}\"}":          true,
-		"package: {name: nginx}\n      when: \"'nginx' in ansible_facts.packages\"": true,
-		"copy: {dest: /etc/a, content: \"{{ ansible_os_family }}\"}":                true,
-		"copy: {dest: /etc/a, content: \"{{ ansible_user_dir }}\"}":                 true,
-		"copy: {dest: /etc/a, content: \"{{ ansible_user }}\"}":                     false,
+		"lineinfile: {path: /etc/a, line: \"{{ ansible_facts.os_family }}\", create: true}": true,
+		"package: {name: nginx}\n      when: \"'nginx' in ansible_facts.packages\"":         true,
+		"lineinfile: {path: /etc/a, line: \"{{ ansible_os_family }}\", create: true}":       true,
+		"lineinfile: {path: /etc/a, line: \"{{ ansible_user_dir }}\", create: true}":        true,
+		"lineinfile: {path: /etc/a, line: \"{{ ansible_user }}\", create: true}":            false,
 		"package: {name: vim}": false,
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - setup:\n    - "+later+"\n")
@@ -788,7 +789,7 @@ func TestFactTaskNotesALaterTaskThatReadsFacts(t *testing.T) {
 		}
 	}
 	// A task before the facts are gathered doesn't count, and a handler does.
-	res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: \"{{ ansible_facts.os_family }}\"}\n    - setup:\n")
+	res := convertString(t, "- hosts: all\n  tasks:\n    - lineinfile: {path: /etc/a, line: \"{{ ansible_facts.os_family }}\", create: true}\n    - setup:\n")
 	if strings.Contains(string(res.HCL), "later task in this play reads") {
 		t.Errorf("an earlier task counted as later:\n%s", res.HCL)
 	}
@@ -890,7 +891,7 @@ func TestNoLogStillRefusesTheseModules(t *testing.T) {
 
 func TestPlayThatChangesTheUserSendsUserDependentTasksToReview(t *testing.T) {
 	const tasks = `  tasks:
-    - copy: {dest: /a, content: x}
+    - lineinfile: {path: /a, line: x, create: true}
     - file: {path: /b, state: directory}
     - lineinfile: {path: /c, line: x}
     - command: {cmd: "true", creates: /d}
@@ -929,7 +930,7 @@ func TestPlayThatKeepsTheUserConverts(t *testing.T) {
 		"become: false\n  become_user: postgres",
 		"become_user: root",
 	} {
-		res := convertString(t, "- hosts: all\n  "+play+"\n  tasks:\n    - copy: {dest: /a, content: x}\n")
+		res := convertString(t, "- hosts: all\n  "+play+"\n  tasks:\n    - lineinfile: {path: /a, line: x, create: true}\n")
 		if res.Converted != 1 || len(res.Review) != 0 {
 			t.Errorf("%q: converted %d, review %+v", play, res.Converted, res.Review)
 		}
@@ -1117,7 +1118,11 @@ func TestCopyValidateCarriesOver(t *testing.T) {
 		`validate: "visudo -cf '%s'"`:           `validate = "visudo -cf %s"`,
 		`validate: '/usr/sbin/sshd -t -f "%s"'`: `validate = "/usr/sbin/sshd -t -f %s"`,
 	} {
-		res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/sudoers.d/deploy, content: x, mode: '0440', "+in+"}\n")
+		// From a file: a literal content is left out (#2220 rescan 43).
+		res, err := Convert(filepath.Join(writeRole(t, map[string]string{"files/deploy": "x\n", "play.yml": "- hosts: all\n  tasks:\n    - copy: {src: deploy, dest: /etc/sudoers.d/deploy, mode: '0440', " + in + "}\n"}), "play.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		if res.Converted != 1 || len(res.Review) != 0 {
 			t.Errorf("%s: converted %d, review %+v", in, res.Converted, res.Review)
 			continue
@@ -1188,7 +1193,7 @@ func TestEditBackupConverts(t *testing.T) {
 		"blockinfile: {path: /etc/a, block: 'x', backup: yes}",
 		"ini_file: {path: /etc/a, section: s, option: o, value: 'v', backup: yes}",
 		"replace: {path: /etc/a, regexp: a, replace: 'x', backup: yes}",
-		"copy: {dest: /etc/a, content: 'x', mode: '0644', backup: yes}",
+		"lineinfile: {path: /etc/a, line: 'x', mode: '0644', backup: yes, create: true}",
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
 		if !strings.Contains(string(res.HCL), "backup") || strings.Contains(string(res.HCL), "TODO(convert):") {
@@ -1213,13 +1218,13 @@ func TestPingUnderPlayBecomeUser(t *testing.T) {
 // converts.
 func TestCopyContentSecretLine(t *testing.T) {
 	for _, content := range []string{`password: hunter2\nuser: app\n`, `-----BEGIN RSA PRIVATE KEY-----\nMIIEhunter2body\n-----END RSA PRIVATE KEY-----\n`, `root:$6$hunter2salt$hunter2digest:19000::::::\n`} {
-		res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: \""+content+"\"}\n")
+		res := convertString(t, "- hosts: all\n  tasks:\n    - lineinfile: {path: /etc/a, line: \""+content+"\", create: true}\n")
 		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like it holds a secret") || strings.Contains(string(res.HCL), "hunter2") {
 			t.Errorf("review %+v\n%s", res.Review, res.HCL)
 		}
 	}
 	for _, content := range []string{`password_file = /etc/x\n`, `password = ${DB_PASSWORD}\n`} {
-		res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: \""+content+"\"}\n")
+		res := convertString(t, "- hosts: all\n  tasks:\n    - lineinfile: {path: /etc/a, line: \""+content+"\", create: true}\n")
 		if res.Converted != 1 || len(res.Review) != 0 {
 			t.Errorf("%s: converted %d, review %+v", content, res.Converted, res.Review)
 		}
@@ -1303,12 +1308,12 @@ func shown(res Result) string {
 // masked, in the notify reason and in a role call's shadowing reason.
 func TestSecretNotifyName(t *testing.T) {
 	const tok = "ghp_Zq8xK2mN4pR7tV1wY3bC6dF9gH0jL5sA2eU8"
-	res := convertString(t, "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: x}\n      notify: restart token="+tok+"\n")
+	res := convertString(t, "- hosts: all\n  tasks:\n    - lineinfile: {path: /etc/a, line: x, create: true}\n      notify: restart token="+tok+"\n")
 	if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, `notifies "…"`) || strings.Contains(shown(res), "Zq8x") {
 		t.Errorf("review %+v\n%s", res.Review, shown(res))
 	}
 	dir := writeRole(t, map[string]string{
-		"roles/r/tasks/main.yml":    "- copy: {dest: /tmp/t, content: x}\n  notify: restart token=" + tok + "\n",
+		"roles/r/tasks/main.yml":    "- lineinfile: {path: /tmp/t, line: x, create: true}\n  notify: restart token=" + tok + "\n",
 		"roles/r/handlers/main.yml": "- name: restart token=" + tok + "\n  command: echo role\n",
 		"p.yml":                     "- hosts: all\n  roles: [r]\n  handlers:\n    - name: restart token=" + tok + "\n      command: echo play\n",
 	})
@@ -1357,18 +1362,20 @@ func TestSecretLoopItem(t *testing.T) {
 	}
 }
 
-// A role variable in a command is a reference, not a secret: it converts.
-func TestRoleVariablePasswordConverts(t *testing.T) {
+// A role variable in a secret's place, as --password= or password=, is a
+// reference, but a step would still write what the variable holds into
+// the plan and state: it stays for review (#2220 rescan 43).
+func TestRoleVariablePasswordStaysForReview(t *testing.T) {
 	for _, task := range []string{
 		"- command: {cmd: \"mysql --password={{ db_password }} -e x\", creates: /x}\n",
 		"- lineinfile: {path: /etc/a, line: \"password={{ db_password }}\"}\n",
-		"- copy: {dest: /etc/a, content: \"password={{ db_password }}\\n\"}\n",
+		"- lineinfile: {path: /etc/a, line: \"password={{ db_password }}\", create: true}\n",
 	} {
 		res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": task, "defaults/main.yml": "db_password: \"\"\n"}))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Converted != 1 || len(res.Review) != 0 {
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, looksSecret) {
 			t.Errorf("%s: converted %d, review %+v", task, res.Converted, res.Review)
 		}
 	}
@@ -1400,7 +1407,7 @@ func TestSecretCommandForms(t *testing.T) {
 // secret.
 func TestSecretAfterReference(t *testing.T) {
 	cases := map[string]bool{
-		`copy: {dest: /etc/a, content: "password = '{{ pre }}hunter2xyz'\n"}`:                              true,
+		`lineinfile: {path: /etc/a, line: "password = '{{ pre }}hunter2xyz'", create: true}`:               true,
 		`command: {cmd: "curl -H 'Authorization: Bearer {{ pre }}hunter2xyzabc' https://a", creates: /x}`:  true,
 		`command: {cmd: "curl -H 'Authorization: Bearer {{ pre }}-hunter2xyzabc' https://a", creates: /x}`: true,
 		`command: {cmd: "mysql --password={{ pre }} dbname", creates: /x}`:                                 false,
@@ -1438,7 +1445,7 @@ func TestSecretAfterReference(t *testing.T) {
 		"url='postgres://{{ user }}:{{ db_password }}@localhost'":  false,
 		"url=postgres://app:{{ db_password }}@{{ user }}/db":       false,
 	} {
-		cases[`copy: {dest: /etc/a, content: "`+text+`\n"}`] = review
+		cases[`lineinfile: {path: /etc/a, line: "`+text+`", create: true}`] = review
 		cases[`lineinfile: {path: /etc/a, line: "`+text+`"}`] = review
 		cases[`command: {cmd: "echo `+text+`", creates: /x}`] = review
 	}
@@ -1451,7 +1458,7 @@ func TestSecretAfterReference(t *testing.T) {
 		"url='postgres://app:{{ pre }}@hunter2xyz'@localhost/db",
 		"url=postgres://app:{{ pre }}@hunter2 xyz@localhost/db",
 	} {
-		cases[`copy: {dest: /etc/a, content: "`+text+`\n"}`] = true
+		cases[`lineinfile: {path: /etc/a, line: "`+text+`", create: true}`] = true
 		cases[`lineinfile: {path: /etc/a, line: "`+text+`"}`] = true
 		// In a command, a lone quote is refused for how it splits, and a
 		// space ends the word, leaving hunter2 as the URL's host.
@@ -1476,14 +1483,18 @@ func TestSecretAfterReference(t *testing.T) {
 		"pre | regex_replace('x', 'id AKIAIOSFODNN7EXAMPLE end')",
 		"lst | join(' Bearer abcdefghij ')",
 	} {
-		cases[`copy: {dest: /etc/a, content: "auth {{ `+expr+` }}\n"}`] = true
+		cases[`lineinfile: {path: /etc/a, line: "auth {{ `+expr+` }}", create: true}`] = true
 		cases[`lineinfile: {path: /etc/a, line: "{{ `+expr+` }}"}`] = true
 	}
 	// In a command, a default is refused for how it splits, not as a secret.
-	cases[`copy: {dest: /etc/a, content: "Bearer {{ db_password }}\n"}`] = false
+	cases[`lineinfile: {path: /etc/a, line: "Bearer {{ db_password }}", create: true}`] = false
 	cases[`lineinfile: {path: /etc/a, line: "Bearer {{ db_password }}"}`] = false
 	defaults := "lst: [a, b]\npre: abc\ndb_password: \"\"\npw: \"\"\nprefix: app\na: aaa\nb: bbb\nva: aaa\nvb: bbb\nuser: bob\n"
 	for task, review := range cases {
+		// A reference in a secret's place, as password= or a URL's
+		// password, stays for review too: what it holds would be in the
+		// plan and state (#2220 rescan 43).
+		review = review || hideSecretArgs(task) != task || urlSecret(task)
 		res, err := ConvertRole(writeRole(t, map[string]string{"tasks/main.yml": "- " + task + "\n", "defaults/main.yml": defaults}))
 		if err != nil {
 			t.Fatal(err)
