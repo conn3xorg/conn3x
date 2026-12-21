@@ -124,7 +124,7 @@ jobs:
           Write-Output "shard $env:SHARD of 2: $($mine -join ' ')"
           # Well inside the job's 50 minutes with setup, so a hung test is
           # named, with every goroutine's stack, before the job is killed.
-          go test -tags windowshost -count=1 -timeout 35m -v -run "^($($mine -join '|'))`$" @flags ./test/windows/ @cargs 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\windows-test.log"
+          go test -tags windowshost -count=1 -timeout 30m -v -run "^($($mine -join '|'))`$" @flags ./test/windows/ @cargs 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\windows-test.log"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # A missing variable would only skip it, and a skip looks like a pass.
           if ($mine -contains 'TestPlanAndApply' -and -not (Select-String -LiteralPath "$env:RUNNER_TEMP\windows-test.log" -SimpleMatch -Quiet -- '--- PASS: TestPlanAndApply')) {
