@@ -57,7 +57,59 @@ set -euo pipefail
 # include_vars, a role run by another taking its callee's reads, and two
 # more built-name forms, about 6 KB, and 5 KB to spare. The converters
 # were 3,896 KB at 75598d33 and 3,902 KB with them.
-converter_budget=3907000
+# 3,921 KB: room for the fixes from #2220's second rescan: the play's
+# union of what its roles read, the first pass that reads them, and the
+# tighter tree read, about 14 KB, and 5 KB to spare. The converters were
+# 3,902 KB at da8e3ee2 and 3,916 KB with them.
+# 3,934 KB: room for the fixes from #2220's third rescan: one tie graph
+# of names for the whole conversion, read in a first pass, and the
+# tighter fileglob and Jinja name matching, about 13 KB, and 5 KB to
+# spare. The converters were 3,916 KB at 32a89847 and 3,929 KB with them.
+# 3,971 KB: room for the fixes from #2220's fourth rescan: the graph's
+# seeds and edges from each task's shape, the role defaults/ walk and
+# the group_vars/ and host_vars/ read, about 37 KB, and 5 KB to spare.
+# The converters were 3,929 KB at 27752e4f and 3,966 KB with them.
+# 3,973 KB: the fifth rescan's fixes (the same graph under -role, linked
+# main files, include_vars name:) brought them to 3,968 KB; 5 KB to
+# spare.
+# 3,979 KB: the allow-list for a Jinja include name in a role brought
+# them to 3,974 KB, from 3,972 KB at d076d479; 5 KB to spare.
+# 3,977 KB: dropping that allow-list brought them back to 3,972 KB.
+# 3,986 KB: the allow-list of shapes the secret scan trusts, from
+# #2220's fourteenth rescan, brought them to 3,981 KB; 5 KB to spare.
+# 3,993 KB: the no_log gate in front of the secret scan, from #2220's
+# fifteenth rescan, brought them to 3,988 KB; 5 KB to spare.
+# 3,999 KB: the .git and hidden-argument fixes from #2220's eighteenth
+# rescan brought them to 3,994 KB; 5 KB to spare.
+# 4,005 KB: the rescan 19 and 20 fixes for #2220 brought them to
+# 4,000 KB; 5 KB to spare.
+# 4,010 KB: the hidden-argument allow-list from #2220's twenty-first
+# rescan brought them to 4,005 KB; 5 KB to spare.
+# 4,017 KB: the rescan 22 fixes for #2220 brought them to 4,012 KB; 5 KB
+# to spare.
+# 4,023 KB: the rescan 23 fixes for #2220 brought them to 4,018 KB; 5 KB
+# to spare.
+# 4,029 KB: the rescan 24 to 27 fixes for #2220 brought them to
+# 4,024 KB; 5 KB to spare.
+# 4,040 KB: the rescan 28 and 29 fixes for #2220, the builtin module
+# list among them, brought them to 4,035 KB; 5 KB to spare.
+# 4,049 KB: the rescan 30 and 31 fixes for #2220 brought them to
+# 4,044 KB; 5 KB to spare.
+# 4,055 KB: the rescan 32 to 34 fixes for #2220 brought them to
+# just over 4,049 KB; 5 KB to spare.
+# 4,065 KB: the rescan 35 and 36 fixes for #2220 brought them to
+# 4,060 KB; 5 KB to spare.
+# 4,071 KB: the rescan 37 fixes for #2220 brought them to 4,066 KB; 5 KB
+# to spare.
+# 4,131 KB: the rescan 39 fixes for #2220 brought them to 4,126 KB, from
+# 4,070 KB at 535f733c: about 12 KB of code, and 44 KB of the embedded
+# table of the arguments each Ansible module's argspec marks no_log,
+# which the measure gives the converters; 5 KB to spare.
+# 4,133 KB: the rescan 40 fixes brought them to 4,128 KB; 5 KB to spare.
+# 4,135 KB: the rescan 41 fixes brought them to 4,130 KB; 5 KB to spare.
+# 4,139 KB: rescan 43's fixes, rebased onto main at 6bc3e05f, brought
+# them to 4,134 KB; 5 KB to spare.
+converter_budget=4139000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -153,7 +205,26 @@ converter_budget=3907000
 # write, recovery and trust checks, and 5 KB to spare. The rest was
 # 3,270 KB at 4dfa9393 and just over 3,271 KB once refused copies were
 # kept; the converters were 3,852 KB.
-rest_budget=3276000
+# 3,153 KB: the #2220 fixes from its second rescan put the rest at
+# 3,148 KB, from 3,147 KB at da8e3ee2, over its budget by under 1 KB;
+# 5 KB to spare.
+# 3,158 KB: the rest reached 3,153 KB with the fifth rescan's fixes, at
+# its budget; 5 KB to spare.
+# 3,303 KB: #2220's rescan 39 embeds a table of every module Ansible can
+# load, about 12,000 from ansible-core and the collections, with the
+# arguments each hides, as 183 KB of compact text. The measure puts
+# 139 KB of it on the rest, which went from 3,156 KB at 535f733c to
+# 3,298 KB; 5 KB to spare.
+# 3,329 KB: rescan 40's table also lists each collection's arguments and
+# which modules hide a suboption's, 208 KB in all, which put the rest at
+# 3,324 KB; 5 KB to spare.
+# 3,354 KB: rescan 41's table adds the environment variables no_log
+# arguments fall back to and the names ansible-core routes to collections
+# that aren't installed, 230 KB in all, which put the rest at 3,349 KB;
+# 5 KB to spare.
+# 3,368 KB: rescan 43's fixes, rebased onto main at 6bc3e05f, whose
+# rest budget was 3,154 KB, put the rest at 3,363 KB; 5 KB to spare.
+rest_budget=3368000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
