@@ -3479,8 +3479,10 @@ func redactedTask(n *yaml.Node) *yaml.Node {
 		case secretModule && (k == "args" || k == "action" || k == "local_action" || !keywords[k] && !strings.HasPrefix(k, "with_") && !publicKeyModule[m] && secretArgValue(m, e)):
 			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: e.Line}
 		// The module's value, args: or an action: with an argument its
-		// argspec hides (no_log), literal or not (#2220 rescan 43).
-		case (k == "args" || k == "action" || k == "local_action" || !keywords[k] && !strings.HasPrefix(k, "with_")) && holdsHidden(e, hidden):
+		// argspec hides (no_log), literal or not, or any of a module that
+		// hides a suboption, which any option's text could hold (#2220
+		// rescan 43).
+		case (k == "args" || k == "action" || k == "local_action" || !keywords[k] && !strings.HasPrefix(k, "with_")) && (holdsHidden(e, hidden) || hidden["^"]):
 			c.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: e.Line}
 		default:
 			c.Content[i] = redacted(e)

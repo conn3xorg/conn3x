@@ -116,10 +116,7 @@ circuit "shop_web_servers" {
 
   # TODO(convert): Task "7-Zip" (site.yml line 89) has no sha256 checksum (checksum with checksum_algorithm: sha256); write a windows_package with product_code, source or url, and sha256.
   #   - name: (secret left out; see the playbook)
-  #     ansible.windows.win_package:
-  #       path: (secret left out; see the playbook)
-  #       product_id: (secret left out; see the playbook)
-  #       state: (secret left out; see the playbook)
+  #     ansible.windows.win_package: (secret left out; see the playbook)
 
   step "long_paths_on" {
     windows_registry_value {
