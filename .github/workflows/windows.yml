@@ -122,7 +122,9 @@ jobs:
           if ($LASTEXITCODE -or $all.Count -eq 0) { Write-Error 'no tests listed'; exit 1 }
           $mine = @(for ($i = [int]$env:SHARD; $i -lt $all.Count; $i += 2) { $all[$i] })
           Write-Output "shard $env:SHARD of 2: $($mine -join ' ')"
-          go test -tags windowshost -count=1 -timeout 45m -v -run "^($($mine -join '|'))`$" @flags ./test/windows/ @cargs 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\windows-test.log"
+          # Well inside the job's 50 minutes with setup, so a hung test is
+          # named, with every goroutine's stack, before the job is killed.
+          go test -tags windowshost -count=1 -timeout 35m -v -run "^($($mine -join '|'))`$" @flags ./test/windows/ @cargs 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\windows-test.log"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # A missing variable would only skip it, and a skip looks like a pass.
           if ($mine -contains 'TestPlanAndApply' -and -not (Select-String -LiteralPath "$env:RUNNER_TEMP\windows-test.log" -SimpleMatch -Quiet -- '--- PASS: TestPlanAndApply')) {
