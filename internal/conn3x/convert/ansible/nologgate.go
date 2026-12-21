@@ -159,8 +159,8 @@ func nodeNoLog(n *yaml.Node) bool {
 // collections from, outside the tree the gate reads, in an ansible.cfg
 // or the environment.
 var (
-	cfgCode = regexp.MustCompile(`(?im)^(?:library|module_utils|[a-z_]*_plugins|collections_paths?|home|fact_caching[a-z_]*|yaml_valid_extensions|(?:inventory_)?ignore_(?:extensions|patterns)|enable_plugins|vars_plugins_enabled)[=:]`)
-	envCode = regexp.MustCompile(`^ANSIBLE_(?:LIBRARY|MODULE_UTILS|[A-Z_]*_PLUGINS|COLLECTIONS_PATHS?|HOME|CACHE_PLUGIN[A-Z_]*|YAML_FILENAME_EXT|INVENTORY_PLUGIN_EXTS|INVENTORY_IGNORE(?:_REGEX)?|INVENTORY_ENABLED|VARS_ENABLED)$`)
+	cfgCode = regexp.MustCompile(`(?im)^(?:library|module_utils|[a-z_]*_plugins|collections_paths?|home|fact_caching[a-z_]*|yaml_valid_extensions|(?:inventory_)?ignore_(?:extensions|patterns)|enable_plugins|vars_plugins_enabled|playbook_vars_root|duplicate_dict_key)[=:]`)
+	envCode = regexp.MustCompile(`^ANSIBLE_(?:LIBRARY|MODULE_UTILS|[A-Z_]*_PLUGINS|COLLECTIONS_PATHS?|HOME|CACHE_PLUGIN[A-Z_]*|YAML_FILENAME_EXT|INVENTORY_PLUGIN_EXTS|INVENTORY_IGNORE(?:_REGEX)?|INVENTORY_ENABLED|VARS_ENABLED|PLAYBOOK_VARS_ROOT|DUPLICATE_YAML_DICT_KEY)$`)
 	// cfgInventory names an inventory, which the converter reads only when
 	// it's given one (#2220 rescan 32).
 	cfgInventory = regexp.MustCompile(`(?im)^inventory[=:]`)

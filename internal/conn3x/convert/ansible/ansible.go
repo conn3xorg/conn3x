@@ -78,6 +78,13 @@ type secretGraph struct {
 	edges map[string][]string
 	seeds map[string]bool
 	dirs  map[string]bool // whose group_vars/ and host_vars/ it read
+	// inventory is whether an inventory is in play, and static the names a
+	// file outside it defines: then a name a secret reaches that only the
+	// inventory, or nothing the converter read, defines withholds every
+	// name, as its inventory parser could have missed or misread it
+	// (#2220 rescan 36).
+	inventory bool
+	static    map[string]bool
 	// factMods is whether the tree runs a module that can set facts
 	// without the ansible_ prefix whose names the converter doesn't know:
 	// any name a secret reaches could be one, which beats any file's value
@@ -141,7 +148,7 @@ func (g *secretGraph) closure() map[string]bool {
 	// magic variable or a registered result, could hold any (#2220
 	// rescan 28).
 	for k := range marked {
-		if runTimeName(k) || g.factMods {
+		if runTimeName(k) || g.factMods || g.inventory && k != "*" && !g.static[k] && !jinjaNonName[k] {
 			return map[string]bool{"*": true}
 		}
 	}
@@ -206,6 +213,29 @@ func init() {
 		shell slurp stat subversion systemd systemd_service sysvinit tempfile template unarchive uri user validate_argument_spec wait_for
 		wait_for_connection yum_repository include action local_action`) {
 		builtinModules[m] = true
+	}
+}
+
+// jinjaNonName are words the scan reads that name no variable: Jinja's
+// literals and operators and the pure filters a hidden value may use.
+var jinjaNonName = func() map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(`true false none True False None omit and or not in is if else defined undefined default d lower upper trim
+		string int float bool password_hash b64encode b64decode to_json to_nice_json to_yaml to_nice_yaml from_json from_yaml quote hash checksum
+		length count first last join list unique sort reverse regex_replace replace capitalize title urlencode mandatory dict2items items2dict
+		flatten min max sha1 md5 ansible builtin item`) {
+		m[w] = true
+	}
+	return m
+}()
+
+// static marks names as defined by a file outside the inventory.
+func (g *secretGraph) markStatic(names ...string) {
+	if g.static == nil {
+		g.static = map[string]bool{}
+	}
+	for _, n := range names {
+		g.static[n] = true
 	}
 }
 
@@ -343,7 +373,7 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	// run into one tie graph of names; the second converts, every play
 	// and role withholding all the graph marks (#2220).
 	first := conv()
-	first.graph = &secretGraph{edges: map[string][]string{}, seeds: map[string]bool{}}
+	first.graph = &secretGraph{edges: map[string][]string{}, seeds: map[string]bool{}, inventory: opts.Inventory != nil}
 	first.run(doc.Content[0])
 	// A name an inventory, outside the playbook's directory too, sets that
 	// picks a fact or a manager module counts as set (#2220 rescan 31).
@@ -800,6 +830,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		maps.Copy(union, r.reads)
 		if c.graph != nil {
 			c.graph.add(r.ties)
+			for k := range r.ties {
+				c.graph.markStatic(k) // the role's defaults and vars
+			}
 		}
 		readsVars = readsVars || r.readsVars
 		if c.graph != nil && r.factMods {
@@ -967,6 +1000,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	if c.graph != nil {
 		c.graph.add(ties)
 		c.graph.add(nameEdges(all...))
+		for _, n := range all[len(invs):] {
+			for _, kv := range pairs(deref(n)) {
+				c.graph.markStatic(kv[0].Value)
+			}
+		}
 		w := newTaskWalker(c.graph, c.playTaskFiles, func(name string) bool { r := c.prescanRole(name); return r == nil || r.hides })
 		w.play(p, c.file, c.playNoLog)
 		c.graphVarsDirs()

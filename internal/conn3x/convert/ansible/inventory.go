@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -126,6 +127,16 @@ func readInventory(path string, secrets []VaultSecret, runScripts bool, notify i
 	if err != nil {
 		return nil, err
 	}
+	// A group's or a host's name names its group_vars or host_vars file,
+	// which a path separator or a dot name would lead out of (#2220
+	// rescan 36).
+	for _, m := range []map[string]bool{setOf(slices.Collect(maps.Keys(inv.groups))), setOf(slices.Collect(maps.Keys(inv.hostVars)))} {
+		for name := range m {
+			if strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+				return nil, fmt.Errorf("%s: %q has a path in its name, which would read vars files outside group_vars and host_vars; rename it", path, name)
+			}
+		}
+	}
 	// depth follows children up to their parents, so a loop would never end.
 	for name := range inv.groups {
 		if inv.descends(name, name, map[string]bool{}) {
@@ -246,6 +257,11 @@ func (inv *Inventory) readInventoryFile(path string) error {
 	ext := filepath.Ext(path)
 	switch ext {
 	case "", ".yml", ".yaml", ".json":
+		// Ansible's yaml plugin reads one document; a file of several it
+		// reads as INI, which the converter wouldn't (#2220 rescan 36).
+		if docs := yamlDocs(src); docs > 1 {
+			return fmt.Errorf("%s has %d YAML documents; an inventory file has one", path, docs)
+		}
 		var doc yaml.Node
 		err = inv.parse(src, &doc)
 		// Keep YAML errors when the root or the first group header identifies YAML.
@@ -1160,5 +1176,27 @@ func (inv *Inventory) AddHost(group, host string, vars map[string]string) {
 		if _, set := hv[k]; !set {
 			hv[k] = v
 		}
+	}
+}
+
+// setOf is the set of names.
+func setOf(names []string) map[string]bool {
+	m := map[string]bool{}
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
+
+// yamlDocs counts the YAML documents in src, as far as it parses.
+func yamlDocs(src []byte) int {
+	dec := yaml.NewDecoder(bytes.NewReader(src))
+	n := 0
+	for {
+		var d yaml.Node
+		if dec.Decode(&d) != nil {
+			return n
+		}
+		n++
 	}
 }

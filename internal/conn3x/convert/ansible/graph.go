@@ -133,6 +133,7 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 				sets = append(sets, firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item"), "ansible_loop")
 			}
 		}
+		w.g.markStatic(sets...)
 		for _, s := range sets {
 			if jinjaIn(s) {
 				w.g.seeds["*"] = true // a name built at run time could be any
@@ -347,6 +348,7 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 	for _, e := range seq(p["vars_prompt"]) {
 		name := scalar(mapping(e)["name"])
 		w.g.edges[name] = append(w.g.edges[name], name) // defined, even with a literal default
+		w.g.markStatic(name)
 		scalarsIn(e, func(s string) { jinjaNames(s, false, func(x string) { w.g.edges[name] = append(w.g.edges[name], x) }) })
 	}
 	for _, e := range seq(p["roles"]) {

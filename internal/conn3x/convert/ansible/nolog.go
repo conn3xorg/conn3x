@@ -400,12 +400,18 @@ func secretArgReads(k string, v *yaml.Node, seen map[bareNode]bool, f func(strin
 	switch v = deref(v); {
 	case v == nil:
 	case secretArgValue(k, v):
+		// A trusted value reads its head only, the variable it names, but
+		// through an aggregate, as vars['x'] does, the literal name too.
 		scalarsIn(v, func(s string) {
-			if !hiddenTrusted(s) {
+			switch m := plainHead.FindStringSubmatch(s); {
+			case !hiddenTrusted(s):
 				f("*")
+			case m != nil && !aggregates[m[1]]:
+				f(m[1])
+			default:
+				jinjaNames(s, false, f)
 			}
 		})
-		readsIn(k, v, seen, f)
 	case v.Kind == yaml.MappingNode:
 		for _, kv := range pairs(v) {
 			secretArgReads(kv[0].Value, kv[1], seen, f)
@@ -642,7 +648,9 @@ var (
 	// varsSelf is vars, or hostvars, read through a field or a literal
 	// key that is itself vars, hostvars or ansible_delegated_vars, which
 	// Ansible gives whole (#2220 rescan 26).
-	varsSelf  = regexp.MustCompile(`\b(?:host|ansible_delegated_)?vars\s*(?:\.\s*|\[\s*['"])(?:host|ansible_delegated_)?vars\b`)
+	varsSelf = regexp.MustCompile(`\b(?:host|ansible_delegated_)?vars\s*(?:\.\s*|\[\s*['"])(?:host|ansible_delegated_)?vars\b`)
+	// plainHead is the name a plainExpr starts with.
+	plainHead = regexp.MustCompile(`^\s*\{\{-?\s*([A-Za-z_]\w*)`)
 	plainExpr = regexp.MustCompile(`^\s*\{\{-?\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[\s*'\w+'\s*\])*\s*(?:\|\s*(?:ansible\.builtin\.)?(?:default|d|lower|upper|trim|string|int|float|bool|password_hash|b64encode|b64decode|to_json|to_nice_json|to_yaml|to_nice_yaml|from_json|from_yaml|quote|hash|checksum|length|count|first|last|join|list|unique|sort|reverse|regex_replace|replace|capitalize|title|urlencode|mandatory|dict2items|items2dict|flatten|min|max|sha1|md5)\b\s*(?:\(\s*(?:omit|'[^'{}\\%#]*'|"[^"{}\\%#]*")\s*\))?\s*)*-?\}\}\s*$`)
 	jinjaPart = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
 	jinjaWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
