@@ -25,5 +25,5 @@ $servicing = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\ServerManag
   ($session -and $session.PendingFileRenameOperations) -or
   ($active -and $next -and $active.ComputerName -ne $next.ComputerName) -or
   # A domain join waiting for its reboot: the value counts whatever it holds.
-  ($netlogon -and ($netlogon.PSObject.Properties.Name -contains 'JoinDomain' -or $netlogon.PSObject.Properties.Name -contains 'AvoidSpnSet')) -or
+  ($netlogon -and @($netlogon.PSObject.Properties | Where-Object { $_.Name -in 'JoinDomain', 'AvoidSpnSet' }).Count -gt 0) -or
   ($servicing -and $servicing.RestartRequired))
