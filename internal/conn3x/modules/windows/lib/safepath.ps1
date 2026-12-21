@@ -99,13 +99,19 @@ public static class Conn3xFs {
     IntPtr buf = Marshal.AllocHGlobal(65536);
     try {
       // 14 is FileFullDirectoryInfo: each call carries on from the last.
-      while (GetFileInformationByHandleEx(dir, 14, buf, 65536)) {
+      // A call that reports success but fills nothing would repeat forever,
+      // so the first entry's name length is cleared before each call, and
+      // no folder Conn3x clears holds anywhere near 100,000 entries.
+      for (Marshal.WriteInt64(buf, 56, 0); GetFileInformationByHandleEx(dir, 14, buf, 65536); Marshal.WriteInt64(buf, 56, 0)) {
+        if (Marshal.ReadInt32(buf, 60) == 0) throw new InvalidOperationException("listing a folder returned nothing and didn't end");
         for (int at = 0; ; ) {
+          if (names.Count > 100000) throw new InvalidOperationException("listing a folder didn't end after 100,000 entries");
           // FILE_FULL_DIR_INFO: the name's length in bytes at 60, the name at 68.
           string n = Marshal.PtrToStringUni(IntPtr.Add(buf, at + 68), Marshal.ReadInt32(buf, at + 60) / 2);
           if (n != "." && n != "..") names.Add(n);
           int next = Marshal.ReadInt32(buf, at);
           if (next == 0) break;
+          if (next < 0 || at + next > 65536 - 68) throw new InvalidOperationException("a folder listing ran past its buffer");
           at += next;
         }
       }
