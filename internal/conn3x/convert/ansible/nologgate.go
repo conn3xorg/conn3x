@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"gopkg.in/yaml.v3"
@@ -70,15 +71,25 @@ var (
 	codeExts = map[string]bool{".py": true, ".ps1": true}
 )
 
-// escapedNoLog is no_log with any letter written as a YAML or JSON escape,
+// gateWords trip the gate however they're spelt: no_log, and
+// module_defaults, which can give a task an argument its module hides
+// without the task naming it (#2220 rescan 19).
+var gateWords = []string{"no_log", "module_defaults"}
+
+// escapedNoLog is a gate word with any letter written as a YAML or JSON escape,
 // \x, \u or \U, or broken by a \ line continuation at any line break
 // PyYAML knows, CR, LF, NEL, LS or PS, as Ansible reads a double-quoted
 // string; the gate reads every file's raw bytes for it.
 var escapedNoLog = func() *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString("(?i)")
-	for _, c := range "no_log" {
-		b.WriteString(`(?:\\(?:\r\n|[\r\n\x{85}\x{2028}\x{2029}])[ \t]*)*(?:` + regexp.QuoteMeta(string(c)) + `|\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}))`)
+	for i, w := range gateWords {
+		if i > 0 {
+			b.WriteString("|")
+		}
+		for _, c := range w {
+			b.WriteString(`(?:\\(?:\r\n|[\r\n\x{85}\x{2028}\x{2029}])[ \t]*)*(?:` + regexp.QuoteMeta(string(c)) + `|\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}))`)
+		}
 	}
 	return regexp.MustCompile(b.String())
 }()
@@ -114,13 +125,13 @@ func fileNoLog(r io.Reader, p string) bool {
 // rawNoLog reports whether b holds no_log, plain or escaped, or is a
 // Vault-encrypted or UTF-16 file.
 func rawNoLog(b []byte) bool {
-	return bytes.HasPrefix(bytes.TrimLeft(b, " \t\r\n"), []byte("$ANSIBLE_VAULT;")) || bytes.HasPrefix(b, []byte{0xfe, 0xff}) || bytes.HasPrefix(b, []byte{0xff, 0xfe}) || bytes.Contains(bytes.ToLower(b), []byte("no_log")) || escapedNoLog.Match(b)
+	return bytes.HasPrefix(bytes.TrimLeft(b, " \t\r\n"), []byte("$ANSIBLE_VAULT;")) || bytes.HasPrefix(b, []byte{0xfe, 0xff}) || bytes.HasPrefix(b, []byte{0xff, 0xfe}) || escapedNoLog.Match(b)
 }
 
 // nodeNoLog reports whether any scalar under n, a key or a value, decodes
 // to hold no_log in any case, or is !!binary, which hides what it holds. It follows no alias: the anchor is walked.
 func nodeNoLog(n *yaml.Node) bool {
-	if n.Kind == yaml.ScalarNode && (strings.Contains(strings.ToLower(n.Value), "no_log") || n.Tag == "!!binary") {
+	if n.Kind == yaml.ScalarNode && (escapedNoLog.MatchString(n.Value) || n.Tag == "!!binary") {
 		return true
 	}
 	for _, c := range n.Content {
@@ -135,9 +146,22 @@ func nodeNoLog(n *yaml.Node) bool {
 // collections from, outside the tree the gate reads, in an ansible.cfg
 // or the environment.
 var (
-	cfgCode = regexp.MustCompile(`(?im)^[ \t]*(?:library|module_utils|[a-z_]*_plugins|collections_paths?)[ \t]*[=:]`)
-	envCode = regexp.MustCompile(`^ANSIBLE_(?:LIBRARY|MODULE_UTILS|[A-Z_]*_PLUGINS|COLLECTIONS_PATHS?)$`)
+	cfgCode = regexp.MustCompile(`(?im)^(?:library|module_utils|[a-z_]*_plugins|collections_paths?|home)[=:]`)
+	envCode = regexp.MustCompile(`^ANSIBLE_(?:LIBRARY|MODULE_UTILS|[A-Z_]*_PLUGINS|COLLECTIONS_PATHS?|HOME)$`)
 )
+
+// dropSpace drops every space but a line break from an ansible.cfg before
+// cfgCode reads it, as configparser strips any Unicode space around a key
+// and its =, form feeds and no-break spaces too; a CR is a line break.
+func dropSpace(r rune) rune {
+	switch {
+	case r == '\r':
+		return '\n'
+	case r != '\n' && unicode.IsSpace(r):
+		return -1
+	}
+	return r
+}
 
 // cfgNoLog reports whether an ansible.cfg Ansible could read, run from
 // dir, any directory above it or the converter's own, holds no_log, sets
@@ -173,7 +197,7 @@ func cfgNoLog(dir string) bool {
 		}
 		b, err := io.ReadAll(io.LimitReader(r, maxGateFile+1))
 		r.Close()
-		if err != nil || fileNoLog(bytes.NewReader(b), "ansible.cfg") || cfgCode.Match(b) {
+		if err != nil || fileNoLog(bytes.NewReader(b), "ansible.cfg") || cfgCode.MatchString(strings.Map(dropSpace, string(b))) {
 			return true
 		}
 	}

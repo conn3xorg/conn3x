@@ -935,6 +935,9 @@ func (c *converter) readMax(p string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.spent != nil && slices.Contains(strings.Split(filepath.ToSlash(rel), "/"), ".git") {
+		c.spent.git = true
+	}
 	var b []byte
 	if max == 0 {
 		b, err = convert.ReadRegular(root, rel)

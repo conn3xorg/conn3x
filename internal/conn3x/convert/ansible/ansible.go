@@ -213,7 +213,7 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	first.run(doc.Content[0])
 	c := conv()
 	c.union, c.prescans, c.tieCache, c.groups = first.graph.closure(), first.prescans, first.tieCache, first.groups
-	if first.spent.full || noLogAnywhere(root, filepath.Dir(path)) {
+	if first.spent.full || first.spent.git || noLogAnywhere(root, filepath.Dir(path)) {
 		c.union = map[string]bool{"*": true} // what it didn't read could hold any, as could no_log anywhere
 	}
 	res := c.run(doc.Content[0])
@@ -2922,8 +2922,10 @@ var plainArg = map[string]bool{"key": true, "ca_cert": true, "cacert": true, "cl
 // secretArgWord is a word convert.Secretish doesn't read as a secret: a
 // pre-shared key (psk), an SNMP community, a PIN, a keytab, an
 // Authorization header, a webhook's URL, a connection string, an offline
-// domain join blob or a Wi-Fi security block.
-var secretArgWord = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:communit(?:y|ies)|psks?|pins?|keytabs?|authorization|webhooks?|connection_?strings?|offline_join_blob|wifi_sec)(?:[^a-z]|$)`)
+// domain join blob, a Wi-Fi security block, and the names other modules'
+// argspecs mark no_log that aren't too common to trust: a chat webhook's
+// URL, a salt, a keyring, certificate data and the like.
+var secretArgWord = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:communit(?:y|ies)|psks?|pins?|keytabs?|authorization|webhooks?|connection_?strings?|offline_join_blob|wifi_sec|(?:discord|googlechat|kafka_rest_proxy|slack|teams|wecom)_url|macro_value|driver_sensitive_options|eab_kid|salt|client_keyring|certificate_data|content_(?:text|binary|json|yaml)|(?:azure|gcp)_encryption_parameters)(?:[^a-z]|$)`)
 
 const secretLeftOut = "(secret left out; see the playbook)"
 

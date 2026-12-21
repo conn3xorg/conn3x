@@ -1423,3 +1423,67 @@ func TestSecretPathsGateLibrary(t *testing.T) {
 		treeLeaks(t, plain, nil)
 	})
 }
+
+// A hidden argument in a file a play includes or imports, module_defaults
+// anywhere, an ansible.cfg's code path behind any Unicode space or its
+// home, a play file under .git, and more argument names a module hides,
+// all withhold what they could read (#2220 rescan 19).
+func TestSecretPathsRescan19(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	user := "- user: {name: bob, password: \"{{ pv }}\"}\n"
+	sink := "    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n"
+	head := "- hosts: all\n  vars: {pv: ZZS1}\n"
+	play := func(t *testing.T, inv string, files map[string]string) {
+		t.Helper()
+		dir := writeRole(t, files)
+		opts := Options{Roles: true}
+		if inv != "" {
+			writeFile(t, filepath.Join(dir, "hosts.yml"), inv)
+			i, err := ReadInventory(filepath.Join(dir, "hosts.yml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts.Inventory = i
+		}
+		res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, "ZZS")
+	}
+	for name, files := range map[string]map[string]string{
+		"include":         {"site.yml": head + "  tasks:\n" + sink + "    - include_tasks: x.yml\n", "x.yml": user},
+		"import":          {"site.yml": head + "  tasks:\n" + sink + "    - import_tasks: x.yml\n", "x.yml": user},
+		"handler include": {"site.yml": head + "  tasks:\n" + sink + "  handlers:\n    - name: h\n      include_tasks: x.yml\n", "x.yml": user},
+		"block include":   {"site.yml": head + "  tasks:\n" + sink + "    - block:\n        - include_tasks: x.yml\n", "x.yml": user},
+		"pre_tasks":       {"site.yml": head + "  pre_tasks:\n    - import_tasks: x.yml\n  tasks:\n" + sink, "x.yml": user},
+		"play moddef":     {"site.yml": head + "  module_defaults:\n    ansible.builtin.user: {password: \"{{ pv }}\"}\n  tasks:\n" + sink + "    - user: {name: bob}\n"},
+		"block moddef":    {"site.yml": head + "  tasks:\n" + sink + "    - block:\n        - user: {name: bob}\n      module_defaults:\n        group/ansible.builtin.users: {password: \"{{ pv }}\"}\n"},
+		"import .git":     {"site.yml": "- import_playbook: .git/p.yml\n", ".git/p.yml": head + "  tasks:\n" + sink + "    - kubernetes.core.k8s: {template: t.j2}\n      no_log: true\n", ".git/templates/t.j2": "{{ pv }}\n"},
+	} {
+		t.Run(name, func(t *testing.T) { play(t, "", files) })
+	}
+	t.Run("inventory include", func(t *testing.T) {
+		play(t, "all:\n  hosts:\n    h1: {pv: ZZS2}\n", map[string]string{"site.yml": "- hosts: all\n  tasks:\n" + sink + "    - include_tasks: x.yml\n", "x.yml": user})
+	})
+	for name, files := range map[string]map[string]string{
+		"task moddef":       rescan13("role/tasks/main.yml", "- user: {name: bob}\n  module_defaults:\n    user: {password: \"{{ seed }}\"}\n"+secretLine("seed")),
+		"args string":       rescan13("role/tasks/main.yml", "- user: {name: bob, args: \"password={{ seed }}\"}\n"),
+		"cfg form feed":     rescan13("role/tasks/main.yml", secretLine("seed"), "ansible.cfg", "[defaults]\n\flibrary = /x\n"),
+		"cfg nbsp":          rescan13("role/tasks/main.yml", secretLine("seed"), "ansible.cfg", "[defaults]\n\u00a0library = /x\n"),
+		"cfg nbsp before =": rescan13("role/tasks/main.yml", secretLine("seed"), "ansible.cfg", "[defaults]\nlibrary\u00a0= /x\n"),
+		"cfg vt":            rescan13("role/tasks/main.yml", secretLine("seed"), "ansible.cfg", "[defaults]\n\vlibrary = /x\n"),
+		"cfg home":          rescan13("role/tasks/main.yml", secretLine("seed"), "ansible.cfg", "[defaults]\nhome = /x\n"),
+		"discord_url":       rescan13("role/tasks/main.yml", "- x.y.notify: {discord_url: \"{{ seed }}\"}\n"),
+		"salt":              rescan13("role/tasks/main.yml", "- x.y.hash: {salt: \"{{ seed }}\"}\n"),
+		"content_json":      rescan13("role/tasks/main.yml", "- x.y.put: {content_json: \"{{ seed }}\"}\n"),
+		"certificate_data":  rescan13("role/tasks/main.yml", "- x.y.cert: {certificate_data: \"{{ seed }}\"}\n"),
+	} {
+		t.Run(name, func(t *testing.T) { treeLeaks(t, files, nil) })
+	}
+	t.Run("ANSIBLE_HOME", func(t *testing.T) {
+		t.Setenv("ANSIBLE_HOME", "/x")
+		treeLeaks(t, rescan13("role/tasks/main.yml", secretLine("seed")), nil)
+	})
+}

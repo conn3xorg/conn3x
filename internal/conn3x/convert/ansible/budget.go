@@ -37,6 +37,9 @@ var (
 type spend struct {
 	n, b, w int // w is what loop items' checks fill in
 	full    bool
+	// git is whether the run read a file under a .git directory, which
+	// the no_log gate skips, so it can't vouch for the run (#2220).
+	git bool
 }
 
 // charge adds n tasks and b bytes to the run, before they're made, and is

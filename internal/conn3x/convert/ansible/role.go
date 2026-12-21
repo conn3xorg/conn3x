@@ -480,7 +480,7 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 	if g.seeds == nil {
 		g.seeds = map[string]bool{}
 	}
-	if noLogAnywhere(root, dir) {
+	if sp.git || noLogAnywhere(root, dir) {
 		g.seeds["*"] = true
 	}
 	return convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, g.closure())

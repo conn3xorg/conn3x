@@ -116,6 +116,10 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 			}
 			w.g.edges[s] = append(w.g.edges[s], reads...)
 		}
+		// An argument the module hides is a no_log read, no_log or not.
+		if !hide {
+			hiddenArgReads(t, map[bareNode]bool{}, func(x string) { w.g.seeds[x] = true })
+		}
 		if jinjaDict.MatchString(scalar(args["_raw"])) {
 			w.g.seeds["*"] = true // free-form arguments a Jinja dict builds
 		}
