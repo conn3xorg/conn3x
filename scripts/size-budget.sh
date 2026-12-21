@@ -113,7 +113,9 @@ set -euo pipefail
 # to spare.
 # 4,149 KB: rescan 45's gate on every argument brought them to
 # 4,144 KB; 5 KB to spare.
-converter_budget=4149000
+# 4,154 KB: rescan 46's gate on every task key brought them to just
+# over 4,149 KB; 5 KB to spare.
+converter_budget=4154000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -231,7 +233,8 @@ converter_budget=4149000
 # 3,377 KB: rescan 44's one secret gate put the rest at 3,372 KB; 5 KB
 # to spare.
 # 3,385 KB: rescan 45's gate put the rest at 3,380 KB; 5 KB to spare.
-rest_budget=3385000
+# 3,386 KB: rescan 46's fixes put the rest at 3,381 KB; 5 KB to spare.
+rest_budget=3386000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
