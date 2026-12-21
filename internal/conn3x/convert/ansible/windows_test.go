@@ -125,7 +125,7 @@ func TestWindowsLeftForAPerson(t *testing.T) {
 		"removes a path":                    `win_file: {path: 'C:\x', state: absent}`,
 		"only checks or touches":            `win_file: {path: 'C:\x', state: touch}`,
 		"into a folder":                     `win_copy: {src: a, dest: 'C:\dir\'}`,
-		"force: no":                         `win_copy: {dest: 'C:\b', content: x, force: no}`,
+		"force: no":                         `win_copy: {dest: 'C:\b', src: 'C:\a', remote_src: true, force: no}`,
 		"Jinja template":                    `win_template: {src: a.j2, dest: 'C:\b'}`,
 		"the right":                         `win_acl: {path: 'C:\x', user: u, rights: 'Synchronize', type: allow}`,
 		"sets propagation":                  `win_acl: {path: 'C:\x', user: u, rights: Read, type: allow, propagation: InheritOnly}`,
@@ -260,7 +260,9 @@ func TestRefusedTasksDontEchoSecrets(t *testing.T) {
 		`microsoft.ad.domain_controller: {dns_domain_name: lab.test, domain_admin_user: a, domain_admin_password: ` + secret + `, safe_mode_password: ` + secret + `, state: domain_controller, replication_source_dc: dc1.lab.test}`,
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
-		if len(res.Review) != 1 || strings.Contains(string(res.HCL), secret) || !strings.Contains(string(res.HCL), "secret left out") {
+		// The gate trips first, and its echo leaves every argument out
+		// (#2220 rescan 45).
+		if len(res.Review) != 1 || strings.Contains(string(res.HCL), secret) || !strings.Contains(string(res.HCL), "left out") {
 			t.Errorf("%s: review %+v\n%s", task, res.Review, res.HCL)
 		}
 	}
@@ -293,7 +295,7 @@ func TestRefusedTasksWithAnchorsAreNotEchoed(t *testing.T) {
 	const secret = "s3ntinel-Anchor-9Q"
 	task := `microsoft.ad.domain: {dns_domain_name: lab.test, x: &p ` + secret + `, safe_mode_password: *p, install_dns: false}`
 	res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
-	if len(res.Review) != 1 || strings.Contains(string(res.HCL), secret) || !strings.Contains(string(res.HCL), "anchors or aliases") {
+	if len(res.Review) != 1 || strings.Contains(string(res.HCL), secret) || !strings.Contains(string(res.HCL), "left out of this file") {
 		t.Errorf("review %+v\n%s", res.Review, res.HCL)
 	}
 }

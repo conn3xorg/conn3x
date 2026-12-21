@@ -33,16 +33,16 @@ func TestConvertSupervisorctl(t *testing.T) {
 		}
 	}
 	for task, reason := range map[string]string{
-		"supervisorctl: {name: app, state: restarted}":                                                                       "an action rather than a state",
-		"supervisorctl: {name: app, state: signalled, signal: USR1}":                                                         "an action rather than a state",
-		"supervisorctl: {name: app, state: absent}":                                                                          "without stop_before_removing",
-		"supervisorctl: {name: all, state: started}":                                                                         "name: all",
-		"supervisorctl: {name: 'web:web_00', state: started}":                                                                "can't be a supervisor_program step",
-		"supervisorctl: {name: app, state: started, config: supervisord.conf}":                                               "must be an absolute path",
-		"supervisorctl: {name: '{{ app_name }}', state: started}":                                                            "variable",
-		"supervisorctl: {name: app, state: started, server_url: 'http://127.0.0.1:9001', username: admin, password: s3cret}": "logs in with username/password",
-		"supervisorctl: {name: app, state: started, password: s3cret}":                                                       "[supervisorctl] section",
-		"supervisorctl: {name: app, state: started, server_url: 'http://admin@127.0.0.1:9001'}":                              "can't hold a login",
+		"supervisorctl: {name: app, state: restarted}":                                                                           "an action rather than a state",
+		"supervisorctl: {name: app, state: signalled, signal: USR1}":                                                             "an action rather than a state",
+		"supervisorctl: {name: app, state: absent}":                                                                              "without stop_before_removing",
+		"supervisorctl: {name: all, state: started}":                                                                             "name: all",
+		"supervisorctl: {name: 'web:web_00', state: started}":                                                                    "can't be a supervisor_program step",
+		"supervisorctl: {name: app, state: started, config: supervisord.conf}":                                                   "must be an absolute path",
+		"supervisorctl: {name: '{{ app_name }}', state: started}":                                                                "variable",
+		"supervisorctl: {name: app, state: started, server_url: 'http://127.0.0.1:9001', username: admin, password: '{{ pw }}'}": "logs in with username/password",
+		"supervisorctl: {name: app, state: started, password: '{{ pw }}'}":                                                       "[supervisorctl] section",
+		"supervisorctl: {name: app, state: started, server_url: 'http://admin@127.0.0.1:9001'}":                                  "a password or a token in a URL",
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
 		if res.Converted != 0 || !strings.Contains(reasons(res), reason) {

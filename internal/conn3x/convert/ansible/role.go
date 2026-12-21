@@ -2002,6 +2002,11 @@ func secretNodeSeen(k string, n *yaml.Node, seen map[nodeName]bool) bool {
 			}
 		}
 	case yaml.SequenceNode:
+		// Its scalars joined, as a command's words are: ["--password", "x"]
+		// is one (#2220 rescan 45).
+		if textGate(nodeTexts(n)) != "" {
+			return true
+		}
 		for _, c := range n.Content {
 			if secretNodeSeen(k, c, seen) {
 				return true

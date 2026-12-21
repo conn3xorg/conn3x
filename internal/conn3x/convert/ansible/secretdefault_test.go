@@ -196,7 +196,7 @@ func TestRoleSecretPerFamily(t *testing.T) {
 				"defaults/main.yml": "db_password: ZZS1\n",
 				"vars/Debian.yml":   "db_password: ZZS2\n",
 				"vars/RedHat.yml":   redhat,
-				"tasks/main.yml":    "- include_vars: \"{{ ansible_os_family }}.yml\"\n- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ db_password }}\"}\n",
+				"tasks/main.yml":    "- include_vars: \"{{ ansible_os_family }}.yml\"\n- name: l\n  lineinfile: {path: /etc/x, line: \"{{ db_password }}\"}\n",
 			}))
 			if err != nil {
 				t.Fatal(err)

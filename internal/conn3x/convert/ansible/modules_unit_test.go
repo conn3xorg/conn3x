@@ -71,7 +71,7 @@ func TestConvertModuleArguments(t *testing.T) {
 	}
 
 	for task, reason := range map[string]string{
-		"openssh_keypair: { path: /k, passphrase: hunter2 }":                                             "sets a passphrase",
+		"openssh_keypair: { path: /k, passphrase: '{{ pw }}' }":                                          "sets a passphrase",
 		"openssh_keypair: { path: /k, type: rsa, size: 2048 }":                                           "2048-bit rsa key",
 		"openssh_keypair: { path: /k, type: dsa }":                                                       "makes a dsa key",
 		"openssh_keypair: { path: /k, regenerate: always }":                                              "regenerate: always",

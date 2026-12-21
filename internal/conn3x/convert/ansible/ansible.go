@@ -1184,6 +1184,11 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 			c.res.Notes = append(c.res.Notes, Issue{Task: hideName(hname), File: c.file, Line: h.Line, Reason: readableReason(why)})
 			continue
 		}
+		// The gate first, a handler's too (#2220 rescan 45).
+		if _, hargs := taskModule(mapping(h)); argsTrip(moduleKey(mapping(h)), mapping(h), hargs) != "" {
+			c.issue(cb, hideName(scalar(mapping(h)["name"])), h, argsTrip(moduleKey(mapping(h)), mapping(h), hargs))
+			continue
+		}
 		kind, attrs, hname, when := c.handler(cb, h, vars)
 		if attrs == nil {
 			continue
@@ -2172,6 +2177,12 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		}
 	}
 	name := hideName(scalar(t["name"]))
+	// The gate first, before any reason that could quote an argument
+	// (#2220 rescan 45).
+	if _, args := taskModule(t); argsTrip(moduleKey(t), t, args) != "" {
+		c.issue(body, name, node, argsTrip(moduleKey(t), t, args))
+		return
+	}
 	noLog := c.hidesValues(node)
 	if why := c.noLogFirst(node, t); noLog && why != "" {
 		c.issue(body, name, node, why)
@@ -3168,6 +3179,12 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	convert.Comment(body, fmt.Sprintf("TODO(convert): %s (%s line %d) %s.", what, c.file, node.Line, reason))
 	if c.hidesValues(node) {
 		convert.Comment(body, "  Its contents are left out of this file because of no_log; see the playbook.")
+		return
+	}
+	// A task the gate trips on is echoed with none of its arguments
+	// (#2220 rescan 45).
+	if _, args := taskModule(mapping(node)); argsTrip(moduleKey(mapping(node)), mapping(node), args) != "" {
+		convert.Comment(body, "  Its arguments are left out of this file because they could hold a secret; see the playbook.")
 		return
 	}
 	if printsInside(node, map[*yaml.Node]bool{}) {

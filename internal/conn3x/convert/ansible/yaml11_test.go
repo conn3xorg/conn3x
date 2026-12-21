@@ -36,7 +36,6 @@ func TestYAML11FreeText(t *testing.T) {
 	const play = "- hosts: all\n  vars: {flag: yes, ver: '1.10'}\n  tasks:\n    - "
 	for _, v := range []string{"yes", "on", "true", "1.10", "1.5e+3", "0755", "0x1F", "1_000", "1:20"} {
 		for task, key := range map[string]string{
-			"copy: {dest: /a, content: " + v + "}":                              "content",
 			"lineinfile: {path: /a, line: " + v + "}":                           "line",
 			"blockinfile: {path: /a, block: " + v + "}":                         "block",
 			"command: {cmd: " + v + ", creates: /x}":                            "cmd",
@@ -50,8 +49,8 @@ func TestYAML11FreeText(t *testing.T) {
 			quoted := strings.Replace(task, ": "+v+",", ": '"+v+"',", 1)
 			quoted = strings.Replace(quoted, ": "+v+"}", ": '"+v+"'}", 1)
 			// A copy's content is left out however it's written (#2220
-			// rescan 43).
-			if res := convertString(t, play+quoted+"\n"); res.Converted != 1 && (key != "content" || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "argspec hides")) {
+			// rescans 43 to 45), so copy isn't among these.
+			if res := convertString(t, play+quoted+"\n"); res.Converted != 1 {
 				t.Errorf("%s: converted %d, review %+v", quoted, res.Converted, res.Review)
 			}
 		}

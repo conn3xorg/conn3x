@@ -34,7 +34,7 @@ func TestConvertTLS(t *testing.T) {
 		"community.crypto.openssl_dhparam: {path: /k, force: true}":                                                      "sets force",
 		"community.crypto.openssl_dhparam: {path: /k, backup: true}":                                                     "sets backup",
 		"community.crypto.openssl_dhparam: {path: /k, size: 1024}":                                                       "sets size",
-		"community.crypto.openssl_privatekey: {path: /k, passphrase: x}":                                                 "passphrase",
+		"community.crypto.openssl_privatekey: {path: /k, passphrase: '{{ pw }}'}":                                        "passphrase",
 		"community.crypto.openssl_privatekey: {path: /k, mode: '0644'}":                                                  "anyone read",
 		"community.crypto.openssl_privatekey: {path: /k, size: 1024}":                                                    "2048, 3072 or 4096",
 		"community.crypto.openssl_privatekey: {path: /k, regenerate: always}":                                            "regenerate",
@@ -80,12 +80,12 @@ func TestConvertX509SelfSigned(t *testing.T) {
 	}
 
 	for playbook, reason := range map[string]string{
-		play + cert(", provider: selfsigned"):                                      "no openssl_csr task in this play writes it",
-		play + csr + cert(", provider: acme"):                                      "provider acme",
-		play + csr + cert(", provider: selfsigned, force: yes"):                    "sets force",
-		play + csr + cert(", provider: selfsigned, selfsigned_not_after: '+1y'"):   "takes a number of days",
-		play + csr + cert(", provider: selfsigned, privatekey_passphrase: s3cret"): "privatekey_passphrase",
-		play + csr + cert(", provider: selfsigned, selfsigned_not_before: '-1d'"):  "selfsigned_not_before",
+		play + cert(", provider: selfsigned"):                                          "no openssl_csr task in this play writes it",
+		play + csr + cert(", provider: acme"):                                          "provider acme",
+		play + csr + cert(", provider: selfsigned, force: yes"):                        "sets force",
+		play + csr + cert(", provider: selfsigned, selfsigned_not_after: '+1y'"):       "takes a number of days",
+		play + csr + cert(", provider: selfsigned, privatekey_passphrase: '{{ pw }}'"): "privatekey_passphrase",
+		play + csr + cert(", provider: selfsigned, selfsigned_not_before: '-1d'"):      "selfsigned_not_before",
 	} {
 		var got string
 		for _, r := range convertString(t, playbook).Review {
@@ -179,8 +179,8 @@ func TestConvertX509OwnCA(t *testing.T) {
 		}
 	}
 	for extra, reason := range map[string]string{
-		", ownca_privatekey_passphrase: hunter2-ca":           "sets a key passphrase",
-		", privatekey_passphrase: hunter2-ca":                 "sets a key passphrase",
+		", ownca_privatekey_passphrase: '{{ pw }}'":           "sets a key passphrase",
+		", privatekey_passphrase: '{{ pw }}'":                 "sets a key passphrase",
 		", ownca_not_after: '+1y'":                            "takes a number of days",
 		", ownca_not_after: '+4000d'":                         "takes a number of days",
 		", ownca_not_before: '-1d'":                           "ownca_not_before -1d",

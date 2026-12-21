@@ -39,7 +39,7 @@ func TestRolePathExpandVars(t *testing.T) {
 		{
 			name: "a $ written in the path stays",
 			files: map[string]string{
-				"tasks/main.yml": "- name: T\n  copy: {dest: \"/etc/${APP}.conf\", content: x}\n",
+				"tasks/main.yml": "- name: T\n  copy: {dest: \"/etc/${APP}.conf\", src: x}\n", "files/x": "x\n",
 			},
 			why: "dest has a $ in it, which Ansible expands from the environment on the host",
 		},

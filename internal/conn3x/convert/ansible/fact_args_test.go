@@ -57,7 +57,7 @@ func TestFactInArgumentStays(t *testing.T) {
 		"limit the task to Debian-family hosts":                factRepo("r", "{{ ansible_facts.distribution_release }}", ""),
 		"which Ansible spells as a name, such as Ubuntu":       factRepo("r-{{ ansible_facts['distribution'] }}", "noble", debianOnly),
 		"with the point release":                               factRepo("r-{{ ansible_distribution_version }}", "noble", debianOnly),
-		`reads the host fact "ansible_architecture" in a path`: {"tasks/main.yml": "- copy: {dest: \"/etc/{{ ansible_architecture }}\", content: x}\n"},
+		`reads the host fact "ansible_architecture" in a path`: {"tasks/main.yml": "- copy: {dest: \"/etc/{{ ansible_architecture }}\", src: x}\n", "files/x": "x\n"},
 		"here it would have to check the value first":          {"tasks/main.yml": "- get_url: {url: \"https://example.com/{{ ansible_architecture }}\", dest: /opt/x, checksum: \"sha256:" + strings.Repeat("a", 64) + "\"}\n"},
 	} {
 		res, err := ConvertRole(writeRole(t, files))

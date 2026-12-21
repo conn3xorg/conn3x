@@ -81,7 +81,8 @@ func TestHostModulesRefusesSecretNames2174(t *testing.T) {
 // its argument is called.
 func TestHostModulesRefusesSecretValue(t *testing.T) {
 	res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.foo: {url: 'https://bob:SEKRETvalue1@example.com/'}\n")
-	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like a secret") || strings.Contains(shown(res), "SEKRET") {
+	// The gate's reason comes first now (#2220 rescan 45).
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, looksSecret) || strings.Contains(shown(res), "SEKRET") {
 		t.Errorf("review %+v\n%s", res.Review, res.HCL)
 	}
 }
@@ -229,7 +230,7 @@ func TestReviewEchoHidesPlayAndRoleSecrets(t *testing.T) {
 // password="yes" is a secret.
 func TestHostModulesFreeFormQuotedBool(t *testing.T) {
 	res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.foo: password=\"yes\" x=1\n")
-	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like a secret") {
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, looksSecret) {
 		t.Errorf("review %+v\n%s", res.Review, res.HCL)
 	}
 }
@@ -283,7 +284,7 @@ func TestHostModulesRefusesSecretModules(t *testing.T) {
 	} {
 		res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      "+task+"\n")
 		mod := strings.TrimSuffix(strings.Fields(task)[0], ":")
-		if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, mod) || strings.Contains(shown(res), "SEKRET") {
+		if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, mod) && !strings.Contains(res.Review[0].Reason, "a literal value") || strings.Contains(shown(res), "SEKRET") {
 			t.Errorf("%s: review %+v\n%s", task, res.Review, res.HCL)
 		}
 	}
@@ -330,7 +331,7 @@ func TestReviewEchoHidesPlayTasks(t *testing.T) {
 func TestHostModulesPlainNamesBySecretValue(t *testing.T) {
 	for _, k := range []string{"key", "value", "data", "content"} {
 		res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.consul_kv: {"+k+": 'ghp_SEKRETv1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}\n")
-		if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like a secret") || strings.Contains(shown(res), "SEKRET") {
+		if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, looksSecret) || strings.Contains(shown(res), "SEKRET") {
 			t.Errorf("%s: review %+v\n%s", k, res.Review, res.HCL)
 		}
 	}

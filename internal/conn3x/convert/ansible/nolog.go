@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/zclconf/go-cty/cty"
@@ -378,6 +379,10 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 		for k, v := range m {
 			secretArgReads(k, v, seen, g)
 		}
+	}
+	// A trip of the gate a step passes is a signal too (#2220 rescan 45).
+	if argsTrip(moduleKey(t), t, args) != "" {
+		g("*")
 	}
 	if moduleSignal(t, args) {
 		g("*")
@@ -1110,22 +1115,22 @@ func envSignal(env *yaml.Node) bool {
 // -uadmin:x, quoted or not; mysql's -pPASSWORD, quoted or not; -p with
 // a space after a login, as docker, podman and helm take it, or for
 // mongo, useradd, usermod, mysql and mariadb; sshpass's -p; a .netrc
-// line's password; and a quoted flag named like a secret before its
-// value.
+// line's password; a quoted flag named like a secret before its value;
+// curl's --proxy-user or -U with user:password; and a secret flag whose
+// value starts with -, as --password -x (#2220 rescan 45).
 var cmdSecret = regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u['"]?\s*['"]?[^\s'":]*['"]?:['"]?[^\s'"]|--user[\s=]+['"]?[^\s'":]*['"]?:['"]?[^\s'"]|-p(?:['"][^'"\s]|[^\s'"]))` +
 	`|\b(?:login|mongo\w*|useradd|usermod|mysql\w*|mariadb\w*)\b.*?\s['"]?-p['"]?\s+\S|\bsshpass\s+(?:-\S+\s+)*-p\s*\S|\blogin\s+\S+\s+password\s+\S` +
-	`|['"]-{1,2}[A-Za-z_-]*(?:pass|token|secret|key)[A-Za-z_-]*['"][\s=]+\S`)
+	`|['"]-{1,2}[A-Za-z_-]*(?:pass|token|secret|key)[A-Za-z_-]*['"][\s=]+\S` +
+	`|(?:^|\s)(?:--proxy-user|-U)[\s=]*['"]?[^\s'":]*['"]?:\S` +
+	`|(?:^|\s)--?[A-Za-z_-]*(?:pass|token|secret)[A-Za-z_-]*[\s=]+-\S`)
 
 // urlSecret reports whether s has a URL with a password, or anything Jinja
 // builds, in its user information, as https://u:{{ pw }}@h/ or CIFS's
 // //u:x@h/ do: a secret's place wherever it's written (#2220 rescan 43).
 func urlSecret(s string) bool {
-	for _, m := range urlUserinfo.FindAllString(s, -1) {
-		if strings.Contains(m, ":") || jinjaIn(m) {
-			return true
-		}
-	}
-	return false
+	// Any user information, a token alone too, as https://TOKEN@h/ has
+	// (#2220 rescan 45).
+	return urlUserinfo.MatchString(s)
 }
 
 // leakedLiteral is why a module's steps can't be written: secretGate on
@@ -1155,6 +1160,66 @@ func leakedLiteral(module string, t, args map[string]*yaml.Node, steps []step) s
 //     quoting, or any text a step would write, holds a URL's password,
 //     a password flag's value hideSecretArgs hides, or one of cmdSecret's.
 func secretGate(module string, t, args map[string]*yaml.Node, attrs [][]attr, notes []string) string {
+	if why := argsTrip(module, t, args); why != "" {
+		return why
+	}
+	var texts, raws []string
+	for _, a := range attrs {
+		for _, x := range a {
+			if x.raw != "" {
+				raws = append(raws, x.raw)
+			}
+			if x.val == cty.NilVal {
+				continue
+			}
+			texts = append(texts, ctyTexts(x.val)...)
+		}
+	}
+	if why := textGate(texts); why != "" {
+		return why
+	}
+	// A note, the converter's own text with the task's words in it, and
+	// an expression the converter writes are read as a step's text, but
+	// for convert.LooksSecret, which reads prose and HCL, as
+	// "password_on_create = true" or "pw = var.pw", as a secret's.
+	return textCheck(append(raws, notes...), false)
+}
+
+// ctyTexts are every string in v, and each list of strings in it joined
+// with spaces, as a command's words are (#2220 rescan 45).
+func ctyTexts(v cty.Value) []string {
+	var out []string
+	_ = cty.Walk(v, func(_ cty.Path, v cty.Value) (bool, error) {
+		if !v.IsKnown() || v.IsNull() {
+			return true, nil
+		}
+		if v.Type() == cty.String {
+			out = append(out, v.AsString())
+		}
+		if t := v.Type(); t.IsListType() || t.IsTupleType() || t.IsSetType() {
+			var words []string
+			for it := v.ElementIterator(); it.Next(); {
+				if _, e := it.Element(); e.IsKnown() && !e.IsNull() && e.Type() == cty.String {
+					words = append(words, e.AsString())
+				}
+			}
+			if len(words) > 1 {
+				out = append(out, strings.Join(words, " "))
+			}
+		}
+		return true, nil
+	})
+	return out
+}
+
+// argsTrip is secretGate's check on a task's arguments, run before any
+// other reason is given and in the scan for signals, so a trip both
+// withholds every value and keeps the task's text out of its echo
+// (#2220 rescan 45). Its reason names the argument, never its value.
+func argsTrip(module string, t, args map[string]*yaml.Node) string {
+	if module == "" || module == "?" {
+		return ""
+	}
 	hidden := moduleOwnNoLogArgs(module)
 	if strings.HasSuffix(module, "win_copy") {
 		// win_copy's argspec doesn't mark content no_log, as copy's does,
@@ -1165,9 +1230,9 @@ func secretGate(module string, t, args map[string]*yaml.Node, attrs [][]attr, no
 		}
 		hidden["content"] = true
 	}
-	maps := []map[string]*yaml.Node{args}
+	forms := []map[string]*yaml.Node{args}
 	if t != nil {
-		maps = argMaps(t, args)
+		forms = argMaps(t, args)
 	}
 	loopVar := firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")
 	itemRef := regexp.MustCompile(`\b(?:` + regexp.QuoteMeta(loopVar) + `|ansible_loop)\b`)
@@ -1179,69 +1244,170 @@ func secretGate(module string, t, args map[string]*yaml.Node, attrs [][]attr, no
 			})
 		}
 	}
-	for _, m := range maps {
+	for _, m := range forms {
 		for k, v := range m {
-			if !hidden[k] {
-				continue
-			}
-			why := ""
-			scalarsIn(v, func(s string) {
-				switch {
-				case why != "":
-				case strings.TrimSpace(jinjaSpan.ReplaceAllString(s, "")) != "":
-					why = "gives " + k + " a literal value, which the module's argspec hides (no_log) or which is a file's whole text, and a step would write it into the plan and state; pass it to a write-only argument from a sensitive variable"
-				case literalLoop && itemRef.MatchString(s):
-					why = "gives " + k + " a loop item the loop lists as a literal, which the module's argspec hides (no_log), and a step would write it into the plan and state; pass it to a write-only argument from a sensitive variable"
+			if hidden[k] {
+				if literalIn(v) {
+					return "gives " + k + " a literal value, which the module's argspec hides (no_log) or which is a file's whole text, and a step would write it into the plan and state; pass it to a write-only argument from a sensitive variable"
 				}
-			})
-			if why != "" {
-				return why
+				loopRead := false
+				scalarsIn(v, func(s string) { loopRead = loopRead || itemRef.MatchString(s) })
+				if literalLoop && loopRead {
+					return "gives " + k + " a loop item the loop lists as a literal, which the module's argspec hides (no_log), and a step would write it into the plan and state; pass it to a write-only argument from a sensitive variable"
+				}
+			}
+			// A container's or a pod's environment, as docker_container's
+			// env is: a secret-named variable in it is one.
+			if k == "env" || k == "environment" || k == "env_vars" {
+				for _, kv := range pairs(deref(v)) {
+					if secretArgName(kv[0].Value) {
+						return "gives " + k + " a variable named like a secret, " + kv[0].Value + ", which a step would write into the plan and state; pass it from a sensitive variable"
+					}
+				}
+			}
+			if k == "_raw" {
+				continue // the free form, read below with the rest
+			}
+			if why := textGate(nodeTexts(v)); why != "" {
+				return strings.Replace(why, "has ", "has, in "+k+", ", 1)
 			}
 		}
 	}
-	texts := commandTexts(args)
-	for _, a := range attrs {
-		for _, x := range a {
-			if x.raw != "" {
-				texts = append(texts, x.raw)
-			}
-			if x.val == cty.NilVal {
-				continue
-			}
-			_ = cty.Walk(x.val, func(_ cty.Path, v cty.Value) (bool, error) {
-				if v.IsKnown() && !v.IsNull() && v.Type() == cty.String {
-					texts = append(texts, v.AsString())
-				}
-				return true, nil
-			})
-		}
-	}
-	return textGate(append(texts, notes...))
+	return textGate(commandTexts(args))
 }
 
-// textGate is secretGate's check on text a step would write, each text
-// as written and as a shell reads its words, without backslashes or the
-// empty quotes that only join a word's parts, as --pass""word does.
-func textGate(texts []string) string {
+// literalIn reports whether n holds text outside Jinja: a literal however
+// short, or Jinja that renders as literal text, as {% raw %}, an !unsafe
+// value and a #jinja2: delimiter override do (#2220 rescan 45).
+func literalIn(n *yaml.Node) bool {
+	found := false
+	seen := map[*yaml.Node]bool{}
+	var walk func(n *yaml.Node, depth int)
+	walk = func(n *yaml.Node, depth int) {
+		if n = deref(n); n == nil || found || depth > 64 || seen[n] {
+			return
+		}
+		seen[n] = true
+		if n.Kind == yaml.ScalarNode {
+			s := n.Value
+			found = strings.Contains(n.Tag, "unsafe") || strings.Contains(s, "{% raw") || strings.Contains(s, "{%raw") || strings.Contains(s, "#jinja2:") ||
+				strings.TrimSpace(jinjaSpan.ReplaceAllString(s, "")) != ""
+			return
+		}
+		for _, c := range n.Content {
+			walk(c, depth+1)
+		}
+	}
+	walk(n, 0)
+	return found
+}
+
+// nodeTexts are every scalar under n, and each sequence of scalars in it
+// joined with spaces, as a command's words are (#2220 rescan 45).
+func nodeTexts(n *yaml.Node) []string {
+	var out []string
+	seen := map[*yaml.Node]bool{}
+	var walk func(n *yaml.Node, depth int)
+	walk = func(n *yaml.Node, depth int) {
+		if n = deref(n); n == nil || depth > 64 || seen[n] {
+			return
+		}
+		seen[n] = true
+		switch n.Kind {
+		case yaml.ScalarNode:
+			out = append(out, n.Value)
+		case yaml.SequenceNode:
+			var words []string
+			for _, c := range n.Content {
+				if c = deref(c); c != nil && c.Kind == yaml.ScalarNode {
+					words = append(words, c.Value)
+				}
+			}
+			if len(words) > 1 {
+				out = append(out, strings.Join(words, " "))
+			}
+		}
+		for _, c := range n.Content {
+			walk(c, depth+1)
+		}
+	}
+	walk(n, 0)
+	return out
+}
+
+// textGate is secretGate's check on text a step would write. Each text
+// is read as written, as a shell splits its words, quotes and
+// backslashes taken out, and with \n, \r and \t escapes decoded, as
+// printf reads them.
+func textGate(texts []string) string { return textCheck(texts, true) }
+
+// textCheck is textGate, with convert.LooksSecret or not.
+func textCheck(texts []string, looks bool) string {
 	var all []string
 	for _, t := range texts {
-		all = append(all, t)
-		if u := shellJoined.Replace(t); u != t {
-			all = append(all, u)
-		}
+		all = append(all, t, shellWords(t), escapes.Replace(t), strings.ReplaceAll(t, `\`, ""))
 	}
 	for _, text := range all {
 		if urlSecret(text) {
-			return "has a password in a URL, which " + looksSecret + "; a step would write it into the plan and state, so pass it from a sensitive variable where the module takes one"
+			return "has a password or a token in a URL, which " + looksSecret + "; a step would write it into the plan and state, so pass it from a sensitive variable where the module takes one"
 		}
-		if hideSecretArgs(text) != text || cmdSecret.MatchString(text) {
+		if hideSecretArgs(text) != text || cmdSecret.MatchString(text) || looks && convert.LooksSecret(text) {
 			return "has an argument that " + looksSecret + ", such as a password flag; a step would write it into the plan and state, so pass it to a write-only argument from a sensitive variable"
 		}
 	}
 	return ""
 }
 
-var shellJoined = strings.NewReplacer(`\`, "", `""`, "", `''`, "")
+var escapes = strings.NewReplacer(`\n`, "\n", `\r`, "\r", `\t`, "\t")
+
+// shellWords is line as a shell splits it into words, quotes and
+// backslashes taken out, each word's own spaces kept as no-break spaces,
+// so a regexp reads a quoted user name with a space as one word, and the
+// words joined with spaces (#2220 rescan 45).
+func shellWords(line string) string {
+	var b strings.Builder
+	var quote rune
+	for i := 0; i < len(line); {
+		r, n := utf8.DecodeRuneInString(line[i:])
+		i += n
+		switch {
+		case quote == '\'':
+			if r == '\'' {
+				quote = 0
+			} else {
+				b.WriteRune(inWord(r))
+			}
+		case quote == '"':
+			switch {
+			case r == '"':
+				quote = 0
+			case r == '\\' && i < len(line):
+				r2, n2 := utf8.DecodeRuneInString(line[i:])
+				i += n2
+				b.WriteRune(inWord(r2))
+			default:
+				b.WriteRune(inWord(r))
+			}
+		case r == '\'' || r == '"':
+			quote = r
+		case r == '\\' && i < len(line):
+			r2, n2 := utf8.DecodeRuneInString(line[i:])
+			i += n2
+			b.WriteRune(inWord(r2))
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// inWord is a rune inside a quoted word: a space is a no-break space.
+func inWord(r rune) rune {
+	if unicode.IsSpace(r) {
+		return '\u00a0'
+	}
+	return r
+}
 
 // commandTexts are a command's line as Ansible reads it, before the
 // converter quotes any word: its free form, cmd and argv joined with

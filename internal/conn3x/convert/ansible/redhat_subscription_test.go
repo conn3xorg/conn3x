@@ -38,14 +38,14 @@ func TestConvertRedhatSubscription(t *testing.T) {
 	}
 	for task, reason := range map[string]string{
 		"{state: absent}": `state "absent"`,
-		"{activationkey: hunter2, org_id: 1, password: hunter2, username: u}": "both activationkey and password",
-		"{activationkey: hunter2}":                               "without org_id",
-		"{activationkey: hunter2, org_id: 1, username: u}":       "username only with a password",
-		"{password: hunter2}":                                    "password without username",
-		"{org_id: 1}":                                            "neither activationkey nor password",
-		"{activationkey: hunter2, org_id: 1, pool_ids: [abc]}":   "pool_ids",
-		"{activationkey: hunter2, org_id: 1, release: '9.4'}":    "release",
-		"{activationkey: hunter2, org_id: 1, auto_attach: true}": "auto_attach",
+		"{activationkey: '{{ pw }}', org_id: 1, password: '{{ pw }}', username: u}": "both activationkey and password",
+		"{activationkey: '{{ pw }}'}":                               "without org_id",
+		"{activationkey: '{{ pw }}', org_id: 1, username: u}":       "username only with a password",
+		"{password: '{{ pw }}'}":                                    "password without username",
+		"{org_id: 1}":                                               "neither activationkey nor password",
+		"{activationkey: '{{ pw }}', org_id: 1, pool_ids: [abc]}":   "pool_ids",
+		"{activationkey: '{{ pw }}', org_id: 1, release: '9.4'}":    "release",
+		"{activationkey: '{{ pw }}', org_id: 1, auto_attach: true}": "auto_attach",
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - name: rhsm\n      redhat_subscription: "+task+"\n")
 		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, reason) {

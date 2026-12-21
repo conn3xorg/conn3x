@@ -82,7 +82,7 @@ func TestRefusesWhatItCantProve(t *testing.T) {
 	for reason, task := range map[string]string{
 		"runs on every play":      "command: /usr/local/bin/migrate",
 		"no sha256 checksum":      "get_url: {url: 'https://example.com/a', dest: /opt/a}",
-		"sets backup_dir":         "copy: {dest: /etc/a, content: x, backup_dir: /tmp}",
+		"sets backup_dir":         "copy: {dest: /etc/a, src: a, backup_dir: /tmp}",
 		`refers to "port"`:        "lineinfile: {path: /etc/a, line: 'listen {{ port }}'}",
 		"Jinja expression":        "lineinfile: {path: /etc/a, line: \"{{ name | upper }}\", create: true}",
 		"uses when":               "package: {name: vim}\n      when: ansible_os_family == 'Debian'",
@@ -96,7 +96,7 @@ func TestRefusesWhatItCantProve(t *testing.T) {
 		"uses timeout":            "package: {name: vim}\n      timeout: 30",
 		"uses become_flags":       "package: {name: vim}\n      become_flags: -H",
 		"which is the module":     "package: {name: vim}\n      pip: {name: requests}",
-		"force: no":               "copy: {dest: /etc/a, content: x, force: no}",
+		"force: no":               "copy: {dest: /etc/a, src: a, force: no}",
 		"holds a secret":          "lineinfile: {path: /etc/a, line: \"user = app\\npassword = hunter2\", create: true}",
 		"creates is a glob":       "command: {cmd: make, creates: /opt/*.done}",
 		"removes is a glob":       "command: {cmd: make clean, removes: '/opt/build[0-9]'}",
@@ -110,7 +110,12 @@ func TestRefusesWhatItCantProve(t *testing.T) {
 		"data: crash, which":      "win_ping: {data: crash}",
 		"from a template, which":  "win_ping: {data: '{{ ping_data }}'}",
 	} {
-		res := convertString(t, "- hosts: all\n  vars: {name: x}\n  tasks:\n    - "+task+"\n")
+		// copy's content is left out however it's given (#2220 rescans 43
+		// to 45), so its options are tried with a file.
+		res, err := Convert(filepath.Join(writeRole(t, map[string]string{"files/a": "x\n", "play.yml": "- hosts: all\n  vars: {name: x}\n  tasks:\n    - " + task + "\n"}), "play.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, reason) {
 			t.Errorf("%q: converted %d, review %+v", task, res.Converted, res.Review)
 		}

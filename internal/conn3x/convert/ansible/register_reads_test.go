@@ -122,9 +122,10 @@ func TestRegisterReads(t *testing.T) {
 			files: map[string]string{
 				"tasks/main.yml": `
 - name: Write.
-  copy:
-    content: "x\n"
-    dest: /etc/example.conf
+  lineinfile:
+    line: "x"
+    path: /etc/example.conf
+    create: true
   register: written
   notify: configure
 - name: Restart.
@@ -133,15 +134,16 @@ func TestRegisterReads(t *testing.T) {
 `,
 				"handlers/main.yml": `
 - name: configure
-  copy:
-    content: "y\n"
-    dest: /etc/example.d/y.conf
+  lineinfile:
+    line: "y"
+    path: /etc/example.d/y.conf
+    create: true
   register: configured
 `,
 			},
 			review: map[string]string{
-				"Write.":    "registers written, which tasks/main.yml line 10 reads as written is defined and written.changed in a when; the converter follows a register in a when only as written is changed or written.changed, unless its task is a probe",
-				"configure": "is a handler that registers configured, which tasks/main.yml line 10 reads as configured is defined and configured.changed in a when",
+				"Write.":    "registers written, which tasks/main.yml line 11 reads as written is defined and written.changed in a when; the converter follows a register in a when only as written is changed or written.changed, unless its task is a probe",
+				"configure": "is a handler that registers configured, which tasks/main.yml line 11 reads as configured is defined and configured.changed in a when",
 			},
 		},
 		{

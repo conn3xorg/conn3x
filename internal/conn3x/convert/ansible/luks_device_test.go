@@ -37,14 +37,14 @@ func TestConvertLUKSDevice(t *testing.T) {
 		}
 	}
 	for task, reason := range map[string]string{
-		"{device: /dev/sdb, name: data, state: absent, passphrase: hunter2}":                    `state "absent"`,
-		"{device: /dev/sdb, name: data, keyfile: /root/k, passphrase: hunter2}":                 "both keyfile and passphrase",
-		"{device: /dev/sdb, name: data}":                                                        "neither keyfile nor passphrase",
-		"{device: /dev/sdb, passphrase: hunter2}":                                               "has no name",
-		"{device: /dev/sdb, name: data, passphrase: hunter2, new_passphrase: hunter3}":          "new_passphrase",
-		"{device: /dev/sdb, name: 'da ta', passphrase: hunter2}":                                "/dev/mapper name",
-		"{device: /dev/sdb, name: data, keyfile: '/root/k:/dev/x'}":                             "key_file",
-		"{device: /dev/sdb, name: data, passphrase: hunter2, remove_passphrase: hunter2, x: 1}": "remove_passphrase",
+		"{device: /dev/sdb, name: data, state: absent, passphrase: '{{ pw }}'}":                       `state "absent"`,
+		"{device: /dev/sdb, name: data, keyfile: /root/k, passphrase: '{{ pw }}'}":                    "both keyfile and passphrase",
+		"{device: /dev/sdb, name: data}":                                                              "neither keyfile nor passphrase",
+		"{device: /dev/sdb, passphrase: '{{ pw }}'}":                                                  "has no name",
+		"{device: /dev/sdb, name: data, passphrase: '{{ pw }}', new_passphrase: '{{ pw }}'}":          "new_passphrase",
+		"{device: /dev/sdb, name: 'da ta', passphrase: '{{ pw }}'}":                                   "/dev/mapper name",
+		"{device: /dev/sdb, name: data, keyfile: '/root/k:/dev/x'}":                                   "key_file",
+		"{device: /dev/sdb, name: data, passphrase: '{{ pw }}', remove_passphrase: '{{ pw }}', x: 1}": "remove_passphrase",
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - name: luks\n      luks_device: "+task+"\n")
 		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, reason) {

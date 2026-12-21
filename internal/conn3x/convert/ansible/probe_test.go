@@ -179,7 +179,7 @@ func TestRoleProbeStays(t *testing.T) {
 		got = append(got, r.Task+": "+r.Reason)
 	}
 	for i, want := range []string{
-		"Piped: has a $ in an argument, $PHPRC",
+		"Piped: has a $ in an argument",
 		"Fails on text: uses a failed_when other than false",
 		"Errors not ignored: sets ignore_errors to something other than true",
 		"Becomes: sets become on a probe, which the converter can't carry to a data source yet",

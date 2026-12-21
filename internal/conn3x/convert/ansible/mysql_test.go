@@ -39,13 +39,13 @@ func TestMySQLLeftForAPerson(t *testing.T) {
 		"sets login_host":             `mysql_db: {name: shop, login_host: db.example.com}`,
 		"not a single value":          `mysql_db: {name: [a, b]}`,
 		"append_privs":                `mysql_user: {name: a, priv: 'shop.*:SELECT', append_privs: true}`,
-		"already hashed":              `mysql_user: {name: a, password: '*ABC', encrypted: true}`,
-		`update_password "on_create"`: `mysql_user: {name: a, password: x, update_password: on_create}`,
+		"already hashed":              `mysql_user: {name: a, password: '{{ pw }}', encrypted: true}`,
+		`update_password "on_create"`: `mysql_user: {name: a, password: '{{ pw }}', update_password: on_create}`,
 		"grants on shop.orders":       `mysql_user: {name: a, priv: 'shop.orders:SELECT'}`,
 		"grants on *.*":               `mysql_user: {name: a, priv: '*.*:RELOAD'}`,
 		"grants GRANT on":             `mysql_user: {name: a, priv: 'shop.*:ALL,GRANT'}`,
 		"ALL with others":             `mysql_user: {name: a, priv: 'shop.*:ALL,SELECT'}`,
-		"the server itself needs":     `mysql_user: {name: root, password: x}`,
+		"the server itself needs":     `mysql_user: {name: root, password: '{{ pw }}'}`,
 		"sets tls_requires":           `mysql_user: {name: a, tls_requires: {SSL: null}}`,
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
