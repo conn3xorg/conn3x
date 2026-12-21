@@ -30,7 +30,7 @@ import (
 // withheld (#2220 rescan 15). So is a library/, plugins/ or other
 // directory of code or a collection, or a .py or .ps1 file (rescan 17).
 func noLogAnywhere(root *os.Root, dir string) bool {
-	if os.Getenv("ANSIBLE_NO_LOG") != "" || os.Getenv("ANSIBLE_CONFIG") != "" || cfgNoLog(dir) {
+	if os.Getenv("ANSIBLE_NO_LOG") != "" || os.Getenv("ANSIBLE_CONFIG") != "" || os.Getenv("ANSIBLE_FACTS_MODULES") != "" || cfgNoLog(dir) {
 		return true
 	}
 	found := false
@@ -75,10 +75,13 @@ var (
 	codeExts = map[string]bool{".py": true, ".ps1": true}
 )
 
-// gateWords trip the gate however they're spelt: no_log, and
-// module_defaults, which can give a task an argument its module hides
-// without the task naming it (#2220 rescan 19).
-var gateWords = []string{"no_log", "module_defaults"}
+// gateWords trip the gate however they're spelt: no_log; module_defaults,
+// which can give a task an argument its module hides without the task
+// naming it (#2220 rescan 19); and facts_modules, as ansible_facts_modules
+// or ansible.cfg's facts_modules, which runs fact modules the converter
+// can't see when a play gathers facts (#2220 rescan 30), as
+// ANSIBLE_FACTS_MODULES in the environment does.
+var gateWords = []string{"no_log", "module_defaults", "facts_modules"}
 
 // escapedNoLog is a gate word with any letter written as a YAML or JSON escape,
 // \x, \u or \U, or broken by a \ line continuation at any line break

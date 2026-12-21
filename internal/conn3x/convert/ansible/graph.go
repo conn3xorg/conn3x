@@ -86,8 +86,16 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		}
 		reads := append(readsOf(t, func(k string) bool { return taskLists[k] }), ctx...)
 		mod, args := taskModule(t)
-		if k := moduleKey(t); k != "" && factModule(k) {
-			w.g.factMods = true
+		if k := moduleKey(t); k != "" {
+			short := k[strings.LastIndex(k, ".")+1:]
+			if out, ok := factOutputs[short]; ok && (!strings.Contains(k, ".") || strings.HasPrefix(k, "ansible.builtin.") || strings.HasPrefix(k, "ansible.legacy.")) {
+				// A builtin fact module's names, which beat any file's.
+				for _, n := range out {
+					w.g.edges[n] = append(w.g.edges[n], "*")
+				}
+			} else if factModule(k) {
+				w.g.factMods = true
+			}
 		}
 		keywordTies(t, w.g)
 		// What it can set.

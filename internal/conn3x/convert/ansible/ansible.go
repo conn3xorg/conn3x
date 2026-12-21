@@ -79,8 +79,9 @@ type secretGraph struct {
 	seeds map[string]bool
 	dirs  map[string]bool // whose group_vars/ and host_vars/ it read
 	// factMods is whether the tree runs a module that can set facts
-	// without the ansible_ prefix, as package_facts sets packages: then a
-	// name no file defines could be one (#2220 rescan 29).
+	// without the ansible_ prefix whose names the converter doesn't know:
+	// any name a secret reaches could be one, which beats any file's value
+	// (#2220 rescan 30). A builtin fact module's names tie to "*".
 	factMods bool
 }
 
@@ -94,9 +95,15 @@ func (g *secretGraph) add(ties map[string][]string) {
 // closure is every name a seed marks, to a fixed point, or only "*" when
 // that's among them.
 func (g *secretGraph) closure() map[string]bool {
-	defined := map[string]bool{}
-	for k := range g.edges {
-		defined[k] = true
+	// The names each MAGIC_VARIABLE_MAPPING group gives one value by.
+	for _, group := range magicAliases {
+		for _, a := range group {
+			for _, b := range group {
+				if a != b {
+					g.edges[a] = append(g.edges[a], b)
+				}
+			}
+		}
 	}
 	g.edges["*"] = nil
 	for k := range g.edges {
@@ -116,7 +123,7 @@ func (g *secretGraph) closure() map[string]bool {
 	// magic variable or a registered result, could hold any (#2220
 	// rescan 28).
 	for k := range marked {
-		if runTimeName(k) || g.factMods && !defined[k] {
+		if runTimeName(k) || g.factMods {
 			return map[string]bool{"*": true}
 		}
 	}
@@ -151,6 +158,16 @@ var (
 	// builtinModules are ansible-core 2.21.3's ansible.builtin modules.
 	builtinModules = map[string]bool{}
 	factBuiltins   = map[string]bool{"package_facts": true, "service_facts": true, "mount_facts": true, "getent": true, "setup": true, "gather_facts": true}
+	// factOutputs are the names a builtin fact module sets without the
+	// ansible_ prefix: getent's getent_<db> and setup's are run-time names
+	// already.
+	factOutputs = map[string][]string{"package_facts": {"packages"}, "service_facts": {"services"}, "mount_facts": {"mount_points", "aggregate_mounts"},
+		"getent": nil, "setup": nil, "gather_facts": nil}
+	// magicAliases are ansible-core 2.21.3's MAGIC_VARIABLE_MAPPING groups
+	// of more than one name, any of which sets the same setting.
+	magicAliases = [][]string{{"ansible_ssh_host", "ansible_host"}, {"ansible_ssh_user", "ansible_user"}, {"ansible_ssh_pass", "ansible_password"},
+		{"ansible_ssh_port", "ansible_port"}, {"ansible_ssh_pipelining", "ansible_pipelining"}, {"ansible_ssh_timeout", "ansible_timeout"},
+		{"ansible_ssh_private_key_file", "ansible_private_key_file"}, {"ansible_become_password", "ansible_become_pass"}}
 )
 
 func init() {
@@ -190,7 +207,7 @@ var (
 	runMagicVars = map[string]bool{"group_names": true, "groups": true, "hostvars": true, "inventory_hostname": true, "inventory_hostname_short": true,
 		"inventory_dir": true, "inventory_file": true, "play_hosts": true, "role_names": true, "environment": true,
 		// Facts any module run can set, without the prefix.
-		"discovered_interpreter_python": true, "module_setup": true}
+		"discovered_interpreter_python": true, "module_setup": true, "gather_subset": true}
 )
 
 // playTaskFiles resolves an include in the playbook itself, beside it.
