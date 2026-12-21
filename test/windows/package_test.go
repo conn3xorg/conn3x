@@ -499,12 +499,18 @@ func TestPackageEXEFlow(t *testing.T) {
 		// 7-Zip's uninstaller runs from a copy in %TEMP%\7z<hex> and has
 		// Windows delete it at the next boot. That pending rename made a
 		// later windows_reboot step restart the runner (#2274), so drop
-		// those entries, pairs of source and target, and the copies.
+		// those entries, pairs of source and target, and the copies. Only
+		// deletes (an empty target) under this user's own %TEMP% go; the
+		// source is stored as \??\C:\..., and the key is only written back
+		// when something was dropped.
 		_, _ = ps.User(context.Background(), c, `$k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
-$v = @((Get-ItemProperty -LiteralPath $k).PendingFileRenameOperations)
+$v = (Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).PendingFileRenameOperations
+if ($null -eq $v) { return }
+$v = @($v)
+$re = '^(\\\?\?\\)?' + [regex]::Escape($env:TEMP.TrimEnd('\')) + '\\7z[0-9A-F]+(\\Uninst\.exe)?$'
 $keep = @(for ($i = 0; $i -lt $v.Count; $i += 2) {
-  if ($v[$i] -match '\\Temp\\7z[0-9A-F]+(\\Uninst\.exe)?$') { Remove-Item -LiteralPath ($v[$i] -replace '^.*?\\\?\?\\', '') -Recurse -Force -ErrorAction SilentlyContinue }
-  else { $v[$i]; $v[$i + 1] }
+  if ($v[$i] -match $re -and -not $v[$i + 1]) { Remove-Item -LiteralPath ($v[$i] -replace '^\\\?\?\\', '') -Recurse -Force -ErrorAction SilentlyContinue }
+  else { [string]$v[$i]; [string]$v[$i + 1] }
 })
 if ($keep.Count -eq $v.Count) { return }
 if ($keep.Count) { Set-ItemProperty -LiteralPath $k -Name PendingFileRenameOperations -Value ([string[]]$keep) -Type MultiString }

@@ -152,11 +152,14 @@ jobs:
           if (-not $done) { taskkill.exe /T /F /PID $p.Id }
           Get-Content -LiteralPath $log, $errlog
           if (-not $done) { exit 1 }
-          if ($p.ExitCode) { exit $p.ExitCode }
-          # A missing variable would only skip it, and a skip looks like a pass.
-          if ($mine -contains 'TestPlanAndApply' -and -not (Select-String -LiteralPath $log -SimpleMatch -Quiet -- '--- PASS: TestPlanAndApply')) {
-            Write-Error 'TestPlanAndApply did not run'
-            exit 1
+          if ($null -eq $p.ExitCode -or $p.ExitCode) { Write-Error "go test exit code: $($p.ExitCode)"; exit 1 }
+          # A missing variable, or for TestRebootLockPerHost a pending reboot
+          # (#2279), would only skip these, and a skip looks like a pass.
+          foreach ($t in 'TestPlanAndApply', 'TestRebootLockPerHost') {
+            if ($mine -contains $t -and -not (Select-String -LiteralPath $log -SimpleMatch -Quiet -- "--- PASS: $t ")) {
+              Write-Error "$t did not run"
+              exit 1
+            }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
