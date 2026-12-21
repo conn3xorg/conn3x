@@ -107,11 +107,13 @@ public static class Conn3xFs {
         for (int at = 0; ; ) {
           if (names.Count > 100000) throw new InvalidOperationException("listing a folder didn't end after 100,000 entries");
           // FILE_FULL_DIR_INFO: the name's length in bytes at 60, the name at 68.
-          string n = Marshal.PtrToStringUni(IntPtr.Add(buf, at + 68), Marshal.ReadInt32(buf, at + 60) / 2);
+          int len = Marshal.ReadInt32(buf, at + 60);
+          if (len < 0 || len > 65536 - 68 - at) throw new InvalidOperationException("a folder listing ran past its buffer");
+          string n = Marshal.PtrToStringUni(IntPtr.Add(buf, at + 68), len / 2);
           if (n != "." && n != "..") names.Add(n);
           int next = Marshal.ReadInt32(buf, at);
           if (next == 0) break;
-          if (next < 0 || at + next > 65536 - 68) throw new InvalidOperationException("a folder listing ran past its buffer");
+          if (next < 0 || next > 65536 - 68 - at) throw new InvalidOperationException("a folder listing ran past its buffer");
           at += next;
         }
       }
