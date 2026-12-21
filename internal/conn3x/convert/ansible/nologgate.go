@@ -131,10 +131,24 @@ func nodeNoLog(n *yaml.Node) bool {
 	return false
 }
 
+// cfgCode and envCode set where Ansible loads modules, plugins or
+// collections from, outside the tree the gate reads, in an ansible.cfg
+// or the environment.
+var (
+	cfgCode = regexp.MustCompile(`(?im)^[ \t]*(?:library|module_utils|[a-z_]*_plugins|collections_paths?)[ \t]*[=:]`)
+	envCode = regexp.MustCompile(`^ANSIBLE_(?:LIBRARY|MODULE_UTILS|[A-Z_]*_PLUGINS|COLLECTIONS_PATHS?)$`)
+)
+
 // cfgNoLog reports whether an ansible.cfg Ansible could read, run from
-// dir, any directory above it or the converter's own, holds no_log or
-// can't be read.
+// dir, any directory above it or the converter's own, holds no_log, sets
+// a path to modules, plugins or collections, or can't be read, or whether
+// the environment sets such a path.
 func cfgNoLog(dir string) bool {
+	for _, e := range os.Environ() {
+		if k, v, _ := strings.Cut(e, "="); envCode.MatchString(k) && v != "" {
+			return true
+		}
+	}
 	var files []string
 	if d, err := filepath.Abs(dir); err == nil {
 		for ; ; d = filepath.Dir(d) {
@@ -157,9 +171,9 @@ func cfgNoLog(dir string) bool {
 		} else if err != nil {
 			return true
 		}
-		found := fileNoLog(r, "ansible.cfg")
+		b, err := io.ReadAll(io.LimitReader(r, maxGateFile+1))
 		r.Close()
-		if found {
+		if err != nil || fileNoLog(bytes.NewReader(b), "ansible.cfg") || cfgCode.Match(b) {
 			return true
 		}
 	}

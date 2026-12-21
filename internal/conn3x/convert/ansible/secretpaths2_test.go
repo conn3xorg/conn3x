@@ -1408,3 +1408,18 @@ func TestSecretPathsGitAndArgs(t *testing.T) {
 		play(t, map[string]string{"site.yml": "- hosts: all\n  vars: {pv: ZZS1}\n  roles: [.git]\n  tasks:\n" + sink, ".git/tasks/main.yml": "- kubernetes.core.k8s: {template: t.j2}\n  no_log: true\n", ".git/templates/t.j2": "{{ pv }}\n"})
 	})
 }
+
+// Code Ansible loads from outside the tree, by an ansible.cfg's library
+// or the environment, trips the no_log gate (#2220 rescan 18).
+func TestSecretPathsGateLibrary(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	plain := rescan13("role/tasks/main.yml", secretLine("seed"))
+	t.Run("ansible.cfg library", func(t *testing.T) {
+		treeLeaks(t, rescan13("role/tasks/main.yml", secretLine("seed"), "ansible.cfg", "[defaults]\nlibrary = ./mods\n"), nil)
+	})
+	t.Run("ANSIBLE_LIBRARY", func(t *testing.T) {
+		t.Setenv("ANSIBLE_LIBRARY", "/opt/mods")
+		treeLeaks(t, plain, nil)
+	})
+}
