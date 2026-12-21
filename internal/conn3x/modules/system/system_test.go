@@ -178,6 +178,9 @@ func TestApplyLocaleBuildsOnlyThatLocale(t *testing.T) {
 	if !strings.Contains(script, `localedef -i "$input" -c -f "$charset" ${alias:+-A "$alias"} "$want"`) {
 		t.Fatalf("no localedef for just the one locale:\n%s", script)
 	}
+	if !strings.Contains(script, `if [ -z "$charset" ]; then`) {
+		t.Fatalf("a locale.gen line with no charset must fail, not build as ASCII:\n%s", script)
+	}
 	if regexp.MustCompile(`(?m)^\s*locale-gen\s*(>|$)`).MatchString(script) {
 		t.Fatalf("script still runs a bare locale-gen:\n%s", script)
 	}

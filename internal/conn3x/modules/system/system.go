@@ -229,6 +229,8 @@ if ! have; then
       # locale-gen deletes every compiled locale locale.gen doesn't list,
       # such as ones made with localedef or from locales-all (#2272).
       charset=$(sed -n "s/^$want[[:space:]][[:space:]]*\([^[:space:]]*\).*/\1/p" /etc/locale.gen | head -n 1)
+      # locale-gen skips a line with no charset; building one would silently give ASCII.
+      if [ -z "$charset" ]; then echo "/etc/locale.gen names $want with no charset; add one, such as UTF-8" >&2; exit 1; fi
       base=${want%%%%.*}; base=${base%%%%@*}
       at=${want#*@}; if [ "$at" = "$want" ]; then at=; else at="@$at"; fi
       if [ -e "/usr/local/share/i18n/locales/$want" ]; then input="/usr/local/share/i18n/locales/$want"
@@ -237,7 +239,9 @@ if ! have; then
       else input=$base$at; fi
       alias=; if [ -r /usr/share/locale/locale.alias ]; then alias=/usr/share/locale/locale.alias; fi
       # -c and || : as locale-gen does: localedef exits non-zero on warnings; have() below decides.
-      localedef -i "$input" -c -f "$charset" ${alias:+-A "$alias"} "$want" >/dev/null || :
+      # Newer locale-gen sets I18NPATH so a custom locale can copy another from /usr/local.
+      i18n=; if [ -d /usr/local/share/i18n/locales ]; then i18n=/usr/local/share/i18n/; fi
+      ${i18n:+env I18NPATH="$i18n"} localedef -i "$input" -c -f "$charset" ${alias:+-A "$alias"} "$want" >/dev/null || :
     else
       locale-gen "$want" >/dev/null
     fi
