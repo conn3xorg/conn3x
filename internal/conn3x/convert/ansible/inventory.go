@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode"
 
 	shellwords "github.com/mattn/go-shellwords"
 	"golang.org/x/text/unicode/norm"
@@ -347,7 +348,8 @@ func (inv *Inventory) readVarsDir(root *os.Root, top, name string) (map[string]m
 	}
 	out := map[string]map[string]string{}
 	add := func(name, rel string) error {
-		ext := path.Ext(rel)
+		// By any case, as a case-insensitive file system finds web.YML.
+		ext := strings.ToLower(path.Ext(rel))
 		if ext != "" && ext != ".yml" && ext != ".yaml" && ext != ".json" {
 			return nil
 		}
@@ -651,6 +653,17 @@ var iniSectionHeader = regexp.MustCompile(`^\[([^:\]\s]+)(?::(\w+))?\]\s*(?:#.*)
 var iniChildName = regexp.MustCompile(`^([^:\]\s]+)\s*(?:#.*)?$`)
 
 func (inv *Inventory) readINI(src string) error {
+	// Ansible's ini plugin splits lines and strips them as Python does, at
+	// and of more characters than a line feed and a space: a file with
+	// any of them is refused (#2220 rescan 35).
+	for i, r := range src {
+		if r == '\r' && strings.HasPrefix(src[i:], "\r\n") || r == ' ' || r == '\t' || r == '\n' {
+			continue
+		}
+		if r == '\r' || unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f {
+			return fmt.Errorf("line %d has %U, which Ansible reads as a line break or a space where the converter doesn't; use only spaces, tabs and line feeds", strings.Count(src[:i], "\n")+1, r)
+		}
+	}
 	section, kind := "ungrouped", ""
 	// As Ansible's ini plugin does, a group is defined by a [name] or
 	// [name:children] section anywhere in the file, and a [name:vars]

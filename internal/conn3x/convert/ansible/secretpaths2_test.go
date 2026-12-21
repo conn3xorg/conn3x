@@ -3220,3 +3220,114 @@ func TestSecretPathsRescan34(t *testing.T) {
 		})
 	}
 }
+
+// An INI inventory with a line break or a space Ansible's ini plugin
+// reads and the converter doesn't is refused; a group_vars or host_vars
+// file is read by its extension in any case; and the yaml plugin's
+// ANSIBLE_INVENTORY_PLUGIN_EXTS and vars plugins trip the no_log gate
+// (#2220 rescan 35).
+func TestSecretPathsRescan35(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	t.Setenv("ANSIBLE_FACTS_MODULES", "")
+	t.Setenv("ANSIBLE_INVENTORY", "")
+	refused := map[string]bool{"L12_ini_comment_ff": true, "L13_ini_us_key": true, "L14_ini_us_key2": true, "L1_ini_linebreak": true, "L2_ini_linebreak": true, "L3_ini_linebreak": true, "L4_ini_linebreak": true, "L5_ini_linebreak": true, "L6_ini_linebreak": true, "L7_ini_linebreak": true, "L8_ini_linebreak": true, "L9_ini_linebreak": true}
+	for name, files := range map[string]map[string]string{
+		"L12_ini_comment_ff": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\n# note\x0cx={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"L13_ini_us_key": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\n\x1fx={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"L14_ini_us_key2": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\nx\x1f={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"L1_ini_linebreak": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\ny=1\x0dx={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"L2_ini_linebreak": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\ny=1\x0cx={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"L3_ini_linebreak": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\ny=1\x0bx={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"L4_ini_linebreak": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\ny=1\x1cx={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"L5_ini_linebreak": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\ny=1\x1dx={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"L6_ini_linebreak": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\ny=1\x1ex={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"L7_ini_linebreak": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\ny=1\u0085x={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"L8_ini_linebreak": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\ny=1\u2028x={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"L9_ini_linebreak": {
+			"inv/hosts.ini": "[web]\nh1\n[web:vars]\ny=1\u2029x={{ p_sec }}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"e1_pluginexts_ini": {
+			"inv/hosts.ini": ";g: {hosts: {h1: {x: \"{{ p_sec }}\"}}}\nh1 y=a: b=c\n",
+			"play/site.yml": "- hosts: all\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"e2_pluginexts_yml": {
+			"inv/hosts.yml": "h1 x=\"{{ p_sec }}\" y=a: b=c\n",
+			"play/site.yml": "- hosts: all\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"k1_gv_upper_ext": {
+			"inv/group_vars/web.YML": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":          "[web]\nh1\n",
+			"play/site.yml":          "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+		"k2_hv_upper_ext": {
+			"inv/host_vars/h1.Yaml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":         "[web]\nh1\n",
+			"play/site.yml":         "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZS_pv\n  tasks:\n    - name: hid\n      user: {name: deploy, password: \"{{ x }}\"}\n    - name: ctl2\n      file: {path: \"/opt/{{ p_sec }}\", state: directory}\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if strings.HasPrefix(name, "e") {
+				t.Setenv("ANSIBLE_INVENTORY_PLUGIN_EXTS", ".ini")
+			}
+			dir := writeRole(t, files)
+			m, _ := filepath.Glob(filepath.Join(dir, "inv", "hosts*"))
+			i, err := ReadInventory(m[0])
+			if refused[name] {
+				if err == nil {
+					t.Fatal("read the inventory")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := ConvertWith(filepath.Join(dir, "play", "site.yml"), Options{Roles: true, Inventory: i})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+	t.Run("vars_plugins_enabled", func(t *testing.T) {
+		treeLeaks(t, rescan13("role/tasks/main.yml", secretLine("seed"), "ansible.cfg", "[defaults]\nvars_plugins_enabled = host_group_vars,community.sops.sops\n"), nil)
+	})
+	t.Run("ANSIBLE_VARS_ENABLED", func(t *testing.T) {
+		t.Setenv("ANSIBLE_VARS_ENABLED", "community.sops.sops")
+		treeLeaks(t, rescan13("role/tasks/main.yml", secretLine("seed")), nil)
+	})
+}
