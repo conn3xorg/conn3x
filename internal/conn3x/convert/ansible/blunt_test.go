@@ -1492,3 +1492,10 @@ func TestSecretPathsRescan43(t *testing.T) {
 		})
 	}
 }
+
+// A script or src named like key=value, which could be a value, isn't
+// quoted in the reason that it wasn't found (#2220 rescan 43, litsweep).
+func TestMissingFileNameNotQuoted(t *testing.T) {
+	res := convertString(t, "- hosts: all\n  tasks:\n    - script: content=ZZS_lit name=x\n")
+	leaks(t, res, "ZZS")
+}

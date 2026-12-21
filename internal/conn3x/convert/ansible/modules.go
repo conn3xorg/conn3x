@@ -873,6 +873,11 @@ func (in *input) local(sub, name string) string {
 			return filepath.ToSlash(p)
 		}
 	}
+	// A name like key=value could be a value, as script: password=x is
+	// a file's name only to Ansible: it isn't quoted (#2220 rescan 43).
+	if strings.Contains(name, "=") {
+		name = "the file it names"
+	}
 	if in.role != nil {
 		in.fail(fmt.Sprintf("%s was not found in the role's %s/", name, sub))
 	} else {
