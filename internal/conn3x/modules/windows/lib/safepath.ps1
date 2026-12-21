@@ -154,8 +154,11 @@ public static class Conn3xFs {
 $script:held = New-Object Collections.ArrayList
 $script:folder = $null # the folder Lock-Folders last went down to
 # Who may swap things under a path we write: the machine's own admins and this login.
-$script:trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',
-  [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+# Method calls, and no empty SID: PowerShell reads a property whose getter
+# throws as $null, and a $null here would match a path with no owner.
+$script:me = [Security.Principal.WindowsIdentity]::GetCurrent().get_User().get_Value()
+if (-not $script:me) { throw "the SID of the login Conn3x uses can't be read" }
+$script:trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', $script:me)
 # DELETE, WRITE_DAC, WRITE_OWNER, FILE_DELETE_CHILD and GENERIC_ALL each let an
 # account rename or replace what lies below. Adding a new entry doesn't, and what
 # a user adds that way is refused below or replaced by our own file.

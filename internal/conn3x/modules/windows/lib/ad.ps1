@@ -64,8 +64,12 @@ function Set-ADText($dn, $attr, $value) {
   if ([string]$value -eq '') { Set-ADObject -Identity $dn -Clear $attr } else { Set-ADObject -Identity $dn -Replace @{ $attr = [string]$value } }
 }
 
-# The SIDs the login has, itself and through its groups.
+# The SIDs the login has, itself and through its groups. PowerShell reads a
+# property whose getter throws as $null, so these are method calls, and an
+# empty answer stops here: the lock-out guards would pass on one.
 function Get-LoginSIDs {
   $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-  @($id.User.Value) + @($id.Groups | ForEach-Object { $_.Value })
+  $sids = @($id.get_User().get_Value()) + @($id.get_Groups() | ForEach-Object { $_.get_Value() })
+  if ($sids.Count -lt 2 -or @($sids | Where-Object { -not $_ }).Count) { throw "the SIDs of the login Conn3x uses can't be read, so Conn3x can't tell whether this would lock it out" }
+  $sids
 }

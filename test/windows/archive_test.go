@@ -134,6 +134,11 @@ func TestArchiveRefusesEscapes(t *testing.T) {
 		trail   = "ending in a dot or a space"
 		control = "has a control character"
 		illegal = "has a character Windows does not allow in a name"
+		// .NET Framework refuses a name with one of these 7 characters, all
+		// in Path.GetInvalidPathChars, as it reads the zip's entries, before
+		// the step's own check sees it. That fails closed too, and the
+		// step's checks for them are still seen on \x7f, U+0085, * and ?.
+		reader = "the zip can't be read, so nothing was unpacked"
 	)
 	// Each name with the check that must refuse it, so every check is seen
 	// to work on its own, not only behind another.
@@ -143,20 +148,14 @@ func TestArchiveRefusesEscapes(t *testing.T) {
 		{`\evil.txt`, rooted}, {`/evil.txt`, rooted}, {`\\server\share\evil.txt`, rooted},
 		{`CON.txt`, device}, {`nul`, device}, {`a/com1.log`, device}, {`LPT9`, device},
 		{`a.`, trail}, {`a /b.txt`, trail}, {`a//b.txt`, dots}, {`./a.txt`, dots},
-		{"a\x01.txt", control}, {"a\x1f.txt", control}, {"a\t.txt", control}, {"a\x7f.txt", control}, {"a\u0085.txt", control},
-		{`a*.txt`, illegal}, {`a?.txt`, illegal}, {`a<b`, illegal}, {`a>b`, illegal}, {`a|b`, illegal}, {`a"b`, illegal},
+		{"a\x01.txt", reader}, {"a\x1f.txt", reader}, {"a\t.txt", reader}, {"a\x7f.txt", control}, {"a\u0085.txt", control},
+		{`a*.txt`, illegal}, {`a?.txt`, illegal}, {`a<b`, reader}, {`a>b`, reader}, {`a|b`, reader}, {`a"b`, reader},
 	} {
 		zip := fmt.Sprintf(`%s\bad%d.zip`, dir, i)
 		dest := fmt.Sprintf(`%s\out%d\dest`, dir, i)
 		makeZip(t, c, zip, "good.txt", "sub/good.txt", tc.name)
 		err := windows.ApplyArchive(context.Background(), c, windows.Archive{Src: zip, Dest: dest, Creates: dest + `\good.txt`}, 2*time.Minute)
-		// .NET Framework refuses a name with a control character, or one of
-		// < > | ", as it reads the zip's entries, before the step's own check
-		// sees it; the step fails with "the zip can't be read, so nothing was
-		// unpacked". That fails closed too. Every other check must be the one
-		// to refuse.
-		readerRefused := (tc.why == illegal || tc.why == control) && err != nil && strings.Contains(err.Error(), "the zip can't be read, so nothing was unpacked")
-		if err == nil || !strings.Contains(err.Error(), "nothing was unpacked") || !strings.Contains(err.Error(), tc.why) && !readerRefused {
+		if err == nil || !strings.Contains(err.Error(), "nothing was unpacked") || !strings.Contains(err.Error(), tc.why) {
 			t.Errorf("%q: %v, want %q", tc.name, err, tc.why)
 		}
 		if got := entries(t, c, fmt.Sprintf(`%s\out%d`, dir, i)); got != "" {

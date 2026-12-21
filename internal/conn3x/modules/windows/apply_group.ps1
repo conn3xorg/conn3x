@@ -6,7 +6,9 @@ param($A)
 # Domain Admins. So in a group the login belongs to, none of the login's own
 # SIDs is removed.
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-$mine = @($id.User.Value) + @($id.Groups | ForEach-Object { $_.Value })
+# Method calls: PowerShell reads a property whose getter throws as $null.
+$mine = @($id.get_User().get_Value()) + @($id.get_Groups() | ForEach-Object { $_.get_Value() })
+if ($mine.Count -lt 2 -or @($mine | Where-Object { -not $_ }).Count) { throw "the SIDs of the login Conn3x uses can't be read, so Conn3x can't tell whether this would lock it out" }
 $g = Get-LocalGroup -Name $A.name -ErrorAction SilentlyContinue
 if ($g -and $mine -contains $g.SID.Value) {
   foreach ($s in @($A.remove)) {

@@ -7,7 +7,9 @@ param($A)
 # group's, such as Administrators. Narrowing a right is fine while the login
 # keeps it through a SID that stays.
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-$mine = @($id.User.Value) + @($id.Groups | ForEach-Object { $_.Value })
+# Method calls: PowerShell reads a property whose getter throws as $null.
+$mine = @($id.get_User().get_Value()) + @($id.get_Groups() | ForEach-Object { $_.get_Value() })
+if ($mine.Count -lt 2 -or @($mine | Where-Object { -not $_ }).Count) { throw "the SIDs of the login Conn3x uses can't be read, so Conn3x can't tell whether this would lock it out" }
 $logon = 'SeNetworkLogonRight', 'SeInteractiveLogonRight', 'SeRemoteInteractiveLogonRight', 'SeBatchLogonRight', 'SeServiceLogonRight'
 $had = @(@($A.holders) | Where-Object { $mine -contains $_ })
 $left = @(@($A.holders) + @($A.add) | Where-Object { $mine -contains $_ -and @($A.remove) -notcontains $_ })

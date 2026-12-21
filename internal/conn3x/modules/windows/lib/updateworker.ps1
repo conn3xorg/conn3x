@@ -14,9 +14,14 @@ try {
   # after its definitions, so search again until nothing new is left.
   for ($round = 0; $round -lt 3 -and -not $reboot; $round++) {
     $found = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'").Updates
+    # A failed read would be $null, which looks like no updates at all.
+    if ($null -eq $found) { throw "Windows Update's search returned no list of updates" }
     $want = New-Object -ComObject Microsoft.Update.UpdateColl
     $names = @()
     foreach ($u in $found) {
+      # PowerShell reads a COM property whose getter fails as $null, and an
+      # update with no KBs would pass reject, so a missing list stops here.
+      if ($null -eq $u.KBArticleIDs -or $null -eq $u.Categories) { throw "Windows Update didn't return the KBs and categories of $($u.Title)" }
       $kbs = @($u.KBArticleIDs | ForEach-Object { 'KB' + $_ })
       $cats = @($u.Categories | ForEach-Object { [string]$_.CategoryID })
       if (-not ($cats | Where-Object { $A.categories -contains $_ })) { continue }
@@ -40,6 +45,8 @@ try {
       $code = $res.GetUpdateResult($n).ResultCode
       if ($code -eq 2 -or $code -eq 3) { $installed += $names[$n] } else { $failed += ($names[$n] + ' (result ' + $code + ')') }
     }
+    # $null, from a failed read, would say no reboot is needed.
+    if ($null -eq $res.RebootRequired) { throw "Windows Update didn't say whether a reboot is needed" }
     $reboot = [bool]$res.RebootRequired
   }
   $r = @{ ok = $true; installed = $installed; failed = $failed; reboot = $reboot }

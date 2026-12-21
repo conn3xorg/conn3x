@@ -32,7 +32,7 @@ if ($null -ne $A.enabled) {
   if ($A.enabled) { Enable-ADAccount -Identity $u.DistinguishedName }
   else {
     # Checked here too, by SID: the provider can't always see the login's name.
-    if ($u.SID.Value -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { throw "$($u.Name) is the user Conn3x logs in as; disabling it would lock Conn3x out of the host" }
+    if ($u.SID.Value -eq [Security.Principal.WindowsIdentity]::GetCurrent().get_User().get_Value()) { throw "$($u.Name) is the user Conn3x logs in as; disabling it would lock Conn3x out of the host" }
     Disable-ADAccount -Identity $u.DistinguishedName
   }
 }
