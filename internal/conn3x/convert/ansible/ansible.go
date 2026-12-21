@@ -95,6 +95,19 @@ func (g *secretGraph) add(ties map[string][]string) {
 // closure is every name a seed marks, to a fixed point, or only "*" when
 // that's among them.
 func (g *secretGraph) closure() map[string]bool {
+	// Gathering runs what ansible_facts_modules names, from any file the
+	// graph read, an inventory outside the gate's walk too; and package
+	// and service run what the variables that pick a manager name.
+	if _, ok := g.edges["ansible_facts_modules"]; ok {
+		g.factMods = true
+	}
+	if _, ok := g.edges[pkgSvcMark]; ok {
+		for _, k := range []string{"ansible_package_use", "ansible_service_mgr", "ansible_pkg_mgr", "pkg_mgr", "service_mgr"} {
+			if _, set := g.edges[k]; set {
+				g.factMods = true
+			}
+		}
+	}
 	// The names each MAGIC_VARIABLE_MAPPING group gives one value by.
 	for _, group := range magicAliases {
 		for _, a := range group {
@@ -163,6 +176,15 @@ var (
 	// already.
 	factOutputs = map[string][]string{"package_facts": {"packages"}, "service_facts": {"services"}, "mount_facts": {"mount_points", "aggregate_mounts"},
 		"getent": nil, "setup": nil, "gather_facts": nil}
+	// pkgSvcMark is an edge key the walker sets where a package or
+	// service task runs.
+	pkgSvcMark = "\x00package or service"
+	// knownManagers are the managers package's and service's use can
+	// name, as plain text, none of which returns facts.
+	knownManagers = map[string]bool{"auto": true, "apt": true, "apt_rpm": true, "dnf": true, "dnf5": true, "yum": true, "zypper": true, "apk": true,
+		"pacman": true, "pkgng": true, "portage": true, "homebrew": true, "openbsd_pkg": true, "pkg5": true, "pkgin": true, "opkg": true, "xbps": true,
+		"urpmi": true, "slackpkg": true, "macports": true, "systemd": true, "systemd_service": true, "sysvinit": true, "openrc": true,
+		"upstart": true, "service": true, "runit": true, "svc": true, "daemontools": true, "launchd": true}
 	// magicAliases are ansible-core 2.21.3's MAGIC_VARIABLE_MAPPING groups
 	// of more than one name, any of which sets the same setting.
 	magicAliases = [][]string{{"ansible_ssh_host", "ansible_host"}, {"ansible_ssh_user", "ansible_user"}, {"ansible_ssh_pass", "ansible_password"},
@@ -317,6 +339,18 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	first := conv()
 	first.graph = &secretGraph{edges: map[string][]string{}, seeds: map[string]bool{}}
 	first.run(doc.Content[0])
+	// A name an inventory, outside the playbook's directory too, sets that
+	// picks a fact or a manager module counts as set (#2220 rescan 31).
+	if opts.Inventory != nil && opts.Inventory.dir != "" {
+		names := managerNames
+		if r, err := os.OpenRoot(opts.Inventory.dir); err == nil {
+			names = managerVars(r)
+			r.Close()
+		}
+		for _, k := range names {
+			first.graph.edges[k] = append(first.graph.edges[k], k)
+		}
+	}
 	c := conv()
 	c.union, c.prescans, c.tieCache, c.groups = first.graph.closure(), first.prescans, first.tieCache, first.groups
 	if first.spent.full || first.spent.git || noLogAnywhere(root, filepath.Dir(path)) {

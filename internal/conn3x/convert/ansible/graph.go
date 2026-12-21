@@ -96,6 +96,15 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 			} else if factModule(k) {
 				w.g.factMods = true
 			}
+			// package and service run the module use names, or one the
+			// host's pkg_mgr or service_mgr picks, and pass on its facts
+			// (#2220 rescan 31).
+			if short == "package" || short == "service" {
+				w.g.edges[pkgSvcMark] = nil
+				if u := args["use"]; u != nil && !knownManagers[scalar(u)] {
+					w.g.factMods = true
+				}
+			}
 		}
 		keywordTies(t, w.g)
 		// What it can set.

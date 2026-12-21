@@ -8,10 +8,12 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -87,10 +89,14 @@ var gateWords = []string{"no_log", "module_defaults", "facts_modules"}
 // \x, \u or \U, or broken by a \ line continuation at any line break
 // PyYAML knows, CR, LF, NEL, LS or PS, as Ansible reads a double-quoted
 // string; the gate reads every file's raw bytes for it.
-var escapedNoLog = func() *regexp.Regexp {
+var escapedNoLog = escapedWords(gateWords)
+
+// escapedWords matches any of words, plain or with letters escaped as
+// escapedNoLog describes.
+func escapedWords(words []string) *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString("(?i)")
-	for i, w := range gateWords {
+	for i, w := range words {
 		if i > 0 {
 			b.WriteString("|")
 		}
@@ -99,7 +105,7 @@ var escapedNoLog = func() *regexp.Regexp {
 		}
 	}
 	return regexp.MustCompile(b.String())
-}()
+}
 
 // fileNoLog reports whether the file r at p trips the gate, read whole:
 // one too big; no_log in its bytes, plain or escaped; a Vault-encrypted or
@@ -211,4 +217,50 @@ func cfgNoLog(dir string) bool {
 		}
 	}
 	return false
+}
+
+// managerNames pick the module package or service runs, or the fact
+// modules gathering runs; managerRes match each however it's spelt.
+var (
+	managerNames = []string{"ansible_package_use", "ansible_service_mgr", "ansible_pkg_mgr", "pkg_mgr", "service_mgr", "ansible_facts_modules"}
+	managerRes   = func() []*regexp.Regexp {
+		var out []*regexp.Regexp
+		for _, n := range managerNames {
+			out = append(out, escapedWords([]string{n}))
+		}
+		return out
+	}()
+)
+
+// managerVars are the managerNames any file under root, an inventory's
+// directory, holds, however spelt, all of them if a file can't be read or
+// is Vault-encrypted whole, whose names it can't see (#2220 rescan 31).
+func managerVars(root *os.Root) []string {
+	names := map[string]bool{}
+	found := false
+	err := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		f, err := convert.OpenRegular(root, p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		b, err := io.ReadAll(io.LimitReader(f, maxGateFile+1))
+		if err != nil || len(b) > maxGateFile || bytes.HasPrefix(bytes.TrimLeft(b, " \t\r\n"), []byte("$ANSIBLE_VAULT;")) {
+			found = true
+			return fs.SkipAll
+		}
+		for i, re := range managerRes {
+			if re.Match(b) {
+				names[managerNames[i]] = true
+			}
+		}
+		return nil
+	})
+	if found || err != nil {
+		return managerNames
+	}
+	return slices.Sorted(maps.Keys(names))
 }

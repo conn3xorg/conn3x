@@ -50,6 +50,7 @@ type Inventory struct {
 	vaultFiles   []string      // group_vars and host_vars files encrypted whole, left unread
 	vault        []VaultSecret // decrypt Ansible Vault data, when any are set
 	runScripts   bool          // run executable files as inventory scripts
+	dir          string        // the inventory's directory, with its group_vars/ and host_vars/
 	notify       io.Writer     // where to say each script is about to run
 }
 
@@ -113,6 +114,9 @@ func readInventory(path string, secrets []VaultSecret, runScripts bool, notify i
 	dir := filepath.Dir(path)
 	if info.IsDir() {
 		dir = path
+	}
+	inv.dir = dir
+	if info.IsDir() {
 		err = inv.readDir(path, map[string]bool{})
 	} else {
 		err = inv.readFile(path)
