@@ -56,7 +56,9 @@ jobs:
         shard: [0, 1]
     name: windows-host (${{ matrix.os }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    # Setup takes up to ~13 minutes and the test step stops itself at 33,
+    # so its log still gets printed and uploaded before the job is killed.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,15 +132,39 @@ jobs:
           $mine = @($all | Where-Object { [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($salt + $_))[0] % 2 -eq [int]$env:SHARD })
           if ($mine.Count -eq 0) { Write-Error "no tests in shard $env:SHARD"; exit 1 }
           Write-Output "shard $env:SHARD of 2: $($mine -join ' ')"
-          # Well inside the job's 50 minutes with setup, so a hung test is
-          # named, with every goroutine's stack, before the job is killed.
-          go test -tags windowshost -count=1 -timeout 30m -v -run "^($($mine -join '|'))`$" @flags ./test/windows/ @cargs 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\windows-test.log"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Output goes straight to files, not through a pipe: a process a
+          # test leaves behind keeps a pipe open, and Tee-Object then waited
+          # until the job was killed, with no log (#2274). go test's own 30m
+          # timeout names a hung test with every goroutine's stack; the
+          # 33-minute wait is the backstop for a hang outside the test binary.
+          $log = "$env:RUNNER_TEMP\windows-test.log"
+          $errlog = "$env:RUNNER_TEMP\windows-test.stderr.log"
+          $goargs = @('test', '-tags', 'windowshost', '-count=1', '-timeout', '30m', '-v', '-run', "^($($mine -join '|'))`$") + $flags + './test/windows/' + $cargs
+          $start = Get-Date
+          $p = Start-Process go -ArgumentList $goargs -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError $errlog
+          $null = $p.Handle # keeps ExitCode readable once it exits
+          $done = $p.WaitForExit(33 * 60 * 1000)
+          if (-not $done) { Write-Output '::error::go test still running after 33 minutes' }
+          # What the tests started and left running, when it was started.
+          Write-Output 'processes started since go test and still running:'
+          Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -gt $start } | Sort-Object CreationDate |
+            Format-Table ProcessId, ParentProcessId, CreationDate, Name, CommandLine -AutoSize -Wrap | Out-String -Width 4096
+          if (-not $done) { taskkill.exe /T /F /PID $p.Id }
+          Get-Content -LiteralPath $log, $errlog
+          if (-not $done) { exit 1 }
+          if ($p.ExitCode) { exit $p.ExitCode }
           # A missing variable would only skip it, and a skip looks like a pass.
-          if ($mine -contains 'TestPlanAndApply' -and -not (Select-String -LiteralPath "$env:RUNNER_TEMP\windows-test.log" -SimpleMatch -Quiet -- '--- PASS: TestPlanAndApply')) {
+          if ($mine -contains 'TestPlanAndApply' -and -not (Select-String -LiteralPath $log -SimpleMatch -Quiet -- '--- PASS: TestPlanAndApply')) {
             Write-Error 'TestPlanAndApply did not run'
             exit 1
           }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-test-log-${{ matrix.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/windows-test*.log
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.cover
         with:
