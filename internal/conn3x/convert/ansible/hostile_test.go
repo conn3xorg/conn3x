@@ -522,7 +522,7 @@ func TestEchoedTaskLeavesOutSecretsByAnyCommonName(t *testing.T) {
 		}
 	}
 	// A known module, as an unknown one is a secret signal (#2220).
-	res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      community.general.xattr: {key: ssh-ed25519 AAAA, keyboard: us, bypass: x}\n")
+	res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      ansible.posix.acl: {key: ssh-ed25519 AAAA, keyboard: us, bypass: x}\n")
 	for _, kept := range []string{"ssh-ed25519 AAAA", "keyboard: us", "bypass: x"} {
 		if !strings.Contains(string(res.HCL), kept) {
 			t.Errorf("%q was left out:\n%s", kept, res.HCL)

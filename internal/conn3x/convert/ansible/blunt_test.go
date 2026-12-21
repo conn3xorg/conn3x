@@ -713,7 +713,7 @@ func TestSecretSignalsTable(t *testing.T) {
 			t.Errorf("%s: the play var was written:\n%s", task, res.HCL)
 		}
 	}
-	for _, task := range []string{"community.general.xattr: {path: /a, key: k, value: v}", "user: name=u shell={{ sh }}", "command: \"{{ cmd }} --version\""} {
+	for _, task := range []string{"ansible.posix.acl: {path: /a, entity: bob, etype: user, permissions: r}", "user: name=u shell={{ sh }}", "command: \"{{ cmd }} --version\""} {
 		res, err := ConvertWith(filepath.Join(writeRole(t, map[string]string{"site.yml": play(task)}), "site.yml"), Options{})
 		if err != nil {
 			t.Fatal(err)
@@ -730,5 +730,127 @@ func TestSecretSignalsTable(t *testing.T) {
 		if args, ok := moduleNoLogArgs(mod); !ok || !args[arg] {
 			t.Errorf("%s: %s isn't in the table", mod, arg)
 		}
+	}
+}
+
+// Rescan 40's routes: a play's task lists, roles or a role's meta
+// dependencies given as a YAML alias; a nested suboption a module hides
+// behind a template, JSON or a key=value string; key=value lines with
+// Jinja comments or statements, escapes or odd spaces; and a collection's
+// module the table doesn't have, named like one the converter
+// translates. Each holds a secret, ZZS, which must not reach the output.
+func TestSecretPathsRescan40(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	t.Setenv("ANSIBLE_FACTS_MODULES", "")
+	t.Setenv("ANSIBLE_INVENTORY", "")
+	for name, files := range map[string]map[string]string{
+		"al6": {
+			"roles/r/tasks/main.yml": "- name: i\n  copy: {dest: /etc/x, content: \"{{ sv }}\"}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    zz: &rl\n      - r\n  roles: *rl\n  tasks:\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"al7": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    zz: &tl\n      - name: i\n        copy: {dest: /etc/x, content: \"{{ sv }}\"}\n  tasks: *tl\n  post_tasks:\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"al11_handlers": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    zz: &tl\n      - name: i\n        copy: {dest: /etc/x, content: \"{{ sv }}\"}\n  handlers: *tl\n  tasks:\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"al11_post_tasks": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    zz: &tl\n      - name: i\n        copy: {dest: /etc/x, content: \"{{ sv }}\"}\n  post_tasks: *tl\n  tasks:\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"al11_pre_tasks": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    zz: &tl\n      - name: i\n        copy: {dest: /etc/x, content: \"{{ sv }}\"}\n  pre_tasks: *tl\n  tasks:\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"d2": {
+			"roles/d/tasks/main.yml":    "- name: i\n  copy: {dest: /etc/x, content: \"{{ dv }}\"}\n",
+			"roles/r/defaults/main.yml": "plainv: plainvalue\nsv: ZZS_sv\n",
+			"roles/r/meta/main.yml":     "galaxy_info: {author: x, deps: &deps [{role: d, dv: \"{{ sv }}\"}]}\ndependencies: *deps\n",
+			"roles/r/tasks/main.yml":    "- name: ctl2\n  file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+			"site.yml":                  "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n  roles:\n    - r\n  tasks:\n    - name: ctl3\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"j1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      cisco.ios.ios_ntp_global:\n        config: \"{{ {'authentication_keys': [{'id': 1, 'algorithm': 'md5', 'key': sv}]} }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"u2": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: users\n      arista.eos.eos_user:\n        aggregate: \"{{ [{'name': 'bob', 'configured_password': sv}] }}\"\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"j7": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      cisco.ios.ios_ntp_global:\n        config: '{\"authentication_keys\": [{\"id\": 1, \"algorithm\": \"md5\", \"key\": \"{{ sv }}\"}]}'\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"j8": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      community.proxmox.proxmox_node:\n        node_name: pve1\n        subscription: 'state=present key={{ sv }}'\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"j10": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      cisco.ios.ios_ntp_global:\n        config: '{\"peers\": [{\"id\": 1, \"password\": \"{{ sv }}\"}]}'\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"j11": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      cisco.ios.ios_ntp_global:\n        config: \"{{ {'peers': [{'id': 1, 'password': sv}]} }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"k1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      copy: dest={{ '/tmp/x{#}' }} content={{ sv }} mode={{ '0644#}' }}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"k3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      copy: dest=/tmp/x c\\x6fntent=\\x7b\\x7bsv\\x7d\\x7d\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"k4": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      user: name=bob p\\x61ssword=\\x7b\\x7bsv\\x7d\\x7d\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"k5": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      acme.tools.copy: {dest: /tmp/x, content: '{{ sv }}'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"k6": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      acme.tools.user: {name: bob, blob: '{{ sv }}'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"k8": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      copy: dest={{ '/tmp/x{%}' }} content={{ sv }} mode={{ '0644%}' }}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"cc7": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      action: {module: copy, args: 'dest=/etc/x content=\\x7b\\x7bsv\\x7d\\x7d'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"cc8": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      action: copy dest=/tmp/x c\\x6fntent=\\x7b\\x7bsv\\x7d\\x7d\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"e1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      copy: \"dest=/tmp/x content\\x1f={{ sv }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"e2": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      copy: \"dest=/tmp/x content\\x1c={{ sv }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"e3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: t\n      copy: \"dest=/tmp/x \\x1fcontent={{ sv }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, files)
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+			if _, ok := files["roles/r/tasks/main.yml"]; ok {
+				if res, err = ConvertRole(filepath.Join(dir, "roles", "r")); err != nil {
+					t.Fatal(err)
+				}
+				leaks(t, res, "ZZS")
+			}
+		})
+	}
+	for _, v := range []string{"dest=/a b=c\x1ex", "a=b\\x20", "a={# x #}b", "a={% raw %}b", "a=b\u0085c"} {
+		if !kvOdd(v) {
+			t.Errorf("kvOdd(%q) = false", v)
+		}
+	}
+	if kvOdd("dest=/a content='b c'\tmode=0644") {
+		t.Error("a plain line is odd")
+	}
+	// The table follows a redirect chain to its end, and reads microsoft.ad's
+	// argspec form.
+	for mod, arg := range map[string]string{"ansible.builtin.mysql_user": "password", "microsoft.ad.user": "password", "cisco.ios.ios_ntp_global": "^"} {
+		if args, ok := moduleNoLogArgs(mod); !ok || !args[arg] {
+			t.Errorf("%s: no %s in the table", mod, arg)
+		}
+	}
+	if args, _ := moduleNoLogArgs("microsoft.ad.user"); args["Option"] {
+		t.Error("microsoft.ad.user hides Option")
 	}
 }

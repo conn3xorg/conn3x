@@ -3824,7 +3824,7 @@ func mapping(n *yaml.Node) map[string]*yaml.Node {
 }
 
 func seq(n *yaml.Node) []*yaml.Node {
-	if n == nil || n.Kind != yaml.SequenceNode {
+	if n = deref(n); n == nil || n.Kind != yaml.SequenceNode {
 		return nil
 	}
 	return n.Content

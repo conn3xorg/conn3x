@@ -89,7 +89,7 @@ func TestHostModulesRefusesSecretValue(t *testing.T) {
 // key alone is not a secret: authorized_key's is a public key, and
 // xattr's is an attribute name.
 func TestBareKeyStaysVisible(t *testing.T) {
-	res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      community.general.xattr: {key: PUBLICvalue1, path: /a}\n")
+	res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      ansible.posix.acl: {key: PUBLICvalue1, path: /a}\n")
 	if !strings.Contains(shown(res), "PUBLICvalue1") {
 		t.Errorf("bare key hidden:\n%s", shown(res))
 	}

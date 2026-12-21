@@ -53,13 +53,20 @@ var noLogArgs = sync.OnceValue(func() map[string]map[string]bool {
 		default:
 			name := prev[:num(f[0])] + f[1]
 			args := map[string]bool{}
-			for _, a := range shared {
-				args[a] = true
-			}
-			if len(f) > 2 {
-				for _, a := range sets[num(f[2])] {
-					args[a] = true
+			add := func(set []string) {
+				for _, a := range set {
+					// A ^ marks a suboption's: the module has some, which
+					// the key "^" records (moduleSignal).
+					if s, ok := strings.CutPrefix(a, "^"); ok {
+						args[s], args["^"] = true, true
+					} else {
+						args[a] = true
+					}
 				}
+			}
+			add(shared)
+			if len(f) > 2 {
+				add(sets[num(f[2])])
 			}
 			t[coll+"."+name] = args
 			prev = name

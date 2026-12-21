@@ -130,10 +130,45 @@ func fileNoLog(r io.Reader, p string) bool {
 				return true
 			}
 			return false // a template or a binary, read raw above
-		} else if nodeNoLog(&n) || mergeTrips(&n, varsFileName(p)) {
+		} else if nodeNoLog(&n) || mergeTrips(&n, varsFileName(p)) || structAlias(&n, p) {
 			return true
 		}
 	}
+}
+
+// structAlias reports whether a document holds a YAML alias outside pure
+// vars data: in a list of plays, tasks or handlers, anywhere but under a
+// vars key, or anywhere in a role's meta. The scan doesn't follow one
+// there, as tasks: *t or dependencies: *d is (#2220 rescan 40); in vars
+// data an alias only ties names, which the graph reads.
+func structAlias(doc *yaml.Node, p string) bool {
+	root := doc
+	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
+		root = root.Content[0]
+	}
+	meta := !varsFileName(p)
+	if !meta && root.Kind != yaml.SequenceNode {
+		return false // a vars file, group_vars or an inventory
+	}
+	var walk func(n *yaml.Node, depth int) bool
+	walk = func(n *yaml.Node, depth int) bool {
+		if n == nil || depth > 256 {
+			return n != nil
+		}
+		if n.Kind == yaml.AliasNode {
+			return true
+		}
+		for i, c := range n.Content {
+			if !meta && n.Kind == yaml.MappingNode && i%2 == 1 && n.Content[i-1].Value == "vars" {
+				continue
+			}
+			if walk(c, depth+1) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(root, 0)
 }
 
 // rawNoLog reports whether b holds no_log, plain or escaped, or is a

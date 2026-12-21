@@ -53,15 +53,20 @@ func TestConvertNetworkResources(t *testing.T) {
 	}
 }
 
-// A play variable is filled in before the name is checked, so a bad value
-// is caught too, and a good one converts.
+// The name is checked, so a bad one stays for review and a good one
+// converts. A play variable in it is a secret signal, as eos_hostname's
+// argspec has suboptions it hides, so the play's vars are withheld
+// (#2220 rescan 40).
 func TestConvertNetworkHostnameFromAVariable(t *testing.T) {
 	for value, converted := range map[string]int{"leaf1": 1, "leaf_1": 0} {
-		play := strings.Replace(netPlay, "  tasks:\n", "  vars: {name: "+value+"}\n  tasks:\n", 1)
-		res := convertString(t, play+"    - arista.eos.eos_hostname: {config: {hostname: '{{ name }}'}}\n")
+		res := convertString(t, netPlay+"    - arista.eos.eos_hostname: {config: {hostname: '"+value+"'}}\n")
 		if res.Converted != converted {
 			t.Errorf("%s: converted %d, review %q:\n%s", value, res.Converted, reasons(res), res.HCL)
 		}
+	}
+	play := strings.Replace(netPlay, "  tasks:\n", "  vars: {name: leaf1}\n  tasks:\n", 1)
+	if res := convertString(t, play+"    - arista.eos.eos_hostname: {config: {hostname: '{{ name }}'}}\n"); res.Converted != 0 || strings.Contains(string(res.HCL), "leaf1") {
+		t.Errorf("the play var was written: review %q:\n%s", reasons(res), res.HCL)
 	}
 }
 

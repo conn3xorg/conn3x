@@ -876,19 +876,32 @@ func moduleSignal(t map[string]*yaml.Node, args map[string]*yaml.Node) bool {
 		return true
 	}
 	short := key[strings.LastIndex(key, ".")+1:]
-	if d := deref(v); d != nil && d.Kind == yaml.ScalarNode && jinjaIn(d.Value) {
+	if d := deref(v); d != nil && d.Kind == yaml.ScalarNode {
 		trim := strings.TrimSpace(d.Value)
-		if !freeFormModules[short] && kvJinja(d.Value) || freeFormModules[short] && !includeModules[short] && strings.HasPrefix(trim, "{{") && strings.HasSuffix(trim, "}}") && strings.Count(trim, "{{") == 1 {
+		if !freeFormModules[short] && (kvJinja(d.Value) || kvOdd(d.Value)) || freeFormModules[short] && !includeModules[short] && strings.HasPrefix(trim, "{{") && strings.HasSuffix(trim, "}}") && strings.Count(trim, "{{") == 1 {
 			return true
 		}
 	}
-	if a := deref(t["args"]); a != nil && a.Kind == yaml.ScalarNode && jinjaIn(a.Value) {
-		return true
+	// args: as a string, the task's or an action's, is a key=value line too.
+	for _, a := range []*yaml.Node{t["args"], mapping(deref(v))["args"]} {
+		if a = deref(a); a != nil && a.Kind == yaml.ScalarNode && (jinjaIn(a.Value) || kvOdd(a.Value)) {
+			return true
+		}
 	}
 	hidden, known := moduleNoLogArgs(key)
 	if !known {
-		mod, _ := taskModule(t)
-		return modules[mod] == nil
+		// Known by the name as written: a collection's module the table
+		// doesn't have isn't the one the converter translates by its last
+		// part, but ansible.builtin's and ansible.legacy's are (#2220
+		// rescan 40).
+		bare, builtin := strings.CutPrefix(key, "ansible.builtin.")
+		if !builtin {
+			bare, builtin = strings.CutPrefix(key, "ansible.legacy.")
+		}
+		if strings.Contains(key, ".") && !builtin {
+			return true
+		}
+		return modules[bare] == nil
 	}
 	found := false
 	var walk func(n *yaml.Node, depth int)
@@ -908,8 +921,35 @@ func moduleSignal(t map[string]*yaml.Node, args map[string]*yaml.Node) bool {
 			return true
 		}
 		walk(a, 0)
+		// A module with an option's suboption it hides takes that option
+		// as a template, JSON or a key=value line too, which can hold one
+		// (#2220 rescan 40).
+		if hidden["^"] && k != "_raw" {
+			scalarsIn(a, func(s string) {
+				s = strings.TrimSpace(s)
+				found = found || jinjaIn(s) || strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") || strings.Contains(s, "=")
+			})
+		}
 	}
 	return found
+}
+
+// kvOdd reports whether a key=value line has what Ansible's parser reads
+// in ways the converter's splitter doesn't follow: a Jinja comment or
+// statement, a backslash escape, a space other than a space or a tab, as
+// Python's str.isspace has, or a line the splitter refuses (#2220 rescan
+// 40).
+func kvOdd(line string) bool {
+	if strings.Contains(line, "{#") || strings.Contains(line, "{%") || strings.Contains(line, `\`) {
+		return true
+	}
+	if strings.ContainsFunc(line, func(r rune) bool {
+		return r != ' ' && r != '\t' && (unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f)
+	}) {
+		return true
+	}
+	_, split := splitArgs(line)
+	return !split
 }
 
 // kvJinja reports whether a module's key=value line has Jinja anywhere
