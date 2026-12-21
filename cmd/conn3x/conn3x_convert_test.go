@@ -619,3 +619,32 @@ func TestConvertOutIntoMissingDirectory(t *testing.T) {
 		})
 	}
 }
+
+// Ansible merges every -i, and the converter reads one: two are refused,
+// as reading only the last would miss what the first sets (#2220).
+func TestConvertAnsibleRefusesTwoInventories(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("CHECKPOINT_DISABLE", "1")
+	for _, f := range []string{"a.ini", "b.ini"} {
+		if err := os.WriteFile(f, []byte("[web]\nh1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile("site.yml", []byte("- hosts: web\n  tasks: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var got strings.Builder
+	oldOut, oldArgs, oldCommands := stdout, os.Args, commands
+	stdout = &got
+	t.Cleanup(func() { stdout, os.Args, commands = oldOut, oldArgs, oldCommands })
+	os.Args = []string{"conn3x", "convert", "ansible", "-i", "a.ini", "-i", "b.ini", "-out", "out/site.tf", "site.yml"}
+	commands = nil
+	if code := realMain(); code != 1 {
+		t.Errorf("exited %d, want 1:\n%s", code, got.String())
+	}
+	if _, err := os.Stat("out/site.tf"); err == nil {
+		t.Error("wrote the output")
+	}
+}
