@@ -101,7 +101,7 @@ func (call *roleCall) setEntry(opt string, n *yaml.Node) string {
 	switch {
 	case v == "" || n.Kind != yaml.ScalarNode:
 		return "sets " + opt + " to something other than a file name"
-	case strings.Contains(v, "{{") || strings.Contains(v, "{%"):
+	case jinjaIn(v):
 		return "sets " + opt + " with a Jinja expression, which the converter can't translate"
 	case filepath.IsAbs(v) || !filepath.IsLocal(v):
 		return "sets " + opt + " to " + v + ", which isn't a file inside the role's " + entryOptions[opt] + "/"
@@ -594,8 +594,10 @@ func (c *converter) findRole(name string) (string, string) {
 	switch {
 	case name == "":
 		return "", "runs a role without naming it"
-	case strings.Contains(name, "{{") || strings.Contains(name, "{%"):
+	case jinjaIn(name):
 		return "", "names its role with a Jinja expression, which the converter can't translate"
+	case dotDot(name):
+		return "", "names its role through .., which the converter doesn't follow"
 	case fqcnRole.MatchString(name):
 		// Ansible looks in the collection first, which the converter doesn't read.
 		return "", fmt.Sprintf("runs the role %s from a collection, which the converter doesn't read; convert the role's directory with -role", name)
@@ -633,6 +635,9 @@ func (c *converter) findRole(name string) (string, string) {
 	if slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), isGit) {
 		// The no_log gate skips the top .git, so it can't vouch for one there.
 		return "", fmt.Sprintf("runs the role %s, from a .git directory, which the converter doesn't read", name)
+	}
+	if underTasks(filepath.Dir(c.path(rel)), 1) {
+		return "", fmt.Sprintf("runs the role %s, from a directory named tasks, where Ansible looks for files another way, which the converter doesn't follow", name)
 	}
 	if !isRole(rel) {
 		return "", fmt.Sprintf("runs the role %s, which isn't at %s beside the playbook; install it there, as with ansible-galaxy role install -p roles, and convert again", name, rel)

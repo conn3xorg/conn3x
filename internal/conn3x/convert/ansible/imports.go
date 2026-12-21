@@ -239,7 +239,7 @@ func staticInclude(n *yaml.Node, args map[string]*yaml.Node) bool {
 	} else if len(args) != 1 {
 		return false
 	}
-	return name != "" && !strings.Contains(name, "{{") && !strings.Contains(name, "{%")
+	return name != "" && !jinjaIn(name) && !dotDot(name)
 }
 
 // flattenBlock flattens a block: its tasks, then its rescue tasks, which become
@@ -350,8 +350,11 @@ func (c *converter) importFile(n *yaml.Node, args map[string]*yaml.Node, file st
 	} else if len(args) != 1 || name == "" {
 		return "", nil, "has an import_tasks without a single file to read"
 	}
-	if strings.Contains(name, "{{") || strings.Contains(name, "{%") {
+	if jinjaIn(name) {
 		return "", nil, "names the file to import with a Jinja expression, which the converter can't translate"
+	}
+	if dotDot(name) {
+		return "", nil, "names the file to import through .., which the converter doesn't follow"
 	}
 	dirs := []string{filepath.Dir(file)}
 	if c.role != nil {

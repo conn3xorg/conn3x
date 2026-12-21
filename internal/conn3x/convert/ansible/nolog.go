@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"gopkg.in/yaml.v3"
 )
 
@@ -374,6 +375,22 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 	for k, v := range args {
 		secretArgReads(k, v, seen, g)
 	}
+	// Any argument that holds a secret, a literal too, by its name, its
+	// module's or a flag in free-form text, is a signal: every name is
+	// withheld (#2220, the blunt rule).
+	if mod, _ := taskModule(t); !publicKeyModule[mod[strings.LastIndex(mod, ".")+1:]] && secretArgName(mod[strings.LastIndex(mod, ".")+1:]) {
+		g("*")
+	}
+	for k, v := range t {
+		if k == "vars" || k == "environment" {
+			secretArgReads(k, v, seen, g)
+		}
+		scalarsIn(v, func(s string) {
+			if hideSecretArgs(s) != s || convert.LooksSecret(s) {
+				g("*")
+			}
+		})
+	}
 	// A hidden argument that reads the loop's item, or ansible_loop, reads
 	// what the loop does: past the allow-list, as a password lookup's file
 	// is, every name (#2220 rescan 22).
@@ -400,6 +417,7 @@ func secretArgReads(k string, v *yaml.Node, seen map[bareNode]bool, f func(strin
 	switch v = deref(v); {
 	case v == nil:
 	case secretArgValue(k, v):
+		f("*") // any secret argument is a signal (#2220, the blunt rule)
 		// A trusted value reads its head only, the variable it names, but
 		// through an aggregate, as vars['x'] does, the literal name too.
 		scalarsIn(v, func(s string) {

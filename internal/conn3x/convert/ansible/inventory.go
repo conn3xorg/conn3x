@@ -1206,7 +1206,11 @@ func yamlDocs(src []byte) int {
 // would read the file another way (#2220 rescan 37).
 func moreDocs(src []byte) bool {
 	content := false
-	for _, line := range strings.Split(string(src), "\n") {
+	// Every line break PyYAML knows, not \n alone (#2220 rescan 38).
+	lines := strings.FieldsFunc(string(src), func(r rune) bool {
+		return r == '\n' || r == '\r' || r == '\u0085' || r == '\u2028' || r == '\u2029'
+	})
+	for _, line := range lines {
 		t := strings.TrimSpace(line)
 		switch {
 		case t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "%") && !content:

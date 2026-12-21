@@ -385,7 +385,7 @@ func roleTaskFiles(files []taskFile, read func(string) (*yaml.Node, bool, bool))
 	}
 	find := func(name, file string, static bool) ([]taskFile, bool) {
 		// ~ is a home directory to Ansible, as an absolute path is.
-		if name == "" || jinjaIn(name) || path.IsAbs(name) || strings.HasPrefix(name, "~") || strings.Contains(name, `\`) || static && file != "tasks/main.yml" {
+		if name == "" || jinjaIn(name) || dotDot(name) || path.IsAbs(name) || strings.HasPrefix(name, "~") || strings.Contains(name, `\`) || static && file != "tasks/main.yml" {
 			return nil, false
 		}
 		p := path.Join("tasks", name)

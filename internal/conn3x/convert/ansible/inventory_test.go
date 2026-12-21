@@ -132,25 +132,21 @@ func TestConvertWithInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An inventory is a secret signal: every value it holds is withheld,
+	// addresses and logins too, and left for you to set (#2220, the blunt
+	// rule).
 	out := string(res.HCL)
-	for _, want := range []string{
-		`hosts = {
-    "db1.example.com" = "db1.example.com"
-  }`,
-		`user             = "admin"`,
-		`port             = 2222`,
-		`web1 = "203.0.113.10"`,
-		`TODO(convert): Play "web" (play.yml line 5) has hosts with different ansible_user (deploy`,
-		`variable "ssh_user"`,
-	} {
+	for _, want := range []string{`variable "db_hosts"`, `variable "web_hosts"`, `variable "ssh_user"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output is missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, `variable "db_hosts"`) || strings.Contains(out, `variable "web_hosts"`) {
-		t.Errorf("hosts variables left in although the inventory resolves them:\n%s", out)
+	for _, leak := range []string{"db1.example.com", "203.0.113.10", `"admin"`, "2222", "deploy"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("inventory value %q written:\n%s", leak, out)
+		}
 	}
-	if res.Converted != 2 || len(res.Review) != 1 {
+	if res.Converted != 2 {
 		t.Errorf("converted %d, review %+v", res.Converted, res.Review)
 	}
 }
@@ -302,8 +298,8 @@ web3:2222 ansible_port=22
 	}
 }
 
-// A playbook converted with -i finds values the inventory and its
-// group_vars set for every host in the play; the play's own vars win.
+// A playbook converted with -i withholds every value the inventory, its
+// group_vars and the play set.
 func TestConvertUsesInventoryVars(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "hosts.ini"), "[web]\nweb1\nweb2\n\n[web:vars]\nmotd=managed by conn3x\nport=8080\n")
@@ -330,13 +326,15 @@ func TestConvertUsesInventoryVars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// With an inventory, every value is withheld, the play's own too
+	// (#2220, the blunt rule).
 	hcl := string(res.HCL)
-	for _, want := range []string{"managed by conn3x", `path = "/srv/site"`, "9090"} {
-		if !strings.Contains(hcl, want) {
-			t.Errorf("missing %q:\n%s", want, hcl)
+	for _, leak := range []string{"managed by conn3x", "/srv/site", "9090", "8080"} {
+		if strings.Contains(hcl, leak) {
+			t.Errorf("value %q written:\n%s", leak, hcl)
 		}
 	}
-	if res.Converted != 3 || len(res.Review) != 0 {
+	if len(res.Review) != 4 {
 		t.Errorf("converted %d, review %v", res.Converted, res.Review)
 	}
 }

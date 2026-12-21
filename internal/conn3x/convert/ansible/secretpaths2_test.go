@@ -19,6 +19,12 @@ func secretLine(v string) string {
 	return "- name: l\n  lineinfile: {path: /etc/x, line: \"pw={{ " + v + " }}\"}\n"
 }
 
+// plainLine is secretLine without the pw= flag, which is itself a secret
+// signal (#2220, the blunt rule).
+func plainLine(v string) string {
+	return "- name: l\n  lineinfile: {path: /etc/x, line: \"v={{ " + v + " }}\"}\n"
+}
+
 // A secret reached through a variable name built at run time, by any use
 // of vars or hostvars but a literal subscript, or a vars lookup whose name
 // isn't a literal, ties every name (#2220).
@@ -1263,14 +1269,14 @@ func TestSecretPathsNoLogGate(t *testing.T) {
 	})
 	// With no no_log anywhere, a plain default and play var still convert.
 	t.Run("none", func(t *testing.T) {
-		res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "tasks/main.yml": secretLine("flag")}))
+		res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "tasks/main.yml": plainLine("flag")}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
 			t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
 		}
-		if hcl := string(play(t, map[string]string{"site.yml": strings.ReplaceAll(site, "ZZS1", "plain")}).HCL); !strings.Contains(hcl, "pw=plain") {
+		if hcl := string(play(t, map[string]string{"site.yml": strings.NewReplacer("ZZS1", "plain", "pw=", "v=").Replace(site)}).HCL); !strings.Contains(hcl, "v=plain") {
 			t.Errorf("the play var was withheld:\n%s", hcl)
 		}
 	})
@@ -1376,7 +1382,7 @@ func TestSecretPathsNoLogGateFiles(t *testing.T) {
 	})
 	// A binary file and a template with no no_log keep a plain default.
 	t.Run("none", func(t *testing.T) {
-		res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "tasks/main.yml": secretLine("flag"),
+		res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "tasks/main.yml": plainLine("flag"),
 			"templates/t.j2": "{% if flag %}{{ flag }}{% endif %}\n", "files/blob.bin": "\x00\xff\x89PNG\r\n\x1a\n{{"}))
 		if err != nil {
 			t.Fatal(err)
@@ -1622,17 +1628,17 @@ func TestSecretPathsRescan21(t *testing.T) {
 	t.Run("import_playbook free form", func(t *testing.T) {
 		leaks(t, play(t, map[string]string{"site.yml": "- import_playbook: p.yml p=ZZS1\n", "p.yml": "- hosts: all\n  tasks: []\n"}), "ZZS")
 	})
-	// A plain name with a filter taking a literal, or omit, is trusted:
-	// another default keeps its value.
+	// A password argument is a secret signal however plain its value:
+	// every other default is withheld too (#2220, the blunt rule).
 	for _, v := range []string{"{{ user_pw | password_hash('sha512') }}", "{{ user_pw | default(omit) }}", "{{ user_pw }}"} {
 		t.Run("trusted "+v, func(t *testing.T) {
-			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "user_pw: ZZS1\nflag: \"on\"\n", "tasks/main.yml": pw(v) + secretLine("flag")}))
+			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "user_pw: ZZS1\nflag: \"on\"\n", "tasks/main.yml": pw(v) + plainLine("flag")}))
 			if err != nil {
 				t.Fatal(err)
 			}
 			leaks(t, res, "ZZS")
-			if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
-				t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+			if strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+				t.Errorf("flag kept its default:\n%s", res.Files["README.md"])
 			}
 		})
 	}
@@ -2405,25 +2411,24 @@ func TestSecretPathsRescan29(t *testing.T) {
 			}
 		})
 	}
-	// A required input no file defines stays one where the role runs only
-	// builtin modules, a builtin fact module whose names are known among
-	// them, and withholds every name where it runs a module whose facts'
-	// names aren't known, under -role as in a play (#2220 rescan 30).
+	// A password argument is a secret signal, so every name is withheld,
+	// whatever facts the role gathers (#2220, the blunt rule; rescan 30
+	// kept the default where only builtin fact modules ran).
 	role := map[string]string{"role/defaults/main.yml": "flag: \"on\"\n", "role/tasks/main.yml": "- user: {name: u, password: \"{{ app_password }}\"}\n" + secretLine("flag")}
 	t.Run("input, builtin only", func(t *testing.T) {
 		res, err := ConvertRole(filepath.Join(writeRole(t, role), "role"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
-			t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+		if strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+			t.Errorf("flag kept its default:\n%s", res.Files["README.md"])
 		}
 	})
 	for name, tc := range map[string]struct {
 		task string
 		kept bool
 	}{
-		"package_facts":           {"- package_facts:\n", true},
+		"package_facts":           {"- package_facts:\n", false},
 		"package_facts, packages": {"- package_facts:\n- user: {name: v, password: \"{{ packages }}\"}\n", false},
 		"collection facts":        {"- community.general.java_facts:\n", false},
 	} {

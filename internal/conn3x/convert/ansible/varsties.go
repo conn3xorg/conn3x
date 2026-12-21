@@ -113,7 +113,7 @@ func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) b
 		f, from = f[len(m):], "\x00root"
 	}
 	switch {
-	case f == "" || path.IsAbs(f) || filepath.IsAbs(f) || strings.Contains(f, `\`):
+	case f == "" || path.IsAbs(f) || filepath.IsAbs(f) || strings.Contains(f, `\`) || dotDot(f):
 		return false
 	case jinjaIn(f):
 		// shortcut: trusts that a variable in a Jinja name, as "{{ site }}.yml" has, holds no ../ that leaves the tree; every file in it the name could match must be a vars file. Withhold every name to close it (#2262).
@@ -460,7 +460,35 @@ func stays(f string) bool {
 		!strings.Contains(lit, "{") && slices.Contains([]string{".yml", ".yaml", ".json", ""}, strings.ToLower(path.Ext(lit)))
 }
 
-func jinjaIn(s string) bool { return strings.Contains(s, "{{") || strings.Contains(s, "{%") }
+// jinjaIn reports whether s holds Jinja: an expression, a statement or a
+// comment, {# too, which Ansible templates as one (#2220 rescan 39).
+// dotDot reports whether a path has a .. part: Ansible joins a name to
+// each place it looks before it cleans it, which the converter doesn't
+// follow (#2220 rescan 38).
+func dotDot(s string) bool {
+	return slices.Contains(strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == '\\' }), "..")
+}
+
+// underTasks reports whether dir, or one of the n-1 directories above it,
+// is named tasks: Ansible then reads a relative path as a role's task
+// file would, from another place (#2220 rescan 38).
+func underTasks(dir string, n int) bool {
+	d, err := filepath.Abs(dir)
+	if err != nil {
+		return true
+	}
+	for range n {
+		if strings.EqualFold(filepath.Base(d), "tasks") {
+			return true
+		}
+		d = filepath.Dir(d)
+	}
+	return false
+}
+
+func jinjaIn(s string) bool {
+	return strings.Contains(s, "{{") || strings.Contains(s, "{%") || strings.Contains(s, "{#")
+}
 
 var (
 	firstFound = regexp.MustCompile(`^\{\{\s*(?:lookup|query|q)\(\s*['"](?:ansible\.builtin\.)?first_found['"]\s*,\s*(.*?)\s*\)\s*\}\}$`)

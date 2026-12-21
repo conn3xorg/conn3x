@@ -400,8 +400,10 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	c.union, c.prescans, c.tieCache, c.groups = first.graph.closure(), first.prescans, first.tieCache, first.groups
 	// An inventory ansible.cfg or the environment names, unread without -i,
 	// could set anything.
-	noInv := opts.Inventory == nil && cfgNamesInventory(filepath.Dir(path))
-	if first.spent.full || first.spent.git || noInv || noLogAnywhere(root, filepath.Dir(path)) {
+	// Any inventory in play is a signal too, read or not: with one, every
+	// name is withheld (#2220, the blunt rule).
+	inv := opts.Inventory != nil || cfgNamesInventory(filepath.Dir(path))
+	if first.spent.full || first.spent.git || inv || underTasks(filepath.Dir(path), 2) || noLogAnywhere(root, filepath.Dir(path)) {
 		c.union["*"] = true // what it didn't read could hold any, as could no_log anywhere
 	}
 	res := c.run(doc.Content[0])
@@ -931,7 +933,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		for _, f := range files {
 			if nodes, why := c.varsFiles(&yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{f}}); why == "" {
 				all = append(all, nodes...)
-			} else if _, err := os.Lstat(c.path(f.Value)); err == nil || strings.Contains(f.Value, "{{") {
+			} else if _, err := os.Lstat(c.path(f.Value)); err == nil || jinjaIn(f.Value) {
 				unread = true // one it can't read could tie anything
 			}
 		}
@@ -1747,7 +1749,7 @@ func (c *converter) commandHandler(cb *hclwrite.Body, h *yaml.Node, hname, when,
 // itself refuses sleep.
 func droppedSleep(mod string, args map[string]*yaml.Node) bool {
 	v := args["sleep"]
-	return mod == "service" && v != nil && v.Kind == yaml.ScalarNode && !strings.Contains(v.Value, "{{")
+	return mod == "service" && v != nil && v.Kind == yaml.ScalarNode && !jinjaIn(v.Value)
 }
 
 // handlerRefusal is why a handler running mod with args, n of them read,
@@ -1923,7 +1925,7 @@ var (
 func (c *converter) filesChangeUser(p map[string]*yaml.Node, become bool) string {
 	var files []string
 	for _, name := range append([]string{"ansible.cfg", "group_vars", "host_vars"}, listOf(p["vars_files"])...) {
-		if strings.Contains(name, "{{") {
+		if jinjaIn(name) {
 			return "vars_files to a file named by a Jinja expression, which may set who tasks run as"
 		}
 		// varsFiles refuses such a file; walking it could list the disk.
@@ -2038,7 +2040,7 @@ func (c *converter) doasWhy(p map[string]*yaml.Node, group *Group, become, netwo
 	// The files beside the playbook, and its vars_files, may set it too,
 	// and one that can't be read may.
 	for _, name := range append([]string{"ansible.cfg", "group_vars", "host_vars"}, listOf(p["vars_files"])...) {
-		if strings.Contains(name, "{{") || !filepath.IsLocal(name) {
+		if jinjaIn(name) || !filepath.IsLocal(name) {
 			return ": doas, but vars_files names a file the converter can't read, which may set ansible_become_method"
 		}
 		// linksOut lasts the whole conversion, so this walk gets its own
@@ -3093,7 +3095,7 @@ func delegateHost(n *yaml.Node) (string, string) {
 	switch {
 	case h == "" || n.Kind != yaml.ScalarNode:
 		return "", "uses a delegate_to that isn't a host name"
-	case strings.Contains(h, "{{"):
+	case jinjaIn(h):
 		return "", "uses a delegate_to the converter can't read, " + h + "; set on to the host it means"
 	case h == "localhost" || h == "127.0.0.1" || h == "::1":
 		return "controller", ""
@@ -3522,7 +3524,7 @@ func redacted(n *yaml.Node) *yaml.Node {
 // redactedKey is redacted for a mapping's key: one with Jinja in it could
 // evaluate to a secret, so it's left out (#2220).
 func redactedKey(k *yaml.Node) *yaml.Node {
-	if k != nil && k.Kind == yaml.ScalarNode && (strings.Contains(k.Value, "{{") || strings.Contains(k.Value, "{%")) {
+	if k != nil && k.Kind == yaml.ScalarNode && jinjaIn(k.Value) {
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secretLeftOut, Line: k.Line}
 	}
 	return redacted(k)
@@ -3990,7 +3992,7 @@ func plainEnv(n *yaml.Node) bool {
 		return false
 	}
 	for _, c := range n.Content {
-		if c.Kind != yaml.ScalarNode || strings.Contains(c.Value, "{{") {
+		if c.Kind != yaml.ScalarNode || jinjaIn(c.Value) {
 			return false
 		}
 	}
@@ -4058,13 +4060,15 @@ func (c *converter) expandPlays(body *hclwrite.Body, plays *yaml.Node, top strin
 		rel, err := filepath.Rel(top, path)
 		switch {
 		case why != "":
-		case target == "" || strings.Contains(target, "{{"):
+		case target == "" || jinjaIn(target):
 			why = "imports a playbook named by a Jinja expression, which the converter can't read"
 		case strings.ContainsFunc(target, unicode.IsSpace) || strings.Contains(target, "="):
 			// Not quoted: its key=value arguments can hold a value.
 			why = "imports a playbook with free-form arguments, which the converter doesn't read"
 		case err != nil || !filepath.IsLocal(rel):
 			why = "imports " + target + ", outside the playbook's directory, which the converter doesn't read"
+		case dotDot(target):
+			why = "imports " + target + ", a path through .., which the converter doesn't follow"
 		case reading[path]:
 			why = "imports " + target + ", which is already being read, so it would import itself"
 		}
@@ -4115,15 +4119,23 @@ func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
 		switch {
 		case e.Kind != yaml.ScalarNode:
 			return nil, "with a list that picks the first file that exists, which the converter doesn't follow"
-		case strings.Contains(e.Value, "{{") || strings.Contains(e.Value, "{%") || strings.ContainsAny(e.Value, "~$"):
+		case jinjaIn(e.Value) || strings.ContainsAny(e.Value, "~$"):
 			return nil, "to " + e.Value + ", a file named by a Jinja expression, ~ or a variable, which the converter can't read"
 		case !filepath.IsLocal(e.Value):
 			return nil, "to " + e.Value + ", outside the playbook's directory, which the converter doesn't read"
+		case slices.Contains(strings.Split(e.Value, "/"), ".."):
+			// Ansible joins it to each place it looks before it cleans it,
+			// so which file it reads isn't one the converter can be sure of
+			// (#2220 rescan 38).
+			return nil, "to " + e.Value + ", a path through .., which the converter doesn't follow"
 		}
 		// Ansible looks in vars/ beside the playbook first (#2220 rescan
 		// 38): the first that exists is the one it loads.
-		if p := path.Join("vars", e.Value); filepath.IsLocal(p) {
-			if _, err := os.Lstat(c.path(p)); err == nil {
+		// One already under vars/ isn't looked for under vars/vars/, which
+		// would read a file Ansible doesn't; the name must match exactly,
+		// as a case-blind disk would find another's.
+		if p := path.Join("vars", e.Value); filepath.IsLocal(p) && strings.Split(e.Value, "/")[0] != "vars" {
+			if exactlyNamed(c.path(p)) {
 				e = &yaml.Node{Kind: yaml.ScalarNode, Value: p, Line: e.Line}
 			}
 		}

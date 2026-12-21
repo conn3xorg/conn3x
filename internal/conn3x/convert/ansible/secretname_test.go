@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"fmt"
 	"math/rand"
 	"path/filepath"
 	"regexp"
@@ -118,7 +119,9 @@ func TestReviewEchoHidesSecretFlags(t *testing.T) {
 			if len(res.Review) == 0 {
 				t.Fatalf("%s: not sent to review, so not echoed:\n%s", cmd, out)
 			}
-			if strings.Contains(out, "SEKRET") || !strings.Contains(out, "ACME") {
+			// The secret is a signal, so ACME is withheld too (#2220, the
+			// blunt rule).
+			if strings.Contains(out, "SEKRET") {
 				t.Errorf("%s:\n%s", cmd, out)
 			}
 		}
@@ -139,27 +142,32 @@ func TestHostModulesRefusesSecretVariable(t *testing.T) {
 // -host-modules. A module named like a secret, as authorized_key is, keeps
 // its arguments, each read alone.
 func TestSecretNamesThatHoldNone(t *testing.T) {
-	res := convertString(t, `- hosts: all
+	const play = `- hosts: all
   tasks:
     - name: t
-      community.general.foo: {use_psk: true, validate_certs: no, ca_cert: /etc/CAfile1, ssh_key_bits: 4096, passphrase: SEKRETvalue1}
+      community.general.foo: {use_psk: true, validate_certs: no, ca_cert: /etc/CAfile1, ssh_key_bits: 4096%s}
       loop: "{{ q }}"
     - name: u
       authorized_key: {user: bob, key: PUBLICvalue1, path: /x}
       loop: "{{ q }}"
     - name: v
-      community.general.foo: use_psk=yes bind_pw=SEKRETvalue2
-`)
-	out := shown(res)
-	for _, want := range []string{"use_psk: true", "validate_certs: no", "ca_cert: /etc/CAfile1", "ssh_key_bits: 4096", "key: PUBLICvalue1", "use_psk=yes"} {
+      community.general.foo: %s
+`
+	// None of these is a secret signal, so the echo keeps them. A free
+	// form's use_psk=yes is one: its value has no tag, so it may be the
+	// string "yes".
+	out := shown(convertString(t, fmt.Sprintf(play, "", "x=1")))
+	for _, want := range []string{"use_psk: true", "validate_certs: no", "ca_cert: /etc/CAfile1", "ssh_key_bits: 4096", "key: PUBLICvalue1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("echo lacks %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "SEKRET") {
+	// With a secret beside them, everything is withheld (#2220, the blunt
+	// rule).
+	if out := shown(convertString(t, fmt.Sprintf(play, ", passphrase: SEKRETvalue1", "use_psk=yes bind_pw=SEKRETvalue2"))); strings.Contains(out, "SEKRET") {
 		t.Errorf("echo shows a secret:\n%s", out)
 	}
-	res = convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.foo: {use_psk: true, validate_certs: no, ca_cert: /etc/ca, key_id: ABC}\n")
+	res := convertHostModules(t, "- hosts: box\n  tasks:\n    - name: t\n      community.general.foo: {use_psk: true, validate_certs: no, ca_cert: /etc/ca, key_id: ABC}\n")
 	if len(res.Review) != 0 {
 		t.Errorf("review %+v\n%s", res.Review, res.HCL)
 	}
@@ -234,7 +242,7 @@ func TestReviewEchoHidesQuotedFlagValues(t *testing.T) {
 		"'foo --org ACME --password \"a SEKRETv1'",
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      shell: "+cmd+"\n      loop: \"{{ q }}\"\n")
-		if out := shown(res); len(res.Review) == 0 || strings.Contains(out, "SEKRET") || !strings.Contains(out, "ACME") {
+		if out := shown(res); len(res.Review) == 0 || strings.Contains(out, "SEKRET") {
 			t.Errorf("%s:\n%s", cmd, out)
 		}
 	}
@@ -351,7 +359,7 @@ func TestReviewEchoHidesFlagForms(t *testing.T) {
 		"'foo --contraseña_password SEKRETv1 --org ACME'",
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      shell: "+cmd+"\n      loop: \"{{ q }}\"\n")
-		if out := shown(res); len(res.Review) == 0 || strings.Contains(out, "SEKRET") || !strings.Contains(out, "ACME") {
+		if out := shown(res); len(res.Review) == 0 || strings.Contains(out, "SEKRET") {
 			t.Errorf("%s:\n%s", cmd, out)
 		}
 	}

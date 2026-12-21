@@ -136,15 +136,16 @@ func fileNoLog(r io.Reader, p string) bool {
 }
 
 // rawNoLog reports whether b holds no_log, plain or escaped, or is a
-// Vault-encrypted or UTF-16 file.
+// Vault-encrypted or UTF-16 file, or holds a Vault block anywhere, as an
+// inline !vault value does.
 func rawNoLog(b []byte) bool {
-	return bytes.HasPrefix(bytes.TrimLeft(b, " \t\r\n"), []byte("$ANSIBLE_VAULT;")) || bytes.HasPrefix(b, []byte{0xfe, 0xff}) || bytes.HasPrefix(b, []byte{0xff, 0xfe}) || escapedNoLog.Match(b)
+	return bytes.Contains(bytes.ToUpper(b), []byte("$ANSIBLE_VAULT")) || bytes.HasPrefix(b, []byte{0xfe, 0xff}) || bytes.HasPrefix(b, []byte{0xff, 0xfe}) || escapedNoLog.Match(b)
 }
 
 // nodeNoLog reports whether any scalar under n, a key or a value, decodes
-// to hold no_log in any case, or is !!binary, which hides what it holds. It follows no alias: the anchor is walked.
+// to hold no_log in any case, or is !!binary, which hides what it holds, or has a !vault tag. It follows no alias: the anchor is walked.
 func nodeNoLog(n *yaml.Node) bool {
-	if n.Kind == yaml.ScalarNode && (escapedNoLog.MatchString(n.Value) || n.Tag == "!!binary") {
+	if strings.Contains(strings.ToLower(n.Tag), "vault") || n.Kind == yaml.ScalarNode && (escapedNoLog.MatchString(n.Value) || n.Tag == "!!binary") {
 		return true
 	}
 	for _, c := range n.Content {
