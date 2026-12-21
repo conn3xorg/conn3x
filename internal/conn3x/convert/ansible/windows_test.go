@@ -37,7 +37,6 @@ func TestConvertChildDomainGolden(t *testing.T) {
 func TestWindowsMappings(t *testing.T) {
 	for task, wants := range map[string][]string{
 		`ansible.windows.win_file: {path: 'C:\app', state: directory}`: {"windows_directory {", `path = "C:\\app"`},
-		`win_copy: {dest: 'C:\app\x.txt', content: hello}`:             {"windows_file {", `path    = "C:\\app\\x.txt"`, `content = "hello"`},
 		`win_acl: {path: 'C:\app', user: 'BUILTIN\Users', rights: 'Read,Write', type: allow, state: present, inherit: 'ContainerInherit, ObjectInherit', propagation: None}`: {
 			"windows_acl {", "entry {", `principal   = "BUILTIN\\Users"`, `rights      = ["Read", "Write"]`, `inheritance = "container,object"`,
 		},
@@ -462,7 +461,8 @@ func TestConvertWinCopyRemoteSrc(t *testing.T) {
 		{task: `win_copy: {src: 'C:\app\app.conf.sample', dest: 'C:\app\app.conf', remote_src: true}`,
 			want: []string{"windows_file {", `path        = "C:\\app\\app.conf"`, `source_path = "C:\\app\\app.conf.sample"`}},
 		{task: `win_copy: {src: 'C:/opt/a.ini', dest: 'C:\a.ini', remote_src: yes, backup: yes}`, want: []string{`source_path = "C:/opt/a.ini"`}},
-		{task: `win_copy: {content: x, dest: 'C:\a.ini', remote_src: false}`, want: []string{`content = "x"`}},
+		// A literal content stays out (#2220 rescan 43).
+		{task: `win_copy: {content: x, dest: 'C:\a.ini', remote_src: false}`, review: "gives content a literal value"},
 		{task: `win_copy: {src: 'C:\opt\conf\', dest: 'C:\conf', remote_src: true}`, review: "copies a folder already on the host"},
 		{task: `win_copy: {src: 'C:/opt/conf/', dest: 'C:\conf', remote_src: true}`, review: "copies a folder already on the host"},
 		{task: `win_copy: {src: a.ini, dest: 'C:\a.ini', remote_src: true}`, review: "isn't a full path on a local drive"},

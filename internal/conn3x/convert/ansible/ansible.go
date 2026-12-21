@@ -2912,7 +2912,7 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 			steps[i].notes = append(steps[i].notes, "Its changed_when only decides when Ansible reports it changed, and nothing reads that: it has no notify, and nothing reads its register.")
 		}
 	}
-	base := convert.Slug(firstNonEmpty(name, mod))
+	base := convert.Slug(firstNonEmpty(redactedText(name), mod))
 	recorded := false
 	for i, s := range steps {
 		if s.module == "" {
@@ -3425,7 +3425,7 @@ func hideName(s string) string {
 	if convert.LooksSecret(s) {
 		return "…"
 	}
-	return s
+	return redactedText(s)
 }
 
 // redactedTask is redacted for a task, a block of them, a role entry or a
@@ -3509,7 +3509,9 @@ func redacted(n *yaml.Node) *yaml.Node {
 	}
 	c := *n
 	if n.Kind == yaml.ScalarNode {
-		c.Value = hideSecretArgs(n.Value)
+		// As a reason quotes it: a Jinja literal, a URL's user information
+		// and a password flag's value left out too (#2220 rescan 43).
+		c.Value = redactedText(n.Value)
 		// Text that looks like a secret goes whole: the rest of a match, such
 		// as a PEM body or a hash's digest, is the secret too.
 		if convert.LooksSecret(n.Value) {

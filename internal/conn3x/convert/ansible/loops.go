@@ -601,6 +601,9 @@ func redactedText(s string) string {
 		return jinjaLiteral.ReplaceAllString(span, "'…'")
 	})
 	s = urlUserinfo.ReplaceAllString(s, "${1}…@")
+	s = cmdSecret.ReplaceAllStringFunc(s, func(m string) string {
+		return m[:strings.IndexFunc(m, func(r rune) bool { return r != ' ' && r != '\t' })] + "(secret left out)"
+	})
 	return hideSecretArgs(s)
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -411,7 +412,7 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 			secretArgReads(k, v, seen, g)
 		}
 		scalarsIn(v, func(s string) {
-			if hideSecretArgs(s) != s || convert.LooksSecret(s) || urlSecret(s) {
+			if hideSecretArgs(s) != s || convert.LooksSecret(s) || urlSecret(s) || cmdSecret.MatchString(s) {
 				g("*")
 			}
 		})
@@ -1103,6 +1104,11 @@ func envSignal(env *yaml.Node) bool {
 	return false
 }
 
+// cmdSecret finds a password in a command line's places hideSecretArgs
+// doesn't read: curl's -u user:password, mysql's -pPASSWORD, sshpass's
+// -p, and a .netrc line's password (#2220 rescan 43).
+var cmdSecret = regexp.MustCompile(`(?:^|\s)-u\s+\S*:\S|(?:^|\s)-p[^\s\-;,.)]|\bsshpass\s+(?:-\S+\s+)*-p\s*\S|\blogin\s+\S+\s+password\s+\S`)
+
 // urlSecret reports whether s has a URL with a password, or anything Jinja
 // builds, in its user information, as https://u:{{ pw }}@h/ or CIFS's
 // //u:x@h/ do: a secret's place wherever it's written (#2220 rescan 43).
@@ -1121,6 +1127,15 @@ func urlSecret(s string) bool {
 // 43). It's "" when they hold none.
 func leakedLiteral(module string, args map[string]*yaml.Node, steps []step) string {
 	hidden := moduleOwnNoLogArgs(module)
+	if strings.HasSuffix(module, "win_copy") {
+		// win_copy's argspec doesn't mark content no_log, as copy's does,
+		// but it's the same file's text (#2220 rescan 43).
+		hidden = maps.Clone(hidden)
+		if hidden == nil {
+			hidden = map[string]bool{}
+		}
+		hidden["content"] = true
+	}
 	type lit struct{ arg, text string }
 	var lits []lit
 	for k, v := range args {
@@ -1162,13 +1177,13 @@ func leakedLiteral(module string, args map[string]*yaml.Node, steps []step) stri
 			// A short value, as x is, is in plenty of text by chance: it
 			// counts written whole.
 			if text == l.text || len(l.text) >= 4 && strings.Contains(text, l.text) {
-				return "gives " + l.arg + " a value its module's argspec hides (no_log), which a step would write into the plan and state; pass it to a write-only argument from a sensitive variable"
+				return "gives " + l.arg + " a literal value, which the module's argspec hides (no_log) or which is a file's whole text, and a step would write it into the plan and state; pass it to a write-only argument from a sensitive variable"
 			}
 		}
 		if urlSecret(text) {
 			return "has a password in a URL, which " + looksSecret + "; a step would write it into the plan and state, so pass it from a sensitive variable where the module takes one"
 		}
-		if hideSecretArgs(text) != text {
+		if hideSecretArgs(text) != text || cmdSecret.MatchString(text) {
 			return "has an argument that " + looksSecret + ", such as a password flag; a step would write it into the plan and state, so pass it to a write-only argument from a sensitive variable"
 		}
 	}

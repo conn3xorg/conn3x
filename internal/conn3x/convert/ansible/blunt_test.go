@@ -1062,3 +1062,433 @@ func TestSecretPathsRescan42(t *testing.T) {
 		})
 	}
 }
+
+// Rescan 43's routes: a task's args: overwriting what the module's own
+// value gives; reasons and echoes quoting a task's text; a literal in an
+// argument a module's argspec hides, copy's content too; a URL's user
+// information and a command line's password; and an environment name
+// that isn't a plain identifier. Each holds a secret, ZZS, which must
+// not reach the output, in a play and, for R*, under -role.
+func TestSecretPathsRescan43(t *testing.T) {
+	literalOnly := map[string]bool{"h10": true, "h12": true, "p8": true}
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	t.Setenv("ANSIBLE_FACTS_MODULES", "")
+	t.Setenv("ANSIBLE_INVENTORY", "")
+	for name, files := range map[string]map[string]string{
+		"d16": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - include_tasks: {file: g.yml, apply: {environment: {GCP_SERVICE_ACCOUNT_CONTENTS: \"{{ sv }}\"}}}\n      args: {apply: {tags: [x]}}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"d21": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - include_role: {name: r, apply: {environment: {GCP_SERVICE_ACCOUNT_CONTENTS: \"{{ sv }}\"}}}\n      args: {apply: {tags: [x]}}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"d38": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - set_fact: {db_password: '{{ sv }}'}\n      args: {db_password: true}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"d38c": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - add_host: {name: h, ansible_password: '{{ sv }}'}\n      args: {ansible_password: yes}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"d62": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - action: {module: set_fact, db_password: '{{ sv }}'}\n      args: {db_password: true}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"d65": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - set_fact: {db_password: '{{ sv }}'}\n      args: {db_password: yes}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"h7": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {dest: /tmp/x, content: \"{{ 'ZZS_lit' | b64encode }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"h8": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {dest: /tmp/x, content: \"{{ x | default('ZZS_lit') }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"p7": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {dest: /tmp/x, content: \"k={{ lookup('env','K') | default('ZZS_lit', true) }}\\n\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"h11": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - command: \"mysql --password={{ pw | default('ZZS_lit') }}\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"h12": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - command: \"curl -H {{ ('Authorization: Bearer ZZS_lit') | quote }} http://x\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"h14": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - file: {path: \"/srv/{{ lookup('pipe','vault read -field=x y', token='ZZS_lit') }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"h15": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - file: {path: \"/srv/{{ lookup('community.general.passwordstore','x', passphrase='ZZS_lit') }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"h16": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - file: {path: \"/srv/{{ lookup('aws_ssm','x', aws_secret_key='ZZS_lit', aws_access_key='AKIA') }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"N1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  tasks:\n    - name: use\n      file: {path: \"/srv/{{ lookup('community.hashi_vault.hashi_vault', 'secret=secret/x:v token=ZZS_lit url=http://v') }}\", state: directory}\n",
+		},
+		"N2": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  tasks:\n    - name: use\n      file: {path: \"/srv/{{ lookup('community.hashi_vault.hashi_vault', 'secret/x', token='ZZS_lit') }}\", state: directory}\n",
+		},
+		"N3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  tasks:\n    - name: use\n      file: {path: \"/srv/{{ lookup('url', 'https://u:ZZS_lit@h/x') }}\", state: directory}\n",
+		},
+		"N4": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  tasks:\n    - name: use\n      file: {path: \"/srv/{{ lookup('url', 'https://h/x', password='ZZS_lit') }}\", state: directory}\n",
+		},
+		"N7": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  tasks:\n    - name: use\n      file: {path: \"/srv/{{ lookup('community.general.onepassword', 'x', master_password='ZZS_lit') }}\", state: directory}\n",
+		},
+		"N8": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  tasks:\n    - name: use\n      file: {path: \"/srv/{{ lookup('amazon.aws.aws_secret', 'x', aws_secret_key='ZZS_lit') }}\", state: directory}\n",
+		},
+		"L3": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - apt: {deb: 'https://u:ZZS_lit@h/x.deb'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"L4": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - yum: {name: 'https://u:ZZS_lit@h/x.rpm'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"L4b": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - dnf: {name: ['https://u:ZZS_lit@h/x.rpm']}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"s3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - script: \"--password=ZZS_lit\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"s4": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - script: password=ZZS_lit\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"s6": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - script: PASSWORD=ZZS_lit ./setup.sh\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"s13": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {src: \"token=ZZS_lit\", dest: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"e3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: dest=/tmp/x content=ZZS_lit\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"e3m": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {dest: /tmp/x, content: ZZS_lit}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"g3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {dest: /etc/api.key, content: \"ZZS_lit\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"g4": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {dest: /root/.pgpass, content: \"db:5432:app:app:ZZS_lit\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"g5": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {dest: /tmp/x, content: \"machine github.com login bob ZZS_lit\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"g6": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {dest: /tmp/x, content: \"{\\\"auths\\\":{\\\"r\\\":{\\\"auth\\\":\\\"ZZS_lit\\\"}}}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"g8": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {dest: /tmp/x, content: \"AKIAIOSFODNN7ZZS1\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"g13": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {dest: /etc/vault_pass, content: \"ZZS_lit\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"g14": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - copy: {dest: /etc/ssl/private/x.key, content: \"ZZS_lit\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"L1": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - get_url: {url: 'https://u:ZZS_lit@h/x', dest: /tmp/y, checksum: 'sha256:0000000000000000000000000000000000000000000000000000000000000000'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"L13": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - docker_image: {name: 'https://u:ZZS_lit@h/img', source: pull}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"L14": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - mount: {path: /mnt, src: '//u:ZZS_lit@h/share', fstype: cifs, state: mounted, opts: 'username=u'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"L17": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - ini_file: {path: /etc/x, section: s, option: url, value: 'https://u:ZZS_lit@h/x'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V1": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - get_url: {url: 'https://u:{{ sv }}@h/x', dest: /tmp/y, checksum: 'sha256:0000000000000000000000000000000000000000000000000000000000000000'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V2": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - unarchive: {src: 'https://u:{{ sv }}@h/x.tgz', dest: /opt, remote_src: true}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V3": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - apt: {deb: 'https://u:{{ sv }}@h/x.deb'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V4": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - yum: {name: 'https://u:{{ sv }}@h/x.rpm'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V5": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - pip: {name: 'git+https://u:{{ sv }}@h/x.git'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V6": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - rpm_key: {key: 'https://u:{{ sv }}@h/k.asc'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V7": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - apt_key: {url: 'https://u:{{ sv }}@h/k.asc'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V8": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - apt_repository: {repo: 'deb https://u:{{ sv }}@h/x stable main'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V9": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - yum_repository: {name: x, description: x, baseurl: 'https://u:{{ sv }}@h/x', gpgkey: 'https://u:{{ sv }}@h/k'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V10": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - git: {repo: 'https://u:{{ sv }}@h/x.git', dest: /opt/x, version: v1}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V11": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - pip: {name: x, extra_args: '--index-url https://u:{{ sv }}@h/simple'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V12": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - npm: {name: x, global: true, registry: 'https://u:{{ sv }}@h/'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"V13": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - docker_image: {name: 'https://u:{{ sv }}@h/img', source: pull}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"w1v": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - get_url: {url: 'https://u:{{ sv }}@h/x', dest: /tmp/y, checksum: 'sha256:0000000000000000000000000000000000000000000000000000000000000000'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"u1": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - get_url: {url: 'https://{{ plainv }}:{{ sv }}@h/x', dest: /tmp/y}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"u2": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - command: 'curl https://u:{{ sv }}@h/x'\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"u3": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - command: 'curl -u admin:{{ sv }} https://h/x'\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"u4": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - command: 'mysql -p{{ sv }} -e q'\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"u5": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - command: 'mysql --password={{ sv }} -e q'\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"u6": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - command: 'sshpass -p {{ sv }} ssh h'\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"u7": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - apt_repository: {repo: 'deb https://u:{{ sv }}@h/x stable main'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"u8": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - yum_repository: {name: x, description: x, baseurl: 'https://u:{{ sv }}@h/x'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"u9": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - git: {repo: 'https://{{ sv }}@github.com/x/y', dest: /opt/x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"u10": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - pip: {name: x, extra_args: '--index-url https://u:{{ sv }}@pypi.h/simple'}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"en1": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: gcp\n      google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n      environment: {\" GCP_SERVICE_ACCOUNT_CONTENTS\": \"{{ sv }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"en2": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: gcp\n      google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n      environment: {\"A=1 GCP_SERVICE_ACCOUNT_CONTENTS\": \"{{ sv }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"en3": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: gcp\n      google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n      environment: {\"\tGCP_SERVICE_ACCOUNT_CONTENTS\": \"{{ sv }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"en4": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: gcp\n      google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n      environment: {\"A=1;GCP_SERVICE_ACCOUNT_CONTENTS\": \"{{ sv }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"en5": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: gcp\n      google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n      environment: {\"A=1\\nGCP_SERVICE_ACCOUNT_CONTENTS\": \"{{ sv }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"en15": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  environment: {\" GCP_SERVICE_ACCOUNT_CONTENTS\": \"{{ sv }}\"}\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"en18": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - block:\n        - google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n      environment: {' GCP_SERVICE_ACCOUNT_CONTENTS': x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"en19": {
+			"g.yml":                  "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"inc.yml":                "- copy: {dest: /tmp/x}\n",
+			"roles/r/tasks/main.yml": "- name: gcp\n  google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n",
+			"site.yml":               "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - include_tasks: {file: g.yml, apply: {environment: {' GCP_SERVICE_ACCOUNT_CONTENTS': x}}}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"e3win": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - win_copy: {dest: c:/x, content: ZZS_lit}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"p1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - name: \"set {{ 'ZZS_lit' | b64encode }}\"\n      user: {name: bob, password: x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"N5": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  tasks:\n    - name: use\n      file: {path: \"/srv/{{ lookup('url', 'https://h/x', headers={'X-Api': 'ZZS_lit'}) }}\", state: directory}\n",
+		},
+		"O5": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  tasks:\n    - name: use\n      command: \"echo {{ lookup('url', 'https://h/x', headers={'X-Api': 'ZZS_lit'}) }}\"\n",
+		},
+		"h10": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - lineinfile: {path: /etc/x, line: \"k={{ 'ZZS_lit' | b64encode }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"p8": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - template: {src: x.j2, dest: \"/x/{{ lookup('pipe','pass show db') | default('ZZS_lit') }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertWith(filepath.Join(writeRole(t, files), "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// These have no signal, so their plain var is written: only
+			// their literal, which a reason or an echo quoted, must stay
+			// out.
+			if literalOnly[name] {
+				leaks(t, res, "ZZS_lit")
+				return
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+	for name, files := range map[string]map[string]string{
+		"RA": {
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nplainv: plainvalue\n",
+			"roles/r/tasks/main.yml":    "- copy: {dest: /root/.pgpass, content: \"db:5432:app:app:ZZS_lit\"}\n- name: ctl2\n  file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"RB1": {
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nplainv: plainvalue\n",
+			"roles/r/tasks/main.yml":    "- copy: {dest: /tmp/x, content: \"{{ x | default('ZZS_lit') }}\"}\n- name: ctl2\n  file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"RB2": {
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nplainv: plainvalue\n",
+			"roles/r/tasks/main.yml":    "- file: {path: \"/srv/{{ lookup('community.hashi_vault.hashi_vault', 'secret/x', token='ZZS_lit') }}\", state: directory}\n- name: ctl2\n  file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"RB3": {
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nplainv: plainvalue\n",
+			"roles/r/tasks/main.yml":    "- command: \"mysql --password={{ pw | default('ZZS_lit') }}\"\n- name: ctl2\n  file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"RC": {
+			"roles/r/defaults/main.yml": "sv: ZZS_sv\nplainv: plainvalue\n",
+			"roles/r/tasks/main.yml":    "- google.cloud.gcp_compute_address: {name: a, region: r, address_type: INTERNAL}\n  environment: {\" GCP_SERVICE_ACCOUNT_CONTENTS\": \"{{ sv }}\"}\n- name: ctl2\n  file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertRole(filepath.Join(writeRole(t, files), "roles", "r"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}
