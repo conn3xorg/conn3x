@@ -1935,3 +1935,193 @@ func TestSecretPathsRescan45(t *testing.T) {
 		}
 	}
 }
+
+// Rescan 46's routes: every task key but the module's, a YAML comment
+// an echo wrote, a shell's backslash-newline and $'…' quoting, a play or
+// task var the gate trips on, and a --passw flag. Every secret in a
+// fixture must stay out, in a play and, where it has one, under -role.
+func TestSecretPathsRescan46(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	t.Setenv("ANSIBLE_FACTS_MODULES", "")
+	t.Setenv("ANSIBLE_INVENTORY", "")
+	secretTok := regexp.MustCompile(`ZZS[A-Za-z0-9_$-]*|glpat-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9]+`)
+	tokens := func(files map[string]string) []string {
+		seen := map[string]bool{}
+		for p, src := range files {
+			if strings.Contains(p, "/files/") || strings.Contains(p, "/templates/") {
+				continue
+			}
+			for _, tok := range secretTok.FindAllString(src, -1) {
+				seen[tok] = true
+			}
+		}
+		var out []string
+		for tok := range seen {
+			out = append(out, tok)
+		}
+		return out
+	}
+	for name, files := range map[string]map[string]string{
+		"f16": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - mount: {path: /mnt, src: \"{{ item }}\", fstype: cifs, state: mounted}\n      loop: [\"//u:ZZS_f16@h/share\", \"//h/other\"]\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"f7": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - lineinfile: {path: /etc/hosts, line: \"{{ item }}\"}\n      loop: [\"mysql -uroot -pZZS_f7\", \"b\"]\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"g1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - lineinfile: {path: /root/.netrc, line: \"{{ item }}\"}\n      loop: [\"machine h login u password ZZS_g1\", \"machine i login v password ZZS_g1b\"]\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"f6": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - file: {path: \"/opt/{{ item.n }}\", owner: \"{{ item.o }}\", state: directory}\n      loop:\n        - {n: a, o: \"https://u:ZZS_f6@h/\"}\n        - {n: b, o: root}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c10": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - file: {path: \"/opt/{{ item }}\", state: directory}\n      loop: [ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345, b]\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c40": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - file: {path: \"/opt/{{ item }}\", state: directory}\n      with_items: [ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345, b]\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c44": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - apt: {name: \"{{ item }}\"}\n      loop: [ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345, b]\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c51": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - user: {name: \"{{ item }}\"}\n      loop: [ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345, b]\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c45": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - file: {path: \"/opt/{{ item }}\", state: directory}\n      loop: [\"https://u:ZZS_c45@h/x\", b]\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c47": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - file: {path: \"/opt/{{ item }}\", state: directory}\n      loop: [\"--password ZZS_c47\", b]\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"f8": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - service: {name: \"{{ item }}\", state: started}\n      loop: [\"curl -u admin:ZZS_f8 https://h\", nginx]\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"RL1": {
+			"roles/r/defaults/main.yml":     "port: 8080\nshares: [\"//u:ZZS_rl2@h/share\", \"//h/o\"]\nopts:\n  args: [\"--password\", \"ZZS_e1\"]\ncmds: [[\"sshpass\", \"-p\", \"ZZS_e2\", \"ssh\"]]\ncurl_opts: \"-u admin:ZZS_e3\"\nargv_default: [\"curl\", \"-u\", \"admin:ZZS_e6\", \"https://h/\"]\nsvc:\n  flags:\n    - name: a\n      run: [\"mysql\", \"-uroot\", \"-pZZS_e7\"]\nctn_env: {DB_PASSWORD: ZZS_e8, PLAIN: ZZS_e8plain}\nnested: {a: {b: [{c: [\"docker\", \"login\", \"-u\", \"u\", \"-p\", \"ZZS_e9\"]}]}}\nsplit: [\"--password\",\n  \"ZZS_e10\"]\nmixed: [\"app\", \"--password\", 123, \"ZZS_e11\"]\nmixed2: [\"app\", \"--password\", {v: ZZS_e12}]\nmixed3: [\"app\", \"--password\", [\"ZZS_e13\"]]\ntokd: [\"a\", \"ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345\"]\nurlu: {repo: \"https://tok_ZZS_e14@github.com/o/r\"}\n",
+			"roles/r/files/app.conf":        "password=ZZS_file\n",
+			"roles/r/tasks/main.yml":        "- mount: {path: /mnt, src: \"{{ item }}\", fstype: cifs, state: mounted}\n  loop: [\"//u:ZZS_rl1@h/share\", \"//h/other\"]\n- mount: {path: /mnt2, src: \"{{ item }}\", fstype: cifs, state: mounted}\n  loop: \"{{ shares }}\"\n- lineinfile: {path: /etc/x, line: \"{{ item }}\"}\n  loop: [\"mysql -uroot -pZZS_rl3\", \"b\"]\n- command: app {{ opts.args | join(' ') }}\n  args: {creates: /x}\n- command: curl {{ curl_opts }} https://h/\n  args: {creates: /y}\n- command:\n    argv: \"{{ argv_default }}\"\n    creates: /z\n- docker_container: {name: x, image: y, env: \"{{ ctn_env }}\"}\n- file: {path: \"/opt/{{ svc.flags[0].name }}{{ nested.a.b[0].c[0] }}{{ split[0] }}{{ mixed[0] }}{{ mixed2[0] }}{{ mixed3[0] }}{{ tokd[0] }}{{ urlu.repo }}{{ cmds[0][0] }}\", state: directory}\n",
+			"roles/r/templates/app.conf.j2": "password=ZZS_tpl {{ port }}\n",
+			"site.yml":                      "- hosts: web\n  gather_facts: false\n  roles:\n    - role: r\n",
+		},
+		"RW1": {
+			"roles/r/defaults/main.yml":     "port: 8080\nmode: a\n",
+			"roles/r/files/app.conf":        "password=ZZS_file\n",
+			"roles/r/tasks/main.yml":        "- file: {path: /opt/a, state: directory}\n  when: mode == 'ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345'\n- file: {path: /opt/b, state: directory}\n  when: mode == 'https://u:ZZS_w2@h/'\n- file: {path: /opt/c, state: directory}\n  when: mode == '--password ZZS_w3'\n- file: {path: /opt/d, state: directory}\n  when: mode != 'curl -u admin:ZZS_w4 h'\n- command: /bin/app\n  args: {creates: /x}\n  when: \"'sshpass -p ZZS_w5' in mode\"\n- file: {path: /opt/e, state: directory}\n  become: true\n  become_user: \"ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345\"\n- command: /bin/app2\n  args: {creates: /y}\n  become_user: \"u:ZZS_w7@h\"\n- file: {path: /opt/f, state: directory}\n  delegate_to: \"https://u:ZZS_w8@h\"\n",
+			"roles/r/templates/app.conf.j2": "password=ZZS_tpl {{ port }}\n",
+			"site.yml":                      "- hosts: web\n  gather_facts: false\n  roles:\n    - role: r\n",
+		},
+		"RH1": {
+			"roles/r/defaults/main.yml":     "port: 8080\nmode: a\n",
+			"roles/r/files/app.conf":        "password=ZZS_file\n",
+			"roles/r/handlers/main.yml":     "- name: h1\n  command: {argv: [sshpass, -p, ZZS_hp1, ssh, h, restart]}\n- name: h2\n  service: {name: \"{{ item }}\", state: restarted}\n  loop: [\"https://u:ZZS_hp2@h/\", b]\n- name: h3\n  shell: \"systemctl restart x # ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345\"\n- name: h4\n  service: {name: x, state: restarted}\n  when: mode == \"https://u:ZZS_hp4@h/\"\n- name: h5\n  docker_container: {name: x, image: y, restart: true, env: {DB_PASSWORD: ZZS_hp5}}\n- name: h6\n  command: \"app reload --password #ZZS_hp6\"\n",
+			"roles/r/tasks/main.yml":        "- command: {argv: [sshpass, -p, ZZS_p1, ssh, h, \"true\"]}\n  register: r1\n  changed_when: false\n- command: \"app --password #ZZS_p2 status\"\n  register: r2\n  changed_when: false\n  failed_when: false\n- shell: \"curl -s https://tok_ZZS_p3@h/status\"\n  register: r3\n  changed_when: false\n- stat: {path: \"/opt///u:ZZS_p4@h\"}\n  register: r4\n- file: {path: /opt/a, state: directory}\n  when: r1.rc == 0 and r2.rc == 0 and r3.stdout == 'ok' and r4.stat.exists\n  notify: [h1, h2, h3, h4, h5, h6]\n- command: /bin/check\n  register: r5\n  changed_when: false\n  environment: {API_TOKEN: ZZS_p5}\n- file: {path: /opt/b, state: directory}\n  when: r5.rc == 0\n- shell: |\n    app --pa\\\n    ssword ZZS_p6 status\n  register: r6\n  changed_when: false\n- file: {path: /opt/c, state: directory}\n  when: r6.rc == 0\n",
+			"roles/r/templates/app.conf.j2": "password=ZZS_tpl {{ port }}\n",
+			"site.yml":                      "- hosts: web\n  gather_facts: false\n  roles:\n    - role: r\n",
+		},
+		"c13": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - file: {path: /opt/a, state: directory}\n      become_user: ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"c16": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - file: {path: /opt/a, state: directory}\n      delegate_to: ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"f13": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - apt: {name: vim}\n      delegate_to: \"u:ZZS_f13@h\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"y3": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    # - shell: mysql -uroot -pZZS_y3 -e \"flush privileges\"\n    - shell: mysql --defaults-file=/root/.my.cnf -e \"flush privileges\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"y4": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - shell: /bin/app  # old: curl -u admin:ZZS_y4 https://h/\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"y7": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    # token ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345\n    - shell: /bin/app\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"y8": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - shell: /bin/app # https://u:ZZS_y8@h/\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"y10": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - mysql_user: {name: a, password: lit}\n    # - shell: mysql -uroot -pZZS_y10 -e x\n    - shell: /bin/app  # curl -u admin:ZZS_y10b h\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"RY1": {
+			"roles/r/defaults/main.yml":     "port: 8080\n",
+			"roles/r/files/app.conf":        "password=ZZS_file\n",
+			"roles/r/handlers/main.yml":     "- name: h1\n  # was: mysql -uroot -pZZS_yh\n  shell: /bin/reload\n",
+			"roles/r/tasks/main.yml":        "# - shell: curl -u admin:ZZS_yr1 https://h/\n- shell: /bin/app\n  notify: h1\n- shell: /bin/app2   # sshpass -p ZZS_yr2 ssh h\n",
+			"roles/r/templates/app.conf.j2": "password=ZZS_tpl {{ port }}\n",
+			"site.yml":                      "- hosts: web\n  gather_facts: false\n  roles:\n    - role: r\n",
+		},
+		"j1": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - shell: |\n        app --pa\\\n        ssword ZZS_j1 run\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"j2": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - shell: |\n        curl -\\\n        u admin:ZZS_j2 https://h/\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"j7": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - shell: \"curl -u $'admin\\\\x3aZZS_j7' https://h/\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"j8": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - shell: \"sshpass $'-p' ZZS_j8 ssh h\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"b19": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    opts: \"--password ZZS_b19\"\n  tasks:\n    - command: app {{ opts }}\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"b21": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    uu: \"admin:ZZS_b21\"\n  tasks:\n    - command: curl -u {{ uu }} https://h/\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"b22": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    repo: \"https://tok_ZZS_b22@github.com/o/r\"\n  tasks:\n    - git: {repo: \"{{ repo }}\", dest: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"b25": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n    av: [\"sshpass\", \"-p\", \"ZZS_b25\", \"ssh\", \"h\"]\n  tasks:\n    - command:\n        argv: \"{{ av }}\"\n        creates: /x\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"b26": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - command: curl -u {{ uu }} https://h/\n      args: {creates: /x}\n      vars: {uu: \"admin:ZZS_b26\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"b27": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - command: app {{ o }}\n      args: {creates: /x}\n      vars: {o: [\"--password\", \"ZZS_b27\"]}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"b15b": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - command: mysql -uroot --passw ZZS_b15 db\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+		"h43": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    sv: ZZS_sv\n    plainv: plainvalue\n  tasks:\n    - command: app --passw ZZS_h43 run\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ sv }}\", state: directory}\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, files)
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tok := range tokens(files) {
+				// A comment is no signal, so the y fixtures' plain var is
+				// written: only the commented secret must stay out.
+				if tok == "ZZS_sv" && strings.HasPrefix(name, "y") {
+					continue
+				}
+				leaks(t, res, tok)
+			}
+			if _, ok := files["roles/r/tasks/main.yml"]; ok {
+				if res, err = ConvertRole(filepath.Join(dir, "roles", "r")); err != nil {
+					t.Fatal(err)
+				}
+				for f := range res.Files {
+					if strings.HasPrefix(f, "files/") || strings.HasPrefix(f, "templates/") {
+						delete(res.Files, f)
+					}
+				}
+				for _, tok := range tokens(files) {
+					leaks(t, res, tok)
+				}
+			}
+		})
+	}
+	for _, v := range []string{"app --pa\\\nssword x run", "curl -u $'admin\\x3ax' https://h/", "sshpass $'-p' x ssh h", "mysql --passw x db", "u:x@h"} {
+		if textGate([]string{v}) == "" {
+			t.Errorf("textGate(%q) = \"\"", v)
+		}
+	}
+	if textGate([]string{"email:a@b"}) != "" {
+		t.Error("a subject alternative name trips the gate")
+	}
+}

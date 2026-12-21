@@ -1117,22 +1117,40 @@ func envSignal(env *yaml.Node) bool {
 // a space after a login, as docker, podman and helm take it, or for
 // mongo, useradd, usermod, mysql and mariadb; sshpass's -p; a .netrc
 // line's password; a quoted flag named like a secret before its value;
-// curl's --proxy-user or -U with user:password; and a secret flag whose
-// value starts with -, as --password -x (#2220 rescan 45).
+// curl's --proxy-user or -U with user:password; a secret flag whose
+// value starts with -, as --password -x (#2220 rescan 45); a --pas… or
+// --pw… flag; and curl's -u or --user given by Jinja, which can hold a
+// password (#2220 rescan 46).
 var cmdSecret = regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u['"]?\s*['"]?[^\s'":]*['"]?:['"]?[^\s'"]|--user[\s=]+['"]?[^\s'":]*['"]?:['"]?[^\s'"]|-p(?:['"][^'"\s]|[^\s'"]))` +
 	`|\b(?:login|mongo\w*|useradd|usermod|mysql\w*|mariadb\w*)\b.*?\s['"]?-p['"]?\s+\S|\bsshpass\s+(?:-\S+\s+)*-p\s*\S|\blogin\s+\S+\s+password\s+\S` +
 	`|['"]-{1,2}[A-Za-z_-]*(?:pass|token|secret|key)[A-Za-z_-]*['"][\s=]+\S` +
 	`|(?:^|\s)(?:--proxy-user|-U)[\s=]*['"]?[^\s'":]*['"]?:\S` +
 	`|(?:^|\s)--?[A-Za-z_-]*(?:pass|token|secret)[A-Za-z_-]*[\s=]+-\S` +
-	`|(?:^|\s)--(?:pas|pw)[A-Za-z]*[\s=]+\S`)
+	`|(?:^|\s)--(?:pas|pw)[A-Za-z]*[\s=]+\S` +
+	`|(?:^|\s)(?:-u|--user|-U|--proxy-user)[\s=]+['"]?\{\{`)
+
+// bareUserinfo is user:password@host without a scheme.
+var bareUserinfo = regexp.MustCompile(`(?:^|[\s'"=])([^\s/@:'"=]+):[^\s/@]+@[A-Za-z0-9\[]`)
 
 // urlSecret reports whether s has a URL with a password, or anything Jinja
 // builds, in its user information, as https://u:{{ pw }}@h/ or CIFS's
 // //u:x@h/ do: a secret's place wherever it's written (#2220 rescan 43).
 func urlSecret(s string) bool {
 	// Any user information, a token alone too, as https://TOKEN@h/ has
-	// (#2220 rescan 45).
-	return urlUserinfo.MatchString(s)
+	// (#2220 rescan 45), and user:password@host with no scheme, as an ssh
+	// target or a delegate_to can be written (#2220 rescan 46).
+	if urlUserinfo.MatchString(s) {
+		return true
+	}
+	for _, m := range bareUserinfo.FindAllStringSubmatch(s, -1) {
+		// A certificate's subject alternative name, email:a@b, isn't one.
+		switch strings.ToLower(m[1]) {
+		case "email", "dns", "ip", "uri", "rid", "dirname", "othername", "mailto":
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // leakedLiteral is why a module's steps can't be written: secretGate on
