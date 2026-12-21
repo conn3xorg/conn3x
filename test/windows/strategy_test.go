@@ -6,6 +6,7 @@
 package windowshost
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/opentofu/opentofu/internal/conn3x/modules/windows"
 )
 
 // TestRebootLockPerHost checks the reboot lock under both strategies. The
@@ -22,8 +25,8 @@ import (
 // for two hosts: the lock is keyed by address. A second circuit holds a 20 s
 // step on "one". The reboot step on "one" takes that host's lock exclusive,
 // so it waits for the hold, and the step after it can't start before the
-// hold ends. Nothing is pending, so nothing reboots, but the reboot step
-// holds the lock through its whole apply all the same. On "two", per_host
+// hold ends. Nothing is pending (checked first), so nothing reboots, but the
+// reboot step holds the lock through its whole apply all the same. On "two", per_host
 // carries on during the hold; lockstep waits for "one".
 func TestRebootLockPerHost(t *testing.T) {
 	bin := os.Getenv("CONN3X_WIN_BIN")
@@ -32,6 +35,17 @@ func TestRebootLockPerHost(t *testing.T) {
 	}
 	if env(t, "CONN3X_WIN_HOST") != "127.0.0.1" {
 		t.Skip("needs loopback sshd, so localhost is a second name for the same host")
+	}
+	// With a reboot pending, the reboot step restarts the runner and the job
+	// dies with no log (#2274). Say what an earlier test left instead.
+	host := connect(t)
+	if pending, err := windows.PendingReboot(context.Background(), host); err != nil {
+		t.Fatal(err)
+	} else if pending {
+		t.Skipf("a reboot is pending, and the reboot step would restart the runner:\n%s", run(t, host, `$n = 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName'
+'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired', 'HKLM:\SOFTWARE\Conn3x\RebootRequired' | Where-Object { Test-Path -LiteralPath $_ }
+(Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).PendingFileRenameOperations
+"name $((Get-ItemProperty -LiteralPath "$n\ActiveComputerName").ComputerName) to $((Get-ItemProperty -LiteralPath "$n\ComputerName").ComputerName)"`, nil).Text)
 	}
 	key := env(t, "CONN3X_WIN_KEY")
 	if abs, err := filepath.Abs(key); err == nil {
