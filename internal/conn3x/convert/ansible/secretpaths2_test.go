@@ -86,6 +86,18 @@ func TestBuiltNameLiteral(t *testing.T) {
 		"{{ vars.vars }}":                               true,
 		"{{ vars [ \"vars\" ] }}":                       true,
 		"{{ hostvars.ansible_delegated_vars }}":         true,
+		"{{ ansible_delegated_vars['h'].vars }}":        true,
+		"{{ ansible_delegated_vars['h']['hostvars'] }}": true,
+		"{{ ansible_facts }}":                           true,
+		"{{ ansible_facts | to_json }}":                 true,
+		"{{ vars.ansible_facts }}":                      true,
+		"{{ hostvars['h']['ansible_facts'] }}":          true,
+		"{{ ansible_local }}":                           true,
+		"{{ ansible_facts.items() }}":                   true,
+		"{{ ansible_facts.os_family }}":                 false,
+		"{{ ansible_facts['os_family'] | lower }}":      false,
+		"{{ hostvars['h']['ansible_facts']['fx'] }}":    false,
+		"{{ ansible_delegated_vars['h']['x'] }}":        false,
 		"{{ (lookup)('va' ~ 'rs', 'seed') }}":           true,
 		"{% set l = lookup %}{{ l('vars', 'seed') }}":   true,
 		"{{ [lookup][0]('vars', 'seed') }}":             true,
@@ -2052,6 +2064,91 @@ func TestSecretPathsRescan26(t *testing.T) {
 					leaks(t, res, s)
 				}
 			}
+		})
+	}
+}
+
+// An aggregate, as vars, hostvars[h], ansible_delegated_vars[h],
+// ansible_facts or ansible_local, read whole rather than down to one
+// literal name, holds every name it gathers, cached set_facts among
+// ansible_facts: it withholds every name (#2220 rescan 27).
+func TestSecretPathsRescan27(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	for name, tc := range map[string]struct {
+		files  map[string]string
+		absent []string
+	}{
+		"a43_dv_vars": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_delegated_vars['ZZSh2'].vars }}\"\n      delegate_to: ZZSh2\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"a44_dv_subvars": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_delegated_vars['ZZSh2']['vars'] }}\"\n      delegate_to: ZZSh2\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"b01_dv_hv": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_delegated_vars['ZZSh2']['hostvars'] }}\"\n      delegate_to: ZZSh2\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"b02_dv_vars_json": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_delegated_vars['ZZSh2']['vars'] | to_json }}\"\n      delegate_to: ZZSh2\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"a50_facts_cache": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n    - set_fact:\n        fx: \"{{ p_sec }}\"\n        cacheable: true\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_facts }}\"\n\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"a51_facts_cache_nt": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n    - set_fact:\n        fx: \"{{ p_sec }}\"\n        cacheable: true\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ ansible_facts | to_json }}\"\n\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"c06_facts_tie": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n    af: \"{{ ansible_facts }}\"\n  tasks:\n    - set_fact:\n        fx: \"{{ p_sec }}\"\n        cacheable: true\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ af }}\"\n\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"c07_hv_lit_facts": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n    - set_fact:\n        fx: \"{{ p_sec }}\"\n        cacheable: true\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ hostvars['ZZSh1']['ansible_facts'] }}\"\n\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+		"c08_v_facts": {map[string]string{
+			"hosts.ini": "[web]\nZZSh1 ansible_host=ZZShost1 ansible_user=ZZSuser ansible_port=54321\nZZSh2 ansible_host=ZZShost2 ansible_user=ZZSuser ansible_port=54321\n",
+			"site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_ctl: ZZSctl\n    p_sec: ZZSpv\n\n  tasks:\n    - set_fact:\n        fx: \"{{ p_sec }}\"\n        cacheable: true\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ vars.ansible_facts }}\"\n\n    - name: ctl\n      file:\n        path: \"/etc/{{ p_ctl }}/{{ p_sec }}\"\n        state: directory\n",
+		}, []string{"54321", "ZZSctl", "ZZSh1", "ZZSh2", "ZZShost1", "ZZShost2", "ZZSpv", "ZZSuser"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, tc.files)
+			opts := Options{Roles: true}
+			if _, ok := tc.files["hosts.ini"]; ok {
+				i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.Inventory = i
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tc.absent) == 0 {
+				t.Fatal("no value to check")
+			}
+			for _, s := range tc.absent {
+				leaks(t, res, s)
+			}
+		})
+	}
+	// The same under -role.
+	for name, task := range map[string]string{
+		"role delegated vars": "- user: {name: u, password: \"{{ ansible_delegated_vars['h'].vars | to_json }}\"}\n  delegate_to: h\n",
+		"role delegated sub":  "- user: {name: u, password: \"{{ ansible_delegated_vars['h']['vars'] | to_json }}\"}\n  delegate_to: h\n",
+		"role facts cache":    "- set_fact: {fx: \"{{ seed }}\", cacheable: true}\n- user: {name: u, password: \"{{ ansible_facts }}\"}\n",
+		"role vars facts":     "- set_fact: {fx: \"{{ seed }}\", cacheable: true}\n- user: {name: u, password: \"{{ vars.ansible_facts | to_json }}\"}\n",
+		"role hostvars facts": "- set_fact: {fx: \"{{ seed }}\", cacheable: true}\n- user: {name: u, password: \"{{ hostvars['h']['ansible_facts'] | to_json }}\"}\n",
+		"role local":          "- user: {name: u, password: \"{{ ansible_local | to_json }}\"}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			treeLeaks(t, rescan13("role/tasks/main.yml", task+secretLine("seed")), nil)
 		})
 	}
 }

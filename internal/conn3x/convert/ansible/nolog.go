@@ -594,7 +594,7 @@ func plainJinja(s string) bool {
 	}
 	rest := s
 	for _, p := range jinjaPart.FindAllString(s, -1) {
-		if !plainExpr.MatchString(p) || varsSelf.MatchString(p) {
+		if !plainExpr.MatchString(p) || varsSelf.MatchString(p) || aggregateRead(p) {
 			return false
 		}
 		rest = strings.Replace(rest, p, "", 1)
@@ -606,7 +606,7 @@ func plainJinja(s string) bool {
 // scan reads whole: no brace and no #jinja2: header, or exactly one
 // plainExpr.
 func hiddenTrusted(s string) bool {
-	return !strings.ContainsAny(s, "{}") && !strings.HasPrefix(s, "#jinja2:") || plainExpr.MatchString(s) && !varsSelf.MatchString(s)
+	return !strings.ContainsAny(s, "{}") && !strings.HasPrefix(s, "#jinja2:") || plainExpr.MatchString(s) && !varsSelf.MatchString(s) && !aggregateRead(s)
 }
 
 var (
@@ -678,7 +678,7 @@ func builtName(p string) bool {
 			return true
 		}
 	}
-	if varsSelf.MatchString(p) {
+	if varsSelf.MatchString(p) || aggregateRead(p) {
 		return true // vars.hostvars or vars['vars'] is every host's or play's names
 	}
 	for _, m := range varsWord.FindAllStringSubmatchIndex(p, -1) {
@@ -724,4 +724,56 @@ func (r *role) ephemeralOK(name string, circuit []byte) bool {
 		}
 	}
 	return n > 0 && n == r.secrets[name]
+}
+
+// aggregates are the names whose value holds many variables: a host's,
+// by host for the host-keyed ones, its facts, cached set_facts among them,
+// and its custom facts (#2220 rescan 27).
+var aggregates = map[string]bool{"vars": true, "hostvars": true, "ansible_delegated_vars": true, "ansible_facts": true, "ansible_local": true}
+
+var (
+	aggregateRoot = regexp.MustCompile(`\b(?:vars|hostvars|ansible_delegated_vars|ansible_facts|ansible_local)\b`)
+	aggregateName = regexp.MustCompile(`^\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*(?:'([^'\\]*)'|"([^"\\]*)")\s*\])`)
+	aggregateHost = regexp.MustCompile(`^\s*(?:\.\s*[A-Za-z_]\w*|\[[^\[\]]*\])`)
+)
+
+// aggregateRead reports whether the Jinja in p reads an aggregate whole:
+// a path from one, as vars, hostvars[h] or ansible_facts, that ends at an
+// aggregate, at a key that isn't a literal, or at a method, rather than at
+// one literal name, as ansible_facts.os_family and hostvars[h]['x'] do.
+// A path through one aggregate to another, as vars.hostvars[h]['x'], is
+// followed.
+func aggregateRead(p string) bool {
+	for _, m := range aggregateRoot.FindAllStringIndex(p, -1) {
+		if m[0] > 0 && strings.ContainsRune(`'".`, rune(p[m[0]-1])) {
+			continue // a string, or another's field
+		}
+		name, rest := p[m[0]:m[1]], p[m[1]:]
+		for {
+			if name == "hostvars" || name == "ansible_delegated_vars" {
+				at := aggregateHost.FindStringIndex(rest)
+				if at == nil {
+					return true // every host's
+				}
+				rest = rest[at[1]:]
+			}
+			k := aggregateName.FindStringSubmatchIndex(rest)
+			if k == nil {
+				return true // the aggregate itself, or a key built at run time
+			}
+			for i := 2; i < len(k); i += 2 {
+				if k[i] >= 0 {
+					name = rest[k[i]:k[i+1]]
+				}
+			}
+			rest = rest[k[1]:]
+			if !aggregates[name] {
+				if strings.HasPrefix(strings.TrimSpace(rest), "(") {
+					return true // a method, as vars.items() is
+				}
+				break
+			}
+		}
+	}
+	return false
 }
