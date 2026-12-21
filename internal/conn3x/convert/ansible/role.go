@@ -1858,7 +1858,7 @@ func mergedPairs(n *yaml.Node, seen map[*yaml.Node]bool) [][2]*yaml.Node {
 	have := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
-		if k.Value == "<<" && k.Tag != "!!str" && k.Style == 0 {
+		if isMergeKey(k) {
 			from := []*yaml.Node{deref(v)}
 			if d := deref(v); d != nil && d.Kind == yaml.SequenceNode {
 				from = d.Content

@@ -129,7 +129,7 @@ func fileNoLog(r io.Reader, p string) bool {
 				return true
 			}
 			return false // a template or a binary, read raw above
-		} else if nodeNoLog(&n) {
+		} else if nodeNoLog(&n) || mergeTrips(&n, varsFileName(p)) {
 			return true
 		}
 	}
@@ -276,10 +276,130 @@ func managerVars(root *os.Root) []string {
 				names[managerNames[i]] = true
 			}
 		}
+		// A merge pairs wouldn't read as PyYAML does, in a vars file, hides
+		// names: every one could be set.
+		dec := yaml.NewDecoder(bytes.NewReader(b))
+		for {
+			var n yaml.Node
+			if derr := dec.Decode(&n); derr != nil {
+				break
+			}
+			if mergeTrips(&n, true) {
+				found = true
+				return fs.SkipAll
+			}
+		}
 		return nil
 	})
 	if found || err != nil {
 		return managerNames
 	}
 	return slices.Sorted(maps.Keys(names))
+}
+
+// isMergeKey reports whether a mapping's key k is a YAML merge key: <<
+// plain, or any key tagged !!merge, as PyYAML decides it by the tag, or an
+// alias to one (#2220 rescan 33).
+func isMergeKey(k *yaml.Node) bool {
+	k = deref(k)
+	return k != nil && k.Kind == yaml.ScalarNode && (k.Tag == "!!merge" || k.Value == "<<" && k.Style == 0)
+}
+
+// hasMergeKey reports whether the mapping n, an alias's too, has a merge
+// key.
+func hasMergeKey(n *yaml.Node) bool {
+	n = deref(n)
+	if n == nil || n.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if isMergeKey(n.Content[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// plainMerge reports whether the mapping n merges only as the converter's
+// pairs reads it, the way PyYAML does: one merge key, << untagged and not
+// an alias, whose value is a mapping or a list of them, aliases allowed,
+// and no key twice in n or in any mapping merged in.
+func plainMerge(n *yaml.Node) bool {
+	merges := 0
+	keys := map[string]bool{}
+	var merged []*yaml.Node
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Kind == yaml.AliasNode {
+			return false
+		}
+		if isMergeKey(k) {
+			merges++
+			if k.Value != "<<" || k.Style&yaml.TaggedStyle != 0 {
+				return false
+			}
+			if d := deref(v); d != nil && d.Kind == yaml.SequenceNode {
+				merged = append(merged, d.Content...)
+			} else {
+				merged = append(merged, v)
+			}
+			continue
+		}
+		if keys[k.Value] {
+			return false
+		}
+		keys[k.Value] = true
+	}
+	for _, m := range merged {
+		m = deref(m)
+		if m == nil || m.Kind != yaml.MappingNode || hasMergeKey(m) {
+			return false
+		}
+		seen := map[string]bool{}
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if m.Content[i].Kind == yaml.AliasNode || seen[m.Content[i].Value] {
+				return false
+			}
+			seen[m.Content[i].Value] = true
+		}
+	}
+	return merges <= 1
+}
+
+// mergeTrips reports whether the YAML under n merges in a way the scan
+// doesn't read: anything but a plainMerge, or a plainMerge anywhere but a
+// vars file's top level or a vars: mapping, where pairs reads it, as a
+// task's keywords, a vars_prompt entry or loop_control, read whole, aren't.
+// allowed is whether n is such a mapping. It follows no alias: what an
+// anchor holds is walked where it's written.
+func mergeTrips(n *yaml.Node, allowed bool) bool {
+	switch n.Kind {
+	case yaml.DocumentNode, yaml.SequenceNode:
+		for _, c := range n.Content {
+			if mergeTrips(c, allowed && n.Kind == yaml.DocumentNode) {
+				return true
+			}
+		}
+	case yaml.MappingNode:
+		if hasMergeKey(n) && (!allowed || !plainMerge(n)) {
+			return true
+		}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := n.Content[i]
+			if k.Kind == yaml.AliasNode && isMergeKey(k) {
+				return true
+			}
+			if mergeTrips(n.Content[i+1], k.Value == "vars") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// varsFileName reports whether the file at p could be a vars file, whose
+// top-level mapping a plain merge may merge into: one not under meta/,
+// whose top level pairs reads as dependencies and argument specs.
+func varsFileName(p string) bool {
+	return !slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "meta")
 }

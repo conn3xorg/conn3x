@@ -148,7 +148,7 @@ func (in *input) hostValue(key string, n *yaml.Node) (string, string) {
 	case yaml.MappingNode:
 		var fields []string
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			if n.Content[i].Value == "<<" {
+			if isMergeKey(n.Content[i]) {
 				return "", key + " merges in or builds keys, which the converter can't write out"
 			}
 		}

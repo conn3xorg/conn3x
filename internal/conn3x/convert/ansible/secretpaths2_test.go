@@ -2845,3 +2845,261 @@ func TestSecretPathsRescan32(t *testing.T) {
 		})
 	}
 }
+
+// A merge the scan doesn't read as PyYAML does, or one where a vars
+// mapping isn't read, withholds every name; a YAML inventory that merges
+// groups, or a TOML one, is refused; and every definition the inventory
+// holds ties, whatever hosts: the play names and whichever wins (#2220
+// rescan 33).
+func TestSecretPathsRescan33(t *testing.T) {
+	t.Setenv("ANSIBLE_NO_LOG", "")
+	t.Setenv("ANSIBLE_CONFIG", "")
+	t.Setenv("ANSIBLE_FACTS_MODULES", "")
+	t.Setenv("ANSIBLE_INVENTORY", "")
+	refused := map[string]bool{"i1_group_merge": true, "i2_top_merge": true, "n3_toml": true, "n4_dir_toml": true}
+	for name, files := range map[string]map[string]string{
+		"g3_loopvar": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ it }}\"\n      loop: [\"{{ p_sec }}\"]\n      loop_control:\n        <<: {loop_var: it}\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h1": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: h1\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h10": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: \"web:&web\"\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h11": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: ungrouped:web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h12": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: \"*\"\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h13": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: \"{{ tgt | default(\\\"web\\\") }}\"\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h14": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: localhost\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h15": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: \"!db\"\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h16": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: \"h[1:1]\"\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h17": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: 127.0.0.1\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h3": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: \"web:!foo\"\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h4": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: \"w*\"\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h5": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: [web]\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h6": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: \"h*\"\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h7": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: web[0]\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h8": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: \"~w.*\"\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"h9": {
+			"inv/host_vars/127.0.0.1.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/host_vars/localhost.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":               "[web]\nh1\n[db]\nd1\n[web:vars]\nx=\"{{ p_sec }}\"\n",
+			"play/site.yml":               "- hosts: web,db\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"i1_group_merge": {
+			"inv/hosts.yml": "xbase: &b\n  vars:\n    x: \"{{ p_sec }}\"\nall:\n  children:\n    web:\n      <<: *b\n      hosts:\n        h1: {}\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"i2_top_merge": {
+			"inv/hosts.yml": "xbase: &b\n  web:\n    hosts:\n      h1: {}\n    vars:\n      x: \"{{ p_sec }}\"\n<<: *b\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m11_alias_key": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n    &m <<: {y: 1}\n    *m : {x: \"{{ p_sec }}\"}\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m1_tagged_merge": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n    !!merge <<: {x: \"{{ p_sec }}\"}\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m1b_tagged_other": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n    !!merge zz: {x: \"{{ p_sec }}\"}\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m2_two_merge": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n    <<: {x: plain}\n    <<: {x: \"{{ p_sec }}\"}\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m2b_two_merge_tagged": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n    <<: {x: plain}\n    !!merge <<: {x: \"{{ p_sec }}\"}\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m2c_two_merge_nested": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n    <<:\n      <<: {x: plain}\n      <<: {x: \"{{ p_sec }}\"}\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"m3_merged_dup": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n    <<: {x: plain, x: \"{{ p_sec }}\"}\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"n3_toml": {
+			"inv/hosts.toml": "[web.hosts.h1]\n[web.vars]\nx=\"{{p_sec}}\"\n",
+			"play/site.yml":  "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"n5_constructed": {
+			"inv/group_vars/sg.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":         "[web]\nh1\n",
+			"inv/zz.yml":            "<<: {plugin: ansible.builtin.constructed, groups: {sg: \"true\"}}\n",
+			"play/site.yml":         "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"p1_group_priority": {
+			"inv/hosts.ini": "[web]\nh1\n[a]\nh1\n[b]\nh1\n[a:vars]\nx=\"{{ p_sec }}\"\nansible_group_priority=10\n[b:vars]\nx=plain\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"p9e2": {
+			"inv/group_vars/web/sub/z.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/group_vars/web/t.yml":     "x: plain\n",
+			"inv/hosts.ini":                "[web]\nh1\n",
+			"play/site.yml":                "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"p9g": {
+			"inv/group_vars/web.yml":   "x: plain\n",
+			"inv/group_vars/web/a.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":            "[web]\nh1\n",
+			"play/site.yml":            "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"p9h": {
+			"inv/group_vars/web":     "x: \"{{ p_sec }}\"\n",
+			"inv/group_vars/web.yml": "x: plain\n",
+			"inv/hosts.ini":          "[web]\nh1\n",
+			"play/site.yml":          "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"q13": {
+			"inv/group_vars/web/b.yml":   "x: \"{{ p_sec }}\"\n",
+			"inv/group_vars/web/b/z.yml": "x: plain\n",
+			"inv/hosts.ini":              "[web]\nh1\n",
+			"play/site.yml":              "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"q8": {
+			"inv/group_vars/web/a.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/group_vars/web/b":     "x: plain\n",
+			"inv/hosts.ini":            "[web]\nh1\n",
+			"play/site.yml":            "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"q9": {
+			"inv/host_vars/h1.yml":   "x: plain\n",
+			"inv/host_vars/h1/a.yml": "x: \"{{ p_sec }}\"\n",
+			"inv/hosts.ini":          "[web]\nh1\n",
+			"play/site.yml":          "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"s4_incvars_2": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/inc.yml":  "- name: hid\n  user:\n    name: deploy\n    password: \"{{ x }}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - include_tasks:\n        file: inc.yml\n      vars:\n        !!merge zz: {x: \"{{ p_sec }}\"}\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"s7_varsfiles_2": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  vars_files: [vf.yml]\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+			"play/vf.yml":   "!!merge zz: {x: \"{{ p_sec }}\"}\n",
+		},
+		"s8_roledef_2": {
+			"inv/hosts.ini":                  "[web]\nh1\n",
+			"play/roles/r/defaults/main.yml": "!!merge zz: {x: \"{{ p_sec }}\"}\n",
+			"play/roles/r/tasks/main.yml":    "- name: hid\n  user:\n    name: deploy\n    password: \"{{ x }}\"\n",
+			"play/site.yml":                  "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  roles: [r]\n  tasks:\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"t8_taskvars___merge___": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n    tm: &t {x: \"{{ p_sec }}\"}\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n      vars:\n        !!merge <<: *t\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"t8_taskvars___merge_zz": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n    tm: &t {x: \"{{ p_sec }}\"}\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n      vars:\n        !!merge zz: *t\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"vp_merge": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  vars_prompt:\n    - <<: {name: x, prompt: p, default: \"{{ p_sec }}\", private: false}\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+		"n4_dir_toml": {
+			"inv/hosts.ini": "[web]\nh1\n",
+			"inv/z.toml":    "[web.vars]\nx=\"{{p_sec}}\"\n",
+			"play/site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    p_sec: ZZSpv\n  tasks:\n    - name: hid\n      user:\n        name: deploy\n        password: \"{{ x }}\"\n    - name: ctl2\n      file:\n        path: \"/opt/{{ p_sec }}\"\n        state: directory\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, files)
+			inv := filepath.Join(dir, "inv")
+			if name != "n4_dir_toml" {
+				m, _ := filepath.Glob(filepath.Join(inv, "hosts.*"))
+				inv = m[0]
+			}
+			i, err := ReadInventory(inv)
+			if refused[name] {
+				if err == nil {
+					t.Fatal("read the inventory")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := ConvertWith(filepath.Join(dir, "play", "site.yml"), Options{Roles: true, Inventory: i})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}

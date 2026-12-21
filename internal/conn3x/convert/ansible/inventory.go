@@ -46,12 +46,13 @@ type Inventory struct {
 	// beside the inventory set, which outrank the inventory file's own.
 	dirGroupVars map[string]map[string]string
 	dirHostVars  map[string]map[string]string
-	order        []string      // hosts in the order the file first names them
-	vaultFiles   []string      // group_vars and host_vars files encrypted whole, left unread
-	vault        []VaultSecret // decrypt Ansible Vault data, when any are set
-	runScripts   bool          // run executable files as inventory scripts
-	dir          string        // the inventory's directory, with its group_vars/ and host_vars/
-	notify       io.Writer     // where to say each script is about to run
+	order        []string            // hosts in the order the file first names them
+	vaultFiles   []string            // group_vars and host_vars files encrypted whole, left unread
+	vault        []VaultSecret       // decrypt Ansible Vault data, when any are set
+	runScripts   bool                // run executable files as inventory scripts
+	dir          string              // the inventory's directory, with its group_vars/ and host_vars/
+	defs         []map[string]string // every definition as read, before precedence
+	notify       io.Writer           // where to say each script is about to run
 }
 
 type groupDef struct {
@@ -217,6 +218,10 @@ func (inv *Inventory) readFile(path string) error {
 
 // readInventoryFile reads one INI, YAML or JSON inventory file into inv.
 func (inv *Inventory) readInventoryFile(path string) error {
+	// Ansible's toml plugin reads one, where INI would read it wrong.
+	if strings.EqualFold(filepath.Ext(path), ".toml") {
+		return fmt.Errorf("%s is a TOML inventory, which the converter doesn't read; list the hosts in an INI or YAML file instead", path)
+	}
 	src, err := convert.ReadRegular(nil, path)
 	if err != nil {
 		return err
@@ -375,11 +380,19 @@ func (inv *Inventory) readVarsDir(root *os.Root, top, name string) (map[string]m
 			return nil
 		}
 		// pairs merges in a YAML merge key's mappings (#2220 rescan 32).
+		file := map[string]string{}
 		for _, kv := range pairs(doc.Content[0]) {
 			if v := deref(kv[1]); v.Kind == yaml.ScalarNode && v.Value != vaultMark {
 				out[name][kv[0].Value] = v.Value
+				file[kv[0].Value] = v.Value
+			} else if v != nil && v.Kind != yaml.ScalarNode {
+				// A list's or a map's text, for the names its Jinja reads.
+				var text []string
+				scalarsIn(v, func(x string) { text = append(text, x) })
+				file[kv[0].Value] = strings.Join(text, " ")
 			}
 		}
+		inv.defs = append(inv.defs, file) // each file's, whichever wins
 		return nil
 	}
 	for _, e := range entries {
@@ -457,6 +470,25 @@ func (inv *Inventory) decryptInline(n *yaml.Node) error {
 // Ansible Vault, whose values the inventory leaves unset.
 func (inv *Inventory) VaultFiles() []string { return inv.vaultFiles }
 
+// Definitions are every set of variables the inventory defines: each
+// host's, each group's, and each group_vars and host_vars file's or
+// directory's, before any precedence picks one.
+func (inv *Inventory) Definitions() []map[string]string {
+	out := slices.Clone(inv.defs)
+	for _, h := range slices.Sorted(maps.Keys(inv.hostVars)) {
+		out = append(out, inv.hostVars[h])
+	}
+	for _, g := range slices.Sorted(maps.Keys(inv.groups)) {
+		out = append(out, inv.groups[g].vars)
+	}
+	for _, m := range []map[string]map[string]string{inv.dirGroupVars, inv.dirHostVars} {
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			out = append(out, m[k])
+		}
+	}
+	return out
+}
+
 // descends reports whether target is below name in the group tree.
 func (inv *Inventory) descends(name, target string, seen map[string]bool) bool {
 	if seen[name] {
@@ -481,6 +513,7 @@ func (inv *Inventory) group(name string) *groupDef {
 }
 
 func (inv *Inventory) addHost(group, pattern string, vars map[string]string) error {
+	inv.defs = append(inv.defs, maps.Clone(vars))
 	pattern, port := splitHostPort(pattern)
 	names, err := expandRange(pattern)
 	if err != nil {
@@ -665,6 +698,7 @@ func (inv *Inventory) readINI(src string) error {
 				return fmt.Errorf("line %d: expected key=value", n)
 			}
 			inv.group(section).vars[strings.TrimSpace(k)] = unquote(strings.TrimSpace(v))
+			inv.defs = append(inv.defs, map[string]string{strings.TrimSpace(k): unquote(strings.TrimSpace(v))})
 		case "children":
 			matches := iniChildName.FindStringSubmatch(line)
 			if matches == nil {
@@ -754,6 +788,9 @@ func (inv *Inventory) readYAML(root *yaml.Node) error {
 			return fmt.Errorf("the top level must be a mapping of group names, such as all:, not %s", yamlNodeKind(root))
 		}
 	}
+	if hasMergeKey(root) {
+		return fmt.Errorf("the top level merges in groups with a YAML merge key, which the converter doesn't follow; write the groups out")
+	}
 	m := mapping(root)
 	// A plugin config, such as amazon.aws.aws_ec2's, is a program for
 	// Ansible to run, not hosts, so its keys would read as empty groups.
@@ -778,6 +815,9 @@ func (inv *Inventory) yamlGroup(name string, node *yaml.Node) error {
 			inv.Warnings = append(inv.Warnings, fmt.Sprintf("group %q is %s, not a mapping of hosts, vars and children, so it was skipped", name, yamlNodeKind(node)))
 			return nil
 		}
+	}
+	if hasMergeKey(node) {
+		return fmt.Errorf("group %q merges in keys with a YAML merge key, which the converter doesn't follow; write them out", name)
 	}
 	g := inv.group(name)
 	m := mapping(node)
@@ -815,6 +855,7 @@ func (inv *Inventory) yamlGroup(name string, node *yaml.Node) error {
 	}
 	for k, v := range groupVars {
 		g.vars[k] = scalar(deref(v))
+		inv.defs = append(inv.defs, map[string]string{k: scalar(deref(v))})
 	}
 	for child, cn := range children {
 		g.children = append(g.children, child)

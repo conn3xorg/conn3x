@@ -765,6 +765,12 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			vals = append(vals, group.Vars(h))
 		}
 	}
+	// And every definition in the inventory, whatever host or group it's
+	// for and whichever wins, as hosts: can be a pattern, and precedence
+	// a priority the converter doesn't weigh (#2220 rescan 33).
+	if c.inv != nil {
+		vals = append(vals, c.inv.Definitions()...)
+	}
 	for _, m := range append(vals, common) {
 		inv := &yaml.Node{Kind: yaml.MappingNode}
 		for k, v := range m {
