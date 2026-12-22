@@ -110,3 +110,29 @@ func TestGem(t *testing.T) {
 		})
 	}
 }
+
+// A step run as another user ignores what the connecting session's
+// environment says about where gem puts things, and RUBYOPT can't load
+// code into it.
+func TestGemCallerEnvironment(t *testing.T) {
+	h := startRubyHost(t, "ubuntu2404")
+	h.exec("", "useradd", "-m", "rb")
+	h.exec("", "sh", "-c", `echo 'File.write("/tmp/pwned", Process.uid.to_s)' > /tmp/pwn.rb && chmod 644 /tmp/pwn.rb`)
+	// The probe works, so its absence later proves something.
+	h.exec("", "sh", "-c", "RUBYOPT=-r/tmp/pwn.rb ruby -e 1 && test -f /tmp/pwned && rm /tmp/pwned")
+	h.exec("", "sh", "-c", `printf '%s\n' 'UsePAM no' 'SetEnv GEM_HOME=/tmp/elsewhere GEM_PATH=/tmp/elsewhere GEM_SPEC_CACHE=/tmp/elsewhere/specs XDG_DATA_HOME=/tmp/elsewhere RUBYOPT=-r/tmp/pwn.rb' > /etc/ssh/sshd_config.d/00-conn3x-test.conf && systemctl restart ssh`)
+
+	w := newWorkdir(t, "gem_env")
+	w.writeAs("main.circuit.hcl", gemVars{Port: h.port, KeyFile: h.keyFile, KnownHosts: h.knownHosts})
+	w.mustConn3x("init", "-no-color")
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := gemList(h, "rb", "ansi"); got != "ansi (1.5.0)" {
+		t.Fatalf("rb's ansi = %q", got)
+	}
+	if out := h.exec("", "sh", "-c", "ls -A /tmp/elsewhere /tmp/pwned 2>/dev/null; true"); out != "" {
+		t.Fatalf("gem used the caller's environment:\n%s", out)
+	}
+	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+		t.Fatalf("plan after apply is not empty:\n%s", out)
+	}
+}

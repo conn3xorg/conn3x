@@ -1,0 +1,19 @@
+circuit "node" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  step "user_cli" {
+    npm {
+      name    = "conn3x-e2e-probe"
+      version = "1.0.0"
+      global  = true
+      user    = "js"
+    }
+  }
+}

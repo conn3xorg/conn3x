@@ -1,0 +1,19 @@
+circuit "rb" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  step "user_pin" {
+    gem {
+      name         = "ansi"
+      version      = "1.5"
+      user_install = true
+      user         = "rb"
+    }
+  }
+}

@@ -105,3 +105,40 @@ func TestNpm(t *testing.T) {
 		})
 	}
 }
+
+// A step run as another user ignores what the connecting session's
+// environment says about where npm puts things, NODE_OPTIONS can't load
+// code into it, and the caller's registry is still the one asked.
+func TestNpmCallerEnvironment(t *testing.T) {
+	h := startNodeHost(t, "ubuntu2404")
+	h.exec("", "sh", "-c", "apt-get install -y -q python3 >/dev/null")
+	h.exec("", "sh", "-c", `useradd -m js && runuser -u js -- sh -c 'echo prefix=/home/js/.npm-global > /home/js/.npmrc'`)
+	h.exec("", "sh", "-c", `echo 'require("fs").writeFileSync("/tmp/pwned", String(process.getuid()))' > /tmp/pwn.js && chmod 644 /tmp/pwn.js`)
+	// The probe works, so its absence later proves something.
+	h.exec("", "sh", "-c", "NODE_OPTIONS=--require=/tmp/pwn.js node -e 1 && test -f /tmp/pwned && rm /tmp/pwned")
+	// A registry with one package, whose log shows whether npm asked it.
+	h.exec("", "sh", "-c", `set -e
+mkdir -p /srv/pkg/package /srv/reg && cd /srv/pkg
+echo '{"name":"conn3x-e2e-probe","version":"1.0.0"}' > package/package.json
+tar -czf /srv/reg/conn3x-e2e-probe-1.0.0.tgz package
+echo '{"name":"conn3x-e2e-probe","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"conn3x-e2e-probe","version":"1.0.0","dist":{"tarball":"http://127.0.0.1:8000/conn3x-e2e-probe-1.0.0.tgz"}}}}' > /srv/reg/conn3x-e2e-probe
+cd /srv/reg && nohup python3 -m http.server 8000 >/tmp/registry.log 2>&1 </dev/null &`)
+	h.exec("", "sh", "-c", `printf '%s\n' 'UsePAM no' 'SetEnv NODE_OPTIONS=--require=/tmp/pwn.js NPM_CONFIG_PREFIX=/tmp/elsewhere npm_config_cache=/tmp/elsewhere/cache PREFIX=/tmp/elsewhere npm_config_registry=http://127.0.0.1:8000/' > /etc/ssh/sshd_config.d/00-conn3x-test.conf && systemctl restart ssh`)
+
+	w := newWorkdir(t, "npm_env")
+	w.writeAs("main.circuit.hcl", npmVars{Port: h.port, KeyFile: h.keyFile, KnownHosts: h.knownHosts})
+	w.mustConn3x("init", "-no-color")
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if out := h.exec("", "sh", "-c", "stat -c %U /home/js/.npm-global/lib/node_modules/conn3x-e2e-probe/package.json"); strings.TrimSpace(out) != "js" {
+		t.Fatalf("not in js's prefix: %q", out)
+	}
+	if out := h.exec("", "sh", "-c", "ls -A /tmp/elsewhere /tmp/pwned 2>/dev/null; true"); out != "" {
+		t.Fatalf("npm used the caller's environment:\n%s", out)
+	}
+	if out := h.exec("", "cat", "/tmp/registry.log"); !strings.Contains(out, "GET /conn3x-e2e-probe ") {
+		t.Fatalf("npm didn't ask the caller's npm_config_registry:\n%s", out)
+	}
+	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+		t.Fatalf("plan after apply is not empty:\n%s", out)
+	}
+}
