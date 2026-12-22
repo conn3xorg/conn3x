@@ -116,21 +116,6 @@ jobs:
             dist/*.deb
             dist/*.rpm
             dist/checksums.txt
-      # The image gets the same provenance as the archives (#2285), pushed
-      # beside it in the registry, so `gh attestation verify oci://...` works.
-      - name: Read the image's digest
-        id: image
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          digest=$(docker buildx imagetools inspect "ghcr.io/conn3xorg/conn3x:v$VERSION" --format '{{.Manifest.Digest}}')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest for v$VERSION: $digest" >&2; exit 1; }
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/conn3xorg/conn3x
-          subject-digest: ${{ steps.image.outputs.digest }}
-          push-to-registry: true
       # The attestation also lives in GitHub's attestation store; attaching
       # it to the release lets anyone verify offline, and lets OpenSSF
       # Scorecard see provenance (it looks for *.intoto.jsonl assets).
@@ -153,6 +138,32 @@ jobs:
             dist/homebrew/Casks/conn3x.rb
             dist/scoop/conn3x.json
           if-no-files-found: error
+      # The image gets the same provenance as the archives (#2285), pushed
+      # beside it in the registry, so `gh attestation verify oci://...` works.
+      # Placed after the manifests artifact, so a failure here still leaves
+      # what's needed to finish the release by hand.
+      - name: Read the image's digest
+        id: image
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          image="ghcr.io/conn3xorg/conn3x:v$VERSION"
+          # GoReleaser records the digest it pushed; the registry says what the
+          # tag points at now. Use GoReleaser's, and stop if the two differ.
+          built=$(jq -r --arg n "$image" '[.[] | select(.type=="Docker Image" and .name==$n) | .extra.Digest] | unique | if length==1 then .[0] else "" end' dist/artifacts.json)
+          now=$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}')
+          if [[ -n "$built" && "$built" != "$now" ]]; then
+            echo "$image points at $now, not the $built GoReleaser pushed" >&2
+            exit 1
+          fi
+          digest=${built:-$now}
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest for $image: $digest" >&2; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/conn3xorg/conn3x
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
       # The cask and the Scoop manifest go out only once the draft is
       # published, so neither points at files that are still a 404 (#1855).
       - name: Push the cask and the Scoop manifest once the release is published
