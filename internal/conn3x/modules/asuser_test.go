@@ -6,6 +6,7 @@ package modules
 import (
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -165,5 +166,51 @@ func TestWithoutCallerEnvFailsClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// A run as another user starts clean: the caller's loader, OpenSSL, git and
+// build variables don't reach it, nor anything else off the allow-list,
+// PATH is the safe default, and the locale, proxies, certificates and pip
+// and npm index settings pass. What the script exports itself, as a
+// command step's environment is, still arrives. As root the run goes
+// through runuser to nobody too.
+func TestAsUserCleanEnv(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := []string{me.Username}
+	if os.Getuid() == 0 {
+		if _, err := exec.LookPath("runuser"); err == nil {
+			users = append(users, "nobody")
+		}
+	}
+	for _, u := range users {
+		t.Run(u, func(t *testing.T) {
+			wrap := func(s string) string { return AsUser(u, "export STEP_VAR='declared value'\n"+s) }
+			for _, shell := range shells() {
+				env := envRun(t, shell, append(os.Environ(), "STEP_VAR=caller", "PATH=/tmp/evil:"+os.Getenv("PATH")))(wrap("env"))
+				for _, want := range []string{"\nSTEP_VAR=declared value\n", "\nPATH=" + safePath + "\n"} {
+					if !strings.Contains(env, want) {
+						t.Errorf("%s: no %q:\n%s", shell, want, env)
+					}
+				}
+			}
+			checkEnv(t, wrap, []string{
+				"LD_PRELOAD=/nonexistent/x.so", "LD_LIBRARY_PATH=/tmp/l", "LD_AUDIT=/nonexistent/a.so", "OPENSSL_CONF=/tmp/o.cnf",
+				"OPENSSL_ENGINES=/tmp/e", "GIT_SSH_COMMAND=touch /tmp/pwned", "GIT_CONFIG_GLOBAL=/tmp/g", "CC=/tmp/cc", "CXX=/tmp/cxx",
+				"MAKEFLAGS=-j1", "TMPDIR=/tmp/t", "BASH_ENV=/tmp/b", "PYTHONPATH=/tmp/p", "PIPX_HOME=/tmp/x", "PIP_CACHE-DIR=/tmp/c", "PIP_A B=1",
+				"STEP_VAR=caller", "LANG=C.UTF-8", "LC_ALL=C", "TERM=dumb", "http_proxy=http://p:3128", "HTTPS_PROXY=http://p:3128",
+				"no_proxy=localhost", "ALL_PROXY=socks5://p", "SSL_CERT_FILE=/etc/ca.pem", "REQUESTS_CA_BUNDLE=/etc/ca.pem",
+				"NODE_EXTRA_CA_CERTS=/etc/ca.pem", "PIP_INDEX_URL=https://mirror/simple", "PIP_CERT=/etc/ca.pem",
+				"npm_config_registry=https://mirror/", "PATH=/tmp/evil:" + os.Getenv("PATH"),
+			}, []string{"LD_PRELOAD=", "LD_LIBRARY_PATH=", "LD_AUDIT=", "OPENSSL_CONF=", "OPENSSL_ENGINES=", "GIT_SSH_COMMAND=",
+				"GIT_CONFIG_GLOBAL=", "CC=", "CXX=", "MAKEFLAGS=", "TMPDIR=", "BASH_ENV=", "PYTHONPATH=", "PIPX_HOME=", "PIP_CACHE-DIR=",
+				"PIP_A B=", "STEP_VAR=caller", "PATH=/tmp/evil"},
+				[]string{"LANG=C.UTF-8", "LC_ALL=C", "TERM=dumb", "http_proxy=", "HTTPS_PROXY=", "no_proxy=",
+					"ALL_PROXY=", "SSL_CERT_FILE=", "REQUESTS_CA_BUNDLE=", "NODE_EXTRA_CA_CERTS=", "PIP_INDEX_URL=", "PIP_CERT=",
+					"npm_config_registry="})
+		})
 	}
 }

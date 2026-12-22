@@ -60,24 +60,45 @@ type UnitReader interface {
 // which goes through the login shell, is only a fallback. When Conn3x is
 // already connected as the user, neither is needed or available without
 // root, so the script runs as is.
+//
+// The user's run starts from a clean environment: only userEnvKeep passes,
+// and PATH is reset to safePath. Otherwise the caller's LD_PRELOAD,
+// OPENSSL_CONF, GIT_SSH_COMMAND, CC or TMPDIR would load code into, or
+// steer, everything the user runs. A step's own environment, such as a
+// command's, is exported inside script, so it still arrives.
 func AsUser(user, script string) string {
 	q := ssh.Quote(user)
 	inner := ssh.Quote(script)
-	return fmt.Sprintf(`if [ "$(id -u)" = "$(id -u -- %[1]s 2>/dev/null)" ]; then
-  sh -c %[2]s
+	return callerEnvArgs("*", userEnvKeep) + fmt.Sprintf(`if [ "$(id -u)" = "$(id -u -- %[1]s 2>/dev/null)" ]; then
+  exec env "$@" PATH=%[3]s sh -c %[2]s
 elif command -v runuser >/dev/null 2>&1; then
-  runuser -u %[1]s -- sh -c %[2]s
+  exec env "$@" PATH=%[3]s runuser -u %[1]s -- sh -c %[2]s
 else
-  su -- %[1]s -c %[2]s
-fi`, q, inner)
+  exec env "$@" PATH=%[3]s su -- %[1]s -c %[2]s
+fi`, q, inner, safePath)
 }
+
+// safePath is the PATH a run as another user gets: the system directories,
+// and /snap/bin, which Ubuntu puts on every session's PATH.
+const safePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin"
+
+// userEnvKeep is all of the caller's environment a run as another user
+// keeps, as callerEnvArgs matches it: who and where the user is (runuser
+// sets these for the user anyway), the locale, the terminal, the proxy
+// settings and the certificates, which are the admin's network setup, and
+// the pip and npm index settings, since an admin's mirror moving to the
+// public index is a dependency-confusion risk.
+var userEnvKeep = "home|user|logname|shell|lang|language|lc-*|term|" +
+	"http-proxy|https-proxy|no-proxy|all-proxy|" +
+	"ssl-cert-file|ssl-cert-dir|requests-ca-bundle|curl-ca-bundle|node-extra-ca-certs|" +
+	pipKeep + "|" + npmKeep
 
 // WithoutCallerEnv wraps script so it runs without the variables of the
 // connecting session's environment that drop matches, other than those keep
-// matches. AsUser keeps the caller's environment, so without this a
-// variable there could point another user's tool somewhere else, or, as
-// NODE_OPTIONS or RUBYOPT can, load code into it. drop and keep are shell
-// case patterns, matched against each name lowercased with - for _, since
+// matches. A variable there could point a tool somewhere else, or, as
+// NODE_OPTIONS or RUBYOPT can, load code into it. AsUser already keeps only
+// its allow-list; the tool steps wrap their scripts in this too, so the
+// drop holds whatever runs them. drop and keep are shell case patterns, matched against each name lowercased with - for _, since
 // pip and npm read their names in any case and with either. bash as sh and
 // busybox pass on names such as PIP_INDEX-URL that unset can't remove, so
 // the script is run again through env -u, one name per word, with no eval:
@@ -85,6 +106,12 @@ fi`, q, inner)
 // can only name more variables to drop. If env, sed or tr is missing the
 // list can't be built, so it stops rather than run with the caller's.
 func WithoutCallerEnv(script, drop, keep string) string {
+	return callerEnvArgs(drop, keep) + `exec env "$@" sh -c ` + ssh.Quote(script) + "\n"
+}
+
+// callerEnvArgs is the shell that sets "$@" to env's -u options for the
+// names WithoutCallerEnv drops, as it describes.
+func callerEnvArgs(drop, keep string) string {
 	keepLine := ""
 	if keep != "" {
 		keepLine = "  case $k in " + keep + ") continue ;; esac\n"
@@ -100,7 +127,7 @@ for n in $(env | sed -n 's/^\([^=]*\)=.*/\1/p'); do
   k=$(printf '%s' "$n" | tr 'A-Z_' 'a-z-')
 ` + keepLine + `  case $k in ` + drop + `) set -- "$@" -u "$n" ;; esac
 done
-exec env "$@" sh -c ` + ssh.Quote(script) + "\n"
+`
 }
 
 // WithoutCallerPythonEnv drops what the caller's environment says to pip,
@@ -111,12 +138,18 @@ exec env "$@" sh -c ` + ssh.Quote(script) + "\n"
 // dependency-confusion risk, and it breaks a host with no other way out.
 // pip also reads them with -- in front, as PIP_--INDEX_URL.
 func WithoutCallerPythonEnv(script string) string {
+	return WithoutCallerEnv(script, "pip-*|pipx-*|pythonpath|pythonhome|pythonstartup|pythonuserbase|pythonpycacheprefix|virtual-env|xdg-*", pipKeep)
+}
+
+// pipKeep is pip's index, trust and proxy settings, as WithoutCallerEnv
+// matches them.
+var pipKeep = func() string {
 	var keep []string
 	for _, k := range []string{"index-url", "extra-index-url", "trusted-host", "find-links", "no-index", "cert", "client-cert", "proxy"} {
 		keep = append(keep, "pip-"+k, "pip---"+k)
 	}
-	return WithoutCallerEnv(script, "pip-*|pipx-*|pythonpath|pythonhome|pythonstartup|pythonuserbase|pythonpycacheprefix|virtual-env|xdg-*", strings.Join(keep, "|"))
-}
+	return strings.Join(keep, "|")
+}()
 
 // WithoutCallerRubyEnv drops the caller's GEM_, BUNDLE_, RUBY and XDG
 // variables, which would move where gem installs or reads its
@@ -136,7 +169,9 @@ func WithoutCallerRubyEnv(script string) string {
 // NODE_EXTRA_CA_CERTS: an admin's mirror moving to the public registry is
 // a dependency-confusion risk.
 func WithoutCallerNodeEnv(script string) string {
-	return WithoutCallerEnv(script, "npm-config-*|node-*|prefix|destdir|xdg-*",
-		"npm-config-registry|npm-config-@*:registry|npm-config-//*|npm-config-ca|npm-config-cafile|npm-config-cert|npm-config-key|"+
-			"npm-config-strict-ssl|npm-config-proxy|npm-config-https-proxy|npm-config-noproxy|node-extra-ca-certs")
+	return WithoutCallerEnv(script, "npm-config-*|node-*|prefix|destdir|xdg-*", npmKeep+"|node-extra-ca-certs")
 }
+
+// npmKeep is npm's registry, credential, certificate and proxy settings.
+const npmKeep = "npm-config-registry|npm-config-@*:registry|npm-config-//*|npm-config-ca|npm-config-cafile|npm-config-cert|npm-config-key|" +
+	"npm-config-strict-ssl|npm-config-proxy|npm-config-https-proxy|npm-config-noproxy"
