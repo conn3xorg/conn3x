@@ -8,11 +8,13 @@ import (
 	"testing"
 )
 
-// The role in testdata/role/defined, which the e2e test applies, converts
-// in full, and the same each time.
+// The role in testdata/role/defined converts the same each time.
 func TestRoleDefinedGolden(t *testing.T) {
 	res := goldenRole(t, "defined")
-	if len(res.Review) != 0 || res.Converted != 6 {
+	// The marker's line reads it, free text the structural rule withholds
+	// (#2220), so the set_fact defaulting it and that line stay for
+	// review.
+	if len(res.Review) != 2 || res.Converted != 4 {
 		t.Errorf("converted %d, review %+v", res.Converted, res.Review)
 	}
 }
@@ -74,13 +76,16 @@ func TestRoleDefinedWhen(t *testing.T) {
 			want:  []string{"when = var.site != null", "when = !(var.site != null)", "variable \"site\" {\n  type        = any\n  default     = null\n"},
 		},
 		{
-			name: "a set_fact defaulting the name, alone, reads the caller's value",
+			// A when is free text, so the name it tests is withheld, and
+			// whether the set_fact ran can't be told (#2220, the structural
+			// rule).
+			name: "a set_fact defaulting the name, alone, stays for review",
 			files: map[string]string{"tasks/main.yml": `- set_fact: {exe: php}
   when: exe is not defined
 - name: Use
-  lineinfile: {path: /etc/exe, line: "{{ exe }}", create: true}
+  file: {path: "/opt/{{ exe }}", state: directory}
 `},
-			want: []string{`exe = (var.exe == null) ? "php" : var.exe`, `line   = "${local.exe}"`, `variable "exe"`, "else the caller's value"},
+			why: `path reads "exe"`,
 		},
 		{
 			name: "a set_fact defaulting it twice stays",
@@ -91,7 +96,7 @@ func TestRoleDefinedWhen(t *testing.T) {
 - name: Use
   lineinfile: {path: /etc/conf, line: "{{ conf }}", create: true}
 `},
-			why: "the role sets conf as it runs (tasks/main.yml line 3, set_fact)",
+			why: "the role sets conf as it runs",
 		},
 		{
 			name: "a set_fact defaulting the name over a default never runs",

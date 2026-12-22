@@ -44,15 +44,14 @@ circuit "web_servers" {
     }
   }
 
-  step "write_the_home_page" {
-    line {
-      path   = "/usr/share/nginx/html/index.html"
-      create = true
-      line   = "<h1>Hello</h1>"
-      mode   = "0644"
-    }
-    notify = [handler.reload_nginx]
-  }
+  # TODO(convert): Task "Write the home page" (site.yml line 18) line uses a value the converter withholds, a secret the play or inventory sets or one that free text, as a command line, a URL or a template, reads, so it doesn't write it into the circuit; set it yourself, a secret from a sensitive variable into a write-only argument.
+  #   - name: (secret left out; see the playbook)
+  #     lineinfile:
+  #       path: (secret left out; see the playbook)
+  #       line: (secret left out; see the playbook)
+  #       mode: (secret left out; see the playbook)
+  #       create: (secret left out; see the playbook)
+  #     notify: (secret left out; see the playbook)
 
   step "ship_the_nginx_config" {
     file {
@@ -63,13 +62,12 @@ circuit "web_servers" {
     notify = [handler.restart_nginx]
   }
 
-  step "listen_on_the_port" {
-    line {
-      path   = "/etc/nginx/conf.d/port.conf"
-      line   = "listen 8080;"
-      regexp = "^listen "
-    }
-  }
+  # TODO(convert): Task "Listen on the port" (site.yml line 34) line uses a value the converter withholds, a secret the play or inventory sets or one that free text, as a command line, a URL or a template, reads, so it doesn't write it into the circuit; set it yourself, a secret from a sensitive variable into a write-only argument.
+  #   - name: (secret left out; see the playbook)
+  #     lineinfile:
+  #       path: (secret left out; see the playbook)
+  #       regexp: (secret left out; see the playbook)
+  #       line: (secret left out; see the playbook)
 
   step "start_nginx" {
     service {
@@ -113,9 +111,9 @@ circuit "web_servers" {
   # Task "Say hello" (site.yml line 70): debug only prints, so it changes nothing on hosts and is left out. Its message isn't copied here, in case it holds a secret; see the playbook.
 
   # TODO(convert): Task "Check the disk" (site.yml line 73) uses the stat module, which has no Conn3x equivalent yet.
-  #   - name: Check the disk
+  #   - name: (secret left out; see the playbook)
   #     stat:
-  #       path: /srv
+  #       path: (secret left out; see the playbook)
 
   handler "reload_nginx" {
     service {

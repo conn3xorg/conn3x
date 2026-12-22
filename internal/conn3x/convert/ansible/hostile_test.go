@@ -535,16 +535,19 @@ func TestEchoedTaskLeavesOutSecretsByAnyCommonName(t *testing.T) {
 	}
 }
 
-// The same for a role: its defaults, vars and templates come from its author.
+// The same for a role: its defaults, vars and templates come from its
+// author.
 func TestHostileRoleValuesComeBackAsTheSameStrings(t *testing.T) {
 	for i, h := range hostile {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			q := yamlQuote(h)
 			dir := writeRole(t, map[string]string{
-				"defaults/main.yml":     "greeting: " + q + "\n",
-				"vars/main.yml":         "fixed: " + q + "\n",
-				"tasks/main.yml":        "- name: motd\n  lineinfile: {path: /etc/motd, line: \"{{ greeting }}\", owner: \"{{ fixed }}\", mode: '0644', create: true}\n- name: conf\n  template: {src: conf.j2, dest: /etc/conf, mode: '0644'}\n",
-				"templates/conf.j2":     "a={{ fixed }}\n" + strings.ReplaceAll(h, "\r", "") + "\n",
+				"defaults/main.yml": "greeting: " + q + "\n",
+				"vars/main.yml":     "fixed: " + q + "\n",
+				// Structured arguments only: what free text reads, a line or a
+				// template, is withheld (#2220, the structural rule).
+				"tasks/main.yml":        "- name: motd\n  file: {path: /etc/motd, owner: \"{{ fixed }}\", group: \"{{ greeting }}\", mode: '0644', state: directory}\n- name: conf\n  template: {src: conf.j2, dest: /etc/conf, mode: '0644'}\n",
+				"templates/conf.j2":     strings.ReplaceAll(h, "\r", "") + "\n",
 				"meta/main.yml":         "galaxy_info: {description: " + q + "}\n",
 				"files/.keep":           "",
 				"handlers/main.yml":     "[]\n",

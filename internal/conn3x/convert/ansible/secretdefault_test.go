@@ -119,7 +119,7 @@ func TestRoleSecretDefault(t *testing.T) {
 			if strings.Contains(v, "\n  default ") {
 				t.Errorf("the variable has a default:\n%s", v)
 			}
-			if readme := string(res.Files["README.md"]); !strings.Contains(readme, "| `"+tc.variable+"` | (secret: set it yourself) |") || !strings.Contains(readme, "  "+tc.variable+" = var."+tc.variable+"\n") {
+			if readme := string(res.Files["README.md"]); !strings.Contains(readme, "| `"+tc.variable+"` | (withheld: set it yourself) |") || !strings.Contains(readme, "  "+tc.variable+" = var."+tc.variable+"\n") {
 				t.Errorf("README:\n%s", res.Files["README.md"])
 			}
 		})
@@ -127,8 +127,8 @@ func TestRoleSecretDefault(t *testing.T) {
 }
 
 // A default named like a secret keeps its value when its last word isn't
-// a secret's or its text plainly isn't one; a template's name keeps its
-// value too (#2190).
+// a secret's or its text plainly isn't one (#2190). A template's name is
+// free text now, so it isn't among them.
 func TestRoleSecretDefaultKept(t *testing.T) {
 	const defaults = `ssl_private_key_path: /etc/ssl/private/site.key
 pip_token_file: /etc/pip/token
@@ -140,13 +140,12 @@ docker_apt_gpg_key: "https://download.docker.com/linux/ubuntu/gpg"
 nginx_server_tokens: "on"
 mysql_root_password: ""
 win_key: 'C:\keys\a.pem'
-app_key: app.conf.j2
 grafana_admin_password: admin
 `
 	res, err := ConvertRole(writeRole(t, map[string]string{
 		"defaults/main.yml":     defaults,
 		"templates/app.conf.j2": "a\n",
-		"tasks/main.yml":        "- name: conf\n  template: {src: \"{{ app_key }}\", dest: /etc/app.conf}\n",
+		"tasks/main.yml":        "- name: conf\n  template: {src: app.conf.j2, dest: /etc/app.conf}\n",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +195,7 @@ func TestRoleSecretPerFamily(t *testing.T) {
 				"defaults/main.yml": "db_password: ZZS1\n",
 				"vars/Debian.yml":   "db_password: ZZS2\n",
 				"vars/RedHat.yml":   redhat,
-				"tasks/main.yml":    "- include_vars: \"{{ ansible_os_family }}.yml\"\n- name: l\n  lineinfile: {path: /etc/x, line: \"{{ db_password }}\"}\n",
+				"tasks/main.yml":    "- include_vars: \"{{ ansible_os_family }}.yml\"\n- name: l\n  file: {path: \"/opt/{{ db_password }}\", state: directory}\n",
 			}))
 			if err != nil {
 				t.Fatal(err)

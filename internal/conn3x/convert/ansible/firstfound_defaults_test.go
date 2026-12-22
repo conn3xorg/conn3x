@@ -40,16 +40,11 @@ func TestFirstFoundTemplateSrcNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	main := strings.Join(strings.Fields(string(res.Files["main.circuit.hcl"])), " ")
-	if len(res.Review) != 0 {
-		t.Fatalf("review %+v\n%s", res.Review, main)
-	}
-	want := `app_drift = var.app_drift != null ? var.app_drift : { "debian/Debian.yml" = "/var/lib/app/drift", "debian/Ubuntu-24.04.yml" = "/var/lib/app/ubuntu.drift", "redhat/RedHat.yml" = "/var/lib/app/rh.drift" }[local.vars_file[each.key]]`
-	if !strings.Contains(main, want) {
-		t.Errorf("no %s in:\n%s", want, main)
-	}
-	if got := string(res.Files["templates/app.conf.tftpl"]); got != "driftfile ${app_drift}\n" {
-		t.Errorf("template %q", got)
+	// A template's src and body are free text, so the per-OS values they
+	// read are withheld, and the template, named by one, stays for review
+	// (#2220, the structural rule).
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, `refers to "__app_config"`) || strings.Contains(shown(res), "/var/lib/app") {
+		t.Fatalf("review %+v\n%s", res.Review, shown(res))
 	}
 }
 

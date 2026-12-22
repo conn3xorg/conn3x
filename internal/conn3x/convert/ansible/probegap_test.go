@@ -33,14 +33,15 @@ func TestProbeDefaultMissingForSomeReleases(t *testing.T) {
 		t.Fatal(err)
 	}
 	main := strings.Join(strings.Fields(string(res.Files["main.circuit.hcl"])), " ")
-	if len(res.Review) != 0 {
+	// The program's probe reads probegap_bin in a command line, free text
+	// the structural rule withholds (#2220), so it stays for review; the
+	// stat's path is structured and converts.
+	if !strings.Contains(reasons(res), `refers to "probegap_bin"`) {
 		t.Fatalf("review %+v\n%s", res.Review, main)
 	}
 	for _, want := range []string{
 		`data "conn3x_command" "gap_stat" { for_each = var.hosts command = var.probegap_path != null ? "[ -e '${replace(var.probegap_path, "'", "'\\''")}' ]`,
 		`lifecycle { precondition { condition = var.probegap_path != null || contains(["debian/Debian-13.yml", "redhat/RedHat-10.yml"], local.vars_file[each.key]) error_message = "${each.key} loads none of the role's vars files that set probegap_path, so Ansible would stop here too. Set var.probegap_path for it." } }`,
-		`probe "gap_run" { command = var.probegap_bin != null ? "exec '${replace(var.probegap_bin, "'", "'\\''")}' --version" : { "debian/Debian-13.yml" = "exec /usr/bin/false --version", "redhat/RedHat-10.yml" = "exec /usr/bin/true --version" }[local.vars_file[each.key]]`,
-		`precondition { condition = var.probegap_bin != null || contains(["debian/Debian-13.yml", "redhat/RedHat-10.yml"], local.vars_file[each.key])`,
 	} {
 		if !strings.Contains(main, want) {
 			t.Errorf("no %s in:\n%s", want, res.Files["main.circuit.hcl"])
@@ -51,7 +52,6 @@ func TestProbeDefaultMissingForSomeReleases(t *testing.T) {
 	vars := strings.Join(strings.Fields(string(res.Files["variables.tf"])), " ")
 	for _, want := range []string{
 		`condition = var.probegap_path == null || startswith(var.probegap_path, "/")`,
-		`condition = var.probegap_bin == null || !strcontains(var.probegap_bin, "$")`,
 	} {
 		if !strings.Contains(vars, want) {
 			t.Errorf("no %s in:\n%s", want, res.Files["variables.tf"])
@@ -74,11 +74,11 @@ func TestProbeDefaultMissingStays(t *testing.T) {
 		file, old, new, want string
 	}{
 		"jinja": {"vars/RedHat-10.yml", "__probegap_bin: /usr/bin/true", `__probegap_bin: "{{ x }}"`,
-			`refers to "probegap_bin", defaulted by a set_fact to __probegap_bin, which vars/RedHat-10.yml sets to a Jinja expression, and a probe needs it as plain text for every family`},
+			`refers to "probegap_bin"`},
 		"unfollowed": {"tasks/variables.yml", "- name: Define probegap_path.", "- include_vars: \"{{ lookup('env', 'X') }}\"\n- name: Define probegap_path.",
 			`path refers to "probegap_path", which isn't a role variable the converter can fill in`},
 		"two callers": {"tasks/main.yml", `command: "{{ probegap_bin }} --version"`, `command: "{{ probegap_bin }} {{ probegap_path }}"`,
-			"combines several values the caller can set, which the converter can't write in a probe yet"},
+			"a secret the role sets for each OS family"},
 	} {
 		files := map[string]string{}
 		for _, n := range []string{"defaults/main.yml", "vars/Debian-13.yml", "vars/RedHat-10.yml", "tasks/main.yml", "tasks/variables.yml"} {
@@ -175,7 +175,9 @@ func TestProbeDefaultMissingMatchesAnsible(t *testing.T) {
 			}
 		}
 	}
-	if len(probes) != 2 || probes[0].cond == nil || probes[1].cond == nil {
+	// gap_run reads probegap_bin in a command line, which the structural
+	// rule withholds (#2220), so only the stat's probe is compared.
+	if len(probes) != 1 || probes[0].cond == nil {
 		t.Fatalf("probes %+v in:\n%s", probes, res.Files["main.circuit.hcl"])
 	}
 	fns := map[string]function.Function{"replace": funcs.ReplaceFunc, "contains": stdlib.ContainsFunc}
@@ -213,6 +215,9 @@ func TestProbeDefaultMissingMatchesAnsible(t *testing.T) {
 			}
 			exits[p.name] = exec.Command("sh", "-c", cmd.AsString()).Run() == nil
 		}
+		if c.Failed != nil && c.Failed.Task == "Define probegap_bin." {
+			continue // the program's probe, which stays for review
+		}
 		if c.Failed != nil {
 			// Ansible stopped at the set_fact of the value the first
 			// probe reads, before the directory step.
@@ -226,15 +231,12 @@ func TestProbeDefaultMissingMatchesAnsible(t *testing.T) {
 			t.Errorf("%s: stopped with %q where Ansible ran", k, stopped)
 			continue
 		}
-		files := []string{"stat-missing", "run-failed"}
+		files := []string{"stat-missing"}
 		if exits["gap_stat"] {
 			files[0] = "stat-found"
 		}
-		if exits["gap_run"] {
-			files[1] = "run-passed"
-		}
-		slices.Sort(files)
-		if !slices.Equal(files, c.Files) {
+		want := slices.DeleteFunc(slices.Clone(c.Files), func(f string) bool { return strings.HasPrefix(f, "run-") })
+		if !slices.Equal(files, want) {
 			t.Errorf("%s: the circuit writes %q, Ansible wrote %q", k, files, c.Files)
 		}
 	}

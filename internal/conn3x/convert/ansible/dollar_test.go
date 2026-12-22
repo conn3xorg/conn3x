@@ -112,10 +112,8 @@ func TestDollarBeforeInterpolation(t *testing.T) {
 	}
 }
 
-// The guard holds end to end: in a list default's items, where the $ is
-// before {{ }} or a quoted '$' inside it, on both sides of an inline if;
-// in a default built from a host fact a template prints; and in a
-// first_found name with a quoted '$' inside the braces.
+// The guard holds end to end in a first_found name with a quoted '$'
+// inside the braces; the defaults a template prints aren't written at all.
 func TestDollarGuardEndToEnd(t *testing.T) {
 	res, err := ConvertRole(writeRole(t, map[string]string{
 		"defaults/main.yml": `suffix: x
@@ -138,35 +136,12 @@ cpus: "$${{ ansible_processor_vcpus }}"
 		all += string(f)
 	}
 
-	m := regexp.MustCompile(`(?s)names = var\.names != null \? var\.names : \[\n(.*?),\n\s*\]`).FindStringSubmatch(all)
-	if m == nil {
-		t.Fatalf("textExpr: no names local in\n%s", all)
-	}
-	var items []string
-	for _, l := range strings.Split(m[1], ",\n") {
-		items = append(items, strings.TrimSpace(l))
-	}
-	for i, c := range []struct{ hcl, ansible string }{
-		{`"${"$"}${var.suffix}"`, "$x"},
-		{`"${"$"}${var.other}"`, "$z"},
-		{`var.suffix != "" ? "${"%$"}${var.suffix}" : "${"$"}${var.other}"`, "%$x"},
-		{`var.suffix == "" ? "${"$$"}${var.suffix}" : "${"$%$"}${var.other}"`, "$%$z"},
-	} {
-		if i >= len(items) || items[i] != c.hcl {
-			t.Errorf("textExpr: names[%d] want %s in\n%s", i, c.hcl, m[0])
-			continue
+	// A template's body is free text, so the defaults it prints are
+	// withheld, not written, $ or not (#2220, the structural rule).
+	for _, w := range []string{"var.names != null ?", "var.cpus != null ?", "data.conn3x_command.ansible_processor_vcpus"} {
+		if strings.Contains(all, w) {
+			t.Errorf("a template's default is written: %s in\n%s", w, all)
 		}
-		if r := render(t, items[i]); r != c.ansible {
-			t.Errorf("textExpr: %s renders %q, Ansible prints %q", items[i], r, c.ansible)
-		}
-	}
-	if len(items) != 4 {
-		t.Errorf("textExpr: want 4 names in\n%s", m[0])
-	}
-
-	f := regexp.MustCompile(`cpus\s+= var\.cpus != null \? var\.cpus : (".*")\n`).FindStringSubmatch(all)
-	if want := `"${"$$"}${nonsensitive(chomp(data.conn3x_command.ansible_processor_vcpus[each.key].stdout))}"`; f == nil || f[1] != want || render(t, f[1]) != "$$4" {
-		t.Errorf("factExpr: want cpus = %s rendering $$4 in\n%s", want, all)
 	}
 
 	res, err = ConvertRole(writeRole(t, map[string]string{

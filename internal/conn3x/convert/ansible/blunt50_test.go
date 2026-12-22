@@ -363,12 +363,13 @@ func TestSecretPathsRescan50(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			files, toks := freeTokens(t, files, tokens(files))
 			dir := writeRole(t, files)
 			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, tok := range tokens(files) {
+			for _, tok := range toks {
 				leaks(t, res, tok)
 			}
 			if _, ok := files["roles/r/tasks/main.yml"]; ok {
@@ -380,7 +381,7 @@ func TestSecretPathsRescan50(t *testing.T) {
 						delete(res.Files, f)
 					}
 				}
-				for _, tok := range tokens(files) {
+				for _, tok := range toks {
 					leaks(t, res, tok)
 				}
 			}

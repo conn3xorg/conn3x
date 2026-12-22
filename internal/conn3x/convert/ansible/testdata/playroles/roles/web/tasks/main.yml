@@ -2,10 +2,9 @@
   package:
     name: nginx
 - name: Listen port
-  lineinfile:
-    line: "port {{ web_port }}"
-    path: /etc/nginx/port.conf
-    create: true
+  file:
+    path: "/etc/nginx/port-{{ web_port }}"
+    state: directory
   notify: Restart nginx
 - name: Restart now
   meta: flush_handlers

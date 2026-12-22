@@ -211,10 +211,10 @@ func TestRoleFamilyDefaultsMore(t *testing.T) {
 	// Anything else stays a set_fact, for review with the reason.
 	for name, tc := range map[string]struct{ tasks, why string }{
 		"two facts":       {"- set_fact: {u: '{{ __u }}', g: '{{ __g }}'}\n  when: u is not defined\n", "sets g, which nothing in the role reads"},
-		"not a bare ref":  {"- set_fact: {u: '{{ __u | upper }}'}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "builds u with the upper filter"},
-		"another when":    {"- set_fact: {u: '{{ __u }}'}\n  when: u is defined\n- debug: {msg: '{{ u }}'}\n", `builds u from "__u", a value from the role's vars files, and the converter keeps one only where the set_fact's when is u is not defined`},
-		"one family only": {"- set_fact: {u: '{{ __x }}'}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", `builds u from "__x", which isn't a role default the converter keeps`},
-		"a list value":    {"- set_fact: {u: ['{{ __u }}']}\n  when: u is not defined\n- debug: {msg: '{{ u }}'}\n", "sets u to a list, a map or an alias"},
+		"not a bare ref":  {"- set_fact: {u: '{{ __u | upper }}'}\n  when: u is not defined\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n", "builds u with the upper filter"},
+		"another when":    {"- set_fact: {u: '{{ __u }}'}\n  when: u is defined\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n", `builds u from "__u", a value from the role's vars files, and the converter keeps one only where the set_fact's when is u is not defined`},
+		"one family only": {"- set_fact: {u: '{{ __x }}'}\n  when: u is not defined\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n", `builds u from "__x", which isn't a role default the converter keeps`},
+		"a list value":    {"- set_fact: {u: ['{{ __u }}']}\n  when: u is not defined\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n", "sets u to a list, a map or an alias"},
 	} {
 		res := role(tc.tasks)
 		if len(res.Review) == 0 || res.Review[0].Line != 3 || !strings.Contains(res.Review[0].Reason, tc.why) {
@@ -223,7 +223,9 @@ func TestRoleFamilyDefaultsMore(t *testing.T) {
 	}
 
 	both := "- set_fact: {u: '{{ __u }}'}\n  when: u is not defined\n- set_fact: {g: '{{ __g }}'}\n  when: g is not defined\n"
-	if res := role(both + "- name: C\n  lineinfile: {path: /etc/a, line: '{{ u }}:{{ g }}', create: true}\n"); !strings.Contains(reasons(res), "line combines several values the caller can set") {
+	// A line is free text, so the per-family values it reads are withheld
+	// (#2220, the structural rule).
+	if res := role(both + "- name: C\n  lineinfile: {path: /etc/a, line: '{{ u }}:{{ g }}', create: true}\n"); !strings.Contains(reasons(res), "a secret the role sets for each OS family") || strings.Contains(shown(res), "www-data") {
 		t.Errorf("two caller values: review %+v", res.Review)
 	}
 }
@@ -282,7 +284,7 @@ func TestRoleFamilySetFactForms(t *testing.T) {
 		files map[string]string
 		why   string
 	}{
-		"a reader without the when": {map[string]string{"tasks/main.yml": fam + "- include_tasks: src.yml\n  when: build | bool\n- debug: {msg: '{{ u }}'}\n", "tasks/src.yml": sets}, "the converter keeps one only where the set_fact's when is u is not defined"},
+		"a reader without the when": {map[string]string{"tasks/main.yml": fam + "- include_tasks: src.yml\n  when: build | bool\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n", "tasks/src.yml": sets}, "the converter keeps one only where the set_fact's when is u is not defined"},
 		"a template reads it":       {map[string]string{"tasks/main.yml": fam + "- include_tasks: src.yml\n  when: build | bool\n", "tasks/src.yml": sets, "templates/a.j2": "{{ u }}\n"}, "the converter keeps one only where"},
 		"Jinja in the vars file":    {map[string]string{"tasks/main.yml": fam + sets, "vars/Debian.yml": "__u: \"{{ flavour }}-www\"\n__p: [a]\n", "vars/RedHat.yml": "__u: \"{{ flavour }}\"\n__p: [c]\n"}, `which vars/Debian.yml sets to a Jinja expression, and the converter carries a vars/ value over only as plain text or a list of it`},
 		"a list of maps":            {map[string]string{"tasks/main.yml": fam + sets, "vars/Debian.yml": "__u: www\n__p: [{a: b}]\n", "vars/RedHat.yml": "__u: www\n__p: [{c: d}]\n"}, `builds p from "__p", which vars/Debian.yml sets to a list, a map or an alias`},
@@ -332,8 +334,9 @@ func TestRoleFamilySetFactListGap(t *testing.T) {
 	if !strings.Contains(why, `builds famfact_dirs from "__famfact_dirs", a list some hosts' vars files don't set, under a when with more conditions`) || strings.Contains(string(res.Files["main.circuit.hcl"]), "for_each = var.famfact_dirs") {
 		t.Errorf("review:\n%s\n%s", why, res.Files["main.circuit.hcl"])
 	}
-	// The file default, read by no loop, still converts.
-	if !strings.Contains(string(res.Files["main.circuit.hcl"]), `line   = var.famfact_file != null ? var.famfact_file : { debian = "20-famfact.conf", redhat = "50-famfact.conf" }`) {
+	// The file default, read by a line, free text, is withheld (#2220, the
+	// structural rule).
+	if strings.Contains(string(res.Files["main.circuit.hcl"]), `"20-famfact.conf"`) {
 		t.Errorf("famfact_file:\n%s", res.Files["main.circuit.hcl"])
 	}
 }

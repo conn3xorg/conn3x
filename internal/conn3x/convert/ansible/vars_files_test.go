@@ -16,6 +16,8 @@ import (
 // "file1 file2 vars"). What can't be read keeps the play for review, with
 // a reason naming the file (#1752).
 func TestConvertVarsFiles(t *testing.T) {
+	// How it translates, not what the structural rule withholds (#2220).
+	noFreeTextRule(t)
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a.yml"), "x: file1\ny: file1\n")
 	writeFile(t, filepath.Join(dir, "b.yml"), "y: file2\n")

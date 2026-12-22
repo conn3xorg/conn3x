@@ -23,7 +23,9 @@ func TestConvertCommandInlineArgs(t *testing.T) {
 		{task: "shell: echo a=b creates=/x", want: []string{`command = "echo a=b"`, `creates = "/x"`}},
 		{task: `shell: echo "creates=/y" > /x creates=/x`, want: []string{`command = "echo \"creates=/y\" > /x"`, `creates = "/x"`}},
 		{task: `ansible.builtin.shell: make creates="/opt/my app/x" chdir='/src dir'`, want: []string{`command = "cd '/src dir' && make"`, `creates = "/opt/my app/x"`}},
-		{task: "shell: '{{ join }} creates={{ conf }}'", want: []string{`command = "kubeadm join"`, `creates = "/etc/k.conf"`}},
+		// A command line is free text, so the play vars it reads are
+		// withheld (#2220, the structural rule).
+		{task: "shell: '{{ join }} creates={{ conf }}'", review: "a value the converter withholds"},
 		{task: "shell: \"make\\ncreates=/x\\nmake install\"", want: []string{`command = "make\nmake install"`}},
 		{task: "shell: true creates=/x executable=/bin/bash", want: []string{`command = "'/bin/bash' -c 'true'"`}},
 		{task: "command: make creates=~/out", review: "uses a path under ~"},

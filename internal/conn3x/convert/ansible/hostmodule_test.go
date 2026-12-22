@@ -107,9 +107,11 @@ func TestHostModulesPlayCollections(t *testing.T) {
 // safely, stays for review with why.
 func TestHostModulesRefuses(t *testing.T) {
 	for want, task := range map[string]string{
-		"looks like a secret":         "community.general.foo: { login_password: x }",
-		"sets no_log":                 "community.general.foo: { name: x }\n      no_log: true",
-		"doesn't loop a module":       "community.general.foo: { name: \"{{ item }}\" }\n      loop: [a, b]",
+		"looks like a secret": "community.general.foo: { login_password: x }",
+		"sets no_log":         "community.general.foo: { name: x }\n      no_log: true",
+		// An unknown module's arguments are free text, so its loop's items
+		// are withheld first (#2220, the structural rule).
+		"loops over items it reads":   "community.general.foo: { name: \"{{ item }}\" }\n      loop: [a, b]",
 		"Jinja expression":            "community.general.foo: { name: \"{{ lookup('env', 'X') }}\" }",
 		"isn't a play variable":       "community.general.foo: { name: \"{{ nope }}\" }",
 		"runs on the controller":      "pause: { seconds: 1 }",

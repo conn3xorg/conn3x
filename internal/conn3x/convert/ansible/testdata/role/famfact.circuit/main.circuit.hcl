@@ -18,15 +18,15 @@ circuit "famfact" {
 
   # Task "Define famfact_dirs." (tasks/setup.yml line 7) defaults famfact_dirs to __famfact_dirs from vars/<family>.yml: it's a variable the caller can set, and the steps below use the family's value when it's null.
 
-  step "write_the_config_file" {
-    when = var.famfact_enabled
-    line {
-      path   = "/etc/famfact.conf"
-      create = true
-      line   = var.famfact_file != null ? var.famfact_file : { debian = "20-famfact.conf", redhat = "50-famfact.conf" }[local.os_family[each.key]]
-      mode   = "0644"
-    }
-  }
+  # TODO(convert): Task "Write the config file." (tasks/setup.yml line 12) refers to "famfact_file", a secret the role sets for each OS family, which the converter doesn't write into the circuit; set it yourself.
+  #   - name: (secret left out; see the playbook)
+  #     lineinfile:
+  #       path: (secret left out; see the playbook)
+  #       line: (secret left out; see the playbook)
+  #       mode: (secret left out; see the playbook)
+  #       create: (secret left out; see the playbook)
+  #     when:
+  #       - (secret left out; see the playbook)
 
   step "make_the_directories" {
     for_each = var.famfact_dirs != null ? var.famfact_dirs : { "debian" = ["famfact-deb-a", "famfact-deb-b"], "redhat" = ["famfact-rh"] }[local.os_family[each.key]]

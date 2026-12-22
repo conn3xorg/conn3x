@@ -13,6 +13,8 @@ import (
 // keeps its value, and a validation turns away a Jinja template in its
 // place, which Conn3x can't render.
 func TestTemplateSrcFromDefault(t *testing.T) {
+	// How it translates, not what the structural rule withholds (#2220).
+	noFreeTextRule(t)
 	const task = "template: {src: \"{{ x }}\", dest: /etc/app.conf, mode: \"0644\"}"
 	for _, c := range []struct {
 		name, defaults, vars, task, tmpl, review string

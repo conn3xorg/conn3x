@@ -11,14 +11,17 @@ import (
 // A command or shell task's environment becomes the step's; another
 // module's, or one that isn't a mapping, stays for review.
 func TestConvertCommandEnvironment(t *testing.T) {
-	res := convertString(t, "- hosts: all\n  vars: {prefix: /opt/app}\n  tasks:\n    - command: {cmd: make install, creates: /x}\n      environment: {PREFIX: '{{ prefix }}', PATH: /usr/bin}\n")
+	res := convertString(t, "- hosts: all\n  tasks:\n    - command: {cmd: make install, creates: /x}\n      environment: {PREFIX: /opt/app, PATH: /usr/bin}\n")
 	hcl := string(res.HCL)
 	if res.Converted != 1 || !strings.Contains(hcl, "environment = {") || !strings.Contains(hcl, `PREFIX = "/opt/app"`) {
 		t.Errorf("command: converted %d:\n%s", res.Converted, hcl)
 	}
 	for playbook, reason := range map[string]string{
-		"- hosts: all\n  tasks:\n    - package: {name: htop}\n      environment: {http_proxy: http://p:3128}\n": "uses environment",
-		"- hosts: all\n  tasks:\n    - command: {cmd: x, creates: /x}\n      environment: '{{ proxy_env }}'\n":  "uses environment",
+		// An environment is free text, so a play var in it is withheld
+		// (#2220, the structural rule).
+		"- hosts: all\n  vars: {prefix: /opt/app}\n  tasks:\n    - command: {cmd: make install, creates: /x}\n      environment: {PREFIX: '{{ prefix }}'}\n": "a value the converter withholds",
+		"- hosts: all\n  tasks:\n    - package: {name: htop}\n      environment: {http_proxy: http://p:3128}\n":                                              "uses environment",
+		"- hosts: all\n  tasks:\n    - command: {cmd: x, creates: /x}\n      environment: '{{ proxy_env }}'\n":                                               "uses environment",
 	} {
 		res := convertString(t, playbook)
 		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, reason) {

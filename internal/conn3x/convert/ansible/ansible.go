@@ -400,6 +400,12 @@ func ConvertWith(path string, opts Options) (Result, error) {
 			first.graph.edges[k] = append(first.graph.edges[k], k)
 		}
 	}
+	// What free text reads anywhere in the tree, a task file nothing
+	// includes too, is withheld (#2220, the structural rule).
+	signal, unread, reads := treeSignals(root)
+	for _, x := range reads {
+		first.graph.seeds[x] = true
+	}
 	c := conv()
 	c.union, c.prescans, c.tieCache, c.groups = first.graph.closure(), first.prescans, first.tieCache, first.groups
 	// An inventory ansible.cfg or the environment names, unread without -i,
@@ -410,9 +416,8 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	if first.spent.full || first.spent.git || inv || underTasks(filepath.Dir(path), 2) || noLogAnywhere(root, filepath.Dir(path)) {
 		c.union["*"] = true // what it didn't read could hold any, as could no_log anywhere
 	}
-	filled, unread := filledAnywhere(root)
-	if filled {
-		c.union["*"], c.union[filledMark] = true, true
+	if signal {
+		c.union["*"] = true
 	}
 	res := c.run(doc.Content[0])
 	if c.spent.full {
@@ -437,6 +442,11 @@ func ConvertWith(path string, opts Options) (Result, error) {
 // arguments out, and the conversion withholds every value.
 func (c *converter) gateTrip(node *yaml.Node) {
 	c.res.gateTripped = true
+	c.leaveArgsOut(node)
+}
+
+// leaveArgsOut makes node's review echo leave its arguments out.
+func (c *converter) leaveArgsOut(node *yaml.Node) {
 	if c.tripped == nil {
 		c.tripped = map[*yaml.Node]bool{}
 	}
@@ -444,11 +454,8 @@ func (c *converter) gateTrip(node *yaml.Node) {
 }
 
 type converter struct {
-	// stepFills are filledTrip's scans, one for each map of play vars.
-	stepFills  map[uintptr]*stepFill
-	stepBudget *fillBudget
-	dir, file  string              // file is the one being read, relative to dir
-	tripped    map[*yaml.Node]bool // tasks the gate tripped on (gateTrip)
+	dir, file string              // file is the one being read, relative to dir
+	tripped   map[*yaml.Node]bool // tasks the gate tripped on (gateTrip)
 	// root is the first playbook's directory, or the role's, at rootDir,
 	// held open so that every file read under it stays in it (readFile);
 	// linksOut are the files that didn't, relative to it.
@@ -1229,8 +1236,8 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 			c.issue(cb, hideName(scalar(mapping(h)["name"])), h, argsTrip(moduleKey(mapping(h)), mapping(h), hargs))
 			continue
 		}
-		if why := c.filledTrip(mapping(h), vars); why != "" {
-			c.gateTrip(h)
+		if why := freeLoopItems(mapping(h)); why != "" {
+			c.leaveArgsOut(h)
 			c.issue(cb, hideName(scalar(mapping(h)["name"])), h, why)
 			continue
 		}
@@ -2230,10 +2237,10 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		c.issue(body, name, node, argsTrip(moduleKey(t), t, args))
 		return
 	}
-	// And on its values filled in, before any other reason can quote one
-	// (#2220 rescan 48).
-	if why := c.filledTrip(t, vars); why != "" {
-		c.gateTrip(node)
+	// A loop whose literal items free text reads, before any other
+	// reason can quote one (#2220, the structural rule).
+	if why := freeLoopItems(t); why != "" {
+		c.leaveArgsOut(node)
 		c.issue(body, name, node, why)
 		return
 	}
@@ -3240,7 +3247,7 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	}
 	// A task the gate trips on is echoed with none of its arguments
 	// (#2220 rescan 45).
-	if _, args := taskModule(mapping(node)); c.tripped[node] || argsTrip(moduleKey(mapping(node)), mapping(node), args) != "" || c.union[filledMark] && slices.ContainsFunc(nodeTexts(node), jinjaIn) {
+	if _, args := taskModule(mapping(node)); c.tripped[node] || argsTrip(moduleKey(mapping(node)), mapping(node), args) != "" {
 		convert.Comment(body, "  Its arguments are left out of this file because they could hold a secret; see the playbook.")
 		return
 	}

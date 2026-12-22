@@ -133,7 +133,9 @@ func TestCommandWordsRoleDefault(t *testing.T) {
 // What stays of a command with a role default, each with its reason.
 func TestCommandWordsRoleDefaultStays(t *testing.T) {
 	for _, c := range []struct{ defaults, task, want string }{
-		{"opts: ''\n", "kubeadm init {{ opts }}", `with the role's own value, "", Ansible's command module would leave the argument out`},
+		// A command line is free text, so the value is withheld and the
+		// reason doesn't quote it (#2220, the structural rule).
+		{"opts: ''\n", "kubeadm init {{ opts }}", `Ansible's command module would leave the argument out`},
 		{"opts: '--a --b'\n", "kubeadm init {{ opts }}", "would split it into other arguments"},
 		{"opts: a\"b\n", `x "{{ opts }}"`, "end or escape the double quotes"},
 		{"opts: \"a'b\"\n", `x '{{ opts }}'`, "end the single quotes"},

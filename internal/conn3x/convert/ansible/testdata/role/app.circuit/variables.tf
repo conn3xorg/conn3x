@@ -50,18 +50,36 @@ variable "app_package" {
 
 variable "app_user" {
   type        = string
-  default     = "app"
   description = "From the role's defaults/main.yml."
 }
 
 variable "app_port" {
   type        = number
-  default     = 8080
   description = "From the role's defaults/main.yml."
 }
 
 variable "app_greeting" {
   type        = string
-  default     = "Hello from a role"
   description = "From the role's defaults/main.yml."
+}
+
+variable "app_dir" {
+  type        = string
+  description = "From the role's vars/main.yml."
+  validation {
+    condition     = !endswith(var.app_dir, "\n")
+    error_message = "app_dir can't end in a line break: a template prints it last, and Ansible adds the template's own line breaks back only as far as the file lacks them, which Conn3x doesn't."
+  }
+  validation {
+    condition     = startswith(var.app_dir, "/")
+    error_message = "app_dir goes in a path, so it must be an absolute path, starting with /."
+  }
+  validation {
+    condition     = !strcontains(var.app_dir, "$")
+    error_message = "app_dir goes in a path, so it must be a path without a $, which Ansible expands from the environment on the host."
+  }
+  validation {
+    condition     = !strcontains(var.app_dir, "\u0000")
+    error_message = "app_dir goes in a path, so it must be a path without a NUL character, which no path can hold."
+  }
 }

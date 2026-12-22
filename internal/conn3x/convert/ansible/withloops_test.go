@@ -84,6 +84,8 @@ func TestWithItemsDefaulted(t *testing.T) {
 
 // Every with_ form the converter can't keep exact says why.
 func TestWithLoopReasons(t *testing.T) {
+	// How it translates, not what the structural rule withholds (#2220).
+	noFreeTextRule(t)
 	probe := "- command: list\n  register: found\n  changed_when: false\n"
 	for name, c := range map[string]struct {
 		files map[string]string

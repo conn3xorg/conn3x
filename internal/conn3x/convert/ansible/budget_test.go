@@ -45,7 +45,7 @@ func TestTaskBudget(t *testing.T) {
 	copies := func(n int) string {
 		s := ""
 		for i := range n {
-			s += fmt.Sprintf("  - lineinfile:\n      line: \"{{ big }}\"\n      path: /etc/f%d\n      create: true\n", i)
+			s += fmt.Sprintf("  - lineinfile:\n      line: x\n      path: \"/etc/{{ big }}/f%d\"\n      create: true\n", i)
 		}
 		return s
 	}
@@ -56,7 +56,7 @@ func TestTaskBudget(t *testing.T) {
 		{"under", copies(2), true},
 		{"bytes", copies(4), false},
 		{"count", strings.Repeat("  - package:\n      name: curl\n", 11), false},
-		{"loop bytes", "  - lineinfile:\n      path: \"/etc/{{ item }}\"\n      line: \"{{ big }}\"\n    loop: [a, b, c, d]\n", true},
+		{"loop bytes", "  - lineinfile:\n      path: \"/etc/{{ big }}/{{ item }}\"\n      line: x\n    loop: [a, b, c, d]\n", true},
 		{"loop count", "  - lineinfile:\n      path: \"/etc/{{ item }}\"\n      line: x\n    loop: [a, b, c, d, e, f, g, h, i, j]\n", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -78,7 +78,7 @@ func TestTaskWork(t *testing.T) {
 	lowBudget(t)
 	maxTaskWork = 250
 	res := convertString(t, "- hosts: web\n  vars:\n    big: "+strings.Repeat("x", 100)+"\n  tasks:\n"+
-		"  - lineinfile:\n      path: \"/etc/{{ item }}\"\n      line: \"{{ big }}\"\n    loop: [a, b, c]\n"+
+		"  - lineinfile:\n      path: \"/etc/{{ big }}/{{ item }}\"\n      line: x\n    loop: [a, b, c]\n"+
 		"  - package:\n      name: curl\n")
 	if res.Converted != 1 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, `loops over "c", and for that item: its check, with those of the items before it, fills in more than 250 bytes`) {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
@@ -91,7 +91,7 @@ func TestTaskWork(t *testing.T) {
 func TestRunWork(t *testing.T) {
 	lowBudget(t)
 	maxTasks, maxTaskBytes = 100, 10000
-	loop := "  - lineinfile:\n      path: \"/etc/{{ item }}\"\n      line: \"{{ big }}\"\n    loop: [a, b, c, d]\n"
+	loop := "  - lineinfile:\n      path: \"/etc/{{ big }}/{{ item }}\"\n      line: x\n    loop: [a, b, c, d]\n"
 	play := func(n int) string {
 		return "- hosts: web\n  vars:\n    big: " + strings.Repeat("x", 100) + "\n  tasks:\n" + strings.Repeat(loop, n)
 	}
@@ -159,7 +159,9 @@ func TestRoleBudget(t *testing.T) {
 	}{
 		{"template under", map[string]string{"tasks/main.yml": tmpl(2), "templates/t.j2": text}, true},
 		{"template per task", map[string]string{"tasks/main.yml": tmpl(4), "templates/t.j2": text}, false},
-		{"template vars", map[string]string{"tasks/main.yml": tmpl(4), "templates/t.j2": "{{ big }}\n", "vars/main.yml": "big: " + strings.Repeat("v", 100) + "\n"}, false},
+		// A template's body is free text, so the variables it prints are
+		// withheld, not filled in (#2220, the structural rule).
+		{"template vars", map[string]string{"tasks/main.yml": tmpl(2), "templates/t.j2": "{{ big }}\n", "vars/main.yml": "big: " + strings.Repeat("v", 100) + "\n"}, true},
 		{"copy once", map[string]string{"tasks/main.yml": cp("a.txt", "a.txt", "a.txt"), "files/a.txt": small}, true},
 		{"copy names", map[string]string{"tasks/main.yml": cp("a.txt", "b.txt", "c.txt"), "files/a.txt": small, "files/b.txt": small, "files/c.txt": small}, false},
 	} {

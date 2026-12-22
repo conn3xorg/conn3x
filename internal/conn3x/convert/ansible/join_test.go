@@ -42,9 +42,11 @@ func TestConvertJoin(t *testing.T) {
 			t.Errorf("missing %s:\n%s", want, main)
 		}
 	}
-	for _, want := range []string{`default     = ["80", "443"]`, `default     = ["a b", "é"]`} {
-		if !strings.Contains(vars, want) {
-			t.Errorf("missing %s:\n%s", want, vars)
+	// Each list is read in a line, free text, so its default is withheld
+	// (#2220, the structural rule).
+	for _, no := range []string{`default     = ["80", "443"]`, `default     = ["a b", "é"]`} {
+		if strings.Contains(vars, no) {
+			t.Errorf("has %s:\n%s", no, vars)
 		}
 	}
 	if strings.Contains(vars, "one pass of the loop") {
@@ -87,6 +89,12 @@ func TestJoinMatchesAnsible(t *testing.T) {
 				t.Fatal(diags)
 			}
 			defaults[b.Labels[0]] = v
+		}
+	}
+	// What the structural rule withholds, the caller sets.
+	for k, v := range roleDefaults(t, filepath.Join("testdata", "role", "join")) {
+		if _, ok := defaults[k]; !ok {
+			defaults[k] = v
 		}
 	}
 	fns := map[string]function.Function{"join": stdlib.JoinFunc, "length": funcs.LengthFunc}

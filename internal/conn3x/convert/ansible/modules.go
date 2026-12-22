@@ -678,7 +678,7 @@ func (in *input) render(key, s string) string {
 		in.fail(key + " is encrypted with Ansible Vault, which the converter can't read. Move the secret to a SOPS file, such as with ansible-vault view <file> | sops -e --input-type yaml --output-type yaml --age <recipient> /dev/stdin > secrets.sops.yaml, and read it with ephemeral \"conn3x_secrets\" into a write-only argument")
 	}
 	if strings.Contains(out, secretMark) {
-		in.fail(key + " uses a secret the play or inventory sets, which the converter doesn't write into the circuit; pass it to a write-only argument from a sensitive variable")
+		in.fail(key + " uses a value the converter withholds, a secret the play or inventory sets or one that free text, as a command line, a URL or a template, reads, so it doesn't write it into the circuit; set it yourself, a secret from a sensitive variable into a write-only argument")
 	}
 	if strings.Contains(out, "{{") || strings.Contains(out, "{%") {
 		in.fail(key + " uses a Jinja expression the converter can't translate" + jinjaWhy(out))

@@ -14,7 +14,9 @@ import (
 // (#2220), as TestSecretPathsJinjaIncludes and TestRoleSetFact cover.
 func TestRoleSetFactGolden(t *testing.T) {
 	res := goldenRole(t, "setfact")
-	if len(res.Review) != 0 || res.Converted != 7 {
+	// The tool is read in a line, free text the structural rule withholds
+	// (#2220), so its set_facts and the lines stay for review.
+	if len(res.Review) != 4 || res.Converted != 3 {
 		t.Errorf("converted %d, review %+v", res.Converted, res.Review)
 	}
 }
@@ -24,7 +26,9 @@ func TestRoleSetFactGolden(t *testing.T) {
 // digit, convert in full, and the same each time.
 func TestRoleFamilySetFactGolden(t *testing.T) {
 	res := goldenRole(t, "famfact")
-	if len(res.Review) != 0 || res.Converted != 5 {
+	// The file's name is read in a line, free text the structural rule
+	// withholds (#2220), so that task stays for review.
+	if len(res.Review) != 1 || res.Converted != 4 {
 		t.Errorf("converted %d, review %+v", res.Converted, res.Review)
 	}
 }
@@ -32,6 +36,8 @@ func TestRoleFamilySetFactGolden(t *testing.T) {
 // A set_fact whose values and when the plan can know becomes a local the
 // steps after it read; each reason it can't stays for review.
 func TestRoleSetFact(t *testing.T) {
+	// How it translates, not what the structural rule withholds (#2220).
+	noFreeTextRule(t)
 	for _, tc := range []struct {
 		name  string
 		files map[string]string

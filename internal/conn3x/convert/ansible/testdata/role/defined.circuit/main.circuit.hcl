@@ -12,7 +12,10 @@ circuit "defined" {
     become           = var.ssh_become
   }
 
-  # Task "Default the marker when the caller sets none." (tasks/main.yml line 2) sets defined_marker where its when holds: the steps after it that read it use a local named after it, which holds for each host the value of the last such set_fact whose when holds, else the caller's value.
+  # TODO(convert): Task "Default the marker when the caller sets none." (tasks/main.yml line 2) tests whether defined_marker is defined, and the role sets defined_marker as it runs (tasks/main.yml line 2, set_fact), so whether it's defined turns on whether that ran.
+  #   - (secret left out; see the playbook): (secret left out; see the playbook)
+  #     (secret left out; see the playbook): (secret left out; see the playbook)
+  #     (secret left out; see the playbook): (secret left out; see the playbook)
 
   step "mark_that_the_caller_set_a_site" {
     when = var.defined_site != null
@@ -46,20 +49,11 @@ circuit "defined" {
 
   # Task "Never runs, as the role always defines its default." (tasks/main.yml line 31) tests whether defined_dir is defined, and inside the role it always is: a caller can override a role default but not undefine it, so the when is false and the task never runs, and converts to nothing.
 
-  step "write_the_marker" {
-    line {
-      path   = "/etc/defined-marker"
-      create = true
-      line   = "${local.defined_marker}"
-      mode   = "0644"
-    }
-  }
-}
-
-# The values the role's set_facts give, for the steps after them that
-# read them. Null where none of them holds and the role has no default,
-# which stops the plan for a step that reads it there, as Ansible stops
-# on the undefined name.
-locals {
-  defined_marker = (var.defined_marker == null) ? "unset" : var.defined_marker
+  # TODO(convert): Task "Write the marker." (tasks/main.yml line 39) line reads "defined_marker" after a set_fact of it that stays for review, so its value here isn't known.
+  #   - name: (secret left out; see the playbook)
+  #     lineinfile:
+  #       path: (secret left out; see the playbook)
+  #       line: (secret left out; see the playbook)
+  #       mode: (secret left out; see the playbook)
+  #       create: (secret left out; see the playbook)
 }

@@ -49,12 +49,6 @@ variable "famfact_enabled" {
   description = "From the role's defaults/main.yml."
 }
 
-variable "famfact_file" {
-  type        = string
-  default     = null
-  description = "Set by the caller; otherwise __famfact_file from vars/<family>.yml, for each host's family."
-}
-
 variable "famfact_dirs" {
   type        = list(string)
   default     = null

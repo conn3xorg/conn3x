@@ -33,6 +33,8 @@ func TestYAML11Scalar(t *testing.T) {
 // stays for review; the same value quoted converts, and typed arguments
 // read their own way.
 func TestYAML11FreeText(t *testing.T) {
+	// How it translates, not what the structural rule withholds (#2220).
+	noFreeTextRule(t)
 	const play = "- hosts: all\n  vars: {flag: yes, ver: '1.10'}\n  tasks:\n    - "
 	for _, v := range []string{"yes", "on", "true", "1.10", "1.5e+3", "0755", "0x1F", "1_000", "1:20"} {
 		for task, key := range map[string]string{

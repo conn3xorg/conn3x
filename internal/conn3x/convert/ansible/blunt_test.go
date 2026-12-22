@@ -19,9 +19,9 @@ func TestSecretSignals(t *testing.T) {
 	t.Setenv("ANSIBLE_CONFIG", "")
 	t.Setenv("ANSIBLE_FACTS_MODULES", "")
 	t.Setenv("ANSIBLE_INVENTORY", "")
-	const plain = "- name: l\n  lineinfile: {path: /etc/x, line: \"v={{ flag }}\"}\n"
+	const plain = "- name: l\n  file: {path: \"/opt/v={{ flag }}\", state: directory}\n"
 	play := func(extra string) string {
-		return "- hosts: all\n  vars: {flag: ZZS1}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ flag }}\"}\n" + extra
+		return "- hosts: all\n  vars: {flag: ZZS1}\n  tasks:\n    - name: l\n      file: {path: \"/opt/v={{ flag }}\", state: directory}\n" + extra
 	}
 	for name, tc := range map[string]struct {
 		play  string // a play's site.yml, or "" for a role
@@ -39,9 +39,9 @@ func TestSecretSignals(t *testing.T) {
 		"an inline vault":           {play: play(""), files: map[string]string{"group_vars/all.yml": "x: !vault |\n  6162\n"}},
 		"an inline vault in a role": {files: map[string]string{"tasks/main.yml": plain, "vars/main.yml": "x: !vault |\n  6162\n"}},
 		"an inventory":              {play: play(""), inv: true},
-		"module_defaults":           {play: "- hosts: all\n  module_defaults: {}\n  vars: {flag: ZZS1}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ flag }}\"}\n"},
+		"module_defaults":           {play: "- hosts: all\n  module_defaults: {}\n  vars: {flag: ZZS1}\n  tasks:\n    - name: l\n      file: {path: \"/opt/v={{ flag }}\", state: directory}\n"},
 		"a library":                 {play: play(""), files: map[string]string{"library/m.py": "x = 1\n"}},
-		"an unread vars file":       {play: "- hosts: all\n  vars: {flag: ZZS1}\n  vars_files: [\"{{ f }}.yml\"]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ flag }}\"}\n"},
+		"an unread vars file":       {play: "- hosts: all\n  vars: {flag: ZZS1}\n  vars_files: [\"{{ f }}.yml\"]\n  tasks:\n    - name: l\n      file: {path: \"/opt/v={{ flag }}\", state: directory}\n"},
 		"an unread task file":       {play: play("    - include_tasks: \"{{ f }}.yml\"\n")},
 		"an unread role":            {play: play("    - include_role: {name: \"{{ r }}\"}\n")},
 	} {
@@ -106,7 +106,7 @@ func TestSecretPathsRescan38Paths(t *testing.T) {
 	t.Setenv("ANSIBLE_FACTS_MODULES", "")
 	t.Setenv("ANSIBLE_INVENTORY", "")
 	site := func(varsFiles string) string {
-		return "- hosts: all\n  vars: {p: ZZS1}\n  vars_files: [" + varsFiles + "]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ x }} {{ p }}\"}\n"
+		return "- hosts: all\n  vars: {p: ZZS1}\n  vars_files: [" + varsFiles + "]\n  tasks:\n    - name: l\n      file: {path: \"/opt/v={{ x }}/{{ p }}\", state: directory}\n"
 	}
 	for name, tc := range map[string]struct {
 		dir   string
@@ -116,9 +116,9 @@ func TestSecretPathsRescan38Paths(t *testing.T) {
 		"dot dot":         {".", map[string]string{"site.yml": site("sub/../v.yml"), "sub/.keep": "", "v.yml": "x: a\n"}},
 		"under tasks":     {"tasks", map[string]string{"tasks/site.yml": site("v.yml"), "tasks/v.yml": "x: a\n"}},
 		"under tasks/sub": {"tasks/sub", map[string]string{"tasks/sub/site.yml": site("v.yml"), "tasks/sub/v.yml": "x: a\n"}},
-		"role under tasks": {"tasks", map[string]string{"tasks/site.yml": "- hosts: all\n  vars: {p: ZZS1}\n  roles: [r]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ p }}\"}\n",
+		"role under tasks": {"tasks", map[string]string{"tasks/site.yml": "- hosts: all\n  vars: {p: ZZS1}\n  roles: [r]\n  tasks:\n    - name: l\n      file: {path: \"/opt/v={{ p }}\", state: directory}\n",
 			"tasks/r/tasks/main.yml": "- debug: {msg: hi}\n"}},
-		"role through dot dot": {".", map[string]string{"site.yml": "- hosts: all\n  vars: {p: ZZS1}\n  roles: [roles/x/../r]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ p }}\"}\n",
+		"role through dot dot": {".", map[string]string{"site.yml": "- hosts: all\n  vars: {p: ZZS1}\n  roles: [roles/x/../r]\n  tasks:\n    - name: l\n      file: {path: \"/opt/v={{ p }}\", state: directory}\n",
 			"roles/r/tasks/main.yml": "- debug: {msg: hi}\n", "roles/x/.keep": ""}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -663,7 +663,7 @@ func TestSecretPathsRescan39(t *testing.T) {
 	}
 	// A JSON Vault value alone, its $ escaped, is a signal.
 	res, err := ConvertWith(filepath.Join(writeRole(t, map[string]string{
-		"site.yml": "- hosts: all\n  vars_files: [v.json]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ plainv }}\", create: true}\n",
+		"site.yml": "- hosts: all\n  vars_files: [v.json]\n  tasks:\n    - name: l\n      file: {path: \"/opt/v={{ plainv }}\", state: directory}\n",
 		"v.json":   "{\"sv\": {\"__ansible_vault\": \"\\u0024ANSIBLE_VAULT;1.1;AES256\\n6162\\n\"}, \"plainv\": \"ZZSplain\"}",
 	}), "site.yml"), Options{})
 	if err != nil {
@@ -683,7 +683,7 @@ func TestSecretSignalsTable(t *testing.T) {
 	t.Setenv("ANSIBLE_FACTS_MODULES", "")
 	t.Setenv("ANSIBLE_INVENTORY", "")
 	play := func(task string) string {
-		return "- hosts: all\n  vars: {flag: ZZS1}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ flag }}\", create: true}\n    - " + task + "\n"
+		return "- hosts: all\n  vars: {flag: ZZS1}\n  tasks:\n    - name: l\n      file: {path: \"/opt/v={{ flag }}\", state: directory}\n    - " + task + "\n"
 	}
 	for _, task := range []string{
 		"cisco.nxos.nxos_vrrp: {group: 1, authentication: abc}",
@@ -914,8 +914,8 @@ func TestSecretPathsRescan41(t *testing.T) {
 	}
 	// The same at a play's and a role entry's environment.
 	for _, play := range []string{
-		"- hosts: all\n  vars: {sv: ZZS1}\n  environment: {GCP_SERVICE_ACCOUNT_CONTENTS: x}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ sv }}\", create: true}\n",
-		"- hosts: all\n  vars: {sv: ZZS1}\n  roles: [{role: r, environment: {GCP_SERVICE_ACCOUNT_CONTENTS: x}}]\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"v={{ sv }}\", create: true}\n",
+		"- hosts: all\n  vars: {sv: ZZS1}\n  environment: {GCP_SERVICE_ACCOUNT_CONTENTS: x}\n  tasks:\n    - name: l\n      file: {path: \"/opt/v={{ sv }}\", state: directory}\n",
+		"- hosts: all\n  vars: {sv: ZZS1}\n  roles: [{role: r, environment: {GCP_SERVICE_ACCOUNT_CONTENTS: x}}]\n  tasks:\n    - name: l\n      file: {path: \"/opt/v={{ sv }}\", state: directory}\n",
 	} {
 		dir := writeRole(t, map[string]string{"site.yml": play, "roles/r/tasks/main.yml": "- debug: {msg: hi}\n"})
 		res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
@@ -1999,7 +1999,7 @@ func TestSecretPathsRescan46(t *testing.T) {
 		"RL1": {
 			"roles/r/defaults/main.yml":     "port: 8080\nshares: [\"//u:ZZS_rl2@h/share\", \"//h/o\"]\nopts:\n  args: [\"--password\", \"ZZS_e1\"]\ncmds: [[\"sshpass\", \"-p\", \"ZZS_e2\", \"ssh\"]]\ncurl_opts: \"-u admin:ZZS_e3\"\nargv_default: [\"curl\", \"-u\", \"admin:ZZS_e6\", \"https://h/\"]\nsvc:\n  flags:\n    - name: a\n      run: [\"mysql\", \"-uroot\", \"-pZZS_e7\"]\nctn_env: {DB_PASSWORD: ZZS_e8, PLAIN: ZZS_e8plain}\nnested: {a: {b: [{c: [\"docker\", \"login\", \"-u\", \"u\", \"-p\", \"ZZS_e9\"]}]}}\nsplit: [\"--password\",\n  \"ZZS_e10\"]\nmixed: [\"app\", \"--password\", 123, \"ZZS_e11\"]\nmixed2: [\"app\", \"--password\", {v: ZZS_e12}]\nmixed3: [\"app\", \"--password\", [\"ZZS_e13\"]]\ntokd: [\"a\", \"ghp_ZZSAAAAbbbbCCCCddddEEEEffff012345\"]\nurlu: {repo: \"https://tok_ZZS_e14@github.com/o/r\"}\n",
 			"roles/r/files/app.conf":        "password=ZZS_file\n",
-			"roles/r/tasks/main.yml":        "- mount: {path: /mnt, src: \"{{ item }}\", fstype: cifs, state: mounted}\n  loop: [\"//u:ZZS_rl1@h/share\", \"//h/other\"]\n- mount: {path: /mnt2, src: \"{{ item }}\", fstype: cifs, state: mounted}\n  loop: \"{{ shares }}\"\n- lineinfile: {path: /etc/x, line: \"{{ item }}\"}\n  loop: [\"mysql -uroot -pZZS_rl3\", \"b\"]\n- command: app {{ opts.args | join(' ') }}\n  args: {creates: /x}\n- command: curl {{ curl_opts }} https://h/\n  args: {creates: /y}\n- command:\n    argv: \"{{ argv_default }}\"\n    creates: /z\n- docker_container: {name: x, image: y, env: \"{{ ctn_env }}\"}\n- file: {path: \"/opt/{{ svc.flags[0].name }}{{ nested.a.b[0].c[0] }}{{ split[0] }}{{ mixed[0] }}{{ mixed2[0] }}{{ mixed3[0] }}{{ tokd[0] }}{{ urlu.repo }}{{ cmds[0][0] }}\", state: directory}\n",
+			"roles/r/tasks/main.yml":        "- mount: {path: /mnt, src: \"{{ item }}\", fstype: cifs, state: mounted}\n  loop: [\"//u:ZZS_rl1@h/share\", \"//h/other\"]\n- mount: {path: /mnt2, src: \"{{ item }}\", fstype: cifs, state: mounted}\n  loop: \"{{ shares }}\"\n- file: {path: \"/opt/{{ item }}\", state: directory}\n  loop: [\"mysql -uroot -pZZS_rl3\", \"b\"]\n- command: app {{ opts.args | join(' ') }}\n  args: {creates: /x}\n- command: curl {{ curl_opts }} https://h/\n  args: {creates: /y}\n- command:\n    argv: \"{{ argv_default }}\"\n    creates: /z\n- docker_container: {name: x, image: y, env: \"{{ ctn_env }}\"}\n- file: {path: \"/opt/{{ svc.flags[0].name }}{{ nested.a.b[0].c[0] }}{{ split[0] }}{{ mixed[0] }}{{ mixed2[0] }}{{ mixed3[0] }}{{ tokd[0] }}{{ urlu.repo }}{{ cmds[0][0] }}\", state: directory}\n",
 			"roles/r/templates/app.conf.j2": "password=ZZS_tpl {{ port }}\n",
 			"site.yml":                      "- hosts: web\n  gather_facts: false\n  roles:\n    - role: r\n",
 		},

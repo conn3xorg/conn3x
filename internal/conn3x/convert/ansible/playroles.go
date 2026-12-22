@@ -758,9 +758,9 @@ func (c *converter) secretRoot(r *convertedRole, k, val, module string) string {
 	// Sensitive only where the role's own variable is: a when or a loop
 	// can't read a sensitive value, and the converter keeps those out of
 	// both.
-	desc := fmt.Sprintf("%s for %s: a secret in %sdefaults or %svars, which the converter leaves out, so set it yourself.", k, r.dir, r.from, r.from)
+	desc := fmt.Sprintf("%s for %s: a secret in %sdefaults or %svars, or a value free text such as a command line or a template reads, which the converter leaves out, so set it yourself.", k, r.dir, r.from, r.from)
 	if val != "" {
-		desc = fmt.Sprintf("%s for module %s: a secret the playbook passes, which the converter leaves out, so set it yourself.", k, module)
+		desc = fmt.Sprintf("%s for module %s: a secret the playbook passes, or a value free text reads, which the converter leaves out, so set it yourself.", k, module)
 	}
 	c.secretVars[name] = &secretVar{id: id, sensitive: r.sensitive[k], desc: desc}
 	return name

@@ -27,7 +27,7 @@ circuit "app" {
 
   step "app_directory" {
     directory {
-      path  = "/opt/app"
+      path  = var.app_dir
       mode  = "0750"
       owner = var.app_user
     }
@@ -36,9 +36,9 @@ circuit "app" {
   step "app_config" {
     template {
       source      = "${path.module}/templates/app.conf.tftpl"
-      destination = "/opt/app/app.conf"
+      destination = "${var.app_dir}/app.conf"
       vars = {
-        app_dir      = "/opt/app"
+        app_dir      = var.app_dir
         app_greeting = var.app_greeting
         app_port     = var.app_port
         app_user     = var.app_user

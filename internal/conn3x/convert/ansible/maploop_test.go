@@ -74,8 +74,7 @@ func TestLiteralMapLoopInRole(t *testing.T) {
 }
 
 // An item's value can hold a role default, as security's sshd settings
-// do. for_each is written in HCL then, with the default as a variable,
-// and keyed by a field that's written out in every item.
+// do; read in a line, free text, its items aren't written.
 func TestLiteralMapLoopTemplated(t *testing.T) {
 	dir := writeRole(t, map[string]string{
 		"defaults/main.yml": "security_ssh_port: \"22\"\n",
@@ -99,20 +98,13 @@ func TestLiteralMapLoopTemplated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A line and a regexp are free text, so the items they read are
+	// withheld and the task stays for review; the user's name is
+	// structured, so that task gets its own reason (#2220, the structural
+	// rule).
 	main := strings.Join(strings.Fields(string(res.Files["main.circuit.hcl"])), " ")
-	if res.Converted != 1 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "no field every item has is written out") {
+	if why := reasons(res); res.Converted != 0 || len(res.Review) != 2 || !strings.Contains(why, "loops over items it reads") || !strings.Contains(why, "no field every item has is written out") || strings.Contains(main, "UseDNS no") {
 		t.Fatalf("converted %d, review %+v\n%s", res.Converted, res.Review, main)
-	}
-	for _, want := range []string{
-		`"^Port" = { line = "Port ${var.security_ssh_port}", regexp = "^Port" }`,
-		`"^UseDNS" = { line = "UseDNS no", regexp = "^UseDNS" }`,
-	} {
-		if !strings.Contains(main, want) {
-			t.Errorf("no %s in:\n%s", want, main)
-		}
-	}
-	if !strings.Contains(string(res.Files["variables.tf"]), `variable "security_ssh_port"`) {
-		t.Errorf("no variable for the default:\n%s", res.Files["variables.tf"])
 	}
 }
 

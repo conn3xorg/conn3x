@@ -485,10 +485,13 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 	if sp.git || underTasks(filepath.Dir(dir), 1) || roleHasDeps(root) || noLogAnywhere(root, dir) {
 		g.seeds["*"] = true
 	}
+	signal, unread, reads := treeSignals(root)
+	for _, x := range reads {
+		g.seeds[x] = true
+	}
 	union := g.closure()
-	filled, unread := filledAnywhere(root)
-	if filled {
-		union["*"], union[filledMark] = true, true
+	if signal {
+		union["*"] = true
 	}
 	res, err := convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, union)
 	// The gate on a step's filled-in text tripped where the scan saw no
@@ -1922,7 +1925,7 @@ func readme(base, name string, review int, order []string, defaults map[string]*
 	fmt.Fprintf(&b, "## Usage\n\n```hcl\nmodule %q {\n  source = \"./circuit-%s\"\n\n  hosts = {\n    web1 = \"203.0.113.10\"\n  }\n\n  ssh_private_key_file = \"~/.ssh/id_ed25519\"\n", name, name)
 	if len(withheld) > 0 {
 		// Their defaults were secrets, so the converter left them out.
-		b.WriteString("\n  # Secrets the role kept as defaults; set them yourself.\n")
+		b.WriteString("\n  # Values the role withholds, secrets or ones free text such as a command line or a template reads; set them yourself.\n")
 		for _, k := range withheld {
 			fmt.Fprintf(&b, "  %s = var.%s\n", k, k)
 		}
@@ -1942,7 +1945,7 @@ func readme(base, name string, review int, order []string, defaults map[string]*
 		}
 		switch {
 		case secret(k):
-			fmt.Fprintf(&b, "| `%s` | (secret: set it yourself) |\n", k)
+			fmt.Fprintf(&b, "| `%s` | (withheld: set it yourself) |\n", k)
 			continue
 		case computed[k] != "":
 			// Built from other defaults, as local.k.

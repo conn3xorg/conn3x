@@ -431,7 +431,7 @@ func writeRole(t *testing.T, files map[string]string) string {
 // writes True, HCL true.
 func TestRoleBoolDefaultSwitch(t *testing.T) {
 	res, err := ConvertRole(writeRole(t, map[string]string{
-		"defaults/main.yml": "web_enabled: yes\nweb_extra: false\n",
+		"defaults/main.yml": "web_enabled: yes\nweb_extra: false\nweb_print: yes\n",
 		"tasks/main.yml": `- name: Install web
   package: { name: nginx }
   when: web_enabled | bool
@@ -442,7 +442,7 @@ func TestRoleBoolDefaultSwitch(t *testing.T) {
   file: { path: /etc/keep, state: directory }
   when: web_extra
 - name: Print it
-  lineinfile: { path: /etc/flag, line: "{{ web_enabled }}", create: true }
+  lineinfile: { path: /etc/flag, line: "{{ web_print }}", create: true }
 `,
 	}))
 	if err != nil {
@@ -1403,9 +1403,11 @@ func TestRolePlainFacts(t *testing.T) {
     maybe: "{{ app_dir }}/x"
   when: flag | bool
 - name: Script
-  lineinfile: {path: "{{ app_script }}", line: "{{ app_conf }}", create: true}
+  file: {path: "{{ app_script }}", state: directory}
+- name: Conf
+  file: {path: "{{ app_conf }}", state: directory}
 - name: Twice used
-  lineinfile: {path: /etc/t, line: "{{ twice }}", create: true}
+  file: {path: "/etc/{{ twice }}", state: directory}
 `,
 	}))
 	if err != nil {
@@ -1414,10 +1416,10 @@ func TestRolePlainFacts(t *testing.T) {
 	hcl, vars := string(res.Files["main.circuit.hcl"]), string(res.Files["variables.tf"])
 	for _, want := range []string{
 		`names app_script and app_conf: the steps below write its text where they use it`,
-		`path   = "${var.app_dir}/run.sh"`,
+		`path = "${var.app_dir}/run.sh"`,
 		`condition     = startswith(var.app_dir, "/")`,
 		// Set twice, the second wins for the step after both.
-		`line   = local.twice`,
+		`path = "/etc/${local.twice}"`,
 		`twice = "b"`,
 	} {
 		if !strings.Contains(hcl+vars, want) {

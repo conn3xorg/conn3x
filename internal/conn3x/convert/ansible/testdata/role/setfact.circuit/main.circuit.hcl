@@ -26,27 +26,31 @@ circuit "setfact" {
     }
   }
 
-  # Task "Pick the tool on Ubuntu." (tasks/setup-Debian.yml line 2) sets setfact_tool where its when holds: the steps after it that read it use a local named after it, which holds for each host the value of the last such set_fact whose when holds, and a host none of them holds for stops at plan, as Ansible stops on the undefined name.
+  # TODO(convert): Task "Pick the tool on Ubuntu." (tasks/setup-Debian.yml line 2) sets setfact_tool, which nothing in the role reads: it's for a role later in the play, and a circuit doesn't hand facts to another. Set the value where you call the circuit that reads it.
+  #   - (secret left out; see the playbook): (secret left out; see the playbook)
+  #     (secret left out; see the playbook): (secret left out; see the playbook)
+  #     (secret left out; see the playbook): (secret left out; see the playbook)
 
-  step "record_the_tool" {
-    when = local.os_family[each.key] == "debian"
-    line {
-      path   = "/etc/setfact-tool"
-      create = true
-      line   = "${local.setfact_tool_1[each.key]}"
-    }
-  }
+  # TODO(convert): Task "Record the tool." (tasks/setup-Debian.yml line 7) line reads "setfact_tool" after a set_fact of it that stays for review, so its value here isn't known.
+  #   - name: (secret left out; see the playbook)
+  #     lineinfile:
+  #       path: (secret left out; see the playbook)
+  #       line: (secret left out; see the playbook)
+  #       create: (secret left out; see the playbook)
+  #     when: (secret left out; see the playbook)
 
-  # Task "Pick the tool." (tasks/setup-RedHat.yml line 2) sets setfact_tool where its when holds: the steps after it that read it use a local named after it, which holds for each host the value of the last such set_fact whose when holds, and a host none of them holds for stops at plan, as Ansible stops on the undefined name.
+  # TODO(convert): Task "Pick the tool." (tasks/setup-RedHat.yml line 2) sets setfact_tool, which nothing in the role reads: it's for a role later in the play, and a circuit doesn't hand facts to another. Set the value where you call the circuit that reads it.
+  #   - (secret left out; see the playbook): (secret left out; see the playbook)
+  #     (secret left out; see the playbook): (secret left out; see the playbook)
+  #     (secret left out; see the playbook): (secret left out; see the playbook)
 
-  step "record_the_tool_2" {
-    when = local.os_family[each.key] == "redhat"
-    line {
-      path   = "/etc/setfact-tool"
-      create = true
-      line   = "${local.setfact_tool[each.key]}"
-    }
-  }
+  # TODO(convert): Task "Record the tool." (tasks/setup-RedHat.yml line 6) line reads "setfact_tool" after a set_fact of it that stays for review, so its value here isn't known.
+  #   - name: (secret left out; see the playbook)
+  #     lineinfile:
+  #       path: (secret left out; see the playbook)
+  #       line: (secret left out; see the playbook)
+  #       create: (secret left out; see the playbook)
+  #     when: (secret left out; see the playbook)
 }
 
 # Each host's OS family, for the values the role loads per family. A host
@@ -92,6 +96,4 @@ locals {
 # on the undefined name.
 locals {
   setfact_marker = { for name, h in var.hosts : name => ((local.os_family[name] == "redhat") && (try(tonumber(split(".", data.conn3x_host.facts[name].os_version)[0]), 0) >= 10)) ? "/srv/setfact-redhat10" : var.setfact_marker }
-  setfact_tool   = { for name, h in var.hosts : name => (local.os_family[name] == "redhat") ? "dnf" : (try(var.hosts[name].os, data.conn3x_host.facts[name].os_id) == "ubuntu") && (local.os_family[name] == "debian") ? "apt" : null }
-  setfact_tool_1 = { for name, h in var.hosts : name => (try(var.hosts[name].os, data.conn3x_host.facts[name].os_id) == "ubuntu") && (local.os_family[name] == "debian") ? "apt" : null }
 }

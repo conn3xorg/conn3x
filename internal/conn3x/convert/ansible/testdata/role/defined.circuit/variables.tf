@@ -46,14 +46,7 @@ variable "defined_dir" {
 
 variable "defined_label" {
   type        = string
-  default     = ""
   description = "From the role's defaults/main.yml."
-}
-
-variable "defined_marker" {
-  type        = any
-  default     = null
-  description = "Set by the caller: the role has no default for it, and tests whether it's defined, which null reads as not."
 }
 
 variable "defined_site" {

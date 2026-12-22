@@ -225,7 +225,7 @@ func TestVarsOtherFiles(t *testing.T) {
 	for _, f := range []string{"README.md", "README", "notes.txt", "t.j2", "blob.bin"} {
 		t.Run(f, func(t *testing.T) {
 			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/" + f: "# not vars\n\x00\xff",
-				"tasks/main.yml": "- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}))
+				"tasks/main.yml": "- name: l\n  file: {path: \"/opt/{{ flag }}\", state: directory}\n"}))
 			if err != nil {
 				t.Fatal(err)
 			}

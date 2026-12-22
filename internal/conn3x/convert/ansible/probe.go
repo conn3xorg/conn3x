@@ -153,8 +153,8 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 		c.gateTrip(t.node)
 		return argsTrip(moduleKey(m), m, pargs)
 	}
-	if why := c.filledTrip(m, vars); why != "" {
-		c.gateTrip(t.node)
+	if why := freeLoopItems(m); why != "" {
+		c.leaveArgsOut(t.node)
 		return why
 	}
 	for _, k := range sortedKeys(m) {

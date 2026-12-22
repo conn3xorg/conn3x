@@ -31,6 +31,7 @@ import (
 // for the same values, kept in jinja.ansible/<case>/ (see
 // testdata/role/README.md for how they were made).
 func TestTemplateMatchesAnsible(t *testing.T) {
+	noFreeTextRule(t)
 	res := goldenRole(t, "jinja")
 	if res.Converted != 24 || len(res.Review) != 0 {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
@@ -383,6 +384,7 @@ func TestTemplateTranslates(t *testing.T) {
 // indents: Python's splitlines starts a line at each of these, which
 // Jinja's indent then indents, and the step splits only at \n.
 func TestIndentSeparators(t *testing.T) {
+	noFreeTextRule(t)
 	res := goldenRole(t, "jinja")
 	var cond hcl.Expression
 	for _, b := range parseHCL(t, res.Files["variables.tf"]).Blocks {
@@ -465,4 +467,12 @@ func TestTemplateFamilySrc(t *testing.T) {
 			t.Errorf("t-RedHat.tftpl is %q", res.Files["templates/t-RedHat.tftpl"])
 		}
 	}
+}
+
+// noFreeTextRule turns the structural rule off for a test of how a
+// template's text translates, which needs the values it renders.
+func noFreeTextRule(t *testing.T) {
+	t.Helper()
+	freeTextRule = false
+	t.Cleanup(func() { freeTextRule = true })
 }

@@ -22,7 +22,7 @@ func secretLine(v string) string {
 // plainLine is secretLine without the pw= flag, which is itself a secret
 // signal (#2220, the blunt rule).
 func plainLine(v string) string {
-	return "- name: l\n  lineinfile: {path: /etc/x, line: \"v={{ " + v + " }}\"}\n"
+	return "- name: l\n  file: {path: \"/opt/v={{ " + v + " }}\", state: directory}\n"
 }
 
 // A secret reached through a variable name built at run time, by any use
@@ -235,7 +235,7 @@ func TestIncludeVarsFamilyKeepsDefaults(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/Debian.yml": "x: 1\n", "vars/default.yml": "x: 2\n",
-				"tasks/main.yml": task + "- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}))
+				"tasks/main.yml": task + "- name: l\n  file: {path: \"/opt/{{ flag }}\", state: directory}\n"}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -283,7 +283,7 @@ func TestSecretPathsIncludeVarsDir(t *testing.T) {
 	}
 	// A literal one in the role keeps a plain default that nothing ties.
 	res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "files/v/b.yml": "x: 1\n",
-		"tasks/main.yml": "- include_vars: {dir: files/v}\n- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}))
+		"tasks/main.yml": "- include_vars: {dir: files/v}\n- name: l\n  file: {path: \"/opt/{{ flag }}\", state: directory}\n"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestSecretPathsIncludeVarsRule(t *testing.T) {
 	} {
 		t.Run("keeps "+name, func(t *testing.T) {
 			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/b.yml": "x: 1\n", "vars/v/c.yml": "y: 1\n",
-				"tasks/main.yml": task + "- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}))
+				"tasks/main.yml": task + "- name: l\n  file: {path: \"/opt/{{ flag }}\", state: directory}\n"}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -511,7 +511,7 @@ func TestSecretPathsVarsTreePlay(t *testing.T) {
 // A tree past the walk's caps withholds every name (#2220 rescan).
 func TestVarsTreeCap(t *testing.T) {
 	files := map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/b.yml": "x: 1\n",
-		"tasks/main.yml": "- include_vars: b.yml\n- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}
+		"tasks/main.yml": "- include_vars: b.yml\n- name: l\n  file: {path: \"/opt/{{ flag }}\", state: directory}\n"}
 	for i := 0; i <= maxTreeFiles; i++ {
 		files[fmt.Sprintf("files/f%d.yml", i)] = "y: 1\n"
 	}
@@ -1054,7 +1054,7 @@ func TestSecretPathsIncludeCandidates(t *testing.T) {
 	// One in the role's tasks/ is trusted under -role: a plain default
 	// stays.
 	res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "tasks/y.yml": ok,
-		"tasks/main.yml": "- include_tasks: y.yml\n- name: l\n  lineinfile: {path: /etc/x, line: \"{{ flag }}\"}\n"}))
+		"tasks/main.yml": "- include_tasks: y.yml\n- name: l\n  file: {path: \"/opt/{{ flag }}\", state: directory}\n"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1250,7 +1250,7 @@ func TestSecretPathsNoLogGate(t *testing.T) {
 		}
 		return res
 	}
-	site := "- hosts: all\n  vars: {pv: ZZS1}\n  tasks:\n    - name: l\n      lineinfile: {path: /etc/x, line: \"pw={{ pv }}\"}\n"
+	site := "- hosts: all\n  vars: {pv: ZZS1}\n  tasks:\n    - name: l\n      file: {path: \"/opt/pw={{ pv }}\", state: directory}\n"
 	t.Run("play ansible.cfg", func(t *testing.T) {
 		leaks(t, play(t, map[string]string{"site.yml": site, "ansible.cfg": "[defaults]\nno_log = True\n"}), "ZZS")
 	})

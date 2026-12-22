@@ -12,8 +12,9 @@ import (
 	"time"
 )
 
-// filledIn runs filledAnywhere on a tree of files and how long it took.
-func filledIn(t *testing.T, files map[string]string) (bool, time.Duration) {
+// filledIn converts a tree of files whose playbook is site.yml, or whose
+// role is the tree, and reports what it wrote and how long it took.
+func filledIn(t *testing.T, files map[string]string) (Result, time.Duration) {
 	t.Helper()
 	dir := t.TempDir()
 	for p, src := range files {
@@ -24,21 +25,24 @@ func filledIn(t *testing.T, files map[string]string) (bool, time.Duration) {
 			t.Fatal(err)
 		}
 	}
-	root, err := os.OpenRoot(dir)
+	start := time.Now()
+	var res Result
+	var err error
+	if _, ok := files["site.yml"]; ok {
+		res, err = ConvertWith(filepath.Join(dir, "site.yml"), Options{})
+	} else {
+		res, err = ConvertRole(dir)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
-	start := time.Now()
-	tripped, _ := filledAnywhere(root)
-	return tripped, time.Since(start)
+	return res, time.Since(start)
 }
 
-// An ordinary repository of 50 roles, with loops over maps and defaults,
-// is checked quickly and doesn't trip; one whose vars fan an anchor out
-// to many names trips, fast, on the budget (#2220 rescan 50). The bounds
-// are loose, for a slow CI machine.
-func TestFilledAnywhereBounded(t *testing.T) {
+// Trees that made the fill this rule replaced slow convert in bounded
+// time (#2220 rescans 50 to 52). The bounds are loose, for a slow CI
+// machine.
+func TestConvertBounded(t *testing.T) {
 	files := map[string]string{}
 	var roles strings.Builder
 	roles.WriteString("- hosts: web\n  roles:\n")
@@ -56,8 +60,8 @@ func TestFilledAnywhereBounded(t *testing.T) {
 		files[fmt.Sprintf("roles/svc%d/tasks/main.yml", r)] = tasks.String()
 	}
 	files["site.yml"] = roles.String()
-	if tripped, took := filledIn(t, files); tripped || took > 20*time.Second {
-		t.Errorf("50 roles: tripped %v in %v", tripped, took)
+	if _, took := filledIn(t, files); took > 20*time.Second {
+		t.Errorf("50 roles: took %v", took)
 	}
 
 	var fan strings.Builder
@@ -69,8 +73,8 @@ func TestFilledAnywhereBounded(t *testing.T) {
 	for i := range 2000 {
 		fmt.Fprintf(&fan, "k%d: *b\n", i)
 	}
-	if tripped, took := filledIn(t, map[string]string{"vars/main.yml": fan.String(), "tasks/main.yml": "- shell: \"echo {{ k1 }}\"\n"}); !tripped || took > 20*time.Second {
-		t.Errorf("alias fan-out: tripped %v in %v", tripped, took)
+	if _, took := filledIn(t, map[string]string{"vars/main.yml": fan.String(), "tasks/main.yml": "- shell: \"echo {{ k1 }}\"\n"}); took > 20*time.Second {
+		t.Errorf("alias fan-out: took %v", took)
 	}
 
 	// Many values in many spans, and in one span of a long text, are
@@ -108,15 +112,14 @@ func TestFilledAnywhereBounded(t *testing.T) {
 		t.Errorf("1,000 steps over a 1 MiB var: took %v", took)
 	}
 
-	// A chain of vars that keeps growing past the rounds trips (rescan
-	// 50's c_pv), as one cut short could hide the last link's value.
+	// A chain of vars, 40 deep, read in a command line: the first link's
+	// value stays out (rescan 50's c_pv).
 	var chain strings.Builder
-	chain.WriteString("- hosts: web\n  vars:\n    v0: \"admin:x\"\n")
+	chain.WriteString("- hosts: web\n  vars:\n    v0: \"admin:ZZSx\"\n")
 	for i := 1; i <= 40; i++ {
 		fmt.Fprintf(&chain, "    v%d: \"{{ v%d }}\"\n", i, i-1)
 	}
 	chain.WriteString("  tasks:\n    - shell: \"lftp {{ v40 }}@h\"\n")
-	if tripped, _ := filledIn(t, map[string]string{"site.yml": chain.String()}); !tripped {
-		t.Error("a 40-deep chain didn't trip")
-	}
+	res, _ := filledIn(t, map[string]string{"site.yml": chain.String()})
+	leaks(t, res, "ZZSx")
 }

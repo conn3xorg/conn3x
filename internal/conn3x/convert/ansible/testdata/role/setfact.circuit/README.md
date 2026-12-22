@@ -2,7 +2,7 @@
 
 A [Conn3x](https://conn3x.org) circuit converted from the Ansible role `setfact` by `conn3x convert ansible -role`.
 
-Every task converted.
+4 things still need you. Each is marked `TODO(convert)` in `main.circuit.hcl`, with the reason.
 
 ## Usage
 

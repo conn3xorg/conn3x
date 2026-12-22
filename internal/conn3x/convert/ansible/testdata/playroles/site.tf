@@ -18,12 +18,12 @@ variable "ssh_private_key_file" {
 
 variable "web_2_web_port" {
   type        = any
-  description = "web_port for module web_2: a secret the playbook passes, which the converter leaves out, so set it yourself."
+  description = "web_port for module web_2: a secret the playbook passes, or a value free text reads, which the converter leaves out, so set it yourself."
 }
 
 variable "web_web_port" {
   type        = any
-  description = "web_port for module web: a secret the playbook passes, which the converter leaves out, so set it yourself."
+  description = "web_port for module web: a secret the playbook passes, or a value free text reads, which the converter leaves out, so set it yourself."
 }
 
 circuit "web" {

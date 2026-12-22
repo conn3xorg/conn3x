@@ -9,12 +9,12 @@ import (
 	"io/fs"
 	"maps"
 	"path"
-	"reflect"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -274,7 +274,7 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 	for _, f := range roots {
 		files[f.path] = f.node
 	}
-	hidden, seen, walked, tmpls := map[string]bool{}, map[bareNode]bool{}, map[bareNode]bool{}, map[string]bool{}
+	hidden, seen, walked, tmpls := map[string]bool{}, map[bareNode]bool{}, map[bareNode]bool{}, map[bareFile]bool{}
 	var walk func(tasks []*yaml.Node, file string, noLog bool)
 	hideFile := func(f string) {
 		if !hidden[f] {
@@ -314,15 +314,21 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 			}
 			walk([]*yaml.Node{t["<<"]}, file, hides) // what it merges, an include too
 			mod, args := taskModule(t)
-			if src := path.Clean(scalar(args["src"])); hides && strings.HasSuffix(mod, "template") && !tmpls[src] {
+			// A template's body is free text: what it reads is withheld, a
+			// no_log task's by the hidden rule (#2220, the structural rule).
+			if src := path.Clean(scalar(args["src"])); strings.HasSuffix(mod, "template") && (hides || freeTextRule) && !tmpls[bareFile{hides, src}] {
 				// Its reads are the task's, read once a scan; one it can't
 				// read whole, as {{ item }} is, could read anything.
-				tmpls[src] = true
+				tmpls[bareFile{hides, src}] = true
 				text, ok := read(src)
 				if !ok || jinjaTag.MatchString(text) {
 					hide("*")
 				}
-				jinjaNames(text, false, hide)
+				if hides {
+					jinjaNames(text, false, hide)
+				} else if freeTextRule {
+					freeNames(text, false, hide)
+				}
 			}
 			if v := mapping(deref(args["apply"]))["no_log"]; v != nil && !noLogOff(v) {
 				hides = true // apply gives it to every task the include reads
@@ -424,6 +430,8 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 			}
 		})
 	}
+	// What free text reads is withheld too: the structural rule (#2220).
+	freeTextReads(t, seen, g)
 	// A hidden argument that reads the loop's item, or ansible_loop, reads
 	// what the loop does: past the allow-list, as a password lookup's file
 	// is, every name (#2220 rescan 22).
@@ -1397,6 +1405,37 @@ func textGate(texts []string) string { return textCheck(texts, true) }
 
 // textCheck is textGate, with convert.LooksSecret or not.
 func textCheck(texts []string, looks bool) string {
+	// Read once: plays that alias one task list read it again and again
+	// (#2220 rescan 54's D5).
+	key := strings.Join(texts, "\x00")
+	if looks {
+		key = "1" + key
+	}
+	gateMu.Lock()
+	why, ok := gateMemo[key]
+	gateMu.Unlock()
+	if ok {
+		return why
+	}
+	why = textCheckOnce(texts, looks)
+	gateMu.Lock()
+	if len(gateMemo) >= maxGateMemo {
+		clear(gateMemo)
+	}
+	gateMemo[key] = why
+	gateMu.Unlock()
+	return why
+}
+
+var (
+	gateMu   sync.Mutex
+	gateMemo = map[string]string{}
+)
+
+// maxGateMemo is the most verdicts textCheck keeps.
+const maxGateMemo = 1 << 16
+
+func textCheckOnce(texts []string, looks bool) string {
 	var all []string
 	for _, text := range texts {
 		// Each text as written and with each Jinja span one word, with no
@@ -1595,105 +1634,4 @@ func commandTexts(args map[string]*yaml.Node) []string {
 		out = append(out, strings.Join(words, " "))
 	}
 	return out
-}
-
-// filledTrip is the gate on a task's values with what the play's vars,
-// the role's defaults and a literal loop's items fill in, run before any
-// other reason a task could be given, so none quotes one (#2220 rescan
-// 48). It fills in a plain {{ name }}, filters or not.
-func (c *converter) filledTrip(t map[string]*yaml.Node, vars map[string]string) string {
-	const cant = "has Jinja whose filled-in values the converter can't all check, which could hold a secret; a step would write it into the plan and state, so pass it from a sensitive variable where the module takes one"
-	sf := c.stepFill(vars)
-	s := sf.scan
-	if !sf.ok || s.over {
-		return cant
-	}
-	key := moduleKey(t)
-	joined := joinsLines[key[strings.LastIndex(key, ".")+1:]]
-	loopVar := firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")
-	var loop []string
-	inLoop := map[string]bool{}
-	for k, v := range t {
-		if k == "loop" || strings.HasPrefix(k, "with_") {
-			s.leaves(v, func(x string) {
-				if !inLoop[x] {
-					inLoop[x] = true
-					loop = append(loop, x)
-				}
-			})
-		}
-	}
-	why := ""
-	gate := func(f string) bool {
-		if s.checks++; s.checks > maxFillChecks {
-			s.over = true
-			return false
-		}
-		why = textGate([]string{f})
-		return why == ""
-	}
-	for k, v := range t {
-		if k == "name" || k == "block" || k == "rescue" || k == "always" {
-			continue
-		}
-		for _, x := range nodeTexts(v) {
-			if !jinjaIn(x) {
-				continue
-			}
-			if joined {
-				x = strings.ReplaceAll(x, "\n", " ")
-			}
-			// What fills can't fill in, as a span that puts text beside a
-			// value, the scan of the whole tree trips on; past the budget,
-			// or past what together can read, the step trips here.
-			if !s.fills(x, sf.known, loopVar, loop, fillWindow, 0, gate) && (why != "" || s.over) {
-				return firstOf(why, cant)
-			}
-			if !s.together(x, sf.known, loopVar, loop, gate) {
-				return firstOf(why, cant)
-			}
-		}
-	}
-	return ""
-}
-
-// stepFill is the scan filledTrip fills a step's values from: the play's
-// vars and the role's defaults, read once a conversion, with one budget
-// all its steps share. What it can't fill in, as a span that puts text
-// beside a value, or past its budget, the scan of the whole tree trips
-// on, which withholds every value (filledAnywhere).
-type stepFill struct {
-	scan  *fillScan
-	known map[string][]string
-	ok    bool
-}
-
-func (c *converter) stepFill(vars map[string]string) *stepFill {
-	key := reflect.ValueOf(vars).Pointer()
-	if sf := c.stepFills[key]; sf != nil {
-		return sf
-	}
-	s := newFillScan()
-	// One budget every play's steps share (#2220 rescan 53).
-	if c.stepBudget == nil {
-		c.stepBudget = &fillBudget{}
-	}
-	s.fillBudget = c.stepBudget
-	for k, v := range vars {
-		s.add(k, v)
-	}
-	if c.role != nil {
-		for k, d := range c.role.defaults {
-			if d != nil {
-				s.add(k, d.value)
-			}
-		}
-	}
-	known, ok := s.known()
-	sf := &stepFill{s, known, ok}
-	if c.stepFills == nil {
-		c.stepFills = map[uintptr]*stepFill{}
-	}
-	c.stepFills[key] = sf
-	return sf
 }

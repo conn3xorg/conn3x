@@ -112,6 +112,12 @@ func TestRegexReplaceMatchesAnsible(t *testing.T) {
 			defaults[b.Labels[0]] = v
 		}
 	}
+	// What the structural rule withholds, the caller sets.
+	for k, v := range roleDefaults(t, filepath.Join("testdata", "role", "regexreplace")) {
+		if _, ok := defaults[k]; !ok {
+			defaults[k] = v
+		}
+	}
 	fns := map[string]function.Function{"replace": funcs.ReplaceFunc}
 	for name, c := range golden.Cases {
 		vars := map[string]cty.Value{}

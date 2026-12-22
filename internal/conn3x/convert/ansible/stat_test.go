@@ -253,6 +253,8 @@ func TestRoleStatDefaultPathStays(t *testing.T) {
 // change. A family whose file doesn't set it, or sets it with Jinja,
 // stays, each with its own reason (#1522).
 func TestRoleProbeFamilyValue(t *testing.T) {
+	// How it translates, not what the structural rule withholds (#2220).
+	noFreeTextRule(t)
 	include := "- include_vars: \"{{ ansible_facts.os_family }}.yml\"\n"
 	probes := "- stat: { path: \"{{ env_file }}\" }\n  register: x\n- command: \"{{ daemon_dir }}{{ daemon }} -v\"\n  changed_when: false\n  register: v\n- file: { path: /etc/y, state: directory }\n  when: [x.stat.exists, v.rc == 0]\n"
 	debian := "env_file: /etc/default/app\ndaemon_dir: /usr/sbin/\ndaemon: apache2\n"

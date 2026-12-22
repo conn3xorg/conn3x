@@ -28,8 +28,10 @@ func TestReasonHidesMarks(t *testing.T) {
 			t.Errorf("NUL in reason %q", r.Reason)
 		}
 	}
-	if !strings.Contains(hcl, "${item.value}.j2 was not found") {
-		t.Errorf("want ${item.value}.j2 in reason:\n%s", hcl)
+	// A template's src is free text, so its loop's items are withheld
+	// first (#2220, the structural rule).
+	if !strings.Contains(hcl, "loops over items it reads") {
+		t.Errorf("want the loop's reason:\n%s", hcl)
 	}
 }
 

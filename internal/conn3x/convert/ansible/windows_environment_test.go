@@ -9,6 +9,8 @@ import (
 )
 
 func TestConvertWinEnvironment(t *testing.T) {
+	// How it translates, not what the structural rule withholds (#2220).
+	noFreeTextRule(t)
 	for _, tc := range []struct {
 		name, task string
 		steps      int      // converted steps; 0 means the task stays for review
