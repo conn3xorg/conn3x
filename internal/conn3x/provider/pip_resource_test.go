@@ -8,6 +8,8 @@ import (
 
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/opentofu/opentofu/internal/conn3x/modules/pip"
+	"github.com/opentofu/opentofu/internal/plans/objchange"
 	"github.com/opentofu/opentofu/internal/providers"
 )
 
@@ -46,6 +48,25 @@ func TestPipPlanReadsWhatRefreshRecorded(t *testing.T) {
 	moved := plan(prior, pipObj(map[string]cty.Value{"venv": cty.StringVal("/opt/w"), "version": cty.StringVal("1.16.0"), "state": cty.StringVal("present"), "id": cty.StringVal("x"), "on_remove": cty.StringVal("forget")}))
 	if len(moved.RequiresReplace) != 1 {
 		t.Fatalf("moving the venv should replace: %v", moved.RequiresReplace)
+	}
+}
+
+// Refresh reads a present step without its newest version, so a switch to
+// latest has to plan a change, and what apply then records must fit the plan.
+func TestPipPresentToLatest(t *testing.T) {
+	prior := pipObj(map[string]cty.Value{"state": cty.StringVal("present"), "installed_version": cty.StringVal("1.15.0"), "id": cty.StringVal("x"), "on_remove": cty.StringVal("forget")})
+	config := pipObj(map[string]cty.Value{"state": cty.StringVal("latest"), "id": cty.StringVal("x"), "on_remove": cty.StringVal("forget")})
+	planned := planPip(providers.PlanResourceChangeRequest{PriorState: prior, ProposedNewState: config}).PlannedState
+	if got := planned.GetAttr("installed_version"); got.IsKnown() {
+		t.Fatalf("turning to latest before the newest is read should plan a change: %#v", got)
+	}
+	final := pipState(planned, pip.Actual{Installed: true, Version: "1.16.0", Candidate: "1.16.0"})
+	for _, err := range objchange.AssertObjectCompatible(pipSchema().Block, planned, final) {
+		t.Errorf("apply result doesn't fit the plan: %v", err)
+	}
+	again := planPip(providers.PlanResourceChangeRequest{PriorState: final, ProposedNewState: config}).PlannedState
+	if !again.GetAttr("installed_version").RawEquals(cty.StringVal("1.16.0")) || !again.GetAttr("latest_version").RawEquals(cty.StringVal("1.16.0")) {
+		t.Fatalf("plan after the upgrade should be settled: %#v", again)
 	}
 }
 

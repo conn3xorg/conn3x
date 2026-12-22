@@ -100,7 +100,10 @@ func planPip(req providers.PlanResourceChangeRequest) providers.PlanResourceChan
 			Version:   stringOr(prior.GetAttr("installed_version"), ""),
 			Candidate: stringOr(prior.GetAttr("latest_version"), ""),
 		}
-		if pip.NeedsChange(desiredPip(planned), a) {
+		// A step that just turned to latest has no newest version read yet,
+		// since refresh read it as the old state.
+		d := desiredPip(planned)
+		if pip.NeedsChange(d, a) || (d.State == pip.Latest && a.Candidate == "") {
 			unknown()
 		} else {
 			vals["installed_version"] = prior.GetAttr("installed_version")

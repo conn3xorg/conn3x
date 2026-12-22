@@ -108,6 +108,16 @@ func TestPip(t *testing.T) {
 			if got := pipVersion(h, "/home/py/venv", "iniconfig"); got == "" {
 				t.Fatal("iniconfig missing after rebuilding the venv")
 			}
+
+			// A pinned step turned to latest upgrades, then settles.
+			w.writeAs("main.circuit.hcl", pipVars{h.port, h.keyFile, h.knownHosts, ""})
+			w.mustConn3x("apply", "-auto-approve", "-no-color")
+			if got := pipVersion(h, "/opt/rootvenv", "six"); got == "" || got == "1.15.0" {
+				t.Fatalf("six after latest = %q", got)
+			}
+			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+				t.Fatalf("plan after latest is not empty:\n%s", out)
+			}
 		})
 	}
 }
