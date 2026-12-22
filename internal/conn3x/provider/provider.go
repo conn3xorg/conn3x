@@ -524,7 +524,7 @@ func (p *Provider) PlanResourceChange(ctx context.Context, req providers.PlanRes
 // planStep plans a step as its resource type does, with the revision and
 // the other settings every step shares.
 func (p *Provider) planStep(ctx context.Context, rt resourceType, req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
-	resp := rt.plan(req)
+	resp := rt.plan(onRemoveFromConfig(req))
 	if read, ok := planReads[req.TypeName]; ok && !resp.Diagnostics.HasErrors() {
 		ctx, done := p.withStop(ctx)
 		read(ctx, req, &resp)
@@ -539,6 +539,22 @@ func (p *Provider) planStep(ctx context.Context, rt resourceType, req providers.
 		resp.RequiresReplace = append(resp.RequiresReplace, cty.GetAttrPath("ssh").GetAttr("port"))
 	}
 	return resp
+}
+
+// onRemoveFromConfig hands the planner on_remove as the config has it.
+// on_remove is Optional and Computed, so the proposed state carries the
+// prior value when the circuit leaves it out; with config's null instead,
+// the planner fills in the step's default, as it does on a create.
+func onRemoveFromConfig(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeRequest {
+	p, c := req.ProposedNewState, req.Config
+	if p.IsNull() || !p.IsKnown() || c.IsNull() || !c.IsKnown() || !p.Type().IsObjectType() || !c.Type().IsObjectType() ||
+		!p.Type().HasAttribute("on_remove") || !c.Type().HasAttribute("on_remove") {
+		return req
+	}
+	vals := p.AsValueMap()
+	vals["on_remove"] = c.GetAttr("on_remove")
+	req.ProposedNewState = cty.ObjectVal(vals)
+	return req
 }
 
 // keepsIdentity are the types that are never replaced, since the removal

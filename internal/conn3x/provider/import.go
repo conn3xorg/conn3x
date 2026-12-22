@@ -571,7 +571,7 @@ func importPrior(typeName, raw string) (importID, cty.Value, error) {
 	}
 	if ty.HasAttribute("on_remove") && vals["on_remove"].IsNull() {
 		vals["on_remove"] = cty.StringVal(defaultOnRemove)
-		if importDeletes[typeName] {
+		if importDeletes[typeName] && (typeName != "conn3x_authorized_key" || !keyExclusive(v)) { // as planAuthorizedKey
 			vals["on_remove"] = cty.StringVal(onRemoveDelete)
 		}
 	}
