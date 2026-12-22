@@ -134,18 +134,28 @@ func TestWithoutCallerNodeEnv(t *testing.T) {
 }
 
 // Without env, sed or tr the list of names can't be built, so the wrapper
-// stops rather than run the script with the caller's environment.
+// stops rather than run the script with the caller's environment. A
+// busybox built standalone, as Ubuntu's busybox-static is, finds them as
+// applets with no PATH at all; there the names must still be dropped.
 func TestWithoutCallerEnvFailsClosed(t *testing.T) {
 	for _, shell := range shells() {
 		bin := t.TempDir()
 		for _, tool := range []string{"env", "sed", "tr"} {
-			cmd := exec.Command(shell[0], append(shell[1:], "-c", WithoutCallerPythonEnv("echo ran"))...)
-			cmd.Env = []string{"PATH=" + bin, "PIPX_HOME=/tmp/elsewhere"}
-			var stderr strings.Builder
-			cmd.Stderr = &stderr
-			out, err := cmd.Output()
-			if err == nil || strings.Contains(string(out), "ran") || !strings.Contains(stderr.String(), tool+" is not installed") {
-				t.Errorf("%s without %s: err %v, out %q, stderr %q", shell, tool, err, out, stderr.String())
+			run := func(script string) (string, string, error) {
+				cmd := exec.Command(shell[0], append(shell[1:], "-c", script)...)
+				cmd.Env = []string{"PATH=" + bin, "PIPX_HOME=/tmp/elsewhere", "PIP_INDEX_URL=https://mirror/simple"}
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
+				return string(out), stderr.String(), err
+			}
+			if _, _, err := run("command -v " + tool); err == nil {
+				out, stderr, err := run(WithoutCallerPythonEnv("echo ran; env"))
+				if err != nil || !strings.Contains(out, "ran") || strings.Contains(out, "PIPX_HOME=") || !strings.Contains(out, "PIP_INDEX_URL=") {
+					t.Errorf("%s with %s built in: err %v, out %q, stderr %q", shell, tool, err, out, stderr)
+				}
+			} else if out, stderr, err := run(WithoutCallerPythonEnv("echo ran")); err == nil || strings.Contains(out, "ran") || !strings.Contains(stderr, tool+" is not installed") {
+				t.Errorf("%s without %s: err %v, out %q, stderr %q", shell, tool, err, out, stderr)
 			}
 			p, err := exec.LookPath(tool)
 			if err != nil {
