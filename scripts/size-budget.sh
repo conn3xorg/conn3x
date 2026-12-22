@@ -134,7 +134,8 @@ set -euo pipefail
 # 4,369 KB; 5 KB to spare.
 # 4,377 KB: rescan 52's fixes, rebased onto main at 2fed34f6, put them
 # at 4,372 KB; 5 KB to spare.
-converter_budget=4377000
+# 4,379 KB: rescan 53's fixes put them at 4,374 KB; 5 KB to spare.
+converter_budget=4379000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -274,7 +275,8 @@ converter_budget=4377000
 # 3,317 KB: rebased onto main at 2fed34f6, whose rest budget was 3,224
 # KB after the fixed root PATH (#2312), with rescan 52's fixes the rest
 # is 3,312 KB; 5 KB to spare.
-rest_budget=3317000
+# 3,318 KB: the same fixes put the rest at 3,313 KB; 5 KB to spare.
+rest_budget=3318000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
