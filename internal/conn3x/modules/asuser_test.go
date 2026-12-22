@@ -137,7 +137,9 @@ func TestWithoutCallerNodeEnv(t *testing.T) {
 // Without env, sed or tr the list of names can't be built, so the wrapper
 // stops rather than run the script with the caller's environment. A
 // busybox built standalone, as Ubuntu's busybox-static is, finds them as
-// applets with no PATH at all; there the names must still be dropped.
+// applets with no PATH at all; there the names must still be dropped. The
+// script runs in the sh found on safePath, which isn't busybox, so it
+// lists its environment with export -p, not env.
 func TestWithoutCallerEnvFailsClosed(t *testing.T) {
 	for _, shell := range shells() {
 		bin := t.TempDir()
@@ -151,7 +153,7 @@ func TestWithoutCallerEnvFailsClosed(t *testing.T) {
 				return string(out), stderr.String(), err
 			}
 			if _, _, err := run("command -v " + tool); err == nil {
-				out, stderr, err := run(WithoutCallerPythonEnv("echo ran; env"))
+				out, stderr, err := run(WithoutCallerPythonEnv("echo ran; export -p"))
 				if err != nil || !strings.Contains(out, "ran") || strings.Contains(out, "PIPX_HOME=") || !strings.Contains(out, "PIP_INDEX_URL=") {
 					t.Errorf("%s with %s built in: err %v, out %q, stderr %q", shell, tool, err, out, stderr)
 				}
@@ -174,34 +176,73 @@ func TestWithoutCallerEnvFailsClosed(t *testing.T) {
 // PATH is the safe default, and the locale, proxies, certificates and pip
 // and npm index settings pass. What the script exports itself, as a
 // command step's environment is, still arrives. That holds whether the
-// run needs no switch, or goes through runuser or su, and runuser and su
-// are run from wherever the caller's PATH has them, as on NixOS: the
+// run needs no switch, or goes through runuser or su. sh, runuser and su
+// come from safePath before the caller's PATH, and from the caller's PATH
+// when safePath has none, as on NixOS, and are run by that full path: the
 // fakes there run the command as the caller, and say they ran.
 func TestAsUserCleanEnv(t *testing.T) {
 	me, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkAsUser(t, me.Username, os.Getenv("PATH"), me.Username, "")
-	checkAsUser(t, "nobody", fakeSwitch(t, "runuser", `[ "$1 $2 $3" = "-u nobody --" ] || exit 9; shift 3`), me.Username, "runuser")
-	checkAsUser(t, "nobody", fakeSwitch(t, "su", `[ "$1 $3 $4 $5" = "-s -- nobody -c" ] || exit 9; set -- "$2" -c "$6"`), me.Username, "su")
+	checkAsUser(t, me.Username, os.Getenv("PATH"), me.Username, nil, nil)
+	checkAsUser(t, me.Username, toolBin(t), me.Username, nil, []string{"VIA_SH=1"})
+	hideTools(t)
+	checkAsUser(t, me.Username, toolBin(t), me.Username, []string{"VIA_SH=1"}, nil)
+	checkAsUser(t, "nobody", fakeSwitch(t, "runuser", `[ "$1 $2 $3" = "-u nobody --" ] || exit 9; shift 3`), me.Username, []string{"VIA=runuser", "VIA_SH=1"}, nil)
+	checkAsUser(t, "nobody", fakeSwitch(t, "su", `[ "$1 $3 $4 $5" = "-s -- nobody -c" ] || exit 9; set -- "$2" -c "$6"`), me.Username, []string{"VIA=su", "VIA_SH=1"}, nil)
+}
+
+// With neither runuser nor su, AsUser says so and fails, rather than run
+// the script as the caller.
+func TestAsUserNoSwitch(t *testing.T) {
+	hideTools(t)
+	cmd := exec.Command("sh", "-c", AsUser("nobody", "echo ran"))
+	cmd.Env = []string{"PATH=" + toolBin(t)}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err == nil || strings.Contains(string(out), "ran") || !strings.Contains(stderr.String(), "neither runuser nor su is installed") {
+		t.Fatalf("err %v, out %q, stderr %q", err, out, stderr.String())
+	}
+}
+
+// WithoutCallerEnv runs the script with the sh look finds, by its full
+// path, not whichever sh env finds on PATH: here toolBin stands in for
+// safePath, and PATH has the host's sh.
+func TestWithoutCallerEnvFindsSh(t *testing.T) {
+	hideTools(t)
+	toolPath = toolBin(t)
+	cmd := exec.Command("sh", "-c", WithoutCallerPythonEnv("env"))
+	if out, err := cmd.Output(); err != nil || !strings.Contains("\n"+string(out), "\nVIA_SH=1\n") {
+		t.Fatalf("err %v, out %q", err, out)
+	}
 }
 
 // As root, the real runuser and su switch to nobody, su when runuser
-// isn't on PATH, as on Alpine, and both start clean the same way.
+// isn't found, as on Alpine, and both start clean the same way.
 func TestAsUserCleanEnvAsRoot(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("needs root to switch users")
 	}
 	if _, err := exec.LookPath("runuser"); err == nil {
-		checkAsUser(t, "nobody", os.Getenv("PATH"), "nobody", "")
+		checkAsUser(t, "nobody", os.Getenv("PATH"), "nobody", nil, nil)
 	}
-	checkAsUser(t, "nobody", toolBin(t, "su"), "nobody", "")
+	hideTools(t)
+	checkAsUser(t, "nobody", toolBin(t, "su"), "nobody", []string{"VIA_SH=1"}, nil)
+}
+
+// hideTools has look skip safePath, so only what a test's PATH holds is
+// found.
+func hideTools(t *testing.T) {
+	toolPath = "/nonexistent"
+	t.Cleanup(func() { toolPath = safePath })
 }
 
 // toolBin is a directory holding what AsUser needs, and extra, and nothing
-// else, so runuser isn't found unless it's named. Others can reach it, so
-// the user switched to can run its sh.
+// else, so runuser isn't found unless it's named. Its sh runs the host's
+// with VIA_SH=1 set. Others can reach it, so the user switched to can run
+// its sh.
 func toolBin(t *testing.T, extra ...string) string {
 	bin := t.TempDir()
 	for _, d := range []string{bin, filepath.Dir(bin)} {
@@ -214,7 +255,12 @@ func toolBin(t *testing.T, extra ...string) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(p, filepath.Join(bin, tool)); err != nil {
+		if tool == "sh" {
+			err = os.WriteFile(filepath.Join(bin, tool), []byte("#!"+p+"\nVIA_SH=1 exec "+p+" \"$@\"\n"), 0o755)
+		} else {
+			err = os.Symlink(p, filepath.Join(bin, tool))
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -234,21 +280,26 @@ func fakeSwitch(t *testing.T, name, check string) string {
 }
 
 // checkAsUser runs AsUser(u, ...) with the caller's PATH set to path, with
-// /tmp/evil in front, and checks it ran as runAs, through the fake via if
-// one is named, and started clean.
-func checkAsUser(t *testing.T, u, path, runAs, via string) {
+// /tmp/evil in front, and checks it ran as runAs with each of has set and
+// none of hasnt, and started clean.
+func checkAsUser(t *testing.T, u, path, runAs string, has, hasnt []string) {
 	t.Helper()
 	wrap := func(s string) string { return AsUser(u, "export STEP_VAR='declared value'\n"+s) }
 	evil := "PATH=/tmp/evil:" + path
 	for _, shell := range shells() {
 		env := envRun(t, shell, append(os.Environ(), "STEP_VAR=caller", evil))(wrap("env; id -un"))
 		want := []string{"\nSTEP_VAR=declared value\n", "\nPATH=" + safePath + "\n", "\n" + runAs + "\n"}
-		if via != "" {
-			want = append(want, "\nVIA="+via+"\n")
+		for _, h := range has {
+			want = append(want, "\n"+h+"\n")
 		}
 		for _, w := range want {
 			if !strings.Contains(env, w) {
 				t.Errorf("%s as %s: no %q:\n%s", shell, u, w, env)
+			}
+		}
+		for _, h := range hasnt {
+			if strings.Contains(env, "\n"+h+"\n") {
+				t.Errorf("%s as %s: %q set:\n%s", shell, u, h, env)
 			}
 		}
 	}
