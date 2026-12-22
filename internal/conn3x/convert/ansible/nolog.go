@@ -1321,7 +1321,13 @@ func argsTrip(module string, t, args map[string]*yaml.Node) string {
 			return strings.Replace(why, "has ", "has, in "+k+", ", 1)
 		}
 	}
-	return textGate(commandTexts(args))
+	texts := commandTexts(args)
+	if short := key[strings.LastIndex(key, ".")+1:]; joinsLines[short] {
+		for _, x := range commandTexts(args) {
+			texts = append(texts, strings.ReplaceAll(x, "\n", " "))
+		}
+	}
+	return textGate(texts)
 }
 
 // literalIn reports whether n holds text outside Jinja: a literal however
@@ -1596,11 +1602,14 @@ func commandTexts(args map[string]*yaml.Node) []string {
 // other reason a task could be given, so none quotes one (#2220 rescan
 // 48). It fills in a plain {{ name }}, filters or not.
 func (c *converter) filledTrip(t map[string]*yaml.Node, vars map[string]string) string {
+	const cant = "has Jinja whose filled-in values the converter can't all check, which could hold a secret; a step would write it into the plan and state, so pass it from a sensitive variable where the module takes one"
 	sf := c.stepFill(vars)
 	s := sf.scan
 	if !sf.ok || s.over {
-		return ""
+		return cant
 	}
+	key := moduleKey(t)
+	joined := joinsLines[key[strings.LastIndex(key, ".")+1:]]
 	loopVar := firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")
 	var loop []string
 	inLoop := map[string]bool{}
@@ -1631,8 +1640,17 @@ func (c *converter) filledTrip(t map[string]*yaml.Node, vars map[string]string) 
 			if !jinjaIn(x) {
 				continue
 			}
-			if !s.fills(x, sf.known, loopVar, loop, fillWindow, 0, gate) || !s.together(x, sf.known, loopVar, loop, gate) {
-				return why
+			if joined {
+				x = strings.ReplaceAll(x, "\n", " ")
+			}
+			// What fills can't fill in, as a span that puts text beside a
+			// value, the scan of the whole tree trips on; past the budget,
+			// or past what together can read, the step trips here.
+			if !s.fills(x, sf.known, loopVar, loop, fillWindow, 0, gate) && (why != "" || s.over) {
+				return firstOf(why, cant)
+			}
+			if !s.together(x, sf.known, loopVar, loop, gate) {
+				return firstOf(why, cant)
 			}
 		}
 	}
@@ -1656,7 +1674,11 @@ func (c *converter) stepFill(vars map[string]string) *stepFill {
 		return sf
 	}
 	s := newFillScan()
-	s.textCap = maxStepText
+	// One budget every play's steps share (#2220 rescan 53).
+	if c.stepBudget == nil {
+		c.stepBudget = &fillBudget{}
+	}
+	s.fillBudget = c.stepBudget
 	for k, v := range vars {
 		s.add(k, v)
 	}

@@ -5,14 +5,12 @@ package ansible
 
 import (
 	"bytes"
-	"cmp"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
@@ -129,7 +127,6 @@ const (
 	maxNameValues = 8192      // values one name holds
 	maxFillChecks = 60_000    // filled texts the gate reads
 	maxFillText   = 4 << 20   // bytes of filled text built and read
-	maxStepText   = 1 << 20   // the same, for all the gates in front of steps
 	fillWindow    = 256       // bytes of a text's context each side of a filled span
 	maxFillRounds = 16        // rounds of filling one var's value from another's
 )
@@ -138,26 +135,33 @@ const (
 // could hold and the Jinja texts to check, each with the loop of the
 // task it's in, not the YAML.
 type fillScan struct {
-	sets                  map[string]map[string]bool
-	bound                 map[string]bool // every name bound, a plain value's too
-	unplain               map[string]bool // a name with a value not a plain word
-	kinds                 map[string]int  // what each value is, read once
-	tasks                 map[*yaml.Node]bool
-	plain                 map[string][]string // plain values, by name
-	plainSeen             map[string]bool
-	texts                 []scopedText
-	looped                []loopedBind
-	steps, values, checks int
-	filled                int // bytes of filled text, maxFillText's
-	textCap               int // maxFillText, or less
-	over                  bool
-	inventory             bool // a YAML inventory in the tree
+	sets      map[string]map[string]bool
+	bound     map[string]bool // every name bound, a plain value's too
+	unplain   map[string]bool // a name with a value not a plain word
+	kinds     map[string]int  // what each value is, read once
+	tasks     map[*yaml.Node]bool
+	plain     map[string][]string // plain values, by name
+	plainSeen map[string]bool
+	texts     []scopedText
+	looped    []loopedBind
+	values    int
+	inventory bool // a YAML inventory in the tree
+	joined    bool // texts are a command module's, whose lines are one command
+	*fillBudget
+}
+
+// fillBudget is the work a fill has done: one a tree's scan, one every
+// gate in front of a step shares, the conversion through.
+type fillBudget struct {
+	steps, checks int
+	filled        int // bytes of filled text, maxFillText's
+	over          bool
 }
 
 // loopedBind is a name a looped task binds, set_fact's or its vars', to
 // a value that can read the loop's item.
 func newFillScan() *fillScan {
-	return &fillScan{sets: map[string]map[string]bool{}, bound: map[string]bool{}, unplain: map[string]bool{}, kinds: map[string]int{}, tasks: map[*yaml.Node]bool{}, plain: map[string][]string{}, plainSeen: map[string]bool{}}
+	return &fillScan{sets: map[string]map[string]bool{}, bound: map[string]bool{}, unplain: map[string]bool{}, kinds: map[string]int{}, tasks: map[*yaml.Node]bool{}, plain: map[string][]string{}, plainSeen: map[string]bool{}, fillBudget: &fillBudget{}}
 }
 
 type loopedBind struct {
@@ -169,6 +173,7 @@ type scopedText struct {
 	text    string
 	loopVar string
 	loop    []string
+	joined  bool
 }
 
 func (s *fillScan) add(k, v string) {
@@ -231,7 +236,7 @@ func (s *fillScan) leaves(n *yaml.Node, f func(string)) {
 		if n == nil {
 			continue
 		}
-		if s.steps++; s.steps > s.stepLimit() {
+		if s.steps++; s.steps > maxFillSteps {
 			s.over = true
 			return
 		}
@@ -275,7 +280,7 @@ func (s *fillScan) bindFree(v *yaml.Node) {
 func (s *fillScan) textsIn(n *yaml.Node, loopVar string, loop []string) {
 	s.leaves(n, func(x string) {
 		if jinjaIn(x) {
-			s.texts = append(s.texts, scopedText{x, loopVar, loop})
+			s.texts = append(s.texts, scopedText{x, loopVar, loop, s.joined})
 		}
 	})
 }
@@ -329,7 +334,7 @@ func (s *fillScan) task(n *yaml.Node) {
 		return // an alias back to a task it's in reads nothing new
 	}
 	s.tasks[n] = true
-	if s.steps++; s.steps > s.stepLimit() {
+	if s.steps++; s.steps > maxFillSteps {
 		s.over = true
 		return
 	}
@@ -417,7 +422,9 @@ func (s *fillScan) task(n *yaml.Node) {
 				s.task(e)
 			}
 		default:
+			s.joined = joinsLines[short]
 			s.textsIn(v, loopVar, loop)
+			s.joined = false
 		}
 	}
 }
@@ -531,12 +538,13 @@ func (s *fillScan) fills(text string, known map[string][]string, loopVar string,
 		}
 		pre, suf := rendered[:at[i][0]], rendered[at[i][1]:]
 		if window > 0 {
-			line := strings.LastIndexByte(pre, '\n') + 1
-			if cut := len(pre) - window; cut > line {
+			// Anywhere before the window, as a line can go on past a
+			// backslash, or a command module's past a line break.
+			if cut := len(pre) - window; cut > 0 {
 				if far == nil {
 					far = append(farReach.FindAllStringIndex(rendered, -1), []int{len(rendered) + 1, len(rendered) + 1})
 				}
-				if k := sort.Search(len(far), func(k int) bool { return far[k][0] >= line }); k < len(far) && far[k][1] <= cut {
+				if far[0][0] < cut {
 					return false
 				}
 			}
@@ -566,7 +574,7 @@ func (s *fillScan) fills(text string, known map[string][]string, loopVar string,
 		plain := depth > 0 || secretWord.MatchString(pre[max(0, len(pre)-40):])
 		seen := map[string]bool{}
 		try := func(v string) bool {
-			if s.steps++; s.steps > s.stepLimit() {
+			if s.steps++; s.steps > maxFillSteps {
 				s.over = true
 				return false
 			}
@@ -636,9 +644,8 @@ func (s *fillScan) fills(text string, known map[string][]string, loopVar string,
 
 // together calls f with text with every span filled in at once, each
 // with one value of the names it mentions, as lftp {{ cred }}{{ at }}h
-// needs, for as many of those as maxTogether allows; past it, or with a
-// name read by a name, it does nothing more, as filledAnywhere's budget
-// covers it. ok is false when f returns false or past the budget.
+// needs. ok is false when f returns false, past the budget, and past
+// maxTogether ways, which it can't read all of.
 func (s *fillScan) together(text string, known map[string][]string, loopVar string, loop []string, f func(string) bool) bool {
 	spans := jinjaSpans(text)
 	if len(spans) < 2 {
@@ -652,19 +659,25 @@ func (s *fillScan) together(text string, known map[string][]string, loopVar stri
 			choices[i] = []string{m[1] + m[2]}
 			continue
 		}
+		// A statement or a comment writes no value of its own.
+		if !strings.HasPrefix(span, "{{") {
+			choices[i] = []string{""}
+			continue
+		}
 		seen := map[string]bool{}
 		for _, id := range jinjaWord.FindAllString(span, -1) {
-			vs := append(slices.Clip(known[id]), s.plain[id]...)
+			vs := known[id]
 			if id == loopVar {
-				vs = append(vs, loop...)
+				vs = append(slices.Clip(vs), loop...)
 			}
 			for _, v := range vs {
-				if !seen[v] {
+				// A plain word fills nothing the one-word view doesn't.
+				if !seen[v] && s.kind(v)&fillValue != 0 {
 					seen[v] = true
 					choices[i] = append(choices[i], v)
 				}
 				if len(choices[i]) > maxTogether {
-					return true
+					return false
 				}
 			}
 		}
@@ -672,7 +685,7 @@ func (s *fillScan) together(text string, known map[string][]string, loopVar stri
 			choices[i] = []string{"J1nja"}
 		}
 		if combos *= len(choices[i]); combos > maxTogether {
-			return true
+			return false
 		}
 	}
 	pick := make([]int, len(spans))
@@ -704,22 +717,17 @@ func (s *fillScan) together(text string, known map[string][]string, loopVar stri
 // maxTogether is the most fills together tries for one text.
 const maxTogether = 64
 
+// joinsLines are modules that split their command line as a shell would
+// split one line, a line break as a space.
+var joinsLines = map[string]bool{"command": true, "win_command": true}
+
 // farReach is a command cmdSecret reads a password flag after at any
 // distance on its line, as mysql's -p is.
 var farReach = regexp.MustCompile(`\b(?:login|mongo\w*|useradd|usermod|mysql\w*|mariadb\w*|sshpass)\b`)
 
-// stepLimit is maxFillSteps, or a quarter of it for the gates in front
-// of steps, as the scan of the whole tree checks what they skip.
-func (s *fillScan) stepLimit() int {
-	if s.textCap > 0 {
-		return maxFillSteps / 4
-	}
-	return maxFillSteps
-}
-
 // charge counts n bytes of filled text against maxFillText.
 func (s *fillScan) charge(n int) bool {
-	if s.filled += n; s.filled > cmp.Or(s.textCap, maxFillText) {
+	if s.filled += n; s.filled > maxFillText {
 		s.over = true
 	}
 	return !s.over
@@ -883,21 +891,25 @@ func filledAnywhere(root *os.Root) (tripped bool, why string) {
 		return textGate([]string{text}) == ""
 	}
 	seen := map[string]bool{}
+	once := func(f string) bool {
+		if seen[f] {
+			return true
+		}
+		seen[f] = true
+		return gate(f)
+	}
 	for _, t := range s.texts {
 		// The text itself, its one-word and literal views too, in a file
-		// the gate in front of a step may never read.
-		if !seen[t.text] && !gate(t.text) {
+		// the gate in front of a step may never read; a command module's
+		// with its lines one command, as it splits them.
+		text := t.text
+		if t.joined {
+			text = strings.ReplaceAll(text, "\n", " ")
+		}
+		if !once(t.text) || !once(text) {
 			return true, ""
 		}
-		seen[t.text] = true
-		ok := s.fills(t.text, known, t.loopVar, t.loop, fillWindow, 0, func(f string) bool {
-			if seen[f] {
-				return true
-			}
-			seen[f] = true
-			return gate(f)
-		})
-		if !ok || s.over {
+		if !s.fills(text, known, t.loopVar, t.loop, fillWindow, 0, once) || !s.together(text, known, t.loopVar, t.loop, once) || s.over {
 			return true, ""
 		}
 	}
