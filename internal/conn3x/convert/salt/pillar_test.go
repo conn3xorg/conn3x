@@ -97,7 +97,7 @@ func TestPillarMatchesSalt(t *testing.T) {
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}
-	tmpl := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil })
+	tmpl := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil }, nil)
 	if len(want) != 4 {
 		t.Fatalf("Salt compiled %d minions' pillar", len(want))
 	}

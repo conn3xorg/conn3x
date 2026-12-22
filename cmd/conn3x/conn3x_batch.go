@@ -799,7 +799,7 @@ type stepHosts func(typ, name, key string) []string
 
 // moduleStepHosts reads the root module in dir for stepHosts.
 func moduleStepHosts(dir string) stepHosts {
-	mod, _ := configs.NewParser(afero.NewOsFs()).LoadConfigDir(dir)
+	mod, _ := configs.NewParser(afero.NewOsFs()).LoadConfigDir(dir, nil)
 	if mod == nil {
 		return nil
 	}

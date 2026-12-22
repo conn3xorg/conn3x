@@ -25,7 +25,7 @@ func loadCircuitModule(t *testing.T, files map[string]string) (*Module, hcl.Diag
 	for name, src := range files {
 		full["mod/"+name] = src
 	}
-	mod, diags := testParser(full).LoadConfigDir("mod")
+	mod, diags := testParser(full).LoadConfigDir("mod", nil)
 	if mod != nil {
 		diags = diags.Extend(mod.Finalize(symlib.EmptyTable, RootModuleCallForTesting()))
 	}

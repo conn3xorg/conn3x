@@ -117,7 +117,7 @@ func TestJinjaMatchesSalt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tmpl := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil })
+	tmpl := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil }, nil)
 	f, diags := hclsyntax.ParseConfig(res.HCL, "jinja.tf", hcl.InitialPos)
 	if diags.HasErrors() {
 		t.Fatal(diags)

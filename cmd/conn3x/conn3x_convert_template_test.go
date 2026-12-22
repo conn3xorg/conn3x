@@ -75,7 +75,7 @@ func TestConvertTemplateTextStaysText(t *testing.T) {
 			if string(b) != tftpl {
 				t.Errorf("wrote %q, want %q", b, tftpl)
 			}
-			got, err := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil }).Call([]cty.Value{cty.StringVal(tc.tftpl), cty.EmptyObjectVal})
+			got, err := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil }, nil).Call([]cty.Value{cty.StringVal(tc.tftpl), cty.EmptyObjectVal})
 			if err != nil {
 				t.Fatal(err)
 			}

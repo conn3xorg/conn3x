@@ -47,7 +47,7 @@ func suggestEncryption(run func(command.Meta) int, view *arguments.View) func(co
 // TF_ENCRYPTION, encrypts state. When it can't tell, it says yes, so a broken
 // configuration doesn't also get a warning about encryption.
 func stateEncrypted(dir string) bool {
-	mod, diags := configs.NewParser(nil).LoadConfigDirSelective(dir, configs.SelectiveLoadEncryption)
+	mod, diags := configs.NewParser(nil).LoadConfigDirSelective(dir, nil, configs.SelectiveLoadEncryption)
 	if diags.HasErrors() {
 		return true
 	}

@@ -91,7 +91,7 @@ func TestTemplateMatchesAnsible(t *testing.T) {
 	data := cty.ObjectVal(map[string]cty.Value{"conn3x_command": cty.ObjectVal(map[string]cty.Value{
 		"ansible_processor_vcpus": cty.MapVal(map[string]cty.Value{"h": cty.ObjectVal(map[string]cty.Value{"stdout": cty.StringVal("6\n").Mark(langmarks.Sensitive)})}),
 	})})
-	tmpl := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil })
+	tmpl := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil }, nil)
 	for name, set := range cases {
 		vars := map[string]cty.Value{}
 		for k, v := range defaults {

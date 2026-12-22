@@ -21,7 +21,7 @@ func loads(t *testing.T, res Result) {
 	if err := os.WriteFile(filepath.Join(dir, "main.circuit.hcl"), res.HCL, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, diags := configs.NewParser(afero.NewOsFs()).LoadConfigDir(dir); diags.HasErrors() {
+	if _, diags := configs.NewParser(afero.NewOsFs()).LoadConfigDir(dir, nil); diags.HasErrors() {
 		t.Errorf("the circuit doesn't load: %s\n%s", diags, res.HCL)
 	}
 }

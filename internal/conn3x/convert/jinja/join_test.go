@@ -31,7 +31,7 @@ func templatefile(t *testing.T, dir string, tftpl []byte) string {
 		"x": cty.True, "y": cty.False, "v": cty.StringVal("V"), "b": cty.StringVal("{1 + 1}"), "d": cty.StringVal("$"), "c": cty.StringVal("{"),
 		"xs": cty.ListVal([]cty.Value{cty.StringVal("a"), cty.StringVal("b")}),
 	})
-	got, err := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil }).Call([]cty.Value{cty.StringVal("t.tftpl"), vars})
+	got, err := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil }, nil).Call([]cty.Value{cty.StringVal("t.tftpl"), vars})
 	if err != nil {
 		t.Fatalf("templatefile of %q: %s", tftpl, err)
 	}
