@@ -111,9 +111,10 @@ var (
 	// inside one span, as cred ~ '@h' or '%s@h' | format(cred) do.
 	spanJoins = regexp.MustCompile(`~|\+|%|(?:\|\s*|\.)(?:format|join|regex_replace|replace)\b`)
 	// fillPlain is a value a fill can't tell from the word J1nja the gate
-	// already reads a span as: letters, digits and _, three or more, and
-	// nothing a flag's or a secret's name holds.
-	fillPlain  = regexp.MustCompile(`^[A-Za-z0-9_]{3,}$`)
+	// already reads a span as: three or more letters, digits, _ and the
+	// marks a path, a version or a host name has, not starting a flag,
+	// with no // and nothing a flag's or a secret's name holds.
+	fillPlain  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.,+/-]{2,}$`)
 	secretWord = regexp.MustCompile(`(?i)pass|pw|token|secret|key|auth|user|login|cred|bearer|basic`)
 )
 
@@ -125,6 +126,8 @@ const (
 	maxFillValues = 100_000   // values kept, all names
 	maxNameValues = 8192      // values one name holds
 	maxFillChecks = 200_000   // filled texts the gate reads
+	maxFillText   = 16 << 20  // bytes of filled text built and read
+	fillWindow    = 256       // bytes of a text's context each side of a filled span
 	maxFillRounds = 16        // rounds of filling one var's value from another's
 )
 
@@ -138,8 +141,18 @@ type fillScan struct {
 	kinds                 map[string]int  // what each value is, read once
 	tasks                 map[*yaml.Node]bool
 	texts                 []scopedText
+	looped                []loopedBind
 	steps, values, checks int
+	filled                int // bytes of filled text, maxFillText's
 	over                  bool
+	inventory             bool // a YAML inventory in the tree
+}
+
+// loopedBind is a name a looped task binds, set_fact's or its vars', to
+// a value that can read the loop's item.
+type loopedBind struct {
+	name, value, loopVar string
+	loop                 []string
 }
 
 type scopedText struct {
@@ -153,18 +166,7 @@ func (s *fillScan) add(k, v string) {
 	if v == "" || s.sets[k][v] {
 		return
 	}
-	// What a value is, read once however often it's bound.
-	kind, ok := s.kinds[v]
-	if !ok {
-		secret := secretWord.MatchString(v) || convert.LooksSecret(v)
-		if shapeIn(v) || secret {
-			kind |= unplainValue
-		}
-		if !fillPlain.MatchString(v) || secret {
-			kind |= fillValue
-		}
-		s.kinds[v] = kind
-	}
+	kind := s.kind(v)
 	if kind&unplainValue != 0 {
 		s.unplain[k] = true
 	}
@@ -179,6 +181,22 @@ func (s *fillScan) add(k, v string) {
 	if s.values > maxFillValues || len(s.sets[k]) > maxNameValues {
 		s.over = true
 	}
+}
+
+// kind is what a value is, read once however often it's seen.
+func (s *fillScan) kind(v string) int {
+	kind, ok := s.kinds[v]
+	if !ok {
+		secret := secretWord.MatchString(v) || convert.LooksSecret(v)
+		if shapeIn(v) || secret {
+			kind |= unplainValue
+		}
+		if !fillPlain.MatchString(v) || strings.Contains(v, "//") || secret || jinjaIn(v) {
+			kind |= fillValue
+		}
+		s.kinds[v] = kind
+	}
+	return kind
 }
 
 const (
@@ -249,7 +267,7 @@ var taskLike = map[string]bool{"block": true, "rescue": true, "always": true, "t
 
 // bindsParams are modules whose arguments bind names: set_fact's and
 // set_stats's are vars, an include's or a role call's are parameters.
-var bindsParams = map[string]bool{"set_fact": true, "set_stats": true, "include_role": true, "import_role": true, "include_tasks": true, "import_tasks": true, "include": true, "include_vars": true}
+var bindsParams = map[string]bool{"add_host": true, "set_fact": true, "set_stats": true, "include_role": true, "import_role": true, "include_tasks": true, "import_tasks": true, "include": true, "include_vars": true}
 
 // doc reads one document: a mapping is vars data, whose keys are names;
 // a list is plays or tasks, whose vars, set_fact, includes, role entries
@@ -262,6 +280,20 @@ func (s *fillScan) doc(d *yaml.Node) {
 	switch d.Kind {
 	case yaml.MappingNode:
 		s.bindMap(d)
+		m := mapping(d)
+		// A role's meta dependencies are role entries, whose keys and
+		// vars are the role's parameters.
+		for _, e := range seq(deref(m["dependencies"])) {
+			s.bindMap(e)
+			s.bindMap(mapping(deref(e))["vars"])
+		}
+		// A YAML inventory, Ansible's when ansible.cfg or a -i names it,
+		// is an inventory signal as -i is.
+		for _, v := range m {
+			if g := mapping(deref(v)); g["hosts"] != nil || g["children"] != nil {
+				s.inventory = true
+			}
+		}
 		s.textsIn(d, "", nil)
 	case yaml.SequenceNode:
 		for _, e := range d.Content {
@@ -289,18 +321,59 @@ func (s *fillScan) task(n *yaml.Node) {
 	t := mapping(n)
 	loopVar := firstOf(scalar(mapping(deref(t["loop_control"]))["loop_var"]), "item")
 	var loop []string
+	inLoop := map[string]bool{}
 	for k, v := range t {
 		if k == "loop" || strings.HasPrefix(k, "with_") {
-			s.leaves(v, func(x string) { loop = append(loop, x) })
+			s.leaves(v, func(x string) {
+				if !inLoop[x] {
+					inLoop[x] = true
+					loop = append(loop, x)
+				}
+			})
 		}
 	}
-	s.bindMap(t["vars"])
+	// Names a looped task binds can read its item: each is filled with
+	// the loop's items once every value is known.
+	bindLooped := func(m *yaml.Node) {
+		m = deref(m)
+		if m == nil || m.Kind != yaml.MappingNode {
+			return
+		}
+		s.bindMap(m)
+		if len(loop) == 0 {
+			return
+		}
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			k := m.Content[i].Value
+			s.leaves(m.Content[i+1], func(x string) {
+				if jinjaIn(x) {
+					s.looped = append(s.looped, loopedBind{k, x, loopVar, loop})
+				}
+			})
+		}
+	}
+	bindLooped(t["vars"])
+	// A play's vars_prompt default.
+	for _, e := range seq(deref(t["vars_prompt"])) {
+		if m := mapping(deref(e)); m["default"] != nil {
+			s.bind(scalar(m["name"]), m["default"])
+		}
+	}
 	mod, args := taskModule(t)
 	short := mod[strings.LastIndex(mod, ".")+1:]
 	if bindsParams[short] {
 		for k, v := range args {
 			s.bind(k, v)
 		}
+		if short == "set_fact" || short == "set_stats" || short == "add_host" {
+			am := &yaml.Node{Kind: yaml.MappingNode}
+			for k, v := range args {
+				am.Content = append(am.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: k}, v)
+			}
+			bindLooped(am)
+		}
+		// An include's apply: vars reach what it includes.
+		bindLooped(mapping(deref(args["apply"]))["vars"])
 		if k := moduleKey(t); k != "" {
 			s.bindFree(t[k])
 		}
@@ -344,6 +417,18 @@ func (s *fillScan) known() (map[string][]string, bool) {
 		return out
 	}
 	known := flat()
+	// A looped task's bound values, with its items filled in.
+	for _, lb := range s.looped {
+		ok := s.fills(lb.value, known, lb.loopVar, lb.loop, 0, func(f string) bool {
+			s.add(lb.name, f)
+			return true
+		})
+		if !ok || s.over {
+			return nil, false
+		}
+	}
+	s.looped = nil
+	known = flat()
 	fresh := known
 	for round := 0; len(fresh) > 0; round++ {
 		if round == maxFillRounds || s.over {
@@ -355,11 +440,12 @@ func (s *fillScan) known() (map[string][]string, bool) {
 				if !jinjaIn(v) {
 					continue
 				}
-				ok := s.fills(v, known, "", nil, func(f string) {
+				ok := s.fills(v, known, "", nil, 0, func(f string) bool {
 					if !s.sets[k][f] {
 						s.add(k, f)
 						next[k] = append(next[k], f)
 					}
+					return true
 				})
 				if !ok || s.over {
 					return nil, false
@@ -374,80 +460,138 @@ func (s *fillScan) known() (map[string][]string, bool) {
 	return known, true
 }
 
-// fills calls f with s with one Jinja span at a time filled in with each
-// value any name it mentions could have, each other span its literal, if
-// it's only one, or one word: so a loop item's field, item.0, a nested
-// key or .get() each read every value the name could hold. A span that
-// puts text beside a known name's value, as cred ~ '@h', can't be filled
-// so, and a raw block can't be read: ok is false for those, and past the
-// budget.
-func (s *fillScan) fills(text string, known map[string][]string, loopVar string, loop []string, f func(string)) bool {
+// fills calls f with text with one Jinja span at a time filled in with
+// each value any name it mentions could have, each other span its
+// literal, if it's only one, or one word: so a loop item's field, item.0,
+// a nested key or .get() each read every value the name could hold. A
+// value that still has Jinja, as "{{ item }}@h" a play var holds, is
+// filled once more with the loop of the task that reads it. With window
+// above 0, only that many bytes each side of the span are kept, which is
+// as far as any shape the gate reads reaches, and a span whose context
+// and expression another had already is skipped. A span that puts text
+// beside a known name's value, as cred ~ '@h', can't be filled so, and a
+// raw block can't be read; ok is false for those, when f returns false,
+// and past the budget, every byte filled in counted before it's built.
+func (s *fillScan) fills(text string, known map[string][]string, loopVar string, loop []string, window int, f func(string) bool) bool {
 	spans := jinjaSpans(text)
+	if len(spans) == 0 {
+		return true
+	}
+	// The text with every span its literal or one word, and where each
+	// span is in it.
+	var b strings.Builder
+	at := make([][2]int, len(spans))
+	last := 0
+	for j, o := range spans {
+		b.WriteString(text[last:o[0]])
+		at[j][0] = b.Len()
+		if m := literalSpan.FindStringSubmatch(text[o[0]:o[1]]); m != nil {
+			b.WriteString(m[1] + m[2])
+		} else {
+			b.WriteString("J1nja")
+		}
+		at[j][1] = b.Len()
+		last = o[1]
+	}
+	b.WriteString(text[last:])
+	rendered := b.String()
+	if !s.charge(len(rendered)) {
+		return false
+	}
+	contexts := map[string]bool{}
 	for i, sp := range spans {
 		span := text[sp[0]:sp[1]]
 		if rawBlock.MatchString(span) {
 			return false
 		}
-		seen := map[string]bool{}
+		pre, suf := rendered[:at[i][0]], rendered[at[i][1]:]
+		if window > 0 {
+			pre, suf = pre[max(0, len(pre)-window):], suf[:min(len(suf), window)]
+		}
+		if key := pre + "\x00" + span + "\x00" + suf; contexts[key] {
+			continue
+		} else {
+			contexts[key] = true
+		}
 		ids := jinjaWord.FindAllString(span, -1)
+		inner := strings.TrimRight(span[2:], "}%#")
+		if spanJoins.MatchString(jinjaLiteral.ReplaceAllString(inner, "")) || mapFilter.MatchString(span) {
+			for _, id := range ids {
+				if (s.bound[id] || len(known[id]) > 0 || id == loopVar && len(loop) > 0) && s.shapes(span, ids) {
+					return false
+				}
+			}
+		}
 		// A name read by a name, as lookup('vars', 'cr' ~ 'ed') or
 		// vars[x], could be any.
-		if dynamicVars.MatchString(span) {
+		if dynamicName(span) {
 			ids = append(ids, "\x00any")
 		}
+		seen := map[string]bool{}
+		try := func(v string) bool {
+			if s.steps++; s.steps > maxFillSteps {
+				s.over = true
+				return false
+			}
+			if seen[v] || s.kind(v)&fillValue == 0 {
+				return true
+			}
+			seen[v] = true
+			if !s.charge(len(pre) + len(v) + len(suf)) {
+				return false
+			}
+			return f(pre + v + suf)
+		}
 		for _, id := range ids {
-			vals := known[id]
-			if id == "\x00any" {
-				vals = nil
+			var vals []string
+			switch id {
+			case "\x00any":
 				for _, vs := range known {
 					vals = append(vals, vs...)
 				}
-			}
-			if id == loopVar {
-				vals = slices.Clip(vals)
+			case loopVar:
+				vals = append(slices.Clip(known[id]), loop...)
 				for _, x := range loop {
-					vals = append(vals, x)
-					// A loop over a var, as "{{ plist }}", gives its
-					// values.
+					// A loop over a var, as "{{ plist }}", gives its values;
+					// one that reads a name by a name, any.
 					if jinjaIn(x) {
 						for _, n := range jinjaWord.FindAllString(x, -1) {
 							vals = append(vals, known[n]...)
 						}
+						if dynamicName(x) {
+							for _, vs := range known {
+								vals = append(vals, vs...)
+							}
+						}
 					}
 				}
-			}
-			if (s.bound[id] || len(vals) > 0) && spanJoins.MatchString(jinjaLiteral.ReplaceAllString(span[2:len(span)-2], "")) && s.shapes(span, jinjaWord.FindAllString(span, -1)) {
-				return false
+			default:
+				vals = known[id]
 			}
 			for _, v := range vals {
-				if seen[v] {
+				if window > 0 && jinjaIn(v) {
+					// Filled once more, with the reading task's loop.
+					ok := s.fills(v, known, loopVar, loop, 0, try)
+					if !ok || s.over {
+						return false
+					}
 					continue
 				}
-				seen[v] = true
-				if s.steps++; s.steps > maxFillSteps {
-					s.over = true
+				if !try(v) {
 					return false
 				}
-				var b strings.Builder
-				last := 0
-				for j, o := range spans {
-					b.WriteString(text[last:o[0]])
-					switch m := literalSpan.FindStringSubmatch(text[o[0]:o[1]]); {
-					case j == i:
-						b.WriteString(v)
-					case m != nil:
-						b.WriteString(m[1] + m[2])
-					default:
-						b.WriteString("J1nja")
-					}
-					last = o[1]
-				}
-				b.WriteString(text[last:])
-				f(b.String())
 			}
 		}
 	}
 	return true
+}
+
+// charge counts n bytes of filled text against maxFillText.
+func (s *fillScan) charge(n int) bool {
+	if s.filled += n; s.filled > maxFillText {
+		s.over = true
+	}
+	return !s.over
 }
 
 // withUnread adds to res a review item for a file under the playbook or
@@ -507,8 +651,29 @@ func (s *fillScan) shapes(span string, ids []string) bool {
 	return false
 }
 
-// dynamicVars reads a var by a name it builds.
-var dynamicVars = regexp.MustCompile(`\b(?:lookup|query|q)\(\s*['"](?:ansible\.builtin\.)?vars['"]|\b(?:host)?vars\s*(?:\[|\.get\b)`)
+// dynamicName reports whether a span reads a var by a name it builds:
+// lookup or query of vars or varnames, extract, or vars or hostvars but
+// as vars.x, vars['x'] or vars.get('x') with a literal name.
+func dynamicName(span string) bool {
+	if dynamicLookup.MatchString(span) {
+		return true
+	}
+	for _, ix := range varsName.FindAllStringIndex(span, -1) {
+		if !literalKey.MatchString(span[ix[1]:]) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	dynamicLookup = regexp.MustCompile(`\b(?:lookup|query|q)\(\s*['"](?:ansible\.builtin\.)?(?:vars|varnames)['"]|\bextract\b`)
+	varsName      = regexp.MustCompile(`\b(?:host)?vars\b`)
+	literalKey    = regexp.MustCompile(`^\s*(?:\.\s*[A-Za-z_]\w*\b(?:\s*[^\s(]|\s*$)|\[\s*(?:'[^'\\]*'|"[^"\\]*")\s*\]|\.get\(\s*(?:'[^'\\]*'|"[^"\\]*")\s*[,)])`)
+	// mapFilter is a filter that puts text beside a value given by name
+	// to map, as map('regex_replace', '^', cred) does.
+	mapFilter = regexp.MustCompile(`\bmap\(\s*['"](?:ansible\.builtin\.)?(?:format|join|regex_replace|replace)['"]`)
+)
 
 // replacePattern is the pattern a regex_replace or a replace starts with.
 var replacePattern = regexp.MustCompile(`((?:regex_replace|replace)\(\s*)(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")`)
@@ -576,22 +741,32 @@ func filledAnywhere(root *os.Root) (tripped bool, why string) {
 	if !ok || s.over {
 		return true, ""
 	}
+	if s.inventory {
+		return true, ""
+	}
+	gate := func(text string) bool {
+		if s.checks++; s.checks > maxFillChecks {
+			s.over = true
+			return false
+		}
+		return textGate([]string{text}) == ""
+	}
+	seen := map[string]bool{}
 	for _, t := range s.texts {
-		seen := map[string]bool{}
-		var batch []string
-		ok := s.fills(t.text, known, t.loopVar, t.loop, func(f string) {
-			if !seen[f] {
-				seen[f] = true
-				batch = append(batch, f)
+		// The text itself, its one-word and literal views too, in a file
+		// the gate in front of a step may never read.
+		if !seen[t.text] && !gate(t.text) {
+			return true, ""
+		}
+		seen[t.text] = true
+		ok := s.fills(t.text, known, t.loopVar, t.loop, fillWindow, func(f string) bool {
+			if seen[f] {
+				return true
 			}
+			seen[f] = true
+			return gate(f)
 		})
 		if !ok || s.over {
-			return true, ""
-		}
-		if s.checks += len(batch); s.checks > maxFillChecks {
-			return true, ""
-		}
-		if textGate(batch) != "" {
 			return true, ""
 		}
 	}

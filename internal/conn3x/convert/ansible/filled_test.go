@@ -73,6 +73,22 @@ func TestFilledAnywhereBounded(t *testing.T) {
 		t.Errorf("alias fan-out: tripped %v in %v", tripped, took)
 	}
 
+	// Many values in many spans, and in one span of a long text, are
+	// read in bounded time (#2220 rescan 51's n2 and n1).
+	var spans, many strings.Builder
+	spans.WriteString("- hosts: web\n  vars:\n    y:\n")
+	for i := range 1000 {
+		fmt.Fprintf(&spans, "      - \"a-%d\"\n", i)
+	}
+	many.WriteString(spans.String())
+	spans.WriteString("  tasks:\n    - shell: \"" + strings.Repeat("{{ y }} ", 2000) + "\"\n")
+	many.WriteString("  tasks:\n    - shell: \"" + strings.Repeat("x", 1<<20) + " {{ y }}\"\n")
+	for name, src := range map[string]string{"spans": spans.String(), "long text": many.String()} {
+		if _, took := filledIn(t, map[string]string{"site.yml": src}); took > 20*time.Second {
+			t.Errorf("%s: took %v", name, took)
+		}
+	}
+
 	// A chain of vars that keeps growing past the rounds trips (rescan
 	// 50's c_pv), as one cut short could hide the last link's value.
 	var chain strings.Builder
