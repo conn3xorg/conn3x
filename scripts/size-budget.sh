@@ -115,7 +115,12 @@ set -euo pipefail
 # 4,144 KB; 5 KB to spare.
 # 4,154 KB: rescan 46's gate on every task key brought them to just
 # over 4,149 KB; 5 KB to spare.
-converter_budget=4154000
+# 4,388 KB: rescan 48's fixes brought them to 4,383 KB, from 4,149 KB
+# at c088e1f1. About 12 KB of that is new; the rest, about 222 KB, the
+# measure now counts as the converters' where it counted it as the
+# rest's, which fell by as much: the two together grew 12 KB. 5 KB to
+# spare.
+converter_budget=4388000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -236,7 +241,10 @@ converter_budget=4154000
 # 3,386 KB: rescan 46's fixes put the rest at 3,381 KB; 5 KB to spare.
 # 3,391 KB: rescan 47's fixes put the rest at just over 3,386 KB; 5 KB
 # to spare.
-rest_budget=3391000
+# 3,169 KB: with about 222 KB now counted as the converters' (see
+# converter_budget), the rest is 3,164 KB, from just over 3,386 KB at
+# c088e1f1; 5 KB to spare.
+rest_budget=3169000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
