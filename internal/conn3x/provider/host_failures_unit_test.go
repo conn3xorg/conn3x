@@ -17,6 +17,7 @@ import (
 var unitHostSteps = map[string]map[string]cty.Value{
 	"conn3x_npm":               {"name": cty.StringVal("left-pad"), "global": cty.True},
 	"conn3x_pip":               {"name": cty.StringVal("requests"), "venv": cty.StringVal("/opt/app/venv")},
+	"conn3x_pipx":              {"name": cty.StringVal("black")},
 	"conn3x_gem":               {"name": cty.StringVal("rake")},
 	"conn3x_rhel_subscription": {"org_id": cty.StringVal("1234567"), "activation_key_wo": cty.StringVal("key")},
 	"conn3x_snap":              {"name": cty.StringVal("hello")},

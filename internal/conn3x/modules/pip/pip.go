@@ -93,8 +93,15 @@ func comparable(v string, keepLocal bool) string {
 	return out
 }
 
-// sameVersion reports whether installed satisfies a pin of want.
-func sameVersion(want, installed string) bool {
+// ValidName reports whether name is a plain package name, with no version,
+// extras, URL or path.
+func ValidName(name string) bool { return namePattern.MatchString(name) }
+
+// ExactVersion reports whether v is one version pip's == reads as exactly one thing.
+func ExactVersion(v string) bool { return versionPattern.MatchString(v) }
+
+// SameVersion reports whether installed satisfies a pin of want.
+func SameVersion(want, installed string) bool {
 	return comparable(want, true) == comparable(installed, strings.Contains(want, "+"))
 }
 
@@ -106,11 +113,11 @@ func NeedsChange(d Desired, a Actual) bool {
 	case Latest:
 		return !a.Installed || (a.Candidate != "" && a.Candidate != a.Version)
 	}
-	return !a.Installed || (d.Version != "" && !sameVersion(d.Version, a.Version))
+	return !a.Installed || (d.Version != "" && !SameVersion(d.Version, a.Version))
 }
 
-// normalize is the name rule from PEP 503.
-func normalize(name string) string {
+// Normalize is the name rule from PEP 503.
+func Normalize(name string) string {
 	return separators.ReplaceAllString(strings.ToLower(name), "-")
 }
 
@@ -200,7 +207,7 @@ func Read(ctx context.Context, r modules.Runner, d Desired) (Actual, error) {
 		return a, fmt.Errorf("reading pip's list: %w", err)
 	}
 	for _, p := range list {
-		if normalize(p.Name) == normalize(d.Name) {
+		if Normalize(p.Name) == Normalize(d.Name) {
 			a.Installed, a.Version = true, p.Version
 		}
 	}

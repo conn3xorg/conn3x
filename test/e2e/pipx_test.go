@@ -1,0 +1,103 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+//go:build e2e
+
+package e2e
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+type pipxVars struct{ Port, KeyFile, KnownHosts, State, Version string }
+
+// pipxVersion is the version of name pipx has installed for user, or "".
+func pipxVersion(t *testing.T, h *host, user, name string) string {
+	t.Helper()
+	out := h.exec("", "runuser", "-u", user, "--", "sh", "-c", "cd / && HOME=$(getent passwd $(id -u) | cut -d: -f6) pipx list --json 2>/dev/null")
+	var list struct {
+		Venvs map[string]struct {
+			Metadata struct {
+				MainPackage struct {
+					Package        string `json:"package"`
+					PackageVersion string `json:"package_version"`
+				} `json:"main_package"`
+			} `json:"metadata"`
+		} `json:"venvs"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		t.Fatalf("pipx list for %s: %v\n%s", user, err, out)
+	}
+	for _, v := range list.Venvs {
+		if v.Metadata.MainPackage.Package == name {
+			return v.Metadata.MainPackage.PackageVersion
+		}
+	}
+	return ""
+}
+
+func TestPipx(t *testing.T) {
+	h := startHost(t, "ubuntu2404")
+	h.exec("", "useradd", "-m", "py")
+	w := newWorkdir(t, "pipx")
+	plan := func(when string) {
+		t.Helper()
+		if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+			t.Fatalf("plan %s is not empty:\n%s", when, out)
+		}
+	}
+	w.writeAs("main.circuit.hcl", pipxVars{h.port, h.keyFile, h.knownHosts, "present", "6.0"})
+	w.mustConn3x("init", "-no-color")
+
+	// Without pipx, the step says which package to add.
+	if out, code := w.conn3x("apply", "-auto-approve", "-no-color"); code == 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), "put a package step for pipx first") {
+		t.Fatalf("apply without pipx exited %d:\n%s", code, out)
+	}
+	h.exec("", "sh", "-c", "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q pipx")
+
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := pipxVersion(t, h, "root", "cowsay"); got != "6.0" {
+		t.Fatalf("root's cowsay = %q", got)
+	}
+	if got := pipxVersion(t, h, "py", "cowsay"); got == "" {
+		t.Fatal("py has no cowsay")
+	}
+	// What a step installs as a user belongs to them, not to root.
+	if out := h.exec("", "find", "/home/py/.local", "!", "-user", "py"); out != "" {
+		t.Fatalf("not the user's:\n%s", out)
+	}
+	plan("after apply")
+
+	// latest upgrades past the old pin, then settles.
+	w.writeAs("main.circuit.hcl", pipxVars{h.port, h.keyFile, h.knownHosts, "latest", ""})
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := pipxVersion(t, h, "root", "cowsay"); got == "" || got == "6.0" {
+		t.Fatalf("root's cowsay after latest = %q", got)
+	}
+	plan("after latest")
+
+	// A pin goes back down a version.
+	w.writeAs("main.circuit.hcl", pipxVars{h.port, h.keyFile, h.knownHosts, "present", "6.0"})
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := pipxVersion(t, h, "root", "cowsay"); got != "6.0" {
+		t.Fatalf("root's cowsay after pinning back = %q", got)
+	}
+
+	// Someone upgrades it by hand, and drift sees it.
+	h.exec("", "sh", "-c", "cd / && pipx upgrade cowsay")
+	if out, code := w.conn3x("drift", "-no-color"); code != 2 || !strings.Contains(out, `conn3x_pipx.py__root_tool["box"]`) {
+		t.Fatalf("drift exited %d:\n%s", code, out)
+	}
+
+	w.writeAs("main.circuit.hcl", pipxVars{h.port, h.keyFile, h.knownHosts, "absent", ""})
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := pipxVersion(t, h, "root", "cowsay"); got != "" {
+		t.Fatalf("root's cowsay after absent = %q", got)
+	}
+	if got := pipxVersion(t, h, "py", "cowsay"); got == "" {
+		t.Fatal("removing root's cowsay took py's too")
+	}
+	plan("after absent")
+}
