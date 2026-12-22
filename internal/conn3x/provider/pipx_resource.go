@@ -21,7 +21,7 @@ import (
 
 func pipxSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
-		Description: "A Python command-line tool, installed with pipx into its own virtual environment in one user's home.",
+		Description: "Experimental. A Python command-line tool, installed with pipx into its own virtual environment in one user's home.",
 		Attributes: map[string]*configschema.Attribute{
 			"id":                {Type: cty.String, Computed: true},
 			"revision":          revisionAttr(),
