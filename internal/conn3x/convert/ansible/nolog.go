@@ -1132,7 +1132,9 @@ var cmdSecret = regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u['"]?\s*['"]?[^\s'
 // bareUserinfo is user:password@host without a scheme: the user may be
 // DOMAIN/user or DOMAIN\user, as Impacket's tools take it, and the host
 // anything, {{ dbhost }}, $DB_HOST or $(hostname) too (#2220 rescan 47).
-var bareUserinfo = regexp.MustCompile(`(?:^|[\s'"=])([^\s@:'"=]+):([^\s@]+)@[^\s'"]`)
+// The user may hold an @, as me@corp.com:pw@host's does: the host
+// follows the last @ (#2220 rescan 48).
+var bareUserinfo = regexp.MustCompile(`(?:^|[\s'"=])([^\s:'"=]+):([^\s'"]+)@[^\s'"@]`)
 
 // urlSecret reports whether s has a URL with a password, or anything Jinja
 // builds, in its user information, as https://u:{{ pw }}@h/ or CIFS's
@@ -1390,6 +1392,12 @@ func textCheck(texts []string, looks bool) string {
 			return "has an argument written with an escape the converter can't read, which could hold a secret; a step would write it into the plan and state, so write it out plainly"
 		}
 		all = append(all, t, sw, escapes.Replace(t), strings.ReplaceAll(t, `\`, ""))
+		// Each Jinja span one word, with no space, slash or quote, so its
+		// shape can't hide what's around it, as admin:{{ x }}@h or
+		// login {{ u }} password {{ p }} (#2220 rescan 48).
+		if j := jinjaSpan.ReplaceAllString(t, "J1nja"); j != t {
+			all = append(all, j, shellWords(j))
+		}
 	}
 	for _, text := range all {
 		if urlSecret(text) {
@@ -1487,8 +1495,8 @@ func ansiEscape(s string) (string, int) {
 		return "", 0
 	case strings.HasPrefix(s, "x{"):
 		if end := strings.IndexByte(s, '}'); end > 2 {
-			if v, err := strconv.ParseUint(s[2:end], 16, 32); err == nil {
-				return string(rune(v)), end + 1
+			if v, err := strconv.ParseUint(s[2:end], 16, 64); err == nil {
+				return string(rune(v & 0xff)), end + 1 // a byte, as bash takes it
 			}
 		}
 		return "\ufffe", 1
@@ -1503,8 +1511,8 @@ func ansiEscape(s string) (string, int) {
 		for j < len(s) && j < 3 && s[j] >= '0' && s[j] <= '7' {
 			j++
 		}
-		v, _ := strconv.ParseUint(s[:j], 8, 8)
-		return string(rune(v)), j
+		v, _ := strconv.ParseUint(s[:j], 8, 16)
+		return string(rune(v & 0xff)), j // a byte, as bash takes \472 as :
 	}
 	switch s[0] {
 	case 'n':
@@ -1549,3 +1557,59 @@ func commandTexts(args map[string]*yaml.Node) []string {
 	}
 	return out
 }
+
+// filledTrip is the gate on a task's values with what the play's vars,
+// the role's defaults and a literal loop's items fill in, run before any
+// other reason a task could be given, so none quotes one (#2220 rescan
+// 48). It fills in a plain {{ name }}, filters or not.
+func (c *converter) filledTrip(t map[string]*yaml.Node, vars map[string]string) string {
+	value := func(n string) (string, bool) {
+		if v, ok := vars[n]; ok {
+			return v, true
+		}
+		if c.role != nil {
+			if d := c.role.defaults[n]; d != nil {
+				return d.value, true
+			}
+		}
+		return "", false
+	}
+	loopVar := firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")
+	var items []string
+	for k, v := range t {
+		if k == "loop" || strings.HasPrefix(k, "with_") {
+			scalarsIn(v, func(s string) { items = append(items, s) })
+		}
+	}
+	fill := func(s, item string) string {
+		return plainRef.ReplaceAllStringFunc(s, func(m string) string {
+			n := plainRef.FindStringSubmatch(m)[1]
+			if n == loopVar && item != "" {
+				return item
+			}
+			if v, ok := value(n); ok {
+				return v
+			}
+			return m
+		})
+	}
+	var texts []string
+	for k, v := range t {
+		if k == "name" || k == "block" || k == "rescue" || k == "always" {
+			continue
+		}
+		for _, s := range nodeTexts(v) {
+			if !jinjaIn(s) {
+				continue
+			}
+			texts = append(texts, fill(s, ""))
+			for _, it := range items {
+				texts = append(texts, fill(s, it))
+			}
+		}
+	}
+	return textGate(texts)
+}
+
+// plainRef is {{ name }}, with filters after it or not.
+var plainRef = regexp.MustCompile(`\{\{-?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\|[^}]*)?-?\}\}`)

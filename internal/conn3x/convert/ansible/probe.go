@@ -150,7 +150,12 @@ func (c *converter) probe(t taskAt, m map[string]*yaml.Node, vars map[string]str
 	// The gate first, before any reason that could quote an argument
 	// (#2220 rescan 45).
 	if _, pargs := taskModule(m); argsTrip(moduleKey(m), m, pargs) != "" {
+		c.gateTrip(t.node)
 		return argsTrip(moduleKey(m), m, pargs)
+	}
+	if why := c.filledTrip(m, vars); why != "" {
+		c.gateTrip(t.node)
+		return why
 	}
 	for _, k := range sortedKeys(m) {
 		switch {

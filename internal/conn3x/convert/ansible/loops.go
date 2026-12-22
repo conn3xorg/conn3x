@@ -610,6 +610,26 @@ func redactedText(s string) string {
 	// The rest of textGate's predicates, word by word: user:password@host
 	// and a word that looks like a secret, as a token does, become …
 	// (#2220 rescan 47).
+	words := wordRe.ReplaceAllStringFunc(s, func(w string) string {
+		if urlSecret(w) || convert.LooksSecret(w) {
+			return "…"
+		}
+		return w
+	})
+	// What the gate trips on as a whole, quoted, split as a shell splits
+	// it, or across words, as Bearer x or password = x, that no word
+	// shows alone: the whole text goes (#2220 rescan 48).
+	if words == s && (proseCheck(s) || spacedSecretIn(s)) {
+		return "…"
+	}
+	return words
+}
+
+// redactedWords is redactedText's word by word pass alone, for the
+// converter's own prose that quotes a name, as an inventory error does,
+// where its flags, as -vault-password-file, would read as a secret's.
+func redactedWords(s string) string {
+	s = urlUserinfo.ReplaceAllString(s, "${1}…@")
 	return wordRe.ReplaceAllStringFunc(s, func(w string) string {
 		if urlSecret(w) || convert.LooksSecret(w) {
 			return "…"
@@ -617,6 +637,37 @@ func redactedText(s string) string {
 		return w
 	})
 }
+
+// spacedSecretIn reports whether s holds spacedSecret with a value that
+// isn't a bool or one of the words a module's options take, as
+// update_password: on_create.
+func spacedSecretIn(s string) bool {
+	for _, m := range spacedSecret.FindAllStringSubmatch(s, -1) {
+		switch strings.ToLower(strings.Trim(m[1]+m[2], `'".,;`)) {
+		case "true", "false", "yes", "no", "on_create", "always", "null", "none", "":
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// proseCheck is textGate's check on prose, a reason or a note: without
+// the shell's split, which an apostrophe, as in can't, would join into
+// one word.
+func proseCheck(s string) bool {
+	for _, t := range []string{s, jinjaSpan.ReplaceAllString(s, "J1nja")} {
+		if urlSecret(t) || hideSecretArgs(t) != t || cmdSecret.MatchString(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// spacedSecret is a secret written across words, as convert.LooksSecret
+// reads it in a value but a word can't show alone: Bearer x, Basic x, or
+// password = x, but for a bool or a word such as on_create.
+var spacedSecret = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})|\b[a-z_]*(?:password|passwd|secret|token)\s*[:=]\s*['"]?([^\s'"]{4,})`)
 
 var wordRe = regexp.MustCompile(`[^\s'"(),;]+`)
 

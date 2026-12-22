@@ -1355,7 +1355,9 @@ func TestSecretLineRendered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Converted != 1 || len(res.Review) != 0 || strings.Contains(shown(res), "hunter2") {
+	// The gate reads the role's value filled in, before any other reason,
+	// so the task stays for review (#2220 rescan 48).
+	if res.Converted != 0 || len(res.Review) != 1 || strings.Contains(shown(res), "hunter2") {
 		t.Errorf("review %+v\n%s", res.Review, shown(res))
 	}
 }

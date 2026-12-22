@@ -109,6 +109,29 @@ func ReadInventoryRunningScripts(path string, secrets []VaultSecret, notify io.W
 }
 
 func readInventory(path string, secrets []VaultSecret, runScripts bool, notify io.Writer) (*Inventory, error) {
+	inv, err := readInventoryText(path, secrets, runScripts, notify)
+	// An error quotes a host's or a group's name, which can hold a secret,
+	// as a URL with a password does: it's redacted as a reason is (#2220
+	// rescan 48).
+	if err != nil {
+		if r := redactedWords(err.Error()); r != err.Error() {
+			return nil, redactedError{r, err}
+		}
+	}
+	return inv, err
+}
+
+// redactedError is an error whose text is redacted, wrapping the one it
+// came from.
+type redactedError struct {
+	text string
+	err  error
+}
+
+func (e redactedError) Error() string { return e.text }
+func (e redactedError) Unwrap() error { return e.err }
+
+func readInventoryText(path string, secrets []VaultSecret, runScripts bool, notify io.Writer) (*Inventory, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err

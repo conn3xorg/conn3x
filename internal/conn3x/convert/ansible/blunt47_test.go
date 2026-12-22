@@ -15,6 +15,8 @@ import (
 // a vars_files or import_playbook target and a role's name quoting one
 // in a reason; and $'…' escapes the decoder didn't know. Every secret in
 // a fixture must stay out, in a play and, where it has one, under -role.
+// The d_j fixtures use their variables again in a plain path, so a missing
+// signal shows (#2220 rescan 48).
 func TestSecretPathsRescan47(t *testing.T) {
 	t.Setenv("ANSIBLE_NO_LOG", "")
 	t.Setenv("ANSIBLE_CONFIG", "")
@@ -69,49 +71,49 @@ func TestSecretPathsRescan47(t *testing.T) {
 			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n    tgt: \"corp\\\\\\\\admin:ZZS_d@10.0.0.5 whoami\"\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target {{ tgt }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
 		},
 		"d_jhost2_arg": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target -s admin:ZZS_d@{{inventory_hostname}}/x\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target -s admin:ZZS_d@{{inventory_hostname}}/x\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhost2_cmd": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      command: \"curl -s admin:ZZS_d@{{inventory_hostname}}/x\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      command: \"curl -s admin:ZZS_d@{{inventory_hostname}}/x\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhost2_sh": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl -s admin:ZZS_d@{{inventory_hostname}}/x\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl -s admin:ZZS_d@{{inventory_hostname}}/x\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhost2_shng": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl -s admin:ZZS_d@{{inventory_hostname}}/x\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl -s admin:ZZS_d@{{inventory_hostname}}/x\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhost2_var": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n    tgt: \"-s admin:ZZS_d@{{inventory_hostname}}/x\"\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target {{ tgt }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n    tgt: \"-s admin:ZZS_d@{{inventory_hostname}}/x\"\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target {{ tgt }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhost_arg": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target admin:ZZS_d@{{ inventory_hostname }}:9200/_cat\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target admin:ZZS_d@{{ inventory_hostname }}:9200/_cat\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhost_cmd": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      command: \"curl admin:ZZS_d@{{ inventory_hostname }}:9200/_cat\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      command: \"curl admin:ZZS_d@{{ inventory_hostname }}:9200/_cat\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhost_sh": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl admin:ZZS_d@{{ inventory_hostname }}:9200/_cat\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl admin:ZZS_d@{{ inventory_hostname }}:9200/_cat\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhost_shng": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl admin:ZZS_d@{{ inventory_hostname }}:9200/_cat\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl admin:ZZS_d@{{ inventory_hostname }}:9200/_cat\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhost_var": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n    tgt: \"admin:ZZS_d@{{ inventory_hostname }}:9200/_cat\"\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target {{ tgt }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n    tgt: \"admin:ZZS_d@{{ inventory_hostname }}:9200/_cat\"\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target {{ tgt }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhostpw_arg": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target admin:{{ dbp }}@{{ inventory_hostname }}:9200/\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target admin:{{ dbp }}@{{ inventory_hostname }}:9200/\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhostpw_cmd": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      command: \"curl admin:{{ dbp }}@{{ inventory_hostname }}:9200/\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      command: \"curl admin:{{ dbp }}@{{ inventory_hostname }}:9200/\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhostpw_sh": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl admin:{{ dbp }}@{{ inventory_hostname }}:9200/\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl admin:{{ dbp }}@{{ inventory_hostname }}:9200/\"\n      args: {creates: /x}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhostpw_shng": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl admin:{{ dbp }}@{{ inventory_hostname }}:9200/\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      shell: \"curl admin:{{ dbp }}@{{ inventory_hostname }}:9200/\"\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_jhostpw_var": {
-			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n    tgt: \"admin:{{ dbp }}@{{ inventory_hostname }}:9200/\"\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target {{ tgt }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n    tgt: \"admin:{{ dbp }}@{{ inventory_hostname }}:9200/\"\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target {{ tgt }}\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n    - name: ctl2\n      file: {path: \"/srv/{{ dbp }}\", state: directory}\n    - name: ctl3\n      file: {path: \"/srv/{{ who }}\", state: directory}\n",
 		},
 		"d_shhost2_arg": {
 			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbp: ZZS_d\n    dbu: admin\n    who: admin:ZZS_d\n  tasks:\n    - name: t\n      lineinfile: {path: /etc/app.conf, line: \"target admin:ZZS_d@${HOSTNAME}:9200/\"}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",

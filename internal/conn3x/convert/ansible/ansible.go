@@ -1218,7 +1218,13 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		}
 		// The gate first, a handler's too (#2220 rescan 45).
 		if _, hargs := taskModule(mapping(h)); argsTrip(moduleKey(mapping(h)), mapping(h), hargs) != "" {
+			c.gateTrip(h)
 			c.issue(cb, hideName(scalar(mapping(h)["name"])), h, argsTrip(moduleKey(mapping(h)), mapping(h), hargs))
+			continue
+		}
+		if why := c.filledTrip(mapping(h), vars); why != "" {
+			c.gateTrip(h)
+			c.issue(cb, hideName(scalar(mapping(h)["name"])), h, why)
 			continue
 		}
 		kind, attrs, hname, when := c.handler(cb, h, vars)
@@ -2213,7 +2219,15 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	// The gate first, before any reason that could quote an argument
 	// (#2220 rescan 45).
 	if _, args := taskModule(t); argsTrip(moduleKey(t), t, args) != "" {
+		c.gateTrip(node)
 		c.issue(body, name, node, argsTrip(moduleKey(t), t, args))
+		return
+	}
+	// And on its values filled in, before any other reason can quote one
+	// (#2220 rescan 48).
+	if why := c.filledTrip(t, vars); why != "" {
+		c.gateTrip(node)
+		c.issue(body, name, node, why)
 		return
 	}
 	noLog := c.hidesValues(node)
