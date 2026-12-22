@@ -5,12 +5,14 @@ package ansible
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
@@ -125,8 +127,9 @@ const (
 	maxFillSteps  = 4_000_000 // nodes visited, aliases followed each time
 	maxFillValues = 100_000   // values kept, all names
 	maxNameValues = 8192      // values one name holds
-	maxFillChecks = 200_000   // filled texts the gate reads
-	maxFillText   = 16 << 20  // bytes of filled text built and read
+	maxFillChecks = 60_000    // filled texts the gate reads
+	maxFillText   = 4 << 20   // bytes of filled text built and read
+	maxStepText   = 1 << 20   // the same, for all the gates in front of steps
 	fillWindow    = 256       // bytes of a text's context each side of a filled span
 	maxFillRounds = 16        // rounds of filling one var's value from another's
 )
@@ -146,6 +149,7 @@ type fillScan struct {
 	looped                []loopedBind
 	steps, values, checks int
 	filled                int // bytes of filled text, maxFillText's
+	textCap               int // maxFillText, or less
 	over                  bool
 	inventory             bool // a YAML inventory in the tree
 }
@@ -227,7 +231,7 @@ func (s *fillScan) leaves(n *yaml.Node, f func(string)) {
 		if n == nil {
 			continue
 		}
-		if s.steps++; s.steps > maxFillSteps {
+		if s.steps++; s.steps > s.stepLimit() {
 			s.over = true
 			return
 		}
@@ -325,7 +329,7 @@ func (s *fillScan) task(n *yaml.Node) {
 		return // an alias back to a task it's in reads nothing new
 	}
 	s.tasks[n] = true
-	if s.steps++; s.steps > maxFillSteps {
+	if s.steps++; s.steps > s.stepLimit() {
 		s.over = true
 		return
 	}
@@ -519,6 +523,7 @@ func (s *fillScan) fills(text string, known map[string][]string, loopVar string,
 		return false
 	}
 	contexts := map[string]bool{}
+	var far [][]int // farReach's matches in rendered, read once, and an end mark
 	for i, sp := range spans {
 		span := text[sp[0]:sp[1]]
 		if rawBlock.MatchString(span) {
@@ -527,8 +532,13 @@ func (s *fillScan) fills(text string, known map[string][]string, loopVar string,
 		pre, suf := rendered[:at[i][0]], rendered[at[i][1]:]
 		if window > 0 {
 			line := strings.LastIndexByte(pre, '\n') + 1
-			if cut := len(pre) - window; cut > line && farReach.MatchString(pre[line:cut]) {
-				return false
+			if cut := len(pre) - window; cut > line {
+				if far == nil {
+					far = append(farReach.FindAllStringIndex(rendered, -1), []int{len(rendered) + 1, len(rendered) + 1})
+				}
+				if k := sort.Search(len(far), func(k int) bool { return far[k][0] >= line }); k < len(far) && far[k][1] <= cut {
+					return false
+				}
 			}
 			pre, suf = pre[max(0, len(pre)-window):], suf[:min(len(suf), window)]
 		}
@@ -556,7 +566,7 @@ func (s *fillScan) fills(text string, known map[string][]string, loopVar string,
 		plain := depth > 0 || secretWord.MatchString(pre[max(0, len(pre)-40):])
 		seen := map[string]bool{}
 		try := func(v string) bool {
-			if s.steps++; s.steps > maxFillSteps {
+			if s.steps++; s.steps > s.stepLimit() {
 				s.over = true
 				return false
 			}
@@ -698,9 +708,18 @@ const maxTogether = 64
 // distance on its line, as mysql's -p is.
 var farReach = regexp.MustCompile(`\b(?:login|mongo\w*|useradd|usermod|mysql\w*|mariadb\w*|sshpass)\b`)
 
+// stepLimit is maxFillSteps, or a quarter of it for the gates in front
+// of steps, as the scan of the whole tree checks what they skip.
+func (s *fillScan) stepLimit() int {
+	if s.textCap > 0 {
+		return maxFillSteps / 4
+	}
+	return maxFillSteps
+}
+
 // charge counts n bytes of filled text against maxFillText.
 func (s *fillScan) charge(n int) bool {
-	if s.filled += n; s.filled > maxFillText {
+	if s.filled += n; s.filled > cmp.Or(s.textCap, maxFillText) {
 		s.over = true
 	}
 	return !s.over

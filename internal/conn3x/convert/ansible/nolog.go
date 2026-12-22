@@ -1616,6 +1616,10 @@ func (c *converter) filledTrip(t map[string]*yaml.Node, vars map[string]string) 
 	}
 	why := ""
 	gate := func(f string) bool {
+		if s.checks++; s.checks > maxFillChecks {
+			s.over = true
+			return false
+		}
 		why = textGate([]string{f})
 		return why == ""
 	}
@@ -1652,6 +1656,7 @@ func (c *converter) stepFill(vars map[string]string) *stepFill {
 		return sf
 	}
 	s := newFillScan()
+	s.textCap = maxStepText
 	for k, v := range vars {
 		s.add(k, v)
 	}
