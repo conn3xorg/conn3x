@@ -5,6 +5,7 @@ package pip
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -36,6 +37,24 @@ func TestValidate(t *testing.T) {
 		change(&d)
 		if d.Validate() == nil {
 			t.Errorf("%s: accepted %+v", name, d)
+		}
+	}
+}
+
+// Each error names the attribute it's about, so the provider points there.
+func TestValidateNamesTheAttribute(t *testing.T) {
+	good := Desired{Name: "six", Venv: "/opt/app/venv", State: Present}
+	for want, change := range map[string]func(*Desired){
+		"name":    func(d *Desired) { d.Name = "six==1" },
+		"venv":    func(d *Desired) { d.Venv = "venv" },
+		"state":   func(d *Desired) { d.State = "installed" },
+		"version": func(d *Desired) { d.Version = ">=1" },
+	} {
+		d := good
+		change(&d)
+		var ve *ValidationError
+		if err := d.Validate(); !errors.As(err, &ve) || ve.Attribute != want {
+			t.Errorf("%s: %#v", want, err)
 		}
 	}
 }
@@ -127,6 +146,14 @@ func TestUserRunsEverything(t *testing.T) {
 		if !strings.Contains(cmd, "runuser -u 'app'") && !strings.Contains(cmd, "runuser -u app") {
 			t.Errorf("not run as the user:\n%s", cmd)
 		}
+	}
+	for _, cmd := range r.cmds {
+		if !strings.Contains(cmd, "unset PYTHONPATH") {
+			t.Errorf("the caller's environment isn't cleared:\n%s", cmd)
+		}
+	}
+	if s := (Desired{Name: "six", Venv: "/opt/v", State: Present}).script("true"); strings.Contains(s, "unset PYTHONPATH") {
+		t.Errorf("cleared the login's own environment:\n%s", s)
 	}
 	if !strings.Contains(r.cmds[1], "six==1.16.0") {
 		t.Errorf("no pin in:\n%s", r.cmds[1])

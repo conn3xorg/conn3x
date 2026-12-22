@@ -5,10 +5,12 @@ package pipx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/opentofu/opentofu/internal/conn3x/modules/pip"
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
 
@@ -174,7 +176,7 @@ func TestApplyAndUser(t *testing.T) {
 		t.Fatalf("ran %q", r.cmds)
 	}
 	for _, cmd := range r.cmds {
-		if !strings.Contains(cmd, "runuser -u 'app'") || !strings.Contains(cmd, "LC_ALL=C") {
+		if !strings.Contains(cmd, "runuser -u 'app'") || !strings.Contains(cmd, "LC_ALL=C") || !strings.Contains(cmd, "unset PYTHONPATH") {
 			t.Errorf("not run as the user in the C locale:\n%s", cmd)
 		}
 	}
@@ -203,5 +205,99 @@ func TestReadAndApplyValidate(t *testing.T) {
 	}
 	if len(f.cmds) != 0 {
 		t.Errorf("ran %q", f.cmds)
+	}
+}
+
+// Each error names the attribute it's about, so the provider points there.
+func TestValidateNamesTheAttribute(t *testing.T) {
+	good := Desired{Name: "black", State: Present}
+	for want, change := range map[string]func(*Desired){
+		"name":    func(d *Desired) { d.Name = "black==1" },
+		"state":   func(d *Desired) { d.State = "installed" },
+		"version": func(d *Desired) { d.Version = ">=1" },
+	} {
+		d := good
+		change(&d)
+		var ve *pip.ValidationError
+		if err := d.Validate(); !errors.As(err, &ve) || ve.Attribute != want {
+			t.Errorf("%s: %#v", want, err)
+		}
+	}
+}
+
+func TestIndexArgs(t *testing.T) {
+	for _, c := range []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"--index-url", "https://pypi.example/simple"}, " --index-url 'https://pypi.example/simple'"},
+		{[]string{"--index-url=https://x/simple", "--pre"}, " --index-url 'https://x/simple' --pre"},
+		{[]string{"-i", "https://x", "--extra-index-url", "https://y", "--trusted-host", "y", "--no-index", "--find-links", "/srv/wheels", "--only-binary", ":all:", "--no-binary", "lxml"},
+			" -i 'https://x' --extra-index-url 'https://y' --trusted-host 'y' --no-index --find-links '/srv/wheels' --only-binary ':all:' --no-binary 'lxml'"},
+		{[]string{"--index-url", "https://x/'; reboot; '"}, ` --index-url 'https://x/'\''; reboot; '\'''`},
+	} {
+		if got, err := indexArgs(c.in); err != nil || got != c.want {
+			t.Errorf("%q: %q, %v", c.in, got, err)
+		}
+	}
+	for _, bad := range [][]string{
+		{"--report", "/tmp/x"},
+		{"-r", "/etc/shadow"},
+		{"--requirement=/etc/shadow"},
+		{"--index-url"},
+		{"--index-url", "--report"},
+		{"--index-url="},
+		{"-ihttps://x"},
+		{"-i=https://x"},
+		{"--pre=1"},
+		{"--index-url", "https://x\n"},
+		{"--editable", "."},
+		{"--constraint", "c.txt"},
+	} {
+		if got, err := indexArgs(bad); err == nil {
+			t.Errorf("%q passed as %q", bad, got)
+		} else if !strings.Contains(err.Error(), bad[0]) && !strings.Contains(err.Error(), "--index-url") {
+			t.Errorf("%q: error doesn't name the argument: %v", bad, err)
+		}
+	}
+}
+
+func withPipArgs(t *testing.T, args string) string {
+	t.Helper()
+	out := fixture(t, "list-1.4.3-ubuntu2404.json")
+	if !strings.Contains(out, `"pip_args": []`) {
+		t.Fatal("fixture has no empty pip_args")
+	}
+	return strings.Replace(out, `"pip_args": []`, `"pip_args": `+args, 1)
+}
+
+// The check asks the index pipx installed from, which pipx upgrade uses.
+func TestCandidateUsesStoredPipArgs(t *testing.T) {
+	r := &fakeRunner{out: [][2]string{
+		{"--dry-run", `{"install": [{"metadata": {"version": "6.1"}}]}`},
+		{"pipx list --json", withPipArgs(t, `["--index-url", "https://pypi.example/simple"]`)},
+	}}
+	if a, err := Read(context.Background(), r, Desired{Name: "cowsay", State: Latest}); err != nil || a.Candidate != "6.1" {
+		t.Fatalf("read = %+v, %v", a, err)
+	}
+	if !strings.Contains(r.cmds[1], "--report - --index-url 'https://pypi.example/simple' 'cowsay'") {
+		t.Errorf("asked:\n%s", r.cmds[1])
+	}
+	r = &fakeRunner{out: [][2]string{{"pipx list --json", withPipArgs(t, `["--report", "/tmp/x"]`)}}}
+	_, err := Read(context.Background(), r, Desired{Name: "cowsay", State: Latest})
+	if err == nil || !strings.Contains(err.Error(), `"--report"`) || len(r.cmds) != 1 {
+		t.Fatalf("ran %q, %v", r.cmds, err)
+	}
+}
+
+// Unset user and the account commands run as are one pipx, so one lock.
+func TestOwner(t *testing.T) {
+	if o, err := Owner(context.Background(), &fakeRunner{}, Desired{Name: "x", User: "app"}); err != nil || o != "app" {
+		t.Fatalf("%q, %v", o, err)
+	}
+	r := &fakeRunner{out: [][2]string{{"id -un", "deploy\n"}}}
+	if o, err := Owner(context.Background(), r, Desired{Name: "x"}); err != nil || o != "deploy" {
+		t.Fatalf("%q, %v", o, err)
 	}
 }

@@ -8,9 +8,9 @@ package pipx
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/opentofu/opentofu/internal/conn3x/modules"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/pip"
@@ -38,26 +38,27 @@ type Desired struct {
 type Actual struct {
 	Installed bool
 	Version   string
-	Candidate string // what an upgrade would install, only read for Latest
-	venv      string // pipx's name for the package's venv
+	Candidate string   // what an upgrade would install, only read for Latest
+	venv      string   // pipx's name for the package's venv
+	pipArgs   []string // the pip arguments pipx installed it with, and upgrades it with
 }
 
 // Validate checks a Desired before anything runs on a host.
 func (d Desired) Validate() error {
 	if !pip.ValidName(d.Name) {
-		return fmt.Errorf("package name %q must be a plain name, such as black, with no version, extras, URL or path", d.Name)
+		return pip.Invalid("name", "package name %q must be a plain name, such as black, with no version, extras, URL or path", d.Name)
 	}
 	switch d.State {
 	case Present, Latest, Absent:
 	default:
-		return fmt.Errorf("state must be %q, %q or %q, not %q", Present, Absent, Latest, d.State)
+		return pip.Invalid("state", "state must be %q, %q or %q, not %q", Present, Absent, Latest, d.State)
 	}
 	if d.Version != "" {
 		if d.State != Present {
-			return errors.New("version only applies when state is \"present\"")
+			return pip.Invalid("version", "version only applies when state is \"present\"")
 		}
 		if !pip.ExactVersion(d.Version) {
-			return fmt.Errorf("version %q must be one exact version, such as 24.10.0", d.Version)
+			return pip.Invalid("version", "version %q must be one exact version, such as 24.10.0", d.Version)
 		}
 	}
 	return nil
@@ -76,7 +77,9 @@ func NeedsChange(d Desired, a Actual) bool {
 
 // script runs body as d.User, or whoever is connected, with HOME set to
 // theirs, since pipx keeps everything under it. LANGUAGE and LC_ALL keep
-// pipx's messages in English.
+// pipx's messages in English. As another user, what the connecting
+// session's environment says to pipx and pip is dropped, so a PIPX_HOME
+// set there can't point the user's pipx somewhere else.
 func (d Desired) script(body string) string {
 	s := `set -e
 cd /
@@ -85,7 +88,7 @@ LANGUAGE=; LC_ALL=C; export LANGUAGE LC_ALL
 command -v pipx >/dev/null 2>&1 || { echo "pipx is not installed; put a package step for pipx first" >&2; exit 1; }
 ` + body
 	if d.User != "" {
-		return modules.AsUser(d.User, s)
+		return modules.AsUser(d.User, modules.ClearPythonEnv+s)
 	}
 	return s
 }
@@ -110,9 +113,10 @@ func parseList(out, name string) (Actual, error) {
 		Venvs map[string]struct {
 			Metadata struct {
 				MainPackage struct {
-					Package        string `json:"package"`
-					PackageVersion string `json:"package_version"`
-					Suffix         string `json:"suffix"`
+					Package        string   `json:"package"`
+					PackageVersion string   `json:"package_version"`
+					Suffix         string   `json:"suffix"`
+					PipArgs        []string `json:"pip_args"`
 				} `json:"main_package"`
 			} `json:"metadata"`
 		} `json:"venvs"`
@@ -127,7 +131,7 @@ func parseList(out, name string) (Actual, error) {
 			if !pip.ValidName(venv) {
 				return Actual{}, fmt.Errorf("pipx lists %s in a venv named %q, which isn't a plain name", name, venv)
 			}
-			return Actual{Installed: true, Version: p.PackageVersion, venv: venv}, nil
+			return Actual{Installed: true, Version: p.PackageVersion, venv: venv, pipArgs: p.PipArgs}, nil
 		}
 	}
 	return Actual{}, nil
@@ -156,10 +160,16 @@ func Read(ctx context.Context, r modules.Runner, d Desired) (Actual, error) {
 
 // candidate asks the package's own venv, as the pip step does, what an
 // upgrade would install, so a plan sees a new release without changing
-// anything. pipx venvs share one pip, which pipx keeps current.
+// anything. pipx venvs share one pip, which pipx keeps current. It passes
+// on the pip arguments pipx stored at install, which pipx upgrade uses too,
+// so both ask the same index.
 func candidate(ctx context.Context, r modules.Runner, d Desired, a Actual) (string, error) {
+	args, err := indexArgs(a.pipArgs)
+	if err != nil {
+		return "", fmt.Errorf("pipx installed %s with %w", d.Name, err)
+	}
 	out, err := d.run(ctx, r, fmt.Sprintf(`venvs=$(pipx environment --value PIPX_LOCAL_VENVS)
-"$venvs"/%s/bin/python -I -m pip install --disable-pip-version-check --no-input --quiet --dry-run --upgrade --no-deps --report - %s`, ssh.Quote(a.venv), ssh.Quote(d.Name)))
+"$venvs"/%s/bin/python -I -m pip install --disable-pip-version-check --no-input --quiet --dry-run --upgrade --no-deps --report -%s %s`, ssh.Quote(a.venv), args, ssh.Quote(d.Name)))
 	if err != nil {
 		return "", fmt.Errorf("asking pip in pipx's venv for the newest version: %w", err)
 	}
@@ -175,6 +185,61 @@ func candidate(ctx context.Context, r modules.Runner, d Desired, a Actual) (stri
 		return a.Version, nil
 	}
 	return report.Install[0].Metadata.Version, nil
+}
+
+// indexArgs turns pipx's stored pip arguments into shell words for the
+// candidate check. They come from the host, so only the options that choose
+// where packages come from, and which releases count, are passed on, each
+// value as its own quoted word; anything else, such as --report or -r, is
+// refused by name rather than dropped, since a check that ignored it could
+// pick a different release than pipx upgrade.
+func indexArgs(args []string) (string, error) {
+	var b strings.Builder
+	for i := 0; i < len(args); i++ {
+		flag, val, joined := args[i], "", false
+		if strings.HasPrefix(flag, "--") {
+			flag, val, joined = strings.Cut(flag, "=")
+		}
+		switch flag {
+		case "--pre", "--no-index":
+			if joined {
+				return "", fmt.Errorf("pip argument %q, which the latest check won't pass on", args[i])
+			}
+			b.WriteString(" " + flag)
+			continue
+		case "--index-url", "-i", "--extra-index-url", "--trusted-host", "--no-binary", "--only-binary", "--find-links":
+		default:
+			return "", fmt.Errorf("pip argument %q, which the latest check won't pass on", args[i])
+		}
+		if !joined {
+			if i+1 == len(args) {
+				return "", fmt.Errorf("pip argument %q with no value", args[i])
+			}
+			i++
+			val = args[i]
+		}
+		if val == "" || strings.HasPrefix(val, "-") || strings.ContainsFunc(val, unicode.IsControl) {
+			return "", fmt.Errorf("pip argument %s %q, which the latest check won't pass on", flag, val)
+		}
+		b.WriteString(" " + flag + " " + ssh.Quote(val))
+	}
+	return b.String(), nil
+}
+
+// Owner is whose pipx d acts on: d.User, or the account commands run as
+// when it's unset, so the two spellings of one user name one pipx.
+func Owner(ctx context.Context, r modules.Runner, d Desired) (string, error) {
+	if d.User != "" {
+		return d.User, nil
+	}
+	res, err := r.Run(ctx, "id -un", nil)
+	if err != nil {
+		return "", err
+	}
+	if res.ExitCode != 0 {
+		return "", fmt.Errorf("reading who commands run as: %s", strings.TrimSpace(string(res.Stderr)))
+	}
+	return strings.TrimSpace(string(res.Stdout)), nil
 }
 
 // command is what makes the host match a, or "" when it already does. pipx

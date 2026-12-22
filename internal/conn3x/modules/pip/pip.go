@@ -9,7 +9,6 @@ package pip
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -51,25 +50,39 @@ var (
 	separators     = regexp.MustCompile(`[-_.]+`)
 )
 
+// ValidationError says which attribute a validation failure is about, so
+// the provider can point at it.
+type ValidationError struct {
+	Attribute string
+	Message   string
+}
+
+func (e *ValidationError) Error() string { return e.Message }
+
+// Invalid is a ValidationError about attribute.
+func Invalid(attribute, format string, a ...any) error {
+	return &ValidationError{attribute, fmt.Sprintf(format, a...)}
+}
+
 // Validate checks a Desired before anything runs on a host.
 func (d Desired) Validate() error {
 	if !namePattern.MatchString(d.Name) {
-		return fmt.Errorf("package name %q must be a plain name, with no version, extras, URL or path", d.Name)
+		return Invalid("name", "package name %q must be a plain name, with no version, extras, URL or path", d.Name)
 	}
 	if !path.IsAbs(d.Venv) || path.Clean(d.Venv) != d.Venv || d.Venv == "/" || strings.ContainsAny(d.Venv, "\r\n") {
-		return fmt.Errorf("venv %q must be a clean absolute path", d.Venv)
+		return Invalid("venv", "venv %q must be a clean absolute path", d.Venv)
 	}
 	switch d.State {
 	case Present, Latest, Absent:
 	default:
-		return fmt.Errorf("state must be %q, %q or %q, not %q", Present, Absent, Latest, d.State)
+		return Invalid("state", "state must be %q, %q or %q, not %q", Present, Absent, Latest, d.State)
 	}
 	if d.Version != "" {
 		if d.State != Present {
-			return errors.New("version only applies when state is \"present\"")
+			return Invalid("version", "version only applies when state is \"present\"")
 		}
 		if !versionPattern.MatchString(d.Version) {
-			return fmt.Errorf("version %q must be one exact version, such as 2.32.3", d.Version)
+			return Invalid("version", "version %q must be one exact version, such as 2.32.3", d.Version)
 		}
 	}
 	return nil
@@ -165,7 +178,7 @@ fi
 usable() { route_settled "$real" && [ -x "$py" ] && "$py" -I -m pip --version >/dev/null 2>&1; }
 %s`, ssh.Quote(d.Venv), body)
 	if d.User != "" {
-		return modules.AsUser(d.User, s)
+		return modules.AsUser(d.User, modules.ClearPythonEnv+s)
 	}
 	return modules.GuardRoot(s, modules.Whole(d.Venv))
 }

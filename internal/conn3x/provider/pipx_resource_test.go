@@ -11,6 +11,7 @@ import (
 	"github.com/opentofu/opentofu/internal/conn3x/modules/pipx"
 	"github.com/opentofu/opentofu/internal/plans/objchange"
 	"github.com/opentofu/opentofu/internal/providers"
+	"github.com/opentofu/opentofu/internal/tfdiags"
 )
 
 func pipxObj(attrs map[string]cty.Value) cty.Value {
@@ -136,6 +137,20 @@ func TestPipxValidate(t *testing.T) {
 	for _, good := range []map[string]cty.Value{nil, {"user": cty.StringVal("app"), "version": cty.StringVal("24.10.0")}, {"state": cty.StringVal("absent")}} {
 		if d := validatePipx(pipxObj(good)); d.HasErrors() {
 			t.Error(d.Err())
+		}
+	}
+}
+
+// Version and state errors point at their own attribute, not name.
+func TestPipxValidateNamesTheAttribute(t *testing.T) {
+	for want, bad := range map[string]map[string]cty.Value{
+		"name":    {"name": cty.StringVal("black[d]")},
+		"state":   {"state": cty.StringVal("installed")},
+		"version": {"version": cty.StringVal(">=24")},
+	} {
+		d := validatePipx(pipxObj(bad))
+		if len(d) != 1 || !tfdiags.GetAttribute(d[0]).Equals(cty.GetAttrPath(want)) {
+			t.Errorf("%s: %v", want, d.Err())
 		}
 	}
 }

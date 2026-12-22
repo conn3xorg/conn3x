@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/zclconf/go-cty/cty"
@@ -53,7 +54,12 @@ func validatePip(cfg cty.Value) tfdiags.Diagnostics {
 	diags = diags.Append(validateOnRemove(cfg))
 	d := desiredPip(cfg)
 	if err := d.Validate(); err != nil {
-		diags = diags.Append(attrError("name", err.Error()))
+		attr := "name"
+		var ve *pip.ValidationError
+		if errors.As(err, &ve) {
+			attr = ve.Attribute
+		}
+		diags = diags.Append(attrError(attr, err.Error()))
 	}
 	if d.User != "" {
 		if err := (account.UserSpec{Name: d.User}).Validate(); err != nil {

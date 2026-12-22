@@ -70,3 +70,16 @@ else
   su -- %[1]s -c %[2]s
 fi`, q, inner)
 }
+
+// ClearPythonEnv is shell that drops what the connecting session's
+// environment would tell pip, pipx or Python, so a script run as another
+// user through AsUser, which keeps the caller's environment, uses that
+// user's own defaults: their HOME, their config, their pipx home. It unsets
+// a fixed list and every PIP_ and PIPX_ variable. The names come from env
+// and only ones that are plain shell names are unset; a multi-line value
+// can only name a variable that isn't set, which unset ignores.
+const ClearPythonEnv = `unset PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONUSERBASE VIRTUAL_ENV XDG_DATA_HOME XDG_BIN_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_CONFIG_HOME
+for v in $(env | sed -n 's/^\(PIPX\{0,1\}_[A-Za-z0-9_]*\)=.*/\1/p'); do
+  case $v in *[!A-Za-z0-9_]*) ;; *) unset "$v" ;; esac
+done
+`

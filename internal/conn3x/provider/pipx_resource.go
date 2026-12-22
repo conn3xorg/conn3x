@@ -5,12 +5,14 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/opentofu/opentofu/internal/configs/configschema"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/account"
+	"github.com/opentofu/opentofu/internal/conn3x/modules/pip"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/pipx"
 	"github.com/opentofu/opentofu/internal/providers"
 	"github.com/opentofu/opentofu/internal/tfdiags"
@@ -51,7 +53,12 @@ func validatePipx(cfg cty.Value) tfdiags.Diagnostics {
 	diags = diags.Append(validateOnRemove(cfg))
 	d := desiredPipx(cfg)
 	if err := d.Validate(); err != nil {
-		diags = diags.Append(attrError("name", err.Error()))
+		attr := "name"
+		var ve *pip.ValidationError
+		if errors.As(err, &ve) {
+			attr = ve.Attribute
+		}
+		diags = diags.Append(attrError(attr, err.Error()))
 	}
 	if d.User != "" {
 		if err := (account.UserSpec{Name: d.User}).Validate(); err != nil {
@@ -173,7 +180,12 @@ func applyPipx(ctx context.Context, req providers.ApplyResourceChangeRequest) pr
 	}
 	// One user's pipx steps take turns: they share its venvs and shared
 	// pip, and a for_each runs them together.
-	defer lockHost(h, "pipx\x00"+d.User)()
+	owner, err := pipx.Owner(ctx, h, d)
+	if err != nil {
+		resp.Diagnostics = resp.Diagnostics.Append(fmt.Errorf("pipx package %s: %w", d.Name, err))
+		return resp
+	}
+	defer lockHost(h, "pipx\x00"+owner)()
 	if err := pipx.Apply(ctx, h, d); err != nil {
 		resp.Diagnostics = resp.Diagnostics.Append(fmt.Errorf("pipx package %s: %w", d.Name, err))
 		return resp

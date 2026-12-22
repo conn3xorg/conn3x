@@ -11,6 +11,7 @@ import (
 	"github.com/opentofu/opentofu/internal/conn3x/modules/pip"
 	"github.com/opentofu/opentofu/internal/plans/objchange"
 	"github.com/opentofu/opentofu/internal/providers"
+	"github.com/opentofu/opentofu/internal/tfdiags"
 )
 
 func pipObj(attrs map[string]cty.Value) cty.Value {
@@ -131,5 +132,20 @@ func TestPipValidate(t *testing.T) {
 	}
 	if d := validatePip(pipObj(nil)); d.HasErrors() {
 		t.Error(d.Err())
+	}
+}
+
+// Venv, version and state errors point at their own attribute, not name.
+func TestPipValidateNamesTheAttribute(t *testing.T) {
+	for want, bad := range map[string]map[string]cty.Value{
+		"name":    {"name": cty.StringVal("six==1")},
+		"venv":    {"venv": cty.StringVal("venv")},
+		"state":   {"state": cty.StringVal("installed")},
+		"version": {"version": cty.StringVal(">=1")},
+	} {
+		d := validatePip(pipObj(bad))
+		if len(d) != 1 || !tfdiags.GetAttribute(d[0]).Equals(cty.GetAttrPath(want)) {
+			t.Errorf("%s: %v", want, d.Err())
+		}
 	}
 }
