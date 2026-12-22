@@ -127,7 +127,10 @@ converter_budget=3851000
 # 3,218 KB: room for the pipx follow-ups (#2298), about 11 KB, and 5 KB
 # to spare. The rest was 3,202 KB on main at 0d2f9122 and 3,213 KB with
 # them; the converters were 3,849 KB with them.
-rest_budget=3218000
+# 3,224 KB: room for the fixed root PATH under become, under 1 KB, and 5
+# KB to spare. The rest was 3,219 KB with it on main at 83ee528b, just
+# over the old budget; the converters stayed at 3,850 KB.
+rest_budget=3224000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
