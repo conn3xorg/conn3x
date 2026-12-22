@@ -485,7 +485,15 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 	if sp.git || underTasks(filepath.Dir(dir), 1) || roleHasDeps(root) || noLogAnywhere(root, dir) {
 		g.seeds["*"] = true
 	}
-	return convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, g.closure())
+	union := g.closure()
+	res, err := convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, union)
+	// The gate on a step's filled-in text tripped where the scan saw no
+	// signal: convert again with every value withheld (#2220 rescan 47).
+	if err == nil && res.gateTripped && !union["*"] {
+		union["*"] = true
+		return convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, union)
+	}
+	return res, err
 }
 
 // convertRoleDir is ConvertRole. depsCalled says the caller calls the role's

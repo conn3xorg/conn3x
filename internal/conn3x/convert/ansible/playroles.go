@@ -471,6 +471,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 	if err != nil {
 		return nil, fmt.Sprintf("runs the role %s, which can't be converted: %s", name, err)
 	}
+	c.res.gateTripped = c.res.gateTripped || res.gateTripped
 	base := filepath.Base(rel)
 	dir := convert.Unique("circuit-"+strings.ReplaceAll(convert.Slug(base[strings.LastIndex(base, ".")+1:])+suffix, "_", "-"), c.roleDirs)
 	if c.res.Files == nil {

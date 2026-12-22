@@ -38,6 +38,10 @@ type Issue = convert.Issue
 // Result is a converted playbook.
 type Result struct {
 	convert.Result
+	// gateTripped says the gate a step passes tripped on a value the scan
+	// for signals didn't see, so every value has to be withheld (#2220
+	// rescan 47).
+	gateTripped bool
 	// handlers and notified are a converted role's handlers and what its
 	// converted tasks notify.
 	handlers handlerSet
@@ -410,11 +414,34 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	if c.spent.full {
 		return spentResult(c.file, c.file), nil
 	}
+	// The gate on a step's filled-in text tripped where the scan saw no
+	// signal: convert again with every value withheld (#2220 rescan 47).
+	if res.gateTripped && !c.union["*"] {
+		union := maps.Clone(c.union)
+		union["*"] = true
+		c = conv()
+		c.union, c.prescans, c.tieCache, c.groups = union, first.prescans, first.tieCache, first.groups
+		res = c.run(doc.Content[0])
+		if c.spent.full {
+			return spentResult(c.file, c.file), nil
+		}
+	}
 	return res, nil
 }
 
+// gateTrip records that the gate tripped on node: its echo leaves its
+// arguments out, and the conversion withholds every value.
+func (c *converter) gateTrip(node *yaml.Node) {
+	c.res.gateTripped = true
+	if c.tripped == nil {
+		c.tripped = map[*yaml.Node]bool{}
+	}
+	c.tripped[node] = true
+}
+
 type converter struct {
-	dir, file string // file is the one being read, relative to dir
+	dir, file string              // file is the one being read, relative to dir
+	tripped   map[*yaml.Node]bool // tasks the gate tripped on (gateTrip)
 	// root is the first playbook's directory, or the role's, at rootDir,
 	// held open so that every file read under it stays in it (readFile);
 	// linksOut are the files that didn't, relative to it.
@@ -565,6 +592,11 @@ func (c *converter) run(plays *yaml.Node) Result {
 		}
 		p := mapping(at.node)
 		hosts := scalar(p["hosts"])
+		// A hosts pattern that could hold a secret names no group the
+		// output shows (#2220 rescan 47).
+		if hideName(hosts) != hosts {
+			hosts = "hosts_left_out"
+		}
 		name := convert.Slug(firstNonEmpty(hideName(scalar(p["name"])), hosts, fmt.Sprintf("play_%d", i+1)))
 		name = convert.Unique(name, used)
 		circuits = append(circuits, c.play(name, hosts, p, at.node, used)...)
@@ -1197,6 +1229,7 @@ func (c *converter) steps(cb *hclwrite.Body, taskNodes []taskAt, handlerNodes []
 		// rescan 44).
 		_, hargs := taskModule(mapping(h))
 		if why := secretGate(moduleKey(mapping(h)), mapping(h), hargs, [][]attr{attrs}, nil); why != "" {
+			c.gateTrip(h)
 			c.issue(cb, hname, h, why)
 			continue
 		}
@@ -2633,6 +2666,9 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		// Last, so a reason that says what else is wrong comes first.
 		if reason == "" {
 			reason = leakedLiteral(module, t, args, steps)
+			if reason != "" {
+				c.gateTrip(node)
+			}
 		}
 		return in, steps, reason
 	}
@@ -3183,7 +3219,7 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	}
 	// A task the gate trips on is echoed with none of its arguments
 	// (#2220 rescan 45).
-	if _, args := taskModule(mapping(node)); argsTrip(moduleKey(mapping(node)), mapping(node), args) != "" {
+	if _, args := taskModule(mapping(node)); c.tripped[node] || argsTrip(moduleKey(mapping(node)), mapping(node), args) != "" {
 		convert.Comment(body, "  Its arguments are left out of this file because they could hold a secret; see the playbook.")
 		return
 	}

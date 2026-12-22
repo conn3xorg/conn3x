@@ -363,7 +363,9 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 	}
 	for _, e := range seq(p["roles"]) {
 		m := mapping(e)
-		if envSignal(m["environment"]) {
+		// A role entry's environment, or a parameter the gate trips on,
+		// as a task's (#2220 rescan 47).
+		if envSignal(m["environment"]) || textGate(nodeTexts(e)) != "" {
 			w.g.seeds["*"] = true
 		}
 		if w.roleHides(firstNonEmpty(scalar(m["role"]), scalar(m["name"]), scalar(e))) {

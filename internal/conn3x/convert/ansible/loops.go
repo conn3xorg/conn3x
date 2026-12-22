@@ -14,6 +14,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 	"gopkg.in/yaml.v3"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 // A task with a literal loop of plain values becomes a step with for_each
@@ -604,8 +606,19 @@ func redactedText(s string) string {
 	s = cmdSecret.ReplaceAllStringFunc(s, func(m string) string {
 		return m[:strings.IndexFunc(m, func(r rune) bool { return r != ' ' && r != '\t' })] + "(secret left out)"
 	})
-	return hideSecretArgs(s)
+	s = hideSecretArgs(s)
+	// The rest of textGate's predicates, word by word: user:password@host
+	// and a word that looks like a secret, as a token does, become …
+	// (#2220 rescan 47).
+	return wordRe.ReplaceAllStringFunc(s, func(w string) string {
+		if urlSecret(w) || convert.LooksSecret(w) {
+			return "…"
+		}
+		return w
+	})
 }
+
+var wordRe = regexp.MustCompile(`[^\s'"(),;]+`)
 
 var (
 	jinjaSpan    = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}`)

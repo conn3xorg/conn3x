@@ -1129,8 +1129,10 @@ var cmdSecret = regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u['"]?\s*['"]?[^\s'
 	`|(?:^|\s)--(?:pas|pw)[A-Za-z]*[\s=]+\S` +
 	`|(?:^|\s)(?:-u|--user|-U|--proxy-user)[\s=]+['"]?\{\{`)
 
-// bareUserinfo is user:password@host without a scheme.
-var bareUserinfo = regexp.MustCompile(`(?:^|[\s'"=])([^\s/@:'"=]+):[^\s/@]+@[A-Za-z0-9\[]`)
+// bareUserinfo is user:password@host without a scheme: the user may be
+// DOMAIN/user or DOMAIN\user, as Impacket's tools take it, and the host
+// anything, {{ dbhost }}, $DB_HOST or $(hostname) too (#2220 rescan 47).
+var bareUserinfo = regexp.MustCompile(`(?:^|[\s'"=])([^\s@:'"=]+):([^\s@]+)@[^\s'"]`)
 
 // urlSecret reports whether s has a URL with a password, or anything Jinja
 // builds, in its user information, as https://u:{{ pw }}@h/ or CIFS's
@@ -1143,6 +1145,11 @@ func urlSecret(s string) bool {
 		return true
 	}
 	for _, m := range bareUserinfo.FindAllStringSubmatch(s, -1) {
+		// A URL with an @ in its path, http://h/x@y, isn't one: a URL's
+		// user information is urlUserinfo's.
+		if strings.HasPrefix(m[2], "//") {
+			continue
+		}
 		// A certificate's subject alternative name, email:a@b, isn't one.
 		switch strings.ToLower(m[1]) {
 		case "email", "dns", "ip", "uri", "rid", "dirname", "othername", "mailto":
@@ -1378,7 +1385,11 @@ func textGate(texts []string) string { return textCheck(texts, true) }
 func textCheck(texts []string, looks bool) string {
 	var all []string
 	for _, t := range texts {
-		all = append(all, t, shellWords(t), escapes.Replace(t), strings.ReplaceAll(t, `\`, ""))
+		sw := shellWords(t)
+		if strings.ContainsRune(sw, '\ufffe') {
+			return "has an argument written with an escape the converter can't read, which could hold a secret; a step would write it into the plan and state, so write it out plainly"
+		}
+		all = append(all, t, sw, escapes.Replace(t), strings.ReplaceAll(t, `\`, ""))
 	}
 	for _, text := range all {
 		if urlSecret(text) {
@@ -1456,21 +1467,37 @@ func shellWords(line string) string {
 }
 
 // ansiEscape decodes one escape of $'…' at the start of s, after its
-// backslash: \xNN, \NNN, \n, \t, \r, \\ and \', or the character itself.
+// backslash: \xNN, \x{N…}, \uNNNN, \UNNNNNNNN, \NNN, \n, \t, \r and the
+// characters that stand for themselves; any other is U+FFFE.
 // It returns the text and how many bytes it read.
 func ansiEscape(s string) (string, int) {
+	hex := func(from, n int) (string, int, bool) {
+		j := from
+		for j < len(s) && j < from+n && strings.ContainsRune("0123456789abcdefABCDEF", rune(s[j])) {
+			j++
+		}
+		v, err := strconv.ParseUint(s[from:j], 16, 32)
+		if err != nil || j == from {
+			return "", 0, false
+		}
+		return string(rune(v)), j, true
+	}
 	switch {
 	case s == "":
 		return "", 0
-	case s[0] == 'x':
-		j := 1
-		for j < len(s) && j < 3 && strings.ContainsRune("0123456789abcdefABCDEF", rune(s[j])) {
-			j++
+	case strings.HasPrefix(s, "x{"):
+		if end := strings.IndexByte(s, '}'); end > 2 {
+			if v, err := strconv.ParseUint(s[2:end], 16, 32); err == nil {
+				return string(rune(v)), end + 1
+			}
 		}
-		if v, err := strconv.ParseUint(s[1:j], 16, 8); err == nil && j > 1 {
-			return string(rune(v)), j
+		return "\ufffe", 1
+	case s[0] == 'x' || s[0] == 'u' || s[0] == 'U':
+		n := map[byte]int{'x': 2, 'u': 4, 'U': 8}[s[0]]
+		if d, j, ok := hex(1, n); ok {
+			return d, j
 		}
-		return "x", 1
+		return "\ufffe", 1
 	case s[0] >= '0' && s[0] <= '7':
 		j := 0
 		for j < len(s) && j < 3 && s[j] >= '0' && s[j] <= '7' {
@@ -1486,8 +1513,13 @@ func ansiEscape(s string) (string, int) {
 		return "\t", 1
 	case 'r':
 		return "\r", 1
+	case 'a', 'b', 'e', 'E', 'f', 'v', '\\', '\'', '"', '?':
+		return s[:1], 1
 	}
-	return s[:1], 1
+	// An escape the decoder doesn't know: U+FFFE, a noncharacter no text
+	// holds, which textGate trips on, as it can't read the word (#2220
+	// rescan 47).
+	return "\ufffe", 1
 }
 
 // inWord is a rune inside a quoted word: a space is a no-break space.
