@@ -25,6 +25,7 @@ if ($A.create) {
   # Checked here too, by SID: the provider can't always see the login's name.
   # Before any change, so a refusal leaves the account as it was. A new
   # account can't be the login.
+  if (($null -ne $A.enabled -and -not $A.enabled) -and $null -eq $u.SID) { throw "Couldn't read the SID of $($u.Name), so can't tell whether it's the user Conn3x logs in as" }
   if ($null -ne $A.enabled -and -not $A.enabled -and $u.SID.Value -eq [Security.Principal.WindowsIdentity]::GetCurrent().get_User().get_Value()) { throw "$($u.Name) is the user Conn3x logs in as; disabling it would lock Conn3x out of the host" }
   foreach ($k in $text.Keys) { Set-ADText $u.DistinguishedName $k $text[$k] }
   if ($p) { Set-ADAccountPassword -Identity $u -Reset -NewPassword $p }

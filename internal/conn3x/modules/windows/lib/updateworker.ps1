@@ -42,8 +42,12 @@ try {
     [void]$d.Download()
     $i = $session.CreateUpdateInstaller()
     $i.Updates = $want
+    # Until Windows says otherwise, assume a reboot: a failure from here on
+    # may follow changes that need one.
+    $reboot = $true
     $res = $i.Install()
-    for ($n = 0; $n -lt $want.Count; $n++) {
+    # $names is built here alongside $want, so its count can't read as $null.
+    for ($n = 0; $n -lt $names.Count; $n++) {
       # 2 succeeded, 3 succeeded with errors; 4 failed, 5 aborted.
       $code = $res.GetUpdateResult($n).ResultCode
       if ($code -eq 2 -or $code -eq 3) { $installed += $names[$n] } else { $failed += ($names[$n] + ' (result ' + $code + ')') }
