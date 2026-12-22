@@ -227,6 +227,25 @@ func TestSecretPathsRescan51(t *testing.T) {
 		"bZ2/h12_vars_map_regex": {
 			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    c0: \"admin:ZZS3cr_x\"\n    tgt: \"{{ [c0] | map('regex_replace', '$', '@h') | first }}\"\n  tasks:\n    - shell: lftp {{ tgt }}\n    - name: use\n      file: {path: \"/srv/{{ c0 }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
 		},
+		"g/j_hdr_cog_pvar": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbhost: db1.example\n    who: admin\n    sfx: ZZS3cr_x\n  tasks:\n    - name: t\n      command: \"curl -H \\\"Authorization: Bearer {{ sfx }}\\\" https://h/\"\n      args: {creates: /x}\n    - name: use\n      file: {path: \"/srv/{{ sfx }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+		},
+		"g/j_hdr_cog_role": {
+			"roles/r/defaults/main.yml": "who: admin\nsfx: ZZS3cr_x\ndbhost: db1\n",
+			"roles/r/tasks/main.yml":    "- name: rt\n  command: \"curl -H \\\"Authorization: Bearer {{ sfx }}\\\" https://h/\"\n  args: {creates: /x}\n- name: use\n  file: {path: \"/srv/{{ sfx }}\", state: directory}\n",
+			"site.yml":                  "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbhost: db1.example\n  roles:\n    - role: r\n",
+		},
+		"g/j_hdr_cog_unk": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbhost: db1.example\n    who: admin\n    sfx: ZZS3cr_x\n  tasks:\n    - name: t\n      command: \"curl -H \\\"Authorization: Bearer {{ sfx }}\\\" https://h/\"\n      args: {creates: /x}\n      until: false\n      retries: 3\n      vars: {sfx2: ZZS3cr_x}\n    - name: use\n      file: {path: \"/srv/{{ sfx }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+		},
+		"g/j_hdr_shg_pvar": {
+			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbhost: db1.example\n    who: admin\n    sfx: ZZS3cr_x\n  tasks:\n    - name: t\n      shell: \"curl -H \\\"Authorization: Bearer {{ sfx }}\\\" https://h/\"\n      args: {creates: /x}\n    - name: use\n      file: {path: \"/srv/{{ sfx }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+		},
+		"g/j_hdr_shn_role": {
+			"roles/r/defaults/main.yml": "who: admin\nsfx: ZZS3cr_x\ndbhost: db1\n",
+			"roles/r/tasks/main.yml":    "- name: rt\n  shell: \"curl -H \\\"Authorization: Bearer {{ sfx }}\\\" https://h/\"\n- name: use\n  file: {path: \"/srv/{{ sfx }}\", state: directory}\n",
+			"site.yml":                  "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    dbhost: db1.example\n  roles:\n    - role: r\n",
+		},
 		"bZ2/h13_setfact_dict_item": {
 			"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    c0: \"admin:ZZS3cr_x\"\n  tasks:\n    - set_fact:\n        cred: \"{{ item.value }}\"\n      with_dict: {a: \"{{ c0 }}\"}\n    - delegate_to: other\n      block:\n        - shell: lftp {{ cred }}@h\n    - name: use\n      file: {path: \"/srv/{{ c0 }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
 		},

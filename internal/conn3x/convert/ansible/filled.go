@@ -140,6 +140,8 @@ type fillScan struct {
 	unplain               map[string]bool // a name with a value not a plain word
 	kinds                 map[string]int  // what each value is, read once
 	tasks                 map[*yaml.Node]bool
+	plain                 map[string][]string // plain values, by name
+	plainSeen             map[string]bool
 	texts                 []scopedText
 	looped                []loopedBind
 	steps, values, checks int
@@ -151,7 +153,7 @@ type fillScan struct {
 // loopedBind is a name a looped task binds, set_fact's or its vars', to
 // a value that can read the loop's item.
 func newFillScan() *fillScan {
-	return &fillScan{sets: map[string]map[string]bool{}, bound: map[string]bool{}, unplain: map[string]bool{}, kinds: map[string]int{}, tasks: map[*yaml.Node]bool{}}
+	return &fillScan{sets: map[string]map[string]bool{}, bound: map[string]bool{}, unplain: map[string]bool{}, kinds: map[string]int{}, tasks: map[*yaml.Node]bool{}, plain: map[string][]string{}, plainSeen: map[string]bool{}}
 }
 
 type loopedBind struct {
@@ -175,6 +177,15 @@ func (s *fillScan) add(k, v string) {
 		s.unplain[k] = true
 	}
 	if kind&fillValue == 0 {
+		// Kept apart: filled in only after a word a secret's name holds.
+		if s.plainSeen[k+"\x00"+v] {
+			return
+		}
+		s.plainSeen[k+"\x00"+v] = true
+		s.plain[k] = append(s.plain[k], v)
+		if s.values++; s.values > maxFillValues || len(s.plain[k]) > maxNameValues {
+			s.over = true
+		}
 		return
 	}
 	if s.sets[k] == nil {
@@ -574,6 +585,9 @@ func (s *fillScan) fills(text string, known map[string][]string, loopVar string,
 				}
 			default:
 				vals = known[id]
+			}
+			if secretBefore {
+				vals = append(slices.Clip(vals), s.plain[id]...)
 			}
 			for _, v := range vals {
 				if window > 0 && jinjaIn(v) {
