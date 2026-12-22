@@ -100,10 +100,11 @@ const npmFlags = "--no-fund --no-audit --no-update-notifier --loglevel=error"
 // that user, and one anyone can write to is refused. A global install runs
 // as whoever is connected. With User, everything runs as that user: npm,
 // its cache and config are theirs, and a global install goes to their
-// prefix. As that user the walk has nothing to guard (#1853 for git).
+// prefix, without the caller's settings for npm and Node.js. As that user
+// the walk has nothing to guard (#1853 for git).
 func (d Desired) script(body string) string {
 	if d.User != "" {
-		return modules.AsUser(d.User, d.inner(body))
+		return modules.AsUser(d.User, modules.WithoutCallerNodeEnv(d.inner(body)))
 	}
 	return d.inner(body)
 }

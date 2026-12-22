@@ -9,6 +9,7 @@ package modules
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
@@ -71,36 +72,71 @@ else
 fi`, q, inner)
 }
 
-// WithoutCallerPythonEnv wraps script so it runs without what the
-// connecting session's environment would tell pip, pipx or Python about
-// where things go or which configuration to read. AsUser keeps the caller's
-// environment, so without this a PIPX_HOME there would point another user's
-// pipx somewhere else. It drops every PIPX_ variable, every PIP_ variable
-// but the index, trust and proxy settings, the PYTHON path variables,
-// VIRTUAL_ENV and the XDG directories. The index settings stay: an admin's
-// mirror moving to public PyPI is a dependency-confusion risk, and it breaks
-// a host with no other way out.
-//
-// pip reads PIP_ names case-insensitively and with - for _, so a name such
-// as PIP_INDEX-URL counts too. bash as sh and busybox pass such a name on,
-// and unset can't remove it, so the script is run again through env -u,
-// one name per word, with no eval: names come from env one line each, up to
-// the first =. A multi-line value can only name more variables to drop.
-func WithoutCallerPythonEnv(script string) string {
+// WithoutCallerEnv wraps script so it runs without the variables of the
+// connecting session's environment that drop matches, other than those keep
+// matches. AsUser keeps the caller's environment, so without this a
+// variable there could point another user's tool somewhere else, or, as
+// NODE_OPTIONS or RUBYOPT can, load code into it. drop and keep are shell
+// case patterns, matched against each name lowercased with - for _, since
+// pip and npm read their names in any case and with either. bash as sh and
+// busybox pass on names such as PIP_INDEX-URL that unset can't remove, so
+// the script is run again through env -u, one name per word, with no eval:
+// names come from env one line each, up to the first =. A multi-line value
+// can only name more variables to drop. If env, sed or tr is missing the
+// list can't be built, so it stops rather than run with the caller's.
+func WithoutCallerEnv(script, drop, keep string) string {
+	keepLine := ""
+	if keep != "" {
+		keepLine = "  case $k in " + keep + ") continue ;; esac\n"
+	}
 	return `set -f
+for c in env sed tr; do
+  command -v $c >/dev/null 2>&1 || { echo "$c is not installed, so the caller's environment can't be cleared" >&2; exit 1; }
+done
 IFS='
 '
 set --
-for n in $(env | sed -n 's/^\(PIPX\{0,1\}_[^=]*\)=.*/\1/p'); do
-  case $n in
-  PIP_*)
-    k=$(printf '%s' "${n#PIP_}" | tr 'A-Z_' 'a-z-')
-    case ${k#--} in index-url|extra-index-url|trusted-host|find-links|no-index|cert|client-cert|proxy) continue ;; esac
-    ;;
-  esac
-  set -- "$@" -u "$n"
+for n in $(env | sed -n 's/^\([^=]*\)=.*/\1/p'); do
+  k=$(printf '%s' "$n" | tr 'A-Z_' 'a-z-')
+` + keepLine + `  case $k in ` + drop + `) set -- "$@" -u "$n" ;; esac
 done
-exec env "$@" -u PYTHONPATH -u PYTHONHOME -u PYTHONSTARTUP -u PYTHONUSERBASE -u PYTHONPYCACHEPREFIX -u VIRTUAL_ENV \
-  -u XDG_DATA_HOME -u XDG_BIN_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u XDG_CONFIG_DIRS -u XDG_DATA_DIRS \
-  sh -c ` + ssh.Quote(script) + "\n"
+exec env "$@" sh -c ` + ssh.Quote(script) + "\n"
+}
+
+// WithoutCallerPythonEnv drops what the caller's environment says to pip,
+// pipx or Python about where things go or which configuration to read:
+// every PIPX_ variable, every PIP_ variable but the index, trust and proxy
+// settings, the PYTHON path variables, VIRTUAL_ENV and the XDG directories.
+// The index settings stay: an admin's mirror moving to public PyPI is a
+// dependency-confusion risk, and it breaks a host with no other way out.
+// pip also reads them with -- in front, as PIP_--INDEX_URL.
+func WithoutCallerPythonEnv(script string) string {
+	var keep []string
+	for _, k := range []string{"index-url", "extra-index-url", "trusted-host", "find-links", "no-index", "cert", "client-cert", "proxy"} {
+		keep = append(keep, "pip-"+k, "pip---"+k)
+	}
+	return WithoutCallerEnv(script, "pip-*|pipx-*|pythonpath|pythonhome|pythonstartup|pythonuserbase|pythonpycacheprefix|virtual-env|xdg-*", strings.Join(keep, "|"))
+}
+
+// WithoutCallerRubyEnv drops the caller's GEM_, BUNDLE_, RUBY and XDG
+// variables, which would move where gem installs or reads its
+// configuration, or, as RUBYOPT, RUBYLIB and RUBYGEMS_GEMDEPS can, load
+// code into it. gem takes its sources only from its configuration, so
+// nothing of the caller's is kept but what it doesn't drop, such as the
+// proxy and SSL_CERT_FILE.
+func WithoutCallerRubyEnv(script string) string {
+	return WithoutCallerEnv(script, "gem-*|gemrc|ruby*|bundle-*|xdg-*", "")
+}
+
+// WithoutCallerNodeEnv drops the caller's npm_config_ variables, which npm
+// reads in any case, PREFIX, DESTDIR, the XDG directories and every NODE_
+// variable, which would move where npm installs or reads its
+// configuration, or, as NODE_OPTIONS can, load code into it. The registry,
+// its credentials, certificate and proxy settings stay, and
+// NODE_EXTRA_CA_CERTS: an admin's mirror moving to the public registry is
+// a dependency-confusion risk.
+func WithoutCallerNodeEnv(script string) string {
+	return WithoutCallerEnv(script, "npm-config-*|node-*|prefix|destdir|xdg-*",
+		"npm-config-registry|npm-config-@*:registry|npm-config-//*|npm-config-ca|npm-config-cafile|npm-config-cert|npm-config-key|"+
+			"npm-config-strict-ssl|npm-config-proxy|npm-config-https-proxy|npm-config-noproxy|node-extra-ca-certs")
 }

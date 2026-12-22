@@ -162,13 +162,16 @@ func TestNpmAsUser(t *testing.T) {
 			if !strings.Contains(cmd, "runuser -u 'deploy' -- sh -c") {
 				t.Errorf("%+v: not run as deploy:\n%s", d, cmd)
 			}
+			if !strings.Contains(cmd, "|node-*|") {
+				t.Errorf("%+v: the caller's environment isn't cleared:\n%s", d, cmd)
+			}
 		}
 	}
 	r := &fakeRunner{}
 	if err := Apply(context.Background(), r, Desired{Name: "pm2", Global: true, State: Present}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(r.cmds[0], "runuser -u '") {
+	if strings.Contains(r.cmds[0], "runuser -u '") || strings.Contains(r.cmds[0], "|node-*|") {
 		t.Errorf("without User, npm ran as someone else:\n%s", r.cmds[0])
 	}
 }

@@ -153,6 +153,9 @@ func TestUserRunsEverything(t *testing.T) {
 		if !strings.Contains(cmd, "runuser -u 'app'") && !strings.Contains(cmd, "runuser -u app") {
 			t.Errorf("not run as the user:\n%s", cmd)
 		}
+		if !strings.Contains(cmd, "|ruby*|") {
+			t.Errorf("the caller's environment isn't cleared:\n%s", cmd)
+		}
 	}
 }
 

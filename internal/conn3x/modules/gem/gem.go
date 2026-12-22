@@ -139,7 +139,8 @@ func NeedsChange(d Desired, a Actual) bool {
 }
 
 // script runs body as d.User, or whoever is connected, with HOME set to
-// theirs, which is where gem puts a user install.
+// theirs, which is where gem puts a user install. As d.User it runs without
+// the caller's settings for gem and Ruby.
 func (d Desired) script(body string) string {
 	s := `set -e
 cd /
@@ -147,7 +148,7 @@ HOME=$(getent passwd "$(id -u)" | cut -d: -f6); export HOME
 command -v gem >/dev/null 2>&1 || { echo "gem is not installed; put a package step for ruby (Debian, Ubuntu) or rubygems (Rocky, Fedora) first" >&2; exit 1; }
 ` + body
 	if d.User != "" {
-		return modules.AsUser(d.User, s)
+		return modules.AsUser(d.User, modules.WithoutCallerRubyEnv(s))
 	}
 	return s
 }
