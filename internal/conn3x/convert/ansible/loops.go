@@ -656,7 +656,7 @@ func spacedSecretIn(s string) bool {
 // the shell's split, which an apostrophe, as in can't, would join into
 // one word.
 func proseCheck(s string) bool {
-	for _, t := range []string{s, jinjaSpan.ReplaceAllString(s, "J1nja")} {
+	for _, t := range []string{s, jinjaSpan.ReplaceAllString(s, "J1nja"), unquoted.Replace(s)} {
 		if urlSecret(t) || hideSecretArgs(t) != t || cmdSecret.MatchString(t) {
 			return true
 		}

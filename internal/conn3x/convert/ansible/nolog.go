@@ -1398,6 +1398,11 @@ func textCheck(texts []string, looks bool) string {
 		if j := jinjaSpan.ReplaceAllString(t, "J1nja"); j != t {
 			all = append(all, j, shellWords(j))
 		}
+		// And with every quote taken out, as admin:"x"@h is read past its
+		// quotes (#2220 rescan 48).
+		if q := unquoted.Replace(t); q != t {
+			all = append(all, q)
+		}
 	}
 	for _, text := range all {
 		if urlSecret(text) {
@@ -1409,6 +1414,8 @@ func textCheck(texts []string, looks bool) string {
 	}
 	return ""
 }
+
+var unquoted = strings.NewReplacer(`"`, "", `'`, "", "`", "")
 
 var escapes = strings.NewReplacer(`\n`, "\n", `\r`, "\r", `\t`, "\t")
 
@@ -1581,7 +1588,32 @@ func (c *converter) filledTrip(t map[string]*yaml.Node, vars map[string]string) 
 			scalarsIn(v, func(s string) { items = append(items, s) })
 		}
 	}
-	fill := func(s, item string) string {
+	// A loop's items, each a map of its fields too, as {{ item.who }}
+	// reads them.
+	var itemMaps []map[string]string
+	for k, v := range t {
+		if k == "loop" || strings.HasPrefix(k, "with_") {
+			for _, e := range seq(deref(v)) {
+				if m := mapping(deref(e)); len(m) > 0 {
+					f := map[string]string{}
+					for fk, fv := range m {
+						f[fk] = scalar(fv)
+					}
+					itemMaps = append(itemMaps, f)
+				}
+			}
+		}
+	}
+	fill := func(s, item string, fields map[string]string) string {
+		s = fieldRef.ReplaceAllStringFunc(s, func(m string) string {
+			sm := fieldRef.FindStringSubmatch(m)
+			if sm[1] == loopVar && fields != nil {
+				if v, ok := fields[sm[2]+sm[3]]; ok {
+					return v
+				}
+			}
+			return m
+		})
 		return plainRef.ReplaceAllStringFunc(s, func(m string) string {
 			n := plainRef.FindStringSubmatch(m)[1]
 			if n == loopVar && item != "" {
@@ -1602,14 +1634,20 @@ func (c *converter) filledTrip(t map[string]*yaml.Node, vars map[string]string) 
 			if !jinjaIn(s) {
 				continue
 			}
-			texts = append(texts, fill(s, ""))
+			texts = append(texts, fill(s, "", nil))
 			for _, it := range items {
-				texts = append(texts, fill(s, it))
+				texts = append(texts, fill(s, it, nil))
+			}
+			for _, f := range itemMaps {
+				texts = append(texts, fill(s, "", f))
 			}
 		}
 	}
 	return textGate(texts)
 }
+
+// fieldRef is {{ item.field }} or {{ item['field'] }}, filters or not.
+var fieldRef = regexp.MustCompile(`\{\{-?\s*([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[['"]([^'"]+)['"]\])\s*(?:\|[^}]*)?-?\}\}`)
 
 // plainRef is {{ name }}, with filters after it or not.
 var plainRef = regexp.MustCompile(`\{\{-?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\|[^}]*)?-?\}\}`)
