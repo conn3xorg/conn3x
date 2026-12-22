@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -42,6 +44,36 @@ func TestBecomeWithPasswordKeepsStdinIntact(t *testing.T) {
 		}
 		if string(res.Stdout) != "fake:content without newline" {
 			t.Fatalf("run %d: got %q (stderr %q)", i, res.Stdout, res.Stderr)
+		}
+	}
+}
+
+// sudo without secure_path keeps the login user's PATH. A program they put
+// first on it must not run as root in place of the real one, with or
+// without a password.
+func TestBecomeSetsRootPath(t *testing.T) {
+	for _, mode := range []string{"nopasswd", "password:s3cret"} {
+		s, cfg := becomeServer(t, mode)
+		planted := t.TempDir()
+		for _, name := range []string{"id", "sed", "env", "sh"} {
+			if err := os.WriteFile(filepath.Join(planted, name), []byte("#!/bin/sh\necho planted\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The last PATH in Env wins; keep the fake sudo's directory on it.
+		for _, kv := range s.Env {
+			if p, ok := strings.CutPrefix(kv, "PATH="); ok {
+				s.Env = append(s.Env, "PATH="+planted+":"+p)
+			}
+		}
+		b := &Become{Client: dial(t, cfg), Password: []byte("s3cret")}
+		res, err := b.Run(context.Background(), `printf '%s\n' "$PATH"; id -u; echo x | sed s/x/y/; env | grep -c '^PATH='; sh -c 'echo z'`, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := RootPath + "\n" + strconv.Itoa(os.Getuid()) + "\ny\n1\nz\n"
+		if string(res.Stdout) != want {
+			t.Errorf("%s: got %q, want %q (stderr %q)", mode, res.Stdout, want, res.Stderr)
 		}
 	}
 }
@@ -232,7 +264,7 @@ func TestBecomeDoas(t *testing.T) {
 	}
 	data, _ := os.ReadFile(log)
 	want := "-n -- /bin/sh -c true\n" +
-		"-n -- /bin/sh -c " + Prelude + `printf '%s:' "$DOAS_USER"; cat; exit 3` + "\n"
+		"-n -- /bin/sh -c " + RootPrelude + Prelude + `printf '%s:' "$DOAS_USER"; cat; exit 3` + "\n"
 	if string(data) != want {
 		t.Fatalf("doas ran\n%s\nwant\n%s", data, want)
 	}

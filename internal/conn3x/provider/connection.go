@@ -86,7 +86,7 @@ func connectionBlock() *configschema.NestedBlock {
 				"become_method": {
 					Type:        cty.String,
 					Optional:    true,
-					Description: "How become reaches root: \"sudo\", the default, or \"doas\". doas takes no password: the login needs a nopass rule in /etc/doas.conf (permit nopass <user> as root), and become_password_file can't be set with it. doas resets PATH to a list built into it, which differs by distribution. su isn't supported yet. With container, become runs the exec as root and this isn't read.",
+					Description: "How become reaches root: \"sudo\", the default, or \"doas\". doas takes no password: the login needs a nopass rule in /etc/doas.conf (permit nopass <user> as root), and become_password_file can't be set with it. Commands run as root with a fixed PATH: /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin and /bin, then the NixOS, Guix and snap system directories. su isn't supported yet. With container, become runs the exec as root and this isn't read.",
 				},
 				"agent": {
 					Type:        cty.Bool,

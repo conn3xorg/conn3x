@@ -807,6 +807,19 @@ func (e agentError) Unwrap() error { return e.err }
 // mktemp makes its files 0600 whatever the umask.
 const Prelude = "export LC_ALL=C; umask 022; "
 
+// RootPath is the PATH every shell become starts as root sets before
+// anything else. Without it, a sudoers file with no secure_path, or a doas
+// rule with keepenv, hands root the login user's PATH, and a sed or id the
+// login user put in ~/bin would run as root. Every directory in it belongs
+// to root: the usual ones, then NixOS's and Guix's system profiles and
+// snap's.
+const RootPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:" +
+	"/run/wrappers/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:" +
+	"/run/current-system/profile/sbin:/run/current-system/profile/bin:/snap/bin"
+
+// RootPrelude sets RootPath; it goes first in every root shell.
+const RootPrelude = "PATH=" + RootPath + "; export PATH; "
+
 // Run executes cmd with /bin/sh in the C locale under umask 022, feeding it
 // stdin. A non-zero exit status is reported in Result, not as an error.
 func (c *Client) Run(ctx context.Context, cmd string, stdin []byte) (Result, error) {

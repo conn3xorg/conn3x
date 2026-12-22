@@ -48,12 +48,13 @@ func (b *Become) Run(ctx context.Context, cmd string, stdin []byte) (Result, err
 		return Result{}, err
 	}
 
-	inner := "/bin/sh -c " + Quote(Prelude+cmd)
+	inner := "/bin/sh -c " + Quote(RootPrelude+Prelude+cmd)
 	var res Result
 	var err error
 	if b.Method == "doas" {
 		// doas takes "--" and passes the exit status, stdin and stdout
-		// through; it resets PATH and HOME, which Prelude doesn't rely on.
+		// through. It resets PATH unless the rule has keepenv, so inner
+		// sets RootPath all the same.
 		res, err = b.Client.Run(ctx, "doas -n -- "+inner, stdin)
 		if err == nil && res.ExitCode != 0 {
 			if doasErr := DoasFailure(res.Stderr, b.Client.addr); doasErr != nil {
@@ -103,7 +104,7 @@ func (b *Become) runPrompted(ctx context.Context, inner string, stdin []byte) (R
 	started := []byte("conn3x-run-" + hex.EncodeToString(nonce[:]) + ":")
 	// sudo's refusals are matched in English.
 	p, err := b.Client.startProcess(ctx, "LC_ALL=C exec sudo -k -S -p "+Quote(string(prompt))+" -- /bin/sh -c "+
-		LoginQuote("printf %s "+Quote(string(started))+" >&2; exec "+inner))
+		LoginQuote(RootPrelude+"printf %s "+Quote(string(started))+" >&2; exec "+inner))
 	if err != nil {
 		return Result{}, err
 	}
