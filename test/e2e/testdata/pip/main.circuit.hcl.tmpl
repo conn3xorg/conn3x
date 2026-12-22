@@ -11,11 +11,11 @@ circuit "py" {
   step "root_pin" {
     pip {
       name    = "six"
-{{- if .Six}}
+{{- if eq .Six "latest"}}
+      state   = "latest"
+{{- else if .Six}}
       version = "{{.Six}}"
       state   = "present"
-{{- else}}
-      state   = "latest"
 {{- end}}
       venv    = "/opt/rootvenv"
     }

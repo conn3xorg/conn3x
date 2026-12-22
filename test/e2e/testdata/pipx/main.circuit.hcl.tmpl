@@ -11,7 +11,9 @@ circuit "py" {
   step "root_tool" {
     pipx {
       name  = "cowsay"
+{{- if .State}}
       state = "{{.State}}"
+{{- end}}
 {{- if .Version}}
       version = "{{.Version}}"
 {{- end}}

@@ -58,7 +58,7 @@ step "no_httpie" {
 
 **Validation.** `name` must be letters, digits, `.`, `_` and `-`, starting and ending with a letter or digit, so a version, extras, a URL or a path is refused. `version` takes one exact version, so a range or a wildcard is refused too. Both are refused before Conn3x connects.
 
-**Changing a step.** Changing `version` or `state` installs in place, including going down a version. Changing `name` or `user` replaces the step.
+**Changing a step.** Changing `version` or `state` installs in place, including going down a version. Changing `name` or `user` replaces the step. Leave `state` out and it's `"present"`, even on a step that was `"latest"`: deleting the line plans the switch, and the step stops upgrading.
 
 ## Removal
 

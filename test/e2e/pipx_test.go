@@ -78,10 +78,18 @@ func TestPipx(t *testing.T) {
 	}
 	plan("after latest")
 
-	// Back to present without a pin keeps the upgrade, and settles.
-	w.writeAs("main.circuit.hcl", pipxVars{h.port, h.keyFile, h.knownHosts, "present", ""})
+	// Leaving state out means present, not the latest it was. It keeps
+	// the upgrade, and settles.
+	w.writeAs("main.circuit.hcl", pipxVars{h.port, h.keyFile, h.knownHosts, "", ""})
+	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, `"latest" -> "present"`) {
+		t.Fatalf("leaving state out after latest should plan present:\n%s", out)
+	}
 	w.mustConn3x("apply", "-auto-approve", "-no-color")
-	plan("after turning back to present")
+	plan("after leaving state out")
+
+	// Writing out the default changes nothing.
+	w.writeAs("main.circuit.hcl", pipxVars{h.port, h.keyFile, h.knownHosts, "present", ""})
+	plan("after writing state = present")
 
 	// A pin goes back down a version.
 	w.writeAs("main.circuit.hcl", pipxVars{h.port, h.keyFile, h.knownHosts, "present", "6.0"})

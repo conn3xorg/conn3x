@@ -60,7 +60,7 @@ step "old_client" {
 
 **What isn't tracked.** Only the package you name. pip installs its dependencies at whatever versions fit, and leaves them behind when you remove it, and a change to a dependency isn't drift. If those versions matter, give each one a step. Installing can run the package's own build code as the running user, one more reason to set `user`.
 
-**Changing a step.** Changing `version` or `state` installs in place, including going down a version. Changing `name`, `venv` or `user` replaces the step.
+**Changing a step.** Changing `version` or `state` installs in place, including going down a version. Changing `name`, `venv` or `user` replaces the step. Leave `state` out and it's `"present"`, even on a step that was `"latest"`: deleting the line plans the switch, and the step stops upgrading.
 
 ## Removal
 

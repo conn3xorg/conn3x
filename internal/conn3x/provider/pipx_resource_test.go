@@ -45,7 +45,7 @@ func TestPipxPlanReadsWhatRefreshRecorded(t *testing.T) {
 		return pipxObj(m)
 	}
 	plan := func(p, n cty.Value) providers.PlanResourceChangeResponse {
-		return planPipx(providers.PlanResourceChangeRequest{PriorState: p, ProposedNewState: n})
+		return planPipx(providers.PlanResourceChangeRequest{PriorState: p, ProposedNewState: n, Config: n})
 	}
 	prior := with(map[string]cty.Value{"installed_version": cty.StringVal("24.10.0")})
 	if got := plan(prior, prior).PlannedState.GetAttr("installed_version"); !got.RawEquals(cty.StringVal("24.10.0")) {
@@ -78,15 +78,44 @@ func TestPipxLatestToPresent(t *testing.T) {
 	prior := pipxObj(map[string]cty.Value{"state": cty.StringVal("latest"), "installed_version": cty.StringVal("6.1"), "latest_version": cty.StringVal("6.1"), "id": cty.StringVal("x"), "on_remove": cty.StringVal("forget")})
 	for _, pin := range []cty.Value{cty.NullVal(cty.String), cty.StringVal("6.1")} {
 		config := pipxObj(map[string]cty.Value{"state": cty.StringVal("present"), "version": pin, "id": cty.StringVal("x"), "on_remove": cty.StringVal("forget")})
-		planned := planPipx(providers.PlanResourceChangeRequest{PriorState: prior, ProposedNewState: config}).PlannedState
+		planned := planPipx(providers.PlanResourceChangeRequest{PriorState: prior, ProposedNewState: config, Config: config}).PlannedState
 		final := pipxState(planned, pipx.Actual{Installed: true, Version: "6.1"})
 		for _, err := range objchange.AssertObjectCompatible(pipxSchema().Block, planned, final) {
 			t.Errorf("pin %#v: apply result doesn't fit the plan: %v", pin, err)
 		}
-		again := planPipx(providers.PlanResourceChangeRequest{PriorState: final, ProposedNewState: config}).PlannedState
+		again := planPipx(providers.PlanResourceChangeRequest{PriorState: final, ProposedNewState: config, Config: config}).PlannedState
 		if !again.RawEquals(final) {
 			t.Errorf("pin %#v: plan after apply should be settled:\n%#v\n%#v", pin, again, final)
 		}
+	}
+}
+
+// Leaving state out means present, even after an apply recorded latest:
+// the proposed state carries the prior value, so plan reads the config.
+func TestPipxStateLeftOut(t *testing.T) {
+	plan := func(prior, config cty.Value) cty.Value {
+		proposed := objchange.ProposedNew(pipxSchema().Block, prior, config)
+		return planPipx(providers.PlanResourceChangeRequest{PriorState: prior, ProposedNewState: proposed, Config: config}).PlannedState
+	}
+	config := pipxObj(nil)
+	if got := plan(cty.NullVal(config.Type()), config).GetAttr("state"); !got.RawEquals(cty.StringVal("present")) {
+		t.Fatalf("create: state %#v", got)
+	}
+	latest := pipxObj(map[string]cty.Value{"state": cty.StringVal("latest"), "installed_version": cty.StringVal("6.1"), "latest_version": cty.StringVal("6.1"), "id": cty.StringVal("x"), "on_remove": cty.StringVal("forget")})
+	planned := plan(latest, config)
+	if got := planned.GetAttr("state"); !got.RawEquals(cty.StringVal("present")) {
+		t.Fatalf("latest, then state left out: state %#v", got)
+	}
+	final := pipxState(planned, pipx.Actual{Installed: true, Version: "6.1"})
+	for _, err := range objchange.AssertObjectCompatible(pipxSchema().Block, planned, final) {
+		t.Errorf("apply result doesn't fit the plan: %v", err)
+	}
+	if again := plan(final, config); !again.RawEquals(final) {
+		t.Errorf("plan after apply should be settled:\n%#v\n%#v", again, final)
+	}
+	present := pipxObj(map[string]cty.Value{"state": cty.StringVal("present"), "installed_version": cty.StringVal("6.1"), "id": cty.StringVal("203.0.113.10:pipx::black"), "on_remove": cty.StringVal("forget")})
+	if again := plan(present, config); !again.RawEquals(present) {
+		t.Errorf("present, then state left out, should plan no change:\n%#v\n%#v", again, present)
 	}
 }
 

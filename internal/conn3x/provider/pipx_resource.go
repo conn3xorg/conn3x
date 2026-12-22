@@ -68,7 +68,9 @@ func planPipx(req providers.PlanResourceChangeRequest) providers.PlanResourceCha
 		return resp
 	}
 	vals := req.ProposedNewState.AsValueMap()
-	if vals["state"].IsNull() {
+	// Read from config: once applied, the proposed state carries the prior
+	// value, so leaving state out would keep latest.
+	if req.Config.GetAttr("state").IsNull() {
 		vals["state"] = cty.StringVal(string(pipx.Present))
 	}
 	if vals["on_remove"].IsNull() {
