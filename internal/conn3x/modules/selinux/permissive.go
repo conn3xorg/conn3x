@@ -21,14 +21,20 @@ func ValidateDomain(d string) error {
 	if !domainName.MatchString(d) {
 		return fmt.Errorf("domain %q must be an SELinux domain: letters, digits and _, ending in _t, such as httpd_t", d)
 	}
+	// semanage names the module permissive_<domain> and splits on
+	// "permissive_" to read it back, so such a domain never reads in sync.
+	if strings.Contains(d, "permissive_") {
+		return fmt.Errorf("domain %q can't contain \"permissive_\": semanage can't read it back", d)
+	}
 	return nil
 }
 
 // ReadPermissive returns whether SELinux is on, and whether domain is in
 // the host's customized permissive list. Domains the policy itself makes
-// permissive don't count.
+// permissive don't count. LANGUAGE= keeps semanage's messages in English:
+// gettext reads LANGUAGE before LC_ALL.
 func ReadPermissive(ctx context.Context, r modules.Runner, domain string) (enabled, permissive bool, err error) {
-	res, err := r.Run(ctx, fmt.Sprintf("%s\n%s\nsemanage permissive -l", skipDisabled, semanage), nil)
+	res, err := r.Run(ctx, fmt.Sprintf("%s\n%s\nLANGUAGE= semanage permissive -E", skipDisabled, semanage), nil)
 	if err := check(res, err); err != nil {
 		return false, false, err
 	}
@@ -38,19 +44,15 @@ func ReadPermissive(ctx context.Context, r modules.Runner, domain string) (enabl
 	return true, slices.Contains(customizedPermissive(string(res.Stdout)), domain), nil
 }
 
-// customizedPermissive lists the domains under "Customized Permissive
-// Types" in "semanage permissive -l" output, which has no -C. The builtin
-// section comes first; either is left out when empty.
+// customizedPermissive lists the domains in "semanage permissive -E"
+// output, one "permissive -a <domain>" line each. -E prints only the
+// customized list, with no headers to be translated; builtin domains never
+// appear.
 func customizedPermissive(out string) []string {
 	var domains []string
-	in := false
 	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		switch {
-		case strings.HasSuffix(line, "Permissive Types"):
-			in = line == "Customized Permissive Types"
-		case in && line != "":
-			domains = append(domains, line)
+		if d, ok := strings.CutPrefix(strings.TrimSpace(line), "permissive -a "); ok {
+			domains = append(domains, d)
 		}
 	}
 	return domains
@@ -62,7 +64,7 @@ func ApplyPermissive(ctx context.Context, r modules.Runner, domain string) error
 	if err := ValidateDomain(domain); err != nil {
 		return err
 	}
-	res, err := r.Run(ctx, fmt.Sprintf("%s\n%s\nsemanage permissive -a %s", skipDisabled, semanage, ssh.Quote(domain)), nil)
+	res, err := r.Run(ctx, fmt.Sprintf("%s\n%s\nLANGUAGE= semanage permissive -a %s", skipDisabled, semanage, ssh.Quote(domain)), nil)
 	return check(res, err)
 }
 
@@ -76,6 +78,6 @@ func DeletePermissive(ctx context.Context, r modules.Runner, domain string) erro
 	if err != nil || !on || !permissive {
 		return err
 	}
-	res, err := r.Run(ctx, fmt.Sprintf("%s\n%s\nsemanage permissive -d %s", skipDisabled, semanage, ssh.Quote(domain)), nil)
+	res, err := r.Run(ctx, fmt.Sprintf("%s\n%s\nLANGUAGE= semanage permissive -d %s", skipDisabled, semanage, ssh.Quote(domain)), nil)
 	return check(res, err)
 }

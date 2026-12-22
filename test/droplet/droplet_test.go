@@ -141,7 +141,7 @@ func TestDropletAndCircuitInOnePlan(t *testing.T) {
 	if got := run("semanage port -l -C | awk '$1 == \"http_port_t\" && $2 == \"tcp\"'"); !strings.Contains(got, "8081") {
 		t.Fatalf("local http_port_t rules = %q, want 8081", got)
 	}
-	if got := run("semanage permissive -l | sed -n '/^Customized Permissive Types/,$p'"); !strings.Contains(got, "\nhttpd_t\n") {
+	if got := run("semanage permissive -E"); !strings.Contains(got, "permissive -a httpd_t\n") {
 		t.Fatalf("customized permissive domains = %q, want httpd_t", got)
 	}
 	if got := run("findmnt -n -M /mnt/conn3x-scratch -o FSTYPE,OPTIONS; grep ' /mnt/conn3x-scratch ' /etc/fstab"); !strings.Contains(got, "size=16384k") || !strings.Contains(got, "tmpfs /mnt/conn3x-scratch tmpfs size=16m,mode=0755 0 0") {

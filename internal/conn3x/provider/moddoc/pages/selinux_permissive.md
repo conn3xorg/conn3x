@@ -35,11 +35,11 @@ step "app_permissive" {
 <!-- reference -->
 ## How it works
 
-**Reading.** On every plan, Conn3x lists permissive domains with `semanage permissive -l` and looks for `domain` among the customized ones. `in_sync` is true when it's there. Domains the policy itself makes permissive are listed as builtin and don't count, so the first plan shows a change for one of those too. On a host where `selinuxenabled` isn't installed or says SELinux is off, `in_sync` is true and nothing is read. That includes a container on an SELinux host, which sees the host's `/sys/fs/selinux` but can't change its policy. With SELinux enabled, the step fails if `semanage` isn't installed.
+**Reading.** On every plan, Conn3x lists the customized permissive domains with `semanage permissive -E`, which leaves out the domains the policy itself makes permissive. `in_sync` is true when `domain` is on that list. A domain the policy already makes permissive isn't on it, so the first plan shows a change for one of those too. Conn3x runs `semanage` with `LANGUAGE` cleared, so a translated host reads the same and errors come back in English. On a host where `selinuxenabled` isn't installed or says SELinux is off, `in_sync` is true and nothing is read. That includes a container on an SELinux host, which sees the host's `/sys/fs/selinux` but can't change its policy. With SELinux enabled, the step fails if `semanage` isn't installed.
 
 **Applying.** Conn3x runs `semanage permissive -a` with the domain. A domain the loaded policy doesn't define fails here, with `semanage`'s own error.
 
-**Validation.** `domain` must be letters, digits and `_`, ending in `_t`. Anything else is refused before Conn3x connects.
+**Validation.** `domain` must be letters, digits and `_`, ending in `_t`. A domain containing `permissive_` is refused too: `semanage` stores each domain as a module named `permissive_<domain>` and splits on that word to read it back, so such a domain would never read in sync. Anything refused is refused before Conn3x connects.
 
 **Reboots.** The change lives in the SELinux policy store, so it holds across reboots.
 
