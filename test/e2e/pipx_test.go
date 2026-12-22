@@ -114,3 +114,29 @@ func TestPipx(t *testing.T) {
 	}
 	plan("after absent")
 }
+
+// A step run as another user ignores what the connecting session's
+// environment says to pipx and pip, and its latest check asks the index
+// pipx installed the tool from.
+func TestPipxCallerEnvironment(t *testing.T) {
+	h := startHost(t, "ubuntu2404")
+	h.exec("", "sh", "-c", "useradd -m py && apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q pipx")
+	// Installed by hand with an index option pipx stores and upgrades with.
+	h.exec("", "runuser", "-u", "py", "--", "sh", "-c", "cd && HOME=/home/py pipx install --index-url https://pypi.org/simple cowsay==6.0")
+	// Every session root logs in with now points pipx and pip elsewhere.
+	h.exec("", "sh", "-c", `printf '%s\n' 'UsePAM no' 'SetEnv PIPX_HOME=/tmp/elsewhere PIPX_BIN_DIR=/tmp/elsewhere/bin PIP_INDEX_URL=http://127.0.0.1:9/simple XDG_DATA_HOME=/tmp/elsewhere' > /etc/ssh/sshd_config.d/00-conn3x-test.conf && systemctl restart ssh`)
+
+	w := newWorkdir(t, "pipx_env")
+	w.writeAs("main.circuit.hcl", pipxVars{Port: h.port, KeyFile: h.keyFile, KnownHosts: h.knownHosts})
+	w.mustConn3x("init", "-no-color")
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	if got := pipxVersion(t, h, "py", "cowsay"); got == "" || got == "6.0" {
+		t.Fatalf("py's cowsay after latest = %q", got)
+	}
+	if out := h.exec("", "sh", "-c", "ls -A /tmp/elsewhere 2>/dev/null; true"); out != "" {
+		t.Fatalf("pipx used the caller's PIPX_HOME:\n%s", out)
+	}
+	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+		t.Fatalf("plan after latest is not empty:\n%s", out)
+	}
+}
