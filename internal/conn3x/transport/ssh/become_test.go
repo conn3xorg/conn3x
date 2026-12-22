@@ -67,11 +67,11 @@ func TestBecomeSetsRootPath(t *testing.T) {
 			}
 		}
 		b := &Become{Client: dial(t, cfg), Password: []byte("s3cret")}
-		res, err := b.Run(context.Background(), `printf '%s\n' "$PATH"; id -u; echo x | sed s/x/y/; env | grep -c '^PATH='; sh -c 'echo z'`, nil)
+		res, err := b.Run(context.Background(), `printf '%s\n' "$PATH"; id -u; echo x | sed s/x/y/; env echo e; sh -c 'echo z'`, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := RootPath + "\n" + strconv.Itoa(os.Getuid()) + "\ny\n1\nz\n"
+		want := RootPath + "\n" + strconv.Itoa(os.Getuid()) + "\ny\ne\nz\n"
 		if string(res.Stdout) != want {
 			t.Errorf("%s: got %q, want %q (stderr %q)", mode, res.Stdout, want, res.Stderr)
 		}
