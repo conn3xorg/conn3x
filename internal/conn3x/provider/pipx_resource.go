@@ -98,7 +98,10 @@ func planPipx(req providers.PlanResourceChangeRequest) providers.PlanResourceCha
 			Version:   stringOr(prior.GetAttr("installed_version"), ""),
 			Candidate: stringOr(prior.GetAttr("latest_version"), ""),
 		}
-		if pipx.NeedsChange(desiredPipx(planned), a) {
+		// A step that just turned to latest has no newest version read yet,
+		// since refresh read it as the old state.
+		d := desiredPipx(planned)
+		if pipx.NeedsChange(d, a) || (d.State == pipx.Latest && a.Candidate == "") {
 			unknown()
 		} else {
 			vals["installed_version"] = prior.GetAttr("installed_version")

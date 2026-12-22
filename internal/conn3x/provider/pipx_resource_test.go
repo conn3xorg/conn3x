@@ -57,6 +57,10 @@ func TestPipxPlanReadsWhatRefreshRecorded(t *testing.T) {
 	if got := plan(latest, latest).PlannedState.GetAttr("installed_version"); got.IsKnown() {
 		t.Fatalf("a newer release should plan an upgrade: %#v", got)
 	}
+	toLatest := with(map[string]cty.Value{"state": cty.StringVal("latest"), "version": cty.NullVal(cty.String)})
+	if got := plan(prior, toLatest).PlannedState.GetAttr("installed_version"); got.IsKnown() {
+		t.Fatalf("turning to latest before the newest is read should plan a change: %#v", got)
+	}
 	moved := plan(prior, with(map[string]cty.Value{"user": cty.StringVal("app")}))
 	if len(moved.RequiresReplace) != 1 {
 		t.Fatalf("moving the tool to another user should replace: %v", moved.RequiresReplace)
