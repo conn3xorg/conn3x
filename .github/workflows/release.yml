@@ -116,6 +116,21 @@ jobs:
             dist/*.deb
             dist/*.rpm
             dist/checksums.txt
+      # The image gets the same provenance as the archives (#2285), pushed
+      # beside it in the registry, so `gh attestation verify oci://...` works.
+      - name: Read the image's digest
+        id: image
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          digest=$(docker buildx imagetools inspect "ghcr.io/conn3xorg/conn3x:v$VERSION" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest for v$VERSION: $digest" >&2; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/conn3xorg/conn3x
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
       # The attestation also lives in GitHub's attestation store; attaching
       # it to the release lets anyone verify offline, and lets OpenSSF
       # Scorecard see provenance (it looks for *.intoto.jsonl assets).
