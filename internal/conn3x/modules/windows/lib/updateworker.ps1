@@ -5,11 +5,12 @@ param([string]$In, [string]$Out)
 # download or install for a remote login. Its values come in a file, and its
 # result goes out in one, written whole.
 $ErrorActionPreference = 'Stop'
+# Set before the try, so a failure still reports what had changed by then.
+$installed = @(); $failed = @(); $reboot = $false
 try {
   $A = [IO.File]::ReadAllText($In) | ConvertFrom-Json
   $session = New-Object -ComObject Microsoft.Update.Session
   $session.ClientApplicationID = 'Conn3x'
-  $installed = @(); $failed = @(); $reboot = $false
   # Some updates only appear once others are in, such as Defender's platform
   # after its definitions, so search again until nothing new is left.
   for ($round = 0; $round -lt 3 -and -not $reboot; $round++) {
@@ -33,6 +34,8 @@ try {
       [void]$want.Add($u)
       $names += $name
     }
+    # $null would skip the break and the results, and say ok with empty lists.
+    if ($null -eq $want.Count) { throw "Windows Update didn't say how many updates were picked" }
     if ($want.Count -eq 0) { break }
     $d = $session.CreateUpdateDownloader()
     $d.Updates = $want
@@ -51,7 +54,7 @@ try {
   }
   $r = @{ ok = $true; installed = $installed; failed = $failed; reboot = $reboot }
 } catch {
-  $r = @{ ok = $false; error = $_.Exception.Message }
+  $r = @{ ok = $false; error = $_.Exception.Message; installed = $installed; failed = $failed; reboot = $reboot }
 }
 [IO.File]::WriteAllText($Out + '.part', ($r | ConvertTo-Json -Depth 4 -Compress))
 [IO.File]::Move($Out + '.part', $Out)

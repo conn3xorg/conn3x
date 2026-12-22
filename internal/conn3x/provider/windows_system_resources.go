@@ -606,12 +606,18 @@ func applyWinUpdate(ctx context.Context, req providers.ApplyResourceChangeReques
 	if len(installed) > 0 {
 		log.Printf("[INFO] conn3x: windows_update on %s installed: %s", h.host, strings.Join(installed, "; "))
 	}
-	if err != nil {
-		return fail(err)
-	}
-	vals := withSync(req.PlannedState, true).AsValueMap()
+	vals := withSync(req.PlannedState, err == nil).AsValueMap()
 	vals["pending"] = cty.ListValEmpty(cty.String)
 	vals["reboot_required"] = cty.BoolVal(restart)
+	if err != nil {
+		resp = fail(err)
+		// Something changed before the failure: keep the reboot it may need,
+		// out of sync so the next plan installs the rest.
+		if len(installed) > 0 || restart {
+			resp.NewState = cty.ObjectVal(vals)
+		}
+		return resp
+	}
 	resp.NewState = cty.ObjectVal(vals)
 	return resp
 }

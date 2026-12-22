@@ -367,6 +367,15 @@ func TestInventoryAndUpdates(t *testing.T) {
 	if got, restart, err := ApplyUpdates(ctx, f, Update{}, time.Hour); err == nil || err.Error() != "these updates didn't install: KB2 x" || len(got) != 1 || !restart || args(f, 0)["timeout_seconds"] != float64(3600) {
 		t.Errorf("failed: %v %v %v", got, restart, err)
 	}
+	// The worker failed after some installed: the error says what changed.
+	f = &fake{answers: []map[string]any{ok(map[string]any{"installed": []string{"KB1"}, "failed": []string{"KB2 x"}, "restart": true, "error": "Windows Update: boom"})}}
+	if got, restart, err := ApplyUpdates(ctx, f, Update{}, time.Hour); err == nil || err.Error() != "Windows Update: boom; installed before it: KB1; didn't install: KB2 x; Windows wants a reboot" || len(got) != 1 || !restart {
+		t.Errorf("failed late: %v %v %v", got, restart, err)
+	}
+	f = &fake{answers: []map[string]any{ok(map[string]any{"installed": []string{}, "failed": []string{}, "restart": false, "error": "Windows Update: boom"})}}
+	if got, restart, err := ApplyUpdates(ctx, f, Update{}, time.Hour); err == nil || err.Error() != "Windows Update: boom" || len(got) != 0 || restart {
+		t.Errorf("failed early: %v %v %v", got, restart, err)
+	}
 	f = &fake{answers: []map[string]any{ok(map[string]any{})}}
 	if got, restart, err := ApplyUpdates(ctx, f, Update{}, time.Hour); err != nil || got == nil || restart {
 		t.Errorf("nothing: %v %v %v", got, restart, err)

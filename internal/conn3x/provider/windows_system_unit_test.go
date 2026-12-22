@@ -320,7 +320,23 @@ func TestWinUpdateLifecycle(t *testing.T) {
 	// Some installed and some didn't: the error names those that didn't.
 	h.on("apply_updates.ps1", map[string]any{"installed": []string{"KB1"}, "failed": []string{"KB5034441 0x80070643"}})
 	winSysErr(t, winSysApply(h, "conn3x_windows_update", cfg), "these updates didn't install: KB5034441 0x80070643")
-	if r := h.destroy("conn3x_windows_update", state); r.Diagnostics.HasErrors() || len(h.applied()) != 2 {
+	if r := winSysApply(h, "conn3x_windows_update", cfg); r.NewState.IsNull() || winSynced(t, r.NewState) {
+		t.Errorf("a partial install kept no state: %#v", r.NewState)
+	}
+	// A later read failed: the error says what changed, and the state keeps
+	// the reboot it needs.
+	h.on("apply_updates.ps1", map[string]any{"installed": []string{"KB1"}, "restart": true, "error": "Windows Update: no reboot answer"})
+	ar := winSysApply(h, "conn3x_windows_update", cfg)
+	winSysErr(t, ar, "Windows Update: no reboot answer; installed before it: KB1; Windows wants a reboot")
+	if ar.NewState.IsNull() || winSynced(t, ar.NewState) || !ar.NewState.GetAttr("reboot_required").RawEquals(cty.True) {
+		t.Errorf("a failed run lost its reboot: %#v", ar.NewState)
+	}
+	// Nothing changed: the prior state stays.
+	h.on("apply_updates.ps1", map[string]any{"error": "Windows Update: search failed"})
+	if r := winSysApply(h, "conn3x_windows_update", cfg); r.NewState != cty.NilVal {
+		t.Errorf("nothing changed but a state came back: %#v", r.NewState)
+	}
+	if r := h.destroy("conn3x_windows_update", state); r.Diagnostics.HasErrors() || len(h.applied()) != 5 {
 		t.Errorf("remove ran %v: %v", h.applied(), r.Diagnostics.Err())
 	}
 }

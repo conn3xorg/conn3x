@@ -6,6 +6,7 @@ package windows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -121,9 +122,24 @@ func ApplyUpdates(ctx context.Context, r ps.Runner, u Update, timeout time.Durat
 		Installed []string `json:"installed"`
 		Failed    []string `json:"failed"`
 		Restart   bool     `json:"restart"`
+		Error     string   `json:"error"`
 	}
 	if err := json.Unmarshal(res.Value, &a); err != nil {
 		return nil, false, fmt.Errorf("reading the update result: %w", err)
+	}
+	if a.Error != "" {
+		// What changed before the failure, so the user knows the host's state.
+		msg := a.Error
+		if len(a.Installed) > 0 {
+			msg += "; installed before it: " + strings.Join(a.Installed, "; ")
+		}
+		if len(a.Failed) > 0 {
+			msg += "; didn't install: " + strings.Join(a.Failed, "; ")
+		}
+		if a.Restart {
+			msg += "; Windows wants a reboot"
+		}
+		return a.Installed, a.Restart, errors.New(msg)
 	}
 	if len(a.Failed) > 0 {
 		return a.Installed, a.Restart, fmt.Errorf("these updates didn't install: %s", strings.Join(a.Failed, "; "))

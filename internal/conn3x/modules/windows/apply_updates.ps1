@@ -38,8 +38,10 @@ try {
     }
   }
   $res = [IO.File]::ReadAllText($out) | ConvertFrom-Json
-  if (-not $res.ok) { throw ('Windows Update: ' + $res.error) }
-  @{ installed = @($res.installed); failed = @($res.failed); restart = [bool]$res.reboot }
+  # A failure still carries what installed before it, so it isn't a throw.
+  $r = @{ installed = @($res.installed); failed = @($res.failed); restart = [bool]$res.reboot }
+  if (-not $res.ok) { $r.error = 'Windows Update: ' + $res.error }
+  $r
 } finally {
   Unregister-ScheduledTask -TaskName $name -TaskPath '\Conn3x\' -Confirm:$false -ErrorAction SilentlyContinue
   [IO.Directory]::Delete($dir, $true)
