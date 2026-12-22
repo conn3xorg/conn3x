@@ -486,7 +486,8 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 		g.seeds["*"] = true
 	}
 	union := g.closure()
-	if filledAnywhere(root) {
+	filled, unread := filledAnywhere(root)
+	if filled {
 		union["*"], union[filledMark] = true, true
 	}
 	res, err := convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, union)
@@ -494,9 +495,9 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 	// signal: convert again with every value withheld (#2220 rescan 47).
 	if err == nil && res.gateTripped && !union["*"] {
 		union["*"] = true
-		return convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, union)
+		res, err = convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, union)
 	}
-	return res, err
+	return withUnread(res, unread), err
 }
 
 // convertRoleDir is ConvertRole. depsCalled says the caller calls the role's

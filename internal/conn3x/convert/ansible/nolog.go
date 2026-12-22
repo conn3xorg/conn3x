@@ -1396,7 +1396,16 @@ func textCheck(texts []string, looks bool) string {
 		// space, slash or quote, so its shape can't hide what's around it,
 		// as admin:{{ x }}@h or login {{ u }} password {{ p }} (#2220
 		// rescan 48); and each of those read every way below (rescan 49).
+		// A raw block's text the converter can't tell from Jinja's.
+		if rawBlock.MatchString(text) {
+			return "has a Jinja raw block, whose text the converter can't read, which could hold a secret; a step would write it into the plan and state, so write it without one"
+		}
 		bases := []string{text}
+		// A span that's only a string literal, as {{ ':' }}, is its text
+		// (#2220 rescan 50).
+		if l := jinjaLiteralWord(text); l != text {
+			bases = append(bases, l)
+		}
 		if j := jinjaOneWord(text); j != text {
 			// A }} or %} left over is a span the converter can't read.
 			if strings.Contains(j, "}}") || strings.Contains(j, "%}") {
@@ -1415,7 +1424,12 @@ func textCheck(texts []string, looks bool) string {
 			all = append(all, t, sw, escapes.Replace(t), strings.ReplaceAll(t, `\`, ""), unquoted.Replace(t))
 		}
 	}
+	seen := make(map[string]bool, len(all))
 	for _, text := range all {
+		if seen[text] {
+			continue // the same view twice reads the same
+		}
+		seen[text] = true
 		if urlSecret(text) {
 			return "has a password or a token in a URL, which " + looksSecret + "; a step would write it into the plan and state, so pass it from a sensitive variable where the module takes one"
 		}

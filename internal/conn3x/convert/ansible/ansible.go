@@ -410,7 +410,8 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	if first.spent.full || first.spent.git || inv || underTasks(filepath.Dir(path), 2) || noLogAnywhere(root, filepath.Dir(path)) {
 		c.union["*"] = true // what it didn't read could hold any, as could no_log anywhere
 	}
-	if filledAnywhere(root) {
+	filled, unread := filledAnywhere(root)
+	if filled {
 		c.union["*"], c.union[filledMark] = true, true
 	}
 	res := c.run(doc.Content[0])
@@ -429,7 +430,7 @@ func ConvertWith(path string, opts Options) (Result, error) {
 			return spentResult(c.file, c.file), nil
 		}
 	}
-	return res, nil
+	return withUnread(res, unread), nil
 }
 
 // gateTrip records that the gate tripped on node: its echo leaves its

@@ -833,7 +833,9 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 	var secret []string
 	for _, k := range keys {
 		v, number, why := plainValue(vals[k])
-		secretish := slices.Contains(r.withheld, k) || r.sensitive[k] || c.playSecrets[k] || secretNode(k, vals[k])
+		// With any value withheld, every value is: a loop's item too
+		// (#2220 rescan 50).
+		secretish := slices.Contains(r.withheld, k) || r.sensitive[k] || c.playSecrets[k] || secretNode(k, vals[k]) || c.withholdsAny()
 		switch {
 		case why != "":
 			// Not echoed: a literal in it can be the secret.

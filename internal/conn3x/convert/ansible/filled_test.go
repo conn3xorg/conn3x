@@ -1,0 +1,87 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package ansible
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// filledIn runs filledAnywhere on a tree of files and how long it took.
+func filledIn(t *testing.T, files map[string]string) (bool, time.Duration) {
+	t.Helper()
+	dir := t.TempDir()
+	for p, src := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	start := time.Now()
+	tripped, _ := filledAnywhere(root)
+	return tripped, time.Since(start)
+}
+
+// An ordinary repository of 50 roles, with loops over maps and defaults,
+// is checked quickly and doesn't trip; one whose vars fan an anchor out
+// to many names trips, fast, on the budget (#2220 rescan 50). The bounds
+// are loose, for a slow CI machine.
+func TestFilledAnywhereBounded(t *testing.T) {
+	files := map[string]string{}
+	var roles strings.Builder
+	roles.WriteString("- hosts: web\n  roles:\n")
+	for r := range 50 {
+		fmt.Fprintf(&roles, "    - role: svc%d\n", r)
+		files[fmt.Sprintf("roles/svc%d/defaults/main.yml", r)] = fmt.Sprintf("svc%d_conf_dir: /etc/svc%d\nsvc%d_name: svc%d\n", r, r, r, r)
+		var tasks strings.Builder
+		for g := range 12 {
+			fmt.Fprintf(&tasks, "- name: dirs %d\n  file: {path: \"{{ item.path }}\", owner: \"{{ item.owner }}\", state: directory}\n  loop:\n", g)
+			for i := range 4 {
+				fmt.Fprintf(&tasks, "    - {name: \"dir-%d-%d-%d\", path: \"/srv/svc%d/data%d%d\", owner: \"svc%d\"}\n", r, g, i, r, g, i, r)
+			}
+			fmt.Fprintf(&tasks, "- name: conf %d\n  template: {src: svc.conf.j2, dest: \"{{ svc%d_conf_dir }}/{{ svc%d_name }}-%d.conf\"}\n", g, r, r, g)
+		}
+		files[fmt.Sprintf("roles/svc%d/tasks/main.yml", r)] = tasks.String()
+	}
+	files["site.yml"] = roles.String()
+	if tripped, took := filledIn(t, files); tripped || took > 20*time.Second {
+		t.Errorf("50 roles: tripped %v in %v", tripped, took)
+	}
+
+	var fan strings.Builder
+	fan.WriteString("b: &b [")
+	for i := range 2000 {
+		fmt.Fprintf(&fan, "\"v-%d:x\", ", i)
+	}
+	fan.WriteString("]\n")
+	for i := range 2000 {
+		fmt.Fprintf(&fan, "k%d: *b\n", i)
+	}
+	if tripped, took := filledIn(t, map[string]string{"vars/main.yml": fan.String(), "tasks/main.yml": "- shell: \"echo {{ k1 }}\"\n"}); !tripped || took > 20*time.Second {
+		t.Errorf("alias fan-out: tripped %v in %v", tripped, took)
+	}
+
+	// A chain of vars that keeps growing past the rounds trips (rescan
+	// 50's c_pv), as one cut short could hide the last link's value.
+	var chain strings.Builder
+	chain.WriteString("- hosts: web\n  vars:\n    v0: \"admin:x\"\n")
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&chain, "    v%d: \"{{ v%d }}\"\n", i, i-1)
+	}
+	chain.WriteString("  tasks:\n    - shell: \"lftp {{ v40 }}@h\"\n")
+	if tripped, _ := filledIn(t, map[string]string{"site.yml": chain.String()}); !tripped {
+		t.Error("a 40-deep chain didn't trip")
+	}
+}
