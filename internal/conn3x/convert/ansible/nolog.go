@@ -1595,84 +1595,51 @@ func commandTexts(args map[string]*yaml.Node) []string {
 // other reason a task could be given, so none quotes one (#2220 rescan
 // 48). It fills in a plain {{ name }}, filters or not.
 func (c *converter) filledTrip(t map[string]*yaml.Node, vars map[string]string) string {
-	value := func(n string) (string, bool) {
-		if v, ok := vars[n]; ok {
-			return v, true
-		}
-		if c.role != nil {
-			if d := c.role.defaults[n]; d != nil {
-				return d.value, true
+	s := newFillScan()
+	for k, v := range vars {
+		s.add(k, v)
+	}
+	if c.role != nil {
+		for k, d := range c.role.defaults {
+			if d != nil {
+				s.add(k, d.value)
 			}
 		}
-		return "", false
 	}
 	loopVar := firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")
-	var items []string
+	var loop []string
+	inLoop := map[string]bool{}
 	for k, v := range t {
 		if k == "loop" || strings.HasPrefix(k, "with_") {
-			scalarsIn(v, func(s string) { items = append(items, s) })
+			s.leaves(v, func(x string) {
+				if !inLoop[x] {
+					inLoop[x] = true
+					loop = append(loop, x)
+				}
+			})
 		}
 	}
-	// A loop's items, each a map of its fields too, as {{ item.who }}
-	// reads them.
-	var itemMaps []map[string]string
-	for k, v := range t {
-		if k == "loop" || strings.HasPrefix(k, "with_") {
-			for _, e := range seq(deref(v)) {
-				if m := mapping(deref(e)); len(m) > 0 {
-					f := map[string]string{}
-					for fk, fv := range m {
-						f[fk] = scalar(fv)
-					}
-					itemMaps = append(itemMaps, f)
-				}
-			}
-		}
+	// What it can't fill in, as a span that puts text beside a value,
+	// or past its budget, the scan of the whole tree trips on, which
+	// withholds every value (filledAnywhere).
+	known, ok := s.known()
+	if !ok {
+		return ""
 	}
-	fill := func(s, item string, fields map[string]string) string {
-		s = fieldRef.ReplaceAllStringFunc(s, func(m string) string {
-			sm := fieldRef.FindStringSubmatch(m)
-			if sm[1] == loopVar && fields != nil {
-				if v, ok := fields[sm[2]+sm[3]]; ok {
-					return v
-				}
-			}
-			return m
-		})
-		return plainRef.ReplaceAllStringFunc(s, func(m string) string {
-			n := plainRef.FindStringSubmatch(m)[1]
-			if n == loopVar && item != "" {
-				return item
-			}
-			if v, ok := value(n); ok {
-				return v
-			}
-			return m
-		})
+	why := ""
+	gate := func(f string) bool {
+		why = textGate([]string{f})
+		return why == ""
 	}
-	var texts []string
 	for k, v := range t {
 		if k == "name" || k == "block" || k == "rescue" || k == "always" {
 			continue
 		}
-		for _, s := range nodeTexts(v) {
-			if !jinjaIn(s) {
-				continue
-			}
-			texts = append(texts, fill(s, "", nil))
-			for _, it := range items {
-				texts = append(texts, fill(s, it, nil))
-			}
-			for _, f := range itemMaps {
-				texts = append(texts, fill(s, "", f))
+		for _, x := range nodeTexts(v) {
+			if jinjaIn(x) && !s.fills(x, known, loopVar, loop, fillWindow, gate) {
+				return why
 			}
 		}
 	}
-	return textGate(texts)
+	return ""
 }
-
-// fieldRef is {{ item.field }} or {{ item['field'] }}, filters or not.
-var fieldRef = regexp.MustCompile(`\{\{-?\s*([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[['"]([^'"]+)['"]\])\s*(?:\|[^}]*)?-?\}\}`)
-
-// plainRef is {{ name }}, with filters after it or not.
-var plainRef = regexp.MustCompile(`\{\{-?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\|[^}]*)?-?\}\}`)

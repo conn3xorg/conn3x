@@ -150,6 +150,10 @@ type fillScan struct {
 
 // loopedBind is a name a looped task binds, set_fact's or its vars', to
 // a value that can read the loop's item.
+func newFillScan() *fillScan {
+	return &fillScan{sets: map[string]map[string]bool{}, bound: map[string]bool{}, unplain: map[string]bool{}, kinds: map[string]int{}, tasks: map[*yaml.Node]bool{}}
+}
+
 type loopedBind struct {
 	name, value, loopVar string
 	loop                 []string
@@ -527,13 +531,16 @@ func (s *fillScan) fills(text string, known map[string][]string, loopVar string,
 		if dynamicName(span) {
 			ids = append(ids, "\x00any")
 		}
+		// After a word a secret's name holds, as Bearer or password =, a
+		// plain word is a secret too: it's filled in.
+		secretBefore := secretWord.MatchString(pre[max(0, len(pre)-40):])
 		seen := map[string]bool{}
 		try := func(v string) bool {
 			if s.steps++; s.steps > maxFillSteps {
 				s.over = true
 				return false
 			}
-			if seen[v] || s.kind(v)&fillValue == 0 {
+			if seen[v] || !secretBefore && s.kind(v)&fillValue == 0 {
 				return true
 			}
 			seen[v] = true
@@ -699,7 +706,7 @@ var literalSecret = regexp.MustCompile(`(?i)pass|pw|token|secret|bearer|basic|lo
 // every task the converter could reach, whatever path reaches it (#2220
 // rescans 49 and 50). Its work is bounded: past the budget it trips.
 func filledAnywhere(root *os.Root) (tripped bool, why string) {
-	s := &fillScan{sets: map[string]map[string]bool{}, bound: map[string]bool{}, unplain: map[string]bool{}, kinds: map[string]int{}, tasks: map[*yaml.Node]bool{}}
+	s := newFillScan()
 	total := 0
 	err := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		switch {
