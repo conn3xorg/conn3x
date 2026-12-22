@@ -1146,14 +1146,19 @@ func urlSecret(s string) bool {
 	if urlUserinfo.MatchString(s) {
 		return true
 	}
-	for _, m := range bareUserinfo.FindAllStringSubmatch(s, -1) {
+	for _, ix := range bareUserinfo.FindAllStringSubmatchIndex(s, -1) {
+		user, pw := s[ix[2]:ix[3]], s[ix[4]:ix[5]]
 		// A URL with an @ in its path, http://h/x@y, isn't one: a URL's
-		// user information is urlUserinfo's.
-		if strings.HasPrefix(m[2], "//") {
+		// user information is urlUserinfo's. Its query can still hold
+		// one, ?u=a:x@z, so the rest is read again.
+		if strings.HasPrefix(pw, "//") {
+			if urlSecret(s[ix[4]+2:]) {
+				return true
+			}
 			continue
 		}
 		// A certificate's subject alternative name, email:a@b, isn't one.
-		switch strings.ToLower(m[1]) {
+		switch strings.ToLower(user) {
 		case "email", "dns", "ip", "uri", "rid", "dirname", "othername", "mailto":
 		default:
 			return true

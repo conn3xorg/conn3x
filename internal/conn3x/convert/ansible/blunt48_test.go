@@ -866,7 +866,7 @@ func TestSecretPathsRescan48(t *testing.T) {
 		t.Fatal(err)
 	}
 	leaks(t, res, "ZZS")
-	for _, v := range []string{"lftp admin:{{ sfx }}@h", "psexec.py CORP/{{ who }}:{{ pw }}@h", "printf 'login {{ u }} password {{ p }}'", "curl https://admin:{{ s | replace('/', '%2F') }}@h/", "curl -s me@corp.com:x@h", `curl -u admin$'\472'x https://h/`, `admin:"x"@h`} {
+	for _, v := range []string{"lftp admin:{{ sfx }}@h", "psexec.py CORP/{{ who }}:{{ pw }}@h", "printf 'login {{ u }} password {{ p }}'", "curl https://admin:{{ s | replace('/', '%2F') }}@h/", "curl -s me@corp.com:x@h", `curl -u admin$'\472'x https://h/`, `admin:"x"@h`, "https://h.example/p/x@y?u=a:ZZS_q@z"} {
 		if textGate([]string{v}) == "" {
 			t.Errorf("textGate(%q) = \"\"", v)
 		}
