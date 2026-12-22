@@ -122,7 +122,11 @@ set -euo pipefail
 # spare.
 # 4,393 KB: the quote and loop-item reads brought them to just over
 # 4,388 KB; 5 KB to spare.
-converter_budget=4393000
+# 4,362 KB: rebased onto main at 121d7804 with rescan 49's fixes, the
+# converters measure 4,357 KB, down from 4,407 KB before the rebase:
+# the measure counts about 50 KB it put on the converters as the
+# rest's (see rest_budget). 5 KB to spare.
+converter_budget=4362000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -246,7 +250,13 @@ converter_budget=4393000
 # 3,169 KB: with about 222 KB now counted as the converters' (see
 # converter_budget), the rest is 3,164 KB, from just over 3,386 KB at
 # c088e1f1; 5 KB to spare.
-rest_budget=3169000
+# 3,273 KB: rebased onto main at 121d7804, whose rest budget was 3,205
+# KB, with rescan 49's fixes, the rest is 3,268 KB, from 3,166 KB before
+# the rebase: main's selinux_permissive and pipx, about 49 KB, and about
+# 50 KB the measure now counts as the rest's where it counted it as the
+# converters'. The two together grew 52 KB, main's 49 and 3 of the
+# fixes'. 5 KB to spare.
+rest_budget=3273000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
