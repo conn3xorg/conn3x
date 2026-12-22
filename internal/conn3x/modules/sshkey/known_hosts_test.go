@@ -86,7 +86,7 @@ func TestApplyKnownHostWorksAsTheUser(t *testing.T) {
 		t.Fatalf("expected a read then a write, got %d commands", len(r.cmds))
 	}
 	for i, cmd := range r.cmds {
-		if !strings.Contains(cmd, "runuser -u 'deploy'") || !strings.Contains(cmd, "known_hosts") {
+		if !strings.Contains(cmd, "runuser\" -u 'deploy'") || !strings.Contains(cmd, "known_hosts") {
 			t.Fatalf("command %d did not run as the user:\n%s", i, cmd)
 		}
 	}

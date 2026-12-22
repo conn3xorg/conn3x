@@ -176,7 +176,7 @@ func TestApplyAndUser(t *testing.T) {
 		t.Fatalf("ran %q", r.cmds)
 	}
 	for _, cmd := range r.cmds {
-		if !strings.Contains(cmd, "runuser -u 'app'") || !strings.Contains(cmd, "LC_ALL=C") || !strings.Contains(cmd, "|pythonpath|") {
+		if !strings.Contains(cmd, "runuser\" -u 'app'") || !strings.Contains(cmd, "LC_ALL=C") || !strings.Contains(cmd, "|pythonpath|") {
 			t.Errorf("not run as the user in the C locale:\n%s", cmd)
 		}
 	}

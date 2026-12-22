@@ -159,7 +159,7 @@ func TestNpmAsUser(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, cmd := range r.cmds {
-			if !strings.Contains(cmd, "runuser -u 'deploy' -- sh -c") {
+			if !strings.Contains(cmd, "runuser\" -u 'deploy' -- \"$sh\" -c") {
 				t.Errorf("%+v: not run as deploy:\n%s", d, cmd)
 			}
 			if !strings.Contains(cmd, "|node-*|") {
@@ -171,7 +171,7 @@ func TestNpmAsUser(t *testing.T) {
 	if err := Apply(context.Background(), r, Desired{Name: "pm2", Global: true, State: Present}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(r.cmds[0], "runuser -u '") || strings.Contains(r.cmds[0], "|node-*|") {
+	if strings.Contains(r.cmds[0], "runuser\" -u '") || strings.Contains(r.cmds[0], "|node-*|") {
 		t.Errorf("without User, npm ran as someone else:\n%s", r.cmds[0])
 	}
 }

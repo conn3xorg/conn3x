@@ -388,7 +388,7 @@ func TestGitAsUser(t *testing.T) {
 	for name, run := range runs {
 		r := &scriptRunner{}
 		run(r)
-		if !strings.Contains(r.script, "runuser -u 'deploy' -- sh -c") {
+		if !strings.Contains(r.script, "runuser\" -u 'deploy' -- \"$sh\" -c") {
 			t.Errorf("%s doesn't run as deploy:\n%s", name, r.script)
 		}
 	}
@@ -401,7 +401,7 @@ func TestGitAsUser(t *testing.T) {
 	}
 	r := &scriptRunner{}
 	_, _ = Checkout(ctx, r, Git{Dest: "/srv/app"})
-	if strings.Contains(r.script, "runuser -u '") {
+	if strings.Contains(r.script, "runuser\" -u '") {
 		t.Errorf("without User, Checkout runs as someone else:\n%s", r.script)
 	}
 }

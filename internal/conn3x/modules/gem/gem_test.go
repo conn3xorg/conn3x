@@ -150,7 +150,7 @@ func TestUserRunsEverything(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, cmd := range r.cmds {
-		if !strings.Contains(cmd, "runuser -u 'app'") && !strings.Contains(cmd, "runuser -u app") {
+		if !strings.Contains(cmd, "runuser\" -u 'app'") && !strings.Contains(cmd, "runuser -u app") {
 			t.Errorf("not run as the user:\n%s", cmd)
 		}
 		if !strings.Contains(cmd, "|ruby*|") {

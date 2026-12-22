@@ -44,7 +44,7 @@ func TestReadRunsAsTheUser(t *testing.T) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 	cmd := r.cmds[0]
-	if !strings.Contains(cmd, "runuser -u 'deploy'") || !strings.Contains(cmd, `id -u -- 'deploy'`) {
+	if !strings.Contains(cmd, "runuser\" -u 'deploy'") || !strings.Contains(cmd, `id -u -- 'deploy'`) {
 		t.Fatalf("read did not drop to the user:\n%s", cmd)
 	}
 	if !strings.Contains(cmd, "'/home/deploy/.ssh/authorized_keys'") {
@@ -79,7 +79,7 @@ func TestApplyWritesEditedContentAsTheUser(t *testing.T) {
 		t.Fatalf("expected a read then a write, got %d commands", len(r.cmds))
 	}
 	write := r.cmds[1]
-	if !strings.Contains(write, "runuser -u 'deploy'") || !strings.Contains(write, "chmod 0600") || !strings.Contains(write, "mktemp") {
+	if !strings.Contains(write, "runuser\" -u 'deploy'") || !strings.Contains(write, "chmod 0600") || !strings.Contains(write, "mktemp") {
 		t.Fatalf("write did not run as the user with a temp file:\n%s", write)
 	}
 	if string(r.stdins[1]) != alice+"\n" {

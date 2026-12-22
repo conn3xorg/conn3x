@@ -56,26 +56,32 @@ type UnitReader interface {
 // script runs in one drop, so there is no root-then-user window to race.
 //
 // runuser is in util-linux on every supported distro and runs the command
-// directly, so it works even for an account whose shell is nologin; su,
-// which goes through the login shell, is only a fallback. When Conn3x is
-// already connected as the user, neither is needed or available without
-// root, so the script runs as is.
+// directly, so it works even for an account whose shell is nologin; su is
+// only a fallback, and is given sh with -s for the same reason. When
+// Conn3x is already connected as the user, neither is needed or available
+// without root, so the script runs as is. sh, runuser and su are found on
+// the caller's PATH and run by their full path, so the switch works on a
+// host that keeps them elsewhere, as NixOS and Guix do.
 //
 // The user's run starts from a clean environment: only userEnvKeep passes,
-// and PATH is reset to safePath. Otherwise the caller's LD_PRELOAD,
+// and PATH is reset to safePath, inside the script too, since su's PAM
+// session sets its own on Ubuntu. Otherwise the caller's LD_PRELOAD,
 // OPENSSL_CONF, GIT_SSH_COMMAND, CC or TMPDIR would load code into, or
 // steer, everything the user runs. A step's own environment, such as a
 // command's, is exported inside script, so it still arrives.
 func AsUser(user, script string) string {
 	q := ssh.Quote(user)
-	inner := ssh.Quote(script)
-	return callerEnvArgs("*", userEnvKeep) + fmt.Sprintf(`if [ "$(id -u)" = "$(id -u -- %[1]s 2>/dev/null)" ]; then
-  exec env "$@" PATH=%[3]s sh -c %[2]s
-elif command -v runuser >/dev/null 2>&1; then
-  exec env "$@" PATH=%[3]s runuser -u %[1]s -- sh -c %[2]s
-else
-  exec env "$@" PATH=%[3]s su -- %[1]s -c %[2]s
-fi`, q, inner, safePath)
+	inner := ssh.Quote("PATH=" + safePath + "; export PATH\n" + script)
+	return callerEnvArgs("*", userEnvKeep) + fmt.Sprintf(`sh=$(command -v sh) || { echo "sh is not on PATH" >&2; exit 1; }
+if [ "$(id -u)" = "$(id -u -- %[1]s 2>/dev/null)" ]; then
+  exec env "$@" PATH=%[3]s "$sh" -c %[2]s
+elif runuser=$(command -v runuser); then
+  exec env "$@" PATH=%[3]s "$runuser" -u %[1]s -- "$sh" -c %[2]s
+elif su=$(command -v su); then
+  exec env "$@" PATH=%[3]s "$su" -s "$sh" -- %[1]s -c %[2]s
+fi
+echo "neither runuser nor su is installed" >&2
+exit 1`, q, inner, safePath)
 }
 
 // safePath is the PATH a run as another user gets: the system directories,
