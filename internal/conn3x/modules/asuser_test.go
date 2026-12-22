@@ -281,7 +281,9 @@ func fakeSwitch(t *testing.T, name, check string) string {
 
 // checkAsUser runs AsUser(u, ...) with the caller's PATH set to path, with
 // /tmp/evil in front, and checks it ran as runAs with each of has set and
-// none of hasnt, and started clean.
+// none of hasnt, and started clean. What must be gone is the caller's
+// value, not the name: su's PAM session sets what /etc/environment says,
+// and GitHub's Ubuntu runner sets PIPX_HOME there.
 func checkAsUser(t *testing.T, u, path, runAs string, has, hasnt []string) {
 	t.Helper()
 	wrap := func(s string) string { return AsUser(u, "export STEP_VAR='declared value'\n"+s) }
@@ -311,9 +313,10 @@ func checkAsUser(t *testing.T, u, path, runAs string, has, hasnt []string) {
 		"no_proxy=localhost", "ALL_PROXY=socks5://p", "SSL_CERT_FILE=/etc/ca.pem", "REQUESTS_CA_BUNDLE=/etc/ca.pem",
 		"NODE_EXTRA_CA_CERTS=/etc/ca.pem", "PIP_INDEX_URL=https://mirror/simple", "PIP_CERT=/etc/ca.pem",
 		"npm_config_registry=https://mirror/", evil,
-	}, []string{"LD_PRELOAD=", "LD_LIBRARY_PATH=", "LD_AUDIT=", "OPENSSL_CONF=", "OPENSSL_ENGINES=", "GIT_SSH_COMMAND=",
-		"GIT_CONFIG_GLOBAL=", "CC=", "CXX=", "MAKEFLAGS=", "TMPDIR=", "BASH_ENV=", "PYTHONPATH=", "PIPX_HOME=", "PIP_CACHE-DIR=",
-		"PIP_A B=", "STEP_VAR=caller", "PATH=/tmp/evil"},
+	}, []string{"LD_PRELOAD=/nonexistent/x.so", "LD_LIBRARY_PATH=/tmp/l", "LD_AUDIT=/nonexistent/a.so", "OPENSSL_CONF=/tmp/o.cnf",
+		"OPENSSL_ENGINES=/tmp/e", "GIT_SSH_COMMAND=touch /tmp/pwned", "GIT_CONFIG_GLOBAL=/tmp/g", "CC=/tmp/cc", "CXX=/tmp/cxx",
+		"MAKEFLAGS=-j1", "TMPDIR=/tmp/t", "BASH_ENV=/tmp/b", "PYTHONPATH=/tmp/p", "PIPX_HOME=/tmp/x", "PIP_CACHE-DIR=/tmp/c",
+		"PIP_A B=1", "STEP_VAR=caller", "PATH=/tmp/evil"},
 		[]string{"LANG=C.UTF-8", "LC_ALL=C", "TERM=dumb", "http_proxy=", "HTTPS_PROXY=", "no_proxy=",
 			"ALL_PROXY=", "SSL_CERT_FILE=", "REQUESTS_CA_BUNDLE=", "NODE_EXTRA_CA_CERTS=", "PIP_INDEX_URL=", "PIP_CERT=",
 			"npm_config_registry="})
