@@ -118,7 +118,10 @@ converter_budget=3851000
 # 3,154 KB: room for building one locale with localedef instead of a
 # full locale-gen (#2272), about 1 KB, and 5 KB to spare. Main had
 # already used the 3,148 KB to the last kilobyte by 6b27c95c.
-rest_budget=3154000
+# 3,167 KB: room for selinux_permissive (#1976), about 12 KB, and 5 KB
+# to spare. The rest was 3,150 KB on main at ef3e4302 and 3,162 KB with
+# it; the converters stayed at 3,850 KB.
+rest_budget=3167000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
