@@ -444,6 +444,8 @@ func (c *converter) gateTrip(node *yaml.Node) {
 }
 
 type converter struct {
+	// stepFills are filledTrip's scans, one for each map of play vars.
+	stepFills map[uintptr]*stepFill
 	dir, file string              // file is the one being read, relative to dir
 	tripped   map[*yaml.Node]bool // tasks the gate tripped on (gateTrip)
 	// root is the first playbook's directory, or the role's, at rootDir,

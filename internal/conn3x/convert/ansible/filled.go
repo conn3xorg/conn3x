@@ -434,7 +434,7 @@ func (s *fillScan) known() (map[string][]string, bool) {
 	known := flat()
 	// A looped task's bound values, with its items filled in.
 	for _, lb := range s.looped {
-		ok := s.fills(lb.value, known, lb.loopVar, lb.loop, 0, func(f string) bool {
+		ok := s.fills(lb.value, known, lb.loopVar, lb.loop, 0, 1, func(f string) bool {
 			s.add(lb.name, f)
 			return true
 		})
@@ -444,19 +444,20 @@ func (s *fillScan) known() (map[string][]string, bool) {
 	}
 	s.looped = nil
 	known = flat()
-	fresh := known
-	for round := 0; len(fresh) > 0; round++ {
+	// Every var's Jinja, each round, as a value one round fills in can
+	// fill another's the next.
+	for round, grew := 0, true; grew; round++ {
 		if round == maxFillRounds || s.over {
 			return nil, false
 		}
 		next := map[string][]string{}
-		for k, vs := range fresh {
+		for k, vs := range known {
 			for _, v := range vs {
 				if !jinjaIn(v) {
 					continue
 				}
-				ok := s.fills(v, known, "", nil, 0, func(f string) bool {
-					if !s.sets[k][f] {
+				ok := s.fills(v, known, "", nil, 0, 1, func(f string) bool {
+					if !s.sets[k][f] && !s.plainSeen[k+"\x00"+f] {
 						s.add(k, f)
 						next[k] = append(next[k], f)
 					}
@@ -467,8 +468,7 @@ func (s *fillScan) known() (map[string][]string, bool) {
 				}
 			}
 		}
-		fresh = next
-		if len(next) > 0 {
+		if grew = len(next) > 0; grew {
 			known = flat()
 		}
 	}
@@ -479,15 +479,20 @@ func (s *fillScan) known() (map[string][]string, bool) {
 // each value any name it mentions could have, each other span its
 // literal, if it's only one, or one word: so a loop item's field, item.0,
 // a nested key or .get() each read every value the name could hold. A
-// value that still has Jinja, as "{{ item }}@h" a play var holds, is
-// filled once more with the loop of the task that reads it. With window
-// above 0, only that many bytes each side of the span are kept, which is
-// as far as any shape the gate reads reaches, and a span whose context
-// and expression another had already is skipped. A span that puts text
-// beside a known name's value, as cred ~ '@h', can't be filled so, and a
-// raw block can't be read; ok is false for those, when f returns false,
-// and past the budget, every byte filled in counted before it's built.
-func (s *fillScan) fills(text string, known map[string][]string, loopVar string, loop []string, window int, f func(string) bool) bool {
+// value that still has Jinja, as "admin:{{ p }}" or "{{ item }}@h", is
+// tried as its one-word view and filled once more, with the loop of the
+// task that reads it. depth is how deep in such values the text is: at 0
+// a plain word, which fills nothing the one-word view doesn't, is
+// skipped but after a word a secret's name holds; inside a value it's
+// not. With window above 0, only that many bytes each side of the span
+// are kept, and a span whose context and expression another had already
+// is skipped; as cmdSecret reads a few commands' flags at any distance
+// on a line, a span further than the window from one of those words on
+// its line can't be read so. A span that puts text beside a known name's
+// value, as cred ~ '@h', can't be filled either, nor a raw block: ok is
+// false for those, when f returns false, and past the budget, every
+// value and byte counted before it's used.
+func (s *fillScan) fills(text string, known map[string][]string, loopVar string, loop []string, window, depth int, f func(string) bool) bool {
 	spans := jinjaSpans(text)
 	if len(spans) == 0 {
 		return true
@@ -521,6 +526,10 @@ func (s *fillScan) fills(text string, known map[string][]string, loopVar string,
 		}
 		pre, suf := rendered[:at[i][0]], rendered[at[i][1]:]
 		if window > 0 {
+			line := strings.LastIndexByte(pre, '\n') + 1
+			if cut := len(pre) - window; cut > line && farReach.MatchString(pre[line:cut]) {
+				return false
+			}
 			pre, suf = pre[max(0, len(pre)-window):], suf[:min(len(suf), window)]
 		}
 		if key := pre + "\x00" + span + "\x00" + suf; contexts[key] {
@@ -542,70 +551,152 @@ func (s *fillScan) fills(text string, known map[string][]string, loopVar string,
 		if dynamicName(span) {
 			ids = append(ids, "\x00any")
 		}
-		// After a word a secret's name holds, as Bearer or password =, a
-		// plain word is a secret too: it's filled in.
-		secretBefore := secretWord.MatchString(pre[max(0, len(pre)-40):])
+		// After a word a secret's name holds, as Bearer or password =, or
+		// inside another value, a plain word is filled in too.
+		plain := depth > 0 || secretWord.MatchString(pre[max(0, len(pre)-40):])
 		seen := map[string]bool{}
 		try := func(v string) bool {
 			if s.steps++; s.steps > maxFillSteps {
 				s.over = true
 				return false
 			}
-			if seen[v] || !secretBefore && s.kind(v)&fillValue == 0 {
+			if seen[v] || !plain && s.kind(v)&fillValue == 0 {
 				return true
 			}
 			seen[v] = true
+			if jinjaIn(v) {
+				// Its one-word and literal views, and, but past a depth,
+				// filled once more with the reading task's loop.
+				for _, w := range []string{jinjaOneWord(v), jinjaLiteralWord(v)} {
+					if !s.charge(len(pre)+len(w)+len(suf)) || !f(pre+w+suf) {
+						return false
+					}
+				}
+				if depth < 2 && !s.fills(v, known, loopVar, loop, 0, depth+1, func(w string) bool {
+					return s.charge(len(pre)+len(w)+len(suf)) && f(pre+w+suf)
+				}) {
+					return false
+				}
+				return !s.over
+			}
 			if !s.charge(len(pre) + len(v) + len(suf)) {
 				return false
 			}
 			return f(pre + v + suf)
 		}
-		for _, id := range ids {
-			var vals []string
-			switch id {
-			case "\x00any":
-				for _, vs := range known {
-					vals = append(vals, vs...)
-				}
-			case loopVar:
-				vals = append(slices.Clip(known[id]), loop...)
-				for _, x := range loop {
-					// A loop over a var, as "{{ plist }}", gives its values;
-					// one that reads a name by a name, any.
-					if jinjaIn(x) {
-						for _, n := range jinjaWord.FindAllString(x, -1) {
-							vals = append(vals, known[n]...)
-						}
-						if dynamicName(x) {
-							for _, vs := range known {
-								vals = append(vals, vs...)
-							}
-						}
-					}
-				}
-			default:
-				vals = known[id]
-			}
-			if secretBefore {
-				vals = append(slices.Clip(vals), s.plain[id]...)
-			}
-			for _, v := range vals {
-				if window > 0 && jinjaIn(v) {
-					// Filled once more, with the reading task's loop.
-					ok := s.fills(v, known, loopVar, loop, 0, try)
-					if !ok || s.over {
-						return false
-					}
-					continue
-				}
+		// Each value, one at a time, never gathered into a list: every
+		// name's once for a name read by a name.
+		each := func(vs []string) bool {
+			for _, v := range vs {
 				if !try(v) {
 					return false
 				}
+			}
+			return true
+		}
+		anyDone := false
+		for _, id := range ids {
+			ok := true
+			switch id {
+			case "\x00any":
+				if anyDone {
+					continue
+				}
+				anyDone = true
+				for n, vs := range known {
+					if ok = each(vs) && (!plain || each(s.plain[n])); !ok {
+						break
+					}
+				}
+			case loopVar:
+				ok = each(known[id]) && each(loop)
+			default:
+				ok = each(known[id])
+			}
+			if ok && plain && id != "\x00any" {
+				ok = each(s.plain[id])
+			}
+			if !ok || s.over {
+				return false
 			}
 		}
 	}
 	return true
 }
+
+// together calls f with text with every span filled in at once, each
+// with one value of the names it mentions, as lftp {{ cred }}{{ at }}h
+// needs, for as many of those as maxTogether allows; past it, or with a
+// name read by a name, it does nothing more, as filledAnywhere's budget
+// covers it. ok is false when f returns false or past the budget.
+func (s *fillScan) together(text string, known map[string][]string, loopVar string, loop []string, f func(string) bool) bool {
+	spans := jinjaSpans(text)
+	if len(spans) < 2 {
+		return true
+	}
+	choices := make([][]string, len(spans))
+	combos := 1
+	for i, sp := range spans {
+		span := text[sp[0]:sp[1]]
+		if m := literalSpan.FindStringSubmatch(span); m != nil {
+			choices[i] = []string{m[1] + m[2]}
+			continue
+		}
+		seen := map[string]bool{}
+		for _, id := range jinjaWord.FindAllString(span, -1) {
+			vs := append(slices.Clip(known[id]), s.plain[id]...)
+			if id == loopVar {
+				vs = append(vs, loop...)
+			}
+			for _, v := range vs {
+				if !seen[v] {
+					seen[v] = true
+					choices[i] = append(choices[i], v)
+				}
+				if len(choices[i]) > maxTogether {
+					return true
+				}
+			}
+		}
+		if len(choices[i]) == 0 {
+			choices[i] = []string{"J1nja"}
+		}
+		if combos *= len(choices[i]); combos > maxTogether {
+			return true
+		}
+	}
+	pick := make([]int, len(spans))
+	for {
+		var b strings.Builder
+		last := 0
+		for i, sp := range spans {
+			b.WriteString(text[last:sp[0]])
+			b.WriteString(choices[i][pick[i]])
+			last = sp[1]
+		}
+		b.WriteString(text[last:])
+		if !s.charge(b.Len()) || !f(b.String()) {
+			return false
+		}
+		i := 0
+		for ; i < len(pick); i++ {
+			if pick[i]++; pick[i] < len(choices[i]) {
+				break
+			}
+			pick[i] = 0
+		}
+		if i == len(pick) {
+			return true
+		}
+	}
+}
+
+// maxTogether is the most fills together tries for one text.
+const maxTogether = 64
+
+// farReach is a command cmdSecret reads a password flag after at any
+// distance on its line, as mysql's -p is.
+var farReach = regexp.MustCompile(`\b(?:login|mongo\w*|useradd|usermod|mysql\w*|mariadb\w*|sshpass)\b`)
 
 // charge counts n bytes of filled text against maxFillText.
 func (s *fillScan) charge(n int) bool {
@@ -780,7 +871,7 @@ func filledAnywhere(root *os.Root) (tripped bool, why string) {
 			return true, ""
 		}
 		seen[t.text] = true
-		ok := s.fills(t.text, known, t.loopVar, t.loop, fillWindow, func(f string) bool {
+		ok := s.fills(t.text, known, t.loopVar, t.loop, fillWindow, 0, func(f string) bool {
 			if seen[f] {
 				return true
 			}

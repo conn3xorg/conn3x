@@ -89,6 +89,25 @@ func TestFilledAnywhereBounded(t *testing.T) {
 		}
 	}
 
+	// Many steps share one scan of the play's vars: a 1 MiB var and 1,000
+	// tasks convert in bounded time (rescan 52's m1_steps).
+	var steps strings.Builder
+	steps.WriteString("- hosts: web\n  gather_facts: false\n  vars:\n    big: \"" + strings.Repeat("x", 1<<20) + "\"\n  tasks:\n")
+	for i := range 1000 {
+		fmt.Fprintf(&steps, "    - file: {path: \"/srv/{{ a%d }}\", state: directory}\n", i)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "site.yml"), []byte(steps.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 60*time.Second {
+		t.Errorf("1,000 steps over a 1 MiB var: took %v", took)
+	}
+
 	// A chain of vars that keeps growing past the rounds trips (rescan
 	// 50's c_pv), as one cut short could hide the last link's value.
 	var chain strings.Builder

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -1595,16 +1596,10 @@ func commandTexts(args map[string]*yaml.Node) []string {
 // other reason a task could be given, so none quotes one (#2220 rescan
 // 48). It fills in a plain {{ name }}, filters or not.
 func (c *converter) filledTrip(t map[string]*yaml.Node, vars map[string]string) string {
-	s := newFillScan()
-	for k, v := range vars {
-		s.add(k, v)
-	}
-	if c.role != nil {
-		for k, d := range c.role.defaults {
-			if d != nil {
-				s.add(k, d.value)
-			}
-		}
+	sf := c.stepFill(vars)
+	s := sf.scan
+	if !sf.ok || s.over {
+		return ""
 	}
 	loopVar := firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")
 	var loop []string
@@ -1619,13 +1614,6 @@ func (c *converter) filledTrip(t map[string]*yaml.Node, vars map[string]string) 
 			})
 		}
 	}
-	// What it can't fill in, as a span that puts text beside a value,
-	// or past its budget, the scan of the whole tree trips on, which
-	// withholds every value (filledAnywhere).
-	known, ok := s.known()
-	if !ok {
-		return ""
-	}
 	why := ""
 	gate := func(f string) bool {
 		why = textGate([]string{f})
@@ -1636,10 +1624,49 @@ func (c *converter) filledTrip(t map[string]*yaml.Node, vars map[string]string) 
 			continue
 		}
 		for _, x := range nodeTexts(v) {
-			if jinjaIn(x) && !s.fills(x, known, loopVar, loop, fillWindow, gate) {
+			if !jinjaIn(x) {
+				continue
+			}
+			if !s.fills(x, sf.known, loopVar, loop, fillWindow, 0, gate) || !s.together(x, sf.known, loopVar, loop, gate) {
 				return why
 			}
 		}
 	}
 	return ""
+}
+
+// stepFill is the scan filledTrip fills a step's values from: the play's
+// vars and the role's defaults, read once a conversion, with one budget
+// all its steps share. What it can't fill in, as a span that puts text
+// beside a value, or past its budget, the scan of the whole tree trips
+// on, which withholds every value (filledAnywhere).
+type stepFill struct {
+	scan  *fillScan
+	known map[string][]string
+	ok    bool
+}
+
+func (c *converter) stepFill(vars map[string]string) *stepFill {
+	key := reflect.ValueOf(vars).Pointer()
+	if sf := c.stepFills[key]; sf != nil {
+		return sf
+	}
+	s := newFillScan()
+	for k, v := range vars {
+		s.add(k, v)
+	}
+	if c.role != nil {
+		for k, d := range c.role.defaults {
+			if d != nil {
+				s.add(k, d.value)
+			}
+		}
+	}
+	known, ok := s.known()
+	sf := &stepFill{s, known, ok}
+	if c.stepFills == nil {
+		c.stepFills = map[uintptr]*stepFill{}
+	}
+	c.stepFills[key] = sf
+	return sf
 }
