@@ -128,7 +128,9 @@ set -euo pipefail
 # rest's (see rest_budget). 5 KB to spare.
 # 4,372 KB: rescan 50's bounded fill, rebased onto main at b7855be5,
 # brought them to 4,367 KB, from 4,357 KB; 5 KB to spare.
-converter_budget=4372000
+# 4,377 KB: rescan 51's byte-charged fill, rebased onto main at
+# f14bbb33, brought them to just over 4,372 KB; 5 KB to spare.
+converter_budget=4377000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -262,7 +264,9 @@ converter_budget=4372000
 # KB after the pipx follow-ups (#2298, about 11 KB), with rescan 50's
 # fixes the rest is 3,288 KB, from 3,268 KB: about 15 KB of main's and
 # 5 KB of the fixes'. 5 KB to spare.
-rest_budget=3293000
+# 3,304 KB: rebased onto main at f14bbb33 (#2306, #2308) with rescan
+# 51's fixes, the rest is 3,299 KB, from 3,288 KB; 5 KB to spare.
+rest_budget=3304000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
