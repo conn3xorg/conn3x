@@ -234,7 +234,9 @@ converter_budget=4154000
 # to spare.
 # 3,385 KB: rescan 45's gate put the rest at 3,380 KB; 5 KB to spare.
 # 3,386 KB: rescan 46's fixes put the rest at 3,381 KB; 5 KB to spare.
-rest_budget=3386000
+# 3,391 KB: rescan 47's fixes put the rest at just over 3,386 KB; 5 KB
+# to spare.
+rest_budget=3391000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
