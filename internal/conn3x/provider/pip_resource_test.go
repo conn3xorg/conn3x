@@ -70,6 +70,24 @@ func TestPipPresentToLatest(t *testing.T) {
 	}
 }
 
+// Refresh reads no newest version for a step that isn't latest, so turning
+// away from latest must not plan the old one as kept.
+func TestPipLatestToPresent(t *testing.T) {
+	prior := pipObj(map[string]cty.Value{"state": cty.StringVal("latest"), "installed_version": cty.StringVal("1.16.0"), "latest_version": cty.StringVal("1.16.0"), "id": cty.StringVal("x"), "on_remove": cty.StringVal("forget")})
+	for _, pin := range []cty.Value{cty.NullVal(cty.String), cty.StringVal("1.16.0")} {
+		config := pipObj(map[string]cty.Value{"state": cty.StringVal("present"), "version": pin, "id": cty.StringVal("x"), "on_remove": cty.StringVal("forget")})
+		planned := planPip(providers.PlanResourceChangeRequest{PriorState: prior, ProposedNewState: config}).PlannedState
+		final := pipState(planned, pip.Actual{Installed: true, Version: "1.16.0"})
+		for _, err := range objchange.AssertObjectCompatible(pipSchema().Block, planned, final) {
+			t.Errorf("pin %#v: apply result doesn't fit the plan: %v", pin, err)
+		}
+		again := planPip(providers.PlanResourceChangeRequest{PriorState: final, ProposedNewState: config}).PlannedState
+		if !again.RawEquals(final) {
+			t.Errorf("pin %#v: plan after apply should be settled:\n%#v\n%#v", pin, again, final)
+		}
+	}
+}
+
 func TestPipValidate(t *testing.T) {
 	for _, bad := range []map[string]cty.Value{
 		{"name": cty.StringVal("six==1")},

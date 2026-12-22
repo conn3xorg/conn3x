@@ -108,6 +108,10 @@ func planPip(req providers.PlanResourceChangeRequest) providers.PlanResourceChan
 		} else {
 			vals["installed_version"] = prior.GetAttr("installed_version")
 			vals["latest_version"] = prior.GetAttr("latest_version")
+			// Only latest reads the newest version; any other state records none.
+			if d.State != pip.Latest {
+				vals["latest_version"] = cty.NullVal(cty.String)
+			}
 		}
 	}
 	resp.PlannedState = cty.ObjectVal(vals)

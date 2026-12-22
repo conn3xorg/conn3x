@@ -8,6 +8,8 @@ import (
 
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/opentofu/opentofu/internal/conn3x/modules/pipx"
+	"github.com/opentofu/opentofu/internal/plans/objchange"
 	"github.com/opentofu/opentofu/internal/providers"
 )
 
@@ -67,6 +69,24 @@ func TestPipxPlanReadsWhatRefreshRecorded(t *testing.T) {
 	}
 	if got := plan(prior, with(map[string]cty.Value{"version": cty.StringVal("25.1")})).RequiresReplace; len(got) != 0 {
 		t.Fatalf("a new pin should update in place: %v", got)
+	}
+}
+
+// Refresh reads no newest version for a step that isn't latest, so turning
+// away from latest must not plan the old one as kept.
+func TestPipxLatestToPresent(t *testing.T) {
+	prior := pipxObj(map[string]cty.Value{"state": cty.StringVal("latest"), "installed_version": cty.StringVal("6.1"), "latest_version": cty.StringVal("6.1"), "id": cty.StringVal("x"), "on_remove": cty.StringVal("forget")})
+	for _, pin := range []cty.Value{cty.NullVal(cty.String), cty.StringVal("6.1")} {
+		config := pipxObj(map[string]cty.Value{"state": cty.StringVal("present"), "version": pin, "id": cty.StringVal("x"), "on_remove": cty.StringVal("forget")})
+		planned := planPipx(providers.PlanResourceChangeRequest{PriorState: prior, ProposedNewState: config}).PlannedState
+		final := pipxState(planned, pipx.Actual{Installed: true, Version: "6.1"})
+		for _, err := range objchange.AssertObjectCompatible(pipxSchema().Block, planned, final) {
+			t.Errorf("pin %#v: apply result doesn't fit the plan: %v", pin, err)
+		}
+		again := planPipx(providers.PlanResourceChangeRequest{PriorState: final, ProposedNewState: config}).PlannedState
+		if !again.RawEquals(final) {
+			t.Errorf("pin %#v: plan after apply should be settled:\n%#v\n%#v", pin, again, final)
+		}
 	}
 }
 

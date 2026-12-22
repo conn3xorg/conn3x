@@ -78,6 +78,11 @@ func TestPipx(t *testing.T) {
 	}
 	plan("after latest")
 
+	// Back to present without a pin keeps the upgrade, and settles.
+	w.writeAs("main.circuit.hcl", pipxVars{h.port, h.keyFile, h.knownHosts, "present", ""})
+	w.mustConn3x("apply", "-auto-approve", "-no-color")
+	plan("after turning back to present")
+
 	// A pin goes back down a version.
 	w.writeAs("main.circuit.hcl", pipxVars{h.port, h.keyFile, h.knownHosts, "present", "6.0"})
 	w.mustConn3x("apply", "-auto-approve", "-no-color")

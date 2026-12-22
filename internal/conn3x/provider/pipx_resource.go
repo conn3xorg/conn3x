@@ -106,6 +106,10 @@ func planPipx(req providers.PlanResourceChangeRequest) providers.PlanResourceCha
 		} else {
 			vals["installed_version"] = prior.GetAttr("installed_version")
 			vals["latest_version"] = prior.GetAttr("latest_version")
+			// Only latest reads the newest version; any other state records none.
+			if d.State != pipx.Latest {
+				vals["latest_version"] = cty.NullVal(cty.String)
+			}
 		}
 	}
 	resp.PlannedState = cty.ObjectVal(vals)

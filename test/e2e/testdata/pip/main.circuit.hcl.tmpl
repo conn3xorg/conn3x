@@ -13,6 +13,7 @@ circuit "py" {
       name    = "six"
 {{- if .Six}}
       version = "{{.Six}}"
+      state   = "present"
 {{- else}}
       state   = "latest"
 {{- end}}
