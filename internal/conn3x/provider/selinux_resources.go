@@ -246,3 +246,57 @@ func applySELinuxPort(ctx context.Context, req providers.ApplyResourceChangeRequ
 			return selinux.DeletePort(ctx, h, portFrom(prior))
 		})
 }
+
+func selinuxPermissiveSchema() providers.Schema {
+	return providers.Schema{Block: &configschema.Block{
+		Description: "Experimental. One SELinux domain made permissive: its denials are logged, not enforced, while the rest of the host stays enforcing. On a host without SELinux it reads in sync and does nothing.",
+		Attributes: map[string]*configschema.Attribute{
+			"id":        {Type: cty.String, Computed: true},
+			"revision":  revisionAttr(),
+			"domain":    {Type: cty.String, Required: true, Description: "SELinux domain, such as httpd_t."},
+			"on_remove": {Type: cty.String, Optional: true, Computed: true, Description: "\"delete\" (default) makes the domain enforcing again, \"forget\" leaves it permissive."},
+			"in_sync":   {Type: cty.Bool, Computed: true, Description: "Whether the domain is on the host's customized permissive list, or the host has no SELinux."},
+		},
+		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
+	}}
+}
+
+func validateSELinuxPermissive(cfg cty.Value) tfdiags.Diagnostics {
+	var diags tfdiags.Diagnostics
+	if cfg.IsNull() || !settled(cfg) {
+		return diags
+	}
+	diags = diags.Append(validateOnRemove(cfg))
+	if err := selinux.ValidateDomain(cfg.GetAttr("domain").AsString()); err != nil {
+		diags = diags.Append(attrError("domain", err.Error()))
+	}
+	return diags
+}
+
+func planSELinuxPermissive(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
+	return planSynced(deleteByDefault(req), "selinux_permissive", []string{"domain"}, nil)
+}
+
+func readSELinuxPermissive(ctx context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {
+	return readPathResource(ctx, req, func(ctx context.Context, h *hostConn, prior cty.Value) (cty.Value, error) {
+		on, permissive, err := selinux.ReadPermissive(ctx, h, prior.GetAttr("domain").AsString())
+		if err != nil {
+			return cty.NilVal, err
+		}
+		return withSync(prior, !on || permissive), nil
+	})
+}
+
+func applySELinuxPermissive(ctx context.Context, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
+	return applyPathResource(ctx, req,
+		func(ctx context.Context, h *hostConn, planned cty.Value) (cty.Value, error) {
+			domain := planned.GetAttr("domain").AsString()
+			if err := selinux.ApplyPermissive(ctx, h, domain); err != nil {
+				return cty.NilVal, fmt.Errorf("selinux_permissive %s: %w", domain, err)
+			}
+			return withSync(planned, true), nil
+		},
+		func(ctx context.Context, h *hostConn, prior cty.Value) error {
+			return selinux.DeletePermissive(ctx, h, prior.GetAttr("domain").AsString())
+		})
+}

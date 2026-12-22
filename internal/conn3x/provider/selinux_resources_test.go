@@ -68,3 +68,38 @@ func TestSELinuxModePlan(t *testing.T) {
 		t.Error("accepted disabled")
 	}
 }
+
+// A domain is the step's identity: changing it replaces the step. Removal
+// makes the domain enforcing again unless on_remove says forget.
+func TestSELinuxPermissivePlan(t *testing.T) {
+	r := resourceTypes["conn3x_selinux_permissive"]
+	cfg := objFor(r.schema(), map[string]cty.Value{"domain": cty.StringVal("httpd_t")})
+	created := r.plan(providers.PlanResourceChangeRequest{PriorState: cty.NullVal(cfg.Type()), ProposedNewState: cfg, Config: cfg}).PlannedState
+	if got := created.GetAttr("id"); !got.RawEquals(cty.StringVal("203.0.113.10:selinux_permissive:httpd_t")) {
+		t.Errorf("id = %#v", got)
+	}
+	if got := created.GetAttr("on_remove"); !got.RawEquals(cty.StringVal(onRemoveDelete)) {
+		t.Errorf("on_remove = %#v, want delete", got)
+	}
+	prior := withSync(created, true)
+	same := r.plan(providers.PlanResourceChangeRequest{PriorState: prior, ProposedNewState: cfg, Config: cfg})
+	if s := same.PlannedState.GetAttr("in_sync"); len(same.RequiresReplace) != 0 || !s.IsKnown() || s.False() {
+		t.Errorf("an unchanged step planned a change: %v %#v", same.RequiresReplace, s)
+	}
+	next := objFor(r.schema(), map[string]cty.Value{"domain": cty.StringVal("sshd_t")})
+	if resp := r.plan(providers.PlanResourceChangeRequest{PriorState: prior, ProposedNewState: next, Config: next}); len(resp.RequiresReplace) != 1 {
+		t.Errorf("changing domain must replace: %v", resp.RequiresReplace)
+	}
+	for _, bad := range []map[string]cty.Value{
+		{"domain": cty.StringVal("httpd")},
+		{"domain": cty.StringVal("httpd_t; reboot")},
+		{"domain": cty.StringVal("httpd_t"), "on_remove": cty.StringVal("keep")},
+	} {
+		if diags := r.validate(objFor(r.schema(), bad)); !diags.HasErrors() {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+	if diags := r.validate(cfg); diags.HasErrors() {
+		t.Error(diags.Err())
+	}
+}

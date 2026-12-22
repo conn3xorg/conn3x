@@ -146,6 +146,13 @@ circuit "web" {
     }
   }
 
+  # Only the customized list counts, and httpd_t isn't on it to start with.
+  step "httpd_permissive" {
+    selinux_permissive {
+      domain = "httpd_t"
+    }
+  }
+
   step "scratch" {
     mount {
       path   = "/mnt/conn3x-scratch"
