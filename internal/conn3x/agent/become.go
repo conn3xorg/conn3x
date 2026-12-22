@@ -31,7 +31,8 @@ const stderrWait = 2 * time.Second
 // sudo has printed that prompt. A second prompt means sudo rejected the
 // password; the process is closed at once instead of letting sudo try
 // again. Once the agent says hello, its stdin carries frames and nothing
-// else.
+// else. -k makes sudo ignore cached credentials and leave none behind, as
+// in ssh.Become.
 func startBecome(ctx context.Context, c Host, script string, b *ssh.Become) (*Client, error) {
 	if b.Method == "doas" {
 		return startDoas(ctx, c, script)
@@ -42,7 +43,7 @@ func startBecome(ctx context.Context, c Host, script string, b *ssh.Become) (*Cl
 	}
 	marker := []byte("conn3x-sudo-" + hex.EncodeToString(nonce[:]) + ":")
 	// sudo's refusals are matched in English.
-	p, err := c.Start(ctx, "LC_ALL=C exec sudo -S -p "+ssh.Quote(string(marker))+" -- /bin/sh -c "+ssh.LoginQuote(script))
+	p, err := c.Start(ctx, "LC_ALL=C exec sudo -k -S -p "+ssh.Quote(string(marker))+" -- /bin/sh -c "+ssh.LoginQuote(script))
 	if err != nil {
 		return nil, fmt.Errorf("starting the agent as root: %w", err)
 	}

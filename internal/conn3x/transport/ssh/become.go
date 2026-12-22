@@ -53,8 +53,8 @@ func (b *Become) Run(ctx context.Context, cmd string, stdin []byte) (Result, err
 	var err error
 	if b.Method == "doas" {
 		// doas takes "--" and passes the exit status, stdin and stdout
-		// through. It resets PATH unless the rule has keepenv, so inner
-		// sets RootPath all the same.
+		// through. OpenDoas sets its own safe PATH, but a rule with
+		// setenv { PATH } hands over the login's, so inner sets RootPath.
 		res, err = b.Client.Run(ctx, "doas -n -- "+inner, stdin)
 		if err == nil && res.ExitCode != 0 {
 			if doasErr := DoasFailure(res.Stderr, b.Client.addr); doasErr != nil {

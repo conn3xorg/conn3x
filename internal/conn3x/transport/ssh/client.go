@@ -809,7 +809,7 @@ const Prelude = "export LC_ALL=C; umask 022; "
 
 // RootPath is the PATH every shell become starts as root sets before
 // anything else. Without it, a sudoers file with no secure_path, or a doas
-// rule with keepenv, hands root the login user's PATH, and a sed or id the
+// rule with setenv { PATH }, hands root the login user's PATH, and a sed or id the
 // login user put in ~/bin would run as root. Every directory in it belongs
 // to root: the usual ones, then NixOS's and Guix's system profiles and
 // snap's.

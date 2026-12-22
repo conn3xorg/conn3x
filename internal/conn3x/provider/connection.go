@@ -82,16 +82,16 @@ func connectionBlock() *configschema.NestedBlock {
 				"host_key":          {Type: cty.String, Optional: true, Description: "Pinned host public key, in authorized_keys format."},
 				"known_hosts_file":  {Type: cty.String, Optional: true, Description: "known_hosts file to verify the host against. Defaults to ~/.ssh/known_hosts."},
 				"legacy_algorithms": {Type: cty.Bool, Optional: true, Description: "true also offers this host, never a jump host, the SHA-1 algorithms an old device may need: ssh-rsa host key signatures, SHA-1 Diffie-Hellman key exchange and hmac-sha1, after the modern ones. Classic Cisco IOS 15 needs it. SHA-1 is weaker: set it only for the devices that can't do better, and upgrade them or reach them through a jump host when you can. Defaults to false."},
-				"become":            {Type: cty.Bool, Optional: true, Description: "Run commands as root through sudo, or doas with become_method."},
+				"become":            {Type: cty.Bool, Optional: true, Description: "Run commands as root through sudo, or doas with become_method. Commands run as root with a fixed PATH, whatever sudoers or doas.conf set: /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin, /bin, /run/wrappers/bin, /run/current-system/sw/bin, /nix/var/nix/profiles/default/bin, /run/current-system/profile/sbin, /run/current-system/profile/bin and /snap/bin. Call a tool anywhere else, such as under /opt or in a custom secure_path, by its full path, or set PATH in the command's environment. A sudo password typed on a login account someone else controls is theirs too: if the login is compromised, change the password."},
 				"become_method": {
 					Type:        cty.String,
 					Optional:    true,
-					Description: "How become reaches root: \"sudo\", the default, or \"doas\". doas takes no password: the login needs a nopass rule in /etc/doas.conf (permit nopass <user> as root), and become_password_file can't be set with it. Commands run as root with a fixed PATH: /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin and /bin, then the NixOS, Guix and snap system directories. su isn't supported yet. With container, become runs the exec as root and this isn't read.",
+					Description: "How become reaches root: \"sudo\", the default, or \"doas\". doas takes no password: the login needs a nopass rule in /etc/doas.conf (permit nopass <user> as root), and become_password_file can't be set with it. su isn't supported yet. With container, become runs the exec as root and this isn't read.",
 				},
 				"agent": {
 					Type:        cty.Bool,
 					Optional:    true,
-					Description: "Run commands through the conn3x agent: a small program conn3x copies to the host and keeps running for the whole run, so each command costs one round trip instead of a new SSH session. An apply uploads it to ~/.cache/conn3x, checked by sha256; a plan only uses a copy already there. Hosts that can't run it fall back to plain shell commands. With become it runs as root, one agent per host and login user, cached in root's own directory. Commands through it get the PATH the same command would get over SSH: with become, the one sudo sets, its secure_path where sudoers has one, or doas's fixed list; without it, the login's. Overrides the CONN3X_AGENT environment variable: on, off, or require, which fails an apply rather than fall back to the shell. Defaults to off.",
+					Description: "Run commands through the conn3x agent: a small program conn3x copies to the host and keeps running for the whole run, so each command costs one round trip instead of a new SSH session. An apply uploads it to ~/.cache/conn3x, checked by sha256; a plan only uses a copy already there. Hosts that can't run it fall back to plain shell commands. With become it runs as root, one agent per host and login user, cached in root's own directory. Commands through it get the PATH the same command would get over SSH: with become, the fixed root PATH become describes; without it, the login's. Overrides the CONN3X_AGENT environment variable: on, off, or require, which fails an apply rather than fall back to the shell. Defaults to off.",
 				},
 				"timeout": {
 					Type:        cty.String,
@@ -315,7 +315,7 @@ type rootAgent struct {
 // give each user its own rules (NOEXEC, an SELinux role, logging), and a
 // command run as root must carry the rules and the name of whoever ran it.
 func (h *hostConn) attachRoot(ctx context.Context, c agent.Host, upload bool) (*agent.Client, error) {
-	// sudo and doas leave a command different PATHs, so each has its own.
+	// sudo and doas apply different rules to the same login, so each has its own.
 	key := h.rootKey
 	if h.become != nil {
 		key += "\x00" + h.become.Method

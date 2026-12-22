@@ -260,7 +260,8 @@ func TestAgentDeathSurfacesError(t *testing.T) {
 }
 
 func isRootStart(cmd string) bool {
-	return strings.HasPrefix(cmd, "LC_ALL=C exec sudo -S -p 'conn3x-sudo-")
+	// Become.Run's prompted sudo starts the same way; only the agent's sets CONN3X_STEP_PATH.
+	return strings.HasPrefix(cmd, "LC_ALL=C exec sudo -k -S -p 'conn3x-sudo-") && strings.Contains(cmd, "CONN3X_STEP_PATH")
 }
 
 func TestBecomeUsesTheAgent(t *testing.T) {

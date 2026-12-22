@@ -78,6 +78,26 @@ func TestBecomeSetsRootPath(t *testing.T) {
 	}
 }
 
+// With a password, sudo runs an outer shell that prints the start marker
+// before the command's own shell; it sets RootPath first too.
+func TestBecomePromptedOuterShellSetsRootPath(t *testing.T) {
+	s, cfg := becomeServer(t, "password:s3cret")
+	b := &Become{Client: dial(t, cfg), Password: []byte("s3cret")}
+	if _, err := b.Run(context.Background(), "true", nil); err != nil {
+		t.Fatal(err)
+	}
+	want := " -- /bin/sh -c '" + RootPrelude + "printf %s "
+	for _, c := range s.Commands() {
+		if strings.Contains(c, "exec sudo -k -S ") {
+			if !strings.Contains(c, want) {
+				t.Fatalf("prompted sudo ran %q, want it to start with %q", c, want)
+			}
+			return
+		}
+	}
+	t.Fatal("no prompted sudo ran")
+}
+
 func TestBecomeNeedsPasswordButNoneGiven(t *testing.T) {
 	_, cfg := becomeServer(t, "password:s3cret")
 	b := &Become{Client: dial(t, cfg)}
