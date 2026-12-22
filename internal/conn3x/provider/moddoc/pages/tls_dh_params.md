@@ -24,6 +24,8 @@ When `mode` is unset, new files use `0644` and existing files keep their current
 
 **The host needs `openssl`.** Add a `package` step for it first if the image doesn't have it.
 
+**When the file is used.** A TLS 1.2 server uses these parameters for DHE key exchange. From OpenSSL 4.0, which Fedora 45 ships, a server answers a client that offers an RFC 7919 group, such as `ffdhe2048`, with that named group instead, so the file only serves clients that don't offer one. TLS 1.3 never uses it. A crypto policy can also refuse a small file outright: Fedora's `FUTURE` policy rejects anything under 3,072 bits.
+
 ## Removal
 
 When you delete a `tls_dh_params` step, `on_remove` decides what happens on the host. The default, `"forget"`, leaves the file. `"delete"` removes it.
