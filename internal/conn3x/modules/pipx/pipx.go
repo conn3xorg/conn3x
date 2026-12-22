@@ -193,7 +193,8 @@ func candidate(ctx context.Context, r modules.Runner, d Desired, a Actual) (stri
 // where packages come from, how pip reaches them, and which releases count,
 // are passed on, each value as its own quoted word. Options that change
 // only output, caching or patience are left out: -v would mix logs into the
-// report. Anything else, such as --report or -r, is refused by name rather
+// report. --prefer-binary is passed on, since it can make pip pick an older
+// wheel over a newer source-only release, as pipx upgrade will. Anything else, such as --report or -r, is refused by name rather
 // than dropped, since a check that ignored it could pick a different
 // release than pipx upgrade.
 func indexArgs(args []string) (string, error) {
@@ -205,9 +206,9 @@ func indexArgs(args []string) (string, error) {
 		}
 		pass := true
 		switch {
-		case quietOrVerbose.MatchString(args[i]), !joined && (flag == "--quiet" || flag == "--verbose" || flag == "--no-cache-dir" || flag == "--prefer-binary" || flag == "--disable-pip-version-check"):
+		case quietOrVerbose.MatchString(args[i]), !joined && (flag == "--quiet" || flag == "--verbose" || flag == "--no-cache-dir" || flag == "--disable-pip-version-check"):
 			continue
-		case !joined && (flag == "--pre" || flag == "--no-index"):
+		case !joined && (flag == "--pre" || flag == "--no-index" || flag == "--prefer-binary"):
 			b.WriteString(" " + flag)
 			continue
 		case flag == "--timeout":

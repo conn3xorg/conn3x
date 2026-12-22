@@ -235,7 +235,7 @@ func TestIndexArgs(t *testing.T) {
 		{[]string{"--index-url=https://x/simple", "--pre"}, " --index-url 'https://x/simple' --pre"},
 		{[]string{"-i", "https://x", "--extra-index-url", "https://y", "--trusted-host", "y", "--no-index", "--find-links", "/srv/wheels", "--only-binary", ":all:", "--no-binary", "lxml"},
 			" -i 'https://x' --extra-index-url 'https://y' --trusted-host 'y' --no-index --find-links '/srv/wheels' --only-binary ':all:' --no-binary 'lxml'"},
-		{[]string{"-q", "-vv", "--quiet", "--verbose", "--no-cache-dir", "--prefer-binary", "--disable-pip-version-check", "--timeout", "30", "--timeout=5", "--pre"}, " --pre"},
+		{[]string{"-q", "-vv", "--quiet", "--verbose", "--no-cache-dir", "--prefer-binary", "--disable-pip-version-check", "--timeout", "30", "--timeout=5", "--pre"}, " --prefer-binary --pre"},
 		{[]string{"--proxy", "http://proxy:3128", "--cert=/etc/ssl/ca.pem", "--client-cert", "/etc/ssl/me.pem"},
 			" --proxy 'http://proxy:3128' --cert '/etc/ssl/ca.pem' --client-cert '/etc/ssl/me.pem'"},
 		{[]string{"--index-url", "https://x/'; reboot; '"}, ` --index-url 'https://x/'\''; reboot; '\'''`},
