@@ -120,7 +120,9 @@ set -euo pipefail
 # measure now counts as the converters' where it counted it as the
 # rest's, which fell by as much: the two together grew 12 KB. 5 KB to
 # spare.
-converter_budget=4388000
+# 4,393 KB: the quote and loop-item reads brought them to just over
+# 4,388 KB; 5 KB to spare.
+converter_budget=4393000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
