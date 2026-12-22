@@ -116,15 +116,19 @@ func TestPipx(t *testing.T) {
 }
 
 // A step run as another user ignores what the connecting session's
-// environment says to pipx and pip, and its latest check asks the index
-// pipx installed the tool from.
+// environment says about where pipx and pip put things, keeps its index
+// settings, and its latest check asks the index pipx installed the tool
+// from.
 func TestPipxCallerEnvironment(t *testing.T) {
 	h := startHost(t, "ubuntu2404")
 	h.exec("", "sh", "-c", "useradd -m py && apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q pipx")
 	// Installed by hand with an index option pipx stores and upgrades with.
 	h.exec("", "runuser", "-u", "py", "--", "sh", "-c", "cd && HOME=/home/py pipx install --index-url https://pypi.org/simple cowsay==6.0")
-	// Every session root logs in with now points pipx and pip elsewhere.
-	h.exec("", "sh", "-c", `printf '%s\n' 'UsePAM no' 'SetEnv PIPX_HOME=/tmp/elsewhere PIPX_BIN_DIR=/tmp/elsewhere/bin PIP_INDEX_URL=http://127.0.0.1:9/simple XDG_DATA_HOME=/tmp/elsewhere' > /etc/ssh/sshd_config.d/00-conn3x-test.conf && systemctl restart ssh`)
+	// A mirror that has nothing, whose log shows whether pip asked it.
+	h.exec("", "sh", "-c", "mkdir -p /srv/mirror/simple && cd /srv/mirror && nohup python3 -m http.server 8000 >/tmp/mirror.log 2>&1 </dev/null &")
+	// Every session root logs in with now points pipx elsewhere, and pip
+	// at the mirror too.
+	h.exec("", "sh", "-c", `printf '%s\n' 'UsePAM no' 'SetEnv PIPX_HOME=/tmp/elsewhere PIPX_BIN_DIR=/tmp/elsewhere/bin PIP_CACHE_DIR=/tmp/elsewhere/cache XDG_DATA_HOME=/tmp/elsewhere PIP_EXTRA_INDEX_URL=http://127.0.0.1:8000/simple/' > /etc/ssh/sshd_config.d/00-conn3x-test.conf && systemctl restart ssh`)
 
 	w := newWorkdir(t, "pipx_env")
 	w.writeAs("main.circuit.hcl", pipxVars{Port: h.port, KeyFile: h.keyFile, KnownHosts: h.knownHosts})
@@ -135,6 +139,9 @@ func TestPipxCallerEnvironment(t *testing.T) {
 	}
 	if out := h.exec("", "sh", "-c", "ls -A /tmp/elsewhere 2>/dev/null; true"); out != "" {
 		t.Fatalf("pipx used the caller's PIPX_HOME:\n%s", out)
+	}
+	if out := h.exec("", "cat", "/tmp/mirror.log"); !strings.Contains(out, "GET /simple/cowsay/") {
+		t.Fatalf("pip didn't ask the caller's PIP_EXTRA_INDEX_URL:\n%s", out)
 	}
 	if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
 		t.Fatalf("plan after latest is not empty:\n%s", out)

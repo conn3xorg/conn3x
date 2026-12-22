@@ -58,9 +58,10 @@ func TestWithoutCallerPythonEnv(t *testing.T) {
 			}
 			return "\n" + string(out)
 		}
-		// dash itself drops names that aren't shell names, so it only has
-		// to keep what it passes on.
-		before, env := run("env"), run(WithoutCallerPythonEnv("env"))
+		// dash drops names that aren't shell names itself, and the script
+		// runs again under the host's sh, so only what sh passes on can be
+		// kept.
+		before, env := run("exec sh -c env"), run(WithoutCallerPythonEnv("env"))
 		for _, gone := range []string{"PIPX_HOME=", "PIPX_BIN_DIR=", "PIP_CONFIG_FILE=", "PIP_TARGET=", "PIP_CACHE-DIR=", "PIP_cache_dir=", "PIP_A B=", "PIP_*=",
 			"XDG_DATA_HOME=", "XDG_CONFIG_DIRS=", "PYTHONPATH=", "VIRTUAL_ENV=", "PIP_Z="} {
 			if strings.Contains(env, "\n"+gone) {
@@ -75,7 +76,7 @@ func TestWithoutCallerPythonEnv(t *testing.T) {
 			}
 		}
 		// bash as sh passes the odd names on, so the test proves something.
-		if shell[0] == "bash" && !strings.Contains(before, "\nPIP_CACHE-DIR=") {
+		if shell[0] == "bash" && !strings.Contains(run("env"), "\nPIP_CACHE-DIR=") {
 			t.Error("bash didn't pass PIP_CACHE-DIR on, so nothing was tested")
 		}
 	}

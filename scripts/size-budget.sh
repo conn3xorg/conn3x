@@ -124,10 +124,10 @@ converter_budget=3851000
 # 3,205 KB: room for pipx (#1978), about 37 KB, and 5 KB to spare. The
 # rest was 3,163 KB on main at 896acfe3 and 3,200 KB with it; the
 # converters stayed at 3,850 KB.
-# 3,216 KB: room for the pipx follow-ups (#2298), about 9 KB, and 5 KB
-# to spare. The rest was 3,202 KB on main at 0d2f9122 and 3,211 KB with
+# 3,218 KB: room for the pipx follow-ups (#2298), about 11 KB, and 5 KB
+# to spare. The rest was 3,202 KB on main at 0d2f9122 and 3,213 KB with
 # them; the converters were 3,849 KB with them.
-rest_budget=3216000
+rest_budget=3218000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
