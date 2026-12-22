@@ -148,11 +148,11 @@ func TestUserRunsEverything(t *testing.T) {
 		}
 	}
 	for _, cmd := range r.cmds {
-		if !strings.Contains(cmd, "unset PYTHONPATH") {
+		if !strings.Contains(cmd, "-u PYTHONPATH") {
 			t.Errorf("the caller's environment isn't cleared:\n%s", cmd)
 		}
 	}
-	if s := (Desired{Name: "six", Venv: "/opt/v", State: Present}).script("true"); strings.Contains(s, "unset PYTHONPATH") {
+	if s := (Desired{Name: "six", Venv: "/opt/v", State: Present}).script("true"); strings.Contains(s, "-u PYTHONPATH") {
 		t.Errorf("cleared the login's own environment:\n%s", s)
 	}
 	if !strings.Contains(r.cmds[1], "six==1.16.0") {

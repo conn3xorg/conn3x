@@ -176,7 +176,7 @@ func TestApplyAndUser(t *testing.T) {
 		t.Fatalf("ran %q", r.cmds)
 	}
 	for _, cmd := range r.cmds {
-		if !strings.Contains(cmd, "runuser -u 'app'") || !strings.Contains(cmd, "LC_ALL=C") || !strings.Contains(cmd, "unset PYTHONPATH") {
+		if !strings.Contains(cmd, "runuser -u 'app'") || !strings.Contains(cmd, "LC_ALL=C") || !strings.Contains(cmd, "-u PYTHONPATH") {
 			t.Errorf("not run as the user in the C locale:\n%s", cmd)
 		}
 	}
@@ -235,6 +235,9 @@ func TestIndexArgs(t *testing.T) {
 		{[]string{"--index-url=https://x/simple", "--pre"}, " --index-url 'https://x/simple' --pre"},
 		{[]string{"-i", "https://x", "--extra-index-url", "https://y", "--trusted-host", "y", "--no-index", "--find-links", "/srv/wheels", "--only-binary", ":all:", "--no-binary", "lxml"},
 			" -i 'https://x' --extra-index-url 'https://y' --trusted-host 'y' --no-index --find-links '/srv/wheels' --only-binary ':all:' --no-binary 'lxml'"},
+		{[]string{"-q", "-vv", "--quiet", "--verbose", "--no-cache-dir", "--prefer-binary", "--disable-pip-version-check", "--timeout", "30", "--timeout=5", "--pre"}, " --pre"},
+		{[]string{"--proxy", "http://proxy:3128", "--cert=/etc/ssl/ca.pem", "--client-cert", "/etc/ssl/me.pem"},
+			" --proxy 'http://proxy:3128' --cert '/etc/ssl/ca.pem' --client-cert '/etc/ssl/me.pem'"},
 		{[]string{"--index-url", "https://x/'; reboot; '"}, ` --index-url 'https://x/'\''; reboot; '\'''`},
 	} {
 		if got, err := indexArgs(c.in); err != nil || got != c.want {
@@ -254,6 +257,12 @@ func TestIndexArgs(t *testing.T) {
 		{"--index-url", "https://x\n"},
 		{"--editable", "."},
 		{"--constraint", "c.txt"},
+		{"--timeout"},
+		{"--timeout", "--report"},
+		{"--quiet=1"},
+		{"-qv"},
+		{"--proxy", "-r"},
+		{"--log", "/tmp/x"},
 	} {
 		if got, err := indexArgs(bad); err == nil {
 			t.Errorf("%q passed as %q", bad, got)

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -88,7 +89,7 @@ LANGUAGE=; LC_ALL=C; export LANGUAGE LC_ALL
 command -v pipx >/dev/null 2>&1 || { echo "pipx is not installed; put a package step for pipx first" >&2; exit 1; }
 ` + body
 	if d.User != "" {
-		return modules.AsUser(d.User, modules.ClearPythonEnv+s)
+		return modules.AsUser(d.User, modules.WithoutCallerPythonEnv(s))
 	}
 	return s
 }
@@ -189,10 +190,12 @@ func candidate(ctx context.Context, r modules.Runner, d Desired, a Actual) (stri
 
 // indexArgs turns pipx's stored pip arguments into shell words for the
 // candidate check. They come from the host, so only the options that choose
-// where packages come from, and which releases count, are passed on, each
-// value as its own quoted word; anything else, such as --report or -r, is
-// refused by name rather than dropped, since a check that ignored it could
-// pick a different release than pipx upgrade.
+// where packages come from, how pip reaches them, and which releases count,
+// are passed on, each value as its own quoted word. Options that change
+// only output, caching or patience are left out: -v would mix logs into the
+// report. Anything else, such as --report or -r, is refused by name rather
+// than dropped, since a check that ignored it could pick a different
+// release than pipx upgrade.
 func indexArgs(args []string) (string, error) {
 	var b strings.Builder
 	for i := 0; i < len(args); i++ {
@@ -200,14 +203,17 @@ func indexArgs(args []string) (string, error) {
 		if strings.HasPrefix(flag, "--") {
 			flag, val, joined = strings.Cut(flag, "=")
 		}
-		switch flag {
-		case "--pre", "--no-index":
-			if joined {
-				return "", fmt.Errorf("pip argument %q, which the latest check won't pass on", args[i])
-			}
+		pass := true
+		switch {
+		case quietOrVerbose.MatchString(args[i]), !joined && (flag == "--quiet" || flag == "--verbose" || flag == "--no-cache-dir" || flag == "--prefer-binary" || flag == "--disable-pip-version-check"):
+			continue
+		case !joined && (flag == "--pre" || flag == "--no-index"):
 			b.WriteString(" " + flag)
 			continue
-		case "--index-url", "-i", "--extra-index-url", "--trusted-host", "--no-binary", "--only-binary", "--find-links":
+		case flag == "--timeout":
+			pass = false
+		case flag == "--index-url", flag == "-i", flag == "--extra-index-url", flag == "--trusted-host", flag == "--no-binary", flag == "--only-binary", flag == "--find-links",
+			flag == "--proxy", flag == "--cert", flag == "--client-cert":
 		default:
 			return "", fmt.Errorf("pip argument %q, which the latest check won't pass on", args[i])
 		}
@@ -221,10 +227,14 @@ func indexArgs(args []string) (string, error) {
 		if val == "" || strings.HasPrefix(val, "-") || strings.ContainsFunc(val, unicode.IsControl) {
 			return "", fmt.Errorf("pip argument %s %q, which the latest check won't pass on", flag, val)
 		}
-		b.WriteString(" " + flag + " " + ssh.Quote(val))
+		if pass {
+			b.WriteString(" " + flag + " " + ssh.Quote(val))
+		}
 	}
 	return b.String(), nil
 }
+
+var quietOrVerbose = regexp.MustCompile(`^-(q+|v+)$`)
 
 // Owner is whose pipx d acts on: d.User, or the account commands run as
 // when it's unset, so the two spellings of one user name one pipx.

@@ -4,11 +4,13 @@
 package provider
 
 import (
+	"context"
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/opentofu/opentofu/internal/conn3x/modules/pipx"
+	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 	"github.com/opentofu/opentofu/internal/plans/objchange"
 	"github.com/opentofu/opentofu/internal/providers"
 	"github.com/opentofu/opentofu/internal/tfdiags"
@@ -152,5 +154,31 @@ func TestPipxValidateNamesTheAttribute(t *testing.T) {
 		if len(d) != 1 || !tfdiags.GetAttribute(d[0]).Equals(cty.GetAttrPath(want)) {
 			t.Errorf("%s: %v", want, d.Err())
 		}
+	}
+}
+
+// whoRunner answers id -un with the login's name.
+type whoRunner struct{ name string }
+
+func (r whoRunner) Run(_ context.Context, cmd string, _ []byte) (ssh.Result, error) {
+	if cmd == "id -un" {
+		return ssh.Result{Stdout: []byte(r.name + "\n")}, nil
+	}
+	return ssh.Result{ExitCode: 1}, nil
+}
+
+// An unset user and the login's own name lock the same pipx; another
+// user's is apart.
+func TestPipxLockKey(t *testing.T) {
+	key := func(user string) string {
+		t.Helper()
+		k, err := pipxLockKey(context.Background(), whoRunner{"deploy"}, pipx.Desired{Name: "black", User: user})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	if key("") != key("deploy") || key("") == key("app") {
+		t.Fatalf("unset %q, deploy %q, app %q", key(""), key("deploy"), key("app"))
 	}
 }

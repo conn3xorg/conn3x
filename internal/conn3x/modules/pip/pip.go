@@ -178,7 +178,7 @@ fi
 usable() { route_settled "$real" && [ -x "$py" ] && "$py" -I -m pip --version >/dev/null 2>&1; }
 %s`, ssh.Quote(d.Venv), body)
 	if d.User != "" {
-		return modules.AsUser(d.User, modules.ClearPythonEnv+s)
+		return modules.AsUser(d.User, modules.WithoutCallerPythonEnv(s))
 	}
 	return modules.GuardRoot(s, modules.Whole(d.Venv))
 }

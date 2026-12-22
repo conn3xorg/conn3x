@@ -71,15 +71,36 @@ else
 fi`, q, inner)
 }
 
-// ClearPythonEnv is shell that drops what the connecting session's
-// environment would tell pip, pipx or Python, so a script run as another
-// user through AsUser, which keeps the caller's environment, uses that
-// user's own defaults: their HOME, their config, their pipx home. It unsets
-// a fixed list and every PIP_ and PIPX_ variable. The names come from env
-// and only ones that are plain shell names are unset; a multi-line value
-// can only name a variable that isn't set, which unset ignores.
-const ClearPythonEnv = `unset PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONUSERBASE VIRTUAL_ENV XDG_DATA_HOME XDG_BIN_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_CONFIG_HOME
-for v in $(env | sed -n 's/^\(PIPX\{0,1\}_[A-Za-z0-9_]*\)=.*/\1/p'); do
-  case $v in *[!A-Za-z0-9_]*) ;; *) unset "$v" ;; esac
+// WithoutCallerPythonEnv wraps script so it runs without what the
+// connecting session's environment would tell pip, pipx or Python about
+// where things go or which configuration to read. AsUser keeps the caller's
+// environment, so without this a PIPX_HOME there would point another user's
+// pipx somewhere else. It drops every PIPX_ variable, every PIP_ variable
+// but the index, trust and proxy settings, the PYTHON path variables,
+// VIRTUAL_ENV and the XDG directories. The index settings stay: an admin's
+// mirror moving to public PyPI is a dependency-confusion risk, and it breaks
+// a host with no other way out.
+//
+// pip reads PIP_ names case-insensitively and with - for _, so a name such
+// as PIP_INDEX-URL counts too. bash as sh and busybox pass such a name on,
+// and unset can't remove it, so the script is run again through env -u,
+// one name per word, with no eval: names come from env one line each, up to
+// the first =. A multi-line value can only name more variables to drop.
+func WithoutCallerPythonEnv(script string) string {
+	return `set -f
+IFS='
+'
+set --
+for n in $(env | sed -n 's/^\(PIPX\{0,1\}_[^=]*\)=.*/\1/p'); do
+  case $n in
+  PIP_*)
+    k=$(printf '%s' "${n#PIP_}" | tr 'A-Z_' 'a-z-')
+    case ${k#--} in index-url|extra-index-url|trusted-host|find-links|no-index|cert|client-cert|proxy) continue ;; esac
+    ;;
+  esac
+  set -- "$@" -u "$n"
 done
-`
+exec env "$@" -u PYTHONPATH -u PYTHONHOME -u PYTHONSTARTUP -u PYTHONUSERBASE -u PYTHONPYCACHEPREFIX -u VIRTUAL_ENV \
+  -u XDG_DATA_HOME -u XDG_BIN_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u XDG_CONFIG_DIRS -u XDG_DATA_DIRS \
+  sh -c ` + ssh.Quote(script) + "\n"
+}

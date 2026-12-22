@@ -126,7 +126,7 @@ converter_budget=3851000
 # converters stayed at 3,850 KB.
 # 3,216 KB: room for the pipx follow-ups (#2298), about 9 KB, and 5 KB
 # to spare. The rest was 3,202 KB on main at 0d2f9122 and 3,211 KB with
-# them; the converters stayed at 3,850 KB.
+# them; the converters were 3,849 KB with them.
 rest_budget=3216000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
