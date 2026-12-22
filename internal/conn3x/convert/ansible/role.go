@@ -486,6 +486,9 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 		g.seeds["*"] = true
 	}
 	union := g.closure()
+	if filledAnywhere(root) {
+		union["*"], union[filledMark] = true, true
+	}
 	res, err := convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, union)
 	// The gate on a step's filled-in text tripped where the scan saw no
 	// signal: convert again with every value withheld (#2220 rescan 47).

@@ -1127,7 +1127,7 @@ var cmdSecret = regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u['"]?\s*['"]?[^\s'
 	`|(?:^|\s)(?:--proxy-user|-U)[\s=]*['"]?[^\s'":]*['"]?:\S` +
 	`|(?:^|\s)--?[A-Za-z_-]*(?:pass|token|secret)[A-Za-z_-]*[\s=]+-\S` +
 	`|(?:^|\s)--(?:pas|pw)[A-Za-z]*[\s=]+\S` +
-	`|(?:^|\s)(?:-u|--user|-U|--proxy-user)[\s=]+['"]?\{\{`)
+	`|(?:^|\s)(?:-[A-Za-z]*u|--user|-U|--proxy-user)[\s=]*['"]?\{[{%]`)
 
 // bareUserinfo is user:password@host without a scheme: the user may be
 // DOMAIN/user or DOMAIN\user, as Impacket's tools take it, and the host
@@ -1274,7 +1274,7 @@ func argsTrip(module string, t, args map[string]*yaml.Node) string {
 	for k, v := range t {
 		if k == "loop" || strings.HasPrefix(k, "with_") {
 			scalarsIn(v, func(s string) {
-				literalLoop = literalLoop || strings.TrimSpace(jinjaSpan.ReplaceAllString(s, "")) != ""
+				literalLoop = literalLoop || strings.TrimSpace(jinjaReplace(s, func(string) string { return "" })) != ""
 			})
 		}
 	}
@@ -1338,7 +1338,7 @@ func literalIn(n *yaml.Node) bool {
 		if n.Kind == yaml.ScalarNode {
 			s := n.Value
 			found = strings.Contains(n.Tag, "unsafe") || strings.Contains(s, "{% raw") || strings.Contains(s, "{%raw") || strings.Contains(s, "#jinja2:") ||
-				strings.TrimSpace(jinjaSpan.ReplaceAllString(s, "")) != ""
+				strings.TrimSpace(jinjaReplace(s, func(string) string { return "" })) != ""
 			return
 		}
 		for _, c := range n.Content {
@@ -1391,22 +1391,28 @@ func textGate(texts []string) string { return textCheck(texts, true) }
 // textCheck is textGate, with convert.LooksSecret or not.
 func textCheck(texts []string, looks bool) string {
 	var all []string
-	for _, t := range texts {
-		sw := shellWords(t)
-		if strings.ContainsRune(sw, '\ufffe') {
-			return "has an argument written with an escape the converter can't read, which could hold a secret; a step would write it into the plan and state, so write it out plainly"
+	for _, text := range texts {
+		// Each text as written and with each Jinja span one word, with no
+		// space, slash or quote, so its shape can't hide what's around it,
+		// as admin:{{ x }}@h or login {{ u }} password {{ p }} (#2220
+		// rescan 48); and each of those read every way below (rescan 49).
+		bases := []string{text}
+		if j := jinjaOneWord(text); j != text {
+			// A }} or %} left over is a span the converter can't read.
+			if strings.Contains(j, "}}") || strings.Contains(j, "%}") {
+				return "has Jinja the converter can't read, which could hold a secret; a step would write it into the plan and state, so pass it from a sensitive variable where the module takes one"
+			}
+			bases = append(bases, j)
 		}
-		all = append(all, t, sw, escapes.Replace(t), strings.ReplaceAll(t, `\`, ""))
-		// Each Jinja span one word, with no space, slash or quote, so its
-		// shape can't hide what's around it, as admin:{{ x }}@h or
-		// login {{ u }} password {{ p }} (#2220 rescan 48).
-		if j := jinjaSpan.ReplaceAllString(t, "J1nja"); j != t {
-			all = append(all, j, shellWords(j))
-		}
-		// And with every quote taken out, as admin:"x"@h is read past its
-		// quotes (#2220 rescan 48).
-		if q := unquoted.Replace(t); q != t {
-			all = append(all, q)
+		for _, t := range bases {
+			sw := shellWords(t)
+			if strings.ContainsRune(sw, '\ufffe') {
+				return "has an argument written with an escape the converter can't read, which could hold a secret; a step would write it into the plan and state, so write it out plainly"
+			}
+			// As a shell splits it, with printf's escapes decoded, its
+			// backslashes taken out, and every quote taken out, as
+			// admin:"x"@h is read past its quotes (#2220 rescan 48).
+			all = append(all, t, sw, escapes.Replace(t), strings.ReplaceAll(t, `\`, ""), unquoted.Replace(t))
 		}
 	}
 	for _, text := range all {

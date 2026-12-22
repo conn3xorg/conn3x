@@ -410,6 +410,9 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	if first.spent.full || first.spent.git || inv || underTasks(filepath.Dir(path), 2) || noLogAnywhere(root, filepath.Dir(path)) {
 		c.union["*"] = true // what it didn't read could hold any, as could no_log anywhere
 	}
+	if filledAnywhere(root) {
+		c.union["*"], c.union[filledMark] = true, true
+	}
 	res := c.run(doc.Content[0])
 	if c.spent.full {
 		return spentResult(c.file, c.file), nil
@@ -3233,7 +3236,7 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	}
 	// A task the gate trips on is echoed with none of its arguments
 	// (#2220 rescan 45).
-	if _, args := taskModule(mapping(node)); c.tripped[node] || argsTrip(moduleKey(mapping(node)), mapping(node), args) != "" {
+	if _, args := taskModule(mapping(node)); c.tripped[node] || argsTrip(moduleKey(mapping(node)), mapping(node), args) != "" || c.union[filledMark] && slices.ContainsFunc(nodeTexts(node), jinjaIn) {
 		convert.Comment(body, "  Its arguments are left out of this file because they could hold a secret; see the playbook.")
 		return
 	}

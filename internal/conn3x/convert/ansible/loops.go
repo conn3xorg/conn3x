@@ -599,7 +599,7 @@ func (c *converter) readElsewhere(names []string, node *yaml.Node) bool {
 // a lookup's token='x' has; a URL's user information; and every value
 // hideSecretArgs hides, as --password=x has.
 func redactedText(s string) string {
-	s = jinjaSpan.ReplaceAllStringFunc(s, func(span string) string {
+	s = jinjaReplace(s, func(span string) string {
 		return jinjaLiteral.ReplaceAllString(span, "'…'")
 	})
 	s = urlUserinfo.ReplaceAllString(s, "${1}…@")
@@ -619,7 +619,7 @@ func redactedText(s string) string {
 	// What the gate trips on as a whole, quoted, split as a shell splits
 	// it, or across words, as Bearer x or password = x, that no word
 	// shows alone: the whole text goes (#2220 rescan 48).
-	if words == s && (proseCheck(s) || spacedSecretIn(s)) {
+	if proseCheck(words) || spacedSecretIn(words) {
 		return "…"
 	}
 	return words
@@ -656,7 +656,7 @@ func spacedSecretIn(s string) bool {
 // the shell's split, which an apostrophe, as in can't, would join into
 // one word.
 func proseCheck(s string) bool {
-	for _, t := range []string{s, jinjaSpan.ReplaceAllString(s, "J1nja"), unquoted.Replace(s)} {
+	for _, t := range []string{s, jinjaOneWord(s), unquoted.Replace(s)} {
 		if urlSecret(t) || hideSecretArgs(t) != t || cmdSecret.MatchString(t) {
 			return true
 		}
@@ -672,7 +672,6 @@ var spacedSecret = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/
 var wordRe = regexp.MustCompile(`[^\s'"(),;]+`)
 
 var (
-	jinjaSpan    = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}`)
 	jinjaLiteral = regexp.MustCompile(`'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"`)
 	// urlUserinfo is a URL's user information, scheme:// or a CIFS //, up
 	// to its @, with any spaces a reference to it written in a step has: a
