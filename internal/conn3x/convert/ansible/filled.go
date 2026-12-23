@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
@@ -190,7 +191,7 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		"ansible_play_hosts": true, "ansible_play_batch": true, "ansible_play_hosts_all": true, "ansible_play_name": true,
 		"ansible_play_role_names": true, "ansible_role_names": true, "role_names": true, "ansible_index_var": true}
 	composite, scalarBound := map[string]bool{}, map[string]bool{}
-	aliases, noAlias, notMaps := map[string][]string{}, map[string]bool{}, map[string]bool{}
+	aliases, noAlias, notMaps, hasItems := map[string][]string{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	refName := func(x ref) string {
 		if x.field != "" {
 			return x.root + "." + x.field
@@ -209,21 +210,21 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		n := deref(v)
 		if n != nil && (n.Kind == yaml.SequenceNode || n.Kind == yaml.MappingNode) {
 			composite[k] = true
+			hasItems[k] = hasItems[k] || len(n.Content) > 0
 		} else if n != nil {
 			scalarBound[k] = true // what it holds as a list, if it does, isn't written here
 			// A name that only stands for others, as x: "{{ y }}" does,
 			// holds their items and fields.
-			head, rest := ref{}, []ref(nil)
-			if sp := jinjaSpans(n.Value); len(sp) == 1 && sp[0][0] == 0 && sp[0][1] == len(n.Value) && plainSpan.MatchString(n.Value) {
-				head, rest = spanRefs(n.Value)
-			}
-			if head.root == "" || head.field != "" {
-				noAlias[k] = true
-			} else {
-				aliases[k] = append(aliases[k], head.root)
-				for _, r := range rest {
-					aliases[k] = append(aliases[k], refName(r))
+			// Only a lone {{ name }}, or {{ name | default(name) }}, is
+			// one (rescan 58): anything else is checked as a value.
+			if m := aliasRef.FindStringSubmatch(n.Value); m != nil {
+				for _, a := range m[1:] {
+					if a != "" && !slices.Contains(aliases[k], a) {
+						aliases[k] = append(aliases[k], a)
+					}
 				}
+			} else {
+				noAlias[k] = true
 			}
 		}
 		scalarsIn(v, func(s string) { vals[k] = append(vals[k], s) })
@@ -286,8 +287,23 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 				runtime[r] = true
 			}
 			lc := mapping(deref(t["loop_control"]))
+			// An include's literal loop gives its loop_var only those
+			// items, checked as values; any other loop sets it as the play
+			// runs (rescan 58).
+			litInclude := false
+			if mod, _ := taskModule(t); scalar(lc["loop_var"]) != "" && t["with_items"] == nil {
+				switch mod[strings.LastIndex(mod, ".")+1:] {
+				case "include_role", "include_tasks":
+					if l := deref(t["loop"]); l != nil && l.Kind == yaml.SequenceNode && !hasJinja(l) {
+						litInclude = true
+						for _, it := range l.Content {
+							bindAs(scalar(lc["loop_var"]), it, 0)
+						}
+					}
+				}
+			}
 			for _, k := range []string{"loop_var", "index_var"} {
-				if x := scalar(lc[k]); x != "" {
+				if x := scalar(lc[k]); x != "" && (k != "loop_var" || !litInclude) {
 					runtime[x] = true
 				}
 			}
@@ -434,52 +450,96 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			unplain = append(unplain, y)
 		}
 	}
-	for changed := true; changed; {
-		changed = false
-		for x, vs := range vals {
-			for _, v := range vs {
-				if m := loneRef.FindStringSubmatch(v); m != nil && composite[m[1]] && !composite[x] {
-					composite[x], changed = true, true
+	// A value that is one span stands for what it reads: a list or a map
+	// it reads makes it one too (rescan 58), spread back along a worklist.
+	spanReaders := map[string][]string{}
+	for x, vs := range vals {
+		for _, v := range vs {
+			sp := jinjaSpans(v)
+			if len(sp) != 1 || sp[0][0] != 0 || sp[0][1] != len(v) {
+				continue
+			}
+			head, rest := spanRefs(v)
+			for _, y := range append([]ref{head}, rest...) {
+				if y.root != "" {
+					spanReaders[refName(y)] = append(spanReaders[refName(y)], x)
+					if y.field != "" {
+						spanReaders[y.root] = append(spanReaders[y.root], x)
+					}
 				}
+			}
+		}
+	}
+	var cq []string
+	for x := range composite {
+		cq = append(cq, x)
+	}
+	for ; len(cq) > 0; cq = cq[1:] {
+		for _, x := range spanReaders[cq[0]] {
+			if !composite[x] {
+				composite[x] = true
+				cq = append(cq, x)
 			}
 		}
 	}
 	// resolves reports whether check c holds: its name bound and set by
 	// nothing at run time, its values good in the class b was worked out
-	// for. A field no item, or no map, has is the default's to fill,
-	// where its list or map is the tree's own; a name that only stands
-	// for others gives their items and fields.
-	var resolves func(c nameCheck, b map[string]bool, depth int) bool
-	resolves = func(c nameCheck, b map[string]bool, depth int) bool {
-		root, suffix, _ := strings.Cut(c.name, ".")
-		_, isBound := vals[c.name]
-		_, rootBound := vals[root]
-		if runtime[root] || depth > 32 {
-			return false
+	// for, a list or a map only where it may stand. A field no binding
+	// has is the root's, read whole (rescan 58); a name that only stands
+	// for others gives what they hold. memo is the class's word on each
+	// check, false while it's being worked out, so a cycle fails.
+	type memoKey struct {
+		name             string
+		listOK, rootOnly bool
+	}
+	var resolves func(c nameCheck, b map[string]bool, memo map[memoKey]bool) bool
+	resolves = func(c nameCheck, b map[string]bool, memo map[memoKey]bool) bool {
+		key := memoKey(c)
+		if r, ok := memo[key]; ok {
+			return r
 		}
-		// A field or the items of a name bound as one string, too: only
-		// what the names it stands for hold.
-		if suffix != "" && scalarBound[root] {
-			if noAlias[root] || len(aliases[root]) == 0 {
+		memo[key] = false
+		r := func() bool {
+			root, suffix, _ := strings.Cut(c.name, ".")
+			_, isBound := vals[c.name]
+			if runtime[root] {
 				return false
 			}
-			for _, a := range aliases[root] {
-				if !resolves(nameCheck{a + "." + suffix, c.listOK, c.rootOnly}, b, depth+1) {
+			// A field or the items of a name bound as one string: only
+			// what the names it stands for hold.
+			if suffix != "" && scalarBound[root] {
+				if noAlias[root] || len(aliases[root]) == 0 {
 					return false
 				}
+				for _, a := range aliases[root] {
+					if !resolves(nameCheck{a + "." + suffix, c.listOK, c.rootOnly}, b, memo) {
+						return false
+					}
+				}
+				if !isBound {
+					return true // the names it stands for settle it
+				}
 			}
-		}
-		switch {
-		case !isBound && (suffix == "" || !rootBound):
-			return false
-		case suffix != "" && suffix != "[]" && notMaps[root]:
-			return false // an item that isn't a map, a list or a name: its field isn't here
-		case !isBound, c.rootOnly:
+			switch {
+			case !isBound && suffix == "":
+				return false
+			case !isBound && suffix == "[]" && !scalarBound[root] && !hasItems[root]:
+				return true // an empty list or map: no item to read
+			case !isBound:
+				// No binding has this field: the root whole, as Jinja may
+				// read x.1 as x[1], or a key 01 as 1.
+				return resolves(nameCheck{root, c.listOK, false}, b, memo)
+			case suffix != "" && suffix != "[]" && notMaps[root]:
+				return false // an item that isn't a map, a list or a name: its field isn't here
+			case c.rootOnly:
+				return true
+			case b[c.name], !c.listOK && composite[c.name]:
+				return false
+			}
 			return true
-		case b[c.name], !c.listOK && composite[c.name]:
-			return false
-		}
-		return true
+		}()
+		memo[key] = r
+		return r
 	}
 	byClass := map[string][]structRead{}
 	for _, r := range sreads {
@@ -512,10 +572,11 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 				}
 			}
 		}
+		memo := map[memoKey]bool{}
 		for _, r := range rs {
 			ok := true
 			for _, c := range r.checks {
-				if !resolves(c, b, 0) {
+				if !resolves(c, b, memo) {
 					ok = false
 				}
 			}
@@ -537,4 +598,11 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		}
 	}
 	return tripped || err != nil, why, reads
+}
+
+// hasJinja reports whether any scalar under n holds Jinja.
+func hasJinja(n *yaml.Node) bool {
+	j := false
+	scalarsIn(n, func(s string) { j = j || jinjaIn(s) || strings.Contains(s, "{%") })
+	return j
 }

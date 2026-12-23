@@ -728,6 +728,9 @@ func jinjaNames(s string, bare bool, f func(string)) {
 		parts = jinjaPart.FindAllString(s, -1)
 	}
 	for _, p := range parts {
+		if nonASCIIName(p) && (bare || strings.Contains(p, "{")) {
+			f("*") // a name past ASCII, which the scan doesn't read (rescan 58)
+		}
 		if builtName(p) {
 			f("*") // a name built at run time, or a template's: it could be any
 		}

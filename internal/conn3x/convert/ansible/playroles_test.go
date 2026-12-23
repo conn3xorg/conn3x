@@ -240,8 +240,8 @@ func TestConvertPlayRolesLoop(t *testing.T) {
 	hcl := string(res.HCL)
 	for _, want := range []string{
 		"module \"web\" {\n  source = \"./circuit-web\"",
-		"module \"web_2\" {\n  source = \"./circuit-web-each\"", "web_port = var.web_2_web_port", "depends_on = [module.web]",
-		"module \"web_3\" {\n  source = \"./circuit-web-each\"", "web_port = var.web_3_web_port", "depends_on = [module.web_2]",
+		"module \"web_2\" {\n  source = \"./circuit-web-each\"", "web_port = 80\n", "depends_on = [module.web]",
+		"module \"web_3\" {\n  source = \"./circuit-web-each\"", "web_port = 8080", "depends_on = [module.web_2]",
 	} {
 		if !strings.Contains(hcl, want) {
 			t.Errorf("output lacks %q:\n%s", want, hcl)
@@ -254,10 +254,10 @@ func TestConvertPlayRolesLoop(t *testing.T) {
 	if i := strings.Index(v, "variable \"web_port\""); i < 0 || strings.Contains(v[i:], "default") {
 		t.Errorf("the looped circuit should require web_port:\n%s", v)
 	}
-	// The loop_var gives web_port a value as the play runs, so the rule
-	// withholds its default in the plain circuit too (#2220 rescan 57).
-	if v := string(res.Files["circuit-web/variables.tf"]); strings.Contains(v, "default     = 80") {
-		t.Errorf("the plain circuit should withhold web_port's default:\n%s", v)
+	// The include's literal loop gives web_port only items the rule
+	// checks, so the default stays (#2220 rescan 58).
+	if v := string(res.Files["circuit-web/variables.tf"]); !strings.Contains(v, "default     = 80") {
+		t.Errorf("the plain circuit should keep web_port's default:\n%s", v)
 	}
 
 	for task, want := range map[string]string{

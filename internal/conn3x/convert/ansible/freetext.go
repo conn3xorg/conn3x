@@ -434,6 +434,7 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 	isLoop := func(n string) bool { return n == loopVar || n == "ansible_loop" || n == "item" }
 	fields, whole, loops := map[string]bool{}, false, false
 	outer := false // item under another loop_var: an outer loop's, which isn't here
+	readsLoopInfo := false
 	scalarsIn(v, func(s string) {
 		for _, sp := range jinjaSpans(s) {
 			span := s[sp[0]:sp[1]]
@@ -445,6 +446,7 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 					outer = true
 				case isLoop(ref.root):
 					loops = true
+					readsLoopInfo = readsLoopInfo || ref.root == "ansible_loop"
 					// Only the head's own field narrows what it reads; the
 					// item anywhere else is read whole (rescan 57).
 					if i == 0 && ref.root != "ansible_loop" && ref.field != "" {
@@ -464,6 +466,7 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 				}
 				if isLoop(m) && m != head.root {
 					loops, whole = true, true
+					readsLoopInfo = readsLoopInfo || m == "ansible_loop"
 				}
 			}
 		}
@@ -493,6 +496,11 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 				whole = true // a field of the value: the value whole
 			}
 		}
+	}
+	// ansible_loop is a map, and a with_dict item whole one too: where
+	// one string goes, free text (rescan 58).
+	if !listOK && (dict && whole || readsLoopInfo) {
+		return r, false
 	}
 	r.seeds = append(r.seeds, loopVar, "ansible_loop")
 	if items.Kind == yaml.ScalarNode {
@@ -598,6 +606,10 @@ func loopItems(items *yaml.Node, mod, k string, listOK, dict, whole bool, fields
 				continue
 			}
 			for f := range fields {
+				if m[f] == nil {
+					check(it) // a field it lacks: the item whole (rescan 58)
+					continue
+				}
 				check(m[f])
 			}
 		}
@@ -651,6 +663,10 @@ func stripQuoted(s string) string {
 	return jinjaLiteral.ReplaceAllString(s, "''")
 }
 
+// aliasRef is a value that only stands for another name: {{ name }}, or
+// {{ name | default(name) }}.
+var aliasRef = regexp.MustCompile(`^\{\{-?\s*([A-Za-z_]\w*)\s*(?:\|\s*(?:default|d)\(\s*([A-Za-z_]\w*)\s*\)\s*)?-?\}\}$`)
+
 // plainField is a plain span's name and the first field of it read;
 // defaultRef a default's.
 var (
@@ -668,7 +684,7 @@ func plainRefs(v *yaml.Node) bool {
 			ok = false
 		}
 		for _, sp := range jinjaSpans(s) {
-			if !plainSpan.MatchString(s[sp[0]:sp[1]]) {
+			if !plainSpan.MatchString(s[sp[0]:sp[1]]) || nonASCIIName(s[sp[0]:sp[1]]) {
 				ok = false
 			}
 		}
@@ -1053,7 +1069,7 @@ func freeNames(s string, bare bool, f func(string)) {
 		}
 	}
 	for _, p := range parts {
-		if builtName(p) || varsSelf.MatchString(p) || aggregateRead(p) {
+		if builtName(p) || varsSelf.MatchString(p) || aggregateRead(p) || nonASCIIName(p) {
 			f("*") // a name built at run time, or read by one: it could be any
 		}
 		skip := map[int]bool{}
@@ -1068,4 +1084,11 @@ func freeNames(s string, bare bool, f func(string)) {
 			}
 		}
 	}
+}
+
+// nonASCIIName reports whether Jinja span s has a rune past ASCII outside
+// its quoted literals: Jinja reads a name in any script, which the scan's
+// names don't, so it could be any name (rescan 58).
+func nonASCIIName(s string) bool {
+	return strings.ContainsFunc(stripQuoted(s), func(r rune) bool { return r > unicode.MaxASCII })
 }

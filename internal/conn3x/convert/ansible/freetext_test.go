@@ -4,9 +4,11 @@
 package ansible
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The structural rule (#2220): a value free text reads is never written,
@@ -249,5 +251,65 @@ func TestStructuredRescan57(t *testing.T) {
 			}
 			leaks(t, res, "ZZS")
 		})
+	}
+}
+
+// Rescan 58: a field no binding has is the root's, read whole; a list or
+// a map reaches a string argument through any name a span reads, a
+// with_dict item or ansible_loop; a name past ASCII could be any name.
+func TestStructuredRescan58(t *testing.T) {
+	const head = "- hosts: web\n  gather_facts: false\n  vars:\n    p: ZZSpw\n"
+	for name, tc := range map[string]struct {
+		vars, play, tasks string
+		files             map[string]string
+	}{
+		"F-M1 dotted index":     {vars: "    x: [{cred: a}, {cred: \"lftp {{ p }} h\"}]\n", tasks: "    - user: {name: \"{{ x.1.cred }}\"}\n"},
+		"F-M1 int-ish key":      {vars: "    x: {\"01\": \"lftp {{ p }} h\"}\n", tasks: "    - user: {name: \"{{ x.1 }}\"}\n"},
+		"F-M1 item lacks field": {tasks: "    - user: {name: \"{{ item.n }}\"}\n      loop: [{n: a}, {m: \"lftp {{ p }} h\"}]\n"},
+		"F-M1 subscript alias":  {vars: "    z: [{f: \"lftp {{ p }} h\"}]\n    y: \"{{ z[0] }}\"\n", tasks: "    - user: {name: \"{{ y.f }}\"}\n"},
+		"F-M1 dotted default":   {vars: "    z: {f: \"lftp {{ p }} h\"}\n    y: \"{{ w | default(z.f) }}\"\n", tasks: "    - user: {name: \"{{ y.g }}\"}\n"},
+		"F-C1 with_items map":   {vars: "    m: {cred: \"lftp {{ p }} h\"}\n", tasks: "    - user: {name: \"{{ item }}\"}\n      with_items: \"{{ m }}\"\n"},
+		"F-C1 with_dict whole":  {vars: "    d: {k: \"lftp {{ p }} h\"}\n", tasks: "    - user: {name: \"{{ item }}\"}\n      with_dict: \"{{ d }}\"\n"},
+		"F-C1 ansible_loop":     {tasks: "    - user: {name: \"{{ ansible_loop.allitems }}\"}\n      loop: [\"lftp {{ p }} h\"]\n      loop_control: {extended: true}\n"},
+		"F-C1 non-lone alias":   {vars: "    z: [lftp, \"{{ p }}\"]\n    y: \"{{ z | default('a') }}\"\n", tasks: "    - file: {path: /srv/x, owner: \"{{ y }}\"}\n"},
+		"F-C1 field alias":      {vars: "    z: {f: [lftp, \"{{ p }}\"]}\n    y: \"{{ z.f }}\"\n", tasks: "    - file: {path: /srv/x, owner: \"{{ y }}\"}\n"},
+		"F-U1 non-ASCII name":   {play: "  vars_files: [v.yml]\n", tasks: "    - user: {name: \"{{ é1 }}\"}\n", files: map[string]string{"v.yml": "é1: \"lftp {{ p }} h\"\n"}},
+		"F-U1 in free text":     {play: "  vars_files: [v.yml]\n", tasks: "    - shell: \"lftp {{ ｐ }} h\"\n", files: map[string]string{"v.yml": "ｐ: \"{{ p }}\"\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			use := "    - file: {path: \"/srv/{{ p }}\", state: directory}\n"
+			files := map[string]string{"site.yml": head + tc.vars + tc.play + "  tasks:\n" + tc.tasks + use}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			dir := writeRole(t, files)
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}
+
+// Rescan 58's DoS: a name standing for four others at each of 18 levels,
+// and 20,000 names each standing for the last, convert in bounded time.
+func TestResolveBounded(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("- hosts: web\n  gather_facts: false\n  vars:\n    v0: a\n")
+	for i := 1; i <= 18; i++ {
+		fmt.Fprintf(&b, "    v%d: \"{{ v%d | default(v%d) }}\"\n", i, i-1, i-1)
+	}
+	for i := 0; i < 20000; i++ {
+		fmt.Fprintf(&b, "    c%d: \"{{ c%d }}\"\n", i+1, i)
+	}
+	b.WriteString("    c0: [a]\n  tasks:\n    - user: {name: \"{{ v18.f }}\"}\n    - file: {path: /srv/x, owner: \"{{ c20000 }}\"}\n")
+	dir := writeRole(t, map[string]string{"site.yml": b.String()})
+	start := time.Now()
+	if _, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 30*time.Second {
+		t.Errorf("took %s", d)
 	}
 }

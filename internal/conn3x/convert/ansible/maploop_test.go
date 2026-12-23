@@ -19,7 +19,7 @@ func TestLiteralMapLoop(t *testing.T) {
       user: {name: "{{ item.name }}", shell: "{{ item.shell | default('/bin/sh') }}"}
       loop:
         - {name: alice, shell: /bin/bash}
-        - {name: bob}
+        - {name: bob, shell: /bin/sh}
     - name: Twice
       user: {name: "{{ item.name }}"}
       loop: [{name: a}, {name: a}]
@@ -44,7 +44,7 @@ func TestLiteralMapLoop(t *testing.T) {
 	}
 	want := map[string]string{
 		"Twice":   `with name "a" twice`,
-		"Missing": "item 2 doesn't have shell",
+		"Missing": "loops over items it reads", // an item lacking the field is read whole (#2220 rescan 58)
 		"Whole":   "loops over items it reads", // a map read whole where one string goes is free text (#2220 rescan 57)
 		"Mode":    "is not an octal mode",
 	}
@@ -119,12 +119,15 @@ func TestRoleLoopItemDefaults(t *testing.T) {
 	}{
 		{name: "omit, item has it", read: "default(omit)", defaults: "[{name: a, shell: /bin/zsh}]",
 			typ: "shell = optional(string)", item: `shell = "/bin/zsh"`},
+		// An item that lacks the field leaves the default to the root read
+		// whole, a list where one string goes, so it's withheld (#2220
+		// rescan 58).
 		{name: "omit, item lacks it", read: "default(omit)", defaults: "[{name: a}]",
-			typ: "shell = optional(string)", item: `{ name = "a" }`},
+			typ: "shell = optional(string)"},
 		{name: "true, item has it", read: "default(true)", defaults: "[{name: a, shell: /bin/zsh}]",
 			typ: `shell = optional(string, "True")`, item: `shell = "/bin/zsh"`},
 		{name: "true, item lacks it", read: "default(True)", defaults: "[{name: a}]",
-			typ: `shell = optional(string, "True")`, item: `{ name = "a" }`},
+			typ: `shell = optional(string, "True")`},
 		{name: "false", read: "default(false)", defaults: "[{name: a}]",
 			typ: `shell = optional(string, "False")`},
 		{name: "False", read: "default(False)", defaults: "[{name: a}]",
@@ -176,7 +179,9 @@ func TestLiteralMapLoopOmit(t *testing.T) {
 		name, loop, review string
 	}{
 		{name: "has it", loop: "[{name: a, shell: /bin/zsh}]"},
-		{name: "lacks it", loop: "[{name: a}]", review: "item 1 doesn't have shell, which default(omit) leaves out"},
+		// An item lacking the field is read whole, a map where one string
+		// goes: free text (#2220 rescan 58).
+		{name: "lacks it", loop: "[{name: a}]", review: "loops over items it reads"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := convertString(t, "- hosts: all\n  become: true\n  tasks:\n    - user: {name: \"{{ item.name }}\", shell: \"{{ item.shell | default(omit) }}\"}\n      loop: "+tc.loop+"\n")
