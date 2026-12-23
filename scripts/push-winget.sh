@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Copyright (c) The Conn3x Authors
+# SPDX-License-Identifier: MPL-2.0
+#
+# Open the winget-pkgs pull request for a published release, from the
+# manifests GoReleaser left in DIST/winget. GoReleaser used to open it during
+# the draft build, and a draft's files are a 404 to winget's validation, so
+# the pull request failed with URL-Validation-Error until a moderator re-ran
+# it (#2342). Run after scripts/push-manifests.sh has seen the release
+# published.
+#
+#   scripts/push-winget.sh VERSION DIST
+#
+# Before anything is pushed, it checks that:
+#   - DIST/checksums.txt is signed by this repository's release workflow;
+#   - every InstallerUrl is this release's download and its InstallerSha256
+#     is the one checksums.txt gives for that file;
+#   - each download, fetched now, has that hash.
+#
+# RELEASE_TOKEN reads the release (the workflow's own token). WINGET_TOKEN
+# writes to the jamesconwaydev/winget-pkgs fork and opens the pull request.
+# DRY_RUN=1 runs every check and prints the pull request it would open,
+# without writing anything. Run by hand from the release run's manifests
+# artifact if the step failed.
+set -euo pipefail
+
+version=$1 dist=$2
+repo=${GITHUB_REPOSITORY:-conn3xorg/conn3x}
+id=Conn3x.Conn3x
+fork=jamesconwaydev/winget-pkgs
+upstream=microsoft/winget-pkgs
+base=master
+: "${RELEASE_TOKEN:?}"
+[ -n "${DRY_RUN:-}" ] || : "${WINGET_TOKEN:?}"
+
+echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  || { echo "version must look like 0.1.0 or 0.2.0-rc.1, got: $version" >&2; exit 1; }
+# As skip_upload: auto did, a prerelease such as 1.0.0-rc.1 doesn't go to winget.
+case $version in
+  *-*) echo "v$version is a prerelease; no winget pull request"; exit 0 ;;
+esac
+
+[ "$(GH_TOKEN=$RELEASE_TOKEN gh release view "v$version" -R "$repo" --json isDraft -q .isDraft)" = false ] \
+  || { echo "v$version is still a draft; winget would get 404s. Nothing pushed." >&2; exit 1; }
+
+# GoReleaser's default path: manifests/<first letter>/<Publisher>/<Name>/<version>.
+path="manifests/c/Conn3x/Conn3x/$version"
+dir="$dist/winget/$path"
+installer="$dir/$id.installer.yaml"
+files=("$dir/$id.yaml" "$installer" "$dir/$id.locale.en-US.yaml")
+for f in "${files[@]}" "$dist/checksums.txt" "$dist/checksums.txt.sigstore.json"; do
+  [ -s "$f" ] || { echo "$f is missing or empty" >&2; exit 1; }
+done
+for f in "${files[@]}"; do
+  if ! grep -qx "PackageIdentifier: $id" "$f" || ! grep -qx "PackageVersion: $version" "$f"; then
+    echo "$f is not the manifest for $id $version" >&2; exit 1
+  fi
+done
+
+cosign verify-blob \
+  --certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/heads/main" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --bundle "$dist/checksums.txt.sigstore.json" "$dist/checksums.txt"
+
+# One "URL SHA256" line per installer, in the order GoReleaser wrote them.
+pairs=$(awk '$1 == "InstallerUrl:" { u = $2 } $1 == "InstallerSha256:" { print u, $2; u = "" }' "$installer")
+[ -n "$pairs" ] || { echo "$installer lists no installers" >&2; exit 1; }
+[ "$(grep -c '^ *InstallerUrl:' "$installer")" = "$(echo "$pairs" | wc -l | tr -d ' ')" ] \
+  || { echo "$installer has an InstallerUrl without an InstallerSha256" >&2; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+prefix="https://github.com/$repo/releases/download/v$version/"
+while read -r url sha; do
+  name=${url#"$prefix"}
+  [[ "$url" == "$prefix"* && "$name" =~ ^[A-Za-z0-9._-]+$ ]] \
+    || { echo "$url is not a download from $repo v$version" >&2; exit 1; }
+  want=$(awk -v n="$name" '$2 == n { print $1 }' "$dist/checksums.txt")
+  [ -n "$want" ] && [ "$sha" = "$want" ] \
+    || { echo "$name: manifest says ${sha:-nothing}, signed checksums.txt says ${want:-nothing}" >&2; exit 1; }
+  curl -fsSL --retry 3 -o "$tmp/$name" "$url" \
+    || { echo "$url can't be downloaded; winget would fail too" >&2; exit 1; }
+  got=$(sha256sum "$tmp/$name" | cut -d' ' -f1)
+  [ "$got" = "$want" ] || { echo "$url downloads as $got, not the signed $want" >&2; exit 1; }
+  echo "$name: $sha matches checksums.txt and the download"
+done <<<"$pairs"
+
+# The same branch, commits and title GoReleaser used.
+branch="$id-$version"
+title="New version: $id $version"
+head="${fork%%/*}:$branch"
+if [ -n "${DRY_RUN:-}" ]; then
+  echo "dry run: would push to $fork@$branch:"
+  for f in "${files[@]}"; do echo "  $path/${f##*/}"; done
+  echo "dry run: would open $upstream pull request from $head into $base: $title"
+  exit 0
+fi
+
+wg() { GH_TOKEN=$WINGET_TOKEN gh api "$@"; }
+
+existing=$(wg "repos/$upstream/pulls?head=$head&state=open" -q '.[0].html_url // empty')
+if [ -n "$existing" ]; then
+  echo "already open: $existing"
+  exit 0
+fi
+
+# Like GoReleaser: bring the fork up to date first, and carry on if it can't.
+wg -X POST "repos/$fork/merge-upstream" -f branch="$base" -q .message \
+  || echo "could not sync $fork with $upstream; branching from the fork's $base" >&2
+if ! wg "repos/$fork/git/ref/heads/$branch" --silent 2>/dev/null; then
+  from=$(wg "repos/$fork/git/ref/heads/$base" -q .object.sha)
+  wg -X POST "repos/$fork/git/refs" -f ref="refs/heads/$branch" -f sha="$from" --silent
+fi
+for f in "${files[@]}"; do
+  case $f in
+    *.installer.yaml) what="installer" ;;
+    *.locale.*) what="locale" ;;
+    *) what="version" ;;
+  esac
+  target="$path/${f##*/}"
+  sha=$(wg "repos/$fork/contents/$target?ref=$branch" -q .sha 2>/dev/null || true)
+  args=(-X PUT "repos/$fork/contents/$target" -f branch="$branch" -f message="$title: add $what"
+    -f content="$(base64 <"$f" | tr -d '\n')")
+  [ -z "$sha" ] || args+=(-f sha="$sha")
+  wg "${args[@]}" -q '"pushed \(.content.path) as \(.commit.sha[0:7])"'
+done
+
+template=$(wg "repos/$upstream/contents/.github/PULL_REQUEST_TEMPLATE.md?ref=$base" \
+  -H 'Accept: application/vnd.github.raw' 2>/dev/null || true)
+body=$(printf '%s\n###### Manifest generated with [GoReleaser](https://goreleaser.com), submitted once the release was published\n' "$template")
+wg -X POST "repos/$upstream/pulls" -f title="$title" -f head="$head" -f base="$base" -f body="$body" \
+  -F maintainer_can_modify=true -q '"opened \(.html_url)"'

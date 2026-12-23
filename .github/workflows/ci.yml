@@ -60,6 +60,7 @@ jobs:
           bash scripts/no-binaries_test.sh
           bash scripts/build-agent_test.sh
           bash scripts/stable-channel_test.sh
+          bash scripts/push-winget_test.sh
           python3 scripts/dashboards_test.py
           python3 scripts/advisory_watch_test.py
           python3 scripts/gen_watchlist_test.py

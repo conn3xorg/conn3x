@@ -106,7 +106,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
       - id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -137,6 +136,9 @@ jobs:
           path: |
             dist/homebrew/Casks/conn3x.rb
             dist/scoop/conn3x.json
+            dist/winget/manifests/
+            dist/checksums.txt
+            dist/checksums.txt.sigstore.json
           if-no-files-found: error
       # The image gets the same provenance as the archives (#2285), pushed
       # beside it in the registry, so `gh attestation verify oci://...` works.
@@ -177,3 +179,17 @@ jobs:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ inputs.version }}
         run: scripts/push-manifests.sh "$VERSION" dist
+      # winget waits too (#2342). Its validation downloads every InstallerUrl
+      # the moment the pull request opens, so a pull request opened during
+      # the draft build failed with URL-Validation-Error until a moderator
+      # re-ran it. The step before only finishes once the release is
+      # published; the script checks that again, checks the manifests
+      # against the signed checksums.txt and the live downloads, then opens
+      # the pull request from James's fork.
+      - name: Open the winget pull request once the release is published
+        timeout-minutes: 30
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: scripts/push-winget.sh "$VERSION" dist

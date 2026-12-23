@@ -168,8 +168,8 @@ scoops:
     # release is published, and skips a prerelease as auto did (#1855).
     skip_upload: true
 
-# Opens a pull request on microsoft/winget-pkgs from James's fork; the
-# package's moderators merge it.
+# The manifests for a pull request on microsoft/winget-pkgs from James's
+# fork; the package's moderators merge it.
 winget:
   - name: conn3x
     package_identifier: Conn3x.Conn3x
@@ -186,12 +186,15 @@ winget:
     copyright: Copyright (c) The Conn3x Authors
     release_notes_url: "https://github.com/conn3xorg/conn3x/releases/tag/{{ .Tag }}"
     tags: [configuration-management, iac, infrastructure-as-code, opentofu, terraform, windows-server]
-    skip_upload: auto
+    # As with the cask: winget's validation fetches every InstallerUrl as
+    # soon as the pull request opens, and a draft's files are a 404. The
+    # manifests are left in dist/ and scripts/push-winget.sh opens the pull
+    # request once the release is published (#2342).
+    skip_upload: true
     repository:
       owner: jamesconwaydev
       name: winget-pkgs
       branch: "Conn3x.Conn3x-{{ .Version }}"
-      token: "{{ .Env.WINGET_TOKEN }}"
       pull_request:
         enabled: true
         base:
