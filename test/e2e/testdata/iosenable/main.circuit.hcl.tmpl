@@ -10,6 +10,16 @@ circuit "ios" {
     become_password_file = "{{.PasswordFile}}"
   }
 
+  step "banner" {
+    ios_banner {
+      type = "exec"
+      text = <<-EOT
+        Privileged access is logged.
+        Enter your password:
+      EOT
+    }
+  }
+
   step "name" {
     ios_hostname {
       name = "c3x-enable"

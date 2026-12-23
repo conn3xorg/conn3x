@@ -29,6 +29,7 @@ type enableLogin struct {
 	host       string // the hostname in the prompt; "" is r1
 	hangUp     bool   // the session ends right after the password
 	stderr     string // what the session wrote to stderr
+	showSecret bool   // show privilege prints the secret, as a config line might
 
 	mu    sync.Mutex
 	typed []string // every line the CLI read, in every session
@@ -107,6 +108,9 @@ func (f *enableLogin) serve(in *bufio.Scanner, out *io.PipeWriter) {
 			reply += prompt()
 		case l == "show privilege" && priv:
 			reply += "\r\nCurrent privilege level is 15" + prompt()
+			if f.showSecret {
+				reply = "\r\nenable password " + f.secret + reply
+			}
 		default:
 			reply += "\r\n% Invalid input detected at '^' marker." + prompt()
 		}
@@ -309,7 +313,8 @@ func TestEnableIgnoresTheBanner(t *testing.T) {
 	}
 
 	// A % line in the banner isn't a refusal of the step.
-	pct := &enableLogin{secret: enSecret, banner: "\r\n% Unauthorised access is prohibited\r\n"}
+	// Nor is one that reads like enable's refusal.
+	pct := &enableLogin{secret: enSecret, banner: "\r\n% Unauthorised access is prohibited\r\n% Access denied to anyone else\r\n"}
 	if _, err := showPrivilege(t, pct, []byte(enSecret)); err != nil {
 		t.Fatal(err)
 	}
@@ -332,5 +337,10 @@ func TestEnableHidesThePasswordEverywhere(t *testing.T) {
 	}
 	if _, err := showPrivilege(t, &enableLogin{secret: enSecret, stderr: "Password: " + enSecret}, []byte(enSecret)); err != nil {
 		t.Fatal(err)
+	}
+	// Nor in the step's own output, after enable.
+	out, err := showPrivilege(t, &enableLogin{secret: enSecret, showSecret: true}, []byte(enSecret))
+	if err != nil || !strings.Contains(out, "enable password <hidden>") {
+		t.Fatalf("%q, %v", out, err)
 	}
 }

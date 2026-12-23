@@ -24,8 +24,18 @@ import (
 //	username ops privilege 1 secret 0 <anything>
 //	ip ssh pubkey-chain / username ops / key-string <the key's .pub>
 //	archive / path unix:conn3x (flash:conn3x on hardware)
+//	banner motd #
+//	Authorised users only.
+//	% Access denied to everyone else
+//	Enter your password:
+//	#
 //
-// It renames the device to c3x-enable and leaves it so.
+// The banner reads like enable's prompts, so the run checks Conn3x waits
+// for the real prompt. The circuit adds an exec banner with a line ending
+// in "password:" too, which later logins in the test meet after the motd
+// (ios_banner refuses a line starting with %, so that one is set by hand).
+// It renames the device to c3x-enable and sets the exec banner, and
+// leaves both so.
 func TestIOSEnable(t *testing.T) {
 	addr, key := os.Getenv("CONN3X_IOS_E2E"), os.Getenv("CONN3X_IOS_KEY")
 	if addr == "" || key == "" {
