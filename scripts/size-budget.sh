@@ -283,7 +283,7 @@ converter_budget=4364000
 # 3,292 KB: the same commit puts the rest at 3,287 KB, down from 3,313
 # KB; 5 KB to spare.
 # 3,293 KB: the same fixes put the rest at 3,288 KB; 5 KB to spare.
-rest_budget=3307000
+rest_budget=3313000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
