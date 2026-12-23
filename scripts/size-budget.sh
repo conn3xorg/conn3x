@@ -138,7 +138,8 @@ set -euo pipefail
 # 4,350 KB: the structural rule replaces the fill, and rebased onto
 # main at 7217e6e7 the converters measure 4,345 KB, down from 4,374 KB;
 # 5 KB to spare.
-converter_budget=4350000
+# 4,354 KB: the rule's echo fixes put them at 4,349 KB; 5 KB to spare.
+converter_budget=4354000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -281,7 +282,8 @@ converter_budget=4350000
 # 3,318 KB: the same fixes put the rest at 3,313 KB; 5 KB to spare.
 # 3,292 KB: the same commit puts the rest at 3,287 KB, down from 3,313
 # KB; 5 KB to spare.
-rest_budget=3292000
+# 3,293 KB: the same fixes put the rest at 3,288 KB; 5 KB to spare.
+rest_budget=3293000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
