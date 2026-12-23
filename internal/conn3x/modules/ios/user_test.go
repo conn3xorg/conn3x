@@ -223,12 +223,14 @@ func TestSessionErrors(t *testing.T) {
 	f := &fakeIOS{show: map[string]string{"show running-config": "Current configuration : 1 bytes\n" + usersConfig + "end\n"}, refuse: line,
 		refuseAs: "ERROR: Can not have both a user password and a user secret"}
 	base, _ := RunningConfig(ctx, f)
-	diff, err := Apply(ctx, f, reconnectTo(f), base, []string{line, "interface Loopback1", " description ERROR: x"}, time.Millisecond)
+	_, err := Apply(ctx, f, reconnectTo(f), base, []string{line, "interface Loopback1", " description ERROR: x"}, time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "Can not have both") || !f.reverted {
 		t.Fatalf("refused secret: %v, reverted %v", err, f.reverted)
 	}
-	if strings.Contains(err.Error()+diff, oldHash) || !strings.Contains(diff, "username bob secret <hidden>") {
-		t.Errorf("the hash got out: %v\n%s", err, diff)
+	// The diff Apply returns is masked by the platform's mask before it's
+	// logged; the error is masked here.
+	if strings.Contains(err.Error(), oldHash) {
+		t.Errorf("the hash got out: %v", err)
 	}
 	// A refusal that quotes the line has it masked.
 	f = &fakeIOS{show: f.show, refuse: line, refuseAs: "% Bad secret: " + line}

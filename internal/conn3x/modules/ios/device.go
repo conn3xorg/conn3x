@@ -334,7 +334,7 @@ func Apply(ctx context.Context, d Device, reconnect func(context.Context) (Devic
 	if len(cmds) == 0 {
 		return "", nil
 	}
-	diff := Mask(strings.Join(cmds, "\n"))
+	diff := strings.Join(cmds, "\n")
 	if err := Check(ctx, d, cmds); err != nil {
 		return diff, err
 	}
