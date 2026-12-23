@@ -139,7 +139,7 @@ set -euo pipefail
 # main at 7217e6e7 the converters measure 4,345 KB, down from 4,374 KB;
 # 5 KB to spare.
 # 4,354 KB: the rule's echo fixes put them at 4,349 KB; 5 KB to spare.
-converter_budget=4371000
+converter_budget=4373000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

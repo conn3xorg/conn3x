@@ -163,9 +163,13 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	}
 	// What each name is bound to, where the tree binds it, and what
 	// structured arguments read, for the shape of the values they read.
-	vals := map[string][]string{}
+	vals, bound := map[string][]string{}, map[*yaml.Node]bool{}
 	bind := func(n *yaml.Node) {
-		for _, kv := range pairs(deref(n)) {
+		if n = deref(n); n == nil || bound[n] {
+			return // plays that alias one vars map bind it once
+		}
+		bound[n] = true
+		for _, kv := range pairs(n) {
 			scalarsIn(kv[1], func(s string) { vals[kv[0].Value] = append(vals[kv[0].Value], s) })
 		}
 	}
@@ -266,26 +270,43 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	// A value a structured argument reads, through any name it reads in
 	// turn, has to keep the argument's shape, or the name is withheld; a
 	// value the tree doesn't bind, a fact's or a register's, is as before.
-	for sr := range sreads {
-		if seen[sr.name] || sr.name == "*" {
-			continue
+	// Per shape, the names a bad value reaches are found once, back along
+	// what each value reads.
+	readers := map[string][]string{}
+	for x, vs := range vals {
+		for _, v := range vs {
+			freeNames(v, false, func(y string) { readers[y] = append(readers[y], x) })
 		}
-		visited := map[string]bool{sr.name: true}
-		for queue := []string{sr.name}; len(queue) > 0 && !seen[sr.name]; {
-			q := queue[0]
-			queue = queue[1:]
-			for _, v := range vals[q] {
-				if !shapeOK(sr.mod, sr.k, v) {
-					add(sr.name)
-					break
-				}
-				freeNames(v, false, func(y string) {
-					if !visited[y] {
-						visited[y] = true
-						queue = append(queue, y)
+	}
+	type shapeKey struct{ mod, k string }
+	bad := map[shapeKey]map[string]bool{}
+	for sr := range sreads {
+		key := shapeKey{sr.mod, sr.k}
+		b, done := bad[key]
+		if !done {
+			b = map[string]bool{}
+			var queue []string
+			for x, vs := range vals {
+				for _, v := range vs {
+					if !shapeOK(sr.mod, sr.k, v) {
+						b[x] = true
+						queue = append(queue, x)
+						break
 					}
-				})
+				}
 			}
+			for ; len(queue) > 0; queue = queue[1:] {
+				for _, r := range readers[queue[0]] {
+					if !b[r] {
+						b[r] = true
+						queue = append(queue, r)
+					}
+				}
+			}
+			bad[key] = b
+		}
+		if b[sr.name] {
+			add(sr.name)
 		}
 	}
 	return tripped || err != nil, why, reads
