@@ -57,6 +57,31 @@ func TestRunningConfig(t *testing.T) {
 	}
 }
 
+// TestRunningConfigBanners: banner text starting with % isn't a refusal
+// (#2326), but a real one after the banner still is, and a banner that
+// never closes is read as ordinary output.
+func TestRunningConfigBanners(t *testing.T) {
+	banners := "hostname r2\r\n!\r\nbanner exec ^C\r\n% Authorised staff only\r\n^ is not the end\r\n% nor is this\r\n^C\r\nbanner motd ^C\r\n%% maintenance tonight\r\nsee you^C\r\nbanner login #% one line#\r\n!\r\n"
+	withBanners := strings.Replace(showRun, "hostname r2\n!\n", banners, 1)
+	cfg, err := RunningConfig(context.Background(), &fakeIOS{show: map[string]string{"show running-config": withBanners}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cfg, "% Authorised staff only") {
+		t.Errorf("banner text left out of the config:\n%s", cfg)
+	}
+	for name, out := range map[string]string{
+		"error after a banner":          strings.Replace(withBanners, "archive\n", "archive\n% Invalid input detected at '^' marker.\n", 1),
+		"error after a one-line banner": strings.Replace(showRun, "hostname r2\n", "hostname r2\nbanner slip-ppp ^Cppp^C\n% Invalid input detected at '^' marker.\nbanner incoming #\nhi\n#\nbanner exec ^C\nhi\n^C\n", 1),
+		"banner words in a description": strings.Replace(showRun, "hostname r2\n", "hostname r2\ninterface Loopback2\n description banner exec ^C\n% Invalid input detected at '^' marker.\nbanner exec ^C\nhi\n^C\n", 1),
+		"unclosed banner":               strings.Replace(showRun, "hostname r2\n", "hostname r2\nbanner motd ^C\n% never closed\n", 1),
+	} {
+		if _, err := RunningConfig(context.Background(), &fakeIOS{show: map[string]string{"show running-config": out}}); err == nil {
+			t.Errorf("%s: no refusal", name)
+		}
+	}
+}
+
 func TestConfigCommandsAndWithLines(t *testing.T) {
 	cfg, _ := RunningConfig(context.Background(), &fakeIOS{show: map[string]string{"show running-config": showRun}})
 	lo := Config{Parents: []string{"interface Loopback1"}, Lines: []string{"description uplink", "no ip address"}, Match: MatchBlock}
