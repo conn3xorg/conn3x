@@ -395,8 +395,12 @@ func TestIOSUserLoginKeys(t *testing.T) {
 		}
 		return cty.ListVal(v)
 	}
-	run := func(k cty.Value) error {
-		c := onSwitch(eosStep("conn3x_ios_user", map[string]cty.Value{"name": cty.StringVal("ops"), "ssh_keys": k}, nil), conn)
+	run := func(k cty.Value, name ...string) error {
+		n := "ops"
+		if len(name) > 0 {
+			n = name[0]
+		}
+		c := onSwitch(eosStep("conn3x_ios_user", map[string]cty.Value{"name": cty.StringVal(n), "ssh_keys": k}, nil), conn)
 		p := planIOSUser(providers.PlanResourceChangeRequest{PriorState: cty.NullVal(c.Type()), ProposedNewState: c, Config: c})
 		return applyIOSUser(ctx, providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(c.Type()), PlannedState: p.PlannedState, Config: c}).Diagnostics.Err()
 	}
@@ -404,6 +408,10 @@ func TestIOSUserLoginKeys(t *testing.T) {
 		if err := run(k); err == nil || !strings.Contains(err.Error(), "which ssh_keys doesn't list") {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// The login's name in another case is still the login.
+	if err := run(keys(), "Ops"); err == nil || !strings.Contains(err.Error(), "which ssh_keys doesn't list") {
+		t.Errorf("Ops: %v", err)
 	}
 	if strings.Contains(f.config(), "pubkey-chain") {
 		t.Fatalf("a refused change reached the device:\n%s", f.config())
@@ -438,6 +446,10 @@ func TestIOSUserLoginKeys(t *testing.T) {
 	if k, unknown := loginKeyHash(signer.PublicKey(), false); k != want || unknown {
 		t.Errorf("key login: %q %v", k, unknown)
 	}
+	// A key type IOS's key-hash doesn't take can't be checked.
+	if _, unknown := loginKeyHash(dssKey{}, true); !unknown {
+		t.Error("an ssh-dss login key counted as known")
+	}
 	for name, tc := range map[string]struct {
 		become cty.Value
 		file   cty.Value
@@ -453,3 +465,9 @@ func TestIOSUserLoginKeys(t *testing.T) {
 		}
 	}
 }
+
+// dssKey is a login key of a type ios.KeyHash doesn't take.
+type dssKey struct{ gossh.PublicKey }
+
+func (dssKey) Type() string    { return "ssh-dss" }
+func (dssKey) Marshal() []byte { return []byte("\x00\x00\x00\x07ssh-dss") }
