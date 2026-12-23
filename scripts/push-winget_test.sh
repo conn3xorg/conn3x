@@ -66,12 +66,15 @@ cat >"$work/bin/curl" <<EOF
 url=\${!#}
 cp "$work/assets/\${url##*/}" "\${@: -2:1}"
 EOF
+# Passes only for the release workflow's identity on main and dist's bundle.
 cat >"$work/bin/cosign" <<EOF
 #!/usr/bin/env bash
+want="verify-blob --certificate-identity https://github.com/conn3xorg/conn3x/.github/workflows/release.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com --bundle $work/dist/checksums.txt.sigstore.json $work/dist/checksums.txt"
+[ "\$*" = "\$want" ] || { echo "cosign: wrong arguments: \$*" >&2; exit 1; }
 [ ! -e "$work/cosign-fails" ]
 EOF
 chmod +x "$work/bin/"*
-run() { PATH="$work/bin:$PATH" RELEASE_TOKEN=r WINGET_TOKEN=w bash "$here/push-winget.sh" "$@" "$dist"; }
+run() { PATH="$work/bin:$PATH" GITHUB_REPOSITORY=conn3xorg/conn3x RELEASE_TOKEN=r WINGET_TOKEN=w bash "$here/push-winget.sh" "$@" "$dist"; }
 logged() { grep -qF -- "$1" "$work/log" || fail "gh was not asked for: $1"; }
 
 # A published release: three commits on the branch, then the pull request.
@@ -123,5 +126,19 @@ refused "a download that doesn't match" "not the signed"
 echo "conn3x arm64" >"$work/assets/conn3x_${v}_windows_arm64.zip"
 setup; sed -i.bak "s/PackageVersion: $v/PackageVersion: 9.9.9/" "$m/Conn3x.Conn3x.yaml"
 refused "a manifest for another version" "is not the manifest for Conn3x.Conn3x $v"
+
+# Installer entries the checks above can't see must be refused, not skipped.
+add() { awk -v l="$1" '/^ManifestType:/ { print l } { print }' "$m/Conn3x.Conn3x.installer.yaml" >"$work/i" \
+  && mv "$work/i" "$m/Conn3x.Conn3x.installer.yaml"; }
+setup; add "  - {Architecture: x86, InstallerUrl: \"https://evil.example/x.zip\", InstallerSha256: $(sum amd64)}"
+refused "a flow-style installer entry" "mentions InstallerUrl outside"
+setup; add "  - {Architecture: x86}"
+refused "a flow mapping in the Installers list" "flow mapping"
+setup; add "  - &evil"
+refused "an anchor" "anchor, alias or merge key"
+setup; add "  - <<: {Architecture: x86}"
+refused "a merge key" "anchor, alias or merge key"
+setup; add "  - Architecture: x86"; add "    Note: \"'InstallerUrl': https://evil.example/x.zip\""
+refused "an extra InstallerUrl in a string" "mentions InstallerUrl outside"
 
 echo "PASS: push-winget_test.sh"

@@ -65,8 +65,21 @@ cosign verify-blob \
 # One "URL SHA256" line per installer, in the order GoReleaser wrote them.
 pairs=$(awk '$1 == "InstallerUrl:" { u = $2 } $1 == "InstallerSha256:" { print u, $2; u = "" }' "$installer")
 [ -n "$pairs" ] || { echo "$installer lists no installers" >&2; exit 1; }
-[ "$(grep -c '^ *InstallerUrl:' "$installer")" = "$(echo "$pairs" | wc -l | tr -d ' ')" ] \
-  || { echo "$installer has an InstallerUrl without an InstallerSha256" >&2; exit 1; }
+# GoReleaser writes plain block YAML. Anything else could hide an installer
+# from the awk above, so refuse it: every mention of either key must be a
+# pair that gets checked, with no flow mappings, anchors, aliases or merges.
+n=$(echo "$pairs" | wc -l | tr -d ' ')
+for key in InstallerUrl InstallerSha256; do
+  [ "$(grep -oi "$key" "$installer" | wc -l | tr -d ' ')" = "$n" ] \
+    || { echo "$installer mentions $key outside the $n installer entries it checks" >&2; exit 1; }
+done
+if grep -q '[&*]\|<<' "$installer"; then
+  echo "$installer uses a YAML anchor, alias or merge key" >&2; exit 1
+fi
+if awk '/^Installers:/ { in_list = 1 } in_list && /^[^ #-]/ && !/^Installers:/ { in_list = 0 }
+        in_list && /\{/ { found = 1 } END { exit !found }' "$installer"; then
+  echo "$installer has a flow mapping in its Installers list" >&2; exit 1
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 prefix="https://github.com/$repo/releases/download/v$version/"
