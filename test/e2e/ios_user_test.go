@@ -50,7 +50,7 @@ func TestIOSUser(t *testing.T) {
 	}
 	type vars struct {
 		Host, Port, KeyFile, KnownHosts, PasswordFile, PubKey, Password, KeyHash string
-		Users, Demote, Case, CaseEntry, CaseKeys                                 bool
+		Users, Demote, Case, CaseEntry, CaseKeys, CaseGone                       bool
 	}
 	v := vars{Host: host, Port: port, KeyFile: key, KnownHosts: known, PasswordFile: pw, PubKey: pub, Password: first, KeyHash: keyHash, Users: true}
 	w := newWorkdir(t, "iosuser")
@@ -100,13 +100,14 @@ func TestIOSUser(t *testing.T) {
 	v.Case, v.CaseEntry = true, true
 	t.Cleanup(func() {
 		// A failure in this phase would leave c3x-case and C3X-CASE on the
-		// lab device: dropping the steps deletes the account, and with it
-		// every spelling's pubkey-chain entry.
+		// lab device. A step with state = "absent" removes the account and
+		// every spelling's pubkey-chain entry, even when c3x-case never
+		// reached state and only ios_config's C3X-CASE line is there.
 		if !t.Failed() {
 			return
 		}
 		left := v
-		left.Case, left.CaseEntry, left.CaseKeys = false, false, false
+		left.Case, left.CaseEntry, left.CaseKeys, left.Demote, left.CaseGone = false, false, false, false, true
 		w.writeAs("main.circuit.hcl", left)
 		if out, code := w.conn3x("apply", "-auto-approve", "-no-color"); code != 0 {
 			t.Logf("cleaning up c3x-case exited %d:\n%s", code, out)

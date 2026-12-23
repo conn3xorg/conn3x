@@ -432,6 +432,18 @@ func TestChainRemovalOrder(t *testing.T) {
 	if !slices.Contains(got, " exit") {
 		t.Errorf("no exit: %q", got)
 	}
+	// Two removals after one block need one exit: the first leaves the
+	// entry's prompt, and the second is already at conf-ssh-pubkey.
+	got = session([]string{"ip ssh pubkey-chain", " username a", "  key-hash " + edHash, " no username b", " no username c"})
+	if n := strings.Count(strings.Join(got, "\n")+"\n", " exit\n"); n != 1 {
+		t.Errorf("%d exits: %q", n, got)
+	}
+	// Whole-entry removals alone still go out: alice's own entry is right,
+	// and Alice's holds only a key ssh_keys doesn't list.
+	only := "username alice secret 9 " + oldHash + "\nip ssh pubkey-chain\n username alice\n  key-hash " + rsaHash + "\n username Alice\n  key-hash " + edHash + "\n"
+	if got := (User{Name: "alice", Privilege: -1, SSHKeys: []string{rsaKey}}).Commands(only); !slices.Equal(got, []string{"ip ssh pubkey-chain", " no username Alice"}) {
+		t.Errorf("removals only: %q", got)
+	}
 	// A new top-level command starts from global configuration again, so a
 	// removal in a later block needs no exit.
 	got = session([]string{"ip ssh pubkey-chain", " username a", "  key-hash " + edHash, "ip ssh pubkey-chain", " no username b"})

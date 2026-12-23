@@ -35,6 +35,13 @@ circuit "ios" {
 {{- end}}
     }
   }
+{{end}}{{if .CaseGone}}
+  step "case_gone" {
+    ios_user {
+      name  = "c3x-case"
+      state = "absent"
+    }
+  }
 {{end}}{{if .CaseEntry}}
   step "case_entry" {
     ios_config {
