@@ -189,7 +189,14 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		"inventory_hostname": true, "inventory_hostname_short": true, "ansible_facts": true, "play_hosts": true, "omit": true,
 		"ansible_play_hosts": true, "ansible_play_batch": true, "ansible_play_hosts_all": true, "ansible_play_name": true,
 		"ansible_play_role_names": true, "ansible_role_names": true, "role_names": true, "ansible_index_var": true}
-	composite := map[string]bool{}
+	composite, scalarBound := map[string]bool{}, map[string]bool{}
+	aliases, noAlias := map[string][]string{}, map[string]bool{}
+	refName := func(x ref) string {
+		if x.field != "" {
+			return x.root + "." + x.field
+		}
+		return x.root
+	}
 	hostChange := false // an add_host or group_by: inventory names from the tree
 	var dropped []string
 	drop := func(x string) { dropped = append(dropped, x) }
@@ -202,6 +209,22 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		n := deref(v)
 		if n != nil && (n.Kind == yaml.SequenceNode || n.Kind == yaml.MappingNode) {
 			composite[k] = true
+		} else if n != nil {
+			scalarBound[k] = true // what it holds as a list, if it does, isn't written here
+			// A name that only stands for others, as x: "{{ y }}" does,
+			// holds their items and fields.
+			head, rest := ref{}, []ref(nil)
+			if sp := jinjaSpans(n.Value); len(sp) == 1 && sp[0][0] == 0 && sp[0][1] == len(n.Value) && plainSpan.MatchString(n.Value) {
+				head, rest = spanRefs(n.Value)
+			}
+			if head.root == "" || head.field != "" {
+				noAlias[k] = true
+			} else {
+				aliases[k] = append(aliases[k], head.root)
+				for _, r := range rest {
+					aliases[k] = append(aliases[k], refName(r))
+				}
+			}
 		}
 		scalarsIn(v, func(s string) { vals[k] = append(vals[k], s) })
 		if depth > 0 || n == nil {
@@ -381,12 +404,6 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	// 56, 57).
 	readers := map[string][]string{}
 	var unplain []string
-	refName := func(x ref) string {
-		if x.field != "" {
-			return x.root + "." + x.field
-		}
-		return x.root
-	}
 	for x, vs := range vals {
 		plain := true
 		for _, v := range vs {
@@ -424,6 +441,41 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			}
 		}
 	}
+	// resolves reports whether check c holds: its name bound and set by
+	// nothing at run time, its values good in the class b was worked out
+	// for. A field no item, or no map, has is the default's to fill,
+	// where its list or map is the tree's own; a name that only stands
+	// for others gives their items and fields.
+	var resolves func(c nameCheck, b map[string]bool, depth int) bool
+	resolves = func(c nameCheck, b map[string]bool, depth int) bool {
+		root, suffix, _ := strings.Cut(c.name, ".")
+		_, isBound := vals[c.name]
+		_, rootBound := vals[root]
+		if runtime[root] || depth > 32 {
+			return false
+		}
+		// A field or the items of a name bound as one string, too: only
+		// what the names it stands for hold.
+		if suffix != "" && scalarBound[root] {
+			if noAlias[root] || len(aliases[root]) == 0 {
+				return false
+			}
+			for _, a := range aliases[root] {
+				if !resolves(nameCheck{a + "." + suffix, c.listOK, c.rootOnly}, b, depth+1) {
+					return false
+				}
+			}
+		}
+		switch {
+		case !isBound && (suffix == "" || !rootBound):
+			return false
+		case !isBound, c.rootOnly:
+			return true
+		case b[c.name], !c.listOK && composite[c.name]:
+			return false
+		}
+		return true
+	}
 	byClass := map[string][]structRead{}
 	for _, r := range sreads {
 		c := shapeClass(r.mod, r.k)
@@ -458,17 +510,7 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		for _, r := range rs {
 			ok := true
 			for _, c := range r.checks {
-				root := strings.SplitN(c.name, ".", 2)[0]
-				_, isBound := vals[c.name]
-				// A field no item, or no map, has is the default's to fill,
-				// where its list or map is the tree's own.
-				_, rootBound := vals[root]
-				absent := !isBound && c.name != root && rootBound
-				switch {
-				case runtime[root], !isBound && !absent:
-					ok = false
-				case c.rootOnly:
-				case b[c.name], !c.listOK && composite[c.name]:
+				if !resolves(c, b, 0) {
 					ok = false
 				}
 			}

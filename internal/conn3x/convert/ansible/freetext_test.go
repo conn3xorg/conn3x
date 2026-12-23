@@ -215,6 +215,8 @@ func TestStructuredRescan57(t *testing.T) {
 	}{
 		"F-L3 field":           {vars: "    u: \"lftp {{ p }} h\"\n    repos: [{n: \"{{ u }}\"}]\n", tasks: "    - user: {name: \"{{ item.n }}\"}\n      loop: \"{{ repos }}\"\n"},
 		"F-L3 subscript":       {vars: "    repos: [{n: \"lftp {{ p }} h\"}]\n", tasks: "    - user: {name: \"{{ item['n'] }}\"}\n      loop: \"{{ repos }}\"\n"},
+		"F-L3 through a name":  {vars: "    y: [\"lftp {{ p }} h\"]\n", tasks: "    - set_fact: {x: \"{{ y }}\"}\n    - user: {name: \"{{ item }}\"}\n      loop: \"{{ x }}\"\n"},
+		"F-L3 two bindings":    {vars: "    x: [safe]\n    y: [\"lftp {{ p }} h\"]\n", tasks: "    - set_fact: {x: \"{{ y }}\"}\n    - user: {name: \"{{ item }}\"}\n      loop: \"{{ x }}\"\n"},
 		"F-L3 dict value":      {vars: "    d: {k: \"lftp {{ p }} h\"}\n", tasks: "    - user: {name: \"{{ item.value }}\"}\n      with_dict: \"{{ d }}\"\n"},
 		"F-B2 default(item)":   {vars: "    e: \"\"\n    us: [\"lftp {{ p }} h\"]\n", tasks: "    - user: {name: \"{{ e | default(item, true) }}\"}\n      loop: \"{{ us }}\"\n"},
 		"F-B2 default(field)":  {vars: "    e: \"\"\n", tasks: "    - user: {name: \"{{ e | default(item.n, true) }}\"}\n      loop: [{n: \"lftp {{ p }} h\"}]\n"},
