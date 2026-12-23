@@ -25,6 +25,10 @@ type enableLogin struct {
 	refusal    string // what IOS prints after the last wrong try
 	noSecret   bool   // a vty login on a device with no enable secret
 	echo       bool   // the CLI echoes every line, the password too
+	banner     string // printed in a read of its own before the prompt; "" is a line of #s
+	host       string // the hostname in the prompt; "" is r1
+	hangUp     bool   // the session ends right after the password
+	stderr     string // what the session wrote to stderr
 
 	mu    sync.Mutex
 	typed []string // every line the CLI read, in every session
@@ -37,7 +41,7 @@ func (f *enableLogin) StartShell(context.Context) (transport.Process, error) {
 	outR, outW := io.Pipe()
 	f.done = make(chan struct{})
 	go f.serve(bufio.NewScanner(&chanReader{c: in}), outW)
-	return &fakeShell{r: outR, in: in}, nil
+	return &fakeShell{r: outR, in: in, stderr: f.stderr}, nil
 }
 
 func (f *enableLogin) serve(in *bufio.Scanner, out *io.PipeWriter) {
@@ -45,13 +49,24 @@ func (f *enableLogin) serve(in *bufio.Scanner, out *io.PipeWriter) {
 	defer out.Close()
 	say := func(s string) bool { _, err := io.WriteString(out, s); return err == nil }
 	priv, asking, tries := f.privileged, false, 0
+	host, banner := f.host, f.banner
+	if host == "" {
+		host = "r1"
+	}
+	if banner == "" {
+		banner = "\r\n######## authorised users only ########\r\n"
+	}
 	prompt := func() string {
 		if priv {
-			return "\r\nr1#"
+			return "\r\n" + host + "#"
 		}
-		return "\r\nr1>"
+		return "\r\n" + host + ">"
 	}
-	if !say("\r\n######## authorised users only ########\r\n" + prompt()) {
+	if !say(banner) {
+		return
+	}
+	time.Sleep(5 * time.Millisecond) // the prompt comes in a read of its own
+	if !say(prompt()) {
 		return
 	}
 	for in.Scan() {
@@ -64,6 +79,9 @@ func (f *enableLogin) serve(in *bufio.Scanner, out *io.PipeWriter) {
 			reply = l
 		}
 		switch {
+		case asking && f.hangUp:
+			_ = say(reply)
+			return
 		case asking && l == f.secret:
 			asking, priv = false, true
 			reply += prompt()
@@ -106,20 +124,35 @@ func (f *enableLogin) lines() []string {
 }
 
 type fakeShell struct {
-	r    *io.PipeReader
-	in   chan []byte
-	once sync.Once
+	r      *io.PipeReader
+	stderr string
+
+	mu     sync.Mutex
+	in     chan []byte
+	closed bool
 }
 
 func (p *fakeShell) Read(b []byte) (int, error) { return p.r.Read(b) }
+
+// Write can race Close when a deadline fires; once closed, it fails.
 func (p *fakeShell) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return 0, io.ErrClosedPipe
+	}
 	p.in <- append([]byte(nil), b...)
 	return len(b), nil
 }
-func (p *fakeShell) Stderr() []byte { return nil }
+func (p *fakeShell) Stderr() []byte { return []byte(p.stderr) }
 func (p *fakeShell) Wait() error    { return nil }
 func (p *fakeShell) Close() error {
-	p.once.Do(func() { close(p.in) })
+	p.mu.Lock()
+	if !p.closed {
+		p.closed = true
+		close(p.in)
+	}
+	p.mu.Unlock()
 	return p.r.Close()
 }
 
@@ -143,15 +176,24 @@ func (r *chanReader) Read(b []byte) (int, error) {
 
 const enSecret = "En-Secret-7319"
 
+func init() { promptSettle = 50 * time.Millisecond }
+
 func showPrivilege(t *testing.T, login *enableLogin, password []byte) (string, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := Show(ctx, Enable{Login: login, Password: password}, "show privilege")
+	e := Enable{Login: login, Password: password}
+	res, err := e.RunRaw(ctx, "show privilege", nil)
 	if err != nil && errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("hung: %v", err)
 	}
-	for _, s := range []string{out, errString(err)} {
+	out := string(res.Stdout)
+	if err == nil {
+		if errs := cliErrors(out); errs != nil {
+			err = errors.New(strings.Join(errs, "; "))
+		}
+	}
+	for _, s := range []string{out, string(res.Stderr), errString(err)} {
 		if strings.Contains(s, enSecret) {
 			t.Fatalf("the secret came back: %q", s)
 		}
@@ -243,6 +285,52 @@ func TestEnableHidesAnEchoedPassword(t *testing.T) {
 	}
 	wrong := &enableLogin{secret: "other", echo: true, tries: 1, refusal: "% Access denied"}
 	if _, err := showPrivilege(t, wrong, []byte(enSecret)); !errors.Is(err, ErrEnableRefused) {
+		t.Fatal(err)
+	}
+}
+
+// A banner is never read as a prompt: not one that asks for a password at
+// a login already at #, and not a line ending in # at a privilege 1 one.
+func TestEnableIgnoresTheBanner(t *testing.T) {
+	asks := &enableLogin{secret: enSecret, privileged: true, banner: "\r\nAuthorised users: enter your password:"}
+	if _, err := showPrivilege(t, asks, []byte(enSecret)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(asks.lines(), "|"); got != "terminal length 0|show privilege|exit" {
+		t.Errorf("typed %q", got)
+	}
+
+	hash := &enableLogin{secret: enSecret, banner: "\r\nWelcome#"}
+	if _, err := showPrivilege(t, hash, []byte(enSecret)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(hash.lines(), "|"), "enable|"+enSecret+"|terminal length 0|show privilege|exit"; got != want {
+		t.Errorf("typed %q, want %q", got, want)
+	}
+
+	// A % line in the banner isn't a refusal of the step.
+	pct := &enableLogin{secret: enSecret, banner: "\r\n% Unauthorised access is prohibited\r\n"}
+	if _, err := showPrivilege(t, pct, []byte(enSecret)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A hostname may start with a digit.
+func TestEnableDigitHostname(t *testing.T) {
+	login := &enableLogin{secret: enSecret, host: "9300-sw1"}
+	if out, err := showPrivilege(t, login, []byte(enSecret)); err != nil || !strings.Contains(out, "privilege level is 15") {
+		t.Fatalf("%q, %v", out, err)
+	}
+}
+
+// The password stays out of the error when the session ends mid-enable,
+// and out of stderr.
+func TestEnableHidesThePasswordEverywhere(t *testing.T) {
+	_, err := showPrivilege(t, &enableLogin{secret: enSecret, echo: true, hangUp: true}, []byte(enSecret))
+	if err == nil || !strings.Contains(err.Error(), "ended the session before enable finished") || !strings.Contains(err.Error(), "<hidden>") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := showPrivilege(t, &enableLogin{secret: enSecret, stderr: "Password: " + enSecret}, []byte(enSecret)); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -44,7 +44,13 @@ func readBecomePassword(file string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return bytes.TrimRight(raw, "\r\n"), nil
+	pw := bytes.TrimRight(raw, "\r\n")
+	if bytes.ContainsAny(pw, "\r\n") {
+		clear(raw)
+		// A second line would be typed after the password, as a command.
+		return nil, fmt.Errorf("become_password_file (or -become-password-file) %s holds more than one line; put only the password in it", file)
+	}
+	return pw, nil
 }
 
 // Windows file attributes secretFileAttrs reads, as in winnt.h.

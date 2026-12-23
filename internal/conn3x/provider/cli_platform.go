@@ -149,16 +149,21 @@ func (p *cliPlatform) reconnect(conn cty.Value) func(context.Context) (cliDevice
 		if err != nil {
 			return nil, err
 		}
-		if p.become == nil {
-			return c, nil
-		}
-		d, err := p.become(c, conn)
+		d, err := p.login(c, conn)
 		if err != nil {
 			_ = c.Close()
 			return nil, err
 		}
 		return d, nil
 	}
+}
+
+// login is c, or c through enable where the platform has become.
+func (p *cliPlatform) login(c *ssh.Client, conn cty.Value) (cliDevice, error) {
+	if p.become == nil {
+		return c, nil
+	}
+	return p.become(c, conn)
 }
 
 var junosPlatform = &cliPlatform{

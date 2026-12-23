@@ -15,6 +15,7 @@ import (
 
 	"github.com/opentofu/opentofu/internal/conn3x/modules/eos"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/ios"
+	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
 
 // password_file and become_password_file are read only from a regular
@@ -121,6 +122,33 @@ func TestIOSEnablePasswordFileChecked(t *testing.T) {
 	if _, err := iosEnable(nil, conn); err == nil || !strings.HasPrefix(err.Error(), "become_password_file (or -become-password-file) "+pw) {
 		t.Fatalf("0644: %v", err)
 	}
+	// A second line would be typed as a command after the password.
+	if err := os.Chmod(pw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pw, []byte("S3cret-x\nreload\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := iosEnable(nil, conn); err == nil || !strings.Contains(err.Error(), "more than one line") || strings.Contains(err.Error(), "S3cret") || strings.Contains(err.Error(), "reload") {
+		t.Fatalf("two lines: %v", err)
+	}
+	if err := os.WriteFile(pw, []byte("S3cret-x\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := iosEnable(nil, conn); err != nil {
+		t.Fatalf("one line with CRLF: %v", err)
+	}
+
+	// The confirm login goes through enable too; Junos's doesn't.
+	if d, err := iosPlatform.login(&ssh.Client{}, conn); err != nil {
+		t.Fatal(err)
+	} else if _, ok := d.(ios.Enable); !ok {
+		t.Errorf("ios login %T", d)
+	}
+	if d, _ := junosPlatform.login(&ssh.Client{}, conn); func() bool { _, ok := d.(ios.Enable); return ok }() {
+		t.Error("junos login went through enable")
+	}
+
 	plain := fullSSH(cty.ObjectVal(map[string]cty.Value{"host": cty.StringVal("r1")}))
 	if d, err := iosEnable(nil, plain); err != nil {
 		t.Fatal(err)
