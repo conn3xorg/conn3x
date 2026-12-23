@@ -16,7 +16,11 @@ circuit "tls" {
   step "dh_params" {
     tls_dh_params {
       path  = "/etc/conn3x-tls/dh.pem"
+{{- if .DHGroup}}
+      named_group = "{{.DHGroup}}"
+{{- else}}
       size  = {{.DHSize}}
+{{- end}}
       mode  = "0640"
       group = "{{.Group}}"
     }

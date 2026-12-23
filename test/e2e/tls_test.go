@@ -11,14 +11,15 @@ import (
 )
 
 type tlsVars struct {
-	Port, KeyFile, KnownHosts, Type, Group string
-	Days, DHSize                           int
+	Port, KeyFile, KnownHosts, Type, Group, DHGroup string
+	Days, DHSize                                    int
 }
 
 // A key and a self-signed certificate made on the host: the next plan is
 // clean, a mode changed by hand comes back without a new key, a new type
 // makes a new key and certificate, and a certificate inside its renewal
-// window is renewed.
+// window is renewed. Then the DH parameters move to the RFC 7919
+// ffdhe3072 group, which a TLS server uses and the next plan accepts.
 func TestTLSKeyAndCert(t *testing.T) {
 	for _, image := range linuxImages {
 		t.Run(image, func(t *testing.T) {
@@ -28,8 +29,9 @@ func TestTLSKeyAndCert(t *testing.T) {
 				group = "wheel"
 			}
 			w := newWorkdir(t, "tls")
+			dhGroup := ""
 			write := func(typ string, days, dhSize int) {
-				w.writeAs("main.circuit.hcl", tlsVars{h.port, h.keyFile, h.knownHosts, typ, group, days, dhSize})
+				w.writeAs("main.circuit.hcl", tlsVars{h.port, h.keyFile, h.knownHosts, typ, group, dhGroup, days, dhSize})
 			}
 			write("ecdsa", 365, 2048)
 			w.mustConn3x("init", "-no-color")
@@ -110,6 +112,47 @@ func TestTLSKeyAndCert(t *testing.T) {
 			w.mustConn3x("apply", "-auto-approve", "-no-color")
 			if out := h.exec("", "sh", "-c", "openssl x509 -in /etc/conn3x-tls/web.crt -noout -checkend 2592000 && echo renewed"); !strings.Contains(out, "renewed") {
 				t.Fatalf("the renewed certificate expires within 30 days: %s", out)
+			}
+
+			// A named group replaces the 2304-bit file with RFC 7919's
+			// ffdhe3072, the same bytes the host's own openssl writes.
+			dhGroup = "ffdhe3072"
+			write("rsa", 365, 0)
+			if out := w.mustConn3x("plan", "-no-color"); strings.Contains(out, "No changes.") || !strings.Contains(out, "dh_params") {
+				t.Fatalf("named_group should plan new DH parameters:\n%s", out)
+			}
+			w.mustConn3x("apply", "-auto-approve", "-no-color")
+			if out := h.exec("", "sh", "-c", "openssl dhparam -in /etc/conn3x-tls/dh.pem -check -noout 2>&1"); !strings.Contains(out, "DH parameters appear to be ok") {
+				t.Fatalf("openssl dhparam -check on the ffdhe3072 file:\n%s", out)
+			}
+			h.exec("", "sh", "-c", "openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe3072 | cmp - /etc/conn3x-tls/dh.pem")
+			if got := strings.TrimSpace(h.exec("", "stat", "-c", "%a %G", "/etc/conn3x-tls/dh.pem")); got != "640 "+group {
+				t.Fatalf("ffdhe3072 file mode and group = %q, want 640 %s", got, group)
+			}
+			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+				t.Fatalf("plan after writing ffdhe3072:\n%s", out)
+			}
+			// -groups X25519 keeps OpenSSL 4.0 from answering with a named
+			// group of its own (RFC 7919) instead of the file; s_server's
+			// built-in fallback is 2048 bits, so 3072 proves the file was used.
+			const port = "18444"
+			pid := strings.TrimSpace(h.exec("", "sh", "-c", "openssl s_server -accept 127.0.0.1:"+port+" -cert /etc/conn3x-tls/web.crt -key /etc/conn3x-tls/web.key -dhparam /etc/conn3x-tls/dh.pem -cipher DHE-RSA-AES128-GCM-SHA256 -tls1_2 -www -naccept 1 >/tmp/conn3x-ffdhe-s-server.log 2>&1 & echo $!"))
+			t.Cleanup(func() { h.exec("", "sh", "-c", "kill "+pid+" 2>/dev/null || true") })
+			out := h.exec("", "sh", "-c", "for i in $(seq 1 30); do out=$(openssl s_client -connect 127.0.0.1:"+port+" -tls1_2 -cipher DHE-RSA-AES128-GCM-SHA256 -groups X25519 -brief </dev/null 2>&1) && { echo \"$out\"; exit 0; }; sleep 1; done; echo \"$out\"; cat /tmp/conn3x-ffdhe-s-server.log; exit 1")
+			if !strings.Contains(out, "DHE-RSA-AES128-GCM-SHA256") || !strings.Contains(out, "Temp Key: DH, 3072 bits") {
+				t.Fatalf("TLS 1.2 handshake with the ffdhe3072 file:\n%s", out)
+			}
+			// Without named_group, a named-group file of the right size is
+			// valid 3072-bit parameters, so apply keeps it.
+			named := dhHash()
+			dhGroup = ""
+			write("rsa", 365, 3072)
+			w.mustConn3x("apply", "-auto-approve", "-no-color")
+			if dhHash() != named {
+				t.Fatal("size = 3072 regenerated the ffdhe3072 file")
+			}
+			if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
+				t.Fatalf("size = 3072 should accept the ffdhe3072 file:\n%s", out)
 			}
 		})
 	}

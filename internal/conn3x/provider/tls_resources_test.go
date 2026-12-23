@@ -51,6 +51,18 @@ func TestTLSDHParamsPlanAndValidate(t *testing.T) {
 			t.Errorf("accepted size %d", size)
 		}
 	}
+	both := objFor(r.schema(), map[string]cty.Value{"path": cty.StringVal("/etc/ssl/dh.pem"), "size": cty.NumberIntVal(3072), "named_group": cty.StringVal("ffdhe3072")})
+	if diags := r.validate(both); !diags.HasErrors() {
+		t.Error("accepted size together with named_group")
+	}
+	named := objFor(r.schema(), map[string]cty.Value{"path": cty.StringVal("/etc/ssl/dh.pem"), "named_group": cty.StringVal("ffdhe3072")})
+	if diags := r.validate(named); diags.HasErrors() {
+		t.Errorf("rejected named_group: %v", diags.Err())
+	}
+	resp = r.plan(providers.PlanResourceChangeRequest{PriorState: prior, ProposedNewState: named, Config: named})
+	if len(resp.RequiresReplace) != 0 || resp.PlannedState.GetAttr("in_sync").IsKnown() {
+		t.Errorf("setting named_group must plan an update: replace %v, in_sync %#v", resp.RequiresReplace, resp.PlannedState.GetAttr("in_sync"))
+	}
 }
 
 const signedType = "conn3x_tls_locally_signed_cert"

@@ -107,27 +107,28 @@ func tlsDHParamsSchema() providers.Schema {
 	return providers.Schema{Block: &configschema.Block{
 		Description: "Diffie-Hellman parameters generated on the host with its openssl.",
 		Attributes: map[string]*configschema.Attribute{
-			"id":        {Type: cty.String, Computed: true},
-			"revision":  revisionAttr(),
-			"path":      {Type: cty.String, Required: true, Description: "Absolute path of the DH parameter file."},
-			"size":      {Type: cty.Number, Optional: true, Description: "Size in bits. Defaults to 2048."},
-			"mode":      {Type: cty.String, Optional: true, Description: "Octal permissions. Defaults to \"0644\" for new files; an existing file's mode is kept when unset."},
-			"owner":     {Type: cty.String, Optional: true, Description: "Owner. Unset keeps the file's."},
-			"group":     {Type: cty.String, Optional: true, Description: "Group. Unset keeps the file's."},
-			"on_remove": {Type: cty.String, Optional: true, Computed: true, Description: "\"forget\" (default) leaves the file, \"delete\" removes it."},
-			"in_sync":   {Type: cty.Bool, Computed: true, Description: "Whether the file holds valid DH parameters of the requested size and mode."},
+			"id":          {Type: cty.String, Computed: true},
+			"revision":    revisionAttr(),
+			"path":        {Type: cty.String, Required: true, Description: "Absolute path of the DH parameter file."},
+			"size":        {Type: cty.Number, Optional: true, Description: "Size in bits. Defaults to 2048. Can't be set with named_group."},
+			"named_group": {Type: cty.String, Optional: true, Description: "An RFC 7919 named group to write instead of generating parameters: \"ffdhe2048\", \"ffdhe3072\", \"ffdhe4096\", \"ffdhe6144\" or \"ffdhe8192\"."},
+			"mode":        {Type: cty.String, Optional: true, Description: "Octal permissions. Defaults to \"0644\" for new files; an existing file's mode is kept when unset."},
+			"owner":       {Type: cty.String, Optional: true, Description: "Owner. Unset keeps the file's."},
+			"group":       {Type: cty.String, Optional: true, Description: "Group. Unset keeps the file's."},
+			"on_remove":   {Type: cty.String, Optional: true, Computed: true, Description: "\"forget\" (default) leaves the file, \"delete\" removes it."},
+			"in_sync":     {Type: cty.Bool, Computed: true, Description: "Whether the file holds valid DH parameters of the requested size or named group, and mode."},
 		},
 		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
 	}}
 }
 
 func tlsDHParamsFrom(v cty.Value) tls.DHParams {
-	return tls.DHParams{Path: stringOr(v.GetAttr("path"), ""), Size: intOr(v.GetAttr("size"), 0),
+	return tls.DHParams{Path: stringOr(v.GetAttr("path"), ""), Size: intOr(v.GetAttr("size"), 0), NamedGroup: stringOr(v.GetAttr("named_group"), ""),
 		Mode: stringOr(v.GetAttr("mode"), ""), Owner: stringOr(v.GetAttr("owner"), ""), Group: stringOr(v.GetAttr("group"), "")}
 }
 
 func planTLSDHParams(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
-	return planSynced(req, "tls_dh_params", []string{"path"}, []string{"size", "mode", "owner", "group"})
+	return planSynced(req, "tls_dh_params", []string{"path"}, []string{"size", "named_group", "mode", "owner", "group"})
 }
 
 func readTLSDHParams(ctx context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {

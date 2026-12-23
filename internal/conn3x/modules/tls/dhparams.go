@@ -21,10 +21,14 @@ var dhParamsSize = regexp.MustCompile(`^\s*DH Parameters: \(([0-9]+) bit\)$`)
 type DHParams struct {
 	Path               string
 	Size               int
+	NamedGroup         string // an RFC 7919 group such as "ffdhe3072"; excludes Size
 	Mode, Owner, Group string
 }
 
 func (d DHParams) WithDefaults() DHParams {
+	if d.NamedGroup != "" {
+		d.Size, _ = strconv.Atoi(strings.TrimPrefix(d.NamedGroup, "ffdhe"))
+	}
 	if d.Size == 0 {
 		d.Size = 2048
 	}
@@ -32,6 +36,14 @@ func (d DHParams) WithDefaults() DHParams {
 }
 
 func (d DHParams) Validate() error {
+	if d.NamedGroup != "" {
+		if d.Size != 0 {
+			return fmt.Errorf("set size or named_group, not both: named_group %q fixes the size", d.NamedGroup)
+		}
+		if _, ok := ffdhePrimes[d.NamedGroup]; !ok {
+			return fmt.Errorf("named_group %q must be one of ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144 or ffdhe8192", d.NamedGroup)
+		}
+	}
 	d = d.WithDefaults()
 	if err := absolute("path", d.Path); err != nil {
 		return err
@@ -48,18 +60,31 @@ func (d DHParams) Validate() error {
 type DHParamsState struct {
 	Exists             bool
 	Size               int
+	NamedGroup         string // the RFC 7919 group whose p and g the file holds, or ""
 	Mode, Owner, Group string
+}
+
+// paramsMatch reports whether the file's parameters are the requested ones.
+// With NamedGroup, p and g must be that group's. Without it, any valid
+// parameters of the requested size do, so a named-group file of that size is
+// accepted: files written before named_group existed keep planning in sync.
+func (d DHParams) paramsMatch(s DHParamsState) bool {
+	if d.NamedGroup != "" {
+		return s.NamedGroup == d.NamedGroup
+	}
+	return s.Size == d.Size
 }
 
 func (d DHParams) Matches(s DHParamsState) bool {
 	d = d.WithDefaults()
-	return s.Exists && s.Size == d.Size && (d.Mode == "" || s.Mode == d.Mode) &&
+	return s.Exists && d.paramsMatch(s) && (d.Mode == "" || s.Mode == d.Mode) &&
 		(d.Owner == "" || s.Owner == d.Owner) && (d.Group == "" || s.Group == d.Group)
 }
 
-// ReadDHParams reads the file's size from openssl's first text line. Files
-// OpenSSL cannot parse are reported as existing with size zero, so apply can
-// replace them with valid parameters.
+// ReadDHParams reads the file's size from openssl's first text line and
+// compares the p and g of the PEM openssl prints after it with the RFC 7919
+// groups. Files OpenSSL cannot parse are reported as existing with size zero,
+// so apply can replace them with valid parameters.
 func ReadDHParams(ctx context.Context, r modules.Runner, p string) (DHParamsState, error) {
 	script := modules.Settled + fmt.Sprintf(`p=%s
 route_settled "$p" || exit 0
@@ -67,7 +92,7 @@ route_settled "$p" || exit 0
 [ -f "$p" ] || { echo "$p is not a regular file" >&2; exit 1; }
 stat -c '%%a %%U %%G' -- "$p"
 command -v openssl >/dev/null 2>&1 || { echo "openssl isn't installed; add a package step for it first" >&2; exit 1; }
-openssl dhparam -in "$p" -noout -text 2>/dev/null || true`, ssh.Quote(p))
+openssl dhparam -in "$p" -text 2>/dev/null || true`, ssh.Quote(p))
 	res, err := r.Run(ctx, modules.Guard(script, modules.Follow(p)), nil)
 	if err := check(res, err); err != nil {
 		return DHParamsState{}, err
@@ -85,6 +110,7 @@ openssl dhparam -in "$p" -noout -text 2>/dev/null || true`, ssh.Quote(p))
 	line, _, _ := strings.Cut(rest, "\n")
 	if m := dhParamsSize.FindStringSubmatch(line); m != nil {
 		s.Size, _ = strconv.Atoi(m[1])
+		s.NamedGroup = ffdheGroup([]byte(rest))
 	}
 	return s, nil
 }
@@ -106,8 +132,12 @@ func ApplyDHParams(ctx context.Context, r modules.Runner, d DHParams) error {
 			mode = have.Mode
 		}
 	}
-	if have.Exists && have.Size == d.Size {
+	switch {
+	case have.Exists && d.paramsMatch(have):
 		write = `cp -- "$p" "$tmp"`
+	case d.NamedGroup != "":
+		// Conn3x writes the RFC bytes itself: OpenSSL 1.1.1 has no group: pkeyopt.
+		write = `printf '%s' ` + ssh.Quote(ffdhePEM(d.NamedGroup)) + ` >"$tmp"`
 	}
 	script := fmt.Sprintf(`set -e
 umask 077
@@ -134,7 +164,11 @@ if command -v restorecon >/dev/null 2>&1; then restorecon -- "$p" 2>/dev/null ||
 		return err
 	}
 	if !d.Matches(got) {
-		return fmt.Errorf("%s doesn't hold the requested %d-bit DH parameters after writing it: found %d bits, mode %s, owner %s:%s", d.Path, d.Size, got.Size, got.Mode, got.Owner, got.Group)
+		want := fmt.Sprintf("%d-bit DH parameters", d.Size)
+		if d.NamedGroup != "" {
+			want = d.NamedGroup + " parameters"
+		}
+		return fmt.Errorf("%s doesn't hold the requested %s after writing it: found %d bits, mode %s, owner %s:%s", d.Path, want, got.Size, got.Mode, got.Owner, got.Group)
 	}
 	return nil
 }
