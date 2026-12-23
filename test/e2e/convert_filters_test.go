@@ -26,7 +26,9 @@ func TestConvertRoleFilters(t *testing.T) {
 	type vars struct{ Port, Key, KnownHosts, Conf, Distro string }
 	list := "find /opt/filters | sort"
 
-	w.write(vars{Port: h.port, Key: h.keyFile, KnownHosts: h.knownHosts})
+	// dirname and basename aren't plain filters, so the rule withholds
+	// filters_conf; the caller sets the role's own value (#2220 rescan 56).
+	w.write(vars{Port: h.port, Key: h.keyFile, KnownHosts: h.knownHosts, Conf: "/opt/filters/a/app.conf"})
 	w.mustConn3x("init", "-no-color")
 	w.mustConn3x("apply", "-auto-approve", "-no-color")
 	if got, want := h.exec("", "sh", "-c", list), "/opt/filters\n/opt/filters/a\n/opt/filters/app.conf\n/opt/filters/ubuntu.list\n"; got != want {
@@ -40,7 +42,7 @@ func TestConvertRoleFilters(t *testing.T) {
 		t.Fatalf("host after the caller's values has %q; want %q", got, want)
 	}
 
-	w.write(vars{Port: h.port, Key: h.keyFile, KnownHosts: h.knownHosts, Distro: "İSTANBUL"})
+	w.write(vars{Port: h.port, Key: h.keyFile, KnownHosts: h.knownHosts, Conf: "/opt/filters/a/app.conf", Distro: "İSTANBUL"})
 	if out, code := w.conn3x("plan", "-no-color"); code == 0 || !strings.Contains(out, "must be ASCII") {
 		t.Fatalf("plan with a non-ASCII distro exited %d:\n%s", code, out)
 	}
