@@ -253,7 +253,11 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		}
 	}
 	bindOne := func(k string, v *yaml.Node) {
-		bindAs(k, v, 0)
+		// A key with a dot is no name Jinja reads, and would stand for a
+		// field of another (rescan 58).
+		if !strings.ContainsAny(k, ".[]") {
+			bindAs(k, v, 0)
+		}
 		connectionVar(k, v, add, sr) // a connection var bound anywhere
 	}
 	bind := func(n *yaml.Node) {
@@ -502,7 +506,8 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		r := func() bool {
 			root, suffix, _ := strings.Cut(c.name, ".")
 			_, isBound := vals[c.name]
-			if runtime[root] {
+			_, rootBound := vals[root]
+			if runtime[root] || suffix != "" && !rootBound {
 				return false
 			}
 			// A field or the items of a name bound as one string: only
