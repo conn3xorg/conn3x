@@ -936,6 +936,11 @@ func shapeOK(mod, k, s string) bool {
 	if strings.ContainsAny(out, bad) || path && strings.Contains(out, "//") || strings.Contains(s, "}}{{") {
 		return false
 	}
+	// A value that looks like a list, a map or a tuple, which older
+	// Ansible turns into one (rescan 60).
+	if t := strings.TrimSpace(s); t != "" && strings.ContainsRune("[{(", rune(t[0])) && !strings.HasPrefix(t, "{{") && !strings.HasPrefix(t, "{%") {
+		return false
+	}
 	// Any space, control or format character, a no-break space, a CR or
 	// a zero-width one too, could part one value from another (rescan
 	// 57).

@@ -430,6 +430,7 @@ func TestStructuredRescan60(t *testing.T) {
 		"F-N1 loop alias item": {vars: "    us: [lftp, \"{{ p }}\", h]\n    w: [\"{{ us }}\"]\n    x: [\"{{ w }}\"]\n", tasks: "    - package: {name: \"{{ item }}\"}\n      loop: \"{{ x }}\"\n"},
 		"F-N1 loop nested lit": {vars: "    xs: [[lftp, \"{{ p }}\", h]]\n", tasks: "    - package: {name: \"{{ item }}\"}\n      loop: \"{{ xs }}\"\n"},
 		"F-N1 literal reads":   {vars: "    q: \"lftp {{ p }} h\"\n", tasks: "    - package: {name: \"{{ item }}\"}\n      loop: [[\"{{ q }}\"]]\n"},
+		"looks like a list":    {vars: "    x: \"[['lftp','{{ p }}','h']]\"\n", tasks: "    - package: {name: \"{{ x }}\"}\n"},
 		"cycle":                {vars: "    a: \"{{ b }}\"\n    b: \"{{ a }}\"\n    q: \"lftp {{ p }} h\"\n", tasks: "    - user: {name: \"{{ a }}\"}\n      vars: {b: \"{{ q }}\"}\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
