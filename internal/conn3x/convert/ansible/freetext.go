@@ -397,6 +397,9 @@ type nameCheck struct {
 	// rootOnly is a loop's list, whose items its fields' checks read: it
 	// has only to be bound, and not at run time.
 	rootOnly bool
+	// exact is an argument that is that one {{ name }} and nothing else,
+	// which alone may take a whole list (rescan 59).
+	exact bool
 }
 
 // listArgs are the structured arguments that take a list.
@@ -430,6 +433,17 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 		return r, false
 	}
 	listOK := takesList(mod, k)
+	// Only an argument that is one {{ name }} may take a list whole, and
+	// a list written in it may hold only plain values (rescan 59).
+	n := deref(v)
+	exact := n != nil && n.Kind == yaml.ScalarNode && loneRef.MatchString(n.Value)
+	if n != nil && n.Kind == yaml.SequenceNode {
+		for _, it := range n.Content {
+			if m := deref(it); m != nil && m.Kind != yaml.ScalarNode {
+				return r, false
+			}
+		}
+	}
 	loopVar := firstOf(scalar(mapping(deref(t["loop_control"]))["loop_var"]), "item")
 	isLoop := func(n string) bool { return n == loopVar || n == "ansible_loop" || n == "item" }
 	fields, whole, loops := map[string]bool{}, false, false
@@ -455,7 +469,7 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 						whole = true
 					}
 				default:
-					r.addRef(ref, listOK)
+					r.addRefExact(ref, listOK, exact)
 				}
 			}
 			// The loop var written anywhere else in the span, as in a
@@ -511,15 +525,19 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 			return r, false
 		}
 		r.seeds = append(r.seeds, m[1])
-		r.checks = append(r.checks, nameCheck{m[1], true, true})
+		r.checks = append(r.checks, nameCheck{m[1], true, true, false})
 		switch {
 		case whole && dict:
-			r.checks = append(r.checks, nameCheck{m[1] + ".key", listOK, false}, nameCheck{m[1] + ".value", listOK, false})
+			r.checks = append(r.checks, nameCheck{m[1] + keyTag, listOK, false, false}, nameCheck{m[1] + valueTag, listOK, false, false})
 		case whole:
-			r.checks = append(r.checks, nameCheck{m[1] + ".[]", listOK, false})
+			r.checks = append(r.checks, nameCheck{m[1] + itemsTag, listOK, false, false})
 		default:
 			for f := range fields {
-				r.checks = append(r.checks, nameCheck{m[1] + "." + f, listOK, false})
+				tag := fieldTag + f
+				if dict && (f == "key" || f == "value") {
+					tag = map[string]string{"key": keyTag, "value": valueTag}[f]
+				}
+				r.checks = append(r.checks, nameCheck{m[1] + tag, listOK, false, false})
 			}
 		}
 		return r, true
@@ -533,11 +551,17 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 // addRef adds a reference an argument reads: the name, or name.field,
 // to check, and the root to withhold.
 func (r *argRead) addRef(x ref, listOK bool) {
+	r.addRefExact(x, listOK, false)
+}
+
+// addRefExact is addRef, with exact set when the argument is that one
+// {{ name }}.
+func (r *argRead) addRefExact(x ref, listOK, exact bool) {
 	r.seeds = append(r.seeds, x.root)
 	if x.field != "" {
-		r.checks = append(r.checks, nameCheck{x.root + "." + x.field, listOK, false})
+		r.checks = append(r.checks, nameCheck{x.root + "." + x.field, listOK, false, false})
 	} else {
-		r.checks = append(r.checks, nameCheck{x.root, listOK, false})
+		r.checks = append(r.checks, nameCheck{x.root, listOK, false, exact})
 	}
 }
 
@@ -565,6 +589,15 @@ func loopItems(items *yaml.Node, mod, k string, listOK, dict, whole bool, fields
 		}
 		if !listOK && (n.Kind == yaml.SequenceNode || n.Kind == yaml.MappingNode) {
 			lr.ok = false // a list or a map where one string goes
+		}
+		// A map, or a list of lists or maps, where a list goes (rescan 59).
+		if n.Kind == yaml.MappingNode {
+			lr.ok = false
+		}
+		for _, c := range seq(n) {
+			if c = deref(c); c != nil && c.Kind != yaml.ScalarNode {
+				lr.ok = false
+			}
 		}
 		scalarsIn(n, func(s string) {
 			if !shapeOK(mod, k, s) || !plainRefs(&yaml.Node{Kind: yaml.ScalarNode, Value: s}) {
@@ -1086,9 +1119,11 @@ func freeNames(s string, bare bool, f func(string)) {
 	}
 }
 
-// nonASCIIName reports whether Jinja span s has a rune past ASCII outside
-// its quoted literals: Jinja reads a name in any script, which the scan's
+// nonASCIIName reports whether Jinja span s has a rune past ASCII, in
+// its literals too: Jinja reads a name in any script, which the scan's
 // names don't, so it could be any name (rescan 58).
 func nonASCIIName(s string) bool {
-	return strings.ContainsFunc(stripQuoted(s), func(r rune) bool { return r > unicode.MaxASCII })
+	// Anywhere in the span, a literal too, as vars['é1'] reads é1
+	// (rescan 59).
+	return strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII })
 }

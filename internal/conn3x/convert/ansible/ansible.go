@@ -3463,7 +3463,7 @@ func hideSecretArgs(s string) string {
 // name, a value up to a space outside quotes, and the gap after a flag.
 var (
 	baseArgName  = regexp.MustCompile(`-{0,2}[A-Za-z][\w-]*`)
-	baseArgValue = regexp.MustCompile(`^(?:[^\s"']|"(?:[^"\\]|\\.)*"|'[^']*')*`)
+	baseArgValue = regexp.MustCompile(`(?s)^(?:[^\s"']|"(?:[^"\\]|\\.)*"|'[^']*')*`)
 	baseArgSpace = regexp.MustCompile(`^(?:[ \t]|\\\r?\n)+`)
 )
 

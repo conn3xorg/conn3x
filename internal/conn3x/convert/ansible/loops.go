@@ -707,7 +707,7 @@ var spacedSecret = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/
 var wordRe = regexp.MustCompile(`[^\s'"(),;]+`)
 
 var (
-	jinjaLiteral = regexp.MustCompile(`'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"`)
+	jinjaLiteral = regexp.MustCompile(`(?s)'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"`) // (?s): a backslash before a line break (rescan 59)
 	// urlUserinfo is a URL's user information, scheme:// or a CIFS //, up
 	// to its @, with any spaces a reference to it written in a step has: a
 	// password there is a secret wherever it's written.

@@ -192,6 +192,9 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		"ansible_play_role_names": true, "ansible_role_names": true, "role_names": true, "ansible_index_var": true}
 	composite, scalarBound := map[string]bool{}, map[string]bool{}
 	aliases, noAlias, notMaps, hasItems := map[string][]string{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	// listy are the names bound to a list somewhere, mapy to a map, nested
+	// to a list that holds a list or a map (rescan 59).
+	listy, mapy, nested, ownComp := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	refName := func(x ref) string {
 		if x.field != "" {
 			return x.root + "." + x.field
@@ -209,8 +212,18 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		}
 		n := deref(v)
 		if n != nil && (n.Kind == yaml.SequenceNode || n.Kind == yaml.MappingNode) {
-			composite[k] = true
+			composite[k], ownComp[k] = true, true
 			hasItems[k] = hasItems[k] || len(n.Content) > 0
+			if n.Kind == yaml.SequenceNode {
+				listy[k] = true
+				for _, it := range n.Content {
+					if m := deref(it); m != nil && (m.Kind == yaml.SequenceNode || m.Kind == yaml.MappingNode) {
+						nested[k] = true
+					}
+				}
+			} else {
+				mapy[k] = true
+			}
 		} else if n != nil {
 			scalarBound[k] = true // what it holds as a list, if it does, isn't written here
 			// A name that only stands for others, as x: "{{ y }}" does,
@@ -232,22 +245,24 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			return
 		}
 		// A loop over it reads its items whole or by field, its keys and
-		// values; a read of name.field reads a map's field.
+		// values, under names no key can spell; a read of name.field reads
+		// a map's field. A list's items' fields are a loop's only: a
+		// direct read of one is free text (rescan 59).
 		switch n.Kind {
 		case yaml.SequenceNode:
 			for _, it := range n.Content {
 				if m := deref(it); m == nil || m.Kind != yaml.MappingNode {
 					notMaps[k] = true // an item a field read can't find a field in
 				}
-				bindAs(k+".[]", it, 1)
+				bindAs(k+itemsTag, it, 1)
 				for _, kv := range pairs(deref(it)) {
-					bindAs(k+"."+kv[0].Value, kv[1], 1)
+					bindAs(k+fieldTag+kv[0].Value, kv[1], 1)
 				}
 			}
 		case yaml.MappingNode:
 			for _, kv := range pairs(n) {
-				bindAs(k+".key", kv[0], 1)
-				bindAs(k+".value", kv[1], 1)
+				bindAs(k+keyTag, kv[0], 1)
+				bindAs(k+valueTag, kv[1], 1)
 				bindAs(k+"."+kv[0].Value, kv[1], 1)
 			}
 		}
@@ -442,7 +457,7 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 				}
 			}
 		}
-		if !plain || runtime[strings.SplitN(x, ".", 2)[0]] {
+		if root, _, _ := splitName(x); !plain || runtime[root] {
 			unplain = append(unplain, x)
 		}
 	}
@@ -450,7 +465,7 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	// resolved; a value that is one name stands for what it holds, a
 	// list or a map too.
 	for y := range readers {
-		if _, ok := vals[y]; !ok || runtime[strings.SplitN(y, ".", 2)[0]] {
+		if root, _, _ := splitName(y); !ok(vals, y) || runtime[root] {
 			unplain = append(unplain, y)
 		}
 	}
@@ -474,50 +489,129 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			}
 		}
 	}
-	var cq []string
-	for x := range composite {
-		cq = append(cq, x)
-	}
-	for ; len(cq) > 0; cq = cq[1:] {
-		for _, x := range spanReaders[cq[0]] {
-			if !composite[x] {
-				composite[x] = true
-				cq = append(cq, x)
+	spread := func(set map[string]bool) {
+		var q []string
+		for x := range set {
+			q = append(q, x)
+		}
+		for ; len(q) > 0; q = q[1:] {
+			for _, x := range spanReaders[q[0]] {
+				if !set[x] {
+					set[x] = true
+					q = append(q, x)
+				}
 			}
 		}
 	}
+	spread(composite)
+	spread(listy)
+	spread(nested)
+	// A value of text and spans that reads a list or a map holds its
+	// text, as "pre{{ us }}" does: free text wherever it's read (rescan
+	// 59); and a list whose item reads one nests it.
+	for x, vs := range vals {
+		for _, v := range vs {
+			sp := jinjaSpans(v)
+			whole := len(sp) == 1 && sp[0][0] == 0 && sp[0][1] == len(v)
+			for _, s := range sp {
+				head, rest := spanRefs(v[s[0]:s[1]])
+				for _, y := range append([]ref{head}, rest...) {
+					if y.root == "" || !composite[refName(y)] && !composite[y.root] {
+						continue
+					}
+					if !whole {
+						unplain = append(unplain, x)
+					}
+					if root, sep, _ := splitName(x); sep == itemsTag {
+						nested[root] = true
+					}
+				}
+			}
+		}
+	}
+	// terminals are the names an alias chain from root ends at, those
+	// with a value of their own, worked out once per root (rescan 59,
+	// D12); bad is whether one of them is bound as a string that only
+	// part stands for a name, whose fields can't be read.
+	type chain struct {
+		names []string
+		bad   bool
+	}
+	chains := map[string]chain{}
+	terminals := func(root string) chain {
+		if c, ok := chains[root]; ok {
+			return c
+		}
+		chains[root] = chain{bad: true} // a cycle fails
+		var c chain
+		seen := map[string]bool{}
+		stack := []string{root}
+		for len(stack) > 0 {
+			x := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if seen[x] {
+				continue
+			}
+			seen[x] = true
+			if runtime[x] || noAlias[x] {
+				c.bad = true
+			}
+			if ownComp[x] {
+				c.names = append(c.names, x)
+			}
+			stack = append(stack, aliases[x]...)
+		}
+		chains[root] = c
+		return c
+	}
 	// resolves reports whether check c holds: its name bound and set by
 	// nothing at run time, its values good in the class b was worked out
-	// for, a list or a map only where it may stand. A field no binding
-	// has is the root's, read whole (rescan 58); a name that only stands
-	// for others gives what they hold. memo is the class's word on each
-	// check, false while it's being worked out, so a cycle fails.
+	// for, a list or a map only where it may stand. A list goes only, a
+	// list of plain values, where the argument takes one and is that one
+	// name (rescan 59); no field of a list is read but by a loop. A
+	// field no binding has is the root's, read whole (rescan 58); a name
+	// that only stands for others gives what its chain ends at holds.
+	// memo is the class's word on each check, false while it's being
+	// worked out, so a cycle fails; past its cap every check fails.
 	type memoKey struct {
-		name             string
-		listOK, rootOnly bool
+		name                    string
+		listOK, rootOnly, exact bool
 	}
+	const memoCap = 1 << 20
 	var resolves func(c nameCheck, b map[string]bool, memo map[memoKey]bool) bool
 	resolves = func(c nameCheck, b map[string]bool, memo map[memoKey]bool) bool {
 		key := memoKey(c)
 		if r, ok := memo[key]; ok {
 			return r
 		}
+		if len(memo) > memoCap {
+			return false // too many to work out: withhold
+		}
 		memo[key] = false
 		r := func() bool {
-			root, suffix, _ := strings.Cut(c.name, ".")
+			root, sep, suffix := splitName(c.name)
+			sub := sep != "" // a field, the items, the keys or the values
 			_, isBound := vals[c.name]
 			_, rootBound := vals[root]
-			if runtime[root] || suffix != "" && !rootBound {
+			if runtime[root] || sub && !rootBound {
+				return false
+			}
+			// No direct read of a list's field: Jinja reads x.0 as x[0].
+			if sep == "." && listy[root] {
 				return false
 			}
 			// A field or the items of a name bound as one string: only
-			// what the names it stands for hold.
-			if suffix != "" && scalarBound[root] {
-				if noAlias[root] || len(aliases[root]) == 0 {
+			// what the names its chain ends at hold.
+			if sub && scalarBound[root] {
+				ch := terminals(root)
+				if ch.bad {
 					return false
 				}
-				for _, a := range aliases[root] {
-					if !resolves(nameCheck{a + "." + suffix, c.listOK, c.rootOnly}, b, memo) {
+				for _, t := range ch.names {
+					if t == root {
+						continue
+					}
+					if !resolves(nameCheck{t + sep + suffix, c.listOK, c.rootOnly, c.exact}, b, memo) {
 						return false
 					}
 				}
@@ -526,20 +620,27 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 				}
 			}
 			switch {
-			case !isBound && suffix == "":
+			case !isBound && !sub:
 				return false
-			case !isBound && suffix == "[]" && composite[root] && !scalarBound[root] && !hasItems[root]:
+			case !isBound && sep == itemsTag && composite[root] && !scalarBound[root] && !hasItems[root]:
 				return true // an empty list or map: no item to read
 			case !isBound:
 				// No binding has this field: the root whole, as Jinja may
-				// read x.1 as x[1], or a key 01 as 1.
-				return resolves(nameCheck{root, c.listOK, false}, b, memo)
-			case suffix != "" && suffix != "[]" && notMaps[root]:
+				// read a key 01 as 1.
+				return resolves(nameCheck{root, c.listOK, false, false}, b, memo)
+			case sep == fieldTag && notMaps[root]:
 				return false // an item that isn't a map, a list or a name: its field isn't here
 			case c.rootOnly:
 				return true
 			case b[c.name], !c.listOK && composite[c.name]:
 				return false
+			case c.listOK && composite[c.name]:
+				// A list of plain values, read whole as the argument's
+				// one name, or a loop's item; never a map, nor a list of
+				// lists or maps.
+				if mapy[c.name] || nested[c.name] || sep == "" && !c.exact {
+					return false
+				}
 			}
 			return true
 		}()
@@ -610,4 +711,35 @@ func hasJinja(n *yaml.Node) bool {
 	j := false
 	scalarsIn(n, func(s string) { j = j || jinjaIn(s) || strings.Contains(s, "{%") })
 	return j
+}
+
+// The tags a synthetic name's suffix starts with, which no key can spell:
+// a list's items, an item's field, a map's keys and values (rescan 59).
+const (
+	itemsTag = "\x00[]"
+	fieldTag = "\x00."
+	keyTag   = "\x00key"
+	valueTag = "\x00value"
+)
+
+// splitName parts a checked name into its root, the separator before its
+// suffix, a dot or a tag, and the rest.
+func splitName(name string) (root, sep, suffix string) {
+	i := strings.IndexAny(name, ".\x00")
+	if i < 0 {
+		return name, "", ""
+	}
+	root, rest := name[:i], name[i:]
+	for _, t := range []string{itemsTag, keyTag, valueTag, fieldTag} {
+		if strings.HasPrefix(rest, t) {
+			return root, t, rest[len(t):]
+		}
+	}
+	return root, ".", rest[1:]
+}
+
+// ok reports whether vals binds name.
+func ok(vals map[string][]string, name string) bool {
+	_, b := vals[name]
+	return b
 }

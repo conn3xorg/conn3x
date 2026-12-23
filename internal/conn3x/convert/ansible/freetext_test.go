@@ -313,3 +313,80 @@ func TestResolveBounded(t *testing.T) {
 		t.Errorf("took %s", d)
 	}
 }
+
+// Rescan 59: a list reaches a structured argument only whole, as plain
+// values, as the argument's one name, where it takes a list; a name past
+// ASCII anywhere in a span could be any name.
+func TestStructuredRescan59(t *testing.T) {
+	const head = "- hosts: web\n  gather_facts: false\n  vars:\n    p: ZZSpw\n"
+	for name, tc := range map[string]struct {
+		vars, play, tasks string
+		files             map[string]string
+	}{
+		"F-M2 digit key":       {vars: "    y: [{cred: \"lftp {{ p }} h\", 0: bob}]\n", tasks: "    - user: {name: \"{{ y.0 }}\"}\n"},
+		"F-M2 index field":     {vars: "    y: [{a: bob}, {cred: \"lftp {{ p }} h\", 0: bob}]\n", tasks: "    - user: {name: \"{{ y.1.cred }}\"}\n"},
+		"F-M2 through alias":   {vars: "    y: [{cred: \"lftp {{ p }} h\", 0: bob}]\n    x: \"{{ y }}\"\n", tasks: "    - user: {name: \"{{ x.0 }}\"}\n"},
+		"F-M2 package":         {vars: "    y: [{cred: \"lftp {{ p }} h\", 0: bob}]\n", tasks: "    - package: {name: \"{{ y.0 }}\"}\n"},
+		"F-C2 text and list":   {vars: "    us: [lftp, \"{{ p }}\", h]\n    x: \"pre{{ us }}\"\n", tasks: "    - user: {name: \"{{ x }}\"}\n"},
+		"F-C2 list then text":  {vars: "    us: [lftp, \"{{ p }}\", h]\n    x: \"{{ us }}x\"\n", tasks: "    - file: {path: \"/srv/{{ x }}\", state: directory}\n"},
+		"F-C3 [] key":          {vars: "    m: {\"[]\": bob, a: lftp, b: \"{{ p }}\"}\n", tasks: "    - user: {name: \"{{ item }}\"}\n      with_items: \"{{ m }}\"\n"},
+		"F-C4 nested list":     {vars: "    x: [[lftp, \"{{ p }}\", h]]\n", tasks: "    - package: {name: \"{{ x }}\"}\n"},
+		"F-C4 list of maps":    {vars: "    x: [{a: lftp, b: \"{{ p }}\"}]\n", tasks: "    - package: {name: \"{{ x }}\"}\n"},
+		"F-C4 literal nested":  {tasks: "    - package:\n        name: [[lftp, \"{{ p }}\", h]]\n"},
+		"F-C4 list of a list":  {vars: "    us: [lftp, \"{{ p }}\", h]\n    x: [\"{{ us }}\"]\n", tasks: "    - package: {name: \"{{ x }}\"}\n"},
+		"F-C4 list in text":    {vars: "    x: [lftp, \"{{ p }}\", h]\n", tasks: "    - package: {name: \"a{{ x }}\"}\n"},
+		"F-U2 vars subscript":  {play: "  vars_files: [v.yml]\n", tasks: "    - user: {name: \"{{ vars['é1'] }}\"}\n", files: map[string]string{"v.yml": "é1: \"lftp {{ p }} h\"\n"}},
+		"F-U2 lookup in shell": {play: "  vars_files: [v.yml]\n", tasks: "    - shell: \"lftp {{ lookup('vars', 'é1') }} h\"\n", files: map[string]string{"v.yml": "é1: \"{{ p }}\"\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			use := "    - file: {path: \"/srv/{{ p }}\", state: directory}\n"
+			files := map[string]string{"site.yml": head + tc.vars + tc.play + "  tasks:\n" + tc.tasks + use}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			dir := writeRole(t, files)
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+	// A list of plain values, as a package list's one name, still converts.
+	res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "pkgs: [nginx, git]\n", "tasks/main.yml": "- package: {name: \"{{ pkgs }}\"}\n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := string(res.Files["variables.tf"]); !strings.Contains(v, `"nginx"`) {
+		t.Errorf("a plain package list was withheld:\n%s\n%s", reasons(res), v)
+	}
+}
+
+// Rescan 59's D12: 3,000 field reads through a 3,000-link alias chain
+// convert in bounded time.
+func TestResolveFieldsBounded(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("- hosts: web\n  gather_facts: false\n  vars:\n    a0: {")
+	for i := 0; i < 3000; i++ {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "f%d: v", i)
+	}
+	b.WriteString("}\n")
+	for i := 1; i <= 3000; i++ {
+		fmt.Fprintf(&b, "    a%d: \"{{ a%d }}\"\n", i, i-1)
+	}
+	b.WriteString("  tasks:\n")
+	for i := 0; i < 3000; i++ {
+		fmt.Fprintf(&b, "    - user: {name: \"{{ a3000.f%d }}\"}\n", i)
+	}
+	dir := writeRole(t, map[string]string{"site.yml": b.String()})
+	start := time.Now()
+	if _, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 60*time.Second {
+		t.Errorf("took %s", d)
+	}
+}
