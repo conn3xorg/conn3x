@@ -52,9 +52,7 @@ func withheld(t *testing.T, roleDir, circuitDir string, set map[string]bool) str
 		if !ok || set[name] || strings.Contains(body, "\n  default ") {
 			continue
 		}
-		if s, isStr := v.(string); isStr && strings.Contains(s, "{{") {
-			continue // Jinja the role renders; a test sets its own
-		}
+
 		// YAML 1.1's yes and no, as Ansible reads them, for a bool.
 		if s, isStr := v.(string); isStr && strings.Contains(body, "type        = bool") {
 			v = slices.Contains([]string{"yes", "on", "true", "y"}, strings.ToLower(s))
@@ -62,6 +60,9 @@ func withheld(t *testing.T, roleDir, circuitDir string, set map[string]bool) str
 		j, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if strings.Contains(string(j), "{{") {
+			continue // Jinja the role renders; a test sets its own
 		}
 		args[name] = hclText.Replace(string(j))
 	}

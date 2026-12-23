@@ -32,8 +32,16 @@ func TestConvertRoleTemplates(t *testing.T) {
 	roles := filepath.Join(filepath.Dir(here), "..", "..", "internal", "conn3x", "convert", "ansible", "testdata", "role")
 	h := startHost(t, "rocky10")
 	w := newWorkdir(t, "convert_template")
-	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted all 24 tasks.") {
+	if out, _ := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "jinja"), "-out", "circuit-jinja"); !strings.Contains(out, "Converted 21 tasks. 3 things need you") {
 		t.Fatalf("convert:\n%s", out)
+	}
+	circuitVars := map[string]bool{}
+	if tf, err := os.ReadFile(filepath.Join(w.dir, "circuit-jinja", "variables.tf")); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, m := range variableBlock.FindAllStringSubmatch(string(tf), -1) {
+			circuitVars[m[1]] = true
+		}
 	}
 	b, err := os.ReadFile(filepath.Join(roles, "jinja.cases.json"))
 	if err != nil {
@@ -54,6 +62,9 @@ func TestConvertRoleTemplates(t *testing.T) {
 	h.exec("", "/opt/ansible/bin/pip", "install", "-q", "--require-hashes", "-r", "/root/r/ansible-requirements.txt")
 	h.exec("", "env", "LC_ALL=C.UTF-8", "/opt/ansible/bin/python", "-I", "/root/r/jinja.gen.py", "/root/r/jinja", "/root/r/out", "--host-facts")
 	onHost := map[string]bool{"cpu": true, "nginx.conf": true}
+	// family, cpu and nginx.conf read per-family values or a default built
+	// from facts, which convert withholds, so their tasks stay for review.
+	staysForReview := map[string]bool{"family": true, "cpu": true, "nginx.conf": true}
 	type vars struct{ Port, Key, KnownHosts, Extra string }
 	initDone := false
 	for _, name := range slices.Sorted(func(yield func(string) bool) {
@@ -79,6 +90,11 @@ func TestConvertRoleTemplates(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// A variable only a template left for review reads isn't the
+			// circuit's.
+			if !circuitVars[k] {
+				continue
+			}
 			extra.WriteString("  " + k + " = " + string(hclwrite.TokensForValue(v).Bytes()) + "\n")
 		}
 		// jinja_secret is a secret default, so the circuit leaves it out
@@ -87,6 +103,15 @@ func TestConvertRoleTemplates(t *testing.T) {
 		if _, ok := cases[name]["jinja_secret"]; !ok {
 			extra.WriteString("  jinja_secret = \"s3cret\"\n")
 		}
+		// A template's body is free text, so convert withholds the
+		// defaults it reads; the case's own values aside, the caller sets
+		// the role's (#2220).
+		set := map[string]bool{"jinja_secret": true}
+		for k := range cases[name] {
+			set[k] = true
+		}
+		extra.WriteString(withheld(t, filepath.Join(roles, "jinja"), filepath.Join(w.dir, "circuit-jinja"), set))
+		extra.WriteString(jinjaBuilt(t, cases[name], set))
 		w.write(vars{h.port, h.keyFile, h.knownHosts, extra.String()})
 		if !initDone {
 			w.mustConn3x("init", "-no-color")
@@ -100,6 +125,9 @@ func TestConvertRoleTemplates(t *testing.T) {
 		for _, f := range files {
 			if strings.HasSuffix(f.Name(), ".debian") || strings.HasSuffix(f.Name(), "-Debian") {
 				continue // the host is Red Hat family
+			}
+			if staysForReview[f.Name()] {
+				continue
 			}
 			want, err := os.ReadFile(filepath.Join(roles, "jinja.ansible", name, f.Name()))
 			if err != nil {
@@ -117,8 +145,59 @@ func TestConvertRoleTemplates(t *testing.T) {
 		}
 	}
 	// A version Conn3x can't compare as LooseVersion does stops the plan.
-	w.write(vars{h.port, h.keyFile, h.knownHosts, `  jinja_version = "3.12b"` + "\n" + `  jinja_secret = "s3cret"` + "\n"})
+	w.write(vars{h.port, h.keyFile, h.knownHosts, `  jinja_version = "3.12b"` + "\n" + `  jinja_secret = "s3cret"` + "\n" +
+		withheld(t, filepath.Join(roles, "jinja"), filepath.Join(w.dir, "circuit-jinja"), map[string]bool{"jinja_version": true, "jinja_secret": true}) +
+		jinjaBuilt(t, nil, map[string]bool{})})
 	if out, _ := w.conn3x("plan", "-no-color"); !strings.Contains(out, "jinja_version must be numbers") {
 		t.Fatalf("plan with jinja_version 3.12b:\n%s", out)
 	}
+}
+
+// jinjaBuilt sets the role's three defaults built with Jinja, which
+// convert withholds as templates read them (#2220), to what Ansible
+// renders them to from the case's name, area and note, or the role's;
+// one the case sets itself stays as set.
+func jinjaBuilt(t *testing.T, c map[string]json.RawMessage, set map[string]bool) string {
+	t.Helper()
+	get := func(k, def string) string {
+		if raw, ok := c[k]; ok {
+			var v string
+			if err := json.Unmarshal(raw, &v); err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		return def
+	}
+	name, area, note := get("jinja_name", "web"), get("jinja_area", ""), get("jinja_note", "note")
+	greeting := "nobody"
+	if name != "" {
+		greeting = "hi " + name
+	}
+	dot := ""
+	if area != "" {
+		dot = "." + area
+	}
+	host := area
+	if area == "" {
+		host = name + "-" + area
+	}
+	out := map[string]any{
+		"jinja_greeting": greeting,
+		"jinja_servers":  []string{"0" + dot + ".pool.ntp.org iburst", "1" + dot + ".pool.ntp.org iburst"},
+		"jinja_hosts":    []string{host + ".example", "x:" + note},
+	}
+	hclText := strings.NewReplacer("${", "$${", "%{", "%%{")
+	var b strings.Builder
+	for _, k := range []string{"jinja_greeting", "jinja_hosts", "jinja_servers"} {
+		if set[k] {
+			continue
+		}
+		j, err := json.Marshal(out[k])
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.WriteString("  " + k + " = " + hclText.Replace(string(j)) + "\n")
+	}
+	return b.String()
 }
