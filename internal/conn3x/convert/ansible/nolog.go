@@ -491,8 +491,8 @@ func secretArgReads(k string, v *yaml.Node, seen map[bareNode]bool, f func(strin
 }
 
 // renderedArg is the argument of module mod that names a file it renders
-// with Jinja, or "": a template's src, k8s's template, a network
-// config's src.
+// with Jinja, or "": a template's src, k8s's template, any *_config
+// module's src and net_put's.
 func renderedArg(mod string) string {
 	short := mod[strings.LastIndex(mod, ".")+1:]
 	switch {
@@ -500,18 +500,11 @@ func renderedArg(mod string) string {
 		return "src"
 	case short == "k8s" || short == "k8s_json_patch":
 		return "template"
-	case strings.HasSuffix(short, "_config") && renderedConfig[strings.TrimSuffix(short, "_config")]:
-		return "src"
+	case strings.HasSuffix(short, "_config") || short == "net_put":
+		return "src" // the netcommon action renders a config's src, and net_put's (#2220 rescan 56)
 	}
 	return ""
 }
-
-// renderedConfig are the network platforms whose _config module renders
-// its src with Jinja.
-var renderedConfig = map[string]bool{"ios": true, "nxos": true, "eos": true, "junos": true, "vyos": true, "iosxr": true, "asa": true,
-	"aireos": true, "aruba": true, "ce": true, "cnos": true, "dellos6": true, "dellos9": true, "dellos10": true, "enos": true,
-	"exos": true, "frr": true, "icx": true, "ironware": true, "netvisor": true, "nos": true, "onyx": true, "routeros": true,
-	"slxos": true, "sros": true, "voss": true, "edgeos": true, "edgeswitch": true, "cli": true, "os10": true, "os6": true, "os9": true}
 
 // jinjaTag finds a template's include, import or extends, whose file the
 // scan doesn't follow.

@@ -134,7 +134,7 @@ func TestTemplatedLoop(t *testing.T) {
 			t.Errorf("no %s in:\n%s", want, res.Files["main.circuit.hcl"])
 		}
 	}
-	want := map[string]string{"Same length": notDistinct, "Registered": `loops over "{{ out.stdout }}", and for that item`}
+	want := map[string]string{"Same length": notDistinct, "Registered": `loops over an item, and for that item`} // a register's value can't be checked, so it isn't quoted (#2220)
 	if res.Converted != 3 || len(res.Review) != len(want) {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}

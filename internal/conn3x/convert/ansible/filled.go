@@ -163,18 +163,63 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	}
 	// What each name is bound to, where the tree binds it, and what
 	// structured arguments read, for the shape of the values they read.
+	type structRead struct {
+		names  []string
+		mod, k string
+	}
+	var sreads []structRead
+	sreadSeen := map[string]bool{}
+	sr := func(names []string, mod, k string) {
+		if key := mod + "\x00" + k + "\x00" + strings.Join(names, "\x00"); !sreadSeen[key] {
+			sreadSeen[key] = true
+			sreads = append(sreads, structRead{names, mod, k})
+		}
+	}
 	vals, bound := map[string][]string{}, map[*yaml.Node]bool{}
+	bindOne := func(k string, v *yaml.Node) {
+		if _, ok := vals[k]; !ok {
+			vals[k] = nil // bound, if only to an empty list
+		}
+		scalarsIn(v, func(s string) { vals[k] = append(vals[k], s) })
+		// A loop over it reads its items' fields, or its keys and values.
+		field := func(f string, n *yaml.Node) {
+			if _, ok := vals[k+"."+f]; !ok {
+				vals[k+"."+f] = nil
+			}
+			scalarsIn(n, func(s string) { vals[k+"."+f] = append(vals[k+"."+f], s) })
+		}
+		switch n := deref(v); {
+		case n == nil:
+		case n.Kind == yaml.SequenceNode:
+			for _, it := range n.Content {
+				for _, kv := range pairs(deref(it)) {
+					field(kv[0].Value, kv[1])
+				}
+			}
+		case n.Kind == yaml.MappingNode:
+			for _, kv := range pairs(n) {
+				field("key", kv[0])
+				field("value", kv[1])
+			}
+		}
+		connectionVar(k, v, add, sr) // a connection var bound anywhere
+	}
 	bind := func(n *yaml.Node) {
 		if n = deref(n); n == nil || bound[n] {
 			return // plays that alias one vars map bind it once
 		}
 		bound[n] = true
 		for _, kv := range pairs(n) {
-			scalarsIn(kv[1], func(s string) { vals[kv[0].Value] = append(vals[kv[0].Value], s) })
+			bindOne(kv[0].Value, kv[1])
 		}
 	}
-	type structRead struct{ name, mod, k string }
-	sreads := map[structRead]bool{}
+	twins := func(m map[string]*yaml.Node) {
+		for k := range connectionTwins {
+			if v := m[k]; v != nil {
+				connectionVar(k, v, add, sr)
+			}
+		}
+	}
 	var walked map[*yaml.Node]bool
 	var tasks func(list []*yaml.Node)
 	tasks = func(list []*yaml.Node) {
@@ -185,22 +230,34 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			walked[n] = true
 			t := mapping(n)
 			bind(t["vars"])
+			twins(t)
 			if t["hosts"] == nil && t["import_playbook"] == nil {
 				freeTextReads(t, map[bareNode]bool{}, add)
-				structuredReads(t, func(x, mod, k string) { sreads[structRead{x, mod, k}] = true })
-				if mod, args := taskModule(t); setsVars[mod[strings.LastIndex(mod, ".")+1:]] {
+				structuredReads(t, sr)
+				mod, args := taskModule(t)
+				short := mod[strings.LastIndex(mod, ".")+1:]
+				if setsVars[short] {
 					for k, a := range args {
 						bind(a) // set_stats's data, include_role's vars
-						scalarsIn(a, func(s string) { vals[k] = append(vals[k], s) })
+						bindOne(k, a)
+					}
+				}
+				// include_vars into a connection var's name: what the file
+				// holds is its value, which the scan doesn't tie.
+				if short == "include_vars" {
+					if nm := scalar(args["name"]); strings.HasPrefix(nm, "ansible_") && !connectionAllowed[nm] || jinjaIn(nm) {
+						add("*")
 					}
 				}
 			} else {
 				for _, e := range seq(deref(t["roles"])) {
 					bind(e) // a role entry's parameters
+					bind(mapping(deref(e))["vars"])
+					twins(mapping(deref(e)))
 				}
 				for _, e := range seq(deref(t["vars_prompt"])) {
 					if m := mapping(deref(e)); m["default"] != nil {
-						scalarsIn(m["default"], func(s string) { vals[scalar(m["name"])] = append(vals[scalar(m["name"])], s) })
+						bindOne(scalar(m["name"]), m["default"])
 					}
 				}
 				// A play's keywords, and each role entry's, as a task's
@@ -252,12 +309,8 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			} else {
 				bind(n) // a vars file, defaults, group_vars
 			}
-			// A lookup anywhere, a var's value too, and a connection var
-			// a vars file binds.
+			// A lookup anywhere, a var's value too.
 			scalarsIn(n, func(s string) { lookupReads(s, add) })
-			for _, kv := range pairs(n) {
-				connectionVar(kv[0].Value, kv[1], add)
-			}
 			// A YAML inventory, Ansible's when ansible.cfg or a -i names it.
 			for _, v := range mapping(n) {
 				if g := mapping(deref(v)); g["hosts"] != nil || g["children"] != nil {
@@ -267,46 +320,77 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		}
 		return nil
 	})
-	// A value a structured argument reads, through any name it reads in
-	// turn, has to keep the argument's shape, or the name is withheld; a
-	// value the tree doesn't bind, a fact's or a register's, is as before.
-	// Per shape, the names a bad value reaches are found once, back along
-	// what each value reads.
+	// A structured argument stays one only if every name it reads is
+	// bound in the tree, and every value it's bound to, through every name
+	// that value reads in turn, is plain references in the argument's
+	// shape. Otherwise every name the argument reads is free text. Per
+	// class of shape, the names a bad value reaches are found once, back
+	// along what each value reads, then dropped (#2220 rescan 56).
 	readers := map[string][]string{}
+	var unplain []string
 	for x, vs := range vals {
+		plain := true
 		for _, v := range vs {
-			freeNames(v, false, func(y string) { readers[y] = append(readers[y], x) })
+			if !plainRefs(&yaml.Node{Kind: yaml.ScalarNode, Value: v}) {
+				plain = false
+			}
+			for _, y := range plainRoots(v) {
+				readers[y] = append(readers[y], x)
+			}
+		}
+		if !plain {
+			unplain = append(unplain, x)
 		}
 	}
-	type shapeKey struct{ mod, k string }
-	bad := map[shapeKey]map[string]bool{}
-	for sr := range sreads {
-		key := shapeKey{sr.mod, sr.k}
-		b, done := bad[key]
-		if !done {
-			b = map[string]bool{}
-			var queue []string
-			for x, vs := range vals {
-				for _, v := range vs {
-					if !shapeOK(sr.mod, sr.k, v) {
+	// A name read that nothing binds can't be resolved.
+	for y := range readers {
+		if _, ok := vals[y]; !ok && y != "omit" {
+			unplain = append(unplain, y)
+		}
+	}
+	byClass := map[string][]structRead{}
+	for _, r := range sreads {
+		c := shapeClass(r.mod, r.k)
+		byClass[c] = append(byClass[c], r)
+	}
+	for _, rs := range byClass {
+		mod, k := rs[0].mod, rs[0].k
+		b := map[string]bool{}
+		queue := append([]string(nil), unplain...)
+		for _, x := range queue {
+			b[x] = true
+		}
+		for x, vs := range vals {
+			for _, v := range vs {
+				if !shapeOK(mod, k, v) {
+					if !b[x] {
 						b[x] = true
 						queue = append(queue, x)
-						break
 					}
+					break
 				}
 			}
-			for ; len(queue) > 0; queue = queue[1:] {
-				for _, r := range readers[queue[0]] {
-					if !b[r] {
-						b[r] = true
-						queue = append(queue, r)
-					}
-				}
-			}
-			bad[key] = b
 		}
-		if b[sr.name] {
-			add(sr.name)
+		for ; len(queue) > 0; queue = queue[1:] {
+			for _, r := range readers[queue[0]] {
+				if !b[r] {
+					b[r] = true
+					queue = append(queue, r)
+				}
+			}
+		}
+		for _, r := range rs {
+			ok := true
+			for _, x := range r.names {
+				if _, bound := vals[x]; x != "omit" && (!bound || b[x]) {
+					ok = false
+				}
+			}
+			if !ok {
+				for _, x := range r.names {
+					add(x)
+				}
+			}
 		}
 	}
 	return tripped || err != nil, why, reads

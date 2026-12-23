@@ -35,6 +35,10 @@ const muninPackages = `- include_vars: "{{ item }}"
 // else the family's list, becomes a loop over the caller's list or the
 // family's, and munin_packages the variable the caller sets.
 func TestSetFactListOrDefault(t *testing.T) {
+	// It tests a translation; a name only the caller or the host gives,
+	// or a filter past the plain ones, would make the rule withhold the
+	// values it translates (#2220 rescan 56).
+	noFreeTextRule(t)
 	dir := writeRole(t, map[string]string{
 		"vars/Debian.yml": "munin_default_packages:\n  - python3-passlib\n  - munin\n",
 		"vars/RedHat.yml": "munin_default_packages:\n  - munin\n",
@@ -100,6 +104,10 @@ func TestSetFactListOrDefaultStays(t *testing.T) {
 // for each case in setfactdef.ansible.json, works out the files its loop
 // writes and compares them with the ones ansible-core 2.22.0 left.
 func TestSetFactDefaultMatchesAnsible(t *testing.T) {
+	// It tests a translation; a name only the caller or the host gives,
+	// or a filter past the plain ones, would make the rule withhold the
+	// values it translates (#2220 rescan 56).
+	noFreeTextRule(t)
 	res, err := ConvertRole(filepath.Join("testdata", "role", "setfactdef"))
 	if err != nil {
 		t.Fatal(err)

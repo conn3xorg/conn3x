@@ -213,11 +213,17 @@ func TestRoleFamilyDefaultsMore(t *testing.T) {
 		"two facts":       {"- set_fact: {u: '{{ __u }}', g: '{{ __g }}'}\n  when: u is not defined\n", "sets g, which nothing in the role reads"},
 		"not a bare ref":  {"- set_fact: {u: '{{ __u | upper }}'}\n  when: u is not defined\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n", "builds u with the upper filter"},
 		"another when":    {"- set_fact: {u: '{{ __u }}'}\n  when: u is defined\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n", `builds u from "__u", a value from the role's vars files, and the converter keeps one only where the set_fact's when is u is not defined`},
-		"one family only": {"- set_fact: {u: '{{ __x }}'}\n  when: u is not defined\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n", `builds u from "__x", which isn't a role default the converter keeps`},
+		"one family only": {"- set_fact: {u: '{{ __x }}'}\n  when: u is not defined\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n", "tests whether u is defined"}, // u reads __x, which nothing binds, so the rule withholds it (#2220 rescan 56)
 		"a list value":    {"- set_fact: {u: ['{{ __u }}']}\n  when: u is not defined\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n", "sets u to a list, a map or an alias"},
 	} {
 		res := role(tc.tasks)
-		if len(res.Review) == 0 || res.Review[0].Line != 3 || !strings.Contains(res.Review[0].Reason, tc.why) {
+		// One the rule withholds, as u from an unbound __x is, may come
+		// first (#2220 rescan 56).
+		found := false
+		for _, r := range res.Review {
+			found = found || r.Line == 3 && strings.Contains(r.Reason, tc.why)
+		}
+		if !found {
 			t.Errorf("%s: review %+v", name, res.Review)
 		}
 	}

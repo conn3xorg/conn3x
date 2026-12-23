@@ -1001,6 +1001,41 @@ func (c *converter) glob(dir, pattern string) []string {
 // or role's directory, as c.path gives them, through c.root: a link on the
 // way out of it is noted as readFile notes one, and not walked.
 func (c *converter) walkFiles(rel string) []string {
+	// Each play asks again; the disk doesn't change between them. The
+	// links out it finds are found again too.
+	if w, ok := c.walkMemo[rel]; ok {
+		for _, l := range w.links {
+			if c.linksOut == nil {
+				c.linksOut = map[string]bool{}
+			}
+			c.linksOut[l] = true
+		}
+		return w.files
+	}
+	prev := c.linksOut
+	c.linksOut = nil
+	r := c.walkFilesOnce(rel)
+	links := slices.Collect(maps.Keys(c.linksOut))
+	for _, l := range links {
+		if prev == nil {
+			prev = map[string]bool{}
+		}
+		prev[l] = true
+	}
+	c.linksOut = prev
+	if c.walkMemo == nil {
+		c.walkMemo = map[string]walked{}
+	}
+	c.walkMemo[rel] = walked{r, links}
+	return r
+}
+
+// walked is what walkFiles found under a path: its files, and the links
+// out of the directory.
+type walked struct{ files, links []string }
+
+// walkFilesOnce is walkFiles, walked.
+func (c *converter) walkFilesOnce(rel string) []string {
 	root, dir := c.root, c.rootDir
 	if root == nil {
 		var err error

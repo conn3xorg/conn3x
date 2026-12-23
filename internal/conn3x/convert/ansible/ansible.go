@@ -75,6 +75,22 @@ type Options struct {
 	HostModules bool
 }
 
+// playSig is a play's keys, each with its value's node, or a scalar's
+// text: two plays alike in it are the same play to the graph.
+func playSig(p map[string]*yaml.Node) string {
+	keys := slices.Sorted(maps.Keys(p))
+	var b strings.Builder
+	for _, k := range keys {
+		n := deref(p[k])
+		if n != nil && n.Kind == yaml.ScalarNode {
+			fmt.Fprintf(&b, "%q=%q;", k, n.Value)
+		} else {
+			fmt.Fprintf(&b, "%q=%p;", k, n)
+		}
+	}
+	return b.String()
+}
+
 // noLogKey is a play's task lists, and whether the play is no_log.
 type noLogKey struct {
 	noLog                                bool
@@ -86,6 +102,8 @@ type noLogKey struct {
 // themselves. "*" is every name.
 type secretGraph struct {
 	edges map[string][]string
+	// plays counts the names that stand for what a play's keys read.
+	plays int
 	// hiddenMemo is hiddenReads's, by task node.
 	hiddenMemo map[*yaml.Node][]string
 	// edgeSeen is what addEdges has added to each name's edges.
@@ -167,6 +185,9 @@ func (g *secretGraph) closure() map[string]bool {
 	// magic variable or a registered result, could hold any (#2220
 	// rescan 28).
 	for k := range marked {
+		if strings.HasPrefix(k, "\x00") {
+			continue // a name the walker stands for others by
+		}
 		if runTimeName(k) || g.factMods || g.inventory && k != "*" && !g.everyPlay(k) && !jinjaNonName[k] {
 			return map[string]bool{"*": true}
 		}
@@ -464,6 +485,15 @@ func (c *converter) leaveArgsOut(node *yaml.Node) {
 }
 
 type converter struct {
+	// playSeen is the plays the graph pass has read, by playSig; statMemo
+	// what effectiveUser found beside the playbook.
+	playSeen map[string]bool
+	statMemo map[string]bool
+	walkMemo map[string]walked
+	// noLogMemoNode and gateMemoNode are hidesValues's and taskGates's,
+	// by task node.
+	noLogMemoNode map[*yaml.Node]bool
+	gateMemoNode  map[*yaml.Node]gates
 	// noLogMemo is the names noLogReads gave for a play's task lists.
 	noLogMemo map[noLogKey][]string
 	dir, file string              // file is the one being read, relative to dir
@@ -757,6 +787,19 @@ func (c *converter) login(circuit, ssh *hclwrite.Body, play string, node *yaml.N
 
 // play turns one play into a circuit.
 func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml.Node, used map[string]int) []*hclwrite.Block {
+	// A play the graph pass has seen, the same keys over the same nodes,
+	// as plays that alias one vars map and task list are, adds nothing
+	// new to the graph (#2220 rescan 56, D5).
+	if c.graph != nil {
+		sig := playSig(p)
+		if c.playSeen[sig] {
+			return nil
+		}
+		if c.playSeen == nil {
+			c.playSeen = map[string]bool{}
+		}
+		c.playSeen[sig] = true
+	}
 	review := len(c.res.Review)
 	c.ran = map[string]bool{}
 	n := noLogOf(node)
@@ -1939,7 +1982,16 @@ func (c *converter) effectiveUser(p map[string]*yaml.Node, group *Group, become 
 		}
 	}
 	for _, name := range []string{"ansible.cfg", "group_vars", "host_vars"} {
-		if _, err := os.Stat(filepath.Join(c.dir, name)); err == nil {
+		there, ok := c.statMemo[name]
+		if !ok {
+			_, err := os.Stat(filepath.Join(c.dir, name))
+			there = err == nil
+			if c.statMemo == nil {
+				c.statMemo = map[string]bool{}
+			}
+			c.statMemo[name] = there
+		}
+		if there {
 			return ""
 		}
 	}
@@ -2255,14 +2307,15 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 	name := hideName(scalar(t["name"]))
 	// The gate first, before any reason that could quote an argument
 	// (#2220 rescan 45).
-	if _, args := taskModule(t); argsTrip(moduleKey(t), t, args) != "" {
+	g := c.taskGates(node, t)
+	if g.trip != "" {
 		c.gateTrip(node)
-		c.issue(body, name, node, argsTrip(moduleKey(t), t, args))
+		c.issue(body, name, node, g.trip)
 		return
 	}
 	// A loop whose literal items free text reads, before any other
 	// reason can quote one (#2220, the structural rule).
-	if why := freeLoopItems(t); why != "" {
+	if why := g.loop; why != "" {
 		c.leaveArgsOut(node)
 		c.issue(body, name, node, why)
 		return
@@ -3681,7 +3734,40 @@ const noLogReason = "sets no_log, so its values are meant to stay out of sight, 
 // and its block's children, a handler, or a list of roles. The nearest setting
 // wins, as in Ansible, so a task can turn its play's no_log off.
 func (c *converter) hidesValues(node *yaml.Node) bool {
-	return (c.playNoLog && noLogOf(node) == nil) || noLogInside(node, map[*yaml.Node]bool{})
+	if c.playNoLog && noLogOf(node) == nil {
+		return true
+	}
+	inside, ok := c.noLogMemoNode[node]
+	if !ok {
+		inside = noLogInside(node, map[*yaml.Node]bool{})
+		if c.noLogMemoNode == nil {
+			c.noLogMemoNode = map[*yaml.Node]bool{}
+		}
+		c.noLogMemoNode[node] = inside
+	}
+	return inside
+}
+
+// gates is what the gate and the loop rule say of a task: why it trips,
+// and why its loop stays.
+type gates struct{ trip, loop string }
+
+// taskGates is argsTrip's and freeLoopItems's word on task t, node node,
+// worked out once a conversion: plays that alias one task ask again.
+func (c *converter) taskGates(node *yaml.Node, t map[string]*yaml.Node) gates {
+	if g, ok := c.gateMemoNode[node]; ok {
+		return g
+	}
+	_, args := taskModule(t)
+	g := gates{trip: argsTrip(moduleKey(t), t, args)}
+	if g.trip == "" {
+		g.loop = freeLoopItems(t)
+	}
+	if c.gateMemoNode == nil {
+		c.gateMemoNode = map[*yaml.Node]gates{}
+	}
+	c.gateMemoNode[node] = g
+	return g
 }
 
 // noLogOf finds the no_log node set on a mapping itself or by a YAML merge.

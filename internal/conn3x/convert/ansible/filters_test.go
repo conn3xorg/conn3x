@@ -88,6 +88,10 @@ func TestFiltersMatchAnsible(t *testing.T) {
 // translated where Conn3x matches Ansible, and anything else names what
 // it can't translate.
 func TestArgumentFilters(t *testing.T) {
+	// It tests a translation; a name only the caller or the host gives,
+	// or a filter past the plain ones, would make the rule withhold the
+	// values it translates (#2220 rescan 56).
+	noFreeTextRule(t)
 	for _, c := range []struct {
 		name, defaults, vars, task, review string
 		want                               []string

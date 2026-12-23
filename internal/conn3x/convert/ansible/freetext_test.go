@@ -146,3 +146,59 @@ func TestStructuredValueShape(t *testing.T) {
 		}
 	}
 }
+
+// Rescan 56: an argument on the structured list counts as structured only
+// if its Jinja is plain references and every name it reads, through its
+// loop too, resolves to values in its shape; anything else is free text,
+// every name it reads withheld.
+func TestStructuredOnlyWhenResolved(t *testing.T) {
+	const head = "- hosts: web\n  gather_facts: false\n  vars:\n    p: ZZSpw\n"
+	for name, tc := range map[string]struct {
+		vars, play, tasks string
+		files             map[string]string
+	}{
+		"F-S1 concat":            {vars: "    base: \"https://admin:\"\n    tail: \"@repo/x.rpm\"\n", tasks: "    - yum: {name: \"{{ base ~ p ~ tail }}\"}\n"},
+		"F-S1 spans":             {vars: "    base: \"https://admin:\"\n", tasks: "    - yum: {name: \"{{ base }}-{{ p }}\"}\n"},
+		"F-S1 user name":         {vars: "    pre: \"lftp \"\n", tasks: "    - user: {name: \"{{ pre }}{{ p | lower }}\"}\n"},
+		"F-L2 loop var":          {vars: "    at: \"@\"\n    repos: [\"https://admin:{{ p }}{{ at }}h/x.rpm\"]\n", tasks: "    - yum: {name: \"{{ item }}\"}\n      loop: \"{{ repos }}\"\n"},
+		"F-L2 item field":        {vars: "    repos: [{url: \"https://admin:{{ p }}@h/x.rpm\"}]\n", tasks: "    - yum: {name: \"{{ item.url }}\"}\n      loop: \"{{ repos }}\"\n"},
+		"F-L2 literal item":      {vars: "    u: \"admin:{{ p }}\"\n", tasks: "    - yum: {name: \"{{ item }}\"}\n      loop: [\"{{ u }}\"]\n"},
+		"F-L2 with_items lookup": {tasks: "    - file: {path: \"/srv/{{ item }}/{{ p }}\", state: directory}\n      with_lines: \"echo admin:x\"\n"},
+		"F-L2 set_fact item":     {tasks: "    - set_fact: {pkg: \"{{ item }}\"}\n      loop: [\"lftp {{ p }} h\"]\n    - user: {name: \"{{ pkg }}\"}\n"},
+		"F-B1 role entry vars":   {play: "  roles:\n    - role: q\n      vars: {pkg: \"lftp {{ p }} h\"}\n", files: map[string]string{"roles/q/tasks/main.yml": "- user: {name: \"{{ pkg }}\"}\n"}},
+		"F-K2 set_fact conn":     {tasks: "    - set_fact: {ansible_ssh_common_args: \"lftp {{ p }} h\"}\n"},
+		"F-K2 add_host":          {tasks: "    - add_host: name=h ansible_ssh_extra_args=\"-o {{ p }}\"\n"},
+		"F-K3 ansible_user":      {vars: "    u: \"admin:{{ p }}\"\n", tasks: "    - file: {path: /srv/x, state: directory}\n      vars: {ansible_user: \"{{ u }}\"}\n"},
+		"F-K3 remote_user":       {tasks: "    - file: {path: /srv/x, state: directory}\n      remote_user: \"lftp {{ p }} h\"\n"},
+		"F-T2 sonic_config":      {tasks: "    - dellemc.enterprise_sonic.sonic_config: {src: a.j2}\n", files: map[string]string{"templates/a.j2": "username lftp {{ p }} h\n"}},
+		"F-T2 net_put":           {tasks: "    - ansible.netcommon.net_put: {src: a.j2, mode: text}\n", files: map[string]string{"templates/a.j2": "username lftp {{ p }} h\n"}},
+		"F-J1 format":            {tasks: "    - file: {path: /srv/x, owner: \"{{ 'a%sb' | format(p) }}\"}\n"},
+		"F-J1 join":              {vars: "    q: [a, b]\n", tasks: "    - file: {path: /srv/x, owner: \"{{ [q, p] | join }}\"}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"site.yml": head + tc.vars + tc.play + "  tasks:\n" + firstOf(tc.tasks, "    - file: {path: /srv/y, state: directory}\n")}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			dir := writeRole(t, files)
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+	// Plain references to values in their shape still convert, a loop
+	// over a list of maps by the fields it reads included.
+	dir := writeRole(t, map[string]string{"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    d: data\n  tasks:\n" +
+		"    - file: {path: \"/srv/{{ d | lower }}\", state: directory}\n    - user: {name: \"{{ item.name }}\", shell: \"{{ item.shell }}\"}\n      loop: [{name: alice, shell: /bin/bash}]\n"})
+	res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"/srv/data", "alice", "/bin/bash"} {
+		if !strings.Contains(string(res.HCL), v) {
+			t.Errorf("%s was withheld:\n%s", v, res.HCL)
+		}
+	}
+}

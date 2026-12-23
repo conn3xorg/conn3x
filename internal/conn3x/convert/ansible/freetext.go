@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -308,7 +309,7 @@ func freeTextReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(strin
 				if k == "_raw" && structuredModule(mod) {
 					continue
 				}
-				if k == "args" || !structured(mod, k) || !structuredShape(mod, k, v) || !loopShape(t, mod, k, v) {
+				if _, ok := argNames(t, mod, k, v); k == "args" || !ok {
 					readsFree(k, v, seen, f)
 				}
 			}
@@ -334,20 +335,186 @@ func freeTextReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(strin
 // t reads, with the module and argument, where the argument's own text
 // keeps its shape: the value it reads has to keep it too (#2220 rescan
 // 55).
-func structuredReads(t map[string]*yaml.Node, f func(name, mod, k string)) {
+func structuredReads(t map[string]*yaml.Node, f func(names []string, mod, k string)) {
 	mod, args := taskModule(t)
 	if !freeTextRule || mod == "" || bindsNames[mod[strings.LastIndex(mod, ".")+1:]] {
 		return
 	}
 	for _, m := range argMaps(t, args) {
 		for k, v := range m {
-			if k == "_raw" || k == "args" || !structured(mod, k) || !structuredShape(mod, k, v) || !loopShape(t, mod, k, v) {
+			if k == "_raw" || k == "args" {
 				continue
 			}
-			scalarsIn(v, func(s string) { freeNames(s, false, func(x string) { f(x, mod, k) }) })
+			if names, ok := argNames(t, mod, k, v); ok && len(names) > 0 {
+				f(names, mod, k)
+			}
 		}
 	}
 }
+
+// argNames is the names structured argument k of module mod, value v,
+// in task t reads, and whether it counts as structured at all: only
+// when its own text keeps the argument's shape, its Jinja is plain
+// references with plain filters, and a loop var it reads comes from a
+// literal loop, or one name, whose items keep the shape too. The names
+// of a loop's items are among those it reads; the loop var isn't. The
+// values the names hold are checked against the shape across the tree
+// (treeSignals). Anything else is free text (#2220 rescan 56).
+func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) ([]string, bool) {
+	if !structured(mod, k) || !structuredShape(mod, k, v) || !plainRefs(v) {
+		return nil, false
+	}
+	loopVar := firstOf(scalar(mapping(deref(t["loop_control"]))["loop_var"]), "item")
+	var names []string
+	loops := false
+	scalarsIn(v, func(s string) {
+		for _, r := range plainRoots(s) {
+			if r == loopVar || r == "ansible_loop" {
+				loops = true
+			} else {
+				names = append(names, r)
+			}
+		}
+	})
+	if !loops {
+		return names, true
+	}
+	// The loop var's fields it reads, or the item whole.
+	fields, whole := map[string]bool{}, false
+	scalarsIn(v, func(s string) {
+		for _, sp := range jinjaSpans(s) {
+			m := plainField.FindStringSubmatch(s[sp[0]:sp[1]])
+			switch {
+			case m == nil || m[1] != loopVar && m[1] != "ansible_loop":
+			case m[1] == "ansible_loop" || m[2]+m[3] == "":
+				whole = true
+			default:
+				fields[m[2]+m[3]] = true
+			}
+		}
+	})
+	var items *yaml.Node
+	dict := false
+	for lk, lv := range t {
+		switch {
+		case lk == "loop" || lk == "with_items" || lk == "with_list" || lk == "with_dict":
+			items, dict = deref(lv), lk == "with_dict"
+		case strings.HasPrefix(lk, "with_"):
+			return nil, false // a lookup's items
+		}
+	}
+	if items == nil {
+		return nil, false // an include's loop, or none: the item isn't here
+	}
+	if dict && !whole {
+		for f := range fields {
+			if f != "key" && f != "value" {
+				whole = true // a field of the value: the value whole
+			}
+		}
+	}
+	if items.Kind == yaml.ScalarNode {
+		// One name, bound to a literal list or map the tree checks, or
+		// the fields of its items read.
+		m := loneRef.FindStringSubmatch(items.Value)
+		if m == nil {
+			return nil, false
+		}
+		if whole {
+			return append(names, m[1]), true
+		}
+		for f := range fields {
+			names = append(names, m[1]+"."+f)
+		}
+		return names, true
+	}
+	ok := true
+	check := func(n *yaml.Node) {
+		scalarsIn(n, func(s string) {
+			if !shapeOK(mod, k, s) || !plainRefs(&yaml.Node{Kind: yaml.ScalarNode, Value: s}) {
+				ok = false
+			}
+			names = append(names, plainRoots(s)...)
+		})
+	}
+	switch {
+	case whole:
+		check(items)
+	case dict:
+		for _, kv := range pairs(items) {
+			if fields["key"] {
+				check(kv[0])
+			}
+			if fields["value"] {
+				check(kv[1])
+			}
+		}
+	default:
+		for _, it := range seq(items) {
+			m := mapping(deref(it))
+			if len(m) == 0 {
+				check(it) // an item that isn't a map is read whole
+				continue
+			}
+			for f := range fields {
+				check(m[f])
+			}
+		}
+	}
+	return names, ok
+}
+
+// plainField is a plain span's name and the first field of it read.
+var plainField = regexp.MustCompile(`^\{\{-?\s*([A-Za-z_]\w*)(?:\.(\w+)|\[\s*['"](\w+)['"]\s*\])?`)
+
+// plainRefs reports whether every Jinja span in v is a plain reference:
+// a name, its fields, and only the plain filters, a default a literal
+// with no backslash.
+func plainRefs(v *yaml.Node) bool {
+	ok := true
+	scalarsIn(v, func(s string) {
+		if strings.Contains(s, "{%") || strings.Contains(s, "{#") || strings.HasPrefix(s, "#jinja2:") {
+			ok = false
+		}
+		for _, sp := range jinjaSpans(s) {
+			if !plainSpan.MatchString(s[sp[0]:sp[1]]) {
+				ok = false
+			}
+		}
+	})
+	return ok
+}
+
+// plainRoots is the name each plain span in s reads.
+func plainRoots(s string) []string {
+	var out []string
+	for _, sp := range jinjaSpans(s) {
+		if m := plainSpan.FindStringSubmatch(s[sp[0]:sp[1]]); m != nil {
+			out = append(out, m[1])
+			// A default's name is read too.
+			for _, d := range defaultName.FindAllStringSubmatch(s[sp[0]:sp[1]], -1) {
+				switch d[1] {
+				case "omit", "true", "false", "True", "False":
+				default:
+					out = append(out, d[1])
+				}
+			}
+		}
+	}
+	return out
+}
+
+// plainSpan is a plain reference: a name, its fields and literal
+// subscripts, then only lower, upper, trim, int, string, bool and a
+// default with a literal or omit. loneRef is one name alone.
+var (
+	plainRef  = `([A-Za-z_]\w*)(?:\.\w+|\[\s*(?:'[^'\\]*'|"[^"\\]*"|\d+)\s*\])*`
+	plainSpan = regexp.MustCompile(`^\{\{-?\s*` + plainRef + `\s*(?:\|\s*(?:lower|upper|trim|int|string|bool|list|(?:default|d)\(\s*(?:'[^'\\]*'|"[^"\\]*"|-?\d+|true|false|True|False|omit|` + plainRef2 + `)?\s*(?:,\s*(?:true|false|True|False))?\s*\))\s*)*-?\}\}$`)
+	// plainRef2 is plainRef without its group, for a default's name.
+	plainRef2   = `[A-Za-z_]\w*(?:\.\w+|\[\s*(?:'[^'\\]*'|"[^"\\]*"|\d+)\s*\])*`
+	defaultName = regexp.MustCompile(`\|\s*(?:default|d)\(\s*([A-Za-z_]\w*)`)
+	loneRef     = regexp.MustCompile(`^\{\{-?\s*([A-Za-z_]\w*)\s*-?\}\}$`)
+)
 
 // freeKeywordReads calls f with each name the free keywords of m read:
 // a task's, a block's, a play's, a role entry's or an include's.
@@ -377,7 +544,7 @@ func freeKeywordReads(m map[string]*yaml.Node, seen map[bareNode]bool, f func(st
 	// A connection or become var bound here is a command line's text.
 	for _, k := range []string{"vars"} {
 		for _, kv := range pairs(deref(m[k])) {
-			connectionVar(kv[0].Value, kv[1], bind)
+			connectionVar(kv[0].Value, kv[1], bind, nil)
 		}
 	}
 }
@@ -443,86 +610,42 @@ var connectionAllowed = map[string]bool{"ansible_user": true, "ansible_host": tr
 
 // connectionVar calls f with name k, and every name its value v reads,
 // when k is a connection or become var a command line takes as text, or
-// an allowed one whose value has the shape of more than a name.
-func connectionVar(k string, v *yaml.Node, f func(string)) {
-	if !strings.HasPrefix(k, "ansible_") || strings.HasPrefix(k, "ansible_facts") {
+// an allowed one, or a keyword twin of one, whose value isn't plain
+// references in one name's shape; sr, if given, gets the names an
+// allowed one reads, whose values the tree checks (#2220 rescan 56).
+func connectionVar(k string, v *yaml.Node, f func(string), sr func(names []string, mod, k string)) {
+	if !connectionTwins[k] && (!strings.HasPrefix(k, "ansible_") || strings.HasPrefix(k, "ansible_facts")) {
 		return
 	}
-	shaped := false
-	scalarsIn(v, func(s string) {
-		if strings.ContainsAny(jinjaReplace(s, func(string) string { return "J1nja" }), ":@ \t/") || strings.Contains(s, "}}{{") {
-			shaped = true
+	if connectionAllowed[k] || connectionTwins[k] {
+		ok := plainRefs(v)
+		var names []string
+		scalarsIn(v, func(s string) {
+			ok = ok && shapeOK("connection", k, s)
+			names = append(names, plainRoots(s)...)
+		})
+		if ok {
+			if sr != nil && len(names) > 0 {
+				sr(names, "connection", k)
+			}
+			return
 		}
-	})
-	if connectionAllowed[k] && !shaped {
-		return
 	}
 	f(k)
 	scalarsIn(v, func(s string) { freeNames(s, false, f) })
 }
 
-// loopShape reports whether the loop items structured argument k of
-// task t reads, through its loop var, keep one value's shape too, as
-// yum's name: "{{ item }}" over a URL wouldn't. When they don't, the
-// argument is free text, and so its loop is.
-func loopShape(t map[string]*yaml.Node, mod, k string, v *yaml.Node) bool {
-	loopVar := firstOf(scalar(mapping(deref(t["loop_control"]))["loop_var"]), "item")
-	reads, whole := false, false
-	attrs := map[string]bool{}
-	scalarsIn(v, func(s string) {
-		freeNames(s, false, func(x string) {
-			reads = reads || x == loopVar || x == "ansible_loop" || x == "*"
-			whole = whole || x == "ansible_loop" || x == "*"
-		})
-		for _, sp := range jinjaSpans(s) {
-			for _, m := range itemAttr.FindAllStringSubmatch(s[sp[0]:sp[1]], -1) {
-				if m[1] != loopVar {
-					continue
-				}
-				if a := m[2] + m[3]; a != "" {
-					attrs[a] = true
-				} else {
-					whole = true
-				}
-			}
-		}
-	})
-	if !reads {
-		return true
-	}
-	for lk, lv := range t {
-		if lk != "loop" && !strings.HasPrefix(lk, "with_") {
-			continue
-		}
-		items := deref(lv)
-		if items == nil || items.Kind != yaml.SequenceNode {
-			if !structuredShape(mod, k, lv) {
-				return false
-			}
-			continue
-		}
-		// An item's field the argument reads, or the item whole.
-		for _, it := range items.Content {
-			m := mapping(deref(it))
-			if whole || len(m) == 0 {
-				if !structuredShape(mod, k, it) {
-					return false
-				}
-				continue
-			}
-			for a := range attrs {
-				if !structuredShape(mod, k, m[a]) {
-					return false
-				}
-			}
-		}
-	}
-	return true
-}
+// connectionTwins are the keywords that set what an allowed connection
+// var does.
+var connectionTwins = map[string]bool{"remote_user": true, "become_user": true, "port": true, "connection": true,
+	"become_method": true, "timeout": true}
 
-// itemAttr is a name, and the field of it read, as item.name or
-// item['name'] reads.
-var itemAttr = regexp.MustCompile(`\b([A-Za-z_]\w*)\b(?:\.(\w+)|\[\s*['"](\w+)['"]\s*\])?`)
+// shapeClass is the class of argument k of module mod that shapeOK
+// checks alike: whether it's a path, and the exact form it takes more.
+func shapeClass(mod, k string) string {
+	short := mod[strings.LastIndex(mod, ".")+1:]
+	return fmt.Sprintf("%v %p", pathLike[k] || k == "name" && fileNameIsPath[short], shapeForms[short+"."+k])
+}
 
 // outsideJinja is s with its Jinja spans taken out.
 func outsideJinja(s string) string {

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -607,6 +608,32 @@ func (c *converter) readElsewhere(names []string, node *yaml.Node) bool {
 // a lookup's token='x' has; a URL's user information; and every value
 // hideSecretArgs hides, as --password=x has.
 func redactedText(s string) string {
+	// Plays that alias one task give the same text again and again.
+	redactMu.Lock()
+	r, ok := redactMemo[s]
+	redactMu.Unlock()
+	if ok {
+		return r
+	}
+	r = redactedTextOnce(s)
+	redactMu.Lock()
+	if len(redactMemo) > 1<<14 || len(s) > 4096 {
+		redactMemo = map[string]string{}
+	}
+	if len(s) <= 4096 {
+		redactMemo[s] = r
+	}
+	redactMu.Unlock()
+	return r
+}
+
+var (
+	redactMu   sync.Mutex
+	redactMemo = map[string]string{}
+)
+
+// redactedTextOnce is redactedText, worked out.
+func redactedTextOnce(s string) string {
 	s = jinjaReplace(s, func(span string) string {
 		return jinjaLiteral.ReplaceAllString(span, "'…'")
 	})

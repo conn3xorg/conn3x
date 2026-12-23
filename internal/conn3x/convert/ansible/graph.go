@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"fmt"
 	"path"
 	"regexp"
 	"strings"
@@ -340,6 +341,15 @@ func (w *taskWalker) play(p map[string]*yaml.Node, file string, noLog bool) {
 		w.g.seeds["*"] = true
 	}
 	ctx := readsOf(p, func(k string) bool { return lists[k] })
+	// Every task under the play reads what its keys do: tie the tasks to
+	// one name standing for them, not each to all of them (#2220 rescan
+	// 56, D8).
+	if len(ctx) > 1 {
+		w.g.plays++
+		key := fmt.Sprintf("\x00play %d", w.g.plays)
+		w.g.addEdges(key, ctx)
+		ctx = []string{key}
+	}
 	keywordTies(p, w.g)
 	// What the play's name and hosts read, these magic variables hold.
 	for k, names := range map[string][]string{"name": {"ansible_play_name"}, "hosts": {"ansible_play_hosts", "ansible_play_hosts_all", "ansible_play_batch", "play_hosts"}} {
