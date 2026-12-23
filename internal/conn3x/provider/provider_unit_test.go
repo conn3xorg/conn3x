@@ -74,11 +74,17 @@ func TestValidateIOSSSH(t *testing.T) {
 	if err := validate(lines, map[string]cty.Value{"agent": cty.False, "confirm_after": cty.StringVal("60s")}); err != nil {
 		t.Fatal(err)
 	}
+	// become is enable on IOS, with or without a password file.
+	if err := validate(lines, map[string]cty.Value{"become": cty.True}); err != nil {
+		t.Errorf("become: %v", err)
+	}
+	if err := validate(lines, map[string]cty.Value{"become": cty.True, "become_password_file": cty.StringVal("pw")}); err != nil {
+		t.Errorf("become with a password file: %v", err)
+	}
 	for want, ssh := range map[string]map[string]cty.Value{
-		"an IOS login has the CLI":  {"agent": cty.True},
-		"IOS has no sudo. Log in":   {"become": cty.True},
-		"no password to give it":    {"become_password_file": cty.StringVal("pw")},
-		"Invalid ssh confirm_after": {"confirm_after": cty.StringVal("4m")},
+		"an IOS login has the CLI":     {"agent": cty.True},
+		"only sent with become = true": {"become_password_file": cty.StringVal("pw")},
+		"Invalid ssh confirm_after":    {"confirm_after": cty.StringVal("4m")},
 	} {
 		if err := validate(lines, ssh); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%v: %v, want %q", ssh, err, want)

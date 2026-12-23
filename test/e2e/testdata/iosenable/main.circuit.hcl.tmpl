@@ -1,0 +1,18 @@
+circuit "ios" {
+  hosts = { r1 = "{{.Host}}" }
+
+  ssh {
+    port                 = {{.Port}}
+    user                 = "ops"
+    private_key_file     = "{{.KeyFile}}"
+    known_hosts_file     = "{{.KnownHosts}}"
+    become               = true
+    become_password_file = "{{.PasswordFile}}"
+  }
+
+  step "name" {
+    ios_hostname {
+      name = "c3x-enable"
+    }
+  }
+}

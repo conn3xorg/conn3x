@@ -997,7 +997,22 @@ func (c *Client) Start(ctx context.Context, cmd string) (transport.Process, erro
 	return p, nil
 }
 
+// StartShell is Start with a shell request instead of a command: the
+// login's own shell, such as a network device's CLI, reads stdin as it
+// arrives, so the caller can wait for a prompt before it answers.
+func (c *Client) StartShell(ctx context.Context) (transport.Process, error) {
+	p, err := c.startSession(ctx, "shell", func(s *gossh.Session) error { return s.Shell() })
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
 func (c *Client) startProcess(ctx context.Context, cmd string) (*Process, error) {
+	return c.startSession(ctx, "command", func(s *gossh.Session) error { return s.Start(cmd) })
+}
+
+func (c *Client) startSession(ctx context.Context, what string, begin func(*gossh.Session) error) (*Process, error) {
 	session, err := c.session(ctx)
 	if err != nil {
 		return nil, err
@@ -1010,11 +1025,11 @@ func (c *Client) startProcess(ctx context.Context, cmd string) (*Process, error)
 		p.stdout, err = session.StdoutPipe()
 	}
 	if err == nil {
-		err = session.Start(cmd)
+		err = begin(session)
 	}
 	if err != nil {
 		p.done()
-		return nil, fmt.Errorf("ssh %s: starting command: %w", c.addr, err)
+		return nil, fmt.Errorf("ssh %s: starting %s: %w", c.addr, what, err)
 	}
 	return p, nil
 }

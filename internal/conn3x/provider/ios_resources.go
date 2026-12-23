@@ -29,7 +29,7 @@ var iosPlatform = &cliPlatform{
 	pending:    func(ctx context.Context, c cliDevice) (string, error) { return ios.Pending(ctx, c) },
 	pendingErr: func(says string) error { return ios.PendingError{Says: says} },
 	check:      func(ctx context.Context, c cliDevice, cmds []string) error { return ios.Check(ctx, c, cmds) },
-	apply: func(ctx context.Context, c cliDevice, reconnect func(context.Context) (*ssh.Client, error), base string, cmds []string, after time.Duration) (string, error) {
+	apply: func(ctx context.Context, c cliDevice, reconnect func(context.Context) (cliDevice, error), base string, cmds []string, after time.Duration) (string, error) {
 		return ios.Apply(ctx, c, func(ctx context.Context) (ios.Device, error) { return reconnect(ctx) }, base, cmds, after)
 	},
 	notLive: func(err error) bool {
@@ -39,6 +39,24 @@ var iosPlatform = &cliPlatform{
 	revertAfter:    ios.RevertAfter,
 	merge:          ios.WithLines,
 	perCommand:     true,
+	become:         iosEnable,
+}
+
+// iosEnable wraps a login in enable when the ssh block sets become, with
+// the password from become_password_file.
+func iosEnable(c *ssh.Client, conn cty.Value) (cliDevice, error) {
+	if b := conn.GetAttr("become"); !known(b) || b.IsNull() || b.False() {
+		return c, nil
+	}
+	e := ios.Enable{Login: c}
+	if file := stringOr(conn.GetAttr("become_password_file"), ""); file != "" {
+		pw, err := readBecomePassword(file)
+		if err != nil {
+			return nil, err
+		}
+		e.Password = pw
+	}
+	return e, nil
 }
 
 var iosCommitTypes = cliCommitTypes(iosPlatform)
@@ -54,9 +72,7 @@ func validateIOSSSH(cfg cty.Value) tfdiags.Diagnostics {
 		return diags
 	}
 	for attr, why := range map[string]string{
-		"agent":                "The conn3x agent needs a shell, and an IOS login has the CLI instead. Remove agent from this ssh block.",
-		"become":               "IOS has no sudo. Log in as a user with privilege 15 (\"username ops privilege 15 ...\"), and remove become from this ssh block.",
-		"become_password_file": "IOS has no sudo, so there is no password to give it. Remove become_password_file from this ssh block.",
+		"agent": "The conn3x agent needs a shell, and an IOS login has the CLI instead. Remove agent from this ssh block.",
 	} {
 		v := conn.GetAttr(attr)
 		if v.IsNull() || !v.IsKnown() || (v.Type() == cty.Bool && v.False()) {
@@ -64,6 +80,11 @@ func validateIOSSSH(cfg cty.Value) tfdiags.Diagnostics {
 		}
 		diags = diags.Append(tfdiags.AttributeValue(tfdiags.Error, "Invalid ssh setting for a Cisco IOS device", why,
 			cty.GetAttrPath("ssh").GetAttr(attr)))
+	}
+	if f, b := conn.GetAttr("become_password_file"), conn.GetAttr("become"); known(f) && !f.IsNull() && (!known(b) || b.IsNull() || b.False()) {
+		diags = diags.Append(tfdiags.AttributeValue(tfdiags.Error, "Invalid ssh setting for a Cisco IOS device",
+			"become_password_file is the enable password, which is only sent with become = true. Set become, or remove become_password_file.",
+			cty.GetAttrPath("ssh").GetAttr("become_password_file")))
 	}
 	if v := optional(conn, "confirm_after"); known(v) {
 		if d, err := time.ParseDuration(v.AsString()); err == nil {

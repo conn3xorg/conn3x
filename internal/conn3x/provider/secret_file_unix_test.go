@@ -14,6 +14,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/opentofu/opentofu/internal/conn3x/modules/eos"
+	"github.com/opentofu/opentofu/internal/conn3x/modules/ios"
 )
 
 // password_file and become_password_file are read only from a regular
@@ -100,5 +101,30 @@ func TestEOSEnablePasswordFileChecked(t *testing.T) {
 	}
 	if _, err := eosEnable(nil, conn); err == nil || !strings.HasPrefix(err.Error(), "become_password_file (or -become-password-file) "+pw) {
 		t.Fatalf("0644: %v", err)
+	}
+}
+
+// So does an IOS one, and without become the login is left as it is.
+func TestIOSEnablePasswordFileChecked(t *testing.T) {
+	pw := filepath.Join(t.TempDir(), "enable")
+	if err := os.WriteFile(pw, []byte("EnPass1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn := fullSSH(cty.ObjectVal(map[string]cty.Value{"host": cty.StringVal("r1"), "become": cty.True, "become_password_file": cty.StringVal(pw)}))
+	d, err := iosEnable(nil, conn)
+	if e, ok := d.(ios.Enable); err != nil || !ok || string(e.Password) != "EnPass1" {
+		t.Fatalf("0600: %#v, %v", d, err)
+	}
+	if err := os.Chmod(pw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := iosEnable(nil, conn); err == nil || !strings.HasPrefix(err.Error(), "become_password_file (or -become-password-file) "+pw) {
+		t.Fatalf("0644: %v", err)
+	}
+	plain := fullSSH(cty.ObjectVal(map[string]cty.Value{"host": cty.StringVal("r1")}))
+	if d, err := iosEnable(nil, plain); err != nil {
+		t.Fatal(err)
+	} else if _, ok := d.(ios.Enable); ok {
+		t.Error("enable without become")
 	}
 }
