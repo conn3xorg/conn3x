@@ -638,7 +638,7 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 				// A list of plain values, read whole as the argument's
 				// one name, or a loop's item; never a map, nor a list of
 				// lists or maps.
-				if mapy[c.name] || nested[c.name] || sep == "" && !c.exact {
+				if mapy[c.name] || nested[c.name] || !c.exact {
 					return false
 				}
 			}

@@ -437,6 +437,8 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 	// a list written in it may hold only plain values (rescan 59).
 	n := deref(v)
 	exact := n != nil && n.Kind == yaml.ScalarNode && loneRef.MatchString(n.Value)
+	// A loop's item, or one field of it, as the argument's one span.
+	exactItem := n != nil && n.Kind == yaml.ScalarNode && loneField.MatchString(n.Value)
 	if n != nil && n.Kind == yaml.SequenceNode {
 		for _, it := range n.Content {
 			if m := deref(it); m != nil && m.Kind != yaml.ScalarNode {
@@ -511,9 +513,9 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 			}
 		}
 	}
-	// ansible_loop is a map, and a with_dict item whole one too: where
-	// one string goes, free text (rescan 58).
-	if !listOK && (dict && whole || readsLoopInfo) {
+	// ansible_loop is a map, and a with_dict item whole one too: free
+	// text, where a list goes too (rescans 58, 59).
+	if dict && whole || readsLoopInfo {
 		return r, false
 	}
 	r.seeds = append(r.seeds, loopVar, "ansible_loop")
@@ -528,21 +530,21 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 		r.checks = append(r.checks, nameCheck{m[1], true, true, false})
 		switch {
 		case whole && dict:
-			r.checks = append(r.checks, nameCheck{m[1] + keyTag, listOK, false, false}, nameCheck{m[1] + valueTag, listOK, false, false})
+			r.checks = append(r.checks, nameCheck{m[1] + keyTag, listOK, false, exactItem}, nameCheck{m[1] + valueTag, listOK, false, exactItem})
 		case whole:
-			r.checks = append(r.checks, nameCheck{m[1] + itemsTag, listOK, false, false})
+			r.checks = append(r.checks, nameCheck{m[1] + itemsTag, listOK, false, exactItem})
 		default:
 			for f := range fields {
 				tag := fieldTag + f
 				if dict && (f == "key" || f == "value") {
 					tag = map[string]string{"key": keyTag, "value": valueTag}[f]
 				}
-				r.checks = append(r.checks, nameCheck{m[1] + tag, listOK, false, false})
+				r.checks = append(r.checks, nameCheck{m[1] + tag, listOK, false, exactItem})
 			}
 		}
 		return r, true
 	}
-	lr := loopItems(items, mod, k, listOK, dict, whole, fields)
+	lr := loopItems(items, mod, k, listOK && exactItem, dict, whole, fields)
 	r.checks = append(r.checks, lr.checks...)
 	r.seeds = append(r.seeds, lr.seeds...)
 	return r, lr.ok
@@ -734,6 +736,7 @@ var (
 	// plainRef2 is plainRef without its group, for a default's name.
 	plainRef2 = `[A-Za-z_]\w*(?:\.\w+|\[\s*(?:'[^'\\]*'|"[^"\\]*"|\d+)\s*\])*`
 	loneRef   = regexp.MustCompile(`^\{\{-?\s*([A-Za-z_]\w*)\s*-?\}\}$`)
+	loneField = regexp.MustCompile(`^\{\{-?\s*[A-Za-z_]\w*(?:\.\w+|\[\s*['"]\w+['"]\s*\])?\s*-?\}\}$`)
 )
 
 // freeKeywordReadsTo calls f with each name the free keywords of m read:

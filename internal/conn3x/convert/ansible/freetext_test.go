@@ -335,6 +335,11 @@ func TestStructuredRescan59(t *testing.T) {
 		"F-C4 literal nested":  {tasks: "    - package:\n        name: [[lftp, \"{{ p }}\", h]]\n"},
 		"F-C4 list of a list":  {vars: "    us: [lftp, \"{{ p }}\", h]\n    x: [\"{{ us }}\"]\n", tasks: "    - package: {name: \"{{ x }}\"}\n"},
 		"F-C4 list in text":    {vars: "    x: [lftp, \"{{ p }}\", h]\n", tasks: "    - package: {name: \"a{{ x }}\"}\n"},
+		"F-C4 field in text":   {vars: "    y: {f: [lftp, \"{{ p }}\", h]}\n", tasks: "    - package: {name: \"pre{{ y.f }}\"}\n"},
+		"F-C4 item in text":    {vars: "    uss: [[lftp, \"{{ p }}\", h]]\n", tasks: "    - package: {name: \"pre{{ item }}\"}\n      loop: \"{{ uss }}\"\n"},
+		"F-C4 literal in text": {tasks: "    - package: {name: \"pre{{ item }}\"}\n      loop: [[lftp, \"{{ p }}\", h]]\n"},
+		"F-C4 dict whole list": {vars: "    d: {lftp: \"{{ p }}\"}\n", tasks: "    - package: {name: \"{{ item }}\"}\n      with_dict: \"{{ d }}\"\n"},
+		"F-C4 ansible_loop":    {tasks: "    - package: {name: \"{{ ansible_loop.allitems }}\"}\n      loop: [\"lftp {{ p }} h\"]\n      loop_control: {extended: true}\n"},
 		"F-U2 vars subscript":  {play: "  vars_files: [v.yml]\n", tasks: "    - user: {name: \"{{ vars['é1'] }}\"}\n", files: map[string]string{"v.yml": "é1: \"lftp {{ p }} h\"\n"}},
 		"F-U2 lookup in shell": {play: "  vars_files: [v.yml]\n", tasks: "    - shell: \"lftp {{ lookup('vars', 'é1') }} h\"\n", files: map[string]string{"v.yml": "é1: \"{{ p }}\"\n"}},
 	} {
