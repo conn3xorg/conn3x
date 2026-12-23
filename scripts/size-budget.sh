@@ -283,7 +283,9 @@ converter_budget=4371000
 # 3,292 KB: the same commit puts the rest at 3,287 KB, down from 3,313
 # KB; 5 KB to spare.
 # 3,293 KB: the same fixes put the rest at 3,288 KB; 5 KB to spare.
-rest_budget=3323000
+# 3,360 KB: CI's build puts the rest at 3,355 KB once the value shape
+# check moves the embedded table out of the converters; 5 KB to spare.
+rest_budget=3360000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
