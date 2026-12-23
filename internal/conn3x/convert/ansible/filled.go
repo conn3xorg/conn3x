@@ -107,8 +107,13 @@ var (
 // the others a literal flag on the next line is still not to be echoed.
 var joinsLines = map[string]bool{"command": true, "win_command": true, "shell": true, "win_shell": true, "raw": true, "script": true, "expect": true}
 
-// maxSignalBytes is the most YAML treeSignals reads; past it, it trips.
-const maxSignalBytes = 64 << 20
+// maxSignalBytes is the most YAML treeSignals reads, and maxSignalFile
+// the most of one file, whose parsed tree takes many times its size;
+// past either, it trips.
+const (
+	maxSignalBytes = 64 << 20
+	maxSignalFile  = 4 << 20
+)
 
 // withUnread adds to res a review item for a file under the playbook or
 // role the converter couldn't read, if unread names one.
@@ -145,8 +150,9 @@ func unreadable(root *os.Root, p string, d fs.DirEntry, err error) string {
 // treeSignals reads every YAML file under root for what the gate in
 // front of a step can't see: a YAML inventory, which is an inventory
 // signal as -i is, and a file it can't read, which it names. tripped is
-// true for either, and past maxSignalBytes. reads are the names free
-// text reads in any task of any file, one nothing includes too.
+// true for either, and past maxSignalFile or maxSignalBytes. reads are
+// the names free text reads in any task of any file, one nothing
+// includes too.
 func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	seen := map[string]bool{}
 	add := func(x string) {
@@ -197,7 +203,7 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		}
 		defer f.Close()
 		b, err := io.ReadAll(io.LimitReader(f, maxGateFile+1))
-		if total += len(b); err != nil || len(b) > maxGateFile || total > maxSignalBytes {
+		if total += len(b); err != nil || len(b) > maxSignalFile || total > maxSignalBytes {
 			tripped = true
 			return fs.SkipAll
 		}

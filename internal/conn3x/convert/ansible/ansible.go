@@ -75,11 +75,19 @@ type Options struct {
 	HostModules bool
 }
 
+// noLogKey is a play's task lists, and whether the play is no_log.
+type noLogKey struct {
+	noLog                                bool
+	preTasks, tasks, postTasks, handlers *yaml.Node
+}
+
 // secretGraph is one tie graph of names for a whole conversion: an edge
 // from a name to each its value reads, and the names that are secrets
 // themselves. "*" is every name.
 type secretGraph struct {
 	edges map[string][]string
+	// hiddenMemo is hiddenReads's, by task node.
+	hiddenMemo map[*yaml.Node][]string
 	// edgeSeen is what addEdges has added to each name's edges.
 	edgeSeen map[string]map[string]bool
 	seeds    map[string]bool
@@ -456,6 +464,8 @@ func (c *converter) leaveArgsOut(node *yaml.Node) {
 }
 
 type converter struct {
+	// noLogMemo is the names noLogReads gave for a play's task lists.
+	noLogMemo map[noLogKey][]string
 	dir, file string              // file is the one being read, relative to dir
 	tripped   map[*yaml.Node]bool // tasks the gate tripped on (gateTrip)
 	// root is the first playbook's directory, or the role's, at rootDir,
@@ -1046,7 +1056,18 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	for _, k := range []string{"pre_tasks", "tasks", "post_tasks", "handlers"} {
 		tasks = append(tasks, taskFile{"\x00" + k, p[k]}) // no include names one
 	}
-	noLogReads(tasks, c.playNoLog, func(n string) {
+	// Plays that alias the same task lists read the same names: the scan
+	// runs once for them (#2220 rescan 55, D5).
+	key := noLogKey{c.playNoLog, deref(p["pre_tasks"]), deref(p["tasks"]), deref(p["post_tasks"]), deref(p["handlers"])}
+	names, done := c.noLogMemo[key]
+	if !done {
+		noLogReads(tasks, c.playNoLog, func(n string) { names = append(names, n) }, func(string) {}, func(string) (string, bool) { return "", false })
+		if c.noLogMemo == nil {
+			c.noLogMemo = map[noLogKey][]string{}
+		}
+		c.noLogMemo[key] = names
+	}
+	for _, n := range names {
 		if c.graph != nil {
 			c.graph.seeds[n] = true // a role's own name too
 		}
@@ -1058,7 +1079,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 				markTied(x, ties, c.playSecrets)
 			}
 		}
-	}, func(string) {}, func(string) (string, bool) { return "", false })
+	}
 	if c.graph != nil {
 		c.graph.add(ties)
 		c.graph.add(nameEdges(all...))

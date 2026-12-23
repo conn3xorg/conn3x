@@ -142,7 +142,9 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 		}
 		// An argument the module hides is a no_log read, no_log or not.
 		if !hide {
-			hiddenArgReads(t, map[bareNode]bool{}, func(x string) { w.g.seeds[x] = true })
+			for _, x := range w.g.hiddenReads(n, t) {
+				w.g.seeds[x] = true
+			}
 		}
 		if jinjaDict.MatchString(scalar(args["_raw"])) {
 			w.g.seeds["*"] = true // free-form arguments a Jinja dict builds
@@ -457,4 +459,20 @@ func (g *secretGraph) addEdges(s string, reads []string) {
 			g.edges[s] = append(g.edges[s], r)
 		}
 	}
+}
+
+// hiddenReads is hiddenArgReads of task t, node n, read once a
+// conversion: plays that alias the same tasks share it (#2220 rescan
+// 55, D5).
+func (g *secretGraph) hiddenReads(n *yaml.Node, t map[string]*yaml.Node) []string {
+	if r, ok := g.hiddenMemo[n]; ok {
+		return r
+	}
+	var r []string
+	hiddenArgReads(t, map[bareNode]bool{}, func(x string) { r = append(r, x) })
+	if g.hiddenMemo == nil {
+		g.hiddenMemo = map[*yaml.Node][]string{}
+	}
+	g.hiddenMemo[n] = r
+	return r
 }
