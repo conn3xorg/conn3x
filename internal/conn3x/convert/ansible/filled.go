@@ -523,7 +523,7 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			switch {
 			case !isBound && suffix == "":
 				return false
-			case !isBound && suffix == "[]" && !scalarBound[root] && !hasItems[root]:
+			case !isBound && suffix == "[]" && composite[root] && !scalarBound[root] && !hasItems[root]:
 				return true // an empty list or map: no item to read
 			case !isBound:
 				// No binding has this field: the root whole, as Jinja may
