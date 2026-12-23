@@ -61,7 +61,7 @@ func TestRunningConfig(t *testing.T) {
 // (#2326), but a real one after the banner still is, and a banner that
 // never closes is read as ordinary output.
 func TestRunningConfigBanners(t *testing.T) {
-	banners := "hostname r2\r\n!\r\nbanner exec ^C\r\n% Authorised staff only\r\n^ is not the end\r\n% nor is this\r\n^C\r\nbanner motd ^C\r\n%% maintenance tonight\r\nsee you^C\r\nbanner login #% one line#\r\n!\r\n"
+	banners := "hostname r2\r\n!\r\nbanner exec ^C\r\n% Authorised staff only\r\n^ is not the end\r\n% nor is this\r\n^C\r\nbanner motd ^C\r\n%% maintenance tonight\r\nsee you^C\r\nbanner login ^C% one line^C\r\n!\r\n"
 	withBanners := strings.Replace(showRun, "hostname r2\n!\n", banners, 1)
 	cfg, err := RunningConfig(context.Background(), &fakeIOS{show: map[string]string{"show running-config": withBanners}})
 	if err != nil {
@@ -74,12 +74,47 @@ func TestRunningConfigBanners(t *testing.T) {
 		"error after a banner":          strings.Replace(withBanners, "archive\n", "archive\n% Invalid input detected at '^' marker.\n", 1),
 		"error after a one-line banner": strings.Replace(showRun, "hostname r2\n", "hostname r2\nbanner slip-ppp ^Cppp^C\n% Invalid input detected at '^' marker.\nbanner incoming #\nhi\n#\nbanner exec ^C\nhi\n^C\n", 1),
 		"banner words in a description": strings.Replace(showRun, "hostname r2\n", "hostname r2\ninterface Loopback2\n description banner exec ^C\n% Invalid input detected at '^' marker.\nbanner exec ^C\nhi\n^C\n", 1),
+		"single-character delimiter":    strings.Replace(showRun, "hostname r2\n", "hostname r2\nbanner motd #\n% Invalid input detected at '^' marker.\n#\n", 1),
 		"unclosed banner":               strings.Replace(showRun, "hostname r2\n", "hostname r2\nbanner motd ^C\n% never closed\n", 1),
 	} {
 		if _, err := RunningConfig(context.Background(), &fakeIOS{show: map[string]string{"show running-config": out}}); err == nil {
 			t.Errorf("%s: no refusal", name)
 		}
 	}
+}
+
+// TestSessionKeepsBanners: a session's transcript is read as it is. A
+// line there that looks like a banner, from the login banner or a banner's
+// text echoed as it's typed, must not hide a refusal after it.
+func TestSessionKeepsBanners(t *testing.T) {
+	transcript := "banner motd ^C\nr1(config)#hostname bad\n% Invalid input detected at '^' marker.\nr1#exit ^C\n"
+	if cliErrors(transcript) == nil {
+		t.Error("a refusal after a banner-like line in a session was missed")
+	}
+
+	// The same through ios_banner steps, with IOS echoing the banner text
+	// with no prompt in front.
+	f := &fakeIOS{show: map[string]string{"show running-config": showRun}, refuse: "hostname bad"}
+	d := noPromptEcho{f}
+	base, _ := RunningConfig(context.Background(), d)
+	var cmds []string
+	cmds = append(cmds, Banner{Type: "motd", Text: "banner motd ^C"}.Commands(base)...)
+	cmds = append(cmds, "hostname bad")
+	cmds = append(cmds, Banner{Type: "exec", Text: "^C bye"}.Commands(base)...)
+	_, err := Apply(context.Background(), d, func(context.Context) (Device, error) { return d, nil }, base, cmds, time.Millisecond)
+	if !errors.As(err, new(NotLiveError)) || !f.reverted {
+		t.Errorf("a refused line between banners was applied: %v", err)
+	}
+}
+
+// noPromptEcho echoes each line of a shell script with no prompt in front,
+// as IOS does for a banner's text.
+type noPromptEcho struct{ *fakeIOS }
+
+func (n noPromptEcho) RunShell(ctx context.Context, stdin []byte) (ssh.Result, error) {
+	res, err := n.fakeIOS.RunShell(ctx, stdin)
+	res.Stdout = []byte(strings.ReplaceAll(string(res.Stdout), "r2#", ""))
+	return res, err
 }
 
 func TestConfigCommandsAndWithLines(t *testing.T) {

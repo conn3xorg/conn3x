@@ -106,7 +106,7 @@ var notErrors = []string{
 
 func cliErrors(out string) []string {
 	var errs []string
-	for _, m := range cliError.FindAllStringSubmatch(withoutBanners(out), -1) {
+	for _, m := range cliError.FindAllStringSubmatch(out, -1) {
 		msg := strings.TrimSpace(m[1] + m[2])
 		if !containsAny(msg, notErrors) {
 			errs = append(errs, msg)
@@ -116,13 +116,15 @@ func cliErrors(out string) []string {
 }
 
 // bannerStart is a banner as show running-config prints it, at the start
-// of a line: "banner motd ^C", the text, then "^C". IOS shows a typed
-// delimiter as ^C; a single character is taken too.
-var bannerStart = regexp.MustCompile(`^banner (?:motd|exec|login|incoming|slip-ppp) (\^C|.)(.*)$`)
+// of a line: "banner motd ^C", the text, then "^C". IOS shows whatever
+// delimiter was typed as ^C there, so no other delimiter is taken.
+var bannerStart = regexp.MustCompile(`^banner (?:motd|exec|login|incoming|slip-ppp) \^C(.*)$`)
 
-// withoutBanners drops banner blocks from out, so a banner line starting
-// with % isn't read as a refusal. A banner that never closes is kept whole:
-// better a false refusal than a real one missed.
+// withoutBanners drops banner blocks from show output, so a banner line
+// starting with % isn't read as a refusal. Only Show uses it: a session's
+// transcript echoes typed lines and the login banner, where a line that
+// looks like a banner could hide a real refusal. A banner that never closes
+// is kept whole: better a false refusal than a real one missed.
 func withoutBanners(out string) string {
 	lines := strings.Split(strings.ReplaceAll(out, "\r", ""), "\n")
 	var kept []string
@@ -133,11 +135,11 @@ func withoutBanners(out string) string {
 			continue
 		}
 		end := -1
-		if strings.Contains(m[2], m[1]) {
+		if strings.Contains(m[1], "^C") {
 			end = i
 		}
 		for j := i + 1; end < 0 && j < len(lines); j++ {
-			if strings.Contains(lines[j], m[1]) {
+			if strings.Contains(lines[j], "^C") {
 				end = j
 			}
 		}
@@ -190,7 +192,7 @@ func Show(ctx context.Context, d Device, cmd string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if errs := cliErrors(out); errs != nil {
+	if errs := cliErrors(withoutBanners(out)); errs != nil {
 		return "", fmt.Errorf("the device refused %q: %s", cmd, strings.Join(errs, "; "))
 	}
 	return out, nil
