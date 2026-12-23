@@ -553,8 +553,8 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 				continue
 			}
 			seen[x] = true
-			if runtime[x] || noAlias[x] {
-				c.bad = true
+			if _, bound := vals[x]; !bound || runtime[x] || noAlias[x] {
+				c.bad = true // a name nothing binds, the run sets or a string only part names
 			}
 			if ownComp[x] {
 				c.names = append(c.names, x)

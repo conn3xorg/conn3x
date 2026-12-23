@@ -395,3 +395,16 @@ func TestResolveFieldsBounded(t *testing.T) {
 		t.Errorf("took %s", d)
 	}
 }
+
+// A loop over a name that stands for a caller's list, which the role
+// doesn't bind, or a family's: the caller's items can't be checked, so
+// the loop stays for review.
+func TestCallerListAliasUnresolved(t *testing.T) {
+	res, err := ConvertRole(filepath.Join("testdata", "role", "setfactdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reasons(res), `loops over "setfactdef_wanted"`) {
+		t.Errorf("the loop converted: %s", reasons(res))
+	}
+}
