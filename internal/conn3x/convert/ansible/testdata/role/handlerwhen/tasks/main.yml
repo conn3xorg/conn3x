@@ -1,16 +1,14 @@
 ---
 - name: Unit that restarts.
-  lineinfile:
-    path: /etc/systemd/system/hw-on.service
-    line: "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true"
+  copy:
+    src: oneshot.service
+    dest: /etc/systemd/system/hw-on.service
     mode: "0644"
-    create: true
   notify: restart hw-on
 
 - name: Unit whose handler is off.
-  lineinfile:
-    path: /etc/systemd/system/hw-off.service
-    line: "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true"
+  copy:
+    src: oneshot.service
+    dest: /etc/systemd/system/hw-off.service
     mode: "0644"
-    create: true
   notify: restart hw-off

@@ -8,11 +8,10 @@
   when: famhandler_daemon is not defined
 
 - name: Write the units.
-  lineinfile:
-    path: "{{ famhandler_dir }}/{{ item }}.service"
-    line: "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true"
+  copy:
+    src: oneshot.service
+    dest: "{{ famhandler_dir }}/{{ item }}.service"
     mode: "0644"
-    create: true
   loop:
     - fh-deb
     - fh-rh

@@ -1,0 +1,2 @@
+#!/bin/sh
+printf '%s\0' "$@" > /tmp/command-words-args
