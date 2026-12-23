@@ -1575,6 +1575,9 @@ func ansiEscape(s string) (string, int) {
 		if err != nil || j == from {
 			return "", 0, false
 		}
+		if v > unicode.MaxRune {
+			return "\ufffe", j, true // no character: one the converter can't read
+		}
 		return string(rune(v)), j, true
 	}
 	switch {
