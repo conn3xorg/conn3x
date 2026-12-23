@@ -82,9 +82,9 @@ func (d DHParams) Matches(s DHParamsState) bool {
 }
 
 // ReadDHParams reads the file's size from openssl's first text line and
-// compares the p and g of the PEM openssl prints after it with the RFC 7919
-// groups. Files OpenSSL cannot parse are reported as existing with size zero,
-// so apply can replace them with valid parameters.
+// checks the PEM openssl prints after it with dhParams. Files OpenSSL cannot
+// parse, and weak parameters, are reported as existing with size zero, so
+// apply can replace them with valid parameters.
 func ReadDHParams(ctx context.Context, r modules.Runner, p string) (DHParamsState, error) {
 	script := modules.Settled + fmt.Sprintf(`p=%s
 route_settled "$p" || exit 0
@@ -109,8 +109,12 @@ openssl dhparam -in "$p" -text 2>/dev/null || true`, ssh.Quote(p))
 	s := DHParamsState{Exists: true, Mode: strings.Repeat("0", max(0, 4-len(f[0]))) + f[0], Owner: f[1], Group: f[2]}
 	line, _, _ := strings.Cut(rest, "\n")
 	if m := dhParamsSize.FindStringSubmatch(line); m != nil {
-		s.Size, _ = strconv.Atoi(m[1])
-		s.NamedGroup = ffdheGroup([]byte(rest))
+		// Weak parameters read as size zero, like unreadable ones, so apply
+		// replaces them whatever was asked for.
+		if group, ok := dhParams([]byte(rest)); ok {
+			s.Size, _ = strconv.Atoi(m[1])
+			s.NamedGroup = group
+		}
 	}
 	return s, nil
 }

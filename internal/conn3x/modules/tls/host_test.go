@@ -17,6 +17,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +107,16 @@ func TestReadKey(t *testing.T) {
 	}
 }
 
+// customDH is the PEM openssl dhparam -text prints after its text for a
+// generated 2048-bit file.
+var customDH = func() string {
+	b, err := os.ReadFile("testdata/ffdhe/custom2048.pem")
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}()
+
 func TestReadDHParams(t *testing.T) {
 	ctx := context.Background()
 	for name, tc := range map[string]struct {
@@ -113,7 +124,7 @@ func TestReadDHParams(t *testing.T) {
 		want   DHParamsState
 	}{
 		"missing":     {"", DHParamsState{}},
-		"valid":       {"644 root ssl\n    DH Parameters: (2048 bit)\n    P: ...\n", DHParamsState{Exists: true, Size: 2048, Mode: "0644", Owner: "root", Group: "ssl"}},
+		"valid":       {"644 root ssl\n    DH Parameters: (2048 bit)\n    P: ...\n" + customDH, DHParamsState{Exists: true, Size: 2048, Mode: "0644", Owner: "root", Group: "ssl"}},
 		"unparseable": {"600 root root\nnot a DH parameter file\n", DHParamsState{Exists: true, Mode: "0600", Owner: "root", Group: "root"}},
 	} {
 		got, err := ReadDHParams(ctx, &queue{res: []ssh.Result{out(tc.stdout)}}, "/dh.pem")
@@ -128,7 +139,7 @@ func TestReadDHParams(t *testing.T) {
 
 func TestApplyDHParams(t *testing.T) {
 	ctx := context.Background()
-	valid := out("644 root ssl\n    DH Parameters: (2048 bit)\nP: ...\n")
+	valid := out("644 root ssl\n    DH Parameters: (2048 bit)\nP: ...\n" + customDH)
 	for _, tc := range []struct {
 		name    string
 		initial ssh.Result
@@ -136,9 +147,9 @@ func TestApplyDHParams(t *testing.T) {
 	}{
 		{"missing generated", out(""), true},
 		{"valid kept", valid, false},
-		{"wrong size regenerated", out("644 root ssl\n    DH Parameters: (3072 bit)\nP: ...\n"), true},
+		{"wrong size regenerated", out("644 root ssl\n    DH Parameters: (3072 bit)\nP: ...\n" + customDH), true},
 		{"broken regenerated", out("600 root root\nnot DH params\n"), true},
-		{"metadata corrected without regeneration", out("600 root root\n    DH Parameters: (2048 bit)\nP: ...\n"), false},
+		{"metadata corrected without regeneration", out("600 root root\n    DH Parameters: (2048 bit)\nP: ...\n" + customDH), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := &queue{res: []ssh.Result{tc.initial, {}, valid}}
@@ -171,7 +182,7 @@ func TestApplyDHParams(t *testing.T) {
 
 func TestApplyDHParamsKeepsUnspecifiedMode(t *testing.T) {
 	ctx := context.Background()
-	have := out("640 root ssl\n    DH Parameters: (2048 bit)\nP: ...\n")
+	have := out("640 root ssl\n    DH Parameters: (2048 bit)\nP: ...\n" + customDH)
 	q := &queue{res: []ssh.Result{have, {}, have}}
 	d := DHParams{Path: "/etc/ssl/dh.pem", Size: 2048, Group: "ssl"}
 	if err := ApplyDHParams(ctx, q, d); err != nil {
@@ -187,8 +198,8 @@ func TestApplyDHParamsKeepsUnspecifiedMode(t *testing.T) {
 
 func TestApplyDHParamsRespectsExplicitMode(t *testing.T) {
 	ctx := context.Background()
-	have := out("640 root ssl\n    DH Parameters: (2048 bit)\nP: ...\n")
-	got := out("600 root ssl\n    DH Parameters: (2048 bit)\nP: ...\n")
+	have := out("640 root ssl\n    DH Parameters: (2048 bit)\nP: ...\n" + customDH)
+	got := out("600 root ssl\n    DH Parameters: (2048 bit)\nP: ...\n" + customDH)
 	q := &queue{res: []ssh.Result{have, {}, got}}
 	d := DHParams{Path: "/etc/ssl/dh.pem", Size: 2048, Mode: "0600", Group: "ssl"}
 	if err := ApplyDHParams(ctx, q, d); err != nil {

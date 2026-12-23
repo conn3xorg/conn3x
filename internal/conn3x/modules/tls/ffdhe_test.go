@@ -27,16 +27,20 @@ func readTestdata(t *testing.T, name string) string {
 	return string(b)
 }
 
-// The testdata files are OpenSSL 3.5's `genpkey -genparam -algorithm DH
-// -pkeyopt group:<name>` output, and custom2048.pem is `dhparam 2048`.
+// The testdata files are OpenSSL 3.5's output: ffdhe*.pem from `genpkey
+// -genparam -algorithm DH -pkeyopt group:<name>`, custom2048.pem from
+// `dhparam 2048`, genpkey2048-len225.pem from `genpkey -genparam -algorithm
+// DH -pkeyopt dh_paramgen_prime_len:2048` (it carries privateValueLength
+// 225), x942-dsaparam2048.pem from `dhparam -dsaparam 2048` and
+// x942-dhx2048.pem from `genpkey -genparam -algorithm DHX`.
 func TestFFDHEMatchesOpenSSL(t *testing.T) {
 	for _, name := range ffdheNames {
 		want := readTestdata(t, name)
 		if got := ffdhePEM(name); got != want {
 			t.Errorf("%s: Conn3x's PEM differs from OpenSSL's:\n%s\nwant:\n%s", name, got, want)
 		}
-		if got := ffdheGroup([]byte(want)); got != name {
-			t.Errorf("OpenSSL's %s detected as %q", name, got)
+		if got, ok := dhParams([]byte(want)); got != name || !ok {
+			t.Errorf("OpenSSL's %s detected as %q, ok %t", name, got, ok)
 		}
 		if bits := ffdheP(name).BitLen(); "ffdhe"+strconv.Itoa(bits) != name {
 			t.Errorf("%s prime has %d bits", name, bits)
@@ -44,7 +48,7 @@ func TestFFDHEMatchesOpenSSL(t *testing.T) {
 	}
 }
 
-func TestFFDHEGroupRejectsOtherParameters(t *testing.T) {
+func TestDHParamsChecks(t *testing.T) {
 	enc := func(typ string, v any) string {
 		der, err := asn1.Marshal(v)
 		if err != nil {
@@ -52,22 +56,49 @@ func TestFFDHEGroupRejectsOtherParameters(t *testing.T) {
 		}
 		return string(pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}))
 	}
+	type withLength struct {
+		P, G   *big.Int
+		Length int
+	}
+	one, two := big.NewInt(1), big.NewInt(2)
 	p := ffdheP("ffdhe2048")
-	x942 := struct{ P, G, Q *big.Int }{p, big.NewInt(2), new(big.Int).Rsh(p, 1)}
+	q := new(big.Int).Rsh(p, 1) // (p-1)/2, the group's real q
+	custom, _ := pem.Decode([]byte(readTestdata(t, "custom2048")))
+	var cp dhParameter
+	if _, err := asn1.Unmarshal(custom.Bytes, &cp); err != nil {
+		t.Fatal(err)
+	}
+	notDividing := new(big.Int).Add(new(big.Int).Lsh(one, 255), one)
 	for name, tc := range map[string]struct {
-		text, want string
+		text  string
+		group string
+		ok    bool
 	}{
-		"custom file of the same size": {readTestdata(t, "custom2048"), ""},
-		"p off by two":                 {enc("DH PARAMETERS", dhParameter{new(big.Int).Add(p, big.NewInt(2)), big.NewInt(2)}), ""},
-		"right p, generator 5":         {enc("DH PARAMETERS", dhParameter{p, big.NewInt(5)}), ""},
-		"right p, no generator":        {enc("DH PARAMETERS", struct{ P *big.Int }{p}), ""},
-		"X9.42 with the group's p":     {enc("X9.42 DH PARAMETERS", x942), "ffdhe2048"},
-		"empty":                        {"", ""},
-		"garbage":                      {"not a DH parameter file\n", ""},
-		"garbage in a PEM":             {"-----BEGIN DH PARAMETERS-----\nAAAA\n-----END DH PARAMETERS-----\n", ""},
+		"custom file of the same size": {readTestdata(t, "custom2048"), "", true},
+		"genpkey with length 225":      {readTestdata(t, "genpkey2048-len225"), "", true},
+		"X9.42 from dhparam -dsaparam": {readTestdata(t, "x942-dsaparam2048"), "", true},
+		"X9.42 from genpkey DHX":       {readTestdata(t, "x942-dhx2048"), "", true},
+		"group with length 8":          {enc("DH PARAMETERS", withLength{p, two, 8}), "", false},
+		"group with length 223":        {enc("DH PARAMETERS", withLength{p, two, 223}), "", false},
+		"group with length 224":        {enc("DH PARAMETERS", withLength{p, two, 224}), "", true},
+		"group with length 2047":       {enc("DH PARAMETERS", withLength{p, two, 2047}), "", true},
+		"custom with length 8":         {enc("DH PARAMETERS", withLength{cp.P, cp.G, 8}), "", false},
+		"X9.42 group, real q":          {enc("X9.42 DH PARAMETERS", struct{ P, G, Q *big.Int }{p, two, q}), "", true},
+		"X9.42 group, bogus q":         {enc("X9.42 DH PARAMETERS", struct{ P, G, Q *big.Int }{p, two, notDividing}), "", false},
+		"X9.42 group, q = 2":           {enc("X9.42 DH PARAMETERS", struct{ P, G, Q *big.Int }{p, two, two}), "", false},
+		"X9.42 group, no q":            {enc("X9.42 DH PARAMETERS", dhParameter{p, two}), "", false},
+		"p off by two":                 {enc("DH PARAMETERS", dhParameter{new(big.Int).Add(p, two), two}), "", true},
+		"right p, generator 5":         {enc("DH PARAMETERS", dhParameter{p, big.NewInt(5)}), "", true},
+		"right p, generator 1":         {enc("DH PARAMETERS", dhParameter{p, one}), "", false},
+		"right p, generator p-1":       {enc("DH PARAMETERS", dhParameter{p, new(big.Int).Sub(p, one)}), "", false},
+		"right p, no generator":        {enc("DH PARAMETERS", struct{ P *big.Int }{p}), "", false},
+		"another PEM type":             {enc("DSA PARAMETERS", dhParameter{p, two}), "", false},
+		"empty":                        {"", "", false},
+		"garbage":                      {"not a DH parameter file\n", "", false},
+		"garbage in a PEM":             {"-----BEGIN DH PARAMETERS-----\nAAAA\n-----END DH PARAMETERS-----\n", "", false},
 	} {
-		if got := ffdheGroup([]byte(tc.text)); got != tc.want {
-			t.Errorf("%s: detected %q, want %q", name, got, tc.want)
+		if group, ok := dhParams([]byte(tc.text)); group != tc.group || ok != tc.ok {
+			t.Errorf("%s: got %q, ok %t; want %q, ok %t", name, group, ok, tc.group, tc.ok)
 		}
 	}
 }
@@ -204,5 +235,44 @@ func TestApplyDHParamsKeepsNamedFileForSize(t *testing.T) {
 	}
 	if !strings.Contains(q.cmds[1], `cp -- "$p" "$tmp"`) {
 		t.Errorf("named-group file of the right size was regenerated:\n%s", q.cmds[1])
+	}
+}
+
+// Weak parameters read as size zero, so neither path keeps them: Fable's
+// crafted files, the group's p and g with privateValueLength 8, and with
+// an X9.42 q that doesn't divide p-1.
+func TestApplyDHParamsReplacesWeakParameters(t *testing.T) {
+	ctx := context.Background()
+	enc := func(typ string, v any) string {
+		der, err := asn1.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}))
+	}
+	p, two := ffdheP("ffdhe2048"), big.NewInt(2)
+	weak := map[string]string{
+		"length 8":      enc("DH PARAMETERS", struct{ P, G, L *big.Int }{p, two, big.NewInt(8)}),
+		"X9.42 bogus q": enc("X9.42 DH PARAMETERS", struct{ P, G, Q *big.Int }{p, two, new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 255), big.NewInt(1))}),
+	}
+	for name, text := range weak {
+		file := out(dhText("644 root ssl", 2048, text))
+		got, err := ReadDHParams(ctx, &queue{res: []ssh.Result{file}}, "/dh.pem")
+		if err != nil || got.Size != 0 || got.NamedGroup != "" {
+			t.Errorf("%s: read %+v, %v; want size zero", name, got, err)
+		}
+		for _, d := range []DHParams{{Path: "/etc/ssl/dh.pem", NamedGroup: "ffdhe2048"}, {Path: "/etc/ssl/dh.pem", Size: 2048}} {
+			if d.Matches(got) {
+				t.Errorf("%s: %+v accepted weak parameters", name, d)
+			}
+			done := out(dhText("644 root ssl", 2048, readTestdata(t, "ffdhe2048")))
+			q := &queue{res: []ssh.Result{file, {}, done}}
+			if err := ApplyDHParams(ctx, q, d); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(q.cmds[1], `cp -- "$p" "$tmp"`) {
+				t.Errorf("%s: %+v kept weak parameters:\n%s", name, d, q.cmds[1])
+			}
+		}
 	}
 }

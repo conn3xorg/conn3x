@@ -4,6 +4,7 @@
 package tls
 
 import (
+	"bytes"
 	"encoding/asn1"
 	"encoding/pem"
 	"math/big"
@@ -155,35 +156,71 @@ func ffdheP(name string) *big.Int {
 	return p
 }
 
-// dhParameter is PKCS#3 DHParameter. X9.42 DomainParameters also open with
-// p and g, so their trailing fields are ignored the same way.
+// dhParameter is PKCS#3 DHParameter without its optional
+// privateValueLength, the form the RFC 7919 groups are written in.
 type dhParameter struct{ P, G *big.Int }
 
-// ffdheGroup names the RFC 7919 group whose p and g the PEM's DH parameters
-// match, or returns "". It compares the numbers, not any label in the file.
-func ffdheGroup(pemText []byte) string {
+// minPrivateBits is the shortest private key the parameters may ask for:
+// twice the 112-bit strength of 2048-bit DH (NIST SP 800-56A). OpenSSL 3's
+// genpkey writes 225 for 2048-bit parameters, as RFC 7919 advises.
+const minPrivateBits = 224
+
+// dhParams checks the DH parameters in the PEM that openssl dhparam -text
+// prints. group is the RFC 7919 group whose canonical encoding the DER is,
+// byte for byte, or "". ok is false for parameters a server could make weak
+// keys from: a PKCS#3 privateValueLength under minPrivateBits, which
+// OpenSSL 1.1.1 obeys, or an X9.42 q that is short or doesn't divide p-1,
+// which breaks key generation. Labels in the file aren't trusted for the
+// group; the PEM type only says which ASN.1 form to check, and both forms
+// are checked strictly.
+func dhParams(pemText []byte) (group string, ok bool) {
 	b, _ := pem.Decode(pemText)
 	if b == nil {
-		return ""
+		return "", false
 	}
-	var d dhParameter
-	if _, err := asn1.Unmarshal(b.Bytes, &d); err != nil || d.P == nil || d.G == nil || d.G.Cmp(ffdheG) != 0 {
-		return ""
+	var p, g *big.Int
+	switch b.Type {
+	case "DH PARAMETERS":
+		var d struct {
+			P, G   *big.Int
+			Length int64 `asn1:"optional"`
+		}
+		if _, err := asn1.Unmarshal(b.Bytes, &d); err != nil || d.Length < 0 || (d.Length != 0 && d.Length < minPrivateBits) {
+			return "", false
+		}
+		p, g = d.P, d.G
+	case "X9.42 DH PARAMETERS":
+		// j and validationParms may follow q; asn1 ignores them.
+		var d struct{ P, G, Q *big.Int }
+		if _, err := asn1.Unmarshal(b.Bytes, &d); err != nil || d.Q.BitLen() < minPrivateBits ||
+			new(big.Int).Mod(new(big.Int).Sub(d.P, big.NewInt(1)), d.Q).Sign() != 0 {
+			return "", false
+		}
+		p, g = d.P, d.G
+	default:
+		return "", false
+	}
+	if p.Sign() <= 0 || g.Cmp(big.NewInt(2)) < 0 || g.Cmp(new(big.Int).Sub(p, big.NewInt(1))) >= 0 {
+		return "", false
 	}
 	for name := range ffdhePrimes {
-		if d.P.Cmp(ffdheP(name)) == 0 {
-			return name
+		if bytes.Equal(b.Bytes, ffdheDER(name)) {
+			return name, true
 		}
 	}
-	return ""
+	return "", true
+}
+
+func ffdheDER(name string) []byte {
+	der, err := asn1.Marshal(dhParameter{ffdheP(name), ffdheG})
+	if err != nil {
+		panic(err)
+	}
+	return der
 }
 
 // ffdhePEM encodes a named group as the classic PKCS#3 "DH PARAMETERS" PEM,
 // byte for byte what OpenSSL 3's genpkey -pkeyopt group:<name> writes.
 func ffdhePEM(name string) string {
-	der, err := asn1.Marshal(dhParameter{ffdheP(name), ffdheG})
-	if err != nil {
-		panic(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "DH PARAMETERS", Bytes: der}))
+	return string(pem.EncodeToMemory(&pem.Block{Type: "DH PARAMETERS", Bytes: ffdheDER(name)}))
 }
