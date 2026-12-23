@@ -41,7 +41,9 @@ set -euo pipefail
 # 3,851 KB: room for win_package's EXE installs (#1971), about 7 KB, and
 # 5 KB to spare. The converters were 3,839 KB on main at e5d64331 and
 # 3,846 KB with them.
-converter_budget=3851000
+# 3,857 KB: room for ios_user's converter (#1172), about 1 KB, and 5 KB
+# to spare. The converters were 3,852 KB with it.
+converter_budget=3857000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -130,7 +132,9 @@ converter_budget=3851000
 # 3,224 KB: room for the fixed root PATH under become, under 1 KB, and 5
 # KB to spare. The rest was 3,219 KB with it on main at 83ee528b, just
 # over the old budget; the converters stayed at 3,850 KB.
-rest_budget=3224000
+# 3,234 KB: room for ios_user (#1172), and 5 KB to spare. The rest was
+# 3,229 KB with it.
+rest_budget=3234000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

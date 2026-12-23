@@ -1,0 +1,42 @@
+circuit "ios" {
+  hosts = { r1 = "{{.Host}}" }
+
+  ssh {
+    port                 = {{.Port}}
+    user                 = "ops"
+    private_key_file     = "{{.KeyFile}}"
+    known_hosts_file     = "{{.KnownHosts}}"
+    become               = true
+    become_password_file = "{{.PasswordFile}}"
+  }
+{{if .Users}}
+  step "key_only" {
+    ios_user {
+      name      = "c3x-key"
+      privilege = 15
+      ssh_keys  = ["{{.PubKey}}"]
+    }
+  }
+
+  step "with_password" {
+    ios_user {
+      name        = "c3x-pass"
+      privilege   = 5
+      password_wo = "{{.Password}}"
+    }
+  }
+{{end}}{{if .Demote}}
+  step "demote_login" {
+    ios_user {
+      name      = "ops"
+      privilege = 1
+    }
+  }
+{{end}}
+  step "gone" {
+    ios_user {
+      name  = "c3x-never"
+      state = "absent"
+    }
+  }
+}

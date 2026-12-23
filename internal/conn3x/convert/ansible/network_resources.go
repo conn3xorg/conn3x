@@ -674,7 +674,7 @@ func networkUser(platform string) func(*input) ([]step, string) {
 				return nil, "sets " + k + ", which works on every account at once; a " + platform + "_user step manages one"
 			}
 		}
-		if st := in.str("state"); st != "" && st != "present" {
+		if st := in.str("state"); st != "" && st != "present" && (platform != "ios" || st != "absent") {
 			return nil, "has state " + st + "; a " + platform + "_user step removes its account when the step is removed, with on_remove"
 		}
 		if in.has("encrypted_password") {
@@ -715,6 +715,33 @@ func networkUser(platform string) func(*input) ([]step, string) {
 			if in.has("active") && !in.bool("active", true) {
 				return nil, "sets active: false, and a junos_user step keeps its account active"
 			}
+		case "ios":
+			if in.str("state") == "absent" {
+				attrs = append(attrs, s("state", "absent"))
+				break
+			}
+			for _, k := range []string{"hashed_password", "nopassword"} {
+				if in.has(k) {
+					return nil, "sets " + k + ", which an ios_user step doesn't take; set password_wo from a secret instead"
+				}
+			}
+			if t := in.str("password_type"); t != "" && t != "secret" {
+				return nil, "has password_type " + t + ", which keeps a password the device can decrypt; an ios_user step sends a type 9 secret"
+			}
+			in.ignore("password_type")
+			if in.has("privilege") {
+				attrs = append(attrs, in.number("privilege"))
+			}
+			attrs = in.optional(attrs, "view", "view")
+			if in.has("sshkey") {
+				// Without purge_keys, ios_user adds the keys to the account's,
+				// and the step's ssh_keys are all of them.
+				if !in.bool("purge_keys", false) {
+					return nil, "sets sshkey without purge_keys, which ios_user adds to the account's keys; an ios_user step's ssh_keys are all of them, so list every key the account should have and set purge_keys: true"
+				}
+				attrs = append(attrs, attr{key: "ssh_keys", val: strList(in.list("sshkey"))})
+			}
+			in.ignore("purge_keys")
 		case "vyos":
 			attrs = in.optional(attrs, "full_name", "full_name")
 			var keys []string

@@ -75,6 +75,7 @@ func TestConvertedStepsFitTheirSchemas(t *testing.T) {
     - arista.eos.eos_static_routes: {config: [{address_families: [{afi: ipv6, routes: [{dest: '2001:db8:20::/48', next_hops: [{forward_router_address: '2001:db8::1'}]}]}]}], state: replaced}
     - arista.eos.eos_user: {name: ops, role: network-admin, privilege: 15, sshkey: "ssh-ed25519 AAAA ops", nopassword: false}
     - junipernetworks.junos.junos_user: {name: alice, role: operator}
+    - cisco.ios.ios_user: {name: ops, privilege: 15, sshkey: ["ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB ops"], purge_keys: true}
     - vyos.vyos.vyos_user: {name: alice, full_name: Alice, public_keys: [{name: alice@laptop, key: AAAA, type: ssh-ed25519}]}
 `
 	path := filepath.Join(t.TempDir(), "play.yml")

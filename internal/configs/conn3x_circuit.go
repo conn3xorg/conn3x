@@ -153,6 +153,7 @@ var circuitModules = map[string]string{
 	"ios_interface":                "conn3x_ios_interface",
 	"ios_vlan":                     "conn3x_ios_vlan",
 	"ios_static_route":             "conn3x_ios_static_route",
+	"ios_user":                     "conn3x_ios_user",
 	"windows_acl":                  "conn3x_windows_acl",
 	"windows_ad_domain":            "conn3x_windows_ad_domain",
 	"windows_ad_domain_controller": "conn3x_windows_ad_domain_controller",

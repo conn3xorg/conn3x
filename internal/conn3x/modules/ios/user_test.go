@@ -1,0 +1,178 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package ios
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	rsaKey  = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB alice@laptop"
+	rsaHash = "ssh-rsa A5613DAC36241BD08D9A5C05A1ED602A" // MD5 of the blob, as Ansible's ios_user works it out
+	edKey   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyOnlyForDocs00"
+	edHash  = "ssh-ed25519 9FA616C4D37F953FE6B606ECB4D96BC3"
+	oldHash = "$9$oldsaltoldsalt$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+)
+
+// users is show running-config's accounts as IOS XE prints them.
+const usersConfig = `hostname r2
+!
+username ops privilege 15 secret 9 $9$opsopsopsopsop$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ
+username alice privilege 5 secret 9 ` + oldHash + `
+username bob password 7 0822455D0A16
+!
+ip ssh pubkey-chain
+ username alice
+  key-hash ssh-rsa A5613DAC36241BD08D9A5C05A1ED602A alice@laptop
+ username bob
+  key-hash ssh-rsa 00000000000000000000000000000000
+!
+`
+
+// SecretHash matches hashcat's Cisco-IOS $9$ (scrypt) example, mode 9300.
+func TestSecretHash(t *testing.T) {
+	if got := SecretHash("hashcat", "2MJBozw/9R3UsU"); got != "$9$2MJBozw/9R3UsU$2lFhcKvpghcyw8deP25GOfyZaagyUOGBymkryvOdfo6" {
+		t.Errorf("SecretHash = %s", got)
+	}
+	if len(noLogin) != len(SecretHash("x", SecretSalt(make([]byte, 14)))) {
+		t.Errorf("noLogin %q isn't the length of a type 9 hash", noLogin)
+	}
+	if h, _ := keyHash(rsaKey); h != rsaHash {
+		t.Errorf("keyHash = %s", h)
+	}
+}
+
+func TestUserCommands(t *testing.T) {
+	newHash := SecretHash("Secret1", "newsaltnewsalt")
+	is := func(h string) func(string) bool { return func(s string) bool { return s == h } }
+	for name, tc := range map[string]struct {
+		u    User
+		want []string
+	}{
+		"in sync":                 {User{Name: "alice", Privilege: 5, WantSecret: true, SecretIs: is(oldHash), SSHKeys: []string{rsaKey}}, nil},
+		"unset settings are left": {User{Name: "bob", Privilege: -1}, nil},
+		"new, key only": {User{Name: "carol", Privilege: 15, SSHKeys: []string{edKey}}, []string{
+			"username carol secret 9 " + noLogin, "username carol privilege 15",
+			"ip ssh pubkey-chain", " username carol", "  key-hash " + edHash}},
+		"new, with a secret": {User{Name: "carol", Privilege: -1, WantSecret: true, Secret: newHash}, []string{"username carol secret 9 " + newHash}},
+		"privilege":          {User{Name: "alice", Privilege: 15}, []string{"username alice privilege 15"}},
+		"view":               {User{Name: "alice", Privilege: -1, View: "netops"}, []string{"username alice view netops"}},
+		"secret changed": {User{Name: "alice", Privilege: -1, WantSecret: true, Secret: newHash, SecretIs: is(newHash)},
+			[]string{"username alice secret 9 " + newHash}},
+		"a type 7 password is replaced": {User{Name: "bob", Privilege: -1, WantSecret: true, Secret: newHash, SecretIs: is(newHash)},
+			[]string{"username bob secret 9 " + newHash}},
+		"key added": {User{Name: "alice", Privilege: -1, SSHKeys: []string{rsaKey, edKey}},
+			[]string{"ip ssh pubkey-chain", " username alice", "  key-hash " + edHash}},
+		"key swapped": {User{Name: "alice", Privilege: -1, SSHKeys: []string{edKey}},
+			[]string{"ip ssh pubkey-chain", " username alice", "  no key-hash ssh-rsa A5613DAC36241BD08D9A5C05A1ED602A alice@laptop", "  key-hash " + edHash}},
+		"keys removed": {User{Name: "alice", Privilege: -1, SSHKeys: []string{}},
+			[]string{"ip ssh pubkey-chain", " username alice", "  no key-hash ssh-rsa A5613DAC36241BD08D9A5C05A1ED602A alice@laptop"}},
+		"absent":         {User{Name: "bob", Privilege: -1, Absent: true}, []string{"no username bob", "ip ssh pubkey-chain", " no username bob"}},
+		"absent already": {User{Name: "carol", Privilege: -1, Absent: true}, nil},
+		"purge keeps ops": {User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"ops"}},
+			[]string{"no username bob", "ip ssh pubkey-chain", " no username bob"}},
+		"purge, all kept": {User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"ops", "bob"}}, nil},
+	} {
+		got := tc.u.Commands(usersConfig)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: Commands = %q, want %q", name, got, tc.want)
+		}
+		if tc.u.InSync(usersConfig) != (tc.want == nil) {
+			t.Errorf("%s: InSync = %v", name, tc.want != nil)
+		}
+		// The device's config once the commands are in is in sync: a second
+		// apply has nothing to send.
+		if after := WithLines(usersConfig, got); tc.u.Commands(after) != nil {
+			t.Errorf("%s: after its own commands, still %q:\n%s", name, tc.u.Commands(after), after)
+		}
+	}
+	// Without the HMAC key, any secret counts, but no secret doesn't.
+	if (User{Name: "alice", Privilege: -1, WantSecret: true}).Commands(usersConfig) != nil {
+		t.Error("a read without the key wanted alice's secret sent")
+	}
+}
+
+func TestUserRemoveCommands(t *testing.T) {
+	if got := (User{Name: "alice", Privilege: -1}).RemoveCommands(usersConfig); !slices.Equal(got, []string{"no username alice", "ip ssh pubkey-chain", " no username alice"}) {
+		t.Errorf("remove %q", got)
+	}
+	// Never "no username alice secret 9 ...", which IOS XE 26.02 calls incomplete.
+	if got := (User{Name: "ops", Privilege: -1}).RemoveCommands(usersConfig); !slices.Equal(got, []string{"no username ops"}) {
+		t.Errorf("remove %q", got)
+	}
+	if got := (User{Name: "carol", Privilege: -1}).RemoveCommands(usersConfig); got != nil {
+		t.Errorf("remove a missing account: %q", got)
+	}
+	after := WithLines(usersConfig, (User{Name: "alice", Privilege: -1}).RemoveCommands(usersConfig))
+	if strings.Contains(after, "alice") {
+		t.Errorf("after removal:\n%s", after)
+	}
+}
+
+func TestUserGuard(t *testing.T) {
+	for name, tc := range map[string]struct {
+		u  User
+		ok bool
+	}{
+		"another account":              {User{Name: "alice", Privilege: 1, Absent: false}, true},
+		"login at 15":                  {User{Name: "ops", Privilege: 15}, true},
+		"login, privilege left":        {User{Name: "ops", Privilege: -1}, true},
+		"login demoted":                {User{Name: "ops", Privilege: 14}, false},
+		"login removed":                {User{Name: "ops", Privilege: -1, Absent: true}, false},
+		"login given a view":           {User{Name: "ops", Privilege: -1, View: "netops"}, false},
+		"purge without keeping login":  {User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"bob"}}, false},
+		"purge keeping login":          {User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"ops"}}, true},
+		"purge from the login's step":  {User{Name: "ops", Privilege: 15, Purge: true}, true},
+		"another account given a view": {User{Name: "alice", Privilege: -1, View: "netops"}, true},
+	} {
+		if err := tc.u.Guard("ops"); (err == nil) != tc.ok {
+			t.Errorf("%s: Guard = %v", name, err)
+		}
+	}
+}
+
+func TestUserValidate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		u  User
+		ok bool
+	}{
+		"plain":           {User{Name: "alice", Privilege: 15, SSHKeys: []string{rsaKey, edKey}}, true},
+		"bad name":        {User{Name: "al ice", Privilege: -1}, false},
+		"bad keep":        {User{Name: "alice", Privilege: -1, Keep: []string{"b\nob"}}, false},
+		"privilege 16":    {User{Name: "alice", Privilege: 16}, false},
+		"bad view":        {User{Name: "alice", Privilege: -1, View: "a b"}, false},
+		"absent and keys": {User{Name: "alice", Privilege: -1, Absent: true, SSHKeys: []string{}}, false},
+		"absent, secret":  {User{Name: "alice", Privilege: -1, Absent: true, WantSecret: true}, false},
+		"bad key":         {User{Name: "alice", Privilege: -1, SSHKeys: []string{"ssh-rsa not!base64"}}, false},
+		"dss key":         {User{Name: "alice", Privilege: -1, SSHKeys: []string{"ssh-dss AAAA"}}, false},
+	} {
+		if err := tc.u.Validate(); (err == nil) != tc.ok {
+			t.Errorf("%s: Validate = %v", name, err)
+		}
+	}
+}
+
+// Through the fake device: the password never reaches the session, only
+// its hash, and removing an account confirms IOS's prompt for each entry.
+func TestUserApply(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeIOS{show: map[string]string{"show running-config": "Current configuration : 1 bytes\n" + usersConfig + "end\n"}}
+	base, _ := RunningConfig(ctx, f)
+	hash := SecretHash("Secret1", "newsaltnewsalt")
+	u := User{Name: "carol", Privilege: 15, WantSecret: true, Secret: hash, SSHKeys: []string{rsaKey}, Purge: true, Keep: []string{"ops", "alice"}}
+	if _, err := Apply(ctx, f, reconnectTo(f), base, u.Commands(base), time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(f.scripts, "\n")
+	if strings.Contains(all, "Secret1") || !strings.Contains(all, "username carol secret 9 "+hash+"\n") {
+		t.Errorf("scripts:\n%s", all)
+	}
+	if !strings.Contains(all, "no username bob\n\n") || !strings.Contains(all, " no username bob\n\n") {
+		t.Errorf("no confirm after a removal:\n%s", all)
+	}
+}

@@ -1205,6 +1205,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"vyos_static_routes":      networkStaticRoutes("vyos"),
 	"eos_user":                networkUser("eos"),
 	"junos_user":              networkUser("junos"),
+	"ios_user":                networkUser("ios"),
 	"vyos_user":               networkUser("vyos"),
 	"win_acl":                 winACLModule,
 	"win_chocolatey":          winChocolateyModule,

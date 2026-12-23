@@ -1,0 +1,293 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package ios
+
+import (
+	"crypto/md5"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/crypto/scrypt"
+)
+
+// User is a local account on an IOS XE device, as ios_user owns it:
+// its username line and its keys under ip ssh pubkey-chain. Settings left
+// unset are left alone. Conn3x sends a type 9 hash, never the password, so
+// a read can tell whether the account holds the step's secret.
+type User struct {
+	Name       string
+	Privilege  int    // 0 to 15; -1 to leave
+	View       string // a parser view; "" to leave
+	WantSecret bool   // the step sets a password
+	Secret     string // its hash, as SecretHash writes it, at apply only
+	// SecretIs reports whether hash, as the device prints it, is the step's
+	// password. Nil when a read can't tell, having no HMAC key: then any
+	// secret counts.
+	SecretIs func(hash string) bool
+	SSHKeys  []string // public key lines; nil to leave, empty for none
+	Absent   bool     // the account must not be there
+	Purge    bool     // remove every other account not in Keep
+	Keep     []string
+}
+
+var (
+	userName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,63}$`)
+	viewName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	sshKey   = regexp.MustCompile(`^(ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp(256|384|521)) ([A-Za-z0-9+/=]+)( [^\r\n]*)?$`)
+)
+
+// Validate checks a User before anything reaches the device.
+func (u User) Validate() error {
+	for _, n := range append([]string{u.Name}, u.Keep...) {
+		if !userName.MatchString(n) {
+			return fmt.Errorf("%q is not a user name IOS takes: letters, digits, _ . @ and -, up to 64", n)
+		}
+	}
+	if u.Privilege < -1 || u.Privilege > 15 {
+		return fmt.Errorf("privilege must be 0 to 15, not %d", u.Privilege)
+	}
+	if u.View != "" && !viewName.MatchString(u.View) {
+		return fmt.Errorf("view %q is not a parser view name", u.View)
+	}
+	if u.Absent && (u.Privilege >= 0 || u.View != "" || u.WantSecret || u.SSHKeys != nil) {
+		return errors.New("state = \"absent\" removes the account, so it can't set privilege, view, password_wo or ssh_keys")
+	}
+	for _, k := range u.SSHKeys {
+		if _, err := keyHash(k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keyHash is a public key line as IOS keeps it under pubkey-chain: its
+// type and the MD5 of its blob, in capital hex, as "ssh-rsa 3F2A...".
+func keyHash(line string) (string, error) {
+	m := sshKey.FindStringSubmatch(line)
+	if m == nil {
+		return "", errors.New("ssh_keys must be public key lines, such as \"ssh-rsa AAAA... alice@laptop\"")
+	}
+	blob, err := base64.StdEncoding.DecodeString(m[3])
+	if err != nil {
+		return "", errors.New("an ssh_keys line's key isn't base64")
+	}
+	return fmt.Sprintf("%s %X", m[1], md5.Sum(blob)), nil
+}
+
+// account is what config says of the user: its username lines merged, as
+// IOS prints one and a circuit's staged view can hold several, and the
+// key-hash lines under its pubkey-chain entry.
+type account struct {
+	there     bool
+	privilege int
+	view      string
+	secret    string // the type 9 or 8 hash, or "" for none or a type 0/7 password
+	keys      []string
+	keyed     bool // it has a pubkey-chain entry
+}
+
+func readAccount(config, name string) account {
+	a := account{privilege: 1}
+	root := parse(config)
+	for _, k := range root.kids {
+		f := strings.Fields(k.text)
+		if len(f) < 2 || f[0] != "username" || f[1] != name {
+			continue
+		}
+		a.there = true
+		for i := 2; i+1 < len(f); i++ {
+			switch f[i] {
+			case "privilege":
+				a.privilege, _ = strconv.Atoi(f[i+1])
+			case "view":
+				a.view = f[i+1]
+			case "secret":
+				a.secret = f[len(f)-1] // after its type, as in "secret 9 $9$..."
+			case "password":
+				a.secret = ""
+			}
+		}
+	}
+	if chain := root.kid("ip ssh pubkey-chain"); chain != nil {
+		if e := chain.kid("username " + name); e != nil {
+			a.keyed = true
+			for _, k := range e.kids {
+				if strings.HasPrefix(k.text, "key-hash ") {
+					a.keys = append(a.keys, k.text)
+				}
+			}
+		}
+	}
+	return a
+}
+
+// users are the names of every account in config.
+func users(config string) []string {
+	var names []string
+	for _, k := range parse(config).kids {
+		if f := strings.Fields(k.text); len(f) > 1 && f[0] == "username" && !slices.Contains(names, f[1]) {
+			names = append(names, f[1])
+		}
+	}
+	return names
+}
+
+// noLogin is the secret a new account without password_wo gets: a type 9
+// hash no password is known to give, so the account is for SSH keys only.
+const noLogin = "$9$conn3xkeyonly.$Conn3xKeyOnlyAccountNoPasswordMatchesThis.."
+
+func (u User) secretOK(secret string) bool {
+	if u.SecretIs == nil {
+		return secret != ""
+	}
+	return u.SecretIs(secret)
+}
+
+// InSync reports whether the device matches.
+func (u User) InSync(config string) bool { return u.Commands(config) == nil }
+
+// Commands are what makes the device match, or nil. A new account's first
+// line holds its secret, so it never has a moment with none; IOS merges a
+// later username line into the account, keeping its secret.
+func (u User) Commands(config string) []string {
+	if u.Absent {
+		return u.withPurge(config, removeUser(config, u.Name))
+	}
+	a := readAccount(config, u.Name)
+	base := "username " + u.Name
+	var cmds []string
+	switch {
+	case !a.there && u.WantSecret:
+		cmds = append(cmds, base+" secret 9 "+u.Secret)
+	case !a.there:
+		cmds = append(cmds, base+" secret 9 "+noLogin)
+	case u.WantSecret && !u.secretOK(a.secret):
+		cmds = append(cmds, base+" secret 9 "+u.Secret)
+	}
+	if !a.there {
+		a.privilege, a.view = 1, ""
+	}
+	if u.Privilege >= 0 && a.privilege != u.Privilege {
+		cmds = append(cmds, base+" privilege "+strconv.Itoa(u.Privilege))
+	}
+	if u.View != "" && a.view != u.View {
+		cmds = append(cmds, base+" view "+u.View)
+	}
+	if u.SSHKeys != nil {
+		var want, keyCmds []string
+		for _, k := range u.SSHKeys {
+			h, _ := keyHash(k)
+			want = append(want, h)
+		}
+		have := map[string]bool{}
+		for _, line := range a.keys {
+			f := strings.Fields(line) // key-hash <type> <hash> [comment]
+			typed := line
+			if len(f) > 2 {
+				typed = f[1] + " " + strings.ToUpper(f[2])
+			}
+			if !slices.Contains(want, typed) {
+				keyCmds = append(keyCmds, "  no "+line)
+			}
+			have[typed] = true
+		}
+		for _, h := range want {
+			if !have[h] {
+				keyCmds = append(keyCmds, "  key-hash "+h)
+				have[h] = true
+			}
+		}
+		if keyCmds != nil {
+			cmds = append(cmds, "ip ssh pubkey-chain", " username "+u.Name)
+			cmds = append(cmds, keyCmds...)
+		}
+	}
+	return u.withPurge(config, cmds)
+}
+
+// withPurge adds the removal of every other account, for Purge.
+func (u User) withPurge(config string, cmds []string) []string {
+	if !u.Purge {
+		return cmds
+	}
+	for _, n := range users(config) {
+		if n != u.Name && !slices.Contains(u.Keep, n) {
+			cmds = append(cmds, removeUser(config, n)...)
+		}
+	}
+	return cmds
+}
+
+// removeUser deletes an account and its pubkey-chain entry. It has to be
+// "no username alice": IOS XE 26.02 answers "no username alice secret 9
+// <hash>" with % Incomplete command.
+func removeUser(config, name string) []string {
+	a := readAccount(config, name)
+	var cmds []string
+	if a.there {
+		cmds = append(cmds, "no username "+name)
+	}
+	if a.keyed {
+		cmds = append(cmds, "ip ssh pubkey-chain", " no username "+name)
+	}
+	return cmds
+}
+
+// RemoveCommands delete the account, when it's there.
+func (u User) RemoveCommands(config string) []string {
+	if u.Absent {
+		return nil
+	}
+	return removeUser(config, u.Name)
+}
+
+// Guard refuses what would lock out login, the account Conn3x uses:
+// removing it, a privilege under 15, a view, which limits the commands it
+// can run, or a purge that doesn't keep it.
+func (u User) Guard(login string) error {
+	if u.Purge && login != u.Name && !slices.Contains(u.Keep, login) {
+		return fmt.Errorf("Conn3x logs in as %s, and purge would remove that account; add it to keep_users", login)
+	}
+	if u.Name != login {
+		return nil
+	}
+	switch {
+	case u.Absent:
+		return fmt.Errorf("Conn3x logs in as %s, so it won't remove that account", login)
+	case u.Privilege >= 0 && u.Privilege < 15:
+		return fmt.Errorf("Conn3x logs in as %s and needs privilege 15; lowering it would leave every later apply unprivileged", login)
+	case u.View != "":
+		return fmt.Errorf("Conn3x logs in as %s, and a view would limit the commands it can run", login)
+	}
+	return nil
+}
+
+const cisco64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+var cisco64Encoding = base64.NewEncoding(cisco64).WithPadding(base64.NoPadding)
+
+// SecretSalt is a type 9 salt, 14 characters, from at least 14 bytes of seed.
+func SecretSalt(seed []byte) string {
+	b := make([]byte, 14)
+	for i := range b {
+		b[i] = cisco64[seed[i]&0x3f]
+	}
+	return string(b)
+}
+
+// SecretHash is password as IOS stores a type 9 secret: scrypt with
+// N=16384, r=1, p=1, "$9$<salt>$<hash>", the form "secret 9" takes. With it
+// the password itself never reaches the device's CLI.
+func SecretHash(password, salt string) string {
+	k, err := scrypt.Key([]byte(password), []byte(salt), 1<<14, 1, 1, 32)
+	if err != nil {
+		panic(err) // only for parameters, which are fixed
+	}
+	return "$9$" + salt + "$" + cisco64Encoding.EncodeToString(k)
+}
