@@ -74,6 +74,12 @@ func TestIOSEnable(t *testing.T) {
 	}
 
 	// Without a password file, enable's prompt is an error, not a hang.
+	// Refresh logs in with the ssh block in state, which still names the
+	// file, so the file gets the right secret back first; and plan only
+	// refreshes, so it's apply that logs in with the block without it.
+	if err := os.WriteFile(pw, []byte("EnPass1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	tf := filepath.Join(w.dir, "main.circuit.hcl")
 	src, err := os.ReadFile(tf)
 	if err != nil {
@@ -82,8 +88,8 @@ func TestIOSEnable(t *testing.T) {
 	if err := os.WriteFile(tf, []byte(strings.Replace(string(src), "become_password_file = \""+pw+"\"", "", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, code = w.conn3x("plan", "-refresh=true", "-no-color")
-	if code == 0 || !strings.Contains(out, "enable needs a password: set become_password_file") {
-		t.Fatalf("plan without a password file exited %d:\n%s", code, out)
+	out, code = w.conn3x("apply", "-auto-approve", "-no-color")
+	if code == 0 || !strings.Contains(out, "enable needs a password: set become_password_file") || strings.Contains(out, "EnPass1") || strings.Contains(out, "Wrong-Pass") {
+		t.Fatalf("apply without a password file exited %d:\n%s", code, out)
 	}
 }

@@ -53,7 +53,10 @@ var (
 	// enableRefusal is what IOS prints when enable fails: "% Access denied"
 	// (also AAA's), "% Bad secrets" after the last try, "% Error in
 	// authentication." from AAA, and "% No password set" on a vty line
-	// when the device has no enable secret at all.
+	// when the device has no enable secret at all. IOL-XE 26.02.1 in CML
+	// gives one try, then "% Access denied" and the > prompt, and runs
+	// whatever is typed next as a command; the "asked again" and "Bad
+	// secrets" checks are kept for other IOS and AAA builds.
 	enableRefusal = regexp.MustCompile(`%\s*(Access denied|Bad secrets|Error in authentication|No password set)`)
 )
 
