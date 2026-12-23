@@ -105,6 +105,39 @@ func moduleOwnNoLogArgs(name string) map[string]bool {
 
 // lookupNoLog is moduleNoLogArgs from the table's entries under prefix.
 func lookupNoLog(name, prefix string) (map[string]bool, bool) {
+	// A name the table lacks walks all of it: keep each answer, as a
+	// playbook of thousands of set_fact tasks asks for one again and
+	// again (#2220 rescan 60, D14). Callers only read the map.
+	key := prefix + "\x00" + name
+	noLogMu.Lock()
+	r, done := noLogMemo[key]
+	noLogMu.Unlock()
+	if done {
+		return r.args, r.ok
+	}
+	args, ok := lookupNoLogOnce(name, prefix)
+	noLogMu.Lock()
+	if len(noLogMemo) > 1<<14 {
+		noLogMemo = map[string]noLogAnswer{}
+	}
+	noLogMemo[key] = noLogAnswer{args, ok}
+	noLogMu.Unlock()
+	return args, ok
+}
+
+// noLogAnswer is lookupNoLog's answer for a name.
+type noLogAnswer struct {
+	args map[string]bool
+	ok   bool
+}
+
+var (
+	noLogMu   sync.Mutex
+	noLogMemo = map[string]noLogAnswer{}
+)
+
+// lookupNoLogOnce is lookupNoLog, looked up.
+func lookupNoLogOnce(name, prefix string) (map[string]bool, bool) {
 	if bare, ok := strings.CutPrefix(name, "ansible.legacy."); ok {
 		name = bare
 	}

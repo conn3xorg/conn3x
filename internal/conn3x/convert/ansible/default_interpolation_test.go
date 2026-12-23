@@ -11,6 +11,10 @@ import (
 // A default built from others with {{ name }} becomes a nullable variable
 // and a local that builds it, which steps read. Anything more stays fixed.
 func TestDefaultInterpolation(t *testing.T) {
+	// It tests a translation; under the rule only a name bound itself to
+	// a literal list of plain values goes into a list argument, so these
+	// family and built lists would be withheld (#2220 rescan 60).
+	noFreeTextRule(t)
 	const install = "- name: Install\n  package: {name: \"{{ pkg }}\"}\n"
 	for _, tc := range []struct {
 		name, defaults string

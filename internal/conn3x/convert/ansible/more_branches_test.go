@@ -240,6 +240,10 @@ func TestRoleFamilyDefaultsMore(t *testing.T) {
 // value starts with a digit, or a vars file no host loads sets it; and why
 // the rest stay.
 func TestRoleFamilySetFactForms(t *testing.T) {
+	// It tests a translation; under the rule only a name bound itself to
+	// a literal list of plain values goes into a list argument, so these
+	// family and built lists would be withheld (#2220 rescan 60).
+	noFreeTextRule(t)
 	fam := "- include_vars: \"{{ ansible_facts.os_family }}.yml\"\n"
 	sets := "- set_fact: {u: '{{ __u }}'}\n  when: u is not defined\n- name: D\n  file: {path: /srv, state: directory, owner: '{{ u }}'}\n" +
 		"- set_fact: {p: '{{ __p }}'}\n  when: p is not defined\n- name: P\n  package: {name: '{{ p }}'}\n"

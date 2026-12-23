@@ -174,7 +174,7 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	sr := func(r argRead, mod, k string) {
 		key := mod + "\x00" + k
 		for _, c := range r.checks {
-			key += fmt.Sprintf("\x00%s %v", c.name, c.listOK)
+			key += fmt.Sprintf("\x00%+v", c) // every field: an exact read mustn't stand for a loose one (rescan 60)
 		}
 		if key += "\x00\x00" + strings.Join(r.seeds, "\x00"); !sreadSeen[key] {
 			sreadSeen[key] = true
@@ -195,6 +195,7 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	// listy are the names bound to a list somewhere, mapy to a map, nested
 	// to a list that holds a list or a map (rescan 59).
 	listy, mapy, nested, ownComp := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	ownList, notPlainList := map[string]bool{}, map[string]bool{}
 	refName := func(x ref) string {
 		if x.field != "" {
 			return x.root + "." + x.field
@@ -216,9 +217,18 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			hasItems[k] = hasItems[k] || len(n.Content) > 0
 			if n.Kind == yaml.SequenceNode {
 				listy[k] = true
+				if depth == 0 {
+					ownList[k] = true
+				}
 				for _, it := range n.Content {
-					if m := deref(it); m != nil && (m.Kind == yaml.SequenceNode || m.Kind == yaml.MappingNode) {
+					m := deref(it)
+					if m != nil && (m.Kind == yaml.SequenceNode || m.Kind == yaml.MappingNode) {
 						nested[k] = true
+					}
+					// Only a literal list of plain values, reading no name,
+					// goes into a list argument whole (rescan 60).
+					if m == nil || m.Kind != yaml.ScalarNode || jinjaIn(m.Value) || strings.Contains(m.Value, "{%") {
+						notPlainList[k] = true
 					}
 				}
 			} else {
@@ -534,33 +544,43 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	// D12); bad is whether one of them is bound as a string that only
 	// part stands for a name, whose fields can't be read.
 	type chain struct {
-		names []string
-		bad   bool
+		names      []string
+		bad, cycle bool
 	}
 	chains := map[string]chain{}
-	terminals := func(root string) chain {
+	inProgress := map[string]bool{}
+	// terminals of root: its own name if it has a value of its own, and
+	// those of every name it stands for, each worked out once over the
+	// alias graph (rescan 60, D13); a cycle is bad, as Ansible can't
+	// resolve one either.
+	var terminals func(root string) chain
+	terminals = func(root string) chain {
 		if c, ok := chains[root]; ok {
 			return c
 		}
-		chains[root] = chain{bad: true} // a cycle fails
-		var c chain
-		seen := map[string]bool{}
-		stack := []string{root}
-		for len(stack) > 0 {
-			x := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			if seen[x] {
-				continue
-			}
-			seen[x] = true
-			if _, bound := vals[x]; !bound || runtime[x] || noAlias[x] {
-				c.bad = true // a name nothing binds, the run sets or a string only part names
-			}
-			if ownComp[x] {
-				c.names = append(c.names, x)
-			}
-			stack = append(stack, aliases[x]...)
+		if inProgress[root] {
+			return chain{bad: true, cycle: true}
 		}
+		inProgress[root] = true
+		var c chain
+		if _, bound := vals[root]; !bound || runtime[root] || noAlias[root] {
+			c.bad = true // a name nothing binds, the run sets or a string only part names
+		}
+		seen := map[string]bool{}
+		if ownComp[root] {
+			c.names, seen[root] = append(c.names, root), true
+		}
+		for _, a := range aliases[root] {
+			t := terminals(a)
+			c.bad, c.cycle = c.bad || t.bad, c.cycle || t.cycle
+			for _, n := range t.names {
+				if !seen[n] {
+					seen[n] = true
+					c.names = append(c.names, n)
+				}
+			}
+		}
+		delete(inProgress, root)
 		chains[root] = c
 		return c
 	}
@@ -600,6 +620,16 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			if sep == "." && listy[root] {
 				return false
 			}
+			// A name that stands for others in a cycle holds nothing
+			// Ansible can read (rescan 60).
+			if !sub && len(aliases[root]) > 0 && terminals(root).cycle {
+				return false
+			}
+			// A field of a name bound both as a string and as a list or a
+			// map: free text (rescan 60).
+			if sub && scalarBound[root] && ownComp[root] {
+				return false
+			}
 			// A field or the items of a name bound as one string: only
 			// what the names its chain ends at hold.
 			if sub && scalarBound[root] {
@@ -634,10 +664,16 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 				return true
 			case b[c.name], !c.listOK && composite[c.name]:
 				return false
+			case c.listOK && composite[c.name] && sep == "":
+				// Only a name bound itself to a literal list of plain
+				// values, read as the argument's one {{ name }} (rescan
+				// 60): no alias, map, nested list or list built of names.
+				if !c.exact || !ownList[c.name] || notPlainList[c.name] || scalarBound[c.name] || mapy[c.name] || nested[c.name] {
+					return false
+				}
 			case c.listOK && composite[c.name]:
-				// A list of plain values, read whole as the argument's
-				// one name, or a loop's item; never a map, nor a list of
-				// lists or maps.
+				// A loop's item: a list of plain values, as the argument's
+				// one span; never a map, nor a list of lists or maps.
 				if mapy[c.name] || nested[c.name] || !c.exact {
 					return false
 				}

@@ -363,6 +363,10 @@ func TestRoleFamilyWhenRefusals(t *testing.T) {
 }
 
 func TestRoleFamilyVarsRefusals(t *testing.T) {
+	// It tests a translation; under the rule only a name bound itself to
+	// a literal list of plain values goes into a list argument, so these
+	// family and built lists would be withheld (#2220 rescan 60).
+	noFreeTextRule(t)
 	include := "- name: Vars\n  include_vars: \"{{ ansible_os_family }}.yml\"\n"
 	for want, files := range map[string]map[string]string{
 		// A family whose file doesn't set the variable.

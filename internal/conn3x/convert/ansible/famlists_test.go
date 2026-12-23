@@ -28,6 +28,10 @@ const familyListInclude = `- include_vars: "{{ item }}"
 // stops at plan. The note above the steps names the list the variable
 // defaults to.
 func TestFamilyListDefault(t *testing.T) {
+	// It tests a translation; under the rule only a name bound itself to
+	// a literal list of plain values goes into a list argument, so these
+	// family and built lists would be withheld (#2220 rescan 60).
+	noFreeTextRule(t)
 	dir := writeRole(t, map[string]string{
 		"vars/Debian.yml":   "__app_packages:\n  - app\n  - app-doc\n",
 		"vars/RedHat-9.yml": "__app_packages:\n  - app-rh\n",
@@ -81,6 +85,10 @@ func TestFamilyListDefaultUnfollowedInclude(t *testing.T) {
 // Ansible's parse_kv gives name the same "{{ app_packages }}", which
 // templates to the list, so the step loops over it too.
 func TestFamilyListDefaultKeyValue(t *testing.T) {
+	// It tests a translation; under the rule only a name bound itself to
+	// a literal list of plain values goes into a list argument, so these
+	// family and built lists would be withheld (#2220 rescan 60).
+	noFreeTextRule(t)
 	dir := writeRole(t, map[string]string{
 		"vars/Debian.yml": "__app_packages:\n  - app\n  - app-doc\n",
 		// No versioned candidate: one that matches no file in the role

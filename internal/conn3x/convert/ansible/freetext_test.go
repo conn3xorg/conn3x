@@ -408,3 +408,66 @@ func TestCallerListAliasUnresolved(t *testing.T) {
 		t.Errorf("the loop converted: %s", reasons(res))
 	}
 }
+
+// Rescan 60: a list reaches a list argument only from a name bound itself
+// to a literal list of plain values; a field of a name bound two ways is
+// free text; a loose read isn't hidden by an exact one; a cycle of names
+// resolves to nothing.
+func TestStructuredRescan60(t *testing.T) {
+	const head = "- hosts: web\n  gather_facts: false\n  vars:\n    p: ZZSpw\n"
+	for name, tc := range map[string]struct {
+		vars, tasks string
+		files       map[string]string
+	}{
+		"F-N1 deep field":      {vars: "    y: {f: {g: [[lftp, \"{{ p }}\", h]]}}\n    x: \"{{ y.f.g }}\"\n", tasks: "    - package: {name: \"{{ x }}\"}\n"},
+		"F-N1 nested by alias": {vars: "    us: [lftp, \"{{ p }}\", h]\n    x: [\"{{ us }}\"]\n    z: \"{{ x }}\"\n", tasks: "    - package: {name: \"{{ z }}\"}\n"},
+		"F-N1 list in a map":   {vars: "    us: [lftp, \"{{ p }}\", h]\n    y: {f: [\"{{ us }}\"]}\n    x: \"{{ y.f }}\"\n", tasks: "    - package: {name: \"{{ x }}\"}\n"},
+		"F-N1 item field list": {vars: "    us: [lftp, \"{{ p }}\", h]\n", tasks: "    - package: {name: \"{{ item.n }}\"}\n      loop: [{n: [\"{{ us }}\"]}]\n"},
+		"F-N1 item reads name": {vars: "    q: \"lftp {{ p }} h\"\n    x: [\"{{ q }}\"]\n", tasks: "    - package: {name: \"{{ x }}\"}\n"},
+		"F-T1 alias and map":   {vars: "    y: {1: bob}\n    x: {\"01\": \"lftp {{ p }} h\"}\n", tasks: "    - set_fact: {x: \"{{ y }}\"}\n    - user: {name: \"{{ x.1 }}\"}\n"},
+		"F-X1 exact then text": {vars: "    us: [lftp, \"{{ p }}\", h]\n", tasks: "    - package: {name: \"{{ us }}\"}\n    - package: {name: \"pre{{ us }}\"}\n"},
+		"F-X1 exact then list": {vars: "    us: [lftp, \"{{ p }}\", h]\n", tasks: "    - package: {name: \"{{ us }}\"}\n    - package: {name: [\"{{ us }}\"]}\n"},
+		"cycle":                {vars: "    a: \"{{ b }}\"\n    b: \"{{ a }}\"\n    q: \"lftp {{ p }} h\"\n", tasks: "    - user: {name: \"{{ a }}\"}\n      vars: {b: \"{{ q }}\"}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			use := "    - file: {path: \"/srv/{{ p }}\", state: directory}\n"
+			files := map[string]string{"site.yml": head + tc.vars + "  tasks:\n" + tc.tasks + use}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			dir := writeRole(t, files)
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}
+
+// Rescan 60's DoS: a 20,000-link alias chain with every link read by a
+// field, and 64,000 set_fact tasks, convert in bounded time.
+func TestAliasChainAndSetFactBounded(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("- hosts: web\n  gather_facts: false\n  vars:\n    a0: {f: v}\n")
+	for i := 1; i <= 20000; i++ {
+		fmt.Fprintf(&b, "    a%d: \"{{ a%d }}\"\n", i, i-1)
+	}
+	b.WriteString("  tasks:\n")
+	for i := 0; i < 20000; i += 40 {
+		fmt.Fprintf(&b, "    - user: {name: \"{{ a%d.f }}\"}\n", i)
+	}
+	var sf strings.Builder
+	for i := 0; i < 64000; i++ {
+		sf.WriteString("- set_fact: x=1\n")
+	}
+	b.WriteString("    - include_tasks: i.yml\n")
+	dir := writeRole(t, map[string]string{"site.yml": b.String(), "i.yml": sf.String()})
+	start := time.Now()
+	if _, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 30*time.Second {
+		t.Errorf("took %s", d)
+	}
+}
