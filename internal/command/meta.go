@@ -341,40 +341,48 @@ func (m *Meta) RunOperation(ctx context.Context, b backend.Enhanced, opReq *back
 		return nil, diags.Append(fmt.Errorf("error starting operation: %w", err))
 	}
 
+	// CONN3X: apply's InterruptibleContext reads ShutdownCh too, and
+	// cancels ctx with the interrupt it takes. Count that one as well, so
+	// two interrupts cancel whichever reader gets each (#2338).
+	var stolen <-chan struct{}
+
 	// Wait for the operation to complete or an interrupt to occur
 	select {
 	case <-m.ShutdownCh:
-		// gracefully stop the operation
-		op.Stop()
-
-		// Notify the user
-		opReq.View.Interrupted()
-
-		// Still get the result, since there is still one
-		select {
-		case <-m.ShutdownCh:
-			opReq.View.FatalInterrupt()
-
-			// cancel the operation completely
-			op.Cancel()
-
-			// the operation should return asap
-			// but timeout just in case
-			select {
-			case <-op.Done():
-			case <-time.After(5 * time.Second):
-			}
-
-			return nil, diags.Append(errors.New("operation canceled"))
-
-		case <-op.Done():
-			// operation completed after Stop
-		}
+		stolen = ctx.Done() // the second may go to InterruptibleContext
+	case <-ctx.Done():
 	case <-op.Done():
 		// operation completed normally
+		return op, diags
 	}
 
-	return op, diags
+	// gracefully stop the operation
+	op.Stop()
+
+	// Notify the user
+	opReq.View.Interrupted()
+
+	// Still get the result, since there is still one
+	select {
+	case <-m.ShutdownCh:
+	case <-stolen:
+	case <-op.Done():
+		// operation completed after Stop
+		return op, diags
+	}
+	opReq.View.FatalInterrupt()
+
+	// cancel the operation completely
+	op.Cancel()
+
+	// the operation should return asap
+	// but timeout just in case
+	select {
+	case <-op.Done():
+	case <-time.After(5 * time.Second):
+	}
+
+	return nil, diags.Append(errors.New("operation canceled"))
 }
 
 // contextOpts returns the options to use to initialize a OpenTofu

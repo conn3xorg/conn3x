@@ -24,11 +24,17 @@ import (
 
 // Provider implements providers.Interface in process.
 type Provider struct {
-	// stopped is cancelled by Stop, which is how OpenTofu asks for work in
-	// flight to end on Ctrl-C or SIGTERM. Nil in a Provider built bare.
+	// stopped is cancelled by Stop, which is how OpenTofu passes on the
+	// first Ctrl-C or SIGTERM: reads end, and no new step starts. Nil in
+	// a Provider built bare.
 	stopped context.Context
 	stop    context.CancelFunc
-	closed  atomic.Bool
+	// killed is cancelled stopGrace after Stop, ending the steps that
+	// were left to finish. The second interrupt ends them sooner, through
+	// the context OpenTofu passes to apply.
+	killed context.Context
+	kill   context.CancelFunc
+	closed atomic.Bool
 
 	// ran holds what this apply did, for a handler to tell whether a step
 	// it watches ran; see holdBack.
@@ -229,17 +235,33 @@ var resourceTypes = map[string]resourceType{
 func New() (providers.Interface, error) {
 	openProviders.Add(1)
 	ctx, stop := context.WithCancel(context.Background())
-	return &Provider{stopped: ctx, stop: stop}, nil
+	killed, kill := context.WithCancel(context.Background())
+	return &Provider{stopped: ctx, stop: stop, killed: killed, kill: kill}, nil
 }
+
+// stopGrace is how long the steps running at the first interrupt get to
+// finish before they're cancelled: a reboot step's default wait, the
+// longest a built-in step waits on its own.
+var stopGrace = 10 * time.Minute
 
 // withStop returns ctx, also cancelled when Stop is called.
 func (p *Provider) withStop(ctx context.Context) (context.Context, context.CancelFunc) {
-	if p.stopped == nil {
+	return cancelAlso(ctx, p.stopped)
+}
+
+// cancelAlso returns ctx, also cancelled when also is.
+func cancelAlso(ctx, also context.Context) (context.Context, context.CancelFunc) {
+	if also == nil {
 		return ctx, func() {}
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	unhook := context.AfterFunc(p.stopped, cancel)
+	unhook := context.AfterFunc(also, cancel)
 	return ctx, func() { unhook(); cancel() }
+}
+
+// stopping reports whether Stop was called: no new step may start.
+func (p *Provider) stopping() bool {
+	return p.stopped != nil && p.stopped.Err() != nil
 }
 
 var _ providers.Interface = (*Provider)(nil)
@@ -421,9 +443,15 @@ func (p *Provider) Close(context.Context) error {
 	return nil
 }
 
+// Stop is OpenTofu's first interrupt (tofu.Context.Stop, through
+// watchStop). As OpenTofu's own walk does then, no new step starts, and a
+// step already running finishes, so a host stops between two steps, not
+// half way through one. The second interrupt cancels the context apply
+// was given (backend/local's cancelCtx), which kills the steps at once.
 func (p *Provider) Stop(context.Context) error {
 	if p.stop != nil {
 		p.stop()
+		time.AfterFunc(stopGrace, p.kill)
 	}
 	return nil
 }
@@ -581,7 +609,7 @@ func (p *Provider) ApplyResourceChange(ctx context.Context, req providers.ApplyR
 // applyStep applies a step as its resource type does, giving it a new
 // revision when it changed the host.
 func (p *Provider) applyStep(ctx context.Context, rt resourceType, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
-	ctx, done := p.withStop(ctx)
+	ctx, done := cancelAlso(ctx, p.killed)
 	defer done()
 	start := time.Now()
 	defer lockForReboot(req.TypeName, priorSSH(req.PlannedState))()
@@ -589,6 +617,10 @@ func (p *Provider) applyStep(ctx context.Context, rt resourceType, req providers
 	named := req.PlannedState
 	if named.IsNull() {
 		named = req.PriorState // a destroy
+	}
+	if p.stopping() {
+		return providers.ApplyResourceChangeResponse{NewState: req.PriorState, Diagnostics: tfdiags.Diagnostics{}.Append(tfdiags.Sourceless(tfdiags.Error,
+			"Step not started", "The step was not started, because the run was interrupted. The host has none of its changes."))}
 	}
 	defer logStep("apply", req.TypeName, named, start, locked)
 	var resp providers.ApplyResourceChangeResponse
@@ -631,10 +663,16 @@ func (p *Provider) applyRetrying(ctx context.Context, rt resourceType, req provi
 	connectFailed := &atomic.Bool{}
 	tryCtx := context.WithValue(ctx, connectFailedKey{}, connectFailed)
 	resp := rt.apply(tryCtx, req)
+	var stopped <-chan struct{} // nil, so never ready, in a Provider built bare
+	if p.stopped != nil {
+		stopped = p.stopped.Done()
+	}
 	for try := 1; try < attempts && resp.Diagnostics.HasErrors() && !connectFailed.Load(); try++ {
 		log.Printf("[WARN] conn3x: %s try %d of %d failed: %s; trying again in %s", req.TypeName, try, attempts, resp.Diagnostics.Err(), delay)
 		select {
 		case <-ctx.Done():
+			return resp
+		case <-stopped: // the run was interrupted: no new try
 			return resp
 		case <-time.After(delay):
 		}

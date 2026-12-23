@@ -917,7 +917,12 @@ func (runner *TestFileRunner) apply(ctx context.Context, plan *plans.Plan, state
 		defer panicHandler()
 		defer done()
 		log.Printf("[DEBUG] TestFileRunner: starting apply for %s/%s", file.Name, run.Name)
-		updated, applyDiags = tfCtx.Apply(ctx, plan, config, nil)
+		// CONN3X: the second interrupt also cancels the steps still
+		// running, as it does for apply (#2338).
+		applyCtx, cancelApply := context.WithCancel(ctx)
+		defer context.AfterFunc(runner.Suite.CancelledCtx, cancelApply)()
+		defer cancelApply()
+		updated, applyDiags = tfCtx.Apply(applyCtx, plan, config, nil)
 		log.Printf("[DEBUG] TestFileRunner: completed apply for %s/%s", file.Name, run.Name)
 	}()
 	waitDiags, cancelled := runner.wait(tfCtx, runningCtx, run, file, created)
