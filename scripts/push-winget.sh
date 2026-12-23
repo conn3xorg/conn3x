@@ -62,12 +62,40 @@ cosign verify-blob \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --bundle "$dist/checksums.txt.sigstore.json" "$dist/checksums.txt"
 
+# The installer manifest must look exactly like what GoReleaser writes, or
+# nothing is pushed: plain characters only (no quotes, escapes, flow style,
+# anchors or tags), GoReleaser's indentation, and no key twice in one
+# mapping. A key YAML reads differently from how it's spelled, such as
+# "Installer\u0055rl", could otherwise smuggle in a URL the checks below
+# never see. The schema comment and the quoted ReleaseDate are the only
+# lines allowed outside the character set, and only in GoReleaser's form.
+awk -v schema="# yaml-language-server: \$schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json" '
+  function bad(why) { printf "%s line %d: %s: %s\n", FILENAME, NR, why, $0 > "/dev/stderr"; failed = 1; exit 1 }
+  function key(seen,   s) {
+    s = $0; sub(/^ *(- )?/, "", s); s = substr(s, 1, index(s, ":") - 1)
+    if (s in seen) bad("repeated key")
+    seen[s] = 1
+  }
+  $0 == schema { next }
+  /^ReleaseDate: "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"$/ { key(top); list = 0; next }
+  /[^A-Za-z0-9 ._:\/#+-]/ { bad("character outside the allowlist") }
+  /^$/ || /^#/ { next }
+  /^Installers:$/ { key(top); list = 1; next }
+  /^[A-Za-z0-9]+: [^ ]+$/ { key(top); list = 0; next }
+  list && /^  - [A-Za-z0-9]+: [^ ]+$/ { split("", entry); entries = 1; nested = 0; key(entry); next }
+  list && entries && /^    NestedInstallerFiles:$/ { key(entry); nested = 1; files = 0; next }
+  list && entries && /^    [A-Za-z0-9]+: [^ ]+$/ { key(entry); nested = 0; next }
+  list && nested && /^      - [A-Za-z0-9]+: [^ ]+$/ { split("", file); files = 1; key(file); next }
+  list && nested && files && /^        [A-Za-z0-9]+: [^ ]+$/ { key(file); next }
+  { bad("not a line GoReleaser writes") }
+  END { exit failed }
+' "$installer" || { echo "$installer is not in the form GoReleaser writes; nothing pushed" >&2; exit 1; }
+
 # One "URL SHA256" line per installer, in the order GoReleaser wrote them.
 pairs=$(awk '$1 == "InstallerUrl:" { u = $2 } $1 == "InstallerSha256:" { print u, $2; u = "" }' "$installer")
 [ -n "$pairs" ] || { echo "$installer lists no installers" >&2; exit 1; }
-# GoReleaser writes plain block YAML. Anything else could hide an installer
-# from the awk above, so refuse it: every mention of either key must be a
-# pair that gets checked, with no flow mappings, anchors, aliases or merges.
+# A second layer under the form check: every mention of either key must be
+# a pair that gets checked, with no flow mappings, anchors, aliases or merges.
 n=$(echo "$pairs" | wc -l | tr -d ' ')
 for key in InstallerUrl InstallerSha256; do
   [ "$(grep -oi "$key" "$installer" | wc -l | tr -d ' ')" = "$n" ] \
