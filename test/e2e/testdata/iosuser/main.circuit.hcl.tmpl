@@ -25,6 +25,23 @@ circuit "ios" {
       password_wo = "{{.Password}}"
     }
   }
+{{end}}{{if .Case}}
+  step "case_user" {
+    ios_user {
+      name      = "c3x-case"
+      privilege = 1
+{{- if .CaseKeys}}
+      ssh_keys  = []
+{{- end}}
+    }
+  }
+{{end}}{{if .CaseEntry}}
+  step "case_entry" {
+    ios_config {
+      parents = ["ip ssh pubkey-chain", "username C3X-CASE"]
+      lines   = ["key-hash {{.KeyHash}}"]
+    }
+  }
 {{end}}{{if .Demote}}
   step "limit_login" {
     ios_user {

@@ -82,11 +82,13 @@ func TestUserCommands(t *testing.T) {
 			[]string{"ip ssh pubkey-chain", " username alice", "  no key-hash ssh-rsa A5613DAC36241BD08D9A5C05A1ED602A alice@laptop", "  key-hash " + edHash}},
 		"keys removed": {User{Name: "alice", Privilege: -1, SSHKeys: []string{}},
 			[]string{"ip ssh pubkey-chain", " username alice", "  no key-hash ssh-rsa A5613DAC36241BD08D9A5C05A1ED602A alice@laptop"}},
-		"absent":         {User{Name: "bob", Privilege: -1, Absent: true}, []string{"no username bob", "ip ssh pubkey-chain", " no username bob"}},
-		"absent already": {User{Name: "carol", Privilege: -1, Absent: true}, nil},
+		"absent": {User{Name: "bob", Privilege: -1, Absent: true}, []string{"no username bob", "ip ssh pubkey-chain", " no username bob"}},
+		// carol has no account, but a Carol entry under pubkey-chain.
+		"absent, a chain entry left": {User{Name: "carol", Privilege: -1, Absent: true}, []string{"ip ssh pubkey-chain", " no username Carol"}},
+		"absent already":             {User{Name: "dave", Privilege: -1, Absent: true}, nil},
 		"purge keeps ops": {User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"ops"}},
-			[]string{"no username bob", "ip ssh pubkey-chain", " no username bob"}},
-		"purge, all kept": {User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"ops", "bob"}}, nil},
+			[]string{"no username bob", "ip ssh pubkey-chain", " no username bob", "ip ssh pubkey-chain", " no username Carol"}},
+		"purge, all kept": {User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"ops", "bob", "carol"}}, nil},
 	} {
 		got := tc.u.Commands(usersConfig)
 		if !slices.Equal(got, tc.want) {
@@ -115,8 +117,12 @@ func TestUserRemoveCommands(t *testing.T) {
 	if got := (User{Name: "ops", Privilege: -1}).RemoveCommands(usersConfig); !slices.Equal(got, []string{"no username ops"}) {
 		t.Errorf("remove %q", got)
 	}
-	if got := (User{Name: "carol", Privilege: -1}).RemoveCommands(usersConfig); got != nil {
+	if got := (User{Name: "dave", Privilege: -1}).RemoveCommands(usersConfig); got != nil {
 		t.Errorf("remove a missing account: %q", got)
+	}
+	// An entry for the name in any case goes with it.
+	if got := (User{Name: "carol", Privilege: -1}).RemoveCommands(usersConfig); !slices.Equal(got, []string{"ip ssh pubkey-chain", " no username Carol"}) {
+		t.Errorf("remove carol: %q", got)
 	}
 	// IOS takes "no username ALICE" as alice's account, and so does WithLines.
 	if got := WithLines(usersConfig, []string{"no username ALICE"}); strings.Contains(got, "username alice privilege") {
@@ -278,7 +284,8 @@ func TestUserValidate(t *testing.T) {
 		"bad key":         {User{Name: "alice", Privilege: -1, SSHKeys: []string{"ssh-rsa not!base64"}}, false},
 		"dss key":         {User{Name: "alice", Privilege: -1, SSHKeys: []string{"ssh-dss AAAA"}}, false},
 		"two keys":        {User{Name: "alice", Privilege: -1, SSHKeys: []string{rsaKey, edKey}}, true},
-		"three keys":      {User{Name: "alice", Privilege: -1, SSHKeys: []string{rsaKey, edKey, rsaKey}}, false},
+		"three keys":      {User{Name: "alice", Privilege: -1, SSHKeys: []string{rsaKey, edKey, edKey + " other"}}, false},
+		"a key twice":     {User{Name: "alice", Privilege: -1, SSHKeys: []string{rsaKey, rsaKey + " again"}}, false},
 	} {
 		if err := tc.u.Validate(); (err == nil) != tc.ok {
 			t.Errorf("%s: Validate = %v", name, err)
@@ -329,5 +336,50 @@ func TestUserCheck(t *testing.T) {
 	// Read without case: ALICE's account is alice's, privilege and all.
 	if a := readAccount(usersConfig, "ALICE"); !a.there || a.spelled != "alice" || a.privilege != 5 {
 		t.Errorf("readAccount(ALICE) = %+v", a)
+	}
+}
+
+// Keys under a pubkey-chain entry spelled another way are the account's
+// too: ssh_keys, removal and purge reach them.
+func TestUserChainEntriesInOtherCases(t *testing.T) {
+	cfg := "username ops privilege 15 secret 9 " + oldHash + "\nusername alice secret 9 " + oldHash + "\n" +
+		"ip ssh pubkey-chain\n" +
+		" username ops\n  key-hash " + rsaHash + "\n" +
+		" username OPS\n  key-hash " + edHash + "\n" +
+		" username alice\n  key-hash " + rsaHash + "\n" +
+		" username ALICE\n  key-hash " + rsaHash + "\n  key-hash " + edHash + "\n" +
+		" username Alice\n  key-hash " + edHash + "\n" +
+		" username ghost\n  key-hash " + edHash + "\n"
+	alice := User{Name: "alice", Privilege: -1, SSHKeys: []string{rsaKey}}
+	want := []string{"ip ssh pubkey-chain",
+		" username ALICE", "  no key-hash " + edHash, // a listed key stays
+		" no username Alice"} // nothing listed left
+	if got := alice.Commands(cfg); !slices.Equal(got, want) {
+		t.Errorf("ssh_keys: %q, want %q", got, want)
+	}
+	if after := WithLines(cfg, alice.Commands(cfg)); !alice.InSync(after) {
+		t.Errorf("not in sync after its own commands:\n%s", after)
+	}
+	want = []string{"no username alice", "ip ssh pubkey-chain", " no username alice", " no username ALICE", " no username Alice"}
+	if got := alice.RemoveCommands(cfg); !slices.Equal(got, want) {
+		t.Errorf("remove: %q, want %q", got, want)
+	}
+	// Purge sweeps an entry no kept account goes by, and keeps the login's
+	// in every case.
+	purge := User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"ops"}}
+	if got := purge.Commands(cfg); !slices.Equal(got, []string{"ip ssh pubkey-chain", " no username ghost"}) {
+		t.Errorf("purge: %q", got)
+	}
+}
+
+// users counts an account once whatever its case, as IOS does, so purge
+// removes it once.
+func TestUsersFoldCase(t *testing.T) {
+	cfg := "username ops secret 9 " + oldHash + "\nusername alice secret 9 " + oldHash + "\nusername ALICE privilege 3\n"
+	if got := users(cfg); !slices.Equal(got, []string{"ops", "alice"}) {
+		t.Errorf("users = %q", got)
+	}
+	if got := (User{Name: "ops", Privilege: -1, Purge: true}).Commands(cfg); !slices.Equal(got, []string{"no username alice"}) {
+		t.Errorf("purge = %q", got)
 	}
 }

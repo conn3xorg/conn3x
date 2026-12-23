@@ -62,10 +62,16 @@ func (u User) Validate() error {
 	if len(u.SSHKeys) > maxKeys {
 		return fmt.Errorf("ssh_keys has %d keys, and IOS XE keeps at most %d key-hash lines per account; it refuses a third with %%SSH: Maximum supported number of keyhash", len(u.SSHKeys), maxKeys)
 	}
+	var seen []string
 	for _, k := range u.SSHKeys {
-		if _, err := KeyHash(k); err != nil {
+		h, err := KeyHash(k)
+		if err != nil {
 			return err
 		}
+		if slices.Contains(seen, h) {
+			return fmt.Errorf("ssh_keys lists the key %s twice; list each key once", h)
+		}
+		seen = append(seen, h)
 	}
 	return nil
 }
@@ -105,14 +111,20 @@ type account struct {
 	view      string
 	secret    string // the type 9 or 8 hash, or "" for none or a type 0/7 password
 	password  bool   // it has a password line (type 0 or 7)
-	keys      []string
-	keyed     bool // it has a pubkey-chain entry
+	chain     []chainEntry
+}
+
+// chainEntry is a "username" entry under ip ssh pubkey-chain, and its
+// key-hash lines.
+type chainEntry struct {
+	name string
+	keys []string
 }
 
 // readAccount matches the account's name without case, as IOS does:
-// "username Alice" goes into alice's account. Its pubkey-chain entry is
-// matched exactly, since IOS keeps those apart by case, and a key login
-// only works when the entry's case is the login's.
+// "username Alice" goes into alice's account. IOS keeps pubkey-chain
+// entries apart by case, so the account can have several, every spelling
+// of its name; a key login works through the one spelled as the login.
 func readAccount(config, name string) account {
 	a := account{privilege: 1}
 	root := parse(config)
@@ -135,17 +147,35 @@ func readAccount(config, name string) account {
 			}
 		}
 	}
-	if chain := root.kid("ip ssh pubkey-chain"); chain != nil {
-		if e := chain.kid("username " + name); e != nil {
-			a.keyed = true
-			for _, k := range e.kids {
-				if strings.HasPrefix(k.text, "key-hash ") {
-					a.keys = append(a.keys, k.text)
-				}
-			}
+	for _, e := range chainEntries(root) {
+		if strings.EqualFold(e.name, name) {
+			a.chain = append(a.chain, e)
 		}
 	}
 	return a
+}
+
+// chainEntries are every entry under ip ssh pubkey-chain.
+func chainEntries(root *node) []chainEntry {
+	chain := root.kid("ip ssh pubkey-chain")
+	if chain == nil {
+		return nil
+	}
+	var entries []chainEntry
+	for _, k := range chain.kids {
+		f := strings.Fields(k.text)
+		if len(f) != 2 || f[0] != "username" {
+			continue
+		}
+		e := chainEntry{name: f[1]}
+		for _, l := range k.kids {
+			if strings.HasPrefix(l.text, "key-hash ") {
+				e.keys = append(e.keys, l.text)
+			}
+		}
+		entries = append(entries, e)
+	}
+	return entries
 }
 
 // users are the names of every account in config.
@@ -209,60 +239,97 @@ func (u User) Commands(config string) []string {
 			sha, md5Hash, _ := keyHashes(k)
 			want = append(want, key{sha, md5Hash})
 		}
-		var keyCmds []string
+		// Entries spelled another way grant the account keys too, so a key
+		// under one that ssh_keys doesn't list comes off as well, and an
+		// entry left with none goes. Only the entry spelled as the step
+		// counts for what's there: a key login goes by its spelling.
+		var keyCmds, mine []string
 		found := make([]bool, len(want))
-		for _, line := range a.keys {
-			f := strings.Fields(line) // key-hash <type> <hash> [comment]
-			typed := line
-			if len(f) > 2 {
-				typed = f[1] + " " + strings.ToUpper(f[2])
+		for _, e := range a.chain {
+			var drop []string
+			kept := 0
+			for _, line := range e.keys {
+				f := strings.Fields(line) // key-hash <type> <hash> [comment]
+				typed := line
+				if len(f) > 2 {
+					typed = f[1] + " " + strings.ToUpper(f[2])
+				}
+				i := slices.IndexFunc(want, func(k key) bool { return k.sha == typed || k.md5 == typed })
+				if i < 0 {
+					drop = append(drop, "  no "+line)
+					continue
+				}
+				kept++
+				if e.name == u.Name {
+					found[i] = true
+				}
 			}
-			i := slices.IndexFunc(want, func(k key) bool { return k.sha == typed || k.md5 == typed })
-			if i < 0 {
-				keyCmds = append(keyCmds, "  no "+line)
-				continue
+			switch {
+			case e.name == u.Name:
+				mine = drop
+			case kept == 0:
+				keyCmds = append(keyCmds, " no username "+e.name)
+			case drop != nil:
+				keyCmds = append(append(keyCmds, " username "+e.name), drop...)
 			}
-			found[i] = true
 		}
-		var adds []string
 		for i, k := range want {
-			if !found[i] && !slices.Contains(adds, "  key-hash "+k.sha) {
-				adds = append(adds, "  key-hash "+k.sha)
+			if !found[i] && !slices.Contains(mine, "  key-hash "+k.sha) {
+				mine = append(mine, "  key-hash "+k.sha)
 			}
 		}
-		keyCmds = append(keyCmds, adds...)
+		if mine != nil {
+			keyCmds = append(append(keyCmds, " username "+u.Name), mine...)
+		}
 		if keyCmds != nil {
-			cmds = append(cmds, "ip ssh pubkey-chain", " username "+u.Name)
-			cmds = append(cmds, keyCmds...)
+			cmds = append(append(cmds, "ip ssh pubkey-chain"), keyCmds...)
 		}
 	}
 	return u.withPurge(config, cmds)
 }
 
-// withPurge adds the removal of every other account, for Purge.
+// withPurge adds the removal of every other account, for Purge, and of
+// every pubkey-chain entry no kept account goes by, in any case, such as
+// one left without its account.
 func (u User) withPurge(config string, cmds []string) []string {
 	if !u.Purge {
 		return cmds
 	}
-	for _, n := range users(config) {
-		if !strings.EqualFold(n, u.Name) && !slices.ContainsFunc(u.Keep, func(k string) bool { return strings.EqualFold(k, n) }) {
+	kept := func(n string) bool {
+		return strings.EqualFold(n, u.Name) || slices.ContainsFunc(u.Keep, func(k string) bool { return strings.EqualFold(k, n) })
+	}
+	names := users(config)
+	for _, n := range names {
+		if !kept(n) {
 			cmds = append(cmds, removeUser(config, n)...)
 		}
+	}
+	var orphans []string
+	for _, e := range chainEntries(parse(config)) {
+		if !kept(e.name) && !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, e.name) }) {
+			orphans = append(orphans, " no username "+e.name)
+		}
+	}
+	if orphans != nil {
+		cmds = append(append(cmds, "ip ssh pubkey-chain"), orphans...)
 	}
 	return cmds
 }
 
-// removeUser deletes an account and its pubkey-chain entry. It has to be
-// "no username alice": IOS XE 26.02 answers "no username alice secret 9
-// <hash>" with % Incomplete command.
+// removeUser deletes an account and its pubkey-chain entries, every
+// spelling of its name. It has to be "no username alice": IOS XE 26.02
+// answers "no username alice secret 9 <hash>" with % Incomplete command.
 func removeUser(config, name string) []string {
 	a := readAccount(config, name)
 	var cmds []string
 	if a.there {
 		cmds = append(cmds, "no username "+name)
 	}
-	if a.keyed {
-		cmds = append(cmds, "ip ssh pubkey-chain", " no username "+name)
+	if a.chain != nil {
+		cmds = append(cmds, "ip ssh pubkey-chain")
+		for _, e := range a.chain {
+			cmds = append(cmds, " no username "+e.name)
+		}
 	}
 	return cmds
 }

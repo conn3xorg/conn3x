@@ -9,9 +9,12 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/opentofu/opentofu/internal/conn3x/modules/ios"
 )
 
 // TestIOSUser makes a key-only account and an account with a password on
@@ -41,11 +44,15 @@ func TestIOSUser(t *testing.T) {
 	}
 	pub := strings.TrimSpace(run(t, "ssh-keygen", "-y", "-f", key))
 	const first, second = "C3x-User-Pass-1st", "C3x-User-Pass-2nd"
-	type vars struct {
-		Host, Port, KeyFile, KnownHosts, PasswordFile, PubKey, Password string
-		Users, Demote                                                   bool
+	keyHash, err := ios.KeyHash(pub)
+	if err != nil {
+		t.Fatal(err)
 	}
-	v := vars{host, port, key, known, pw, pub, first, true, false}
+	type vars struct {
+		Host, Port, KeyFile, KnownHosts, PasswordFile, PubKey, Password, KeyHash string
+		Users, Demote, Case, CaseEntry, CaseKeys                                 bool
+	}
+	v := vars{Host: host, Port: port, KeyFile: key, KnownHosts: known, PasswordFile: pw, PubKey: pub, Password: first, KeyHash: keyHash, Users: true}
 	w := newWorkdir(t, "iosuser")
 	// Neither password may show in any output or in any file conn3x writes.
 	noLeak := func(out string) {
@@ -87,6 +94,20 @@ func TestIOSUser(t *testing.T) {
 	}
 	apply()
 
+	// A key under a pubkey-chain entry spelled in another case: whether it
+	// logs in to the account is recorded, not required. ssh_keys = [] on
+	// the account must take it off either way.
+	v.Case, v.CaseEntry = true, true
+	apply()
+	before := sshLogin(t, key, known, host, port, "c3x-case")
+	t.Logf("a key under C3X-CASE logs in to c3x-case: %v", before)
+	v.CaseEntry, v.CaseKeys = false, true // ios_config forgets; its line stays
+	apply()
+	if sshLogin(t, key, known, host, port, "c3x-case") {
+		t.Errorf("c3x-case still logs in with the key after ssh_keys = [] took C3X-CASE's off")
+	}
+	v.Case, v.CaseKeys = false, false
+
 	// A view on the login is refused before anything is typed, become or not.
 	v.Demote = true
 	w.writeAs("main.circuit.hcl", v)
@@ -100,4 +121,13 @@ func TestIOSUser(t *testing.T) {
 	// Removing the steps deletes the accounts, and the plan after is clean.
 	v.Users = false
 	apply()
+}
+
+// sshLogin reports whether user logs in to the device with key.
+func sshLogin(t *testing.T, key, known, host, port, user string) bool {
+	t.Helper()
+	out, err := exec.Command("ssh", "-i", key, "-p", port, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+		"-o", "UserKnownHostsFile="+known, "-o", "StrictHostKeyChecking=yes", user+"@"+host, "show privilege").CombinedOutput()
+	t.Logf("ssh %s@%s: %v\n%s", user, host, err, out)
+	return err == nil && strings.Contains(string(out), "privilege level")
 }
