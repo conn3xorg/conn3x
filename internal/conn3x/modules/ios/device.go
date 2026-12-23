@@ -311,16 +311,27 @@ func (e NotLiveError) Unwrap() error { return e.Err }
 func session(cmds []string) []string {
 	minutes := int(RevertAfter / time.Minute)
 	lines := []string{fmt.Sprintf("configure terminal revert timer %d", minutes)}
+	inEntry := false // at a pubkey-chain entry's prompt, conf-ssh-pubkey-user
 	for i, c := range cmds {
 		if i > 0 && !strings.HasPrefix(c, " ") {
 			lines = append(lines, "end", "configure terminal")
+			inEntry = false
+		}
+		if inEntry && strings.HasPrefix(c, " no username ") {
+			// Back to conf-ssh-pubkey first: typed at an entry's prompt, a
+			// line IOS doesn't know there can fall through to global
+			// configuration, where "no username" drops the account.
+			lines = append(lines, " exit")
+			inEntry = false
 		}
 		lines = append(lines, c)
-		if strings.HasPrefix(strings.TrimLeft(c, " "), "no username ") {
-			// IOS XE can ask "Do you want to continue? [confirm]" before it
-			// drops an account, and would take the next line as the answer.
-			// A blank line confirms it, and does nothing where IOS doesn't ask.
-			// The same goes for an account's pubkey-chain entry.
+		inEntry = inEntry || strings.HasPrefix(c, " username ")
+		if strings.HasPrefix(c, "no username ") {
+			// IOS XE asks "Do you want to continue? [confirm]" before it
+			// drops an account (IOL-XE 26.02.1), and would take the next
+			// line as the answer. A blank line confirms it. Only at global
+			// configuration: removing a pubkey-chain entry asks nothing, and
+			// IOS takes a blank line at any configuration prompt as nothing.
 			lines = append(lines, "")
 		}
 	}

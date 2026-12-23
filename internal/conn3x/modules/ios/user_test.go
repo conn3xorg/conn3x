@@ -308,8 +308,9 @@ func TestUserApply(t *testing.T) {
 	if strings.Contains(all, "Secret1") || !strings.Contains(all, "username carol secret 9 "+hash+"\n") {
 		t.Errorf("scripts:\n%s", all)
 	}
-	if !strings.Contains(all, "no username bob\n\n") || !strings.Contains(all, " no username bob\n\n") {
-		t.Errorf("no confirm after a removal:\n%s", all)
+	// IOS asks [confirm] for an account, not for its pubkey-chain entry.
+	if !strings.Contains(all, "\nno username bob\n\n") || strings.Contains(all, " no username bob\n\n") {
+		t.Errorf("confirms:\n%s", all)
 	}
 }
 
@@ -351,9 +352,11 @@ func TestUserChainEntriesInOtherCases(t *testing.T) {
 		" username Alice\n  key-hash " + edHash + "\n" +
 		" username ghost\n  key-hash " + edHash + "\n"
 	alice := User{Name: "alice", Privilege: -1, SSHKeys: []string{rsaKey}}
+	// Fable's probe: the whole-entry removal goes before any entry's
+	// block, never at its prompt.
 	want := []string{"ip ssh pubkey-chain",
-		" username ALICE", "  no key-hash " + edHash, // a listed key stays
-		" no username Alice"} // nothing listed left
+		" no username Alice",                         // nothing listed left
+		" username ALICE", "  no key-hash " + edHash} // a listed key stays
 	if got := alice.Commands(cfg); !slices.Equal(got, want) {
 		t.Errorf("ssh_keys: %q, want %q", got, want)
 	}
@@ -381,5 +384,58 @@ func TestUsersFoldCase(t *testing.T) {
 	}
 	if got := (User{Name: "ops", Privilege: -1, Purge: true}).Commands(cfg); !slices.Equal(got, []string{"no username alice"}) {
 		t.Errorf("purge = %q", got)
+	}
+}
+
+// safeOrder fails when a " no username" line comes after a pubkey-chain
+// entry's block with no exit between, where it would be typed at the
+// entry's prompt.
+func safeOrder(t *testing.T, what string, lines []string) {
+	t.Helper()
+	inEntry := false
+	for _, l := range lines {
+		switch {
+		case !strings.HasPrefix(l, " "), l == " exit":
+			inEntry = false
+		case strings.HasPrefix(l, " no username ") && inEntry:
+			t.Errorf("%s: %q typed at an entry's prompt:\n%s", what, l, strings.Join(lines, "\n"))
+		case strings.HasPrefix(l, " username "):
+			inEntry = true
+		}
+	}
+}
+
+// No whole-entry removal is ever typed at another entry's prompt: Commands
+// puts removals first, and session adds an exit if one ever follows.
+func TestChainRemovalOrder(t *testing.T) {
+	cfg := "username ops privilege 15 secret 9 " + oldHash + "\nusername alice secret 9 " + oldHash + "\n" +
+		"ip ssh pubkey-chain\n" +
+		" username alice\n  key-hash " + rsaHash + "\n" +
+		" username ALICE\n  key-hash " + rsaHash + "\n  key-hash " + edHash + "\n" +
+		" username Alice\n  key-hash " + edHash + "\n" +
+		" username aLiCe\n  key-hash " + edHash + "\n" +
+		" username ghost\n  key-hash " + edHash + "\n"
+	for name, u := range map[string]User{
+		"keys":       {Name: "alice", Privilege: -1, SSHKeys: []string{rsaKey}},
+		"new key":    {Name: "alice", Privilege: -1, SSHKeys: []string{edKey}},
+		"no keys":    {Name: "alice", Privilege: -1, SSHKeys: []string{}},
+		"keys+purge": {Name: "alice", Privilege: -1, SSHKeys: []string{edKey}, Purge: true, Keep: []string{"ops"}},
+		"absent":     {Name: "alice", Privilege: -1, Absent: true},
+	} {
+		cmds := u.Commands(cfg)
+		safeOrder(t, name, cmds)
+		safeOrder(t, name+" session", session(cmds))
+	}
+	// Given a removal after a block, session leaves the block first.
+	got := session([]string{"ip ssh pubkey-chain", " username ALICE", "  no key-hash " + edHash, " no username Alice"})
+	safeOrder(t, "session", got)
+	if !slices.Contains(got, " exit") {
+		t.Errorf("no exit: %q", got)
+	}
+	// A new top-level command starts from global configuration again, so a
+	// removal in a later block needs no exit.
+	got = session([]string{"ip ssh pubkey-chain", " username a", "  key-hash " + edHash, "ip ssh pubkey-chain", " no username b"})
+	if slices.Contains(got, " exit") {
+		t.Errorf("an exit after end: %q", got)
 	}
 }

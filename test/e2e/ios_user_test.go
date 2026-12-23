@@ -98,6 +98,20 @@ func TestIOSUser(t *testing.T) {
 	// logs in to the account is recorded, not required. ssh_keys = [] on
 	// the account must take it off either way.
 	v.Case, v.CaseEntry = true, true
+	t.Cleanup(func() {
+		// A failure in this phase would leave c3x-case and C3X-CASE on the
+		// lab device: dropping the steps deletes the account, and with it
+		// every spelling's pubkey-chain entry.
+		if !t.Failed() {
+			return
+		}
+		left := v
+		left.Case, left.CaseEntry, left.CaseKeys = false, false, false
+		w.writeAs("main.circuit.hcl", left)
+		if out, code := w.conn3x("apply", "-auto-approve", "-no-color"); code != 0 {
+			t.Logf("cleaning up c3x-case exited %d:\n%s", code, out)
+		}
+	})
 	apply()
 	before := sshLogin(t, key, known, host, port, "c3x-case")
 	t.Logf("a key under C3X-CASE logs in to c3x-case: %v", before)

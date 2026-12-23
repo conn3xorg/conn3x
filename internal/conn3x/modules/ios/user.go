@@ -243,7 +243,9 @@ func (u User) Commands(config string) []string {
 		// under one that ssh_keys doesn't list comes off as well, and an
 		// entry left with none goes. Only the entry spelled as the step
 		// counts for what's there: a key login goes by its spelling.
-		var keyCmds, mine []string
+		// Whole-entry removals go first, straight after ip ssh pubkey-chain,
+		// so none is typed at another entry's prompt.
+		var gone, keyCmds, mine []string
 		found := make([]bool, len(want))
 		for _, e := range a.chain {
 			var drop []string
@@ -268,7 +270,7 @@ func (u User) Commands(config string) []string {
 			case e.name == u.Name:
 				mine = drop
 			case kept == 0:
-				keyCmds = append(keyCmds, " no username "+e.name)
+				gone = append(gone, " no username "+e.name)
 			case drop != nil:
 				keyCmds = append(append(keyCmds, " username "+e.name), drop...)
 			}
@@ -281,8 +283,8 @@ func (u User) Commands(config string) []string {
 		if mine != nil {
 			keyCmds = append(append(keyCmds, " username "+u.Name), mine...)
 		}
-		if keyCmds != nil {
-			cmds = append(append(cmds, "ip ssh pubkey-chain"), keyCmds...)
+		if gone != nil || keyCmds != nil {
+			cmds = append(append(append(cmds, "ip ssh pubkey-chain"), gone...), keyCmds...)
 		}
 	}
 	return u.withPurge(config, cmds)
