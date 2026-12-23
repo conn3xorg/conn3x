@@ -138,7 +138,7 @@ func (w *taskWalker) tasks(list []*yaml.Node, file string, ctx []string, noLog b
 			if jinjaIn(s) {
 				w.g.seeds["*"] = true // a name built at run time could be any
 			}
-			w.g.edges[s] = append(w.g.edges[s], reads...)
+			w.g.addEdges(s, reads)
 		}
 		// An argument the module hides is a no_log read, no_log or not.
 		if !hide {
@@ -436,5 +436,25 @@ func roleTaskFiles(files []taskFile, read func(string) (*yaml.Node, bool, bool))
 			out = append(out, f...)
 		}
 		return out, true
+	}
+}
+
+// addEdges adds each of reads to s's edges once: thousands of tasks
+// that set the same argument, each reading a long chain, would repeat
+// them all (#2220 rescan 55).
+func (g *secretGraph) addEdges(s string, reads []string) {
+	if g.edgeSeen == nil {
+		g.edgeSeen = map[string]map[string]bool{}
+	}
+	seen := g.edgeSeen[s]
+	if seen == nil {
+		seen = map[string]bool{}
+		g.edgeSeen[s] = seen
+	}
+	for _, r := range reads {
+		if !seen[r] {
+			seen[r] = true
+			g.edges[s] = append(g.edges[s], r)
+		}
 	}
 }

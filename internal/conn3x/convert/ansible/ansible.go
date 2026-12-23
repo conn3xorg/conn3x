@@ -80,8 +80,10 @@ type Options struct {
 // themselves. "*" is every name.
 type secretGraph struct {
 	edges map[string][]string
-	seeds map[string]bool
-	dirs  map[string]bool // whose group_vars/ and host_vars/ it read
+	// edgeSeen is what addEdges has added to each name's edges.
+	edgeSeen map[string]map[string]bool
+	seeds    map[string]bool
+	dirs     map[string]bool // whose group_vars/ and host_vars/ it read
 	// inventory is whether an inventory is in play, and static the names a
 	// file outside it defines: then a name a secret reaches that only the
 	// inventory, or nothing the converter read, defines withholds every

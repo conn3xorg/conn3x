@@ -450,15 +450,17 @@ func loopShape(t map[string]*yaml.Node, mod, k string, v *yaml.Node) bool {
 	loopVar := firstOf(scalar(mapping(deref(t["loop_control"]))["loop_var"]), "item")
 	reads, whole := false, false
 	attrs := map[string]bool{}
-	attr := regexp.MustCompile(`\b` + regexp.QuoteMeta(loopVar) + `\b(?:\.(\w+)|\[\s*['"](\w+)['"]\s*\])?`)
 	scalarsIn(v, func(s string) {
 		freeNames(s, false, func(x string) {
 			reads = reads || x == loopVar || x == "ansible_loop" || x == "*"
 			whole = whole || x == "ansible_loop" || x == "*"
 		})
 		for _, sp := range jinjaSpans(s) {
-			for _, m := range attr.FindAllStringSubmatch(s[sp[0]:sp[1]], -1) {
-				if a := m[1] + m[2]; a != "" {
+			for _, m := range itemAttr.FindAllStringSubmatch(s[sp[0]:sp[1]], -1) {
+				if m[1] != loopVar {
+					continue
+				}
+				if a := m[2] + m[3]; a != "" {
 					attrs[a] = true
 				} else {
 					whole = true
@@ -498,6 +500,10 @@ func loopShape(t map[string]*yaml.Node, mod, k string, v *yaml.Node) bool {
 	}
 	return true
 }
+
+// itemAttr is a name, and the field of it read, as item.name or
+// item['name'] reads.
+var itemAttr = regexp.MustCompile(`\b([A-Za-z_]\w*)\b(?:\.(\w+)|\[\s*['"](\w+)['"]\s*\])?`)
 
 // outsideJinja is s with its Jinja spans taken out.
 func outsideJinja(s string) string {
