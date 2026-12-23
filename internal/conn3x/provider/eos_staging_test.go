@@ -14,6 +14,7 @@ import (
 
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/opentofu/opentofu/internal/conn3x/modules/eos"
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh/sshtest"
 	"github.com/opentofu/opentofu/internal/providers"
 )
@@ -777,4 +778,25 @@ func TestEOSConfigLinesWO(t *testing.T) {
 
 func configApply(req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
 	return applyEOSConfig(ctx, req)
+}
+
+// The EOS salvage error masks lines_wo removals too (#2330).
+func TestEOSSalvageMasksRemovedSecrets(t *testing.T) {
+	const hash, type7 = "$6$e3Ae6e6s$Hb7zuyW6Wlb1oHbnAgv0", "0822455D0A16544541"
+	state := eosStep("conn3x_eos_config", map[string]cty.Value{
+		"lines_wo_prefixes": cty.ListVal([]cty.Value{cty.StringVal("enable password"), cty.StringVal("tacacs-server key")}),
+	}, nil)
+	removal := eosConfigKind.remove(state, "enable password sha512 "+hash+"\ntacacs-server key 7 "+type7+"\n")
+	if len(removal) != 2 {
+		t.Fatalf("removal = %q", removal)
+	}
+	err, left := (&staged{}).salvage(ctx, nil, [][]string{removal}, eos.SessionGoneError{Name: "c3x"})
+	if !left || err == nil || !strings.Contains(err.Error(), "remove these by hand: no enable password <hidden>; no tacacs-server key <hidden>") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, s := range []string{hash, type7} {
+		if strings.Contains(err.Error(), s) {
+			t.Errorf("the error quotes %q: %v", s, err)
+		}
+	}
 }

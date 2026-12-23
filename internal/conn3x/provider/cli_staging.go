@@ -120,7 +120,8 @@ func (st *cliStaged) salvage(ctx context.Context, h *hostConn, removed [][]strin
 	var cmds, lines []string
 	for _, r := range removed {
 		cmds = append(cmds, r...)
-		lines = append(lines, strings.Join(r, "; "))
+		// Masked a line at a time: a removed secret line still holds its hash.
+		lines = append(lines, strings.ReplaceAll(st.p.mask(strings.Join(r, "\n")), "\n", "; "))
 	}
 	again := func() error {
 		d := st.p.device(h, st.conn)
@@ -160,7 +161,7 @@ func (st *cliStaged) commit(ctx context.Context, h *hostConn, circuit string, co
 	st.cmds, st.removals = nil, nil // committed or rolling back: either way, gone
 	diff, err := st.p.apply(ctx, st.p.device(h, conn), st.p.reconnect(conn), base, cmds, st.p.confirmAfter(conn))
 	if diff != "" {
-		log.Printf("[INFO] conn3x: %s on %s: lines sent:\n%s", what, h.host, diff)
+		log.Printf("[INFO] conn3x: %s on %s: lines sent:\n%s", what, h.host, st.p.mask(diff))
 	}
 	if err == nil {
 		return nil

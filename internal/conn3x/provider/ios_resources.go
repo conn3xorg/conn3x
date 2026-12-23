@@ -40,6 +40,7 @@ var iosPlatform = &cliPlatform{
 	merge:          ios.WithLines,
 	perCommand:     true,
 	become:         iosEnable,
+	mask:           ios.Mask,
 }
 
 // iosEnable wraps a login in enable when the ssh block sets become, with

@@ -19,6 +19,21 @@ import (
 // the way EOS does, so this is EOS's reading of them.
 func SecretPrefix(line string) (string, error) { return eos.SecretPrefix(line) }
 
+// Mask hides secrets in IOS CLI text before it's logged or put in an
+// error. A line holding one, as every lines_wo line and a username's
+// secret do, keeps only its start, as in "username alice secret <hidden>";
+// anything after a secret keyword elsewhere is hidden as eos.Mask hides it.
+func Mask(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		t := strings.TrimLeft(l, " ")
+		if p, err := SecretPrefix(t); err == nil {
+			lines[i] = l[:len(l)-len(t)] + p + " <hidden>"
+		}
+	}
+	return eos.Mask(strings.Join(lines, "\n"))
+}
+
 // snmpCommunity matches an SNMP community line, whose secret is also its
 // name: no prefix can tell one community from another.
 var snmpCommunity = regexp.MustCompile(`(?i)^snmp-server\s+community\s`)

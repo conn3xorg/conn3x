@@ -194,3 +194,38 @@ func TestIOSConfigLinesWO(t *testing.T) {
 		}
 	}
 }
+
+// iosHash and iosType7 are a secret's hash and a type 7 key as show
+// running-config prints them.
+const (
+	iosHash  = "$9$nhEmQVczB7dqsO$X.HsgL6x1il0RxkOSSvyQYwucySCt7qFm4v7pqCxkKM"
+	iosType7 = "0822455D0A16544541"
+)
+
+// When a removal of lines_wo lines is salvaged, the error lists them, and
+// a removed line still holds the device's hash or type 7 key: it must be
+// masked (#2330).
+func TestIOSSalvageMasksRemovedSecrets(t *testing.T) {
+	r := resourceTypes["conn3x_ios_config"]
+	state := objFor(r.schema(), map[string]cty.Value{
+		"lines_wo_prefixes": cty.ListVal([]cty.Value{cty.StringVal("enable secret"), cty.StringVal("tacacs-server key")}),
+	})
+	removal := iosConfigKind.remove(state, "enable secret 9 "+iosHash+"\ntacacs-server key 7 "+iosType7+"\n")
+	if len(removal) != 2 {
+		t.Fatalf("removal = %q", removal)
+	}
+	p := *iosPlatform
+	p.perCommand = false
+	p.running = func(context.Context, cliDevice) (string, error) { return "", fmt.Errorf("unreachable") }
+	h := &hostConn{host: "r1"}
+	st := &cliStaged{p: &p, h: h, cmds: removal, removals: [][]string{removal}, owner: "c1"}
+	err := st.drop(context.Background(), h, "c1", fmt.Errorf("refused"))
+	if err == nil || !strings.Contains(err.Error(), "remove these by hand: no enable secret <hidden>; no tacacs-server key <hidden>") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, s := range []string{iosHash, iosType7} {
+		if strings.Contains(err.Error(), s) {
+			t.Errorf("the error quotes %q: %v", s, err)
+		}
+	}
+}

@@ -49,6 +49,8 @@ type cliPlatform struct {
 	// become wraps a login in enable when the ssh block sets become; nil
 	// where become is refused.
 	become func(*ssh.Client, cty.Value) (cliDevice, error)
+	// mask hides secrets in lines before they're logged or put in an error.
+	mask func(string) string
 }
 
 // cliDevice is what a platform's hooks talk to: the pooled connection, or
@@ -180,6 +182,7 @@ var junosPlatform = &cliPlatform{
 	},
 	defaultConfirm: junos.DefaultConfirmAfter,
 	revertAfter:    junos.RevertAfter,
+	mask:           junos.Mask,
 }
 
 var vyosPlatform = &cliPlatform{
@@ -199,6 +202,7 @@ var vyosPlatform = &cliPlatform{
 	notLive:        func(err error) bool { return errors.As(err, new(vyos.NotLiveError)) },
 	defaultConfirm: vyos.DefaultConfirmAfter,
 	revertAfter:    vyos.RevertAfter,
+	mask:           vyos.Mask,
 }
 
 // cliKind is one step module of a set-statement device. In a circuit its
@@ -332,7 +336,7 @@ func (k cliKind) apply(ctx context.Context, req providers.ApplyResourceChangeReq
 		// step dropped from a circuit that stays has none coming.
 		diff, err := k.p.apply(ctx, k.p.device(h, conn), k.p.reconnect(conn), view, cmds, k.p.confirmAfter(conn))
 		if diff != "" {
-			log.Printf("[INFO] conn3x: %s_%s on %s: lines sent:\n%s", k.p.name, k.name, h.host, diff)
+			log.Printf("[INFO] conn3x: %s_%s on %s: lines sent:\n%s", k.p.name, k.name, h.host, k.p.mask(diff))
 		}
 		if err != nil {
 			return fail(err)
