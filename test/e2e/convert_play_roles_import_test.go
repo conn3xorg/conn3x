@@ -53,7 +53,10 @@ func TestConvertPlayRolesInAnImport(t *testing.T) {
 	if !strings.Contains(patched, "module \"greet\"") || !strings.Contains(patched, "ssh_port") {
 		t.Fatalf("no module to patch:\n%s", tf)
 	}
-	vars := fmt.Sprintf("box_hosts = { box = \"127.0.0.1\" }\nssh_user = \"root\"\nssh_private_key_file = %q\n", h.keyFile)
+	// Each role reads its value in a file's content, free text, so convert
+	// withholds it and the caller sets it, as the play and meta/ did
+	// (#2220).
+	vars := fmt.Sprintf("box_hosts = { box = \"127.0.0.1\" }\nssh_user = \"root\"\nssh_private_key_file = %q\nbase_word = \"from meta\"\ngreet_greeting = \"from the play\"\n", h.keyFile)
 	for name, content := range map[string]string{"play.tf": patched, "terraform.tfvars": vars} {
 		if err := os.WriteFile(filepath.Join(w.dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)

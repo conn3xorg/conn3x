@@ -25,8 +25,8 @@ func TestConvertPlayRolesWhen(t *testing.T) {
 	w := newWorkdir(t, "convert_play_roles_when")
 	w.writeAs("play.yml", nil)
 	for name, content := range map[string]string{
-		"roles/deb/tasks/main.yml": "- name: Debian mark\n  copy:\n    content: \"deb\\n\"\n    dest: /etc/role-deb\n",
-		"roles/rh/tasks/main.yml":  "- name: Red Hat mark\n  copy:\n    content: \"rh\\n\"\n    dest: /srv/role-rh\n",
+		"roles/deb/tasks/main.yml": "- name: Debian mark\n  lineinfile:\n    line: deb\n    path: /etc/role-deb\n    create: true\n",
+		"roles/rh/tasks/main.yml":  "- name: Red Hat mark\n  lineinfile:\n    line: rh\n    path: /srv/role-rh\n    create: true\n",
 	} {
 		path := filepath.Join(w.dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

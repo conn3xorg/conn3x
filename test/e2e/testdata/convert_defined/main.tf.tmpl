@@ -7,7 +7,8 @@ module "defined" {
   ssh_known_hosts_file = "{{.KnownHosts}}"
 {{- if .Set}}
   defined_site         = "example.org"
-  defined_marker       = "caller"
   defined_label        = "hi"
+{{- else}}
+  defined_label        = ""
 {{- end}}
 }

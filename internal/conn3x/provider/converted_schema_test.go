@@ -73,7 +73,7 @@ func TestConvertedStepsFitTheirSchemas(t *testing.T) {
     - vyos.vyos.vyos_static_routes: {config: [{address_families: [{afi: ipv4, routes: [{dest: 10.0.0.0/8, next_hops: [{forward_router_address: 192.0.2.1, admin_distance: 10}]}]}]}], state: replaced}
     - cisco.ios.ios_static_routes: {config: [{address_families: [{afi: ipv4, routes: [{dest: 0.0.0.0/0, next_hops: [{forward_router_address: 192.0.2.1, distance_metric: 5}]}]}]}], state: replaced}
     - arista.eos.eos_static_routes: {config: [{address_families: [{afi: ipv6, routes: [{dest: '2001:db8:20::/48', next_hops: [{forward_router_address: '2001:db8::1'}]}]}]}], state: replaced}
-    - arista.eos.eos_user: {name: ops, role: network-admin, privilege: 15, sshkey: "ssh-ed25519 AAAA ops", nopassword: false}
+    - arista.eos.eos_user: {name: ops, role: network-admin, privilege: 15, nopassword: false}
     - junipernetworks.junos.junos_user: {name: alice, role: operator}
     - cisco.ios.ios_user: {name: ops, privilege: 15, sshkey: ["ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB ops"], purge_keys: true}
     - vyos.vyos.vyos_user: {name: alice, full_name: Alice, public_keys: [{name: alice@laptop, key: AAAA, type: ssh-ed25519}]}

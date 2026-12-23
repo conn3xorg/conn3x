@@ -10,9 +10,10 @@
         state: directory
         mode: "0750"
     - name: App config
-      copy:
-        dest: /opt/app/app.conf
-        content: "port = 8080\n"
+      lineinfile:
+        path: /opt/app/app.conf
+        line: "port = 8080"
+        create: true
         mode: 0640
     - name: Login banner
       lineinfile:

@@ -53,6 +53,11 @@ func TestConvertRoleJoin(t *testing.T) {
 			v, _ := json.Marshal(c.Vars[k])
 			fmt.Fprintf(&extra, "  %s = %s\n", k, hclText.Replace(string(v)))
 		}
+		set := map[string]bool{}
+		for k := range c.Vars {
+			set[k] = true
+		}
+		extra.WriteString(withheld(t, filepath.Join(roles, "join"), filepath.Join(w.dir, "circuit-join"), set))
 		w.write(vars{h.port, h.keyFile, h.knownHosts, extra.String()})
 		w.mustConn3x("init", "-no-color")
 		w.mustConn3x("apply", "-auto-approve", "-no-color")

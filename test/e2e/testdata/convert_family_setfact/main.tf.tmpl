@@ -8,7 +8,6 @@ module "famfact" {
   ssh_private_key_file = "{{.Key}}"
   ssh_known_hosts_file = "{{.KnownHosts}}"
 {{- if .Caller}}
-  famfact_file         = "99-caller.conf"
   famfact_dirs         = ["famfact-caller"]
 {{- end}}
 }

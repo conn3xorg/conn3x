@@ -9,6 +9,7 @@
         mode: "0755"
     - import_tasks: calls.yml
     - name: After the role
-      copy:
-        content: "after\n"
-        dest: /opt/greet/after.txt
+      lineinfile:
+        line: after
+        path: /opt/greet/after.txt
+        create: true

@@ -11,6 +11,7 @@
     - greet
   tasks:
     - name: After the role
-      copy:
-        content: "after\n"
-        dest: /opt/greet/after.txt
+      lineinfile:
+        line: after
+        path: /opt/greet/after.txt
+        create: true

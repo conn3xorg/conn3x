@@ -13,8 +13,9 @@ import (
 )
 
 // geerlingguy's "x: {{ __x }} when x is not defined", under an include's
-// when: each family gets its vars file's value and list, a caller's value
-// wins on both, and a second plan has nothing to do.
+// when: each family gets its vars file's list, a caller's value wins, and
+// a second plan has nothing to do. The file name, read in a line, free
+// text, is withheld, so its task stays for review (#2220).
 func TestConvertRoleFamilySetFact(t *testing.T) {
 	_, here, _, _ := runtime.Caller(0)
 	role := filepath.Join(filepath.Dir(here), "..", "..", "internal", "conn3x", "convert", "ansible", "testdata", "role", "famfact")
@@ -22,7 +23,7 @@ func TestConvertRoleFamilySetFact(t *testing.T) {
 	known := shareKey(t, rh, deb)
 
 	w := newWorkdir(t, "convert_family_setfact")
-	if out, code := w.conn3x("convert", "ansible", "-role", role, "-out", "circuit-famfact"); code != 0 || !strings.Contains(out, "Converted all 5 tasks.") {
+	if out, code := w.conn3x("convert", "ansible", "-role", role, "-out", "circuit-famfact"); code != 3 || !strings.Contains(out, "Converted 4 tasks. 1 thing needs you") {
 		t.Fatalf("convert exited %d:\n%s", code, out)
 	}
 	vars := struct {
@@ -30,7 +31,7 @@ func TestConvertRoleFamilySetFact(t *testing.T) {
 		Caller                           bool
 	}{rh.port, deb.port, rh.keyFile, known, false}
 	state := func(h *host) string {
-		return h.exec("", "sh", "-c", "cat /etc/famfact.conf; echo; ls -d /srv/famfact-* | sort")
+		return h.exec("", "sh", "-c", "ls -d /srv/famfact-* | sort")
 	}
 	apply := func(rhWant, debWant string) {
 		t.Helper()
@@ -49,8 +50,8 @@ func TestConvertRoleFamilySetFact(t *testing.T) {
 
 	w.writeAs("main.tf", vars)
 	w.mustConn3x("init", "-no-color")
-	apply("50-famfact.conf\n/srv/famfact-rh\n", "20-famfact.conf\n/srv/famfact-deb-a\n/srv/famfact-deb-b\n")
+	apply("/srv/famfact-rh\n", "/srv/famfact-deb-a\n/srv/famfact-deb-b\n")
 
 	vars.Caller = true
-	apply("99-caller.conf\n/srv/famfact-caller\n/srv/famfact-rh\n", "99-caller.conf\n/srv/famfact-caller\n/srv/famfact-deb-a\n/srv/famfact-deb-b\n")
+	apply("/srv/famfact-caller\n/srv/famfact-rh\n", "/srv/famfact-caller\n/srv/famfact-deb-a\n/srv/famfact-deb-b\n")
 }

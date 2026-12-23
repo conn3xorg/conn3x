@@ -71,7 +71,9 @@ func TestConvertAnsibleRoleThenApply(t *testing.T) {
 			if out, code := w.conn3x("convert", "ansible", "-role", role, "-out", "circuit-app"); code != 0 || !strings.Contains(out, "Converted all 7 tasks.") {
 				t.Fatalf("convert exited %d:\n%s", code, out)
 			}
-			w.write(struct{ Port, Key, KnownHosts string }{h.port, h.keyFile, h.knownHosts})
+			// What convert withholds the caller sets, as a user would (#2220).
+			extra := withheld(t, role, filepath.Join(w.dir, "circuit-app"), map[string]bool{"app_greeting": true})
+			w.write(struct{ Port, Key, KnownHosts, Extra string }{h.port, h.keyFile, h.knownHosts, extra})
 			w.mustConn3x("init", "-no-color")
 			w.mustConn3x("apply", "-auto-approve", "-no-color")
 			want := "# Set by the caller\n# Written by the app role. Prices in ${currency} stay as they are.\nport = 8080\nuser = app\ndir = /opt/app\napp 750\napp 640\nactive\nenabled\nSet by the caller\n"
@@ -126,7 +128,10 @@ func TestConvertAnsiblePlayRolesThenApply(t *testing.T) {
 			if !strings.Contains(patched, "module \"greet\"") || !strings.Contains(patched, "ssh_port") {
 				t.Fatalf("no module to patch:\n%s", tf)
 			}
-			vars := fmt.Sprintf("box_hosts = { box = \"127.0.0.1\" }\nssh_user = \"root\"\nssh_private_key_file = %q\n", h.keyFile)
+			// Each role reads its value in a file's content, free text, so
+			// convert withholds it and the caller sets it, as the play and
+			// meta/ did (#2220).
+			vars := fmt.Sprintf("box_hosts = { box = \"127.0.0.1\" }\nssh_user = \"root\"\nssh_private_key_file = %q\nbase_word = \"from meta\"\ngreet_greeting = \"from the play\"\n", h.keyFile)
 			for name, content := range map[string]string{"play.tf": patched, "terraform.tfvars": vars} {
 				if err := os.WriteFile(filepath.Join(w.dir, name), []byte(content), 0o644); err != nil {
 					t.Fatal(err)

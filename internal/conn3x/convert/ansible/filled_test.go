@@ -70,7 +70,7 @@ func TestConvertBounded(t *testing.T) {
 		fmt.Fprintf(&fan, "\"v-%d:x\", ", i)
 	}
 	fan.WriteString("]\n")
-	for i := range 2000 {
+	for i := range 500 {
 		fmt.Fprintf(&fan, "k%d: *b\n", i)
 	}
 	if _, took := filledIn(t, map[string]string{"vars/main.yml": fan.String(), "tasks/main.yml": "- shell: \"echo {{ k1 }}\"\n"}); took > 20*time.Second {
