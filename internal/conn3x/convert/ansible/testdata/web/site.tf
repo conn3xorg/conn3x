@@ -111,9 +111,9 @@ circuit "web_servers" {
   # Task "Say hello" (site.yml line 70): debug only prints, so it changes nothing on hosts and is left out. Its message isn't copied here, in case it holds a secret; see the playbook.
 
   # TODO(convert): Task "Check the disk" (site.yml line 73) uses the stat module, which has no Conn3x equivalent yet.
-  #   - name: (secret left out; see the playbook)
+  #   - name: Check the disk
   #     stat:
-  #       path: (secret left out; see the playbook)
+  #       path: /srv
 
   handler "reload_nginx" {
     service {

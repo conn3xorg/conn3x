@@ -33,6 +33,11 @@ var marks = regexp.MustCompile("\x00([^\x00]*)\x00")
 // readableReason displays references in diagnostic text without leaking the
 // converter's internal markers into summaries or TODO comments.
 func readableReason(reason string) string {
+	// A reason that quotes more than this, as one carrying a long chain of
+	// values does, isn't read through: what it quotes could be anything.
+	if len(reason) > maxReason {
+		return "stays for review: the reason quotes more than the converter shows; see the playbook"
+	}
 	reason = redactedText(reason)
 	reason = marks.ReplaceAllStringFunc(reason, func(mark string) string {
 		return "${" + mark[1:len(mark)-1] + "}"
@@ -40,6 +45,9 @@ func readableReason(reason string) string {
 	// Any NUL left is unpaired and has no reference to show.
 	return strings.ReplaceAll(reason, "\x00", "")
 }
+
+// maxReason is the longest reason readableReason quotes.
+const maxReason = 4096
 
 // fillMarks puts with in place of each mark, so a module's own checks can
 // run on the text around a variable without failing on the variable.

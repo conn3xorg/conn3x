@@ -115,7 +115,7 @@ func TestReviewEchoHidesSecretFlags(t *testing.T) {
 	} {
 		for _, mod := range []string{"command", "shell"} {
 			// A loop sends the task to review, so it is echoed.
-			res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      "+mod+": "+cmd+"\n      loop: \"{{ q }}\"\n      changed_when: false\n")
+			res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      "+mod+": "+cmd+"\n      loop: \"{{ qs }}\"\n      changed_when: false\n")
 			out := shown(res)
 			if len(res.Review) == 0 {
 				t.Fatalf("%s: not sent to review, so not echoed:\n%s", cmd, out)
@@ -147,10 +147,10 @@ func TestSecretNamesThatHoldNone(t *testing.T) {
   tasks:
     - name: t
       community.general.xattr: {use_psk: true, validate_certs: no, ca_cert: /etc/CAfile1, ssh_key_bits: 4096%s}
-      loop: "{{ q }}"
+      loop: "{{ qs }}"
     - name: u
       authorized_key: {user: bob, key: PUBLICvalue1, path: /x}
-      loop: "{{ q }}"
+      loop: "{{ qs }}"
     - name: v
       community.general.xattr: %s
 `
@@ -197,7 +197,7 @@ func TestReviewEchoHidesTaskLevelSecrets(t *testing.T) {
 		"github_token: [SEKRETv1]",
 		"block:\n        - docker_secret: {name: x, data: SEKRETv1}",
 	} {
-		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      "+task+"\n      loop: \"{{ q }}\"\n")
+		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      "+task+"\n      loop: \"{{ qs }}\"\n")
 		if len(res.Review) == 0 || strings.Contains(shown(res), "SEKRET") {
 			t.Errorf("%s:\n%s", task, shown(res))
 		}
@@ -243,7 +243,7 @@ func TestReviewEchoHidesQuotedFlagValues(t *testing.T) {
 		"'foo --password \"a\\\"b SEKRETv1\" --org ACME'",
 		"'foo --org ACME --password \"a SEKRETv1'",
 	} {
-		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      shell: "+cmd+"\n      loop: \"{{ q }}\"\n")
+		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      shell: "+cmd+"\n      loop: \"{{ qs }}\"\n")
 		if out := shown(res); len(res.Review) == 0 || strings.Contains(out, "SEKRET") {
 			t.Errorf("%s:\n%s", cmd, out)
 		}
@@ -304,7 +304,7 @@ func TestReviewEchoHidesBoolSecretModule(t *testing.T) {
 		"docker_secret: yes\n      args: {name: x, data: SEKRETv1}",
 		"community.docker.docker_secret: true\n      args: {name: x, data: SEKRETv1}",
 	} {
-		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      "+task+"\n      loop: \"{{ q }}\"\n")
+		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      "+task+"\n      loop: \"{{ qs }}\"\n")
 		if len(res.Review) == 0 || strings.Contains(shown(res), "SEKRET") {
 			t.Errorf("%s:\n%s", task, shown(res))
 		}
@@ -360,14 +360,14 @@ func TestReviewEchoHidesFlagForms(t *testing.T) {
 		"'foo --password_ñ=SEKRETv1 --org ACME'",
 		"'foo --contraseña_password SEKRETv1 --org ACME'",
 	} {
-		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      shell: "+cmd+"\n      loop: \"{{ q }}\"\n")
+		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      shell: "+cmd+"\n      loop: \"{{ qs }}\"\n")
 		if out := shown(res); len(res.Review) == 0 || strings.Contains(out, "SEKRET") {
 			t.Errorf("%s:\n%s", cmd, out)
 		}
 	}
 	// A path's last part isn't a flag, and key= stays a public key.
 	for _, cmd := range []string{"'cat /etc/password VISIBLE1 --org ACME'", "'foo key=VISIBLE1 --org ACME'"} {
-		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      shell: "+cmd+"\n      loop: \"{{ q }}\"\n")
+		res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      shell: "+cmd+"\n      loop: \"{{ qs }}\"\n")
 		if out := shown(res); !strings.Contains(out, "VISIBLE1") {
 			t.Errorf("%s:\n%s", cmd, out)
 		}
@@ -397,7 +397,7 @@ func TestReviewEchoFlagWithoutValue(t *testing.T) {
 	for _, mod := range []string{"shell", "command", "win_command", "raw"} {
 		for _, cmd := range cmds {
 			q := strconv.Quote(cmd)
-			res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      "+mod+": "+q+"\n      loop: \"{{ q }}\"\n")
+			res := convertString(t, "- hosts: all\n  tasks:\n    - name: t\n      "+mod+": "+q+"\n      loop: \"{{ qs }}\"\n")
 			if out := shown(res); len(res.Review) == 0 || strings.Contains(out, "SEKRET") {
 				t.Errorf("%s %s:\n%s", mod, cmd, out)
 			}
@@ -490,7 +490,7 @@ func TestPrivateKeyPipeStaysSecret(t *testing.T) {
 		if len(res.Review) != 1 || strings.Contains(shown(res), key) {
 			t.Errorf("host-modules %s: review %+v\n%s", task, res.Review, shown(res))
 		}
-		res = convertString(t, "- hosts: box\n  tasks:\n    - name: t\n      "+task+"\n      loop: \"{{ q }}\"\n")
+		res = convertString(t, "- hosts: box\n  tasks:\n    - name: t\n      "+task+"\n      loop: \"{{ qs }}\"\n")
 		if strings.Contains(shown(res), key) {
 			t.Errorf("echo %s:\n%s", task, shown(res))
 		}

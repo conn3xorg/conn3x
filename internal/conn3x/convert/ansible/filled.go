@@ -148,7 +148,14 @@ func unreadable(root *os.Root, p string, d fs.DirEntry, err error) string {
 // true for either, and past maxSignalBytes. reads are the names free
 // text reads in any task of any file, one nothing includes too.
 func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
-	seen, walked := map[string]bool{}, map[*yaml.Node]bool{}
+	seen := map[string]bool{}
+	add := func(x string) {
+		if !seen[x] {
+			seen[x] = true
+			reads = append(reads, x)
+		}
+	}
+	var walked map[*yaml.Node]bool
 	var tasks func(list []*yaml.Node)
 	tasks = func(list []*yaml.Node) {
 		for _, n := range list {
@@ -158,12 +165,14 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			walked[n] = true
 			t := mapping(n)
 			if t["hosts"] == nil && t["import_playbook"] == nil {
-				freeTextReads(t, map[bareNode]bool{}, func(x string) {
-					if !seen[x] {
-						seen[x] = true
-						reads = append(reads, x)
-					}
-				})
+				freeTextReads(t, map[bareNode]bool{}, add)
+			} else {
+				// A play's keywords, and each role entry's, as a task's
+				// (#2220 rescan 55).
+				freeKeywordReads(t, map[bareNode]bool{}, add)
+				for _, e := range seq(deref(t["roles"])) {
+					freeKeywordReads(mapping(deref(e)), map[bareNode]bool{}, add)
+				}
 			}
 			for _, k := range []string{"block", "rescue", "always", "tasks", "pre_tasks", "post_tasks", "handlers"} {
 				tasks(seq(deref(t[k])))
@@ -201,8 +210,15 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			if n.Kind == yaml.DocumentNode && len(n.Content) > 0 {
 				n = n.Content[0]
 			}
+			walked = map[*yaml.Node]bool{} // so no node outlives its document
 			if n.Kind == yaml.SequenceNode {
 				tasks(n.Content)
+			}
+			// A lookup anywhere, a var's value too, and a connection var
+			// a vars file binds.
+			scalarsIn(n, func(s string) { lookupReads(s, add) })
+			for _, kv := range pairs(n) {
+				connectionVar(kv[0].Value, kv[1], add)
 			}
 			// A YAML inventory, Ansible's when ansible.cfg or a -i names it.
 			for _, v := range mapping(n) {

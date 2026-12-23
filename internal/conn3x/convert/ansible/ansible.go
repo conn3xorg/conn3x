@@ -3214,6 +3214,25 @@ func (c *converter) withholdsAny() bool {
 	return false
 }
 
+// readsWithheld reports whether task node reads a value the conversion
+// withholds, or could: any name, where every one is withheld, or a read
+// the scan can't name.
+func (c *converter) readsWithheld(node *yaml.Node) bool {
+	if c.union["*"] || c.union[""] {
+		return true
+	}
+	hit := false
+	readsFree("", node, map[bareNode]bool{}, func(x string) {
+		switch {
+		case x == "*" || c.union[x] || c.playSecrets[x]:
+			hit = true
+		case c.role != nil && (c.role.secretVia[x] || c.role.secretNames[x] && c.role.secretDefault(x)):
+			hit = true
+		}
+	})
+	return hit
+}
+
 // quotedItem is a loop item for a review reason: quoted, unless the
 // conversion withholds any value, when it isn't shown.
 func (c *converter) quotedItem(it string) string {
@@ -3272,9 +3291,9 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	node = leftOut(node, keep)
 	node = callsLeftOut(node)
 	node = varsLeftOut(node)
-	// Where the conversion withholds any value, the no_log gate's or a
-	// secret's, only the task's keys are echoed.
-	if c.withholdsAny() {
+	// Where the task reads a value the conversion withholds, the no_log
+	// gate's, a secret's or one free text reads, only its keys are echoed.
+	if c.readsWithheld(node) {
 		node = valuesLeftOut(node)
 	}
 	out, _ := yaml.Marshal([]*yaml.Node{withoutComments(redactedTask(node))})

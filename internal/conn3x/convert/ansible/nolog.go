@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -316,7 +317,11 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 			mod, args := taskModule(t)
 			// A template's body is free text: what it reads is withheld, a
 			// no_log task's by the hidden rule (#2220, the structural rule).
-			if src := path.Clean(scalar(args["src"])); strings.HasSuffix(mod, "template") && (hides || freeTextRule) && !tmpls[bareFile{hides, src}] {
+			arg := renderedArg(mod)
+			if a := deref(args[arg]); arg != "" && (hides || freeTextRule) && a != nil && a.Kind != yaml.ScalarNode {
+				hide("*") // a list or a map of templates the scan doesn't follow
+			}
+			if src := path.Clean(scalar(args[arg])); arg != "" && (hides || freeTextRule) && !tmpls[bareFile{hides, src}] {
 				// Its reads are the task's, read once a scan; one it can't
 				// read whole, as {{ item }} is, could read anything.
 				tmpls[bareFile{hides, src}] = true
@@ -424,6 +429,9 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 		if k == "vars" || k == "environment" {
 			secretArgReads(k, v, seen, g)
 		}
+		if taskLists[k] {
+			continue // a block's tasks, each read on its own
+		}
 		scalarsIn(v, func(s string) {
 			if hideSecretArgs(s) != s || convert.LooksSecret(s) || urlSecret(s) || cmdSecret.MatchString(s) {
 				g("*")
@@ -481,6 +489,29 @@ func secretArgReads(k string, v *yaml.Node, seen map[bareNode]bool, f func(strin
 		}
 	}
 }
+
+// renderedArg is the argument of module mod that names a file it renders
+// with Jinja, or "": a template's src, k8s's template, a network
+// config's src.
+func renderedArg(mod string) string {
+	short := mod[strings.LastIndex(mod, ".")+1:]
+	switch {
+	case strings.HasSuffix(short, "template"):
+		return "src"
+	case short == "k8s" || short == "k8s_json_patch":
+		return "template"
+	case strings.HasSuffix(short, "_config") && renderedConfig[strings.TrimSuffix(short, "_config")]:
+		return "src"
+	}
+	return ""
+}
+
+// renderedConfig are the network platforms whose _config module renders
+// its src with Jinja.
+var renderedConfig = map[string]bool{"ios": true, "nxos": true, "eos": true, "junos": true, "vyos": true, "iosxr": true, "asa": true,
+	"aireos": true, "aruba": true, "ce": true, "cnos": true, "dellos6": true, "dellos9": true, "dellos10": true, "enos": true,
+	"exos": true, "frr": true, "icx": true, "ironware": true, "netvisor": true, "nos": true, "onyx": true, "routeros": true,
+	"slxos": true, "sros": true, "voss": true, "edgeos": true, "edgeswitch": true, "cli": true, "os10": true, "os6": true, "os9": true}
 
 // jinjaTag finds a template's include, import or extends, whose file the
 // scan doesn't follow.
@@ -1408,6 +1439,11 @@ func textCheck(texts []string, looks bool) string {
 	// Read once: plays that alias one task list read it again and again
 	// (#2220 rescan 54's D5).
 	key := strings.Join(texts, "\x00")
+	if len(key) > maxGateKey {
+		// A long text is kept by its hash, so the memo stays small.
+		sum := sha256.Sum256([]byte(key))
+		key = "h" + string(sum[:])
+	}
 	if looks {
 		key = "1" + key
 	}
@@ -1432,8 +1468,12 @@ var (
 	gateMemo = map[string]string{}
 )
 
-// maxGateMemo is the most verdicts textCheck keeps.
-const maxGateMemo = 1 << 16
+// maxGateMemo is the most verdicts textCheck keeps, and maxGateKey the
+// longest text it keeps one for.
+const (
+	maxGateMemo = 1 << 16
+	maxGateKey  = 4096
+)
 
 func textCheckOnce(texts []string, looks bool) string {
 	var all []string

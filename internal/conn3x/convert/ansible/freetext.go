@@ -90,7 +90,7 @@ var structuredArgs = map[string][]string{
 	"docker_volume":           {"volume_name", "name", "driver"},
 	"podman_volume":           {"name", "driver"},
 	"snap":                    {"name", "classic", "channel"},
-	"flatpak":                 {"name", "remote", "method"},
+	"flatpak":                 {"remote", "method"},
 	"apt_repository":          {"update_cache", "filename", "codename"},
 	"yum_repository":          {"name", "enabled", "gpgcheck", "file", "reposdir", "priority", "repo_gpgcheck", "skip_if_unavailable", "module_hotfixes"},
 	"apt_key":                 {"id", "keyring"},
@@ -104,7 +104,7 @@ var structuredArgs = map[string][]string{
 	"supervisorctl":           {"name", "config", "signal"},
 	"patch":                   {"src", "dest", "basedir", "strip", "remote_src", "binary", "ignore_whitespace"},
 	"fetch":                   {"src", "dest", "flat", "fail_on_missing", "validate_checksum"},
-	"synchronize":             {"src", "dest", "archive", "delete", "recursive", "compress", "checksum", "links", "copy_links", "perms", "times", "dirs"},
+	"synchronize":             {"archive", "delete", "recursive", "compress", "checksum", "links", "copy_links", "perms", "times", "dirs"},
 	"ini_file":                {"path", "dest", "section", "option", "no_extra_spaces", "allow_no_value", "exclusive"},
 	"replace":                 {"path", "dest"},
 	"xml":                     {"path", "pretty_print", "count", "print_match"},
@@ -114,13 +114,13 @@ var structuredArgs = map[string][]string{
 	"openssh_cert":            {"path", "type", "signing_key", "public_key", "valid_from", "valid_to", "regenerate"},
 	"openssl_csr":             {"path", "privatekey_path"},
 	"x509_certificate":        {"path", "privatekey_path", "csr_path", "provider", "selfsigned_not_after", "selfsigned_not_before"},
-	"postgresql_db":           {"name", "db", "owner", "encoding", "lc_collate", "lc_ctype", "template", "port"},
-	"postgresql_ext":          {"name", "ext", "db", "schema", "version", "cascade", "port"},
-	"postgresql_schema":       {"name", "schema", "db", "database", "owner", "cascade_drop", "port"},
+	"postgresql_db":           {"name", "owner", "encoding", "lc_collate", "lc_ctype", "template", "port"},
+	"postgresql_ext":          {"name", "ext", "schema", "version", "cascade", "port"},
+	"postgresql_schema":       {"name", "schema", "owner", "cascade_drop", "port"},
 	"postgresql_alter_system": {"param", "port"},
-	"postgresql_set":          {"name", "db", "port", "reset"},
-	"postgresql_user":         {"name", "user", "db", "port", "expires", "role_attr_flags", "no_password_changes"},
-	"postgresql_privs":        {"database", "db", "roles", "role", "type", "objs", "obj", "privs", "priv", "schema", "grant_option", "port"},
+	"postgresql_set":          {"name", "port", "reset"},
+	"postgresql_user":         {"name", "user", "port", "expires", "role_attr_flags", "no_password_changes"},
+	"postgresql_privs":        {"roles", "role", "type", "objs", "obj", "privs", "priv", "schema", "grant_option", "port"},
 	"mysql_db":                {"name", "db", "encoding", "collation", "login_port", "single_transaction", "quick"},
 	"mysql_user":              {"name", "user", "host", "login_port", "append_privs", "host_all", "check_implicit_admin"},
 	"mysql_variables":         {"variable", "mode", "login_port"},
@@ -178,7 +178,7 @@ var structuredArgs = map[string][]string{
 
 // freeKeywords are a task's keywords free text reads: a condition, which
 // can echo a value, an environment, a handler's name and where it runs.
-var freeKeywords = []string{"when", "changed_when", "failed_when", "until", "environment", "notify", "listen", "delegate_to"}
+var freeKeywords = []string{"when", "changed_when", "failed_when", "until", "environment", "notify", "listen", "delegate_to", "become_flags", "become_exe"}
 
 // knownCollections are the collections whose modules of a listed name
 // are the one the list means.
@@ -190,8 +190,8 @@ var knownCollections = map[string]bool{"ansible.builtin": true, "ansible.legacy"
 var conditionKeys = map[string]bool{"when": true, "changed_when": true, "failed_when": true, "until": true}
 
 var (
+	condList   = regexp.MustCompile(`\[\s*(?:''|\d+)\s*(?:,\s*(?:''|\d+)\s*)*\]`)
 	condString = regexp.MustCompile(`'[^'\\{}%]*'|"[^"\\{}%]*"`)
-	condCall   = regexp.MustCompile(`([A-Za-z_][\w.]*)\s*\(`)
 	condFilter = regexp.MustCompile(`\|\s*([A-Za-z_][\w.]*)`)
 )
 
@@ -204,6 +204,8 @@ var plainFilters = map[string]bool{"bool": true, "int": true, "float": true, "le
 // or other call but a plain filter's.
 func plainCondition(s string) bool {
 	rest := condString.ReplaceAllString(s, "''")
+	// A literal list, or a literal subscript, as x['k'] or in ['a', 'b'].
+	rest = condList.ReplaceAllString(rest, "L")
 	if strings.ContainsAny(rest, "{}~+%[") || strings.Contains(rest, "#") {
 		return false
 	}
@@ -212,8 +214,36 @@ func plainCondition(s string) bool {
 			return false
 		}
 	}
-	for _, m := range condCall.FindAllStringSubmatch(rest, -1) {
-		if !plainFilters[m[1]] {
+	// Each ( opens a group or a plain filter's arguments: any other call,
+	// as (lookup)(...), x.y(...) or a name's own, isn't plain.
+	for i := 0; i < len(rest); i++ {
+		if rest[i] != '(' {
+			continue
+		}
+		j := i - 1
+		for j >= 0 && (rest[j] == ' ' || rest[j] == '\t') {
+			j--
+		}
+		if j < 0 || strings.ContainsRune("(=<>!,", rune(rest[j])) {
+			continue // a group
+		}
+		k := j
+		for k >= 0 && (rest[k] == '_' || rest[k] >= 'a' && rest[k] <= 'z' || rest[k] >= 'A' && rest[k] <= 'Z' || rest[k] >= '0' && rest[k] <= '9') {
+			k--
+		}
+		word := rest[k+1 : j+1]
+		if word == "" {
+			return false // after ), ' or a dot: a call
+		}
+		switch word {
+		case "not", "and", "or", "in", "is", "if", "else":
+			continue // a group after a keyword
+		}
+		p := k
+		for p >= 0 && (rest[p] == ' ' || rest[p] == '\t') {
+			p--
+		}
+		if p < 0 || rest[p] != '|' || !plainFilters[word] {
 			return false
 		}
 	}
@@ -268,6 +298,7 @@ func freeTextReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(strin
 	if !freeTextRule {
 		return
 	}
+	f = notHostData(f)
 	mod, args := taskModule(t)
 	if mod != "" && !bindsNames[mod[strings.LastIndex(mod, ".")+1:]] {
 		for _, m := range argMaps(t, args) {
@@ -277,7 +308,7 @@ func freeTextReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(strin
 				if k == "_raw" && structuredModule(mod) {
 					continue
 				}
-				if k == "args" || !structured(mod, k) {
+				if k == "args" || !structured(mod, k) || !structuredShape(mod, k, v) {
 					readsFree(k, v, seen, f)
 				}
 			}
@@ -288,8 +319,27 @@ func freeTextReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(strin
 			}
 		}
 	}
+	freeKeywordReads(t, seen, f)
+	// A lookup, a filter that reads the controller, or a name read by a
+	// name is free text wherever it's written: a var's value, a loop, a
+	// name, a structured argument (#2220 rescan 55).
+	for k, v := range t {
+		if !taskLists[k] {
+			scalarsIn(v, func(s string) { lookupReads(s, f) })
+		}
+	}
+}
+
+// freeKeywordReads calls f with each name the free keywords of m read:
+// a task's, a block's, a play's, a role entry's or an include's.
+func freeKeywordReads(m map[string]*yaml.Node, seen map[bareNode]bool, f func(string)) {
+	if !freeTextRule {
+		return
+	}
+	bind := f
+	f = notHostData(f)
 	for _, k := range freeKeywords {
-		v := t[k]
+		v := m[k]
 		if v == nil {
 			continue
 		}
@@ -305,6 +355,125 @@ func freeTextReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(strin
 		}
 		readsFree(k, v, seen, f)
 	}
+	// A connection or become var bound here is a command line's text.
+	for _, k := range []string{"vars"} {
+		for _, kv := range pairs(deref(m[k])) {
+			connectionVar(kv[0].Value, kv[1], bind)
+		}
+	}
+}
+
+// notHostData is f but for a fact or a magic variable: host data the
+// playbook doesn't hold a value for, so nothing writes one, and whose
+// name ties to every fact (#2220).
+func notHostData(f func(string)) func(string) {
+	return func(x string) {
+		if strings.HasPrefix(x, "ansible_") || hostData[x] {
+			return
+		}
+		f(x)
+	}
+}
+
+// hostData are Ansible's magic variables, and the words of a condition
+// that name no variable.
+var hostData = map[string]bool{"inventory_hostname": true, "inventory_hostname_short": true, "group_names": true, "groups": true,
+	"play_hosts": true, "role_path": true, "playbook_dir": true, "inventory_dir": true, "omit": true, "true": true, "false": true,
+	"none": true, "True": true, "False": true, "None": true, "and": true, "or": true, "not": true, "in": true, "is": true,
+	"if": true, "else": true, "defined": true, "undefined": true}
+
+// lookupCall finds a lookup, a query, or a filter that reads the
+// controller or its environment, whose text could be a command line or a
+// URL; dynamicName finds a name read by a name.
+var lookupCall = regexp.MustCompile(`\b(?:lookup|query|q)\s*\(|\|\s*(?:ansible\.builtin\.)?(?:expandvars|expanduser|realpath|fileglob|pipe)\b`)
+
+// firstFoundOnly is a span whose only lookup is first_found, which picks
+// one of a role's files by name: what it reads is a path.
+var firstFoundOnly = regexp.MustCompile(`^\{\{-?\s*(?:lookup|query|q)\(\s*['"](?:ansible\.builtin\.)?first_found['"][^()]*\)\s*-?\}\}$`)
+
+// lookupReads calls f with every name a Jinja span in s that calls a
+// lookup, a controller filter or reads a name by a name could read, and,
+// for one not in braces, as a when or a loop is, s whole.
+func lookupReads(s string, f func(string)) {
+	if !strings.Contains(s, "(") && !strings.Contains(s, "|") && !strings.Contains(s, "[") {
+		return
+	}
+	spans := jinjaSpans(s)
+	for _, sp := range spans {
+		span := s[sp[0]:sp[1]]
+		if firstFoundOnly.MatchString(span) && !builtName(span) {
+			continue // a role file's path the include_vars scan follows
+		}
+		if lookupCall.MatchString(span) || builtName(span) || varsSelf.MatchString(span) || aggregateRead(span) {
+			freeNames(span, false, f)
+		}
+	}
+	if len(spans) == 0 && (lookupCall.MatchString(s) || builtName(s)) {
+		freeNames(s, true, f)
+	}
+}
+
+// connectionAllowed are the ansible_ connection and become vars whose
+// value is a name or a number, not text a command line runs: any other
+// one bound is free text (#2220 rescan 55).
+var connectionAllowed = map[string]bool{"ansible_user": true, "ansible_host": true, "ansible_port": true, "ansible_connection": true,
+	"ansible_become": true, "ansible_become_user": true, "ansible_become_method": true, "ansible_ssh_user": true, "ansible_ssh_host": true,
+	"ansible_ssh_port": true, "ansible_remote_user": true, "ansible_timeout": true}
+
+// connectionVar calls f with name k, and every name its value v reads,
+// when k is a connection or become var a command line takes as text, or
+// an allowed one whose value has the shape of more than a name.
+func connectionVar(k string, v *yaml.Node, f func(string)) {
+	if !strings.HasPrefix(k, "ansible_") || strings.HasPrefix(k, "ansible_facts") {
+		return
+	}
+	shaped := false
+	scalarsIn(v, func(s string) {
+		if strings.ContainsAny(jinjaReplace(s, func(string) string { return "J1nja" }), ":@ \t/") || strings.Contains(s, "}}{{") {
+			shaped = true
+		}
+	})
+	if connectionAllowed[k] && !shaped {
+		return
+	}
+	f(k)
+	scalarsIn(v, func(s string) { freeNames(s, false, f) })
+}
+
+// outsideJinja is s with its Jinja spans taken out.
+func outsideJinja(s string) string {
+	return jinjaReplace(s, func(string) string { return "" })
+}
+
+// pathArgs are the structured arguments that hold a path, which may hold
+// a slash but nothing a URL or a remote spec has.
+var pathLike = map[string]bool{"path": true, "dest": true, "src": true, "home": true, "keyring": true, "file": true, "configfile": true,
+	"sudoers_path": true, "cron_file": true, "blacklist_file": true, "sysctl_file": true, "reposdir": true, "fstab": true, "link": true,
+	"module_path": true, "new_module_path": true, "csr_path": true, "privatekey_path": true, "signing_key": true, "public_key": true,
+	"dev": true, "device": true, "physical_path": true, "drive": true, "shell": true, "exclude_path": true, "virtualenv_python": true}
+
+// fileNameIsPath are modules whose name argument is a path.
+var fileNameIsPath = map[string]bool{"file": true, "lineinfile": true, "blockinfile": true, "stat": true, "mount": true, "alternatives": true}
+
+// structuredShape reports whether a structured argument's text keeps the
+// shape of one value: nothing a URL, a remote spec or a list of words
+// has outside its Jinja, and no two spans side by side, which could join
+// into one. A path may hold a slash, but no colon, at or //.
+func structuredShape(mod, k string, v *yaml.Node) bool {
+	short := mod[strings.LastIndex(mod, ".")+1:]
+	path := pathLike[k] || k == "name" && fileNameIsPath[short]
+	ok := true
+	scalarsIn(v, func(s string) {
+		out := jinjaReplace(s, func(string) string { return "J1nja" })
+		bad := ":@ \t\n"
+		if !path {
+			bad += "/"
+		}
+		if strings.ContainsAny(out, bad) || path && strings.Contains(out, "//") || strings.Contains(s, "}}{{") {
+			ok = false
+		}
+	})
+	return ok
 }
 
 // freeLoopIn reports whether node, or a task in a block of it, has a
@@ -340,6 +509,13 @@ func freeLoopItems(t map[string]*yaml.Node) string {
 	if !freeTextRule {
 		return ""
 	}
+	hasLoop := false
+	for k := range t {
+		hasLoop = hasLoop || k == "loop" || strings.HasPrefix(k, "with_")
+	}
+	if !hasLoop {
+		return "" // and the blocks in it, whose own loops are theirs
+	}
 	loopVar := firstOf(scalar(mapping(deref(t["loop_control"]))["loop_var"]), "item")
 	read := false
 	check := func(x string) {
@@ -368,7 +544,8 @@ func freeLoopItems(t map[string]*yaml.Node) string {
 	for k, v := range t {
 		if k == "loop" || strings.HasPrefix(k, "with_") {
 			scalarsIn(v, func(s string) {
-				if strings.TrimSpace(jinjaReplace(s, func(string) string { return "" })) != "" {
+				// A literal inside the loop's Jinja too, as ['admin:x'].
+				if strings.TrimSpace(outsideJinja(s)) != "" || jinjaLiteral.MatchString(s) {
 					literal = true
 				}
 			})
@@ -386,7 +563,8 @@ func freeLoopItems(t map[string]*yaml.Node) string {
 // ...) or vars[x] reads, which could be any. A bare key, as when:, is an
 // expression whole. It follows aliases, and reads each node once a scan.
 func readsFree(k string, n *yaml.Node, seen map[bareNode]bool, f func(string)) {
-	bare := bareKeys[k[strings.LastIndex(k, ".")+1:]] || strings.HasPrefix(k, "with_")
+	short := k[strings.LastIndex(k, ".")+1:]
+	bare := bareKeys[short] || conditionKeys[short] || strings.HasPrefix(k, "with_")
 	if n == nil || seen[bareNode{bare, n}] {
 		return
 	}
