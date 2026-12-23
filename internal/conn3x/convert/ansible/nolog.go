@@ -1452,6 +1452,15 @@ func textCheckOnce(texts []string, looks bool) string {
 		if l := jinjaLiteralWord(text); l != text {
 			bases = append(bases, l)
 		}
+		// And with its comments taken out, as -{# x #}p reads -p.
+		if c := jinjaReplace(text, func(span string) string {
+			if strings.HasPrefix(span, "{#") {
+				return ""
+			}
+			return span
+		}); c != text {
+			bases = append(bases, c, jinjaLiteralWord(c))
+		}
 		if j := jinjaOneWord(text); j != text {
 			// A }} or %} left over is a span the converter can't read.
 			if strings.Contains(j, "}}") || strings.Contains(j, "%}") {
@@ -1621,7 +1630,7 @@ func inWord(r rune) rune {
 // spaces (#2220 rescan 44).
 func commandTexts(args map[string]*yaml.Node) []string {
 	var out []string
-	for _, k := range []string{"_raw", "_raw_params", "cmd"} {
+	for _, k := range []string{"_raw", "_raw_params", "cmd", "command"} {
 		if v := deref(args[k]); v != nil && v.Kind == yaml.ScalarNode {
 			out = append(out, v.Value)
 		}

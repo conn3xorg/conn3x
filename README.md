@@ -251,7 +251,9 @@ through it in about fifteen minutes, logging in with sudo and reloading nginx wi
   The roles a playbook runs convert too, each into a circuit directory of its own, and
   `-role` converts a single role. Database tasks and `win_updates` come across as well.
   A `command` with shell characters, a Vault value or anything tagged `never` is left
-  for you, with the reason. An inventory script such as `ec2.py` runs as Ansible runs
+  for you, with the reason. A value a command line, a URL or a template reads never
+  lands in the output: it becomes a variable you set, so a password built from two
+  harmless-looking vars can't slip through. An inventory script such as `ec2.py` runs as Ansible runs
   it, on Linux and macOS. Salt states come across with `conn3x convert salt`, pillar
   and roster included, and `conn3x convert puppet -hiera` copies a control repo's
   Hiera data into host data that's looked up the way Hiera looks it up. Chef

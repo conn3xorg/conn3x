@@ -102,9 +102,10 @@ var (
 	rawBlock    = regexp.MustCompile(`\{%-?\s*raw\b`)
 )
 
-// joinsLines are modules that split their command line as a shell would
-// split one line, a line break as a space.
-var joinsLines = map[string]bool{"command": true, "win_command": true}
+// joinsLines are modules whose command lines are read with their line
+// breaks as spaces too: command and win_command split them so, and for
+// the others a literal flag on the next line is still not to be echoed.
+var joinsLines = map[string]bool{"command": true, "win_command": true, "shell": true, "win_shell": true, "raw": true, "script": true, "expect": true}
 
 // maxSignalBytes is the most YAML treeSignals reads; past it, it trips.
 const maxSignalBytes = 64 << 20

@@ -307,6 +307,32 @@ func freeTextReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(strin
 	}
 }
 
+// freeLoopIn reports whether node, or a task in a block of it, has a
+// loop freeLoopItems keeps out: an echo of it would show the items.
+func freeLoopIn(node *yaml.Node) bool {
+	seen := map[*yaml.Node]bool{}
+	var walk func(n *yaml.Node) bool
+	walk = func(n *yaml.Node) bool {
+		if n = deref(n); n == nil || seen[n] {
+			return false
+		}
+		seen[n] = true
+		t := mapping(n)
+		if freeLoopItems(t) != "" {
+			return true
+		}
+		for _, k := range []string{"block", "rescue", "always"} {
+			for _, c := range seq(deref(t[k])) {
+				if walk(c) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(node)
+}
+
 // freeLoopItems is why a task's loop can't be written: free text reads
 // its item, and it lists a literal one, which a step would write as it
 // is. "" when neither.
@@ -316,11 +342,25 @@ func freeLoopItems(t map[string]*yaml.Node) string {
 	}
 	loopVar := firstOf(scalar(mapping(deref(t["loop_control"]))["loop_var"]), "item")
 	read := false
-	freeTextReads(t, map[bareNode]bool{}, func(x string) {
+	check := func(x string) {
 		if x == loopVar || x == "ansible_loop" || x == "*" {
 			read = true
 		}
-	})
+	}
+	// A block's loop reaches the tasks in it.
+	var each func(t map[string]*yaml.Node, seen map[*yaml.Node]bool)
+	each = func(t map[string]*yaml.Node, seen map[*yaml.Node]bool) {
+		freeTextReads(t, map[bareNode]bool{}, check)
+		for _, k := range []string{"block", "rescue", "always"} {
+			for _, n := range seq(deref(t[k])) {
+				if n = deref(n); n != nil && !seen[n] {
+					seen[n] = true
+					each(mapping(n), seen)
+				}
+			}
+		}
+	}
+	each(t, map[*yaml.Node]bool{})
 	if !read {
 		return ""
 	}

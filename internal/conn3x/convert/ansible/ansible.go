@@ -3247,7 +3247,7 @@ func (c *converter) issue(body *hclwrite.Body, name string, node *yaml.Node, rea
 	}
 	// A task the gate trips on is echoed with none of its arguments
 	// (#2220 rescan 45).
-	if _, args := taskModule(mapping(node)); c.tripped[node] || argsTrip(moduleKey(mapping(node)), mapping(node), args) != "" {
+	if _, args := taskModule(mapping(node)); c.tripped[node] || argsTrip(moduleKey(mapping(node)), mapping(node), args) != "" || freeLoopIn(node) {
 		convert.Comment(body, "  Its arguments are left out of this file because they could hold a secret; see the playbook.")
 		return
 	}
