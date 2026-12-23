@@ -363,12 +363,14 @@ func freeKeywordReads(m map[string]*yaml.Node, seen map[bareNode]bool, f func(st
 	}
 }
 
-// notHostData is f but for a fact or a magic variable: host data the
-// playbook doesn't hold a value for, so nothing writes one, and whose
-// name ties to every fact (#2220).
+// notHostData is f but for ansible_facts or a magic variable: host data
+// the playbook doesn't hold a value for, so nothing writes one, and
+// whose name ties to every fact (#2220).
 func notHostData(f func(string)) func(string) {
 	return func(x string) {
-		if strings.HasPrefix(x, "ansible_") || hostData[x] {
+		// Any other ansible_ name could be a var the playbook sets, as
+		// ansible_become_password is.
+		if x == "ansible_facts" || hostData[x] {
 			return
 		}
 		f(x)

@@ -67,6 +67,8 @@ func TestStructuralRuleRescan55(t *testing.T) {
 		"F-K1 become_flags":           {tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n      become_flags: \"-p {{ cred }}\"\n"},
 		"F-K1 ssh args":               {play: "  roles:\n    - role: r\n      vars: {ansible_ssh_common_args: \"-o {{ cred }}\"}\n", tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n"},
 		"F-K1 user with an at":        {tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n      vars: {ansible_user: \"admin@{{ cred }}\"}\n"},
+		"an ansible_ var":             {tasks: "    - shell: \"lftp {{ ansible_mine }}@h\"\n      vars: {ansible_mine: \"{{ cred }}\"}\n    - file: {path: \"/srv/{{ cred }}\", state: directory}\n"},
+		"ansible_loop's items":        {tasks: "    - shell: \"lftp {{ ansible_loop.allitems[0] }}@h\"\n      loop: [ZZSlit]\n      loop_control: {extended: true}\n"},
 		"F-L1 literal in loop Jinja":  {tasks: "    - shell: \"lftp {{ item }}@h\"\n      loop: \"{{ creds | default(['admin:ZZSlit']) }}\"\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -82,6 +84,15 @@ func TestStructuralRuleRescan55(t *testing.T) {
 			leaks(t, res, "ZZS")
 		})
 	}
+	// A loop's items read through ansible_loop are a loop's items.
+	rres, err := ConvertRole(writeRole(t, map[string]string{
+		"defaults/main.yml": "cred: \"admin:ZZSlit\"\n",
+		"tasks/main.yml":    "- shell: \"lftp {{ ansible_loop.allitems[0] }}@h\"\n  loop: [\"admin:ZZSlit\"]\n  loop_control: {extended: true}\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, rres, "ZZS")
 	// A plain condition, a path and a name aren't withheld: the echo
 	// keeps the value.
 	dir := writeRole(t, map[string]string{"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    d: data\n  tasks:\n    - file: {path: \"/srv/{{ d }}\", state: directory}\n      when: d is defined and (d | length > 0) and ansible_facts['os_family'] in ['Debian']\n"})
