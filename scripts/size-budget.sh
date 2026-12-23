@@ -143,7 +143,10 @@ set -euo pipefail
 # build both measure the converters at 4,350 KB; 5 KB to spare.
 # 4,367 KB: rescan 57's fixes put the converters at 4,362 KB in CI's
 # build; 5 KB to spare.
-converter_budget=4367000
+# 4,575 KB: rebased onto 8655020e with rescan 58's fixes; the embedded
+# table moved back into the converters' measure, which is 4,570 KB in
+# CI's build and a local one; 5 KB to spare.
+converter_budget=4575000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -294,7 +297,9 @@ converter_budget=4367000
 # spare.
 # 3,437 KB: rebased onto 8c108a80 with rescan 57's fixes, the rest
 # measures 3,432 KB locally and 3,428 KB in CI; 5 KB to spare.
-rest_budget=3437000
+# 3,303 KB: the same build puts the rest at 3,298 KB, the table out of
+# it; 5 KB to spare.
+rest_budget=3303000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
