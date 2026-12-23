@@ -1,4 +1,4 @@
-**Experimental.** Network devices are new, and this module may change between releases. Its commands were checked by hand on IOL-XE 26.02.1 in Cisco Modeling Labs, but its full test hasn't run there yet, so try it on a lab device first.
+**Experimental.** Network devices are new, and this module may change between releases. Its end-to-end test passes on IOL-XE 26.02.1 in Cisco Modeling Labs; other IOS XE releases and real hardware haven't been tried, so try it on a lab device first.
 
 Use `ios_user` to keep a local account on a Cisco IOS XE device: its privilege, its password and its SSH keys. Most IOS baselines want two, a break-glass account and an automation account with a key, and this is the step for both. The change goes in like every IOS step does: under a revert timer, then a confirm over a new login and `write memory`, once per device per circuit. See [`ios_config`](/modules/ios_config), including the configuration archive it needs.
 
