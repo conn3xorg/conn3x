@@ -34,3 +34,64 @@ func TestConvertSELinuxMode(t *testing.T) {
 		}
 	}
 }
+
+func TestConvertSELinuxPermissiveKeepsUnsupportedFieldsForReview(t *testing.T) {
+	res := convertString(t, "- hosts: all\n  tasks:\n    - community.general.selinux_permissive: { name: httpd_t, permissive: true, state: present }\n")
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "state") || !strings.Contains(string(res.HCL), "TODO(convert)") {
+		t.Fatalf("conversion = %s; converted %d; review %+v", res.HCL, res.Converted, res.Review)
+	}
+}
+
+func TestConvertSELinuxPermissiveRequiresDomainAndPermissive(t *testing.T) {
+	for task, reason := range map[string]string{
+		"community.general.selinux_permissive: { permissive: true }": "domain or name",
+		"community.general.selinux_permissive: { domain: httpd_t }":  "requires permissive",
+	} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, reason) {
+			t.Errorf("%s: converted %d, review %+v", task, res.Converted, res.Review)
+		}
+	}
+}
+
+func TestConvertSELinuxPermissiveReviewsConflictingAlias(t *testing.T) {
+	for _, task := range []string{
+		"community.general.selinux_permissive: { domain: a_t, name: b_t, permissive: true }",
+		"community.general.selinux_permissive: { domain: '', name: httpd_t, permissive: true }",
+	} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "different values") {
+			t.Errorf("%s: conversion = %s; converted %d; review %+v", task, res.HCL, res.Converted, res.Review)
+		}
+	}
+}
+
+func TestConvertSELinuxPermissiveReviewsFalse(t *testing.T) {
+	res := convertString(t, "- hosts: all\n  tasks:\n    - community.general.selinux_permissive: { domain: httpd_t, permissive: false }\n")
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, `on_remove = "delete"`) {
+		t.Fatalf("conversion = %s; converted %d; review %+v", res.HCL, res.Converted, res.Review)
+	}
+}
+
+func TestConvertSELinuxPermissiveReviewsInvalidDomain(t *testing.T) {
+	for _, task := range []string{
+		"community.general.selinux_permissive: { domain: my_permissive_t, permissive: true }",
+		"community.general.selinux_permissive: { name: permissive_httpd_t, permissive: true }",
+	} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "permissive_") {
+			t.Errorf("%s: conversion = %s; converted %d; review %+v", task, res.HCL, res.Converted, res.Review)
+		}
+	}
+}
+
+func TestConvertSELinuxPermissiveOmitsPermissiveAttribute(t *testing.T) {
+	res := convertString(t, "- hosts: all\n  tasks:\n    - community.general.selinux_permissive: { domain: httpd_t, permissive: true }\n")
+	if res.Converted != 1 || len(res.Review) != 0 {
+		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+	}
+	hcl := string(res.HCL)
+	if !strings.Contains(hcl, "selinux_permissive {") || !strings.Contains(hcl, `domain = "httpd_t"`) || strings.Contains(hcl, "permissive =") {
+		t.Fatalf("unexpected HCL:\n%s", hcl)
+	}
+}

@@ -1129,6 +1129,7 @@ var modules = map[string]func(*input) ([]step, string){
 	"iptables":                iptablesModule,
 	"seboolean":               sebooleanModule,
 	"sefcontext":              sefcontextModule,
+	"selinux_permissive":      selinuxPermissiveModule,
 	"nmcli":                   nmcliModule,
 	"seport":                  seportModule,
 	"get_url":                 getURLModule,
@@ -3224,6 +3225,32 @@ func sefcontextModule(in *input) ([]step, string) {
 	in.state("present", "present")
 	in.ignore("reload")
 	return one("selinux_fcontext", []attr{s("target", in.str("target")), s("setype", in.str("setype"))})
+}
+
+func selinuxPermissiveModule(in *input) ([]step, string) {
+	if !in.has("permissive") {
+		return nil, "requires permissive to be set"
+	}
+	domain := in.str("domain")
+	if in.has("domain") {
+		if in.has("name") && in.str("name") != domain {
+			return nil, "sets different values for domain and its name alias; check which domain Ansible will use"
+		}
+	} else {
+		domain = in.str("name")
+	}
+	if domain == "" {
+		return nil, "requires domain or name"
+	}
+	if strings.Contains(domain, "permissive_") {
+		return nil, fmt.Sprintf("domain %q contains \"permissive_\", which selinux_permissive refuses because semanage can't read it back", domain)
+	}
+	if !in.bool("permissive", false) {
+		return nil, "sets permissive: false; selinux_permissive makes a domain permissive, and takes it off only when the step is removed with on_remove = \"delete\""
+	}
+	return one("selinux_permissive", []attr{
+		s("domain", domain),
+	})
 }
 
 // seportModule converts community.general.seport for one port or range.

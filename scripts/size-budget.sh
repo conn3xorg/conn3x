@@ -41,7 +41,9 @@ set -euo pipefail
 # 3,851 KB: room for win_package's EXE installs (#1971), about 7 KB, and
 # 5 KB to spare. The converters were 3,839 KB on main at e5d64331 and
 # 3,846 KB with them.
-converter_budget=3851000
+# 3,856 KB: room for selinux_permissive's Ansible converter (#1976),
+# leaving about 4 KB to spare over the 3,852 KB measured in CI.
+converter_budget=3856000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
