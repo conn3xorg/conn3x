@@ -163,7 +163,7 @@ run() {
 case "${1:-}" in
 order | layout)
 	recipes="order::default order::tools helper::default"
-	[ "$1" = layout ] && recipes="rootrecipe rootattrs nestedattrs nestedrecipes"
+	[ "$1" = layout ] && recipes="rootrecipe rootattrs nestedattrs nestedrecipes::nested"
 	printf '{'
 	sep=''
 	for recipe in $recipes; do

@@ -687,7 +687,8 @@ func (c *conv) runFiles(b *book) error {
 		}
 	}
 	// Chef finds recipes in recipes/ at any depth, by their base name, and
-	// in YAML and JSON too.
+	// in YAML and JSON too. When two share a base name, which one Chef runs
+	// is a race in its parallel cookbook sync.
 	ents, err = c.readDir(b, "recipes")
 	if err != nil {
 		return err

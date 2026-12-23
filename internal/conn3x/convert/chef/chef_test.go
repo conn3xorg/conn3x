@@ -763,15 +763,18 @@ func TestLayoutMatchesCinc(t *testing.T) {
 		t.Fatal(err)
 	}
 	for book, want := range map[string]struct{ cinc, file string }{
-		"rootrecipe":    {"package[tree]", "rootrecipe/recipe.rb"},            // not recipes/default.rb's bc
-		"rootattrs":     {"package[file]", ""},                                // the attributes.rb value
-		"nestedattrs":   {"package[jq]", "nestedattrs/attributes/sub/"},       // attributes/sub/pkg.rb's value
-		"nestedrecipes": {"package[diffutils]", "nestedrecipes/recipes/sub/"}, // recipes/sub/default.rb, not recipes/default.rb's tree
+		"rootrecipe":  {"package[tree]", "rootrecipe/recipe.rb"},      // not recipes/default.rb's bc
+		"rootattrs":   {"package[file]", ""},                          // the attributes.rb value
+		"nestedattrs": {"package[jq]", "nestedattrs/attributes/sub/"}, // attributes/sub/pkg.rb's value
+		// recipes/sub/nested.rb, by its base name; a recipes/sub/default.rb
+		// beside recipes/default.rb would race Cinc's cookbook sync.
+		"nestedrecipes::nested": {"package[diffutils]", "nestedrecipes/recipes/sub/"},
 	} {
 		if len(got[book]) != 1 || got[book][0][0] != want.cinc {
 			t.Errorf("%s: Cinc ran %v, want %s", book, got[book], want.cinc)
 		}
-		res, err := Convert(filepath.Join(cookbooks, book), "", []string{cookbooks})
+		dir, _, _ := strings.Cut(book, "::")
+		res, err := Convert(filepath.Join(cookbooks, dir), "", []string{cookbooks})
 		if err != nil {
 			t.Fatal(err)
 		}
