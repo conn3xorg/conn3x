@@ -427,6 +427,9 @@ func TestStructuredRescan60(t *testing.T) {
 		"F-T1 alias and map":   {vars: "    y: {1: bob}\n    x: {\"01\": \"lftp {{ p }} h\"}\n", tasks: "    - set_fact: {x: \"{{ y }}\"}\n    - user: {name: \"{{ x.1 }}\"}\n"},
 		"F-X1 exact then text": {vars: "    us: [lftp, \"{{ p }}\", h]\n", tasks: "    - package: {name: \"{{ us }}\"}\n    - package: {name: \"pre{{ us }}\"}\n"},
 		"F-X1 exact then list": {vars: "    us: [lftp, \"{{ p }}\", h]\n", tasks: "    - package: {name: \"{{ us }}\"}\n    - package: {name: [\"{{ us }}\"]}\n"},
+		"F-N1 loop alias item": {vars: "    us: [lftp, \"{{ p }}\", h]\n    w: [\"{{ us }}\"]\n    x: [\"{{ w }}\"]\n", tasks: "    - package: {name: \"{{ item }}\"}\n      loop: \"{{ x }}\"\n"},
+		"F-N1 loop nested lit": {vars: "    xs: [[lftp, \"{{ p }}\", h]]\n", tasks: "    - package: {name: \"{{ item }}\"}\n      loop: \"{{ xs }}\"\n"},
+		"F-N1 literal reads":   {vars: "    q: \"lftp {{ p }} h\"\n", tasks: "    - package: {name: \"{{ item }}\"}\n      loop: [[\"{{ q }}\"]]\n"},
 		"cycle":                {vars: "    a: \"{{ b }}\"\n    b: \"{{ a }}\"\n    q: \"lftp {{ p }} h\"\n", tasks: "    - user: {name: \"{{ a }}\"}\n      vars: {b: \"{{ q }}\"}\n"},
 	} {
 		t.Run(name, func(t *testing.T) {

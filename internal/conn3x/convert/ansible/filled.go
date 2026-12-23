@@ -672,9 +672,10 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 					return false
 				}
 			case c.listOK && composite[c.name]:
-				// A loop's item: a list of plain values, as the argument's
-				// one span; never a map, nor a list of lists or maps.
-				if mapy[c.name] || nested[c.name] || !c.exact {
+				// A loop's item: only a literal list of plain values that
+				// read no name, as the argument's one span (rescan 60);
+				// never a map, a list of lists or maps, or one a name holds.
+				if mapy[c.name] || nested[c.name] || !c.exact || scalarBound[c.name] || notPlainList[c.name] {
 					return false
 				}
 			}

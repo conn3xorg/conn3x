@@ -597,7 +597,9 @@ func loopItems(items *yaml.Node, mod, k string, listOK, dict, whole bool, fields
 			lr.ok = false
 		}
 		for _, c := range seq(n) {
-			if c = deref(c); c != nil && c.Kind != yaml.ScalarNode {
+			// A list item's own items: plain values that read no name
+			// (rescan 60).
+			if c = deref(c); c == nil || c.Kind != yaml.ScalarNode || jinjaIn(c.Value) || strings.Contains(c.Value, "{%") {
 				lr.ok = false
 			}
 		}
