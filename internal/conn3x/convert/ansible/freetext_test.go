@@ -69,6 +69,7 @@ func TestStructuralRuleRescan55(t *testing.T) {
 		"F-K1 user with an at":        {tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n      vars: {ansible_user: \"admin@{{ cred }}\"}\n"},
 		"an ansible_ var":             {tasks: "    - shell: \"lftp {{ ansible_mine }}@h\"\n      vars: {ansible_mine: \"{{ cred }}\"}\n    - file: {path: \"/srv/{{ cred }}\", state: directory}\n"},
 		"ansible_loop's items":        {tasks: "    - shell: \"lftp {{ ansible_loop.allitems[0] }}@h\"\n      loop: [ZZSlit]\n      loop_control: {extended: true}\n"},
+		"F-A1 URL loop item":          {tasks: "    - yum: {name: \"{{ item }}\"}\n      loop: [\"https://{{ cred }}{{ at }}h/x.rpm\"]\n      vars: {at: \"@\"}\n    - file: {path: \"/srv/{{ cred }}\", state: directory}\n"},
 		"F-L1 literal in loop Jinja":  {tasks: "    - shell: \"lftp {{ item }}@h\"\n      loop: \"{{ creds | default(['admin:ZZSlit']) }}\"\n"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -308,7 +308,7 @@ func freeTextReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(strin
 				if k == "_raw" && structuredModule(mod) {
 					continue
 				}
-				if k == "args" || !structured(mod, k) || !structuredShape(mod, k, v) {
+				if k == "args" || !structured(mod, k) || !structuredShape(mod, k, v) || !loopShape(t, mod, k, v) {
 					readsFree(k, v, seen, f)
 				}
 			}
@@ -442,6 +442,63 @@ func connectionVar(k string, v *yaml.Node, f func(string)) {
 	scalarsIn(v, func(s string) { freeNames(s, false, f) })
 }
 
+// loopShape reports whether the loop items structured argument k of
+// task t reads, through its loop var, keep one value's shape too, as
+// yum's name: "{{ item }}" over a URL wouldn't. When they don't, the
+// argument is free text, and so its loop is.
+func loopShape(t map[string]*yaml.Node, mod, k string, v *yaml.Node) bool {
+	loopVar := firstOf(scalar(mapping(deref(t["loop_control"]))["loop_var"]), "item")
+	reads, whole := false, false
+	attrs := map[string]bool{}
+	attr := regexp.MustCompile(`\b` + regexp.QuoteMeta(loopVar) + `\b(?:\.(\w+)|\[\s*['"](\w+)['"]\s*\])?`)
+	scalarsIn(v, func(s string) {
+		freeNames(s, false, func(x string) {
+			reads = reads || x == loopVar || x == "ansible_loop" || x == "*"
+			whole = whole || x == "ansible_loop" || x == "*"
+		})
+		for _, sp := range jinjaSpans(s) {
+			for _, m := range attr.FindAllStringSubmatch(s[sp[0]:sp[1]], -1) {
+				if a := m[1] + m[2]; a != "" {
+					attrs[a] = true
+				} else {
+					whole = true
+				}
+			}
+		}
+	})
+	if !reads {
+		return true
+	}
+	for lk, lv := range t {
+		if lk != "loop" && !strings.HasPrefix(lk, "with_") {
+			continue
+		}
+		items := deref(lv)
+		if items == nil || items.Kind != yaml.SequenceNode {
+			if !structuredShape(mod, k, lv) {
+				return false
+			}
+			continue
+		}
+		// An item's field the argument reads, or the item whole.
+		for _, it := range items.Content {
+			m := mapping(deref(it))
+			if whole || len(m) == 0 {
+				if !structuredShape(mod, k, it) {
+					return false
+				}
+				continue
+			}
+			for a := range attrs {
+				if !structuredShape(mod, k, m[a]) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // outsideJinja is s with its Jinja spans taken out.
 func outsideJinja(s string) string {
 	return jinjaReplace(s, func(string) string { return "" })
@@ -452,7 +509,10 @@ func outsideJinja(s string) string {
 var pathLike = map[string]bool{"path": true, "dest": true, "src": true, "home": true, "keyring": true, "file": true, "configfile": true,
 	"sudoers_path": true, "cron_file": true, "blacklist_file": true, "sysctl_file": true, "reposdir": true, "fstab": true, "link": true,
 	"module_path": true, "new_module_path": true, "csr_path": true, "privatekey_path": true, "signing_key": true, "public_key": true,
-	"dev": true, "device": true, "physical_path": true, "drive": true, "shell": true, "exclude_path": true, "virtualenv_python": true}
+	"dev": true, "device": true, "elements": true, "physical_path": true, "drive": true, "shell": true, "exclude_path": true, "virtualenv_python": true}
+
+// driveLetter is a Windows path's drive.
+var driveLetter = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 
 // fileNameIsPath are modules whose name argument is a path.
 var fileNameIsPath = map[string]bool{"file": true, "lineinfile": true, "blockinfile": true, "stat": true, "mount": true, "alternatives": true}
@@ -467,6 +527,9 @@ func structuredShape(mod, k string, v *yaml.Node) bool {
 	ok := true
 	scalarsIn(v, func(s string) {
 		out := jinjaReplace(s, func(string) string { return "J1nja" })
+		if path {
+			out = driveLetter.ReplaceAllString(out, "") // C:\ on Windows
+		}
 		bad := ":@ \t\n"
 		if !path {
 			bad += "/"
