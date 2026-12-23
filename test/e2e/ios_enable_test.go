@@ -26,14 +26,14 @@ import (
 //	archive / path unix:conn3x (flash:conn3x on hardware)
 //	banner motd #
 //	Authorised users only.
-//	% Access denied to everyone else
 //	Enter your password:
 //	#
 //
-// The banner reads like enable's prompts, so the run checks Conn3x waits
-// for the real prompt. The circuit adds an exec banner with a line ending
-// in "password:" too, which later logins in the test meet after the motd
-// (ios_banner refuses a line starting with %, so that one is set by hand).
+// The banner reads like enable's prompt, so the run checks Conn3x waits
+// for the real one. The circuit adds an exec banner with a line ending in
+// "password:" too, which later logins in the test meet after the motd.
+// Keep % lines out of the banner: a device refusing something prints
+// those.
 // It renames the device to c3x-enable and sets the exec banner, and
 // leaves both so.
 func TestIOSEnable(t *testing.T) {
