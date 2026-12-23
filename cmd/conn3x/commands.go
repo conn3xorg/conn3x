@@ -481,12 +481,7 @@ func makeShutdownCh() <-chan struct{} {
 	signalCh := make(chan os.Signal, 4)
 	signal.Notify(signalCh, ignoreSignals...)
 	signal.Notify(signalCh, forwardSignals...)
-	go func() {
-		for {
-			<-signalCh
-			resultCh <- struct{}{}
-		}
-	}()
+	go relayInterrupts(signalCh, resultCh) // CONN3X: see conn3x_interrupt.go (#2338)
 
 	return resultCh
 }

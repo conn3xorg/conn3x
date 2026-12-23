@@ -7,7 +7,6 @@ package tofu
 
 import (
 	"errors"
-	"fmt"
 	"sync/atomic"
 
 	"github.com/zclconf/go-cty/cty"
@@ -16,7 +15,6 @@ import (
 	"github.com/opentofu/opentofu/internal/plans"
 	"github.com/opentofu/opentofu/internal/providers"
 	"github.com/opentofu/opentofu/internal/states"
-	"github.com/opentofu/opentofu/internal/tfdiags"
 )
 
 // stopHook is a private Hook implementation that OpenTofu uses to
@@ -28,12 +26,6 @@ type stopHook struct {
 var _ Hook = (*stopHook)(nil)
 
 func (h *stopHook) PreApply(addr addrs.AbsResourceInstance, gen states.Generation, action plans.Action, priorState, plannedNewState cty.Value) (HookAction, error) {
-	if h.Stopped() {
-		// CONN3X: name the step that the interrupt kept from starting (#2338).
-		var diags tfdiags.Diagnostics
-		return HookActionHalt, diags.Append(tfdiags.Sourceless(tfdiags.Error, "execution halted",
-			fmt.Sprintf("%s was not started, because the run was interrupted.", addr))).Err()
-	}
 	return h.hook()
 }
 

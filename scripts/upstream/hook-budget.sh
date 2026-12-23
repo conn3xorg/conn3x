@@ -9,6 +9,11 @@
 # Every file that came from OpenTofu and now differs from <upstream-tag>
 # must carry a "CONN3X:" comment explaining the change, and no more than
 # <max-files> of them may differ. Conn3x's own trees don't count.
+#
+# CI's limit is 10. The 10th, from #2338, is backend/local's
+# backend_apply.go: apply runs under OpenTofu's own cancelCtx, so a second
+# Ctrl-C reaches the steps the first one left running. Nothing outside
+# that file can hand apply that context.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
