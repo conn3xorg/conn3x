@@ -190,7 +190,7 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		"ansible_play_hosts": true, "ansible_play_batch": true, "ansible_play_hosts_all": true, "ansible_play_name": true,
 		"ansible_play_role_names": true, "ansible_role_names": true, "role_names": true, "ansible_index_var": true}
 	composite, scalarBound := map[string]bool{}, map[string]bool{}
-	aliases, noAlias := map[string][]string{}, map[string]bool{}
+	aliases, noAlias, notMaps := map[string][]string{}, map[string]bool{}, map[string]bool{}
 	refName := func(x ref) string {
 		if x.field != "" {
 			return x.root + "." + x.field
@@ -235,6 +235,9 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		switch n.Kind {
 		case yaml.SequenceNode:
 			for _, it := range n.Content {
+				if m := deref(it); m == nil || m.Kind != yaml.MappingNode {
+					notMaps[k] = true // an item a field read can't find a field in
+				}
 				bindAs(k+".[]", it, 1)
 				for _, kv := range pairs(deref(it)) {
 					bindAs(k+"."+kv[0].Value, kv[1], 1)
@@ -469,6 +472,8 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		switch {
 		case !isBound && (suffix == "" || !rootBound):
 			return false
+		case suffix != "" && suffix != "[]" && notMaps[root]:
+			return false // an item that isn't a map, a list or a name: its field isn't here
 		case !isBound, c.rootOnly:
 			return true
 		case b[c.name], !c.listOK && composite[c.name]:

@@ -433,6 +433,7 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 	loopVar := firstOf(scalar(mapping(deref(t["loop_control"]))["loop_var"]), "item")
 	isLoop := func(n string) bool { return n == loopVar || n == "ansible_loop" || n == "item" }
 	fields, whole, loops := map[string]bool{}, false, false
+	outer := false // item under another loop_var: an outer loop's, which isn't here
 	scalarsIn(v, func(s string) {
 		for _, sp := range jinjaSpans(s) {
 			span := s[sp[0]:sp[1]]
@@ -440,6 +441,8 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 			for i, ref := range append([]ref{head}, rest...) {
 				switch {
 				case ref.root == "":
+				case ref.root == "item" && loopVar != "item":
+					outer = true
 				case isLoop(ref.root):
 					loops = true
 					// Only the head's own field narrows what it reads; the
@@ -456,12 +459,18 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 			// The loop var written anywhere else in the span, as in a
 			// subscript, is a read of the item whole.
 			for _, m := range jinjaWord.FindAllString(stripQuoted(span), -1) {
+				if m == "item" && loopVar != "item" {
+					outer = true
+				}
 				if isLoop(m) && m != head.root {
 					loops, whole = true, true
 				}
 			}
 		}
 	})
+	if outer {
+		return r, false
+	}
 	if !loops {
 		return r, true
 	}
