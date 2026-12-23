@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/zclconf/go-cty/cty"
 
@@ -80,9 +81,18 @@ var iosUserKind = cliKind{
 	deletes:  true,
 	config:   func(v cty.Value) cliWant { return iosUserFrom(v) },
 	remove:   func(v cty.Value, running string) []string { return iosUserFrom(v).RemoveCommands(running) },
-	guard: func(v cty.Value, _, _ string) error {
-		return iosUserFrom(v).Guard(stringOr(v.GetAttr("ssh").GetAttr("user"), ""))
-	},
+	guard:    func(v cty.Value, _, _ string) error { return iosUserFrom(v).Guard(iosLogin(v)) },
+}
+
+// iosLogin is the account Conn3x logs in as: the ssh block's user, or the
+// User its ssh_config_file gives. "" when it can't be worked out, which
+// Guard refuses.
+func iosLogin(v cty.Value) string {
+	cfg, err := sshConfig(v.GetAttr("ssh"))
+	if err != nil {
+		return ""
+	}
+	return cfg.User
 }
 
 func iosUserSchema() providers.Schema {
@@ -133,9 +143,14 @@ func planIOSUser(req providers.PlanResourceChangeRequest) providers.PlanResource
 // as applyEOSUser does, and refuses to delete the login it uses.
 func applyIOSUser(ctx context.Context, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
 	if req.PlannedState.IsNull() && !req.PriorState.IsNull() && req.PriorState.GetAttr("on_remove").AsString() == onRemoveDelete {
-		if name := req.PriorState.GetAttr("name").AsString(); name == stringOr(req.PriorState.GetAttr("ssh").GetAttr("user"), "") {
-			var resp providers.ApplyResourceChangeResponse
-			resp.Diagnostics = resp.Diagnostics.Append(fmt.Errorf("ios_user: Conn3x logs in as %s, so it won't delete that account; set on_remove = \"forget\" to drop the step", name))
+		var resp providers.ApplyResourceChangeResponse
+		name, login := req.PriorState.GetAttr("name").AsString(), iosLogin(req.PriorState)
+		if login == "" {
+			resp.Diagnostics = resp.Diagnostics.Append(fmt.Errorf("ios_user: Conn3x can't tell which account it logs in as, so it won't delete %s; set on_remove = \"forget\" to drop the step", name))
+			return resp
+		}
+		if strings.EqualFold(name, login) {
+			resp.Diagnostics = resp.Diagnostics.Append(fmt.Errorf("ios_user: Conn3x logs in as %s, so it won't delete that account; set on_remove = \"forget\" to drop the step", login))
 			return resp
 		}
 	}

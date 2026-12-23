@@ -46,6 +46,9 @@ func (b Banner) Validate() error {
 		if strings.HasPrefix(strings.TrimSpace(l), "%") {
 			return fmt.Errorf("a banner line can't start with %%, since IOS's own refusals do: %q", l)
 		}
+		if strings.HasPrefix(l, "ERROR:") {
+			return fmt.Errorf("a banner line can't start with ERROR:, since some of IOS's refusals do: %q", l)
+		}
 	}
 	if b.delim() == 0 {
 		return fmt.Errorf("text holds every delimiter IOS could end it with (%s); drop one of them", bannerDelims)

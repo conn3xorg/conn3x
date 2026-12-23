@@ -217,7 +217,7 @@ func (u User) withPurge(config string, cmds []string) []string {
 		return cmds
 	}
 	for _, n := range users(config) {
-		if n != u.Name && !slices.Contains(u.Keep, n) {
+		if !strings.EqualFold(n, u.Name) && !slices.ContainsFunc(u.Keep, func(k string) bool { return strings.EqualFold(k, n) }) {
 			cmds = append(cmds, removeUser(config, n)...)
 		}
 	}
@@ -249,12 +249,17 @@ func (u User) RemoveCommands(config string) []string {
 
 // Guard refuses what would lock out login, the account Conn3x uses:
 // removing it, a privilege under 15, a view, which limits the commands it
-// can run, or a purge that doesn't keep it.
+// can run, or a purge that doesn't keep it. Names compare without case,
+// as IOS's local logins do unless aaa local authentication is set to
+// local-case.
 func (u User) Guard(login string) error {
-	if u.Purge && login != u.Name && !slices.Contains(u.Keep, login) {
+	if login == "" {
+		return errors.New("Conn3x can't tell which account it logs in as, so it won't change accounts")
+	}
+	if u.Purge && !strings.EqualFold(login, u.Name) && !slices.ContainsFunc(u.Keep, func(k string) bool { return strings.EqualFold(k, login) }) {
 		return fmt.Errorf("Conn3x logs in as %s, and purge would remove that account; add it to keep_users", login)
 	}
-	if u.Name != login {
+	if !strings.EqualFold(u.Name, login) {
 		return nil
 	}
 	switch {

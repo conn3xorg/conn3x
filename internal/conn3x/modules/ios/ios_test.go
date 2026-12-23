@@ -196,6 +196,8 @@ func TestSession(t *testing.T) {
 type fakeIOS struct {
 	show     map[string]string
 	refuse   string // a line the shell refuses with % Invalid input
+	refuseAs string // what it says instead, when set
+	noTimer  bool   // configure terminal revert timer isn't taken
 	pending  bool
 	scripts  []string
 	reverted bool
@@ -221,9 +223,12 @@ func (f *fakeIOS) RunShell(_ context.Context, stdin []byte) (ssh.Result, error) 
 	for _, l := range strings.Split(s, "\n") {
 		out.WriteString("r2#" + l + "\n")
 		switch {
+		case strings.HasPrefix(l, "configure terminal revert timer") && f.noTimer:
 		case strings.HasPrefix(l, "configure terminal revert timer"):
 			out.WriteString("Rollback Confirmed Change: Backing up current running config to unix:arch-Nov-14-15-59-51.797-0\n")
 			f.pending = true
+		case f.refuse != "" && strings.TrimSpace(l) == f.refuse && f.refuseAs != "":
+			out.WriteString(f.refuseAs + "\n")
 		case f.refuse != "" && strings.TrimSpace(l) == f.refuse:
 			out.WriteString("                ^\n% Invalid input detected at '^' marker.\n")
 		case l == "configure revert now":

@@ -129,10 +129,91 @@ func TestUserGuard(t *testing.T) {
 		"purge keeping login":          {User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"ops"}}, true},
 		"purge from the login's step":  {User{Name: "ops", Privilege: 15, Purge: true}, true},
 		"another account given a view": {User{Name: "alice", Privilege: -1, View: "netops"}, true},
+		// IOS's local logins ignore case unless local-case is set.
+		"login in other case removed":  {User{Name: "OPS", Privilege: -1, Absent: true}, false},
+		"login in other case demoted":  {User{Name: "Ops", Privilege: 1}, false},
+		"purge keeping login, in case": {User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"OPS"}}, true},
 	} {
 		if err := tc.u.Guard("ops"); (err == nil) != tc.ok {
 			t.Errorf("%s: Guard = %v", name, err)
 		}
+	}
+	if (User{Name: "admin", Privilege: -1, Absent: true}).Guard("Admin") == nil {
+		t.Error("removed admin while logged in as Admin")
+	}
+	// Without the login, no account change goes ahead.
+	if (User{Name: "alice", Privilege: 15}).Guard("") == nil {
+		t.Error("no login, and no refusal")
+	}
+}
+
+// keep_users and the step's own name compare without case.
+func TestUserPurgeIgnoresCase(t *testing.T) {
+	cfg := "username ops privilege 15 secret 9 " + oldHash + "\nusername admin secret 9 " + oldHash + "\nusername alice secret 9 " + oldHash + "\nusername ALICE secret 9 " + oldHash + "\n"
+	if got := (User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"OPS", "Admin"}}).Commands(cfg); got != nil {
+		t.Errorf("purge took %q", got)
+	}
+}
+
+// Mask leaves no secret in text bound for a log or an error: every
+// lines_wo kind of line, a username's secret or password, and a line as a
+// session echoes it after the prompt.
+func TestMask(t *testing.T) {
+	for in, want := range map[string]string{
+		"tacacs-server key MyKey99":                     "tacacs-server key <hidden>",
+		" key MyKey99":                                  " key <hidden>",
+		"ntp authentication-key 1 md5 MyKey99 7":        "ntp authentication-key <hidden>",
+		"username alice secret 9 " + oldHash:            "username alice secret <hidden>",
+		"username bob password 7 0822455D0A16MyKey99":   "username bob password <hidden>",
+		"r2(config)#username alice secret 9 " + oldHash: "r2(config)#username alice secret <hidden>",
+		"description uplink":                            "description uplink",
+		"  key-hash " + rsaHash:                         "  key-hash " + rsaHash,
+	} {
+		if got := Mask(in); got != want {
+			t.Errorf("Mask(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// IOS refuses some lines with ERROR: at the start of a line, and that
+// fails the apply, masked; ERROR: inside a line it echoes doesn't.
+func TestSessionErrors(t *testing.T) {
+	for out, n := range map[string]int{
+		"ERROR: Can not have both a user password and a user secret\n": 1,
+		"r2(config-if)#description ERROR: x\n":                         0,
+		" description ERROR: x\n":                                      0,
+		"% Invalid input detected at '^' marker.\n":                    1,
+	} {
+		if got := sessionErrors(out); len(got) != n {
+			t.Errorf("sessionErrors(%q) = %q", out, got)
+		}
+	}
+	ctx := context.Background()
+	line := "username bob secret 9 " + oldHash
+	f := &fakeIOS{show: map[string]string{"show running-config": "Current configuration : 1 bytes\n" + usersConfig + "end\n"}, refuse: line,
+		refuseAs: "ERROR: Can not have both a user password and a user secret"}
+	base, _ := RunningConfig(ctx, f)
+	diff, err := Apply(ctx, f, reconnectTo(f), base, []string{line, "interface Loopback1", " description ERROR: x"}, time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "Can not have both") || !f.reverted {
+		t.Fatalf("refused secret: %v, reverted %v", err, f.reverted)
+	}
+	if strings.Contains(err.Error()+diff, oldHash) || !strings.Contains(diff, "username bob secret <hidden>") {
+		t.Errorf("the hash got out: %v\n%s", err, diff)
+	}
+	// A refusal that quotes the line has it masked.
+	f = &fakeIOS{show: f.show, refuse: line, refuseAs: "% Bad secret: " + line}
+	if _, err := Apply(ctx, f, reconnectTo(f), base, []string{line}, time.Millisecond); err == nil || strings.Contains(err.Error(), oldHash) {
+		t.Errorf("a refusal quoting the secret: %v", err)
+	}
+	// What the device said, in an error, has the secret masked.
+	f = &fakeIOS{show: f.show, noTimer: true}
+	if _, err := Apply(ctx, f, reconnectTo(f), base, []string{line}, time.Millisecond); err == nil || strings.Contains(err.Error(), oldHash) || !strings.Contains(err.Error(), "secret <hidden>") {
+		t.Errorf("no revert timer: %v", err)
+	}
+	// A refusal that isn't one passes.
+	f = &fakeIOS{show: f.show}
+	if _, err := Apply(ctx, f, reconnectTo(f), base, []string{"interface Loopback1", " description ERROR: x"}, time.Millisecond); err != nil {
+		t.Errorf("description ERROR: x: %v", err)
 	}
 }
 

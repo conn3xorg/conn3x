@@ -24,7 +24,7 @@ step "warning" {
 
 **In sync.** IOS prints every banner's delimiter as `^C`, whatever was typed, either as `banner motd ^CText^C` on one line or with the text on the lines between. Conn3x reads the text between the two, and compares it with yours. A line break at the start or end of the text isn't compared, so a heredoc's trailing one doesn't matter. A banner changed by hand shows as out of sync, and the next apply puts yours back.
 
-**What a banner can't hold.** Printable text and line breaks only. A line can't start with `%`, since IOS's own refusals do, and Conn3x reads them from the output of the session that types the banner. A banner already on the device with such a line, set by hand or by another tool, is fine: when Conn3x reads `show running-config` it skips the text between `banner <type> ^C` and the closing `^C`.
+**What a banner can't hold.** Printable text and line breaks only. A line can't start with `%` or `ERROR:`, since IOS's own refusals do, and Conn3x reads them from the output of the session that types the banner. A banner already on the device with such a line, set by hand or by another tool, is fine: when Conn3x reads `show running-config` it skips the text between `banner <type> ^C` and the closing `^C`.
 
 ## Removal
 

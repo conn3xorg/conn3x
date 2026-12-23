@@ -4,7 +4,11 @@
 package provider
 
 import (
+	"bytes"
 	"fmt"
+	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -23,9 +27,10 @@ type fakeIOSDevice struct {
 	mu      sync.Mutex
 	running string
 	seen    strings.Builder // every command and session, for leak checks
+	refuse  string          // a session holding this is refused with ERROR:
 }
 
-func newFakeIOSDevice(t *testing.T, running string) (*fakeIOSDevice, cty.Value) {
+func newFakeIOSDevice(t *testing.T, running string, edit ...func(map[string]cty.Value)) (*fakeIOSDevice, cty.Value) {
 	t.Helper()
 	s := sshtest.New(t)
 	f := &fakeIOSDevice{running: running}
@@ -37,6 +42,9 @@ func newFakeIOSDevice(t *testing.T, running string) (*fakeIOSDevice, cty.Value) 
 		"private_key_file": cty.StringVal(s.KeyFile(t)),
 		"known_hosts_file": cty.StringVal(s.KnownHosts(t)),
 		"confirm_after":    cty.StringVal("10ms"),
+	}
+	for _, e := range edit {
+		e(conn)
 	}
 	t.Cleanup(func() { _ = FinishEOS() })
 	return f, eosStep("conn3x_ios_commit", nil, conn).GetAttr("ssh")
@@ -59,6 +67,12 @@ func (f *fakeIOSDevice) run(cmd string, stdin []byte) (string, int) {
 	}
 	var out strings.Builder
 	var cmds []string
+	if strings.Contains(string(stdin), "configure revert now") {
+		return "Rollback Done\n", 0
+	}
+	if f.refuse != "" && strings.Contains(string(stdin), f.refuse) {
+		return "Rollback Confirmed Change: Backing up current running config to unix:conn3x-1\nERROR: Can not have both a user password and a user secret\n", 0
+	}
 	for _, l := range strings.Split(string(stdin), "\n") {
 		switch {
 		case strings.HasPrefix(l, "configure terminal revert timer"):
@@ -91,6 +105,7 @@ func iosUserApply(req providers.ApplyResourceChangeRequest) providers.ApplyResou
 // never lets the password out.
 func TestIOSUser(t *testing.T) {
 	t.Setenv(hmacKeyEnv, strings.Repeat("k", 32))
+	logs := captureLog(t)
 	const pw, pw2 = "Sup3r-Secret-1", "Sup3r-Secret-2"
 	f, conn := newFakeIOSDevice(t, "hostname r1\nusername ops privilege 15 secret 9 $9$opsopsopsopsop$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ\nusername old privilege 1 secret 9 $9$oldoldoldoldol$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ\n")
 	step := func(attrs map[string]cty.Value) cty.Value {
@@ -133,9 +148,11 @@ func TestIOSUser(t *testing.T) {
 		!strings.Contains(running, "  key-hash ssh-rsa A5613DAC36241BD08D9A5C05A1ED602A") {
 		t.Errorf("running:\n%s", running)
 	}
-	if !state.GetAttr("password_wo").IsNull() || !strings.HasPrefix(state.GetAttr("password_hmac").AsString(), passwordTag) {
+	// State holds the HMAC alone: no password, and no hash.
+	if !state.GetAttr("password_wo").IsNull() || !strings.HasPrefix(state.GetAttr("password_hmac").AsString(), passwordTag) || strings.Contains(fmt.Sprintf("%#v", state), "$9$") {
 		t.Errorf("state: %#v", state)
 	}
+	firstHMAC := state.GetAttr("password_hmac")
 
 	// The second time: in sync, and the plan changes nothing.
 	read := iosUserKind.read(ctx, providers.ReadResourceRequest{PriorState: state})
@@ -162,6 +179,9 @@ func TestIOSUser(t *testing.T) {
 	}
 	if f.config() == before {
 		t.Error("the new secret never reached the device")
+	}
+	if h := state.GetAttr("password_hmac"); h.RawEquals(firstHMAC) || !h.RawEquals(p2.PlannedState.GetAttr("password_hmac")) {
+		t.Errorf("password_hmac after a new password: %#v, was %#v", h, firstHMAC)
 	}
 
 	// A secret changed by hand reads as out of sync.
@@ -213,7 +233,138 @@ func TestIOSUser(t *testing.T) {
 	f.mu.Lock()
 	leak("device", f.seen.String())
 	f.mu.Unlock()
+	leak("log", logs.String())
+	if strings.Contains(logs.String(), "secret 9 $9$") || !strings.Contains(logs.String(), "username alice secret <hidden>") {
+		t.Errorf("logs:\n%s", logs.String())
+	}
 	if leaks != nil {
 		t.Errorf("the password reached: %v", leaks)
+	}
+}
+
+// captureLog collects what the provider logs for the rest of the test.
+func captureLog(t *testing.T) *bytes.Buffer {
+	var b bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&b)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	return &b
+}
+
+// A refused secret fails the apply, with neither it nor its hash in the
+// error or the log; ios_config's lines_wo stay out of the log too.
+func TestIOSSecretsStayOutOfLogsAndErrors(t *testing.T) {
+	t.Setenv(hmacKeyEnv, strings.Repeat("k", 32))
+	logs := captureLog(t)
+	const pw, key = "Refused-Pass-1", "TacacsKey-77"
+	f, conn := newFakeIOSDevice(t, "hostname r1\nusername ops privilege 15 secret 9 $9$opsopsopsopsop$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ\n")
+	f.refuse = "username bob secret 9"
+	cfg := onSwitch(eosStep("conn3x_ios_user", map[string]cty.Value{"name": cty.StringVal("bob"), "password_wo": cty.StringVal(pw)}, nil), conn)
+	null := cty.NullVal(cfg.Type())
+	p := planIOSUser(providers.PlanResourceChangeRequest{PriorState: null, ProposedNewState: cfg, Config: cfg})
+	a := applyIOSUser(ctx, providers.ApplyResourceChangeRequest{PriorState: null, PlannedState: p.PlannedState, Config: cfg})
+	err := a.Diagnostics.Err()
+	if err == nil || !strings.Contains(err.Error(), "Can not have both") {
+		t.Fatalf("a refused secret: %v", err)
+	}
+	if strings.Contains(err.Error(), "$9$") || strings.Contains(err.Error(), pw) {
+		t.Errorf("the error holds the secret: %v", err)
+	}
+
+	f.refuse = ""
+	r := resourceTypes["conn3x_ios_config"]
+	c := onSwitch(eosStep("conn3x_ios_config", map[string]cty.Value{
+		"lines_wo": cty.ListVal([]cty.Value{cty.StringVal("tacacs-server key " + key)}),
+	}, nil), conn)
+	cp := r.plan(providers.PlanResourceChangeRequest{PriorState: cty.NullVal(c.Type()), Config: c, ProposedNewState: c})
+	if err := r.apply(ctx, providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(c.Type()), PlannedState: cp.PlannedState, Config: c}).Diagnostics.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.config(), "tacacs-server key "+key) {
+		t.Fatalf("lines_wo never reached the device:\n%s", f.config())
+	}
+	if out := logs.String(); strings.Contains(out, key) || strings.Contains(out, pw) || strings.Contains(out, "$9$") || !strings.Contains(out, "tacacs-server key <hidden>") {
+		t.Errorf("logs:\n%s", out)
+	}
+}
+
+// The guards go by the login Conn3x really uses, from ssh_config_file when
+// the ssh block has no user, and compare it without case.
+func TestIOSUserLoginFromSSHConfig(t *testing.T) {
+	sshCfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(sshCfg, []byte("Host *\n  User Ops\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, conn := newFakeIOSDevice(t, "hostname r1\nusername ops privilege 15 secret 9 $9$opsopsopsopsop$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ\n", func(c map[string]cty.Value) {
+		c["user"] = cty.NullVal(cty.String)
+		c["ssh_config_file"] = cty.StringVal(sshCfg)
+	})
+	for name, attrs := range map[string]map[string]cty.Value{
+		"demote": {"name": cty.StringVal("ops"), "privilege": cty.NumberIntVal(1)},
+		"absent": {"name": cty.StringVal("OPS"), "state": cty.StringVal("absent")},
+		"purge":  {"name": cty.StringVal("alice"), "purge": cty.True},
+	} {
+		c := onSwitch(eosStep("conn3x_ios_user", attrs, nil), conn)
+		p := planIOSUser(providers.PlanResourceChangeRequest{PriorState: cty.NullVal(c.Type()), ProposedNewState: c, Config: c})
+		if err := applyIOSUser(ctx, providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(c.Type()), PlannedState: p.PlannedState, Config: c}).Diagnostics.Err(); err == nil || !strings.Contains(err.Error(), "logs in as Ops") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	ops := onSwitch(eosStep("conn3x_ios_user", map[string]cty.Value{"name": cty.StringVal("ops"), "on_remove": cty.StringVal(onRemoveDelete)}, nil), conn)
+	if err := destroy(iosUserApply, ops); err == nil || !strings.Contains(err.Error(), "won't delete that account") {
+		t.Errorf("deleting the login: %v", err)
+	}
+	if !strings.Contains(f.config(), "username ops privilege 15") {
+		t.Errorf("ops changed:\n%s", f.config())
+	}
+	// With no user anywhere, Conn3x can't tell its login, and deletes nothing.
+	vals := ops.AsValueMap()
+	sshVals := vals["ssh"].AsValueMap()
+	sshVals["ssh_config_file"] = cty.NullVal(cty.String)
+	vals["ssh"] = cty.ObjectVal(sshVals)
+	vals["name"] = cty.StringVal("alice")
+	if err := destroy(iosUserApply, cty.ObjectVal(vals)); err == nil || !strings.Contains(err.Error(), "can't tell which account") {
+		t.Errorf("no login: %v", err)
+	}
+}
+
+// validate runs User.Validate, and apply refuses a password that didn't
+// arrive.
+func TestIOSUserValidateAndMissingPassword(t *testing.T) {
+	t.Setenv(hmacKeyEnv, strings.Repeat("k", 32))
+	for name, tc := range map[string]struct {
+		attrs map[string]cty.Value
+		ok    bool
+	}{
+		"plain":        {map[string]cty.Value{"name": cty.StringVal("alice"), "privilege": cty.NumberIntVal(15)}, true},
+		"privilege 16": {map[string]cty.Value{"name": cty.StringVal("alice"), "privilege": cty.NumberIntVal(16)}, false},
+		"bad key":      {map[string]cty.Value{"name": cty.StringVal("alice"), "ssh_keys": cty.ListVal([]cty.Value{cty.StringVal("ssh-rsa !!")})}, false},
+		"bad state":    {map[string]cty.Value{"name": cty.StringVal("alice"), "state": cty.StringVal("gone")}, false},
+		"absent, pw":   {map[string]cty.Value{"name": cty.StringVal("alice"), "state": cty.StringVal("absent"), "password_wo": cty.StringVal("x")}, false},
+	} {
+		if diags := validateIOSUser(eosStep("conn3x_ios_user", tc.attrs, nil)); diags.HasErrors() == tc.ok {
+			t.Errorf("%s: %v", name, diags.Err())
+		}
+	}
+	_, conn := newFakeIOSDevice(t, "hostname r1\n")
+	cfg := onSwitch(eosStep("conn3x_ios_user", map[string]cty.Value{"name": cty.StringVal("alice"), "password_wo": cty.StringVal("Pass-1")}, nil), conn)
+	null := cty.NullVal(cfg.Type())
+	p := planIOSUser(providers.PlanResourceChangeRequest{PriorState: null, ProposedNewState: cfg, Config: cfg})
+	vals := cfg.AsValueMap()
+	vals["password_wo"] = cty.NullVal(cty.String)
+	err := applyIOSUser(ctx, providers.ApplyResourceChangeRequest{PriorState: null, PlannedState: p.PlannedState, Config: cty.ObjectVal(vals)}).Diagnostics.Err()
+	if err == nil || !strings.Contains(err.Error(), "didn't reach the apply") {
+		t.Errorf("no password_wo at apply: %v", err)
+	}
+	// A plan that couldn't know password_hmac leaves it to the apply, which
+	// records the one the plan would have.
+	planned := p.PlannedState.AsValueMap()
+	planned["password_hmac"] = cty.UnknownVal(cty.String)
+	a := applyIOSUser(ctx, providers.ApplyResourceChangeRequest{PriorState: null, PlannedState: cty.ObjectVal(planned), Config: cfg})
+	if err := a.Diagnostics.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if h := a.NewState.GetAttr("password_hmac"); !known(h) || !h.RawEquals(p.PlannedState.GetAttr("password_hmac")) {
+		t.Errorf("password_hmac in new state: %#v", h)
 	}
 }

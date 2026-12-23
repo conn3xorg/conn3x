@@ -74,6 +74,7 @@ func TestBannerValidate(t *testing.T) {
 		{Type: "motd", Text: "\n\n"},
 		{Type: "motd", Text: "a\x07bell"},
 		{Type: "motd", Text: "ok\n% not a banner line"},
+		{Type: "motd", Text: "ok\nERROR: not a banner line"},
 		{Type: "motd", Text: "@#%~|^"},
 	} {
 		if bad.Validate() == nil {
