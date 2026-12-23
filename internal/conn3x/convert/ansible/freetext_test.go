@@ -105,3 +105,44 @@ func TestStructuralRuleRescan55(t *testing.T) {
 		t.Errorf("a structured value under a plain condition was withheld:\n%s", res.HCL)
 	}
 }
+
+// A value a structured argument reads has to keep the argument's shape
+// too, through every name it reads, wherever it's bound; ordinary
+// values, and the few exact forms some arguments take, still convert.
+func TestStructuredValueShape(t *testing.T) {
+	conv := func(vars, tasks string) Result {
+		t.Helper()
+		dir := writeRole(t, map[string]string{"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n" + vars + "  tasks:\n" + tasks})
+		res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	for name, tc := range map[string]struct{ vars, tasks string }{
+		"owner":           {"    cred: \"admin:ZZSpw\"\n", "    - file: {path: /srv/x, owner: \"{{ cred }}\"}\n"},
+		"through a var":   {"    cred: \"admin:ZZSpw\"\n    o: \"{{ cred }}\"\n", "    - user: {name: \"{{ o }}\"}\n"},
+		"set_fact":        {"    cred: \"admin:ZZSpw\"\n", "    - set_fact: {o: \"{{ cred }}\"}\n    - service: {name: \"{{ o }}\", state: started}\n"},
+		"task vars":       {"", "    - file: {path: /srv/x, mode: \"{{ m }}\"}\n      vars: {m: \"a@ZZSpw\"}\n"},
+		"a default()":     {"", "    - file: {path: /srv/x, group: \"{{ g | default('admin:ZZSpw') }}\"}\n"},
+		"path with colon": {"    d: \"admin:ZZSpw\"\n", "    - file: {path: \"/srv/{{ d }}\", state: directory}\n"},
+		"timezone colon":  {"    z: \"a:ZZSpw\"\n", "    - timezone: {name: \"{{ z }}\"}\n"},
+	} {
+		t.Run(name, func(t *testing.T) { leaks(t, conv(tc.vars, tc.tasks), "ZZS") })
+	}
+	res := conv("    o: www-data\n    m: \"u=rwx,g-w\"\n    z: America/Denver\n    u: getty@tty1\n    c: \"*/5\"\n    p: 8080/tcp\n    n: 10.0.0.0/8\n    d: srv/data\n",
+		"    - file: {path: \"/{{ d }}\", owner: \"{{ o }}\", state: directory}\n    - file: {path: /srv/y, mode: \"{{ m }}\", state: directory}\n"+
+			"    - timezone: {name: \"{{ z }}\"}\n    - service: {name: \"{{ u }}\", state: started}\n"+
+			"    - cron: {name: backup, minute: \"{{ c }}\", job: /bin/true}\n    - firewalld: {port: \"{{ p }}\", state: enabled, permanent: true, immediate: true}\n"+
+			"    - iptables: {chain: INPUT, source: \"{{ n }}\", jump: ACCEPT}\n")
+	for _, v := range []string{"www-data", "America/Denver", "getty@tty1", "*/5", "8080/tcp", "10.0.0.0/8", "/srv/data"} {
+		if !strings.Contains(string(res.HCL), v) {
+			t.Errorf("%s was withheld:\n%s", v, res.HCL)
+		}
+	}
+	for _, i := range res.Review {
+		if strings.Contains(i.Reason, "withholds") {
+			t.Errorf("an ordinary value was withheld: %+v", i)
+		}
+	}
+}

@@ -330,6 +330,25 @@ func freeTextReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(strin
 	}
 }
 
+// structuredReads calls f with each name a structured argument of task
+// t reads, with the module and argument, where the argument's own text
+// keeps its shape: the value it reads has to keep it too (#2220 rescan
+// 55).
+func structuredReads(t map[string]*yaml.Node, f func(name, mod, k string)) {
+	mod, args := taskModule(t)
+	if !freeTextRule || mod == "" || bindsNames[mod[strings.LastIndex(mod, ".")+1:]] {
+		return
+	}
+	for _, m := range argMaps(t, args) {
+		for k, v := range m {
+			if k == "_raw" || k == "args" || !structured(mod, k) || !structuredShape(mod, k, v) || !loopShape(t, mod, k, v) {
+				continue
+			}
+			scalarsIn(v, func(s string) { freeNames(s, false, func(x string) { f(x, mod, k) }) })
+		}
+	}
+}
+
 // freeKeywordReads calls f with each name the free keywords of m read:
 // a task's, a block's, a play's, a role entry's or an include's.
 func freeKeywordReads(m map[string]*yaml.Node, seen map[bareNode]bool, f func(string)) {
@@ -528,24 +547,70 @@ var fileNameIsPath = map[string]bool{"file": true, "lineinfile": true, "blockinf
 // has outside its Jinja, and no two spans side by side, which could join
 // into one. A path may hold a slash, but no colon, at or //.
 func structuredShape(mod, k string, v *yaml.Node) bool {
-	short := mod[strings.LastIndex(mod, ".")+1:]
-	path := pathLike[k] || k == "name" && fileNameIsPath[short]
 	ok := true
-	scalarsIn(v, func(s string) {
-		out := jinjaReplace(s, func(string) string { return "J1nja" })
-		if path {
-			out = driveLetter.ReplaceAllString(out, "") // C:\ on Windows
-		}
-		bad := ":@ \t\n"
-		if !path {
-			bad += "/"
-		}
-		if strings.ContainsAny(out, bad) || path && strings.Contains(out, "//") || strings.Contains(s, "}}{{") {
-			ok = false
-		}
-	})
+	scalarsIn(v, func(s string) { ok = ok && shapeOK(mod, k, s) })
 	return ok
 }
+
+// shapeOK reports whether s, an argument's text or a value it reads,
+// keeps one value's shape for argument k of module mod, as
+// structuredShape asks, a literal in its Jinja too. A few arguments take
+// one exact form more (#2220 rescan 55).
+func shapeOK(mod, k, s string) bool {
+	short := mod[strings.LastIndex(mod, ".")+1:]
+	if re := shapeForms[short+"."+k]; re != nil && re.MatchString(s) {
+		return true
+	}
+	path := pathLike[k] || k == "name" && fileNameIsPath[short]
+	out := jinjaReplace(s, func(string) string { return "J1nja" })
+	if path {
+		out = driveLetter.ReplaceAllString(out, "") // C:\ on Windows
+	}
+	bad := ":@ \t\n"
+	if !path {
+		bad += "/"
+	}
+	if strings.ContainsAny(out, bad) || path && strings.Contains(out, "//") || strings.Contains(s, "}}{{") {
+		return false
+	}
+	for _, sp := range jinjaSpans(s) {
+		for _, lit := range jinjaLiteral.FindAllString(s[sp[0]:sp[1]], -1) {
+			if len(lit) > 2 && !shapeOK(mod, k, lit[1:len(lit)-1]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// shapeForms are the exact forms a few arguments take beyond one plain
+// value, by module and argument: a time zone's slash, a templated
+// systemd unit's @, a cron field's step, a port's protocol or range, an
+// address's prefix, an image's path. None holds a colon a credential
+// could, but a port range and an IPv6 address, which are digits and hex.
+var shapeForms = func() map[string]*regexp.Regexp {
+	tz := regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){1,2}$`)
+	unit := regexp.MustCompile(`^[A-Za-z0-9_.-]+@[A-Za-z0-9_.\\-]*$`)
+	cron := regexp.MustCompile(`^[0-9*,/-]+$`)
+	proto := regexp.MustCompile(`^[0-9]+(-[0-9]+)?/(tcp|udp|sctp|dccp)$`)
+	ports := regexp.MustCompile(`^[0-9]+([:-][0-9]+)?(,[0-9]+([:-][0-9]+)?)*$`)
+	addr := regexp.MustCompile(`^!?([0-9.]+|[0-9a-fA-F:]*:[0-9a-fA-F:.]*)(/[0-9]{1,3})?$`)
+	nat := regexp.MustCompile(`^[0-9.]+(-[0-9.]+)?(:[0-9]+(-[0-9]+)?)?$`)
+	image := regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+$|^[a-z0-9]+([._-][a-z0-9]+)*$`)
+	m := map[string]*regexp.Regexp{"timezone.name": tz, "firewalld.port": proto, "ufw.port": ports, "seport.ports": ports,
+		"iptables.source": addr, "iptables.destination": addr, "iptables.to_destination": nat, "iptables.to_source": nat,
+		"docker_image.name": image, "podman_image.name": image}
+	for _, u := range []string{"service", "systemd", "systemd_service"} {
+		m[u+".name"] = unit
+	}
+	for _, f := range []string{"minute", "hour", "day", "month", "weekday"} {
+		m["cron."+f] = cron
+	}
+	for _, f := range []string{"destination_port", "destination_ports", "source_port", "to_ports"} {
+		m["iptables."+f] = ports
+	}
+	return m
+}()
 
 // freeLoopIn reports whether node, or a task in a block of it, has a
 // loop freeLoopItems keeps out: an echo of it would show the items.

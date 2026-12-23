@@ -171,7 +171,8 @@ func TestNumbersMustBeNumbers(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			res := convertString(t, "- hosts: all\n  vars: {n: \"file(\\\"/etc/passwd\\\")\"}\n  tasks:\n    - name: x\n      "+task+"\n")
-			if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "whole number") {
+			// A var whose value has a slash is withheld first (#2220).
+			if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "whole number") && !strings.Contains(res.Review[0].Reason, "withholds") {
 				t.Fatalf("review %v\n%s", res.Review, res.HCL)
 			}
 			if bad := append(uncommented(res.HCL, "max("), uncommented(res.HCL, "file(")...); len(bad) > 0 {
@@ -538,6 +539,10 @@ func TestEchoedTaskLeavesOutSecretsByAnyCommonName(t *testing.T) {
 // The same for a role: its defaults, vars and templates come from its
 // author.
 func TestHostileRoleValuesComeBackAsTheSameStrings(t *testing.T) {
+	// Most hostile values haven't the shape the rule lets a structured
+	// argument's value have; this tests that one written comes back the
+	// same.
+	noFreeTextRule(t)
 	for i, h := range hostile {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			q := yamlQuote(h)

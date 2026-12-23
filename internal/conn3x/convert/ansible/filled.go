@@ -161,6 +161,16 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			reads = append(reads, x)
 		}
 	}
+	// What each name is bound to, where the tree binds it, and what
+	// structured arguments read, for the shape of the values they read.
+	vals := map[string][]string{}
+	bind := func(n *yaml.Node) {
+		for _, kv := range pairs(deref(n)) {
+			scalarsIn(kv[1], func(s string) { vals[kv[0].Value] = append(vals[kv[0].Value], s) })
+		}
+	}
+	type structRead struct{ name, mod, k string }
+	sreads := map[structRead]bool{}
 	var walked map[*yaml.Node]bool
 	var tasks func(list []*yaml.Node)
 	tasks = func(list []*yaml.Node) {
@@ -170,9 +180,25 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			}
 			walked[n] = true
 			t := mapping(n)
+			bind(t["vars"])
 			if t["hosts"] == nil && t["import_playbook"] == nil {
 				freeTextReads(t, map[bareNode]bool{}, add)
+				structuredReads(t, func(x, mod, k string) { sreads[structRead{x, mod, k}] = true })
+				if mod, args := taskModule(t); setsVars[mod[strings.LastIndex(mod, ".")+1:]] {
+					for k, a := range args {
+						bind(a) // set_stats's data, include_role's vars
+						scalarsIn(a, func(s string) { vals[k] = append(vals[k], s) })
+					}
+				}
 			} else {
+				for _, e := range seq(deref(t["roles"])) {
+					bind(e) // a role entry's parameters
+				}
+				for _, e := range seq(deref(t["vars_prompt"])) {
+					if m := mapping(deref(e)); m["default"] != nil {
+						scalarsIn(m["default"], func(s string) { vals[scalar(m["name"])] = append(vals[scalar(m["name"])], s) })
+					}
+				}
 				// A play's keywords, and each role entry's, as a task's
 				// (#2220 rescan 55).
 				freeKeywordReads(t, map[bareNode]bool{}, add)
@@ -219,6 +245,8 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			walked = map[*yaml.Node]bool{} // so no node outlives its document
 			if n.Kind == yaml.SequenceNode {
 				tasks(n.Content)
+			} else {
+				bind(n) // a vars file, defaults, group_vars
 			}
 			// A lookup anywhere, a var's value too, and a connection var
 			// a vars file binds.
@@ -235,5 +263,30 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		}
 		return nil
 	})
+	// A value a structured argument reads, through any name it reads in
+	// turn, has to keep the argument's shape, or the name is withheld; a
+	// value the tree doesn't bind, a fact's or a register's, is as before.
+	for sr := range sreads {
+		if seen[sr.name] || sr.name == "*" {
+			continue
+		}
+		visited := map[string]bool{sr.name: true}
+		for queue := []string{sr.name}; len(queue) > 0 && !seen[sr.name]; {
+			q := queue[0]
+			queue = queue[1:]
+			for _, v := range vals[q] {
+				if !shapeOK(sr.mod, sr.k, v) {
+					add(sr.name)
+					break
+				}
+				freeNames(v, false, func(y string) {
+					if !visited[y] {
+						visited[y] = true
+						queue = append(queue, y)
+					}
+				})
+			}
+		}
+	}
 	return tripped || err != nil, why, reads
 }

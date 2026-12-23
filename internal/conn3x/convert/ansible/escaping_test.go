@@ -13,6 +13,9 @@ import (
 // in it stays text: $${path.cwd}, never an expression the circuit runs on
 // the controller. Here it's in a vars file's name and in a vars list item.
 func TestRoleTextIsEscapedInHCL(t *testing.T) {
+	// The values have spaces a structured argument's value may not, so
+	// the rule would withhold them; this tests their escaping.
+	noFreeTextRule(t)
 	dir := writeRole(t, map[string]string{
 		"vars/Debian.yml":       "__app_service: app-deb\n__app_packages:\n  - jq\n  - 'key${path.cwd}'\n  - 'tpl%{ if true }x%{ endif }'\n",
 		"vars/RedHat.yml":       "__app_service: app-rh\n__app_packages:\n  - jq\n",
