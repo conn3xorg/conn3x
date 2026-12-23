@@ -96,7 +96,7 @@ func WithLines(config string, cmds []string) string {
 		if f := strings.Fields(text); depth == 0 && len(f) == 3 && f[0] == "no" && f[1] == "username" {
 			parent.kids = slices.DeleteFunc(parent.kids, func(k *node) bool {
 				kf := strings.Fields(k.text)
-				return len(kf) > 1 && kf[0] == "username" && kf[1] == f[2]
+				return len(kf) > 1 && kf[0] == "username" && strings.EqualFold(kf[1], f[2])
 			})
 			continue
 		}

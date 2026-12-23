@@ -201,9 +201,12 @@ func applyIOSUser(ctx context.Context, req providers.ApplyResourceChangeRequest)
 		}
 	}
 	k := iosUserKind
-	k.guard = func(v cty.Value, _, _ string) error {
+	k.guard = func(v cty.Value, config, _ string) error {
 		u := iosUserFrom(v)
-		return u.Guard(iosLogin(ctx, v, u))
+		if err := u.Guard(iosLogin(ctx, v, u)); err != nil {
+			return err
+		}
+		return u.Check(config)
 	}
 	var mac string
 	if !req.PlannedState.IsNull() && iosUserFrom(req.PlannedState).WantSecret {

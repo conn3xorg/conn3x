@@ -188,6 +188,7 @@ func TestConvertNetworkRoutesAndUsers(t *testing.T) {
 		"junipernetworks.junos.junos_user: {name: alice}":                                        "has no role",
 		"cisco.ios.ios_user: {name: ops, privilege: 15, sshkey: 'ssh-ed25519 AAAA ops'}":         "set purge_keys: true",
 		"cisco.ios.ios_user: {name: ops, configured_password: x, password_type: password}":       "password_type password",
+		"cisco.ios.ios_user: {name: ops, sshkey: [a, b, c], purge_keys: true}":                   "at most two keys",
 		"cisco.ios.ios_user: {name: ops, nopassword: true}":                                      "sets nopassword",
 		"cisco.ios.ios_user: {name: ops, hashed_password: {type: 9, value: x}}":                  "sets hashed_password",
 		"vyos.vyos.vyos_user: {name: alice, encrypted_password: '$6$x'}":                         "sets encrypted_password",

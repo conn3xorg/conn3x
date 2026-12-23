@@ -146,7 +146,7 @@ func TestIOSUser(t *testing.T) {
 	state := a.NewState
 	running := f.config()
 	if !strings.Contains(running, "username alice secret 9 $9$") || !strings.Contains(running, "username alice privilege 15") ||
-		!strings.Contains(running, "  key-hash ssh-rsa A5613DAC36241BD08D9A5C05A1ED602A") {
+		!strings.Contains(running, "  key-hash ssh-rsa 162139DCEAC1CE98149D61786C3872BF0CF4F02C53EAF0856397812A2E31F5D2") {
 		t.Errorf("running:\n%s", running)
 	}
 	// State holds the HMAC alone: no password, and no hash.
@@ -471,3 +471,28 @@ type dssKey struct{ gossh.PublicKey }
 
 func (dssKey) Type() string    { return "ssh-dss" }
 func (dssKey) Marshal() []byte { return []byte("\x00\x00\x00\x07ssh-dss") }
+
+// Before anything is typed, apply refuses a name the device spells in
+// another case, which IOS would take as that account, and a secret for an
+// account holding a password line, which IOS refuses (IOL-XE 26.02.1).
+func TestIOSUserRefusesWhatTheDeviceWouldMerge(t *testing.T) {
+	t.Setenv(hmacKeyEnv, strings.Repeat("k", 32))
+	const running = "hostname r1\nusername ops privilege 15 secret 9 $9$opsopsopsopsop$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ\nusername admin privilege 15 secret 9 $9$admadmadmadmad$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ\nusername legacy privilege 3 password 7 0822455D0A16\n"
+	f, conn := newFakeIOSDevice(t, running)
+	for name, tc := range map[string]struct {
+		attrs map[string]cty.Value
+		want  string
+	}{
+		"Admin over admin":        {map[string]cty.Value{"name": cty.StringVal("Admin")}, "the device has the account admin"},
+		"a secret over password7": {map[string]cty.Value{"name": cty.StringVal("legacy"), "password_wo": cty.StringVal("New-Pass-1")}, "has a password line"},
+	} {
+		c := onSwitch(eosStep("conn3x_ios_user", tc.attrs, nil), conn)
+		p := planIOSUser(providers.PlanResourceChangeRequest{PriorState: cty.NullVal(c.Type()), ProposedNewState: c, Config: c})
+		if err := applyIOSUser(ctx, providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(c.Type()), PlannedState: p.PlannedState, Config: c}).Diagnostics.Err(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if f.config() != running {
+		t.Errorf("a refused change reached the device:\n%s", f.config())
+	}
+}

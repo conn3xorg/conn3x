@@ -739,7 +739,11 @@ func networkUser(platform string) func(*input) ([]step, string) {
 				if !in.bool("purge_keys", false) {
 					return nil, "sets sshkey without purge_keys, which ios_user adds to the account's keys; an ios_user step's ssh_keys are all of them, so list every key the account should have and set purge_keys: true"
 				}
-				attrs = append(attrs, attr{key: "ssh_keys", val: strList(in.list("sshkey"))})
+				keys := in.list("sshkey")
+				if len(keys) > 2 {
+					return nil, "sets more than two sshkey entries, and IOS XE keeps at most two keys per account"
+				}
+				attrs = append(attrs, attr{key: "ssh_keys", val: strList(keys)})
 			}
 			in.ignore("purge_keys")
 		case "vyos":

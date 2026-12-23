@@ -26,13 +26,21 @@ circuit "ios" {
     }
   }
 {{end}}{{if .Demote}}
-  step "demote_login" {
+  step "limit_login" {
     ios_user {
-      name      = "ops"
-      privilege = 1
+      name = "ops"
+      view = "x"
     }
   }
 {{end}}
+  step "login" {
+    ios_user {
+      name      = "ops"
+      privilege = 1
+      on_remove = "forget"
+    }
+  }
+
   step "gone" {
     ios_user {
       name  = "c3x-never"

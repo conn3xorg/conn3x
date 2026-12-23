@@ -13,9 +13,9 @@ import (
 
 const (
 	rsaKey  = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB alice@laptop"
-	rsaHash = "ssh-rsa A5613DAC36241BD08D9A5C05A1ED602A" // MD5 of the blob, as Ansible's ios_user works it out
+	rsaHash = "ssh-rsa 162139DCEAC1CE98149D61786C3872BF0CF4F02C53EAF0856397812A2E31F5D2" // SHA-256 of the blob, as IOS prints a key-string entry
 	edKey   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyOnlyForDocs00"
-	edHash  = "ssh-ed25519 9FA616C4D37F953FE6B606ECB4D96BC3"
+	edHash  = "ssh-ed25519 349DF0BF8AA3401F02689B1C6A5A9DE6D5926D1400BB77887C50F836F571AF2C"
 	oldHash = "$9$oldsaltoldsalt$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
 )
 
@@ -27,6 +27,8 @@ username alice privilege 5 secret 9 ` + oldHash + `
 username bob password 7 0822455D0A16
 !
 ip ssh pubkey-chain
+ username Carol
+  key-hash ssh-ed25519 349DF0BF8AA3401F02689B1C6A5A9DE6D5926D1400BB77887C50F836F571AF2C
  username alice
   key-hash ssh-rsa A5613DAC36241BD08D9A5C05A1ED602A alice@laptop
  username bob
@@ -43,7 +45,11 @@ func TestSecretHash(t *testing.T) {
 		t.Errorf("noLogin %q isn't the length of a type 9 hash", noLogin)
 	}
 	if h, _ := KeyHash(rsaKey); h != rsaHash {
-		t.Errorf("keyHash = %s", h)
+		t.Errorf("KeyHash = %s", h)
+	}
+	// The MD5 form, as Ansible's ios_user writes it, is still read.
+	if _, m, _ := keyHashes(rsaKey); m != "ssh-rsa A5613DAC36241BD08D9A5C05A1ED602A" {
+		t.Errorf("MD5 = %s", m)
 	}
 }
 
@@ -54,7 +60,11 @@ func TestUserCommands(t *testing.T) {
 		u    User
 		want []string
 	}{
-		"in sync":                 {User{Name: "alice", Privilege: 5, WantSecret: true, SecretIs: is(oldHash), SSHKeys: []string{rsaKey}}, nil},
+		// alice's key is an MD5 entry, which matches without a rewrite.
+		"in sync": {User{Name: "alice", Privilege: 5, WantSecret: true, SecretIs: is(oldHash), SSHKeys: []string{rsaKey}}, nil},
+		// pubkey-chain keeps names apart by case: Carol's entry isn't carol's.
+		"chain entry in the step's case": {User{Name: "carol", Privilege: -1, SSHKeys: []string{edKey}}, []string{
+			"username carol secret 9 " + noLogin, "ip ssh pubkey-chain", " username carol", "  key-hash " + edHash}},
 		"unset settings are left": {User{Name: "bob", Privilege: -1}, nil},
 		"new, key only": {User{Name: "carol", Privilege: 15, SSHKeys: []string{edKey}}, []string{
 			"username carol secret 9 " + noLogin, "username carol privilege 15",
@@ -107,6 +117,10 @@ func TestUserRemoveCommands(t *testing.T) {
 	}
 	if got := (User{Name: "carol", Privilege: -1}).RemoveCommands(usersConfig); got != nil {
 		t.Errorf("remove a missing account: %q", got)
+	}
+	// IOS takes "no username ALICE" as alice's account, and so does WithLines.
+	if got := WithLines(usersConfig, []string{"no username ALICE"}); strings.Contains(got, "username alice privilege") {
+		t.Errorf("no username ALICE left alice:\n%s", got)
 	}
 	after := WithLines(usersConfig, (User{Name: "alice", Privilege: -1}).RemoveCommands(usersConfig))
 	if strings.Contains(after, "alice") {
@@ -263,6 +277,8 @@ func TestUserValidate(t *testing.T) {
 		"absent, secret":  {User{Name: "alice", Privilege: -1, Absent: true, WantSecret: true}, false},
 		"bad key":         {User{Name: "alice", Privilege: -1, SSHKeys: []string{"ssh-rsa not!base64"}}, false},
 		"dss key":         {User{Name: "alice", Privilege: -1, SSHKeys: []string{"ssh-dss AAAA"}}, false},
+		"two keys":        {User{Name: "alice", Privilege: -1, SSHKeys: []string{rsaKey, edKey}}, true},
+		"three keys":      {User{Name: "alice", Privilege: -1, SSHKeys: []string{rsaKey, edKey, rsaKey}}, false},
 	} {
 		if err := tc.u.Validate(); (err == nil) != tc.ok {
 			t.Errorf("%s: Validate = %v", name, err)
@@ -287,5 +303,31 @@ func TestUserApply(t *testing.T) {
 	}
 	if !strings.Contains(all, "no username bob\n\n") || !strings.Contains(all, " no username bob\n\n") {
 		t.Errorf("no confirm after a removal:\n%s", all)
+	}
+}
+
+// Check refuses a name in another case than the device's account, which
+// IOS would take as that account, and a secret for an account with a
+// password line, which IOS refuses.
+func TestUserCheck(t *testing.T) {
+	for name, tc := range map[string]struct {
+		u    User
+		want string // in the error; "" for none
+	}{
+		"same case":              {User{Name: "alice", Privilege: 15}, ""},
+		"new account":            {User{Name: "carol", Privilege: 15}, ""},
+		"other case":             {User{Name: "ALICE", Privilege: -1, SSHKeys: []string{rsaKey}}, "the device has the account alice"},
+		"other case, absent":     {User{Name: "Alice", Privilege: -1, Absent: true}, "name the step alice"},
+		"secret over a password": {User{Name: "bob", Privilege: -1, WantSecret: true}, "has a password line"},
+		"password left alone":    {User{Name: "bob", Privilege: 3, SSHKeys: []string{rsaKey}}, ""},
+	} {
+		err := tc.u.Check(usersConfig)
+		if (err == nil) != (tc.want == "") || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: Check = %v, want %q", name, err, tc.want)
+		}
+	}
+	// Read without case: ALICE's account is alice's, privilege and all.
+	if a := readAccount(usersConfig, "ALICE"); !a.there || a.spelled != "alice" || a.privilege != 5 {
+		t.Errorf("readAccount(ALICE) = %+v", a)
 	}
 }

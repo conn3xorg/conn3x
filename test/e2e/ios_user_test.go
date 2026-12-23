@@ -15,11 +15,12 @@ import (
 )
 
 // TestIOSUser makes a key-only account and an account with a password on
-// an IOS XE device, plans clean, rotates the password, has a demotion of
-// its own login refused, and deletes both accounts. It needs the device
+// an IOS XE device, plans clean, rotates the password, has a view on its
+// own login refused, and deletes both accounts. It needs the device
 // TestIOSEnable does, with CONN3X_IOS_E2E and CONN3X_IOS_KEY set the same
-// way, and skips without them. ops logs in at privilege 1 there, so this
-// test never asks for ops at privilege 15, only for less, which is refused.
+// way, and skips without them. ops logs in at privilege 1 there and
+// reaches 15 through enable, so a step that keeps ops at privilege 1 is
+// allowed: become with become_password_file lifts it.
 func TestIOSUser(t *testing.T) {
 	addr, key := os.Getenv("CONN3X_IOS_E2E"), os.Getenv("CONN3X_IOS_KEY")
 	if addr == "" || key == "" {
@@ -86,12 +87,12 @@ func TestIOSUser(t *testing.T) {
 	}
 	apply()
 
-	// Demoting the login is refused before anything is typed.
+	// A view on the login is refused before anything is typed, become or not.
 	v.Demote = true
 	w.writeAs("main.circuit.hcl", v)
 	out, code := w.conn3x("apply", "-auto-approve", "-no-color")
 	if code == 0 || !strings.Contains(out, "Conn3x logs in as ops") {
-		t.Fatalf("demoting the login exited %d:\n%s", code, out)
+		t.Fatalf("a view on the login exited %d:\n%s", code, out)
 	}
 	noLeak(out)
 	v.Demote = false
