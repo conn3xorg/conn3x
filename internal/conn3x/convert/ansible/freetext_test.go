@@ -37,3 +37,59 @@ func TestStructuralRule(t *testing.T) {
 		t.Run(name, func(t *testing.T) { leaks(t, play(tasks), "ZZS") })
 	}
 }
+
+// Rescan 55: each class of free text the rule missed. A play sets cred,
+// whose value no output may hold, and each case reads it a way the
+// rule didn't see: a lookup's argument, a URL-shaped structured
+// argument, a play or role entry keyword, a bare condition, a call in a
+// condition, a rendered file, a connection var, a literal in a loop's
+// Jinja.
+func TestStructuralRuleRescan55(t *testing.T) {
+	const head = "- hosts: web\n  gather_facts: false\n  vars:\n    cred: ZZSpw\n"
+	for name, tc := range map[string]struct{ play, tasks string }{
+		"F-V1 lookup in a loop":       {tasks: "    - file: {path: /srv, state: directory}\n      loop: \"{{ lookup('pipe', 'lftp ' ~ cred ~ '@h').split() }}\"\n"},
+		"F-V1 lookup in a var":        {tasks: "    - file: {path: \"/srv/{{ x }}\", state: directory}\n      vars:\n        x: \"{{ lookup('url', 'https://' ~ cred ~ '@h') }}\"\n"},
+		"F-V1 lookup in an argument":  {tasks: "    - file: {path: \"/srv/{{ lookup('file', cred) }}\", state: directory}\n"},
+		"F-V1 lookup in a name":       {tasks: "    - name: \"{{ lookup('pipe', 'echo ' ~ cred) }}\"\n      file: {path: /srv, state: directory}\n"},
+		"F-V1 expandvars":             {tasks: "    - file: {path: \"{{ cred | expandvars }}\", state: directory}\n"},
+		"F-A1 package URL":            {tasks: "    - package: {name: \"https://admin:{{ cred }}@h/x.rpm\"}\n"},
+		"F-A1 package split URL":      {tasks: "    - dnf: {name: \"{{ scheme }}{{ cred }}@h/x.rpm\"}\n      vars: {scheme: \"https://admin:\"}\n"},
+		"F-A1 rsync":                  {tasks: "    - synchronize: {src: /x, dest: \"admin@{{ cred }}:/y\"}\n"},
+		"F-A1 libpq":                  {tasks: "    - postgresql_db: {name: app, db: \"postgresql://u:{{ cred }}@h/d\"}\n"},
+		"F-A1 path with a colon":      {tasks: "    - file: {path: \"/x/{{ cred }}:y\", state: directory}\n"},
+		"F-E1 play environment":       {play: "  environment: {FTP: \"{{ cred }}\"}\n", tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n"},
+		"F-E1 role entry environment": {play: "  roles:\n    - role: r\n      environment: {FTP: \"{{ cred }}\"}\n", tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n"},
+		"F-W1 bare when":              {tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n      when: lookup('pipe', 'lftp ' ~ cred ~ '@h')\n"},
+		"F-W2 call in a when":         {tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n      when: (lookup)('items', cred)\n"},
+		"F-W2 method call":            {tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n      when: cred.startswith('x')\n"},
+		"F-T1 k8s template":           {tasks: "    - kubernetes.core.k8s: {template: missing.j2}\n    - file: {path: \"/srv/{{ cred }}\", state: directory}\n"},
+		"F-T1 ios_config src":         {tasks: "    - cisco.ios.ios_config: {src: missing.j2}\n    - file: {path: \"/srv/{{ cred }}\", state: directory}\n"},
+		"F-K1 become_flags":           {tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n      become_flags: \"-p {{ cred }}\"\n"},
+		"F-K1 ssh args":               {play: "  roles:\n    - role: r\n      vars: {ansible_ssh_common_args: \"-o {{ cred }}\"}\n", tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n"},
+		"F-K1 user with an at":        {tasks: "    - file: {path: \"/srv/{{ cred }}\", state: directory}\n      vars: {ansible_user: \"admin@{{ cred }}\"}\n"},
+		"F-L1 literal in loop Jinja":  {tasks: "    - shell: \"lftp {{ item }}@h\"\n      loop: \"{{ creds | default(['admin:ZZSlit']) }}\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"site.yml": head + tc.play + "  tasks:\n" + tc.tasks}
+			if strings.Contains(tc.play, "role: r") {
+				files["roles/r/tasks/main.yml"] = "- file: {path: /srv/r, state: directory}\n"
+			}
+			dir := writeRole(t, files)
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+	// A plain condition, a path and a name aren't withheld: the echo
+	// keeps the value.
+	dir := writeRole(t, map[string]string{"site.yml": "- hosts: web\n  gather_facts: false\n  vars:\n    d: data\n  tasks:\n    - file: {path: \"/srv/{{ d }}\", state: directory}\n      when: d is defined and (d | length > 0) and ansible_facts['os_family'] in ['Debian']\n"})
+	res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(res.HCL), `/srv/data`) && !strings.Contains(string(res.HCL), `/srv/{{ d }}`) {
+		t.Errorf("a structured value under a plain condition was withheld:\n%s", res.HCL)
+	}
+}
