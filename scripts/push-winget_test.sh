@@ -144,7 +144,8 @@ setup; sed -i.bak "s/PackageVersion: $v/PackageVersion: 9.9.9/" "$m/Conn3x.Conn3
 refused "a manifest for another version" "is not the manifest for Conn3x.Conn3x $v"
 
 # Anything but the form GoReleaser writes is refused, not skipped.
-add() { awk -v l="$1" '/^ManifestType:/ { print l } { print }' "$m/Conn3x.Conn3x.installer.yaml" >"$work/i" \
+# ENVIRON, not -v, so a backslash in the line reaches the file as written.
+add() { L=$1 awk '/^ManifestType:/ { print ENVIRON["L"] } { print }' "$m/Conn3x.Conn3x.installer.yaml" >"$work/i" \
   && mv "$work/i" "$m/Conn3x.Conn3x.installer.yaml"; }
 form="not in the form GoReleaser writes"
 setup; add "  - {Architecture: x86, InstallerUrl: \"https://evil.example/x.zip\", InstallerSha256: $(sum amd64)}"
@@ -153,6 +154,25 @@ setup; add "  - Architecture: x86"; add '    "Installer\u0055rl": https://evil.e
 refused "an escaped key in a new entry" "$form"
 setup; add '    "Installer\u0055rl": https://evil.example/x.zip'
 refused "an escaped duplicate key in a checked entry" "$form"
+grep -qF 'Installer\u0055rl' "$m/Conn3x.Conn3x.installer.yaml" || fail "the escaped key lost its backslash"
+setup; sed -i.bak 's/^ReleaseDate: .*/ReleaseDate: "2026-12-23x"/' "$m/Conn3x.Conn3x.installer.yaml"
+refused "a ReleaseDate holding something else" "$form"
+setup; sed -i.bak 's/^ReleaseDate: .*/ReleaseDate: "2026-1-123"/' "$m/Conn3x.Conn3x.installer.yaml"
+refused "a ReleaseDate that isn't YYYY-MM-DD" "$form"
+setup; echo "  - Architecture: x86" >>"$m/Conn3x.Conn3x.installer.yaml"
+refused "an entry outside Installers" "$form"
+
+# The version and locale manifests can't stand in for the installer one.
+setup; sed -i.bak 's/^ManifestType: defaultLocale$/ManifestType: installer/' "$m/Conn3x.Conn3x.locale.en-US.yaml"
+refused "a locale manifest that says it's an installer" "is not exactly one defaultLocale manifest"
+setup; printf 'ManifestType: version\n' >>"$m/Conn3x.Conn3x.yaml"
+refused "two ManifestType lines" "is not exactly one version manifest"
+setup; printf 'ManifestType: installer\n' >>"$m/Conn3x.Conn3x.yaml"
+refused "a second, different ManifestType" "is not exactly one version manifest"
+setup; printf 'Installers:\n  - InstallerUrl: https://evil.example/x.zip\n' >>"$m/Conn3x.Conn3x.locale.en-US.yaml"
+refused "installers in the locale manifest" "lists installers"
+setup; printf '  InstallerUrl: https://evil.example/x.zip\n' >>"$m/Conn3x.Conn3x.yaml"
+refused "an InstallerUrl in the version manifest" "lists installers"
 setup; add "    Architecture: x86"
 refused "a repeated key in one entry" "$form"
 setup; add "ManifestVersion: 1.27.0"

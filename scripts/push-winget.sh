@@ -56,6 +56,15 @@ for f in "${files[@]}"; do
     echo "$f is not the manifest for $id $version" >&2; exit 1
   fi
 done
+# Only the installer manifest is checked line by line below, so the other
+# two must be what their names say and carry no installers of their own.
+for f in "$dir/$id.yaml:version" "$dir/$id.locale.en-US.yaml:defaultLocale"; do
+  [ "$(grep -cx "ManifestType: ${f##*:}" "${f%:*}")" = 1 ] && [ "$(grep -c '^ManifestType' "${f%:*}")" = 1 ] \
+    || { echo "${f%:*} is not exactly one ${f##*:} manifest" >&2; exit 1; }
+  if grep -Eiq "^[[:space:]-]*[\"']?(Installers|InstallerUrl)" "${f%:*}"; then
+    echo "${f%:*} lists installers; only the installer manifest may" >&2; exit 1
+  fi
+done
 
 cosign verify-blob \
   --certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/heads/main" \
@@ -69,7 +78,7 @@ cosign verify-blob \
 # "Installer\u0055rl", could otherwise smuggle in a URL the checks below
 # never see. The schema comment and the quoted ReleaseDate are the only
 # lines allowed outside the character set, and only in GoReleaser's form.
-awk -v schema="# yaml-language-server: \$schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json" '
+LC_ALL=C awk -v schema="# yaml-language-server: \$schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json" '
   function bad(why) { printf "%s line %d: %s: %s\n", FILENAME, NR, why, $0 > "/dev/stderr"; failed = 1; exit 1 }
   function key(seen,   s) {
     s = $0; sub(/^ *(- )?/, "", s); s = substr(s, 1, index(s, ":") - 1)
