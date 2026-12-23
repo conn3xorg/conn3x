@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/zclconf/go-cty/cty"
+	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/opentofu/opentofu/internal/configs/configschema"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/ios"
@@ -81,18 +82,63 @@ var iosUserKind = cliKind{
 	deletes:  true,
 	config:   func(v cty.Value) cliWant { return iosUserFrom(v) },
 	remove:   func(v cty.Value, running string) []string { return iosUserFrom(v).RemoveCommands(running) },
-	guard:    func(v cty.Value, _, _ string) error { return iosUserFrom(v).Guard(iosLogin(v)) },
+	// guard is set by applyIOSUser, which has the context to log in with.
 }
 
-// iosLogin is the account Conn3x logs in as: the ssh block's user, or the
-// User its ssh_config_file gives. "" when it can't be worked out, which
-// Guard refuses.
-func iosLogin(v cty.Value) string {
-	cfg, err := sshConfig(v.GetAttr("ssh"))
+// iosLogin is how Conn3x logs in for v: the ssh block's user, or the User
+// its ssh_config_file gives, with no name when that can't be worked out,
+// which Guard refuses. When u changes that account's keys, it logs in
+// once more to learn which key the device takes.
+func iosLogin(ctx context.Context, v cty.Value, u ios.User) ios.Login {
+	conn := v.GetAttr("ssh")
+	cfg, err := sshConfig(conn)
 	if err != nil {
-		return ""
+		return ios.Login{}
 	}
-	return cfg.User
+	l := ios.Login{Name: cfg.User}
+	if b := conn.GetAttr("become"); known(b) && b.True() && stringOr(conn.GetAttr("become_password_file"), "") != "" {
+		l.Enable = true
+	}
+	if u.SSHKeys != nil && strings.EqualFold(u.Name, cfg.User) {
+		l.Key, l.KeyUnknown = iosLoginKey(ctx, conn, cfg.Password != nil)
+	}
+	return l
+}
+
+// iosLoginKey is the key a fresh login to the device uses, as ios.KeyHash
+// gives it, or "" when it logs in with a password. unknown is true when
+// it can't tell, as with an SSH certificate, which IOS takes through its
+// CA rather than a key-hash line.
+func iosLoginKey(ctx context.Context, conn cty.Value, password bool) (key string, unknown bool) {
+	d, err := iosPlatform.reconnect(conn)(ctx)
+	if err != nil {
+		return "", true
+	}
+	if c, ok := d.(interface{ Close() error }); ok {
+		defer func() { _ = c.Close() }()
+	}
+	var login any = d
+	if e, ok := d.(ios.Enable); ok {
+		login = e.Login
+	}
+	var k gossh.PublicKey
+	if c, ok := login.(interface{ LoginKey() gossh.PublicKey }); ok {
+		k = c.LoginKey()
+	}
+	return loginKeyHash(k, password)
+}
+
+// loginKeyHash is k as ios.KeyHash gives it; no key is a password login
+// when there's a password to log in with, and unknown otherwise.
+func loginKeyHash(k gossh.PublicKey, password bool) (key string, unknown bool) {
+	if _, cert := k.(*gossh.Certificate); cert || (k == nil && !password) {
+		return "", true
+	}
+	if k == nil {
+		return "", false
+	}
+	h, err := ios.KeyHash(strings.TrimSpace(string(gossh.MarshalAuthorizedKey(k))))
+	return h, err != nil
 }
 
 func iosUserSchema() providers.Schema {
@@ -144,7 +190,7 @@ func planIOSUser(req providers.PlanResourceChangeRequest) providers.PlanResource
 func applyIOSUser(ctx context.Context, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
 	if req.PlannedState.IsNull() && !req.PriorState.IsNull() && req.PriorState.GetAttr("on_remove").AsString() == onRemoveDelete {
 		var resp providers.ApplyResourceChangeResponse
-		name, login := req.PriorState.GetAttr("name").AsString(), iosLogin(req.PriorState)
+		name, login := req.PriorState.GetAttr("name").AsString(), iosLogin(ctx, req.PriorState, ios.User{}).Name
 		if login == "" {
 			resp.Diagnostics = resp.Diagnostics.Append(fmt.Errorf("ios_user: Conn3x can't tell which account it logs in as, so it won't delete %s; set on_remove = \"forget\" to drop the step", name))
 			return resp
@@ -155,6 +201,10 @@ func applyIOSUser(ctx context.Context, req providers.ApplyResourceChangeRequest)
 		}
 	}
 	k := iosUserKind
+	k.guard = func(v cty.Value, _, _ string) error {
+		u := iosUserFrom(v)
+		return u.Guard(iosLogin(ctx, v, u))
+	}
 	var mac string
 	if !req.PlannedState.IsNull() && iosUserFrom(req.PlannedState).WantSecret {
 		var resp providers.ApplyResourceChangeResponse

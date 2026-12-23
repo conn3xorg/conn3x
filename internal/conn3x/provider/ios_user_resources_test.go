@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
+	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/opentofu/opentofu/internal/conn3x/modules/ios"
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh/sshtest"
@@ -366,5 +367,89 @@ func TestIOSUserValidateAndMissingPassword(t *testing.T) {
 	}
 	if h := a.NewState.GetAttr("password_hmac"); !known(h) || !h.RawEquals(p.PlannedState.GetAttr("password_hmac")) {
 		t.Errorf("password_hmac in new state: %#v", h)
+	}
+}
+
+// The login account's ssh_keys must keep the key Conn3x logged in with;
+// iosLogin learns it from a fresh login, fails closed when it can't, and
+// counts enable only with become and a become_password_file.
+func TestIOSUserLoginKeys(t *testing.T) {
+	f, conn := newFakeIOSDevice(t, "hostname r1\nusername ops privilege 15 secret 9 $9$opsopsopsopsop$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ\n")
+	pem, err := os.ReadFile(conn.GetAttr("private_key_file").AsString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := gossh.ParsePrivateKey(pem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := strings.TrimSpace(string(gossh.MarshalAuthorizedKey(signer.PublicKey())))
+	other := "ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB other@laptop"
+	keys := func(k ...string) cty.Value {
+		if len(k) == 0 {
+			return cty.ListValEmpty(cty.String)
+		}
+		var v []cty.Value
+		for _, s := range k {
+			v = append(v, cty.StringVal(s))
+		}
+		return cty.ListVal(v)
+	}
+	run := func(k cty.Value) error {
+		c := onSwitch(eosStep("conn3x_ios_user", map[string]cty.Value{"name": cty.StringVal("ops"), "ssh_keys": k}, nil), conn)
+		p := planIOSUser(providers.PlanResourceChangeRequest{PriorState: cty.NullVal(c.Type()), ProposedNewState: c, Config: c})
+		return applyIOSUser(ctx, providers.ApplyResourceChangeRequest{PriorState: cty.NullVal(c.Type()), PlannedState: p.PlannedState, Config: c}).Diagnostics.Err()
+	}
+	for name, k := range map[string]cty.Value{"empty": keys(), "without the login's": keys(other)} {
+		if err := run(k); err == nil || !strings.Contains(err.Error(), "which ssh_keys doesn't list") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if strings.Contains(f.config(), "pubkey-chain") {
+		t.Fatalf("a refused change reached the device:\n%s", f.config())
+	}
+	if err := run(keys(other, mine)); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := ios.KeyHash(mine)
+	if !strings.Contains(f.config(), "  key-hash "+want) {
+		t.Errorf("the login's key isn't on the device:\n%s", f.config())
+	}
+
+	user := ios.User{Name: "ops", SSHKeys: []string{mine}}
+	at := func(edit func(map[string]cty.Value)) cty.Value {
+		vals := conn.AsValueMap()
+		edit(vals)
+		return onSwitch(eosStep("conn3x_ios_user", nil, nil), cty.ObjectVal(vals))
+	}
+	if l := iosLogin(ctx, at(func(m map[string]cty.Value) { m["port"] = cty.NumberIntVal(1) }), user); !l.KeyUnknown || l.Name != "ops" {
+		t.Errorf("a login that fails: %+v", l)
+	}
+	if l := iosLogin(ctx, at(func(map[string]cty.Value) {}), user); l.Key != want || l.KeyUnknown {
+		t.Errorf("the login's key: %+v, want %s", l, want)
+	}
+	// No key that logged in is a password login only with a password.
+	if k, unknown := loginKeyHash(nil, true); k != "" || unknown {
+		t.Errorf("password login: %q %v", k, unknown)
+	}
+	if _, unknown := loginKeyHash(nil, false); !unknown {
+		t.Error("no key and no password counted as known")
+	}
+	if k, unknown := loginKeyHash(signer.PublicKey(), false); k != want || unknown {
+		t.Errorf("key login: %q %v", k, unknown)
+	}
+	for name, tc := range map[string]struct {
+		become cty.Value
+		file   cty.Value
+		enable bool
+	}{
+		"become with a password file":    {cty.True, cty.StringVal("/x/enable"), true},
+		"become without a password file": {cty.True, cty.NullVal(cty.String), false},
+		"no become":                      {cty.False, cty.NullVal(cty.String), false},
+	} {
+		v := at(func(m map[string]cty.Value) { m["become"], m["become_password_file"] = tc.become, tc.file })
+		if l := iosLogin(ctx, v, ios.User{Name: "ops"}); l.Enable != tc.enable {
+			t.Errorf("%s: Enable = %v", name, l.Enable)
+		}
 	}
 }

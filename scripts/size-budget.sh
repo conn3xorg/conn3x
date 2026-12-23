@@ -132,9 +132,10 @@ converter_budget=3857000
 # 3,224 KB: room for the fixed root PATH under become, under 1 KB, and 5
 # KB to spare. The rest was 3,219 KB with it on main at 83ee528b, just
 # over the old budget; the converters stayed at 3,850 KB.
-# 3,237 KB: room for ios_user (#1172) and masking IOS secrets in logs
-# and errors, and 5 KB to spare. The rest was 3,232 KB with them.
-rest_budget=3237000
+# 3,244 KB: room for ios_user (#1172), masking IOS secrets in logs and
+# errors, and its login-key guard, and 5 KB to spare. The rest was
+# 3,239 KB with them.
+rest_budget=3244000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

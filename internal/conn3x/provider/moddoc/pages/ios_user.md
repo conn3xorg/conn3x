@@ -4,7 +4,13 @@ Use `ios_user` to keep a local account on a Cisco IOS XE device: its privilege, 
 
 The password never reaches the device's CLI, state or logs as text. Conn3x hashes `password_wo` on your machine into the type 9 (scrypt) form IOS stores anyway, sends `username <name> secret 9 <hash>`, and keeps only an HMAC of that hash in state. A refresh can then tell whether the account still holds your password without knowing it, and a password changed on the device by hand shows as drift.
 
-Conn3x won't remove the account it logs in as, lower it below privilege 15 or give it a view, and the refusal comes before anything is typed. The login is the ssh block's `user`, or the `User` its `ssh_config_file` gives. Names compare without case, as IOS's local logins do, and if Conn3x can't tell its login, it changes no account at all. Removing the step deletes the account, as with every step that grants access, unless `on_remove = "forget"`.
+Conn3x guards the account it logs in as, and refuses before anything is typed:
+
+- It won't remove that account, or give it a view.
+- It won't lower it below privilege 15, unless the ssh block sets `become` with a `become_password_file`, so `enable` lifts it. With `become` and no password file, Conn3x can't tell whether `enable` will ask for one, so it refuses.
+- Its `ssh_keys` must list the key Conn3x logged in with. Conn3x logs in once more to see which key the device took. A password login has no key to keep. If Conn3x can't tell which key it used, as with an SSH certificate or a login that fails, it won't change that account's keys.
+
+The login is the ssh block's `user`, or the `User` its `ssh_config_file` gives. Names compare without case, as IOS's local logins do, and if Conn3x can't tell its login, it changes no account at all. Removing the step deletes the account, as with every step that grants access, unless `on_remove = "forget"`.
 
 ## Example usage
 

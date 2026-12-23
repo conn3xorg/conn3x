@@ -59,16 +59,16 @@ func (u User) Validate() error {
 		return errors.New("state = \"absent\" removes the account, so it can't set privilege, view, password_wo or ssh_keys")
 	}
 	for _, k := range u.SSHKeys {
-		if _, err := keyHash(k); err != nil {
+		if _, err := KeyHash(k); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// keyHash is a public key line as IOS keeps it under pubkey-chain: its
+// KeyHash is a public key line as IOS keeps it under pubkey-chain: its
 // type and the MD5 of its blob, in capital hex, as "ssh-rsa 3F2A...".
-func keyHash(line string) (string, error) {
+func KeyHash(line string) (string, error) {
 	m := sshKey.FindStringSubmatch(line)
 	if m == nil {
 		return "", errors.New("ssh_keys must be public key lines, such as \"ssh-rsa AAAA... alice@laptop\"")
@@ -182,7 +182,7 @@ func (u User) Commands(config string) []string {
 	if u.SSHKeys != nil {
 		var want, keyCmds []string
 		for _, k := range u.SSHKeys {
-			h, _ := keyHash(k)
+			h, _ := KeyHash(k)
 			want = append(want, h)
 		}
 		have := map[string]bool{}
@@ -247,12 +247,27 @@ func (u User) RemoveCommands(config string) []string {
 	return removeUser(config, u.Name)
 }
 
-// Guard refuses what would lock out login, the account Conn3x uses:
-// removing it, a privilege under 15, a view, which limits the commands it
-// can run, or a purge that doesn't keep it. Names compare without case,
-// as IOS's local logins do unless aaa local authentication is set to
-// local-case.
-func (u User) Guard(login string) error {
+// Login is how Conn3x logs in to the device, as Guard needs it.
+type Login struct {
+	Name string
+	// Enable is true when the ssh block sets become with a
+	// become_password_file: enable takes the account to privilege 15,
+	// whatever its own privilege.
+	Enable bool
+	// Key is the key it logged in with, as KeyHash gives it; "" for a
+	// password login. KeyUnknown is true when it can't tell which.
+	Key        string
+	KeyUnknown bool
+}
+
+// Guard refuses what would lock out the account Conn3x logs in as:
+// removing it, a privilege under 15 without enable to lift it, a view,
+// which limits the commands it can run, keys that leave out the one it
+// logged in with, or a purge that doesn't keep it. Names compare without
+// case, as IOS's local logins do unless aaa local authentication is set
+// to local-case.
+func (u User) Guard(l Login) error {
+	login := l.Name
 	if login == "" {
 		return errors.New("Conn3x can't tell which account it logs in as, so it won't change accounts")
 	}
@@ -265,12 +280,21 @@ func (u User) Guard(login string) error {
 	switch {
 	case u.Absent:
 		return fmt.Errorf("Conn3x logs in as %s, so it won't remove that account", login)
-	case u.Privilege >= 0 && u.Privilege < 15:
-		return fmt.Errorf("Conn3x logs in as %s and needs privilege 15; lowering it would leave every later apply unprivileged", login)
+	case u.Privilege >= 0 && u.Privilege < 15 && !l.Enable:
+		return fmt.Errorf("Conn3x logs in as %s and needs privilege 15, or become with a become_password_file to reach it through enable; lowering it would leave every later apply unprivileged", login)
 	case u.View != "":
 		return fmt.Errorf("Conn3x logs in as %s, and a view would limit the commands it can run", login)
+	case u.SSHKeys == nil, l.Key == "" && !l.KeyUnknown:
+		return nil
+	case l.KeyUnknown:
+		return fmt.Errorf("Conn3x logs in as %s and can't tell which key it used, so it won't change that account's ssh_keys", login)
 	}
-	return nil
+	for _, k := range u.SSHKeys {
+		if h, _ := KeyHash(k); h == l.Key {
+			return nil
+		}
+	}
+	return fmt.Errorf("Conn3x logs in as %s with the key %s, which ssh_keys doesn't list, so the next run couldn't log in; add it to ssh_keys", login, l.Key)
 }
 
 const cisco64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"

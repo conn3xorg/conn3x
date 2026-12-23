@@ -42,7 +42,7 @@ func TestSecretHash(t *testing.T) {
 	if len(noLogin) != len(SecretHash("x", SecretSalt(make([]byte, 14)))) {
 		t.Errorf("noLogin %q isn't the length of a type 9 hash", noLogin)
 	}
-	if h, _ := keyHash(rsaKey); h != rsaHash {
+	if h, _ := KeyHash(rsaKey); h != rsaHash {
 		t.Errorf("keyHash = %s", h)
 	}
 }
@@ -134,16 +134,46 @@ func TestUserGuard(t *testing.T) {
 		"login in other case demoted":  {User{Name: "Ops", Privilege: 1}, false},
 		"purge keeping login, in case": {User{Name: "alice", Privilege: -1, Purge: true, Keep: []string{"OPS"}}, true},
 	} {
-		if err := tc.u.Guard("ops"); (err == nil) != tc.ok {
+		if err := tc.u.Guard(Login{Name: "ops"}); (err == nil) != tc.ok {
 			t.Errorf("%s: Guard = %v", name, err)
 		}
 	}
-	if (User{Name: "admin", Privilege: -1, Absent: true}).Guard("Admin") == nil {
+	if (User{Name: "admin", Privilege: -1, Absent: true}).Guard(Login{Name: "Admin"}) == nil {
 		t.Error("removed admin while logged in as Admin")
 	}
 	// Without the login, no account change goes ahead.
-	if (User{Name: "alice", Privilege: 15}).Guard("") == nil {
+	if (User{Name: "alice", Privilege: 15}).Guard(Login{}) == nil {
 		t.Error("no login, and no refusal")
+	}
+}
+
+// The login account's keys must keep the one Conn3x logs in with, and its
+// privilege can drop below 15 only when enable lifts it.
+func TestUserGuardLoginKeysAndEnable(t *testing.T) {
+	withKey := Login{Name: "ops", Key: rsaHash}
+	for name, tc := range map[string]struct {
+		u  User
+		l  Login
+		ok bool
+	}{
+		"keys emptied":               {User{Name: "ops", Privilege: -1, SSHKeys: []string{}}, withKey, false},
+		"keys without the login's":   {User{Name: "ops", Privilege: -1, SSHKeys: []string{edKey}}, withKey, false},
+		"keys with the login's":      {User{Name: "ops", Privilege: -1, SSHKeys: []string{edKey, rsaKey}}, withKey, true},
+		"keys left alone":            {User{Name: "ops", Privilege: -1}, Login{Name: "ops", KeyUnknown: true}, true},
+		"a password login":           {User{Name: "ops", Privilege: -1, SSHKeys: []string{}}, Login{Name: "ops"}, true},
+		"key unknown":                {User{Name: "ops", Privilege: -1, SSHKeys: []string{rsaKey}}, Login{Name: "ops", KeyUnknown: true}, false},
+		"another account's keys":     {User{Name: "alice", Privilege: -1, SSHKeys: []string{}}, withKey, true},
+		"privilege 1 with enable":    {User{Name: "ops", Privilege: 1}, Login{Name: "ops", Enable: true}, true},
+		"privilege 1 without enable": {User{Name: "ops", Privilege: 1}, Login{Name: "ops"}, false},
+		"view, even with enable":     {User{Name: "ops", Privilege: -1, View: "netops"}, Login{Name: "ops", Enable: true}, false},
+		"removed, even with enable":  {User{Name: "ops", Privilege: -1, Absent: true}, Login{Name: "ops", Enable: true}, false},
+	} {
+		if err := tc.u.Guard(tc.l); (err == nil) != tc.ok {
+			t.Errorf("%s: Guard = %v", name, err)
+		}
+	}
+	if err := (User{Name: "ops", Privilege: -1, SSHKeys: []string{rsaKey}}).Guard(Login{Name: "ops", KeyUnknown: true}); err == nil || !strings.Contains(err.Error(), "can't tell which key") {
+		t.Errorf("key unknown: %v", err)
 	}
 }
 
