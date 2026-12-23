@@ -2020,10 +2020,26 @@ func secretNodeSeen(k string, n *yaml.Node, seen map[nodeName]bool) bool {
 	case yaml.SequenceNode:
 		// Its scalars joined, as a command's words are: ["--password", "x"]
 		// is one (#2220 rescan 45).
-		if textGate(nodeTexts(n)) != "" {
+		if nodeGate(n) != "" {
+			return true
+		}
+		// Its plain values' own tests don't turn on k: kept for a big
+		// list many names alias; k's name test still runs on each.
+		named := secretName(k)
+		if memoBool("\x00plainsecret", n, func() bool {
+			for _, c := range n.Content {
+				if c = deref(c); c != nil && c.Kind == yaml.ScalarNode && (c.Value == vaultMark || strings.HasPrefix(c.Tag, "!vault") || convert.LooksSecret(c.Value) || textGate([]string{c.Value}) != "") {
+					return true
+				}
+			}
+			return false
+		}) {
 			return true
 		}
 		for _, c := range n.Content {
+			if d := deref(c); d != nil && d.Kind == yaml.ScalarNode && !named {
+				continue // its tests are the memo's
+			}
 			if secretNodeSeen(k, c, seen) {
 				return true
 			}
