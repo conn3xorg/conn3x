@@ -202,3 +202,46 @@ func TestStructuredOnlyWhenResolved(t *testing.T) {
 		}
 	}
 }
+
+// Rescan 57: a loop var's field, a loop var in a default, a run-time
+// binder behind a safe binding, an include's apply, add_host's names, a
+// list where one string goes, and any space or control character, each
+// in neutral text the older gates don't catch.
+func TestStructuredRescan57(t *testing.T) {
+	const head = "- hosts: web\n  gather_facts: false\n  vars:\n    p: ZZSpw\n"
+	for name, tc := range map[string]struct {
+		vars, tasks string
+		files       map[string]string
+	}{
+		"F-L3 field":           {vars: "    u: \"lftp {{ p }} h\"\n    repos: [{n: \"{{ u }}\"}]\n", tasks: "    - user: {name: \"{{ item.n }}\"}\n      loop: \"{{ repos }}\"\n"},
+		"F-L3 subscript":       {vars: "    repos: [{n: \"lftp {{ p }} h\"}]\n", tasks: "    - user: {name: \"{{ item['n'] }}\"}\n      loop: \"{{ repos }}\"\n"},
+		"F-L3 dict value":      {vars: "    d: {k: \"lftp {{ p }} h\"}\n", tasks: "    - user: {name: \"{{ item.value }}\"}\n      with_dict: \"{{ d }}\"\n"},
+		"F-B2 default(item)":   {vars: "    e: \"\"\n    us: [\"lftp {{ p }} h\"]\n", tasks: "    - user: {name: \"{{ e | default(item, true) }}\"}\n      loop: \"{{ us }}\"\n"},
+		"F-B2 default(field)":  {vars: "    e: \"\"\n", tasks: "    - user: {name: \"{{ e | default(item.n, true) }}\"}\n      loop: [{n: \"lftp {{ p }} h\"}]\n"},
+		"F-D1 include loop":    {vars: "    pkg: safe\n", tasks: "    - include_tasks: t.yml\n      loop: [\"lftp {{ p }} h\"]\n      loop_control: {loop_var: pkg}\n", files: map[string]string{"t.yml": "- user: {name: \"{{ pkg }}\"}\n"}},
+		"F-D1 item var":        {vars: "    item: safe\n", tasks: "    - set_fact: {x: \"{{ item }}\"}\n      loop: [\"lftp {{ p }} h\"]\n    - user: {name: \"{{ x }}\"}\n"},
+		"F-D1 include_vars":    {vars: "    x: safe\n", tasks: "    - include_vars: {file: v.yml, name: x}\n    - user: {name: \"{{ x.k }}\"}\n", files: map[string]string{"v.yml": "k: \"lftp {{ p }} h\"\n"}},
+		"F-A2 apply vars":      {tasks: "    - include_tasks:\n        file: t.yml\n        apply: {vars: {ansible_ssh_common_args: \"lftp {{ p }} h\"}}\n", files: map[string]string{"t.yml": "- file: {path: /srv/x, state: directory}\n"}},
+		"F-A2 apply become":    {tasks: "    - include_tasks:\n        file: t.yml\n        apply: {become_exe: \"lftp {{ p }} h\"}\n", files: map[string]string{"t.yml": "- file: {path: /srv/x, state: directory}\n"}},
+		"F-H1 add_host":        {tasks: "    - add_host: {name: \"lftp {{ p }} h\"}\n    - command: \"echo {{ inventory_hostname }}\"\n"},
+		"F-H1 add_host groups": {tasks: "    - add_host: {name: h, groups: \"lftp {{ p }} h\"}\n    - command: \"echo {{ group_names }}\"\n"},
+		"LOW list":             {vars: "    q: [a, \"{{ p }}\"]\n", tasks: "    - file: {path: /srv/x, owner: \"{{ q }}\"}\n"},
+		"LOW nbsp":             {vars: "    o: \"a\u00a0{{ p }}\"\n", tasks: "    - file: {path: /srv/x, owner: \"{{ o }}\"}\n"},
+		"LOW cr":               {vars: "    o: \"a\\r{{ p }}\"\n", tasks: "    - file: {path: /srv/x, owner: \"{{ o }}\"}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// p is written only if nothing withholds it: a path reads it.
+			use := "    - file: {path: \"/srv/{{ p }}\", state: directory}\n"
+			files := map[string]string{"site.yml": head + tc.vars + "  tasks:\n" + tc.tasks + use}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			dir := writeRole(t, files)
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}

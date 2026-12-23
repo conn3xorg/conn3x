@@ -392,6 +392,7 @@ func Convert(path string) (Result, error) { return ConvertWith(path, Options{}) 
 
 // ConvertWith is Convert with options.
 func ConvertWith(path string, opts Options) (Result, error) {
+	defer dropMemos() // the trees they point into are this conversion's
 	src, err := convert.ReadRegular(nil, path)
 	if err != nil {
 		return Result{}, err

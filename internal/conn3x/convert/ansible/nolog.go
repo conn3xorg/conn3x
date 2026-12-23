@@ -298,7 +298,7 @@ func noLogReads(roots []taskFile, noLog bool, hide, plan func(string), read func
 			for k, v := range t {
 				bare := k == "loop" || strings.HasPrefix(k, "with_")
 				if bare || k == "when" {
-					scalarsIn(v, func(s string) { jinjaNames(s, true, plan) })
+					readsIn("with_", v, map[bareNode]bool{}, plan) // read bare, as a loop is
 				}
 				if hides && !noLogKeep[k] {
 					readsIn(k, v, seen, hide)
@@ -432,11 +432,9 @@ func hiddenArgReads(t map[string]*yaml.Node, seen map[bareNode]bool, f func(stri
 		if taskLists[k] {
 			continue // a block's tasks, each read on its own
 		}
-		scalarsIn(v, func(s string) {
-			if hideSecretArgs(s) != s || convert.LooksSecret(s) || urlSecret(s) || cmdSecret.MatchString(s) {
-				g("*")
-			}
-		})
+		if secretScalars(v) {
+			g("*")
+		}
 	}
 	// What free text reads is withheld too: the structural rule (#2220).
 	freeTextReads(t, seen, g)
@@ -554,6 +552,48 @@ func readsIn(k string, n *yaml.Node, seen map[bareNode]bool, f func(string)) {
 		return
 	}
 	seen[bareNode{bare, n}] = true
+	// A big list or map, as a loop many tasks alias is, is read once.
+	if (n.Kind == yaml.SequenceNode || n.Kind == yaml.MappingNode) && len(n.Content) > 64 {
+		key := namesKey{n, k, bare}
+		namesMu.Lock()
+		names, ok := namesMemo[key]
+		namesMu.Unlock()
+		if !ok {
+			names = []string{}
+			readsInOnce(k, n, map[bareNode]bool{}, func(x string) { names = append(names, x) })
+			slices.Sort(names)
+			names = slices.Compact(names)
+			namesMu.Lock()
+			if len(namesMemo) > 1<<12 {
+				namesMemo = map[namesKey][]string{}
+			}
+			namesMemo[key] = names
+			namesMu.Unlock()
+		}
+		for _, x := range names {
+			f(x)
+		}
+		return
+	}
+	readsInOnce(k, n, seen, f)
+}
+
+// namesKey is readsIn's memo key: a node, the key it's under, and
+// whether that key reads it bare.
+type namesKey struct {
+	n    *yaml.Node
+	k    string
+	bare bool
+}
+
+var (
+	namesMu   sync.Mutex
+	namesMemo = map[namesKey][]string{}
+)
+
+// readsInOnce is readsIn, read through.
+func readsInOnce(k string, n *yaml.Node, seen map[bareNode]bool, f func(string)) {
+	bare := bareKeys[k[strings.LastIndex(k, ".")+1:]] || strings.HasPrefix(k, "with_")
 	switch n.Kind {
 	case yaml.AliasNode:
 		readsIn(k, n.Alias, seen, f)
@@ -1305,9 +1345,13 @@ func argsTrip(module string, t, args map[string]*yaml.Node) string {
 	itemRef := regexp.MustCompile(`\b(?:` + regexp.QuoteMeta(loopVar) + `|ansible_loop)\b`)
 	literalLoop := false
 	for k, v := range t {
-		if k == "loop" || strings.HasPrefix(k, "with_") {
-			scalarsIn(v, func(s string) {
-				literalLoop = literalLoop || strings.TrimSpace(jinjaReplace(s, func(string) string { return "" })) != ""
+		if (k == "loop" || strings.HasPrefix(k, "with_")) && !literalLoop {
+			literalLoop = memoBool("literal", v, func() bool {
+				lit := false
+				scalarsIn(v, func(s string) {
+					lit = lit || strings.TrimSpace(jinjaReplace(s, func(string) string { return "" })) != ""
+				})
+				return lit
 			})
 		}
 	}
@@ -1335,7 +1379,7 @@ func argsTrip(module string, t, args map[string]*yaml.Node) string {
 			if k == "_raw" {
 				continue // the free form, read below with the rest
 			}
-			if why := textGate(nodeTexts(v)); why != "" {
+			if why := nodeGate(v); why != "" {
 				return strings.Replace(why, "has ", "has, in "+k+", ", 1)
 			}
 		}
@@ -1349,7 +1393,7 @@ func argsTrip(module string, t, args map[string]*yaml.Node) string {
 		case "name", "block", "rescue", "always", "args", "action", "local_action", key:
 			continue
 		}
-		if why := textGate(nodeTexts(v)); why != "" {
+		if why := nodeGate(v); why != "" {
 			return strings.Replace(why, "has ", "has, in "+k+", ", 1)
 		}
 	}
@@ -1679,4 +1723,154 @@ func commandTexts(args map[string]*yaml.Node) []string {
 		out = append(out, strings.Join(words, " "))
 	}
 	return out
+}
+
+// secretScalars reports whether any scalar under v looks like a secret,
+// to the gate's tests; a list or a map's word is kept, as tasks that
+// alias one loop ask again (#2220 rescan 57, D9).
+func secretScalars(v *yaml.Node) bool {
+	v = deref(v)
+	if v == nil {
+		return false
+	}
+	big := v.Kind == yaml.SequenceNode || v.Kind == yaml.MappingNode
+	if big {
+		secretMu.Lock()
+		r, ok := secretMemo[v]
+		secretMu.Unlock()
+		if ok {
+			return r
+		}
+	}
+	r := false
+	scalarsIn(v, func(s string) {
+		if !r && (hideSecretArgs(s) != s || convert.LooksSecret(s) || urlSecret(s) || cmdSecret.MatchString(s)) {
+			r = true
+		}
+	})
+	if big {
+		secretMu.Lock()
+		if len(secretMemo) > 1<<14 {
+			secretMemo = map[*yaml.Node]bool{}
+		}
+		secretMemo[v] = r
+		secretMu.Unlock()
+	}
+	return r
+}
+
+var (
+	secretMu   sync.Mutex
+	secretMemo = map[*yaml.Node]bool{}
+)
+
+// nodeGate is textGate of nodeTexts(v); a big list or map's word is kept,
+// as tasks that alias one loop ask again (#2220 rescan 57, D9).
+func nodeGate(v *yaml.Node) string {
+	n := deref(v)
+	if n == nil || n.Kind == yaml.ScalarNode || len(n.Content) <= 64 {
+		return textGate(nodeTexts(v))
+	}
+	gateNodeMu.Lock()
+	r, ok := gateNodeMemo[n]
+	gateNodeMu.Unlock()
+	if ok {
+		return r
+	}
+	r = textGate(nodeTexts(v))
+	gateNodeMu.Lock()
+	if len(gateNodeMemo) > 1<<12 {
+		gateNodeMemo = map[*yaml.Node]string{}
+	}
+	gateNodeMemo[n] = r
+	gateNodeMu.Unlock()
+	return r
+}
+
+var (
+	gateNodeMu   sync.Mutex
+	gateNodeMemo = map[*yaml.Node]string{}
+)
+
+// dropMemos lets go of the memos keyed by a conversion's YAML nodes.
+func dropMemos() {
+	namesMu.Lock()
+	namesMemo = map[namesKey][]string{}
+	namesMu.Unlock()
+	gateNodeMu.Lock()
+	gateNodeMemo = map[*yaml.Node]string{}
+	gateNodeMu.Unlock()
+	secretMu.Lock()
+	secretMemo = map[*yaml.Node]bool{}
+	secretMu.Unlock()
+	boolMu.Lock()
+	boolMemo = map[boolKey]bool{}
+	boolMu.Unlock()
+	loopMu.Lock()
+	loopMemo = map[itemsKey]itemsRead{}
+	loopMu.Unlock()
+}
+
+// memoBool is compute's word on v, kept for a big list or map by kind,
+// as tasks that alias one loop ask again (#2220 rescan 57, D9).
+func memoBool(kind string, v *yaml.Node, compute func() bool) bool {
+	n := deref(v)
+	if n == nil || n.Kind == yaml.ScalarNode || len(n.Content) <= 64 {
+		return compute()
+	}
+	key := boolKey{n, kind}
+	boolMu.Lock()
+	r, ok := boolMemo[key]
+	boolMu.Unlock()
+	if ok {
+		return r
+	}
+	r = compute()
+	boolMu.Lock()
+	if len(boolMemo) > 1<<12 {
+		boolMemo = map[boolKey]bool{}
+	}
+	boolMemo[key] = r
+	boolMu.Unlock()
+	return r
+}
+
+// boolKey is memoBool's key.
+type boolKey struct {
+	n    *yaml.Node
+	kind string
+}
+
+var (
+	boolMu   sync.Mutex
+	boolMemo = map[boolKey]bool{}
+)
+
+// memoNames is the names f gets from compute for v, kept for a big list
+// or map by kind, then given to f.
+func memoNames(kind string, v *yaml.Node, compute func(func(string)), f func(string)) {
+	n := deref(v)
+	if n == nil || n.Kind == yaml.ScalarNode || len(n.Content) <= 64 {
+		compute(f)
+		return
+	}
+	key := namesKey{n, kind, false}
+	namesMu.Lock()
+	names, ok := namesMemo[key]
+	namesMu.Unlock()
+	if !ok {
+		names = []string{}
+		compute(func(x string) { names = append(names, x) })
+		slices.Sort(names)
+		names = slices.Compact(names)
+		namesMu.Lock()
+		if len(namesMemo) > 1<<12 {
+			namesMemo = map[namesKey][]string{}
+		}
+		namesMemo[key] = names
+		namesMu.Unlock()
+	}
+	for _, x := range names {
+		f(x)
+	}
 }

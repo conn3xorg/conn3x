@@ -45,7 +45,7 @@ func TestLiteralMapLoop(t *testing.T) {
 	want := map[string]string{
 		"Twice":   `with name "a" twice`,
 		"Missing": "item 2 doesn't have shell",
-		"Whole":   "each whole item of the loop",
+		"Whole":   "loops over items it reads", // a map read whole where one string goes is free text (#2220 rescan 57)
 		"Mode":    "is not an octal mode",
 	}
 	if res.Converted != 1 || len(res.Review) != len(want) {

@@ -462,6 +462,7 @@ func ConvertRole(dir string) (Result, error) { return ConvertRoleWith(dir, Optio
 
 // ConvertRoleWith is ConvertRole with options; only HostModules applies.
 func ConvertRoleWith(dir string, opts Options) (Result, error) {
+	defer dropMemos() // the trees they point into are this conversion's
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return Result{}, err

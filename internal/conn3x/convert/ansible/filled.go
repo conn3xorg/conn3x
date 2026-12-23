@@ -6,6 +6,7 @@ package ansible
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -164,44 +165,68 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	// What each name is bound to, where the tree binds it, and what
 	// structured arguments read, for the shape of the values they read.
 	type structRead struct {
-		names  []string
+		argRead
 		mod, k string
 	}
 	var sreads []structRead
 	sreadSeen := map[string]bool{}
-	sr := func(names []string, mod, k string) {
-		if key := mod + "\x00" + k + "\x00" + strings.Join(names, "\x00"); !sreadSeen[key] {
+	sr := func(r argRead, mod, k string) {
+		key := mod + "\x00" + k
+		for _, c := range r.checks {
+			key += fmt.Sprintf("\x00%s %v", c.name, c.listOK)
+		}
+		if key += "\x00\x00" + strings.Join(r.seeds, "\x00"); !sreadSeen[key] {
 			sreadSeen[key] = true
-			sreads = append(sreads, structRead{names, mod, k})
+			sreads = append(sreads, structRead{r, mod, k})
 		}
 	}
+	// runtime are the names something gives a value as the play runs, a
+	// register, a loop var, include_vars's name, an apply's vars, a magic
+	// variable: a binding elsewhere in the tree doesn't settle what they
+	// hold (#2220 rescan 57). composite are the names bound to a list or
+	// a map somewhere.
+	runtime := map[string]bool{"item": true, "ansible_loop": true, "hostvars": true, "groups": true, "group_names": true,
+		"inventory_hostname": true, "inventory_hostname_short": true, "ansible_facts": true, "play_hosts": true, "omit": true,
+		"ansible_play_hosts": true, "ansible_play_batch": true, "ansible_play_hosts_all": true, "ansible_play_name": true,
+		"ansible_play_role_names": true, "ansible_role_names": true, "role_names": true, "ansible_index_var": true}
+	composite := map[string]bool{}
+	hostChange := false // an add_host or group_by: inventory names from the tree
+	var dropped []string
+	drop := func(x string) { dropped = append(dropped, x) }
 	vals, bound := map[string][]string{}, map[*yaml.Node]bool{}
-	bindOne := func(k string, v *yaml.Node) {
+	var bindAs func(k string, v *yaml.Node, depth int)
+	bindAs = func(k string, v *yaml.Node, depth int) {
 		if _, ok := vals[k]; !ok {
 			vals[k] = nil // bound, if only to an empty list
 		}
-		scalarsIn(v, func(s string) { vals[k] = append(vals[k], s) })
-		// A loop over it reads its items' fields, or its keys and values.
-		field := func(f string, n *yaml.Node) {
-			if _, ok := vals[k+"."+f]; !ok {
-				vals[k+"."+f] = nil
-			}
-			scalarsIn(n, func(s string) { vals[k+"."+f] = append(vals[k+"."+f], s) })
+		n := deref(v)
+		if n != nil && (n.Kind == yaml.SequenceNode || n.Kind == yaml.MappingNode) {
+			composite[k] = true
 		}
-		switch n := deref(v); {
-		case n == nil:
-		case n.Kind == yaml.SequenceNode:
+		scalarsIn(v, func(s string) { vals[k] = append(vals[k], s) })
+		if depth > 0 || n == nil {
+			return
+		}
+		// A loop over it reads its items whole or by field, its keys and
+		// values; a read of name.field reads a map's field.
+		switch n.Kind {
+		case yaml.SequenceNode:
 			for _, it := range n.Content {
+				bindAs(k+".[]", it, 1)
 				for _, kv := range pairs(deref(it)) {
-					field(kv[0].Value, kv[1])
+					bindAs(k+"."+kv[0].Value, kv[1], 1)
 				}
 			}
-		case n.Kind == yaml.MappingNode:
+		case yaml.MappingNode:
 			for _, kv := range pairs(n) {
-				field("key", kv[0])
-				field("value", kv[1])
+				bindAs(k+".key", kv[0], 1)
+				bindAs(k+".value", kv[1], 1)
+				bindAs(k+"."+kv[0].Value, kv[1], 1)
 			}
 		}
+	}
+	bindOne := func(k string, v *yaml.Node) {
+		bindAs(k, v, 0)
 		connectionVar(k, v, add, sr) // a connection var bound anywhere
 	}
 	bind := func(n *yaml.Node) {
@@ -231,11 +256,37 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			t := mapping(n)
 			bind(t["vars"])
 			twins(t)
+			if r := scalar(t["register"]); r != "" {
+				runtime[r] = true
+			}
+			lc := mapping(deref(t["loop_control"]))
+			for _, k := range []string{"loop_var", "index_var"} {
+				if x := scalar(lc[k]); x != "" {
+					runtime[x] = true
+				}
+			}
 			if t["hosts"] == nil && t["import_playbook"] == nil {
-				freeTextReads(t, map[bareNode]bool{}, add)
+				freeTextReadsTo(t, map[bareNode]bool{}, add, drop)
 				structuredReads(t, sr)
 				mod, args := taskModule(t)
 				short := mod[strings.LastIndex(mod, ".")+1:]
+				switch short {
+				case "add_host", "group_by":
+					hostChange = true
+				case "include_vars":
+					if x := scalar(args["name"]); x != "" {
+						runtime[x] = true
+					}
+				}
+				// An include's apply is a block over what it includes.
+				if ap := mapping(deref(args["apply"])); len(ap) > 0 {
+					freeKeywordReadsTo(ap, map[bareNode]bool{}, add, drop)
+					bind(ap["vars"])
+					for _, kv := range pairs(deref(ap["vars"])) {
+						runtime[kv[0].Value] = true
+					}
+					twins(ap)
+				}
 				if setsVars[short] {
 					for k, a := range args {
 						bind(a) // set_stats's data, include_role's vars
@@ -262,9 +313,9 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 				}
 				// A play's keywords, and each role entry's, as a task's
 				// (#2220 rescan 55).
-				freeKeywordReads(t, map[bareNode]bool{}, add)
+				freeKeywordReadsTo(t, map[bareNode]bool{}, add, drop)
 				for _, e := range seq(deref(t["roles"])) {
-					freeKeywordReads(mapping(deref(e)), map[bareNode]bool{}, add)
+					freeKeywordReadsTo(mapping(deref(e)), map[bareNode]bool{}, add, drop)
 				}
 			}
 			for _, k := range []string{"block", "rescue", "always", "tasks", "pre_tasks", "post_tasks", "handlers"} {
@@ -321,31 +372,56 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		return nil
 	})
 	// A structured argument stays one only if every name it reads is
-	// bound in the tree, and every value it's bound to, through every name
-	// that value reads in turn, is plain references in the argument's
-	// shape. Otherwise every name the argument reads is free text. Per
-	// class of shape, the names a bad value reaches are found once, back
-	// along what each value reads, then dropped (#2220 rescan 56).
+	// bound in the tree and set by nothing at run time, and every value
+	// it's bound to, through every name that value reads in turn, is plain
+	// references in the argument's shape, a list or a map only where the
+	// argument takes one. Otherwise every name the argument reads is free
+	// text. Per class of shape, the names a bad value reaches are found
+	// once, back along what each value reads, then dropped (#2220 rescans
+	// 56, 57).
 	readers := map[string][]string{}
 	var unplain []string
+	refName := func(x ref) string {
+		if x.field != "" {
+			return x.root + "." + x.field
+		}
+		return x.root
+	}
 	for x, vs := range vals {
 		plain := true
 		for _, v := range vs {
 			if !plainRefs(&yaml.Node{Kind: yaml.ScalarNode, Value: v}) {
 				plain = false
 			}
-			for _, y := range plainRoots(v) {
-				readers[y] = append(readers[y], x)
+			for _, sp := range jinjaSpans(v) {
+				head, rest := spanRefs(v[sp[0]:sp[1]])
+				for _, y := range append([]ref{head}, rest...) {
+					if y.root != "" {
+						readers[refName(y)] = append(readers[refName(y)], x)
+					}
+				}
 			}
 		}
-		if !plain {
+		if !plain || runtime[strings.SplitN(x, ".", 2)[0]] {
 			unplain = append(unplain, x)
 		}
 	}
-	// A name read that nothing binds can't be resolved.
+	// A name read that nothing binds, or that the run sets, can't be
+	// resolved; a value that is one name stands for what it holds, a
+	// list or a map too.
 	for y := range readers {
-		if _, ok := vals[y]; !ok && y != "omit" {
+		if _, ok := vals[y]; !ok || runtime[strings.SplitN(y, ".", 2)[0]] {
 			unplain = append(unplain, y)
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for x, vs := range vals {
+			for _, v := range vs {
+				if m := loneRef.FindStringSubmatch(v); m != nil && composite[m[1]] && !composite[x] {
+					composite[x], changed = true, true
+				}
+			}
 		}
 	}
 	byClass := map[string][]structRead{}
@@ -381,15 +457,35 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		}
 		for _, r := range rs {
 			ok := true
-			for _, x := range r.names {
-				if _, bound := vals[x]; x != "omit" && (!bound || b[x]) {
+			for _, c := range r.checks {
+				root := strings.SplitN(c.name, ".", 2)[0]
+				_, isBound := vals[c.name]
+				// A field no item, or no map, has is the default's to fill,
+				// where its list or map is the tree's own.
+				_, rootBound := vals[root]
+				absent := !isBound && c.name != root && rootBound
+				switch {
+				case runtime[root], !isBound && !absent:
+					ok = false
+				case c.rootOnly:
+				case b[c.name], !c.listOK && composite[c.name]:
 					ok = false
 				}
 			}
 			if !ok {
-				for _, x := range r.names {
+				for _, x := range r.seeds {
 					add(x)
 				}
+			}
+		}
+	}
+	// With an add_host or a group_by, the inventory names free text reads
+	// can hold what the tree gave them.
+	if hostChange {
+		for _, x := range dropped {
+			switch x {
+			case "inventory_hostname", "inventory_hostname_short", "groups", "group_names", "play_hosts":
+				add(x)
 			}
 		}
 	}
