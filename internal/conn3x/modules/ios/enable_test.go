@@ -19,17 +19,20 @@ import (
 // enableLogin is an IOS CLI on a shell channel, as a privilege 1 user meets
 // it: a banner, the r1> prompt, and enable asking for the secret.
 type enableLogin struct {
-	secret     string // the enable secret; "" means enable asks for none
-	privileged bool   // the login starts at privilege 15
-	tries      int    // how many tries IOS gives before refusal; 0 is 3
-	refusal    string // what IOS prints after the last wrong try
-	noSecret   bool   // a vty login on a device with no enable secret
-	echo       bool   // the CLI echoes every line, the password too
-	banner     string // printed in a read of its own before the prompt; "" is a line of #s
-	host       string // the hostname in the prompt; "" is r1
-	hangUp     bool   // the session ends right after the password
-	stderr     string // what the session wrote to stderr
-	showSecret bool   // show privilege prints the secret, as a config line might
+	secret     string        // the enable secret; "" means enable asks for none
+	privileged bool          // the login starts at privilege 15
+	tries      int           // how many tries IOS gives before refusal; 0 is 3
+	refusal    string        // what IOS prints after the last wrong try
+	noSecret   bool          // a vty login on a device with no enable secret
+	echo       bool          // the CLI echoes every line, the password too
+	banner     string        // printed in a read of its own before the prompt; "" is a line of #s
+	host       string        // the hostname in the prompt; "" is r1
+	hangUp     bool          // the session ends right after the password
+	stderr     string        // what the session wrote to stderr
+	showSecret bool          // show privilege prints the secret, as a config line might
+	quietNo    bool          // a wrong password gets the > prompt back, and nothing else
+	afterPass  string        // printed in a read of its own after the right password, before the prompt
+	afterWait  time.Duration // the pause after afterPass; 0 is 5ms
 
 	mu    sync.Mutex
 	typed []string // every line the CLI read, in every session
@@ -85,6 +88,16 @@ func (f *enableLogin) serve(in *bufio.Scanner, out *io.PipeWriter) {
 			return
 		case asking && l == f.secret:
 			asking, priv = false, true
+			if f.afterPass != "" {
+				if !say(reply + f.afterPass) {
+					return
+				}
+				reply = ""
+				time.Sleep(max(f.afterWait, 5*time.Millisecond))
+			}
+			reply += prompt()
+		case asking && f.quietNo:
+			asking = false
 			reply += prompt()
 		case asking:
 			tries++
@@ -341,6 +354,29 @@ func TestEnableHidesThePasswordEverywhere(t *testing.T) {
 	// Nor in the step's own output, after enable.
 	out, err := showPrivilege(t, &enableLogin{secret: enSecret, showSecret: true}, []byte(enSecret))
 	if err != nil || !strings.Contains(out, "enable password <hidden>") {
+		t.Fatalf("%q, %v", out, err)
+	}
+}
+
+// Some setups answer a wrong password with the > prompt alone: that's a
+// refusal too, and nothing of the step is typed. A > ending output that
+// goes on isn't one.
+func TestEnableRefusedByAPrompt(t *testing.T) {
+	login := &enableLogin{secret: enSecret, quietNo: true}
+	if _, err := showPrivilege(t, login, []byte("Wrong-"+enSecret)); !errors.Is(err, ErrEnableRefused) {
+		t.Fatalf("err %v", err)
+	}
+	if got := login.lines(); len(got) != 2 || got[0] != "enable" {
+		t.Errorf("typed %q", got)
+	}
+
+	ok := &enableLogin{secret: enSecret, echo: true, afterPass: "\r\nWelcome back\r\nops>"}
+	if out, err := showPrivilege(t, ok, []byte(enSecret)); err != nil || !strings.Contains(out, "privilege level is 15") {
+		t.Fatalf("%q, %v", out, err)
+	}
+	// Only a whole last line counts, however long the pause after it.
+	slow := &enableLogin{secret: enSecret, afterPass: "\r\nlast login: 192.0.2.7 -> r1 (ssh)\r\nvia jump host>", afterWait: 4 * promptSettle}
+	if out, err := showPrivilege(t, slow, []byte(enSecret)); err != nil || !strings.Contains(out, "privilege level is 15") {
 		t.Fatalf("%q, %v", out, err)
 	}
 }

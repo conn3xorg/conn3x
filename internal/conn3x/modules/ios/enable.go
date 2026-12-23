@@ -49,6 +49,7 @@ var (
 	// printed after enable or the password went, never in the banner.
 	passwordPrompt   = regexp.MustCompile(`(?i)password:[ \t]*$`)
 	privilegedPrompt = regexp.MustCompile(`(?:^|\n)[\w.-]+#[ \t]*$`)
+	userPrompt       = regexp.MustCompile(`(?:^|\n)[\w.-]+>[ \t]*$`)
 	// enableRefusal is what IOS prints when enable fails: "% Access denied"
 	// (also AAA's), "% Bad secrets" after the last try, "% Error in
 	// authentication." from AAA, and "% No password set" on a vty line
@@ -117,7 +118,7 @@ func (s *shellOutput) enable(ctx context.Context, password []byte) error {
 	if _, err := io.WriteString(s.p, "enable\n"); err != nil {
 		return s.fail(ctx, err)
 	}
-	asked, err := s.waitEnable(ctx, len(s.out))
+	asked, err := s.waitEnable(ctx, len(s.out), false)
 	if err != nil || !asked {
 		return err
 	}
@@ -128,7 +129,7 @@ func (s *shellOutput) enable(ctx context.Context, password []byte) error {
 	if _, err := s.p.Write(append(bytes.Clone(password), '\n')); err != nil {
 		return s.fail(ctx, err)
 	}
-	if asked, err = s.waitEnable(ctx, mark); err == nil && asked {
+	if asked, err = s.waitEnable(ctx, mark, true); err == nil && asked {
 		err = ErrEnableRefused // asked again: the password was wrong
 	}
 	return err
@@ -232,11 +233,19 @@ func (s *shellOutput) waitPrompt(ctx context.Context) (bool, error) {
 
 // waitEnable reads until what IOS printed after mark shows how enable
 // went: privileged (false), or asking for a password (true).
-func (s *shellOutput) waitEnable(ctx context.Context, mark int) (bool, error) {
+// With afterPassword, a settled unprivileged prompt is a refusal too: some
+// IOS and AAA setups answer a wrong password with the > prompt alone.
+func (s *shellOutput) waitEnable(ctx context.Context, mark int, afterPassword bool) (bool, error) {
+	quiet := time.Duration(0)
 	for {
-		if _, err := s.next(ctx, 0); err != nil {
+		more, err := s.next(ctx, quiet)
+		if err != nil {
 			return false, s.fail(ctx, err)
 		}
+		if !more {
+			return false, ErrEnableRefused // back at > and quiet
+		}
+		quiet = 0
 		tail := s.out[mark:]
 		switch m := enableRefusal.FindSubmatch(tail); {
 		case m != nil && string(m[1]) == "No password set":
@@ -247,6 +256,8 @@ func (s *shellOutput) waitEnable(ctx context.Context, mark int) (bool, error) {
 			return true, nil
 		case privilegedPrompt.Match(tail):
 			return false, nil
+		case afterPassword && userPrompt.Match(tail):
+			quiet = promptSettle
 		}
 	}
 }
