@@ -192,10 +192,10 @@ func TestConvertNetworkRoutesAndUsers(t *testing.T) {
 		"arista.eos.eos_static_routes: {config: [{address_families: [{afi: ipv4, routes: [{dest: 10.0.0.1/8, next_hops: [{forward_router_address: 192.0.2.1}]}]}]}], state: replaced}":                                                                            "host bits",
 		"junipernetworks.junos.junos_user: {name: alice}":                                                 "has no role",
 		"cisco.ios.ios_user: {name: ops, privilege: 15, sshkey: 'ssh-ed25519 AAAA ops'}":                  "set purge_keys: true",
-		"cisco.ios.ios_user: {name: ops, configured_password: x, password_type: password}":                "password_type password",
+		"cisco.ios.ios_user: {name: ops, configured_password: '{{ pw }}', password_type: password}":       "password_type password",
 		"cisco.ios.ios_user: {name: ops, sshkey: [a, b, c], purge_keys: true}":                            "at most two keys",
 		"cisco.ios.ios_user: {name: ops, nopassword: true}":                                               "sets nopassword",
-		"cisco.ios.ios_user: {name: ops, hashed_password: {type: 9, value: x}}":                           "sets hashed_password",
+		"cisco.ios.ios_user: {name: ops, hashed_password: {type: 9, value: '{{ pw }}'}}":                  "gives hashed_password a literal value",
 		"vyos.vyos.vyos_user: {name: alice, encrypted_password: '$6$x'}":                                  "looks like it holds a secret",
 		"vyos.vyos.vyos_user: {name: alice, configured_password: '{{ pw }}', update_password: on_create}": "update_password: on_create",
 	} {
