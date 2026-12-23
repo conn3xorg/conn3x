@@ -1,2 +1,3 @@
 ---
 probefam_path: /etc/probefam-none
+probefam_test_path: /etc/probefam-none

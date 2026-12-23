@@ -16,13 +16,13 @@ import (
 
 // A probe reading a value a set_fact defaults to from vars files only some
 // releases have, as geerlingguy.mysql's do (#1690): on a Rocky Linux 10
-// host and a Debian 13 host, each with its release's file, both probes
-// read and each host is left the files ansible-core 2.22.0 left for it,
-// kept in testdata/role/probegap.ansible.json. An Ubuntu 24.04 host loads
-// none of the files, so Ansible stopped on it before changing anything:
-// its apply stops at plan on the probe's precondition, naming the host,
-// and leaves it untouched, also when only the late probe's value is
-// missing. With the caller's values set, it runs as Ansible did with them.
+// host and a Debian 13 host, each with its release's file, the stat's
+// probe reads and each host is left the stat's files ansible-core 2.22.0
+// left for it, kept in testdata/role/probegap.ansible.json. An Ubuntu
+// 24.04 host loads none of the files, so Ansible stopped on it before
+// changing anything: its apply stops at plan on the probe's
+// precondition, naming the host, and leaves it untouched. With the
+// caller's path set, it runs as Ansible did with it.
 func TestConvertRoleProbeDefaultMissing(t *testing.T) {
 	_, here, _, _ := runtime.Caller(0)
 	roles := filepath.Join(filepath.Dir(here), "..", "..", "internal", "conn3x", "convert", "ansible", "testdata", "role")
@@ -44,8 +44,20 @@ func TestConvertRoleProbeDefaultMissing(t *testing.T) {
 	known := shareKey(t, rh, deb, ub)
 
 	w := newWorkdir(t, "convert_probegap")
-	if out, code := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "probegap"), "-out", "circuit-probegap"); code != 0 || !strings.Contains(out, "Converted all 10 tasks.") {
+	// The program's probe reads probegap_bin in a command line, free text,
+	// so convert withholds it, and it and the steps that read its result
+	// stay for review (#2220): the stat's probe is what's checked.
+	if out, code := w.conn3x("convert", "ansible", "-role", filepath.Join(roles, "probegap"), "-out", "circuit-probegap"); code != 3 || !strings.Contains(out, "Converted 7 tasks. 3 things need you") {
 		t.Fatalf("convert exited %d:\n%s", code, out)
+	}
+	stat := func(files []string) string {
+		var out []string
+		for _, f := range files {
+			if !strings.HasPrefix(f, "run-") {
+				out = append(out, f)
+			}
+		}
+		return strings.Join(out, "\n") + "\n"
 	}
 	type hosts struct {
 		RHPort, DebPort, UbPort, Key, KnownHosts string
@@ -55,8 +67,7 @@ func TestConvertRoleProbeDefaultMissing(t *testing.T) {
 	w.mustConn3x("init", "-no-color")
 	w.mustConn3x("apply", "-auto-approve", "-no-color")
 	for h, c := range map[*host]string{rh: "RedHat-10", deb: "Debian-13"} {
-		want := strings.Join(golden.Cases[c].Files, "\n") + "\n"
-		if got := h.exec("", "sh", "-c", "ls /tmp/probegap"); got != want {
+		if got, want := h.exec("", "sh", "-c", "ls /tmp/probegap"), stat(golden.Cases[c].Files); got != want {
 			t.Errorf("%s host has\n%sAnsible left\n%s", c, got, want)
 		}
 	}
@@ -76,26 +87,12 @@ func TestConvertRoleProbeDefaultMissing(t *testing.T) {
 		t.Errorf("the stopped host's directory: %s", got)
 	}
 
-	// With only the path set, Ansible stopped at the next set_fact, still
-	// before any change. The probe that reads the program comes after a
-	// step, so it reads during the apply, but its precondition stops the
-	// plan, before that step makes the directory.
-	if golden.Cases["Debian-24-path"].Failed == nil {
-		t.Fatal("Ansible didn't stop on Debian 24 with only the path set")
-	}
-	w.writeAs("main.tf", hosts{UbPort: ub.port, Key: rh.keyFile, KnownHosts: known, Vars: golden.Cases["Debian-24-path"].Vars})
-	out, code = w.conn3x("apply", "-auto-approve", "-no-color")
-	if flat := strings.Join(strings.Fields(out), " "); code == 0 || !strings.Contains(flat, "ub loads none of the role's vars files that set probegap_bin, so Ansible would stop here too. Set var.probegap_bin for it.") {
-		t.Fatalf("apply with only the path set exited %d:\n%s", code, out)
-	}
-	if got := ub.exec("", "sh", "-c", "test -e /tmp/probegap && echo made || echo none"); got != "none\n" {
-		t.Errorf("the stopped host's directory: %s", got)
-	}
-
+	// With the caller's path set, the stat's probe runs as Ansible's did;
+	// the program, withheld, isn't the circuit's to set.
 	c := golden.Cases["Debian-24-caller"]
-	w.writeAs("main.tf", hosts{UbPort: ub.port, Key: rh.keyFile, KnownHosts: known, Vars: c.Vars})
+	w.writeAs("main.tf", hosts{UbPort: ub.port, Key: rh.keyFile, KnownHosts: known, Vars: map[string]string{"probegap_path": c.Vars["probegap_path"]}})
 	w.mustConn3x("apply", "-auto-approve", "-no-color")
-	if got, want := ub.exec("", "sh", "-c", "ls /tmp/probegap"), strings.Join(c.Files, "\n")+"\n"; got != want {
-		t.Errorf("Ubuntu host with the caller's values has\n%sAnsible left\n%s", got, want)
+	if got, want := ub.exec("", "sh", "-c", "ls /tmp/probegap"), stat(c.Files); got != want {
+		t.Errorf("Ubuntu host with the caller's path has\n%sAnsible left\n%s", got, want)
 	}
 }
