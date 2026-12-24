@@ -494,11 +494,14 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 		return r, true
 	}
 	var items *yaml.Node
-	dict := false
+	dict, seen := false, false
 	for lk, lv := range t {
 		switch {
 		case lk == "loop" || lk == "with_items" || lk == "with_list" || lk == "with_dict":
-			items, dict = deref(lv), lk == "with_dict"
+			if seen {
+				return r, false // two loops, which Ansible refuses: neither is sure
+			}
+			items, dict, seen = deref(lv), lk == "with_dict", true
 		case strings.HasPrefix(lk, "with_"):
 			return r, false // a lookup's items
 		}

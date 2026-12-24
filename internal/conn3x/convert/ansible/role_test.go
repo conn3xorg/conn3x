@@ -849,7 +849,8 @@ func TestWithItemsLiteralList(t *testing.T) {
 	if !strings.Contains(hcl, `for_each = ["git", "jq"]`) || res.Converted != 2 || len(res.Review) != 1 {
 		t.Errorf("converted %d, review %+v\n%s", res.Converted, res.Review, hcl)
 	}
-	if len(res.Review) == 1 && !strings.Contains(res.Review[0].Reason, "both loop and with_items") {
+	// Both loops make the item unsure, which the free-text rule reviews first.
+	if len(res.Review) == 1 && !strings.Contains(res.Review[0].Reason, "both loop and with_items") && !strings.Contains(res.Review[0].Reason, "free text") {
 		t.Errorf("review %+v", res.Review)
 	}
 }

@@ -635,3 +635,30 @@ func TestStructuredRescan62(t *testing.T) {
 		})
 	}
 }
+
+// A task with both loop and with_items, which Ansible refuses, read one
+// of them at random: map order. Neither counts now.
+func TestStructuredTwoLoops(t *testing.T) {
+	dir := writeRole(t, map[string]string{"site.yml": `- hosts: web
+  gather_facts: false
+  vars:
+    p: s3cr3t0x
+    us:
+      - "lftp {{ p }} h"
+  tasks:
+    - name: mk
+      user:
+        name: "{{ item }}"
+      loop: [bob]
+      with_items: "{{ us }}"
+    - name: usep
+      file: {path: "/srv/{{ p }}", state: directory}
+`})
+	for range 20 {
+		res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, "s3cr3t0x")
+	}
+}
