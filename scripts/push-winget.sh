@@ -51,6 +51,12 @@ files=("$dir/$id.yaml" "$installer" "$dir/$id.locale.en-US.yaml")
 for f in "${files[@]}" "$dist/checksums.txt" "$dist/checksums.txt.sigstore.json"; do
   [ -s "$f" ] || { echo "$f is missing or empty" >&2; exit 1; }
 done
+# macOS awk stops reading a line at a NUL byte, so text after one would
+# pass the form checks below unseen. GoReleaser never writes one.
+for f in "${files[@]}"; do
+  [ "$(wc -c <"$f")" -eq "$(tr -d '\000' <"$f" | wc -c)" ] \
+    || { echo "$f has a NUL byte; nothing pushed" >&2; exit 1; }
+done
 for f in "${files[@]}"; do
   if ! grep -qx "PackageIdentifier: $id" "$f" || ! grep -qx "PackageVersion: $version" "$f"; then
     echo "$f is not the manifest for $id $version" >&2; exit 1

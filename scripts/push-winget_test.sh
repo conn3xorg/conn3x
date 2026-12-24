@@ -180,6 +180,13 @@ echo "conn3x arm64" >"$work/assets/conn3x_${v}_windows_arm64.zip"
 setup; sed -i.bak "s/PackageVersion: $v/PackageVersion: 9.9.9/" "$m/Conn3x.Conn3x.yaml"
 refused "a manifest for another version" "is not the manifest for Conn3x.Conn3x $v"
 
+# A NUL byte is refused in every manifest: macOS awk stops reading a line
+# at one, so what follows it would get past the form checks there.
+for f in Conn3x.Conn3x.yaml Conn3x.Conn3x.installer.yaml Conn3x.Conn3x.locale.en-US.yaml; do
+  setup; printf 'ReleaseNotes: x\000\r? Inst\\u0061llers\n' >>"$m/$f"
+  refused "a NUL byte in $f" "has a NUL byte"
+done
+
 # Anything but the form GoReleaser writes is refused, not skipped.
 # ENVIRON, not -v, so a backslash in the line reaches the file as written.
 add() { L=$1 awk '/^ManifestType:/ { print ENVIRON["L"] } { print }' "$m/Conn3x.Conn3x.installer.yaml" >"$work/i" \
