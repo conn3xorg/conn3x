@@ -312,8 +312,9 @@ converter_budget=4588000
 # 3,304 KB: the same build puts the rest at 3,299 KB; 5 KB to spare.
 # 3,305 KB: the same build puts the rest at 3,300 KB; 5 KB to spare.
 # 3,309 KB: the same build puts the rest at 3,304 KB; 5 KB to spare.
-# 3,321 KB: the same build puts the rest at 3,316 KB; 5 KB to spare.
-rest_budget=3321000
+# 3,326 KB: the same build puts the rest at 3,316 KB here and 3,321 KB
+# in CI, as the table moves between the two; 5 KB to spare.
+rest_budget=3326000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
