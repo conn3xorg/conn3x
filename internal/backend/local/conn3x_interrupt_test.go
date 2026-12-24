@@ -4,9 +4,12 @@
 package local
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,8 +18,10 @@ import (
 
 	"github.com/opentofu/opentofu/internal/addrs"
 	"github.com/opentofu/opentofu/internal/backend"
+	"github.com/opentofu/opentofu/internal/encryption"
 	"github.com/opentofu/opentofu/internal/plugins"
 	"github.com/opentofu/opentofu/internal/providers"
+	"github.com/opentofu/opentofu/internal/states/statefile"
 	"github.com/opentofu/opentofu/internal/tofu"
 )
 
@@ -109,5 +114,58 @@ func TestApply_interruptTwiceCancelsRunningStep(t *testing.T) {
 	}
 	if baz {
 		t.Error("a step started after the interrupt")
+	}
+}
+
+// After the second interrupt, the state of the steps that finished is
+// saved before the operation ends, those that finished as they were
+// cancelled included, and nothing writes the state file after: a filesystem state is truncated before it's written, so a write
+// cut off by the process exiting would leave it empty.
+func TestApply_interruptTwiceSavesFinishedSteps(t *testing.T) {
+	b := TestLocal(t)
+	mock := TestLocalProvider(t, b, "test", applyFixtureSchema())
+	var slow sync.WaitGroup // every slow step started
+	slow.Add(4)
+	p := ctxProvider{MockProvider: mock, apply: func(ctx context.Context, req providers.ApplyResourceChangeRequest) (resp providers.ApplyResourceChangeResponse) {
+		if req.PlannedState.GetAttr("ami").RawEquals(cty.StringVal("bar")) {
+			slow.Done()
+			<-ctx.Done()
+			// The step was already done when it was cancelled: it reports
+			// the change it made a moment later, as a closing session does.
+			time.Sleep(50 * time.Millisecond)
+		}
+		return providers.ApplyResourceChangeResponse{NewState: cty.ObjectVal(map[string]cty.Value{"id": cty.StringVal("yes"), "ami": req.PlannedState.GetAttr("ami")})}
+	}}
+	b.ContextOpts.Plugins = plugins.NewLibrary(map[addrs.Provider]providers.Factory{
+		addrs.NewDefaultProvider("test"): providers.FactoryFixed(p),
+	}, nil)
+	op, done := testOperationApply(t, "./testdata/apply-interrupt-many")
+	op.AutoApprove = true
+	run, err := b.Operation(context.Background(), op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow.Wait()
+	run.Stop()
+	time.Sleep(100 * time.Millisecond)
+	run.Cancel()
+	<-run.Done()
+	out := done(t).All()
+	saved, err := os.ReadFile(b.StateOutPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if later, _ := os.ReadFile(b.StateOutPath); !bytes.Equal(saved, later) {
+		t.Fatalf("the state file was written after the operation ended (%d bytes, then %d)", len(saved), len(later))
+	}
+	sf, err := statefile.Read(bytes.NewReader(saved), encryption.StateEncryptionDisabled())
+	if err != nil {
+		t.Fatalf("the state file doesn't read back: %v\n%s", err, out)
+	}
+	for name, want := range map[string]int{"test_instance.fast": 40, "test_instance.slow": 4} {
+		if r := sf.State.RootModule().Resources[name]; r == nil || len(r.Instances) != want {
+			t.Fatalf("the state doesn't hold the %d finished %s", want, name)
+		}
 	}
 }

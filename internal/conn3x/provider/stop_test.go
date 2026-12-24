@@ -56,13 +56,21 @@ func (h *slowHost) step(p *Provider, ctx context.Context) providers.ApplyResourc
 	})
 }
 
+// stopAfter calls p.Stop after d, as an interrupt would, and returns a
+// channel closed once it has.
+func stopAfter(p *Provider, d time.Duration, also func()) <-chan struct{} {
+	done := make(chan struct{})
+	time.AfterFunc(d, func() { _ = p.Stop(context.Background()); also(); close(done) })
+	return done
+}
+
 // The first interrupt lets a step already running finish, and the next
 // step doesn't start (#2338).
 func TestStopLetsRunningStepFinish(t *testing.T) {
 	pi, _ := New()
 	p := pi.(*Provider)
 	h := &slowHost{}
-	time.AfterFunc(500*time.Millisecond, func() { _ = p.Stop(context.Background()) })
+	defer func(c <-chan struct{}) { <-c }(stopAfter(p, 500*time.Millisecond, func() {}))
 	first := h.step(p, context.Background())
 	if first.Diagnostics.HasErrors() || first.NewState.IsNull() {
 		t.Fatalf("the step running at the interrupt didn't finish: %v", first.Diagnostics.Err())
@@ -87,7 +95,7 @@ func TestSecondInterruptKillsRunningStep(t *testing.T) {
 	h := &slowHost{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	time.AfterFunc(500*time.Millisecond, func() { _ = p.Stop(context.Background()); cancel() })
+	defer func(c <-chan struct{}) { <-c }(stopAfter(p, 500*time.Millisecond, cancel))
 	start := time.Now()
 	resp := h.step(p, ctx)
 	if !resp.Diagnostics.HasErrors() || h.killed.Load() != 1 || time.Since(start) > 1500*time.Millisecond {
@@ -95,14 +103,13 @@ func TestSecondInterruptKillsRunningStep(t *testing.T) {
 	}
 }
 
-// A step left to finish is killed once stopGrace has passed.
+// A step left to finish is killed once the grace has passed.
 func TestStopGraceKillsRunningStep(t *testing.T) {
-	defer func(g time.Duration) { stopGrace = g }(stopGrace)
-	stopGrace = 200 * time.Millisecond
 	pi, _ := New()
 	p := pi.(*Provider)
+	p.grace = 200 * time.Millisecond
 	h := &slowHost{}
-	time.AfterFunc(100*time.Millisecond, func() { _ = p.Stop(context.Background()) })
+	defer func(c <-chan struct{}) { <-c }(stopAfter(p, 100*time.Millisecond, func() {}))
 	if resp := h.step(p, context.Background()); !resp.Diagnostics.HasErrors() || h.killed.Load() != 1 {
 		t.Fatalf("the step outlived stopGrace: %v", resp.Diagnostics.Err())
 	}

@@ -29,11 +29,12 @@ type Provider struct {
 	// a Provider built bare.
 	stopped context.Context
 	stop    context.CancelFunc
-	// killed is cancelled stopGrace after Stop, ending the steps that
-	// were left to finish. The second interrupt ends them sooner, through
-	// the context OpenTofu passes to apply.
+	// killed is cancelled grace after Stop, ending the steps that were
+	// left to finish. The second interrupt ends them sooner, through the
+	// context OpenTofu passes to apply.
 	killed context.Context
 	kill   context.CancelFunc
+	grace  time.Duration
 	closed atomic.Bool
 
 	// ran holds what this apply did, for a handler to tell whether a step
@@ -236,13 +237,13 @@ func New() (providers.Interface, error) {
 	openProviders.Add(1)
 	ctx, stop := context.WithCancel(context.Background())
 	killed, kill := context.WithCancel(context.Background())
-	return &Provider{stopped: ctx, stop: stop, killed: killed, kill: kill}, nil
+	return &Provider{stopped: ctx, stop: stop, killed: killed, kill: kill, grace: stopGrace}, nil
 }
 
 // stopGrace is how long the steps running at the first interrupt get to
 // finish before they're cancelled: a reboot step's default wait, the
 // longest a built-in step waits on its own.
-var stopGrace = 10 * time.Minute
+const stopGrace = 10 * time.Minute
 
 // withStop returns ctx, also cancelled when Stop is called.
 func (p *Provider) withStop(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -451,7 +452,7 @@ func (p *Provider) Close(context.Context) error {
 func (p *Provider) Stop(context.Context) error {
 	if p.stop != nil {
 		p.stop()
-		time.AfterFunc(stopGrace, p.kill)
+		time.AfterFunc(p.grace, p.kill)
 	}
 	return nil
 }
