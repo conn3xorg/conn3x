@@ -703,9 +703,7 @@ func TestPasswordStalledFirstHost(t *testing.T) {
 	for range 6 {
 		good = append(good, startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error { time.Sleep(50 * time.Millisecond); return nil }, nil))
 	}
-	go func() {
-		_, _ = Dial(context.Background(), userConfig(t, stall.Server, "stalled", "stall-pw", time.Second))
-	}()
+	dialInBackground(t, userConfig(t, stall.Server, "stalled", "stall-pw", time.Second))
 	time.Sleep(20 * time.Millisecond)
 	var wg sync.WaitGroup
 	var ok atomic.Int64
@@ -738,9 +736,7 @@ func TestPasswordWaiterCancelled(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	slow := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error { time.Sleep(2 * time.Second); return nil }, nil)
 	other := startFuncServer(t, rightPassword, nil)
-	go func() {
-		_, _ = Dial(context.Background(), userConfig(t, slow.Server, "cancel", "cancel-pw", 5*time.Second))
-	}()
+	dialInBackground(t, userConfig(t, slow.Server, "cancel", "cancel-pw", 5*time.Second))
 	time.Sleep(100 * time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(100*time.Millisecond, cancel)
@@ -861,9 +857,7 @@ func TestPasswordWaiterRetried(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	slow := startFuncServer(t, func(*funcServer, gossh.ConnMetadata) error { time.Sleep(2500 * time.Millisecond); return nil }, nil)
 	good := startFuncServer(t, rightPassword, nil)
-	go func() {
-		_, _ = Dial(context.Background(), userConfig(t, slow.Server, "retried", "retried-pw", 8*time.Second))
-	}()
+	dialInBackground(t, userConfig(t, slow.Server, "retried", "retried-pw", 8*time.Second))
 	time.Sleep(100 * time.Millisecond)
 	c, err := DialWait(context.Background(), userConfig(t, good.Server, "retried", "retried-pw", time.Second), 20*time.Second)
 	if err != nil {
@@ -1023,6 +1017,19 @@ func TestPasswordAcceptResetsCount(t *testing.T) {
 
 // resetLogins forgets what earlier tests' logins taught the process, so a
 // test sees a fresh run, -count=2 included.
+// dialInBackground dials cfg in a goroutine that the test waits for when
+// it ends, so the dial can't outlive it and race with the next test.
+func dialInBackground(t *testing.T, cfg Config) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if c, err := Dial(context.Background(), cfg); err == nil {
+			c.Close()
+		}
+	}()
+	t.Cleanup(func() { <-done })
+}
+
 func resetLogins(t *testing.T) {
 	t.Helper()
 	logins.Lock()
@@ -1183,9 +1190,7 @@ func TestPasswordWaiterBehindJumpHost(t *testing.T) {
 	target := startFuncServer(t, rightPassword, nil)
 	target.SetDelay(150 * time.Millisecond) // its login reaches the wait late
 	jump := startPasswordServer(t, false, "", false, true)
-	go func() {
-		_, _ = Dial(context.Background(), userConfig(t, lead.Server, "jumpwait", "jumpwait-pw", 5*time.Second))
-	}()
+	dialInBackground(t, userConfig(t, lead.Server, "jumpwait", "jumpwait-pw", 5*time.Second))
 	time.Sleep(50 * time.Millisecond)
 	cfg := userConfig(t, target.Server, "jumpwait", "jumpwait-pw", 1500*time.Millisecond)
 	cfg.KnownHostsFile = knownHostsFor(t, target.Server, jump.Server)

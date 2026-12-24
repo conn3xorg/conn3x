@@ -232,9 +232,9 @@ func (c *Client) acquire(ctx context.Context) error {
 
 func (c *Client) release() { <-c.slots }
 
-// keepaliveTimeout is how long a keepalive waits for the server to answer,
-// for connections made after it is set.
-var keepaliveTimeout = 30 * time.Second
+// keepaliveTimeout is how long a keepalive waits for the server to answer.
+// Tests shorten it on their own client's timeout field.
+const keepaliveTimeout = 30 * time.Second
 
 // done closes a session and frees its slot once the server has freed it
 // too. sshd counts a session against MaxSessions until it has read the

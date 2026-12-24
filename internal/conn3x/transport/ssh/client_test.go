@@ -431,11 +431,10 @@ func TestAliveChecksTogetherShareAKeepalive(t *testing.T) {
 // hanging.
 func TestUnansweredKeepaliveClosesConnection(t *testing.T) {
 	t.Setenv("CONN3X_SSH_MAX_SESSIONS", "1")
-	defer func(d time.Duration) { keepaliveTimeout = d }(keepaliveTimeout)
-	keepaliveTimeout = 200 * time.Millisecond
 	s := sshtest.New(t)
 	s.IgnoreKeepalives = true
 	c := dial(t, testConfig(t, s))
+	c.timeout = 200 * time.Millisecond
 	if _, err := c.Run(context.Background(), "true", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -449,11 +448,10 @@ func TestUnansweredKeepaliveClosesConnection(t *testing.T) {
 // Alive gives up on a server that stops answering, as the slot keepalives
 // do, instead of hanging the refresh that asked.
 func TestAliveGivesUpOnUnansweredKeepalive(t *testing.T) {
-	defer func(d time.Duration) { keepaliveTimeout = d }(keepaliveTimeout)
-	keepaliveTimeout = 200 * time.Millisecond
 	s := sshtest.New(t)
 	s.IgnoreKeepalives = true
 	c := dial(t, testConfig(t, s))
+	c.timeout = 200 * time.Millisecond
 	alive := make(chan bool, 1)
 	go func() { alive <- c.Alive() }()
 	select {
