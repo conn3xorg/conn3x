@@ -257,13 +257,19 @@ func conn3xWriteBackup(path string, f *statefile.File, enc encryption.StateEncry
 // refreshState. If the file this manager writes existed before it and is
 // empty or doesn't parse, it returns the snapshot from a sidecar left by an
 // interrupted write, when one can be trusted. If the file parses but a
-// trusted sidecar of its lineage has a higher serial, it returns the error
-// from conn3xNewerCopies. Otherwise it returns f and err unchanged.
+// trusted sidecar of its lineage has a higher serial and this manager
+// holds the lock, it returns the error from conn3xNewerCopies. Otherwise
+// it returns f and err unchanged.
 func (s *Filesystem) conn3xRecover(f *statefile.File, err error) (*statefile.File, error) {
 	if s.readPath != s.path {
 		return f, err
 	}
 	if err == nil {
+		// Only under the lock: without it, a running write's sidecar sits
+		// beside the file it is about to replace (#2353).
+		if s.lockID == "" {
+			return f, nil
+		}
 		if nerr := s.conn3xNewerCopies(f); nerr != nil {
 			return nil, nerr
 		}
@@ -283,7 +289,9 @@ func (s *Filesystem) conn3xRecover(f *statefile.File, err error) (*statefile.Fil
 // serial that stopped before its sweep, and nothing on disk tells them
 // apart reliably: modification times are preserved by cp -p, mv and tar,
 // and lag on some file systems. So the copy is neither used nor removed,
-// and every command stops until the user keeps one of the two.
+// and every command that takes the lock stops until the user keeps one of
+// the two. It runs only under the lock: a reader without it can't tell a
+// leftover copy from a write in progress, and reads the file as is.
 func (s *Filesystem) conn3xNewerCopies(f *statefile.File) error {
 	stateFi, err := os.Stat(s.path)
 	if err != nil {
@@ -300,17 +308,27 @@ func (s *Filesystem) conn3xNewerCopies(f *statefile.File) error {
 			// decides, as it does when the file is healthy.
 			continue
 		}
-		copies = append(copies, fmt.Sprintf("%s (serial %d)", name, sf.Serial))
-		rm = append(rm, conn3xQuote(name))
+		// Absolute, so the commands work from any directory (-chdir).
+		abs := conn3xAbs(name)
+		copies = append(copies, fmt.Sprintf("%s (serial %d)", abs, sf.Serial))
+		rm = append(rm, conn3xQuote(abs))
 		if best == "" || sf.Serial > bestSerial {
-			best, bestSerial = name, sf.Serial
+			best, bestSerial = abs, sf.Serial
 		}
 	}
 	if best == "" {
 		return nil
 	}
 	return fmt.Errorf("%s has serial %d, but a copy of the same state beside it has a higher serial: %s. A run may have stopped after writing the copy and before it rewrote the state file, or the state file may have been rolled back on purpose; Conn3x won't choose. Inspect them, then either use the newest copy:\n\n  cp %s %s\n\nor keep the current state:\n\n  rm %s\n\nand run the command again.",
-		s.path, f.Serial, strings.Join(copies, ", "), conn3xQuote(best), conn3xQuote(s.path), strings.Join(rm, " "))
+		conn3xAbs(s.path), f.Serial, strings.Join(copies, ", "), conn3xQuote(best), conn3xQuote(conn3xAbs(s.path)), strings.Join(rm, " "))
+}
+
+// conn3xAbs returns p made absolute, or p if that fails.
+func conn3xAbs(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return p
 }
 
 // conn3xQuote quotes p for a POSIX shell when it needs it.
@@ -381,6 +399,7 @@ func (s *Filesystem) conn3xSidecar(warn bool) (*statefile.File, string) {
 				continue
 			}
 			sf := read[n]
+			n = conn3xAbs(n) // usable from any directory (-chdir)
 			switch {
 			case sf == nil:
 				unread = append(unread, n)
@@ -406,7 +425,7 @@ func (s *Filesystem) conn3xSidecar(warn bool) (*statefile.File, string) {
 			msg += fmt.Sprintf(" To restore %s, whose lineage or serial doesn't follow the current state, inspect it, then run `conn3x state push -force <file>`, which replaces the current state.", strings.Join(force, " or "))
 		}
 		if len(copyOver) > 0 {
-			msg += fmt.Sprintf(" To restore %s, inspect it, then copy it over %s (state push can't read the damaged file).", strings.Join(copyOver, " or "), s.path)
+			msg += fmt.Sprintf(" To restore %s, inspect it, then copy it over %s (state push can't read the damaged file).", strings.Join(copyOver, " or "), conn3xAbs(s.path))
 		}
 		if len(unread) > 0 {
 			msg += fmt.Sprintf(" %s can't be read or trusted: inspect it, or delete it.", strings.Join(unread, ", "))

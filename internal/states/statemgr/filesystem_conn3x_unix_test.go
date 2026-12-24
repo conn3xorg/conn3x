@@ -144,8 +144,8 @@ func TestConn3xFilesystem_untrustedCopyKeptByWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Of a higher serial, but not trusted: it never stops a read (#2353).
-	if got := conn3xMarker(t, conn3xRead(t, path)); got != "current" {
-		t.Fatalf("read %q, want current", got)
+	if err := conn3xLockedReadErr(t, path); err != nil {
+		t.Fatalf("locked read stopped on an untrusted copy: %s", err)
 	}
 	if err := conn3xPersist(t, path, "next"); err != nil {
 		t.Fatal(err)
