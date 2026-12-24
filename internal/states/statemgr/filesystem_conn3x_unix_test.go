@@ -18,9 +18,7 @@ func conn3xRefused(t *testing.T, path, want string) {
 	if got := conn3xMarker(t, conn3xRead(t, path)); got != "<nil>" {
 		t.Fatalf("recovered %q, want the sidecar refused", got)
 	}
-	if len(*warns) != 1 || !strings.Contains((*warns)[0], want) {
-		t.Fatalf("want a warning containing %q, got %q", want, *warns)
-	}
+	conn3xWarnedKept(t, *warns, want)
 }
 
 func conn3xEmptyState(t *testing.T) string {
@@ -110,5 +108,24 @@ func TestConn3xFilesystem_stateOwnersSidecar(t *testing.T) {
 	conn3xWarnings(t)
 	if got := conn3xMarker(t, conn3xRead(t, path)); got != "sidecar" {
 		t.Fatalf("read %q, want the state owner's sidecar recovered", got)
+	}
+}
+
+// A genuine copy refused because the backup can't be trusted survives
+// the next full write.
+func TestConn3xFilesystem_refusedGenuineCopySurvivesWrite(t *testing.T) {
+	path := conn3xEmptyState(t)
+	conn3xWriteFile(t, path+".backup", "L", 1, "backup")
+	if err := os.Chmod(path+".backup", 0o664); err != nil {
+		t.Fatal(err)
+	}
+	side := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, side, "L", 2, "genuine")
+	conn3xWarnings(t)
+	if err := conn3xPersist(t, path, "next"); err != nil {
+		t.Fatal(err)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 1 || left[0] != side {
+		t.Fatalf("want the genuine copy kept, got %v", left)
 	}
 }

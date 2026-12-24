@@ -241,9 +241,7 @@ func TestConn3xFilesystem_lineageMismatch(t *testing.T) {
 	if got := conn3xMarker(t, conn3xRead(t, path)); got != "<nil>" {
 		t.Fatalf("read %q, want no state", got)
 	}
-	if len(*warns) != 1 || !strings.Contains((*warns)[0], "lineage") {
-		t.Fatalf("want a lineage warning, got %q", *warns)
-	}
+	conn3xWarnedKept(t, *warns, "lineage")
 }
 
 func TestConn3xFilesystem_highestSerialWins(t *testing.T) {
@@ -284,9 +282,7 @@ func TestConn3xFilesystem_symlinkSidecarRefused(t *testing.T) {
 	if got := conn3xMarker(t, conn3xRead(t, path)); got != "<nil>" {
 		t.Fatalf("read %q through a link, want no state", got)
 	}
-	if len(*warns) != 1 || !strings.Contains((*warns)[0], "not a regular file") {
-		t.Fatalf("want a refusal warning, got %q", *warns)
-	}
+	conn3xWarnedKept(t, *warns, "not a regular file")
 }
 
 // The write stays in place, so the lock on the state file holds across it.
@@ -456,5 +452,50 @@ func TestConn3xFilesystem_sidecarNameTaken(t *testing.T) {
 	conn3xRandom = old
 	if got := conn3xMarker(t, conn3xRead(t, path)); got != "one" {
 		t.Fatalf("read %q, want the state untouched", got)
+	}
+}
+
+// conn3xWarnedKept checks for a refusal giving reason, then the warning
+// naming the kept copies and how to restore one.
+func conn3xWarnedKept(t *testing.T, warns []string, reason string) {
+	t.Helper()
+	if len(warns) != 2 || !strings.Contains(warns[0], reason) ||
+		!strings.Contains(warns[1], "kept state copies") || !strings.Contains(warns[1], "conn3x state push") {
+		t.Fatalf("want a refusal containing %q and a kept-copies warning, got %q", reason, warns)
+	}
+}
+
+// A copy recovery refused stays through a write: it may be the only
+// complete copy. The one recovered from goes.
+func TestConn3xFilesystem_refusedCopySurvivesWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn3xWriteFile(t, path+".backup", "L", 1, "backup")
+	used := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, used, "L", 2, "used")
+	refused := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, refused, "other", 9, "refused")
+	before, err := os.ReadFile(refused)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	warns := conn3xWarnings(t)
+	if err := conn3xPersist(t, path, "next"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(*warns, "\n"), refused) {
+		t.Fatalf("the kept copy %s isn't named in %q", refused, *warns)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 1 || left[0] != refused {
+		t.Fatalf("want only the refused copy left, got %v", left)
+	}
+	if after, _ := os.ReadFile(refused); string(after) != string(before) {
+		t.Fatal("the refused copy changed")
+	}
+	if got := conn3xMarker(t, conn3xRead(t, path)); got != "next" {
+		t.Fatalf("read %q, want next", got)
 	}
 }

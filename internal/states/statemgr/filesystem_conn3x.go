@@ -17,7 +17,9 @@ package statemgr
 //  2. write it to .<state>.<random>.tmp (O_EXCL, O_NOFOLLOW, 0600), fsync
 //     it and the directory;
 //  3. truncate and write the state file, fsync it;
-//  4. remove the sidecar.
+//  4. remove the sidecar, and the one refreshState recovered from, if any.
+//
+// Any other sidecar is left alone: it may be the only complete copy.
 //
 // If the state file is later found empty or unparseable, refreshState
 // recovers from the sidecar.
@@ -33,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/opentofu/opentofu/internal/encryption"
 	"github.com/opentofu/opentofu/internal/replacefile"
@@ -98,22 +101,19 @@ func conn3xWriteSidecar(path string, b []byte) (string, error) {
 	return name, nil
 }
 
-// conn3xRemoveSidecars removes every sidecar of path. Called under the lock
-// once the state file is durable, so stale sidecars can't be recovered later.
-func conn3xRemoveSidecars(path string) {
-	entries, err := os.ReadDir(filepath.Dir(path))
-	if err != nil {
+// conn3xRemoveRecovered removes the sidecar refreshState recovered from,
+// now that a write has replaced it. Other sidecars are never removed: a
+// refused copy may be the only complete one left, so it stays until the
+// user removes it.
+func (s *Filesystem) conn3xRemoveRecovered() {
+	if s.conn3xRecovered == "" {
 		return
 	}
-	re := conn3xSidecarPattern(path)
-	for _, e := range entries {
-		if re.MatchString(e.Name()) {
-			// os.Remove removes a link itself, never its target.
-			if err := os.Remove(filepath.Join(filepath.Dir(path), e.Name())); err != nil && !os.IsNotExist(err) {
-				log.Printf("[WARN] statemgr.Filesystem: could not remove %s: %s", e.Name(), err)
-			}
-		}
+	// os.Remove removes a link itself, never its target.
+	if err := os.Remove(s.conn3xRecovered); err != nil && !os.IsNotExist(err) {
+		log.Printf("[WARN] statemgr.Filesystem: could not remove %s: %s", s.conn3xRecovered, err)
 	}
+	s.conn3xRecovered = ""
 }
 
 // conn3xPersist replaces upstream's truncate-then-write in persistState.
@@ -124,7 +124,7 @@ func (s *Filesystem) conn3xPersist(state *states.State) error {
 			return err
 		}
 		log.Print("[TRACE] statemgr.Filesystem: state is nil, so leaving the file empty")
-		conn3xRemoveSidecars(s.path)
+		s.conn3xRemoveRecovered()
 		return nil
 	}
 
@@ -158,7 +158,10 @@ func (s *Filesystem) conn3xPersist(state *states.State) error {
 		// it is the only complete copy.
 		return fmt.Errorf("failed to write state to %s (a complete copy is kept in %s): %w", s.path, sidecar, err)
 	}
-	conn3xRemoveSidecars(s.path)
+	if err := os.Remove(sidecar); err != nil {
+		log.Printf("[WARN] statemgr.Filesystem: could not remove %s: %s", sidecar, err)
+	}
+	s.conn3xRemoveRecovered()
 
 	// Any future reads must come from the file we've now updated
 	s.readPath = s.path
@@ -201,7 +204,8 @@ func (s *Filesystem) conn3xRecover(f *statefile.File, err error) (*statefile.Fil
 	if err == nil || s.readPath != s.path {
 		return f, err
 	}
-	if rf := s.conn3xSidecar(true); rf != nil {
+	if rf, name := s.conn3xSidecar(true); rf != nil {
+		s.conn3xRecovered = name
 		return rf, nil
 	}
 	return f, err
@@ -212,16 +216,16 @@ func (s *Filesystem) conn3xRecover(f *statefile.File, err error) (*statefile.Fil
 // doesn't parse but has a trusted sidecar is not an error there, and is
 // not kept as the backup: refreshState recovers the sidecar.
 func (s *Filesystem) conn3xBackupRead(f *statefile.File, err error) (*statefile.File, error) {
-	if err == nil || err == statefile.ErrNoState || s.conn3xSidecar(false) == nil {
+	if rf, _ := s.conn3xSidecar(false); err == nil || err == statefile.ErrNoState || rf == nil {
 		return f, err
 	}
 	log.Printf("[TRACE] statemgr.Filesystem: %s doesn't parse, but a copy can be recovered; not backing it up", s.path)
 	return nil, statefile.ErrNoState
 }
 
-// conn3xSidecar returns the trusted sidecar snapshot for the state file, or
-// nil. warn says whether to tell the user what it finds.
-func (s *Filesystem) conn3xSidecar(warn bool) *statefile.File {
+// conn3xSidecar returns the trusted sidecar snapshot for the state file
+// and its name, or nil. warn says whether to tell the user what it finds.
+func (s *Filesystem) conn3xSidecar(warn bool) (*statefile.File, string) {
 	say := func(msg string) {
 		if warn {
 			conn3xWarn(msg)
@@ -232,13 +236,41 @@ func (s *Filesystem) conn3xSidecar(warn bool) *statefile.File {
 	// A file this manager created, or one that is missing, is a new state,
 	// not a broken one: never fill it from a sidecar.
 	if s.created {
-		return nil
+		return nil, ""
 	}
 	stateFi, statErr := os.Stat(s.path)
 	if statErr != nil {
-		return nil
+		return nil, ""
 	}
 	trust := func(fi os.FileInfo) error { return conn3xTrust(fi, stateFi) }
+
+	dir := filepath.Dir(s.path)
+	entries, dirErr := os.ReadDir(dir)
+	if dirErr != nil {
+		return nil, ""
+	}
+	re := conn3xSidecarPattern(s.path)
+	var all []string
+	for _, e := range entries {
+		if re.MatchString(e.Name()) {
+			all = append(all, filepath.Join(dir, e.Name()))
+		}
+	}
+	if len(all) == 0 {
+		return nil, ""
+	}
+	// Every copy not used is kept; say where, and how to use one.
+	keep := func(used string) {
+		var kept []string
+		for _, n := range all {
+			if n != used {
+				kept = append(kept, n)
+			}
+		}
+		if len(kept) > 0 {
+			say(fmt.Sprintf("kept state copies, which stay until you remove them: %s. To restore one by hand, inspect it, then run `conn3x state push <file>` or copy it over %s.", strings.Join(kept, ", "), s.path))
+		}
+	}
 
 	// The lineage to trust: the last snapshot this manager knew, else the
 	// backup on disk.
@@ -255,23 +287,14 @@ func (s *Filesystem) conn3xSidecar(warn bool) *statefile.File {
 			// Fail closed: a backup that exists but can't be trusted is no
 			// reason to take a sidecar on trust instead.
 			say(fmt.Sprintf("not recovering %s from a copy: its backup %s can't be used to check the copy's lineage: %s", s.path, s.backupPath, err))
-			return nil
+			keep("")
+			return nil, ""
 		}
 	}
 
-	dir := filepath.Dir(s.path)
-	entries, dirErr := os.ReadDir(dir)
-	if dirErr != nil {
-		return nil
-	}
-	re := conn3xSidecarPattern(s.path)
 	var found []*statefile.File
 	var names []string
-	for _, e := range entries {
-		if !re.MatchString(e.Name()) {
-			continue
-		}
-		name := filepath.Join(dir, e.Name())
+	for _, name := range all {
 		sf, readErr := conn3xReadNoFollow(name, s.encryption, trust)
 		if readErr != nil {
 			say(fmt.Sprintf("ignoring state copy %s: %s", name, readErr))
@@ -286,9 +309,10 @@ func (s *Filesystem) conn3xSidecar(warn bool) *statefile.File {
 	}
 	if len(found) == 0 || (ref == nil && len(found) != 1) {
 		if len(found) > 1 {
-			say(fmt.Sprintf("%s is empty or damaged and %d copies of it exist with nothing to choose between them; restore one by hand", s.path, len(found)))
+			say(fmt.Sprintf("%s is empty or damaged and %d copies of it exist with nothing to choose between them", s.path, len(found)))
 		}
-		return nil
+		keep("")
+		return nil, ""
 	}
 	best := 0
 	for i := range found {
@@ -296,8 +320,9 @@ func (s *Filesystem) conn3xSidecar(warn bool) *statefile.File {
 			best = i
 		}
 	}
-	say(fmt.Sprintf("%s is empty or damaged, probably from an interrupted write; using the copy in %s (serial %d). The next state write replaces the file and removes the copy.", s.path, names[best], found[best].Serial))
-	return found[best]
+	say(fmt.Sprintf("%s is empty or damaged, probably from an interrupted write; using the copy in %s (serial %d). The next state write replaces the file and removes that copy.", s.path, names[best], found[best].Serial))
+	keep(names[best])
+	return found[best], names[best]
 }
 
 // conn3xReadNoFollow reads a state file, refusing anything but a regular

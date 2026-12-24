@@ -135,7 +135,11 @@ converter_budget=3858000
 # 3,271 KB: room for ios_user (#1172), with its lockout guards, masked
 # IOS errors and pubkey-chain handling, and 5 KB to spare.
 # The rest was 3,266 KB with it, rebased onto main at 8c108a80.
-rest_budget=3271000
+# 3,276 KB: room for crash-safe local state (#2346), with its sidecar
+# write, recovery and trust checks, and 5 KB to spare. The rest was
+# 3,270 KB at 4dfa9393 and just over 3,271 KB once refused copies were
+# kept; the converters were 3,852 KB.
+rest_budget=3276000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

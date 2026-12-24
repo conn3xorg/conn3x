@@ -64,6 +64,8 @@ type Filesystem struct {
 	backupFile     *statefile.File
 	writtenBackup  bool
 
+	conn3xRecovered string // CONN3X: the sidecar refreshState recovered from (#2346)
+
 	encryption encryption.StateEncryption
 }
 
