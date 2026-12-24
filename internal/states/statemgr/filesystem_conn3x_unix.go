@@ -6,6 +6,8 @@
 package statemgr
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"os"
 	"syscall"
@@ -24,4 +26,39 @@ func conn3xSyncDir(dir string) {
 	if err != nil {
 		log.Printf("[WARN] statemgr.Filesystem: could not sync directory %s: %s", dir, err)
 	}
+}
+
+// conn3xOwner returns a file's owner. Tests replace it.
+var conn3xOwner = func(fi os.FileInfo) (uint32, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return st.Uid, true
+}
+
+// conn3xTrust refuses a sidecar another user could have planted or can
+// change: it must have the state file's owner (or ours, with no state
+// file), one link, and no group or world write.
+func conn3xTrust(fi, state os.FileInfo) error {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("no ownership information")
+	}
+	want := uint32(os.Geteuid())
+	if state != nil {
+		if uid, ok := conn3xOwner(state); ok {
+			want = uid
+		}
+	}
+	if uid, ok := conn3xOwner(fi); !ok || uid != want {
+		return fmt.Errorf("owned by uid %d, not %d", uid, want)
+	}
+	if uint64(st.Nlink) != 1 {
+		return fmt.Errorf("has %d links", st.Nlink)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return errors.New("group- or world-writable")
+	}
+	return nil
 }

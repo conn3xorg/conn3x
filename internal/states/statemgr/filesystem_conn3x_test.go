@@ -4,6 +4,7 @@
 package statemgr
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -321,5 +322,139 @@ func TestConn3xFilesystem_lockHeldAcrossWrite(t *testing.T) {
 	lockedElsewhere("after the write")
 	if err := ls.Unlock(t.Context(), id); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func conn3xLockAndRead(t *testing.T, path string) (*Filesystem, string, error) {
+	t.Helper()
+	ls := NewFilesystem(path, encryption.StateEncryptionDisabled())
+	ls.SetBackupPath(path + ".backup")
+	info := NewLockInfo()
+	info.Operation = "test"
+	id, err := ls.Lock(t.Context(), info)
+	if err != nil {
+		return nil, "", err
+	}
+	t.Cleanup(func() {
+		if err := ls.Unlock(context.Background(), id); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return ls, id, nil
+}
+
+// Lock creates a missing state file before refreshState runs; that empty
+// file is a new state, and must not adopt a sidecar.
+func TestConn3xFilesystem_lockMissingFileDoesNotRecover(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 2, "sidecar")
+	warns := conn3xWarnings(t)
+	ls, _, err := conn3xLockAndRead(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := conn3xMarker(t, ls.State()); got != "<nil>" {
+		t.Fatalf("read %q into a new state, want no state", got)
+	}
+	if len(*warns) != 0 {
+		t.Fatalf("unexpected warnings %q", *warns)
+	}
+}
+
+func TestConn3xFilesystem_lockEmptyFileRecovers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 2, "sidecar")
+	warns := conn3xWarnings(t)
+	ls, _, err := conn3xLockAndRead(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := conn3xMarker(t, ls.State()); got != "sidecar" {
+		t.Fatalf("read %q, want sidecar", got)
+	}
+	if len(*warns) != 1 {
+		t.Fatalf("want one warning, got %q", *warns)
+	}
+}
+
+// Lock parses the state file for the backup before refreshState runs; a
+// damaged file with a trusted sidecar must not fail the lock, and must not
+// become the backup.
+func TestConn3xFilesystem_lockDamagedFileRecovers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	if err := os.WriteFile(path, []byte(`{"version": 4, "lin`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 2, "sidecar")
+	warns := conn3xWarnings(t)
+	ls, _, err := conn3xLockAndRead(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := conn3xMarker(t, ls.State()); got != "sidecar" {
+		t.Fatalf("read %q, want sidecar", got)
+	}
+	if len(*warns) != 1 {
+		t.Fatalf("want one warning, got %q", *warns)
+	}
+	if err := ls.WriteState(conn3xState("next")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.PersistState(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + ".backup"); !os.IsNotExist(err) {
+		t.Fatalf("the damaged file was backed up: %v", err)
+	}
+	if got := conn3xMarker(t, conn3xRead(t, path)); got != "next" {
+		t.Fatalf("read %q, want next", got)
+	}
+}
+
+// Without a trusted sidecar a damaged file still fails the lock, as before.
+func TestConn3xFilesystem_lockDamagedFileWrongLineage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	if err := os.WriteFile(path, []byte(`{"version": 4, "lin`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn3xWriteFile(t, path+".backup", "mine", 1, "backup")
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "theirs", 2, "sidecar")
+	conn3xWarnings(t)
+	if _, _, err := conn3xLockAndRead(t, path); err == nil {
+		t.Fatal("lock succeeded on a damaged file with no trusted copy")
+	}
+}
+
+// A sidecar name that already exists is refused, never overwritten.
+func TestConn3xFilesystem_sidecarNameTaken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, path, "L", 1, "one")
+	old := conn3xRandom
+	conn3xRandom = func(b []byte) (int, error) {
+		for i := range b {
+			b[i] = 0
+		}
+		return len(b), nil
+	}
+	t.Cleanup(func() { conn3xRandom = old })
+	taken := conn3xSidecarPath(t, path)
+	if err := os.WriteFile(taken, []byte("planted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn3xPersist(t, path, "two"); err == nil {
+		t.Fatal("write went ahead over an existing sidecar name")
+	}
+	if b, _ := os.ReadFile(taken); string(b) != "planted" {
+		t.Fatalf("existing file at the sidecar name was overwritten: %q", b)
+	}
+	conn3xRandom = old
+	if got := conn3xMarker(t, conn3xRead(t, path)); got != "one" {
+		t.Fatalf("read %q, want the state untouched", got)
 	}
 }

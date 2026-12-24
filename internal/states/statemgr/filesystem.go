@@ -507,6 +507,7 @@ func (s *Filesystem) prepareBackupFile() error {
 	// of our backup file if we write a change later.
 	var err error
 	s.backupFile, err = statefile.Read(s.stateFileOut, s.encryption)
+	s.backupFile, err = s.conn3xBackupRead(s.backupFile, err) // CONN3X: recoverable damage (#2346)
 	if err != nil {
 		if err != statefile.ErrNoState {
 			return err

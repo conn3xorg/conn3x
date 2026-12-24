@@ -53,10 +53,13 @@ var conn3xWarn = func(msg string) {
 	fmt.Fprintf(os.Stderr, "Warning: %s\n", msg)
 }
 
+// conn3xRandom is the sidecar names' random source. Tests replace it.
+var conn3xRandom = rand.Read
+
 // conn3xSidecarName returns a new, unpredictable sidecar name for path.
 func conn3xSidecarName(path string) (string, error) {
 	var r [16]byte
-	if _, err := rand.Read(r[:]); err != nil {
+	if _, err := conn3xRandom(r[:]); err != nil {
 		return "", err
 	}
 	dir, base := filepath.Split(path)
@@ -189,17 +192,53 @@ func conn3xWriteBackup(path string, f *statefile.File, enc encryption.StateEncry
 	return nil
 }
 
-// conn3xRecover is called with the result of reading the state file. If
-// the file this manager writes exists but is empty or doesn't parse, it
-// returns the snapshot from a sidecar left by an interrupted write, when
-// one can be trusted. Otherwise it returns f and err unchanged.
+// conn3xRecover is called with the result of reading the state file in
+// refreshState. If the file this manager writes existed before it and is
+// empty or doesn't parse, it returns the snapshot from a sidecar left by an
+// interrupted write, when one can be trusted. Otherwise it returns f and err
+// unchanged.
 func (s *Filesystem) conn3xRecover(f *statefile.File, err error) (*statefile.File, error) {
 	if err == nil || s.readPath != s.path {
 		return f, err
 	}
-	if _, statErr := os.Stat(s.path); statErr != nil {
-		return f, err // a missing file is a new state, not a broken one
+	if rf := s.conn3xSidecar(true); rf != nil {
+		return rf, nil
 	}
+	return f, err
+}
+
+// conn3xBackupRead is called with the result of reading the state file in
+// prepareBackupFile, which Lock runs before refreshState. A file that
+// doesn't parse but has a trusted sidecar is not an error there, and is
+// not kept as the backup: refreshState recovers the sidecar.
+func (s *Filesystem) conn3xBackupRead(f *statefile.File, err error) (*statefile.File, error) {
+	if err == nil || err == statefile.ErrNoState || s.conn3xSidecar(false) == nil {
+		return f, err
+	}
+	log.Printf("[TRACE] statemgr.Filesystem: %s doesn't parse, but a copy can be recovered; not backing it up", s.path)
+	return nil, statefile.ErrNoState
+}
+
+// conn3xSidecar returns the trusted sidecar snapshot for the state file, or
+// nil. warn says whether to tell the user what it finds.
+func (s *Filesystem) conn3xSidecar(warn bool) *statefile.File {
+	say := func(msg string) {
+		if warn {
+			conn3xWarn(msg)
+		} else {
+			log.Printf("[TRACE] statemgr.Filesystem: %s", msg)
+		}
+	}
+	// A file this manager created, or one that is missing, is a new state,
+	// not a broken one: never fill it from a sidecar.
+	if s.created {
+		return nil
+	}
+	stateFi, statErr := os.Stat(s.path)
+	if statErr != nil {
+		return nil
+	}
+	trust := func(fi os.FileInfo) error { return conn3xTrust(fi, stateFi) }
 
 	// The lineage to trust: the last snapshot this manager knew, else the
 	// backup on disk.
@@ -210,13 +249,13 @@ func (s *Filesystem) conn3xRecover(f *statefile.File, err error) (*statefile.Fil
 	case s.readFile != nil:
 		ref = s.readFile
 	case s.backupPath != "":
-		ref, _ = conn3xReadNoFollow(s.backupPath, s.encryption)
+		ref, _ = conn3xReadNoFollow(s.backupPath, s.encryption, trust)
 	}
 
 	dir := filepath.Dir(s.path)
 	entries, dirErr := os.ReadDir(dir)
 	if dirErr != nil {
-		return f, err
+		return nil
 	}
 	re := conn3xSidecarPattern(s.path)
 	var found []*statefile.File
@@ -226,13 +265,13 @@ func (s *Filesystem) conn3xRecover(f *statefile.File, err error) (*statefile.Fil
 			continue
 		}
 		name := filepath.Join(dir, e.Name())
-		sf, readErr := conn3xReadNoFollow(name, s.encryption)
+		sf, readErr := conn3xReadNoFollow(name, s.encryption, trust)
 		if readErr != nil {
-			conn3xWarn(fmt.Sprintf("ignoring state copy %s: %s", name, readErr))
+			say(fmt.Sprintf("ignoring state copy %s: %s", name, readErr))
 			continue
 		}
 		if ref != nil && sf.Lineage != ref.Lineage {
-			conn3xWarn(fmt.Sprintf("ignoring state copy %s: its lineage %q is not this state's %q", name, sf.Lineage, ref.Lineage))
+			say(fmt.Sprintf("ignoring state copy %s: its lineage %q is not this state's %q", name, sf.Lineage, ref.Lineage))
 			continue
 		}
 		found = append(found, sf)
@@ -240,9 +279,9 @@ func (s *Filesystem) conn3xRecover(f *statefile.File, err error) (*statefile.Fil
 	}
 	if len(found) == 0 || (ref == nil && len(found) != 1) {
 		if len(found) > 1 {
-			conn3xWarn(fmt.Sprintf("%s is empty or damaged and %d copies of it exist with nothing to choose between them; restore one by hand", s.path, len(found)))
+			say(fmt.Sprintf("%s is empty or damaged and %d copies of it exist with nothing to choose between them; restore one by hand", s.path, len(found)))
 		}
-		return f, err
+		return nil
 	}
 	best := 0
 	for i := range found {
@@ -250,13 +289,13 @@ func (s *Filesystem) conn3xRecover(f *statefile.File, err error) (*statefile.Fil
 			best = i
 		}
 	}
-	conn3xWarn(fmt.Sprintf("%s is empty or damaged, probably from an interrupted write; using the copy in %s (serial %d). The next state write replaces the file and removes the copy.", s.path, names[best], found[best].Serial))
-	return found[best], nil
+	say(fmt.Sprintf("%s is empty or damaged, probably from an interrupted write; using the copy in %s (serial %d). The next state write replaces the file and removes the copy.", s.path, names[best], found[best].Serial))
+	return found[best]
 }
 
 // conn3xReadNoFollow reads a state file, refusing anything but a regular
-// file at path.
-func conn3xReadNoFollow(path string, enc encryption.StateEncryption) (*statefile.File, error) {
+// file at path, and anything trust refuses.
+func conn3xReadNoFollow(path string, enc encryption.StateEncryption, trust func(os.FileInfo) error) (*statefile.File, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -269,8 +308,12 @@ func conn3xReadNoFollow(path string, enc encryption.StateEncryption) (*statefile
 		return nil, err
 	}
 	defer fh.Close()
-	if fi2, err := fh.Stat(); err != nil || !os.SameFile(fi, fi2) {
+	fi2, err := fh.Stat()
+	if err != nil || !os.SameFile(fi, fi2) {
 		return nil, errors.New("file changed while opening it")
+	}
+	if err := trust(fi2); err != nil {
+		return nil, err
 	}
 	return statefile.Read(fh, enc)
 }
