@@ -413,7 +413,8 @@ func (c *LoginCommand) interactiveGetTokenByCode(ctx context.Context, hostname s
 	// codeCh will allow our temporary HTTP server to transmit the OAuth code
 	// to the main execution path that follows. It is buffered so the handler
 	// can send without blocking even if the main goroutine has already moved on.
-	// Only the main goroutine may close codeCh, after all producers have stopped.
+	// CONN3X: codeCh is never closed. A late callback can still be running
+	// after Shutdown returns early, and closing would race its send (#2358).
 	codeCh := make(chan string, 1)
 	// serverErrCh carries any unexpected error from server.Serve so that the
 	// main goroutine can handle it without a shared-state race on diags.
@@ -518,7 +519,6 @@ func (c *LoginCommand) interactiveGetTokenByCode(ctx context.Context, hostname s
 			log.Printf("[WARN] login: callback server shutdown failed: %s", err)
 		}
 		wg.Wait()
-		close(codeCh)
 		return nil, diags
 	case serveErr := <-serverErrCh:
 		// The server failed to start up, so we'll just give up.
@@ -534,7 +534,6 @@ func (c *LoginCommand) interactiveGetTokenByCode(ctx context.Context, hostname s
 			),
 		))
 		wg.Wait()
-		close(codeCh)
 		return nil, diags
 	case <-ctx.Done():
 		diags = diags.Append(
@@ -548,7 +547,6 @@ func (c *LoginCommand) interactiveGetTokenByCode(ctx context.Context, hostname s
 			log.Printf("[WARN] login: callback server shutdown failed: %s", err)
 		}
 		wg.Wait()
-		close(codeCh)
 		return nil, diags
 	case code = <-codeCh:
 	}
@@ -557,7 +555,6 @@ func (c *LoginCommand) interactiveGetTokenByCode(ctx context.Context, hostname s
 		log.Printf("[WARN] login: callback server can't shut down: %s", err)
 	}
 	wg.Wait()
-	close(codeCh)
 
 	if code == "" {
 		// empty code is not possible in happy path as it is validated in the HTTP handler of our callback server

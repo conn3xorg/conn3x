@@ -8,6 +8,7 @@ package webbrowser
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -120,6 +121,10 @@ func (l *MockLauncher) openURL(u string) error {
 			return fmt.Errorf("error requesting %s: %w", u, err)
 		}
 		l.Responses = append(l.Responses, resp)
+		// CONN3X: drain and close the body so the connection is released;
+		// an open body left a CLOSE_WAIT socket per callback (#2358).
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
 		if resp.StatusCode >= 400 {
 			log.Printf("[DEBUG] webbrowser.MockLauncher: request failed: %s", resp.Status)
 			return fmt.Errorf("error requesting %s: %s", u, resp.Status)

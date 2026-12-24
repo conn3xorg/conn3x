@@ -10,7 +10,7 @@
 # must carry a "CONN3X:" comment explaining the change, and no more than
 # <max-files> of them may differ. Conn3x's own trees don't count.
 #
-# CI's limit is 11. The 10th, from #2338, is backend/local's
+# CI's limit is 13. The 10th, from #2338, is backend/local's
 # backend_apply.go: apply runs under OpenTofu's own cancelCtx, so a second
 # Ctrl-C reaches the steps the first one left running. Nothing outside
 # that file can hand apply that context.
@@ -18,6 +18,13 @@
 # by truncate-then-write, so an exit mid-write left it empty. The fix
 # writes a sidecar copy first and recovers from it on read; both steps sit
 # inside persistState and refreshState, which nothing outside can wrap.
+# The 12th, from #2358, is command's login.go: the OAuth callback handler
+# could send on codeCh after the flow closed it. The channel is local to
+# interactiveGetTokenByCode, so the fix (never close it) can't live elsewhere.
+# The 13th, from #2358 too, is command/webbrowser's mock.go: MockLauncher
+# kept every response body open, so each test login left a CLOSE_WAIT
+# socket and a long race run ran the machine out of ports. The bodies are
+# opened inside openURL, so only openURL can close them.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
