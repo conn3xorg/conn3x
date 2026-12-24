@@ -43,6 +43,7 @@ func conn3xWarnings(t *testing.T) *[]string {
 	var got []string
 	old := conn3xWarn
 	conn3xWarn = func(msg string) { got = append(got, msg) }
+	conn3xWarned.Clear()
 	t.Cleanup(func() { conn3xWarn = old })
 	return &got
 }
@@ -498,4 +499,66 @@ func TestConn3xFilesystem_refusedCopySurvivesWrite(t *testing.T) {
 	if got := conn3xMarker(t, conn3xRead(t, path)); got != "next" {
 		t.Fatalf("read %q, want next", got)
 	}
+}
+
+// A stale copy of the same lineage beside a healthy state is superseded
+// by the next write, so emptying the state later can't bring it back.
+// A copy of another lineage stays.
+func TestConn3xFilesystem_staleCopyRemovedByWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, path, "L", 5, "current")
+	stale := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, stale, "L", 3, "stale")
+	other := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, other, "other", 9, "other")
+	if err := conn3xPersist(t, path, "next"); err != nil {
+		t.Fatal(err)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 1 || left[0] != other {
+		t.Fatalf("want only the other-lineage copy left, got %v", left)
+	}
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	conn3xWriteFile(t, path+".backup", "L", 5, "backup")
+	conn3xWarnings(t)
+	if got := conn3xMarker(t, conn3xRead(t, path)); got != "<nil>" {
+		t.Fatalf("emptied state came back as %q", got)
+	}
+}
+
+// Serial isn't trusted to order copies after a forced push: a serial-2
+// write supersedes a serial-50 copy of its lineage.
+func TestConn3xFilesystem_higherSerialCopyRemovedByWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, path, "L", 1, "current")
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 50, "stale")
+	if err := conn3xPersist(t, path, "next"); err != nil {
+		t.Fatal(err)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 0 {
+		t.Fatalf("want the serial-50 copy removed, got %v", left)
+	}
+	ls := NewFilesystem(path, encryption.StateEncryptionDisabled())
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.StateSnapshotMeta().Serial; got != 2 {
+		t.Fatalf("serial %d, want 2", got)
+	}
+}
+
+// Several reads in one command warn once.
+func TestConn3xFilesystem_warnOncePerCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn3xWriteFile(t, path+".backup", "mine", 1, "backup")
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "theirs", 5, "sidecar")
+	warns := conn3xWarnings(t)
+	for range 3 {
+		conn3xRead(t, path)
+	}
+	conn3xWarnedKept(t, *warns, "lineage")
 }

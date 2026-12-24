@@ -129,3 +129,21 @@ func TestConn3xFilesystem_refusedGenuineCopySurvivesWrite(t *testing.T) {
 		t.Fatalf("want the genuine copy kept, got %v", left)
 	}
 }
+
+// A same-lineage copy that fails the trust checks isn't vouched for, so a
+// write leaves it alone.
+func TestConn3xFilesystem_untrustedCopyKeptByWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, path, "L", 1, "current")
+	side := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, side, "L", 3, "untrusted")
+	if err := os.Chmod(side, 0o620); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn3xPersist(t, path, "next"); err != nil {
+		t.Fatal(err)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 1 || left[0] != side {
+		t.Fatalf("want the untrusted copy kept, got %v", left)
+	}
+}
