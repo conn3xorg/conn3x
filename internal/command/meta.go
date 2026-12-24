@@ -353,8 +353,6 @@ func (m *Meta) RunOperation(ctx context.Context, b backend.Enhanced, opReq *back
 		// Still get the result, since there is still one
 		select {
 		case <-m.ShutdownCh:
-			opReq.View.FatalInterrupt()
-
 			// cancel the operation completely
 			op.Cancel()
 
@@ -364,6 +362,9 @@ func (m *Meta) RunOperation(ctx context.Context, b backend.Enhanced, opReq *back
 			case <-op.Done():
 			case <-time.After(5 * time.Second):
 			}
+			// CONN3X: reported once the operation has ended, to say whether
+			// the finished steps were saved (#2363).
+			conn3xFatalInterrupt(opReq, op)
 
 			return nil, diags.Append(errors.New("operation canceled"))
 

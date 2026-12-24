@@ -6,6 +6,7 @@ package local
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/opentofu/opentofu/internal/backend"
@@ -23,6 +24,7 @@ type conn3xStopWatch struct {
 	tofu.NilHook
 	stopped chan struct{}
 	once    sync.Once
+	saved   atomic.Bool // opApply saved the state at the end of the walk
 }
 
 // conn3xWatchStop adds a conn3xStopWatch to op's hooks. Added after the
@@ -32,6 +34,12 @@ func conn3xWatchStop(op *backend.Operation) *conn3xStopWatch {
 	op.Hooks = append(op.Hooks, w)
 	return w
 }
+
+// Conn3xStateSaved tells RunOperation, once the operation has ended,
+// whether opApply saved the state after the walk. False after a cancel
+// means await gave up or the persist failed, so the state may not hold
+// every finished step (#2363).
+func (w *conn3xStopWatch) Conn3xStateSaved() bool { return w.saved.Load() }
 
 func (w *conn3xStopWatch) Stopping() {
 	w.once.Do(func() { close(w.stopped) })

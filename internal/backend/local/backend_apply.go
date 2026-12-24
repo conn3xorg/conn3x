@@ -324,6 +324,7 @@ func (b *Local) opApply(
 		op.ReportResult(runningOp, diags)
 		return
 	}
+	conn3xStop.saved.Store(true) // CONN3X: for the second interrupt's message (#2363)
 
 	if applyDiags.HasErrors() {
 		op.ReportResult(runningOp, diags)

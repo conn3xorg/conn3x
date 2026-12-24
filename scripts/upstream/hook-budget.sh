@@ -10,7 +10,7 @@
 # must carry a "CONN3X:" comment explaining the change, and no more than
 # <max-files> of them may differ. Conn3x's own trees don't count.
 #
-# CI's limit is 13. The 10th, from #2338, is backend/local's
+# CI's limit is 14. The 10th, from #2338, is backend/local's
 # backend_apply.go: apply runs under OpenTofu's own cancelCtx, so a second
 # Ctrl-C reaches the steps the first one left running. Nothing outside
 # that file can hand apply that context.
@@ -25,6 +25,10 @@
 # kept every response body open, so each test login left a CLOSE_WAIT
 # socket and a long race run ran the machine out of ports. The bodies are
 # opened inside openURL, so only openURL can close them.
+# The 14th, from #2363, is command's meta.go: RunOperation printed "data
+# loss may have occurred" at the second Ctrl-C, before backend/local had
+# saved the state. Only RunOperation knows when it stops waiting, so the
+# message moves after that wait, through conn3x-owned conn3xFatalInterrupt.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
