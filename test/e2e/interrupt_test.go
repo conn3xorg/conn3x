@@ -7,9 +7,11 @@ package e2e
 
 import (
 	"bytes"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -101,5 +103,27 @@ func TestInterruptTwiceKillsRunningStep(t *testing.T) {
 	time.Sleep(10 * time.Second) // past when the step would have finished
 	if got := h.exec("", "sh", "-c", "test -e /var/tmp/conn3x-slow && echo finished || true"); got != "" {
 		t.Fatalf("the step finished after two interrupts:\n%s", out)
+	}
+}
+
+// One interrupt ends a step still waiting to connect at once: it hasn't
+// changed the host, so there's nothing to let finish (#2338).
+func TestInterruptOnceEndsConnectWait(t *testing.T) {
+	h := startHost(t, "rocky10")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	l.Close()
+	w := newWorkdir(t, "interrupt-connect")
+	w.writeAs("main.circuit.hcl", commandVars{closed, h.keyFile, h.knownHosts})
+	w.mustConn3x("init", "-no-color")
+	out, took := interruptApply(t, w, 1)
+	if took > 5*time.Second { // 3 s before the interrupt, then under 2 s
+		t.Fatalf("apply exited %s after the step started, still waiting to connect:\n%s", took, out)
+	}
+	if state, err := os.ReadFile(filepath.Join(w.dir, "terraform.tfstate")); err == nil && strings.Contains(string(state), "conn3x_command") {
+		t.Fatalf("the step that never connected is in the state:\n%s", state)
 	}
 }

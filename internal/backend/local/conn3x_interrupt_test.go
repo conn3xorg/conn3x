@@ -169,3 +169,36 @@ func TestApply_interruptTwiceSavesFinishedSteps(t *testing.T) {
 		}
 	}
 }
+
+// await doesn't let opApply save the state while the Stop that opWait
+// started is still in the StateHook's Stopping persist: its write would
+// land after the final one, and the process may exit during it.
+func TestStopWatchAwaitsSlowStoppingPersist(t *testing.T) {
+	w := &conn3xStopWatch{stopped: make(chan struct{})}
+	doneCh := make(chan struct{})
+	close(doneCh)
+	stopCtx, stop := context.WithCancel(context.Background())
+	stop()
+	var persisted atomic.Bool
+	go func() {
+		time.Sleep(300 * time.Millisecond) // a slow Stopping persist
+		persisted.Store(true)
+		w.Stopping()
+	}()
+	if !w.await(true, doneCh, stopCtx) || !persisted.Load() {
+		t.Fatal("await returned before the Stopping persist finished")
+	}
+}
+
+// A walk that outlives conn3xApplyGrace after a cancel isn't waited for
+// further, and opApply doesn't save its state, as OpenTofu doesn't.
+func TestStopWatchGivesUpOnSlowWalk(t *testing.T) {
+	w := &conn3xStopWatch{stopped: make(chan struct{})}
+	start := time.Now()
+	if w.await(true, make(chan struct{}), context.Background()) {
+		t.Fatal("await reported a walk that never ended as done")
+	}
+	if took := time.Since(start); took < conn3xApplyGrace || took > conn3xApplyGrace+time.Second {
+		t.Fatalf("await gave up after %s, not %s", took, conn3xApplyGrace)
+	}
+}

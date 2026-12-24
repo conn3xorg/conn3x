@@ -453,7 +453,9 @@ func dial(ctx context.Context, conn cty.Value, upload bool) (*hostConn, error) {
 // when that is shorter and not zero. A failure is noted in ctx for
 // applyRetrying, which doesn't retry a step that couldn't connect.
 func pooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*hostConn, error) {
-	h, err := dialPooled(ctx, conn, maxWait)
+	dialCtx, connected := beforeScript(ctx)
+	h, err := dialPooled(dialCtx, conn, maxWait)
+	connected(err == nil)
 	if err != nil {
 		if failed, ok := ctx.Value(connectFailedKey{}).(*atomic.Bool); ok {
 			failed.Store(true)
@@ -465,6 +467,35 @@ func pooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*hostCo
 // connectFailedKey holds, in an apply's context, an *atomic.Bool that
 // pooled sets when it can't connect or log in.
 type connectFailedKey struct{}
+
+// connectStopKey holds, in an apply's context, a *connectStop: the first
+// interrupt ends a step's connect, waits for an unreachable host
+// included, since a step that hasn't connected has changed nothing. Once
+// it has connected, the step runs on and gets the interrupt's grace, and
+// a later connect, such as after a reboot, isn't cut short (#2338).
+type connectStopKey struct{}
+
+type connectStop struct {
+	stopped   context.Context
+	connected atomic.Bool
+}
+
+// beforeScript returns ctx, also cancelled by the first interrupt while
+// the step hasn't connected yet, and a func to call with whether the
+// connect worked.
+func beforeScript(ctx context.Context) (context.Context, func(ok bool)) {
+	cs, armed := ctx.Value(connectStopKey{}).(*connectStop)
+	if !armed || cs.connected.Load() {
+		return ctx, func(bool) {}
+	}
+	ctx, done := cancelAlso(ctx, cs.stopped)
+	return ctx, func(ok bool) {
+		done()
+		if ok {
+			cs.connected.Store(true)
+		}
+	}
+}
 
 func dialPooled(ctx context.Context, conn cty.Value, maxWait time.Duration) (*hostConn, error) {
 	if onController(conn) {

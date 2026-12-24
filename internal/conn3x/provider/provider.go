@@ -612,6 +612,9 @@ func (p *Provider) ApplyResourceChange(ctx context.Context, req providers.ApplyR
 func (p *Provider) applyStep(ctx context.Context, rt resourceType, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
 	ctx, done := cancelAlso(ctx, p.killed)
 	defer done()
+	if p.stopped != nil {
+		ctx = context.WithValue(ctx, connectStopKey{}, &connectStop{stopped: p.stopped})
+	}
 	start := time.Now()
 	defer lockForReboot(req.TypeName, priorSSH(req.PlannedState))()
 	locked := time.Now()

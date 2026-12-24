@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -112,5 +113,72 @@ func TestStopGraceKillsRunningStep(t *testing.T) {
 	defer func(c <-chan struct{}) { <-c }(stopAfter(p, 100*time.Millisecond, func() {}))
 	if resp := h.step(p, context.Background()); !resp.Diagnostics.HasErrors() || h.killed.Load() != 1 {
 		t.Fatalf("the step outlived stopGrace: %v", resp.Diagnostics.Err())
+	}
+}
+
+// sshTo returns an ssh block for host with these extra settings.
+func sshTo(host string, extra map[string]cty.Value) cty.Value {
+	vals := objFor(resourceTypes["conn3x_command"].schema(), nil).GetAttr("ssh").AsValueMap()
+	vals["host"] = cty.StringVal(host)
+	for k, v := range extra {
+		vals[k] = v
+	}
+	return cty.ObjectVal(vals)
+}
+
+// connectingStep applies a command step whose apply runs connect, and
+// returns its response and how long it took.
+func connectingStep(p *Provider, connect func(ctx context.Context) error) (providers.ApplyResourceChangeResponse, time.Duration) {
+	rt := resourceTypes["conn3x_command"]
+	rt.apply = func(ctx context.Context, req providers.ApplyResourceChangeRequest) (resp providers.ApplyResourceChangeResponse) {
+		if err := connect(ctx); err != nil {
+			resp.Diagnostics = resp.Diagnostics.Append(err)
+			return resp
+		}
+		return providers.ApplyResourceChangeResponse{NewState: req.PlannedState}
+	}
+	planned := objFor(rt.schema(), map[string]cty.Value{"command": cty.StringVal("true"), "revision": cty.StringVal("r1")})
+	start := time.Now()
+	resp := p.applyStep(context.Background(), rt, providers.ApplyResourceChangeRequest{
+		TypeName: "conn3x_command", PriorState: cty.NullVal(planned.Type()), PlannedState: planned, Config: planned,
+	})
+	return resp, time.Since(start)
+}
+
+// The first interrupt ends a step still waiting to connect: it has
+// changed nothing, so there's nothing to finish (#2338).
+func TestStopEndsConnectWait(t *testing.T) {
+	pi, _ := New()
+	p := pi.(*Provider)
+	defer func(c <-chan struct{}) { <-c }(stopAfter(p, 500*time.Millisecond, func() {}))
+	unreachable := sshTo("127.0.0.1", map[string]cty.Value{"port": cty.NumberIntVal(1), "timeout": cty.StringVal("60s")})
+	resp, took := connectingStep(p, func(ctx context.Context) error { _, err := pooled(ctx, unreachable, 0); return err })
+	if !resp.Diagnostics.HasErrors() || !resp.NewState.IsNull() || took > 2*time.Second {
+		t.Fatalf("the connect wait outlived the interrupt: %s, %v", took, resp.Diagnostics.Err())
+	}
+}
+
+// Once a step has connected, the interrupt doesn't cut it short, nor a
+// connect it makes later, such as after a reboot.
+func TestStopSparesConnectedStep(t *testing.T) {
+	pi, _ := New()
+	p := pi.(*Provider)
+	stopped := stopAfter(p, 200*time.Millisecond, func() {})
+	defer func() { <-stopped }()
+	local := sshTo("controller", map[string]cty.Value{"controller": cty.True})
+	unreachable := sshTo("127.0.0.1", map[string]cty.Value{"port": cty.NumberIntVal(1), "timeout": cty.StringVal("1s")})
+	resp, _ := connectingStep(p, func(ctx context.Context) error {
+		if _, err := pooled(ctx, local, 0); err != nil {
+			return err
+		}
+		<-stopped
+		_, err := pooled(ctx, unreachable, 0)
+		if errors.Is(err, context.Canceled) {
+			return fmt.Errorf("a later connect was cut short: %w", err)
+		}
+		return nil
+	})
+	if resp.Diagnostics.HasErrors() || resp.NewState.IsNull() {
+		t.Fatalf("the connected step didn't finish: %v", resp.Diagnostics.Err())
 	}
 }
