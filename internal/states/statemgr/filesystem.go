@@ -65,6 +65,7 @@ type Filesystem struct {
 	writtenBackup  bool
 
 	conn3xRecovered string // CONN3X: the sidecar refreshState recovered from (#2346)
+	conn3xForce     bool   // CONN3X: a forced push is writing; its sweep takes every copy of the lineage (#2353)
 
 	encryption encryption.StateEncryption
 }
@@ -478,7 +479,7 @@ func (s *Filesystem) WriteStateForMigration(f *statefile.File, force bool) error
 		return err
 	}
 
-	return s.conn3xForcedSweep(s.persistState(nil), force) // CONN3X: a forced push supersedes every copy (#2353)
+	return s.conn3xForcedPersist(force) // CONN3X: a forced push supersedes every copy (#2353)
 }
 
 // Open the state file, creating the directories and file as needed.

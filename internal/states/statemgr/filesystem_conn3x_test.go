@@ -959,18 +959,281 @@ func TestConn3xFilesystem_keptCopyUnreadableAdvice(t *testing.T) {
 	}
 }
 
-// A write that doesn't change the serial supersedes a copy of that same
-// serial: a write that stopped after the state file landed and before
-// its sweep leaves exactly that.
+// A locked write that doesn't change the serial supersedes a copy of that
+// same serial: a write that stopped after the state file landed and
+// before its sweep leaves exactly that.
 func TestConn3xFilesystem_equalSerialCopySwept(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "terraform.tfstate")
 	conn3xWriteFile(t, path, "L", 5, "same")
 	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 5, "same")
-	if err := conn3xPersist(t, path, "same"); err != nil {
+	ls := conn3xLocked(t, path)
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.WriteState(conn3xState("same")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.PersistState(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if left := conn3xSidecars(t, path); len(left) != 0 {
 		t.Fatalf("want the equal-serial copy removed, got %v", left)
+	}
+}
+
+// A write without the lock can't tell an equal-serial copy from another
+// run's write of different content, so it keeps it and names it, by its
+// absolute path, with the rm line (#2359). Lower serials still go.
+func TestConn3xFilesystem_unlockedWriteKeepsEqualCopy(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "terraform.tfstate")
+	conn3xWriteFile(t, path, "L", 5, "current")
+	lower := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, lower, "L", 5, "lower") // below the serial written
+	equal := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, equal, "L", 6, "theirs")
+	before, _ := os.ReadFile(equal)
+	warns := conn3xWarnings(t)
+	t.Chdir(dir)
+	if err := conn3xPersist(t, "terraform.tfstate", "mine"); err != nil {
+		t.Fatal(err)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 1 || left[0] != equal {
+		t.Fatalf("want only the equal-serial copy kept, got %v", left)
+	}
+	if after, _ := os.ReadFile(equal); string(after) != string(before) {
+		t.Fatal("the kept copy changed")
+	}
+	abs, _ := filepath.Abs(filepath.Base(equal))
+	// The read hints first (the copy is above serial 5); then the write
+	// warns once about the copy it kept.
+	if len(*warns) != 2 || !strings.Contains((*warns)[1], "kept state copy "+abs) || !strings.Contains((*warns)[1], "rm "+conn3xQuote(abs)) {
+		t.Fatalf("want a hint, then one warning naming %s with its rm line, got %q", abs, *warns)
+	}
+	// A forced push without the lock still takes it, and says nothing.
+	*warns = nil
+	conn3xWarned.Clear()
+	ls := NewFilesystem("terraform.tfstate", encryption.StateEncryptionDisabled())
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.WriteStateForMigration(statefile.New(conn3xState("pushed"), "L", 6), true); err != nil {
+		t.Fatal(err)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 0 || len(*warns) != 0 {
+		t.Fatalf("want the forced push to remove the copy silently, got %v %q", left, *warns)
+	}
+	// The same manager's next, normal write is no longer forced.
+	high := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, high, "L", 50, "high")
+	if err := ls.WriteState(conn3xState("after")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.PersistState(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 1 || left[0] != high {
+		t.Fatalf("want the serial-50 copy kept by a normal write, got %v", left)
+	}
+}
+
+// A read without the lock, beside a higher copy, reads the file, succeeds,
+// and hints once per command on stderr (#2359).
+func TestConn3xFilesystem_unlockedReadHints(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, path, "L", 4, "file")
+	side := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, side, "L", 9, "sidecar")
+	warns := conn3xWarnings(t)
+	for range 3 {
+		if got := conn3xMarker(t, conn3xRead(t, path)); got != "file" {
+			t.Fatalf("unlocked read %q, want file", got)
+		}
+	}
+	if len(*warns) != 1 {
+		t.Fatalf("want one hint, got %q", *warns)
+	}
+	for _, want := range []string{side + " (serial 9)", "run in progress", "leftover", "will stop on the copy"} {
+		if !strings.Contains((*warns)[0], want) {
+			t.Fatalf("hint lacks %q: %s", want, (*warns)[0])
+		}
+	}
+	// Nothing to hint about: lower, equal, other-lineage copies.
+	path = filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, path, "L", 4, "file")
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 4, "equal")
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "other", 9, "other")
+	warns = conn3xWarnings(t)
+	conn3xRead(t, path)
+	if len(*warns) != 0 {
+		t.Fatalf("want no hint, got %q", *warns)
+	}
+}
+
+// The kept-copies list and the copy-over target are absolute, so they
+// work from the shell's own directory after -chdir (#2359).
+func TestConn3xFilesystem_keptCopyAbsolutePaths(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "terraform.tfstate")
+	if err := os.WriteFile(path, []byte(`{"version": 4, "lin`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn3xWriteFile(t, path+".backup", "mine", 1, "backup")
+	side := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, side, "theirs", 5, "sidecar")
+	warns := conn3xWarnings(t)
+	t.Chdir(dir)
+	ls := NewFilesystem("terraform.tfstate", encryption.StateEncryptionDisabled())
+	ls.SetBackupPath("terraform.tfstate.backup")
+	if err := ls.RefreshState(t.Context()); err == nil {
+		t.Fatal("a damaged file with no usable copy read without error")
+	}
+	abs, _ := filepath.Abs("terraform.tfstate")
+	sideAbs, _ := filepath.Abs(filepath.Base(side))
+	kept := (*warns)[len(*warns)-1]
+	for _, want := range []string{"supersedes them: " + sideAbs + ".", "To restore " + sideAbs + ",", "copy it over " + abs + " "} {
+		if !strings.Contains(kept, want) {
+			t.Fatalf("advice lacks %q: %s", want, kept)
+		}
+	}
+}
+
+// conn3xSplitLocked returns a manager reading a and writing b, holding the
+// lock on b, as -state=a -state-out=b does.
+func conn3xSplitLocked(t *testing.T, a, b string) *Filesystem {
+	t.Helper()
+	ls := NewFilesystemBetweenPaths(a, b, encryption.StateEncryptionDisabled())
+	ls.SetBackupPath(b + ".backup")
+	info := NewLockInfo()
+	info.Operation = "test"
+	id, err := ls.Lock(t.Context(), info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := ls.Unlock(context.Background(), id); err != nil {
+			t.Error(err)
+		}
+	})
+	return ls
+}
+
+// With -state=A -state-out=B, a damaged A recovers from its own sidecar,
+// with or without the lock. The write goes to B, and A and its copy stay
+// as they are, since this manager never writes A (#2357).
+func TestConn3xFilesystem_splitDamagedReadRecovers(t *testing.T) {
+	for _, locked := range []bool{false, true} {
+		dir := t.TempDir()
+		a, b := filepath.Join(dir, "a.tfstate"), filepath.Join(dir, "b.tfstate")
+		if err := os.WriteFile(a, []byte(`{"version": 4, "lin`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		side := conn3xSidecarPath(t, a)
+		conn3xWriteFile(t, side, "L", 3, "copy")
+		aBefore, _ := os.ReadFile(a)
+		warns := conn3xWarnings(t)
+		var ls *Filesystem
+		if locked {
+			ls = conn3xSplitLocked(t, a, b)
+		} else {
+			ls = NewFilesystemBetweenPaths(a, b, encryption.StateEncryptionDisabled())
+		}
+		if err := ls.RefreshState(t.Context()); err != nil {
+			t.Fatalf("locked %v: %s", locked, err)
+		}
+		if got := conn3xMarker(t, ls.State()); got != "copy" {
+			t.Fatalf("locked %v: read %q, want copy", locked, got)
+		}
+		if len(*warns) == 0 || !strings.Contains((*warns)[0], side) || !strings.Contains((*warns)[0], "Writes go to "+b) {
+			t.Fatalf("locked %v: want a recovery warning naming %s and %s, got %q", locked, side, b, *warns)
+		}
+		if err := ls.WriteState(conn3xState("next")); err != nil {
+			t.Fatal(err)
+		}
+		if err := ls.PersistState(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := conn3xMarker(t, conn3xRead(t, b)); got != "next" {
+			t.Fatalf("locked %v: B holds %q, want next", locked, got)
+		}
+		if after, _ := os.ReadFile(a); string(after) != string(aBefore) {
+			t.Fatalf("locked %v: A changed", locked)
+		}
+		if left := conn3xSidecars(t, a); len(left) != 1 || left[0] != side {
+			t.Fatalf("locked %v: want A's copy kept, got %v", locked, left)
+		}
+	}
+}
+
+// With -state=A -state-out=B, an intact A beside a higher copy of its
+// lineage stops a locked read, though the lock is on B: reading the older
+// A and writing it to B is what the stop exists to prevent. Without the
+// lock the read returns A and hints. Neither file changes (#2357).
+func TestConn3xFilesystem_splitNewerCopyStops(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a.tfstate"), filepath.Join(dir, "b.tfstate")
+	conn3xWriteFile(t, a, "L", 4, "file")
+	side := conn3xSidecarPath(t, a)
+	conn3xWriteFile(t, side, "L", 9, "sidecar")
+	sideBefore, _ := os.ReadFile(side)
+	warns := conn3xWarnings(t)
+	ls := NewFilesystemBetweenPaths(a, b, encryption.StateEncryptionDisabled())
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatalf("unlocked split read failed: %s", err)
+	}
+	if got := conn3xMarker(t, ls.State()); got != "file" {
+		t.Fatalf("unlocked split read %q, want file", got)
+	}
+	if len(*warns) != 1 || !strings.Contains((*warns)[0], side) {
+		t.Fatalf("want one hint naming %s, got %q", side, *warns)
+	}
+	err := conn3xSplitLocked(t, a, b).RefreshState(t.Context())
+	if err == nil {
+		t.Fatal("locked split read succeeded beside a newer copy of A")
+	}
+	for _, want := range []string{a + " has serial 4", side + " (serial 9)", "cp " + side + " " + a, "rm " + side} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error lacks %q: %s", want, err)
+		}
+	}
+	if after, _ := os.ReadFile(side); string(after) != string(sideBefore) {
+		t.Fatal("A's copy changed")
+	}
+	if _, err := os.Stat(b); err == nil {
+		if got := conn3xMarker(t, conn3xRead(t, b)); got != "<nil>" {
+			t.Fatalf("B was written: %q", got)
+		}
+	}
+}
+
+// Under the lock, a split pair also checks B, which its first write
+// replaces: an intact B beside a higher copy of B's lineage stops the run
+// before B is overwritten (#2357).
+func TestConn3xFilesystem_splitNewerCopyBesideOutputStops(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a.tfstate"), filepath.Join(dir, "b.tfstate")
+	conn3xWriteFile(t, a, "LA", 4, "a")
+	conn3xWriteFile(t, b, "LB", 2, "b")
+	side := conn3xSidecarPath(t, b)
+	conn3xWriteFile(t, side, "LB", 7, "b-copy")
+	err := conn3xSplitLocked(t, a, b).RefreshState(t.Context())
+	if err == nil || !strings.Contains(err.Error(), b+" has serial 2") || !strings.Contains(err.Error(), side+" (serial 7)") {
+		t.Fatalf("want the locked split read to stop on %s, got %v", side, err)
+	}
+	// Without the lock nothing reads B, so nothing stops, even for a
+	// manager that held the lock and let it go.
+	ls := NewFilesystemBetweenPaths(a, b, encryption.StateEncryptionDisabled())
+	info := NewLockInfo()
+	info.Operation = "test"
+	id, err := ls.Lock(t.Context(), info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.Unlock(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -1028,4 +1291,26 @@ func TestConn3xFilesystem_warnOncePerCommand(t *testing.T) {
 		conn3xRead(t, path)
 	}
 	conn3xWarnedKept(t, *warns, "lineage")
+}
+
+// The split pair's check of the output file never runs for a single path:
+// after a locked write, the snapshot Lock read is stale, and a copy at the
+// serial just written is no newer than the file (#2357).
+func TestConn3xFilesystem_lockedRereadAfterWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, path, "L", 1, "one")
+	ls := conn3xLocked(t, path)
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.WriteState(conn3xState("two")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.PersistState(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", ls.StateSnapshotMeta().Serial, "equal")
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatalf("a copy at the serial just written stopped the reread: %s", err)
+	}
 }
