@@ -152,7 +152,9 @@ set -euo pipefail
 # at 4,587 KB; 5 KB to spare.
 # 4,595 KB: the loop-item and list-shape fixes put the converters at
 # 4,590 KB in CI's build; 5 KB to spare.
-converter_budget=4595000
+# 4,599 KB: rescan 61's fixes, rebased onto c90ef7dc, put the converters
+# at 4,594 KB; 5 KB to spare.
+converter_budget=4599000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -307,7 +309,8 @@ converter_budget=4595000
 # it; 5 KB to spare.
 # 3,304 KB: the same build puts the rest at 3,299 KB; 5 KB to spare.
 # 3,305 KB: the same build puts the rest at 3,300 KB; 5 KB to spare.
-rest_budget=3305000
+# 3,309 KB: the same build puts the rest at 3,304 KB; 5 KB to spare.
+rest_budget=3309000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
