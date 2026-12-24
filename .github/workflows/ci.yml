@@ -50,7 +50,7 @@ jobs:
           out=$(gofmt -l internal/conn3x cmd/conn3x cmd/conn3x-agent test)
           [ -z "$out" ] || { echo "gofmt would change:"; echo "$out"; exit 1; } >&2
       - name: Upstream edits stay marked and within budget
-        run: bash scripts/upstream/hook-budget.sh "$(cat internal/conn3x/version/UPSTREAM)" 10
+        run: bash scripts/upstream/hook-budget.sh "$(cat internal/conn3x/version/UPSTREAM)" 11
       - name: Script tests
         run: |
           bash scripts/upstream/sync_test.sh

@@ -217,23 +217,13 @@ func (s *Filesystem) persistState(schemas *tofu.Schemas) error {
 	// We'll try to write our backup first, so we can be sure we've created
 	// it successfully before clobbering the original file it came from.
 	if !s.writtenBackup && s.backupFile != nil && s.backupPath != "" {
-		if !statefile.StatesMarshalEqual(state, s.backupFile.State) {
-			log.Printf("[TRACE] statemgr.Filesystem: creating backup snapshot at %s", s.backupPath)
-			bfh, err := os.Create(s.backupPath)
-			if err != nil {
-				return fmt.Errorf("failed to create local state backup file: %w", err)
-			}
-			defer bfh.Close()
-
-			err = statefile.WriteIndent(s.backupFile, bfh, s.encryption)
-			if err != nil {
-				return fmt.Errorf("failed to write to local state backup file: %w", err)
-			}
-
-			s.writtenBackup = true
-		} else {
-			log.Print("[TRACE] statemgr.Filesystem: not making a backup, because the new snapshot is identical to the old")
+		// CONN3X: back up even an unchanged snapshot, through a 0600
+		// sidecar and a rename, so a broken write has a backup (#2346).
+		log.Printf("[TRACE] statemgr.Filesystem: creating backup snapshot at %s", s.backupPath)
+		if err := conn3xWriteBackup(s.backupPath, s.backupFile, s.encryption); err != nil {
+			return fmt.Errorf("failed to write local state backup file: %w", err)
 		}
+		s.writtenBackup = true
 	} else {
 		// This branch is all just logging, to help understand why we didn't make a backup.
 		switch {
@@ -248,35 +238,9 @@ func (s *Filesystem) persistState(schemas *tofu.Schemas) error {
 		}
 	}
 
-	if _, err := s.stateFileOut.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	if err := s.stateFileOut.Truncate(0); err != nil {
-		return err
-	}
-
-	if state == nil {
-		// if we have no state, don't write anything else.
-		log.Print("[TRACE] statemgr.Filesystem: state is nil, so leaving the file empty")
-		return nil
-	}
-
-	if s.readFile == nil || !statefile.StatesMarshalEqual(s.file.State, s.readFile.State) {
-		s.file.Serial++
-		log.Printf("[TRACE] statemgr.Filesystem: state has changed since last snapshot, so incrementing serial to %d", s.file.Serial)
-	} else {
-		log.Print("[TRACE] statemgr.Filesystem: no state changes since last snapshot")
-	}
-
-	log.Printf("[TRACE] statemgr.Filesystem: writing snapshot at %s", s.path)
-
-	if err := statefile.WriteIndent(s.file, s.stateFileOut, s.encryption); err != nil {
-		return err
-	}
-
-	// Any future reads must come from the file we've now updated
-	s.readPath = s.path
-	return nil
+	// CONN3X: write a complete copy to a sidecar before the truncate, so
+	// an exit mid-write leaves a state refreshState can recover (#2346).
+	return s.conn3xPersist(state)
 }
 
 // RefreshState is an implementation of Refresher.
@@ -343,6 +307,7 @@ func (s *Filesystem) refreshState() error {
 	}
 
 	f, err := statefile.Read(reader, s.encryption)
+	f, err = s.conn3xRecover(f, err) // CONN3X: an interrupted write's sidecar (#2346)
 	// if there's no state then a nil file is fine
 	if err != nil {
 		if err != statefile.ErrNoState {
