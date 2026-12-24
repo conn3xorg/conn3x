@@ -150,7 +150,9 @@ set -euo pipefail
 # at 4,582 KB; 5 KB to spare.
 # 4,592 KB: rescan 60's fixes, rebased onto 847e7426, put the converters
 # at 4,587 KB; 5 KB to spare.
-converter_budget=4592000
+# 4,595 KB: the loop-item and list-shape fixes put the converters at
+# 4,590 KB in CI's build; 5 KB to spare.
+converter_budget=4595000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
