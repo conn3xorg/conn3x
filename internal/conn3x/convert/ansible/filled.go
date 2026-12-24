@@ -202,7 +202,9 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		"ansible_skip_tags": true, "ansible_limit": true, "ansible_forks": true, "ansible_verbosity": true,
 		"ansible_config_file": true, "ansible_collection_name": true, "ansible_dependent_role_names": true,
 		"ansible_parent_role_names": true, "ansible_parent_role_paths": true, "ansible_role_name": true,
-		"ansible_search_path": true, "ansible_local": true, "ansible_env": true, "ansible_delegated_vars": true}
+		"ansible_search_path": true, "ansible_local": true, "ansible_env": true, "ansible_delegated_vars": true,
+		"ansible_failed_result": true, "ansible_failed_task": true, "ansible_loop_var": true,
+		"ansible_inventory_sources": true, "ansible_playbook_python": true, "ansible_included_var_files": true}
 	composite, scalarBound := map[string]bool{}, map[string]bool{}
 	aliases, noAlias, notMaps, hasItems := map[string][]string{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	// listy are the names bound to a list somewhere, mapy to a map, nested
@@ -311,6 +313,10 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	bind := func(n *yaml.Node) {
 		if n = deref(n); n == nil || bound[n] {
 			return // plays that alias one vars map bind it once
+		}
+		// No binding from a map with an alias for a key (rescan 62).
+		if aliasKey(n, map[*yaml.Node]bool{}) {
+			tripped = true
 		}
 		bound[n] = true
 		for _, kv := range pairs(n) {
@@ -452,7 +458,11 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			// A key that's an alias, or a list or a map, binds a name the
 			// scan doesn't read as written: withhold every value (rescan
 			// 61).
-			if varsLike(p) && oddKey(n, map[*yaml.Node]bool{}) {
+			// An alias as a key, in any file the scan binds from, whatever
+			// its path or extension (rescan 62): Ansible binds the anchor's
+			// value, the scan its name. A list or a map as a key, which a
+			// template decoded as YAML can give, trips a vars-like file.
+			if aliasKey(n, map[*yaml.Node]bool{}) || varsLike(p) && oddKey(n, map[*yaml.Node]bool{}) {
 				tripped = true
 			}
 			if n.Kind == yaml.SequenceNode {
@@ -894,6 +904,30 @@ func varsLike(p string) bool {
 	switch path.Ext(p) {
 	case ".yml", ".yaml", ".json", "":
 		return true
+	}
+	return false
+}
+
+// aliasKey reports whether a mapping under n has an alias for a key.
+func aliasKey(n *yaml.Node, seen map[*yaml.Node]bool) bool {
+	if n == nil || seen[n] {
+		return false
+	}
+	seen[n] = true
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Kind == yaml.AliasNode {
+				return true
+			}
+		}
+	}
+	if n.Kind == yaml.AliasNode {
+		return aliasKey(n.Alias, seen)
+	}
+	for _, c := range n.Content {
+		if aliasKey(c, seen) {
+			return true
+		}
 	}
 	return false
 }

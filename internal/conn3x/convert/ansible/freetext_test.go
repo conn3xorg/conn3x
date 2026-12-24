@@ -541,3 +541,97 @@ func TestChainOwnBounded(t *testing.T) {
 		t.Errorf("allocated %d MB", mb)
 	}
 }
+
+// Rescan 62: an alias as a key in a file the scan binds from, whatever
+// its path or extension (files/, templates/, .txt, .YML, .j2, a role
+// named files, the playbook itself as site.txt), withholds every value.
+func TestStructuredRescan62(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"v01": {
+			"site.yml":           "- hosts: web\n  gather_facts: false\n  vars_files:\n    - files/v.yml\n  vars:\n    plainv: plainvalue\n    p: s3cr3t0x\n  tasks:\n    - name: mk\n      package:\n        name: \"{{ x }}\"\n    - name: usep\n      file: {path: \"/srv/{{ p }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"group_vars/all.yml": "x: [lftp, h]\n",
+			"files/v.yml":        "kn: &k x\n*k : [[lftp, \"{{ p }}\", h]]\n",
+		},
+		"v03": {
+			"site.yml":           "- hosts: web\n  gather_facts: false\n  vars_files:\n    - v.txt\n  vars:\n    plainv: plainvalue\n    p: s3cr3t0x\n  tasks:\n    - name: mk\n      package:\n        name: \"{{ x }}\"\n    - name: usep\n      file: {path: \"/srv/{{ p }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"v.txt":              "kn: &k x\n*k : [[lftp, \"{{ p }}\", h]]\n",
+			"group_vars/all.yml": "x: [lftp, h]\n",
+		},
+		"v03b": {
+			"v.YML":              "kn: &k x\n*k : [[lftp, \"{{ p }}\", h]]\n",
+			"site.yml":           "- hosts: web\n  gather_facts: false\n  vars_files:\n    - v.YML\n  vars:\n    plainv: plainvalue\n    p: s3cr3t0x\n  tasks:\n    - name: mk\n      package:\n        name: \"{{ x }}\"\n    - name: usep\n      file: {path: \"/srv/{{ p }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"group_vars/all.yml": "x: [lftp, h]\n",
+		},
+		"v03c": {
+			"site.yml":           "- hosts: web\n  gather_facts: false\n  vars_files:\n    - v.yml.j2\n  vars:\n    plainv: plainvalue\n    p: s3cr3t0x\n  tasks:\n    - name: mk\n      package:\n        name: \"{{ x }}\"\n    - name: usep\n      file: {path: \"/srv/{{ p }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"v.yml.j2":           "kn: &k x\n*k : [[lftp, \"{{ p }}\", h]]\n",
+			"group_vars/all.yml": "x: [lftp, h]\n",
+		},
+		"v04": {
+			"site.yml":                   "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    p: s3cr3t0x\n  tasks:\n    - name: mk\n      user:\n        name: \"{{ u }}\"\n    - name: usep\n      file: {path: \"/srv/{{ p }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"group_vars/all/a.yml":       "u: bob\n",
+			"group_vars/all/files/z.yml": "kn: &k u\n*k : \"lftp {{ p }} h\"\n",
+		},
+		"v06": {
+			"site.yml":           "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    p: s3cr3t0x\n  tasks:\n    - include_vars: files/v.yml\n    - name: mk\n      user:\n        name: \"{{ u }}\"\n    - name: usep\n      file: {path: \"/srv/{{ p }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"group_vars/all.yml": "u: bob\n",
+			"files/v.yml":        "kn: &k u\n*k : \"lftp {{ p }} h\"\n",
+		},
+		"v06c": {
+			"site.yml":           "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    p: s3cr3t0x\n  tasks:\n    - include_vars:\n        dir: files\n    - name: mk\n      user:\n        name: \"{{ u }}\"\n    - name: usep\n      file: {path: \"/srv/{{ p }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"group_vars/all.yml": "u: bob\n",
+			"files/v.yml":        "kn: &k u\n*k : \"lftp {{ p }} h\"\n",
+		},
+		"t02": {
+			"site.yml":           "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    p: s3cr3t0x\n  tasks:\n    - include_tasks: files/t.yml\n    - name: usep\n      file: {path: \"/srv/{{ p }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"group_vars/all.yml": "u: bob\n",
+			"files/t.yml":        "- name: a\n  debug: {msg: hi}\n  vars: {kn: &k u}\n- name: mk\n  user:\n    name: \"{{ u }}\"\n  vars:\n    *k : \"lftp {{ p }} h\"\n",
+		},
+		"j04": {
+			"site.yml":    "- hosts: web\n  gather_facts: false\n  vars_files:\n    - files/v.yml\n  vars:\n    plainv: plainvalue\n    p: s3cr3t0x\n  tasks:\n    - name: mk\n      user:\n        name: \"{{ y.u }}\"\n    - name: usep\n      file: {path: \"/srv/{{ p }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"files/v.yml": "kn: &k u\ny: {u: bob, *k : \"lftp {{ p }} h\"}\n",
+		},
+		"j06": {
+			"site.yml":    "- hosts: web\n  gather_facts: false\n  vars_files:\n    - files/v.yml\n  vars:\n    plainv: plainvalue\n    p: s3cr3t0x\n  tasks:\n    - name: mk\n      package:\n        name: \"{{ x }}\"\n    - name: usep\n      file: {path: \"/srv/{{ p }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"files/v.yml": "kn: &k x\nx: [lftp, h]\n*k : [[lftp, \"{{ p }}\", h]]\n",
+		},
+		"v08": {
+			"site.yml":                      "- hosts: web\n  gather_facts: false\n  roles:\n    - role: r\n",
+			"roles/r/vars/main/files/z.yml": "kn: &k u\n*k : \"lftp {{ p }} h\"\n",
+			"roles/r/tasks/main.yml":        "- name: mk\n  user:\n    name: \"{{ u }}\"\n- name: usep\n  file: {path: \"/srv/{{ p }}\", state: directory}\n- name: ctl\n  file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"roles/r/defaults/main.yml":     "plainv: plainvalue\np: s3cr3t0x\nu: bob\n",
+		},
+		"v07": {
+			"site.yml":                      "- hosts: web\n  gather_facts: false\n  roles:\n    - role: files\n",
+			"roles/files/vars/main.yml":     "kn: &k u\n*k : \"lftp {{ p }} h\"\n",
+			"roles/files/tasks/main.yml":    "- name: mk\n  user:\n    name: \"{{ u }}\"\n- name: usep\n  file: {path: \"/srv/{{ p }}\", state: directory}\n- name: ctl\n  file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"roles/files/defaults/main.yml": "plainv: plainvalue\np: s3cr3t0x\nu: bob\n",
+		},
+		"p2": {
+			"site.txt":           "- hosts: web\n  gather_facts: false\n  vars:\n    plainv: plainvalue\n    p: s3cr3t0x\n    kn: &k u\n    *k : \"lftp {{ p }} h\"\n  tasks:\n    - name: mk\n      user:\n        name: \"{{ u }}\"\n    - name: usep\n      file: {path: \"/srv/{{ p }}\", state: directory}\n    - name: ctl\n      file: {path: \"/opt/{{ plainv }}\", state: directory}\n",
+			"group_vars/all.yml": "u: bob\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, files)
+			play := "site.yml"
+			if _, ok := files["site.txt"]; ok {
+				play = "site.txt"
+			}
+			res, err := ConvertWith(filepath.Join(dir, play), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "s3cr3t0x")
+			for _, r := range []string{"r", "files"} {
+				if _, ok := files["roles/"+r+"/tasks/main.yml"]; ok {
+					res, err := ConvertRole(filepath.Join(dir, "roles", r))
+					if err != nil {
+						t.Fatal(err)
+					}
+					leaks(t, res, "s3cr3t0x")
+				}
+			}
+		})
+	}
+}
