@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,10 +19,12 @@ import (
 
 	"github.com/opentofu/opentofu/internal/addrs"
 	"github.com/opentofu/opentofu/internal/backend"
+	"github.com/opentofu/opentofu/internal/command/views"
 	"github.com/opentofu/opentofu/internal/encryption"
 	"github.com/opentofu/opentofu/internal/plugins"
 	"github.com/opentofu/opentofu/internal/providers"
 	"github.com/opentofu/opentofu/internal/states/statefile"
+	"github.com/opentofu/opentofu/internal/states/statemgr"
 	"github.com/opentofu/opentofu/internal/tofu"
 )
 
@@ -200,5 +203,72 @@ func TestStopWatchGivesUpOnSlowWalk(t *testing.T) {
 	}
 	if took := time.Since(start); took < conn3xApplyGrace || took > conn3xApplyGrace+time.Second {
 		t.Fatalf("await gave up after %s, not %s", took, conn3xApplyGrace)
+	}
+}
+
+// persistFails is a state manager whose PersistState fails once fail is
+// set.
+type persistFails struct {
+	statemgr.Full
+	fail atomic.Bool
+}
+
+func (s *persistFails) PersistState(ctx context.Context, schemas *tofu.Schemas) error {
+	if s.fail.Load() {
+		return errors.New("disk full")
+	}
+	return s.Full.PersistState(ctx, schemas)
+}
+
+// If the state can't be persisted after the second interrupt, the stop
+// watch doesn't report it saved, so the message RunOperation prints keeps
+// the warning (#2363).
+func TestApply_interruptTwiceWarnsWhenPersistFails(t *testing.T) {
+	b := TestLocal(t)
+	mock := TestLocalProvider(t, b, "test", applyFixtureSchema())
+	var slow sync.WaitGroup
+	slow.Add(4)
+	p := ctxProvider{MockProvider: mock, apply: func(ctx context.Context, req providers.ApplyResourceChangeRequest) (resp providers.ApplyResourceChangeResponse) {
+		if req.PlannedState.GetAttr("ami").RawEquals(cty.StringVal("bar")) {
+			slow.Done()
+			<-ctx.Done()
+			resp.Diagnostics = resp.Diagnostics.Append(errors.New("killed"))
+			return resp
+		}
+		return providers.ApplyResourceChangeResponse{NewState: cty.ObjectVal(map[string]cty.Value{"id": cty.StringVal("yes"), "ami": req.PlannedState.GetAttr("ami")})}
+	}}
+	b.ContextOpts.Plugins = plugins.NewLibrary(map[addrs.Provider]providers.Factory{
+		addrs.NewDefaultProvider("test"): providers.FactoryFixed(p),
+	}, nil)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Dir(b.StatePath)) // errored.tfstate lands here
+	op, done := testOperationApply(t, wd+"/testdata/apply-interrupt-many")
+	op.AutoApprove = true
+	sm, err := b.StateMgr(context.Background(), op.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := &persistFails{Full: sm}
+	b.states[op.Workspace] = fs
+	run, err := b.Operation(context.Background(), op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow.Wait()
+	fs.fail.Store(true)
+	run.Stop()
+	time.Sleep(100 * time.Millisecond)
+	run.Cancel()
+	<-run.Done()
+	views.Conn3xFatalInterrupt(op.View, op.Hooks)
+	out := strings.Join(strings.Fields(done(t).All()), " ")
+	if !strings.Contains(out, "Error saving state: disk full") {
+		t.Fatalf("the final persist didn't fail:\n%s", out)
+	}
+	if !strings.Contains(out, "data loss may have occurred") || strings.Contains(out, "finished steps are saved to state") {
+		t.Errorf("no warning when the state couldn't be saved:\n%s", out)
 	}
 }
