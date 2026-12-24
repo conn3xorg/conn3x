@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/opentofu/opentofu/internal/encryption"
+	"github.com/opentofu/opentofu/internal/states/statefile"
 )
 
 func conn3xRefused(t *testing.T, path, want string) {
@@ -141,8 +143,7 @@ func TestConn3xFilesystem_untrustedCopyKeptByWrite(t *testing.T) {
 	if err := os.Chmod(side, 0o620); err != nil {
 		t.Fatal(err)
 	}
-	conn3xTouch(t, side, path, time.Second)
-	// Newer and of a higher serial, but not trusted: never used (#2353).
+	// Of a higher serial, but not trusted: it never stops a read (#2353).
 	if got := conn3xMarker(t, conn3xRead(t, path)); got != "current" {
 		t.Fatalf("read %q, want current", got)
 	}
@@ -151,5 +152,28 @@ func TestConn3xFilesystem_untrustedCopyKeptByWrite(t *testing.T) {
 	}
 	if left := conn3xSidecars(t, path); len(left) != 1 || left[0] != side {
 		t.Fatalf("want the untrusted copy kept, got %v", left)
+	}
+}
+
+// persistState returns nil without writing when it can't open the state
+// file; a forced push must not sweep then, since nothing replaced the
+// copies.
+func TestConn3xFilesystem_unwrittenForcedPushSweepsNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a read-only file for writing")
+	}
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, path, "A", 5, "file")
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	side := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, side, "B", 9, "kept")
+	ls := NewFilesystem(path, encryption.StateEncryptionDisabled())
+	if err := ls.WriteStateForMigration(statefile.New(conn3xState("pushed"), "B", 2), true); err != nil {
+		t.Fatal(err)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 1 || left[0] != side {
+		t.Fatalf("want the copy kept when nothing was written, got %v", left)
 	}
 }
