@@ -65,3 +65,50 @@ func TestConn3xFilesystem_groupWritableSidecarRefused(t *testing.T) {
 	}
 	conn3xRefused(t, path, "writable")
 }
+
+// A backup that exists but fails the trust checks stops recovery; it
+// doesn't drop to the one-sidecar rule with no lineage check.
+func TestConn3xFilesystem_untrustedBackupFailsClosed(t *testing.T) {
+	path := conn3xEmptyState(t)
+	conn3xWriteFile(t, path+".backup", "mine", 1, "backup")
+	if err := os.Chmod(path+".backup", 0o664); err != nil {
+		t.Fatal(err)
+	}
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "theirs", 2, "sidecar")
+	conn3xRefused(t, path, "backup")
+}
+
+// Root under sudo, on a state owned by a user, recovers its own sidecar.
+func TestConn3xFilesystem_ownSidecarOnOthersState(t *testing.T) {
+	path := conn3xEmptyState(t)
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 2, "sidecar")
+	old := conn3xOwner
+	conn3xOwner = func(fi os.FileInfo) (uint32, bool) {
+		uid, ok := old(fi)
+		if fi.Name() == "terraform.tfstate" {
+			uid++ // the state belongs to someone else; the sidecar is ours
+		}
+		return uid, ok
+	}
+	t.Cleanup(func() { conn3xOwner = old })
+	conn3xWarnings(t)
+	if got := conn3xMarker(t, conn3xRead(t, path)); got != "sidecar" {
+		t.Fatalf("read %q, want our own sidecar recovered", got)
+	}
+}
+
+// A sidecar owned by the state's owner is accepted even when that isn't us.
+func TestConn3xFilesystem_stateOwnersSidecar(t *testing.T) {
+	path := conn3xEmptyState(t)
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 2, "sidecar")
+	old := conn3xOwner
+	conn3xOwner = func(fi os.FileInfo) (uint32, bool) {
+		uid, ok := old(fi)
+		return uid + 1, ok // the state and the sidecar both belong to someone else
+	}
+	t.Cleanup(func() { conn3xOwner = old })
+	conn3xWarnings(t)
+	if got := conn3xMarker(t, conn3xRead(t, path)); got != "sidecar" {
+		t.Fatalf("read %q, want the state owner's sidecar recovered", got)
+	}
+}

@@ -38,20 +38,23 @@ var conn3xOwner = func(fi os.FileInfo) (uint32, bool) {
 }
 
 // conn3xTrust refuses a sidecar another user could have planted or can
-// change: it must have the state file's owner (or ours, with no state
-// file), one link, and no group or world write.
+// change: it must have the state file's owner or ours, one link, and no
+// group or world write.
 func conn3xTrust(fi, state os.FileInfo) error {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
 		return errors.New("no ownership information")
 	}
-	want := uint32(os.Geteuid())
+	euid := uint32(os.Geteuid())
+	want := euid
 	if state != nil {
 		if uid, ok := conn3xOwner(state); ok {
 			want = uid
 		}
 	}
-	if uid, ok := conn3xOwner(fi); !ok || uid != want {
+	// Our own files are accepted too, so root under sudo recovers the
+	// copies it wrote beside a user's state: only we could write them.
+	if uid, ok := conn3xOwner(fi); !ok || (uid != want && uid != euid) {
 		return fmt.Errorf("owned by uid %d, not %d", uid, want)
 	}
 	if uint64(st.Nlink) != 1 {

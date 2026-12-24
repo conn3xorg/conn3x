@@ -249,7 +249,14 @@ func (s *Filesystem) conn3xSidecar(warn bool) *statefile.File {
 	case s.readFile != nil:
 		ref = s.readFile
 	case s.backupPath != "":
-		ref, _ = conn3xReadNoFollow(s.backupPath, s.encryption, trust)
+		var err error
+		ref, err = conn3xReadNoFollow(s.backupPath, s.encryption, trust)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			// Fail closed: a backup that exists but can't be trusted is no
+			// reason to take a sidecar on trust instead.
+			say(fmt.Sprintf("not recovering %s from a copy: its backup %s can't be used to check the copy's lineage: %s", s.path, s.backupPath, err))
+			return nil
+		}
 	}
 
 	dir := filepath.Dir(s.path)
