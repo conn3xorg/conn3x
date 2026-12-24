@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zclconf/go-cty/cty"
 
@@ -198,16 +199,130 @@ func TestConn3xFilesystem_backupUnchanged(t *testing.T) {
 	}
 }
 
-func TestConn3xFilesystem_parseableNeverFallsBack(t *testing.T) {
+// conn3xTouch sets name's modification time to path's, moved by d.
+func conn3xTouch(t *testing.T, name, path string, d time.Duration) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mt := fi.ModTime().Add(d)
+	if err := os.Chtimes(name, mt, mt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A write that stopped after its sidecar and before the truncate leaves a
+// healthy older file and a newer copy: the copy is used, and the next
+// write keeps it (#2353).
+func TestConn3xFilesystem_newerCopyBesideHealthyState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "terraform.tfstate")
 	conn3xWriteFile(t, path, "L", 1, "file")
-	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 9, "sidecar")
+	side := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, side, "L", 9, "sidecar")
+	conn3xTouch(t, side, path, time.Second)
 	warns := conn3xWarnings(t)
-	if got := conn3xMarker(t, conn3xRead(t, path)); got != "file" {
-		t.Fatalf("read %q, want file", got)
+	ls := NewFilesystem(path, encryption.StateEncryptionDisabled())
+	ls.SetBackupPath(path + ".backup")
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	if len(*warns) != 0 {
-		t.Fatalf("unexpected warnings %q", *warns)
+	if got := conn3xMarker(t, ls.State()); got != "sidecar" {
+		t.Fatalf("read %q, want sidecar", got)
+	}
+	if len(*warns) != 1 || !strings.Contains((*warns)[0], side) || !strings.Contains((*warns)[0], "interrupted write") {
+		t.Fatalf("want one warning naming %s, got %q", side, *warns)
+	}
+	if err := ls.WriteState(ls.State()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.PersistState(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 0 {
+		t.Fatalf("copy left after the write: %v", left)
+	}
+	ls = NewFilesystem(path, encryption.StateEncryptionDisabled())
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, serial := conn3xMarker(t, ls.State()), ls.StateSnapshotMeta().Serial; got != "sidecar" || serial != 9 {
+		t.Fatalf("read %q serial %d, want sidecar serial 9", got, serial)
+	}
+}
+
+// Beside a healthy state, a copy of another lineage, or of a serial not
+// above the file's, is never used, and nothing is said about it.
+func TestConn3xFilesystem_healthyStateIgnoresOtherCopies(t *testing.T) {
+	for _, c := range []struct {
+		lineage string
+		serial  uint64
+	}{{"other", 9}, {"L", 5}, {"L", 3}} {
+		path := filepath.Join(t.TempDir(), "terraform.tfstate")
+		conn3xWriteFile(t, path, "L", 5, "file")
+		side := conn3xSidecarPath(t, path)
+		conn3xWriteFile(t, side, c.lineage, c.serial, "sidecar")
+		conn3xTouch(t, side, path, time.Second)
+		warns := conn3xWarnings(t)
+		if got := conn3xMarker(t, conn3xRead(t, path)); got != "file" {
+			t.Fatalf("%s/%d: read %q, want file", c.lineage, c.serial, got)
+		}
+		if len(*warns) != 0 {
+			t.Fatalf("%s/%d: unexpected warnings %q", c.lineage, c.serial, *warns)
+		}
+	}
+}
+
+// Of two newer copies, the higher serial is used: the later of two
+// interrupted writes.
+func TestConn3xFilesystem_newestOfTwoCopies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, path, "L", 1, "file")
+	// Names in listing order, the highest serial in the middle, so neither
+	// the first nor the last copy listed wins by position.
+	n := byte(0)
+	old := conn3xRandom
+	conn3xRandom = func(b []byte) (int, error) {
+		clear(b)
+		n++
+		b[len(b)-1] = n
+		return len(b), nil
+	}
+	t.Cleanup(func() { conn3xRandom = old })
+	for _, c := range []struct {
+		serial uint64
+		marker string
+	}{{3, "three"}, {4, "four"}, {2, "two"}} {
+		side := conn3xSidecarPath(t, path)
+		conn3xWriteFile(t, side, "L", c.serial, c.marker)
+		conn3xTouch(t, side, path, time.Second)
+	}
+	conn3xWarnings(t)
+	if got := conn3xMarker(t, conn3xRead(t, path)); got != "four" {
+		t.Fatalf("read %q, want four", got)
+	}
+}
+
+// A copy with the file's own modification time can't be ordered: it is
+// named, not used, and a write in the same command keeps it.
+func TestConn3xFilesystem_sameTimeCopyKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, path, "L", 1, "file")
+	side := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, side, "L", 9, "sidecar")
+	conn3xTouch(t, side, path, 0)
+	warns := conn3xWarnings(t)
+	if err := conn3xPersist(t, path, "next"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*warns) != 1 || !strings.Contains((*warns)[0], side) || !strings.Contains((*warns)[0], "`conn3x state push "+side+"`") {
+		t.Fatalf("want one warning naming %s with a plain push, got %q", side, *warns)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 1 || left[0] != side {
+		t.Fatalf("want the copy kept, got %v", left)
+	}
+	if got := conn3xMarker(t, conn3xRead(t, path)); got != "next" {
+		t.Fatalf("read %q, want next", got)
 	}
 }
 
@@ -243,6 +358,10 @@ func TestConn3xFilesystem_lineageMismatch(t *testing.T) {
 		t.Fatalf("read %q, want no state", got)
 	}
 	conn3xWarnedKept(t, *warns, "lineage")
+	// state push refuses another lineage without -force (#2354).
+	if !strings.Contains((*warns)[1], "`conn3x state push -force <file>`") || strings.Contains((*warns)[1], "`conn3x state push <file>`") {
+		t.Fatalf("want -force advice for the other-lineage copy, got %q", (*warns)[1])
+	}
 }
 
 func TestConn3xFilesystem_highestSerialWins(t *testing.T) {
@@ -527,12 +646,25 @@ func TestConn3xFilesystem_staleCopyRemovedByWrite(t *testing.T) {
 	}
 }
 
-// Serial isn't trusted to order copies after a forced push: a serial-2
-// write supersedes a serial-50 copy of its lineage.
+// Serial isn't trusted to order copies after a forced push. A forced
+// push that wrote the file and stopped before its sweep leaves an older,
+// higher-serial copy beside it: that copy is older than the file, so it
+// isn't used, and the next write removes it.
 func TestConn3xFilesystem_higherSerialCopyRemovedByWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "terraform.tfstate")
 	conn3xWriteFile(t, path, "L", 1, "current")
-	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 50, "stale")
+	stale := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, stale, "L", 50, "stale")
+	conn3xTouch(t, stale, path, -time.Second)
+	own := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, own, "L", 1, "current") // the push's own copy
+	warns := conn3xWarnings(t)
+	if got := conn3xMarker(t, conn3xRead(t, path)); got != "current" {
+		t.Fatalf("read %q, want current", got)
+	}
+	if len(*warns) != 1 || !strings.Contains((*warns)[0], stale) || !strings.Contains((*warns)[0], "older than") {
+		t.Fatalf("want one warning naming %s as older, got %q", stale, *warns)
+	}
 	if err := conn3xPersist(t, path, "next"); err != nil {
 		t.Fatal(err)
 	}
@@ -545,6 +677,81 @@ func TestConn3xFilesystem_higherSerialCopyRemovedByWrite(t *testing.T) {
 	}
 	if got := ls.StateSnapshotMeta().Serial; got != 2 {
 		t.Fatalf("serial %d, want 2", got)
+	}
+}
+
+// A forced push of a lower serial is a normal write: its sweep removes the
+// newer copy it read, so no later read brings that copy back.
+func TestConn3xFilesystem_forcedLowerPushWins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	conn3xWriteFile(t, path, "L", 5, "file")
+	side := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, side, "L", 9, "interrupted")
+	conn3xTouch(t, side, path, time.Second)
+	conn3xWarnings(t)
+	ls := NewFilesystem(path, encryption.StateEncryptionDisabled())
+	ls.SetBackupPath(path + ".backup")
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.WriteStateForMigration(statefile.New(conn3xState("pushed"), "L", 2), true); err != nil {
+		t.Fatal(err)
+	}
+	if left := conn3xSidecars(t, path); len(left) != 0 {
+		t.Fatalf("copies left after the forced push: %v", left)
+	}
+	ls = NewFilesystem(path, encryption.StateEncryptionDisabled())
+	if err := ls.RefreshState(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, serial := conn3xMarker(t, ls.State()), ls.StateSnapshotMeta().Serial; got != "pushed" || serial >= 9 {
+		t.Fatalf("read %q serial %d, want the pushed state below serial 9", got, serial)
+	}
+}
+
+// The kept-copies warning says -force for a copy push would refuse: one
+// of another lineage, or one whose serial doesn't follow the current
+// state. With no current state to compare, plain push works (#2354).
+func TestConn3xFilesystem_keptCopyPushAdvice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terraform.tfstate")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn3xWriteFile(t, path+".backup", "L", 1, "backup")
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 5, "used")
+	conn3xWriteFile(t, conn3xSidecarPath(t, path), "L", 5, "used") // equal serial: push refuses it too
+	lower := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, lower, "L", 3, "lower")
+	other := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, other, "other", 9, "other")
+	warns := conn3xWarnings(t)
+	if got := conn3xMarker(t, conn3xRead(t, path)); got != "used" {
+		t.Fatalf("read %q, want used", got)
+	}
+	kept := (*warns)[len(*warns)-1]
+	_, force, ok := strings.Cut(kept, "`conn3x state push -force <file>` for ")
+	if !ok || !strings.Contains(force, lower) || !strings.Contains(force, other) || strings.Contains(kept, "`conn3x state push <file>`") {
+		t.Fatalf("want -force advice for %s and %s, got %q", lower, other, kept)
+	}
+
+	// No lineage to compare and two copies: nothing is used, and either
+	// can be pushed plainly over the empty file.
+	if err := os.Remove(path + ".backup"); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range conn3xSidecars(t, path) {
+		if n != lower && n != other {
+			os.Remove(n)
+		}
+	}
+	os.Remove(other)
+	higher := conn3xSidecarPath(t, path)
+	conn3xWriteFile(t, higher, "L", 7, "higher")
+	warns = conn3xWarnings(t)
+	conn3xRead(t, path)
+	kept = (*warns)[len(*warns)-1]
+	if !strings.Contains(kept, "`conn3x state push <file>` for ") || strings.Contains(kept, "-force") {
+		t.Fatalf("want plain push advice, got %q", kept)
 	}
 }
 

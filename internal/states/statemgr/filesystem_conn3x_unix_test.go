@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func conn3xRefused(t *testing.T, path, want string) {
@@ -139,6 +140,11 @@ func TestConn3xFilesystem_untrustedCopyKeptByWrite(t *testing.T) {
 	conn3xWriteFile(t, side, "L", 3, "untrusted")
 	if err := os.Chmod(side, 0o620); err != nil {
 		t.Fatal(err)
+	}
+	conn3xTouch(t, side, path, time.Second)
+	// Newer and of a higher serial, but not trusted: never used (#2353).
+	if got := conn3xMarker(t, conn3xRead(t, path)); got != "current" {
+		t.Fatalf("read %q, want current", got)
 	}
 	if err := conn3xPersist(t, path, "next"); err != nil {
 		t.Fatal(err)
