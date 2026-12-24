@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
+	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
@@ -189,7 +192,17 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	runtime := map[string]bool{"item": true, "ansible_loop": true, "hostvars": true, "groups": true, "group_names": true,
 		"inventory_hostname": true, "inventory_hostname_short": true, "ansible_facts": true, "play_hosts": true, "omit": true,
 		"ansible_play_hosts": true, "ansible_play_batch": true, "ansible_play_hosts_all": true, "ansible_play_name": true,
-		"ansible_play_role_names": true, "ansible_role_names": true, "role_names": true, "ansible_index_var": true}
+		"ansible_play_role_names": true, "ansible_role_names": true, "role_names": true, "ansible_index_var": true,
+		// Names Ansible or Jinja gives a value of its own, whatever the
+		// tree binds (rescan 61).
+		"vars": true, "environment": true, "lookup": true, "query": true, "q": true, "undef": true, "now": true,
+		"range": true, "dict": true, "lipsum": true, "cycler": true, "joiner": true, "namespace": true,
+		"playbook_dir": true, "role_path": true, "role_name": true, "inventory_dir": true, "inventory_file": true,
+		"ansible_check_mode": true, "ansible_diff_mode": true, "ansible_version": true, "ansible_run_tags": true,
+		"ansible_skip_tags": true, "ansible_limit": true, "ansible_forks": true, "ansible_verbosity": true,
+		"ansible_config_file": true, "ansible_collection_name": true, "ansible_dependent_role_names": true,
+		"ansible_parent_role_names": true, "ansible_parent_role_paths": true, "ansible_role_name": true,
+		"ansible_search_path": true, "ansible_local": true, "ansible_env": true, "ansible_delegated_vars": true}
 	composite, scalarBound := map[string]bool{}, map[string]bool{}
 	aliases, noAlias, notMaps, hasItems := map[string][]string{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	// listy are the names bound to a list somewhere, mapy to a map, nested
@@ -270,6 +283,16 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 				}
 			}
 		case yaml.MappingNode:
+			// Two keys Python holds as one, 1 and true or 01: a map that
+			// could read either way (rescan 61).
+			canon := map[string]string{}
+			for _, kv := range pairs(n) {
+				c := pyKey(kv[0].Value)
+				if o, dup := canon[c]; dup && o != kv[0].Value {
+					nested[k] = true
+				}
+				canon[c] = kv[0].Value
+			}
 			for _, kv := range pairs(n) {
 				bindAs(k+keyTag, kv[0], 1)
 				bindAs(k+valueTag, kv[1], 1)
@@ -426,6 +449,12 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 				n = n.Content[0]
 			}
 			walked = map[*yaml.Node]bool{} // so no node outlives its document
+			// A key that's an alias, or a list or a map, binds a name the
+			// scan doesn't read as written: withhold every value (rescan
+			// 61).
+			if varsLike(p) && oddKey(n, map[*yaml.Node]bool{}) {
+				tripped = true
+			}
 			if n.Kind == yaml.SequenceNode {
 				tasks(n.Content)
 			} else {
@@ -549,6 +578,8 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	}
 	chains := map[string]chain{}
 	inProgress := map[string]bool{}
+	kept := 0
+	const maxKept = 1 << 20
 	// terminals of root: its own name if it has a value of its own, and
 	// those of every name it stands for, each worked out once over the
 	// alias graph (rescan 60, D13); a cycle is bad, as Ansible can't
@@ -579,6 +610,12 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 					c.names = append(c.names, n)
 				}
 			}
+		}
+		// Past a cap on the names kept across every chain, fail closed
+		// (rescan 61, D15): a chain whose every link has a value of its
+		// own would keep the rest of it at each link.
+		if kept += len(c.names); kept > maxKept {
+			c.bad, c.names = true, nil
 		}
 		delete(inProgress, root)
 		chains[root] = c
@@ -611,6 +648,14 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 		r := func() bool {
 			root, sep, suffix := splitName(c.name)
 			sub := sep != "" // a field, the items, the keys or the values
+			// A field Jinja or YAML could read as a number or a bool, as
+			// x.1 or x.true: the root read whole (rescan 61).
+			if (sep == "." || sep == fieldTag) && numericField(strings.SplitN(suffix, ".", 2)[0]) {
+				if sep == fieldTag {
+					return resolves(nameCheck{root + itemsTag, c.listOK, false, c.exact}, b, memo)
+				}
+				return resolves(nameCheck{root, c.listOK, false, false}, b, memo)
+			}
 			_, isBound := vals[c.name]
 			_, rootBound := vals[root]
 			if runtime[root] || sub && !rootBound {
@@ -725,7 +770,12 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			}
 			if !ok {
 				for _, x := range r.seeds {
-					add(x)
+					switch x {
+					case "vars", "hostvars", "ansible_delegated_vars":
+						add("*") // every name, as these hold them all
+					default:
+						add(x)
+					}
 				}
 			}
 		}
@@ -779,4 +829,71 @@ func splitName(name string) (root, sep, suffix string) {
 func ok(vals map[string][]string, name string) bool {
 	_, b := vals[name]
 	return b
+}
+
+// pyKey is the value Python's YAML loader gives a plain map key, as text:
+// 1, 01, 0x1, +1, 1.0, true and yes are all 1; 0, false, no and off 0.
+func pyKey(k string) string {
+	switch strings.ToLower(k) {
+	case "true", "yes", "on", "y":
+		return "1"
+	case "false", "no", "off", "n":
+		return "0"
+	}
+	if i, err := strconv.ParseInt(strings.ReplaceAll(k, "_", ""), 0, 64); err == nil {
+		return strconv.FormatInt(i, 10)
+	}
+	if f, err := strconv.ParseFloat(k, 64); err == nil && f == math.Trunc(f) {
+		return strconv.FormatInt(int64(f), 10)
+	} else if err == nil {
+		return strconv.FormatFloat(f, 'g', -1, 64)
+	}
+	return "s:" + k
+}
+
+// numericField reports whether field f of a read is one Jinja or YAML
+// could take as a number or a bool, so which key it reads isn't sure.
+func numericField(f string) bool {
+	return !strings.HasPrefix(pyKey(f), "s:")
+}
+
+// oddKey reports whether a mapping under n has a key that isn't a plain
+// scalar: an alias, a list or a map.
+func oddKey(n *yaml.Node, seen map[*yaml.Node]bool) bool {
+	if n == nil || seen[n] {
+		return false
+	}
+	seen[n] = true
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if k := n.Content[i]; k.Kind != yaml.ScalarNode {
+				return true
+			}
+		}
+	}
+	if n.Kind == yaml.AliasNode {
+		return oddKey(n.Alias, seen)
+	}
+	for _, c := range n.Content {
+		if oddKey(c, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// varsLike reports whether path p is a file Ansible could read as YAML
+// vars or tasks: not a template's or a file's, and named .yml, .yaml,
+// .json or with no extension.
+func varsLike(p string) bool {
+	for _, d := range strings.Split(path.Dir(p), "/") {
+		if d == "templates" || d == "files" {
+			return false
+		}
+	}
+	switch path.Ext(p) {
+	case ".yml", ".yaml", ".json", "":
+		return true
+	}
+	return false
 }

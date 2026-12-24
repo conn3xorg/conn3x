@@ -465,7 +465,7 @@ func argNames(t map[string]*yaml.Node, mod, k string, v *yaml.Node) (argRead, bo
 					readsLoopInfo = readsLoopInfo || ref.root == "ansible_loop"
 					// Only the head's own field narrows what it reads; the
 					// item anywhere else is read whole (rescan 57).
-					if i == 0 && ref.root != "ansible_loop" && ref.field != "" {
+					if i == 0 && ref.root != "ansible_loop" && ref.field != "" && !numericField(ref.field) {
 						fields[ref.field] = true
 					} else {
 						whole = true
@@ -560,7 +560,11 @@ func (r *argRead) addRef(x ref, listOK bool) {
 // {{ name }}.
 func (r *argRead) addRefExact(x ref, listOK, exact bool) {
 	r.seeds = append(r.seeds, x.root)
-	if x.field != "" {
+	if x.field != "" && numericField(x.field) {
+		// A field Jinja or YAML could read as a number or a bool: the
+		// root whole (rescan 61).
+		r.checks = append(r.checks, nameCheck{x.root, listOK, false, false})
+	} else if x.field != "" {
 		r.checks = append(r.checks, nameCheck{x.root + "." + x.field, listOK, false, false})
 	} else {
 		r.checks = append(r.checks, nameCheck{x.root, listOK, false, exact})
@@ -937,8 +941,9 @@ func shapeOK(mod, k, s string) bool {
 		return false
 	}
 	// A value that looks like a list, a map or a tuple, which older
-	// Ansible turns into one (rescan 60).
-	if t := strings.TrimSpace(s); t != "" && strings.ContainsRune("[{(", rune(t[0])) && !strings.HasPrefix(t, "{{") && !strings.HasPrefix(t, "{%") {
+	// Ansible turns into one (rescan 60), its text read with its spans
+	// taken out, as one may render empty (rescan 61).
+	if t := strings.TrimSpace(outsideJinja(s)); t != "" && strings.ContainsRune("[{(", rune(t[0])) {
 		return false
 	}
 	// Any space, control or format character, a no-break space, a CR or

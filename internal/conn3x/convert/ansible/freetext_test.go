@@ -6,6 +6,7 @@ package ansible
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -473,5 +474,70 @@ func TestAliasChainAndSetFactBounded(t *testing.T) {
 	}
 	if d := time.Since(start); d > 30*time.Second {
 		t.Errorf("took %s", d)
+	}
+}
+
+// Rescan 61: an alias as a map key, two keys Python holds as one, a list
+// behind a span that renders empty, a magic name bound in the tree.
+func TestStructuredRescan61(t *testing.T) {
+	const head = "- hosts: web\n  gather_facts: false\n  vars:\n    p: ZZSpw\n"
+	for name, tc := range map[string]struct {
+		vars, tasks string
+		files       map[string]string
+	}{
+		"F-A1 alias key list":   {vars: "    kn: &k x\n    *k : [[lftp, \"{{ p }}\", h]]\n", tasks: "    - package: {name: \"{{ x }}\"}\n", files: map[string]string{"group_vars/all.yml": "x: [lftp, h]\n"}},
+		"F-A1 alias key string": {vars: "    kn: &k u\n    *k : \"lftp {{ p }} h\"\n", tasks: "    - user: {name: \"{{ u }}\"}\n", files: map[string]string{"group_vars/all.yml": "u: bob\n"}},
+		"F-K1 1 and true":       {vars: "    y: {1: bob, true: \"lftp {{ p }} h\"}\n", tasks: "    - user: {name: \"{{ y.1 }}\"}\n"},
+		"F-K1 01":               {vars: "    y: {\"01\": bob, 1: \"lftp {{ p }} h\"}\n", tasks: "    - user: {name: \"{{ y.01 }}\"}\n"},
+		"F-K1 yes":              {vars: "    y: {yes: \"lftp {{ p }} h\", 1: bob}\n", tasks: "    - user: {name: \"{{ y.1 }}\"}\n"},
+		"F-K1 loop item":        {vars: "    ys: [{1: bob, true: \"lftp {{ p }} h\"}]\n", tasks: "    - user: {name: \"{{ item.1 }}\"}\n      loop: \"{{ ys }}\"\n"},
+		"F-K1 literal loop":     {tasks: "    - user: {name: \"{{ item.1 }}\"}\n      loop: [{1: bob, true: \"lftp {{ p }} h\"}]\n"},
+		"F-S1 empty span":       {vars: "    e: \"\"\n    x: \"{{ e }}[['lftp','{{ p }}','h']]\"\n", tasks: "    - package: {name: \"{{ x }}\"}\n"},
+		"F-S1 in argument":      {vars: "    e: \"\"\n", tasks: "    - package: {name: \"{{ e }}[['lftp','{{ p }}','h']]\"}\n"},
+		"F-V1 vars":             {tasks: "    - user: {name: \"{{ vars }}\"}\n", files: map[string]string{"group_vars/all.yml": "vars: bob\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			use := "    - file: {path: \"/srv/{{ p }}\", state: directory}\n"
+			files := map[string]string{"site.yml": head + tc.vars + "  tasks:\n" + tc.tasks + use}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			dir := writeRole(t, files)
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}
+
+// Rescan 61's D15: a 16,000-link alias chain whose every link also has a
+// map of its own converts in bounded time and memory.
+func TestChainOwnBounded(t *testing.T) {
+	var gv, hv strings.Builder
+	for i := 0; i < 16000; i++ {
+		fmt.Fprintf(&gv, "a%d: \"{{ a%d }}\"\n", i, i+1)
+		fmt.Fprintf(&hv, "a%d: {}\n", i)
+	}
+	gv.WriteString("r: \"{{ a0 }}\"\n")
+	dir := writeRole(t, map[string]string{
+		"site.yml":           "- hosts: web\n  gather_facts: false\n  tasks:\n    - user: {name: \"{{ r.f }}\"}\n",
+		"group_vars/all.yml": gv.String(),
+		"host_vars/web1.yml": hv.String(),
+	})
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	if _, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if d := time.Since(start); d > 30*time.Second {
+		t.Errorf("took %s", d)
+	}
+	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 2000 {
+		t.Errorf("allocated %d MB", mb)
 	}
 }
