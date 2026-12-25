@@ -6,6 +6,7 @@ package ansible
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -512,6 +513,7 @@ func TestIncludeVarsDollarInTreePath(t *testing.T) {
 		"fileglob role_path": {"- include_vars: \"{{ item }}\"\n  with_fileglob: ['{{ role_path }}/vars/extra2/*.yml']\n", "vars/extra2/b$T.yml"},
 		"first_found":        {"- include_vars: \"{{ item }}\"\n  with_first_found: [a.yml]\n", "vars/x/$UPDIR/c.yml"},
 		"fact name":          {"- include_vars: \"{{ ansible_os_family }}.yml\"\n", "vars/De$X.yml"},
+		"outside vars":       {"- include_vars: {dir: extra}\n", "files/b$T.yml"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			roleLeaks(t, map[string]string{"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", "vars/extra/a.yml": "x: 1\n", "vars/extra2/a.yml": "x: 1\n",
@@ -525,6 +527,20 @@ func TestIncludeVarsDollarInRolePath(t *testing.T) {
 	dir := filepath.Join(writeRole(t, map[string]string{"a$B/role/defaults/main.yml": "seed: ZZS1\n", "a$B/role/vars/Debian.yml": "x: 1\n",
 		"a$B/role/tasks/main.yml": "- include_vars: \"{{ ansible_os_family }}.yml\"\n" + plainLine("seed")}), "a$B", "role")
 	res, err := ConvertRole(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
+}
+
+// So does the path a link to the tree leads to.
+func TestIncludeVarsDollarInLinkedRolePath(t *testing.T) {
+	top := writeRole(t, map[string]string{"real$B/role/defaults/main.yml": "seed: ZZS1\n", "real$B/role/vars/Debian.yml": "x: 1\n",
+		"real$B/role/tasks/main.yml": "- include_vars: \"{{ ansible_os_family }}.yml\"\n" + plainLine("seed")})
+	if err := os.Symlink(filepath.Join(top, "real$B"), filepath.Join(top, "lnk")); err != nil {
+		t.Skip(err)
+	}
+	res, err := ConvertRole(filepath.Join(top, "lnk", "role"))
 	if err != nil {
 		t.Fatal(err)
 	}

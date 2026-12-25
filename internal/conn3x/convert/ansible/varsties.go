@@ -346,8 +346,12 @@ func (c *converter) walkTree(s *varsSink) {
 // in files, for matchIn.
 func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 	top := c.path(dir)
-	if abs, err := filepath.Abs(c.path(".")); err != nil || strings.Contains(abs, "$") {
-		s.unread() // the tree's own path expands too
+	// The tree's own path expands too, as the link it may be reached by
+	// and the path that link leads to.
+	abs, err := filepath.Abs(c.path("."))
+	resolved, rerr := filepath.EvalSymlinks(abs)
+	if err != nil || rerr != nil || strings.Contains(abs, "$") || strings.Contains(resolved, "$") {
+		s.unread()
 	}
 	if st, err := os.Lstat(top); errors.Is(err, fs.ErrNotExist) {
 		return
