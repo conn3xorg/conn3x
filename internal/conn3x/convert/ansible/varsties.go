@@ -89,7 +89,7 @@ func (c *converter) includeVars(t, args map[string]*yaml.Node, s *varsSink, from
 	}
 	if dir := args["dir"]; dir != nil {
 		d := scalar(dir)
-		if dir.Kind != yaml.ScalarNode || d == "" || jinjaIn(d) || !c.foundIn(s, from, d, true) {
+		if dir.Kind != yaml.ScalarNode || d == "" || jinjaIn(d) || expands(d) || !c.foundIn(s, from, d, true) {
 			s.unread()
 		}
 		return
@@ -114,7 +114,7 @@ func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) b
 		f, from = f[len(m):], "\x00root"
 	}
 	switch {
-	case f == "" || path.IsAbs(f) || filepath.IsAbs(f) || strings.Contains(f, `\`) || dotDot(f):
+	case f == "" || path.IsAbs(f) || filepath.IsAbs(f) || strings.Contains(f, `\`) || dotDot(f) || expands(f):
 		return false
 	case jinjaIn(f):
 		// Only the OS facts Ansible sets may build the name: a variable the
@@ -124,12 +124,52 @@ func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) b
 		// in it the name could match must be a vars file.
 		// A with_fileglob pattern under {{ role_path }}/ is the role's own
 		// path, which nothing outside can match, so it may match none.
-		_, facts := nameTemplate(f)
-		return facts && stays(f) && c.matchIn(s, from, f, glob)
+		// The extra var limit stands: the converter can't see one passed at
+		// run time, -e ansible_os_family=../../x too, so converted output
+		// still needs review.
+		segs, ok := nameTemplate(f)
+		// The name as Ansible joins it, a fact as a word: '.' + '.' is a
+		// .. that no one quoted piece holds.
+		var full strings.Builder
+		for _, p := range segs {
+			if p.fact != "" {
+				full.WriteString("x")
+				c.factNamed()
+			} else {
+				full.WriteString(p.lit)
+			}
+		}
+		n := full.String()
+		return ok && filepath.IsLocal(n) && !dotDot(n) && !expands(n) && stays(f) && c.matchIn(s, from, f, glob)
 	case glob:
 		return !strings.Contains(path.Clean(f), "..") && c.globIn(s, from, f)
 	default:
 		return c.foundIn(s, from, f, false)
+	}
+}
+
+// expands reports whether Ansible would expand the name f to a path the
+// converter can't see: a leading ~ to a home directory, $VAR or ${VAR}
+// to the environment.
+func expands(f string) bool {
+	return strings.HasPrefix(f, "~") || strings.Contains(f, "$")
+}
+
+// factNames are the variables an include_vars name built from a fact
+// reads: set anywhere in the tree, ansible_facts as a map too, the fact
+// could hold ../ and the name load a file outside it. connectionVar
+// already withholds every value for any ansible_ name but ansible_facts
+// the tree sets; the names stay here so this rule doesn't lean on that.
+var factNames = []string{"ansible_facts", "ansible_os_family", "ansible_distribution", "ansible_distribution_version", "ansible_distribution_major_version"}
+
+// factNamed notes that an include_vars name trusts a fact, for the tie
+// graph to withhold every name if the tree sets one of factNames.
+func (c *converter) factNamed() {
+	if c.role != nil {
+		c.role.factNamed = true
+	}
+	if c.graph != nil {
+		c.graph.factNamed = true
 	}
 }
 
@@ -302,9 +342,17 @@ func (c *converter) walkTree(s *varsSink) {
 
 // walk ties each vars file under dir, strictly where strict says, and
 // withholds every name for a link, a dir that isn't one, or a tree past
-// the caps. It notes every regular file in files, for matchIn.
+// the caps, or a file with a $ in its path. It notes every regular file
+// in files, for matchIn.
 func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 	top := c.path(dir)
+	// The tree's own path expands too, as the link it may be reached by
+	// and the path that link leads to.
+	abs, err := filepath.Abs(c.path("."))
+	resolved, rerr := filepath.EvalSymlinks(abs)
+	if err != nil || rerr != nil || strings.Contains(abs, "$") || strings.Contains(resolved, "$") {
+		s.unread()
+	}
 	if st, err := os.Lstat(top); errors.Is(err, fs.ErrNotExist) {
 		return
 	} else if err != nil || !st.IsDir() {
@@ -330,6 +378,12 @@ func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 		rel, _ := filepath.Rel(c.path("."), p)
 		rel = filepath.ToSlash(rel)
 		s.files[rel] = true
+		if strings.Contains(rel, "$") {
+			// Ansible expands $VAR in the whole path it loads, so a dir:,
+			// a glob or a Jinja name that reaches this file could load
+			// another, outside the tree too.
+			s.unread()
+		}
 		ext := strings.ToLower(filepath.Ext(p))
 		if ext != ".yml" && ext != ".yaml" && ext != ".json" && ext != "" {
 			return nil

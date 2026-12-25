@@ -5,6 +5,8 @@ package ansible
 
 import (
 	"bytes"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -346,4 +348,218 @@ func TestIncludeVarsJinjaNameKeeps(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An include_vars name built from the ansible_facts dictionary isn't a
+// host fact once the tree sets that dictionary, or the fact by its own
+// name: the value could hold ../ and load a file outside the tree.
+func TestIncludeVarsFactsOverride(t *testing.T) {
+	out := "db_password: \"{{ seed }}\"\n"
+	over := "{ansible_facts: {os_family: ../../outside, distribution: ../../outside}}"
+	for _, name := range []string{"{{ ansible_facts.os_family }}.yml", "{{ ansible_facts['os_family'] }}.yml", "{{ ansible_facts.distribution }}.yml"} {
+		inc := "- include_vars: \"" + name + "\"\n"
+		for src, files := range map[string]map[string]string{
+			"vars/main": {"vars/main.yml": "ansible_facts: {os_family: ../../outside, distribution: ../../outside}\n", "tasks/main.yml": inc + plainLine("seed")},
+			"defaults":  {"defaults/main.yml": "seed: ZZS1\nansible_facts: {os_family: ../../outside, distribution: ../../outside}\n", "tasks/main.yml": inc + plainLine("seed")},
+			"set_fact":  {"tasks/main.yml": "- set_fact: " + over + "\n" + inc + plainLine("seed")},
+			"task vars": {"tasks/main.yml": inc + "  vars: " + over + "\n" + plainLine("seed")},
+			"plain fact": {"defaults/main.yml": "seed: ZZS1\nansible_os_family: ../../outside\nansible_distribution: ../../outside\n",
+				"tasks/main.yml": inc + plainLine("seed")},
+		} {
+			if files["defaults/main.yml"] == "" {
+				files["defaults/main.yml"] = "seed: ZZS1\n"
+			}
+			files["vars/a.yml"], files["../outside.yml"] = "x: 1\n", out
+			t.Run(name+"/"+src, func(t *testing.T) { roleLeaks(t, files) })
+		}
+		// The play is at p/, its role at p/roles/r/, and the file above p/.
+		up := "{os_family: ../../../../outside, distribution: ../../../../outside}"
+		for src, site := range map[string]string{
+			"play vars":   "- hosts: all\n  vars: {ansible_facts: " + up + "}\n  roles: [r]\n",
+			"pre_tasks":   "- hosts: all\n  pre_tasks:\n    - set_fact: {ansible_facts: " + up + "}\n  roles: [r]\n",
+			"group_vars":  "- hosts: all\n  roles: [r]\n",
+			"play task":   "- hosts: all\n  tasks:\n    - set_fact: {ansible_facts: " + up + "}\n    - include_role: {name: r}\n",
+			"role params": "- hosts: all\n  roles:\n    - {role: r, ansible_facts: " + up + "}\n",
+		} {
+			t.Run(name+"/"+src, func(t *testing.T) {
+				dir := writeRole(t, map[string]string{"p/site.yml": site, "outside.yml": out, "p/group_vars/all.yml": "ansible_facts: " + up + "\n",
+					"p/roles/r/defaults/main.yml": "seed: ZZS1\n", "p/roles/r/vars/a.yml": "x: 1\n", "p/roles/r/tasks/main.yml": inc + plainLine("seed")})
+				if src != "group_vars" {
+					writeFile(t, filepath.Join(dir, "p", "group_vars", "all.yml"), "x: 1\n")
+				}
+				res, err := ConvertWith(filepath.Join(dir, "p", "site.yml"), Options{Roles: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				leaks(t, res, "ZZS")
+			})
+		}
+		t.Run(name+"/play include_vars", func(t *testing.T) {
+			dir := writeRole(t, map[string]string{"outside.yml": out, "p/vars/a.yml": "x: 1\n",
+				"p/site.yml": "- hosts: all\n  vars: {seed: ZZS1, ansible_facts: {os_family: ../../outside, distribution: ../../outside}}\n  tasks:\n    - include_vars: \"" + name + "\"\n    - name: l\n      file: {path: \"/opt/v={{ seed }}\", state: directory}\n"})
+			res, err := ConvertWith(filepath.Join(dir, "p", "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}
+
+// .. built from quoted pieces stays a .. once Ansible joins them, so the
+// name withholds, whether or not a file in the tree matches its shape.
+func TestIncludeVarsQuotedDotDot(t *testing.T) {
+	out := "db_password: \"{{ seed }}\"\n"
+	for _, name := range []string{"{{ '.' + '.' }}/{{ '.' + '.' }}/outside.yml", "{{ '.' }}{{ '.' }}/{{ '.' }}{{ '.' }}/outside.yml", "{{ '.' ~ '.' }}/{{ \".\" ~ \".\" }}/outside.yml"} {
+		for _, decoy := range []bool{false, true} {
+			files := map[string]string{"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", "../outside.yml": out,
+				"tasks/main.yml": "- include_vars: \"" + name + "\"\n" + plainLine("seed")}
+			if decoy {
+				files["vars/p/q/outside.yml"] = "x: 1\n"
+			}
+			t.Run(fmt.Sprint(name, decoy), func(t *testing.T) { roleLeaks(t, files) })
+		}
+	}
+}
+
+// A fact name with no override, and quoted pieces that stay under vars/,
+// still convert.
+func TestIncludeVarsFactsKeeps(t *testing.T) {
+	for name, task := range map[string]string{
+		"family":      "- include_vars: \"{{ ansible_os_family }}.yml\"\n",
+		"facts dict":  "- include_vars: \"{{ ansible_facts.os_family }}.yml\"\n",
+		"facts index": "- include_vars: \"{{ ansible_facts['os_family'] }}.yml\"\n",
+		"quoted":      "- include_vars: \"{{ 'Deb' + 'ian' }}.yml\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/Debian.yml": "x: 1\n", "vars/RedHat.yml": "x: 2\n",
+				"tasks/main.yml": task + plainLine("flag")}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+				t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+			}
+		})
+	}
+}
+
+// A name Ansible expands, from ~ to a home directory or from $VAR or
+// ${VAR} to the environment, could load a file outside the tree, so it
+// withholds even when a file in the tree has its shape; so does a name
+// with a \, a separator on Windows.
+func TestIncludeVarsExpandedName(t *testing.T) {
+	for name, decoy := range map[string]string{
+		"~/outside.yml":                       "vars/~/outside.yml",
+		"~root/outside.yml":                   "vars/~root/outside.yml",
+		"{{ '~' }}/outside.yml":               "vars/~/outside.yml",
+		"~{{ '' }}/outside.yml":               "vars/~/outside.yml",
+		"{{ '~' + 'root' }}/outside.yml":      "vars/~root/outside.yml",
+		"$UPDIR/outside.yml":                  "vars/$UPDIR/outside.yml",
+		"${UPDIR}/outside.yml":                "vars/${UPDIR}/outside.yml",
+		"{{ '$' + 'UPDIR' }}/q/outside.yml":   "vars/p/q/outside.yml", // no $ in the file's path
+		"{{ '$' + 'UPDIR' }}/outside.yml":     "vars/$UPDIR/outside.yml",
+		"{{ ansible_os_family }}$UPDIR/o.yml": "vars/Debian$UPDIR/o.yml",
+		`..\..\outside.yml`:                   `vars/..\..\outside.yml`,
+		`\outside.yml`:                        `vars/\outside.yml`, // rooted on Windows
+	} {
+		// t.TempDir names its folder for the test, and a $ there would
+		// withhold on its own.
+		t.Run(strings.ReplaceAll(name, "$", "S"), func(t *testing.T) {
+			roleLeaks(t, map[string]string{"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", decoy: "x: 1\n",
+				"tasks/main.yml": "- include_vars: '" + strings.ReplaceAll(name, "'", "''") + "'\n" + plainLine("seed")})
+		})
+	}
+	for _, d := range []string{"~/x", "$UPDIR/x"} {
+		t.Run("dir "+strings.ReplaceAll(d, "$", "S"), func(t *testing.T) {
+			roleLeaks(t, map[string]string{"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", "vars/" + d + "/a.yml": "x: 1\n",
+				"tasks/main.yml": "- include_vars: {dir: '" + d + "'}\n" + plainLine("seed")})
+		})
+	}
+}
+
+// Each OS fact a name reads, set by the tree under its own name, could
+// hold ../ (see factNames).
+func TestIncludeVarsInjectedFacts(t *testing.T) {
+	for fact, name := range map[string]string{
+		"ansible_os_family":                  "{{ ansible_os_family }}.yml",
+		"ansible_distribution":               "{{ ansible_distribution }}.yml",
+		"ansible_distribution_version":       "{{ ansible_distribution_version }}.yml",
+		"ansible_distribution_major_version": "{{ ansible_distribution_major_version }}.yml",
+	} {
+		set := "{" + fact + ": ../../outside}"
+		inc := "- include_vars: \"" + name + "\"\n"
+		for src, files := range map[string]map[string]string{
+			"defaults":  {"defaults/main.yml": "seed: ZZS1\n" + fact + ": ../../outside\n", "tasks/main.yml": inc + plainLine("seed")},
+			"vars/main": {"vars/main.yml": fact + ": ../../outside\n", "tasks/main.yml": inc + plainLine("seed")},
+			"set_fact":  {"tasks/main.yml": "- set_fact: " + set + "\n" + inc + plainLine("seed")},
+			"task vars": {"tasks/main.yml": inc + "  vars: " + set + "\n" + plainLine("seed")},
+		} {
+			if files["defaults/main.yml"] == "" {
+				files["defaults/main.yml"] = "seed: ZZS1\n"
+			}
+			files["vars/a.yml"], files["../outside.yml"] = "x: 1\n", "db_password: \"{{ seed }}\"\n"
+			t.Run(fact+"/"+src, func(t *testing.T) { roleLeaks(t, files) })
+		}
+	}
+}
+
+// Ansible expands $VAR anywhere in the path it loads, so a file the
+// include reaches whose own path in the tree holds a $ could load another
+// file, outside the tree too: every value is withheld.
+func TestIncludeVarsDollarInTreePath(t *testing.T) {
+	for name, c := range map[string]struct{ task, file string }{
+		"dir subdir":         {"- include_vars: {dir: extra}\n", "vars/extra/$UPDIR/b.yml"},
+		"dir file":           {"- include_vars: {dir: extra}\n", "vars/extra/b$T.yml"},
+		"dir nested braces":  {"- include_vars: {dir: extra}\n", "vars/extra/a/${X}/b.yml"},
+		"fileglob":           {"- include_vars: \"{{ item }}\"\n  with_fileglob: ['vars/extra2/*.yml']\n", "vars/extra2/b$T.yml"},
+		"fileglob role_path": {"- include_vars: \"{{ item }}\"\n  with_fileglob: ['{{ role_path }}/vars/extra2/*.yml']\n", "vars/extra2/b$T.yml"},
+		"first_found":        {"- include_vars: \"{{ item }}\"\n  with_first_found: [a.yml]\n", "vars/x/$UPDIR/c.yml"},
+		"fact name":          {"- include_vars: \"{{ ansible_os_family }}.yml\"\n", "vars/De$X.yml"},
+		"outside vars":       {"- include_vars: {dir: extra}\n", "files/b$T.yml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			roleLeaks(t, map[string]string{"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", "vars/extra/a.yml": "x: 1\n", "vars/extra2/a.yml": "x: 1\n",
+				c.file: "x: 1\n", "tasks/main.yml": c.task + plainLine("seed")})
+		})
+	}
+}
+
+// The tree's own path expands as well.
+func TestIncludeVarsDollarInRolePath(t *testing.T) {
+	dir := filepath.Join(writeRole(t, map[string]string{"a$B/role/defaults/main.yml": "seed: ZZS1\n", "a$B/role/vars/Debian.yml": "x: 1\n",
+		"a$B/role/tasks/main.yml": "- include_vars: \"{{ ansible_os_family }}.yml\"\n" + plainLine("seed")}), "a$B", "role")
+	res, err := ConvertRole(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
+}
+
+// So does the path a link to the tree leads to.
+func TestIncludeVarsDollarInLinkedRolePath(t *testing.T) {
+	top := writeRole(t, map[string]string{"real$B/role/defaults/main.yml": "seed: ZZS1\n", "real$B/role/vars/Debian.yml": "x: 1\n",
+		"real$B/role/tasks/main.yml": "- include_vars: \"{{ ansible_os_family }}.yml\"\n" + plainLine("seed")})
+	if err := os.Symlink(filepath.Join(top, "real$B"), filepath.Join(top, "lnk")); err != nil {
+		t.Skip(err)
+	}
+	res, err := ConvertRole(filepath.Join(top, "lnk", "role"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
+}
+
+// And the link's own path, as given, when what it leads to has no $.
+func TestIncludeVarsDollarInLinkName(t *testing.T) {
+	top := writeRole(t, map[string]string{"plain/role/defaults/main.yml": "seed: ZZS1\n", "plain/role/vars/Debian.yml": "x: 1\n",
+		"plain/role/tasks/main.yml": "- include_vars: \"{{ ansible_os_family }}.yml\"\n" + plainLine("seed")})
+	if err := os.Symlink(filepath.Join(top, "plain"), filepath.Join(top, "l$K")); err != nil {
+		t.Skip(err)
+	}
+	res, err := ConvertRole(filepath.Join(top, "l$K", "role"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
 }
