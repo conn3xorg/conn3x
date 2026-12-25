@@ -310,7 +310,7 @@ func TestResolveBounded(t *testing.T) {
 	if _, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{}); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 30*time.Second {
+	if d := time.Since(start); !raceOn && d > 30*time.Second {
 		t.Errorf("took %s", d)
 	}
 }
@@ -472,7 +472,7 @@ func TestAliasChainAndSetFactBounded(t *testing.T) {
 	if _, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{}); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 30*time.Second {
+	if d := time.Since(start); !raceOn && d > 30*time.Second {
 		t.Errorf("took %s", d)
 	}
 }
@@ -534,10 +534,10 @@ func TestChainOwnBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime.ReadMemStats(&after)
-	if d := time.Since(start); d > 30*time.Second {
+	if d := time.Since(start); !raceOn && d > 30*time.Second {
 		t.Errorf("took %s", d)
 	}
-	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 2000 {
+	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 2000 {
 		t.Errorf("allocated %d MB", mb)
 	}
 }
