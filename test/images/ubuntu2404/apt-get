@@ -13,6 +13,8 @@
 # from the current mirror fails to fetch: a mirror can answer update and
 # then time out on the .debs (run 48279253981), or serve an index whose
 # .debs one of its backends hasn't synced yet, a 404 (run 48332548956).
+# Away from the first mirror, a dependency apt can't meet moves on too: a
+# mirror days behind can't match the packages already installed (#2202).
 # Any other failure is returned as it is. Every other command passes
 # straight through, and so does everything where the list is missing
 # (arm64).
@@ -71,8 +73,16 @@ while :; do
 	[ "$status" -ne 0 ] || exit 0
 	# Only a .deb that the current mirror failed to hand over is worth
 	# another mirror. A missing package, a dpkg error or a third-party
-	# repository's fetch fails the same way everywhere.
-	grep -qF "Failed to fetch $(current)" "$err" || exit "$status"
+	# repository's fetch fails the same way everywhere. The exception is
+	# a dependency apt can't meet once we've moved off the first mirror:
+	# the image was upgraded from that one, so a mirror days behind it
+	# offers perl needing an older perl-base than is installed (#2202).
+	# apt prints the broken package to stdout and only its E: line to
+	# stderr, so that line is what's matched. Moving on wraps round to
+	# the first mirror, so this ends there.
+	grep -qF "Failed to fetch $(current)" "$err" \
+		|| { [ "$(current)" != "$(head -n 1 "$list")" ] && grep -qE "^E: (Unable to correct problems|Unmet dependencies)" "$err"; } \
+		|| exit "$status"
 	tries=$((tries - 1))
 	[ "$tries" -gt 0 ] && switch download || exit "$status"
 	update -q update || exit "$status"
