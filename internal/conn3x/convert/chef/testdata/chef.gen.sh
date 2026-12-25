@@ -21,8 +21,10 @@
 # written: for each recipe of the written cookbook, run alone with
 # /srv/conn3x-fixture removed first, whether the run succeeded and what it
 # left under /srv/conn3x-fixture, as written.rb writes it. Some of them
-# fail on purpose, to show what Chef refuses. The default recipe
-# downloads this repository's LICENSE at a fixed commit.
+# fail on purpose, to show what Chef refuses. The default and
+# short_checksum recipes download this repository's LICENSE from
+# http://127.0.0.1:8341/LICENSE, which CI serves with python3 -m
+# http.server; serve it there too when recording by hand.
 #
 # guards: for each recipe of the guards cookbook, run alone with
 # /srv/conn3x-fixture made afresh, whether the run succeeded and the lines
