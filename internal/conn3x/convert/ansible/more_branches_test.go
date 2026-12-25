@@ -273,8 +273,9 @@ func TestRoleFamilySetFactForms(t *testing.T) {
 		}
 	}
 
-	// vars/Ubuntu.yml sets __u, but neither include could load it, so a
-	// Red Hat host has no value, as in Ansible, unless the caller sets u.
+	// vars/Ubuntu.yml sets __u, but neither include could load it. The
+	// second include's {{ flavour }} could hold ../ and load a file outside
+	// the role, so every name is withheld, u too (#2262).
 	dead := map[string]string{
 		"tasks/main.yml":  fam + "- include_vars: \"{{ ansible_facts.distribution }}-{{ flavour }}.yml\"\n" + sets[:strings.Index(sets, "- set_fact: {p")],
 		"vars/RedHat.yml": "other: x\n",
@@ -286,7 +287,7 @@ func TestRoleFamilySetFactForms(t *testing.T) {
 	}
 	res = role(dead)
 	hcl = string(res.Files["main.circuit.hcl"])
-	if strings.Contains(reasons(res), "builds u") || !strings.Contains(hcl, `var.u != null || contains(["debian"], local.os_family[each.key])`) {
+	if strings.Contains(hcl, "20-www.conf") || !strings.Contains(reasons(res), `refers to "u", a secret`) {
 		t.Errorf("dead vars file: review %+v\n%s", res.Review, hcl)
 	}
 
@@ -300,7 +301,7 @@ func TestRoleFamilySetFactForms(t *testing.T) {
 		"a list of maps":            {map[string]string{"tasks/main.yml": fam + sets, "vars/Debian.yml": "__u: www\n__p: [{a: b}]\n", "vars/RedHat.yml": "__u: www\n__p: [{c: d}]\n"}, `name reads "p" after a set_fact of it that stays for review`}, // a list of maps into a list argument is free text (#2220 rescan 59)
 		"true or false":             {map[string]string{"tasks/main.yml": fam + sets, "vars/Debian.yml": "__u: true\n__p: [a]\n", "vars/RedHat.yml": "__u: false\n__p: [c]\n"}, "sets to true, false or empty"},
 		"a number or a date":        {map[string]string{"tasks/main.yml": fam + sets, "vars/Debian.yml": "__u: 1e3\n__p: [a]\n", "vars/RedHat.yml": "__u: 2026-11-30\n__p: [c]\n"}, "sets to a value YAML could read as a number or a date"},
-		"an include could load it":  {map[string]string{"tasks/main.yml": fam + "- include_vars: \"{{ flavour }}.yml\"\n" + sets, "vars/RedHat.yml": "__p: [c]\n", "vars/Ubuntu.yml": "__u: www\n"}, "which some hosts' vars files don't set, and an include_vars the converter doesn't follow could set it there"},
+		"an include could load it":  {map[string]string{"tasks/main.yml": fam + "- include_vars: \"{{ flavour }}.yml\"\n" + sets, "vars/RedHat.yml": "__p: [c]\n", "vars/Ubuntu.yml": "__u: www\n"}, `"p", a list the role sets for each OS family that the converter withholds`}, // {{ flavour }} withholds every name (#2262)
 	} {
 		if why := reasons(role(tc.files)); !strings.Contains(why, tc.why) {
 			t.Errorf("%s: want %q in\n%s", name, tc.why, why)
