@@ -180,6 +180,56 @@ func TestConvertBounded(t *testing.T) {
 		}
 	}
 
+	// The same shape in set_facts: each pass that writes facts' text in
+	// place of their names could multiply it, so past maxDefaultBytes the
+	// use stays for review (#2388: 32 took 59 s and 2.4 GB, 36 took 169 s
+	// and 5.2 GB).
+	for _, n := range []int{32, 40} {
+		var facts strings.Builder
+		for i := n; i >= 1; i-- {
+			fmt.Fprintf(&facts, "- set_fact:\n    d%d: \"", i)
+			for j := i + 1; j <= n; j++ {
+				fmt.Fprintf(&facts, "{{ d%d }}", j)
+			}
+			facts.WriteString("x\"\n")
+		}
+		facts.WriteString("- package: {name: \"{{ d1 }}\"}\n")
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		res, took = filledIn(t, map[string]string{"tasks/main.yml": facts.String()})
+		runtime.ReadMemStats(&after)
+		if !raceOn && took > 20*time.Second {
+			t.Errorf("%d doubling set_facts: took %v", n, took)
+		}
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 2000 {
+			t.Errorf("%d doubling set_facts: allocated %d MB", n, mb)
+		}
+		if res.Converted != 0 || len(res.Review) != n+1 {
+			t.Errorf("%d doubling set_facts: %d converted, review %d", n, res.Converted, len(res.Review))
+		}
+	}
+
+	// A default that repeats a 16 MiB one stops reading it once it's past
+	// what's left of maxDefaultBytes, by {{ }} block or by + operand, not
+	// once it has built all of it (#2388).
+	var huge strings.Builder
+	fmt.Fprintf(&huge, "base: %s\nbig: \"%s\"\nblocks: \"%s\"\nplus: \"{{ big%s }}\"\n", strings.Repeat("x", 1<<20), strings.Repeat("{{ base }}", 16), strings.Repeat("{{ big }}", 64), strings.Repeat(" + big", 63))
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	res, took = filledIn(t, map[string]string{"defaults/main.yml": huge.String(), "tasks/main.yml": "- package: {name: \"{{ blocks }}\"}\n- package: {name: \"{{ plus }}\"}\n"})
+	runtime.ReadMemStats(&after)
+	if !raceOn && took > 20*time.Second {
+		t.Errorf("a 16 MiB default repeated: took %v", took)
+	}
+	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 1500 {
+		t.Errorf("a 16 MiB default repeated: allocated %d MB", mb)
+	}
+	if v := string(res.Files["variables.tf"]); !strings.Contains(v, `variable "big" {`) || !strings.Contains(v, `Default "blocks" (defaults/main.yml line 3) fills in`) || !strings.Contains(v, `Default "plus" (defaults/main.yml line 4) fills in`) {
+		t.Errorf("a 16 MiB default repeated: big isn't kept, or blocks and plus aren't withheld for their size")
+	}
+
 	// A chain of vars, 40 deep, read in a command line: the first link's
 	// value stays out (rescan 50's c_pv).
 	var chain strings.Builder
