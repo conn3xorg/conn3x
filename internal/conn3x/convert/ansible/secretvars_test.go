@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"bytes"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -337,6 +338,100 @@ func TestIncludeVarsJinjaNameKeeps(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/Debian.yml": "x: 1\n", "vars/Ubuntu-24.yml": "x: 2\n",
+				"tasks/main.yml": task + plainLine("flag")}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+				t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+			}
+		})
+	}
+}
+
+// An include_vars name built from the ansible_facts dictionary isn't a
+// host fact once the tree sets that dictionary, or the fact by its own
+// name: the value could hold ../ and load a file outside the tree.
+func TestIncludeVarsFactsOverride(t *testing.T) {
+	out := "db_password: \"{{ seed }}\"\n"
+	over := "{ansible_facts: {os_family: ../../outside, distribution: ../../outside}}"
+	for _, name := range []string{"{{ ansible_facts.os_family }}.yml", "{{ ansible_facts['os_family'] }}.yml", "{{ ansible_facts.distribution }}.yml"} {
+		inc := "- include_vars: \"" + name + "\"\n"
+		for src, files := range map[string]map[string]string{
+			"vars/main": {"vars/main.yml": "ansible_facts: {os_family: ../../outside, distribution: ../../outside}\n", "tasks/main.yml": inc + plainLine("seed")},
+			"defaults":  {"defaults/main.yml": "seed: ZZS1\nansible_facts: {os_family: ../../outside, distribution: ../../outside}\n", "tasks/main.yml": inc + plainLine("seed")},
+			"set_fact":  {"tasks/main.yml": "- set_fact: " + over + "\n" + inc + plainLine("seed")},
+			"task vars": {"tasks/main.yml": inc + "  vars: " + over + "\n" + plainLine("seed")},
+			"plain fact": {"defaults/main.yml": "seed: ZZS1\nansible_os_family: ../../outside\nansible_distribution: ../../outside\n",
+				"tasks/main.yml": inc + plainLine("seed")},
+		} {
+			if files["defaults/main.yml"] == "" {
+				files["defaults/main.yml"] = "seed: ZZS1\n"
+			}
+			files["vars/a.yml"], files["../outside.yml"] = "x: 1\n", out
+			t.Run(name+"/"+src, func(t *testing.T) { roleLeaks(t, files) })
+		}
+		// The play is at p/, its role at p/roles/r/, and the file above p/.
+		up := "{os_family: ../../../../outside, distribution: ../../../../outside}"
+		for src, site := range map[string]string{
+			"play vars":   "- hosts: all\n  vars: {ansible_facts: " + up + "}\n  roles: [r]\n",
+			"pre_tasks":   "- hosts: all\n  pre_tasks:\n    - set_fact: {ansible_facts: " + up + "}\n  roles: [r]\n",
+			"group_vars":  "- hosts: all\n  roles: [r]\n",
+			"play task":   "- hosts: all\n  tasks:\n    - set_fact: {ansible_facts: " + up + "}\n    - include_role: {name: r}\n",
+			"role params": "- hosts: all\n  roles:\n    - {role: r, ansible_facts: " + up + "}\n",
+		} {
+			t.Run(name+"/"+src, func(t *testing.T) {
+				dir := writeRole(t, map[string]string{"p/site.yml": site, "outside.yml": out, "p/group_vars/all.yml": "ansible_facts: " + up + "\n",
+					"p/roles/r/defaults/main.yml": "seed: ZZS1\n", "p/roles/r/vars/a.yml": "x: 1\n", "p/roles/r/tasks/main.yml": inc + plainLine("seed")})
+				if src != "group_vars" {
+					writeFile(t, filepath.Join(dir, "p", "group_vars", "all.yml"), "x: 1\n")
+				}
+				res, err := ConvertWith(filepath.Join(dir, "p", "site.yml"), Options{Roles: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				leaks(t, res, "ZZS")
+			})
+		}
+		t.Run(name+"/play include_vars", func(t *testing.T) {
+			dir := writeRole(t, map[string]string{"outside.yml": out, "p/vars/a.yml": "x: 1\n",
+				"p/site.yml": "- hosts: all\n  vars: {seed: ZZS1, ansible_facts: {os_family: ../../outside, distribution: ../../outside}}\n  tasks:\n    - include_vars: \"" + name + "\"\n    - name: l\n      file: {path: \"/opt/v={{ seed }}\", state: directory}\n"})
+			res, err := ConvertWith(filepath.Join(dir, "p", "site.yml"), Options{Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		})
+	}
+}
+
+// .. built from quoted pieces stays a .. once Ansible joins them, so the
+// name withholds, whether or not a file in the tree matches its shape.
+func TestIncludeVarsQuotedDotDot(t *testing.T) {
+	out := "db_password: \"{{ seed }}\"\n"
+	for _, name := range []string{"{{ '.' + '.' }}/{{ '.' + '.' }}/outside.yml", "{{ '.' }}{{ '.' }}/{{ '.' }}{{ '.' }}/outside.yml", "{{ '.' ~ '.' }}/{{ \".\" ~ \".\" }}/outside.yml"} {
+		for _, decoy := range []bool{false, true} {
+			files := map[string]string{"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", "../outside.yml": out,
+				"tasks/main.yml": "- include_vars: \"" + name + "\"\n" + plainLine("seed")}
+			if decoy {
+				files["vars/p/q/outside.yml"] = "x: 1\n"
+			}
+			t.Run(fmt.Sprint(name, decoy), func(t *testing.T) { roleLeaks(t, files) })
+		}
+	}
+}
+
+// A fact name with no override, and quoted pieces that stay under vars/,
+// still convert.
+func TestIncludeVarsFactsKeeps(t *testing.T) {
+	for name, task := range map[string]string{
+		"family":      "- include_vars: \"{{ ansible_os_family }}.yml\"\n",
+		"facts dict":  "- include_vars: \"{{ ansible_facts.os_family }}.yml\"\n",
+		"facts index": "- include_vars: \"{{ ansible_facts['os_family'] }}.yml\"\n",
+		"quoted":      "- include_vars: \"{{ 'Deb' + 'ian' }}.yml\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/Debian.yml": "x: 1\n", "vars/RedHat.yml": "x: 2\n",
 				"tasks/main.yml": task + plainLine("flag")}))
 			if err != nil {
 				t.Fatal(err)

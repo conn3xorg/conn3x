@@ -124,12 +124,43 @@ func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) b
 		// in it the name could match must be a vars file.
 		// A with_fileglob pattern under {{ role_path }}/ is the role's own
 		// path, which nothing outside can match, so it may match none.
-		_, facts := nameTemplate(f)
-		return facts && stays(f) && c.matchIn(s, from, f, glob)
+		// The extra var limit stands: the converter can't see one passed at
+		// run time, -e ansible_os_family=../../x too, so converted output
+		// still needs review.
+		segs, ok := nameTemplate(f)
+		// The name as Ansible joins it, a fact as a word: '.' + '.' is a
+		// .. that no one quoted piece holds.
+		var full strings.Builder
+		for _, p := range segs {
+			if p.fact != "" {
+				full.WriteString("x")
+				c.factNamed()
+			} else {
+				full.WriteString(p.lit)
+			}
+		}
+		n := full.String()
+		return ok && filepath.IsLocal(n) && !dotDot(n) && !strings.Contains(n, `\`) && stays(f) && c.matchIn(s, from, f, glob)
 	case glob:
 		return !strings.Contains(path.Clean(f), "..") && c.globIn(s, from, f)
 	default:
 		return c.foundIn(s, from, f, false)
+	}
+}
+
+// factNames are the variables an include_vars name built from a fact
+// reads: set anywhere in the tree, ansible_facts as a map too, the fact
+// could hold ../ and the name load a file outside it.
+var factNames = []string{"ansible_facts", "ansible_os_family", "ansible_distribution", "ansible_distribution_version", "ansible_distribution_major_version"}
+
+// factNamed notes that an include_vars name trusts a fact, for the tie
+// graph to withhold every name if the tree sets one of factNames.
+func (c *converter) factNamed() {
+	if c.role != nil {
+		c.role.factNamed = true
+	}
+	if c.graph != nil {
+		c.graph.factNamed = true
 	}
 }
 

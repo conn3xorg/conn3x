@@ -56,6 +56,7 @@ type Result struct {
 	roleCalls   []string
 	readsVars   bool                // it uses include_vars
 	factMods    bool                // see secretGraph
+	factNamed   bool                // see secretGraph
 	ties        map[string][]string // the role's tie graph
 	hides       bool                // a no_log task, or anything unread
 }
@@ -127,6 +128,9 @@ type secretGraph struct {
 	// any name a secret reaches could be one, which beats any file's value
 	// (#2220 rescan 30). A builtin fact module's names tie to "*".
 	factMods bool
+	// factNamed is whether an include_vars name trusts a fact; see
+	// factNames.
+	factNamed bool
 }
 
 // add merges ties, as tieSecrets makes them, into g.
@@ -149,6 +153,9 @@ func (g *secretGraph) closure() map[string]bool {
 	// service_mgr among them, by a name no module sets (#2220 rescan 32).
 	if _, ok := g.edges["ansible_facts"]; ok {
 		g.factMods = true
+	}
+	if g.factNamed && slices.ContainsFunc(factNames, func(k string) bool { _, set := g.edges[k]; return set }) {
+		return map[string]bool{"*": true}
 	}
 	if _, ok := g.edges[pkgSvcMark]; ok {
 		for _, k := range []string{"ansible_package_use", "ansible_service_mgr", "ansible_pkg_mgr", "pkg_mgr", "service_mgr"} {
@@ -964,6 +971,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		readsVars = readsVars || r.readsVars
 		if c.graph != nil && r.factMods {
 			c.graph.factMods = true
+		}
+		if c.graph != nil && r.factNamed {
+			c.graph.factNamed = true
 		}
 		for _, d := range r.deps {
 			all = append(all, deref(d), mapping(d)["vars"])

@@ -511,6 +511,7 @@ type prescan struct {
 	deps      []*yaml.Node
 	readsVars bool
 	factMods  bool
+	factNamed bool
 }
 
 // prescanRole reads the role named for prescan, once a conversion, or
@@ -543,7 +544,7 @@ func (c *converter) prescanRole(name string) *prescan {
 	if d := filepath.Dir(rel); mapping(meta)["collections"] != nil || len(seq(mapping(meta)["dependencies"])) > 0 && d != "roles" && d != "." && !slices.Contains(c.rolesPath(), d) {
 		return nil
 	}
-	p := &prescan{reads: res.secretReads, hides: res.hides, ties: res.ties, calls: res.roleCalls, deps: seq(mapping(meta)["dependencies"]), readsVars: res.readsVars, factMods: res.factMods}
+	p := &prescan{reads: res.secretReads, hides: res.hides, ties: res.ties, calls: res.roleCalls, deps: seq(mapping(meta)["dependencies"]), readsVars: res.readsVars, factMods: res.factMods, factNamed: res.factNamed}
 	c.prescans[rel] = p
 	return p
 }

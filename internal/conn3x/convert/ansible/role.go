@@ -198,6 +198,7 @@ type role struct {
 	taskFiles  []taskFile
 	varNodes   []*yaml.Node
 	varsUnread bool
+	factNamed  bool // an include_vars name trusts a fact; see factNames
 	// passed are what the role passes a role it runs, by meta/ or
 	// include_role, which may read it under no_log. hidden are the names
 	// its no_log tasks read, known or not, "*" or "" for any.
@@ -482,7 +483,7 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 	if g.seeds == nil {
 		g.seeds = map[string]bool{}
 	}
-	g.factMods = first.factMods
+	g.factMods, g.factNamed = first.factMods, first.factNamed
 	if sp.git || underTasks(filepath.Dir(dir), 1) || roleHasDeps(root) || noLogAnywhere(root, dir) {
 		g.seeds["*"] = true
 	}
@@ -1145,7 +1146,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	for _, f := range r.taskFiles {
 		c.res.hides = w.file(f, false) || c.res.hides
 	}
-	c.res.factMods = g.factMods
+	c.res.factMods, c.res.factNamed = g.factMods, r.factNamed
 	c.res.hides = c.res.hides || len(r.hidden) > 0
 	for k, n := range r.secrets {
 		c.res.sensitive[k] = n > 0
