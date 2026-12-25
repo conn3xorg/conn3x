@@ -34,9 +34,9 @@ func TestConvertIOSBecomeEnable(t *testing.T) {
 			become: true, passFile: true, reason: "set var.become_password_file to its path"},
 		"host_vars password, old name": {files: map[string]string{"site.yml": play(enable, ios), "hosts.ini": inv,
 			"host_vars/r1.yml": "ansible_become_pass: " + secret + "\n"},
-			become: true, passFile: true, reason: "set var.become_password_file to its path"},
+			become: true, passFile: true, reason: "has an enable password in ansible_become_pass, which"},
 		"play vars password": {files: map[string]string{"site.yml": play(enable+"  vars:\n    ansible_become_password: "+secret+"\n", ios), "hosts.ini": inv},
-			become: true, passFile: true, reason: "set var.become_password_file to its path"},
+			become: true, passFile: true, reason: "has an enable password in ansible_become_password, which"},
 		"EOS too": {files: map[string]string{"site.yml": play(enable, "arista.eos.eos_config: {lines: ['ntp server 192.0.2.10']}"), "hosts.ini": inv,
 			"group_vars/routers.yml": "ansible_become_password: " + secret + "\n"},
 			become: true, passFile: true, reason: "set var.become_password_file to its path"},
@@ -78,5 +78,56 @@ func TestConvertIOSBecomeEnable(t *testing.T) {
 				t.Errorf("review %q mentions become", reasons(res))
 			}
 		})
+	}
+}
+
+// An enable password a play's tasks set, by include_vars, set_fact or
+// block vars, or its vars_prompt asks for, gets become_password_file and
+// the TODO too, naming the key the play used, and is never written
+// anywhere (#2371).
+func TestConvertBecomeEnableDynamic(t *testing.T) {
+	const secret = "ZZSdynenable7q"
+	inv := "[routers]\nr1 ansible_host=192.0.2.1\n"
+	head := "- hosts: routers\n  gather_facts: false\n  connection: network_cli\n  become: true\n  become_method: enable\n"
+	for _, mod := range []string{
+		"cisco.ios.ios_config: {lines: ['ntp server 192.0.2.10']}",
+		"arista.eos.eos_config: {lines: ['ntp server 192.0.2.10']}",
+	} {
+		for _, key := range []string{"ansible_become_password", "ansible_become_pass"} {
+			for name, files := range map[string]map[string]string{
+				"include_vars": {"site.yml": head + "  tasks:\n    - include_vars: secrets.yml\n    - " + mod + "\n",
+					"secrets.yml": key + ": " + secret + "\n"},
+				"set_fact":    {"site.yml": head + "  tasks:\n    - set_fact: {" + key + ": " + secret + "}\n    - " + mod + "\n"},
+				"vars_prompt": {"site.yml": head + "  vars_prompt:\n    - name: " + key + "\n      private: true\n      default: " + secret + "\n  tasks:\n    - " + mod + "\n"},
+				"block vars":  {"site.yml": head + "  tasks:\n    - block:\n        - " + mod + "\n      vars:\n        " + key + ": " + secret + "\n"},
+				"none": {"site.yml": head + "  tasks:\n    - include_vars: other.yml\n    - set_fact: {ntp: 192.0.2.10}\n    - block:\n        - " + mod + "\n      vars:\n        x: " + secret + "\n",
+					"other.yml": "y: " + secret + "\n"},
+			} {
+				t.Run(mod[:9]+"/"+key+"/"+name, func(t *testing.T) {
+					files["hosts.ini"] = inv
+					dir := writeRole(t, files)
+					i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i, Roles: true})
+					if err != nil {
+						t.Fatal(err)
+					}
+					hcl, want := string(res.HCL), name != "none"
+					leaks(t, res, secret)
+					if got := strings.Contains(hcl, "become_password_file = var.become_password_file"); got != want {
+						t.Errorf("become_password_file: %v, want %v\n%s", got, want, hcl)
+					}
+					if got := strings.Contains(hcl, `variable "become_password_file"`); got != want {
+						t.Errorf("variable become_password_file: %v, want %v\n%s", got, want, hcl)
+					}
+					todo := "has an enable password in " + key + ", which"
+					if got := strings.Contains(reasons(res), todo); got != want {
+						t.Errorf("review %q: has %q %v, want %v", reasons(res), todo, got, want)
+					}
+				})
+			}
+		}
 	}
 }
