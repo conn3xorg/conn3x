@@ -158,7 +158,9 @@ set -euo pipefail
 # at 4,583 KB; 5 KB to spare.
 # 4,604 KB: room for locale_gen's converter (#1979), rebased onto
 # 6f925c03, which measures the converters at 4,599 KB; 5 KB to spare.
-converter_budget=4604000
+# 4,608 KB: mapping IOS become to enable with become_password_file
+# (#2327) puts the converters at 4,603 KB; 5 KB to spare.
+converter_budget=4608000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

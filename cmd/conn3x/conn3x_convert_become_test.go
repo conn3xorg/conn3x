@@ -1,0 +1,58 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package main
+
+import (
+	"bytes"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// An IOS play's enable password from group_vars reaches no file convert
+// writes, nor what it prints; the ssh block points at a file instead
+// (#2327).
+func TestConvertIOSBecomePasswordNotWritten(t *testing.T) {
+	const secret = "ZZSenable9x"
+	src, out := t.TempDir(), t.TempDir()
+	for p, s := range map[string]string{
+		"site.yml":               "- hosts: routers\n  gather_facts: false\n  connection: network_cli\n  become: true\n  become_method: enable\n  tasks:\n    - cisco.ios.ios_config: {lines: ['ntp server 192.0.2.10']}\n",
+		"hosts.ini":              "[routers]\nr1 ansible_host=192.0.2.1\n",
+		"group_vars/routers.yml": "ansible_become_password: " + secret + "\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(src, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, p), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stdout, errOut bytes.Buffer
+	if code := runConvert(filepath.Join(src, "site.yml"), filepath.Join(src, "hosts.ini"), filepath.Join(out, "site.tf"), false, &stdout, &errOut); code != 3 {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	if strings.Contains(stdout.String()+errOut.String(), secret) {
+		t.Errorf("printed the secret:\n%s%s", stdout.String(), errOut.String())
+	}
+	var all string
+	err := filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if strings.Contains(string(b), secret) {
+			t.Errorf("%s holds the secret:\n%s", p, b)
+		}
+		all += string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(all, "become_password_file = var.become_password_file") {
+		t.Errorf("no become_password_file in the output:\n%s", all)
+	}
+}

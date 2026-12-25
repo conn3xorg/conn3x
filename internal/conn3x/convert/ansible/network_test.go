@@ -63,10 +63,10 @@ func TestConvertNetworkPlay(t *testing.T) {
 	if hcl := string(res.HCL); len(res.Review) != 0 || !strings.Contains(hcl, "become") {
 		t.Errorf("EOS with enable: review %+v\n%s", res.Review, hcl)
 	}
-	// IOS, Junos and VyOS refuse become: the login has to start privileged.
-	res = convertString(t, "- hosts: routers\n  connection: network_cli\n  become: true\n  become_method: enable\n  tasks:\n    - cisco.ios.ios_config: {lines: ['ntp server 192.0.2.10']}\n")
-	if hcl := string(res.HCL); !strings.Contains(reasons(res), "only an Arista EOS ssh block takes") || strings.Contains(hcl, "become ") {
-		t.Errorf("IOS with become: review %q\n%s", reasons(res), hcl)
+	// Junos and VyOS refuse become: the login has to start privileged.
+	res = convertString(t, "- hosts: routers\n  connection: network_cli\n  become: true\n  become_method: enable\n  tasks:\n    - junipernetworks.junos.junos_config: {lines: ['set system ntp server 192.0.2.10']}\n")
+	if hcl := string(res.HCL); !strings.Contains(reasons(res), "only an Arista EOS or Cisco IOS ssh block takes") || strings.Contains(hcl, "become ") {
+		t.Errorf("Junos with become: review %q\n%s", reasons(res), hcl)
 	}
 	// A play that mixes in a Linux task keeps a TODO: one ssh block can't
 	// suit both.
