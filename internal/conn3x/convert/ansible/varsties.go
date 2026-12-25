@@ -342,9 +342,13 @@ func (c *converter) walkTree(s *varsSink) {
 
 // walk ties each vars file under dir, strictly where strict says, and
 // withholds every name for a link, a dir that isn't one, or a tree past
-// the caps. It notes every regular file in files, for matchIn.
+// the caps, or a file with a $ in its path. It notes every regular file
+// in files, for matchIn.
 func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 	top := c.path(dir)
+	if abs, err := filepath.Abs(c.path(".")); err != nil || strings.Contains(abs, "$") {
+		s.unread() // the tree's own path expands too
+	}
 	if st, err := os.Lstat(top); errors.Is(err, fs.ErrNotExist) {
 		return
 	} else if err != nil || !st.IsDir() {
@@ -370,6 +374,12 @@ func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 		rel, _ := filepath.Rel(c.path("."), p)
 		rel = filepath.ToSlash(rel)
 		s.files[rel] = true
+		if strings.Contains(rel, "$") {
+			// Ansible expands $VAR in the whole path it loads, so a dir:,
+			// a glob or a Jinja name that reaches this file could load
+			// another, outside the tree too.
+			s.unread()
+		}
 		ext := strings.ToLower(filepath.Ext(p))
 		if ext != ".yml" && ext != ".yaml" && ext != ".json" && ext != "" {
 			return nil

@@ -499,3 +499,34 @@ func TestIncludeVarsInjectedFacts(t *testing.T) {
 		}
 	}
 }
+
+// Ansible expands $VAR anywhere in the path it loads, so a file the
+// include reaches whose own path in the tree holds a $ could load another
+// file, outside the tree too: every value is withheld.
+func TestIncludeVarsDollarInTreePath(t *testing.T) {
+	for name, c := range map[string]struct{ task, file string }{
+		"dir subdir":         {"- include_vars: {dir: extra}\n", "vars/extra/$UPDIR/b.yml"},
+		"dir file":           {"- include_vars: {dir: extra}\n", "vars/extra/b$T.yml"},
+		"dir nested braces":  {"- include_vars: {dir: extra}\n", "vars/extra/a/${X}/b.yml"},
+		"fileglob":           {"- include_vars: \"{{ item }}\"\n  with_fileglob: ['vars/extra2/*.yml']\n", "vars/extra2/b$T.yml"},
+		"fileglob role_path": {"- include_vars: \"{{ item }}\"\n  with_fileglob: ['{{ role_path }}/vars/extra2/*.yml']\n", "vars/extra2/b$T.yml"},
+		"first_found":        {"- include_vars: \"{{ item }}\"\n  with_first_found: [a.yml]\n", "vars/x/$UPDIR/c.yml"},
+		"fact name":          {"- include_vars: \"{{ ansible_os_family }}.yml\"\n", "vars/De$X.yml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			roleLeaks(t, map[string]string{"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", "vars/extra/a.yml": "x: 1\n", "vars/extra2/a.yml": "x: 1\n",
+				c.file: "x: 1\n", "tasks/main.yml": c.task + plainLine("seed")})
+		})
+	}
+}
+
+// The tree's own path expands as well.
+func TestIncludeVarsDollarInRolePath(t *testing.T) {
+	dir := filepath.Join(writeRole(t, map[string]string{"a$B/role/defaults/main.yml": "seed: ZZS1\n", "a$B/role/vars/Debian.yml": "x: 1\n",
+		"a$B/role/tasks/main.yml": "- include_vars: \"{{ ansible_os_family }}.yml\"\n" + plainLine("seed")}), "a$B", "role")
+	res, err := ConvertRole(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
+}

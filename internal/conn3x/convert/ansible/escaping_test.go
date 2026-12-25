@@ -17,10 +17,10 @@ func TestRoleTextIsEscapedInHCL(t *testing.T) {
 	// the rule would withhold them; this tests their escaping.
 	noFreeTextRule(t)
 	dir := writeRole(t, map[string]string{
-		"vars/Debian.yml":       "__app_service: app-deb\n__app_packages:\n  - jq\n  - 'key${path.cwd}'\n  - 'tpl%{ if true }x%{ endif }'\n",
-		"vars/RedHat.yml":       "__app_service: app-rh\n__app_packages:\n  - jq\n",
-		"vars/RedHat-9.yml":     "__app_service: app-rh9\n__app_packages:\n  - jq\n",
-		"vars/z${path.cwd}.yml": "unused: 1\n",
+		"vars/Debian.yml":   "__app_service: app-deb\n__app_packages:\n  - jq\n  - 'key${path.cwd}'\n  - 'tpl%{ if true }x%{ endif }'\n",
+		"vars/RedHat.yml":   "__app_service: app-rh\n__app_packages:\n  - jq\n",
+		"vars/RedHat-9.yml": "__app_service: app-rh9\n__app_packages:\n  - jq\n",
+		"vars/z%{ x }.yml":  "unused: 1\n", // a $ in a vars file's path withholds every value
 		"tasks/main.yml": `- include_vars: "{{ item }}"
   with_first_found:
     - files:
@@ -47,7 +47,7 @@ func TestRoleTextIsEscapedInHCL(t *testing.T) {
 		t.Fatal(err)
 	}
 	main := string(res.Files["main.circuit.hcl"])
-	for _, want := range []string{`"z$${path.cwd}.yml"`, `"key$${path.cwd}"`, `"tpl%%{ if true }x%%{ endif }"`} {
+	for _, want := range []string{`"z%%{ x }.yml"`, `"key$${path.cwd}"`, `"tpl%%{ if true }x%%{ endif }"`} {
 		if !strings.Contains(main, want) {
 			t.Errorf("no %s in:\n%s", want, main)
 		}
