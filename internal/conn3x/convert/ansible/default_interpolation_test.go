@@ -4,6 +4,10 @@
 package ansible
 
 import (
+	"math/rand/v2"
+	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -92,5 +96,44 @@ func TestDefaultInterpolationPath(t *testing.T) {
 	}
 	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, `path refers to the role default "dir", which is built from other defaults`) {
 		t.Errorf("review %+v", res.Review)
+	}
+}
+
+// Computed defaults are kept, and written to variables.tf, in the order
+// full passes over them in file order would keep them: one that a kept
+// default frees is tried later in the same pass when it comes after it,
+// and in the next pass when it comes before (#2382, #2384).
+func TestDefaultInterpolationOrder(t *testing.T) {
+	// Pass 1 keeps c2, c3, c5 and c7; pass 2 keeps c1 and c4, then c6,
+	// which comes after c1; pass 3 keeps c0.
+	res, _ := filledIn(t, map[string]string{
+		"defaults/main.yml": "c0: \"{{ c1 }}-0\"\nc1: \"{{ c2 }}-1\"\nc2: \"{{ base }}-2\"\nc3: \"{{ c2 }}-3\"\nc4: \"{{ c5 }}-4\"\nc5: \"{{ c3 }}-5\"\nc6: \"{{ c1 }}-6\"\nc7: \"{{ base }}-7\"\nbase: x\n",
+		"tasks/main.yml":    "- package: {name: \"{{ c0 }}{{ c4 }}{{ c6 }}{{ c7 }}\"}\n",
+	})
+	want := []string{"base", "c2", "c3", "c5", "c7", "c1", "c4", "c6", "c0"}
+	var got []string
+	for _, l := range strings.Split(string(res.Files["variables.tf"]), "\n") {
+		if n, ok := strings.CutPrefix(l, `variable "`); ok && slices.Contains(want, strings.TrimSuffix(n, `" {`)) {
+			got = append(got, strings.TrimSuffix(n, `" {`))
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("variables.tf order:\n got %v\nwant %v", got, want)
+	}
+}
+
+// jinjaBlocks finds what the regexp it replaced found (#2384).
+func TestJinjaBlocks(t *testing.T) {
+	re := regexp.MustCompile(`(?s)\{\{(.*?)\}\}`)
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for range 20000 {
+		var b strings.Builder
+		for range rnd.IntN(24) {
+			b.WriteString([]string{"{", "}", "a", "\n", " ", "\xff", "é", "{{", "}}"}[rnd.IntN(9)])
+		}
+		s := b.String()
+		if got, want := jinjaBlocks(s), re.FindAllStringSubmatchIndex(s, -1); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%q: got %v, want %v", s, got, want)
+		}
 	}
 }

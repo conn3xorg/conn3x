@@ -128,6 +128,28 @@ func TestConvertBounded(t *testing.T) {
 		t.Errorf("chain of 20,000 defaults: d1 isn't kept")
 	}
 
+	// One default naming every link of a 2,000-link chain, which resolves
+	// from its far end, converts in bounded time: it's tried again each
+	// time a link is kept, and each try read it in time quadratic in its
+	// length (#2384: 2,000 took 49 s).
+	var named strings.Builder
+	named.WriteString("all: \"")
+	for i := 1; i <= 2000; i++ {
+		fmt.Fprintf(&named, "{{ d%d }}-", i)
+	}
+	named.WriteString("\"\n")
+	for i := 1; i < 2000; i++ {
+		fmt.Fprintf(&named, "d%d: \"{{ d%d }}\"\n", i, i+1)
+	}
+	named.WriteString("d2000: app\n")
+	res, took = filledIn(t, map[string]string{"defaults/main.yml": named.String(), "tasks/main.yml": "- package: {name: \"{{ all }}\"}\n"})
+	if !raceOn && took > 10*time.Second {
+		t.Errorf("one default naming a chain of 2,000: took %v", took)
+	}
+	if v := string(res.Files["variables.tf"]); !strings.Contains(v, `variable "all" {`) || strings.Contains(v, `Default "all"`) {
+		t.Errorf("one default naming a chain of 2,000: all isn't kept")
+	}
+
 	// A chain of vars, 40 deep, read in a command line: the first link's
 	// value stays out (rescan 50's c_pv).
 	var chain strings.Builder
