@@ -214,6 +214,9 @@ func TestConvertBounded(t *testing.T) {
 	// 100: each reader wrote it out again, about 19 s each (#2397: 8
 	// readers took 150 s), so what expandFacts writes counts across them.
 	for _, readers := range []int{8, 100} {
+		if raceOn && readers > 8 {
+			continue // too slow under the race detector
+		}
 		var facts strings.Builder
 		for i := 28; i >= 1; i-- {
 			fmt.Fprintf(&facts, "- set_fact:\n    d%d: \"", i)
@@ -271,11 +274,12 @@ func TestConvertBounded(t *testing.T) {
 	leaks(t, res, "ZZSx")
 }
 
-// What render writes in place of facts' names counts toward
-// maxDefaultBytes across all the role's readers, a failed try's bytes
-// included; a reader past it says why, a package's name too (#2397).
+// What render writes in place of facts' names, past smallFactBytes, counts
+// toward maxDefaultBytes across all the role's readers, a failed try's
+// bytes included; a reader past it says why, a package's name too, and
+// growth up to smallFactBytes is never stopped (#2397).
 func TestFactBudget(t *testing.T) {
-	defer func(b int) { maxDefaultBytes = b }(maxDefaultBytes)
+	defer func(b, small int) { maxDefaultBytes, smallFactBytes = b, small }(maxDefaultBytes, smallFactBytes)
 	facts := "- set_fact:\n    b: \"{{ base }}-x\"\n- set_fact:\n    a: \"{{ b }}-y\"\n"
 	why := "fills in, with the facts it's built from, past the 0 MiB the converter fills in from a role's facts in all"
 	reasons := func(readers string) []string {
@@ -294,7 +298,7 @@ func TestFactBudget(t *testing.T) {
 	}
 	// "/{{ a }}" grows by 7 bytes: one reader fits in 10, the second
 	// doesn't.
-	maxDefaultBytes = 10
+	maxDefaultBytes, smallFactBytes = 10, 0
 	read := "- file: {path: \"/{{ a }}\", state: directory}\n"
 	if got := reasons(read + read); len(got) != 1 || got[0] != "path "+why {
 		t.Errorf("two readers: review %q", got)
@@ -302,6 +306,44 @@ func TestFactBudget(t *testing.T) {
 	// One that needs 14 bytes fails, and uses up what's left.
 	if got := reasons("- file: {path: \"/{{ a }}/{{ a }}\", state: directory}\n" + read); len(got) != 2 || got[1] != "path "+why {
 		t.Errorf("a failed reader, then one that would fit: review %q", got)
+	}
+	// Growth up to smallFactBytes neither counts nor stops, after a
+	// failed try or not.
+	smallFactBytes = 7
+	if got := reasons("- file: {path: \"/{{ a }}/{{ a }}\", state: directory}\n" + read + read); len(got) != 1 || got[0] != "path "+why {
+		t.Errorf("small readers after a failed one: review %q", got)
+	}
+	// Nor does it use up what a larger one, here 14 bytes, has.
+	maxDefaultBytes = 20
+	if got := reasons(read + read + "- file: {path: \"/{{ a }}/{{ a }}\", state: directory}\n"); len(got) != 0 {
+		t.Errorf("a larger reader after small ones: review %q", got)
+	}
+}
+
+// A small fact read after one that fills in past maxDefaultBytes still
+// fills in, and a 60 KB fact fills in for each of 1,500 readers, as
+// before #2397's budget across readers.
+func TestFactBudgetSmall(t *testing.T) {
+	r := &role{facts: map[string]string{"app_dir": "/opt/applications/current/releases"}}
+	for i := 1; i <= 32; i++ {
+		var v strings.Builder
+		for j := i + 1; j <= 32; j++ {
+			fmt.Fprintf(&v, "{{ d%d }}", j)
+		}
+		r.facts[fmt.Sprintf("d%d", i)] = v.String() + "x"
+	}
+	if _, ok := r.expandFacts("/x/{{ d1 }}"); ok {
+		t.Errorf("d1 fills in")
+	}
+	for range 2 {
+		if got, ok := r.expandFacts("{{ app_dir }}"); !ok || got != "/opt/applications/current/releases" {
+			t.Errorf("app_dir after d1: %q, %v", got, ok)
+		}
+	}
+	big := strings.Repeat("x", 60000)
+	res, _ := filledIn(t, map[string]string{"tasks/main.yml": "- set_fact:\n    big: \"" + big + "\"\n" + strings.Repeat("- file: {path: \"/srv/{{ big }}\", state: directory}\n", 1500)})
+	if res.Converted != 1501 || len(res.Review) != 0 {
+		t.Errorf("a 60 KB fact read 1,500 times: %d converted, review %d", res.Converted, len(res.Review))
 	}
 }
 
