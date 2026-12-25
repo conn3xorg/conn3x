@@ -41,6 +41,7 @@ var brHostSteps = map[string]map[string]cty.Value{
 	"conn3x_pam_rule":            {"service": cty.StringVal("sshd"), "type": cty.StringVal("auth"), "control": cty.StringVal("required"), "module": cty.StringVal("pam_faillock.so"), "before": cty.StringVal("auth sufficient pam_unix.so")},
 	"conn3x_link":                {"path": cty.StringVal("/usr/local/bin/app"), "target": cty.StringVal("/opt/app/bin/app")},
 	"conn3x_locale":              {"name": cty.StringVal("en_US.UTF-8")},
+	"conn3x_locale_gen":          {"name": cty.StringVal("de_DE.UTF-8")},
 	"conn3x_mount":               {"fstype": cty.StringVal("ext4"), "path": cty.StringVal("/data"), "src": cty.StringVal("/dev/vdb1")},
 	"conn3x_nftables":            {"content": cty.StringVal("chain input {\n}\n"), "table": cty.StringVal("filter")},
 	"conn3x_postgresql_database": {"name": cty.StringVal("app")},

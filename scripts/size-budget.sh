@@ -156,7 +156,9 @@ set -euo pipefail
 # at 4,594 KB; 5 KB to spare.
 # 4,588 KB: rescan 62's fix, rebased onto a531b6b4, puts the converters
 # at 4,583 KB; 5 KB to spare.
-converter_budget=4588000
+# 4,604 KB: room for locale_gen's converter (#1979), rebased onto
+# 6f925c03, which measures the converters at 4,599 KB; 5 KB to spare.
+converter_budget=4604000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -316,7 +318,9 @@ converter_budget=4588000
 # in CI, as the table moves between the two; 5 KB to spare.
 # 3,331 KB: with #2364 merged on top of #2261, main's CI build measures
 # the rest at 3,326 KB; 5 KB to spare.
-rest_budget=3331000
+# 3,353 KB: room for locale_gen (#1979), rebased onto 6f925c03, which
+# measures the rest at 3,348 KB; 5 KB to spare.
+rest_budget=3353000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

@@ -60,6 +60,7 @@ var circuitModules = map[string]string{
 	"hostname":             "conn3x_hostname",
 	"timezone":             "conn3x_timezone",
 	"locale":               "conn3x_locale",
+	"locale_gen":           "conn3x_locale_gen",
 	"firewalld":            "conn3x_firewalld",
 	"ufw":                  "conn3x_ufw_rule",
 	"ufw_settings":         "conn3x_ufw_settings",

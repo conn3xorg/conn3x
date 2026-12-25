@@ -349,12 +349,38 @@ func TestRefusesRepositoriesAndLocalesItCantProve(t *testing.T) {
 	}
 }
 
-// A locale step sets LANG too, so locale_gen can't convert faithfully.
-func TestLocaleGenIsLeft(t *testing.T) {
-	for _, task := range []string{"locale_gen: {name: en_GB.UTF-8}", "ansible.builtin.locale_gen: name=fr_FR.UTF-8", "community.general.locale_gen: {name: [en_GB.UTF-8, de_DE.UTF-8]}"} {
+func TestConvertsLocaleGen(t *testing.T) {
+	for task, wants := range map[string][]string{
+		"locale_gen: {name: en_GB.UTF-8}":                                   {"locale_gen {", `name = "en_GB.UTF-8"`},
+		"ansible.builtin.locale_gen: name=fr_FR.UTF-8 state=absent":         {"locale_gen {", `name  = "fr_FR.UTF-8"`, `state = "absent"`},
+		"community.general.locale_gen: {name: [en_GB.UTF-8, de_DE.UTF-8]}":  {`name = "en_GB.UTF-8"`, `name = "de_DE.UTF-8"`},
+		"community.general.locale_gen: {name: de_DE.UTF-8, state: present}": {"locale_gen {", `name = "de_DE.UTF-8"`},
+	} {
 		res := convertWithKey(t, "    - "+task+"\n")
-		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "sets the host's LANG") {
+		if res.Converted != 1 || len(res.Review) != 0 {
 			t.Errorf("%q: converted %d, review %+v", task, res.Converted, res.Review)
+		}
+		for _, want := range wants {
+			if !strings.Contains(string(res.HCL), want) {
+				t.Errorf("%q: output lacks %q:\n%s", task, want, res.HCL)
+			}
+		}
+	}
+	// Equivalent spellings in a single list deduplicate to one step.
+	dedup := convertWithKey(t, "    - community.general.locale_gen: {name: [en_US.UTF-8, en_US.utf8]}\n")
+	if dedup.Converted != 1 || len(dedup.Review) != 0 {
+		t.Fatalf("dedup: converted %d, review %+v", dedup.Converted, dedup.Review)
+	}
+	if got := strings.Count(string(dedup.HCL), "locale_gen {"); got != 1 {
+		t.Fatalf("dedup produced %d locale_gen blocks, want 1:\n%s", got, dedup.HCL)
+	}
+	for _, bad := range []string{
+		"community.general.locale_gen: {name: de_DE.UTF-8, state: latest}",
+		"community.general.locale_gen: {name: 'de_DE;rm'}",
+	} {
+		res := convertWithKey(t, "    - "+bad+"\n")
+		if res.Converted != 0 || len(res.Review) != 1 {
+			t.Errorf("%q: converted %d, review %+v", bad, res.Converted, res.Review)
 		}
 	}
 }

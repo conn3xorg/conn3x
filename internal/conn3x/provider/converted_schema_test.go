@@ -46,6 +46,8 @@ func TestConvertedStepsFitTheirSchemas(t *testing.T) {
     - ansible.builtin.get_url: {url: "https://example.com/a.tgz", dest: /opt/a.tgz, checksum: "sha256:0000000000000000000000000000000000000000000000000000000000000000", headers: {Accept: application/octet-stream}}
     - community.general.pamd: {name: common-auth, type: auth, control: "[success=1 default=ignore]", module_path: pam_unix.so, state: before, new_type: auth, new_control: required, new_module_path: pam_faillock.so, backup: true}
     - community.general.pamd: {name: system-auth, path: /etc/pam.d, type: password, control: sufficient, module_path: pam_unix.so, state: args_present, module_arguments: remember=5}
+    - community.general.locale_gen: {name: de_DE.UTF-8}
+    - community.general.locale_gen: {name: fr_FR.UTF-8, state: absent}
 - hosts: switches
   connection: network_cli
   tasks:

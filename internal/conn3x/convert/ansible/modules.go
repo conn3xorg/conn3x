@@ -5245,10 +5245,50 @@ func zypperRepositoryModule(in *input) ([]step, string) {
 	return one("repository", attrs, notes...)
 }
 
-// A locale step also sets the host's LANG, which locale_gen doesn't, so
-// converting one would change something the playbook never asked for.
-func localeGenModule(*input) ([]step, string) {
-	return nil, "only generates a locale, and a locale step also sets the host's LANG; use a guarded command step, or a locale step if you do want it as the system locale"
+func localeGenModule(in *input) ([]step, string) {
+	names := in.list("name")
+	if len(names) == 0 {
+		return nil, "names no locale"
+	}
+	var stVar *attr
+	st := "present"
+	if v := in.stateDefault("present", "absent"); v != "" {
+		stVar = &attr{key: "state", raw: "var." + v}
+	} else {
+		st = in.state("present", "present", "absent")
+	}
+	seen := map[string]bool{}
+	var unique []string
+	for _, n := range names {
+		key := n
+		if !strings.Contains(n, "\x00") {
+			if err := system.ValidateLocale(n); err != nil {
+				return nil, "can't be a locale_gen step: " + err.Error()
+			}
+			key = system.NormalizeLocale(n)
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, n)
+	}
+	var steps []step
+	for _, n := range unique {
+		attrs := []attr{s("name", n)}
+		switch {
+		case stVar != nil:
+			attrs = append(attrs, *stVar)
+		case st != "present":
+			attrs = append(attrs, s("state", st))
+		}
+		suffix := ""
+		if len(unique) > 1 {
+			suffix = n
+		}
+		steps = append(steps, step{module: "locale_gen", attrs: attrs, suffix: suffix})
+	}
+	return steps, ""
 }
 
 // inlineArgs are the options Ansible pulls out of a free-form command line.

@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/zclconf/go-cty/cty"
@@ -209,4 +210,85 @@ func applyLocale(ctx context.Context, req providers.ApplyResourceChangeRequest) 
 		}
 		return nil
 	})
+}
+
+func localeGenSchema() providers.Schema {
+	return providers.Schema{Block: &configschema.Block{
+		Description: "A generated locale, without changing the host's LANG. On Debian and Ubuntu, enables the locale in /etc/locale.gen and builds it with localedef; on the Red Hat family, add a package step for its glibc-langpack instead.",
+		Attributes: map[string]*configschema.Attribute{
+			"id":        {Type: cty.String, Computed: true},
+			"revision":  revisionAttr(),
+			"name":      {Type: cty.String, Required: true, Description: "Locale name, such as de_DE.UTF-8."},
+			"state":     {Type: cty.String, Optional: true, Description: "\"present\" (default) generates the locale if missing; \"absent\" removes it."},
+			"on_remove": {Type: cty.String, Optional: true, Computed: true, Description: "\"forget\" (default) leaves the locale as it is, \"delete\" removes it on hosts with locale-gen and warns and forgets on the Red Hat family or for built-in locales."},
+			"in_sync":   {Type: cty.Bool, Computed: true, Description: "Whether the locale is generated, or absent, as wanted."},
+		},
+		BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
+	}}
+}
+
+func localeGenFrom(v cty.Value) system.LocaleGen {
+	return system.LocaleGen{
+		Name:   v.GetAttr("name").AsString(),
+		Absent: stringOr(v.GetAttr("state"), "present") == "absent",
+	}
+}
+
+func validateLocaleGen(cfg cty.Value) tfdiags.Diagnostics {
+	var diags tfdiags.Diagnostics
+	if cfg.IsNull() || !settled(cfg) {
+		return diags
+	}
+	diags = diags.Append(validateOnRemove(cfg))
+	if s := stringOr(cfg.GetAttr("state"), "present"); s != "present" && s != "absent" {
+		diags = diags.Append(attrError("state", fmt.Sprintf("state must be \"present\" or \"absent\", not %q", s)))
+	}
+	if err := system.ValidateLocale(cfg.GetAttr("name").AsString()); err != nil {
+		diags = diags.Append(attrError("name", err.Error()))
+	}
+	return diags
+}
+
+func planLocaleGen(req providers.PlanResourceChangeRequest) providers.PlanResourceChangeResponse {
+	return planSynced(req, "locale_gen", []string{"name"}, []string{"state"})
+}
+
+func readLocaleGen(ctx context.Context, req providers.ReadResourceRequest) providers.ReadResourceResponse {
+	return readPathResource(ctx, req, func(ctx context.Context, h *hostConn, prior cty.Value) (cty.Value, error) {
+		g := localeGenFrom(prior)
+		have, err := system.ReadLocaleGen(ctx, h, g.Name)
+		if err != nil {
+			return cty.NilVal, err
+		}
+		return withSync(prior, have == !g.Absent), nil
+	})
+}
+
+func applyLocaleGen(ctx context.Context, req providers.ApplyResourceChangeRequest) providers.ApplyResourceChangeResponse {
+	var destroyWarn string
+	resp := applyPathResource(ctx, req,
+		func(ctx context.Context, h *hostConn, planned cty.Value) (cty.Value, error) {
+			g := localeGenFrom(planned)
+			if err := system.ApplyLocaleGen(ctx, h, g); err != nil {
+				return cty.NilVal, fmt.Errorf("locale_gen %s: %w", g.Name, err)
+			}
+			return withSync(planned, true), nil
+		},
+		func(ctx context.Context, h *hostConn, prior cty.Value) error {
+			g := localeGenFrom(prior)
+			g.Absent = true
+			err := system.ApplyLocaleGen(ctx, h, g)
+			if errors.Is(err, system.ErrNoLocaleGen) || errors.Is(err, system.ErrBuiltinLocale) {
+				destroyWarn = fmt.Sprintf("locale_gen %s: %s; leaving the locale and forgetting the step", g.Name, err)
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("locale_gen %s: %w", g.Name, err)
+			}
+			return nil
+		})
+	if destroyWarn != "" && !resp.Diagnostics.HasErrors() {
+		resp.Diagnostics = resp.Diagnostics.Append(tfdiags.SimpleWarning(destroyWarn))
+	}
+	return resp
 }
