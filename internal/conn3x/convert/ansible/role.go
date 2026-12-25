@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"cmp"
+	"container/heap"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -241,6 +242,23 @@ type pendingDefault struct {
 	where, why string
 	ignored    string
 }
+
+// pendingQueue is a min-heap of indices into the pending defaults.
+type pendingQueue []int
+
+func (q pendingQueue) Len() int           { return len(q) }
+func (q pendingQueue) Less(i, j int) bool { return q[i] < q[j] }
+func (q pendingQueue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+func (q *pendingQueue) Push(x any)        { *q = append(*q, x.(int)) }
+func (q *pendingQueue) Pop() any {
+	old := *q
+	x := old[len(old)-1]
+	*q = old[:len(old)-1]
+	return x
+}
+
+// defaultName is a word that could name a default.
+var defaultName = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 
 // circuitLocals are the locals a circuit already has, which a computed
 // default's local can't take the name of.
@@ -752,10 +770,27 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	}
 	// Each pending default whose Jinja is only {{ name }} of a text default
 	// kept as a variable is kept too, in turn, so a chain resolves and a
-	// cycle or a self-reference never does.
-	for changed := true; changed; {
-		changed = false
-		for _, p := range pending {
+	// cycle or a self-reference never does. They're tried pass by pass, in
+	// order, but one is tried again only once a pending default it names
+	// is kept, so a chain of n takes n tries, not n passes of n (#2207).
+	// Only a kept default changes what interpolate reads, so a retry lands
+	// where a full pass would have kept it, and they're kept in the same
+	// order.
+	isPending := map[string]bool{}
+	for _, p := range pending {
+		isPending[p.kv[0].Value] = true
+	}
+	waiting := map[string][]int{}
+	cur, queued := make(pendingQueue, len(pending)), make([]bool, len(pending))
+	for i := range pending {
+		cur[i], queued[i] = i, true
+	}
+	for next := []int(nil); len(cur) > 0; cur, next = next, nil {
+		heap.Init(&cur)
+		for len(cur) > 0 {
+			i := heap.Pop(&cur).(int)
+			queued[i] = false
+			p := pending[i]
 			k := p.kv[0].Value
 			if _, done := r.computed[k]; done {
 				continue
@@ -766,9 +801,31 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			}
 			vals, exprs, refs, ok := r.interpolate(k, loopVar, items)
 			if !ok || list && len(slices.Compact(slices.Sorted(slices.Values(vals)))) != len(vals) {
+				// Wait on each pending default it may name.
+				seen := map[string]bool{}
+				for _, e := range items {
+					for _, n := range defaultName.FindAllString(e.Value, -1) {
+						if _, done := r.computed[n]; isPending[n] && !done && !seen[n] {
+							seen[n] = true
+							waiting[n] = append(waiting[n], i)
+						}
+					}
+				}
 				continue
 			}
-			changed = true
+			// What waits on k is tried later in this pass, or in the next.
+			for _, w := range waiting[k] {
+				switch {
+				case queued[w]:
+				case w > i:
+					heap.Push(&cur, w)
+					queued[w] = true
+				default:
+					next = append(next, w)
+					queued[w] = true
+				}
+			}
+			delete(waiting, k)
 			r.computedRefs[k] = refs
 			if p.ignored != "" {
 				vb.AppendNewline()
@@ -836,14 +893,20 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	}
 
 	// A comma in a default a package's name is built from is one in the
-	// name.
-	for changed := true; changed; {
-		changed = false
-		for k, refs := range r.computedRefs {
-			for _, x := range refs {
-				if r.commaFree[k] && !r.commaFree[x] {
-					r.commaFree[x], changed = true, true
-				}
+	// name. Each name is followed once, not once a pass (#2207).
+	var free []string
+	for k, ok := range r.commaFree {
+		if ok {
+			free = append(free, k)
+		}
+	}
+	for len(free) > 0 {
+		k := free[len(free)-1]
+		free = free[:len(free)-1]
+		for _, x := range r.computedRefs[k] {
+			if !r.commaFree[x] {
+				r.commaFree[x] = true
+				free = append(free, x)
 			}
 		}
 	}
