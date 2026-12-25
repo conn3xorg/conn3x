@@ -162,7 +162,12 @@ set -euo pipefail
 # (#2327) puts the converters at 4,603 KB; 5 KB to spare.
 # 4,613 KB: rebased onto 23a69ffb (#2379), the include_vars name and
 # path fixes put the converters at 4,608 KB; 5 KB to spare.
-converter_budget=4613000
+# 4,629 KB: the budget on computed defaults (#2386) puts the converters
+# at 4,624 KB, up from 4,598 KB on main at 8c737e1a, while the rest fell
+# from 3,373 KB to 3,348 KB: the binary grew 1 KB, and about 25 KB of
+# unnamed read-only data that was the rest's is now reached only from
+# converter code. 5 KB to spare.
+converter_budget=4629000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

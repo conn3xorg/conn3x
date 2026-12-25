@@ -55,6 +55,14 @@ func TestDefaultInterpolation(t *testing.T) {
 			`pkg = var.pkg != null ? var.pkg : "${local.b}-x"`,
 			`b = var.b != null ? var.b : "${var.c}-y"`,
 		}},
+		{"comma after", "ver: v1\npkg: \"{{ ver }},extra\"\n", nil},
+		{"statement after", "ver: v1\npkg: \"{{ ver }}{% if ver %}y{% endif %}\"\n", nil},
+		{"list waits", "pkg:\n  - \"{{ b }}-1\"\nb: \"{{ c }}\"\nc: z\n", []string{
+			`for_each = local.pkg package { name = item.value }`,
+			`variable "pkg" { type = list(string) default = null`,
+			`b = var.b != null ? var.b : var.c`,
+			`pkg = var.pkg != null ? var.pkg : [ "${local.b}-1", ]`,
+		}},
 		{"self", "pkg: \"x-{{ pkg }}\"\n", nil},
 		{"fact", "pkg: \"app-{{ ansible_facts.architecture }}\"\n", nil},
 		{"bool", "on_: true\npkg: \"app-{{ on_ }}\"\n", nil},
@@ -135,5 +143,18 @@ func TestJinjaBlocks(t *testing.T) {
 		if got, want := jinjaBlocks(s), re.FindAllStringSubmatchIndex(s, -1); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%q: got %v, want %v", s, got, want)
 		}
+	}
+}
+
+// A default whose value would take the defaults built from others past
+// maxDefaultBytes, text after its last {{ }} included, stays, and says
+// why (#2386).
+func TestDefaultInterpolationBudget(t *testing.T) {
+	defer func(b int) { maxDefaultBytes = b }(maxDefaultBytes)
+	maxDefaultBytes = 10
+	res, _ := filledIn(t, map[string]string{"defaults/main.yml": "ver: abcdefgh\npkg: \"{{ ver }}-xyz\"\nb: \"{{ ver }}\"\n", "tasks/main.yml": "- package: {name: \"{{ pkg }}\"}\n- package: {name: \"{{ b }}\"}\n"})
+	v := string(res.Files["variables.tf"])
+	if !strings.Contains(v, `variable "b" {`) || !strings.Contains(v, `Default "pkg" (defaults/main.yml line 2) fills in, with the defaults it's built from, to more than the 0 MiB`) {
+		t.Errorf("want b kept and pkg withheld for its size:\n%s", v)
 	}
 }
