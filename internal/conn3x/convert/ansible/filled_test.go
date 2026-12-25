@@ -210,6 +210,35 @@ func TestConvertBounded(t *testing.T) {
 		}
 	}
 
+	// A set_fact chain just under maxDefaultBytes, read by 8 tasks and by
+	// 100: each reader wrote it out again, about 19 s each (#2397: 8
+	// readers took 150 s), so what expandFacts writes counts across them.
+	for _, readers := range []int{8, 100} {
+		var facts strings.Builder
+		for i := 28; i >= 1; i-- {
+			fmt.Fprintf(&facts, "- set_fact:\n    d%d: \"", i)
+			for j := i + 1; j <= 28; j++ {
+				fmt.Fprintf(&facts, "{{ d%d }}", j)
+			}
+			facts.WriteString("x\"\n")
+		}
+		facts.WriteString(strings.Repeat("- file: {path: \"/x/{{ d1 }}\", state: directory}\n", readers))
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		res, took = filledIn(t, map[string]string{"tasks/main.yml": facts.String()})
+		runtime.ReadMemStats(&after)
+		if !raceOn && took > 45*time.Second {
+			t.Errorf("28 set_facts, %d readers: took %v", readers, took)
+		}
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 8000 {
+			t.Errorf("28 set_facts, %d readers: allocated %d MB", readers, mb)
+		}
+		if res.Converted != 0 || len(res.Review) != 28+readers {
+			t.Errorf("28 set_facts, %d readers: %d converted, review %d", readers, res.Converted, len(res.Review))
+		}
+	}
+
 	// A default that repeats a 16 MiB one stops reading it once it's past
 	// what's left of maxDefaultBytes, by {{ }} block or by + operand, not
 	// once it has built all of it (#2388).
@@ -240,4 +269,55 @@ func TestConvertBounded(t *testing.T) {
 	chain.WriteString("  tasks:\n    - shell: \"lftp {{ v40 }}@h\"\n")
 	res, _ = filledIn(t, map[string]string{"site.yml": chain.String()})
 	leaks(t, res, "ZZSx")
+}
+
+// What render writes in place of facts' names counts toward
+// maxDefaultBytes across all the role's readers, a failed try's bytes
+// included; a reader past it says why, a package's name too (#2397).
+func TestFactBudget(t *testing.T) {
+	defer func(b int) { maxDefaultBytes = b }(maxDefaultBytes)
+	facts := "- set_fact:\n    b: \"{{ base }}-x\"\n- set_fact:\n    a: \"{{ b }}-y\"\n"
+	why := "fills in, with the facts it's built from, past the 0 MiB the converter fills in from a role's facts in all"
+	reasons := func(readers string) []string {
+		res, _ := filledIn(t, map[string]string{"defaults/main.yml": "base: app\n", "tasks/main.yml": facts + readers})
+		var out []string
+		for _, r := range res.Review {
+			out = append(out, r.Reason)
+		}
+		return out
+	}
+	maxDefaultBytes = 3
+	for _, reader := range []string{"file: {path: \"/{{ a }}\", state: directory}", "package: {name: \"{{ a }}\"}", "service: {name: \"{{ a }}\", state: started}"} {
+		if got := reasons("- " + reader + "\n"); len(got) != 1 || !strings.HasSuffix(got[0], why) {
+			t.Errorf("%s: review %q", reader, got)
+		}
+	}
+	// "/{{ a }}" grows by 7 bytes: one reader fits in 10, the second
+	// doesn't.
+	maxDefaultBytes = 10
+	read := "- file: {path: \"/{{ a }}\", state: directory}\n"
+	if got := reasons(read + read); len(got) != 1 || got[0] != "path "+why {
+		t.Errorf("two readers: review %q", got)
+	}
+	// One that needs 14 bytes fails, and uses up what's left.
+	if got := reasons("- file: {path: \"/{{ a }}/{{ a }}\", state: directory}\n" + read); len(got) != 2 || got[1] != "path "+why {
+		t.Errorf("a failed reader, then one that would fit: review %q", got)
+	}
+}
+
+// expandFacts stops writing a pass once it's past what's left, not at
+// the end of the pass, which here would be 256 MiB (#2397).
+func TestExpandFactsStopsInPass(t *testing.T) {
+	r := &role{facts: map[string]string{"a": strings.Repeat("{{ b }}", 4096), "b": strings.Repeat("x", 64<<10)}}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, ok := r.expandFacts("{{ a }}")
+	runtime.ReadMemStats(&after)
+	if ok || r.factBytes != maxDefaultBytes {
+		t.Errorf("ok %v, factBytes %d", ok, r.factBytes)
+	}
+	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 800 {
+		t.Errorf("allocated %d MB", mb)
+	}
 }

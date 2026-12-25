@@ -129,6 +129,14 @@ type role struct {
 	// bigDefaults are the defaults withheld for that, and those built
 	// from one, whose notes and readers say so (#2388).
 	bigDefaults map[string]bool
+	// need is the most bytes the read needed at a check, and missing the
+	// names it read that aren't kept, so the read needn't run again to
+	// tell whether it would stop on one withheld (#2397).
+	need    int
+	missing []string
+	// factBytes is what expandFacts has written for the role's readers,
+	// of maxDefaultBytes (#2397).
+	factBytes int
 	// lists are the defaults that are lists of plain values, kept apart
 	// so only a loop over one uses them; listUsed are those a loop, a
 	// when's length or an argument's join reads, which become variables,
@@ -304,8 +312,7 @@ func (r *role) interpolate(k, loopVar string, items []*yaml.Node) (vals, exprs, 
 		last = 0
 		for _, m := range blocks {
 			h, x, names, ok := r.textExpr(e.Value[m[2]:m[3]], k, loopVar)
-			if size += m[0] - last + len(x); size > maxDefaultBytes-r.defaultBytes {
-				r.overRoom = true
+			if size += m[0] - last + len(x); r.over(size) {
 				return nil, nil, nil, false
 			}
 			if !ok {
@@ -332,11 +339,18 @@ func (r *role) interpolate(k, loopVar string, items []*yaml.Node) (vals, exprs, 
 		exprs = append(exprs, markTemplate(expr.String()+e.Value[last:]))
 		size += len(e.Value) - last
 	}
-	if size > maxDefaultBytes-r.defaultBytes {
-		r.overRoom = true
+	if r.over(size) {
 		return nil, nil, nil, false
 	}
 	return vals, exprs, refs, true
+}
+
+// over notes that the value interpolate reads needs n bytes, and is whether
+// that's more than what's left of maxDefaultBytes.
+func (r *role) over(n int) bool {
+	r.need = max(r.need, n)
+	r.overRoom = r.overRoom || n > maxDefaultBytes-r.defaultBytes
+	return n > maxDefaultBytes-r.defaultBytes
 }
 
 // jinjaBlocks is what (?s)\{\{(.*?)\}\} finds in s, every match's
@@ -382,8 +396,9 @@ func (r *role) textExpr(e, k, loopVar string) (hcl, val string, refs []string, o
 	}
 	text := func(n string) *roleDefault {
 		d := r.defaults[n]
-		if d == nil && r.bigDefaults[n] {
-			r.overRoom = true
+		if d == nil {
+			r.overRoom = r.overRoom || r.bigDefaults[n]
+			r.missing = append(r.missing, n)
 		}
 		if n == k || n == loopVar || d == nil || d.boolean || d.number || d.item {
 			return nil
@@ -419,8 +434,7 @@ func (r *role) textExpr(e, k, loopVar string) (hcl, val string, refs []string, o
 				if d == nil {
 					return "", "", false
 				}
-				if v.Len()+len(d.value) > maxDefaultBytes-r.defaultBytes {
-					r.overRoom = true
+				if r.over(v.Len() + len(d.value)) {
 					return "", "", false
 				}
 				guard(&h)
@@ -842,6 +856,9 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	}
 	bigWhy := fmt.Sprintf("fills in, with the defaults it's built from, to more than the %d MiB the converter keeps of a role's defaults", maxDefaultBytes>>20)
 	var big []string // withheld for their size, whose waiters to read again
+	// What each one's last failed read needed, and the names it found
+	// that aren't kept.
+	needOf, missingOf := make([]int, len(pending)), make([][]string, len(pending))
 	for i := range pending {
 		cur[i], queued[i] = i, true
 	}
@@ -859,13 +876,14 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			// The values kept may hold maxDefaultBytes in all: each can
 			// double what the next holds, so 32 defaults that each name
 			// every later one held 4 GiB (#2386).
-			r.overRoom = false
+			r.overRoom, r.need, r.missing = false, 0, nil
 			vals, exprs, refs, ok := r.interpolate(k, loopVar, items)
 			if r.overRoom {
 				pending[i].why, r.bigDefaults[k] = bigWhy, true
 				big = append(big, k)
 			}
 			if !ok || list && len(slices.Compact(slices.Sorted(slices.Values(vals)))) != len(vals) {
+				needOf[i], missingOf[i] = r.need, r.missing
 				// Wait on each pending default it may name, once: what
 				// waits on a default is dropped only when it's kept, so
 				// one that fails again still waits on every other name.
@@ -918,9 +936,12 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			order = append(order, k)
 		}
 	}
-	// One that waits on a default withheld for its size stops on it, when
-	// that's where it stops first, and is withheld for its size too. Nothing
-	// is kept any more, so each fails as it did (#2388).
+	// One that waits on a default withheld for its size, read again, would
+	// stop on it, or on what's left of maxDefaultBytes, and is withheld for
+	// its size too (#2388). Nothing is kept any more, so it would read as
+	// its last read did, and what that read needed and found tells, without
+	// reading it again, which took 54 s for 1,000 such defaults (#2397).
+	room := maxDefaultBytes - r.defaultBytes
 	for len(big) > 0 {
 		n := big[len(big)-1]
 		big = big[:len(big)-1]
@@ -929,9 +950,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			if _, done := r.computed[k]; done || r.bigDefaults[k] {
 				continue
 			}
-			r.overRoom = false
-			r.interpolate(k, loopVar, itemsOf(pending[w]))
-			if r.overRoom {
+			if needOf[w] > room || slices.Contains(missingOf[w], n) {
 				pending[w].why, r.bigDefaults[k] = bigWhy, true
 				big = append(big, k)
 			}

@@ -104,23 +104,26 @@ func (c *converter) plainFacts() map[string]string {
 }
 
 // expandFacts writes each plain fact's text in place of its name, so render
-// sees only role defaults and literal text. ok is false once the text would
-// hold more than maxDefaultBytes: a fact can name every later one, so each
-// pass could multiply it (#2388).
+// sees only role defaults and literal text. ok is false once what it writes,
+// for all the role's readers, failed tries included, would pass
+// maxDefaultBytes: a fact can name every later one, so each pass could
+// multiply it (#2388), and each reader paid for it again (#2397).
 func (r *role) expandFacts(s string) (_ string, ok bool) {
 	if r == nil || len(r.facts) == 0 {
 		return s, true
 	}
+	room, in := maxDefaultBytes-r.factBytes, len(s)
 	for i := 0; i < 8 && jinja.MatchString(s); i++ {
 		size := len(s)
 		next := jinja.ReplaceAllStringFunc(s, func(m string) string {
-			if v, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok && size <= maxDefaultBytes {
+			if v, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok && size-in <= room {
 				size += len(v) - len(m)
 				return v
 			}
 			return m
 		})
-		if size > maxDefaultBytes {
+		if size-in > room {
+			r.factBytes = maxDefaultBytes
 			return "", false
 		}
 		if next == s {
@@ -128,6 +131,7 @@ func (r *role) expandFacts(s string) (_ string, ok bool) {
 		}
 		s = next
 	}
+	r.factBytes += max(len(s)-in, 0)
 	return s, true
 }
 
