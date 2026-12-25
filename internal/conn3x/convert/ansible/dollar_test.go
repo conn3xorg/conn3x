@@ -4,7 +4,6 @@
 package ansible
 
 import (
-	"regexp"
 	"strings"
 	"testing"
 
@@ -102,13 +101,10 @@ func TestDollarBeforeInterpolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	main := string(res.Files["main.circuit.hcl"])
-	m := regexp.MustCompile(`\[for f in \[(".*?")(?:, |\])`).FindStringSubmatch(main)
-	if want := `"${local.os_distribution[name]}-${"$"}${local.os_version[name]}.yml"`; m == nil || m[1] != want || render(t, m[1]) != "Ubuntu-$24.04.yml" {
-		t.Errorf("first_found: want %s rendering Ubuntu-$24.04.yml in\n%s", want, main)
-	}
-	if !strings.Contains(main, `vars_files = [`) {
-		t.Errorf("first_found: no vars_files in\n%s", main)
+	// Ansible expands $VAR in the name from the environment, so it could
+	// load a file outside the role: every value is withheld.
+	if main := string(res.Files["main.circuit.hcl"]); strings.Contains(main, "apache2") || strings.Contains(main, `vars_files = [`) {
+		t.Errorf("first_found with a $ kept its values:\n%s", main)
 	}
 }
 
@@ -157,9 +153,8 @@ cpus: "$${{ ansible_processor_vcpus }}"
 	if err != nil {
 		t.Fatal(err)
 	}
-	main := string(res.Files["main.circuit.hcl"])
-	ff := regexp.MustCompile(`\[for f in \[(".*?")(?:, |\])`).FindStringSubmatch(main)
-	if want := `"${"$"}${local.os_distribution[name]}.yml"`; ff == nil || ff[1] != want || render(t, ff[1]) != "$Ubuntu.yml" {
-		t.Errorf("first_found: want %s rendering $Ubuntu.yml in\n%s", want, main)
+	// A $ in the name withholds every value, as above.
+	if main := string(res.Files["main.circuit.hcl"]); strings.Contains(main, "apache2") || strings.Contains(main, `vars_files = [`) {
+		t.Errorf("first_found with a $ kept its values:\n%s", main)
 	}
 }

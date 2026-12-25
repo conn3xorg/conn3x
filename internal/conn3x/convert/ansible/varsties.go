@@ -89,7 +89,7 @@ func (c *converter) includeVars(t, args map[string]*yaml.Node, s *varsSink, from
 	}
 	if dir := args["dir"]; dir != nil {
 		d := scalar(dir)
-		if dir.Kind != yaml.ScalarNode || d == "" || jinjaIn(d) || !c.foundIn(s, from, d, true) {
+		if dir.Kind != yaml.ScalarNode || d == "" || jinjaIn(d) || expands(d) || !c.foundIn(s, from, d, true) {
 			s.unread()
 		}
 		return
@@ -114,7 +114,7 @@ func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) b
 		f, from = f[len(m):], "\x00root"
 	}
 	switch {
-	case f == "" || path.IsAbs(f) || filepath.IsAbs(f) || strings.Contains(f, `\`) || dotDot(f):
+	case f == "" || path.IsAbs(f) || filepath.IsAbs(f) || strings.Contains(f, `\`) || dotDot(f) || expands(f):
 		return false
 	case jinjaIn(f):
 		// Only the OS facts Ansible sets may build the name: a variable the
@@ -140,7 +140,7 @@ func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) b
 			}
 		}
 		n := full.String()
-		return ok && filepath.IsLocal(n) && !dotDot(n) && !strings.Contains(n, `\`) && stays(f) && c.matchIn(s, from, f, glob)
+		return ok && filepath.IsLocal(n) && !dotDot(n) && !expands(n) && stays(f) && c.matchIn(s, from, f, glob)
 	case glob:
 		return !strings.Contains(path.Clean(f), "..") && c.globIn(s, from, f)
 	default:
@@ -148,9 +148,18 @@ func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) b
 	}
 }
 
+// expands reports whether Ansible would expand the name f to a path the
+// converter can't see: a leading ~ to a home directory, $VAR or ${VAR}
+// to the environment.
+func expands(f string) bool {
+	return strings.HasPrefix(f, "~") || strings.Contains(f, "$")
+}
+
 // factNames are the variables an include_vars name built from a fact
 // reads: set anywhere in the tree, ansible_facts as a map too, the fact
-// could hold ../ and the name load a file outside it.
+// could hold ../ and the name load a file outside it. connectionVar
+// already withholds every value for any ansible_ name but ansible_facts
+// the tree sets; the names stay here so this rule doesn't lean on that.
 var factNames = []string{"ansible_facts", "ansible_os_family", "ansible_distribution", "ansible_distribution_version", "ansible_distribution_major_version"}
 
 // factNamed notes that an include_vars name trusts a fact, for the tie

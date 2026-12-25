@@ -442,3 +442,60 @@ func TestIncludeVarsFactsKeeps(t *testing.T) {
 		})
 	}
 }
+
+// A name Ansible expands, from ~ to a home directory or from $VAR or
+// ${VAR} to the environment, could load a file outside the tree, so it
+// withholds even when a file in the tree has its shape; so does a name
+// with a \, a separator on Windows.
+func TestIncludeVarsExpandedName(t *testing.T) {
+	for name, decoy := range map[string]string{
+		"~/outside.yml":                       "vars/~/outside.yml",
+		"~root/outside.yml":                   "vars/~root/outside.yml",
+		"{{ '~' }}/outside.yml":               "vars/~/outside.yml",
+		"~{{ '' }}/outside.yml":               "vars/~/outside.yml",
+		"{{ '~' + 'root' }}/outside.yml":      "vars/~root/outside.yml",
+		"$UPDIR/outside.yml":                  "vars/$UPDIR/outside.yml",
+		"${UPDIR}/outside.yml":                "vars/${UPDIR}/outside.yml",
+		"{{ '$' + 'UPDIR' }}/outside.yml":     "vars/$UPDIR/outside.yml",
+		"{{ ansible_os_family }}$UPDIR/o.yml": "vars/Debian$UPDIR/o.yml",
+		`..\..\outside.yml`:                   `vars/..\..\outside.yml`,
+		`\outside.yml`:                        `vars/\outside.yml`, // rooted on Windows
+	} {
+		t.Run(name, func(t *testing.T) {
+			roleLeaks(t, map[string]string{"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", decoy: "x: 1\n",
+				"tasks/main.yml": "- include_vars: '" + strings.ReplaceAll(name, "'", "''") + "'\n" + plainLine("seed")})
+		})
+	}
+	for _, d := range []string{"~/x", "$UPDIR/x"} {
+		t.Run("dir "+d, func(t *testing.T) {
+			roleLeaks(t, map[string]string{"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", "vars/" + d + "/a.yml": "x: 1\n",
+				"tasks/main.yml": "- include_vars: {dir: '" + d + "'}\n" + plainLine("seed")})
+		})
+	}
+}
+
+// Each OS fact a name reads, set by the tree under its own name, could
+// hold ../ (see factNames).
+func TestIncludeVarsInjectedFacts(t *testing.T) {
+	for fact, name := range map[string]string{
+		"ansible_os_family":                  "{{ ansible_os_family }}.yml",
+		"ansible_distribution":               "{{ ansible_distribution }}.yml",
+		"ansible_distribution_version":       "{{ ansible_distribution_version }}.yml",
+		"ansible_distribution_major_version": "{{ ansible_distribution_major_version }}.yml",
+	} {
+		set := "{" + fact + ": ../../outside}"
+		inc := "- include_vars: \"" + name + "\"\n"
+		for src, files := range map[string]map[string]string{
+			"defaults":  {"defaults/main.yml": "seed: ZZS1\n" + fact + ": ../../outside\n", "tasks/main.yml": inc + plainLine("seed")},
+			"vars/main": {"vars/main.yml": fact + ": ../../outside\n", "tasks/main.yml": inc + plainLine("seed")},
+			"set_fact":  {"tasks/main.yml": "- set_fact: " + set + "\n" + inc + plainLine("seed")},
+			"task vars": {"tasks/main.yml": inc + "  vars: " + set + "\n" + plainLine("seed")},
+		} {
+			if files["defaults/main.yml"] == "" {
+				files["defaults/main.yml"] = "seed: ZZS1\n"
+			}
+			files["vars/a.yml"], files["../outside.yml"] = "x: 1\n", "db_password: \"{{ seed }}\"\n"
+			t.Run(fact+"/"+src, func(t *testing.T) { roleLeaks(t, files) })
+		}
+	}
+}
