@@ -279,13 +279,20 @@ func (r *role) interpolate(k, loopVar string, items []*yaml.Node) (vals, exprs, 
 			continue
 		}
 		// A comma could split a package name.
-		lit := jinjaBlock.ReplaceAllString(e.Value, "")
-		if why != "a Jinja expression" || strings.Contains(lit, "{{") || strings.Contains(lit, "{%") || strings.Contains(lit, "{#") || strings.Contains(lit, ",") {
+		blocks := jinjaBlocks(e.Value)
+		var lit strings.Builder
+		last := 0
+		for _, m := range blocks {
+			lit.WriteString(e.Value[last:m[0]])
+			last = m[1]
+		}
+		lit.WriteString(e.Value[last:])
+		if l := lit.String(); why != "a Jinja expression" || strings.Contains(l, "{{") || strings.Contains(l, "{%") || strings.Contains(l, "{#") || strings.Contains(l, ",") {
 			return nil, nil, nil, false
 		}
 		var val, expr strings.Builder
-		last := 0
-		for _, m := range jinjaBlock.FindAllStringSubmatchIndex(e.Value, -1) {
+		last = 0
+		for _, m := range blocks {
 			h, x, names, ok := r.textExpr(e.Value[m[2]:m[3]], k, loopVar)
 			if !ok {
 				return nil, nil, nil, false
@@ -313,9 +320,28 @@ func (r *role) interpolate(k, loopVar string, items []*yaml.Node) (vals, exprs, 
 	return vals, exprs, refs, true
 }
 
+// jinjaBlocks is what (?s)\{\{(.*?)\}\} finds in s, every match's
+// submatch indices. The regexp's backtracker clears its state for each
+// match, so a default naming n others took n times its length to read,
+// on every retry (#2384).
+func jinjaBlocks(s string) (ms [][]int) {
+	for at := 0; ; {
+		i := strings.Index(s[at:], "{{")
+		if i < 0 {
+			return ms
+		}
+		i += at
+		j := strings.Index(s[i+2:], "}}")
+		if j < 0 {
+			return ms
+		}
+		j += i + 2
+		ms, at = append(ms, []int{i, j + 2, i + 2, j}), j+2
+	}
+}
+
 var (
-	jinjaBlock = regexp.MustCompile(`(?s)\{\{(.*?)\}\}`)
-	textToken  = regexp.MustCompile(`^\s*('[^'\\]*'|"[^"\\]*"|[A-Za-z_][A-Za-z0-9_]*|\+|~)\s*`)
+	textToken = regexp.MustCompile(`^\s*('[^'\\]*'|"[^"\\]*"|[A-Za-z_][A-Za-z0-9_]*|\+|~)\s*`)
 )
 
 // textExpr reads the inside of a {{ }} in a default k when it's text
@@ -781,7 +807,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 		isPending[p.kv[0].Value] = true
 	}
 	waiting := map[string][]int{}
-	cur, queued := make(pendingQueue, len(pending)), make([]bool, len(pending))
+	cur, queued, registered := make(pendingQueue, len(pending)), make([]bool, len(pending)), make([]bool, len(pending))
 	for i := range pending {
 		cur[i], queued[i] = i, true
 	}
@@ -801,7 +827,14 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			}
 			vals, exprs, refs, ok := r.interpolate(k, loopVar, items)
 			if !ok || list && len(slices.Compact(slices.Sorted(slices.Values(vals)))) != len(vals) {
-				// Wait on each pending default it may name.
+				// Wait on each pending default it may name, once: what
+				// waits on a default is dropped only when it's kept, so
+				// one that fails again still waits on every other name.
+				// Naming them all again each retry was quadratic (#2384).
+				if registered[i] {
+					continue
+				}
+				registered[i] = true
 				seen := map[string]bool{}
 				for _, e := range items {
 					for _, n := range defaultName.FindAllString(e.Value, -1) {
