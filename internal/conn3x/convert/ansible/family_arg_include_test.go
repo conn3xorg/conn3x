@@ -56,8 +56,10 @@ func TestFamilyArgUnfollowedIncludeSetsName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(res.Review) != 1 || !strings.Contains(string(res.Files["main.circuit.hcl"]), `{ debian = "apache2", redhat = "httpd" }[local.os_family[each.key]]`) {
-			t.Errorf("review %+v, want Install converted per family:\n%s", res.Review, res.Files["main.circuit.hcl"])
+		// {{ site }} could hold ../ and load a file outside the role, so
+		// the include withholds every name, web_pkg too (#2262).
+		if main := string(res.Files["main.circuit.hcl"]); strings.Contains(main, `"apache2"`) || !strings.Contains(reasons(res), `refers to "web_pkg", a secret`) {
+			t.Errorf("review %+v, want Install withheld:\n%s", res.Review, main)
 		}
 	})
 }

@@ -267,3 +267,83 @@ func TestNoLogKeeps(t *testing.T) {
 		})
 	}
 }
+
+// An include_vars name built from a variable the user sets, as
+// "{{ site }}.yml" is, could load a file outside the tree the secret scan
+// reads, so it withholds every name; one built from a fact Ansible sets,
+// or a literal, is still read (#2262).
+func TestIncludeVarsJinjaNameLeaves(t *testing.T) {
+	out := "db_password: \"{{ seed }}\"\n"
+	inc := "- include_vars: \"{{ site }}.yml\"\n" + plainLine("seed")
+	// The role is at role/ and the file it reaches at the top, above it.
+	for name, files := range map[string]map[string]string{
+		"role default": {"defaults/main.yml": "seed: ZZS1\nsite: ../../outside\n", "vars/a.yml": "x: 1\n", "tasks/main.yml": inc, "../outside.yml": out},
+		"task var": {"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", "../outside.yml": out,
+			"tasks/main.yml": "- include_vars: \"{{ site }}.yml\"\n  vars: {site: ../../outside}\n" + plainLine("seed")},
+		// Set nowhere in the role: an extra var or the play gives it.
+		"extra var": {"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", "tasks/main.yml": inc, "../outside.yml": out},
+	} {
+		t.Run(name, func(t *testing.T) { roleLeaks(t, files) })
+	}
+	t.Run("absolute", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "outside.yml"), out)
+		roleLeaks(t, map[string]string{"defaults/main.yml": "seed: ZZS1\nsite: " + filepath.Join(dir, "outside") + "\n", "vars/a.yml": "x: 1\n", "tasks/main.yml": inc})
+	})
+	// The play is at p/, its role at p/roles/r/, and the file above p/.
+	up := "../../../../outside"
+	play := func(site, inv string) func(t *testing.T) {
+		return func(t *testing.T) {
+			dir := writeRole(t, map[string]string{"p/site.yml": site, "outside.yml": out,
+				"p/roles/r/defaults/main.yml": "seed: ZZS1\n", "p/roles/r/vars/a.yml": "x: 1\n", "p/roles/r/tasks/main.yml": inc})
+			opts := Options{Roles: true}
+			if inv != "" {
+				writeFile(t, filepath.Join(dir, "p", "hosts.yml"), inv)
+				i, err := ReadInventory(filepath.Join(dir, "p", "hosts.yml"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.Inventory = i
+			}
+			res, err := ConvertWith(filepath.Join(dir, "p", "site.yml"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, "ZZS")
+		}
+	}
+	t.Run("play var", play("- hosts: all\n  vars: {site: "+up+"}\n  roles: [r]\n", ""))
+	t.Run("role parameter", play("- hosts: all\n  roles:\n    - {role: r, site: "+up+"}\n", ""))
+	t.Run("inventory var", play("- hosts: all\n  roles: [r]\n", "all:\n  hosts: {h1: {}}\n  vars: {site: "+up+"}\n"))
+	t.Run("play task", func(t *testing.T) {
+		dir := writeRole(t, map[string]string{"outside.yml": out, "p/vars/a.yml": "x: 1\n",
+			"p/site.yml": "- hosts: all\n  vars: {seed: ZZS1, site: ../../outside}\n  tasks:\n    - include_vars: \"{{ site }}.yml\"\n    - name: l\n      file: {path: \"/opt/v={{ seed }}\", state: directory}\n"})
+		res, err := ConvertWith(filepath.Join(dir, "p", "site.yml"), Options{Roles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, "ZZS")
+	})
+}
+
+// The family pattern and a literal under vars/ keep a plain default that
+// nothing ties (#2262).
+func TestIncludeVarsJinjaNameKeeps(t *testing.T) {
+	for name, task := range map[string]string{
+		"family":       "- include_vars: \"{{ ansible_os_family }}.yml\"\n",
+		"distribution": "- include_vars: \"{{ ansible_distribution }}-{{ ansible_distribution_major_version }}.yml\"\n",
+		"literal":      "- include_vars: Debian.yml\n",
+		"literal vars": "- include_vars: vars/Debian.yml\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := ConvertRole(writeRole(t, map[string]string{"defaults/main.yml": "flag: \"on\"\n", "vars/Debian.yml": "x: 1\n", "vars/Ubuntu-24.yml": "x: 2\n",
+				"tasks/main.yml": task + plainLine("flag")}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`") {
+				t.Errorf("flag lost its default:\n%s", res.Files["README.md"])
+			}
+		})
+	}
+}

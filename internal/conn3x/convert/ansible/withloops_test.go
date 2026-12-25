@@ -26,17 +26,25 @@ func fileglobRole(terms string, extra map[string]string) map[string]string {
 }
 
 // An include_vars with_fileglob over the role's vars/ loads the host's
-// family file, as with_first_found with skip does, when no other pattern
-// can match a file whatever the caller sets.
+// family file, as with_first_found with skip does. A pattern built from a
+// variable the caller sets, as php_version, could reach outside the role,
+// which withholds every name (#2262).
 func TestWithFileglobVars(t *testing.T) {
-	const terms = "    - \"{{ role_path }}/vars/{{ ansible_facts.os_family }}.yml\"\n" +
-		"    - \"{{ role_path }}/vars/{{ ansible_facts.os_family }}-php{{ php_version }}.yml\"\n"
-	res, err := ConvertRole(writeRole(t, fileglobRole(terms, nil)))
+	const fam = "    - \"{{ role_path }}/vars/{{ ansible_facts.os_family }}.yml\"\n"
+	const terms = fam + "    - \"{{ role_path }}/vars/{{ ansible_facts.os_family }}-php{{ php_version }}.yml\"\n"
+	res, err := ConvertRole(writeRole(t, fileglobRole(fam, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if hcl := string(res.Files["main.circuit.hcl"]); len(res.Review) != 0 || !strings.Contains(hcl, `{ debian = "apache2", redhat = "httpd" }`) {
 		t.Errorf("review %+v\n%s", res.Review, hcl)
+	}
+	res, err = ConvertRole(writeRole(t, fileglobRole(terms, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hcl := string(res.Files["main.circuit.hcl"]); strings.Contains(hcl, `"apache2"`) {
+		t.Errorf("php_version's pattern kept the family's values:\n%s", hcl)
 	}
 
 	for name, c := range map[string]struct {

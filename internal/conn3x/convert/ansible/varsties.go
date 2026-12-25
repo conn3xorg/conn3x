@@ -26,7 +26,8 @@ import (
 // big to read, withholds every name. What's left is whether the name can
 // leave the tree, and anything that can withholds every name: an absolute
 // or outside path, a literal that isn't where Ansible looks first, Jinja
-// with a path in its strings, a name built from the loop variable other
+// with a path in its strings or that reads a variable but an OS fact
+// (#2262), a name built from the loop variable other
 // than {{ item }} itself, a first_found string with a list in it, a vault,
 // or extensions: (#2220).
 
@@ -116,10 +117,15 @@ func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) b
 	case f == "" || path.IsAbs(f) || filepath.IsAbs(f) || strings.Contains(f, `\`) || dotDot(f):
 		return false
 	case jinjaIn(f):
-		// shortcut: trusts that a variable in a Jinja name, as "{{ site }}.yml" has, holds no ../ that leaves the tree; every file in it the name could match must be a vars file. Withhold every name to close it (#2262).
+		// Only the OS facts Ansible sets may build the name: a variable the
+		// user sets, as "{{ site }}.yml" reads, could hold ../ or an
+		// absolute path, and an extra var overrides any value the converter
+		// reads, so it could load a file outside the tree (#2262). Every file
+		// in it the name could match must be a vars file.
 		// A with_fileglob pattern under {{ role_path }}/ is the role's own
 		// path, which nothing outside can match, so it may match none.
-		return stays(f) && c.matchIn(s, from, f, glob)
+		_, facts := nameTemplate(f)
+		return facts && stays(f) && c.matchIn(s, from, f, glob)
 	case glob:
 		return !strings.Contains(path.Clean(f), "..") && c.globIn(s, from, f)
 	default:
