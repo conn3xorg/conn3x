@@ -113,7 +113,8 @@ func networkConfig(platform string) func(*input) ([]step, string) {
 
 // networkPlatforms is the set of platforms a play's tasks configure, and
 // whether every task in it is a network module the converter translates.
-// A play with roles, or with any other task, isn't all network.
+// A play with roles, or with any other task than set_fact or include_vars,
+// isn't all network.
 func networkPlatforms(p map[string]*yaml.Node) (map[string]bool, bool) {
 	if p["roles"] != nil {
 		return nil, false
@@ -133,7 +134,9 @@ func networkPlatforms(p map[string]*yaml.Node) (map[string]bool, bool) {
 			mod, _ := moduleOf(task)
 			if platform, ok := networkModules[mod]; ok {
 				found[platform] = true
-			} else {
+			} else if mod != "set_fact" && mod != "include_vars" {
+				// Those only set variables, on the controller: a network
+				// play may hold its enable password in one (#2371).
 				all = false
 			}
 		}

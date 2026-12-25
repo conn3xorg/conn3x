@@ -893,12 +893,6 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	if become {
 		ssh.SetAttributeValue("become", cty.True)
 	}
-	if become && network && c.becomePassword(p, group) {
-		// The secret is never copied, only pointed at (v0.65.0).
-		c.needBecomePass = true
-		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
-		c.playIssue(cb, name, node, "has an enable password in ansible_become_password, which the converter never copies into a circuit; put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path")
-	}
 	if scalar(p["become_method"]) == "doas" {
 		if why := c.doasWhy(p, group, become, network); why != "" {
 			c.playIssue(cb, name, node, "sets become_method"+why+", so the steps below are written as if the play didn't set it")
@@ -1140,6 +1134,14 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 				markTied(x, ties, c.playSecrets)
 			}
 		}
+	}
+	// Here, once all holds what the tasks set too: set_fact, block and
+	// task vars, and the files an include_vars loads (#2371).
+	if k := c.becomePassword(p, group, all[len(invs):]); become && network && k != "" {
+		// The secret is never copied, only pointed at (v0.65.0).
+		c.needBecomePass = true
+		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
+		c.playIssue(cb, name, node, "has an enable password in "+k+", which the converter never copies into a circuit; put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path")
 	}
 	if c.graph != nil {
 		c.graph.add(ties)
@@ -2173,20 +2175,26 @@ func (c *converter) taskUser(t map[string]*yaml.Node, mod string, args map[strin
 	return true, ""
 }
 
-// becomePassword reports whether the play's vars, its vars_files or the
-// inventory give its hosts a become password, by either of its names.
-func (c *converter) becomePassword(p map[string]*yaml.Node, group *Group) bool {
+// becomePassword is the name, of its two, a become password for the
+// play's hosts is set by, or "": in srcs (its vars, vars_files, and what
+// its tasks set or load), its vars_prompt or the inventory.
+func (c *converter) becomePassword(p map[string]*yaml.Node, group *Group, srcs []*yaml.Node) string {
 	for _, k := range []string{"ansible_become_password", "ansible_become_pass"} {
-		for _, src := range append([]*yaml.Node{p["vars"]}, c.playFiles...) {
+		for _, src := range srcs {
 			if mapping(src)[k] != nil {
-				return true
+				return k
+			}
+		}
+		for _, e := range seq(p["vars_prompt"]) {
+			if scalar(mapping(e)["name"]) == k {
+				return k
 			}
 		}
 		if group != nil && len(group.Values(k)) > 0 {
-			return true
+			return k
 		}
 	}
-	return false
+	return ""
 }
 
 // doasWhy is why a play's become_method: doas can't go to its ssh block,
