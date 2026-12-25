@@ -457,18 +457,21 @@ func TestIncludeVarsExpandedName(t *testing.T) {
 		"{{ '~' + 'root' }}/outside.yml":      "vars/~root/outside.yml",
 		"$UPDIR/outside.yml":                  "vars/$UPDIR/outside.yml",
 		"${UPDIR}/outside.yml":                "vars/${UPDIR}/outside.yml",
+		"{{ '$' + 'UPDIR' }}/q/outside.yml":   "vars/p/q/outside.yml", // no $ in the file's path
 		"{{ '$' + 'UPDIR' }}/outside.yml":     "vars/$UPDIR/outside.yml",
 		"{{ ansible_os_family }}$UPDIR/o.yml": "vars/Debian$UPDIR/o.yml",
 		`..\..\outside.yml`:                   `vars/..\..\outside.yml`,
 		`\outside.yml`:                        `vars/\outside.yml`, // rooted on Windows
 	} {
-		t.Run(name, func(t *testing.T) {
+		// t.TempDir names its folder for the test, and a $ there would
+		// withhold on its own.
+		t.Run(strings.ReplaceAll(name, "$", "S"), func(t *testing.T) {
 			roleLeaks(t, map[string]string{"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", decoy: "x: 1\n",
 				"tasks/main.yml": "- include_vars: '" + strings.ReplaceAll(name, "'", "''") + "'\n" + plainLine("seed")})
 		})
 	}
 	for _, d := range []string{"~/x", "$UPDIR/x"} {
-		t.Run("dir "+d, func(t *testing.T) {
+		t.Run("dir "+strings.ReplaceAll(d, "$", "S"), func(t *testing.T) {
 			roleLeaks(t, map[string]string{"defaults/main.yml": "seed: ZZS1\n", "vars/a.yml": "x: 1\n", "vars/" + d + "/a.yml": "x: 1\n",
 				"tasks/main.yml": "- include_vars: {dir: '" + d + "'}\n" + plainLine("seed")})
 		})
@@ -541,6 +544,20 @@ func TestIncludeVarsDollarInLinkedRolePath(t *testing.T) {
 		t.Skip(err)
 	}
 	res, err := ConvertRole(filepath.Join(top, "lnk", "role"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
+}
+
+// And the link's own path, as given, when what it leads to has no $.
+func TestIncludeVarsDollarInLinkName(t *testing.T) {
+	top := writeRole(t, map[string]string{"plain/role/defaults/main.yml": "seed: ZZS1\n", "plain/role/vars/Debian.yml": "x: 1\n",
+		"plain/role/tasks/main.yml": "- include_vars: \"{{ ansible_os_family }}.yml\"\n" + plainLine("seed")})
+	if err := os.Symlink(filepath.Join(top, "plain"), filepath.Join(top, "l$K")); err != nil {
+		t.Skip(err)
+	}
+	res, err := ConvertRole(filepath.Join(top, "l$K", "role"))
 	if err != nil {
 		t.Fatal(err)
 	}
