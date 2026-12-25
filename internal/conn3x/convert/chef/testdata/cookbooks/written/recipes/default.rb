@@ -36,7 +36,7 @@ end
 cookbook_file '/srv/conn3x-fixture/d/root.conf'
 
 remote_file '/srv/conn3x-fixture/d/LICENSE' do
-  source 'https://raw.githubusercontent.com/conn3xorg/conn3x/7b473303c4b74c994c4c8eda111a464e5b56d2e2/LICENSE'
+  source 'http://127.0.0.1:8341/LICENSE'
   checksum '3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04'
 end
 
