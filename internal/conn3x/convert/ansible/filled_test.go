@@ -60,7 +60,7 @@ func TestConvertBounded(t *testing.T) {
 		files[fmt.Sprintf("roles/svc%d/tasks/main.yml", r)] = tasks.String()
 	}
 	files["site.yml"] = roles.String()
-	if _, took := filledIn(t, files); took > 20*time.Second {
+	if _, took := filledIn(t, files); !raceOn && took > 20*time.Second {
 		t.Errorf("50 roles: took %v", took)
 	}
 
@@ -73,7 +73,7 @@ func TestConvertBounded(t *testing.T) {
 	for i := range 500 {
 		fmt.Fprintf(&fan, "k%d: *b\n", i)
 	}
-	if _, took := filledIn(t, map[string]string{"vars/main.yml": fan.String(), "tasks/main.yml": "- shell: \"echo {{ k1 }}\"\n"}); took > 20*time.Second {
+	if _, took := filledIn(t, map[string]string{"vars/main.yml": fan.String(), "tasks/main.yml": "- shell: \"echo {{ k1 }}\"\n"}); !raceOn && took > 20*time.Second {
 		t.Errorf("alias fan-out: took %v", took)
 	}
 
@@ -88,7 +88,7 @@ func TestConvertBounded(t *testing.T) {
 	spans.WriteString("  tasks:\n    - shell: \"" + strings.Repeat("{{ y }} ", 2000) + "\"\n")
 	many.WriteString("  tasks:\n    - shell: \"" + strings.Repeat("x", 1<<20) + " {{ y }}\"\n")
 	for name, src := range map[string]string{"spans": spans.String(), "long text": many.String()} {
-		if _, took := filledIn(t, map[string]string{"site.yml": src}); took > 20*time.Second {
+		if _, took := filledIn(t, map[string]string{"site.yml": src}); !raceOn && took > 20*time.Second {
 			t.Errorf("%s: took %v", name, took)
 		}
 	}
@@ -108,7 +108,7 @@ func TestConvertBounded(t *testing.T) {
 	if _, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{}); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(start); took > 60*time.Second {
+	if took := time.Since(start); !raceOn && took > 60*time.Second {
 		t.Errorf("1,000 steps over a 1 MiB var: took %v", took)
 	}
 
