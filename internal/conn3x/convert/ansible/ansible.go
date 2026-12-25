@@ -579,13 +579,16 @@ type converter struct {
 	res        Result
 	hostVars   map[string]bool // groups that still need a hosts variable
 	needUser   bool
-	playNoLog  bool         // the current play sets no_log to anything but false
-	playNever  bool         // the current play is tagged never
-	playEnv    *yaml.Node   // the current play's environment, a mapping of plain strings, or nil
-	playFiles  []*yaml.Node // the current play's vars_files, read, in order
-	modDir     string       // an imported playbook's directory from the first one's, "" for the first
-	runAs      string       // who the current play's tasks run as, as an expression; empty when it's open
-	otherUser  string       // what in the current play makes Ansible run as someone a circuit wouldn't
+	// needBecomePass says a network play's ssh block reads
+	// var.become_password_file.
+	needBecomePass bool
+	playNoLog      bool         // the current play sets no_log to anything but false
+	playNever      bool         // the current play is tagged never
+	playEnv        *yaml.Node   // the current play's environment, a mapping of plain strings, or nil
+	playFiles      []*yaml.Node // the current play's vars_files, read, in order
+	modDir         string       // an imported playbook's directory from the first one's, "" for the first
+	runAs          string       // who the current play's tasks run as, as an expression; empty when it's open
+	otherUser      string       // what in the current play makes Ansible run as someone a circuit wouldn't
 	// playHandlers and playNotifies are the current play's handlers and what
 	// its tasks notify; notified is what a role's converted tasks notify.
 	playHandlers handlerSet
@@ -674,6 +677,9 @@ func (c *converter) run(plays *yaml.Node) Result {
 	loginVars := []struct{ name, desc string }{{"ssh_private_key_file", "Private key Conn3x logs in with."}}
 	if c.needUser {
 		loginVars = append([]struct{ name, desc string }{{"ssh_user", "User Conn3x logs in as."}}, loginVars...)
+	}
+	if c.needBecomePass {
+		loginVars = append(loginVars, struct{ name, desc string }{"become_password_file", "File holding the enable secret on one line, yours alone (chmod 600)."})
 	}
 	for _, v := range loginVars {
 		b := body.AppendNewBlock("variable", []string{v.name})
@@ -816,16 +822,21 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// A play of network device tasks logs in over the device's CLI, which
 	// is what a Conn3x network step does, so network_cli needs no TODO.
 	platforms, network := networkPlatforms(p)
-	onlyEOS := network && len(platforms) == 1 && platforms["eos"]
+	// An EOS or IOS ssh block takes become as enable (#2325); Junos and
+	// VyOS refuse it.
+	enables := network && !platforms["junos"] && !platforms["vyos"]
+	method := scalar(p["become_method"])
 	for _, k := range sortedKeys(p) {
 		conn := scalar(p[k])
 		switch {
 		case k == "connection" && (conn == "network_cli" || conn == "ansible.netcommon.network_cli") && network:
 		case k == "connection" && (conn == "network_cli" || conn == "ansible.netcommon.network_cli"):
 			c.playIssue(cb, name, node, "sets connection: network_cli but mixes network tasks with others; a circuit's steps share one ssh block, so split the network tasks into a play of their own")
-		case k == "become_method" && conn == "enable" && onlyEOS:
-		case k == "become" && network && !onlyEOS && truthy(conn):
-			c.playIssue(cb, name, node, "sets become, which only an Arista EOS ssh block takes, as enable; log in as a user whose session starts privileged instead")
+		case k == "become_method" && conn == "enable" && enables:
+		case k == "become_method" && enables && truthy(scalar(p["become"])):
+			c.playIssue(cb, name, node, "sets become_method to something other than enable, and a network device's ssh block takes become only as enable, so become is left off; set become = true in the ssh block if enable is what it means, or log in as a user whose session starts privileged")
+		case k == "become" && network && !enables && truthy(conn):
+			c.playIssue(cb, name, node, "sets become, which only an Arista EOS or Cisco IOS ssh block takes, as enable; log in as a user whose session starts privileged instead")
 		case k == "environment" && plainEnv(p[k]):
 			// Each command step gets it, under the task's own (#1753).
 			c.playEnv = p[k]
@@ -878,9 +889,15 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	ssh := cb.AppendNewBlock("ssh", nil).Body()
 	c.login(cb, ssh, name, node, group)
 	ssh.SetAttributeRaw("private_key_file", rawTokens("var.ssh_private_key_file"))
-	become := truthy(scalar(p["become"])) && (!network || onlyEOS)
+	become := truthy(scalar(p["become"])) && (!network || enables && (method == "" || method == "enable"))
 	if become {
 		ssh.SetAttributeValue("become", cty.True)
+	}
+	if become && network && c.becomePassword(p, group) {
+		// The secret is never copied, only pointed at (v0.65.0).
+		c.needBecomePass = true
+		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
+		c.playIssue(cb, name, node, "has an enable password in ansible_become_password, which the converter never copies into a circuit; put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path")
 	}
 	if scalar(p["become_method"]) == "doas" {
 		if why := c.doasWhy(p, group, become, network); why != "" {
@@ -2154,6 +2171,22 @@ func (c *converter) taskUser(t map[string]*yaml.Node, mod string, args map[strin
 		return false, "sets become_user without become, so Ansible runs it as " + user + " only if " + where + " if it always should"
 	}
 	return true, ""
+}
+
+// becomePassword reports whether the play's vars, its vars_files or the
+// inventory give its hosts a become password, by either of its names.
+func (c *converter) becomePassword(p map[string]*yaml.Node, group *Group) bool {
+	for _, k := range []string{"ansible_become_password", "ansible_become_pass"} {
+		for _, src := range append([]*yaml.Node{p["vars"]}, c.playFiles...) {
+			if mapping(src)[k] != nil {
+				return true
+			}
+		}
+		if group != nil && len(group.Values(k)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // doasWhy is why a play's become_method: doas can't go to its ssh block,
