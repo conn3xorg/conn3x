@@ -44,6 +44,13 @@ func TestDefaultInterpolation(t *testing.T) {
 		}},
 		{"filter", "ver: V1\npkg: \"app-{{ ver | lower }}\"\n", nil},
 		{"cycle", "pkg: \"{{ b }}\"\nb: \"{{ pkg }}-x\"\n", nil},
+		{"bare cycle", "pkg: \"{{ b }}\"\nb: \"{{ pkg }}\"\n", nil},
+		{"long cycle", "pkg: \"{{ b }}\"\nb: \"{{ c }}\"\nc: \"{{ pkg }}\"\n", nil},
+		{"chain backwards", "c: z\nb: \"{{ c }}-y\"\npkg: \"{{ b }}-x\"\n", []string{
+			`name = local.pkg`,
+			`pkg = var.pkg != null ? var.pkg : "${local.b}-x"`,
+			`b = var.b != null ? var.b : "${var.c}-y"`,
+		}},
 		{"self", "pkg: \"x-{{ pkg }}\"\n", nil},
 		{"fact", "pkg: \"app-{{ ansible_facts.architecture }}\"\n", nil},
 		{"bool", "on_: true\npkg: \"app-{{ on_ }}\"\n", nil},

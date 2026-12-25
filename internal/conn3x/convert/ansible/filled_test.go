@@ -112,6 +112,22 @@ func TestConvertBounded(t *testing.T) {
 		t.Errorf("1,000 steps over a 1 MiB var: took %v", took)
 	}
 
+	// A chain of 20,000 defaults, each built from the next, converts in
+	// bounded time: each is tried again only once the next is kept, not
+	// once a pass (#2207: 6,000 took 14 s, 20,000 over 90 s).
+	var links strings.Builder
+	for i := 1; i < 20000; i++ {
+		fmt.Fprintf(&links, "d%d: \"{{ d%d }}\"\n", i, i+1)
+	}
+	links.WriteString("d20000: app\n")
+	res, took := filledIn(t, map[string]string{"defaults/main.yml": links.String(), "tasks/main.yml": "- package: {name: \"{{ d1 }}\"}\n"})
+	if !raceOn && took > 20*time.Second {
+		t.Errorf("chain of 20,000 defaults: took %v", took)
+	}
+	if v := string(res.Files["variables.tf"]); !strings.Contains(v, `variable "d1" {`) || strings.Contains(v, `Default "d1"`) {
+		t.Errorf("chain of 20,000 defaults: d1 isn't kept")
+	}
+
 	// A chain of vars, 40 deep, read in a command line: the first link's
 	// value stays out (rescan 50's c_pv).
 	var chain strings.Builder
@@ -120,6 +136,6 @@ func TestConvertBounded(t *testing.T) {
 		fmt.Fprintf(&chain, "    v%d: \"{{ v%d }}\"\n", i, i-1)
 	}
 	chain.WriteString("  tasks:\n    - shell: \"lftp {{ v40 }}@h\"\n")
-	res, _ := filledIn(t, map[string]string{"site.yml": chain.String()})
+	res, _ = filledIn(t, map[string]string{"site.yml": chain.String()})
 	leaks(t, res, "ZZSx")
 }
