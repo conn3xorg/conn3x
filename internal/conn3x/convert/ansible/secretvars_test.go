@@ -4,9 +4,12 @@
 package ansible
 
 import (
+	"bytes"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 // leaks fails t for each file, review reason or note res holds secret in.
@@ -24,6 +27,12 @@ func leaks(t *testing.T, res Result, secret string) {
 		if strings.Contains(i.Reason, secret) || strings.Contains(i.Task, secret) {
 			t.Errorf("an issue holds the secret: %+v", i)
 		}
+	}
+	// What convert prints on stderr; stdout is the HCL.
+	var out bytes.Buffer
+	convert.Report(res.Result, &out, len(res.Files) > 0)
+	if strings.Contains(out.String(), secret) {
+		t.Errorf("the report holds the secret:\n%s", out.String())
 	}
 }
 
