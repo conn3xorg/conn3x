@@ -30,6 +30,9 @@ var (
 	maxSource               int64 = 10 << 20
 	maxTasks, maxTaskBytes        = 250000, 64 << 20
 	maxTaskWork, maxRunWork       = 1 << 30, 8 << 30
+	// maxDefaultBytes bounds the values of a role's defaults built from
+	// others, all told (#2386).
+	maxDefaultBytes = 64 << 20
 )
 
 // spend is what the tasks of a run hold so far, and whether that's more

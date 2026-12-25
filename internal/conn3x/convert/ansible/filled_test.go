@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +149,35 @@ func TestConvertBounded(t *testing.T) {
 	}
 	if v := string(res.Files["variables.tf"]); !strings.Contains(v, `variable "all" {`) || strings.Contains(v, `Default "all"`) {
 		t.Errorf("one default naming a chain of 2,000: all isn't kept")
+	}
+
+	// Defaults that each name every later one double in size down the
+	// file, so 32 held 4 GiB: past maxDefaultBytes the rest are withheld,
+	// in bounded time and memory (#2386: 28 took 7 s and 3 GB, 32 took
+	// 150 s and 10.6 GB).
+	for _, n := range []int{32, 40} {
+		var doubling strings.Builder
+		for i := 1; i <= n; i++ {
+			fmt.Fprintf(&doubling, "d%d: \"", i)
+			for j := i + 1; j <= n; j++ {
+				fmt.Fprintf(&doubling, "{{ d%d }}", j)
+			}
+			doubling.WriteString("x\"\n")
+		}
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		res, took = filledIn(t, map[string]string{"defaults/main.yml": doubling.String(), "tasks/main.yml": "- package: {name: \"{{ d1 }}\"}\n"})
+		runtime.ReadMemStats(&after)
+		if !raceOn && took > 20*time.Second {
+			t.Errorf("%d doubling defaults: took %v", n, took)
+		}
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 2000 {
+			t.Errorf("%d doubling defaults: allocated %d MB", n, mb)
+		}
+		if v := string(res.Files["variables.tf"]); !strings.Contains(v, "to more than the 64 MiB the converter keeps of a role's defaults") || strings.Contains(v, `variable "d1" {`) || !strings.Contains(v, fmt.Sprintf(`variable "d%d" {`, n)) {
+			t.Errorf("%d doubling defaults: the last isn't kept, or the first isn't withheld for its size:\n%s", n, v)
+		}
 	}
 
 	// A chain of vars, 40 deep, read in a command line: the first link's

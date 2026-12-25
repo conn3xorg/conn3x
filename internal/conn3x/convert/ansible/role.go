@@ -121,6 +121,11 @@ type role struct {
 	// and computedRefs the defaults each reads.
 	computed     map[string]string
 	computedRefs map[string][]string
+	// defaultBytes is what the values of the computed defaults kept so
+	// far hold, of maxDefaultBytes, and overRoom whether one interpolate
+	// read would take them past it (#2386).
+	defaultBytes int
+	overRoom     bool
 	// lists are the defaults that are lists of plain values, kept apart
 	// so only a loop over one uses them; listUsed are those a loop, a
 	// when's length or an argument's join reads, which become variables,
@@ -272,10 +277,12 @@ func (r *role) interpolate(k, loopVar string, items []*yaml.Node) (vals, exprs, 
 	if circuitLocals[k] {
 		return nil, nil, nil, false
 	}
+	size := 0 // the bytes of the values so far
 	for _, e := range items {
 		v, _, why := plainValue(e)
 		if why == "" {
 			vals, exprs = append(vals, v), append(exprs, hclString(v))
+			size += len(v)
 			continue
 		}
 		// A comma could split a package name.
@@ -294,6 +301,10 @@ func (r *role) interpolate(k, loopVar string, items []*yaml.Node) (vals, exprs, 
 		last = 0
 		for _, m := range blocks {
 			h, x, names, ok := r.textExpr(e.Value[m[2]:m[3]], k, loopVar)
+			if size += m[0] - last + len(x); size > maxDefaultBytes-r.defaultBytes {
+				r.overRoom = true
+				return nil, nil, nil, false
+			}
 			if !ok {
 				return nil, nil, nil, false
 			}
@@ -316,6 +327,11 @@ func (r *role) interpolate(k, loopVar string, items []*yaml.Node) (vals, exprs, 
 		}
 		vals = append(vals, v)
 		exprs = append(exprs, markTemplate(expr.String()+e.Value[last:]))
+		size += len(e.Value) - last
+	}
+	if size > maxDefaultBytes-r.defaultBytes {
+		r.overRoom = true
+		return nil, nil, nil, false
 	}
 	return vals, exprs, refs, true
 }
@@ -395,6 +411,10 @@ func (r *role) textExpr(e, k, loopVar string) (hcl, val string, refs []string, o
 			default:
 				d := text(t)
 				if d == nil {
+					return "", "", false
+				}
+				if v.Len()+len(d.value) > maxDefaultBytes-r.defaultBytes {
+					r.overRoom = true
 					return "", "", false
 				}
 				guard(&h)
@@ -825,7 +845,14 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			if list {
 				items = p.kv[1].Content
 			}
+			// The values kept may hold maxDefaultBytes in all: each can
+			// double what the next holds, so 32 defaults that each name
+			// every later one held 4 GiB (#2386).
+			r.overRoom = false
 			vals, exprs, refs, ok := r.interpolate(k, loopVar, items)
+			if r.overRoom {
+				pending[i].why = fmt.Sprintf("fills in, with the defaults it's built from, to more than the %d MiB the converter keeps of a role's defaults", maxDefaultBytes>>20)
+			}
 			if !ok || list && len(slices.Compact(slices.Sorted(slices.Values(vals)))) != len(vals) {
 				// Wait on each pending default it may name, once: what
 				// waits on a default is dropped only when it's kept, so
@@ -859,6 +886,9 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 				}
 			}
 			delete(waiting, k)
+			for _, v := range vals {
+				r.defaultBytes += len(v)
+			}
 			r.computedRefs[k] = refs
 			if p.ignored != "" {
 				vb.AppendNewline()
