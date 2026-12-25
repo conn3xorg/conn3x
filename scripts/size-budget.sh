@@ -322,7 +322,10 @@ converter_budget=4608000
 # the rest at 3,326 KB; 5 KB to spare.
 # 3,353 KB: room for locale_gen (#1979), rebased onto 6f925c03, which
 # measures the rest at 3,348 KB; 5 KB to spare.
-rest_budget=3353000
+# 3,386 KB: with #2371, CI's build puts the rest at 3,381 KB and the
+# converters at 4,571 KB (locally 3,348 and 4,604), as the table moves
+# between the two; 5 KB to spare.
+rest_budget=3386000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
