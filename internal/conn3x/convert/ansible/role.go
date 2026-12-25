@@ -126,6 +126,9 @@ type role struct {
 	// read would take them past it (#2386).
 	defaultBytes int
 	overRoom     bool
+	// bigDefaults are the defaults withheld for that, and those built
+	// from one, whose notes and readers say so (#2388).
+	bigDefaults map[string]bool
 	// lists are the defaults that are lists of plain values, kept apart
 	// so only a loop over one uses them; listUsed are those a loop, a
 	// when's length or an argument's join reads, which become variables,
@@ -379,6 +382,9 @@ func (r *role) textExpr(e, k, loopVar string) (hcl, val string, refs []string, o
 	}
 	text := func(n string) *roleDefault {
 		d := r.defaults[n]
+		if d == nil && r.bigDefaults[n] {
+			r.overRoom = true
+		}
 		if n == k || n == loopVar || d == nil || d.boolean || d.number || d.item {
 			return nil
 		}
@@ -587,7 +593,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	base := filepath.Base(abs)
 	// A Galaxy role installs as namespace.name.
 	name := convert.Slug(base[strings.LastIndex(base, ".")+1:])
-	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, lists: map[string][]string{}, listUsed: map[string]bool{}, listLoop: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, secretNames: map[string]bool{}, secretVia: map[string]bool{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
+	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, bigDefaults: map[string]bool{}, lists: map[string][]string{}, listUsed: map[string]bool{}, listLoop: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, secretNames: map[string]bool{}, secretVia: map[string]bool{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
 	c := &converter{dir: dir, root: root, rootDir: dir, role: r, depsCalled: depsCalled, entry: entry, notified: map[string]bool{}, hostModules: hostModules, spent: spent, union: union}
 	spentRole := func() (Result, error) {
 		res := spentResult("the Ansible role "+base, cmp.Or(entryFile(dir, "tasks", cmp.Or(entry["tasks"], "main")), "tasks"))
@@ -828,6 +834,14 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	}
 	waiting := map[string][]int{}
 	cur, queued, registered := make(pendingQueue, len(pending)), make([]bool, len(pending)), make([]bool, len(pending))
+	itemsOf := func(p pendingDefault) []*yaml.Node {
+		if p.kv[1].Kind == yaml.SequenceNode {
+			return p.kv[1].Content
+		}
+		return []*yaml.Node{p.kv[1]}
+	}
+	bigWhy := fmt.Sprintf("fills in, with the defaults it's built from, to more than the %d MiB the converter keeps of a role's defaults", maxDefaultBytes>>20)
+	var big []string // withheld for their size, whose waiters to read again
 	for i := range pending {
 		cur[i], queued[i] = i, true
 	}
@@ -841,17 +855,15 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			if _, done := r.computed[k]; done {
 				continue
 			}
-			items, list := []*yaml.Node{p.kv[1]}, p.kv[1].Kind == yaml.SequenceNode
-			if list {
-				items = p.kv[1].Content
-			}
+			items, list := itemsOf(p), p.kv[1].Kind == yaml.SequenceNode
 			// The values kept may hold maxDefaultBytes in all: each can
 			// double what the next holds, so 32 defaults that each name
 			// every later one held 4 GiB (#2386).
 			r.overRoom = false
 			vals, exprs, refs, ok := r.interpolate(k, loopVar, items)
 			if r.overRoom {
-				pending[i].why = fmt.Sprintf("fills in, with the defaults it's built from, to more than the %d MiB the converter keeps of a role's defaults", maxDefaultBytes>>20)
+				pending[i].why, r.bigDefaults[k] = bigWhy, true
+				big = append(big, k)
 			}
 			if !ok || list && len(slices.Compact(slices.Sorted(slices.Values(vals)))) != len(vals) {
 				// Wait on each pending default it may name, once: what
@@ -904,6 +916,25 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 			r.computed[k] = exprs[0]
 			r.defaults[k] = &roleDefault{value: vals[0]}
 			order = append(order, k)
+		}
+	}
+	// One that waits on a default withheld for its size stops on it, when
+	// that's where it stops first, and is withheld for its size too. Nothing
+	// is kept any more, so each fails as it did (#2388).
+	for len(big) > 0 {
+		n := big[len(big)-1]
+		big = big[:len(big)-1]
+		for _, w := range waiting[n] {
+			k := pending[w].kv[0].Value
+			if _, done := r.computed[k]; done || r.bigDefaults[k] {
+				continue
+			}
+			r.overRoom = false
+			r.interpolate(k, loopVar, itemsOf(pending[w]))
+			if r.overRoom {
+				pending[w].why, r.bigDefaults[k] = bigWhy, true
+				big = append(big, k)
+			}
 		}
 	}
 	for _, p := range pending {

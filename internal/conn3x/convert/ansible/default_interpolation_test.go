@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"reflect"
 	"regexp"
@@ -156,5 +157,25 @@ func TestDefaultInterpolationBudget(t *testing.T) {
 	v := string(res.Files["variables.tf"])
 	if !strings.Contains(v, `variable "b" {`) || !strings.Contains(v, `Default "pkg" (defaults/main.yml line 2) fills in, with the defaults it's built from, to more than the 0 MiB`) {
 		t.Errorf("want b kept and pkg withheld for its size:\n%s", v)
+	}
+
+	// What's built on one withheld for its size is withheld for it too,
+	// before it or after, and a task that reads one says so; one that
+	// stops first on something else says that (#2388).
+	res, _ = filledIn(t, map[string]string{
+		"defaults/main.yml": "top: \"{{ pkg }}\"\nver: abcdefgh\npkg: \"{{ ver }}-xyz\"\nup: \"{{ top }}\"\nother: \"{{ ver | lower }}{{ pkg }}\"\n",
+		"tasks/main.yml":    "- package: {name: \"{{ up }}\"}\n- package: {name: \"{{ other }}\"}\n",
+	})
+	v = string(res.Files["variables.tf"])
+	for _, k := range []string{"top", "pkg", "up"} {
+		if !strings.Contains(v, fmt.Sprintf(`Default %q (defaults/main.yml line `, k)) || !regexp.MustCompile(fmt.Sprintf(`Default %q \(defaults/main.yml line \d\) fills in, with the defaults`, k)).MatchString(v) {
+			t.Errorf("want %s withheld for its size:\n%s", k, v)
+		}
+	}
+	if !strings.Contains(v, `Default "other" (defaults/main.yml line 5) is a Jinja expression`) {
+		t.Errorf("want other withheld as a Jinja expression:\n%s", v)
+	}
+	if len(res.Review) != 2 || res.Review[0].Reason != `name refers to the role default "up"; it fills in, with the defaults it's built from, to more than the 0 MiB the converter keeps of a role's defaults` || strings.Contains(res.Review[1].Reason, "MiB") {
+		t.Errorf("review %+v", res.Review)
 	}
 }

@@ -104,24 +104,31 @@ func (c *converter) plainFacts() map[string]string {
 }
 
 // expandFacts writes each plain fact's text in place of its name, so render
-// sees only role defaults and literal text.
-func (r *role) expandFacts(s string) string {
+// sees only role defaults and literal text. ok is false once the text would
+// hold more than maxDefaultBytes: a fact can name every later one, so each
+// pass could multiply it (#2388).
+func (r *role) expandFacts(s string) (_ string, ok bool) {
 	if r == nil || len(r.facts) == 0 {
-		return s
+		return s, true
 	}
 	for i := 0; i < 8 && jinja.MatchString(s); i++ {
+		size := len(s)
 		next := jinja.ReplaceAllStringFunc(s, func(m string) string {
-			if v, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok {
+			if v, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok && size <= maxDefaultBytes {
+				size += len(v) - len(m)
 				return v
 			}
 			return m
 		})
+		if size > maxDefaultBytes {
+			return "", false
+		}
 		if next == s {
 			break
 		}
 		s = next
 	}
-	return s
+	return s, true
 }
 
 // factTask reports whether node only sets plain facts, which render expands

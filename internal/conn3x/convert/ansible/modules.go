@@ -508,7 +508,11 @@ func (in *input) render(key, s string) string {
 			s = re.ReplaceAllLiteralString(s, dest)
 		}
 	}
-	s = in.role.expandFacts(s)
+	s, ok := in.role.expandFacts(s)
+	if !ok {
+		in.fail(fmt.Sprintf("%s fills in, with the facts it's built from, to more than the %d MiB the converter fills in of one value", key, maxDefaultBytes>>20))
+		return ""
+	}
 	s = factSpelling.ReplaceAllStringFunc(s, func(m string) string {
 		sub := factSpelling.FindStringSubmatch(m)
 		if _, ok := hostFacts["ansible_"+sub[1]+sub[2]]; ok && in.role != nil {
@@ -654,6 +658,10 @@ func (in *input) render(key, s string) string {
 			default:
 				in.fail(fmt.Sprintf("%s refers to %q, which is set in %s, loaded by an include_vars the converter can't translate yet; it's usually set per OS", key, name, files))
 			}
+			return m
+		}
+		if in.role != nil && in.role.bigDefaults[name] {
+			in.fail(fmt.Sprintf("%s refers to the role default %q; it %s", key, name, in.role.defaultWhy[name]))
 			return m
 		}
 		what := "a play variable"
