@@ -676,10 +676,37 @@ func exactDeb(name, list string) string {
 // as a whole, even with another mirror listed.
 var updateTries, updateMaxWait, updateJitter = 5, 12 * time.Second, time.Second
 
-// UpdateLists runs apt-get update, trying again when a fetch failed, after
-// 1, 2, 4 and 8 seconds, at most updateMaxWait, each with up to a second
-// more at random so hosts updating together don't all retry at once, as
-// Ansible's apt does.
+// updateLimit is how long one apt-get update may run on the host before
+// timeout stops it, past its own 300 s lock wait. A hung update fails
+// nothing: on the ubuntu2404 e2e host one held a repository step until
+// the test's 15-minute limit, 8 times in a day (#2394). Where ps showed a
+// hang, it was apt's store method, which decompresses the indexes, so
+// apt's Acquire timeouts don't cover it.
+var updateLimit = 10 * time.Minute
+
+// updateGrace is how much longer than updateLimit and Run's lock wait a
+// try's context waits for the host's answer before giving up on it.
+var updateGrace = time.Minute
+
+// updateStopped is the line a stopped update adds to its stderr.
+const updateStopped = "apt-get update was still running after %d s, so Conn3x stopped it"
+
+// updateCommand is apt-get update under timeout where the host has it,
+// TERM at updateLimit and KILL 10 s later. Either way timeout's own exit
+// status, 124 or 137, gets updateStopped added.
+func updateCommand() string {
+	s := int(updateLimit / time.Second)
+	return fmt.Sprintf("if command -v timeout >/dev/null 2>&1; then timeout -k 10 %d apt-get -q -o DPkg::Lock::Timeout=300 update; rc=$?; "+
+		"if [ $rc = 124 ] || [ $rc = 137 ]; then echo %s >&2; fi; exit $rc; fi; apt-get -q -o DPkg::Lock::Timeout=300 update",
+		s, ssh.Quote("E: "+fmt.Sprintf(updateStopped, s)))
+}
+
+// UpdateLists runs apt-get update, trying again when a fetch failed or
+// the update was stopped at updateLimit, after 1, 2, 4 and 8 seconds, at
+// most updateMaxWait, each with up to a second more at random so hosts
+// updating together don't all retry at once, as Ansible's apt does.
+// Each try also has a context deadline past updateLimit and Run's lock
+// wait, so a session that never comes back can't hold the step either.
 func UpdateLists(ctx context.Context, r modules.Runner) error {
 	var err error
 	for try := 0; try < updateTries; try++ {
@@ -694,11 +721,23 @@ func UpdateLists(ctx context.Context, r modules.Runner) error {
 			case <-time.After(wait):
 			}
 		}
-		if err = Run(ctx, r, "apt-get -q -o DPkg::Lock::Timeout=300 update"); err == nil || !strings.Contains(err.Error(), "Failed to fetch") {
+		if err = updateOnce(ctx, r); err == nil || ctx.Err() != nil ||
+			!strings.Contains(err.Error(), "Failed to fetch") && !strings.Contains(err.Error(), "so Conn3x stopped it") {
 			return err
 		}
 	}
 	return fmt.Errorf("apt-get update failed %d times: %w", updateTries, err)
+}
+
+func updateOnce(ctx context.Context, r modules.Runner) error {
+	limit := lockWait + updateLimit + updateGrace
+	try, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	err := Run(try, r, updateCommand())
+	if err != nil && ctx.Err() == nil && errors.Is(try.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("apt-get update didn't come back from the host within %v, so Conn3x stopped it: %w", limit, err)
+	}
+	return err
 }
 
 // staleLists reports whether apt failed because its package lists are
