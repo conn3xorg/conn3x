@@ -90,10 +90,10 @@ func TestPlainJinjaManyRefs(t *testing.T) {
 	if !plainJinja(s) {
 		t.Errorf("20,000 references: not plain")
 	}
-	if took := time.Since(start); !raceOn && took > 200*time.Millisecond {
+	if took := time.Since(start); !slowInstrumented() && took > 200*time.Millisecond {
 		t.Errorf("20,000 references: took %v", took)
 	}
-	if _, took := filledIn(t, map[string]string{"tasks/main.yml": "- file: {path: \"" + s + "\", state: directory}\n"}); !raceOn && took > 20*time.Second {
+	if _, took := filledIn(t, map[string]string{"tasks/main.yml": "- file: {path: \"" + s + "\", state: directory}\n"}); !slowInstrumented() && took > 20*time.Second {
 		t.Errorf("20,000 references in a task: took %v", took)
 	}
 }

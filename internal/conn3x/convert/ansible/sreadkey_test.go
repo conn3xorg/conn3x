@@ -89,10 +89,10 @@ func TestTreeSignalsManyRefs(t *testing.T) {
 	treeSignals(root)
 	took := time.Since(start)
 	runtime.ReadMemStats(&after)
-	if took > 3*time.Second {
+	if !slowInstrumented() && took > 3*time.Second {
 		t.Errorf("20,000 references: treeSignals took %v", took)
 	}
-	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 1000 {
+	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !slowInstrumented() && mb > 1000 {
 		t.Errorf("20,000 references: treeSignals allocated %d MB", mb)
 	}
 }

@@ -61,7 +61,7 @@ func TestConvertBounded(t *testing.T) {
 		files[fmt.Sprintf("roles/svc%d/tasks/main.yml", r)] = tasks.String()
 	}
 	files["site.yml"] = roles.String()
-	if _, took := filledIn(t, files); !raceOn && took > 20*time.Second {
+	if _, took := filledIn(t, files); !slowInstrumented() && took > 20*time.Second {
 		t.Errorf("50 roles: took %v", took)
 	}
 
@@ -74,7 +74,7 @@ func TestConvertBounded(t *testing.T) {
 	for i := range 500 {
 		fmt.Fprintf(&fan, "k%d: *b\n", i)
 	}
-	if _, took := filledIn(t, map[string]string{"vars/main.yml": fan.String(), "tasks/main.yml": "- shell: \"echo {{ k1 }}\"\n"}); !raceOn && took > 20*time.Second {
+	if _, took := filledIn(t, map[string]string{"vars/main.yml": fan.String(), "tasks/main.yml": "- shell: \"echo {{ k1 }}\"\n"}); !slowInstrumented() && took > 20*time.Second {
 		t.Errorf("alias fan-out: took %v", took)
 	}
 
@@ -89,7 +89,7 @@ func TestConvertBounded(t *testing.T) {
 	spans.WriteString("  tasks:\n    - shell: \"" + strings.Repeat("{{ y }} ", 2000) + "\"\n")
 	many.WriteString("  tasks:\n    - shell: \"" + strings.Repeat("x", 1<<20) + " {{ y }}\"\n")
 	for name, src := range map[string]string{"spans": spans.String(), "long text": many.String()} {
-		if _, took := filledIn(t, map[string]string{"site.yml": src}); !raceOn && took > 20*time.Second {
+		if _, took := filledIn(t, map[string]string{"site.yml": src}); !slowInstrumented() && took > 20*time.Second {
 			t.Errorf("%s: took %v", name, took)
 		}
 	}
@@ -109,7 +109,7 @@ func TestConvertBounded(t *testing.T) {
 	if _, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{}); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(start); !raceOn && took > 60*time.Second {
+	if took := time.Since(start); !slowInstrumented() && took > 60*time.Second {
 		t.Errorf("1,000 steps over a 1 MiB var: took %v", took)
 	}
 
@@ -122,7 +122,7 @@ func TestConvertBounded(t *testing.T) {
 	}
 	links.WriteString("d20000: app\n")
 	res, took := filledIn(t, map[string]string{"defaults/main.yml": links.String(), "tasks/main.yml": "- package: {name: \"{{ d1 }}\"}\n"})
-	if !raceOn && took > 20*time.Second {
+	if !slowInstrumented() && took > 20*time.Second {
 		t.Errorf("chain of 20,000 defaults: took %v", took)
 	}
 	if v := string(res.Files["variables.tf"]); !strings.Contains(v, `variable "d1" {`) || strings.Contains(v, `Default "d1"`) {
@@ -144,7 +144,7 @@ func TestConvertBounded(t *testing.T) {
 	}
 	named.WriteString("d2000: app\n")
 	res, took = filledIn(t, map[string]string{"defaults/main.yml": named.String(), "tasks/main.yml": "- package: {name: \"{{ all }}\"}\n"})
-	if !raceOn && took > 10*time.Second {
+	if !slowInstrumented() && took > 10*time.Second {
 		t.Errorf("one default naming a chain of 2,000: took %v", took)
 	}
 	if v := string(res.Files["variables.tf"]); !strings.Contains(v, `variable "all" {`) || strings.Contains(v, `Default "all"`) {
@@ -169,10 +169,10 @@ func TestConvertBounded(t *testing.T) {
 		runtime.ReadMemStats(&before)
 		res, took = filledIn(t, map[string]string{"defaults/main.yml": doubling.String(), "tasks/main.yml": "- package: {name: \"{{ d1 }}\"}\n"})
 		runtime.ReadMemStats(&after)
-		if !raceOn && took > 20*time.Second {
+		if !slowInstrumented() && took > 20*time.Second {
 			t.Errorf("%d doubling defaults: took %v", n, took)
 		}
-		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 2000 {
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !slowInstrumented() && mb > 2000 {
 			t.Errorf("%d doubling defaults: allocated %d MB", n, mb)
 		}
 		if v := string(res.Files["variables.tf"]); !strings.Contains(v, "to more than the 64 MiB the converter keeps of a role's defaults") || strings.Contains(v, `variable "d1" {`) || !strings.Contains(v, fmt.Sprintf(`variable "d%d" {`, n)) {
@@ -204,10 +204,10 @@ func TestConvertBounded(t *testing.T) {
 		runtime.ReadMemStats(&before)
 		res, took = filledIn(t, map[string]string{"tasks/main.yml": facts.String()})
 		runtime.ReadMemStats(&after)
-		if !raceOn && took > 20*time.Second {
+		if !slowInstrumented() && took > 20*time.Second {
 			t.Errorf("%d doubling set_facts: took %v", n, took)
 		}
-		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 2000 {
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !slowInstrumented() && mb > 2000 {
 			t.Errorf("%d doubling set_facts: allocated %d MB", n, mb)
 		}
 		if res.Converted != 0 || len(res.Review) != n+1 {
@@ -238,10 +238,10 @@ func TestConvertBounded(t *testing.T) {
 		runtime.ReadMemStats(&before)
 		res, took = filledIn(t, map[string]string{"tasks/main.yml": facts.String()})
 		runtime.ReadMemStats(&after)
-		if !raceOn && took > 30*time.Second {
+		if !slowInstrumented() && took > 30*time.Second {
 			t.Errorf("22 set_facts, %d readers: took %v", readers, took)
 		}
-		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 4000 {
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !slowInstrumented() && mb > 4000 {
 			t.Errorf("22 set_facts, %d readers: allocated %d MB", readers, mb)
 		}
 		if res.Converted != 0 || len(res.Review) != 22+readers {
@@ -260,10 +260,10 @@ func TestConvertBounded(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	res, took = filledIn(t, map[string]string{"defaults/main.yml": huge.String(), "tasks/main.yml": "- package: {name: \"{{ blocks }}\"}\n- package: {name: \"{{ plus }}\"}\n"})
 	runtime.ReadMemStats(&after)
-	if !raceOn && took > 20*time.Second {
+	if !slowInstrumented() && took > 20*time.Second {
 		t.Errorf("a 16 MiB default repeated: took %v", took)
 	}
-	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 1500 {
+	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !slowInstrumented() && mb > 1500 {
 		t.Errorf("a 16 MiB default repeated: allocated %d MB", mb)
 	}
 	if v := string(res.Files["variables.tf"]); !strings.Contains(v, `variable "big" {`) || !strings.Contains(v, `Default "blocks" (defaults/main.yml line 3) fills in`) || !strings.Contains(v, `Default "plus" (defaults/main.yml line 4) fills in`) {
@@ -367,7 +367,7 @@ func TestExpandFactsStopsInPass(t *testing.T) {
 	if ok || r.factBytes != maxDefaultBytes {
 		t.Errorf("ok %v, factBytes %d", ok, r.factBytes)
 	}
-	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 800 {
+	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !slowInstrumented() && mb > 800 {
 		t.Errorf("allocated %d MB", mb)
 	}
 }
@@ -391,7 +391,7 @@ func TestFactBudgetFlatReaders(t *testing.T) {
 		return took
 	}
 	few := readers(8)
-	if more := readers(508); more-few > 500*15*time.Millisecond {
+	if more := readers(508); !slowInstrumented() && more-few > 500*15*time.Millisecond {
 		t.Errorf("500 more readers took %v more than 8 (%v)", more-few, few)
 	}
 }
@@ -459,7 +459,7 @@ func TestFactBudgetFlatSpacedReaders(t *testing.T) {
 		return took
 	}
 	few := readers(8)
-	if more := readers(208); more-few > 200*15*time.Millisecond {
+	if more := readers(208); !slowInstrumented() && more-few > 200*15*time.Millisecond {
 		t.Errorf("200 more readers took %v more than 8 (%v)", more-few, few)
 	}
 }
@@ -505,7 +505,7 @@ func TestFactBudgetFlatFilterReaders(t *testing.T) {
 		return took
 	}
 	few := readers(8)
-	if more := readers(508); more-few > 500*15*time.Millisecond {
+	if more := readers(508); !slowInstrumented() && more-few > 500*15*time.Millisecond {
 		t.Errorf("500 more readers took %v more than 8 (%v)", more-few, few)
 	}
 }
