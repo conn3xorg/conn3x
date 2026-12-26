@@ -110,6 +110,22 @@ class Feed(unittest.TestCase):
         self.assertEqual(w.feed_key(feed, item), "oracle:CSPUNov2026")
 
 
+    def test_oracle_link_comes_from_the_guid(self):
+        page = "https://www.oracle.com/security-alerts/"
+        # December 2026's item carried November's link in Oracle's own feed.
+        self.assertEqual(w.item_link("CSPUDec2026", page + "cspunov2026.html"), page + "cspudec2026.html")
+        self.assertEqual(w.item_link("CSPUNov2026", page + "cspunov2026.html"), page + "cspunov2026.html")
+        self.assertEqual(w.item_link("CPUJan2027", page + "cspudec2026.html"), page + "cpujan2027.html")
+        self.assertEqual(w.item_link("CSPUJan2027", page + "cspudec2026.html"), page + "cspujan2027.html")
+        # Anything else keeps its link.
+        self.assertEqual(w.item_link("", "https://example.com/a"), "https://example.com/a")
+        self.assertEqual(w.item_link("CPUJan2027", "https://example.com/a"), "https://example.com/a")
+
+    def test_feed_item_gets_the_guid_link(self):
+        rss = RSS.replace("November 2026</title>", "December 2026</title>").replace("CSPUNov2026", "CSPUDec2026")
+        self.assertEqual(w.feed_items(rss)[0]["link"], "https://www.oracle.com/security-alerts/cspudec2026.html")
+
+
 class Late(unittest.TestCase):
     Q = [(0, {"name": "nginx", "ecosystem": "Debian:13"}), (1, {"name": "php8.4", "ecosystem": "Debian:13"})]
 
@@ -165,6 +181,17 @@ class Render(unittest.TestCase):
         self.assertIn("a \\| b", body)
         self.assertIn("`circuit-nginx` `v` = `1.29`", body)
         self.assertIn("| not yet |", body)
+
+    def test_note_is_shown(self):
+        e = {"name": "gcc", "circuits": ["circuit-dotnet"], "note": "Only libstdc++.", "pinned": []}
+        self.assertIn("`circuit-dotnet`.\n\nOnly libstdc++.\n", w.render(e, w.group([osv("CVE-2026-1")])))
+
+    def test_github_advisory_without_a_patched_version_points_at_releases(self):
+        adv = {"ghsa_id": "GHSA-m4q5-2f42-6fcx", "published_at": "2026-12-21T14:03:42Z", "summary": "s",
+               "html_url": "https://github.com/AdguardTeam/AdGuardHome/security/advisories/GHSA-m4q5-2f42-6fcx",
+               "vulnerabilities": [{"patched_versions": None, "vulnerable_version_range": "<= 0.107.79"}]}
+        body = w.render({"name": "adguardhome", "circuits": ["circuit-adguardhome"], "pinned": []}, w.group([w.from_github(adv)]))
+        self.assertIn("| none listed; check [AdguardTeam/AdGuardHome releases](https://github.com/AdguardTeam/AdGuardHome/releases) |", body)
 
 
 NODE = {

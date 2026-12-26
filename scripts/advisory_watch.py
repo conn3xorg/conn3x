@@ -46,6 +46,13 @@ ASSIGNEE = "jamesconwaydev"
 MARKER = re.compile(r"<!-- advisory-ids: ([^>]*) -->")
 # A CVE, alone or inside a distro's ID for it, such as UBUNTU-CVE-2026-1.
 CVE = re.compile(r"(?:^|-)(CVE-\d{4}-\d+)$")
+# Oracle's patch update guids, such as CSPUDec2026 or CPUJan2027, name the
+# bulletin's page, cspudec2026.html. Its feed has given an item the previous
+# month's link (December 2026's pointed at cspunov2026.html), so the guid wins.
+ORACLE_GUID = re.compile(r"CS?PU[A-Z][a-z]{2}\d{4}")
+ORACLE_ALERTS = "https://www.oracle.com/security-alerts/"
+# A repository's own advisory page, whose releases may have a fix the advisory doesn't list.
+GH_ADVISORY = re.compile(r"https://github\.com/([^/]+/[^/]+)/security/advisories/")
 
 
 def http_json(url, payload=None):
@@ -103,8 +110,15 @@ def feed_items(xml):
             published = parsedate_to_datetime(text["pubDate"])
         except (TypeError, ValueError):
             published = None
-        items.append({"id": text["guid"] or text["link"], "title": text["title"], "link": text["link"], "published": published})
+        items.append({"id": text["guid"] or text["link"], "title": text["title"], "link": item_link(text["guid"], text["link"]), "published": published})
     return items
+
+
+def item_link(guid, link):
+    """The item's link, or for an Oracle patch update the page its guid names."""
+    if ORACLE_GUID.fullmatch(guid) and link.startswith(ORACLE_ALERTS):
+        return f"{ORACLE_ALERTS}{guid.lower()}.html"
+    return link
 
 
 def render_feed(feed, item, entries):
@@ -408,12 +422,17 @@ def render(entry, rows):
     lines = [
         f"New security advisories for **{entry['name']}**, which these circuits install: {circuits}.",
         "",
+    ]
+    # Such as which circuits install only part of what one source package builds.
+    if entry.get("note"):
+        lines += [entry["note"], ""]
+    lines += [
         "| Advisory | Published | Severity | Summary | Fixed in |",
         "|---|---|---|---|---|",
     ]
     for r in rows:
         link = r["urls"].get(r["key"]) or next(iter(r["urls"].values()))
-        fixed = "<br>".join(md(f) for f in sorted(r["fixed"])[:8]) or "not yet"
+        fixed = "<br>".join(md(f) for f in sorted(r["fixed"])[:8]) or no_fix(r)
         lines.append(f"| [{r['key']}]({link}) | {r['published'][:10]} | {md(r['severity'])} | {md(r['summary'])} | {fixed} |")
     others = sorted({i for r in rows for i in r["ids"]} - {r["key"] for r in rows})
     if others:
@@ -433,6 +452,16 @@ def render(entry, rows):
         f"<!-- advisory-ids: {' '.join(sorted({r['key'] for r in rows} | {i for r in rows for i in r['ids']}))} -->",
     ]
     return "\n".join(lines)
+
+
+def no_fix(row):
+    """What the Fixed in column says when no record lists a fixed version. A
+    repository's advisory often leaves its patched versions empty even after
+    a release has the fix, so for one of those, point at its releases."""
+    repos = sorted({m.group(1) for u in row["urls"].values() if (m := GH_ADVISORY.match(u or ""))})
+    if repos:
+        return "none listed; check " + ", ".join(f"[{r} releases](https://github.com/{r}/releases)" for r in repos)
+    return "not yet"
 
 
 def title(entry, rows):

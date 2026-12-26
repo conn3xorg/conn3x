@@ -56,6 +56,11 @@ looks like this:
  "osv": [], "github": [], "images": ["docker.io/library/nginx"], "pinned": []}
 ```
 
+When some circuits install only part of what a source package builds, such
+as `libstdc++` from the `gcc-14` source, keep them on that package's entry,
+since OSV can't tell which binary a CVE is in, and say so in a `note`. The
+issue shows it under the circuits.
+
 A vendor that publishes a security feed, rather than advisories in OSV or on
 GitHub, goes in `feeds`, with the entries it may cover:
 
