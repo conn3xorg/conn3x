@@ -157,8 +157,16 @@ def render_feed(feed, item, entries):
     return "\n".join(lines)
 
 
+# What a marker ID may hold, so a guid such as "g --> x" can't end the
+# comment early. The Node.js blog's guids are paths with a query, such as
+# /blog/vulnerability/x?1797465600000, so / ? = & % + ~ stay.
+KEY_CHARS = re.compile(r"[^A-Za-z0-9:._/?=&%+~-]", re.ASCII)
+
+
 def feed_key(feed, item):
-    return f"{feed['name'].lower()}:{''.join(item['id'].split())}"
+    """The item's ID in a marker: the feed's name and its guid, with
+    anything but letters, digits and :._/?=&%+~- dropped."""
+    return KEY_CHARS.sub("", f"{feed['name'].lower()}:{item['id']}")
 
 
 def parse_time(s):
@@ -369,7 +377,7 @@ def from_node(key, vuln):
         "summary": (vuln.get("description") or vuln.get("overview") or "").strip().split("\n")[0][:160],
         "severity": (vuln.get("severity") or "").lower(),
         "fixed": [f"Node.js {p}" for p in patched],
-        "url": vuln.get("ref") or f"https://github.com/nodejs/security-wg/blob/main/vuln/core/{key}.json",
+        "url": feed_link(vuln.get("ref") or "") or f"https://github.com/nodejs/security-wg/blob/main/vuln/core/{urllib.parse.quote(key, safe='')}.json",
     }
 
 
@@ -418,12 +426,19 @@ def new_rows(records, seen):
     return [r for r in group(records) if r["key"] not in seen and not ((r["ids"] | r["aliases"]) & seen)]
 
 
+def parse_bodies(out):
+    """Issue bodies from gh's one-JSON-string-per-line output. Split on \n
+    only: jq's @json leaves U+2028 raw, which splitlines() would break on."""
+    return [json.loads(line) for line in out.split("\n") if line]
+
+
 def seen_ids(bodies):
     """The IDs in each body's marker, read only from its last line, where
     render puts it, so text from a feed or an advisory can't add one."""
     ids = set()
     for b in bodies:
-        lines = (b or "").rstrip().splitlines()
+        # Only \n ends a line here: GitHub keeps U+2028 and the like inside one.
+        lines = (b or "").rstrip().split("\n")
         if lines and (m := MARKER.fullmatch(lines[-1].strip())):
             ids.update(m.group(1).split())
     return ids
@@ -447,6 +462,9 @@ def md(s):
     return "\\" + s if s.startswith("#") else s
 
 
+DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+
+
 def render(entry, rows):
     circuits = ", ".join(f"`{c}`" for c in entry["circuits"])
     lines = [
@@ -461,9 +479,11 @@ def render(entry, rows):
         "|---|---|---|---|---|",
     ]
     for r in rows:
-        link = r["urls"].get(r["key"]) or next(iter(r["urls"].values()))
+        link = feed_link(r["urls"].get(r["key"]) or next(iter(r["urls"].values())) or "")
+        advisory = f"[{md(r['key'])}]({link})" if link else md(r["key"])
+        published = r["published"][:10] if DATE.fullmatch(r["published"][:10]) else ""
         fixed = "<br>".join(md(f) for f in sorted(r["fixed"])[:8]) or no_fix(r)
-        lines.append(f"| [{r['key']}]({link}) | {r['published'][:10]} | {md(r['severity'])} | {md(r['summary'])} | {fixed} |")
+        lines.append(f"| {advisory} | {published} | {md(r['severity'])} | {md(r['summary'])} | {fixed} |")
     others = sorted({i for r in rows for i in r["ids"]} - {r["key"] for r in rows})
     if others:
         lines += ["", "Distro and upstream records: " + ", ".join(others) + "."]
@@ -556,7 +576,7 @@ def main():
     # Every issue's body, paged, so no cap on how many earlier issues count.
     # One JSON string per issue, so seen_ids can find each body's last line.
     out = gh("api", "--paginate", f"repos/{args.repo}/issues?labels={LABEL}&state=all&per_page=100", "--jq", ".[].body | @json") if not args.dry_run or os.environ.get("GH_TOKEN") else ""
-    seen = seen_ids(json.loads(line) for line in out.splitlines() if line)
+    seen = seen_ids(parse_bodies(out))
 
     opened = 0
     issues = []

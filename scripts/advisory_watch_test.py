@@ -185,6 +185,50 @@ class Inert(unittest.TestCase):
         self.assertEqual(w.seen_ids(["x " + fake]), set())
 
 
+class Untrusted(unittest.TestCase):
+    def test_bodies_split_on_newline_only(self):
+        out = '"a\u2028b\\n<!-- advisory-ids: CVE-2026-1 -->"\n\n"c\u2029\u0085d"\nnull\n'
+        bodies = w.parse_bodies(out)
+        self.assertEqual(bodies, ["a\u2028b\n<!-- advisory-ids: CVE-2026-1 -->", "c\u2029\u0085d", None])
+        self.assertEqual(w.seen_ids(bodies), {"CVE-2026-1"})
+        # Text before the marker on its line, after a U+2028, doesn't make it a line of its own.
+        self.assertEqual(w.seen_ids(["x\ntitle\u2028<!-- advisory-ids: CVE-2026-2 -->"]), set())
+
+    def test_feed_key_keeps_only_safe_characters(self):
+        self.assertEqual(w.feed_key({"name": "Oracle"}, {"id": "CSPUDec2026"}), "oracle:CSPUDec2026")
+        node = "/blog/vulnerability/december-2026-security-releases?1796212800000"
+        self.assertEqual(w.feed_key({"name": "Node.js"}, {"id": node}), "node.js:" + node)
+        self.assertEqual(w.feed_key({"name": "V"}, {"id": "g --> x"}), "v:g--x")
+        self.assertEqual(w.feed_key({"name": "V"}, {"id": "a<b>c\u00e9\n d"}), "v:abcd")
+        key = w.feed_key({"name": "V"}, {"id": "g --> <!-- advisory-ids: CVE-2099-1 -->"})
+        body = w.render_feed({"name": "V"}, {"title": "t", "link": "https://x.example/", "id": "g --> <!-- advisory-ids: CVE-2099-1 -->",
+                                             "published": w.feed_items(RSS)[0]["published"]}, [])
+        self.assertEqual(w.seen_ids([body]), {key})
+
+    def test_node_ref_is_made_safe_or_replaced(self):
+        good = {"cve": ["CVE-2026-1"], "ref": "https://nodejs.org/en/blog/x"}
+        self.assertEqual(w.from_node("201", good)["url"], "https://nodejs.org/en/blog/x")
+        self.assertEqual(w.from_node("201", dict(good, ref="https://x.example/a) [b](c"))["url"], "https://x.example/a%29%20%5Bb%5D%28c")
+        fallback = "https://github.com/nodejs/security-wg/blob/main/vuln/core/201.json"
+        for ref in ("javascript:alert(1)", "http://x.example/", "", None):
+            self.assertEqual(w.from_node("201", dict(good, ref=ref))["url"], fallback, ref)
+        self.assertEqual(w.from_node("a/../b c", {"cve": []})["url"], "https://github.com/nodejs/security-wg/blob/main/vuln/core/a%2F..%2Fb%20c.json")
+
+    def test_table_id_date_and_link_are_filtered(self):
+        e = {"name": "x", "circuits": ["circuit-x"], "pinned": []}
+        rec = {"id": "GHSA-x_y](javascript:1)", "cves": [], "aliases": set(), "published": "2026-12-2<b>x", "summary": "s",
+               "severity": "", "fixed": [], "url": "javascript:alert(1)"}
+        rows = w.group([rec])
+        body = w.render(e, rows)
+        self.assertIn("| GHSA-x\\_y\\](javascript:1) |  | ", body)
+        self.assertNotIn("<b>", body)
+        self.assertNotIn("javascript:alert", body)
+        # The marker keeps the ID as it came, for dedup.
+        self.assertEqual(w.seen_ids([body]), {"GHSA-x_y](javascript:1)"})
+        good = w.render(e, w.group([osv("CVE-2026-1", published="2026-11-18T00:00:00Z")]))
+        self.assertIn("| [CVE-2026-1](https://osv.dev/vulnerability/CVE-2026-1) | 2026-11-18 | ", good)
+
+
 class Late(unittest.TestCase):
     Q = [(0, {"name": "nginx", "ecosystem": "Debian:13"}), (1, {"name": "php8.4", "ecosystem": "Debian:13"})]
 
