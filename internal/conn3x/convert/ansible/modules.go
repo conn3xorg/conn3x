@@ -268,17 +268,9 @@ func (in *input) srcOnHost() bool {
 // or why not.
 func (in *input) pathRef(s string, refs [][]int, i int, name string, values []string) string {
 	var rules []string
-	// The text before it, with the variables already known filled in, such
-	// as a family's server root.
-	prefix := jinja.ReplaceAllStringFunc(s[:refs[i][0]], func(m string) string {
-		if v, ok := in.vars[jinja.FindStringSubmatch(m)[1]]; ok {
-			return v
-		}
-		return m
-	})
 	if refs[i][0] == 0 {
 		rules = append(rules, "abs")
-	} else if !strings.HasPrefix(prefix, "/") {
+	} else if !in.filledAbs(s[:refs[i][0]]) {
 		return "isn't an absolute path"
 	}
 	if refs[i][1] == len(s) && (in.mod == "copy" || in.mod == "template") {
@@ -298,6 +290,31 @@ func (in *input) pathRef(s string, refs [][]int, i int, name string, values []st
 	}
 	in.pathRules[name] = append(in.pathRules[name], rules...)
 	return ""
+}
+
+// jinjaAt is jinja anchored at the start of the text.
+var jinjaAt = regexp.MustCompile(`^` + jinja.String())
+
+// filledAbs reports whether prefix, the text before a reference, starts with
+// "/" once the variables already known are filled in, such as a family's
+// server root. It reads only as far as the first character: filling in the
+// whole prefix for each reference was quadratic in the path (#2399).
+func (in *input) filledAbs(prefix string) bool {
+	for prefix != "" {
+		m := jinjaAt.FindStringSubmatchIndex(prefix)
+		if m == nil {
+			return prefix[0] == '/'
+		}
+		v, ok := in.vars[prefix[m[2]:m[3]]]
+		switch {
+		case !ok:
+			return false // the reference stays, and starts with {{
+		case v != "":
+			return v[0] == '/'
+		}
+		prefix = prefix[m[1]:]
+	}
+	return false
 }
 
 // pathOK reports whether v holds to rules.
