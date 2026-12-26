@@ -116,35 +116,59 @@ func (r *role) expandFacts(s string) (_ string, ok bool) {
 		return s, true
 	}
 	// How much a text grows hangs only on the facts it names, in order,
-	// and once one fails the budget is spent for good, so a text that
-	// names the same ones fails again: say so at once (#2397).
+	// and on how long their tags are, a longer tag growing it by less; and
+	// once one fails the budget is spent for good. So a text that names
+	// the same facts in tags short enough fails again: say so at once
+	// (#2397). Braces left once the tags are taken out could pair up with
+	// what fills in, as {{ {{ a }} }} does, so such a text is known only
+	// by itself, whatever its tags (#2402).
 	var key strings.Builder
+	tags := 0
 	for _, m := range jinja.FindAllString(s, -1) {
-		if _, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok {
-			key.WriteString(m + "\x00")
+		n := jinja.FindStringSubmatch(m)[1]
+		if _, ok := r.facts[n]; ok {
+			key.WriteString(n + "\x00")
+			tags += len(m)
 		}
 	}
-	if r.factFailed[key.String()] {
+	if strings.Contains(jinja.ReplaceAllString(s, ""), "{{") {
+		key.Reset()
+		key.WriteString("\x01" + s)
+		tags = 0
+	}
+	if tags < r.factFailed[key.String()] {
 		return "", false
 	}
 	room, in := min(maxDefaultBytes, max(maxDefaultBytes-r.factBytes, smallFactBytes)), len(s)
+	// paid is the length of the text's own tags written over so far.
+	paid := 0
 	for i := 0; i < 8 && jinja.MatchString(s); i++ {
 		size, over := len(s), false
 		next := jinja.ReplaceAllStringFunc(s, func(m string) string {
 			// Stop before writing what would take it past room.
 			if v, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok && !over {
-				if over = size+len(v)-len(m)-in > room; !over {
+				if i == 0 {
+					paid += len(m)
+				}
+				grow := size + len(v) - len(m) - in
+				if over = grow > room; !over {
 					size += len(v) - len(m)
 					return v
 				}
+				// A text naming the same facts grows, by here, by paid less
+				// the length of its own tags more than this did, and a later
+				// read has only what's left after a failure: it fails too
+				// if its tags are shorter, in all, than what's recorded.
+				if r.factFailed == nil {
+					r.factFailed = map[string]int{}
+				}
+				k := key.String()
+				r.factFailed[k] = max(r.factFailed[k], grow+paid-min(maxDefaultBytes, smallFactBytes))
 			}
 			return m
 		})
 		if over {
-			if r.factFailed == nil {
-				r.factFailed = map[string]bool{}
-			}
-			r.factBytes, r.factFailed[key.String()] = maxDefaultBytes, true
+			r.factBytes = maxDefaultBytes
 			return "", false
 		}
 		if next == s {

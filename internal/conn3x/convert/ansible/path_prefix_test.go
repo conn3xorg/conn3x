@@ -65,3 +65,26 @@ func TestFilledAbs(t *testing.T) {
 		}
 	}
 }
+
+// A path that a fact fills in to 10,000 references to a default no path
+// can hold fails on the first; each later one quoted the whole path again
+// in a reason fail drops, so the time grew with the square of them
+// (#2402: 15 s).
+func TestPathRefManyRefs(t *testing.T) {
+	if raceOn {
+		t.Skip("timing under the race detector")
+	}
+	var tasks strings.Builder
+	tasks.WriteString("- set_fact:\n    d5: \"{{ base }}\"\n")
+	for i := 4; i >= 1; i-- {
+		fmt.Fprintf(&tasks, "- set_fact:\n    d%d: \"%s\"\n", i, strings.Repeat(fmt.Sprintf("/{{ d%d }}", i+1), 10))
+	}
+	tasks.WriteString("- file: {path: \"{{ d1 }}\", state: directory}\n")
+	res, took := filledIn(t, map[string]string{"defaults/main.yml": "base: srv$x\n", "tasks/main.yml": tasks.String()})
+	if took > 3*time.Second {
+		t.Errorf("10,000 references: took %v", took)
+	}
+	if res.Converted != 5 || len(res.Review) != 1 || res.Review[0].Line != 11 {
+		t.Errorf("%d converted, review %+v", res.Converted, res.Review)
+	}
+}

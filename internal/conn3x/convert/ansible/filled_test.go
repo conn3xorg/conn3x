@@ -395,3 +395,56 @@ func TestFactBudgetFlatReaders(t *testing.T) {
 		t.Errorf("500 more readers took %v more than 8 (%v)", more-few, few)
 	}
 }
+
+// A text whose braces pair up with what a fact fills in fails on its own,
+// and doesn't make a plain read of that fact fail; a text that names the
+// same facts in longer tags grows by less, and fails only if that's still
+// past the budget (#2402).
+func TestFactBudgetMemoExact(t *testing.T) {
+	defer func(b, small int) { maxDefaultBytes, smallFactBytes = b, small }(maxDefaultBytes, smallFactBytes)
+	maxDefaultBytes, smallFactBytes = 16, 16
+	r := &role{facts: map[string]string{"a": "big", "big": strings.Repeat("x", 40)}}
+	for range 2 {
+		if _, ok := r.expandFacts("{{ {{ a }} }}"); ok {
+			t.Errorf("{{ {{ a }} }} fills in")
+		}
+	}
+	if got, ok := r.expandFacts("{{ a }}"); !ok || got != "big" {
+		t.Errorf("{{ a }} after {{ {{ a }} }}: %q, %v", got, ok)
+	}
+	// {{x}} grows by 17 bytes, {{ x }} by 15.
+	r = &role{facts: map[string]string{"x": strings.Repeat("x", 22)}}
+	for range 2 {
+		if _, ok := r.expandFacts("{{x}}"); ok {
+			t.Errorf("{{x}} fills in")
+		}
+	}
+	if got, ok := r.expandFacts("/{{ x }}"); !ok || got != "/"+strings.Repeat("x", 22) {
+		t.Errorf("{{ x }} after {{x}}: %q, %v", got, ok)
+	}
+}
+
+// Readers of a fact past the budget whose tags differ only in spacing
+// fail at once after the first, as identical ones do: each paid
+// smallFactBytes again, 0.17 s a reader (#2402).
+func TestFactBudgetFlatSpacedReaders(t *testing.T) {
+	if raceOn {
+		t.Skip("timing under the race detector")
+	}
+	facts := "- set_fact:\n    b: \"" + strings.Repeat("x", 1000) + "\"\n- set_fact:\n    a: \"" + strings.Repeat("{{ b }}", 1000) + "\"\n- set_fact:\n    top: \"" + strings.Repeat("{{ a }}", 100) + "\"\n"
+	readers := func(n int) time.Duration {
+		var tasks strings.Builder
+		for i := range n {
+			fmt.Fprintf(&tasks, "- file: {path: \"/x/{{%stop%s}}\", state: directory}\n", strings.Repeat(" ", i%20), strings.Repeat(" ", i/20))
+		}
+		res, took := filledIn(t, map[string]string{"tasks/main.yml": facts + tasks.String()})
+		if res.Converted != 0 || len(res.Review) != n+3 {
+			t.Fatalf("%d readers: %d converted, review %d", n, res.Converted, len(res.Review))
+		}
+		return took
+	}
+	few := readers(8)
+	if more := readers(208); more-few > 200*2*time.Millisecond {
+		t.Errorf("200 more readers took %v more than 8 (%v)", more-few, few)
+	}
+}
