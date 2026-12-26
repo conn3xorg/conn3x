@@ -100,6 +100,7 @@ bash scripts/upstream/sync_test.sh
 bash scripts/upstream/commit_payload_test.sh
 bash scripts/upstream/hook-budget_test.sh
 bash scripts/dco-check_test.sh
+bash scripts/no-ai-attribution_test.sh
 bash scripts/build-agent_test.sh
 ```
 
