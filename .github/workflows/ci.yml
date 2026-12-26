@@ -141,10 +141,11 @@ jobs:
         # leaves state behind for the next one fails here too.
         # convert/ansible alone outgrew go test's 10-minute default here
         # (#2381): locally it takes up to about 28 minutes a pass under
-        # -race, so two passes need about an hour; 90m leaves headroom and
-        # sits well inside the job's 6-hour default.
+        # -race, and the runner is about 1.8 times slower, so two passes
+        # can need 90 minutes; 150m leaves headroom and sits well inside
+        # the job's 6-hour default.
         if: github.event_name == 'schedule'
-        run: go test -race -count=2 -shuffle=on -timeout 90m ./internal/conn3x/... ./cmd/conn3x/...
+        run: go test -race -count=2 -shuffle=on -timeout 150m ./internal/conn3x/... ./cmd/conn3x/...
       - name: Test as root
         # bash, for pipefail: a failed test mustn't hide behind tee.
         shell: bash
