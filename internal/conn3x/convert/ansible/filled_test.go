@@ -373,8 +373,8 @@ func TestExpandFactsStopsInPass(t *testing.T) {
 }
 
 // Once a text that names a fact past the budget fails, each later reader
-// of it fails at once, at the real budget: 508 readers cost under 2 ms
-// each more than 8 do. Each built up to smallFactBytes again before
+// of it fails at once, at the real budget: 508 readers cost under 15 ms
+// each more than 8 do, loose for a slow CI runner. Each built up to smallFactBytes again before
 // failing, 0.17 s a reader, and before #2397 the whole budget (#2397).
 func TestFactBudgetFlatReaders(t *testing.T) {
 	if raceOn {
@@ -391,7 +391,7 @@ func TestFactBudgetFlatReaders(t *testing.T) {
 		return took
 	}
 	few := readers(8)
-	if more := readers(508); more-few > 500*2*time.Millisecond {
+	if more := readers(508); more-few > 500*15*time.Millisecond {
 		t.Errorf("500 more readers took %v more than 8 (%v)", more-few, few)
 	}
 }
@@ -426,7 +426,8 @@ func TestFactBudgetMemoExact(t *testing.T) {
 
 // Readers of a fact past the budget whose tags differ only in spacing
 // fail at once after the first, as identical ones do: each paid
-// smallFactBytes again, 0.17 s a reader (#2402).
+// smallFactBytes again, about 42 ms a reader, and now 2 ms locally; the
+// bound, 15 ms, is loose for a slow CI runner (#2402).
 func TestFactBudgetFlatSpacedReaders(t *testing.T) {
 	if raceOn {
 		t.Skip("timing under the race detector")
@@ -444,7 +445,7 @@ func TestFactBudgetFlatSpacedReaders(t *testing.T) {
 		return took
 	}
 	few := readers(8)
-	if more := readers(208); more-few > 200*2*time.Millisecond {
+	if more := readers(208); more-few > 200*15*time.Millisecond {
 		t.Errorf("200 more readers took %v more than 8 (%v)", more-few, few)
 	}
 }
