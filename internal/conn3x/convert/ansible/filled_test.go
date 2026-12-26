@@ -397,7 +397,8 @@ func TestFactBudgetFlatReaders(t *testing.T) {
 }
 
 // A text whose braces pair up with what a fact fills in fails on its own,
-// and doesn't make a plain read of that fact fail; a text that names the
+// and doesn't make a plain read of that fact fail, braces that join
+// across a fact filling in to nothing included; a text that names the
 // same facts in longer tags grows by less, and fails only if that's still
 // past the budget (#2402).
 func TestFactBudgetMemoExact(t *testing.T) {
@@ -411,6 +412,19 @@ func TestFactBudgetMemoExact(t *testing.T) {
 	}
 	if got, ok := r.expandFacts("{{ a }}"); !ok || got != "big" {
 		t.Errorf("{{ a }} after {{ {{ a }} }}: %q, %v", got, ok)
+	}
+	// The braces of {{big}{{ e }}} join into {{big}} once e fills in to
+	// nothing, so the text fails on big, and a read of e alone doesn't.
+	r = &role{facts: map[string]string{"e": "", "big": strings.Repeat("x", 40)}}
+	for _, s := range []string{"{{ big }}", "{{big}{{ e }}}", "{{big}{{ e }}}"} {
+		if _, ok := r.expandFacts(s); ok {
+			t.Errorf("%s fills in", s)
+		}
+	}
+	for s, want := range map[string]string{"{{ e }}": "", "/{{ e }}/x": "//x", "{{e}}}": "}"} {
+		if got, ok := r.expandFacts(s); !ok || got != want {
+			t.Errorf("%s after {{big}{{ e }}}: %q, %v", s, got, ok)
+		}
 	}
 	// {{x}} grows by 17 bytes, {{ x }} by 15.
 	r = &role{facts: map[string]string{"x": strings.Repeat("x", 22)}}
