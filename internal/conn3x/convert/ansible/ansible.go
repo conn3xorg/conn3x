@@ -2266,9 +2266,11 @@ func (c *converter) cfgBecomePass(method string) string {
 		for _, l := range strings.Split(string(src), "\n") {
 			l = strings.TrimSpace(cfgUncomment(l))
 			// Ansible's ConfigParser takes [name] up to the last ] as a
-			// section, case and all, and ignores what follows it.
+			// section and ignores what follows it. It keeps the name's case
+			// and spaces, but a padded or capitalised name still counts
+			// here: a TODO Ansible wouldn't need beats a missing one.
 			if e := strings.LastIndex(l, "]"); strings.HasPrefix(l, "[") && e > 1 {
-				section = l[1:e]
+				section = strings.ToLower(strings.TrimSpace(l[1:e]))
 				continue
 			}
 			i := strings.IndexAny(l, "=:")

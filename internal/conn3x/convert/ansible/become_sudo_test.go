@@ -75,17 +75,19 @@ func TestConvertBecomeSudoPassword(t *testing.T) {
 		cfg string
 		ask bool
 	}{
-		"ask":                     {"[privilege_escalation]\nbecome_ask_pass = True\n", true},
-		"ask false":               {"[privilege_escalation]\nbecome_ask_pass = False\n", false},
-		"ask inline comment":      {"[privilege_escalation]\nbecome_ask_pass = True ; note\n", true},
-		"ask tab comment":         {"[privilege_escalation]\nbecome_ask_pass = yes\t;note\n", true},
-		"ask comment says true":   {"[privilege_escalation]\nbecome_ask_pass = False ; True\n", false},
-		"ask no space before ;":   {"[privilege_escalation]\nbecome_ask_pass = True;note\n", false},
-		"ask commented out":       {"[privilege_escalation]\n;become_ask_pass = True\n", false},
-		"header inline comment":   {"[privilege_escalation] ; escalation\nbecome_ask_pass = True\n", true},
-		"header trailing text":    {"[privilege_escalation] # escalation\nbecome_ask_pass = True\n", true},
-		"header padded":           {"[ privilege_escalation ]\nbecome_ask_pass = True\n", false},
-		"header case":             {"[Privilege_Escalation]\nbecome_ask_pass = True\n", false},
+		"ask":                   {"[privilege_escalation]\nbecome_ask_pass = True\n", true},
+		"ask false":             {"[privilege_escalation]\nbecome_ask_pass = False\n", false},
+		"ask inline comment":    {"[privilege_escalation]\nbecome_ask_pass = True ; note\n", true},
+		"ask tab comment":       {"[privilege_escalation]\nbecome_ask_pass = yes\t;note\n", true},
+		"ask comment says true": {"[privilege_escalation]\nbecome_ask_pass = False ; True\n", false},
+		"ask no space before ;": {"[privilege_escalation]\nbecome_ask_pass = True;note\n", false},
+		"ask commented out":     {"[privilege_escalation]\n;become_ask_pass = True\n", false},
+		"header inline comment": {"[privilege_escalation] ; escalation\nbecome_ask_pass = True\n", true},
+		"header trailing text":  {"[privilege_escalation] # escalation\nbecome_ask_pass = True\n", true},
+		// Ansible reads neither as privilege_escalation; the converter
+		// warns anyway, the safe side for a password.
+		"header padded":           {"[ privilege_escalation ]\nbecome_ask_pass = True\n", true},
+		"header case":             {"[Privilege_Escalation]\nbecome_ask_pass = True\n", true},
 		"other section":           {"[defaults]\nbecome_ask_pass = True\n", false},
 		"section after a comment": {"[privilege_escalation] ; x\n[defaults] ; y\nbecome_ask_pass = True\n", false},
 	} {
