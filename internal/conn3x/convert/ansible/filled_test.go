@@ -449,3 +449,49 @@ func TestFactBudgetFlatSpacedReaders(t *testing.T) {
 		t.Errorf("200 more readers took %v more than 8 (%v)", more-few, few)
 	}
 }
+
+// The memo counts only the text's own tags as paid, written over in the
+// first pass: a fact's tags written over in a later pass are the same for
+// every text naming it. {{a}} fails in the second pass by 5 bytes, and
+// {{     a     }}, 10 bytes longer, fits; an identical {{a}} fails by
+// memo (#2402).
+func TestFactBudgetMemoPaid(t *testing.T) {
+	defer func(b, small int) { maxDefaultBytes, smallFactBytes = b, small }(maxDefaultBytes, smallFactBytes)
+	// {{a}} grows by 23 bytes in the first pass, then 93 for each b: 395.
+	maxDefaultBytes, smallFactBytes = 390, 390
+	r := &role{facts: map[string]string{"a": strings.Repeat("{{ b }}", 4), "b": strings.Repeat("x", 100)}}
+	if _, ok := r.expandFacts("{{a}}"); ok {
+		t.Errorf("{{a}} fills in")
+	}
+	if got := r.factFailed["a\x00"]; got <= len("{{a}}") {
+		t.Errorf("an identical {{a}} misses the memo: %d", got)
+	}
+	if got, ok := r.expandFacts("{{     a     }}"); !ok || got != strings.Repeat("x", 400) {
+		t.Errorf("{{     a     }} after {{a}}: %d bytes, %v", len(got), ok)
+	}
+}
+
+// Readers of a fact past the budget that differ in a filter's block fail
+// at once after the first, as identical ones do: the filter's {{ }} holds
+// no fact's tag, so it can't pair with what one fills in (#2402).
+func TestFactBudgetFlatFilterReaders(t *testing.T) {
+	if raceOn {
+		t.Skip("timing under the race detector")
+	}
+	facts := "- set_fact:\n    b: \"" + strings.Repeat("x", 1000) + "\"\n- set_fact:\n    a: \"" + strings.Repeat("{{ b }}", 1000) + "\"\n- set_fact:\n    top: \"" + strings.Repeat("{{ a }}", 100) + "\"\n"
+	readers := func(n int) time.Duration {
+		var tasks strings.Builder
+		for i := range n {
+			fmt.Fprintf(&tasks, "- file: {path: \"/x/{{ top }}/{{ svc | lower }}/site%d\", state: directory}\n", i)
+		}
+		res, took := filledIn(t, map[string]string{"tasks/main.yml": facts + tasks.String()})
+		if res.Converted != 0 || len(res.Review) != n+3 {
+			t.Fatalf("%d readers: %d converted, review %d", n, res.Converted, len(res.Review))
+		}
+		return took
+	}
+	few := readers(8)
+	if more := readers(508); more-few > 500*15*time.Millisecond {
+		t.Errorf("500 more readers took %v more than 8 (%v)", more-few, few)
+	}
+}
