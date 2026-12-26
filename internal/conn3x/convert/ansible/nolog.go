@@ -768,14 +768,16 @@ func plainJinja(s string) bool {
 	if !strings.ContainsAny(s, "{}") {
 		return true
 	}
-	rest := s
-	for _, p := range jinjaPart.FindAllString(s, -1) {
-		if !plainExpr.MatchString(p) || varsSelf.MatchString(p) || aggregateRead(p) {
+	// The text between parts is checked where it lies, in one pass: no
+	// copy of the text once a part (#2405).
+	end := 0
+	for _, m := range jinjaPart.FindAllStringIndex(s, -1) {
+		if p := s[m[0]:m[1]]; !plainExpr.MatchString(p) || varsSelf.MatchString(p) || aggregateRead(p) || strings.ContainsAny(s[end:m[0]], "{}") {
 			return false
 		}
-		rest = strings.Replace(rest, p, "", 1)
+		end = m[1]
 	}
-	return !strings.ContainsAny(rest, "{}")
+	return !strings.ContainsAny(s[end:], "{}")
 }
 
 // hiddenTrusted reports whether a hidden argument's value s is one the
