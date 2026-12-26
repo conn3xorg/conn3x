@@ -688,25 +688,42 @@ var updateLimit = 10 * time.Minute
 // try's context waits for the host's answer before giving up on it.
 var updateGrace = time.Minute
 
-// updateStopped is the line a stopped update adds to its stderr.
-const updateStopped = "apt-get update was still running after %d s, so Conn3x stopped it"
+// updateKillAfter is how long after the TERM at updateLimit timeout waits
+// before it sends KILL.
+var updateKillAfter = 10 * time.Second
+
+// updateStopped and updateKilled are the lines an update adds to its
+// stderr for GNU timeout's own exit statuses. 124 only comes from the TERM
+// at updateLimit. 137 is a KILL, which may be timeout's after
+// updateKillAfter or may come from outside, such as the OOM killer, so
+// its line is true either way.
+const (
+	updateStopped = "apt-get update was still running after %d s, so Conn3x stopped it"
+	updateKilled  = "apt-get update was killed, either by Conn3x because it was still running %d s after the %d s limit, or by something else on the host, such as the OOM killer"
+)
 
 // updateCommand is apt-get update under timeout where the host has it,
-// TERM at updateLimit and KILL 10 s later. Either way timeout's own exit
-// status, 124 or 137, gets updateStopped added.
+// TERM at updateLimit and KILL updateKillAfter later.
 func updateCommand() string {
-	s := int(updateLimit / time.Second)
-	return fmt.Sprintf("if command -v timeout >/dev/null 2>&1; then timeout -k 10 %d apt-get -q -o DPkg::Lock::Timeout=300 update; rc=$?; "+
-		"if [ $rc = 124 ] || [ $rc = 137 ]; then echo %s >&2; fi; exit $rc; fi; apt-get -q -o DPkg::Lock::Timeout=300 update",
-		s, ssh.Quote("E: "+fmt.Sprintf(updateStopped, s)))
+	s, k := int(updateLimit/time.Second), int(updateKillAfter/time.Second)
+	return fmt.Sprintf("if command -v timeout >/dev/null 2>&1; then timeout -k %d %d apt-get -q -o DPkg::Lock::Timeout=300 update; rc=$?; "+
+		"if [ $rc = 124 ]; then echo %s >&2; elif [ $rc = 137 ]; then echo %s >&2; fi; exit $rc; fi; apt-get -q -o DPkg::Lock::Timeout=300 update",
+		k, s, ssh.Quote("E: "+fmt.Sprintf(updateStopped, s)), ssh.Quote("E: "+fmt.Sprintf(updateKilled, k, s)))
 }
 
 // UpdateLists runs apt-get update, trying again when a fetch failed or
-// the update was stopped at updateLimit, after 1, 2, 4 and 8 seconds, at
+// the update was stopped or killed, after 1, 2, 4 and 8 seconds, at
 // most updateMaxWait, each with up to a second more at random so hosts
 // updating together don't all retry at once, as Ansible's apt does.
 // Each try also has a context deadline past updateLimit and Run's lock
 // wait, so a session that never comes back can't hold the step either.
+//
+// The worst case is 5 tries. A run the host stops takes at most 610 s
+// (updateLimit plus updateKillAfter), and every try is cut off at 16 min
+// (lockWait 5 min + updateLimit 10 min + updateGrace 1 min). The waits
+// between tries add 15 s and under 4 s of jitter. So an update the host
+// stops every time gives up after about 51 min, and nothing holds the
+// step past about 80 min, even a session that never answers.
 func UpdateLists(ctx context.Context, r modules.Runner) error {
 	var err error
 	for try := 0; try < updateTries; try++ {
@@ -722,7 +739,8 @@ func UpdateLists(ctx context.Context, r modules.Runner) error {
 			}
 		}
 		if err = updateOnce(ctx, r); err == nil || ctx.Err() != nil ||
-			!strings.Contains(err.Error(), "Failed to fetch") && !strings.Contains(err.Error(), "so Conn3x stopped it") {
+			!strings.Contains(err.Error(), "Failed to fetch") && !strings.Contains(err.Error(), "so Conn3x stopped it") &&
+				!strings.Contains(err.Error(), "apt-get update was killed") {
 			return err
 		}
 	}

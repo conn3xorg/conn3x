@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -70,22 +71,30 @@ func TestUpdateListsWaits(t *testing.T) {
 
 // hung answers apt-get update the way a host does when timeout stopped
 // it, for its first stops runs, or never answers at all when block is set.
+// With late set too, it waits for the context and then answers stopped,
+// as a host whose timeout fired just as the caller gave up.
 type hung struct {
 	stops int
 	block bool
+	late  bool
 	runs  int
 	cmd   string
 }
+
+const stopped = "Reading package lists...\nE: apt-get update was still running after 600 s, so Conn3x stopped it\n"
 
 func (h *hung) Run(ctx context.Context, cmd string, _ []byte) (ssh.Result, error) {
 	h.runs++
 	h.cmd = cmd
 	if h.block {
 		<-ctx.Done()
+		if h.late {
+			return ssh.Result{ExitCode: 124, Stderr: []byte(stopped)}, nil
+		}
 		return ssh.Result{}, ctx.Err()
 	}
 	if h.runs <= h.stops {
-		return ssh.Result{ExitCode: 124, Stderr: []byte("Reading package lists...\nE: apt-get update was still running after 600 s, so Conn3x stopped it\n")}, nil
+		return ssh.Result{ExitCode: 124, Stderr: []byte(stopped)}, nil
 	}
 	return ssh.Result{}, nil
 }
@@ -131,6 +140,71 @@ func TestUpdateListsHung(t *testing.T) {
 	}
 }
 
+// The caller's own deadline, shorter than one try, isn't the host's fault
+// and isn't tried again, even when the host's answer looks like a stop.
+func TestUpdateListsCallerDeadline(t *testing.T) {
+	defer func(w, j time.Duration) { updateMaxWait, updateJitter = w, j }(updateMaxWait, updateJitter)
+	updateMaxWait, updateJitter = 0, 0
+
+	dctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	h := &hung{block: true}
+	err := UpdateLists(dctx, h)
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "didn't come back") || h.runs != 1 {
+		t.Errorf("the caller's deadline, blamed on the host: %v after %d runs", err, h.runs)
+	}
+
+	dctx, cancel = context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	h = &hung{block: true, late: true}
+	err = UpdateLists(dctx, h)
+	if err == nil || !strings.Contains(err.Error(), "so Conn3x stopped it") || h.runs != 1 {
+		t.Errorf("a stop as the caller's deadline passed: %v after %d runs", err, h.runs)
+	}
+}
+
+// Each of timeout's statuses gets a line that's true for it, and a 137 is
+// tried again like a stop. A fake timeout stands in for GNU's, so this
+// runs anywhere.
+func TestUpdateCommandStatus(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "timeout"), []byte("#!/bin/sh\nexit $RC\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for rc, want := range map[int]string{
+		124: "E: apt-get update was still running after 600 s, so Conn3x stopped it",
+		137: "E: apt-get update was killed, either by Conn3x because it was still running 10 s after the 600 s limit, or by something else on the host, such as the OOM killer",
+		143: "",
+		100: "",
+		0:   "",
+	} {
+		cmd := exec.Command("sh", "-c", updateCommand())
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "RC="+strconv.Itoa(rc))
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if got := 0; errors.As(err, &exit) {
+			got = exit.ExitCode()
+			if got != rc {
+				t.Errorf("status %d came back as %d", rc, got)
+			}
+		} else if rc != 0 {
+			t.Errorf("status %d: %v", rc, err)
+		}
+		if got := strings.TrimSpace(stderr.String()); got != want {
+			t.Errorf("status %d says %q, want %q", rc, got, want)
+		}
+	}
+
+	defer func(w, j time.Duration) { updateMaxWait, updateJitter = w, j }(updateMaxWait, updateJitter)
+	updateMaxWait, updateJitter = 0, 0
+	u := &updates{fails: 1, stderr: "E: apt-get update was killed, either by Conn3x because it was still running 10 s after the 600 s limit, or by something else on the host, such as the OOM killer\n"}
+	if err := UpdateLists(ctx, u); err != nil || u.runs != 2 {
+		t.Errorf("a killed update, then a good one: %v after %d runs", err, u.runs)
+	}
+}
+
 // On a host with timeout, an update still running at the limit is stopped
 // and says so; it needs coreutils' timeout, so it's skipped without it.
 func TestUpdateCommandStops(t *testing.T) {
@@ -149,5 +223,24 @@ func TestUpdateCommandStops(t *testing.T) {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 124 || !strings.Contains(string(out), "E: apt-get update was still running after 1 s, so Conn3x stopped it") {
 		t.Errorf("a hung update: %v, %q", err, out)
+	}
+
+	// One that ignores the TERM gets the KILL after updateKillAfter, and one
+	// something else kills exits the same way, so both say either could be it.
+	defer func(k time.Duration) { updateKillAfter = k }(updateKillAfter)
+	updateKillAfter = time.Second
+	for name, script := range map[string]string{
+		"ignores TERM": "#!/bin/sh\ntrap '' TERM\nsleep 30\n",
+		"killed":       "#!/bin/sh\nkill -KILL $$\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "apt-get"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", updateCommand())
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if !errors.As(err, &exit) || exit.ExitCode() != 137 || !strings.Contains(string(out), "E: apt-get update was killed, either by Conn3x because it was still running 1 s after the 1 s limit, or by something else") {
+			t.Errorf("%s: %v, %q", name, err, out)
+		}
 	}
 }
