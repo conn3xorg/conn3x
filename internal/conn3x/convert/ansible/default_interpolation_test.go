@@ -179,3 +179,27 @@ func TestDefaultInterpolationBudget(t *testing.T) {
 		t.Errorf("review %+v", res.Review)
 	}
 }
+
+// One that waits on a default withheld for its size, and whose last read
+// stopped first on another name, is withheld for its size too when what
+// it read before that no longer fits what's left: read again, it would
+// stop there (#2397).
+func TestDefaultInterpolationBudgetLeft(t *testing.T) {
+	defer func(b int) { maxDefaultBytes = b }(maxDefaultBytes)
+	maxDefaultBytes = 20
+	// w reads x's 8 bytes, then stops on q, which never resolves; k1 and
+	// k2 then leave 4 bytes, and huge needs 24.
+	res, _ := filledIn(t, map[string]string{
+		"defaults/main.yml": "w: \"{{ x }}{{ q }}{{ huge }}\"\nx: abcdefgh\nq: \"{{ q }}\"\nk1: \"{{ x }}\"\nk2: \"{{ x }}\"\nhuge: \"{{ x }}{{ x }}{{ x }}\"\n",
+		"tasks/main.yml":    "- package: {name: \"{{ w }}\"}\n- package: {name: \"{{ k1 }}\"}\n- package: {name: \"{{ k2 }}\"}\n",
+	})
+	v := string(res.Files["variables.tf"])
+	for _, k := range []string{"w", "huge"} {
+		if !regexp.MustCompile(fmt.Sprintf(`Default %q \(defaults/main.yml line \d\) fills in, with the defaults`, k)).MatchString(v) {
+			t.Errorf("want %s withheld for its size:\n%s", k, v)
+		}
+	}
+	if !strings.Contains(v, `Default "q" (defaults/main.yml line 3) is a Jinja expression`) || !strings.Contains(v, `variable "k2" {`) {
+		t.Errorf("want q withheld as a Jinja expression, and k2 kept:\n%s", v)
+	}
+}

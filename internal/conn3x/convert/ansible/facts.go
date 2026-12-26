@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -104,29 +105,55 @@ func (c *converter) plainFacts() map[string]string {
 }
 
 // expandFacts writes each plain fact's text in place of its name, so render
-// sees only role defaults and literal text. ok is false once the text would
-// hold more than maxDefaultBytes: a fact can name every later one, so each
-// pass could multiply it (#2388).
+// sees only role defaults and literal text. ok is false once the text grows
+// past maxDefaultBytes: a fact can name every later one, so each pass could
+// multiply it (#2388). Growth past smallFactBytes also counts toward
+// maxDefaultBytes across all the role's readers, failed tries included, as
+// each reader paid for it again (#2397); smaller growth neither counts nor
+// stops, so another fact's spend never blocks a small one.
 func (r *role) expandFacts(s string) (_ string, ok bool) {
 	if r == nil || len(r.facts) == 0 {
 		return s, true
 	}
+	// How much a text grows hangs only on the facts it names, in order,
+	// and once one fails the budget is spent for good, so a text that
+	// names the same ones fails again: say so at once (#2397).
+	var key strings.Builder
+	for _, m := range jinja.FindAllString(s, -1) {
+		if _, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok {
+			key.WriteString(m + "\x00")
+		}
+	}
+	if r.factFailed[key.String()] {
+		return "", false
+	}
+	room, in := min(maxDefaultBytes, max(maxDefaultBytes-r.factBytes, smallFactBytes)), len(s)
 	for i := 0; i < 8 && jinja.MatchString(s); i++ {
-		size := len(s)
+		size, over := len(s), false
 		next := jinja.ReplaceAllStringFunc(s, func(m string) string {
-			if v, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok && size <= maxDefaultBytes {
-				size += len(v) - len(m)
-				return v
+			// Stop before writing what would take it past room.
+			if v, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok && !over {
+				if over = size+len(v)-len(m)-in > room; !over {
+					size += len(v) - len(m)
+					return v
+				}
 			}
 			return m
 		})
-		if size > maxDefaultBytes {
+		if over {
+			if r.factFailed == nil {
+				r.factFailed = map[string]bool{}
+			}
+			r.factBytes, r.factFailed[key.String()] = maxDefaultBytes, true
 			return "", false
 		}
 		if next == s {
 			break
 		}
 		s = next
+	}
+	if len(s)-in > smallFactBytes {
+		r.factBytes += len(s) - in
 	}
 	return s, true
 }

@@ -527,7 +527,7 @@ func (in *input) render(key, s string) string {
 	}
 	s, ok := in.role.expandFacts(s)
 	if !ok {
-		in.fail(fmt.Sprintf("%s fills in, with the facts it's built from, to more than the %d MiB the converter fills in of one value", key, maxDefaultBytes>>20))
+		in.fail(fmt.Sprintf("%s fills in, with the facts it's built from, past the %d MiB the converter fills in from a role's facts in all", key, maxDefaultBytes>>20))
 		return ""
 	}
 	s = factSpelling.ReplaceAllStringFunc(s, func(m string) string {
@@ -2297,6 +2297,10 @@ func packageModule(in *input) ([]step, string) {
 	if len(steps) == 0 && notes != nil && !in.has("state") {
 		// Only update_cache: nothing for a step to do.
 		return []step{{notes: notes}}, ""
+	}
+	if len(steps) == 0 && in.problem != "" {
+		// Such as a name whose facts fill in past maxDefaultBytes.
+		return nil, in.problem
 	}
 	if len(steps) == 0 {
 		return nil, "names no package"

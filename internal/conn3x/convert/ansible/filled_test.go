@@ -184,6 +184,11 @@ func TestConvertBounded(t *testing.T) {
 	// place of their names could multiply it, so past maxDefaultBytes the
 	// use stays for review (#2388: 32 took 59 s and 2.4 GB, 36 took 169 s
 	// and 5.2 GB).
+	// Here and below the budget is 4 MiB, and what fills in below 64 KiB
+	// doesn't count across readers, so the tests run in seconds on CI.
+	savedMax, savedSmall := maxDefaultBytes, smallFactBytes
+	defer func() { maxDefaultBytes, smallFactBytes = savedMax, savedSmall }()
+	maxDefaultBytes, smallFactBytes = 4<<20, 64<<10
 	for _, n := range []int{32, 40} {
 		var facts strings.Builder
 		for i := n; i >= 1; i-- {
@@ -209,6 +214,41 @@ func TestConvertBounded(t *testing.T) {
 			t.Errorf("%d doubling set_facts: %d converted, review %d", n, res.Converted, len(res.Review))
 		}
 	}
+
+	// A set_fact chain under the budget per read, read by 8 tasks and by
+	// 200: each reader wrote it out again and render read all of it
+	// (#2397: 28 links and 8 readers took 150 s), so what expandFacts
+	// writes past smallFactBytes counts across them. Each read is 2 MB,
+	// so only the first two fill in, and the rest stop within 64 KiB.
+	for _, readers := range []int{8, 200} {
+		if raceOn && readers > 8 {
+			continue // too slow under the race detector
+		}
+		var facts strings.Builder
+		for i := 22; i >= 1; i-- {
+			fmt.Fprintf(&facts, "- set_fact:\n    d%d: \"", i)
+			for j := i + 1; j <= 22; j++ {
+				fmt.Fprintf(&facts, "{{ d%d }}", j)
+			}
+			facts.WriteString("x\"\n")
+		}
+		facts.WriteString(strings.Repeat("- file: {path: \"/x/{{ d1 }}\", state: directory}\n", readers))
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		res, took = filledIn(t, map[string]string{"tasks/main.yml": facts.String()})
+		runtime.ReadMemStats(&after)
+		if !raceOn && took > 30*time.Second {
+			t.Errorf("22 set_facts, %d readers: took %v", readers, took)
+		}
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 4000 {
+			t.Errorf("22 set_facts, %d readers: allocated %d MB", readers, mb)
+		}
+		if res.Converted != 0 || len(res.Review) != 22+readers {
+			t.Errorf("22 set_facts, %d readers: %d converted, review %d", readers, res.Converted, len(res.Review))
+		}
+	}
+	maxDefaultBytes, smallFactBytes = savedMax, savedSmall
 
 	// A default that repeats a 16 MiB one stops reading it once it's past
 	// what's left of maxDefaultBytes, by {{ }} block or by + operand, not
@@ -240,4 +280,118 @@ func TestConvertBounded(t *testing.T) {
 	chain.WriteString("  tasks:\n    - shell: \"lftp {{ v40 }}@h\"\n")
 	res, _ = filledIn(t, map[string]string{"site.yml": chain.String()})
 	leaks(t, res, "ZZSx")
+}
+
+// What render writes in place of facts' names, past smallFactBytes, counts
+// toward maxDefaultBytes across all the role's readers, a failed try's
+// bytes included; a reader past it says why, a package's name too, and
+// growth up to smallFactBytes is never stopped (#2397).
+func TestFactBudget(t *testing.T) {
+	defer func(b, small int) { maxDefaultBytes, smallFactBytes = b, small }(maxDefaultBytes, smallFactBytes)
+	facts := "- set_fact:\n    b: \"{{ base }}-x\"\n- set_fact:\n    a: \"{{ b }}-y\"\n"
+	why := "fills in, with the facts it's built from, past the 0 MiB the converter fills in from a role's facts in all"
+	reasons := func(readers string) []string {
+		res, _ := filledIn(t, map[string]string{"defaults/main.yml": "base: app\n", "tasks/main.yml": facts + readers})
+		var out []string
+		for _, r := range res.Review {
+			out = append(out, r.Reason)
+		}
+		return out
+	}
+	maxDefaultBytes = 3
+	for _, reader := range []string{"file: {path: \"/{{ a }}\", state: directory}", "package: {name: \"{{ a }}\"}", "service: {name: \"{{ a }}\", state: started}"} {
+		if got := reasons("- " + reader + "\n"); len(got) != 1 || !strings.HasSuffix(got[0], why) {
+			t.Errorf("%s: review %q", reader, got)
+		}
+	}
+	// "/{{ a }}" grows by 7 bytes: one reader fits in 10, the second
+	// doesn't.
+	maxDefaultBytes, smallFactBytes = 10, 0
+	read := "- file: {path: \"/{{ a }}\", state: directory}\n"
+	if got := reasons(read + read); len(got) != 1 || got[0] != "path "+why {
+		t.Errorf("two readers: review %q", got)
+	}
+	// One that needs 14 bytes fails, and uses up what's left.
+	if got := reasons("- file: {path: \"/{{ a }}/{{ a }}\", state: directory}\n" + read); len(got) != 2 || got[1] != "path "+why {
+		t.Errorf("a failed reader, then one that would fit: review %q", got)
+	}
+	// Growth up to smallFactBytes neither counts nor stops, after a
+	// failed try or not.
+	smallFactBytes = 7
+	if got := reasons("- file: {path: \"/{{ a }}/{{ a }}\", state: directory}\n" + read + read); len(got) != 1 || got[0] != "path "+why {
+		t.Errorf("small readers after a failed one: review %q", got)
+	}
+	// Nor does it use up what a larger one, here 14 bytes, has.
+	maxDefaultBytes = 20
+	if got := reasons(read + read + "- file: {path: \"/{{ a }}/{{ a }}\", state: directory}\n"); len(got) != 0 {
+		t.Errorf("a larger reader after small ones: review %q", got)
+	}
+}
+
+// A small fact read after one that fills in past maxDefaultBytes still
+// fills in, and a 60 KB fact fills in for each of 1,500 readers, as
+// before #2397's budget across readers.
+func TestFactBudgetSmall(t *testing.T) {
+	r := &role{facts: map[string]string{"app_dir": "/opt/applications/current/releases"}}
+	for i := 1; i <= 32; i++ {
+		var v strings.Builder
+		for j := i + 1; j <= 32; j++ {
+			fmt.Fprintf(&v, "{{ d%d }}", j)
+		}
+		r.facts[fmt.Sprintf("d%d", i)] = v.String() + "x"
+	}
+	if _, ok := r.expandFacts("/x/{{ d1 }}"); ok {
+		t.Errorf("d1 fills in")
+	}
+	for range 2 {
+		if got, ok := r.expandFacts("{{ app_dir }}"); !ok || got != "/opt/applications/current/releases" {
+			t.Errorf("app_dir after d1: %q, %v", got, ok)
+		}
+	}
+	big := strings.Repeat("x", 60000)
+	res, _ := filledIn(t, map[string]string{"tasks/main.yml": "- set_fact:\n    big: \"" + big + "\"\n" + strings.Repeat("- file: {path: \"/srv/{{ big }}\", state: directory}\n", 1500)})
+	if res.Converted != 1501 || len(res.Review) != 0 {
+		t.Errorf("a 60 KB fact read 1,500 times: %d converted, review %d", res.Converted, len(res.Review))
+	}
+}
+
+// expandFacts stops writing a pass once it's past what's left, not at
+// the end of the pass, which here would be 256 MiB (#2397).
+func TestExpandFactsStopsInPass(t *testing.T) {
+	r := &role{facts: map[string]string{"a": strings.Repeat("{{ b }}", 4096), "b": strings.Repeat("x", 64<<10)}}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, ok := r.expandFacts("{{ a }}")
+	runtime.ReadMemStats(&after)
+	if ok || r.factBytes != maxDefaultBytes {
+		t.Errorf("ok %v, factBytes %d", ok, r.factBytes)
+	}
+	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 800 {
+		t.Errorf("allocated %d MB", mb)
+	}
+}
+
+// Once a text that names a fact past the budget fails, each later reader
+// of it fails at once, at the real budget: 508 readers cost under 2 ms
+// each more than 8 do. Each built up to smallFactBytes again before
+// failing, 0.17 s a reader, and before #2397 the whole budget (#2397).
+func TestFactBudgetFlatReaders(t *testing.T) {
+	if raceOn {
+		t.Skip("timing under the race detector")
+	}
+	// top fills in to 100 MB in three passes, the last over 100,000
+	// names of b.
+	facts := "- set_fact:\n    b: \"" + strings.Repeat("x", 1000) + "\"\n- set_fact:\n    a: \"" + strings.Repeat("{{ b }}", 1000) + "\"\n- set_fact:\n    top: \"" + strings.Repeat("{{ a }}", 100) + "\"\n"
+	readers := func(n int) time.Duration {
+		res, took := filledIn(t, map[string]string{"tasks/main.yml": facts + strings.Repeat("- file: {path: \"/x/{{ top }}\", state: directory}\n", n)})
+		if res.Converted != 0 || len(res.Review) != n+3 {
+			t.Fatalf("%d readers: %d converted, review %d", n, res.Converted, len(res.Review))
+		}
+		return took
+	}
+	few := readers(8)
+	if more := readers(508); more-few > 500*2*time.Millisecond {
+		t.Errorf("500 more readers took %v more than 8 (%v)", more-few, few)
+	}
 }

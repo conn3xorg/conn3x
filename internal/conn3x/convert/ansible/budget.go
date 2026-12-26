@@ -33,6 +33,9 @@ var (
 	// maxDefaultBytes bounds the values of a role's defaults built from
 	// others, all told (#2386).
 	maxDefaultBytes = 64 << 20
+	// smallFactBytes is the most a fact's text may grow a value by without
+	// counting toward maxDefaultBytes across the role's readers (#2397).
+	smallFactBytes = 1 << 20
 )
 
 // spend is what the tasks of a run hold so far, and whether that's more
