@@ -589,6 +589,9 @@ type converter struct {
 	// needBecomePass says a network play's ssh block reads
 	// var.become_password_file.
 	needBecomePass bool
+	// hostBecomePass is a become password's name an earlier play's tasks
+	// set, which Ansible keeps for the plays after it (#1961).
+	hostBecomePass string
 	playNoLog      bool         // the current play sets no_log to anything but false
 	playNever      bool         // the current play is tagged never
 	playEnv        *yaml.Node   // the current play's environment, a mapping of plain strings, or nil
@@ -1044,9 +1047,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			sets(e, dir)
 		}
 	}
+	taskSets := len(all)
 	for _, k := range []string{"pre_tasks", "tasks", "post_tasks", "handlers"} {
 		sets(p[k], ".")
 	}
+	tasksEnd := len(all)
 	if readsVars {
 		c.walkTree(vs) // a role's include_vars can find a file anywhere here
 	}
@@ -1149,15 +1154,26 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	// Here, once all holds what the tasks set too: set_fact, block and
 	// task vars, and the files an include_vars loads (#2371).
-	switch k := c.becomePassword(p, group, all[len(invs):]); {
+	keys := []string{"ansible_become_password", "ansible_become_pass", "ansible_doas_pass"}
+	k := c.becomePassword(p, group, all[len(invs):], keys[:2]...)
+	// doas also reads its own, and one an earlier play's tasks set or
+	// ansible.cfg asks for (#1961).
+	doasPass := firstNonEmpty(c.becomePassword(p, group, all[len(invs):], keys...), c.hostBecomePass)
+	if t := c.becomePassword(nil, nil, all[taskSets:tasksEnd], keys...); t != "" {
+		c.hostBecomePass = t
+	}
+	if doas && doasPass == "" {
+		doasPass = c.cfgBecomePass()
+	}
+	switch {
 	case become && network && k != "":
 		// The secret is never copied, only pointed at (v0.65.0).
 		c.needBecomePass = true
 		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
 		c.playIssue(cb, name, node, "has an enable password in "+k+", which the converter never copies into a circuit; put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path")
-	case doas && k != "":
+	case doas && doasPass != "":
 		// The ssh block refuses become_password_file with doas (#1961).
-		c.playIssue(cb, name, node, "becomes with doas and has a become password in "+k+", which the converter never copies into a circuit; doas with a password isn't supported yet, so add a permit nopass rule for the login user to /etc/doas.conf on each host")
+		c.playIssue(cb, name, node, "becomes with doas and a become password from "+doasPass+", which the converter never copies into a circuit; doas with a password isn't supported yet, so add a permit nopass rule for the login user to /etc/doas.conf on each host")
 	}
 	if c.graph != nil {
 		c.graph.add(ties)
@@ -2191,11 +2207,11 @@ func (c *converter) taskUser(t map[string]*yaml.Node, mod string, args map[strin
 	return true, ""
 }
 
-// becomePassword is the name, of its two, a become password for the
+// becomePassword is the name, of keys, a become password for the
 // play's hosts is set by, or "": in srcs (its vars, vars_files, and what
 // its tasks set or load), its vars_prompt or the inventory.
-func (c *converter) becomePassword(p map[string]*yaml.Node, group *Group, srcs []*yaml.Node) string {
-	for _, k := range []string{"ansible_become_password", "ansible_become_pass"} {
+func (c *converter) becomePassword(p map[string]*yaml.Node, group *Group, srcs []*yaml.Node, keys ...string) string {
+	for _, k := range keys {
 		for _, src := range srcs {
 			if mapping(src)[k] != nil {
 				return k
@@ -2208,6 +2224,34 @@ func (c *converter) becomePassword(p map[string]*yaml.Node, group *Group, srcs [
 		}
 		if group != nil && len(group.Values(k)) > 0 {
 			return k
+		}
+	}
+	return ""
+}
+
+// cfgBecomePass is where ansible.cfg beside the playbook asks for a
+// become password, become_ask_pass or the doas plugin's password, or "".
+func (c *converter) cfgBecomePass() string {
+	for _, f := range c.walkFiles("ansible.cfg") {
+		src, _ := c.readFile(f)
+		section := ""
+		for _, l := range strings.Split(string(src), "\n") {
+			l = strings.ToLower(strings.TrimSpace(l))
+			if strings.HasPrefix(l, "[") {
+				section = strings.Trim(l, "[] ")
+				continue
+			}
+			i := strings.IndexAny(l, "=:")
+			if i < 0 {
+				continue
+			}
+			k, v := strings.TrimSpace(l[:i]), strings.TrimSpace(l[i+1:])
+			switch {
+			case section == "privilege_escalation" && k == "become_ask_pass" && truthy(v):
+				return "become_ask_pass in ansible.cfg"
+			case section == "doas_become_plugin" && k == "password":
+				return "the doas_become_plugin password in ansible.cfg"
+			}
 		}
 	}
 	return ""

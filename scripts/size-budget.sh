@@ -170,10 +170,12 @@ set -euo pipefail
 # 4,638 KB: the fact memo (#2398) and the path prefix check (#2400) were
 # each measured alone; together they put the converters at 4,633 KB in CI
 # on main at bdb8fb0c. 5 KB to spare.
-# 4,644 KB (26 Dec 2026): the TODO for a doas play with a become password
-# (#1961) grows the converters by under 1 KB, 4,621 KB locally on main at
-# c215cc97 and with it, against about 4,637 KB in CI; 1 KB and 5 to spare.
-converter_budget=4644000
+# 4,646 KB (26 Dec 2026): the TODO for a doas play with a become password
+# (#1961), from ansible_doas_pass, an earlier play's facts or ansible.cfg
+# too, grows the converters by about 4 KB: 4,621 KB locally on main at
+# c215cc97 and 4,624 KB with it, against 4,638 KB in CI at 7edefd14, its
+# first commit; 5 KB to spare.
+converter_budget=4646000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
