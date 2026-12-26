@@ -2,6 +2,9 @@ name: DCO
 
 on:
   pull_request:
+  # A backstop: an edited squash message or a direct push to main shows red.
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -18,8 +21,18 @@ jobs:
       # request instead. The exemption goes by who opened the pull request,
       # which GitHub sets, not by a commit's author email, which anyone can.
       - name: Check Signed-off-by on every commit
-        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: bash scripts/dco-check.sh "$BASE" "$HEAD"
+      # Commits are checked on pull requests and pushes to main; the title
+      # and body only on pull requests, and not on Dependabot's, which quote
+      # upstream release notes. Both pass through env, never into the script.
+      - name: Refuse AI attribution lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.body || '' }}
+        run: bash scripts/no-ai-attribution.sh "$BASE" "$HEAD"
