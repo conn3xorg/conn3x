@@ -167,7 +167,10 @@ set -euo pipefail
 # from 3,373 KB to 3,348 KB: the binary grew 1 KB, and about 25 KB of
 # unnamed read-only data that was the rest's is now reached only from
 # converter code. 5 KB to spare.
-converter_budget=4629000
+# 4,638 KB: the fact memo (#2398) and the path prefix check (#2400) were
+# each measured alone; together they put the converters at 4,633 KB in CI
+# on main at bdb8fb0c. 5 KB to spare.
+converter_budget=4638000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
