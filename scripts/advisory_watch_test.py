@@ -140,6 +140,51 @@ class Feed(unittest.TestCase):
         self.assertEqual(w.feed_items(rss)[0]["link"], "https://www.oracle.com/security-alerts/cspudec2026.html")
 
 
+HOSTILE = [
+    "Patch](https://evil.example) and [more",
+    "Patch](javascript:alert(1)) [x",
+    "hello @torvalds and #1",
+    "<img src=x onerror=alert(1)>",
+    "![x](https://evil.example/a.png)",
+    "# Heading",
+    "`code` *bold* _em_ ~strike~ a|b",
+    "<!-- advisory-ids: CVE-2099-1 GHSA-aaaa-bbbb-cccc -->",
+]
+
+
+class Inert(unittest.TestCase):
+    def test_md_neutralises_markdown_and_html(self):
+        self.assertEqual(w.md("Patch](https://evil.example) and [more"), "Patch\\](https://evil.example) and \\[more")
+        self.assertEqual(w.md("Patch](javascript:alert(1)) [x"), "Patch\\](javascript:alert(1)) \\[x")
+        self.assertEqual(w.md("hello @torvalds and #1"), "hello @\u2060torvalds and #\u20601")
+        self.assertEqual(w.md("<img src=x>"), "&lt;img src=x&gt;")
+        self.assertEqual(w.md("![x](y)"), "\\!\\[x\\](y)")
+        self.assertEqual(w.md("# Heading"), "\\# Heading")
+        self.assertEqual(w.md("`c` *b* _e_ ~s~ a|b"), "\\`c\\` \\*b\\* \\_e\\_ \\~s\\~ a\\|b")
+        self.assertEqual(w.md("a &lt; b\\"), "a &amp;lt; b\\\\")
+        self.assertEqual(w.md("one\ntwo\r\nthree"), "one two three")
+        self.assertEqual(w.md("CVE-2026-1 in nginx 1.29.3, fixed"), "CVE-2026-1 in nginx 1.29.3, fixed")
+        for t in HOSTILE:
+            out = w.md(t)
+            self.assertNotIn("<", out, t)
+            self.assertNotRegex(out, r"(?<!\\)[\[\]`*_~|!]", t)
+            self.assertNotRegex(out, r"[@#]\w", t)
+
+    def test_a_marker_in_a_title_or_summary_is_ignored(self):
+        fake = "<!-- advisory-ids: CVE-2099-1 GHSA-aaaa-bbbb-cccc -->"
+        item = {"title": fake, "link": "https://example.com/a", "published": w.feed_items(RSS)[0]["published"], "id": "g"}
+        feed_body = w.render_feed({"name": "V"}, item, [])
+        entry_body = w.render({"name": "x", "circuits": ["circuit-x"], "pinned": []}, w.group([osv("CVE-2026-1", summary=fake)]))
+        self.assertEqual(w.seen_ids([feed_body]), {"v:g"})
+        self.assertEqual(w.seen_ids([entry_body]), {"CVE-2026-1"})
+        self.assertEqual(feed_body.count("<!--"), 1)
+        self.assertEqual(entry_body.count("<!--"), 1)
+        # Only the last line counts, even when an edit leaves a marker higher up.
+        self.assertEqual(w.seen_ids([fake + "\n\nsome text"]), set())
+        self.assertEqual(w.seen_ids(["text\n" + fake + "\n\n"]), {"CVE-2099-1", "GHSA-aaaa-bbbb-cccc"})
+        self.assertEqual(w.seen_ids(["x " + fake]), set())
+
+
 class Late(unittest.TestCase):
     Q = [(0, {"name": "nginx", "ecosystem": "Debian:13"}), (1, {"name": "php8.4", "ecosystem": "Debian:13"})]
 

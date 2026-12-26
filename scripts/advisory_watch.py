@@ -44,6 +44,7 @@ BACKFILL_DAYS = 30
 LABEL = "upstream-advisory"
 ASSIGNEE = "jamesconwaydev"
 # Every advisory ID an issue covers, so a later run doesn't open it again.
+# It is the body's last line; seen_ids reads it nowhere else.
 MARKER = re.compile(r"<!-- advisory-ids: ([^>]*) -->")
 # A CVE, alone or inside a distro's ID for it, such as UBUNTU-CVE-2026-1.
 CVE = re.compile(r"(?:^|-)(CVE-\d{4}-\d+)$")
@@ -418,15 +419,32 @@ def new_rows(records, seen):
 
 
 def seen_ids(bodies):
+    """The IDs in each body's marker, read only from its last line, where
+    render puts it, so text from a feed or an advisory can't add one."""
     ids = set()
     for b in bodies:
-        for m in MARKER.finditer(b or ""):
+        lines = (b or "").rstrip().splitlines()
+        if lines and (m := MARKER.fullmatch(lines[-1].strip())):
             ids.update(m.group(1).split())
     return ids
 
 
+# Markdown that a feed's or an advisory's text could use for a link, an
+# image, HTML, emphasis or a table cell, escaped with a backslash.
+MD_SPECIAL = re.compile(r"([\\`*_\[\]|!~])")
+# An @mention or #123 reference, which would notify someone or cross-link.
+MENTION = re.compile(r"([@#])(?=\w)")
+
+
 def md(s):
-    return s.replace("|", "\\|").replace("\n", " ")
+    """Text from outside, such as a title or summary, as inert markdown on one
+    line: no links, images, HTML, comments, mentions or issue references."""
+    s = " ".join(s.split())
+    s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    s = MD_SPECIAL.sub(r"\\\1", s)
+    # A word joiner after @ or # stops GitHub linking and notifying, and doesn't show.
+    s = MENTION.sub("\\1\u2060", s)
+    return "\\" + s if s.startswith("#") else s
 
 
 def render(entry, rows):
@@ -536,8 +554,9 @@ def main():
                 skipped.append(NODE_CORE)
 
     # Every issue's body, paged, so no cap on how many earlier issues count.
-    bodies = gh("api", "--paginate", f"repos/{args.repo}/issues?labels={LABEL}&state=all&per_page=100", "--jq", ".[].body") if not args.dry_run or os.environ.get("GH_TOKEN") else ""
-    seen = seen_ids([bodies])
+    # One JSON string per issue, so seen_ids can find each body's last line.
+    out = gh("api", "--paginate", f"repos/{args.repo}/issues?labels={LABEL}&state=all&per_page=100", "--jq", ".[].body | @json") if not args.dry_run or os.environ.get("GH_TOKEN") else ""
+    seen = seen_ids(json.loads(line) for line in out.splitlines() if line)
 
     opened = 0
     issues = []
