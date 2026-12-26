@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -49,10 +50,11 @@ CVE = re.compile(r"(?:^|-)(CVE-\d{4}-\d+)$")
 # Oracle's patch update guids, such as CSPUDec2026 or CPUJan2027, name the
 # bulletin's page, cspudec2026.html. Its feed has given an item the previous
 # month's link (December 2026's pointed at cspunov2026.html), so the guid wins.
-ORACLE_GUID = re.compile(r"CS?PU[A-Z][a-z]{2}\d{4}")
+ORACLE_GUID = re.compile(r"CS?PU[A-Z][a-z]{2}[0-9]{4}", re.ASCII)
 ORACLE_ALERTS = "https://www.oracle.com/security-alerts/"
 # A repository's own advisory page, whose releases may have a fix the advisory doesn't list.
-GH_ADVISORY = re.compile(r"https://github\.com/([^/]+/[^/]+)/security/advisories/")
+# Only GitHub's own owner and repository characters, since the match goes into a link.
+GH_ADVISORY = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/security/advisories/", re.ASCII)
 
 
 def http_json(url, payload=None):
@@ -121,9 +123,19 @@ def item_link(guid, link):
     return link
 
 
+def feed_link(link):
+    """A feed's link made safe for [title](link): https only, with brackets,
+    parentheses, spaces and the like percent-encoded. None for anything else."""
+    if not link.startswith("https://"):
+        return None
+    return urllib.parse.quote(link, safe=":/?#&=%+,;@!$*'~")
+
+
 def render_feed(feed, item, entries):
+    link = feed_link(item["link"])
+    advisory = f"[{md(item['title'])}]({link})" if link else md(item["title"])
     lines = [
-        f"{feed['name']} published a security advisory: [{md(item['title'])}]({item['link']}), on {item['published']:%Y-%m-%d}.",
+        f"{feed['name']} published a security advisory: {advisory}, on {item['published']:%Y-%m-%d}.",
         "",
         "Its CVEs usually reach OSV, and so this watch's per-package issues, only once distros ship a fix. Check now whether it covers any of these:",
         "",

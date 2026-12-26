@@ -120,6 +120,20 @@ class Feed(unittest.TestCase):
         # Anything else keeps its link.
         self.assertEqual(w.item_link("", "https://example.com/a"), "https://example.com/a")
         self.assertEqual(w.item_link("CPUJan2027", "https://example.com/a"), "https://example.com/a")
+        # Only a whole, ASCII guid is trusted to name the page.
+        for guid in ("CSPUDec2026](x)", "xCSPUDec2026", "CSPUDec2026 ", "CSPUDec\uff12\uff10\uff12\uff16", "CSPUD\u00e9c2026"):
+            self.assertEqual(w.item_link(guid, page + "cspunov2026.html"), page + "cspunov2026.html", guid)
+
+    def test_feed_link_is_escaped_or_dropped(self):
+        self.assertEqual(w.feed_link("https://www.oracle.com/security-alerts/cspudec2026.html"),
+                         "https://www.oracle.com/security-alerts/cspudec2026.html")
+        self.assertEqual(w.feed_link("https://x.example/a) [b](c d\n"), "https://x.example/a%29%20%5Bb%5D%28c%20d%0A")
+        self.assertIsNone(w.feed_link("javascript:alert(1)"))
+        self.assertIsNone(w.feed_link("http://x.example/a"))
+        item = {"title": "T", "link": "javascript:alert(1)", "published": w.feed_items(RSS)[0]["published"], "id": "g"}
+        body = w.render_feed({"name": "V"}, item, [])
+        self.assertIn("published a security advisory: T, on", body)
+        self.assertNotIn("javascript", body)
 
     def test_feed_item_gets_the_guid_link(self):
         rss = RSS.replace("November 2026</title>", "December 2026</title>").replace("CSPUNov2026", "CSPUDec2026")
@@ -192,6 +206,19 @@ class Render(unittest.TestCase):
                "vulnerabilities": [{"patched_versions": None, "vulnerable_version_range": "<= 0.107.79"}]}
         body = w.render({"name": "adguardhome", "circuits": ["circuit-adguardhome"], "pinned": []}, w.group([w.from_github(adv)]))
         self.assertIn("| none listed; check [AdguardTeam/AdGuardHome releases](https://github.com/AdguardTeam/AdGuardHome/releases) |", body)
+
+    def test_hostile_advisory_repo_names_say_not_yet(self):
+        e = {"name": "x", "circuits": ["circuit-x"], "pinned": []}
+        urls = [f"https://github.com/{repo}/security/advisories/GHSA-aaaa-bbbb-cccc"
+                for repo in ("o/r|x", "o/<img src=x>", "@someone/r", "o/r\nx", "o/r)x", "o/r x")]
+        # The GitHub URL must start the link, not sit inside another host's.
+        urls.append("https://evil.example/?https://github.com/o/r/security/advisories/GHSA-aaaa-bbbb-cccc")
+        for url in urls:
+            adv = {"ghsa_id": "GHSA-aaaa-bbbb-cccc", "published_at": "2026-12-21T00:00:00Z", "summary": "s",
+                   "html_url": url, "vulnerabilities": []}
+            body = w.render(e, w.group([w.from_github(adv)]))
+            self.assertIn("| not yet |", body, url)
+            self.assertNotIn("releases", body, url)
 
 
 NODE = {
