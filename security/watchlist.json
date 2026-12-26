@@ -1135,6 +1135,7 @@
         "circuit-ruby",
         "circuit-rust"
       ],
+      "note": "`circuit-dotnet` and `circuit-nodejs` install only the runtime libraries, `libstdc++` and `libatomic`, not the compiler. OSV lists both under the one source package (`gcc-14` on Debian and Ubuntu, `gcc` on Rocky Linux), so check whether the CVE is in the libraries or only in the compiler.",
       "packages": [
         "build-essential",
         "g++",
@@ -1144,6 +1145,7 @@
         "libatomic1",
         "libstdc++",
         "libstdc++6",
+        "gcc-13",
         "gcc-14",
         "gcc-defaults"
       ],

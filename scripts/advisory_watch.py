@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -43,9 +44,18 @@ BACKFILL_DAYS = 30
 LABEL = "upstream-advisory"
 ASSIGNEE = "jamesconwaydev"
 # Every advisory ID an issue covers, so a later run doesn't open it again.
+# It is the body's last line; seen_ids reads it nowhere else.
 MARKER = re.compile(r"<!-- advisory-ids: ([^>]*) -->")
 # A CVE, alone or inside a distro's ID for it, such as UBUNTU-CVE-2026-1.
 CVE = re.compile(r"(?:^|-)(CVE-\d{4}-\d+)$")
+# Oracle's patch update guids, such as CSPUDec2026 or CPUJan2027, name the
+# bulletin's page, cspudec2026.html. Its feed has given an item the previous
+# month's link (December 2026's pointed at cspunov2026.html), so the guid wins.
+ORACLE_GUID = re.compile(r"CS?PU[A-Z][a-z]{2}[0-9]{4}", re.ASCII)
+ORACLE_ALERTS = "https://www.oracle.com/security-alerts/"
+# A repository's own advisory page, whose releases may have a fix the advisory doesn't list.
+# Only GitHub's own owner and repository characters, since the match goes into a link.
+GH_ADVISORY = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/security/advisories/", re.ASCII)
 
 
 def http_json(url, payload=None):
@@ -103,13 +113,30 @@ def feed_items(xml):
             published = parsedate_to_datetime(text["pubDate"])
         except (TypeError, ValueError):
             published = None
-        items.append({"id": text["guid"] or text["link"], "title": text["title"], "link": text["link"], "published": published})
+        items.append({"id": text["guid"] or text["link"], "title": text["title"], "link": item_link(text["guid"], text["link"]), "published": published})
     return items
 
 
+def item_link(guid, link):
+    """The item's link, or for an Oracle patch update the page its guid names."""
+    if ORACLE_GUID.fullmatch(guid) and link.startswith(ORACLE_ALERTS):
+        return f"{ORACLE_ALERTS}{guid.lower()}.html"
+    return link
+
+
+def feed_link(link):
+    """A feed's link made safe for [title](link): https only, with brackets,
+    parentheses, spaces and the like percent-encoded. None for anything else."""
+    if not link.startswith("https://"):
+        return None
+    return urllib.parse.quote(link, safe=":/?#&=%+,;@!$*'~")
+
+
 def render_feed(feed, item, entries):
+    link = feed_link(item["link"])
+    advisory = f"[{md(item['title'])}]({link})" if link else md(item["title"])
     lines = [
-        f"{feed['name']} published a security advisory: [{md(item['title'])}]({item['link']}), on {item['published']:%Y-%m-%d}.",
+        f"{feed['name']} published a security advisory: {advisory}, on {item['published']:%Y-%m-%d}.",
         "",
         "Its CVEs usually reach OSV, and so this watch's per-package issues, only once distros ship a fix. Check now whether it covers any of these:",
         "",
@@ -130,8 +157,16 @@ def render_feed(feed, item, entries):
     return "\n".join(lines)
 
 
+# What a marker ID may hold, so a guid such as "g --> x" can't end the
+# comment early. The Node.js blog's guids are paths with a query, such as
+# /blog/vulnerability/x?1797465600000, so / ? = & % + ~ stay.
+KEY_CHARS = re.compile(r"[^A-Za-z0-9:._/?=&%+~-]", re.ASCII)
+
+
 def feed_key(feed, item):
-    return f"{feed['name'].lower()}:{''.join(item['id'].split())}"
+    """The item's ID in a marker: the feed's name and its guid, with
+    anything but letters, digits and :._/?=&%+~- dropped."""
+    return KEY_CHARS.sub("", f"{feed['name'].lower()}:{item['id']}")
 
 
 def parse_time(s):
@@ -342,7 +377,7 @@ def from_node(key, vuln):
         "summary": (vuln.get("description") or vuln.get("overview") or "").strip().split("\n")[0][:160],
         "severity": (vuln.get("severity") or "").lower(),
         "fixed": [f"Node.js {p}" for p in patched],
-        "url": vuln.get("ref") or f"https://github.com/nodejs/security-wg/blob/main/vuln/core/{key}.json",
+        "url": feed_link(vuln.get("ref") or "") or f"https://github.com/nodejs/security-wg/blob/main/vuln/core/{urllib.parse.quote(key, safe='')}.json",
     }
 
 
@@ -391,16 +426,43 @@ def new_rows(records, seen):
     return [r for r in group(records) if r["key"] not in seen and not ((r["ids"] | r["aliases"]) & seen)]
 
 
+def parse_bodies(out):
+    """Issue bodies from gh's one-JSON-string-per-line output. Split on \n
+    only: jq's @json leaves U+2028 raw, which splitlines() would break on."""
+    return [json.loads(line) for line in out.split("\n") if line]
+
+
 def seen_ids(bodies):
+    """The IDs in each body's marker, read only from its last line, where
+    render puts it, so text from a feed or an advisory can't add one."""
     ids = set()
     for b in bodies:
-        for m in MARKER.finditer(b or ""):
+        # Only \n ends a line here: GitHub keeps U+2028 and the like inside one.
+        lines = (b or "").rstrip().split("\n")
+        if lines and (m := MARKER.fullmatch(lines[-1].strip())):
             ids.update(m.group(1).split())
     return ids
 
 
+# Markdown that a feed's or an advisory's text could use for a link, an
+# image, HTML, emphasis or a table cell, escaped with a backslash.
+MD_SPECIAL = re.compile(r"([\\`*_\[\]|!~])")
+# An @mention or #123 reference, which would notify someone or cross-link.
+MENTION = re.compile(r"([@#])(?=\w)")
+
+
 def md(s):
-    return s.replace("|", "\\|").replace("\n", " ")
+    """Text from outside, such as a title or summary, as inert markdown on one
+    line: no links, images, HTML, comments, mentions or issue references."""
+    s = " ".join(s.split())
+    s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    s = MD_SPECIAL.sub(r"\\\1", s)
+    # A word joiner after @ or # stops GitHub linking and notifying, and doesn't show.
+    s = MENTION.sub("\\1\u2060", s)
+    return "\\" + s if s.startswith("#") else s
+
+
+DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 
 
 def render(entry, rows):
@@ -408,13 +470,20 @@ def render(entry, rows):
     lines = [
         f"New security advisories for **{entry['name']}**, which these circuits install: {circuits}.",
         "",
+    ]
+    # Such as which circuits install only part of what one source package builds.
+    if entry.get("note"):
+        lines += [entry["note"], ""]
+    lines += [
         "| Advisory | Published | Severity | Summary | Fixed in |",
         "|---|---|---|---|---|",
     ]
     for r in rows:
-        link = r["urls"].get(r["key"]) or next(iter(r["urls"].values()))
-        fixed = "<br>".join(md(f) for f in sorted(r["fixed"])[:8]) or "not yet"
-        lines.append(f"| [{r['key']}]({link}) | {r['published'][:10]} | {md(r['severity'])} | {md(r['summary'])} | {fixed} |")
+        link = feed_link(r["urls"].get(r["key"]) or next(iter(r["urls"].values())) or "")
+        advisory = f"[{md(r['key'])}]({link})" if link else md(r["key"])
+        published = r["published"][:10] if DATE.fullmatch(r["published"][:10]) else ""
+        fixed = "<br>".join(md(f) for f in sorted(r["fixed"])[:8]) or no_fix(r)
+        lines.append(f"| {advisory} | {published} | {md(r['severity'])} | {md(r['summary'])} | {fixed} |")
     others = sorted({i for r in rows for i in r["ids"]} - {r["key"] for r in rows})
     if others:
         lines += ["", "Distro and upstream records: " + ", ".join(others) + "."]
@@ -433,6 +502,16 @@ def render(entry, rows):
         f"<!-- advisory-ids: {' '.join(sorted({r['key'] for r in rows} | {i for r in rows for i in r['ids']}))} -->",
     ]
     return "\n".join(lines)
+
+
+def no_fix(row):
+    """What the Fixed in column says when no record lists a fixed version. A
+    repository's advisory often leaves its patched versions empty even after
+    a release has the fix, so for one of those, point at its releases."""
+    repos = sorted({m.group(1) for u in row["urls"].values() if (m := GH_ADVISORY.match(u or ""))})
+    if repos:
+        return "none listed; check " + ", ".join(f"[{r} releases](https://github.com/{r}/releases)" for r in repos)
+    return "not yet"
 
 
 def title(entry, rows):
@@ -495,8 +574,9 @@ def main():
                 skipped.append(NODE_CORE)
 
     # Every issue's body, paged, so no cap on how many earlier issues count.
-    bodies = gh("api", "--paginate", f"repos/{args.repo}/issues?labels={LABEL}&state=all&per_page=100", "--jq", ".[].body") if not args.dry_run or os.environ.get("GH_TOKEN") else ""
-    seen = seen_ids([bodies])
+    # One JSON string per issue, so seen_ids can find each body's last line.
+    out = gh("api", "--paginate", f"repos/{args.repo}/issues?labels={LABEL}&state=all&per_page=100", "--jq", ".[].body | @json") if not args.dry_run or os.environ.get("GH_TOKEN") else ""
+    seen = seen_ids(parse_bodies(out))
 
     opened = 0
     issues = []
