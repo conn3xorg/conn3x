@@ -135,8 +135,10 @@ type role struct {
 	need    int
 	missing []string
 	// factBytes is what expandFacts has written for the role's readers,
-	// of maxDefaultBytes (#2397).
-	factBytes int
+	// of maxDefaultBytes, and factFailed the facts named, in order, by
+	// the texts it couldn't fill in (#2397).
+	factBytes  int
+	factFailed map[string]bool
 	// lists are the defaults that are lists of plain values, kept apart
 	// so only a loop over one uses them; listUsed are those a loop, a
 	// when's length or an argument's join reads, which become variables,

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -114,18 +115,36 @@ func (r *role) expandFacts(s string) (_ string, ok bool) {
 	if r == nil || len(r.facts) == 0 {
 		return s, true
 	}
+	// How much a text grows hangs only on the facts it names, in order,
+	// and once one fails the budget is spent for good, so a text that
+	// names the same ones fails again: say so at once (#2397).
+	var key strings.Builder
+	for _, m := range jinja.FindAllString(s, -1) {
+		if _, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok {
+			key.WriteString(m + "\x00")
+		}
+	}
+	if r.factFailed[key.String()] {
+		return "", false
+	}
 	room, in := min(maxDefaultBytes, max(maxDefaultBytes-r.factBytes, smallFactBytes)), len(s)
 	for i := 0; i < 8 && jinja.MatchString(s); i++ {
-		size := len(s)
+		size, over := len(s), false
 		next := jinja.ReplaceAllStringFunc(s, func(m string) string {
-			if v, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok && size-in <= room {
-				size += len(v) - len(m)
-				return v
+			// Stop before writing what would take it past room.
+			if v, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok && !over {
+				if over = size+len(v)-len(m)-in > room; !over {
+					size += len(v) - len(m)
+					return v
+				}
 			}
 			return m
 		})
-		if size-in > room {
-			r.factBytes = maxDefaultBytes
+		if over {
+			if r.factFailed == nil {
+				r.factFailed = map[string]bool{}
+			}
+			r.factBytes, r.factFailed[key.String()] = maxDefaultBytes, true
 			return "", false
 		}
 		if next == s {

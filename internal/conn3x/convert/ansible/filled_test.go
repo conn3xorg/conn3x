@@ -186,7 +186,8 @@ func TestConvertBounded(t *testing.T) {
 	// and 5.2 GB).
 	// Here and below the budget is 4 MiB, and what fills in below 64 KiB
 	// doesn't count across readers, so the tests run in seconds on CI.
-	defer func(b, small int) { maxDefaultBytes, smallFactBytes = b, small }(maxDefaultBytes, smallFactBytes)
+	savedMax, savedSmall := maxDefaultBytes, smallFactBytes
+	defer func() { maxDefaultBytes, smallFactBytes = savedMax, savedSmall }()
 	maxDefaultBytes, smallFactBytes = 4<<20, 64<<10
 	for _, n := range []int{32, 40} {
 		var facts strings.Builder
@@ -247,7 +248,7 @@ func TestConvertBounded(t *testing.T) {
 			t.Errorf("22 set_facts, %d readers: %d converted, review %d", readers, res.Converted, len(res.Review))
 		}
 	}
-	maxDefaultBytes, smallFactBytes = 64<<20, 1<<20
+	maxDefaultBytes, smallFactBytes = savedMax, savedSmall
 
 	// A default that repeats a 16 MiB one stops reading it once it's past
 	// what's left of maxDefaultBytes, by {{ }} block or by + operand, not
@@ -368,5 +369,29 @@ func TestExpandFactsStopsInPass(t *testing.T) {
 	}
 	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 800 {
 		t.Errorf("allocated %d MB", mb)
+	}
+}
+
+// Once a text that names a fact past the budget fails, each later reader
+// of it fails at once, at the real budget: 508 readers cost under 2 ms
+// each more than 8 do. Each built up to smallFactBytes again before
+// failing, 0.17 s a reader, and before #2397 the whole budget (#2397).
+func TestFactBudgetFlatReaders(t *testing.T) {
+	if raceOn {
+		t.Skip("timing under the race detector")
+	}
+	// top fills in to 100 MB in three passes, the last over 100,000
+	// names of b.
+	facts := "- set_fact:\n    b: \"" + strings.Repeat("x", 1000) + "\"\n- set_fact:\n    a: \"" + strings.Repeat("{{ b }}", 1000) + "\"\n- set_fact:\n    top: \"" + strings.Repeat("{{ a }}", 100) + "\"\n"
+	readers := func(n int) time.Duration {
+		res, took := filledIn(t, map[string]string{"tasks/main.yml": facts + strings.Repeat("- file: {path: \"/x/{{ top }}\", state: directory}\n", n)})
+		if res.Converted != 0 || len(res.Review) != n+3 {
+			t.Fatalf("%d readers: %d converted, review %d", n, res.Converted, len(res.Review))
+		}
+		return took
+	}
+	few := readers(8)
+	if more := readers(508); more-few > 500*2*time.Millisecond {
+		t.Errorf("500 more readers took %v more than 8 (%v)", more-few, few)
 	}
 }
