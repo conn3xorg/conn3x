@@ -900,10 +900,12 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	if become {
 		ssh.SetAttributeValue("become", cty.True)
 	}
+	doas := false
 	if scalar(p["become_method"]) == "doas" {
 		if why := c.doasWhy(p, group, become, network); why != "" {
 			c.playIssue(cb, name, node, "sets become_method"+why+", so the steps below are written as if the play didn't set it")
 		} else {
+			doas = true
 			ssh.SetAttributeValue("become_method", cty.StringVal("doas"))
 		}
 	}
@@ -1147,11 +1149,15 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	// Here, once all holds what the tasks set too: set_fact, block and
 	// task vars, and the files an include_vars loads (#2371).
-	if k := c.becomePassword(p, group, all[len(invs):]); become && network && k != "" {
+	switch k := c.becomePassword(p, group, all[len(invs):]); {
+	case become && network && k != "":
 		// The secret is never copied, only pointed at (v0.65.0).
 		c.needBecomePass = true
 		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
 		c.playIssue(cb, name, node, "has an enable password in "+k+", which the converter never copies into a circuit; put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path")
+	case doas && k != "":
+		// The ssh block refuses become_password_file with doas (#1961).
+		c.playIssue(cb, name, node, "becomes with doas and has a become password in "+k+", which the converter never copies into a circuit; doas with a password isn't supported yet, so add a permit nopass rule for the login user to /etc/doas.conf on each host")
 	}
 	if c.graph != nil {
 		c.graph.add(ties)
