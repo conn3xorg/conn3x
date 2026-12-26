@@ -282,6 +282,11 @@ func (in *input) pathRef(s string, refs [][]int, i int, name string, values []st
 	rules = append(rules, "novars", "nonul")
 	for _, v := range values {
 		if !pathOK(v, rules) {
+			if in.problem != "" {
+				// fail keeps only the first reason, and quoting the whole
+				// path for each reference was quadratic in them (#2402).
+				return "fails too"
+			}
 			return fmt.Sprintf("would be %q with the role's own value of %q, which Conn3x and Ansible read differently", s, name)
 		}
 	}

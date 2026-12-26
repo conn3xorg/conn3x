@@ -116,35 +116,59 @@ func (r *role) expandFacts(s string) (_ string, ok bool) {
 		return s, true
 	}
 	// How much a text grows hangs only on the facts it names, in order,
-	// and once one fails the budget is spent for good, so a text that
-	// names the same ones fails again: say so at once (#2397).
+	// and on how long their tags are, a longer tag growing it by less; and
+	// once one fails the budget is spent for good. So a text that names
+	// the same facts in tags short enough fails again: say so at once
+	// (#2397). Braces around a fact's tag could pair up with what it fills
+	// in, as {{ {{ a }} }} does, so such a text is known only by itself,
+	// whatever its tags (#2402).
 	var key strings.Builder
+	tags := 0
 	for _, m := range jinja.FindAllString(s, -1) {
-		if _, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok {
-			key.WriteString(m + "\x00")
+		n := jinja.FindStringSubmatch(m)[1]
+		if _, ok := r.facts[n]; ok {
+			key.WriteString(n + "\x00")
+			tags += len(m)
 		}
 	}
-	if r.factFailed[key.String()] {
+	if r.bracesAroundFact(s) {
+		key.Reset()
+		key.WriteString("\x01" + s)
+		tags = 0
+	}
+	if tags < r.factFailed[key.String()] {
 		return "", false
 	}
 	room, in := min(maxDefaultBytes, max(maxDefaultBytes-r.factBytes, smallFactBytes)), len(s)
+	// paid is the length of the text's own tags written over so far.
+	paid := 0
 	for i := 0; i < 8 && jinja.MatchString(s); i++ {
 		size, over := len(s), false
 		next := jinja.ReplaceAllStringFunc(s, func(m string) string {
 			// Stop before writing what would take it past room.
 			if v, ok := r.facts[jinja.FindStringSubmatch(m)[1]]; ok && !over {
-				if over = size+len(v)-len(m)-in > room; !over {
+				if i == 0 {
+					paid += len(m)
+				}
+				grow := size + len(v) - len(m) - in
+				if over = grow > room; !over {
 					size += len(v) - len(m)
 					return v
 				}
+				// A text naming the same facts grows, by here, by paid less
+				// the length of its own tags more than this did, and a later
+				// read has only what's left after a failure: it fails too
+				// if its tags are shorter, in all, than what's recorded.
+				if r.factFailed == nil {
+					r.factFailed = map[string]int{}
+				}
+				k := key.String()
+				r.factFailed[k] = max(r.factFailed[k], grow+paid-min(maxDefaultBytes, smallFactBytes))
 			}
 			return m
 		})
 		if over {
-			if r.factFailed == nil {
-				r.factFailed = map[string]bool{}
-			}
-			r.factBytes, r.factFailed[key.String()] = maxDefaultBytes, true
+			r.factBytes = maxDefaultBytes
 			return "", false
 		}
 		if next == s {
@@ -156,6 +180,44 @@ func (r *role) expandFacts(s string) (_ string, ok bool) {
 		r.factBytes += len(s) - in
 	}
 	return s, true
+}
+
+// bracesAroundFact reports whether a fact's tag in s sits between a {{ and
+// the }} that closes it, if the first } after it is one, counting only the
+// braces left once all the tags are taken out, as they would be if each
+// filled in to nothing. Only there can what a fact fills in pair up with
+// the text around it into a new tag: values hold no brace but their tags,
+// and a tag left in place breaks a name. A filter's {{ svc | lower }}
+// holds no fact's tag, so it doesn't count.
+func (r *role) bracesAroundFact(s string) bool {
+	// Walking s without its tags: open is where the first {{ since the last
+	// } starts, closing where it was when a } came just before, and fact
+	// where the last fact's tag starts.
+	open, closing, fact, prev, prevAt, k := -1, -1, -1, byte(0), 0, 0
+	for _, m := range append(jinja.FindAllStringSubmatchIndex(s, -1), []int{len(s), len(s), len(s), len(s)}) {
+		for ; k < m[0]; k++ {
+			switch c := s[k]; {
+			case c == '}' && prev == '}':
+				if closing >= 0 && fact > closing {
+					return true
+				}
+				closing = -1
+			case c == '}':
+				closing, open = open, -1
+			default:
+				if c == '{' && prev == '{' && open < 0 {
+					open = prevAt
+				}
+				closing = -1
+			}
+			prev, prevAt = s[k], k
+		}
+		if _, ok := r.facts[s[m[2]:m[3]]]; ok {
+			fact = m[0]
+		}
+		k = m[1]
+	}
+	return false
 }
 
 // factTask reports whether node only sets plain facts, which render expands

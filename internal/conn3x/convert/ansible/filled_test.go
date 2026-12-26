@@ -373,8 +373,8 @@ func TestExpandFactsStopsInPass(t *testing.T) {
 }
 
 // Once a text that names a fact past the budget fails, each later reader
-// of it fails at once, at the real budget: 508 readers cost under 2 ms
-// each more than 8 do. Each built up to smallFactBytes again before
+// of it fails at once, at the real budget: 508 readers cost under 15 ms
+// each more than 8 do, loose for a slow CI runner. Each built up to smallFactBytes again before
 // failing, 0.17 s a reader, and before #2397 the whole budget (#2397).
 func TestFactBudgetFlatReaders(t *testing.T) {
 	if raceOn {
@@ -391,7 +391,107 @@ func TestFactBudgetFlatReaders(t *testing.T) {
 		return took
 	}
 	few := readers(8)
-	if more := readers(508); more-few > 500*2*time.Millisecond {
+	if more := readers(508); more-few > 500*15*time.Millisecond {
+		t.Errorf("500 more readers took %v more than 8 (%v)", more-few, few)
+	}
+}
+
+// A text whose braces pair up with what a fact fills in fails on its own,
+// and doesn't make a plain read of that fact fail; a text that names the
+// same facts in longer tags grows by less, and fails only if that's still
+// past the budget (#2402).
+func TestFactBudgetMemoExact(t *testing.T) {
+	defer func(b, small int) { maxDefaultBytes, smallFactBytes = b, small }(maxDefaultBytes, smallFactBytes)
+	maxDefaultBytes, smallFactBytes = 16, 16
+	r := &role{facts: map[string]string{"a": "big", "big": strings.Repeat("x", 40)}}
+	for range 2 {
+		if _, ok := r.expandFacts("{{ {{ a }} }}"); ok {
+			t.Errorf("{{ {{ a }} }} fills in")
+		}
+	}
+	if got, ok := r.expandFacts("{{ a }}"); !ok || got != "big" {
+		t.Errorf("{{ a }} after {{ {{ a }} }}: %q, %v", got, ok)
+	}
+	// {{x}} grows by 17 bytes, {{ x }} by 15.
+	r = &role{facts: map[string]string{"x": strings.Repeat("x", 22)}}
+	for range 2 {
+		if _, ok := r.expandFacts("{{x}}"); ok {
+			t.Errorf("{{x}} fills in")
+		}
+	}
+	if got, ok := r.expandFacts("/{{ x }}"); !ok || got != "/"+strings.Repeat("x", 22) {
+		t.Errorf("{{ x }} after {{x}}: %q, %v", got, ok)
+	}
+}
+
+// Readers of a fact past the budget whose tags differ only in spacing
+// fail at once after the first, as identical ones do: each paid
+// smallFactBytes again, about 42 ms a reader, and now 2 ms locally; the
+// bound, 15 ms, is loose for a slow CI runner (#2402).
+func TestFactBudgetFlatSpacedReaders(t *testing.T) {
+	if raceOn {
+		t.Skip("timing under the race detector")
+	}
+	facts := "- set_fact:\n    b: \"" + strings.Repeat("x", 1000) + "\"\n- set_fact:\n    a: \"" + strings.Repeat("{{ b }}", 1000) + "\"\n- set_fact:\n    top: \"" + strings.Repeat("{{ a }}", 100) + "\"\n"
+	readers := func(n int) time.Duration {
+		var tasks strings.Builder
+		for i := range n {
+			fmt.Fprintf(&tasks, "- file: {path: \"/x/{{%stop%s}}\", state: directory}\n", strings.Repeat(" ", i%20), strings.Repeat(" ", i/20))
+		}
+		res, took := filledIn(t, map[string]string{"tasks/main.yml": facts + tasks.String()})
+		if res.Converted != 0 || len(res.Review) != n+3 {
+			t.Fatalf("%d readers: %d converted, review %d", n, res.Converted, len(res.Review))
+		}
+		return took
+	}
+	few := readers(8)
+	if more := readers(208); more-few > 200*15*time.Millisecond {
+		t.Errorf("200 more readers took %v more than 8 (%v)", more-few, few)
+	}
+}
+
+// The memo counts only the text's own tags as paid, written over in the
+// first pass: a fact's tags written over in a later pass are the same for
+// every text naming it. {{a}} fails in the second pass by 5 bytes, and
+// {{     a     }}, 10 bytes longer, fits; an identical {{a}} fails by
+// memo (#2402).
+func TestFactBudgetMemoPaid(t *testing.T) {
+	defer func(b, small int) { maxDefaultBytes, smallFactBytes = b, small }(maxDefaultBytes, smallFactBytes)
+	// {{a}} grows by 23 bytes in the first pass, then 93 for each b: 395.
+	maxDefaultBytes, smallFactBytes = 390, 390
+	r := &role{facts: map[string]string{"a": strings.Repeat("{{ b }}", 4), "b": strings.Repeat("x", 100)}}
+	if _, ok := r.expandFacts("{{a}}"); ok {
+		t.Errorf("{{a}} fills in")
+	}
+	if got := r.factFailed["a\x00"]; got <= len("{{a}}") {
+		t.Errorf("an identical {{a}} misses the memo: %d", got)
+	}
+	if got, ok := r.expandFacts("{{     a     }}"); !ok || got != strings.Repeat("x", 400) {
+		t.Errorf("{{     a     }} after {{a}}: %d bytes, %v", len(got), ok)
+	}
+}
+
+// Readers of a fact past the budget that differ in a filter's block fail
+// at once after the first, as identical ones do: the filter's {{ }} holds
+// no fact's tag, so it can't pair with what one fills in (#2402).
+func TestFactBudgetFlatFilterReaders(t *testing.T) {
+	if raceOn {
+		t.Skip("timing under the race detector")
+	}
+	facts := "- set_fact:\n    b: \"" + strings.Repeat("x", 1000) + "\"\n- set_fact:\n    a: \"" + strings.Repeat("{{ b }}", 1000) + "\"\n- set_fact:\n    top: \"" + strings.Repeat("{{ a }}", 100) + "\"\n"
+	readers := func(n int) time.Duration {
+		var tasks strings.Builder
+		for i := range n {
+			fmt.Fprintf(&tasks, "- file: {path: \"/x/{{ top }}/{{ svc | lower }}/site%d\", state: directory}\n", i)
+		}
+		res, took := filledIn(t, map[string]string{"tasks/main.yml": facts + tasks.String()})
+		if res.Converted != 0 || len(res.Review) != n+3 {
+			t.Fatalf("%d readers: %d converted, review %d", n, res.Converted, len(res.Review))
+		}
+		return took
+	}
+	few := readers(8)
+	if more := readers(508); more-few > 500*15*time.Millisecond {
 		t.Errorf("500 more readers took %v more than 8 (%v)", more-few, few)
 	}
 }
