@@ -27,7 +27,7 @@ func TestPathRefPrefixLinear(t *testing.T) {
 	}
 	tasks.WriteString("- file: {path: \"/{{ d3 }}\", state: directory}\n")
 	res, took := filledIn(t, map[string]string{"defaults/main.yml": "base: srv\n", "tasks/main.yml": tasks.String()})
-	if !raceOn && took > 2*time.Second {
+	if !slowInstrumented() && took > 2*time.Second {
 		t.Errorf("%d links: took %v", n, took)
 	}
 	if res.Converted != n-1 || len(res.Review) != 2 || !strings.Contains(res.Review[1].Reason, `path refers to "d11"`) {
@@ -81,7 +81,7 @@ func TestPathRefManyRefs(t *testing.T) {
 	}
 	tasks.WriteString("- file: {path: \"{{ d1 }}\", state: directory}\n")
 	res, took := filledIn(t, map[string]string{"defaults/main.yml": "base: srv$x\n", "tasks/main.yml": tasks.String()})
-	if took > 3*time.Second {
+	if !slowInstrumented() && took > 3*time.Second {
 		t.Errorf("10,000 references: took %v", took)
 	}
 	if res.Converted != 5 || len(res.Review) != 1 || res.Review[0].Line != 11 {
