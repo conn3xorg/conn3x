@@ -152,6 +152,18 @@ func unreadable(root *os.Root, p string, d fs.DirEntry, err error) string {
 	return ""
 }
 
+// sreadKey is what tells one structured read from another. It's built in
+// one buffer: a += per check was quadratic in the checks (#2409).
+func sreadKey(r argRead, mod, k string) string {
+	var b strings.Builder
+	b.WriteString(mod + "\x00" + k)
+	for _, c := range r.checks {
+		fmt.Fprintf(&b, "\x00%+v", c) // every field: an exact read mustn't stand for a loose one (rescan 60)
+	}
+	b.WriteString("\x00\x00" + strings.Join(r.seeds, "\x00"))
+	return b.String()
+}
+
 // treeSignals reads every YAML file under root for what the gate in
 // front of a step can't see: a YAML inventory, which is an inventory
 // signal as -i is, and a file it can't read, which it names. tripped is
@@ -175,11 +187,8 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 	var sreads []structRead
 	sreadSeen := map[string]bool{}
 	sr := func(r argRead, mod, k string) {
-		key := mod + "\x00" + k
-		for _, c := range r.checks {
-			key += fmt.Sprintf("\x00%+v", c) // every field: an exact read mustn't stand for a loose one (rescan 60)
-		}
-		if key += "\x00\x00" + strings.Join(r.seeds, "\x00"); !sreadSeen[key] {
+		key := sreadKey(r, mod, k)
+		if !sreadSeen[key] {
 			sreadSeen[key] = true
 			sreads = append(sreads, structRead{r, mod, k})
 		}
