@@ -184,6 +184,10 @@ func TestConvertBounded(t *testing.T) {
 	// place of their names could multiply it, so past maxDefaultBytes the
 	// use stays for review (#2388: 32 took 59 s and 2.4 GB, 36 took 169 s
 	// and 5.2 GB).
+	// Here and below the budget is 4 MiB, and what fills in below 64 KiB
+	// doesn't count across readers, so the tests run in seconds on CI.
+	defer func(b, small int) { maxDefaultBytes, smallFactBytes = b, small }(maxDefaultBytes, smallFactBytes)
+	maxDefaultBytes, smallFactBytes = 4<<20, 64<<10
 	for _, n := range []int{32, 40} {
 		var facts strings.Builder
 		for i := n; i >= 1; i-- {
@@ -210,17 +214,19 @@ func TestConvertBounded(t *testing.T) {
 		}
 	}
 
-	// A set_fact chain just under maxDefaultBytes, read by 8 tasks and by
-	// 100: each reader wrote it out again, about 19 s each (#2397: 8
-	// readers took 150 s), so what expandFacts writes counts across them.
-	for _, readers := range []int{8, 100} {
+	// A set_fact chain under the budget per read, read by 8 tasks and by
+	// 200: each reader wrote it out again and render read all of it
+	// (#2397: 28 links and 8 readers took 150 s), so what expandFacts
+	// writes past smallFactBytes counts across them. Each read is 2 MB,
+	// so only the first two fill in, and the rest stop within 64 KiB.
+	for _, readers := range []int{8, 200} {
 		if raceOn && readers > 8 {
 			continue // too slow under the race detector
 		}
 		var facts strings.Builder
-		for i := 28; i >= 1; i-- {
+		for i := 22; i >= 1; i-- {
 			fmt.Fprintf(&facts, "- set_fact:\n    d%d: \"", i)
-			for j := i + 1; j <= 28; j++ {
+			for j := i + 1; j <= 22; j++ {
 				fmt.Fprintf(&facts, "{{ d%d }}", j)
 			}
 			facts.WriteString("x\"\n")
@@ -231,16 +237,17 @@ func TestConvertBounded(t *testing.T) {
 		runtime.ReadMemStats(&before)
 		res, took = filledIn(t, map[string]string{"tasks/main.yml": facts.String()})
 		runtime.ReadMemStats(&after)
-		if !raceOn && took > 45*time.Second {
-			t.Errorf("28 set_facts, %d readers: took %v", readers, took)
+		if !raceOn && took > 30*time.Second {
+			t.Errorf("22 set_facts, %d readers: took %v", readers, took)
 		}
-		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 8000 {
-			t.Errorf("28 set_facts, %d readers: allocated %d MB", readers, mb)
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !raceOn && mb > 4000 {
+			t.Errorf("22 set_facts, %d readers: allocated %d MB", readers, mb)
 		}
-		if res.Converted != 0 || len(res.Review) != 28+readers {
-			t.Errorf("28 set_facts, %d readers: %d converted, review %d", readers, res.Converted, len(res.Review))
+		if res.Converted != 0 || len(res.Review) != 22+readers {
+			t.Errorf("22 set_facts, %d readers: %d converted, review %d", readers, res.Converted, len(res.Review))
 		}
 	}
+	maxDefaultBytes, smallFactBytes = 64<<20, 1<<20
 
 	// A default that repeats a 16 MiB one stops reading it once it's past
 	// what's left of maxDefaultBytes, by {{ }} block or by + operand, not
