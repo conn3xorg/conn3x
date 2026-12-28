@@ -36,6 +36,10 @@ func serviceActionSchema() providers.Schema {
 				"reset_failed": {Type: cty.Bool, Optional: true, Description: "With action = \"restart\" or \"start\": clear the unit's failed state and start limit first, so a unit that systemd refuses with \"start request repeated too quickly\" starts."},
 				"handler":      handlerAttr(),
 				"runs":         runsAttr(),
+				"restarts": {
+					Type: cty.DynamicPseudoType, Optional: true, WriteOnly: true,
+					Description: "Set by the circuit on a reload handler, so leave it unset: the restarts that run before it in the same flush, on this host. Where one restarts the same unit, the reload doesn't run, since the restart loaded everything.",
+				},
 			},
 			BlockTypes: map[string]*configschema.NestedBlock{"ssh": connectionBlock()},
 		},
@@ -82,6 +86,7 @@ func planServiceAction(req providers.PlanResourceChangeRequest) providers.PlanRe
 		vals["action"] = cty.StringVal("restart")
 	}
 	vals["handler"] = cty.NullVal(cty.String) // write-only
+	vals["restarts"] = cty.NullVal(cty.DynamicPseudoType)
 	resp.PlannedPrivate = handlerPrivate(req.Config)
 	if name := vals["name"]; name.IsNull() {
 		vals["id"] = planID(req, "service-action", "daemon-reload")
@@ -136,6 +141,43 @@ func runsAttr() *configschema.Attribute {
 // update only records the new settings.
 func actionRuns(req providers.ApplyResourceChangeRequest) bool {
 	return !req.PlannedState.IsNull() && (req.PriorState.IsNull() || handlerName(req.Config) != "")
+}
+
+// restartedFirst reports whether a restart before this reload, in the same
+// flush, restarts its unit on this host (see supersedeReload in
+// internal/configs): true, false, or unknown until that restart's runs is.
+func restartedFirst(cfg cty.Value) cty.Value {
+	if cfg == cty.NilVal || cfg.IsNull() || !cfg.IsKnown() || !cfg.Type().IsObjectType() || !cfg.Type().HasAttribute("restarts") {
+		return cty.False
+	}
+	name := cfg.GetAttr("name")
+	found, unknown := false, false
+	_ = cty.Walk(cfg.GetAttr("restarts"), func(_ cty.Path, v cty.Value) (bool, error) {
+		if !v.IsKnown() {
+			unknown = true
+			return false, nil
+		}
+		ty := v.Type()
+		if v.IsNull() || !ty.IsObjectType() || !ty.HasAttribute("name") || !ty.HasAttribute("runs") {
+			return true, nil
+		}
+		n, runs := v.GetAttr("name"), v.GetAttr("runs")
+		switch {
+		case runs.IsKnown() && (runs.IsNull() || runs.False()):
+		case !runs.IsKnown() || !n.IsKnown() || !name.IsKnown():
+			unknown = true
+		case !n.IsNull() && !name.IsNull() && service.Unit(n.AsString()) == service.Unit(name.AsString()):
+			found = true
+		}
+		return false, nil
+	})
+	switch {
+	case found:
+		return cty.True
+	case unknown:
+		return cty.UnknownVal(cty.Bool)
+	}
+	return cty.False
 }
 
 // readServiceAction keeps state as it is, since an action has nothing on

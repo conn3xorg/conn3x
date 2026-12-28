@@ -389,6 +389,9 @@ func (p *Provider) holdBack(req providers.ApplyResourceChangeRequest) bool {
 	}
 	name := handlerName(req.Config)
 	triggers := req.PlannedState.GetAttr("triggers")
+	if restartedFirst(req.Config).RawEquals(cty.True) {
+		return true // see handlerRuns
+	}
 	if !req.PriorState.IsNull() {
 		if name == "" {
 			return false // the action records the new settings and runs nothing
@@ -436,8 +439,25 @@ func (p *Provider) holdBack(req providers.ApplyResourceChangeRequest) bool {
 // A create is unknown too: holdBack decides it at apply, from a replace's
 // destroy that the plan can't see. An action that isn't a circuit's
 // handler runs only on create. holdBack asks the same at apply, where
-// every trigger is known.
+// every trigger is known. A reload is false where a restart of its unit
+// before it in the same flush runs, and unknown until that's known (#2424).
 func (p *Provider) handlerRuns(prior, cfg, triggers cty.Value) cty.Value {
+	runs := p.triggersRun(prior, cfg, triggers)
+	if runs.RawEquals(cty.False) {
+		return runs
+	}
+	// A reload after a restart of its unit in the same flush doesn't run.
+	switch first := restartedFirst(cfg); {
+	case first.RawEquals(cty.True):
+		return cty.False
+	case !first.IsKnown():
+		return first
+	}
+	return runs
+}
+
+// triggersRun is handlerRuns from the triggers alone.
+func (p *Provider) triggersRun(prior, cfg, triggers cty.Value) cty.Value {
 	switch {
 	case prior.IsNull():
 		return cty.UnknownVal(cty.Bool)

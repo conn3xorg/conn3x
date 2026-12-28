@@ -304,3 +304,158 @@ func TestFlushWhenNoRunsReadsProbeBelow(t *testing.T) {
 		t.Fatal(diags.Error())
 	}
 }
+
+// restartReloadCircuit has hosts web1 and web2, a step that notifies
+// NOTIFY, a flush when FLUSH is set, and HANDLERS.
+func restartReloadCircuit(notify, flush, handlers string) string {
+	return strings.NewReplacer("NOTIFY", notify, "FLUSH", flush, "HANDLERS", handlers).Replace(`
+circuit "web" {
+  hosts = { web1 = "203.0.113.10", web2 = "203.0.113.11" }
+  ssh {
+    user = "root"
+  }
+  step "conf" {
+    file {
+      path    = "/etc/falco/falco.yaml"
+      content = "x"
+    }
+    notify = [NOTIFY]
+  }
+  FLUSH
+HANDLERS
+}
+`)
+}
+
+func serviceHandler(name, unit, action string) string {
+	a := ""
+	if action != "" {
+		a = "\n      action = \"" + action + "\""
+	}
+	return "  handler \"" + name + "\" {\n    service {\n      name = \"" + unit + "\"" + a + "\n    }\n  }\n"
+}
+
+// A reload run after a restart in the same flush, or at the end, is given
+// that restart's name and runs on its host, so the provider can drop it
+// where the restart restarts the same unit (#2424). Nothing else is.
+func TestReloadAfterRestartWatchesIt(t *testing.T) {
+	restart, reload := serviceHandler("restart", "falco", ""), serviceHandler("reload", "falco", "reload")
+	const both = "handler.restart, handler.reload"
+	for name, tc := range map[string]struct {
+		notify, flush, handlers string
+		want                    map[string]string // reload run => the restarts it watches; "" for none
+	}{
+		"restart then reload":       {both, "", restart + reload, map[string]string{"web__reload": "conn3x_service_action.web__restart"}},
+		"at a flush":                {both, `flush "ready" {}`, restart + reload, map[string]string{"web__reload__ready": "conn3x_service_action.web__restart__ready"}},
+		"reload then restart":       {both, "", reload + restart, map[string]string{"web__reload": ""}},
+		"different units":           {both, "", serviceHandler("restart", "nginx", "") + reload, map[string]string{"web__reload": "conn3x_service_action.web__restart"}},
+		"a reload alone":            {"handler.reload", "", restart + reload, map[string]string{"web__reload": ""}},
+		"a try-reload":              {both, "", restart + serviceHandler("reload", "falco", "try-reload"), map[string]string{"web__reload": "conn3x_service_action.web__restart"}},
+		"try-restart isn't restart": {both, "", serviceHandler("restart", "falco", "try-restart") + reload, map[string]string{"web__reload": ""}},
+		"a command between":         {"handler.restart, handler.check, handler.reload", "", restart + "  handler \"check\" {\n    command {\n      command = \"falco --dry-run\"\n    }\n  }\n" + reload, map[string]string{"web__reload": "conn3x_service_action.web__restart"}},
+		"two restarts":              {"handler.restart, handler.again, handler.reload", "", restart + serviceHandler("again", "falco", "") + reload, map[string]string{"web__reload": "conn3x_service_action.web__restart,conn3x_service_action.web__again"}},
+		"notified twice":            {"handler.restart, handler.restart, handler.reload, handler.reload", "", restart + reload, map[string]string{"web__reload": "conn3x_service_action.web__restart"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mod, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": restartReloadCircuit(tc.notify, tc.flush, tc.handlers)})
+			if diags.HasErrors() {
+				t.Fatal(diags.Error())
+			}
+			for run, want := range tc.want {
+				r := mod.ManagedResources["conn3x_service_action."+run]
+				if r == nil {
+					t.Fatalf("no %s; have %v", run, keys(mod.ManagedResources))
+				}
+				attr := r.Config.(*hclsyntax.Body).Attributes["restarts"]
+				if want == "" {
+					if attr != nil {
+						t.Errorf("%s watches restarts %s, want none", run, resourceRefs(t, r, "restarts"))
+					}
+					continue
+				}
+				if attr == nil {
+					t.Fatalf("%s watches no restarts, want %s", run, want)
+				}
+				// each.key picks the restart's run on the reload's host.
+				if got := resourceRefs(t, r, "restarts"); got != want+",each.key" && got != strings.ReplaceAll(want, ",", ",each.key,")+",each.key" {
+					t.Errorf("%s watches %s, want %s", run, got, want)
+				}
+			}
+			for _, r := range mod.ManagedResources {
+				if _, ok := tc.want[r.Name]; !ok && r.Config.(*hclsyntax.Body).Attributes["restarts"] != nil {
+					t.Errorf("%s watches restarts, though it isn't a reload after one", r.Name)
+				}
+			}
+		})
+	}
+}
+
+// A restart at a flush and a reload at the end are in different runs, so
+// the reload watches no restart: the flush's restart ran before the steps
+// that notify the reload below it changed anything.
+func TestReloadWatchesOnlyItsOwnFlush(t *testing.T) {
+	src := strings.Replace(restartReloadCircuit("handler.restart", `flush "ready" {}`, serviceHandler("restart", "falco", "")+serviceHandler("reload", "falco", "reload")),
+		"  FLUSH", "", 1)
+	src = strings.Replace(src, `flush "ready" {}`, `flush "ready" {}
+  step "rules" {
+    file {
+      path    = "/etc/falco/rules.d/x.yaml"
+      content = "y"
+    }
+    notify = [handler.reload]
+  }`, 1)
+	mod, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": src})
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+	if mod.ManagedResources["conn3x_service_action.web__restart__ready"] == nil {
+		t.Fatalf("no flushed restart; have %v", keys(mod.ManagedResources))
+	}
+	r := mod.ManagedResources["conn3x_service_action.web__reload"]
+	if r == nil {
+		t.Fatalf("no reload at the end; have %v", keys(mod.ManagedResources))
+	}
+	if attr := r.Config.(*hclsyntax.Body).Attributes["restarts"]; attr != nil {
+		t.Errorf("the end's reload watches %s", resourceRefs(t, r, "restarts"))
+	}
+}
+
+// Each host's reload reads its own host's restart: per host, the edge is
+// one Conn3xHostEdge keeps to that host, and the value is the restart's
+// run there, or nothing where the restart's when left it out.
+func TestReloadWatchesItsHostsRestart(t *testing.T) {
+	for flush, suffix := range map[string]string{"": "", `flush "ready" {}`: "__ready"} {
+		src := restartReloadCircuit("handler.restart, handler.reload", flush,
+			strings.Replace(serviceHandler("restart", "falco", ""), "    service {", "    when = each.key == \"web1\"\n    service {", 1)+serviceHandler("reload", "falco", "reload"))
+		src = strings.Replace(src, "  ssh {\n", "  strategy = \"per_host\"\n  ssh {\n", 1)
+		mod, diags := loadCircuitModule(t, map[string]string{"main.circuit.hcl": src})
+		if diags.HasErrors() {
+			t.Fatal(diags.Error())
+		}
+		r := mod.ManagedResources["conn3x_service_action.web__reload"+suffix]
+		attr := r.Config.(*hclsyntax.Body).Attributes["restarts"]
+		if attr == nil {
+			t.Fatalf("%q: the reload watches no restart", flush)
+		}
+		for _, tr := range attr.Expr.Variables() {
+			if tr.RootName() == "conn3x_service_action" && !Conn3xHostEdge(r, tr.SourceRange()) {
+				t.Errorf("%q: per host, the reload's edge to %s isn't kept to its host", flush, traversalString(tr))
+			}
+		}
+		// The restart has an instance on web1 only.
+		restart := cty.ObjectVal(map[string]cty.Value{"web1": cty.ObjectVal(map[string]cty.Value{"name": cty.StringVal("falco"), "runs": cty.True})})
+		for host, want := range map[string]int{"web1": 1, "web2": 0} {
+			ctx := &hcl.EvalContext{Variables: map[string]cty.Value{
+				"each":                  cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal(host)}),
+				"conn3x_service_action": cty.ObjectVal(map[string]cty.Value{"web__restart" + suffix: restart}),
+			}}
+			v, d := attr.Expr.Value(ctx)
+			if d.HasErrors() {
+				t.Fatalf("%q %s: %v", flush, host, d.Error())
+			}
+			if got := v.Index(cty.NumberIntVal(0)).LengthInt(); got != want {
+				t.Errorf("%q %s: the reload sees %d restarts, want %d: %#v", flush, host, got, want, v)
+			}
+		}
+	}
+}

@@ -377,3 +377,65 @@ func TestHandlerRunsStateAndRefresh(t *testing.T) {
 		t.Fatalf("held-back create: runs = %#v, %v", resp.NewState.GetAttr("runs"), resp.Diagnostics.Err())
 	}
 }
+
+// A reload that a restart of the same unit before it in the same flush
+// supersedes doesn't run: the plan says runs = false and the apply holds
+// it back, as systemd merged the two jobs before handlers ran in order
+// (#2424). restarts holds, per restart, its run on this host, if any.
+func TestReloadAfterRestartDoesNotRun(t *testing.T) {
+	str := cty.StringVal
+	run := func(name string, runs cty.Value) cty.Value {
+		return cty.ObjectVal(map[string]cty.Value{"box": cty.ObjectVal(map[string]cty.Value{"name": str(name), "runs": runs})})
+	}
+	none := cty.EmptyObjectVal // the restart has no run on this host
+	unknown := cty.UnknownVal(cty.Bool)
+	for name, tc := range map[string]struct {
+		restarts cty.Value
+		want     cty.Value // runs for a reload whose own triggers fired
+	}{
+		"no restart before it":         {cty.NullVal(cty.DynamicPseudoType), cty.True},
+		"the same unit restarts":       {cty.TupleVal([]cty.Value{run("falco", cty.True)}), cty.False},
+		"the same unit, with .service": {cty.TupleVal([]cty.Value{run("falco.service", cty.True)}), cty.False},
+		"its restart doesn't run":      {cty.TupleVal([]cty.Value{run("falco", cty.False)}), cty.True},
+		"a different unit restarts":    {cty.TupleVal([]cty.Value{run("nginx", cty.True)}), cty.True},
+		"no restart on this host":      {cty.TupleVal([]cty.Value{none}), cty.True},
+		"one of two restarts it":       {cty.TupleVal([]cty.Value{run("nginx", cty.True), run("falco", cty.True)}), cty.False},
+		"not known yet":                {cty.TupleVal([]cty.Value{run("falco", unknown)}), unknown},
+		"known for another unit only":  {cty.TupleVal([]cty.Value{run("nginx", unknown), run("falco", cty.True)}), cty.False},
+	} {
+		p := &Provider{}
+		cfg := actionObj(map[string]cty.Value{"name": str("falco"), "action": str("reload"), "triggers": cty.ObjectVal(map[string]cty.Value{"conn3x_file.app__conf": str("r2")}), "handler": str("app__reload"), "restarts": tc.restarts})
+		prior := actionObj(map[string]cty.Value{"id": str("x"), "revision": str("h1"), "name": str("falco"), "action": str("reload"), "triggers": cty.ObjectVal(map[string]cty.Value{"conn3x_file.app__conf": str("r1")}), "runs": cty.False})
+		plan := p.PlanResourceChange(ctx, providers.PlanResourceChangeRequest{TypeName: "conn3x_service_action", PriorState: prior, ProposedNewState: planAction(prior, cfg).PlannedState, Config: cfg})
+		if plan.Diagnostics.HasErrors() {
+			t.Fatalf("%s: %v", name, plan.Diagnostics.Err())
+		}
+		if got := plan.PlannedState.GetAttr("restarts"); !got.IsNull() {
+			t.Errorf("%s: restarts is write-only, but the plan keeps %#v", name, got)
+		}
+		runs := plan.PlannedState.GetAttr("runs")
+		if !runs.RawEquals(tc.want) {
+			t.Errorf("%s: runs = %#v, want %#v", name, runs, tc.want)
+		}
+		if !runs.IsKnown() {
+			continue
+		}
+		req := providers.ApplyResourceChangeRequest{TypeName: "conn3x_service_action", PriorState: prior, PlannedState: plan.PlannedState, Config: cfg}
+		if ran := !p.holdBack(req) && actionRuns(req); ran != runs.True() {
+			t.Errorf("%s: plan says runs = %#v, apply runs = %v", name, runs, ran)
+		}
+		// A new reload handler that a step changed for is held back too.
+		p.minted(cty.ObjectVal(map[string]cty.Value{"revision": cty.UnknownVal(cty.String)}), cty.ObjectVal(map[string]cty.Value{"revision": str("r2")}))
+		create := providers.ApplyResourceChangeRequest{TypeName: "conn3x_service_action", PriorState: cty.NullVal(cfg.Type()), PlannedState: plan.PlannedState, Config: cfg}
+		if held := p.holdBack(create); held == runs.True() {
+			t.Errorf("%s: a create is held back = %v, want %v", name, held, !runs.True())
+		}
+	}
+	// A reload whose own triggers didn't fire stays false, known, while a
+	// restart's runs isn't.
+	cfg := actionObj(map[string]cty.Value{"name": str("falco"), "action": str("reload"), "triggers": cty.ObjectVal(map[string]cty.Value{"conn3x_file.app__conf": str("r1")}), "handler": str("app__reload"), "restarts": cty.TupleVal([]cty.Value{run("falco", unknown)})})
+	prior := actionObj(map[string]cty.Value{"id": str("x"), "revision": str("h1"), "name": str("falco"), "action": str("reload"), "triggers": cty.ObjectVal(map[string]cty.Value{"conn3x_file.app__conf": str("r1")}), "runs": cty.False})
+	if got := (&Provider{}).handlerRuns(prior, cfg, cfg.GetAttr("triggers")); !got.RawEquals(cty.False) {
+		t.Errorf("an unfired reload with a restart not known yet: runs = %#v, want false", got)
+	}
+}

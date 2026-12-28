@@ -174,7 +174,7 @@ func lowerFlush(circuit string, flush *hcl.Block, seen map[string]hcl.Range, han
 		forEach = &whenFilter{instances: hosts, cond: when.Expr}
 	}
 
-	var runs []*Resource
+	var runs, restarts []*Resource
 	next := chain
 	ran := map[string]bool{}
 	for _, h := range handlers {
@@ -195,6 +195,7 @@ func lowerFlush(circuit string, flush *hcl.Block, seen map[string]hcl.Range, han
 		if hb, ok := h.Body.(*hclsyntax.Body); ok && !hDiags.HasErrors() {
 			noteProbeReads(circuit, hb, fName, hName, reads)
 		}
+		restarts = supersedeReload(h, r, restarts, chainRange(h, perHost))
 		runs = append(runs, r)
 		next = chainAfter(next, r, perHost)
 	}
@@ -211,4 +212,77 @@ func lowerFlush(circuit string, flush *hcl.Block, seen map[string]hcl.Range, han
 		}
 	}
 	return runs, next, diags
+}
+
+// A restart reloads everything a reload would, so a reload of a unit that
+// a handler before it in the same run, a flush or the end, restarted on
+// the host doesn't run: before handlers ran in order, systemd merged the
+// two jobs. Run right after systemctl restart returns, a reload's SIGHUP
+// can reach a Type=simple service before it handles the signal, and kill
+// it (#2424). A reload written before the restart still runs: it can't
+// know yet whether the restart will, without waiting for it, and its
+// SIGHUP reaches a process that was already running.
+
+// serviceAction is the action a service handler takes, or "" for a
+// command handler or an action that isn't a literal.
+func serviceAction(h *hcl.Block) string {
+	body, ok := h.Body.(*hclsyntax.Body)
+	if !ok {
+		return ""
+	}
+	for _, b := range body.Blocks {
+		if b.Type != "service" {
+			continue
+		}
+		a, ok := b.Body.Attributes["action"]
+		if !ok {
+			return "restart"
+		}
+		v, diags := a.Expr.Value(nil)
+		if diags.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
+			return ""
+		}
+		return v.AsString()
+	}
+	return ""
+}
+
+// supersedeReload gives r, the run of handler h, the restarts before it in
+// the same run as restarts: what each one's run is on this host, its
+// unit's name and whether it runs. The provider holds a reload back where
+// one restarts the same unit. It returns the restarts for the handler
+// after it.
+//
+//	restarts = [{ for k, v in RESTART : k => { name = v.name, runs = v.runs } if k == each.key }, ...]
+func supersedeReload(h *hcl.Block, r *Resource, restarts []*Resource, rng hcl.Range) []*Resource {
+	switch serviceAction(h) {
+	case "restart":
+		return append(restarts, r)
+	case "reload", "try-reload":
+	default:
+		return restarts
+	}
+	if len(restarts) == 0 {
+		return restarts
+	}
+	v := func(attr string) hclsyntax.Expression {
+		return &hclsyntax.ScopeTraversalExpr{Traversal: hcl.Traversal{hcl.TraverseRoot{Name: "v", SrcRange: rng}, hcl.TraverseAttr{Name: attr, SrcRange: rng}}, SrcRange: rng}
+	}
+	lit := func(s string) hclsyntax.Expression {
+		return &hclsyntax.LiteralValueExpr{Val: cty.StringVal(s), SrcRange: rng}
+	}
+	list := &hclsyntax.TupleConsExpr{SrcRange: rng, OpenRange: rng}
+	for _, rs := range restarts {
+		e := hostInstance(&hclsyntax.ScopeTraversalExpr{
+			Traversal: hcl.Traversal{hcl.TraverseRoot{Name: rs.Type, SrcRange: rng}, hcl.TraverseAttr{Name: rs.Name, SrcRange: rng}},
+			SrcRange:  rng,
+		}, rng, false).(*hclsyntax.ForExpr)
+		e.ValExpr = &hclsyntax.ObjectConsExpr{Items: []hclsyntax.ObjectConsItem{
+			{KeyExpr: lit("name"), ValueExpr: v("name")},
+			{KeyExpr: lit("runs"), ValueExpr: v("runs")},
+		}, SrcRange: rng, OpenRange: rng}
+		list.Exprs = append(list.Exprs, e)
+	}
+	r.Config.(*hclsyntax.Body).Attributes["restarts"] = &hclsyntax.Attribute{Name: "restarts", Expr: list, SrcRange: rng, NameRange: rng}
+	return restarts
 }
