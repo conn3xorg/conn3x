@@ -1082,6 +1082,19 @@ func (inv *Inventory) Group(name string) *Group {
 	return g
 }
 
+// hostGroup is one host as a group, for a play whose hosts: names it, as
+// Ansible's patterns can (#2428); nil if the inventory has no such host.
+func (inv *Inventory) hostGroup(host string) *Group {
+	if _, ok := inv.hostVars[host]; !ok {
+		return nil
+	}
+	g := &Group{hosts: map[string]map[string]string{host: inv.varsFor(host)}}
+	if len(inv.vaulted) > 0 {
+		inv.vaultedFor(g, host)
+	}
+	return g
+}
+
 // vaultedFor adds to g.vaulted what host's group_vars and host_vars set
 // with Ansible Vault.
 func (inv *Inventory) vaultedFor(g *Group, host string) {
