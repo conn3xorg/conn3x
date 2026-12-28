@@ -666,7 +666,7 @@ func (c *converter) run(plays *yaml.Node) Result {
 			c.modDir = filepath.ToSlash(rel)
 		}
 		p := mapping(at.node)
-		hosts := scalar(p["hosts"])
+		hosts := hostsOf(p["hosts"])
 		// A hosts pattern that could hold a secret names no group the
 		// output shows (#2220 rescan 47).
 		if hideName(hosts) != hosts {
@@ -4394,6 +4394,22 @@ func scalar(n *yaml.Node) string {
 		return ""
 	}
 	return n.Value
+}
+
+// hostsOf reads a play's hosts:. A list joins with ":", which the pattern
+// splits as Ansible splits each item (#2433). A list holding Jinja, a
+// non-string or an alias, or an item Ansible keeps whole, splits at commas
+// alone or at spaces, such as an IPv6 address, host:port, a,b:c or "a b",
+// reads as "" as before.
+func hostsOf(n *yaml.Node) string {
+	for _, e := range seq(n) {
+		s := scalar(e)
+		c := strings.Count(s, ":")
+		if e.Kind != yaml.ScalarNode || e.ShortTag() != "!!str" || jinjaIn(s) || strings.ContainsAny(strings.TrimSpace(s), " \t\r\n") && !strings.Contains(s, ",") || c > 0 && (c > 5 || strings.Contains(s, "::") || strings.Contains(s, ",") || strings.Trim(s[strings.LastIndex(s, ":"):], ":0123456789") == "") {
+			return ""
+		}
+	}
+	return strings.Join(listOf(n), ":")
 }
 
 // listOf reads a string or a list of strings.

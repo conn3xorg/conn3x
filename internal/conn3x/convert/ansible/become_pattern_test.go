@@ -96,3 +96,84 @@ func TestConvertBecomePattern(t *testing.T) {
 		})
 	}
 }
+
+// A hosts: list reads as its items joined with ":", the pattern Ansible
+// splits it into, so its output is the string pattern's; a list Ansible
+// would split some other way, or that holds Jinja or a non-string, stays
+// no hosts at all (#2433).
+func TestConvertHostsList(t *testing.T) {
+	const secret, cipher = "ZZSlist2433", "6231343138343634"
+	inv := "[web]\nh1 ansible_host=192.0.2.1\nh2 ansible_host=192.0.2.2\n[db]\nd1 ansible_host=192.0.2.3\n"
+	play := func(hosts, method string) string {
+		// Anchors for the alias cases.
+		s := "- vars: {x: &l [h1, d1], y: &a d1}\n  hosts: " + hosts + "\n  become: true\n"
+		if method != "" {
+			s += "  become_method: " + method + "\n"
+		}
+		return s + "  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n"
+	}
+	convert := func(t *testing.T, hosts, method, file, vars string) (string, string) {
+		dir := writeRole(t, map[string]string{"site.yml": play(hosts, method), "hosts.ini": inv, file: vars})
+		i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, secret)
+		leaks(t, res, cipher)
+		return string(res.HCL), reasons(res)
+	}
+	key := "ansible_become_password: " + secret + "\n"
+	for name, tc := range map[string]struct {
+		hosts, as, method, file, vars string
+		passFile                      bool
+		reason                        string
+	}{
+		"flow":               {hosts: "[h1, d1]", as: "h1:d1", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1:d1"`},
+		"block":              {hosts: "\n    - h1\n    - d1", as: "h1:d1", file: "group_vars/db.yml", vars: key, passFile: true, reason: `targets "h1:d1"`},
+		"vault":              {hosts: "[h1, d1]", as: "h1:d1", file: "host_vars/d1.yml", vars: "ansible_become_password: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n", passFile: true, reason: "becomes with sudo"},
+		"unselected":         {hosts: "[h1, d1]", as: "h1:d1", file: "host_vars/h2.yml", vars: key, reason: `targets "h1:d1"`},
+		"one item":           {hosts: "[h1]", as: "h1", file: "host_vars/h1.yml", vars: key, passFile: true, reason: "becomes with sudo"},
+		"pattern items":      {hosts: "['web:&db', '!h2']", as: "web:&db:!h2", file: "host_vars/h1.yml", vars: key, reason: `targets "web:&db:!h2"`},
+		"digit name":         {hosts: "[h1, '42']", as: "h1:42", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1:42"`},
+		"doas":               {hosts: "[h1, d1]", as: "h1:d1", method: "doas", file: "host_vars/d1.yml", vars: "ansible_doas_pass: " + secret + "\n", reason: "add a permit nopass rule"},
+		"empty":              {hosts: "[]", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"empty item":         {hosts: "[h1, '']", as: "h1:", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1:"`},
+		"number":             {hosts: "[h1, 1]", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"Jinja":              {hosts: "[h1, '{{more}}']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"host and port":      {hosts: "[h1, 'd1:22']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"IPv6":               {hosts: "[h1, 'fe80::a']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"IPv6 uncompressed":  {hosts: "[h1, '1:2:3:4:5:6:7:a']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"IPv4 in IPv6":       {hosts: "[h1, '0:0:0:0:0:0:1.2.3.4']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"comma and space":    {hosts: "[h1, 'd1, h2']", as: "h1:d1, h2", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1:d1, h2"`},
+		"outer space":        {hosts: "[h1, ' d1 ']", as: "h1: d1 ", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1: d1 "`},
+		"inner space":        {hosts: "[h1, 'd1 h2']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"alias item":         {hosts: "[h1, *a]", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"whole-list alias":   {hosts: "*l", as: "h1:d1", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1:d1"`},
+		"commas and a colon": {hosts: "[h1, 'd1,h2:x']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hcl, r := convert(t, tc.hosts, tc.method, tc.file, tc.vars)
+			if got := strings.Contains(hcl, "become_password_file = var.become_password_file"); got != tc.passFile {
+				t.Errorf("become_password_file: %v, want %v\n%s", got, tc.passFile, hcl)
+			}
+			if !strings.Contains(r, tc.reason) {
+				t.Errorf("review %q, want %q", r, tc.reason)
+			}
+			if tc.as == "" {
+				if !strings.Contains(hcl, "hosts = var.unnamed_hosts") {
+					t.Errorf("want the old hosts = var.unnamed_hosts in\n%s", hcl)
+				}
+				return
+			}
+			// The list's output is the string pattern's, byte for byte.
+			wantHCL, wantR := convert(t, "'"+tc.as+"'", tc.method, tc.file, tc.vars)
+			if hcl != wantHCL || r != wantR {
+				t.Errorf("list %s gave\n%s\n%s\nwant, as %q,\n%s\n%s", tc.hosts, hcl, r, tc.as, wantHCL, wantR)
+			}
+		})
+	}
+}
