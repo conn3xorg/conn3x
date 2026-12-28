@@ -589,16 +589,21 @@ type converter struct {
 	// needBecomePass says a network play's ssh block reads
 	// var.become_password_file.
 	needBecomePass bool
+	// needSudoPass says a sudo play's ssh block reads
+	// var.become_password_file (#2419).
+	needSudoPass bool
 	// hostBecomePass is a become password's name an earlier play's tasks
 	// set, which Ansible keeps for the plays after it (#1961).
 	hostBecomePass string
-	playNoLog      bool         // the current play sets no_log to anything but false
-	playNever      bool         // the current play is tagged never
-	playEnv        *yaml.Node   // the current play's environment, a mapping of plain strings, or nil
-	playFiles      []*yaml.Node // the current play's vars_files, read, in order
-	modDir         string       // an imported playbook's directory from the first one's, "" for the first
-	runAs          string       // who the current play's tasks run as, as an expression; empty when it's open
-	otherUser      string       // what in the current play makes Ansible run as someone a circuit wouldn't
+	// hostSudoPass is the same, of the names sudo reads (#2419).
+	hostSudoPass string
+	playNoLog    bool         // the current play sets no_log to anything but false
+	playNever    bool         // the current play is tagged never
+	playEnv      *yaml.Node   // the current play's environment, a mapping of plain strings, or nil
+	playFiles    []*yaml.Node // the current play's vars_files, read, in order
+	modDir       string       // an imported playbook's directory from the first one's, "" for the first
+	runAs        string       // who the current play's tasks run as, as an expression; empty when it's open
+	otherUser    string       // what in the current play makes Ansible run as someone a circuit wouldn't
 	// playHandlers and playNotifies are the current play's handlers and what
 	// its tasks notify; notified is what a role's converted tasks notify.
 	playHandlers handlerSet
@@ -688,8 +693,15 @@ func (c *converter) run(plays *yaml.Node) Result {
 	if c.needUser {
 		loginVars = append([]struct{ name, desc string }{{"ssh_user", "User Conn3x logs in as."}}, loginVars...)
 	}
-	if c.needBecomePass {
-		loginVars = append(loginVars, struct{ name, desc string }{"become_password_file", "File holding the enable secret on one line, yours alone (chmod 600)."})
+	if c.needBecomePass || c.needSudoPass {
+		secret := "the enable secret"
+		switch {
+		case c.needBecomePass && c.needSudoPass:
+			secret = "the enable secret or sudo password"
+		case c.needSudoPass:
+			secret = "the sudo password"
+		}
+		loginVars = append(loginVars, struct{ name, desc string }{"become_password_file", "File holding " + secret + " on one line, yours alone (chmod 600)."})
 	}
 	for _, v := range loginVars {
 		b := body.AppendNewBlock("variable", []string{v.name})
@@ -1155,15 +1167,24 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// Here, once all holds what the tasks set too: set_fact, block and
 	// task vars, and the files an include_vars loads (#2371).
 	keys := []string{"ansible_become_password", "ansible_become_pass", "ansible_doas_pass"}
+	sudoKeys := append(keys[:2:2], "ansible_sudo_pass")
 	k := c.becomePassword(p, group, all[len(invs):], keys[:2]...)
-	// doas also reads its own, and one an earlier play's tasks set or
-	// ansible.cfg asks for (#1961).
+	// doas and sudo also read their own, and one an earlier play's tasks
+	// set or ansible.cfg asks for (#1961, #2419).
 	doasPass := firstNonEmpty(c.becomePassword(p, group, all[len(invs):], keys...), c.hostBecomePass)
+	sudoPass := firstNonEmpty(c.becomePassword(p, group, all[len(invs):], sudoKeys...), c.hostSudoPass)
 	if t := c.becomePassword(nil, nil, all[taskSets:tasksEnd], keys...); t != "" {
 		c.hostBecomePass = t
 	}
+	if t := c.becomePassword(nil, nil, all[taskSets:tasksEnd], sudoKeys...); t != "" {
+		c.hostSudoPass = t
+	}
+	sudo := become && !network && (method == "" || method == "sudo")
 	if doas && doasPass == "" {
-		doasPass = c.cfgBecomePass()
+		doasPass = c.cfgBecomePass("doas")
+	}
+	if sudo && sudoPass == "" {
+		sudoPass = c.cfgBecomePass("sudo")
 	}
 	switch {
 	case become && network && k != "":
@@ -1174,6 +1195,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	case doas && doasPass != "":
 		// The ssh block refuses become_password_file with doas (#1961).
 		c.playIssue(cb, name, node, "becomes with doas and a become password from "+doasPass+", which the converter never copies into a circuit; doas with a password isn't supported yet, so add a permit nopass rule for the login user to /etc/doas.conf on each host")
+	case sudo && sudoPass != "":
+		// Pointed at, never copied, as the enable secret is.
+		c.needSudoPass = true
+		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
+		c.playIssue(cb, name, node, "becomes with sudo and a become password from "+sudoPass+", which the converter never copies into a circuit; put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path")
 	}
 	if c.graph != nil {
 		c.graph.add(ties)
@@ -2230,31 +2256,48 @@ func (c *converter) becomePassword(p map[string]*yaml.Node, group *Group, srcs [
 }
 
 // cfgBecomePass is where ansible.cfg beside the playbook asks for a
-// become password, become_ask_pass or the doas plugin's password, or "".
-func (c *converter) cfgBecomePass() string {
+// become password, become_ask_pass or the method's plugin's password, or
+// "".
+func (c *converter) cfgBecomePass(method string) string {
+	plugin := method + "_become_plugin"
 	for _, f := range c.walkFiles("ansible.cfg") {
 		src, _ := c.readFile(f)
 		section := ""
 		for _, l := range strings.Split(string(src), "\n") {
-			l = strings.ToLower(strings.TrimSpace(l))
-			if strings.HasPrefix(l, "[") {
-				section = strings.Trim(l, "[] ")
+			l = strings.TrimSpace(cfgUncomment(l))
+			// Ansible's ConfigParser takes [name] up to the last ] as a
+			// section and ignores what follows it. It keeps the name's case
+			// and spaces, but a padded or capitalised name still counts
+			// here: a TODO Ansible wouldn't need beats a missing one.
+			if e := strings.LastIndex(l, "]"); strings.HasPrefix(l, "[") && e > 1 {
+				section = strings.ToLower(strings.TrimSpace(l[1:e]))
 				continue
 			}
 			i := strings.IndexAny(l, "=:")
 			if i < 0 {
 				continue
 			}
-			k, v := strings.TrimSpace(l[:i]), strings.TrimSpace(l[i+1:])
+			k, v := strings.ToLower(strings.TrimSpace(l[:i])), strings.TrimSpace(l[i+1:])
 			switch {
 			case section == "privilege_escalation" && k == "become_ask_pass" && truthy(v):
 				return "become_ask_pass in ansible.cfg"
-			case section == "doas_become_plugin" && k == "password":
-				return "the doas_become_plugin password in ansible.cfg"
+			case section == plugin && k == "password":
+				return "the " + plugin + " password in ansible.cfg"
 			}
 		}
 	}
 	return ""
+}
+
+// cfgUncomment is an ansible.cfg line without its inline comment: Ansible's
+// ConfigParser takes a ; at the start or after a space to start one (#2420).
+func cfgUncomment(l string) string {
+	for i, r := range l {
+		if prev, _ := utf8.DecodeLastRuneInString(l[:i]); r == ';' && (i == 0 || unicode.IsSpace(prev)) {
+			return l[:i]
+		}
+	}
+	return l
 }
 
 // doasWhy is why a play's become_method: doas can't go to its ssh block,

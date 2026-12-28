@@ -175,7 +175,12 @@ set -euo pipefail
 # too, grows the converters by about 4 KB: 4,621 KB locally on main at
 # c215cc97 and 4,624 KB with it, against 4,638 KB in CI at 7edefd14, its
 # first commit; 5 KB to spare.
-converter_budget=4646000
+# 4,658 KB (26 Dec 2026): pointing a sudo play with a become password at
+# var.become_password_file (#2419), and ansible.cfg's inline ; comments
+# (#2420), grow the converters by about 7 KB: 4,624 KB locally on main at
+# b68472a1 and 4,631 KB with them, against up to 4,641 KB in CI on main
+# lately; 5 KB to spare.
+converter_budget=4658000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

@@ -56,3 +56,38 @@ func TestConvertIOSBecomePasswordNotWritten(t *testing.T) {
 		t.Errorf("no become_password_file in the output:\n%s", all)
 	}
 }
+
+// A sudo play's become password from group_vars reaches no file convert
+// writes, nor what it prints; the ssh block points at a file instead, and
+// the output passes init and validate (#2419).
+func TestConvertSudoBecomePasswordValidates(t *testing.T) {
+	const secret = "ZZSsudo5t"
+	src, out := t.TempDir(), t.TempDir()
+	for p, s := range map[string]string{
+		"site.yml":           "- hosts: web\n  become: true\n  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n",
+		"hosts.ini":          "[web]\nh1 ansible_host=192.0.2.1\n",
+		"group_vars/web.yml": "ansible_sudo_pass: " + secret + "\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(src, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, p), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stdout, errOut bytes.Buffer
+	if code := runConvert(filepath.Join(src, "site.yml"), filepath.Join(src, "hosts.ini"), filepath.Join(out, "main.tf"), false, &stdout, &errOut); code != 3 {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	if strings.Contains(stdout.String()+errOut.String(), secret) {
+		t.Errorf("printed the secret:\n%s%s", stdout.String(), errOut.String())
+	}
+	b, err := os.ReadFile(filepath.Join(out, "main.tf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), secret) || !strings.Contains(string(b), "become_password_file = var.become_password_file") {
+		t.Fatalf("want become_password_file and no secret:\n%s", b)
+	}
+	validates(t, out)
+}
