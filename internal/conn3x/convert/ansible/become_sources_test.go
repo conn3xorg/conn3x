@@ -29,6 +29,7 @@ func TestConvertBecomePasswordSources(t *testing.T) {
 	for name, tc := range map[string]struct {
 		files    map[string]string
 		inv      string // the inventory's path, or "" for none
+		play     string // the playbook's path, or "" for site.yml
 		passFile bool
 		reason   string // in the review, or "" for none about become
 	}{
@@ -40,9 +41,11 @@ func TestConvertBecomePasswordSources(t *testing.T) {
 		"role by include_role": {files: map[string]string{"site.yml": sudo + task + "    - include_role: {name: web}\n", "roles/web/tasks/main.yml": roleTask,
 			"roles/web/vars/main.yml": "ansible_sudo_pass: " + secret + "\n"}, passFile: true, reason: sudoTODO + "ansible_sudo_pass"},
 		"role vault": {files: map[string]string{"site.yml": sudo + "  roles: [web]\n" + task, "roles/web/tasks/main.yml": roleTask,
-			"roles/web/vars/main.yml": whole}, passFile: true, reason: "a file in roles/web/vars that the converter can't read may set a become password"},
+			"roles/web/vars/main.yml": whole}, passFile: true, reason: "an unreadable file in roles/web/vars may set a become password"},
 		"role doas": {files: map[string]string{"site.yml": doas + "  roles: [web]\n" + task, "roles/web/tasks/main.yml": roleTask,
 			"roles/web/defaults/main.yml": "ansible_doas_pass: " + secret + "\n"}, reason: "add a permit nopass rule"},
+		"role vault doas": {files: map[string]string{"site.yml": doas + "  roles: [web]\n" + task, "roles/web/tasks/main.yml": roleTask,
+			"roles/web/vars/main.yml": whole}, reason: "becomes with doas, and an unreadable file in roles/web/vars may set a become password"},
 		"role other key": {files: map[string]string{"site.yml": sudo + "  roles: [web]\n" + task, "roles/web/tasks/main.yml": roleTask,
 			"roles/web/vars/main.yml": "db_password: " + secret + "\n"}},
 		"role not run": {files: map[string]string{"site.yml": sudo + task, "roles/web/tasks/main.yml": roleTask,
@@ -56,12 +59,15 @@ func TestConvertBecomePasswordSources(t *testing.T) {
 		"no -i host_vars": {files: map[string]string{"site.yml": sudo + task, "host_vars/h1.yml": "ansible_sudo_pass: " + secret + "\n"},
 			passFile: true, reason: sudoTODO + "ansible_sudo_pass"},
 		"no -i vault": {files: map[string]string{"site.yml": sudo + task, "group_vars/web.yml": whole},
-			passFile: true, reason: "a file in group_vars that the converter can't read may set a become password"},
+			passFile: true, reason: "an unreadable file in group_vars may set a become password"},
 		"no -i doas": {files: map[string]string{"site.yml": doas + task, "host_vars/h1.yml": "ansible_doas_pass: " + secret + "\n"},
 			reason: "add a permit nopass rule"},
 		"no -i enable": {files: map[string]string{"site.yml": enable, "group_vars/web.yml": "ansible_become_password: " + secret + "\n"},
 			passFile: true, reason: "has an enable password in ansible_become_password"},
-		"no -i other key": {files: map[string]string{"site.yml": sudo + task, "group_vars/web.yml": "db_password: " + secret + "\n"}},
+		// A $ in the playbook's path withholds a walk, but only of a
+		// directory that's there.
+		"no -i, $ in path, no vars dirs": {files: map[string]string{"dol$x/site.yml": sudo + task}, play: "dol$x/site.yml"},
+		"no -i other key":                {files: map[string]string{"site.yml": sudo + task, "group_vars/web.yml": "db_password: " + secret + "\n"}},
 		"inventory apart": {files: map[string]string{"site.yml": sudo + task, "inv/hosts.ini": inv, "group_vars/web.yml": "ansible_become_password: " + secret + "\n"},
 			inv: "inv/hosts.ini", passFile: true, reason: sudoTODO + "ansible_become_password"},
 		// Beside the inventory, the inventory says whose a file is.
@@ -92,7 +98,7 @@ func TestConvertBecomePasswordSources(t *testing.T) {
 				}
 				opts.Inventory = i
 			}
-			res, err := ConvertWith(filepath.Join(dir, "site.yml"), opts)
+			res, err := ConvertWith(filepath.Join(dir, firstNonEmpty(tc.play, "site.yml")), opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -112,5 +118,38 @@ func TestConvertBecomePasswordSources(t *testing.T) {
 				t.Errorf("review %q, want %q", r, tc.reason)
 			}
 		})
+	}
+}
+
+// A play whose hosts: names one inventory host now reads that host's vars:
+// its address is still withheld, as any secret-bearing inventory's is, its
+// port and login are left to the user, and doas is kept, which no group
+// to check ansible_become_method in used to refuse (#2428).
+func TestConvertBecomeOneHost(t *testing.T) {
+	dir := writeRole(t, map[string]string{
+		"hosts.ini": "[web]\nh1 ansible_host=192.0.2.1 ansible_port=2222 ansible_user=ops\n",
+		"site.yml":  "- hosts: h1\n  become: true\n  become_method: doas\n  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n",
+	})
+	i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcl, r := string(res.HCL), reasons(res)
+	for _, want := range []string{`hosts = var.h1_hosts`, `become_method    = "doas"`} {
+		if !strings.Contains(hcl, want) {
+			t.Errorf("want %q in\n%s", want, hcl)
+		}
+	}
+	for _, want := range []string{"has inventory addresses the converter withholds", "has an inventory ansible_port the converter withholds"} {
+		if !strings.Contains(r, want) {
+			t.Errorf("review %q, want %q", r, want)
+		}
+	}
+	if strings.Contains(r, "doesn't define as a group") || strings.Contains(r, "aren't an inventory group") {
+		t.Errorf("review %q still treats h1 as no group", r)
 	}
 }

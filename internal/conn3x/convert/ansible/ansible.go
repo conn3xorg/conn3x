@@ -1223,9 +1223,14 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		c.needBecomePass = true
 		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
 		c.playIssue(cb, name, node, "has an enable password in "+k+", which the converter never copies into a circuit; put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path"+shared(sudoFile, enablePass))
-	case doas && doasPass != "":
+	case doas && (doasPass != "" || mayPass != ""):
 		// The ssh block refuses become_password_file with doas (#1961).
-		c.playIssue(cb, name, node, "becomes with doas and a become password from "+doasPass+", which the converter never copies into a circuit; doas with a password isn't supported yet, so add a permit nopass rule for the login user to /etc/doas.conf on each host")
+		// doasWhy reads no role's files, so mayPass can be one there (#2428).
+		from := " and a become password from " + doasPass
+		if doasPass == "" {
+			from = ", and " + mayPass + " may set a become password"
+		}
+		c.playIssue(cb, name, node, "becomes with doas"+from+", which the converter never copies into a circuit; doas with a password isn't supported yet, so add a permit nopass rule for the login user to /etc/doas.conf on each host")
 	case sudo && sudoPass != "":
 		// Pointed at, never copied, as the enable secret is.
 		c.needSudoPass = true
@@ -2304,12 +2309,17 @@ func (c *converter) becomePassword(p map[string]*yaml.Node, group *Group, srcs [
 func (c *converter) passVars(srcs []*yaml.Node, dirs []string) ([]*yaml.Node, string) {
 	may := ""
 	for _, d := range dirs {
+		// walk withholds for a $ in the tree's path before it looks for
+		// the dir, so one that isn't there is passed over first.
+		if _, err := os.Lstat(c.path(d)); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		unread := false
 		s := newVarsSink(func(*yaml.Node) {}, func() { unread = true }, false)
 		c.walkVars(d, s)
 		srcs = append(srcs, s.added...)
 		if unread && may == "" {
-			may = "a file in " + d + " that the converter can't read"
+			may = "an unreadable file in " + d
 		}
 	}
 	return srcs, may
