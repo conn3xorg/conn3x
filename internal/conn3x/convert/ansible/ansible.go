@@ -887,6 +887,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			group = g
 		} else {
 			group = c.inv.Group(hosts)
+			if group == nil {
+				group = c.inv.hostGroup(hosts)
+			}
 			c.groups[hosts] = group
 		}
 	}
@@ -967,6 +970,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// withhold all of them. "" is any, for a role it can't find or read,
 	// or one run under no_log (#2220).
 	union, ranRole, readsVars := map[string]bool{}, map[string]bool{}, false
+	var roleDirs []string // each role's defaults and vars, for a become password (#2428)
 	var runs func(name string)
 	runs = func(name string) {
 		if ranRole[name] {
@@ -978,6 +982,8 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			union[""] = true // not found where Ansible looks, or not one it can read
 			return
 		}
+		rel, _ := c.findRole(name)
+		roleDirs = append(roleDirs, path.Join(rel, "defaults"), path.Join(rel, "vars"))
 		maps.Copy(union, r.reads)
 		if c.graph != nil {
 			c.graph.add(r.ties)
@@ -1173,11 +1179,18 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// task vars, and the files an include_vars loads (#2371).
 	keys := []string{"ansible_become_password", "ansible_become_pass", "ansible_doas_pass"}
 	sudoKeys := append(keys[:2:2], "ansible_sudo_pass")
-	k := c.becomePassword(p, group, all[len(invs):], keys[:2]...)
+	// group_vars and host_vars beside the playbook, which no inventory
+	// here reads, may set one too, for hosts the converter can't tell.
+	if c.inv == nil || !samePath(c.inv.dir, c.dir) {
+		roleDirs = append(roleDirs, "group_vars", "host_vars")
+	}
+	passSrcs, may := c.passVars(append([]*yaml.Node{}, all[len(invs):]...), roleDirs)
+	mayPass = firstNonEmpty(mayPass, may)
+	k := c.becomePassword(p, group, passSrcs, keys[:2]...)
 	// doas and sudo also read their own, and one an earlier play's tasks
 	// set or ansible.cfg asks for (#1961, #2419).
-	doasPass := firstNonEmpty(c.becomePassword(p, group, all[len(invs):], keys...), c.hostBecomePass)
-	sudoPass := firstNonEmpty(c.becomePassword(p, group, all[len(invs):], sudoKeys...), c.hostSudoPass)
+	doasPass := firstNonEmpty(c.becomePassword(p, group, passSrcs, keys...), c.hostBecomePass)
+	sudoPass := firstNonEmpty(c.becomePassword(p, group, passSrcs, sudoKeys...), c.hostSudoPass)
 	if t := c.becomePassword(nil, nil, all[taskSets:tasksEnd], keys...); t != "" {
 		c.hostBecomePass = t
 	}
@@ -1195,7 +1208,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		mayPass = "a Vault-encrypted group_vars or host_vars file"
 	}
 	// doasWhy already keeps doas off where such a file may set
-	// ansible_become_method, so only sudo reads mayPass.
+	// ansible_become_method, so only sudo and enable read mayPass.
 	// The first play to need the one file for the other secret says so.
 	shared := func(other, self bool) string {
 		if other && !self {
@@ -1218,6 +1231,10 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		c.needSudoPass = true
 		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
 		c.playIssue(cb, name, node, "becomes with sudo and a become password from "+sudoPass+", which the converter never copies into a circuit; put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path"+shared(enablePass, sudoFile))
+	case become && network && mayPass != "":
+		c.needBecomePass = true
+		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
+		c.playIssue(cb, name, node, "becomes with enable, and "+mayPass+" may set a become password, which the converter can't read; if it does, put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+shared(sudoFile, enablePass))
 	case sudo && mayPass != "":
 		c.needSudoPass = true
 		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
@@ -2279,6 +2296,30 @@ func (c *converter) becomePassword(p map[string]*yaml.Node, group *Group, srcs [
 		}
 	}
 	return ""
+}
+
+// passVars is srcs with the vars files under each of dirs, a role's
+// defaults or vars or group_vars or host_vars, for their keys alone, and
+// where one it can't read is, or "" (#2428).
+func (c *converter) passVars(srcs []*yaml.Node, dirs []string) ([]*yaml.Node, string) {
+	may := ""
+	for _, d := range dirs {
+		unread := false
+		s := newVarsSink(func(*yaml.Node) {}, func() { unread = true }, false)
+		c.walkVars(d, s)
+		srcs = append(srcs, s.added...)
+		if unread && may == "" {
+			may = "a file in " + d + " that the converter can't read"
+		}
+	}
+	return srcs, may
+}
+
+// samePath reports whether a and b name the same directory.
+func samePath(a, b string) bool {
+	a, errA := filepath.Abs(a)
+	b, errB := filepath.Abs(b)
+	return errA == nil && errB == nil && a == b
 }
 
 // cfgBecomePass is where ansible.cfg beside the playbook asks for a
