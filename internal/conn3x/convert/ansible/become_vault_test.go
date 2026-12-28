@@ -53,7 +53,7 @@ func TestConvertBecomeVaultPassword(t *testing.T) {
 		// ansible_become_method.
 		mayWant := want{true, may + "a Vault-encrypted group_vars or host_vars file may set a become password"}
 		if hn == "doas" {
-			mayWant = want{reason: "can't be read, and may set ansible_become_method"}
+			mayWant = want{reason: "may set ansible_become_method"}
 		}
 		for name, tc := range map[string]tcase{
 			"whole group_vars": {map[string]string{"site.yml": head + "  tasks:\n" + task, "group_vars/web.yml": whole},
@@ -159,6 +159,72 @@ func TestConvertBecomeSharedPasswordFile(t *testing.T) {
 			}
 			if strings.Join(said, ",") != strings.Join(want, ",") || strings.Count(string(res.HCL), shared) != len(want) {
 				t.Errorf("said by %q, want %q\n%s", said, want, res.HCL)
+			}
+		})
+	}
+}
+
+// With the inventory in a directory of its own, a group_vars or host_vars
+// file there encrypted whole, wherever it sits, may set
+// ansible_become_method, so a doas play stays off doas, and a sudo play
+// gets become_password_file and its TODO; a vaulted key, YAML or JSON, is
+// set as before (#2423).
+func TestConvertBecomeVaultInventoryApart(t *testing.T) {
+	const cipher = "ZZSvaultcipher5j"
+	whole := "$ANSIBLE_VAULT;1.1;AES256\n" + cipher + "\n"
+	inv := "[grandparent:children]\nparent\n[parent:children]\nweb\n[web]\nh1 ansible_host=192.0.2.1\nh2 ansible_host=192.0.2.2\n[db]\nd1 ansible_host=192.0.2.3\n"
+	task := "    - lineinfile: {path: /tmp/t, line: x, create: true}\n"
+	heads := map[string]string{"sudo": "- hosts: web\n  become: true\n", "doas": "- hosts: web\n  become: true\n  become_method: doas\n"}
+	doasAttr := regexp.MustCompile(`become_method += "doas"`)
+	passAttr := regexp.MustCompile(`(?m)^\s*become_password_file\s*=\s*var\.become_password_file$`)
+	type tcase struct {
+		file, src string
+		hn        string
+		passFile  bool
+		doas      bool
+		reason    string
+	}
+	var cases []tcase
+	for _, f := range []string{"group_vars/web.yml", "group_vars/all.yml", "group_vars/parent.yml", "group_vars/grandparent.yml",
+		"group_vars/web/vault.yml", "group_vars/web/sub/vault.yml", "group_vars/web", "host_vars/h1.yml", "host_vars/h2/vault.yml"} {
+		cases = append(cases,
+			tcase{f, whole, "sudo", true, false, "a Vault-encrypted group_vars or host_vars file may set a become password"},
+			tcase{f, whole, "doas", false, false, "a Vault-encrypted group_vars or host_vars file may set ansible_become_method"})
+	}
+	cases = append(cases,
+		tcase{"group_vars/db.yml", whole, "doas", false, true, ""},
+		tcase{"group_vars/web.yml", "ansible_become_method:" + " !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n", "doas", false, false, "the inventory sets ansible_become_method"},
+		tcase{"group_vars/web.yml", "ansible_doas_pass: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n", "doas", false, true, "becomes with doas and a become password from ansible_doas_pass"},
+		tcase{"group_vars/web.json", `{"ansible_become_password": {"__ansible_vault": "$ANSIBLE_VAULT;1.1;AES256\n` + cipher + `\n"}}`, "sudo", true, false, "becomes with sudo and a become password from ansible_become_password"},
+		tcase{"group_vars/web.json", `{"ansible_become_password": {"__ansible_vault": "$ANSIBLE_VAULT;1.1;AES256\n` + cipher + `\n"}}`, "doas", false, true, "becomes with doas and a become password from ansible_become_password"},
+		tcase{"group_vars/web.json", `{"ansible_become_pass": {"y": 1, "__ansible_vault": "a"}}`, "sudo", true, false, "becomes with sudo and a become password from ansible_become_pass"},
+		tcase{"group_vars/web.json", `{"ansible_become_pass": {"y": 1}}`, "sudo", false, false, ""},
+	)
+	for _, tc := range cases {
+		t.Run(tc.hn+"/"+tc.file+"/"+tc.reason, func(t *testing.T) {
+			dir := writeRole(t, map[string]string{"pb/site.yml": heads[tc.hn] + "  tasks:\n" + task, "inv/hosts.ini": inv, "inv/" + tc.file: tc.src})
+			i, err := ReadInventory(filepath.Join(dir, "inv", "hosts.ini"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := ConvertWith(filepath.Join(dir, "pb", "site.yml"), Options{Inventory: i, Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hcl := string(res.HCL)
+			leaks(t, res, cipher)
+			leaks(t, res, "$ANSIBLE_VAULT")
+			if got := passAttr.MatchString(hcl); got != tc.passFile {
+				t.Errorf("become_password_file: %v, want %v\n%s", got, tc.passFile, hcl)
+			}
+			if got := doasAttr.MatchString(hcl); got != tc.doas {
+				t.Errorf("doas: %v, want %v\n%s", got, tc.doas, hcl)
+			}
+			switch r := reasons(res); {
+			case tc.reason == "" && (strings.Contains(r, "becomes with") || strings.Contains(r, "become_method")):
+				t.Errorf("review %q, want none about become", r)
+			case !strings.Contains(r, tc.reason):
+				t.Errorf("review %q, want %q", r, tc.reason)
 			}
 		})
 	}

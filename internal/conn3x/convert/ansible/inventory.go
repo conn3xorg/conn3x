@@ -444,6 +444,11 @@ func (inv *Inventory) readVarsDir(root *os.Root, top, name string) (map[string]m
 			} else if v.Kind == yaml.ScalarNode {
 				vaulted(name, kv[0].Value)
 			} else if v != nil {
+				// JSON's vault form, {"__ansible_vault": "..."}, is set too:
+				// Ansible's decoder takes any object with that key as one.
+				if mapping(v)["__ansible_vault"] != nil {
+					vaulted(name, kv[0].Value)
+				}
 				file[kv[0].Value] = valueText(v) // a list's or a map's text
 			}
 		}

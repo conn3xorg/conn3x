@@ -181,10 +181,11 @@ set -euo pipefail
 # b68472a1 and 4,631 KB with them, against up to 4,641 KB in CI on main
 # lately. CI measured about 4,633 KB at 7b012228, so 25 KB to spare, not 5.
 # 4,668 KB (27 Dec 2026): seeing a vaulted become password in group_vars or
-# host_vars, and the sudo TODO for a Vault-encrypted file (#2423), grow the
-# converters from 4,631 KB to 4,652 KB locally on main at 7b012228, as the
-# function table moves (the rest falls from 3,366 KB to 3,352 KB), so CI's
-# build should show about 4,654 KB and up to 4,662 KB; 5 KB to spare.
+# host_vars, the sudo TODO for a Vault-encrypted file, and doas kept off
+# for one (#2423), grow the converters from 4,631 KB to between 4,642 and
+# 4,652 KB locally on main at 7b012228, as the function table moves (the
+# rest goes from 3,366 KB to between 3,352 and 3,363 KB), so CI's build
+# should show up to about 4,662 KB; 5 KB to spare.
 converter_budget=4668000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on

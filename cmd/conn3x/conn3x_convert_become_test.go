@@ -105,7 +105,7 @@ func TestConvertSudoVaultBecomePasswordValidates(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			src, out := t.TempDir(), t.TempDir()
 			for p, s := range map[string]string{
-				"site.yml":           "- hosts: web\n  become: true\n  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n",
+				"site.yml":           "- hosts: web\n  become: true\n  tasks:\n    - package: {name: nginx}\n    - service: {name: nginx, state: started}\n",
 				"hosts.ini":          "[web]\nh1 ansible_host=192.0.2.1\n",
 				"group_vars/web.yml": gv,
 			} {
@@ -131,6 +131,11 @@ func TestConvertSudoVaultBecomePasswordValidates(t *testing.T) {
 			}
 			if strings.Contains(string(b), cipher) || strings.Contains(string(b), "$ANSIBLE_VAULT") || !strings.Contains(string(b), "become_password_file = var.become_password_file") {
 				t.Fatalf("want become_password_file and no ciphertext:\n%s", b)
+			}
+			// The steps are written, not left commented out, so validate
+			// reads the ssh block and needs the variable.
+			if !strings.Contains(string(b), "step \"package\"") || !strings.Contains(string(b), "step \"service\"") {
+				t.Fatalf("want the package and service steps written:\n%s", b)
 			}
 			validates(t, out)
 		})

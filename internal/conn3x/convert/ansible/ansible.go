@@ -1194,8 +1194,8 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	if _, may := group.Vaulted(""); may && mayPass == "" {
 		mayPass = "a Vault-encrypted group_vars or host_vars file"
 	}
-	// doas already stays off where such a file may set
-	// ansible_become_method (doasWhy), so only sudo reads mayPass.
+	// doasWhy already keeps doas off where such a file may set
+	// ansible_become_method, so only sudo reads mayPass.
 	// The first play to need the one file for the other secret says so.
 	shared := func(other, self bool) string {
 		if other && !self {
@@ -2343,9 +2343,13 @@ func (c *converter) doasWhy(p map[string]*yaml.Node, group *Group, become, netwo
 			return ": doas, but ansible_become_method, which outranks it, is set too"
 		}
 	}
+	set, may := group.Vaulted("ansible_become_method")
 	switch {
-	case group != nil && len(group.Values("ansible_become_method")) > 0:
+	case group != nil && len(group.Values("ansible_become_method")) > 0, set:
 		return ": doas, but the inventory sets ansible_become_method, which outranks it"
+	case may:
+		// The inventory's own directory may be apart from the playbook's (#2423).
+		return ": doas, but a Vault-encrypted group_vars or host_vars file may set ansible_become_method, which outranks it"
 	case c.inv != nil && group == nil:
 		return ": doas, but its hosts aren't an inventory group, so the converter can't tell whether one of them sets ansible_become_method"
 	}
