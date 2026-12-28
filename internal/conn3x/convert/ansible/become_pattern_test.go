@@ -105,7 +105,8 @@ func TestConvertHostsList(t *testing.T) {
 	const secret, cipher = "ZZSlist2433", "6231343138343634"
 	inv := "[web]\nh1 ansible_host=192.0.2.1\nh2 ansible_host=192.0.2.2\n[db]\nd1 ansible_host=192.0.2.3\n"
 	play := func(hosts, method string) string {
-		s := "- hosts: " + hosts + "\n  become: true\n"
+		// Anchors for the alias cases.
+		s := "- vars: {x: &l [h1, d1], y: &a d1}\n  hosts: " + hosts + "\n  become: true\n"
 		if method != "" {
 			s += "  become_method: " + method + "\n"
 		}
@@ -142,11 +143,16 @@ func TestConvertHostsList(t *testing.T) {
 		"empty":              {hosts: "[]", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
 		"empty item":         {hosts: "[h1, '']", as: "h1:", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1:"`},
 		"number":             {hosts: "[h1, 1]", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
-		"Jinja":              {hosts: "[h1, '{{ more }}']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"Jinja":              {hosts: "[h1, '{{more}}']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
 		"host and port":      {hosts: "[h1, 'd1:22']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
 		"IPv6":               {hosts: "[h1, 'fe80::a']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
 		"IPv6 uncompressed":  {hosts: "[h1, '1:2:3:4:5:6:7:a']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
 		"IPv4 in IPv6":       {hosts: "[h1, '0:0:0:0:0:0:1.2.3.4']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"comma and space":    {hosts: "[h1, 'd1, h2']", as: "h1:d1, h2", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1:d1, h2"`},
+		"outer space":        {hosts: "[h1, ' d1 ']", as: "h1: d1 ", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1: d1 "`},
+		"inner space":        {hosts: "[h1, 'd1 h2']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"alias item":         {hosts: "[h1, *a]", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
+		"whole-list alias":   {hosts: "*l", as: "h1:d1", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1:d1"`},
 		"commas and a colon": {hosts: "[h1, 'd1,h2:x']", file: "host_vars/h1.yml", vars: key, reason: `targets ""`},
 	} {
 		t.Run(name, func(t *testing.T) {

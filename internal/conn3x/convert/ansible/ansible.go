@@ -4398,13 +4398,14 @@ func scalar(n *yaml.Node) string {
 
 // hostsOf reads a play's hosts:. A list joins with ":", which the pattern
 // splits as Ansible splits each item (#2433). A list holding Jinja, a
-// non-string, or an item Ansible keeps whole or splits at commas alone,
-// such as an IPv6 address, host:port or a,b:c, reads as "" as before.
+// non-string or an alias, or an item Ansible keeps whole, splits at commas
+// alone or at spaces, such as an IPv6 address, host:port, a,b:c or "a b",
+// reads as "" as before.
 func hostsOf(n *yaml.Node) string {
 	for _, e := range seq(n) {
 		s := scalar(e)
 		c := strings.Count(s, ":")
-		if e.ShortTag() != "!!str" || jinjaIn(s) || c > 0 && (c > 5 || strings.Contains(s, "::") || strings.Contains(s, ",") || strings.Trim(s[strings.LastIndex(s, ":"):], ":0123456789") == "") {
+		if e.Kind != yaml.ScalarNode || e.ShortTag() != "!!str" || jinjaIn(s) || strings.ContainsAny(strings.TrimSpace(s), " \t\r\n") && !strings.Contains(s, ",") || c > 0 && (c > 5 || strings.Contains(s, "::") || strings.Contains(s, ",") || strings.Trim(s[strings.LastIndex(s, ":"):], ":0123456789") == "") {
 			return ""
 		}
 	}
