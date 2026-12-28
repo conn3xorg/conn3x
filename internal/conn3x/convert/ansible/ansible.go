@@ -584,8 +584,11 @@ type converter struct {
 	depsCalled bool              // set on a role's converter when its caller calls its dependencies
 	entry      map[string]string // set on a role's converter: the file each of tasks, vars, defaults and handlers starts from, when not main
 	res        Result
-	hostVars   map[string]bool // groups that still need a hosts variable
-	needUser   bool
+	// hostVars names the hosts variable of each pattern that needs one;
+	// hostSlugs keeps two patterns that slug the same apart (#2436).
+	hostVars  map[string]string
+	hostSlugs map[string]int
+	needUser  bool
 	// needBecomePass says a network play's ssh block reads
 	// var.become_password_file.
 	needBecomePass bool
@@ -648,7 +651,7 @@ func (c *converter) run(plays *yaml.Node) Result {
 	convert.Comment(body, "Search for TODO(convert) to find what still needs a person.")
 	body.AppendNewline()
 
-	c.hostVars = map[string]bool{}
+	c.hostVars, c.hostSlugs = map[string]string{}, map[string]int{}
 	var circuits []*hclwrite.Block
 	used := map[string]int{}
 	topDir, topFile := c.dir, c.file
@@ -684,7 +687,7 @@ func (c *converter) run(plays *yaml.Node) Result {
 	}
 	sort.Strings(groups)
 	for _, g := range groups {
-		v := body.AppendNewBlock("variable", []string{hostsVar(g)})
+		v := body.AppendNewBlock("variable", []string{c.hostVars[g]})
 		v.Body().SetAttributeRaw("type", rawTokens("map(string)"))
 		v.Body().SetAttributeValue("description", cty.StringVal(fmt.Sprintf("Hosts in the Ansible group %q, as name = address.", g)))
 		body.AppendNewline()
@@ -744,7 +747,14 @@ func (c *converter) run(plays *yaml.Node) Result {
 	return c.res
 }
 
-func hostsVar(group string) string { return convert.Slug(group) + "_hosts" }
+// hostsVar is the hosts variable of pattern hosts: one per pattern, and
+// h1_d1_2_hosts beside h1_d1_hosts when 'h1:!d1' slugs like 'h1,d1'.
+func (c *converter) hostsVar(hosts string) string {
+	if c.hostVars[hosts] == "" {
+		c.hostVars[hosts] = convert.Unique(convert.Slug(hosts), c.hostSlugs) + "_hosts"
+	}
+	return c.hostVars[hosts]
+}
 
 // connWithheld reports whether the connection value key, as ansible_user,
 // is withheld: a hidden read of it, or of every name, the no_log gate's
@@ -908,12 +918,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	} else {
 		switch {
 		case group != nil && len(group.hosts) > 0:
-			c.playIssue(cb, name, node, fmt.Sprintf("has inventory addresses the converter withholds, so they aren't written; set var.%s", hostsVar(hosts)))
+			c.playIssue(cb, name, node, fmt.Sprintf("has inventory addresses the converter withholds, so they aren't written; set var.%s", c.hostsVar(hosts)))
 		case c.inv != nil:
-			c.playIssue(cb, name, node, fmt.Sprintf("targets %q, which the inventory doesn't define as a group; set var.%s", hosts, hostsVar(hosts)))
+			c.playIssue(cb, name, node, fmt.Sprintf("targets %q, which the inventory doesn't define as a group; set var.%s", hosts, c.hostsVar(hosts)))
 		}
-		c.hostVars[hosts] = true
-		cb.SetAttributeRaw("hosts", rawTokens("var."+hostsVar(hosts)))
+		cb.SetAttributeRaw("hosts", rawTokens("var."+c.hostsVar(hosts)))
 	}
 	c.serial(cb, name, p, node)
 	cb.AppendNewline()
