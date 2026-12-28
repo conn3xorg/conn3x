@@ -1234,6 +1234,20 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	if _, may := sel.Vaulted(""); may && mayPass == "" {
 		mayPass = "a Vault-encrypted group_vars or host_vars file"
 	}
+	// Hosts no pattern names, hidden, Jinja or an unread list, may be any
+	// of the inventory's, so a key anywhere in it may apply (#2438).
+	if c.inv != nil && (hidden || hosts == "" || jinjaIn(hosts)) && mayPass == "" {
+		inv := c.inv.anyGroup()
+		ks := sudoKeys
+		if network {
+			ks = keys[:2]
+		}
+		if k := c.becomePassword(nil, inv, nil, ks...); k != "" {
+			mayPass = k + " somewhere in the inventory"
+		} else if _, may := inv.Vaulted(""); may {
+			mayPass = "a Vault-encrypted group_vars or host_vars file"
+		}
+	}
 	// doasWhy already keeps doas off where such a file may set
 	// ansible_become_method, so only sudo and enable read mayPass.
 	// The first play to need the one file for the other secret says so.
