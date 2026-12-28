@@ -26,6 +26,7 @@ func TestConvertBecomePattern(t *testing.T) {
 		}
 		return s + "  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n"
 	}
+	hostsAttr := regexp.MustCompile(`(?m)^\s*hosts\s*=\s*var\.\w+_hosts$`)
 	passAttr := regexp.MustCompile(`(?m)^\s*become_password_file\s*=\s*var\.become_password_file$`)
 	sudoTODO := "becomes with sudo and a become password from ansible_become_password"
 	for name, tc := range map[string]struct {
@@ -33,23 +34,25 @@ func TestConvertBecomePattern(t *testing.T) {
 		passFile                  bool
 		reason                    string // in the review, or "" for none about become
 	}{
-		"union":                  {hosts: "h1:h2", file: "group_vars/web.yml", vars: key, passFile: true, reason: sudoTODO},
-		"comma":                  {hosts: "h1,", file: "host_vars/h1.yml", vars: key, passFile: true, reason: sudoTODO},
-		"glob":                   {hosts: "h*", file: "group_vars/web.yml", vars: key, passFile: true, reason: sudoTODO},
-		"intersection":           {hosts: "web:&prod", file: "host_vars/h2.yml", vars: key, passFile: true, reason: sudoTODO},
-		"intersection, excluded": {hosts: "web:&prod", file: "host_vars/h1.yml", vars: key},
-		"exclusion":              {hosts: "!h1", file: "group_vars/db.yml", vars: key, passFile: true, reason: sudoTODO},
-		"exclusion, excluded":    {hosts: "!h1", file: "host_vars/h1.yml", vars: key},
-		"subscript":              {hosts: "web[0]", file: "host_vars/h1.yml", vars: key, passFile: true, reason: sudoTODO},
-		"subscript, other host":  {hosts: "web[1]", file: "host_vars/h1.yml", vars: key},
-		"other group":            {hosts: "h1:h2", file: "group_vars/db.yml", vars: key},
-		"other key":              {hosts: "h1:h2", file: "group_vars/web.yml", vars: "db_password: " + secret + "\n"},
-		"no host matches":        {hosts: "x*", file: "group_vars/web.yml", vars: key},
-		"vault":                  {hosts: "h1:h2", file: "group_vars/web.yml", vars: vault, passFile: true, reason: sudoTODO},
-		"doas":                   {hosts: "h1:h2", method: "doas", file: "group_vars/web.yml", vars: "ansible_doas_pass: " + secret + "\n", reason: "add a permit nopass rule"},
-		"doas, no password":      {hosts: "h1:h2", method: "doas", file: "group_vars/db.yml", vars: "ansible_doas_pass: " + secret + "\n"},
-		"vault whole":            {hosts: "h1:h2", file: "group_vars/web.yml", vars: "$ANSIBLE_VAULT;1.1;AES256\n" + cipher + "\n", passFile: true, reason: "a Vault-encrypted group_vars or host_vars file may set a become password"},
-		"vault whole, other":     {hosts: "h1:h2", file: "group_vars/db.yml", vars: "$ANSIBLE_VAULT;1.1;AES256\n" + cipher + "\n"},
+		"union":                     {hosts: "h1:h2", file: "group_vars/web.yml", vars: key, passFile: true, reason: sudoTODO},
+		"comma":                     {hosts: "h1,", file: "host_vars/h1.yml", vars: key, passFile: true, reason: sudoTODO},
+		"glob":                      {hosts: "h*", file: "group_vars/web.yml", vars: key, passFile: true, reason: sudoTODO},
+		"intersection":              {hosts: "web:&prod", file: "host_vars/h2.yml", vars: key, passFile: true, reason: sudoTODO},
+		"intersection, excluded":    {hosts: "web:&prod", file: "host_vars/h1.yml", vars: key},
+		"exclusion":                 {hosts: "!h1", file: "group_vars/db.yml", vars: key, passFile: true, reason: sudoTODO},
+		"exclusion, excluded":       {hosts: "!h1", file: "host_vars/h1.yml", vars: key},
+		"subscript":                 {hosts: "web[0]", file: "host_vars/h1.yml", vars: key, passFile: true, reason: sudoTODO},
+		"subscript, other host":     {hosts: "web[1]", file: "host_vars/h1.yml", vars: key},
+		"all subscript":             {hosts: "all[0]", file: "host_vars/h1.yml", vars: key, passFile: true, reason: sudoTODO},
+		"all subscript, other host": {hosts: "all[1]", file: "host_vars/h1.yml", vars: key},
+		"other group":               {hosts: "h1:h2", file: "group_vars/db.yml", vars: key},
+		"other key":                 {hosts: "h1:h2", file: "group_vars/web.yml", vars: "db_password: " + secret + "\n"},
+		"no host matches":           {hosts: "x*", file: "group_vars/web.yml", vars: key},
+		"vault":                     {hosts: "h1:h2", file: "group_vars/web.yml", vars: vault, passFile: true, reason: sudoTODO},
+		"doas":                      {hosts: "h1:h2", method: "doas", file: "group_vars/web.yml", vars: "ansible_doas_pass: " + secret + "\n", reason: "add a permit nopass rule"},
+		"doas, no password":         {hosts: "h1:h2", method: "doas", file: "group_vars/db.yml", vars: "ansible_doas_pass: " + secret + "\n"},
+		"vault whole":               {hosts: "h1:h2", file: "group_vars/web.yml", vars: "$ANSIBLE_VAULT;1.1;AES256\n" + cipher + "\n", passFile: true, reason: "a Vault-encrypted group_vars or host_vars file may set a become password"},
+		"vault whole, other":        {hosts: "h1:h2", file: "group_vars/db.yml", vars: "$ANSIBLE_VAULT;1.1;AES256\n" + cipher + "\n"},
 		// A pattern that selects no host, or one Jinja may widen, is still no group.
 		"doas, no host matches": {hosts: "x*", method: "doas", file: "group_vars/web.yml", vars: "ansible_doas_pass: " + secret + "\n", reason: "aren't an inventory group"},
 		"doas, Jinja":           {hosts: "web:{{ more }}", method: "doas", file: "group_vars/web.yml", vars: "ansible_doas_pass: " + secret + "\n", reason: "aren't an inventory group"},
@@ -81,6 +84,9 @@ func TestConvertBecomePattern(t *testing.T) {
 				t.Errorf("review %q, want %q", r, tc.reason)
 			}
 			// hosts = and its TODO stay as for any hosts: that isn't a group.
+			if !hostsAttr.MatchString(hcl) {
+				t.Errorf("want hosts = var.…_hosts in\n%s", hcl)
+			}
 			if !strings.Contains(r, "which the inventory doesn't define as a group") {
 				t.Errorf("review %q, want the hosts TODO kept", r)
 			}

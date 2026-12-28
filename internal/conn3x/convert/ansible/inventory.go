@@ -1116,7 +1116,7 @@ func (inv *Inventory) patternGroup(raw string) *Group {
 		}
 	}
 	pat.Resolve(func(name string) []string {
-		if _, ok := inv.groups[name]; !ok {
+		if inv.Group(name) == nil { // all too, as conn3x run has it
 			return nil
 		}
 		return inv.Ordered(name)
