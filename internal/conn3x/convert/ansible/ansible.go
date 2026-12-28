@@ -1067,13 +1067,18 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	if readsVars {
 		c.walkTree(vs) // a role's include_vars can find a file anywhere here
 	}
+	mayPass := "" // where a file the converter can't read may set a become password (#2423)
 	for _, e := range seq(p["vars_files"]) {
 		files := seq(e) // alternatives, or one file
 		if e.Kind == yaml.ScalarNode {
 			files = []*yaml.Node{e}
 		}
 		for _, f := range files {
-			if nodes, why := c.varsFiles(&yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{f}}); why == "" {
+			nodes, why := c.varsFiles(&yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{f}})
+			if strings.HasSuffix(why, ", which is encrypted with Ansible Vault") && mayPass == "" {
+				mayPass = "the Vault-encrypted vars_files " + f.Value
+			}
+			if why == "" {
 				all = append(all, nodes...)
 			} else if _, err := os.Lstat(c.path(f.Value)); err == nil || jinjaIn(f.Value) {
 				unread = true // one it can't read could tie anything
@@ -1186,12 +1191,25 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	if sudo && sudoPass == "" {
 		sudoPass = c.cfgBecomePass("sudo")
 	}
+	if _, may := group.Vaulted(""); may && mayPass == "" {
+		mayPass = "a Vault-encrypted group_vars or host_vars file"
+	}
+	// doas already stays off where such a file may set
+	// ansible_become_method (doasWhy), so only sudo reads mayPass.
+	// The first play to need the one file for the other secret says so.
+	shared := func(other, self bool) string {
+		if other && !self {
+			return "; that one var.become_password_file serves the enable plays and the sudo plays alike, so if the enable secret and the sudo password differ, run those circuits apart, each with the file it needs"
+		}
+		return ""
+	}
+	enablePass, sudoFile := c.needBecomePass, c.needSudoPass
 	switch {
 	case become && network && k != "":
 		// The secret is never copied, only pointed at (v0.65.0).
 		c.needBecomePass = true
 		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
-		c.playIssue(cb, name, node, "has an enable password in "+k+", which the converter never copies into a circuit; put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path")
+		c.playIssue(cb, name, node, "has an enable password in "+k+", which the converter never copies into a circuit; put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path"+shared(sudoFile, enablePass))
 	case doas && doasPass != "":
 		// The ssh block refuses become_password_file with doas (#1961).
 		c.playIssue(cb, name, node, "becomes with doas and a become password from "+doasPass+", which the converter never copies into a circuit; doas with a password isn't supported yet, so add a permit nopass rule for the login user to /etc/doas.conf on each host")
@@ -1199,7 +1217,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		// Pointed at, never copied, as the enable secret is.
 		c.needSudoPass = true
 		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
-		c.playIssue(cb, name, node, "becomes with sudo and a become password from "+sudoPass+", which the converter never copies into a circuit; put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path")
+		c.playIssue(cb, name, node, "becomes with sudo and a become password from "+sudoPass+", which the converter never copies into a circuit; put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path"+shared(enablePass, sudoFile))
+	case sudo && mayPass != "":
+		c.needSudoPass = true
+		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
+		c.playIssue(cb, name, node, "becomes with sudo, and "+mayPass+" may set a become password, which the converter can't read; if it does, put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+shared(enablePass, sudoFile))
 	}
 	if c.graph != nil {
 		c.graph.add(ties)
@@ -2251,6 +2273,10 @@ func (c *converter) becomePassword(p map[string]*yaml.Node, group *Group, srcs [
 		if group != nil && len(group.Values(k)) > 0 {
 			return k
 		}
+		// A !vault value is only known to be there, never read (#2423).
+		if set, _ := group.Vaulted(k); set {
+			return k
+		}
 	}
 	return ""
 }
@@ -2279,7 +2305,8 @@ func (c *converter) cfgBecomePass(method string) string {
 			}
 			k, v := strings.ToLower(strings.TrimSpace(l[:i])), strings.TrimSpace(l[i+1:])
 			switch {
-			case section == "privilege_escalation" && k == "become_ask_pass" && truthy(v):
+			// Ansible's BOOLEANS_TRUE has t too (#2423).
+			case section == "privilege_escalation" && k == "become_ask_pass" && (truthy(v) || strings.EqualFold(v, "t")):
 				return "become_ask_pass in ansible.cfg"
 			case section == plugin && k == "password":
 				return "the " + plugin + " password in ansible.cfg"

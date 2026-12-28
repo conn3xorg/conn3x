@@ -55,6 +55,10 @@ type Inventory struct {
 	dir          string              // the inventory's directory, with its group_vars/ and host_vars/
 	defs         []map[string]string // every definition as read, before precedence
 	notify       io.Writer           // where to say each script is about to run
+	// vaulted are the keys a !vault value sets in each group_vars/<group>
+	// and host_vars/<host>, and "" for a file there encrypted whole: only
+	// that they're set, never the value (#2423).
+	vaulted map[string]map[string]bool
 }
 
 type groupDef struct {
@@ -386,6 +390,16 @@ func (inv *Inventory) readVarsDir(root *os.Root, top, name string) (map[string]m
 		return nil, err
 	}
 	out := map[string]map[string]string{}
+	dir := name
+	vaulted := func(name, k string) {
+		if inv.vaulted == nil {
+			inv.vaulted = map[string]map[string]bool{}
+		}
+		if inv.vaulted[dir+"/"+name] == nil {
+			inv.vaulted[dir+"/"+name] = map[string]bool{}
+		}
+		inv.vaulted[dir+"/"+name][k] = true
+	}
 	add := func(name, rel string) error {
 		// By any case, as a case-insensitive file system finds web.YML.
 		ext := strings.ToLower(path.Ext(rel))
@@ -404,6 +418,7 @@ func (inv *Inventory) readVarsDir(root *os.Root, top, name string) (map[string]m
 		if isVault(src) {
 			if len(inv.vault) == 0 {
 				inv.vaultFiles = append(inv.vaultFiles, path)
+				vaulted(name, "")
 				return nil
 			}
 			if src, err = DecryptVaultWith(src, inv.vault); err != nil {
@@ -426,7 +441,9 @@ func (inv *Inventory) readVarsDir(root *os.Root, top, name string) (map[string]m
 			if v := deref(kv[1]); v.Kind == yaml.ScalarNode && v.Value != vaultMark {
 				out[name][kv[0].Value] = v.Value
 				file[kv[0].Value] = v.Value
-			} else if v != nil && v.Kind != yaml.ScalarNode {
+			} else if v.Kind == yaml.ScalarNode {
+				vaulted(name, kv[0].Value)
+			} else if v != nil {
 				file[kv[0].Value] = valueText(v) // a list's or a map's text
 			}
 		}
@@ -1032,6 +1049,9 @@ func (inv *Inventory) varsFor(host string) map[string]string {
 // Group is the resolved hosts of one group, with their variables.
 type Group struct {
 	hosts map[string]map[string]string
+	// vaulted are the keys a !vault value in a host's group_vars or
+	// host_vars sets, and "" when one of those files is encrypted whole.
+	vaulted map[string]bool
 }
 
 // Group resolves a group by name, including "all"; nil if there's none.
@@ -1050,8 +1070,39 @@ func (inv *Inventory) Group(name string) *Group {
 	g := &Group{hosts: map[string]map[string]string{}}
 	for h := range in {
 		g.hosts[h] = inv.varsFor(h)
+		if len(inv.vaulted) > 0 {
+			inv.vaultedFor(g, h)
+		}
 	}
 	return g
+}
+
+// vaultedFor adds to g.vaulted what host's group_vars and host_vars set
+// with Ansible Vault.
+func (inv *Inventory) vaultedFor(g *Group, host string) {
+	if g.vaulted == nil {
+		g.vaulted = map[string]bool{}
+	}
+	names := []string{"group_vars/all", "host_vars/" + host}
+	for name := range inv.groups {
+		in := map[string]bool{}
+		inv.members(name, map[string]bool{}, in)
+		if in[host] {
+			names = append(names, "group_vars/"+name)
+		}
+	}
+	for _, n := range names {
+		maps.Copy(g.vaulted, inv.vaulted[n])
+	}
+}
+
+// Vaulted reports whether a host's group_vars or host_vars set key with
+// a !vault value, or may, in a file encrypted whole.
+func (g *Group) Vaulted(key string) (set, may bool) {
+	if g == nil {
+		return false, false
+	}
+	return g.vaulted[key], g.vaulted[""]
 }
 
 // Encrypted reports whether an inventory value stands for one encrypted
