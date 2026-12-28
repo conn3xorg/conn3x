@@ -584,9 +584,11 @@ type converter struct {
 	depsCalled bool              // set on a role's converter when its caller calls its dependencies
 	entry      map[string]string // set on a role's converter: the file each of tasks, vars, defaults and handlers starts from, when not main
 	res        Result
-	// hostVars names the hosts variable of each pattern that needs one;
+	// hostVars names, by play's hosts key, its hosts variable; hostDecls
+	// holds each one's name and the pattern its description shows;
 	// hostSlugs keeps two patterns that slug the same apart (#2436).
 	hostVars  map[string]string
+	hostDecls [][2]string
 	hostSlugs map[string]int
 	needUser  bool
 	// needBecomePass says a network play's ssh block reads
@@ -651,7 +653,7 @@ func (c *converter) run(plays *yaml.Node) Result {
 	convert.Comment(body, "Search for TODO(convert) to find what still needs a person.")
 	body.AppendNewline()
 
-	c.hostVars, c.hostSlugs = map[string]string{}, map[string]int{}
+	c.hostVars, c.hostDecls, c.hostSlugs = map[string]string{}, nil, map[string]int{}
 	var circuits []*hclwrite.Block
 	used := map[string]int{}
 	topDir, topFile := c.dir, c.file
@@ -670,26 +672,32 @@ func (c *converter) run(plays *yaml.Node) Result {
 		}
 		p := mapping(at.node)
 		hosts := hostsOf(p["hosts"])
+		// key tells patterns apart for their hosts variable; it is never
+		// written. An unread list keys by its items, and a hidden one apart
+		// from a group of the same name (#2436).
+		key := hosts
+		if hosts == "" {
+			key = "\x00" + strings.Join(listOf(p["hosts"]), "\x00")
+		}
 		// A hosts pattern that could hold a secret names no group the
 		// output shows (#2220 rescan 47).
 		if hideName(hosts) != hosts {
-			hosts = "hosts_left_out"
+			hosts, key = "hosts_left_out", "\x01"+key
 		}
 		name := convert.Slug(firstNonEmpty(hideName(scalar(p["name"])), hosts, fmt.Sprintf("play_%d", i+1)))
 		name = convert.Unique(name, used)
-		circuits = append(circuits, c.play(name, hosts, p, at.node, used)...)
+		circuits = append(circuits, c.play(name, hosts, key, p, at.node, used)...)
 	}
 	c.dir, c.file, c.modDir = topDir, topFile, ""
 
-	groups := make([]string, 0, len(c.hostVars))
-	for g := range c.hostVars {
-		groups = append(groups, g)
-	}
-	sort.Strings(groups)
-	for _, g := range groups {
-		v := body.AppendNewBlock("variable", []string{c.hostVars[g]})
+	vars := c.hostDecls
+	sort.Slice(vars, func(i, j int) bool {
+		return vars[i][1] < vars[j][1] || vars[i][1] == vars[j][1] && vars[i][0] < vars[j][0]
+	})
+	for _, hv := range vars {
+		v := body.AppendNewBlock("variable", []string{hv[0]})
 		v.Body().SetAttributeRaw("type", rawTokens("map(string)"))
-		v.Body().SetAttributeValue("description", cty.StringVal(fmt.Sprintf("Hosts in the Ansible group %q, as name = address.", g)))
+		v.Body().SetAttributeValue("description", cty.StringVal(fmt.Sprintf("Hosts in the Ansible group %q, as name = address.", hv[1])))
 		body.AppendNewline()
 	}
 	loginVars := []struct{ name, desc string }{{"ssh_private_key_file", "Private key Conn3x logs in with."}}
@@ -747,13 +755,15 @@ func (c *converter) run(plays *yaml.Node) Result {
 	return c.res
 }
 
-// hostsVar is the hosts variable of pattern hosts: one per pattern, and
-// h1_d1_2_hosts beside h1_d1_hosts when 'h1:!d1' slugs like 'h1,d1'.
-func (c *converter) hostsVar(hosts string) string {
-	if c.hostVars[hosts] == "" {
-		c.hostVars[hosts] = convert.Unique(convert.Slug(hosts), c.hostSlugs) + "_hosts"
+// hostsVar is the hosts variable of the play keyed key, showing hosts:
+// one per key, and h1_d1_2_hosts beside h1_d1_hosts when 'h1:!d1' slugs
+// like 'h1,d1'.
+func (c *converter) hostsVar(key, hosts string) string {
+	if c.hostVars[key] == "" {
+		c.hostVars[key] = convert.Unique(convert.Slug(hosts), c.hostSlugs) + "_hosts"
+		c.hostDecls = append(c.hostDecls, [2]string{c.hostVars[key], hosts})
 	}
-	return c.hostVars[hosts]
+	return c.hostVars[key]
 }
 
 // connWithheld reports whether the connection value key, as ansible_user,
@@ -825,7 +835,7 @@ func (c *converter) login(circuit, ssh *hclwrite.Body, play string, node *yaml.N
 }
 
 // play turns one play into a circuit.
-func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml.Node, used map[string]int) []*hclwrite.Block {
+func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, node *yaml.Node, used map[string]int) []*hclwrite.Block {
 	// A play the graph pass has seen, the same keys over the same nodes,
 	// as plays that alias one vars map and task list are, adds nothing
 	// new to the graph (#2220 rescan 56, D5).
@@ -891,7 +901,9 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 		}
 	}
 	var group *Group
-	if c.inv != nil {
+	// A hidden pattern isn't the group hosts_left_out the inventory may have.
+	hidden := strings.HasPrefix(hostsKey, "\x01")
+	if c.inv != nil && !hidden {
 		// The first pass's groups serve the second: each is resolved once.
 		if g, ok := c.groups[hosts]; ok {
 			group = g
@@ -906,7 +918,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	// A pattern's hosts are read for become alone: hosts = and the login
 	// still take it as no group (#2431).
 	sel := group
-	if sel == nil && c.inv != nil {
+	if sel == nil && c.inv != nil && !hidden {
 		sel = c.inv.patternGroup(hosts)
 	}
 	if group != nil && len(group.hosts) > 0 && !c.connWithheld("ansible_host") {
@@ -918,11 +930,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	} else {
 		switch {
 		case group != nil && len(group.hosts) > 0:
-			c.playIssue(cb, name, node, fmt.Sprintf("has inventory addresses the converter withholds, so they aren't written; set var.%s", c.hostsVar(hosts)))
+			c.playIssue(cb, name, node, fmt.Sprintf("has inventory addresses the converter withholds, so they aren't written; set var.%s", c.hostsVar(hostsKey, hosts)))
 		case c.inv != nil:
-			c.playIssue(cb, name, node, fmt.Sprintf("targets %q, which the inventory doesn't define as a group; set var.%s", hosts, c.hostsVar(hosts)))
+			c.playIssue(cb, name, node, fmt.Sprintf("targets %q, which the inventory doesn't define as a group; set var.%s", hosts, c.hostsVar(hostsKey, hosts)))
 		}
-		cb.SetAttributeRaw("hosts", rawTokens("var."+c.hostsVar(hosts)))
+		cb.SetAttributeRaw("hosts", rawTokens("var."+c.hostsVar(hostsKey, hosts)))
 	}
 	c.serial(cb, name, p, node)
 	cb.AppendNewline()
