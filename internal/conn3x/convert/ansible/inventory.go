@@ -29,6 +29,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
+	"github.com/opentofu/opentofu/internal/conn3x/hostpattern"
 	"github.com/opentofu/opentofu/internal/didyoumean"
 )
 
@@ -1091,6 +1092,46 @@ func (inv *Inventory) hostGroup(host string) *Group {
 	g := &Group{hosts: map[string]map[string]string{host: inv.varsFor(host)}}
 	if len(inv.vaulted) > 0 {
 		inv.vaultedFor(g, host)
+	}
+	return g
+}
+
+// patternGroup is the hosts a host pattern, such as h1:h2 or web:&prod,
+// selects, resolved as conn3x run resolves one; nil if it selects none,
+// or is Jinja (#2431).
+func (inv *Inventory) patternGroup(raw string) *Group {
+	if jinjaIn(raw) {
+		return nil
+	}
+	pat, err := hostpattern.Parse(raw)
+	if err != nil {
+		return nil
+	}
+	groups := map[string][]string{}
+	for name := range inv.groups {
+		in := map[string]bool{}
+		inv.members(name, map[string]bool{}, in)
+		for h := range in {
+			groups[h] = append(groups[h], name)
+		}
+	}
+	pat.Resolve(func(name string) []string {
+		if _, ok := inv.groups[name]; !ok {
+			return nil
+		}
+		return inv.Ordered(name)
+	})
+	g := &Group{hosts: map[string]map[string]string{}}
+	for h := range inv.hostVars {
+		if pat.MatchIn(h, groups[h]) {
+			g.hosts[h] = inv.varsFor(h)
+			if len(inv.vaulted) > 0 {
+				inv.vaultedFor(g, h)
+			}
+		}
+	}
+	if len(g.hosts) == 0 {
+		return nil
 	}
 	return g
 }

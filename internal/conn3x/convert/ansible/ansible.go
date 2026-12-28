@@ -893,6 +893,12 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 			c.groups[hosts] = group
 		}
 	}
+	// A pattern's hosts are read for become alone: hosts = and the login
+	// still take it as no group (#2431).
+	sel := group
+	if sel == nil && c.inv != nil {
+		sel = c.inv.patternGroup(hosts)
+	}
 	if group != nil && len(group.hosts) > 0 && !c.connWithheld("ansible_host") {
 		addrs := map[string]cty.Value{}
 		for h, a := range group.Addresses() {
@@ -920,7 +926,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	doas := false
 	if scalar(p["become_method"]) == "doas" {
-		if why := c.doasWhy(p, group, become, network); why != "" {
+		if why := c.doasWhy(p, sel, become, network); why != "" {
 			c.playIssue(cb, name, node, "sets become_method"+why+", so the steps below are written as if the play didn't set it")
 		} else {
 			doas = true
@@ -1186,11 +1192,11 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	}
 	passSrcs, may := c.passVars(append([]*yaml.Node{}, all[len(invs):]...), roleDirs)
 	mayPass = firstNonEmpty(mayPass, may)
-	k := c.becomePassword(p, group, passSrcs, keys[:2]...)
+	k := c.becomePassword(p, sel, passSrcs, keys[:2]...)
 	// doas and sudo also read their own, and one an earlier play's tasks
 	// set or ansible.cfg asks for (#1961, #2419).
-	doasPass := firstNonEmpty(c.becomePassword(p, group, passSrcs, keys...), c.hostBecomePass)
-	sudoPass := firstNonEmpty(c.becomePassword(p, group, passSrcs, sudoKeys...), c.hostSudoPass)
+	doasPass := firstNonEmpty(c.becomePassword(p, sel, passSrcs, keys...), c.hostBecomePass)
+	sudoPass := firstNonEmpty(c.becomePassword(p, sel, passSrcs, sudoKeys...), c.hostSudoPass)
 	if t := c.becomePassword(nil, nil, all[taskSets:tasksEnd], keys...); t != "" {
 		c.hostBecomePass = t
 	}
@@ -1204,7 +1210,7 @@ func (c *converter) play(name, hosts string, p map[string]*yaml.Node, node *yaml
 	if sudo && sudoPass == "" {
 		sudoPass = c.cfgBecomePass("sudo")
 	}
-	if _, may := group.Vaulted(""); may && mayPass == "" {
+	if _, may := sel.Vaulted(""); may && mayPass == "" {
 		mayPass = "a Vault-encrypted group_vars or host_vars file"
 	}
 	// doasWhy already keeps doas off where such a file may set

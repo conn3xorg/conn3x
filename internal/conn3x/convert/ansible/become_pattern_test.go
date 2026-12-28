@@ -1,0 +1,92 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package ansible
+
+import (
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// A play whose hosts: is a pattern reads a become password's key in the
+// vars of every host the pattern selects, and of their groups, as conn3x
+// run resolves it. The value is never written (#2431).
+func TestConvertBecomePattern(t *testing.T) {
+	const secret = "ZZSbecome2431"
+	const cipher = "6231343138343633"
+	inv := "[web]\nh1 ansible_host=192.0.2.1\nh2 ansible_host=192.0.2.2\n[db]\nd1 ansible_host=192.0.2.3\n[prod]\nh2\nd1\n"
+	vault := "ansible_become_password: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n"
+	key := "ansible_become_password: " + secret + "\n"
+	play := func(hosts, method string) string {
+		s := "- hosts: '" + hosts + "'\n  become: true\n"
+		if method != "" {
+			s += "  become_method: " + method + "\n"
+		}
+		return s + "  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n"
+	}
+	passAttr := regexp.MustCompile(`(?m)^\s*become_password_file\s*=\s*var\.become_password_file$`)
+	sudoTODO := "becomes with sudo and a become password from ansible_become_password"
+	for name, tc := range map[string]struct {
+		hosts, method, file, vars string
+		passFile                  bool
+		reason                    string // in the review, or "" for none about become
+	}{
+		"union":                  {hosts: "h1:h2", file: "group_vars/web.yml", vars: key, passFile: true, reason: sudoTODO},
+		"comma":                  {hosts: "h1,", file: "host_vars/h1.yml", vars: key, passFile: true, reason: sudoTODO},
+		"glob":                   {hosts: "h*", file: "group_vars/web.yml", vars: key, passFile: true, reason: sudoTODO},
+		"intersection":           {hosts: "web:&prod", file: "host_vars/h2.yml", vars: key, passFile: true, reason: sudoTODO},
+		"intersection, excluded": {hosts: "web:&prod", file: "host_vars/h1.yml", vars: key},
+		"exclusion":              {hosts: "!h1", file: "group_vars/db.yml", vars: key, passFile: true, reason: sudoTODO},
+		"exclusion, excluded":    {hosts: "!h1", file: "host_vars/h1.yml", vars: key},
+		"subscript":              {hosts: "web[0]", file: "host_vars/h1.yml", vars: key, passFile: true, reason: sudoTODO},
+		"subscript, other host":  {hosts: "web[1]", file: "host_vars/h1.yml", vars: key},
+		"other group":            {hosts: "h1:h2", file: "group_vars/db.yml", vars: key},
+		"other key":              {hosts: "h1:h2", file: "group_vars/web.yml", vars: "db_password: " + secret + "\n"},
+		"no host matches":        {hosts: "x*", file: "group_vars/web.yml", vars: key},
+		"vault":                  {hosts: "h1:h2", file: "group_vars/web.yml", vars: vault, passFile: true, reason: sudoTODO},
+		"doas":                   {hosts: "h1:h2", method: "doas", file: "group_vars/web.yml", vars: "ansible_doas_pass: " + secret + "\n", reason: "add a permit nopass rule"},
+		"doas, no password":      {hosts: "h1:h2", method: "doas", file: "group_vars/db.yml", vars: "ansible_doas_pass: " + secret + "\n"},
+		"vault whole":            {hosts: "h1:h2", file: "group_vars/web.yml", vars: "$ANSIBLE_VAULT;1.1;AES256\n" + cipher + "\n", passFile: true, reason: "a Vault-encrypted group_vars or host_vars file may set a become password"},
+		"vault whole, other":     {hosts: "h1:h2", file: "group_vars/db.yml", vars: "$ANSIBLE_VAULT;1.1;AES256\n" + cipher + "\n"},
+		// A pattern that selects no host, or one Jinja may widen, is still no group.
+		"doas, no host matches": {hosts: "x*", method: "doas", file: "group_vars/web.yml", vars: "ansible_doas_pass: " + secret + "\n", reason: "aren't an inventory group"},
+		"doas, Jinja":           {hosts: "web:{{ more }}", method: "doas", file: "group_vars/web.yml", vars: "ansible_doas_pass: " + secret + "\n", reason: "aren't an inventory group"},
+		"doas, method set":      {hosts: "h1:h2", method: "doas", file: "host_vars/h2.yml", vars: "ansible_become_method: sudo\n", reason: "the inventory sets ansible_become_method"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, map[string]string{"site.yml": play(tc.hosts, tc.method), "hosts.ini": inv, tc.file: tc.vars})
+			i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hcl, r := string(res.HCL), reasons(res)
+			leaks(t, res, secret)
+			leaks(t, res, cipher)
+			if got := passAttr.MatchString(hcl); got != tc.passFile {
+				t.Errorf("become_password_file: %v, want %v\n%s", got, tc.passFile, hcl)
+			}
+			if got := strings.Contains(hcl, `variable "become_password_file"`); got != tc.passFile {
+				t.Errorf("variable become_password_file: %v, want %v\n%s", got, tc.passFile, hcl)
+			}
+			switch {
+			case tc.reason == "" && (strings.Contains(r, "become password") || strings.Contains(r, "become_method")):
+				t.Errorf("review %q, want none for become", r)
+			case !strings.Contains(r, tc.reason):
+				t.Errorf("review %q, want %q", r, tc.reason)
+			}
+			// hosts = and its TODO stay as for any hosts: that isn't a group.
+			if !strings.Contains(r, "which the inventory doesn't define as a group") {
+				t.Errorf("review %q, want the hosts TODO kept", r)
+			}
+			if doas := strings.Contains(hcl, `become_method    = "doas"`); doas != (tc.method == "doas" && !strings.Contains(r, "become_method")) {
+				t.Errorf("doas written: %v\n%s", doas, hcl)
+			}
+		})
+	}
+}
