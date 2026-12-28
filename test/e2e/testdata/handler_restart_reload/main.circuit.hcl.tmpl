@@ -1,0 +1,48 @@
+circuit "app" {
+  hosts = { box = "127.0.0.1" }
+
+  ssh {
+    port             = {{.Port}}
+    user             = "root"
+    private_key_file = "{{.KeyFile}}"
+    known_hosts_file = "{{.KnownHosts}}"
+  }
+
+  # A Type=simple service that takes a second to handle SIGHUP: a reload
+  # right after a restart kills it.
+  step "unit" {
+    file {
+      path    = "/etc/systemd/system/conn3x-hup.service"
+      content = "[Service]\nType=simple\nExecStart=/bin/sh -c 'sleep 1; trap \"\" HUP; exec sleep infinity'\nExecReload=/bin/kill -HUP $MAINPID\n\n[Install]\nWantedBy=multi-user.target\n"
+    }
+  }
+
+  step "run" {
+    service {
+      name    = "conn3x-hup"
+      state   = "started"
+      enabled = true
+    }
+  }
+
+  step "config" {
+    file {
+      path    = "/etc/conn3x-hup.conf"
+      content = "rev = {{.Rev}}\n"
+    }
+    notify = [handler.restart, handler.reload]
+  }
+
+  handler "restart" {
+    service {
+      name = "conn3x-hup"
+    }
+  }
+
+  handler "reload" {
+    service {
+      name   = "conn3x-hup"
+      action = "reload"
+    }
+  }
+}
