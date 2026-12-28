@@ -67,6 +67,11 @@ func validateServiceAction(cfg cty.Value) tfdiags.Diagnostics {
 	if rf := cfg.GetAttr("reset_failed"); known(rf) && rf.True() && known(a) && a.AsString() != "restart" && a.AsString() != "start" {
 		diags = diags.Append(attrError("reset_failed", fmt.Sprintf("reset_failed works with action = \"restart\" or \"start\", not %q", a.AsString())))
 	}
+	// Only a handler the circuit lowered has handler set. Unknown, either
+	// one waits for the plan.
+	if r, h := cfg.GetAttr("restarts"), cfg.GetAttr("handler"); r.IsKnown() && !r.IsNull() && h.IsKnown() && h.IsNull() {
+		diags = diags.Append(attrError("restarts", "restarts is set by the circuit on a reload handler, so leave it unset"))
+	}
 	if known(n) {
 		if err := (service.Desired{Name: n.AsString()}).Validate(); err != nil {
 			diags = diags.Append(attrError("name", err.Error()))
@@ -162,6 +167,9 @@ func restartedFirst(cfg cty.Value) cty.Value {
 			return true, nil
 		}
 		n, runs := v.GetAttr("name"), v.GetAttr("runs")
+		if runs.Type() != cty.Bool || n.Type() != cty.String || name.Type() != cty.String {
+			return false, nil // not what a circuit sets, which validate refuses
+		}
 		switch {
 		case runs.IsKnown() && (runs.IsNull() || runs.False()):
 		case !runs.IsKnown() || !n.IsKnown() || !name.IsKnown():

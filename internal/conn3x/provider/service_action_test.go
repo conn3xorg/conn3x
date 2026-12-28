@@ -84,6 +84,11 @@ func TestServiceActionValidate(t *testing.T) {
 		"reset_failed, start":     {map[string]cty.Value{"name": cty.StringVal("jenkins"), "action": cty.StringVal("start"), "reset_failed": cty.True}, false},
 		"reset_failed, reload":    {map[string]cty.Value{"name": cty.StringVal("jenkins"), "action": cty.StringVal("reload"), "reset_failed": cty.True}, true},
 		"reset_failed false, any": {map[string]cty.Value{"name": cty.StringVal("jenkins"), "action": cty.StringVal("reload"), "reset_failed": cty.False}, false},
+		"restarts set by hand":    {map[string]cty.Value{"name": cty.StringVal("falco"), "action": cty.StringVal("reload"), "restarts": cty.EmptyTupleVal}, true},
+		"restarts on a handler":   {map[string]cty.Value{"name": cty.StringVal("falco"), "action": cty.StringVal("reload"), "restarts": cty.EmptyTupleVal, "handler": cty.StringVal("app__reload")}, false},
+		"restarts unknown":        {map[string]cty.Value{"name": cty.StringVal("falco"), "action": cty.StringVal("reload"), "restarts": cty.DynamicVal}, false},
+		"handler unknown":         {map[string]cty.Value{"name": cty.StringVal("falco"), "action": cty.StringVal("reload"), "restarts": cty.EmptyTupleVal, "handler": cty.UnknownVal(cty.String)}, false},
+		"hand-set, partly known":  {map[string]cty.Value{"name": cty.StringVal("falco"), "action": cty.StringVal("reload"), "restarts": cty.TupleVal([]cty.Value{cty.DynamicVal})}, true},
 	} {
 		if got := validateServiceAction(actionObj(c.vals)).HasErrors(); got != c.bad {
 			t.Errorf("%s: errors = %v, want %v", name, got, c.bad)
@@ -437,5 +442,38 @@ func TestReloadAfterRestartDoesNotRun(t *testing.T) {
 	prior := actionObj(map[string]cty.Value{"id": str("x"), "revision": str("h1"), "name": str("falco"), "action": str("reload"), "triggers": cty.ObjectVal(map[string]cty.Value{"conn3x_file.app__conf": str("r1")}), "runs": cty.False})
 	if got := (&Provider{}).handlerRuns(prior, cfg, cfg.GetAttr("triggers")); !got.RawEquals(cty.False) {
 		t.Errorf("an unfired reload with a restart not known yet: runs = %#v, want false", got)
+	}
+}
+
+// restarts not shaped as a circuit sets it, as a hand-set one past
+// validate would be, finds no restart and doesn't panic.
+func TestRestartedFirstOddShapes(t *testing.T) {
+	str := cty.StringVal
+	entry := func(attrs map[string]cty.Value) cty.Value {
+		return cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"box": cty.ObjectVal(attrs)})})
+	}
+	for name, restarts := range map[string]cty.Value{
+		"runs a string":   entry(map[string]cty.Value{"name": str("falco"), "runs": str("yes")}),
+		"runs a number":   entry(map[string]cty.Value{"name": str("falco"), "runs": cty.NumberIntVal(1)}),
+		"name a number":   entry(map[string]cty.Value{"name": cty.NumberIntVal(1), "runs": cty.True}),
+		"name a list":     entry(map[string]cty.Value{"name": cty.ListVal([]cty.Value{str("falco")}), "runs": cty.True}),
+		"no runs":         entry(map[string]cty.Value{"name": str("falco")}),
+		"no name":         entry(map[string]cty.Value{"runs": cty.True}),
+		"a null entry":    cty.TupleVal([]cty.Value{cty.NullVal(cty.DynamicPseudoType)}),
+		"a null object":   cty.TupleVal([]cty.Value{cty.NullVal(cty.Object(map[string]cty.Type{"name": cty.String, "runs": cty.Bool}))}),
+		"null runs, name": entry(map[string]cty.Value{"name": cty.NullVal(cty.String), "runs": cty.NullVal(cty.Bool)}),
+		"a bare string":   str("falco"),
+	} {
+		cfg := actionObj(map[string]cty.Value{"name": str("falco"), "action": str("reload"), "restarts": restarts})
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: panic: %v", name, r)
+				}
+			}()
+			if got := restartedFirst(cfg); !got.RawEquals(cty.False) {
+				t.Errorf("%s: restartedFirst = %#v, want false", name, got)
+			}
+		}()
 	}
 }

@@ -6,6 +6,7 @@
 package e2e
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -30,7 +31,7 @@ func TestHandlerReloadAfterRestart(t *testing.T) {
 		if now == invocation {
 			t.Fatalf("%s: the restart didn't run (invocation %q)", when, now)
 		}
-		if state := w.mustConn3x("state", "show", reload); !strings.Contains(state, "runs") || !strings.Contains(state, "false") {
+		if state := w.mustConn3x("state", "show", reload); !reloadRunsFalse.MatchString(state) {
 			t.Fatalf("%s: the reload's state doesn't say it didn't run:\n%s", when, state)
 		}
 		if out := w.mustConn3x("plan", "-no-color"); !strings.Contains(out, "No changes.") {
@@ -56,3 +57,6 @@ func TestHandlerReloadAfterRestart(t *testing.T) {
 	w.mustConn3x("apply", "-auto-approve", "-no-color")
 	check("after changing the config", first)
 }
+
+// reloadRunsFalse matches the reload's state line saying it didn't run.
+var reloadRunsFalse = regexp.MustCompile(`(?m)^\s*runs\s+= false$`)
