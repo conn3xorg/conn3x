@@ -276,3 +276,81 @@ func TestConvertBecomeUnresolved(t *testing.T) {
 		}
 	}
 }
+
+// A hosts: pattern with whitespace inside a term, by Python's \s, is one
+// Ansible splits there, or keeps whole after a comma, so the converter
+// can't tell its hosts: in a string or a list item, a become password's
+// key anywhere in the inventory may apply, and doas stays refused. A
+// pattern without such whitespace resolves as before (#2435).
+func TestConvertHostsSpaced(t *testing.T) {
+	const secret = "ZZSspaced2435"
+	may := "may apply to this play's hosts, which the converter can't tell"
+	convert := func(t *testing.T, hosts, method, p1, h2 string) (string, string) {
+		inv := "[web]\nh1 ansible_host=192.0.2.1\nh2 ansible_host=192.0.2.2 " + h2 + "\n[db]\nd1 ansible_host=192.0.2.3\np1 ansible_host=192.0.2.4 " + p1 + "\n"
+		s := "- hosts: " + hosts + "\n  become: true\n"
+		if method != "" {
+			s += "  become_method: " + method + "\n"
+		}
+		dir := writeRole(t, map[string]string{"site.yml": s + "  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n", "hosts.ini": inv})
+		i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, secret)
+		return string(res.HCL), reasons(res)
+	}
+	key := "ansible_become_password=" + secret
+	pass := "become_password_file = var.become_password_file"
+	// YAML escapes for Python's \s, but U+2000 and U+2001, which aren't
+	// NFC, so the converter refuses them. U+001C to U+001F at a term's end
+	// are inside it to hostpattern, as Go's TrimSpace keeps them.
+	for _, ws := range []string{" ", `\t`, `\n`, `\v`, `\f`, `\r`, `\x1c`, `\x1d`, `\x1e`, `\x1f`, `\N`, `\_`, `\u1680`, `\u2002`, `\u2007`, `\u200a`, `\L`, `\P`, `\u202f`, `\u205f`, `\u3000`} {
+		for form, hosts := range map[string]string{
+			"string":      `"h1:d1` + ws + `p1"`,
+			"list":        `[h1, "d1` + ws + `p1"]`,
+			"after comma": `"h1,d1` + ws + `p1"`,
+			"term's end":  `"h1,p1` + ws + `"`,
+		} {
+			if !strings.HasPrefix(ws, `\x1`) && form == "term's end" {
+				continue // Go and Python both strip the rest
+			}
+			t.Run(form+" "+ws, func(t *testing.T) {
+				// Ansible selects p1 in some forms and h2 in none.
+				for who, vars := range map[string][2]string{"p1": {key, ""}, "h2": {"", key}} {
+					hcl, r := convert(t, hosts, "", vars[0], vars[1])
+					if !strings.Contains(hcl, pass) || !strings.Contains(r, may) {
+						t.Errorf("key on %s: review %q, want %q and the file in\n%s", who, r, may, hcl)
+					}
+					if !regexp.MustCompile(`(?m)^\s*hosts\s*=\s*var\.\w+_hosts$`).MatchString(hcl) {
+						t.Errorf("want hosts = var.…_hosts in\n%s", hcl)
+					}
+					// A list item reads as an unread list, as a space did.
+					if form == "list" && !strings.Contains(hcl, "hosts = var.unnamed_hosts") {
+						t.Errorf("want hosts = var.unnamed_hosts in\n%s", hcl)
+					}
+				}
+				hcl, r := convert(t, hosts, "doas", "ansible_become_method=sudo", "")
+				if strings.Contains(hcl, `"doas"`) || !strings.Contains(r, "aren't an inventory group") {
+					t.Errorf("doas kept: review %q\n%s", r, hcl)
+				}
+			})
+		}
+	}
+	// Without whitespace inside, the pattern resolves: a key on a host it
+	// leaves out isn't read, and one on a host it selects is, without may.
+	for _, hosts := range []string{`"h1:d1"`, `"h1, d1 "`, `[h1, " d1"]`} {
+		if hcl, r := convert(t, hosts, "", "", key); strings.Contains(hcl, pass) || strings.Contains(r, "become password") {
+			t.Errorf("%s, key on h2: review %q\n%s", hosts, r, hcl)
+		}
+		if hcl, r := convert(t, hosts, "", key, ""); strings.Contains(hcl, pass) || strings.Contains(r, may) {
+			t.Errorf("%s, key on p1: review %q\n%s", hosts, r, hcl)
+		}
+	}
+	if hcl, r := convert(t, `"h1:p1"`, "", key, ""); !strings.Contains(hcl, pass) || strings.Contains(r, may) {
+		t.Errorf("h1:p1, key on p1: review %q\n%s", r, hcl)
+	}
+}
