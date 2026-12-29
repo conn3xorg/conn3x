@@ -16,8 +16,9 @@ import (
 // testdata/policyfiles to what the converter makes of it: the merged c3x
 // attributes, which settle the precedence of the lock's attributes and
 // the policy group's hoisted key, and each file resource in converge
-// order with the content it read, which settles the run list and a named
-// one. A run Cinc failed, the converter refuses.
+// order with the content it read, which settles the run list, a named
+// one and node['chef_environment'], the group. A run Cinc failed, the
+// converter refuses.
 func TestPolicyMatchesCinc(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "policy.cinc.json"))
 	if err != nil {
@@ -131,6 +132,7 @@ func TestConvertPolicy(t *testing.T) {
 		{name: "named with no run_list", files: map[string]string{"p.lock.json": `{"name": "p", "named_run_lists": {"n": ["recipe[s]"]}, "cookbook_locks": {` + local + `}}`}, lock: "p.lock.json:n", want: ""},
 		{name: "policy_revision", files: map[string]string{"p.lock.json": lockOf("", local), "cookbooks/s/recipes/default.rb": "file '/v' do\n  content node['policy_revision']\nend\n"},
 			want: "Ohai or chef-client sets at the automatic level"},
+		{name: "chef_environment", files: map[string]string{"p.lock.json": lockOf("", local), "cookbooks/s/recipes/default.rb": "file '/v' do\n  content node['chef_environment']\nend\n"}, want: ""},
 		{name: "Policyfile.rb missing", lock: "typo.rb", want: "no such file", err: true},
 		{name: "source link out", files: map[string]string{"p.lock.json": lockOf("", `"s": {"version": "1.0.0", "source": "link"}`)}, want: "the policy's source for the cookbook s", err: true},
 		{name: "no run list", files: map[string]string{"p.lock.json": `{"name": "p", "cookbook_locks": {}}`}, want: "has no run list", err: true},
@@ -182,6 +184,13 @@ func TestConvertPolicy(t *testing.T) {
 			got := strings.Join(all, "\n")
 			if c.want == "" && (len(res.Review) > 0 || res.Converted != 1) || !strings.Contains(got, c.want) {
 				t.Errorf("want %q, got %d converted, %q", c.want, res.Converted, got)
+			}
+			for _, n := range res.Notes {
+				// The policy's automatic keys come from the lock, so no
+				// node export goes stale.
+				if n.Task == "Ohai" {
+					t.Errorf("an Ohai note under a policy: %+v", n)
+				}
 			}
 			if strings.Contains(string(res.HCL), "hunter2") {
 				t.Error("the secret reached the circuit")

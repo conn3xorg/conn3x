@@ -54,7 +54,7 @@ var ohaiKeys = set("block_device", "chef_packages", "cloud", "command", "counter
 	"etc", "passwd", "ec2", "gce", "azure", "digital_ocean", "openstack", "linode", "alibaba", "oci", "scaleway",
 	"rackspace", "eucalyptus", "vmware", "virtualbox", "lspci", "sessions", "zpools", "systemd_paths", "shard_seed",
 	// Set at the automatic level by chef-client itself, not Ohai.
-	"name", "chef_environment", "chef_guid", "cookbooks", "recipes", "roles", "expanded_run_list", "policy_revision")
+	"name", "chef_environment", "chef_guid", "cookbooks", "recipes", "roles", "expanded_run_list")
 
 // ohaiFacts are Ohai's platform and platform_family by conn3x_host's
 // os_id, as Cinc gave them on Debian 13 and Rocky Linux 10. A when on one
@@ -220,7 +220,9 @@ func overlaps(a, b []string) bool {
 func (c *conv) read(v ruby.Value) (any, string) {
 	p := keysOf(v.Path)
 	at := fmt.Sprintf("reads %s at line %d, which ", nodePath(p), v.Line)
-	if ohaiKeys[p[0]] && c.attr.auto[p[0]] == nil {
+	// chef-client sets policy_revision only under a policy; elsewhere a
+	// cookbook's own policy_revision is read like any attribute.
+	if (ohaiKeys[p[0]] || p[0] == "policy_revision" && c.locks != nil) && c.attr.auto[p[0]] == nil {
 		return nil, at + "Ohai or chef-client sets at the automatic level, over any level a cookbook sets, and which differs by host"
 	}
 	c.autoUsed = c.autoUsed || ohaiKeys[p[0]]

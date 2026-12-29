@@ -295,7 +295,8 @@ func convertRepo(dir, runList, nodes, env string, path []string, pol *policy) (c
 			c.autoUsed = c.autoUsed || o.autoUsed
 			o.close()
 		}
-		if c.autoUsed {
+		// A policy's automatic keys come from the lock, not a node's export.
+		if c.autoUsed && pol == nil {
 			c.res.Notes = append(c.res.Notes, convert.Issue{Task: "Ohai", File: nodes, Reason: "is read from each node's automatic attributes, as they were when you exported them; convert again when a host changes, such as after an OS upgrade"})
 		}
 		for _, n := range g.nodes {
