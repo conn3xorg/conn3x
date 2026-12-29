@@ -539,6 +539,19 @@ func TestWriteFilesNames(t *testing.T) {
 	}
 }
 
+// writeFiles refuses, before it writes any, two files whose names differ
+// only by case, which a filesystem that ignores case makes one.
+func TestWriteFilesCase(t *testing.T) {
+	dir := t.TempDir()
+	err := writeFiles(map[string][]byte{"files/a/Motd": []byte("UPPER"), "files/a/motd": []byte("lower")}, dir)
+	if err == nil || !strings.Contains(err.Error(), "differ only by case") {
+		t.Fatalf("got %v", err)
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+		t.Errorf("wrote %v", ents)
+	}
+}
+
 // convert chef takes a chef-repo with one of -run-list or -nodes, and
 // writes the nodes' host data readable by its owner only.
 func TestConvertChefRepo(t *testing.T) {

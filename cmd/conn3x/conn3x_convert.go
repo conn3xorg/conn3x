@@ -395,6 +395,16 @@ func writeFiles(files map[string][]byte, dir string) error {
 	if len(paths) == 0 {
 		return nil
 	}
+	// On a filesystem that ignores case, as macOS and Windows do by
+	// default, Motd and motd are one file, and the second would replace
+	// the first.
+	for i, p := range paths {
+		for _, q := range paths[i+1:] {
+			if strings.EqualFold(p, q) {
+				return fmt.Errorf("%s and %s differ only by case, and would be one file on a filesystem that ignores case; rename one and convert again", p, q)
+			}
+		}
+	}
 	// dir itself, if new, is made as before, not with pillar's mode.
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
