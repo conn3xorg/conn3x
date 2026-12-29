@@ -233,13 +233,12 @@ set -euo pipefail
 # stopping at every container's end (#541) grow the converters from
 # 5,031,308 to 5,039,400 bytes locally on main at 530918cf, 8,092 more;
 # the rest goes from 3,389,651 to 3,389,144. 3,600 bytes to spare.
-# 5,054 KB (29 Dec 2026): the fixes from that PR's scan, which leave for
-# review what a defined type's or a class's resource defaults or
-# overrides, or a relationship or collector in the main manifest, may
-# change, grow the converters from 5,039,400 to 5,050,872 bytes locally,
-# 19,564 over main at 530918cf; the rest is 3,389,335. 3,128 bytes to
-# spare.
-converter_budget=5054000
+# 5,049 KB (29 Dec 2026): the fixes from that PR's scans, which leave
+# for review what a defined type's or a class's resource defaults may
+# change, and trust the main manifest by an allowlist, grow the
+# converters from 5,039,400 to 5,045,944 bytes locally, 14,636 over main
+# at 530918cf; the rest is 3,389,353. 3,056 bytes to spare.
+converter_budget=5049000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

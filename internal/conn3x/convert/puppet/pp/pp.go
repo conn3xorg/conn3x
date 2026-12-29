@@ -157,11 +157,10 @@ type Stmt struct {
 	Arrows   []string
 	Body     []Stmt
 	Why      string
-	// Types are, for an Unknown, the types whose resource defaults,
-	// attributes or relationships it may set, as the tokens skipped show:
-	// Type { }, Type[...] { }, or a collector, Type <| |>, with { } or
-	// not. They're lowercase, as Resource's Name is not.
-	Types []string
+	// Plain is, for an Unknown, whether every token the reader skipped is
+	// one that can't declare, override, collect or relate a resource
+	// (see plain), so the statement can't change any.
+	Plain bool
 	// Refused are a Class's or Define's parameters the reader can't take.
 	Refused []Refusal
 }
@@ -435,61 +434,83 @@ func (p *parser) stmts(top bool) []Stmt {
 			p.i = start
 			p.resync()
 			p.refuse(r.line, r.why)
-			out = append(out, Stmt{Kind: Unknown, Line: p.toks[start].line, Why: r.why, Types: setsTypes(p.toks[start:p.i])})
+			out = append(out, Stmt{Kind: Unknown, Line: p.toks[start].line, Why: r.why, Plain: plain(p.toks[start:p.i])})
 			continue
 		}
 		out = append(out, s)
 	}
 }
 
-// setsTypes are the types the tokens of a statement the reader skipped may
-// set resource defaults or attributes for: those written Type { },
-// Type[...] { } or Type <| ... |> { }, which are the language's only ways
-// to, besides a resource's own attributes.
-func setsTypes(toks []token) []string {
-	var out []string
-	add := func(typ string) {
-		typ = strings.ToLower(strings.TrimPrefix(typ, "::"))
-		for _, t := range out {
-			if t == typ {
-				return
-			}
-		}
-		out = append(out, typ)
+// DataType is whether name is one of Puppet's data types, which declare
+// nothing.
+func DataType(name string) bool { return dataTypes[name] }
+
+// dataTypes are Puppet's data types, which an argument such as
+// lookup's Array[String] names, and which declare nothing.
+var dataTypes = map[string]bool{}
+
+// declaring are functions that declare, or realize, resources or classes.
+var declaring = map[string]bool{"create_resources": true, "ensure_resource": true, "ensure_resources": true,
+	"ensure_packages": true, "realize": true, "hiera_resources": true}
+
+// plainKeywords are the keywords a test or a branch is written with.
+var plainKeywords = map[string]bool{"if": true, "elsif": true, "else": true, "unless": true, "case": true, "and": true,
+	"or": true, "in": true, "true": true, "false": true, "undef": true, "default": true}
+
+// plainPuncts are the operators and brackets of values, tests, calls and
+// lambdas, which declare nothing.
+var plainPuncts = map[string]bool{".": true, "(": true, ")": true, "[": true, "]": true, ",": true, "|": true,
+	"=": true, "{": true, "}": true, ";": true, ":": true, "?": true, "!": true, "==": true, "!=": true,
+	"<": true, ">": true, "<=": true, ">=": true, "=~": true, "!~": true, "+": true, "-": true, "*": true,
+	"/": true, "%": true, "<<": true, ">>": true}
+
+func init() {
+	for _, t := range strings.Fields(`Any Array Boolean Callable Collection Data Enum Float Hash Integer Iterable
+		Iterator NotUndef Numeric Optional Pattern Regexp Scalar ScalarData SemVer SemVerRange Sensitive String
+		Struct Timespan Timestamp Tuple Undef Variant`) {
+		dataTypes[t] = true
 	}
-	// open holds, for each [ or <| still open, the type right before it,
-	// or "".
-	var open []string
+}
+
+// plain is whether every token of a statement the reader skipped is one
+// that can't declare, override, collect, realize or relate a resource:
+// names, strings, variables, numbers and regexes, the keywords of tests,
+// the operators and brackets of values and calls, and data types not
+// followed by {. Any other type name, class, define, =>, an arrow, a
+// collector, @, a lowercase name followed by {, which declares a
+// resource, or a function that declares one, such as create_resources,
+// isn't.
+func plain(toks []token) bool {
 	for i, t := range toks {
 		next := token{}
 		if i+1 < len(toks) {
 			next = toks[i+1]
 		}
 		brace := next.kind == tPunct && next.text == "{"
-		switch {
-		case t.kind == tType && brace && (i == 0 || toks[i-1].kind != tPunct || toks[i-1].text != ">>"):
-			// After >>, it's a function's return type.
-			add(t.text)
-		case t.kind == tPunct && (t.text == "[" || t.text == "<|" || t.text == "<<|"):
-			typ := ""
-			if i > 0 && toks[i-1].kind == tType && (t.text != "[" || !t.space) {
-				typ = toks[i-1].text
+		switch t.kind {
+		case tVar, tString, tNumber, tRegex, tBad:
+		case tName:
+			switch {
+			case declaring[t.text]:
+				return false
+			case keywords[t.text] && !plainKeywords[t.text]:
+				return false
+			case brace && t.text != "else" && t.text != "default":
+				return false
 			}
-			open = append(open, typ)
-		case t.kind == tPunct && (t.text == "]" || t.text == "|>" || t.text == "|>>"):
-			if len(open) == 0 {
-				continue
+		case tType:
+			if !dataTypes[t.text] || brace {
+				return false
 			}
-			typ := open[len(open)-1]
-			open = open[:len(open)-1]
-			// A collector also orders and refreshes what it collects, in
-			// a relationship, and realizes virtual resources, { } or not.
-			if typ != "" && (brace || t.text != "]") {
-				add(typ)
+		case tPunct:
+			if !plainPuncts[t.text] {
+				return false
 			}
+		default:
+			return false
 		}
 	}
-	return out
+	return true
 }
 
 func endsInBrace(s Stmt) bool {

@@ -80,7 +80,7 @@ func compileClass(repo, name string) (*catalog, error) {
 	}
 	defer root.Close()
 	c := &catalog{root: root, res: convert.Result{Unit: "resource"}, files: map[string]*pp.File{},
-		classes: map[string]*class{}, index: map[string]*resource{}, defaults: map[string]string{}, related: map[string]string{}}
+		classes: map[string]*class{}, index: map[string]*resource{}, defaults: map[string]string{}}
 	conf, err := envConf(root)
 	if err != nil {
 		return nil, err
@@ -135,7 +135,6 @@ type catalog struct {
 	sorted       []*resource
 	usedDefaults []string // class parameters read from their defaults, for the resource being read
 	instances    map[string]*instance
-	related      map[string]string // what a relationship in the main manifest names, by refKey or type: where
 	edges        int
 	titles       int // bytes of the titles declared so far
 	text         int // bytes of the text settled so far
@@ -394,45 +393,54 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 			unknown("the main manifest's " + p + " can't be read: line " + strconv.Itoa(f.Refused[0].Line) + " " + f.Refused[0].Why)
 			continue
 		}
+		// The main manifest is trusted only as far as its statements are
+		// ones that can't change a class's resources: include, contain
+		// and require, assignments of plain values, resource defaults,
+		// which only their type is distrusted for, nodes and branches of
+		// those, and statements the reader skips that are plain. Any
+		// other statement distrusts every resource.
 		var walk func([]pp.Stmt)
 		walk = func(ss []pp.Stmt) {
 			for i := range ss {
-				switch s := &ss[i]; s.Kind {
+				s := &ss[i]
+				at := "the main manifest's " + p + " line " + strconv.Itoa(s.Line)
+				switch s.Kind {
 				case pp.Defaults:
 					if _, ok := c.defaults[strings.ToLower(s.Name)]; !ok {
 						c.defaults[strings.ToLower(s.Name)] = "the resource defaults for " + typeName(s.Name) + " at " + p + " line " + strconv.Itoa(s.Line)
 					}
+				case pp.Include:
+					if s.Name == "fail" {
+						unknown(at + " calls fail, which refuses the catalog on the nodes that reach it")
+					} else if !plainValues(s.Args...) {
+						unknown(at + " " + s.Name + "s a reference or a type")
+					}
+				case pp.Assign:
+					if !plainValues(s.Value) {
+						unknown(at + " assigns $" + s.Name + " a reference or a type")
+					}
 				case pp.Unknown:
-					// The reader names the types a statement it skipped may
-					// set defaults or attributes for; there are no other ways
-					// to.
-					for _, t := range s.Types {
-						if t == "resource" {
-							// Resource[...] { } can name any type.
-							unknown("the main manifest's " + p + " line " + strconv.Itoa(s.Line) + " overrides Resource[...], which can be any type, in a statement the reader doesn't take")
-						}
-						if _, ok := c.defaults[t]; !ok {
-							c.defaults[t] = "the statement at " + p + " line " + strconv.Itoa(s.Line) + " the reader doesn't take, which may set " + typeName(t) + "'s defaults, attributes or relationships"
-						}
+					if !s.Plain {
+						unknown(at + " " + s.Why + ", in a statement that can declare, override, collect or relate resources")
 					}
-				case pp.Chain:
-					// Puppet orders, and refreshes, what a relationship at top
-					// scope names, which the converter doesn't follow.
-					for j := range s.Body {
-						o := &s.Body[j]
-						if o.Kind == pp.Ref {
-							c.siteRelate(o.Value, p, o.Line)
-						} else {
-							c.siteMeta(o, p)
-						}
-					}
-				case pp.Resource:
-					c.siteMeta(s, p)
-				case pp.Node, pp.If, pp.Case:
+				case pp.Node:
 					walk(s.Body)
+				case pp.If, pp.Case:
+					if s.Kind == pp.Case && !plainValues(s.Value) {
+						unknown(at + " has a case on a reference or a type")
+					}
 					for _, b := range s.Branches {
+						if b.Cond != nil && !plainValues(*b.Cond) || !plainValues(b.Matches...) {
+							unknown(at + " has a test with a reference or a type")
+						}
 						walk(b.Body)
 					}
+				case pp.Resource:
+					unknown(at + " declares " + typeName(s.Name) + " at top scope, which convert puppet -class doesn't follow")
+				case pp.Chain:
+					unknown(at + " has a relationship at top scope, which convert puppet -class doesn't follow")
+				default:
+					unknown(at + " has a statement at top scope convert puppet -class doesn't follow")
 				}
 			}
 		}
@@ -441,53 +449,24 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 	return nil
 }
 
-// siteMeta records the relationships a resource declared in the main
-// manifest makes with its metaparameters.
-func (c *catalog) siteMeta(s *pp.Stmt, p string) {
-	for _, b := range s.Bodies {
-		for _, a := range b.Attrs {
-			if ok, _, _ := relMeta(a.Name); ok {
-				c.siteRelate(a.Value, p, a.Line)
-			}
+// plainValues is whether vs name no type but a data type: no reference,
+// which a relationship or an override could follow.
+func plainValues(vs ...pp.Value) bool {
+	for _, v := range vs {
+		if v.Kind == pp.Type && !pp.DataType(v.Str) || !plainValues(v.Items...) || !plainValues(v.Keys...) {
+			return false
+		}
+		if v.Of != nil && !plainValues(*v.Of) {
+			return false
 		}
 	}
+	return true
 }
 
-// siteRelate records what a reference in a relationship in the main
-// manifest names, as it's written there: a resource by its title, or,
-// when the title isn't text the reader can see, its whole type.
-func (c *catalog) siteRelate(v pp.Value, p string, line int) {
-	at := p + " line " + strconv.Itoa(line)
-	switch v.Kind {
-	case pp.Array:
-		for _, it := range v.Items {
-			c.siteRelate(it, p, line)
-		}
-	case pp.Type:
-		typ := strings.ToLower(strings.TrimPrefix(v.Str, "::"))
-		if len(v.Items) == 0 {
-			c.related[typ] = at
-		}
-		for _, t := range v.Items {
-			if t.Kind == pp.String && t.Items == nil {
-				title := t.Str
-				if typ == "class" {
-					title = strings.ToLower(strings.TrimPrefix(title, "::"))
-				}
-				c.related[refKey(typ, title)] = at
-				continue
-			}
-			c.related[typ] = at
-		}
-	default:
-		c.unknownDefaults = "a relationship at " + at + " names what the reader can't see"
-	}
-}
-
-// distrust leaves for review what the main manifest, or a class, may
-// change in ways the converter doesn't apply: everything a defined type
-// with resource defaults or overrides declares, everything when a class
-// has them, and what a relationship in the main manifest names.
+// distrust leaves for review what resource defaults, in the main
+// manifest or a class, may change in ways the converter doesn't apply:
+// everything a defined type with defaults declares, and everything when
+// Class has them.
 func (c *catalog) distrust() {
 	mark := func(rs []*resource, why string) {
 		for _, x := range rs {
@@ -503,34 +482,6 @@ func (c *catalog) distrust() {
 		for _, key := range sortedInstances(c.instances) {
 			if in := c.instances[key]; in.typ == typ {
 				mark(c.within(in.c), "is declared by "+in.ref()+", which may be changed by "+c.defaults[typ]+"; convert puppet -class doesn't apply those yet")
-			}
-		}
-	}
-	for _, key := range sortedKeys(c.related) {
-		at := c.related[key]
-		why := "is named by a relationship at " + at + " in the main manifest, which convert puppet -class doesn't follow"
-		typ, title, one := strings.Cut(key, "\x00")
-		switch {
-		case !one:
-			for _, x := range c.resources {
-				if x.typ == typ && x.why == "" {
-					x.why = "is a " + typ + ", and every " + typ + " may be named by a relationship at " + at + " in the main manifest, which convert puppet -class doesn't follow"
-				}
-			}
-			for _, k := range sortedInstances(c.instances) {
-				if in := c.instances[k]; in.typ == typ {
-					mark(c.within(in.c), why)
-				}
-			}
-		case typ == "class":
-			if k := c.classes[title]; k != nil {
-				mark(c.within(k.c), why)
-			}
-		case c.instances[key] != nil:
-			mark(c.within(c.instances[key].c), why)
-		default:
-			if x := c.index[key]; x != nil {
-				mark([]*resource{x}, why)
 			}
 		}
 	}

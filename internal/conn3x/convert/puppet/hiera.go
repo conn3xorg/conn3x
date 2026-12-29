@@ -1,10 +1,28 @@
 // Copyright (c) The Conn3x Authors
 // SPDX-License-Identifier: MPL-2.0
 
-// Package puppet converts Puppet configuration into circuits. So far it
-// reads Hiera only: a control repo's Hiera 5 data becomes a hostdata
-// directory, which reads layered data the way Hiera does, so the layers
-// come across as they are and Hiera's own lookup runs at plan time.
+// Package puppet converts Puppet configuration into circuits. A control
+// repo's Hiera 5 data becomes a hostdata directory, which reads layered
+// data the way Hiera does, so the layers come across as they are and
+// Hiera's own lookup runs at plan time (ConvertHiera). A class becomes a
+// circuit of its resources, in the order Puppet applies them
+// (ConvertClass).
+//
+// The main manifest, manifests/ or environment.conf's manifest, can
+// change any class's resources from top scope, so ConvertClass trusts it
+// by an allowlist, and anything not on it leaves every resource for
+// review. On it, at top scope or in a node, if, unless or case of them:
+// include, contain and require; an assignment, a test or a case on values
+// that name no type but a data type; resource defaults, Type { }, for
+// which every resource of that type, and everything a defined type of
+// that name declares, stays for review, or every resource for Class { };
+// and a statement the reader skips that's plain (pp.Stmt.Plain): only
+// names, strings, variables, numbers, the keywords of tests, the
+// operators and brackets of values, calls and lambdas, and data types
+// not followed by {, as lookup('classes', Array[String], 'unique').include
+// or $classes.each |$c| { include $c } are. A resource declaration,
+// class { }, a relationship, a collector, an override, fail(), and
+// create_resources, ensure_resource and the like aren't.
 package puppet
 
 import (

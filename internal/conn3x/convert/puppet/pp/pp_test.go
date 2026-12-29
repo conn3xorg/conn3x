@@ -119,9 +119,7 @@ func stmt(b *strings.Builder, s Stmt, indent string) {
 		b.WriteString(value(s.Value))
 	case Unknown:
 		fmt.Fprintf(b, "UNKNOWN %s", s.Why)
-		if len(s.Types) > 0 {
-			fmt.Fprintf(b, " [sets %s]", strings.Join(s.Types, ", "))
-		}
+
 	}
 }
 
@@ -491,8 +489,8 @@ REFUSED f.pp:5: calls the method each, which the reader doesn't take
 REFUSED f.pp:6: calls each, a function the reader doesn't take
 `},
 	{"collector", "Package <| tag == 'x' |> -> Service['y']\nUser <<| |>>\n",
-		`1: UNKNOWN collects resources with <| |>, which the reader doesn't take [sets package]
-2: UNKNOWN collects resources with <<| |>, which the reader doesn't take [sets user]
+		`1: UNKNOWN collects resources with <| |>, which the reader doesn't take
+2: UNKNOWN collects resources with <<| |>, which the reader doesn't take
 REFUSED f.pp:1: collects resources with <| |>, which the reader doesn't take
 REFUSED f.pp:2: collects resources with <<| |>, which the reader doesn't take
 `},
@@ -515,7 +513,7 @@ REFUSED f.pp:3: calls notice, a function the reader doesn't take
 REFUSED f.pp:4: calls generate, a function the reader doesn't take
 REFUSED f.pp:5: calls Deferred as a function, which the reader doesn't take
 `},
-	{"override", "Package['a'] { ensure => absent }\n", `1: UNKNOWN overrides Package's attributes, which the reader doesn't take [sets package]
+	{"override", "Package['a'] { ensure => absent }\n", `1: UNKNOWN overrides Package's attributes, which the reader doesn't take
 REFUSED f.pp:1: overrides Package's attributes, which the reader doesn't take
 `},
 	{"unknown function in a title", "package { sprintf('%s', $x): }\n", `1: UNKNOWN has a title that calls sprintf, a function the reader doesn't take
@@ -615,7 +613,7 @@ REFUSED f.pp:1: has a node name that isn't a quoted string without interpolation
 `},
 	{"class names", "class aB { }\ndefine x::Y { }\nclass Foo { }\n", `1: UNKNOWN names a class aB, which isn't lowercase letters, digits and _ starting with a letter in each part, or is one Puppet reserves
 2: UNKNOWN has the name x::Y, whose parts don't all start with the same case
-3: UNKNOWN has Foo where the class's name goes [sets foo]
+3: UNKNOWN has Foo where the class's name goes
 REFUSED f.pp:1: names a class aB, which isn't lowercase letters, digits and _ starting with a letter in each part, or is one Puppet reserves
 REFUSED f.pp:2: has the name x::Y, whose parts don't all start with the same case
 REFUSED f.pp:3: has Foo where the class's name goes
@@ -653,14 +651,14 @@ REFUSED f.pp:1: has the bare word foo where a statement goes
 	{"underscore name in an interpolation", "$a = \"${_name}-${_x['k']}\"\n", `1: $a = "${$_name}-${$_x["k"]}"
 `},
 	{"underscore key in an interpolation", "$a = \"${a[_b]}\"\n", "REFUSED f.pp:1: has the character \"_\", which the reader doesn't take outside a string\n"},
-	{"what an Unknown may set defaults for", "['a'].each |$t| { File { mode => '0644' } }\nnode default { lookup('classes', Array[String], 'unique').include }\n$c.each |$x| { include $x }\nUser <| |> { shell => '/bin/sh' }\nPackage <| |> -> Service['x']\n$x.each |$y| { Exec['a'] { timeout => 1 } }\nif $facts['os'] { $l.each |$q| { } }\n$m.each |$k| { $h[$k] { } }\n", `1: UNKNOWN calls the method each, which the reader doesn't take [sets file]
+	{"what an Unknown may set defaults for", "['a'].each |$t| { File { mode => '0644' } }\nnode default { lookup('classes', Array[String], 'unique').include }\n$c.each |$x| { include $x }\nUser <| |> { shell => '/bin/sh' }\nPackage <| |> -> Service['x']\n$x.each |$y| { Exec['a'] { timeout => 1 } }\nif $facts['os'] { $l.each |$q| { } }\n$m.each |$k| { $h[$k] { } }\n", `1: UNKNOWN calls the method each, which the reader doesn't take
 2: node default {
   2: UNKNOWN calls lookup, a function the reader doesn't take
 }
 3: UNKNOWN calls the method each, which the reader doesn't take
-4: UNKNOWN collects resources with <| |>, which the reader doesn't take [sets user]
-5: UNKNOWN collects resources with <| |>, which the reader doesn't take [sets package]
-6: UNKNOWN calls the method each, which the reader doesn't take [sets exec]
+4: UNKNOWN collects resources with <| |>, which the reader doesn't take
+5: UNKNOWN collects resources with <| |>, which the reader doesn't take
+6: UNKNOWN calls the method each, which the reader doesn't take
 7: if $facts["os"] {
   7: UNKNOWN calls the method each, which the reader doesn't take
 }
@@ -849,5 +847,44 @@ func TestReadManyRefusals(t *testing.T) {
 	}
 	if got, want := f.Refused[maxRefusals].String(), "f.pp:101: has 5 more things the reader doesn't take"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestPlain checks which statements the reader skips it says are plain,
+// unable to declare, override, collect, realize or relate a resource.
+func TestPlain(t *testing.T) {
+	for _, c := range []struct {
+		src   string
+		plain bool
+	}{
+		{"lookup('classes', Array[String], 'unique').include\n", true},
+		{"$classes.each |$c| { include $c }\n", true},
+		{"hiera_include('classes')\n", true},
+		{"if versioncmp($facts['puppetversion'], '7') > 0 { $x.each |$y| { include $y } }\n", true},
+		{"$h.each |$k, $v| { if $v == 'x' { include $k } else { contain $k } }\n", true},
+		{"['b'].each |$p| { Package[$p] -> Package['a'] }\n", false},
+		{"['b'].each |$p| { Package[$p] ~> Service['s'] }\n", false},
+		{"$l.each |$p| { exec { $p: notify => Service['s'] } }\n", false},
+		{"$l.each |$p| { notify { $p: } }\n", false},
+		{"$l.each |$c| { class { $c: ver => 'x' } }\n", false},
+		{"$l.each |$t| { File { mode => '0644' } }\n", false},
+		{"Service <<| |>> ~> Package['b']\n", false},
+		{"User <| |>\n", false},
+		{"create_resources('class', $h)\n", false},
+		{"ensure_resource('class', 'x', {})\n", false},
+		{"ensure_packages(['git'])\n", false},
+		{"realize(User['a'])\n", false},
+		{"$l.each |$x| { @user { $x: } }\n", false},
+		{"lookup('x', Stdlib::Absolutepath)\n", false},
+		{"$l.each |$x| { Resource['file', $x] { mode => '0644' } }\n", false},
+	} {
+		f := Read("f.pp", c.src)
+		if len(f.Stmts) != 1 || f.Stmts[0].Kind != Unknown {
+			t.Errorf("%q: read %s", c.src, dump(f))
+			continue
+		}
+		if f.Stmts[0].Plain != c.plain {
+			t.Errorf("%q: plain %v, want %v", c.src, f.Stmts[0].Plain, c.plain)
+		}
 	}
 }
