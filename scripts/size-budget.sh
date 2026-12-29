@@ -197,7 +197,12 @@ set -euo pipefail
 # role circuits it calls (#2430) grows the converters from 4,673,127 to
 # 4,677,554 bytes locally on main at f9f1bbed, and CI measured 4,677 KB
 # at d9ef54c8, less than 3 KB under the old budget; 3 KB to spare.
-converter_budget=4681000
+# 4,684 KB (29 Dec 2026): giving the root facts data source the play's
+# become password file, and naming the module calls in the may TODO
+# (#2458), grow the converters from 4,677,554 to 4,680,849 bytes locally
+# on main at 15bd4214, 151 bytes under the old budget, and the rest from
+# 3,359,481 to 3,360,285 bytes; 3 KB to spare.
+converter_budget=4684000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

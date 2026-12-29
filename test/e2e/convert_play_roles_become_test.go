@@ -18,8 +18,19 @@ import (
 // A play that becomes with a sudo password, converted with -out, passes
 // var.become_password_file to the role circuit it calls, so the role's
 // steps get past sudo's prompt as the play's own do (#2430). Only the path
-// is in the output, never the password.
+// is in the output, never the password. A role under a when: that reads
+// facts gets a root conn3x_host data source, which logs in with the same
+// file, so plan gets past sudo too (#2458).
 func TestConvertPlayRolesBecomePassword(t *testing.T) {
+	for _, tc := range []struct{ name, data, converted string }{
+		{"roles list", "convert_play_roles_become", "Converted 2 tasks. 1 thing needs you"},
+		{"facts", "convert_play_roles_become_facts", "Converted 3 tasks. 1 thing needs you"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { playRolesBecomePassword(t, tc.data, tc.converted) })
+	}
+}
+
+func playRolesBecomePassword(t *testing.T, data, converted string) {
 	const pass = "Deploy-Pass-123"
 	h := startHost(t, "rocky10")
 	addDeploy(h, "", "")
@@ -35,7 +46,7 @@ func TestConvertPlayRolesBecomePassword(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	w := newWorkdir(t, "convert_play_roles_become")
+	w := newWorkdir(t, data)
 	w.writeAs("play.yml", nil)
 	role := filepath.Join(w.dir, "roles", "mark", "tasks", "main.yml")
 	if err := os.MkdirAll(filepath.Dir(role), 0o755); err != nil {
@@ -45,7 +56,7 @@ func TestConvertPlayRolesBecomePassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The password TODO is the one thing left for a person.
-	if out, _ := w.conn3x("convert", "ansible", "-out", "play.tf", "play.yml"); !strings.Contains(out, "Converted 2 tasks. 1 thing needs you") {
+	if out, _ := w.conn3x("convert", "ansible", "-out", "play.tf", "play.yml"); !strings.Contains(out, converted) {
 		t.Fatalf("convert:\n%s", out)
 	}
 	tf, err := os.ReadFile(filepath.Join(w.dir, "play.tf"))
@@ -54,6 +65,9 @@ func TestConvertPlayRolesBecomePassword(t *testing.T) {
 	}
 	if !strings.Contains(string(tf), "ssh_become_password_file = var.become_password_file") {
 		t.Fatalf("the module doesn't pass the password file:\n%s", tf)
+	}
+	if strings.Contains(string(tf), "data \"conn3x_host\"") != strings.HasSuffix(data, "_facts") {
+		t.Fatalf("facts data source written for %s, or missing:\n%s", data, tf)
 	}
 	patched := strings.Replace(string(tf), "type        = map(string)", "type        = any", 1)
 	// Every ssh block and module gets the host's known_hosts file,

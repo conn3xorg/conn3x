@@ -23,6 +23,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 
@@ -567,10 +568,15 @@ type converter struct {
 	callWhy         map[*yaml.Node]string
 	earlyWhy        map[string]string // role calls refuseEarlyRuns refused, by callSite
 	// facts names the conn3x_host data source written for each hosts
-	// expression a role call filters by family, and factsNames the names used.
+	// expression a role call filters by family, factsNames the names used,
+	// and factsSSH each one's ssh block.
 	facts      map[string]string
 	factsNames map[string]int
+	factsSSH   map[string]*hclwrite.Body
 	factsTail  bool // a later part of the play, split around a role call, reads facts
+	// modsFile and factsFile are set when the current play's module calls,
+	// or a facts data source it reads, get var.become_password_file.
+	modsFile, factsFile bool
 	// ran are the roles the current play has called by its roles list or
 	// as a dependency, which Ansible runs once each; converting holds
 	// those being converted, to catch a role that depends on itself.
@@ -855,6 +861,7 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	}
 	review := len(c.res.Review)
 	c.ran = map[string]bool{}
+	c.modsFile, c.factsFile = false, false
 	n := noLogOf(node)
 	c.playNoLog = n != nil && !noLogOff(n)
 	c.playCollections = nil
@@ -1439,6 +1446,27 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 		}
 	}
 	c.factsTail = false
+	// A become password that may not apply is passed on to the module
+	// calls, and the facts data source, too: say they lose it as well.
+	if c.modsFile {
+		const drop = "or else remove become_password_file from the ssh block"
+		with := "or else remove become_password_file from the ssh block of each of this play's circuits"
+		if c.factsFile {
+			with += " and of the conn3x_host data source that reads their OS family"
+		}
+		with += ", and ssh_become_password_file from each module block that calls a role's circuit"
+		for i, r := range c.res.Review[review:] {
+			if r.Task == "play "+name {
+				c.res.Review[review+i].Reason = strings.Replace(r.Reason, drop, with, 1)
+			}
+		}
+		// The TODO is already in the circuit: rewrite its comment token.
+		for _, t := range cb.BuildTokens(nil) {
+			if t.Type == hclsyntax.TokenComment && strings.Contains(string(t.Bytes), drop) {
+				t.Bytes = []byte(strings.Replace(string(t.Bytes), drop, with, 1))
+			}
+		}
+	}
 	// Each circuit converts the play's handlers again; say once what they
 	// leave for review.
 	seen := map[string]bool{}
