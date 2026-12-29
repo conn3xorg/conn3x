@@ -1136,6 +1136,23 @@ func (inv *Inventory) patternGroup(raw string) *Group {
 	return g
 }
 
+// anyGroup is every key the inventory sets on any group or host, and
+// every one Ansible Vault hides, for a play whose hosts can't be
+// resolved: only that each is set, never its value (#2438).
+func (inv *Inventory) anyGroup() *Group {
+	keys := map[string]string{}
+	for _, d := range inv.Definitions() {
+		for k := range d {
+			keys[k] = ""
+		}
+	}
+	g := &Group{hosts: map[string]map[string]string{"": keys}, vaulted: map[string]bool{}}
+	for _, m := range inv.vaulted {
+		maps.Copy(g.vaulted, m)
+	}
+	return g
+}
+
 // vaultedFor adds to g.vaulted what host's group_vars and host_vars set
 // with Ansible Vault.
 func (inv *Inventory) vaultedFor(g *Group, host string) {

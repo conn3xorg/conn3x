@@ -186,7 +186,14 @@ set -euo pipefail
 # 4,652 KB locally on main at 7b012228, as the function table moves (the
 # rest goes from 3,366 KB to between 3,352 and 3,363 KB), so CI's build
 # should show up to about 4,662 KB; 5 KB to spare.
-converter_budget=4668000
+# 4,680 KB (28 Dec 2026): reading the whole inventory for a become
+# password's key when a play's hosts: can't be resolved (#2438) grows
+# the converters from 4,662,058 to 4,665,359 bytes locally on main at
+# b0ebba29, and CI measured 4,667 KB at de1bde06, 1 KB under the old
+# budget. The rest is room for #2430 and #2435, still open and
+# unmeasured, at about the 4 KB that #1961 took, or the 7 KB that #2419
+# and #2420 took together.
+converter_budget=4680000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

@@ -1234,6 +1234,21 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	if _, may := sel.Vaulted(""); may && mayPass == "" {
 		mayPass = "a Vault-encrypted group_vars or host_vars file"
 	}
+	// Hosts no pattern names, hidden, Jinja or an unread list, may be any
+	// of the inventory's, so a key anywhere in it may apply (#2438).
+	maySet := " may set a become password, which the converter can't read"
+	if c.inv != nil && (hidden || hosts == "" || jinjaIn(hosts)) && mayPass == "" {
+		inv := c.inv.anyGroup()
+		ks := sudoKeys
+		if network {
+			ks = keys[:2]
+		}
+		if k := c.becomePassword(nil, inv, nil, ks...); k != "" {
+			mayPass, maySet = "the inventory's "+k, " may apply to this play's hosts, which the converter can't tell"
+		} else if _, may := inv.Vaulted(""); may {
+			mayPass = "a Vault-encrypted group_vars or host_vars file"
+		}
+	}
 	// doasWhy already keeps doas off where such a file may set
 	// ansible_become_method, so only sudo and enable read mayPass.
 	// The first play to need the one file for the other secret says so.
@@ -1266,11 +1281,11 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	case become && network && mayPass != "":
 		c.needBecomePass = true
 		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
-		c.playIssue(cb, name, node, "becomes with enable, and "+mayPass+" may set a become password, which the converter can't read; if it does, put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+shared(sudoFile, enablePass))
+		c.playIssue(cb, name, node, "becomes with enable, and "+mayPass+maySet+"; if it does, put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+shared(sudoFile, enablePass))
 	case sudo && mayPass != "":
 		c.needSudoPass = true
 		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
-		c.playIssue(cb, name, node, "becomes with sudo, and "+mayPass+" may set a become password, which the converter can't read; if it does, put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+shared(enablePass, sudoFile))
+		c.playIssue(cb, name, node, "becomes with sudo, and "+mayPass+maySet+"; if it does, put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+shared(enablePass, sudoFile))
 	}
 	if c.graph != nil {
 		c.graph.add(ties)
