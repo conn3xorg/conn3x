@@ -1226,7 +1226,9 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 		c.hostSudoPass = t
 	}
 	sudo := become && !network && (method == "" || method == "sudo")
-	if doas && doasPass == "" {
+	// A refused doas play keeps its password notice too (#2447).
+	doasPlay := become && method == "doas"
+	if doasPlay && doasPass == "" {
 		doasPass = c.cfgBecomePass("doas")
 	}
 	if sudo && sudoPass == "" {
@@ -1241,8 +1243,11 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	if c.inv != nil && (hidden || hosts == "" || jinjaIn(hosts)) && mayPass == "" {
 		inv := c.inv.anyGroup()
 		ks := sudoKeys
-		if network {
+		switch {
+		case network:
 			ks = keys[:2]
+		case doasPlay:
+			ks = keys
 		}
 		if k := c.becomePassword(nil, inv, nil, ks...); k != "" {
 			mayPass, maySet = "the inventory's "+k, " may apply to this play's hosts, which the converter can't tell"
@@ -1266,14 +1271,18 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 		c.needBecomePass = true
 		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
 		c.playIssue(cb, name, node, "has an enable password in "+k+", which the converter never copies into a circuit; put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path"+shared(sudoFile, enablePass))
-	case doas && (doasPass != "" || mayPass != ""):
+	case doasPlay && (doasPass != "" || mayPass != ""):
 		// The ssh block refuses become_password_file with doas (#1961).
 		// doasWhy reads no role's files, so mayPass can be one there (#2428).
 		from := " and a become password from " + doasPass
 		if doasPass == "" {
 			from = ", and " + mayPass + " may set a become password"
 		}
-		c.playIssue(cb, name, node, "becomes with doas"+from+", which the converter never copies into a circuit; doas with a password isn't supported yet, so add a permit nopass rule for the login user to /etc/doas.conf on each host")
+		verb, fix := "becomes with", "doas with a password isn't supported yet, so add a permit nopass rule for the login user to /etc/doas.conf on each host"
+		if !doas {
+			verb, fix = "asks for", "with doas refused, the steps below become with sudo and no password, so a host that needs one fails at its first privileged step"
+		}
+		c.playIssue(cb, name, node, verb+" doas"+from+", which the converter never copies into a circuit; "+fix)
 	case sudo && sudoPass != "":
 		// Pointed at, never copied, as the enable secret is.
 		c.needSudoPass = true
@@ -1287,6 +1296,13 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 		c.needSudoPass = true
 		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
 		c.playIssue(cb, name, node, "becomes with sudo, and "+mayPass+maySet+"; if it does, put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+shared(enablePass, sudoFile))
+	}
+	// Unresolved hosts may be ones the inventory makes doas with a
+	// password, which a sudo circuit's become can't serve (#2445).
+	if sudo && c.inv != nil && (hidden || hosts == "" || jinjaIn(hosts)) && slices.ContainsFunc(c.inv.Definitions(), func(d map[string]string) bool { return d["ansible_become_method"] == "doas" }) {
+		if k := c.becomePassword(nil, c.inv.anyGroup(), nil, keys...); k != "" {
+			c.playIssue(cb, name, node, "becomes with sudo, but the inventory sets ansible_become_method to doas, and "+k+", on hosts the converter can't tell are this play's or not; those hosts may become with doas and a password, which Conn3x supports only with a permit nopass rule for the login user in /etc/doas.conf")
+		}
 	}
 	if c.graph != nil {
 		c.graph.add(ties)

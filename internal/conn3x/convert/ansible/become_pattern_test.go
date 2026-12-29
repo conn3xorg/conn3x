@@ -354,3 +354,107 @@ func TestConvertHostsSpaced(t *testing.T) {
 		t.Errorf("h1:p1, key on p1: review %q\n%s", r, hcl)
 	}
 }
+
+// A sudo play whose hosts can't be resolved may run on hosts the
+// inventory makes doas with a password, which Conn3x can't serve, so it
+// gets a TODO that says may (#2445). A doas play the converter refuses
+// keeps its password notice beside the refusal, and gets no
+// become_password_file (#2447). Only keys are read; no value is written.
+func TestConvertBecomeDoasNotices(t *testing.T) {
+	const secret, cipher = "ZZSdoas2445", "6231343138343730"
+	base := "[web]\nh1 ansible_host=192.0.2.1\n[db]\nd1 ansible_host=192.0.2.3\np1 ansible_host=192.0.2.4"
+	convert := func(t *testing.T, hosts, method, p1, extra string, files map[string]string) (string, string) {
+		s := "- hosts: " + hosts + "\n  become: true\n"
+		if method != "" {
+			s += "  become_method: " + method + "\n"
+		}
+		all := map[string]string{"site.yml": s + "  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n", "hosts.ini": base + " " + p1 + "\n" + extra}
+		for k, v := range files {
+			all[k] = v
+		}
+		dir := writeRole(t, all)
+		i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, secret)
+		leaks(t, res, cipher)
+		return string(res.HCL), reasons(res)
+	}
+	sudoMay := "becomes with sudo, but the inventory sets ansible_become_method to doas, and "
+	sudoTail := ", on hosts the converter can't tell are this play's or not; those hosts may become with doas and a password, which Conn3x supports only with a permit nopass rule"
+	refused := "; with doas refused, the steps below become with sudo and no password"
+	vaultPass := "ansible_become_pass: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n"
+	for shape, hosts := range map[string]string{
+		"hidden": "ghp_Zq8xK2mN4pR7tV1wY3bC6dF9gH0jL5sA2eU8",
+		"Jinja":  "'h1:{{ more }}'",
+		"list":   "[h1, 'd1:22']",
+		"spaced": `"h1:d1 p1"`,
+	} {
+		for name, tc := range map[string]struct {
+			extra string
+			files map[string]string
+			want  string // the key the #2445 TODO names, or "" for none
+			file  bool   // become_password_file, from #2444
+		}{
+			"doas pass":           {extra: "[db:vars]\nansible_become_method=doas\nansible_doas_pass=" + secret + "\n", want: "ansible_doas_pass"},
+			"apart":               {files: map[string]string{"group_vars/db.yml": "ansible_become_method: doas\n", "host_vars/h1.yml": "ansible_doas_pass: " + secret + "\n"}, want: "ansible_doas_pass"},
+			"vault become pass":   {files: map[string]string{"group_vars/db.yml": "ansible_become_method: doas\n" + vaultPass}, want: "ansible_become_pass", file: true},
+			"no password":         {extra: "[db:vars]\nansible_become_method=doas\n"},
+			"sudo method":         {extra: "[db:vars]\nansible_become_method=sudo\nansible_doas_pass=" + secret + "\n"},
+			"vaulted method only": {files: map[string]string{"group_vars/db.yml": "ansible_become_method: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\nansible_doas_pass: " + secret + "\n"}},
+		} {
+			t.Run(shape+"/"+name, func(t *testing.T) {
+				hcl, r := convert(t, hosts, "", "", tc.extra, tc.files)
+				if got := strings.Contains(r, sudoMay); got != (tc.want != "") {
+					t.Fatalf("review %q, want the doas TODO: %v", r, tc.want != "")
+				}
+				if tc.want != "" && !strings.Contains(r, sudoMay+tc.want+sudoTail) {
+					t.Errorf("review %q, want %q", r, sudoMay+tc.want+sudoTail)
+				}
+				if got := strings.Contains(hcl, "become_password_file = var.become_password_file"); got != tc.file {
+					t.Errorf("become_password_file: %v, want %v\n%s", got, tc.file, hcl)
+				}
+				if !strings.Contains(hcl, "become           = true") && !strings.Contains(hcl, "become               = true") {
+					t.Errorf("become held back\n%s", hcl)
+				}
+			})
+		}
+	}
+	// A pattern that resolves reads its own hosts, as before: web isn't
+	// made doas, and db is refused nothing as a sudo play.
+	for _, hosts := range []string{"web", "h1:h1"} {
+		if _, r := convert(t, hosts, "", "", "[db:vars]\nansible_become_method=doas\nansible_doas_pass="+secret+"\n", nil); strings.Contains(r, "doas") {
+			t.Errorf("%s: review %q, want nothing about doas", hosts, r)
+		}
+	}
+	// A refused doas play keeps the password notice; none is written.
+	for name, tc := range map[string]struct{ hosts, p1, extra, cfg, want string }{
+		"spaced list":         {hosts: `[h1, "a b,p1"]`, p1: "ansible_doas_pass=" + secret, want: "asks for doas, and the inventory's ansible_doas_pass may set a become password, which the converter never copies into a circuit" + refused},
+		"method on p1":        {hosts: `"h1:p1"`, p1: "ansible_become_method=sudo ansible_become_password=" + secret, want: "asks for doas and a become password from ansible_become_password, which the converter never copies into a circuit" + refused},
+		"method, no password": {hosts: `"h1:p1"`, p1: "ansible_become_method=sudo"},
+		"Jinja, no password":  {hosts: "'h1:{{ more }}'", p1: "db_password=" + secret},
+		"ansible.cfg":         {hosts: `"h1:p1"`, p1: "ansible_become_method=sudo", cfg: "[privilege_escalation]\nbecome_ask_pass = true\n", want: "asks for doas and a become password from become_ask_pass in ansible.cfg, which the converter never copies into a circuit" + refused},
+		"Jinja, doas set":     {hosts: "'h1:{{ more }}'", extra: "[db:vars]\nansible_become_method=doas\nansible_doas_pass=" + secret + "\n", want: "asks for doas, and the inventory's ansible_doas_pass may set a become password"},
+	} {
+		t.Run("refused/"+name, func(t *testing.T) {
+			hcl, r := convert(t, tc.hosts, "doas", tc.p1, tc.extra, map[string]string{"ansible.cfg": tc.cfg})
+			if !strings.Contains(r, "sets become_method: doas, but") {
+				t.Errorf("review %q, want the refusal", r)
+			}
+			if got := strings.Contains(r, "asks for doas"); got != (tc.want != "") {
+				t.Errorf("review %q, want the password notice: %v", r, tc.want != "")
+			}
+			if !strings.Contains(r, tc.want) || strings.Contains(r, sudoMay) {
+				t.Errorf("review %q, want %q and not the sudo one", r, tc.want)
+			}
+			if strings.Contains(hcl, "become_password_file") || strings.Contains(hcl, `"doas"`) {
+				t.Errorf("want no become_password_file and no doas\n%s", hcl)
+			}
+		})
+	}
+}
