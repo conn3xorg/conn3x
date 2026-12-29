@@ -458,7 +458,7 @@ func parse(out string) (Host, error) {
 					// 10_linux's id, gnulinux-VERSION-recovery-UUID, holds
 					// neither the translated title nor the arguments,
 					// which GRUB_CMDLINE_LINUX_RECOVERY can change.
-					recovery = recoveryID.MatchString(l)
+					recovery = isRecoveryEntry(l)
 					continue
 				}
 				// linux PATH ARGS...
@@ -483,7 +483,12 @@ func parse(out string) (Host, error) {
 	return h, nil
 }
 
-var recoveryID = regexp.MustCompile(`\$menuentry_id_option 'gnulinux-[^' ]*-recovery-[^' ]*'`)
+var recoveryID = regexp.MustCompile(`\$menuentry_id_option 'gnulinux-[^' ]*-recovery-([^' ]*)'`)
+
+func isRecoveryEntry(line string) bool {
+	m := recoveryID.FindStringSubmatch(line)
+	return m != nil && !strings.Contains("-"+m[1], "-advanced-")
+}
 
 const defaultGrub = "/etc/default/grub"
 
