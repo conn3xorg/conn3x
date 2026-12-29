@@ -4456,14 +4456,14 @@ func scalar(n *yaml.Node) string {
 // reads as "" as before.
 func hostsOf(n *yaml.Node) string {
 	// A string with a comma splits at commas alone, as an item does (#2448),
-	// brackets too (#2452).
-	if s := scalar(n); strings.Contains(s, ",") && strings.Contains(s, ":") || bracketComma(s) {
+	// brackets too (#2452). Ansible drops a blank term (#2454).
+	if s := scalar(n); strings.Contains(s, ",") && strings.Contains(s, ":") || bracketComma(s) || blankTerm(s) {
 		return ""
 	}
 	for _, e := range seq(n) {
 		s := scalar(e)
 		c := strings.Count(s, ":")
-		if e.Kind != yaml.ScalarNode || e.ShortTag() != "!!str" || jinjaIn(s) || spaced(s) || bracketComma(s) || c > 0 && (c > 5 || strings.Contains(s, "::") || strings.Contains(s, ",") || strings.Trim(s[strings.LastIndex(s, ":"):], ":0123456789") == "") {
+		if e.Kind != yaml.ScalarNode || e.ShortTag() != "!!str" || jinjaIn(s) || spaced(s) || bracketComma(s) || blankTerm(s) || c > 0 && (c > 5 || strings.Contains(s, "::") || strings.Contains(s, ",") || strings.Trim(s[strings.LastIndex(s, ":"):], ":0123456789") == "") {
 			return ""
 		}
 	}
@@ -4501,8 +4501,26 @@ func bracketComma(s string) bool {
 // term whole, and strips U+001C to U+001F, which hostpattern keeps, so the
 // converter can't tell which hosts it selects (#2435).
 func spaced(s string) bool {
-	for _, t := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ':' }) {
-		if strings.ContainsFunc(strings.TrimSpace(t), func(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }) {
+	for _, t := range strings.FieldsFunc(s, termCut) {
+		if strings.ContainsFunc(strings.TrimSpace(t), pySpace) {
+			return true
+		}
+	}
+	return false
+}
+
+// termCut splits a pattern into terms at "," and ":".
+func termCut(r rune) bool { return r == ',' || r == ':' }
+
+// pySpace is Python's str.isspace, near enough.
+func pySpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
+
+// blankTerm reports whether a term of s, cut at "," and ":", is
+// whitespace alone: Ansible drops it and hostpattern rejects it. An empty
+// term both drop.
+func blankTerm(s string) bool {
+	for _, t := range strings.FieldsFunc(s, termCut) {
+		if strings.TrimFunc(t, pySpace) == "" {
 			return true
 		}
 	}

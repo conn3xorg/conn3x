@@ -604,3 +604,60 @@ func TestConvertHostsBracketComma(t *testing.T) {
 		}
 	}
 }
+
+// Ansible strips each term of a hosts: pattern and drops the blank ones,
+// so "p1, " selects p1, where hostpattern rejects the blank term and the
+// converter read no host. A whitespace-only term, cut at commas or
+// colons, in a string or a list item, now reads as no hosts at all; an
+// empty term, which hostpattern drops as Ansible does, resolves as
+// before (#2454).
+func TestConvertHostsBlankTerm(t *testing.T) {
+	const secret = "ZZSblank2454"
+	pass := "become_password_file = var.become_password_file"
+	may := "may apply to this play's hosts, which the converter can't tell"
+	for _, apart := range []bool{false, true} {
+		convert := func(t *testing.T, hosts, method, vars string) (string, string) {
+			s := "- hosts: " + hosts + "\n  become: true\n"
+			if method != "" {
+				s += "  become_method: " + method + "\n"
+			}
+			d := ""
+			if apart {
+				d = "inventory/"
+			}
+			dir := writeRole(t, map[string]string{
+				"site.yml":             s + "  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n",
+				d + "hosts.ini":        "[web]\nh1 ansible_host=192.0.2.1\n[db]\np1 ansible_host=192.0.2.4\n",
+				d + "host_vars/p1.yml": vars,
+			})
+			i, err := ReadInventory(filepath.Join(dir, d+"hosts.ini"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, secret)
+			return string(res.HCL), reasons(res)
+		}
+		key := "ansible_become_password: " + secret + "\n"
+		for _, hosts := range []string{`"p1, "`, `"h1, ,p1"`, `" ,p1"`, `"h1,\t,p1"`, `"p1,\u00a0"`, `"p1,\x1c"`, `"h1,, ,p1"`, `"h1: :p1"`, `"p1: "`, `[h1, ' ', p1]`, `[h1, 'p1, ']`, `[' ,p1']`, `[h1, "\t"]`, `[h1, "p1: "]`} {
+			hcl, r := convert(t, hosts, "", key)
+			if !strings.Contains(hcl, pass) || !strings.Contains(r, may) || !strings.Contains(hcl, "hosts = var.unnamed_hosts") {
+				t.Errorf("apart=%v %s: review %q, want %q and the file in\n%s", apart, hosts, r, may, hcl)
+			}
+			for _, m := range []string{"doas", "community.general.doas"} {
+				if hcl, r := convert(t, hosts, m, "ansible_doas_pass: "+secret+"\n"); strings.Contains(hcl, `"doas"`) || !strings.Contains(r, "aren't an inventory group") {
+					t.Errorf("apart=%v %s, %s kept: review %q\n%s", apart, hosts, m, r, hcl)
+				}
+			}
+		}
+		// An empty term, or none, resolves as before and selects p1.
+		for _, hosts := range []string{`"p1,"`, `",p1"`, `"h1,,p1"`, `"h1,p1"`, `"h1, p1"`, `", p1"`, `[h1, '', p1]`, `[h1, 'p1,']`} {
+			if hcl, r := convert(t, hosts, "", key); !strings.Contains(hcl, pass) || strings.Contains(r, may) || strings.Contains(hcl, "unnamed_hosts") {
+				t.Errorf("apart=%v %s: review %q\n%s", apart, hosts, r, hcl)
+			}
+		}
+	}
+}
