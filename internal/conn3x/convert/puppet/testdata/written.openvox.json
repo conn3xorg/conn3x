@@ -1,0 +1,44 @@
+{
+  "written::basic": {"ok": true, "written": [
+    {"path":"/srv/conn3x-fixture","type":"directory","mode":"0755","owner":"root","group":"root"},
+    {"path":"/srv/conn3x-fixture/d","type":"directory","mode":"0750","owner":"nobody","group":"daemon"},
+    {"path":"/srv/conn3x-fixture/d/app.conf","type":"file","mode":"0640","owner":"root","group":"daemon","sha256":"f4e0ac0e3e6eac559ce2427b4a3f8419cef8821bf96b2ea429f2aac70401fd5b"},
+    {"path":"/srv/conn3x-fixture/d/by-path","type":"file","mode":"0600","owner":"nobody","group":"root","sha256":"73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"},
+    {"path":"/srv/conn3x-fixture/d/checked","type":"file","mode":"0644","owner":"root","group":"root","sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"},
+    {"path":"/srv/conn3x-fixture/d/motd","type":"file","mode":"0644","owner":"root","group":"root","sha256":"f1e67137d8505d898f633b8d80ca9fd62c9e44b0fa7f23e14ed6a593090df84e"},
+    {"path":"/srv/conn3x-fixture/d/plain","type":"file","mode":"0644","owner":"root","group":"root","sha256":"5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"},
+    {"path":"/srv/conn3x-fixture/d/present","type":"file","mode":"0640","owner":"root","group":"root","sha256":"84629f9a7125f5b50e9767df4fea1e93b34462b57bd35a12ebca2b52520f5c84"},
+    {"path":"/srv/conn3x-fixture/plain-link","type":"link","mode":"0777","owner":"root","group":"root","target":"/srv/conn3x-fixture/d/plain"},
+    {"path":"/srv/conn3x-fixture/relative","type":"link","mode":"0777","owner":"root","group":"root","target":"d/plain"},
+    {"path":"/srv/conn3x-fixture/searched","type":"directory","mode":"0750","owner":"root","group":"root"}
+  ]},
+  "written::missing_parent": {"ok": false, "written": [
+
+  ]},
+  "written::file_missing_parent": {"ok": false, "written": [
+
+  ]},
+  "written::link_over_file": {"ok": true, "written": [
+    {"path":"/srv/conn3x-fixture","type":"directory","mode":"0755","owner":"root","group":"root"},
+    {"path":"/srv/conn3x-fixture/link","type":"link","mode":"0777","owner":"root","group":"root","target":"/etc/hostname"}
+  ]},
+  "written::link_over_dir": {"ok": false, "written": [
+    {"path":"/srv/conn3x-fixture","type":"directory","mode":"0755","owner":"root","group":"root"},
+    {"path":"/srv/conn3x-fixture/link","type":"directory","mode":"0755","owner":"root","group":"root"}
+  ]},
+  "written::keep_mode": {"ok": true, "written": [
+    {"path":"/srv/conn3x-fixture","type":"directory","mode":"0755","owner":"root","group":"root"},
+    {"path":"/srv/conn3x-fixture/f","type":"file","mode":"0600","owner":"root","group":"root","sha256":"7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c"}
+  ]},
+  "written::keep_mode_dir": {"ok": true, "written": [
+    {"path":"/srv/conn3x-fixture","type":"directory","mode":"0755","owner":"root","group":"root"},
+    {"path":"/srv/conn3x-fixture/f","type":"directory","mode":"0700","owner":"root","group":"root"}
+  ]},
+  "written::absent_dir": {"ok": true, "written": [
+    {"path":"/srv/conn3x-fixture","type":"directory","mode":"0755","owner":"root","group":"root"},
+    {"path":"/srv/conn3x-fixture/f","type":"directory","mode":"0700","owner":"root","group":"root"}
+  ]},
+  "written::absent_link": {"ok": true, "written": [
+    {"path":"/srv/conn3x-fixture","type":"directory","mode":"0755","owner":"root","group":"root"}
+  ]}
+}

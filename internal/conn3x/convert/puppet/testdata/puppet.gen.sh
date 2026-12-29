@@ -8,6 +8,7 @@
 #   sh puppet.gen.sh hiera > hiera.openvox.json
 #   sh puppet.gen.sh order > order.openvox.json
 #   sh puppet.gen.sh parse > parse.openvox.json
+#   sh puppet.gen.sh written > written.openvox.json
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -20,6 +21,13 @@
 # the ones it skips for a failed dependency; and, when it refuses the
 # catalog for a dependency cycle, the first cycle it names. It applies them for
 # real, so run it in a container: order::auto adds users and groups.
+#
+# written: for each class of the fixture module written/, applied alone
+# with /srv/conn3x-fixture removed first and then set up as below, whether
+# the run succeeded and what it left under /srv/conn3x-fixture, as
+# ../../chef/testdata/written.rb writes it, run with OpenVox's own Ruby.
+# Some fail on purpose, to show what Puppet refuses. Like order, it
+# changes the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -92,8 +100,31 @@ parse)
 	done
 	printf '\n}\n'
 	;;
+written)
+	fixture=/srv/conn3x-fixture
+	printf '{'
+	sep=''
+	for class in basic missing_parent file_missing_parent link_over_file link_over_dir keep_mode keep_mode_dir absent_dir absent_link; do
+		rm -rf "$fixture"
+		# What each class finds there; TestWrittenMatchesOpenVox starts from the same.
+		case $class in
+		link_over_file) mkdir "$fixture" && printf 'a regular file\n' > "$fixture/link" ;;
+		link_over_dir) mkdir -p "$fixture/link" ;;
+		keep_mode) mkdir "$fixture" && printf 'old\n' > "$fixture/f" && chmod 0600 "$fixture/f" ;;
+		keep_mode_dir | absent_dir) mkdir -p "$fixture/f" && chmod 0700 "$fixture/f" ;;
+		absent_link) mkdir "$fixture" && ln -s /etc/hostname "$fixture/f" ;;
+		esac
+		ok=ok
+		"$puppet" apply --environmentpath "$PWD" --environment written --color=false \
+			--detailed-exitcodes -e "include written::$class" > /dev/null 2>&1 || case $? in 2) ;; *) ok=failed ;; esac
+		printf '%s\n  "written::%s": %s' "$sep" "$class" "$("${puppet%/bin/*}/puppet/bin/ruby" ../../chef/testdata/written.rb "$fixture" "$ok")"
+		sep=','
+	done
+	rm -rf "$fixture"
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order|parse" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse|written" >&2
 	exit 2
 	;;
 esac

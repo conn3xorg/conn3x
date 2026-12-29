@@ -242,7 +242,12 @@ set -euo pipefail
 # read the same way and => only in their arguments grow the converters
 # from 5,045,944 to 5,048,017 bytes locally, 983 bytes under the old
 # budget; the rest is 3,389,518. 3,983 bytes to spare.
-converter_budget=5052000
+# 5,080 KB (29 Dec 2026): convert puppet's file resources, in all four
+# ensure forms, with sources copied from a module's files/ (#541), grow
+# the converters from 5,050,278 to 5,075,490 bytes locally on main at
+# ea30f6f2; the rest goes from 3,389,860 to 3,392,258. 4,510 bytes to
+# spare.
+converter_budget=5080000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

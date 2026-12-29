@@ -63,13 +63,15 @@ func ConvertClass(repo, name string) (convert.Result, error) {
 	if err != nil {
 		return convert.Result{}, err
 	}
+	// write reads file resources' sources through it.
+	defer c.root.Close()
 	c.write(name)
 	return c.res, nil
 }
 
 // compileClass builds the catalog of class name as Puppet would, and
-// sorts it.
-func compileClass(repo, name string) (*catalog, error) {
+// sorts it. The caller closes the catalog's root.
+func compileClass(repo, name string) (c *catalog, err error) {
 	name = strings.ToLower(strings.TrimPrefix(name, "::"))
 	if !pp.ClassName(name) {
 		return nil, errors.New(strconv.Quote(name) + " isn't a class name, such as ntp or profile::base")
@@ -78,8 +80,12 @@ func compileClass(repo, name string) (*catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
-	c := &catalog{root: root, res: convert.Result{Unit: "resource"}, files: map[string]*pp.File{},
+	defer func() {
+		if err != nil {
+			root.Close()
+		}
+	}()
+	c = &catalog{root: root, res: convert.Result{Unit: "resource"}, files: map[string]*pp.File{},
 		classes: map[string]*class{}, index: map[string]*resource{}, defaults: map[string]string{}}
 	conf, err := envConf(root)
 	if err != nil {
@@ -1875,7 +1881,11 @@ func (c *catalog) write(name string) {
 		sb := cb.AppendNewBlock("step", []string{convert.Unique(convert.Slug(r.typ+"_"+r.title), used)}).Body()
 		bb := sb.AppendNewBlock(block, nil).Body()
 		for _, a := range attrs {
-			bb.SetAttributeValue(a.k, a.v)
+			if a.raw != "" {
+				bb.SetAttributeRaw(a.k, ident(a.raw))
+			} else {
+				bb.SetAttributeValue(a.k, a.v)
+			}
 		}
 	}
 	c.res.NotesOnce = true
@@ -1887,8 +1897,9 @@ func ident(s string) hclwrite.Tokens {
 }
 
 type attr struct {
-	k string
-	v cty.Value
+	k   string
+	v   cty.Value
+	raw string // an expression written as it is, in place of v
 }
 
 // step is the step a resource becomes, or why it stays for review.
@@ -1907,6 +1918,8 @@ func (c *catalog) step(r *resource) (string, []attr, string) {
 		return c.pkg(r)
 	case "service":
 		return c.svc(r)
+	case "file":
+		return c.file(r)
 	}
 	return "", nil, "is a " + r.typ + ", which convert puppet doesn't convert yet"
 }
@@ -1959,7 +1972,7 @@ func (c *catalog) pkg(r *resource) (string, []attr, string) {
 	} else if ok {
 		name = n
 	}
-	attrs := []attr{{"name", cty.StringVal(name)}}
+	attrs := []attr{{k: "name", v: cty.StringVal(name)}}
 	ensure, ok, why := text(r, "ensure")
 	if why != "" {
 		return "", nil, why
@@ -1967,13 +1980,13 @@ func (c *catalog) pkg(r *resource) (string, []attr, string) {
 	switch {
 	case !ok, ensure == "present", ensure == "installed":
 	case ensure == "latest":
-		attrs = append(attrs, attr{"state", cty.StringVal("latest")})
+		attrs = append(attrs, attr{k: "state", v: cty.StringVal("latest")})
 	case ensure == "absent":
-		attrs = append(attrs, attr{"state", cty.StringVal("absent")})
+		attrs = append(attrs, attr{k: "state", v: cty.StringVal("absent")})
 	case ensure == "purged", ensure == "held", ensure == "disabled", ensure == "true", ensure == "false":
 		return "", nil, "has ensure => " + ensure + ", which the converter doesn't convert"
 	default:
-		attrs = append(attrs, attr{"version", cty.StringVal(ensure)})
+		attrs = append(attrs, attr{k: "version", v: cty.StringVal(ensure)})
 	}
 	return "package", attrs, ""
 }
@@ -1991,7 +2004,7 @@ func (c *catalog) svc(r *resource) (string, []attr, string) {
 	} else if ok {
 		name = n
 	}
-	attrs := []attr{{"name", cty.StringVal(name)}}
+	attrs := []attr{{k: "name", v: cty.StringVal(name)}}
 	ensure, hasEnsure, why := text(r, "ensure")
 	if why != "" {
 		return "", nil, why
@@ -2006,9 +2019,9 @@ func (c *catalog) svc(r *resource) (string, []attr, string) {
 	if hasEnsure {
 		switch ensure {
 		case "running", "true":
-			attrs = append(attrs, attr{"state", cty.StringVal("started")})
+			attrs = append(attrs, attr{k: "state", v: cty.StringVal("started")})
 		case "stopped", "false":
-			attrs = append(attrs, attr{"state", cty.StringVal("stopped")})
+			attrs = append(attrs, attr{k: "state", v: cty.StringVal("stopped")})
 		default:
 			return "", nil, "has ensure => " + ensure + ", which the converter doesn't convert"
 		}
@@ -2016,12 +2029,12 @@ func (c *catalog) svc(r *resource) (string, []attr, string) {
 	if hasEnable {
 		switch enable {
 		case "true", "false":
-			attrs = append(attrs, attr{"enabled", cty.BoolVal(enable == "true")})
+			attrs = append(attrs, attr{k: "enabled", v: cty.BoolVal(enable == "true")})
 		case "mask":
 			if ensure == "running" || ensure == "true" {
 				return "", nil, "has enable => mask with ensure => " + ensure + ", which a masked unit can't be"
 			}
-			attrs = append(attrs, attr{"masked", cty.True})
+			attrs = append(attrs, attr{k: "masked", v: cty.True})
 		default:
 			return "", nil, "has enable => " + enable + ", which the converter doesn't convert"
 		}

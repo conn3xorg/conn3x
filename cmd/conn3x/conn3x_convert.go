@@ -125,7 +125,7 @@ CONTROL_REPO is an environment directory. Classes and defined types are found wh
 
 Resources go in the order Puppet applies them: of the ones whose dependencies are done, the one added to the catalog first. Dependencies are before, require, notify and subscribe, the arrows ->, ~>, <- and <~, the require function, a relationship with a class or a defined type's instance, which reaches every resource it contains, and the classes it contains with contain, but not those it only includes, and autorequires: a file on its parent directories, owner and group, a user on its groups, an exec on its cwd, user, group and command, and a package on its source. Puppet carries on past a failed resource with whatever doesn't depend on it, where a circuit stops the host at the failed step, and the circuit says so at the top.
 
-Today package becomes a package step, with name and ensure present, installed, latest, absent or a version, and service a service step, with name, ensure running or stopped and enable true, false or mask, on systemd hosts. Everything else stays for review: other resource types, other attributes, a service that's refreshed by ~>, notify or subscribe, a resource whose type has resource defaults, and a resource a custom type in lib/ declares. A class whose code the reader doesn't take, such as each, a collector or a virtual resource, a class that inherits, and a defined type with such code leave what they declare for review. A catalog Puppet would refuse, for a dependency cycle, a duplicate resource, a class it can't find, a relationship with nothing, a variable set twice, or a fail() it reaches, converts to nothing, with the reason; so does a fail() in a branch on facts, since Puppet then refuses the whole catalog on those hosts.
+Today package becomes a package step, with name and ensure present, installed, latest, absent or a version, and service a service step, with name, ensure running or stopped and enable true, false or mask, on systemd hosts. file becomes a file step for ensure file or present with content or a source, a directory step for ensure directory, a link step for ensure link with a target, and a file step with state absent for ensure absent; owner, group and mode carry over, a directory's mode with search added where it reads, as Puppet sets it, and validate_cmd becomes validate with % as %s. A source converts only as puppet:///modules/MODULE/PATH, a file in that module's files/, which is copied to files/MODULE/PATH beside the circuit with -out and read back with file(); one that leads out of files/, isn't UTF-8 text or looks like it holds a secret stays for review, and so does content that looks like one. Where the step and Puppet differ, it carries a TODO(convert) note: a file or directory step creates a missing parent, which Puppet fails on; a step sets mode 0644, or 0755 for a directory, where Puppet leaves the mode of one already there; a link step stops at a regular file Puppet replaces; and a file step with state absent stops at a link or a directory, where Puppet removes the link and leaves the directory. Everything else stays for review: other resource types, other attributes, such as recurse, force, replace, backup and links, content from epp() or template(), a symbolic mode, a service that's refreshed by ~>, notify or subscribe, a resource whose type has resource defaults, and a resource a custom type in lib/ declares. A class whose code the reader doesn't take, such as each, a collector or a virtual resource, a class that inherits, and a defined type with such code leave what they declare for review. A catalog Puppet would refuse, for a dependency cycle, a duplicate resource, a class it can't find, a relationship with nothing, a variable set twice, or a fail() it reaches, converts to nothing, with the reason; so does a fail() in a branch on facts, since Puppet then refuses the whole catalog on those hosts.
 
 With -hiera, copies a control repo's Hiera 5 data into a host data directory that provider::conn3x::hostdata reads the way Hiera does, layer by layer, so each value still comes from the level Puppet takes it from. It reads no Puppet code; converting classes and resources comes later.
 
@@ -141,7 +141,7 @@ Exits 0 when everything converted, 3 when some need review, and 1 on errors.`,
 	pup.UsageOverride.Usage = "conn3x [global options] convert puppet -class <NAME> [-out <FILE>] <CONTROL_REPO>\n       conn3x [global options] convert puppet -hiera -out <DIR> <CONTROL_REPO>"
 	pup.CommandLine.StringVar(&puppetClass, "class", "", "The class to convert into a circuit, such as profile::web.")
 	pup.CommandLine.BoolVar(&hieraOnly, "hiera", false, "Convert the control repo's Hiera data only, into a host data directory. Needs -out.")
-	pup.CommandLine.StringVar(&puppetOut, "out", "", "With -class, write the circuit to this file instead of standard output; with -hiera, the new directory to write the host data to.")
+	pup.CommandLine.StringVar(&puppetOut, "out", "", "With -class, write the circuit to this file instead of standard output, and the files it reads to files/ beside it; with -hiera, the new directory to write the host data to.")
 	pup.Run = func(command.Meta) int {
 		return runConvertPuppet(controlRepo, hieraOnly, puppetClass, puppetOut, stdout, os.Stderr)
 	}
@@ -288,9 +288,14 @@ func runConvertPuppet(repo string, hiera bool, class, out string, stdout, stderr
 		res, err := puppet.ConvertClass(repo, class)
 		switch {
 		case err == nil && out == "":
+			if len(res.Files) > 0 {
+				fmt.Fprintf(stderr, "Warning: the circuit reads %d files its file resources copy from the modules' files/, from files/ beside it; convert with -out to write them there.\n", len(res.Files))
+			}
 			_, err = stdout.Write(res.HCL)
 		case err == nil:
-			err = writeNew(out, res.HCL, 0o644)
+			if err = writeFiles(res.Files, filepath.Dir(out)); err == nil {
+				err = writeNew(out, res.HCL, 0o644)
+			}
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "Error: %s\n", err)

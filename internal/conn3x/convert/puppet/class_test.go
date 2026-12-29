@@ -15,7 +15,7 @@ import (
 )
 
 // TestConvertClass converts testdata/class's web class, which has
-// packages and services in each form that converts and several that
+// packages, services and a file in each form that converts and several that
 // don't, and compares the circuit with web.tf.
 func TestConvertClass(t *testing.T) {
 	res, err := ConvertClass("testdata/class", "web")
@@ -29,7 +29,7 @@ func TestConvertClass(t *testing.T) {
 	if string(res.HCL) != string(want) {
 		t.Errorf("got:\n%s", res.HCL)
 	}
-	if res.Converted != 9 || len(res.Review) != 6 || len(res.Notes) != 4 || res.Unit != "resource" {
+	if res.Converted != 10 || len(res.Review) != 5 || len(res.Notes) != 5 || res.Unit != "resource" {
 		t.Errorf("converted %d, %d for review, %d notes, counting %ss", res.Converted, len(res.Review), len(res.Notes), res.Unit)
 	}
 }
