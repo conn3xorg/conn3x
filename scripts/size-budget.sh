@@ -199,8 +199,9 @@ set -euo pipefail
 # at d9ef54c8, less than 3 KB under the old budget; 3 KB to spare.
 # 4,684 KB (29 Dec 2026): giving the root facts data source the play's
 # become password file, and naming the module calls in the may TODO
-# (#2458), grow the converters from 4,677,554 to 4,680,877 bytes locally
-# on main at 15bd4214, 123 bytes under the old budget; 3 KB to spare.
+# (#2458), grow the converters from 4,677,554 to 4,680,849 bytes locally
+# on main at 15bd4214, 151 bytes under the old budget, and the rest from
+# 3,359,481 to 3,360,285 bytes; 3 KB to spare.
 converter_budget=4684000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
