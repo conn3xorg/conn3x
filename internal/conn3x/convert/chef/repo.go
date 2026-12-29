@@ -84,6 +84,7 @@ type expansion struct {
 type chefRepo struct {
 	dir  *book // to read roles/ and environments/ from
 	docs map[string]doc
+	pol  *policy // the policy -policy converts, or nil
 }
 
 type doc struct {
@@ -99,6 +100,11 @@ type doc struct {
 // chef_environment, as chef-client's -E does. Cookbooks are found in path,
 // or dir/cookbooks without it.
 func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result, error) {
+	return convertRepo(dir, runList, nodes, env, path, nil)
+}
+
+// convertRepo is ConvertRepo, or with pol, ConvertPolicy.
+func convertRepo(dir, runList, nodes, env string, path []string, pol *policy) (convert.Result, error) {
 	res := convert.Result{Unit: "resource", NotesOnce: true}
 	if len(path) == 0 {
 		path = []string{filepath.Join(dir, "cookbooks")}
@@ -108,7 +114,7 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 		return res, err
 	}
 	defer root.Close()
-	r := &chefRepo{dir: &book{dir: dir, root: root}, docs: map[string]doc{}}
+	r := &chefRepo{dir: &book{dir: dir, root: root}, docs: map[string]doc{}, pol: pol}
 	var heads []string
 	add := func(review bool, i convert.Issue) {
 		if review {
@@ -119,6 +125,10 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 		heads = append(heads, fmt.Sprintf("TODO(convert): %s (%s) %s.", i.Task, i.File, i.Reason))
 	}
 	ns := []*node{{list: strings.Split(runList, ","), env: "_default", rel: "-run-list"}}
+	title, label := runList, "run list "+runList
+	if pol != nil {
+		ns, title, label = []*node{pol.n}, pol.name, "policy "+pol.name
+	}
 	if nodes != "" {
 		if ns, err = readNodes(nodes); err != nil {
 			return res, err
@@ -141,7 +151,7 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 		}
 		task := "node " + n.name
 		if nodes == "" {
-			task = "run list " + runList
+			task = label
 		}
 		switch {
 		case err != nil:
@@ -175,11 +185,11 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 	hd := map[string]map[string]any{}
 	needAddr, runName, tmpls := false, "", map[string]string{}
 	for _, g := range groups {
-		title := runList
+		t := title
 		if nodes != "" {
-			title = strings.Join(g.recipes, "_")
+			t = strings.Join(g.recipes, "_")
 		}
-		name := convert.Unique(convert.Slug(title), used)
+		name := convert.Unique(convert.Slug(t), used)
 		runName = name
 		var cs []*conv
 		var names []string
@@ -207,6 +217,9 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 		var reads map[string][]ruby.Value
 		for i, n := range g.nodes {
 			c := newConv(path)
+			if pol != nil {
+				c.locks = pol.locks
+			}
 			// Nodes with the same recipes make the same loops: the first
 			// node's run is charged for them all.
 			c.held, c.peer = held, i > 0
@@ -271,7 +284,7 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 		}
 		hosts.WriteString("}")
 		h := ident(hosts.String())
-		what := "The run list " + runList + ", which Chef expands to " + strings.Join(g.recipes, ", ")
+		what := "The " + label + ", which Chef expands to " + strings.Join(g.recipes, ", ")
 		if nodes == "" {
 			h = ident("var." + name + "_hosts")
 		} else {
@@ -356,7 +369,7 @@ func ConvertRepo(dir, runList, nodes, env string, path []string) (convert.Result
 	body.AppendNewline()
 	vars := []string{"ssh_user", "string", "User Conn3x logs in as.", "ssh_private_key_file", "string", "Private key Conn3x logs in with."}
 	if nodes == "" && len(groups) > 0 {
-		vars = append(vars, runName+"_hosts", "map(string)", "Hosts to apply the Chef run list "+runList+" to, as name = address.")
+		vars = append(vars, runName+"_hosts", "map(string)", "Hosts to apply the Chef "+label+" to, as name = address.")
 	}
 	if needAddr {
 		vars = append(vars, "node_addresses", "map(string)", "Addresses of the nodes whose JSON gives none, by node name.")
@@ -396,6 +409,10 @@ func (r *chefRepo) compile(c *conv, n *node, x *expansion) error {
 			delete(c.auto, k)
 		}
 	}
+	if r.pol != nil {
+		// chef-client sets these at the automatic level under a policy.
+		c.auto = map[string]any{"policy_name": r.pol.name, "policy_group": r.pol.group, "chef_environment": r.pol.group}
+	}
 	var roots []*book
 	for _, rc := range x.recipes {
 		cb, _, _ := strings.Cut(rc, "::")
@@ -420,10 +437,14 @@ func (r *chefRepo) compile(c *conv, n *node, x *expansion) error {
 func (r *chefRepo) pins(c *conv, env string) error {
 	d, _, err := r.doc("environments", env)
 	pins, _ := d["cookbook_versions"].(map[string]any)
+	task, file, say := "environment "+env, "environments/"+env, "pins the cookbook %s to %s, which the version here, %s, doesn't meet; the converter reads the cookbook here, where chef-client takes the pinned version, or fails without one"
+	if r.pol != nil {
+		pins, task, file, say = r.pol.versions, "policy "+r.pol.name, r.pol.n.rel, "locks the cookbook %s at %s, and the converter reads the one here, %s; run chef update, or cinc update, to lock what's here"
+	}
 	for _, cb := range sortedKeys(pins) {
 		want, _ := pins[cb].(string)
 		if b := c.books[cb]; b != nil && !meets(b.version, want) {
-			c.res.Notes = append(c.res.Notes, convert.Issue{Task: "environment " + env, File: "environments/" + env, Reason: fmt.Sprintf("pins the cookbook %s to %s, which the version here, %s, doesn't meet; the converter reads the cookbook here, where chef-client takes the pinned version, or fails without one", cb, quote(want), quote(b.version))})
+			c.res.Notes = append(c.res.Notes, convert.Issue{Task: task, File: file, Reason: fmt.Sprintf(say, cb, quote(want), quote(b.version))})
 		}
 	}
 	return err
@@ -757,6 +778,9 @@ func (r *chefRepo) expand(list []string, env string) (*expansion, string, error)
 	var walk func(list, stack []string) (string, error)
 	walk = func(list, stack []string) (string, error) {
 		for _, it := range list {
+			if r.pol != nil && !strings.HasPrefix(it, "recipe[") {
+				return "", fmt.Errorf("%s has %s in its run list, and Chef runs only recipe[NAME] from a policy", r.pol.n.rel, quote(it))
+			}
 			m := runItem.FindStringSubmatch(it)
 			if m == nil {
 				return fmt.Sprintf("has %s in a run list, which isn't recipe[NAME] or role[NAME]", quote(it)), nil
@@ -807,6 +831,9 @@ func (r *chefRepo) expand(list []string, env string) (*expansion, string, error)
 		return "", nil
 	}
 	why, err := walk(list, nil)
+	if r.pol != nil {
+		x.def, x.over = r.pol.def, r.pol.over
+	}
 	return x, why, err
 }
 
@@ -1228,7 +1255,7 @@ func readNodes(dir string) ([]*node, error) {
 		case !ok || n.normal == nil && m["normal"] != nil || n.auto == nil && m["automatic"] != nil:
 			n.why = "has a run_list, normal or automatic of a kind Chef doesn't take"
 		case m["policy_name"] != nil || m["policy_group"] != nil:
-			n.why = "uses a Policyfile, which the converter doesn't read yet"
+			n.why = "uses a Policyfile; convert its Policyfile.lock.json with -policy"
 		}
 		if n.auto == nil {
 			n.auto = map[string]any{}

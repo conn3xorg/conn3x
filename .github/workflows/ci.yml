@@ -333,7 +333,9 @@ jobs:
   # is the bytes and mode of each file the templates cookbook rendered, for
   # TestTemplateMatchesCinc; repo.cinc.json is what Cinc made of the
   # roles, environments and nodes beside the cookbooks, for
-  # TestRepoMatchesCinc and TestConvertRepoNodes; bags.cinc.json is what
+  # TestRepoMatchesCinc and TestConvertRepoNodes; policy.cinc.json is what
+  # Cinc made of the locks in policyfiles/, served as a Chef Infra Server
+  # serves a policy, for TestPolicyMatchesCinc; bags.cinc.json is what
   # Cinc read from the plain data bag items in data_bags/, and what it
   # raised for the rest, for TestBagsMatchCinc; loops.cinc.json is what
   # the loops cookbook's loops, string guards on files, :before
@@ -389,6 +391,8 @@ jobs:
           diff -u templates.cinc.json /tmp/templates.cinc.json
           sh chef.gen.sh repo > /tmp/repo.cinc.json
           diff -u repo.cinc.json /tmp/repo.cinc.json
+          sh chef.gen.sh policy > /tmp/policy.cinc.json
+          diff -u policy.cinc.json /tmp/policy.cinc.json
           sh chef.gen.sh bags > /tmp/bags.cinc.json
           diff -u bags.cinc.json /tmp/bags.cinc.json
           sh chef.gen.sh loops > /tmp/loops.cinc.json
@@ -447,6 +451,8 @@ jobs:
           diff -u templates.cinc.json /tmp/templates.cinc.json
           sh chef.gen.sh repo > /tmp/repo.cinc.json
           diff -u repo.cinc.json /tmp/repo.cinc.json
+          sh chef.gen.sh policy > /tmp/policy.cinc.json
+          diff -u policy.cinc.json /tmp/policy.cinc.json
           sh chef.gen.sh bags > /tmp/bags.cinc.json
           diff -u bags.cinc.json /tmp/bags.cinc.json
           sh chef.gen.sh loops > /tmp/loops.cinc.json

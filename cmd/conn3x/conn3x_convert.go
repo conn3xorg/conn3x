@@ -145,7 +145,7 @@ Exits 0 when everything converted, 3 when some need review, and 1 on errors.`,
 	pup.Run = func(command.Meta) int {
 		return runConvertPuppet(controlRepo, hieraOnly, puppetClass, puppetOut, stdout, os.Stderr)
 	}
-	var cookbookDir, recipe, cookbookPath, chefOut, runList, nodesDir, chefEnv string
+	var cookbookDir, recipe, cookbookPath, chefOut, runList, nodesDir, chefEnv, policyLock, namedRunList, policyGroup string
 	che := command.Command{
 		Name:  "chef",
 		Short: "Convert a Chef recipe into a circuit",
@@ -171,19 +171,27 @@ if and unless on platform? or platform_family?, and case on node['platform'] or 
 
 A recipe is read, not run, so a call the converter doesn't know could add, drop or change any resource as Chef compiles the run, in that recipe or any other: a name Chef has no resource for, a property Chef doesn't have for the resource, a resource that converges as Chef compiles the run, with compile_time anything but false, or hostname or ohai_hint, which do unless they set compile_time false, another resource, a property, a guard or a notification written as a Ruby block, an if on anything but the platform, include_recipe in an if, case or loop, setting an attribute without node., or Ruby such as send or eval. Any of these, at any depth, leaves the whole file for review, and then no recipe of the run converts. So does Ruby Chef loads into every run before any recipe, from each cookbook of the run: libraries, custom resources, definitions, Ohai plugins, an attribute file, in attributes/ or attributes.rb, that does more than set attributes, in platform branches or not, an attributes.rb beside attributes/, a subdirectory of attributes/ or recipes/, a recipe.rb or other recipe at the cookbook's top, a YAML or JSON recipe, a link to a directory such as recipes/ or attributes/, which Chef doesn't look in, or a metadata.rb the converter doesn't follow. Every file read must be in its cookbook's directory: a link out of it, or a FIFO or device, is an error.
 
-With -run-list or -nodes, CHEF_REPO is a chef-repo, with cookbooks/, roles/ and environments/, in JSON or Ruby. Roles expand and attributes merge as Cinc does them, and -environment wins over a node's chef_environment, as -E does. -run-list gives one circuit whose hosts are a variable. -nodes reads node JSON, as knife node show -l -F json prints it, into one circuit for each distinct list of recipes, each node a host at its ipaddress or fqdn; its normal attributes count, and its automatic ones settle Ohai reads. A read that differs by node becomes host data in attributes/hosts/NODE.yaml. A missing role, recipe or environment is an error; a role cycle, a Policyfile, and a role or environment the converter can't read stay for review. data_bag_item('users', 'deploy')['shell'] reads data_bags/users/deploy.json as a literal. A whole item, a missing one, an encrypted or chef-vault item, and a value that looks like a secret stay for review, and so does any read from a bag or item whose name looks like a secret's, such as a bag called secrets, however plain the item; nothing is decrypted.
+With -run-list or -nodes, CHEF_REPO is a chef-repo, with cookbooks/, roles/ and environments/, in JSON or Ruby. Roles expand and attributes merge as Cinc does them, and -environment wins over a node's chef_environment, as -E does. -run-list gives one circuit whose hosts are a variable. -nodes reads node JSON, as knife node show -l -F json prints it, into one circuit for each distinct list of recipes, each node a host at its ipaddress or fqdn; its normal attributes count, and its automatic ones settle Ohai reads. A read that differs by node becomes host data in attributes/hosts/NODE.yaml. A missing role, recipe or environment is an error; a role cycle, a node with a policy_name or policy_group, and a role or environment the converter can't read stay for review. data_bag_item('users', 'deploy')['shell'] reads data_bags/users/deploy.json as a literal. A whole item, a missing one, an encrypted or chef-vault item, and a value that looks like a secret stay for review, and so does any read from a bag or item whose name looks like a secret's, such as a bag called secrets, however plain the item; nothing is decrypted.
+
+With -policy, CHEF_REPO is the directory a Policyfile.lock.json, as chef install or cinc install writes it, takes its cookbooks from, and -policy-group is the policy group the hosts are in, as their policy_group gives it. The lock's run_list, or the named run list -named-run-list gives, becomes one circuit whose hosts are a variable, a recipe listed twice converging once. Its default_attributes and override_attributes merge as a role's do, with the policy group's key, where it's a hash, merged over the rest, arrays replaced, as Cinc hoists it. A cookbook the lock gives a path source is read from there, which must be in CHEF_REPO; any other is found by name in -cookbook-path, or CHEF_REPO/cookbooks without it; nothing is downloaded, and a cookbook whose version isn't the one the lock gives gets a TODO(convert) note. A role in the run list, a cookbook cookbook_locks doesn't hold, and a named run list the lock doesn't have are errors, as Chef fails the run. A lock that includes other policies, with include_policy, stays for review. The lock is read, never Policyfile.rb, which is Ruby: -policy Policyfile.rb reads the Policyfile.lock.json beside it, and without one stays for review, to run chef install, or cinc install, first.
 
 Exits 0 when every resource converted, 3 when some need review, and 1 on errors.`,
 	}
 	che.CommandLine.PositionalArg(&cookbookDir, "COOKBOOK_DIR", true)
-	che.UsageOverride.Usage = "conn3x [global options] convert chef [-recipe <NAME>] [-cookbook-path <DIRS>] [-out <FILE>] <COOKBOOK_DIR>\n       conn3x [global options] convert chef (-run-list <LIST> | -nodes <DIR>) [-environment <NAME>] [options] <CHEF_REPO>"
+	che.UsageOverride.Usage = "conn3x [global options] convert chef [-recipe <NAME>] [-cookbook-path <DIRS>] [-out <FILE>] <COOKBOOK_DIR>\n       conn3x [global options] convert chef (-run-list <LIST> | -nodes <DIR>) [-environment <NAME>] [options] <CHEF_REPO>\n       conn3x [global options] convert chef -policy <LOCK> -policy-group <NAME> [-named-run-list <NAME>] [options] <CHEF_REPO>"
 	che.CommandLine.StringVar(&runList, "run-list", "", "A run list, such as role[web],recipe[ntp], to convert from CHEF_REPO into one circuit.")
 	che.CommandLine.StringVar(&nodesDir, "nodes", "", "A directory of node JSON to convert from CHEF_REPO, one circuit for each distinct list of recipes.")
+	che.CommandLine.StringVar(&policyLock, "policy", "", "A Policyfile.lock.json to convert into one circuit, with cookbooks from CHEF_REPO.")
+	che.CommandLine.StringVar(&policyGroup, "policy-group", "", "The policy group the policy's hosts are in, as their policy_group.")
+	che.CommandLine.StringVar(&namedRunList, "named-run-list", "", "The policy's named run list to convert in place of its run_list, as chef-client's -n.")
 	che.CommandLine.StringVar(&chefEnv, "environment", "", "The environment, over each node's chef_environment, as chef-client's -E.")
 	che.CommandLine.StringVar(&recipe, "recipe", "", "The recipe to convert, such as nginx or nginx::conf; the cookbook's default recipe when left out.")
 	che.CommandLine.StringVar(&cookbookPath, "cookbook-path", "", "Directories to find the cookbooks metadata.rb depends on in, such as a berks vendor directory, separated as in PATH. The directory COOKBOOK_DIR is in without it.")
 	che.CommandLine.StringVar(&chefOut, "out", "", "Write the circuit to this file instead of standard output.")
 	che.Run = func(command.Meta) int {
+		if policyLock != "" || policyGroup != "" || namedRunList != "" {
+			return runConvertChefPolicy(cookbookDir, recipe+runList+nodesDir+chefEnv, policyLock, namedRunList, policyGroup, cookbookPath, chefOut, stdout, os.Stderr)
+		}
 		if runList != "" || nodesDir != "" || chefEnv != "" {
 			return runConvertChefRepo(cookbookDir, recipe, runList, nodesDir, chefEnv, cookbookPath, chefOut, stdout, os.Stderr)
 		}
@@ -230,6 +238,18 @@ func runConvertChefRepo(dir, recipe, runList, nodes, env, path, out string, stdo
 		return 1
 	}
 	res, err := chef.ConvertRepo(dir, runList, nodes, env, filepath.SplitList(path))
+	return chefOutput(res, err, out, stdout, stderr)
+}
+
+// runConvertChefPolicy writes the circuit for a Policyfile.lock.json;
+// other is any other chef-repo or recipe flag given, which it refuses.
+func runConvertChefPolicy(dir, other, lock, named, group, path, out string, stdout, stderr io.Writer) int {
+	if dir == "" || lock == "" || group == "" || other != "" {
+		// Chef refuses an environment with a policy, and runs no other list.
+		fmt.Fprintln(stderr, "Error: a policy takes -policy, -policy-group and a chef-repo directory, and no -recipe, -run-list, -nodes or -environment, as in: conn3x convert chef -policy Policyfile.lock.json -policy-group prod .")
+		return 1
+	}
+	res, err := chef.ConvertPolicy(dir, lock, named, group, filepath.SplitList(path))
 	return chefOutput(res, err, out, stdout, stderr)
 }
 
