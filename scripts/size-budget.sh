@@ -216,7 +216,13 @@ set -euo pipefail
 # tables and strings, after a pass that took 40,211 bytes off them,
 # mostly by shrinking pp.Value from 184 to 104 bytes. 3,633 bytes to
 # spare.
-converter_budget=5014000
+# 5,031 KB (29 Dec 2026): the fixes from #2469's scan, which keep secrets
+# out of the output, cap a catalog's resources, text, values and
+# relationships, read the main manifest's resource defaults and carry the
+# Hiera note through variables, grow the converters from 5,010,367 to
+# 5,027,455 bytes locally, 17,088 more, and the rest from 3,388,287 to
+# 3,388,792, 3,208 bytes under its budget. 3,545 bytes to spare.
+converter_budget=5031000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

@@ -649,6 +649,7 @@ REFUSED f.pp:1: has the bare word foo where a statement goes
 `},
 	{"underscore name in an interpolation", "$a = \"${_name}-${_x['k']}\"\n", `1: $a = "${$_name}-${$_x["k"]}"
 `},
+	{"underscore key in an interpolation", "$a = \"${a[_b]}\"\n", "REFUSED f.pp:1: has the character \"_\", which the reader doesn't take outside a string\n"},
 	{"unclosed parameter list", "class a ($x,", "REFUSED f.pp:1: has no ) to close a's parameters\n"},
 	{"inherits a name Puppet doesn't take", "class a inherits bC { }\n", `1: UNKNOWN inherits bC, which the reader doesn't take
 REFUSED f.pp:1: inherits bC, which the reader doesn't take

@@ -5,6 +5,7 @@ package puppet
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -80,10 +81,15 @@ func compileClass(repo, name string) (*catalog, error) {
 	defer root.Close()
 	c := &catalog{root: root, res: convert.Result{Unit: "resource"}, files: map[string]*pp.File{},
 		classes: map[string]*class{}, index: map[string]*resource{}, defaults: map[string]string{}}
-	if c.mods, err = modulepath(root, &c.res); err != nil {
+	conf, err := envConf(root)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := c.declare(name, nil, nil, nil, "", 0, false); err != nil {
+	c.mods = modulepath(conf, &c.res)
+	if err := c.mainManifest(conf); err != nil {
+		return nil, err
+	}
+	if _, err := c.declare(name, nil, nil, nil, nil, nil, "", 0, false); err != nil {
 		return nil, err
 	}
 	// Puppet evaluates defined types once the classes are done, in the
@@ -128,7 +134,19 @@ type catalog struct {
 	sorted       []*resource
 	usedDefaults []string // class parameters read from their defaults, for the resource being read
 	instances    map[string]*instance
+	edges        int
+	titles       int // bytes of the titles declared so far
 }
+
+const (
+	// maxResources bounds the resources and defined type instances of a
+	// catalog, and maxEdges its relationships, so a define that declares
+	// itself, or arrays of references on both sides of an arrow, can't
+	// hold the converter.
+	maxResources = 20_000
+	maxEdges     = 1_000_000
+	maxTitles    = 16 << 20
+)
 
 // container is a class or a defined type's instance, which a relationship
 // with reaches every resource in, through its start and end nodes.
@@ -151,6 +169,9 @@ type instance struct {
 	defFile    string
 	params     map[string]pp.Value
 	unsettled  map[string]string
+	defs       map[string][]string // the class defaults each parameter's value read
+	cond       []string            // the defaults the branches it's declared in read
+	secret     bool                // its title holds a secret, so it's never shown
 	c          *container
 	parent     *container
 	file       string
@@ -168,6 +189,8 @@ type resource struct {
 	node       int
 	refreshed  string // what refreshes it
 	prio       int
+	secret     bool // its title holds a secret, so it's never shown
+	inBranch   bool // it's in a branch the converter can't settle
 }
 
 // rel is a relationship, from the end of one to the start of the other.
@@ -178,13 +201,16 @@ type rel struct {
 	line       int
 	src        *resource // the resource whose metaparameter it is, if any
 	fromC, toC *container
+	branch     string // why it's in a branch the converter can't settle
 }
 
 type node struct {
 	prio int
 	res  *resource
-	out  []int
-	in   int
+	// typ and title name a container, for a cycle with no resource in it.
+	typ, title string
+	out        []int
+	in         int
 }
 
 func refKey(typ, title string) string { return typ + "\x00" + title }
@@ -199,12 +225,18 @@ func (c *catalog) newNode(r *resource) int {
 }
 
 func (c *catalog) edge(from, to int) {
+	if c.edges++; c.edges > maxEdges {
+		c.fail("", 0, "has more than "+strconv.Itoa(maxEdges)+" relationships, more than the converter follows")
+		return
+	}
 	c.nodes[from].out = append(c.nodes[from].out, to)
 	c.nodes[to].in++
 }
 
-func (c *catalog) newContainer(parent *container) *container {
+func (c *catalog) newContainer(parent *container, typ, title string) *container {
 	k := &container{start: c.newNode(nil), end: c.newNode(nil)}
+	c.nodes[k.start].typ, c.nodes[k.start].title = typ, title
+	c.nodes[k.end].typ, c.nodes[k.end].title = typ, title
 	c.edge(k.start, k.end)
 	if parent != nil {
 		c.edge(parent.start, k.start)
@@ -219,31 +251,150 @@ func (c *catalog) fail(file string, line int, why string) {
 	}
 }
 
-// modulepath lists the module directories of the control repo at root,
-// from environment.conf's modulepath, as Puppet reads it.
-func modulepath(root *os.Root, res *convert.Result) ([]string, error) {
-	mp := "modules:$basemodulepath"
-	b, err := convert.ReadRegular(root, "environment.conf")
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+// maxConf is the largest environment.conf the converter reads.
+const maxConf = 64 << 10
+
+// envConf reads the control repo's environment.conf, which Puppet reads as
+// lines of setting = value, into settings.
+func envConf(root *os.Root) (map[string]string, error) {
+	out := map[string]string{}
+	f, err := convert.OpenRegular(root, "environment.conf")
+	if errors.Is(err, fs.ErrNotExist) {
+		return out, nil
+	} else if err != nil {
+		return nil, named("environment.conf", err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxConf+1))
+	if err != nil {
+		return nil, named("environment.conf", err)
+	}
+	if len(b) > maxConf {
+		return nil, errors.New("environment.conf is larger than " + strconv.Itoa(maxConf) + " bytes")
 	}
 	for _, line := range strings.Split(string(b), "\n") {
-		if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == "modulepath" {
-			mp = strings.TrimSpace(v)
+		if k, v, ok := strings.Cut(line, "="); ok {
+			out[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
+	}
+	return out, nil
+}
+
+// named makes err name the file p, if it doesn't already.
+func named(p string, err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return err
+	}
+	return &fs.PathError{Op: "read", Path: p, Err: err}
+}
+
+// local is whether dir, from environment.conf, is a directory in the
+// control repo.
+func local(dir string) bool {
+	return dir != "" && !strings.Contains(dir, "$") && fs.ValidPath(path.Clean(dir)) && !path.IsAbs(dir)
+}
+
+// modulepath lists the module directories of the control repo, from
+// environment.conf's modulepath, as Puppet reads it.
+func modulepath(conf map[string]string, res *convert.Result) []string {
+	mp, ok := conf["modulepath"]
+	if !ok {
+		mp = "modules:$basemodulepath"
 	}
 	var out []string
 	for _, dir := range strings.Split(mp, ":") {
 		switch {
 		case dir == "" || dir == "$basemodulepath":
-		case strings.Contains(dir, "$") || !fs.ValidPath(path.Clean(dir)) || path.IsAbs(dir):
+		case !local(dir):
 			res.Notes = append(res.Notes, convert.Issue{Task: "modulepath", File: "environment.conf",
 				Reason: "lists " + dir + ", which isn't a directory in the control repo, so classes in it aren't found"})
 		default:
 			out = append(out, path.Clean(dir))
 		}
 	}
-	return out, nil
+	return out
+}
+
+// maxManifests bounds the files of the main manifest the converter reads.
+const maxManifests = 1000
+
+// mainManifest reads the resource defaults the main manifest sets outside
+// any class, which Puppet applies to the resources of every class, as
+// they're in top scope or a node's. The main manifest is environment.conf's
+// manifest, manifests/ when it sets none: a file, or every .pp file in a
+// directory and those below it.
+func (c *catalog) mainManifest(conf map[string]string) error {
+	m, ok := conf["manifest"]
+	if !ok {
+		m = "manifests"
+	}
+	note := func(file, why string) {
+		c.res.Notes = append(c.res.Notes, convert.Issue{Task: "main manifest", File: file, Reason: why})
+	}
+	if !local(m) {
+		note("environment.conf", "sets the main manifest to "+m+", which isn't in the control repo, so resource defaults it may set for every class aren't applied")
+		return nil
+	}
+	m = path.Clean(m)
+	var files []string
+	st, err := c.root.Lstat(m)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return named(m, err)
+	case st.IsDir():
+		err = fs.WalkDir(c.root.FS(), m, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() && strings.HasSuffix(p, ".pp") {
+				files = append(files, p)
+			}
+			if len(files) > maxManifests {
+				return errors.New(m + " has more than " + strconv.Itoa(maxManifests) + " .pp files")
+			}
+			return nil
+		})
+		if err != nil {
+			return named(m, err)
+		}
+	default:
+		files = []string{m}
+	}
+	for _, p := range files {
+		f, err := pp.ReadFile(c.root, p)
+		if err != nil {
+			if convert.LinkOut(err) {
+				note(p, "is a link out of the control repo, so resource defaults it may set for every class aren't applied")
+				continue
+			}
+			return named(p, err)
+		}
+		if f.Stmts == nil && len(f.Refused) > 0 {
+			note(p, "can't be read, line "+strconv.Itoa(f.Refused[0].Line)+" "+f.Refused[0].Why+", so resource defaults it may set for every class aren't applied")
+			continue
+		}
+		var walk func([]pp.Stmt)
+		walk = func(ss []pp.Stmt) {
+			for i := range ss {
+				switch s := &ss[i]; s.Kind {
+				case pp.Defaults:
+					if _, ok := c.defaults[strings.ToLower(s.Name)]; !ok {
+						c.defaults[strings.ToLower(s.Name)] = p + " line " + strconv.Itoa(s.Line)
+					}
+				case pp.Node, pp.If, pp.Case:
+					walk(s.Body)
+					for _, b := range s.Branches {
+						walk(b.Body)
+					}
+				}
+			}
+		}
+		walk(f.Stmts)
+	}
+	return nil
 }
 
 // autoload are the files Puppet looks for name in.
@@ -272,7 +423,7 @@ func (c *catalog) find(name string, kind pp.StmtKind) (*pp.Stmt, string, error) 
 				c.files[p] = nil
 				continue
 			case err != nil:
-				return nil, p, err
+				return nil, p, named(p, err)
 			}
 			f = &got
 			c.files[p] = f
@@ -330,8 +481,12 @@ func unknown(ss []pp.Stmt) (*pp.Stmt, int) {
 
 // declare declares class name, from container from, with params when
 // declared as a resource, and contains it in from when contain is set.
-func (c *catalog) declare(name string, params map[string]pp.Value, unsettled map[string]string, from *container, file string, line int, contain bool) (*class, error) {
+func (c *catalog) declare(name string, params map[string]pp.Value, unsettled map[string]string, defs map[string][]string, cond []string, from *container, file string, line int, contain bool) (*class, error) {
 	name = strings.ToLower(strings.TrimPrefix(name, "::"))
+	if !pp.ClassName(name) {
+		c.fail(file, line, "declares the class "+strconv.Quote(name)+", which isn't a name Puppet takes for a class, so Puppet refuses the catalog")
+		return &class{name: name, c: &container{}}, nil
+	}
 	if k := c.classes[name]; k != nil {
 		if params != nil {
 			c.fail(file, line, "declares class "+name+" with parameters after it's already declared, which Puppet refuses")
@@ -346,7 +501,7 @@ func (c *catalog) declare(name string, params map[string]pp.Value, unsettled map
 	if contain {
 		parent = from
 	}
-	k := &class{name: name, c: c.newContainer(parent), file: file, line: line}
+	k := &class{name: name, c: c.newContainer(parent, "class", name), file: file, line: line}
 	c.classes[name] = k
 	def, p, err := c.find(name, pp.Class)
 	if err != nil {
@@ -378,11 +533,11 @@ func (c *catalog) declare(name string, params map[string]pp.Value, unsettled map
 		c.reviewClass(k, p, def.Line, "inherits "+def.Parent+", which the converter doesn't follow yet", n)
 		return k, nil
 	}
-	s := &scope{c: c, class: name, vars: map[string]pp.Value{}, why: map[string]string{}, defaults: map[string]bool{}, file: p}
+	s := newScope(c, name, p, cond)
 	s.vars["title"] = pp.Value{Kind: pp.String, Str: name}
 	s.vars["name"] = s.vars["title"]
 	k.scope = s
-	if !s.bind(def.Params, params, unsettled, name, file, line) {
+	if !s.bind(def.Params, params, unsettled, defs, true, name, file, line) {
 		return k, nil
 	}
 	return k, s.eval(def.Body, k.c, "")
@@ -422,33 +577,55 @@ type scope struct {
 	c        *catalog
 	class    string // the class, or the defined type, the code is in
 	vars     map[string]pp.Value
-	why      map[string]string // variables the converter can't settle, and why
-	defaults map[string]bool   // class parameters set from their defaults
+	why      map[string]string   // variables the converter can't settle, and why
+	defaults map[string]bool     // class parameters set from their defaults
+	defs     map[string][]string // the class defaults each variable's value read
 	file     string
 	cond     []string // the defaults read by the tests of the branches being evaluated
 }
 
+func newScope(c *catalog, class, file string, cond []string) *scope {
+	return &scope{c: c, class: class, vars: map[string]pp.Value{}, why: map[string]string{}, defaults: map[string]bool{},
+		defs: map[string][]string{}, file: file, cond: cond}
+}
+
+// reads runs settle on v and returns, besides, the class defaults it read.
+func (s *scope) reads(v pp.Value) (pp.Value, string, []string) {
+	mark := len(s.c.usedDefaults)
+	out, why := s.settle(v)
+	read := append([]string(nil), s.c.usedDefaults[mark:]...)
+	return out, why, read
+}
+
 // bind sets the parameters of a class or instance: given, else the
-// default, else unsettled, since Puppet would look it up in Hiera.
-func (s *scope) bind(params []pp.Param, given map[string]pp.Value, unsettled map[string]string, name, file string, line int) bool {
+// default, else, for a class, unsettled, since Puppet would look it up in
+// Hiera. defs are the class defaults each given value read. Puppet looks
+// up a class's parameters in Hiera, and never a defined type's, so a
+// class's defaults are marked, for the steps that read them to say so.
+func (s *scope) bind(params []pp.Param, given map[string]pp.Value, unsettled map[string]string, defs map[string][]string, class bool, name, file string, line int) bool {
 	known := map[string]bool{}
 	for _, p := range params {
 		known[p.Name] = true
 		switch v, ok := given[p.Name]; {
 		case ok:
 			s.vars[p.Name] = v
+			s.defs[p.Name] = defs[p.Name]
 		case unsettled[p.Name] != "":
 			s.why[p.Name] = unsettled[p.Name]
 		case p.Default != nil:
-			v, why := s.settle(*p.Default)
+			v, why, read := s.reads(*p.Default)
 			if why != "" {
 				s.why[p.Name] = why
 				continue
 			}
 			s.vars[p.Name] = v
-			s.defaults[p.Name] = true
-		default:
+			s.defs[p.Name] = read
+			s.defaults[p.Name] = class
+		case class:
 			s.why[p.Name] = "is " + name + "'s parameter $" + p.Name + ", which has no default, so Puppet takes it from Hiera, which convert puppet -class doesn't read yet"
+		default:
+			s.c.fail(file, line, "declares "+name+" without $"+p.Name+", which has no default, so Puppet refuses the catalog")
+			return false
 		}
 	}
 	for k := range given {
@@ -486,11 +663,12 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 				s.c.fail(s.file, st.Line, "assigns $"+st.Name+" a second time, which Puppet refuses")
 				return nil
 			}
-			v, why := s.settle(st.Value)
+			v, why, read := s.reads(st.Value)
 			if why != "" {
 				s.why[st.Name] = why
 			} else {
 				s.vars[st.Name] = v
+				s.defs[st.Name] = append(append([]string(nil), s.cond...), read...)
 			}
 		case pp.Resource:
 			if _, err := s.resource(st, k, branch); err != nil {
@@ -584,6 +762,9 @@ func (s *scope) match(v, m pp.Value) (bool, string) {
 	if why != "" {
 		return false, why
 	}
+	if mv.Kind == pp.Array {
+		return false, "is an array, which the converter doesn't match yet"
+	}
 	return equal(v, mv)
 }
 
@@ -591,7 +772,7 @@ func (s *scope) include(st *pp.Stmt, k *container, branch string) error {
 	if st.Name == "fail" {
 		msg := ""
 		if len(st.Args) > 0 {
-			if v, why := s.settle(st.Args[0]); why == "" && v.Kind == pp.String {
+			if v, why := s.settle(st.Args[0]); why == "" && v.Kind == pp.String && !v.Secret {
 				msg = ": " + strconv.Quote(v.Str)
 			}
 		}
@@ -605,8 +786,10 @@ func (s *scope) include(st *pp.Stmt, k *container, branch string) error {
 		return nil
 	}
 	var names []string
+	cond := append([]string(nil), s.cond...)
 	for _, a := range st.Args {
-		v, why := s.settle(a)
+		v, why, read := s.reads(a)
+		cond = append(cond, read...)
 		if why != "" {
 			s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: st.Name, File: s.file, Line: st.Line, Reason: st.Name + "s a class that " + why + ", so what it declares stays for review"})
 			s.c.reviewing = true
@@ -620,12 +803,12 @@ func (s *scope) include(st *pp.Stmt, k *container, branch string) error {
 			s.c.reviewing = true
 			continue
 		}
-		kc, err := s.c.declare(n, nil, nil, k, s.file, st.Line, st.Name == "contain")
+		kc, err := s.c.declare(n, nil, nil, nil, cond, k, s.file, st.Line, st.Name == "contain")
 		if err != nil {
 			return err
 		}
 		if st.Name == "require" {
-			s.c.rels = append(s.c.rels, rel{fromC: kc.c, toC: k, file: s.file, line: st.Line})
+			s.c.rels = append(s.c.rels, rel{fromC: kc.c, toC: k, file: s.file, line: st.Line, branch: branch})
 		}
 	}
 	return nil
@@ -670,26 +853,31 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 			s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: refOf(typ, "?"), File: s.file, Line: b.Line, Reason: "has a title that " + why + ", so the converter can't say what it declares"})
 			continue
 		}
+		// What declares it, and so whether it's there at all, read these.
+		cond := append([]string(nil), s.c.usedDefaults...)
 		attrs := map[string]pp.Value{}
 		unsettled := map[string]string{}
+		defs := map[string][]string{}
 		var rels []rel
-		var bwhy string
+		var bwhy, secret string
 		if len(b.Refused) > 0 {
 			bwhy = "has an attribute the reader doesn't take: " + b.Refused[0].Why
 		}
 		for _, a := range b.Attrs {
-			v, why := s.settle(a.Value)
+			v, why, read := s.reads(a.Value)
+			if why == "" && v.Secret && secret == "" {
+				secret = "sets " + a.Name + " to a value that holds a secret, which isn't shown"
+			}
 			if ok, out, refresh := relMeta(a.Name); ok {
 				if why != "" {
 					bwhy = "sets " + a.Name + " to a value that " + why
 					continue
 				}
-				ref := v
-				r := rel{refresh: refresh, file: s.file, line: a.Line}
+				r := rel{refresh: refresh, file: s.file, line: a.Line, branch: branch}
 				if out {
-					r.to = ref
+					r.to = v
 				} else {
-					r.from = ref
+					r.from = v
 				}
 				rels = append(rels, r)
 				continue
@@ -698,14 +886,22 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 				unsettled[a.Name] = why
 				continue
 			}
+			defs[a.Name] = read
 			if v.Kind != pp.Undef {
 				attrs[a.Name] = v
 			}
 		}
+		if tv.Secret {
+			secret = "has a title that holds a secret, which isn't shown"
+		}
 		used := s.c.usedDefaults
 		for _, title := range titles {
-			ref := pp.Value{Kind: pp.Type, Str: st.Name, Items: []pp.Value{{Kind: pp.String, Str: title}}}
+			ref := pp.Value{Kind: pp.Type, Str: st.Name, Items: []pp.Value{{Kind: pp.String, Str: title, Secret: tv.Secret}}, Secret: tv.Secret}
 			refs = append(refs, ref)
+			if s.c.titles += len(title); len(s.c.resources)+len(s.c.instances) >= maxResources || s.c.titles > maxTitles {
+				s.c.fail(s.file, b.Line, "declares more than "+strconv.Itoa(maxResources)+" resources, or titles longer than "+strconv.Itoa(maxTitles)+" bytes in all, more than the converter follows")
+				return nil, nil
+			}
 			var ctr *container
 			switch {
 			case typ == "class":
@@ -722,7 +918,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 					s.c.reviewing = true
 					continue
 				}
-				kc, err := s.c.declare(title, attrs, unsettled, k, s.file, b.Line, false)
+				kc, err := s.c.declare(title, attrs, unsettled, defs, cond, k, s.file, b.Line, false)
 				if err != nil {
 					return nil, err
 				}
@@ -733,8 +929,12 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 					return nil, err
 				}
 				if def != nil {
-					in := &instance{typ: typ, title: title, def: def, defFile: p, params: attrs, unsettled: unsettled, parent: k, file: s.file, line: b.Line}
-					in.c = s.c.newContainer(k)
+					shown := title
+					if tv.Secret {
+						shown = hidden
+					}
+					in := &instance{typ: typ, title: title, secret: tv.Secret, def: def, defFile: p, params: attrs, unsettled: unsettled, defs: defs, cond: cond, parent: k, file: s.file, line: b.Line}
+					in.c = s.c.newContainer(k, typ, shown)
 					if bwhy == "" {
 						bwhy = metaparam(attrs, unsettled)
 					}
@@ -749,7 +949,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 					}
 					key := refKey(typ, title)
 					if s.c.instances[key] != nil && branch == "" {
-						s.c.fail(s.file, b.Line, "declares "+ref2s(ref)+" a second time, which Puppet refuses")
+						s.c.fail(s.file, b.Line, "declares "+refOf(typ, shown)+" a second time, which Puppet refuses")
 						return nil, nil
 					}
 					s.c.instances[key] = in
@@ -757,23 +957,29 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 					ctr = in.c
 					break
 				}
-				r := s.c.add(typ, st.Name, title, s.file, b.Line, attrs, k, branch)
+				r := s.c.add(typ, title, tv.Secret, s.file, b.Line, attrs, k, branch)
 				if r == nil {
 					return nil, nil
 				}
-				if why := s.c.fileWhy(p); why != "" {
+				switch why := s.c.fileWhy(p); {
+				case r.why != "":
+				case secret != "":
+					r.why = secret
+				case why != "":
 					r.why = "is a " + typ + ", which " + why
-				} else {
+				default:
 					r.why = "is a " + typ + ", which is neither one of Puppet's own types nor a defined type in a module on the modulepath; custom types in lib/puppet/type stay for review"
 				}
 				continue
 			default:
-				r := s.c.add(typ, st.Name, title, s.file, b.Line, attrs, k, branch)
+				r := s.c.add(typ, title, tv.Secret, s.file, b.Line, attrs, k, branch)
 				if r == nil {
 					return nil, nil
 				}
 				switch {
 				case r.why != "":
+				case secret != "":
+					r.why = secret
 				case bwhy != "":
 					r.why = bwhy
 				case len(unsettled) > 0:
@@ -813,6 +1019,9 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 	return refs, nil
 }
 
+// hidden stands in for a title that holds a secret, wherever one is shown.
+const hidden = "(a title that holds a secret)"
+
 // metaparams are Puppet's metaparameters other than the relationship
 // ones, which a class or defined type takes besides its parameters.
 var metaparams = map[string]bool{"alias": true, "audit": true, "loglevel": true, "noop": true, "schedule": true, "stage": true, "tag": true}
@@ -831,13 +1040,6 @@ func metaparam(attrs map[string]pp.Value, unsettled map[string]string) string {
 		}
 	}
 	return ""
-}
-
-func ref2s(v pp.Value) string {
-	if len(v.Items) == 1 && v.Items[0].Kind == pp.String {
-		return v.Str + "[" + v.Items[0].Str + "]"
-	}
-	return v.Str + "[...]"
 }
 
 func sortedKeys(m map[string]string) []string {
@@ -875,13 +1077,13 @@ func titlesOf(v pp.Value) ([]string, bool) {
 }
 
 // add adds a resource of a type that isn't a defined type to the catalog.
-func (c *catalog) add(typ, written, title, file string, line int, attrs map[string]pp.Value, k *container, branch string) *resource {
+func (c *catalog) add(typ, title string, secret bool, file string, line int, attrs map[string]pp.Value, k *container, branch string) *resource {
 	key := refKey(typ, title)
-	if old := c.index[key]; old != nil && branch == "" && old.why == "" {
-		c.fail(file, line, "declares "+written+"["+title+"] a second time, which Puppet refuses; the first is at "+old.file+" line "+strconv.Itoa(old.line))
+	r := &resource{typ: typ, title: title, file: file, line: line, attrs: attrs, secret: secret, inBranch: branch != ""}
+	if old := c.index[key]; old != nil && branch == "" && !old.inBranch {
+		c.fail(file, line, "declares "+r.ref()+" a second time, which Puppet refuses; the first is at "+old.file+" line "+strconv.Itoa(old.line))
 		return nil
 	}
-	r := &resource{typ: typ, title: title, file: file, line: line, attrs: attrs}
 	if branch != "" {
 		r.why = "is " + branch
 	}
@@ -930,11 +1132,15 @@ func (c *catalog) evalDefine(in *instance) error {
 		if n > 0 {
 			reason += ", so its " + stay(n)
 		}
-		c.classIssues = append(c.classIssues, convert.Issue{Task: refOf(in.typ, in.title), File: in.file, Line: in.line, Reason: reason})
+		shown := in.title
+		if in.secret {
+			shown = hidden
+		}
+		c.classIssues = append(c.classIssues, convert.Issue{Task: refOf(in.typ, shown), File: in.file, Line: in.line, Reason: reason})
 		return nil
 	}
-	s := &scope{c: c, class: in.typ, vars: map[string]pp.Value{}, why: map[string]string{}, defaults: map[string]bool{}, file: in.defFile}
-	s.vars["title"] = pp.Value{Kind: pp.String, Str: in.title}
+	s := newScope(c, in.typ, in.defFile, in.cond)
+	s.vars["title"] = pp.Value{Kind: pp.String, Str: in.title, Secret: in.secret}
 	s.vars["name"] = s.vars["title"]
 	params := in.params
 	if n, ok := params["name"]; ok {
@@ -946,7 +1152,7 @@ func (c *catalog) evalDefine(in *instance) error {
 			}
 		}
 	}
-	if !s.bind(def.Params, params, in.unsettled, in.typ, in.file, in.line) {
+	if !s.bind(def.Params, params, in.unsettled, in.defs, false, in.typ, in.file, in.line) {
 		return nil
 	}
 	return s.eval(def.Body, in.c, "")
@@ -971,7 +1177,7 @@ func (s *scope) chain(st *pp.Stmt, k *container, branch string) error {
 		}
 		sides = append(sides, []pp.Value{v})
 	}
-	if s.c.failed != "" || branch != "" {
+	if s.c.failed != "" {
 		return nil
 	}
 	for i, a := range st.Arrows {
@@ -979,11 +1185,10 @@ func (s *scope) chain(st *pp.Stmt, k *container, branch string) error {
 		if a == "<-" || a == "<~" {
 			from, to = to, from
 		}
-		for _, f := range from {
-			for _, t := range to {
-				s.c.rels = append(s.c.rels, rel{from: f, to: t, refresh: a == "~>" || a == "<~", file: s.file, line: st.Line})
-			}
-		}
+		// A relationship between arrays is one between every pair, which
+		// relate expands; it's kept whole here.
+		f, t := pp.Value{Kind: pp.Array, Items: from}, pp.Value{Kind: pp.Array, Items: to}
+		s.c.rels = append(s.c.rels, rel{from: f, to: t, refresh: a == "~>" || a == "<~", file: s.file, line: st.Line, branch: branch})
 	}
 	return nil
 }
@@ -1037,6 +1242,9 @@ func (c *catalog) ends(v pp.Value) ([]int, []*resource, string) {
 			}
 		}
 		if k == nil {
+			if t.Secret || v.Secret {
+				title = hidden
+			}
 			return nil, nil, "names " + v.Str + "[" + title + "], which isn't in the catalog"
 		}
 		out = append(out, k.start, k.end)
@@ -1073,7 +1281,14 @@ func (c *catalog) within(k *container) []*resource {
 // relate adds the relationships and autorequires to the graph.
 func (c *catalog) relate() {
 	for i := range c.rels {
+		if c.failed != "" {
+			return
+		}
 		r := &c.rels[i]
+		if r.branch != "" {
+			c.inBranch(r)
+			continue
+		}
 		var from, to []int
 		var reach []*resource
 		var why string
@@ -1090,8 +1305,8 @@ func (c *catalog) relate() {
 			c.badRef(r, why)
 			continue
 		}
-		for f := 1; f < len(from); f += 2 {
-			for t := 0; t < len(to); t += 2 {
+		for f := 1; f < len(from) && c.failed == ""; f += 2 {
+			for t := 0; t < len(to) && c.failed == ""; t += 2 {
 				c.edge(from[f], to[t])
 			}
 		}
@@ -1105,6 +1320,33 @@ func (c *catalog) relate() {
 		}
 	}
 	c.autorequire()
+}
+
+// inBranch leaves both ends of a relationship in a branch the converter
+// can't settle for review: Puppet orders them only on the hosts that take
+// the branch.
+func (c *catalog) inBranch(r *rel) {
+	why := "is in a relationship at " + r.file + " line " + strconv.Itoa(r.line) + " " + r.branch
+	for _, side := range []pp.Value{r.from, r.to} {
+		if side.Kind == 0 {
+			continue
+		}
+		_, reach, _ := c.ends(side)
+		for _, x := range reach {
+			if x.why == "" {
+				x.why = why
+			}
+		}
+	}
+	for _, k := range []*container{r.fromC, r.toC} {
+		if k != nil {
+			for _, x := range c.within(k) {
+				if x.why == "" {
+					x.why = why
+				}
+			}
+		}
+	}
 }
 
 // badRef handles a relationship with something not in the catalog, which
@@ -1216,18 +1458,27 @@ func (c *catalog) sort() {
 		}
 	}
 	if done < len(c.nodes) {
-		cyc := c.cycle(in)
+		text, first := c.cycle(in)
 		c.sorted = nil
-		c.fail(cyc[0].file, cyc[0].line, "is in a dependency cycle, "+cycleText(cyc)+", so Puppet refuses the catalog")
+		file, line := "", 0
+		if first != nil {
+			file, line = first.file, first.line
+		}
+		c.fail(file, line, "is in a dependency cycle, "+text+", so Puppet refuses the catalog")
 	}
 }
 
 // cycle finds a cycle among the nodes left with dependencies, from the
-// resource added to the catalog first.
-func (c *catalog) cycle(in []int) []*resource {
+// resource added to the catalog first, and names it as Puppet does: by
+// its resources, or by its classes and defined types when it has none,
+// as a class that requires or contains itself does.
+func (c *catalog) cycle(in []int) (string, *resource) {
 	start := -1
 	for i, n := range c.nodes {
-		if in[i] > 0 && n.res != nil && (start < 0 || n.prio < c.nodes[start].prio) {
+		if in[i] == 0 {
+			continue
+		}
+		if start < 0 || n.res != nil && (c.nodes[start].res == nil || n.prio < c.nodes[start].prio) {
 			start = i
 		}
 	}
@@ -1252,35 +1503,47 @@ func (c *catalog) cycle(in []int) []*resource {
 		trail = append(trail, n)
 		n = back[n]
 	}
-	var out []*resource
+	var rs []*resource
 	for i := len(trail) - 1; i >= 0; i-- {
 		if r := c.nodes[trail[i]].res; r != nil {
-			out = append(out, r)
+			rs = append(rs, r)
 		}
 	}
-	// Start at the resource declared first, as Puppet names the cycle.
-	first := 0
-	for i, r := range out {
-		if r.prio < out[first].prio {
-			first = i
+	var names []string
+	var first *resource
+	if len(rs) > 0 {
+		// Start at the resource declared first, as Puppet names the cycle.
+		at := 0
+		for i, r := range rs {
+			if r.prio < rs[at].prio {
+				at = i
+			}
+		}
+		rs = append(rs[at:], rs[:at]...)
+		first = rs[0]
+		for _, r := range rs {
+			names = append(names, r.ref())
+		}
+	} else {
+		for i := len(trail) - 1; i >= 0; i-- {
+			if n := refOf(c.nodes[trail[i]].typ, c.nodes[trail[i]].title); len(names) == 0 || names[len(names)-1] != n {
+				names = append(names, n)
+			}
+		}
+		if len(names) > 1 && names[0] == names[len(names)-1] {
+			names = names[:len(names)-1]
 		}
 	}
-	return append(out[first:], out[:first]...)
-}
-
-func cycleText(rs []*resource) string {
-	var b strings.Builder
-	for _, r := range append(rs, rs[0]) {
-		if b.Len() > 0 {
-			b.WriteString(" => ")
-		}
-		b.WriteString(r.ref())
-	}
-	return b.String()
+	return strings.Join(append(names, names[0]), " => "), first
 }
 
 // ref is the resource as Puppet writes a reference to it.
-func (r *resource) ref() string { return refOf(r.typ, r.title) }
+func (r *resource) ref() string {
+	if r.secret {
+		return refOf(r.typ, hidden)
+	}
+	return refOf(r.typ, r.title)
+}
 
 func refOf(typ, title string) string {
 	segs := strings.Split(typ, "::")
@@ -1367,7 +1630,11 @@ func (c *catalog) write(name string) {
 	if c.failed != "" {
 		c.res.Review = append(c.res.Review, convert.Issue{Task: "Class[" + name + "]", File: c.failFile, Line: c.failLine, Reason: c.failed})
 		cb.AppendNewline()
-		convert.Comment(cb, "TODO(convert): The catalog ("+c.failFile+" line "+strconv.Itoa(c.failLine)+") "+c.failed+".")
+		at := ""
+		if c.failFile != "" {
+			at = " (" + c.failFile + " line " + strconv.Itoa(c.failLine) + ")"
+		}
+		convert.Comment(cb, "TODO(convert): The catalog"+at+" "+c.failed+".")
 		c.res.HCL = hclwrite.Format(f.Bytes())
 		return
 	}

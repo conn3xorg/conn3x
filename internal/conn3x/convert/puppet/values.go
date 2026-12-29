@@ -7,22 +7,46 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet/pp"
 )
 
 // facts are the top-scope variables that hold what the host says.
 var facts = map[string]bool{"facts": true, "trusted": true, "server_facts": true}
 
+const (
+	// maxText is the longest text a value may settle to, and maxItems the
+	// most values an array or hash may hold, nested ones counted: past
+	// them, values doubled in a loop of assignments would take the
+	// machine's memory.
+	maxText  = 1 << 20
+	maxItems = 100_000
+)
+
+// size is how many values v holds, itself included. A settled array,
+// hash or type keeps it in Int, which they don't otherwise use.
+func size(v pp.Value) int64 {
+	switch v.Kind {
+	case pp.Array, pp.Hash, pp.Type:
+		return v.Int
+	}
+	return 1
+}
+
 // settle is what v comes to as Puppet compiles the catalog, or why the
 // converter can't say at convert time. A settled value is a literal, an
-// array or hash of them, or a type such as a reference.
+// array or hash of them, or a type such as a reference. A value read from
+// a variable or hash key named like a secret, or text that looks like
+// one, is marked Secret, and so is anything built from it.
 func (s *scope) settle(v pp.Value) (pp.Value, string) {
 	switch v.Kind {
 	case pp.String:
 		if v.Items == nil {
+			v.Secret = convert.LooksSecret(v.Str)
 			return v, ""
 		}
 		var b strings.Builder
+		secret := false
 		for _, p := range v.Items {
 			if p.Kind == pp.String {
 				b.WriteString(p.Str)
@@ -36,11 +60,18 @@ func (s *scope) settle(v pp.Value) (pp.Value, string) {
 			if !ok {
 				return v, "interpolates a value that isn't text, a whole number or a boolean"
 			}
+			if b.Len()+len(t) > maxText {
+				return v, "builds text longer than " + strconv.Itoa(maxText) + " bytes"
+			}
 			b.WriteString(t)
+			secret = secret || pv.Secret
 		}
-		return pp.Value{Kind: pp.String, Line: v.Line, Str: b.String()}, ""
-	case pp.Array, pp.Type:
+		out := pp.Value{Kind: pp.String, Line: v.Line, Str: b.String()}
+		out.Secret = secret || convert.LooksSecret(out.Str)
+		return out, ""
+	case pp.Array, pp.Type, pp.Hash:
 		out := v
+		out.Int = 1
 		out.Items = make([]pp.Value, len(v.Items))
 		for i, it := range v.Items {
 			sv, why := s.settle(it)
@@ -48,21 +79,26 @@ func (s *scope) settle(v pp.Value) (pp.Value, string) {
 				return v, why
 			}
 			out.Items[i] = sv
+			out.Int += size(sv)
+			out.Secret = out.Secret || sv.Secret
 		}
-		return out, ""
-	case pp.Hash:
-		out := v
-		out.Keys, out.Items = make([]pp.Value, len(v.Keys)), make([]pp.Value, len(v.Items))
-		for i := range v.Keys {
-			k, why := s.settle(v.Keys[i])
-			if why != "" {
-				return v, why
+		if v.Kind == pp.Hash {
+			out.Keys = make([]pp.Value, len(v.Keys))
+			for i := range v.Keys {
+				k, why := s.settle(v.Keys[i])
+				if why != "" {
+					return v, why
+				}
+				if k.Kind == pp.String && convert.Secretish(k.Str) {
+					out.Items[i].Secret = true
+				}
+				out.Keys[i] = k
+				out.Int += size(k)
+				out.Secret = out.Secret || out.Items[i].Secret || k.Secret
 			}
-			it, why := s.settle(v.Items[i])
-			if why != "" {
-				return v, why
-			}
-			out.Keys[i], out.Items[i] = k, it
+		}
+		if out.Int > maxItems {
+			return v, "builds more than " + strconv.Itoa(maxItems) + " values"
 		}
 		return out, ""
 	case pp.Var:
@@ -75,9 +111,11 @@ func (s *scope) settle(v pp.Value) (pp.Value, string) {
 			if why != "" {
 				return v, why
 			}
+			secret := val.Secret
 			if val, why = index(val, kv); why != "" {
 				return v, "reads $" + v.Str + "[...], which " + why
 			}
+			val.Secret = val.Secret || secret
 		}
 		return val, ""
 	case pp.Call:
@@ -176,43 +214,47 @@ func (s *scope) local(name, written string) (pp.Value, string) {
 	if why := s.why[name]; why != "" {
 		return pp.Value{}, "reads $" + written + ", which " + why
 	}
-	if v, ok := s.vars[name]; ok {
-		if s.defaults[name] {
-			s.c.usedDefaults = append(s.c.usedDefaults, s.class+"::"+name)
-		}
-		return v, ""
+	v, ok := s.vars[name]
+	if !ok {
+		return pp.Value{}, "reads $" + written + ", which isn't set in " + s.class + "; it may be a fact or set in site.pp, which convert puppet -class doesn't read"
 	}
-	return pp.Value{}, "reads $" + written + ", which isn't set in " + s.class + "; it may be a fact or set in site.pp, which convert puppet -class doesn't read"
+	if s.defaults[name] {
+		s.c.usedDefaults = append(s.c.usedDefaults, s.class+"::"+name)
+	}
+	// What it was set from read these defaults.
+	s.c.usedDefaults = append(s.c.usedDefaults, s.defs[name]...)
+	if convert.Secretish(name) {
+		v.Secret = true
+	}
+	return v, ""
 }
 
-// index is v[k].
+// index is v[k]: from the end for a negative index, as Puppet reads one.
 func index(v, k pp.Value) (pp.Value, string) {
 	switch {
 	case v.Kind == pp.Array && k.Kind == pp.Int:
-		if k.Int >= 0 && k.Int < int64(len(v.Items)) {
-			return v.Items[k.Int], ""
+		i := k.Int
+		if i < 0 {
+			i += int64(len(v.Items))
+		}
+		if i >= 0 && i < int64(len(v.Items)) {
+			return v.Items[i], ""
 		}
 		return pp.Value{Kind: pp.Undef}, ""
-	case v.Kind == pp.Hash:
+	case v.Kind == pp.Hash && (k.Kind == pp.String || k.Kind == pp.Int):
 		for i, hk := range v.Keys {
-			if same(hk, k) {
+			if hk.Kind != pp.String && hk.Kind != pp.Int {
+				return pp.Value{}, "has a key the converter doesn't compare"
+			}
+			if hk.Kind == k.Kind && (k.Kind == pp.String && hk.Str == k.Str || k.Kind == pp.Int && hk.Int == k.Int) {
 				return v.Items[i], ""
 			}
 		}
 		return pp.Value{Kind: pp.Undef}, ""
+	case v.Kind == pp.Hash:
+		return pp.Value{}, "reads it with a key the converter doesn't compare"
 	}
 	return pp.Value{}, "the converter doesn't read from that value"
-}
-
-// same is whether two hash keys are the same key: exactly, unlike ==.
-func same(a, b pp.Value) bool {
-	switch {
-	case a.Kind == pp.String && b.Kind == pp.String:
-		return a.Str == b.Str
-	case a.Kind == pp.Int && b.Kind == pp.Int:
-		return a.Int == b.Int
-	}
-	return false
 }
 
 // interpolated is v as Puppet writes it into a string.
@@ -241,6 +283,17 @@ func truthy(v pp.Value) bool {
 	return true
 }
 
+// lower folds A to Z only, as Puppet does when it compares text.
+func lower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
 // equal is Puppet's ==, which compares text without regard to case, and
 // numbers by value.
 func equal(a, b pp.Value) (bool, string) {
@@ -257,24 +310,25 @@ func equal(a, b pp.Value) (bool, string) {
 		y, ok := num(b)
 		return ok && x == y, ""
 	}
-	if a.Kind == pp.Hash || b.Kind == pp.Hash || a.Kind == pp.Regex || b.Kind == pp.Regex {
+	switch {
+	case a.Kind == pp.Hash || b.Kind == pp.Hash || a.Kind == pp.Regex || b.Kind == pp.Regex:
 		return false, "compares a hash or a regex, which the converter doesn't yet"
-	}
-	if a.Kind != b.Kind {
+	case a.Kind == pp.Type || b.Kind == pp.Type:
+		// A data type matches the values of that type, which the converter
+		// doesn't check.
+		return false, "compares a data type, which the converter doesn't yet"
+	case a.Kind == pp.Default || b.Kind == pp.Default:
+		return false, "compares default, which the converter doesn't yet"
+	case a.Kind != b.Kind:
 		return false, ""
 	}
 	switch a.Kind {
 	case pp.String:
-		return strings.EqualFold(a.Str, b.Str), ""
+		return lower(a.Str) == lower(b.Str), ""
 	case pp.Bool:
 		return a.Bool == b.Bool, ""
-	case pp.Undef, pp.Default:
+	case pp.Undef:
 		return true, ""
-	case pp.Type:
-		if !strings.EqualFold(a.Str, b.Str) {
-			return false, ""
-		}
-		fallthrough
 	case pp.Array:
 		if len(a.Items) != len(b.Items) {
 			return false, ""
@@ -297,7 +351,7 @@ func in(a, b pp.Value) (bool, string) {
 		if a.Kind != pp.String {
 			return false, "tests in with something other than text in text"
 		}
-		return strings.Contains(strings.ToLower(b.Str), strings.ToLower(a.Str)), ""
+		return strings.Contains(lower(b.Str), lower(a.Str)), ""
 	case pp.Array, pp.Hash:
 		items := b.Items
 		if b.Kind == pp.Hash {

@@ -92,13 +92,16 @@ type Value struct {
 	Bool  bool
 	Bare  bool
 	paren bool // written in parentheses
-	Line  int
-	Str   string
-	Int   int64
-	Float float64
-	Items []Value
-	Keys  []Value
-	Of    *Value
+	// Secret is for a converter to mark a value that holds, or is built
+	// from, a secret; the reader never sets it.
+	Secret bool
+	Line   int
+	Str    string
+	Int    int64
+	Float  float64
+	Items  []Value
+	Keys   []Value
+	Of     *Value
 }
 
 // StmtKind is the kind of a Stmt.

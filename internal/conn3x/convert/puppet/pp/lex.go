@@ -150,8 +150,8 @@ func (l *lexer) run(inBrace bool) *refusal {
 			if err := l.variable(); err != nil {
 				return err
 			}
-		// In ${}, a bare name is a variable's, and those may start with _.
-		case isLower(c) || c == ':' && l.peekc(1) == ':' && isLower(l.peekc(2)) || inBrace && c == '_' && isWord(l.peekc(1)):
+		// A bare name first in ${} is a variable's, which may start with _.
+		case isLower(c) || c == ':' && l.peekc(1) == ':' && isLower(l.peekc(2)) || inBrace && len(l.toks) == 0 && c == '_' && isWord(l.peekc(1)):
 			l.word(tName)
 		case isUpper(c):
 			l.word(tType)
