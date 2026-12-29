@@ -193,7 +193,11 @@ set -euo pipefail
 # budget. The rest is room for #2430 and #2435, still open and
 # unmeasured, at about the 4 KB that #1961 took, or the 7 KB that #2419
 # and #2420 took together.
-converter_budget=4680000
+# 4,681 KB (29 Dec 2026): passing a play's become password file to the
+# role circuits it calls (#2430) grows the converters from 4,673,127 to
+# 4,677,554 bytes locally on main at f9f1bbed, and CI measured 4,677 KB
+# at d9ef54c8, less than 3 KB under the old budget; 3 KB to spare.
+converter_budget=4681000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
