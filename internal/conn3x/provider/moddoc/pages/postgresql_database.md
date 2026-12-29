@@ -65,13 +65,13 @@ step "scratch_db" {
 
 **What the host needs.** PostgreSQL has to be installed and running, and `psql` has to be on the host. Conn3x runs it with `runuser -u postgres`, which needs root, so set `become = true` in the circuit's `ssh` block unless you log in as root. Every statement goes to `psql` on stdin, never on a command line.
 
-**Reading.** On every plan, Conn3x reads the database's owner and encoding from `pg_database`. `in_sync` is true when the database exists and has what you set. Anything you leave unset isn't compared. Encodings are compared without case or hyphens, so `utf-8` matches the `UTF8` PostgreSQL reports.
+**Reading.** On every plan, Conn3x reads the database's owner and encoding from `pg_database`. `in_sync` is true when the database exists and has what you set. Anything you leave unset isn't compared. Encodings are compared without regard to case, so `utf8` matches the `UTF8` PostgreSQL reports.
 
 **Applying.** A missing database is made with `CREATE DATABASE`, with `OWNER` when you set `owner`. An existing one whose owner differs gets `ALTER DATABASE ... OWNER TO`. Conn3x then reads the database again, and if it still doesn't match, the apply fails with `database <name> isn't as set after the change`, naming the owner and encoding the server kept.
 
 **Drift.** If someone hands the database to another role, the next plan shows it out of sync and the apply gives it back. If someone drops it, the next apply makes it again, empty. Once it matches, a plan shows no changes and the apply sends nothing to the server.
 
-**Encoding.** A new database with `encoding` is made from `template0`, which takes any encoding. PostgreSQL can't change a database's encoding afterwards, so a database that already has another one fails the apply, saying so, instead of planning a change on every run. Dump it, make it again with the new encoding, and restore.
+**Encoding.** A new database with `encoding` is made from `template0`, which takes any encoding. PostgreSQL can't change a database's encoding afterwards. A database that already has another one is out of sync, so every plan shows an update, and every apply fails with `database <name> is <encoding>, and PostgreSQL can't change a database's encoding`. Dump it, make it again with the new encoding, and restore.
 
 **Changes.** Changing `owner` hands the database to that role. Changing `name` doesn't rename anything: Conn3x makes a new, empty database, and `on_remove` decides what happens to the old one.
 

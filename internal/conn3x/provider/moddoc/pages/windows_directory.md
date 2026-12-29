@@ -60,7 +60,7 @@ step "app_folders" {
 }
 ```
 
-The `acl` on `C:\app` matters on a fresh image: on the Azure Windows Server image the examples use, every signed-in user can otherwise change a new folder at the top of the drive.
+The `acl` on `C:\app` matters on a fresh image: on the Azure runner image the Windows tests use, a new folder under `C:\` otherwise inherits Modify for Authenticated Users.
 
 Adopt a folder the host already has, rather than make it:
 

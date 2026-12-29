@@ -43,13 +43,14 @@ step "deployers" {
 }
 ```
 
-Name members by SID when the name differs between hosts or languages. `S-1-5-32-545` is Users and `S-1-5-11` is Authenticated Users on every Windows host:
+Let one monitoring account read the event logs, and take out anyone else in the group:
 
 ```hcl
 step "log_readers" {
   windows_group {
-    name    = "Event Log Readers"
-    members = ["S-1-5-11"]
+    name          = "Event Log Readers"
+    members       = ["svc-monitor"]
+    authoritative = true
   }
 }
 ```

@@ -1,6 +1,6 @@
 Use `timezone` to set a host's time zone by its IANA name, such as `Europe/Dublin` or `UTC`. A host has one time zone, so a circuit needs only one `timezone` step.
 
-Log timestamps, cron schedules and `date` output all follow it. A fleet where half the hosts say `UTC` and half say `America/New_York` makes every incident timeline harder to read, which is why most circuits set it once, near the top.
+Log timestamps, cron schedules and `date` output all follow it. A fleet where half the hosts say `UTC` and half say `America/New_York` makes every incident timeline harder to read.
 
 ## Example usage
 
@@ -55,7 +55,7 @@ step "clock" {
 ## Common errors
 
 - `time zone "Europe Dublin" is not an IANA name such as Europe/Dublin or UTC`: `name` has a character a zone name can't have, such as a space. Zone names are letters, digits, `_`, `+` and `-`, in parts split by `/`. Conn3x checks this before it connects.
-- `unknown time zone Mars/Olympus; is the tzdata package installed?`: the name has the right shape, but there's no file for it under `/usr/share/zoneinfo`. Check the spelling, which is case-sensitive, or add a `package` step for `tzdata` before this one.
+- `timezone Mars/Olympus: unknown time zone 'Mars/Olympus'; is the tzdata package installed?`: the name has the right shape, but there's no file for it under `/usr/share/zoneinfo`. Check the spelling, which is case-sensitive, or add a `package` step for `tzdata` before this one.
 
 ## Platforms
 

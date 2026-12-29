@@ -2,7 +2,7 @@
 
 Use `eos_hostname` to name an Arista EOS switch. The change goes through a config session with a revert timer, like every EOS step, including the wait before the confirm, which since v0.10.0 is paid once per switch per apply, not once per step; see [`eos_config`](/modules/eos_config).
 
-On EOS the name is one top-level line of the running config, `hostname leaf1`, and that line is all this step owns. Nothing else in the config changes, and nothing is written to a file on the switch's Linux side.
+On EOS the name is one top-level line of the running config, `hostname leaf1`, and that line is all this step owns. Nothing else in the config changes. Like every EOS commit, it ends with the running config copied to startup-config.
 
 ## Example usage
 

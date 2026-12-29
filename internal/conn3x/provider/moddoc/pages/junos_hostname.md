@@ -53,7 +53,7 @@ hostname "sw 1" must be letters, digits, hyphens and dots, starting and ending w
 
 ## Common errors
 
-- **Logging in as `root`.** Refused at plan, before Conn3x connects: root's login starts in a shell, not the Junos CLI. Log in as a user of class `super-user`, such as `set system login user ops class super-user`.
+- **Logging in as `root`.** Refused at `conn3x validate`, before Conn3x connects: root's login starts in a shell, not the Junos CLI. Log in as a user of class `super-user`, such as `set system login user ops class super-user`.
 - **`become` or `become_password_file` in the `ssh` block.** Refused at validate: "Junos has no sudo. Log in as a user of class super-user, and remove become from this ssh block."
 - **A commit is already waiting.** If an earlier `commit confirmed` hasn't been confirmed, most likely from an apply that lost its session, the apply stops before it sends anything and says so. Apply again once it has rolled back.
 - **`confirm_after` out of range.** It must be at least `5s` and under `4m`, so the confirm lands before the five-minute rollback.
