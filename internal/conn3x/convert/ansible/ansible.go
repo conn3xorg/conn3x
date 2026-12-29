@@ -901,8 +901,9 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 		}
 	}
 	var group *Group
-	// A hidden pattern isn't the group hosts_left_out the inventory may have.
-	hidden := strings.HasPrefix(hostsKey, "\x01")
+	// A hidden pattern isn't the group hosts_left_out the inventory may have,
+	// and one with whitespace inside selects what the converter can't tell.
+	hidden := strings.HasPrefix(hostsKey, "\x01") || spaced(hosts)
 	if c.inv != nil && !hidden {
 		// The first pass's groups serve the second: each is resolved once.
 		if g, ok := c.groups[hosts]; ok {
@@ -1234,8 +1235,8 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	if _, may := sel.Vaulted(""); may && mayPass == "" {
 		mayPass = "a Vault-encrypted group_vars or host_vars file"
 	}
-	// Hosts no pattern names, hidden, Jinja or an unread list, may be any
-	// of the inventory's, so a key anywhere in it may apply (#2438).
+	// Hosts no pattern names, hidden, spaced, Jinja or an unread list, may
+	// be any of the inventory's, so a key anywhere in it may apply (#2438).
 	maySet := " may set a become password, which the converter can't read"
 	if c.inv != nil && (hidden || hosts == "" || jinjaIn(hosts)) && mayPass == "" {
 		inv := c.inv.anyGroup()
@@ -4441,11 +4442,24 @@ func hostsOf(n *yaml.Node) string {
 	for _, e := range seq(n) {
 		s := scalar(e)
 		c := strings.Count(s, ":")
-		if e.Kind != yaml.ScalarNode || e.ShortTag() != "!!str" || jinjaIn(s) || strings.ContainsAny(strings.TrimSpace(s), " \t\r\n") && !strings.Contains(s, ",") || c > 0 && (c > 5 || strings.Contains(s, "::") || strings.Contains(s, ",") || strings.Trim(s[strings.LastIndex(s, ":"):], ":0123456789") == "") {
+		if e.Kind != yaml.ScalarNode || e.ShortTag() != "!!str" || jinjaIn(s) || spaced(s) || c > 0 && (c > 5 || strings.Contains(s, "::") || strings.Contains(s, ",") || strings.Trim(s[strings.LastIndex(s, ":"):], ":0123456789") == "") {
 			return ""
 		}
 	}
 	return strings.Join(listOf(n), ":")
+}
+
+// spaced reports whether a term of the pattern s, cut at "," and ":", has
+// whitespace inside, by Python's \s: Ansible splits there or keeps the
+// term whole, and strips U+001C to U+001F, which hostpattern keeps, so the
+// converter can't tell which hosts it selects (#2435).
+func spaced(s string) bool {
+	for _, t := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ':' }) {
+		if strings.ContainsFunc(strings.TrimSpace(t), func(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }) {
+			return true
+		}
+	}
+	return false
 }
 
 // listOf reads a string or a list of strings.
