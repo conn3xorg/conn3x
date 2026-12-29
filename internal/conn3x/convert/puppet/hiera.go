@@ -13,7 +13,7 @@
 // by an allowlist, and anything not on it leaves every resource for
 // review. On it, at top scope or in a node, if, unless or case of them:
 // include, contain and require; an assignment, a test or a case on values
-// that name no type but a data type; resource defaults, Type { }, for
+// that name no type but a data type and render no template or epp; resource defaults, Type { }, for
 // which every resource of that type, and everything a defined type of
 // that name declares, stays for review, or every resource for Class { };
 // and a statement the reader skips that's plain (pp.Stmt.Plain): only

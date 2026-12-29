@@ -414,10 +414,14 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 						unknown(at + " calls fail, which refuses the catalog on the nodes that reach it")
 					} else if !plainValues(s.Args...) {
 						unknown(at + " " + s.Name + "s a reference or a type")
+					} else if f := renders(s.Args...); f != "" {
+						unknown(at + " " + s.Name + "s what " + f + " renders, and a template can declare resources")
 					}
 				case pp.Assign:
 					if !plainValues(s.Value) {
 						unknown(at + " assigns $" + s.Name + " a reference or a type")
+					} else if f := renders(s.Value); f != "" {
+						unknown(at + " assigns $" + s.Name + " what " + f + " renders, and a template can declare resources")
 					}
 				case pp.Unknown:
 					if !s.Plain {
@@ -428,10 +432,14 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 				case pp.If, pp.Case:
 					if s.Kind == pp.Case && !plainValues(s.Value) {
 						unknown(at + " has a case on a reference or a type")
+					} else if f := renders(s.Value); s.Kind == pp.Case && f != "" {
+						unknown(at + " has a case on what " + f + " renders, and a template can declare resources")
 					}
 					for _, b := range s.Branches {
 						if b.Cond != nil && !plainValues(*b.Cond) || !plainValues(b.Matches...) {
 							unknown(at + " has a test with a reference or a type")
+						} else if f := renders(b.Matches...); f != "" || b.Cond != nil && renders(*b.Cond) != "" {
+							unknown(at + " has a test on what a template renders, and a template can declare resources")
 						}
 						walk(b.Body)
 					}
@@ -461,6 +469,29 @@ func plainValues(vs ...pp.Value) bool {
 		}
 	}
 	return true
+}
+
+// renders is the name of the first template or epp call in vs, or "":
+// an ERB or EPP template can call functions, create_resources among them,
+// so the main manifest's values can't render one. lookup and file can't.
+func renders(vs ...pp.Value) string {
+	for _, v := range vs {
+		if v.Kind == pp.Call && (v.Str == "template" || v.Str == "epp") {
+			return v.Str
+		}
+		if f := renders(v.Items...); f != "" {
+			return f
+		}
+		if f := renders(v.Keys...); f != "" {
+			return f
+		}
+		if v.Of != nil {
+			if f := renders(*v.Of); f != "" {
+				return f
+			}
+		}
+	}
+	return ""
 }
 
 // distrust leaves for review what resource defaults, in the main
