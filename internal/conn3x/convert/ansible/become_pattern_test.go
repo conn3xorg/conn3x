@@ -170,7 +170,11 @@ func TestConvertHostsList(t *testing.T) {
 				}
 				return
 			}
-			// The list's output is the string pattern's, byte for byte.
+			// The list's output is the string pattern's, byte for byte, but
+			// a string with a comma splits at commas alone (#2448).
+			if strings.Contains(tc.as, ",") {
+				return
+			}
 			wantHCL, wantR := convert(t, "'"+tc.as+"'", tc.method, tc.file, tc.vars)
 			if hcl != wantHCL || r != wantR {
 				t.Errorf("list %s gave\n%s\n%s\nwant, as %q,\n%s\n%s", tc.hosts, hcl, r, tc.as, wantHCL, wantR)
@@ -386,7 +390,7 @@ func TestConvertBecomeDoasNotices(t *testing.T) {
 		return string(res.HCL), reasons(res)
 	}
 	sudoMay := "becomes with sudo, but the inventory sets ansible_become_method to doas, and "
-	sudoTail := ", on hosts the converter can't tell are this play's or not; those hosts may become with doas and a password, which Conn3x supports only with a permit nopass rule"
+	sudoTail := ", on hosts the converter can't tell are this play's or not; those hosts may become with doas and a password, which Conn3x doesn't support yet; give them a circuit of their own with become_method = \"doas\" in its ssh block, or set that here if every host uses doas, and add a permit nopass rule"
 	refused := "; with doas refused, the steps below become with sudo and no password"
 	vaultPass := "ansible_become_pass: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n"
 	for shape, hosts := range map[string]string{
@@ -456,5 +460,73 @@ func TestConvertBecomeDoasNotices(t *testing.T) {
 				t.Errorf("want no become_password_file and no doas\n%s", hcl)
 			}
 		})
+	}
+}
+
+// A string hosts: with a comma splits at commas alone in Ansible, so a
+// colon stays inside a term: "h1,!p1:x" excludes no host. The converter
+// reads such a pattern as no hosts at all, as it reads a list item with
+// both (#2448), and doas by its collection name counts as doas (#2450).
+func TestConvertHostsCommaMode(t *testing.T) {
+	const secret = "ZZScomma2448"
+	convert := func(t *testing.T, hosts, method, p1, extra string) (string, string) {
+		s := "- hosts: " + hosts + "\n  become: true\n"
+		if method != "" {
+			s += "  become_method: " + method + "\n"
+		}
+		inv := "[web]\nh1 ansible_host=192.0.2.1\n[db]\nd1 ansible_host=192.0.2.3\np1 ansible_host=192.0.2.4 " + p1 + "\n" + extra
+		dir := writeRole(t, map[string]string{"site.yml": s + "  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n", "hosts.ini": inv})
+		i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaks(t, res, secret)
+		return string(res.HCL), reasons(res)
+	}
+	key := "ansible_become_password=" + secret
+	pass := "become_password_file = var.become_password_file"
+	may := "may apply to this play's hosts, which the converter can't tell"
+	for _, hosts := range []string{`"h1,!p1:x"`, `"h1,fe80::a"`, `"h1,d1:22"`, `"h1:d1,"`} {
+		hcl, r := convert(t, hosts, "", key, "")
+		if !strings.Contains(hcl, pass) || !strings.Contains(r, may) || !strings.Contains(hcl, "hosts = var.unnamed_hosts") {
+			t.Errorf("%s: review %q, want %q and the file in\n%s", hosts, r, may, hcl)
+		}
+		for _, m := range []string{"doas", "community.general.doas"} {
+			if hcl, r := convert(t, hosts, m, "ansible_become_method=sudo", ""); strings.Contains(hcl, `"doas"`) || !strings.Contains(r, "aren't an inventory group") {
+				t.Errorf("%s, %s kept: review %q\n%s", hosts, m, r, hcl)
+			}
+		}
+	}
+	// Without a colon, or a comma, the pattern resolves as before.
+	for _, hosts := range []string{`"h1,d1"`, `"h1:!p1"`} {
+		if hcl, r := convert(t, hosts, "", key, ""); strings.Contains(hcl, pass) || strings.Contains(r, may) {
+			t.Errorf("%s: review %q\n%s", hosts, r, hcl)
+		}
+	}
+	for _, m := range []string{"doas", "community.general.doas", "ansible.builtin.doas"} {
+		// Kept, it gets the password notice.
+		hcl, r := convert(t, "web", m, "", "[web:vars]\nansible_doas_pass="+secret+"\n")
+		if !strings.Contains(hcl, `become_method    = "doas"`) || !strings.Contains(r, "becomes with doas and a become password from ansible_doas_pass") || strings.Contains(hcl, pass) || strings.Contains(r, "carry over") {
+			t.Errorf("%s: review %q\n%s", m, r, hcl)
+		}
+		// Set by the inventory, it gets #2449's TODO, which names each step.
+		_, r = convert(t, `"h1,!p1:x"`, "", "", "[db:vars]\nansible_become_method="+m+"\nansible_doas_pass="+secret+"\n")
+		if !strings.Contains(r, `the inventory sets ansible_become_method to doas, and ansible_doas_pass`) || !strings.Contains(r, `become_method = "doas"`) || !strings.Contains(r, "permit nopass") {
+			t.Errorf("inventory %s: review %q", m, r)
+		}
+	}
+	// Another plugin's name isn't doas.
+	for _, m := range []string{"community.general.dzdo", "community.general.doasx"} {
+		hcl, r := convert(t, "web", m, "", "[db:vars]\nansible_become_method="+m+"\nansible_doas_pass="+secret+"\n")
+		if strings.Contains(hcl, `"doas"`) || strings.Contains(r, "doas") || !strings.Contains(r, "sets become_method, which the converter doesn't carry over") {
+			t.Errorf("%s: review %q\n%s", m, r, hcl)
+		}
+		if _, r := convert(t, `"h1,!p1:x"`, "", "", "[db:vars]\nansible_become_method="+m+"\nansible_doas_pass="+secret+"\n"); strings.Contains(r, "doas") {
+			t.Errorf("inventory %s: review %q", m, r)
+		}
 	}
 }

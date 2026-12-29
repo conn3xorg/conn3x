@@ -893,7 +893,7 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 			}
 		case playKeys[k] || (k == "become_method" && scalar(p[k]) == "sudo"):
 		// doas is decided below, once the inventory is known (#1961).
-		case k == "become_method" && scalar(p[k]) == "doas":
+		case k == "become_method" && isDoas(scalar(p[k])):
 		case k == "<<":
 			c.playIssue(cb, name, node, "merges in keys with <<, which the converter doesn't read, so the steps below are written without whatever they set")
 		default:
@@ -947,7 +947,7 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 		ssh.SetAttributeValue("become", cty.True)
 	}
 	doas := false
-	if scalar(p["become_method"]) == "doas" {
+	if isDoas(method) {
 		if why := c.doasWhy(p, sel, become, network); why != "" {
 			c.playIssue(cb, name, node, "sets become_method"+why+", so the steps below are written as if the play didn't set it")
 		} else {
@@ -1227,7 +1227,7 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	}
 	sudo := become && !network && (method == "" || method == "sudo")
 	// A refused doas play keeps its password notice too (#2447).
-	doasPlay := become && method == "doas"
+	doasPlay := become && isDoas(method)
 	if doasPlay && doasPass == "" {
 		doasPass = c.cfgBecomePass("doas")
 	}
@@ -1299,9 +1299,9 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	}
 	// Unresolved hosts may be ones the inventory makes doas with a
 	// password, which a sudo circuit's become can't serve (#2445).
-	if sudo && c.inv != nil && (hidden || hosts == "" || jinjaIn(hosts)) && slices.ContainsFunc(c.inv.Definitions(), func(d map[string]string) bool { return d["ansible_become_method"] == "doas" }) {
+	if sudo && c.inv != nil && (hidden || hosts == "" || jinjaIn(hosts)) && slices.ContainsFunc(c.inv.Definitions(), func(d map[string]string) bool { return isDoas(d["ansible_become_method"]) }) {
 		if k := c.becomePassword(nil, c.inv.anyGroup(), nil, keys...); k != "" {
-			c.playIssue(cb, name, node, "becomes with sudo, but the inventory sets ansible_become_method to doas, and "+k+", on hosts the converter can't tell are this play's or not; those hosts may become with doas and a password, which Conn3x supports only with a permit nopass rule for the login user in /etc/doas.conf")
+			c.playIssue(cb, name, node, "becomes with sudo, but the inventory sets ansible_become_method to doas, and "+k+", on hosts the converter can't tell are this play's or not; those hosts may become with doas and a password, which Conn3x doesn't support yet; give them a circuit of their own with become_method = \"doas\" in its ssh block, or set that here if every host uses doas, and add a permit nopass rule for the login user to /etc/doas.conf")
 		}
 	}
 	if c.graph != nil {
@@ -4455,6 +4455,10 @@ func scalar(n *yaml.Node) string {
 // alone or at spaces, such as an IPv6 address, host:port, a,b:c or "a b",
 // reads as "" as before.
 func hostsOf(n *yaml.Node) string {
+	// A string with a comma splits at commas alone, as an item does (#2448).
+	if s := scalar(n); strings.Contains(s, ",") && strings.Contains(s, ":") {
+		return ""
+	}
 	for _, e := range seq(n) {
 		s := scalar(e)
 		c := strings.Count(s, ":")
@@ -4463,6 +4467,12 @@ func hostsOf(n *yaml.Node) string {
 		}
 	}
 	return strings.Join(listOf(n), ":")
+}
+
+// isDoas reports whether m names the doas become plugin, which Ansible
+// also resolves by its collection name (#2450).
+func isDoas(m string) bool {
+	return m == "doas" || m == "community.general.doas" || m == "ansible.builtin.doas"
 }
 
 // spaced reports whether a term of the pattern s, cut at "," and ":", has
