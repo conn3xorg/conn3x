@@ -929,10 +929,13 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	}
 	// A pattern's hosts are read for become alone: hosts = and the login
 	// still take it as no group (#2431).
-	sel := group
+	sel, parsed := group, true
 	if sel == nil && c.inv != nil && !hidden {
-		sel = c.inv.patternGroup(hosts)
+		sel, parsed = c.inv.patternGroup(hosts)
 	}
+	// Hosts no pattern names, hidden, spaced, Jinja, unparsed or an unread
+	// list, may be any of the inventory's (#2438, #2456).
+	unresolved := c.inv != nil && (hidden || hosts == "" || !parsed || jinjaIn(hosts))
 	if group != nil && len(group.hosts) > 0 && !c.connWithheld("ansible_host") {
 		addrs := map[string]cty.Value{}
 		for h, a := range group.Addresses() {
@@ -1248,10 +1251,9 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	if _, may := sel.Vaulted(""); may && mayPass == "" {
 		mayPass = "a Vault-encrypted group_vars or host_vars file"
 	}
-	// Hosts no pattern names, hidden, spaced, Jinja or an unread list, may
-	// be any of the inventory's, so a key anywhere in it may apply (#2438).
+	// Unresolved hosts may be any, so a key anywhere may apply (#2438).
 	maySet := " may set a become password, which the converter can't read"
-	if c.inv != nil && (hidden || hosts == "" || jinjaIn(hosts)) && mayPass == "" {
+	if unresolved && mayPass == "" {
 		inv := c.inv.anyGroup()
 		ks := sudoKeys
 		switch {
@@ -1310,7 +1312,7 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	}
 	// Unresolved hosts may be ones the inventory makes doas with a
 	// password, which a sudo circuit's become can't serve (#2445).
-	if sudo && c.inv != nil && (hidden || hosts == "" || jinjaIn(hosts)) && slices.ContainsFunc(c.inv.Definitions(), func(d map[string]string) bool { return isDoas(d["ansible_become_method"]) }) {
+	if sudo && unresolved && slices.ContainsFunc(c.inv.Definitions(), func(d map[string]string) bool { return isDoas(d["ansible_become_method"]) }) {
 		if k := c.becomePassword(nil, c.inv.anyGroup(), nil, keys...); k != "" {
 			c.playIssue(cb, name, node, "becomes with sudo, but the inventory sets ansible_become_method to doas, and "+k+", on hosts the converter can't tell are this play's or not; those hosts may become with doas and a password, which Conn3x doesn't support yet; give them a circuit of their own with become_method = \"doas\" in its ssh block, or set that here if every host uses doas, and add a permit nopass rule for the login user to /etc/doas.conf")
 		}

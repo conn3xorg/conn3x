@@ -661,3 +661,62 @@ func TestConvertHostsBlankTerm(t *testing.T) {
 		}
 	}
 }
+
+// A hosts: pattern hostpattern can't parse, such as "p1,h[", still selects
+// p1 in Ansible, which matches h[ literally and warns. The converter read
+// it as selecting no host; it now reads it as unresolved, as a hidden or
+// Jinja pattern is. One that parses but matches nothing is unchanged
+// (#2456).
+func TestConvertHostsUnparsed(t *testing.T) {
+	const secret = "ZZSunparsed2456"
+	pass := "become_password_file = var.become_password_file"
+	may := "may apply to this play's hosts, which the converter can't tell"
+	for _, apart := range []bool{false, true} {
+		convert := func(t *testing.T, hosts, method, vars string) (string, string) {
+			s := "- hosts: " + hosts + "\n  become: true\n"
+			if method != "" {
+				s += "  become_method: " + method + "\n"
+			}
+			d := ""
+			if apart {
+				d = "inventory/"
+			}
+			dir := writeRole(t, map[string]string{
+				"site.yml":             s + "  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n",
+				d + "hosts.ini":        "[web]\nh1 ansible_host=192.0.2.1\n[db]\np1 ansible_host=192.0.2.4\n",
+				d + "host_vars/p1.yml": vars,
+			})
+			i, err := ReadInventory(filepath.Join(dir, d+"hosts.ini"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, secret)
+			return string(res.HCL), reasons(res)
+		}
+		key := "ansible_become_password: " + secret + "\n"
+		for _, hosts := range []string{`"p1,h["`, `"p1:h["`, `"h["`, `"p1,~["`, `"p1:~("`, `"p1,!"`, `"p1:&"`, `"!"`, `[p1, "h["]`, `[p1, "~["]`, `[p1, "!"]`} {
+			if hcl, r := convert(t, hosts, "", key); !strings.Contains(hcl, pass) || !strings.Contains(r, may) {
+				t.Errorf("apart=%v %s: review %q, want %q and the file in\n%s", apart, hosts, r, may, hcl)
+			}
+			for _, m := range []string{"doas", "community.general.doas"} {
+				if hcl, r := convert(t, hosts, m, "ansible_doas_pass: "+secret+"\n"); strings.Contains(hcl, `"doas"`) || !strings.Contains(r, "aren't an inventory group") || !strings.Contains(r, "may set a become password") {
+					t.Errorf("apart=%v %s, %s kept: review %q\n%s", apart, hosts, m, r, hcl)
+				}
+			}
+			// Its hosts may be ones the inventory makes doas (#2445).
+			if _, r := convert(t, hosts, "", "ansible_become_method: doas\nansible_become_pass: "+secret+"\n"); !strings.Contains(r, "the inventory sets ansible_become_method to doas") {
+				t.Errorf("apart=%v %s: review %q, want the doas warning", apart, hosts, r)
+			}
+		}
+		// One that parses but matches no host still selects none.
+		for _, hosts := range []string{`"nosuch"`, `"p9*"`, `"p1:&h1"`, `[nosuch, "~^z"]`} {
+			if hcl, r := convert(t, hosts, "", key); strings.Contains(hcl, pass) || strings.Contains(r, may) {
+				t.Errorf("apart=%v %s: review %q\n%s", apart, hosts, r, hcl)
+			}
+		}
+	}
+}

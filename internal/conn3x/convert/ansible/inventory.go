@@ -1097,15 +1097,16 @@ func (inv *Inventory) hostGroup(host string) *Group {
 }
 
 // patternGroup is the hosts a host pattern, such as h1:h2 or web:&prod,
-// selects, resolved as conn3x run resolves one; nil if it selects none,
-// or is Jinja (#2431).
-func (inv *Inventory) patternGroup(raw string) *Group {
+// selects, resolved as conn3x run resolves one; nil if it selects none.
+// ok is false if the pattern is Jinja (#2431) or doesn't parse, where
+// Ansible may still select hosts, as "p1,h[" does p1 (#2456).
+func (inv *Inventory) patternGroup(raw string) (g *Group, ok bool) {
 	if jinjaIn(raw) {
-		return nil
+		return nil, false
 	}
 	pat, err := hostpattern.Parse(raw)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	groups := map[string][]string{}
 	for name := range inv.groups {
@@ -1121,7 +1122,7 @@ func (inv *Inventory) patternGroup(raw string) *Group {
 		}
 		return inv.Ordered(name)
 	})
-	g := &Group{hosts: map[string]map[string]string{}}
+	g = &Group{hosts: map[string]map[string]string{}}
 	for h := range inv.hostVars {
 		if pat.MatchIn(h, groups[h]) {
 			g.hosts[h] = inv.varsFor(h)
@@ -1131,9 +1132,9 @@ func (inv *Inventory) patternGroup(raw string) *Group {
 		}
 	}
 	if len(g.hosts) == 0 {
-		return nil
+		return nil, true // a real empty selection
 	}
-	return g
+	return g, true
 }
 
 // anyGroup is every key the inventory sets on any group or host, and
