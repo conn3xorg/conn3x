@@ -1,0 +1,11 @@
+{
+  "order::basic": {"order": ["Notify[a]","Notify[d]","Notify[c]","Notify[e]","Notify[b]","Notify[f]"]},
+  "order::arrows": {"order": ["Notify[r3]","Notify[r2]","Notify[r4]","Notify[r5]","Notify[r0]","Notify[r6]","Notify[r7]","Notify[r8]","Notify[r1]"]},
+  "order::includes": {"order": ["Notify[a1]","Notify[a2]","Notify[b1 from includes]","Notify[c1]","Notify[i1]","Notify[i2]","Notify[i3]"]},
+  "order::contain": {"order": ["Notify[first]","Notify[outer]","Notify[contained]","Notify[waits]","Notify[included]","Notify[last]"]},
+  "order::defines": {"order": ["Notify[d1]","Notify[d2]","Notify[d3]","Notify[x-inner]","Notify[x-second]","Notify[y-other]","Notify[y-second]","Notify[d0]"]},
+  "order::defines_late": {"order": ["Notify[l1]","Notify[s1]","Notify[l2]","Notify[z-inner]","Notify[z-second]"]},
+  "order::auto": {"order": ["Group[ovextra]","Group[ovgroup]","User[ovuser]","File[/tmp/conn3x-order]","File[/tmp/conn3x-order/dir]","Exec[in-dir]","File[/tmp/conn3x-order/dir/file]"]},
+  "order::failure": {"order": ["Notify[f1]","Exec[fails]","Notify[f2]","Notify[f3]","Notify[f4]"], "skipped": ["Notify[f2]","Notify[f3]"]},
+  "order::cycle": {"cycle": "Notify[x1] => Notify[x2] => Notify[x1]"}
+}

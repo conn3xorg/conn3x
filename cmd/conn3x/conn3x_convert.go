@@ -114,12 +114,20 @@ Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	sal.Run = func(command.Meta) int {
 		return runConvertSaltGrains(stateDir, sls, roster, pillarDir, masterConfig, grainsFile, saltOut, stdout, os.Stderr)
 	}
-	var controlRepo, puppetOut string
+	var controlRepo, puppetOut, puppetClass string
 	var hieraOnly bool
 	pup := command.Command{
 		Name:  "puppet",
-		Short: "Convert a Puppet control repo's Hiera data into host data",
-		Long: `With -hiera, copies a control repo's Hiera 5 data into a host data directory that provider::conn3x::hostdata reads the way Hiera does, layer by layer, so each value still comes from the level Puppet takes it from. It reads no Puppet code; converting classes and resources comes later.
+		Short: "Convert a Puppet class, or a control repo's Hiera data, for Conn3x",
+		Long: `With -class, translates the resources a Puppet class declares, and those of the classes and defined types it declares, into a circuit, in the order Puppet applies them, and marks every other resource with a TODO(convert) line saying why, for you to finish. No Puppet code is run, and neither Puppet nor Ruby is needed on the machine.
+
+CONTROL_REPO is an environment directory. Classes and defined types are found where Puppet's autoloader finds them, on the modulepath environment.conf sets, modules/ when it sets none: ntp in ntp/manifests/init.pp, ntp::config in ntp/manifests/config.pp. include, contain and require declare a class once, where it's first declared, and class { 'x': } declares it with parameters. A parameter takes the value it's given, else its default, with a TODO(convert) note on the steps that read one, since Puppet looks it up in Hiera first; one with neither leaves what reads it for review. Defined types take $title and $name, and their resources come after the classes', as Puppet adds them to the catalog. if, unless, case and selectors on parameters and literals are settled at convert time, comparing text without regard to case as Puppet does; on facts, the resources in them stay for review.
+
+Resources go in the order Puppet applies them: of the ones whose dependencies are done, the one added to the catalog first. Dependencies are before, require, notify and subscribe, the arrows ->, ~>, <- and <~, the require function, a relationship with a class or a defined type's instance, which reaches every resource it contains, and the classes it contains with contain, but not those it only includes, and autorequires: a file on its parent directories, owner and group, a user on its groups, an exec on its cwd, user, group and command, and a package on its source. Puppet carries on past a failed resource with whatever doesn't depend on it, where a circuit stops the host at the failed step, and the circuit says so at the top.
+
+Today package becomes a package step, with name and ensure present, installed, latest, absent or a version, and service a service step, with name, ensure running or stopped and enable true, false or mask, on systemd hosts. Everything else stays for review: other resource types, other attributes, a service that's refreshed by ~>, notify or subscribe, a resource whose type has resource defaults, and a resource a custom type in lib/ declares. A class whose code the reader doesn't take, such as each, a collector or a virtual resource, a class that inherits, and a defined type with such code leave what they declare for review. A catalog Puppet would refuse, for a dependency cycle, a duplicate resource, a class it can't find, a relationship with nothing, a variable set twice, or a fail() it reaches, converts to nothing, with the reason; so does a fail() in a branch on facts, since Puppet then refuses the whole catalog on those hosts.
+
+With -hiera, copies a control repo's Hiera 5 data into a host data directory that provider::conn3x::hostdata reads the way Hiera does, layer by layer, so each value still comes from the level Puppet takes it from. It reads no Puppet code; converting classes and resources comes later.
 
 CONTROL_REPO is an environment directory, with hiera.yaml and data/. The environment's hierarchy comes first, then the hierarchy of each module on the modulepath environment.conf sets, modules/ when it sets none, that has its own hiera.yaml. Each level's path, or paths, becomes a line of hierarchy.yaml, and each data file it names is written at its path in the repo. %{trusted.certname} becomes {certname}, and the facts os.family, os.name, os.release.full, os.release.major, os.distro.codename, os.architecture, processors.count and networking.ip become {facts_os_family}, {facts_os_name}, {facts_os_release_full}, {facts_os_release_major}, {facts_os_distro_codename}, {facts_os_architecture}, {facts_processors_count} and {facts_networking_ip}. hierarchy.yaml lists the ones it uses, each with the expression that fills it from the host's conn3x_host data source in Puppet's spelling, such as RedHat for redhat, Rocky for rocky, and amd64 for x86_64 on Debian and Ubuntu. A host whose value Puppet reads from somewhere conn3x_host doesn't fails the plan rather than read the wrong file: os.release.full on Debian, which Puppet reads from /etc/debian_version, os.distro.codename on the Red Hat family, which Puppet reads from /etc/redhat-release, os.release.major on a host with no VERSION_ID, such as Debian testing, and any OS or architecture the expressions don't name. lookup_options with merge first, unique, hash or deep carry over as they are.
 
@@ -127,14 +135,15 @@ A key in a module's data outside that module's namespace is left out, as Hiera i
 
 A key whose name or value looks like a secret is never written, by the same rules as convert salt -pillar; put those in a SOPS-encrypted layer. The directory is written readable by its owner only. ` + puppet.HieraPlainText + `
 
-Exits 0 when every key converted, 3 when some need review, and 1 on errors.`,
+Exits 0 when everything converted, 3 when some need review, and 1 on errors.`,
 	}
 	pup.CommandLine.PositionalArg(&controlRepo, "CONTROL_REPO", true)
-	pup.UsageOverride.Usage = "conn3x [global options] convert puppet -hiera -out <DIR> <CONTROL_REPO>"
+	pup.UsageOverride.Usage = "conn3x [global options] convert puppet -class <NAME> [-out <FILE>] <CONTROL_REPO>\n       conn3x [global options] convert puppet -hiera -out <DIR> <CONTROL_REPO>"
+	pup.CommandLine.StringVar(&puppetClass, "class", "", "The class to convert into a circuit, such as profile::web.")
 	pup.CommandLine.BoolVar(&hieraOnly, "hiera", false, "Convert the control repo's Hiera data only, into a host data directory. Needs -out.")
-	pup.CommandLine.StringVar(&puppetOut, "out", "", "The new directory to write the host data to.")
+	pup.CommandLine.StringVar(&puppetOut, "out", "", "With -class, write the circuit to this file instead of standard output; with -hiera, the new directory to write the host data to.")
 	pup.Run = func(command.Meta) int {
-		return runConvertPuppet(controlRepo, hieraOnly, puppetOut, os.Stderr)
+		return runConvertPuppet(controlRepo, hieraOnly, puppetClass, puppetOut, stdout, os.Stderr)
 	}
 	var cookbookDir, recipe, cookbookPath, chefOut, runList, nodesDir, chefEnv, policyLock, namedRunList, policyGroup string
 	che := command.Command{
@@ -191,7 +200,7 @@ Exits 0 when every resource converted, 3 when some need review, and 1 on errors.
 	return command.Command{
 		Name:     "convert",
 		Short:    "Convert configuration from another tool into circuits",
-		Long:     "Converts configuration written for another tool. Today that is Ansible playbooks and roles, Salt states, Chef recipes, and Puppet's Hiera data.",
+		Long:     "Converts configuration written for another tool. Today that is Ansible playbooks and roles, Salt states, Chef recipes, and Puppet classes and Hiera data.",
 		GroupID:  command.OtherCommandGroup.ID,
 		Commands: []command.Command{ans, sal, pup, che},
 	}
@@ -264,17 +273,30 @@ func chefOutput(res convert.Result, err error, out string, stdout, stderr io.Wri
 	return convert.Report(res, stderr, true)
 }
 
-// runConvertPuppet writes a control repo's Hiera data as host data into a
-// new directory, readable by its owner only, since it may hold a secret
-// the converter didn't spot.
-func runConvertPuppet(repo string, hiera bool, out string, stderr io.Writer) int {
+// runConvertPuppet writes the circuit for a class, or a control repo's
+// Hiera data as host data into a new directory, readable by its owner
+// only, since it may hold a secret the converter didn't spot.
+func runConvertPuppet(repo string, hiera bool, class, out string, stdout, stderr io.Writer) int {
 	switch {
 	case repo == "":
-		fmt.Fprintln(stderr, "Error: a control repo directory is required, as in: conn3x convert puppet -hiera -out hieradata .")
+		fmt.Fprintln(stderr, "Error: a control repo directory is required, as in: conn3x convert puppet -class profile::web .")
 		return 1
-	case !hiera:
-		fmt.Fprintln(stderr, "Error: convert puppet converts Hiera data only so far; add -hiera, as in: conn3x convert puppet -hiera -out hieradata .")
+	case hiera == (class != ""):
+		fmt.Fprintln(stderr, "Error: convert puppet takes one of -class or -hiera, as in: conn3x convert puppet -class profile::web . or conn3x convert puppet -hiera -out hieradata .")
 		return 1
+	case class != "":
+		res, err := puppet.ConvertClass(repo, class)
+		switch {
+		case err == nil && out == "":
+			_, err = stdout.Write(res.HCL)
+		case err == nil:
+			err = writeNew(out, res.HCL, 0o644)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: %s\n", err)
+			return 1
+		}
+		return convert.Report(res, stderr, true)
 	case out == "":
 		fmt.Fprintln(stderr, "Error: -hiera needs -out, the new directory to write the host data to, as in: conn3x convert puppet -hiera -out hieradata .")
 		return 1

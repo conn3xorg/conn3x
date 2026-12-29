@@ -206,7 +206,29 @@ set -euo pipefail
 # -policy (#540), with the fixes from its scan, grows the converters from
 # 4,680,990 to 4,699,720 bytes locally on main at f356e71c, and the rest
 # from 3,360,279 to 3,366,960 bytes; 3 KB to spare.
-converter_budget=4703000
+# 5,014 KB (29 Dec 2026): convert puppet -class (#541, PR 3 of its
+# design) links the Puppet reader, internal/conn3x/convert/puppet/pp,
+# into conn3x for the first time, with the catalog, the relationship
+# graph and the manifest-order sort. Merged onto main at f2f3b444, it
+# grows the converters from 4,699,720 to 5,010,367 bytes locally,
+# 310,647 more: 116,714 bytes of the reader's own symbols (chef/ruby's
+# are 116 KB) and 109,803 of the converter's, with their function
+# tables and strings, after a pass that took 40,211 bytes off them,
+# mostly by shrinking pp.Value from 184 to 104 bytes. 3,633 bytes to
+# spare.
+# 5,031 KB (29 Dec 2026): the fixes from #2469's scan, which keep secrets
+# out of the output, cap a catalog's resources, text, values and
+# relationships, read the main manifest's resource defaults and carry the
+# Hiera note through variables, grow the converters from 5,010,367 to
+# 5,027,455 bytes locally, 17,088 more, and the rest from 3,388,287 to
+# 3,388,792, 3,208 bytes under its budget. 3,545 bytes to spare.
+# 5,035 KB (29 Dec 2026): the fixes from #2469's rescan, a budget for all
+# the text a catalog settles, every resource for review when the main
+# manifest can't be read, the circuit's own TODO lines for modulepath
+# notes, secret class names hidden and within cached, grow the converters
+# from 5,027,455 to 5,031,168 bytes locally, 168 bytes over the old
+# budget. 3,832 bytes to spare.
+converter_budget=5035000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -371,7 +393,15 @@ converter_budget=4703000
 # 3,386 KB: with #2371, CI's build puts the rest at 3,381 KB and the
 # converters at 4,571 KB (locally 3,348 and 4,604), as the table moves
 # between the two; 5 KB to spare.
-rest_budget=3386000
+# 3,392 KB (29 Dec 2026): convert puppet -class (#541) grows the rest
+# from 3,366,968 to 3,388,287 bytes locally on main at f2f3b444, 21,319
+# more: mostly the Puppet reader's and converter's type descriptors,
+# which the rest always owns, and the command's help. 3,713 bytes to
+# spare.
+# 3,393 KB (29 Dec 2026): the fixes from #2469's rescan grow the rest from
+# 3,388,792 to 3,389,654 bytes locally, 2,346 bytes under the old budget.
+# 3,346 bytes to spare.
+rest_budget=3393000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
