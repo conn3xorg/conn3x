@@ -119,6 +119,9 @@ func stmt(b *strings.Builder, s Stmt, indent string) {
 		b.WriteString(value(s.Value))
 	case Unknown:
 		fmt.Fprintf(b, "UNKNOWN %s", s.Why)
+		if len(s.Types) > 0 {
+			fmt.Fprintf(b, " [sets %s]", strings.Join(s.Types, ", "))
+		}
 	}
 }
 
@@ -512,7 +515,7 @@ REFUSED f.pp:3: calls notice, a function the reader doesn't take
 REFUSED f.pp:4: calls generate, a function the reader doesn't take
 REFUSED f.pp:5: calls Deferred as a function, which the reader doesn't take
 `},
-	{"override", "Package['a'] { ensure => absent }\n", `1: UNKNOWN overrides Package's attributes, which the reader doesn't take
+	{"override", "Package['a'] { ensure => absent }\n", `1: UNKNOWN overrides Package's attributes, which the reader doesn't take [sets package]
 REFUSED f.pp:1: overrides Package's attributes, which the reader doesn't take
 `},
 	{"unknown function in a title", "package { sprintf('%s', $x): }\n", `1: UNKNOWN has a title that calls sprintf, a function the reader doesn't take
@@ -612,7 +615,7 @@ REFUSED f.pp:1: has a node name that isn't a quoted string without interpolation
 `},
 	{"class names", "class aB { }\ndefine x::Y { }\nclass Foo { }\n", `1: UNKNOWN names a class aB, which isn't lowercase letters, digits and _ starting with a letter in each part, or is one Puppet reserves
 2: UNKNOWN has the name x::Y, whose parts don't all start with the same case
-3: UNKNOWN has Foo where the class's name goes
+3: UNKNOWN has Foo where the class's name goes [sets foo]
 REFUSED f.pp:1: names a class aB, which isn't lowercase letters, digits and _ starting with a letter in each part, or is one Puppet reserves
 REFUSED f.pp:2: has the name x::Y, whose parts don't all start with the same case
 REFUSED f.pp:3: has Foo where the class's name goes
@@ -650,6 +653,27 @@ REFUSED f.pp:1: has the bare word foo where a statement goes
 	{"underscore name in an interpolation", "$a = \"${_name}-${_x['k']}\"\n", `1: $a = "${$_name}-${$_x["k"]}"
 `},
 	{"underscore key in an interpolation", "$a = \"${a[_b]}\"\n", "REFUSED f.pp:1: has the character \"_\", which the reader doesn't take outside a string\n"},
+	{"what an Unknown may set defaults for", "['a'].each |$t| { File { mode => '0644' } }\nnode default { lookup('classes', Array[String], 'unique').include }\n$c.each |$x| { include $x }\nUser <| |> { shell => '/bin/sh' }\nPackage <| |> -> Service['x']\n$x.each |$y| { Exec['a'] { timeout => 1 } }\nif $facts['os'] { $l.each |$q| { } }\n$m.each |$k| { $h[$k] { } }\n", `1: UNKNOWN calls the method each, which the reader doesn't take [sets file]
+2: node default {
+  2: UNKNOWN calls lookup, a function the reader doesn't take
+}
+3: UNKNOWN calls the method each, which the reader doesn't take
+4: UNKNOWN collects resources with <| |>, which the reader doesn't take [sets user]
+5: UNKNOWN collects resources with <| |>, which the reader doesn't take
+6: UNKNOWN calls the method each, which the reader doesn't take [sets exec]
+7: if $facts["os"] {
+  7: UNKNOWN calls the method each, which the reader doesn't take
+}
+8: UNKNOWN calls the method each, which the reader doesn't take
+REFUSED f.pp:1: calls the method each, which the reader doesn't take
+REFUSED f.pp:2: calls lookup, a function the reader doesn't take
+REFUSED f.pp:3: calls the method each, which the reader doesn't take
+REFUSED f.pp:4: collects resources with <| |>, which the reader doesn't take
+REFUSED f.pp:5: collects resources with <| |>, which the reader doesn't take
+REFUSED f.pp:6: calls the method each, which the reader doesn't take
+REFUSED f.pp:7: calls the method each, which the reader doesn't take
+REFUSED f.pp:8: calls the method each, which the reader doesn't take
+`},
 	{"unclosed parameter list", "class a ($x,", "REFUSED f.pp:1: has no ) to close a's parameters\n"},
 	{"inherits a name Puppet doesn't take", "class a inherits bC { }\n", `1: UNKNOWN inherits bC, which the reader doesn't take
 REFUSED f.pp:1: inherits bC, which the reader doesn't take

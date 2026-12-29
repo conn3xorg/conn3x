@@ -17,7 +17,7 @@
 # order: for each class of the fixture module order/, the resources puppet
 # apply evaluates, in the order it evaluates them, read from --evaltrace;
 # the ones it skips for a failed dependency; and, when it refuses the
-# catalog for a dependency cycle, the cycle it names. It applies them for
+# catalog for a dependency cycle, the first cycle it names. It applies them for
 # real, so run it in a container: order::auto adds users and groups.
 set -eu
 puppet=${PUPPET:-/opt/puppetlabs/bin/puppet}
@@ -56,12 +56,12 @@ order)
 	}
 	printf '{'
 	csep=''
-	for class in basic arrows includes contain defines defines_late auto failure cycle; do
+	for class in basic arrows includes contain defines defines_late auto failure cycle selfreq selfempty cyca; do
 		out=$("$puppet" apply --environmentpath "$PWD" --environment order --color=false \
 			--verbose --evaltrace -e "include order::$class" 2>&1) || true
 		printf '%s\n  "order::%s": {' "$csep" "$class"
 		csep=','
-		cycle=$(printf '%s\n' "$out" | sed -n 's/^(\(.* => .*\))\\n.*/\1/p')
+		cycle=$(printf '%s\n' "$out" | sed -n 's/^(\([^)]* => [^)]*\))\\n.*/\1/p')
 		if [ -n "$cycle" ]; then
 			printf '"cycle": "%s"}' "$cycle"
 			continue

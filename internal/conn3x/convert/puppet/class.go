@@ -215,8 +215,9 @@ type rel struct {
 type node struct {
 	prio int
 	res  *resource
-	// typ and title name a container, for a cycle with no resource in it.
+	// typ and title name a container, for a cycle.
 	typ, title string
+	end        bool // a container's end
 	out        []int
 	in         int
 }
@@ -245,6 +246,7 @@ func (c *catalog) newContainer(parent *container, typ, title string) *container 
 	k := &container{start: c.newNode(nil), end: c.newNode(nil)}
 	c.nodes[k.start].typ, c.nodes[k.start].title = typ, title
 	c.nodes[k.end].typ, c.nodes[k.end].title = typ, title
+	c.nodes[k.end].end = true
 	c.edge(k.start, k.end)
 	if parent != nil {
 		c.edge(parent.start, k.start)
@@ -399,7 +401,18 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 						c.defaults[strings.ToLower(s.Name)] = p + " line " + strconv.Itoa(s.Line)
 					}
 				case pp.Unknown:
-					unknown("the main manifest's " + p + " line " + strconv.Itoa(s.Line) + " " + s.Why)
+					// The reader names the types a statement it skipped may
+					// set defaults or attributes for; there are no other ways
+					// to.
+					for _, t := range s.Types {
+						if t == "resource" {
+							// Resource[...] { } can name any type.
+							unknown("the main manifest's " + p + " line " + strconv.Itoa(s.Line) + " overrides Resource[...], which can be any type, in a statement the reader doesn't take")
+						}
+						if _, ok := c.defaults[t]; !ok {
+							c.defaults[t] = p + " line " + strconv.Itoa(s.Line) + ", in a statement the reader doesn't take"
+						}
+					}
 				case pp.Node, pp.If, pp.Case:
 					walk(s.Body)
 					for _, b := range s.Branches {
@@ -1297,7 +1310,9 @@ func (c *catalog) within(k *container) []*resource {
 			out = append(out, r)
 			return
 		}
-		if n == k.end {
+		// A relationship leaves a container from its end, so the walk
+		// stops at every end, its own and those of the ones it contains.
+		if c.nodes[n].end {
 			return
 		}
 		for _, o := range c.nodes[n].out {
@@ -1499,73 +1514,121 @@ func (c *catalog) sort() {
 	}
 }
 
-// cycle finds a cycle among the nodes left with dependencies, from the
-// resource added to the catalog first, and names it as Puppet does: by
-// its resources, or by its classes and defined types when it has none,
-// as a class that requires or contains itself does.
+// cycle finds a cycle among the nodes left with dependencies and names
+// it as Puppet does, as order.openvox.json records: the shortest one
+// through the first resource declared that's on one, each class or
+// defined type it passes through named as it goes in and as it comes out.
 func (c *catalog) cycle(in []int) (string, *resource) {
-	start := -1
+	var cands []int
 	for i, n := range c.nodes {
-		if in[i] == 0 {
-			continue
-		}
-		if start < 0 || n.res != nil && (c.nodes[start].res == nil || n.prio < c.nodes[start].prio) {
-			start = i
+		if in[i] > 0 && n.res != nil {
+			cands = append(cands, i)
 		}
 	}
-	// Walk back along dependencies still undone; every node left has one,
-	// so the walk must come round.
-	back := make([]int, len(c.nodes))
-	for i, n := range c.nodes {
-		for _, o := range n.out {
-			if in[i] > 0 && in[o] > 0 {
-				back[o] = i
-			}
-		}
-	}
-	seen := make([]int, len(c.nodes)) // 1 + where in trail, or 0
-	var trail []int
-	for n := start; ; {
-		if at := seen[n]; at > 0 {
-			trail = trail[at-1:]
+	sortBy(cands, func(a, b int) bool { return c.nodes[a].prio < c.nodes[b].prio })
+	var path []int
+	for i, n := range cands {
+		if path = c.loop(n, in); path != nil || i >= 64 {
 			break
 		}
-		seen[n] = len(trail) + 1
-		trail = append(trail, n)
-		n = back[n]
 	}
-	var rs []*resource
-	for i := len(trail) - 1; i >= 0; i-- {
-		if r := c.nodes[trail[i]].res; r != nil {
-			rs = append(rs, r)
+	// With no resource on one, the class or instance declared first.
+	for i, tried := 0, 0; path == nil && i < len(c.nodes) && tried < 64; i++ {
+		if in[i] > 0 && c.nodes[i].res == nil {
+			tried++
+			path = c.loop(i, in)
 		}
+	}
+	if path == nil {
+		// Walk back along dependencies still undone to a node on a cycle:
+		// every node left has one, so the walk must come round.
+		back := make([]int, len(c.nodes))
+		n := -1
+		for i, nd := range c.nodes {
+			for _, o := range nd.out {
+				if in[i] > 0 && in[o] > 0 {
+					back[o] = i
+					n = o
+				}
+			}
+		}
+		seen := make([]bool, len(c.nodes))
+		for ; !seen[n]; n = back[n] {
+			seen[n] = true
+		}
+		path = c.loop(n, in)
 	}
 	var names []string
 	var first *resource
-	if len(rs) > 0 {
-		// Start at the resource declared first, as Puppet names the cycle.
-		at := 0
-		for i, r := range rs {
-			if r.prio < rs[at].prio {
-				at = i
+	for _, n := range append(path, path[0]) {
+		if r := c.nodes[n].res; r != nil {
+			if first == nil {
+				first = r
 			}
-		}
-		rs = append(rs[at:], rs[:at]...)
-		first = rs[0]
-		for _, r := range rs {
 			names = append(names, r.ref())
+			continue
 		}
-	} else {
-		for i := len(trail) - 1; i >= 0; i-- {
-			if n := refOf(c.nodes[trail[i]].typ, c.nodes[trail[i]].title); len(names) == 0 || names[len(names)-1] != n {
-				names = append(names, n)
+		names = append(names, containerRef(c.nodes[n].typ, c.nodes[n].title))
+	}
+	return strings.Join(names, " => "), first
+}
+
+// loop is the shortest path from n back to n through the nodes left with
+// dependencies, or nil.
+func (c *catalog) loop(n int, in []int) []int {
+	from := make([]int, len(c.nodes))
+	for i := range from {
+		from[i] = -1
+	}
+	queue := []int{n}
+	for len(queue) > 0 {
+		at := queue[0]
+		queue = queue[1:]
+		for _, o := range c.nodes[at].out {
+			if in[o] == 0 {
+				continue
 			}
-		}
-		if len(names) > 1 && names[0] == names[len(names)-1] {
-			names = names[:len(names)-1]
+			if o == n {
+				path := []int{at}
+				for p := at; p != n; {
+					p = from[p]
+					path = append(path, p)
+				}
+				for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
+					path[i], path[j] = path[j], path[i]
+				}
+				return path
+			}
+			if from[o] < 0 {
+				from[o] = at
+				queue = append(queue, o)
+			}
 		}
 	}
-	return strings.Join(append(names, names[0]), " => "), first
+	return nil
+}
+
+func sortBy(s []int, less func(a, b int) bool) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && less(s[j], s[j-1]); j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}
+
+// containerRef is a class or defined type's instance as Puppet names it
+// in a cycle: a class by its name with each part capitalized.
+func containerRef(typ, title string) string {
+	if typ == "class" {
+		segs := strings.Split(title, "::")
+		for i, s := range segs {
+			if s != "" {
+				segs[i] = strings.ToUpper(s[:1]) + s[1:]
+			}
+		}
+		title = strings.Join(segs, "::")
+	}
+	return refOf(typ, title)
 }
 
 // ref is the resource as Puppet writes a reference to it.

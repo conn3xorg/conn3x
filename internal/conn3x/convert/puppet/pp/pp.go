@@ -157,6 +157,11 @@ type Stmt struct {
 	Arrows   []string
 	Body     []Stmt
 	Why      string
+	// Types are, for an Unknown, the types whose resource defaults or
+	// attributes it may set, as the tokens skipped show: Type { },
+	// Type[...] { } or Type <| |> { }. They're lowercase, as Resource's
+	// Name is not.
+	Types []string
 	// Refused are a Class's or Define's parameters the reader can't take.
 	Refused []Refusal
 }
@@ -430,11 +435,59 @@ func (p *parser) stmts(top bool) []Stmt {
 			p.i = start
 			p.resync()
 			p.refuse(r.line, r.why)
-			out = append(out, Stmt{Kind: Unknown, Line: p.toks[start].line, Why: r.why})
+			out = append(out, Stmt{Kind: Unknown, Line: p.toks[start].line, Why: r.why, Types: setsTypes(p.toks[start:p.i])})
 			continue
 		}
 		out = append(out, s)
 	}
+}
+
+// setsTypes are the types the tokens of a statement the reader skipped may
+// set resource defaults or attributes for: those written Type { },
+// Type[...] { } or Type <| ... |> { }, which are the language's only ways
+// to, besides a resource's own attributes.
+func setsTypes(toks []token) []string {
+	var out []string
+	add := func(typ string) {
+		typ = strings.ToLower(strings.TrimPrefix(typ, "::"))
+		for _, t := range out {
+			if t == typ {
+				return
+			}
+		}
+		out = append(out, typ)
+	}
+	// open holds, for each [ or <| still open, the type right before it,
+	// or "".
+	var open []string
+	for i, t := range toks {
+		next := token{}
+		if i+1 < len(toks) {
+			next = toks[i+1]
+		}
+		brace := next.kind == tPunct && next.text == "{"
+		switch {
+		case t.kind == tType && brace && (i == 0 || toks[i-1].kind != tPunct || toks[i-1].text != ">>"):
+			// After >>, it's a function's return type.
+			add(t.text)
+		case t.kind == tPunct && (t.text == "[" || t.text == "<|" || t.text == "<<|"):
+			typ := ""
+			if i > 0 && toks[i-1].kind == tType && (t.text != "[" || !t.space) {
+				typ = toks[i-1].text
+			}
+			open = append(open, typ)
+		case t.kind == tPunct && (t.text == "]" || t.text == "|>" || t.text == "|>>"):
+			if len(open) == 0 {
+				continue
+			}
+			typ := open[len(open)-1]
+			open = open[:len(open)-1]
+			if typ != "" && brace {
+				add(typ)
+			}
+		}
+	}
+	return out
 }
 
 func endsInBrace(s Stmt) bool {

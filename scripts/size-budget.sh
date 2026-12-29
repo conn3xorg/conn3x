@@ -228,7 +228,12 @@ set -euo pipefail
 # notes, secret class names hidden and within cached, grow the converters
 # from 5,027,455 to 5,031,168 bytes locally, 168 bytes over the old
 # budget. 3,832 bytes to spare.
-converter_budget=5035000
+# 5,043 KB (29 Dec 2026): reading what an Unknown in the main manifest
+# may set defaults for, the cycle named as OpenVox names it and within
+# stopping at every container's end (#541) grow the converters from
+# 5,031,308 to 5,039,400 bytes locally on main at 530918cf, 8,092 more;
+# the rest goes from 3,389,651 to 3,389,144. 3,600 bytes to spare.
+converter_budget=5043000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
