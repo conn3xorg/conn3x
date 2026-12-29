@@ -33,3 +33,7 @@ end
 file '/srv/c3x-policy/policy_name' do
   content node['policy_name']
 end
+
+file '/srv/c3x-policy/chef_environment' do
+  content node['chef_environment']
+end

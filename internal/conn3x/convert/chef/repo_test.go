@@ -727,3 +727,23 @@ func TestPhCount(t *testing.T) {
 		}
 	}
 }
+
+// chef-client sets policy_revision only under a policy, so with a run
+// list or nodes a cookbook's own policy_revision converts, as any
+// attribute does.
+func TestRepoPolicyRevision(t *testing.T) {
+	recipe := "file '/v' do\n  content node['policy_revision']\nend\n"
+	files := map[string]string{"cookbooks/s/attributes/default.rb": "default['policy_revision'] = 'cookbook'\n"}
+	dir, nodes := chefRepoOf(t, recipe, files, map[string]string{"a": `{"name": "a", "run_list": ["recipe[s]"], "automatic": {"fqdn": "a.test"}}`})
+	for _, c := range []struct{ name, runList, nodes string }{{"run list", "recipe[s]", ""}, {"nodes", "", nodes}} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := ConvertRepo(dir, c.runList, c.nodes, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Review) > 0 || !strings.Contains(string(res.HCL), `"cookbook"`) {
+				t.Errorf("review %+v\n%s", res.Review, res.HCL)
+			}
+		})
+	}
+}
