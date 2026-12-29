@@ -7,6 +7,7 @@
 #
 #   sh puppet.gen.sh hiera > hiera.openvox.json
 #   sh puppet.gen.sh order > order.openvox.json
+#   sh puppet.gen.sh parse > parse.openvox.json
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -17,8 +18,11 @@
 # order: for each class of the fixture module order/, the resources puppet
 # apply evaluates, in the order it evaluates them, read from --evaltrace;
 # the ones it skips for a failed dependency; and, when it refuses the
-# catalog for a dependency cycle, the cycle it names. It applies them for
+# catalog for a dependency cycle, the first cycle it names. It applies them for
 # real, so run it in a container: order::auto adds users and groups.
+#
+# parse: for each manifest in parse/, whether puppet parser validate takes
+# it, or the line it refuses it at and why.
 set -eu
 puppet=${PUPPET:-/opt/puppetlabs/bin/puppet}
 missing=__conn3x_not_found__
@@ -56,12 +60,12 @@ order)
 	}
 	printf '{'
 	csep=''
-	for class in basic arrows includes contain defines defines_late auto failure cycle; do
+	for class in basic arrows includes contain defines defines_late auto failure cycle selfreq selfempty cyca; do
 		out=$("$puppet" apply --environmentpath "$PWD" --environment order --color=false \
 			--verbose --evaltrace -e "include order::$class" 2>&1) || true
 		printf '%s\n  "order::%s": {' "$csep" "$class"
 		csep=','
-		cycle=$(printf '%s\n' "$out" | sed -n 's/^(\(.* => .*\))\\n.*/\1/p')
+		cycle=$(printf '%s\n' "$out" | sed -n 's/^(\([^)]* => [^)]*\))\\n.*/\1/p')
 		if [ -n "$cycle" ]; then
 			printf '"cycle": "%s"}' "$cycle"
 			continue
@@ -74,8 +78,22 @@ order)
 	done
 	printf '\n}\n'
 	;;
+parse)
+	printf '{'
+	sep=''
+	for f in parse/*.pp; do
+		if out=$("$puppet" parser validate --color=false "$f" 2>&1); then
+			v='"valid"'
+		else
+			v=$(printf '%s\n' "$out" | sed -n 's/^Error: Could not parse for environment [a-z]*: \(.*\) (file: [^,]*, line: \([0-9]*\), column: [0-9]*)$/{"line": \2, "error": "\1"}/p' | head -1)
+		fi
+		printf '%s\n  "%s": %s' "$sep" "$(basename "$f")" "$v"
+		sep=','
+	done
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse" >&2
 	exit 2
 	;;
 esac

@@ -7,5 +7,8 @@
   "order::defines_late": {"order": ["Notify[l1]","Notify[s1]","Notify[l2]","Notify[z-inner]","Notify[z-second]"]},
   "order::auto": {"order": ["Group[ovextra]","Group[ovgroup]","User[ovuser]","File[/tmp/conn3x-order]","File[/tmp/conn3x-order/dir]","Exec[in-dir]","File[/tmp/conn3x-order/dir/file]"]},
   "order::failure": {"order": ["Notify[f1]","Exec[fails]","Notify[f2]","Notify[f3]","Notify[f4]"], "skipped": ["Notify[f2]","Notify[f3]"]},
-  "order::cycle": {"cycle": "Notify[x1] => Notify[x2] => Notify[x1]"}
+  "order::cycle": {"cycle": "Notify[x1] => Notify[x2] => Notify[x1]"},
+  "order::selfreq": {"cycle": "Notify[p] => Class[Order::Selfreq] => Class[Order::Selfreq] => Notify[p]"},
+  "order::selfempty": {"cycle": "Class[Order::Selfempty] => Class[Order::Selfempty] => Class[Order::Selfempty]"},
+  "order::cyca": {"cycle": "Class[Order::Cyca] => Class[Order::Cycb] => Class[Order::Cyca]"}
 }

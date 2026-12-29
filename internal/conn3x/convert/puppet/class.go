@@ -102,6 +102,7 @@ func compileClass(repo, name string) (*catalog, error) {
 		}
 	}
 	if c.failed == "" {
+		c.distrust()
 		c.relate()
 	}
 	if c.failed == "" {
@@ -122,7 +123,7 @@ type catalog struct {
 	index     map[string]*resource // by refKey, of title and name
 	pending   []*instance
 	rels      []rel
-	defaults  map[string]string // a type with resource defaults: where they're set
+	defaults  map[string]string // a type with resource defaults, or what else may change it: what, and where
 	// failed is why Puppet would refuse the catalog, and then nothing
 	// converts.
 	failed       string
@@ -215,8 +216,9 @@ type rel struct {
 type node struct {
 	prio int
 	res  *resource
-	// typ and title name a container, for a cycle with no resource in it.
+	// typ and title name a container, for a cycle.
 	typ, title string
+	end        bool // a container's end
 	out        []int
 	in         int
 }
@@ -245,6 +247,7 @@ func (c *catalog) newContainer(parent *container, typ, title string) *container 
 	k := &container{start: c.newNode(nil), end: c.newNode(nil)}
 	c.nodes[k.start].typ, c.nodes[k.start].title = typ, title
 	c.nodes[k.end].typ, c.nodes[k.end].title = typ, title
+	c.nodes[k.end].end = true
 	c.edge(k.start, k.end)
 	if parent != nil {
 		c.edge(parent.start, k.start)
@@ -390,27 +393,151 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 			unknown("the main manifest's " + p + " can't be read: line " + strconv.Itoa(f.Refused[0].Line) + " " + f.Refused[0].Why)
 			continue
 		}
+		// The main manifest is trusted only as far as its statements are
+		// ones that can't change a class's resources: include, contain
+		// and require, assignments of plain values, resource defaults,
+		// which only their type is distrusted for, nodes and branches of
+		// those, and statements the reader skips that are plain. Any
+		// other statement distrusts every resource.
 		var walk func([]pp.Stmt)
 		walk = func(ss []pp.Stmt) {
 			for i := range ss {
-				switch s := &ss[i]; s.Kind {
+				s := &ss[i]
+				at := "the main manifest's " + p + " line " + strconv.Itoa(s.Line)
+				switch s.Kind {
 				case pp.Defaults:
 					if _, ok := c.defaults[strings.ToLower(s.Name)]; !ok {
-						c.defaults[strings.ToLower(s.Name)] = p + " line " + strconv.Itoa(s.Line)
+						c.defaults[strings.ToLower(s.Name)] = "the resource defaults for " + typeName(s.Name) + " at " + p + " line " + strconv.Itoa(s.Line)
+					}
+				case pp.Include:
+					if s.Name == "fail" {
+						unknown(at + " calls fail, which refuses the catalog on the nodes that reach it")
+					} else if !plainValues(s.Args...) {
+						unknown(at + " " + s.Name + "s a reference or a type")
+					} else if f := renders(s.Args...); f != "" {
+						unknown(at + " " + s.Name + "s what " + f + " renders, and a template can declare resources")
+					}
+				case pp.Assign:
+					if !plainValues(s.Value) {
+						unknown(at + " assigns $" + s.Name + " a reference or a type")
+					} else if f := renders(s.Value); f != "" {
+						unknown(at + " assigns $" + s.Name + " what " + f + " renders, and a template can declare resources")
 					}
 				case pp.Unknown:
-					unknown("the main manifest's " + p + " line " + strconv.Itoa(s.Line) + " " + s.Why)
-				case pp.Node, pp.If, pp.Case:
+					if !s.Plain {
+						unknown(at + " " + s.Why + ", in a statement that can declare, override, collect or relate resources")
+					}
+				case pp.Node:
 					walk(s.Body)
+				case pp.If, pp.Case:
+					if s.Kind == pp.Case && !plainValues(s.Value) {
+						unknown(at + " has a case on a reference or a type")
+					} else if f := renders(s.Value); s.Kind == pp.Case && f != "" {
+						unknown(at + " has a case on what " + f + " renders, and a template can declare resources")
+					}
 					for _, b := range s.Branches {
+						if b.Cond != nil && !plainValues(*b.Cond) || !plainValues(b.Matches...) {
+							unknown(at + " has a test with a reference or a type")
+						} else if f := renders(b.Matches...); f != "" || b.Cond != nil && renders(*b.Cond) != "" {
+							unknown(at + " has a test on what a template renders, and a template can declare resources")
+						}
 						walk(b.Body)
 					}
+				case pp.Resource:
+					unknown(at + " declares " + typeName(s.Name) + " at top scope, which convert puppet -class doesn't follow")
+				case pp.Chain:
+					unknown(at + " has a relationship at top scope, which convert puppet -class doesn't follow")
+				default:
+					unknown(at + " has a statement at top scope convert puppet -class doesn't follow")
 				}
 			}
 		}
 		walk(f.Stmts)
 	}
 	return nil
+}
+
+// plainValues is whether vs name no type but a data type: no reference,
+// which a relationship or an override could follow.
+func plainValues(vs ...pp.Value) bool {
+	for _, v := range vs {
+		if v.Kind == pp.Type && !pp.DataType(v.Str) || !plainValues(v.Items...) || !plainValues(v.Keys...) {
+			return false
+		}
+		if v.Of != nil && !plainValues(*v.Of) {
+			return false
+		}
+	}
+	return true
+}
+
+// renders is the name of the first template or epp call in vs, or "":
+// an ERB or EPP template can call functions, create_resources among them,
+// so the main manifest's values can't render one. lookup and file can't.
+func renders(vs ...pp.Value) string {
+	for _, v := range vs {
+		if v.Kind == pp.Call && (v.Str == "template" || v.Str == "epp") {
+			return v.Str
+		}
+		if f := renders(v.Items...); f != "" {
+			return f
+		}
+		if f := renders(v.Keys...); f != "" {
+			return f
+		}
+		if v.Of != nil {
+			if f := renders(*v.Of); f != "" {
+				return f
+			}
+		}
+	}
+	return ""
+}
+
+// distrust leaves for review what resource defaults, in the main
+// manifest or a class, may change in ways the converter doesn't apply:
+// everything a defined type with defaults declares, and everything when
+// Class has them.
+func (c *catalog) distrust() {
+	mark := func(rs []*resource, why string) {
+		for _, x := range rs {
+			if x.why == "" {
+				x.why = why
+			}
+		}
+	}
+	if by, ok := c.defaults["class"]; ok && c.unknownDefaults == "" {
+		c.unknownDefaults = by + "; for Class, that can set metaparameters such as noop for every class"
+	}
+	for _, typ := range sortedKeys(c.defaults) {
+		for _, key := range sortedInstances(c.instances) {
+			if in := c.instances[key]; in.typ == typ {
+				mark(c.within(in.c), "is declared by "+in.ref()+", which may be changed by "+c.defaults[typ]+"; convert puppet -class doesn't apply those yet")
+			}
+		}
+	}
+}
+
+// typeName is a type as Puppet writes it, each part capitalized.
+func typeName(typ string) string {
+	ref := refOf(strings.ToLower(strings.TrimPrefix(typ, "::")), "")
+	return ref[:len(ref)-2]
+}
+
+func sortedInstances(m map[string]*instance) []string {
+	keys := map[string]string{}
+	for k := range m {
+		keys[k] = ""
+	}
+	return sortedKeys(keys)
+}
+
+// ref is the instance as Puppet writes a reference to it.
+func (in *instance) ref() string {
+	if in.secret {
+		return refOf(in.typ, hidden)
+	}
+	return refOf(in.typ, in.title)
 }
 
 // autoload are the files Puppet looks for name in.
@@ -691,7 +818,9 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 				return err
 			}
 		case pp.Defaults:
-			s.c.defaults[strings.ToLower(st.Name)] = s.file + " line " + strconv.Itoa(st.Line)
+			if _, ok := s.c.defaults[strings.ToLower(st.Name)]; !ok {
+				s.c.defaults[strings.ToLower(st.Name)] = "the resource defaults for " + typeName(st.Name) + " at " + s.file + " line " + strconv.Itoa(st.Line)
+			}
 		case pp.Include:
 			if err := s.include(st, k, branch); err != nil {
 				return err
@@ -1297,7 +1426,9 @@ func (c *catalog) within(k *container) []*resource {
 			out = append(out, r)
 			return
 		}
-		if n == k.end {
+		// A relationship leaves a container from its end, so the walk
+		// stops at every end, its own and those of the ones it contains.
+		if c.nodes[n].end {
 			return
 		}
 		for _, o := range c.nodes[n].out {
@@ -1499,73 +1630,121 @@ func (c *catalog) sort() {
 	}
 }
 
-// cycle finds a cycle among the nodes left with dependencies, from the
-// resource added to the catalog first, and names it as Puppet does: by
-// its resources, or by its classes and defined types when it has none,
-// as a class that requires or contains itself does.
+// cycle finds a cycle among the nodes left with dependencies and names
+// it as Puppet does, as order.openvox.json records: the shortest one
+// through the first resource declared that's on one, each class or
+// defined type it passes through named as it goes in and as it comes out.
 func (c *catalog) cycle(in []int) (string, *resource) {
-	start := -1
+	var cands []int
 	for i, n := range c.nodes {
-		if in[i] == 0 {
-			continue
-		}
-		if start < 0 || n.res != nil && (c.nodes[start].res == nil || n.prio < c.nodes[start].prio) {
-			start = i
+		if in[i] > 0 && n.res != nil {
+			cands = append(cands, i)
 		}
 	}
-	// Walk back along dependencies still undone; every node left has one,
-	// so the walk must come round.
-	back := make([]int, len(c.nodes))
-	for i, n := range c.nodes {
-		for _, o := range n.out {
-			if in[i] > 0 && in[o] > 0 {
-				back[o] = i
-			}
-		}
-	}
-	seen := make([]int, len(c.nodes)) // 1 + where in trail, or 0
-	var trail []int
-	for n := start; ; {
-		if at := seen[n]; at > 0 {
-			trail = trail[at-1:]
+	sortBy(cands, func(a, b int) bool { return c.nodes[a].prio < c.nodes[b].prio })
+	var path []int
+	for i, n := range cands {
+		if path = c.loop(n, in); path != nil || i >= 64 {
 			break
 		}
-		seen[n] = len(trail) + 1
-		trail = append(trail, n)
-		n = back[n]
 	}
-	var rs []*resource
-	for i := len(trail) - 1; i >= 0; i-- {
-		if r := c.nodes[trail[i]].res; r != nil {
-			rs = append(rs, r)
+	// With no resource on one, the class or instance declared first.
+	for i, tried := 0, 0; path == nil && i < len(c.nodes) && tried < 64; i++ {
+		if in[i] > 0 && c.nodes[i].res == nil {
+			tried++
+			path = c.loop(i, in)
 		}
+	}
+	if path == nil {
+		// Walk back along dependencies still undone to a node on a cycle:
+		// every node left has one, so the walk must come round.
+		back := make([]int, len(c.nodes))
+		n := -1
+		for i, nd := range c.nodes {
+			for _, o := range nd.out {
+				if in[i] > 0 && in[o] > 0 {
+					back[o] = i
+					n = o
+				}
+			}
+		}
+		seen := make([]bool, len(c.nodes))
+		for ; !seen[n]; n = back[n] {
+			seen[n] = true
+		}
+		path = c.loop(n, in)
 	}
 	var names []string
 	var first *resource
-	if len(rs) > 0 {
-		// Start at the resource declared first, as Puppet names the cycle.
-		at := 0
-		for i, r := range rs {
-			if r.prio < rs[at].prio {
-				at = i
+	for _, n := range append(path, path[0]) {
+		if r := c.nodes[n].res; r != nil {
+			if first == nil {
+				first = r
 			}
-		}
-		rs = append(rs[at:], rs[:at]...)
-		first = rs[0]
-		for _, r := range rs {
 			names = append(names, r.ref())
+			continue
 		}
-	} else {
-		for i := len(trail) - 1; i >= 0; i-- {
-			if n := refOf(c.nodes[trail[i]].typ, c.nodes[trail[i]].title); len(names) == 0 || names[len(names)-1] != n {
-				names = append(names, n)
+		names = append(names, containerRef(c.nodes[n].typ, c.nodes[n].title))
+	}
+	return strings.Join(names, " => "), first
+}
+
+// loop is the shortest path from n back to n through the nodes left with
+// dependencies, or nil.
+func (c *catalog) loop(n int, in []int) []int {
+	from := make([]int, len(c.nodes))
+	for i := range from {
+		from[i] = -1
+	}
+	queue := []int{n}
+	for len(queue) > 0 {
+		at := queue[0]
+		queue = queue[1:]
+		for _, o := range c.nodes[at].out {
+			if in[o] == 0 {
+				continue
 			}
-		}
-		if len(names) > 1 && names[0] == names[len(names)-1] {
-			names = names[:len(names)-1]
+			if o == n {
+				path := []int{at}
+				for p := at; p != n; {
+					p = from[p]
+					path = append(path, p)
+				}
+				for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
+					path[i], path[j] = path[j], path[i]
+				}
+				return path
+			}
+			if from[o] < 0 {
+				from[o] = at
+				queue = append(queue, o)
+			}
 		}
 	}
-	return strings.Join(append(names, names[0]), " => "), first
+	return nil
+}
+
+func sortBy(s []int, less func(a, b int) bool) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && less(s[j], s[j-1]); j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}
+
+// containerRef is a class or defined type's instance as Puppet names it
+// in a cycle: a class by its name with each part capitalized.
+func containerRef(typ, title string) string {
+	if typ == "class" {
+		segs := strings.Split(title, "::")
+		for i, s := range segs {
+			if s != "" {
+				segs[i] = strings.ToUpper(s[:1]) + s[1:]
+			}
+		}
+		title = strings.Join(segs, "::")
+	}
+	return refOf(typ, title)
 }
 
 // ref is the resource as Puppet writes a reference to it.
@@ -1718,10 +1897,10 @@ func (c *catalog) step(r *resource) (string, []attr, string) {
 		return "", nil, r.why
 	}
 	if c.unknownDefaults != "" {
-		return "", nil, "may take attributes from resource defaults the main manifest sets, which the converter can't tell: " + c.unknownDefaults
+		return "", nil, "may be changed by what the converter can't follow: " + c.unknownDefaults
 	}
-	if at, ok := c.defaults[r.typ]; ok {
-		return "", nil, "may take attributes from the resource defaults for " + r.ref()[:strings.IndexByte(r.ref(), '[')] + " at " + at + ", which convert puppet -class doesn't apply yet"
+	if by, ok := c.defaults[r.typ]; ok {
+		return "", nil, "may be changed by " + by + "; convert puppet -class doesn't apply those yet"
 	}
 	switch r.typ {
 	case "package":

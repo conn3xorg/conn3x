@@ -1,0 +1,5 @@
+{
+  "collector_override.pp": "valid",
+  "var_default.pp": {"line": 3, "error": "Expression is not valid as a resource, resource-default, or resource-override"},
+  "var_override.pp": {"line": 4, "error": "Expression is not valid as a resource, resource-default, or resource-override"}
+}
