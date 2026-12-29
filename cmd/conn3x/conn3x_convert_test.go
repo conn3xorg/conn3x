@@ -525,6 +525,25 @@ func TestConvertChefRepo(t *testing.T) {
 	}
 }
 
+// convert chef -policy takes a lock, a policy group and a chef-repo, and
+// no other chef-repo flag: Chef refuses an environment with a policy.
+func TestConvertChefPolicyFlags(t *testing.T) {
+	repo := "../../internal/conn3x/convert/chef/testdata"
+	lock := filepath.Join(repo, "policyfiles", "pol.lock.json")
+	var out, errOut bytes.Buffer
+	for _, c := range [][3]string{{repo, "prod", "-environment"}, {repo, "", ""}, {"", "prod", ""}} {
+		errOut.Reset()
+		if code := runConvertChefPolicy(c[0], c[2], lock, "", c[1], "", "", &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "a policy takes -policy, -policy-group and a chef-repo directory") {
+			t.Errorf("%v: exited %d: %s", c, code, errOut.String())
+		}
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := runConvertChefPolicy(repo, "", lock, "extra", "prod", "", "", &out, &errOut); code != 0 || !strings.Contains(out.String(), `circuit "pol"`) || !strings.Contains(out.String(), `path    = "/srv/c3x-policy/named"`) {
+		t.Errorf("exited %d: %s%s", code, out.String(), errOut.String())
+	}
+}
+
 // The files cookbook_file copies are written beside the circuit with -out,
 // and named in a warning without it.
 func TestConvertChefFiles(t *testing.T) {

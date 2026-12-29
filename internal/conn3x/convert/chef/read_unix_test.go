@@ -425,3 +425,27 @@ func TestBagLinks(t *testing.T) {
 		})
 	}
 }
+
+// A FIFO where a policy's lock directory or a cookbook's source would be
+// is an error, and the converter doesn't wait on it.
+func TestPolicyFIFO(t *testing.T) {
+	for _, c := range []struct{ name, lock, source, want string }{
+		{"lock directory", "fifo/p.lock.json", "s", "isn't a directory the converter reads a lock from"},
+		{"source", "p.lock.json", "fifo", "isn't a directory in the chef-repo"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo := t.TempDir()
+			lock := `{"name": "p", "run_list": ["recipe[s]"], "cookbook_locks": {"s": {"version": "1.0.0", "source": "` + c.source + `"}}}`
+			if err := os.WriteFile(filepath.Join(repo, "p.lock.json"), []byte(lock), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(filepath.Join(repo, "fifo"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := ConvertPolicy(repo, filepath.Join(repo, c.lock), "", "prod", nil)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("want an error with %q, got %v", c.want, err)
+			}
+		})
+	}
+}
