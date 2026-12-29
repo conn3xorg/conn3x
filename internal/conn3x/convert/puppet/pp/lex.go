@@ -6,6 +6,7 @@ package pp
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 type tokKind int
@@ -60,6 +61,7 @@ type lexer struct {
 	heredocs []heredoc
 	space    bool
 	nl       bool
+	count    int // tokens so far, in every interpolation too
 }
 
 // puncts are Puppet's operators, longest first so each is read whole.
@@ -75,7 +77,7 @@ func lex(src string) ([]token, *lexErr) {
 		return nil, err
 	}
 	if len(l.heredocs) > 0 {
-		return nil, &lexErr{l.heredocs[0].line, fmt.Sprintf("has a heredoc @(%s) with no end", l.heredocs[0].tag)}
+		return nil, &lexErr{l.heredocs[0].line, fmt.Sprintf("has a heredoc tagged %q with no end", l.heredocs[0].tag)}
 	}
 	l.toks = append(l.toks, token{kind: tEOF, line: l.line, nl: true, space: true})
 	return l.toks, nil
@@ -97,12 +99,24 @@ func (l *lexer) emit(t token) {
 	t.space, t.nl = l.space, l.nl
 	l.space, l.nl = false, false
 	l.toks = append(l.toks, t)
+	l.count++
+}
+
+// tooMany is the refusal for a file of more than maxTokens tokens.
+func (l *lexer) tooMany() *lexErr {
+	if l.count > maxTokens {
+		return &lexErr{l.line, fmt.Sprintf("has more than %d tokens", maxTokens)}
+	}
+	return nil
 }
 
 // run lexes to the end of src, or, inBrace, to the } that closes a ${.
 func (l *lexer) run(inBrace bool) *lexErr {
 	braces := 0
 	for l.pos < len(l.src) {
+		if err := l.tooMany(); err != nil {
+			return err
+		}
 		c := l.src[l.pos]
 		switch {
 		case c == '\n':
@@ -279,6 +293,14 @@ func (l *lexer) variable() *lexErr {
 	if name == "" {
 		return &lexErr{l.line, "has a $ with no variable name after it"}
 	}
+	if l.peekc(0) == ':' && l.peekc(1) == ':' && isWord(l.peekc(2)) {
+		start := l.pos
+		for l.pos < len(l.src) && (isWord(l.src[l.pos]) || l.src[l.pos] == ':') {
+			l.pos++
+		}
+		l.emit(token{kind: tBad, line: l.line, text: fmt.Sprintf("has $%s%s, a name the reader doesn't take", name, l.src[start:l.pos])})
+		return nil
+	}
 	l.emit(token{kind: tVar, line: l.line, text: name})
 	return nil
 }
@@ -400,13 +422,17 @@ func (l *lexer) str(q byte) *lexErr {
 					break
 				}
 			}
+			r, size := utf8.DecodeRuneInString(l.src[l.pos+1:])
 			if bad == "" {
-				bad = fmt.Sprintf("has a string with the escape \\%c, which Puppet doesn't define", n)
+				bad = fmt.Sprintf("has a string with the escape %q, which Puppet doesn't define", `\`+string(r))
 			}
 			if n == '\n' {
+				if len(l.heredocs) > 0 {
+					return &lexErr{l.line, "has a heredoc on a line a string carries on from"}
+				}
 				l.line++
 			}
-			l.pos += 2
+			l.pos += 1 + size
 		case c == '$' && q == '"' && l.peekc(1) == '{':
 			flush()
 			if l.depth >= maxDepth {
@@ -430,14 +456,25 @@ func (l *lexer) str(q byte) *lexErr {
 			start := l.pos
 			name := l.varName()
 			if name == "" {
+				if isUpper(l.peekc(0)) && bad == "" {
+					bad = "has $ and a capital letter in a string, which isn't a variable Puppet takes; write \\$ for a $"
+				}
 				lit.WriteByte('$')
 				break
 			}
 			flush()
-			if l.peekc(0) == '[' && bad == "" {
+			switch {
+			case bad != "":
+			case l.peekc(0) == '[':
 				bad = fmt.Sprintf("has [ right after $%s in a string; write ${%s[...]}", name, l.src[start:l.pos])
+			case l.peekc(0) == ':' && l.peekc(1) == ':' && isWord(l.peekc(2)):
+				bad = fmt.Sprintf("has $%s:: and more in a string; write ${%s}:: for the variable $%s, or name the whole variable in ${}", name, name, name)
 			}
 			parts = append(parts, strPart{interp: true, toks: []token{{kind: tVar, line: l.line, text: name}}, line: l.line})
+			l.count++
+			if err := l.tooMany(); err != nil {
+				return err
+			}
 		default:
 			lit.WriteByte(c)
 			l.pos++
@@ -466,8 +503,8 @@ func unicodeEscape(s string) (rune, int) {
 		return r, h != "" && r <= 0x10ffff && (r < 0xd800 || r > 0xdfff)
 	}
 	if strings.HasPrefix(s, `\u{`) {
-		end := strings.IndexByte(s, '}')
-		if end < 0 || end > 3+6 {
+		end := strings.IndexByte(s[:min(len(s), 10)], '}')
+		if end < 0 {
 			return 0, 0
 		}
 		if r, ok := hex(s[3:end]); ok {
@@ -501,7 +538,7 @@ func (l *lexer) heredocTag() *lexErr {
 		tag = tag[1 : len(tag)-1]
 	}
 	if tag == "" || strings.ContainsAny(tag, `"`) {
-		return &lexErr{l.line, fmt.Sprintf("has a heredoc @(%s) the reader can't read the end tag of", spec)}
+		return &lexErr{l.line, fmt.Sprintf("has a heredoc whose tag %q the reader can't read", spec)}
 	}
 	l.heredocs = append(l.heredocs, heredoc{tag: tag, line: l.line})
 	l.emit(token{kind: tBad, line: l.line, text: "has a heredoc, which the reader doesn't take yet"})
@@ -516,7 +553,7 @@ func (l *lexer) heredocBodies() *lexErr {
 	for _, h := range l.heredocs {
 		for {
 			if l.pos >= len(l.src) {
-				return &lexErr{h.line, fmt.Sprintf("has a heredoc @(%s) with no end", h.tag)}
+				return &lexErr{h.line, fmt.Sprintf("has a heredoc tagged %q with no end", h.tag)}
 			}
 			eol := strings.IndexByte(l.src[l.pos:], '\n')
 			line := l.src[l.pos:]

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // dump writes a File as one line per statement, each with its line number,
@@ -444,8 +445,8 @@ package { 'after': }
 REFUSED f.pp:2: content has a heredoc, which the reader doesn't take yet
 `},
 	{"escape", `file { '/a': content => "a\qb" }` + "\n",
-		`1: file { 1:"/a": [refused 1: content has a string with the escape \q, which Puppet doesn't define] }
-REFUSED f.pp:1: content has a string with the escape \q, which Puppet doesn't define
+		`1: file { 1:"/a": [refused 1: content has a string with the escape "\\q", which Puppet doesn't define] }
+REFUSED f.pp:1: content has a string with the escape "\\q", which Puppet doesn't define
 `},
 	{"hyphenated bare word", "package { 'a': ensure => latest-stable }\n",
 		`1: package { 1:"a": [refused 1: ensure has the bare word latest-stable with a hyphen in it; quote it] }
@@ -576,7 +577,7 @@ REFUSED f.pp:1: defines a node inside a block; the reader takes definitions at t
 	{"unclosed string", "package { 'a: }\n", "REFUSED f.pp:1: has a string with no closing quote\n"},
 	{"unclosed brace", "class a {\n  package { 'b': }\n", "REFUSED f.pp:1: has no } to close the { on line 1\n"},
 	{"stray brace", "package { 'a': }\n}\n", "REFUSED f.pp:2: has '}' with nothing open\n"},
-	{"heredoc with no end", "$a = @(END)\n  text\n", "REFUSED f.pp:1: has a heredoc @(END) with no end\n"},
+	{"heredoc with no end", "$a = @(END)\n  text\n", "REFUSED f.pp:1: has a heredoc tagged \"END\" with no end\n"},
 	{"unknown character", "$a = 1 ^ 2\n", "REFUSED f.pp:1: has the character \"^\", which the reader doesn't take outside a string\n"},
 	{"bad number", "$a = 1.2.3\n", "REFUSED f.pp:1: has the number 1.2.3, which the reader can't read\n"},
 	{"byte order mark", "\ufeffinclude a\n", "REFUSED f.pp:1: starts with a byte order mark\n"},
@@ -584,6 +585,174 @@ REFUSED f.pp:1: defines a node inside a block; the reader takes definitions at t
 	{"NUL", "include a\n\x00\n", "REFUSED f.pp:2: has a NUL byte\n"},
 	{"deep nesting", "$a = " + strings.Repeat("[", 100) + strings.Repeat("]", 100) + "\n", "REFUSED f.pp:1: nests deeper than 64\n"},
 	{"deep interpolation", "$a = " + strings.Repeat(`"${`, 70) + strings.Repeat(`}"`, 70) + "\n", "REFUSED f.pp:1: nests interpolations deeper than 64\n"},
+
+	// One case for each reason left, wherever it lands.
+	{"qualified name ending in a digit", "$a = \"$net::1\"\n$b = $net::1\n", `1: UNKNOWN has $net:: and more in a string; write ${net}:: for the variable $net, or name the whole variable in ${}
+2: UNKNOWN has $net::1, a name the reader doesn't take
+REFUSED f.pp:1: has $net:: and more in a string; write ${net}:: for the variable $net, or name the whole variable in ${}
+REFUSED f.pp:2: has $net::1, a name the reader doesn't take
+`},
+	{"capital after $ in a string", "$a = \"$Foo\"\n", `1: UNKNOWN has $ and a capital letter in a string, which isn't a variable Puppet takes; write \$ for a $
+REFUSED f.pp:1: has $ and a capital letter in a string, which isn't a variable Puppet takes; write \$ for a $
+`},
+	{"splat without =>", "file { '/a': * $x }\n", `1: UNKNOWN expects '=>' after *, not $x
+REFUSED f.pp:1: expects '=>' after *, not $x
+`},
+	{"heredoc then a backslash line break", "$a = [@(E), \"x\\\ny\"]\nE\n", `REFUSED f.pp:1: has a heredoc on a line a string carries on from
+`},
+	{"negative numbers", "class a (Integer $x = -1, $y = -2 + 0) { }\ncase $x { -1: { } }\n$y = $x ? { -1 => 'a', default => 'b' }\n", `1: class a(1:Integer $x = -1=-1) [refused 1: $y's default uses the operator +, which the reader doesn't take] {
+}
+2: case $x {
+  2:-1=-1: {
+  }
+}
+3: $y = ($x ? {-1=-1 => "a", default => "b"})
+REFUSED f.pp:1: $y's default uses the operator +, which the reader doesn't take
+`},
+	{"bare node name", "node web01 { }\n", `1: UNKNOWN has a node name that isn't a quoted string without interpolation, a regex or default
+REFUSED f.pp:1: has a node name that isn't a quoted string without interpolation, a regex or default
+`},
+	{"class names", "class aB { }\ndefine x::Y { }\nclass Foo { }\n", `1: UNKNOWN names a class aB, which isn't lowercase letters, digits and _ starting with a letter in each part
+2: UNKNOWN has the name x::Y, whose parts don't all start with the same case
+3: UNKNOWN has Foo where the class's name goes
+REFUSED f.pp:1: names a class aB, which isn't lowercase letters, digits and _ starting with a letter in each part
+REFUSED f.pp:2: has the name x::Y, whose parts don't all start with the same case
+REFUSED f.pp:3: has Foo where the class's name goes
+`},
+	{"unknown starts where its statement does", "$a = [\n  sprintf('x'),\n]\n", `1: UNKNOWN calls sprintf, a function the reader doesn't take
+REFUSED f.pp:2: calls sprintf, a function the reader doesn't take
+`},
+	{"heredoc in an interpolation", "$a = \"${ [@(E)\n] }\"\n", `REFUSED f.pp:1: has a heredoc inside an interpolation
+`},
+	{"unclosed block comment", "include a /* x\n", `REFUSED f.pp:1: has a /* comment with no */
+`},
+	{"heredoc then a block comment", "$a = @(E) /* x\n */\nE\n", `REFUSED f.pp:1: has a heredoc on a line a comment carries on from
+`},
+	{"unclosed interpolation", "$a = \"${x", `REFUSED f.pp:1: has a ${ with no } in a string
+`},
+	{"no variable name", "$a = $ \n", `REFUSED f.pp:1: has a $ with no variable name after it
+`},
+	{"regex past its line", "if $x =~ /a\n/ { }\n", `REFUSED f.pp:1: has a regex that runs past the end of its line
+`},
+	{"unclosed regex", "if $x =~ /abc", `REFUSED f.pp:1: has a regex with no closing /
+`},
+	{"heredoc with no )", "$a = @(E\n", `REFUSED f.pp:1: has a @( heredoc with no ) on its line
+`},
+	{"empty heredoc tag", "$a = @()\n", `REFUSED f.pp:1: has a heredoc whose tag "" the reader can't read
+`},
+	{"bad unicode escape", "$a = \"\\u{110000}\"\n", `1: UNKNOWN has a string with the escape "\\u", which Puppet doesn't define
+REFUSED f.pp:1: has a string with the escape "\\u", which Puppet doesn't define
+`},
+	{"else alone", "else { }\n", `1: UNKNOWN has else with no if before it
+REFUSED f.pp:1: has else with no if before it
+`},
+	{"bare word statement", "foo\n", `1: UNKNOWN has the bare word foo where a statement goes
+REFUSED f.pp:1: has the bare word foo where a statement goes
+`},
+	{"unclosed parameters", "class a ($x", `1: UNKNOWN expects ',' or ')' after a parameter, not the end of the file
+REFUSED f.pp:1: expects ',' or ')' after a parameter, not the end of the file
+`},
+	{"two parameters without a comma", "class a ($x $y) { }\n", `1: class a() [refused 1: expects ',' or ')' after a parameter, not $y] {
+}
+REFUSED f.pp:1: expects ',' or ')' after a parameter, not $y
+`},
+	{"define that inherits", "define a inherits b { }\n", `1: UNKNOWN inherits b, which the reader doesn't take
+REFUSED f.pp:1: inherits b, which the reader doesn't take
+`},
+	{"parameter type that isn't a type", "class a (String ? { default => 1 } $x) { }\n", `1: class a() [refused 1: has a parameter type that isn't a type] {
+}
+REFUSED f.pp:1: has a parameter type that isn't a type
+`},
+	{"rest parameter", "class a (*$rest) { }\n", `1: class a() [refused 1: has a parameter that captures the rest with *, which only functions and lambdas take] {
+}
+REFUSED f.pp:1: has a parameter that captures the rest with *, which only functions and lambdas take
+`},
+	{"string parameter", "class a ('x') { }\n", `1: class a() [refused 1: has a string where a parameter goes] {
+}
+REFUSED f.pp:1: has a string where a parameter goes
+`},
+	{"qualified parameter", "class a ($b::c) { }\n", `1: class a() [refused 1: has the parameter $b::c, which isn't a plain name] {
+}
+REFUSED f.pp:1: has the parameter $b::c, which isn't a plain name
+`},
+	{"node that inherits", "node 'a' inherits 'b' { }\n", `1: UNKNOWN has a node that inherits, which Puppet no longer takes
+REFUSED f.pp:1: has a node that inherits, which Puppet no longer takes
+`},
+	{"include with nothing", "include()\ninclude\n", `1: UNKNOWN calls include with nothing to include
+2: UNKNOWN calls include with nothing to include
+REFUSED f.pp:1: calls include with nothing to include
+REFUSED f.pp:2: calls include with nothing to include
+`},
+	{"include with a lambda", "include a |$x| { }\n", `1: UNKNOWN passes a lambda, which the reader doesn't take
+REFUSED f.pp:1: passes a lambda, which the reader doesn't take
+`},
+	{"assign another scope", "$a::b = 1\n", `1: UNKNOWN assigns $a::b, a variable in another scope, which Puppet doesn't allow
+REFUSED f.pp:1: assigns $a::b, a variable in another scope, which Puppet doesn't allow
+`},
+	{"assign a capture", "$1 = 2\n", `1: UNKNOWN assigns $1, a regex match capture
+REFUSED f.pp:1: assigns $1, a regex match capture
+`},
+	{"chained assignment", "$a = $b = 1\n", `1: UNKNOWN chains assignments, which the reader doesn't take
+REFUSED f.pp:1: chains assignments, which the reader doesn't take
+`},
+	{"virtual in a chain", "Package['a'] -> @package { 'b': }\n", `1: UNKNOWN declares a virtual or exported resource, which the reader doesn't take
+REFUSED f.pp:1: declares a virtual or exported resource, which the reader doesn't take
+`},
+	{"no title", "package { }\n", `1: UNKNOWN declares package with no title
+REFUSED f.pp:1: declares package with no title
+`},
+	{"unclosed attributes", "package { 'a': ensure => x,", `REFUSED f.pp:1: has no } to close a resource's attributes
+`},
+	{"string as attribute name", "package { 'a': 'x' => 1 }\n", `1: UNKNOWN has a string where an attribute's name goes
+REFUSED f.pp:1: has a string where an attribute's name goes
+`},
+	{"no => after attribute", "package { 'a': ensure present }\n", `1: UNKNOWN expects '=>' after ensure, not present
+REFUSED f.pp:1: expects '=>' after ensure, not present
+`},
+	{"two values", "package { 'a': ensure => x y, b => 1 }\n", `1: package { 1:"a": b => 1=1 [refused 1: ensure has y after its value] }
+REFUSED f.pp:1: ensure has y after its value
+`},
+	{"empty access", "$a = $b[]\n", `1: UNKNOWN has [] with nothing in it
+REFUSED f.pp:1: has [] with nothing in it
+`},
+	{"access on a string", "$a = 'x'[0]\n", `1: UNKNOWN reads [] from something other than a variable or a type
+REFUSED f.pp:1: reads [] from something other than a variable or a type
+`},
+	{"selector on a selector", "$a = $x ? { default => 1 } ? { default => 2 }\n", `1: UNKNOWN has a selector on a selector; put the first in parentheses
+REFUSED f.pp:1: has a selector on a selector; put the first in parentheses
+`},
+	{"selector with no cases", "$a = $x ? { }\n", `1: UNKNOWN has a selector with no cases
+REFUSED f.pp:1: has a selector with no cases
+`},
+	{"keyword as a value", "$a = if\n", `1: UNKNOWN has the keyword if where a value goes
+REFUSED f.pp:1: has the keyword if where a value goes
+`},
+	{"lookup without parentheses", "$a = lookup 'x'\n", `1: UNKNOWN calls lookup without parentheses, which the reader doesn't take in a value
+REFUSED f.pp:1: calls lookup without parentheses, which the reader doesn't take in a value
+`},
+	{"splat value", "$a = *$b\n", `1: UNKNOWN splats with *, which the reader doesn't take
+REFUSED f.pp:1: splats with *, which the reader doesn't take
+`},
+	{"punctuation as a value", "$a = )\n", `1: UNKNOWN has ')' where a value goes
+REFUSED f.pp:1: has ')' where a value goes
+`},
+	{"case without a brace", "case $x 'a' { }\n", `1: UNKNOWN expects '{', not a string
+REFUSED f.pp:1: expects '{', not a string
+`},
+	{"unreadable numbers", "$a = 08\n$b = 0x\n", `1: UNKNOWN has the number 08, which the reader can't read
+2: UNKNOWN has the number 0x, which the reader can't read
+REFUSED f.pp:1: has the number 08, which the reader can't read
+REFUSED f.pp:2: has the number 0x, which the reader can't read
+`},
+	{"empty interpolation", "$a = \"${}\"\n", `1: UNKNOWN has an empty ${} in a string
+REFUSED f.pp:1: has an empty ${} in a string
+`},
+	{"interpolated node name", "node \"a$x\" { }\n", `1: UNKNOWN has a node name that isn't a quoted string without interpolation, a regex or default
+REFUSED f.pp:1: has a node name that isn't a quoted string without interpolation, a regex or default
+`},
+	{"type called as a function", "$a = Integer('3')\n", `1: UNKNOWN calls Integer as a function, which the reader doesn't take
+REFUSED f.pp:1: calls Integer as a function, which the reader doesn't take
+`},
 }
 
 func TestRead(t *testing.T) {
@@ -594,6 +763,33 @@ func TestRead(t *testing.T) {
 				t.Errorf("read:\n%s\ngot:\n%s\nwant:\n%s", c.src, got, c.want)
 			}
 		})
+	}
+}
+
+// A \u{ with no } is read in time linear in the file: each looks no
+// further than the longest escape.
+func TestReadUnicodeEscapeTime(t *testing.T) {
+	src := `$a = "` + strings.Repeat(`\u{`, maxSize/4) + `"`
+	start := time.Now()
+	Read("f.pp", src)
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("took %s", d)
+	}
+}
+
+// A file of many tokens is refused whole, before the reader keeps a
+// statement for each.
+func TestReadTooManyTokens(t *testing.T) {
+	f := Read("f.pp", strings.Repeat("a\n", maxTokens+1))
+	if got, want := dump(f), "REFUSED f.pp:100001: has more than 100000 tokens\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestReadTooManyStatements(t *testing.T) {
+	f := Read("f.pp", strings.Repeat("a\n", maxStmts+1))
+	if got, want := dump(f), "REFUSED f.pp:20001: has more than 20000 statements\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

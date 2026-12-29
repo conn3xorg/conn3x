@@ -25,6 +25,11 @@
 // with no statements at all. Every refusal is also in File.Refused, in
 // the order the reader met them.
 //
+// An Unknown is skipped whole, braces and all, so a resource declared
+// inside it, such as in an each block, isn't in the File: a count of the
+// resources a class for review holds is a count of the ones the reader
+// saw, and can be short.
+//
 // The reader is written from the Puppet language documentation, not from
 // any Puppet, OpenVox or other parser's code.
 package pp
@@ -34,6 +39,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +56,11 @@ const (
 	maxDepth = 64
 	// maxRefusals is how many refusals a file lists; the rest are counted.
 	maxRefusals = 100
+	// maxTokens bounds the tokens in a file, and so the statements and
+	// values the reader keeps for it.
+	maxTokens = 100_000
+	// maxStmts bounds the statements in a file, nested ones too.
+	maxStmts = 20_000
 )
 
 // Kind is the kind of a Value.
@@ -199,7 +210,7 @@ type Refusal struct {
 func (r Refusal) String() string { return fmt.Sprintf("%s:%d: %s", r.File, r.Line, r.Why) }
 
 // File is what the reader makes of one file. A file it can't read at all
-// has no Stmts and at least one Refusal.
+// has no Stmts and one Refusal, which says why.
 type File struct {
 	Name    string
 	Stmts   []Stmt
@@ -237,6 +248,9 @@ func init() {
 		keywords[k] = true
 	}
 }
+
+// className is what Puppet takes as a class or defined type's name.
+var className = regexp.MustCompile(`^(::)?[a-z][a-z0-9_]*(::[a-z][a-z0-9_]*)*$`)
 
 // statementFuncs are the functions the reader takes as statements.
 var statementFuncs = map[string]bool{"include": true, "contain": true, "require": true}
@@ -289,6 +303,7 @@ type parser struct {
 	// nothing in the file can be trusted.
 	fatal          bool
 	more, moreLine int
+	count          int // statements so far
 }
 
 // refusal is why a statement or value can't be read.
@@ -330,9 +345,11 @@ func (p *parser) refuse(line int, why string) Refusal {
 	return r
 }
 
+// fail refuses the whole file: its one refusal is why.
 func (p *parser) fail(line int, why string) {
 	if !p.fatal {
-		p.refuse(line, why)
+		p.refused = []Refusal{{p.file, line, why}}
+		p.more = 0
 	}
 	p.fatal = true
 }
@@ -386,7 +403,11 @@ func (p *parser) stmts(top bool) []Stmt {
 		if p.fatal || p.peek(0).kind == tEOF || p.is(0, "}") {
 			return out
 		}
-		start, refused, more, depth := p.i, len(p.refused), p.more, p.depth
+		if p.count++; p.count > maxStmts {
+			p.fail(p.peek(0).line, fmt.Sprintf("has more than %d statements", maxStmts))
+			return out
+		}
+		start, refused, more, depth, count := p.i, len(p.refused), p.more, p.depth, p.count
 		s, r := p.stmt(top)
 		if p.fatal {
 			return out
@@ -397,11 +418,11 @@ func (p *parser) stmts(top bool) []Stmt {
 			}
 		}
 		if r != nil {
-			p.refused, p.more, p.depth = p.refused[:refused], more, depth
+			p.refused, p.more, p.depth, p.count = p.refused[:refused], more, depth, count
 			p.i = start
 			p.resync()
 			p.refuse(r.line, r.why)
-			out = append(out, Stmt{Kind: Unknown, Line: r.line, Why: r.why})
+			out = append(out, Stmt{Kind: Unknown, Line: p.toks[start].line, Why: r.why})
 			continue
 		}
 		out = append(out, s)
@@ -543,8 +564,14 @@ func (p *parser) definition(top bool, kind StmtKind) (Stmt, *refusal) {
 		return Stmt{}, &refusal{kw.line, fmt.Sprintf("defines a %s inside a block; the reader takes definitions at the top of a file", kw.text)}
 	}
 	name := p.next()
+	if name.kind == tBad {
+		return Stmt{}, &refusal{name.line, name.text}
+	}
 	if name.kind != tName || keywords[name.text] {
 		return Stmt{}, &refusal{name.line, fmt.Sprintf("has %s where the %s's name goes", describe(name), kw.text)}
+	}
+	if !className.MatchString(name.text) {
+		return Stmt{}, &refusal{name.line, fmt.Sprintf("names a %s %s, which isn't lowercase letters, digits and _ starting with a letter in each part", kw.text, name.text)}
 	}
 	s := Stmt{Kind: kind, Line: kw.line, Name: strings.TrimPrefix(name.text, "::")}
 	if p.is(0, "(") {
@@ -616,7 +643,7 @@ func (p *parser) param() (Param, *refusal) {
 	prm.Name = v.text
 	if p.is(0, "=") {
 		p.next()
-		d, r := p.value()
+		d, r := p.expr()
 		if r != nil {
 			return prm, &refusal{r.line, fmt.Sprintf("$%s's default %s", prm.Name, r.why)}
 		}
@@ -684,9 +711,9 @@ func (p *parser) node(top bool) (Stmt, *refusal) {
 			return Stmt{}, r
 		}
 		switch {
-		case v.Kind == String && v.Parts == nil, v.Kind == Regex, v.Kind == Default:
+		case v.Kind == String && v.Parts == nil && !v.Bare, v.Kind == Regex, v.Kind == Default:
 		default:
-			return Stmt{}, &refusal{t.line, "has a node name that isn't a string without interpolation, a regex or default"}
+			return Stmt{}, &refusal{t.line, "has a node name that isn't a quoted string without interpolation, a regex or default"}
 		}
 		s.Names = append(s.Names, v)
 		if !p.is(0, ",") {
@@ -981,11 +1008,15 @@ func (p *parser) attrs(b *Body) *refusal {
 	for !p.is(0, ";") && !p.is(0, "}") {
 		n := p.peek(0)
 		if n.kind == tEOF {
-			return &refusal{n.line, "has no } to close a resource's attributes"}
+			p.fail(n.line, "has no } to close a resource's attributes")
+			return &refusal{n.line, "fatal"}
 		}
 		var why string
 		switch {
 		case n.kind == tPunct && n.text == "*":
+			if !p.is(1, "=>") {
+				return &refusal{p.peek(1).line, fmt.Sprintf("expects '=>' after *, not %s", describe(p.peek(1)))}
+			}
 			why = "splats a hash of attributes with * =>, which the reader doesn't take"
 		case n.kind != tName:
 			return &refusal{n.line, fmt.Sprintf("has %s where an attribute's name goes", describe(n))}
@@ -1005,7 +1036,7 @@ func (p *parser) attrs(b *Body) *refusal {
 				return r
 			}
 			if r == nil && !p.is(0, ",") && !p.is(0, ";") && !p.is(0, "}") {
-				r = &refusal{p.peek(0).line, fmt.Sprintf("has %s after %s's value", describe(p.peek(0)), n.text)}
+				r = &refusal{p.peek(0).line, fmt.Sprintf("has %s after its value", describe(p.peek(0)))}
 			}
 			if r == nil {
 				seen[n.text] = true
@@ -1200,6 +1231,10 @@ func (p *parser) value() (Value, *refusal) {
 		return Value{}, r
 	}
 	defer func() { p.depth-- }()
+	if p.is(0, "-") && p.peek(1).kind == tNumber && !p.peek(1).space {
+		p.next()
+		return number(p.next(), "-")
+	}
 	return p.postfix()
 }
 
@@ -1339,6 +1374,9 @@ func (p *parser) str(t token) (Value, *refusal) {
 			continue
 		}
 		interp = true
+		if len(part.toks) == 0 {
+			return v, &refusal{part.line, "has an empty ${} in a string"}
+		}
 		toks := part.toks
 		if len(toks) > 0 && toks[0].kind == tName && !keywords[toks[0].text] {
 			toks = append([]token{{kind: tVar, line: toks[0].line, text: strings.Clone(toks[0].text)}}, toks[1:]...)
