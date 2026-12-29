@@ -190,6 +190,7 @@ func TestConvertBecomeUnresolved(t *testing.T) {
 	inv := "[web]\nh1 ansible_host=192.0.2.1\n[db]\nd1 ansible_host=192.0.2.3\n[empty]\n"
 	key := "ansible_become_password: " + secret + "\n"
 	may := "may set a become password"
+	applies := "may apply to this play's hosts, which the converter can't tell; if it does"
 	for shape, hosts := range map[string]string{
 		"hidden": "ghp_Zq8xK2mN4pR7tV1wY3bC6dF9gH0jL5sA2eU8",
 		"Jinja":  "'h1:{{ more }}'",
@@ -201,13 +202,13 @@ func TestConvertBecomeUnresolved(t *testing.T) {
 				passFile                bool
 				reason                  string // in the review, or "" for none about become
 			}{
-				"group_vars":          {file: "group_vars/db.yml", vars: key, passFile: true, reason: "ansible_become_password somewhere in the inventory " + may},
-				"host_vars":           {file: "host_vars/d1.yml", vars: "ansible_sudo_pass: " + secret + "\n", passFile: true, reason: "ansible_sudo_pass somewhere in the inventory " + may},
-				"empty group":         {file: "group_vars/empty.yml", vars: key, passFile: true, reason: may},
-				"inline vault":        {file: "group_vars/web.yml", vars: "ansible_become_pass: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n", passFile: true, reason: "ansible_become_pass somewhere in the inventory " + may},
-				"JSON vault":          {file: "group_vars/web.json", vars: `{"ansible_become_password": {"__ansible_vault": "$ANSIBLE_VAULT;1.1;AES256\n` + cipher + `"}}`, passFile: true, reason: may},
+				"group_vars":          {file: "group_vars/db.yml", vars: key, passFile: true, reason: "the inventory's ansible_become_password " + applies},
+				"host_vars":           {file: "host_vars/d1.yml", vars: "ansible_sudo_pass: " + secret + "\n", passFile: true, reason: "the inventory's ansible_sudo_pass " + applies},
+				"empty group":         {file: "group_vars/empty.yml", vars: key, passFile: true, reason: applies},
+				"inline vault":        {file: "group_vars/web.yml", vars: "ansible_become_pass: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n", passFile: true, reason: "the inventory's ansible_become_pass " + applies},
+				"JSON vault":          {file: "group_vars/web.json", vars: `{"ansible_become_password": {"__ansible_vault": "$ANSIBLE_VAULT;1.1;AES256\n` + cipher + `"}}`, passFile: true, reason: "the inventory's ansible_become_password " + applies},
 				"vault whole":         {file: "host_vars/d1.yml", vars: "$ANSIBLE_VAULT;1.1;AES256\n" + cipher + "\n", passFile: true, reason: "a Vault-encrypted group_vars or host_vars file " + may},
-				"inventory file":      {ini: "[db:vars]\nansible_become_password=" + secret + "\n", passFile: true, reason: may},
+				"inventory file":      {ini: "[db:vars]\nansible_become_password=" + secret + "\n", passFile: true, reason: applies},
 				"other key":           {file: "group_vars/db.yml", vars: "db_password: " + secret + "\n"},
 				"doas":                {method: "doas", file: "group_vars/db.yml", vars: "ansible_doas_pass: " + secret + "\n", reason: "aren't an inventory group"},
 				"doas, sudo password": {method: "doas", file: "group_vars/db.yml", vars: key, reason: "aren't an inventory group"},
