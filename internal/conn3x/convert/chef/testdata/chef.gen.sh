@@ -148,6 +148,21 @@
 # to true, which its compileTime holds.
 #
 #   sh chef.gen.sh scope > scope.cinc.json
+#
+# policy: each lock in policyfiles/, laid out as chef export lays one out
+# for a Chef Infra Server, in policies/, policy_groups/ and
+# cookbook_artifacts/, each cookbook copied from the lock's source, and
+# run with its policy_name and policy_group given as -j gives them, with
+# /srv/c3x-policy made afresh: whether the run succeeded and, if so, its
+# environment, roles and recipes, merged c3x attributes, and each file
+# resource's path and content in converge order. That settles that the
+# lock's run list runs as it is, a recipe listed twice once, a named run
+# list with -n in its place, the precedence of the lock's attributes
+# against the cookbook's, the policy group's key hoisted over them, and
+# what a role, a cookbook the lock doesn't hold, a named run list it
+# doesn't have and -E do.
+#
+#   sh chef.gen.sh policy > policy.cinc.json
 set -eu
 cinc=${CINC:-/opt/cinc/bin/cinc-client}
 ruby=${cinc%/bin/*}/embedded/bin/ruby
@@ -537,8 +552,50 @@ scope)
 	rm -rf $d
 	printf '\n}\n'
 	;;
+policy)
+	printf '{'
+	sep=''
+	# Each case is its name, then the lock, the policy group and the
+	# cinc-client arguments.
+	while read -r name lock group args; do
+		rm -rf /srv/c3x-policy
+		mkdir /srv/c3x-policy
+		dir=$(mktemp -d)
+		"$ruby" -rjson -rfileutils -e '
+			lock_file, group, dir = ARGV
+			lock = JSON.parse(File.read(lock_file))
+			FileUtils.mkdir_p(%w(policies policy_groups cookbook_artifacts).map { |d| File.join(dir, d) })
+			File.write(File.join(dir, "policies", "#{lock["name"]}-#{lock["revision_id"]}.json"), JSON.generate(lock))
+			File.write(File.join(dir, "policy_groups", "#{group}.json"), JSON.generate({ "policies" => { lock["name"] => { "revision_id" => lock["revision_id"] } } }))
+			lock["cookbook_locks"].each do |cb, l|
+				FileUtils.cp_r(File.join(File.dirname(lock_file), l["source"]), File.join(dir, "cookbook_artifacts", "#{cb}-#{l["identifier"]}"))
+			end
+			File.write(File.join(dir, "first.json"), JSON.generate({ "policy_name" => lock["name"], "policy_group" => group }))' \
+			"policyfiles/$lock.lock.json" "$group" "$dir"
+		ok=ok
+		# shellcheck disable=SC2086 # args is several arguments
+		CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json CONN3X_CINC_RUN=$dir/run.json \
+			"$cinc" --local-mode --config client.rb -j "$dir/first.json" $args --log_level error > "$dir/log" 2>&1 || ok=failed
+		printf '%s\n  "%s": %s' "$sep" "$name" "$("$ruby" -rjson -e '
+			out = { "ok" => ARGV[0] == "ok" }
+			out["run"] = JSON.parse(File.read(ARGV[1])) if ARGV[0] == "ok"
+			print JSON.generate(out)' "$ok" "$dir/run.json")"
+		sep=','
+		rm -rf "$dir"
+	done <<- 'EOF'
+		pol@prod pol prod
+		pol@staging pol staging
+		pol:extra@prod pol prod -n extra
+		pol:nosuch@prod pol prod -n nosuch
+		pol@prod-E pol prod -E prod
+		polrole@prod polrole prod
+		polmissing@prod polmissing prod
+	EOF
+	rm -rf /srv/c3x-policy
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes|templates|repo|bags|loops|scope" >&2
+	echo "usage: sh chef.gen.sh order|layout|written|guards|users|cron|apt|yum|checkout|notify|attributes|templates|repo|bags|loops|scope|policy" >&2
 	exit 2
 	;;
 esac

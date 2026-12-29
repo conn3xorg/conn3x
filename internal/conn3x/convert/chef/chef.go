@@ -188,6 +188,9 @@ type book struct {
 type conv struct {
 	path  []string
 	books map[string]*book
+	// locks are a policy's cookbook_locks, each its source in the chef-repo,
+	// or "" to find it in path; nil without a policy.
+	locks map[string]string
 	seen  map[string]bool
 	used  map[string]int
 	// accounts are the users and groups resources are for, as "user NAME",
@@ -610,6 +613,18 @@ func (c *conv) closure(queue ...*book) error {
 // find opens the cookbook name, which from depends on, in the cookbook
 // path. It's opened once, here, so the directory checked is the one read.
 func (c *conv) find(name, from string) (*os.Root, string, error) {
+	src, locked := c.locks[name]
+	switch {
+	case c.locks != nil && !locked:
+		return nil, "", fmt.Errorf("%s depends on the cookbook %s, which the policy's cookbook_locks doesn't hold, so Chef fails the run", from, name)
+	case src != "":
+		// Through the chef-repo's root: a link out of it isn't followed.
+		r, err := c.bags.root.OpenRoot(src)
+		if err != nil {
+			return nil, "", fmt.Errorf("the policy's source for the cookbook %s, %s: %w", name, src, err)
+		}
+		return r, filepath.Join(c.bags.dir, src), nil
+	}
 	for _, p := range c.path {
 		// The cookbook may be a link, but not to outside the path.
 		r, err := os.OpenRoot(p)

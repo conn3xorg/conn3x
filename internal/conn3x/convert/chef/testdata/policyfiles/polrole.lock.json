@@ -1,0 +1,71 @@
+{
+  "revision_id": "6a8f2b0c1d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f90",
+  "name": "polrole",
+  "run_list": [
+    "role[inner]"
+  ],
+  "named_run_lists": {
+    "extra": [
+      "recipe[policy::named]"
+    ]
+  },
+  "included_policy_locks": [],
+  "cookbook_locks": {
+    "policy": {
+      "version": "0.3.0",
+      "identifier": "0123456789abcdef0123456789abcdef01234567",
+      "dotted_decimal_identifier": "320255973501901.56632734512042443.1250999896491",
+      "source": "../cookbooks/policy",
+      "cache_key": null,
+      "scm_info": null,
+      "source_options": {
+        "path": "../cookbooks/policy"
+      }
+    }
+  },
+  "default_attributes": {
+    "c3x": {
+      "pd_cd": "policy",
+      "arr": [
+        "policy"
+      ],
+      "hd": "policy",
+      "plain": "policy"
+    },
+    "prod": {
+      "c3x": {
+        "hd": "prod"
+      }
+    },
+    "staging": "flat"
+  },
+  "override_attributes": {
+    "c3x": {
+      "po_co": "policy",
+      "fo_po": "policy",
+      "oarr": [
+        "policy"
+      ],
+      "ho": "policy"
+    },
+    "prod": {
+      "c3x": {
+        "ho": "prod",
+        "oarr": [
+          "prod"
+        ]
+      }
+    }
+  },
+  "solution_dependencies": {
+    "Policyfile": [
+      [
+        "policy",
+        ">= 0.0.0"
+      ]
+    ],
+    "dependencies": {
+      "policy (0.3.0)": []
+    }
+  }
+}
