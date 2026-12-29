@@ -4,12 +4,12 @@
 package pp
 
 import (
-	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-type tokKind int
+type tokKind uint8
 
 const (
 	tEOF    tokKind = iota
@@ -25,11 +25,11 @@ const (
 
 type token struct {
 	kind  tokKind
+	space bool // whitespace or a comment came right before it
+	nl    bool // a line break came between it and the token before
 	line  int
 	text  string
 	parts []strPart // a tString's pieces
-	space bool      // whitespace or a comment came right before it
-	nl    bool      // a line break came between it and the token before
 }
 
 // strPart is a piece of a double-quoted string: literal text, or the
@@ -39,11 +39,6 @@ type strPart struct {
 	interp bool
 	toks   []token
 	line   int
-}
-
-type lexErr struct {
-	line int
-	why  string
 }
 
 // heredoc is a @(TAG) whose body starts at the next line break.
@@ -71,13 +66,13 @@ var puncts = []string{
 	"{", "}", "[", "]", "(", ")", ",", ";", ":", "=", "<", ">", "!", "|", "@", "?", "*", "+", "-", "/", "%", ".",
 }
 
-func lex(src string) ([]token, *lexErr) {
+func lex(src string) ([]token, *refusal) {
 	l := &lexer{src: src, line: 1}
 	if err := l.run(false); err != nil {
 		return nil, err
 	}
 	if len(l.heredocs) > 0 {
-		return nil, &lexErr{l.heredocs[0].line, fmt.Sprintf("has a heredoc tagged %q with no end", l.heredocs[0].tag)}
+		return nil, &refusal{l.heredocs[0].line, "has a heredoc tagged " + strconv.Quote(l.heredocs[0].tag) + " with no end"}
 	}
 	l.toks = append(l.toks, token{kind: tEOF, line: l.line, nl: true, space: true})
 	return l.toks, nil
@@ -103,15 +98,15 @@ func (l *lexer) emit(t token) {
 }
 
 // tooMany is the refusal for a file of more than maxTokens tokens.
-func (l *lexer) tooMany() *lexErr {
+func (l *lexer) tooMany() *refusal {
 	if l.count > maxTokens {
-		return &lexErr{l.line, fmt.Sprintf("has more than %d tokens", maxTokens)}
+		return &refusal{l.line, "has more than " + strconv.Itoa(maxTokens) + " tokens"}
 	}
 	return nil
 }
 
 // run lexes to the end of src, or, inBrace, to the } that closes a ${.
-func (l *lexer) run(inBrace bool) *lexErr {
+func (l *lexer) run(inBrace bool) *refusal {
 	braces := 0
 	for l.pos < len(l.src) {
 		if err := l.tooMany(); err != nil {
@@ -125,7 +120,7 @@ func (l *lexer) run(inBrace bool) *lexErr {
 			l.space, l.nl = true, true
 			if len(l.heredocs) > 0 {
 				if inBrace {
-					return &lexErr{l.line - 1, "has a heredoc inside an interpolation"}
+					return &refusal{l.line - 1, "has a heredoc inside an interpolation"}
 				}
 				if err := l.heredocBodies(); err != nil {
 					return err
@@ -142,11 +137,11 @@ func (l *lexer) run(inBrace bool) *lexErr {
 		case c == '/' && l.peekc(1) == '*':
 			end := strings.Index(l.src[l.pos+2:], "*/")
 			if end < 0 {
-				return &lexErr{l.line, "has a /* comment with no */"}
+				return &refusal{l.line, "has a /* comment with no */"}
 			}
 			body := l.src[l.pos : l.pos+2+end+2]
 			if len(l.heredocs) > 0 && strings.Contains(body, "\n") {
-				return &lexErr{l.line, "has a heredoc on a line a comment carries on from"}
+				return &refusal{l.line, "has a heredoc on a line a comment carries on from"}
 			}
 			l.line += strings.Count(body, "\n")
 			l.pos += len(body)
@@ -185,7 +180,7 @@ func (l *lexer) run(inBrace bool) *lexErr {
 				}
 			}
 			if op == "" {
-				return &lexErr{l.line, fmt.Sprintf("has the character %q, which the reader doesn't take outside a string", l.src[l.pos:l.pos+1])}
+				return &refusal{l.line, "has the character " + strconv.Quote(l.src[l.pos:l.pos+1]) + ", which the reader doesn't take outside a string"}
 			}
 			if inBrace {
 				switch op {
@@ -204,7 +199,7 @@ func (l *lexer) run(inBrace bool) *lexErr {
 		}
 	}
 	if inBrace {
-		return &lexErr{l.line, "has a ${ with no } in a string"}
+		return &refusal{l.line, "has a ${ with no } in a string"}
 	}
 	return nil
 }
@@ -249,12 +244,12 @@ func (l *lexer) word(kind tokKind) {
 		for l.pos < len(l.src) && (isWord(l.src[l.pos]) || l.src[l.pos] == '-') {
 			l.pos++
 		}
-		l.emit(token{kind: tBad, line: line, text: fmt.Sprintf("has the bare word %s with a hyphen in it; quote it", l.src[start:l.pos])})
+		l.emit(token{kind: tBad, line: line, text: "has the bare word " + l.src[start:l.pos] + " with a hyphen in it; quote it"})
 	case l.peekc(0) == ':' && l.peekc(1) == ':' && isWord(l.peekc(2)):
 		for l.pos < len(l.src) && (isWord(l.src[l.pos]) || l.src[l.pos] == ':') {
 			l.pos++
 		}
-		l.emit(token{kind: tBad, line: line, text: fmt.Sprintf("has the name %s, whose parts don't all start with the same case", l.src[start:l.pos])})
+		l.emit(token{kind: tBad, line: line, text: "has the name " + l.src[start:l.pos] + ", whose parts don't all start with the same case"})
 	default:
 		l.emit(token{kind: kind, line: line, text: text})
 	}
@@ -288,25 +283,25 @@ func (l *lexer) varName() string {
 	}
 }
 
-func (l *lexer) variable() *lexErr {
+func (l *lexer) variable() *refusal {
 	l.pos++
 	name := l.varName()
 	if name == "" {
-		return &lexErr{l.line, "has a $ with no variable name after it"}
+		return &refusal{l.line, "has a $ with no variable name after it"}
 	}
 	if l.peekc(0) == ':' && l.peekc(1) == ':' && isWord(l.peekc(2)) {
 		start := l.pos
 		for l.pos < len(l.src) && (isWord(l.src[l.pos]) || l.src[l.pos] == ':') {
 			l.pos++
 		}
-		l.emit(token{kind: tBad, line: l.line, text: fmt.Sprintf("has $%s%s, a name the reader doesn't take", name, l.src[start:l.pos])})
+		l.emit(token{kind: tBad, line: l.line, text: "has $" + name + l.src[start:l.pos] + ", a name the reader doesn't take"})
 		return nil
 	}
 	l.emit(token{kind: tVar, line: l.line, text: name})
 	return nil
 }
 
-func (l *lexer) number() *lexErr {
+func (l *lexer) number() *refusal {
 	start := l.pos
 	if l.peekc(0) == '0' && (l.peekc(1) == 'x' || l.peekc(1) == 'X') {
 		l.pos += 2
@@ -337,36 +332,36 @@ func (l *lexer) number() *lexErr {
 		for l.pos < len(l.src) && (isWord(l.src[l.pos]) || l.src[l.pos] == '.') {
 			l.pos++
 		}
-		return &lexErr{l.line, fmt.Sprintf("has the number %s, which the reader can't read", l.src[start:l.pos])}
+		return &refusal{l.line, "has the number " + l.src[start:l.pos] + ", which the reader can't read"}
 	}
 	l.emit(token{kind: tNumber, line: l.line, text: l.src[start:l.pos]})
 	return nil
 }
 
-func (l *lexer) regex() *lexErr {
+func (l *lexer) regex() *refusal {
 	start := l.pos + 1
 	for i := start; i < len(l.src); i++ {
 		switch l.src[i] {
 		case '\\':
 			i++
 		case '\n':
-			return &lexErr{l.line, "has a regex that runs past the end of its line"}
+			return &refusal{l.line, "has a regex that runs past the end of its line"}
 		case '/':
 			l.emit(token{kind: tRegex, line: l.line, text: l.src[start:i]})
 			l.pos = i + 1
 			return nil
 		}
 	}
-	return &lexErr{l.line, "has a regex with no closing /"}
+	return &refusal{l.line, "has a regex with no closing /"}
 }
 
-// escapes are what a backslash and the letter after it mean in a
-// double-quoted string; \u is read on its own.
-var escapes = map[byte]string{'\\': `\`, '"': `"`, '\'': `'`, '$': `$`, 'n': "\n", 'r': "\r", 't': "\t", 's': " "}
+// escaped and escapes are the letters after a backslash in a
+// double-quoted string, and what each means; \u is read on its own.
+const escaped, escapes = "\\\"'$nrts", "\\\"'$\n\r\t "
 
 // str reads a quoted string. A string the reader can't take whole is a
 // tBad, read to its end, so the tokens after it still line up.
-func (l *lexer) str(q byte) *lexErr {
+func (l *lexer) str(q byte) *refusal {
 	line := l.line
 	l.pos++
 	var parts []strPart
@@ -380,7 +375,7 @@ func (l *lexer) str(q byte) *lexErr {
 	}
 	for {
 		if l.pos >= len(l.src) {
-			return &lexErr{line, "has a string with no closing quote"}
+			return &refusal{line, "has a string with no closing quote"}
 		}
 		c := l.src[l.pos]
 		switch {
@@ -395,7 +390,7 @@ func (l *lexer) str(q byte) *lexErr {
 			return nil
 		case c == '\n':
 			if len(l.heredocs) > 0 {
-				return &lexErr{l.line, "has a heredoc on a line a string carries on from"}
+				return &refusal{l.line, "has a heredoc on a line a string carries on from"}
 			}
 			l.line++
 			lit.WriteByte(c)
@@ -410,8 +405,8 @@ func (l *lexer) str(q byte) *lexErr {
 			}
 		case c == '\\':
 			n := l.peekc(1)
-			if e, ok := escapes[n]; ok {
-				lit.WriteString(e)
+			if e := strings.IndexByte(escaped, n); e >= 0 && n != 0 {
+				lit.WriteByte(escapes[e])
 				l.pos += 2
 				break
 			}
@@ -425,11 +420,11 @@ func (l *lexer) str(q byte) *lexErr {
 			}
 			r, size := utf8.DecodeRuneInString(l.src[l.pos+1:])
 			if bad == "" {
-				bad = fmt.Sprintf("has a string with the escape %q, which Puppet doesn't define", `\`+string(r))
+				bad = "has a string with the escape " + strconv.Quote(`\`+string(r)) + ", which Puppet doesn't define"
 			}
 			if n == '\n' {
 				if len(l.heredocs) > 0 {
-					return &lexErr{l.line, "has a heredoc on a line a string carries on from"}
+					return &refusal{l.line, "has a heredoc on a line a string carries on from"}
 				}
 				l.line++
 			}
@@ -437,7 +432,7 @@ func (l *lexer) str(q byte) *lexErr {
 		case c == '$' && q == '"' && l.peekc(1) == '{':
 			flush()
 			if l.depth >= maxDepth {
-				return &lexErr{l.line, fmt.Sprintf("nests interpolations deeper than %d", maxDepth)}
+				return &refusal{l.line, "nests interpolations deeper than " + strconv.Itoa(maxDepth)}
 			}
 			pline := l.line
 			l.pos += 2
@@ -467,9 +462,9 @@ func (l *lexer) str(q byte) *lexErr {
 			switch {
 			case bad != "":
 			case l.peekc(0) == '[':
-				bad = fmt.Sprintf("has [ right after $%s in a string; write ${%s[...]}", name, l.src[start:l.pos])
+				bad = "has [ right after $" + name + " in a string; write ${" + l.src[start:l.pos] + "[...]}"
 			case l.peekc(0) == ':' && l.peekc(1) == ':' && isWord(l.peekc(2)):
-				bad = fmt.Sprintf("has $%s:: and more in a string; write ${%s}:: for the variable $%s, or name the whole variable in ${}", name, name, name)
+				bad = "has $" + name + ":: and more in a string; write ${" + name + "}:: for the variable $" + name + ", or name the whole variable in ${}"
 			}
 			parts = append(parts, strPart{interp: true, toks: []token{{kind: tVar, line: l.line, text: name}}, line: l.line})
 			l.count++
@@ -529,10 +524,10 @@ func unicodeEscape(s string) (rune, int) {
 // heredocTag reads @(TAG), with its optional quotes, :syntax and /flags,
 // and leaves the body for the next line break. The heredoc itself is a
 // value the reader doesn't take yet.
-func (l *lexer) heredocTag() *lexErr {
+func (l *lexer) heredocTag() *refusal {
 	end := strings.IndexAny(l.src[l.pos:], ")\n")
 	if end < 0 || l.src[l.pos+end] != ')' {
-		return &lexErr{l.line, "has a @( heredoc with no ) on its line"}
+		return &refusal{l.line, "has a @( heredoc with no ) on its line"}
 	}
 	spec := l.src[l.pos+2 : l.pos+end]
 	tag := spec
@@ -544,7 +539,7 @@ func (l *lexer) heredocTag() *lexErr {
 		tag = tag[1 : len(tag)-1]
 	}
 	if tag == "" || strings.ContainsAny(tag, `"`) {
-		return &lexErr{l.line, fmt.Sprintf("has a heredoc whose tag %q the reader can't read", spec)}
+		return &refusal{l.line, "has a heredoc whose tag " + strconv.Quote(spec) + " the reader can't read"}
 	}
 	l.heredocs = append(l.heredocs, heredoc{tag: tag, line: l.line})
 	l.emit(token{kind: tBad, line: l.line, text: "has a heredoc, which the reader doesn't take yet"})
@@ -555,11 +550,11 @@ func (l *lexer) heredocTag() *lexErr {
 // heredocBodies skips the bodies of the heredocs waiting on the line
 // that just ended, each up to the line that ends it: its tag alone, after
 // an optional | and -.
-func (l *lexer) heredocBodies() *lexErr {
+func (l *lexer) heredocBodies() *refusal {
 	for _, h := range l.heredocs {
 		for {
 			if l.pos >= len(l.src) {
-				return &lexErr{h.line, fmt.Sprintf("has a heredoc tagged %q with no end", h.tag)}
+				return &refusal{h.line, "has a heredoc tagged " + strconv.Quote(h.tag) + " with no end"}
 			}
 			eol := strings.IndexByte(l.src[l.pos:], '\n')
 			line := l.src[l.pos:]

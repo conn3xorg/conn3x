@@ -19,11 +19,11 @@ var facts = map[string]bool{"facts": true, "trusted": true, "server_facts": true
 func (s *scope) settle(v pp.Value) (pp.Value, string) {
 	switch v.Kind {
 	case pp.String:
-		if v.Parts == nil {
+		if v.Items == nil {
 			return v, ""
 		}
 		var b strings.Builder
-		for _, p := range v.Parts {
+		for _, p := range v.Items {
 			if p.Kind == pp.String {
 				b.WriteString(p.Str)
 				continue
@@ -70,7 +70,7 @@ func (s *scope) settle(v pp.Value) (pp.Value, string) {
 		if why != "" {
 			return v, why
 		}
-		for _, k := range v.Path {
+		for _, k := range v.Items {
 			kv, why := s.settle(k)
 			if why != "" {
 				return v, why

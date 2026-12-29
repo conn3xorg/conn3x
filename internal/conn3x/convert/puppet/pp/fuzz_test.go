@@ -35,7 +35,7 @@ func FuzzRead(f *testing.F) {
 		var val func(Value)
 		val = func(v Value) {
 			line("value", v.Line)
-			for _, vs := range [][]Value{v.Items, v.Keys, v.Path, v.Parts} {
+			for _, vs := range [][]Value{v.Items, v.Keys} {
 				for _, it := range vs {
 					val(it)
 				}
@@ -72,7 +72,7 @@ func FuzzRead(f *testing.F) {
 						val(*p.Default)
 					}
 				}
-				for _, vs := range [][]Value{s.Args, s.Names} {
+				for _, vs := range [][]Value{s.Args} {
 					for _, v := range vs {
 						val(v)
 					}
@@ -81,7 +81,6 @@ func FuzzRead(f *testing.F) {
 					val(s.Value)
 				}
 				walk(s.Body)
-				walk(s.Chain)
 				for _, br := range s.Branches {
 					if br.Cond != nil {
 						val(*br.Cond)

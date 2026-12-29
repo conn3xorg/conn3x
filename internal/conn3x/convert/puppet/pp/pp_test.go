@@ -58,7 +58,7 @@ func stmt(b *strings.Builder, s Stmt, indent string) {
 		}
 		block(s.Body)
 	case Node:
-		fmt.Fprintf(b, "node %s ", values(s.Names))
+		fmt.Fprintf(b, "node %s ", values(s.Args))
 		block(s.Body)
 	case Resource, Defaults:
 		fmt.Fprintf(b, "%s {", s.Name)
@@ -109,7 +109,7 @@ func stmt(b *strings.Builder, s Stmt, indent string) {
 		}
 		b.WriteString(indent + "}")
 	case Chain:
-		for i, o := range s.Chain {
+		for i, o := range s.Body {
 			if i > 0 {
 				fmt.Fprintf(b, " %s ", s.Arrows[i-1])
 			}
@@ -136,12 +136,12 @@ func value(v Value) string {
 		if v.Bare {
 			return v.Str
 		}
-		if v.Parts == nil {
+		if v.Items == nil {
 			return fmt.Sprintf("%q", v.Str)
 		}
 		var b strings.Builder
 		b.WriteString(`"`)
-		for _, p := range v.Parts {
+		for _, p := range v.Items {
 			if p.Kind == String {
 				b.WriteString(strings.Trim(fmt.Sprintf("%q", p.Str), `"`))
 			} else {
@@ -151,9 +151,9 @@ func value(v Value) string {
 		b.WriteString(`"`)
 		return b.String()
 	case Int:
-		return fmt.Sprintf("%s=%d", v.Raw, v.Int)
+		return fmt.Sprintf("%s=%d", v.Str, v.Int)
 	case Float:
-		return fmt.Sprintf("%s=%g", v.Raw, v.Float)
+		return fmt.Sprintf("%s=%g", v.Str, v.Float)
 	case Bool:
 		return fmt.Sprint(v.Bool)
 	case Undef:
@@ -170,7 +170,7 @@ func value(v Value) string {
 		return "{" + strings.Join(kv, ", ") + "}"
 	case Var:
 		s := "$" + v.Str
-		for _, k := range v.Path {
+		for _, k := range v.Items {
 			s += "[" + value(k) + "]"
 		}
 		return s

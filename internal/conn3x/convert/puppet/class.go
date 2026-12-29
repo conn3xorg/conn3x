@@ -4,9 +4,7 @@
 package puppet
 
 import (
-	"container/heap"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -39,10 +37,21 @@ func init() {
 	}
 }
 
-// relMeta are the metaparameters that make relationships, and whether
-// each points from the resource (before, notify) or to it.
-var relMeta = map[string]struct{ out, refresh bool }{
-	"before": {true, false}, "notify": {true, true}, "require": {false, false}, "subscribe": {false, true},
+// relMeta says whether name is a metaparameter that makes a
+// relationship, and if so whether it points from the resource (before,
+// notify) and whether it refreshes (notify, subscribe).
+func relMeta(name string) (ok, out, refresh bool) {
+	switch name {
+	case "before":
+		return true, true, false
+	case "notify":
+		return true, true, true
+	case "require":
+		return true, false, false
+	case "subscribe":
+		return true, false, true
+	}
+	return false, false, false
 }
 
 // ConvertClass converts the class name in the control repo at repo, an
@@ -61,8 +70,8 @@ func ConvertClass(repo, name string) (convert.Result, error) {
 // sorts it.
 func compileClass(repo, name string) (*catalog, error) {
 	name = strings.ToLower(strings.TrimPrefix(name, "::"))
-	if !className(name) {
-		return nil, fmt.Errorf("%q isn't a class name, such as ntp or profile::base", name)
+	if !pp.ClassName(name) {
+		return nil, errors.New(strconv.Quote(name) + " isn't a class name, such as ntp or profile::base")
 	}
 	root, err := os.OpenRoot(repo)
 	if err != nil {
@@ -93,15 +102,6 @@ func compileClass(repo, name string) (*catalog, error) {
 		c.sort()
 	}
 	return c, nil
-}
-
-func className(s string) bool {
-	for _, seg := range strings.Split(s, "::") {
-		if seg == "" || seg[0] < 'a' || seg[0] > 'z' || strings.Trim(seg, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
-			return false
-		}
-	}
-	return true
 }
 
 type catalog struct {
@@ -272,7 +272,7 @@ func (c *catalog) find(name string, kind pp.StmtKind) (*pp.Stmt, string, error) 
 				c.files[p] = nil
 				continue
 			case err != nil:
-				return nil, p, fmt.Errorf("%s: %w", p, err)
+				return nil, p, err
 			}
 			f = &got
 			c.files[p] = f
@@ -319,7 +319,6 @@ func unknown(ss []pp.Stmt) (*pp.Stmt, int) {
 				n += len(s.Bodies)
 			}
 			walk(s.Body)
-			walk(s.Chain)
 			for _, b := range s.Branches {
 				walk(b.Body)
 			}
@@ -359,7 +358,7 @@ func (c *catalog) declare(name string, params map[string]pp.Value, unsettled map
 			return k, nil
 		}
 		if from == nil {
-			return nil, fmt.Errorf("class %s isn't in any module on the modulepath; Puppet looks for it in %s", name, strings.Join(c.autoload(name), " or "))
+			return nil, errors.New("class " + name + " isn't in any module on the modulepath; Puppet looks for it in " + strings.Join(c.autoload(name), " or "))
 		}
 		c.fail(file, line, "declares class "+name+", which isn't in any module on the modulepath, so Puppet refuses the catalog")
 		return k, nil
@@ -680,14 +679,14 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 		}
 		for _, a := range b.Attrs {
 			v, why := s.settle(a.Value)
-			if m, ok := relMeta[a.Name]; ok {
+			if ok, out, refresh := relMeta(a.Name); ok {
 				if why != "" {
 					bwhy = "sets " + a.Name + " to a value that " + why
 					continue
 				}
 				ref := v
-				r := rel{refresh: m.refresh, file: s.file, line: a.Line}
-				if m.out {
+				r := rel{refresh: refresh, file: s.file, line: a.Line}
+				if out {
 					r.to = ref
 				} else {
 					r.from = ref
@@ -790,19 +789,14 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 						r.notes = append(r.notes, "takes $"+u+" from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet")
 					}
 				}
-				for i := range rels {
-					rr := rels[i]
-					rr.src = r
-					rels[i] = rr
-				}
 				for _, rr := range rels {
-					rr2 := rr
-					if rr2.to.Kind != 0 {
-						rr2.from = ref
+					rr.src = r
+					if rr.to.Kind != 0 {
+						rr.from = ref
 					} else {
-						rr2.to = ref
+						rr.to = ref
 					}
-					s.c.rels = append(s.c.rels, rr2)
+					s.c.rels = append(s.c.rels, rr)
 				}
 				continue
 			}
@@ -960,8 +954,8 @@ func (c *catalog) evalDefine(in *instance) error {
 
 func (s *scope) chain(st *pp.Stmt, k *container, branch string) error {
 	var sides [][]pp.Value
-	for i := range st.Chain {
-		o := &st.Chain[i]
+	for i := range st.Body {
+		o := &st.Body[i]
 		if o.Kind == pp.Resource {
 			refs, err := s.resource(o, k, branch)
 			if err != nil {
@@ -994,11 +988,11 @@ func (s *scope) chain(st *pp.Stmt, k *container, branch string) error {
 	return nil
 }
 
-// ends are the start and end nodes of what a reference names, and the
-// resources a refresh of it reaches.
-func (c *catalog) ends(v pp.Value) ([][2]int, [][]*resource, string) {
-	var out [][2]int
-	var reach [][]*resource
+// ends are the start and end nodes of what a reference names, in pairs,
+// and the resources a refresh of it reaches.
+func (c *catalog) ends(v pp.Value) ([]int, []*resource, string) {
+	var out []int
+	var reach []*resource
 	switch v.Kind {
 	case pp.Array:
 		for _, it := range v.Items {
@@ -1037,16 +1031,16 @@ func (c *catalog) ends(v pp.Value) ([][2]int, [][]*resource, string) {
 			k = c.instances[refKey(typ, title)].c
 		default:
 			if r := c.index[refKey(typ, title)]; r != nil {
-				out = append(out, [2]int{r.node, r.node})
-				reach = append(reach, []*resource{r})
+				out = append(out, r.node, r.node)
+				reach = append(reach, r)
 				continue
 			}
 		}
 		if k == nil {
 			return nil, nil, "names " + v.Str + "[" + title + "], which isn't in the catalog"
 		}
-		out = append(out, [2]int{k.start, k.end})
-		reach = append(reach, c.within(k))
+		out = append(out, k.start, k.end)
+		reach = append(reach, c.within(k)...)
 	}
 	return out, reach, ""
 }
@@ -1054,7 +1048,7 @@ func (c *catalog) ends(v pp.Value) ([][2]int, [][]*resource, string) {
 // within are the resources container k reaches.
 func (c *catalog) within(k *container) []*resource {
 	var out []*resource
-	seen := map[int]bool{}
+	seen := make([]bool, len(c.nodes))
 	var walk func(int)
 	walk = func(n int) {
 		if seen[n] {
@@ -1078,35 +1072,34 @@ func (c *catalog) within(k *container) []*resource {
 
 // relate adds the relationships and autorequires to the graph.
 func (c *catalog) relate() {
-	for _, r := range c.rels {
-		var from, to [][2]int
-		var reach [][]*resource
+	for i := range c.rels {
+		r := &c.rels[i]
+		var from, to []int
+		var reach []*resource
 		var why string
 		if r.fromC != nil {
-			from = [][2]int{{r.fromC.start, r.fromC.end}}
+			from = []int{r.fromC.start, r.fromC.end}
 		} else if from, _, why = c.ends(r.from); why != "" {
 			c.badRef(r, why)
 			continue
 		}
 		if r.toC != nil {
-			to = [][2]int{{r.toC.start, r.toC.end}}
-			reach = [][]*resource{c.within(r.toC)}
+			to = []int{r.toC.start, r.toC.end}
+			reach = c.within(r.toC)
 		} else if to, reach, why = c.ends(r.to); why != "" {
 			c.badRef(r, why)
 			continue
 		}
-		for _, f := range from {
-			for _, t := range to {
-				c.edge(f[1], t[0])
+		for f := 1; f < len(from); f += 2 {
+			for t := 0; t < len(to); t += 2 {
+				c.edge(from[f], to[t])
 			}
 		}
 		if r.refresh {
 			by := "a relationship at " + r.file + " line " + strconv.Itoa(r.line)
-			for _, rs := range reach {
-				for _, x := range rs {
-					if x.refreshed == "" {
-						x.refreshed = by
-					}
+			for _, x := range reach {
+				if x.refreshed == "" {
+					x.refreshed = by
 				}
 			}
 		}
@@ -1117,7 +1110,7 @@ func (c *catalog) relate() {
 // badRef handles a relationship with something not in the catalog, which
 // Puppet refuses the catalog for, unless a class left for review could
 // have declared it.
-func (c *catalog) badRef(r rel, why string) {
+func (c *catalog) badRef(r *rel, why string) {
 	if !c.reviewing {
 		c.fail(r.file, r.line, "has a relationship that "+why+", so Puppet refuses the catalog")
 		return
@@ -1202,22 +1195,23 @@ func (c *catalog) sort() {
 	for i := range c.nodes {
 		in[i] = c.nodes[i].in
 	}
-	h := &prioHeap{c: c}
+	var h []int
 	for i := range c.nodes {
 		if in[i] == 0 {
-			heap.Push(h, i)
+			h = c.push(h, i)
 		}
 	}
 	done := 0
-	for h.Len() > 0 {
-		n := heap.Pop(h).(int)
+	for len(h) > 0 {
+		var n int
+		n, h = c.pop(h)
 		done++
 		if r := c.nodes[n].res; r != nil {
 			c.sorted = append(c.sorted, r)
 		}
 		for _, o := range c.nodes[n].out {
 			if in[o]--; in[o] == 0 {
-				heap.Push(h, o)
+				h = c.push(h, o)
 			}
 		}
 	}
@@ -1239,24 +1233,24 @@ func (c *catalog) cycle(in []int) []*resource {
 	}
 	// Walk back along dependencies still undone; every node left has one,
 	// so the walk must come round.
-	back := map[int][]int{}
+	back := make([]int, len(c.nodes))
 	for i, n := range c.nodes {
 		for _, o := range n.out {
 			if in[i] > 0 && in[o] > 0 {
-				back[o] = append(back[o], i)
+				back[o] = i
 			}
 		}
 	}
-	seen := map[int]int{}
+	seen := make([]int, len(c.nodes)) // 1 + where in trail, or 0
 	var trail []int
 	for n := start; ; {
-		if at, ok := seen[n]; ok {
-			trail = trail[at:]
+		if at := seen[n]; at > 0 {
+			trail = trail[at-1:]
 			break
 		}
-		seen[n] = len(trail)
+		seen[n] = len(trail) + 1
 		trail = append(trail, n)
-		n = back[n][0]
+		n = back[n]
 	}
 	var out []*resource
 	for i := len(trail) - 1; i >= 0; i-- {
@@ -1296,25 +1290,49 @@ func refOf(typ, title string) string {
 	return strings.Join(segs, "::") + "[" + title + "]"
 }
 
-type prioHeap struct {
-	c *catalog
-	n []int
+// before is whether node a goes before node b among the ready ones: the
+// one added to the catalog first, and containers' nodes, which apply
+// nothing, at once.
+func (c *catalog) before(a, b int) bool {
+	if pa, pb := c.nodes[a].prio, c.nodes[b].prio; pa != pb {
+		return pa < pb
+	}
+	return a < b
 }
 
-func (h *prioHeap) Len() int { return len(h.n) }
-func (h *prioHeap) Less(i, j int) bool {
-	a, b := h.c.nodes[h.n[i]].prio, h.c.nodes[h.n[j]].prio
-	if a != b {
-		return a < b
+// push and pop keep h a binary heap of ready nodes, by before.
+func (c *catalog) push(h []int, n int) []int {
+	h = append(h, n)
+	for i := len(h) - 1; i > 0; {
+		p := (i - 1) / 2
+		if !c.before(h[i], h[p]) {
+			break
+		}
+		h[i], h[p] = h[p], h[i]
+		i = p
 	}
-	return h.n[i] < h.n[j]
+	return h
 }
-func (h *prioHeap) Swap(i, j int) { h.n[i], h.n[j] = h.n[j], h.n[i] }
-func (h *prioHeap) Push(x any)    { h.n = append(h.n, x.(int)) }
-func (h *prioHeap) Pop() any {
-	x := h.n[len(h.n)-1]
-	h.n = h.n[:len(h.n)-1]
-	return x
+
+func (c *catalog) pop(h []int) (int, []int) {
+	n := h[0]
+	last := len(h) - 1
+	h[0] = h[last]
+	h = h[:last]
+	for i := 0; ; {
+		m, l, r := i, 2*i+1, 2*i+2
+		if l < len(h) && c.before(h[l], h[m]) {
+			m = l
+		}
+		if r < len(h) && c.before(h[r], h[m]) {
+			m = r
+		}
+		if m == i {
+			return n, h
+		}
+		h[i], h[m] = h[m], h[i]
+		i = m
+	}
 }
 
 // write writes the circuit for class name.
@@ -1325,14 +1343,15 @@ func (c *catalog) write(name string) {
 	convert.Comment(body, "Search for TODO(convert) to find what still needs a person.")
 	body.AppendNewline()
 	slug := convert.Slug(name)
-	for _, v := range [][3]string{
-		{slug + "_hosts", "map(string)", "Hosts to apply the Puppet class " + name + " to, as name = address."},
-		{"ssh_user", "string", "User Conn3x logs in as."},
-		{"ssh_private_key_file", "string", "Private key Conn3x logs in with."},
-	} {
-		b := body.AppendNewBlock("variable", []string{v[0]}).Body()
-		b.SetAttributeRaw("type", ident(v[1]))
-		b.SetAttributeValue("description", cty.StringVal(v[2]))
+	vars := []string{
+		slug + "_hosts", "map(string)", "Hosts to apply the Puppet class " + name + " to, as name = address.",
+		"ssh_user", "string", "User Conn3x logs in as.",
+		"ssh_private_key_file", "string", "Private key Conn3x logs in with.",
+	}
+	for i := 0; i < len(vars); i += 3 {
+		b := body.AppendNewBlock("variable", []string{vars[i]}).Body()
+		b.SetAttributeRaw("type", ident(vars[i+1]))
+		b.SetAttributeValue("description", cty.StringVal(vars[i+2]))
 		body.AppendNewline()
 	}
 	cb := body.AppendNewBlock("circuit", []string{slug}).Body()
