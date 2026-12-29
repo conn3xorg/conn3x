@@ -877,6 +877,23 @@ func TestPlain(t *testing.T) {
 		{"$l.each |$x| { @user { $x: } }\n", false},
 		{"lookup('x', Stdlib::Absolutepath)\n", false},
 		{"$l.each |$x| { Resource['file', $x] { mode => '0644' } }\n", false},
+		{"mymod::setup('x')\n", false},
+		{"stdlib::ensure_packages(['a'])\n", false},
+		{"call('create_resources', 'class', $h)\n", false},
+		{"noop()\n", false},
+		{"$h.create_resources_wrapper\n", false},
+		{"$l.each |$c| { mymod::declare($c) }\n", false},
+		{"$l.each |$c| { mymod::declare $c }\n", false},
+		{"$x = \"${create_resources('class', $h)}\"\n", false},
+		{"$x = @(EOT)\n  ${create_resources('class', $h)}\n  | EOT\n", false},
+		{"Array[String] { a => 1 }\n", false},
+		{"$l.each |$c| { tag($c) }\n", false},
+		{"lookup('classes', {merge => unique}).include\n", true},
+		{"lookup('x', Hash, {'strategy' => 'deep'}).each |$k, $v| { include $k }\n", true},
+		{"$x = \"${upcase($y)}-${facts['os']['family']}\"\n", true},
+		{"notice('x')\n", true},
+		{"$l.each |$c| { if defined(Class[$c]) { include $c } }\n", false},
+		{"$l.each |$c| { $h = { 'a' => $c } }\n", false},
 	} {
 		f := Read("f.pp", c.src)
 		if len(f.Stmts) != 1 || f.Stmts[0].Kind != Unknown {

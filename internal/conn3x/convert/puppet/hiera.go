@@ -18,11 +18,14 @@
 // that name declares, stays for review, or every resource for Class { };
 // and a statement the reader skips that's plain (pp.Stmt.Plain): only
 // names, strings, variables, numbers, the keywords of tests, the
-// operators and brackets of values, calls and lambdas, and data types
-// not followed by {, as lookup('classes', Array[String], 'unique').include
-// or $classes.each |$c| { include $c } are. A resource declaration,
-// class { }, a relationship, a collector, an override, fail(), and
-// create_resources, ensure_resource and the like aren't.
+// operators and brackets of values, calls and lambdas, data types not
+// followed by {, and calls of functions known to declare and call
+// nothing that could, such as lookup, each and include, with => only in
+// their arguments, as lookup('classes', Array[String], 'unique').include
+// or $classes.each |$c| { include $c } are. Interpolations are read the
+// same way. A resource declaration, class { }, a relationship, a
+// collector, an override, fail(), a heredoc, and any other function,
+// create_resources, call and every namespaced one among them, aren't.
 package puppet
 
 import (

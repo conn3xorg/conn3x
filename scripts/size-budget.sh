@@ -238,7 +238,11 @@ set -euo pipefail
 # change, and trust the main manifest by an allowlist, grow the
 # converters from 5,039,400 to 5,045,944 bytes locally, 14,636 over main
 # at 530918cf; the rest is 3,389,353. 3,056 bytes to spare.
-converter_budget=5049000
+# 5,052 KB (29 Dec 2026): the allowlist of pure functions, interpolations
+# read the same way and => only in their arguments grow the converters
+# from 5,045,944 to 5,048,017 bytes locally, 983 bytes under the old
+# budget; the rest is 3,389,518. 3,983 bytes to spare.
+converter_budget=5052000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

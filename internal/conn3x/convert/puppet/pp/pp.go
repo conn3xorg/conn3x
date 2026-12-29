@@ -449,9 +449,10 @@ func DataType(name string) bool { return dataTypes[name] }
 // lookup's Array[String] names, and which declare nothing.
 var dataTypes = map[string]bool{}
 
-// declaring are functions that declare, or realize, resources or classes.
-var declaring = map[string]bool{"create_resources": true, "ensure_resource": true, "ensure_resources": true,
-	"ensure_packages": true, "realize": true, "hiera_resources": true}
+// pure are the functions known to declare, realize, collect and relate
+// nothing, and to call nothing that could: a plain statement calls only
+// these, by name or as a method.
+var pure = map[string]bool{}
 
 // plainKeywords are the keywords a test or a branch is written with.
 var plainKeywords = map[string]bool{"if": true, "elsif": true, "else": true, "unless": true, "case": true, "and": true,
@@ -465,6 +466,11 @@ var plainPuncts = map[string]bool{".": true, "(": true, ")": true, "[": true, "]
 	"/": true, "%": true, "<<": true, ">>": true}
 
 func init() {
+	for _, f := range strings.Fields(`lookup hiera hiera_array hiera_hash hiera_include versioncmp each map filter
+		reduce with include contain require notice warning info debug err split join upcase downcase strip regsubst
+		sprintf size length empty keys values merge flatten unique sort pick fqdn_rand defined`) {
+		pure[f] = true
+	}
 	for _, t := range strings.Fields(`Any Array Boolean Callable Collection Data Enum Float Hash Integer Iterable
 		Iterator NotUndef Numeric Optional Pattern Regexp Scalar ScalarData SemVer SemVerRange Sensitive String
 		Struct Timespan Timestamp Tuple Undef Variant`) {
@@ -475,27 +481,49 @@ func init() {
 // plain is whether every token of a statement the reader skipped is one
 // that can't declare, override, collect, realize or relate a resource:
 // names, strings, variables, numbers and regexes, the keywords of tests,
-// the operators and brackets of values and calls, and data types not
-// followed by {. Any other type name, class, define, =>, an arrow, a
-// collector, @, a lowercase name followed by {, which declares a
-// resource, or a function that declares one, such as create_resources,
-// isn't.
+// the operators and brackets of values and calls, data types not followed
+// by { or by [...] {, and calls, by name or as methods, of the pure
+// functions only. => is plain only in an argument of such a call. An
+// interpolation in a string is read the same way, and a heredoc, which
+// the reader doesn't take, isn't plain.
 func plain(toks []token) bool {
+	// open holds a frame for each bracket still open: whether it's a pure
+	// call's argument list, or inside one, and whether a data type opened
+	// it, for Type[...] {.
+	type frame struct{ call, typed bool }
+	var open []frame
+	inCall := func() bool { return len(open) > 0 && open[len(open)-1].call }
 	for i, t := range toks {
-		next := token{}
+		var prev, next token
+		if i > 0 {
+			prev = toks[i-1]
+		}
 		if i+1 < len(toks) {
 			next = toks[i+1]
 		}
 		brace := next.kind == tPunct && next.text == "{"
 		switch t.kind {
-		case tVar, tString, tNumber, tRegex, tBad:
+		case tVar, tNumber, tRegex:
+		case tString:
+			for _, p := range t.parts {
+				if p.interp && !plain(p.toks) {
+					return false
+				}
+			}
 		case tName:
+			// A name is a call when ( follows it, a method after ., and a
+			// call without parentheses when a value follows it on its line.
+			called := next.kind == tPunct && next.text == "(" || prev.kind == tPunct && prev.text == "." ||
+				!next.nl && (next.kind == tString || next.kind == tVar || next.kind == tNumber || next.kind == tType ||
+					next.kind == tName && !keywords[next.text])
 			switch {
-			case declaring[t.text]:
+			case keywords[t.text]:
+				if !plainKeywords[t.text] || brace && t.text != "else" && t.text != "default" {
+					return false
+				}
+			case brace:
 				return false
-			case keywords[t.text] && !plainKeywords[t.text]:
-				return false
-			case brace && t.text != "else" && t.text != "default":
+			case called && (!pure[t.text] || strings.Contains(t.text, "::")):
 				return false
 			}
 		case tType:
@@ -503,8 +531,29 @@ func plain(toks []token) bool {
 				return false
 			}
 		case tPunct:
-			if !plainPuncts[t.text] {
-				return false
+			switch t.text {
+			case "(", "[", "{":
+				f := frame{call: inCall(), typed: t.text == "[" && prev.kind == tType && !t.space}
+				if t.text == "(" && prev.kind == tName && pure[prev.text] {
+					f.call = true
+				}
+				open = append(open, f)
+			case ")", "]", "}":
+				if len(open) > 0 {
+					f := open[len(open)-1]
+					open = open[:len(open)-1]
+					if t.text == "]" && f.typed && brace {
+						return false
+					}
+				}
+			case "=>":
+				if !inCall() {
+					return false
+				}
+			default:
+				if !plainPuncts[t.text] {
+					return false
+				}
 			}
 		default:
 			return false
