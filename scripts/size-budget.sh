@@ -222,7 +222,13 @@ set -euo pipefail
 # Hiera note through variables, grow the converters from 5,010,367 to
 # 5,027,455 bytes locally, 17,088 more, and the rest from 3,388,287 to
 # 3,388,792, 3,208 bytes under its budget. 3,545 bytes to spare.
-converter_budget=5031000
+# 5,035 KB (29 Dec 2026): the fixes from #2469's rescan, a budget for all
+# the text a catalog settles, every resource for review when the main
+# manifest can't be read, the circuit's own TODO lines for modulepath
+# notes, secret class names hidden and within cached, grow the converters
+# from 5,027,455 to 5,031,168 bytes locally, 168 bytes over the old
+# budget. 3,832 bytes to spare.
+converter_budget=5035000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -392,7 +398,10 @@ converter_budget=5031000
 # more: mostly the Puppet reader's and converter's type descriptors,
 # which the rest always owns, and the command's help. 3,713 bytes to
 # spare.
-rest_budget=3392000
+# 3,393 KB (29 Dec 2026): the fixes from #2469's rescan grow the rest from
+# 3,388,792 to 3,389,654 bytes locally, 2,346 bytes under the old budget.
+# 3,346 bytes to spare.
+rest_budget=3393000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

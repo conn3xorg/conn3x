@@ -66,6 +66,12 @@ func (s *scope) settle(v pp.Value) (pp.Value, string) {
 			b.WriteString(t)
 			secret = secret || pv.Secret
 		}
+		// Text built in a loop of assignments can each stay under maxText
+		// and still take the machine's memory between them.
+		if s.c.text += b.Len(); s.c.text > maxAllText {
+			s.c.fail(s.file, v.Line, "builds more than "+strconv.Itoa(maxAllText)+" bytes of text in all, more than the converter follows")
+			return v, "builds more than " + strconv.Itoa(maxAllText) + " bytes of text in all"
+		}
 		out := pp.Value{Kind: pp.String, Line: v.Line, Str: b.String()}
 		out.Secret = secret || convert.LooksSecret(out.Str)
 		return out, ""

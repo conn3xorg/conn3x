@@ -136,6 +136,11 @@ type catalog struct {
 	instances    map[string]*instance
 	edges        int
 	titles       int // bytes of the titles declared so far
+	text         int // bytes of the text settled so far
+	// unknownDefaults is why the converter can't say which resource
+	// defaults the main manifest sets, and then every resource may take
+	// some.
+	unknownDefaults string
 }
 
 const (
@@ -146,12 +151,15 @@ const (
 	maxResources = 20_000
 	maxEdges     = 1_000_000
 	maxTitles    = 16 << 20
+	maxAllText   = 16 << 20
 )
 
 // container is a class or a defined type's instance, which a relationship
 // with reaches every resource in, through its start and end nodes.
 type container struct {
 	start, end int
+	reach      []*resource // what within found
+	reached    bool
 }
 
 type class struct {
@@ -329,18 +337,24 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 	if !ok {
 		m = "manifests"
 	}
-	note := func(file, why string) {
-		c.res.Notes = append(c.res.Notes, convert.Issue{Task: "main manifest", File: file, Reason: why})
+	// What the converter can't read there may set defaults for any type.
+	unknown := func(why string) {
+		if c.unknownDefaults == "" {
+			c.unknownDefaults = why
+		}
 	}
 	if !local(m) {
-		note("environment.conf", "sets the main manifest to "+m+", which isn't in the control repo, so resource defaults it may set for every class aren't applied")
+		unknown("environment.conf sets the main manifest to " + m + ", which isn't in the control repo")
 		return nil
 	}
 	m = path.Clean(m)
 	var files []string
-	st, err := c.root.Lstat(m)
+	st, err := c.root.Stat(m)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case convert.LinkOut(err):
+		unknown("the main manifest, " + m + ", is a link out of the control repo")
 		return nil
 	case err != nil:
 		return named(m, err)
@@ -367,13 +381,13 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 		f, err := pp.ReadFile(c.root, p)
 		if err != nil {
 			if convert.LinkOut(err) {
-				note(p, "is a link out of the control repo, so resource defaults it may set for every class aren't applied")
+				unknown("the main manifest's " + p + " is a link out of the control repo")
 				continue
 			}
 			return named(p, err)
 		}
 		if f.Stmts == nil && len(f.Refused) > 0 {
-			note(p, "can't be read, line "+strconv.Itoa(f.Refused[0].Line)+" "+f.Refused[0].Why+", so resource defaults it may set for every class aren't applied")
+			unknown("the main manifest's " + p + " can't be read: line " + strconv.Itoa(f.Refused[0].Line) + " " + f.Refused[0].Why)
 			continue
 		}
 		var walk func([]pp.Stmt)
@@ -384,6 +398,8 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 					if _, ok := c.defaults[strings.ToLower(s.Name)]; !ok {
 						c.defaults[strings.ToLower(s.Name)] = p + " line " + strconv.Itoa(s.Line)
 					}
+				case pp.Unknown:
+					unknown("the main manifest's " + p + " line " + strconv.Itoa(s.Line) + " " + s.Why)
 				case pp.Node, pp.If, pp.Case:
 					walk(s.Body)
 					for _, b := range s.Branches {
@@ -795,6 +811,11 @@ func (s *scope) include(st *pp.Stmt, k *container, branch string) error {
 			s.c.reviewing = true
 			continue
 		}
+		if v.Secret {
+			s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: st.Name, File: s.file, Line: st.Line, Reason: st.Name + "s a class whose name holds a secret, which isn't shown, so what it declares stays for review"})
+			s.c.reviewing = true
+			continue
+		}
 		names = append(names, classNames(v)...)
 	}
 	for _, n := range names {
@@ -904,6 +925,10 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 			}
 			var ctr *container
 			switch {
+			case typ == "class" && tv.Secret:
+				s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: "Class[" + hidden + "]", File: s.file, Line: b.Line, Reason: "is declared with a class { } whose name holds a secret, which isn't shown, so what it declares stays for review"})
+				s.c.reviewing = true
+				continue
 			case typ == "class":
 				if branch != "" {
 					s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: "Class[" + title + "]", File: s.file, Line: b.Line, Reason: "is declared " + branch + ", so what it declares stays for review"})
@@ -1253,8 +1278,13 @@ func (c *catalog) ends(v pp.Value) ([]int, []*resource, string) {
 	return out, reach, ""
 }
 
-// within are the resources container k reaches.
+// within are the resources container k reaches. relate asks once the
+// catalog is complete, so the answer is kept.
 func (c *catalog) within(k *container) []*resource {
+	if k.reached {
+		return k.reach
+	}
+	k.reached = true
 	var out []*resource
 	seen := make([]bool, len(c.nodes))
 	var walk func(int)
@@ -1275,6 +1305,7 @@ func (c *catalog) within(k *container) []*resource {
 		}
 	}
 	walk(k.start)
+	k.reach = out
 	return out
 }
 
@@ -1627,6 +1658,10 @@ func (c *catalog) write(name string) {
 	ssh.SetAttributeValue("become", cty.True)
 	cb.AppendNewline()
 	convert.Comment(cb, FailNote)
+	for _, n := range c.res.Notes {
+		cb.AppendNewline()
+		convert.Comment(cb, "TODO(convert): "+n.Task+" ("+n.File+") "+n.Reason+".")
+	}
 	if c.failed != "" {
 		c.res.Review = append(c.res.Review, convert.Issue{Task: "Class[" + name + "]", File: c.failFile, Line: c.failLine, Reason: c.failed})
 		cb.AppendNewline()
@@ -1681,6 +1716,9 @@ type attr struct {
 func (c *catalog) step(r *resource) (string, []attr, string) {
 	if r.why != "" {
 		return "", nil, r.why
+	}
+	if c.unknownDefaults != "" {
+		return "", nil, "may take attributes from resource defaults the main manifest sets, which the converter can't tell: " + c.unknownDefaults
 	}
 	if at, ok := c.defaults[r.typ]; ok {
 		return "", nil, "may take attributes from the resource defaults for " + r.ref()[:strings.IndexByte(r.ref(), '[')] + " at " + at + ", which convert puppet -class doesn't apply yet"

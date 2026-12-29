@@ -158,7 +158,7 @@ func TestConvertClassCases(t *testing.T) {
 		{"resource defaults in the main manifest", map[string]string{"a/manifests/init.pp": "class a {\n  package { 'x': }\n  service { 'y': ensure => running }\n}\n", "manifests/site.pp": "Package { ensure => latest }\nnode 'w' { Service { enable => true } }\n"},
 			"review Package[x] modules/a/manifests/init.pp:2 may take attributes from the resource defaults for Package at manifests/site.pp line 1, which convert puppet -class doesn't apply yet\nreview Service[y] modules/a/manifests/init.pp:3 may take attributes from the resource defaults for Service at manifests/site.pp line 2, which convert puppet -class doesn't apply yet\n"},
 		{"a main manifest outside the control repo", map[string]string{"a/manifests/init.pp": "class a {\n  package { 'x': }\n}\n", "environment.conf": "manifest = /etc/puppet/site.pp\n"},
-			"step package_x\nnote main manifest sets the main manifest to /etc/puppet/site.pp, which isn't in the control repo, so resource defaults it may set for every class aren't applied\n"},
+			"review Package[x] modules/a/manifests/init.pp:2 may take attributes from resource defaults the main manifest sets, which the converter can't tell: environment.conf sets the main manifest to /etc/puppet/site.pp, which isn't in the control repo\n"},
 		{"case folds A to Z only", map[string]string{"a/manifests/init.pp": "class a {\n  if 'ÄB' == 'äb' { package { 'no': } } else { package { 'yes': } }\n  if 'AB' == 'ab' { package { 'ascii': } }\n}\n"},
 			"step package_yes\nstep package_ascii\n"},
 		{"classes that contain each other", map[string]string{"a/manifests/b.pp": "class a::b { contain a }\n", "a/manifests/init.pp": "class a { contain a::b }\n"},
@@ -167,6 +167,10 @@ func TestConvertClassCases(t *testing.T) {
 			"review Class[a] :0 is in a dependency cycle, Class[a] => Class[a], so Puppet refuses the catalog\n"},
 		{"a class before itself", map[string]string{"a/manifests/b.pp": "class a::b { }\n", "a/manifests/init.pp": "class a {\n  include a::b\n  Class['a::b'] -> Class['a::b']\n}\n"},
 			"review Class[a] :0 is in a dependency cycle, Class[a::b] => Class[a::b], so Puppet refuses the catalog\n"},
+		{"a main manifest the reader can't read", map[string]string{"a/manifests/init.pp": "class a {\n  package { 'x': }\n}\n", "manifests/site.pp": "Package { ensure => latest\n"},
+			"review Package[x] modules/a/manifests/init.pp:2 may take attributes from resource defaults the main manifest sets, which the converter can't tell: the main manifest's manifests/site.pp can't be read: line 2 has no } to close a resource's attributes\n"},
+		{"resource defaults the reader can't follow in the main manifest", map[string]string{"a/manifests/init.pp": "class a {\n  package { 'x': }\n}\n", "manifests/site.pp": "['File', 'Package'].each |$t| { }\n"},
+			"review Package[x] modules/a/manifests/init.pp:2 may take attributes from resource defaults the main manifest sets, which the converter can't tell: the main manifest's manifests/site.pp line 1 calls the method each, which the reader doesn't take\n"},
 		{"a class name Puppet doesn't take", map[string]string{"a/manifests/init.pp": "class a { include 'Bad Name' }\n"},
 			"review Class[a] modules/a/manifests/init.pp:1 declares the class \"bad name\", which isn't a name Puppet takes for a class, so Puppet refuses the catalog\n"},
 	} {
@@ -216,10 +220,17 @@ func TestConvertClassLimits(t *testing.T) {
 		want  string
 	}{
 		{"a define that declares itself", map[string]string{"a/manifests/init.pp": "class a { a::d { 'x': } }\n", "a/manifests/d.pp": "define a::d { a::d { \"${title}x\": } }\n"},
-			"declares more than 20000 resources, or titles longer than 16777216 bytes in all"},
+			"more than the converter follows"},
 		{"doubled text", map[string]string{"a/manifests/init.pp": doubled(false)}, "builds text longer than 1048576 bytes"},
 		{"doubled arrays", map[string]string{"a/manifests/init.pp": strings.Replace(doubled(true), "  $v0 = 'xxxxxxxxxxxxxxxx'\n  $v0 = ['x']\n", "  $w0 = ['x']\n", 1)},
 			"builds more than 100000 values"},
+		{"text doubled in many assignments", map[string]string{"a/manifests/init.pp": "class a {\n  $a = '" + strings.Repeat("x", 100_000) + "'\n" + func() string {
+			var b strings.Builder
+			for i := 0; i < 200; i++ {
+				b.WriteString("  $b" + strconv.Itoa(i) + " = \"${a}${a}\"\n")
+			}
+			return b.String()
+		}() + "}\n"}, "builds more than 16777216 bytes of text in all"},
 		{"arrays on both sides of an arrow", map[string]string{"a/manifests/init.pp": "class a {\n  notify { [" + list(1100, "u") + "]: }\n  notify { [" + list(1100, "v") + "]: }\n  Notify[" + list(1100, "u") + "] -> Notify[" + list(1100, "v") + "]\n}\n"},
 			"has more than 1000000 relationships"},
 	} {
@@ -239,6 +250,7 @@ func TestConvertClassSecrets(t *testing.T) {
 		"class a ($db_password = 'hunter2secret', $api_token = 'tok123secret') {\n  exec { \"mysql -uroot -p${db_password} -e 'x'\": }\n  package { \"pkg-${db_password}\": ensure => $api_token }\n  $copy = $db_password\n  a::d { $copy: }\n  service { 'y': ensure => running, name => \"${api_token}\" }\n}\n",
 		"class a ($db_password = 'hunter2secret') {\n  $copy = $db_password\n  package { 'x': require => Package[$copy] }\n}\n",
 		"class a ($db_password = 'hunter2secret') {\n  fail(\"bad password ${db_password}\")\n}\n",
+		"class a ($db_password = 'hunter2secret') {\n  include \"x_${db_password}\"\n  class { \"y_${db_password}\": }\n  contain [\"z_${db_password}\"]\n}\n",
 		"class a {\n  $h = { 'password' => 'hunter2secret' }\n  package { $h['password']: }\n  package { 'q': ensure => 'password=tok123secret' }\n}\n",
 	} {
 		dir := t.TempDir()
@@ -272,5 +284,38 @@ func TestConvertClassSecrets(t *testing.T) {
 		if res.Converted != 0 {
 			t.Errorf("%s converted %d resources:\n%s", src, res.Converted, res.HCL)
 		}
+	}
+}
+
+// A modulepath note is a TODO(convert) line in the circuit as well as in
+// the report, and a main manifest that's a link to a directory in the
+// control repo is read.
+func TestConvertClassCircuitNotes(t *testing.T) {
+	dir := t.TempDir()
+	for p, s := range map[string]string{
+		"modules/a/manifests/init.pp": "class a {\n  package { 'x': }\n}\n",
+		"environment.conf":            "modulepath = modules:/opt/elsewhere:$basemodulepath\n",
+		"site/site.pp":                "Package { ensure => latest }\n",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("site", filepath.Join(dir, "manifests")); err != nil {
+		t.Skipf("can't make a symlink here: %v", err)
+	}
+	res, err := ConvertClass(dir, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Notes) != 1 || strings.Count(string(res.HCL), "TODO(convert): modulepath (environment.conf) lists /opt/elsewhere") != 1 {
+		t.Errorf("notes %v, circuit:\n%s", res.Notes, res.HCL)
+	}
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "resource defaults for Package at manifests/site.pp line 1") {
+		t.Errorf("review %v", res.Review)
 	}
 }
