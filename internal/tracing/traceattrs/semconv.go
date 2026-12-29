@@ -22,6 +22,8 @@ import (
 	// because we also use some semconv symbols indirectly through that
 	// package, and so we need to update this each time we upgrade the module
 	// "go.opentelemetry.io/otel/sdk".
+	// CONN3X: v1.45.0, from v1.43.0, to match otel/sdk v1.48.0, which the
+	// OTLP exporter advisory fixes (#2482) pulled in ahead of upstream.
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"github.com/opentofu/opentofu/version"

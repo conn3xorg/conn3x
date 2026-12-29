@@ -10,7 +10,7 @@
 # must carry a "CONN3X:" comment explaining the change, and no more than
 # <max-files> of them may differ. Conn3x's own trees don't count.
 #
-# CI's limit is 14. The 10th, from #2338, is backend/local's
+# CI's limit is 15. The 10th, from #2338, is backend/local's
 # backend_apply.go: apply runs under OpenTofu's own cancelCtx, so a second
 # Ctrl-C reaches the steps the first one left running. Nothing outside
 # that file can hand apply that context.
@@ -29,6 +29,10 @@
 # loss may have occurred" at the second Ctrl-C, before backend/local had
 # saved the state. Only RunOperation knows when it stops waiting, so the
 # message moves after that wait, through conn3x-owned conn3xFatalInterrupt.
+# The 15th, from #2482, is tracing/traceattrs's semconv.go: its semconv
+# import must match the one otel/sdk uses, and the OTLP exporter
+# advisories took otel/sdk to v1.48.0, which uses semconv v1.45.0, ahead
+# of upstream. It drops off once an upstream sync brings the same bump.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
