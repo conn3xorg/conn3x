@@ -807,6 +807,7 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 			b.SetAttributeRaw("ssh_"+k, a.Expr().BuildTokens(nil))
 			if k == "become_password_file" {
 				c.becomeFile[r.dir] = true
+				c.modsFile = true
 			}
 		}
 	}
@@ -895,15 +896,6 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 // a family other than Debian or Red Hat.
 func (c *converter) factsBlock(head *hclwrite.Body) *hclwrite.Block {
 	hosts := strings.TrimSpace(string(head.GetAttribute("hosts").Expr().BuildTokens(nil).Bytes()))
-	if c.facts[hosts] != "" {
-		return nil
-	}
-	name := "hosts"
-	if v, ok := strings.CutPrefix(hosts, "var."); ok {
-		name = convert.Slug(v)
-	}
-	name = convert.Unique(name, c.factsNames)
-	c.facts[hosts] = name
 	var ssh *hclwrite.Body
 	for _, blk := range head.Blocks() {
 		if blk.Type() == "ssh" {
@@ -916,6 +908,24 @@ func (c *converter) factsBlock(head *hclwrite.Body) *hclwrite.Block {
 		}
 		return ""
 	}
+	// Only the path is copied, as the module calls get it (#2458): never
+	// for doas or a play with no password, whose ssh block has none.
+	file := setting("become_password_file")
+	c.factsFile = c.factsFile || file != ""
+	if c.facts[hosts] != "" {
+		// An earlier play's data source serves these hosts: it needs the
+		// file too if this play's sudo does.
+		if sb := c.factsSSH[hosts]; file != "" && sb.GetAttribute("become_password_file") == nil {
+			sb.SetAttributeRaw("become_password_file", rawTokens(file))
+		}
+		return nil
+	}
+	name := "hosts"
+	if v, ok := strings.CutPrefix(hosts, "var."); ok {
+		name = convert.Slug(v)
+	}
+	name = convert.Unique(name, c.factsNames)
+	c.facts[hosts] = name
 	db := hclwrite.NewBlock("data", []string{"conn3x_host", name})
 	b := db.Body()
 	b.SetAttributeRaw("for_each", rawTokens(hosts))
@@ -925,11 +935,15 @@ func (c *converter) factsBlock(head *hclwrite.Body) *hclwrite.Block {
 	for _, k := range []string{"port", "user", "host_key"} {
 		sb.SetAttributeRaw(k, rawTokens(fmt.Sprintf("try(each.value.%s, %s)", k, firstNonEmpty(setting(k), "null"))))
 	}
-	for _, k := range []string{"private_key_file", "known_hosts_file", "become"} {
+	for _, k := range []string{"private_key_file", "known_hosts_file", "become", "become_password_file"} {
 		if v := setting(k); v != "" {
 			sb.SetAttributeRaw(k, rawTokens(v))
 		}
 	}
+	if c.factsSSH == nil {
+		c.factsSSH = map[string]*hclwrite.Body{}
+	}
+	c.factsSSH[hosts] = sb
 	b.AppendNewline()
 	pc := b.AppendNewBlock("lifecycle", nil).Body().AppendNewBlock("postcondition", nil).Body()
 	pc.SetAttributeRaw("condition", rawTokens(`contains(["debian", "redhat"], self.os_family)`))

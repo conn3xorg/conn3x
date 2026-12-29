@@ -1,0 +1,14 @@
+- hosts: box
+  become: true
+  vars:
+    ansible_become_password: "{{ "{{" }} vault_sudo_password {{ "}}" }}"
+  tasks:
+    - name: Mark on Red Hat
+      include_role:
+        name: mark
+      when: ansible_os_family == "RedHat"
+    - name: After the role
+      lineinfile:
+        line: play
+        path: /etc/play-mark
+        create: true

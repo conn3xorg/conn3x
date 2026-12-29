@@ -30,6 +30,7 @@ func TestConvertBecomeFileRoles(t *testing.T) {
 	// web twice with different vars, so two modules share one circuit,
 	// and base through web's meta/ dependencies.
 	calls := "  roles:\n    - {role: web, vars: {port: 80}}\n    - {role: web, vars: {port: 81}}\n"
+	facts := "  tasks:\n    - include_role: {name: web}\n      when: ansible_os_family == 'RedHat'\n"
 	type tcase struct {
 		files map[string]string
 		pass  bool // the play passes the file and its role circuits take it
@@ -44,6 +45,14 @@ func TestConvertBecomeFileRoles(t *testing.T) {
 			"hosts.ini": inv + "[db]\nh2 ansible_host=192.0.2.2 ansible_become_password=" + secret + "\n"}, true},
 		"doas password": {map[string]string{"site.yml": "- hosts: web\n  become: true\n  become_method: doas\n  vars: {ansible_become_password: " + secret + "}\n" + calls}, false},
 		"no password":   {map[string]string{"site.yml": "- hosts: web\n  become: true\n" + calls}, false},
+		// A role under a when: that reads facts gets a root conn3x_host
+		// data source, which logs in as the play does, password file and
+		// all, or none (#2458).
+		"facts, sudo password": {map[string]string{"site.yml": "- hosts: web\n  become: true\n  vars: {ansible_become_password: " + secret + "}\n" + facts}, true},
+		"facts, may apply": {map[string]string{"site.yml": "- hosts: \"{{ target }}\"\n  become: true\n" + facts,
+			"hosts.ini": inv + "[db]\nh2 ansible_host=192.0.2.2 ansible_become_password=" + secret + "\n"}, true},
+		"facts, doas password": {map[string]string{"site.yml": "- hosts: web\n  become: true\n  become_method: doas\n  vars: {ansible_become_password: " + secret + "}\n" + facts}, false},
+		"facts, no password":   {map[string]string{"site.yml": "- hosts: web\n  become: true\n" + facts}, false},
 		"enable password": {map[string]string{"site.yml": "- hosts: web\n  gather_facts: false\n  connection: ansible.netcommon.network_cli\n  become: true\n  become_method: enable\n" +
 			"  vars: {ansible_network_os: cisco.ios.ios, ansible_become_password: " + secret + "}\n  roles: [net]\n"}, false},
 	}
@@ -87,6 +96,27 @@ func TestConvertBecomeFileRoles(t *testing.T) {
 			if want := map[bool]int{true: mods, false: 0}[tc.pass]; passed != want {
 				t.Errorf("%d of %d modules pass ssh_become_password_file, want %d\n%s", passed, mods, want, hcl)
 			}
+			// The facts data source's ssh block reads the file as the
+			// module calls do.
+			if strings.HasSuffix(tc.files["site.yml"], facts) {
+				_, data, ok := strings.Cut(hcl, "data \"conn3x_host\"")
+				data, _, _ = strings.Cut(data, "lifecycle")
+				if !ok || strings.Contains(data, "become_password_file = var.become_password_file") != tc.pass {
+					t.Errorf("facts data source reads the file: %v, want %v\n%s", !tc.pass, tc.pass, hcl)
+				}
+			}
+			// The may TODO names every place the file was copied to.
+			may, roles := strings.Contains(name, "may apply"), "or else remove become_password_file from the ssh block of each of this play's circuits"
+			if strings.HasSuffix(tc.files["site.yml"], facts) {
+				roles += " and of the conn3x_host data source that reads their OS family"
+			}
+			roles += ", and ssh_become_password_file from each module block that calls a role's circuit."
+			if got := strings.Contains(hcl, roles+"\n"); got != may {
+				t.Errorf("may TODO names the module calls: %v, want %v\n%s", got, may, hcl)
+			}
+			if may && !strings.Contains(reasons(res), strings.TrimSuffix(roles, ".")) {
+				t.Errorf("review doesn't name the module calls\n%s", reasons(res))
+			}
 			dirs := 0
 			for p, b := range res.Files {
 				src := string(b)
@@ -109,6 +139,71 @@ func TestConvertBecomeFileRoles(t *testing.T) {
 			}
 			if dirs == 0 {
 				t.Errorf("no role circuit written: %v", res.Files)
+			}
+		})
+	}
+}
+
+// A may TODO in a play that calls no role circuit, none at all or only
+// one the converter refuses, keeps its plain wording with -out (#2458).
+func TestConvertBecomeFileMayNoRoles(t *testing.T) {
+	const secret = "ZZSmaynoroles"
+	inv := "[web]\nh1 ansible_host=192.0.2.1\n[db]\nh2 ansible_host=192.0.2.2 ansible_become_password=" + secret + "\n"
+	for name, tasks := range map[string]string{
+		"no roles":     "    - lineinfile: {path: /tmp/t, line: x, create: true}\n",
+		"refused role": "    - include_role: {name: \"{{ which }}\"}\n      when: ansible_os_family == 'RedHat'\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, map[string]string{
+				"site.yml":  "- hosts: \"{{ target }}\"\n  become: true\n  tasks:\n" + tasks,
+				"hosts.ini": inv,
+			})
+			i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i, Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, secret)
+			hcl := string(res.HCL)
+			if !strings.Contains(hcl, "or else remove become_password_file from the ssh block.\n") || strings.Contains(hcl, "conn3x_host") || strings.Contains(hcl, "\nmodule ") {
+				t.Errorf("want the plain may TODO and no module or facts\n%s", hcl)
+			}
+		})
+	}
+}
+
+// Plays on the same hosts share one facts data source: the sudo play's
+// password file reaches it, whichever play writes it, and only once
+// (#2458).
+func TestConvertBecomeFileSharedFacts(t *testing.T) {
+	const secret = "ZZSsharedfacts"
+	call := "  tasks:\n    - include_role: {name: base}\n      when: ansible_os_family == 'RedHat'\n"
+	plain := "- hosts: web\n  become: true\n" + call
+	sudo := "- hosts: web\n  become: true\n  vars: {ansible_become_password: " + secret + "}\n" + call
+	for name, site := range map[string]string{"sudo first": sudo + plain, "sudo second": plain + sudo} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRole(t, map[string]string{
+				"site.yml":                  site,
+				"hosts.ini":                 "[web]\nh1 ansible_host=192.0.2.1\n",
+				"roles/base/tasks/main.yml": "- name: base\n  package: {name: vim}\n",
+			})
+			i, err := ReadInventory(filepath.Join(dir, "hosts.ini"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i, Roles: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, secret)
+			hcl := string(res.HCL)
+			_, data, _ := strings.Cut(hcl, "data \"conn3x_host\"")
+			data, _, _ = strings.Cut(data, "lifecycle")
+			if strings.Count(hcl, "data \"conn3x_host\"") != 1 || strings.Count(data, "become_password_file = var.become_password_file") != 1 {
+				t.Errorf("want one facts data source reading the file\n%s", hcl)
 			}
 		})
 	}
