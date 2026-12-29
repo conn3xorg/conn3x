@@ -155,3 +155,30 @@ func TestSpliceRewritesPageLinks(t *testing.T) {
 		t.Errorf("a .md link is left:\n%s", out)
 	}
 }
+
+// Every module the "See also" map names has a page on the site, and every
+// module's page links somewhere.
+func TestRelatedNamesAreModules(t *testing.T) {
+	mods := configs.Conn3xStepModules()
+	for _, g := range relatedGroups {
+		for _, m := range g {
+			if _, ok := mods[m]; !ok && m != "script" && m != "template" { // both pages are written by hand on the site
+				t.Errorf("relatedGroups names %q, which isn't a module", m)
+			}
+		}
+	}
+	for name := range mods {
+		if name != "script" && len(related(name, mods)) == 0 {
+			t.Errorf("%s has no See also", name)
+		}
+	}
+	got := seeAlso("eos_vlan", mods)
+	for _, want := range []string{"## See also", "[`eos_config`](/modules/eos_config)", "[`junos_vlan`](/modules/junos_vlan)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("eos_vlan See also lacks %s:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "(/modules/eos_vlan)") {
+		t.Errorf("eos_vlan links itself:\n%s", got)
+	}
+}

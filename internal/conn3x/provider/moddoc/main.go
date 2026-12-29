@@ -80,7 +80,8 @@ func write(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for name, rt := range configs.Conn3xStepModules() {
+	modules := configs.Conn3xStepModules()
+	for name, rt := range modules {
 		if name == "script" {
 			continue // written by hand, like template: its resource's attributes aren't what a circuit writes
 		}
@@ -89,7 +90,7 @@ func write(dir string) error {
 			return fmt.Errorf("%s: no schema for %s", name, rt)
 		}
 		hand, _ := pages.ReadFile("pages/" + name + ".md") // most modules have none yet
-		if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(splice(page(name, rt, schema.Block), string(hand))), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(splice(page(name, rt, schema.Block), string(hand))+seeAlso(name, modules)), 0o644); err != nil {
 			return err
 		}
 	}
