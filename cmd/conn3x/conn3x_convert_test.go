@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -366,7 +367,7 @@ func TestConvertPuppetHiera(t *testing.T) {
 	repo := "../../internal/conn3x/convert/puppet/testdata/hiera"
 	out := filepath.Join(t.TempDir(), "hieradata")
 	var errOut bytes.Buffer
-	if code := runConvertPuppet(repo, true, out, &errOut); code != 3 || !strings.HasPrefix(errOut.String(), "Converted 32 Hiera keys. 1 thing needs you") {
+	if code := runConvertPuppet(repo, true, "", out, io.Discard, &errOut); code != 3 || !strings.HasPrefix(errOut.String(), "Converted 32 Hiera keys. 1 thing needs you") {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "data", "common.yaml")); err != nil || !strings.Contains(string(b), `"ntp::servers"`) || strings.Contains(string(b), "hunter2") {
@@ -386,14 +387,40 @@ func TestConvertPuppetHiera(t *testing.T) {
 		want  string
 	}{
 		{repo, true, out, "already has files in it"},
-		{repo, false, out, "add -hiera"},
+		{repo, false, out, "takes one of -class or -hiera"},
 		{repo, true, "", "-hiera needs -out"},
 		{"", true, out, "a control repo directory is required"},
 	} {
 		errOut.Reset()
-		if code := runConvertPuppet(tc.repo, tc.hiera, tc.out, &errOut); code != 1 || !strings.Contains(errOut.String(), tc.want) {
+		if code := runConvertPuppet(tc.repo, tc.hiera, "", tc.out, io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), tc.want) {
 			t.Errorf("%+v: exited %d: %s", tc, code, errOut.String())
 		}
+	}
+}
+
+// convert puppet -class writes the circuit for a class to stdout or -out,
+// and exits 3 with what needs review; it takes -class or -hiera, not both.
+func TestConvertPuppetClass(t *testing.T) {
+	repo := "../../internal/conn3x/convert/puppet/testdata/class"
+	var out, errOut bytes.Buffer
+	if code := runConvertPuppet(repo, false, "web", "", &out, &errOut); code != 3 || !strings.HasPrefix(errOut.String(), "Converted 9 resources. 6 things need you") || !strings.Contains(out.String(), `step "package_nginx"`) {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	file := filepath.Join(t.TempDir(), "web.tf")
+	errOut.Reset()
+	if code := runConvertPuppet(repo, false, "web", file, io.Discard, &errOut); code != 3 {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	if b, err := os.ReadFile(file); err != nil || !bytes.Equal(b, out.Bytes()) {
+		t.Errorf("-out wrote %d bytes, %v", len(b), err)
+	}
+	errOut.Reset()
+	if code := runConvertPuppet(repo, true, "web", "x", io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), "takes one of -class or -hiera") {
+		t.Errorf("-class with -hiera exited %d: %s", code, errOut.String())
+	}
+	errOut.Reset()
+	if code := runConvertPuppet(repo, false, "Not A Class", "", io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), "isn't a class name") {
+		t.Errorf("a bad class name exited %d: %s", code, errOut.String())
 	}
 }
 

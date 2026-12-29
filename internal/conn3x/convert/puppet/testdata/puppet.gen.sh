@@ -6,12 +6,19 @@
 # converter to. Run from this directory, with openvox-agent installed:
 #
 #   sh puppet.gen.sh hiera > hiera.openvox.json
+#   sh puppet.gen.sh order > order.openvox.json
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
 # applied; a key it doesn't find is left out. The node is named with
 # --certname, not --node: with --node and no certificate, OpenVox 9.5.0
 # leaves trusted.certname empty.
+#
+# order: for each class of the fixture module order/, the resources puppet
+# apply evaluates, in the order it evaluates them, read from --evaltrace;
+# the ones it skips for a failed dependency; and, when it refuses the
+# catalog for a dependency cycle, the cycle it names. It applies them for
+# real, so run it in a container: order::auto adds users and groups.
 set -eu
 puppet=${PUPPET:-/opt/puppetlabs/bin/puppet}
 missing=__conn3x_not_found__
@@ -42,8 +49,33 @@ hiera)
 	done
 	printf '\n}\n'
 	;;
+order)
+	types='Notify\|Exec\|File\|User\|Group'
+	list() {
+		printf '%s' "$1" | sed 's/.*/"&"/' | paste -sd, -
+	}
+	printf '{'
+	csep=''
+	for class in basic arrows includes contain defines defines_late auto failure cycle; do
+		out=$("$puppet" apply --environmentpath "$PWD" --environment order --color=false \
+			--verbose --evaltrace -e "include order::$class" 2>&1) || true
+		printf '%s\n  "order::%s": {' "$csep" "$class"
+		csep=','
+		cycle=$(printf '%s\n' "$out" | sed -n 's/^(\(.* => .*\))\\n.*/\1/p')
+		if [ -n "$cycle" ]; then
+			printf '"cycle": "%s"}' "$cycle"
+			continue
+		fi
+		order=$(printf '%s\n' "$out" | sed -n "s#^Info: .*/\(\($types\)\[.*\]\): Starting to evaluate the resource.*#\1#p")
+		skipped=$(printf '%s\n' "$out" | sed -n "s#^Warning: .*/\(\($types\)\[.*\]\): Skipping because of failed dependencies#\1#p")
+		printf '"order": [%s]' "$(list "$order")"
+		[ -n "$skipped" ] && printf ', "skipped": [%s]' "$(list "$skipped")"
+		printf '}'
+	done
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera" >&2
+	echo "usage: sh puppet.gen.sh hiera|order" >&2
 	exit 2
 	;;
 esac

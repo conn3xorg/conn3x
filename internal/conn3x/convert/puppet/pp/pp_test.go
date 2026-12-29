@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 )
 
 // dump writes a File as one line per statement, each with its line number,
@@ -502,14 +501,13 @@ REFUSED f.pp:1: declares a virtual resource with @, which the reader doesn't tak
 REFUSED f.pp:2: declares an exported resource with @@, which the reader doesn't take
 REFUSED f.pp:3: calls realize, a function the reader doesn't take
 `},
-	{"other functions", "create_resources('user', $users)\nfail('unsupported')\nnotice 'hi'\n$x = generate('/bin/date')\n$d = Deferred('vault', [])\n",
+	{"other functions", "create_resources('user', $users)\nfail('unsupported', 2)\nnotice 'hi'\n$x = generate('/bin/date')\n$d = Deferred('vault', [])\n",
 		`1: UNKNOWN calls create_resources, a function the reader doesn't take
-2: UNKNOWN calls fail, a function the reader doesn't take
+2: fail("unsupported", 2=2)
 3: UNKNOWN calls notice, a function the reader doesn't take
 4: UNKNOWN calls generate, a function the reader doesn't take
 5: UNKNOWN calls Deferred as a function, which the reader doesn't take
 REFUSED f.pp:1: calls create_resources, a function the reader doesn't take
-REFUSED f.pp:2: calls fail, a function the reader doesn't take
 REFUSED f.pp:3: calls notice, a function the reader doesn't take
 REFUSED f.pp:4: calls generate, a function the reader doesn't take
 REFUSED f.pp:5: calls Deferred as a function, which the reader doesn't take
@@ -612,10 +610,10 @@ REFUSED f.pp:1: $y's default uses the operator +, which the reader doesn't take
 	{"bare node name", "node web01 { }\n", `1: UNKNOWN has a node name that isn't a quoted string without interpolation, a regex or default
 REFUSED f.pp:1: has a node name that isn't a quoted string without interpolation, a regex or default
 `},
-	{"class names", "class aB { }\ndefine x::Y { }\nclass Foo { }\n", `1: UNKNOWN names a class aB, which isn't lowercase letters, digits and _ starting with a letter in each part
+	{"class names", "class aB { }\ndefine x::Y { }\nclass Foo { }\n", `1: UNKNOWN names a class aB, which isn't lowercase letters, digits and _ starting with a letter in each part, or is one Puppet reserves
 2: UNKNOWN has the name x::Y, whose parts don't all start with the same case
 3: UNKNOWN has Foo where the class's name goes
-REFUSED f.pp:1: names a class aB, which isn't lowercase letters, digits and _ starting with a letter in each part
+REFUSED f.pp:1: names a class aB, which isn't lowercase letters, digits and _ starting with a letter in each part, or is one Puppet reserves
 REFUSED f.pp:2: has the name x::Y, whose parts don't all start with the same case
 REFUSED f.pp:3: has Foo where the class's name goes
 `},
@@ -648,6 +646,17 @@ REFUSED f.pp:1: has else with no if before it
 `},
 	{"bare word statement", "foo\n", `1: UNKNOWN has the bare word foo where a statement goes
 REFUSED f.pp:1: has the bare word foo where a statement goes
+`},
+	{"underscore name in an interpolation", "$a = \"${_name}-${_x['k']}\"\n", `1: $a = "${$_name}-${$_x["k"]}"
+`},
+	{"unclosed parameter list", "class a ($x,", "REFUSED f.pp:1: has no ) to close a's parameters\n"},
+	{"inherits a name Puppet doesn't take", "class a inherits bC { }\n", `1: UNKNOWN inherits bC, which the reader doesn't take
+REFUSED f.pp:1: inherits bC, which the reader doesn't take
+`},
+	{"reserved class names", "class main { }\nclass a::init { }\n", `1: UNKNOWN names a class main, which isn't lowercase letters, digits and _ starting with a letter in each part, or is one Puppet reserves
+2: UNKNOWN names a class a::init, which isn't lowercase letters, digits and _ starting with a letter in each part, or is one Puppet reserves
+REFUSED f.pp:1: names a class main, which isn't lowercase letters, digits and _ starting with a letter in each part, or is one Puppet reserves
+REFUSED f.pp:2: names a class a::init, which isn't lowercase letters, digits and _ starting with a letter in each part, or is one Puppet reserves
 `},
 	{"unclosed parameters", "class a ($x", `1: UNKNOWN expects ',' or ')' after a parameter, not the end of the file
 REFUSED f.pp:1: expects ',' or ')' after a parameter, not the end of the file
@@ -766,14 +775,21 @@ func TestRead(t *testing.T) {
 	}
 }
 
-// A \u{ with no } is read in time linear in the file: each looks no
-// further than the longest escape.
-func TestReadUnicodeEscapeTime(t *testing.T) {
-	src := `$a = "` + strings.Repeat(`\u{`, maxSize/4) + `"`
-	start := time.Now()
-	Read("f.pp", src)
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("took %s", d)
+// unicodeEscape reads the escapes Puppet defines, and nothing past
+// maxEscape bytes, which is all str gives it.
+func TestUnicodeEscape(t *testing.T) {
+	for _, c := range []struct {
+		s    string
+		r    rune
+		size int
+	}{
+		{`\u00e9`, 'é', 6}, {`\u00E9x`, 'é', 6}, {`\u{1F600}`, '😀', 9}, {`\u{10FFFF}`, 0x10ffff, 10},
+		{`\u{e9}`, 'é', 6}, {`\u{110000}`, 0, 0}, {`\u{d800}`, 0, 0}, {`\u{}`, 0, 0}, {`\u{1F600`, 0, 0},
+		{`\u00g9`, 0, 0}, {`\u00`, 0, 0}, {`\u{1F6000000}`[:maxEscape], 0, 0},
+	} {
+		if r, size := unicodeEscape(c.s); r != c.r || size != c.size {
+			t.Errorf("%q: got %q %d, want %q %d", c.s, r, size, c.r, c.size)
+		}
 	}
 }
 

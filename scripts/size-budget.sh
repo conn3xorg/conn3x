@@ -202,7 +202,17 @@ set -euo pipefail
 # (#2458), grow the converters from 4,677,554 to 4,680,849 bytes locally
 # on main at 15bd4214, 151 bytes under the old budget, and the rest from
 # 3,359,481 to 3,360,285 bytes; 3 KB to spare.
-converter_budget=4684000
+# 5,036 KB (29 Dec 2026): convert puppet -class (#541, PR 3 of its
+# design) links the Puppet reader, internal/conn3x/convert/puppet/pp,
+# into conn3x for the first time, with the catalog, the relationship
+# graph and the manifest-order sort. It grows the converters from
+# 4,680,990 to 5,031,863 bytes locally on main at a5fa6f5f, 350,873 bytes
+# more: about 131 KB of the reader's own symbols, as chef/ruby's are
+# 116 KB, 118 KB of the converter's, and their function tables and
+# strings. The rest grows from 3,360,279 to 3,385,419 bytes, mostly the
+# reader's type descriptors, which the rest always owns, and the
+# command's help: 581 bytes under its budget. 4 KB to spare here.
+converter_budget=5036000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

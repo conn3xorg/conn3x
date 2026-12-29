@@ -1,0 +1,117 @@
+# Converted from the Puppet class web by conn3x convert puppet.
+# Search for TODO(convert) to find what still needs a person.
+
+variable "web_hosts" {
+  type        = map(string)
+  description = "Hosts to apply the Puppet class web to, as name = address."
+}
+
+variable "ssh_user" {
+  type        = string
+  description = "User Conn3x logs in as."
+}
+
+variable "ssh_private_key_file" {
+  type        = string
+  description = "Private key Conn3x logs in with."
+}
+
+circuit "web" {
+  hosts = var.web_hosts
+
+  ssh {
+    user             = var.ssh_user
+    private_key_file = var.ssh_private_key_file
+    become           = true
+  }
+
+  # Puppet carries on past a failed resource with every resource that doesn't depend on it; this circuit stops a host at its first failed step.
+
+  # Puppet: modules/web/manifests/init.pp line 7, Package[nginx]
+  # TODO(convert): takes $web::package from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet
+  # TODO(convert): takes $web::version from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet
+  step "package_nginx" {
+    package {
+      name  = "nginx"
+      state = "latest"
+    }
+  }
+
+  # Puppet: modules/web/manifests/init.pp line 8, Package[curl]
+  step "package_curl" {
+    package {
+      name = "curl"
+    }
+  }
+
+  # Puppet: modules/web/manifests/init.pp line 9, Package[telnet]
+  step "package_telnet" {
+    package {
+      name  = "telnet"
+      state = "absent"
+    }
+  }
+
+  # Puppet: modules/web/manifests/init.pp line 10, Package[pinned]
+  step "package_pinned" {
+    package {
+      name    = "pinned"
+      version = "1.2.3"
+    }
+  }
+
+  # Puppet: modules/web/manifests/init.pp line 12, Service[nginx]
+  # TODO(convert): takes $web::manage_service from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet
+  # TODO(convert): takes $web::package from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet
+  step "service_nginx" {
+    service {
+      name    = "nginx"
+      state   = "started"
+      enabled = true
+    }
+  }
+
+  # Puppet: modules/web/manifests/init.pp line 18, Service[debug-shell]
+  step "service_debug_shell" {
+    service {
+      name   = "debug-shell"
+      state  = "stopped"
+      masked = true
+    }
+  }
+
+  # Puppet: modules/web/manifests/init.pp line 8, Package[git]
+  step "package_git" {
+    package {
+      name = "git"
+    }
+  }
+
+  # TODO(convert): Resource File[/etc/motd] (modules/web/manifests/init.pp line 19) is a file, which convert puppet doesn't convert yet.
+
+  # TODO(convert): Resource Package[vim] (modules/web/manifests/extra.pp line 2) has ensure => purged, which the converter doesn't convert.
+
+  # TODO(convert): Resource Service[other] (modules/web/manifests/extra.pp line 3) sets hasrestart, which the converter doesn't convert.
+
+  # TODO(convert): Resource Service[quiet] (modules/web/manifests/extra.pp line 4) sets neither ensure nor enable, so Puppet only restarts it when something refreshes it, and refresh events don't convert yet.
+
+  # TODO(convert): Resource Package[yum-utils] (modules/web/manifests/extra.pp line 6) is in a case on line 5 whose subject reads $facts, which comes from the host, and convert puppet -class doesn't read facts yet.
+
+  # TODO(convert): Resource Service[reloaded] (modules/web/manifests/extra.pp line 9) is refreshed by a relationship at modules/web/manifests/extra.pp line 10, and refresh events don't convert yet.
+
+  # Puppet: modules/web/manifests/site.pp line 2, Package[site-shop]
+  step "package_site_shop" {
+    package {
+      name = "site-shop"
+    }
+  }
+
+  # Puppet: modules/web/manifests/site.pp line 3, Service[site-shop]
+  step "service_site_shop" {
+    service {
+      name    = "site-shop"
+      state   = "stopped"
+      enabled = false
+    }
+  }
+}

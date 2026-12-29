@@ -125,8 +125,8 @@ const (
 	// Defaults are resource defaults, File { mode => '0644' }: Name is the
 	// type as written, and Bodies holds one Body with no Title.
 	Defaults
-	// Include is include, contain or require, as Name says, and Args as
-	// written.
+	// Include is include, contain, require or fail, as Name says, and Args
+	// as written. fail stops Puppet compiling the catalog.
 	Include
 	// Assign is $Name = Value.
 	Assign
@@ -252,8 +252,11 @@ func init() {
 // className is what Puppet takes as a class or defined type's name.
 var className = regexp.MustCompile(`^(::)?[a-z][a-z0-9_]*(::[a-z][a-z0-9_]*)*$`)
 
+// reservedClass are names Puppet keeps for itself.
+var reservedClass = map[string]bool{"main": true, "settings": true}
+
 // statementFuncs are the functions the reader takes as statements.
-var statementFuncs = map[string]bool{"include": true, "contain": true, "require": true}
+var statementFuncs = map[string]bool{"include": true, "contain": true, "require": true, "fail": true}
 
 // valueFuncs are the functions the reader takes in values.
 var valueFuncs = map[string]bool{"lookup": true, "epp": true, "template": true, "file": true}
@@ -570,15 +573,16 @@ func (p *parser) definition(top bool, kind StmtKind) (Stmt, *refusal) {
 	if name.kind != tName || keywords[name.text] {
 		return Stmt{}, &refusal{name.line, fmt.Sprintf("has %s where the %s's name goes", describe(name), kw.text)}
 	}
-	if !className.MatchString(name.text) {
-		return Stmt{}, &refusal{name.line, fmt.Sprintf("names a %s %s, which isn't lowercase letters, digits and _ starting with a letter in each part", kw.text, name.text)}
+	if !className.MatchString(name.text) || reservedClass[strings.TrimPrefix(name.text, "::")] || strings.HasSuffix(name.text, "::init") {
+		return Stmt{}, &refusal{name.line, fmt.Sprintf("names a %s %s, which isn't lowercase letters, digits and _ starting with a letter in each part, or is one Puppet reserves", kw.text, name.text)}
 	}
 	s := Stmt{Kind: kind, Line: kw.line, Name: strings.TrimPrefix(name.text, "::")}
 	if p.is(0, "(") {
 		p.next()
 		for !p.is(0, ")") {
 			if p.peek(0).kind == tEOF {
-				return Stmt{}, &refusal{kw.line, fmt.Sprintf("has no ) to close %s's parameters", s.Name)}
+				p.fail(kw.line, fmt.Sprintf("has no ) to close %s's parameters", s.Name))
+				return Stmt{}, &refusal{kw.line, "fatal"}
 			}
 			start, depth := p.i, p.depth
 			prm, r := p.param()
@@ -607,7 +611,7 @@ func (p *parser) definition(top bool, kind StmtKind) (Stmt, *refusal) {
 	if p.peek(0).kind == tName && p.peek(0).text == "inherits" {
 		p.next()
 		parent := p.next()
-		if kind != Class || parent.kind != tName || keywords[parent.text] {
+		if kind != Class || parent.kind != tName || keywords[parent.text] || !className.MatchString(parent.text) {
 			return Stmt{}, &refusal{parent.line, fmt.Sprintf("inherits %s, which the reader doesn't take", describe(parent))}
 		}
 		s.Parent = strings.TrimPrefix(parent.text, "::")

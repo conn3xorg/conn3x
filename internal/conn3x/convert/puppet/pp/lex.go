@@ -155,7 +155,8 @@ func (l *lexer) run(inBrace bool) *lexErr {
 			if err := l.variable(); err != nil {
 				return err
 			}
-		case isLower(c) || c == ':' && l.peekc(1) == ':' && isLower(l.peekc(2)):
+		// In ${}, a bare name is a variable's, and those may start with _.
+		case isLower(c) || c == ':' && l.peekc(1) == ':' && isLower(l.peekc(2)) || inBrace && c == '_' && isWord(l.peekc(1)):
 			l.word(tName)
 		case isUpper(c):
 			l.word(tType)
@@ -415,7 +416,7 @@ func (l *lexer) str(q byte) *lexErr {
 				break
 			}
 			if n == 'u' {
-				r, size := unicodeEscape(l.src[l.pos:])
+				r, size := unicodeEscape(l.src[l.pos:min(len(l.src), l.pos+maxEscape)])
 				if size > 0 {
 					lit.WriteRune(r)
 					l.pos += size
@@ -482,6 +483,11 @@ func (l *lexer) str(q byte) *lexErr {
 	}
 }
 
+// maxEscape is the longest escape there is, \u{10FFFF}: str passes
+// unicodeEscape no more than that, so a \u{ with no } costs no more than
+// a short one.
+const maxEscape = len(`\u{10FFFF}`)
+
 // unicodeEscape reads \uXXXX or \u{X...} at the start of s, or returns a
 // size of 0.
 func unicodeEscape(s string) (rune, int) {
@@ -503,7 +509,7 @@ func unicodeEscape(s string) (rune, int) {
 		return r, h != "" && r <= 0x10ffff && (r < 0xd800 || r > 0xdfff)
 	}
 	if strings.HasPrefix(s, `\u{`) {
-		end := strings.IndexByte(s[:min(len(s), 10)], '}')
+		end := strings.IndexByte(s, '}')
 		if end < 0 {
 			return 0, 0
 		}
