@@ -7,6 +7,7 @@
 #
 #   sh puppet.gen.sh hiera > hiera.openvox.json
 #   sh puppet.gen.sh order > order.openvox.json
+#   sh puppet.gen.sh parse > parse.openvox.json
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -19,6 +20,9 @@
 # the ones it skips for a failed dependency; and, when it refuses the
 # catalog for a dependency cycle, the first cycle it names. It applies them for
 # real, so run it in a container: order::auto adds users and groups.
+#
+# parse: for each manifest in parse/, whether puppet parser validate takes
+# it, or the line it refuses it at and why.
 set -eu
 puppet=${PUPPET:-/opt/puppetlabs/bin/puppet}
 missing=__conn3x_not_found__
@@ -74,8 +78,22 @@ order)
 	done
 	printf '\n}\n'
 	;;
+parse)
+	printf '{'
+	sep=''
+	for f in parse/*.pp; do
+		if out=$("$puppet" parser validate --color=false "$f" 2>&1); then
+			v='"valid"'
+		else
+			v=$(printf '%s\n' "$out" | sed -n 's/^Error: Could not parse for environment [a-z]*: \(.*\) (file: [^,]*, line: \([0-9]*\), column: [0-9]*)$/{"line": \2, "error": "\1"}/p' | head -1)
+		fi
+		printf '%s\n  "%s": %s' "$sep" "$(basename "$f")" "$v"
+		sep=','
+	done
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse" >&2
 	exit 2
 	;;
 esac

@@ -245,7 +245,9 @@ jobs:
   # the host data convert puppet -hiera writes to. order.openvox.json is
   # the order puppet apply applies each class of the order fixture in,
   # which TestOrderMatchesOpenVox holds convert puppet -class's sort to;
-  # it applies them for real, so only in these containers. Both jobs install
+  # it applies them for real, so only in these containers. parse.openvox.json
+  # is which manifests puppet parser validate refuses, for
+  # TestParseMatchesOpenVox. Both jobs install
   # openvox-agent from Vox Pupuli's repositories, never Perforce's Puppet
   # Core builds, checked against the SHA-256 in openvox.sha256, in images
   # pinned by digest, so a new OpenVox is a deliberate bump.
@@ -272,6 +274,8 @@ jobs:
           diff -u hiera.openvox.json /tmp/hiera.openvox.json
           sh puppet.gen.sh order > /tmp/order.openvox.json
           diff -u order.openvox.json /tmp/order.openvox.json
+          sh puppet.gen.sh parse > /tmp/parse.openvox.json
+          diff -u parse.openvox.json /tmp/parse.openvox.json
 
   openvox-fixtures-rpm:
     runs-on: ubuntu-24.04
@@ -295,6 +299,8 @@ jobs:
           diff -u hiera.openvox.json /tmp/hiera.openvox.json
           sh puppet.gen.sh order > /tmp/order.openvox.json
           diff -u order.openvox.json /tmp/order.openvox.json
+          sh puppet.gen.sh parse > /tmp/parse.openvox.json
+          diff -u parse.openvox.json /tmp/parse.openvox.json
 
   chef-ruby-oracle:
     runs-on: ubuntu-24.04

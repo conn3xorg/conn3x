@@ -157,10 +157,10 @@ type Stmt struct {
 	Arrows   []string
 	Body     []Stmt
 	Why      string
-	// Types are, for an Unknown, the types whose resource defaults or
-	// attributes it may set, as the tokens skipped show: Type { },
-	// Type[...] { } or Type <| |> { }. They're lowercase, as Resource's
-	// Name is not.
+	// Types are, for an Unknown, the types whose resource defaults,
+	// attributes or relationships it may set, as the tokens skipped show:
+	// Type { }, Type[...] { }, or a collector, Type <| |>, with { } or
+	// not. They're lowercase, as Resource's Name is not.
 	Types []string
 	// Refused are a Class's or Define's parameters the reader can't take.
 	Refused []Refusal
@@ -482,7 +482,9 @@ func setsTypes(toks []token) []string {
 			}
 			typ := open[len(open)-1]
 			open = open[:len(open)-1]
-			if typ != "" && brace {
+			// A collector also orders and refreshes what it collects, in
+			// a relationship, and realizes virtual resources, { } or not.
+			if typ != "" && (brace || t.text != "]") {
 				add(typ)
 			}
 		}

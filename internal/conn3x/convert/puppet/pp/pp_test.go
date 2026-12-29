@@ -491,8 +491,8 @@ REFUSED f.pp:5: calls the method each, which the reader doesn't take
 REFUSED f.pp:6: calls each, a function the reader doesn't take
 `},
 	{"collector", "Package <| tag == 'x' |> -> Service['y']\nUser <<| |>>\n",
-		`1: UNKNOWN collects resources with <| |>, which the reader doesn't take
-2: UNKNOWN collects resources with <<| |>, which the reader doesn't take
+		`1: UNKNOWN collects resources with <| |>, which the reader doesn't take [sets package]
+2: UNKNOWN collects resources with <<| |>, which the reader doesn't take [sets user]
 REFUSED f.pp:1: collects resources with <| |>, which the reader doesn't take
 REFUSED f.pp:2: collects resources with <<| |>, which the reader doesn't take
 `},
@@ -659,7 +659,7 @@ REFUSED f.pp:1: has the bare word foo where a statement goes
 }
 3: UNKNOWN calls the method each, which the reader doesn't take
 4: UNKNOWN collects resources with <| |>, which the reader doesn't take [sets user]
-5: UNKNOWN collects resources with <| |>, which the reader doesn't take
+5: UNKNOWN collects resources with <| |>, which the reader doesn't take [sets package]
 6: UNKNOWN calls the method each, which the reader doesn't take [sets exec]
 7: if $facts["os"] {
   7: UNKNOWN calls the method each, which the reader doesn't take

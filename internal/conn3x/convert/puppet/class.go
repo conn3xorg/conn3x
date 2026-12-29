@@ -80,7 +80,7 @@ func compileClass(repo, name string) (*catalog, error) {
 	}
 	defer root.Close()
 	c := &catalog{root: root, res: convert.Result{Unit: "resource"}, files: map[string]*pp.File{},
-		classes: map[string]*class{}, index: map[string]*resource{}, defaults: map[string]string{}}
+		classes: map[string]*class{}, index: map[string]*resource{}, defaults: map[string]string{}, related: map[string]string{}}
 	conf, err := envConf(root)
 	if err != nil {
 		return nil, err
@@ -102,6 +102,7 @@ func compileClass(repo, name string) (*catalog, error) {
 		}
 	}
 	if c.failed == "" {
+		c.distrust()
 		c.relate()
 	}
 	if c.failed == "" {
@@ -122,7 +123,7 @@ type catalog struct {
 	index     map[string]*resource // by refKey, of title and name
 	pending   []*instance
 	rels      []rel
-	defaults  map[string]string // a type with resource defaults: where they're set
+	defaults  map[string]string // a type with resource defaults, or what else may change it: what, and where
 	// failed is why Puppet would refuse the catalog, and then nothing
 	// converts.
 	failed       string
@@ -134,6 +135,7 @@ type catalog struct {
 	sorted       []*resource
 	usedDefaults []string // class parameters read from their defaults, for the resource being read
 	instances    map[string]*instance
+	related      map[string]string // what a relationship in the main manifest names, by refKey or type: where
 	edges        int
 	titles       int // bytes of the titles declared so far
 	text         int // bytes of the text settled so far
@@ -398,7 +400,7 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 				switch s := &ss[i]; s.Kind {
 				case pp.Defaults:
 					if _, ok := c.defaults[strings.ToLower(s.Name)]; !ok {
-						c.defaults[strings.ToLower(s.Name)] = p + " line " + strconv.Itoa(s.Line)
+						c.defaults[strings.ToLower(s.Name)] = "the resource defaults for " + typeName(s.Name) + " at " + p + " line " + strconv.Itoa(s.Line)
 					}
 				case pp.Unknown:
 					// The reader names the types a statement it skipped may
@@ -410,9 +412,22 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 							unknown("the main manifest's " + p + " line " + strconv.Itoa(s.Line) + " overrides Resource[...], which can be any type, in a statement the reader doesn't take")
 						}
 						if _, ok := c.defaults[t]; !ok {
-							c.defaults[t] = p + " line " + strconv.Itoa(s.Line) + ", in a statement the reader doesn't take"
+							c.defaults[t] = "the statement at " + p + " line " + strconv.Itoa(s.Line) + " the reader doesn't take, which may set " + typeName(t) + "'s defaults, attributes or relationships"
 						}
 					}
+				case pp.Chain:
+					// Puppet orders, and refreshes, what a relationship at top
+					// scope names, which the converter doesn't follow.
+					for j := range s.Body {
+						o := &s.Body[j]
+						if o.Kind == pp.Ref {
+							c.siteRelate(o.Value, p, o.Line)
+						} else {
+							c.siteMeta(o, p)
+						}
+					}
+				case pp.Resource:
+					c.siteMeta(s, p)
 				case pp.Node, pp.If, pp.Case:
 					walk(s.Body)
 					for _, b := range s.Branches {
@@ -424,6 +439,123 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 		walk(f.Stmts)
 	}
 	return nil
+}
+
+// siteMeta records the relationships a resource declared in the main
+// manifest makes with its metaparameters.
+func (c *catalog) siteMeta(s *pp.Stmt, p string) {
+	for _, b := range s.Bodies {
+		for _, a := range b.Attrs {
+			if ok, _, _ := relMeta(a.Name); ok {
+				c.siteRelate(a.Value, p, a.Line)
+			}
+		}
+	}
+}
+
+// siteRelate records what a reference in a relationship in the main
+// manifest names, as it's written there: a resource by its title, or,
+// when the title isn't text the reader can see, its whole type.
+func (c *catalog) siteRelate(v pp.Value, p string, line int) {
+	at := p + " line " + strconv.Itoa(line)
+	switch v.Kind {
+	case pp.Array:
+		for _, it := range v.Items {
+			c.siteRelate(it, p, line)
+		}
+	case pp.Type:
+		typ := strings.ToLower(strings.TrimPrefix(v.Str, "::"))
+		if len(v.Items) == 0 {
+			c.related[typ] = at
+		}
+		for _, t := range v.Items {
+			if t.Kind == pp.String && t.Items == nil {
+				title := t.Str
+				if typ == "class" {
+					title = strings.ToLower(strings.TrimPrefix(title, "::"))
+				}
+				c.related[refKey(typ, title)] = at
+				continue
+			}
+			c.related[typ] = at
+		}
+	default:
+		c.unknownDefaults = "a relationship at " + at + " names what the reader can't see"
+	}
+}
+
+// distrust leaves for review what the main manifest, or a class, may
+// change in ways the converter doesn't apply: everything a defined type
+// with resource defaults or overrides declares, everything when a class
+// has them, and what a relationship in the main manifest names.
+func (c *catalog) distrust() {
+	mark := func(rs []*resource, why string) {
+		for _, x := range rs {
+			if x.why == "" {
+				x.why = why
+			}
+		}
+	}
+	if by, ok := c.defaults["class"]; ok && c.unknownDefaults == "" {
+		c.unknownDefaults = by + "; for Class, that can set metaparameters such as noop for every class"
+	}
+	for _, typ := range sortedKeys(c.defaults) {
+		for _, key := range sortedInstances(c.instances) {
+			if in := c.instances[key]; in.typ == typ {
+				mark(c.within(in.c), "is declared by "+in.ref()+", which may be changed by "+c.defaults[typ]+"; convert puppet -class doesn't apply those yet")
+			}
+		}
+	}
+	for _, key := range sortedKeys(c.related) {
+		at := c.related[key]
+		why := "is named by a relationship at " + at + " in the main manifest, which convert puppet -class doesn't follow"
+		typ, title, one := strings.Cut(key, "\x00")
+		switch {
+		case !one:
+			for _, x := range c.resources {
+				if x.typ == typ && x.why == "" {
+					x.why = "is a " + typ + ", and every " + typ + " may be named by a relationship at " + at + " in the main manifest, which convert puppet -class doesn't follow"
+				}
+			}
+			for _, k := range sortedInstances(c.instances) {
+				if in := c.instances[k]; in.typ == typ {
+					mark(c.within(in.c), why)
+				}
+			}
+		case typ == "class":
+			if k := c.classes[title]; k != nil {
+				mark(c.within(k.c), why)
+			}
+		case c.instances[key] != nil:
+			mark(c.within(c.instances[key].c), why)
+		default:
+			if x := c.index[key]; x != nil {
+				mark([]*resource{x}, why)
+			}
+		}
+	}
+}
+
+// typeName is a type as Puppet writes it, each part capitalized.
+func typeName(typ string) string {
+	ref := refOf(strings.ToLower(strings.TrimPrefix(typ, "::")), "")
+	return ref[:len(ref)-2]
+}
+
+func sortedInstances(m map[string]*instance) []string {
+	keys := map[string]string{}
+	for k := range m {
+		keys[k] = ""
+	}
+	return sortedKeys(keys)
+}
+
+// ref is the instance as Puppet writes a reference to it.
+func (in *instance) ref() string {
+	if in.secret {
+		return refOf(in.typ, hidden)
+	}
+	return refOf(in.typ, in.title)
 }
 
 // autoload are the files Puppet looks for name in.
@@ -704,7 +836,9 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 				return err
 			}
 		case pp.Defaults:
-			s.c.defaults[strings.ToLower(st.Name)] = s.file + " line " + strconv.Itoa(st.Line)
+			if _, ok := s.c.defaults[strings.ToLower(st.Name)]; !ok {
+				s.c.defaults[strings.ToLower(st.Name)] = "the resource defaults for " + typeName(st.Name) + " at " + s.file + " line " + strconv.Itoa(st.Line)
+			}
 		case pp.Include:
 			if err := s.include(st, k, branch); err != nil {
 				return err
@@ -1781,10 +1915,10 @@ func (c *catalog) step(r *resource) (string, []attr, string) {
 		return "", nil, r.why
 	}
 	if c.unknownDefaults != "" {
-		return "", nil, "may take attributes from resource defaults the main manifest sets, which the converter can't tell: " + c.unknownDefaults
+		return "", nil, "may be changed by what the converter can't follow: " + c.unknownDefaults
 	}
-	if at, ok := c.defaults[r.typ]; ok {
-		return "", nil, "may take attributes from the resource defaults for " + r.ref()[:strings.IndexByte(r.ref(), '[')] + " at " + at + ", which convert puppet -class doesn't apply yet"
+	if by, ok := c.defaults[r.typ]; ok {
+		return "", nil, "may be changed by " + by + "; convert puppet -class doesn't apply those yet"
 	}
 	switch r.typ {
 	case "package":
