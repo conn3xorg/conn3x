@@ -418,7 +418,7 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	defer root.Close()
 	conv := func() *converter {
 		return &converter{dir: filepath.Dir(path), root: root, rootDir: filepath.Dir(path), file: filepath.Base(path), inv: opts.Inventory, roleCalls: opts.Roles, hostModules: opts.HostModules,
-			roles: map[string]*convertedRole{}, roleDirs: map[string]int{}, converting: map[string]bool{}, called: map[string]bool{}, modules: map[string]int{}, callWhy: map[*yaml.Node]string{},
+			roles: map[string]*convertedRole{}, roleDirs: map[string]int{}, converting: map[string]bool{}, called: map[string]bool{}, becomeFile: map[string]bool{}, modules: map[string]int{}, callWhy: map[*yaml.Node]string{},
 			facts: map[string]string{}, factsNames: map[string]int{}, spent: &spend{}, tieCache: map[*yaml.Node]map[string][]string{}, groups: map[string]*Group{}}
 	}
 	// A first pass reads every play, imported ones too, and every role they
@@ -578,6 +578,7 @@ type converter struct {
 	converting map[string]bool
 	imports    int             // files read through import_tasks so far
 	called     map[string]bool // role directories a module calls
+	becomeFile map[string]bool // role directories a module passes a become password file
 	// secretVars are the root variables for roles' withheld secrets, by
 	// name, each with its description.
 	secretVars map[string]*secretVar
@@ -741,6 +742,9 @@ func (c *converter) run(plays *yaml.Node) Result {
 	// module calling it, so neither it nor what it left for review is kept.
 	for _, r := range c.roles {
 		if c.called[r.dir] {
+			if c.becomeFile[r.dir] {
+				c.roleBecomeFile(r.dir)
+			}
 			continue
 		}
 		for p := range c.res.Files {
