@@ -1,0 +1,1404 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+// Package pp reads the static subset of the Puppet language that
+// `conn3x convert puppet` converts, without running any of it: class and
+// define definitions with typed parameters and defaults, node
+// definitions, resource declarations with one title or an array of them,
+// resource defaults, include, contain and require, resource-like class
+// declarations, relationship arrows, variable assignment, if, unless,
+// case and selectors, and the values those take: literals, interpolated
+// strings, arrays, hashes, variables with [] reads such as
+// $facts['os']['family'], types and references such as Package['x'], and
+// calls to lookup, epp, template and file.
+//
+// The reader knows the language, not Puppet's resource types: package,
+// before and notify are names to it. Which resources convert, and what a
+// relationship means, is the converter's to say.
+//
+// Everything else is refused with its line and a reason, never guessed
+// at, and where the refusal lands follows the design on #541. A value in
+// a resource's attributes the reader can't take is a refusal on that
+// resource's Body; a statement it can't take is an Unknown statement where
+// it stood, so the class or node around it is for review; and a file it
+// can't split into tokens, or whose braces it can't follow, comes back
+// with no statements at all. Every refusal is also in File.Refused, in
+// the order the reader met them.
+//
+// An Unknown is skipped whole, braces and all, so a resource declared
+// inside it, such as in an each block, isn't in the File: a count of the
+// resources a class for review holds is a count of the ones the reader
+// saw, and can be short.
+//
+// The reader is written from the Puppet language documentation, not from
+// any Puppet, OpenVox or other parser's code.
+package pp
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+)
+
+const (
+	// maxSize is the largest file the reader takes. Manifests run to a
+	// few kilobytes; this bounds the work any one file can cause.
+	maxSize = 1 << 20
+	// maxDepth bounds how deep blocks, values and interpolations nest.
+	maxDepth = 64
+	// maxRefusals is how many refusals a file lists; the rest are counted.
+	maxRefusals = 100
+	// maxTokens bounds the tokens in a file, and so the statements and
+	// values the reader keeps for it.
+	maxTokens = 100_000
+	// maxStmts bounds the statements in a file, nested ones too.
+	maxStmts = 20_000
+)
+
+// Kind is the kind of a Value.
+type Kind int
+
+const (
+	String   Kind = iota + 1 // Str; Parts when it interpolates; Bare when written as a bare word
+	Int                      // Int, and Raw as written, such as 0644
+	Float                    // Float, and Raw as written
+	Bool                     // Bool
+	Undef                    //
+	Default                  // the default keyword, in a case, a selector or a node name
+	Array                    // Items
+	Hash                     // Keys and Items, in the order written
+	Var                      // Str is the name without the $, as written (facts, ntp::servers, ::fqdn); Path the keys of its [] reads
+	Type                     // Str is the type's name (String, Package, Stdlib::Absolutepath); Items its [] parameters, so Package['x'] is a reference
+	Regex                    // Str is the pattern between the slashes
+	Call                     // Str is lookup, epp, template or file; Items are its arguments
+	Selector                 // Of ? { Keys[i] => Items[i], ... }
+	Op                       // Str is ==, !=, =~, in, and, or or !; Items are its operands
+)
+
+// The reader keeps operators as written and settles none of them. Puppet's
+// ==, != and in compare strings without regard to case, and case options
+// and selector cases match that way too, so a converter that tests a fact
+// has to as well; =~ is case-sensitive unless the regex says otherwise.
+
+// Value is a literal, or an expression the converter can settle.
+type Value struct {
+	Kind  Kind
+	Line  int
+	Str   string
+	Raw   string
+	Int   int64
+	Float float64
+	Bool  bool
+	Bare  bool
+	Items []Value
+	Keys  []Value
+	Path  []Value
+	Parts []Value // an interpolated String: String and Var pieces in order
+	Of    *Value
+	paren bool // written in parentheses
+}
+
+// StmtKind is the kind of a Stmt.
+type StmtKind int
+
+const (
+	// Class is a class definition: Name, Params, Parent when it inherits,
+	// and Body.
+	Class StmtKind = iota + 1
+	// Define is a defined type's definition: Name, Params and Body.
+	Define
+	// Node is a node definition: Names, which are Strings, Regexes or
+	// Default, and Body.
+	Node
+	// Resource is a resource declaration: Name is the type as written
+	// (package, apt::source, or class for a resource-like class), and
+	// Bodies are its titles and attributes, one per title or array of them.
+	Resource
+	// Defaults are resource defaults, File { mode => '0644' }: Name is the
+	// type as written, and Bodies holds one Body with no Title.
+	Defaults
+	// Include is include, contain or require, as Name says, and Args as
+	// written.
+	Include
+	// Assign is $Name = Value.
+	Assign
+	// If is an if or unless, as Name says, with Branches in order; an
+	// else's Cond is nil. An unless isn't negated: its Cond is as written.
+	If
+	// Case is case Value { ... }, with a Branch per option and its Matches.
+	Case
+	// Chain is a relationship chain: Chain holds its operands, each a
+	// Resource or a Ref, and Arrows the ->, ~>, <- or <~ between them.
+	Chain
+	// Ref is a chain operand that's a reference or an array of them: Value.
+	Ref
+	// Unknown is a statement the reader doesn't take, and Why says why.
+	// What it is can add, drop or change resources anywhere around it.
+	Unknown
+)
+
+// Stmt is one statement.
+type Stmt struct {
+	Kind     StmtKind
+	Line     int
+	Name     string
+	Params   []Param
+	Parent   string
+	Names    []Value
+	Bodies   []Body
+	Args     []Value
+	Value    Value
+	Branches []Branch
+	Chain    []Stmt
+	Arrows   []string
+	Body     []Stmt
+	Why      string
+	// Refused are a Class's or Define's parameters the reader can't take.
+	Refused []Refusal
+}
+
+// Param is a class or define parameter. Type and Default are nil when
+// they aren't written.
+type Param struct {
+	Line    int
+	Name    string
+	Type    *Value
+	Default *Value
+}
+
+// Body is one title, or array of titles, and its attributes. Refused are
+// the attributes the reader can't take, which leave the resource for
+// review; Attrs holds the rest.
+type Body struct {
+	Line    int
+	Title   Value
+	Attrs   []Attr
+	Refused []Refusal
+}
+
+// Attr is name => value.
+type Attr struct {
+	Line  int
+	Name  string
+	Value Value
+}
+
+// Branch is one branch of an if, unless or case: Cond for an if, nil for
+// an else; Matches for a case option.
+type Branch struct {
+	Line    int
+	Cond    *Value
+	Matches []Value
+	Body    []Stmt
+}
+
+// Refusal is a line and what's on it the reader doesn't take.
+type Refusal struct {
+	File string
+	Line int
+	Why  string
+}
+
+func (r Refusal) String() string { return fmt.Sprintf("%s:%d: %s", r.File, r.Line, r.Why) }
+
+// File is what the reader makes of one file. A file it can't read at all
+// has no Stmts and one Refusal, which says why.
+type File struct {
+	Name    string
+	Stmts   []Stmt
+	Refused []Refusal
+}
+
+// ErrNoRoot is ReadFile's error without a root to read through.
+var ErrNoRoot = errors.New("pp.ReadFile needs a root to read through")
+
+// ReadFile reads name, a path in root, as convert.OpenRegular opens it:
+// through root, so no symlink leads outside it, and only when it's a
+// regular file. Past maxSize bytes it isn't read at all.
+func ReadFile(root *os.Root, name string) (File, error) {
+	if root == nil {
+		return File{}, ErrNoRoot
+	}
+	f, err := convert.OpenRegular(root, name)
+	if err != nil {
+		return File{}, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if err != nil {
+		return File{}, err
+	}
+	return Read(name, string(b)), nil
+}
+
+// keywords are Puppet's reserved words.
+var keywords = map[string]bool{}
+
+func init() {
+	for _, k := range strings.Fields(`and application attr case class component consumes default define else elsif
+		environment false function if import in inherits node or plan private produces regexp site true type undef unit unless`) {
+		keywords[k] = true
+	}
+}
+
+// className is what Puppet takes as a class or defined type's name.
+var className = regexp.MustCompile(`^(::)?[a-z][a-z0-9_]*(::[a-z][a-z0-9_]*)*$`)
+
+// statementFuncs are the functions the reader takes as statements.
+var statementFuncs = map[string]bool{"include": true, "contain": true, "require": true}
+
+// valueFuncs are the functions the reader takes in values.
+var valueFuncs = map[string]bool{"lookup": true, "epp": true, "template": true, "file": true}
+
+// Read reads src, a Puppet manifest, as the file name.
+func Read(name, src string) File {
+	whole := func(line int, why string) File {
+		return File{Name: name, Refused: []Refusal{{name, line, why}}}
+	}
+	if len(src) > maxSize {
+		return whole(1, fmt.Sprintf("is larger than %d bytes", maxSize))
+	}
+	if !utf8.ValidString(src) {
+		return whole(1, "isn't valid UTF-8")
+	}
+	if strings.HasPrefix(src, "\ufeff") {
+		return whole(1, "starts with a byte order mark")
+	}
+	if i := strings.IndexByte(src, 0); i >= 0 {
+		return whole(1+strings.Count(src[:i], "\n"), "has a NUL byte")
+	}
+	toks, err := lex(src)
+	if err != nil {
+		return whole(err.line, err.why)
+	}
+	p := &parser{file: name, toks: toks}
+	stmts := p.stmts(true)
+	if t := p.peek(0); !p.fatal && t.kind != tEOF {
+		p.fail(t.line, fmt.Sprintf("has %s with nothing open", describe(t)))
+	}
+	if p.more > 0 {
+		p.refused = append(p.refused, Refusal{name, p.moreLine, fmt.Sprintf("has %d more things the reader doesn't take", p.more)})
+	}
+	if p.fatal {
+		stmts = nil
+	}
+	return File{Name: name, Stmts: stmts, Refused: p.refused}
+}
+
+type parser struct {
+	file    string
+	toks    []token
+	i       int
+	depth   int
+	refused []Refusal
+	// fatal is set once the reader can't tell where a statement ends, so
+	// nothing in the file can be trusted.
+	fatal          bool
+	more, moreLine int
+	count          int // statements so far
+}
+
+// refusal is why a statement or value can't be read.
+type refusal struct {
+	line int
+	why  string
+}
+
+func (p *parser) peek(n int) token {
+	if p.i+n < len(p.toks) {
+		return p.toks[p.i+n]
+	}
+	return p.toks[len(p.toks)-1]
+}
+
+func (p *parser) next() token {
+	t := p.peek(0)
+	if p.i < len(p.toks)-1 {
+		p.i++
+	}
+	return t
+}
+
+func (p *parser) is(n int, text string) bool {
+	t := p.peek(n)
+	return t.kind == tPunct && t.text == text
+}
+
+func (p *parser) refuse(line int, why string) Refusal {
+	r := Refusal{p.file, line, why}
+	if len(p.refused) < maxRefusals {
+		p.refused = append(p.refused, r)
+	} else {
+		if p.more == 0 {
+			p.moreLine = line
+		}
+		p.more++
+	}
+	return r
+}
+
+// fail refuses the whole file: its one refusal is why.
+func (p *parser) fail(line int, why string) {
+	if !p.fatal {
+		p.refused = []Refusal{{p.file, line, why}}
+		p.more = 0
+	}
+	p.fatal = true
+}
+
+func describe(t token) string {
+	switch t.kind {
+	case tEOF:
+		return "the end of the file"
+	case tName, tType:
+		return t.text
+	case tVar:
+		return "$" + t.text
+	case tString:
+		return "a string"
+	case tNumber:
+		return "the number " + t.text
+	case tRegex:
+		return "a regex"
+	case tBad:
+		return "a value the reader doesn't take"
+	}
+	return "'" + t.text + "'"
+}
+
+func (p *parser) expect(text string) *refusal {
+	if t := p.peek(0); !p.is(0, text) {
+		return &refusal{t.line, fmt.Sprintf("expects '%s', not %s", text, describe(t))}
+	}
+	p.next()
+	return nil
+}
+
+// enter counts a level of nesting, and fails the file past maxDepth.
+func (p *parser) enter(line int) *refusal {
+	p.depth++
+	if p.depth > maxDepth {
+		p.fail(line, fmt.Sprintf("nests deeper than %d", maxDepth))
+		return &refusal{line, "nests too deep"}
+	}
+	return nil
+}
+
+// stmts reads statements up to a } or the end of the file. A statement
+// it can't read becomes an Unknown, and it reads on after it.
+func (p *parser) stmts(top bool) []Stmt {
+	var out []Stmt
+	for {
+		for p.is(0, ";") {
+			p.next()
+		}
+		if p.fatal || p.peek(0).kind == tEOF || p.is(0, "}") {
+			return out
+		}
+		if p.count++; p.count > maxStmts {
+			p.fail(p.peek(0).line, fmt.Sprintf("has more than %d statements", maxStmts))
+			return out
+		}
+		start, refused, more, depth, count := p.i, len(p.refused), p.more, p.depth, p.count
+		s, r := p.stmt(top)
+		if p.fatal {
+			return out
+		}
+		if r == nil {
+			if t := p.peek(0); t.kind != tEOF && !t.nl && !p.is(0, ";") && !p.is(0, "}") && !endsInBrace(s) {
+				r = &refusal{t.line, fmt.Sprintf("has %s after a statement on the same line", describe(t))}
+			}
+		}
+		if r != nil {
+			p.refused, p.more, p.depth, p.count = p.refused[:refused], more, depth, count
+			p.i = start
+			p.resync()
+			p.refuse(r.line, r.why)
+			out = append(out, Stmt{Kind: Unknown, Line: p.toks[start].line, Why: r.why})
+			continue
+		}
+		out = append(out, s)
+	}
+}
+
+func endsInBrace(s Stmt) bool {
+	switch s.Kind {
+	case Class, Define, Node, Resource, Defaults, If, Case:
+		return true
+	case Chain:
+		return endsInBrace(s.Chain[len(s.Chain)-1])
+	}
+	return false
+}
+
+// resync skips the statement at p.i, which the reader can't read: to a ;,
+// the } that closes the block it's in, or the first token on a later line
+// that can't carry the statement on, all outside any brackets it opens.
+func (p *parser) resync() {
+	depth := 0
+	for first := true; ; first = false {
+		t := p.peek(0)
+		if t.kind == tEOF {
+			return
+		}
+		if depth == 0 && !first {
+			if p.is(0, ";") {
+				p.next()
+				return
+			}
+			if p.is(0, "}") || t.nl && !continues(p.peek(-1), t) {
+				return
+			}
+		}
+		if t.kind == tPunct {
+			switch t.text {
+			case "{", "[", "(", "<|", "<<|":
+				depth++
+			case "}", "]", ")", "|>", "|>>":
+				if depth > 0 {
+					depth--
+				}
+			}
+		}
+		p.next()
+	}
+}
+
+// continues is whether t, first on its line, carries on the statement
+// prev is in.
+func continues(prev, t token) bool {
+	if prev.kind == tPunct && prev.text != ")" && prev.text != "]" && prev.text != "}" && prev.text != "|>" && prev.text != "|>>" {
+		return true
+	}
+	if prev.kind == tName && keywords[prev.text] && prev.text != "default" && prev.text != "true" && prev.text != "false" && prev.text != "undef" {
+		return true
+	}
+	switch t.kind {
+	case tPunct:
+		return t.text != "[" && t.text != "@" && t.text != "@@"
+	case tName:
+		switch t.text {
+		case "else", "elsif", "and", "or", "in":
+			return true
+		}
+	}
+	return false
+}
+
+func (p *parser) stmt(top bool) (Stmt, *refusal) {
+	t := p.peek(0)
+	switch t.kind {
+	case tName:
+		switch t.text {
+		case "class":
+			if p.is(1, "{") {
+				return p.chain(top)
+			}
+			return p.definition(top, Class)
+		case "define":
+			return p.definition(top, Define)
+		case "node":
+			return p.node(top)
+		case "if", "unless":
+			return p.ifStmt()
+		case "case":
+			return p.caseStmt()
+		case "else", "elsif":
+			return Stmt{}, &refusal{t.line, fmt.Sprintf("has %s with no if before it", t.text)}
+		}
+		if keywords[t.text] {
+			return Stmt{}, &refusal{t.line, fmt.Sprintf("has the keyword %s where a statement goes, which the reader doesn't take", t.text)}
+		}
+		if p.is(1, "{") {
+			return p.chain(top)
+		}
+		if statementFuncs[t.text] {
+			return p.call()
+		}
+		if p.is(1, "(") || startsValue(p.peek(1)) && !p.peek(1).nl {
+			return Stmt{}, &refusal{t.line, fmt.Sprintf("calls %s, a function the reader doesn't take", t.text)}
+		}
+		return Stmt{}, &refusal{t.line, fmt.Sprintf("has the bare word %s where a statement goes", t.text)}
+	case tVar:
+		if p.is(1, "=") {
+			return p.assign()
+		}
+	case tType:
+		if p.is(1, "{") {
+			return p.defaults()
+		}
+	case tPunct:
+		switch t.text {
+		case "@":
+			return Stmt{}, &refusal{t.line, "declares a virtual resource with @, which the reader doesn't take"}
+		case "@@":
+			return Stmt{}, &refusal{t.line, "declares an exported resource with @@, which the reader doesn't take"}
+		}
+	}
+	return p.chain(top)
+}
+
+// startsValue is whether t can start a value, for a call written without
+// parentheses.
+func startsValue(t token) bool {
+	switch t.kind {
+	case tName:
+		return !keywords[t.text] || t.text == "true" || t.text == "false" || t.text == "undef" || t.text == "default"
+	case tType, tVar, tString, tNumber, tRegex, tBad:
+		return true
+	}
+	return false
+}
+
+func (p *parser) definition(top bool, kind StmtKind) (Stmt, *refusal) {
+	kw := p.next()
+	if !top {
+		return Stmt{}, &refusal{kw.line, fmt.Sprintf("defines a %s inside a block; the reader takes definitions at the top of a file", kw.text)}
+	}
+	name := p.next()
+	if name.kind == tBad {
+		return Stmt{}, &refusal{name.line, name.text}
+	}
+	if name.kind != tName || keywords[name.text] {
+		return Stmt{}, &refusal{name.line, fmt.Sprintf("has %s where the %s's name goes", describe(name), kw.text)}
+	}
+	if !className.MatchString(name.text) {
+		return Stmt{}, &refusal{name.line, fmt.Sprintf("names a %s %s, which isn't lowercase letters, digits and _ starting with a letter in each part", kw.text, name.text)}
+	}
+	s := Stmt{Kind: kind, Line: kw.line, Name: strings.TrimPrefix(name.text, "::")}
+	if p.is(0, "(") {
+		p.next()
+		for !p.is(0, ")") {
+			if p.peek(0).kind == tEOF {
+				return Stmt{}, &refusal{kw.line, fmt.Sprintf("has no ) to close %s's parameters", s.Name)}
+			}
+			start, depth := p.i, p.depth
+			prm, r := p.param()
+			if p.fatal {
+				return Stmt{}, r
+			}
+			if r == nil && !p.is(0, ",") && !p.is(0, ")") {
+				r = &refusal{p.peek(0).line, fmt.Sprintf("expects ',' or ')' after a parameter, not %s", describe(p.peek(0)))}
+			}
+			if r != nil {
+				p.i, p.depth = start, depth
+				p.skipTo(",", ")")
+				if !p.is(0, ",") && !p.is(0, ")") {
+					return Stmt{}, r
+				}
+				s.Refused = append(s.Refused, p.refuse(r.line, r.why))
+			} else {
+				s.Params = append(s.Params, prm)
+			}
+			if p.is(0, ",") {
+				p.next()
+			}
+		}
+		p.next()
+	}
+	if p.peek(0).kind == tName && p.peek(0).text == "inherits" {
+		p.next()
+		parent := p.next()
+		if kind != Class || parent.kind != tName || keywords[parent.text] {
+			return Stmt{}, &refusal{parent.line, fmt.Sprintf("inherits %s, which the reader doesn't take", describe(parent))}
+		}
+		s.Parent = strings.TrimPrefix(parent.text, "::")
+	}
+	body, r := p.block()
+	s.Body = body
+	return s, r
+}
+
+func (p *parser) param() (Param, *refusal) {
+	t := p.peek(0)
+	prm := Param{Line: t.line}
+	if t.kind == tType {
+		typ, r := p.value()
+		if r != nil {
+			return prm, r
+		}
+		if typ.Kind != Type {
+			return prm, &refusal{t.line, "has a parameter type that isn't a type"}
+		}
+		prm.Type = &typ
+	}
+	v := p.next()
+	if v.kind != tVar {
+		if v.kind == tPunct && v.text == "*" {
+			return prm, &refusal{v.line, "has a parameter that captures the rest with *, which only functions and lambdas take"}
+		}
+		return prm, &refusal{v.line, fmt.Sprintf("has %s where a parameter goes", describe(v))}
+	}
+	if strings.Contains(v.text, "::") || isDigit(v.text[0]) {
+		return prm, &refusal{v.line, fmt.Sprintf("has the parameter $%s, which isn't a plain name", v.text)}
+	}
+	prm.Name = v.text
+	if p.is(0, "=") {
+		p.next()
+		d, r := p.expr()
+		if r != nil {
+			return prm, &refusal{r.line, fmt.Sprintf("$%s's default %s", prm.Name, r.why)}
+		}
+		prm.Default = &d
+	}
+	return prm, nil
+}
+
+// skipTo skips a value the reader can't read, to the first of stops
+// outside any brackets it opens, or a } that closes one it didn't.
+func (p *parser) skipTo(stops ...string) {
+	depth := 0
+	for {
+		t := p.peek(0)
+		if t.kind == tEOF {
+			return
+		}
+		if t.kind == tPunct {
+			if depth == 0 && (slices.Contains(stops, t.text) || t.text == "}" || t.text == ")" || t.text == "]") {
+				return
+			}
+			switch t.text {
+			case "{", "[", "(", "<|", "<<|":
+				depth++
+			case "}", "]", ")", "|>", "|>>":
+				depth--
+			}
+		}
+		p.next()
+	}
+}
+
+// block reads { statements }.
+func (p *parser) block() ([]Stmt, *refusal) {
+	open := p.peek(0)
+	if r := p.expect("{"); r != nil {
+		return nil, r
+	}
+	if r := p.enter(open.line); r != nil {
+		return nil, r
+	}
+	body := p.stmts(false)
+	p.depth--
+	if p.fatal {
+		return nil, &refusal{open.line, "fatal"}
+	}
+	if !p.is(0, "}") {
+		p.fail(open.line, fmt.Sprintf("has no } to close the { on line %d", open.line))
+		return nil, &refusal{open.line, "fatal"}
+	}
+	p.next()
+	return body, nil
+}
+
+func (p *parser) node(top bool) (Stmt, *refusal) {
+	kw := p.next()
+	if !top {
+		return Stmt{}, &refusal{kw.line, "defines a node inside a block; the reader takes definitions at the top of a file"}
+	}
+	s := Stmt{Kind: Node, Line: kw.line}
+	for {
+		t := p.peek(0)
+		v, r := p.value()
+		if r != nil {
+			return Stmt{}, r
+		}
+		switch {
+		case v.Kind == String && v.Parts == nil && !v.Bare, v.Kind == Regex, v.Kind == Default:
+		default:
+			return Stmt{}, &refusal{t.line, "has a node name that isn't a quoted string without interpolation, a regex or default"}
+		}
+		s.Names = append(s.Names, v)
+		if !p.is(0, ",") {
+			break
+		}
+		p.next()
+		if p.is(0, "{") {
+			break
+		}
+	}
+	if t := p.peek(0); t.kind == tName && t.text == "inherits" {
+		return Stmt{}, &refusal{t.line, "has a node that inherits, which Puppet no longer takes"}
+	}
+	body, r := p.block()
+	s.Body = body
+	return s, r
+}
+
+func (p *parser) ifStmt() (Stmt, *refusal) {
+	kw := p.next()
+	s := Stmt{Kind: If, Line: kw.line, Name: kw.text}
+	line := kw.line
+	for {
+		cond, r := p.expr()
+		if r != nil {
+			return Stmt{}, r
+		}
+		body, r := p.block()
+		if r != nil {
+			return Stmt{}, r
+		}
+		s.Branches = append(s.Branches, Branch{Line: line, Cond: &cond, Body: body})
+		t := p.peek(0)
+		if t.kind != tName || t.text != "elsif" && t.text != "else" {
+			return s, nil
+		}
+		p.next()
+		if t.text == "elsif" {
+			if kw.text == "unless" {
+				return Stmt{}, &refusal{t.line, "has elsif after unless, which Puppet doesn't take"}
+			}
+			line = t.line
+			continue
+		}
+		body, r = p.block()
+		if r != nil {
+			return Stmt{}, r
+		}
+		s.Branches = append(s.Branches, Branch{Line: t.line, Body: body})
+		return s, nil
+	}
+}
+
+func (p *parser) caseStmt() (Stmt, *refusal) {
+	kw := p.next()
+	subject, r := p.expr()
+	if r != nil {
+		return Stmt{}, r
+	}
+	s := Stmt{Kind: Case, Line: kw.line, Value: subject}
+	open := p.peek(0)
+	if r := p.expect("{"); r != nil {
+		return Stmt{}, r
+	}
+	if r := p.enter(open.line); r != nil {
+		return Stmt{}, r
+	}
+	defer func() { p.depth-- }()
+	for !p.is(0, "}") {
+		if p.peek(0).kind == tEOF {
+			p.fail(open.line, fmt.Sprintf("has no } to close the { on line %d", open.line))
+			return Stmt{}, &refusal{open.line, "fatal"}
+		}
+		br := Branch{Line: p.peek(0).line}
+		for {
+			m, r := p.value()
+			if r != nil {
+				return Stmt{}, r
+			}
+			br.Matches = append(br.Matches, m)
+			if !p.is(0, ",") {
+				break
+			}
+			p.next()
+		}
+		if r := p.expect(":"); r != nil {
+			return Stmt{}, r
+		}
+		body, r := p.block()
+		if r != nil {
+			return Stmt{}, r
+		}
+		br.Body = body
+		s.Branches = append(s.Branches, br)
+	}
+	p.next()
+	return s, nil
+}
+
+func (p *parser) call() (Stmt, *refusal) {
+	name := p.next()
+	s := Stmt{Kind: Include, Line: name.line, Name: name.text}
+	if p.is(0, "(") && !p.peek(0).space {
+		args, r := p.list("(", ")")
+		if r != nil {
+			return Stmt{}, r
+		}
+		s.Args = args
+	} else {
+		for {
+			if !startsValue(p.peek(0)) && !p.is(0, "[") && !p.is(0, "(") {
+				return Stmt{}, &refusal{name.line, fmt.Sprintf("calls %s with nothing to %s", name.text, name.text)}
+			}
+			v, r := p.value()
+			if r != nil {
+				return Stmt{}, r
+			}
+			s.Args = append(s.Args, v)
+			if !p.is(0, ",") {
+				break
+			}
+			p.next()
+		}
+	}
+	if len(s.Args) == 0 {
+		return Stmt{}, &refusal{name.line, fmt.Sprintf("calls %s with nothing to %s", name.text, name.text)}
+	}
+	if p.is(0, "|") {
+		return Stmt{}, &refusal{p.peek(0).line, fmt.Sprintf("passes %s a lambda", name.text)}
+	}
+	return s, nil
+}
+
+func (p *parser) assign() (Stmt, *refusal) {
+	v := p.next()
+	p.next()
+	if strings.Contains(v.text, "::") {
+		return Stmt{}, &refusal{v.line, fmt.Sprintf("assigns $%s, a variable in another scope, which Puppet doesn't allow", v.text)}
+	}
+	if isDigit(v.text[0]) {
+		return Stmt{}, &refusal{v.line, fmt.Sprintf("assigns $%s, a regex match capture", v.text)}
+	}
+	val, r := p.expr()
+	if r != nil {
+		return Stmt{}, r
+	}
+	if p.is(0, "=") {
+		return Stmt{}, &refusal{v.line, "chains assignments, which the reader doesn't take"}
+	}
+	return Stmt{Kind: Assign, Line: v.line, Name: v.text, Value: val}, nil
+}
+
+func (p *parser) defaults() (Stmt, *refusal) {
+	t := p.next()
+	s := Stmt{Kind: Defaults, Line: t.line, Name: t.text}
+	open := p.peek(0)
+	p.next()
+	if r := p.enter(open.line); r != nil {
+		return Stmt{}, r
+	}
+	defer func() { p.depth-- }()
+	b := Body{Line: open.line}
+	if r := p.attrs(&b); r != nil {
+		return Stmt{}, r
+	}
+	if r := p.expect("}"); r != nil {
+		return Stmt{}, r
+	}
+	s.Bodies = []Body{b}
+	return s, nil
+}
+
+// arrows are the relationship operators.
+var arrows = map[string]bool{"->": true, "~>": true, "<-": true, "<~": true}
+
+// chain reads a resource declaration or a reference, and the arrows and
+// operands after it, if any.
+func (p *parser) chain(top bool) (Stmt, *refusal) {
+	first, r := p.operand()
+	if r != nil {
+		return Stmt{}, r
+	}
+	if t := p.peek(0); t.kind != tPunct || !arrows[t.text] {
+		if first.Kind == Ref {
+			return Stmt{}, &refusal{first.Line, "has a value where a statement goes"}
+		}
+		return first, nil
+	}
+	s := Stmt{Kind: Chain, Line: first.Line, Chain: []Stmt{first}}
+	for t := p.peek(0); t.kind == tPunct && arrows[t.text]; t = p.peek(0) {
+		p.next()
+		o, r := p.operand()
+		if r != nil {
+			return Stmt{}, r
+		}
+		s.Arrows = append(s.Arrows, t.text)
+		s.Chain = append(s.Chain, o)
+	}
+	return s, nil
+}
+
+// operand reads a resource declaration, or a reference or array of them.
+func (p *parser) operand() (Stmt, *refusal) {
+	t := p.peek(0)
+	if t.kind == tName && !keywords[t.text] || t.kind == tName && t.text == "class" {
+		if p.is(1, "{") {
+			return p.resource()
+		}
+	}
+	if t.kind == tPunct && (t.text == "@" || t.text == "@@") {
+		return Stmt{}, &refusal{t.line, "declares a virtual or exported resource, which the reader doesn't take"}
+	}
+	v, r := p.expr()
+	if r != nil {
+		return Stmt{}, r
+	}
+	if p.is(0, "{") && v.Kind == Type {
+		return Stmt{}, &refusal{t.line, fmt.Sprintf("overrides %s's attributes, which the reader doesn't take", v.Str)}
+	}
+	if !isRef(v, true) {
+		if p.is(0, "=") {
+			return Stmt{}, &refusal{t.line, "assigns to something other than a variable, which the reader doesn't take"}
+		}
+		return Stmt{}, &refusal{t.line, "has a value where a statement goes"}
+	}
+	return Stmt{Kind: Ref, Line: t.line, Value: v}, nil
+}
+
+// isRef is whether v is a resource reference, or, when arrays, an array
+// of them.
+func isRef(v Value, arrays bool) bool {
+	switch v.Kind {
+	case Type:
+		return len(v.Items) > 0
+	case Array:
+		for _, it := range v.Items {
+			if !arrays || !isRef(it, false) {
+				return false
+			}
+		}
+		return arrays && len(v.Items) > 0
+	}
+	return false
+}
+
+func (p *parser) resource() (Stmt, *refusal) {
+	t := p.next()
+	s := Stmt{Kind: Resource, Line: t.line, Name: strings.TrimPrefix(t.text, "::")}
+	open := p.next()
+	if r := p.enter(open.line); r != nil {
+		return Stmt{}, r
+	}
+	defer func() { p.depth-- }()
+	for !p.is(0, "}") {
+		tt := p.peek(0)
+		if tt.kind == tEOF {
+			p.fail(open.line, fmt.Sprintf("has no } to close the { on line %d", open.line))
+			return Stmt{}, &refusal{open.line, "fatal"}
+		}
+		if tt.kind == tName && tt.text == "default" && p.is(1, ":") {
+			return Stmt{}, &refusal{tt.line, "sets defaults in the declaration with default:, which the reader doesn't take"}
+		}
+		title, r := p.expr()
+		if r != nil {
+			return Stmt{}, &refusal{r.line, "has a title that " + r.why}
+		}
+		if r := p.expect(":"); r != nil {
+			return Stmt{}, r
+		}
+		b := Body{Line: tt.line, Title: title}
+		if r := p.attrs(&b); r != nil {
+			return Stmt{}, r
+		}
+		s.Bodies = append(s.Bodies, b)
+		if p.is(0, ";") {
+			p.next()
+		} else if !p.is(0, "}") {
+			return Stmt{}, &refusal{p.peek(0).line, fmt.Sprintf("expects ';' or '}' after a resource's attributes, not %s", describe(p.peek(0)))}
+		}
+	}
+	p.next()
+	if len(s.Bodies) == 0 {
+		return Stmt{}, &refusal{t.line, fmt.Sprintf("declares %s with no title", s.Name)}
+	}
+	return s, nil
+}
+
+// attrs reads name => value, ... up to a ; or }, into b. An attribute the
+// reader can't take is a refusal on b.
+func (p *parser) attrs(b *Body) *refusal {
+	seen := map[string]bool{}
+	for !p.is(0, ";") && !p.is(0, "}") {
+		n := p.peek(0)
+		if n.kind == tEOF {
+			p.fail(n.line, "has no } to close a resource's attributes")
+			return &refusal{n.line, "fatal"}
+		}
+		var why string
+		switch {
+		case n.kind == tPunct && n.text == "*":
+			if !p.is(1, "=>") {
+				return &refusal{p.peek(1).line, fmt.Sprintf("expects '=>' after *, not %s", describe(p.peek(1)))}
+			}
+			why = "splats a hash of attributes with * =>, which the reader doesn't take"
+		case n.kind != tName:
+			return &refusal{n.line, fmt.Sprintf("has %s where an attribute's name goes", describe(n))}
+		case p.is(1, "+>"):
+			why = fmt.Sprintf("adds to %s with +>, which the reader doesn't take", n.text)
+		case !p.is(1, "=>"):
+			return &refusal{p.peek(1).line, fmt.Sprintf("expects '=>' after %s, not %s", n.text, describe(p.peek(1)))}
+		case seen[n.text]:
+			why = fmt.Sprintf("sets %s twice", n.text)
+		}
+		p.next()
+		p.next()
+		start, depth := p.i, p.depth
+		if why == "" {
+			v, r := p.expr()
+			if p.fatal {
+				return r
+			}
+			if r == nil && !p.is(0, ",") && !p.is(0, ";") && !p.is(0, "}") {
+				r = &refusal{p.peek(0).line, fmt.Sprintf("has %s after its value", describe(p.peek(0)))}
+			}
+			if r == nil {
+				seen[n.text] = true
+				b.Attrs = append(b.Attrs, Attr{Line: n.line, Name: n.text, Value: v})
+			} else {
+				why = n.text + " " + r.why
+			}
+		}
+		if why != "" {
+			p.i, p.depth = start, depth
+			p.skipTo(",", ";")
+			b.Refused = append(b.Refused, p.refuse(n.line, why))
+		}
+		if p.is(0, ",") {
+			p.next()
+		}
+	}
+	return nil
+}
+
+// binops are the operators the reader takes between values, by
+// precedence, lowest first.
+var binops = map[string]int{"or": 1, "and": 2, "==": 3, "!=": 3, "=~": 4, "in": 5}
+
+// otherOps are Puppet's other operators between values.
+var otherOps = map[string]bool{"+": true, "-": true, "*": true, "/": true, "%": true, "<<": true, ">>": true,
+	"<": true, ">": true, "<=": true, ">=": true, "!~": true}
+
+func (p *parser) expr() (Value, *refusal) { return p.binary(1) }
+
+func (p *parser) binary(min int) (Value, *refusal) {
+	left, r := p.unary()
+	if r != nil {
+		return left, r
+	}
+	for {
+		t := p.peek(0)
+		prec, ok := 0, false
+		if t.kind == tPunct || t.kind == tName {
+			prec, ok = binops[t.text]
+		}
+		if !ok {
+			if t.kind == tPunct && otherOps[t.text] {
+				return left, &refusal{t.line, fmt.Sprintf("uses the operator %s, which the reader doesn't take", t.text)}
+			}
+			return left, nil
+		}
+		if prec < min {
+			return left, nil
+		}
+		p.next()
+		right, r := p.binary(prec + 1)
+		if r != nil {
+			return left, r
+		}
+		if left.Kind == Selector && !left.paren || right.Kind == Selector && !right.paren {
+			return left, &refusal{t.line, "has a selector beside an operator; put the selector in parentheses"}
+		}
+		left = Value{Kind: Op, Line: t.line, Str: t.text, Items: []Value{left, right}}
+	}
+}
+
+func (p *parser) unary() (Value, *refusal) {
+	t := p.peek(0)
+	if r := p.enter(t.line); r != nil {
+		return Value{}, r
+	}
+	defer func() { p.depth-- }()
+	if p.is(0, "!") {
+		p.next()
+		v, r := p.unary()
+		if r != nil {
+			return v, r
+		}
+		if v.Kind == Selector && !v.paren {
+			return v, &refusal{t.line, "has a selector beside an operator; put the selector in parentheses"}
+		}
+		return Value{Kind: Op, Line: t.line, Str: "!", Items: []Value{v}}, nil
+	}
+	if p.is(0, "-") && p.peek(1).kind == tNumber && !p.peek(1).space {
+		p.next()
+		n := p.next()
+		return number(n, "-")
+	}
+	return p.postfix()
+}
+
+func number(t token, sign string) (Value, *refusal) {
+	raw := sign + t.text
+	if strings.ContainsAny(t.text, ".eE") && !strings.HasPrefix(t.text, "0x") && !strings.HasPrefix(t.text, "0X") {
+		f, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return Value{}, &refusal{t.line, fmt.Sprintf("has the number %s, which the reader can't read", raw)}
+		}
+		return Value{Kind: Float, Line: t.line, Raw: raw, Float: f}, nil
+	}
+	n, err := strconv.ParseInt(raw, 0, 64)
+	if err != nil {
+		return Value{}, &refusal{t.line, fmt.Sprintf("has the number %s, which the reader can't read", raw)}
+	}
+	return Value{Kind: Int, Line: t.line, Raw: raw, Int: n}, nil
+}
+
+func (p *parser) postfix() (Value, *refusal) {
+	v, r := p.primary()
+	if r != nil {
+		return v, r
+	}
+	for {
+		t := p.peek(0)
+		switch {
+		case p.is(0, "[") && !t.space && (v.Kind == Var || v.Kind == Type && v.Items == nil):
+			keys, r := p.list("[", "]")
+			if r != nil {
+				return v, r
+			}
+			if len(keys) == 0 {
+				return v, &refusal{t.line, "has [] with nothing in it"}
+			}
+			if v.Kind == Type {
+				v.Items = keys
+				break
+			}
+			if len(keys) > 1 {
+				return v, &refusal{t.line, fmt.Sprintf("slices $%s, which the reader doesn't take", v.Str)}
+			}
+			v.Path = append(v.Path, keys[0])
+		case p.is(0, "[") && !t.space:
+			return v, &refusal{t.line, "reads [] from something other than a variable or a type"}
+		case p.is(0, "."):
+			name := p.peek(1)
+			return v, &refusal{t.line, fmt.Sprintf("calls the method %s, which the reader doesn't take", describe(name))}
+		case p.is(0, "|"):
+			return v, &refusal{t.line, "passes a lambda, which the reader doesn't take"}
+		case p.is(0, "<|") || p.is(0, "<<|"):
+			return v, &refusal{t.line, fmt.Sprintf("collects resources with %s |>, which the reader doesn't take", t.text)}
+		case p.is(0, "?"):
+			if v.Kind == Selector && !v.paren {
+				return v, &refusal{t.line, "has a selector on a selector; put the first in parentheses"}
+			}
+			p.next()
+			sel, r := p.selector(v)
+			if r != nil {
+				return v, r
+			}
+			v = sel
+		default:
+			return v, nil
+		}
+	}
+}
+
+func (p *parser) selector(subject Value) (Value, *refusal) {
+	open := p.peek(0)
+	if r := p.expect("{"); r != nil {
+		return Value{}, r
+	}
+	s := Value{Kind: Selector, Line: open.line, Of: &subject}
+	for !p.is(0, "}") {
+		k, r := p.value()
+		if r != nil {
+			return Value{}, r
+		}
+		if r := p.expect("=>"); r != nil {
+			return Value{}, r
+		}
+		v, r := p.expr()
+		if r != nil {
+			return Value{}, r
+		}
+		s.Keys = append(s.Keys, k)
+		s.Items = append(s.Items, v)
+		if !p.is(0, ",") {
+			break
+		}
+		p.next()
+	}
+	if r := p.expect("}"); r != nil {
+		return Value{}, r
+	}
+	if len(s.Keys) == 0 {
+		return Value{}, &refusal{open.line, "has a selector with no cases"}
+	}
+	return s, nil
+}
+
+// value reads a value with no operators around it: a node name, a case
+// option, a selector's case or a parameter's type.
+func (p *parser) value() (Value, *refusal) {
+	t := p.peek(0)
+	if r := p.enter(t.line); r != nil {
+		return Value{}, r
+	}
+	defer func() { p.depth-- }()
+	if p.is(0, "-") && p.peek(1).kind == tNumber && !p.peek(1).space {
+		p.next()
+		return number(p.next(), "-")
+	}
+	return p.postfix()
+}
+
+// list reads open values, ... close, with an optional trailing comma.
+func (p *parser) list(open, close string) ([]Value, *refusal) {
+	if r := p.expect(open); r != nil {
+		return nil, r
+	}
+	var out []Value
+	for !p.is(0, close) {
+		v, r := p.expr()
+		if r != nil {
+			return nil, r
+		}
+		out = append(out, v)
+		if !p.is(0, ",") {
+			break
+		}
+		p.next()
+	}
+	if r := p.expect(close); r != nil {
+		return nil, r
+	}
+	return out, nil
+}
+
+func (p *parser) primary() (Value, *refusal) {
+	t := p.next()
+	switch t.kind {
+	case tString:
+		return p.str(t)
+	case tNumber:
+		return number(t, "")
+	case tRegex:
+		return Value{Kind: Regex, Line: t.line, Str: t.text}, nil
+	case tBad:
+		return Value{}, &refusal{t.line, t.text}
+	case tVar:
+		if isDigit(t.text[0]) {
+			return Value{}, &refusal{t.line, fmt.Sprintf("reads $%s, a regex match capture, which the reader doesn't take", t.text)}
+		}
+		return Value{Kind: Var, Line: t.line, Str: t.text}, nil
+	case tType:
+		if p.is(0, "(") {
+			return Value{}, &refusal{t.line, fmt.Sprintf("calls %s as a function, which the reader doesn't take", t.text)}
+		}
+		return Value{Kind: Type, Line: t.line, Str: t.text}, nil
+	case tName:
+		switch t.text {
+		case "true", "false":
+			return Value{Kind: Bool, Line: t.line, Bool: t.text == "true"}, nil
+		case "undef":
+			return Value{Kind: Undef, Line: t.line}, nil
+		case "default":
+			return Value{Kind: Default, Line: t.line}, nil
+		}
+		if keywords[t.text] {
+			return Value{}, &refusal{t.line, fmt.Sprintf("has the keyword %s where a value goes", t.text)}
+		}
+		if p.is(0, "(") {
+			if !valueFuncs[t.text] {
+				return Value{}, &refusal{t.line, fmt.Sprintf("calls %s, a function the reader doesn't take", t.text)}
+			}
+			args, r := p.list("(", ")")
+			if r != nil {
+				return Value{}, r
+			}
+			return Value{Kind: Call, Line: t.line, Str: t.text, Items: args}, nil
+		}
+		if valueFuncs[t.text] || statementFuncs[t.text] {
+			if startsValue(p.peek(0)) && !p.peek(0).nl {
+				return Value{}, &refusal{t.line, fmt.Sprintf("calls %s without parentheses, which the reader doesn't take in a value", t.text)}
+			}
+		}
+		return Value{Kind: String, Line: t.line, Str: t.text, Bare: true}, nil
+	case tPunct:
+		switch t.text {
+		case "[":
+			p.i--
+			items, r := p.list("[", "]")
+			return Value{Kind: Array, Line: t.line, Items: items}, r
+		case "{":
+			return p.hash(t)
+		case "(":
+			v, r := p.expr()
+			if r != nil {
+				return v, r
+			}
+			if r := p.expect(")"); r != nil {
+				return v, r
+			}
+			v.paren = true
+			return v, nil
+		case "*":
+			return Value{}, &refusal{t.line, "splats with *, which the reader doesn't take"}
+		case "<|", "<<|":
+			return Value{}, &refusal{t.line, fmt.Sprintf("collects resources with %s |>, which the reader doesn't take", t.text)}
+		}
+	}
+	return Value{}, &refusal{t.line, fmt.Sprintf("has %s where a value goes", describe(t))}
+}
+
+func (p *parser) hash(open token) (Value, *refusal) {
+	h := Value{Kind: Hash, Line: open.line}
+	for !p.is(0, "}") {
+		k, r := p.expr()
+		if r != nil {
+			return h, r
+		}
+		if r := p.expect("=>"); r != nil {
+			return h, r
+		}
+		v, r := p.expr()
+		if r != nil {
+			return h, r
+		}
+		h.Keys = append(h.Keys, k)
+		h.Items = append(h.Items, v)
+		if !p.is(0, ",") {
+			break
+		}
+		p.next()
+	}
+	return h, p.expect("}")
+}
+
+// str reads a string token's parts. Each interpolation must be a variable,
+// with [] reads or not: ${x} and ${facts['os']} read $x and $facts.
+func (p *parser) str(t token) (Value, *refusal) {
+	v := Value{Kind: String, Line: t.line}
+	interp := false
+	var lit strings.Builder
+	for _, part := range t.parts {
+		if !part.interp {
+			lit.WriteString(part.lit)
+			v.Parts = append(v.Parts, Value{Kind: String, Line: part.line, Str: part.lit})
+			continue
+		}
+		interp = true
+		if len(part.toks) == 0 {
+			return v, &refusal{part.line, "has an empty ${} in a string"}
+		}
+		toks := part.toks
+		if len(toks) > 0 && toks[0].kind == tName && !keywords[toks[0].text] {
+			toks = append([]token{{kind: tVar, line: toks[0].line, text: strings.Clone(toks[0].text)}}, toks[1:]...)
+		}
+		toks = append(toks[:len(toks):len(toks)], token{kind: tEOF, line: part.line, nl: true, space: true})
+		sub := &parser{file: p.file, toks: toks, depth: p.depth}
+		iv, r := sub.expr()
+		if sub.fatal {
+			p.fail(part.line, sub.refused[0].Why)
+			return v, &refusal{part.line, "fatal"}
+		}
+		if r != nil {
+			return v, &refusal{r.line, "interpolates something that " + r.why}
+		}
+		if iv.Kind != Var || sub.peek(0).kind != tEOF {
+			return v, &refusal{part.line, "interpolates something other than a variable, which the reader doesn't take"}
+		}
+		v.Parts = append(v.Parts, iv)
+	}
+	if !interp {
+		v.Parts = nil
+		v.Str = lit.String()
+	}
+	return v, nil
+}
