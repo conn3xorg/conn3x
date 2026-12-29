@@ -1383,6 +1383,21 @@ func TestUbuntuRecoveryEntries(t *testing.T) {
 	if got, _ := Read(ctx, h); got.InSync(Spec{Remove: []string{"nomodeset"}}) {
 		t.Error("an advanced entry with nomodeset is in sync")
 	}
+	// A kernel version containing -recovery- makes an advanced entry whose
+	// id also holds -recovery-, so -advanced- after it must not mark recovery.
+	h.grubCfg[2] = "\tmenuentry 'Ubuntu, with Linux 6.12-recovery-x' $menuentry_id_option 'gnulinux-6.12-recovery-x-advanced-2b' {"
+	if got, _ := Read(ctx, h); got.InSync(Spec{Remove: []string{"nomodeset"}}) {
+		t.Error("an advanced entry for a -recovery- kernel with nomodeset is in sync")
+	}
+	h.grubCfg[2] = "\tmenuentry 'Ubuntu, with Linux 6.12-recovery' $menuentry_id_option 'gnulinux-6.12-recovery-advanced-2b' {"
+	if got, _ := Read(ctx, h); got.InSync(Spec{Remove: []string{"nomodeset"}}) {
+		t.Error("an advanced entry for a -recovery kernel with nomodeset is in sync")
+	}
+	// The recovery entry for that same kernel is still recognized.
+	h.grubCfg[2] = "\tmenuentry 'Ubuntu, with Linux 6.12-recovery-x (recovery mode)' $menuentry_id_option 'gnulinux-6.12-recovery-x-recovery-2b' {"
+	if got, _ := Read(ctx, h); !got.InSync(Spec{Remove: []string{"nomodeset"}}) {
+		t.Error("a recovery entry for a -recovery- kernel is not recognized")
+	}
 }
 
 // The kernel hands everything after a bare -- to init.
