@@ -158,7 +158,8 @@
 # resource's path and content in converge order. That settles that the
 # lock's run list runs as it is, a recipe listed twice once, a named run
 # list with -n in its place, the precedence of the lock's attributes
-# against the cookbook's, the policy group's key hoisted over them, and
+# against the cookbook's, the policy group's key hoisted over them,
+# node['policy_group'] and node['policy_name'] against a cookbook's, and
 # what a role, a cookbook the lock doesn't hold, a named run list it
 # doesn't have and -E do.
 #

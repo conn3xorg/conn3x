@@ -409,6 +409,10 @@ func (r *chefRepo) compile(c *conv, n *node, x *expansion) error {
 			delete(c.auto, k)
 		}
 	}
+	if r.pol != nil {
+		// chef-client sets these at the automatic level under a policy.
+		c.auto = map[string]any{"policy_name": r.pol.name, "policy_group": r.pol.group, "chef_environment": r.pol.group}
+	}
 	var roots []*book
 	for _, rc := range x.recipes {
 		cb, _, _ := strings.Cut(rc, "::")
@@ -431,20 +435,16 @@ func (r *chefRepo) compile(c *conv, n *node, x *expansion) error {
 // pins notes each cookbook of c's run the environment env pins to a
 // version the one in the tree doesn't meet.
 func (r *chefRepo) pins(c *conv, env string) error {
-	if r.pol != nil {
-		for _, cb := range sortedKeys(r.pol.versions) {
-			want, _ := r.pol.versions[cb].(string)
-			if b := c.books[cb]; b != nil && b.version != want {
-				c.res.Notes = append(c.res.Notes, convert.Issue{Task: "policy " + r.pol.name, File: r.pol.n.rel, Reason: fmt.Sprintf("locks the cookbook %s at %s, and the converter reads the one here, %s; run chef update, or cinc update, to lock what's here", cb, quote(want), quote(b.version))})
-			}
-		}
-	}
 	d, _, err := r.doc("environments", env)
 	pins, _ := d["cookbook_versions"].(map[string]any)
+	task, file, say := "environment "+env, "environments/"+env, "pins the cookbook %s to %s, which the version here, %s, doesn't meet; the converter reads the cookbook here, where chef-client takes the pinned version, or fails without one"
+	if r.pol != nil {
+		pins, task, file, say = r.pol.versions, "policy "+r.pol.name, r.pol.n.rel, "locks the cookbook %s at %s, and the converter reads the one here, %s; run chef update, or cinc update, to lock what's here"
+	}
 	for _, cb := range sortedKeys(pins) {
 		want, _ := pins[cb].(string)
 		if b := c.books[cb]; b != nil && !meets(b.version, want) {
-			c.res.Notes = append(c.res.Notes, convert.Issue{Task: "environment " + env, File: "environments/" + env, Reason: fmt.Sprintf("pins the cookbook %s to %s, which the version here, %s, doesn't meet; the converter reads the cookbook here, where chef-client takes the pinned version, or fails without one", cb, quote(want), quote(b.version))})
+			c.res.Notes = append(c.res.Notes, convert.Issue{Task: task, File: file, Reason: fmt.Sprintf(say, cb, quote(want), quote(b.version))})
 		}
 	}
 	return err

@@ -5,7 +5,6 @@ package chef
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +28,9 @@ import (
 //     of its level with arrays replaced, and stays readable under its
 //     own name; where it isn't a hash, nothing is merged.
 //   - The environment is the policy group, and -E fails the run.
+//   - node['policy_group'] and node['policy_name'] are the group and the
+//     lock's name, over any level a cookbook sets. policy_revision is
+//     set too, and left for review here.
 
 // policyKeys are the keys of a Policyfile.lock.json, as chef install
 // writes one.
@@ -37,6 +39,7 @@ var policyKeys = set("revision_id", "name", "run_list", "named_run_lists", "incl
 // policy is a Policyfile.lock.json, read for one policy group.
 type policy struct {
 	name      string
+	group     string
 	n         *node
 	locks     map[string]string // each cookbook's source in the chef-repo, or ""
 	versions  map[string]any    // each cookbook's locked version
@@ -63,9 +66,17 @@ func ConvertPolicy(dir, lock, named, group string, path []string) (convert.Resul
 func readPolicy(dir, lock, named, group string) (*policy, error) {
 	rb := strings.HasSuffix(lock, ".rb")
 	if rb {
+		// A Policyfile.rb that isn't there is an error, as a lock is.
+		if _, err := os.Stat(lock); err != nil {
+			return nil, err
+		}
 		lock = strings.TrimSuffix(lock, ".rb") + ".lock.json"
 	}
-	p := &policy{name: strings.TrimSuffix(filepath.Base(lock), ".lock.json"), n: &node{rel: lock, env: "_default"}}
+	p := &policy{name: strings.TrimSuffix(filepath.Base(lock), ".lock.json"), group: group, n: &node{rel: lock, env: "_default"}}
+	// Stat first: opening a FIFO could block.
+	if st, err := os.Stat(filepath.Dir(lock)); err != nil || !st.IsDir() {
+		return nil, bad(filepath.Dir(lock), "isn't a directory the converter reads a lock from")
+	}
 	root, err := os.OpenRoot(filepath.Dir(lock))
 	if err != nil {
 		return nil, err
@@ -80,22 +91,22 @@ func readPolicy(dir, lock, named, group string) (*policy, error) {
 	}
 	m, why := fromJSON(src)
 	if why != "" {
-		return nil, fmt.Errorf("%s %s", lock, why)
+		return nil, bad(lock, why)
 	}
 	p.name, _ = m["name"].(string)
 	if !hostName.MatchString(p.name) {
-		return nil, fmt.Errorf("%s has no name, or one the converter doesn't take", lock)
+		return nil, bad(lock, "has no name, or one the converter doesn't take")
 	}
 	rl := m["run_list"]
 	if named != "" {
 		nrl, _ := m["named_run_lists"].(map[string]any)
 		if rl = nrl[named]; rl == nil {
-			return nil, fmt.Errorf("%s has no named run list %s, so Chef fails the run", lock, quote(named))
+			return nil, bad(lock, "has no named run list "+quote(named)+", so Chef fails the run")
 		}
 	}
 	list, ok := strList(rl)
 	if !ok || rl == nil {
-		return nil, fmt.Errorf("%s has no run list, or one that isn't a list of text, so Chef fails the run", lock)
+		return nil, bad(lock, "has no run list, or one that isn't a list of text, so Chef fails the run")
 	}
 	p.n.list = list
 	for _, k := range sortedKeys(m) {
@@ -116,7 +127,7 @@ func readPolicy(dir, lock, named, group string) (*policy, error) {
 	}
 	cls, ok := m["cookbook_locks"].(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("%s has no cookbook_locks, so Chef fails the run", lock)
+		return nil, bad(lock, "has no cookbook_locks, so Chef fails the run")
 	}
 	p.locks, p.versions = map[string]string{}, map[string]any{}
 	for _, cb := range sortedKeys(cls) {
@@ -124,7 +135,7 @@ func readPolicy(dir, lock, named, group string) (*policy, error) {
 		v, isText := l["version"].(string)
 		s, isPath := l["source"].(string)
 		if !isText || !cookbookName.MatchString(cb) || l["source"] != nil && !isPath {
-			return nil, fmt.Errorf("%s locks the cookbook %s with no version, or a source that isn't a path", lock, quote(cb))
+			return nil, bad(lock, "locks the cookbook "+quote(cb)+" with no version, or a source that isn't a path")
 		}
 		p.versions[cb] = v
 		if isPath {
@@ -133,7 +144,7 @@ func readPolicy(dir, lock, named, group string) (*policy, error) {
 			}
 			rel, err := filepath.Rel(abs, s)
 			if err != nil || !filepath.IsLocal(rel) {
-				return nil, fmt.Errorf("%s gives the cookbook %s a source outside %s, which the converter doesn't read", lock, cb, dir)
+				return nil, bad(lock, "gives the cookbook "+cb+" a source outside "+dir+", which the converter doesn't read")
 			}
 			p.locks[cb] = rel
 		} else {
@@ -144,7 +155,7 @@ func readPolicy(dir, lock, named, group string) (*policy, error) {
 	for i, k := range [2]string{"default_attributes", "override_attributes"} {
 		a, ok := m[k].(map[string]any)
 		if !ok && m[k] != nil {
-			return nil, fmt.Errorf("%s has %s that isn't a hash", lock, k)
+			return nil, bad(lock, "has "+k+" that isn't a hash")
 		}
 		// Chef hoists the group's key over the rest, arrays replaced.
 		if h, isMap := a[group].(map[string]any); isMap {
@@ -155,3 +166,6 @@ func readPolicy(dir, lock, named, group string) (*policy, error) {
 	p.def, p.over = lv[0], lv[1]
 	return p, nil
 }
+
+// bad is the error that what says why.
+func bad(what, why string) error { return errors.New(what + " " + why) }

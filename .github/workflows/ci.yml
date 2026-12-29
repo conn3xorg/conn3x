@@ -444,6 +444,8 @@ jobs:
           diff -u templates.cinc.json /tmp/templates.cinc.json
           sh chef.gen.sh repo > /tmp/repo.cinc.json
           diff -u repo.cinc.json /tmp/repo.cinc.json
+          sh chef.gen.sh policy > /tmp/policy.cinc.json
+          diff -u policy.cinc.json /tmp/policy.cinc.json
           sh chef.gen.sh bags > /tmp/bags.cinc.json
           diff -u bags.cinc.json /tmp/bags.cinc.json
           sh chef.gen.sh loops > /tmp/loops.cinc.json

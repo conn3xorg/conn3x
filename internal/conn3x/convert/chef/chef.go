@@ -616,12 +616,16 @@ func (c *conv) find(name, from string) (*os.Root, string, error) {
 	src, locked := c.locks[name]
 	switch {
 	case c.locks != nil && !locked:
-		return nil, "", fmt.Errorf("%s depends on the cookbook %s, which the policy's cookbook_locks doesn't hold, so Chef fails the run", from, name)
+		return nil, "", bad(from, "depends on the cookbook "+name+", which the policy's cookbook_locks doesn't hold, so Chef fails the run")
 	case src != "":
 		// Through the chef-repo's root: a link out of it isn't followed.
-		r, err := c.bags.root.OpenRoot(src)
-		if err != nil {
-			return nil, "", fmt.Errorf("the policy's source for the cookbook %s, %s: %w", name, src, err)
+		// Stat first: opening a FIFO could block.
+		var r *os.Root
+		if st, err := c.bags.root.Stat(src); err == nil && st.IsDir() {
+			r, _ = c.bags.root.OpenRoot(src)
+		}
+		if r == nil {
+			return nil, "", bad("the policy's source for the cookbook "+name+",", src+", isn't a directory in the chef-repo, or leads out of it")
 		}
 		return r, filepath.Join(c.bags.dir, src), nil
 	}

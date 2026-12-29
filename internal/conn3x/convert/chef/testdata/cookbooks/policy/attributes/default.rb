@@ -8,3 +8,5 @@ force_override['c3x']['fo_po'] = 'cookbook'
 default['c3x']['arr'] = ['cookbook']
 override['c3x']['oarr'] = ['cookbook']
 default['c3x']['plain'] = 'cookbook'
+default['policy_group'] = 'cookbook'
+default['policy_name'] = 'cookbook'

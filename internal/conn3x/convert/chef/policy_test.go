@@ -35,6 +35,12 @@ func TestPolicyMatchesCinc(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
+	// Why the converter refuses each run Cinc failed.
+	refused := map[string]string{
+		"pol:nosuch@prod": "has no named run list nosuch",
+		"polrole@prod":    "Chef runs only recipe[NAME]",
+		"polmissing@prod": "cookbook_locks doesn't hold",
+	}
 	for name, want := range rec {
 		t.Run(name, func(t *testing.T) {
 			key, group, _ := strings.Cut(name, "@")
@@ -61,8 +67,8 @@ func TestPolicyMatchesCinc(t *testing.T) {
 			}
 			switch {
 			case !want.OK:
-				if err == nil {
-					t.Fatalf("Cinc failed, the converter went on: %q", why)
+				if err == nil || refused[name] == "" || !strings.Contains(err.Error(), refused[name]) {
+					t.Fatalf("Cinc failed; want an error with %q, got %v, %q", refused[name], err, why)
 				}
 				return
 			case err != nil || why != "" || len(c.res.Review) > 0:
@@ -123,6 +129,9 @@ func TestConvertPolicy(t *testing.T) {
 		{name: "source out", files: map[string]string{"p.lock.json": lockOf("", `"s": {"version": "1.0.0", "source": "../s"}`)}, want: "a source outside", err: true},
 		{name: "source absolute", files: map[string]string{"p.lock.json": lockOf("", `"s": {"version": "1.0.0", "source": "/cookbooks/s"}`)}, want: "a source outside", err: true},
 		{name: "named with no run_list", files: map[string]string{"p.lock.json": `{"name": "p", "named_run_lists": {"n": ["recipe[s]"]}, "cookbook_locks": {` + local + `}}`}, lock: "p.lock.json:n", want: ""},
+		{name: "policy_revision", files: map[string]string{"p.lock.json": lockOf("", local), "cookbooks/s/recipes/default.rb": "file '/v' do\n  content node['policy_revision']\nend\n"},
+			want: "Ohai or chef-client sets at the automatic level"},
+		{name: "Policyfile.rb missing", lock: "typo.rb", want: "no such file", err: true},
 		{name: "source link out", files: map[string]string{"p.lock.json": lockOf("", `"s": {"version": "1.0.0", "source": "link"}`)}, want: "the policy's source for the cookbook s", err: true},
 		{name: "no run list", files: map[string]string{"p.lock.json": `{"name": "p", "cookbook_locks": {}}`}, want: "has no run list", err: true},
 		{name: "attributes", files: map[string]string{"p.lock.json": lockOf(`, "default_attributes": []`, local)}, want: "default_attributes that isn't a hash", err: true},

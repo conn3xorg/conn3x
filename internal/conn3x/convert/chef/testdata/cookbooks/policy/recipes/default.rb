@@ -25,3 +25,11 @@ end
 file '/srv/c3x-policy/group' do
   content node['prod']['c3x']['hd']
 end
+
+file '/srv/c3x-policy/policy_group' do
+  content node['policy_group']
+end
+
+file '/srv/c3x-policy/policy_name' do
+  content node['policy_name']
+end

@@ -54,7 +54,7 @@ var ohaiKeys = set("block_device", "chef_packages", "cloud", "command", "counter
 	"etc", "passwd", "ec2", "gce", "azure", "digital_ocean", "openstack", "linode", "alibaba", "oci", "scaleway",
 	"rackspace", "eucalyptus", "vmware", "virtualbox", "lspci", "sessions", "zpools", "systemd_paths", "shard_seed",
 	// Set at the automatic level by chef-client itself, not Ohai.
-	"name", "chef_environment", "chef_guid", "cookbooks", "recipes", "roles", "expanded_run_list")
+	"name", "chef_environment", "chef_guid", "cookbooks", "recipes", "roles", "expanded_run_list", "policy_revision")
 
 // ohaiFacts are Ohai's platform and platform_family by conn3x_host's
 // os_id, as Cinc gave them on Debian 13 and Rocky Linux 10. A when on one
