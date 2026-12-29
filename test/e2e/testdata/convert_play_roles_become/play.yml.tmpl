@@ -1,0 +1,12 @@
+- hosts: box
+  become: true
+  vars:
+    ansible_become_password: "{{ "{{" }} vault_sudo_password {{ "}}" }}"
+  roles:
+    - mark
+  tasks:
+    - name: After the role
+      lineinfile:
+        line: play
+        path: /etc/play-mark
+        create: true

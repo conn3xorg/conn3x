@@ -540,7 +540,7 @@ func (r *role) defaultOrNil(name string) *roleDefault {
 // reserved are variable names the circuit already uses or HCL won't take.
 var reserved = map[string]bool{
 	"hosts": true, "ssh_user": true, "ssh_port": true, "ssh_private_key_file": true,
-	"ssh_known_hosts_file": true, "ssh_become": true, "source": true, "version": true,
+	"ssh_known_hosts_file": true, "ssh_become": true, "ssh_become_password_file": true, "source": true, "version": true,
 	"providers": true, "count": true, "for_each": true, "lifecycle": true, "depends_on": true, "locals": true,
 }
 

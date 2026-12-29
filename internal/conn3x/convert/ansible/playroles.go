@@ -797,13 +797,17 @@ func (c *converter) module(call *roleCall, head *hclwrite.Body, playVars map[str
 			ssh = blk.Body()
 		}
 	}
-	for _, k := range []string{"user", "port", "private_key_file", "known_hosts_file", "become"} {
+	// The become password stays in its file: only the path is passed (#2430).
+	for _, k := range []string{"user", "port", "private_key_file", "known_hosts_file", "become", "become_password_file"} {
 		if k == "become" && call.become != nil {
 			b.SetAttributeValue("ssh_become", cty.BoolVal(*call.become))
 			continue
 		}
 		if a := ssh.GetAttribute(k); a != nil {
 			b.SetAttributeRaw("ssh_"+k, a.Expr().BuildTokens(nil))
+			if k == "become_password_file" {
+				c.becomeFile[r.dir] = true
+			}
 		}
 	}
 
@@ -1300,4 +1304,38 @@ func callsLeftOut(n *yaml.Node) *yaml.Node {
 		c.Content[i] = callsLeftOut(e)
 	}
 	return &c
+}
+
+// roleBecomeFile gives the role circuit in dir an ssh_become_password_file
+// input, null by default, and every ssh block that becomes as var.ssh_become
+// the file it names, for a play whose own ssh block reads one (#2430).
+func (c *converter) roleBecomeFile(dir string) {
+	for p, src := range c.res.Files {
+		if !strings.HasPrefix(p, dir+"/") || !strings.HasSuffix(p, ".hcl") {
+			continue
+		}
+		f, diags := hclwrite.ParseConfig(src, p, hcl.InitialPos)
+		if diags.HasErrors() {
+			continue
+		}
+		changed := false
+		for _, blk := range f.Body().Blocks() {
+			for _, ssh := range blk.Body().Blocks() {
+				if a := ssh.Body().GetAttribute("become"); ssh.Type() == "ssh" && a != nil && strings.TrimSpace(string(a.Expr().BuildTokens(nil).Bytes())) == "var.ssh_become" {
+					ssh.Body().SetAttributeRaw("become_password_file", rawTokens("var.ssh_become_password_file"))
+					changed = true
+				}
+			}
+		}
+		if changed {
+			c.res.Files[p] = hclwrite.Format(f.Bytes())
+		}
+	}
+	c.res.Files[dir+"/variables.tf"] = append(c.res.Files[dir+"/variables.tf"], []byte(`
+variable "ssh_become_password_file" {
+  type        = string
+  default     = null
+  description = "File holding the become password on one line, yours alone (chmod 600). When null, become runs without one."
+}
+`)...)
 }
