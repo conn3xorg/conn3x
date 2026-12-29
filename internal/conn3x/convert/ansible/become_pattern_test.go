@@ -530,3 +530,77 @@ func TestConvertHostsCommaMode(t *testing.T) {
 		}
 	}
 }
+
+// Ansible splits a string hosts: with a comma at every comma, brackets
+// too, so "all,!p[1,2]" excludes no host, where the converter would read
+// a subscript and exclude p1. Such a string or list item reads as no
+// hosts at all. ansible.legacy.doas is doas: the loader strips the prefix
+// and resolves the bare name (#2452).
+func TestConvertHostsBracketComma(t *testing.T) {
+	const secret = "ZZSbracket2452"
+	pass := "become_password_file = var.become_password_file"
+	may := "may apply to this play's hosts, which the converter can't tell"
+	for _, apart := range []bool{false, true} {
+		convert := func(t *testing.T, hosts, method, file, vars, ini string) (string, string) {
+			s := "- hosts: " + hosts + "\n  become: true\n"
+			if method != "" {
+				s += "  become_method: " + method + "\n"
+			}
+			d := ""
+			if apart {
+				d = "inventory/"
+			}
+			files := map[string]string{"site.yml": s + "  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n", d + "hosts.ini": "[web]\nh1 ansible_host=192.0.2.1\nh2 ansible_host=192.0.2.2\n[db]\np1 ansible_host=192.0.2.4\n" + ini}
+			if file != "" {
+				files[d+file] = vars
+			}
+			dir := writeRole(t, files)
+			i, err := ReadInventory(filepath.Join(dir, d+"hosts.ini"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Inventory: i})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaks(t, res, secret)
+			return string(res.HCL), reasons(res)
+		}
+		key := "ansible_become_password: " + secret + "\n"
+		for _, hosts := range []string{`"all,!p[1,2]"`, `"h1,!p{1,2}"`, `"h1,!p(1,2)"`, `[h1, '!p[1,2]']`} {
+			hcl, r := convert(t, hosts, "", "host_vars/p1.yml", key, "")
+			if !strings.Contains(hcl, pass) || !strings.Contains(r, may) || !strings.Contains(hcl, "hosts = var.unnamed_hosts") {
+				t.Errorf("apart=%v %s: review %q, want %q and the file in\n%s", apart, hosts, r, may, hcl)
+			}
+			for _, m := range []string{"doas", "ansible.legacy.doas"} {
+				if hcl, r := convert(t, hosts, m, "host_vars/p1.yml", "ansible_doas_pass: "+secret+"\n", ""); strings.Contains(hcl, `"doas"`) || !strings.Contains(r, "aren't an inventory group") {
+					t.Errorf("apart=%v %s, %s kept: review %q\n%s", apart, hosts, m, r, hcl)
+				}
+			}
+		}
+		// Brackets without a comma inside, or a comma without brackets,
+		// resolve as before: p1 is excluded, h2 isn't web[0].
+		for _, tc := range []struct{ hosts, file string }{{`"all,!p[1]"`, "host_vars/p1.yml"}, {`"all,!p1"`, "host_vars/p1.yml"}, {`"web[0]"`, "host_vars/h2.yml"}, {`"web[0],h1"`, "host_vars/h2.yml"}, {`['web[0]', '!p[1]']`, "host_vars/p1.yml"}} {
+			if hcl, r := convert(t, tc.hosts, "", tc.file, key, ""); strings.Contains(hcl, pass) || strings.Contains(r, may) || strings.Contains(hcl, "unnamed_hosts") {
+				t.Errorf("apart=%v %s: review %q\n%s", apart, tc.hosts, r, hcl)
+			}
+		}
+		if hcl, _ := convert(t, `"web[0]"`, "", "host_vars/h1.yml", key, ""); !strings.Contains(hcl, pass) {
+			t.Errorf("apart=%v web[0]: no file for h1\n%s", apart, hcl)
+		}
+		// Kept, ansible.legacy.doas gets the password notice; set by the
+		// inventory, it gets #2449's TODO.
+		hcl, r := convert(t, "web", "ansible.legacy.doas", "group_vars/web.yml", "ansible_doas_pass: "+secret+"\n", "")
+		if !strings.Contains(hcl, `become_method    = "doas"`) || !strings.Contains(r, "becomes with doas and a become password from ansible_doas_pass") || strings.Contains(r, "carry over") {
+			t.Errorf("apart=%v kept: review %q\n%s", apart, r, hcl)
+		}
+		_, r = convert(t, `"h1,!p1:x"`, "", "", "", "[db:vars]\nansible_become_method=ansible.legacy.doas\nansible_doas_pass="+secret+"\n")
+		if !strings.Contains(r, "the inventory sets ansible_become_method to doas, and ansible_doas_pass") || !strings.Contains(r, "permit nopass") {
+			t.Errorf("apart=%v inventory: review %q", apart, r)
+		}
+		hcl, r = convert(t, "web", "ansible.legacy.dzdo", "", "", "")
+		if strings.Contains(hcl, `"doas"`) || strings.Contains(r, "doas") || !strings.Contains(r, "carry over") {
+			t.Errorf("apart=%v dzdo: review %q\n%s", apart, r, hcl)
+		}
+	}
+}

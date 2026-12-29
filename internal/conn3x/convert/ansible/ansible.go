@@ -4455,14 +4455,15 @@ func scalar(n *yaml.Node) string {
 // alone or at spaces, such as an IPv6 address, host:port, a,b:c or "a b",
 // reads as "" as before.
 func hostsOf(n *yaml.Node) string {
-	// A string with a comma splits at commas alone, as an item does (#2448).
-	if s := scalar(n); strings.Contains(s, ",") && strings.Contains(s, ":") {
+	// A string with a comma splits at commas alone, as an item does (#2448),
+	// brackets too (#2452).
+	if s := scalar(n); strings.Contains(s, ",") && strings.Contains(s, ":") || bracketComma(s) {
 		return ""
 	}
 	for _, e := range seq(n) {
 		s := scalar(e)
 		c := strings.Count(s, ":")
-		if e.Kind != yaml.ScalarNode || e.ShortTag() != "!!str" || jinjaIn(s) || spaced(s) || c > 0 && (c > 5 || strings.Contains(s, "::") || strings.Contains(s, ",") || strings.Trim(s[strings.LastIndex(s, ":"):], ":0123456789") == "") {
+		if e.Kind != yaml.ScalarNode || e.ShortTag() != "!!str" || jinjaIn(s) || spaced(s) || bracketComma(s) || c > 0 && (c > 5 || strings.Contains(s, "::") || strings.Contains(s, ",") || strings.Trim(s[strings.LastIndex(s, ":"):], ":0123456789") == "") {
 			return ""
 		}
 	}
@@ -4470,9 +4471,29 @@ func hostsOf(n *yaml.Node) string {
 }
 
 // isDoas reports whether m names the doas become plugin, which Ansible
-// also resolves by its collection name (#2450).
+// also resolves by its collection name (#2450), and as ansible.legacy.doas,
+// whose prefix its loader strips (#2452).
 func isDoas(m string) bool {
-	return m == "doas" || m == "community.general.doas" || m == "ansible.builtin.doas"
+	return m == "doas" || m == "community.general.doas" || m == "ansible.builtin.doas" || m == "ansible.legacy.doas"
+}
+
+// bracketComma reports whether s has a comma inside ( ), [ ] or { }, where
+// hostpattern keeps the term whole but Ansible splits it (#2452).
+func bracketComma(s string) bool {
+	depth := 0
+	for _, r := range s {
+		switch r {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth = max(depth-1, 0)
+		case ',':
+			if depth > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // spaced reports whether a term of the pattern s, cut at "," and ":", has
