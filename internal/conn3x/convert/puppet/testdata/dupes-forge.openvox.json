@@ -1,0 +1,7 @@
+{
+  "dupes::vcsrepo_path": "Evaluation Error: Error while evaluating a Resource Statement, Cannot alias Vcsrepo[c3xdupe2] to [\"/srv/c3xdupe\"]; resource [\"Vcsrepo\", \"/srv/c3xdupe\"] already declared",
+  "dupes::vcsrepo_slash": "ok",
+  "dupes::vcsrepo_cross": "Evaluation Error: Error while evaluating a Resource Statement, Cannot alias Vcsrepo[c3xc] to [\"/srv/c3xa\"]; resource [\"Vcsrepo\", \"/srv/c3xa\"] already declared",
+  "dupes::apt_source_name": "Evaluation Error: Error while evaluating a Resource Statement, Cannot alias Apt::Source[c3xdupe2] to [\"c3xdupe\"]; resource [\"Apt::Source\", \"c3xdupe\"] already declared",
+  "dupes::apt_source_cross": "Evaluation Error: Error while evaluating a Resource Statement, Cannot alias Apt::Source[c3xc] to [\"c3xa\"]; resource [\"Apt::Source\", \"c3xa\"] already declared"
+}

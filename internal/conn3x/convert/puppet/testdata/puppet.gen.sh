@@ -16,6 +16,10 @@
 #   sh puppet.gen.sh yum > yum.openvox.json (Rocky Linux only)
 #   sh puppet.gen.sh git > git.openvox.json
 #   sh puppet.gen.sh lookup > lookup.openvox.json
+#   sh puppet.gen.sh users > users.openvox.json (users-rpm.openvox.json on
+#     Rocky Linux, whose system users and groups get other ids)
+#   sh puppet.gen.sh dupes > dupes.openvox.json
+#   sh puppet.gen.sh dupes_forge > dupes-forge.openvox.json (Debian only)
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -78,6 +82,21 @@
 # set to ~, typed, from the module's data or by a dotted key among them;
 # lookup::strict fails to compile where Hiera doesn't set its parameter.
 # Like order, it changes the host, so run it in a container.
+#
+# users: for each class of the fixture module users/, applied alone on a
+# host with no c3x users or groups, then set up as below, whether the run
+# succeeded and the users and groups it left, as
+# ../../chef/testdata/users.rb writes them: which settles managehome's
+# default, membership minimum and inclusive, a user or group with no
+# ensure, and what managehome does when home changes. Like order, it
+# changes the host, so run it in a container.
+#
+# dupes: for each class of the fixture module dupes/, which declares two
+# resources of one type by one name, whether puppet apply --noop takes the
+# catalog, or the error it refuses it with, files, lines and node left
+# out; a resource that then fails, such as a gem package on a host
+# without gem, doesn't count. dupes_forge does the same for the Forge
+# types vcsrepo and apt::source, with the modules installed as for git.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -322,8 +341,55 @@ lookup)
 	rm -rf "$fixture"
 	printf '\n}\n'
 	;;
+users)
+	clean() {
+		getent passwd | cut -d: -f1 | grep '^c3x' | while read -r u; do userdel -r "$u" 2> /dev/null || userdel "$u"; done
+		getent group | cut -d: -f1 | grep '^c3x' | while read -r g; do groupdel "$g"; done
+		rm -rf /srv/c3xfull /srv/c3xold /srv/c3xnew
+	}
+	printf '{'
+	sep=''
+	for class in basic minimum inclusive noensure move password; do
+		clean
+		# What each class finds there; TestUsersMatchOpenVox starts from the same.
+		case $class in
+		minimum | inclusive) groupadd c3xpre && groupadd c3xteam && useradd -M -G c3xpre c3xmember ;;
+		move) mkdir -p /srv && useradd -m -d /srv/c3xold c3xmove && touch /srv/c3xold/keep ;;
+		esac
+		ok=ok
+		"$puppet" apply --environmentpath "$PWD" --environment users --color=false \
+			--detailed-exitcodes -e "include users::$class" > /dev/null 2>&1 || case $? in 2) ;; *) ok=failed ;; esac
+		printf '%s\n  "users::%s": %s' "$sep" "$class" "$("${puppet%/bin/*}/puppet/bin/ruby" ../../chef/testdata/users.rb "$ok")"
+		sep=','
+	done
+	clean
+	printf '\n}\n'
+	;;
+dupes | dupes_forge)
+	if [ "$1" = dupes ]; then
+		classes='user user_rev group package service file exec package_providers package_same_provider
+			package_command package_same_command package_provider_one package_defaults package_defaults_same
+			package_defaults_one package_defaults_after exec_title file_slash file_double file_name define_name
+			user_cross service_cross file_cross package_cross package_undef file_dot file_dotdot file_trail_dot
+			file_title_raw file_titles_dot file_titles_double file_titles_both file_path_raw_title file_path_title
+			cron_name cron_cross host_name host_cross yumrepo_name yumrepo_cross'
+	else
+		classes='vcsrepo_path vcsrepo_slash vcsrepo_cross apt_source_name apt_source_cross'
+	fi
+	printf '{'
+	sep=''
+	for class in $classes; do
+		out=$("$puppet" apply --noop --environmentpath "$PWD" --environment dupes --color=false \
+			-e "include dupes::$class" 2>&1) || true
+		v=$(printf '%s\n' "$out" | grep -v '^Error: /Stage\[\|^Error: Could not prefetch' | sed -n 's/^Error: //p' | head -1 |
+			sed 's/ at (file: [^)]*)//g; s/ (file: [^)]*)//g; s/ on node [^ ]*$//; s/"/\\"/g; s/.*/"&"/')
+		printf '%s\n  "dupes::%s": %s' "$sep" "$class" "${v:-\"ok\"}"
+		sep=','
+	done
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge" >&2
 	exit 2
 	;;
 esac

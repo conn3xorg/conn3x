@@ -95,7 +95,7 @@ func compileClass(repo, name string) (c *catalog, err error) {
 		}
 	}()
 	c = &catalog{root: root, res: convert.Result{Unit: "resource"}, files: map[string]*pp.File{},
-		classes: map[string]*class{}, index: map[string]*resource{}, defaults: map[string]string{}}
+		classes: map[string]*class{}, index: map[string]*resource{}, titled: map[string]*resource{}, defaults: map[string]string{}}
 	conf, err := envConf(root)
 	if err != nil {
 		return nil, err
@@ -149,9 +149,14 @@ type catalog struct {
 	index     map[string]*resource // by refKey, of title and name
 	dirs      map[string]bool      // the paths of directory steps, once dirStep asks
 	shadows   map[string]string    // shadowWhy's answer, by Forge type, once asked
-	pending   []*instance
-	rels      []rel
-	defaults  map[string]string // a type with resource defaults, or what else may change it: what, and where
+	titled    map[string]*resource // by refKey, of title
+	keys      map[string]*resource // by the key Puppet holds unique, of the types unique checks
+	instNames map[string]*instance // instances outside branches, by refKey of title and name
+	// keyDefaults counts the resource defaults for a key attribute, by type.
+	keyDefaults map[string]int
+	pending     []*instance
+	rels        []rel
+	defaults    map[string]string // a type with resource defaults, or what else may change it: what, and where
 	// failed is why Puppet would refuse the catalog, and then nothing
 	// converts.
 	failed       string
@@ -443,6 +448,7 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 				at := "the main manifest's " + p + " line " + strconv.Itoa(s.Line)
 				switch s.Kind {
 				case pp.Defaults:
+					c.typeDefaults(s, nil)
 					if _, ok := c.defaults[strings.ToLower(s.Name)]; !ok {
 						c.defaults[strings.ToLower(s.Name)] = "the resource defaults for " + typeName(s.Name) + " at " + p + " line " + strconv.Itoa(s.Line)
 					}
@@ -762,6 +768,9 @@ type scope struct {
 	defs     map[string][]string // the class defaults each variable's value read
 	file     string
 	cond     []string // the defaults read by the tests of the branches being evaluated
+	// keyDefaults are the resource defaults it sets for key attributes, by
+	// type and attribute, so far.
+	keyDefaults map[string]string
 }
 
 func newScope(c *catalog, class, file string, cond []string) *scope {
@@ -860,6 +869,7 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 				return err
 			}
 		case pp.Defaults:
+			s.c.typeDefaults(st, s)
 			if _, ok := s.c.defaults[strings.ToLower(st.Name)]; !ok {
 				s.c.defaults[strings.ToLower(st.Name)] = "the resource defaults for " + typeName(st.Name) + " at " + s.file + " line " + strconv.Itoa(st.Line)
 			}
@@ -1049,6 +1059,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 		cond := append([]string(nil), s.c.usedDefaults...)
 		attrs := map[string]pp.Value{}
 		unsettled := map[string]string{}
+		undef := map[string]bool{} // set to undef, which no resource default replaces
 		defs := map[string][]string{}
 		var rels []rel
 		var bwhy, secret string
@@ -1057,6 +1068,13 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 		}
 		for _, a := range b.Attrs {
 			s.c.whole = hostAttr(typ, a.Name)
+			if typ == "user" && a.Name == "password" {
+				// Only whether it's set is kept, so the hash lands nowhere.
+				if v, why, _ := s.reads(a.Value); why != "" || v.Kind != pp.Undef {
+					attrs[a.Name] = pp.Value{Kind: pp.String}
+				}
+				continue
+			}
 			v, why, read := s.reads(a.Value)
 			if why == "" && v.Secret && secret == "" {
 				secret = "sets " + a.Name + " to a value that holds a secret, which isn't shown"
@@ -1082,6 +1100,8 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 			defs[a.Name] = read
 			if v.Kind != pp.Undef {
 				attrs[a.Name] = v
+			} else {
+				undef[a.Name] = true
 			}
 		}
 		if tv.Secret {
@@ -1149,6 +1169,9 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 						s.c.fail(s.file, b.Line, "declares "+refOf(typ, shown)+" a second time, which Puppet refuses")
 						return nil, nil
 					}
+					if !s.c.instanceNamed(in, branch) {
+						return nil, nil
+					}
 					s.c.instances[key] = in
 					s.c.pending = append(s.c.pending, in)
 					ctr = in.c
@@ -1170,7 +1193,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 				continue
 			default:
 				r := s.c.add(typ, title, tv.Secret, s.file, b.Line, attrs, k, branch)
-				if r == nil {
+				if r == nil || !s.unique(r, unsettled, undef) {
 					return nil, nil
 				}
 				switch {
@@ -1277,7 +1300,8 @@ func titlesOf(v pp.Value) ([]string, bool) {
 func (c *catalog) add(typ, title string, secret bool, file string, line int, attrs map[string]pp.Value, k *container, branch string) *resource {
 	key := refKey(typ, title)
 	r := &resource{typ: typ, title: title, file: file, line: line, attrs: attrs, secret: secret, inBranch: branch != ""}
-	if old := c.index[key]; old != nil && branch == "" && !old.inBranch {
+	// By title alone: unique checks the name, path or command it's known by.
+	if old := c.titled[key]; old != nil && branch == "" && !old.inBranch {
 		c.fail(file, line, "declares "+r.ref()+" a second time, which Puppet refuses; the first is at "+old.file+" line "+strconv.Itoa(old.line))
 		return nil
 	}
@@ -1289,6 +1313,9 @@ func (c *catalog) add(typ, title string, secret bool, file string, line int, att
 	c.resources = append(c.resources, r)
 	if c.index[key] == nil {
 		c.index[key] = r
+	}
+	if c.titled[key] == nil {
+		c.titled[key] = r
 	}
 	if n, ok := attrs[namevar(typ)]; ok && n.Kind == pp.String {
 		if ak := refKey(typ, n.Str); c.index[ak] == nil {
@@ -1983,6 +2010,10 @@ func (c *catalog) step(r *resource) (string, []attr, string) {
 		return c.aptSource(r)
 	case "vcsrepo":
 		return c.vcsrepo(r)
+	case "user":
+		return c.user(r)
+	case "group":
+		return c.group(r)
 	}
 	return "", nil, "is a " + r.typ + ", which convert puppet doesn't convert yet"
 }

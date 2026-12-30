@@ -295,7 +295,13 @@ set -euo pipefail
 # the attributes a per-host value may fill, grow the converters from
 # 5,229,647 to 5,277,762 bytes locally on main at baa27eec, mostly their
 # reasons. 3,238 bytes to spare.
-converter_budget=5281000
+# 5,316 KB (30 Dec 2026): convert puppet's user and group resources
+# (#541, PR 7 of its design), with the check that refuses a catalog as
+# Puppet does for two resources of a type it converts, or two defined
+# type instances, by one key, and a user's comment and shell read per
+# host, grow the converters from 5,277,762 to 5,310,987 bytes locally on
+# main at 88e66f87. 5,013 bytes to spare.
+converter_budget=5316000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

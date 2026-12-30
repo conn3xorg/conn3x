@@ -258,7 +258,13 @@ jobs:
   # TestRepositoryMatchesOpenVox and TestGitMatchesOpenVox.
   # lookup.openvox.json is what each node of the lookup fixture got for
   # each class parameter and lookup(), from Hiera or the default, for
-  # TestLookupMatchesOpenVox. Both jobs install
+  # TestLookupMatchesOpenVox. users.openvox.json, and
+  # users-rpm.openvox.json on Rocky Linux, are the users and groups each
+  # class of the users fixture left, for TestUsersMatchOpenVox.
+  # dupes.openvox.json is which catalogs declaring two resources by one
+  # name puppet apply refuses, and dupes-forge.openvox.json, on Debian,
+  # the same for vcsrepo and apt::source, for TestDupesMatchOpenVox. Both
+  # jobs install
   # openvox-agent from Vox Pupuli's repositories, never Perforce's Puppet
   # Core builds, checked against the SHA-256 in openvox.sha256, in images
   # pinned by digest, so a new OpenVox is a deliberate bump. The cron,
@@ -311,6 +317,12 @@ jobs:
           done
           sh puppet.gen.sh lookup > /tmp/lookup.openvox.json
           diff -u lookup.openvox.json /tmp/lookup.openvox.json
+          sh puppet.gen.sh users > /tmp/users.openvox.json
+          diff -u users.openvox.json /tmp/users.openvox.json
+          sh puppet.gen.sh dupes > /tmp/dupes.openvox.json
+          diff -u dupes.openvox.json /tmp/dupes.openvox.json
+          sh puppet.gen.sh dupes_forge > /tmp/dupes-forge.openvox.json
+          diff -u dupes-forge.openvox.json /tmp/dupes-forge.openvox.json
 
   openvox-fixtures-rpm:
     runs-on: ubuntu-24.04
@@ -344,6 +356,10 @@ jobs:
           diff -u yum.openvox.json /tmp/yum.openvox.json
           sh puppet.gen.sh lookup > /tmp/lookup.openvox.json
           diff -u lookup.openvox.json /tmp/lookup.openvox.json
+          sh puppet.gen.sh users > /tmp/users-rpm.openvox.json
+          diff -u users-rpm.openvox.json /tmp/users-rpm.openvox.json
+          sh puppet.gen.sh dupes > /tmp/dupes.openvox.json
+          diff -u dupes.openvox.json /tmp/dupes.openvox.json
 
   chef-ruby-oracle:
     runs-on: ubuntu-24.04
