@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -326,5 +327,27 @@ func TestTemplateJinjaReview(t *testing.T) {
 				t.Errorf("review %+v, want %q", res.Review, tc.want)
 			}
 		})
+	}
+}
+
+// One grains test in an if on each of 18,000 lines is named in a few
+// lookups, and its line found without counting from the start each time.
+func TestTemplateManyIfsFast(t *testing.T) {
+	dir := t.TempDir()
+	for f, src := range map[string]string{
+		"t.j2":  strings.Repeat("{% if grains['os_family'] == 'Debian' %}\nx\n{% endif %}\n", 18_000),
+		"a.sls": "x:\n  file.managed:\n    - name: /etc/x\n    - source: salt://t.j2\n    - template: jinja\n    - mode: '0644'\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	res, err := Convert(dir, "a")
+	if err != nil || len(res.Review) != 0 || res.Converted != 1 {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("took %s", d)
 	}
 }

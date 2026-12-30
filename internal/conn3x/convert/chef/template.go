@@ -349,7 +349,9 @@ func (t *erbTmpl) Print(code string, live bool) (string, string) {
 // name is a name for v in what the step passes: code's, unless that's
 // taken by another value, a loop's variable or a templatefile keyword.
 func (t *erbTmpl) name(code string, v cty.Value) string {
-	// A value goes by its HCL, which is the same for values that are equal.
+	// A value goes by its HCL, which is the same for values that are equal:
+	// Print passes only strings and Each only lists of them, never a tuple
+	// or a map, whose HCL a list or an object could share.
 	name := t.names.Name(convert.Slug(code), string(hclwrite.TokensForValue(v).Bytes()), func(n string) bool { return hclWord[n] || t.looping(n) })
 	t.pass[name] = v
 	return name

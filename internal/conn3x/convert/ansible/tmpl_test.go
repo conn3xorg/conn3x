@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
@@ -475,4 +476,19 @@ func noFreeTextRule(t *testing.T) {
 	t.Helper()
 	freeTextRule = false
 	t.Cleanup(func() { freeTextRule = true })
+}
+
+// One test in an if on each of 40,000 lines is named in a few lookups,
+// and its line found without counting from the start each time: the
+// rest of the 1.2 MB template's conversion, its secret scans, take
+// about two seconds of their own.
+func TestTemplateManyIfsFast(t *testing.T) {
+	start := time.Now()
+	why, out := templateReason(t, "flag: true\n", strings.Repeat("{% if not flag %}\nx\n{% endif %}\n", 40_000))
+	if why != "" || !strings.HasPrefix(out, "%{ if if_1 ~}") {
+		t.Fatalf("%s %.40q", why, out)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("took %s", d)
+	}
 }

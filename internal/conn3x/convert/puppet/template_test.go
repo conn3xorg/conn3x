@@ -6,6 +6,7 @@ package puppet
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/zclconf/go-cty/cty/function"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet/pp"
 	"github.com/opentofu/opentofu/internal/lang/funcs"
 )
 
@@ -482,5 +484,74 @@ func TestConvertClassTemplateNames(t *testing.T) {
 	tftpl := string(res.Files["templates/a/t.tftpl"])
 	if !strings.HasPrefix(tftpl, "${unnamed}\n${unnamed_2}\n") || !strings.HasSuffix(tftpl, "${unnamed_40000}\n") {
 		t.Errorf("%.40q ... %q", tftpl, tftpl[len(tftpl)-40:])
+	}
+}
+
+// indexKey reads a key of a hash with many as index does: the first key
+// that's the same text, or number by value, before any key it doesn't
+// compare, else undef.
+func TestIndexKeyMatchesIndex(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	val := func() pp.Value {
+		switch n := rng.Intn(20); {
+		case n == 0:
+			return pp.Value{Kind: pp.Bool, Bool: true}
+		case n < 8:
+			i := int64(rng.Intn(80))
+			return pp.Value{Kind: pp.Int, Int: i, Str: map[bool]string{true: "0" + strconv.FormatInt(i, 8), false: strconv.FormatInt(i, 10)}[rng.Intn(2) == 0]}
+		}
+		return pp.Value{Kind: pp.String, Str: "k" + strconv.Itoa(rng.Intn(80))}
+	}
+	for run := range 300 {
+		c := &catalog{}
+		h := pp.Value{Kind: pp.Hash}
+		for i := range 64 + rng.Intn(40) {
+			h.Keys = append(h.Keys, val())
+			h.Items = append(h.Items, pp.Value{Kind: pp.Int, Int: int64(i)})
+		}
+		if run%3 != 0 {
+			// Most hashes compare every key.
+			for i := range h.Keys {
+				if h.Keys[i].Kind == pp.Bool {
+					h.Keys[i] = pp.Value{Kind: pp.String, Str: "b"}
+				}
+			}
+		}
+		for range 50 {
+			k := val()
+			if k.Kind == pp.Bool {
+				continue
+			}
+			want, wantWhy := index(h, k)
+			got, why := c.indexKey(h, k)
+			if why != wantWhy || got.Kind != want.Kind || got.Int != want.Int {
+				t.Fatalf("run %d, %+v: %+v %q, want %+v %q", run, k, got, why, want, wantWhy)
+			}
+		}
+	}
+}
+
+// Printing each of 52,802 keys of a 49,000-key hash, all the same value,
+// reads each key once, not the whole hash for each.
+func TestConvertClassTemplateHashKeys(t *testing.T) {
+	var y, tm strings.Builder
+	y.WriteString("a::h:\n")
+	for i := range 49_000 {
+		y.WriteString("  k" + strconv.Itoa(i) + ": x\n")
+	}
+	for i := range 52_802 {
+		tm.WriteString("<%= $h['k" + strconv.Itoa(i%49_000) + "'] %>\n")
+	}
+	start := time.Now()
+	res, err := convertRepo(t, map[string]string{
+		"hiera.yaml": "version: 5\nhierarchy:\n  - name: c\n    path: common.yaml\n", "data/common.yaml": y.String(),
+		"modules/a/manifests/init.pp": "class a ($h = {}) {\n  file { '/srv/t': content => epp('a/t.epp', { 'h' => $h }), mode => '0644' }\n}\n",
+		"modules/a/templates/t.epp":   tm.String(),
+	})
+	if err != nil || res.Converted != 1 || len(res.Review) != 0 {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %s", d)
 	}
 }

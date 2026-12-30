@@ -4,6 +4,7 @@
 package convert
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -17,8 +18,11 @@ import (
 // It knows only the names it gave, so it suits names nothing else
 // gives out.
 type Names[V comparable] struct {
-	of   map[string]V
-	byV  map[V][]string // the names holding each value
+	of map[string]V
+	// held is, by base and value, the indexes of base's names that hold
+	// the value, lowest first, whichever base gave them: a_2 is a's 2nd
+	// as well as a_2's 1st.
+	held map[string]map[V][]int
 	runs map[string]*nameRun
 }
 
@@ -33,7 +37,7 @@ type nameRun struct {
 // Name is the name for v by base, which it then holds.
 func (n *Names[V]) Name(base string, v V, skip func(string) bool) string {
 	if n.of == nil {
-		n.of, n.byV, n.runs = map[string]V{}, map[V][]string{}, map[string]*nameRun{}
+		n.of, n.held, n.runs = map[string]V{}, map[string]map[V][]int{}, map[string]*nameRun{}
 	}
 	r := n.runs[base]
 	if r == nil {
@@ -43,9 +47,10 @@ func (n *Names[V]) Name(base string, v V, skip func(string) bool) string {
 	ok := func(i int) bool { return skip == nil || !skip(suffixed(base, i)) }
 	// The lowest name of base that holds v, or a hole that's still free.
 	best := 0
-	for _, name := range n.byV[v] {
-		if i := indexOf(base, name); i > 0 && (best == 0 || i < best) && ok(i) {
+	for _, i := range n.held[base][v] {
+		if ok(i) {
 			best = i
+			break
 		}
 	}
 	for _, h := range r.holes {
@@ -77,9 +82,24 @@ func (n *Names[V]) Name(base string, v V, skip func(string) bool) string {
 	name := suffixed(base, best)
 	if _, taken := n.of[name]; !taken {
 		n.of[name] = v
-		n.byV[v] = append(n.byV[v], name)
+		n.hold(name, 1, v)
+		if i := strings.LastIndexByte(name, '_'); i > 0 {
+			if k := indexOf(name[:i], name); k > 0 {
+				n.hold(name[:i], k, v)
+			}
+		}
 	}
 	return name
+}
+
+// hold records that base's i-th name holds v.
+func (n *Names[V]) hold(base string, i int, v V) {
+	if n.held[base] == nil {
+		n.held[base] = map[V][]int{}
+	}
+	is := n.held[base][v]
+	at, _ := slices.BinarySearch(is, i)
+	n.held[base][v] = slices.Insert(is, at, i)
 }
 
 func suffixed(base string, i int) string {
@@ -103,4 +123,19 @@ func indexOf(base, name string) int {
 		return 0
 	}
 	return i
+}
+
+// Lines counts the lines up to a place in a text, from where it last
+// counted, as a template's tags come in order: counting from the start
+// each time would read the template again for each tag.
+type Lines struct{ pos, n int }
+
+// At is the line src[i] is on, counting from 1.
+func (l *Lines) At(src string, i int) int {
+	if i < l.pos {
+		l.pos, l.n = 0, 0
+	}
+	l.n += strings.Count(src[l.pos:i], "\n")
+	l.pos = i
+	return 1 + l.n
 }

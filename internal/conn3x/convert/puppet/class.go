@@ -185,6 +185,7 @@ type catalog struct {
 	tftpls          convert.Names[string] // the .tftpl files' names, by the template's path, of each text
 	eppWork         int                   // the work the class's templates took so far, as charge counts it
 	metering        bool                  // settle charges what it settles to eppWork: a template is being rendered
+	keyMaps         map[keysID]*keyMap    // the keys of each hash with many that indexKey has read
 }
 
 const (

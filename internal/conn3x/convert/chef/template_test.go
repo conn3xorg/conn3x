@@ -5,12 +5,14 @@ package chef
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -250,5 +252,28 @@ func TestTemplateEmptyTftpl(t *testing.T) {
 		if got["/etc/a"][0] != want[first] || got["/etc/b"][0] != want[second] || len(res.Files) != 2 {
 			t.Errorf("f: %s first: renders %q, files %d", first, got, len(res.Files))
 		}
+	}
+}
+
+// Twelve thousand variables of one value, each printed, are named in a
+// few lookups each.
+func TestTemplateManyEqualValuesFast(t *testing.T) {
+	var vars []string
+	var tmpl strings.Builder
+	for i := range 12_000 {
+		vars = append(vars, fmt.Sprintf("x%d: 'v'", i))
+		fmt.Fprintf(&tmpl, "<%%= @x%d %%>\n", i)
+	}
+	dir, _ := chefRepoOf(t, "template '/v' do\n  source 't.erb'\n  variables("+strings.Join(vars, ", ")+")\nend\n", map[string]string{"cookbooks/s/templates/t.erb": tmpl.String()}, nil)
+	start := time.Now()
+	res, err := ConvertRepo(dir, "recipe[s]", "", "", nil)
+	if err != nil || len(res.Review) > 0 {
+		t.Fatalf("%v, review %+v", err, res.Review[:min(1, len(res.Review))])
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("took %s", d)
+	}
+	if got := string(res.Files["templates/s/t.tftpl"]); !strings.HasPrefix(got, "${x0}\n${x1}\n") {
+		t.Errorf("%.40q", got)
 	}
 }

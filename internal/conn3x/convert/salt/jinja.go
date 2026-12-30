@@ -240,6 +240,7 @@ type saltTmpl struct {
 	ctx       map[string]*yaml.Node
 	vars      map[string]string     // what the step passes, by name, as HCL
 	ifs       convert.Names[string] // vars's names for ifs, by line
+	lines     convert.Lines
 }
 
 func (s *saltTmpl) at(i int) string { return j2.At(s.path, s.src, i) }
@@ -309,7 +310,7 @@ func (s *saltTmpl) If(test string, start int) (string, string) {
 	if cond == "" {
 		return "", fmt.Sprintf("tests %q in an if (%s), which the converter can't translate: %s", test, at, grainsTaken)
 	}
-	line := 1 + strings.Count(s.src[:start], "\n")
+	line := s.lines.At(s.src, start)
 	// A name a print took for something else is refused, so the ifs'
 	// names stay the ones trying each in turn gives.
 	name := s.ifs.Name(fmt.Sprintf("if_%d", line), cond, func(n string) bool { return s.vars[n] != "" && s.vars[n] != cond })

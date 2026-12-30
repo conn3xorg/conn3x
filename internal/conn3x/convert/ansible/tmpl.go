@@ -140,7 +140,8 @@ type tmplParse struct {
 	src   string
 	names map[string]string     // what the step passes the template, by name
 	ifs   convert.Names[string] // names's names for ifs, by line
-	loops []*tmplLoop           // the loops in scope
+	lines convert.Lines
+	loops []*tmplLoop // the loops in scope
 	// guards are the item fields an enclosing if tests are defined.
 	guards []string
 	// mapUse are the fields the template's loops read from each list of
@@ -816,7 +817,7 @@ func (t *tmplParse) cond(cond string, start int) (string, string) {
 	}
 	// A name another part of the template took for something else is
 	// refused, so the ifs' names stay the ones trying each in turn gives.
-	name := t.ifs.Name(fmt.Sprintf("if_%d", 1+strings.Count(t.src[:start], "\n")), e, func(n string) bool { return t.names[n] != "" && t.names[n] != e })
+	name := t.ifs.Name(fmt.Sprintf("if_%d", t.lines.At(t.src, start)), e, func(n string) bool { return t.names[n] != "" && t.names[n] != e })
 	t.names[name] = e
 	if (e == "true" || e == "false") && !t.fam {
 		if t.fixed == nil {

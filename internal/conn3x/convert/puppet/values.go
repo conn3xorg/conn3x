@@ -135,7 +135,7 @@ func (s *scope) settle(v pp.Value) (res pp.Value, resWhy string) {
 				return v, why
 			}
 			secret := val.Secret
-			if val, why = index(val, kv); why != "" {
+			if val, why = s.c.indexKey(val, kv); why != "" {
 				return v, "reads $" + v.Str + "[...], which " + why
 			}
 			val.Secret = val.Secret || secret
@@ -260,6 +260,67 @@ func (s *scope) local(name, written string) (pp.Value, string) {
 		v.Secret = true
 	}
 	return v, ""
+}
+
+// keyMap is the keys of one hash, for index: each key's first place,
+// and where the first key it doesn't compare is.
+type keyMap struct {
+	at  map[hashKey]int
+	bad int
+}
+
+type hashKey struct {
+	kind pp.Kind
+	str  string
+	num  int64
+}
+
+// indexKey is index(v, k), through a map of v's keys made once for a hash
+// with many: reading many keys of one would read them all for each.
+func (c *catalog) indexKey(v, k pp.Value) (pp.Value, string) {
+	if v.Kind != pp.Hash || len(v.Keys) < 64 || k.Kind != pp.String && k.Kind != pp.Int {
+		return index(v, k)
+	}
+	id := keysID{&v.Keys[0], len(v.Keys)}
+	m := c.keyMaps[id]
+	if m == nil {
+		m = &keyMap{at: map[hashKey]int{}, bad: len(v.Keys)}
+		for i, hk := range v.Keys {
+			if hk.Kind != pp.String && hk.Kind != pp.Int {
+				m.bad = i
+				break
+			}
+			if _, ok := m.at[keyOf(hk)]; !ok {
+				m.at[keyOf(hk)] = i
+			}
+		}
+		if c.keyMaps == nil {
+			c.keyMaps = map[keysID]*keyMap{}
+		}
+		c.keyMaps[id] = m
+	}
+	switch i, ok := m.at[keyOf(k)]; {
+	case ok:
+		return v.Items[i], ""
+	case m.bad < len(v.Keys):
+		return pp.Value{}, "has a key the converter doesn't compare"
+	}
+	return pp.Value{Kind: pp.Undef}, ""
+}
+
+// keyOf is what index compares of k, text or a whole number: a number
+// by its value, not as written.
+func keyOf(k pp.Value) hashKey {
+	if k.Kind == pp.Int {
+		return hashKey{kind: pp.Int, num: k.Int}
+	}
+	return hashKey{kind: k.Kind, str: k.Str}
+}
+
+// keysID is a hash's keys, by where they're held.
+type keysID struct {
+	first *pp.Value
+	n     int
 }
 
 // index is v[k]: from the end for a negative index, as Puppet reads one.
