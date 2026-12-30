@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -701,16 +702,6 @@ func TestForgeTypesShadowed(t *testing.T) {
 // the catalog never enters, all of them including one class that
 // includes them all, beside 40 vcsrepo resources.
 func TestShadowBounded(t *testing.T) {
-	dirs := map[int]string{500: shadowRepo(t, 500), 2000: shadowRepo(t, 2000)}
-	linear(t, "shadow", func(n int) { _, _ = ConvertClass(dirs[n], "a") }, 500)
-	res, err := ConvertClass(dirs[2000], "a")
-	if err != nil || res.Converted != 0 || len(res.Review) != 40 || !strings.Contains(res.Review[0].Reason, "modules/c2000/manifests/init.pp may define it") {
-		t.Fatal(err, res.Converted, len(res.Review), res.Review[:min(1, len(res.Review))])
-	}
-}
-
-func shadowRepo(t *testing.T, n int) string {
-	t.Helper()
 	files := map[string]string{"manifests/site.pp": "include c0\n"}
 	var a strings.Builder
 	a.WriteString("class a {\n")
@@ -719,7 +710,7 @@ func shadowRepo(t *testing.T, n int) string {
 	}
 	a.WriteString("}\n")
 	files["a/manifests/init.pp"] = a.String()
-	for i := range n {
+	for i := range 2000 {
 		body := fmt.Sprintf("class c%d { include c%d }\n", i, i+1)
 		switch i % 3 {
 		case 1:
@@ -729,17 +720,17 @@ func shadowRepo(t *testing.T, n int) string {
 		}
 		files[fmt.Sprintf("c%d/manifests/init.pp", i)] = body
 	}
-	files[fmt.Sprintf("c%d/manifests/init.pp", n)] = fmt.Sprintf("class c%d { }\n", n) + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) { }\n"
+	files["c2000/manifests/init.pp"] = "class c2000 { }\ndefine vcsrepo ($ensure = undef, $provider = undef, $source = undef) { }\n"
 	// Every class also includes hub, which includes them all back, so a
 	// file scanned more than once costs 2,000 lookups each time.
 	var hub strings.Builder
 	hub.WriteString("class hub {\n")
-	for i := range n {
+	for i := range 2000 {
 		fmt.Fprintf(&hub, "  include c%d\n", i)
 	}
 	files["hub/manifests/init.pp"] = hub.String() + "}\n"
 	for k, v := range files {
-		if strings.HasPrefix(k, "c") && k != fmt.Sprintf("c%d/manifests/init.pp", n) {
+		if strings.HasPrefix(k, "c") && k != "c2000/manifests/init.pp" {
 			files[k] = v + "class " + strings.TrimSuffix(k, "/manifests/init.pp") + "::h { include hub }\n"
 		}
 	}
@@ -756,7 +747,16 @@ func shadowRepo(t *testing.T, n int) string {
 			t.Fatal(err)
 		}
 	}
-	return dir
+	// The bound is loose so a busy runner passes: this takes about 0.35 s
+	// when the walk is linear, and 50 s when each vcsrepo rescans.
+	start := time.Now()
+	res, err := ConvertClass(dir, "a")
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %s", d)
+	}
+	if err != nil || res.Converted != 0 || len(res.Review) != 40 || !strings.Contains(res.Review[0].Reason, "modules/c2000/manifests/init.pp may define it") {
+		t.Fatal(err, res.Converted, len(res.Review), res.Review[:min(1, len(res.Review))])
+	}
 }
 
 // TestShadowOnce holds shadowWhy to working out its answer once per
