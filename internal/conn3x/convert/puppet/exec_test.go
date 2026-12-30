@@ -363,10 +363,14 @@ func TestExecPortLikePasswords(t *testing.T) {
 // within commands, such as find -exec find ..., and to review past its
 // depth.
 func TestCredentialBounded(t *testing.T) {
+	// The bound is loose so a busy runner passes: these inputs take about
+	// 0.1 s when linear, and 4 s to minutes in the quadratic and exponential
+	// shapes this test guards against.
+	const bound = 3 * time.Second
 	start := time.Now()
 	long := "/usr/bin/find /srv" + strings.Repeat(" -exec find", 1000)
 	got := credential(long)
-	if d := time.Since(start); d > 500*time.Millisecond {
+	if d := time.Since(start); d > bound {
 		t.Errorf("took %s", d)
 	}
 	if !got {
@@ -378,10 +382,10 @@ func TestCredentialBounded(t *testing.T) {
 	if !credential("/usr/bin/find /srv" + strings.Repeat(" -exec find", maxDepth+1)) {
 		t.Error("finds deeper than the cap convert")
 	}
-	for _, long := range []string{strings.Repeat("/usr/bin/nohup ", 50_000) + "/bin/true", strings.Repeat("/usr/bin/sudo -u a ", 30_000) + "/bin/true"} {
+	for _, long := range []string{strings.Repeat("/usr/bin/nohup ", 99_000) + "/bin/true", strings.Repeat("/usr/bin/sudo -u a ", 33_000) + "/bin/true"} {
 		start := time.Now()
 		credential(long)
-		if d := time.Since(start); d > 500*time.Millisecond {
+		if d := time.Since(start); d > bound {
 			t.Errorf("%d words took %s", len(strings.Fields(long)), d)
 		}
 	}
