@@ -598,24 +598,27 @@ type converter struct {
 	hostDecls [][2]string
 	hostSlugs map[string]int
 	needUser  bool
-	// needBecomePass says a network play's ssh block reads
-	// var.become_password_file.
-	needBecomePass bool
-	// needSudoPass says a sudo play's ssh block reads
-	// var.become_password_file (#2419).
-	needSudoPass bool
+	// needPass holds the become methods whose plays' ssh blocks read
+	// var.become_password_file: "enable" for network plays, "sudo"
+	// (#2419), "doas" and "su" (#1961).
+	needPass map[string]bool
+	// playMethod is the current play's ssh block's become_method, "" for
+	// sudo, or noPlayMethod where its tasks' own methods aren't compared.
+	playMethod string
 	// hostBecomePass is a become password's name an earlier play's tasks
 	// set, which Ansible keeps for the plays after it (#1961).
 	hostBecomePass string
 	// hostSudoPass is the same, of the names sudo reads (#2419).
 	hostSudoPass string
-	playNoLog    bool         // the current play sets no_log to anything but false
-	playNever    bool         // the current play is tagged never
-	playEnv      *yaml.Node   // the current play's environment, a mapping of plain strings, or nil
-	playFiles    []*yaml.Node // the current play's vars_files, read, in order
-	modDir       string       // an imported playbook's directory from the first one's, "" for the first
-	runAs        string       // who the current play's tasks run as, as an expression; empty when it's open
-	otherUser    string       // what in the current play makes Ansible run as someone a circuit wouldn't
+	// hostSuPass is the same, of the names su reads (#1961).
+	hostSuPass string
+	playNoLog  bool         // the current play sets no_log to anything but false
+	playNever  bool         // the current play is tagged never
+	playEnv    *yaml.Node   // the current play's environment, a mapping of plain strings, or nil
+	playFiles  []*yaml.Node // the current play's vars_files, read, in order
+	modDir     string       // an imported playbook's directory from the first one's, "" for the first
+	runAs      string       // who the current play's tasks run as, as an expression; empty when it's open
+	otherUser  string       // what in the current play makes Ansible run as someone a circuit wouldn't
 	// playHandlers and playNotifies are the current play's handlers and what
 	// its tasks notify; notified is what a role's converted tasks notify.
 	playHandlers handlerSet
@@ -711,15 +714,14 @@ func (c *converter) run(plays *yaml.Node) Result {
 	if c.needUser {
 		loginVars = append([]struct{ name, desc string }{{"ssh_user", "User Conn3x logs in as."}}, loginVars...)
 	}
-	if c.needBecomePass || c.needSudoPass {
-		secret := "the enable secret"
-		switch {
-		case c.needBecomePass && c.needSudoPass:
-			secret = "the enable secret or sudo password"
-		case c.needSudoPass:
-			secret = "the sudo password"
+	var secrets []string
+	for _, k := range passKinds {
+		if c.needPass[k[0]] {
+			secrets = append(secrets, k[1])
 		}
-		loginVars = append(loginVars, struct{ name, desc string }{"become_password_file", "File holding " + secret + " on one line, yours alone (chmod 600)."})
+	}
+	if len(secrets) > 0 {
+		loginVars = append(loginVars, struct{ name, desc string }{"become_password_file", "File holding the " + strings.Join(secrets, " or ") + " on one line, yours alone (chmod 600)."})
 	}
 	for _, v := range loginVars {
 		b := body.AppendNewBlock("variable", []string{v.name})
@@ -903,8 +905,8 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 				}
 			}
 		case playKeys[k] || (k == "become_method" && scalar(p[k]) == "sudo"):
-		// doas is decided below, once the inventory is known (#1961).
-		case k == "become_method" && isDoas(scalar(p[k])):
+		// doas and su are decided below, once the inventory is known (#1961).
+		case k == "become_method" && (isDoas(scalar(p[k])) || isSu(scalar(p[k]))):
 		case k == "<<":
 			c.playIssue(cb, name, node, "merges in keys with <<, which the converter doesn't read, so the steps below are written without whatever they set")
 		default:
@@ -960,14 +962,24 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	if become {
 		ssh.SetAttributeValue("become", cty.True)
 	}
-	doas := false
-	if isDoas(method) {
-		if why := c.doasWhy(p, sel, become, network); why != "" {
+	// carried is whether the play's doas or su went to the ssh block.
+	carried := false
+	if m := sshMethod(method); m == "doas" || m == "su" {
+		if why := c.methodWhy(m, p, sel, become, network); why != "" {
 			c.playIssue(cb, name, node, "sets become_method"+why+", so the steps below are written as if the play didn't set it")
 		} else {
-			doas = true
-			ssh.SetAttributeValue("become_method", cty.StringVal("doas"))
+			carried = true
+			ssh.SetAttributeValue("become_method", cty.StringVal(m))
 		}
+	}
+	// A task's own become_method is compared with this; a network play's
+	// tasks keep theirs for review.
+	c.playMethod = ""
+	switch {
+	case network:
+		c.playMethod = noPlayMethod
+	case carried:
+		c.playMethod = sshMethod(method)
 	}
 
 	c.runAs = c.effectiveUser(p, group, become, ssh)
@@ -1221,6 +1233,7 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	// task vars, and the files an include_vars loads (#2371).
 	keys := []string{"ansible_become_password", "ansible_become_pass", "ansible_doas_pass"}
 	sudoKeys := append(keys[:2:2], "ansible_sudo_pass")
+	suKeys := append(keys[:2:2], "ansible_su_pass")
 	// group_vars and host_vars beside the playbook, which no inventory
 	// here reads, may set one too, for hosts the converter can't tell.
 	if c.inv == nil || !samePath(c.inv.dir, c.dir) {
@@ -1229,9 +1242,9 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 	passSrcs, may := c.passVars(append([]*yaml.Node{}, all[len(invs):]...), roleDirs)
 	mayPass = firstNonEmpty(mayPass, may)
 	k := c.becomePassword(p, sel, passSrcs, keys[:2]...)
-	// doas and sudo also read their own, and one an earlier play's tasks
+	// doas, su and sudo also read their own, and one an earlier play's tasks
 	// set or ansible.cfg asks for (#1961, #2419).
-	doasPass := firstNonEmpty(c.becomePassword(p, sel, passSrcs, keys...), c.hostBecomePass)
+	altPass := firstNonEmpty(c.becomePassword(p, sel, passSrcs, keys...), c.hostBecomePass)
 	sudoPass := firstNonEmpty(c.becomePassword(p, sel, passSrcs, sudoKeys...), c.hostSudoPass)
 	if t := c.becomePassword(nil, nil, all[taskSets:tasksEnd], keys...); t != "" {
 		c.hostBecomePass = t
@@ -1240,10 +1253,19 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 		c.hostSudoPass = t
 	}
 	sudo := become && !network && (method == "" || method == "sudo")
-	// A refused doas play keeps its password notice too (#2447).
-	doasPlay := become && isDoas(method)
-	if doasPlay && doasPass == "" {
-		doasPass = c.cfgBecomePass("doas")
+	// A refused doas or su play keeps its password notice too (#2447).
+	alt := ""
+	if m := sshMethod(method); become && (m == "doas" || m == "su") {
+		alt = m
+	}
+	if alt == "su" {
+		altPass = firstNonEmpty(c.becomePassword(p, sel, passSrcs, suKeys...), c.hostSuPass)
+	}
+	if t := c.becomePassword(nil, nil, all[taskSets:tasksEnd], suKeys...); t != "" {
+		c.hostSuPass = t
+	}
+	if alt != "" && altPass == "" {
+		altPass = c.cfgBecomePass(alt)
 	}
 	if sudo && sudoPass == "" {
 		sudoPass = c.cfgBecomePass("sudo")
@@ -1259,8 +1281,10 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 		switch {
 		case network:
 			ks = keys[:2]
-		case doasPlay:
+		case alt == "doas":
 			ks = keys
+		case alt == "su":
+			ks = suKeys
 		}
 		if k := c.becomePassword(nil, inv, nil, ks...); k != "" {
 			mayPass, maySet = "the inventory's "+k, " may apply to this play's hosts, which the converter can't tell"
@@ -1268,53 +1292,69 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 			mayPass = "a Vault-encrypted group_vars or host_vars file"
 		}
 	}
-	// doasWhy already keeps doas off where such a file may set
+	// methodWhy already keeps doas and su off where such a file may set
 	// ansible_become_method, so only sudo and enable read mayPass.
-	// The first play to need the one file for the other secret says so.
-	shared := func(other, self bool) string {
-		if other && !self {
-			return "; that one var.become_password_file serves the enable plays and the sudo plays alike, so if the enable secret and the sudo password differ, run those circuits apart, each with the file it needs"
+	// usePass points the ssh block at var.become_password_file for kind,
+	// and says so where an earlier play needed the one file for another
+	// method's secret.
+	usePass := func(kind string) string {
+		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
+		before := maps.Clone(c.needPass)
+		if c.needPass == nil {
+			c.needPass = map[string]bool{}
+		}
+		c.needPass[kind] = true
+		if before[kind] {
+			return ""
+		}
+		// The pair goes in passKinds' order, whichever play came first.
+		self := slices.IndexFunc(passKinds, func(k [2]string) bool { return k[0] == kind })
+		for i, k := range passKinds {
+			if before[k[0]] && i != self {
+				a, b := k, passKinds[self]
+				if self < i {
+					a, b = b, a
+				}
+				return "; that one var.become_password_file serves the " + a[0] + " plays and the " + b[0] + " plays alike, so if the " + a[1] + " and the " + b[1] + " differ, run those circuits apart, each with the file it needs"
+			}
 		}
 		return ""
 	}
-	enablePass, sudoFile := c.needBecomePass, c.needSudoPass
 	switch {
 	case become && network && k != "":
 		// The secret is never copied, only pointed at (v0.65.0).
-		c.needBecomePass = true
-		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
-		c.playIssue(cb, name, node, "has an enable password in "+k+", which the converter never copies into a circuit; put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path"+shared(sudoFile, enablePass))
-	case doasPlay && (doasPass != "" || mayPass != ""):
-		// The ssh block refuses become_password_file with doas (#1961).
-		// doasWhy reads no role's files, so mayPass can be one there (#2428).
-		from := " and a become password from " + doasPass
-		if doasPass == "" {
+		c.playIssue(cb, name, node, "has an enable password in "+k+", which the converter never copies into a circuit; put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path"+usePass("enable"))
+	case alt == "su" && carried:
+		// su always asks, for root's password (#1961).
+		from := ""
+		if altPass != "" {
+			from = " and a become password from " + altPass + ", which the converter never copies into a circuit"
+		}
+		c.playIssue(cb, name, node, "becomes with su"+from+"; su asks for root's password, so put it on one line in a file only you can read (chmod 600), and set var.become_password_file to its path"+usePass("su"))
+	case alt == "doas" && carried && altPass != "":
+		c.playIssue(cb, name, node, "becomes with doas and a become password from "+altPass+", which the converter never copies into a circuit; put the password doas asks for, the login user's own, on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else add a permit nopass rule for the login user to /etc/doas.conf and remove become_password_file from the ssh block"+usePass("doas"))
+	case alt == "doas" && carried && mayPass != "":
+		// methodWhy reads no role's files, so mayPass can be one there (#2428).
+		c.playIssue(cb, name, node, "becomes with doas, and "+mayPass+maySet+"; if it does, put the password doas asks for, the login user's own, on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+usePass("doas"))
+	case alt != "" && (altPass != "" || mayPass != ""):
+		from := " and a become password from " + altPass
+		if altPass == "" {
 			from = ", and " + mayPass + " may set a become password"
 		}
-		verb, fix := "becomes with", "doas with a password isn't supported yet, so add a permit nopass rule for the login user to /etc/doas.conf on each host"
-		if !doas {
-			verb, fix = "asks for", "with doas refused, the steps below become with sudo and no password, so a host that needs one fails at its first privileged step"
-		}
-		c.playIssue(cb, name, node, verb+" doas"+from+", which the converter never copies into a circuit; "+fix)
+		c.playIssue(cb, name, node, "asks for "+alt+from+", which the converter never copies into a circuit; with "+alt+" refused, the steps below become with sudo and no password, so a host that needs one fails at its first privileged step")
 	case sudo && sudoPass != "":
 		// Pointed at, never copied, as the enable secret is.
-		c.needSudoPass = true
-		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
-		c.playIssue(cb, name, node, "becomes with sudo and a become password from "+sudoPass+", which the converter never copies into a circuit; put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path"+shared(enablePass, sudoFile))
+		c.playIssue(cb, name, node, "becomes with sudo and a become password from "+sudoPass+", which the converter never copies into a circuit; put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path"+usePass("sudo"))
 	case become && network && mayPass != "":
-		c.needBecomePass = true
-		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
-		c.playIssue(cb, name, node, "becomes with enable, and "+mayPass+maySet+"; if it does, put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+shared(sudoFile, enablePass))
+		c.playIssue(cb, name, node, "becomes with enable, and "+mayPass+maySet+"; if it does, put the enable secret on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+usePass("enable"))
 	case sudo && mayPass != "":
-		c.needSudoPass = true
-		ssh.SetAttributeRaw("become_password_file", rawTokens("var.become_password_file"))
-		c.playIssue(cb, name, node, "becomes with sudo, and "+mayPass+maySet+"; if it does, put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+shared(enablePass, sudoFile))
+		c.playIssue(cb, name, node, "becomes with sudo, and "+mayPass+maySet+"; if it does, put the sudo password on one line in a file only you can read (chmod 600), and set var.become_password_file to its path, or else remove become_password_file from the ssh block"+usePass("sudo"))
 	}
 	// Unresolved hosts may be ones the inventory makes doas with a
 	// password, which a sudo circuit's become can't serve (#2445).
 	if sudo && unresolved && slices.ContainsFunc(c.inv.Definitions(), func(d map[string]string) bool { return isDoas(d["ansible_become_method"]) }) {
 		if k := c.becomePassword(nil, c.inv.anyGroup(), nil, keys...); k != "" {
-			c.playIssue(cb, name, node, "becomes with sudo, but the inventory sets ansible_become_method to doas, and "+k+", on hosts the converter can't tell are this play's or not; those hosts may become with doas and a password, which Conn3x doesn't support yet; give them a circuit of their own with become_method = \"doas\" in its ssh block, or set that here if every host uses doas, and add a permit nopass rule for the login user to /etc/doas.conf")
+			c.playIssue(cb, name, node, "becomes with sudo, but the inventory sets ansible_become_method to doas, and "+k+", on hosts the converter can't tell are this play's or not; those hosts may become with doas and a password, which this circuit's sudo can't give them; give them a circuit of their own with become_method = \"doas\" and become_password_file in its ssh block, or set those here if every host uses doas")
 		}
 	}
 	if c.graph != nil {
@@ -2471,37 +2511,38 @@ func cfgUncomment(l string) string {
 	return l
 }
 
-// doasWhy is why a play's become_method: doas can't go to its ssh block,
-// or "" when it can: the play itself becomes, isn't a network play, calls
-// no role whose circuit would become with sudo, and no ansible_become_method
-// in its vars or the inventory outranks the keyword.
-func (c *converter) doasWhy(p map[string]*yaml.Node, group *Group, become, network bool) string {
+// methodWhy is why a play's become_method, m being doas or su, can't go
+// to its ssh block, or "" when it can: the play itself becomes, isn't a
+// network play, calls no role whose circuit would become with sudo, and
+// no ansible_become_method in its vars or the inventory outranks the
+// keyword.
+func (c *converter) methodWhy(m string, p map[string]*yaml.Node, group *Group, become, network bool) string {
 	switch {
 	case network || !become:
 		return ", which the converter doesn't carry over"
 	case c.roleCalls && (p["roles"] != nil || callsRoles(p["tasks"]) || callsRoles(p["pre_tasks"]) || callsRoles(p["post_tasks"])):
-		return ": doas, which a role's circuit can't take yet"
+		return ": " + m + ", which a role's circuit can't take yet"
 	}
 	for _, src := range append([]*yaml.Node{p["vars"]}, c.playFiles...) {
 		if mapping(src)["ansible_become_method"] != nil {
-			return ": doas, but ansible_become_method, which outranks it, is set too"
+			return ": " + m + ", but ansible_become_method, which outranks it, is set too"
 		}
 	}
 	set, may := group.Vaulted("ansible_become_method")
 	switch {
 	case group != nil && len(group.Values("ansible_become_method")) > 0, set:
-		return ": doas, but the inventory sets ansible_become_method, which outranks it"
+		return ": " + m + ", but the inventory sets ansible_become_method, which outranks it"
 	case may:
 		// The inventory's own directory may be apart from the playbook's (#2423).
-		return ": doas, but a Vault-encrypted group_vars or host_vars file may set ansible_become_method, which outranks it"
+		return ": " + m + ", but a Vault-encrypted group_vars or host_vars file may set ansible_become_method, which outranks it"
 	case c.inv != nil && group == nil:
-		return ": doas, but its hosts aren't an inventory group, so the converter can't tell whether one of them sets ansible_become_method"
+		return ": " + m + ", but its hosts aren't an inventory group, so the converter can't tell whether one of them sets ansible_become_method"
 	}
 	// The files beside the playbook, and its vars_files, may set it too,
 	// and one that can't be read may.
 	for _, name := range append([]string{"ansible.cfg", "group_vars", "host_vars"}, listOf(p["vars_files"])...) {
 		if jinjaIn(name) || !filepath.IsLocal(name) {
-			return ": doas, but vars_files names a file the converter can't read, which may set ansible_become_method"
+			return ": " + m + ", but vars_files names a file the converter can't read, which may set ansible_become_method"
 		}
 		// linksOut lasts the whole conversion, so this walk gets its own
 		// to see what it finds, and the rest are kept.
@@ -2517,18 +2558,18 @@ func (c *converter) doasWhy(p map[string]*yaml.Node, group *Group, become, netwo
 		}
 		c.linksOut = seen
 		if out {
-			return ": doas, but " + name + " links out of the directory, so the converter can't read whether it sets ansible_become_method"
+			return ": " + m + ", but " + name + " links out of the directory, so the converter can't read whether it sets ansible_become_method"
 		}
 		for _, f := range files {
 			src, err := c.readFile(f)
 			switch {
 			case err != nil, strings.HasPrefix(string(src), "$ANSIBLE_VAULT"):
-				return ": doas, but " + filepath.Base(f) + " can't be read, and may set ansible_become_method"
+				return ": " + m + ", but " + filepath.Base(f) + " can't be read, and may set ansible_become_method"
 			case bytes.Contains(src, []byte("become_method")), bytes.Contains(src, []byte(`\u`)), bytes.Contains(src, []byte(`\x`)), bytes.Contains(src, []byte(`\U`)):
 				// Any mention, quoted, in JSON or after a BOM, or an
 				// escape that could spell one: a review too many beats
 				// doas where Ansible would use sudo.
-				return ": doas, but " + filepath.Base(f) + " mentions become_method, so the converter can't tell which method Ansible would use"
+				return ": " + m + ", but " + filepath.Base(f) + " mentions become_method, so the converter can't tell which method Ansible would use"
 			}
 		}
 	}
@@ -2903,6 +2944,23 @@ func (c *converter) task(body *hclwrite.Body, node *yaml.Node, playBecome bool, 
 		if k == "changed_when" {
 			droppedChanged = true
 			continue
+		}
+		// A task that becomes the way its play's ssh block does needs
+		// nothing more; one that doesn't become never reads it, as in
+		// Ansible (#1961). Role tasks keep theirs for review.
+		if k == "become_method" && c.role == nil && c.playMethod != noPlayMethod {
+			becomes, known := yamlBool(t["become"])
+			if t["become"] == nil {
+				becomes, known = playBecome, true
+			}
+			switch m := t[k]; {
+			case known && !becomes:
+				continue
+			case m.Kind == yaml.ScalarNode && m.ShortTag() == "!!str" && sshMethod(m.Value) == c.playMethod:
+				continue
+			}
+			c.issue(body, name, node, "sets become_method differently from its play; give it its own circuit with its own ssh block")
+			return
 		}
 		if keywords[k] && !harmless[k] {
 			c.issue(body, name, node, "uses "+k+", which the converter can't translate yet")
@@ -4510,6 +4568,34 @@ func hostsOf(n *yaml.Node) string {
 func isDoas(m string) bool {
 	return m == "doas" || m == "community.general.doas" || m == "ansible.builtin.doas" || m == "ansible.legacy.doas"
 }
+
+// noPlayMethod is playMethod for a play whose tasks keep any
+// become_method of their own for review.
+const noPlayMethod = "\x00"
+
+// isSu reports whether m names the su become plugin, which ships with
+// Ansible itself, so it has no community.general name.
+func isSu(m string) bool {
+	return m == "su" || m == "ansible.builtin.su" || m == "ansible.legacy.su"
+}
+
+// sshMethod is the ssh block's become_method for an Ansible method, ""
+// for sudo, or m itself where the ssh block has none.
+func sshMethod(m string) string {
+	switch {
+	case m == "sudo":
+		return ""
+	case isDoas(m):
+		return "doas"
+	case isSu(m):
+		return "su"
+	}
+	return m
+}
+
+// passKinds are the become methods that can read var.become_password_file,
+// in the order they're named, with what the file holds for each.
+var passKinds = [][2]string{{"enable", "enable secret"}, {"sudo", "sudo password"}, {"doas", "doas password"}, {"su", "root password su asks for"}}
 
 // bracketComma reports whether s has a comma inside ( ), [ ] or { }, where
 // hostpattern keeps the term whole but Ansible splits it (#2452).

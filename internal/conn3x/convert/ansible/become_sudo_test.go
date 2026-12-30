@@ -66,9 +66,9 @@ func TestConvertBecomeSudoPassword(t *testing.T) {
 			cases[hn+"/"+name] = tc
 		}
 	}
-	// su keeps its own TODO and no password file.
+	// su points at the file too, for root's password (#1961).
 	cases["su"] = tcase{map[string]string{"site.yml": "- hosts: web\n  become: true\n  become_method: su\n  vars: {ansible_become_password: " + secret + "}\n  tasks:\n" + task},
-		want{reason: "sets become_method, which the converter doesn't carry over"}}
+		want{true, "becomes with su and a become password from ansible_become_password, which the converter never copies"}}
 	// become_ask_pass, read the way Ansible's ConfigParser reads it, for
 	// sudo and doas alike (#2420).
 	for name, tc := range map[string]struct {
@@ -94,7 +94,7 @@ func TestConvertBecomeSudoPassword(t *testing.T) {
 		for hn, head := range map[string]string{"sudo": heads["default"], "doas": "- hosts: web\n  become: true\n  become_method: doas\n"} {
 			w := want{}
 			if tc.ask {
-				w = want{hn == "sudo", sudoTODO + "become_ask_pass in ansible.cfg"}
+				w = want{true, sudoTODO + "become_ask_pass in ansible.cfg"}
 				if hn == "doas" {
 					w.reason = doasTODO + "become_ask_pass in ansible.cfg"
 				}
@@ -125,7 +125,7 @@ func TestConvertBecomeSudoPassword(t *testing.T) {
 			if got := strings.Contains(hcl, `variable "become_password_file"`); got != tc.want.passFile {
 				t.Errorf("variable become_password_file: %v, want %v\n%s", got, tc.want.passFile, hcl)
 			}
-			if tc.want.passFile && !strings.Contains(hcl, "File holding the sudo password on one line") {
+			if tc.want.passFile && !regexp.MustCompile(`File holding the (sudo password|doas password|root password su asks for) on one line`).MatchString(hcl) {
 				t.Errorf("variable become_password_file isn't described as the sudo password\n%s", hcl)
 			}
 			switch r := reasons(res); {
