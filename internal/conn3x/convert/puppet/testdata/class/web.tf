@@ -28,8 +28,8 @@ circuit "web" {
   # Puppet carries on past a failed resource with every resource that doesn't depend on it; this circuit stops a host at its first failed step.
 
   # Puppet: modules/web/manifests/init.pp line 7, Package[nginx]
-  # TODO(convert): takes $web::package from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet
-  # TODO(convert): takes $web::version from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet
+  # TODO(convert): takes $web::package from the class's default; Puppet looks it up in Hiera first, and the control repo has no hiera.yaml for the converter to read
+  # TODO(convert): takes $web::version from the class's default; Puppet looks it up in Hiera first, and the control repo has no hiera.yaml for the converter to read
   step "package_nginx" {
     package {
       name  = "nginx"
@@ -61,8 +61,8 @@ circuit "web" {
   }
 
   # Puppet: modules/web/manifests/init.pp line 12, Service[nginx]
-  # TODO(convert): takes $web::manage_service from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet
-  # TODO(convert): takes $web::package from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet
+  # TODO(convert): takes $web::manage_service from the class's default; Puppet looks it up in Hiera first, and the control repo has no hiera.yaml for the converter to read
+  # TODO(convert): takes $web::package from the class's default; Puppet looks it up in Hiera first, and the control repo has no hiera.yaml for the converter to read
   step "service_nginx" {
     service {
       name    = "nginx"

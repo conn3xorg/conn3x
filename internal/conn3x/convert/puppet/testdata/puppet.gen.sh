@@ -15,6 +15,7 @@
 #   sh puppet.gen.sh apt > apt.openvox.json (Debian only)
 #   sh puppet.gen.sh yum > yum.openvox.json (Rocky Linux only)
 #   sh puppet.gen.sh git > git.openvox.json
+#   sh puppet.gen.sh lookup > lookup.openvox.json
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -68,6 +69,15 @@
 # names and dates, so its commits are the same everywhere; and those
 # jobs::git_present left, then again after main moves on and it's applied
 # a second time. Needs git installed.
+#
+# lookup: classes lookup, lookup::explicit and lookup::strict of the
+# control repo lookup/, each applied as the nodes app1, db1 and web1,
+# named with --certname, with /srv/conn3x-fixture made afresh: whether
+# the run succeeded and what each file it left holds, which is a class
+# parameter or a lookup() as Puppet resolved it from Hiera on that node,
+# set to ~, typed, from the module's data or by a dotted key among them;
+# lookup::strict fails to compile where Hiera doesn't set its parameter.
+# Like order, it changes the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -293,8 +303,27 @@ git)
 	rm -rf /srv/c3x /srv/conn3x-git
 	printf '\n}\n'
 	;;
+lookup)
+	fixture=/srv/conn3x-fixture
+	printf '{'
+	sep=''
+	for class in lookup lookup::explicit lookup::strict; do
+		for node in app1 db1 web1; do
+			rm -rf "$fixture"
+			mkdir -p "$fixture"
+			ok=true
+			"$puppet" apply --environmentpath "$PWD" --environment lookup --certname "$node" --color=false \
+				--detailed-exitcodes -e "include $class" > /dev/null 2>&1 || case $? in 2) ;; *) ok=false ;; esac
+			files=$(for f in "$fixture"/*; do [ -f "$f" ] && printf '"%s": "%s"\n' "${f##*/}" "$(cat "$f")"; done | paste -sd, -)
+			printf '%s\n  "%s %s": {"ok": %s, "files": {%s}}' "$sep" "$class" "$node" "$ok" "$files"
+			sep=','
+		done
+	done
+	rm -rf "$fixture"
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup" >&2
 	exit 2
 	;;
 esac

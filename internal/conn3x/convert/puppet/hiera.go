@@ -136,6 +136,20 @@ type hiera struct {
 	lines  []string          // hierarchy.yaml's layers, highest priority first
 	vars   map[string]string // placeholder: what fills it
 	copied map[string]bool
+	// For convert puppet -class: each key's values as copied, by file, the
+	// layer each file was copied for, why a key was left out, and the keys
+	// lookup_options merge.
+	keys    map[string][]setAt
+	layerOf map[string]string
+	left    map[string]string
+	merged  map[string]bool
+	none    bool // no hiera.yaml in the repo or its modules
+}
+
+// setAt is a key's value in one data file.
+type setAt struct {
+	file string
+	val  any
 }
 
 // level is one level of a hiera.yaml hierarchy.
@@ -172,32 +186,47 @@ func ConvertHiera(repo string) (convert.Result, error) {
 		return convert.Result{}, err
 	}
 	defer root.Close()
-	h := &hiera{root: root, res: convert.Result{Unit: "Hiera key", Files: map[string][]byte{}}, vars: map[string]string{}, copied: map[string]bool{}}
+	h, err := loadHiera(root)
+	if err != nil {
+		return convert.Result{}, err
+	}
+	if h.none {
+		return convert.Result{}, fmt.Errorf("%s has no hiera.yaml, nor has any module on its modulepath; give the control repo, an environment directory with Hiera 5's hiera.yaml in it", repo)
+	}
+	return h.res, nil
+}
+
+// loadHiera converts the Hiera data of the control repo at root, as
+// ConvertHiera describes, and keeps what convert puppet -class looks up.
+func loadHiera(root *os.Root) (*hiera, error) {
+	h := &hiera{root: root, res: convert.Result{Unit: "Hiera key", Files: map[string][]byte{}}, vars: map[string]string{}, copied: map[string]bool{},
+		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}}
 	h.res.Notes = append(h.res.Notes, convert.Issue{Task: "global layer", File: "hiera.yaml", Reason: GlobalLayer})
 	mods, err := h.modules()
 	if err != nil {
-		return convert.Result{}, err
+		return nil, err
 	}
 	if _, err := root.Lstat("hiera.yaml"); err == nil {
 		err = h.layer("", "")
 		if err != nil {
-			return convert.Result{}, err
+			return nil, err
 		}
 	} else if len(mods) == 0 {
-		return convert.Result{}, fmt.Errorf("%s has no hiera.yaml, nor has any module on its modulepath; give the control repo, an environment directory with Hiera 5's hiera.yaml in it", repo)
+		h.none = true
+		return h, nil
 	} else {
 		// Without one, Hiera reads no environment data, not even data/common.yaml.
 		h.res.Notes = append(h.res.Notes, convert.Issue{Task: "environment layer", File: "hiera.yaml", Reason: "isn't there, so Hiera reads no environment data, and neither does the host data"})
 	}
 	for _, m := range mods {
 		if err := h.layer(m, path.Base(m)); err != nil {
-			return convert.Result{}, err
+			return nil, err
 		}
 	}
 	if len(h.lines) > 0 {
 		h.res.Files[hostdataHierarchy] = h.hierarchy()
 	}
-	return h.res, nil
+	return h, nil
 }
 
 const hostdataHierarchy = "hierarchy.yaml"
@@ -481,10 +510,17 @@ func (h *hiera) copyMatching(dir, rel string, isJSON bool, mod string) error {
 			h.res.Review = append(h.res.Review, convert.Issue{Task: "data directory", File: r, Reason: fmt.Sprintf("can't be read (%s), so its data isn't copied", err)})
 			return nil
 		}
+		if d.Type()&fs.ModeSymlink != 0 && !match.MatchString(r) && !h.copied[r] {
+			// It may be a directory of data files, which WalkDir doesn't follow.
+			h.copied[r] = true
+			h.res.Review = append(h.res.Review, convert.Issue{Task: "data directory", File: r, Reason: "is a link, which the converter doesn't follow, so no data under it is copied"})
+			return nil
+		}
 		if d.IsDir() || !match.MatchString(r) || h.copied[r] {
 			return nil
 		}
 		h.copied[r] = true
+		h.layerOf[r] = rel
 		if !d.Type().IsRegular() {
 			h.res.Review = append(h.res.Review, convert.Issue{Task: "data file", File: r, Reason: "isn't a regular file, such as a link, so it isn't copied"})
 			return nil
@@ -538,6 +574,7 @@ func (h *hiera) data(rel string, isJSON bool, mod string) error {
 		inNS := mod == "" || strings.HasPrefix(e.key, mod+"::")
 		switch {
 		case e.why != "":
+			h.leave(e.key, "is left out of the host data: "+e.why)
 			h.res.Review = append(h.res.Review, convert.Issue{Task: task, File: rel, Line: e.line, Reason: e.why})
 		case e.key == "lookup_options":
 			if opts := h.lookupOptions(rel, e, mod); len(opts) > 0 {
@@ -546,6 +583,7 @@ func (h *hiera) data(rel string, isJSON bool, mod string) error {
 		case !inNS:
 			h.res.Notes = append(h.res.Notes, convert.Issue{Task: task, File: rel, Line: e.line, Reason: fmt.Sprintf("is left out: Hiera reads module %s's data only for keys that start with %s::", mod, mod)})
 		case interpolates(e.val):
+			h.leave(e.key, "interpolates with %{...}, which host data doesn't")
 			h.res.Review = append(h.res.Review, convert.Issue{Task: task, File: rel, Line: e.line, Reason: "interpolates with %{...}, which host data doesn't; the key is left out"})
 		default:
 			var left []string
@@ -553,8 +591,10 @@ func (h *hiera) data(rel string, isJSON bool, mod string) error {
 			if ok && len(v.(map[string]any)) > 0 {
 				out[e.key] = v.(map[string]any)[e.key]
 				keys++
+				h.keys[e.key] = append(h.keys[e.key], setAt{rel, out[e.key]})
 			}
 			if len(left) > 0 {
+				h.leave(e.key, secretKept)
 				what := "looks like a secret, so it's left out"
 				if len(left) > 1 || left[0] != e.key {
 					what = fmt.Sprintf("has %s, which looks like a secret, left out", strings.Join(left, ", "))
@@ -603,12 +643,30 @@ func (h *hiera) lookupOptions(rel string, e entry, mod string) map[string]any {
 			why = mergeOnly(m[k])
 		}
 		if why != "" {
+			h.leave(k, "has lookup_options the converter doesn't read")
 			h.res.Review = append(h.res.Review, convert.Issue{Task: task, File: rel, Line: e.line, Reason: why + "; it's left out, so the key merges as first"})
 			continue
 		}
 		out[k] = m[k]
+		// mergeOnly took it: { merge: NAME } or { merge: { strategy: NAME } }.
+		if o := m[k].(map[string]any)["merge"]; o != "first" {
+			if l, ok := o.(map[string]any); !ok || l["strategy"] != "first" {
+				h.merged[k] = true
+			}
+		}
 	}
 	return out
+}
+
+// secretKept is why a value that looks like a secret isn't read from Hiera.
+const secretKept = "looks like a secret, or holds one, which the converter keeps out of host data and circuits; put it in a SOPS-encrypted layer and read it through the ephemeral conn3x_hostdata into a write-only argument"
+
+// leave records why key isn't in the host data as Hiera has it, the first
+// reason found.
+func (h *hiera) leave(key, why string) {
+	if h.left[key] == "" {
+		h.left[key] = why
+	}
 }
 
 // mergeOnly says why an option isn't one host data reads: { merge: NAME }

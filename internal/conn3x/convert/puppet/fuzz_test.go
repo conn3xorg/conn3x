@@ -13,8 +13,9 @@ import (
 // FuzzConvertClass checks what must hold for any class a: converting it
 // returns, never panics, and puts each resource of a catalog Puppet takes
 // in the order once. The seeds are the fixtures, renamed to a, and the
-// cases' shapes, file resources among them, which read a's files/; go
-// test -fuzz FuzzConvertClass looks further.
+// cases' shapes, file resources among them, which read a's files/, and
+// lookups of a's Hiera data, some set per host; go test -fuzz
+// FuzzConvertClass looks further.
 func FuzzConvertClass(f *testing.F) {
 	for _, dir := range []string{"testdata/order/modules/order/manifests", "testdata/class/modules/web/manifests", "testdata/jobs/modules/jobs/manifests"} {
 		entries, err := os.ReadDir(dir)
@@ -39,13 +40,17 @@ func FuzzConvertClass(f *testing.F) {
 		"class a {\n  file { 'l': path => '/etc/l', ensure => link, target => '/etc/motd' }\n  file { '/etc/old': ensure => absent }\n  file { '/srv/b/x': source => 'puppet:///modules/a/sub/t', owner => 'app' }\n}\n",
 		"class a {\n  cron { ['c.1', 'c-1']: command => '/x %', minute => [0, '*/5'], special => 'daily', user => 'app' }\n  host { 'h': ip => '::1', host_aliases => ['a', 'b'], comment => '' }\n}\n",
 		"class a {\n  file { '/k': source => 'puppet:///modules/a/motd' }\n  yumrepo { 'r': baseurl => 'https://r/?token=x', gpgkey => 'file:///k', priority => '5', enabled => true }\n  apt::source { 'r': location => 'https://d', release => 'x', repos => ['main', 'c'], key => { name => 'k', content => 'k' } }\n}\n",
+		"class a ($p = 'd', $q = 'e', String $r) {\n  file { '/srv/p': content => $p, mode => $q }\n  package { lookup('a::l'): ensure => $r }\n}\n",
+		"class a ($q = 'e') {\n  $x = lookup('a::q', String, 'first', 'z')\n  file { '/srv/q': content => $x, ensure => $q }\n  class { 'a::b': }\n  if $q == 'q1' { package { \"${q}\": } }\n}\n",
+		"class a {\n  service { 's': ensure => lookup('a::p', undef, undef, 'running'), enable => lookup('a::q') }\n  a::d { 'i': v => lookup('a::p') }\n}\n",
 		"class a {\n  vcsrepo { '/srv/x': provider => git, ensure => latest, source => 'git@h:r.git', revision => 'v1', depth => '1', identity => '/k', submodules => false } -> Apt::Source['x']\n  apt::source { 'x': }\n}\n",
 	} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
 		dir := t.TempDir()
-		for name, s := range map[string]string{"manifests/init.pp": src, "manifests/d.pp": "define a::d ($v = 'v') { package { \"d-${title}\": ensure => $v } }\n", "files/motd": "hi\n", "files/sub/t": "a\tb\r\n"} {
+		for name, s := range map[string]string{"manifests/init.pp": src, "manifests/d.pp": "define a::d ($v = 'v') { package { \"d-${title}\": ensure => $v } }\n", "files/motd": "hi\n", "files/sub/t": "a\tb\r\n",
+			"hiera.yaml": lookupHiera, "data/common.yaml": "a::l: [x, y]\na::r: latest\n", "data/nodes/web1.yaml": "a::p: web1\na::q: q1\na::r: present\n"} {
 			p := filepath.Join(dir, "modules", "a", filepath.FromSlash(name))
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 				t.Fatal(err)
@@ -63,5 +68,13 @@ func FuzzConvertClass(f *testing.F) {
 			t.Fatalf("sorted %d of %d resources", len(c.sorted), len(c.resources))
 		}
 		c.write("a")
+		// A value Hiera sets per host is read at plan time, never shown.
+		shown := string(c.res.HCL)
+		for _, is := range append(c.res.Review, c.res.Notes...) {
+			shown += is.Task + is.Reason
+		}
+		if strings.Contains(shown, hostPrefix) {
+			t.Fatalf("a stand-in for a host read is shown:\n%s", shown)
+		}
 	})
 }

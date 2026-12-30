@@ -255,7 +255,10 @@ jobs:
   # Debian, and yum.openvox.json, on Rocky Linux, are the crontabs,
   # /etc/hosts, repositories and checkouts the jobs fixture's classes
   # left, for TestCronMatchesOpenVox, TestHostMatchesOpenVox,
-  # TestRepositoryMatchesOpenVox and TestGitMatchesOpenVox. Both jobs install
+  # TestRepositoryMatchesOpenVox and TestGitMatchesOpenVox.
+  # lookup.openvox.json is what each node of the lookup fixture got for
+  # each class parameter and lookup(), from Hiera or the default, for
+  # TestLookupMatchesOpenVox. Both jobs install
   # openvox-agent from Vox Pupuli's repositories, never Perforce's Puppet
   # Core builds, checked against the SHA-256 in openvox.sha256, in images
   # pinned by digest, so a new OpenVox is a deliberate bump. The cron,
@@ -306,6 +309,8 @@ jobs:
             sh puppet.gen.sh $r > /tmp/$r.openvox.json
             diff -u $r.openvox.json /tmp/$r.openvox.json
           done
+          sh puppet.gen.sh lookup > /tmp/lookup.openvox.json
+          diff -u lookup.openvox.json /tmp/lookup.openvox.json
 
   openvox-fixtures-rpm:
     runs-on: ubuntu-24.04
@@ -337,6 +342,8 @@ jobs:
           diff -u guards.openvox.json /tmp/guards.openvox.json
           sh puppet.gen.sh yum > /tmp/yum.openvox.json
           diff -u yum.openvox.json /tmp/yum.openvox.json
+          sh puppet.gen.sh lookup > /tmp/lookup.openvox.json
+          diff -u lookup.openvox.json /tmp/lookup.openvox.json
 
   chef-ruby-oracle:
     runs-on: ubuntu-24.04
