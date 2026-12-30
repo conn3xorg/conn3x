@@ -1088,7 +1088,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 					return nil, err
 				}
 				ctr = kc.c
-			case !builtin[typ] && !forge[typ]:
+			case !builtin[typ] && forge[typ] == "":
 				def, p, err := s.c.find(typ, pp.Define)
 				if err != nil {
 					return nil, err
@@ -1143,6 +1143,8 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 				}
 				switch {
 				case r.why != "":
+				case forge[typ] != "" && s.c.shadowWhy(typ) != "":
+					r.why = s.c.shadowWhy(typ)
 				case secret != "":
 					r.why = secret
 				case bwhy != "":

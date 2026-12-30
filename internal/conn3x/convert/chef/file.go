@@ -290,9 +290,8 @@ func quoted(s string) string {
 }
 
 var (
-	sha256Hex      = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	shortHex       = regexp.MustCompile(`^[0-9a-fA-F]{1,63}$`)
-	credentialName = regexp.MustCompile(`(?i)^((proxy-)?authorization|cookie)$`)
+	sha256Hex = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	shortHex  = regexp.MustCompile(`^[0-9a-fA-F]{1,63}$`)
 )
 
 func remoteFile(st *step, g given) string {
@@ -306,7 +305,7 @@ func remoteFile(st *step, g given) string {
 	u, login, err := parseURL(v.Str)
 	switch {
 	// Before login: a query such as ?password=x also looks like a secret.
-	case err == nil && (secretQuery(u.RawQuery, true) || secretQuery(u.Fragment, false)):
+	case err == nil && (convert.SecretQuery(u.RawQuery, true) || convert.SecretQuery(u.Fragment, false)):
 		return "has a secret in its source URL's query or fragment, such as a token or a signed URL's signature, and a download step would keep the URL in the plan and state; give the host the file another way, or fetch it with a credential the host already has"
 	case login:
 		return "has a login in its source URL, and a download step refuses one, since the URL is in the plan and state; give the host a netrc file instead"
@@ -341,7 +340,7 @@ func remoteFile(st *step, g given) string {
 		switch v := h.Items[i]; {
 		case !plain(k) || !plain(v):
 			return fmt.Sprintf("gives headers something other than a hash of text at line %d", line)
-		case credentialName.MatchString(k.Str) || convert.Secretish(k.Str) || convert.LooksSecret(v.Str):
+		case convert.CredentialName.MatchString(k.Str) || convert.Secretish(k.Str) || convert.LooksSecret(v.Str):
 			return fmt.Sprintf("sends a header that looks like a credential at line %d; set it in the step's headers_wo, from an ephemeral variable", line)
 		default:
 			m[k.Str] = cty.StringVal(v.Str)
@@ -396,32 +395,4 @@ func parseURL(raw string) (*url.URL, bool, error) {
 	rest = strings.NewReplacer("?", "/", "#", "/", `\`, "/").Replace(strings.TrimLeft(rest, `/\`))
 	authority, _, _ := strings.Cut(rest, "/")
 	return u, convert.LooksSecret(raw) || strings.Contains(authority, "@") || err == nil && u.User != nil, err
-}
-
-// secretQuery says whether a URL's query or fragment names a secret: a
-// key that looks like one, an Authorization as B2 takes, or the signature
-// a presigned, SAS or CDN signed URL carries, which Secretish doesn't
-// count since "signature" alone usually isn't one. query is false for a
-// fragment, where st and md5 are left alone.
-func secretQuery(raw string, query bool) bool {
-	for _, kv := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' }) {
-		k, _, _ := strings.Cut(kv, "=")
-		if dk, err := url.QueryUnescape(k); err == nil {
-			k = dk
-		}
-		switch strings.ToLower(k) {
-		case "sig", "signature", "x-amz-signature", "x-goog-signature", "hmac", "hdnea", "hdnts", "verify":
-			return true
-		case "st", "md5":
-			// CDN secure-link keys, too short or plain to tell, so only in a
-			// query: a fragment such as PyPI's #md5= is a published digest.
-			if query {
-				return true
-			}
-		}
-		if convert.Secretish(k) || credentialName.MatchString(k) {
-			return true
-		}
-	}
-	return false
 }

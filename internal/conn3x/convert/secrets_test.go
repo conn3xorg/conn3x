@@ -195,3 +195,19 @@ func TestSecretValueHidesWhatItHid(t *testing.T) {
 		}
 	}
 }
+
+// TestSecretQuery holds the keys a URL's query or fragment names a
+// secret by, signed URLs' signatures among them.
+func TestSecretQuery(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"sv=2020&sig=abc%3D": true, "X-Amz-Signature=a": true, "X-Goog-Signature=a": true, "code=a": true, "sid=a": true,
+		"access_token=a": true, "Authorization=a": true, "st=a": true, "v=1&arch=x86_64": false, "page=2": false,
+	} {
+		if got := SecretQuery(raw, true); got != want {
+			t.Errorf("%s: %v", raw, got)
+		}
+	}
+	if SecretQuery("md5=a", false) || !SecretQuery("sid=a", false) {
+		t.Error("a fragment's md5 is a digest, its sid a session")
+	}
+}

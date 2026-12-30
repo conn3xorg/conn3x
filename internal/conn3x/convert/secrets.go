@@ -6,6 +6,7 @@ package convert
 import (
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -201,4 +202,36 @@ func WithoutSecrets(v any, path, sep string, left *[]string) (out any, ok bool) 
 		return x, !LooksSecret(x)
 	}
 	return v, true
+}
+
+// CredentialName matches a header that carries a credential.
+var CredentialName = regexp.MustCompile(`(?i)^((proxy-)?authorization|cookie)$`)
+
+// SecretQuery says whether a URL's query or fragment names a secret: a
+// key that looks like one, an Authorization as B2 takes, or the signature
+// a presigned, SAS or CDN signed URL carries, which Secretish doesn't
+// count since "signature" alone usually isn't one, and an OAuth code or
+// a session id, code and sid. query is false for a
+// fragment, where st and md5 are left alone.
+func SecretQuery(raw string, query bool) bool {
+	for _, kv := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' }) {
+		k, _, _ := strings.Cut(kv, "=")
+		if dk, err := url.QueryUnescape(k); err == nil {
+			k = dk
+		}
+		switch strings.ToLower(k) {
+		case "sig", "signature", "x-amz-signature", "x-goog-signature", "hmac", "hdnea", "hdnts", "verify", "code", "sid":
+			return true
+		case "st", "md5":
+			// CDN secure-link keys, too short or plain to tell, so only in a
+			// query: a fragment such as PyPI's #md5= is a published digest.
+			if query {
+				return true
+			}
+		}
+		if Secretish(k) || CredentialName.MatchString(k) {
+			return true
+		}
+	}
+	return false
 }

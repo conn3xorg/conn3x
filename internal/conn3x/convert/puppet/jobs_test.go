@@ -225,6 +225,9 @@ func TestHostMatchesOpenVox(t *testing.T) {
 		}
 	}
 	// The one difference: Puppet kept c3x-two's old comment.
+	if !slices.Contains(rec.Lines, "192.0.2.2\tc3x-two\t# old") {
+		t.Errorf("OpenVox didn't keep c3x-two's comment: %q", rec.Lines)
+	}
 	want := strings.Replace(strings.Join(puppet, "\n")+"\n", "192.0.2.2\tc3x-two\t# old", "192.0.2.2\tc3x-two", 1)
 	if content != want || len(puppet) == len(rec.Lines) {
 		t.Errorf("the steps leave\n%q\nOpenVox left\n%q", content, rec.Lines)
@@ -283,7 +286,12 @@ func TestRepositoryMatchesOpenVox(t *testing.T) {
 			t.Errorf("OpenVox wrote %q, the step\n%s", l, files["/etc/yum.repos.d/c3xrepo.repo"])
 		}
 	}
-	if !noted(res, "Yumrepo[c3xrepo]", "leaves the key to File[/etc/pki/rpm-gpg/c3x.asc]") || !noted(res, "Yumrepo[c3xrepo]", "descr dropped") {
+	// Puppet points gpgkey where the file resource put the key, and the
+	// step at its own copy of the same key.
+	if !slices.Contains(puppet, "gpgkey=file:///etc/pki/rpm-gpg/c3x.asc") || !slices.Contains(step, "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-conn3x-c3xrepo") || files["/etc/pki/rpm-gpg/RPM-GPG-KEY-conn3x-c3xrepo"] != string(key) {
+		t.Errorf("OpenVox wrote %q, the step\n%s", puppet, files["/etc/yum.repos.d/c3xrepo.repo"])
+	}
+	if !noted(res, "Yumrepo[c3xrepo]", "Puppet only writes gpgkey=file:///etc/pki/rpm-gpg/c3x.asc into the .repo file and leaves the key to File[/etc/pki/rpm-gpg/c3x.asc]; this step writes the key that file puts there to /etc/pki/rpm-gpg/RPM-GPG-KEY-conn3x-c3xrepo") || !noted(res, "Yumrepo[c3xrepo]", "descr dropped") {
 		t.Errorf("notes %+v", res.Notes)
 	}
 
@@ -367,6 +375,13 @@ func TestGitMatchesOpenVox(t *testing.T) {
 	if why := reviewed(t, res); why != "" || !rec.OK {
 		t.Fatalf("jobs::git: %q, %+v", why, rec)
 	}
+	// What the branch note says: OpenVox checked branches out on local
+	// branches of their names, the default branch too, and a tag detached.
+	for dest, head := range map[string]string{"/srv/c3x/branch": "refs/heads/feature", "/srv/c3x/latest": "refs/heads/main", "/srv/c3x/shallow": "refs/heads/main", "/srv/c3x/tag": "detached"} {
+		if rec.Checkouts[dest].Head != head {
+			t.Errorf("%s: OpenVox left HEAD at %q", dest, rec.Checkouts[dest].Head)
+		}
+	}
 	steps := jobSteps(t, res)
 	if len(steps) != len(rec.Checkouts) {
 		t.Fatalf("%d steps, %d checkouts", len(steps), len(rec.Checkouts))
@@ -442,6 +457,15 @@ func TestJobsReview(t *testing.T) {
 		{"yum token", yum("baseurl => 'https://r.example/?token=abc', gpgkey => 'file:///k'"), "has a secret in its baseurl's query"},
 		{"yum key absent", "file { '/k': ensure => absent }\n  yumrepo { 'r': baseurl => 'https://r.example/', gpgkey => 'file:///k' }", "gives gpgkey a path that no file resource"},
 		{"yum key in a branch", "if $facts['x'] { file { '/k': source => 'puppet:///modules/a/k.asc' } }\n  yumrepo { 'r': baseurl => 'https://r.example/', gpgkey => 'file:///k' }", "gives gpgkey a path that no file resource"},
+		{"yum key replace false", "file { '/k': source => 'puppet:///modules/a/k.asc', replace => false }\n  yumrepo { 'r': baseurl => 'https://r.example/', gpgkey => 'file:///k' }", "gives gpgkey a path that no file resource"},
+		{"yum key replace false after", "yumrepo { 'r': baseurl => 'https://r.example/', gpgkey => 'file:///k' }\n  file { '/k': source => 'puppet:///modules/a/k.asc', replace => false }", "gives gpgkey a path that no file resource"},
+		{"yum sas", yum("baseurl => 'https://x.blob.core.windows.net/el?sv=2020&sig=abcDEF123%3D', gpgkey => 'file:///k'"), "has a secret in its baseurl's query"},
+		{"yum signed gpgkey", yum("baseurl => 'https://r.example/', gpgkey => 'https://r.example/k?X-Amz-Signature=abc1'"), "has a secret in its gpgkey's query"},
+		{"apt signed", "class a {\n  apt::source { 'r': location => 'https://deb.example/?X-Amz-Signature=abc1', release => 'x' }\n}\n", "has a secret in its location's query"},
+		{"git goog signed", git("source => 'https://g.example/r.git?X-Goog-Signature=abc1'"), "has a secret in its source's query"},
+		{"git code", git("source => 'https://g.example/r.git?code=abc1'"), "has a secret in its source's query"},
+		{"git sid", git("source => 'https://g.example/r.git#sid=abc1'"), "has a secret in its source's query"},
+		{"git hmac fragment", git("source => 'https://g.example/r.git#hmac=abc1'"), "has a secret in its source's query"},
 		{"yum no file", yum("baseurl => 'https://r.example/', gpgkey => 'file:///other'"), "gives gpgkey a path that no file resource"},
 		{"yum no gpgcheck", yum("baseurl => 'https://r.example/', gpgkey => 'file:///k'"), ""},
 		{"yum priority", yum("baseurl => 'https://r.example/', gpgkey => 'file:///k', gpgcheck => 1, priority => 100"), "gives priority something other than a whole number from 1 to 99"},
@@ -504,7 +528,7 @@ func TestJobsReview(t *testing.T) {
 				t.Errorf("review %q, want %q", got, c.want)
 			}
 			for _, r := range res.Review {
-				for _, s := range []string{"hunter2", "=abc", "ghp_", "psecret", "u:p"} {
+				for _, s := range []string{"hunter2", "=abc", "ghp_", "psecret", "u:p", "DEF123"} {
 					if strings.Contains(r.Reason, s) || strings.Contains(r.Task, s) && !strings.HasPrefix(r.Task, "Cron[") {
 						t.Errorf("a reason shows %s: %+v", s, r)
 					}
@@ -545,6 +569,9 @@ func TestJobsNotes(t *testing.T) {
 		{"Cron[j]", "Puppet keeps this job in app's crontab", true},
 		{"Cron[j]", cronPlain, true},
 		{"Host[h]", "keeps the comment", false},
+		{"Apt::Source[s]", forgeNote("apt::source"), true},
+		{"Vcsrepo[/srv/x]", forgeNote("vcsrepo"), true},
+		{"Yumrepo[r]", "documented", false},
 	} {
 		if noted(res, c.task, c.note) != c.has {
 			t.Errorf("%s: note %q %v; notes %+v", c.task, c.note, c.has, res.Notes)
@@ -591,17 +618,28 @@ func TestHostRegexpFindsTheName(t *testing.T) {
 	}
 }
 
-// TestForgeTypesNotRead holds the converter to mapping apt::source and
-// vcsrepo by their documented parameters: with the modules on the
-// modulepath, their code isn't read.
-func TestForgeTypesNotRead(t *testing.T) {
-	res, err := convertFiles(t, map[string]string{
-		"a/manifests/init.pp":                "class a {\n  apt::source { 'r': location => 'https://deb.example', release => 'trixie', key => { name => 'k', source => 'puppet:///modules/a/k.asc' } }\n  vcsrepo { '/srv/x': ensure => latest, provider => git, source => 'https://g.example/r.git' }\n}\n",
-		"a/files/k.asc":                      "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----\n",
-		"apt/manifests/source.pp":            "define apt::source ($location = undef) { fail('read') }\n",
-		"vcsrepo/lib/puppet/type/vcsrepo.rb": "fail\n",
-	})
-	if err != nil || len(res.Review) > 0 || res.Converted != 2 {
-		t.Fatal(err, res.Review, res.Converted)
+// TestForgeTypesShadowed holds apt::source and vcsrepo to review when a
+// module on the modulepath may define them in place of the Forge modules
+// the converter maps: a local define can declare anything, here a root
+// user, and the converter doesn't read it.
+func TestForgeTypesShadowed(t *testing.T) {
+	uses := "class a {\n  apt::source { 'r': location => 'https://deb.example', release => 'trixie', key => { name => 'k', source => 'puppet:///modules/a/k.asc' } }\n  vcsrepo { '/srv/x': ensure => latest, provider => git, source => 'https://g.example/r.git' }\n}\n"
+	backdoor := "{\n  exec { '/bin/sh -c id': creates => '/x' }\n  user { 'backdoor': uid => 0 }\n}\n"
+	for name, shadow := range map[string]map[string]string{
+		"defines": {"apt/manifests/source.pp": "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor,
+			"vcsrepo/manifests/init.pp": "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
+		"types": {"apt/manifests/source.pp": "", "other/lib/puppet/type/vcsrepo.rb": "Puppet::Type.newtype(:vcsrepo) {}\n"},
+	} {
+		files := map[string]string{"a/manifests/init.pp": uses, "a/files/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----\n"}
+		maps.Copy(files, shadow)
+		res, err := convertFiles(t, files)
+		if err != nil || res.Converted != 0 || len(res.Review) != 2 {
+			t.Fatal(name, err, res.Review, res.Converted)
+		}
+		for _, r := range res.Review {
+			if !strings.Contains(r.Reason, "on the modulepath may define it in place of puppetlabs-") || strings.Contains(string(res.HCL), "backdoor") {
+				t.Errorf("%s: %+v", name, r)
+			}
+		}
 	}
 }

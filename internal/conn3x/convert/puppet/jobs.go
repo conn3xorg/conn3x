@@ -4,6 +4,8 @@
 package puppet
 
 import (
+	"errors"
+	"io/fs"
 	"net/netip"
 	"net/url"
 	"path"
@@ -51,8 +53,46 @@ import (
 // modules document, and the converter never reads the modules' code.
 
 // forge are the types of Forge modules the converter maps by their
-// documented interface, so it never looks for their code.
-var forge = map[string]bool{"apt::source": true, "vcsrepo": true}
+// documented interface, by the module each comes from, so it never looks
+// for their code.
+var forge = map[string]string{"apt::source": "puppetlabs-apt", "vcsrepo": "puppetlabs-vcsrepo"}
+
+// shadowWhy is why a resource of the Forge type typ stays for review when
+// a file on the modulepath may define typ, in place of the Forge module's,
+// or "". Only whether the file is there counts: the converter can't tell
+// the Forge module from a local one of the same name without reading its
+// code, and a local one may declare anything.
+func (c *catalog) shadowWhy(typ string) string {
+	var at string
+	for _, p := range c.autoload(typ) {
+		if _, err := c.root.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			at = p
+			break
+		}
+	}
+	if at == "" && !strings.Contains(typ, "::") {
+		for _, m := range c.mods {
+			ps, err := fs.Glob(c.root.FS(), m+"/*/lib/puppet/type/"+typ+".rb")
+			if err != nil {
+				at = m + "/*/lib/puppet/type/" + typ + ".rb"
+			} else if len(ps) > 0 {
+				at = ps[0]
+			}
+			if at != "" {
+				break
+			}
+		}
+	}
+	if at == "" {
+		return ""
+	}
+	return "is a " + typ + ", and " + at + " on the modulepath may define it in place of " + forge[typ] + "'s, whose documented parameters the converter maps; it doesn't read that code, which may declare anything, so the resource stays for review"
+}
+
+// forgeNote is the note on a step converted from the Forge type typ.
+func forgeNote(typ string) string {
+	return "This step follows " + forge[typ] + "'s documented " + typ + ", as the version CI pins behaved under OpenVox; nothing on the modulepath defines " + typ + ", so check the hosts get it from " + forge[typ] + " and not from a module of your own."
+}
 
 var (
 	cronName  = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -340,7 +380,8 @@ func (c *catalog) host(r *resource) (string, []attr, string) {
 
 // login is why the URL raw, given to k, holds a credential, or "": a
 // password, any user for http or https, text that looks like a secret,
-// or a query or fragment named like one. git@host:path is a user and no
+// or a query or fragment that names one or a signature, as
+// convert.SecretQuery reads them. git@host:path is a user and no
 // credential.
 func login(raw, k, step string) string {
 	web := strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://")
@@ -362,14 +403,8 @@ func login(raw, k, step string) string {
 	if _, f, ok := strings.Cut(rest, "#"); ok {
 		frag = f
 	}
-	for _, kv := range strings.FieldsFunc(q+"&"+frag, func(r rune) bool { return r == '&' || r == ';' }) {
-		key, _, _ := strings.Cut(kv, "=")
-		if dk, err := url.QueryUnescape(key); err == nil {
-			key = dk
-		}
-		if convert.Secretish(key) {
-			return "has a secret in its " + k + "'s query or fragment, such as a token, and a " + step + " step's URL is in plans and state; keep the credential on the host instead"
-		}
+	if convert.SecretQuery(q, true) || convert.SecretQuery(frag, false) {
+		return "has a secret in its " + k + "'s query or fragment, such as a token or a signed URL's signature, and a " + step + " step's URL is in plans and state; keep the credential on the host instead"
 	}
 	return ""
 }
@@ -412,14 +447,21 @@ func (c *catalog) armored(src pp.Value) (attr, string, string) {
 }
 
 // placesKey is whether f is a file resource that puts a source at its
-// path, with nothing that could keep it from it.
-func placesKey(f *resource) bool {
-	if f == nil || f.why != "" || f.inBranch {
+// path and converts to a file step: one left for review, such as with
+// replace => false, may leave another key there. Its step is worked out
+// here as write does, and the notes that adds are dropped, as write adds
+// them again.
+func (c *catalog) placesKey(f *resource) bool {
+	if f == nil || f.typ != "file" || f.inBranch {
 		return false
 	}
-	_, ok := f.attrs["source"]
-	e, _, _ := str(f, "ensure")
-	return ok && (e == "" || e == "file" || e == "present")
+	if _, ok := f.attrs["source"]; !ok {
+		return false
+	}
+	notes := f.notes
+	block, _, why := c.step(f)
+	f.notes = notes
+	return block == "file" && why == ""
 }
 
 // keyText is an armored key given as content, or why it isn't one.
@@ -473,6 +515,8 @@ func (c *catalog) yumrepo(r *resource) (string, []attr, string) {
 	key, ok, why := str(r, "gpgkey")
 	keyPath, isFile := strings.CutPrefix(key, "file://")
 	switch {
+	case ok && login(key, "gpgkey", "repository") != "":
+		return "", nil, login(key, "gpgkey", "repository")
 	case why != "":
 		return "", nil, "gives gpgkey something other than one file:// path"
 	case !ok:
@@ -486,8 +530,8 @@ func (c *catalog) yumrepo(r *resource) (string, []attr, string) {
 	// Puppet only writes gpgkey into the .repo file, so the key is what the
 	// file resource at that path puts there.
 	f := c.index[refKey("file", keyPath)]
-	if !placesKey(f) {
-		return "", nil, "gives gpgkey a path that no file resource outside a branch puts a source from a module's files/ at, so the converter can't tell which key dnf checks it against"
+	if !c.placesKey(f) {
+		return "", nil, "gives gpgkey a path that no file resource the converter converts puts a source from a module's files/ at, so the converter can't tell which key dnf checks it against"
 	}
 	src, data, why := c.armored(f.attrs["source"])
 	if why != "" {
@@ -627,7 +671,7 @@ func (c *catalog) aptSource(r *resource) (string, []attr, string) {
 	r.notes = append(r.notes, append(notes,
 		"Delete /etc/apt/sources.list.d/"+name+".list and /etc/apt/keyrings/"+kn.Str+", which Puppet wrote, before this step runs: apt refuses one source signed by two key files, as it did beside OpenVox's, so the step's apt-get update fails until they're gone.",
 		"apt::source also declares class apt, which wrote /etc/apt/sources.list, /etc/apt/preferences and /etc/apt/apt.conf.d/15update-stamp, as OpenVox did; this step writes none of them.",
-		"Apply this step to Debian and Ubuntu hosts only: elsewhere a repository step writes a dnf or zypper repository from the same URL.")...)
+		"Apply this step to Debian and Ubuntu hosts only: elsewhere a repository step writes a dnf or zypper repository from the same URL.", forgeNote("apt::source"))...)
 	return "repository", attrs, ""
 }
 
@@ -723,7 +767,7 @@ func (c *catalog) vcsrepo(r *resource) (string, []attr, string) {
 	if !commitHex.MatchString(rev) {
 		r.notes = append(r.notes, "Puppet checks a branch out on a local branch of that name, as OpenVox did, and with no revision the remote's default branch, where this step checks out its commit detached, on no branch; a tag both check out detached.")
 	}
-	r.notes = append(r.notes, gitForce)
+	r.notes = append(r.notes, gitForce, forgeNote("vcsrepo"))
 	return "git", attrs, ""
 }
 
