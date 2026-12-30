@@ -420,7 +420,13 @@ converter_budget=5080000
 # 3,393 KB (29 Dec 2026): the fixes from #2469's rescan grow the rest from
 # 3,388,792 to 3,389,654 bytes locally, 2,346 bytes under the old budget.
 # 3,346 bytes to spare.
-rest_budget=3393000
+# 3,405 KB (30 Dec 2026): the follow-ups to convert puppet's file
+# resources (#2484) fold output names with golang.org/x/text's cases and
+# norm, so files that differ only by case or Unicode form, which macOS
+# makes one, are refused before any is written. That grows the rest from
+# 3,392,584 to 3,399,510 bytes locally, mostly cases' folding tables.
+# 5,490 bytes to spare.
+rest_budget=3405000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

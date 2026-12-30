@@ -33,6 +33,7 @@ const (
 
 	keepMode   = "Set mode if this %s isn't meant to be %s. The resource sets none, so Puppet leaves the mode of one that's already there, and OpenVox created a new one %s under the umask 022 it ran with; this step sets %s."
 	parentNote = "Puppet fails when the parent directory is missing, as OpenVox did; this step creates it, and any missing above it, with mode 0755."
+	binary     = "a control character other than tab, newline or carriage return, such as NUL, so it's binary, and a file step writes text"
 	notNFC     = "text that isn't in Unicode NFC, such as e followed by U+0301, which OpenTofu would write composed, as U+00E9, where Puppet writes it as given; compose it and convert again"
 )
 
@@ -110,6 +111,8 @@ func (c *catalog) file(r *resource) (string, []attr, string) {
 			return "", nil, why
 		case !norm.NFC.IsNormalString(v):
 			return "", nil, "has content with " + notNFC
+		case controls(v, "\t\n\r"):
+			return "", nil, "has content with " + binary
 		}
 		attrs = append(attrs, attr{k: "content", v: cty.StringVal(v)})
 	} else {
@@ -130,6 +133,8 @@ func (c *catalog) file(r *resource) (string, []attr, string) {
 			return "", nil, "has a validate_cmd with no %, the file to check"
 		case shellSyntax.MatchString(v):
 			return "", nil, "has a validate_cmd with quotes or shell syntax, which a validate would run through sh"
+		case controls(v, ""):
+			return "", nil, "has a validate_cmd with a control character, such as NUL or a form feed"
 		}
 		// Puppet puts the path where each % is, and a validate where each %s is.
 		attrs = append(attrs, attr{k: "validate", v: cty.StringVal(strings.ReplaceAll(v, "%", "%s"))})
@@ -145,12 +150,44 @@ func (c *catalog) file(r *resource) (string, []attr, string) {
 }
 
 // parent notes on r that the step makes p's parent where Puppet fails,
-// unless the catalog manages the parent too.
+// unless a directory step the catalog converts makes the parent too.
 func (c *catalog) parent(r *resource, p string) {
 	// A directory just below / is one every host has, such as /etc.
-	if d := path.Dir(p); path.Dir(d) != "/" && d != "/" && c.index[refKey("file", d)] == nil {
+	if d := path.Dir(p); path.Dir(d) != "/" && d != "/" && !c.dirStep(d) {
 		r.notes = append(r.notes, parentNote)
 	}
+}
+
+// dirStep is whether a resource converts to a directory step at p, by the
+// path it resolves to, not its title.
+func (c *catalog) dirStep(p string) bool {
+	if c.dirs == nil {
+		// Made first, so the steps converted here, which ask in turn, see
+		// it and don't convert all again; their notes are dropped, as each
+		// step adds its own.
+		c.dirs = map[string]bool{}
+		for _, r := range c.resources {
+			if e, _, _ := str(r, "ensure"); r.typ != "file" || e != "directory" {
+				continue
+			}
+			notes := r.notes
+			// A directory left for review, a bad mode or owner say, has no
+			// attributes and makes nothing there.
+			if block, attrs, why := c.step(r); block == "directory" && why == "" && len(attrs) > 0 {
+				c.dirs[attrs[0].v.AsString()] = true
+			}
+			r.notes = notes
+		}
+	}
+	return c.dirs[p]
+}
+
+// controls is whether s holds a C0 control character or DEL, other than
+// those in allow.
+func controls(s, allow string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return (r < 0x20 || r == 0x7f) && !strings.ContainsRune(allow, r)
+	})
 }
 
 // owners adds owner, group and mode to attrs, for a step of kind what,
@@ -246,6 +283,8 @@ func (c *catalog) source(r *resource) (out string, raw []byte, why string) {
 		return "", nil, "has the source " + where + ", which isn't UTF-8 text, the only kind file() reads"
 	case !norm.NFC.IsNormal(raw):
 		return "", nil, "has the source " + where + ", with " + notNFC
+	case controls(string(raw), "\t\n\r"):
+		return "", nil, "has the source " + where + ", with " + binary
 	case convert.LooksSecret(string(raw)):
 		return "", nil, "has the source " + where + ", which looks like it holds a secret, such as a private key; a step would copy it into the circuit, its plan and state"
 	}

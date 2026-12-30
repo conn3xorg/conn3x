@@ -17,6 +17,9 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/opentofu/opentofu/internal/command"
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/ansible"
@@ -394,6 +397,25 @@ func writeFiles(files map[string][]byte, dir string) error {
 	sort.Strings(paths)
 	if len(paths) == 0 {
 		return nil
+	}
+	// On a filesystem that ignores case or normalizes names, as macOS and
+	// Windows do by default, Motd and motd, or café in NFC and NFD, are
+	// one file, and the second would replace the first. A file whose name
+	// is another's directory fails partway, so both are refused before
+	// anything is written.
+	fold := cases.Fold()
+	key := func(p string) string { return fold.String(norm.NFC.String(p)) }
+	for i, p := range paths {
+		kp := key(p)
+		for _, q := range paths[i+1:] {
+			kq := key(q)
+			switch {
+			case kp == kq:
+				return fmt.Errorf("%s and %s differ only by case or Unicode form, and would be one file on a filesystem that ignores those; rename one and convert again", p, q)
+			case strings.HasPrefix(kq, kp+"/") || strings.HasPrefix(kp, kq+"/"):
+				return fmt.Errorf("%s and %s can't both be written: one would be a file where the other needs a directory; rename one and convert again", p, q)
+			}
+		}
 	}
 	// dir itself, if new, is made as before, not with pillar's mode.
 	if err := os.MkdirAll(dir, 0o755); err != nil {
