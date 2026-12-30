@@ -6,8 +6,8 @@ package convert
 import (
 	"math/rand"
 	"strconv"
+	"strings"
 	"testing"
-	"time"
 )
 
 // walk is the name trying each in turn gives, the way the converters
@@ -57,12 +57,14 @@ func TestNamesMatchWalk(t *testing.T) {
 
 // One value under each of sixty thousand bases, as a template that
 // prints every key of a 49,000-key hash whose values are all the same,
-// or that tests one default in an if on each of 40,000 lines, names
-// them, takes well under a second, with names refused or not.
-func TestNamesOneValueFast(t *testing.T) {
+// or that tests one default in an if on each of 40,000 lines, gives,
+// takes a few steps a name, with names refused or not: one that walked
+// every name holding the value would take billions.
+func TestNamesOneValueLinear(t *testing.T) {
 	for _, skip := range []func(string) bool{nil, func(s string) bool { return s == "for" }} {
 		var n Names[string]
-		start := time.Now()
+		steps := 0
+		worked = func(k int) { steps += k }
 		for i := range 60_000 {
 			base := "if_" + strconv.Itoa(i)
 			if got := n.Name(base, "!var.flag", skip); got != base {
@@ -72,23 +74,27 @@ func TestNamesOneValueFast(t *testing.T) {
 				t.Fatalf("%d again: %s", i, got)
 			}
 		}
-		if d := time.Since(start); d > time.Second {
-			t.Errorf("took %s", d)
+		worked = nil
+		if steps > 3*120_000 {
+			t.Errorf("%d steps for 120,000 names", steps)
 		}
 	}
 }
 
-// Forty thousand values by one base take well under a second.
-func TestNamesFast(t *testing.T) {
+// Forty thousand values by one base take a few steps each, where
+// trying each name in turn takes 800 million.
+func TestNamesOneBaseLinear(t *testing.T) {
 	var n Names[int]
-	start := time.Now()
+	steps := 0
+	worked = func(k int) { steps += k }
+	defer func() { worked = nil }()
 	for i := range 40_000 {
 		if got := n.Name("unnamed", i, func(s string) bool { return s == "for" }); got != suffixed("unnamed", i+1) {
 			t.Fatalf("%d: %s", i, got)
 		}
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("took %s", d)
+	if steps > 3*40_000 {
+		t.Errorf("%d steps for 40,000 names", steps)
 	}
 }
 
@@ -101,5 +107,21 @@ func TestLines(t *testing.T) {
 		if got := l.At(src, c.i); got != c.want {
 			t.Errorf("At(%d) = %d, want %d", c.i, got, c.want)
 		}
+	}
+	// A tag on each of 40,000 lines, in order, counts each byte once, as
+	// Ansible's and Salt's ifs ask: from the start each time would count
+	// tens of billions.
+	big := strings.Repeat("{% if not flag %}\nx\n{% endif %}\n", 40_000)
+	l = Lines{}
+	counted := 0
+	worked = func(k int) { counted += k }
+	defer func() { worked = nil }()
+	for i := 0; i < len(big); i += 32 {
+		if got := l.At(big, i); got != 1+3*(i/32) {
+			t.Fatalf("At(%d) = %d", i, got)
+		}
+	}
+	if counted > len(big) {
+		t.Errorf("counted %d bytes of %d", counted, len(big))
 	}
 }

@@ -275,6 +275,10 @@ type hashKey struct {
 	num  int64
 }
 
+// keyReads, when a test sets it, hears how many keys index and indexKey
+// read.
+var keyReads func(n int)
+
 // indexKey is index(v, k), through a map of v's keys made once for a hash
 // with many: reading many keys of one would read them all for each.
 func (c *catalog) indexKey(v, k pp.Value) (pp.Value, string) {
@@ -284,6 +288,9 @@ func (c *catalog) indexKey(v, k pp.Value) (pp.Value, string) {
 	id := keysID{&v.Keys[0], len(v.Keys)}
 	m := c.keyMaps[id]
 	if m == nil {
+		if keyReads != nil {
+			keyReads(len(v.Keys))
+		}
 		m = &keyMap{at: map[hashKey]int{}, bad: len(v.Keys)}
 		for i, hk := range v.Keys {
 			if hk.Kind != pp.String && hk.Kind != pp.Int {
@@ -298,6 +305,9 @@ func (c *catalog) indexKey(v, k pp.Value) (pp.Value, string) {
 			c.keyMaps = map[keysID]*keyMap{}
 		}
 		c.keyMaps[id] = m
+	}
+	if keyReads != nil {
+		keyReads(1)
 	}
 	switch i, ok := m.at[keyOf(k)]; {
 	case ok:
@@ -337,6 +347,9 @@ func index(v, k pp.Value) (pp.Value, string) {
 		return pp.Value{Kind: pp.Undef}, ""
 	case v.Kind == pp.Hash && (k.Kind == pp.String || k.Kind == pp.Int):
 		for i, hk := range v.Keys {
+			if keyReads != nil {
+				keyReads(1)
+			}
 			if hk.Kind != pp.String && hk.Kind != pp.Int {
 				return pp.Value{}, "has a key the converter doesn't compare"
 			}

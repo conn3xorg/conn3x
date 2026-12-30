@@ -176,16 +176,18 @@ func TestParseFatal(t *testing.T) {
 	}
 }
 
-// Comments don't make a parse slower than the template's length: a
-// megabyte of them takes well under a second.
+// Comments don't make a parse slower than the template's length: eight
+// megabytes of them take a fraction of a second, where copying the text
+// before each comment again took 7 seconds for one megabyte and would
+// take minutes here. The 30-second bound sits far from both.
 func TestParseLinear(t *testing.T) {
-	src := strings.Repeat("a\n<%#%>", 1<<20/7) + "end"
+	src := strings.Repeat("a\n<%#%>", 8<<20/7) + "end"
 	var params string
 	start := time.Now()
 	if nodes, why, _ := Parse("t.epp", src, handler(&params)); why != "" || len(nodes) != 1 {
 		t.Fatal(why)
 	}
-	if d := time.Since(start); d > time.Second {
+	if d := time.Since(start); d > 30*time.Second {
 		t.Errorf("took %s", d)
 	}
 }

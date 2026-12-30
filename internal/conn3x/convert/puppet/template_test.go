@@ -316,8 +316,9 @@ func TestConvertClassTemplateHost(t *testing.T) {
 }
 
 // A template that renders itself, through a default or another
-// template, or templates nested past maxEppDepth, stay for review, and
-// quickly.
+// template, or templates nested past maxEppDepth, stay for review, well
+// before the stack overflows, which took the converter 49 seconds before
+// it had a cap.
 func TestConvertClassTemplateRecursion(t *testing.T) {
 	chain := map[string]string{}
 	for i := 1; i <= maxEppDepth+1; i++ {
@@ -344,10 +345,19 @@ func TestConvertClassTemplateRecursion(t *testing.T) {
 			if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, c.why) {
 				t.Fatalf("converted %d, review %+v; want %s", res.Converted, res.Review, c.why)
 			}
-			if d := time.Since(start); d > 2*time.Second {
-				t.Errorf("took %s", d)
-			}
+			backstop(t, start)
 		})
+	}
+}
+
+// backstop fails t when the conversion since start took more than 30
+// seconds, far past the second or so the linear cost takes and far
+// short of the minutes the quadratic cost each test guards against
+// would; under -race or -cover, which slow code unevenly, it doesn't.
+func backstop(t *testing.T, start time.Time) {
+	t.Helper()
+	if d := time.Since(start); d > 30*time.Second && !slowInstrumented() {
+		t.Errorf("took %s", d)
 	}
 }
 
@@ -372,9 +382,8 @@ func TestConvertClassTemplateRenders(t *testing.T) {
 	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "renders templates that take more than 16 MB of work in the class") {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("took %s", d)
-	}
+	// Without the budget, this ran for six minutes.
+	backstop(t, start)
 	var b strings.Builder
 	b.WriteString("class a {\n")
 	for i := range 2040 {
@@ -389,8 +398,9 @@ func TestConvertClassTemplateRenders(t *testing.T) {
 
 // A value is walked, printed or tested once however many tags read it,
 // and what that takes is charged to the class's work: a megabyte of
-// list or text in thousands of tags is quick, and many such values in
-// many templates go to review.
+// list or text in tens of thousands of tags, which uncached took several
+// milliseconds a tag, is quick, and many such values in many templates
+// go to review.
 func TestConvertClassTemplateWork(t *testing.T) {
 	items := make([]string, 99_000)
 	for i := range items {
@@ -401,10 +411,10 @@ func TestConvertClassTemplateWork(t *testing.T) {
 		name, call, tmpl, why string
 		renders               int
 	}{
-		{"walked", "epp('a/t.epp', { 'l' => $l })", strings.Repeat("<% $l.each |$i| { %><% } %>\n", 3000), "", 1},
-		{"printed", "epp('a/t.epp', { 's' => $s })", strings.Repeat("<%= $s %>", 3000), "", 1},
-		{"tested", "epp('a/t.epp', { 's' => $s })", strings.Repeat("<% if $s == 'x' { %>y<% } %>", 3000), "", 1},
-		{"literal walked", "epp('a/t.epp', { 's' => $s })", strings.Repeat("<% [$s, $s, $s, $s].each |$i| { %><% } %>", 200), "", 1},
+		{"walked", "epp('a/t.epp', { 'l' => $l })", strings.Repeat("<% $l.each |$i| { %><% } %>\n", 30_000), "", 1},
+		{"printed", "epp('a/t.epp', { 's' => $s })", strings.Repeat("<%= $s %>", 30_000), "", 1},
+		{"tested", "epp('a/t.epp', { 's' => $s })", strings.Repeat("<% if $s == 'x' { %>y<% } %>", 30_000), "", 1},
+		{"literal walked", "epp('a/t.epp', { 's' => $s })", strings.Repeat("<% [$s, $s, $s, $s].each |$i| { %><% } %>", 4000), "", 1},
 		{"in many templates", "epp('a/t.epp', { 's' => $s })", "<%= $s %>", "renders templates that take more than 16 MB of work", 40},
 		// lookup() is charged as a variable is, in epp()'s parameters,
 		// in a default and in a tag, however its code is spaced.
@@ -429,9 +439,7 @@ func TestConvertClassTemplateWork(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if d := time.Since(start); d > 2*time.Second {
-				t.Errorf("took %s", d)
-			}
+			backstop(t, start)
 			if c.why == "" && (res.Converted != 1 || len(res.Review) != 0) {
 				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 			}
@@ -442,12 +450,13 @@ func TestConvertClassTemplateWork(t *testing.T) {
 	}
 }
 
-// lookupTags is a thousand tags that print one lookup(), each spaced
-// apart from the others, so no two are the same code.
+// lookupTags is 10,648 tags that print one lookup(), each spaced apart
+// from the others, so no two are the same code.
 func lookupTags() string {
 	var b strings.Builder
-	for i := range 1000 {
-		b.WriteString("<%= lookup(" + strings.Repeat(" ", i) + "'a::s', String) %>")
+	for i := range 22 * 22 * 22 {
+		sp := func(n int) string { return strings.Repeat(" ", n) }
+		b.WriteString("<%= lookup(" + sp(i%22) + "'a::s'" + sp(i/22%22) + "," + sp(i/484) + "String) %>")
 	}
 	return b.String()
 }
@@ -461,12 +470,13 @@ func lookupDefaults() string {
 	return strings.Join(ps, ", ")
 }
 
-// Forty thousand printed values whose code slugs alike are named
-// unnamed, unnamed_2 and on, without each trying every name before it.
+// 74,000 printed values whose code slugs alike are named unnamed,
+// unnamed_2 and on, without each trying every name before it, which took
+// 50 seconds for 40,000 and would take minutes here.
 func TestConvertClassTemplateNames(t *testing.T) {
 	const punct = "!#$&()*+,-./:;<=?@^_`~"
 	var b strings.Builder
-	for i := range 40_000 {
+	for i := range 74_000 {
 		s := []byte{punct[i%22], punct[i/22%22], punct[i/484%22], punct[i/10648%22]}
 		b.WriteString("<%= '" + strings.ReplaceAll(string(s), `\`, `\\`) + "' %>\n")
 	}
@@ -478,11 +488,9 @@ func TestConvertClassTemplateNames(t *testing.T) {
 	if err != nil || res.Converted != 1 || len(res.Review) != 0 {
 		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
 	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("took %s", d)
-	}
+	backstop(t, start)
 	tftpl := string(res.Files["templates/a/t.tftpl"])
-	if !strings.HasPrefix(tftpl, "${unnamed}\n${unnamed_2}\n") || !strings.HasSuffix(tftpl, "${unnamed_40000}\n") {
+	if !strings.HasPrefix(tftpl, "${unnamed}\n${unnamed_2}\n") || !strings.HasSuffix(tftpl, "${unnamed_74000}\n") {
 		t.Errorf("%.40q ... %q", tftpl, tftpl[len(tftpl)-40:])
 	}
 }
@@ -532,7 +540,8 @@ func TestIndexKeyMatchesIndex(t *testing.T) {
 }
 
 // Printing each of 52,802 keys of a 49,000-key hash, all the same value,
-// reads each key once, not the whole hash for each.
+// reads each key about once, not the whole hash for each: the keys once
+// to map them, then one read a tag.
 func TestConvertClassTemplateHashKeys(t *testing.T) {
 	var y, tm strings.Builder
 	y.WriteString("a::h:\n")
@@ -542,7 +551,9 @@ func TestConvertClassTemplateHashKeys(t *testing.T) {
 	for i := range 52_802 {
 		tm.WriteString("<%= $h['k" + strconv.Itoa(i%49_000) + "'] %>\n")
 	}
-	start := time.Now()
+	reads := 0
+	keyReads = func(n int) { reads += n }
+	defer func() { keyReads = nil }()
 	res, err := convertRepo(t, map[string]string{
 		"hiera.yaml": "version: 5\nhierarchy:\n  - name: c\n    path: common.yaml\n", "data/common.yaml": y.String(),
 		"modules/a/manifests/init.pp": "class a ($h = {}) {\n  file { '/srv/t': content => epp('a/t.epp', { 'h' => $h }), mode => '0644' }\n}\n",
@@ -551,7 +562,7 @@ func TestConvertClassTemplateHashKeys(t *testing.T) {
 	if err != nil || res.Converted != 1 || len(res.Review) != 0 {
 		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
 	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("took %s", d)
+	if reads > 49_000+52_802 {
+		t.Errorf("read %d keys", reads)
 	}
 }

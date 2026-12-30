@@ -34,6 +34,16 @@ type nameRun struct {
 	holes []int
 }
 
+// worked, when a test sets it, hears each step Name and Lines take: a
+// name tried, or a byte counted.
+var worked func(n int)
+
+func work(n int) {
+	if worked != nil {
+		worked(n)
+	}
+}
+
 // Name is the name for v by base, which it then holds.
 func (n *Names[V]) Name(base string, v V, skip func(string) bool) string {
 	if n.of == nil {
@@ -48,12 +58,14 @@ func (n *Names[V]) Name(base string, v V, skip func(string) bool) string {
 	// The lowest name of base that holds v, or a hole that's still free.
 	best := 0
 	for _, i := range n.held[base][v] {
+		work(1)
 		if ok(i) {
 			best = i
 			break
 		}
 	}
 	for _, h := range r.holes {
+		work(1)
 		if best != 0 && h >= best {
 			break
 		}
@@ -64,6 +76,7 @@ func (n *Names[V]) Name(base string, v V, skip func(string) bool) string {
 	}
 	// Then on from top, as far as best.
 	for ; best == 0 || r.top < best; r.top++ {
+		work(1)
 		name := suffixed(base, r.top)
 		have, taken := n.of[name]
 		switch {
@@ -135,6 +148,7 @@ func (l *Lines) At(src string, i int) int {
 	if i < l.pos {
 		l.pos, l.n = 0, 0
 	}
+	work(i - l.pos)
 	l.n += strings.Count(src[l.pos:i], "\n")
 	l.pos = i
 	return 1 + l.n
