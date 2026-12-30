@@ -219,6 +219,8 @@ func SecretQuery(raw string, query bool) bool {
 		if dk, err := url.QueryUnescape(k); err == nil {
 			k = dk
 		}
+		// A server may read +sig, " sig" and sig[] as sig.
+		k = strings.TrimSuffix(strings.TrimLeft(k, "+ "), "[]")
 		switch strings.ToLower(k) {
 		case "sig", "signature", "x-amz-signature", "x-goog-signature", "hmac", "hdnea", "hdnts", "verify", "code", "sid":
 			return true

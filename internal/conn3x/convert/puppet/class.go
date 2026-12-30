@@ -393,6 +393,9 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 	}
 	for _, p := range files {
 		f, err := pp.ReadFile(c.root, p)
+		if err == nil {
+			c.files[p] = &f // for shadowWhy, which looks for defines in every file read
+		}
 		if err != nil {
 			if convert.LinkOut(err) {
 				unknown("the main manifest's " + p + " is a link out of the control repo")
@@ -1143,8 +1146,6 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 				}
 				switch {
 				case r.why != "":
-				case forge[typ] != "" && s.c.shadowWhy(typ) != "":
-					r.why = s.c.shadowWhy(typ)
 				case secret != "":
 					r.why = secret
 				case bwhy != "":

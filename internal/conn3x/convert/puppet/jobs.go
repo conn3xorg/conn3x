@@ -57,17 +57,25 @@ import (
 // for their code.
 var forge = map[string]string{"apt::source": "puppetlabs-apt", "vcsrepo": "puppetlabs-vcsrepo"}
 
-// shadowWhy is why a resource of the Forge type typ stays for review when
-// a file on the modulepath may define typ, in place of the Forge module's,
-// or "". Only whether the file is there counts: the converter can't tell
-// the Forge module from a local one of the same name without reading its
-// code, and a local one may declare anything.
+// shadowWhy is why a resource of the Forge type typ stays for review
+// when the code Puppet reads may define typ in place of the Forge
+// module's, or "": a define or class of that name in any file the reader
+// read, or a file Puppet autoloads typ from on the modulepath, which the
+// converter doesn't read. It can't tell the Forge module from a local one
+// of the same name without reading its code, and a local one may declare
+// anything. It runs once the catalog is compiled, so every file read
+// counts.
 func (c *catalog) shadowWhy(typ string) string {
 	var at string
-	for _, p := range c.autoload(typ) {
-		if _, err := c.root.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+	for _, p := range sortedFiles(c.files) {
+		if f := c.files[p]; f != nil && defines(f.Stmts, typ) {
 			at = p
 			break
+		}
+	}
+	for _, p := range c.autoload(typ) {
+		if _, err := c.root.Lstat(p); at == "" && !errors.Is(err, fs.ErrNotExist) {
+			at = p
 		}
 	}
 	if at == "" && !strings.Contains(typ, "::") {
@@ -86,12 +94,41 @@ func (c *catalog) shadowWhy(typ string) string {
 	if at == "" {
 		return ""
 	}
-	return "is a " + typ + ", and " + at + " on the modulepath may define it in place of " + forge[typ] + "'s, whose documented parameters the converter maps; it doesn't read that code, which may declare anything, so the resource stays for review"
+	return "is a " + typ + ", and " + at + " may define it in place of " + forge[typ] + "'s, whose documented parameters the converter maps; it doesn't follow that code, which may declare anything, so the resource stays for review"
+}
+
+// defines is whether ss, or a statement within them, defines a class or
+// defined type named typ, or is a class or define the reader refused, as
+// one inside a block, which may be one.
+func defines(ss []pp.Stmt, typ string) bool {
+	for i := range ss {
+		s := &ss[i]
+		switch {
+		case (s.Kind == pp.Define || s.Kind == pp.Class) && strings.EqualFold(strings.TrimPrefix(s.Name, "::"), typ),
+			s.Kind == pp.Unknown && (strings.HasPrefix(s.Why, "defines a define ") || strings.HasPrefix(s.Why, "defines a class ")),
+			defines(s.Body, typ):
+			return true
+		}
+		for _, b := range s.Branches {
+			if defines(b.Body, typ) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sortedFiles(m map[string]*pp.File) []string {
+	keys := map[string]string{}
+	for k := range m {
+		keys[k] = ""
+	}
+	return sortedKeys(keys)
 }
 
 // forgeNote is the note on a step converted from the Forge type typ.
 func forgeNote(typ string) string {
-	return "This step follows " + forge[typ] + "'s documented " + typ + ", as the version CI pins behaved under OpenVox; nothing on the modulepath defines " + typ + ", so check the hosts get it from " + forge[typ] + " and not from a module of your own."
+	return "This step follows " + forge[typ] + "'s documented " + typ + ", as the version CI pins behaved under OpenVox; no file the converter read defines " + typ + ", and no file Puppet would autoload it from is on the modulepath, so check the hosts get it from " + forge[typ] + " and not from a module of your own."
 }
 
 var (
@@ -565,6 +602,9 @@ func (c *catalog) yumrepo(r *resource) (string, []attr, string) {
 // aptSource converts an apt::source, from puppetlabs-apt, to a
 // repository step, from the parameters the module documents.
 func (c *catalog) aptSource(r *resource) (string, []attr, string) {
+	if why := c.shadowWhy(r.typ); why != "" {
+		return "", nil, why
+	}
 	if why := other(r, "location", "release", "repos", "key", "ensure", "comment", "notify_update"); why != "" {
 		return "", nil, why
 	}
@@ -679,6 +719,9 @@ func (c *catalog) aptSource(r *resource) (string, []attr, string) {
 // git, to a git step, from the parameters the module documents. The
 // source is never quoted: it can hold a login.
 func (c *catalog) vcsrepo(r *resource) (string, []attr, string) {
+	if why := c.shadowWhy(r.typ); why != "" {
+		return "", nil, why
+	}
 	if why := other(r, "ensure", "provider", "source", "revision", "depth", "identity", "submodules", "path", "keep_local_changes"); why != "" {
 		return "", nil, why
 	}

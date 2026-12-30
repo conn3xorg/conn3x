@@ -202,6 +202,7 @@ func TestSecretQuery(t *testing.T) {
 	for raw, want := range map[string]bool{
 		"sv=2020&sig=abc%3D": true, "X-Amz-Signature=a": true, "X-Goog-Signature=a": true, "code=a": true, "sid=a": true,
 		"access_token=a": true, "Authorization=a": true, "st=a": true, "v=1&arch=x86_64": false, "page=2": false,
+		"+sig=a": true, "%2Bsig=a": true, "%20sig=a": true, "sig[]=a": true, "X-Amz-Signature%5B%5D=a": true, "+page[]=2": false,
 	} {
 		if got := SecretQuery(raw, true); got != want {
 			t.Errorf("%s: %v", raw, got)

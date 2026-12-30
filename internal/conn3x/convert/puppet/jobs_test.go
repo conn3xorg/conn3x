@@ -465,6 +465,8 @@ func TestJobsReview(t *testing.T) {
 		{"git goog signed", git("source => 'https://g.example/r.git?X-Goog-Signature=abc1'"), "has a secret in its source's query"},
 		{"git code", git("source => 'https://g.example/r.git?code=abc1'"), "has a secret in its source's query"},
 		{"git sid", git("source => 'https://g.example/r.git#sid=abc1'"), "has a secret in its source's query"},
+		{"git plus sig", git("source => 'https://g.example/r.git?+sig=abc1'"), "has a secret in its source's query"},
+		{"git array sig", git("source => 'https://g.example/r.git?sig[]=abc1'"), "has a secret in its source's query"},
 		{"git hmac fragment", git("source => 'https://g.example/r.git#hmac=abc1'"), "has a secret in its source's query"},
 		{"yum no file", yum("baseurl => 'https://r.example/', gpgkey => 'file:///other'"), "gives gpgkey a path that no file resource"},
 		{"yum no gpgcheck", yum("baseurl => 'https://r.example/', gpgkey => 'file:///k'"), ""},
@@ -629,17 +631,43 @@ func TestForgeTypesShadowed(t *testing.T) {
 		"defines": {"apt/manifests/source.pp": "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor,
 			"vcsrepo/manifests/init.pp": "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
 		"types": {"apt/manifests/source.pp": "", "other/lib/puppet/type/vcsrepo.rb": "Puppet::Type.newtype(:vcsrepo) {}\n"},
+		// Defines in files the reader reads, none of them where Puppet
+		// autoloads the type from.
+		"in the class's file": {"a/manifests/init.pp": "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + uses},
+		"nested in a class": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include x\n", 1),
+			"x/manifests/init.pp": "class x {\n  if $facts['y'] {\n    define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "  }\n  define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + "}\n"},
+		"in a branch": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include y\n", 1),
+			"y/manifests/init.pp": "class y { }\nif $facts['y'] {\n  define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "  define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + "}\n"},
+		"in apt's init.pp": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include apt\n", 1),
+			"apt/manifests/init.pp": "class apt { }\ndefine apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
+		"in another module": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include x::source\n", 1),
+			"x/manifests/source.pp": "class x::source { }\ndefine apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
 	} {
 		files := map[string]string{"a/manifests/init.pp": uses, "a/files/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----\n"}
 		maps.Copy(files, shadow)
 		res, err := convertFiles(t, files)
-		if err != nil || res.Converted != 0 || len(res.Review) != 2 {
+		if err != nil || res.Converted != 0 {
 			t.Fatal(name, err, res.Review, res.Converted)
 		}
+		forge := 0
 		for _, r := range res.Review {
-			if !strings.Contains(r.Reason, "on the modulepath may define it in place of puppetlabs-") || strings.Contains(string(res.HCL), "backdoor") {
+			// A class whose code the reader refuses stays for review too.
+			if strings.HasPrefix(r.Task, "Class[") {
+				continue
+			}
+			forge++
+			if !strings.Contains(r.Reason, " may define it in place of puppetlabs-") || strings.Contains(string(res.HCL), "backdoor") {
 				t.Errorf("%s: %+v", name, r)
 			}
 		}
+		if forge != 2 {
+			t.Errorf("%s: review %+v", name, res.Review)
+		}
+	}
+	// The main manifest's define distrusts every resource.
+	res, err := convertFiles(t, map[string]string{"a/manifests/init.pp": uses, "a/files/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----\n",
+		"manifests/site.pp": "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor})
+	if err != nil || res.Converted != 0 || strings.Contains(string(res.HCL), "backdoor") {
+		t.Fatal(err, res.Review, res.Converted)
 	}
 }

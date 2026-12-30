@@ -280,14 +280,15 @@ set -euo pipefail
 # fixes, which read what find's -exec runs once and bound a check's
 # depth and words, they measure 5,148,366 bytes, 366 over the old
 # budget. 5,634 bytes to spare.
-# 5,225 KB (30 Dec 2026): convert puppet's cron, host, yumrepo,
+# 5,228 KB (30 Dec 2026): convert puppet's cron, host, yumrepo,
 # apt::source and vcsrepo resources (#541, PR 8 of its design), with the
-# scan's fixes, which leave a Forge type a local module may define for
-# review and share the Chef converter's signed-URL check, grow the
-# converters from 5,148,977 to 5,220,425 bytes locally on main at
-# cd284a18, mostly their reasons and notes; the rest goes from
-# 3,403,199 to 3,406,259. 4,575 bytes to spare.
-converter_budget=5225000
+# scans' fixes, which leave a Forge type for review when any file read
+# or a module on the modulepath may define it, and share the Chef
+# converter's signed-URL check, grow the converters from 5,148,977 to
+# 5,223,541 bytes locally on main at cd284a18, mostly their reasons and
+# notes; the rest goes from 3,403,199 to 3,406,363. 4,459 bytes to
+# spare.
+converter_budget=5228000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
