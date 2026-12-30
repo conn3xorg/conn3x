@@ -181,6 +181,7 @@ type catalog struct {
 	hostSteps       int                  // steps made for values hosts may get
 	whole           bool                 // the value settle is given may be a host read, or what a template renders
 	renders         map[string]*rendered // what epp() renders, by the text that stands for each
+	eppStack        []string             // the templates being rendered, outermost first
 }
 
 const (

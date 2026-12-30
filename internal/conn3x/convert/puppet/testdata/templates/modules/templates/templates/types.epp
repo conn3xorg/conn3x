@@ -1,0 +1,2 @@
+<%- | String $s = 'd', Optional[String] $o, Integer $i = 1, $u, Numeric $n, Hash $h, Any $a, Optional[Integer] $oi = 3, Array[String] $l | -%>
+[<%= $s %>][<%= $o %>][<%= $i %>][<%= $u %>][<%= $n %>][<%= $oi %>]<% $l.each |$x| { %><%= $x %><% } %>

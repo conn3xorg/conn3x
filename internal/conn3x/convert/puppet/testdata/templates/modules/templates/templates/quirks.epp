@@ -1,0 +1,9 @@
+a<%# a %%> b %>c
+a<%# x %%%> b %>c
+<%%%>
+%<%# c %>%>
+<%%%%>|x<%%>y|a %%%> b
+<%= $h['%>'] # a %> in a comment
+ %> z
+<%= "${h['%>']}" %>|<%= "a${h["}"]}c" %>
+a<% if true { %> <% } %>b|a<% if true { %>x<% } else { %><% } %>b|a<% if false { %><% } elsif true { %>y<% } %>b|a<% [1].each |$x| { %><% } %>b

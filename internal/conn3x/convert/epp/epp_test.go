@@ -6,6 +6,7 @@ package epp
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // flat writes nodes back as text, a print as [code] and a loop as
@@ -75,9 +76,30 @@ func TestParse(t *testing.T) {
 		{"nested", "<% $a.each |$x| { %><% $b.each |$y| { %>[<% } %><% } %>", "{x in $a: {y in $b: [}}"},
 		{"params", "<%# c %>  <%- | String $a | -%>\nb", "b"},
 		{"params keep", "<%- | $a | %>\nb", "\nb"},
+		// As templates.openvox.json records: a comment passes over %%>,
+		// and each run of text has its own %%> written as %>.
+		{"comment %%>", "a<%# a %%> b %>c", "ac"},
+		{"comment %%%>", "a<%# x %%%> b %>c", "ac"},
+		{"literal then %>", "<%%%>", "<%%>"},
+		{"text around a comment", "%<%# c %>%>", "%%>"},
+		{"literal then %%>", "<%%%%>", "<%%>"},
+		{"literal then >", "x<%%>y", "x<%>y"},
+		{"three %", "a %%%> b", "a %%> b"},
+		{"code comment", "<%= 'x' # c %>\n %> z", "['x' # c %>] z"},
+		{"interpolation", `<%= "${'%>'}" %>`, `["${'%>'}"]`},
+		{"nested quotes", `<%= "a${"b"}c" %>`, `["a${"b"}c"]`},
+		{"interpolated hash", `<%= "${ {'a' => '}'}['a'] }" %>`, `["${ {'a' => '}'}['a'] }"]`},
+		{"space in an if", "a<% if t { %> <% } %>b", "a b"},
+		{"empty else", "a<% if t { %>x<% } else { %><% } %>b", "axb"},
+		{"empty then", "a<% if f { %><% } elsif t { %>y<% } %>b", "ayb"},
+		{"empty each", "a<% $l.each |$x| { %><% } %>b", "a{x in $l: }b"},
+		{"nested quote close", `<%= "${h["%>"]}" %>`, `["${h["%>"]}"]`},
+		{"print fills", "<% if t { %><%= x %><% } %>", "[x]"},
+		{"if fills", "<% if t { %><% if t { %>x<% } %><% } %>", "x"},
+		{"each fills", "<% if t { %><% $l.each |$i| { %>a<% } %><% } %>", "{i in $l: a}"},
 	} {
 		var params string
-		got, why := Parse("t.epp", c.src, handler(&params))
+		got, why, _ := Parse("t.epp", c.src, handler(&params))
 		if c.name == "print left" {
 			// <%-= is <%- with =, which isn't Puppet that converts.
 			if !strings.HasPrefix(why, "has Puppet in a <% %> tag") {
@@ -109,12 +131,45 @@ func TestParse(t *testing.T) {
 		"<% | %>":                                         "has a parameter tag that doesn't end in |",
 		"<% | bad | %>":                                   "bad (t.epp line 1)",
 		"\uFEFFa":                                         "starts with a byte order mark",
-		"a\r\n":                                           "has a carriage return",
+		"<% if t { %><% } else { %><% } %>":               "has an if with nothing in any branch",
+		"<% $l.each |$x| { %><% if t { %><% } %><% } %>": "has an if with nothing in any branch",
+		"<%= $a =~ /%>/ %>": "has a tag with a / or an @",
+		"<%= @(E) %>":       "has a tag with a / or an @",
+		"<%= 1 # c %>":      "has a <% that doesn't close",
+		`<%= "${x %>`:       "has a <% that doesn't close",
+		`<%= "${'x}" %>`:    "has a <% that doesn't close",
+		"<%= 'x %>":         "has a <% that doesn't close",
+		"a\r\n":             "has a carriage return",
 	} {
 		var params string
-		if _, why := Parse("t.epp", src, handler(&params)); !strings.HasPrefix(why, want) {
+		if _, why, _ := Parse("t.epp", src, handler(&params)); !strings.HasPrefix(why, want) {
 			t.Errorf("%q: %s; want %s", src, why, want)
 		}
+	}
+}
+
+// Puppet refuses an if or unless with nothing in it, on or off, at the
+// top of the template, as OpenVox did.
+func TestParseFatal(t *testing.T) {
+	for _, src := range []string{"a<% if t { %><% } %>b", "a<% unless t { %><%# c %><% } %>b", "a<% if f { -%>\n<% } elsif f { %><% } %>b"} {
+		var params string
+		if _, why, fatal := Parse("t.epp", src, handler(&params)); !fatal || !strings.HasPrefix(why, "has an ") || !strings.Contains(why, " with nothing in it, which Puppet takes as having no effect (t.epp line ") {
+			t.Errorf("%q: %v %s", src, fatal, why)
+		}
+	}
+}
+
+// Comments don't make a parse slower than the template's length: a
+// megabyte of them takes well under a second.
+func TestParseLinear(t *testing.T) {
+	src := strings.Repeat("a\n<%#%>", 1<<20/7)
+	var params string
+	start := time.Now()
+	if nodes, why, _ := Parse("t.epp", src, handler(&params)); why != "" || len(nodes) != 1 {
+		t.Fatal(why)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("took %s", d)
 	}
 }
 
@@ -132,7 +187,7 @@ func TestParseHandlerWhy(t *testing.T) {
 		"<% if x { %><% } %>":         "no test (t.epp line 1)",
 		"<% $l.each |$i| { %><% } %>": "no each (t.epp line 1)",
 	} {
-		if _, why := Parse("t.epp", src, h); why != want {
+		if _, why, _ := Parse("t.epp", src, h); why != want {
 			t.Errorf("%q: %s; want %s", src, why, want)
 		}
 	}
@@ -147,14 +202,16 @@ func FuzzParse(f *testing.F) {
 		"<% $l.each |$x| { -%>\n- <%= $x %>\n<% } -%>\n",
 		"<% if f { %>a<% } elsif t { %>b<% } else { %>c<% } %><% unless t { %>d<% } %>",
 		"i <%% j %%> k %%> <%# c -%> <%#- d %> <%= '%>' %>",
+		"a<%# a %%> b %>c<%%%>%<%# c %>%><%= 'x' # c %>\n %> z<%= \"${h['%>']}\" %>",
+		"a<% if t { %><% } %>b<% if f { %><% } elsif t { %>y<% } else { %><% } %>",
 	} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
 		var params string
-		nodes, why := Parse("t.epp", src, handler(&params))
-		if why != "" && nodes != nil {
-			t.Fatalf("nodes and a reason: %s", why)
+		nodes, why, fatal := Parse("t.epp", src, handler(&params))
+		if why != "" && nodes != nil || fatal && why == "" {
+			t.Fatalf("nodes %v, fatal %v and the reason %q", nodes != nil, fatal, why)
 		}
 	})
 }

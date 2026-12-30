@@ -10,11 +10,14 @@
 // is behind the whitespace rules: <%- drops the spaces and tabs right
 // before the tag, whatever comes before them on the line, and -%> drops
 // the spaces and tabs right after it and then one line break, if there's
-// one; a <%# comment trims the same way, with a - after the #. Without
-// a - nothing is trimmed. <%% writes <%, and %%> writes %>.
+// one; a <%# comment trims the same way, with a - after the #, and
+// ends at the first %> that isn't %%>. Without a - nothing is trimmed.
+// <%% writes <%, and %%> writes %> within each run of text between
+// tags. Puppet refuses an if or unless with nothing in it.
 package epp
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"strings"
@@ -51,6 +54,7 @@ var (
 type frame struct {
 	kw                        string // if, unless or each
 	outer, live, taken, else_ bool
+	filled                    bool // a branch, or the loop's body, has text, a print or a tag of code
 	loop                      *Node
 }
 
@@ -58,9 +62,17 @@ type parser struct {
 	h     Handler
 	root  []Node
 	stack []*frame
+	fatal bool // Puppet refuses the template
 }
 
 func (p *parser) live() bool { return len(p.stack) == 0 || p.stack[len(p.stack)-1].live }
+
+// fill marks the innermost if or loop as holding something.
+func (p *parser) fill() {
+	if len(p.stack) > 0 {
+		p.stack[len(p.stack)-1].filled = true
+	}
+}
 
 func (p *parser) add(n Node) {
 	if !p.live() || n.Text == "" && n.Print == "" && n.LoopVar == "" {
@@ -76,16 +88,20 @@ func (p *parser) add(n Node) {
 	*out = append(*out, n)
 }
 
-// Parse reads src, the template at path, or says why it can't.
-func Parse(path, src string, h Handler) ([]Node, string) {
+// Parse reads src, the template at path, or says why it can't; fatal
+// is whether that's a template Puppet refuses, so the catalog fails.
+func Parse(path, src string, h Handler) (nodes []Node, why string, fatal bool) {
 	switch {
 	case strings.Contains(src, "\r"):
-		return nil, "has a carriage return, which the converter doesn't keep apart from a line break"
+		return nil, "has a carriage return, which the converter doesn't keep apart from a line break", false
 	case strings.HasPrefix(src, "\uFEFF"):
-		return nil, "starts with a byte order mark"
+		return nil, "starts with a byte order mark", false
 	}
 	p := &parser{h: h}
-	var text strings.Builder
+	// text is what's come since the last tag that writes or runs
+	// anything; a comment doesn't end it. Each run of text between tags
+	// has its %%> written as %>, as Puppet does, apart from the next.
+	var text []byte
 	pos := 0
 	// first is whether only comments have come so far, where the
 	// parameter tag may go.
@@ -93,18 +109,18 @@ func Parse(path, src string, h Handler) ([]Node, string) {
 	for {
 		i := strings.Index(src[pos:], "<%")
 		if i < 0 {
-			text.WriteString(src[pos:])
+			text = append(text, strings.ReplaceAll(src[pos:], "%%>", "%>")...)
 			break
 		}
-		text.WriteString(src[pos : pos+i])
+		text = append(text, strings.ReplaceAll(src[pos:pos+i], "%%>", "%>")...)
 		start := pos + i
 		pos = start + 2
 		if strings.HasPrefix(src[pos:], "%") {
-			text.WriteString("<%")
+			text = append(text, "<%"...)
 			pos++
 			continue
 		}
-		at := fmt.Sprintf(" (%s line %d)", path, 1+strings.Count(src[:start], "\n"))
+		at := func() string { return fmt.Sprintf(" (%s line %d)", path, 1+strings.Count(src[:start], "\n")) }
 		kind := byte(0)
 		if pos < len(src) && strings.IndexByte("=#-", src[pos]) >= 0 {
 			kind = src[pos]
@@ -113,12 +129,15 @@ func Parse(path, src string, h Handler) ([]Node, string) {
 		ltrim := kind == '-' || kind == '#' && strings.HasPrefix(src[pos:], "-")
 		var end int
 		if kind == '#' {
-			end = strings.Index(src[pos:], "%>")
+			end = commentEnd(src[pos:])
 		} else {
-			end = closeIndex(src[pos:])
+			end = closeIndex(src[pos:], 0)
 		}
-		if end < 0 {
-			return nil, "has a <% that doesn't close" + at
+		switch {
+		case end == -2:
+			return nil, "has a tag with a / or an @, such as a regex, a /* comment or a heredoc, which the converter doesn't follow to the tag's end" + at(), false
+		case end < 0:
+			return nil, "has a <% that doesn't close" + at(), false
 		}
 		code := src[pos : pos+end]
 		pos += end + 2
@@ -126,80 +145,118 @@ func Parse(path, src string, h Handler) ([]Node, string) {
 		if rtrim {
 			code = code[:len(code)-1]
 		}
-		lit := text.String()
 		if ltrim {
-			lit = strings.TrimRight(lit, " \t")
+			text = bytes.TrimRight(text, " \t")
 		}
-		text.Reset()
 		if rtrim {
 			rest := strings.TrimLeft(src[pos:], " \t")
 			pos = len(src) - len(strings.TrimPrefix(rest, "\n"))
 		}
 		if kind == '#' {
 			// A comment writes nothing; the text around it joins up.
-			text.WriteString(lit)
 			continue
 		}
+		lit := string(text)
+		text = text[:0]
 		code = strings.TrimSpace(code)
 		if kind != '=' && strings.HasPrefix(code, "|") {
 			if !first || lit != "" {
-				return nil, "has a parameter tag after text or another tag, which Puppet refuses" + at
+				return nil, "has a parameter tag after text or another tag, which Puppet refuses" + at(), false
 			}
 			first = false
 			if len(code) < 2 || !strings.HasSuffix(code, "|") {
-				return nil, "has a parameter tag that doesn't end in |" + at
+				return nil, "has a parameter tag that doesn't end in |" + at(), false
 			}
 			if why := h.Params(code[1 : len(code)-1]); why != "" {
-				return nil, why + at
+				return nil, why + at(), false
 			}
 			continue
 		}
 		first = false
+		if lit != "" {
+			p.fill()
+		}
 		p.add(Node{Text: lit})
 		if kind == '=' {
+			p.fill()
 			hcl, why := h.Print(code, p.live())
 			if why != "" {
-				return nil, why + at
+				return nil, why + at(), false
 			}
 			p.add(Node{Print: hcl})
 			continue
 		}
 		if why := p.stmt(code); why != "" {
-			return nil, why + at
+			return nil, why + at(), p.fatal
 		}
 	}
 	if len(p.stack) > 0 {
-		return nil, "has an " + p.stack[len(p.stack)-1].kw + " that doesn't end"
+		return nil, "has an " + p.stack[len(p.stack)-1].kw + " that doesn't end", false
 	}
-	p.add(Node{Text: text.String()})
-	return fixText(p.root), ""
+	p.add(Node{Text: string(text)})
+	return p.root, "", false
 }
 
-// fixText writes %%> as %>, as Puppet does in a template's text.
-func fixText(nodes []Node) []Node {
-	for i := range nodes {
-		nodes[i].Text = strings.ReplaceAll(nodes[i].Text, "%%>", "%>")
-		nodes[i].Body = fixText(nodes[i].Body)
+// commentEnd is where %> ends a comment in s: Puppet passes over %%>.
+func commentEnd(s string) int {
+	for off := 0; ; {
+		k := strings.Index(s[off:], "%>")
+		if k < 0 {
+			return -1
+		}
+		if off+k == 0 || s[off+k-1] != '%' {
+			return off + k
+		}
+		off += k + 2
 	}
-	return nodes
 }
 
-// closeIndex is where %> first ends a tag in s, outside quotes.
-func closeIndex(s string) int {
-	quote := byte(0)
+// closeIndex is where %> first ends a tag in s, outside quotes, a ${ }
+// in double quotes and # comments, or, with depth, the } that closes a
+// ${. It's -2 at a / or an @, which may start a regex, a comment or a
+// heredoc the converter doesn't follow, and -1 when nothing closes.
+func closeIndex(s string, depth int) int {
 	for i := 0; i < len(s); i++ {
-		switch {
-		case quote != 0:
-			switch s[i] {
-			case '\\':
-				i++
-			case quote:
-				quote = 0
+		switch c := s[i]; {
+		case c == '/' || c == '@':
+			return -2
+		case c == '#':
+			nl := strings.IndexByte(s[i:], '\n')
+			if nl < 0 {
+				return -1
 			}
-		case s[i] == '\'' || s[i] == '"':
-			quote = s[i]
-		case strings.HasPrefix(s[i:], "%>"):
+			i += nl
+		case c == '\'':
+			for i++; i < len(s) && s[i] != '\''; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
+		case c == '"':
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				switch {
+				case s[i] == '\\':
+					i++
+				case strings.HasPrefix(s[i:], "${"):
+					// The } that closes it, past what's quoted inside.
+					k := closeIndex(s[i+2:], 1)
+					if k < 0 {
+						return k
+					}
+					i += 2 + k
+				}
+			}
+		case depth > 0 && c == '{':
+			depth++
+		case depth > 0 && c == '}':
+			if depth--; depth == 0 {
+				return i
+			}
+		case depth == 0 && strings.HasPrefix(s[i:], "%>"):
 			return i
+		}
+		if i >= len(s) {
+			break
 		}
 	}
 	return -1
@@ -212,6 +269,7 @@ func (p *parser) stmt(code string) string {
 	}
 	live := p.live()
 	if m := ifTag.FindStringSubmatch(code); m != nil {
+		p.fill()
 		ok, why := p.h.Test(m[2], live)
 		ok = ok != (m[1] == "unless")
 		p.stack = append(p.stack, &frame{kw: m[1], outer: live, live: live && ok, taken: ok})
@@ -227,6 +285,7 @@ func (p *parser) stmt(code string) string {
 		return why
 	}
 	if m := eachTag.FindStringSubmatch(code); m != nil {
+		p.fill()
 		v, list, why := p.h.Each(m[1], m[2], live)
 		p.stack = append(p.stack, &frame{kw: "each", outer: live, live: live, loop: &Node{LoopVar: v, List: list}})
 		return why
@@ -236,6 +295,15 @@ func (p *parser) stmt(code string) string {
 		top.live, top.else_ = top.outer && !top.taken, true
 	case code == "}" && top != nil:
 		p.stack = p.stack[:len(p.stack)-1]
+		switch {
+		case top.loop != nil || top.filled:
+		case len(p.stack) == 0 && !top.else_:
+			// As OpenVox refused one, on or off, with or without elsif.
+			p.fatal = true
+			return "has an " + top.kw + " with nothing in it, which Puppet takes as having no effect"
+		default:
+			return "has an " + top.kw + " with nothing in any branch, in another block or with an else, which the converter can't say Puppet takes"
+		}
 		if top.loop != nil {
 			p.h.EndEach()
 			p.add(*top.loop)

@@ -16,5 +16,15 @@
   "templates::host app1": {"ok": true, "files": {"host":"Welcome. the default motd\n"}},
   "templates::host web1": {"ok": true, "files": {"host":"Welcome. web1's own\n"}},
   "templates::prints app1": {"ok": true, "files": {"prints":"n=16 yes=true nothing=[]\ndollar=${x} %{y}\ntext ${a} %{b} $${c} 100%\n"}},
-  "templates::prints web1": {"ok": true, "files": {"prints":"n=16 yes=true nothing=[]\ndollar=${x} %{y}\ntext ${a} %{b} $${c} 100%\n"}}
+  "templates::prints web1": {"ok": true, "files": {"prints":"n=16 yes=true nothing=[]\ndollar=${x} %{y}\ntext ${a} %{b} $${c} 100%\n"}},
+  "templates::quirks app1": {"ok": true, "files": {"quirks":"ac\nac\n<%%>\n%%>\n<%%>|x<%>y|a %%> b\np z\np|aqc\na b|axb|ayb|ab\n"}},
+  "templates::quirks web1": {"ok": true, "files": {"quirks":"ac\nac\n<%%>\n%%>\n<%%>|x<%>y|a %%> b\np z\np|aqc\na b|axb|ayb|ab\n"}},
+  "templates::empty_if app1": {"ok": false, "files": {}},
+  "templates::empty_if web1": {"ok": false, "files": {}},
+  "templates::badtype app1": {"ok": false, "files": {}},
+  "templates::badtype web1": {"ok": false, "files": {}},
+  "templates::baddefault app1": {"ok": false, "files": {}},
+  "templates::baddefault web1": {"ok": false, "files": {}},
+  "templates::types app1": {"ok": true, "files": {"types":"[d][][16][][1][3]pq\n"}},
+  "templates::types web1": {"ok": true, "files": {"types":"[d][][16][][1][3]pq\n"}}
 }

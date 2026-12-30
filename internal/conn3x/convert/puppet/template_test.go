@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -85,8 +87,10 @@ func renderTemplates(t *testing.T, res, hd convert.Result, node string) (map[str
 // renders, on each node, the bytes OpenVox wrote: every way a tag trims,
 // loops, conditions on what Puppet takes as true, a parameter tag with
 // defaults, what <%= %> prints, and a value Hiera sets on one node; and
-// that where OpenVox refused the catalog, for a parameter missing or not
-// declared, or a class's local variable, nothing converts.
+// that where OpenVox refused the catalog, for a parameter missing, not
+// declared or not of its type, a class's local variable, or an if with
+// nothing in it, nothing converts. It also holds where a tag ends and
+// how %%> is written, and parameters of each type the converter checks.
 // templates.openvox.json is written by puppet.gen.sh templates.
 func TestTemplateMatchesOpenVox(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "templates.openvox.json"))
@@ -100,7 +104,7 @@ func TestTemplateMatchesOpenVox(t *testing.T) {
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	if len(want) != 18 {
+	if len(want) != 28 {
 		t.Fatalf("OpenVox applied %d classes and nodes", len(want))
 	}
 	repo := filepath.Join("testdata", "templates")
@@ -117,9 +121,12 @@ func TestTemplateMatchesOpenVox(t *testing.T) {
 		}
 		if !w.OK {
 			why := map[string]string{
-				"templates::missing": "renders templates/tag.epp without $name, which has no default, so Puppet refuses the catalog",
-				"templates::extra":   "passes templates/tag.epp $colour, which its parameter tag doesn't declare, so Puppet refuses the catalog",
-				"templates::scope":   "reads $local, which isn't set in templates/scope.epp",
+				"templates::missing":    "renders templates/tag.epp without $name, which has no default, so Puppet refuses the catalog",
+				"templates::extra":      "passes templates/tag.epp $colour, which its parameter tag doesn't declare, so Puppet refuses the catalog",
+				"templates::scope":      "reads $local, which isn't set in templates/scope.epp",
+				"templates::empty_if":   "renders templates/empty_if.epp, which has an if with nothing in it, which Puppet takes as having no effect (templates/templates/empty_if.epp line 1), so Puppet refuses the catalog",
+				"templates::badtype":    "gives templates/types.epp's $i a value that isn't of its data type, Integer, so Puppet refuses the catalog",
+				"templates::baddefault": "gives templates/baddefault.epp's $v a value that isn't of its data type, Boolean, so Puppet refuses the catalog",
 			}[class]
 			if res.Converted != 0 || len(res.Review) != 1 || why == "" || !strings.Contains(res.Review[0].Reason, why) {
 				t.Errorf("%s: OpenVox failed, and %d steps convert, review %+v", run, res.Converted, res.Review)
@@ -184,6 +191,12 @@ func TestConvertClassTemplateReview(t *testing.T) {
 		{"control", "epp('a/t.epp', { 'v' => \"a\\u0001\" })", "<%= $v %>", "prints a control character"},
 		{"list NFC", "epp('a/t.epp', { 'v' => [\"e\u0301\"] })", "<% $v.each |$i| { %><% } %>", "walks a list with text that isn't in Unicode NFC"},
 		{"not closed", "epp('a/t.epp')", "<% if true { %>", "has an if that doesn't end"},
+		{"self", "epp('a/t.epp')", "<%- | $v = epp('a/t.epp') | -%>", "renders a/t.epp inside itself, which Puppet never finishes"},
+		{"self in a tag", "epp('a/t.epp')", "<%= epp('a/t.epp') %>", "renders a/t.epp inside itself"},
+		{"sized type", "epp('a/t.epp', { 'v' => 'x' })", "<%- | String[1] $v | -%>", "declares $v with a data type the converter doesn't check"},
+		{"other type", "epp('a/t.epp', { 'v' => 'x' })", "<%- | Variant[String] $v | -%>", "declares $v with a data type the converter doesn't check"},
+		{"secret item", "epp('a/t.epp', { 'l' => ['hunter2'] })", "<% $l.each |$password| { %><%= $password %><% } %>", "names a loop's item $password, which looks like it holds a secret"},
+		{"regex", "epp('a/t.epp')", "<%= 'a' =~ /%>/ %>", "has a tag with a / or an @"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			files := map[string]string{"modules/a/manifests/init.pp": "class a {\n  file { '/srv/t': content => " + c.call + " }\n}\n", "modules/a/templates/t.epp": c.tmpl}
@@ -285,5 +298,41 @@ func TestConvertClassTemplateHost(t *testing.T) {
 	}
 	if string(res.Files["templates/a/t.tftpl"]) != "[${v}] ${a_p}\n" {
 		t.Errorf("%q", res.Files["templates/a/t.tftpl"])
+	}
+}
+
+// A template that renders itself, through a default or another
+// template, or templates nested past maxEppDepth, stay for review, and
+// quickly.
+func TestConvertClassTemplateRecursion(t *testing.T) {
+	chain := map[string]string{}
+	for i := 1; i <= maxEppDepth+1; i++ {
+		chain["modules/a/templates/c"+strconv.Itoa(i)+".epp"] = "<%- | $v = epp('a/c" + strconv.Itoa(i+1) + ".epp') | -%>"
+	}
+	chain["modules/a/templates/c"+strconv.Itoa(maxEppDepth+2)+".epp"] = "x"
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		why   string
+	}{
+		{"mutual", map[string]string{"modules/a/templates/t.epp": "<%- | $v = epp('a/u.epp') | -%>", "modules/a/templates/u.epp": "<%- | $v = epp('a/t.epp') | -%>"},
+			"renders a/t.epp inside itself, which Puppet never finishes"},
+		{"deep", chain, "renders templates inside templates more than 8 deep"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			call := map[string]string{"mutual": "a/t.epp", "deep": "a/c1.epp"}[c.name]
+			c.files["modules/a/manifests/init.pp"] = "class a {\n  file { '/srv/t': content => epp('" + call + "') }\n}\n"
+			start := time.Now()
+			res, err := convertRepo(t, c.files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, c.why) {
+				t.Fatalf("converted %d, review %+v; want %s", res.Converted, res.Review, c.why)
+			}
+			if d := time.Since(start); d > 2*time.Second {
+				t.Errorf("took %s", d)
+			}
+		})
 	}
 }

@@ -79,6 +79,15 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 			given[k.Str] = pv
 		}
 	}
+	// A default or a tag can call epp() again, the same template among them.
+	switch {
+	case slices.Contains(s.c.eppStack, name):
+		return v, "renders " + name + " inside itself, which Puppet never finishes"
+	case len(s.c.eppStack) >= maxEppDepth:
+		return v, "renders templates inside templates more than " + strconv.Itoa(maxEppDepth) + " deep, more than the converter follows"
+	}
+	s.c.eppStack = append(s.c.eppStack, name)
+	defer func() { s.c.eppStack = s.c.eppStack[:len(s.c.eppStack)-1] }()
 	raw, why := s.c.moduleFile(mod, "templates", rel, "renders the template ")
 	switch {
 	case why != "":
@@ -90,7 +99,10 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 	t.s.vars = given
 	h := epp.Handler{Params: func(code string) string { return t.params(code, given, v.Line) }, Print: t.print, Test: t.test, Each: t.each,
 		EndEach: func() { t.loops = t.loops[:len(t.loops)-1] }}
-	nodes, why := epp.Parse("templates/"+mod+"/"+rel, string(raw), h)
+	nodes, why, fatal := epp.Parse("templates/"+mod+"/"+rel, string(raw), h)
+	if fatal {
+		s.c.fail(s.file, v.Line, "renders "+name+", which "+why+", so Puppet refuses the catalog")
+	}
 	if s.c.failed != "" {
 		return v, "renders " + name + ", and " + s.c.failed
 	}
@@ -137,18 +149,27 @@ func (t *eppTmpl) params(code string, given map[string]pp.Value, line int) strin
 	declared := map[string]bool{}
 	for _, p := range ps {
 		declared[p.Name] = true
-		if v, ok := given[p.Name]; ok {
-			t.s.vars[p.Name] = v
-			continue
-		}
-		if p.Default == nil {
+		v, ok := given[p.Name]
+		// undef takes the default, as OpenVox did.
+		switch {
+		case ok && (v.Kind != pp.Undef || p.Default == nil):
+		case p.Default == nil:
 			t.s.c.fail(t.s.file, line, "renders "+t.r.src+" without $"+p.Name+", which has no default, so Puppet refuses the catalog")
 			return "fails"
+		default:
+			t.s.c.whole = true
+			var why string
+			if v, why = t.s.settle(*p.Default); why != "" {
+				return "has $" + p.Name + "'s default, which " + why
+			}
 		}
-		t.s.c.whole = true
-		v, why := t.s.settle(*p.Default)
-		if why != "" {
-			return "has $" + p.Name + "'s default, which " + why
+		switch {
+		case p.Type == nil:
+		case !knownType(*p.Type):
+			return "declares $" + p.Name + " with a data type the converter doesn't check, such as one with a size"
+		case !typeOK(*p.Type, v):
+			t.s.c.fail(t.s.file, line, "gives "+t.r.src+"'s $"+p.Name+" a value that isn't of its data type, "+p.Type.Str+", so Puppet refuses the catalog")
+			return "fails"
 		}
 		t.s.vars[p.Name] = v
 	}
@@ -159,6 +180,46 @@ func (t *eppTmpl) params(code string, given map[string]pp.Value, line int) strin
 		}
 	}
 	return ""
+}
+
+// maxEppDepth bounds templates rendered inside templates' tags and
+// defaults.
+const maxEppDepth = 8
+
+// scalars are the data types a value's kind settles.
+var scalars = map[string][]pp.Kind{"String": {pp.String}, "Integer": {pp.Int}, "Float": {pp.Float}, "Numeric": {pp.Int, pp.Float},
+	"Boolean": {pp.Bool}, "Hash": {pp.Hash}, "Array": {pp.Array}, "Undef": {pp.Undef}}
+
+// knownType is whether typeOK can check a value against t: Any, a
+// scalar, Hash or Array without parameters, Array[T] or Optional[T].
+func knownType(t pp.Value) bool {
+	switch n := len(t.Items); {
+	case t.Kind != pp.Type:
+		return false
+	case n == 1 && (t.Str == "Array" || t.Str == "Optional"):
+		return knownType(t.Items[0])
+	case n > 0:
+		return false
+	}
+	return t.Str == "Any" || scalars[t.Str] != nil
+}
+
+// typeOK is whether v is of t, a knownType.
+func typeOK(t, v pp.Value) bool {
+	switch {
+	case t.Str == "Any":
+		return true
+	case t.Str == "Optional":
+		return v.Kind == pp.Undef || typeOK(t.Items[0], v)
+	case !slices.Contains(scalars[t.Str], v.Kind):
+		return false
+	}
+	for _, it := range v.Items {
+		if t.Str == "Array" && len(t.Items) == 1 && !typeOK(t.Items[0], it) {
+			return false
+		}
+	}
+	return true
 }
 
 // expr reads code, and says why when it reads a loop's item other than
@@ -248,8 +309,11 @@ func (t *eppTmpl) test(code string, live bool) (bool, string) {
 }
 
 func (t *eppTmpl) each(list, name string, live bool) (string, string, string) {
-	if hclWord[name] {
+	switch {
+	case hclWord[name]:
 		return "", "", "names a loop's item $" + name + ", which templatefile reads as something else"
+	case convert.Secretish(name):
+		return "", "", "names a loop's item $" + name + ", which looks like it holds a secret; the converter writes none in the circuit"
 	}
 	v, why := t.expr(list, "walk")
 	t.loops = append(t.loops, name)

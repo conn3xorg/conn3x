@@ -53,6 +53,7 @@ func FuzzConvertClass(f *testing.F) {
 		"class a {\n  vcsrepo { '/srv/x': provider => git, ensure => latest, source => 'git@h:r.git', revision => 'v1', depth => '1', identity => '/k', submodules => false } -> Apt::Source['x']\n  apt::source { 'x': }\n}\n",
 		"class a ($p = 'x') {\n  file { '/srv/t': content => epp('a/t.epp', { 'v' => $p, 'l' => ['x', 1] }), mode => '0600' }\n}\n" +
 			"---epp\n<%- | $v, $l = [] | -%>\n<%= $v %> <%= $a::p %>\n<% $l.each |$i| { -%>\n<%= $i %>\n<% } -%>\n<% if $l[0] == 'X' { %>y<% } elsif $v { %>z<% } %>\n",
+		"class a {\n  file { '/srv/t': content => epp('a/t.epp', { 'v' => 'x', 'l' => [] }) }\n}\n---epp\n<%- | Integer $v, Array[String] $l = epp('a/t.epp') | -%>\n<% if true { %><% } %>",
 		"class a {\n  $t = epp('a/t.epp')\n  file { ['/srv/t', '/srv/u']: content => $t }\n  a::d { 'i': v => $t }\n}\n---epp\n  <%# c -%>\n<%- if true { -%>  a<%%b%%>\n<% } %>",
 	} {
 		f.Add(s)
