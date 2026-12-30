@@ -32,6 +32,8 @@ var (
 	bigP = setOf("unzip zip 7z 7za 7zr sqlcmd bcp")
 	// shKeyword are words of sh's own a program comes after.
 	shKeyword = setOf("if then do else elif while until ! { ( time")
+	// sshProg are the programs whose -o takes an ssh option.
+	sshProg = setOf("ssh scp sftp")
 	// findExec are find's actions that run a command, up to ; or +.
 	findExec = setOf("-exec -execdir -ok -okdir")
 	// sshOpts are ssh's -o options, which aren't secrets by name.
@@ -93,7 +95,15 @@ func assigns(w string) bool {
 	for i := 0; i < len(w); i++ {
 		// Secretish reads a name as words, so a,password is password.
 		if w[i] == '=' {
-			if convert.Secretish(strings.TrimLeft(w[start:i], "-")) {
+			name, value := strings.TrimLeft(w[start:i], "-"), w[i+1:]
+			// mount's credentials=FILE names the file that holds them.
+			file := strings.EqualFold(name, "credentials") && strings.HasPrefix(value, "/")
+			if !file && convert.Secretish(name) {
+				return true
+			}
+			// user=name%password, as mount.cifs takes it, or name:password.
+			v, _, _ := strings.Cut(value, ",")
+			if (strings.EqualFold(name, "user") || strings.EqualFold(name, "username")) && strings.ContainsAny(v, "%:") {
 				return true
 			}
 			start = i + 1
@@ -337,10 +347,27 @@ func pass(words []string, ps []prog, i int) bool {
 
 // credential is whether a command line may pass a secret on it.
 func credential(s string) bool {
-	if convert.LooksSecret(s) || sqlSecret.MatchString(s) {
+	return (&lineCheck{words: maxCheckWords}).check(s, 0)
+}
+
+// maxDepth and maxCheckWords bound the commands within commands a check
+// reads, and the words it reads in all: past either, the line stays for
+// review.
+const (
+	maxDepth      = 8
+	maxCheckWords = 100_000
+)
+
+type lineCheck struct{ words int }
+
+func (c *lineCheck) check(s string, depth int) bool {
+	if depth > maxDepth || convert.LooksSecret(s) || sqlSecret.MatchString(s) {
 		return true
 	}
 	for _, words := range segments(s) {
+		if c.words -= len(words); c.words < 0 {
+			return true
+		}
 		ps := programs(words)
 		has := setOf("")
 		for _, w := range words {
@@ -349,8 +376,8 @@ func credential(s string) bool {
 				has["ldap"] = true
 			}
 		}
-		for i, w := range words {
-			next := ""
+		for i := 0; i < len(words); i++ {
+			w, next := words[i], ""
 			if i+1 < len(words) {
 				next = words[i+1]
 			}
@@ -360,7 +387,7 @@ func credential(s string) bool {
 			if strings.ContainsAny(w, " \t\n") {
 				// A flag's value after its =, as --to-command='mysql -p...'.
 				k, v, eq := strings.Cut(w, "=")
-				if credential(w) || eq && !strings.ContainsAny(k, " \t\n") && credential(v) {
+				if c.check(w, depth+1) || eq && !strings.ContainsAny(k, " \t\n") && c.check(v, depth+1) {
 					return true
 				}
 				// Its words are that command's, read there.
@@ -373,18 +400,25 @@ func credential(s string) bool {
 				for k < len(words) && words[k] != ";" && words[k] != "+" {
 					k++
 				}
-				if credential(strings.Join(quoteAll(words[i+1:k]), " ")) {
+				if c.check(strings.Join(quoteAll(words[i+1:k]), " "), depth+1) {
 					return true
 				}
+				// What it runs was read there, and isn't read again here.
+				i = k
+				continue
 			}
 			if w == "set" && i > 0 && words[i-1] == "configure" && has["aws"] && convert.Secretish(next) {
 				return true
 			}
-			// ssh's -o Name=value names an option, not a secret.
-			if n, _, ok := strings.Cut(w, "="); ok && i > 0 && words[i-1] == "-o" && sshOpts[strings.ToLower(n)] && !strings.Contains(w, ",") {
-				continue
-			}
 			op, known := ownerOf(ps, i)
+			// ssh's -o Name=value, or -oName=value, names an option, not
+			// a secret.
+			if known && sshProg[op.name] && !strings.Contains(w, ",") {
+				n, _, ok := strings.Cut(strings.TrimPrefix(w, "-o"), "=")
+				if ok && sshOpts[strings.ToLower(n)] && (i > 0 && words[i-1] == "-o" || strings.HasPrefix(w, "-o")) {
+					continue
+				}
+			}
 			o := ""
 			if known {
 				o = op.name

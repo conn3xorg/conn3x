@@ -6,6 +6,7 @@ package puppet
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
@@ -244,6 +245,11 @@ func TestExecSecretsNeverShown(t *testing.T) {
 		"exec { 'k': command => '/usr/bin/aws configure set aws_secret_access_key " + s + "', creates => '/x' }",
 		"exec { 'k': command => '/usr/bin/aws configure set aws_session_token " + s + "', creates => '/x' }",
 		"exec { 'k': command => \"/usr/bin/rsync -a -e 'ssh -o ProxyCommand=\\\"sshpass -p" + s + " ssh j\\\"' /a h:/b\", creates => '/x' }",
+		// The sixth: -o names an ssh option only for ssh, scp and sftp.
+		"exec { 'k': command => '/bin/mount -t cifs -o user=admin%" + s + " //h/s /mnt', creates => '/x' }",
+		"exec { 'k': command => '/bin/mount -t cifs -o username=a,password=" + s + " //h/s /mnt', creates => '/x' }",
+		"exec { 'k': command => '/bin/mount -o PasswordAuthentication=" + s + " /a /b', creates => '/x' }",
+		"exec { 'k': command => '/bin/mount -t cifs -o credentials=/etc/c,password=" + s + " //h/s /mnt', creates => '/x' }",
 		// A title that may hold one, wherever a ref names it: a duplicate,
 		// a cycle, a refresh and a relationship with nothing.
 		"exec { 'TOKEN=" + s + " /bin/true': creates => '/x' }\n  exec { 'TOKEN=" + s + " /bin/true ': command => '/bin/true', creates => '/x' }",
@@ -319,6 +325,9 @@ func TestExecCommonCommandsConvert(t *testing.T) {
 		"/usr/bin/find /srv -name x -exec chmod 0644 {} \\;",
 		"/usr/sbin/runuser -l app -c 'mkdir -p /srv/a'",
 		"/usr/bin/aws configure set region us-east-1",
+		"/bin/mount -t cifs -o credentials=/etc/c //h/s /mnt",
+		"/usr/bin/ssh -oStrictHostKeyChecking=no -oUserKnownHostsFile=/dev/null h true",
+		"/usr/bin/rsync -a -e 'ssh -oStrictHostKeyChecking=no' /a h:/b",
 	} {
 		if credential(cmd) {
 			t.Errorf("%s goes to review", cmd)
@@ -334,5 +343,29 @@ func TestExecPortLikePasswords(t *testing.T) {
 		if !credential(cmd) {
 			t.Errorf("%s converts", cmd)
 		}
+	}
+}
+
+// TestCredentialBounded holds credential to linear work on commands
+// within commands, such as find -exec find ..., and to review past its
+// depth.
+func TestCredentialBounded(t *testing.T) {
+	start := time.Now()
+	long := "/usr/bin/find /srv" + strings.Repeat(" -exec find", 1000)
+	got := credential(long)
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Errorf("took %s", d)
+	}
+	if !got {
+		t.Error("1,000 nested finds convert, past the depth cap")
+	}
+	if credential("/usr/bin/find /srv" + strings.Repeat(" -exec find", maxDepth)) {
+		t.Error("finds as deep as the cap go to review")
+	}
+	if !credential("/usr/bin/find /srv" + strings.Repeat(" -exec find", maxDepth+1)) {
+		t.Error("finds deeper than the cap convert")
+	}
+	if !credential(strings.Repeat("a ", maxCheckWords+1)) {
+		t.Error("more words than the cap convert")
 	}
 }
