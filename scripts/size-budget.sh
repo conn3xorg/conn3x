@@ -280,7 +280,12 @@ set -euo pipefail
 # fixes, which read what find's -exec runs once and bound a check's
 # depth and words, they measure 5,148,366 bytes, 366 over the old
 # budget. 5,634 bytes to spare.
-converter_budget=5154000
+# 5,222 KB (30 Dec 2026): convert puppet's cron, host, yumrepo,
+# apt::source and vcsrepo resources (#541, PR 8 of its design) grow the
+# converters from 5,148,977 to 5,217,323 bytes locally on main at
+# cd284a18, mostly their reasons and notes; the rest goes from
+# 3,403,199 to 3,406,033. 4,677 bytes to spare.
+converter_budget=5222000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

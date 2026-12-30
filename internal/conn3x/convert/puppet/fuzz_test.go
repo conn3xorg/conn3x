@@ -16,7 +16,7 @@ import (
 // cases' shapes, file resources among them, which read a's files/; go
 // test -fuzz FuzzConvertClass looks further.
 func FuzzConvertClass(f *testing.F) {
-	for _, dir := range []string{"testdata/order/modules/order/manifests", "testdata/class/modules/web/manifests"} {
+	for _, dir := range []string{"testdata/order/modules/order/manifests", "testdata/class/modules/web/manifests", "testdata/jobs/modules/jobs/manifests"} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			f.Fatal(err)
@@ -26,7 +26,7 @@ func FuzzConvertClass(f *testing.F) {
 			if err != nil {
 				f.Fatal(err)
 			}
-			src := strings.NewReplacer("order::", "a::", "class web ", "class a ", "web::", "a::").Replace(string(b))
+			src := strings.NewReplacer("order::", "a::", "jobs::", "a::", "modules/jobs/", "modules/a/", "class web ", "class a ", "web::", "a::").Replace(string(b))
 			f.Add(strings.Replace(src, "class a::"+strings.TrimSuffix(e.Name(), ".pp")+" ", "class a ", 1))
 		}
 	}
@@ -37,6 +37,9 @@ func FuzzConvertClass(f *testing.F) {
 		"class a { $l = [1, 2]\n  case $l[-1] { 2, String: { package { 'two': } } default: { } } }\n",
 		"class a {\n  file { '/srv/a': ensure => directory, mode => '0750' }\n  file { '/srv/a/f': content => \"hi\\n\", mode => '0600', validate_cmd => '/bin/check %' }\n  file { '/srv/a/m': source => 'puppet:///modules/a/motd' }\n}\n",
 		"class a {\n  file { 'l': path => '/etc/l', ensure => link, target => '/etc/motd' }\n  file { '/etc/old': ensure => absent }\n  file { '/srv/b/x': source => 'puppet:///modules/a/sub/t', owner => 'app' }\n}\n",
+		"class a {\n  cron { ['c.1', 'c-1']: command => '/x %', minute => [0, '*/5'], special => 'daily', user => 'app' }\n  host { 'h': ip => '::1', host_aliases => ['a', 'b'], comment => '' }\n}\n",
+		"class a {\n  file { '/k': source => 'puppet:///modules/a/motd' }\n  yumrepo { 'r': baseurl => 'https://r/?token=x', gpgkey => 'file:///k', priority => '5', enabled => true }\n  apt::source { 'r': location => 'https://d', release => 'x', repos => ['main', 'c'], key => { name => 'k', content => 'k' } }\n}\n",
+		"class a {\n  vcsrepo { '/srv/x': provider => git, ensure => latest, source => 'git@h:r.git', revision => 'v1', depth => '1', identity => '/k', submodules => false } -> Apt::Source['x']\n  apt::source { 'x': }\n}\n",
 	} {
 		f.Add(s)
 	}
