@@ -1,0 +1,11 @@
+{
+  "guards::table": {"ok": true, "log": ["u_f","o_t","uu_ff","u_f_oo_tt","c_missing_u_f","c_missing","none"]},
+  "guards::order": {"ok": true, "log": ["guard u1","guard u2","guard o1","guard o2"]},
+  "guards::run": {"ok": true, "log": ["no_cwd /","/etc","path /usr/bin:/bin","path_string /bin:/usr/bin","env 1 two words=x","env_path /bin","array a b $HOME;","shell"]},
+  "guards::tries": {"ok": true, "log": ["guard","try","try","try"]},
+  "guards::home": {"ok": true, "log": ["root root HOME= USER= LOGNAME=","nobody nobody HOME= USER= LOGNAME="]},
+  "guards::missing": {"ok": false, "log": []},
+  "guards::unqualified": {"ok": false, "log": []},
+  "guards::unqualified_guard": {"ok": false, "log": []},
+  "guards::builtin": {"ok": false, "log": ["after"]}
+}

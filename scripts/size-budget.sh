@@ -247,7 +247,40 @@ set -euo pipefail
 # the converters from 5,050,278 to 5,075,490 bytes locally on main at
 # ea30f6f2; the rest goes from 3,389,860 to 3,392,258. 4,510 bytes to
 # spare.
-converter_budget=5080000
+# 5,111 KB (29 Dec 2026): convert puppet's exec resources, to command
+# steps with their guards, cwd, path, environment, user and tries
+# (#541, PR 5 of its design), grow the converters from 5,075,860 to
+# 5,105,582 bytes locally on main at bcc9f4b0, 29,722 more, 13,541 of
+# them the converter's one function. 5,418 bytes to spare.
+# 5,115 KB (29 Dec 2026): the fixes from that PR's scan, which keep a
+# word that may hold a secret out of its reasons, leave password flags on
+# a command line for review and bound tries, grow the converters from
+# 5,105,582 to 5,109,922 bytes locally. 5,078 bytes to spare.
+# 5,120 KB (29 Dec 2026): the rescan's fixes, which read a command line
+# as shell words and leave any that may pass a secret for review, and
+# hide such an exec's title wherever a ref names it, grow the converters
+# from 5,109,922 to 5,114,895 bytes locally. 5,105 bytes to spare.
+# 5,131 KB (29 Dec 2026): the third scan's fixes, which find the
+# program each -p belongs to through wrappers, read environment values
+# and the forms a tool takes a secret in, and note on every exec that
+# its command stays in plans and state, grow the converters from
+# 5,114,895 to 5,126,018 bytes locally. 4,982 bytes to spare.
+# 5,142 KB (29 Dec 2026): the fourth scan's fixes, which find the
+# program in program position each -p belongs to, through wrappers and
+# docker run's flags, and read more tools' password flags, grow the
+# converters from 5,126,018 to 5,136,691 bytes locally. 5,309 bytes to
+# spare.
+# 5,148 KB (29 Dec 2026): the fifth scan's fixes, which read a command
+# line as sh does and check each command another runs, a quoted word,
+# a flag's value or what find's -exec runs, as one of its own, grow the
+# converters from 5,136,691 to 5,143,137 bytes locally. 4,863 bytes to
+# spare.
+# 5,154 KB (30 Dec 2026): rebased onto main at cab508e7 (#2484), where
+# the converters measure 5,078,913 bytes, and with the sixth scan's
+# fixes, which read what find's -exec runs once and bound a check's
+# depth and words, they measure 5,148,366 bytes, 366 over the old
+# budget. 5,634 bytes to spare.
+converter_budget=5154000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -420,13 +453,20 @@ converter_budget=5080000
 # 3,393 KB (29 Dec 2026): the fixes from #2469's rescan grow the rest from
 # 3,388,792 to 3,389,654 bytes locally, 2,346 bytes under the old budget.
 # 3,346 bytes to spare.
+# 3,398 KB (29 Dec 2026): the same PR grows the rest from 3,391,716 to
+# 3,393,394 bytes locally on main at bcc9f4b0, mostly the command's help,
+# 394 bytes over the old budget. 4,606 bytes to spare.
 # 3,405 KB (30 Dec 2026): the follow-ups to convert puppet's file
 # resources (#2484) fold output names with golang.org/x/text's cases and
 # norm, so files that differ only by case or Unicode form, which macOS
 # makes one, are refused before any is written. That grows the rest from
 # 3,392,584 to 3,399,510 bytes locally, mostly cases' folding tables.
 # 5,490 bytes to spare.
-rest_budget=3405000
+# 3,408 KB (30 Dec 2026): rebased onto main at cab508e7, whose rest
+# measures 3,399,510 bytes, #2483's exec converter puts it at 3,403,136,
+# mostly its help and the converter's type descriptors. 4,864 bytes to
+# spare.
+rest_budget=3408000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
