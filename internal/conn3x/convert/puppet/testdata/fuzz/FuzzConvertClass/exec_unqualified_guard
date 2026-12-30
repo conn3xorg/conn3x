@@ -1,0 +1,2 @@
+go test fuzz v1
+string("# And for a guard that isn't.\nclass a {\n  exec { '/bin/echo guard >> /srv/conn3x-fixture/log': unless => 'false' }\n}\n")

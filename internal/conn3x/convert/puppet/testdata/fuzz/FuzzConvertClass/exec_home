@@ -1,0 +1,2 @@
+go test fuzz v1
+string("# Puppet unsets HOME, USER and LOGNAME, as root and as another user.\nclass a {\n  exec { 'root':\n    command => '/bin/sh -c \"echo root $(id -un) HOME=$HOME USER=$USER LOGNAME=$LOGNAME >> /srv/conn3x-fixture/log\"',\n    creates => '/srv/conn3x-fixture/missing',\n  }\n  exec { 'nobody':\n    command => '/bin/sh -c \"echo nobody $(id -un) HOME=$HOME USER=$USER LOGNAME=$LOGNAME >> /srv/conn3x-fixture/log\"',\n    user    => 'nobody',\n    creates => '/srv/conn3x-fixture/missing',\n  }\n}\n")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("class a {\n  package { 'p': } ~> exec { 'x': command => ['/bin/echo', 'a'], refreshonly => true }\n  exec { 'y': command => 'make', path => ['/usr/bin'], cwd => '/src', unless => ['test -e /x', 'false'], onlyif => 'true', user => 'app', tries => '2', try_sleep => 1, environment => ['A=1', 'PATH=/bin'] }\n  Exec { path => '/bin' }\n}\n")

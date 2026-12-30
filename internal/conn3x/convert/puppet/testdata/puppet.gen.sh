@@ -9,6 +9,7 @@
 #   sh puppet.gen.sh order > order.openvox.json
 #   sh puppet.gen.sh parse > parse.openvox.json
 #   sh puppet.gen.sh written > written.openvox.json
+#   sh puppet.gen.sh guards > guards.openvox.json
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -28,6 +29,12 @@
 # ../../chef/testdata/written.rb writes it, run with OpenVox's own Ruby.
 # Some fail on purpose, to show what Puppet refuses. Like order, it
 # changes the host, so run it in a container.
+#
+# guards: for each class of the fixture module guards/, applied alone from
+# / as the agent's service runs, with /srv/conn3x-fixture made afresh
+# with an empty log and a directory there/, whether the run succeeded and
+# the lines its execs wrote to the log, in order. Like order, it changes
+# the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -123,8 +130,28 @@ written)
 	rm -rf "$fixture"
 	printf '\n}\n'
 	;;
+guards)
+	fixture=/srv/conn3x-fixture
+	here=$PWD
+	printf '{'
+	sep=''
+	for class in table run tries home unqualified unqualified_guard builtin; do
+		rm -rf "$fixture"
+		mkdir -p "$fixture/there"
+		chmod 1777 "$fixture"
+		: > "$fixture/log"
+		chmod 0666 "$fixture/log"
+		ok=true
+		(cd / && "$puppet" apply --environmentpath "$here" --environment guards --color=false \
+			--detailed-exitcodes -e "include guards::$class") > /dev/null 2>&1 || case $? in 2) ;; *) ok=false ;; esac
+		printf '%s\n  "guards::%s": {"ok": %s, "log": [%s]}' "$sep" "$class" "$ok" "$(sed 's/.*/"&"/' "$fixture/log" | paste -sd, -)"
+		sep=','
+	done
+	rm -rf "$fixture"
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order|parse|written" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards" >&2
 	exit 2
 	;;
 esac

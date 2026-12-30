@@ -39,20 +39,7 @@ var stepLabel = regexp.MustCompile(`step "([^"]+)"`)
 // summary is what a conversion made: the steps, then each review and note.
 func summary(t *testing.T, files map[string]string) string {
 	t.Helper()
-	dir := t.TempDir()
-	for p, src := range files {
-		full := filepath.Join(dir, "modules", filepath.FromSlash(p))
-		if strings.HasPrefix(p, "manifests/") || p == "environment.conf" {
-			full = filepath.Join(dir, filepath.FromSlash(p))
-		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(src), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	res, err := ConvertClass(dir, "a")
+	res, err := convertFiles(t, files)
 	if err != nil {
 		return "error: " + err.Error() + "\n"
 	}
@@ -67,6 +54,26 @@ func summary(t *testing.T, files map[string]string) string {
 		b.WriteString("note " + n.Task + " " + n.Reason + "\n")
 	}
 	return b.String()
+}
+
+// convertFiles converts class a of a control repo of files, each under
+// modules/ but the main manifest and environment.conf.
+func convertFiles(t *testing.T, files map[string]string) (convert.Result, error) {
+	t.Helper()
+	dir := t.TempDir()
+	for p, src := range files {
+		full := filepath.Join(dir, "modules", filepath.FromSlash(p))
+		if strings.HasPrefix(p, "manifests/") || p == "environment.conf" {
+			full = filepath.Join(dir, filepath.FromSlash(p))
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ConvertClass(dir, "a")
 }
 
 func TestConvertClassCases(t *testing.T) {

@@ -109,6 +109,9 @@ func compileClass(repo, name string) (c *catalog, err error) {
 	}
 	if c.failed == "" {
 		c.distrust()
+		c.qualify()
+	}
+	if c.failed == "" {
 		c.relate()
 	}
 	if c.failed == "" {
@@ -207,6 +210,7 @@ type resource struct {
 	prio       int
 	secret     bool // its title holds a secret, so it's never shown
 	inBranch   bool // it's in a branch the converter can't settle
+	retry      []attr
 }
 
 // rel is a relationship, from the end of one to the start of the other.
@@ -1880,6 +1884,12 @@ func (c *catalog) write(name string) {
 			c.res.Notes = append(c.res.Notes, convert.Issue{Task: r.ref(), File: r.file, Line: r.line, Reason: n})
 		}
 		sb := cb.AppendNewBlock("step", []string{convert.Unique(convert.Slug(r.typ+"_"+r.title), used)}).Body()
+		if r.retry != nil {
+			rb := sb.AppendNewBlock("retry", nil).Body()
+			for _, a := range r.retry {
+				rb.SetAttributeValue(a.k, a.v)
+			}
+		}
 		bb := sb.AppendNewBlock(block, nil).Body()
 		for _, a := range attrs {
 			if a.raw != "" {
@@ -1921,6 +1931,8 @@ func (c *catalog) step(r *resource) (string, []attr, string) {
 		return c.svc(r)
 	case "file":
 		return c.file(r)
+	case "exec":
+		return c.exec(r)
 	}
 	return "", nil, "is a " + r.typ + ", which convert puppet doesn't convert yet"
 }

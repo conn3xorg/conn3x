@@ -247,7 +247,12 @@ set -euo pipefail
 # the converters from 5,050,278 to 5,075,490 bytes locally on main at
 # ea30f6f2; the rest goes from 3,389,860 to 3,392,258. 4,510 bytes to
 # spare.
-converter_budget=5080000
+# 5,111 KB (29 Dec 2026): convert puppet's exec resources, to command
+# steps with their guards, cwd, path, environment, user and tries
+# (#541, PR 5 of its design), grow the converters from 5,075,860 to
+# 5,105,582 bytes locally on main at bcc9f4b0, 29,722 more, 13,541 of
+# them the converter's one function. 5,418 bytes to spare.
+converter_budget=5111000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -420,6 +425,9 @@ converter_budget=5080000
 # 3,393 KB (29 Dec 2026): the fixes from #2469's rescan grow the rest from
 # 3,388,792 to 3,389,654 bytes locally, 2,346 bytes under the old budget.
 # 3,346 bytes to spare.
+# 3,398 KB (29 Dec 2026): the same PR grows the rest from 3,391,716 to
+# 3,393,394 bytes locally on main at bcc9f4b0, mostly the command's help,
+# 394 bytes over the old budget. 4,606 bytes to spare.
 # 3,405 KB (30 Dec 2026): the follow-ups to convert puppet's file
 # resources (#2484) fold output names with golang.org/x/text's cases and
 # norm, so files that differ only by case or Unicode form, which macOS

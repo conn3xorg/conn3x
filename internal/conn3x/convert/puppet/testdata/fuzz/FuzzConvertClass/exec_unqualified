@@ -1,0 +1,2 @@
+go test fuzz v1
+string("# Without path, Puppet refuses the catalog for a command that isn't\n# fully qualified.\nclass a {\n  exec { '/bin/echo before >> /srv/conn3x-fixture/log': creates => '/srv/conn3x-fixture/missing' }\n  exec { 'echo unqualified >> /srv/conn3x-fixture/log': creates => '/srv/conn3x-fixture/missing' }\n}\n")
