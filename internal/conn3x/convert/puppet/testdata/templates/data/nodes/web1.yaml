@@ -1,0 +1,2 @@
+---
+templates::host::motd: "web1's own"

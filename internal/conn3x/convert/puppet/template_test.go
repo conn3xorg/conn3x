@@ -1,0 +1,289 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package puppet
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+	"github.com/opentofu/opentofu/internal/lang/funcs"
+)
+
+// renderTemplates is what each template step of res writes on node, by its
+// destination's base name, rendered with templatefile as Conn3x renders
+// it, with the host data in hd; a step whose vars fail to evaluate, as a
+// plan does, is in failed.
+func renderTemplates(t *testing.T, res, hd convert.Result, node string) (map[string]string, map[string]bool) {
+	t.Helper()
+	dir := t.TempDir()
+	for p, b := range hd.Files {
+		res.Files[filepath.Join(hieraDir, p)] = b
+	}
+	for p, b := range res.Files {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tmpl := funcs.MakeTemplateFileFunc(dir, func() map[string]function.Function { return nil }, nil)
+	f, diags := hclsyntax.ParseConfig(res.HCL, "main.tf", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	ctx := &hcl.EvalContext{
+		Variables: map[string]cty.Value{
+			"each": cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal(node)}),
+			"path": cty.ObjectVal(map[string]cty.Value{"module": cty.StringVal(dir)}),
+		},
+		Functions: map[string]function.Function{"provider::conn3x::hostdata": hostdataFunc, "lookup": funcs.LookupFunc},
+	}
+	out, failed := map[string]string{}, map[string]bool{}
+	for _, cb := range f.Body.(*hclsyntax.Body).Blocks {
+		for _, sb := range cb.Body.Blocks {
+			if sb.Type != "step" || sb.Body.Blocks[0].Type != "template" {
+				continue
+			}
+			attrs := sb.Body.Blocks[0].Body.Attributes
+			dest, _ := attrs["destination"].Expr.Value(ctx)
+			name := filepath.Base(dest.AsString())
+			src, diags := attrs["source"].Expr.Value(ctx)
+			vars := cty.EmptyObjectVal
+			if a := attrs["vars"]; a != nil {
+				var more hcl.Diagnostics
+				vars, more = a.Expr.Value(ctx)
+				diags = append(diags, more...)
+			}
+			if diags.HasErrors() {
+				failed[name] = true
+				continue
+			}
+			v, err := tmpl.Call([]cty.Value{src, vars})
+			if err != nil {
+				t.Fatalf("%s: %s", name, err)
+			}
+			out[name] = v.AsString()
+		}
+	}
+	return out, failed
+}
+
+// TestTemplateMatchesOpenVox converts each class of the templates
+// fixture, and its Hiera with -hiera, and checks that each template step
+// renders, on each node, the bytes OpenVox wrote: every way a tag trims,
+// loops, conditions on what Puppet takes as true, a parameter tag with
+// defaults, what <%= %> prints, and a value Hiera sets on one node; and
+// that where OpenVox refused the catalog, for a parameter missing or not
+// declared, or a class's local variable, nothing converts.
+// templates.openvox.json is written by puppet.gen.sh templates.
+func TestTemplateMatchesOpenVox(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "templates.openvox.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want map[string]struct {
+		OK    bool              `json:"ok"`
+		Files map[string]string `json:"files"`
+	}
+	if err := json.Unmarshal(b, &want); err != nil {
+		t.Fatal(err)
+	}
+	if len(want) != 18 {
+		t.Fatalf("OpenVox applied %d classes and nodes", len(want))
+	}
+	repo := filepath.Join("testdata", "templates")
+	hd, err := ConvertHiera(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	for run, w := range want {
+		class, node, _ := strings.Cut(run, " ")
+		res, err := ConvertClass(repo, class)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !w.OK {
+			why := map[string]string{
+				"templates::missing": "renders templates/tag.epp without $name, which has no default, so Puppet refuses the catalog",
+				"templates::extra":   "passes templates/tag.epp $colour, which its parameter tag doesn't declare, so Puppet refuses the catalog",
+				"templates::scope":   "reads $local, which isn't set in templates/scope.epp",
+			}[class]
+			if res.Converted != 0 || len(res.Review) != 1 || why == "" || !strings.Contains(res.Review[0].Reason, why) {
+				t.Errorf("%s: OpenVox failed, and %d steps convert, review %+v", run, res.Converted, res.Review)
+			}
+			continue
+		}
+		if len(res.Review) > 0 || res.Converted != len(w.Files) {
+			t.Fatalf("%s: converted %d, review %+v", run, res.Converted, res.Review)
+		}
+		if strings.Contains(string(res.HCL), "hostdata") {
+			reads++
+		}
+		got, failed := renderTemplates(t, res, hd, node)
+		for name, content := range w.Files {
+			if failed[name] || got[name] != content {
+				t.Errorf("%s %s: the step writes %q, failed %v; OpenVox wrote %q", run, name, got[name], failed[name], content)
+			}
+		}
+	}
+	// templates::host, on both nodes.
+	if reads != 2 {
+		t.Errorf("%d runs read host data", reads)
+	}
+}
+
+// Each reason an EPP template stays for review, with no secret it reads
+// in what's left of the circuit.
+func TestConvertClassTemplateReview(t *testing.T) {
+	const key = "-----BEGIN RSA PRIVATE KEY-----"
+	for _, c := range []struct {
+		name, call, tmpl, why string
+	}{
+		{"computed path", "epp(\"a/${n}\")", "x", "renders a template whose path it computes"},
+		{"no arguments", "epp()", "x", "calls epp with 0 arguments, which Puppet refuses"},
+		{"not a hash", "epp('a/t.epp', ['x'])", "x", "passes epp parameters that aren't written as a hash"},
+		{"key", "epp('a/t.epp', { $n => 1 })", "x", "passes epp a parameter whose name isn't plain text"},
+		{"bad path", "epp('a/../t.epp')", "x", "isn't a plain path in a module's templates/"},
+		{"no module", "epp('b/t.epp')", "x", "and b isn't a module on the modulepath"},
+		{"no file", "epp('a/u.epp')", "x", "isn't a file the converter can read in the module's templates/ by that exact name"},
+		{"inline", "inline_epp('<%= 1 %>')", "x", "calls inline_epp, a function the reader doesn't take"},
+		{"erb", "template('a/t.erb')", "x", "calls template, which convert puppet -class doesn't read yet"},
+		{"param unsettled", "epp('a/t.epp', { 'v' => $nope })", "x", "passes epp $v, which reads $nope"},
+		{"function", "epp('a/t.epp')", "<%= upcase('x') %>", "has Puppet in a tag the reader doesn't take: calls upcase, a function the reader doesn't take (templates/a/t.epp line 1)"},
+		{"method", "epp('a/t.epp')", "<%= 'x'.upcase %>", "calls the method upcase"},
+		{"facts", "epp('a/t.epp')", "<%= $facts['os']['family'] %>", "reads $facts, which comes from the host"},
+		{"top scope", "epp('a/t.epp')", "<%= $::fqdn %>", "reads the top-scope $::fqdn"},
+		{"unset", "epp('a/t.epp')", "\n<%= $x %>", "reads $x, which isn't set in a/t.epp; it may be a fact or set in site.pp, which convert puppet -class doesn't read (templates/a/t.epp line 2)"},
+		{"assignment", "epp('a/t.epp')", "<% $x = 1 %>", "has Puppet in a <% %> tag other than"},
+		{"list", "epp('a/t.epp', { 'v' => [1] })", "<%= $v %>", eppText},
+		{"float", "epp('a/t.epp', { 'v' => 1.5 })", "<%= $v %>", eppText},
+		{"hash each", "epp('a/t.epp', { 'v' => { 'k' => 1 } })", "<% $v.each |$i| { %><% } %>", "walks something other than a list"},
+		{"hash list item", "epp('a/t.epp', { 'v' => [[1]] })", "<% $v.each |$i| { %><% } %>", "walks a list with an item that isn't text"},
+		{"item test", "epp('a/t.epp', { 'v' => ['x'] })", "<% $v.each |$i| { %><% if $i { %>y<% } %><% } %>", "tests a loop's item other than printing it whole"},
+		{"item index", "epp('a/t.epp', { 'v' => ['x'] })", "<% $v.each |$i| { %><%= $i[0] %><% } %>", "prints a loop's item other than printing it whole"},
+		{"item keyword", "epp('a/t.epp', { 'v' => ['x'] })", "<% $v.each |$for| { %><% } %>", "names a loop's item $for, which templatefile reads"},
+		{"param default", "epp('a/t.epp')", "<%- | $v = $nope | -%>", "has $v's default, which reads $nope"},
+		{"param tag", "epp('a/t.epp')", "<%- | $v $w | -%>", "has a parameter tag the reader doesn't take: expects ',' after a parameter"},
+		{"secret text", "epp('a/t.epp')", key + "\n", "looks like it holds a secret, such as a private key"},
+		{"secret name", "epp('a/t.epp', { 'password' => 'hunter2' })", "<%= $password %>", "prints a value that holds a secret"},
+		{"secret list", "epp('a/t.epp', { 'v' => ['" + key + "'] })", "<% $v.each |$i| { %><% } %>", "walks a list that holds a secret"},
+		{"not NFC", "epp('a/t.epp', { 'v' => \"e\u0301\" })", "<%= $v %>", "prints text that isn't in Unicode NFC"},
+		{"control", "epp('a/t.epp', { 'v' => \"a\\u0001\" })", "<%= $v %>", "prints a control character"},
+		{"list NFC", "epp('a/t.epp', { 'v' => [\"e\u0301\"] })", "<% $v.each |$i| { %><% } %>", "walks a list with text that isn't in Unicode NFC"},
+		{"not closed", "epp('a/t.epp')", "<% if true { %>", "has an if that doesn't end"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := map[string]string{"modules/a/manifests/init.pp": "class a {\n  file { '/srv/t': content => " + c.call + " }\n}\n", "modules/a/templates/t.epp": c.tmpl}
+			res, err := convertRepo(t, files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, c.why) {
+				t.Fatalf("converted %d, review %+v; want %s", res.Converted, res.Review, c.why)
+			}
+			if strings.Contains(string(res.HCL)+res.Review[0].Reason, "BEGIN RSA") || strings.Contains(res.Review[0].Reason, "hunter2") {
+				t.Errorf("shows a secret:\n%s", res.HCL)
+			}
+		})
+	}
+}
+
+// What a template renders converts only as the whole of a file's
+// content; what Hiera sets per host goes into one only as a whole
+// variable it prints.
+func TestConvertClassTemplateWhole(t *testing.T) {
+	for _, c := range []struct{ name, class, tmpl, why string }{
+		{"attribute", "file { '/srv/t': ensure => file, content => 'x', mode => epp('a/t.epp') }", "x", "sets mode to what a template renders"},
+		{"interpolated", "$x = epp('a/t.epp')\n  file { '/srv/t': content => \"${x}!\" }", "x", "reads $x, which a template renders"},
+		{"in a test", "if epp('a/t.epp') == 'x' { file { '/srv/t': content => 'x' } }", "x", "renders a template where the converter reads one only as the whole of a file's content"},
+		{"printed", "$x = epp('a/t.epp')\n  file { '/srv/t': content => epp('a/u.epp', { 'v' => $x }) }", "x", "prints what another template renders"},
+		{"host tested", "file { '/srv/t': content => epp('a/u.epp', { 'v' => $p }) }", "", "reads $v, which Hiera sets per host as a::p"},
+		{"host indexed", "file { '/srv/t': content => epp('a/w.epp', { 'v' => $p }) }", "", "reads $v, which Hiera sets per host as a::p"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := convertRepo(t, map[string]string{
+				"hiera.yaml": lookupHiera, "data/nodes/web1.yaml": "a::p: web1\n",
+				"modules/a/manifests/init.pp": "class a ($p = 'd') {\n  " + c.class + "\n}\n",
+				"modules/a/templates/t.epp":   c.tmpl,
+				"modules/a/templates/u.epp":   map[string]string{"printed": "<%= $v %>"}[c.name] + map[string]string{"host tested": "<% if $v { %>y<% } %>"}[c.name],
+				"modules/a/templates/w.epp":   "<%= $v[0] %>",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, c.why) {
+				t.Fatalf("converted %d, review %+v; want %s", res.Converted, res.Review, c.why)
+			}
+		})
+	}
+}
+
+// A template step takes the file's owner, group, mode and validate_cmd,
+// and the notes a file step does; the same template rendered with other
+// parameters is a second .tftpl, and with the same ones, the same.
+func TestConvertClassTemplateStep(t *testing.T) {
+	res, err := convertRepo(t, map[string]string{
+		"modules/a/manifests/init.pp": "class a {\n" +
+			"  file { '/srv/a/x': content => epp('a/t.epp', { 'v' => true }), owner => 'app', group => 'app', mode => '0600', validate_cmd => '/bin/check %' }\n" +
+			"  file { '/srv/a/y': content => epp('a/t.epp', { 'v' => false }) }\n" +
+			"  file { '/srv/a/z': content => epp('a/t.epp', { 'v' => true }) }\n" +
+			"  file { '/srv/a/e': content => epp('a/e.epp') }\n}\n",
+		"modules/a/templates/t.epp": "<%- | Boolean $v | -%>\n<% if $v { -%>\non\n<% } else { -%>\noff\n<% } -%>\n",
+		"modules/a/templates/e.epp": "",
+	})
+	if err != nil || res.Converted != 4 || len(res.Review) != 0 {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+	}
+	for name, want := range map[string]string{"templates/a/t.tftpl": "on\n", "templates/a/t_2.tftpl": "off\n", "templates/a/e.tftpl": ""} {
+		if got, ok := res.Files[name]; !ok || string(got) != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	hcl := strings.Join(strings.Fields(string(res.HCL)), " ")
+	for _, want := range []string{
+		`destination = "/srv/a/x" source = "${path.module}/templates/a/t.tftpl" owner = "app" group = "app" mode = "0600" validate = "/bin/check %s"`,
+		`source = "${path.module}/templates/a/t_2.tftpl"`, parentNote,
+	} {
+		if !strings.Contains(hcl, want) {
+			t.Errorf("no %s in\n%s", want, hcl)
+		}
+	}
+	if strings.Count(hcl, "templates/a/t.tftpl") != 2 || strings.Contains(hcl, "vars") {
+		t.Errorf("%s", hcl)
+	}
+}
+
+// A value Hiera sets per host, printed whole, is a var that reads host
+// data, with a note on the step, and the circuit names the conn3x provider.
+func TestConvertClassTemplateHost(t *testing.T) {
+	res, err := convertRepo(t, map[string]string{
+		"hiera.yaml": lookupHiera, "data/nodes/web1.yaml": "a::p: web1\n",
+		"modules/a/manifests/init.pp": "class a ($p = 'd') {\n  file { '/srv/t': content => epp('a/t.epp', { 'v' => $p }) }\n}\n",
+		"modules/a/templates/t.epp":   "[<%= $v %>] <%= $a::p %>\n",
+	})
+	if err != nil || res.Converted != 1 || len(res.Review) != 0 {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+	}
+	hcl := strings.Join(strings.Fields(string(res.HCL)), " ")
+	for _, want := range []string{`a_p = lookup(provider::conn3x::hostdata(`, `v = lookup(provider::conn3x::hostdata(`, "renders v from a::p in the host data", `source = "terraform.io/builtin/conn3x"`} {
+		if !strings.Contains(hcl, want) {
+			t.Errorf("no %s in\n%s", want, hcl)
+		}
+	}
+	if string(res.Files["templates/a/t.tftpl"]) != "[${v}] ${a_p}\n" {
+		t.Errorf("%q", res.Files["templates/a/t.tftpl"])
+	}
+}

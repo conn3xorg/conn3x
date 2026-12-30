@@ -115,6 +115,11 @@ func (s *scope) settle(v pp.Value) (pp.Value, string) {
 		if why != "" {
 			return v, why
 		}
+		// Before any [] read: a value Hiera sets per host is text that
+		// stands for it, which a read would see into.
+		if why := s.hostWhy(val, "reads $"+v.Str); why != "" && (!whole || len(v.Items) > 0) {
+			return v, why
+		}
 		for _, k := range v.Items {
 			kv, why := s.settle(k)
 			if why != "" {
@@ -126,9 +131,6 @@ func (s *scope) settle(v pp.Value) (pp.Value, string) {
 			}
 			val.Secret = val.Secret || secret
 		}
-		if why := s.hostWhy(val, "reads $"+v.Str); why != "" && (!whole || len(v.Items) > 0) {
-			return v, why
-		}
 		return val, ""
 	case pp.Call:
 		if v.Str == "lookup" {
@@ -137,6 +139,9 @@ func (s *scope) settle(v pp.Value) (pp.Value, string) {
 				why = s.hostWhy(out, "calls lookup")
 			}
 			return out, why
+		}
+		if v.Str == "epp" {
+			return s.epp(v, whole)
 		}
 		return v, "calls " + v.Str + ", which convert puppet -class doesn't read yet"
 	case pp.Selector:

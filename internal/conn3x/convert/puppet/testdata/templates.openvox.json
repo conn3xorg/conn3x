@@ -1,0 +1,20 @@
+{
+  "templates::trim app1": {"ok": true, "files": {"trim":"a\nb\n  c\n    \nd\n\nef\n1g2h\n\ni <% j %> k %>\nl\n\nm    \nn\n"}},
+  "templates::trim web1": {"ok": true, "files": {"trim":"a\nb\n  c\n    \nd\n\nef\n1g2h\n\ni <% j %> k %>\nl\n\nm    \nn\n"}},
+  "templates::loops app1": {"ok": true, "files": {"loops":"server a.example iburst\nserver b.example iburst\na.example:80\na.example:443\nb.example:80\nb.example:443\nend\n"}},
+  "templates::loops web1": {"ok": true, "files": {"loops":"server a.example iburst\nserver b.example iburst\na.example:80\na.example:443\nb.example:80\nb.example:443\nend\n"}},
+  "templates::conds app1": {"ok": true, "files": {"conds":"empty is true\nzero is true\noff is false\nunless off\nmode b, without regard to case\nx in list\nin the loop x\n"}},
+  "templates::conds web1": {"ok": true, "files": {"conds":"empty is true\nzero is true\noff is false\nunless off\nmode b, without regard to case\nx in list\nin the loop x\n"}},
+  "templates::params app1": {"ok": true, "files": {"defaults":"name=db\nport=443\nurl=https://db:443\nclass port=8080\n","params":"name=web\nport=8080\nurl=https://web:8080\nclass port=8080\n"}},
+  "templates::params web1": {"ok": true, "files": {"defaults":"name=db\nport=443\nurl=https://db:443\nclass port=8080\n","params":"name=web\nport=8080\nurl=https://web:8080\nclass port=8080\n"}},
+  "templates::missing app1": {"ok": false, "files": {}},
+  "templates::missing web1": {"ok": false, "files": {}},
+  "templates::extra app1": {"ok": false, "files": {}},
+  "templates::extra web1": {"ok": false, "files": {}},
+  "templates::scope app1": {"ok": false, "files": {}},
+  "templates::scope web1": {"ok": false, "files": {}},
+  "templates::host app1": {"ok": true, "files": {"host":"Welcome. the default motd\n"}},
+  "templates::host web1": {"ok": true, "files": {"host":"Welcome. web1's own\n"}},
+  "templates::prints app1": {"ok": true, "files": {"prints":"n=16 yes=true nothing=[]\ndollar=${x} %{y}\ntext ${a} %{b} $${c} 100%\n"}},
+  "templates::prints web1": {"ok": true, "files": {"prints":"n=16 yes=true nothing=[]\ndollar=${x} %{y}\ntext ${a} %{b} $${c} 100%\n"}}
+}

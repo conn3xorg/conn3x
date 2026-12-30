@@ -338,7 +338,11 @@ set -euo pipefail
 # converters measure 5,320,711 bytes, PR 6's refresh events, with all
 # its scans' fixes, put them at 5,351,006, 30,295 more. 4,994 bytes to
 # spare.
-converter_budget=5356000
+# 5,365 KB (30 Dec 2026): convert puppet's EPP templates (#541, PR 10 of
+# its design), the EPP reader in convert/epp and the template step
+# with its reasons, grow the converters from 5,311,098 to 5,360,089
+# bytes locally on main at a665790d. 4,911 bytes to spare.
+converter_budget=5365000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

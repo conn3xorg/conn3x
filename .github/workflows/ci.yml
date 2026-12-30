@@ -270,7 +270,11 @@ jobs:
   # of cron, host, yumrepo, apt::source and vcsrepo pass a refresh on,
   # for TestRefreshPassesOnMatchesOpenVox. alias.openvox.json, on Debian,
   # is which types a reference by namevar finds, for
-  # TestAliasMatchesOpenVox. Both jobs install
+  # TestAliasMatchesOpenVox.
+  # templates.openvox.json is what each class of the templates fixture
+  # rendered with epp() on each node, or whether OpenVox refused the
+  # catalog, for TestTemplateMatchesOpenVox. Both
+  # jobs install
   # openvox-agent from Vox Pupuli's repositories, never Perforce's Puppet
   # Core builds, checked against the SHA-256 in openvox.sha256, in images
   # pinned by digest, so a new OpenVox is a deliberate bump. The cron,
@@ -332,6 +336,8 @@ jobs:
           diff -u dupes.openvox.json /tmp/dupes.openvox.json
           sh puppet.gen.sh dupes_forge > /tmp/dupes-forge.openvox.json
           diff -u dupes-forge.openvox.json /tmp/dupes-forge.openvox.json
+          sh puppet.gen.sh templates > /tmp/templates.openvox.json
+          diff -u templates.openvox.json /tmp/templates.openvox.json
 
   openvox-fixtures-rpm:
     runs-on: ubuntu-24.04
@@ -371,6 +377,8 @@ jobs:
           diff -u users-rpm.openvox.json /tmp/users-rpm.openvox.json
           sh puppet.gen.sh dupes > /tmp/dupes.openvox.json
           diff -u dupes.openvox.json /tmp/dupes.openvox.json
+          sh puppet.gen.sh templates > /tmp/templates.openvox.json
+          diff -u templates.openvox.json /tmp/templates.openvox.json
 
   chef-ruby-oracle:
     runs-on: ubuntu-24.04

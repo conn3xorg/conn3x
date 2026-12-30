@@ -1,0 +1,328 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package puppet
+
+import (
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/epp"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/jinja"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet/pp"
+)
+
+// What OpenVox 9.5.0 rendered, in testdata/templates.openvox.json, is
+// behind how an EPP template converts: it sees the parameters it's
+// passed, a class's variables by their qualified names and top scope,
+// never the local variables of the class that calls it, and Puppet fails
+// the catalog for one it can't find; a parameter its tag declares
+// without a default, and one it doesn't declare, both fail the catalog;
+// "" and 0 are true; and <%= %> prints undef as nothing.
+
+// rendered is a template epp() renders: the .tftpl, the vars the step
+// passes it, as HCL, and the notes its step takes.
+type rendered struct {
+	src   string // the template, as epp() names it
+	tftpl []byte
+	vars  string
+	notes []string
+	host  bool // a var reads host data
+}
+
+var (
+	eppVar  = regexp.MustCompile(`^[a-z_][A-Za-z0-9_]*$`)
+	hclWord = map[string]bool{"for": true, "in": true, "if": true, "else": true, "endif": true, "endfor": true, "true": true, "false": true, "null": true}
+)
+
+// epp settles epp(path[, params]) as a stand-in for what it renders,
+// which a file's content becomes a template step from.
+func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
+	args := v.Items
+	switch {
+	case !whole:
+		return v, "renders a template where the converter reads one only as the whole of a file's content"
+	case len(args) == 0 || len(args) > 2:
+		return v, "calls epp with " + plural(len(args), "argument") + ", which Puppet refuses"
+	case args[0].Kind != pp.String || args[0].Items != nil:
+		return v, "renders a template whose path it computes, which the converter doesn't follow"
+	case len(args) == 2 && args[1].Kind != pp.Hash:
+		return v, "passes epp parameters that aren't written as a hash"
+	}
+	name := args[0].Str
+	mod, rel, _ := strings.Cut(name, "/")
+	if !moduleName.MatchString(mod) || rel == "" || strings.Contains(rel, `\`) || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../") {
+		return v, "renders the template " + strconv.Quote(name) + ", which isn't a plain path in a module's templates/"
+	}
+	given := map[string]pp.Value{}
+	if len(args) == 2 {
+		h := args[1]
+		for i, k := range h.Keys {
+			if k.Kind != pp.String || k.Items != nil || !eppVar.MatchString(k.Str) {
+				return v, "passes epp a parameter whose name isn't plain text, such as a word"
+			}
+			s.c.whole = true
+			pv, why := s.settle(h.Items[i])
+			if why != "" {
+				return v, "passes epp $" + k.Str + ", which " + why
+			}
+			pv.Secret = pv.Secret || convert.Secretish(k.Str)
+			given[k.Str] = pv
+		}
+	}
+	raw, why := s.c.moduleFile(mod, "templates", rel, "renders the template ")
+	switch {
+	case why != "":
+		return v, why
+	case raw == nil:
+		return v, "renders the template " + strconv.Quote(name) + ", and " + mod + " isn't a module on the modulepath"
+	}
+	t := &eppTmpl{s: newScope(s.c, name, s.file, nil), pass: map[string]string{}, r: &rendered{src: name}}
+	t.s.vars = given
+	h := epp.Handler{Params: func(code string) string { return t.params(code, given, v.Line) }, Print: t.print, Test: t.test, Each: t.each,
+		EndEach: func() { t.loops = t.loops[:len(t.loops)-1] }}
+	nodes, why := epp.Parse("templates/"+mod+"/"+rel, string(raw), h)
+	if s.c.failed != "" {
+		return v, "renders " + name + ", and " + s.c.failed
+	}
+	if why != "" {
+		return v, "renders the template " + name + ", which " + why
+	}
+	t.r.tftpl = append([]byte{}, jinja.Write(nodes)...)
+	if len(t.pass) > 0 {
+		var b strings.Builder
+		b.WriteString("{\n")
+		for _, k := range slices.Sorted(maps.Keys(t.pass)) {
+			b.WriteString(k + " = " + t.pass[k] + "\n")
+		}
+		b.WriteString("}")
+		t.r.vars = b.String()
+	}
+	ph := hostPrefix + "T" + strconv.Itoa(len(s.c.renders)) + "X"
+	if s.c.renders == nil {
+		s.c.renders = map[string]*rendered{}
+	}
+	s.c.renders[ph] = t.r
+	return pp.Value{Kind: pp.String, Line: v.Line, Str: ph}, ""
+}
+
+// eppTmpl reads the Puppet in a template's tags: s is the template's
+// own scope, pass what the step passes the .tftpl, by name, and loops
+// the names of the each loops around the tag.
+type eppTmpl struct {
+	s     *scope
+	pass  map[string]string
+	loops []string
+	r     *rendered
+}
+
+// params binds the template's parameters, as its tag declares them, from
+// given or their defaults; Puppet fails the catalog without one, or with
+// one passed it doesn't declare.
+func (t *eppTmpl) params(code string, given map[string]pp.Value, line int) string {
+	ps, why := pp.Params(code)
+	if why != "" {
+		return "has a parameter tag the reader doesn't take: " + why
+	}
+	t.s.vars = map[string]pp.Value{}
+	declared := map[string]bool{}
+	for _, p := range ps {
+		declared[p.Name] = true
+		if v, ok := given[p.Name]; ok {
+			t.s.vars[p.Name] = v
+			continue
+		}
+		if p.Default == nil {
+			t.s.c.fail(t.s.file, line, "renders "+t.r.src+" without $"+p.Name+", which has no default, so Puppet refuses the catalog")
+			return "fails"
+		}
+		t.s.c.whole = true
+		v, why := t.s.settle(*p.Default)
+		if why != "" {
+			return "has $" + p.Name + "'s default, which " + why
+		}
+		t.s.vars[p.Name] = v
+	}
+	for _, k := range slices.Sorted(maps.Keys(given)) {
+		if !declared[k] {
+			t.s.c.fail(t.s.file, line, "passes "+t.r.src+" $"+k+", which its parameter tag doesn't declare, so Puppet refuses the catalog")
+			return "fails"
+		}
+	}
+	return ""
+}
+
+// expr reads code, and says why when it reads a loop's item other than
+// as the whole of what a tag prints.
+func (t *eppTmpl) expr(code, what string) (pp.Value, string) {
+	v, why := pp.Expr(code)
+	if why != "" {
+		return v, "has Puppet in a tag the reader doesn't take: " + why
+	}
+	if v.Kind == pp.Var && v.Items == nil && slices.Contains(t.loops, v.Str) && what == "print" {
+		return v, ""
+	}
+	if t.readsLoop(v) {
+		return v, what + "s a loop's item other than printing it whole, which the converter doesn't translate yet"
+	}
+	return v, ""
+}
+
+func (t *eppTmpl) readsLoop(v pp.Value) bool {
+	if v.Kind == pp.Var && slices.Contains(t.loops, v.Str) {
+		return true
+	}
+	for _, x := range append(slices.Clone(v.Items), v.Keys...) {
+		if t.readsLoop(x) {
+			return true
+		}
+	}
+	return v.Of != nil && t.readsLoop(*v.Of)
+}
+
+const eppText = "prints a value that isn't text, a whole number, a boolean or undef, such as a list, which Puppet prints in its own format"
+
+func (t *eppTmpl) print(code string, live bool) (string, string) {
+	v, why := t.expr(code, "print")
+	if why != "" || !live {
+		return "", why
+	}
+	if v.Kind == pp.Var && v.Items == nil && slices.Contains(t.loops, v.Str) {
+		return v.Str, ""
+	}
+	c := t.s.c
+	c.whole = true
+	x, why := t.s.settle(v)
+	switch {
+	case why != "":
+		return "", why
+	case c.renders[x.Str] != nil && x.Kind == pp.String:
+		return "", "prints what another template renders, which the converter doesn't translate"
+	case c.hostReads[x.Str] != nil && x.Kind == pp.String:
+		hr := c.hostReads[x.Str]
+		n := t.name(code, hr.expr)
+		t.r.host = true
+		t.r.notes = append(t.r.notes, "renders "+n+" from "+hr.key+" in the host data in "+hieraDir+"/ beside the circuit, as Puppet looks it up in Hiera on each host: write that with conn3x convert puppet -hiera -out "+hieraDir+" CONTROL_REPO")
+		return n, ""
+	case x.Secret:
+		return "", "prints a value that holds a secret; the converter writes none in the circuit"
+	}
+	s, ok := interpolated(x)
+	if !ok {
+		return "", eppText
+	}
+	if why := textWhy(s); why != "" {
+		return "", "prints " + why
+	}
+	return t.name(code, string(hclwrite.TokensForValue(cty.StringVal(s)).Bytes())), ""
+}
+
+// textWhy is why text can't be written as a file's content, or "".
+func textWhy(s string) string {
+	switch {
+	case !norm.NFC.IsNormalString(s):
+		return notNFC
+	case controls(s, "\t\n\r"):
+		return binary
+	}
+	return ""
+}
+
+func (t *eppTmpl) test(code string, live bool) (bool, string) {
+	v, why := t.expr(code, "test")
+	if why != "" || !live {
+		return false, why
+	}
+	t.s.c.whole = false
+	x, why := t.s.settle(v)
+	return truthy(x), why
+}
+
+func (t *eppTmpl) each(list, name string, live bool) (string, string, string) {
+	if hclWord[name] {
+		return "", "", "names a loop's item $" + name + ", which templatefile reads as something else"
+	}
+	v, why := t.expr(list, "walk")
+	t.loops = append(t.loops, name)
+	if why != "" || !live {
+		return name, "", why
+	}
+	t.s.c.whole = false
+	x, why := t.s.settle(v)
+	switch {
+	case why != "":
+		return "", "", why
+	case x.Kind != pp.Array:
+		return "", "", "walks something other than a list, such as a hash, which the converter doesn't translate yet"
+	case x.Secret:
+		return "", "", "walks a list that holds a secret; the converter writes none in the circuit"
+	}
+	items := []cty.Value{}
+	for _, it := range x.Items {
+		s, ok := interpolated(it)
+		if !ok {
+			return "", "", "walks a list with an item that isn't text, a whole number, a boolean or undef"
+		}
+		if why := textWhy(s); why != "" {
+			return "", "", "walks a list with " + why
+		}
+		items = append(items, cty.StringVal(s))
+	}
+	lv := cty.ListValEmpty(cty.String)
+	if len(items) > 0 {
+		lv = cty.ListVal(items)
+	}
+	return name, t.name(list, string(hclwrite.TokensForValue(lv).Bytes())), ""
+}
+
+// name is a name for hcl in what the step passes: code's, unless that's
+// taken by another value, a loop's variable or a templatefile keyword.
+func (t *eppTmpl) name(code, hcl string) string {
+	base := convert.Slug(code)
+	name := base
+	for i := 2; ; i++ {
+		have, ok := t.pass[name]
+		if (!ok || have == hcl) && !hclWord[name] && !slices.Contains(t.loops, name) {
+			t.pass[name] = hcl
+			return name
+		}
+		name = base + "_" + strconv.Itoa(i)
+	}
+}
+
+// template makes the template step for a file whose content is r, what
+// a template renders, into attrs, which hold its path first.
+func (c *catalog) template(res *resource, r *rendered, attrs []attr) []attr {
+	attrs[0].k = "destination"
+	mod, rel, _ := strings.Cut(r.src, "/")
+	out := "templates/" + mod + "/" + strings.TrimSuffix(rel, ".epp")
+	// The same template with other parameters can render other text.
+	name := out + ".tftpl"
+	for i := 2; ; i++ {
+		if have, ok := c.res.Files[name]; !ok || string(have) == string(r.tftpl) {
+			break
+		}
+		name = out + "_" + strconv.Itoa(i) + ".tftpl"
+	}
+	if c.res.Files == nil {
+		c.res.Files = map[string][]byte{}
+	}
+	c.res.Files[name] = r.tftpl
+	step := []attr{attrs[0], {k: "source", raw: `"${path.module}/` + quoted(name) + `"`}}
+	if r.vars != "" {
+		step = append(step, attr{k: "vars", raw: r.vars})
+	}
+	attrs = append(step, attrs[1:]...)
+	res.notes = append(res.notes, r.notes...)
+	c.hostUsed = c.hostUsed || r.host
+	return attrs
+}

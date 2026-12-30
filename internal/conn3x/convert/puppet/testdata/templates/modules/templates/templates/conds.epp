@@ -1,0 +1,30 @@
+<%# Puppet's truth: only undef and false are false. -%>
+<% if $empty { -%>
+empty is true
+<% } -%>
+<% if $zero { -%>
+zero is true
+<% } -%>
+<% if $off { -%>
+off is true
+<% } else { -%>
+off is false
+<% } -%>
+<% unless $off { -%>
+unless off
+<% } -%>
+<% if $mode == 'a' { -%>
+mode a
+<% } elsif $mode == 'B' { -%>
+mode b, without regard to case
+<% } else { -%>
+mode other
+<% } -%>
+<% if 'x' in $list and !$off { -%>
+x in list
+<% } -%>
+<% $list.each |$i| { -%>
+<% if $mode == 'b' { -%>
+in the loop <%= $i %>
+<% } -%>
+<% } -%>

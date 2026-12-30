@@ -1,0 +1,2 @@
+<%- | String $name, String $port = "443" | -%>
+<%= $name %>:<%= $port %>

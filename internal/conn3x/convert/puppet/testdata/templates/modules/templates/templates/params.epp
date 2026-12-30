@@ -1,0 +1,5 @@
+<%- | String $name, Integer $port = 443, String $url = "https://${name}:${port}" | -%>
+name=<%= $name %>
+port=<%= $port %>
+url=<%= $url %>
+class port=<%= $templates::params::port %>
