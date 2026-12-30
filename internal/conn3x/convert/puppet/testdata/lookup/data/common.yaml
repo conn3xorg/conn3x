@@ -1,0 +1,3 @@
+---
+lookup::common: "from common.yaml"
+lookup::shared: "shared by every node"

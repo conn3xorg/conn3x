@@ -39,6 +39,9 @@ func size(v pp.Value) int64 {
 // a variable or hash key named like a secret, or text that looks like
 // one, is marked Secret, and so is anything built from it.
 func (s *scope) settle(v pp.Value) (pp.Value, string) {
+	// Only the value given, not one in it, may be a host read.
+	whole := s.c.whole
+	s.c.whole = false
 	switch v.Kind {
 	case pp.String:
 		if v.Items == nil {
@@ -123,8 +126,18 @@ func (s *scope) settle(v pp.Value) (pp.Value, string) {
 			}
 			val.Secret = val.Secret || secret
 		}
+		if why := s.hostWhy(val, "reads $"+v.Str); why != "" && (!whole || len(v.Items) > 0) {
+			return v, why
+		}
 		return val, ""
 	case pp.Call:
+		if v.Str == "lookup" {
+			out, why := s.lookupCall(v)
+			if why == "" && !whole {
+				why = s.hostWhy(out, "calls lookup")
+			}
+			return out, why
+		}
 		return v, "calls " + v.Str + ", which convert puppet -class doesn't read yet"
 	case pp.Selector:
 		subject, why := s.settle(*v.Of)

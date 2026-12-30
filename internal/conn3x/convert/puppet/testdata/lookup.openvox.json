@@ -1,0 +1,8 @@
+{
+  "lookup app1": {"ok": true, "files": {"common": "from common.yaml","extra": "extra default","extra_undef": "extra default","node": "default node","shared": "shared by every node","unset": "default unset"}},
+  "lookup db1": {"ok": true, "files": {"common": "from common.yaml","extra": "extra default","extra_undef": "extra default","node": "db1's own","shared": "shared by every node","unset": "default unset"}},
+  "lookup web1": {"ok": true, "files": {"common": "from common.yaml","extra": "web1's extra","extra_undef": "web1's extra","node": "web1's own","shared": "shared by every node","unset": "default unset"}},
+  "lookup::explicit app1": {"ok": true, "files": {"common": "from common.yaml","extra": "extra default","extra_undef": "extra default","node": "given by class { }","shared": "shared by every node","unset": "default unset"}},
+  "lookup::explicit db1": {"ok": true, "files": {"common": "from common.yaml","extra": "extra default","extra_undef": "extra default","node": "given by class { }","shared": "shared by every node","unset": "default unset"}},
+  "lookup::explicit web1": {"ok": true, "files": {"common": "from common.yaml","extra": "web1's extra","extra_undef": "web1's extra","node": "given by class { }","shared": "shared by every node","unset": "default unset"}}
+}

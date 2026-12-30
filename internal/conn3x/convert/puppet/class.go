@@ -5,6 +5,7 @@ package puppet
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -92,6 +93,14 @@ func compileClass(repo, name string) (c *catalog, err error) {
 		return nil, err
 	}
 	c.mods = modulepath(conf, &c.res)
+	if c.hiera, err = loadHiera(root); err != nil {
+		return nil, fmt.Errorf("reading the control repo's Hiera: %w", err)
+	} else if c.hiera.none {
+		c.hiera = nil
+	} else {
+		c.res.Notes = append(c.res.Notes, convert.Issue{Task: "global layer", File: "hiera.yaml", Reason: GlobalLayer})
+	}
+	c.hostReads = map[string]*hostRead{}
 	if err := c.mainManifest(conf); err != nil {
 		return nil, err
 	}
@@ -153,6 +162,10 @@ type catalog struct {
 	// defaults the main manifest sets, and then every resource may take
 	// some.
 	unknownDefaults string
+	hiera           *hiera               // the control repo's Hiera, or nil
+	hostReads       map[string]*hostRead // by the text that stands for each
+	hostUsed        bool                 // a step reads host data
+	whole           bool                 // the value settle is given may be a host read
 }
 
 const (
@@ -764,6 +777,9 @@ func (s *scope) bind(params []pp.Param, given map[string]pp.Value, unsettled map
 	known := map[string]bool{}
 	for _, p := range params {
 		known[p.Name] = true
+		if _, ok := given[p.Name]; class && !ok && unsettled[p.Name] == "" && s.c.hiera != nil && s.hieraParam(name, p) {
+			continue
+		}
 		switch v, ok := given[p.Name]; {
 		case ok:
 			s.vars[p.Name] = v
@@ -771,6 +787,7 @@ func (s *scope) bind(params []pp.Param, given map[string]pp.Value, unsettled map
 		case unsettled[p.Name] != "":
 			s.why[p.Name] = unsettled[p.Name]
 		case p.Default != nil:
+			s.c.whole = true
 			v, why, read := s.reads(*p.Default)
 			if why != "" {
 				s.why[p.Name] = why
@@ -780,7 +797,7 @@ func (s *scope) bind(params []pp.Param, given map[string]pp.Value, unsettled map
 			s.defs[p.Name] = read
 			s.defaults[p.Name] = class
 		case class:
-			s.why[p.Name] = "is " + name + "'s parameter $" + p.Name + ", which has no default, so Puppet takes it from Hiera, which convert puppet -class doesn't read yet"
+			s.why[p.Name] = s.c.unsetWhy("is "+name+"'s parameter $"+p.Name+", which has no default", name+"::"+p.Name)
 		default:
 			s.c.fail(file, line, "declares "+name+" without $"+p.Name+", which has no default, so Puppet refuses the catalog")
 			return false
@@ -821,6 +838,7 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 				s.c.fail(s.file, st.Line, "assigns $"+st.Name+" a second time, which Puppet refuses")
 				return nil
 			}
+			s.c.whole = true
 			v, why, read := s.reads(st.Value)
 			if why != "" {
 				s.why[st.Name] = why
@@ -1029,6 +1047,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 			bwhy = "has an attribute the reader doesn't take: " + b.Refused[0].Why
 		}
 		for _, a := range b.Attrs {
+			s.c.whole = hostAttr(typ, a.Name)
 			v, why, read := s.reads(a.Value)
 			if why == "" && v.Secret && secret == "" {
 				secret = "sets " + a.Name + " to a value that holds a secret, which isn't shown"
@@ -1159,9 +1178,9 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 				}
 				seen := map[string]bool{}
 				for _, u := range used {
-					if !seen[u] {
+					if gap := s.c.hieraGap(); !seen[u] && gap != "" {
 						seen[u] = true
-						r.notes = append(r.notes, "takes $"+u+" from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet")
+						r.notes = append(r.notes, "takes $"+u+" from the class's default; Puppet looks it up in Hiera first, and "+gap)
 					}
 				}
 				for _, rr := range rels {
@@ -1880,7 +1899,7 @@ func (c *catalog) write(name string) {
 	used := map[string]int{}
 	for _, r := range c.sorted {
 		cb.AppendNewline()
-		block, attrs, why := c.step(r)
+		block, attrs, why := c.hostStep(r)
 		if why != "" {
 			c.res.Review = append(c.res.Review, convert.Issue{Task: r.ref(), File: r.file, Line: r.line, Reason: why})
 			convert.Comment(cb, "TODO(convert): Resource "+r.ref()+" ("+r.file+" line "+strconv.Itoa(r.line)+") "+why+".")
@@ -1907,6 +1926,9 @@ func (c *catalog) write(name string) {
 				bb.SetAttributeValue(a.k, a.v)
 			}
 		}
+	}
+	if c.hostUsed {
+		c.hostBlocks(body, "var."+slug+"_hosts")
 	}
 	c.res.NotesOnce = true
 	c.res.HCL = hclwrite.Format(f.Bytes())
