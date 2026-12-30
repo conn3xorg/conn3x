@@ -42,6 +42,7 @@ const (
 	userHomeNote = "Puppet runs the command with HOME, USER and LOGNAME unset, as OpenVox did as nobody; a command step runs it through runuser, which sets them to the user's own."
 	againNote    = "Where the command ran and its creates, unless or onlyif still say to run it, Puppet runs it again on the next run; Conn3x fails the step."
 	retryNote    = "Puppet checks the guards once, as OpenVox did, and tries the command again only while it fails, up to tries times. A command step checks the guards before each try, and also tries again, up to attempts times, when the command succeeds but its guards still don't hold, where Puppet runs it once."
+	plainNote    = "Puppet kept this command in its catalog as plain text, and this step keeps it, its guards and environment in plans and state too: check they hold no secret, such as a password a tool takes as a plain argument, before you apply."
 	cwdNote      = "Puppet runs the command and its guards in the directory it was started from, / for the agent's service, as OpenVox did; this step runs them in /. Set cwd if they need another."
 	missingNote  = "Puppet fails the resource when a guard exits 127, as for a program that isn't there, as OpenVox did; the step's unless takes that as the guard failing, so the command runs where an unless exits 127 and is skipped where an onlyif does."
 	// maxTries and maxSleep bound tries and try_sleep, to what a retry
@@ -147,81 +148,6 @@ func shown(s, what string) string {
 	return strconv.Quote(s)
 }
 
-// pFlag are the programs whose -p isn't a password: for any other, a -p
-// stays for review. useradd and usermod aren't here, as their -p takes a
-// password hash.
-var pFlag = map[string]bool{}
-
-func init() {
-	for _, w := range strings.Fields("mkdir cp install ssh scp tar mount ps pgrep pkill ls kill nc git docker podman") {
-		pFlag[w] = true
-	}
-}
-
-// keyFlag is whether a flag's name, without its dashes, names a secret.
-func keyFlag(name string) bool {
-	name = strings.ToLower(name)
-	switch name {
-	case "password-stdin", "password-file", "passwd-stdin":
-		return false
-	}
-	for _, w := range []string{"pass", "pwd", "token", "secret", "auth", "apikey", "api-key"} {
-		if strings.Contains(name, w) {
-			return true
-		}
-	}
-	return strings.HasSuffix(name, "key")
-}
-
-// credential is whether a command line may pass a secret on it, read as
-// shell words with the quotes and backslashes taken out, so -p'X' is -pX.
-// It's blunt on purpose: a flag named like a secret, -p but for a few
-// programs, redis-cli's -a, a user with a : in it, NAME=value with a
-// secret's name, a pipe into chpasswd and mysqladmin password all stay for
-// review, whatever the value looks like.
-func credential(s string) bool {
-	s = strings.NewReplacer("'", "", `"`, "", `\`, "").Replace(s)
-	for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(";|&()`", r) }) {
-		words := strings.Fields(seg)
-		prog := ""
-		for i, w := range words {
-			next := ""
-			if i+1 < len(words) {
-				next = words[i+1]
-			}
-			if m := envEntry.FindStringSubmatch(w); m != nil {
-				if convert.Secretish(m[1]) {
-					return true
-				}
-				continue
-			}
-			if prog == "" && w != "env" && w != "sudo" && w != "exec" && w != "command" {
-				prog = path.Base(w)
-			}
-			name, _, _ := strings.Cut(strings.TrimLeft(w, "-"), "=")
-			long := strings.HasPrefix(w, "--")
-			switch {
-			case prog == "chpasswd" || prog == "mysqladmin" && w == "password":
-				return true
-			case !strings.HasPrefix(w, "-"):
-			case keyFlag(name):
-				return true
-			case !long && strings.HasPrefix(w, "-p") && !pFlag[prog]:
-				return true
-			case prog == "redis-cli" && w == "-a":
-				return true
-			case (w == "--user" || w == "--username" || !long && strings.HasSuffix(w, "u") && prog != "date") && strings.Contains(next, ":"):
-				return true
-			case strings.HasPrefix(w, "--user=") || strings.HasPrefix(w, "--username=") || !long && strings.HasPrefix(w, "-u"):
-				if strings.Contains(w, ":") {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
 // secretTitle is whether an exec's title is never shown: one credential
 // finds a secret in, or that holds a NAME=value pair.
 func secretTitle(t string) bool {
@@ -247,7 +173,7 @@ func (c *catalog) qualify() {
 			continue
 		}
 		lines := []string{r.title}
-		for _, k := range []string{"command", "unless", "onlyif"} {
+		for _, k := range []string{"command", "unless", "onlyif", "environment"} {
 			ts, _, _ := texts(r, k)
 			lines = append(lines, strings.Join(ts, " "))
 		}
@@ -318,7 +244,7 @@ func (c *catalog) exec(r *resource) (string, []attr, string) {
 		case "shell":
 			posix = false
 		default:
-			return "", nil, "has provider => " + p + ", which the converter doesn't convert"
+			return "", nil, "has a provider other than posix or shell, which the converter doesn't convert"
 		}
 	}
 	if v, ok := r.attrs["returns"]; ok {
@@ -383,6 +309,8 @@ func (c *catalog) exec(r *resource) (string, []attr, string) {
 		// review, before here; a name isn't.
 		case convert.Secretish(m[1]):
 			return "", nil, "sets environment " + m[1] + ", a name that looks like a secret's" + execWo
+		case credential(m[2]):
+			return "", nil, "sets environment " + shown(m[1], "a variable") + " to a value that may pass a secret on a command line, such as a password flag" + execWo
 		}
 		// A PATH here wins over path's, as OpenVox did, with a warning.
 		env[m[1]] = cty.StringVal(m[2])
@@ -468,7 +396,7 @@ func (c *catalog) exec(r *resource) (string, []attr, string) {
 	if why := tries(r); why != "" {
 		return "", nil, why
 	}
-	r.notes = append(r.notes, againNote, timeoutNote)
+	r.notes = append(r.notes, plainNote, againNote, timeoutNote)
 	if hasUser {
 		r.notes = append(r.notes, userHomeNote)
 	} else {

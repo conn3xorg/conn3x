@@ -62,7 +62,7 @@ func TestExecStep(t *testing.T) {
 	if !strings.Contains(string(res.HCL), want) || res.Converted != 2 || len(res.Review) != 0 {
 		t.Errorf("got:\n%s", res.HCL)
 	}
-	for _, n := range []string{timeoutNote, againNote, homeNote, userHomeNote, retryNote, cwdNote, missingNote} {
+	for _, n := range []string{plainNote, timeoutNote, againNote, homeNote, userHomeNote, retryNote, cwdNote, missingNote} {
 		if !strings.Contains(string(res.HCL), "TODO(convert): "+n[:40]) {
 			t.Errorf("no note %q", n)
 		}
@@ -81,14 +81,14 @@ func TestExecCases(t *testing.T) {
 		{"umask", "exec { 'x': command => '/bin/true', creates => '/x', umask => '077' }", at + "sets umask, which the converter doesn't convert\n"},
 		{"group", "exec { 'x': command => '/bin/true', creates => '/x', group => 'g' }", at + "sets group, which the converter doesn't convert\n"},
 		{"timeout", "exec { 'x': command => '/bin/true', creates => '/x', timeout => 300 }", at + "sets timeout, which the converter doesn't convert\n"},
-		{"powershell", "exec { 'x': command => 'Get-Item', creates => '/x', provider => powershell }", at + "has provider => powershell, which the converter doesn't convert\n"},
+		{"powershell", "exec { 'x': command => 'Get-Item', creates => '/x', provider => powershell }", at + "has a provider other than posix or shell, which the converter doesn't convert\n"},
 		{"guard as user", "exec { 'x': command => '/bin/true', unless => '/bin/true', user => 'app' }", at + "runs as app, and Puppet runs its unless and onlyif as that user too, where a command step's unless runs as the login\n"},
 		{"bad user", "exec { 'x': command => '/bin/true', creates => '/x', user => 'a b' }", at + "gives user something other than a user's name or uid\n"},
 		{"creates list", "exec { 'x': command => '/bin/true', creates => ['/x', '/y'] }", at + "gives creates something other than one path, where the converter takes one\n"},
 		{"creates relative", "exec { 'x': command => '/bin/true', creates => 'x' }", at + "has the creates path \"x\", which isn't absolute and clean\n"},
 		{"cwd relative", "exec { 'x': command => '/bin/true', creates => '/x', cwd => 'tmp' }", at + "has the cwd \"tmp\", which isn't absolute and clean\n"},
 		{"env entry", "exec { 'x': command => '/bin/true', creates => '/x', environment => 'no equals' }", at + "sets environment to something other than NAME=value entries\n"},
-		{"env secret name", "exec { 'x': command => '/bin/true', creates => '/x', environment => ['DB_PASSWORD=x'] }", at + "sets environment DB_PASSWORD, a name that looks like a secret's" + execWo + "\n"},
+		{"env secret name", "exec { 'x': command => '/bin/true', creates => '/x', environment => ['DB_PASSWORD=x'] }", at + "has a command or guard that may pass a secret"},
 		{"secret command", "exec { 'x': command => '/usr/bin/curl -o /x https://ci:hunter2secret@example.com/x', creates => '/x' }", at + "sets command to a value that holds a secret, which isn't shown\n"},
 		{"secret env value", "exec { 'x': command => '/bin/true', creates => '/x', environment => ['URL=https://ci:hunter2secret@example.com/'] }", at + "sets environment to a value that holds a secret, which isn't shown\n"},
 		{"secret guard", "exec { 'x': command => '/bin/true', unless => '/usr/bin/curl -fs https://ci:hunter2secret@example.com/' }", at + "sets unless to a value that holds a secret, which isn't shown\n"},
@@ -168,6 +168,39 @@ func TestExecSecretsNeverShown(t *testing.T) {
 		"exec { 'k': command => '/usr/bin/mysqladmin -uroot password " + s + "', creates => '/x' }",
 		"exec { 'k': command => '/usr/sbin/useradd -p " + s + " app', creates => '/x' }",
 		"exec { 'k': command => '/bin/true', unless => '/usr/bin/mysql -p" + s + " -e x' }",
+		// The third: wrappers and logins, newlines, environment values,
+		// other forms and positional secrets.
+		"exec { 'k': command => '/usr/bin/docker login -u bot -p " + s + " r', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/podman login -u bot -p " + s + " r', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/docker login -p " + s + " r', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/docker exec db mysql -uroot -p" + s + " -e x', creates => '/x' }",
+		"exec { 'k': command => \"/usr/bin/ssh db 'mysql -uroot -p" + s + " -e x'\", creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/ssh -p 22 h mysql -p" + s + "', creates => '/x' }",
+		"exec { 'k': command => \"/bin/mkdir -p /a\n/usr/bin/mysql -uroot -p" + s + "\", creates => '/x' }",
+		"exec { '/usr/bin/docker exec db mysql -p" + s + "': creates => '/x' }\n  exec { '/usr/bin/docker exec db mysql -p" + s + "': creates => '/y' }",
+		"exec { '/usr/bin/htpasswd -b /etc/ht admin " + s + "': creates => '/x', before => Exec['b'] }\n  exec { 'b': command => '/bin/true', creates => '/x', before => Exec['/usr/bin/htpasswd -b /etc/ht admin " + s + "'] }",
+		"exec { 'k': command => '/bin/true', creates => '/x', environment => ['OPTS=--password " + s + "'] }",
+		"exec { 'k': command => '/bin/true', creates => '/x', environment => ['MYSQL_OPTS=-p" + s + "'] }",
+		"exec { 'k': command => '/usr/bin/curl --proxy-user a:" + s + " http://x/', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/curl -U a:" + s + " http://x/', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/docker run --env=DB_PASSWORD=" + s + " img', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/helm install x --set=adminPassword=" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/helm install x --set adminPassword=" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/bin/mount -t cifs -o username=a,password=" + s + " //h/s /mnt', creates => '/x' }",
+		"exec { 'k': command => \"/usr/bin/mysql \\$'-p" + s + "'\", creates => '/x' }",
+		"exec { 'k': command => \"/usr/bin/mysql \\$'-p\\x" + "5a" + "q7wX9'\", creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/htpasswd -b /etc/ht admin " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/sbin/rabbitmqctl add_user app " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/sbin/rabbitmqctl change_password app " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/ldapadd -x -D cn=admin -w " + s + " -f /x.ldif', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/smbclient -U a%" + s + " //h/s', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/curl -H \"Authorization: Bearer " + s + "\" http://x/', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/curl --header \"X-Api-Key: " + s + "\" http://x/', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/curl -H \"Cookie: s=" + s + "\" http://x/', creates => '/x' }",
+		"exec { 'k': command => \"/usr/bin/mysql -e \\\"CREATE USER a IDENTIFIED BY '" + s + "'\\\"\", creates => '/x' }",
+		"exec { 'k': command => \"/usr/bin/psql -c \\\"ALTER USER a WITH password '" + s + "'\\\"\", creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/kubectl create secret generic s --from-literal=pw=" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/bin/echo " + s + " | /usr/bin/passwd --stdin app', creates => '/x' }",
 		// A title that may hold one, wherever a ref names it: a duplicate,
 		// a cycle, a refresh and a relationship with nothing.
 		"exec { 'TOKEN=" + s + " /bin/true': creates => '/x' }\n  exec { 'TOKEN=" + s + " /bin/true ': command => '/bin/true', creates => '/x' }",
@@ -190,6 +223,39 @@ func TestExecSecretsNeverShown(t *testing.T) {
 		}
 		if strings.Contains(out.String(), s) {
 			t.Errorf("%s\nshows the secret:\n%s", body, out.String())
+		}
+	}
+}
+
+// TestExecCommonCommandsConvert holds credential to what it mustn't send
+// to review: common commands whose flags look like a secret's and aren't.
+func TestExecCommonCommandsConvert(t *testing.T) {
+	for _, cmd := range []string{
+		"/bin/mkdir -p /srv/app",
+		"/usr/bin/sudo -u app /bin/mkdir -p /srv/app",
+		"/bin/sh -c 'mkdir -p /srv/app'",
+		"/usr/bin/find / -perm -4000 -path /proc -prune -o -print",
+		"/usr/bin/systemctl show -p ActiveState nginx",
+		"/usr/sbin/sysctl -p",
+		"/usr/bin/patch -p1 -i /srv/fix.patch",
+		"/bin/netstat -plnt",
+		"/usr/bin/ss -p",
+		"/usr/bin/journalctl -p err",
+		"/usr/bin/openssl req -new -key /etc/ssl/s.key -out /etc/ssl/s.csr",
+		"/usr/bin/wget --passive-ftp -O /srv/x ftp://h/x",
+		"/usr/bin/git commit --author=ci -m x",
+		"/usr/bin/rsync -au host:/a /b",
+		"/bin/date -u +%H:%M",
+		"/usr/bin/docker run -d -p 80:80 nginx",
+		"/usr/bin/ssh -p 22 h true",
+		"/usr/bin/curl -fsSL https://example.com/x -o /srv/x",
+		"/usr/bin/podman login --password-stdin r",
+		"/usr/bin/tool --password-file /etc/pw",
+		"/bin/tar -xpf /srv/a.tar -C /srv",
+		"/bin/cp -p /a /b",
+	} {
+		if credential(cmd) {
+			t.Errorf("%s goes to review", cmd)
 		}
 	}
 }

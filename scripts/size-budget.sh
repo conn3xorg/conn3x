@@ -260,7 +260,12 @@ set -euo pipefail
 # as shell words and leave any that may pass a secret for review, and
 # hide such an exec's title wherever a ref names it, grow the converters
 # from 5,109,922 to 5,114,895 bytes locally. 5,105 bytes to spare.
-converter_budget=5120000
+# 5,131 KB (29 Dec 2026): the third scan's fixes, which find the
+# program each -p belongs to through wrappers, read environment values
+# and the forms a tool takes a secret in, and note on every exec that
+# its command stays in plans and state, grow the converters from
+# 5,114,895 to 5,126,018 bytes locally. 4,982 bytes to spare.
+converter_budget=5131000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
