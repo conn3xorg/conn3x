@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
@@ -102,16 +103,24 @@ func assigns(w string) bool {
 			if k := strings.LastIndexAny(name, ", ;\t"); k >= 0 {
 				name = name[k+1:]
 			}
-			name = strings.TrimLeft(name, "-")
-			// mount's credentials=FILE names the file that holds them.
-			file := strings.EqualFold(name, "credentials") && strings.HasPrefix(value, "/")
-			if !file && convert.Secretish(name) {
-				return true
+			names := []string{strings.TrimLeft(name, "-")}
+			// A short flag with its value attached, as -ouser=x, names
+			// user as well as ouser.
+			if len(name) > 2 && name[0] == '-' && name[1] != '-' && unicode.IsLetter(rune(name[1])) {
+				names = append(names, name[2:])
 			}
-			// user=name%password, as mount.cifs takes it, or name:password.
 			v, _, _ := strings.Cut(value, ",")
-			if (strings.EqualFold(name, "user") || strings.EqualFold(name, "username")) && strings.ContainsAny(v, "%:") {
-				return true
+			for _, name := range names {
+				// mount's credentials=FILE names the file that holds them.
+				file := strings.EqualFold(name, "credentials") && strings.HasPrefix(value, "/")
+				if !file && convert.Secretish(name) {
+					return true
+				}
+				// user=name%password, as mount.cifs takes it, or
+				// name:password.
+				if (strings.EqualFold(name, "user") || strings.EqualFold(name, "username")) && strings.ContainsAny(v, "%:") {
+					return true
+				}
 			}
 			start = i + 1
 		}

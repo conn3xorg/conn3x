@@ -255,6 +255,9 @@ func TestExecSecretsNeverShown(t *testing.T) {
 		"exec { 'k': command => '/bin/mount -t cifs -o vers=3.0,username=admin%" + s + " //h/s /mnt', creates => '/x' }",
 		"exec { 'k': command => '/sbin/mount.cifs //h/s /mnt -o uid=app,user=admin%" + s + ",rw', creates => '/x' }",
 		"exec { '/bin/mount -t cifs -o rw,user=admin%" + s + " //h/s /mnt': creates => '/x' }\n  exec { '/bin/mount -t cifs -o rw,user=admin%" + s + " //h/s /mnt': creates => '/y' }",
+		// The eighth: an option attached to its short flag.
+		"exec { 'k': command => '/bin/mount -t cifs -ouser=admin%" + s + " //h/s /mnt', creates => '/x' }",
+		"exec { 'k': command => '/bin/mount -t cifs -ousername=a%" + s + " //h/s /mnt', creates => '/x' }",
 		// A title that may hold one, wherever a ref names it: a duplicate,
 		// a cycle, a refresh and a relationship with nothing.
 		"exec { 'TOKEN=" + s + " /bin/true': creates => '/x' }\n  exec { 'TOKEN=" + s + " /bin/true ': command => '/bin/true', creates => '/x' }",
@@ -333,6 +336,8 @@ func TestExecCommonCommandsConvert(t *testing.T) {
 		"/bin/mount -t cifs -o credentials=/etc/c //h/s /mnt",
 		"/bin/mount -t cifs -o credentials=/etc/c,uid=app //h/s /mnt",
 		"/bin/mount -o remount,rw /",
+		"/bin/mount -oremount,rw /",
+		"/usr/bin/java -Dfile.encoding=UTF-8 -jar /srv/app.jar",
 		"/bin/mount -t nfs -o rw,user,noauto h:/s /mnt",
 		"/usr/bin/ssh -oStrictHostKeyChecking=no -oUserKnownHostsFile=/dev/null h true",
 		"/usr/bin/rsync -a -e 'ssh -oStrictHostKeyChecking=no' /a h:/b",
