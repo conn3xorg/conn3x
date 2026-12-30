@@ -114,7 +114,9 @@ func (b *Become) runTerminal(ctx context.Context, auth *hostAuth, inner string, 
 	}
 	root := RootPrelude
 	if b.Method == "doas" {
-		// $1 is the login shell, the parent the record is named for.
+		// $1 is the login shell, the parent the record is named for. A
+		// cancel at the prompt, before this runs, can leave the empty
+		// record OpenDoas opens before it asks, which vouches for nothing.
 		for _, d := range doasRecordDirs {
 			root += "rm -f " + Quote(d) + `/"$1"-* 2>/dev/null; `
 		}
@@ -226,7 +228,7 @@ func (b *Become) runTerminal(ctx context.Context, auth *hostAuth, inner string, 
 			}
 			// Only the root shell, given its nonce, prints the start marker.
 			running = true
-			auth.authed()
+			auth.authed(b.Password)
 			res, err := splitTerminal(body, ended)
 			if err != nil {
 				return Result{}, fmt.Errorf("ssh %s: %w", addr, err)
@@ -263,7 +265,7 @@ func (b *Become) runTerminal(ctx context.Context, auth *hostAuth, inner string, 
 					// nothing is answered.
 					poll, running = nil, true
 					timeout.Stop()
-					auth.authed()
+					auth.authed(b.Password)
 					writing.Go(func() { _, _ = p.stdin.Write(stdin) })
 				}
 				continue

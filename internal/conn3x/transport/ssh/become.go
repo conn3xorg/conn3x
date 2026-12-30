@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -199,16 +200,16 @@ func (b *Become) runPrompted(ctx context.Context, inner string, stdin []byte) (R
 	}
 }
 
-// runTerminalOnce is runTerminal, one at a time on a host until the
-// password has been accepted there, and never again once it has been
-// sent and the command didn't start.
+// runTerminalOnce is runTerminal, one at a time on a host until this
+// password has been accepted there, and never again once a password has
+// been sent there and the command didn't start.
 func (b *Become) runTerminalOnce(ctx context.Context, inner string, stdin []byte) (Result, error) {
 	a := b.hostAuth()
-	ok, refused := a.state()
+	ok, refused := a.state(b.Password)
 	if !ok && refused == nil {
 		a.turn.Lock()
 		defer a.turn.Unlock()
-		_, refused = a.state()
+		_, refused = a.state(b.Password)
 	}
 	if refused != nil {
 		return Result{}, refused
@@ -219,17 +220,22 @@ func (b *Become) runTerminalOnce(ctx context.Context, inner string, stdin []byte
 // hostAuth is what one run knows of a password on one host, for one login
 // user and method, shared by every Become there, pooled or not.
 type hostAuth struct {
-	// turn holds terminal Runs back until one has had the password
+	// turn holds terminal Runs back until one has had their password
 	// accepted, so a wrong one is sent once, not once per parallel step.
 	turn sync.Mutex
 
-	mu      sync.Mutex
-	ok      bool  // the password was accepted
-	refused error // it was sent and the command didn't start: never again
+	mu sync.Mutex
+	// accepted is the password the host took, held in memory as Become
+	// holds it, so a Run with any other one waits its turn as a first
+	// try does, rather than skipping it on another's success.
+	accepted []byte
+	refused  error // a password was sent and the command didn't start: never again
 }
 
 // hostAuths holds a hostAuth for each host, login user and method, for
-// the life of the process, which is one run. The password is no part of
+// the life of the process, which is one run. The host is the address as
+// configured, so one reached by IP and by name has two records, and
+// one more try. The password is no part of
 // the key: two configurations with different passwords for the same
 // host, user and method share one record, so a refusal from one blocks
 // the other too, which fails closed.
@@ -244,16 +250,18 @@ func hostAuthKey(addr, user, method string) string {
 	return addr + "\x00" + user + "\x00" + method
 }
 
-func (a *hostAuth) state() (bool, error) {
+// state is whether password is the one the host accepted, and why no
+// password may be sent, if one mustn't.
+func (a *hostAuth) state(password []byte) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.ok, a.refused
+	return a.accepted != nil && subtle.ConstantTimeCompare(a.accepted, password) == 1, a.refused
 }
 
-// authed records that the password was accepted.
-func (a *hostAuth) authed() {
+// authed records that password was accepted.
+func (a *hostAuth) authed(password []byte) {
 	a.mu.Lock()
-	a.ok = true
+	a.accepted = bytes.Clone(password)
 	a.mu.Unlock()
 }
 
@@ -341,7 +349,8 @@ func (b *Become) probe(ctx context.Context) {
 //
 // Under a "persist" rule, a doas -n that can't authenticate still leaves
 // an empty record for the shell that ran it, so that shell clears it with
-// doas -L, as runTerminal does.
+// doas -L, as runTerminal does. A probe cancelled before doas -L leaves
+// that empty record, which vouches for nothing.
 func (b *Become) probeDoas(ctx context.Context) {
 	res, err := b.Client.Run(ctx, "doas -n -- /bin/sh -c true; rc=$?; doas -L >/dev/null 2>&1; exit $rc", nil)
 	switch {

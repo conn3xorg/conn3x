@@ -511,3 +511,29 @@ func TestBecomeTerminalRecordIgnoresThePassword(t *testing.T) {
 		return true
 	})
 }
+
+// An accepted password doesn't let a different one skip its turn: after
+// a right Run, six wrong ones in parallel send theirs once between them.
+func TestBecomeTerminalOtherPasswordWaitsItsTurn(t *testing.T) {
+	_, cfg, asked := suServer(t)
+	c := dial(t, cfg)
+	if _, err := (&Become{Client: c, Method: "su", Password: []byte(rootPass)}).Run(context.Background(), "true", nil); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() {
+			if _, err := (&Become{Client: c, Method: "su", Password: []byte("wrong")}).Run(context.Background(), "true", nil); err == nil {
+				t.Error("the wrong password worked")
+			}
+		})
+	}
+	wg.Wait()
+	if n := answers(t, asked); n != 2 {
+		t.Fatalf("su read %d passwords, want the right one and one wrong one", n)
+	}
+	// The refusal fails closed, for the right password too.
+	if _, err := (&Become{Client: c, Method: "su", Password: []byte(rootPass)}).Run(context.Background(), "true", nil); err == nil || answers(t, asked) != 2 {
+		t.Fatalf("after the refusal: %v, %d answers", err, answers(t, asked))
+	}
+}
