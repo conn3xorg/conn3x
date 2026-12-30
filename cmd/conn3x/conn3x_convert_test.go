@@ -542,13 +542,21 @@ func TestWriteFilesNames(t *testing.T) {
 // writeFiles refuses, before it writes any, two files whose names differ
 // only by case, which a filesystem that ignores case makes one.
 func TestWriteFilesCase(t *testing.T) {
-	dir := t.TempDir()
-	err := writeFiles(map[string][]byte{"files/a/Motd": []byte("UPPER"), "files/a/motd": []byte("lower")}, dir)
-	if err == nil || !strings.Contains(err.Error(), "differ only by case") {
-		t.Fatalf("got %v", err)
-	}
-	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
-		t.Errorf("wrote %v", ents)
+	for _, c := range []struct{ a, b, want string }{
+		{"files/a/Motd", "files/a/motd", "differ only by case"},
+		{"files/a/caf\u00e9", "files/a/cafe\u0301", "differ only by case"},
+		{"files/a/stra\u00dfe", "files/a/strasse", "differ only by case"},
+		{"files/a/\ufb01le", "files/a/file", "differ only by case"},
+		{"files/a/X", "files/a/x/y", "a file where the other needs a directory"},
+	} {
+		dir := t.TempDir()
+		err := writeFiles(map[string][]byte{c.a: []byte("1"), c.b: []byte("2"), "files/a/0first": []byte("3")}, dir)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s and %s: got %v", c.a, c.b, err)
+		}
+		if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+			t.Errorf("%s and %s: wrote %v", c.a, c.b, ents)
+		}
 	}
 }
 

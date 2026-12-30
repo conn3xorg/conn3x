@@ -171,7 +171,9 @@ func (c *catalog) dirStep(p string) bool {
 				continue
 			}
 			notes := r.notes
-			if block, attrs, _ := c.step(r); block == "directory" {
+			// A directory left for review, a bad mode or owner say, has no
+			// attributes and makes nothing there.
+			if block, attrs, why := c.step(r); block == "directory" && why == "" && len(attrs) > 0 {
 				c.dirs[attrs[0].v.AsString()] = true
 			}
 			r.notes = notes

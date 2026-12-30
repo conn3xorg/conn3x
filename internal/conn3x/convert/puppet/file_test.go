@@ -230,6 +230,8 @@ func TestFileCases(t *testing.T) {
 	}{
 		{"content", map[string]string{init: "class a {\n  file { '/srv/a': ensure => directory }\n  file { '/srv/a/f': content => \"hi\\n\", owner => 'app', group => 'app', mode => '640' }\n}\n"},
 			"step file_srv_a_f", `mode    = "0640"`},
+		{"a directory with a bad mode under a nested file", map[string]string{init: "class a {\n  file { '/srv/app/d': ensure => directory, mode => 'u=rwx' }\n  file { '/srv/app/d/e/f': content => 'x', mode => '0600' }\n}\n"},
+			"step file_srv_app_d_e_f", parentNote},
 		{"no parent note when the parent is in the catalog", map[string]string{init: "class a {\n  file { '/srv/a': ensure => directory, mode => '0750' }\n  file { '/srv/a/f': content => 'x', mode => '0600' }\n}\n"},
 			"step file_srv_a_f", "-" + parentNote},
 		{"parent note", map[string]string{init: "class a {\n  file { '/srv/a/f': content => 'x', mode => '0600' }\n}\n"},
