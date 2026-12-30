@@ -275,7 +275,12 @@ set -euo pipefail
 # a flag's value or what find's -exec runs, as one of its own, grow the
 # converters from 5,136,691 to 5,143,137 bytes locally. 4,863 bytes to
 # spare.
-converter_budget=5148000
+# 5,154 KB (30 Dec 2026): rebased onto main at cab508e7 (#2484), where
+# the converters measure 5,078,913 bytes, and with the sixth scan's
+# fixes, which read what find's -exec runs once and bound a check's
+# depth and words, they measure 5,148,366 bytes, 366 over the old
+# budget. 5,634 bytes to spare.
+converter_budget=5154000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -457,7 +462,11 @@ converter_budget=5148000
 # makes one, are refused before any is written. That grows the rest from
 # 3,392,584 to 3,399,510 bytes locally, mostly cases' folding tables.
 # 5,490 bytes to spare.
-rest_budget=3405000
+# 3,408 KB (30 Dec 2026): rebased onto main at cab508e7, whose rest
+# measures 3,399,510 bytes, #2483's exec converter puts it at 3,403,136,
+# mostly its help and the converter's type descriptors. 4,864 bytes to
+# spare.
+rest_budget=3408000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
