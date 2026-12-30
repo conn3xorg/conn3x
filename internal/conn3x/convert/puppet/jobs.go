@@ -137,6 +137,10 @@ func (c *catalog) shadow(typ string) string {
 // sees what they define. It returns the file of one it can't read, or
 // "". Each file is scanned once, and find reads each once, so it's
 // linear in the classes and the names they include.
+// scanned, when a test sets it, hears each file loadIncluded takes from
+// its queue, so a test can hold the walk to one scan per file.
+var scanned func(path string)
+
 func (c *catalog) loadIncluded() string {
 	queue := sortedFiles(c.files)
 	queued := map[string]bool{}
@@ -144,6 +148,9 @@ func (c *catalog) loadIncluded() string {
 		queued[p] = true
 	}
 	for len(queue) > 0 {
+		if scanned != nil {
+			scanned(queue[0])
+		}
 		f := c.files[queue[0]]
 		queue = queue[1:]
 		if f == nil {

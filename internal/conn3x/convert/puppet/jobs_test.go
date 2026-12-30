@@ -749,10 +749,25 @@ func TestShadowBounded(t *testing.T) {
 	}
 	// The bound is loose so a busy runner passes: this takes about 0.35 s
 	// when the walk is linear, and 50 s when each vcsrepo rescans.
+	seen := map[string]int{}
+	scanned = func(p string) { seen[p]++ }
+	defer func() { scanned = nil }()
 	start := time.Now()
 	res, err := ConvertClass(dir, "a")
 	if d := time.Since(start); d > 10*time.Second {
 		t.Errorf("took %s", d)
+	}
+	// The timing above is a loose backstop. This is the exact check: a walk
+	// that rescans a file per includer, or per vcsrepo, scans hub thousands
+	// of times.
+	if len(seen) == 0 {
+		t.Fatal("loadIncluded scanned nothing")
+	}
+	for p, n := range seen {
+		if n > 1 {
+			t.Errorf("%s scanned %d times", p, n)
+			break
+		}
 	}
 	if err != nil || res.Converted != 0 || len(res.Review) != 40 || !strings.Contains(res.Review[0].Reason, "modules/c2000/manifests/init.pp may define it") {
 		t.Fatal(err, res.Converted, len(res.Review), res.Review[:min(1, len(res.Review))])
