@@ -277,11 +277,11 @@ func credentialSegment(seg string) bool {
 }
 
 // urlSecret is whether raw's query or fragment, read from the text
-// whatever its scheme, names a secret, as secretQuery reads them.
+// whatever its scheme, names a secret, as convert.SecretQuery reads them.
 func urlSecret(raw string) bool {
 	rest, frag, _ := strings.Cut(raw, "#")
 	_, query, _ := strings.Cut(rest, "?")
-	return secretQuery(query, true) || secretQuery(frag, false)
+	return convert.SecretQuery(query, true) || convert.SecretQuery(frag, false)
 }
 
 // dashHost is whether the user or host of raw, a URL or git's user@host:path,
@@ -325,7 +325,7 @@ func repoURL(v ruby.Value, k string, line int) (string, string) {
 	u, login, err := parseURL(v.Str)
 	switch {
 	// Before login: a query such as ?token=x also looks like a secret.
-	case err == nil && (secretQuery(u.RawQuery, true) || secretQuery(u.Fragment, false)):
+	case err == nil && (convert.SecretQuery(u.RawQuery, true) || convert.SecretQuery(u.Fragment, false)):
 		return "", fmt.Sprintf("has a secret in its %s's query or fragment, such as a token, and a repository step's URL is in plans and state; give apt or dnf the credential on the host instead", k)
 	case login:
 		return "", fmt.Sprintf("has a login in its %s, and a repository step's URL is in plans and state; give apt or dnf the login on the host instead, in /etc/apt/auth.conf.d or the .repo file's username and password", k)

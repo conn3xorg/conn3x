@@ -134,8 +134,8 @@ func TestConvertClassCases(t *testing.T) {
 }
 `},
 			"step package_if\nstep package_case\nstep package_selector\nstep package_unless\nstep package_truth\nnote Package[if] takes $a::os from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet\nnote Package[case] takes $a::os from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet\nnote Package[selector] takes $a::os from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet\nnote Package[unless] takes $a::os from the class's default; Puppet looks it up in Hiera first, which convert puppet -class doesn't read yet\n"},
-		{"custom type", map[string]string{"a/manifests/init.pp": "class a {\n  apt::source { 'x': location => 'http://deb' }\n}\n"},
-			"review Apt::Source[x] modules/a/manifests/init.pp:2 is a apt::source, which is neither one of Puppet's own types nor a defined type in a module on the modulepath; custom types in lib/puppet/type stay for review\n"},
+		{"custom type", map[string]string{"a/manifests/init.pp": "class a {\n  foo::bar { 'x': location => 'http://deb' }\n}\n"},
+			"review Foo::Bar[x] modules/a/manifests/init.pp:2 is a foo::bar, which is neither one of Puppet's own types nor a defined type in a module on the modulepath; custom types in lib/puppet/type stay for review\n"},
 		{"refresh through a class", map[string]string{
 			"a/manifests/init.pp": "class a {\n  package { 'x': } ~> Class['b']\n  contain b\n}\n",
 			"b/manifests/init.pp": "class b {\n  service { 'y': ensure => running }\n}\n"},

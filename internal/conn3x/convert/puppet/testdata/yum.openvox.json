@@ -1,0 +1,3 @@
+{
+  "jobs::yum": {"ok":true,"files":{"/etc/yum.repos.d/c3xrepo.repo":["[c3xrepo]","name=Conn3x fixture","baseurl=https://c3x.invalid/el/$releasever/$basearch","gpgcheck=1","gpgkey=file:///etc/pki/rpm-gpg/c3x.asc","priority=10"]},"keys":["/etc/pki/rpm-gpg/c3x.asc"]}
+}

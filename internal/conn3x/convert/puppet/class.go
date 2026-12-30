@@ -131,6 +131,7 @@ type catalog struct {
 	resources []*resource
 	index     map[string]*resource // by refKey, of title and name
 	dirs      map[string]bool      // the paths of directory steps, once dirStep asks
+	shadows   map[string]string    // shadowWhy's answer, by Forge type, once asked
 	pending   []*instance
 	rels      []rel
 	defaults  map[string]string // a type with resource defaults, or what else may change it: what, and where
@@ -393,6 +394,9 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 	}
 	for _, p := range files {
 		f, err := pp.ReadFile(c.root, p)
+		if err == nil {
+			c.files[p] = &f // for shadowWhy, which looks for defines in every file read
+		}
 		if err != nil {
 			if convert.LinkOut(err) {
 				unknown("the main manifest's " + p + " is a link out of the control repo")
@@ -1088,7 +1092,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 					return nil, err
 				}
 				ctr = kc.c
-			case !builtin[typ]:
+			case !builtin[typ] && forge[typ] == "":
 				def, p, err := s.c.find(typ, pp.Define)
 				if err != nil {
 					return nil, err
@@ -1273,7 +1277,7 @@ func (c *catalog) add(typ, title string, secret bool, file string, line int, att
 // namevar is the attribute Puppet also finds a resource of typ by.
 func namevar(typ string) string {
 	switch typ {
-	case "file", "tidy":
+	case "file", "tidy", "vcsrepo":
 		return "path"
 	case "exec":
 		return "command"
@@ -1938,6 +1942,16 @@ func (c *catalog) step(r *resource) (string, []attr, string) {
 		return c.file(r)
 	case "exec":
 		return c.exec(r)
+	case "cron":
+		return c.cron(r)
+	case "host":
+		return c.host(r)
+	case "yumrepo":
+		return c.yumrepo(r)
+	case "apt::source":
+		return c.aptSource(r)
+	case "vcsrepo":
+		return c.vcsrepo(r)
 	}
 	return "", nil, "is a " + r.typ + ", which convert puppet doesn't convert yet"
 }

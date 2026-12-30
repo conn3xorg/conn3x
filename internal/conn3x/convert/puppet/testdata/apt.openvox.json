@@ -1,0 +1,4 @@
+{
+  "jobs::apt": {"ok":true,"files":{"/etc/apt/sources.list.d/c3xrepo.list":["# This file is managed by Puppet. DO NOT EDIT.","# c3xrepo","deb [signed-by=/etc/apt/keyrings/c3xrepo.asc] https://c3x.invalid/debian trixie main contrib"]},"keyrings":{"/etc/apt/keyrings/c3xrepo.asc":{"size":404,"fingerprint":"704C07D377D492D85D5787D4726EE6821BC7DB01"}},"key":"704C07D377D492D85D5787D4726EE6821BC7DB01","conflict":"E: Conflicting values set for option Signed-By regarding source https://c3x.invalid/debian/ trixie: /etc/apt/keyrings/c3xrepo.asc != /etc/apt/keyrings/conn3x-c3xrepo.asc"},
+  "class apt": ["/etc/apt/sources.list","/etc/apt/preferences","/etc/apt/apt.conf.d/15update-stamp"]
+}
