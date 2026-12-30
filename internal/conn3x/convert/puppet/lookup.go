@@ -292,6 +292,9 @@ var hostAttrs = map[string]map[string]string{
 	"service": {"ensure": "", "enable": ""},
 	"cron":    {"minute": "", "hour": "", "monthday": "", "month": "", "weekday": ""},
 	"host":    {"comment": ""},
+	// Never uid, gid, groups or home, which a user step's checks and other
+	// steps lean on, nor password, which is never read.
+	"user": {"comment": "comment", "shell": "shell"},
 }
 
 // hostAttr is whether attribute k of a resource of typ may read a value

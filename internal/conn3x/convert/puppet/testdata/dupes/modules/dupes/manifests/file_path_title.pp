@@ -1,0 +1,5 @@
+# A path, cleaned, against the title of a file that sets path.
+class dupes::file_path_title {
+  file { '/srv/c3xdupe': ensure => absent, path => '/srv/c3xother' }
+  file { 'c3xdupe2': ensure => absent, path => '/srv/./c3xdupe' }
+}
