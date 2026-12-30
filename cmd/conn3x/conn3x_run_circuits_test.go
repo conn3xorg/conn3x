@@ -226,9 +226,6 @@ func TestRunAnsibleBecome(t *testing.T) {
 			t.Errorf("ansible_become=%q was accepted", v)
 		}
 	}
-	if _, err := becomeOf(map[string]string{"ansible_become": "yes", "ansible_become_method": "su"}); err == nil {
-		t.Error("ansible_become_method=su was accepted")
-	}
 	if b, err := becomeOf(map[string]string{"ansible_become": "yes", "ansible_become_method": "sudo"}); err != nil || !b {
 		t.Errorf("ansible_become_method=sudo: %v, %v", b, err)
 	}
@@ -253,6 +250,14 @@ func TestRunAnsibleBecome(t *testing.T) {
 	if got := (runOptions{become: true}).sshFor("a", map[string]string{"ansible_become_method": "doas"})["become_method"]; !got.RawEquals(cty.StringVal("doas")) {
 		t.Errorf("-become with ansible_become_method=doas: become_method %#v", got)
 	}
+	// su goes there too (#1961).
+	su0 := map[string]string{"ansible_become": "yes", "ansible_become_method": "su"}
+	if b, err := becomeOf(su0); err != nil || !b {
+		t.Errorf("ansible_become_method=su: %v, %v", b, err)
+	}
+	if got := (runOptions{}).sshFor("a", su0)["become_method"]; !got.RawEquals(cty.StringVal("su")) {
+		t.Errorf("ansible_become_method=su: become_method %#v", got)
+	}
 	// A host that doesn't become keeps its method unread.
 	for _, m := range []string{"runas", "enable", "su", "Sudo"} {
 		if got, ok := (runOptions{}).sshFor("a", map[string]string{"ansible_become_method": m})["become_method"]; ok {
@@ -261,11 +266,11 @@ func TestRunAnsibleBecome(t *testing.T) {
 	}
 	// -circuits' become sets conn3x_ssh_become, which skips becomeOf's
 	// check, so the method goes to the ssh block for validation to refuse.
-	su := map[string]string{"conn3x_ssh_become": "true", "ansible_become_method": "su"}
-	if got := (runOptions{}).sshFor("a", su)["become_method"]; !got.RawEquals(cty.StringVal("su")) {
-		t.Errorf("-circuits become_method=su: become_method %#v", got)
+	pbrun := map[string]string{"conn3x_ssh_become": "true", "ansible_become_method": "pbrun"}
+	if got := (runOptions{}).sshFor("a", pbrun)["become_method"]; !got.RawEquals(cty.StringVal("pbrun")) {
+		t.Errorf("-circuits become_method=pbrun: become_method %#v", got)
 	}
-	if _, err := becomeOf(map[string]string{"ansible_become": "yes", "ansible_become_method": "pbrun"}); err == nil || !strings.Contains(err.Error(), "sudo or doas") {
+	if _, err := becomeOf(map[string]string{"ansible_become": "yes", "ansible_become_method": "pbrun"}); err == nil || !strings.Contains(err.Error(), "sudo, doas or su") {
 		t.Errorf("ansible_become_method=pbrun: %v", err)
 	}
 	if b, err := becomeOf(map[string]string{"ansible_become_user": "postgres"}); err != nil || b {

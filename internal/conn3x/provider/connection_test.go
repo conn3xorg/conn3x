@@ -266,13 +266,18 @@ func TestValidateBecomeMethod(t *testing.T) {
 			t.Errorf("%s: %v", m, err)
 		}
 	}
-	if err := validate(map[string]cty.Value{"become_method": cty.StringVal("sudo"), "become_password_file": cty.StringVal("pw")}); err != nil {
-		t.Errorf("sudo with a password file: %v", err)
+	for _, m := range []string{"sudo", "doas", "su"} {
+		if err := validate(map[string]cty.Value{"become": cty.True, "become_method": cty.StringVal(m), "become_password_file": cty.StringVal("pw")}); err != nil {
+			t.Errorf("%s with a password file: %v", m, err)
+		}
+	}
+	// su without become reads no password.
+	if err := validate(map[string]cty.Value{"become_method": cty.StringVal("su")}); err != nil {
+		t.Errorf("su without become: %v", err)
 	}
 	for want, attrs := range map[string]map[string]cty.Value{
-		"su isn't supported yet":                  {"become_method": cty.StringVal("su")},
-		`"sudo" or "doas", not "pbrun"`:           {"become_method": cty.StringVal("pbrun")},
-		"Remove become_password_file (or -become": {"become_method": cty.StringVal("doas"), "become_password_file": cty.StringVal("pw")},
+		"su asks for root's password":         {"become": cty.True, "become_method": cty.StringVal("su")},
+		`"sudo", "doas" or "su", not "pbrun"`: {"become_method": cty.StringVal("pbrun")},
 	} {
 		if err := validate(attrs); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%v: %v, want %q", attrs, err, want)

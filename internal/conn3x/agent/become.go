@@ -90,8 +90,9 @@ func startBecome(ctx context.Context, c Host, script string, b *ssh.Become) (*Cl
 	}
 }
 
-// startDoas runs the start script through "doas -n", which never prompts:
-// doas reads a password only from a terminal, so it is never sent one.
+// startDoas runs the start script through "doas -n", which never prompts,
+// for a nopass rule. doas with a password needs a terminal, which Attach
+// turns down before it gets here.
 func startDoas(ctx context.Context, c Host, script string) (*Client, error) {
 	p, err := c.Start(ctx, "exec doas -n -- /bin/sh -c "+ssh.LoginQuote(script))
 	if err != nil {

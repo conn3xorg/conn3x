@@ -82,11 +82,11 @@ func connectionBlock() *configschema.NestedBlock {
 				"host_key":          {Type: cty.String, Optional: true, Description: "Pinned host public key, in authorized_keys format."},
 				"known_hosts_file":  {Type: cty.String, Optional: true, Description: "known_hosts file to verify the host against. Defaults to ~/.ssh/known_hosts."},
 				"legacy_algorithms": {Type: cty.Bool, Optional: true, Description: "true also offers this host, never a jump host, the SHA-1 algorithms an old device may need: ssh-rsa host key signatures, SHA-1 Diffie-Hellman key exchange and hmac-sha1, after the modern ones. Classic Cisco IOS 15 needs it. SHA-1 is weaker: set it only for the devices that can't do better, and upgrade them or reach them through a jump host when you can. Defaults to false."},
-				"become":            {Type: cty.Bool, Optional: true, Description: "Run commands as root through sudo, or doas with become_method. Commands run as root with a fixed PATH, whatever sudoers or doas.conf set: /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin, /bin, /run/wrappers/bin, /run/current-system/sw/bin, /nix/var/nix/profiles/default/bin, /run/current-system/profile/sbin, /run/current-system/profile/bin and /snap/bin. Call a tool anywhere else, such as under /opt or in a custom secure_path, by its full path, or set PATH in the command's environment. A sudo password used on a login account someone else controls is theirs too: if the login is compromised, change the password."},
+				"become":            {Type: cty.Bool, Optional: true, Description: "Run commands as root through sudo, or doas or su with become_method. Commands run as root with a fixed PATH, whatever sudoers or doas.conf set: /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin, /bin, /run/wrappers/bin, /run/current-system/sw/bin, /nix/var/nix/profiles/default/bin, /run/current-system/profile/sbin, /run/current-system/profile/bin and /snap/bin. Call a tool anywhere else, such as under /opt or in a custom secure_path, by its full path, or set PATH in the command's environment. A sudo password used on a login account someone else controls is theirs too: if the login is compromised, change the password."},
 				"become_method": {
 					Type:        cty.String,
 					Optional:    true,
-					Description: "How become reaches root: \"sudo\", the default, or \"doas\". doas takes no password: the login needs a nopass rule in /etc/doas.conf (permit nopass <user> as root), and become_password_file can't be set with it. su isn't supported yet. With container, become runs the exec as root and this isn't read.",
+					Description: "How become reaches root: \"sudo\", the default, \"doas\" or \"su\". doas uses a nopass rule in /etc/doas.conf (permit nopass <user> as root) where there is one, and otherwise the login user's password from become_password_file. su always needs root's password in become_password_file. doas and su read the password from a terminal, so each of their commands gets one; Conn3x answers only their own prompt, once per command, and stops trying a host after one wrong password. Through su, or doas with a password, the agent isn't used: commands run in the shell. With container, become runs the exec as root and this isn't read.",
 				},
 				"agent": {
 					Type:        cty.Bool,
@@ -106,7 +106,7 @@ func connectionBlock() *configschema.NestedBlock {
 				"become_password_file": {
 					Type:        cty.String,
 					Optional:    true,
-					Description: "File holding the sudo password, when sudo needs one, or the enable password on Arista EOS. Outside Windows it must be a regular file you own, not a symlink, with no group or other permissions (chmod 600), and at most 4096 bytes. A file others can read, or a symlink, is refused. On Windows, restrict it with its ACL. The password itself never goes into configuration or state.",
+					Description: "File holding the become password: sudo's or doas's, which is the login user's, when they need one, root's for su, or the enable password on Arista EOS. Outside Windows it must be a regular file you own, not a symlink, with no group or other permissions (chmod 600), and at most 4096 bytes. A file others can read, or a symlink, is refused. On Windows, restrict it with its ACL. The password itself never goes into configuration or state.",
 				},
 				"password_file": {
 					Type:        cty.String,
@@ -868,20 +868,19 @@ func validateSSH(cfg cty.Value) tfdiags.Diagnostics {
 	if v := optional(conn, "become_method"); known(v) {
 		path := cty.GetAttrPath("ssh").GetAttr("become_method")
 		switch m := v.AsString(); m {
-		case "sudo":
-		case "doas":
-			// doas reads a password only from a terminal (#1961).
-			if f := optional(conn, "become_password_file"); known(f) {
-				diags = diags.Append(tfdiags.AttributeValue(tfdiags.Error, "Invalid ssh become_method",
-					"doas reads a password only from a terminal, so Conn3x can't give it one. Remove become_password_file (or -become-password-file), and let the login run commands as root without a password: \"permit nopass <user> as root\" in /etc/doas.conf.",
-					cty.GetAttrPath("ssh").GetAttr("become_password_file")))
-			}
+		case "sudo", "doas":
 		case "su":
-			diags = diags.Append(tfdiags.AttributeValue(tfdiags.Error, "Invalid ssh become_method",
-				"su isn't supported yet: it reads its password from a terminal. Use \"sudo\" or \"doas\".", path))
+			// su asks for root's password, which Conn3x types on a
+			// terminal; there's no su without one (#1961).
+			b := conn.GetAttr("become")
+			if f := optional(conn, "become_password_file"); known(b) && !b.IsNull() && b.True() && f.IsNull() {
+				diags = diags.Append(tfdiags.AttributeValue(tfdiags.Error, "Invalid ssh become_method",
+					"su asks for root's password. Put it on one line in a file only you can read (chmod 600) and set become_password_file to its path, or pass -become-password-file to conn3x run.",
+					path))
+			}
 		default:
 			diags = diags.Append(tfdiags.AttributeValue(tfdiags.Error, "Invalid ssh become_method",
-				fmt.Sprintf("become_method is \"sudo\" or \"doas\", not %q.", m), path))
+				fmt.Sprintf("become_method is \"sudo\", \"doas\" or \"su\", not %q.", m), path))
 		}
 	}
 	return diags

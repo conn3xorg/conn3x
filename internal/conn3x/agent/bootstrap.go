@@ -28,7 +28,8 @@ type Options struct {
 	// Payload returns the gzipped agent for a GOARCH and the sha256 of the
 	// binary inside. Nil means Embedded.
 	Payload func(arch string) (gz []byte, sum [32]byte, err error)
-	// Become, when set, runs the agent as root through sudo or doas.
+	// Become, when set, runs the agent as root through sudo or doas, but
+	// not through su or doas with a password.
 	Become *ssh.Become
 }
 
@@ -206,6 +207,11 @@ func Attach(ctx context.Context, c Host, o Options) (*Client, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: probing the host: %w", ErrUnavailable, err)
+	}
+	// The agent's frames need a session's own stdin, stdout and stderr,
+	// which a terminal would merge.
+	if o.Become != nil && o.Become.Terminal() {
+		return nil, fmt.Errorf("%w: it can't start through %s with a password, which needs a terminal", ErrUnavailable, o.Become.Method)
 	}
 	if res.ExitCode != 0 {
 		return nil, fmt.Errorf("%w: probing the host: exit %d: %s", ErrUnavailable, res.ExitCode, bytes.TrimSpace(res.Stderr))
