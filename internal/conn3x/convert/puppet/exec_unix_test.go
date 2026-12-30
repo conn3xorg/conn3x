@@ -139,6 +139,8 @@ func TestGuardsMatchOpenVox(t *testing.T) {
 	}
 	review := map[string]map[string]string{
 		"table":   {"none": "has no unless, onlyif, creates or refreshonly"},
+		"order":   {},
+		"missing": {},
 		"run":     {},
 		"tries":   {},
 		"home":    {},
@@ -181,6 +183,11 @@ func TestGuardsMatchOpenVox(t *testing.T) {
 				}
 			}
 			for _, s := range steps {
+				if class == "order" {
+					// The guards log once, as the unless runs them once.
+					sh(t, s.unless, s.env)
+					continue
+				}
 				s.apply(t)
 			}
 			b, err := os.ReadFile(filepath.Join(dir, "log"))
@@ -199,13 +206,29 @@ func TestGuardsMatchOpenVox(t *testing.T) {
 					want = append(want, l)
 				}
 			}
-			// home's differ, as its notes say; it can't run as nobody here.
-			if class != "home" && !slices.Equal(got, want) {
+			if class == "tries" {
+				// Puppet checked the guard once, a step before each try, as
+				// its note says.
+				if !slices.Equal(want, []string{"guard", "try", "try", "try"}) {
+					t.Errorf("OpenVox logged %q", want)
+				}
+				got, want = slices.DeleteFunc(got, func(l string) bool { return l == "guard" }), want[1:]
+			}
+			if class == "missing" {
+				for _, s := range steps {
+					if !slices.Contains(s.notes, missingNote) {
+						t.Errorf("%s has no note for a guard that exits 127", s.title)
+					}
+				}
+			}
+			// home's and missing's differ, as their notes say; home can't
+			// run as nobody here.
+			if class != "home" && class != "missing" && !slices.Equal(got, want) {
 				t.Errorf("the steps log %q, OpenVox %q", got, want)
 			}
 			// A failed exec fails OpenVox's run; Puppet goes on past it, and
 			// the class's review says why.
-			if rec.OK != (class != "builtin") {
+			if rec.OK != (class != "builtin" && class != "missing") {
 				t.Errorf("OpenVox's run succeeded: %v", rec.OK)
 			}
 			if class == "home" {

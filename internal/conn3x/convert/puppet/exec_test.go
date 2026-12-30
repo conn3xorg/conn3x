@@ -60,7 +60,7 @@ func TestExecStep(t *testing.T) {
 	if !strings.Contains(string(res.HCL), want) || res.Converted != 2 || len(res.Review) != 0 {
 		t.Errorf("got:\n%s", res.HCL)
 	}
-	for _, n := range []string{timeoutNote, againNote, homeNote, userHomeNote, retryNote} {
+	for _, n := range []string{timeoutNote, againNote, homeNote, userHomeNote, retryNote, cwdNote, missingNote} {
 		if !strings.Contains(string(res.HCL), "TODO(convert): "+n[:40]) {
 			t.Errorf("no note %q", n)
 		}
@@ -90,11 +90,23 @@ func TestExecCases(t *testing.T) {
 		{"secret command", "exec { 'x': command => '/usr/bin/curl -o /x https://ci:hunter2secret@example.com/x', creates => '/x' }", at + "sets command to a value that holds a secret, which isn't shown\n"},
 		{"secret env value", "exec { 'x': command => '/bin/true', creates => '/x', environment => ['URL=https://ci:hunter2secret@example.com/'] }", at + "sets environment to a value that holds a secret, which isn't shown\n"},
 		{"secret guard", "exec { 'x': command => '/bin/true', unless => '/usr/bin/curl -fs https://ci:hunter2secret@example.com/' }", at + "sets unless to a value that holds a secret, which isn't shown\n"},
-		{"tries", "exec { 'x': command => '/bin/true', creates => '/x', tries => 'many' }", at + "sets tries to something other than a whole number of at least 0\n"},
+		{"tries", "exec { 'x': command => '/bin/true', creates => '/x', tries => 'many' }", at + "sets tries to something other than a whole number from 0 to 1000\n"},
+		{"tries too many", "exec { 'x': command => '/bin/true', creates => '/x', tries => 99999999999 }", at + "sets tries to something other than a whole number from 0 to 1000\n"},
+		{"try_sleep too long", "exec { 'x': command => '/bin/true', creates => '/x', tries => 2, try_sleep => '99999999999' }", at + "sets try_sleep to something other than a whole number from 0 to 86400\n"},
 		{"tries 0", "exec { 'x': command => '/bin/true', creates => '/x', tries => 0 }", at + "sets tries to 0, which Puppet refuses\n"},
 		{"empty guard", "exec { 'x': command => '/bin/true', unless => ' ', path => '/bin' }", at + "has an empty unless\n"},
 		{"builtin on path", "exec { 'x': command => 'true', path => '/bin', unless => 'cd /tmp' }", at + `has an unless that starts with "cd", which Puppet looks up on path as a program and fails where there's none, as OpenVox did with export; a command step's sh would run it` + "\n"},
-		{"assignment on path", "exec { 'x': command => 'A=1 make', path => '/bin', creates => '/x' }", at + `has a command that starts with "A=1", which Puppet looks up on path as a program and fails where there's none, as OpenVox did with export; a command step's sh would run it` + "\n"},
+		{"assignment on path", "exec { 'x': command => 'A=1 make', path => '/bin', creates => '/x' }", at + `has a command that starts with a word, which Puppet looks up on path as a program and fails where there's none, as OpenVox did with export; a command step's sh would run it` + "\n"},
+		{"inline env secret on path", "exec { 'k': command => 'PGPASSWORD=abc12 psql -c x', path => '/usr/bin', creates => '/x' }", "review Exec[k] modules/a/manifests/init.pp:2 has a command that starts with a word, which"},
+		{"inline env secret unqualified", "exec { 'k': command => 'PGPASSWORD=abc12 psql -c x', creates => '/x' }", "review Class[a] modules/a/manifests/init.pp:2 Exec[k] has a first word to run, which isn't fully qualified"},
+		{"mysql -p", "exec { 'x': command => '/usr/bin/mysql -uroot -pHunter2Secret9 -e x', creates => '/x' }", at + "has a command or guard that passes a password on its command line" + execWo + "\n"},
+		{"--password value", "exec { 'x': command => '/usr/bin/tool --password Hunter2Secret9', creates => '/x' }", at + "has a command or guard that passes a password on its command line"},
+		{"curl -u in a guard", "exec { 'x': command => '/bin/true', unless => '/usr/bin/curl -fsu admin:Hunter2Secret9 http://x/' }", at + "has a command or guard that passes a password on its command line"},
+		{"curl -u in a title", "exec { '/usr/bin/curl -u admin:Hunter2Secret9 http://x/': creates => '/x' }", "review Exec[(a title that holds a secret)] modules/a/manifests/init.pp:2 has a command or guard that passes a password on its command line"},
+		{"sshpass", "exec { 'x': command => '/usr/bin/sshpass -p Hunter2 ssh h', creates => '/x' }", at + "has a command or guard that passes a password on its command line"},
+		{"password from stdin", "exec { 'x': command => '/usr/bin/podman login --password-stdin r', creates => '/x' }", "step exec_x\n"},
+		{"uid:gid", "exec { 'x': command => '/usr/bin/docker run -u 1000:1000 img', creates => '/x' }", "step exec_x\n"},
+		{"mkdir -p", "exec { 'x': command => '/bin/mkdir -p /srv/x', creates => '/srv/x' }", "step exec_x\n"},
 		{"array with shell", "exec { 'x': command => ['/bin/true'], creates => '/x', provider => shell }", at + "gives command something other than text or a list of words\n"},
 		{"unqualified", "exec { 'x': command => 'make', creates => '/x' }", "review Class[a] modules/a/manifests/init.pp:2 Exec[x] has \"make\" to run, which isn't fully qualified, and no path, so Puppet refuses the catalog\n"},
 		{"unqualified guard", "exec { 'x': command => '/bin/true', onlyif => 'test -d /x', unless => '/bin/false' }", "review Class[a] modules/a/manifests/init.pp:2 Exec[x] has \"test\" to run, which isn't fully qualified, and no path, so Puppet refuses the catalog\n"},

@@ -1,2 +1,2 @@
 go test fuzz v1
-string("# Fails twice, then succeeds: tries => 3 runs it three times.\nclass a {\n  exec { 'tries':\n    command   => \"/bin/sh -c 'echo try >> /srv/conn3x-fixture/log; test \\$(wc -l < /srv/conn3x-fixture/log) -ge 3'\",\n    creates   => '/srv/conn3x-fixture/missing',\n    tries     => 3,\n    try_sleep => 1,\n  }\n}\n")
+string("# Fails twice, then succeeds: tries => 3 runs it three times, and checks\n# its guard, which logs, once.\nclass a {\n  exec { 'tries':\n    command   => \"/bin/sh -c 'echo try >> /srv/conn3x-fixture/log; test \\$(grep -c try /srv/conn3x-fixture/log) -ge 3'\",\n    unless    => \"/bin/sh -c 'echo guard >> /srv/conn3x-fixture/log; exit 1'\",\n    tries     => 3,\n    try_sleep => 1,\n  }\n}\n")

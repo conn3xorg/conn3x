@@ -29,21 +29,36 @@ import (
 //     and with user alike.
 //   - tries runs the command again after a failure, the guards checked
 //     once before the first try.
+//   - A guard that exits 127, as for a program that isn't there, fails
+//     the resource.
 //   - Without path, a command or guard that isn't fully qualified fails
 //     the catalog; with path, the first word is looked up on it as a
 //     program, so a shell builtin such as export fails the resource.
 
 const (
-	execWo        = "; a command step's command, environment and guards are in plans and state, so pass the secret in stdin_wo, from an ephemeral variable, and have the command read it from standard input"
-	timeoutNote   = "Puppet stops the command after 300 seconds, its default timeout; a command step has no timeout to set."
-	homeNote      = "Puppet runs the command and its guards with HOME, USER and LOGNAME unset, as OpenVox did; a command step passes the login's. Unset them at the front of the command if it reads them."
-	userHomeNote  = "Puppet runs the command with HOME, USER and LOGNAME unset, as OpenVox did as nobody; a command step runs it through runuser, which sets them to the user's own."
-	againNote     = "Where the command ran and its creates, unless or onlyif still say to run it, Puppet runs it again on the next run; Conn3x fails the step."
-	retryNote     = "Puppet checks the guards once and then tries the command up to tries times; a command step checks them again before each try, so it stops early once they hold."
+	execWo       = "; a command step's command, environment and guards are in plans and state, so pass the secret in stdin_wo, from an ephemeral variable, and have the command read it from standard input"
+	timeoutNote  = "Puppet stops the command after 300 seconds, its default timeout; a command step has no timeout to set."
+	homeNote     = "Puppet runs the command and its guards with HOME, USER and LOGNAME unset, as OpenVox did; a command step passes the login's. Unset them at the front of the command if it reads them."
+	userHomeNote = "Puppet runs the command with HOME, USER and LOGNAME unset, as OpenVox did as nobody; a command step runs it through runuser, which sets them to the user's own."
+	againNote    = "Where the command ran and its creates, unless or onlyif still say to run it, Puppet runs it again on the next run; Conn3x fails the step."
+	retryNote    = "Puppet checks the guards once, as OpenVox did, and tries the command again only while it fails, up to tries times. A command step checks the guards before each try, and also tries again, up to attempts times, when the command succeeds but its guards still don't hold, where Puppet runs it once."
+	cwdNote      = "Puppet runs the command and its guards in the directory it was started from, / for the agent's service, as OpenVox did; this step runs them in /. Set cwd if they need another."
+	missingNote  = "Puppet fails the resource when a guard exits 127, as for a program that isn't there, as OpenVox did; the step's unless takes that as the guard failing, so the command runs where an unless exits 127 and is skipped where an onlyif does."
+	// maxTries and maxSleep bound tries and try_sleep, to what a retry
+	// block takes.
+	maxTries      = 1000
+	maxSleep      = 86400
 	onlyIfOnlyWhy = "has only onlyif guards, which say when it may run, not when it's done: a command step checks its guards again after the command runs and fails while they still say to run it, so one that stays true would fail every apply; add an unless or creates that holds once the command has done its job"
 )
 
 var (
+	plainWord       = regexp.MustCompile(`^[A-Za-z0-9_./+-]+$`)
+	credentialFlags = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)(?:^|[\s'"])--?pass(?:word|wd)?(?:=|\s+)[^\s-]`),
+		regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u|--user)(?:=|\s*)[^\s:'"]*:[^\s'"]*[^\s'"0-9]`),
+		regexp.MustCompile(`\b(?:mysql\w*|mariadb\w*)\b.*\s-p[^\s'"]`),
+		regexp.MustCompile(`\bsshpass\b.*\s-p\s*\S`),
+	}
 	envEntry = regexp.MustCompile(`(?s)^([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
 	// program is a first word Puppet looks up on path.
 	program  = regexp.MustCompile(`^[A-Za-z0-9_.+-]+$`)
@@ -122,16 +137,58 @@ func unqualified(r *resource) string {
 	}
 	for _, e := range words {
 		if !path.IsAbs(e) {
-			return "has " + strconv.Quote(e) + " to run, which isn't fully qualified, and no path, so Puppet refuses the catalog"
+			return "has " + shown(e, "a first word") + " to run, which isn't fully qualified, and no path, so Puppet refuses the catalog"
 		}
 	}
 	return ""
 }
 
+// shown is s quoted, for a reason, when it's plain words that can't hold
+// a secret, such as a program's name or path, and otherwise what, as a
+// word with = in it may be a variable set to one, such as PGPASSWORD=x.
+func shown(s, what string) string {
+	if !plainWord.MatchString(s) || convert.LooksSecret(s) {
+		return what
+	}
+	return strconv.Quote(s)
+}
+
+// credential is whether a command line passes a password the way tools
+// take one on it, which SecretValue doesn't see: mysql -pSECRET,
+// --password SECRET, curl -u user:SECRET and sshpass -p SECRET.
+func credential(s string) bool {
+	for _, re := range credentialFlags {
+		if re.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
 // qualify refuses the catalog, as Puppet does, for an exec whose command
 // or guard isn't fully qualified when it has no path. Resource defaults
-// may give it one, and leave it for review anyway.
+// may give it one, and leave it for review anyway. First, it hides the
+// title of an exec with a password on its command line, and leaves it for
+// review, before any reason names it.
 func (c *catalog) qualify() {
+	for _, r := range c.resources {
+		if r.typ != "exec" {
+			continue
+		}
+		lines := []string{r.title}
+		for _, k := range []string{"command", "unless", "onlyif"} {
+			ts, _, _ := texts(r, k)
+			lines = append(lines, strings.Join(ts, " "))
+		}
+		if credential(r.title) {
+			r.secret = true
+		}
+		for _, l := range lines {
+			if credential(l) && r.why == "" {
+				r.why = "has a command or guard that passes a password on its command line" + execWo
+			}
+		}
+	}
 	if _, ok := c.defaults["exec"]; ok || c.unknownDefaults != "" {
 		return
 	}
@@ -152,7 +209,7 @@ func onPath(e, what string) string {
 	if path.IsAbs(e) || program.MatchString(e) && !shBuiltin[e] {
 		return ""
 	}
-	return "has " + what + " that starts with " + strconv.Quote(e) + ", which Puppet looks up on path as a program and fails where there's none, as OpenVox did with export; a command step's sh would run it"
+	return "has " + what + " that starts with " + shown(e, "a word") + ", which Puppet looks up on path as a program and fails where there's none, as OpenVox did with export; a command step's sh would run it"
 }
 
 // guard is one unless or onlyif as a term of the step's unless. Puppet
@@ -261,14 +318,14 @@ func (c *catalog) exec(r *resource) (string, []attr, string) {
 	}
 	// The agent's service runs from /, and a command without cwd runs in
 	// the directory Puppet runs from.
-	cwd := "/"
+	cwd, hasCwd := "/", false
 	if v, ok, why := str(r, "cwd"); why != "" {
 		return "", nil, why
 	} else if ok {
 		if !path.IsAbs(v) || path.Clean(v) != v {
-			return "", nil, "has the cwd " + strconv.Quote(v) + ", which isn't absolute and clean"
+			return "", nil, "has the cwd " + shown(v, "path") + ", which isn't absolute and clean"
 		}
-		cwd = v
+		cwd, hasCwd = v, true
 	}
 	cd := "cd " + convert.Shq(cwd) + " || exit; "
 	user, hasUser, why := str(r, "user")
@@ -284,7 +341,7 @@ func (c *catalog) exec(r *resource) (string, []attr, string) {
 	case why != "":
 		return "", nil, "gives creates something other than one path, where the converter takes one"
 	case hasCreates && (!path.IsAbs(creates) || path.Clean(creates) != creates):
-		return "", nil, "has the creates path " + strconv.Quote(creates) + ", which isn't absolute and clean"
+		return "", nil, "has the creates path " + shown(creates, "path") + ", which isn't absolute and clean"
 	case hasCreates:
 		terms = append(terms, "[ -e "+convert.Shq(creates)+" ]")
 	}
@@ -346,6 +403,12 @@ func (c *catalog) exec(r *resource) (string, []attr, string) {
 	} else {
 		r.notes = append(r.notes, homeNote)
 	}
+	if !hasCwd {
+		r.notes = append(r.notes, cwdNote)
+	}
+	if nGuards > 0 {
+		r.notes = append(r.notes, missingNote)
+	}
 	if r.retry != nil {
 		r.notes = append(r.notes, retryNote)
 	}
@@ -357,28 +420,28 @@ func (c *catalog) exec(r *resource) (string, []attr, string) {
 
 // tries sets r's retry from tries and try_sleep, or says why it can't.
 func tries(r *resource) string {
-	n := func(k string) (int64, bool, string) {
+	n := func(k string, most int64) (int64, bool, string) {
 		v, ok := r.attrs[k]
 		switch {
 		case !ok:
 			return 0, false, ""
-		case v.Kind == pp.Int && v.Int >= 0:
+		case v.Kind == pp.Int && v.Int >= 0 && v.Int <= most:
 			return v.Int, true, ""
 		case v.Kind == pp.String:
-			if i, err := strconv.ParseInt(v.Str, 10, 32); err == nil && i >= 0 {
+			if i, err := strconv.ParseInt(v.Str, 10, 64); err == nil && i >= 0 && i <= most {
 				return i, true, ""
 			}
 		}
-		return 0, false, "sets " + k + " to something other than a whole number of at least 0"
+		return 0, false, "sets " + k + " to something other than a whole number from 0 to " + strconv.FormatInt(most, 10)
 	}
-	try, ok, why := n("tries")
+	try, ok, why := n("tries", maxTries)
 	if why == "" && ok && try < 1 {
 		why = "sets tries to 0, which Puppet refuses"
 	}
 	if why != "" {
 		return why
 	}
-	sleep, _, why := n("try_sleep")
+	sleep, _, why := n("try_sleep", maxSleep)
 	if why != "" {
 		return why
 	}

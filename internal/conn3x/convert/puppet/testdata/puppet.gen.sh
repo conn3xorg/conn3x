@@ -33,7 +33,7 @@
 # guards: for each class of the fixture module guards/, applied alone from
 # / as the agent's service runs, with /srv/conn3x-fixture made afresh
 # with an empty log and a directory there/, whether the run succeeded and
-# the lines its execs wrote to the log, in order. Like order, it changes
+# the lines its execs, and the guards of some, wrote to the log, in order. Like order, it changes
 # the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
@@ -135,7 +135,7 @@ guards)
 	here=$PWD
 	printf '{'
 	sep=''
-	for class in table run tries home unqualified unqualified_guard builtin; do
+	for class in table order run tries home missing unqualified unqualified_guard builtin; do
 		rm -rf "$fixture"
 		mkdir -p "$fixture/there"
 		chmod 1777 "$fixture"

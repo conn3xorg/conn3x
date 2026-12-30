@@ -1,0 +1,2 @@
+go test fuzz v1
+string("# A guard that exits 127, as for a program that isn't there, fails the\n# resource, whether it's an unless or an onlyif.\nclass a {\n  $log = '/srv/conn3x-fixture/log'\n  exec { 'unless_127': command => \"/bin/echo unless_127 >> ${log}\", unless => '/bin/sh -c \"exit 127\"' }\n  exec { 'onlyif_127':\n    command => \"/bin/echo onlyif_127 >> ${log}\",\n    creates => '/srv/conn3x-fixture/missing',\n    onlyif  => '/bin/sh -c \"exit 127\"',\n  }\n}\n")
