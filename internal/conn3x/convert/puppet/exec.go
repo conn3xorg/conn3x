@@ -42,7 +42,7 @@ const (
 	userHomeNote = "Puppet runs the command with HOME, USER and LOGNAME unset, as OpenVox did as nobody; a command step runs it through runuser, which sets them to the user's own."
 	againNote    = "Where the command ran and its creates, unless or onlyif still say to run it, Puppet runs it again on the next run; Conn3x fails the step."
 	retryNote    = "Puppet checks the guards once, as OpenVox did, and tries the command again only while it fails, up to tries times. A command step checks the guards before each try, and also tries again, up to attempts times, when the command succeeds but its guards still don't hold, where Puppet runs it once."
-	plainNote    = "Puppet kept this command in its catalog as plain text, and this step keeps it, its guards and environment in plans and state too: check they hold no secret, such as a password a tool takes as a plain argument, before you apply."
+	plainNote    = "Puppet kept this command in its catalog as plain text, and this step writes it, its guards and environment into this circuit file, and keeps them in plans and state too: check they hold no secret, such as a password a tool takes as a plain argument, before you apply."
 	cwdNote      = "Puppet runs the command and its guards in the directory it was started from, / for the agent's service, as OpenVox did; this step runs them in /. Set cwd if they need another."
 	missingNote  = "Puppet fails the resource when a guard exits 127, as for a program that isn't there, as OpenVox did; the step's unless takes that as the guard failing, so the command runs where an unless exits 127 and is skipped where an onlyif does."
 	// maxTries and maxSleep bound tries and try_sleep, to what a retry

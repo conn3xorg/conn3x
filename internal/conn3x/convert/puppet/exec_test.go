@@ -201,6 +201,36 @@ func TestExecSecretsNeverShown(t *testing.T) {
 		"exec { 'k': command => \"/usr/bin/psql -c \\\"ALTER USER a WITH password '" + s + "'\\\"\", creates => '/x' }",
 		"exec { 'k': command => '/usr/bin/kubectl create secret generic s --from-literal=pw=" + s + "', creates => '/x' }",
 		"exec { 'k': command => '/bin/echo " + s + " | /usr/bin/passwd --stdin app', creates => '/x' }",
+		// The fourth: a -p's owner is a program in program position, never
+		// another flag's value; values that look like ports or paths; and
+		// more tools and flag names.
+		"exec { 'k': command => '/usr/bin/mysql -u git -p" + s + " gitlab', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/mysql -h mysql.ss -u install -p" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/psql -U git -p" + s + "', creates => '/x' }",
+		"exec { 'k': command => \"/usr/bin/mysql -uroot -e 'select 1 from ps' -p" + s + "\", creates => '/x' }",
+		"exec { 'k': command => ['/usr/bin/mysql', '-u', 'git', '-p" + s + "'], creates => '/x' }",
+		"exec { 'k': command => '/bin/true', creates => '/x', environment => ['OPTS=-u git -p" + s + "'] }",
+		"exec { '/usr/bin/mysql -u git -p" + s + "': creates => '/x' }\n  exec { '/usr/bin/mysql -u git -p" + s + "': creates => '/y' }",
+		"exec { 'k': command => '/usr/bin/docker run img mysql -p" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/docker run --weird x img mysql -p" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/sudo --user git mysql -p" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/sudo --chroot git mysql -p" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/docker run git -p" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/mysql -p/" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/sshpass -p /" + s + " ssh h', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/unzip -P " + s + " /a.zip', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/zip -P " + s + " /a.zip /b', creates => '/x' }",
+		"exec { 'k': command => '/opt/mssql-tools/bin/sqlcmd -S h -U sa -P " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/opt/app/setup --dbpass " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/opt/app/setup --rootpass=" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/opt/app/setup --rootpw " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/openssl enc -aes256 -k " + s + " -in /a -out /b', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/openssl pkcs12 -in /a -pass pass:" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/lftp -u bob," + s + " h', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/http -a bob:" + s + " h/x', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/https --auth bob:" + s + " h/x', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/redis-cli config set requirepass " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/redis-cli config set masterauth " + s + "', creates => '/x' }",
 		// A title that may hold one, wherever a ref names it: a duplicate,
 		// a cycle, a refresh and a relationship with nothing.
 		"exec { 'TOKEN=" + s + " /bin/true': creates => '/x' }\n  exec { 'TOKEN=" + s + " /bin/true ': command => '/bin/true', creates => '/x' }",
@@ -253,9 +283,33 @@ func TestExecCommonCommandsConvert(t *testing.T) {
 		"/usr/bin/tool --password-file /etc/pw",
 		"/bin/tar -xpf /srv/a.tar -C /srv",
 		"/bin/cp -p /a /b",
+		"/usr/bin/psql -h db -p 5432 -c x",
+		"/usr/bin/pg_dump -p 5432 app",
+		"/usr/sbin/iptables -A INPUT -p tcp --dport 22 -j ACCEPT",
+		"/usr/sbin/ip6tables -A INPUT -p tcp -j ACCEPT",
+		"/usr/sbin/semanage port -a -t http_port_t -p tcp 8080",
+		"/usr/bin/lsof -p 1",
+		"/usr/bin/firewall-cmd --add-port=80/tcp -p",
+		"/usr/sbin/nft -p list ruleset",
+		"/usr/bin/docker run -d --name web -p 80:80 nginx",
+		"/usr/bin/docker run --rm img mkdir -p /x",
+		"/usr/bin/gpg --recv-key ABCD",
+		"/usr/bin/gpg --recv-keys ABCD",
+		"/usr/bin/createdb -p 5432 app",
 	} {
 		if credential(cmd) {
 			t.Errorf("%s goes to review", cmd)
+		}
+	}
+}
+
+// TestExecPortLikePasswords holds credential to a -p whose value looks
+// like a number or a path, which only a program in program position that
+// takes one that way makes safe.
+func TestExecPortLikePasswords(t *testing.T) {
+	for _, cmd := range []string{"/usr/bin/mysql -uroot -p12", "/usr/bin/mysql -p/x", "/usr/bin/sshpass -p /x ssh h", "/usr/bin/psql -U git -pgit", "/usr/bin/patch -pX"} {
+		if !credential(cmd) {
+			t.Errorf("%s converts", cmd)
 		}
 	}
 }

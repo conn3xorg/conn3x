@@ -265,7 +265,12 @@ set -euo pipefail
 # and the forms a tool takes a secret in, and note on every exec that
 # its command stays in plans and state, grow the converters from
 # 5,114,895 to 5,126,018 bytes locally. 4,982 bytes to spare.
-converter_budget=5131000
+# 5,142 KB (29 Dec 2026): the fourth scan's fixes, which find the
+# program in program position each -p belongs to, through wrappers and
+# docker run's flags, and read more tools' password flags, grow the
+# converters from 5,126,018 to 5,136,691 bytes locally. 5,309 bytes to
+# spare.
+converter_budget=5142000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

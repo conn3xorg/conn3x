@@ -19,16 +19,18 @@ import (
 // common forms below, so every converted exec notes that too.
 
 var (
-	// pProg are programs whose -p is never a password.
-	pProg = setOf("mkdir cp install ssh scp tar mount ps pgrep pkill ls kill nc git sysctl patch netstat ss find systemctl journalctl")
-	// pSub are programs whose subcommands' -p is never a password, by the
-	// subcommands, or all of them where the list is empty.
-	pSub = map[string]map[string]bool{
-		"docker": setOf("run create port"), "podman": setOf("run create port"),
-		"systemctl": nil, "journalctl": nil, "git": nil,
-	}
-	findP     = setOf("-perm -path -print -print0 -printf -prune")
-	secretPrt = setOf("pass passwd password passphrase pwd token secret auth authorization apikey")
+	// pProg are programs whose -p is never a password, in program
+	// position; pDigits of them only when it takes a number, as a port or
+	// patch's strip count.
+	pProg = setOf(`mkdir cp install ssh scp tar mount ps pgrep pkill ls kill nc git sysctl patch netstat ss find systemctl
+		journalctl psql pg_dump pg_restore pg_dumpall pg_basebackup pg_isready createdb dropdb iptables ip6tables semanage
+		lsof firewall-cmd nft`)
+	pDigits = setOf("patch psql pg_dump pg_restore pg_dumpall pg_basebackup pg_isready createdb dropdb")
+	// pSub are docker's and podman's subcommands whose -p is a port.
+	pSub = setOf("run create port")
+	// bigP are programs whose -P takes a password.
+	bigP      = setOf("unzip zip 7z 7za 7zr sqlcmd")
+	secretPrt = setOf("pass passwd password passphrase pwd token secret auth authorization apikey requirepass masterauth")
 	userFlags = setOf("-u -U --user --username --proxy-user")
 	// sqlSecret is a password a SQL statement or a function call holds.
 	sqlSecret = regexp.MustCompile(`(?i)identified\s+(by|with)|password\s*\(?\s*['"]`)
@@ -48,7 +50,7 @@ func setOf(s string) map[string]bool {
 func keyFlag(name, value string) bool {
 	name = strings.ToLower(name)
 	switch name {
-	case "password-stdin", "password-file", "passwd-stdin":
+	case "password-stdin", "password-file", "passwd-stdin", "recv-key", "recv-keys":
 		return false
 	}
 	parts := strings.FieldsFunc(name, func(r rune) bool { return r == '-' || r == '_' || r == '.' })
@@ -57,7 +59,10 @@ func keyFlag(name, value string) bool {
 			return true
 		}
 	}
-	for _, w := range []string{"password", "passwd", "secret", "token", "apikey"} {
+	if strings.Contains(strings.NewReplacer("passive", "", "bypass", "", "compass", "").Replace(name), "pass") || strings.HasSuffix(name, "pw") {
+		return true
+	}
+	for _, w := range []string{"secret", "token", "apikey"} {
 		if strings.Contains(name, w) {
 			return true
 		}
@@ -100,47 +105,174 @@ func unquote(s string) string {
 	return strings.NewReplacer("'", "", `"`, "", `\`, "").Replace(s)
 }
 
-// owner is the nearest word before i that isn't a flag: the program a
-// flag belongs to, or a word of another, when a wrapper such as ssh,
-// sudo, docker exec or sh -c runs one, which then decides for it.
-func owner(words []string, i int) int {
-	for j := i - 1; j >= 0; j-- {
-		if !strings.HasPrefix(words[j], "-") {
-			return j
-		}
-	}
-	return -1
+// prog is a word in program position: where a segment starts, or where
+// a wrapper such as sudo, ssh, sh -c or docker exec runs another
+// program. sub is docker's or podman's subcommand. unknown is set where a
+// wrapper's flag might have taken the word as its value, so the word may
+// not be a program at all, and decides for nothing.
+type prog struct {
+	at      int
+	name    string
+	sub     string
+	unknown bool
 }
 
-func base(words []string, j int) string {
-	if j < 0 {
-		return ""
+// wrapFlags are each wrapper's flags that take a value, and its operands
+// before the program it runs, such as timeout's duration.
+var wrapFlags = map[string]struct {
+	value    map[string]bool
+	operands int
+}{
+	"sudo":    {setOf("-u -g -C -D -h -p -r -t -U --user --group"), 0},
+	"doas":    {setOf("-u -C"), 0},
+	"env":     {setOf("-u -C -S --unset --chdir"), 0},
+	"nohup":   {nil, 0},
+	"nice":    {setOf("-n"), 0},
+	"ionice":  {setOf("-c -n -p"), 0},
+	"stdbuf":  {setOf("-i -o -e"), 0},
+	"setsid":  {nil, 0},
+	"time":    {nil, 0},
+	"exec":    {setOf("-a"), 0},
+	"command": {nil, 0},
+	"eval":    {nil, 0},
+	"timeout": {setOf("-s -k --signal --kill-after"), 1},
+	"chroot":  {setOf("--userspec --groups"), 1},
+	"runuser": {setOf("-u -g -G -c -s --user --group"), 0},
+	"xargs":   {setOf("-I -n -P -d -L -s -a -E --max-args --delimiter"), 0},
+	"ssh":     {setOf("-p -i -l -o -F -J -b -c -D -E -e -I -L -m -O -Q -R -S -W -w"), 1},
+}
+
+// dockerValue and dockerNoValue are docker's and podman's run, create and
+// exec flags that take a value, and that don't.
+var (
+	dockerValue = setOf(`--name -e --env --env-file -v --volume -p --publish --network --net -w --workdir -u --user -m --memory
+		-l --label --mount --entrypoint --restart -h --hostname --cpus --add-host --device --log-driver --log-opt --pull
+		--platform --ulimit --cap-add --cap-drop --security-opt --tmpfs --dns --expose`)
+	dockerNoValue = setOf("-d -i -t -it -ti --rm --privileged --init -P --read-only --detach --interactive --tty")
+)
+
+// noValue are wrappers' flags known to take no value.
+var noValue = setOf("-E -H -n -i -s -S -b -k -K -A -P -0 -r -t -x -T -N -f -q -v -4 -6 -C -l -m --")
+
+// programs are the words in program position in words, in order.
+func programs(words []string) []prog {
+	var out []prog
+	unknown := false
+	for i := 0; i < len(words); {
+		for i < len(words) && envEntry.MatchString(words[i]) {
+			i++
+		}
+		if i >= len(words) {
+			break
+		}
+		p := prog{at: i, name: path.Base(words[i]), unknown: unknown}
+		j := i + 1
+		switch p.name {
+		case "sh", "bash", "dash", "ksh", "zsh", "su":
+			// The program sh -c runs is the first word of its script.
+			for j < len(words) && (!strings.HasPrefix(words[j], "-") || !strings.HasSuffix(words[j], "c")) {
+				j++
+			}
+			out = append(out, p)
+			i, unknown = j+1, false
+			continue
+		case "docker", "podman", "kubectl":
+			for j < len(words) && strings.HasPrefix(words[j], "-") {
+				j++
+			}
+			if j < len(words) {
+				p.sub = words[j]
+			}
+			out = append(out, p)
+			switch {
+			case p.name == "kubectl" && p.sub == "exec":
+				for j < len(words) && words[j] != "--" {
+					j++
+				}
+				i, unknown = j+1, false
+			case p.sub == "exec" || p.sub == "run" || p.sub == "create":
+				// The container or image, after the flags, isn't a
+				// program, and the program after it is only where every
+				// flag before is one whose value is known.
+				j++
+				for j < len(words) && strings.HasPrefix(words[j], "-") {
+					switch f := words[j]; {
+					case dockerValue[f]:
+						j += 2
+					case strings.Contains(f, "="), dockerNoValue[f]:
+						j++
+					default:
+						out = append(out, prog{at: j + 1, unknown: true})
+						j = len(words)
+					}
+				}
+				if j < len(words) {
+					out = append(out, prog{at: j, unknown: true})
+				}
+				i, unknown = j+1, false
+			default:
+				i = len(words)
+			}
+			continue
+		}
+		w, ok := wrapFlags[p.name]
+		out = append(out, p)
+		if !ok {
+			break
+		}
+		unknown = false
+		for j < len(words) && strings.HasPrefix(words[j], "-") {
+			switch f := words[j]; {
+			case f == "--":
+				j++
+				goto operands
+			case w.value[f]:
+				j += 2
+			case strings.Contains(f, "="), noValue[f]:
+				j++
+			default:
+				// A flag that may take a value: the word after it may be one.
+				unknown = true
+				j++
+			}
+		}
+	operands:
+		i = j + w.operands
 	}
-	return path.Base(words[j])
+	return out
+}
+
+// ownerOf is the program in program position that the word at i belongs
+// to, if one does and it's known.
+func ownerOf(ps []prog, i int) (prog, bool) {
+	var o prog
+	found := false
+	for _, p := range ps {
+		if p.at < i {
+			o, found = p, true
+		}
+	}
+	return o, found && !o.unknown
 }
 
 // pass is whether the -p at i may be a password.
-func pass(words []string, i int) bool {
-	w, next := words[i], ""
-	if i+1 < len(words) {
-		next = words[i+1]
-	}
-	rest := w[2:]
+func pass(words []string, ps []prog, i int) bool {
+	o, ok := ownerOf(ps, i)
 	switch {
-	case findP[w] && strings.Contains(" "+strings.Join(words[:i], " ")+" ", "find "):
+	case !ok:
+		return true
+	case (o.name == "docker" || o.name == "podman") && pSub[o.sub]:
 		return false
-	case len(rest) > 0 && len(rest) <= 2 && strings.Trim(rest, "0123456789") == "",
-		strings.HasPrefix(rest, "/"), strings.HasPrefix(rest, "./"),
-		rest == "" && (strings.HasPrefix(next, "/") || strings.HasPrefix(next, "./")):
-		return false
+	case !pProg[o.name]:
+		return true
+	case pDigits[o.name]:
+		v := words[i][2:]
+		if v == "" && i+1 < len(words) {
+			v = words[i+1]
+		}
+		return v == "" || strings.Trim(v, "0123456789") != ""
 	}
-	j := owner(words, i)
-	o := base(words, j)
-	if pProg[o] {
-		return false
-	}
-	subs, ok := pSub[base(words, owner(words, j))]
-	return !ok || subs != nil && !subs[o]
+	return false
 }
 
 // credential is whether a command line may pass a secret on it.
@@ -151,6 +283,7 @@ func credential(s string) bool {
 	s = unquote(s)
 	for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(";|&()`\n", r) }) {
 		words := strings.Fields(seg)
+		ps := programs(words)
 		has := setOf("")
 		for _, w := range words {
 			has[path.Base(w)] = true
@@ -163,7 +296,11 @@ func credential(s string) bool {
 			if i+1 < len(words) {
 				next = words[i+1]
 			}
-			o := base(words, owner(words, i))
+			op, known := ownerOf(ps, i)
+			o := ""
+			if known {
+				o = op.name
+			}
 			name, value, eq := strings.Cut(strings.TrimLeft(w, "-"), "=")
 			if !eq {
 				value = next
@@ -173,6 +310,8 @@ func credential(s string) bool {
 			lw := strings.ToLower(value)
 			switch {
 			case assigns(w):
+				return true
+			case strings.EqualFold(w, "requirepass") || strings.EqualFold(w, "masterauth"):
 				return true
 			case path.Base(w) == "chpasswd" || w == "--from-literal" || strings.HasPrefix(w, "--from-literal="):
 				return true
@@ -191,7 +330,13 @@ func credential(s string) bool {
 			case !long && !short:
 			case keyFlag(name, value):
 				return true
-			case short && strings.HasPrefix(w, "-p") && pass(words, i):
+			case short && strings.HasPrefix(w, "-p") && pass(words, ps, i):
+				return true
+			case short && strings.HasPrefix(w, "-P") && has1(has, bigP):
+				return true
+			case w == "-k" && has["openssl"], has["lftp"] && w == "-u" && strings.Contains(next, ","):
+				return true
+			case (w == "-a" || w == "--auth") && (has["http"] || has["https"]) && strings.Contains(next, ":"):
 				return true
 			case w == "-a" && has["redis-cli"]:
 				return true
@@ -207,6 +352,16 @@ func credential(s string) bool {
 			case (has["curl"] || has["wget"]) && long && eq && name == "cert" && strings.Contains(value, ":"):
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// has1 is whether any program in set is among has.
+func has1(has, set map[string]bool) bool {
+	for p := range set {
+		if has[p] {
+			return true
 		}
 	}
 	return false
