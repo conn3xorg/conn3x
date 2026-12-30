@@ -135,9 +135,9 @@
 # conditions, a parameter tag with defaults, a parameter missing or not
 # declared, a class's local variable, a value Hiera sets per node, what
 # <%= %> prints, where a tag ends and %%> is written, an if with nothing
-# in it, at the end or not, and parameters of each data type the
-# converter checks. Like order, it changes the host, so run it in a
-# container.
+# in it, at the end or not, a comment that ends the template after
+# text, and parameters of each data type the converter checks. Like
+# order, it changes the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -554,7 +554,7 @@ templates)
 	fixture=/srv/conn3x-fixture
 	printf '{'
 	sep=''
-	for class in trim loops conds params missing extra scope host prints quirks empty_if empty_if_last empty_if_trim badtype baddefault types; do
+	for class in trim loops conds params missing extra scope host prints quirks empty_if empty_if_last empty_if_trim empty_if_ws tail_comment badtype baddefault types; do
 		for node in app1 web1; do
 			rm -rf "$fixture"
 			mkdir -p "$fixture"

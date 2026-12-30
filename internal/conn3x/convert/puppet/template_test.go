@@ -5,6 +5,7 @@ package puppet
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -104,7 +105,7 @@ func TestTemplateMatchesOpenVox(t *testing.T) {
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	if len(want) != 32 {
+	if len(want) != 36 {
 		t.Fatalf("OpenVox applied %d classes and nodes", len(want))
 	}
 	repo := filepath.Join("testdata", "templates")
@@ -118,6 +119,16 @@ func TestTemplateMatchesOpenVox(t *testing.T) {
 		res, err := ConvertClass(repo, class)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// OpenVox takes these, in ways the converter doesn't follow.
+		if why := map[string]string{
+			"templates::empty_if_ws":  "has an if with nothing in it, and a template that ends in a tag or <%% after it",
+			"templates::tail_comment": "ends in a comment or <%% after text, which OpenVox leaves out",
+		}[class]; why != "" {
+			if !w.OK || res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, why) {
+				t.Errorf("%s: OpenVox succeeded %v, and %d steps convert, review %+v", run, w.OK, res.Converted, res.Review)
+			}
+			continue
 		}
 		if !w.OK {
 			why := map[string]string{
@@ -339,9 +350,9 @@ func TestConvertClassTemplateRecursion(t *testing.T) {
 }
 
 // Defaults that each render templates in turn multiply: eight templates
-// of ten such defaults would render ten million, so past maxEppRenders
-// in a class the file stays for review, quickly; at it, it converts,
-// and one more doesn't.
+// of ten such defaults would render ten million. Each render costs work,
+// so past maxEppWork the file stays for review, quickly; a class of 1,500
+// files from small templates converts.
 func TestConvertClassTemplateRenders(t *testing.T) {
 	files := map[string]string{"modules/a/manifests/init.pp": "class a {\n  file { '/srv/t': content => epp('a/t0.epp') }\n}\n", "modules/a/templates/t7.epp": ""}
 	for i := 0; i < 7; i++ {
@@ -356,31 +367,69 @@ func TestConvertClassTemplateRenders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "renders more than 1000 templates in the class") {
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "renders templates that take more than 16 MB of work in the class") {
 		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("took %s", d)
 	}
-	var ps []string
-	for j := 1; j < maxEppRenders; j++ {
-		ps = append(ps, "$p"+strconv.Itoa(j)+" = epp('a/u.epp')")
+	var b strings.Builder
+	b.WriteString("class a {\n")
+	for i := range 1500 {
+		fmt.Fprintf(&b, "  file { '/srv/a/f%d': content => epp('a/t.epp', { 'n' => 'f%d' }), mode => '0644' }\n", i, i)
 	}
-	res, err = convertRepo(t, map[string]string{
-		"modules/a/manifests/init.pp": "class a {\n  file { '/srv/t': content => epp('a/t.epp') }\n}\n",
-		"modules/a/templates/t.epp":   "<%- | " + strings.Join(ps, ", ") + " | -%>\nx\n",
-		"modules/a/templates/u.epp":   "u",
-	})
-	if err != nil || res.Converted != 1 || len(res.Review) != 0 {
-		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+	b.WriteString("}\n")
+	res, err = convertRepo(t, map[string]string{"modules/a/manifests/init.pp": b.String(), "modules/a/templates/t.epp": "<%- | String $n | -%>\nname=<%= $n %>\n"})
+	if err != nil || res.Converted != 1500 || len(res.Review) != 0 {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review[:min(1, len(res.Review))])
 	}
-	// One more is past it.
-	res, err = convertRepo(t, map[string]string{
-		"modules/a/manifests/init.pp": "class a {\n  file { '/srv/t': content => epp('a/t.epp') }\n}\n",
-		"modules/a/templates/t.epp":   "<%- | " + strings.Join(ps, ", ") + ", $q = epp('a/u.epp') | -%>\nx\n",
-		"modules/a/templates/u.epp":   "u",
-	})
-	if err != nil || res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "renders more than 1000 templates") {
-		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+}
+
+// A value is walked, printed or tested once however many tags read it,
+// and what that takes is charged to the class's work: a megabyte of
+// list or text in thousands of tags is quick, and many such values in
+// many templates go to review.
+func TestConvertClassTemplateWork(t *testing.T) {
+	items := make([]string, 99_000)
+	for i := range items {
+		items[i] = "  - item" + strconv.Itoa(i)
+	}
+	long := strings.Repeat("x", 1<<20)
+	for _, c := range []struct {
+		name, call, tmpl, why string
+		renders               int
+	}{
+		{"walked", "epp('a/t.epp', { 'l' => $l })", strings.Repeat("<% $l.each |$i| { %><% } %>\n", 3000), "", 1},
+		{"printed", "epp('a/t.epp', { 's' => $s })", strings.Repeat("<%= $s %>", 3000), "", 1},
+		{"tested", "epp('a/t.epp', { 's' => $s })", strings.Repeat("<% if $s == 'x' { %>y<% } %>", 3000), "", 1},
+		{"literal walked", "epp('a/t.epp', { 's' => $s })", strings.Repeat("<% [$s, $s, $s, $s].each |$i| { %><% } %>", 200), "", 1},
+		{"in many templates", "epp('a/t.epp', { 's' => $s })", "<%= $s %>", "renders templates that take more than 16 MB of work", 40},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var b strings.Builder
+			b.WriteString("class a ($l = [], $s = '') {\n")
+			for i := range c.renders {
+				fmt.Fprintf(&b, "  file { '/srv/t%d': content => %s, mode => '0644' }\n", i, c.call)
+			}
+			b.WriteString("}\n")
+			start := time.Now()
+			res, err := convertRepo(t, map[string]string{
+				"hiera.yaml":                  "version: 5\nhierarchy:\n  - name: c\n    path: common.yaml\n",
+				"data/common.yaml":            "a::l:\n" + strings.Join(items, "\n") + "\na::s: " + long + "\n",
+				"modules/a/manifests/init.pp": b.String(), "modules/a/templates/t.epp": c.tmpl,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d > 2*time.Second {
+				t.Errorf("took %s", d)
+			}
+			if c.why == "" && (res.Converted != 1 || len(res.Review) != 0) {
+				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+			}
+			if c.why != "" && (len(res.Review) == 0 || !strings.Contains(res.Review[len(res.Review)-1].Reason, c.why)) {
+				t.Fatalf("converted %d, review %d", res.Converted, len(res.Review))
+			}
+		})
 	}
 }

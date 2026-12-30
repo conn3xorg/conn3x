@@ -95,6 +95,9 @@ func TestParse(t *testing.T) {
 		{"empty each", "a<% $l.each |$x| { %><% } %>b", "a{x in $l: }b"},
 		// OpenVox takes an empty if with only comments after it.
 		{"empty if last", "a<% if t { %><% } %>", "a"},
+		{"comment then text", "x\t<%# c %>y", "x\ty"},
+		{"print then comment", "<%= x %><%# c %>", "[x]"},
+		{"literal then a space", "x<%% ", "x<% "},
 		{"empty if alone", "<% if t { %><% } %>", ""},
 		{"empty unless last", "a<% unless f { %><% } %>", "a"},
 		{"empty if, a comment", "a<% if t { %><% } %><%# c %><%# %%> d %>", "a"},
@@ -137,6 +140,13 @@ func TestParse(t *testing.T) {
 		"<% | %>":                                         "has a parameter tag that doesn't end in |",
 		"<% | bad | %>":                                   "bad (t.epp line 1)",
 		"\uFEFFa":                                         "starts with a byte order mark",
+		"a<% if t { %><% } %>  <%#- c %>":                 "has an if with nothing in it, and a template that ends in a tag",
+		"a<% if t { %><% } %>\t<%# c %>":                  "has an if with nothing in it, and a template that ends in a tag",
+		"a<% if t { %><% } %><%%":                         "has an if with nothing in it, and a template that ends in a tag",
+		"x<%%":                                            "ends in a comment or <%% after text",
+		"x\t<%# c %>":                                     "ends in a comment or <%% after text",
+		"<%= x %>  <%# c %>":                              "ends in a comment or <%% after text",
+		"x  <%# c %><%# d %>":                             "ends in a comment or <%% after text",
 		"<% if t { %><% } else { %><% } %>":               "has an if with nothing in any branch",
 		"<% $l.each |$x| { %><% if t { %><% } %><% } %>": "has an if with nothing in any branch",
 		"<%= $a =~ /%>/ %>": "has a tag with a / or an @",
@@ -158,7 +168,7 @@ func TestParse(t *testing.T) {
 // top of the template, as OpenVox did.
 func TestParseFatal(t *testing.T) {
 	for _, src := range []string{"a<% if t { %><% } %>b", "a<% unless t { %><%# c %><% } %>b", "a<% if f { -%>\n<% } elsif f { %><% } %>b",
-		"a<% if t { %><% } %>\n", "a<% if t { %><% } -%>\n", "a<% if t { %><% } %><%# c -%>\n", "a<% if t { %><% } %><% if t { %>x<% } %>", "a<% if t { %><% } %><%= x %>"} {
+		"a<% if t { %><% } %>\n", "a<% if t { %><% } -%>\n", "a<% if t { %><% } %><%# c -%>\n", "a<% if t { %><% } %><% if t { %>x<% } %>", "a<% if t { %><% } %><%= x %>", "a<% if t { %><% } %>  ", "a<% if t { %><% } %> <%# c %> ", "a<% if t { %><% } %><%%x"} {
 		var params string
 		if _, why, fatal := Parse("t.epp", src, handler(&params)); !fatal || !strings.HasPrefix(why, "has an ") || !strings.Contains(why, " with nothing in it, which Puppet takes as having no effect (t.epp line ") {
 			t.Errorf("%q: %v %s", src, fatal, why)
@@ -169,7 +179,7 @@ func TestParseFatal(t *testing.T) {
 // Comments don't make a parse slower than the template's length: a
 // megabyte of them takes well under a second.
 func TestParseLinear(t *testing.T) {
-	src := strings.Repeat("a\n<%#%>", 1<<20/7)
+	src := strings.Repeat("a\n<%#%>", 1<<20/7) + "end"
 	var params string
 	start := time.Now()
 	if nodes, why, _ := Parse("t.epp", src, handler(&params)); why != "" || len(nodes) != 1 {

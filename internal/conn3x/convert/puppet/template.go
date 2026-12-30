@@ -85,11 +85,7 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 		return v, "renders " + name + " inside itself, which Puppet never finishes"
 	case len(s.c.eppStack) >= maxEppDepth:
 		return v, "renders templates inside templates more than " + strconv.Itoa(maxEppDepth) + " deep, more than the converter follows"
-	case s.c.eppRenders >= maxEppRenders:
-		// Defaults that each render more templates multiply.
-		return v, "renders more than " + strconv.Itoa(maxEppRenders) + " templates in the class, more than the converter follows"
 	}
-	s.c.eppRenders++
 	s.c.eppStack = append(s.c.eppStack, name)
 	defer func() { s.c.eppStack = s.c.eppStack[:len(s.c.eppStack)-1] }()
 	raw, why := s.c.moduleFile(mod, "templates", rel, "renders the template ")
@@ -99,7 +95,12 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 	case raw == nil:
 		return v, "renders the template " + strconv.Quote(name) + ", and " + mod + " isn't a module on the modulepath"
 	}
-	t := &eppTmpl{s: newScope(s.c, name, s.file, nil), pass: map[string]string{}, r: &rendered{src: name}}
+	// Defaults that each render more templates multiply, so each render
+	// costs some work besides its text.
+	if why := s.c.charge(eppRenderCost + len(raw)); why != "" {
+		return v, why
+	}
+	t := &eppTmpl{s: newScope(s.c, name, s.file, nil), pass: map[string]string{}, r: &rendered{src: name}, memo: map[string]memo{}}
 	t.s.vars = given
 	h := epp.Handler{Params: func(code string) string { return t.params(code, given, v.Line) }, Print: t.print, Test: t.test, Each: t.each,
 		EndEach: func() { t.loops = t.loops[:len(t.loops)-1] }}
@@ -139,6 +140,15 @@ type eppTmpl struct {
 	pass  map[string]string
 	loops []string
 	r     *rendered
+	// memo is what each tag's code came to, by its kind and code: the
+	// template's own scope doesn't change, so the same code gives the
+	// same, and a value is walked or printed once however many tags it's in.
+	memo map[string]memo
+}
+
+type memo struct {
+	hcl, why string
+	ok       bool
 }
 
 // params binds the template's parameters, as its tag declares them, from
@@ -169,6 +179,8 @@ func (t *eppTmpl) params(code string, given map[string]pp.Value, line int) strin
 		}
 		switch {
 		case p.Type == nil:
+		case t.s.c.charge(int(size(v))) != "":
+			return t.s.c.charge(0)
 		case !knownType(*p.Type):
 			return "declares $" + p.Name + " with a data type the converter doesn't check, such as one with a size"
 		case !typeOK(*p.Type, v):
@@ -190,9 +202,51 @@ func (t *eppTmpl) params(code string, given map[string]pp.Value, line int) strin
 // defaults.
 const maxEppDepth = 8
 
-// maxEppRenders bounds the templates a class renders in all, which
-// templates' defaults that render templates in turn would multiply.
-const maxEppRenders = 1000
+const (
+	// maxEppWork bounds the work the templates of a class take, in bytes
+	// of the values their tags walk, print and test, and of the
+	// templates themselves, each of which costs eppRenderCost besides.
+	maxEppWork    = 16 << 20
+	eppRenderCost = 8 << 10
+)
+
+// charge adds n to the work the class's templates take, and says why
+// once that's more than maxEppWork.
+func (c *catalog) charge(n int) string {
+	if c.eppWork += n; c.eppWork > maxEppWork {
+		return "renders templates that take more than " + strconv.Itoa(maxEppWork>>20) + " MB of work in the class, in text and values walked, printed and tested, more than the converter follows"
+	}
+	return ""
+}
+
+// bytesOf is about how much work reading v takes: its text and items.
+func bytesOf(v pp.Value) int {
+	n := 1 + len(v.Str)
+	for _, x := range v.Items {
+		n += bytesOf(x)
+	}
+	for _, x := range v.Keys {
+		n += bytesOf(x)
+	}
+	return n
+}
+
+// varBytes is bytesOf each variable code reads, as the scope holds it.
+func (t *eppTmpl) varBytes(v pp.Value) int {
+	n := 0
+	if v.Kind == pp.Var {
+		if x, why := t.s.lookup(v.Str); why == "" {
+			n += bytesOf(x)
+		}
+	}
+	for _, x := range append(slices.Clone(v.Items), v.Keys...) {
+		n += t.varBytes(x)
+	}
+	if v.Of != nil {
+		n += t.varBytes(*v.Of)
+	}
+	return n
+}
 
 // scalars are the data types a value's kind settles.
 var scalars = map[string][]pp.Kind{"String": {pp.String}, "Integer": {pp.Int}, "Float": {pp.Float}, "Numeric": {pp.Int, pp.Float},
@@ -268,7 +322,23 @@ func (t *eppTmpl) print(code string, live bool) (string, string) {
 	if v.Kind == pp.Var && v.Items == nil && slices.Contains(t.loops, v.Str) {
 		return v.Str, ""
 	}
+	m, ok := t.memo["="+code]
+	if !ok {
+		m.hcl, m.why = t.printHCL(code, v)
+		t.memo["="+code] = m
+	}
+	if m.why != "" {
+		return "", m.why
+	}
+	return t.name(code, m.hcl), ""
+}
+
+// printHCL is the HCL of what v, code, prints, or why it can't be.
+func (t *eppTmpl) printHCL(code string, v pp.Value) (string, string) {
 	c := t.s.c
+	if why := c.charge(t.varBytes(v)); why != "" {
+		return "", why
+	}
 	c.whole = true
 	x, why := t.s.settle(v)
 	switch {
@@ -278,10 +348,9 @@ func (t *eppTmpl) print(code string, live bool) (string, string) {
 		return "", "prints what another template renders, which the converter doesn't translate"
 	case c.hostReads[x.Str] != nil && x.Kind == pp.String:
 		hr := c.hostReads[x.Str]
-		n := t.name(code, hr.expr)
 		t.r.host = true
-		t.r.notes = append(t.r.notes, "renders "+n+" from "+hr.key+" in the host data in "+hieraDir+"/ beside the circuit, as Puppet looks it up in Hiera on each host: write that with conn3x convert puppet -hiera -out "+hieraDir+" CONTROL_REPO")
-		return n, ""
+		t.r.notes = append(t.r.notes, "renders "+t.name(code, hr.expr)+" from "+hr.key+" in the host data in "+hieraDir+"/ beside the circuit, as Puppet looks it up in Hiera on each host: write that with conn3x convert puppet -hiera -out "+hieraDir+" CONTROL_REPO")
+		return hr.expr, ""
 	case x.Secret:
 		return "", "prints a value that holds a secret; the converter writes none in the circuit"
 	}
@@ -292,7 +361,7 @@ func (t *eppTmpl) print(code string, live bool) (string, string) {
 	if why := textWhy(s); why != "" {
 		return "", "prints " + why
 	}
-	return t.name(code, string(hclwrite.TokensForValue(cty.StringVal(s)).Bytes())), ""
+	return string(hclwrite.TokensForValue(cty.StringVal(s)).Bytes()), ""
 }
 
 // textWhy is why text can't be written as a file's content, or "".
@@ -311,9 +380,17 @@ func (t *eppTmpl) test(code string, live bool) (bool, string) {
 	if why != "" || !live {
 		return false, why
 	}
-	t.s.c.whole = false
-	x, why := t.s.settle(v)
-	return truthy(x), why
+	m, ok := t.memo["?"+code]
+	if !ok {
+		if m.why = t.s.c.charge(t.varBytes(v)); m.why == "" {
+			t.s.c.whole = false
+			var x pp.Value
+			x, m.why = t.s.settle(v)
+			m.ok = truthy(x)
+		}
+		t.memo["?"+code] = m
+	}
+	return m.ok, m.why
 }
 
 func (t *eppTmpl) each(list, name string, live bool) (string, string, string) {
@@ -328,24 +405,40 @@ func (t *eppTmpl) each(list, name string, live bool) (string, string, string) {
 	if why != "" || !live {
 		return name, "", why
 	}
+	m, ok := t.memo["|"+list]
+	if !ok {
+		m.hcl, m.why = t.walkHCL(v)
+		t.memo["|"+list] = m
+	}
+	if m.why != "" {
+		return "", "", m.why
+	}
+	return name, t.name(list, m.hcl), ""
+}
+
+// walkHCL is the HCL of the list v walks, or why it can't be.
+func (t *eppTmpl) walkHCL(v pp.Value) (string, string) {
+	if why := t.s.c.charge(t.varBytes(v)); why != "" {
+		return "", why
+	}
 	t.s.c.whole = false
 	x, why := t.s.settle(v)
 	switch {
 	case why != "":
-		return "", "", why
+		return "", why
 	case x.Kind != pp.Array:
-		return "", "", "walks something other than a list, such as a hash, which the converter doesn't translate yet"
+		return "", "walks something other than a list, such as a hash, which the converter doesn't translate yet"
 	case x.Secret:
-		return "", "", "walks a list that holds a secret; the converter writes none in the circuit"
+		return "", "walks a list that holds a secret; the converter writes none in the circuit"
 	}
 	items := []cty.Value{}
 	for _, it := range x.Items {
 		s, ok := interpolated(it)
 		if !ok {
-			return "", "", "walks a list with an item that isn't text, a whole number, a boolean or undef"
+			return "", "walks a list with an item that isn't text, a whole number, a boolean or undef"
 		}
 		if why := textWhy(s); why != "" {
-			return "", "", "walks a list with " + why
+			return "", "walks a list with " + why
 		}
 		items = append(items, cty.StringVal(s))
 	}
@@ -353,7 +446,7 @@ func (t *eppTmpl) each(list, name string, live bool) (string, string, string) {
 	if len(items) > 0 {
 		lv = cty.ListVal(items)
 	}
-	return name, t.name(list, string(hclwrite.TokensForValue(lv).Bytes())), ""
+	return string(hclwrite.TokensForValue(lv).Bytes()), ""
 }
 
 // name is a name for hcl in what the step passes: code's, unless that's

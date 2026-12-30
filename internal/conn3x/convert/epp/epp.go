@@ -14,7 +14,8 @@
 // ends at the first %> that isn't %%>. Without a - nothing is trimmed.
 // <%% writes <%, and %%> writes %> within each run of text between
 // tags. Puppet refuses an if or unless with nothing in it, unless only
-// comments follow it.
+// comments follow it. A template that ends in a comment or <%% after
+// text, which OpenVox leaves out, is one the converter doesn't take.
 package epp
 
 import (
@@ -107,10 +108,17 @@ func Parse(path, src string, h Handler) (nodes []Node, why string, fatal bool) {
 	// first is whether only comments have come so far, where the
 	// parameter tag may go.
 	first := true
+	// last is where the last tag other than a comment ended, before any
+	// trim, and ending what the template ends in: a comment, a <%%, or
+	// anything else.
+	last, ending := 0, byte(0)
 	for {
 		i := strings.Index(src[pos:], "<%")
 		if i < 0 {
 			text = append(text, strings.ReplaceAll(src[pos:], "%%>", "%>")...)
+			if pos < len(src) {
+				ending = 0
+			}
 			break
 		}
 		text = append(text, strings.ReplaceAll(src[pos:pos+i], "%%>", "%>")...)
@@ -119,6 +127,7 @@ func Parse(path, src string, h Handler) (nodes []Node, why string, fatal bool) {
 		if strings.HasPrefix(src[pos:], "%") {
 			text = append(text, "<%"...)
 			pos++
+			ending = '%'
 			continue
 		}
 		at := func() string { return fmt.Sprintf(" (%s line %d)", path, 1+strings.Count(src[:start], "\n")) }
@@ -156,8 +165,10 @@ func Parse(path, src string, h Handler) (nodes []Node, why string, fatal bool) {
 		}
 		if kind == '#' {
 			// A comment writes nothing; the text around it joins up.
+			ending = '#'
 			continue
 		}
+		last, ending = len(src)-len(after), 0
 		lit := string(text)
 		text = text[:0]
 		code = strings.TrimSpace(code)
@@ -194,6 +205,11 @@ func Parse(path, src string, h Handler) (nodes []Node, why string, fatal bool) {
 	}
 	if len(p.stack) > 0 {
 		return nil, "has an " + p.stack[len(p.stack)-1].kw + " that doesn't end", false
+	}
+	if ending != 0 && !onlyComments(src[last:]) {
+		// OpenVox wrote none of x<%# c %>, x <%%, or the spaces in
+		// <%= 1 %>  <%# c %>, and the converter doesn't follow why.
+		return nil, "ends in a comment or <%% after text, which OpenVox leaves out in a way the converter doesn't follow", false
 	}
 	p.add(Node{Text: string(text)})
 	return p.root, "", false
@@ -280,6 +296,20 @@ func onlyComments(s string) bool {
 	return true
 }
 
+// codeTag is whether s has a tag other than a comment, or <%%.
+func codeTag(s string) bool {
+	for {
+		i := strings.Index(s, "<%")
+		if i < 0 {
+			return false
+		}
+		if s = s[i+2:]; s == "" || s[0] != '#' && s[0] != '%' {
+			return true
+		}
+		s = s[1:]
+	}
+}
+
 // stmt reads the code of a <% %> tag; after is the template after it.
 func (p *parser) stmt(code, after string) string {
 	var top *frame
@@ -318,6 +348,9 @@ func (p *parser) stmt(code, after string) string {
 		case top.loop != nil || top.filled:
 		case len(p.stack) == 0 && !top.else_ && onlyComments(after):
 			// As OpenVox took one with only comments after it.
+		case len(p.stack) == 0 && !top.else_ && !codeTag(after) && (strings.HasSuffix(after, "%>") || strings.HasSuffix(after, "<%%")):
+			// OpenVox took one with spaces and then a comment after it.
+			return "has an " + top.kw + " with nothing in it, and a template that ends in a tag or <%% after it, which the converter can't say Puppet takes"
 		case len(p.stack) == 0 && !top.else_:
 			// As OpenVox refused one, on or off, with or without elsif.
 			p.fatal = true
