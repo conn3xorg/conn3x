@@ -71,7 +71,7 @@ func (s *scope) hieraParam(name string, p pp.Param) bool {
 		d, why, _ := s.reads(*p.Default)
 		def, defWhy = &d, why
 	}
-	v, why, found := s.fromHiera(name+"::"+p.Name, def, defWhy)
+	v, why, found := s.fromHiera(name+"::"+p.Name, def, defWhy, true)
 	switch {
 	case !found:
 		return false
@@ -108,7 +108,7 @@ func (s *scope) lookupCall(v pp.Value) (pp.Value, string) {
 		}
 		def = &d
 	}
-	out, why, found := s.fromHiera(key, def, "")
+	out, why, found := s.fromHiera(key, def, "", false)
 	switch {
 	case why != "":
 		return v, why
@@ -125,20 +125,39 @@ func (s *scope) lookupCall(v pp.Value) (pp.Value, string) {
 	return out, ""
 }
 
+// maxHostValues bounds the levels and files a key is read from, each a
+// step to make per resource that reads it.
+const maxHostValues = 5_000
+
+// maxHostSteps bounds the steps made for all the values hosts may get.
+const maxHostSteps = 200_000
+
 // fromHiera is what Puppet's lookup of key gives on the circuit's hosts: a
 // literal when every host gets the same, else a stand-in a step reads from
 // host data at plan time, with def, the default, where Hiera doesn't set
 // it, or why the converter can't say. found is false when no level the
-// converter read sets key. defWhy is why def can't be settled.
-func (s *scope) fromHiera(key string, def *pp.Value, defWhy string) (pp.Value, string, bool) {
+// converter read sets key. defWhy is why def can't be settled. auto is for
+// an automatic parameter lookup, which takes the default for a ~ in Hiera,
+// where lookup() returns undef, as OpenVox did.
+func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (pp.Value, string, bool) {
 	h := s.c.hiera
 	as := "is looked up in Hiera as " + key + ", which "
+	key, dig, why := splitKey(key)
+	if why != "" {
+		return pp.Value{}, as + why, true
+	}
 	if why := h.left[key]; why != "" {
 		return pp.Value{}, as + why, true
 	}
 	sets := h.keys[key]
 	if len(sets) == 0 {
 		return pp.Value{}, "", false
+	}
+	if len(sets) > maxHostValues {
+		return pp.Value{}, as + "is set in more than " + strconv.Itoa(maxHostValues) + " data files, more than the converter compares", true
+	}
+	if def != nil && s.hostWhy(*def, "") != "" {
+		return pp.Value{}, as + "has a default that Hiera sets per host, which the converter doesn't read as a default", true
 	}
 	if s.c.hieraGap() != "" {
 		return pp.Value{}, as + "a level the converter left for review may set first", true
@@ -155,11 +174,23 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string) (pp.Value, s
 		perHost := strings.Contains(h.layerOf[at.file], "{")
 		if !perHost && cands == nil {
 			// The first level that sets it is every host's.
-			v, why := s.settle(toValue(at.val))
-			return v, why, true
+			v, found, why := digValue(at.val, dig)
+			switch {
+			case why != "":
+				return pp.Value{}, as + why, true
+			case !found || v == nil && auto:
+				return pp.Value{}, "", false
+			}
+			pv, why := s.settle(toValue(v))
+			return pv, why, true
 		}
 		t, ok := at.val.(string)
-		if !ok {
+		switch {
+		case len(dig) > 0:
+			return pp.Value{}, as + "differs by host, and the converter reads a dotted key only from a value every host gets", true
+		case at.val == nil:
+			return pp.Value{}, as + at.file + " sets to ~, where other hosts get another value, which the converter doesn't read per host", true
+		case !ok:
 			return pp.Value{}, as + at.file + " sets to something other than text, and the converter reads a value that differs by host only as text", true
 		}
 		cands = append(cands, t)
@@ -189,28 +220,78 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string) (pp.Value, s
 	return pp.Value{Kind: pp.String, Str: ph}, "", true
 }
 
+// splitKey splits a lookup key into the Hiera key and the keys and
+// indexes into its value that follow it after dots, as Puppet's split_key
+// does; or says why it can't: a quoted part, or an empty one.
+func splitKey(key string) (string, []string, string) {
+	if strings.ContainsAny(key, `"'`) {
+		return "", nil, "is quoted, which the converter doesn't split"
+	}
+	parts := strings.Split(key, ".")
+	if slices.Contains(parts, "") {
+		return "", nil, "has an empty part between dots, which Puppet refuses"
+	}
+	return parts[0], parts[1:], ""
+}
+
+// digValue reads the keys and indexes dig into v: found is false when one
+// isn't there, which Puppet takes as the key not found.
+func digValue(v any, dig []string) (any, bool, string) {
+	for _, k := range dig {
+		switch x := v.(type) {
+		case map[string]any:
+			var ok bool
+			if v, ok = x[k]; !ok {
+				return nil, false, ""
+			}
+		case []any:
+			i, err := strconv.Atoi(k)
+			if err != nil || i < 0 {
+				return nil, false, "reads " + k + " from a list, which Puppet refuses"
+			}
+			if i >= len(x) {
+				return nil, false, ""
+			}
+			v = x[i]
+		default:
+			return nil, false, "reads " + k + " from a value that's neither a hash nor a list, which Puppet refuses"
+		}
+	}
+	return v, true, ""
+}
+
 // hostWhy is why v, a value Hiera sets per host, can't be read as what
 // says, or "" when it isn't one.
 func (s *scope) hostWhy(v pp.Value, what string) string {
 	if h := s.c.hostReads[v.Str]; h != nil && v.Kind == pp.String {
-		return what + ", which Hiera sets per host as " + h.key + ", and the converter reads that at plan time only as the whole value of an attribute"
+		return what + ", which Hiera sets per host as " + h.key + ", and the converter reads that at plan time only as the whole value of a plain attribute, such as a file's content or mode"
 	}
 	return ""
 }
 
+// hostAttrs are the attributes of a type a value Hiera sets per host may
+// fill: plain values, never what the catalog finds, orders or checks
+// resources by, nor what a resource fetches, runs or points at. Each has
+// the step attribute it becomes as it is, which then reads host data, or
+// "" for one that doesn't, which converts only when every value a host may
+// get makes the same step.
+var hostAttrs = map[string]map[string]string{
+	"file":    {"content": "content", "mode": "mode"},
+	"service": {"ensure": "", "enable": ""},
+	"cron":    {"minute": "", "hour": "", "monthday": "", "month": "", "weekday": ""},
+	"host":    {"comment": ""},
+}
+
 // hostAttr is whether attribute k of a resource of typ may read a value
-// Hiera sets per host: not one the catalog finds, orders or checks
-// resources by, which needs the value at convert time, nor any of an
-// exec's, which the catalog checks.
+// Hiera sets per host: one of hostAttrs, or a parameter of a class or a
+// defined type, whose own resources are held to them in turn.
 func hostAttr(typ, k string) bool {
-	if ok, _, _ := relMeta(k); ok || typ == "exec" || k == namevar(typ) || k == "name" {
-		return false
+	if typ == "class" || !builtin[typ] && forge[typ] == "" {
+		ok, _, _ := relMeta(k)
+		return !ok && k != "name" && !metaparams[k]
 	}
-	switch k {
-	case "owner", "group", "gid", "groups", "cwd", "user", "source":
-		return false
-	}
-	return true
+	_, ok := hostAttrs[typ][k]
+	return ok
 }
 
 // callVars is the vars provider::conn3x::hostdata fills the hierarchy's
@@ -274,25 +355,32 @@ func (c *catalog) hostStep(r *resource) (string, []attr, string) {
 	if hr == nil || r.why != "" {
 		return c.step(r)
 	}
+	if c.hostSteps += len(hr.cands); c.hostSteps > maxHostSteps {
+		return "", nil, "takes " + k + " from Hiera's " + hr.key + ", which differs by host, and the catalog has more values per host than the converter compares, " + strconv.Itoa(maxHostSteps) + " steps' worth"
+	}
+	target := hostAttrs[r.typ][k]
 	files := maps.Clone(c.res.Files)
 	why := ""
 	var all [][]attr
 	var block string
 	var notes []string
 	at := -1
+	// r itself takes each value, as steps compare other resources with it.
+	stand, before := r.attrs[k], r.notes
+	defer func() { r.attrs[k] = stand }()
 	for i, v := range hr.cands {
-		cp := *r
-		cp.attrs = maps.Clone(r.attrs)
-		cp.attrs[k] = pp.Value{Kind: pp.String, Str: v, Secret: convert.LooksSecret(v)}
-		cp.notes = slices.Clone(r.notes)
-		b, a, w := c.step(&cp)
+		r.attrs[k] = pp.Value{Kind: pp.String, Str: v, Secret: convert.LooksSecret(v)}
+		r.notes = slices.Clone(before)
+		b, a, w := c.step(r)
+		got := r.notes
+		r.notes = before
 		if w != "" {
 			why = "with the value Hiera gives one host, it " + w
 			break
 		}
 		if i == 0 {
-			block, notes = b, cp.notes
-		} else if b != block || len(a) != len(all[0]) || !slices.Equal(cp.notes, notes) {
+			block, notes = b, got
+		} else if b != block || len(a) != len(all[0]) || !slices.Equal(got, notes) {
 			why = "the step differs by host in more than that value"
 			break
 		}
@@ -313,18 +401,13 @@ func (c *catalog) hostStep(r *resource) (string, []attr, string) {
 	}
 	if why == "" && at < 0 && hr.must {
 		// The step must fail where the key is unset: it reads the value.
-		for j, a := range all[0] {
-			if a.raw == "" && a.v.RawEquals(cty.StringVal(hr.cands[0])) {
-				if at >= 0 {
-					at = -1
-					break
-				}
-				at = j
-			}
-		}
+		at = slices.IndexFunc(all[0], func(a attr) bool { return target != "" && a.k == target })
 		if at < 0 {
 			why = "the step can't fail on a host Hiera doesn't set it for, where Puppet fails to compile the catalog"
 		}
+	}
+	if why == "" && at >= 0 && all[0][at].k != target {
+		why = k + " doesn't become a step attribute as it is, which is all a value read at plan time can fill"
 	}
 	for i := 0; why == "" && at >= 0 && i < len(all); i++ {
 		if a := all[i][at]; a.raw != "" || !a.v.RawEquals(cty.StringVal(hr.cands[i])) {

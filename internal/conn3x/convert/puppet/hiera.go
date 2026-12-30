@@ -510,6 +510,12 @@ func (h *hiera) copyMatching(dir, rel string, isJSON bool, mod string) error {
 			h.res.Review = append(h.res.Review, convert.Issue{Task: "data directory", File: r, Reason: fmt.Sprintf("can't be read (%s), so its data isn't copied", err)})
 			return nil
 		}
+		if d.Type()&fs.ModeSymlink != 0 && !match.MatchString(r) && !h.copied[r] {
+			// It may be a directory of data files, which WalkDir doesn't follow.
+			h.copied[r] = true
+			h.res.Review = append(h.res.Review, convert.Issue{Task: "data directory", File: r, Reason: "is a link, which the converter doesn't follow, so no data under it is copied"})
+			return nil
+		}
 		if d.IsDir() || !match.MatchString(r) || h.copied[r] {
 			return nil
 		}

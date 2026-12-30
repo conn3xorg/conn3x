@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -44,8 +45,11 @@ var hostdataFunc = function.New(&function.Spec{
 
 // TestLookupMatchesOpenVox converts each class of the lookup fixture, and
 // its Hiera with -hiera, and checks that each file step gives each node
-// the content OpenVox wrote there, from Hiera, a default or class { }.
-// lookup.openvox.json is written by puppet.gen.sh lookup.
+// the content OpenVox wrote there, from Hiera, a default or class { }: a
+// value set in common.yaml, per node, in the module's data, to ~, typed,
+// by a dotted key, or not at all; and that where OpenVox failed to
+// compile the catalog, a step fails the plan. lookup.openvox.json is
+// written by puppet.gen.sh lookup.
 func TestLookupMatchesOpenVox(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "lookup.openvox.json"))
 	if err != nil {
@@ -58,7 +62,7 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	if len(want) != 6 {
+	if len(want) != 9 {
 		t.Fatalf("OpenVox applied %d classes and nodes", len(want))
 	}
 	repo := filepath.Join("testdata", "lookup")
@@ -79,9 +83,6 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 	reads := 0
 	for run, w := range want {
 		class, node, _ := strings.Cut(run, " ")
-		if !w.OK {
-			t.Fatalf("%s: OpenVox failed", run)
-		}
 		res, err := ConvertClass(repo, class)
 		if err != nil {
 			t.Fatal(err)
@@ -101,22 +102,30 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 			Functions: map[string]function.Function{"provider::conn3x::hostdata": hostdataFunc, "lookup": funcs.LookupFunc},
 		}
 		got := map[string]string{}
+		failed := false
 		for _, c := range f.Body.(*hclsyntax.Body).Blocks {
 			for _, st := range c.Body.Blocks {
 				if st.Type != "step" {
 					continue
 				}
 				attrs := st.Body.Blocks[0].Body.Attributes
-				if _, ok := attrs["content"].Expr.(*hclsyntax.FunctionCallExpr); ok {
+				if len(attrs["content"].Expr.Variables()) > 0 {
 					reads++
 				}
 				p, diags := attrs["path"].Expr.Value(ctx)
 				v, more := attrs["content"].Expr.Value(ctx)
 				if diags = append(diags, more...); diags.HasErrors() {
-					t.Fatalf("%s: %s", run, diags)
+					failed = true
+					continue
 				}
 				got[filepath.Base(p.AsString())] = v.AsString()
 			}
+		}
+		if failed == w.OK {
+			t.Errorf("%s: OpenVox succeeded %v, the plan fails %v", run, w.OK, failed)
+		}
+		if !w.OK {
+			continue
 		}
 		if len(got) != len(w.Files) {
 			t.Errorf("%s: %d steps, OpenVox wrote %d files", run, len(got), len(w.Files))
@@ -127,8 +136,9 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 			}
 		}
 	}
-	// node and extra, twice, in lookup; extra twice in lookup::explicit.
-	if reads != 3*3+2*3 {
+	// node and extra, twice, in lookup; extra twice in lookup::explicit;
+	// must in lookup::strict.
+	if reads != 3*3+2*3+3 {
 		t.Errorf("%d steps read host data", reads)
 	}
 }
@@ -180,25 +190,21 @@ func TestConvertClassLookup(t *testing.T) {
 			data: map[string]string{"data/nodes/web1.yaml": "a::v: one\n"},
 			want: []string{`.values["a::v"]`}, not: []string{"lookup("}},
 		{name: "per host, no default, a step the same for each value",
-			pp:   "class a (String $v) {\n  package { 'x': ensure => $v }\n}\n",
-			data: map[string]string{"data/nodes/web1.yaml": "a::v: present\n", "data/nodes/db1.yaml": "a::v: installed\n"},
+			pp:   "class a (String $v) {\n  service { 'x': ensure => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: running\n", "data/nodes/db1.yaml": "a::v: 'true'\n"},
 			want: []string{"the step can't fail on a host Hiera doesn't set it for"}},
 		{name: "per host, every value the same step",
-			pp:   "class a ($v = 'present') {\n  package { 'x': ensure => $v }\n}\n",
-			data: map[string]string{"data/nodes/web1.yaml": "a::v: installed\n"},
-			want: []string{`step "package_x"`}, not: []string{"hostdata", "required_providers"}},
+			pp:   "class a ($v = 'running') {\n  service { 'x': ensure => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: 'true'\n"},
+			want: []string{`step "service_x"`}, not: []string{"hostdata", "required_providers"}},
 		{name: "per host, steps of other shapes",
-			pp:   "class a ($v = 'latest') {\n  package { 'x': ensure => $v }\n}\n",
-			data: map[string]string{"data/nodes/web1.yaml": "a::v: '1.2'\n"},
-			want: []string{"takes ensure from Hiera's a::v, which differs by host, and the step differs by host in more than that value"}},
-		{name: "per host, a step with fewer attributes",
-			pp:   "class a ($v = 'latest') {\n  package { 'x': ensure => $v }\n}\n",
-			data: map[string]string{"data/nodes/web1.yaml": "a::v: present\n"},
-			want: []string{"the step differs by host in more than that value"}},
+			pp:   "class a ($v = 'true') {\n  service { 'x': ensure => stopped, enable => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: mask\n"},
+			want: []string{"takes enable from Hiera's a::v, which differs by host, and the step differs by host in more than that value"}},
 		{name: "per host, a value one step refuses",
-			pp:   "class a ($v = 'present') {\n  package { 'x': ensure => $v }\n}\n",
-			data: map[string]string{"data/nodes/web1.yaml": "a::v: purged\n"},
-			want: []string{"with the value Hiera gives one host, it has ensure => purged"}},
+			pp:   "class a ($v = 'running') {\n  service { 'x': ensure => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: restarting\n"},
+			want: []string{"with the value Hiera gives one host, it has ensure => restarting"}},
 		{name: "per host in a title",
 			pp:   "class a ($v = 'x') {\n  package { $v: }\n}\n",
 			data: map[string]string{"data/nodes/web1.yaml": "a::v: y\n"},
@@ -206,7 +212,7 @@ func TestConvertClassLookup(t *testing.T) {
 		{name: "per host in text",
 			pp:   "class a ($v = 'x') {\n  file { '/etc/x': content => \"v=${v}\" }\n}\n",
 			data: map[string]string{"data/nodes/web1.yaml": "a::v: y\n"},
-			want: []string{"reads $v, which Hiera sets per host as a::v, and the converter reads that at plan time only as the whole value of an attribute"}},
+			want: []string{"reads $v, which Hiera sets per host as a::v, and the converter reads that at plan time only as the whole value of a plain attribute"}},
 		{name: "per host in a test",
 			pp:   "class a ($v = 'x') {\n  if $v == 'y' { package { 'p': } }\n}\n",
 			data: map[string]string{"data/nodes/web1.yaml": "a::v: y\n"},
@@ -286,6 +292,65 @@ func TestConvertClassLookup(t *testing.T) {
 			pp:   "class a ($v = 'x') {\n  package { $v: }\n}\n",
 			data: map[string]string{"data/common.yaml": "lookup_options: [x]\na::v: y\n"},
 			want: []string{"which a level the converter left for review may set first"}},
+		{name: "a default Hiera sets per host",
+			pp:   "class a ($v = lookup('a::q', undef, undef, 'qd')) {\n  file { '/etc/x': content => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: one\na::q: two\n"},
+			want: []string{"is looked up in Hiera as a::v, which has a default that Hiera sets per host"}},
+		{name: "~ takes the default",
+			pp:   "class a ($e = 'absent', $on = true) {\n  package { 'x': ensure => $e }\n  if $on { package { 'p': } }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::e: ~\na::on: ~\n"},
+			want: []string{`state = "absent"`, `step "package_p"`}},
+		{name: "~ per host",
+			pp:   "class a ($v = 'x') {\n  file { '/etc/x': content => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: ~\n", "data/nodes/db1.yaml": "a::v: y\n"},
+			want: []string{"data/nodes/web1.yaml sets to ~, where other hosts get another value"}},
+		{name: "lookup of ~ is undef",
+			pp:   "class a {\n  $l = lookup('a::e', undef, undef, 'd')\n  file { '/etc/x': content => \"[${l}]\" }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::e: ~\n"},
+			want: []string{`content = "[]"`}},
+		{name: "a dotted key",
+			pp:   "class a {\n  file { '/etc/x': content => lookup('a::h.u', undef, undef, 'dflt') }\n  file { '/etc/y': content => lookup('a::h.nope', undef, undef, 'dflt') }\n  file { '/etc/z': content => lookup('a::l.1') }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::h: {u: real}\na::l: [p, q]\n"},
+			want: []string{`content = "real"`, `content = "dflt"`, `content = "q"`}},
+		{name: "a dotted key into text",
+			pp:   "class a {\n  package { lookup('a::h.u'): }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::h: text\n"},
+			want: []string{"reads u from a value that's neither a hash nor a list"}},
+		{name: "a dotted key per host",
+			pp:   "class a {\n  file { '/etc/x': content => lookup('a::h.u', undef, undef, 'd') }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::h: {u: real}\n"},
+			want: []string{"the converter reads a dotted key only from a value every host gets"}},
+		{name: "a quoted key",
+			pp:   "class a {\n  package { lookup('a::h.\"u.v\"'): }\n}\n",
+			want: []string{"is quoted, which the converter doesn't split"}},
+		{name: "per host in a link's target",
+			pp:   "class a ($v = '/etc/a') {\n  file { '/etc/l': ensure => link, target => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: /etc/b\n"},
+			want: []string{"sets target to a value that reads $v, which Hiera sets per host"}},
+		{name: "per host in a repository's location",
+			pp:   "class a ($v = 'https://a') {\n  apt::source { 'r': location => $v, release => 'x', repos => 'main' }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: https://b\n"},
+			want: []string{"sets location to a value that reads $v, which Hiera sets per host"}},
+		{name: "per host in a defined type's file path",
+			pp:   "class a ($v = '/etc/a') {\n  a::d { 'i': p => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: /etc/b\n", "modules/a/manifests/d.pp": "define a::d ($p) {\n  file { $p: content => 'c' }\n}\n"},
+			want: []string{"has a title that reads $p, which Hiera sets per host"}},
+		{name: "per host, the same value as another attribute",
+			pp:   "class a (String $v) {\n  file { '/etc/x': content => $v, mode => '0644' }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: '0644'\n"},
+			want: []string{`content = provider::conn3x::hostdata`, `mode    = "0644"`}},
+		{name: "per host in ensure, the same value as content",
+			pp:   "class a (String $v) {\n  file { '/etc/x': content => 'file', ensure => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: file\n"},
+			want: []string{"sets ensure to a value that reads $v, which Hiera sets per host"}},
+		{name: "per host in a cron schedule",
+			pp:   "class a ($v = '0') {\n  cron { 'c': command => '/bin/x', minute => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: '5'\n"},
+			want: []string{"takes minute from Hiera's a::v, which differs by host, and minute doesn't become a step attribute as it is"}},
+		{name: "per host in a service, the same step",
+			pp:   "class a ($v = 'running') {\n  service { 'x': ensure => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: 'true'\n", "data/nodes/db1.yaml": "a::v: stopped\n"},
+			want: []string{"takes ensure from Hiera's a::v, which differs by host, and ensure doesn't become a step attribute as it is"}},
 		{name: "lookup, common",
 			pp:   "class a {\n  package { lookup('a::p'): }\n}\n",
 			data: map[string]string{"data/common.yaml": "a::p: x\n"},
@@ -362,6 +427,58 @@ func TestConvertClassLookup(t *testing.T) {
 				t.Errorf("a stand-in is shown:\n%s", all)
 			}
 		})
+	}
+}
+
+// TestConvertClassLookupLimits checks a link in the data directory, which
+// may hide data, and a key set in more files than the converter compares,
+// leave the lookups for review.
+func TestConvertClassLookupLimits(t *testing.T) {
+	files := map[string]string{"hiera.yaml": lookupHiera, "shared/web/web1.yaml": "a::v: y\n",
+		"modules/a/manifests/init.pp": "class a ($v = 'x') {\n  file { '/etc/x': content => $v }\n}\n"}
+	dir := t.TempDir()
+	for p, src := range files {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../shared/web", filepath.Join(dir, "data", "nodes")); err != nil {
+		t.Skipf("can't make a symlink here: %v", err)
+	}
+	res, err := ConvertClass(dir, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(res.HCL), "though one it left for review may") {
+		t.Errorf("a linked data directory:\n%s", res.HCL)
+	}
+
+	many := map[string]string{"hiera.yaml": lookupHiera, "modules/a/manifests/init.pp": "class a ($v = 'x') {\n  file { '/etc/x': content => $v }\n}\n"}
+	for i := 0; i <= maxHostValues; i++ {
+		many["data/nodes/n"+strconv.Itoa(i)+".yaml"] = "a::v: v" + strconv.Itoa(i) + "\n"
+	}
+	res, err = convertRepo(t, many)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "is set in more than 5000 data files") {
+		t.Errorf("review %v", res.Review)
+	}
+}
+
+// TestConvertClassStandInShown checks the last guard: a circuit that would
+// show a stand-in, here from text written as one, isn't returned.
+func TestConvertClassStandInShown(t *testing.T) {
+	_, err := convertRepo(t, map[string]string{"modules/a/manifests/init.pp": "class a {\n  file { '/etc/x': content => '" + hostPrefix + "0X' }\n}\n"})
+	if err == nil || !strings.Contains(err.Error(), "would write a value Hiera sets per host") {
+		t.Errorf("err %v", err)
 	}
 }
 

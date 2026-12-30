@@ -1,3 +1,8 @@
 ---
 lookup::common: "from common.yaml"
 lookup::shared: "shared by every node"
+lookup::undef_p: ~
+lookup::port: 8080
+lookup::enabled: false
+lookup::settings:
+  colour: "from the settings"

@@ -288,12 +288,14 @@ set -euo pipefail
 # check, grow the converters from 5,148,977 to 5,229,647 bytes locally
 # on main at cd284a18, mostly their reasons and notes; the rest goes
 # from 3,403,199 to 3,406,662. 3,353 bytes to spare.
-# 5,274 KB (30 Dec 2026): convert puppet -class's automatic parameter
+# 5,281 KB (30 Dec 2026): convert puppet -class's automatic parameter
 # lookup and lookup() from the control repo's Hiera (#541, part of PR 9
 # of its design), which checks the step each value a host may get makes,
-# grow the converters from 5,229,647 to 5,269,677 bytes locally on main
-# at baa27eec, mostly their reasons. 4,323 bytes to spare.
-converter_budget=5274000
+# with the scan's fixes for ~, dotted keys, linked data directories and
+# the attributes a per-host value may fill, grow the converters from
+# 5,229,647 to 5,276,423 bytes locally on main at baa27eec, mostly their
+# reasons. 4,577 bytes to spare.
+converter_budget=5281000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -479,10 +481,11 @@ converter_budget=5274000
 # measures 3,399,510 bytes, #2483's exec converter puts it at 3,403,136,
 # mostly its help and the converter's type descriptors. 4,864 bytes to
 # spare.
-# 3,417 KB (30 Dec 2026): convert puppet -class's Hiera lookup (#541,
-# part of PR 9), mostly its help, grows the rest from 3,406,662 to
-# 3,412,239 bytes locally on main at baa27eec. 4,761 bytes to spare.
-rest_budget=3417000
+# 3,420 KB (30 Dec 2026): convert puppet -class's Hiera lookup (#541,
+# part of PR 9), with the scan's fixes, mostly its help, grows the rest
+# from 3,406,662 to 3,415,109 bytes locally on main at baa27eec. 4,891
+# bytes to spare.
+rest_budget=3420000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

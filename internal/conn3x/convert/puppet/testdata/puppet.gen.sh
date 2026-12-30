@@ -70,12 +70,14 @@
 # jobs::git_present left, then again after main moves on and it's applied
 # a second time. Needs git installed.
 #
-# lookup: classes lookup and lookup::explicit of the control repo
-# lookup/, each applied as the nodes app1, db1 and web1, named with
-# --certname, with /srv/conn3x-fixture made afresh: whether the run
-# succeeded and what each file it left holds, which is a class parameter
-# or a lookup() as Puppet resolved it from Hiera on that node. Like
-# order, it changes the host, so run it in a container.
+# lookup: classes lookup, lookup::explicit and lookup::strict of the
+# control repo lookup/, each applied as the nodes app1, db1 and web1,
+# named with --certname, with /srv/conn3x-fixture made afresh: whether
+# the run succeeded and what each file it left holds, which is a class
+# parameter or a lookup() as Puppet resolved it from Hiera on that node,
+# set to ~, typed, from the module's data or by a dotted key among them;
+# lookup::strict fails to compile where Hiera doesn't set its parameter.
+# Like order, it changes the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -305,7 +307,7 @@ lookup)
 	fixture=/srv/conn3x-fixture
 	printf '{'
 	sep=''
-	for class in lookup lookup::explicit; do
+	for class in lookup lookup::explicit lookup::strict; do
 		for node in app1 db1 web1; do
 			rm -rf "$fixture"
 			mkdir -p "$fixture"

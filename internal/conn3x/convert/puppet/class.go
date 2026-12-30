@@ -67,6 +67,14 @@ func ConvertClass(repo, name string) (convert.Result, error) {
 	// write reads file resources' sources through it.
 	defer c.root.Close()
 	c.write(name)
+	// A stand-in for a value Hiera sets per host is never written.
+	shown := string(c.res.HCL)
+	for _, is := range append(c.res.Review, c.res.Notes...) {
+		shown += is.Reason
+	}
+	if strings.Contains(shown, hostPrefix) {
+		return convert.Result{}, errors.New("converting " + name + " would write a value Hiera sets per host where it doesn't read it; please report this")
+	}
 	return c.res, nil
 }
 
@@ -165,6 +173,7 @@ type catalog struct {
 	hiera           *hiera               // the control repo's Hiera, or nil
 	hostReads       map[string]*hostRead // by the text that stands for each
 	hostUsed        bool                 // a step reads host data
+	hostSteps       int                  // steps made for values hosts may get
 	whole           bool                 // the value settle is given may be a host read
 }
 
