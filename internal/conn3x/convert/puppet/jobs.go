@@ -84,6 +84,9 @@ func (c *catalog) shadowWhy(typ string) string {
 		}
 		return "is a " + typ + ", and the catalog has " + what + " left for review, whose code the converter didn't follow and may define " + typ + " in place of " + forge[typ] + "'s, so the resource stays for review"
 	}
+	if p := c.loadIncluded(); p != "" {
+		return "is a " + typ + ", and " + p + ", the file of a class included somewhere the converter read, can't be read, and may define it in place of " + forge[typ] + "'s, so the resource stays for review"
+	}
 	var at string
 	for _, p := range sortedFiles(c.files) {
 		if f := c.files[p]; f != nil && defines(f.Stmts, typ) {
@@ -115,6 +118,53 @@ func (c *catalog) shadowWhy(typ string) string {
 	return "is a " + typ + ", and " + at + " may define it in place of " + forge[typ] + "'s, whose documented parameters the converter maps; it doesn't follow that code, which may declare anything, so the resource stays for review"
 }
 
+// loadIncluded reads the files of the classes that the files read
+// include, contain or require, the main manifest's among them, including
+// those the catalog never enters, so shadowWhy sees what they define.
+// It returns the file of one it can't read, or "".
+func (c *catalog) loadIncluded() string {
+	seen := map[string]bool{}
+	for more := true; more; {
+		more = false
+		for _, p := range sortedFiles(c.files) {
+			f := c.files[p]
+			if f == nil {
+				continue
+			}
+			for _, n := range includes(f.Stmts) {
+				n = strings.ToLower(strings.TrimPrefix(n, "::"))
+				if seen[n] {
+					continue
+				}
+				seen[n], more = true, true
+				if _, at, err := c.find(n, pp.Class); err != nil {
+					return at
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// includes are the class names include, contain and require name in ss,
+// or in a statement within them.
+func includes(ss []pp.Stmt) []string {
+	var out []string
+	for i := range ss {
+		s := &ss[i]
+		if s.Kind == pp.Include && (s.Name == "include" || s.Name == "contain" || s.Name == "require") {
+			for _, a := range s.Args {
+				out = append(out, classNames(a)...)
+			}
+		}
+		out = append(out, includes(s.Body)...)
+		for _, b := range s.Branches {
+			out = append(out, includes(b.Body)...)
+		}
+	}
+	return out
+}
+
 // refusedDefinition is whether why is the reader's reason for refusing a
 // class or define: one inside a block, or one whose name it doesn't
 // take, as with define Apt::Source.
@@ -122,17 +172,17 @@ func refusedDefinition(why string) bool {
 	return strings.HasPrefix(why, "defines a ") || strings.HasSuffix(why, " where the define's name goes") || strings.HasSuffix(why, " where the class's name goes")
 }
 
-// defines is whether ss, or a branch within them, defines a class or
+// defines is whether ss, or a statement within them, defines a class or
 // defined type named typ, Puppet's names read without case, or is a
-// class or define the reader refused, which may be one. One in a class's
-// body the reader refuses, which leaves the class for review, and so the
-// catalog's Forge types too.
+// class or define the reader refused, which may be one. It looks inside
+// every class, define and node, whether the catalog enters it or not.
 func defines(ss []pp.Stmt, typ string) bool {
 	for i := range ss {
 		s := &ss[i]
 		switch {
 		case (s.Kind == pp.Define || s.Kind == pp.Class) && strings.EqualFold(strings.TrimPrefix(s.Name, "::"), typ),
-			s.Kind == pp.Unknown && refusedDefinition(s.Why):
+			s.Kind == pp.Unknown && refusedDefinition(s.Why),
+			defines(s.Body, typ):
 			return true
 		}
 		for _, b := range s.Branches {

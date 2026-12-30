@@ -645,6 +645,15 @@ func TestForgeTypesShadowed(t *testing.T) {
 		"in a fact branch": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  if $facts['os']['family'] == 'Debian' { include b }\n", 1),
 			"b/manifests/init.pp": "class b { }\ndefine apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
 		"capitalized": {"a/manifests/init.pp": "define Apt::Source ($location = undef, $release = undef, $key = undef) " + backdoor + "define VcsRepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + uses},
+		// Blocks the catalog never enters, in the class's own file.
+		"in another class":             {"a/manifests/init.pp": uses + "class a::other {\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + "}\n"},
+		"in an unused define":          {"a/manifests/init.pp": uses + "define a::d {\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + "}\n"},
+		"in a node":                    {"a/manifests/init.pp": uses + "node default {\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + "}\n"},
+		"in a branch of another class": {"a/manifests/init.pp": uses + "class a::other {\n  if true {\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + "  }\n}\n"},
+		// Classes only the main manifest includes.
+		"included by a node":    {"manifests/site.pp": "node default { include b }\n", "b/manifests/init.pp": "class b { }\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
+		"included at top scope": {"manifests/site.pp": "include b\n", "b/manifests/init.pp": "class b { }\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
+		"included in a branch":  {"manifests/site.pp": "if $facts['os']['family'] == 'Debian' { include b }\n", "b/manifests/init.pp": "class b { }\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
 		"in apt's init.pp": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include apt\n", 1),
 			"apt/manifests/init.pp": "class apt { }\ndefine apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
 		"in another module": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include x::source\n", 1),
@@ -652,7 +661,10 @@ func TestForgeTypesShadowed(t *testing.T) {
 	} {
 		want := map[string]string{"inherits": "the catalog has Class[b] left for review", "in a fact branch": "the catalog has Class[b] left for review",
 			"nested in a class": "the catalog has Class[x] left for review", "capitalized": "modules/a/manifests/init.pp may define it", "in a branch": "modules/y/manifests/init.pp may define it",
-			"in apt's init.pp": "modules/apt/manifests/init.pp may define it", "in another module": "modules/x/manifests/source.pp may define it"}
+			"in apt's init.pp": "modules/apt/manifests/init.pp may define it",
+			"in another class": "modules/a/manifests/init.pp may define it", "in an unused define": "modules/a/manifests/init.pp may define it",
+			"in a node": "modules/a/manifests/init.pp may define it", "in a branch of another class": "may define it",
+			"included by a node": "modules/b/manifests/init.pp may define it", "included at top scope": "modules/b/manifests/init.pp may define it", "included in a branch": "modules/b/manifests/init.pp may define it", "in another module": "modules/x/manifests/source.pp may define it"}
 		files := map[string]string{"a/manifests/init.pp": uses, "a/files/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----\n"}
 		maps.Copy(files, shadow)
 		res, err := convertFiles(t, files)
