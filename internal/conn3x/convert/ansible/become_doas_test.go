@@ -11,9 +11,9 @@ import (
 )
 
 // A play that becomes with doas keeps become_method = "doas" on its ssh
-// block. A become password anywhere convert finds one gets a TODO, as the
-// ssh block refuses become_password_file with doas, and is never written;
-// su, a templated method and a task's own method stay for review (#1961).
+// block. A become password anywhere convert finds one points the block at
+// var.become_password_file, with a TODO, and is never written; a templated
+// method and a task's own method that differs stay for review (#1961).
 func TestConvertBecomeDoas(t *testing.T) {
 	const secret, pwTODO = "ZZSdoaspass4k", "becomes with doas and a become password from "
 	inv := "[web]\nh1 ansible_host=192.0.2.1\n"
@@ -21,29 +21,28 @@ func TestConvertBecomeDoas(t *testing.T) {
 	task := "    - lineinfile: {path: /tmp/t, line: x, create: true}\n"
 	doasAttr := regexp.MustCompile(`become_method += "doas"`)
 	type want struct {
-		doas   bool   // become_method = "doas" on the ssh block
-		reason string // in the review, or "" for none
+		doas     bool   // become_method = "doas" on the ssh block
+		passFile bool   // become_password_file = var.become_password_file too
+		reason   string // in the review, or "" for none
 	}
 	cases := map[string]struct {
 		files map[string]string
 		want  want
 	}{
 		"nopass": {map[string]string{"site.yml": head + "  tasks:\n" + task}, want{doas: true}},
-		"su": {map[string]string{"site.yml": "- hosts: web\n  become: true\n  become_method: su\n  tasks:\n" + task},
-			want{reason: "sets become_method, which the converter doesn't carry over"}},
 		"templated": {map[string]string{"site.yml": "- hosts: web\n  become: true\n  become_method: '{{ m }}'\n  tasks:\n" + task},
 			want{reason: "sets become_method, which the converter doesn't carry over"}},
 		"task doas": {map[string]string{"site.yml": "- hosts: web\n  tasks:\n    - lineinfile: {path: /tmp/t, line: x, create: true}\n      become: true\n      become_method: doas\n"},
-			want{reason: "uses become_method, which the converter can't translate yet"}},
+			want{reason: "sets become_method differently from its play"}},
 		// An earlier play's own vars end with it.
 		"earlier play vars": {map[string]string{"site.yml": "- hosts: web\n  vars: {ansible_doas_pass: " + secret + "}\n  tasks:\n" + task + head + "  tasks:\n" + task},
 			want{doas: true}},
 		"cfg become_ask_pass": {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[defaults]\nforks = 5\n[privilege_escalation]\nbecome_ask_pass = True\n"},
-			want{doas: true, reason: pwTODO + "become_ask_pass in ansible.cfg"}},
+			want{doas: true, passFile: true, reason: pwTODO + "become_ask_pass in ansible.cfg"}},
 		"cfg become_ask_pass false": {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[privilege_escalation]\nbecome_ask_pass = False\n[defaults]\npassword = x\n"},
 			want{doas: true}},
 		"cfg doas password": {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[doas_become_plugin]\npassword: " + secret + "\n"},
-			want{doas: true, reason: pwTODO + "the doas_become_plugin password in ansible.cfg"}},
+			want{doas: true, passFile: true, reason: pwTODO + "the doas_become_plugin password in ansible.cfg"}},
 		// doas a role stops gets no TODO that says it was carried over.
 		"refused with a password": {map[string]string{"site.yml": head + "  vars: {ansible_doas_pass: " + secret + "}\n  roles: [r]\n",
 			"roles/r/tasks/main.yml": task[4:]},
@@ -52,7 +51,7 @@ func TestConvertBecomeDoas(t *testing.T) {
 			want{reason: "sets become on a block"}},
 	}
 	for _, key := range []string{"ansible_become_password", "ansible_become_pass", "ansible_doas_pass"} {
-		pw := want{doas: true, reason: pwTODO + key + ", which the converter never copies"}
+		pw := want{doas: true, passFile: true, reason: pwTODO + key + ", which the converter never copies"}
 		for name, files := range map[string]map[string]string{
 			"play vars":    {"site.yml": head + "  vars:\n    " + key + ": " + secret + "\n  tasks:\n" + task},
 			"vars_files":   {"site.yml": head + "  vars_files: [s.yml]\n  tasks:\n" + task, "s.yml": key + ": " + secret + "\n"},
@@ -91,8 +90,8 @@ func TestConvertBecomeDoas(t *testing.T) {
 			if got := doasAttr.MatchString(hcl); got != tc.want.doas {
 				t.Errorf("doas: %v, want %v\n%s", got, tc.want.doas, hcl)
 			}
-			if strings.Contains(hcl, "become_password_file") || regexp.MustCompile(`become_method += "su"`).MatchString(hcl) {
-				t.Errorf("wrote become_password_file or su\n%s", hcl)
+			if got := strings.Contains(hcl, "become_password_file = var.become_password_file"); got != tc.want.passFile {
+				t.Errorf("become_password_file: %v, want %v\n%s", got, tc.want.passFile, hcl)
 			}
 			switch r := reasons(res); {
 			case tc.want.reason == "" && strings.Contains(r, "become"):

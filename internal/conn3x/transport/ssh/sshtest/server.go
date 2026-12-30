@@ -52,6 +52,11 @@ type Server struct {
 	// IgnoreKeepalives leaves keepalive requests unanswered, like a server
 	// that has stopped responding.
 	IgnoreKeepalives bool
+	// NoPTY refuses PTY requests, as sshd does with PermitTTY no.
+	NoPTY bool
+	// RC runs before every command, in the same shell, as a login
+	// shell's rc file does.
+	RC string
 
 	mu       sync.Mutex
 	commands []string
@@ -421,7 +426,15 @@ func (s *Server) session(ch gossh.Channel, reqs <-chan *gossh.Request, exited, f
 			}
 		}
 	}()
+	// A PTY merges stderr into stdout. There is no real terminal: the
+	// command sees FAKE_PTY=1 and reads stdin from a pipe.
+	pty := false
 	for req := range reqs {
+		if req.Type == "pty-req" {
+			pty = !s.NoPTY
+			_ = req.Reply(pty, nil)
+			continue
+		}
 		if req.Type != "exec" && req.Type != "shell" {
 			_ = req.Reply(false, nil)
 			continue
@@ -448,12 +461,15 @@ func (s *Server) session(ch gossh.Channel, reqs <-chan *gossh.Request, exited, f
 			return
 		}
 
-		cmd := exec.Command("sh", "-c", command)
+		cmd := exec.Command("sh", "-c", s.RC+command)
 		if req.Type == "shell" {
 			cmd = exec.Command("sh")
 		}
 		cmd.Dir = s.Dir
 		cmd.Env = append(os.Environ(), s.Env...)
+		if pty {
+			cmd.Env = append(cmd.Env, "FAKE_PTY=1")
+		}
 		// Stdin goes through an os.Pipe so that, as with sshd, the command
 		// can exit without waiting for the client to close its stdin.
 		stdin, feed, err := os.Pipe()
@@ -464,6 +480,9 @@ func (s *Server) session(ch gossh.Channel, reqs <-chan *gossh.Request, exited, f
 		cmd.Stdin = stdin
 		cmd.Stdout = ch
 		cmd.Stderr = ch.Stderr()
+		if pty {
+			cmd.Stderr = ch
+		}
 		code := 0
 		err = cmd.Run()
 		stdin.Close()
@@ -596,20 +615,84 @@ func (s *Server) FakeSudo(t testing.TB, mode string) {
 	s.Env = append(s.Env, "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_SUDO="+mode)
 }
 
-// fakeDoasScript behaves like OpenDoas run with -n: its refusals are
-// OpenDoas's own words. FAKE_DOAS_LOG, when set, gets each command line.
+// fakeDoasScript behaves like OpenDoas: its refusals are OpenDoas's own
+// words. FAKE_DOAS_LOG, when set, gets each command line. Without -n, on
+// a PTY, it asks for FAKE_DOAS_PASSWORD with OpenDoas's prompt, as
+// fakeAsk does. With FAKE_DOAS_DIR set, an accepted password leaves a
+// persist record there named for doas's parent, as OpenDoas's are, and
+// -L clears the record for its own parent.
 const fakeDoasScript = `#!/bin/sh
 [ -n "$FAKE_DOAS_LOG" ] && printf '%s\n' "$*" >> "$FAKE_DOAS_LOG"
-[ "$1" = -n ] || { echo "fake doas: only -n is supported" >&2; exit 1; }
-shift
+if [ "$1" = -L ]; then [ -z "$FAKE_DOAS_DIR" ] || rm -f "$FAKE_DOAS_DIR/$PPID-"*; exit 0; fi
+if [ "$1" = -n ]; then
+  shift
+  [ "$1" = -- ] && shift
+  case "$FAKE_DOAS" in
+    nopass) ;;
+    password) echo "doas: Authentication required" >&2; exit 1 ;;
+    deny) echo "doas: Operation not permitted" >&2; exit 1 ;;
+  esac
+  DOAS_USER=fake exec "$@"
+fi
 [ "$1" = -- ] && shift
-case "$FAKE_DOAS" in
-  nopass) ;;
-  password) echo "doas: Authentication required" >&2; exit 1 ;;
-  deny) echo "doas: Operation not permitted" >&2; exit 1 ;;
-esac
-DOAS_USER=fake exec "$@"
+[ "$1" = /bin/sh ] && [ "$2" = -c ] || { echo "fake doas: want /bin/sh -c: $*" >&2; exit 1; }
+[ "$FAKE_DOAS" = deny ] && { echo "doas: Operation not permitted" >&2; exit 1; }
+if [ "$FAKE_DOAS" = password ]; then
+  prompt=$(printf '\rdoas (fake@testhost) password: ')
+  ` + fakeAsk + `
+  [ "$got" = "$FAKE_DOAS_PASSWORD" ] || { echo "doas: Authentication failed" >&2; exit 1; }
+  [ -z "$FAKE_DOAS_DIR" ] || : > "$FAKE_DOAS_DIR/$PPID-fake"
+fi
+shift 2
+script=$1; shift
+DOAS_USER=fake exec /bin/sh -c '` + fakeStty + `'"$script" "$@"
 `
+
+// fakeAsk is the password prompt fake su and doas share. It needs a PTY,
+// as they do, prints $prompt (FAKE_ASK_PROMPT overrides it) and reads a
+// line, logged to FAKE_ASK_LOG. FAKE_ASK selects a misbehaviour: "junk"
+// prints a line, FAKE_ASK_JUNK or "Last login: never", before the
+// prompt, "echo" echoes what it read, as a terminal with echo on would,
+// "echohang" echoes it and hangs, "again" asks a second time, "hang"
+// never asks.
+const fakeAsk = `[ "$FAKE_PTY" = 1 ] || { echo "fake: no terminal" >&2; exit 1; }
+  case "$FAKE_ASK" in
+    hang) sleep 60; exit 1 ;;
+    junk) printf '%s\r\n' "${FAKE_ASK_JUNK:-Last login: never}" ;;
+  esac
+  printf '%s' "${FAKE_ASK_PROMPT:-$prompt}"
+  IFS= read -r got || exit 1
+  [ -n "$FAKE_ASK_LOG" ] && printf '%s\n' "$got" >> "$FAKE_ASK_LOG"
+  case "$FAKE_ASK" in echo|echohang) printf '%s' "$got" ;; esac
+  [ "$FAKE_ASK" = echohang ] && { sleep 60; exit 1; }
+  printf '\r\n'
+  if [ "$FAKE_ASK" = again ]; then printf '%s' "${FAKE_ASK_PROMPT:-$prompt}"; IFS= read -r got || exit 1; fi`
+
+// fakeStty goes in front of the root shell's script: a stty that
+// succeeds, since there's no real terminal, or fails with FAKE_STTY=fail.
+const fakeStty = `stty() { [ "$FAKE_STTY" != fail ]; }; `
+
+// fakeSuScript behaves like su -s /bin/sh root -c, with root's password
+// FAKE_SU_PASSWORD, and fails the way util-linux su does.
+const fakeSuScript = `#!/bin/sh
+[ -n "$FAKE_SU_LOG" ] && printf '%s\n' "$*" >> "$FAKE_SU_LOG"
+[ "$1 $2 $3 $4" = "-s /bin/sh root -c" ] || { echo "fake su: want -s /bin/sh root -c: $*" >&2; exit 1; }
+prompt='Password: '
+` + fakeAsk + `
+[ "$got" = "$FAKE_SU_PASSWORD" ] || { echo "su: Authentication failure"; exit 1; }
+exec /bin/sh -c '` + fakeStty + `'"$5"
+`
+
+// FakeSu puts a fake su first on the PATH of every command the server
+// runs, taking password as root's.
+func (s *Server) FakeSu(t testing.TB, password string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "su"), []byte(fakeSuScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.Env = append(s.Env, "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_SU_PASSWORD="+password)
+}
 
 // FakeDoas puts a fake doas first on the PATH of every command the server
 // runs. mode is "nopass", "password" (a rule without nopass) or "deny"

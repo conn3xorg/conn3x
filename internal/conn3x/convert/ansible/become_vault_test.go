@@ -38,7 +38,7 @@ func TestConvertBecomeVaultPassword(t *testing.T) {
 		may := "becomes with " + hn + ", and "
 		keys := []string{"ansible_become_password", "ansible_become_pass", "ansible_" + hn + "_pass"}
 		for _, key := range keys {
-			w := want{hn == "sudo", todo + key + ", which the converter never copies"}
+			w := want{true, todo + key + ", which the converter never copies"}
 			for name, files := range map[string]map[string]string{
 				"group_vars":     {"group_vars/web.yml": key + ":" + inline},
 				"group_vars all": {"group_vars/all.yml": key + ":" + inline},
@@ -69,11 +69,11 @@ func TestConvertBecomeVaultPassword(t *testing.T) {
 			// Ansible's BOOLEANS_TRUE has t, in any case; # starts no
 			// inline comment, so "True # x" is no boolean; keys match in
 			// any case.
-			"cfg t":      {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[privilege_escalation]\nbecome_ask_pass = t\n"}, want{hn == "sudo", todo + "become_ask_pass in ansible.cfg"}},
-			"cfg T":      {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[privilege_escalation]\nbecome_ask_pass = T\n"}, want{hn == "sudo", todo + "become_ask_pass in ansible.cfg"}},
+			"cfg t":      {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[privilege_escalation]\nbecome_ask_pass = t\n"}, want{true, todo + "become_ask_pass in ansible.cfg"}},
+			"cfg T":      {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[privilege_escalation]\nbecome_ask_pass = T\n"}, want{true, todo + "become_ask_pass in ansible.cfg"}},
 			"cfg f":      {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[privilege_escalation]\nbecome_ask_pass = f\n"}, want{}},
 			"cfg hash":   {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[privilege_escalation]\nbecome_ask_pass = True # note\n"}, want{}},
-			"cfg case":   {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[privilege_escalation]\nBecome_Ask_Pass = True\n"}, want{hn == "sudo", todo + "become_ask_pass in ansible.cfg"}},
+			"cfg case":   {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[privilege_escalation]\nBecome_Ask_Pass = True\n"}, want{true, todo + "become_ask_pass in ansible.cfg"}},
 			"cfg hashed": {map[string]string{"site.yml": head + "  tasks:\n" + task, "ansible.cfg": "[privilege_escalation]\n#become_ask_pass = True\n"}, want{}},
 		} {
 			cases[hn+"/"+name] = tc
@@ -194,9 +194,9 @@ func TestConvertBecomeVaultInventoryApart(t *testing.T) {
 	cases = append(cases,
 		tcase{"group_vars/db.yml", whole, "doas", false, true, ""},
 		tcase{"group_vars/web.yml", "ansible_become_method:" + " !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n", "doas", false, false, "the inventory sets ansible_become_method"},
-		tcase{"group_vars/web.yml", "ansible_doas_pass: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n", "doas", false, true, "becomes with doas and a become password from ansible_doas_pass"},
+		tcase{"group_vars/web.yml", "ansible_doas_pass: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n", "doas", true, true, "becomes with doas and a become password from ansible_doas_pass"},
 		tcase{"group_vars/web.json", `{"ansible_become_password": {"__ansible_vault": "$ANSIBLE_VAULT;1.1;AES256\n` + cipher + `\n"}}`, "sudo", true, false, "becomes with sudo and a become password from ansible_become_password"},
-		tcase{"group_vars/web.json", `{"ansible_become_password": {"__ansible_vault": "$ANSIBLE_VAULT;1.1;AES256\n` + cipher + `\n"}}`, "doas", false, true, "becomes with doas and a become password from ansible_become_password"},
+		tcase{"group_vars/web.json", `{"ansible_become_password": {"__ansible_vault": "$ANSIBLE_VAULT;1.1;AES256\n` + cipher + `\n"}}`, "doas", true, true, "becomes with doas and a become password from ansible_become_password"},
 		tcase{"group_vars/web.json", `{"ansible_become_pass": {"y": 1, "__ansible_vault": "a"}}`, "sudo", true, false, "becomes with sudo and a become password from ansible_become_pass"},
 		tcase{"group_vars/web.json", `{"ansible_become_pass": {"y": 1}}`, "sudo", false, false, ""},
 	)

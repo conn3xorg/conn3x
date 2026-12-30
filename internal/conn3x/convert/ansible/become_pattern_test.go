@@ -50,7 +50,7 @@ func TestConvertBecomePattern(t *testing.T) {
 		"other key":                 {hosts: "h1:h2", file: "group_vars/web.yml", vars: "db_password: " + secret + "\n"},
 		"no host matches":           {hosts: "x*", file: "group_vars/web.yml", vars: key},
 		"vault":                     {hosts: "h1:h2", file: "group_vars/web.yml", vars: vault, passFile: true, reason: sudoTODO},
-		"doas":                      {hosts: "h1:h2", method: "doas", file: "group_vars/web.yml", vars: "ansible_doas_pass: " + secret + "\n", reason: "add a permit nopass rule"},
+		"doas":                      {hosts: "h1:h2", method: "doas", file: "group_vars/web.yml", vars: "ansible_doas_pass: " + secret + "\n", passFile: true, reason: "becomes with doas and a become password from ansible_doas_pass"},
 		"doas, no password":         {hosts: "h1:h2", method: "doas", file: "group_vars/db.yml", vars: "ansible_doas_pass: " + secret + "\n"},
 		"vault whole":               {hosts: "h1:h2", file: "group_vars/web.yml", vars: "$ANSIBLE_VAULT;1.1;AES256\n" + cipher + "\n", passFile: true, reason: "a Vault-encrypted group_vars or host_vars file may set a become password"},
 		"vault whole, other":        {hosts: "h1:h2", file: "group_vars/db.yml", vars: "$ANSIBLE_VAULT;1.1;AES256\n" + cipher + "\n"},
@@ -91,7 +91,7 @@ func TestConvertBecomePattern(t *testing.T) {
 			if !strings.Contains(r, "which the inventory doesn't define as a group") {
 				t.Errorf("review %q, want the hosts TODO kept", r)
 			}
-			if doas := strings.Contains(hcl, `become_method    = "doas"`); doas != (tc.method == "doas" && !strings.Contains(r, "become_method")) {
+			if doas := regexp.MustCompile(`become_method += "doas"`).MatchString(hcl); doas != (tc.method == "doas" && !strings.Contains(r, "become_method")) {
 				t.Errorf("doas written: %v\n%s", doas, hcl)
 			}
 		})
@@ -140,7 +140,7 @@ func TestConvertHostsList(t *testing.T) {
 		"one item":           {hosts: "[h1]", as: "h1", file: "host_vars/h1.yml", vars: key, passFile: true, reason: "becomes with sudo"},
 		"pattern items":      {hosts: "['web:&db', '!h2']", as: "web:&db:!h2", file: "host_vars/h1.yml", vars: key, reason: `targets "web:&db:!h2"`},
 		"digit name":         {hosts: "[h1, '42']", as: "h1:42", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1:42"`},
-		"doas":               {hosts: "[h1, d1]", as: "h1:d1", method: "doas", file: "host_vars/d1.yml", vars: "ansible_doas_pass: " + secret + "\n", reason: "add a permit nopass rule"},
+		"doas":               {hosts: "[h1, d1]", as: "h1:d1", method: "doas", file: "host_vars/d1.yml", vars: "ansible_doas_pass: " + secret + "\n", passFile: true, reason: "becomes with doas and a become password from ansible_doas_pass"},
 		"empty":              {hosts: "[]", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets ""`},
 		"empty item":         {hosts: "[h1, '']", as: "h1:", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets "h1:"`},
 		"number":             {hosts: "[h1, 1]", file: "host_vars/h1.yml", vars: key, passFile: true, reason: `targets ""`},
@@ -390,7 +390,7 @@ func TestConvertBecomeDoasNotices(t *testing.T) {
 		return string(res.HCL), reasons(res)
 	}
 	sudoMay := "becomes with sudo, but the inventory sets ansible_become_method to doas, and "
-	sudoTail := ", on hosts the converter can't tell are this play's or not; those hosts may become with doas and a password, which Conn3x doesn't support yet; give them a circuit of their own with become_method = \"doas\" in its ssh block, or set that here if every host uses doas, and add a permit nopass rule"
+	sudoTail := ", on hosts the converter can't tell are this play's or not; those hosts may become with doas and a password, which this circuit's sudo can't give them; give them a circuit of their own with become_method = \"doas\" and become_password_file in its ssh block, or set those here if every host uses doas"
 	refused := "; with doas refused, the steps below become with sudo and no password"
 	vaultPass := "ansible_become_pass: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  " + cipher + "\n"
 	for shape, hosts := range map[string]string{
@@ -510,12 +510,12 @@ func TestConvertHostsCommaMode(t *testing.T) {
 	for _, m := range []string{"doas", "community.general.doas", "ansible.builtin.doas"} {
 		// Kept, it gets the password notice.
 		hcl, r := convert(t, "web", m, "", "[web:vars]\nansible_doas_pass="+secret+"\n")
-		if !strings.Contains(hcl, `become_method    = "doas"`) || !strings.Contains(r, "becomes with doas and a become password from ansible_doas_pass") || strings.Contains(hcl, pass) || strings.Contains(r, "carry over") {
+		if !regexp.MustCompile(`become_method += "doas"`).MatchString(hcl) || !strings.Contains(r, "becomes with doas and a become password from ansible_doas_pass") || !strings.Contains(hcl, pass) || strings.Contains(r, "carry over") {
 			t.Errorf("%s: review %q\n%s", m, r, hcl)
 		}
 		// Set by the inventory, it gets #2449's TODO, which names each step.
 		_, r = convert(t, `"h1,!p1:x"`, "", "", "[db:vars]\nansible_become_method="+m+"\nansible_doas_pass="+secret+"\n")
-		if !strings.Contains(r, `the inventory sets ansible_become_method to doas, and ansible_doas_pass`) || !strings.Contains(r, `become_method = "doas"`) || !strings.Contains(r, "permit nopass") {
+		if !strings.Contains(r, `the inventory sets ansible_become_method to doas, and ansible_doas_pass`) || !strings.Contains(r, `become_method = "doas"`) || !strings.Contains(r, "become_password_file in its ssh block") {
 			t.Errorf("inventory %s: review %q", m, r)
 		}
 	}
@@ -591,11 +591,11 @@ func TestConvertHostsBracketComma(t *testing.T) {
 		// Kept, ansible.legacy.doas gets the password notice; set by the
 		// inventory, it gets #2449's TODO.
 		hcl, r := convert(t, "web", "ansible.legacy.doas", "group_vars/web.yml", "ansible_doas_pass: "+secret+"\n", "")
-		if !strings.Contains(hcl, `become_method    = "doas"`) || !strings.Contains(r, "becomes with doas and a become password from ansible_doas_pass") || strings.Contains(r, "carry over") {
+		if !regexp.MustCompile(`become_method += "doas"`).MatchString(hcl) || !strings.Contains(r, "becomes with doas and a become password from ansible_doas_pass") || strings.Contains(r, "carry over") {
 			t.Errorf("apart=%v kept: review %q\n%s", apart, r, hcl)
 		}
 		_, r = convert(t, `"h1,!p1:x"`, "", "", "", "[db:vars]\nansible_become_method=ansible.legacy.doas\nansible_doas_pass="+secret+"\n")
-		if !strings.Contains(r, "the inventory sets ansible_become_method to doas, and ansible_doas_pass") || !strings.Contains(r, "permit nopass") {
+		if !strings.Contains(r, "the inventory sets ansible_become_method to doas, and ansible_doas_pass") || !strings.Contains(r, "become_password_file in its ssh block") {
 			t.Errorf("apart=%v inventory: review %q", apart, r)
 		}
 		hcl, r = convert(t, "web", "ansible.legacy.dzdo", "", "", "")

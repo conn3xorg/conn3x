@@ -295,3 +295,15 @@ func TestBecomeAgentDoasRefusal(t *testing.T) {
 		t.Fatalf("attach = %v, want ErrBecome and no fallback", err)
 	}
 }
+
+// su and doas with a password need a terminal, which would merge the
+// agent's frames with its stderr, so the shell runs the commands instead.
+func TestBecomeAgentTerminalFallsBack(t *testing.T) {
+	h := newTestHost(t)
+	h.FakeSu(t, "pw")
+	c := dialServer(t, h.Server)
+	_, err := Attach(ctx, c, Options{Upload: true, Version: testVersion, Payload: agentPayload(t), Become: &ssh.Become{Client: c, Method: "su", Password: []byte("pw")}})
+	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ssh.ErrBecome) || !strings.Contains(err.Error(), "through su") {
+		t.Fatalf("attach = %v, want ErrUnavailable", err)
+	}
+}

@@ -283,7 +283,7 @@ func TestBecomeDoas(t *testing.T) {
 		t.Fatalf("got %q exit %d (stderr %q)", res.Stdout, res.ExitCode, res.Stderr)
 	}
 	data, _ := os.ReadFile(log)
-	want := "-n -- /bin/sh -c true\n" +
+	want := "-n -- /bin/sh -c true\n-L\n" +
 		"-n -- /bin/sh -c " + RootPrelude + Prelude + `printf '%s:' "$DOAS_USER"; cat; exit 3` + "\n"
 	if string(data) != want {
 		t.Fatalf("doas ran\n%s\nwant\n%s", data, want)
@@ -303,22 +303,10 @@ func TestBecomeDoasRefusals(t *testing.T) {
 	}
 }
 
-// doas reads a password only from a terminal, so one is never sent.
-func TestBecomeDoasRefusesAPassword(t *testing.T) {
-	_, cfg, log := doasServer(t, "nopass")
-	_, err := (&Become{Client: dial(t, cfg), Method: "doas", Password: []byte("s3cret")}).Run(context.Background(), "true", nil)
-	if !errors.Is(err, ErrBecome) || !strings.Contains(err.Error(), "remove become_password_file") {
-		t.Fatalf("err = %v, want ErrBecome refusing the password", err)
-	}
-	if _, err := os.Stat(log); err == nil {
-		t.Fatal("doas ran with a password set")
-	}
-}
-
 func TestBecomeUnknownMethod(t *testing.T) {
 	_, cfg := becomeServer(t, "nopasswd")
-	_, err := (&Become{Client: dial(t, cfg), Method: "su"}).Run(context.Background(), "true", nil)
-	if !errors.Is(err, ErrBecome) || !strings.Contains(err.Error(), "use sudo or doas") {
+	_, err := (&Become{Client: dial(t, cfg), Method: "pbrun"}).Run(context.Background(), "true", nil)
+	if !errors.Is(err, ErrBecome) || !strings.Contains(err.Error(), "use sudo, doas or su") {
 		t.Fatalf("err = %v", err)
 	}
 }
