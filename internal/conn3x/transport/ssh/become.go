@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -229,15 +228,20 @@ type hostAuth struct {
 	refused error // it was sent and the command didn't start: never again
 }
 
-// hostAuths holds a hostAuth for each host, login user, method and
-// password, for the life of the process, which is one run.
+// hostAuths holds a hostAuth for each host, login user and method, for
+// the life of the process, which is one run. The password is no part of
+// the key: two configurations with different passwords for the same
+// host, user and method share one record, so a refusal from one blocks
+// the other too, which fails closed.
 var hostAuths sync.Map
 
 func (b *Become) hostAuth() *hostAuth {
-	sum := sha256.Sum256(b.Password)
-	key := b.Client.addr + "\x00" + b.Client.conn.User() + "\x00" + b.Method + "\x00" + string(sum[:])
-	a, _ := hostAuths.LoadOrStore(key, &hostAuth{})
+	a, _ := hostAuths.LoadOrStore(hostAuthKey(b.Client.addr, b.Client.conn.User(), b.Method), &hostAuth{})
 	return a.(*hostAuth)
+}
+
+func hostAuthKey(addr, user, method string) string {
+	return addr + "\x00" + user + "\x00" + method
 }
 
 func (a *hostAuth) state() (bool, error) {

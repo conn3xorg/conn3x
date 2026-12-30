@@ -486,3 +486,28 @@ func FuzzPrompt(f *testing.F) {
 		}
 	})
 }
+
+// The refusal record is the host's, login user's and method's, whatever
+// the password: one refused blocks another, and the key holds nothing
+// of either.
+func TestBecomeTerminalRecordIgnoresThePassword(t *testing.T) {
+	_, cfg, asked := suServer(t)
+	c := dial(t, cfg)
+	right := &Become{Client: c, Method: "su", Password: []byte(rootPass)}
+	wrong := &Become{Client: c, Method: "su", Password: []byte("wrong-" + rootPass)}
+	if right.hostAuth() != wrong.hostAuth() {
+		t.Fatal("two passwords got two records")
+	}
+	if _, err := wrong.Run(context.Background(), "true", nil); err == nil {
+		t.Fatal("the wrong password worked")
+	}
+	if _, err := right.Run(context.Background(), "true", nil); err == nil || answers(t, asked) != 1 {
+		t.Fatalf("after a refusal: %v, %d answers", err, answers(t, asked))
+	}
+	hostAuths.Range(func(k, _ any) bool {
+		if strings.Contains(k.(string), rootPass) {
+			t.Errorf("a key holds the password: %q", k)
+		}
+		return true
+	})
+}
