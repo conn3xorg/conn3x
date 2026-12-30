@@ -16,8 +16,9 @@ import (
 // in the order once, and writes a handler for each one a step notifies.
 // The seeds are the fixtures, renamed to a, and the cases' shapes, file,
 // user and group resources among them, which read a's files/, lookups of
-// a's Hiera data, some set per host, and EPP templates, the template after
-// a ---epp line; go test -fuzz FuzzConvertClass looks further.
+// a's Hiera data, some set per host, and EPP and ERB templates, the
+// template after a ---epp line, which is a/t.epp and a/t.erb both; go
+// test -fuzz FuzzConvertClass looks further.
 var notified = regexp.MustCompile(`handler\.(\w+)`)
 
 func FuzzConvertClass(f *testing.F) {
@@ -55,13 +56,17 @@ func FuzzConvertClass(f *testing.F) {
 			"---epp\n<%- | $v, $l = [] | -%>\n<%= $v %> <%= $a::p %>\n<% $l.each |$i| { -%>\n<%= $i %>\n<% } -%>\n<% if $l[0] == 'X' { %>y<% } elsif $v { %>z<% } %>\n",
 		"class a {\n  file { '/srv/t': content => epp('a/t.epp', { 'v' => 'x', 'l' => [] }) }\n}\n---epp\n<%- | Integer $v, Array[String] $l = epp('a/t.epp') | -%>\n<% if true { %><% } %>",
 		"class a {\n  $t = epp('a/t.epp')\n  file { ['/srv/t', '/srv/u']: content => $t }\n  a::d { 'i': v => $t }\n}\n---epp\n  <%# c -%>\n<%- if true { -%>  a<%%b%%>\n<% } %>",
+		"class a ($p = 'x') {\n  $l = ['x', 1]\n  $h = { 'k' => '', 'n' => 0 }\n  file { '/srv/t': content => template('a/t.erb'), mode => '0600' }\n}\n" +
+			"---epp\n<%= @p %> <%= scope['a::p'] %> <%= scope.lookupvar('p') %>\n<% @l.each do |i| -%>\n<%= i %>\n<% end -%>\n<% if @h['k'] -%>y<% elsif @h[\"n\"] == 0 %>z<% else %>w<% end %>\n",
+		"class a {\n  $nothing = undef\n  file { '/srv/t': content => template('a/t.erb') }\n  file { '/srv/u': content => epp('a/t.epp') }\n}\n---epp\n  <%- unless @nothing -%>\n<%% a %%> <%# c -%>\n<% end %><%= @nothing -%>\n",
+		"class a ($db_password = 'x') {\n  file { '/srv/t': content => template('a/t.erb', 'a/t.erb') }\n  file { '/srv/u': content => template('a/t.erb') }\n}\n---epp\n<%= @db_password %><%= scope.function_upcase(['x']) %><%= @p.upcase %>",
 	} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
 		dir := t.TempDir()
 		src, tmpl, _ := strings.Cut(src, "\n---epp\n")
-		for name, s := range map[string]string{"manifests/init.pp": src, "templates/t.epp": tmpl, "manifests/d.pp": "define a::d ($v = 'v') { package { \"d-${title}\": ensure => $v } }\n", "files/motd": "hi\n", "files/sub/t": "a\tb\r\n",
+		for name, s := range map[string]string{"manifests/init.pp": src, "templates/t.epp": tmpl, "templates/t.erb": tmpl, "manifests/d.pp": "define a::d ($v = 'v') { package { \"d-${title}\": ensure => $v } }\n", "files/motd": "hi\n", "files/sub/t": "a\tb\r\n",
 			"hiera.yaml": lookupHiera, "data/common.yaml": "a::l: [x, y]\na::r: latest\n", "data/nodes/web1.yaml": "a::p: web1\na::q: q1\na::r: present\n"} {
 			p := filepath.Join(dir, "modules", "a", filepath.FromSlash(name))
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

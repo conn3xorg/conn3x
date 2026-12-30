@@ -273,7 +273,8 @@ jobs:
   # TestAliasMatchesOpenVox.
   # templates.openvox.json is what each class of the templates fixture
   # rendered with epp() on each node, or whether OpenVox refused the
-  # catalog, for TestTemplateMatchesOpenVox. Both
+  # catalog, for TestTemplateMatchesOpenVox, and templates-erb.openvox.json
+  # the same for the classes that render ERB with template(). Both
   # jobs install
   # openvox-agent from Vox Pupuli's repositories, never Perforce's Puppet
   # Core builds, checked against the SHA-256 in openvox.sha256, in images
@@ -338,6 +339,8 @@ jobs:
           diff -u dupes-forge.openvox.json /tmp/dupes-forge.openvox.json
           sh puppet.gen.sh templates > /tmp/templates.openvox.json
           diff -u templates.openvox.json /tmp/templates.openvox.json
+          sh puppet.gen.sh templates_erb > /tmp/templates-erb.openvox.json
+          diff -u templates-erb.openvox.json /tmp/templates-erb.openvox.json
 
   openvox-fixtures-rpm:
     runs-on: ubuntu-24.04
@@ -379,6 +382,8 @@ jobs:
           diff -u dupes.openvox.json /tmp/dupes.openvox.json
           sh puppet.gen.sh templates > /tmp/templates.openvox.json
           diff -u templates.openvox.json /tmp/templates.openvox.json
+          sh puppet.gen.sh templates_erb > /tmp/templates-erb.openvox.json
+          diff -u templates-erb.openvox.json /tmp/templates-erb.openvox.json
 
   chef-ruby-oracle:
     runs-on: ubuntu-24.04

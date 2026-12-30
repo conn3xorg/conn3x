@@ -13,6 +13,13 @@
 // <%- is <%, and -%> trims nothing more on a <% %>. On a <%= %>, -%>
 // drops the spaces and line break right after it, if that's all there is.
 // <%% writes <% and the rest of the tag as it is.
+//
+// With Handler.Ruby, it reads one the way Puppet renders it, with Ruby's
+// own ERB and trim_mode '-'; what OpenVox 9.5.0 rendered, in
+// puppet/testdata/templates-erb.openvox.json, is behind the rules: no tag
+// takes its line with it; -%> on any tag takes the line break right
+// after it; <%- takes the spaces and tabs before it only when they start
+// a line; and <%% writes <% and leaves what follows it as text.
 package erb
 
 import (
@@ -42,6 +49,9 @@ type Handler struct {
 	// the HCL of its list; EndEach ends it.
 	Each    func(list, name string, live bool) (string, string, string)
 	EndEach func()
+	// Ruby is whether the template is read as Ruby's ERB with trim_mode
+	// '-' reads one, as Puppet renders it, not as Erubis does, as Chef.
+	Ruby bool
 }
 
 // tag is Erubis 2.7's pattern, less the \r Parse refuses.
@@ -90,6 +100,9 @@ func Parse(path, src string, h Handler) ([]Node, string) {
 		return nil, "starts with a byte order mark"
 	}
 	p := &parser{h: h}
+	if h.Ruby {
+		return p.ruby(path, src)
+	}
 	pos, bol := 0, true
 	for _, m := range tag.FindAllStringSubmatchIndex(src, -1) {
 		text := src[pos:m[0]]
@@ -135,6 +148,84 @@ func Parse(path, src string, h Handler) ([]Node, string) {
 		}
 		if !trim {
 			p.add(Node{Text: rspace})
+		}
+	}
+	if len(p.stack) > 0 {
+		return nil, "has an " + p.stack[len(p.stack)-1].kw + " that doesn't end"
+	}
+	p.add(Node{Text: src[pos:]})
+	return p.root, ""
+}
+
+// ruby reads src as Ruby's ERB::Compiler does with its
+// ExplicitScanner, which trim_mode '-' picks.
+func (p *parser) ruby(path, src string) ([]Node, string) {
+	pos := 0
+	for {
+		i := strings.Index(src[pos:], "<%")
+		if i < 0 {
+			break
+		}
+		start := pos + i
+		text := src[pos:start]
+		at := fmt.Sprintf(" (%s line %d)", path, 1+strings.Count(src[:start], "\n"))
+		kind, j := "", start+2
+		switch {
+		case strings.HasPrefix(src[j:], "%"):
+			p.add(Node{Text: text + "<%"})
+			pos = j + 1
+			continue
+		case strings.HasPrefix(src[j:], "-"):
+			// ^[ \t]*<%-: only spaces and tabs from the start of a line.
+			k := strings.TrimRight(text, " \t")
+			if strings.HasSuffix(k, "\n") || k == "" && (pos == 0 || src[pos-1] == '\n') {
+				text = k
+			}
+			j++
+		case strings.HasPrefix(src[j:], "="), strings.HasPrefix(src[j:], "#"):
+			kind = src[j : j+1]
+			j++
+		}
+		// The tag ends at the first -%>, or %>, but for %%>, which is %>
+		// in the code.
+		var code strings.Builder
+		end := -1
+		for k := j; end < 0 && k < len(src); k++ {
+			switch {
+			case strings.HasPrefix(src[k:], "-%>"):
+				end = k + 3
+				if end < len(src) && src[end] == '\n' {
+					end++
+				}
+			case strings.HasPrefix(src[k:], "%%>"):
+				code.WriteString(src[j:k] + "%>")
+				j, k = k+3, k+2
+				continue
+			case strings.HasPrefix(src[k:], "%>"):
+				end = k + 2
+			default:
+				continue
+			}
+			code.WriteString(src[j:k])
+		}
+		if end < 0 {
+			return nil, "has a tag that doesn't end" + at
+		}
+		pos = end
+		p.add(Node{Text: text})
+		// Ruby's own space, not Unicode's: it reads any other as a name.
+		c := strings.Trim(code.String(), " \t\n\v\f")
+		switch kind {
+		case "=":
+			hcl, why := p.h.Print(c, p.live())
+			if why != "" {
+				return nil, why + at
+			}
+			p.add(Node{Print: hcl})
+		case "":
+			if why := p.stmt(c); why != "" {
+				return nil, why + at
+			}
 		}
 	}
 	if len(p.stack) > 0 {

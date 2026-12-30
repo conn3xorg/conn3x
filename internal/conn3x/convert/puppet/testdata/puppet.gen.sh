@@ -24,6 +24,7 @@
 #   sh puppet.gen.sh passes > passes.openvox.json (Debian only)
 #   sh puppet.gen.sh alias > alias.openvox.json (Debian only)
 #   sh puppet.gen.sh templates > templates.openvox.json
+#   sh puppet.gen.sh templates_erb > templates-erb.openvox.json
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -138,6 +139,11 @@
 # in it, at the end or not, a comment that ends the template after
 # text, and parameters of each data type the converter checks. Like
 # order, it changes the host, so run it in a container.
+#
+# templates_erb: the same, for the classes of templates/ that render
+# with template(), an ERB file: what @x, scope[] and scope.lookupvar
+# read, if, elsif, else, unless and == on Puppet's values, each do,
+# the ways a tag trims text, comments, <%% and %%>, and undef printed.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -550,11 +556,13 @@ alias)
 	userdel c3xalias > /dev/null 2>&1 || true
 	groupdel c3xalias > /dev/null 2>&1 || true
 	;;
-templates)
+templates | templates_erb)
 	fixture=/srv/conn3x-fixture
+	classes='trim loops conds params missing extra scope host prints quirks empty_if empty_if_last empty_if_trim empty_if_ws tail_comment badtype baddefault types'
+	[ "$1" = templates_erb ] && classes='erb_vars erb_conds erb_loops erb_trim erb_undef'
 	printf '{'
 	sep=''
-	for class in trim loops conds params missing extra scope host prints quirks empty_if empty_if_last empty_if_trim empty_if_ws tail_comment badtype baddefault types; do
+	for class in $classes; do
 		for node in app1 web1; do
 			rm -rf "$fixture"
 			mkdir -p "$fixture"
@@ -570,7 +578,7 @@ templates)
 	printf '\n}\n'
 	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias|templates" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias|templates|templates_erb" >&2
 	exit 2
 	;;
 esac

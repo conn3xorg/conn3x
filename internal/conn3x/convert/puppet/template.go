@@ -29,10 +29,10 @@ import (
 // without a default, and one it doesn't declare, both fail the catalog;
 // "" and 0 are true; and <%= %> prints undef as nothing.
 
-// rendered is a template epp() renders: the .tftpl, the vars the step
-// passes it, as HCL, and the notes its step takes.
+// rendered is a template epp() or template() renders: the .tftpl, the
+// vars the step passes it, as HCL, and the notes its step takes.
 type rendered struct {
-	src   string // the template, as epp() names it
+	src   string // the template, as epp() or template() names it
 	tftpl []byte
 	vars  string
 	notes []string
@@ -59,15 +59,11 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 		return v, "passes epp parameters that aren't written as a hash"
 	}
 	name := args[0].Str
-	mod, rel, _ := strings.Cut(name, "/")
-	if !moduleName.MatchString(mod) || rel == "" || strings.Contains(rel, `\`) || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../") {
+	mod, rel, ok := tmplPath(name)
+	if !ok {
 		return v, "renders the template " + strconv.Quote(name) + ", which isn't a plain path in a module's templates/"
 	}
-	// Everything a template reads is charged to the class's work, the
-	// parameters epp() passes it among them.
-	metering := s.c.metering
-	s.c.metering = true
-	defer func() { s.c.metering = metering }()
+	defer s.c.meter()()
 	given := map[string]pp.Value{}
 	if len(args) == 2 {
 		h := args[1]
@@ -84,25 +80,9 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 			given[k.Str] = pv
 		}
 	}
-	// A default or a tag can call epp() again, the same template among them.
-	switch {
-	case slices.Contains(s.c.eppStack, name):
-		return v, "renders " + name + " inside itself, which Puppet never finishes"
-	case len(s.c.eppStack) >= maxEppDepth:
-		return v, "renders templates inside templates more than " + strconv.Itoa(maxEppDepth) + " deep, more than the converter follows"
-	}
-	s.c.eppStack = append(s.c.eppStack, name)
-	defer func() { s.c.eppStack = s.c.eppStack[:len(s.c.eppStack)-1] }()
-	raw, why := s.c.moduleFile(mod, "templates", rel, "renders the template ")
-	switch {
-	case why != "":
-		return v, why
-	case raw == nil:
-		return v, "renders the template " + strconv.Quote(name) + ", and " + mod + " isn't a module on the modulepath"
-	}
-	// Defaults that each render more templates multiply, so each render
-	// costs some work besides its text.
-	if why := s.c.charge(eppRenderCost + len(raw)); why != "" {
+	raw, leave, why := s.c.enter(name, mod, rel)
+	defer leave()
+	if why != "" {
 		return v, why
 	}
 	t := &eppTmpl{s: newScope(s.c, name, s.file, nil), pass: map[string]string{}, r: &rendered{src: name}, memo: map[string]memo{}}
@@ -119,6 +99,52 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 	if why != "" {
 		return v, "renders the template " + name + ", which " + why
 	}
+	return s.c.keep(t, nodes, v.Line), ""
+}
+
+// tmplPath is the module and path in its templates/ of name, a template
+// as epp() or template() names it, if it's a plain one.
+func tmplPath(name string) (mod, rel string, ok bool) {
+	mod, rel, _ = strings.Cut(name, "/")
+	ok = moduleName.MatchString(mod) && rel != "" && !strings.Contains(rel, `\`) && path.Clean(rel) == rel && rel != ".." && !strings.HasPrefix(rel, "../")
+	return mod, rel, ok
+}
+
+// meter has settle charge what it settles to the class's work, until
+// the func it returns is called: everything a template reads is charged,
+// the parameters epp() passes it among them.
+func (c *catalog) meter() func() {
+	metering := c.metering
+	c.metering = true
+	return func() { c.metering = metering }
+}
+
+// enter reads the template name, mod's rel, to render it, charged to the
+// class's work, or says why not; leave, always called, ends the render.
+func (c *catalog) enter(name, mod, rel string) (raw []byte, leave func(), why string) {
+	// A default or a tag can call epp() again, the same template among them.
+	switch {
+	case slices.Contains(c.eppStack, name):
+		return nil, func() {}, "renders " + name + " inside itself, which Puppet never finishes"
+	case len(c.eppStack) >= maxEppDepth:
+		return nil, func() {}, "renders templates inside templates more than " + strconv.Itoa(maxEppDepth) + " deep, more than the converter follows"
+	}
+	c.eppStack = append(c.eppStack, name)
+	leave = func() { c.eppStack = c.eppStack[:len(c.eppStack)-1] }
+	raw, why = c.moduleFile(mod, "templates", rel, "renders the template ")
+	switch {
+	case why != "":
+		return nil, leave, why
+	case raw == nil:
+		return nil, leave, "renders the template " + strconv.Quote(name) + ", and " + mod + " isn't a module on the modulepath"
+	}
+	// Defaults that each render more templates multiply, so each render
+	// costs some work besides its text.
+	return raw, leave, c.charge(eppRenderCost + len(raw))
+}
+
+// keep keeps what t rendered, nodes, and is the text that stands for it.
+func (c *catalog) keep(t *eppTmpl, nodes []jinja.Node[struct{}], line int) pp.Value {
 	t.r.tftpl = append([]byte{}, jinja.Write(nodes)...)
 	if len(t.pass) > 0 {
 		var b strings.Builder
@@ -129,23 +155,25 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 		b.WriteString("}")
 		t.r.vars = b.String()
 	}
-	ph := hostPrefix + "T" + strconv.Itoa(len(s.c.renders)) + "X"
-	if s.c.renders == nil {
-		s.c.renders = map[string]*rendered{}
+	ph := hostPrefix + "T" + strconv.Itoa(len(c.renders)) + "X"
+	if c.renders == nil {
+		c.renders = map[string]*rendered{}
 	}
-	s.c.renders[ph] = t.r
-	return pp.Value{Kind: pp.String, Line: v.Line, Str: ph}, ""
+	c.renders[ph] = t.r
+	return pp.Value{Kind: pp.String, Line: line, Str: ph}
 }
 
-// eppTmpl reads the Puppet in a template's tags: s is the template's
-// own scope, pass what the step passes the .tftpl, by name, and loops
-// the names of the each loops around the tag.
+// eppTmpl reads the Puppet in a template's tags, or with ruby the Ruby
+// in an ERB file's: s is the template's own scope, or for ERB the one
+// template() is called in, pass what the step passes the .tftpl, by
+// name, and loops the names of the each loops around the tag.
 type eppTmpl struct {
 	s     *scope
 	pass  map[string]string
 	names convert.Names[string] // pass's names, by the slug of each tag's code
 	loops []string
 	r     *rendered
+	ruby  bool // the tags are Ruby, of a template() ERB file
 	// memo is what each tag's code came to, by its kind and code: the
 	// template's own scope doesn't change, so the same code gives the
 	// same, and a value is walked or printed once however many tags it's in.
@@ -272,21 +300,26 @@ func typeOK(t, v pp.Value) bool {
 	return true
 }
 
-// expr reads code, and says why when it reads a loop's item other than
-// as the whole of what a tag prints.
-func (t *eppTmpl) expr(code, what string) (pp.Value, string) {
+// expr reads code, or the loop's item it prints whole, by its name, and
+// says why when it reads one any other way.
+func (t *eppTmpl) expr(code, what string) (pp.Value, string, string) {
+	if t.ruby {
+		return t.rubyExpr(code, what)
+	}
 	v, why := pp.Expr(code)
 	if why != "" {
-		return v, "has Puppet in a tag the reader doesn't take: " + why
+		return v, "", "has Puppet in a tag the reader doesn't take: " + why
 	}
 	if v.Kind == pp.Var && v.Items == nil && slices.Contains(t.loops, v.Str) && what == "print" {
-		return v, ""
+		return v, v.Str, ""
 	}
 	if t.readsLoop(v) {
-		return v, what + "s a loop's item other than printing it whole, which the converter doesn't translate yet"
+		return v, "", what + loopWhy
 	}
-	return v, ""
+	return v, "", ""
 }
+
+const loopWhy = "s a loop's item other than printing it whole, which the converter doesn't translate yet"
 
 func (t *eppTmpl) readsLoop(v pp.Value) bool {
 	if v.Kind == pp.Var && slices.Contains(t.loops, v.Str) {
@@ -303,12 +336,9 @@ func (t *eppTmpl) readsLoop(v pp.Value) bool {
 const eppText = "prints a value that isn't text, a whole number, a boolean or undef, such as a list, which Puppet prints in its own format"
 
 func (t *eppTmpl) print(code string, live bool) (string, string) {
-	v, why := t.expr(code, "print")
-	if why != "" || !live {
-		return "", why
-	}
-	if v.Kind == pp.Var && v.Items == nil && slices.Contains(t.loops, v.Str) {
-		return v.Str, ""
+	v, loop, why := t.expr(code, "print")
+	if loop != "" || why != "" || !live {
+		return loop, why
 	}
 	m, ok := t.memo["="+code]
 	if !ok {
@@ -361,7 +391,7 @@ func textWhy(s string) string {
 }
 
 func (t *eppTmpl) test(code string, live bool) (bool, string) {
-	v, why := t.expr(code, "test")
+	v, holds, why := t.cond(code)
 	if why != "" || !live {
 		return false, why
 	}
@@ -369,21 +399,35 @@ func (t *eppTmpl) test(code string, live bool) (bool, string) {
 	if !ok {
 		t.s.c.whole = false
 		var x pp.Value
-		x, m.why = t.s.settle(v)
-		m.ok = truthy(x)
+		if x, m.why = t.s.settle(v); m.why == "" {
+			m.ok, m.why = holds(x)
+		}
 		t.memo["?"+code] = m
 	}
 	return m.ok, m.why
 }
 
+// cond reads the test code, into the value it settles and whether that
+// value makes it hold.
+func (t *eppTmpl) cond(code string) (pp.Value, func(pp.Value) (bool, string), string) {
+	if t.ruby {
+		return t.rubyCond(code)
+	}
+	v, _, why := t.expr(code, "test")
+	return v, func(x pp.Value) (bool, string) { return truthy(x), "" }, why
+}
+
 func (t *eppTmpl) each(list, name string, live bool) (string, string, string) {
 	switch {
 	case hclWord[name]:
-		return "", "", "names a loop's item $" + name + ", which templatefile reads as something else"
+		return "", "", "names a loop's item " + t.sigil() + name + ", which templatefile reads as something else"
 	case convert.Secretish(name):
-		return "", "", "names a loop's item $" + name + ", which looks like it holds a secret; the converter writes none in the circuit"
+		return "", "", "names a loop's item " + t.sigil() + name + ", which looks like it holds a secret; the converter writes none in the circuit"
+	case t.ruby && name == "scope":
+		// It would hide the scope method, which a tag reads variables by.
+		return "", "", "names a loop's item scope, which Puppet's templates read variables by"
 	}
-	v, why := t.expr(list, "walk")
+	v, _, why := t.expr(list, "walk")
 	t.loops = append(t.loops, name)
 	if why != "" || !live {
 		return name, "", why
@@ -442,7 +486,10 @@ func (t *eppTmpl) name(code, hcl string) string {
 func (c *catalog) template(res *resource, r *rendered, attrs []attr) []attr {
 	attrs[0].k = "destination"
 	mod, rel, _ := strings.Cut(r.src, "/")
-	out := "templates/" + mod + "/" + strings.TrimSuffix(rel, ".epp")
+	if e := path.Ext(rel); e == ".epp" || e == ".erb" {
+		rel = strings.TrimSuffix(rel, e)
+	}
+	out := "templates/" + mod + "/" + rel
 	// The same template with other parameters can render other text.
 	name := c.tftpls.Name(out, string(r.tftpl), nil) + ".tftpl"
 	if c.res.Files == nil {

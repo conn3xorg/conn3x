@@ -81,3 +81,102 @@ func TestParse(t *testing.T) {
 		}
 	}
 }
+
+// Ruby's ERB with trim_mode '-', as OpenVox's Ruby rendered each: no
+// tag takes its line; -%> takes the line break after any tag; <%- takes
+// the spaces and tabs before it only from the start of a line; <%%
+// writes <% and leaves the rest as text; %%> is %> only in a tag.
+func TestParseRuby(t *testing.T) {
+	h := testHandler(true)
+	for _, c := range []struct{ name, src, want string }{
+		{"line", "a\n<% if t %>\nb\n<% end %>\nc\n", "a\n\nb\n\nc\n"},
+		{"dash", "a\n<% if t -%>\nb\n<% end -%>\nc\n", "a\nb\nc\n"},
+		{"indented", "a\n  <%- if t -%>\nb\n\t <%- end -%>\nc\n", "a\nb\nc\n"},
+		{"start", "  <%- if t %>b<% end %>", "b"},
+		{"mid line", "a  <%- if t %>b<% end %>\n", "a  b\n"},
+		{"after a tag", "<%= x %>  <%- if t %>b<% end %>", "[x]  b"},
+		{"after a trim", "<%= x -%>\n  <%- if t %>b<% end %>", "[x]b"},
+		{"print dash", "<%= x -%>\nnext\n<%= y -%>", "[x]next\n[y]"},
+		{"print dash spaces", "<%= x -%>  \nz", "[x]  \nz"},
+		{"comment dash", "<%# c -%>\nnext\n", "next\n"},
+		{"comment", "  <%# c %>\nnext\n", "  \nnext\n"},
+		{"comment %%>", "<%# a %%> b %>c", "c"},
+		{"literal", "<%% x %> y\n", "<% x %> y\n"},
+		{"literal dash", "<%% x -%>\ny\n", "<% x -%>\ny\n"},
+		{"literal then a tag", "<%% <%= x %> %>\n", "<% [x] %>\n"},
+		{"%%> in text", "a %%> b\n", "a %%> b\n"},
+		{"-%> in text", "x -%>\ny\n", "x -%>\ny\n"},
+		{"%%> in code", "<%= a %%> b %>", "[a %> b]"},
+		{"dash then %%>", "<%= a -%%> %>", "[a -%>]"},
+		{"ruby space", "<%=\v x\f %>", "[x]"},
+		{"unicode space", "<%=\u00a0x %>", "[\u00a0x]"},
+		{"false", "<% if f %>a<% elsif t %>b<% else %>c<% end %>", "b"},
+		{"unless", "<% unless f %>u<% else %>v<% end %>", "u"},
+		{"each", "<% l.each do |i| -%>\n- <%= i %>\n<% end -%>\n", "{i in l: - [i]\n}"},
+		{"end", "<% if t %>x<% end -%>", "x"},
+	} {
+		got, why := Parse("t.erb", c.src, h)
+		if why != "" || flat(got) != c.want {
+			t.Errorf("%s: %q, %s; want %q", c.name, flat(got), why, c.want)
+		}
+	}
+	for src, want := range map[string]string{
+		"a\n<%= x":              "has a tag that doesn't end (t.erb line 2)",
+		"<%= x %%>":             "has a tag that doesn't end",
+		"\n<% if t %>":          "has an if that doesn't end",
+		"<%-# c %>":             "has Ruby in a <% %> tag other than",
+		"<% %>":                 "has Ruby in a <% %> tag other than",
+		"\n\n<% x = 1 -%>":      "has Ruby in a <% %> tag other than if, elsif, else, unless, end or a list's each do |item| (t.erb line 3)",
+		"\uFEFFa":               "starts with a byte order mark",
+		"a\r\n":                 "has a carriage return",
+		"<%= bad %>":            "bad (t.erb line 1)",
+		"<% if bad %><% end %>": "bad (t.erb line 1)",
+	} {
+		if _, why := Parse("t.erb", src, h); !strings.HasPrefix(why, want) {
+			t.Errorf("%q: %s; want %s", src, why, want)
+		}
+	}
+}
+
+// testHandler prints code, and says "bad" of code that is; a test holds
+// when its code is t, and an elsif after a branch taken is never asked.
+func testHandler(ruby bool) Handler {
+	return Handler{
+		Print: func(code string, live bool) (string, string) {
+			if code == "bad" {
+				return "", "bad"
+			}
+			return code, ""
+		},
+		Test: func(code string, live bool) (bool, string) {
+			switch {
+			case code == "never" && live:
+				return false, "asked"
+			case code == "bad":
+				return false, "bad"
+			}
+			return code == "t", ""
+		},
+		Each:    func(list, name string, live bool) (string, string, string) { return name, list, "" },
+		EndEach: func() {},
+		Ruby:    ruby,
+	}
+}
+
+// FuzzParse checks that Parse returns, never panics, for any template,
+// in either mode, and that text with no <% is itself.
+func FuzzParse(f *testing.F) {
+	for _, s := range []string{
+		"a\n<% if t %>\nb\n<% end %>\nc\n", "  <%- if t -%>\n<%= x -%>\n<% end -%>", "<%% <%= x %> %>\n", "a %%> b <%= a %%> b %>",
+		"<%# c -%>\n<% l.each do |i| %><%= i %><% end %>", "<% unless f %>u<% else %>v<% end %>", "<%= x", "<%-# c %>\t <%-", "plain\n",
+	} {
+		f.Add(s, true)
+		f.Add(s, false)
+	}
+	f.Fuzz(func(t *testing.T, src string, ruby bool) {
+		nodes, why := Parse("t.erb", src, testHandler(ruby))
+		if !strings.Contains(src, "<%") && why == "" && flat(nodes) != src {
+			t.Fatalf("%q became %q", src, flat(nodes))
+		}
+	})
+}

@@ -152,6 +152,9 @@ func (s *scope) settle(v pp.Value) (res pp.Value, resWhy string) {
 		if v.Str == "epp" {
 			return s.epp(v, whole)
 		}
+		if v.Str == "template" {
+			return s.erb(v, whole)
+		}
 		return v, "calls " + v.Str + ", which convert puppet -class doesn't read yet"
 	case pp.Selector:
 		subject, why := s.settle(*v.Of)
