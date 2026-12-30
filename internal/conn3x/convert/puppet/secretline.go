@@ -6,6 +6,7 @@ package puppet
 import (
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -95,7 +96,13 @@ func assigns(w string) bool {
 	for i := 0; i < len(w); i++ {
 		// Secretish reads a name as words, so a,password is password.
 		if w[i] == '=' {
-			name, value := strings.TrimLeft(w[start:i], "-"), w[i+1:]
+			// The name is what's after the last , ; or space before the
+			// =, as rw,user=x is user.
+			name, value := w[start:i], w[i+1:]
+			if k := strings.LastIndexAny(name, ", ;\t"); k >= 0 {
+				name = name[k+1:]
+			}
+			name = strings.TrimLeft(name, "-")
 			// mount's credentials=FILE names the file that holds them.
 			file := strings.EqualFold(name, "credentials") && strings.HasPrefix(value, "/")
 			if !file && convert.Secretish(name) {
@@ -315,14 +322,12 @@ func programs(words []string) []prog {
 // ownerOf is the program in program position that the word at i belongs
 // to, if one does and it's known.
 func ownerOf(ps []prog, i int) (prog, bool) {
-	var o prog
-	found := false
-	for _, p := range ps {
-		if p.at < i {
-			o, found = p, true
-		}
+	// ps is in order, so the last before i is found by halving.
+	k := sort.Search(len(ps), func(k int) bool { return ps[k].at >= i }) - 1
+	if k < 0 {
+		return prog{}, false
 	}
-	return o, found && !o.unknown
+	return ps[k], !ps[k].unknown
 }
 
 // pass is whether the -p at i may be a password.

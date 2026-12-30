@@ -250,6 +250,11 @@ func TestExecSecretsNeverShown(t *testing.T) {
 		"exec { 'k': command => '/bin/mount -t cifs -o username=a,password=" + s + " //h/s /mnt', creates => '/x' }",
 		"exec { 'k': command => '/bin/mount -o PasswordAuthentication=" + s + " /a /b', creates => '/x' }",
 		"exec { 'k': command => '/bin/mount -t cifs -o credentials=/etc/c,password=" + s + " //h/s /mnt', creates => '/x' }",
+		// The seventh: an option's name is what's after the last comma.
+		"exec { 'k': command => '/bin/mount -t cifs -o rw,user=admin%" + s + " //h/s /mnt', creates => '/x' }",
+		"exec { 'k': command => '/bin/mount -t cifs -o vers=3.0,username=admin%" + s + " //h/s /mnt', creates => '/x' }",
+		"exec { 'k': command => '/sbin/mount.cifs //h/s /mnt -o uid=app,user=admin%" + s + ",rw', creates => '/x' }",
+		"exec { '/bin/mount -t cifs -o rw,user=admin%" + s + " //h/s /mnt': creates => '/x' }\n  exec { '/bin/mount -t cifs -o rw,user=admin%" + s + " //h/s /mnt': creates => '/y' }",
 		// A title that may hold one, wherever a ref names it: a duplicate,
 		// a cycle, a refresh and a relationship with nothing.
 		"exec { 'TOKEN=" + s + " /bin/true': creates => '/x' }\n  exec { 'TOKEN=" + s + " /bin/true ': command => '/bin/true', creates => '/x' }",
@@ -326,6 +331,9 @@ func TestExecCommonCommandsConvert(t *testing.T) {
 		"/usr/sbin/runuser -l app -c 'mkdir -p /srv/a'",
 		"/usr/bin/aws configure set region us-east-1",
 		"/bin/mount -t cifs -o credentials=/etc/c //h/s /mnt",
+		"/bin/mount -t cifs -o credentials=/etc/c,uid=app //h/s /mnt",
+		"/bin/mount -o remount,rw /",
+		"/bin/mount -t nfs -o rw,user,noauto h:/s /mnt",
 		"/usr/bin/ssh -oStrictHostKeyChecking=no -oUserKnownHostsFile=/dev/null h true",
 		"/usr/bin/rsync -a -e 'ssh -oStrictHostKeyChecking=no' /a h:/b",
 	} {
@@ -364,6 +372,13 @@ func TestCredentialBounded(t *testing.T) {
 	}
 	if !credential("/usr/bin/find /srv" + strings.Repeat(" -exec find", maxDepth+1)) {
 		t.Error("finds deeper than the cap convert")
+	}
+	for _, long := range []string{strings.Repeat("/usr/bin/nohup ", 50_000) + "/bin/true", strings.Repeat("/usr/bin/sudo -u a ", 30_000) + "/bin/true"} {
+		start := time.Now()
+		credential(long)
+		if d := time.Since(start); d > 500*time.Millisecond {
+			t.Errorf("%d words took %s", len(strings.Fields(long)), d)
+		}
 	}
 	if !credential(strings.Repeat("a ", maxCheckWords+1)) {
 		t.Error("more words than the cap convert")
