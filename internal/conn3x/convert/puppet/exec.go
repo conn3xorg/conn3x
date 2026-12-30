@@ -52,14 +52,8 @@ const (
 )
 
 var (
-	plainWord       = regexp.MustCompile(`^[A-Za-z0-9_./+-]+$`)
-	credentialFlags = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)(?:^|[\s'"])--?pass(?:word|wd)?(?:=|\s+)[^\s-]`),
-		regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u|--user)(?:=|\s*)[^\s:'"]*:[^\s'"]*[^\s'"0-9]`),
-		regexp.MustCompile(`\b(?:mysql\w*|mariadb\w*)\b.*\s-p[^\s'"]`),
-		regexp.MustCompile(`\bsshpass\b.*\s-p\s*\S`),
-	}
-	envEntry = regexp.MustCompile(`(?s)^([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
+	plainWord = regexp.MustCompile(`^[A-Za-z0-9_./+-]+$`)
+	envEntry  = regexp.MustCompile(`(?s)^([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
 	// program is a first word Puppet looks up on path.
 	program  = regexp.MustCompile(`^[A-Za-z0-9_.+-]+$`)
 	execUser = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*\$?|[0-9]+)$`)
@@ -147,18 +141,95 @@ func unqualified(r *resource) string {
 // a secret, such as a program's name or path, and otherwise what, as a
 // word with = in it may be a variable set to one, such as PGPASSWORD=x.
 func shown(s, what string) string {
-	if !plainWord.MatchString(s) || convert.LooksSecret(s) {
+	if !plainWord.MatchString(s) || convert.LooksSecret(s) || credential(s) {
 		return what
 	}
 	return strconv.Quote(s)
 }
 
-// credential is whether a command line passes a password the way tools
-// take one on it, which SecretValue doesn't see: mysql -pSECRET,
-// --password SECRET, curl -u user:SECRET and sshpass -p SECRET.
+// pFlag are the programs whose -p isn't a password: for any other, a -p
+// stays for review. useradd and usermod aren't here, as their -p takes a
+// password hash.
+var pFlag = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields("mkdir cp install ssh scp tar mount ps pgrep pkill ls kill nc git docker podman") {
+		pFlag[w] = true
+	}
+}
+
+// keyFlag is whether a flag's name, without its dashes, names a secret.
+func keyFlag(name string) bool {
+	name = strings.ToLower(name)
+	switch name {
+	case "password-stdin", "password-file", "passwd-stdin":
+		return false
+	}
+	for _, w := range []string{"pass", "pwd", "token", "secret", "auth", "apikey", "api-key"} {
+		if strings.Contains(name, w) {
+			return true
+		}
+	}
+	return strings.HasSuffix(name, "key")
+}
+
+// credential is whether a command line may pass a secret on it, read as
+// shell words with the quotes and backslashes taken out, so -p'X' is -pX.
+// It's blunt on purpose: a flag named like a secret, -p but for a few
+// programs, redis-cli's -a, a user with a : in it, NAME=value with a
+// secret's name, a pipe into chpasswd and mysqladmin password all stay for
+// review, whatever the value looks like.
 func credential(s string) bool {
-	for _, re := range credentialFlags {
-		if re.MatchString(s) {
+	s = strings.NewReplacer("'", "", `"`, "", `\`, "").Replace(s)
+	for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(";|&()`", r) }) {
+		words := strings.Fields(seg)
+		prog := ""
+		for i, w := range words {
+			next := ""
+			if i+1 < len(words) {
+				next = words[i+1]
+			}
+			if m := envEntry.FindStringSubmatch(w); m != nil {
+				if convert.Secretish(m[1]) {
+					return true
+				}
+				continue
+			}
+			if prog == "" && w != "env" && w != "sudo" && w != "exec" && w != "command" {
+				prog = path.Base(w)
+			}
+			name, _, _ := strings.Cut(strings.TrimLeft(w, "-"), "=")
+			long := strings.HasPrefix(w, "--")
+			switch {
+			case prog == "chpasswd" || prog == "mysqladmin" && w == "password":
+				return true
+			case !strings.HasPrefix(w, "-"):
+			case keyFlag(name):
+				return true
+			case !long && strings.HasPrefix(w, "-p") && !pFlag[prog]:
+				return true
+			case prog == "redis-cli" && w == "-a":
+				return true
+			case (w == "--user" || w == "--username" || !long && strings.HasSuffix(w, "u") && prog != "date") && strings.Contains(next, ":"):
+				return true
+			case strings.HasPrefix(w, "--user=") || strings.HasPrefix(w, "--username=") || !long && strings.HasPrefix(w, "-u"):
+				if strings.Contains(w, ":") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// secretTitle is whether an exec's title is never shown: one credential
+// finds a secret in, or that holds a NAME=value pair.
+func secretTitle(t string) bool {
+	if credential(t) || convert.LooksSecret(t) {
+		return true
+	}
+	for _, w := range strings.Fields(t) {
+		if envEntry.MatchString(strings.TrimLeft(w, `'"`)) {
 			return true
 		}
 	}
@@ -180,13 +251,13 @@ func (c *catalog) qualify() {
 			ts, _, _ := texts(r, k)
 			lines = append(lines, strings.Join(ts, " "))
 		}
-		if credential(r.title) {
-			r.secret = true
-		}
 		for _, l := range lines {
 			if credential(l) && r.why == "" {
-				r.why = "has a command or guard that passes a password on its command line" + execWo
+				r.why = "has a command or guard that may pass a secret on its command line, such as a password flag or a variable named like one" + execWo
 			}
+		}
+		if secretTitle(r.title) && r.why == "" {
+			r.why = "has a title that holds NAME=value or what may be a secret, which isn't shown; give it a plain title and set command"
 		}
 	}
 	if _, ok := c.defaults["exec"]; ok || c.unknownDefaults != "" {
@@ -323,7 +394,7 @@ func (c *catalog) exec(r *resource) (string, []attr, string) {
 		return "", nil, why
 	} else if ok {
 		if !path.IsAbs(v) || path.Clean(v) != v {
-			return "", nil, "has the cwd " + shown(v, "path") + ", which isn't absolute and clean"
+			return "", nil, "has the cwd " + shown(v, "one") + ", which isn't absolute and clean"
 		}
 		cwd, hasCwd = v, true
 	}
@@ -341,7 +412,7 @@ func (c *catalog) exec(r *resource) (string, []attr, string) {
 	case why != "":
 		return "", nil, "gives creates something other than one path, where the converter takes one"
 	case hasCreates && (!path.IsAbs(creates) || path.Clean(creates) != creates):
-		return "", nil, "has the creates path " + shown(creates, "path") + ", which isn't absolute and clean"
+		return "", nil, "has the creates path " + shown(creates, "one") + ", which isn't absolute and clean"
 	case hasCreates:
 		terms = append(terms, "[ -e "+convert.Shq(creates)+" ]")
 	}

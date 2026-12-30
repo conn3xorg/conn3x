@@ -256,7 +256,11 @@ set -euo pipefail
 # word that may hold a secret out of its reasons, leave password flags on
 # a command line for review and bound tries, grow the converters from
 # 5,105,582 to 5,109,922 bytes locally. 5,078 bytes to spare.
-converter_budget=5115000
+# 5,120 KB (29 Dec 2026): the rescan's fixes, which read a command line
+# as shell words and leave any that may pass a secret for review, and
+# hide such an exec's title wherever a ref names it, grow the converters
+# from 5,109,922 to 5,114,895 bytes locally. 5,105 bytes to spare.
+converter_budget=5120000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

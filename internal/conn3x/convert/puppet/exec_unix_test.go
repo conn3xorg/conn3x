@@ -144,7 +144,7 @@ func TestGuardsMatchOpenVox(t *testing.T) {
 		"run":     {},
 		"tries":   {},
 		"home":    {},
-		"builtin": {"export A=1; echo builtin >> /srv/conn3x-fixture/log": `has a command that starts with "export", which Puppet looks up on path`},
+		"builtin": {"export A; echo builtin >> /srv/conn3x-fixture/log": `has a command that starts with "export", which Puppet looks up on path`},
 	}
 	refused := map[string]string{"unqualified": `has "echo" to run`, "unqualified_guard": `has "false" to run`}
 	var classes []string

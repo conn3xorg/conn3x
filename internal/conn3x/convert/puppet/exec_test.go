@@ -6,6 +6,8 @@ package puppet
 import (
 	"strings"
 	"testing"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 // TestExecStep converts an exec with each attribute that converts and
@@ -97,15 +99,19 @@ func TestExecCases(t *testing.T) {
 		{"empty guard", "exec { 'x': command => '/bin/true', unless => ' ', path => '/bin' }", at + "has an empty unless\n"},
 		{"builtin on path", "exec { 'x': command => 'true', path => '/bin', unless => 'cd /tmp' }", at + `has an unless that starts with "cd", which Puppet looks up on path as a program and fails where there's none, as OpenVox did with export; a command step's sh would run it` + "\n"},
 		{"assignment on path", "exec { 'x': command => 'A=1 make', path => '/bin', creates => '/x' }", at + `has a command that starts with a word, which Puppet looks up on path as a program and fails where there's none, as OpenVox did with export; a command step's sh would run it` + "\n"},
-		{"inline env secret on path", "exec { 'k': command => 'PGPASSWORD=abc12 psql -c x', path => '/usr/bin', creates => '/x' }", "review Exec[k] modules/a/manifests/init.pp:2 has a command that starts with a word, which"},
-		{"inline env secret unqualified", "exec { 'k': command => 'PGPASSWORD=abc12 psql -c x', creates => '/x' }", "review Class[a] modules/a/manifests/init.pp:2 Exec[k] has a first word to run, which isn't fully qualified"},
-		{"mysql -p", "exec { 'x': command => '/usr/bin/mysql -uroot -pHunter2Secret9 -e x', creates => '/x' }", at + "has a command or guard that passes a password on its command line" + execWo + "\n"},
-		{"--password value", "exec { 'x': command => '/usr/bin/tool --password Hunter2Secret9', creates => '/x' }", at + "has a command or guard that passes a password on its command line"},
-		{"curl -u in a guard", "exec { 'x': command => '/bin/true', unless => '/usr/bin/curl -fsu admin:Hunter2Secret9 http://x/' }", at + "has a command or guard that passes a password on its command line"},
-		{"curl -u in a title", "exec { '/usr/bin/curl -u admin:Hunter2Secret9 http://x/': creates => '/x' }", "review Exec[(a title that holds a secret)] modules/a/manifests/init.pp:2 has a command or guard that passes a password on its command line"},
-		{"sshpass", "exec { 'x': command => '/usr/bin/sshpass -p Hunter2 ssh h', creates => '/x' }", at + "has a command or guard that passes a password on its command line"},
+		{"inline env secret on path", "exec { 'k': command => 'PGPASSWORD=abc12 psql -c x', path => '/usr/bin', creates => '/x' }", "review Exec[k] modules/a/manifests/init.pp:2 has a command or guard that may pass a secret"},
+		{"inline env secret unqualified", "exec { 'k': command => 'PGPASSWORD=abc12 psql -c x', creates => '/x' }", "review Exec[k] modules/a/manifests/init.pp:2 has a command or guard that may pass a secret"},
+		{"mysql -p", "exec { 'x': command => '/usr/bin/mysql -uroot -pHunter2Secret9 -e x', creates => '/x' }", at + "has a command or guard that may pass a secret on its command line, such as a password flag or a variable named like one" + execWo + "\n"},
+		{"--password value", "exec { 'x': command => '/usr/bin/tool --password Hunter2Secret9', creates => '/x' }", at + "has a command or guard that may pass a secret on its command line"},
+		{"curl -u in a guard", "exec { 'x': command => '/bin/true', unless => '/usr/bin/curl -fsu admin:Hunter2Secret9 http://x/' }", at + "has a command or guard that may pass a secret on its command line"},
+		{"curl -u in a title", "exec { '/usr/bin/curl -u admin:Hunter2Secret9 http://x/': creates => '/x' }", "review Exec[(a title that holds a secret)] modules/a/manifests/init.pp:2 has a command or guard that may pass a secret"},
+		{"sshpass", "exec { 'x': command => '/usr/bin/sshpass -p Hunter2 ssh h', creates => '/x' }", at + "has a command or guard that may pass a secret on its command line"},
 		{"password from stdin", "exec { 'x': command => '/usr/bin/podman login --password-stdin r', creates => '/x' }", "step exec_x\n"},
-		{"uid:gid", "exec { 'x': command => '/usr/bin/docker run -u 1000:1000 img', creates => '/x' }", "step exec_x\n"},
+		{"uid:gid", "exec { 'x': command => '/usr/bin/docker run -u 1000:1000 img', creates => '/x' }", at + "has a command or guard that may pass a secret"},
+		{"date -u", "exec { 'x': command => '/bin/date -u +%H:%M:%S', creates => '/x' }", "step exec_x\n"},
+		{"rsync -au", "exec { 'x': command => '/usr/bin/rsync -au /src/ /dst/', creates => '/x' }", "step exec_x\n"},
+		{"password file", "exec { 'x': command => '/usr/bin/tool --password-file /etc/pw', creates => '/x' }", "step exec_x\n"},
+		{"ssh -p", "exec { 'x': command => '/usr/bin/ssh -p 2222 h true', creates => '/x' }", "step exec_x\n"},
 		{"mkdir -p", "exec { 'x': command => '/bin/mkdir -p /srv/x', creates => '/srv/x' }", "step exec_x\n"},
 		{"array with shell", "exec { 'x': command => ['/bin/true'], creates => '/x', provider => shell }", at + "gives command something other than text or a list of words\n"},
 		{"unqualified", "exec { 'x': command => 'make', creates => '/x' }", "review Class[a] modules/a/manifests/init.pp:2 Exec[x] has \"make\" to run, which isn't fully qualified, and no path, so Puppet refuses the catalog\n"},
@@ -126,5 +132,64 @@ func TestExecCases(t *testing.T) {
 				t.Errorf("got:\n%s", got)
 			}
 		})
+	}
+}
+
+// TestExecSecretsNeverShown converts each exec from the scans that found
+// a secret in a reason, a converted command or a title, and requires the
+// secret nowhere in the circuit, the report, the notes or the error.
+func TestExecSecretsNeverShown(t *testing.T) {
+	const s = "Zq7wX9"
+	for _, body := range []string{
+		// The first scan: an inline variable, with path and without, and
+		// password flags.
+		"exec { 'k': command => 'PGPASSWORD=" + s + " psql -c x', path => '/usr/bin', creates => '/x' }",
+		"exec { 'k': command => 'PGPASSWORD=" + s + " psql -c x', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/mysql -uroot -p" + s + " -e x', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/tool --password " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/curl -u admin:" + s + " http://x/', creates => '/x' }",
+		"exec { '/usr/bin/curl -u admin:" + s + " http://x/': creates => '/x' }",
+		// The second: quoted values, other flag names, other tools.
+		`exec { 'k': command => "/usr/bin/mysql -p'` + s + `' -e x", creates => '/x' }`,
+		`exec { 'k': command => '/usr/bin/mysql -p"` + s + `" -e x', creates => '/x' }`,
+		`exec { 'k': command => "/usr/bin/curl -u 'admin:` + s + `' http://x/", creates => '/x' }`,
+		`exec { 'k': command => '/usr/bin/curl -u "admin:` + s + `" http://x/', creates => '/x' }`,
+		`exec { 'k': command => '/usr/bin/tool "--token" ` + s + `', creates => '/x' }`,
+		`exec { 'k': command => "/usr/bin/tool \\--token ` + s + `", creates => '/x' }`,
+		"exec { 'k': command => '/usr/bin/wget --http-password=" + s + " http://x/', creates => '/x' }",
+		"exec { 'k': command => '/opt/app/migrate --db-password " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/gh auth login --token " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/tool --auth " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/tool --api-key=" + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/redis-cli -a " + s + " ping', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/env DB_PASS=" + s + " /opt/app/run', creates => '/x' }",
+		"exec { 'k': command => '/bin/true', creates => '/x', environment => ['PGPASSWORD=" + s + "'] }",
+		"exec { 'k': command => '/bin/echo root:" + s + " | /usr/sbin/chpasswd', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/mysqladmin -uroot password " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/sbin/useradd -p " + s + " app', creates => '/x' }",
+		"exec { 'k': command => '/bin/true', unless => '/usr/bin/mysql -p" + s + " -e x' }",
+		// A title that may hold one, wherever a ref names it: a duplicate,
+		// a cycle, a refresh and a relationship with nothing.
+		"exec { 'TOKEN=" + s + " /bin/true': creates => '/x' }\n  exec { 'TOKEN=" + s + " /bin/true ': command => '/bin/true', creates => '/x' }",
+		"exec { 'X=" + s + " /bin/true': command => '/bin/true', creates => '/x' }\n  exec { 'X=" + s + " /bin/true': command => '/bin/true', creates => '/x' }",
+		"exec { 'X=" + s + " /a': command => '/bin/true', creates => '/x', before => Exec['b'] }\n  exec { 'b': command => '/bin/true', creates => '/x', before => Exec['X=" + s + " /a'] }",
+		"package { 'p': notify => Exec['X=" + s + " /a'] }\n  exec { 'X=" + s + " /a': command => '/bin/true', creates => '/x' }",
+		"exec { 'k': command => '/bin/true', creates => '/x', require => Exec['X=" + s + " /missing'] }",
+		"exec { '/usr/bin/mysql -p" + s + "': command => '/bin/true', creates => '/x' }",
+	} {
+		res, err := convertFiles(t, map[string]string{"a/manifests/init.pp": "class a {\n  " + body + "\n}\n"})
+		var out strings.Builder
+		if err == nil {
+			convert.Report(res, &out, false)
+			out.Write(res.HCL)
+			for _, is := range append(res.Review, res.Notes...) {
+				out.WriteString(is.Task + is.Reason)
+			}
+		} else {
+			out.WriteString(err.Error())
+		}
+		if strings.Contains(out.String(), s) {
+			t.Errorf("%s\nshows the secret:\n%s", body, out.String())
+		}
 	}
 }

@@ -1410,7 +1410,7 @@ func (c *catalog) ends(v pp.Value) ([]int, []*resource, string) {
 			if t.Secret || v.Secret {
 				title = hidden
 			}
-			return nil, nil, "names " + v.Str + "[" + title + "], which isn't in the catalog"
+			return nil, nil, "names " + refOf(v.Str, title) + ", which isn't in the catalog"
 		}
 		out = append(out, k.start, k.end)
 		reach = append(reach, c.within(k)...)
@@ -1767,6 +1767,11 @@ func (r *resource) ref() string {
 }
 
 func refOf(typ, title string) string {
+	// An exec's title is its command unless it sets one, so one that may
+	// hold a secret is never shown, wherever a reason names it.
+	if strings.EqualFold(typ, "exec") && secretTitle(title) {
+		title = hidden
+	}
 	segs := strings.Split(typ, "::")
 	for i, s := range segs {
 		segs[i] = strings.ToUpper(s[:1]) + s[1:]
