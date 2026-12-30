@@ -1,7 +1,8 @@
 # Each file holds a value as Puppet resolves it on the node: set in
 # common.yaml, set per node, unset so the default is used, set to ~,
 # typed, from the module's own data, and looked up with lookup(), with
-# a default and without one, and by a dotted key.
+# a default and without one, and by a dotted key, with a part of
+# digits and with a space after a dot.
 class lookup (
   String $common = 'default common',
   String $node = 'default node',
@@ -17,6 +18,8 @@ class lookup (
   $undef_l = lookup('lookup::undef_p', undef, undef, 'lookup default')
   $dotted = lookup('lookup::settings.colour', undef, undef, 'dotted default')
   $dotted_missing = lookup('lookup::settings.nope', undef, undef, 'dotted default')
+  $numbered = lookup('lookup::numbered.1', undef, undef, 'numbered default')
+  $spaced = lookup('lookup::settings. colour', undef, undef, 'spaced default')
   file { '/srv/conn3x-fixture/common': content => $common }
   file { '/srv/conn3x-fixture/node': content => $node }
   file { '/srv/conn3x-fixture/unset': content => $unset }
@@ -32,4 +35,6 @@ class lookup (
   file { '/srv/conn3x-fixture/mod': content => $mod }
   file { '/srv/conn3x-fixture/dotted': content => $dotted }
   file { '/srv/conn3x-fixture/dotted_missing': content => $dotted_missing }
+  file { '/srv/conn3x-fixture/numbered': content => $numbered }
+  file { '/srv/conn3x-fixture/spaced': content => $spaced }
 }

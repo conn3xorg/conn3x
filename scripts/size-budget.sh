@@ -293,8 +293,8 @@ set -euo pipefail
 # of its design), which checks the step each value a host may get makes,
 # with the scan's fixes for ~, dotted keys, linked data directories and
 # the attributes a per-host value may fill, grow the converters from
-# 5,229,647 to 5,276,423 bytes locally on main at baa27eec, mostly their
-# reasons. 4,577 bytes to spare.
+# 5,229,647 to 5,277,762 bytes locally on main at baa27eec, mostly their
+# reasons. 3,238 bytes to spare.
 converter_budget=5281000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
@@ -483,7 +483,7 @@ converter_budget=5281000
 # spare.
 # 3,420 KB (30 Dec 2026): convert puppet -class's Hiera lookup (#541,
 # part of PR 9), with the scan's fixes, mostly its help, grows the rest
-# from 3,406,662 to 3,415,109 bytes locally on main at baa27eec. 4,891
+# from 3,406,662 to 3,415,543 bytes locally on main at baa27eec. 4,457
 # bytes to spare.
 rest_budget=3420000
 

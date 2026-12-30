@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -73,6 +74,8 @@ func (s *scope) hieraParam(name string, p pp.Param) bool {
 	}
 	v, why, found := s.fromHiera(name+"::"+p.Name, def, defWhy, true)
 	switch {
+	case !found && s.c.hieraGap() != "":
+		s.why[p.Name] = "is " + name + "'s parameter $" + p.Name + ", which Puppet looks up in Hiera as " + name + "::" + p.Name + " before it takes the default, and " + s.c.hieraGap()
 	case !found:
 		return false
 	case why != "":
@@ -222,12 +225,16 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 
 // splitKey splits a lookup key into the Hiera key and the keys and
 // indexes into its value that follow it after dots, as Puppet's split_key
-// does; or says why it can't: a quoted part, or an empty one.
+// does; or says why it can't: a quoted part, an empty one, or a space,
+// which Puppet strips from each part.
 func splitKey(key string) (string, []string, string) {
 	if strings.ContainsAny(key, `"'`) {
 		return "", nil, "is quoted, which the converter doesn't split"
 	}
 	parts := strings.Split(key, ".")
+	if len(parts) > 1 && strings.ContainsFunc(key, unicode.IsSpace) {
+		return "", nil, "is a dotted key with a space, which Puppet strips from each part and the converter doesn't"
+	}
 	if slices.Contains(parts, "") {
 		return "", nil, "has an empty part between dots, which Puppet refuses"
 	}
@@ -240,6 +247,11 @@ func digValue(v any, dig []string) (any, bool, string) {
 	for _, k := range dig {
 		switch x := v.(type) {
 		case map[string]any:
+			if _, err := strconv.Atoi(k); err == nil {
+				// Puppet reads the part as a number, which no key of a
+				// hash the converter reads is, and OpenVox found nothing.
+				return nil, false, "reads " + k + ", which Puppet takes as a number, from a hash, which the converter doesn't follow"
+			}
 			var ok bool
 			if v, ok = x[k]; !ok {
 				return nil, false, ""
@@ -405,6 +417,11 @@ func (c *catalog) hostStep(r *resource) (string, []attr, string) {
 		if at < 0 {
 			why = "the step can't fail on a host Hiera doesn't set it for, where Puppet fails to compile the catalog"
 		}
+	}
+	if why == "" && block == "directory" {
+		// Its mode takes search bits added where it reads, which a value
+		// read at plan time wouldn't.
+		why = "the step is a directory, whose " + k + " the converter doesn't read at plan time"
 	}
 	if why == "" && at >= 0 && all[0][at].k != target {
 		why = k + " doesn't become a step attribute as it is, which is all a value read at plan time can fill"

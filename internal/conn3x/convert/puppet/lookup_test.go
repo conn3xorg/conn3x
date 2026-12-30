@@ -87,8 +87,18 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(res.Review) > 0 {
-			t.Fatalf("%s: review %v", run, res.Review)
+		// Dotted keys Puppet reads apart from text: a part of digits, which
+		// it takes as a number, and one with a space, which it strips.
+		reviewed := map[string]bool{}
+		for _, r := range res.Review {
+			name := strings.TrimSuffix(strings.TrimPrefix(r.Task, "File[/srv/conn3x-fixture/"), "]")
+			if class == "lookup::strict" || name != "numbered" && name != "spaced" {
+				t.Fatalf("%s: review %v", run, r)
+			}
+			reviewed[name] = true
+		}
+		if class != "lookup::strict" && len(reviewed) != 2 {
+			t.Errorf("%s: left %v for review, want numbered and spaced", run, reviewed)
 		}
 		f, diags := hclsyntax.ParseConfig(res.HCL, "lookup.tf", hcl.InitialPos)
 		if diags.HasErrors() {
@@ -127,11 +137,11 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 		if !w.OK {
 			continue
 		}
-		if len(got) != len(w.Files) {
+		if len(got)+len(reviewed) != len(w.Files) {
 			t.Errorf("%s: %d steps, OpenVox wrote %d files", run, len(got), len(w.Files))
 		}
 		for name, content := range w.Files {
-			if got[name] != content {
+			if !reviewed[name] && got[name] != content {
 				t.Errorf("%s %s: the step writes %q, OpenVox wrote %q", run, name, got[name], content)
 			}
 		}
@@ -275,7 +285,7 @@ func TestConvertClassLookup(t *testing.T) {
 		{name: "a default, with a level left for review",
 			pp:   "class a ($v = 'latest') {\n  package { 'x': ensure => $v }\n}\n",
 			data: map[string]string{"hiera.yaml": "version: 5\nhierarchy:\n  - name: e\n    lookup_key: eyaml_lookup_key\n    path: s.eyaml\n  - name: c\n    path: common.yaml\n"},
-			want: []string{"takes $a::v from the class's default; Puppet looks it up in Hiera first, and no Hiera level the converter read sets it, though one it left for review may"}},
+			want: []string{"is a's parameter $v, which Puppet looks up in Hiera as a::v before it takes the default, and no Hiera level the converter read sets it, though one it left for review may"}},
 		{name: "found, with a level left for review",
 			pp:   "class a ($v = 'x') {\n  package { $v: }\n}\n",
 			data: map[string]string{"hiera.yaml": "version: 5\nhierarchy:\n  - name: e\n    lookup_key: eyaml_lookup_key\n    path: s.eyaml\n  - name: c\n    path: common.yaml\n", "data/common.yaml": "a::v: y\n"},
@@ -351,6 +361,18 @@ func TestConvertClassLookup(t *testing.T) {
 			pp:   "class a ($v = 'running') {\n  service { 'x': ensure => $v }\n}\n",
 			data: map[string]string{"data/nodes/web1.yaml": "a::v: 'true'\n", "data/nodes/db1.yaml": "a::v: stopped\n"},
 			want: []string{"takes ensure from Hiera's a::v, which differs by host, and ensure doesn't become a step attribute as it is"}},
+		{name: "a dotted key's part of digits, on a hash",
+			pp:   "class a {\n  file { '/etc/x': content => lookup('a::q.1', undef, undef, 'DFLT') }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::q: {\"1\": quoted-one}\n"},
+			want: []string{"reads 1, which Puppet takes as a number, from a hash"}, not: []string{"quoted-one"}},
+		{name: "a dotted key with a space",
+			pp:   "class a {\n  file { '/etc/x': content => lookup('a::h. u', undef, undef, 'DFLT') }\n  file { '/etc/y': content => lookup(' a::h.u', undef, undef, 'DFLT') }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::h: {u: real}\n"},
+			want: []string{"is a dotted key with a space"}, not: []string{"DFLT", "real"}},
+		{name: "per host, a directory's mode",
+			pp:   "class a ($v = '0755') {\n  file { '/etc/d': ensure => directory, mode => $v }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: '0750'\n"},
+			want: []string{"the step is a directory, whose mode the converter doesn't read at plan time"}},
 		{name: "lookup, common",
 			pp:   "class a {\n  package { lookup('a::p'): }\n}\n",
 			data: map[string]string{"data/common.yaml": "a::p: x\n"},
@@ -456,8 +478,8 @@ func TestConvertClassLookupLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(res.HCL), "though one it left for review may") {
-		t.Errorf("a linked data directory:\n%s", res.HCL)
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "which Puppet looks up in Hiera as a::v before it takes the default, and no Hiera level the converter read sets it, though one it left for review may") {
+		t.Errorf("a linked data directory: converted %d, review %v", res.Converted, res.Review)
 	}
 
 	many := map[string]string{"hiera.yaml": lookupHiera, "modules/a/manifests/init.pp": "class a ($v = 'x') {\n  file { '/etc/x': content => $v }\n}\n"}
