@@ -182,6 +182,7 @@ type catalog struct {
 	whole           bool                 // the value settle is given may be a host read, or what a template renders
 	renders         map[string]*rendered // what epp() renders, by the text that stands for each
 	eppStack        []string             // the templates being rendered, outermost first
+	eppRenders      int                  // the templates rendered so far
 }
 
 const (

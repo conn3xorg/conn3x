@@ -104,7 +104,7 @@ func TestTemplateMatchesOpenVox(t *testing.T) {
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	if len(want) != 28 {
+	if len(want) != 32 {
 		t.Fatalf("OpenVox applied %d classes and nodes", len(want))
 	}
 	repo := filepath.Join("testdata", "templates")
@@ -121,12 +121,13 @@ func TestTemplateMatchesOpenVox(t *testing.T) {
 		}
 		if !w.OK {
 			why := map[string]string{
-				"templates::missing":    "renders templates/tag.epp without $name, which has no default, so Puppet refuses the catalog",
-				"templates::extra":      "passes templates/tag.epp $colour, which its parameter tag doesn't declare, so Puppet refuses the catalog",
-				"templates::scope":      "reads $local, which isn't set in templates/scope.epp",
-				"templates::empty_if":   "renders templates/empty_if.epp, which has an if with nothing in it, which Puppet takes as having no effect (templates/templates/empty_if.epp line 1), so Puppet refuses the catalog",
-				"templates::badtype":    "gives templates/types.epp's $i a value that isn't of its data type, Integer, so Puppet refuses the catalog",
-				"templates::baddefault": "gives templates/baddefault.epp's $v a value that isn't of its data type, Boolean, so Puppet refuses the catalog",
+				"templates::missing":       "renders templates/tag.epp without $name, which has no default, so Puppet refuses the catalog",
+				"templates::extra":         "passes templates/tag.epp $colour, which its parameter tag doesn't declare, so Puppet refuses the catalog",
+				"templates::scope":         "reads $local, which isn't set in templates/scope.epp",
+				"templates::empty_if":      "renders templates/empty_if.epp, which has an if with nothing in it, which Puppet takes as having no effect (templates/templates/empty_if.epp line 1), so Puppet refuses the catalog",
+				"templates::empty_if_trim": "renders templates/empty_if_trim.epp, which has an if with nothing in it, which Puppet takes as having no effect (templates/templates/empty_if_trim.epp line 1), so Puppet refuses the catalog",
+				"templates::badtype":       "gives templates/types.epp's $i a value that isn't of its data type, Integer, so Puppet refuses the catalog",
+				"templates::baddefault":    "gives templates/baddefault.epp's $v a value that isn't of its data type, Boolean, so Puppet refuses the catalog",
 			}[class]
 			if res.Converted != 0 || len(res.Review) != 1 || why == "" || !strings.Contains(res.Review[0].Reason, why) {
 				t.Errorf("%s: OpenVox failed, and %d steps convert, review %+v", run, res.Converted, res.Review)
@@ -334,5 +335,52 @@ func TestConvertClassTemplateRecursion(t *testing.T) {
 				t.Errorf("took %s", d)
 			}
 		})
+	}
+}
+
+// Defaults that each render templates in turn multiply: eight templates
+// of ten such defaults would render ten million, so past maxEppRenders
+// in a class the file stays for review, quickly; at it, it converts,
+// and one more doesn't.
+func TestConvertClassTemplateRenders(t *testing.T) {
+	files := map[string]string{"modules/a/manifests/init.pp": "class a {\n  file { '/srv/t': content => epp('a/t0.epp') }\n}\n", "modules/a/templates/t7.epp": ""}
+	for i := 0; i < 7; i++ {
+		var ps []string
+		for j := 0; j < 10; j++ {
+			ps = append(ps, "$p"+strconv.Itoa(j)+" = epp('a/t"+strconv.Itoa(i+1)+".epp')")
+		}
+		files["modules/a/templates/t"+strconv.Itoa(i)+".epp"] = "<%- | " + strings.Join(ps, ", ") + ", $z = 1 | -%>"
+	}
+	start := time.Now()
+	res, err := convertRepo(t, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "renders more than 1000 templates in the class") {
+		t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %s", d)
+	}
+	var ps []string
+	for j := 1; j < maxEppRenders; j++ {
+		ps = append(ps, "$p"+strconv.Itoa(j)+" = epp('a/u.epp')")
+	}
+	res, err = convertRepo(t, map[string]string{
+		"modules/a/manifests/init.pp": "class a {\n  file { '/srv/t': content => epp('a/t.epp') }\n}\n",
+		"modules/a/templates/t.epp":   "<%- | " + strings.Join(ps, ", ") + " | -%>\nx\n",
+		"modules/a/templates/u.epp":   "u",
+	})
+	if err != nil || res.Converted != 1 || len(res.Review) != 0 {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+	}
+	// One more is past it.
+	res, err = convertRepo(t, map[string]string{
+		"modules/a/manifests/init.pp": "class a {\n  file { '/srv/t': content => epp('a/t.epp') }\n}\n",
+		"modules/a/templates/t.epp":   "<%- | " + strings.Join(ps, ", ") + ", $q = epp('a/u.epp') | -%>\nx\n",
+		"modules/a/templates/u.epp":   "u",
+	})
+	if err != nil || res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "renders more than 1000 templates") {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
 	}
 }

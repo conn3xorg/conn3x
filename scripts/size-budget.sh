@@ -342,8 +342,9 @@ set -euo pipefail
 # 5,374 KB (30 Dec 2026): convert puppet's EPP templates (#541, PR 10 of
 # its design), the EPP reader in convert/epp and the template step
 # with its reasons, and the fixes from its scan (recursion, data types,
-# tag and comment ends, empty ifs), grow the converters from 5,311,098
-# to 5,369,212 bytes locally on main at a665790d. 4,788 bytes to spare.
+# tag and comment ends, empty ifs, a cap on renders), grow the
+# converters from 5,311,098 to 5,370,358 bytes locally on main at
+# a665790d. 3,642 bytes to spare.
 converter_budget=5374000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
@@ -565,9 +566,9 @@ converter_budget=5374000
 # measures 3,455,418 bytes, the same PR puts it at 3,461,969, 6,551 more,
 # mostly the command's help. 5,031 bytes to spare.
 # 3,425 KB (30 Dec 2026): the same EPP templates (#541, PR 10), mostly
-# the command's help for them, grow the rest from 3,414,476 to 3,419,950
-# bytes locally on main at a665790d, 50 bytes under the old budget.
-# 5,050 bytes to spare.
+# the command's help for them, grow the rest from 3,414,476 to 3,419,942
+# bytes locally on main at a665790d, 58 bytes under the old budget.
+# 5,058 bytes to spare.
 rest_budget=3425000
 
 root=$(cd "$(dirname "$0")/.." && pwd)

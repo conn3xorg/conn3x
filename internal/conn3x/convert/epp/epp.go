@@ -13,7 +13,8 @@
 // one; a <%# comment trims the same way, with a - after the #, and
 // ends at the first %> that isn't %%>. Without a - nothing is trimmed.
 // <%% writes <%, and %%> writes %> within each run of text between
-// tags. Puppet refuses an if or unless with nothing in it.
+// tags. Puppet refuses an if or unless with nothing in it, unless only
+// comments follow it.
 package epp
 
 import (
@@ -141,6 +142,7 @@ func Parse(path, src string, h Handler) (nodes []Node, why string, fatal bool) {
 		}
 		code := src[pos : pos+end]
 		pos += end + 2
+		after := src[pos:]
 		rtrim := strings.HasSuffix(code, "-")
 		if rtrim {
 			code = code[:len(code)-1]
@@ -186,7 +188,7 @@ func Parse(path, src string, h Handler) (nodes []Node, why string, fatal bool) {
 			p.add(Node{Print: hcl})
 			continue
 		}
-		if why := p.stmt(code); why != "" {
+		if why := p.stmt(code, after); why != "" {
 			return nil, why + at(), p.fatal
 		}
 	}
@@ -262,7 +264,24 @@ func closeIndex(s string, depth int) int {
 	return -1
 }
 
-func (p *parser) stmt(code string) string {
+// onlyComments is whether s, the rest of a template, is comment tags
+// and nothing else, not even a line break a - trims.
+func onlyComments(s string) bool {
+	for s != "" {
+		if !strings.HasPrefix(s, "<%#") {
+			return false
+		}
+		k := commentEnd(s[3:])
+		if k < 0 {
+			return false
+		}
+		s = s[3+k+2:]
+	}
+	return true
+}
+
+// stmt reads the code of a <% %> tag; after is the template after it.
+func (p *parser) stmt(code, after string) string {
 	var top *frame
 	if len(p.stack) > 0 {
 		top = p.stack[len(p.stack)-1]
@@ -297,6 +316,8 @@ func (p *parser) stmt(code string) string {
 		p.stack = p.stack[:len(p.stack)-1]
 		switch {
 		case top.loop != nil || top.filled:
+		case len(p.stack) == 0 && !top.else_ && onlyComments(after):
+			// As OpenVox took one with only comments after it.
 		case len(p.stack) == 0 && !top.else_:
 			// As OpenVox refused one, on or off, with or without elsif.
 			p.fatal = true

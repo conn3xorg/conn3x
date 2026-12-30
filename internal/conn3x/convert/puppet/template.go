@@ -85,7 +85,11 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 		return v, "renders " + name + " inside itself, which Puppet never finishes"
 	case len(s.c.eppStack) >= maxEppDepth:
 		return v, "renders templates inside templates more than " + strconv.Itoa(maxEppDepth) + " deep, more than the converter follows"
+	case s.c.eppRenders >= maxEppRenders:
+		// Defaults that each render more templates multiply.
+		return v, "renders more than " + strconv.Itoa(maxEppRenders) + " templates in the class, more than the converter follows"
 	}
+	s.c.eppRenders++
 	s.c.eppStack = append(s.c.eppStack, name)
 	defer func() { s.c.eppStack = s.c.eppStack[:len(s.c.eppStack)-1] }()
 	raw, why := s.c.moduleFile(mod, "templates", rel, "renders the template ")
@@ -185,6 +189,10 @@ func (t *eppTmpl) params(code string, given map[string]pp.Value, line int) strin
 // maxEppDepth bounds templates rendered inside templates' tags and
 // defaults.
 const maxEppDepth = 8
+
+// maxEppRenders bounds the templates a class renders in all, which
+// templates' defaults that render templates in turn would multiply.
+const maxEppRenders = 1000
 
 // scalars are the data types a value's kind settles.
 var scalars = map[string][]pp.Kind{"String": {pp.String}, "Integer": {pp.Int}, "Float": {pp.Float}, "Numeric": {pp.Int, pp.Float},

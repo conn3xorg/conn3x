@@ -93,6 +93,12 @@ func TestParse(t *testing.T) {
 		{"empty else", "a<% if t { %>x<% } else { %><% } %>b", "axb"},
 		{"empty then", "a<% if f { %><% } elsif t { %>y<% } %>b", "ayb"},
 		{"empty each", "a<% $l.each |$x| { %><% } %>b", "a{x in $l: }b"},
+		// OpenVox takes an empty if with only comments after it.
+		{"empty if last", "a<% if t { %><% } %>", "a"},
+		{"empty if alone", "<% if t { %><% } %>", ""},
+		{"empty unless last", "a<% unless f { %><% } %>", "a"},
+		{"empty if, a comment", "a<% if t { %><% } %><%# c %><%# %%> d %>", "a"},
+		{"empty elsif last", "a<% if f { %><% } elsif f { %><% } %>", "a"},
 		{"nested quote close", `<%= "${h["%>"]}" %>`, `["${h["%>"]}"]`},
 		{"print fills", "<% if t { %><%= x %><% } %>", "[x]"},
 		{"if fills", "<% if t { %><% if t { %>x<% } %><% } %>", "x"},
@@ -151,7 +157,8 @@ func TestParse(t *testing.T) {
 // Puppet refuses an if or unless with nothing in it, on or off, at the
 // top of the template, as OpenVox did.
 func TestParseFatal(t *testing.T) {
-	for _, src := range []string{"a<% if t { %><% } %>b", "a<% unless t { %><%# c %><% } %>b", "a<% if f { -%>\n<% } elsif f { %><% } %>b"} {
+	for _, src := range []string{"a<% if t { %><% } %>b", "a<% unless t { %><%# c %><% } %>b", "a<% if f { -%>\n<% } elsif f { %><% } %>b",
+		"a<% if t { %><% } %>\n", "a<% if t { %><% } -%>\n", "a<% if t { %><% } %><%# c -%>\n", "a<% if t { %><% } %><% if t { %>x<% } %>", "a<% if t { %><% } %><%= x %>"} {
 		var params string
 		if _, why, fatal := Parse("t.epp", src, handler(&params)); !fatal || !strings.HasPrefix(why, "has an ") || !strings.Contains(why, " with nothing in it, which Puppet takes as having no effect (t.epp line ") {
 			t.Errorf("%q: %v %s", src, fatal, why)
@@ -204,6 +211,7 @@ func FuzzParse(f *testing.F) {
 		"i <%% j %%> k %%> <%# c -%> <%#- d %> <%= '%>' %>",
 		"a<%# a %%> b %>c<%%%>%<%# c %>%><%= 'x' # c %>\n %> z<%= \"${h['%>']}\" %>",
 		"a<% if t { %><% } %>b<% if f { %><% } elsif t { %>y<% } else { %><% } %>",
+		"a<% if t { %><% } %><%# c %>",
 	} {
 		f.Add(s)
 	}
