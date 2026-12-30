@@ -131,6 +131,7 @@ type catalog struct {
 	resources []*resource
 	index     map[string]*resource // by refKey, of title and name
 	dirs      map[string]bool      // the paths of directory steps, once dirStep asks
+	shadows   map[string]string    // shadowWhy's answer, by Forge type, once asked
 	pending   []*instance
 	rels      []rel
 	defaults  map[string]string // a type with resource defaults, or what else may change it: what, and where

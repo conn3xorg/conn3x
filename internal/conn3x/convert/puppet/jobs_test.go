@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -651,9 +653,10 @@ func TestForgeTypesShadowed(t *testing.T) {
 		"in a node":                    {"a/manifests/init.pp": uses + "node default {\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + "}\n"},
 		"in a branch of another class": {"a/manifests/init.pp": uses + "class a::other {\n  if true {\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + "  }\n}\n"},
 		// Classes only the main manifest includes.
-		"included by a node":    {"manifests/site.pp": "node default { include b }\n", "b/manifests/init.pp": "class b { }\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
-		"included at top scope": {"manifests/site.pp": "include b\n", "b/manifests/init.pp": "class b { }\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
-		"included in a branch":  {"manifests/site.pp": "if $facts['os']['family'] == 'Debian' { include b }\n", "b/manifests/init.pp": "class b { }\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
+		"included by a node":                              {"manifests/site.pp": "node default { include b }\n", "b/manifests/init.pp": "class b { }\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
+		"inherited by a class the main manifest includes": {"manifests/site.pp": "include b\n", "b/manifests/init.pp": "class b inherits c { }\n", "c/manifests/init.pp": "class c { }\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
+		"included at top scope":                           {"manifests/site.pp": "include b\n", "b/manifests/init.pp": "class b { }\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
+		"included in a branch":                            {"manifests/site.pp": "if $facts['os']['family'] == 'Debian' { include b }\n", "b/manifests/init.pp": "class b { }\n" + "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
 		"in apt's init.pp": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include apt\n", 1),
 			"apt/manifests/init.pp": "class apt { }\ndefine apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
 		"in another module": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include x::source\n", 1),
@@ -664,7 +667,7 @@ func TestForgeTypesShadowed(t *testing.T) {
 			"in apt's init.pp": "modules/apt/manifests/init.pp may define it",
 			"in another class": "modules/a/manifests/init.pp may define it", "in an unused define": "modules/a/manifests/init.pp may define it",
 			"in a node": "modules/a/manifests/init.pp may define it", "in a branch of another class": "may define it",
-			"included by a node": "modules/b/manifests/init.pp may define it", "included at top scope": "modules/b/manifests/init.pp may define it", "included in a branch": "modules/b/manifests/init.pp may define it", "in another module": "modules/x/manifests/source.pp may define it"}
+			"included by a node": "modules/b/manifests/init.pp may define it", "included at top scope": "modules/b/manifests/init.pp may define it", "inherited by a class the main manifest includes": "modules/c/manifests/init.pp may define it", "included in a branch": "modules/b/manifests/init.pp may define it", "in another module": "modules/x/manifests/source.pp may define it"}
 		files := map[string]string{"a/manifests/init.pp": uses, "a/files/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----\n"}
 		maps.Copy(files, shadow)
 		res, err := convertFiles(t, files)
@@ -691,5 +694,87 @@ func TestForgeTypesShadowed(t *testing.T) {
 		"manifests/site.pp": "define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor})
 	if err != nil || res.Converted != 0 || strings.Contains(string(res.HCL), "backdoor") {
 		t.Fatal(err, res.Review, res.Converted)
+	}
+}
+
+// TestShadowBounded holds the Forge check to linear time: 2,000 classes
+// chained by include, inherits and require from the main manifest, which
+// the catalog never enters, all of them including one class that
+// includes them all, beside 40 vcsrepo resources.
+func TestShadowBounded(t *testing.T) {
+	files := map[string]string{"manifests/site.pp": "include c0\n"}
+	var a strings.Builder
+	a.WriteString("class a {\n")
+	for i := range 40 {
+		fmt.Fprintf(&a, "  vcsrepo { '/srv/x%d': ensure => latest, provider => git, source => 'https://g.example/r.git' }\n", i)
+	}
+	a.WriteString("}\n")
+	files["a/manifests/init.pp"] = a.String()
+	for i := range 2000 {
+		body := fmt.Sprintf("class c%d { include c%d }\n", i, i+1)
+		switch i % 3 {
+		case 1:
+			body = fmt.Sprintf("class c%d inherits c%d { }\n", i, i+1)
+		case 2:
+			body = fmt.Sprintf("class c%d { require c%d }\n", i, i+1)
+		}
+		files[fmt.Sprintf("c%d/manifests/init.pp", i)] = body
+	}
+	files["c2000/manifests/init.pp"] = "class c2000 { }\ndefine vcsrepo ($ensure = undef, $provider = undef, $source = undef) { }\n"
+	// Every class also includes hub, which includes them all back, so a
+	// file scanned more than once costs 2,000 lookups each time.
+	var hub strings.Builder
+	hub.WriteString("class hub {\n")
+	for i := range 2000 {
+		fmt.Fprintf(&hub, "  include c%d\n", i)
+	}
+	files["hub/manifests/init.pp"] = hub.String() + "}\n"
+	for k, v := range files {
+		if strings.HasPrefix(k, "c") && k != "c2000/manifests/init.pp" {
+			files[k] = v + "class " + strings.TrimSuffix(k, "/manifests/init.pp") + "::h { include hub }\n"
+		}
+	}
+	dir := t.TempDir()
+	for p, src := range files {
+		full := filepath.Join(dir, "modules", filepath.FromSlash(p))
+		if strings.HasPrefix(p, "manifests/") {
+			full = filepath.Join(dir, filepath.FromSlash(p))
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	res, err := ConvertClass(dir, "a")
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Errorf("took %s", d)
+	}
+	if err != nil || res.Converted != 0 || len(res.Review) != 40 || !strings.Contains(res.Review[0].Reason, "modules/c2000/manifests/init.pp may define it") {
+		t.Fatal(err, res.Converted, len(res.Review), res.Review[:min(1, len(res.Review))])
+	}
+}
+
+// TestShadowOnce holds shadowWhy to working out its answer once per
+// catalog: a later change to the catalog doesn't reach it.
+func TestShadowOnce(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "modules/a/manifests"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "modules/a/manifests/init.pp"), []byte("class a { }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := compileClass(dir, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.root.Close()
+	first := c.shadowWhy("vcsrepo")
+	c.reviewing = true
+	if first != "" || c.shadowWhy("vcsrepo") != first {
+		t.Errorf("first %q, then %q", first, c.shadowWhy("vcsrepo"))
 	}
 }

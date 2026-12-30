@@ -285,9 +285,9 @@ set -euo pipefail
 # scans' fixes, which leave a Forge type for review when any file read,
 # a class one includes, or a module on the modulepath may define it, or
 # a class is left for review, and share the Chef converter's signed-URL
-# check, grow the converters from 5,148,977 to 5,228,048 bytes locally
+# check, grow the converters from 5,148,977 to 5,229,647 bytes locally
 # on main at cd284a18, mostly their reasons and notes; the rest goes
-# from 3,403,199 to 3,406,592. 4,952 bytes to spare.
+# from 3,403,199 to 3,406,662. 3,353 bytes to spare.
 converter_budget=5233000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on

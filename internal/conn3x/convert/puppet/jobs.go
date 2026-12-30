@@ -67,6 +67,19 @@ var forge = map[string]string{"apt::source": "puppetlabs-apt", "vcsrepo": "puppe
 // counts, and a catalog with a class or defined type left for review,
 // whose code wasn't followed, sends every such resource to review.
 func (c *catalog) shadowWhy(typ string) string {
+	if why, ok := c.shadows[typ]; ok {
+		return why
+	}
+	why := c.shadow(typ)
+	if c.shadows == nil {
+		c.shadows = map[string]string{}
+	}
+	c.shadows[typ] = why
+	return why
+}
+
+// shadow works out shadowWhy's answer, once per type.
+func (c *catalog) shadow(typ string) string {
 	if c.reviewing {
 		// The code of a class or defined type left for review wasn't
 		// followed, and may define typ: inherits, a declaration in a fact
@@ -119,26 +132,33 @@ func (c *catalog) shadowWhy(typ string) string {
 }
 
 // loadIncluded reads the files of the classes that the files read
-// include, contain or require, the main manifest's among them, including
-// those the catalog never enters, so shadowWhy sees what they define.
-// It returns the file of one it can't read, or "".
+// include, contain or require, or inherit from, the main manifest's
+// among them, including those the catalog never enters, so shadowWhy
+// sees what they define. It returns the file of one it can't read, or
+// "". Each file is scanned once, and find reads each once, so it's
+// linear in the classes and the names they include.
 func (c *catalog) loadIncluded() string {
-	seen := map[string]bool{}
-	for more := true; more; {
-		more = false
-		for _, p := range sortedFiles(c.files) {
-			f := c.files[p]
-			if f == nil {
-				continue
+	queue := sortedFiles(c.files)
+	queued := map[string]bool{}
+	for _, p := range queue {
+		queued[p] = true
+	}
+	for len(queue) > 0 {
+		f := c.files[queue[0]]
+		queue = queue[1:]
+		if f == nil {
+			continue
+		}
+		for _, n := range includes(f.Stmts) {
+			n = strings.ToLower(strings.TrimPrefix(n, "::"))
+			if _, at, err := c.find(n, pp.Class); err != nil {
+				return at
 			}
-			for _, n := range includes(f.Stmts) {
-				n = strings.ToLower(strings.TrimPrefix(n, "::"))
-				if seen[n] {
-					continue
-				}
-				seen[n], more = true, true
-				if _, at, err := c.find(n, pp.Class); err != nil {
-					return at
+			// Every file find read for n, not only the one it found.
+			for _, q := range c.autoload(n) {
+				if !queued[q] && c.files[q] != nil {
+					queued[q] = true
+					queue = append(queue, q)
 				}
 			}
 		}
@@ -147,7 +167,7 @@ func (c *catalog) loadIncluded() string {
 }
 
 // includes are the class names include, contain and require name in ss,
-// or in a statement within them.
+// and the classes they inherit from, or in a statement within them.
 func includes(ss []pp.Stmt) []string {
 	var out []string
 	for i := range ss {
@@ -156,6 +176,9 @@ func includes(ss []pp.Stmt) []string {
 			for _, a := range s.Args {
 				out = append(out, classNames(a)...)
 			}
+		}
+		if s.Kind == pp.Class && s.Parent != "" {
+			out = append(out, s.Parent)
 		}
 		out = append(out, includes(s.Body)...)
 		for _, b := range s.Branches {
