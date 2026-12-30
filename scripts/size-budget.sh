@@ -340,12 +340,13 @@ set -euo pipefail
 # spare.
 # 5,365 KB (30 Dec 2026): convert puppet's EPP templates (#541, PR 10 of
 # 5,374 KB (30 Dec 2026): convert puppet's EPP templates (#541, PR 10 of
+# 5,393 KB (30 Dec 2026): convert puppet's EPP templates (#541, PR 10 of
 # its design), the EPP reader in convert/epp and the template step
-# with its reasons, and the fixes from its scan (recursion, data types,
+# with its reasons, and the fixes from its scans (recursion, data types,
 # tag and comment ends, empty ifs, the templates' work budget), grow
-# the converters from 5,311,098 to 5,377,730 bytes locally on main at
-# a665790d. 5,270 bytes to spare.
-converter_budget=5383000
+# the converters from 5,320,711 to 5,387,299 bytes locally on main at
+# c565092b. 5,701 bytes to spare.
+converter_budget=5393000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -569,7 +570,11 @@ converter_budget=5383000
 # the command's help for them, grow the rest from 3,414,476 to 3,420,993
 # bytes locally on main at a665790d, 993 bytes over the old budget.
 # 4,007 bytes to spare.
-rest_budget=3425000
+# 3,467 KB (30 Dec 2026): the same EPP templates (#541, PR 10), mostly
+# the command's help for them, grow the rest from 3,455,418 to 3,461,966
+# bytes locally on main at c565092b, 966 bytes over the old budget.
+# 5,034 bytes to spare.
+rest_budget=3467000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

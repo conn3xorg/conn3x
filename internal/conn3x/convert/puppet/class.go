@@ -183,6 +183,7 @@ type catalog struct {
 	renders         map[string]*rendered // what epp() renders, by the text that stands for each
 	eppStack        []string             // the templates being rendered, outermost first
 	eppWork         int                  // the work the class's templates took so far, as charge counts it
+	metering        bool                 // settle charges what it settles to eppWork: a template is being rendered
 }
 
 const (

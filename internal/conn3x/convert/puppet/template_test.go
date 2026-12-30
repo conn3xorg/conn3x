@@ -351,7 +351,7 @@ func TestConvertClassTemplateRecursion(t *testing.T) {
 
 // Defaults that each render templates in turn multiply: eight templates
 // of ten such defaults would render ten million. Each render costs work,
-// so past maxEppWork the file stays for review, quickly; a class of 1,500
+// so past maxEppWork the file stays for review, quickly; a class of 2,040
 // files from small templates converts.
 func TestConvertClassTemplateRenders(t *testing.T) {
 	files := map[string]string{"modules/a/manifests/init.pp": "class a {\n  file { '/srv/t': content => epp('a/t0.epp') }\n}\n", "modules/a/templates/t7.epp": ""}
@@ -375,12 +375,12 @@ func TestConvertClassTemplateRenders(t *testing.T) {
 	}
 	var b strings.Builder
 	b.WriteString("class a {\n")
-	for i := range 1500 {
+	for i := range 2040 {
 		fmt.Fprintf(&b, "  file { '/srv/a/f%d': content => epp('a/t.epp', { 'n' => 'f%d' }), mode => '0644' }\n", i, i)
 	}
 	b.WriteString("}\n")
 	res, err = convertRepo(t, map[string]string{"modules/a/manifests/init.pp": b.String(), "modules/a/templates/t.epp": "<%- | String $n | -%>\nname=<%= $n %>\n"})
-	if err != nil || res.Converted != 1500 || len(res.Review) != 0 {
+	if err != nil || res.Converted != 2040 || len(res.Review) != 0 {
 		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review[:min(1, len(res.Review))])
 	}
 }
@@ -404,6 +404,10 @@ func TestConvertClassTemplateWork(t *testing.T) {
 		{"tested", "epp('a/t.epp', { 's' => $s })", strings.Repeat("<% if $s == 'x' { %>y<% } %>", 3000), "", 1},
 		{"literal walked", "epp('a/t.epp', { 's' => $s })", strings.Repeat("<% [$s, $s, $s, $s].each |$i| { %><% } %>", 200), "", 1},
 		{"in many templates", "epp('a/t.epp', { 's' => $s })", "<%= $s %>", "renders templates that take more than 16 MB of work", 40},
+		// lookup() is charged as a variable is, in epp()'s parameters,
+		// in a default and in a tag, however its code is spaced.
+		{"lookup passed", "epp('a/t0.epp')", "", "renders templates that take more than 16 MB of work", 1},
+		{"lookup in tags", "epp('a/t.epp')", lookupTags(), "renders templates that take more than 16 MB of work", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var b strings.Builder
@@ -417,6 +421,8 @@ func TestConvertClassTemplateWork(t *testing.T) {
 				"hiera.yaml":                  "version: 5\nhierarchy:\n  - name: c\n    path: common.yaml\n",
 				"data/common.yaml":            "a::l:\n" + strings.Join(items, "\n") + "\na::s: " + long + "\n",
 				"modules/a/manifests/init.pp": b.String(), "modules/a/templates/t.epp": c.tmpl,
+				"modules/a/templates/t0.epp": "<%- | " + lookupDefaults() + " | -%>",
+				"modules/a/templates/t1.epp": "<%- | $l, $s | -%>x",
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -432,4 +438,23 @@ func TestConvertClassTemplateWork(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lookupTags is a thousand tags that print one lookup(), each spaced
+// apart from the others, so no two are the same code.
+func lookupTags() string {
+	var b strings.Builder
+	for i := range 1000 {
+		b.WriteString("<%= lookup(" + strings.Repeat(" ", i) + "'a::s', String) %>")
+	}
+	return b.String()
+}
+
+// lookupDefaults is 2,000 defaults that each pass a template lookup()s.
+func lookupDefaults() string {
+	var ps []string
+	for i := range 2000 {
+		ps = append(ps, "$q"+strconv.Itoa(i)+" = epp('a/t1.epp', { 'l' => lookup('a::l'), 's' => lookup('a::s') })")
+	}
+	return strings.Join(ps, ", ")
 }

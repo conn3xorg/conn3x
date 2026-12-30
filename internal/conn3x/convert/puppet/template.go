@@ -63,6 +63,11 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 	if !moduleName.MatchString(mod) || rel == "" || strings.Contains(rel, `\`) || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../") {
 		return v, "renders the template " + strconv.Quote(name) + ", which isn't a plain path in a module's templates/"
 	}
+	// Everything a template reads is charged to the class's work, the
+	// parameters epp() passes it among them.
+	metering := s.c.metering
+	s.c.metering = true
+	defer func() { s.c.metering = metering }()
 	given := map[string]pp.Value{}
 	if len(args) == 2 {
 		h := args[1]
@@ -179,8 +184,6 @@ func (t *eppTmpl) params(code string, given map[string]pp.Value, line int) strin
 		}
 		switch {
 		case p.Type == nil:
-		case t.s.c.charge(int(size(v))) != "":
-			return t.s.c.charge(0)
 		case !knownType(*p.Type):
 			return "declares $" + p.Name + " with a data type the converter doesn't check, such as one with a size"
 		case !typeOK(*p.Type, v):
@@ -204,10 +207,11 @@ const maxEppDepth = 8
 
 const (
 	// maxEppWork bounds the work the templates of a class take, in bytes
-	// of the values their tags walk, print and test, and of the
-	// templates themselves, each of which costs eppRenderCost besides.
+	// of every value they settle, from the parameters epp() passes them
+	// to what their tags walk, print and test, and of the templates
+	// themselves, each of which costs eppRenderCost besides.
 	maxEppWork    = 16 << 20
-	eppRenderCost = 8 << 10
+	eppRenderCost = 4 << 10
 )
 
 // charge adds n to the work the class's templates take, and says why
@@ -227,23 +231,6 @@ func bytesOf(v pp.Value) int {
 	}
 	for _, x := range v.Keys {
 		n += bytesOf(x)
-	}
-	return n
-}
-
-// varBytes is bytesOf each variable code reads, as the scope holds it.
-func (t *eppTmpl) varBytes(v pp.Value) int {
-	n := 0
-	if v.Kind == pp.Var {
-		if x, why := t.s.lookup(v.Str); why == "" {
-			n += bytesOf(x)
-		}
-	}
-	for _, x := range append(slices.Clone(v.Items), v.Keys...) {
-		n += t.varBytes(x)
-	}
-	if v.Of != nil {
-		n += t.varBytes(*v.Of)
 	}
 	return n
 }
@@ -336,9 +323,6 @@ func (t *eppTmpl) print(code string, live bool) (string, string) {
 // printHCL is the HCL of what v, code, prints, or why it can't be.
 func (t *eppTmpl) printHCL(code string, v pp.Value) (string, string) {
 	c := t.s.c
-	if why := c.charge(t.varBytes(v)); why != "" {
-		return "", why
-	}
 	c.whole = true
 	x, why := t.s.settle(v)
 	switch {
@@ -382,12 +366,10 @@ func (t *eppTmpl) test(code string, live bool) (bool, string) {
 	}
 	m, ok := t.memo["?"+code]
 	if !ok {
-		if m.why = t.s.c.charge(t.varBytes(v)); m.why == "" {
-			t.s.c.whole = false
-			var x pp.Value
-			x, m.why = t.s.settle(v)
-			m.ok = truthy(x)
-		}
+		t.s.c.whole = false
+		var x pp.Value
+		x, m.why = t.s.settle(v)
+		m.ok = truthy(x)
 		t.memo["?"+code] = m
 	}
 	return m.ok, m.why
@@ -418,9 +400,6 @@ func (t *eppTmpl) each(list, name string, live bool) (string, string, string) {
 
 // walkHCL is the HCL of the list v walks, or why it can't be.
 func (t *eppTmpl) walkHCL(v pp.Value) (string, string) {
-	if why := t.s.c.charge(t.varBytes(v)); why != "" {
-		return "", why
-	}
 	t.s.c.whole = false
 	x, why := t.s.settle(v)
 	switch {

@@ -38,10 +38,19 @@ func size(v pp.Value) int64 {
 // array or hash of them, or a type such as a reference. A value read from
 // a variable or hash key named like a secret, or text that looks like
 // one, is marked Secret, and so is anything built from it.
-func (s *scope) settle(v pp.Value) (pp.Value, string) {
+func (s *scope) settle(v pp.Value) (res pp.Value, resWhy string) {
 	// Only the value given, not one in it, may be a host read.
 	whole := s.c.whole
 	s.c.whole = false
+	if s.c.metering {
+		// What a template reads costs as much as the values it comes to,
+		// wherever they come from: a variable, lookup(), a literal.
+		defer func() {
+			if resWhy == "" {
+				resWhy = s.c.charge(bytesOf(res))
+			}
+		}()
+	}
 	switch v.Kind {
 	case pp.String:
 		if v.Items == nil {
