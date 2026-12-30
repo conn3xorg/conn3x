@@ -23,6 +23,7 @@
 #   sh puppet.gen.sh refresh > refresh.openvox.json
 #   sh puppet.gen.sh passes > passes.openvox.json (Debian only)
 #   sh puppet.gen.sh alias > alias.openvox.json (Debian only)
+#   sh puppet.gen.sh templates > templates.openvox.json
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -126,6 +127,17 @@
 # titled with another's name, after it and before it, and record the
 # order puppet apply --noop evaluates them in. Debian only, with the
 # modules and tools passes needs.
+#
+# templates: each class of the control repo templates/, applied as the
+# nodes app1 and web1, named with --certname, with /srv/conn3x-fixture
+# made afresh: whether the run succeeded and what each file it left
+# holds, as epp() rendered it: the ways a tag trims text, loops,
+# conditions, a parameter tag with defaults, a parameter missing or not
+# declared, a class's local variable, a value Hiera sets per node, what
+# <%= %> prints, where a tag ends and %%> is written, an if with nothing
+# in it, at the end or not, a comment that ends the template after
+# text, and parameters of each data type the converter checks. Like
+# order, it changes the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -538,8 +550,27 @@ alias)
 	userdel c3xalias > /dev/null 2>&1 || true
 	groupdel c3xalias > /dev/null 2>&1 || true
 	;;
+templates)
+	fixture=/srv/conn3x-fixture
+	printf '{'
+	sep=''
+	for class in trim loops conds params missing extra scope host prints quirks empty_if empty_if_last empty_if_trim empty_if_ws tail_comment badtype baddefault types; do
+		for node in app1 web1; do
+			rm -rf "$fixture"
+			mkdir -p "$fixture"
+			ok=true
+			"$puppet" apply --environmentpath "$PWD" --environment templates --certname "$node" --color=false \
+				--detailed-exitcodes -e "include templates::$class" > /dev/null 2>&1 || case $? in 2) ;; *) ok=false ;; esac
+			files=$("$ruby" -rjson -e 'puts JSON.generate(Dir[File.join(ARGV[0], "*")].sort.to_h { |f| [File.basename(f), File.read(f)] })' "$fixture")
+			printf '%s\n  "templates::%s %s": {"ok": %s, "files": %s}' "$sep" "$class" "$node" "$ok" "$files"
+			sep=','
+		done
+	done
+	rm -rf "$fixture"
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias|templates" >&2
 	exit 2
 	;;
 esac

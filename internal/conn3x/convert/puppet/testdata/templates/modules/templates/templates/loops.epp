@@ -1,0 +1,13 @@
+<%- | Array[String] $servers, Array $none, Array[Integer] $ports | -%>
+<% $servers.each |$s| { -%>
+server <%= $s %> iburst
+<% } -%>
+<% $none.each |$x| { -%>
+never <%= $x %>
+<% } -%>
+<% $servers.each |$s| { -%>
+<% $ports.each |$p| { -%>
+<%= $s %>:<%= $p %>
+<% } -%>
+<% } -%>
+end

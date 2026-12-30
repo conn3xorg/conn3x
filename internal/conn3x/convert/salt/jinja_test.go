@@ -328,3 +328,25 @@ func TestTemplateJinjaReview(t *testing.T) {
 		})
 	}
 }
+
+// One grains test in an if on each of 18,000 lines gets a name by its
+// line, the shape convert's TestNamesOneValueLinear and TestLines count
+// the work of.
+func TestTemplateManyIfs(t *testing.T) {
+	dir := t.TempDir()
+	for f, src := range map[string]string{
+		"t.j2":  strings.Repeat("{% if grains['os_family'] == 'Debian' %}\nx\n{% endif %}\n", 18_000),
+		"a.sls": "x:\n  file.managed:\n    - name: /etc/x\n    - source: salt://t.j2\n    - template: jinja\n    - mode: '0644'\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := Convert(dir, "a")
+	if err != nil || len(res.Review) != 0 || res.Converted != 1 {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+	}
+	if !strings.Contains(string(res.HCL), "if_53998") {
+		t.Errorf("no if_53998")
+	}
+}

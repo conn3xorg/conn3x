@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/text/unicode/norm"
 
@@ -93,18 +94,11 @@ func (c *conv) templateFile(st *step, cb, title string, g given) string {
 	}
 	out = strings.TrimSuffix(out, ".erb")
 	// The same source with other variables can take other branches.
-	name := out + ".tftpl"
-	for i := 2; ; i++ {
-		// An empty .tftpl is one too.
-		if have, ok := c.tmpls[name]; !ok || have == r.text {
-			break
-		}
-		name = fmt.Sprintf("%s_%d.tftpl", out, i)
-	}
 	if c.tmpls == nil {
-		c.tmpls = map[string]string{}
+		c.tmpls = &convert.Names[string]{}
 	}
-	c.tmpls[name] = r.text
+	// An empty .tftpl is one too.
+	name := c.tmpls.Name(out, r.text, nil) + ".tftpl"
 	st.files = map[string][]byte{name: r.tftpl}
 	st.attrs = append(st.attrs, attr{k: "source", raw: `"${path.module}/` + quoted(name) + `"`})
 	if r.vars != cty.NilVal {
@@ -209,6 +203,7 @@ type erbTmpl struct {
 	c     *conv
 	vars  map[string]ruby.Value
 	pass  map[string]cty.Value
+	names convert.Names[string] // pass's names, by the slug of each tag's code
 	loops []string
 }
 
@@ -354,16 +349,12 @@ func (t *erbTmpl) Print(code string, live bool) (string, string) {
 // name is a name for v in what the step passes: code's, unless that's
 // taken by another value, a loop's variable or a templatefile keyword.
 func (t *erbTmpl) name(code string, v cty.Value) string {
-	base := convert.Slug(code)
-	name := base
-	for i := 2; ; i++ {
-		have, ok := t.pass[name]
-		if (!ok || have.Equals(v).True()) && !hclWord[name] && !t.looping(name) {
-			t.pass[name] = v
-			return name
-		}
-		name = base + "_" + strconv.Itoa(i)
-	}
+	// A value goes by its HCL, which is the same for values that are equal:
+	// Print passes only strings and Each only lists of them, never a tuple
+	// or a map, whose HCL a list or an object could share.
+	name := t.names.Name(convert.Slug(code), string(hclwrite.TokensForValue(v).Bytes()), func(n string) bool { return hclWord[n] || t.looping(n) })
+	t.pass[name] = v
+	return name
 }
 
 func (t *erbTmpl) looping(name string) bool {

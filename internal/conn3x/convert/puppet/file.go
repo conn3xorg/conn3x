@@ -104,17 +104,22 @@ func (c *catalog) file(r *resource) (string, []attr, string) {
 	}
 	var out string
 	var raw []byte
+	var rend *rendered
 	if hasContent {
 		v, _, why := str(r, "content")
+		rend = c.renders[v]
 		switch {
 		case why != "":
 			return "", nil, why
+		case rend != nil:
 		case !norm.NFC.IsNormalString(v):
 			return "", nil, "has content with " + notNFC
 		case controls(v, "\t\n\r"):
 			return "", nil, "has content with " + binary
 		}
-		attrs = append(attrs, attr{k: "content", v: cty.StringVal(v)})
+		if rend == nil {
+			attrs = append(attrs, attr{k: "content", v: cty.StringVal(v)})
+		}
 	} else {
 		if out, raw, why = c.source(r); why != "" {
 			return "", nil, why
@@ -145,6 +150,9 @@ func (c *catalog) file(r *resource) (string, []attr, string) {
 			c.res.Files = map[string][]byte{}
 		}
 		c.res.Files[out] = raw
+	}
+	if rend != nil {
+		return "template", c.template(r, rend, attrs), ""
 	}
 	return "file", attrs, ""
 }
@@ -250,18 +258,34 @@ func (c *catalog) source(r *resource) (out string, raw []byte, why string) {
 	case !moduleName.MatchString(mod) || rel == "" || strings.Contains(rel, `\`) || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../"):
 		return "", nil, "has the source " + strconv.Quote(src) + ", which isn't a plain path in a module's files/"
 	}
+	raw, why = c.moduleFile(mod, "files", rel, "has the source ")
+	if why == "" && raw == nil {
+		why = "has the source " + strconv.Quote(src) + ", and " + mod + " isn't a module on the modulepath"
+	}
+	if why != "" {
+		return "", nil, why
+	}
+	return "files/" + mod + "/" + rel, raw, ""
+}
+
+// moduleFile reads rel from sub/ of module mod, the first on the
+// modulepath, as Puppet finds it: rel must stay in sub/, a .. or a link
+// out of it refused, and be UTF-8 text in NFC with no secret in it. what
+// starts a reason, which names the file. A module that isn't there gives
+// nil and no reason.
+func (c *catalog) moduleFile(mod, sub, rel, what string) ([]byte, string) {
 	dir := ""
 	for _, m := range c.mods {
 		if st, err := c.root.Stat(m + "/" + mod); err == nil && st.IsDir() {
-			dir = m + "/" + mod + "/files"
+			dir = m + "/" + mod + "/" + sub
 			break
 		}
 	}
 	if dir == "" {
-		return "", nil, "has the source " + strconv.Quote(src) + ", and " + mod + " isn't a module on the modulepath"
+		return nil, ""
 	}
-	where := dir + "/" + rel
-	// files/ itself as a link would lead out of the module.
+	where := what + dir + "/" + rel
+	// sub/ itself as a link would lead out of the module.
 	files, err := c.root.OpenRoot(dir)
 	if st, lerr := c.root.Lstat(dir); lerr == nil && st.Mode()&fs.ModeSymlink != 0 {
 		err = errLinkOut
@@ -269,29 +293,33 @@ func (c *catalog) source(r *resource) (out string, raw []byte, why string) {
 	if files != nil {
 		defer files.Close()
 	}
+	var raw []byte
 	if err == nil {
 		raw, err = readSource(files, rel)
 	}
+	if err == nil && raw == nil {
+		raw = []byte{}
+	}
 	switch {
 	case convert.LinkOut(err) || errors.Is(err, errLinkOut):
-		return "", nil, "has the source " + where + ", which is a link out of the module's files/"
+		return nil, where + ", which is a link out of the module's " + sub + "/"
 	case errors.Is(err, errTooLarge):
-		return "", nil, "has the source " + where + ", which is larger than " + strconv.Itoa(maxSource) + " bytes"
+		return nil, where + ", which is larger than " + strconv.Itoa(maxSource) + " bytes"
 	case err != nil || !exact(files, rel):
-		return "", nil, "has the source " + where + ", which isn't a file the converter can read in the module's files/ by that exact name"
+		return nil, where + ", which isn't a file the converter can read in the module's " + sub + "/ by that exact name"
 	case !utf8.Valid(raw):
-		return "", nil, "has the source " + where + ", which isn't UTF-8 text, the only kind file() reads"
+		return nil, where + ", which isn't UTF-8 text, the only kind " + map[string]string{"files": "file()", "templates": "templatefile()"}[sub] + " reads"
 	case !norm.NFC.IsNormal(raw):
-		return "", nil, "has the source " + where + ", with " + notNFC
+		return nil, where + ", with " + notNFC
 	case controls(string(raw), "\t\n\r"):
-		return "", nil, "has the source " + where + ", with " + binary
+		return nil, where + ", with " + binary
 	case convert.LooksSecret(string(raw)):
-		return "", nil, "has the source " + where + ", which looks like it holds a secret, such as a private key; a step would copy it into the circuit, its plan and state"
+		return nil, where + ", which looks like it holds a secret, such as a private key; a step would copy it into the circuit, its plan and state"
 	}
 	if c.text += len(raw); c.text > maxAllText {
-		return "", nil, "has a source the converter didn't read, as the class already holds more than " + strconv.Itoa(maxAllText) + " bytes of text"
+		return nil, strings.Replace(what, "the ", "a ", 1) + "the converter didn't read, as the class already holds more than " + strconv.Itoa(maxAllText) + " bytes of text"
 	}
-	return "files/" + mod + "/" + rel, raw, ""
+	return raw, ""
 }
 
 var (

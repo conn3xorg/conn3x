@@ -175,11 +175,17 @@ type catalog struct {
 	// defaults the main manifest sets, and then every resource may take
 	// some.
 	unknownDefaults string
-	hiera           *hiera               // the control repo's Hiera, or nil
-	hostReads       map[string]*hostRead // by the text that stands for each
-	hostUsed        bool                 // a step reads host data
-	hostSteps       int                  // steps made for values hosts may get
-	whole           bool                 // the value settle is given may be a host read
+	hiera           *hiera                // the control repo's Hiera, or nil
+	hostReads       map[string]*hostRead  // by the text that stands for each
+	hostUsed        bool                  // a step reads host data
+	hostSteps       int                   // steps made for values hosts may get
+	whole           bool                  // the value settle is given may be a host read, or what a template renders
+	renders         map[string]*rendered  // what epp() renders, by the text that stands for each
+	eppStack        []string              // the templates being rendered, outermost first
+	tftpls          convert.Names[string] // the .tftpl files' names, by the template's path, of each text
+	eppWork         int                   // the work the class's templates took so far, as charge counts it
+	metering        bool                  // settle charges what it settles to eppWork: a template is being rendered
+	keyMaps         map[keysID]*keyMap    // the keys of each hash with many that indexKey has read
 }
 
 const (

@@ -338,7 +338,15 @@ set -euo pipefail
 # converters measure 5,320,711 bytes, PR 6's refresh events, with all
 # its scans' fixes, put them at 5,351,006, 30,295 more. 4,994 bytes to
 # spare.
-converter_budget=5356000
+# 5,432 KB (30 Dec 2026): convert puppet's EPP templates (#541, PR 10 of
+# its design), the EPP reader in convert/epp and the template step
+# with its reasons, the fixes from its scans (recursion, data types, tag
+# and comment ends, empty ifs, the templates' work budget), convert.Names,
+# which names template values without trying every suffix, and the
+# map a large hash's keys are read through, grow the converters from
+# 5,351,006 to 5,426,485 bytes locally on main at f4f6a58d. 5,515 bytes
+# to spare.
+converter_budget=5432000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -558,7 +566,11 @@ converter_budget=5356000
 # 3,467 KB (30 Dec 2026): rebased onto main at c565092b, whose rest
 # measures 3,455,418 bytes, the same PR puts it at 3,461,969, 6,551 more,
 # mostly the command's help. 5,031 bytes to spare.
-rest_budget=3467000
+# 3,482 KB (30 Dec 2026): the same EPP templates (#541, PR 10), mostly
+# the command's help for them and the type descriptors of convert.Names
+# and the hash key map, grow the rest from 3,461,969 to 3,476,790 bytes
+# locally on main at f4f6a58d. 5,210 bytes to spare.
+rest_budget=3482000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

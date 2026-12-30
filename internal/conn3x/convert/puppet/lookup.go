@@ -278,6 +278,9 @@ func (s *scope) hostWhy(v pp.Value, what string) string {
 	if h := s.c.hostReads[v.Str]; h != nil && v.Kind == pp.String {
 		return what + ", which Hiera sets per host as " + h.key + ", and the converter reads that at plan time only as the whole value of a plain attribute, such as a file's content or mode"
 	}
+	if s.c.renders[v.Str] != nil && v.Kind == pp.String {
+		return what + ", which a template renders, and the converter reads that only as the whole of a file's content"
+	}
 	return ""
 }
 
@@ -365,6 +368,11 @@ func (c *catalog) hostStep(r *resource) (string, []attr, string) {
 				return "", nil, "sets " + k + " and " + n + " to values Hiera sets per host, and the converter reads one a step at most"
 			}
 			k, hr = n, h
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(r.attrs)) {
+		if c.renders[r.attrs[n].Str] != nil && r.attrs[n].Kind == pp.String && r.why == "" && (r.typ != "file" || n != "content") {
+			return "", nil, "sets " + n + " to what a template renders, which the converter reads only as a file's content"
 		}
 	}
 	if hr == nil || r.why != "" {

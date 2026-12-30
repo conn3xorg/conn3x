@@ -476,3 +476,16 @@ func noFreeTextRule(t *testing.T) {
 	freeTextRule = false
 	t.Cleanup(func() { freeTextRule = true })
 }
+
+// One test in an if on each of 40,000 lines gets a name by its line,
+// the shape convert's TestNamesOneValueLinear and TestLines count the
+// work of.
+func TestTemplateManyIfs(t *testing.T) {
+	why, out := templateReason(t, "flag: true\n", strings.Repeat("{% if not flag %}\nx\n{% endif %}\n", 40_000))
+	if why != "" || !strings.HasPrefix(out, "%{ if if_1 ~}") {
+		t.Fatalf("%s %.40q", why, out)
+	}
+	if !strings.Contains(out, "%{ if if_119998 ~}") {
+		t.Errorf("no if_119998")
+	}
+}

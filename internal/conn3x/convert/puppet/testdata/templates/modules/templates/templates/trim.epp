@@ -1,0 +1,20 @@
+a
+  <%- if true { -%>  
+b
+  <% } -%>
+c
+  <% if true { %>  
+d
+<% } %>
+e <%- if true { %>f
+<%= 1 -%>  
+g<%= 2 -%>h
+<% } %>
+<%# a comment -%>
+i <%% j %%> k %%>
+	<%- if true { -%> 	 l
+<%- } -%>
+
+m  <%# kept %>  
+  <%#- trimmed -%>
+n
