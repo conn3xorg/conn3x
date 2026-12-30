@@ -502,7 +502,14 @@ converter_budget=5326000
 # on main at a665790d: about 21 KB of named symbols, mostly runTerminal
 # and its helpers, and their function tables and strings. 5,719 bytes to
 # spare.
-rest_budget=3452000
+# 3,461 KB (30 Dec 2026): the security scan's fixes to the same, nonces
+# typed over the terminal instead of put in a command line, an end marker
+# that must sit at its own stdout length, refusals shared by every Become
+# on a host and recorded whatever ends a run once the password is sent,
+# and doas persist records deleted before the command, grow the rest from
+# 3,446,281 to 3,455,121 bytes locally on main at a665790d. 5,879 bytes
+# to spare.
+rest_budget=3461000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
