@@ -22,14 +22,24 @@ var (
 	// pProg are programs whose -p is never a password, in program
 	// position; pDigits of them only when it takes a number, as a port or
 	// patch's strip count.
-	pProg = setOf(`mkdir cp install ssh scp tar mount ps pgrep pkill ls kill nc git sysctl patch netstat ss find systemctl
+	pProg = setOf(`mkdir cp install ssh ssh-keyscan scp tar mount ps pgrep pkill ls kill nc git sysctl patch netstat ss find systemctl
 		journalctl psql pg_dump pg_restore pg_dumpall pg_basebackup pg_isready createdb dropdb iptables ip6tables semanage
 		lsof firewall-cmd nft`)
 	pDigits = setOf("patch psql pg_dump pg_restore pg_dumpall pg_basebackup pg_isready createdb dropdb")
 	// pSub are docker's and podman's subcommands whose -p is a port.
 	pSub = setOf("run create port")
 	// bigP are programs whose -P takes a password.
-	bigP      = setOf("unzip zip 7z 7za 7zr sqlcmd")
+	bigP = setOf("unzip zip 7z 7za 7zr sqlcmd bcp")
+	// shKeyword are words of sh's own a program comes after.
+	shKeyword = setOf("if then do else elif while until ! { ( time")
+	// findExec are find's actions that run a command, up to ; or +.
+	findExec = setOf("-exec -execdir -ok -okdir")
+	// sshOpts are ssh's -o options, which aren't secrets by name.
+	sshOpts = setOf(`stricthostkeychecking userknownhostsfile globalknownhostsfile identityfile identitiesonly
+		pubkeyauthentication passwordauthentication kbdinteractiveauthentication preferredauthentications
+		hostkeyalgorithms pubkeyacceptedalgorithms kexalgorithms ciphers macs connecttimeout serveraliveinterval
+		serveralivecountmax batchmode loglevel proxycommand proxyjump port user hostname controlmaster controlpath
+		controlpersist forwardagent checkhostip updatehostkeys addkeystoagent requesttty sendenv`)
 	secretPrt = setOf("pass passwd password passphrase pwd token secret auth authorization apikey requirepass masterauth")
 	userFlags = setOf("-u -U --user --username --proxy-user")
 	// sqlSecret is a password a SQL statement or a function call holds.
@@ -92,17 +102,68 @@ func assigns(w string) bool {
 	return false
 }
 
-// unquote decodes $'...' and takes out quotes and backslashes, so -p'X',
-// -p"X" and -p\X read as -pX.
-func unquote(s string) string {
+// segments reads s as sh does, into lines and pipelines' commands of
+// words: $'...' is decoded, quotes group words and are taken out, and a
+// backslash makes the next character plain, so -p'X' is -pX, a quoted
+// command stays one word, and find's \; is a word of its own.
+func segments(s string) [][]string {
 	s = ansiC.ReplaceAllStringFunc(s, func(m string) string {
 		v, err := strconv.Unquote(`"` + strings.ReplaceAll(strings.ReplaceAll(m[2:len(m)-1], `\'`, `'`), `"`, `\"`) + `"`)
 		if err != nil {
 			return m
 		}
-		return v
+		return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 	})
-	return strings.NewReplacer("'", "", `"`, "", `\`, "").Replace(s)
+	var segs [][]string
+	var words []string
+	var w strings.Builder
+	in, quote := false, byte(0)
+	end := func() {
+		if in {
+			words = append(words, w.String())
+		}
+		w.Reset()
+		in = false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			} else {
+				w.WriteByte(c)
+			}
+		case c == '\\' && i+1 < len(s):
+			i++
+			w.WriteByte(s[i])
+			in = true
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			} else {
+				w.WriteByte(c)
+			}
+		case c == '\'' || c == '"':
+			quote, in = c, true
+		case c == ' ' || c == '\t' || c == '\r':
+			end()
+		case strings.IndexByte(";|&()`\n", c) >= 0:
+			end()
+			if len(words) > 0 {
+				segs = append(segs, words)
+			}
+			words = nil
+		default:
+			w.WriteByte(c)
+			in = true
+		}
+	}
+	end()
+	if len(words) > 0 {
+		segs = append(segs, words)
+	}
+	return segs
 }
 
 // prog is a word in program position: where a segment starts, or where
@@ -137,7 +198,6 @@ var wrapFlags = map[string]struct {
 	"eval":    {nil, 0},
 	"timeout": {setOf("-s -k --signal --kill-after"), 1},
 	"chroot":  {setOf("--userspec --groups"), 1},
-	"runuser": {setOf("-u -g -G -c -s --user --group"), 0},
 	"xargs":   {setOf("-I -n -P -d -L -s -a -E --max-args --delimiter"), 0},
 	"ssh":     {setOf("-p -i -l -o -F -J -b -c -D -E -e -I -L -m -O -Q -R -S -W -w"), 1},
 }
@@ -159,7 +219,7 @@ func programs(words []string) []prog {
 	var out []prog
 	unknown := false
 	for i := 0; i < len(words); {
-		for i < len(words) && envEntry.MatchString(words[i]) {
+		for i < len(words) && (envEntry.MatchString(words[i]) || shKeyword[words[i]]) {
 			i++
 		}
 		if i >= len(words) {
@@ -280,9 +340,7 @@ func credential(s string) bool {
 	if convert.LooksSecret(s) || sqlSecret.MatchString(s) {
 		return true
 	}
-	s = unquote(s)
-	for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(";|&()`\n", r) }) {
-		words := strings.Fields(seg)
+	for _, words := range segments(s) {
 		ps := programs(words)
 		has := setOf("")
 		for _, w := range words {
@@ -295,6 +353,36 @@ func credential(s string) bool {
 			next := ""
 			if i+1 < len(words) {
 				next = words[i+1]
+			}
+			// A command another runs is a command line of its own, read
+			// as one: a quoted word or a flag's value with a space in it,
+			// and what find's -exec runs. It can only add a reason.
+			if strings.ContainsAny(w, " \t\n") {
+				// A flag's value after its =, as --to-command='mysql -p...'.
+				k, v, eq := strings.Cut(w, "=")
+				if credential(w) || eq && !strings.ContainsAny(k, " \t\n") && credential(v) {
+					return true
+				}
+				// Its words are that command's, read there.
+				if !strings.HasPrefix(w, "-") {
+					continue
+				}
+			}
+			if findExec[w] && has["find"] {
+				k := i + 1
+				for k < len(words) && words[k] != ";" && words[k] != "+" {
+					k++
+				}
+				if credential(strings.Join(quoteAll(words[i+1:k]), " ")) {
+					return true
+				}
+			}
+			if w == "set" && i > 0 && words[i-1] == "configure" && has["aws"] && convert.Secretish(next) {
+				return true
+			}
+			// ssh's -o Name=value names an option, not a secret.
+			if n, _, ok := strings.Cut(w, "="); ok && i > 0 && words[i-1] == "-o" && sshOpts[strings.ToLower(n)] && !strings.Contains(w, ",") {
+				continue
 			}
 			op, known := ownerOf(ps, i)
 			o := ""
@@ -365,4 +453,14 @@ func has1(has, set map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// quoteAll quotes each word for sh, so a command rebuilt from words reads
+// back as the same words.
+func quoteAll(words []string) []string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		out[i] = "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
+	}
+	return out
 }

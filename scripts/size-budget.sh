@@ -270,7 +270,12 @@ set -euo pipefail
 # docker run's flags, and read more tools' password flags, grow the
 # converters from 5,126,018 to 5,136,691 bytes locally. 5,309 bytes to
 # spare.
-converter_budget=5142000
+# 5,148 KB (29 Dec 2026): the fifth scan's fixes, which read a command
+# line as sh does and check each command another runs, a quoted word,
+# a flag's value or what find's -exec runs, as one of its own, grow the
+# converters from 5,136,691 to 5,143,137 bytes locally. 4,863 bytes to
+# spare.
+converter_budget=5148000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

@@ -231,6 +231,19 @@ func TestExecSecretsNeverShown(t *testing.T) {
 		"exec { 'k': command => '/usr/bin/https --auth bob:" + s + " h/x', creates => '/x' }",
 		"exec { 'k': command => '/usr/bin/redis-cli config set requirepass " + s + "', creates => '/x' }",
 		"exec { 'k': command => '/usr/bin/redis-cli config set masterauth " + s + "', creates => '/x' }",
+		// The fifth: commands another program runs are read as their own.
+		"exec { 'k': command => '/usr/bin/find /srv -name x -exec mysql -p" + s + " -e y \\\\;', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/ssh host find / -exec mysql -p" + s + " \\\\;', creates => '/x' }",
+		"exec { '/usr/bin/find /srv -exec mysql -p" + s + " +': creates => '/x' }\n  exec { '/usr/bin/find /srv -exec mysql -p" + s + " +': creates => '/y' }",
+		"exec { 'k': command => \"/usr/bin/git -c core.sshCommand='sshpass -p" + s + " ssh' clone h:r /srv/r\", creates => '/x' }",
+		"exec { 'k': command => \"/bin/tar -xf a.tar --to-command='mysql -p" + s + "'\", creates => '/x' }",
+		"exec { 'k': command => \"/usr/sbin/runuser -l git -c 'mysql -p" + s + " -e y'\", creates => '/x' }",
+		"exec { 'k': command => \"/usr/sbin/runuser -u git -- mysql -p" + s + "\", creates => '/x' }",
+		"exec { 'k': command => \"/bin/su - git -c 'mysql -p" + s + "'\", creates => '/x' }",
+		"exec { 'k': command => '/opt/mssql-tools/bin/bcp t out /x -S h -U sa -P " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/aws configure set aws_secret_access_key " + s + "', creates => '/x' }",
+		"exec { 'k': command => '/usr/bin/aws configure set aws_session_token " + s + "', creates => '/x' }",
+		"exec { 'k': command => \"/usr/bin/rsync -a -e 'ssh -o ProxyCommand=\\\"sshpass -p" + s + " ssh j\\\"' /a h:/b\", creates => '/x' }",
 		// A title that may hold one, wherever a ref names it: a duplicate,
 		// a cycle, a refresh and a relationship with nothing.
 		"exec { 'TOKEN=" + s + " /bin/true': creates => '/x' }\n  exec { 'TOKEN=" + s + " /bin/true ': command => '/bin/true', creates => '/x' }",
@@ -296,6 +309,16 @@ func TestExecCommonCommandsConvert(t *testing.T) {
 		"/usr/bin/gpg --recv-key ABCD",
 		"/usr/bin/gpg --recv-keys ABCD",
 		"/usr/bin/createdb -p 5432 app",
+		"/usr/bin/ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PasswordAuthentication=no h true",
+		"/usr/bin/scp -o IdentityFile=/root/.ssh/id -o ConnectTimeout=5 /a h:/b",
+		"/usr/bin/rsync -a -e 'ssh -o StrictHostKeyChecking=no -p 2222' /a h:/b",
+		"/usr/bin/rsync -a -e \"ssh -p 2222\" /a h:/b",
+		"if [ ! -d /srv/a ]; then mkdir -p /srv/a; fi",
+		"while true; do mkdir -p /srv/a; done",
+		"/usr/bin/ssh-keyscan -p 2222 h",
+		"/usr/bin/find /srv -name x -exec chmod 0644 {} \\;",
+		"/usr/sbin/runuser -l app -c 'mkdir -p /srv/a'",
+		"/usr/bin/aws configure set region us-east-1",
 	} {
 		if credential(cmd) {
 			t.Errorf("%s goes to review", cmd)
