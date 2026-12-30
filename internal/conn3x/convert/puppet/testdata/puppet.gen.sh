@@ -20,6 +20,9 @@
 #     Rocky Linux, whose system users and groups get other ids)
 #   sh puppet.gen.sh dupes > dupes.openvox.json
 #   sh puppet.gen.sh dupes_forge > dupes-forge.openvox.json (Debian only)
+#   sh puppet.gen.sh refresh > refresh.openvox.json
+#   sh puppet.gen.sh passes > passes.openvox.json (Debian only)
+#   sh puppet.gen.sh alias > alias.openvox.json (Debian only)
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -97,6 +100,32 @@
 # out; a resource that then fails, such as a gem package on a host
 # without gem, doesn't count. dupes_forge does the same for the Forge
 # types vcsrepo and apt::source, with the modules installed as for git.
+#
+# refresh: for each class of the fixture module refresh/, a run of puppet
+# apply after each change to the host the class lists below, starting
+# from an empty /srv/conn3x-fixture: the change, the resources the run
+# changed, those it refreshed, and what its services and execs logged,
+# in order. The
+# services are init scripts in /srv/conn3x-fixture/init.d that log a
+# start or stop that changes their state, driven by Puppet's base
+# provider, set with collectors, as a container has no systemd:
+# what Puppet does on a refresh is the service type's, and which
+# command the systemd provider runs isn't recorded here. Like order, it
+# changes the host, so run it in a container.
+#
+# passes: the same, for the classes whose resource in the middle of a
+# chain is a cron, host, yumrepo, apt::source or vcsrepo, with the
+# modules cron, hosts and git install, and git and cron installed.
+#
+# alias: for each class of the fixture module alias/ but refresh, which
+# declares a resource with a title and a namevar that differ and refers
+# to it by the namevar, whether puppet apply --noop finds it there or
+# refuses the catalog for the reference; and for alias::refresh, applied
+# for real twice, the second time after its file changes, what its execs
+# logged. alias::name_first and alias::title_first declare a package
+# titled with another's name, after it and before it, and record the
+# order puppet apply --noop evaluates them in. Debian only, with the
+# modules and tools passes needs.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -388,8 +417,129 @@ dupes | dupes_forge)
 	done
 	printf '\n}\n'
 	;;
+refresh | passes)
+	fixture=/srv/conn3x-fixture
+	here=$PWD
+	drift() { for f; do echo drifted > "$fixture/$f"; done; }
+	up() { for n; do touch "$fixture/run/$n"; done; }
+	down() { for n; do rm -f "$fixture/run/$n"; done; }
+	refs() {
+		printf '%s\n' "$out" | sed -n "s#^Notice: /Stage\[main\]/[^/]*/\([A-Z][a-z]*\[[^]]*\]\)$1#\"\1\"#p" | awk '!seen[$0]++' | paste -sd, -
+	}
+	printf '{'
+	csep=''
+	classes='basic stopped execs again many from klass chain through pass_file pass_package pass_exec pass_service pass_user pass_group pass_class pass_define'
+	[ "$1" = passes ] && classes='pass_cron pass_host pass_yumrepo pass_apt pass_vcsrepo'
+	for class in $classes; do
+		rm -rf "$fixture"
+		mkdir -p "$fixture/init.d" "$fixture/run"
+		case $class in
+		pass_vcsrepo)
+			git init -q --bare "$fixture/src.git"
+			git -C "$fixture" -c init.defaultBranch=main init -q work
+			git -C "$fixture/work" -c user.name=c3x -c user.email=c3x@example.invalid commit -q --allow-empty -m one
+			git -C "$fixture/work" push -q "$fixture/src.git" HEAD:main
+			;;
+		pass_yumrepo) mkdir -p /etc/yum.repos.d ;;
+		esac
+		drive=''
+		for n in a b c; do
+			drive="$drive Service <| title == '$n' |> { provider => base, start => '$fixture/init.d/$n start', stop => '$fixture/init.d/$n stop', status => '$fixture/init.d/$n status' }"
+			printf '#!/bin/sh\nrun=%s/run/%s log=%s/log\ncase "$1" in\n%s\n%s\n%s\n*) exit 2 ;;\nesac\n' "$fixture" "$n" "$fixture" \
+				"start) [ -e \$run ] || { touch \$run; echo '$n start' >> \$log; } ;;" \
+				"stop) if [ -e \$run ]; then rm \$run; echo '$n stop' >> \$log; fi ;;" \
+				'status) [ -e $run ] || exit 3 ;;' > "$fixture/init.d/$n"
+			chmod 0755 "$fixture/init.d/$n"
+		done
+		# Each apply's name and what's done to the host before it.
+		case $class in
+		basic) applies='first:true again:true drift:drift_a.conf stopped:down_a,drift_a.conf both:down_b,drift_a.conf started:down_a' ;;
+		stopped) applies='first:true running:up_b_c,drift_b.conf down:drift_b.conf again:true' ;;
+		execs) applies='first:true again:true drift:drift_e.conf skip:touch_skip,drift_e.conf stopped:rm_skip,down_a,drift_e.conf' ;;
+		again) applies='first:true again:true drift:drift_p.conf' ;;
+		many) applies='first:true all:drift_1.conf_2.conf_3.conf one:drift_3.conf again:true' ;;
+		from) applies='first:true one:drift_c2.conf both:drift_c1.conf_c2.conf again:true' ;;
+		klass) applies='first:true drift:drift_k.conf again:true stopped:down_b_c,drift_k.conf' ;;
+		chain) applies='first:true again:true drift:drift_p.conf' ;;
+		through) applies='first:true again:true drift:drift_t.conf' ;;
+		pass_*) applies="first:true drift:drift_${class#pass_}.conf" ;;
+		esac
+		printf '%s\n  "refresh::%s": [' "$csep" "$class"
+		csep=','
+		asep=''
+		for a in $applies; do
+			name=${a%%:*}
+			for cmd in $(printf '%s' "${a#*:}" | tr , ' '); do
+				(cd "$fixture" && $(printf '%s' "$cmd" | tr _ ' '))
+			done
+			: > "$fixture/log"
+			ok=true
+			out=$(cd / && "$puppet" apply --environmentpath "$here" --environment refresh --color=false \
+				--detailed-exitcodes -e "$drive include refresh::$class" 2>&1) ||
+				case $? in 2) ;; *) ok=false ;; esac
+			printf '%s\n    {"name": "%s", "before": "%s", "ok": %s, "changed": [%s], "refreshed": [%s], "log": [%s]}' "$asep" "$name" "${a#*:}" "$ok" \
+				"$(refs '/[a-z_]*: .*')" "$(refs ": Triggered 'refresh' from .*")" "$(sed 's/.*/"&"/' "$fixture/log" | paste -sd, -)"
+			asep=','
+		done
+		printf '\n  ]'
+	done
+	rm -rf "$fixture"
+	if [ "$1" = passes ]; then
+		crontab -r -u root > /dev/null 2>&1 || true
+		grep -v c3x-pass /etc/hosts > /tmp/conn3x-hosts || true
+		cat /tmp/conn3x-hosts > /etc/hosts
+		rm -f /etc/yum.repos.d/c3xpass.repo /etc/apt/sources.list.d/c3xpass.list
+	fi
+	printf '\n}\n'
+	;;
+alias)
+	fixture=/srv/conn3x-fixture
+	here=$PWD
+	printf '{'
+	sep=''
+	for class in apt_source cron exec file group host package service user vcsrepo yumrepo; do
+		rm -rf "$fixture"
+		mkdir -p "$fixture"
+		out=$(cd / && "$puppet" apply --noop --environmentpath "$here" --environment alias --color=false \
+			-e "include alias::$class" 2>&1) || true
+		# The probe only applies when the catalog took the reference.
+		found='"neither"'
+		if printf '%s\n' "$out" | grep -q "Could not find resource"; then
+			found=false
+		elif printf '%s\n' "$out" | grep -q 'Notify\[probe\]'; then
+			found=true
+		fi
+		printf '%s\n  "alias::%s": {"found": %s}' "$sep" "$class" "$found"
+		sep=','
+	done
+	# Which a reference by a title that's also another's name reaches,
+	# by the order puppet apply evaluates them in.
+	for class in name_first title_first; do
+		order=$(cd / && "$puppet" apply --noop --environmentpath "$here" --environment alias --color=false \
+			--verbose --evaltrace -e "include alias::$class" 2>&1 |
+			sed -n 's#^Info: .*/\(\(Package\|Notify\)\[.*\]\): Starting to evaluate the resource.*#"\1"#p' | paste -sd, -) || true
+		printf '%s\n  "alias::%s": {"order": [%s]}' "$sep" "$class" "$order"
+	done
+	rm -rf "$fixture"
+	mkdir -p "$fixture"
+	printf '%s\n  "alias::refresh": [' "$sep"
+	rsep=''
+	for run in first drift; do
+		[ $run = drift ] && echo drifted > "$fixture/x"
+		: > "$fixture/log"
+		ok=true
+		(cd / && "$puppet" apply --environmentpath "$here" --environment alias --color=false \
+			--detailed-exitcodes -e "include alias::refresh") > /dev/null 2>&1 || case $? in 2) ;; *) ok=false ;; esac
+		printf '%s\n    {"name": "%s", "ok": %s, "log": [%s]}' "$rsep" "$run" "$ok" "$(sed 's/.*/"&"/' "$fixture/log" | paste -sd, -)"
+		rsep=','
+	done
+	printf '\n  ]\n}\n'
+	rm -rf "$fixture"
+	userdel c3xalias > /dev/null 2>&1 || true
+	groupdel c3xalias > /dev/null 2>&1 || true
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias" >&2
 	exit 2
 	;;
 esac

@@ -1,0 +1,19 @@
+{
+  "alias::apt_source": {"found": true},
+  "alias::cron": {"found": true},
+  "alias::exec": {"found": false},
+  "alias::file": {"found": true},
+  "alias::group": {"found": true},
+  "alias::host": {"found": true},
+  "alias::package": {"found": true},
+  "alias::service": {"found": true},
+  "alias::user": {"found": true},
+  "alias::vcsrepo": {"found": true},
+  "alias::yumrepo": {"found": true},
+  "alias::name_first": {"order": ["Package[c3xalias-a]","Notify[n]","Package[c3xalias-b]"]},
+  "alias::title_first": {"order": ["Package[c3xalias-a]","Notify[n]","Package[c3xalias-b]"]},
+  "alias::refresh": [
+    {"name": "first", "ok": true, "log": ["titled","titled"]},
+    {"name": "drift", "ok": true, "log": ["titled","titled"]}
+  ]
+}

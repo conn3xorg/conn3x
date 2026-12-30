@@ -1,0 +1,88 @@
+{
+  "refresh::basic": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/a.conf]","Service[a]","Service[b]"], "refreshed": [], "log": ["a start","b start"]},
+    {"name": "again", "before": "true", "ok": true, "changed": [], "refreshed": [], "log": []},
+    {"name": "drift", "before": "drift_a.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/a.conf]"], "refreshed": ["Service[a]"], "log": ["a stop","a start"]},
+    {"name": "stopped", "before": "down_a,drift_a.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/a.conf]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "both", "before": "down_b,drift_a.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/a.conf]","Service[b]"], "refreshed": ["Service[a]"], "log": ["a stop","a start","b start"]},
+    {"name": "started", "before": "down_a", "ok": true, "changed": ["Service[a]"], "refreshed": [], "log": ["a start"]}
+  ],
+  "refresh::stopped": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/b.conf]"], "refreshed": ["Service[b]","Service[c]"], "log": []},
+    {"name": "running", "before": "up_b_c,drift_b.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/b.conf]","Service[b]"], "refreshed": ["Service[b]","Service[c]"], "log": ["b stop","c stop","c start"]},
+    {"name": "down", "before": "drift_b.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/b.conf]"], "refreshed": ["Service[b]","Service[c]"], "log": ["c stop","c start"]},
+    {"name": "again", "before": "true", "ok": true, "changed": [], "refreshed": [], "log": []}
+  ],
+  "refresh::execs": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/e.conf]","Service[a]"], "refreshed": ["Exec[refreshed]","Exec[guarded]"], "log": ["refreshed","guarded","a start"]},
+    {"name": "again", "before": "true", "ok": true, "changed": [], "refreshed": [], "log": []},
+    {"name": "drift", "before": "drift_e.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/e.conf]"], "refreshed": ["Exec[refreshed]","Exec[guarded]"], "log": ["refreshed","guarded"]},
+    {"name": "skip", "before": "touch_skip,drift_e.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/e.conf]"], "refreshed": ["Exec[refreshed]","Exec[guarded]"], "log": ["refreshed"]},
+    {"name": "stopped", "before": "rm_skip,down_a,drift_e.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/e.conf]","Service[a]"], "refreshed": ["Exec[refreshed]","Exec[guarded]"], "log": ["refreshed","guarded","a start"]}
+  ],
+  "refresh::again": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/p.conf]","Exec[plain]"], "refreshed": ["Exec[plain]"], "log": ["plain","plain"]},
+    {"name": "again", "before": "true", "ok": true, "changed": ["Exec[plain]"], "refreshed": [], "log": ["plain"]},
+    {"name": "drift", "before": "drift_p.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/p.conf]","Exec[plain]"], "refreshed": ["Exec[plain]"], "log": ["plain","plain"]}
+  ],
+  "refresh::many": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/1.conf]","File[/srv/conn3x-fixture/2.conf]","File[/srv/conn3x-fixture/3.conf]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "all", "before": "drift_1.conf_2.conf_3.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/1.conf]","File[/srv/conn3x-fixture/2.conf]","File[/srv/conn3x-fixture/3.conf]"], "refreshed": ["Service[a]"], "log": ["a stop","a start"]},
+    {"name": "one", "before": "drift_3.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/3.conf]"], "refreshed": ["Service[a]"], "log": ["a stop","a start"]},
+    {"name": "again", "before": "true", "ok": true, "changed": [], "refreshed": [], "log": []}
+  ],
+  "refresh::from": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/c1.conf]","File[/srv/conn3x-fixture/c2.conf]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "one", "before": "drift_c2.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/c2.conf]"], "refreshed": ["Service[a]"], "log": ["a stop","a start"]},
+    {"name": "both", "before": "drift_c1.conf_c2.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/c1.conf]","File[/srv/conn3x-fixture/c2.conf]"], "refreshed": ["Service[a]"], "log": ["a stop","a start"]},
+    {"name": "again", "before": "true", "ok": true, "changed": [], "refreshed": [], "log": []}
+  ],
+  "refresh::klass": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/k.conf]","Service[c]","Service[b]"], "refreshed": ["Exec[inner]"], "log": ["c start","b start","inner"]},
+    {"name": "drift", "before": "drift_k.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/k.conf]"], "refreshed": ["Service[b]","Exec[inner]"], "log": ["b stop","b start","inner"]},
+    {"name": "again", "before": "true", "ok": true, "changed": [], "refreshed": [], "log": []},
+    {"name": "stopped", "before": "down_b_c,drift_k.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/k.conf]","Service[c]","Service[b]"], "refreshed": ["Exec[inner]"], "log": ["c start","b start","inner"]}
+  ],
+  "refresh::chain": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/p.conf]","Service[a]"], "refreshed": ["Package[coreutils]"], "log": ["a start"]},
+    {"name": "again", "before": "true", "ok": true, "changed": [], "refreshed": [], "log": []},
+    {"name": "drift", "before": "drift_p.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/p.conf]"], "refreshed": ["Package[coreutils]","Service[a]"], "log": ["a stop","a start"]}
+  ],
+  "refresh::through": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/t.conf]","Service[a]"], "refreshed": ["Package[coreutils]"], "log": ["a start"]},
+    {"name": "again", "before": "true", "ok": true, "changed": [], "refreshed": [], "log": []},
+    {"name": "drift", "before": "drift_t.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/t.conf]"], "refreshed": ["Package[coreutils]","Service[a]"], "log": ["a stop","a start"]}
+  ],
+  "refresh::pass_file": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/file.conf]","File[/srv/conn3x-fixture/file.other]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "drift", "before": "drift_file.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/file.conf]"], "refreshed": [], "log": []}
+  ],
+  "refresh::pass_package": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/package.conf]","Service[a]"], "refreshed": ["Package[coreutils]"], "log": ["a start"]},
+    {"name": "drift", "before": "drift_package.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/package.conf]"], "refreshed": ["Package[coreutils]","Service[a]"], "log": ["a stop","a start"]}
+  ],
+  "refresh::pass_exec": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/exec.conf]","Service[a]"], "refreshed": ["Exec[between]"], "log": ["a start"]},
+    {"name": "drift", "before": "drift_exec.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/exec.conf]"], "refreshed": ["Exec[between]","Service[a]"], "log": ["a stop","a start"]}
+  ],
+  "refresh::pass_service": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/service.conf]","Service[b]","Service[a]"], "refreshed": [], "log": ["b start","a start"]},
+    {"name": "drift", "before": "drift_service.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/service.conf]"], "refreshed": ["Service[b]","Service[a]"], "log": ["b stop","b start","a stop","a start"]}
+  ],
+  "refresh::pass_user": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/user.conf]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "drift", "before": "drift_user.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/user.conf]"], "refreshed": [], "log": []}
+  ],
+  "refresh::pass_group": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/group.conf]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "drift", "before": "drift_group.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/group.conf]"], "refreshed": [], "log": []}
+  ],
+  "refresh::pass_class": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/class.conf]","File[/srv/conn3x-fixture/held]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "drift", "before": "drift_class.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/class.conf]"], "refreshed": [], "log": []}
+  ],
+  "refresh::pass_define": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/define.conf]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "drift", "before": "drift_define.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/define.conf]"], "refreshed": [], "log": []}
+  ]
+}

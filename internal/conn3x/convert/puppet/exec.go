@@ -6,6 +6,7 @@ package puppet
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -222,17 +223,34 @@ func guard(k, g string) (string, string) {
 	return "/bin/sh -c " + convert.Shq(g), ""
 }
 
+// asHandler is a note on an exec's step said of its handler.
+var asHandler = strings.NewReplacer("this step", "this handler", "a command step", "the handler", "the step's unless", "the handler's test")
+
 // exec converts an exec resource to a command step. A command step runs
 // its command once, and then only while its guards don't hold, so one with
-// no guard stays for review, as Puppet runs it on every run.
+// no guard stays for review, as Puppet runs it on every run. A refreshonly
+// one becomes a command handler instead, through the same checks.
 func (c *catalog) exec(r *resource) (string, []attr, string) {
-	if r.refreshed != "" {
-		return "", nil, "is refreshed by " + r.refreshed + ", and refresh events don't convert yet"
+	only := false
+	if v, ok := r.attrs["refreshonly"]; ok {
+		switch {
+		case v.Kind == pp.Bool:
+			only = v.Bool
+		case v.Kind == pp.String && (v.Str == "true" || v.Str == "false"):
+			only = v.Str == "true"
+		default:
+			return "", nil, "sets refreshonly to something other than true or false"
+		}
 	}
-	if _, ok := r.attrs["refreshonly"]; ok {
-		return "", nil, "has refreshonly, so Puppet runs it only when something refreshes it, and refresh events don't convert yet"
+	switch {
+	case only && r.refreshed == "":
+		return "", nil, "has refreshonly and nothing refreshes it, so Puppet never runs it"
+	case only && r.notifies:
+		return "", nil, "has refreshonly and refreshes another resource when it runs, and a handler can't notify"
+	case !only && r.refreshed != "":
+		return "", nil, "is refreshed by " + r.refreshed + " without refreshonly, so Puppet runs it when its guards say to and again on each refresh, as OpenVox did; a command step runs it once"
 	}
-	if why := other(r, "command", "creates", "unless", "onlyif", "cwd", "path", "environment", "user", "tries", "try_sleep", "provider", "returns", "logoutput"); why != "" {
+	if why := other(r, "command", "creates", "unless", "onlyif", "cwd", "path", "environment", "user", "tries", "try_sleep", "provider", "returns", "logoutput", "refreshonly"); why != "" {
 		return "", nil, why
 	}
 	posix := true
@@ -368,6 +386,8 @@ func (c *catalog) exec(r *resource) (string, []attr, string) {
 		}
 	}
 	switch {
+	case only:
+		// The handler's command runs the guards, as that user.
 	case nGuards > 0 && hasUser:
 		return "", nil, "runs as " + user + ", and Puppet runs its unless and onlyif as that user too, where a command step's unless runs as the login"
 	case len(terms) == 0 && len(onlyIf) == 0:
@@ -396,21 +416,42 @@ func (c *catalog) exec(r *resource) (string, []attr, string) {
 	if why := tries(r); why != "" {
 		return "", nil, why
 	}
-	r.notes = append(r.notes, plainNote, againNote, timeoutNote)
+	notes := []string{plainNote, againNote, timeoutNote}
+	if only {
+		notes = []string{plainNote, timeoutNote}
+	}
 	if hasUser {
-		r.notes = append(r.notes, userHomeNote)
+		notes = append(notes, userHomeNote)
 	} else {
-		r.notes = append(r.notes, homeNote)
+		notes = append(notes, homeNote)
 	}
 	if !hasCwd {
-		r.notes = append(r.notes, cwdNote)
+		notes = append(notes, cwdNote)
 	}
 	if nGuards > 0 {
-		r.notes = append(r.notes, missingNote)
+		notes = append(notes, missingNote)
 	}
-	if r.retry != nil {
-		r.notes = append(r.notes, retryNote)
+	if r.retry != nil && !only {
+		notes = append(notes, retryNote)
 	}
+	if only && len(r.notifiers) == 0 {
+		// What refreshes it holds no resource, so Puppet never runs it.
+		r.notes = append(r.notes, neverRuns)
+		return "", nil, ""
+	}
+	if only {
+		if r.retry != nil {
+			notes = append(notes, handlerRetryNote)
+		}
+		for _, n := range notes {
+			r.notes = append(r.notes, asHandler.Replace(n))
+		}
+		// The guards fold into the command, and user and environment carry
+		// over.
+		execHandler(r, cd, cmd, terms, slices.DeleteFunc(attrs, func(a attr) bool { return a.k != "user" && a.k != "environment" }))
+		return "", nil, ""
+	}
+	r.notes = append(r.notes, notes...)
 	if doneTerms == 0 {
 		return "command", attrs, onlyIfOnlyWhy
 	}

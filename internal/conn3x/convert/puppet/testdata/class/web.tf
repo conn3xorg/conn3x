@@ -94,17 +94,30 @@ circuit "web" {
       path    = "/etc/motd"
       content = "hi"
     }
+    notify = [handler.service_reloaded]
   }
 
   # TODO(convert): Resource Package[vim] (modules/web/manifests/extra.pp line 2) has ensure => purged, which the converter doesn't convert.
 
   # TODO(convert): Resource Service[other] (modules/web/manifests/extra.pp line 3) sets hasrestart, which the converter doesn't convert.
 
-  # TODO(convert): Resource Service[quiet] (modules/web/manifests/extra.pp line 4) sets neither ensure nor enable, so Puppet only restarts it when something refreshes it, and refresh events don't convert yet.
+  # TODO(convert): Resource Service[quiet] (modules/web/manifests/extra.pp line 4) sets neither ensure nor enable, and nothing refreshes it, so it leaves a step nothing to do.
 
   # TODO(convert): Resource Package[yum-utils] (modules/web/manifests/extra.pp line 6) is in a case on line 5 whose subject reads $facts, which comes from the host, and convert puppet -class doesn't read facts yet.
 
-  # TODO(convert): Resource Service[reloaded] (modules/web/manifests/extra.pp line 9) is refreshed by a relationship at modules/web/manifests/extra.pp line 10, and refresh events don't convert yet.
+  # Puppet: modules/web/manifests/extra.pp line 9, Service[reloaded]
+  # TODO(convert): On the first apply the steps that notify this handler are new to Conn3x, so it runs once even where Puppet would find nothing changed.
+  # TODO(convert): Puppet doesn't restart the service when the same run started it, as OpenVox did; the handler still runs then, so that apply restarts it once more.
+  step "service_reloaded" {
+    service {
+      name  = "reloaded"
+      state = "started"
+    }
+  }
+
+  # Puppet refreshes Service[reloaded] here.
+  flush "restart_service_reloaded" {
+  }
 
   # Puppet: modules/web/manifests/site.pp line 2, Package[site-shop]
   step "package_site_shop" {
@@ -119,6 +132,13 @@ circuit "web" {
       name    = "site-shop"
       state   = "stopped"
       enabled = false
+    }
+  }
+
+  handler "service_reloaded" {
+    service {
+      name   = "reloaded"
+      action = "restart"
     }
   }
 }

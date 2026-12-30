@@ -29,7 +29,7 @@ func TestConvertClass(t *testing.T) {
 	if string(res.HCL) != string(want) {
 		t.Errorf("got:\n%s", res.HCL)
 	}
-	if res.Converted != 10 || len(res.Review) != 5 || len(res.Notes) != 5 || res.Unit != "resource" {
+	if res.Converted != 11 || len(res.Review) != 4 || len(res.Notes) != 7 || res.Unit != "resource" {
 		t.Errorf("converted %d, %d for review, %d notes, counting %ss", res.Converted, len(res.Review), len(res.Notes), res.Unit)
 	}
 }
@@ -139,7 +139,7 @@ func TestConvertClassCases(t *testing.T) {
 		{"refresh through a class", map[string]string{
 			"a/manifests/init.pp": "class a {\n  package { 'x': } ~> Class['b']\n  contain b\n}\n",
 			"b/manifests/init.pp": "class b {\n  service { 'y': ensure => running }\n}\n"},
-			"step package_x\nreview Service[y] modules/b/manifests/init.pp:2 is refreshed by a relationship at modules/a/manifests/init.pp line 2, and refresh events don't convert yet\n"},
+			"step package_x\nstep service_y\nnote Service[y] " + firstHandler + "\nnote Service[y] " + extraRestart + "\n"},
 		{"require function", map[string]string{
 			"a/manifests/init.pp": "class a {\n  package { 'first': }\n  require b\n}\n",
 			"b/manifests/init.pp": "class b {\n  package { 'b': }\n}\n"},

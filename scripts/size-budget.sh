@@ -306,7 +306,39 @@ set -euo pipefail
 # task's own method (#1961), grow the converters from 5,311,098 to
 # 5,320,729 bytes locally on main at a665790d, mostly the reasons. 5,271
 # bytes to spare.
-converter_budget=5326000
+# 5,177 KB (30 Dec 2026): convert puppet's refresh events, to handlers
+# and flushes, refreshonly execs to command handlers (#541, PR 6 of its
+# design), grow the converters from 5,148,977 bytes on main at cd284a18
+# to 5,171,741 locally, 22,764 more. Its scan's fixes, which leave a
+# refreshed resource that refreshes another for review, put it at
+# 5,176,058. 942 bytes to spare.
+# 5,181 KB (30 Dec 2026): the rescan's fixes, which pass a refresh on
+# only through the types OpenVox passed one through, put the converters
+# at 5,176,451 bytes locally, 549 under the old budget. 4,549 bytes to
+# spare.
+# 5,262 KB (30 Dec 2026): rebased onto main at baa27eec, whose
+# converters measure 5,229,647 bytes, PR 6's refresh events, with both
+# scans' fixes and cron, host, yumrepo, apt::source and vcsrepo placed in
+# its pass-on rule as passes.openvox.json records, put them at 5,257,521,
+# 27,874 more. 4,479 bytes to spare.
+# 5,313 KB (30 Dec 2026): rebased onto main at 88e66f87, whose
+# converters measure 5,277,762 bytes, PR 6's refresh events, with its
+# scans' fixes and pass-on rule, put them at 5,307,902, 30,140 more.
+# 5,098 bytes to spare.
+# 5,344 KB (30 Dec 2026): rebased onto main at a665790d, whose
+# converters measure 5,311,098 bytes, PR 6's refresh events, with its
+# scans' fixes and pass-on rule, put them at 5,338,689, 27,591 more.
+# 5,311 bytes to spare.
+# 5,346 KB (30 Dec 2026): the next scans' fixes, which find an exec by
+# its title alone, let a title take a reference from another's name, and
+# leave for review a reference Puppet may find by an alias, a file
+# path's other spelling or a defined type's name, put them at 5,341,480
+# bytes locally, 2,520 under the old budget. 4,520 bytes to spare.
+# 5,356 KB (30 Dec 2026): rebased onto main at c565092b, whose
+# converters measure 5,320,711 bytes, PR 6's refresh events, with all
+# its scans' fixes, put them at 5,351,006, 30,295 more. 4,994 bytes to
+# spare.
+converter_budget=5356000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -509,7 +541,24 @@ converter_budget=5326000
 # and doas persist records deleted before the command, grow the rest from
 # 3,446,281 to 3,455,121 bytes locally on main at a665790d. 5,879 bytes
 # to spare.
-rest_budget=3461000
+# 3,414 KB (30 Dec 2026): the same PR grows the rest from 3,403,199
+# bytes on main at cd284a18 to 3,409,200 locally, mostly the command's
+# help, its scan's fixes to 3,409,471, and the rescan's to 3,409,559.
+# 4,441 bytes to spare.
+# 3,418 KB (30 Dec 2026): rebased onto main at baa27eec, whose rest
+# measures 3,406,662 bytes, the same PR puts it at 3,413,074, 6,412 more,
+# mostly the command's help. 4,926 bytes to spare.
+# 3,424 KB (30 Dec 2026): rebased onto main at 88e66f87, whose rest
+# measures 3,415,543 bytes, the same PR puts it at 3,419,402, 3,859 more,
+# mostly the command's help. 4,598 bytes to spare.
+# 3,426 KB (30 Dec 2026): rebased onto main at a665790d, whose rest
+# measures 3,414,476 bytes, the same PR puts it at 3,420,871, 6,395 more,
+# mostly the command's help, and the next scans' fixes at 3,420,948.
+# 5,052 bytes to spare.
+# 3,467 KB (30 Dec 2026): rebased onto main at c565092b, whose rest
+# measures 3,455,418 bytes, the same PR puts it at 3,461,969, 6,551 more,
+# mostly the command's help. 5,031 bytes to spare.
+rest_budget=3467000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

@@ -75,8 +75,8 @@ func TestExecCases(t *testing.T) {
 	for _, c := range []struct{ name, body, want string }{
 		{"no guard", "exec { 'x': command => '/bin/true' }", at + "has no unless, onlyif, creates or refreshonly; Puppet runs it on every run, a command step only once\n"},
 		{"only onlyif", "exec { 'x': command => '/bin/true', onlyif => '/bin/true' }", at + onlyIfOnlyWhy + "\n"},
-		{"refreshonly", "exec { 'x': command => '/bin/true', refreshonly => true }", at + "has refreshonly, so Puppet runs it only when something refreshes it, and refresh events don't convert yet\n"},
-		{"refreshed", "exec { 'x': command => '/bin/true', creates => '/x', subscribe => Package['p'] }\n  package { 'p': }", "step package_p\n" + at + "is refreshed by a relationship at modules/a/manifests/init.pp line 2, and refresh events don't convert yet\n"},
+		{"refreshonly", "exec { 'x': command => '/bin/true', refreshonly => true }", at + "has refreshonly and nothing refreshes it, so Puppet never runs it\n"},
+		{"refreshed", "exec { 'x': command => '/bin/true', creates => '/x', subscribe => Package['p'] }\n  package { 'p': }", "step package_p\n" + at + "is refreshed by a relationship at modules/a/manifests/init.pp line 2 without refreshonly, so Puppet runs it when its guards say to and again on each refresh, as OpenVox did; a command step runs it once\n"},
 		{"refresh", "exec { 'x': command => '/bin/true', creates => '/x', refresh => '/bin/false' }", at + "sets refresh, which the converter doesn't convert\n"},
 		{"returns", "exec { 'x': command => '/bin/true', creates => '/x', returns => [0, 1] }", at + "sets returns to something other than 0, and a command step fails on any other exit status\n"},
 		{"umask", "exec { 'x': command => '/bin/true', creates => '/x', umask => '077' }", at + "sets umask, which the converter doesn't convert\n"},
