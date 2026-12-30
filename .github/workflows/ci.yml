@@ -263,8 +263,14 @@ jobs:
   # class of the users fixture left, for TestUsersMatchOpenVox.
   # dupes.openvox.json is which catalogs declaring two resources by one
   # name puppet apply refuses, and dupes-forge.openvox.json, on Debian,
-  # the same for vcsrepo and apt::source, for TestDupesMatchOpenVox. Both
-  # jobs install
+  # the same for vcsrepo and apt::source, for TestDupesMatchOpenVox.
+  # refresh.openvox.json is what each class of the refresh fixture
+  # changed, refreshed and logged over several runs, for
+  # TestRefreshMatchesOpenVox, and passes.openvox.json, on Debian, which
+  # of cron, host, yumrepo, apt::source and vcsrepo pass a refresh on,
+  # for TestRefreshPassesOnMatchesOpenVox. alias.openvox.json, on Debian,
+  # is which types a reference by namevar finds, for
+  # TestAliasMatchesOpenVox. Both jobs install
   # openvox-agent from Vox Pupuli's repositories, never Perforce's Puppet
   # Core builds, checked against the SHA-256 in openvox.sha256, in images
   # pinned by digest, so a new OpenVox is a deliberate bump. The cron,
@@ -284,7 +290,8 @@ jobs:
       - name: OpenVox reads every fixture and gives the values checked in
         working-directory: internal/conn3x/convert/puppet/testdata
         run: |
-          apt-get update -qq && apt-get install -y -qq curl ca-certificates cron git gpg > /dev/null
+          # procps has the kill Puppet's base service provider needs.
+          apt-get update -qq && apt-get install -y -qq curl ca-certificates cron git gpg procps > /dev/null
           pkg=openvox-agent_9.5.0-1+debian13_amd64.deb
           mkdir /tmp/ov
           curl -fsSLo /tmp/ov/$pkg https://apt.voxpupuli.org/pool/openvox9/o/openvox-agent/$pkg
@@ -302,6 +309,8 @@ jobs:
           diff -u written.openvox.json /tmp/written.openvox.json
           sh puppet.gen.sh guards > /tmp/guards.openvox.json
           diff -u guards.openvox.json /tmp/guards.openvox.json
+          sh puppet.gen.sh refresh > /tmp/refresh.openvox.json
+          diff -u refresh.openvox.json /tmp/refresh.openvox.json
           mkdir -p /etc/puppetlabs/code/modules
           for m in apt-11.5.0 stdlib-10.2.0 vcsrepo-8.0.0; do
             f=puppetlabs-$m.tar.gz
@@ -311,7 +320,7 @@ jobs:
             mkdir /etc/puppetlabs/code/modules/${m%-*}
             tar -xzf /tmp/ov/$f -C /etc/puppetlabs/code/modules/${m%-*} --strip-components=1 --no-same-owner
           done
-          for r in cron hosts apt git; do
+          for r in cron hosts apt git passes alias; do
             sh puppet.gen.sh $r > /tmp/$r.openvox.json
             diff -u $r.openvox.json /tmp/$r.openvox.json
           done
@@ -354,6 +363,8 @@ jobs:
           diff -u guards.openvox.json /tmp/guards.openvox.json
           sh puppet.gen.sh yum > /tmp/yum.openvox.json
           diff -u yum.openvox.json /tmp/yum.openvox.json
+          sh puppet.gen.sh refresh > /tmp/refresh.openvox.json
+          diff -u refresh.openvox.json /tmp/refresh.openvox.json
           sh puppet.gen.sh lookup > /tmp/lookup.openvox.json
           diff -u lookup.openvox.json /tmp/lookup.openvox.json
           sh puppet.gen.sh users > /tmp/users-rpm.openvox.json

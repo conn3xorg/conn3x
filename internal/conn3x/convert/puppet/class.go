@@ -234,7 +234,10 @@ type resource struct {
 	why        string
 	notes      []string
 	node       int
-	refreshed  string // what refreshes it
+	refreshed  string      // what refreshes it
+	notifiers  []*resource // the resources whose changes refresh it
+	notifies   bool        // it refreshes another resource
+	handler    *handler    // what a refresh of it runs, once step settles it
 	prio       int
 	secret     bool // its title holds a secret, so it's never shown
 	inBranch   bool // it's in a branch the converter can't settle
@@ -1311,13 +1314,15 @@ func (c *catalog) add(typ, title string, secret bool, file string, line int, att
 	r.node = c.newNode(r)
 	r.prio = len(c.resources)
 	c.resources = append(c.resources, r)
-	if c.index[key] == nil {
+	// A title takes the entry from another's name, as Puppet finds a
+	// resource by its title first; a name never takes one from a title.
+	if old := c.index[key]; old == nil || old.title != title {
 		c.index[key] = r
 	}
 	if c.titled[key] == nil {
 		c.titled[key] = r
 	}
-	if n, ok := attrs[namevar(typ)]; ok && n.Kind == pp.String {
+	if n, ok := attrs[namevar(typ)]; ok && n.Kind == pp.String && namevar(typ) != "" {
 		if ak := refKey(typ, n.Str); c.index[ak] == nil {
 			c.index[ak] = r
 		}
@@ -1329,13 +1334,16 @@ func (c *catalog) add(typ, title string, secret bool, file string, line int, att
 	return r
 }
 
-// namevar is the attribute Puppet also finds a resource of typ by.
+// namevar is the attribute Puppet also finds a resource of typ by, or
+// "" for none. An exec isn't found by its command, as alias.openvox.json
+// records: Puppet refuses a reference to one by its command, and finds
+// an exec titled with another's command by that title alone.
 func namevar(typ string) string {
 	switch typ {
 	case "file", "tidy", "vcsrepo":
 		return "path"
 	case "exec":
-		return "command"
+		return ""
 	}
 	return "name"
 }
@@ -1469,6 +1477,9 @@ func (c *catalog) ends(v pp.Value) ([]int, []*resource, string) {
 			if t.Secret || v.Secret {
 				title = hidden
 			}
+			if !t.Secret && !v.Secret && c.mayFind(typ, t.Str) {
+				return nil, nil, "names " + refOf(v.Str, title) + ", which the converter doesn't find, though Puppet may, " + mayFind
+			}
 			return nil, nil, "names " + refOf(v.Str, title) + ", which isn't in the catalog"
 		}
 		out = append(out, k.start, k.end)
@@ -1522,11 +1533,11 @@ func (c *catalog) relate() {
 			continue
 		}
 		var from, to []int
-		var reach []*resource
+		var reach, by []*resource
 		var why string
 		if r.fromC != nil {
-			from = []int{r.fromC.start, r.fromC.end}
-		} else if from, _, why = c.ends(r.from); why != "" {
+			from, by = []int{r.fromC.start, r.fromC.end}, c.within(r.fromC)
+		} else if from, by, why = c.ends(r.from); why != "" {
 			c.badRef(r, why)
 			continue
 		}
@@ -1543,11 +1554,15 @@ func (c *catalog) relate() {
 			}
 		}
 		if r.refresh {
-			by := "a relationship at " + r.file + " line " + strconv.Itoa(r.line)
+			at := "a relationship at " + r.file + " line " + strconv.Itoa(r.line)
 			for _, x := range reach {
 				if x.refreshed == "" {
-					x.refreshed = by
+					x.refreshed = at
 				}
+				x.notifiers = append(x.notifiers, by...)
+			}
+			for _, n := range by {
+				n.notifies = n.notifies || len(reach) > 0
 			}
 		}
 	}
@@ -1585,6 +1600,17 @@ func (c *catalog) inBranch(r *rel) {
 // Puppet refuses the catalog for, unless a class left for review could
 // have declared it.
 func (c *catalog) badRef(r *rel, why string) {
+	if strings.Contains(why, mayFind) {
+		// Puppet may find it, so the catalog stands and what it names
+		// stays for review.
+		if r.src != nil && r.src.why == "" {
+			r.src.why = "has a relationship that " + why
+		}
+		if r.src == nil {
+			c.reviewRel(r, "is in a relationship at "+r.file+" line "+strconv.Itoa(r.line)+" that "+why)
+		}
+		return
+	}
 	if !c.reviewing {
 		c.fail(r.file, r.line, "has a relationship that "+why+", so Puppet refuses the catalog")
 		return
@@ -1592,6 +1618,75 @@ func (c *catalog) badRef(r *rel, why string) {
 	if r.src != nil && r.src.why == "" {
 		r.src.why = "has a relationship that " + why + ", which a class left for review may declare"
 	}
+	if r.src == nil {
+		c.reviewRel(r, "is in a relationship at "+r.file+" line "+strconv.Itoa(r.line)+" that "+why+", which a class left for review may declare")
+	}
+}
+
+// reviewRel leaves what a chain names on either side that is in the
+// catalog for review, as a chain names no resource of its own.
+func (c *catalog) reviewRel(r *rel, at string) {
+	var reach []*resource
+	for _, side := range []pp.Value{r.from, r.to} {
+		reach = append(reach, c.found(side)...)
+	}
+	for _, k := range []*container{r.fromC, r.toC} {
+		if k != nil {
+			reach = append(reach, c.within(k)...)
+		}
+	}
+	for _, x := range reach {
+		if x.why == "" {
+			x.why = at
+		}
+	}
+}
+
+// mayFind ends the reason for a reference Puppet may find where the
+// converter doesn't.
+const mayFind = "by an alias, another spelling of a file's path, or a defined type's name"
+
+// mayFind is whether Puppet may find typ[title], which the converter
+// doesn't: a file whose path is title spelled another way, a resource of
+// typ with an alias, or an instance of typ with a name parameter.
+func (c *catalog) mayFind(typ, title string) bool {
+	for _, r := range c.resources {
+		switch {
+		case r.typ != typ:
+		case r.attrs["alias"].Kind != 0:
+			return true
+		case typ == "file":
+			p := r.title
+			if v, ok := r.attrs["path"]; ok && v.Kind == pp.String {
+				p = v.Str
+			}
+			if cleanPath(p) == cleanPath(title) {
+				return true
+			}
+		}
+	}
+	for _, in := range c.instances {
+		if in.typ == typ && in.params["name"].Kind != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// found are the resources the references in v reach that are in the
+// catalog, leaving out those that aren't.
+func (c *catalog) found(v pp.Value) []*resource {
+	if v.Kind == pp.Array {
+		var out []*resource
+		for _, it := range v.Items {
+			out = append(out, c.found(it)...)
+		}
+		return out
+	}
+	if _, reach, why := c.ends(v); why == "" {
+		return reach
+	}
+	return nil
 }
 
 // autorequire adds the relationships Puppet adds by itself, where it
@@ -1932,35 +2027,44 @@ func (c *catalog) write(name string) {
 		cb.AppendNewline()
 		convert.Comment(cb, "TODO(convert): "+is.Task+" ("+is.File+" line "+strconv.Itoa(is.Line)+") "+is.Reason+".")
 	}
-	used := map[string]int{}
-	for _, r := range c.sorted {
-		cb.AppendNewline()
-		block, attrs, why := c.hostStep(r)
-		if why != "" {
-			c.res.Review = append(c.res.Review, convert.Issue{Task: r.ref(), File: r.file, Line: r.line, Reason: why})
-			convert.Comment(cb, "TODO(convert): Resource "+r.ref()+" ("+r.file+" line "+strconv.Itoa(r.line)+") "+why+".")
+	items := c.wire()
+	for i, r := range c.sorted {
+		it := items[i]
+		if it.why != "" {
+			cb.AppendNewline()
+			c.res.Review = append(c.res.Review, convert.Issue{Task: r.ref(), File: r.file, Line: r.line, Reason: it.why})
+			convert.Comment(cb, "TODO(convert): Resource "+r.ref()+" ("+r.file+" line "+strconv.Itoa(r.line)+") "+it.why+".")
 			continue
 		}
 		c.res.Converted++
-		convert.Comment(cb, "Puppet: "+r.file+" line "+strconv.Itoa(r.line)+", "+r.ref())
-		for _, n := range r.notes {
-			convert.Comment(cb, "TODO(convert): "+n)
-			c.res.Notes = append(c.res.Notes, convert.Issue{Task: r.ref(), File: r.file, Line: r.line, Reason: n})
+		if it.block != "" || r.handler == nil {
+			cb.AppendNewline()
+			c.heading(cb, r)
 		}
-		sb := cb.AppendNewBlock("step", []string{convert.Unique(convert.Slug(r.typ+"_"+r.title), used)}).Body()
-		if r.retry != nil {
-			rb := sb.AppendNewBlock("retry", nil).Body()
-			for _, a := range r.retry {
-				rb.SetAttributeValue(a.k, a.v)
+		if it.block != "" {
+			sb := cb.AppendNewBlock("step", []string{it.label}).Body()
+			c.module(sb, r, it.block, it.attrs)
+			if it.notify != nil {
+				sb.SetAttributeRaw("notify", ident("["+strings.Join(it.notify, ", ")+"]"))
 			}
 		}
-		bb := sb.AppendNewBlock(block, nil).Body()
-		for _, a := range attrs {
-			if a.raw != "" {
-				bb.SetAttributeRaw(a.k, ident(a.raw))
-			} else {
-				bb.SetAttributeValue(a.k, a.v)
+		if it.flush != "" {
+			cb.AppendNewline()
+			at := "Puppet refreshes " + convert.And(it.flushed) + " here."
+			if it.late != nil {
+				at += " The flush also runs the handler of " + convert.And(it.late) + ", which Puppet refreshed earlier."
 			}
+			convert.Comment(cb, at)
+			cb.AppendNewBlock("flush", []string{it.flush})
+		}
+	}
+	for i, r := range c.sorted {
+		if it := items[i]; it.why == "" && r.handler != nil {
+			cb.AppendNewline()
+			if it.block == "" {
+				c.heading(cb, r)
+			}
+			c.module(cb.AppendNewBlock("handler", []string{it.label}).Body(), r, r.handler.block, r.handler.attrs)
 		}
 	}
 	if c.hostUsed {
@@ -2086,10 +2190,11 @@ func (c *catalog) pkg(r *resource) (string, []attr, string) {
 }
 
 func (c *catalog) svc(r *resource) (string, []attr, string) {
+	take := []string{"ensure", "enable", "name"}
 	if r.refreshed != "" {
-		return "", nil, "is refreshed by " + r.refreshed + ", and refresh events don't convert yet"
+		take = append(take, "hasrestart", "restart")
 	}
-	if why := other(r, "ensure", "enable", "name"); why != "" {
+	if why := other(r, take...); why != "" {
 		return "", nil, why
 	}
 	name := r.title
@@ -2107,8 +2212,8 @@ func (c *catalog) svc(r *resource) (string, []attr, string) {
 	if why != "" {
 		return "", nil, why
 	}
-	if !hasEnsure && !hasEnable {
-		return "", nil, "sets neither ensure nor enable, so Puppet only restarts it when something refreshes it, and refresh events don't convert yet"
+	if !hasEnsure && !hasEnable && r.refreshed == "" {
+		return "", nil, "sets neither ensure nor enable, and nothing refreshes it, so it leaves a step nothing to do"
 	}
 	if hasEnsure {
 		switch ensure {
@@ -2131,6 +2236,17 @@ func (c *catalog) svc(r *resource) (string, []attr, string) {
 			attrs = append(attrs, attr{k: "masked", v: cty.True})
 		default:
 			return "", nil, "has enable => " + enable + ", which the converter doesn't convert"
+		}
+	}
+	if r.refreshed != "" {
+		if why := svcHandler(r, name, ensure, hasEnsure); why != "" {
+			return "", nil, why
+		}
+		if !hasEnsure && !hasEnable {
+			if r.handler == nil {
+				return "", nil, "sets neither ensure nor enable, and what refreshes it holds no resource, so it leaves a step nothing to do"
+			}
+			return "", nil, ""
 		}
 	}
 	return "service", attrs, ""

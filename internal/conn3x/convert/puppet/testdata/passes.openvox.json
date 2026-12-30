@@ -1,0 +1,22 @@
+{
+  "refresh::pass_cron": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/cron.conf]","Cron[c3x-pass]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "drift", "before": "drift_cron.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/cron.conf]"], "refreshed": [], "log": []}
+  ],
+  "refresh::pass_host": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/host.conf]","Host[c3x-pass]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "drift", "before": "drift_host.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/host.conf]"], "refreshed": [], "log": []}
+  ],
+  "refresh::pass_yumrepo": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/yumrepo.conf]","Yumrepo[c3xpass]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "drift", "before": "drift_yumrepo.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/yumrepo.conf]"], "refreshed": [], "log": []}
+  ],
+  "refresh::pass_apt": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/apt.conf]","File[sources.list]","File[preferences]","Service[a]"], "refreshed": ["Exec[apt_update]"], "log": ["a start"]},
+    {"name": "drift", "before": "drift_apt.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/apt.conf]"], "refreshed": [], "log": []}
+  ],
+  "refresh::pass_vcsrepo": [
+    {"name": "first", "before": "true", "ok": true, "changed": ["File[/srv/conn3x-fixture/vcsrepo.conf]","Vcsrepo[/srv/conn3x-fixture/checkout]","Service[a]"], "refreshed": [], "log": ["a start"]},
+    {"name": "drift", "before": "drift_vcsrepo.conf", "ok": true, "changed": ["File[/srv/conn3x-fixture/vcsrepo.conf]"], "refreshed": [], "log": []}
+  ]
+}

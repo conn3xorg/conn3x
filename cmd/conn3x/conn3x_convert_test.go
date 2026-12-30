@@ -404,7 +404,7 @@ func TestConvertPuppetHiera(t *testing.T) {
 func TestConvertPuppetClass(t *testing.T) {
 	repo := "../../internal/conn3x/convert/puppet/testdata/class"
 	var out, errOut bytes.Buffer
-	if code := runConvertPuppet(repo, false, "web", "", &out, &errOut); code != 3 || !strings.HasPrefix(errOut.String(), "Converted 10 resources. 5 things need you") || !strings.Contains(out.String(), `step "package_nginx"`) {
+	if code := runConvertPuppet(repo, false, "web", "", &out, &errOut); code != 3 || !strings.HasPrefix(errOut.String(), "Converted 11 resources. 4 things need you") || !strings.Contains(out.String(), `step "package_nginx"`) {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 	file := filepath.Join(t.TempDir(), "web.tf")
