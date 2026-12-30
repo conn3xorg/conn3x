@@ -301,7 +301,12 @@ set -euo pipefail
 # type instances, by one key, and a user's comment and shell read per
 # host, grow the converters from 5,277,762 to 5,310,987 bytes locally on
 # main at 88e66f87. 5,013 bytes to spare.
-converter_budget=5316000
+# 5,326 KB (30 Dec 2026): convert ansible carrying a play's become_method
+# su, and doas with a become password, to the ssh block, and reviewing a
+# task's own method (#1961), grow the converters from 5,311,098 to
+# 5,320,729 bytes locally on main at a665790d, mostly the reasons. 5,271
+# bytes to spare.
+converter_budget=5326000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -491,7 +496,13 @@ converter_budget=5316000
 # part of PR 9), with the scan's fixes, mostly its help, grows the rest
 # from 3,406,662 to 3,415,543 bytes locally on main at baa27eec. 4,457
 # bytes to spare.
-rest_budget=3420000
+# 3,452 KB (30 Dec 2026): become through su, and doas with a password,
+# on a terminal (#1961), with its prompt checks, its refusals and the ssh
+# block's help, grows the rest from 3,414,476 to 3,446,281 bytes locally
+# on main at a665790d: about 21 KB of named symbols, mostly runTerminal
+# and its helpers, and their function tables and strings. 5,719 bytes to
+# spare.
+rest_budget=3452000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
