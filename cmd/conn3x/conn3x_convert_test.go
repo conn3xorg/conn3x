@@ -399,11 +399,12 @@ func TestConvertPuppetHiera(t *testing.T) {
 }
 
 // convert puppet -class writes the circuit for a class to stdout or -out,
-// and exits 3 with what needs review; it takes -class or -hiera, not both.
+// with the files it reads beside it, and exits 3 with what needs review;
+// it takes -class or -hiera, not both.
 func TestConvertPuppetClass(t *testing.T) {
 	repo := "../../internal/conn3x/convert/puppet/testdata/class"
 	var out, errOut bytes.Buffer
-	if code := runConvertPuppet(repo, false, "web", "", &out, &errOut); code != 3 || !strings.HasPrefix(errOut.String(), "Converted 9 resources. 6 things need you") || !strings.Contains(out.String(), `step "package_nginx"`) {
+	if code := runConvertPuppet(repo, false, "web", "", &out, &errOut); code != 3 || !strings.HasPrefix(errOut.String(), "Converted 10 resources. 5 things need you") || !strings.Contains(out.String(), `step "package_nginx"`) {
 		t.Fatalf("exited %d: %s", code, errOut.String())
 	}
 	file := filepath.Join(t.TempDir(), "web.tf")
@@ -413,6 +414,19 @@ func TestConvertPuppetClass(t *testing.T) {
 	}
 	if b, err := os.ReadFile(file); err != nil || !bytes.Equal(b, out.Bytes()) {
 		t.Errorf("-out wrote %d bytes, %v", len(b), err)
+	}
+	// A source is copied beside the circuit with -out, and only named without.
+	written := "../../internal/conn3x/convert/puppet/testdata/written"
+	errOut.Reset()
+	if code := runConvertPuppet(written, false, "written::basic", "", io.Discard, &errOut); code != 0 || !strings.HasPrefix(errOut.String(), "Warning: the circuit reads 2 files") {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	file = filepath.Join(t.TempDir(), "basic.tf")
+	if code := runConvertPuppet(written, false, "written::basic", file, io.Discard, &errOut); code != 0 {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(filepath.Dir(file), "files", "written", "sub", "app.conf")); err != nil || string(b) != "listen = 8080\n" {
+		t.Errorf("-out wrote %q, %v", b, err)
 	}
 	errOut.Reset()
 	if code := runConvertPuppet(repo, true, "web", "x", io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), "takes one of -class or -hiera") {

@@ -40,6 +40,7 @@ func TestOrderMatchesOpenVox(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer c.root.Close()
 			if w.Cycle != "" {
 				if !strings.Contains(c.failed, w.Cycle) {
 					t.Errorf("got %q, want the cycle %s", c.failed, w.Cycle)

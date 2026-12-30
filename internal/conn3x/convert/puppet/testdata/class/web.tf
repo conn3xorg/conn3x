@@ -87,7 +87,14 @@ circuit "web" {
     }
   }
 
-  # TODO(convert): Resource File[/etc/motd] (modules/web/manifests/init.pp line 19) is a file, which convert puppet doesn't convert yet.
+  # Puppet: modules/web/manifests/init.pp line 19, File[/etc/motd]
+  # TODO(convert): Set mode if this file isn't meant to be 0644. The resource sets none, so Puppet leaves the mode of one that's already there, and OpenVox created a new one 0644 under the umask 022 it ran with; this step sets 0644.
+  step "file_etc_motd" {
+    file {
+      path    = "/etc/motd"
+      content = "hi"
+    }
+  }
 
   # TODO(convert): Resource Package[vim] (modules/web/manifests/extra.pp line 2) has ensure => purged, which the converter doesn't convert.
 

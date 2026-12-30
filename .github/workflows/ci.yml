@@ -247,7 +247,9 @@ jobs:
   # which TestOrderMatchesOpenVox holds convert puppet -class's sort to;
   # it applies them for real, so only in these containers. parse.openvox.json
   # is which manifests puppet parser validate refuses, for
-  # TestParseMatchesOpenVox. Both jobs install
+  # TestParseMatchesOpenVox. written.openvox.json is what each class of
+  # the written fixture left under /srv/conn3x-fixture, and whether its run
+  # failed, for TestWrittenMatchesOpenVox. Both jobs install
   # openvox-agent from Vox Pupuli's repositories, never Perforce's Puppet
   # Core builds, checked against the SHA-256 in openvox.sha256, in images
   # pinned by digest, so a new OpenVox is a deliberate bump.
@@ -276,6 +278,8 @@ jobs:
           diff -u order.openvox.json /tmp/order.openvox.json
           sh puppet.gen.sh parse > /tmp/parse.openvox.json
           diff -u parse.openvox.json /tmp/parse.openvox.json
+          sh puppet.gen.sh written > /tmp/written.openvox.json
+          diff -u written.openvox.json /tmp/written.openvox.json
 
   openvox-fixtures-rpm:
     runs-on: ubuntu-24.04
@@ -301,6 +305,8 @@ jobs:
           diff -u order.openvox.json /tmp/order.openvox.json
           sh puppet.gen.sh parse > /tmp/parse.openvox.json
           diff -u parse.openvox.json /tmp/parse.openvox.json
+          sh puppet.gen.sh written > /tmp/written.openvox.json
+          diff -u written.openvox.json /tmp/written.openvox.json
 
   chef-ruby-oracle:
     runs-on: ubuntu-24.04

@@ -52,6 +52,7 @@ func FuzzConvertClass(f *testing.F) {
 		if err != nil {
 			return
 		}
+		defer c.root.Close()
 		if c.failed == "" && len(c.sorted) != len(c.resources) {
 			t.Fatalf("sorted %d of %d resources", len(c.sorted), len(c.resources))
 		}
