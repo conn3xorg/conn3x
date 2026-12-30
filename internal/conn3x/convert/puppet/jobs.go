@@ -131,16 +131,16 @@ func (c *catalog) shadow(typ string) string {
 	return "is a " + typ + ", and " + at + " may define it in place of " + forge[typ] + "'s, whose documented parameters the converter maps; it doesn't follow that code, which may declare anything, so the resource stays for review"
 }
 
+// scanned, when a test sets it, hears each file loadIncluded takes from
+// its queue, so a test can hold the walk to one scan per file.
+var scanned func(path string)
+
 // loadIncluded reads the files of the classes that the files read
 // include, contain or require, or inherit from, the main manifest's
 // among them, including those the catalog never enters, so shadowWhy
 // sees what they define. It returns the file of one it can't read, or
 // "". Each file is scanned once, and find reads each once, so it's
 // linear in the classes and the names they include.
-// scanned, when a test sets it, hears each file loadIncluded takes from
-// its queue, so a test can hold the walk to one scan per file.
-var scanned func(path string)
-
 func (c *catalog) loadIncluded() string {
 	queue := sortedFiles(c.files)
 	queued := map[string]bool{}
