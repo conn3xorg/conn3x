@@ -153,7 +153,7 @@ const onlyIfSection = "## Deciding at apply\n\n" +
 	"When `only_if` is true the step runs as usual. When it's false the step does nothing on the host, " +
 	"records `skipped = true` and manages nothing until `only_if` is true again. " +
 	"While the answer isn't known, the plan shows the step as one that may change. " +
-	"See [Steps that depend on what an earlier step found](/reference/circuits/steps#steps-that-depend-on-what-an-earlier-step-found).\n\n"
+	"See [`only_if` in the steps reference](/reference/circuits/steps#steps-that-depend-on-what-an-earlier-step-found).\n\n"
 
 // retrySection is on every module's page: any step takes a retry block.
 const retrySection = "## Retrying\n\n" +
