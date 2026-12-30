@@ -363,13 +363,8 @@ func TestExecPortLikePasswords(t *testing.T) {
 // within commands, such as find -exec find ..., and to review past its
 // depth.
 func TestCredentialBounded(t *testing.T) {
-	start := time.Now()
-	long := "/usr/bin/find /srv" + strings.Repeat(" -exec find", 1000)
-	got := credential(long)
-	if d := time.Since(start); d > 500*time.Millisecond {
-		t.Errorf("took %s", d)
-	}
-	if !got {
+	linear(t, "find -exec", func(n int) { credential("/usr/bin/find /srv" + strings.Repeat(" -exec find", n)) }, 250)
+	if !credential("/usr/bin/find /srv" + strings.Repeat(" -exec find", 1000)) {
 		t.Error("1,000 nested finds convert, past the depth cap")
 	}
 	if credential("/usr/bin/find /srv" + strings.Repeat(" -exec find", maxDepth)) {
@@ -378,14 +373,35 @@ func TestCredentialBounded(t *testing.T) {
 	if !credential("/usr/bin/find /srv" + strings.Repeat(" -exec find", maxDepth+1)) {
 		t.Error("finds deeper than the cap convert")
 	}
-	for _, long := range []string{strings.Repeat("/usr/bin/nohup ", 50_000) + "/bin/true", strings.Repeat("/usr/bin/sudo -u a ", 30_000) + "/bin/true"} {
-		start := time.Now()
-		credential(long)
-		if d := time.Since(start); d > 500*time.Millisecond {
-			t.Errorf("%d words took %s", len(strings.Fields(long)), d)
-		}
-	}
+	linear(t, "nohup", func(n int) { credential(strings.Repeat("/usr/bin/nohup ", n) + "/bin/true") }, 12_500)
+	linear(t, "sudo -u", func(n int) { credential(strings.Repeat("/usr/bin/sudo -u a ", n) + "/bin/true") }, 7_500)
 	if !credential(strings.Repeat("a ", maxCheckWords+1)) {
 		t.Error("more words than the cap convert")
+	}
+}
+
+// linear fails when f(4n) takes much more than four times f(n). It
+// compares f with itself on the same machine, so a busy runner slows both
+// sides alike: a quadratic shape takes about 16 times as long, linear
+// about 4. Each side keeps its fastest of three runs, and a 4n run under
+// 50 ms passes, since timings that short are mostly noise.
+func linear(t *testing.T, name string, f func(n int), n int) {
+	t.Helper()
+	linearInto(t, name, f, n)
+}
+
+func linearInto(t interface{ Errorf(string, ...any) }, name string, f func(n int), n int) {
+	best := func(n int) time.Duration {
+		d := time.Duration(1<<63 - 1)
+		for range 3 {
+			start := time.Now()
+			f(n)
+			d = min(d, time.Since(start))
+		}
+		return d
+	}
+	small, big := best(n), best(4*n)
+	if big > 50*time.Millisecond && big > 8*small {
+		t.Errorf("%s: %d took %s, %d took %s, more than 8 times as long", name, n, small, 4*n, big)
 	}
 }
