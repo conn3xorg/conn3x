@@ -46,57 +46,88 @@ var prompts = map[string]prompt{
 // even a method that forgets to turn it off can echo the password.
 var terminalModes = gossh.TerminalModes{gossh.ECHO: 0, gossh.TTY_OP_ISPEED: 38400, gossh.TTY_OP_OSPEED: 38400}
 
+// Requests the login shell and the root shell print for their nonces.
+const (
+	loginAsk = "conn3x-login?"
+	rootAsk  = "conn3x-root?"
+)
+
+// doasRecordDirs are where OpenDoas keeps a persist rule's records.
+var doasRecordDirs = []string{"/run/doas", "/var/run/doas"}
+
 // runTerminal runs inner as root through su or doas, which read the
 // password only from a terminal, so the session gets a PTY.
 //
+// The markers runTerminal reads carry random nonces that go to the host
+// over the terminal, with echo off, and never in a command line, where
+// any local user could read them. The login shell asks for its nonce,
+// then prints a ready marker with it just before it starts su or doas;
+// the root shell asks for a second nonce, then prints a start marker.
+//
 // The password is answered once, and only to the method's own prompt:
-// the login shell prints a random ready marker just before it starts su
-// or doas, and only what follows it counts, so a login banner or an rc
-// file printing "Password:" is never answered. What follows must be the
+// only what follows the ready marker counts, so a login banner or an rc
+// file printing "Password:" is never answered, and it must be the
 // prompt, whole and alone, or a start of it; anything else ends the run
-// unanswered. The root shell turns the terminal raw and echo off, then
-// prints a random start marker; from there on nothing is answered, and
-// the command's own output, prompts included, is only output. Everything
-// before the start marker, where a password could show, is dropped.
+// unanswered. The root shell turns the terminal raw and echo off before
+// its start marker; from there on nothing is answered, and the command's
+// own output, prompts included, is only output. Everything before the
+// start marker, where a password could show, is dropped, and an error
+// quoting what the host printed has the password taken out first.
+//
+// Once the password has been sent, a run that ends in any way before
+// the start marker, a rejection, a timeout, a cancel, records the host as
+// refused, so the password isn't sent there again in this run.
 //
 // A PTY merges stdout and stderr, so the command's stderr goes to a
-// temporary file that the root shell prints after an end marker carrying
-// its length. The command's input is exactly len(stdin) bytes through
-// head -c, so the raw terminal needs no end-of-file.
+// temporary file, and its stdout is counted on its way out. After it,
+// the root shell prints an end marker with both lengths and then the
+// stderr; only one end marker can sit where its own stdout length says.
+// The command's input is exactly len(stdin) bytes through head -c, so
+// the raw terminal needs no end-of-file.
 //
 // su caches nothing. A doas "persist" rule records the authentication
-// for the login shell that ran doas, so that shell runs "doas -L" once
-// doas exits, which clears it: the equivalent of sudo -k.
-func (b *Become) runTerminal(ctx context.Context, inner string, stdin []byte) (Result, error) {
+// for the login shell that ran doas: the root shell deletes that record
+// before the command starts, whatever then ends the run, and the login
+// shell runs "doas -L" after doas too, as sudo -k leaves nothing.
+func (b *Become) runTerminal(ctx context.Context, auth *hostAuth, inner string, stdin []byte) (res Result, err error) {
 	addr := b.Client.addr
 	if i := bytes.IndexFunc(b.Password, func(r rune) bool { return r < 0x20 || r == 0x7f }); i >= 0 {
 		return Result{}, fmt.Errorf("%w on %s: the password from become_password_file has a control character, which a terminal would act on instead of passing to %s, so Conn3x doesn't send it", ErrBecome, addr, b.Method)
 	}
 	pr := prompts[b.Method]
-	var nonce [8]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
+	n1, err := nonce()
+	if err != nil {
 		return Result{}, err
 	}
-	n := hex.EncodeToString(nonce[:])
-	ready := []byte("conn3x-auth-" + n + ":")
-	started := []byte("conn3x-run-" + n + ":")
-	ended := []byte("conn3x-end-" + n + ":")
+	n2, err := nonce()
+	if err != nil {
+		return Result{}, err
+	}
+	ready := []byte("conn3x-auth-" + n1 + ":")
+	started := []byte("conn3x-run-" + n2 + ":")
+	ended := []byte("conn3x-end-" + n2 + ":")
 
 	input := " </dev/null"
 	if len(stdin) > 0 {
 		input = ""
 		inner = "head -c " + strconv.Itoa(len(stdin)) + " | " + inner
 	}
-	// Each marker is put together as it's printed, so a host echoing the
-	// command line, in an error or with set -x, never prints one.
-	root := RootPrelude + `{ stty raw -echo -iexten && e=$(mktemp); } || { printf %s ` + Quote(rootSetupFailed) + `; exit 1; }; trap 'rm -f "$e"' EXIT; ` +
-		"printf 'conn3x-run-%s:' " + n + "; " + inner + input + ` 2>"$e"; rc=$?; n=$(wc -c <"$e"); ` +
-		"printf 'conn3x-end-%s:%d:' " + n + ` $n; cat "$e"; exit $rc`
-	login := "printf 'conn3x-auth-%s:' " + n + "; "
+	root := RootPrelude
+	if b.Method == "doas" {
+		// $1 is the login shell, the parent the record is named for.
+		for _, d := range doasRecordDirs {
+			root += "rm -f " + Quote(d) + `/"$1"-* 2>/dev/null; `
+		}
+	}
+	root += "printf %s " + Quote(rootAsk) + `; IFS= read -r m || exit 1; ` +
+		`{ stty raw -echo -iexten && d=$(mktemp -d); } || { printf %s ` + Quote(rootSetupFailed) + `; exit 1; }; trap 'rm -rf "$d"' EXIT; ` +
+		`printf 'conn3x-run-%s:' "$m"; { { ` + inner + input + ` 2>"$d/e"; echo $? >"$d/s"; } | tee /dev/fd/3 | wc -c >"$d/c"; } 3>&1; ` +
+		`printf 'conn3x-end-%s:%d:%d:' "$m" $(cat "$d/c") $(wc -c <"$d/e"); cat "$d/e"; exit "$(cat "$d/s")"`
+	login := "printf %s " + Quote(loginAsk) + `; IFS= read -r n || exit 1; printf 'conn3x-auth-%s:' "$n"; `
 	if b.Method == "su" {
 		login += "exec su -s /bin/sh root -c " + Quote(root)
 	} else {
-		login += "doas -- /bin/sh -c " + Quote(root) + "; rc=$?; doas -L >/dev/null 2>&1; exit $rc"
+		login += "doas -- /bin/sh -c " + Quote(root) + ` conn3x "$$"; rc=$?; doas -L >/dev/null 2>&1; exit $rc`
 	}
 	// PAM's prompts and refusals are matched in English.
 	noPty := errors.New("no terminal")
@@ -117,6 +148,20 @@ func (b *Become) runTerminal(ctx context.Context, inner string, stdin []byte) (R
 		_ = p.session.Close()
 		writing.Wait()
 		_ = p.Close()
+	}()
+
+	answered, answeredAt, running := false, 0, false
+	defer func() {
+		if !answered || running || err == nil {
+			return
+		}
+		// The password went out and the command never started: whatever
+		// happened to it, it isn't sent to this host again.
+		why := err
+		if !errors.Is(err, ErrBecome) {
+			why = fmt.Errorf("%w on %s: %s was sent the password from become_password_file, but the run ended before the command started (%v); Conn3x doesn't send it to this host again in this run", ErrBecome, addr, b.Method, err)
+		}
+		_ = auth.refuse(why)
 	}()
 
 	type exit struct {
@@ -143,25 +188,33 @@ func (b *Become) runTerminal(ctx context.Context, inner string, stdin []byte) (R
 		done <- exit{err: p.session.Wait()}
 	}()
 
-	// fail ends the session and explains, with the password taken out of
-	// whatever the host printed.
+	// quote shows what the host printed, with the password taken out
+	// before anything is escaped.
+	quote := func(s []byte) string { return strconv.Quote(string(b.hide(s))) }
+	// fail ends the session and explains.
 	fail := func(why string) error {
 		_ = p.session.Signal(gossh.SIGKILL)
-		return fmt.Errorf("%w on %s: %s", ErrBecome, addr, b.hide([]byte(why)))
+		return fmt.Errorf("%w on %s: %s", ErrBecome, addr, why)
+	}
+	send := func(line []byte, what string) error {
+		if _, err := p.stdin.Write(append(bytes.Clone(line), '\n')); err != nil {
+			return fmt.Errorf("ssh %s: sending the %s: %w", addr, what, err)
+		}
+		return nil
 	}
 	tick := time.NewTicker(promptPoll)
 	defer tick.Stop()
 	poll := tick.C
 	timeout := time.NewTimer(terminalWait)
 	defer timeout.Stop()
-	answered, answeredAt := false, 0
+	loginSent, rootAt := false, -1
 	for {
 		select {
 		case <-ctx.Done():
 			_ = p.session.Signal(gossh.SIGKILL)
 			return Result{}, ctx.Err()
 		case <-timeout.C:
-			return Result{}, fail(fmt.Sprintf("%s didn't ask for the password and start the command within %s; the host printed %q", b.Method, terminalWait, after(out.bytes(), ready)))
+			return Result{}, fail(fmt.Sprintf("%s didn't start the command within %s; the host printed %s", b.Method, terminalWait, quote(after(out.bytes(), ready))))
 		case e := <-done:
 			if e.over {
 				return Result{}, b.Client.overOutput()
@@ -171,6 +224,9 @@ func (b *Become) runTerminal(ctx context.Context, inner string, stdin []byte) (R
 			if !ok {
 				return Result{}, b.refusedBefore(seen, ready, answered, e.err)
 			}
+			// Only the root shell, given its nonce, prints the start marker.
+			running = true
+			auth.authed()
 			res, err := splitTerminal(body, ended)
 			if err != nil {
 				return Result{}, fmt.Errorf("ssh %s: %w", addr, err)
@@ -187,36 +243,71 @@ func (b *Become) runTerminal(ctx context.Context, inner string, stdin []byte) (R
 			}
 		case <-poll:
 			seen := out.bytes()
+			if !loginSent {
+				if bytes.Contains(seen, []byte(loginAsk)) {
+					loginSent = true
+					if err := send([]byte(n1), "marker"); err != nil {
+						return Result{}, err
+					}
+				}
+				continue
+			}
 			i := bytes.Index(seen, ready)
 			if i < 0 {
 				continue
 			}
 			told := seen[i+len(ready):]
+			if rootAt >= 0 {
+				if bytes.Contains(told[rootAt:], started) {
+					// The root shell has the terminal raw: from here on
+					// nothing is answered.
+					poll, running = nil, true
+					timeout.Stop()
+					auth.authed()
+					writing.Go(func() { _, _ = p.stdin.Write(stdin) })
+				}
+				continue
+			}
+			// The root shell asks for its nonce once su or doas has let
+			// it start: after the answer, or at once where none was asked.
+			from := 0
+			if answered {
+				from = answeredAt
+			}
+			if j := bytes.Index(told[from:], []byte(rootAsk)); j >= 0 && (answered || j == 0) {
+				rootAt = from + j + len(rootAsk)
+				if err := send([]byte(n2), "marker"); err != nil {
+					return Result{}, err
+				}
+				continue
+			}
 			switch {
-			case bytes.Contains(told, started):
-				// The root shell has the terminal raw: from here on
-				// nothing is answered.
-				poll = nil
-				timeout.Stop()
-				b.authed()
-				writing.Go(func() { _, _ = p.stdin.Write(stdin) })
 			case answered:
 				// One try only: a second prompt means the first answer
 				// was wrong, and is never answered.
 				again := told[answeredAt:]
 				if pr.whole.Match(again[bytes.LastIndexByte(again, '\n')+1:]) {
-					return Result{}, b.refuse(fail(b.Method + " asked for the password again, so the one from become_password_file or -become-password-file is wrong; Conn3x tries it once per host, so fix it and run again"))
+					return Result{}, fail(b.Method + " asked for the password again, so the one from become_password_file or -become-password-file is wrong; Conn3x tries it once per host, so fix it and run again")
 				}
 			case pr.whole.Match(told):
 				answered, answeredAt = true, len(told)
-				if _, err := p.stdin.Write(append(bytes.Clone(b.Password), '\n')); err != nil {
-					return Result{}, fmt.Errorf("ssh %s: sending the %s password: %w", addr, b.Method, err)
+				if err := send(b.Password, b.Method+" password"); err != nil {
+					return Result{}, err
 				}
-			case !partOf(told, pr):
-				return Result{}, fail(fmt.Sprintf("%s printed %q where its password prompt should be, so Conn3x didn't answer it", b.Method, told))
+			case !partOf(told, pr) && !bytes.HasPrefix([]byte(rootAsk), told):
+				return Result{}, fail(fmt.Sprintf("%s printed %s where its password prompt should be, so Conn3x didn't answer it", b.Method, quote(told)))
 			}
 		}
 	}
+}
+
+// nonce is 16 random hex digits.
+func nonce() (string, error) {
+	var n [8]byte
+	if _, err := rand.Read(n[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(n[:]), nil
 }
 
 // rootSetupFailed is what the root shell prints when it can't make the
@@ -241,8 +332,8 @@ func after(seen, marker []byte) []byte {
 }
 
 // refusedBefore explains a session that ended before the command started.
-// An answered prompt that ended there is a rejected password, remembered
-// so no later Run tries it again.
+// An answered prompt that ended there is a rejected password; runTerminal
+// records it, so no later Run sends it again.
 func (b *Become) refusedBefore(seen, ready []byte, answered bool, exitErr error) error {
 	told := bytes.TrimSpace(after(seen, ready))
 	if bytes.Contains(told, []byte(rootSetupFailed)) {
@@ -251,9 +342,9 @@ func (b *Become) refusedBefore(seen, ready []byte, answered bool, exitErr error)
 	if answered {
 		why := "it exited"
 		if len(told) > 0 {
-			why = fmt.Sprintf("it said %q", b.hide(told))
+			why = "it said " + strconv.Quote(string(b.hide(told)))
 		}
-		return b.refuse(fmt.Errorf("%w on %s: %s rejected the password from become_password_file or -become-password-file (%s); Conn3x tries it once per host, so fix it and run again", ErrBecome, b.Client.addr, b.Method, why))
+		return (fmt.Errorf("%w on %s: %s rejected the password from become_password_file or -become-password-file (%s); Conn3x tries it once per host, so fix it and run again", ErrBecome, b.Client.addr, b.Method, why))
 	}
 	if b.Method == "doas" {
 		if err := DoasFailure(told, b.Client.addr); err != nil {
@@ -263,7 +354,7 @@ func (b *Become) refusedBefore(seen, ready []byte, answered bool, exitErr error)
 	if len(told) == 0 {
 		told = bytes.TrimSpace(seen)
 	}
-	return fmt.Errorf("%w on %s: %s exited before asking for the password (%v): %q", ErrBecome, b.Client.addr, b.Method, exitErr, b.hide(told))
+	return fmt.Errorf("%w on %s: %s exited before asking for the password (%v): %s", ErrBecome, b.Client.addr, b.Method, exitErr, strconv.Quote(string(b.hide(told))))
 }
 
 // hide takes the password out of what the host printed.
@@ -275,22 +366,52 @@ func (b *Become) hide(s []byte) []byte {
 }
 
 // splitTerminal splits what the root shell printed after the start
-// marker into the command's stdout and its stderr, which follow the last
-// end marker whose length fits.
+// marker, "stdout, end marker, len(stdout):len(stderr):, stderr", into
+// stdout and stderr. Exactly one end marker may fit: it must sit at the
+// offset its own stdout length gives, with exactly its stderr length
+// after it. None fitting, or more than one, is an error.
 func splitTerminal(body, ended []byte) (Result, error) {
-	for end := len(body); end > 0; {
-		i := bytes.LastIndex(body[:end], ended)
-		if i < 0 {
+	var res Result
+	fits := 0
+	for i := 0; ; {
+		j := bytes.Index(body[i:], ended)
+		if j < 0 {
 			break
 		}
-		end = i
-		rest := body[i+len(ended):]
-		digits, stderr, ok := bytes.Cut(rest, []byte(":"))
-		if l, err := strconv.Atoi(string(digits)); ok && err == nil && l == len(stderr) {
-			return Result{Stdout: body[:i], Stderr: stderr}, nil
+		at := i + j
+		i = at + 1
+		rest := body[at+len(ended):]
+		outLen, rest, ok1 := cutNumber(rest)
+		errLen, stderr, ok2 := cutNumber(rest)
+		if ok1 && ok2 && outLen == at && errLen == len(stderr) {
+			fits++
+			res = Result{Stdout: body[:at], Stderr: stderr}
 		}
 	}
-	return Result{}, errors.New("the root shell ended before the command's output was all printed")
+	switch fits {
+	case 1:
+		return res, nil
+	case 0:
+		return Result{}, errors.New("the root shell ended before the command's output was all printed")
+	}
+	return Result{}, errors.New("the root shell's output has more than one end marker that fits, so Conn3x can't tell the command's output from its errors")
+}
+
+// cutNumber reads a number as printf %d prints it, decimal digits with no
+// leading zero, and a colon off the front of s.
+func cutNumber(s []byte) (int, []byte, bool) {
+	digits, rest, ok := bytes.Cut(s, []byte(":"))
+	if !ok || len(digits) == 0 || len(digits) > 12 || len(digits) > 1 && digits[0] == '0' {
+		return 0, nil, false
+	}
+	n := 0
+	for _, c := range digits {
+		if c < '0' || c > '9' {
+			return 0, nil, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, rest, true
 }
 
 // ttyOutput is what a PTY session has printed so far, safe to add to and

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -40,12 +41,7 @@ type Become struct {
 	probed    bool
 	needsPass bool
 	probeErr  error
-	terminal  bool  // commands go through runTerminal
-	authOK    bool  // runTerminal has had the password accepted
-	refused   error // runTerminal had it rejected: never sent again
-	// authMu holds terminal Runs back until one has had the password
-	// accepted, so a wrong one is tried once, not once per parallel step.
-	authMu sync.Mutex
+	terminal  bool // commands go through runTerminal
 }
 
 // Run executes cmd as root. A non-zero exit status of the command itself is
@@ -204,40 +200,68 @@ func (b *Become) runPrompted(ctx context.Context, inner string, stdin []byte) (R
 	}
 }
 
-// runTerminalOnce is runTerminal, one at a time until the password has
-// been accepted, and never again once it has been rejected.
+// runTerminalOnce is runTerminal, one at a time on a host until the
+// password has been accepted there, and never again once it has been
+// sent and the command didn't start.
 func (b *Become) runTerminalOnce(ctx context.Context, inner string, stdin []byte) (Result, error) {
-	b.mu.Lock()
-	ok, refused := b.authOK, b.refused
-	b.mu.Unlock()
+	a := b.hostAuth()
+	ok, refused := a.state()
 	if !ok && refused == nil {
-		b.authMu.Lock()
-		defer b.authMu.Unlock()
-		b.mu.Lock()
-		refused = b.refused
-		b.mu.Unlock()
+		a.turn.Lock()
+		defer a.turn.Unlock()
+		_, refused = a.state()
 	}
 	if refused != nil {
 		return Result{}, refused
 	}
-	return b.runTerminal(ctx, inner, stdin)
+	return b.runTerminal(ctx, a, inner, stdin)
+}
+
+// hostAuth is what one run knows of a password on one host, for one login
+// user and method, shared by every Become there, pooled or not.
+type hostAuth struct {
+	// turn holds terminal Runs back until one has had the password
+	// accepted, so a wrong one is sent once, not once per parallel step.
+	turn sync.Mutex
+
+	mu      sync.Mutex
+	ok      bool  // the password was accepted
+	refused error // it was sent and the command didn't start: never again
+}
+
+// hostAuths holds a hostAuth for each host, login user, method and
+// password, for the life of the process, which is one run.
+var hostAuths sync.Map
+
+func (b *Become) hostAuth() *hostAuth {
+	sum := sha256.Sum256(b.Password)
+	key := b.Client.addr + "\x00" + b.Client.conn.User() + "\x00" + b.Method + "\x00" + string(sum[:])
+	a, _ := hostAuths.LoadOrStore(key, &hostAuth{})
+	return a.(*hostAuth)
+}
+
+func (a *hostAuth) state() (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ok, a.refused
 }
 
 // authed records that the password was accepted.
-func (b *Become) authed() {
-	b.mu.Lock()
-	b.authOK = true
-	b.mu.Unlock()
+func (a *hostAuth) authed() {
+	a.mu.Lock()
+	a.ok = true
+	a.mu.Unlock()
 }
 
-// refuse records that the password was rejected, and returns err.
-func (b *Become) refuse(err error) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.refused == nil {
-		b.refused = err
+// refuse records that the password must not be sent again, and returns
+// the first reason given.
+func (a *hostAuth) refuse(err error) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.refused == nil {
+		a.refused = err
 	}
-	return b.refused
+	return a.refused
 }
 
 // Terminal reports whether commands go to root through a terminal: su, or

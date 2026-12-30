@@ -618,11 +618,12 @@ func (s *Server) FakeSudo(t testing.TB, mode string) {
 // fakeDoasScript behaves like OpenDoas: its refusals are OpenDoas's own
 // words. FAKE_DOAS_LOG, when set, gets each command line. Without -n, on
 // a PTY, it asks for FAKE_DOAS_PASSWORD with OpenDoas's prompt, as
-// fakeAsk does; -L clears a fake persist record, FAKE_DOAS_PERSIST, that
-// a run without -n leaves.
+// fakeAsk does. With FAKE_DOAS_DIR set, an accepted password leaves a
+// persist record there named for doas's parent, as OpenDoas's are, and
+// -L clears the record for its own parent.
 const fakeDoasScript = `#!/bin/sh
 [ -n "$FAKE_DOAS_LOG" ] && printf '%s\n' "$*" >> "$FAKE_DOAS_LOG"
-if [ "$1" = -L ]; then [ -z "$FAKE_DOAS_PERSIST" ] || rm -f "$FAKE_DOAS_PERSIST"; exit 0; fi
+if [ "$1" = -L ]; then [ -z "$FAKE_DOAS_DIR" ] || rm -f "$FAKE_DOAS_DIR/$PPID-"*; exit 0; fi
 if [ "$1" = -n ]; then
   shift
   [ "$1" = -- ] && shift
@@ -640,26 +641,30 @@ if [ "$FAKE_DOAS" = password ]; then
   prompt=$(printf '\rdoas (fake@testhost) password: ')
   ` + fakeAsk + `
   [ "$got" = "$FAKE_DOAS_PASSWORD" ] || { echo "doas: Authentication failed" >&2; exit 1; }
-  [ -z "$FAKE_DOAS_PERSIST" ] || : > "$FAKE_DOAS_PERSIST"
+  [ -z "$FAKE_DOAS_DIR" ] || : > "$FAKE_DOAS_DIR/$PPID-fake"
 fi
-DOAS_USER=fake exec /bin/sh -c '` + fakeStty + `'"$3"
+shift 2
+script=$1; shift
+DOAS_USER=fake exec /bin/sh -c '` + fakeStty + `'"$script" "$@"
 `
 
 // fakeAsk is the password prompt fake su and doas share. It needs a PTY,
 // as they do, prints $prompt (FAKE_ASK_PROMPT overrides it) and reads a
 // line, logged to FAKE_ASK_LOG. FAKE_ASK selects a misbehaviour: "junk"
-// prints a line before the prompt, "echo" echoes what it read, as a
-// terminal with echo on would, "again" asks a second time, "hang" never
-// asks.
+// prints a line, FAKE_ASK_JUNK or "Last login: never", before the
+// prompt, "echo" echoes what it read, as a terminal with echo on would,
+// "echohang" echoes it and hangs, "again" asks a second time, "hang"
+// never asks.
 const fakeAsk = `[ "$FAKE_PTY" = 1 ] || { echo "fake: no terminal" >&2; exit 1; }
   case "$FAKE_ASK" in
     hang) sleep 60; exit 1 ;;
-    junk) printf 'Last login: never\r\n' ;;
+    junk) printf '%s\r\n' "${FAKE_ASK_JUNK:-Last login: never}" ;;
   esac
   printf '%s' "${FAKE_ASK_PROMPT:-$prompt}"
   IFS= read -r got || exit 1
   [ -n "$FAKE_ASK_LOG" ] && printf '%s\n' "$got" >> "$FAKE_ASK_LOG"
-  [ "$FAKE_ASK" = echo ] && printf '%s' "$got"
+  case "$FAKE_ASK" in echo|echohang) printf '%s' "$got" ;; esac
+  [ "$FAKE_ASK" = echohang ] && { sleep 60; exit 1; }
   printf '\r\n'
   if [ "$FAKE_ASK" = again ]; then printf '%s' "${FAKE_ASK_PROMPT:-$prompt}"; IFS= read -r got || exit 1; fi`
 

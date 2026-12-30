@@ -86,7 +86,7 @@ func connectionBlock() *configschema.NestedBlock {
 				"become_method": {
 					Type:        cty.String,
 					Optional:    true,
-					Description: "How become reaches root: \"sudo\", the default, \"doas\" or \"su\". doas uses a nopass rule in /etc/doas.conf (permit nopass <user> as root) where there is one, and otherwise the login user's password from become_password_file. su always needs root's password in become_password_file. doas and su read the password from a terminal, so each of their commands gets one; Conn3x answers only their own prompt, once per command, and stops trying a host after one wrong password. Through su, or doas with a password, the agent isn't used: commands run in the shell. With container, become runs the exec as root and this isn't read.",
+					Description: "How become reaches root: \"sudo\", the default, \"doas\" or \"su\". doas uses a nopass rule in /etc/doas.conf (permit nopass <user> as root) where there is one, and otherwise the login user's password from become_password_file. su always needs root's password in become_password_file. doas and su read the password from a terminal, so each of their commands gets one; Conn3x answers only their own prompt, once per command, and once the password has gone to a host without the command starting there, rejected, timed out or cancelled, it isn't sent to that host again in the run. Through su, or doas with a password, the agent isn't used: commands run in the shell. With container, become runs the exec as root and this isn't read.",
 				},
 				"agent": {
 					Type:        cty.Bool,

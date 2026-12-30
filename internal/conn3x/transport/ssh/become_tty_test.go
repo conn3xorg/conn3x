@@ -8,6 +8,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -180,7 +183,7 @@ func TestBecomeSuNeverAsks(t *testing.T) {
 	_, cfg, _ := suServer(t, "FAKE_ASK=hang")
 	start := time.Now()
 	_, err := (&Become{Client: dial(t, cfg), Method: "su", Password: []byte(rootPass)}).Run(context.Background(), "true", nil)
-	if !errors.Is(err, ErrBecome) || !strings.Contains(err.Error(), "didn't ask for the password") {
+	if !errors.Is(err, ErrBecome) || !strings.Contains(err.Error(), "didn't start the command") {
 		t.Fatalf("err = %v", err)
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -225,14 +228,18 @@ func doasPassServer(t *testing.T) (*sshtest.Server, Config, string, string) {
 	t.Helper()
 	s, cfg, log := doasServer(t, "password")
 	asked := s.Dir + "/asked"
-	s.Env = append(s.Env, "FAKE_DOAS_PASSWORD="+rootPass, "FAKE_ASK_LOG="+asked, "FAKE_DOAS_PERSIST="+s.Dir+"/persist")
+	records := t.TempDir()
+	old := doasRecordDirs
+	doasRecordDirs = []string{records}
+	t.Cleanup(func() { doasRecordDirs = old })
+	s.Env = append(s.Env, "FAKE_DOAS_PASSWORD="+rootPass, "FAKE_ASK_LOG="+asked, "FAKE_DOAS_DIR="+records)
 	return s, cfg, log, asked
 }
 
 // doas with a password goes through a terminal, and "doas -L" clears a
 // persist rule's record once doas exits.
 func TestBecomeDoasPassword(t *testing.T) {
-	s, cfg, log, asked := doasPassServer(t)
+	_, cfg, log, asked := doasPassServer(t)
 	b := &Become{Client: dial(t, cfg), Method: "doas", Password: []byte(rootPass)}
 	res, err := b.Run(context.Background(), `printf '%s:' "$DOAS_USER"; cat; echo e >&2; exit 4`, []byte("payload\nline2"))
 	if err != nil || string(res.Stdout) != "fake:payload\nline2" || string(res.Stderr) != "e\n" || res.ExitCode != 4 {
@@ -247,8 +254,8 @@ func TestBecomeDoasPassword(t *testing.T) {
 	if len(lines) != 4 || lines[0] != "-n -- /bin/sh -c true" || lines[1] != "-L" || !strings.HasPrefix(lines[2], "-- /bin/sh -c ") || lines[3] != "-L" {
 		t.Fatalf("doas ran\n%s", data)
 	}
-	if _, err := os.Stat(s.Dir + "/persist"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the persist record stayed: %v", err)
+	if left := records(t); len(left) != 0 {
+		t.Fatalf("persist records stayed: %v", left)
 	}
 
 	b2 := &Become{Client: dial(t, cfg), Method: "doas", Password: []byte("wrong")}
@@ -276,17 +283,21 @@ func TestBecomeDoasNopassKeepsThePassword(t *testing.T) {
 func TestSplitTerminal(t *testing.T) {
 	end := []byte("E:")
 	for body, want := range map[string][2]string{
-		"outE:3:err":           {"out", "err"},
-		"E:5:xE:3:errE:4:E:1:": {"E:5:xE:3:err", "E:1:"},
-		"o E:0:":               {"o ", ""},
+		"outE:3:3:err":            {"out", "err"},
+		"E:0:0:":                  {"", ""},
+		"E:9:1:xE:9:1:abcE:16:0:": {"E:9:1:xE:9:1:abc", ""},
+		// A forged marker at the tail of stderr doesn't move the split.
+		"oE:1:9:errE:0:0:": {"o", "errE:0:0:"},
 	} {
 		res, err := splitTerminal([]byte(body), end)
 		if err != nil || string(res.Stdout) != want[0] || string(res.Stderr) != want[1] {
 			t.Errorf("%q: %q %q %v", body, res.Stdout, res.Stderr, err)
 		}
 	}
-	if _, err := splitTerminal([]byte("cut offE:9:abc"), end); err == nil {
-		t.Error("a short stderr split")
+	for _, body := range []string{"cut offE:7:9:abc", "E:-0:0:", "E: 0:0:", "oE:01:0:", "E:0:6:E:6:0:", ""} {
+		if _, err := splitTerminal([]byte(body), end); err == nil {
+			t.Errorf("%q split", body)
+		}
 	}
 }
 
@@ -311,4 +322,167 @@ func TestPartOfPrompt(t *testing.T) {
 	if !prompts["doas"].whole.MatchString("\rdoas (deploy@box-1.example) password: ") || prompts["doas"].whole.MatchString("\rdoas (deploy@box) password: x") {
 		t.Error("doas prompt")
 	}
+}
+
+// records lists the fake doas's persist records.
+func records(t *testing.T) []string {
+	t.Helper()
+	left, err := filepath.Glob(doasRecordDirs[0] + "/*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return left
+}
+
+// The password never shows in an error, however it would be escaped,
+// on each path that quotes what the host printed.
+func TestBecomeTerminalHidesThePassword(t *testing.T) {
+	old := terminalWait
+	terminalWait = 500 * time.Millisecond
+	defer func() { terminalWait = old }()
+	for _, pw := range []string{`pa"ss\word`, "pä$$wörd€", "p'a\\x41`s"} {
+		for name, env := range map[string][]string{
+			"timeout":        {"FAKE_ASK=echohang"},
+			"rejected, echo": {"FAKE_ASK=echo"},
+			"junk":           {"FAKE_ASK=junk", "FAKE_ASK_JUNK=" + pw},
+			"no prompt":      {"FAKE_ASK=hang"},
+		} {
+			s := sshtest.New(t)
+			s.FakeSu(t, "right-"+pw)
+			s.Env = append(s.Env, env...)
+			if name == "junk" || name == "no prompt" {
+				s.RC = "printf '%s' " + Quote(pw) + "; "
+			}
+			_, err := (&Become{Client: dial(t, testConfig(t, s)), Method: "su", Password: []byte(pw)}).Run(context.Background(), "true", nil)
+			if err == nil {
+				t.Fatalf("%s %q: no error", name, pw)
+			}
+			for _, shown := range []string{pw, strconv.Quote(pw), strings.Trim(strconv.Quote(pw), `"`)} {
+				if strings.Contains(err.Error(), shown) {
+					t.Errorf("%s %q: the password is in %q", name, pw, err)
+				}
+			}
+		}
+	}
+	// A control character is refused, and not shown either.
+	_, cfg, _ := suServer(t)
+	_, err := (&Become{Client: dial(t, cfg), Method: "su", Password: []byte("a\tb\x01")}).Run(context.Background(), "true", nil)
+	if err == nil || strings.Contains(err.Error(), "a\tb") || strings.Contains(err.Error(), `a\tb`) {
+		t.Fatalf("control character: %v", err)
+	}
+}
+
+// Once the password has been sent, a run that times out or is cancelled
+// before the command starts leaves the host refused: no later Run, in
+// parallel or after, sends it again.
+func TestBecomeTerminalSendsOnceWhateverEnds(t *testing.T) {
+	old := terminalWait
+	defer func() { terminalWait = old }()
+	for _, cancel := range []bool{false, true} {
+		terminalWait = 400 * time.Millisecond
+		if cancel {
+			terminalWait = time.Minute
+		}
+		_, cfg, asked := suServer(t, "FAKE_ASK=echohang")
+		c := dial(t, cfg)
+		var wg sync.WaitGroup
+		errs := make([]error, 5)
+		for i := range 4 {
+			wg.Go(func() {
+				ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+				if cancel {
+					ctx, stop = context.WithTimeout(context.Background(), 400*time.Millisecond)
+				}
+				defer stop()
+				_, errs[i] = (&Become{Client: c, Method: "su", Password: []byte(rootPass)}).Run(ctx, "true", nil)
+			})
+		}
+		wg.Wait()
+		_, errs[4] = (&Become{Client: dial(t, cfg), Method: "su", Password: []byte(rootPass)}).Run(context.Background(), "true", nil)
+		if n := answers(t, asked); n != 1 {
+			t.Fatalf("cancel %v: the password was sent %d times, want 1", cancel, n)
+		}
+		for i, err := range errs {
+			if err == nil {
+				t.Fatalf("cancel %v, run %d: no error", cancel, i)
+			}
+		}
+		if !strings.Contains(errs[4].Error(), "doesn't send it to this host again") && !strings.Contains(errs[4].Error(), "didn't start the command") {
+			t.Fatalf("cancel %v: the later run said %v", cancel, errs[4])
+		}
+	}
+}
+
+// A cancelled run, and one that times out, through doas with a persist
+// rule leave no record: the root shell deletes it before the command.
+func TestBecomeDoasCancelLeavesNoRecord(t *testing.T) {
+	for _, d := range []time.Duration{500 * time.Millisecond} {
+		_, cfg, _, _ := doasPassServer(t)
+		ctx, stop := context.WithTimeout(context.Background(), d)
+		_, err := (&Become{Client: dial(t, cfg), Method: "doas", Password: []byte(rootPass)}).Run(ctx, "sleep 30", nil)
+		stop()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+		if left := records(t); len(left) != 0 {
+			t.Fatalf("persist records stayed: %v", left)
+		}
+	}
+}
+
+// The nonces never reach a command line, where any local user could read
+// them, and a forged end marker in the command's own stderr is only
+// stderr.
+func TestBecomeTerminalMarkers(t *testing.T) {
+	s, cfg, _ := suServer(t)
+	log := s.Dir + "/su-args"
+	s.Env = append(s.Env, "FAKE_SU_LOG="+log)
+	res, err := (&Become{Client: dial(t, cfg), Method: "su", Password: []byte(rootPass)}).Run(context.Background(),
+		`printf out; printf 'conn3x-end-0123456789abcdef:0:3:err' >&2; printf 'conn3x-end-0123456789abcdef:3:0:'`, nil)
+	if err != nil || string(res.Stdout) != "outconn3x-end-0123456789abcdef:3:0:" || string(res.Stderr) != "conn3x-end-0123456789abcdef:0:3:err" {
+		t.Fatalf("%q %q %v", res.Stdout, res.Stderr, err)
+	}
+	args, _ := os.ReadFile(log)
+	hexRun := regexp.MustCompile(`[0-9a-f]{16}`)
+	for _, c := range append(s.Commands(), string(args)) {
+		if m := hexRun.FindString(strings.ReplaceAll(c, "0123456789abcdef", "")); m != "" {
+			t.Fatalf("a nonce-like %s in a command line:\n%s", m, c)
+		}
+	}
+}
+
+func FuzzSplitTerminal(f *testing.F) {
+	end := []byte("conn3x-end-n:")
+	f.Add([]byte("outconn3x-end-n:3:3:err"))
+	f.Add([]byte("conn3x-end-n:0:0:"))
+	f.Add([]byte("aconn3x-end-n:1:14:conn3x-end-n:"))
+	f.Fuzz(func(t *testing.T, body []byte) {
+		res, err := splitTerminal(body, end)
+		if err != nil {
+			return
+		}
+		// What it splits must put back together as the root shell printed it.
+		again := append(append(bytes.Clone(res.Stdout), end...), []byte(strconv.Itoa(len(res.Stdout))+":"+strconv.Itoa(len(res.Stderr))+":")...)
+		if !bytes.Equal(append(again, res.Stderr...), body) {
+			t.Fatalf("%q split into %q and %q", body, res.Stdout, res.Stderr)
+		}
+	})
+}
+
+func FuzzPrompt(f *testing.F) {
+	for _, s := range []string{"Password: ", "\rdoas (u@h) password: ", "Pass", "\rdoas (a@b)\nPassword: ", ""} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, told string) {
+		for m, pr := range prompts {
+			whole := pr.whole.MatchString(told)
+			if whole && (strings.Contains(told, "\n") || len(told) > pr.max || !strings.HasPrefix(told, pr.head) || !strings.HasSuffix(told, "assword: ")) {
+				t.Fatalf("%s: %q taken for the prompt", m, told)
+			}
+			if whole && !partOf([]byte(told), pr) && len(told) < pr.max {
+				t.Fatalf("%s: %q matches but isn't part of it", m, told)
+			}
+		}
+	})
 }

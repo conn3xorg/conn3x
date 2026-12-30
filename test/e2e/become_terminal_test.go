@@ -8,10 +8,12 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/opentofu/opentofu/internal/conn3x/transport/ssh"
 )
@@ -67,6 +69,16 @@ rm /etc/sudoers.d/deploy`)
 				}
 				if got := h.exec("", "sh", "-c", "ls -A /run/doas 2>/dev/null; true"); got != "" {
 					t.Fatalf("%s: doas left a persist record: %q", method, got)
+				}
+				// Cancelled mid-command, it leaves none either.
+				cut, stop := context.WithTimeout(ctx, 3*time.Second)
+				_, err := (&ssh.Become{Client: h.dial(t, "deploy"), Method: method, Password: []byte(password)}).Run(cut, "sleep 30", nil)
+				stop()
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("%s cancelled: %v", method, err)
+				}
+				if got := h.exec("", "sh", "-c", "sleep 1; ls -A /run/doas 2>/dev/null; true"); got != "" {
+					t.Fatalf("%s: a cancelled doas left a persist record: %q", method, got)
 				}
 
 				wrong := &ssh.Become{Client: h.dial(t, "deploy"), Method: method, Password: []byte("wrong-" + password)}
