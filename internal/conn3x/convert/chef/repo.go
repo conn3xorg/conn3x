@@ -183,7 +183,7 @@ func convertRepo(dir, runList, nodes, env string, path []string, pol *policy) (c
 	var datas, circuits []byte
 	used := map[string]int{}
 	hd := map[string]map[string]any{}
-	needAddr, runName, tmpls := false, "", map[string]string{}
+	needAddr, runName, tmpls := false, "", &convert.Names[string]{}
 	for _, g := range groups {
 		t := title
 		if nodes != "" {

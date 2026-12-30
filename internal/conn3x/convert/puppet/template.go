@@ -143,6 +143,7 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 type eppTmpl struct {
 	s     *scope
 	pass  map[string]string
+	names convert.Names[string] // pass's names, by the slug of each tag's code
 	loops []string
 	r     *rendered
 	// memo is what each tag's code came to, by its kind and code: the
@@ -431,16 +432,9 @@ func (t *eppTmpl) walkHCL(v pp.Value) (string, string) {
 // name is a name for hcl in what the step passes: code's, unless that's
 // taken by another value, a loop's variable or a templatefile keyword.
 func (t *eppTmpl) name(code, hcl string) string {
-	base := convert.Slug(code)
-	name := base
-	for i := 2; ; i++ {
-		have, ok := t.pass[name]
-		if (!ok || have == hcl) && !hclWord[name] && !slices.Contains(t.loops, name) {
-			t.pass[name] = hcl
-			return name
-		}
-		name = base + "_" + strconv.Itoa(i)
-	}
+	name := t.names.Name(convert.Slug(code), hcl, func(n string) bool { return hclWord[n] || slices.Contains(t.loops, n) })
+	t.pass[name] = hcl
+	return name
 }
 
 // template makes the template step for a file whose content is r, what
@@ -450,13 +444,7 @@ func (c *catalog) template(res *resource, r *rendered, attrs []attr) []attr {
 	mod, rel, _ := strings.Cut(r.src, "/")
 	out := "templates/" + mod + "/" + strings.TrimSuffix(rel, ".epp")
 	// The same template with other parameters can render other text.
-	name := out + ".tftpl"
-	for i := 2; ; i++ {
-		if have, ok := c.res.Files[name]; !ok || string(have) == string(r.tftpl) {
-			break
-		}
-		name = out + "_" + strconv.Itoa(i) + ".tftpl"
-	}
+	name := c.tftpls.Name(out, string(r.tftpl), nil) + ".tftpl"
 	if c.res.Files == nil {
 		c.res.Files = map[string][]byte{}
 	}

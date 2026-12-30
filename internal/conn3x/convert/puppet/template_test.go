@@ -458,3 +458,29 @@ func lookupDefaults() string {
 	}
 	return strings.Join(ps, ", ")
 }
+
+// Forty thousand printed values whose code slugs alike are named
+// unnamed, unnamed_2 and on, without each trying every name before it.
+func TestConvertClassTemplateNames(t *testing.T) {
+	const punct = "!#$&()*+,-./:;<=?@^_`~"
+	var b strings.Builder
+	for i := range 40_000 {
+		s := []byte{punct[i%22], punct[i/22%22], punct[i/484%22], punct[i/10648%22]}
+		b.WriteString("<%= '" + strings.ReplaceAll(string(s), `\`, `\\`) + "' %>\n")
+	}
+	start := time.Now()
+	res, err := convertRepo(t, map[string]string{
+		"modules/a/manifests/init.pp": "class a {\n  file { '/srv/t': content => epp('a/t.epp'), mode => '0644' }\n}\n",
+		"modules/a/templates/t.epp":   b.String(),
+	})
+	if err != nil || res.Converted != 1 || len(res.Review) != 0 {
+		t.Fatalf("%v, converted %d, review %+v", err, res.Converted, res.Review)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %s", d)
+	}
+	tftpl := string(res.Files["templates/a/t.tftpl"])
+	if !strings.HasPrefix(tftpl, "${unnamed}\n${unnamed_2}\n") || !strings.HasSuffix(tftpl, "${unnamed_40000}\n") {
+		t.Errorf("%.40q ... %q", tftpl, tftpl[len(tftpl)-40:])
+	}
+}

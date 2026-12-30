@@ -216,11 +216,11 @@ type conv struct {
 	attr      attrs
 	facts     string
 	factsUsed bool
-	tmpls     map[string]string    // the .tftpl files written, by path
-	srcs      map[string]source    // what bookFile found, by where it looked
-	charged   map[string]bool      // the srcs charged to the run in this pass
-	renders   map[string]*rendered // the template renders charged in this pass, by source and variables
-	metas     map[string]ruby.File // each cookbook's metadata.rb, by directory
+	tmpls     *convert.Names[string] // the .tftpl files written, by path less .tftpl, of each text
+	srcs      map[string]source      // what bookFile found, by where it looked
+	charged   map[string]bool        // the srcs charged to the run in this pass
+	renders   map[string]*rendered   // the template renders charged in this pass, by source and variables
+	metas     map[string]ruby.File   // each cookbook's metadata.rb, by directory
 	// For a node of a chef-repo: base are the levels its roles,
 	// environment and normal attributes set before any cookbook, auto its
 	// automatic attributes, plat the platform facts every node of the

@@ -16,6 +16,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	j2 "github.com/opentofu/opentofu/internal/conn3x/convert/jinja"
 )
 
@@ -237,7 +238,8 @@ type saltTmpl struct {
 	t         *tree
 	path, src string
 	ctx       map[string]*yaml.Node
-	vars      map[string]string // what the step passes, by name, as HCL
+	vars      map[string]string     // what the step passes, by name, as HCL
+	ifs       convert.Names[string] // vars's names for ifs, by line
 }
 
 func (s *saltTmpl) at(i int) string { return j2.At(s.path, s.src, i) }
@@ -308,10 +310,9 @@ func (s *saltTmpl) If(test string, start int) (string, string) {
 		return "", fmt.Sprintf("tests %q in an if (%s), which the converter can't translate: %s", test, at, grainsTaken)
 	}
 	line := 1 + strings.Count(s.src[:start], "\n")
-	name := fmt.Sprintf("if_%d", line)
-	for i := 2; s.vars[name] != "" && s.vars[name] != cond; i++ {
-		name = fmt.Sprintf("if_%d_%d", line, i)
-	}
+	// A name a print took for something else is refused, so the ifs'
+	// names stay the ones trying each in turn gives.
+	name := s.ifs.Name(fmt.Sprintf("if_%d", line), cond, func(n string) bool { return s.vars[n] != "" && s.vars[n] != cond })
 	return name, s.pass(name, cond, at)
 }
 

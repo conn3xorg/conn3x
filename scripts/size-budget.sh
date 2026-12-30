@@ -338,15 +338,14 @@ set -euo pipefail
 # converters measure 5,320,711 bytes, PR 6's refresh events, with all
 # its scans' fixes, put them at 5,351,006, 30,295 more. 4,994 bytes to
 # spare.
-# 5,365 KB (30 Dec 2026): convert puppet's EPP templates (#541, PR 10 of
-# 5,374 KB (30 Dec 2026): convert puppet's EPP templates (#541, PR 10 of
-# 5,393 KB (30 Dec 2026): convert puppet's EPP templates (#541, PR 10 of
+# 5,429 KB (30 Dec 2026): convert puppet's EPP templates (#541, PR 10 of
 # its design), the EPP reader in convert/epp and the template step
-# with its reasons, and the fixes from its scans (recursion, data types,
-# tag and comment ends, empty ifs, the templates' work budget), grow
-# the converters from 5,320,711 to 5,387,299 bytes locally on main at
-# c565092b. 5,701 bytes to spare.
-converter_budget=5393000
+# with its reasons, the fixes from its scans (recursion, data types, tag
+# and comment ends, empty ifs, the templates' work budget), and
+# convert.Names, which names template values without trying every
+# suffix, grow the converters from 5,351,006 to 5,422,482 bytes locally
+# on main at f4f6a58d. 6,518 bytes to spare.
+converter_budget=5429000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -566,15 +565,10 @@ converter_budget=5393000
 # 3,467 KB (30 Dec 2026): rebased onto main at c565092b, whose rest
 # measures 3,455,418 bytes, the same PR puts it at 3,461,969, 6,551 more,
 # mostly the command's help. 5,031 bytes to spare.
-# 3,425 KB (30 Dec 2026): the same EPP templates (#541, PR 10), mostly
-# the command's help for them, grow the rest from 3,414,476 to 3,420,993
-# bytes locally on main at a665790d, 993 bytes over the old budget.
-# 4,007 bytes to spare.
-# 3,467 KB (30 Dec 2026): the same EPP templates (#541, PR 10), mostly
-# the command's help for them, grow the rest from 3,455,418 to 3,461,966
-# bytes locally on main at c565092b, 966 bytes over the old budget.
-# 5,034 bytes to spare.
-rest_budget=3467000
+# 3,476 KB (30 Dec 2026): the same EPP templates (#541, PR 10), mostly
+# the command's help for them, grow the rest from 3,461,969 to 3,470,364
+# bytes locally on main at f4f6a58d. 5,636 bytes to spare.
+rest_budget=3476000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
