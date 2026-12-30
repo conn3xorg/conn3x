@@ -64,8 +64,26 @@ var forge = map[string]string{"apt::source": "puppetlabs-apt", "vcsrepo": "puppe
 // converter doesn't read. It can't tell the Forge module from a local one
 // of the same name without reading its code, and a local one may declare
 // anything. It runs once the catalog is compiled, so every file read
-// counts.
+// counts, and a catalog with a class or defined type left for review,
+// whose code wasn't followed, sends every such resource to review.
 func (c *catalog) shadowWhy(typ string) string {
+	if c.reviewing {
+		// The code of a class or defined type left for review wasn't
+		// followed, and may define typ: inherits, a declaration in a fact
+		// branch, or code the reader doesn't take.
+		what := "a class or defined type"
+		if is := c.classIssues; len(is) > 0 && strings.Contains(is[0].Task, "[") {
+			what = is[0].Task
+		} else {
+			for _, k := range sortedInstances(c.instances) {
+				if in := c.instances[k]; in.review != "" {
+					what = in.ref()
+					break
+				}
+			}
+		}
+		return "is a " + typ + ", and the catalog has " + what + " left for review, whose code the converter didn't follow and may define " + typ + " in place of " + forge[typ] + "'s, so the resource stays for review"
+	}
 	var at string
 	for _, p := range sortedFiles(c.files) {
 		if f := c.files[p]; f != nil && defines(f.Stmts, typ) {
@@ -97,16 +115,24 @@ func (c *catalog) shadowWhy(typ string) string {
 	return "is a " + typ + ", and " + at + " may define it in place of " + forge[typ] + "'s, whose documented parameters the converter maps; it doesn't follow that code, which may declare anything, so the resource stays for review"
 }
 
-// defines is whether ss, or a statement within them, defines a class or
-// defined type named typ, or is a class or define the reader refused, as
-// one inside a block, which may be one.
+// refusedDefinition is whether why is the reader's reason for refusing a
+// class or define: one inside a block, or one whose name it doesn't
+// take, as with define Apt::Source.
+func refusedDefinition(why string) bool {
+	return strings.HasPrefix(why, "defines a ") || strings.HasSuffix(why, " where the define's name goes") || strings.HasSuffix(why, " where the class's name goes")
+}
+
+// defines is whether ss, or a branch within them, defines a class or
+// defined type named typ, Puppet's names read without case, or is a
+// class or define the reader refused, which may be one. One in a class's
+// body the reader refuses, which leaves the class for review, and so the
+// catalog's Forge types too.
 func defines(ss []pp.Stmt, typ string) bool {
 	for i := range ss {
 		s := &ss[i]
 		switch {
 		case (s.Kind == pp.Define || s.Kind == pp.Class) && strings.EqualFold(strings.TrimPrefix(s.Name, "::"), typ),
-			s.Kind == pp.Unknown && (strings.HasPrefix(s.Why, "defines a define ") || strings.HasPrefix(s.Why, "defines a class ")),
-			defines(s.Body, typ):
+			s.Kind == pp.Unknown && refusedDefinition(s.Why):
 			return true
 		}
 		for _, b := range s.Branches {

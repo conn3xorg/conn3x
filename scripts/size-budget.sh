@@ -283,11 +283,11 @@ set -euo pipefail
 # 5,228 KB (30 Dec 2026): convert puppet's cron, host, yumrepo,
 # apt::source and vcsrepo resources (#541, PR 8 of its design), with the
 # scans' fixes, which leave a Forge type for review when any file read
-# or a module on the modulepath may define it, and share the Chef
-# converter's signed-URL check, grow the converters from 5,148,977 to
-# 5,223,541 bytes locally on main at cd284a18, mostly their reasons and
-# notes; the rest goes from 3,403,199 to 3,406,363. 4,459 bytes to
-# spare.
+# or a module on the modulepath may define it, or a class is left for
+# review, and share the Chef converter's signed-URL check, grow the
+# converters from 5,148,977 to 5,224,607 bytes locally on main at
+# cd284a18, mostly their reasons and notes; the rest goes from
+# 3,403,199 to 3,406,555. 3,393 bytes to spare.
 converter_budget=5228000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on

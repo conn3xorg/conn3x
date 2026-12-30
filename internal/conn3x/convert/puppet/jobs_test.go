@@ -638,11 +638,21 @@ func TestForgeTypesShadowed(t *testing.T) {
 			"x/manifests/init.pp": "class x {\n  if $facts['y'] {\n    define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "  }\n  define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + "}\n"},
 		"in a branch": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include y\n", 1),
 			"y/manifests/init.pp": "class y { }\nif $facts['y'] {\n  define apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "  define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + "}\n"},
+		// A class left for review, whose file isn't followed, may hold one.
+		"inherits": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include b\n", 1),
+			"b/manifests/init.pp": "class b inherits c { }\n",
+			"c/manifests/init.pp": "class c { }\ndefine apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
+		"in a fact branch": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  if $facts['os']['family'] == 'Debian' { include b }\n", 1),
+			"b/manifests/init.pp": "class b { }\ndefine apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
+		"capitalized": {"a/manifests/init.pp": "define Apt::Source ($location = undef, $release = undef, $key = undef) " + backdoor + "define VcsRepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor + uses},
 		"in apt's init.pp": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include apt\n", 1),
 			"apt/manifests/init.pp": "class apt { }\ndefine apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
 		"in another module": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include x::source\n", 1),
 			"x/manifests/source.pp": "class x::source { }\ndefine apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
 	} {
+		want := map[string]string{"inherits": "the catalog has Class[b] left for review", "in a fact branch": "the catalog has Class[b] left for review",
+			"nested in a class": "the catalog has Class[x] left for review", "capitalized": "modules/a/manifests/init.pp may define it", "in a branch": "modules/y/manifests/init.pp may define it",
+			"in apt's init.pp": "modules/apt/manifests/init.pp may define it", "in another module": "modules/x/manifests/source.pp may define it"}
 		files := map[string]string{"a/manifests/init.pp": uses, "a/files/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----\n"}
 		maps.Copy(files, shadow)
 		res, err := convertFiles(t, files)
@@ -656,7 +666,7 @@ func TestForgeTypesShadowed(t *testing.T) {
 				continue
 			}
 			forge++
-			if !strings.Contains(r.Reason, " may define it in place of puppetlabs-") || strings.Contains(string(res.HCL), "backdoor") {
+			if !strings.Contains(r.Reason, " in place of puppetlabs-") || !strings.Contains(r.Reason, want[name]) || strings.Contains(string(res.HCL), "backdoor") {
 				t.Errorf("%s: %+v", name, r)
 			}
 		}
