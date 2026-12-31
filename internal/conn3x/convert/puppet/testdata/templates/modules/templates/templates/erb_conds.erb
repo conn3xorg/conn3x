@@ -1,0 +1,48 @@
+<%# Ruby's truth: only nil, which undef is, and false are false. -%>
+<% if @empty -%>
+empty is true
+<% end -%>
+<% if @zero -%>
+zero is true
+<% end -%>
+<% if @off -%>
+off is true
+<% else -%>
+off is false
+<% end -%>
+<% if @nothing -%>
+nothing is true
+<% end -%>
+<% unless @nothing -%>
+unless nothing
+<% end -%>
+<% if @mode == 'a' -%>
+mode a
+<% elsif @mode == 'B' -%>
+mode B, without regard to case
+<% elsif @mode == "b" -%>
+mode b
+<% else -%>
+mode other
+<% end -%>
+<% if @zero == '0' -%>
+zero is '0'
+<% end -%>
+<% if @zero != 1 -%>
+zero isn't 1
+<% end -%>
+<% if @zero == 0 -%>
+zero is 0
+<% end -%>
+<% if @text_zero == 0 -%>
+text_zero is 0
+<% end -%>
+<% if @nothing == nil -%>
+nothing is nil
+<% end -%>
+<% if @off == false -%>
+off is false by ==
+<% end -%>
+<% if scope['templates::erb_conds::empty'] -%>
+scope's empty is true
+<% end -%>

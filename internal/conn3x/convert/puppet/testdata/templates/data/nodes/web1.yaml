@@ -1,2 +1,3 @@
 ---
 templates::host::motd: "web1's own"
+templates::erb_vars::motd: "web1's own"

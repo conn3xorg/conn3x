@@ -346,7 +346,13 @@ set -euo pipefail
 # map a large hash's keys are read through, grow the converters from
 # 5,351,006 to 5,426,485 bytes locally on main at f4f6a58d. 5,515 bytes
 # to spare.
-converter_budget=5432000
+# 5,451 KB (30 Dec 2026): convert puppet's ERB templates (#541, PR 11 of
+# its design), template() through the shared ERB reader with Ruby's own
+# trim rules and @x, scope[] and scope.lookupvar read in a tag, grow the
+# converters from 5,427,095 to 5,445,953 bytes locally on main at
+# c764c8d8; the rest goes from 3,476,765 to 3,478,225. 5,047 bytes to
+# spare.
+converter_budget=5451000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

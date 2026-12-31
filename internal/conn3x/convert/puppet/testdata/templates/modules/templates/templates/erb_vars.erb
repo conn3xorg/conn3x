@@ -1,0 +1,8 @@
+local=<%= @local %>
+motd=<%= @motd %>
+scope=<%= scope['templates::erb_src::v'] %>
+lookupvar=<%= scope.lookupvar('templates::erb_src::v') %>
+unqualified=<%= scope['local'] %>
+own=<%= scope["templates::erb_vars::local"] %>
+key=<%= @h['k'] %> n=<%= @h["n"] %> missing=[<%= @h['nope'] %>]
+first=<%= @l[0] %> last=<%= @l[-1] %> past=[<%= @l[5] %>]

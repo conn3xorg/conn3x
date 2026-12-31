@@ -94,21 +94,27 @@ func renderTemplates(t *testing.T, res, hd convert.Result, node string) (map[str
 // declared or not of its type, a class's local variable, or an if with
 // nothing in it, nothing converts. It also holds where a tag ends and
 // how %%> is written, and parameters of each type the converter checks.
-// templates.openvox.json is written by puppet.gen.sh templates.
+// templates.openvox.json is written by puppet.gen.sh templates; and the
+// same for template() ERB files, with @x, scope[] and scope.lookupvar,
+// Ruby's tests and trimming, in templates-erb.openvox.json, written by
+// puppet.gen.sh templates_erb.
 func TestTemplateMatchesOpenVox(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("testdata", "templates.openvox.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want map[string]struct {
+	want := map[string]struct {
 		OK    bool              `json:"ok"`
 		Files map[string]string `json:"files"`
-	}
-	if err := json.Unmarshal(b, &want); err != nil {
-		t.Fatal(err)
-	}
-	if len(want) != 36 {
-		t.Fatalf("OpenVox applied %d classes and nodes", len(want))
+	}{}
+	for name, n := range map[string]int{"templates.openvox.json": 36, "templates-erb.openvox.json": 10} {
+		b, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := len(want)
+		if err := json.Unmarshal(b, &want); err != nil {
+			t.Fatal(err)
+		}
+		if len(want)-before != n {
+			t.Fatalf("OpenVox applied %d classes and nodes in %s", len(want)-before, name)
+		}
 	}
 	repo := filepath.Join("testdata", "templates")
 	hd, err := ConvertHiera(repo)
@@ -160,8 +166,8 @@ func TestTemplateMatchesOpenVox(t *testing.T) {
 			}
 		}
 	}
-	// templates::host, on both nodes.
-	if reads != 2 {
+	// templates::host and templates::erb_vars, on both nodes.
+	if reads != 4 {
 		t.Errorf("%d runs read host data", reads)
 	}
 }
@@ -181,7 +187,6 @@ func TestConvertClassTemplateReview(t *testing.T) {
 		{"no module", "epp('b/t.epp')", "x", "and b isn't a module on the modulepath"},
 		{"no file", "epp('a/u.epp')", "x", "isn't a file the converter can read in the module's templates/ by that exact name"},
 		{"inline", "inline_epp('<%= 1 %>')", "x", "calls inline_epp, a function the reader doesn't take"},
-		{"erb", "template('a/t.erb')", "x", "calls template, which convert puppet -class doesn't read yet"},
 		{"param unsettled", "epp('a/t.epp', { 'v' => $nope })", "x", "passes epp $v, which reads $nope"},
 		{"function", "epp('a/t.epp')", "<%= upcase('x') %>", "has Puppet in a tag the reader doesn't take: calls upcase, a function the reader doesn't take (templates/a/t.epp line 1)"},
 		{"method", "epp('a/t.epp')", "<%= 'x'.upcase %>", "calls the method upcase"},
@@ -199,6 +204,7 @@ func TestConvertClassTemplateReview(t *testing.T) {
 		{"param default", "epp('a/t.epp')", "<%- | $v = $nope | -%>", "has $v's default, which reads $nope"},
 		{"param tag", "epp('a/t.epp')", "<%- | $v $w | -%>", "has a parameter tag the reader doesn't take: expects ',' after a parameter"},
 		{"secret text", "epp('a/t.epp')", key + "\n", "looks like it holds a secret, such as a private key"},
+		{"secret split", "epp('a/t.epp')", "-----BEGIN RSA <%# c %>PRIVATE KEY-----\nMIIEow\n", "looks like it holds a secret, such as a private key"},
 		{"secret name", "epp('a/t.epp', { 'password' => 'hunter2' })", "<%= $password %>", "prints a value that holds a secret"},
 		{"secret list", "epp('a/t.epp', { 'v' => ['" + key + "'] })", "<% $v.each |$i| { %><% } %>", "walks a list that holds a secret"},
 		{"not NFC", "epp('a/t.epp', { 'v' => \"e\u0301\" })", "<%= $v %>", "prints text that isn't in Unicode NFC"},

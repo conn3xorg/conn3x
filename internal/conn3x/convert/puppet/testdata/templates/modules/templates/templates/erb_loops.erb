@@ -1,0 +1,10 @@
+<% @servers.each do |s| -%>
+server <%= s %> iburst
+<% end -%>
+<% @servers.each do |s| -%>
+<% @ports.each do |p| -%>
+<%= s %>:<%= p %>
+<% end -%>
+<% end -%>
+<% scope['templates::erb_loops::servers'].each do |s| %><%= s %>,<% end %>
+end
