@@ -703,7 +703,9 @@ each)
 	sep=''
 	for run in basic index typed typed_bad hash hash_pair hashes nested dup dup_index var func order refs \
 		local leak shadow reassign outer three empty numbers fact common per_node per_node:db1 secret \
-		default_param undef_item index_hash reassign_param reassign_twice nested_shadow when; do
+		default_param undef_item index_hash reassign_param reassign_twice nested_shadow when qual qual2 hash_after \
+		reserved_trusted reserved_facts reserved_server_facts reserved_title reserved_name hiera_hash \
+		secret_list secret_hash secret_param; do
 		class=each::${run%%:*}
 		node=web1
 		case $run in *:*) node=${run#*:} ;; esac

@@ -660,7 +660,7 @@ func (r *ctlRepo) write(groups []*repoGroup, facts map[string]map[string]any, fa
 	var whys []string
 	var factsHosts []hclwrite.Tokens
 	var factsLogin *sshLogin
-	shown := ""
+	shown := false
 	for _, g := range groups {
 		var lg sshLogin
 		var title string
@@ -739,12 +739,12 @@ func (r *ctlRepo) write(groups []*repoGroup, facts map[string]map[string]any, fa
 		for _, i := range c.res.Review {
 			i.Task = "circuit " + g.name + ", " + i.Task
 			r.res.Review = append(r.res.Review, i)
-			shown += i.Reason
+			shown = shown || strings.Contains(i.Reason, hostPrefix)
 		}
 		for _, i := range c.res.Notes {
 			i.Task = "circuit " + g.name + ", " + i.Task
 			r.res.Notes = append(r.res.Notes, i)
-			shown += i.Reason
+			shown = shown || strings.Contains(i.Reason, hostPrefix)
 		}
 		for p, b := range c.res.Files {
 			if r.res.Files == nil {
@@ -785,7 +785,7 @@ func (r *ctlRepo) write(groups []*repoGroup, facts map[string]map[string]any, fa
 	hostBlocks(tail.Body(), provider, convert.And(whys), lg)
 	out = hclwrite.Format(append(out, tail.Bytes()...))
 	// A stand-in for a value Hiera sets per host is never written.
-	if strings.Contains(string(out)+shown, hostPrefix) {
+	if shown || strings.Contains(string(out), hostPrefix) {
 		return convert.Result{}, errors.New("converting the control repo would write a value Hiera sets per host where it doesn't read it; please report this")
 	}
 	r.res.HCL = out

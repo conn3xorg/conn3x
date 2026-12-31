@@ -502,16 +502,20 @@ REFUSED f.pp:1: $x's default calls sprintf, a function the reader doesn't take
   7: package { 7:"after": }
 }
 `},
-	{"each's lambda forms", "['a'].each |Integer $i, String $x| { }\n{ 'k' => 1 }.each |$k, $v| { }\n$l.each |$x| { $l.each |$y| { } }\n",
-		`1: each ["a"] |Integer $i, String $x| plain=true {
+	{"each's lambda forms", "{ 'k' => 1 }.each |$k, $v| { }\n['a'].each |Integer $i, String $x| { }\n$l.each |$x| { $l.each |$y| { } }\n",
+		`1: each {"k" => 1=1} |$k, $v| plain=false {
 }
-2: each {"k" => 1=1} |$k, $v| plain=false {
+2: each ["a"] |Integer $i, String $x| plain=true {
 }
 3: each $l |$x| plain=true {
   3: each $l |$y| plain=true {
   }
 }
 `},
+	// A hash first in a block starts a statement; after another, Puppet
+	// refuses the file.
+	{"hash after a statement", "class a {\n  { 'k' => 1 }.each |$k, $v| { }\n  $x = 1\n  { 'k' => 1 }.each |$k, $v| { }\n}\n",
+		"REFUSED f.pp:4: starts a statement with { after another statement, which Puppet refuses as a syntax error\n"},
 	// What the reader doesn't take about an each refuses it whole.
 	{"each refused", "$l.each |$x = 1| { }\neach($a, $b) |$x| { }\n$l.each\n$x = $l.each |$y| { }\n$l.each |$x| { } -> File['a']\n$l.map |$x| { }\neach($l) { }\n$l.each |$x = 1, $y| { }\n",
 		`1: UNKNOWN $x's default passes a lambda, which the reader doesn't take

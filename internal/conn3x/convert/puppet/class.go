@@ -73,11 +73,11 @@ func convertClass(repo, name, factsFile string, facts map[string]map[string]any)
 	defer c.root.Close()
 	c.write(name)
 	// A stand-in for a value Hiera sets per host is never written.
-	shown := string(c.res.HCL)
+	shown := strings.Contains(string(c.res.HCL), hostPrefix)
 	for _, is := range append(c.res.Review, c.res.Notes...) {
-		shown += is.Reason
+		shown = shown || strings.Contains(is.Reason, hostPrefix)
 	}
-	if strings.Contains(shown, hostPrefix) {
+	if shown {
 		return convert.Result{}, errors.New("converting " + name + " would write a value Hiera sets per host where it doesn't read it; please report this")
 	}
 	return c.res, nil
@@ -224,6 +224,7 @@ type catalog struct {
 	skipSeen     map[string]bool // the classes and defines skip walked, by kind and name
 	defaultWork  int             // what takeDefaults walked, for maxDefaultWork
 	eachWork     int             // what lambdas evaluated, for maxEachWork
+	unseen       int             // resources whose titles the converter can't settle
 	// firstDefaults counts, by type, the scopes that set defaults for it.
 	firstDefaults map[string]int
 	inRepo        bool // a node's catalog, which ConvertRepo reads node definitions for
@@ -894,9 +895,8 @@ type scope struct {
 	// afterSkip is c.skipped when it was declared: code left for review
 	// before it, which may have declared it first.
 	afterSkip string
-	// lambda is the running lambda's own variables, with what each hid,
-	// or nil outside one.
-	lambda map[string]shadowed
+	// lam is the running lambda's own scope, or nil outside one.
+	lam *lambda
 }
 
 func newScope(c *catalog, class, file string, cond []string) *scope {
@@ -974,9 +974,22 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 		st := &ss[i]
 		switch st.Kind {
 		case pp.Assign:
-			if s.lambda != nil {
+			if s.lam != nil {
 				// A lambda's variables are its own, and may hide the scope's.
-				s.hide(st.Name)
+				if _, ok := s.lam.vars[st.Name]; ok || s.lam.why[st.Name] != "" {
+					s.c.fail(s.file, st.Line, "assigns $"+st.Name+" a second time, which Puppet refuses")
+					return nil
+				}
+				s.c.whole = true
+				if v, why, read := s.reads(st.Value); branch != "" {
+					s.lam.why[st.Name] = "is set " + branch
+				} else if why != "" {
+					s.lam.why[st.Name] = why
+				} else {
+					s.lam.vars[st.Name] = v
+					s.lam.defs[st.Name] = append(append([]string(nil), s.cond...), read...)
+				}
+				continue
 			}
 			if branch != "" {
 				// Each branch may set it, and only one runs.
@@ -1240,6 +1253,10 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 		if why != "" {
 			// What it declares is unknown, and could be what something else
 			// refers to.
+			if s.c.unseen++; len(s.c.resources)+len(s.c.instances)+s.c.unseen >= maxResources {
+				s.c.fail(s.file, b.Line, "declares more than "+strconv.Itoa(maxResources)+" resources, more than the converter follows")
+				return nil, nil
+			}
 			s.c.reviewing = true
 			s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: refOf(typ, "?"), File: s.file, Line: b.Line, Reason: "has a title that " + why + ", so the converter can't say what it declares"})
 			if typ == "class" || !builtin[typ] && forge[typ] == "" {

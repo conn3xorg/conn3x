@@ -32,7 +32,7 @@ func TestEachMatchesOpenVox(t *testing.T) {
 	if err := json.Unmarshal(b, &recs); err != nil {
 		t.Fatal(err)
 	}
-	if len(recs) != 34 {
+	if len(recs) != 46 {
 		t.Fatalf("OpenVox applied %d classes and nodes", len(recs))
 	}
 	debian := factsRecords(t)["facts-debian"]
@@ -46,6 +46,11 @@ func TestEachMatchesOpenVox(t *testing.T) {
 		"each::default_param": "passes a lambda, which the reader doesn't take",
 		"each::per_node":      "in an each on line 3 over a value that is looked up in Hiera",
 		"each::secret":        "holds a secret, which isn't shown",
+		"each::secret_list":   "holds a secret, which isn't shown",
+		"each::secret_hash":   "holds a secret, which isn't shown",
+		"each::secret_param":  "holds a secret, which isn't shown",
+		"each::hiera_hash":    "is a hash from Hiera or facts, whose order the converter doesn't keep",
+		"each::hash_after":    "after another statement, which Puppet refuses as a syntax error",
 	}
 	unsettled := map[string]string{"each::fact": "in an each on line 3 over a value that reads $facts"}
 	repo := filepath.Join("testdata", "each")
@@ -56,7 +61,7 @@ func TestEachMatchesOpenVox(t *testing.T) {
 			continue // per_node on db1, which is for review
 		}
 		if !w.OK {
-			if class == "each::leak" {
+			if class == "each::leak" || class == "each::hash_after" {
 				res, err := ConvertClass(repo, class)
 				if err != nil || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, review[class]) {
 					t.Errorf("%s: %v, review %v, where OpenVox refused it with %q", class, err, res.Review, w.Error)
@@ -89,7 +94,7 @@ func TestEachMatchesOpenVox(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bytesShown(res, "hunter2each") {
+			if bytesShown(res, "hunter2each") || bytesShown(res, "zz-each") {
 				t.Errorf("%s, -facts %v: shows the item that holds a secret:\n%s", class, withFacts, res.HCL)
 			}
 			if why != "" {
@@ -145,12 +150,16 @@ func TestEachCases(t *testing.T) {
 			"review File[/a] modules/a/manifests/init.pp:2 sets content to a value that holds a secret, which isn't shown\n"},
 		{"a hash's secret value in a pair", "class a {\n  { 'password' => 'zz-each-secret' }.each |$p| { file { '/a': content => $p[1] } }\n}\n",
 			"review File[/a] modules/a/manifests/init.pp:2 sets content to a value that holds a secret, which isn't shown\n"},
+		// Which variables an ERB template sees from a lambda isn't recorded.
+		{"a template in a lambda", "class a {\n  ['x'].each |$p| { file { '/a': content => template('a/t.erb') } }\n}\n",
+			"review File[/a] modules/a/manifests/init.pp:2 sets content to a value that renders a template in an each, where the converter doesn't say which variables it sees\n"},
 		{"a secret title", "class a {\n  ['zz-each-secret'].each |$password| { file { \"/${password}\": content => 'x' } }\n}\n",
 			"review File[(a title that holds a secret)] modules/a/manifests/init.pp:2 has a title that holds a secret, which isn't shown\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			files := map[string]string{"a/manifests/init.pp": c.pp,
-				"a/manifests/d.pp": "define a::d (Array $l) {\n  $l.each |$x| { package { \"${title}-${x}\": } }\n}\n"}
+				"a/manifests/d.pp":  "define a::d (Array $l) {\n  $l.each |$x| { package { \"${title}-${x}\": } }\n}\n",
+				"a/templates/t.erb": "<%= @p %>\n"}
 			got := summary(t, files)
 			res, err := convertFiles(t, files)
 			if err != nil {
@@ -166,18 +175,44 @@ func TestEachCases(t *testing.T) {
 	}
 }
 
-// Lambdas nested over long lists stop at maxEachWork, quickly, and what
-// they'd declare stays for review.
+// Lambdas nested over long lists stop quickly: past maxEachWork by
+// statements, by the values a body builds, which leaves the each for
+// review, or by an each inside them the converter can't settle, which
+// leaves a resource for review each time it runs, until maxResources.
 func TestEachBounded(t *testing.T) {
-	items := make([]string, 1100)
-	for i := range items {
-		items[i] = "'i" + strconv.Itoa(i) + "'"
+	list := func(n int, item string) string {
+		items := make([]string, n)
+		for i := range items {
+			items[i] = item
+			if item == "" {
+				items[i] = "'i" + strconv.Itoa(i) + "'"
+			}
+		}
+		return "[" + strings.Join(items, ", ") + "]"
 	}
-	l := "[" + strings.Join(items, ", ") + "]"
+	l := list(1100, "")
+	for name, c := range map[string]struct{ body, want string }{
+		"statements": {"$l.each |$x| {\n    $l.each |$y| {\n      $l.each |$z| { $w = 1 }\n    }\n  }", "lambdas that take more work than the converter follows"},
+		"values":     {"$l.each |$x| {\n    $c = " + list(4000, "1") + "\n    $l.each |$y| { file { \"/srv/${x}${y}\": } }\n  }", "whose lambdas take more work than the converter follows"},
+		"unsettled":  {"$l.each |$x| {\n    $l.each |$y| {\n      $nope.each |$z| { file { \"/srv/${x}${y}${z}\": } }\n    }\n  }", "declares more than 20000 resources"},
+	} {
+		start := time.Now()
+		res, err := convertFiles(t, map[string]string{"a/manifests/init.pp": "class a {\n  $l = " + l + "\n  " + c.body + "\n  package { 'p': }\n}\n"})
+		if err != nil || len(res.Review) == 0 || !strings.Contains(res.Review[0].Reason, c.want) {
+			t.Errorf("%s: %v, %d for review: %v", name, err, len(res.Review), res.Review[:min(len(res.Review), 1)])
+		}
+		if d := time.Since(start); !slowInstrumented() && d > 10*time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
+	}
+}
+
+// Review resources count toward maxResources, as declared ones do.
+func TestEachReviewBounded(t *testing.T) {
 	start := time.Now()
-	res, err := convertFiles(t, map[string]string{"a/manifests/init.pp": "class a {\n  $l = " + l + "\n  $l.each |$x| {\n    $l.each |$y| {\n      $l.each |$z| { $w = 1 }\n    }\n  }\n  $l.each |$x| { package { $x: } }\n}\n"})
-	if err != nil || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "run more than 1000000 statements") {
-		t.Fatalf("%v, %d for review: %v", err, len(res.Review), res.Review[:min(len(res.Review), 1)])
+	res, err := convertFiles(t, map[string]string{"a/manifests/init.pp": "class a {\n  $l = [" + strings.Repeat("'i', ", 30_000) + "'i']\n  $l.each |$x| { $nope.each |$z| { file { \"/srv/${z}\": } } }\n}\n"})
+	if err != nil || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "declares more than 20000 resources") {
+		t.Errorf("%v, %d for review: %v", err, len(res.Review), res.Review[:min(len(res.Review), 1)])
 	}
 	if d := time.Since(start); !slowInstrumented() && d > 10*time.Second {
 		t.Errorf("took %v", d)

@@ -15,64 +15,37 @@ import (
 // would run the items in no order, and lose what refers to one of them,
 // as convert chef found for Ruby's each.
 
-// maxEachWork bounds the statements the lambdas of a catalog evaluate,
-// one for each statement of a body each time it runs, nested ones too:
-// each over each over a long list would otherwise run for ever.
-const maxEachWork = 1_000_000
+// maxEachWork bounds the work the lambdas of a catalog take, by weight,
+// each time a body runs, nested ones too: each over each over a long
+// list would otherwise run for ever.
+const maxEachWork = 4 << 20
 
-// shadowed is what a lambda's own variable hid of the scope's: its value,
-// why it's unsettled, the defaults it read, and whether it's a class
-// parameter set from its default.
-type shadowed struct {
-	v           pp.Value
-	why         string
-	defs        []string
-	hasV, dflt  bool
-	hasWhy, has bool
+// lambda is a lambda's own scope: its parameters and what it assigns,
+// which only its own code reads unqualified, before the scope's, and no
+// qualified name reaches, as each.openvox.json records for each::qual.
+type lambda struct {
+	vars map[string]pp.Value
+	why  map[string]string
+	defs map[string][]string
+	up   *lambda
 }
 
-// hide makes name the running lambda's own, saving what the scope had.
-func (s *scope) hide(name string) {
-	if _, ok := s.lambda[name]; ok {
-		return
-	}
-	v, hasV := s.vars[name]
-	why, hasWhy := s.why[name]
-	defs, has := s.defs[name]
-	s.lambda[name] = shadowed{v: v, why: why, defs: defs, hasV: hasV, dflt: s.defaults[name], hasWhy: hasWhy, has: has}
-	delete(s.vars, name)
-	delete(s.why, name)
-	delete(s.defs, name)
-	delete(s.defaults, name)
-}
-
-// unhide puts back what the running lambda's own variables hid.
-func (s *scope) unhide() {
-	for name, h := range s.lambda {
-		delete(s.vars, name)
-		delete(s.why, name)
-		delete(s.defs, name)
-		delete(s.defaults, name)
-		if h.hasV {
-			s.vars[name] = h.v
-		}
-		if h.hasWhy {
-			s.why[name] = h.why
-		}
-		if h.has {
-			s.defs[name] = h.defs
-		}
-		if h.dflt {
-			s.defaults[name] = true
-		}
-	}
-}
+// reservedVars are the names OpenVox refuses a lambda parameter, as
+// "Attempt to assign to a reserved variable name"; $title and $name it
+// takes, as each.openvox.json records.
+var reservedVars = map[string]bool{"trusted": true, "facts": true, "server_facts": true}
 
 // each evaluates an each statement in container k.
 func (s *scope) each(st *pp.Stmt, k *container, branch string) error {
 	if n := len(st.Params); n == 0 || n > 2 {
 		s.c.fail(s.file, st.Line, "gives each a lambda with "+plural(n, "parameter")+", where it takes 1 or 2, which Puppet refuses")
 		return nil
+	}
+	for _, p := range st.Params {
+		if reservedVars[p.Name] {
+			s.c.fail(s.file, st.Line, "names a lambda's parameter $"+p.Name+", a variable Puppet reserves, which Puppet refuses")
+			return nil
+		}
 	}
 	var why string
 	for _, p := range st.Params {
@@ -91,8 +64,8 @@ func (s *scope) each(st *pp.Stmt, k *container, branch string) error {
 	if why == "" && vwhy != "" {
 		why = "over a value that " + vwhy
 	}
-	if s.c.eachWork += len(args) * stmtCount(st.Body); why == "" && s.c.eachWork > maxEachWork {
-		why = "whose lambdas run more than " + strconv.Itoa(maxEachWork) + " statements in all, more than the converter follows"
+	if why == "" && s.c.eachWork+len(args)*weight(st.Body) > maxEachWork {
+		why = "whose lambdas take more work than the converter follows"
 	}
 	if why != "" {
 		// Once, with its parameters unsettled, in no when, as no host is
@@ -101,31 +74,32 @@ func (s *scope) each(st *pp.Stmt, k *container, branch string) error {
 			branch = "in an each on line " + strconv.Itoa(st.Line) + " " + why
 		}
 		args = [][]pp.Value{nil}
+		if s.c.eachWork += weight(st.Body); s.c.eachWork > maxEachWork {
+			s.c.fail(s.file, st.Line, "has lambdas that take more work than the converter follows")
+			return nil
+		}
 		inWhen := s.inWhen
 		s.inWhen = false
 		defer func() { s.inWhen = inWhen }()
 	}
 	cond := append(append([]string(nil), s.cond...), read...)
-	outer := s.lambda
-	defer func() { s.lambda = outer }()
+	s.c.eachWork += len(args) * weight(st.Body)
+	outer := s.lam
+	defer func() { s.lam = outer }()
 	for _, a := range args {
-		s.lambda = map[string]shadowed{}
+		s.lam = &lambda{vars: map[string]pp.Value{}, why: map[string]string{}, defs: map[string][]string{}, up: outer}
 		for i, p := range st.Params {
-			s.hide(p.Name)
 			switch {
 			case a == nil:
-				s.why[p.Name] = "is " + branch
+				s.lam.why[p.Name] = "is " + branch
 			case p.Type != nil && !typeOK(*p.Type, a[i]):
-				s.unhide()
 				s.c.fail(s.file, st.Line, "gives each's $"+p.Name+" a value that isn't of its data type, "+p.Type.Str+", which Puppet refuses")
 				return nil
 			default:
-				s.vars[p.Name], s.defs[p.Name] = a[i], cond
+				s.lam.vars[p.Name], s.lam.defs[p.Name] = a[i], cond
 			}
 		}
-		err := s.eval(st.Body, k, branch)
-		s.unhide()
-		if err != nil || s.c.failed != "" {
+		if err := s.eval(st.Body, k, branch); err != nil || s.c.failed != "" {
 			return err
 		}
 	}
@@ -137,23 +111,32 @@ func (s *scope) each(st *pp.Stmt, k *container, branch string) error {
 // pair, or the key and the value.
 func eachArgs(v pp.Value, n int) ([][]pp.Value, string) {
 	var out [][]pp.Value
+	// What a secret list or hash holds is as secret as it is.
+	mark := func(x pp.Value) pp.Value {
+		x.Secret = x.Secret || v.Secret
+		return x
+	}
 	switch v.Kind {
 	case pp.Array:
 		for i, it := range v.Items {
 			if n == 1 {
-				out = append(out, []pp.Value{it})
+				out = append(out, []pp.Value{mark(it)})
 			} else {
-				out = append(out, []pp.Value{{Kind: pp.Int, Int: int64(i), Str: strconv.Itoa(i)}, it})
+				out = append(out, []pp.Value{{Kind: pp.Int, Int: int64(i), Str: strconv.Itoa(i)}, mark(it)})
 			}
 		}
 	case pp.Hash:
-		for i, key := range v.Keys {
+		if v.Sorted {
+			return nil, "is a hash from Hiera or facts, whose order the converter doesn't keep"
+		}
+		for i := range v.Keys {
+			key, val := mark(v.Keys[i]), mark(v.Items[i])
 			if n == 1 {
-				pair := pp.Value{Kind: pp.Array, Items: []pp.Value{key, v.Items[i]}, Secret: key.Secret || v.Items[i].Secret}
-				pair.Int = 1 + size(key) + size(v.Items[i])
+				pair := pp.Value{Kind: pp.Array, Items: []pp.Value{key, val}, Secret: key.Secret || val.Secret}
+				pair.Int = 1 + size(key) + size(val)
 				out = append(out, []pp.Value{pair})
 			} else {
-				out = append(out, []pp.Value{key, v.Items[i]})
+				out = append(out, []pp.Value{key, val})
 			}
 		}
 	default:
@@ -177,13 +160,30 @@ func hasDefaults(ss []pp.Stmt) bool {
 	return false
 }
 
-// stmtCount is how many statements ss hold, at any depth, at least 1.
-func stmtCount(ss []pp.Stmt) int {
+// weight is about how much work evaluating ss once takes: a statement
+// each, and the bytes of every value in them, nested ones too.
+func weight(ss []pp.Stmt) int {
 	n := 1
 	for i := range ss {
-		n += stmtCount(ss[i].Body)
-		for _, b := range ss[i].Branches {
-			n += stmtCount(b.Body)
+		st := &ss[i]
+		n += 1 + bytesOf(st.Value) + weight(st.Body)
+		for _, a := range st.Args {
+			n += bytesOf(a)
+		}
+		for _, b := range st.Bodies {
+			n += bytesOf(b.Title)
+			for _, a := range b.Attrs {
+				n += bytesOf(a.Value)
+			}
+		}
+		for _, b := range st.Branches {
+			n += weight(b.Body)
+			if b.Cond != nil {
+				n += bytesOf(*b.Cond)
+			}
+			for _, m := range b.Matches {
+				n += bytesOf(m)
+			}
 		}
 	}
 	return n

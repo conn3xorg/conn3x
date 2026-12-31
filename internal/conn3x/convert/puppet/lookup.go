@@ -364,7 +364,7 @@ func toValue(v any) pp.Value {
 		}
 		return out
 	case map[string]any:
-		out := pp.Value{Kind: pp.Hash, Items: []pp.Value{}, Keys: []pp.Value{}}
+		out := pp.Value{Kind: pp.Hash, Items: []pp.Value{}, Keys: []pp.Value{}, Sorted: true}
 		for _, k := range slices.Sorted(maps.Keys(x)) {
 			out.Keys = append(out.Keys, pp.Value{Kind: pp.String, Str: k})
 			out.Items = append(out.Items, toValue(x[k]))

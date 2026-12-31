@@ -97,6 +97,9 @@ type Value struct {
 	// Secret is for a converter to mark a value that holds, or is built
 	// from, a secret; the reader never sets it.
 	Secret bool
+	// Sorted is for a converter to mark a hash whose keys it put in
+	// order, where the order written is lost; the reader never sets it.
+	Sorted bool
 	Line   int
 	Str    string
 	Int    int64
@@ -436,6 +439,12 @@ func (p *parser) stmts(top bool) []Stmt {
 		}
 		if p.count++; p.count > maxStmts {
 			p.fail(p.peek(0).line, "has more than "+strconv.Itoa(maxStmts)+" statements")
+			return out
+		}
+		if p.is(0, "{") && len(out) > 0 {
+			// Puppet reads it as part of the statement before, as
+			// each.openvox.json records for each::hash_after.
+			p.fail(p.peek(0).line, "starts a statement with { after another statement, which Puppet refuses as a syntax error")
 			return out
 		}
 		start, refused, more, depth, count := p.i, len(p.refused), p.more, p.depth, p.count
