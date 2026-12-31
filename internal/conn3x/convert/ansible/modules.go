@@ -3326,14 +3326,14 @@ func selinuxPermissiveModule(in *input) ([]step, string) {
 		return nil, "requires domain or name"
 	}
 	if strings.Contains(domain, "permissive_") {
-		return nil, fmt.Sprintf("domain %q contains \"permissive_\", which selinux_permissive refuses because semanage can't read it back", domain)
+		return nil, fmt.Sprintf("domain %q contains \"permissive_\", which Conn3x's selinux_permissive step refuses because semanage can't read it back", domain)
 	}
 	if !in.bool("permissive", false) {
 		return nil, "sets permissive: false; selinux_permissive makes a domain permissive, and takes it off only when the step is removed with on_remove = \"delete\""
 	}
 	return one("selinux_permissive", []attr{
 		s("domain", domain),
-	})
+	}, "On a host where SELinux is off this step does nothing, and makes the domain permissive at the first apply after SELinux is on. Ansible's selinux_permissive writes it to the policy store even with SELinux off, and fails without the policycoreutils Python bindings or the store.")
 }
 
 // seportModule converts community.general.seport for one port or range.
