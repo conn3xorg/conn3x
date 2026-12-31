@@ -160,6 +160,17 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 		return pp.Value{}, as + why, true
 	}
 	sets := h.keys[key]
+	if why := h.hostWhy[key]; why != "" {
+		// Only the host's lookup fills it, which needs its facts.
+		if s.c.facts == nil || s.c.hieraGap() != "" || h.merged[key] {
+			return pp.Value{}, as + why, true
+		}
+		sets = append(slices.Clone(sets), h.raw[key]...)
+		if v, why, found, ok := s.hieraOnHosts(key, dig, sets, auto); ok {
+			return v, why, found
+		}
+		return pp.Value{}, as + "differs by host once interpolated, and the converter fills interpolations only at convert time", true
+	}
 	if len(sets) == 0 {
 		return pp.Value{}, "", false
 	}

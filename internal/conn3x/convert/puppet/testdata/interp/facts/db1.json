@@ -1,0 +1,1 @@
+{"os": {"family": "Debian", "name": "Debian", "release": {"full": "13.1", "major": "13"}, "distro": {"codename": "trixie"}, "architecture": "amd64"}, "networking": {"hostname": "db1", "ip": "192.0.2.20"}, "processors": {"count": 4}}

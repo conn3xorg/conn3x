@@ -1,0 +1,1 @@
+{"os": {"family": "RedHat", "name": "Rocky", "release": {"full": "10.0", "major": "10"}, "architecture": "x86_64"}, "networking": {"hostname": "web1", "ip": "192.0.2.10"}, "processors": {"count": 2}}

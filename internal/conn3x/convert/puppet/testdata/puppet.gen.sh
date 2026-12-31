@@ -32,6 +32,7 @@
 #   sh puppet.gen.sh control > control.openvox.json (Debian only)
 #   sh puppet.gen.sh each > each.openvox.json (Debian only)
 #   sh puppet.gen.sh ctlhiera > ctlhiera.openvox.json (Debian only)
+#   sh puppet.gen.sh interp > interp.openvox.json
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -215,6 +216,16 @@
 # merge, lookup_options, data type and default, in what order against
 # the node's own includes, and what Puppet refuses. Like
 # order, it changes the host, so run it in a container.
+#
+# interp: for each node with facts in interp/facts, every key of
+# interp/data/common.yaml as puppet lookup gives it from the control repo
+# interp/, named with --certname, as hiera does, or the first error it
+# gives, files, lines and node left out: which settles what each
+# interpolation in a Hiera value comes to, %{facts.x}, %{::x}, %{x},
+# %{trusted.certname}, %{lookup('k')}, %{hiera('k')}, %{alias('k')},
+# %{literal('%')}, %{scope('x')} and %{}, in a list, a hash key and
+# lookup_options, and what Puppet refuses; then, applied with its class
+# it, what %{scope('v')} and %{v} read in a class that sets $v.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -774,6 +785,60 @@ ctlhiera)
 	done
 	rm -rf "$fixture"
 	printf '\n}\n'
+	;;
+interp)
+	keys=$(sed -n 's/^\([a-z_0-9]*\):.*/\1/p' interp/data/common.yaml | grep -v '^lookup_options$')
+	printf '{'
+	nsep=''
+	for f in interp/facts/*.json; do
+		node=$(basename "$f" .json)
+		printf '%s\n  "%s": {' "$nsep" "$node"
+		nsep=','
+		ksep=''
+		for key in $keys; do
+			if v=$("$puppet" lookup --environmentpath "$PWD" --environment interp \
+				--certname "$node" --facts "$f" --render-as json "$key" 2> /tmp/interp.err); then
+				printf '%s\n    "%s": {"value": %s}' "$ksep" "$key" "$v"
+			else
+				err=$(sed "s/$(printf '\033')\[[0-9;]*m//g" /tmp/interp.err | sed -n 's/^Error: //p' | head -1)
+				# Some errors puppet lookup prints only with --explain, last.
+				[ -n "$err" ] || err=$("$puppet" lookup --environmentpath "$PWD" --environment interp \
+					--certname "$node" --facts "$f" --explain "$key" 2>&1 | tail -1)
+				err=$(printf '%s\n' "$err" | sed 's/ (file: [^)]*)//g; s/ on node [^ ]*$//; s/\\/\\\\/g; s/"/\\"/g')
+				printf '%s\n    "%s": {"error": "%s"}' "$ksep" "$key" "$err"
+			fi
+			ksep=','
+		done
+		printf '\n  }'
+	done
+	fixture=/srv/conn3x-fixture
+	rm -rf "$fixture"
+	mkdir -p "$fixture"
+	"$puppet" apply --environmentpath "$PWD" --environment interp --certname web1 --color=false \
+		-e 'include it' > /dev/null 2>&1 || true
+	printf ',\n  "class it": {'
+	sep=''
+	for k in scl sclq sclv; do
+		printf '%s"%s": "%s"' "$sep" "$k" "$(cat "$fixture/$k" 2> /dev/null)"
+		sep=', '
+	done
+	printf '}'
+	rm -rf "$fixture"
+	# Interpolation in lookup_options, which every lookup reads.
+	printf ',\n  "interpopts web1": {'
+	sep=''
+	for key in k plain; do
+		if v=$("$puppet" lookup --environmentpath "$PWD" --environment interpopts --certname web1 \
+			--facts interp/facts/web1.json --render-as json "$key" 2> /dev/null); then
+			printf '%s"%s": {"value": %s}' "$sep" "$key" "$v"
+		else
+			err=$("$puppet" lookup --environmentpath "$PWD" --environment interpopts --certname web1 \
+				--facts interp/facts/web1.json --explain "$key" 2>&1 | tail -1 | sed 's/\\/\\\\/g; s/"/\\"/g')
+			printf '%s"%s": {"error": "%s"}' "$sep" "$key" "$err"
+		fi
+		sep=', '
+	done
+	printf '}\n}\n'
 	;;
 control)
 	fixture=/srv/conn3x-fixture

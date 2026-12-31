@@ -486,6 +486,16 @@ func (s *scope) hieraOnHosts(key string, dig []string, sets []setAt, auto bool) 
 		if !filled {
 			return v, "", false, false
 		}
+		if f && interpolates(val) {
+			var why string
+			var refuses bool
+			if val, why, refuses = c.hiera.interpolate(val, &ictx{cert: h, facts: c.facts[h], stack: []string{key}}); why != "" {
+				if refuses {
+					why += ", so Puppet refuses the catalog on " + masked(h)
+				}
+				return v, "is looked up in Hiera as " + key + ", which " + why, true, true
+			}
+		}
 		if f {
 			var why string
 			if val, f, why = digValue(val, dig); why != "" {

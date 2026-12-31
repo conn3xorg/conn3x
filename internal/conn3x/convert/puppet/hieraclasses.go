@@ -142,6 +142,10 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 		return sets[i].val, true
 	}
 	sets, opts := h.keys[cl.key], h.mergeAt[cl.key]
+	if h.hostWhy[cl.key] != "" {
+		// Only the host's lookup fills it.
+		sets = append(slices.Clone(sets), h.raw[cl.key]...)
+	}
 	var vals []any
 	merge := cl.merge
 	for _, line := range h.lines {
@@ -162,6 +166,13 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 			merge, _ = o.(string)
 		}
 		if v, ok := at(sets, p); ok {
+			if interpolates(v) {
+				var why string
+				var refuses bool
+				if v, why, refuses = h.interpolate(v, &ictx{cert: cert, facts: facts, stack: []string{cl.key}}); why != "" {
+					return nil, as + why, refuses
+				}
+			}
 			vals = append(vals, v)
 			if cl.merge == "first" {
 				break // what lower levels set doesn't matter
