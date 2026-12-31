@@ -604,7 +604,7 @@ facts)
 	fixture=/srv/conn3x-fixture
 	printf '  "branches": {'
 	sep=''
-	for class in branches branches::case branches::release branches::ops branches::nested branches::values branches::autoreq; do
+	for class in branches branches::case branches::release branches::ops branches::nested branches::values branches::autoreq branches::order_req branches::order_class branches::order_auto; do
 		rm -rf "$fixture"
 		mkdir -p "$fixture"
 		ok=true

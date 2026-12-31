@@ -39,9 +39,9 @@ func TestConvertPuppetFacts(t *testing.T) {
 			t.Fatal(err)
 		}
 		for class, want := range ov.Branches {
-			if class == "branches::values" || class == "branches::autoreq" {
+			if class == "branches::values" || class == "branches::autoreq" || strings.HasPrefix(class, "branches::order_") {
 				// The one reads facts as values, which only -facts settles;
-				// the other autorequires across a branch, left for review.
+				// the others are ordered by host, which stays for review.
 				continue
 			}
 			h.exec("", "sh", "-c", "rm -rf "+dir+" && mkdir "+dir)

@@ -42,6 +42,9 @@
     "branches::ops": {"ok": true, "files": {"and": "and","or": "or","unless": "unless"}, "order": ["File[/srv/conn3x-fixture/and]","File[/srv/conn3x-fixture/or]","File[/srv/conn3x-fixture/unless]"]},
     "branches::nested": {"ok": true, "files": {"el10": "el10"}, "order": ["File[/srv/conn3x-fixture/el10]"]},
     "branches::values": {"ok": true, "files": {"name": "Rocky 10","selector": "httpd"}, "order": ["File[/srv/conn3x-fixture/selector]","File[/srv/conn3x-fixture/name]"]},
-    "branches::autoreq": {"ok": false, "files": {"d/x": "x"}, "order": ["Exec[/bin/cp /srv/conn3x-fixture/d/x /srv/conn3x-fixture/copied]","File[/srv/conn3x-fixture/d]","File[/srv/conn3x-fixture/d/x]"]}
+    "branches::autoreq": {"ok": false, "files": {"d/x": "x"}, "order": ["Exec[/bin/cp /srv/conn3x-fixture/d/x /srv/conn3x-fixture/copied]","File[/srv/conn3x-fixture/d]","File[/srv/conn3x-fixture/d/x]"]},
+    "branches::order_req": {"ok": false, "files": {"d/x": "x","y": "y"}, "order": ["Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]","File[/srv/conn3x-fixture/d]","File[/srv/conn3x-fixture/d/x]","File[/srv/conn3x-fixture/y]"]},
+    "branches::order_class": {"ok": false, "files": {"a": "a","y": "y","z": "z"}, "order": ["Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]","File[/srv/conn3x-fixture/z]","File[/srv/conn3x-fixture/a]","File[/srv/conn3x-fixture/y]"]},
+    "branches::order_auto": {"ok": false, "files": {"y": "y","zz/a": "a"}, "order": ["Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]","File[/srv/conn3x-fixture/zz]","File[/srv/conn3x-fixture/zz/a]","File[/srv/conn3x-fixture/y]"]}
   }
 }

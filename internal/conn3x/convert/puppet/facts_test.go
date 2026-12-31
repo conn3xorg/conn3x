@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -175,8 +176,8 @@ func TestBranchesMatchOpenVox(t *testing.T) {
 		one := writeFacts(t, map[string]any{"h": map[string]any{"os": r.OS}})
 		host := r.host(t)
 		for class, w := range r.Branches {
-			if class == "branches::autoreq" {
-				// TestAutorequireAcrossBranches.
+			if class == "branches::autoreq" || strings.HasPrefix(class, "branches::order_") {
+				// TestOrderAcrossBranches.
 				continue
 			}
 			if !w.OK {
@@ -404,47 +405,91 @@ func TestSecretFactsKept(t *testing.T) {
 	}
 }
 
-// puppetHeading is the comment above each step that names its resource.
-var puppetHeading = regexp.MustCompile(`(?m)^\s*# Puppet: \S+ line \d+, (.*)$`)
+// stepRef is a step's heading, which names its resource, and its when.
+var stepRef = regexp.MustCompile(`(?m)^ *# Puppet: \S+ line \d+, (.*)\n(?: *#.*\n)* *step "[^"]+" \{\n(?: *when *= *(.*)\n)?`)
 
-// An autorequire between a resource in a branch on facts and one outside
-// it orders them on the hosts that take the branch only: OpenVox put
-// branches::autoreq's file before its exec on Debian, and after it on
-// Rocky Linux, where the branch declares the file's directory. Without
-// -facts both ends stay for review; with one host's facts, the steps go
-// in that host's order.
-func TestAutorequireAcrossBranches(t *testing.T) {
-	repo := filepath.Join("testdata", "branches")
-	orders := map[string]bool{}
-	for name, r := range factsRecords(t) {
-		w := r.Branches["branches::autoreq"]
-		orders[strings.Join(w.Order, ",")] = true
-		res, err := ConvertClass(repo, "branches::autoreq")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var reviewed []string
-		for _, is := range res.Review {
-			if strings.Contains(is.Reason, "autorequire") {
-				reviewed = append(reviewed, is.Task)
+// steps are the resources whose steps run on host, in the circuit's order.
+func steps(t *testing.T, src []byte, host map[string]cty.Value) []string {
+	t.Helper()
+	var out []string
+	for _, m := range stepRef.FindAllSubmatch(src, -1) {
+		if len(m[2]) > 0 {
+			e, diags := hclsyntax.ParseExpression(m[2], "when", hcl.InitialPos)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+			v, diags := e.Value(whenCtx(host))
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+			if v.False() {
+				continue
 			}
 		}
-		if !reflect.DeepEqual(reviewed, []string{"File[/srv/conn3x-fixture/d]", "File[/srv/conn3x-fixture/d/x]"}) {
-			t.Errorf("%s: review %v", name, res.Review)
-		}
-		res, err = ConvertClassFacts(repo, "branches::autoreq", writeFacts(t, map[string]any{"h": map[string]any{"os": r.OS}}))
+		out = append(out, string(m[1]))
+	}
+	return out
+}
+
+// The classes of the branches fixture whose order depends on a branch on
+// facts, through an autorequire, a require of a resource that
+// autorequires, or a require of a class, which OpenVox evaluated in one
+// order on Debian and another on Rocky Linux. Without -facts, the steps
+// that run on each host run in OpenVox's order there, and those Puppet
+// orders by host stay for review; with one host's facts, every step runs,
+// in that host's order.
+func TestOrderAcrossBranches(t *testing.T) {
+	repo := filepath.Join("testdata", "branches")
+	recs := factsRecords(t)
+	for _, class := range []string{"branches::autoreq", "branches::order_req", "branches::order_class", "branches::order_auto"} {
+		orders := map[string]bool{}
+		res, err := ConvertClass(repo, class)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var steps []string
-		for _, m := range puppetHeading.FindAllStringSubmatch(string(res.HCL), -1) {
-			steps = append(steps, m[1])
+		if len(res.Review) == 0 {
+			t.Errorf("%s: no review", class)
 		}
-		if !reflect.DeepEqual(steps, w.Order) {
-			t.Errorf("%s with -facts: steps %v, OpenVox evaluated %v", name, steps, w.Order)
+		for name, r := range recs {
+			w := r.Branches[class]
+			orders[strings.Join(w.Order, ",")] = true
+			got := steps(t, res.HCL, r.host(t))
+			var want []string
+			for _, ref := range w.Order {
+				if slices.Contains(got, ref) {
+					want = append(want, ref)
+				}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s on %s: steps %v, OpenVox evaluated %v", class, name, got, w.Order)
+			}
+			res, err := ConvertClassFacts(repo, class, writeFacts(t, map[string]any{"h": map[string]any{"os": r.OS}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := steps(t, res.HCL, r.host(t)); !reflect.DeepEqual(got, w.Order) || len(res.Review) > 0 {
+				t.Errorf("%s on %s with -facts: steps %v, review %v, OpenVox evaluated %v", class, name, got, res.Review, w.Order)
+			}
+		}
+		if len(orders) != 2 {
+			t.Errorf("OpenVox evaluated %s in %d orders", class, len(orders))
 		}
 	}
-	if len(orders) != 2 {
-		t.Errorf("OpenVox evaluated branches::autoreq in %d orders", len(orders))
+}
+
+// order sorts what Puppet declares on a host: on Debian, which takes no
+// branch of branches::order_req, the order OpenVox evaluated there.
+func TestOrderWithout(t *testing.T) {
+	c, err := compileClass(filepath.Join("testdata", "branches"), "branches::order_req", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.root.Close()
+	var got []string
+	for _, r := range c.order(func(r *resource) bool { return r.when == "" }) {
+		got = append(got, r.ref())
+	}
+	if want := factsRecords(t)["facts-debian"].Branches["branches::order_req"].Order; !reflect.DeepEqual(got, want) {
+		t.Errorf("order %v, OpenVox evaluated %v", got, want)
 	}
 }

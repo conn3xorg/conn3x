@@ -140,6 +140,7 @@ func compileClass(repo, name, factsFile string, facts map[string]map[string]any)
 	}
 	if c.failed == "" {
 		c.sort()
+		c.hostOrders()
 	}
 	return c, nil
 }
@@ -1834,7 +1835,6 @@ func (c *catalog) autorequire() {
 		for _, n := range need {
 			if n != nil && n != r {
 				c.edge(n.node, r.node)
-				whenAcross(n, r)
 			}
 		}
 	}

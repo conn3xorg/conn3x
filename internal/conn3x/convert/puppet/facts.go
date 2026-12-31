@@ -431,20 +431,6 @@ func (c *catalog) direct(v pp.Value) []*resource {
 	return out
 }
 
-// whenAcross leaves both ends of an autorequire for review when they're
-// in different branches on facts: Puppet orders them only on the hosts
-// that declare both, and the circuit would order them on every host.
-func whenAcross(a, b *resource) {
-	if a.when == b.when {
-		return
-	}
-	for _, x := range []*resource{a, b} {
-		if x.why == "" {
-			x.why = "is ordered by an autorequire of " + a.ref() + " for " + b.ref() + ", which a branch on facts declares on some hosts only, and the converter doesn't order those yet"
-		}
-	}
-}
-
 // joinBranches leaves for review a resource in a branch on facts that
 // another resource has the title or name of, and that other: a reference
 // to either finds the first, and on the hosts that take the branch Puppet
@@ -566,3 +552,89 @@ func (c *catalog) hieraFor(h string, at map[string]any) (val any, found, filled 
 
 // placeholder is a hostdata placeholder in a hierarchy line.
 var placeholder = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// maxWhens bounds the distinct whens hostOrders tries every set of.
+const maxWhens = 8
+
+// hostOrders leaves for review each resource that Puppet would apply
+// before one c.sorted puts ahead of it, on a host that takes some
+// branches on facts and not others: the steps go in one order on every
+// host. Each when is taken as true or false on its own, which may try
+// sets no host has, and so only ever leaves more for review.
+func (c *catalog) hostOrders() {
+	var whens []string
+	for _, r := range c.resources {
+		if r.when != "" && !slices.Contains(whens, r.when) {
+			whens = append(whens, r.when)
+		}
+	}
+	if len(whens) == 0 {
+		return
+	}
+	pos := map[*resource]int{}
+	for i, r := range c.sorted {
+		pos[r] = i
+	}
+	why := "is applied before a resource the circuit puts ahead of it on the hosts that take some of the class's branches on facts and not others, and its step has one place on every host"
+	mark := func(r *resource) {
+		if r.why == "" {
+			r.why = why
+		}
+	}
+	if len(whens) > maxWhens {
+		for _, r := range c.resources {
+			mark(r)
+		}
+		return
+	}
+	for set := 0; set < 1<<len(whens); set++ {
+		order := c.order(func(r *resource) bool {
+			i := slices.Index(whens, r.when)
+			return i < 0 || set&(1<<i) != 0
+		})
+		// One that comes after another it comes before in c.sorted: what
+		// isn't marked then has places in c.sorted that only go up.
+		hi := -1
+		for _, r := range order {
+			hi = max(hi, pos[r])
+			if pos[r] < hi {
+				mark(r)
+			}
+		}
+	}
+}
+
+// order is the catalog as sort orders it with only the resources keep
+// takes, and their relationships, as Puppet would on a host that declares
+// only those.
+func (c *catalog) order(keep func(*resource) bool) []*resource {
+	in := make([]int, len(c.nodes))
+	has := func(n int) bool { return c.nodes[n].res == nil || keep(c.nodes[n].res) }
+	for n := range c.nodes {
+		if has(n) {
+			for _, o := range c.nodes[n].out {
+				in[o]++
+			}
+		}
+	}
+	var h []int
+	for n := range c.nodes {
+		if has(n) && in[n] == 0 {
+			h = c.push(h, n)
+		}
+	}
+	var out []*resource
+	for len(h) > 0 {
+		var n int
+		n, h = c.pop(h)
+		if r := c.nodes[n].res; r != nil {
+			out = append(out, r)
+		}
+		for _, o := range c.nodes[n].out {
+			if in[o]--; in[o] == 0 && has(o) {
+				h = c.push(h, o)
+			}
+		}
+	}
+	return out
+}
