@@ -109,9 +109,10 @@ func (s *scope) lookupCall(v pp.Value) (pp.Value, string) {
 		return v, "calls lookup with a key it computes, or with several, which the converter doesn't follow"
 	case len(args) < 4 && (len(args) > 1 && args[1].Kind == pp.Undef || len(args) > 2 && args[2].Kind == pp.Undef):
 		// Only lookup's 4-argument form takes undef for these.
+		s.c.refusals++
 		return v, "calls lookup with undef as the data type or the merge and no default, which Puppet refuses, so it fails to compile the catalog"
-	case len(args) > 1 && args[1].Kind != pp.Undef && (args[1].Kind != pp.Type || args[1].Str != "String" || args[1].Items != nil):
-		return v, "calls lookup with a data type other than String, or an options hash, which the converter doesn't read"
+	case len(args) > 1 && args[1].Kind != pp.Undef && (args[1].Kind != pp.Type || args[1].Items != nil || args[1].Str != "String" && untextual[args[1].Str] == ""):
+		return v, untyped
 	case len(args) > 2 && args[2].Kind != pp.Undef && (args[2].Kind != pp.String || args[2].Items != nil || args[2].Str != "first"):
 		return v, "calls lookup with a merge other than first, which host data does only by lookup_options, at plan time"
 	}
@@ -129,17 +130,36 @@ func (s *scope) lookupCall(v pp.Value) (pp.Value, string) {
 	case why != "":
 		return v, why
 	case !found && def == nil:
+		if s.c.hieraGap() == "" {
+			s.c.refusals++
+		}
 		return v, s.c.unsetWhy("looks up "+key+" with no default", key)
 	case !found && s.c.hieraGap() != "":
 		return v, "looks up " + key + ", and " + s.c.hieraGap()
 	case !found:
 		out = *def
 	}
+	if len(args) > 1 && args[1].Kind == pp.Type && args[1].Str != "String" {
+		if found && out.Kind == pp.String && s.hostWhy(out, "it") == "" {
+			s.c.refusals++
+			return v, "looks up " + key + " as " + untextual[args[1].Str] + ", and its value is text, so Puppet fails to compile the catalog"
+		}
+		return v, untyped
+	}
 	if len(args) > 1 && args[1].Kind == pp.Type && out.Kind != pp.String {
+		s.c.refusals++
 		return v, "looks up " + key + " as a String, and its value isn't text, so Puppet fails to compile the catalog"
 	}
 	return out, ""
 }
+
+// untyped is why lookupCall doesn't read a lookup with a data type other
+// than String.
+const untyped = "calls lookup with a data type other than String, or an options hash, which the converter doesn't read"
+
+// untextual are the data types no text is of, so a lookup with one of
+// them fails where Hiera's value is text; with an article, to name them.
+var untextual = map[string]string{"Integer": "an Integer", "Float": "a Float", "Numeric": "a Numeric", "Boolean": "a Boolean"}
 
 // maxHostValues bounds the levels and files a key is read from, each a
 // step to make per resource that reads it.

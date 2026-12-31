@@ -19,5 +19,17 @@
   "lookup::undef_both web1": {"ok": false, "files": {}},
   "lookup::undef_merge app1": {"ok": false, "files": {}},
   "lookup::undef_merge db1": {"ok": false, "files": {}},
-  "lookup::undef_merge web1": {"ok": false, "files": {}}
+  "lookup::undef_merge web1": {"ok": false, "files": {}},
+  "lookup::unread_undef app1": {"ok": false, "files": {}},
+  "lookup::unread_undef db1": {"ok": false, "files": {}},
+  "lookup::unread_undef web1": {"ok": false, "files": {}},
+  "lookup::unread_unset app1": {"ok": false, "files": {}},
+  "lookup::unread_unset db1": {"ok": false, "files": {}},
+  "lookup::unread_unset web1": {"ok": false, "files": {}},
+  "lookup::unread_typed app1": {"ok": false, "files": {}},
+  "lookup::unread_typed db1": {"ok": false, "files": {}},
+  "lookup::unread_typed web1": {"ok": false, "files": {}},
+  "lookup::unread_compiles app1": {"ok": true, "files": {"unread_compiles": "k"}},
+  "lookup::unread_compiles db1": {"ok": true, "files": {"unread_compiles": "k"}},
+  "lookup::unread_compiles web1": {"ok": true, "files": {"unread_compiles": "k"}}
 }
