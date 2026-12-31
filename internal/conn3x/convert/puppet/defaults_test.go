@@ -189,7 +189,10 @@ func fileSteps(t *testing.T, src []byte, host map[string]cty.Value) map[string]f
 					if diags.HasErrors() {
 						t.Fatal(diags)
 					}
-					*to = strings.TrimPrefix(v.AsString(), "0")
+					*to = v.AsString()
+					if k == "mode" {
+						*to = strings.TrimPrefix(*to, "0")
+					}
 				}
 			}
 			p, diags := attrs["path"].Expr.Value(ctx)

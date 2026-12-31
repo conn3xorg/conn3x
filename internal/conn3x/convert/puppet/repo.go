@@ -224,7 +224,7 @@ func (r *ctlRepo) read() error {
 				for _, name := range names {
 					r.top = append(r.top, decl{name: name, file: p, line: s.Line})
 				}
-			case pp.Unknown:
+			case pp.Unknown, pp.Each:
 				if !s.Plain {
 					// Such as a node that inherits, which Puppet refuses.
 					r.stop = "the main manifest's " + at + " " + s.Why + ", in a statement that can declare classes or resources for any node"
@@ -264,7 +264,7 @@ func declares(s *pp.Stmt) bool {
 	for _, b := range s.Branches {
 		for i := range b.Body {
 			t := &b.Body[i]
-			if t.Kind == pp.Include || t.Kind == pp.Unknown || t.Kind == pp.Resource && strings.EqualFold(t.Name, "class") ||
+			if t.Kind == pp.Include || t.Kind == pp.Unknown || t.Kind == pp.Each || t.Kind == pp.Resource && strings.EqualFold(t.Name, "class") ||
 				(t.Kind == pp.If || t.Kind == pp.Case) && declares(t) {
 				return true
 			}
@@ -353,7 +353,7 @@ func nodeClasses(body []pp.Stmt, file string) ([]decl, string) {
 			return nil, at + "resource defaults for " + typeName(s.Name) + " at node scope, which reach every class the node declares, and the converter doesn't apply yet"
 		case s.Kind == pp.Resource:
 			return nil, at + typeName(s.Name) + " declared at node scope, outside any class, which the converter doesn't convert yet"
-		case s.Kind == pp.Unknown:
+		case s.Kind == pp.Unknown || s.Kind == pp.Each:
 			return nil, at + "code that " + s.Why
 		default:
 			return nil, at + "code other than include, contain, require and class { }, which the converter doesn't read at node scope yet"

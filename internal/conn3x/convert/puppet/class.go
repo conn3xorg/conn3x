@@ -223,6 +223,7 @@ type catalog struct {
 	seenDefaults map[string]bool
 	skipSeen     map[string]bool // the classes and defines skip walked, by kind and name
 	defaultWork  int             // what takeDefaults walked, for maxDefaultWork
+	eachWork     int             // what lambdas evaluated, for maxEachWork
 	// firstDefaults counts, by type, the scopes that set defaults for it.
 	firstDefaults map[string]int
 	inRepo        bool // a node's catalog, which ConvertRepo reads node definitions for
@@ -547,7 +548,7 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 					} else if f := renders(s.Value); f != "" {
 						unknown(at + " assigns $" + s.Name + " what " + f + " renders, and a template can declare resources")
 					}
-				case pp.Unknown:
+				case pp.Unknown, pp.Each:
 					if !s.Plain {
 						unknown(at + " " + s.Why + ", in a statement that can declare, override, collect or relate resources")
 					}
@@ -893,6 +894,9 @@ type scope struct {
 	// afterSkip is c.skipped when it was declared: code left for review
 	// before it, which may have declared it first.
 	afterSkip string
+	// lambda is the running lambda's own variables, with what each hid,
+	// or nil outside one.
+	lambda map[string]shadowed
 }
 
 func newScope(c *catalog, class, file string, cond []string) *scope {
@@ -970,6 +974,10 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 		st := &ss[i]
 		switch st.Kind {
 		case pp.Assign:
+			if s.lambda != nil {
+				// A lambda's variables are its own, and may hide the scope's.
+				s.hide(st.Name)
+			}
 			if branch != "" {
 				// Each branch may set it, and only one runs.
 				s.why[st.Name] = "is set " + branch
@@ -1043,6 +1051,10 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 			}
 		case pp.Chain:
 			if err := s.chain(st, k, branch); err != nil {
+				return err
+			}
+		case pp.Each:
+			if err := s.each(st, k, branch); err != nil {
 				return err
 			}
 		}

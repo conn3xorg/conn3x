@@ -7,7 +7,8 @@
 // definitions, resource declarations with one title or an array of them,
 // resource defaults, include, contain and require, resource-like class
 // declarations, relationship arrows, variable assignment, if, unless,
-// case and selectors, and the values those take: literals, interpolated
+// case and selectors, each with a lambda as a statement, and the values
+// those take: literals, interpolated
 // strings, arrays, hashes, variables with [] reads such as
 // $facts['os']['family'], types and references such as Package['x'], and
 // calls to lookup, epp, template and file.
@@ -26,7 +27,7 @@
 // the order the reader met them.
 //
 // An Unknown is skipped whole, braces and all, so a resource declared
-// inside it, such as in an each block, isn't in the File: a count of the
+// inside it, such as in a map block, isn't in the File: a count of the
 // resources a class for review holds is a count of the ones the reader
 // saw, and can be short.
 //
@@ -143,6 +144,10 @@ const (
 	// Unknown is a statement the reader doesn't take, and Why says why.
 	// What it is can add, drop or change resources anywhere around it.
 	Unknown
+	// Each is $v.each |$x| { } or each($v) |$x| { }: Value is what it
+	// walks, Params the lambda's and Body its statements. Why and Plain
+	// are as an Unknown's would be, for code that doesn't follow it.
+	Each
 )
 
 // Stmt is one statement.
@@ -302,7 +307,7 @@ func Read(name, src string) File {
 	if err != nil {
 		return whole(err.line, err.why)
 	}
-	p := &parser{file: name, toks: toks}
+	p := &parser{file: name, toks: toks, eachAt: -1}
 	stmts := p.stmts(true)
 	if t := p.peek(0); !p.fatal && t.kind != tEOF {
 		p.fail(t.line, "has "+describe(t)+" with nothing open")
@@ -327,6 +332,9 @@ type parser struct {
 	fatal          bool
 	more, moreLine int
 	count          int // statements so far
+	// eachAt is the token a statement's value starts at, where postfix
+	// leaves a .each for operand to read with its lambda.
+	eachAt int
 }
 
 // refusal is why a statement or value can't be read.
@@ -450,6 +458,9 @@ func (p *parser) stmts(top bool) []Stmt {
 			}
 			out = append(out, Stmt{Kind: Unknown, Line: p.toks[start].line, Why: r.why, Plain: plain(p.toks[start:p.i])})
 			continue
+		}
+		if s.Kind == Each {
+			s.Plain = plain(p.toks[start:p.i])
 		}
 		out = append(out, s)
 	}
@@ -690,6 +701,20 @@ func (p *parser) stmt(top bool) (Stmt, *refusal) {
 		}
 		if statementFuncs[t.text] {
 			return p.call()
+		}
+		if valueFuncs[t.text] && p.is(1, "(") && p.eachAfter(1) {
+			return p.chain(top)
+		}
+		if t.text == "each" && p.is(1, "(") && !p.peek(1).space {
+			p.next()
+			args, r := p.list("(", ")")
+			if r != nil {
+				return Stmt{}, r
+			}
+			if len(args) != 1 {
+				return Stmt{}, &refusal{t.line, "calls each with " + strconv.Itoa(len(args)) + " arguments, where the reader takes one"}
+			}
+			return p.lambda(Stmt{Kind: Each, Line: t.line, Value: args[0]})
 		}
 		if p.is(1, "(") || startsValue(p.peek(1)) && !p.peek(1).nl {
 			return Stmt{}, &refusal{t.line, "calls " + t.text + ", a function the reader doesn't take"}
@@ -1082,12 +1107,18 @@ func (p *parser) chain(top bool) (Stmt, *refusal) {
 		}
 		return first, nil
 	}
+	if first.Kind == Each {
+		return Stmt{}, &refusal{first.Line, "relates an each's value, which the reader doesn't take"}
+	}
 	s := Stmt{Kind: Chain, Line: first.Line, Body: []Stmt{first}}
 	for t := p.peek(0); t.kind == tPunct && arrows[t.text]; t = p.peek(0) {
 		p.next()
 		o, r := p.operand()
 		if r != nil {
 			return Stmt{}, r
+		}
+		if o.Kind == Each {
+			return Stmt{}, &refusal{o.Line, "relates an each's value, which the reader doesn't take"}
 		}
 		s.Arrows = append(s.Arrows, t.text)
 		s.Body = append(s.Body, o)
@@ -1106,9 +1137,16 @@ func (p *parser) operand() (Stmt, *refusal) {
 	if t.kind == tPunct && (t.text == "@" || t.text == "@@") {
 		return Stmt{}, &refusal{t.line, "declares a virtual or exported resource, which the reader doesn't take"}
 	}
+	p.eachAt = p.i
 	v, r := p.expr()
+	p.eachAt = -1
 	if r != nil {
 		return Stmt{}, r
+	}
+	if p.is(0, ".") && p.peek(1).kind == tName && p.peek(1).text == "each" {
+		p.next()
+		p.next()
+		return p.lambda(Stmt{Kind: Each, Line: t.line, Value: v})
 	}
 	if p.is(0, "{") && v.Kind == Type {
 		return Stmt{}, &refusal{t.line, "overrides " + v.Str + "'s attributes, which the reader doesn't take"}
@@ -1120,6 +1158,51 @@ func (p *parser) operand() (Stmt, *refusal) {
 		return Stmt{}, &refusal{t.line, "has a value where a statement goes"}
 	}
 	return Stmt{Kind: Ref, Line: t.line, Value: v}, nil
+}
+
+// eachAfter is whether the ( at n closes before .each |, as in
+// lookup('k').each |$x| { }.
+func (p *parser) eachAfter(n int) bool {
+	for depth := 0; ; n++ {
+		switch t := p.peek(n); {
+		case t.kind == tEOF:
+			return false
+		case t.kind == tPunct && (t.text == "(" || t.text == "[" || t.text == "{"):
+			depth++
+		case t.kind == tPunct && (t.text == ")" || t.text == "]" || t.text == "}"):
+			if depth--; depth == 0 {
+				return p.is(n+1, ".") && p.peek(n+2).kind == tName && p.peek(n+2).text == "each" && p.is(n+3, "|")
+			}
+		}
+	}
+}
+
+// lambda reads each's lambda, |params| { body }, into s.
+func (p *parser) lambda(s Stmt) (Stmt, *refusal) {
+	s.Why = "iterates with each, which the converter follows only in a class or a defined type"
+	if r := p.expect("|"); r != nil {
+		return Stmt{}, r
+	}
+	for !p.is(0, "|") {
+		prm, r := p.param()
+		if r != nil {
+			return Stmt{}, r
+		}
+		if prm.Default != nil {
+			return Stmt{}, &refusal{prm.Line, "gives the lambda's $" + prm.Name + " a default, which the reader doesn't take"}
+		}
+		s.Params = append(s.Params, prm)
+		if !p.is(0, ",") {
+			break
+		}
+		p.next()
+	}
+	if r := p.expect("|"); r != nil {
+		return Stmt{}, r
+	}
+	body, r := p.block()
+	s.Body = body
+	return s, r
 }
 
 // isRef is whether v is a resource reference, or, when arrays, an array
@@ -1358,6 +1441,7 @@ func number(t token, sign string) (Value, *refusal) {
 }
 
 func (p *parser) postfix() (Value, *refusal) {
+	start := p.i
 	v, r := p.primary()
 	if r != nil {
 		return v, r
@@ -1385,6 +1469,9 @@ func (p *parser) postfix() (Value, *refusal) {
 			return v, &refusal{t.line, "reads [] from something other than a variable or a type"}
 		case p.is(0, "."):
 			name := p.peek(1)
+			if start == p.eachAt && name.kind == tName && name.text == "each" && p.is(2, "|") {
+				return v, nil
+			}
 			return v, &refusal{t.line, "calls the method " + describe(name) + ", which the reader doesn't take"}
 		case p.is(0, "|"):
 			return v, &refusal{t.line, "passes a lambda, which the reader doesn't take"}

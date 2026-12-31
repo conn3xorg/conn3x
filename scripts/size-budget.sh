@@ -377,7 +377,12 @@ set -euo pipefail
 # for them all, with the fixes from its scans, grow the converters from
 # 5,550,699 to 5,653,386 bytes locally on main at 3aea29b4. 5,614 bytes
 # to spare.
-converter_budget=5659000
+# 5,683 KB (31 Dec 2026): convert puppet's each (#541, PR 13): the reader
+# takes each with its lambda, and the converter runs it once for each
+# item of a list or hash it settles, in a scope of its own, as OpenVox
+# does, growing the converters to 5,677,187 bytes locally on PR 12's
+# branch at b2851d03. 5,813 bytes to spare.
+converter_budget=5683000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

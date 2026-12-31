@@ -30,6 +30,7 @@
 #     same on an arm64 host, recorded by hand, as CI runs on x86_64)
 #   sh puppet.gen.sh defaults > defaults.openvox.json (Debian only)
 #   sh puppet.gen.sh control > control.openvox.json (Debian only)
+#   sh puppet.gen.sh each > each.openvox.json (Debian only)
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -190,6 +191,17 @@
 # top-scope resource default reaches; and environment.conf's manifest
 # and modulepath. Like order, it changes the host, so run it in a
 # container.
+#
+# each: each class of the fixture module each/ of the control repo each/,
+# applied alone as the node named with --certname, web1 unless the run
+# names another, with /srv/conn3x-fixture made afresh: whether the run
+# succeeded, and if not the first error, files, lines and node left
+# out; each file it left there but the log, with its mode, owner and
+# content; the order it evaluated its files and execs in; and what its
+# execs wrote to the log. That settles which items a lambda runs for and
+# in what order, what its parameters take, by index and over a hash,
+# what it may assign and see, and what Puppet refuses. Like order, it
+# changes the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -680,6 +692,35 @@ defaults)
 		log=''
 		[ -f "$fixture/log" ] && log=$(sed 's/.*/"&"/' "$fixture/log" | paste -sd, -)
 		printf '%s\n  "%s": {"ok": %s, "error": "%s", "files": %s, "order": [%s], "log": [%s]}' "$sep" "$class" "$ok" "$err" "$files" "$order" "$log"
+		sep=','
+	done
+	rm -rf "$fixture"
+	printf '\n}\n'
+	;;
+each)
+	fixture=/srv/conn3x-fixture
+	printf '{'
+	sep=''
+	for run in basic index typed typed_bad hash hash_pair hashes nested dup dup_index var func order refs \
+		local leak shadow reassign outer three empty numbers fact common per_node per_node:db1 secret \
+		default_param undef_item index_hash reassign_param reassign_twice nested_shadow when; do
+		class=each::${run%%:*}
+		node=web1
+		case $run in *:*) node=${run#*:} ;; esac
+		rm -rf "$fixture"
+		mkdir -p "$fixture"
+		ok=true
+		out=$("$puppet" apply --environmentpath "$PWD" --environment each --certname "$node" --color=false \
+			--verbose --evaltrace --detailed-exitcodes -e "include $class" 2>&1) || case $? in 2) ;; *) ok=false ;; esac
+		err=$(printf '%s\n' "$out" | sed -n 's/^Error: //p' | head -1 |
+			sed 's/ at (file: [^)]*)//g; s/ (file: [^)]*)//g; s/ on node [^ ]*$//; s/\\/\\\\/g; s/"/\\"/g')
+		files=$("$ruby" -rjson -retc -e 'puts JSON.generate(Dir[File.join(ARGV[0], "*")].sort.reject { |f| File.basename(f) == "log" }.to_h { |f|
+			s = File.stat(f)
+			[File.basename(f), {"mode" => format("%o", s.mode & 07777), "owner" => Etc.getpwuid(s.uid).name, "content" => File.read(f)}] })' "$fixture")
+		order=$(printf '%s\n' "$out" | sed -n 's#^Info: .*/\(\(Exec\|File\)\[.*\]\): Starting to evaluate the resource.*#"\1"#p' | paste -sd, -)
+		log=''
+		[ -f "$fixture/log" ] && log=$(sed 's/.*/"&"/' "$fixture/log" | paste -sd, -)
+		printf '%s\n  "%s %s": {"ok": %s, "error": "%s", "files": %s, "order": [%s], "log": [%s]}' "$sep" "$class" "$node" "$ok" "$err" "$files" "$order" "$log"
 		sep=','
 	done
 	rm -rf "$fixture"

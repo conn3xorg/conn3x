@@ -137,7 +137,7 @@ func TestRefreshCases(t *testing.T) {
 				"a/manifests/e.pp":     "define a::e {\n  service { $title: ensure => running }\n}\n",
 				"a/manifests/k.pp":     "class a::k {\n  package { 'k': }\n}\n",
 				"a/manifests/empty.pp": "class a::empty {\n}\n",
-				"a/manifests/r.pp":     "class a::r {\n  service { 's': ensure => running }\n  each([1]) |$x| { }\n}\n"}
+				"a/manifests/r.pp":     "class a::r {\n  service { 's': ensure => running }\n  $l.map |$x| { }\n}\n"}
 			res, err := convertFiles(t, files)
 			if err != nil {
 				t.Fatal(err)
