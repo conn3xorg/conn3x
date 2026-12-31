@@ -1029,7 +1029,7 @@ func TestRefusalRuns(t *testing.T) {
 
 // So does a parameter's default, and a statement, the same way.
 func TestRefusalRunsParams(t *testing.T) {
-	f := Read("f.pp", "class a ($x = m::f(), $y = split('a', 'b')) {\n  $z = m::g()\n  $w = split('a', 'b')\n}\n")
+	f := Read("f.pp", "class a ($x = m::f(), $y = split('a', 'b'), $v = hiera_include('c')) {\n  $z = m::g()\n  $w = split('a', 'b')\n}\n")
 	var got []bool
 	for _, r := range f.Stmts[0].Refused {
 		got = append(got, r.Runs)
@@ -1037,7 +1037,7 @@ func TestRefusalRunsParams(t *testing.T) {
 	for _, r := range f.Refused[len(f.Stmts[0].Refused):] {
 		got = append(got, r.Runs)
 	}
-	if want := []bool{true, false, true, false}; !slices.Equal(got, want) {
+	if want := []bool{true, false, true, true, false}; !slices.Equal(got, want) {
 		t.Errorf("runs %v, want %v", got, want)
 	}
 }

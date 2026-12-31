@@ -489,13 +489,14 @@ func init() {
 
 // runs is whether toks, a value the reader skipped, may run code that
 // declares classes or resources, as a template does: they aren't plain,
-// or call include, contain or require, which plain lets pass.
+// or call include, contain, require or hiera_include, which plain lets
+// pass.
 func runs(toks []token) bool {
 	if !plain(toks) {
 		return true
 	}
 	for _, t := range toks {
-		if t.kind == tName && (t.text == "include" || t.text == "contain" || t.text == "require") {
+		if t.kind == tName && (t.text == "include" || t.text == "contain" || t.text == "require" || t.text == "hiera_include") {
 			return true
 		}
 		for _, p := range t.parts {
