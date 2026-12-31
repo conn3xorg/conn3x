@@ -64,11 +64,11 @@ var (
 )
 
 // keywords are the names each's pattern can match that Ruby refuses as a
-// block's variable.
+// block's variable, and _erbout, the buffer Puppet's ERB writes to.
 var keywords = map[string]bool{}
 
 func init() {
-	for _, k := range strings.Fields("alias and begin break case class def do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield __FILE__ __LINE__ __ENCODING__ _1 _2 _3 _4 _5 _6 _7 _8 _9") {
+	for _, k := range strings.Fields("alias and begin break case class def do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield __FILE__ __LINE__ __ENCODING__ _erbout _1 _2 _3 _4 _5 _6 _7 _8 _9") {
 		keywords[k] = true
 	}
 }

@@ -99,7 +99,11 @@ func (s *scope) epp(v pp.Value, whole bool) (pp.Value, string) {
 	if why != "" {
 		return v, "renders the template " + name + ", which " + why
 	}
-	return s.c.keep(t, nodes, v.Line), ""
+	k, why := s.c.keep(t, nodes, v.Line)
+	if why != "" {
+		return v, "renders the template " + name + ", " + why
+	}
+	return k, ""
 }
 
 // tmplPath is the module and path in its templates/ of name, a template
@@ -143,9 +147,14 @@ func (c *catalog) enter(name, mod, rel string) (raw []byte, leave func(), why st
 	return raw, leave, c.charge(eppRenderCost + len(raw))
 }
 
-// keep keeps what t rendered, nodes, and is the text that stands for it.
-func (c *catalog) keep(t *eppTmpl, nodes []jinja.Node[struct{}], line int) pp.Value {
+// keep keeps what t rendered, nodes, and is the text that stands for it,
+// or why it can't: the written text is checked again for a secret, as a
+// tag can split one the template's own text hides.
+func (c *catalog) keep(t *eppTmpl, nodes []jinja.Node[struct{}], line int) (pp.Value, string) {
 	t.r.tftpl = append([]byte{}, jinja.Write(nodes)...)
+	if convert.LooksSecret(string(t.r.tftpl)) {
+		return pp.Value{}, "which looks like it holds a secret, such as a private key; a step would copy it into the circuit, its plan and state"
+	}
 	if len(t.pass) > 0 {
 		var b strings.Builder
 		b.WriteString("{\n")
@@ -160,7 +169,7 @@ func (c *catalog) keep(t *eppTmpl, nodes []jinja.Node[struct{}], line int) pp.Va
 		c.renders = map[string]*rendered{}
 	}
 	c.renders[ph] = t.r
-	return pp.Value{Kind: pp.String, Line: line, Str: ph}
+	return pp.Value{Kind: pp.String, Line: line, Str: ph}, ""
 }
 
 // eppTmpl reads the Puppet in a template's tags, or with ruby the Ruby

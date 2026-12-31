@@ -55,7 +55,11 @@ func (s *scope) erb(v pp.Value, whole bool) (pp.Value, string) {
 	if why != "" {
 		return v, "renders the template " + name + ", which " + why
 	}
-	return s.c.keep(t, nodes, v.Line), ""
+	k, why := s.c.keep(t, nodes, v.Line)
+	if why != "" {
+		return v, "renders the template " + name + ", " + why
+	}
+	return k, ""
 }
 
 const rubyQuoted = `'[^'\\]*'|"[^"\\#]*"`

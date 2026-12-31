@@ -74,6 +74,7 @@ func TestConvertClassERBReview(t *testing.T) {
 		{"secret list", tmpl, "<% @keys.each do |i| %><% end %>", "walks a list that holds a secret"},
 		{"secret item", tmpl, "<%= @keys[0] %>", "prints a value that holds a secret"},
 		{"secret text", tmpl, "-----BEGIN RSA PRIVATE KEY-----\n", "looks like it holds a secret, such as a private key"},
+		{"secret split", tmpl, "-----BEGIN RSA <%# c %>PRIVATE KEY-----\nMIIEow\n", "looks like it holds a secret, such as a private key"},
 		{"host tested", tmpl, "<% if @p %>y<% end %>", "reads $p, which Hiera sets per host as a::p"},
 		{"host indexed", tmpl, "<%= @p[0] %>", "reads $p, which Hiera sets per host as a::p"},
 		{"host walked", tmpl, "<% @p.each do |i| %><% end %>", "reads $p, which Hiera sets per host as a::p"},

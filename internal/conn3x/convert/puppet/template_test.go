@@ -204,6 +204,7 @@ func TestConvertClassTemplateReview(t *testing.T) {
 		{"param default", "epp('a/t.epp')", "<%- | $v = $nope | -%>", "has $v's default, which reads $nope"},
 		{"param tag", "epp('a/t.epp')", "<%- | $v $w | -%>", "has a parameter tag the reader doesn't take: expects ',' after a parameter"},
 		{"secret text", "epp('a/t.epp')", key + "\n", "looks like it holds a secret, such as a private key"},
+		{"secret split", "epp('a/t.epp')", "-----BEGIN RSA <%# c %>PRIVATE KEY-----\nMIIEow\n", "looks like it holds a secret, such as a private key"},
 		{"secret name", "epp('a/t.epp', { 'password' => 'hunter2' })", "<%= $password %>", "prints a value that holds a secret"},
 		{"secret list", "epp('a/t.epp', { 'v' => ['" + key + "'] })", "<% $v.each |$i| { %><% } %>", "walks a list that holds a secret"},
 		{"not NFC", "epp('a/t.epp', { 'v' => \"e\u0301\" })", "<%= $v %>", "prints text that isn't in Unicode NFC"},

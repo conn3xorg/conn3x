@@ -127,19 +127,20 @@ func TestParseRuby(t *testing.T) {
 		}
 	}
 	for src, want := range map[string]string{
-		"a\n<%= x":               "has a tag that doesn't end (t.erb line 2)",
-		"<%= x %%>":              "has a tag that doesn't end",
-		"\n<% if t %>":           "has an if that doesn't end",
-		"<%-# c %>":              "has Ruby in a <% %> tag other than",
-		"<% %>":                  "has Ruby in a <% %> tag other than",
-		"\n\n<% x = 1 -%>":       "has Ruby in a <% %> tag other than if, elsif, else, unless, end or a list's each do |item| (t.erb line 3)",
-		"<% l.each do |end| %>":  "names a list's item end, a name Ruby reserves (t.erb line 1)",
-		"<% l.each do |self| %>": "names a list's item self, a name Ruby reserves",
-		"<% l.each do |_1| %>":   "names a list's item _1, a name Ruby reserves",
-		"\uFEFFa":                "starts with a byte order mark",
-		"a\r\n":                  "has a carriage return",
-		"<%= bad %>":             "bad (t.erb line 1)",
-		"<% if bad %><% end %>":  "bad (t.erb line 1)",
+		"a\n<%= x":                  "has a tag that doesn't end (t.erb line 2)",
+		"<%= x %%>":                 "has a tag that doesn't end",
+		"\n<% if t %>":              "has an if that doesn't end",
+		"<%-# c %>":                 "has Ruby in a <% %> tag other than",
+		"<% %>":                     "has Ruby in a <% %> tag other than",
+		"\n\n<% x = 1 -%>":          "has Ruby in a <% %> tag other than if, elsif, else, unless, end or a list's each do |item| (t.erb line 3)",
+		"<% l.each do |end| %>":     "names a list's item end, a name Ruby reserves (t.erb line 1)",
+		"<% l.each do |self| %>":    "names a list's item self, a name Ruby reserves",
+		"<% l.each do |_1| %>":      "names a list's item _1, a name Ruby reserves",
+		"<% l.each do |_erbout| %>": "names a list's item _erbout",
+		"\uFEFFa":                   "starts with a byte order mark",
+		"a\r\n":                     "has a carriage return",
+		"<%= bad %>":                "bad (t.erb line 1)",
+		"<% if bad %><% end %>":     "bad (t.erb line 1)",
 	} {
 		if _, why := Parse("t.erb", src, h); !strings.HasPrefix(why, want) {
 			t.Errorf("%q: %s; want %s", src, why, want)
