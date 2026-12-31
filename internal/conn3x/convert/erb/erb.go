@@ -18,8 +18,8 @@
 // own ERB and trim_mode '-'; what OpenVox 9.5.0 rendered, in
 // puppet/testdata/templates-erb.openvox.json, is behind the rules: no tag
 // takes its line with it; -%> on any tag takes the line break right
-// after it; <%- takes the spaces and tabs before it only when they start
-// a line; and <%% writes <% and leaves what follows it as text.
+// after it; <%- takes the spaces and tabs before it when they start a
+// line or follow a tag or <%%, where the scan stands; and <%% writes <% and leaves what follows it as text.
 package erb
 
 import (
@@ -27,6 +27,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/jinja"
 )
 
@@ -62,16 +63,55 @@ var (
 	each = regexp.MustCompile(`^(.+)\.each +do +\| *([a-z_][A-Za-z0-9_]*) *\|$`)
 )
 
+// keywords are the names each's pattern can match that Ruby refuses as a
+// block's variable.
+var keywords = map[string]bool{}
+
+func init() {
+	for _, k := range strings.Fields("alias and begin break case class def do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield __FILE__ __LINE__ __ENCODING__ _1 _2 _3 _4 _5 _6 _7 _8 _9") {
+		keywords[k] = true
+	}
+}
+
 type frame struct {
 	kw                        string // if, unless or each
 	outer, live, taken, else_ bool
 	loop                      *Node
+	out                       *[]Node // where a node inside it goes
 }
 
 type parser struct {
 	h     Handler
 	root  []Node
 	stack []*frame
+	lines convert.Lines
+	lpos  int // where lines last counted to
+}
+
+// worked, when a test sets it, hears each step add and at take.
+var worked func(n int)
+
+// at names the line src[i] is on, for a reason, counting on from the
+// tag before, so a template's tags take as long as its text in all.
+func (p *parser) at(path, src string, i int) string {
+	if worked != nil {
+		worked(i - p.lpos)
+	}
+	p.lpos = i
+	return fmt.Sprintf(" (%s line %d)", path, p.lines.At(src, i))
+}
+
+// push opens f, whose nodes go where the frame around it puts them, or
+// in its loop's body.
+func (p *parser) push(f *frame) {
+	f.out = &p.root
+	if len(p.stack) > 0 {
+		f.out = p.stack[len(p.stack)-1].out
+	}
+	if f.loop != nil {
+		f.out = &f.loop.Body
+	}
+	p.stack = append(p.stack, f)
 }
 
 func (p *parser) live() bool { return len(p.stack) == 0 || p.stack[len(p.stack)-1].live }
@@ -80,12 +120,12 @@ func (p *parser) add(n Node) {
 	if !p.live() || n.Text == "" && n.Print == "" && n.LoopVar == "" {
 		return
 	}
+	if worked != nil {
+		worked(1)
+	}
 	out := &p.root
-	for i := len(p.stack) - 1; i >= 0; i-- {
-		if l := p.stack[i].loop; l != nil {
-			out = &l.Body
-			break
-		}
+	if len(p.stack) > 0 {
+		out = p.stack[len(p.stack)-1].out
 	}
 	*out = append(*out, n)
 }
@@ -114,7 +154,7 @@ func Parse(path, src string, h Handler) ([]Node, string) {
 			return src[m[2*i]:m[2*i+1]]
 		}
 		ind, code, tail, rspace := get(1), get(2), get(3), get(4)
-		at := fmt.Sprintf(" (%s line %d)", path, 1+strings.Count(src[:m[0]], "\n"))
+		at := p.at(path, src, m[0])
 		// Only a <% %> or <%# %> alone on its line takes the line with it.
 		lspace, trim := "", false
 		if ind == "" || ind == "-" || ind == "#" {
@@ -168,7 +208,7 @@ func (p *parser) ruby(path, src string) ([]Node, string) {
 		}
 		start := pos + i
 		text := src[pos:start]
-		at := fmt.Sprintf(" (%s line %d)", path, 1+strings.Count(src[:start], "\n"))
+		at := p.at(path, src, start)
 		kind, j := "", start+2
 		switch {
 		case strings.HasPrefix(src[j:], "%"):
@@ -176,9 +216,10 @@ func (p *parser) ruby(path, src string) ([]Node, string) {
 			pos = j + 1
 			continue
 		case strings.HasPrefix(src[j:], "-"):
-			// ^[ \t]*<%-: only spaces and tabs from the start of a line.
-			k := strings.TrimRight(text, " \t")
-			if strings.HasSuffix(k, "\n") || k == "" && (pos == 0 || src[pos-1] == '\n') {
+			// ^[ \t]*<%-: spaces and tabs from the start of a line, or
+			// from where the scan stands, after a tag or <%%, as
+			// StringScanner's ^ matches there too.
+			if k := strings.TrimRight(text, " \t"); k == "" || strings.HasSuffix(k, "\n") {
 				text = k
 			}
 			j++
@@ -267,12 +308,15 @@ func (p *parser) stmt(code string) string {
 		}
 		ok, why := p.h.Test(m[2], live)
 		ok = ok != (m[1] == "unless")
-		p.stack = append(p.stack, &frame{kw: m[1], outer: live, live: live && ok, taken: ok})
+		p.push(&frame{kw: m[1], outer: live, live: live && ok, taken: ok})
 		return why
 	}
 	if m := each.FindStringSubmatch(code); m != nil {
+		if keywords[m[2]] {
+			return "names a list's item " + m[2] + ", a name Ruby reserves"
+		}
 		v, list, why := p.h.Each(m[1], m[2], live)
-		p.stack = append(p.stack, &frame{kw: "each", outer: live, live: live, loop: &Node{LoopVar: v, List: list}})
+		p.push(&frame{kw: "each", outer: live, live: live, loop: &Node{LoopVar: v, List: list}})
 		return why
 	}
 	switch {

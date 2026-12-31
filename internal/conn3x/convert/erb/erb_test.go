@@ -94,7 +94,13 @@ func TestParseRuby(t *testing.T) {
 		{"indented", "a\n  <%- if t -%>\nb\n\t <%- end -%>\nc\n", "a\nb\nc\n"},
 		{"start", "  <%- if t %>b<% end %>", "b"},
 		{"mid line", "a  <%- if t %>b<% end %>\n", "a  b\n"},
-		{"after a tag", "<%= x %>  <%- if t %>b<% end %>", "[x]  b"},
+		{"after a tag", "<%= x %>  <%- if t %>b<% end %>", "[x]b"},
+		{"after a statement", "A<% if t %>\t <%- if t %>b<% end %><% end %>", "Ab"},
+		{"after a comment", "<%# c %> <%- if t -%>\nb<% end %>", "b"},
+		{"after a literal", "<%%  <%- if t -%>\nb<% end %>", "<%b"},
+		{"after a dash", "<%= x -%>  <%- if t %>b<% end %>", "[x]b"},
+		{"text then spaces", "<%= x %>a  <%- if t %>b<% end %>", "[x]a  b"},
+		{"at the start", "\t<%- if t %>b<% end %>", "b"},
 		{"after a trim", "<%= x -%>\n  <%- if t %>b<% end %>", "[x]b"},
 		{"print dash", "<%= x -%>\nnext\n<%= y -%>", "[x]next\n[y]"},
 		{"print dash spaces", "<%= x -%>  \nz", "[x]  \nz"},
@@ -121,16 +127,19 @@ func TestParseRuby(t *testing.T) {
 		}
 	}
 	for src, want := range map[string]string{
-		"a\n<%= x":              "has a tag that doesn't end (t.erb line 2)",
-		"<%= x %%>":             "has a tag that doesn't end",
-		"\n<% if t %>":          "has an if that doesn't end",
-		"<%-# c %>":             "has Ruby in a <% %> tag other than",
-		"<% %>":                 "has Ruby in a <% %> tag other than",
-		"\n\n<% x = 1 -%>":      "has Ruby in a <% %> tag other than if, elsif, else, unless, end or a list's each do |item| (t.erb line 3)",
-		"\uFEFFa":               "starts with a byte order mark",
-		"a\r\n":                 "has a carriage return",
-		"<%= bad %>":            "bad (t.erb line 1)",
-		"<% if bad %><% end %>": "bad (t.erb line 1)",
+		"a\n<%= x":               "has a tag that doesn't end (t.erb line 2)",
+		"<%= x %%>":              "has a tag that doesn't end",
+		"\n<% if t %>":           "has an if that doesn't end",
+		"<%-# c %>":              "has Ruby in a <% %> tag other than",
+		"<% %>":                  "has Ruby in a <% %> tag other than",
+		"\n\n<% x = 1 -%>":       "has Ruby in a <% %> tag other than if, elsif, else, unless, end or a list's each do |item| (t.erb line 3)",
+		"<% l.each do |end| %>":  "names a list's item end, a name Ruby reserves (t.erb line 1)",
+		"<% l.each do |self| %>": "names a list's item self, a name Ruby reserves",
+		"<% l.each do |_1| %>":   "names a list's item _1, a name Ruby reserves",
+		"\uFEFFa":                "starts with a byte order mark",
+		"a\r\n":                  "has a carriage return",
+		"<%= bad %>":             "bad (t.erb line 1)",
+		"<% if bad %><% end %>":  "bad (t.erb line 1)",
 	} {
 		if _, why := Parse("t.erb", src, h); !strings.HasPrefix(why, want) {
 			t.Errorf("%q: %s; want %s", src, why, want)
@@ -160,6 +169,36 @@ func testHandler(ruby bool) Handler {
 		Each:    func(list, name string, live bool) (string, string, string) { return name, list, "" },
 		EndEach: func() {},
 		Ruby:    ruby,
+	}
+}
+
+// Parse's work is linear in the template, in either mode, however its
+// tags nest or however many there are: each tag's line is counted on
+// from the tag before, and each node goes where the frame it's in says,
+// not where a walk down the stack finds.
+func TestParseLinear(t *testing.T) {
+	const n = 20_000
+	for _, c := range []struct {
+		name, src string
+	}{
+		{"literals", strings.Repeat("<%% %>\n", n)},
+		{"comments", strings.Repeat("<%#%>\n", n)},
+		{"deep ifs", strings.Repeat("<%if t%>x\n", n) + strings.Repeat("<%end%>", n)},
+		{"deep ifs then literals", strings.Repeat("<%if t%>x", n) + strings.Repeat("<%% %>", n) + strings.Repeat("<%end%>", n)},
+		{"deep loops", strings.Repeat("<% l.each do |i| %>x\n", 2000) + strings.Repeat("<% end %>", 2000)},
+	} {
+		for _, ruby := range []bool{false, true} {
+			steps := 0
+			worked = func(k int) { steps += k }
+			_, why := Parse("t.erb", c.src, testHandler(ruby))
+			worked = nil
+			if why != "" {
+				t.Fatalf("%s: %s", c.name, why)
+			}
+			if steps > 4*len(c.src) {
+				t.Errorf("%s, ruby %v: %d steps for %d bytes", c.name, ruby, steps, len(c.src))
+			}
+		}
 	}
 }
 

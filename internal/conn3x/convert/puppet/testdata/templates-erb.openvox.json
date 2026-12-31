@@ -5,8 +5,8 @@
   "templates::erb_conds web1": {"ok": true, "files": {"erb_conds":"empty is true\nzero is true\noff is false\nunless nothing\nmode b\nzero isn't 1\nzero is 0\nnothing is nil\noff is false by ==\nscope's empty is true\n"}},
   "templates::erb_loops app1": {"ok": true, "files": {"erb_loops":"server a.example iburst\nserver b.example iburst\na.example:80\na.example:443\nb.example:80\nb.example:443\na.example,b.example,\nend\n"}},
   "templates::erb_loops web1": {"ok": true, "files": {"erb_loops":"server a.example iburst\nserver b.example iburst\na.example:80\na.example:443\nb.example:80\nb.example:443\na.example,b.example,\nend\n"}},
-  "templates::erb_trim app1": {"ok": true, "files": {"erb_trim":"a\n\nb\n\nc\nd\ne  f\ng trueh\ni\n  \nj\n<% k %> <%= l -%>\nm\n<% true %>\nn %%> o\np\nqrstrue"}},
-  "templates::erb_trim web1": {"ok": true, "files": {"erb_trim":"a\n\nb\n\nc\nd\ne  f\ng trueh\ni\n  \nj\n<% k %> <%= l -%>\nm\n<% true %>\nn %%> o\np\nqrstrue"}},
+  "templates::erb_trim app1": {"ok": true, "files": {"erb_trim":"a\n\nb\n\nc\nd\ne  f\ng trueh\ni\n  \nj\n<% k %> <%= l -%>\nm\n<% true %>\nn %%> o\np\nqrttrueu\nstrue"}},
+  "templates::erb_trim web1": {"ok": true, "files": {"erb_trim":"a\n\nb\n\nc\nd\ne  f\ng trueh\ni\n  \nj\n<% k %> <%= l -%>\nm\n<% true %>\nn %%> o\np\nqrttrueu\nstrue"}},
   "templates::erb_undef app1": {"ok": true, "files": {"erb_undef":"[][][]\n"}},
   "templates::erb_undef web1": {"ok": true, "files": {"erb_undef":"[][][]\n"}}
 }
