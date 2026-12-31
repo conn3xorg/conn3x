@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -90,6 +91,19 @@ func compileClass(repo, name, factsFile string, facts map[string]map[string]any)
 	if !pp.ClassName(name) {
 		return nil, errors.New(strconv.Quote(name) + " isn't a class name, such as ntp or profile::base")
 	}
+	return compileClasses(repo, []decl{{name: name}}, false, factsFile, facts)
+}
+
+// decl is a class the main manifest declares for a node, and where.
+type decl struct {
+	name, file string
+	line       int
+}
+
+// compileClasses is compileClass for the classes decls, in order, as a
+// node's catalog when inRepo: the main manifest's node definitions are
+// then read apart, and a class that isn't found refuses the catalog.
+func compileClasses(repo string, decls []decl, inRepo bool, factsFile string, facts map[string]map[string]any) (c *catalog, err error) {
 	root, err := os.OpenRoot(repo)
 	if err != nil {
 		return nil, err
@@ -101,7 +115,7 @@ func compileClass(repo, name, factsFile string, facts map[string]map[string]any)
 	}()
 	c = &catalog{root: root, res: convert.Result{Unit: "resource"}, files: map[string]*pp.File{},
 		classes: map[string]*class{}, index: map[string]*resource{}, titled: map[string]*resource{}, defaults: map[string]string{},
-		facts: facts, factsFile: factsFile}
+		facts: facts, factsFile: factsFile, inRepo: inRepo}
 	conf, err := envConf(root)
 	if err != nil {
 		return nil, err
@@ -118,8 +132,10 @@ func compileClass(repo, name, factsFile string, facts map[string]map[string]any)
 	if err := c.mainManifest(conf); err != nil {
 		return nil, err
 	}
-	if _, err := c.declare(name, nil, nil, nil, nil, nil, "", 0, false, nil); err != nil {
-		return nil, err
+	for _, d := range decls {
+		if _, err := c.declare(d.name, nil, nil, nil, nil, nil, d.file, d.line, false, nil); err != nil {
+			return nil, err
+		}
 	}
 	// Puppet evaluates defined types once the classes are done, in the
 	// order they were declared, as order.openvox.json records.
@@ -209,6 +225,7 @@ type catalog struct {
 	defaultWork  int             // what takeDefaults walked, for maxDefaultWork
 	// firstDefaults counts, by type, the scopes that set defaults for it.
 	firstDefaults map[string]int
+	inRepo        bool // a node's catalog, which ConvertRepo reads node definitions for
 }
 
 const (
@@ -405,42 +422,32 @@ func modulepath(conf map[string]string, res *convert.Result) []string {
 	return out
 }
 
-// maxManifests bounds the files of the main manifest the converter reads.
-const maxManifests = 1000
-
-// mainManifest reads the resource defaults the main manifest sets outside
-// any class, which Puppet applies to the resources of every class, as
-// they're in top scope or a node's. The main manifest is environment.conf's
-// manifest, manifests/ when it sets none: a file, or every .pp file in a
-// directory and those below it.
-func (c *catalog) mainManifest(conf map[string]string) error {
+// mainFiles lists the files of the main manifest, environment.conf's
+// manifest, manifests/ when it sets none, in the order Puppet reads them:
+// a file, or every .pp file in a directory and those below it, sorted by
+// path, so a.pp before a/z.pp, which a walk takes first, as
+// control.openvox.json records. It says why instead when the converter
+// can't read it.
+func mainFiles(root *os.Root, conf map[string]string) ([]string, string, error) {
 	m, ok := conf["manifest"]
 	if !ok {
 		m = "manifests"
 	}
-	// What the converter can't read there may set defaults for any type.
-	unknown := func(why string) {
-		if c.unknownDefaults == "" {
-			c.unknownDefaults = why
-		}
-	}
 	if !local(m) {
-		unknown("environment.conf sets the main manifest to " + m + ", which isn't in the control repo")
-		return nil
+		return nil, "environment.conf sets the main manifest to " + m + ", which isn't in the control repo", nil
 	}
 	m = path.Clean(m)
 	var files []string
-	st, err := c.root.Stat(m)
+	st, err := root.Stat(m)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil
+		return nil, "", nil
 	case convert.LinkOut(err):
-		unknown("the main manifest, " + m + ", is a link out of the control repo")
-		return nil
+		return nil, "the main manifest, " + m + ", is a link out of the control repo", nil
 	case err != nil:
-		return named(m, err)
+		return nil, "", named(m, err)
 	case st.IsDir():
-		err = fs.WalkDir(c.root.FS(), m, func(p string, d fs.DirEntry, err error) error {
+		err = fs.WalkDir(root.FS(), m, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
@@ -453,10 +460,37 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 			return nil
 		})
 		if err != nil {
-			return named(m, err)
+			return nil, "", named(m, err)
 		}
+		slices.Sort(files)
 	default:
 		files = []string{m}
+	}
+	return files, "", nil
+}
+
+// maxManifests bounds the files of the main manifest the converter reads.
+const maxManifests = 1000
+
+// mainManifest reads the resource defaults the main manifest sets outside
+// any class, which Puppet applies to the resources of every class, as
+// they're in top scope or a node's. The main manifest is environment.conf's
+// manifest, manifests/ when it sets none: a file, or every .pp file in a
+// directory and those below it.
+func (c *catalog) mainManifest(conf map[string]string) error {
+	// What the converter can't read there may set defaults for any type.
+	unknown := func(why string) {
+		if c.unknownDefaults == "" {
+			c.unknownDefaults = why
+		}
+	}
+	files, why, err := mainFiles(c.root, conf)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		unknown(why)
+		return nil
 	}
 	for _, p := range files {
 		f, err := pp.ReadFile(c.root, p)
@@ -510,7 +544,10 @@ func (c *catalog) mainManifest(conf map[string]string) error {
 						unknown(at + " " + s.Why + ", in a statement that can declare, override, collect or relate resources")
 					}
 				case pp.Node:
-					walk(s.Body)
+					// ConvertRepo reads each node's own, which are only classes.
+					if !c.inRepo {
+						walk(s.Body)
+					}
 				case pp.If, pp.Case:
 					if s.Kind == pp.Case && !plainValues(s.Value) {
 						unknown(at + " has a case on a reference or a type")
@@ -743,7 +780,7 @@ func (c *catalog) declare(name string, params map[string]pp.Value, unsettled map
 			c.reviewClass(k, p, 1, why, 0)
 			return k, nil
 		}
-		if from == nil {
+		if from == nil && !c.inRepo {
 			return nil, errors.New("class " + name + " isn't in any module on the modulepath; Puppet looks for it in " + strings.Join(c.autoload(name), " or "))
 		}
 		c.fail(file, line, "declares class "+name+", which isn't in any module on the modulepath, so Puppet refuses the catalog")
@@ -2163,12 +2200,41 @@ func (c *catalog) write(name string) {
 		b.SetAttributeValue("description", cty.StringVal(vars[i+2]))
 		body.AppendNewline()
 	}
+	if c.circuit(body, slug, "Class["+name+"]", varLogin(ident("var."+slug+"_hosts"))) {
+		hostBlocks(body, c.hostUsed, c.factsWhy(), varLogin(ident("var."+slug+"_hosts")))
+		c.res.NotesOnce = true
+	}
+	c.res.HCL = hclwrite.Format(f.Bytes())
+}
+
+// sshLogin is how a circuit logs in to its hosts: each attribute of its ssh
+// block, in order, and the hosts.
+type sshLogin struct {
+	hosts hclwrite.Tokens
+	ssh   []loginAttr
+}
+
+type loginAttr struct {
+	k string
+	v hclwrite.Tokens
+}
+
+// varLogin logs in to hosts with the ssh_user and ssh_private_key_file
+// variables.
+func varLogin(hosts hclwrite.Tokens) sshLogin {
+	return sshLogin{hosts: hosts, ssh: []loginAttr{{"user", ident("var.ssh_user")}, {"private_key_file", ident("var.ssh_private_key_file")}}}
+}
+
+// circuit writes the circuit named slug into body, and says whether it
+// has steps, as task when the catalog is refused.
+func (c *catalog) circuit(body *hclwrite.Body, slug, task string, lg sshLogin) bool {
 	cb := body.AppendNewBlock("circuit", []string{slug}).Body()
-	cb.SetAttributeRaw("hosts", ident("var."+slug+"_hosts"))
+	cb.SetAttributeRaw("hosts", lg.hosts)
 	cb.AppendNewline()
 	ssh := cb.AppendNewBlock("ssh", nil).Body()
-	ssh.SetAttributeRaw("user", ident("var.ssh_user"))
-	ssh.SetAttributeRaw("private_key_file", ident("var.ssh_private_key_file"))
+	for _, a := range lg.ssh {
+		ssh.SetAttributeRaw(a.k, a.v)
+	}
 	// The Puppet agent runs as root.
 	ssh.SetAttributeValue("become", cty.True)
 	cb.AppendNewline()
@@ -2178,15 +2244,14 @@ func (c *catalog) write(name string) {
 		convert.Comment(cb, "TODO(convert): "+n.Task+" ("+n.File+") "+n.Reason+".")
 	}
 	if c.failed != "" {
-		c.res.Review = append(c.res.Review, convert.Issue{Task: "Class[" + name + "]", File: c.failFile, Line: c.failLine, Reason: c.failed})
+		c.res.Review = append(c.res.Review, convert.Issue{Task: task, File: c.failFile, Line: c.failLine, Reason: c.failed})
 		cb.AppendNewline()
 		at := ""
 		if c.failFile != "" {
 			at = " (" + c.failFile + " line " + strconv.Itoa(c.failLine) + ")"
 		}
 		convert.Comment(cb, "TODO(convert): The catalog"+at+" "+c.failed+".")
-		c.res.HCL = hclwrite.Format(f.Bytes())
-		return
+		return false
 	}
 	for _, is := range c.classIssues {
 		c.res.Review = append(c.res.Review, is)
@@ -2233,9 +2298,7 @@ func (c *catalog) write(name string) {
 			c.module(cb.AppendNewBlock("handler", []string{it.label}).Body(), r, r.handler.block, r.handler.attrs)
 		}
 	}
-	c.hostBlocks(body, "var."+slug+"_hosts")
-	c.res.NotesOnce = true
-	c.res.HCL = hclwrite.Format(f.Bytes())
+	return true
 }
 
 func ident(s string) hclwrite.Tokens {

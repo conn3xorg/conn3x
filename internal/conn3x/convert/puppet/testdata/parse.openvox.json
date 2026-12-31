@@ -10,6 +10,7 @@
   "dup_key_param.pp": {"line": 4, "error": "The key 'a' is declared more than once"},
   "dup_key_type.pp": {"line": 4, "error": "The key 'string' is declared more than once"},
   "dup_key_type_case.pp": "valid",
+  "node_inherits.pp": {"line": 4, "error": "Node inheritance is not supported in Puppet >= 4.0.0. See http://links.puppet.com/puppet-node-inheritance-deprecation"},
   "var_default.pp": {"line": 3, "error": "Expression is not valid as a resource, resource-default, or resource-override"},
   "var_override.pp": {"line": 4, "error": "Expression is not valid as a resource, resource-default, or resource-override"}
 }

@@ -370,7 +370,13 @@ set -euo pipefail
 # can't read may bring, kept for review, and the fixes from its scans,
 # grow the converters from 5,509,779 to 5,548,075 bytes locally on main
 # at ebd0dfbb. 5,925 bytes to spare.
-converter_budget=5554000
+# 5,647 KB (30 Dec 2026): convert puppet of a whole control repo (#541,
+# PR 12): the main manifest's node definitions matched as Puppet matches
+# a certname, an OpenBolt inventory read and merged as OpenBolt merges
+# it, one circuit per list of classes, and one conn3x_host data source
+# for them all, grow the converters from 5,548,143 to 5,641,639 bytes
+# locally on main at 57ef2535. 5,361 bytes to spare.
+converter_budget=5647000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -602,7 +608,11 @@ converter_budget=5554000
 # (#541, PR 9b), mostly the command's help for them, grow the rest from
 # 3,484,171 to 3,491,839 bytes locally on main at ebd0dfbb. 4,161
 # bytes to spare.
-rest_budget=3496000
+# 3,507 KB (30 Dec 2026): convert puppet of a whole control repo (#541,
+# PR 12), mostly the command's help for it and -inventory, grows the
+# rest from 3,491,819 to 3,501,943 bytes locally on main at 57ef2535.
+# 5,057 bytes to spare.
+rest_budget=3507000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

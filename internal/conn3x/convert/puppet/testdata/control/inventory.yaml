@@ -1,0 +1,37 @@
+config:
+  ssh:
+    user: admin
+    private-key: ~/.ssh/fleet
+    run-as: root
+    host-key-check: false
+targets:
+  - web1.example.com
+  - name: web2.example.com
+    uri: 10.0.0.2
+groups:
+  - name: web
+    targets:
+      - web3.example.com
+      - web4.example.com
+      - multi1.example.com
+  - name: db
+    config:
+      ssh:
+        user: dbadmin
+    targets:
+      - db1.example.com
+      - name: dbx.example.com
+        uri: ssh://dbx.example.com:2222
+  - name: other
+    targets:
+      - app1
+      - app1.example.com
+      - other.example.com
+      - DB2.example.com
+      - name: winbox
+        uri: winrm://winbox.example.com
+      - name: pw.example.com
+        config:
+          ssh:
+            host: 10.0.0.9
+            password: hunter2
