@@ -38,6 +38,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -1494,7 +1495,11 @@ func (p *parser) hash(open token) (Value, *refusal) {
 		// Puppet refuses the file for a literal key written twice.
 		if lit, ok := literalKey(k); ok {
 			if seen[lit] {
-				p.fail(k.Line, "declares the key "+k.Str+" more than once in a hash")
+				name := "a key"
+				if k.Kind == String || k.Kind == Int || k.Kind == Type {
+					name = "the key " + k.Str
+				}
+				p.fail(k.Line, "declares "+name+" more than once in a hash")
 			}
 			seen[lit] = true
 		}
@@ -1512,16 +1517,53 @@ func (p *parser) hash(open token) (Value, *refusal) {
 	return h, p.expect("}")
 }
 
-// literalKey is a hash key as Puppet compares literal ones: a bare word
-// and a quoted string are the same key, 1 and 0x1 too.
+// literalKey is a hash key as Puppet compares literal ones, or false
+// when it isn't one: a bare word and a quoted string are the same key,
+// 1 and 0x1 too, 1.0 and 1e0, and a type and its name in lower case
+// (String and 'string'); 1 and 1.0 aren't, nor true and 'true'. A hash
+// key's own entries compare in any order.
 func literalKey(k Value) (string, bool) {
-	switch {
-	case k.paren: // Puppet doesn't count ('a') as literal
+	if k.paren { // Puppet doesn't count ('a') as literal
 		return "", false
-	case k.Kind == String && k.Items == nil:
-		return "s" + k.Str, true
-	case k.Kind == Int:
+	}
+	switch k.Kind {
+	case String:
+		return "s" + k.Str, k.Items == nil
+	case Int:
 		return "i" + strconv.FormatInt(k.Int, 10), true
+	case Float:
+		// shortcut: 0.0 and -0.0 are left unchecked, as which Ruby counts equal wasn't recorded.
+		return "f" + strconv.FormatFloat(k.Float, 'g', -1, 64), k.Float != 0
+	case Bool:
+		return "b" + strconv.FormatBool(k.Bool), true
+	case Undef:
+		return "u", true
+	case Default:
+		return "d", true
+	case Regex:
+		return "r" + k.Str, true
+	case Type:
+		return "s" + strings.ToLower(k.Str), k.Items == nil
+	case Array, Hash:
+		parts := make([]string, 0, len(k.Items))
+		for i, it := range k.Items {
+			v, ok := literalKey(it)
+			if !ok {
+				return "", false
+			}
+			if k.Kind == Hash {
+				kk, ok := literalKey(k.Keys[i])
+				if !ok {
+					return "", false
+				}
+				v = strconv.Quote(kk) + "=" + strconv.Quote(v)
+			}
+			parts = append(parts, strconv.Quote(v))
+		}
+		if k.Kind == Hash {
+			slices.Sort(parts)
+		}
+		return string(rune('A'+k.Kind)) + strings.Join(parts, ","), true
 	}
 	return "", false
 }

@@ -926,3 +926,48 @@ func TestReadDuplicateKey(t *testing.T) {
 		}
 	}
 }
+
+// Keys of every literal kind compare as OpenVox 9.5.0 compares them, each
+// case as puppet parser validate took or refused it.
+func TestReadDuplicateKeyKinds(t *testing.T) {
+	for _, c := range []struct {
+		src     string
+		refused bool
+	}{
+		{"$h = {1.0 => 1, 1.0 => 2}", true},
+		{"$h = {1.0 => 1, 1e0 => 2}", true},
+		{"$h = {1.5 => 1, 1.50 => 2}", true},
+		{"$h = {1 => 1, 1.0 => 2}", false},
+		{"$h = {0.1 => 1, 1e-1 => 2}", true},
+		{"$h = {true => 1, true => 2}", true},
+		{"$h = {true => 1, false => 2}", false},
+		{"$h = {true => 1, 'true' => 2}", false},
+		{"$h = {undef => 1, undef => 2}", true},
+		{"$h = {default => 1, default => 2}", true},
+		{"$h = {/a/ => 1, /a/ => 2}", true},
+		{"$h = {/a/ => 1, /b/ => 2}", false},
+		{"$h = {/a/ => 1, 'a' => 2}", false},
+		{"$h = {String => 1, String => 2}", true},
+		{"$h = {String => 1, 'string' => 2}", true},
+		{"$h = {String => 1, 'String' => 2}", false},
+		{"$h = {String => 1, string => 2}", true},
+		{"$h = {String => 1, Integer => 2}", false},
+		{"$h = {Foo::Bar => 1, 'foo::bar' => 2}", true},
+		{"$h = {[1] => 1, [1] => 2}", true},
+		{"$h = {[1] => 1, [2] => 2}", false},
+		{"$h = {[1] => 1, ['1'] => 2}", false},
+		{"$h = {['a', 1] => 1, [a, 1] => 2}", true},
+		{"$h = {[] => 1, [] => 2}", true},
+		{"$h = {{a => 1} => 1, {a => 1} => 2}", true},
+		{"$h = {{a => 1} => 1, {'a' => 1} => 2}", true},
+		{"$h = {{a => 1, b => 2} => 1, {b => 2, a => 1} => 2}", true},
+		{"$h = {{} => 1, {} => 2}", true},
+		{"$h = {[1.0] => 1, [1e0] => 2}", true},
+		{"$h = {-1.0 => 1, -1e0 => 2}", true},
+	} {
+		f := Read("f.pp", c.src)
+		if got := strings.Contains(dump(f), "more than once in a hash"); got != c.refused {
+			t.Errorf("%s: %s", c.src, dump(f))
+		}
+	}
+}
