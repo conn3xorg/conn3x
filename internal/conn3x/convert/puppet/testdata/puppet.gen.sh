@@ -636,10 +636,13 @@ defaults)
 	fixture=/srv/conn3x-fixture
 	printf '{'
 	sep=''
-	for class in defaults::same defaults::multi defaults::multi_same defaults::define defaults::define_late defaults::define_class defaults::meta defaults::notify \
-		defaults::before defaults::fact defaults::reach defaults::reach_after defaults::block defaults::block_last \
-		defaults::block_both defaults::exec_path defaults::grow defaults::hidden defaults::dup_branches inh inh::reader inh::multi inh::res \
-		inh::both inh::first inh::reach inh::reach_late inh::reach_define inh::reach_exec inh::hidden; do
+	for class in defaults::same defaults::multi defaults::multi_same defaults::define defaults::define_late \
+		defaults::define_class defaults::meta defaults::notify defaults::before defaults::fact \
+		defaults::reach defaults::reach_after defaults::block defaults::block_last defaults::block_both \
+		defaults::exec_path defaults::grow defaults::hidden defaults::deep defaults::deep_define \
+		defaults::deep_class defaults::deep_rd defaults::deep_pi defaults::late_reach defaults::dup_branches \
+		inh inh::reader inh::multi inh::res inh::both inh::first inh::reach inh::reach_late \
+		inh::reach_define inh::reach_exec inh::hidden inh::deep; do
 		rm -rf "$fixture"
 		mkdir -p "$fixture"
 		ok=true

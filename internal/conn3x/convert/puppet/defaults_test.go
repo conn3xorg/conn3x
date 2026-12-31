@@ -57,10 +57,19 @@ func TestDefaultsMatchOpenVox(t *testing.T) {
 	review := map[string]string{"defaults::reach": "by dynamic scope", "defaults::define_class": "by dynamic scope",
 		"inh::res": "only for a params class", "inh::reach": "by dynamic scope", "inh::reach_late": "by dynamic scope",
 		"inh::reach_define": "by dynamic scope", "inh::reach_exec": "by dynamic scope",
-		"defaults::hidden": "by dynamic scope", "inh::hidden": "by dynamic scope"}
+		"defaults::hidden": "by dynamic scope", "inh::hidden": "by dynamic scope", "defaults::deep": "by dynamic scope",
+		"defaults::deep_define": "by dynamic scope", "defaults::deep_class": "by dynamic scope", "inh::deep": "by dynamic scope",
+		"defaults::deep_pi": "by dynamic scope", "defaults::late_reach": "by dynamic scope"}
 	unsettled := map[string]string{"defaults::fact": "only on the hosts that take the branch", "inh": "only -facts settles it",
 		"inh::reader": "only -facts settles it", "inh::both": "only -facts settles it", "inh::first": "only -facts settles it",
-		"defaults::hidden": "which may declare defaults::inner first", "inh::hidden": "which may declare inh::kid first"}
+		"defaults::hidden": "which may declare defaults::inner first", "inh::hidden": "which may declare inh::kid first",
+		"defaults::deep": "which may declare defaults::inner first", "defaults::deep_define": "which may declare defaults::inner first",
+		"defaults::deep_class": "which may declare defaults::inner first", "inh::deep": "which may declare inh::kid first",
+		"defaults::deep_pi": "which may declare defaults::inner first",
+		// A defined type's instance can't declare first what its class
+		// declares, as Puppet evaluates it once the classes are done, but
+		// the converter keeps it for review all the same.
+		"defaults::deep_rd": "which may declare defaults::inner first"}
 	repo := filepath.Join("testdata", "defaults")
 	for _, class := range slices.Sorted(maps.Keys(recs)) {
 		w := recs[class]
@@ -187,27 +196,31 @@ func fileSteps(t *testing.T, src []byte, host map[string]cty.Value) map[string]f
 	return got
 }
 
-// Resource defaults through a deep chain of includes are merged once per
-// scope, not again for each resource: with 300 classes, each including
-// the next and setting a default of its own, and 2,000 files in the
-// last, the work grows with the classes, not the files.
+// Resource defaults through a deep chain of includes cost each resource
+// a few steps, not the chain's length or its defaults: with 300 classes,
+// each including the next and setting 200 defaults of its own, or the
+// first alone, and 2,000 files in the last, the work grows with the
+// classes and the files, the shape of 900 classes and 5,000 files that
+// once took minutes.
 func TestDefaultsBounded(t *testing.T) {
 	for _, every := range []bool{true, false} {
 		boundDefaults(t, every)
 	}
 }
 
-// boundDefaults runs that, with a default in every class, or in the
-// first alone, whose reach the classes after it share.
 func boundDefaults(t *testing.T, every bool) {
-	const depth, nfiles = 300, 2000
+	const depth, attrs, nfiles = 300, 200, 2000
 	files := map[string]string{}
 	for i := range depth {
-		def := ""
+		var def strings.Builder
 		if every || i == 0 {
-			def = fmt.Sprintf("  File { a%d => 'x' }\n", i)
+			def.WriteString("  File {")
+			for j := range attrs {
+				fmt.Fprintf(&def, " a%d_%d => 'x',", i, j)
+			}
+			def.WriteString(" }\n")
 		}
-		files[fmt.Sprintf("c%d/manifests/init.pp", i)] = fmt.Sprintf("class c%d {\n%s  include c%d\n}\n", i, def, i+1)
+		files[fmt.Sprintf("c%d/manifests/init.pp", i)] = fmt.Sprintf("class c%d {\n%s  include c%d\n}\n", i, def.String(), i+1)
 	}
 	var last strings.Builder
 	fmt.Fprintf(&last, "class c%d {\n", depth)
@@ -221,13 +234,38 @@ func boundDefaults(t *testing.T, every bool) {
 	defer func() { defaultWork = nil }()
 	start := time.Now()
 	res, err := convertFiles(t, files)
-	if err != nil || len(res.Review) != nfiles {
+	if err != nil || len(res.Review) != nfiles || !strings.Contains(res.Review[0].Reason, "by dynamic scope") {
 		t.Fatalf("%v, %d for review", err, len(res.Review))
 	}
-	if bound := map[bool]int{true: depth * depth, false: 2}[every]; work > bound {
-		t.Errorf("merged %d defaults for %d classes and %d files, every %v", work, depth, nfiles, every)
+	if work > 4*nfiles+2*depth {
+		t.Errorf("walked %d for %d classes and %d files, every %v", work, depth, nfiles, every)
 	}
 	if d := time.Since(start); !slowInstrumented() && d > 10*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+// Past maxDefaultWork, what takes defaults stays for review, saying so:
+// 1,000 classes each set a default every file sets too, so each of 5,000
+// files walks them all.
+func TestDefaultsWorkBounded(t *testing.T) {
+	const depth, nfiles = 1000, 5000
+	files := map[string]string{"a/manifests/init.pp": "class a {\n  include c0\n}\n"}
+	for i := range depth {
+		files[fmt.Sprintf("c%d/manifests/init.pp", i)] = fmt.Sprintf("class c%d {\n  File { content => 'x' }\n  include c%d\n}\n", i, i+1)
+	}
+	var last strings.Builder
+	fmt.Fprintf(&last, "class c%d {\n", depth)
+	for i := range nfiles {
+		fmt.Fprintf(&last, "  file { '/srv/f%d': content => 'x' }\n", i)
+	}
+	files[fmt.Sprintf("c%d/manifests/init.pp", depth)] = last.String() + "}\n"
+	start := time.Now()
+	res, err := convertFiles(t, files)
+	if err != nil || res.Converted == 0 || len(res.Review) == 0 || !strings.Contains(res.Review[0].Reason, "more scopes and attributes than the converter follows") {
+		t.Fatalf("%v, %d converted, review %v", err, res.Converted, res.Review[:min(len(res.Review), 1)])
+	}
+	if d := time.Since(start); !slowInstrumented() && d > 20*time.Second {
 		t.Errorf("took %v", d)
 	}
 }

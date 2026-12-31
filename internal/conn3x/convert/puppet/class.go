@@ -205,6 +205,10 @@ type catalog struct {
 	skipped      string
 	skippedTypes map[string]bool
 	seenDefaults map[string]bool
+	skipSeen     map[string]bool // the classes and defines skip walked, by kind and name
+	defaultWork  int             // what takeDefaults walked, for maxDefaultWork
+	// firstDefaults counts, by type, the scopes that set defaults for it.
+	firstDefaults map[string]int
 }
 
 const (
@@ -835,7 +839,12 @@ type scope struct {
 	inherits *scope
 	rdefs    map[string]map[string]*rdefault // its resource defaults so far, by type and attribute
 	rdefVer  int                             // how many times rdefs grew
-	mdefs    map[string]*merged              // merged's answers, by type
+	dkeys    map[string]sortedDefaults       // defaultKeys' answers, by type
+	nears    map[string]nearDefaults         // near's answers, by type
+	// skipFirst is skippedClass's answer for the scope after it, once
+	// skipDone.
+	skipFirst *scope
+	skipDone  bool
 	// afterSkip is c.skipped when it was declared: code left for review
 	// before it, which may have declared it first.
 	afterSkip string

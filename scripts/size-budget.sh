@@ -363,13 +363,13 @@ set -euo pipefail
 # sorting the catalog again for each set of branches a host may take,
 # grow the converters from 5,452,601 to 5,505,168 bytes locally on main
 # at 4d943cb6. 5,832 bytes to spare.
-# 5,538 KB (30 Dec 2026): convert puppet's resource defaults and params
+# 5,543 KB (30 Dec 2026): convert puppet's resource defaults and params
 # classes (#541, PR 9b): defaults within a class and its defined types'
 # instances, default: bodies and inherits, with those reached by dynamic
 # scope or by code left for review kept for review, and the fixes from
-# its scan, grow the converters from 5,505,168 to 5,532,453 bytes
-# locally on #2510's branch at 5bfe984b. 5,547 bytes to spare.
-converter_budget=5538000
+# its two scans, grow the converters from 5,505,168 to 5,537,318 bytes
+# locally on #2510's branch at 5bfe984b. 5,682 bytes to spare.
+converter_budget=5543000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -599,8 +599,8 @@ converter_budget=5538000
 # to spare.
 # 3,496 KB (30 Dec 2026): the same resource defaults and params classes
 # (#541, PR 9b), mostly the command's help for them, grow the rest from
-# 3,484,147 to 3,490,743 bytes locally on #2510's branch at 5bfe984b.
-# 5,257 bytes to spare.
+# 3,484,147 to 3,491,120 bytes locally on #2510's branch at 5bfe984b.
+# 4,880 bytes to spare.
 rest_budget=3496000
 
 root=$(cd "$(dirname "$0")/.." && pwd)

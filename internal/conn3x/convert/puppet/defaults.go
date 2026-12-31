@@ -41,6 +41,12 @@ func (s *scope) setDefaults(st *pp.Stmt, typ, branch string) {
 	if s.rdefs[typ] == nil {
 		s.rdefs[typ] = map[string]*rdefault{}
 	}
+	if len(s.rdefs[typ]) == 0 {
+		if s.c.firstDefaults == nil {
+			s.c.firstDefaults = map[string]int{}
+		}
+		s.c.firstDefaults[typ]++
+	}
 	s.rdefVer++
 	if s.c.seenDefaults == nil {
 		s.c.seenDefaults = map[string]bool{}
@@ -93,74 +99,140 @@ func whenWithin(when, within string) bool {
 // attribute it doesn't set itself in own: one it sets, even to undef or
 // as a relationship, takes no default, as defaults.openvox.json records.
 // It returns why the resource stays for review, or "", the class
-// defaults those values read, and the relationships they make.
+// defaults those values read, and the relationships they make. The
+// first default that reaches across a class settles that it stays for
+// review, so the walk stops there, and what it walks is charged to
+// maxDefaultWork.
 func (s *scope) takeDefaults(typ string, attrs map[string]pp.Value, own []pp.Attr, branch string) (string, []string, []rel) {
-	m := s.merged(typ)
-	if m == nil {
-		return "", nil, nil
-	}
 	when := ""
 	if branch != "" && s.inWhen {
 		when = s.when
 	}
-	taken := map[string]bool{}
-	for _, a := range own {
-		taken[a.Name] = true
-	}
+	var taken map[string]bool
 	var why string
 	var read []string
 	var rels []rel
-	for _, k := range m.keys {
-		if taken[k] {
-			continue
+	across := false
+	work := 0
+	defer func() {
+		s.c.defaultWork += work
+		if defaultWork != nil {
+			defaultWork(work)
 		}
-		e := m.at[k]
-		d := e.d
-		var w string
-		switch {
-		case e.across:
-			w = "may take " + attrName(k) + "from " + d.at + ", which reach it from the scope that declares its class, by dynamic scope; convert puppet -class applies resource defaults only in the class that declares the resource and its defined types' instances"
-		case k == "":
-			w = "takes " + d.at + ", " + d.why
-		case d.why != "":
-			w = "takes " + k + " from " + d.at + ", " + d.why
-		case !whenWithin(when, d.when):
-			w = "takes " + k + " from " + d.at + " only on the hosts that take the branch on facts they're in"
-		case keyAttr(typ, k) || k == namevar(typ):
-			w = "takes " + k + " from " + d.at + ", and the converter doesn't apply a default to what Puppet holds unique yet"
-		case d.v.Kind == pp.Undef:
-			w = "takes " + k + " from " + d.at + ", set to undef, which the converter doesn't follow"
-		case d.v.Secret:
-			w = "takes " + k + " from " + d.at + ", set to a value that holds a secret, which isn't shown"
+	}()
+	for sc, far := s.near(typ); sc != nil; sc, far = sc.next().near(typ) {
+		work++
+		if s.c.defaultWork+work > maxDefaultWork {
+			return "takes resource defaults through more scopes and attributes than the converter follows in a catalog, " + strconv.Itoa(maxDefaultWork) + " in all", nil, nil
 		}
-		if w != "" {
-			if why == "" {
-				why = w
+		across = across || far
+		ds := sc.rdefs[typ]
+		if taken == nil {
+			taken = map[string]bool{}
+			for _, a := range own {
+				taken[a.Name] = true
 			}
-			continue
 		}
-		read = append(read, d.read...)
-		if ok, out, refresh := relMeta(k); ok {
-			r := rel{refresh: refresh, file: d.file, line: d.line, branch: branch}
-			if when != "" {
-				r.branch, r.when = "", when
+		for _, k := range sc.defaultKeys(typ) {
+			work++
+			if taken[k] {
+				continue
 			}
-			if out {
-				r.to = d.v
-			} else {
-				r.from = d.v
+			taken[k] = true
+			d := ds[k]
+			var w string
+			switch {
+			case across:
+				w = "may take " + attrName(k) + "from " + d.at + ", which reach it from the scope that declares its class, by dynamic scope; convert puppet -class applies resource defaults only in the class that declares the resource and its defined types' instances"
+			case k == "":
+				w = "takes " + d.at + ", " + d.why
+			case d.why != "":
+				w = "takes " + k + " from " + d.at + ", " + d.why
+			case !whenWithin(when, d.when):
+				w = "takes " + k + " from " + d.at + " only on the hosts that take the branch on facts they're in"
+			case keyAttr(typ, k) || k == namevar(typ):
+				w = "takes " + k + " from " + d.at + ", and the converter doesn't apply a default to what Puppet holds unique yet"
+			case d.v.Kind == pp.Undef:
+				w = "takes " + k + " from " + d.at + ", set to undef, which the converter doesn't follow"
+			case d.v.Secret:
+				w = "takes " + k + " from " + d.at + ", set to a value that holds a secret, which isn't shown"
 			}
-			rels = append(rels, r)
-			continue
+			if w != "" {
+				if why == "" {
+					why = w
+				}
+				if across {
+					return why, read, rels
+				}
+				continue
+			}
+			read = append(read, d.read...)
+			if ok, out, refresh := relMeta(k); ok {
+				r := rel{refresh: refresh, file: d.file, line: d.line, branch: branch}
+				if when != "" {
+					r.branch, r.when = "", when
+				}
+				if out {
+					r.to = d.v
+				} else {
+					r.from = d.v
+				}
+				rels = append(rels, r)
+				continue
+			}
+			if typ == "user" && k == "password" {
+				// Only whether it's set is kept, as for the resource's own.
+				attrs[k] = pp.Value{Kind: pp.String}
+				continue
+			}
+			attrs[k] = d.v
 		}
-		if typ == "user" && k == "password" {
-			// Only whether it's set is kept, as for the resource's own.
-			attrs[k] = pp.Value{Kind: pp.String}
-			continue
-		}
-		attrs[k] = d.v
+		across = across || !sc.define
 	}
 	return why, read, rels
+}
+
+// maxDefaultWork bounds the scopes and default attributes takeDefaults
+// walks for a class's resources, so a deep chain of includes with many
+// defaults each, under many resources, can't hold the converter.
+const maxDefaultWork = 4 << 20
+
+// defaultWork, when a test sets it, hears the work each takeDefaults
+// does.
+var defaultWork func(n int)
+
+// near is the first scope from s on, as next walks them, with resource
+// defaults for typ, and whether the walk to it leaves a class, kept until
+// some scope sets its first defaults for typ, so a deep chain of scopes
+// without any is walked once, not for each resource.
+func (s *scope) near(typ string) (*scope, bool) {
+	if s == nil {
+		return nil, false
+	}
+	if len(s.rdefs[typ]) > 0 {
+		return s, false
+	}
+	gen := s.c.firstDefaults[typ]
+	if n, ok := s.nears[typ]; ok && n.gen == gen {
+		return n.sc, n.far
+	}
+	s.c.defaultWork++
+	if defaultWork != nil {
+		defaultWork(1)
+	}
+	sc, far := s.next().near(typ)
+	far = sc != nil && (far || !s.define)
+	if s.nears == nil {
+		s.nears = map[string]nearDefaults{}
+	}
+	s.nears[typ] = nearDefaults{gen: gen, sc: sc, far: far}
+	return sc, far
+}
+
+type nearDefaults struct {
+	gen int
+	sc  *scope
+	far bool
 }
 
 // next is the scope Puppet looks in for resource defaults after s: for a
@@ -174,57 +246,23 @@ func (s *scope) next() *scope {
 	return s.up
 }
 
-// merged are the resource defaults for typ that reach what s declares,
-// by attribute, each the nearest scope's, and whether it reaches across
-// a class. They're kept per scope and built again only when s or a scope
-// after it has set more, so a deep chain of includes is read once.
-type merged struct {
-	ver    int
-	next   *merged
-	at     map[string]reach
-	keys   []string
-	across bool // every entry reaches across a class
+// defaultKeys are the attributes of s's defaults for typ, sorted, kept
+// until s sets more.
+func (s *scope) defaultKeys(typ string) []string {
+	if k, ok := s.dkeys[typ]; ok && k.ver == s.rdefVer {
+		return k.keys
+	}
+	keys := slices.Sorted(maps.Keys(s.rdefs[typ]))
+	if s.dkeys == nil {
+		s.dkeys = map[string]sortedDefaults{}
+	}
+	s.dkeys[typ] = sortedDefaults{ver: s.rdefVer, keys: keys}
+	return keys
 }
 
-type reach struct {
-	d      *rdefault
-	across bool
-}
-
-// defaultWork, when a test sets it, hears how many entries merged builds.
-var defaultWork func(n int)
-
-func (s *scope) merged(typ string) *merged {
-	var next *merged
-	if n := s.next(); n != nil {
-		next = n.merged(typ)
-	}
-	own := s.rdefs[typ]
-	if len(own) == 0 && (next == nil || s.define || next.across) {
-		return next
-	}
-	if m := s.mdefs[typ]; m != nil && m.ver == s.rdefVer && m.next == next {
-		return m
-	}
-	m := &merged{ver: s.rdefVer, next: next, at: map[string]reach{}, across: len(own) == 0}
-	if next != nil {
-		for k, e := range next.at {
-			e.across = e.across || !s.define
-			m.at[k] = e
-		}
-	}
-	for k, d := range own {
-		m.at[k] = reach{d: d}
-	}
-	m.keys = slices.Sorted(maps.Keys(m.at))
-	if defaultWork != nil {
-		defaultWork(len(m.at))
-	}
-	if s.mdefs == nil {
-		s.mdefs = map[string]*merged{}
-	}
-	s.mdefs[typ] = m
-	return m
+type sortedDefaults struct {
+	ver  int
+	keys []string
 }
 
 // skippedClass is the first class among the scopes Puppet looks in for
@@ -232,22 +270,28 @@ func (s *scope) merged(typ string) *merged {
 // which may have declared it first, from scopes the converter didn't
 // read, or nil.
 func (s *scope) skippedClass() *scope {
-	for sc := s; sc != nil; sc = sc.next() {
-		if !sc.define && sc.afterSkip != "" {
-			return sc
-		}
+	if s == nil {
+		return nil
 	}
-	return nil
+	if !s.define && s.afterSkip != "" {
+		return s
+	}
+	// The scopes next walks never change, so the answer is kept.
+	if !s.skipDone {
+		if defaultWork != nil {
+			defaultWork(1)
+		}
+		s.skipDone, s.skipFirst = true, s.next().skippedClass()
+	}
+	return s.skipFirst
 }
 
 // skip notes what, code left for review that may declare classes, and
-// the types body, its statements, may set resource defaults for: "*",
-// any, when body is nil or has code the reader doesn't take. Puppet
-// would give a class that code declares first its defaults, and those
-// of the scopes that declare it.
-//
-// shortcut: classes body declares are read no further, so defaults in
-// them aren't seen; read them when that turns up in practice.
+// the types body, its statements, may set resource defaults for, in it
+// and in the classes and defined types it declares, followed in turn:
+// "*", any, for a body that's nil, code the reader doesn't take, or a
+// class or type it can't name or find. Puppet would give a class that
+// code declares first its defaults, and those of the scopes declaring it.
 func (c *catalog) skip(what string, body []pp.Stmt) {
 	if c.skipped == "" {
 		c.skipped = what
@@ -255,41 +299,117 @@ func (c *catalog) skip(what string, body []pp.Stmt) {
 	if c.skippedTypes == nil {
 		c.skippedTypes = map[string]bool{}
 	}
+	if c.skipSeen == nil {
+		c.skipSeen = map[string]bool{}
+	}
 	if body == nil {
 		c.skippedTypes["*"] = true
 		return
 	}
-	var walk func([]pp.Stmt)
-	walk = func(ss []pp.Stmt) {
-		for i := range ss {
-			switch st := &ss[i]; st.Kind {
-			case pp.Defaults:
-				c.skippedTypes[strings.ToLower(strings.TrimPrefix(st.Name, "::"))] = true
-			case pp.Unknown:
-				c.skippedTypes["*"] = true
-			default:
-				walk(st.Body)
-				for _, b := range st.Branches {
-					walk(b.Body)
+	c.skipBody(body)
+}
+
+// skipBody is skip's walk of ss.
+func (c *catalog) skipBody(ss []pp.Stmt) {
+	for i := range ss {
+		if c.skippedTypes["*"] {
+			return
+		}
+		switch st := &ss[i]; st.Kind {
+		case pp.Defaults:
+			c.skippedTypes[strings.ToLower(strings.TrimPrefix(st.Name, "::"))] = true
+		case pp.Unknown:
+			c.skippedTypes["*"] = true
+		case pp.Include:
+			if st.Name == "fail" {
+				continue
+			}
+			for _, a := range st.Args {
+				names, ok := literalNames(a)
+				if !ok {
+					c.skippedTypes["*"] = true
+					return
 				}
+				for _, n := range names {
+					c.skipDef(n, pp.Class)
+				}
+			}
+		case pp.Resource:
+			typ := strings.ToLower(strings.TrimPrefix(st.Name, "::"))
+			switch {
+			case typ == "class":
+				for _, b := range st.Bodies {
+					names, ok := literalNames(b.Title)
+					if !ok {
+						c.skippedTypes["*"] = true
+						return
+					}
+					for _, n := range names {
+						c.skipDef(n, pp.Class)
+					}
+				}
+			case !builtin[typ]:
+				// A defined type's, or a Forge or custom type's, which
+				// sets no defaults; a define of that name may shadow it.
+				c.skipDef(typ, pp.Define)
+			}
+		case pp.Chain:
+			c.skipBody(st.Body)
+		default:
+			c.skipBody(st.Body)
+			for _, b := range st.Branches {
+				c.skipBody(b.Body)
 			}
 		}
 	}
-	walk(body)
 }
 
-// skipClass is skip for class name, by its definition when it's found.
-func (c *catalog) skipClass(name, what string) {
-	def, _, err := c.find(strings.ToLower(strings.TrimPrefix(name, "::")), pp.Class)
-	if err != nil || def == nil {
-		c.skip(what, nil)
+// skipDef walks the class or define name, and the class it inherits,
+// once each; a class it can't find counts as any.
+func (c *catalog) skipDef(name string, kind pp.StmtKind) {
+	name = strings.ToLower(strings.TrimPrefix(name, "::"))
+	key := strconv.Itoa(int(kind)) + name
+	if c.skipSeen[key] {
 		return
 	}
-	body := def.Body
-	if body == nil {
-		body = []pp.Stmt{}
+	c.skipSeen[key] = true
+	def, _, err := c.find(name, kind)
+	switch {
+	case err == nil && def != nil:
+		c.skipBody(def.Body)
+		if def.Parent != "" {
+			c.skipDef(def.Parent, pp.Class)
+		}
+	case kind == pp.Class:
+		c.skippedTypes["*"] = true
 	}
-	c.skip(what, body)
+}
+
+// literalNames are the names a literal string, or array of them, gives,
+// and whether v is one.
+func literalNames(v pp.Value) ([]string, bool) {
+	switch {
+	case v.Kind == pp.String && len(v.Items) == 0:
+		return []string{v.Str}, true
+	case v.Kind == pp.Array:
+		var out []string
+		for _, it := range v.Items {
+			n, ok := literalNames(it)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, n...)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// skipClass is skip for class name, the class it inherits, and what
+// they declare.
+func (c *catalog) skipClass(name, what string) {
+	c.skip(what, []pp.Stmt{})
+	c.skipDef(name, pp.Class)
 }
 
 // attrName is k, an attribute, and a space, or "" for none.

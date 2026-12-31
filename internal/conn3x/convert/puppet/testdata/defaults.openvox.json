@@ -17,6 +17,12 @@
   "defaults::exec_path": {"ok": true, "error": "", "files": {"touched":{"mode":"644","owner":"root","content":""}}, "order": ["Exec[touch /srv/conn3x-fixture/touched]"], "log": []},
   "defaults::grow": {"ok": true, "error": "", "files": {"g1":{"mode":"644","owner":"nobody","content":"g1"},"g2":{"mode":"600","owner":"nobody","content":"g2"}}, "order": ["File[/srv/conn3x-fixture/g1]","File[/srv/conn3x-fixture/g2]"], "log": []},
   "defaults::hidden": {"ok": true, "error": "", "files": {"inner":{"mode":"600","owner":"root","content":"inner"}}, "order": ["File[/srv/conn3x-fixture/inner]"], "log": []},
+  "defaults::deep": {"ok": true, "error": "", "files": {"inner":{"mode":"600","owner":"root","content":"inner"}}, "order": ["File[/srv/conn3x-fixture/inner]"], "log": []},
+  "defaults::deep_define": {"ok": true, "error": "", "files": {"inner":{"mode":"600","owner":"root","content":"inner"}}, "order": ["File[/srv/conn3x-fixture/inner]"], "log": []},
+  "defaults::deep_class": {"ok": true, "error": "", "files": {"inner":{"mode":"644","owner":"nobody","content":"inner"}}, "order": ["File[/srv/conn3x-fixture/inner]"], "log": []},
+  "defaults::deep_rd": {"ok": true, "error": "", "files": {"inner":{"mode":"644","owner":"root","content":"inner"}}, "order": ["File[/srv/conn3x-fixture/inner]"], "log": []},
+  "defaults::deep_pi": {"ok": true, "error": "", "files": {"inner":{"mode":"600","owner":"root","content":"inner"}}, "order": ["File[/srv/conn3x-fixture/inner]"], "log": []},
+  "defaults::late_reach": {"ok": true, "error": "", "files": {"late_b":{"mode":"644","owner":"root","content":"late_b"},"late_site":{"mode":"600","owner":"root","content":"late_site"}}, "order": ["File[/srv/conn3x-fixture/late_b]","File[/srv/conn3x-fixture/late_site]"], "log": []},
   "defaults::dup_branches": {"ok": false, "error": "Default already defined for File { mode }; cannot redefine", "files": {}, "order": [], "log": []},
   "inh": {"ok": true, "error": "", "files": {"inh":{"mode":"640","owner":"root","content":"deb deb 0640-deb 0640-deb"}}, "order": ["File[/srv/conn3x-fixture/inh]"], "log": []},
   "inh::reader": {"ok": true, "error": "", "files": {"inh":{"mode":"640","owner":"root","content":"deb deb 0640-deb 0640-deb"},"reader":{"mode":"644","owner":"root","content":"deb 0640"}}, "order": ["File[/srv/conn3x-fixture/inh]","File[/srv/conn3x-fixture/reader]"], "log": []},
@@ -28,5 +34,6 @@
   "inh::reach_late": {"ok": true, "error": "", "files": {"kid":{"mode":"600","owner":"root","content":"k px"}}, "order": ["File[/srv/conn3x-fixture/kid]"], "log": []},
   "inh::reach_define": {"ok": true, "error": "", "files": {"dkid":{"mode":"600","owner":"root","content":"dkid"}}, "order": ["File[/srv/conn3x-fixture/dkid]"], "log": []},
   "inh::reach_exec": {"ok": true, "error": "", "files": {"xkid":{"mode":"644","owner":"root","content":""}}, "order": ["Exec[touch /srv/conn3x-fixture/xkid]"], "log": []},
-  "inh::hidden": {"ok": true, "error": "", "files": {"kid":{"mode":"600","owner":"root","content":"k px"}}, "order": ["File[/srv/conn3x-fixture/kid]"], "log": []}
+  "inh::hidden": {"ok": true, "error": "", "files": {"kid":{"mode":"600","owner":"root","content":"k px"}}, "order": ["File[/srv/conn3x-fixture/kid]"], "log": []},
+  "inh::deep": {"ok": true, "error": "", "files": {"kid":{"mode":"600","owner":"root","content":"k px"}}, "order": ["File[/srv/conn3x-fixture/kid]"], "log": []}
 }
