@@ -233,20 +233,24 @@ func splitKey(key string) (string, []string, string) {
 		return "", nil, "is quoted, which the converter doesn't split"
 	}
 	parts := strings.Split(key, ".")
-	if len(parts) > 1 && strings.ContainsFunc(key, unicode.IsSpace) {
+	// Ruby's strip! takes NUL as well as spaces.
+	if len(parts) > 1 && strings.ContainsFunc(key, func(r rune) bool { return r == 0 || unicode.IsSpace(r) }) {
 		return "", nil, "is a dotted key with a space, which Puppet strips from each part and the converter doesn't"
 	}
 	if slices.Contains(parts, "") {
 		return "", nil, "has an empty part between dots, which Puppet refuses"
 	}
+	if len(parts) > 1 && indexPart.MatchString(parts[0]) {
+		return "", nil, "starts with " + parts[0] + ", which Puppet takes as a number and refuses to look up"
+	}
 	return parts[0], parts[1:], ""
 }
 
-// digValue reads the keys and indexes dig into v: found is false when one
-// isn't there, which Puppet takes as the key not found.
 // indexPart is the part of a dotted key Puppet reads as an Integer index.
 var indexPart = regexp.MustCompile(`^:?[+-]?[0-9]+$`)
 
+// digValue reads the keys and indexes dig into v: found is false when one
+// isn't there, which Puppet takes as the key not found.
 func digValue(v any, dig []string) (any, bool, string) {
 	for _, k := range dig {
 		switch x := v.(type) {
