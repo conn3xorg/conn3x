@@ -1148,10 +1148,17 @@ var (
 	plainFloat = regexp.MustCompile(`^-?[0-9]+\.[0-9]+$`)
 )
 
+// psychRetyped matches plain scalars Ruby's Psych, which Hiera reads with,
+// takes as other than text beyond what convert.Retyped has: numbers with
+// commas, as 1,000 and 0,7, and true, false, yes, no, on, off and null in
+// any case, as tRuE. It errs wide: a key it matches is left out, not read
+// wrong.
+var psychRetyped = regexp.MustCompile(`^(?:[-+]?[0-9_,]*,[0-9_,.]*(?:[eE][-+]?[0-9]+)?|(?i:true|false|yes|no|on|off|null))$`)
+
 // rubyText gives n's value when Hiera's YAML 1.1 reads it as text too. A
 // plain :name may be read as a Ruby symbol.
 func rubyText(n *yaml.Node) (string, bool) {
-	if n.Kind != yaml.ScalarNode || n.Tag != "!!str" || n.Style == 0 && (convert.Retyped.MatchString(n.Value) || strings.HasPrefix(n.Value, ":")) {
+	if n.Kind != yaml.ScalarNode || n.Tag != "!!str" || n.Style == 0 && (convert.Retyped.MatchString(n.Value) || psychRetyped.MatchString(n.Value) || strings.HasPrefix(n.Value, ":")) {
 		return "", false
 	}
 	return n.Value, true

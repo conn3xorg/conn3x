@@ -211,6 +211,26 @@ func TestConvertClassLookup(t *testing.T) {
 			pp:   "class a (Array $pkgs = []) {\n  package { $pkgs: }\n}\n",
 			data: map[string]string{"data/common.yaml": "a::pkgs: [x, y]\n"},
 			want: []string{`step "package_x"`, `step "package_y"`}, not: []string{"hostdata", "TODO(convert): takes"}},
+		// Psych reads these plain scalars as numbers and booleans, so a
+		// typed lookup of them isn't refused as text, and a String one
+		// isn't taken as text either: OpenVox applies the first three
+		// and fails the last.
+		{name: "Psych's comma number as an Integer",
+			pp:   "class a {\n  $v = lookup('a::n', Integer)\n  file { '/etc/x': content => 'k' }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::n: 1,000\n"},
+			not:  []string{"its value is text"}},
+		{name: "Psych's mixed-case boolean",
+			pp:   "class a {\n  $v = lookup('a::b', Boolean)\n  file { '/etc/x': content => 'k' }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::b: tRuE\n"},
+			not:  []string{"its value is text"}},
+		{name: "Psych's comma float",
+			pp:   "class a {\n  $v = lookup('a::f', Float)\n  file { '/etc/x': content => 'k' }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::f: 1,000.5\n"},
+			not:  []string{"its value is text"}},
+		{name: "Psych's comma number isn't text to a String lookup",
+			pp:   "class a {\n  file { '/etc/x': content => lookup('a::n', String) }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::n: 1,000\n"},
+			not:  []string{`content = "1,000"`}},
 		{name: "default when no level sets it, with no note",
 			pp:   "class a ($v = 'latest') {\n  package { 'x': ensure => $v }\n}\n",
 			want: []string{`state = "latest"`}, not: []string{"takes $a::v", "hostdata"}},
