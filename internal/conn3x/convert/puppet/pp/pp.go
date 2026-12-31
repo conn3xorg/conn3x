@@ -1198,7 +1198,14 @@ func (p *parser) resource() (Stmt, *refusal) {
 					b.Attrs = append(b.Attrs, a)
 				}
 			}
-			b.Refused = append(b.Refused, defaults.Refused...)
+			for _, r := range defaults.Refused {
+				if i > 0 { // each body holds its own, listed, as File.Refused says
+					runs := r.Runs
+					r = p.refuse(r.Line, r.Why)
+					r.Runs = runs
+				}
+				b.Refused = append(b.Refused, r)
+			}
 		}
 	}
 	return s, nil
