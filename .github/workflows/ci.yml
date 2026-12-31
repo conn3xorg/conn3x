@@ -347,6 +347,8 @@ jobs:
           diff -u templates-erb.openvox.json /tmp/templates-erb.openvox.json
           sh puppet.gen.sh facts > /tmp/facts-debian.openvox.json
           diff -u facts-debian.openvox.json /tmp/facts-debian.openvox.json
+          sh puppet.gen.sh defaults > /tmp/defaults.openvox.json
+          diff -u defaults.openvox.json /tmp/defaults.openvox.json
 
   openvox-fixtures-rpm:
     runs-on: ubuntu-24.04
