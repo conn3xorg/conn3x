@@ -599,6 +599,10 @@ func TestTagsRun(t *testing.T) {
 		{"<% @l.each do |eval| %><%= eval('scope.call_function(\"include\", [\"b\"])') %><% end %>", true, true},
 		{"<% @l.each do |eval| %><%= eval 'x' %><%= eval +'x' %><% end %>", true, true},
 		{"<% @l.each do |eval| %><%= eval +'x' %><% end %>", true, true},
+		// The list is read before its item is a local: a call.
+		{"<% clear_environment.each do |clear_environment| %><% end %>t", true, true},
+		{"<% fork.to_s.each do |fork| %><% end %>", true, true},
+		{"<% @l.each do |i| %><% i.each do |j| %><%= j %><% end %><% end %>", true, false},
 		{"<% @l.each do |eval| %><%= eval ('x') %><% end %>", true, true},
 		{"<% @l.each do |instance_eval| %><%= 'x'::instance_eval('scope') %><% end %>", true, true},
 		{"<% @l.each do |i| %><%= @x.i %><% end %>", true, true},

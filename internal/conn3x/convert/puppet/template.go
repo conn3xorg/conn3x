@@ -597,8 +597,11 @@ func tagsRun(src string, ruby bool) bool {
 			Print: func(code string, _ bool) (string, string) { return "", plain(code) },
 			Test:  func(code string, _ bool) (bool, string) { return false, plain(code) },
 			Each: func(list, name string, _ bool) (string, string, string) {
+				// Ruby reads the list outside the block, where its item
+				// isn't a local yet but a call.
+				why := plain(list)
 				loops = append(loops, name)
-				return name, "", plain(list)
+				return name, "", why
 			},
 			EndEach: func() { loops = loops[:len(loops)-1] }})
 		return why != ""
