@@ -6,6 +6,7 @@ package puppet
 import (
 	"crypto/rand"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -243,11 +244,14 @@ func splitKey(key string) (string, []string, string) {
 
 // digValue reads the keys and indexes dig into v: found is false when one
 // isn't there, which Puppet takes as the key not found.
+// indexPart is the part of a dotted key Puppet reads as an Integer index.
+var indexPart = regexp.MustCompile(`^:?[+-]?[0-9]+$`)
+
 func digValue(v any, dig []string) (any, bool, string) {
 	for _, k := range dig {
 		switch x := v.(type) {
 		case map[string]any:
-			if _, err := strconv.Atoi(k); err == nil {
+			if indexPart.MatchString(k) {
 				// Puppet reads the part as a number, which no key of a
 				// hash the converter reads is, and OpenVox found nothing.
 				return nil, false, "reads " + k + ", which Puppet takes as a number, from a hash, which the converter doesn't follow"
@@ -257,11 +261,15 @@ func digValue(v any, dig []string) (any, bool, string) {
 				return nil, false, ""
 			}
 		case []any:
-			i, err := strconv.Atoi(k)
-			if err != nil || i < 0 {
+			if !indexPart.MatchString(k) {
 				return nil, false, "reads " + k + " from a list, which Puppet refuses"
 			}
-			if i >= len(x) {
+			i, err := strconv.Atoi(k)
+			if err != nil {
+				// Ruby's to_i reads :5 as 0 and keeps any size of number.
+				return nil, false, "reads " + k + " from a list, which Puppet takes as a number the converter doesn't follow"
+			}
+			if i < 0 || i >= len(x) {
 				return nil, false, ""
 			}
 			v = x[i]

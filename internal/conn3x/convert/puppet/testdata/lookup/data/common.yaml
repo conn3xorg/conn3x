@@ -8,3 +8,6 @@ lookup::settings:
   colour: "from the settings"
 lookup::numbered:
   "1": "quoted one"
+  ":1": "quoted colon one"
+  "+1": "quoted plus one"
+  "99999999999999999999": "quoted big"
