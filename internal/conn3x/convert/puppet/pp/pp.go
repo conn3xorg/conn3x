@@ -1496,7 +1496,7 @@ func (p *parser) hash(open token) (Value, *refusal) {
 		if lit, ok := literalKey(k); ok {
 			if seen[lit] {
 				name := "a key"
-				if k.Kind == String || k.Kind == Int || k.Kind == Type {
+				if k.Kind == String || k.Kind == Int || k.Kind == Type && k.Items == nil {
 					name = "the key " + k.Str
 				}
 				p.fail(k.Line, "declares "+name+" more than once in a hash")
@@ -1544,8 +1544,11 @@ func literalKey(k Value) (string, bool) {
 	case Regex:
 		return "r" + k.Str, true
 	case Type:
-		if k.Items == nil {
+		switch {
+		case k.Items == nil:
 			return "s" + strings.ToLower(k.Str), true
+		case len(k.Items) == 1 && k.Items[0].Kind == Array:
+			return "", false // OpenVox doesn't count File[['/a']] as literal
 		}
 		return listKey(k.Items)
 	case Array:

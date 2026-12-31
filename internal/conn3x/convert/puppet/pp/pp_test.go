@@ -972,6 +972,11 @@ func TestReadDuplicateKeyKinds(t *testing.T) {
 		{"$h = {Array[String] => 1, ['string'] => 2}", true},
 		{"$h = {File['/x'] => 1, ['/x'] => 2}", true},
 		{"$h = {Array[String] => 1, Array => 2}", false},
+		{"$h = {File[['/a', '/b']] => 1, File[['/a', '/b']] => 2}", false},
+		{"$h = {File[['/a', '/b']] => 1, [['/a', '/b']] => 2}", false},
+		{"$h = {Array[[1]] => 1, [[1]] => 2}", false},
+		{"$h = {Array[[]] => 1, Array[[]] => 2}", false},
+		{"$h = {Array[[1], 2] => 1, [[1], 2] => 2}", true},
 	} {
 		f := Read("f.pp", c.src)
 		if got := strings.Contains(dump(f), "more than once in a hash"); got != c.refused {
