@@ -275,6 +275,9 @@ jobs:
   # rendered with epp() on each node, or whether OpenVox refused the
   # catalog, for TestTemplateMatchesOpenVox, and templates-erb.openvox.json
   # the same for the classes that render ERB with template().
+  # control.openvox.json, on Debian, is what each certname got from the
+  # main manifests of the control fixtures, or why OpenVox refused its
+  # catalog, for TestControlMatchesOpenVox.
   # facts-debian.openvox.json and facts-rocky.openvox.json are the os facts
   # each image gives and what the branches fixture wrote there, for
   # TestFactsMatchOpenVox and TestBranchesMatchOpenVox. Both
@@ -320,6 +323,8 @@ jobs:
           diff -u guards.openvox.json /tmp/guards.openvox.json
           sh puppet.gen.sh refresh > /tmp/refresh.openvox.json
           diff -u refresh.openvox.json /tmp/refresh.openvox.json
+          sh puppet.gen.sh control > /tmp/control.openvox.json
+          diff -u control.openvox.json /tmp/control.openvox.json
           mkdir -p /etc/puppetlabs/code/modules
           for m in apt-11.5.0 stdlib-10.2.0 vcsrepo-8.0.0; do
             f=puppetlabs-$m.tar.gz

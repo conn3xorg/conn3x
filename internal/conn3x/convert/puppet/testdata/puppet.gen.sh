@@ -29,6 +29,7 @@
 #     on Rocky Linux; facts-debian-arm64 and facts-rocky-arm64 are the
 #     same on an arm64 host, recorded by hand, as CI runs on x86_64)
 #   sh puppet.gen.sh defaults > defaults.openvox.json (Debian only)
+#   sh puppet.gen.sh control > control.openvox.json (Debian only)
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -169,6 +170,26 @@
 # not, and what a class sees of the class it inherits and takes from the
 # scope that declared that class first. Like order, it
 # changes the host, so run it in a container.
+#
+# control: the control repos control/ and those named ctl*/, each
+# applied with no manifest of its own, so OpenVox compiles the
+# environment's main manifest, as the nodes named with --certname, with
+# /srv/conn3x-fixture made afresh: whether the run succeeded, and if not
+# the first error, files and node left out; the order it evaluated its
+# files in, by name; and each file it left, with its mode and content.
+# That settles the order of a main manifest directory's files, and that
+# its dotfiles and dot directories are skipped; which node definition a
+# certname gets (an exact name in any case, then a regex, as Ruby reads
+# it, then default, with strict hostname checking, and a certname in
+# capitals refused); two node definitions of one name, in any case or as
+# regexes with the same letters, a node name with other characters than
+# letters, digits, _, - and ., and a regex Ruby refuses, such as a
+# range from \w, each refusing every catalog; a main manifest with no
+# node definition applying its top-scope code; a class name with a space
+# or a NUL refused; top-scope code coming before the node's; how far a
+# top-scope resource default reaches; and environment.conf's manifest
+# and modulepath. Like order, it changes the host, so run it in a
+# container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -664,8 +685,39 @@ defaults)
 	rm -rf "$fixture"
 	printf '\n}\n'
 	;;
+control)
+	fixture=/srv/conn3x-fixture
+	printf '{'
+	sep=''
+	for run in control:web1.example.com control:web2.example.com control:web3.example.com \
+		control:web4.example.com control:db1.example.com control:dbx.example.com control:app1 \
+		control:app1.example.com control:multi1.example.com control:other.example.com \
+		control:DB2.example.com ctlconf:web1.example.com ctlconf:other.example.com ctldup:other ctldupname:other \
+		ctlnone:x ctlre:na 'ctlre:n]' ctlre:pab ctlre:up1 ctlre:qr ctlre:zz ctlre:web ctlre:web12 ctlbadname:x ctlbadre:x \
+		ctlbadrange:x ctlbadclass:x ctlnul:x; do
+		env=${run%%:*}
+		node=${run#*:}
+		rm -rf "$fixture"
+		mkdir -p "$fixture"
+		ok=true
+		# No manifest and nothing on stdin: puppet apply compiles the
+		# environment's main manifest.
+		out=$("$puppet" apply --environmentpath "$PWD" --environment "$env" --certname "$node" --color=false \
+			--verbose --evaltrace --detailed-exitcodes < /dev/null 2>&1) || case $? in 2) ;; *) ok=false ;; esac
+		# A settings error is in colour whatever --color says.
+		err=$(printf '%s\n' "$out" | sed "s/$(printf '\033')\[[0-9;]*m//g" | sed -n 's/^Error: //p' | head -1 |
+			sed 's/ (file: [^)]*)//g; s/ on node [^ ]*$//; s/\\/\\\\/g; s/"/\\"/g')
+		files=$("$ruby" -rjson -e 'puts JSON.generate(Dir[File.join(ARGV[0], "*")].sort.to_h { |f|
+			[File.basename(f), {"mode" => format("%o", File.stat(f).mode & 07777), "content" => File.read(f)}] })' "$fixture")
+		order=$(printf '%s\n' "$out" | sed -n 's#^Info: .*/File\[/srv/conn3x-fixture/\(.*\)\]: Starting to evaluate the resource.*#"\1"#p' | paste -sd, -)
+		printf '%s\n  "%s %s": {"ok": %s, "error": "%s", "order": [%s], "files": %s}' "$sep" "$env" "$node" "$ok" "$err" "$order" "$files"
+		sep=','
+	done
+	rm -rf "$fixture"
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias|templates|templates_erb|facts|defaults" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias|templates|templates_erb|facts|defaults|control" >&2
 	exit 2
 	;;
 esac

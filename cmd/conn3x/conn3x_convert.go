@@ -117,12 +117,18 @@ Exits 0 when every state converted, 3 when some need review, and 1 on errors.`,
 	sal.Run = func(command.Meta) int {
 		return runConvertSaltGrains(stateDir, sls, roster, pillarDir, masterConfig, grainsFile, saltOut, stdout, os.Stderr)
 	}
-	var controlRepo, puppetOut, puppetClass, puppetFacts string
+	var controlRepo, puppetOut, puppetClass, puppetInventory, puppetFacts string
 	var hieraOnly bool
 	pup := command.Command{
 		Name:  "puppet",
-		Short: "Convert a Puppet class, or a control repo's Hiera data, for Conn3x",
-		Long: `With -class, translates the resources a Puppet class declares, and those of the classes and defined types it declares, into a circuit, in the order Puppet applies them, and marks every other resource with a TODO(convert) line saying why, for you to finish. No Puppet code is run, and neither Puppet nor Ruby is needed on the machine.
+		Short: "Convert a Puppet control repo, one class, or a control repo's Hiera data, for Conn3x",
+		Long: `Without -class or -hiera, converts a whole control repo, one circuit for each distinct list of classes its nodes get. The main manifest is environment.conf's manifest, manifests/ when it sets none: a file, or every .pp file in a directory and below it, read in the order of their paths, as Puppet reads them, so a.pp comes before a/z.pp, and dotfiles and dot directories skipped. A node gets the classes top-scope include, contain and require declare, in that order, then those of the node definition Puppet matches its certname to: include, contain, require and class { } with no parameters. With no node definition, every node gets the top-scope classes. Each list becomes a circuit of its classes, converted as -class converts them, one after the other.
+
+-inventory names an OpenBolt inventory.yaml, version 2. A target's name is its certname, and it gets the node definition Puppet matches: a name, in any case, first, then a regex, then default, with strict hostname checking, as Puppet's default is. Its uri, or else its host, is its address, and its user, port and private-key log in, from the uri, then its own config, then its groups', each group's children over it and the earlier of them over the later, as OpenBolt merges them, with become, as the agent runs as root. A circuit runs on the targets that get exactly its classes. Without -inventory, each node definition gets a circuit, with a variable for its hosts. -facts, which then needs -inventory, gives each circuit its hosts' facts, as -class takes them.
+
+These stay for review: a target whose certname has capitals, which Puppet refuses, one that matches no node definition when there's no default, which Puppet refuses the catalog of, one two regexes match, as Puppet doesn't promise which it takes, or one a regex may match that Ruby and the converter could read differently, such as with (?i), \h, a possessive quantifier or a class within a class, and one whose name has other characters than lower-case letters, digits, _, - and .; a target with a password, key data, run-as other than root, a setting without a value, a port that isn't a number from 1 to 65535, an OpenBolt plugin, a transport other than ssh, such as remote, or settings in more than one group; a node definition with node-scope variables, resource defaults, resources, class { } with parameters or other code; and top-scope code that may declare classes, such as hiera_include or lookup('classes').include, or include in an if or case, which every circuit carries a TODO(convert) note on. A password or key is never copied, nor shown, even in a target's name. Two node definitions Puppet reads as one name, such as 'web1' and 'WEB1', or /^db\d/ and /db\d+$/, refuse every catalog, as does a node name with other characters than letters, digits, _, - and ., and then nothing converts.
+
+With -class, translates the resources a Puppet class declares, and those of the classes and defined types it declares, into a circuit, in the order Puppet applies them, and marks every other resource with a TODO(convert) line saying why, for you to finish. No Puppet code is run, and neither Puppet nor Ruby is needed on the machine.
 
 CONTROL_REPO is an environment directory. Classes and defined types are found where Puppet's autoloader finds them, on the modulepath environment.conf sets, modules/ when it sets none: ntp in ntp/manifests/init.pp, ntp::config in ntp/manifests/config.pp. include, contain and require declare a class once, where it's first declared, and class { 'x': } declares it with parameters. A class parameter takes the value class { } gives it, else CLASS::PARAM from the control repo's Hiera, read as -hiera reads it, else its default, as Puppet's automatic parameter lookup does; lookup('key'), with no data type or String, merge first or undef, and a default or none, reads Hiera the same way. A value one level with no placeholder sets, such as common.yaml, is every host's and becomes a literal. A ~ in Hiera gives a class parameter its default, as Puppet does, and lookup() undef, and a dotted key, such as lookup('ntp::opts.iburst'), reads into a value every host gets. One a level such as nodes/%{trusted.certname}.yaml sets per host is read at plan time from the host data -hiera -out hieradata writes beside the circuit, falling back to the default where it's unset, when it's text and the whole value of a file's content or mode, not a directory's, a user's comment or shell, or of a class or defined type's parameter that passes it on, and each value a host may get makes the same step but for that attribute; a service's ensure or enable, a cron's minute, hour, monthday, month or weekday, or a host's comment converts only when every value makes the same step, and nothing else takes a value that differs by host, such as a name, path, owner, URL, revision or link target, a user's uid, gid, groups, home or password, or anything of an exec; the circuit then names conn3x in required_providers, and reads each host's facts with a conn3x_host data source when the hierarchy names facts. A per-host value read any other way, such as in a title, a test or text, and a key that looks like a secret or holds one, interpolates or is merged by lookup_options, leave what reads them for review; so does any lookup when the converter left a level of Hiera for review, such as a linked data directory, which may set the key, a dotted key with a space or a part of digits on a hash, which Puppet reads apart, a key set in more than 5,000 data files, a parameter with no default that no level sets, and lookup() of a key no level sets with no default. Without a hiera.yaml in the repo, a step that reads a default carries a TODO(convert) note, since Puppet looks it up in Hiera first. Defined types take $title and $name, and their resources come after the classes', as Puppet adds them to the catalog. if, unless, case and selectors on parameters and literals are settled at convert time, comparing text without regard to case as Puppet does. An if, unless or case whose tests are ==, != or in of text against $facts['os']['family'], ['os']['name'], ['os']['release']['full'] or ['major'], ['os']['distro']['codename'], ['os']['architecture'] or ['networking']['ip'], with !, and and or, gives the resources in it a when on each host's facts, read with a conn3x_host data source in Puppet's spelling, as -hiera reads them, where a host whose facts the spelling doesn't name fails the plan; anything else in such a branch, such as a class, a defined type, an assignment or a relationship with a resource outside it, stays for review, as does any other test on facts. -facts names a file of each host's facts: a JSON object with each certname's facts as puppet facts show --render-as json prints them. A fact read, test or selector that comes to the same on every host in it is settled at convert time, with a note to convert again when the facts change or a host joins; one that differs takes a when as above, or stays for review. So is a class parameter or lookup() that Hiera, its hierarchy filled with each host's certname and facts, gives every host in it the same; one that differs is read at plan time as above.
 
@@ -141,13 +147,14 @@ A key whose name or value looks like a secret is never written, by the same rule
 Exits 0 when everything converted, 3 when some need review, and 1 on errors.`,
 	}
 	pup.CommandLine.PositionalArg(&controlRepo, "CONTROL_REPO", true)
-	pup.UsageOverride.Usage = "conn3x [global options] convert puppet -class <NAME> [-facts <FILE>] [-out <FILE>] <CONTROL_REPO>\n       conn3x [global options] convert puppet -hiera -out <DIR> <CONTROL_REPO>"
+	pup.UsageOverride.Usage = "conn3x [global options] convert puppet [-inventory <FILE>] [-facts <FILE>] [-out <FILE>] <CONTROL_REPO>\n       conn3x [global options] convert puppet -class <NAME> [-facts <FILE>] [-out <FILE>] <CONTROL_REPO>\n       conn3x [global options] convert puppet -hiera -out <DIR> <CONTROL_REPO>"
 	pup.CommandLine.StringVar(&puppetClass, "class", "", "The class to convert into a circuit, such as profile::web.")
-	pup.CommandLine.StringVar(&puppetFacts, "facts", "", "With -class, each host's facts, as a JSON object of what puppet facts show --render-as json prints on each, by certname, to settle facts at convert time.")
+	pup.CommandLine.StringVar(&puppetFacts, "facts", "", "Each host's facts, as a JSON object of what puppet facts show --render-as json prints on each, by certname, to settle facts at convert time. For a whole control repo, needs -inventory.")
+	pup.CommandLine.StringVar(&puppetInventory, "inventory", "", "An OpenBolt inventory.yaml whose targets, by certname, the node definitions are matched against, to give each circuit its hosts and how to log in to them.")
 	pup.CommandLine.BoolVar(&hieraOnly, "hiera", false, "Convert the control repo's Hiera data only, into a host data directory. Needs -out.")
-	pup.CommandLine.StringVar(&puppetOut, "out", "", "With -class, write the circuit to this file instead of standard output, and the files it reads to files/ and templates/ beside it; with -hiera, the new directory to write the host data to.")
+	pup.CommandLine.StringVar(&puppetOut, "out", "", "Write the circuits to this file instead of standard output, and the files they read to files/ and templates/ beside it; with -hiera, the new directory to write the host data to.")
 	pup.Run = func(command.Meta) int {
-		return runConvertPuppet(controlRepo, hieraOnly, puppetClass, puppetFacts, puppetOut, stdout, os.Stderr)
+		return runConvertPuppet(controlRepo, hieraOnly, puppetClass, puppetInventory, puppetFacts, puppetOut, stdout, os.Stderr)
 	}
 	var cookbookDir, recipe, cookbookPath, chefOut, runList, nodesDir, chefEnv, policyLock, namedRunList, policyGroup string
 	che := command.Command{
@@ -277,22 +284,32 @@ func chefOutput(res convert.Result, err error, out string, stdout, stderr io.Wri
 	return convert.Report(res, stderr, true)
 }
 
-// runConvertPuppet writes the circuit for a class, or a control repo's
-// Hiera data as host data into a new directory, readable by its owner
+// runConvertPuppet writes the circuits for a control repo, or the
+// circuit for a class, or a control repo's Hiera data as host data into
+// a new directory, readable by its owner
 // only, since it may hold a secret the converter didn't spot.
-func runConvertPuppet(repo string, hiera bool, class, facts, out string, stdout, stderr io.Writer) int {
+func runConvertPuppet(repo string, hiera bool, class, inventory, facts, out string, stdout, stderr io.Writer) int {
 	switch {
 	case repo == "":
-		fmt.Fprintln(stderr, "Error: a control repo directory is required, as in: conn3x convert puppet -class profile::web .")
+		fmt.Fprintln(stderr, "Error: a control repo directory is required, as in: conn3x convert puppet -inventory inventory.yaml .")
 		return 1
-	case hiera == (class != ""):
-		fmt.Fprintln(stderr, "Error: convert puppet takes one of -class or -hiera, as in: conn3x convert puppet -class profile::web . or conn3x convert puppet -hiera -out hieradata .")
+	case hiera && class != "":
+		fmt.Fprintln(stderr, "Error: convert puppet takes -class or -hiera, not both, as in: conn3x convert puppet -class profile::web . or conn3x convert puppet -hiera -out hieradata .")
 		return 1
-	case facts != "" && class == "":
-		fmt.Fprintln(stderr, "Error: -facts needs -class: facts settle what a class's code reads, as in: conn3x convert puppet -class profile::web -facts facts.json .")
+	case inventory != "" && (hiera || class != ""):
+		fmt.Fprintln(stderr, "Error: -inventory is for a whole control repo, without -class or -hiera, as in: conn3x convert puppet -inventory inventory.yaml .")
 		return 1
-	case class != "":
-		res, err := puppet.ConvertClassFacts(repo, class, facts)
+	case facts != "" && hiera:
+		fmt.Fprintln(stderr, "Error: -facts settles what Puppet code reads, and -hiera reads none, as in: conn3x convert puppet -class profile::web -facts facts.json .")
+		return 1
+	case !hiera:
+		var res convert.Result
+		var err error
+		if class != "" {
+			res, err = puppet.ConvertClassFacts(repo, class, facts)
+		} else {
+			res, err = puppet.ConvertRepo(repo, inventory, facts)
+		}
 		switch {
 		case err == nil && out == "":
 			if len(res.Files) > 0 {
