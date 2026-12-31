@@ -292,6 +292,19 @@ func (m *lookMemo) at(p place) *listing {
 	return l
 }
 
+// folded is whether an entry other than name itself is name in another
+// case. Ansible on a case-insensitive disk, as macOS and Windows have by
+// default, would find it, so it may be the file: never one to read, but
+// one that sends the include to review.
+func (l *listing) folded(name string) bool {
+	for n := range l.names {
+		if n != name && strings.EqualFold(n, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // self is statIn's Lstat of p itself.
 func (m *lookMemo) self(p place) (fs.FileInfo, error) {
 	l := m.at(p)
@@ -308,7 +321,7 @@ func plain(name string) bool {
 func (m *lookMemo) has(p place, name string) (found, out bool) {
 	if l := m.at(p); plain(name) && !l.odd {
 		_, found = l.names[name]
-		return found && !l.out, l.out
+		return (found || l.folded(name)) && !l.out, l.out
 	}
 	_, err := statIn(p.root, p.rootDir, filepath.Join(p.dir, name), true)
 	return err == nil, convert.LinkOut(err)
@@ -323,6 +336,8 @@ func (m *lookMemo) file(p place, name string) (file, out bool) {
 		switch {
 		case l.out:
 			return false, true
+		case !ok && l.folded(name):
+			return false, true // may be the file, on a case-insensitive disk
 		case !ok || mode.IsDir():
 			return false, false
 		case mode.IsRegular():
@@ -342,7 +357,10 @@ func (m *lookMemo) glob(p place, name string) (found, out bool) {
 			return false, true
 		}
 		for n := range l.names {
+			// A match in another case may be the file, as for folded.
 			if ok, _ := path.Match(name, n); ok {
+				return true, false
+			} else if ok, _ := path.Match(strings.ToLower(name), strings.ToLower(n)); ok {
 				return true, false
 			}
 		}

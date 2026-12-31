@@ -431,7 +431,7 @@ set -euo pipefail
 # per play, through the same root, and answers every name from that, and
 # a role's main and entry files and the role itself are looked for
 # through the root too (#2547), growing the converters from 5,812,448
-# bytes on main at d56fdda4 to 5,819,318 bytes locally. 4,682 bytes to
+# bytes on main at d56fdda4 to 5,820,254 bytes locally. 3,746 bytes to
 # spare.
 converter_budget=5824000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
@@ -679,8 +679,8 @@ converter_budget=5824000
 # the rest from 3,512,685 bytes at 1d493e72, PR 13c's head, to
 # 3,515,040 bytes locally on PR 13d's branch. 3,960 bytes to spare.
 # 3,525 KB (31 Dec 2026): the same first_found listing (#2547) grows the
-# rest from 3,518,458 bytes on main at d56fdda4 to 3,520,734 bytes
-# locally. 4,266 bytes to spare.
+# rest from 3,518,458 bytes on main at d56fdda4 to 3,520,744 bytes
+# locally. 4,256 bytes to spare.
 rest_budget=3525000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
