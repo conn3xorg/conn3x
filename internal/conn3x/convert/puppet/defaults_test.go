@@ -62,7 +62,10 @@ func TestDefaultsMatchOpenVox(t *testing.T) {
 		"defaults::deep_pi": "by dynamic scope", "defaults::late_reach": "by dynamic scope",
 		// A template the converter can't read may include any class.
 		"defaults::tmpl": "which may declare defaults::inner first", "defaults::tmpl_epp": "which may declare defaults::inner first",
-		"defaults::tmpl_file": "which may declare defaults::inner first", "defaults::tmpl_skip": "which may declare defaults::inner first"}
+		"defaults::tmpl_file": "which may declare defaults::inner first", "defaults::tmpl_skip": "which may declare defaults::inner first",
+		// So may a function or a template in a parameter's default.
+		"defaults::param": "which may declare defaults::inner first", "defaults::param_fn": "which may declare defaults::inner first",
+		"defaults::param_define": "which may declare defaults::inner first", "defaults::param_skip": "which may declare defaults::inner first"}
 	unsettled := map[string]string{"defaults::fact": "only on the hosts that take the branch", "inh": "only -facts settles it",
 		"inh::reader": "only -facts settles it", "inh::both": "only -facts settles it", "inh::first": "only -facts settles it",
 		"defaults::hidden": "which may declare defaults::inner first", "inh::hidden": "which may declare inh::kid first",

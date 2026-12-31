@@ -1515,7 +1515,8 @@ func (c *catalog) evalDefine(in *instance) error {
 	if in.review != "" {
 		_, n := unknown(def.Body)
 		c.reviewing = true
-		c.skip(in.ref()+", left for review,", def.Body)
+		c.skip(in.ref()+", left for review,", []pp.Stmt{})
+		c.skipStmt(def)
 		reason := in.review + "; the converter can't say what it declares"
 		if n > 0 {
 			reason += ", so its " + stay(n)

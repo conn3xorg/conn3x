@@ -393,7 +393,7 @@ func (c *catalog) skipDef(name string, kind pp.StmtKind) {
 	def, _, err := c.find(name, kind)
 	switch {
 	case err == nil && def != nil:
-		c.skipBody(def.Body)
+		c.skipStmt(def)
 		if def.Parent != "" {
 			c.skipDef(def.Parent, pp.Class)
 		}
@@ -441,6 +441,18 @@ func (s *scope) ran(v pp.Value, why string) {
 			s.c.skip("the "+f+" at "+s.file+" line "+strconv.Itoa(v.Line)+", which the converter can't read,", nil)
 		}
 	}
+}
+
+// skipStmt walks the class or define def: any default of a parameter
+// that may run code, as a function or a template may, counts as any.
+func (c *catalog) skipStmt(def *pp.Stmt) {
+	for _, r := range def.Refused {
+		if r.Runs {
+			c.skippedTypes["*"] = true
+			return
+		}
+	}
+	c.skipBody(def.Body)
 }
 
 // literalNames are the names a literal string, or array of them, gives,

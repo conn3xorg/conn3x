@@ -202,10 +202,10 @@ type Branch struct {
 	Body    []Stmt
 }
 
-// Refusal is a line and what's on it the reader doesn't take. Runs is,
-// for an attribute, whether its value may run code that declares
-// classes or resources: it isn't plain (see plain), or it calls include,
-// contain or require.
+// Refusal is a line and what's on it the reader doesn't take. Runs is
+// whether what's refused may run code that declares classes or
+// resources: it isn't plain (see plain), or it calls include, contain or
+// require. It's set for a statement, an attribute and a parameter.
 type Refusal struct {
 	File string
 	Line int
@@ -440,6 +440,9 @@ func (p *parser) stmts(top bool) []Stmt {
 			p.i = start
 			p.resync()
 			p.refuse(r.line, r.why)
+			if n := len(p.refused); n > refused {
+				p.refused[n-1].Runs = runs(p.toks[start:p.i])
+			}
 			out = append(out, Stmt{Kind: Unknown, Line: p.toks[start].line, Why: r.why, Plain: plain(p.toks[start:p.i])})
 			continue
 		}
@@ -754,7 +757,9 @@ func (p *parser) definition(top bool, kind StmtKind) (Stmt, *refusal) {
 				if !p.is(0, ",") && !p.is(0, ")") {
 					return Stmt{}, r
 				}
-				s.Refused = append(s.Refused, p.refuse(r.line, r.why))
+				rf := p.refuse(r.line, r.why)
+				rf.Runs = runs(p.toks[start:p.i])
+				s.Refused = append(s.Refused, rf)
 			} else {
 				s.Params = append(s.Params, prm)
 			}
