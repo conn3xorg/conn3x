@@ -107,6 +107,9 @@ func (s *scope) lookupCall(v pp.Value) (pp.Value, string) {
 		return v, "calls lookup with " + plural(len(args), "argument") + ", which the converter doesn't read"
 	case args[0].Kind != pp.String || args[0].Items != nil:
 		return v, "calls lookup with a key it computes, or with several, which the converter doesn't follow"
+	case len(args) < 4 && (len(args) > 1 && args[1].Kind == pp.Undef || len(args) > 2 && args[2].Kind == pp.Undef):
+		// Only lookup's 4-argument form takes undef for these.
+		return v, "calls lookup with undef as the data type or the merge and no default, which Puppet refuses, so it fails to compile the catalog"
 	case len(args) > 1 && args[1].Kind != pp.Undef && (args[1].Kind != pp.Type || args[1].Str != "String" || args[1].Items != nil):
 		return v, "calls lookup with a data type other than String, or an options hash, which the converter doesn't read"
 	case len(args) > 2 && args[2].Kind != pp.Undef && (args[2].Kind != pp.String || args[2].Items != nil || args[2].Str != "first"):

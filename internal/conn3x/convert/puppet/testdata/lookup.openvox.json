@@ -7,5 +7,17 @@
   "lookup::explicit web1": {"ok": true, "files": {"common": "from common.yaml","dotted": "from the settings","dotted_missing": "dotted default","extra": "web1's extra","extra_undef": "web1's extra","mod": "from the module","node": "given by class { }","numbered": "numbered default","numbered_big": "numbered default","numbered_colon": "numbered default","numbered_plus": "numbered default","port": "8080","shared": "shared by every node","spaced": "from the settings","undef_l": "[]","undef_p": "default undef","unset": "default unset"}},
   "lookup::strict app1": {"ok": false, "files": {}},
   "lookup::strict db1": {"ok": false, "files": {}},
-  "lookup::strict web1": {"ok": true, "files": {"must": "web1 must"}}
+  "lookup::strict web1": {"ok": true, "files": {"must": "web1 must"}},
+  "lookup::undef_type app1": {"ok": false, "files": {}},
+  "lookup::undef_type db1": {"ok": false, "files": {}},
+  "lookup::undef_type web1": {"ok": false, "files": {}},
+  "lookup::undef_type_first app1": {"ok": false, "files": {}},
+  "lookup::undef_type_first db1": {"ok": false, "files": {}},
+  "lookup::undef_type_first web1": {"ok": false, "files": {}},
+  "lookup::undef_both app1": {"ok": false, "files": {}},
+  "lookup::undef_both db1": {"ok": false, "files": {}},
+  "lookup::undef_both web1": {"ok": false, "files": {}},
+  "lookup::undef_merge app1": {"ok": false, "files": {}},
+  "lookup::undef_merge db1": {"ok": false, "files": {}},
+  "lookup::undef_merge web1": {"ok": false, "files": {}}
 }
