@@ -255,6 +255,11 @@ func init() {
 	}
 }
 
+// keyWords are the reserved words OpenVox 9.5.0 takes as a bare hash
+// key, such as {type => 1}; the others it refuses there.
+var keyWords = map[string]bool{"application": true, "component": true, "consumes": true, "environment": true, "function": true,
+	"import": true, "plan": true, "produces": true, "regexp": true, "site": true, "type": true, "unit": true}
+
 // ClassName is whether s is a name Puppet takes for a class or defined
 // type: parts of a lowercase letter, then lowercase letters, digits and
 // _, joined by ::, with :: in front or not.
@@ -1546,8 +1551,12 @@ func (p *parser) hash(open token) (Value, *refusal) {
 	h := Value{Kind: Hash, Line: open.line}
 	seen := map[string]bool{}
 	for !p.is(0, "}") {
-		k, r := p.expr()
-		if r != nil {
+		var k Value
+		var r *refusal
+		if t := p.peek(0); t.kind == tName && keyWords[t.text] && p.is(1, "=>") {
+			p.next()
+			k = Value{Kind: String, Line: t.line, Str: t.text, Bare: true}
+		} else if k, r = p.expr(); r != nil {
 			return h, r
 		}
 		if r := p.expect("=>"); r != nil {
