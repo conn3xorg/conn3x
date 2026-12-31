@@ -213,6 +213,7 @@ func (s *scope) op(v pp.Value) (pp.Value, string) {
 	if why != "" {
 		return v, why
 	}
+	s.c.walked(l, r)
 	var ok bool
 	switch v.Str {
 	case "==", "!=":
@@ -241,7 +242,7 @@ func (s *scope) lookup(name string) (pp.Value, string) {
 		if k == nil || k.scope == nil {
 			return pp.Value{}, "reads $" + name + " from a class that isn't declared before it, which Puppet reads as undef"
 		}
-		return k.scope.local(name[i+2:], name)
+		return k.scope.own(name[i+2:], name)
 	}
 	if facts[name] {
 		return pp.Value{}, "reads $" + name + ", which comes from the host" + fromHost(name)
@@ -258,13 +259,46 @@ func fromHost(name string) string {
 	return ", and convert puppet -class doesn't read it"
 }
 
+// local reads the variable name as code in this scope does: the running
+// lambdas' own first, innermost out, then the scope's.
 func (s *scope) local(name, written string) (pp.Value, string) {
+	if v, why, ok := s.lamRead(name, written); ok {
+		return v, why
+	}
+	return s.own(name, written)
+}
+
+// lamRead reads the variable name from the running lambdas, innermost
+// out, and says whether one holds it.
+func (s *scope) lamRead(name, written string) (pp.Value, string, bool) {
+	for l := s.lam; l != nil; l = l.up {
+		if why := l.why[name]; why != "" {
+			return pp.Value{}, "reads $" + written + ", which " + why, true
+		}
+		if v, ok := l.vars[name]; ok {
+			s.c.usedDefaults = append(s.c.usedDefaults, l.defs[name]...)
+			v.Secret = v.Secret || convert.Secretish(name)
+			return v, "", true
+		}
+	}
+	return pp.Value{}, "", false
+}
+
+// own reads the variable name of this scope, as a qualified name does:
+// its own, else one a running lambda of it holds, as each.openvox.json
+// records for each::q_inh and each::q_noown, else the class it inherits.
+func (s *scope) own(name, written string) (pp.Value, string) {
 	if why := s.why[name]; why != "" {
 		return pp.Value{}, "reads $" + written + ", which " + why
 	}
 	v, ok := s.vars[name]
+	if !ok {
+		if v, why, ok := s.lamRead(name, written); ok {
+			return v, why
+		}
+	}
 	if !ok && s.inherits != nil {
-		return s.inherits.local(name, written)
+		return s.inherits.own(name, written)
 	}
 	if !ok {
 		return pp.Value{}, "reads $" + written + ", which isn't set in " + s.class + "; it may be a fact or set in site.pp, which convert puppet -class doesn't read"

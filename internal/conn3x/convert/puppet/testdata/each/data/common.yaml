@@ -1,0 +1,6 @@
+---
+each::common: [c1, c2]
+each::hh:
+  zeta: 1
+  alpha: 2
+  mid: 3

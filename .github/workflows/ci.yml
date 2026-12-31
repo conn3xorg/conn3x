@@ -325,6 +325,8 @@ jobs:
           diff -u refresh.openvox.json /tmp/refresh.openvox.json
           sh puppet.gen.sh control > /tmp/control.openvox.json
           diff -u control.openvox.json /tmp/control.openvox.json
+          sh puppet.gen.sh each > /tmp/each.openvox.json
+          diff -u each.openvox.json /tmp/each.openvox.json
           mkdir -p /etc/puppetlabs/code/modules
           for m in apt-11.5.0 stdlib-10.2.0 vcsrepo-8.0.0; do
             f=puppetlabs-$m.tar.gz

@@ -121,6 +121,17 @@ func stmt(b *strings.Builder, s Stmt, indent string) {
 		b.WriteString(value(s.Value))
 	case Unknown:
 		fmt.Fprintf(b, "UNKNOWN %s", s.Why)
+	case Each:
+		var ps []string
+		for _, p := range s.Params {
+			t := ""
+			if p.Type != nil {
+				t = value(*p.Type) + " "
+			}
+			ps = append(ps, fmt.Sprintf("%s$%s", t, p.Name))
+		}
+		fmt.Fprintf(b, "each %s |%s| plain=%v ", value(s.Value), strings.Join(ps, ", "), s.Plain)
+		block(s.Body)
 
 	}
 }
@@ -470,8 +481,7 @@ REFUSED f.pp:1: b uses the operator <, which the reader doesn't take
 REFUSED f.pp:1: $x's default calls sprintf, a function the reader doesn't take
 `},
 
-	// Refused at class level: the statement is Unknown where it stood, so
-	// the class is for review, and what's after it is still read.
+	// each, by method and as a function, with its lambda's body read.
 	{"each", `class pkgs {
   $list.each |$p| {
     package { $p: }
@@ -481,14 +491,49 @@ REFUSED f.pp:1: $x's default calls sprintf, a function the reader doesn't take
   package { 'after': }
 }
 `, `1: class pkgs() {
-  2: UNKNOWN calls the method each, which the reader doesn't take
-  5: UNKNOWN calls the method each, which the reader doesn't take
-  6: UNKNOWN calls each, a function the reader doesn't take
+  2: each $list |$p| plain=false {
+    3: package { 3:$p: }
+  }
+  5: each ["git", "curl"] |$p| plain=false {
+    5: package { 5:$p: }
+  }
+  6: each $list |$p| plain=true {
+  }
   7: package { 7:"after": }
 }
-REFUSED f.pp:2: calls the method each, which the reader doesn't take
-REFUSED f.pp:5: calls the method each, which the reader doesn't take
-REFUSED f.pp:6: calls each, a function the reader doesn't take
+`},
+	{"each's lambda forms", "{ 'k' => 1 }.each |$k, $v| { }\n['a'].each |Integer $i, String $x| { }\n$l.each |$x| { $l.each |$y| { } }\n",
+		`1: each {"k" => 1=1} |$k, $v| plain=false {
+}
+2: each ["a"] |Integer $i, String $x| plain=true {
+}
+3: each $l |$x| plain=true {
+  3: each $l |$y| plain=true {
+  }
+}
+`},
+	// A hash first in a block starts a statement; after another, Puppet
+	// refuses the file.
+	{"hash after a statement", "class a {\n  { 'k' => 1 }.each |$k, $v| { }\n  $x = 1\n  { 'k' => 1 }.each |$k, $v| { }\n}\n",
+		"REFUSED f.pp:4: starts a statement with { after another statement, which Puppet refuses as a syntax error\n"},
+	// What the reader doesn't take about an each refuses it whole.
+	{"each refused", "$l.each |$x = 1| { }\neach($a, $b) |$x| { }\n$l.each\n$x = $l.each |$y| { }\n$l.each |$x| { } -> File['a']\n$l.map |$x| { }\neach($l) { }\n$l.each |$x = 1, $y| { }\n",
+		`1: UNKNOWN $x's default passes a lambda, which the reader doesn't take
+2: UNKNOWN calls each with 2 arguments, where the reader takes one
+3: UNKNOWN calls the method each, which the reader doesn't take
+4: UNKNOWN calls the method each, which the reader doesn't take
+5: UNKNOWN relates an each's value, which the reader doesn't take
+6: UNKNOWN calls the method map, which the reader doesn't take
+7: UNKNOWN expects '|', not '{'
+8: UNKNOWN gives the lambda's $x a default, which the reader doesn't take
+REFUSED f.pp:1: $x's default passes a lambda, which the reader doesn't take
+REFUSED f.pp:2: calls each with 2 arguments, where the reader takes one
+REFUSED f.pp:3: calls the method each, which the reader doesn't take
+REFUSED f.pp:4: calls the method each, which the reader doesn't take
+REFUSED f.pp:5: relates an each's value, which the reader doesn't take
+REFUSED f.pp:6: calls the method map, which the reader doesn't take
+REFUSED f.pp:7: expects '|', not '{'
+REFUSED f.pp:8: gives the lambda's $x a default, which the reader doesn't take
 `},
 	{"collector", "Package <| tag == 'x' |> -> Service['y']\nUser <<| |>>\n",
 		`1: UNKNOWN collects resources with <| |>, which the reader doesn't take
@@ -660,26 +705,32 @@ REFUSED f.pp:1: has the bare word foo where a statement goes
 	{"underscore name in an interpolation", "$a = \"${_name}-${_x['k']}\"\n", `1: $a = "${$_name}-${$_x["k"]}"
 `},
 	{"underscore key in an interpolation", "$a = \"${a[_b]}\"\n", "REFUSED f.pp:1: has the character \"_\", which the reader doesn't take outside a string\n"},
-	{"what an Unknown may set defaults for", "['a'].each |$t| { File { mode => '0644' } }\nnode default { lookup('classes', Array[String], 'unique').include }\n$c.each |$x| { include $x }\nUser <| |> { shell => '/bin/sh' }\nPackage <| |> -> Service['x']\n$x.each |$y| { Exec['a'] { timeout => 1 } }\nif $facts['os'] { $l.each |$q| { } }\n$m.each |$k| { $h[$k] { } }\n", `1: UNKNOWN calls the method each, which the reader doesn't take
+	{"what an Unknown may set defaults for", "['a'].each |$t| { File { mode => '0644' } }\nnode default { lookup('classes', Array[String], 'unique').include }\n$c.each |$x| { include $x }\nUser <| |> { shell => '/bin/sh' }\nPackage <| |> -> Service['x']\n$x.each |$y| { Exec['a'] { timeout => 1 } }\nif $facts['os'] { $l.each |$q| { } }\n$m.each |$k| { $h[$k] { } }\n", `1: each ["a"] |$t| plain=false {
+  1: File { mode => "0644" }
+}
 2: node default {
   2: UNKNOWN calls lookup, a function the reader doesn't take
 }
-3: UNKNOWN calls the method each, which the reader doesn't take
+3: each $c |$x| plain=true {
+  3: include($x)
+}
 4: UNKNOWN collects resources with <| |>, which the reader doesn't take
 5: UNKNOWN collects resources with <| |>, which the reader doesn't take
-6: UNKNOWN calls the method each, which the reader doesn't take
-7: if $facts["os"] {
-  7: UNKNOWN calls the method each, which the reader doesn't take
+6: each $x |$y| plain=false {
+  6: UNKNOWN overrides Exec's attributes, which the reader doesn't take
 }
-8: UNKNOWN calls the method each, which the reader doesn't take
-REFUSED f.pp:1: calls the method each, which the reader doesn't take
+7: if $facts["os"] {
+  7: each $l |$q| plain=true {
+  }
+}
+8: each $m |$k| plain=true {
+  8: UNKNOWN has a value where a statement goes
+}
 REFUSED f.pp:2: calls lookup, a function the reader doesn't take
-REFUSED f.pp:3: calls the method each, which the reader doesn't take
 REFUSED f.pp:4: collects resources with <| |>, which the reader doesn't take
 REFUSED f.pp:5: collects resources with <| |>, which the reader doesn't take
-REFUSED f.pp:6: calls the method each, which the reader doesn't take
-REFUSED f.pp:7: calls the method each, which the reader doesn't take
-REFUSED f.pp:8: calls the method each, which the reader doesn't take
+REFUSED f.pp:6: overrides Exec's attributes, which the reader doesn't take
+REFUSED f.pp:8: has a value where a statement goes
 `},
 	{"unclosed parameter list", "class a ($x,", "REFUSED f.pp:1: has no ) to close a's parameters\n"},
 	{"inherits a name Puppet doesn't take", "class a inherits bC { }\n", `1: UNKNOWN inherits bC, which the reader doesn't take
@@ -905,7 +956,7 @@ func TestPlain(t *testing.T) {
 		{"$l.each |$c| { $h = { 'a' => $c } }\n", false},
 	} {
 		f := Read("f.pp", c.src)
-		if len(f.Stmts) != 1 || f.Stmts[0].Kind != Unknown {
+		if len(f.Stmts) != 1 || f.Stmts[0].Kind != Unknown && f.Stmts[0].Kind != Each {
 			t.Errorf("%q: read %s", c.src, dump(f))
 			continue
 		}

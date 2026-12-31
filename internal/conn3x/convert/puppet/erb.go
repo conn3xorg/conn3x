@@ -27,6 +27,8 @@ func (s *scope) erb(v pp.Value, whole bool) (pp.Value, string) {
 	switch {
 	case !whole:
 		return v, "renders a template where the converter reads one only as the whole of a file's content"
+	case s.lam != nil:
+		return v, "renders a template in an each, where the converter doesn't say which variables it sees"
 	case len(args) == 0:
 		return v, "calls template with no file, which Puppet refuses"
 	case len(args) > 1:
