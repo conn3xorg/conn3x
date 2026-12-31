@@ -1150,10 +1150,10 @@ var (
 
 // psychRetyped matches plain scalars Ruby's Psych, which Hiera reads with,
 // takes as other than text beyond what convert.Retyped has: numbers with
-// commas, as 1,000 and 0,7, and true, false, yes, no, on, off and null in
-// any case, as tRuE. It errs wide: a key it matches is left out, not read
-// wrong.
-var psychRetyped = regexp.MustCompile(`^(?:[-+]?[0-9_,]*,[0-9_,.]*(?:[eE][-+]?[0-9]+)?|(?i:true|false|yes|no|on|off|null))$`)
+// commas, as 1,000, 0,7, 0x1,F and 0b1,0, true, false, yes, no, on, off
+// and null in any case, as tRuE, and .inf and .nan in any case. It errs
+// wide: a key it matches is left out, not read wrong.
+var psychRetyped = regexp.MustCompile(`^(?:[-+]?[0-9_,]*,[0-9_,.]*(?:[eE][-+]?[0-9]+)?|[-+]?0[xX][0-9a-fA-F_,]*,[0-9a-fA-F_,]*|[-+]?0[bB][01_,]*,[01_,]*|(?i:true|false|yes|no|on|off|null|[-+]?\.inf|\.nan))$`)
 
 // rubyText gives n's value when Hiera's YAML 1.1 reads it as text too. A
 // plain :name may be read as a Ruby symbol.
