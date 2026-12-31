@@ -46,7 +46,7 @@ func TestUnreadLevelMatchesOpenVox(t *testing.T) {
 	for _, is := range res.Review {
 		switch {
 		case is.Task == `level "role"`:
-			level = strings.Contains(is.Reason, "each key its files set is flagged")
+			level = strings.Contains(is.Reason, "each key its files set that may differ from Puppet's is flagged") && !strings.Contains(is.Reason, "couldn't read")
 		case strings.HasPrefix(is.Task, "key ") && strings.Contains(is.Reason, `level "role"`):
 			flagged[strings.TrimPrefix(is.Task, "key ")] = true
 			if is.File != "data/role/web.yaml" {
@@ -138,6 +138,30 @@ func TestUnreadLevelCases(t *testing.T) {
 				"data/common.yaml":            "c: y\n",
 			},
 			flagged: []string{"a", "b"}},
+		{name: "a path Hiera cleans",
+			files: map[string]string{
+				"hiera.yaml":         hier("  - name: role\n    paths: [\"./role/%{facts.role}.yaml\", \"env//%{facts.env}.yaml\", \"x/../up/%{facts.u}.yaml\"]\n"),
+				"data/role/web.yaml": "a: role\n",
+				"data/env/dev.yaml":  "c: envdev\n",
+				"data/up/u.yaml":     "d: up\n",
+				"data/common.yaml":   "a: common\nc: common\nd: common\n",
+			},
+			flagged: []string{"a", "c", "d"}},
+		{name: "a pattern in the level's own lookup_options",
+			files: map[string]string{
+				"hiera.yaml":         hier(role),
+				"data/site.yaml":     "lst: [site]\n",
+				"data/role/web.yaml": "lookup_options:\n  '^ls':\n    merge: unique\nlst: [role]\n",
+				"data/common.yaml":   "x: y\n",
+			},
+			flagged: []string{"lst"}},
+		{name: "two levels whose paths join the same",
+			files: map[string]string{
+				"hiera.yaml":         hier("  - name: one\n    path: \"role/%{facts.role}.yaml\\0zz\"\n  - name: two\n    paths: [\"role/%{facts.role}.yaml\", zz]\n"),
+				"data/role/web.yaml": "a: role\n",
+				"data/common.yaml":   "a: common\n",
+			},
+			flagged: []string{"a"}},
 		{name: "a file it can't read",
 			files: map[string]string{
 				"hiera.yaml":         hier(role),
@@ -219,5 +243,58 @@ func TestUnreadLevelBounded(t *testing.T) {
 	}
 	if flags != 1 || !partial {
 		t.Errorf("flagged a %d times, the wide level partial %v; want once and true", flags, partial)
+	}
+}
+
+// TestUnreadLevelLinks flags the keys a level left for review sets in the
+// files it could read beside a link, and says a link, which may lead to
+// more of its files, kept it from reading every one.
+func TestUnreadLevelLinks(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		link    [2]string
+		flagged []string
+	}{
+		{name: "a linked file beside", link: [2]string{"web.yaml", "data/role/db.yaml"}, flagged: []string{"a"}},
+		{name: "a linked directory", link: [2]string{"real", "data/role"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{
+				"hiera.yaml":       "---\nversion: 5\nhierarchy:\n  - name: role\n    path: \"role/%{facts.role}.yaml\"\n  - name: common\n    path: common.yaml\n",
+				"data/common.yaml": "a: common\n",
+			}
+			if c.link[1] == "data/role" {
+				files["data/real/web.yaml"] = "a: linked\n"
+			} else {
+				files["data/role/web.yaml"] = "a: role\n"
+			}
+			for p, b := range files {
+				if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(p)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, p), []byte(b), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(c.link[0], filepath.Join(dir, c.link[1])); err != nil {
+				t.Skip(err)
+			}
+			res, err := ConvertHiera(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var flagged []string
+			partial := false
+			for _, is := range res.Review {
+				if strings.HasPrefix(is.Task, "key ") && strings.Contains(is.Reason, "which the converter can't read") {
+					flagged = append(flagged, strings.TrimPrefix(is.Task, "key "))
+				}
+				partial = partial || is.Task == `level "role"` && strings.Contains(is.Reason, "couldn't read every file")
+			}
+			if !reflect.DeepEqual(flagged, c.flagged) || !partial {
+				t.Errorf("flagged %v, partial %v; want %v, true\n%v", flagged, partial, c.flagged, res.Review)
+			}
+		})
 	}
 }

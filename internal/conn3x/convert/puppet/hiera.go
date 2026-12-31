@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -446,12 +447,12 @@ func (h *hiera) layer(base, mod string) error {
 func (h *hiera) convertLevel(conf string, line int, base, mod string, defaults, l level) {
 	h.pending = nil
 	if why := h.level(base, mod, defaults, l); why != "" {
-		switch u := h.pending; {
-		case u != nil && u.complete:
-			h.unread = append(h.unread, unreadLevel{pos: len(h.lines), name: l.Name, keys: u.keys, opts: u.opts, complete: true})
-			why += "; the host data gives a host on this level each key from the levels it read, and each key its files set is flagged"
-		case u != nil:
-			why += "; the converter couldn't read every file it may name, so the host data may give a host on this level any key from the levels it read"
+		if u := h.pending; u != nil {
+			h.unread = append(h.unread, unreadLevel{pos: len(h.lines), name: l.Name, keys: u.keys, opts: u.opts, complete: u.complete})
+			why += "; the host data gives a host on this level each key from the levels it read, and each key its files set that may differ from Puppet's is flagged"
+			if !u.complete {
+				why += ", but the converter couldn't read every file it may name, so any other key may differ too"
+			}
 		}
 		h.pending = nil
 		h.res.Review = append(h.res.Review, convert.Issue{Task: "level " + strconv.Quote(l.Name), File: conf, Line: line, Reason: why})
@@ -599,20 +600,17 @@ func mappedPaths(n yaml.Node, paths []string) ([]string, string, string, string)
 // namespace when mod is given, and the keys lookup_options name. It's
 // incomplete when a file can't be read or the run's budget is spent.
 func (h *hiera) unreadKeys(dir string, paths []string, isJSON bool, mod string) *unreadLevel {
-	memo := strings.Join(append([]string{dir, strconv.FormatBool(isJSON), mod}, paths...), "\x00")
+	mk, _ := json.Marshal(append([]string{dir, strconv.FormatBool(isJSON), mod}, paths...))
+	memo := string(mk)
 	if u := h.unreadMemo[memo]; u != nil {
 		return u
 	}
+	// \x01 stands for each interpolation while the path is cleaned, as
+	// Hiera reads ./, // and .. in it; QuoteMeta leaves it as it is.
 	var alts []string
 	for _, p := range paths {
-		var re strings.Builder
-		for i, part := range interp.Split(strings.ReplaceAll(p, mappedMark, "%{}"), -1) {
-			if i > 0 {
-				re.WriteString(".*")
-			}
-			re.WriteString(regexp.QuoteMeta(part))
-		}
-		alts = append(alts, regexp.QuoteMeta(dir+"/")+re.String())
+		p = interp.ReplaceAllLiteralString(strings.ReplaceAll(p, mappedMark, "%{}"), "\x01")
+		alts = append(alts, strings.ReplaceAll(regexp.QuoteMeta(path.Join(dir, p)), "\x01", ".*"))
 	}
 	match := regexp.MustCompile("^(?:" + strings.Join(alts, "|") + ")$")
 	u := &unreadLevel{keys: map[string]string{}, opts: map[string]bool{}, complete: true}
@@ -623,20 +621,28 @@ func (h *hiera) unreadKeys(dir string, paths []string, isJSON bool, mod string) 
 		case err != nil:
 			u.complete = false
 			return nil
+		case d.Type()&fs.ModeSymlink != 0:
+			// A link may lead to files the level names, which WalkDir
+			// doesn't follow.
+			u.complete = false
+			return nil
 		case d.IsDir() || !match.MatchString(r):
 			return nil
 		case !d.Type().IsRegular():
 			u.complete = false
 			return nil
 		}
-		info, err := d.Info()
-		if h.unreadFiles++; err != nil || h.unreadFiles > maxUnreadFiles || h.unreadBytes+int(info.Size()) > maxUnreadBytes {
+		if h.unreadFiles++; h.unreadFiles > maxUnreadFiles {
 			u.complete = false
 			return fs.SkipAll
 		}
-		h.unreadBytes += int(info.Size())
-		b, err := h.read(r)
-		if err != nil {
+		b, err := h.readBounded(r, maxUnreadBytes-h.unreadBytes)
+		h.unreadBytes += len(b)
+		switch {
+		case errors.Is(err, errTooBig):
+			u.complete = false
+			return fs.SkipAll
+		case err != nil:
 			u.complete = false
 			return nil
 		}
@@ -681,8 +687,12 @@ func (h *hiera) unreadKeys(dir string, paths []string, isJSON bool, mod string) 
 // A key is flagged once, at the first such level.
 func (h *hiera) flagUnread() {
 	opts := map[string]bool{}
+	pattern := h.patternOpts
 	for _, u := range h.unread {
 		maps.Copy(opts, u.opts)
+		for k := range u.opts {
+			pattern = pattern || strings.HasPrefix(k, "^")
+		}
 	}
 	flagged := map[string]bool{}
 	for _, u := range h.unread {
@@ -702,7 +712,7 @@ func (h *hiera) flagUnread() {
 					covered = true
 				}
 			}
-			merges := h.merged[key] || opts[key] || h.optsLeft[key] || h.patternOpts
+			merges := h.merged[key] || opts[key] || h.optsLeft[key] || pattern
 			var why string
 			switch {
 			case len(set) > 0 && (merges || !covered):
@@ -827,6 +837,23 @@ func linePattern(rel string) *regexp.Regexp {
 // linkOut is why a path in the repo isn't read when it, or a directory on
 // its way, is a link out of the repo, or an absolute link.
 const linkOut = "is a link out of the control repo, or an absolute link, and the converter follows no link out of it, nor any absolute one"
+
+// errTooBig is readBounded's error past its limit.
+var errTooBig = errors.New("is past the size the converter reads")
+
+// readBounded reads a regular file in the repo, at most limit bytes of it.
+func (h *hiera) readBounded(rel string, limit int) ([]byte, error) {
+	f, err := convert.OpenRegular(h.root, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, int64(max(limit, 0))+1))
+	if err == nil && len(b) > limit {
+		return b, errTooBig
+	}
+	return b, err
+}
 
 // read reads a file in the repo.
 func (h *hiera) read(rel string) ([]byte, error) {

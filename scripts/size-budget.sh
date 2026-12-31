@@ -410,8 +410,8 @@ set -euo pipefail
 # 5,784 KB (31 Dec 2026): keys a Hiera level the converter can't fill
 # sets are flagged where the host data gives a host on it another value
 # (#2527), with the run's reads of those levels bounded and memoized,
-# growing the converters from 5,766,453 bytes on main to 5,778,139
-# bytes locally. 5,861 bytes to spare.
+# growing the converters from 5,766,453 bytes on main to 5,778,994
+# bytes locally. 5,006 bytes to spare.
 converter_budget=5784000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
