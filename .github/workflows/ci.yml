@@ -652,7 +652,7 @@ jobs:
       fail-fast: false
       matrix:
         agent: ["off", "require"]
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     name: e2e (agent ${{ matrix.agent }}, ${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -693,6 +693,7 @@ jobs:
         env:
           CONN3X_AGENT: ${{ matrix.agent }}
           COVER: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          SHARD: ${{ matrix.shard }}
         run: |
           podman --version
           # Nightly and on request, conn3x is built with -cover and every run
@@ -704,12 +705,19 @@ jobs:
           fi
           mkdir -p ~/.cache/conn3x-plugins
           export TF_PLUGIN_CACHE_DIR=~/.cache/conn3x-plugins
-          # The tests run one at a time, and with 210 of them a third each
-          # came to about 34 minutes, more when package mirrors are slow, near
-          # go test's 45-minute timeout. So each job takes every fourth test
-          # by name.
-          tests=$(sed -nE 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' test/e2e/*_test.go | sort | awk -v i=${{ matrix.shard }} '(NR - 1) % 4 == i' | paste -sd '|' -)
-          echo "shard ${{ matrix.shard }}: ${tests//|/ }"
+          # The tests run one at a time under go test's 45-minute timeout. Split
+          # by name order, every fourth test, one new test moved every later
+          # one along: at 285 a shard came to 44 minutes when the slow ones
+          # landed together (#2510). A test's shard is now the first byte of
+          # SHA-256(salt + name), mod 8, so adding a test never moves another,
+          # as windows.yml does (#2274). On run 52892252469's slower timings
+          # this salt puts every shard between 18 and 26 minutes.
+          tests=$(sed -nE 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' test/e2e/*_test.go | sort |
+            while read -r name; do
+              h=$(printf '%s' "e2e1973$name" | sha256sum | cut -c1-2)
+              [ $((16#$h % 8)) -eq "$SHARD" ] && echo "$name"
+            done | paste -sd '|' -)
+          echo "shard $SHARD: ${tests//|/ }"
           go test -tags e2e -count=1 -timeout 45m -v -run "^(${tests})\$" ./test/e2e/...
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -771,8 +779,8 @@ jobs:
         run: |
           d=$RUNNER_TEMP/covdata
           shards=$(find "$d/e2e" -mindepth 1 -maxdepth 1 -type d | wc -l)
-          # 8 e2e shards, plus windows.yml's matrix: 2 versions x 2 shards.
-          [ "$shards" -eq 12 ] || { echo "found $shards runs' coverage, want 12: 8 e2e shards and 4 Windows" >&2; exit 1; }
+          # 16 e2e shards (8 in each agent mode), plus windows.yml's matrix: 2 versions x 2 shards.
+          [ "$shards" -eq 20 ] || { echo "found $shards runs' coverage, want 20: 16 e2e shards and 4 Windows" >&2; exit 1; }
           mkdir -p "$d/merged"
           go tool covdata merge -i="$({ echo "$d/unit"; find "$d/e2e" -mindepth 1 -maxdepth 1 -type d; } | paste -sd, -)" -o="$d/merged"
           go tool covdata textfmt -i="$d/merged" -o=coverage.out
