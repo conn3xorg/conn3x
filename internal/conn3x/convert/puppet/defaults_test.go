@@ -63,7 +63,8 @@ func TestDefaultsMatchOpenVox(t *testing.T) {
 		// A template the converter can't read may include any class.
 		"defaults::tmpl": "which may declare defaults::inner first", "defaults::tmpl_epp": "which may declare defaults::inner first",
 		"defaults::tmpl_file": "which may declare defaults::inner first", "defaults::tmpl_skip": "which may declare defaults::inner first",
-		"defaults::tmpl_call": "which may declare defaults::inner first",
+		"defaults::tmpl_call": "which may declare defaults::inner first", "defaults::tmpl_qmark": "which may declare defaults::inner first",
+		"defaults::tmpl_evalloop": "which may declare defaults::inner first",
 		// So may a function or a template in a parameter's default.
 		"defaults::param": "which may declare defaults::inner first", "defaults::param_fn": "which may declare defaults::inner first",
 		"defaults::param_define": "which may declare defaults::inner first", "defaults::param_skip": "which may declare defaults::inner first"}
