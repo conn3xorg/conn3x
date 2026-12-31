@@ -35,7 +35,7 @@ func TestDupesMatchOpenVox(t *testing.T) {
 	}
 	for class, got := range ov {
 		t.Run(class, func(t *testing.T) {
-			c, err := compileClass("testdata/dupes", class)
+			c, err := compileClass("testdata/dupes", class, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -86,7 +86,7 @@ func TestDupesNotRefused(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			c, err := compileClass(dir, "a")
+			c, err := compileClass(dir, "a", "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -110,7 +110,7 @@ func TestDupesFileTitleCleaned(t *testing.T) {
 	if err := os.WriteFile(dir+"/modules/a/manifests/init.pp", []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := compileClass(dir, "a")
+	c, err := compileClass(dir, "a", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

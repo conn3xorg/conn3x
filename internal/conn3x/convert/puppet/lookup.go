@@ -169,6 +169,11 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 	if h.merged[key] {
 		return pp.Value{}, as + "lookup_options merge across levels, which the converter doesn't follow at convert time", true
 	}
+	if s.c.facts != nil {
+		if v, why, found, ok := s.hieraOnHosts(key, dig, sets, auto); ok {
+			return v, why, found
+		}
+	}
 	// Highest priority first.
 	rank := func(a setAt) int { return slices.Index(h.lines, h.layerOf[a.file]) }
 	sort.SliceStable(sets, func(i, j int) bool { return rank(sets[i]) < rank(sets[j]) })
@@ -468,27 +473,40 @@ func (c *catalog) hostStep(r *resource) (string, []attr, string) {
 	return block, attrs, ""
 }
 
-// hostBlocks adds to body what reading host data needs: conn3x named in
-// required_providers, and each host's facts when the hierarchy reads them.
+// hostBlocks adds to body what reading host data needs, conn3x named in
+// required_providers, and each host's facts when the hierarchy or a step's
+// when reads them.
 func (c *catalog) hostBlocks(body *hclwrite.Body, hosts string) {
-	body.AppendNewline()
-	// OpenTofu resolves provider::conn3x:: functions only for a provider
-	// named in required_providers.
-	rp := body.AppendNewBlock("terraform", nil).Body().AppendNewBlock("required_providers", nil).Body()
-	rp.SetAttributeValue("conn3x", cty.ObjectVal(map[string]cty.Value{"source": cty.StringVal("terraform.io/builtin/conn3x")}))
-	for k := range c.hiera.vars {
-		if k == certname {
-			continue
-		}
+	why := ""
+	if c.whenUsed {
+		why = "the steps in branches on facts"
+	}
+	if c.hostUsed {
 		body.AppendNewline()
-		convert.Comment(body, "Each host's facts, for the Hiera levels named by them.")
-		db := body.AppendNewBlock("data", []string{"conn3x_host", "facts"}).Body()
-		db.SetAttributeRaw("for_each", ident(hosts))
-		db.AppendNewline()
-		ssh := db.AppendNewBlock("ssh", nil).Body()
-		ssh.SetAttributeRaw("host", ident("each.value"))
-		ssh.SetAttributeRaw("user", ident("var.ssh_user"))
-		ssh.SetAttributeRaw("private_key_file", ident("var.ssh_private_key_file"))
+		// OpenTofu resolves provider::conn3x:: functions only for a provider
+		// named in required_providers.
+		rp := body.AppendNewBlock("terraform", nil).Body().AppendNewBlock("required_providers", nil).Body()
+		rp.SetAttributeValue("conn3x", cty.ObjectVal(map[string]cty.Value{"source": cty.StringVal("terraform.io/builtin/conn3x")}))
+		for k := range c.hiera.vars {
+			if k != certname {
+				why = strings.TrimSuffix("the Hiera levels named by them and "+why, " and ")
+				break
+			}
+		}
+	}
+	if why == "" {
 		return
 	}
+	body.AppendNewline()
+	convert.Comment(body, "Each host's facts, for "+why+".")
+	if c.whenUsed {
+		convert.Comment(body, "A when reads them in Puppet's spelling, and fails the plan on a host it doesn't name.")
+	}
+	db := body.AppendNewBlock("data", []string{"conn3x_host", "facts"}).Body()
+	db.SetAttributeRaw("for_each", ident(hosts))
+	db.AppendNewline()
+	ssh := db.AppendNewBlock("ssh", nil).Body()
+	ssh.SetAttributeRaw("host", ident("each.value"))
+	ssh.SetAttributeRaw("user", ident("var.ssh_user"))
+	ssh.SetAttributeRaw("private_key_file", ident("var.ssh_private_key_file"))
 }

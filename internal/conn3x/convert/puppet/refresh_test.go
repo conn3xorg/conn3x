@@ -86,9 +86,13 @@ func TestRefreshCases(t *testing.T) {
 		// One title at top level and in a branch on facts: the one declared
 		// first keeps the reference, as a title never takes it from a title.
 		{"a title at top level, then in a branch", "package { 'x': ensure => installed }\n  if $facts['os']['family'] == 'RedHat' { package { 'x': ensure => latest } }\n  service { 's': ensure => running, subscribe => Package['x'] }",
-			"step \"package_x\" {\n    package {\n      name = \"x\"\n    }\n    notify = [handler.service_s]|action = \"restart\""},
+			"review Package[x] modules/a/manifests/init.pp:2 has the title or name of another resource, and one of them is in a branch on facts|review Package[x] modules/a/manifests/init.pp:3 has the title or name"},
 		{"a title in a branch, then at top level", "if $facts['os']['family'] == 'RedHat' { package { 'x': ensure => latest } }\n  package { 'x': ensure => installed }\n  service { 's': ensure => running, subscribe => Package['x'] }",
-			"review Service[s] modules/a/manifests/init.pp:4 is refreshed by Package[x], which has no step in the circuit to notify its handler"},
+			"review Package[x] modules/a/manifests/init.pp:2 has the title or name of another resource, and one of them is in a branch on facts|review Package[x] modules/a/manifests/init.pp:3 has the title or name|review Service[s] modules/a/manifests/init.pp:4 is in a relationship at modules/a/manifests/init.pp line 4 with a resource in a branch on facts"},
+		{"a path in a branch, then at top level", "if $facts['os']['family'] == 'RedHat' { file { 'a': path => '/etc/x', content => 'a' } }\n  file { 'b': path => '/etc/x/', content => 'b' }",
+			"review File[a] modules/a/manifests/init.pp:2 has the title or name of another resource|review File[b] modules/a/manifests/init.pp:3 has the title or name of another resource"},
+		{"a name in two branches", "if $facts['os']['family'] == 'RedHat' { package { 'a': name => 'p' } } else { package { 'b': name => 'p' } }\n  package { 'c': }",
+			"review Package[a] modules/a/manifests/init.pp:2 has the title or name|review Package[b] modules/a/manifests/init.pp:2 has the title or name|step \"package_c\""},
 		{"a package with a provider found by name", "package { 'a': name => 'b', provider => gem }\n  service { 's': ensure => running, subscribe => Package['b'] }",
 			"review Package[a] modules/a/manifests/init.pp:2 sets provider|" + at + "is refreshed by Package[a], which has no step"},
 		{"a file's path spelled another way", file + "package { 'p': require => File['/etc/x/'] }",
@@ -220,7 +224,7 @@ func TestAliasMatchesOpenVox(t *testing.T) {
 			if err := json.Unmarshal(raw, &rec); err != nil {
 				t.Fatalf("%s: %s", class, raw)
 			}
-			c, err := compileClass("testdata/alias", class)
+			c, err := compileClass("testdata/alias", class, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -357,7 +357,13 @@ set -euo pipefail
 # first and #2505 itself landed at +21,102 on its final base, putting the
 # converters at 5,451,991 bytes locally on main at df6e64d3, 991 over.
 # 5,009 bytes to spare.
-converter_budget=5457000
+# 5,511 KB (30 Dec 2026): convert puppet's facts (#541, PR 9): -facts,
+# which settles fact reads, tests and Hiera's fact levels per host, tests
+# on facts made a step's when, and the fixes from its scans, the last
+# sorting the catalog again for each set of branches a host may take,
+# grow the converters from 5,452,601 to 5,505,168 bytes locally on main
+# at 4d943cb6. 5,832 bytes to spare.
+converter_budget=5511000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -581,7 +587,11 @@ converter_budget=5457000
 # the command's help for them and the type descriptors of convert.Names
 # and the hash key map, grow the rest from 3,461,969 to 3,476,790 bytes
 # locally on main at f4f6a58d. 5,210 bytes to spare.
-rest_budget=3482000
+# 3,489 KB (30 Dec 2026): the same facts (#541, PR 9), mostly the
+# command's help for -facts and branches on facts, grow the rest from
+# 3,479,547 to 3,484,147 bytes locally on main at 4d943cb6. 4,853 bytes
+# to spare.
+rest_budget=3489000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

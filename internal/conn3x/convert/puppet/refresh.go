@@ -230,6 +230,9 @@ func (c *catalog) heading(cb *hclwrite.Body, r *resource) {
 // module writes r's retry, when it has one, and its module block into the
 // step or handler b.
 func (c *catalog) module(b *hclwrite.Body, r *resource, block string, attrs []attr) {
+	if r.when != "" {
+		b.SetAttributeRaw("when", ident(r.when))
+	}
 	if r.retry != nil {
 		rb := b.AppendNewBlock("retry", nil).Body()
 		for _, a := range r.retry {

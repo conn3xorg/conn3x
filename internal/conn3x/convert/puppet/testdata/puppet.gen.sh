@@ -25,6 +25,9 @@
 #   sh puppet.gen.sh alias > alias.openvox.json (Debian only)
 #   sh puppet.gen.sh templates > templates.openvox.json
 #   sh puppet.gen.sh templates_erb > templates-erb.openvox.json
+#   sh puppet.gen.sh facts > facts-debian.openvox.json (facts-rocky.openvox.json
+#     on Rocky Linux; facts-debian-arm64 and facts-rocky-arm64 are the
+#     same on an arm64 host, recorded by hand, as CI runs on x86_64)
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -145,6 +148,16 @@
 # read, if, elsif, else, unless and == on Puppet's values, each do,
 # the ways a tag trims text, comments, <%% and %%>, and undef printed.
 #
+# facts: what conn3x_host reads on this host, as the script in
+# internal/conn3x/modules/facts prints it; the os facts puppet facts show
+# prints, and whether its processors.count and networking.ip are the CPU
+# count and address conn3x_host reads, as those differ from host to host;
+# then each class of the control repo branches/, applied with
+# /srv/conn3x-fixture made afresh: whether the run succeeded, what each
+# file it left holds, by its path there, and the order it evaluated its
+# files and execs in. Like order, it changes the host, so run it in a
+# container. Needs ip, from iproute2 or iproute.
+#
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
 set -eu
@@ -197,7 +210,7 @@ order)
 	}
 	printf '{'
 	csep=''
-	for class in basic arrows includes contain defines defines_late auto failure cycle selfreq selfempty cyca; do
+	for class in basic arrows includes contain defines defines_late auto failure cycle selfreq selfempty cyca late; do
 		out=$("$puppet" apply --environmentpath "$PWD" --environment order --color=false \
 			--verbose --evaltrace -e "include order::$class" 2>&1) || true
 		printf '%s\n  "order::%s": {' "$csep" "$class"
@@ -579,8 +592,36 @@ templates | templates_erb)
 	rm -rf "$fixture"
 	printf '\n}\n'
 	;;
+facts)
+	. /etc/os-release
+	ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }')
+	[ -n "$ip" ] || ip=$(hostname -I 2>/dev/null | awk '{ print $1 }')
+	"$puppet" facts show os processors networking --render-as json |
+		"$ruby" -rjson -e 'f = JSON.parse($stdin.read)
+			h = {id: ARGV[0], like: ARGV[1], version: ARGV[2], codename: ARGV[3], arch: ARGV[4]}
+			puts JSON.pretty_generate({"conn3x_host" => h, "os" => f["os"],
+				"processors_count_is_nproc" => f["processors"]["count"] == ARGV[5].to_i,
+				"networking_ip_is_ipv4" => f["networking"]["ip"] == ARGV[6]})[0..-3] + ","' \
+		"$ID" "${ID_LIKE-}" "$VERSION_ID" "${VERSION_CODENAME-${UBUNTU_CODENAME-}}" "$(uname -m)" "$(nproc)" "$ip"
+	fixture=/srv/conn3x-fixture
+	printf '  "branches": {'
+	sep=''
+	for class in branches branches::case branches::release branches::ops branches::nested branches::values branches::autoreq branches::order_req branches::order_class branches::order_auto branches::order_late; do
+		rm -rf "$fixture"
+		mkdir -p "$fixture"
+		ok=true
+		out=$("$puppet" apply --environmentpath "$PWD" --environment branches --color=false \
+			--verbose --evaltrace --detailed-exitcodes -e "include $class" 2>&1) || case $? in 2) ;; *) ok=false ;; esac
+		files=$(cd "$fixture" && find . -type f | sort | while read -r f; do printf '"%s": "%s"\n' "${f#./}" "$(cat "$f")"; done | paste -sd, -)
+		order=$(printf '%s\n' "$out" | sed -n 's#^Info: .*/\(\(Exec\|File\)\[.*\]\): Starting to evaluate the resource.*#"\1"#p' | paste -sd, -)
+		printf '%s\n    "%s": {"ok": %s, "files": {%s}, "order": [%s]}' "$sep" "$class" "$ok" "$files" "$order"
+		sep=','
+	done
+	rm -rf "$fixture"
+	printf '\n  }\n}\n'
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias|templates|templates_erb" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias|templates|templates_erb|facts" >&2
 	exit 2
 	;;
 esac

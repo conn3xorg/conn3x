@@ -1,0 +1,51 @@
+{
+  "conn3x_host": {
+    "id": "rocky",
+    "like": "rhel centos fedora",
+    "version": "10.3",
+    "codename": "",
+    "arch": "x86_64"
+  },
+  "os": {
+    "architecture": "x86_64",
+    "distro": {
+      "codename": "Red Quartz",
+      "description": "Rocky Linux release 10.3 (Red Quartz)",
+      "id": "Rocky",
+      "release": {
+        "full": "10.3",
+        "major": "10",
+        "minor": "3"
+      }
+    },
+    "family": "RedHat",
+    "hardware": "x86_64",
+    "name": "Rocky",
+    "release": {
+      "full": "10.3",
+      "major": "10",
+      "minor": "3"
+    },
+    "selinux": {
+      "enabled": false
+    },
+    "support": {
+      "end": "2035-05-31"
+    }
+  },
+  "processors_count_is_nproc": true,
+  "networking_ip_is_ipv4": true,
+  "branches": {
+    "branches": {"ok": true, "files": {"always": "always","redhat": "redhat"}, "order": ["File[/srv/conn3x-fixture/redhat]","File[/srv/conn3x-fixture/always]"]},
+    "branches::case": {"ok": true, "files": {"el": "el","not_suse": "not_suse"}, "order": ["File[/srv/conn3x-fixture/el]","File[/srv/conn3x-fixture/not_suse]"]},
+    "branches::release": {"ok": true, "files": {"major10": "10","x86_64": "x86_64"}, "order": ["File[/srv/conn3x-fixture/major10]","File[/srv/conn3x-fixture/x86_64]"]},
+    "branches::ops": {"ok": true, "files": {"and": "and","or": "or","unless": "unless"}, "order": ["File[/srv/conn3x-fixture/and]","File[/srv/conn3x-fixture/or]","File[/srv/conn3x-fixture/unless]"]},
+    "branches::nested": {"ok": true, "files": {"el10": "el10"}, "order": ["File[/srv/conn3x-fixture/el10]"]},
+    "branches::values": {"ok": true, "files": {"name": "Rocky 10","selector": "httpd"}, "order": ["File[/srv/conn3x-fixture/selector]","File[/srv/conn3x-fixture/name]"]},
+    "branches::autoreq": {"ok": false, "files": {"d/x": "x"}, "order": ["Exec[/bin/cp /srv/conn3x-fixture/d/x /srv/conn3x-fixture/copied]","File[/srv/conn3x-fixture/d]","File[/srv/conn3x-fixture/d/x]"]},
+    "branches::order_req": {"ok": false, "files": {"d/x": "x","y": "y"}, "order": ["Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]","File[/srv/conn3x-fixture/d]","File[/srv/conn3x-fixture/d/x]","File[/srv/conn3x-fixture/y]"]},
+    "branches::order_class": {"ok": false, "files": {"a": "a","y": "y","z": "z"}, "order": ["Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]","File[/srv/conn3x-fixture/z]","File[/srv/conn3x-fixture/a]","File[/srv/conn3x-fixture/y]"]},
+    "branches::order_auto": {"ok": false, "files": {"y": "y","zz/a": "a"}, "order": ["Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]","File[/srv/conn3x-fixture/zz]","File[/srv/conn3x-fixture/zz/a]","File[/srv/conn3x-fixture/y]"]},
+    "branches::order_late": {"ok": false, "files": {"d/x": "x","k": "k"}, "order": ["File[/srv/conn3x-fixture/k]","Exec[/bin/cp /srv/conn3x-fixture/d/x /srv/conn3x-fixture/e]","File[/srv/conn3x-fixture/d]","File[/srv/conn3x-fixture/d/x]"]}
+  }
+}

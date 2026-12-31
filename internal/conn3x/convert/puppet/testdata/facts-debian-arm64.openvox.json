@@ -1,0 +1,48 @@
+{
+  "conn3x_host": {
+    "id": "debian",
+    "like": "",
+    "version": "13",
+    "codename": "trixie",
+    "arch": "aarch64"
+  },
+  "os": {
+    "architecture": "aarch64",
+    "distro": {
+      "codename": "trixie",
+      "description": "Debian GNU/Linux 13 (trixie)",
+      "id": "Debian",
+      "release": {
+        "full": "13.8",
+        "major": "13",
+        "minor": "8"
+      }
+    },
+    "family": "Debian",
+    "hardware": "aarch64",
+    "name": "Debian",
+    "release": {
+      "full": "13.8",
+      "major": "13",
+      "minor": "8"
+    },
+    "selinux": {
+      "enabled": false
+    }
+  },
+  "processors_count_is_nproc": true,
+  "networking_ip_is_ipv4": true,
+  "branches": {
+    "branches": {"ok": true, "files": {"always": "always","debian": "debian"}, "order": ["File[/srv/conn3x-fixture/debian]","File[/srv/conn3x-fixture/always]"]},
+    "branches::case": {"ok": true, "files": {"debian": "debian","not_suse": "not_suse"}, "order": ["File[/srv/conn3x-fixture/debian]","File[/srv/conn3x-fixture/not_suse]"]},
+    "branches::release": {"ok": true, "files": {"major13": "13"}, "order": ["File[/srv/conn3x-fixture/major13]"]},
+    "branches::ops": {"ok": true, "files": {"or": "or"}, "order": ["File[/srv/conn3x-fixture/or]"]},
+    "branches::nested": {"ok": true, "files": {}, "order": []},
+    "branches::values": {"ok": true, "files": {"name": "Debian 13","selector": "apache2"}, "order": ["File[/srv/conn3x-fixture/selector]","File[/srv/conn3x-fixture/name]"]},
+    "branches::autoreq": {"ok": false, "files": {}, "order": ["File[/srv/conn3x-fixture/d/x]","Exec[/bin/cp /srv/conn3x-fixture/d/x /srv/conn3x-fixture/copied]"]},
+    "branches::order_req": {"ok": false, "files": {}, "order": ["File[/srv/conn3x-fixture/d/x]","File[/srv/conn3x-fixture/y]","Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]"]},
+    "branches::order_class": {"ok": true, "files": {"e": "y","y": "y"}, "order": ["File[/srv/conn3x-fixture/y]","Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]"]},
+    "branches::order_auto": {"ok": true, "files": {"e": "y","y": "y"}, "order": ["File[/srv/conn3x-fixture/y]","Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]"]},
+    "branches::order_late": {"ok": false, "files": {}, "order": ["File[/srv/conn3x-fixture/d/x]","Exec[/bin/cp /srv/conn3x-fixture/d/x /srv/conn3x-fixture/e]"]}
+  }
+}

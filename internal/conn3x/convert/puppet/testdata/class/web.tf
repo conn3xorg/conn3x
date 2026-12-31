@@ -103,7 +103,13 @@ circuit "web" {
 
   # TODO(convert): Resource Service[quiet] (modules/web/manifests/extra.pp line 4) sets neither ensure nor enable, and nothing refreshes it, so it leaves a step nothing to do.
 
-  # TODO(convert): Resource Package[yum-utils] (modules/web/manifests/extra.pp line 6) is in a case on line 5 whose subject reads $facts, which comes from the host, and convert puppet -class doesn't read facts yet.
+  # Puppet: modules/web/manifests/extra.pp line 6, Package[yum-utils]
+  step "package_yum_utils" {
+    when = lower({ redhat = "RedHat", debian = "Debian", suse = "Suse", alpine = "Alpine", arch = "Archlinux" }[data.conn3x_host.facts[each.key].os_family]) == "redhat"
+    package {
+      name = "yum-utils"
+    }
+  }
 
   # Puppet: modules/web/manifests/extra.pp line 9, Service[reloaded]
   # TODO(convert): On the first apply the steps that notify this handler are new to Conn3x, so it runs once even where Puppet would find nothing changed.
@@ -140,5 +146,17 @@ circuit "web" {
       name   = "reloaded"
       action = "restart"
     }
+  }
+}
+
+# Each host's facts, for the steps in branches on facts.
+# A when reads them in Puppet's spelling, and fails the plan on a host it doesn't name.
+data "conn3x_host" "facts" {
+  for_each = var.web_hosts
+
+  ssh {
+    host             = each.value
+    user             = var.ssh_user
+    private_key_file = var.ssh_private_key_file
   }
 }

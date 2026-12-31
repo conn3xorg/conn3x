@@ -10,5 +10,6 @@
   "order::cycle": {"cycle": "Notify[x1] => Notify[x2] => Notify[x1]"},
   "order::selfreq": {"cycle": "Notify[p] => Class[Order::Selfreq] => Class[Order::Selfreq] => Notify[p]"},
   "order::selfempty": {"cycle": "Class[Order::Selfempty] => Class[Order::Selfempty] => Class[Order::Selfempty]"},
-  "order::cyca": {"cycle": "Class[Order::Cyca] => Class[Order::Cycb] => Class[Order::Cyca]"}
+  "order::cyca": {"cycle": "Class[Order::Cyca] => Class[Order::Cycb] => Class[Order::Cyca]"},
+  "order::late": {"order": ["Notify[x1]","Notify[w0]","Notify[x2]","Notify[f1]","Notify[w1]","Notify[x3]","Notify[late-inner]","Notify[late-second]","Notify[w2]"]}
 }
