@@ -221,9 +221,10 @@ func TestEachEvalBounded(t *testing.T) {
 	for name, c := range map[string]struct{ pp, tmpl string }{
 		"template": {"class a {\n  $l = " + list(1100, "i") + "\n  $m = " + list(450, "j") + "\n  $l.each |$x| {\n    $m.each |$y| {\n      $c = epp('a/big.epp')\n    }\n  }\n}\n",
 			strings.Repeat("x", 110_000)},
-		"template, one level": {"class a {\n  $l = " + list(45_000, "i") + "\n  $l.each |$x| { $c = epp('a/big.epp') }\n}\n", strings.Repeat("x", 110_000)},
-		"case":                {"class a {\n  $t = '" + strings.Repeat("t", 500_000) + "'\n  $m = " + list(550, "i") + "\n  $m.each |$x| {\n    $m.each |$y| {\n      case $t { 'a': { $q = 1 } default: { } }\n    }\n  }\n}\n", "x"},
-		"in":                  {"class a {\n  $big = " + list(45_000, "z") + "\n  $m = " + list(550, "i") + "\n  $m.each |$x| {\n    $m.each |$y| {\n      if $x in $big { $q = 1 }\n    }\n  }\n}\n", "x"},
+		"template, one level":    {"class a {\n  $l = " + list(45_000, "i") + "\n  $l.each |$x| { $c = epp('a/big.epp') }\n}\n", strings.Repeat("x", 110_000)},
+		"case":                   {"class a {\n  $t = '" + strings.Repeat("t", 500_000) + "'\n  $m = " + list(550, "i") + "\n  $m.each |$x| {\n    $m.each |$y| {\n      case $t { 'a': { $q = 1 } default: { } }\n    }\n  }\n}\n", "x"},
+		"long strings in a list": {"class a {\n  $a = ['" + strings.Repeat("s", 490_000) + "z']\n  $b = ['" + strings.Repeat("s", 490_000) + "y']\n  $m = " + list(500, "i") + "\n  $m.each |$x| {\n    $m.each |$y| {\n      if $a == $b { $q = 1 }\n    }\n  }\n}\n", "x"},
+		"in":                     {"class a {\n  $big = " + list(45_000, "z") + "\n  $m = " + list(550, "i") + "\n  $m.each |$x| {\n    $m.each |$y| {\n      if $x in $big { $q = 1 }\n    }\n  }\n}\n", "x"},
 	} {
 		start := time.Now()
 		res, err := convertFiles(t, map[string]string{"a/manifests/init.pp": c.pp, "a/templates/big.epp": c.tmpl})

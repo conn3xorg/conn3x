@@ -171,7 +171,7 @@ func hasDefaults(ss []pp.Stmt) bool {
 func (c *catalog) walked(vs ...pp.Value) {
 	if c.lambdas > 0 {
 		for _, v := range vs {
-			c.eachWork += int(size(v)) + len(v.Str)
+			c.eachWork += bytesOf(v) // long strings inside a list cost their bytes too
 		}
 	}
 }
