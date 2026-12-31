@@ -68,6 +68,8 @@ func TestLoadRefuses(t *testing.T) {
 		"no hierarchy":  {map[string]string{"common.yaml": "a: 1\n"}, nil, "hierarchy.yaml"},
 		"unknown var":   {map[string]string{HierarchyFile: "hierarchy: [\"hosts/{hostname}.yaml\"]\n"}, map[string][]string{"host": {"web1"}}, "{hostname}"},
 		"path escape":   {map[string]string{HierarchyFile: "hierarchy: [\"hosts/{host}.yaml\"]\n"}, map[string][]string{"host": {"../../etc/passwd"}}, "letters, digits"},
+		"dot":           {map[string]string{HierarchyFile: "hierarchy: [\"sub/{x}/c.yaml\"]\n"}, map[string][]string{"x": {"."}}, "not . or .."},
+		"dot dot":       {map[string]string{HierarchyFile: "hierarchy: [\"sub/{x}/c.yaml\"]\n"}, map[string][]string{"x": {".."}}, "not . or .."},
 		"leaves dir":    {map[string]string{HierarchyFile: "hierarchy: [../outside.yaml]\n"}, nil, "leaves the data directory"},
 		"sops":          {map[string]string{HierarchyFile: "hierarchy: [common.yaml]\n", "common.yaml": "password: ENC[x]\nsops:\n  version: 3.9.0\n"}, nil, "conn3x_hostdata"},
 		"not a mapping": {map[string]string{HierarchyFile: "hierarchy: [common.yaml]\n", "common.yaml": "- a\n- b\n"}, nil, "mapping"},

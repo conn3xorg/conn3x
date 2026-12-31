@@ -324,7 +324,10 @@ func (h *hiera) value(key string, c *ictx) (any, string, bool) {
 	} else {
 	lines:
 		for _, line := range h.lines {
-			ps, ok := h.linePaths(line, c.cert, c.facts)
+			ps, ok, why := h.linePaths(line, c.cert, c.facts)
+			if why != "" {
+				return nil, as + why, false
+			}
 			if !ok {
 				re := h.pattern(line)
 				if slices.ContainsFunc(sets, func(a setAt) bool { return re.MatchString(a.file) }) {

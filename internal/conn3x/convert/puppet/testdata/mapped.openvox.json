@@ -1,5 +1,5 @@
 {
-  "h1": {
+  "mapped h1": {
     "role": {"value": "node-h1"},
     "osrole": {"value": "web-on-redhat"},
     "ports": {"value": [80,443,5432,8080,22]},
@@ -7,9 +7,10 @@
     "classes": {"value": ["m::web"]},
     "classes --merge unique": {"value": ["m::web","m::db","m::base"]},
     "only_common": {"value": "c"},
-    "webonly": {"value": "w"}
+    "webonly": {"value": "w"},
+    "k80": {"error": "Function lookup() did not find a value for the name 'k80'"}
   },
-  "h2": {
+  "mapped h2": {
     "role": {"value": "db"},
     "osrole": {"value": "db-on-debian"},
     "ports": {"value": [5432,80,443,22]},
@@ -17,9 +18,10 @@
     "classes": {"value": ["m::db"]},
     "classes --merge unique": {"value": ["m::db","m::web","m::base"]},
     "only_common": {"value": "c"},
-    "webonly": {"value": "w"}
+    "webonly": {"value": "w"},
+    "k80": {"error": "Function lookup() did not find a value for the name 'k80'"}
   },
-  "h3": {
+  "mapped h3": {
     "role": {"value": "none"},
     "osrole": {"error": "Function lookup() did not find a value for the name 'osrole'"},
     "ports": {"value": [22]},
@@ -27,9 +29,10 @@
     "classes": {"value": ["m::base"]},
     "classes --merge unique": {"value": ["m::base"]},
     "only_common": {"value": "c"},
-    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"}
+    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"},
+    "k80": {"error": "Function lookup() did not find a value for the name 'k80'"}
   },
-  "h4": {
+  "mapped h4": {
     "role": {"value": "none"},
     "osrole": {"error": "Function lookup() did not find a value for the name 'osrole'"},
     "ports": {"value": [22]},
@@ -37,9 +40,10 @@
     "classes": {"value": ["m::base"]},
     "classes --merge unique": {"value": ["m::base"]},
     "only_common": {"value": "c"},
-    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"}
+    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"},
+    "k80": {"error": "Function lookup() did not find a value for the name 'k80'"}
   },
-  "h5": {
+  "mapped h5": {
     "role": {"value": "web"},
     "osrole": {"value": "web-on-redhat"},
     "ports": {"value": [80,443,8080,22]},
@@ -47,9 +51,10 @@
     "classes": {"value": ["m::web"]},
     "classes --merge unique": {"value": ["m::web","m::base"]},
     "only_common": {"value": "c"},
-    "webonly": {"value": "w"}
+    "webonly": {"value": "w"},
+    "k80": {"error": "Function lookup() did not find a value for the name 'k80'"}
   },
-  "h6": {
+  "mapped h6": {
     "role": {"value": "web"},
     "osrole": {"value": "db-on-debian"},
     "ports": {"value": [80,443,5432,22]},
@@ -57,9 +62,10 @@
     "classes": {"value": ["m::web"]},
     "classes --merge unique": {"value": ["m::web","m::db","m::base"]},
     "only_common": {"value": "c"},
-    "webonly": {"value": "w"}
+    "webonly": {"value": "w"},
+    "k80": {"error": "Function lookup() did not find a value for the name 'k80'"}
   },
-  "h7": {
+  "mapped h7": {
     "role": {"value": "cache"},
     "osrole": {"error": "Function lookup() did not find a value for the name 'osrole'"},
     "ports": {"value": [6379,22]},
@@ -67,9 +73,10 @@
     "classes": {"value": ["m::base"]},
     "classes --merge unique": {"value": ["m::base"]},
     "only_common": {"value": "c"},
-    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"}
+    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"},
+    "k80": {"value": "eighty"}
   },
-  "h8": {
+  "mapped h8": {
     "role": {"value": "db"},
     "osrole": {"value": "db-on-debian"},
     "ports": {"value": [5432,22]},
@@ -77,6 +84,418 @@
     "classes": {"value": ["m::db"]},
     "classes --merge unique": {"value": ["m::db","m::base"]},
     "only_common": {"value": "c"},
-    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"}
+    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"},
+    "k80": {"error": "Function lookup() did not find a value for the name 'k80'"}
+  },
+  "mapped2 abs": {
+    "ord": {"value": "common"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 bool": {
+    "ord": {"value": "ftrue"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"value": "db"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"value": "t"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 colon": {
+    "ord": {"value": "colon"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"value": "col"}
+  },
+  "mapped2 dot": {
+    "ord": {"value": "common"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"value": "sub-c"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 dotdot": {
+    "ord": {"value": "common"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"value": "data-c"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 dup": {
+    "ord": {"value": "web"},
+    "k_web": {"value": "web"},
+    "k_db": {"value": "db"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"value": "sub-web-c"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 empty": {
+    "ord": {"value": "db"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"value": "db"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"value": "sub-c"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 float": {
+    "ord": {"value": "ffloat"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"value": "db"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"value": "fl"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 hash": {
+    "ord": {"value": "common"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 int": {
+    "ord": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_web": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_db": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_80": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_nested": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_true": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_float": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_subdot": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_subweb": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_up": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_common": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_sp": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"},
+    "k_colon": {"error": "Error: Could not run: undefined method 'empty?' for an instance of Integer"}
+  },
+  "mapped2 interp": {
+    "ord": {"value": "db"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"value": "db"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 nest": {
+    "ord": {"value": "nestedfile"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"value": "db"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"value": "nested"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 nl": {
+    "ord": {"value": "common"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 nul": {
+    "ord": {"error": "Error: Could not run: path name contains null byte"},
+    "k_web": {"error": "Error: Could not run: path name contains null byte"},
+    "k_db": {"error": "Error: Could not run: path name contains null byte"},
+    "k_80": {"error": "Error: Could not run: path name contains null byte"},
+    "k_nested": {"error": "Error: Could not run: path name contains null byte"},
+    "k_true": {"error": "Error: Could not run: path name contains null byte"},
+    "k_float": {"error": "Error: Could not run: path name contains null byte"},
+    "k_subdot": {"error": "Error: Could not run: path name contains null byte"},
+    "k_subweb": {"error": "Error: Could not run: path name contains null byte"},
+    "k_up": {"error": "Error: Could not run: path name contains null byte"},
+    "k_common": {"error": "Error: Could not run: path name contains null byte"},
+    "k_sp": {"error": "Error: Could not run: path name contains null byte"},
+    "k_colon": {"error": "Error: Could not run: path name contains null byte"}
+  },
+  "mapped2 null": {
+    "ord": {"value": "db"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"value": "db"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"value": "sub-c"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 num": {
+    "ord": {"value": "cache"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"value": "eighty"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 numfirst": {
+    "ord": {"value": "f80"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"value": "eighty"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 pct": {
+    "ord": {"value": "pct"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 sp": {
+    "ord": {"value": "db"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"value": "db"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 space": {
+    "ord": {"value": "mysvc"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"value": "db"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"value": "sp"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 subweb": {
+    "ord": {"value": "web"},
+    "k_web": {"value": "web"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"value": "sub-web-c"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 trav": {
+    "ord": {"value": "db"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"value": "db"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 trav2": {
+    "ord": {"value": "common"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 up": {
+    "ord": {"value": "common"},
+    "k_web": {"error": "Function lookup() did not find a value for the name 'k_web'"},
+    "k_db": {"error": "Function lookup() did not find a value for the name 'k_db'"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"error": "Function lookup() did not find a value for the name 'k_subweb'"},
+    "k_up": {"value": "data-c"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped2 webdb": {
+    "ord": {"value": "web"},
+    "k_web": {"value": "web"},
+    "k_db": {"value": "db"},
+    "k_80": {"error": "Function lookup() did not find a value for the name 'k_80'"},
+    "k_nested": {"error": "Function lookup() did not find a value for the name 'k_nested'"},
+    "k_true": {"error": "Function lookup() did not find a value for the name 'k_true'"},
+    "k_float": {"error": "Function lookup() did not find a value for the name 'k_float'"},
+    "k_subdot": {"error": "Function lookup() did not find a value for the name 'k_subdot'"},
+    "k_subweb": {"value": "sub-web-c"},
+    "k_up": {"error": "Function lookup() did not find a value for the name 'k_up'"},
+    "k_common": {"value": "c"},
+    "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
+    "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
+  },
+  "mapped_ns n1": {
+    "a": {"value": "web"},
+    "b": {"value": "common"}
+  },
+  "mapped_idx n1": {
+    "a": {"value": "app"},
+    "b": {"value": "common"}
+  },
+  "mapped_shadow n1": {
+    "a": {"error": "Data Provider type mismatch: Got String when a hash-like object was expected to access value using 'os' from key 'facts.os.family'"},
+    "b": {"error": "Data Provider type mismatch: Got String when a hash-like object was expected to access value using 'os' from key 'facts.os.family'"}
+  },
+  "mapped_str n1": {
+    "a": {"value": "fam"},
+    "b": {"value": "os"}
+  },
+  "mapped_sp n1": {
+    "a": {"value": "web"},
+    "b": {"value": "common"}
+  },
+  "mapped_colons n1": {
+    "a": {"value": "common"},
+    "b": {"value": "common"}
+  },
+  "mapped_twice n1": {
+    "a": {"value": "webweb"},
+    "b": {"value": "dbdb"}
+  },
+  "mapped_trusted n1": {
+    "a": {"error": "Data Provider type mismatch: Got String when a hash-like object was expected to access value using 'certname' from key 'trusted.certname'"},
+    "b": {"error": "Data Provider type mismatch: Got String when a hash-like object was expected to access value using 'certname' from key 'trusted.certname'"}
+  },
+  "mapped_mark n1": {
+    "a": {"value": "mark"},
+    "b": {"value": "common"}
   }
 }

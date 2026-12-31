@@ -197,6 +197,8 @@ func hostDataVars(v cty.Value) (map[string][]string, string) {
 		case e.Type() == cty.String:
 			vars[k] = []string{e.AsString()}
 		case e.CanIterateElements():
+			// An empty list fills its layers with none, not an unset var.
+			vars[k] = []string{}
 			for it := e.ElementIterator(); it.Next(); {
 				_, item := it.Element()
 				if item.Type() != cty.String || item.IsNull() {

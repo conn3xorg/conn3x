@@ -150,7 +150,10 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 	var vals []any
 	merge := cl.merge
 	for _, line := range h.lines {
-		ps, ok := h.linePaths(line, cert, facts)
+		ps, ok, why := h.linePaths(line, cert, facts)
+		if why != "" {
+			return nil, as + why, false
+		}
 		if !ok {
 			// A file sets the key that this level may name for the host.
 			re := linePattern(line)

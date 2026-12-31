@@ -228,10 +228,11 @@
 # lookup_options, and what Puppet refuses; then, applied with its class
 # it, what %{scope('v')} and %{v} read in a class that sets $v.
 #
-# mapped: for each node with facts in mapped/facts, every key mapped/keys
-# names as puppet lookup gives it from the control repo mapped/, whose
-# levels map a list fact, services, to one file each, and the classes
-# merged unique, as Hiera classification reads them, or the error
+# mapped: for each of the control repos mapped/, mapped2/ and mapped_*/,
+# whose levels map a list fact to one file each, for each node with facts
+# in its facts/, every key its keys file names as puppet lookup gives it,
+# and the classes merged unique, as Hiera classification reads them, or
+# the error
 # lookup gives: which settles the order of the files a list maps among
 # themselves and the other levels, and what a missing fact, an empty
 # list, one value, repeats, numbers, nested lists and lookup_options give.
@@ -851,29 +852,35 @@ interp)
 	printf '}\n}\n'
 	;;
 mapped)
+	# What Windows can't hold, mapped2/odd lists, is written here.
+	awk -v dir=mapped2/data 'NR <= 2 { next } $0 == "---" { path = ""; next }
+		!path { path = dir "/" $0; next } { print > path }' mapped2/odd
 	printf '{'
 	nsep=''
-	for f in mapped/facts/*.json; do
-		node=$(basename "$f" .json)
-		printf '%s\n  "%s": {' "$nsep" "$node"
-		nsep=','
-		ksep=''
-		while read -r key; do
-			for merge in '' unique; do
-				name=$key
-				[ -n "$merge" ] && { [ "$key" = classes ] || continue; name="$key --merge $merge"; }
-				if v=$("$puppet" lookup --environmentpath "$PWD" --environment mapped --certname "$node" --facts "$f" \
-					--render-as json ${merge:+--merge $merge} "$key" 2> /dev/null); then
-					printf '%s\n    "%s": {"value": %s}' "$ksep" "$name" "$(printf '%s' "$v" | tr '\n' ' ')"
-				else
-					err=$("$puppet" lookup --environmentpath "$PWD" --environment mapped --certname "$node" --facts "$f" \
-						${merge:+--merge $merge} --explain "$key" 2>&1 | tail -1 | sed 's/\\/\\\\/g; s/"/\\"/g')
-					printf '%s\n    "%s": {"error": "%s"}' "$ksep" "$name" "$err"
-				fi
-				ksep=','
-			done
-		done < mapped/keys
-		printf '\n  }'
+	for env in mapped mapped2 mapped_ns mapped_idx mapped_shadow mapped_str mapped_sp mapped_colons mapped_twice \
+		mapped_trusted mapped_mark; do
+		for f in $env/facts/*.json; do
+			node=$(basename "$f" .json)
+			printf '%s\n  "%s %s": {' "$nsep" "$env" "$node"
+			nsep=','
+			ksep=''
+			while read -r key; do
+				for merge in '' unique; do
+					name=$key
+					[ -n "$merge" ] && { [ "$key" = classes ] || continue; name="$key --merge $merge"; }
+					if v=$("$puppet" lookup --environmentpath "$PWD" --environment $env --certname "$node" --facts "$f" \
+						--render-as json ${merge:+--merge $merge} "$key" 2> /dev/null); then
+						printf '%s\n    "%s": {"value": %s}' "$ksep" "$name" "$(printf '%s' "$v" | tr '\n' ' ')"
+					else
+						err=$("$puppet" lookup --environmentpath "$PWD" --environment $env --certname "$node" --facts "$f" \
+							${merge:+--merge $merge} --explain "$key" 2>&1 | tail -1 | sed "s/$(printf '\033')\[[0-9;]*m//g" | sed 's/\\/\\\\/g; s/"/\\"/g')
+						printf '%s\n    "%s": {"error": "%s"}' "$ksep" "$name" "$err"
+					fi
+					ksep=','
+				done
+			done < $env/keys
+			printf '\n  }'
+		done
 	done
 	printf '\n}\n'
 	;;
