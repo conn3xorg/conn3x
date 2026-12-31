@@ -1,0 +1,5 @@
+---
+classes:
+  - hc::common
+  - hc::node
+  - hc::common

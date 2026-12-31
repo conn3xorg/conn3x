@@ -143,6 +143,8 @@ type hiera struct {
 	layerOf map[string]string
 	left    map[string]string
 	merged  map[string]bool
+	// mergeAt is the merge each data file's lookup_options give a key.
+	mergeAt map[string][]setAt
 	none    bool // no hiera.yaml in the repo or its modules
 }
 
@@ -200,7 +202,7 @@ func ConvertHiera(repo string) (convert.Result, error) {
 // ConvertHiera describes, and keeps what convert puppet -class looks up.
 func loadHiera(root *os.Root) (*hiera, error) {
 	h := &hiera{root: root, res: convert.Result{Unit: "Hiera key", Files: map[string][]byte{}}, vars: map[string]string{}, copied: map[string]bool{},
-		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}}
+		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}, mergeAt: map[string][]setAt{}}
 	h.res.Notes = append(h.res.Notes, convert.Issue{Task: "global layer", File: "hiera.yaml", Reason: GlobalLayer})
 	mods, err := h.modules()
 	if err != nil {
@@ -489,16 +491,7 @@ func placeholders(p string) (string, map[string]string, string) {
 // copyMatching converts each data file under dir whose path in the repo
 // matches the layer rel.
 func (h *hiera) copyMatching(dir, rel string, isJSON bool, mod string) error {
-	var re strings.Builder
-	re.WriteString("^")
-	for i, part := range regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_]*\}`).Split(rel, -1) {
-		if i > 0 {
-			re.WriteString(`[A-Za-z0-9_.@-]+`)
-		}
-		re.WriteString(regexp.QuoteMeta(part))
-	}
-	re.WriteString("$")
-	match := regexp.MustCompile(re.String())
+	match := linePattern(rel)
 	err := fs.WalkDir(h.root.FS(), dir, func(r string, d fs.DirEntry, err error) error {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -516,6 +509,11 @@ func (h *hiera) copyMatching(dir, rel string, isJSON bool, mod string) error {
 			h.res.Review = append(h.res.Review, convert.Issue{Task: "data directory", File: r, Reason: "is a link, which the converter doesn't follow, so no data under it is copied"})
 			return nil
 		}
+		if !d.IsDir() && r == rel && h.copied[r] {
+			// A file a placeholder level matched first, such as common.yaml
+			// under %{trusted.certname}.yaml, is every host's at its own.
+			h.layerOf[r] = rel
+		}
 		if d.IsDir() || !match.MatchString(r) || h.copied[r] {
 			return nil
 		}
@@ -531,6 +529,21 @@ func (h *hiera) copyMatching(dir, rel string, isJSON bool, mod string) error {
 		return nil
 	}
 	return err
+}
+
+// linePattern matches the data files the layer rel may name, any value
+// hostdata takes filling each placeholder.
+func linePattern(rel string) *regexp.Regexp {
+	var re strings.Builder
+	re.WriteString("^")
+	for i, part := range regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_]*\}`).Split(rel, -1) {
+		if i > 0 {
+			re.WriteString(`[A-Za-z0-9_.@-]+`)
+		}
+		re.WriteString(regexp.QuoteMeta(part))
+	}
+	re.WriteString("$")
+	return regexp.MustCompile(re.String())
 }
 
 // linkOut is why a path in the repo isn't read when it, or a directory on
@@ -649,11 +662,14 @@ func (h *hiera) lookupOptions(rel string, e entry, mod string) map[string]any {
 		}
 		out[k] = m[k]
 		// mergeOnly took it: { merge: NAME } or { merge: { strategy: NAME } }.
-		if o := m[k].(map[string]any)["merge"]; o != "first" {
-			if l, ok := o.(map[string]any); !ok || l["strategy"] != "first" {
-				h.merged[k] = true
-			}
+		o := m[k].(map[string]any)["merge"]
+		if l, ok := o.(map[string]any); ok {
+			o = l["strategy"]
 		}
+		if o != "first" {
+			h.merged[k] = true
+		}
+		h.mergeAt[k] = append(h.mergeAt[k], setAt{rel, o})
 	}
 	return out
 }

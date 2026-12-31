@@ -6,6 +6,7 @@ package puppet
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"regexp"
@@ -76,7 +77,9 @@ type ctlRepo struct {
 	stop           string              // why Puppet refuses every catalog, so nothing converts
 	// tftpls names the templates of every circuit, which share
 	// templates/, so one rendered two ways gets two names.
-	tftpls convert.Names[string]
+	tftpls    convert.Names[string]
+	hiera     *hiera   // the control repo's Hiera, or nil
+	hieraKeys []string // the keys that gave nodes their classes, noted
 }
 
 // ConvertRepo converts the control repo at dir, an environment directory:
@@ -128,7 +131,7 @@ func ConvertRepo(dir, inventory, factsFile string) (convert.Result, error) {
 			r.add(false, "facts", factsFile, 0, "has facts for "+some(extra)+", which the inventory doesn't name, so no circuit reads them")
 		}
 	}
-	return r.write(r.group(targets), facts, factsFile)
+	return r.write(r.group(targets, facts), facts, factsFile)
 }
 
 func (r *ctlRepo) add(review bool, task, file string, line int, reason string) {
@@ -156,6 +159,11 @@ func (r *ctlRepo) read() error {
 	conf, err := envConf(root)
 	if err != nil {
 		return err
+	}
+	if r.hiera, err = loadHiera(root); err != nil {
+		return fmt.Errorf("reading the control repo's Hiera: %w", err)
+	} else if r.hiera.none {
+		r.hiera = nil
 	}
 	files, why, err := mainFiles(root, conf)
 	switch {
@@ -213,18 +221,24 @@ func (r *ctlRepo) read() error {
 					}
 				}
 			case pp.Include:
-				names, ok := plainNames(s.Args)
-				switch {
-				case s.Name == "fail":
+				if s.Name == "fail" {
 					r.stop = "the main manifest's " + at + " calls fail at top scope, so Puppet refuses every catalog"
 					return nil
-				case !ok:
-					r.every(at + " " + s.Name + "s classes it names by a variable or an expression")
 				}
-				for _, name := range names {
-					r.top = append(r.top, decl{name: name, file: p, line: s.Line})
+				ds, why := declsOf(s.Args, p, s.Line)
+				if why != "" {
+					r.every(at + " " + why)
 				}
+				r.top = append(r.top, ds...)
 			case pp.Unknown, pp.Each:
+				if cl, why, ok := eachLookup(s); ok {
+					if why != "" {
+						r.every(at + " " + why)
+					} else {
+						r.top = append(r.top, decl{hiera: cl, file: p, line: s.Line})
+					}
+					continue
+				}
 				if !s.Plain {
 					// Such as a node that inherits, which Puppet refuses.
 					r.stop = "the main manifest's " + at + " " + s.Why + ", in a statement that can declare classes or resources for any node"
@@ -328,13 +342,20 @@ func nodeClasses(body []pp.Stmt, file string) ([]decl, string) {
 		case s.Kind == pp.Include && s.Name == "fail":
 			return nil, at + "a call to fail, so Puppet refuses the catalog"
 		case s.Kind == pp.Include:
-			names, ok := plainNames(s.Args)
-			if !ok {
-				return nil, at + "classes named by a variable or an expression"
+			ds, why := declsOf(s.Args, file, s.Line)
+			if why != "" {
+				return nil, at + "code that " + why
 			}
-			for _, n := range names {
-				out = append(out, decl{name: n, file: file, line: s.Line})
+			out = append(out, ds...)
+		case s.Kind == pp.Each:
+			cl, why, ok := eachLookup(s)
+			switch {
+			case !ok:
+				return nil, at + "code that " + s.Why
+			case why != "":
+				return nil, at + "code that " + why
 			}
+			out = append(out, decl{hiera: cl, file: file, line: s.Line})
 		case s.Kind == pp.Resource && strings.EqualFold(s.Name, "class"):
 			for _, b := range s.Bodies {
 				names, ok := plainNames([]pp.Value{b.Title})
@@ -353,7 +374,7 @@ func nodeClasses(body []pp.Stmt, file string) ([]decl, string) {
 			return nil, at + "resource defaults for " + typeName(s.Name) + " at node scope, which reach every class the node declares, and the converter doesn't apply yet"
 		case s.Kind == pp.Resource:
 			return nil, at + typeName(s.Name) + " declared at node scope, outside any class, which the converter doesn't convert yet"
-		case s.Kind == pp.Unknown || s.Kind == pp.Each:
+		case s.Kind == pp.Unknown:
 			return nil, at + "code that " + s.Why
 		default:
 			return nil, at + "code other than include, contain, require and class { }, which the converter doesn't read at node scope yet"
@@ -458,7 +479,7 @@ func (r *ctlRepo) match(certname string) (*nodeDef, string) {
 // group gives each target the classes of the node definition it matches,
 // after the top-scope ones, and groups them by that list. Without
 // targets, each node definition's list is a group.
-func (r *ctlRepo) group(targets []*target) []*repoGroup {
+func (r *ctlRepo) group(targets []*target, facts map[string]map[string]any) []*repoGroup {
 	if r.stop != "" {
 		r.add(true, "main manifest", r.dir, 0, r.stop+"; nothing converts")
 		return nil
@@ -466,11 +487,26 @@ func (r *ctlRepo) group(targets []*target) []*repoGroup {
 	var groups []*repoGroup
 	byList := map[string]*repoGroup{}
 	put := func(n *nodeDef, t *target) {
+		cert := ""
+		if t != nil {
+			cert = t.name
+		}
+		all, why := r.expand(append(append([]decl(nil), r.top...), n.decls...), cert, facts[cert])
+		switch {
+		case why != "" && t != nil:
+			r.add(true, "target "+t.shown, r.inventory, t.line, why+"; it isn't in any circuit")
+			return
+		case why != "":
+			r.add(true, n.show(), n.file, n.line, why+"; its nodes aren't in any circuit")
+			return
+		}
 		var ds []decl
 		var names []string
-		for _, d := range append(append([]decl(nil), r.top...), n.decls...) {
+		seen := map[string]bool{}
+		for _, d := range all {
 			d.name = strings.ToLower(strings.TrimPrefix(d.name, "::"))
-			if !slices.Contains(names, d.name) {
+			if !seen[d.name] {
+				seen[d.name] = true
 				ds, names = append(ds, d), append(names, d.name)
 			}
 		}

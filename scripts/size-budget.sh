@@ -386,7 +386,17 @@ set -euo pipefail
 # lambda a scope of its own, keep a secret list's mark on its items,
 # send a hash from Hiera or facts to review and charge lambdas their
 # work, grow the converters to 5,682,750 bytes. 5,250 bytes to spare.
-converter_budget=5688000
+# 5,712 KB (31 Dec 2026): convert puppet's classes from Hiera (#541,
+# PR 13 part b): lookup(...).include, hiera_include and each over a
+# lookup give each node the classes its Hiera levels give its certname
+# and facts, merged first, unique or deep as OpenVox merges them, growing
+# the converters to 5,706,539 bytes locally on PR 13's branch at
+# 88823979. 5,461 bytes to spare.
+# 5,717 KB (31 Dec 2026): the fixes from PR 13 part b's scan: deep and
+# hash merges as OpenVox folds them, dotted keys, nested lists, the
+# data type and default checks and a flat datadir's common.yaml, growing
+# the converters to 5,711,661 bytes. 5,339 bytes to spare.
+converter_budget=5717000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

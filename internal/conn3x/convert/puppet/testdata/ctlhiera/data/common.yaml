@@ -1,0 +1,14 @@
+---
+lookup_options:
+  uclasses:
+    merge: unique
+  fclasses:
+    merge: first
+classes:
+  - hc::common
+  - hc::shared
+uclasses:
+  - hc::common
+fclasses:
+  - hc::common
+sclasses: hc::common

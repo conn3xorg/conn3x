@@ -1,0 +1,12 @@
+---
+version: 5
+defaults:
+  datadir: data
+  data_hash: yaml_data
+hierarchy:
+  - name: n
+    path: "nodes/%{trusted.certname}.yaml"
+  - name: o
+    path: "os/%{facts.os.family}.yaml"
+  - name: c
+    path: "common.yaml"

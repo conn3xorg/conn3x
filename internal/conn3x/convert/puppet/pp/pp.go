@@ -711,8 +711,26 @@ func (p *parser) stmt(top bool) (Stmt, *refusal) {
 		if statementFuncs[t.text] {
 			return p.call()
 		}
-		if valueFuncs[t.text] && p.is(1, "(") && p.eachAfter(1) {
+		if valueFuncs[t.text] && p.is(1, "(") && p.method(1, "each") && p.is(p.closeAt(1)+3, "|") {
 			return p.chain(top)
+		}
+		// Hiera classifies nodes so, as the design on #541 says.
+		if t.text == "lookup" && p.is(1, "(") && p.method(1, "include") {
+			v, r := p.primary()
+			if r != nil {
+				return Stmt{}, r
+			}
+			p.next()
+			p.next()
+			return Stmt{Kind: Include, Line: t.line, Name: "include", Args: []Value{v}}, nil
+		}
+		if t.text == "hiera_include" && p.is(1, "(") && !p.peek(1).space {
+			p.next()
+			args, r := p.list("(", ")")
+			if r != nil {
+				return Stmt{}, r
+			}
+			return Stmt{Kind: Include, Line: t.line, Name: "include", Args: []Value{{Kind: Call, Line: t.line, Str: "hiera_include", Items: args}}}, nil
 		}
 		if t.text == "each" && p.is(1, "(") && !p.peek(1).space {
 			p.next()
@@ -1169,21 +1187,28 @@ func (p *parser) operand() (Stmt, *refusal) {
 	return Stmt{Kind: Ref, Line: t.line, Value: v}, nil
 }
 
-// eachAfter is whether the ( at n closes before .each |, as in
-// lookup('k').each |$x| { }.
-func (p *parser) eachAfter(n int) bool {
+// closeAt is the offset of the bracket that closes the one at n, or of
+// the end of the file.
+func (p *parser) closeAt(n int) int {
 	for depth := 0; ; n++ {
 		switch t := p.peek(n); {
 		case t.kind == tEOF:
-			return false
+			return n
 		case t.kind == tPunct && (t.text == "(" || t.text == "[" || t.text == "{"):
 			depth++
 		case t.kind == tPunct && (t.text == ")" || t.text == "]" || t.text == "}"):
 			if depth--; depth == 0 {
-				return p.is(n+1, ".") && p.peek(n+2).kind == tName && p.peek(n+2).text == "each" && p.is(n+3, "|")
+				return n
 			}
 		}
 	}
+}
+
+// method is whether the ( at n closes before .name, as in
+// lookup('k').each |$x| { } or lookup('classes').include.
+func (p *parser) method(n int, name string) bool {
+	c := p.closeAt(n)
+	return p.is(c+1, ".") && p.peek(c+2).kind == tName && p.peek(c+2).text == name
 }
 
 // lambda reads each's lambda, |params| { body }, into s.

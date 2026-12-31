@@ -1,0 +1,24 @@
+lookup_options:
+  optu: {merge: unique}
+  optf: {merge: first}
+  optd: {merge: deep}
+  opth: {merge: hash}
+  optko: {merge: {strategy: deep, knockout_prefix: '--'}}
+  sdeep: {merge: deep}
+classes: [m::a, m::b]
+optu: [m::a]
+optf: [m::a]
+optd: [m::a]
+opth: [m::a]
+optko: [m::a, m::b]
+s: m::a
+sdeep: m::a
+mixed: m::a
+nested: [[m::a, m::b], m::c]
+caps: ['M::A', '::m::b', m::a]
+empty: ['']
+nul: ~
+ints: [1]
+cfg: {classes: [m::a]}
+"cfg.classes": [m::b]
+elist: []
