@@ -402,12 +402,12 @@ set -euo pipefail
 # bounded, grows the converters from 5,711,677 bytes at a18fda14, PR
 # 13b's head, to 5,746,464 bytes locally on PR 13c's branch. 2,536 bytes
 # to spare.
-# 5,769 KB (31 Dec 2026): mapped_paths (#541, PR 13 part d), a list
+# 5,772 KB (31 Dec 2026): mapped_paths (#541, PR 13 part d), a list
 # fact's one layer for each item in host data, -class lookups and
 # classification, with the fixes from its scan, grows the converters
-# from 5,746,464 bytes at 1d493e72, PR 13c's head, to 5,763,223 bytes
-# locally on PR 13d's branch. 5,777 bytes to spare.
-converter_budget=5769000
+# from 5,746,464 bytes at 1d493e72, PR 13c's head, to 5,766,453 bytes
+# locally on PR 13d's branch. 5,547 bytes to spare.
+converter_budget=5772000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -651,7 +651,7 @@ converter_budget=5769000
 # 3,519 KB (31 Dec 2026): mapped_paths (#541, PR 13 part d), the
 # command's help for it and hostdata's empty lists and . and .., grows
 # the rest from 3,512,685 bytes at 1d493e72, PR 13c's head, to
-# 3,514,678 bytes locally on PR 13d's branch. 4,322 bytes to spare.
+# 3,515,040 bytes locally on PR 13d's branch. 3,960 bytes to spare.
 rest_budget=3519000
 
 root=$(cd "$(dirname "$0")/.." && pwd)

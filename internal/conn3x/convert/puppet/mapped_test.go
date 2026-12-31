@@ -18,6 +18,8 @@ import (
 
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet/pp"
 	"github.com/opentofu/opentofu/internal/conn3x/hostdata"
 )
 
@@ -45,7 +47,7 @@ func TestMappedMatchesOpenVox(t *testing.T) {
 		}
 		want[env][node] = w
 	}
-	if len(want) != 11 {
+	if len(want) != 13 {
 		t.Fatalf("OpenVox looked up %d repos", len(want))
 	}
 	// Hosts whose every key must settle with their facts, but for what
@@ -54,6 +56,7 @@ func TestMappedMatchesOpenVox(t *testing.T) {
 		"mapped":    "h1 h2 h3 h4 h5 h6 h7",
 		"mapped2":   "webdb dup bool float num numfirst subweb hash",
 		"mapped_ns": "n1", "mapped_idx": "n1", "mapped_str": "n1", "mapped_sp": "n1", "mapped_mark": "n1",
+		"mapped_fallback": "n1", "mapped_fallback_above": "n1",
 	}
 	for _, env := range slices.Sorted(maps.Keys(want)) {
 		nodes := want[env]
@@ -274,7 +277,7 @@ func TestMappedNeedsFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := ConvertClass(repo, "a")
-	if err != nil || len(res.Review) == 0 || !strings.Contains(res.Review[0].Reason, "maps a list fact with mapped_paths") {
+	if err != nil || len(res.Review) == 0 || !strings.Contains(res.Review[0].Reason, "may be set in any data file a mapped level") {
 		t.Errorf("%v, review %v", err, res.Review)
 	}
 	s, done := probeScope(t, repo, map[string]any{"hx": map[string]any{"os": map[string]any{"family": "RedHat"}, "services": []any{"../svc/db"}}})
@@ -296,6 +299,52 @@ func TestMappedNeedsFacts(t *testing.T) {
 	defer doneo()
 	if v, why, _ := so.fromHiera("lk_ord", nil, "", false); why == "" {
 		t.Errorf("settled lk_ord %#v, where OpenVox reads svc/my svc.yaml", asJSON(v))
+	}
+	// Without the host's items, a key only a file an item such as ..
+	// reaches sets, data/c.yaml, isn't taken as unset.
+	upRepo := t.TempDir()
+	if err := os.CopyFS(upRepo, os.DirFS(filepath.Join("testdata", "mapped2"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := mkWrite(filepath.Join(upRepo, "modules", "a", "manifests", "init.pp"), "class a {\n  file { '/srv/r': content => lookup('k_up', String, 'first', 'dflt') }\n}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := ConvertClass(upRepo, "a"); err != nil || len(res.Review) == 0 || !strings.Contains(res.Review[0].Reason, "may be set in any data file a mapped level") {
+		t.Errorf("k_up without -facts: %v, review %v", err, res.Review)
+	}
+	// The same through classification and an interpolation's lookup, and
+	// in the host data -hiera fills.
+	if err := mkWrite(filepath.Join(upRepo, "data", "common.yaml"), "ord: common\nk_common: c\nlk_up: \"u-%{lookup('k_up')}\"\n"); err != nil {
+		t.Fatal(err)
+	}
+	ur, err := os.OpenRoot(upRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ur.Close()
+	uh, err := loadHiera(ur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names, why, _ := uh.hostClasses(&classLookup{key: "k_up", hasDef: true, def: pp.Value{Kind: pp.Array}}, "hx", nil); why == "" {
+		t.Errorf("classified hx as %v by k_up without its facts", names)
+	}
+	if v, why, _ := uh.valueOf("k_up", uh.ctxFor(false, "hx", nil)); why == "" {
+		t.Errorf("an interpolation read k_up as %#v without the host's facts", v)
+	}
+	if hres, err := ConvertHiera(upRepo); err != nil || strings.Contains(string(hres.Files["data/common.yaml"]), "lk_up") {
+		t.Errorf("%v: -hiera filled lk_up:\n%s", err, hres.Files["data/common.yaml"])
+	}
+	// A file only an odd item names is reviewed in -hiera, unless a level
+	// names it exactly.
+	for repo, want := range map[string]bool{mappedRepo(t, "mapped2"): true, filepath.Join("testdata", "mapped_fallback"): false} {
+		hres, err := ConvertHiera(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.ContainsFunc(hres.Review, func(is convert.Issue) bool { return is.Task == unnamedFile }); got != want {
+			t.Errorf("%s: unnamed file reviewed %v, want %v: %v", repo, got, want, hres.Review)
+		}
 	}
 	ctl, err := os.OpenRoot(filepath.Join("testdata", "ctlhiera"))
 	if err != nil {

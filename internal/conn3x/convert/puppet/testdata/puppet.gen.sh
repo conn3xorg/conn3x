@@ -858,7 +858,7 @@ mapped)
 	printf '{'
 	nsep=''
 	for env in mapped mapped2 mapped_ns mapped_idx mapped_shadow mapped_str mapped_sp mapped_colons mapped_twice \
-		mapped_trusted mapped_mark; do
+		mapped_trusted mapped_mark mapped_fallback mapped_fallback_above; do
 		for f in $env/facts/*.json; do
 			node=$(basename "$f" .json)
 			printf '%s\n  "%s %s": {' "$nsep" "$env" "$node"

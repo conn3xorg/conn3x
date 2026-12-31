@@ -549,6 +549,33 @@ func (c *catalog) hieraFor(h string, at map[string]any) (val any, found, filled 
 	return nil, false, true, ""
 }
 
+// mappedWhy is why, without each host's items, the values sets of a key
+// may not be what Puppet reads: a mapped level's item, such as .. or
+// "../common", can name any data file, so only a value a level above the
+// first mapped one sets for every host is sure.
+func (h *hiera) mappedWhy(sets []setAt) string {
+	if len(h.lists) == 0 {
+		return ""
+	}
+	first := slices.IndexFunc(h.lines, h.mapped)
+	for _, a := range sets {
+		if r := slices.Index(h.lines, h.layerOf[a.file]); r >= 0 && r < first && !strings.Contains(h.lines[r], "{") {
+			return ""
+		}
+	}
+	return "may be set in any data file a mapped level's item names, such as by .. or \"\", where no level above the first mapped one sets it for every host; -facts says what each host's items name"
+}
+
+// mapped is whether line is a mapped_paths level's.
+func (h *hiera) mapped(line string) bool {
+	for k := range h.lists {
+		if strings.Contains(line, "{"+k+"}") {
+			return true
+		}
+	}
+	return false
+}
+
 // maxListItems bounds the items of a list fact a mapped_paths level walks.
 const maxListItems = 1000
 

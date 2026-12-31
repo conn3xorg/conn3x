@@ -497,5 +497,15 @@
   "mapped_mark n1": {
     "a": {"value": "mark"},
     "b": {"value": "common"}
+  },
+  "mapped_fallback n1": {
+    "kf": {"value": "fallback"},
+    "ka": {"value": "web"},
+    "kc": {"value": "c"}
+  },
+  "mapped_fallback_above n1": {
+    "kf": {"value": "fallback"},
+    "ka": {"value": "fallback"},
+    "kc": {"value": "c"}
   }
 }

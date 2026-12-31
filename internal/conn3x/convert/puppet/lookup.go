@@ -175,20 +175,17 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 		}
 		return pp.Value{}, as + "differs by host once interpolated, and the converter fills interpolations only at convert time", true
 	}
-	if len(sets) == 0 && len(h.lists) > 0 {
+	if len(sets) == 0 && s.c.facts != nil && len(h.lists) > 0 && s.c.hieraGap() == "" {
 		// A file an item of a mapped list names that the converter
 		// doesn't read may set it: the host's items say whether one does.
-		if s.c.facts == nil {
-			if h.unnamed {
-				return pp.Value{}, as + "may be set in a file an item of a mapped list names, which the converter doesn't read; -facts says whether a host's items name one", true
-			}
-		} else if s.c.hieraGap() == "" {
-			if v, why, found, ok := s.hieraOnHosts(key, dig, nil, auto, false); ok {
-				return v, why, found
-			}
+		if v, why, found, ok := s.hieraOnHosts(key, dig, nil, auto, false); ok {
+			return v, why, found
 		}
 	}
 	if len(sets) == 0 {
+		if why := h.mappedWhy(nil); why != "" {
+			return pp.Value{}, as + why, true
+		}
 		return pp.Value{}, "", false
 	}
 	if len(sets) > maxHostValues {
@@ -207,6 +204,9 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 		if v, why, found, ok := s.hieraOnHosts(key, dig, sets, auto, false); ok {
 			return v, why, found
 		}
+	}
+	if why := h.mappedWhy(sets); why != "" {
+		return pp.Value{}, as + why, true
 	}
 	// Highest priority first.
 	rank := func(a setAt) int { return slices.Index(h.lines, h.layerOf[a.file]) }

@@ -154,6 +154,10 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 		if why != "" {
 			return nil, as + why, false
 		}
+		if !ok && h.mapped(line) {
+			// Without the host's items, a mapped level may name any file.
+			return nil, as + "is read past a mapped level, whose items may name any data file; -facts says what each host's name", false
+		}
 		if !ok {
 			// A file sets the key that this level may name for the host.
 			re := linePattern(line)

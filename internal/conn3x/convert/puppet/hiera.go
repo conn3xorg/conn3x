@@ -147,9 +147,9 @@ type hiera struct {
 	mergeAt map[string][]setAt
 	// lists are the placeholders a mapped_paths level fills, one layer
 	// for each item, by the fact whose list fills each.
-	lists     map[string]string
-	pathsMemo map[string]pathsMemo // linePaths' answers, by line and certname
-	unnamed   bool                 // a file only such an item names isn't copied
+	lists        map[string]string
+	pathsMemo    map[string]pathsMemo // linePaths' answers, by line and certname
+	unnamedFiles map[string]bool      // files only an item host data can't fill names, so far
 	// raw is each key's values that interpolate, by file, as written;
 	// hostWhy is why a key that interpolates differs by host, which host
 	// data can't hold, but a lookup with the host's facts can read.
@@ -221,7 +221,7 @@ func ConvertHiera(repo string) (convert.Result, error) {
 // ConvertHiera describes, and keeps what convert puppet -class looks up.
 func loadHiera(root *os.Root) (*hiera, error) {
 	h := &hiera{root: root, res: convert.Result{Unit: "Hiera key", Files: map[string][]byte{}}, vars: map[string]string{}, copied: map[string]bool{},
-		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}, mergeAt: map[string][]setAt{}, lists: map[string]string{}, pathsMemo: map[string]pathsMemo{},
+		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}, mergeAt: map[string][]setAt{}, lists: map[string]string{}, pathsMemo: map[string]pathsMemo{}, unnamedFiles: map[string]bool{},
 		ctxs: map[string]*ictx{}, pats: map[string]*regexp.Regexp{}, raw: map[string][]setAt{}, plain: map[string][]setAt{}, hostWhy: map[string]string{}, outs: map[string]*outFile{}, lineOf: map[string]int{}}
 	h.res.Notes = append(h.res.Notes, convert.Issue{Task: "global layer", File: "hiera.yaml", Reason: GlobalLayer})
 	mods, err := h.modules()
@@ -243,6 +243,11 @@ func loadHiera(root *os.Root) (*hiera, error) {
 	for _, m := range mods {
 		if err := h.layer(m, path.Base(m)); err != nil {
 			return nil, err
+		}
+	}
+	for _, r := range slices.Sorted(maps.Keys(h.unnamedFiles)) {
+		if !h.copied[r] {
+			h.res.Review = append(h.res.Review, convert.Issue{Task: unnamedFile, File: r, Reason: "is named only by an item of a mapped list that host data can't fill, letters, digits and _ . @ - alone, so it isn't copied"})
 		}
 	}
 	h.fill()
@@ -605,8 +610,8 @@ func (h *hiera) copyMatching(dir, rel string, isJSON bool, mod string) error {
 			h.layerOf[r] = rel
 		}
 		if !d.IsDir() && !match.MatchString(r) && loose != nil && loose.MatchString(r) && !h.copied[r] {
-			h.copied[r], h.unnamed = true, true
-			h.res.Review = append(h.res.Review, convert.Issue{Task: unnamedFile, File: r, Reason: "is named by an item of a mapped list, which host data names files with only letters, digits and _ . @ -, so it isn't copied"})
+			// Not copied yet: a later level may name it exactly.
+			h.unnamedFiles[r] = true
 			return nil
 		}
 		if d.IsDir() || !match.MatchString(r) || h.copied[r] {
