@@ -614,7 +614,7 @@ func convertRoleDir(dir string, outer *outerPlaces, root *os.Root, depsCalled bo
 	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, bigDefaults: map[string]bool{}, lists: map[string][]string{}, listUsed: map[string]bool{}, listLoop: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, secretNames: map[string]bool{}, secretVia: map[string]bool{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
 	c := &converter{dir: dir, outer: outer, root: root, rootDir: dir, role: r, depsCalled: depsCalled, entry: entry, notified: map[string]bool{}, hostModules: hostModules, spent: spent, union: union}
 	spentRole := func() (Result, error) {
-		res := spentResult("the Ansible role "+base, cmp.Or(entryFile(dir, "tasks", cmp.Or(entry["tasks"], "main")), "tasks"))
+		res := spentResult("the Ansible role "+base, cmp.Or(c.entryFile("tasks", cmp.Or(entry["tasks"], "main")), "tasks"))
 		res.Files, res.HCL = map[string][]byte{"main.circuit.hcl": res.HCL}, nil
 		return res, nil
 	}
@@ -628,7 +628,7 @@ func convertRoleDir(dir string, outer *outerPlaces, root *os.Root, depsCalled bo
 	from := ""
 	for _, sub := range []string{"tasks", "vars", "defaults", "handlers"} {
 		if f, ok := entry[sub]; ok {
-			from += ", " + entryFile(dir, sub, f)
+			from += ", " + c.entryFile(sub, f)
 		}
 	}
 	if from != "" {
@@ -1610,17 +1610,20 @@ func (c *converter) otherVarFiles() map[string][]string {
 	return out
 }
 
-// entryFile is the file under the role in dir that sub/f names, as Ansible
+// entryFile is the file under the role that sub/f names, as Ansible
 // finds it: f itself when it has an extension, and otherwise f.yml, f.yaml
-// or f. It's empty when there's none.
-func entryFile(dir, sub, f string) string {
+// or f. It's empty when there's none. Each look goes through the role's
+// root, and one that leads out of it is the file, which reading then
+// refuses, whatever is there (#2547).
+func (c *converter) entryFile(sub, f string) string {
 	names := []string{f}
 	if ext := filepath.Ext(f); ext != ".yml" && ext != ".yaml" && ext != ".json" {
 		names = []string{f + ".yml", f + ".yaml", f + ".json", f}
 	}
+	root, rootDir := c.lookRoot()
 	for _, n := range names {
 		rel := filepath.ToSlash(filepath.Join(sub, n))
-		if st, err := os.Stat(filepath.Join(dir, rel)); err == nil && !st.IsDir() {
+		if st, err := statIn(root, rootDir, c.path(rel), false); err == nil && !st.IsDir() || convert.LinkOut(err) {
 			return rel
 		}
 	}
@@ -1637,15 +1640,18 @@ var roleMainNames = []string{"main.yml", "main.yaml", "main.json", "main"}
 func (c *converter) main(body *hclwrite.Body, sub string) (*yaml.Node, string) {
 	names := roleMainNames
 	if f, ok := c.entry[sub]; ok {
-		names = []string{strings.TrimPrefix(entryFile(c.dir, sub, f), sub+"/")}
+		names = []string{strings.TrimPrefix(c.entryFile(sub, f), sub+"/")}
 	}
+	root, rootDir := c.lookRoot()
 	for _, n := range names {
 		rel := filepath.ToSlash(filepath.Join(sub, n))
-		st, err := os.Stat(c.path(rel))
-		if err != nil {
+		// Through the root: a link out is read, and refused, whatever
+		// is there, so what's outside can't change the output (#2547).
+		st, err := statIn(root, rootDir, c.path(rel), false)
+		if err != nil && !convert.LinkOut(err) {
 			continue
 		}
-		if st.IsDir() {
+		if err == nil && st.IsDir() {
 			c.note(body, sub, rel, 0, "keeps its "+sub+" in a directory of files, which the converter can't read yet")
 			return nil, rel
 		}
