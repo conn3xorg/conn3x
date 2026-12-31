@@ -63,6 +63,7 @@ func (s *scope) setDefaults(st *pp.Stmt, typ, branch string) {
 		return d
 	}
 	b := &st.Bodies[0]
+	s.c.skipRuns(b, at)
 	if len(b.Refused) > 0 {
 		// Under "", which no attribute is named: it reaches every resource.
 		s.rdefs[typ][""] = mk("which set an attribute the reader doesn't take: " + b.Refused[0].Why)
@@ -123,7 +124,7 @@ func (s *scope) takeDefaults(typ string, attrs map[string]pp.Value, own []pp.Att
 	for sc, far := s.near(typ); sc != nil; sc, far = sc.next().near(typ) {
 		work++
 		if s.c.defaultWork+work > maxDefaultWork {
-			return "takes resource defaults through more scopes and attributes than the converter follows in a catalog, " + strconv.Itoa(maxDefaultWork) + " in all", nil, nil
+			return "takes resource defaults through more scopes and attributes than the converter follows in a catalog, " + strconv.Itoa(maxDefaultWork>>20) + " Mi steps in all", nil, nil
 		}
 		across = across || far
 		ds := sc.rdefs[typ]
@@ -316,8 +317,6 @@ func (c *catalog) skipBody(ss []pp.Stmt) {
 			return
 		}
 		switch st := &ss[i]; st.Kind {
-		case pp.Defaults:
-			c.skippedTypes[strings.ToLower(strings.TrimPrefix(st.Name, "::"))] = true
 		case pp.Unknown:
 			c.skippedTypes["*"] = true
 		case pp.Include:
@@ -334,7 +333,11 @@ func (c *catalog) skipBody(ss []pp.Stmt) {
 					c.skipDef(n, pp.Class)
 				}
 			}
-		case pp.Resource:
+		case pp.Resource, pp.Defaults:
+			if bodiesRun(st.Bodies) {
+				c.skippedTypes["*"] = true
+				return
+			}
 			typ := strings.ToLower(strings.TrimPrefix(st.Name, "::"))
 			switch {
 			case typ == "class":
@@ -348,6 +351,8 @@ func (c *catalog) skipBody(ss []pp.Stmt) {
 						c.skipDef(n, pp.Class)
 					}
 				}
+			case st.Kind == pp.Defaults:
+				c.skippedTypes[typ] = true
 			case !builtin[typ]:
 				// A defined type's, or a Forge or custom type's, which
 				// sets no defaults; a define of that name may shadow it.
@@ -356,6 +361,18 @@ func (c *catalog) skipBody(ss []pp.Stmt) {
 		case pp.Chain:
 			c.skipBody(st.Body)
 		default:
+			// An assignment, a test or a case may render a template.
+			vs := []pp.Value{st.Value}
+			for _, b := range st.Branches {
+				if b.Cond != nil {
+					vs = append(vs, *b.Cond)
+				}
+				vs = append(vs, b.Matches...)
+			}
+			if renders(vs...) != "" {
+				c.skippedTypes["*"] = true
+				return
+			}
 			c.skipBody(st.Body)
 			for _, b := range st.Branches {
 				c.skipBody(b.Body)
@@ -382,6 +399,47 @@ func (c *catalog) skipDef(name string, kind pp.StmtKind) {
 		}
 	case kind == pp.Class:
 		c.skippedTypes["*"] = true
+	}
+}
+
+// bodiesRun is whether an attribute of bs renders a template, or is one
+// the reader doesn't take that may run code: either can declare classes.
+func bodiesRun(bs []pp.Body) bool {
+	for _, b := range bs {
+		for _, r := range b.Refused {
+			if r.Runs {
+				return true
+			}
+		}
+		for _, a := range b.Attrs {
+			if renders(a.Value) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// skipRuns is skip for b, as what, when an attribute of it the reader
+// doesn't take may run code: a template or a function may declare any
+// class, under the defaults that reach it.
+func (c *catalog) skipRuns(b *pp.Body, what string) {
+	for _, r := range b.Refused {
+		if r.Runs {
+			c.skip(what+", whose "+strings.Fields(r.Why)[0]+" may run code the reader doesn't take,", nil)
+			return
+		}
+	}
+}
+
+// ran is skip for v, which settle couldn't settle for why, when it
+// renders a template, which may declare any class, as an EPP or ERB
+// template the converter reads in full can't.
+func (s *scope) ran(v pp.Value, why string) {
+	if why != "" {
+		if f := renders(v); f != "" {
+			s.c.skip("the "+f+" at "+s.file+" line "+strconv.Itoa(v.Line)+", which the converter can't read,", nil)
+		}
 	}
 }
 

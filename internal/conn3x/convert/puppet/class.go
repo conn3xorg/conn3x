@@ -859,6 +859,7 @@ func newScope(c *catalog, class, file string, cond []string) *scope {
 func (s *scope) reads(v pp.Value) (pp.Value, string, []string) {
 	mark := len(s.c.usedDefaults)
 	out, why := s.settle(v)
+	s.ran(v, why)
 	read := append([]string(nil), s.c.usedDefaults[mark:]...)
 	return out, why, read
 }
@@ -1043,6 +1044,7 @@ func (s *scope) branchOn(st *pp.Stmt) (int, string) {
 				return i, ""
 			}
 			v, why := s.settle(*br.Cond)
+			s.ran(*br.Cond, why)
 			if why != "" {
 				return 0, "in an " + st.Name + " on line " + strconv.Itoa(br.Line) + " whose test " + why
 			}
@@ -1053,6 +1055,7 @@ func (s *scope) branchOn(st *pp.Stmt) (int, string) {
 		return -1, ""
 	}
 	subject, why := s.settle(st.Value)
+	s.ran(st.Value, why)
 	if why != "" {
 		return 0, "in a case on line " + strconv.Itoa(st.Line) + " whose subject " + why
 	}
@@ -1172,6 +1175,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 		b := &st.Bodies[bi]
 		s.c.usedDefaults = append([]string(nil), s.cond...)
 		tv, why := s.settle(b.Title)
+		s.ran(b.Title, why)
 		titles, ok := titlesOf(tv)
 		if why == "" && !ok {
 			why = "isn't text or a list of text"
@@ -1196,6 +1200,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 		var bwhy, secret string
 		if len(b.Refused) > 0 {
 			bwhy = "has an attribute the reader doesn't take: " + b.Refused[0].Why
+			s.c.skipRuns(b, typeName(st.Name)+" at "+s.file+" line "+strconv.Itoa(b.Line))
 		}
 		for _, a := range b.Attrs {
 			s.c.whole = hostAttr(typ, a.Name)

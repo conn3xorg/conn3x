@@ -5,6 +5,7 @@ package pp
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -1007,5 +1008,20 @@ func TestReadDuplicateKeyNested(t *testing.T) {
 		if !ok || len(k) > 20*len(src) {
 			t.Errorf("%d-byte key for %d bytes of manifest", len(k), len(src))
 		}
+	}
+}
+
+// An attribute the reader doesn't take runs code when its value calls a
+// function that isn't pure, or include, contain or require, which may
+// declare classes, as a template does.
+func TestRefusalRuns(t *testing.T) {
+	f := Read("f.pp", "file { '/a':\n  content => inline_template('x'),\n  mode +> 'x',\n  owner => split('a', 'b'),\n  group => include('y'),\n  backup => \"${inline_epp('z')}\",\n}\n")
+	got := map[string]bool{}
+	for _, r := range f.Stmts[0].Bodies[0].Refused {
+		got[strings.Fields(r.Why)[0]] = r.Runs
+	}
+	want := map[string]bool{"content": true, "adds": false, "owner": false, "group": true, "backup": true}
+	if !maps.Equal(got, want) {
+		t.Errorf("runs %v, want %v", got, want)
 	}
 }

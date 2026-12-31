@@ -202,11 +202,15 @@ type Branch struct {
 	Body    []Stmt
 }
 
-// Refusal is a line and what's on it the reader doesn't take.
+// Refusal is a line and what's on it the reader doesn't take. Runs is,
+// for an attribute, whether its value may run code that declares
+// classes or resources: it isn't plain (see plain), or it calls include,
+// contain or require.
 type Refusal struct {
 	File string
 	Line int
 	Why  string
+	Runs bool
 }
 
 func (r Refusal) String() string { return r.File + ":" + strconv.Itoa(r.Line) + ": " + r.Why }
@@ -275,7 +279,7 @@ var valueFuncs = map[string]bool{"lookup": true, "epp": true, "template": true, 
 // Read reads src, a Puppet manifest, as the file name.
 func Read(name, src string) File {
 	whole := func(line int, why string) File {
-		return File{Name: name, Refused: []Refusal{{name, line, why}}}
+		return File{Name: name, Refused: []Refusal{{File: name, Line: line, Why: why}}}
 	}
 	if len(src) > maxSize {
 		return whole(1, "is larger than "+strconv.Itoa(maxSize)+" bytes")
@@ -299,7 +303,7 @@ func Read(name, src string) File {
 		p.fail(t.line, "has "+describe(t)+" with nothing open")
 	}
 	if p.more > 0 {
-		p.refused = append(p.refused, Refusal{name, p.moreLine, "has " + strconv.Itoa(p.more) + " more things the reader doesn't take"})
+		p.refused = append(p.refused, Refusal{File: name, Line: p.moreLine, Why: "has " + strconv.Itoa(p.more) + " more things the reader doesn't take"})
 	}
 	if p.fatal {
 		stmts = nil
@@ -347,7 +351,7 @@ func (p *parser) is(n int, text string) bool {
 }
 
 func (p *parser) refuse(line int, why string) Refusal {
-	r := Refusal{p.file, line, why}
+	r := Refusal{File: p.file, Line: line, Why: why}
 	if len(p.refused) < maxRefusals {
 		p.refused = append(p.refused, r)
 	} else {
@@ -362,7 +366,7 @@ func (p *parser) refuse(line int, why string) Refusal {
 // fail refuses the whole file: its one refusal is why.
 func (p *parser) fail(line int, why string) {
 	if !p.fatal {
-		p.refused = []Refusal{{p.file, line, why}}
+		p.refused = []Refusal{{File: p.file, Line: line, Why: why}}
 		p.more = 0
 	}
 	p.fatal = true
@@ -478,6 +482,26 @@ func init() {
 		Struct Timespan Timestamp Tuple Undef Variant`) {
 		dataTypes[t] = true
 	}
+}
+
+// runs is whether toks, a value the reader skipped, may run code that
+// declares classes or resources, as a template does: they aren't plain,
+// or call include, contain or require, which plain lets pass.
+func runs(toks []token) bool {
+	if !plain(toks) {
+		return true
+	}
+	for _, t := range toks {
+		if t.kind == tName && (t.text == "include" || t.text == "contain" || t.text == "require") {
+			return true
+		}
+		for _, p := range t.parts {
+			if p.interp && runs(p.toks) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // plain is whether every token of a statement the reader skipped is one
@@ -1221,7 +1245,9 @@ func (p *parser) attrs(b *Body) *refusal {
 		if why != "" {
 			p.i, p.depth = start, depth
 			p.skipTo(",", ";")
-			b.Refused = append(b.Refused, p.refuse(n.line, why))
+			r := p.refuse(n.line, why)
+			r.Runs = runs(p.toks[start:p.i])
+			b.Refused = append(b.Refused, r)
 		}
 		if p.is(0, ",") {
 			p.next()
