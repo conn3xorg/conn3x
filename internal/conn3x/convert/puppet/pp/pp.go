@@ -1519,9 +1519,11 @@ func (p *parser) hash(open token) (Value, *refusal) {
 
 // literalKey is a hash key as Puppet compares literal ones, or false
 // when it isn't one: a bare word and a quoted string are the same key,
-// 1 and 0x1 too, 1.0 and 1e0, and a type and its name in lower case
-// (String and 'string'); 1 and 1.0 aren't, nor true and 'true'. A hash
-// key's own entries compare in any order.
+// 1 and 0x1 too, 1.0 and 1e0, 0.0 and -0.0, and a type and its name in
+// lower case (String and 'string'); a type with parameters is the list of
+// them (Array[String] and ['string']). 1 and 1.0 aren't the same, nor
+// true and 'true'. A hash key's own entries compare in any order.
+// Members are length-prefixed, so the key grows linearly with nesting.
 func literalKey(k Value) (string, bool) {
 	if k.paren { // Puppet doesn't count ('a') as literal
 		return "", false
@@ -1532,8 +1534,7 @@ func literalKey(k Value) (string, bool) {
 	case Int:
 		return "i" + strconv.FormatInt(k.Int, 10), true
 	case Float:
-		// shortcut: 0.0 and -0.0 are left unchecked, as which Ruby counts equal wasn't recorded.
-		return "f" + strconv.FormatFloat(k.Float, 'g', -1, 64), k.Float != 0
+		return "f" + strconv.FormatFloat(k.Float+0, 'g', -1, 64), true // +0 makes -0.0 0.0
 	case Bool:
 		return "b" + strconv.FormatBool(k.Bool), true
 	case Undef:
@@ -1543,30 +1544,45 @@ func literalKey(k Value) (string, bool) {
 	case Regex:
 		return "r" + k.Str, true
 	case Type:
-		return "s" + strings.ToLower(k.Str), k.Items == nil
-	case Array, Hash:
+		if k.Items == nil {
+			return "s" + strings.ToLower(k.Str), true
+		}
+		return listKey(k.Items)
+	case Array:
+		return listKey(k.Items)
+	case Hash:
 		parts := make([]string, 0, len(k.Items))
 		for i, it := range k.Items {
+			kk, ok := literalKey(k.Keys[i])
+			if !ok {
+				return "", false
+			}
 			v, ok := literalKey(it)
 			if !ok {
 				return "", false
 			}
-			if k.Kind == Hash {
-				kk, ok := literalKey(k.Keys[i])
-				if !ok {
-					return "", false
-				}
-				v = strconv.Quote(kk) + "=" + strconv.Quote(v)
-			}
-			parts = append(parts, strconv.Quote(v))
+			parts = append(parts, lenPrefix(lenPrefix(kk)+lenPrefix(v)))
 		}
-		if k.Kind == Hash {
-			slices.Sort(parts)
-		}
-		return string(rune('A'+k.Kind)) + strings.Join(parts, ","), true
+		slices.Sort(parts)
+		return "h" + strings.Join(parts, ""), true
 	}
 	return "", false
 }
+
+func listKey(items []Value) (string, bool) {
+	var b strings.Builder
+	b.WriteString("a")
+	for _, it := range items {
+		v, ok := literalKey(it)
+		if !ok {
+			return "", false
+		}
+		b.WriteString(lenPrefix(v))
+	}
+	return b.String(), true
+}
+
+func lenPrefix(s string) string { return strconv.Itoa(len(s)) + ":" + s }
 
 // str reads a string token's parts. Each interpolation must be a variable,
 // with [] reads or not: ${x} and ${facts['os']} read $x and $facts.

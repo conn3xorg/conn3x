@@ -964,10 +964,36 @@ func TestReadDuplicateKeyKinds(t *testing.T) {
 		{"$h = {{} => 1, {} => 2}", true},
 		{"$h = {[1.0] => 1, [1e0] => 2}", true},
 		{"$h = {-1.0 => 1, -1e0 => 2}", true},
+		{"$h = {0.0 => 1, 0.0 => 2}", true},
+		{"$h = {0.0 => 1, -0.0 => 2}", true},
+		{"$h = {[0.0] => 1, [-0.0] => 2}", true},
+		{"$h = {Array[String] => 1, Array[String] => 2}", true},
+		{"$h = {Array[String] => 1, Hash[String] => 2}", true},
+		{"$h = {Array[String] => 1, ['string'] => 2}", true},
+		{"$h = {File['/x'] => 1, ['/x'] => 2}", true},
+		{"$h = {Array[String] => 1, Array => 2}", false},
 	} {
 		f := Read("f.pp", c.src)
 		if got := strings.Contains(dump(f), "more than once in a hash"); got != c.refused {
 			t.Errorf("%s: %s", c.src, dump(f))
+		}
+	}
+}
+
+// A key nested deep stays as long as its text, give or take a few bytes a
+// level: OpenVox takes {[[[...1...]]] => 1} 40 deep and a hash key 16 deep.
+func TestReadDuplicateKeyNested(t *testing.T) {
+	for _, src := range []string{
+		"$h = {" + strings.Repeat("[", 40) + "1" + strings.Repeat("]", 40) + " => 1}",
+		"$h = {" + strings.Repeat("{", 16) + "1 => 1" + strings.Repeat("} => 1", 15) + "} => 1}",
+	} {
+		f := Read("f.pp", src)
+		if strings.Contains(dump(f), "REFUSED") {
+			t.Fatalf("%s: %s", src, dump(f))
+		}
+		k, ok := literalKey(f.Stmts[0].Value.Keys[0])
+		if !ok || len(k) > 20*len(src) {
+			t.Errorf("%d-byte key for %d bytes of manifest", len(k), len(src))
 		}
 	}
 }
