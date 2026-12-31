@@ -6,6 +6,7 @@ package provider
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
@@ -51,5 +52,22 @@ func TestHostDataFunction(t *testing.T) {
 	}
 	if resp := hostData([]cty.Value{cty.StringVal(dir), cty.StringVal("nope")}); resp.Error == nil {
 		t.Error("vars as a string passed")
+	}
+	// An empty list, as a tuple or a list, names no layer, where a var
+	// left out is an error.
+	for _, empty := range []cty.Value{cty.EmptyObjectVal, cty.MapValEmpty(cty.String)} {
+		resp := hostData([]cty.Value{cty.StringVal(dir), cty.ObjectVal(map[string]cty.Value{"host": cty.StringVal("web2"), "group": empty})})
+		if resp.Error == nil || !strings.Contains(resp.Error.Error(), "{group}") {
+			t.Errorf("an empty map for group: %v, want vars that don't set it", resp.Error)
+		}
+	}
+	for _, empty := range []cty.Value{cty.EmptyTupleVal, cty.ListValEmpty(cty.String), cty.SetValEmpty(cty.String)} {
+		resp := hostData([]cty.Value{cty.StringVal(dir), cty.ObjectVal(map[string]cty.Value{"host": cty.StringVal("web2"), "group": empty})})
+		if resp.Error != nil {
+			t.Fatalf("%#v: %v", empty, resp.Error)
+		}
+		if v := resp.Result.GetAttr("values").GetAttr("workers"); !v.RawEquals(cty.NumberIntVal(2)) {
+			t.Errorf("no groups: workers = %#v, want common's 2", v)
+		}
 	}
 }

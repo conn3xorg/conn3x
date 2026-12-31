@@ -1,0 +1,3 @@
+---
+role: cache
+ports: [6379]

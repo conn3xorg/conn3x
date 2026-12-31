@@ -1,0 +1,12 @@
+---
+version: 5
+defaults:
+  datadir: data
+  data_hash: yaml_data
+hierarchy:
+  - name: Fallback
+    path: "svc/all svc.yaml"
+  - name: A
+    mapped_paths: [facts.services, s, "svc/%{s}.yaml"]
+  - name: Common
+    path: "common.yaml"

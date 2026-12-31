@@ -1,0 +1,14 @@
+---
+version: 5
+defaults:
+  datadir: data
+  data_hash: yaml_data
+hierarchy:
+  - name: "Per node"
+    path: "nodes/%{trusted.certname}.yaml"
+  - name: "Per service"
+    mapped_paths: [facts.services, svc, "svc/%{svc}.yaml"]
+  - name: "Per service and OS family"
+    mapped_paths: [facts.services, svc, "svcos/%{facts.os.family}/%{svc}.yaml"]
+  - name: "Common"
+    path: "common.yaml"

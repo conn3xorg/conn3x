@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"reflect"
 	"regexp"
 	"slices"
@@ -482,7 +483,10 @@ func (s *scope) hieraOnHosts(key string, dig []string, sets []setAt, auto, fill 
 	}
 	var got any
 	for i, h := range slices.Sorted(maps.Keys(c.facts)) {
-		val, f, filled := c.hieraFor(h, at)
+		val, f, filled, why := c.hieraFor(h, at)
+		if why != "" {
+			return v, "is looked up in Hiera as " + key + ", which on " + masked(h) + " " + why, true, true
+		}
 		if !filled {
 			return v, "", false, false
 		}
@@ -524,18 +528,151 @@ func (s *scope) hieraOnHosts(key string, dig []string, sets []setAt, auto, fill 
 
 // hieraFor is the value of the first level, by priority, that sets the key
 // whose values by file are at, on host h; filled is false when one of the
-// hierarchy's placeholders can't be filled from h's certname and facts.
-func (c *catalog) hieraFor(h string, at map[string]any) (val any, found, filled bool) {
+// hierarchy's placeholders can't be filled from h's certname and facts,
+// and why is set when a level above the value may read a file the
+// converter doesn't.
+func (c *catalog) hieraFor(h string, at map[string]any) (val any, found, filled bool, why string) {
 	for _, line := range c.hiera.lines {
-		p, ok := fillLine(line, h, c.facts[h])
-		if !ok {
-			return nil, false, false
+		ps, ok, why := c.hiera.linePaths(line, h, c.facts[h])
+		switch {
+		case why != "":
+			return nil, false, true, why
+		case !ok:
+			return nil, false, false, ""
 		}
-		if v, ok := at[p]; ok {
-			return v, true, true
+		for _, p := range ps {
+			if v, ok := at[p]; ok {
+				return v, true, true, ""
+			}
 		}
 	}
-	return nil, false, true
+	return nil, false, true, ""
+}
+
+// mappedWhy is why, without each host's items, the values sets of a key
+// may not be what Puppet reads: a mapped level's item, such as .. or
+// "../common", can name any data file, so only a value a level above the
+// first mapped one sets for every host is sure.
+func (h *hiera) mappedWhy(sets []setAt) string {
+	if len(h.lists) == 0 {
+		return ""
+	}
+	first := slices.IndexFunc(h.lines, h.mapped)
+	for _, a := range sets {
+		if r := slices.Index(h.lines, h.layerOf[a.file]); r >= 0 && r < first && !strings.Contains(h.lines[r], "{") {
+			return ""
+		}
+	}
+	return "may be set in any data file a mapped level's item names, such as by .. or \"\", where no level above the first mapped one sets it for every host; -facts says what each host's items name"
+}
+
+// mapped is whether line is a mapped_paths level's.
+func (h *hiera) mapped(line string) bool {
+	for k := range h.lists {
+		if strings.Contains(line, "{"+k+"}") {
+			return true
+		}
+	}
+	return false
+}
+
+// maxListItems bounds the items of a list fact a mapped_paths level walks.
+const maxListItems = 1000
+
+// pathsMemo is what linePaths found for a line on a host.
+type pathsMemo struct {
+	paths []string
+	ok    bool
+	why   string
+}
+
+// linePaths are the data files line names on the host certname, with
+// facts, in order: one for each item of a list a mapped_paths level walks,
+// as mapped.openvox.json records, an item as its text; none where the
+// host lacks the fact or it's a hash. ok is false when a placeholder
+// can't be filled for want of the host's facts; why is set when an item
+// names a file the converter can't read the same, which may set any key.
+func (h *hiera) linePaths(line, cert string, facts map[string]any) ([]string, bool, string) {
+	id := line + "\x00" + cert
+	if m, ok := h.pathsMemo[id]; ok && facts != nil {
+		return m.paths, m.ok, m.why
+	}
+	paths, ok, why := h.walkLine(line, cert, facts)
+	if facts != nil {
+		h.pathsMemo[id] = pathsMemo{paths, ok, why}
+	}
+	return paths, ok, why
+}
+
+func (h *hiera) walkLine(line, cert string, facts map[string]any) ([]string, bool, string) {
+	for _, m := range placeholder.FindAllStringSubmatch(line, -1) {
+		fact := h.lists[m[1]]
+		if fact == "" {
+			continue
+		}
+		if facts == nil {
+			return nil, false, ""
+		}
+		as := "maps facts." + fact + " at the level " + line + ", "
+		var keys []pp.Value
+		for _, k := range strings.Split(fact, ".") {
+			if n, err := strconv.Atoi(k); err == nil && n >= 0 {
+				keys = append(keys, pp.Value{Kind: pp.Int, Int: int64(n)}) // an index, as facts.roles.0
+			} else {
+				keys = append(keys, pp.Value{Kind: pp.String, Str: k})
+			}
+		}
+		var items []any
+		switch x, _ := dig(facts, keys); x := x.(type) {
+		case nil, map[string]any:
+		case []any:
+			items = x
+		case string:
+			items = []any{x}
+		default:
+			return nil, true, as + "which is a single number or boolean, where OpenVox fails every lookup"
+		}
+		h.work += len(items)
+		switch {
+		case len(items) > maxListItems:
+			return nil, true, as + "a list of more than " + strconv.Itoa(maxListItems) + " items, more than the converter walks"
+		case h.work > maxInterpWork:
+			return nil, true, as + "past the run's " + strconv.Itoa(maxInterpWork>>20) + " MB interpolation budget"
+		}
+		var out []string
+		for _, it := range items {
+			var s string
+			switch x := it.(type) {
+			case string:
+				s = x
+			case int64:
+				s = strconv.FormatInt(x, 10)
+			case float64:
+				s = rubyFloat(x)
+			case bool:
+				s = strconv.FormatBool(x)
+			}
+			switch {
+			case strings.ContainsRune(s, 0):
+				return nil, true, as + "an item with a NUL, where OpenVox fails every lookup"
+			case !pathValue.MatchString(s):
+				// Such as "", undef, a list or "my svc", which name files host
+				// data can't, as OpenVox reads them.
+				return nil, true, as + "an item that names a file other than by letters, digits and _ . @ -, which the converter doesn't read the same"
+			}
+			p, ok := fillLine(strings.ReplaceAll(line, m[0], s), cert, facts)
+			if !ok {
+				return nil, false, ""
+			}
+			if path.Clean(p) != p {
+				return nil, true, as + "an item, " + strconv.Quote(s) + ", that names a file by another path, which the converter doesn't follow"
+			}
+			out = append(out, p)
+		}
+		return out, true, ""
+	}
+	p, ok := fillLine(line, cert, facts)
+	return []string{p}, ok, ""
 }
 
 // fillLine is the data file line names on the host certname, with facts,

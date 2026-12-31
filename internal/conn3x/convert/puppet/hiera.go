@@ -145,6 +145,11 @@ type hiera struct {
 	merged  map[string]bool
 	// mergeAt is the merge each data file's lookup_options give a key.
 	mergeAt map[string][]setAt
+	// lists are the placeholders a mapped_paths level fills, one layer
+	// for each item, by the fact whose list fills each.
+	lists        map[string]string
+	pathsMemo    map[string]pathsMemo // linePaths' answers, by line and certname
+	unnamedFiles map[string]bool      // files only an item host data can't fill names, so far
 	// raw is each key's values that interpolate, by file, as written;
 	// hostWhy is why a key that interpolates differs by host, which host
 	// data can't hold, but a lookup with the host's facts can read.
@@ -216,7 +221,7 @@ func ConvertHiera(repo string) (convert.Result, error) {
 // ConvertHiera describes, and keeps what convert puppet -class looks up.
 func loadHiera(root *os.Root) (*hiera, error) {
 	h := &hiera{root: root, res: convert.Result{Unit: "Hiera key", Files: map[string][]byte{}}, vars: map[string]string{}, copied: map[string]bool{},
-		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}, mergeAt: map[string][]setAt{},
+		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}, mergeAt: map[string][]setAt{}, lists: map[string]string{}, pathsMemo: map[string]pathsMemo{}, unnamedFiles: map[string]bool{},
 		ctxs: map[string]*ictx{}, pats: map[string]*regexp.Regexp{}, raw: map[string][]setAt{}, plain: map[string][]setAt{}, hostWhy: map[string]string{}, outs: map[string]*outFile{}, lineOf: map[string]int{}}
 	h.res.Notes = append(h.res.Notes, convert.Issue{Task: "global layer", File: "hiera.yaml", Reason: GlobalLayer})
 	mods, err := h.modules()
@@ -240,6 +245,11 @@ func loadHiera(root *os.Root) (*hiera, error) {
 			return nil, err
 		}
 	}
+	for _, r := range slices.Sorted(maps.Keys(h.unnamedFiles)) {
+		if !h.copied[r] {
+			h.res.Review = append(h.res.Review, convert.Issue{Task: unnamedFile, File: r, Reason: "is named only by an item of a mapped list that host data can't fill, letters, digits and _ . @ - alone, so it isn't copied"})
+		}
+	}
 	h.fill()
 	for _, rel := range slices.Sorted(maps.Keys(h.outs)) {
 		if err := h.write(rel, h.outs[rel]); err != nil {
@@ -259,11 +269,14 @@ const hostdataHierarchy = "hierarchy.yaml"
 func (h *hiera) hierarchy() []byte {
 	var b bytes.Buffer
 	b.WriteString("# Hiera's environment and module layers, converted by conn3x convert puppet -hiera.\n# " + HieraPlainText + "\n")
-	if len(h.vars) > 0 {
+	if len(h.vars)+len(h.lists) > 0 {
 		b.WriteString("# Pass these to provider::conn3x::hostdata as vars, with " + hostFacts + " changed to the host's conn3x_host data source:\n")
 		for _, k := range slices.Sorted(maps.Keys(h.vars)) {
 			fmt.Fprintf(&b, "#   %s: %s\n", k, h.vars[k])
 		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(h.lists)) {
+		fmt.Fprintf(&b, "#   %s: the host's facts.%s, a list, one layer for each item, in order, which conn3x_host doesn't read: pass it yourself, [] for none, and numbers and booleans as their text, with tostring\n", k, h.lists[k])
 	}
 	for _, is := range [][]convert.Issue{h.res.Review, h.res.Notes} {
 		for _, i := range is {
@@ -429,13 +442,18 @@ func (h *hiera) level(base, mod string, defaults, l level) string {
 	if l.Path != "" {
 		paths = []string{l.Path}
 	}
+	listVar, listFact := "", ""
+	if l.MappedPaths.Kind != 0 {
+		var why string
+		if paths, listVar, listFact, why = mappedPaths(l.MappedPaths, paths); why != "" {
+			return why
+		}
+	}
 	switch {
 	case l.Glob.Kind != 0 || l.Globs.Kind != 0:
 		return "names its files with glob, which host data doesn't match"
 	case l.URI.Kind != 0 || l.URIs.Kind != 0:
 		return "names a uri, which isn't a data file"
-	case l.MappedPaths.Kind != 0:
-		return "names its files with mapped_paths, which the converter doesn't convert yet"
 	case len(paths) == 0:
 		return "names no path"
 	}
@@ -460,6 +478,9 @@ func (h *hiera) level(base, mod string, defaults, l level) string {
 		if why != "" {
 			return fmt.Sprintf("names %s, %s", p, why)
 		}
+		if listVar != "" {
+			conv = strings.ReplaceAll(conv, mappedMark, "{"+listVar+"}")
+		}
 		rel := path.Join(dir, conv)
 		if !filepath.IsLocal(rel) || rel == hostdataHierarchy {
 			return fmt.Sprintf("names %s, which isn't a file the converter can put in the host data directory", p)
@@ -472,6 +493,10 @@ func (h *hiera) level(base, mod string, defaults, l level) string {
 			vars[k] = s
 		}
 	}
+	if listVar != "" {
+		// copyMatching reads it, for the files an item names.
+		h.lists[listVar] = listFact
+	}
 	for _, rel := range lines {
 		if err := h.copyMatching(dir, rel, backend == "json_data", mod); err != nil {
 			return err.Error()
@@ -481,7 +506,47 @@ func (h *hiera) level(base, mod string, defaults, l level) string {
 	for k, s := range vars {
 		h.vars[k] = s
 	}
+	if listVar != "" {
+		h.res.Notes = append(h.res.Notes, convert.Issue{Task: "level " + strconv.Quote(l.Name), File: path.Join(base, "hiera.yaml"),
+			Reason: "maps facts." + listFact + " with mapped_paths: host data reads one layer for each item of the list you pass it as vars " + listVar + ", in order, as Hiera does; conn3x_host doesn't read that fact, so pass it from where you keep it"})
+	}
 	return ""
+}
+
+// unnamedFile is the task of a data file only an item of a mapped list
+// that host data can't fill names.
+const unnamedFile = "data file a mapped item names"
+
+// mappedMark stands in a mapped_paths template for its key until the rest
+// of the template is converted: a NUL, which no template may hold.
+const mappedMark = "\x00"
+
+// mappedName is a fact a mapped_paths level may walk, and its key.
+var mappedName = regexp.MustCompile(`^[a-z_][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)*$`)
+
+// mappedPaths reads mapped_paths: [facts.LIST, KEY, TEMPLATE], one file for
+// each item of the host's LIST, as mapped.openvox.json records, into the
+// template with mappedMark for its %{KEY}, the placeholder its list fills,
+// and the fact; or says why not.
+func mappedPaths(n yaml.Node, paths []string) ([]string, string, string, string) {
+	var m []string
+	if len(paths) > 0 || n.Decode(&m) != nil || len(m) != 3 {
+		return nil, "", "", "names its files with mapped_paths other than one list of a fact, a key and a template"
+	}
+	fact, ok := strings.CutPrefix(strings.TrimPrefix(m[0], "::"), "facts.")
+	key := regexp.MustCompile(`%\{\s*` + regexp.QuoteMeta(m[1]) + `\s*\}`)
+	switch {
+	case !ok || !mappedName.MatchString(fact):
+		return nil, "", "", "maps " + m[0] + ", which isn't a fact; the converter maps a list fact, such as facts.services"
+	case m[1] == "facts" || m[1] == "trusted" || m[1] == "server_facts":
+		// As mapped.openvox.json records for mapped_shadow and mapped_trusted.
+		return nil, "", "", "maps its list into $" + m[1] + ", which OpenVox refuses every lookup for"
+	case !mappedName.MatchString(m[1]) || strings.Contains(m[1], "."):
+		return nil, "", "", "maps its list into " + m[1] + ", which isn't a plain name"
+	case strings.Contains(m[2], mappedMark) || !key.MatchString(m[2]):
+		return nil, "", "", "maps its list into a template, " + strconv.Quote(m[2]) + ", that doesn't interpolate %{" + m[1] + "}"
+	}
+	return []string{key.ReplaceAllLiteralString(m[2], mappedMark)}, "list_" + factVar(fact), fact, ""
 }
 
 // placeholders turns p's Hiera interpolations into hostdata placeholders,
@@ -513,6 +578,15 @@ func placeholders(p string) (string, map[string]string, string) {
 // matches the layer rel.
 func (h *hiera) copyMatching(dir, rel string, isJSON bool, mod string) error {
 	match := linePattern(rel)
+	// A file an item of a mapped list may name that host data can't, as
+	// its name holds a character a placeholder isn't filled with.
+	var loose *regexp.Regexp
+	for k := range h.lists {
+		if strings.Contains(rel, "{"+k+"}") {
+			loose = linePattern(strings.ReplaceAll(rel, "{"+k+"}", "\x01"))
+			loose = regexp.MustCompile(strings.ReplaceAll(loose.String(), "\x01", `[^/]*`))
+		}
+	}
 	err := fs.WalkDir(h.root.FS(), dir, func(r string, d fs.DirEntry, err error) error {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -534,6 +608,11 @@ func (h *hiera) copyMatching(dir, rel string, isJSON bool, mod string) error {
 			// A file a placeholder level matched first, such as common.yaml
 			// under %{trusted.certname}.yaml, is every host's at its own.
 			h.layerOf[r] = rel
+		}
+		if !d.IsDir() && !match.MatchString(r) && loose != nil && loose.MatchString(r) && !h.copied[r] {
+			// Not copied yet: a later level may name it exactly.
+			h.unnamedFiles[r] = true
+			return nil
 		}
 		if d.IsDir() || !match.MatchString(r) || h.copied[r] {
 			return nil

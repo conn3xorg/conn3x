@@ -1,0 +1,12 @@
+---
+version: 5
+defaults:
+  datadir: data
+  data_hash: yaml_data
+hierarchy:
+  - name: D
+    mapped_paths: [facts.os.family, f, "fam/%{f}.yaml"]
+  - name: E
+    path: "os/%{facts.os.family}.yaml"
+  - name: "Common"
+    path: "common.yaml"

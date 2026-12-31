@@ -316,14 +316,24 @@ func (h *hiera) value(key string, c *ictx) (any, string, bool) {
 				return nil, as + "differs by host, and host data doesn't interpolate", false
 			}
 		}
+		if h.mappedWhy(sets) != "" {
+			return nil, as + "differs by host, as a mapped level's item may name any data file, and host data doesn't interpolate", false
+		}
 		rank := func(a setAt) int { return slices.Index(h.lines, h.layerOf[a.file]) }
 		sort.SliceStable(sets, func(i, j int) bool { return rank(sets[i]) < rank(sets[j]) })
 		if len(sets) > 0 {
 			v, found = sets[0].val, true
 		}
 	} else {
+	lines:
 		for _, line := range h.lines {
-			p, ok := fillLine(line, c.cert, c.facts)
+			ps, ok, why := h.linePaths(line, c.cert, c.facts)
+			if why != "" {
+				return nil, as + why, false
+			}
+			if !ok && h.mapped(line) {
+				return nil, as + "is read past a mapped level, whose items may name any data file; -facts says what each host's name", false
+			}
 			if !ok {
 				re := h.pattern(line)
 				if slices.ContainsFunc(sets, func(a setAt) bool { return re.MatchString(a.file) }) {
@@ -331,9 +341,11 @@ func (h *hiera) value(key string, c *ictx) (any, string, bool) {
 				}
 				continue
 			}
-			if i := slices.IndexFunc(sets, func(a setAt) bool { return a.file == p }); i >= 0 {
-				v, found = sets[i].val, true
-				break
+			for _, p := range ps {
+				if i := slices.IndexFunc(sets, func(a setAt) bool { return a.file == p }); i >= 0 {
+					v, found = sets[i].val, true
+					break lines
+				}
 			}
 		}
 	}

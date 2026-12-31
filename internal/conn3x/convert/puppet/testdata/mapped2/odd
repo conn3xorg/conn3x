@@ -1,0 +1,10 @@
+# Written by puppet.gen.sh and the tests, as Windows can't hold
+# these names: a path, its content, and a line of ---.
+svc/["web"].yaml
+k_nested: nested
+ord: nestedfile
+---
+svc/app:web.yaml
+ord: colon
+k_colon: col
+---

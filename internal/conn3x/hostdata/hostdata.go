@@ -68,8 +68,10 @@ func load(dir string, vars map[string][]string, decrypt func(string) (map[string
 	}
 	for k, vs := range vars {
 		for _, v := range vs {
-			if !safeValue.MatchString(v) {
-				return Result{}, fmt.Errorf("variable %s is %q; values that name a layer's file are letters, digits and _ . @ - only", k, v)
+			if !safeValue.MatchString(v) || v == "." || v == ".." {
+				// . and .. would name another directory's file, which Puppet
+				// reads where a mapped item is one, and the layer doesn't.
+				return Result{}, fmt.Errorf("variable %s is %q; values that name a layer's file are letters, digits and _ . @ - only, and not . or ..", k, v)
 			}
 		}
 	}

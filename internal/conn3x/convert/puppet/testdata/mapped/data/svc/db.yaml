@@ -1,0 +1,5 @@
+---
+role: db
+ports: [5432]
+tuning: {db: d, shared: db}
+classes: [m::db]

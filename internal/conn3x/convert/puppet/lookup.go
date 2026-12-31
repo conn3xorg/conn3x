@@ -53,7 +53,9 @@ func (h *hiera) gap() string {
 	for ; h.gapAt < len(h.res.Review) && h.gapWhy == ""; h.gapAt++ {
 		// Those are of one key, which fromHiera answers for; a pattern or
 		// a level may be of any.
-		if t := h.res.Review[h.gapAt].Task; t == "key lookup_options" || !strings.HasPrefix(t, "key ") && (!strings.HasPrefix(t, "lookup_options for ") || strings.HasPrefix(t, "lookup_options for ^")) {
+		// A file only an item host data can't fill names is read past by
+		// the host's items, which linePaths says of.
+		if t := h.res.Review[h.gapAt].Task; t == "key lookup_options" || t != unnamedFile && !strings.HasPrefix(t, "key ") && (!strings.HasPrefix(t, "lookup_options for ") || strings.HasPrefix(t, "lookup_options for ^")) {
 			h.gapWhy = "no Hiera level the converter read sets it, though one it left for review may"
 		}
 	}
@@ -173,7 +175,17 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 		}
 		return pp.Value{}, as + "differs by host once interpolated, and the converter fills interpolations only at convert time", true
 	}
+	if len(sets) == 0 && s.c.facts != nil && len(h.lists) > 0 && s.c.hieraGap() == "" {
+		// A file an item of a mapped list names that the converter
+		// doesn't read may set it: the host's items say whether one does.
+		if v, why, found, ok := s.hieraOnHosts(key, dig, nil, auto, false); ok {
+			return v, why, found
+		}
+	}
 	if len(sets) == 0 {
+		if why := h.mappedWhy(nil); why != "" {
+			return pp.Value{}, as + why, true
+		}
 		return pp.Value{}, "", false
 	}
 	if len(sets) > maxHostValues {
@@ -192,6 +204,9 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 		if v, why, found, ok := s.hieraOnHosts(key, dig, sets, auto, false); ok {
 			return v, why, found
 		}
+	}
+	if why := h.mappedWhy(sets); why != "" {
+		return pp.Value{}, as + why, true
 	}
 	// Highest priority first.
 	rank := func(a setAt) int { return slices.Index(h.lines, h.layerOf[a.file]) }
@@ -226,6 +241,10 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 			every = true
 			break
 		}
+	}
+	if len(h.lists) > 0 {
+		// Host data reads such a level only from a list passed by hand.
+		return pp.Value{}, as + "differs by host, and the hierarchy maps a list fact with mapped_paths, which conn3x_host doesn't read for host data at plan time; -facts settles it where every host gets the same", true
 	}
 	keyHCL := string(hclwrite.TokensForValue(cty.StringVal(key)).Bytes())
 	values := `provider::conn3x::hostdata("${path.module}/` + hieraDir + `", ` + h.callVars() + `).values`
