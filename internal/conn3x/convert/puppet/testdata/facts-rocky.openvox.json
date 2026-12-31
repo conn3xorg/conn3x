@@ -1,0 +1,46 @@
+{
+  "conn3x_host": {
+    "id": "rocky",
+    "like": "rhel centos fedora",
+    "version": "10.3",
+    "codename": "",
+    "arch": "x86_64"
+  },
+  "os": {
+    "architecture": "x86_64",
+    "distro": {
+      "codename": "Red Quartz",
+      "description": "Rocky Linux release 10.3 (Red Quartz)",
+      "id": "Rocky",
+      "release": {
+        "full": "10.3",
+        "major": "10",
+        "minor": "3"
+      }
+    },
+    "family": "RedHat",
+    "hardware": "x86_64",
+    "name": "Rocky",
+    "release": {
+      "full": "10.3",
+      "major": "10",
+      "minor": "3"
+    },
+    "selinux": {
+      "enabled": false
+    },
+    "support": {
+      "end": "2035-05-31"
+    }
+  },
+  "processors_count_is_nproc": true,
+  "networking_ip_is_ipv4": true,
+  "branches": {
+    "branches": {"ok": true, "files": {"always": "always","redhat": "redhat"}},
+    "branches::case": {"ok": true, "files": {"el": "el","not_suse": "not_suse"}},
+    "branches::release": {"ok": true, "files": {"major10": "10","x86_64": "x86_64"}},
+    "branches::ops": {"ok": true, "files": {"and": "and","or": "or","unless": "unless"}},
+    "branches::nested": {"ok": true, "files": {"el10": "el10"}},
+    "branches::values": {"ok": true, "files": {"name": "Rocky 10","selector": "httpd"}}
+  }
+}

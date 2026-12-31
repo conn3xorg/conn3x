@@ -76,7 +76,7 @@ func FuzzConvertClass(f *testing.F) {
 				t.Fatal(err)
 			}
 		}
-		c, err := compileClass(dir, "a")
+		c, err := compileClass(dir, "a", "", nil)
 		if err != nil {
 			return
 		}

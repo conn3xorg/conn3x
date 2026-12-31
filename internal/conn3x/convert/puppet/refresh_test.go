@@ -88,7 +88,7 @@ func TestRefreshCases(t *testing.T) {
 		{"a title at top level, then in a branch", "package { 'x': ensure => installed }\n  if $facts['os']['family'] == 'RedHat' { package { 'x': ensure => latest } }\n  service { 's': ensure => running, subscribe => Package['x'] }",
 			"step \"package_x\" {\n    package {\n      name = \"x\"\n    }\n    notify = [handler.service_s]|action = \"restart\""},
 		{"a title in a branch, then at top level", "if $facts['os']['family'] == 'RedHat' { package { 'x': ensure => latest } }\n  package { 'x': ensure => installed }\n  service { 's': ensure => running, subscribe => Package['x'] }",
-			"review Service[s] modules/a/manifests/init.pp:4 is refreshed by Package[x], which has no step in the circuit to notify its handler"},
+			"review Package[x] modules/a/manifests/init.pp:2 is in a branch on facts, and another resource has its title|review Service[s] modules/a/manifests/init.pp:4 is in a relationship at modules/a/manifests/init.pp line 4 with a resource in a branch on facts"},
 		{"a package with a provider found by name", "package { 'a': name => 'b', provider => gem }\n  service { 's': ensure => running, subscribe => Package['b'] }",
 			"review Package[a] modules/a/manifests/init.pp:2 sets provider|" + at + "is refreshed by Package[a], which has no step"},
 		{"a file's path spelled another way", file + "package { 'p': require => File['/etc/x/'] }",
@@ -220,7 +220,7 @@ func TestAliasMatchesOpenVox(t *testing.T) {
 			if err := json.Unmarshal(raw, &rec); err != nil {
 				t.Fatalf("%s: %s", class, raw)
 			}
-			c, err := compileClass("testdata/alias", class)
+			c, err := compileClass("testdata/alias", class, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}

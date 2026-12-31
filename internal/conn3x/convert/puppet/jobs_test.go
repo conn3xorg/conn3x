@@ -784,7 +784,7 @@ func TestShadowOnce(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "modules/a/manifests/init.pp"), []byte("class a { }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := compileClass(dir, "a")
+	c, err := compileClass(dir, "a", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

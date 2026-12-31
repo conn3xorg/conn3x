@@ -274,7 +274,10 @@ jobs:
   # templates.openvox.json is what each class of the templates fixture
   # rendered with epp() on each node, or whether OpenVox refused the
   # catalog, for TestTemplateMatchesOpenVox, and templates-erb.openvox.json
-  # the same for the classes that render ERB with template(). Both
+  # the same for the classes that render ERB with template().
+  # facts-debian.openvox.json and facts-rocky.openvox.json are the os facts
+  # each image gives and what the branches fixture wrote there, for
+  # TestFactsMatchOpenVox and TestBranchesMatchOpenVox. Both
   # jobs install
   # openvox-agent from Vox Pupuli's repositories, never Perforce's Puppet
   # Core builds, checked against the SHA-256 in openvox.sha256, in images
@@ -295,8 +298,9 @@ jobs:
       - name: OpenVox reads every fixture and gives the values checked in
         working-directory: internal/conn3x/convert/puppet/testdata
         run: |
-          # procps has the kill Puppet's base service provider needs.
-          apt-get update -qq && apt-get install -y -qq curl ca-certificates cron git gpg procps > /dev/null
+          # procps has the kill Puppet's base service provider needs, and
+          # iproute2 the ip the facts record reads the host's address with.
+          apt-get update -qq && apt-get install -y -qq curl ca-certificates cron git gpg iproute2 procps > /dev/null
           pkg=openvox-agent_9.5.0-1+debian13_amd64.deb
           mkdir /tmp/ov
           curl -fsSLo /tmp/ov/$pkg https://apt.voxpupuli.org/pool/openvox9/o/openvox-agent/$pkg
@@ -341,6 +345,8 @@ jobs:
           diff -u templates.openvox.json /tmp/templates.openvox.json
           sh puppet.gen.sh templates_erb > /tmp/templates-erb.openvox.json
           diff -u templates-erb.openvox.json /tmp/templates-erb.openvox.json
+          sh puppet.gen.sh facts > /tmp/facts-debian.openvox.json
+          diff -u facts-debian.openvox.json /tmp/facts-debian.openvox.json
 
   openvox-fixtures-rpm:
     runs-on: ubuntu-24.04
@@ -358,7 +364,7 @@ jobs:
           curl -fsSLo /tmp/ov/$pkg https://yum.voxpupuli.org/openvox9/el/10/x86_64/$pkg
           grep -F "  $pkg" openvox.sha256 > /tmp/ov/sum
           (cd /tmp/ov && sha256sum -c --strict sum)
-          dnf install -q -y diffutils /tmp/ov/$pkg
+          dnf install -q -y diffutils iproute /tmp/ov/$pkg
           /opt/puppetlabs/bin/puppet --version
           sh puppet.gen.sh hiera > /tmp/hiera.openvox.json
           diff -u hiera.openvox.json /tmp/hiera.openvox.json
@@ -384,6 +390,8 @@ jobs:
           diff -u templates.openvox.json /tmp/templates.openvox.json
           sh puppet.gen.sh templates_erb > /tmp/templates-erb.openvox.json
           diff -u templates-erb.openvox.json /tmp/templates-erb.openvox.json
+          sh puppet.gen.sh facts > /tmp/facts-rocky.openvox.json
+          diff -u facts-rocky.openvox.json /tmp/facts-rocky.openvox.json
 
   chef-ruby-oracle:
     runs-on: ubuntu-24.04

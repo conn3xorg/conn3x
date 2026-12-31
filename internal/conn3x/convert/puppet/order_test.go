@@ -36,7 +36,7 @@ func TestOrderMatchesOpenVox(t *testing.T) {
 	}
 	for class, w := range want {
 		t.Run(class, func(t *testing.T) {
-			c, err := compileClass("testdata/order", class)
+			c, err := compileClass("testdata/order", class, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}

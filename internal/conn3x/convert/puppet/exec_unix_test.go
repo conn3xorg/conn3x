@@ -35,7 +35,7 @@ type execStep struct {
 // refuses the catalog, if it does.
 func execSteps(t *testing.T, name, dir string) (steps []execStep, why map[string]string, failed string) {
 	t.Helper()
-	c, err := compileClass("testdata/guards", "guards::"+name)
+	c, err := compileClass("testdata/guards", "guards::"+name, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -120,6 +120,9 @@ func (s *scope) settle(v pp.Value) (res pp.Value, resWhy string) {
 		}
 		return out, ""
 	case pp.Var:
+		if isFacts(v.Str) && s.c.facts != nil {
+			return s.factRead(v)
+		}
 		val, why := s.lookup(v.Str)
 		if why != "" {
 			return v, why
@@ -229,7 +232,7 @@ func (s *scope) op(v pp.Value) (pp.Value, string) {
 func (s *scope) lookup(name string) (pp.Value, string) {
 	if top, ok := strings.CutPrefix(name, "::"); ok {
 		if facts[top] {
-			return pp.Value{}, "reads $::" + top + ", which comes from the host, and convert puppet -class doesn't read facts yet"
+			return pp.Value{}, "reads $::" + top + ", which comes from the host" + fromHost(top)
 		}
 		return pp.Value{}, "reads the top-scope $::" + top + ", which may be a fact or set in site.pp, which convert puppet -class doesn't read"
 	}
@@ -241,9 +244,18 @@ func (s *scope) lookup(name string) (pp.Value, string) {
 		return k.scope.local(name[i+2:], name)
 	}
 	if facts[name] {
-		return pp.Value{}, "reads $" + name + ", which comes from the host, and convert puppet -class doesn't read facts yet"
+		return pp.Value{}, "reads $" + name + ", which comes from the host" + fromHost(name)
 	}
 	return s.local(name, name)
+}
+
+// fromHost ends the reason for a read of the top-scope variable name,
+// which comes from the host.
+func fromHost(name string) string {
+	if name == "facts" {
+		return ", and only -facts settles it at convert time"
+	}
+	return ", and convert puppet -class doesn't read it"
 }
 
 func (s *scope) local(name, written string) (pp.Value, string) {

@@ -1,0 +1,532 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package puppet
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet/pp"
+)
+
+// What OpenVox 9.5.0 did in testdata/facts-*.openvox.json is behind this:
+// on Debian 13 and Rocky Linux 10, x86_64 and arm64, each factVars
+// expression gives what puppet facts show gives, and the classes of
+// testdata/branches, which test facts around whole resources, declare on
+// each host the resources whose when holds there.
+
+// maxFacts bounds the -facts file, as maxGrains does Salt's.
+const maxFacts = 64 << 20
+
+// ConvertClassFacts is ConvertClass with the facts in the file factsFile,
+// or none when it's "": a JSON object of each host's facts, by certname,
+// each as puppet facts show prints them. A fact read, a test on facts or a
+// Hiera lookup that comes to the same on every host in it settles at
+// convert time, with a note.
+func ConvertClassFacts(repo, name, factsFile string) (convert.Result, error) {
+	if factsFile == "" {
+		return ConvertClass(repo, name)
+	}
+	facts, err := readFacts(factsFile)
+	if err != nil {
+		return convert.Result{}, err
+	}
+	return convertClass(repo, name, factsFile, facts)
+}
+
+// readFacts reads a -facts file.
+func readFacts(path string) (map[string]map[string]any, error) {
+	f, err := convert.OpenRegular(nil, path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxFacts+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxFacts {
+		return nil, fmt.Errorf("%s is larger than %d MiB", path, maxFacts>>20)
+	}
+	bad := func(why string) error {
+		return fmt.Errorf("%s isn't a JSON object of each host's facts by certname, each as puppet facts show prints them: %s", path, why)
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var raw map[string]any
+	if err := d.Decode(&raw); err != nil {
+		return nil, bad(err.Error())
+	}
+	if d.More() {
+		return nil, bad("it has more than one JSON value")
+	}
+	if len(raw) == 0 {
+		return nil, bad("it names no host")
+	}
+	out := map[string]map[string]any{}
+	for host, v := range raw {
+		m, ok := numbers(v).(map[string]any)
+		if host == "" || !ok {
+			return nil, bad("each host's facts are an object, under its certname")
+		}
+		out[host] = m
+	}
+	return out, nil
+}
+
+// numbers makes each json.Number in v an int64, or a float64 when it has a
+// fraction or an exponent, as Puppet reads an Integer or a Float.
+func numbers(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			return i
+		}
+		f, _ := x.Float64()
+		return f
+	case []any:
+		for i := range x {
+			x[i] = numbers(x[i])
+		}
+	case map[string]any:
+		for k := range x {
+			x[k] = numbers(x[k])
+		}
+	}
+	return v
+}
+
+// isFacts is whether a variable name is $facts.
+func isFacts(name string) bool { return strings.TrimPrefix(name, "::") == "facts" }
+
+// factPath is the dotted fact a read of $facts with literal keys names,
+// such as os.family for $facts['os']['family'], or "".
+func factPath(v pp.Value) string {
+	if v.Kind != pp.Var || !isFacts(v.Str) || len(v.Items) == 0 {
+		return ""
+	}
+	parts := make([]string, len(v.Items))
+	for i, k := range v.Items {
+		if k.Kind != pp.String || k.Items != nil || k.Str == "" || strings.Contains(k.Str, ".") {
+			return ""
+		}
+		parts[i] = k.Str
+	}
+	return strings.Join(parts, ".")
+}
+
+// factRead settles a read of $facts from the -facts file: from the host
+// being evaluated, or the value every host in the file has.
+func (s *scope) factRead(v pp.Value) (pp.Value, string) {
+	c := s.c
+	shown := "$" + v.Str
+	var keys []pp.Value
+	for _, k := range v.Items {
+		kv, why := s.settle(k)
+		if why != "" {
+			return v, why
+		}
+		if kv.Kind != pp.String && kv.Kind != pp.Int {
+			return v, "reads " + shown + " with a key that isn't text or a whole number, which the converter doesn't follow"
+		}
+		keys = append(keys, kv)
+		shown += "[" + strconv.Quote(kv.Str) + "]"
+	}
+	hosts := []string{c.factHost}
+	if c.factHost == "" {
+		hosts = slices.Sorted(maps.Keys(c.facts))
+	}
+	var got any
+	for i, h := range hosts {
+		val, ok := dig(c.facts[h], keys)
+		switch {
+		case !ok:
+			return v, "reads " + shown + ", which " + c.factsFile + " doesn't have for " + h
+		case i > 0 && !reflect.DeepEqual(val, got):
+			return v, "reads " + shown + ", which differs between the hosts in " + c.factsFile
+		}
+		got = val
+	}
+	if c.factHost == "" && !c.factNoted[shown] {
+		if c.factNoted == nil {
+			c.factNoted = map[string]bool{}
+		}
+		c.factNoted[shown] = true
+		c.res.Notes = append(c.res.Notes, convert.Issue{Task: shown, File: c.factsFile, Reason: factsNote})
+	}
+	return s.settle(toValue(got))
+}
+
+// factsNote is the note on what -facts settles, and factsAgain its end.
+const (
+	factsAgain = "if a host's facts change, such as after an OS upgrade, or a host that isn't in them joins, convert again"
+	factsNote  = "is settled from these facts, the same on every host in them; " + factsAgain
+)
+
+// dig reads keys into facts, as Puppet's [] does into a hash or an array.
+func dig(facts map[string]any, keys []pp.Value) (any, bool) {
+	var v any = facts
+	for _, k := range keys {
+		switch x := v.(type) {
+		case map[string]any:
+			if k.Kind != pp.String {
+				return nil, false
+			}
+			var ok bool
+			if v, ok = x[k.Str]; !ok {
+				return nil, false
+			}
+		case []any:
+			if k.Kind != pp.Int || k.Int < 0 || k.Int >= int64(len(x)) {
+				return nil, false
+			}
+			v = x[k.Int]
+		default:
+			return nil, false
+		}
+	}
+	return v, true
+}
+
+// perHost is the branch every host in the -facts file takes of st, when
+// they all take the same one, with a note; or why the converter can't say.
+func (s *scope) perHost(st *pp.Stmt, why string) (int, string) {
+	c := s.c
+	b := -2
+	for _, h := range slices.Sorted(maps.Keys(c.facts)) {
+		c.factHost = h
+		hb, hwhy := s.branchOn(st)
+		c.factHost = ""
+		switch {
+		case hwhy != "":
+			return 0, why
+		case b != -2 && hb != b:
+			return 0, why + "; the hosts in " + c.factsFile + " take different branches of it"
+		}
+		b = hb
+	}
+	kw := st.Name
+	if st.Kind == pp.Case {
+		kw = "case"
+	}
+	c.res.Notes = append(c.res.Notes, convert.Issue{Task: "the " + kw + " on line " + strconv.Itoa(st.Line), File: s.file, Line: st.Line, Reason: "takes the same branch on every host in " + c.factsFile + "; " + factsAgain})
+	return b, ""
+}
+
+// factCond is the HCL for test v on the conn3x_host facts, holding on the
+// hosts it's true on, or "" when v isn't one: ==, != and in of a fact
+// factVars maps, other than processors.count, which is a number, against
+// text, and !, and, or of those and what settles at convert time.
+func (s *scope) factCond(v pp.Value) string {
+	if v.Kind == pp.Op {
+		switch v.Str {
+		case "!":
+			switch x := s.factCond(v.Items[0]); x {
+			case "", "true", "false":
+				return map[string]string{"": "", "true": "false", "false": "true"}[x]
+			default:
+				return "!(" + x + ")"
+			}
+		case "and", "or":
+			l, r := s.factCond(v.Items[0]), s.factCond(v.Items[1])
+			// One side that settles decides, or leaves the other.
+			short, op := "false", " && "
+			if v.Str == "or" {
+				short, op = "true", " || "
+			}
+			switch {
+			case l == "" || r == "":
+				return ""
+			case l == short || r == short:
+				return short
+			case l == "true" || l == "false":
+				return r
+			case r == "true" || r == "false":
+				return l
+			}
+			return "(" + l + ")" + op + "(" + r + ")"
+		case "==", "!=", "in":
+			if f := factPath(v.Items[0]); factVars[f] != "" && f != "processors.count" {
+				return s.factTest(f, v.Str, v.Items[1])
+			}
+			if f := factPath(v.Items[1]); v.Str != "in" && factVars[f] != "" && f != "processors.count" {
+				return s.factTest(f, v.Str, v.Items[0])
+			}
+		}
+	}
+	if factPath(v) != "" || v.Kind == pp.Var && isFacts(v.Str) {
+		return ""
+	}
+	// What settles is true or false on every host.
+	sv, why := s.settle(v)
+	switch {
+	case why != "":
+		return ""
+	case truthy(sv):
+		return "true"
+	}
+	return "false"
+}
+
+// factTest is the HCL for fact op other, where other is text, or for in a
+// list of text, compared without regard to case, as Puppet compares text.
+func (s *scope) factTest(fact, op string, other pp.Value) string {
+	o, why := s.settle(other)
+	if why != "" || o.Secret {
+		return ""
+	}
+	expr := "lower(" + factVars[fact] + ")"
+	if op == "in" {
+		if o.Kind != pp.Array {
+			return ""
+		}
+		var items []cty.Value
+		for _, it := range o.Items {
+			if it.Kind != pp.String {
+				return ""
+			}
+			items = append(items, cty.StringVal(lower(it.Str)))
+		}
+		if items == nil {
+			return "false"
+		}
+		return "contains(" + string(hclwrite.TokensForValue(cty.ListVal(items)).Bytes()) + ", " + expr + ")"
+	}
+	if o.Kind != pp.String {
+		return ""
+	}
+	return expr + " " + op + " " + string(hclwrite.TokensForValue(cty.StringVal(lower(o.Str))).Bytes())
+}
+
+// factBranches is, for each branch of an if, unless or case, the HCL for
+// the hosts that take it, "" for none, when its tests are on facts as
+// factCond reads them, and some test reads one.
+func (s *scope) factBranches(st *pp.Stmt) ([]string, bool) {
+	conds := make([]string, len(st.Branches))
+	var prev []string
+	done := false // a branch before is taken on every host
+	onFacts := false
+	add := func(i int, cur string) {
+		onFacts = onFacts || strings.Contains(cur, hostFacts)
+		if done || cur == "false" {
+			return
+		}
+		conds[i] = and(append(slices.Clone(prev), cur)...)
+		done = cur == "true"
+		prev = append(prev, "!("+cur+")")
+	}
+	if st.Kind == pp.If {
+		for i, br := range st.Branches {
+			if br.Cond == nil {
+				add(i, "true")
+				continue
+			}
+			cur := s.factCond(*br.Cond)
+			if cur == "" {
+				return nil, false
+			}
+			if st.Name == "unless" {
+				cur = "!(" + cur + ")"
+			}
+			add(i, cur)
+		}
+		return conds, onFacts
+	}
+	def := -1
+	for i, br := range st.Branches {
+		var opts []string
+		for _, m := range br.Matches {
+			if m.Kind == pp.Default {
+				def = i
+				continue
+			}
+			if m.Kind == pp.Regex || m.Kind == pp.Array {
+				// match doesn't take them.
+				return nil, false
+			}
+			cur := s.factCond(pp.Value{Kind: pp.Op, Str: "==", Items: []pp.Value{st.Value, m}})
+			if cur == "" {
+				return nil, false
+			}
+			opts = append(opts, cur)
+		}
+		if len(opts) > 0 {
+			add(i, strings.Join(opts, " || "))
+		}
+	}
+	if def >= 0 {
+		add(def, "true")
+	}
+	return conds, onFacts
+}
+
+// and joins HCL conditions with &&, leaving out true.
+func and(conds ...string) string {
+	var parts []string
+	for _, c := range conds {
+		if c != "" && c != "true" && c != "!(false)" {
+			parts = append(parts, "("+c+")")
+		}
+	}
+	switch len(parts) {
+	case 0:
+		return "true"
+	case 1:
+		return strings.TrimSuffix(strings.TrimPrefix(parts[0], "("), ")")
+	}
+	return strings.Join(parts, " && ")
+}
+
+// whenApart is why relationship r stays for review when a resource it
+// names is in a branch on facts it isn't in, or "": Puppet relates them
+// only on the hosts that take the branch.
+func (c *catalog) whenApart(r *rel) string {
+	for _, x := range append(c.direct(r.from), c.direct(r.to)...) {
+		if x.when != r.when {
+			return "is in a relationship at " + r.file + " line " + strconv.Itoa(r.line) + " with a resource in a branch on facts the relationship isn't in, which the converter doesn't relate yet"
+		}
+	}
+	return ""
+}
+
+// direct are the resources v names itself, not through a class or a
+// defined type's instance.
+func (c *catalog) direct(v pp.Value) []*resource {
+	var out []*resource
+	switch v.Kind {
+	case pp.Array:
+		for _, it := range v.Items {
+			out = append(out, c.direct(it)...)
+		}
+	case pp.Type:
+		typ := strings.ToLower(strings.TrimPrefix(v.Str, "::"))
+		for _, t := range v.Items {
+			switch {
+			case t.Kind == pp.Array:
+				out = append(out, c.direct(pp.Value{Kind: pp.Type, Str: v.Str, Items: t.Items})...)
+			case t.Kind != pp.String || typ == "class" || c.instances[refKey(typ, t.Str)] != nil:
+			case c.index[refKey(typ, t.Str)] != nil:
+				out = append(out, c.index[refKey(typ, t.Str)])
+			}
+		}
+	}
+	return out
+}
+
+// joinBranches leaves for review a resource in a branch on facts that
+// another resource has the title of, as a reference to either finds the
+// first.
+func (c *catalog) joinBranches() {
+	n := map[string]int{}
+	for _, r := range c.resources {
+		n[refKey(r.typ, r.title)]++
+	}
+	for _, r := range c.resources {
+		if r.when != "" && r.why == "" && n[refKey(r.typ, r.title)] > 1 {
+			r.why = "is in a branch on facts, and another resource has its title, which the converter doesn't join into one step yet"
+		}
+		if r.when != "" {
+			c.whenUsed = true
+		}
+	}
+}
+
+// pathValue is what a hierarchy placeholder may be filled with, as
+// hostdata's safeValue holds it.
+var pathValue = regexp.MustCompile(`^[A-Za-z0-9_.@-]+$`)
+
+// hieraOnHosts is what Puppet's lookup of key, with dig, gives on every
+// host in the -facts file, the hierarchy filled with each one's certname
+// and facts, when it's the same on all of them; ok is false when it isn't,
+// or a placeholder can't be filled.
+func (s *scope) hieraOnHosts(key string, dig []string, sets []setAt, auto bool) (v pp.Value, why string, found, ok bool) {
+	c := s.c
+	at := map[string]any{}
+	for _, x := range sets {
+		at[x.file] = x.val
+	}
+	var got any
+	for i, h := range slices.Sorted(maps.Keys(c.facts)) {
+		val, f, filled := c.hieraFor(h, at)
+		if !filled {
+			return v, "", false, false
+		}
+		if f {
+			var why string
+			if val, f, why = digValue(val, dig); why != "" {
+				return v, "is looked up in Hiera as " + key + ", which " + why, true, true
+			}
+		}
+		f = f && (val != nil || !auto)
+		if i > 0 && (f != found || !reflect.DeepEqual(val, got)) {
+			return v, "", false, false
+		}
+		got, found = val, f
+	}
+	if !found {
+		return v, "", false, true
+	}
+	if !c.factNoted["lookup "+key] {
+		if c.factNoted == nil {
+			c.factNoted = map[string]bool{}
+		}
+		c.factNoted["lookup "+key] = true
+		c.res.Notes = append(c.res.Notes, convert.Issue{Task: "Hiera key " + key, File: c.factsFile, Reason: factsNote})
+	}
+	v, why = s.settle(toValue(got))
+	return v, why, true, true
+}
+
+// hieraFor is the value of the first level, by priority, that sets the key
+// whose values by file are at, on host h; filled is false when one of the
+// hierarchy's placeholders can't be filled from h's certname and facts.
+func (c *catalog) hieraFor(h string, at map[string]any) (val any, found, filled bool) {
+	for _, line := range c.hiera.lines {
+		p := line
+		for _, m := range placeholder.FindAllStringSubmatch(line, -1) {
+			fill := h
+			if m[1] != certname {
+				fill = ""
+				for fact := range factVars {
+					if factVar(fact) != m[1] {
+						continue
+					}
+					var keys []pp.Value
+					for _, k := range strings.Split(fact, ".") {
+						keys = append(keys, pp.Value{Kind: pp.String, Str: k})
+					}
+					switch x, _ := dig(c.facts[h], keys); x := x.(type) {
+					case string:
+						fill = x
+					case int64:
+						fill = strconv.FormatInt(x, 10)
+					}
+				}
+			}
+			if !pathValue.MatchString(fill) {
+				return nil, false, false
+			}
+			p = strings.ReplaceAll(p, m[0], fill)
+		}
+		if v, ok := at[p]; ok {
+			return v, true, true
+		}
+	}
+	return nil, false, true
+}
+
+// placeholder is a hostdata placeholder in a hierarchy line.
+var placeholder = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)

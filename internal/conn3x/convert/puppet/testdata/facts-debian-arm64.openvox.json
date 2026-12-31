@@ -1,0 +1,43 @@
+{
+  "conn3x_host": {
+    "id": "debian",
+    "like": "",
+    "version": "13",
+    "codename": "trixie",
+    "arch": "aarch64"
+  },
+  "os": {
+    "architecture": "aarch64",
+    "distro": {
+      "codename": "trixie",
+      "description": "Debian GNU/Linux 13 (trixie)",
+      "id": "Debian",
+      "release": {
+        "full": "13.8",
+        "major": "13",
+        "minor": "8"
+      }
+    },
+    "family": "Debian",
+    "hardware": "aarch64",
+    "name": "Debian",
+    "release": {
+      "full": "13.8",
+      "major": "13",
+      "minor": "8"
+    },
+    "selinux": {
+      "enabled": false
+    }
+  },
+  "processors_count_is_nproc": true,
+  "networking_ip_is_ipv4": true,
+  "branches": {
+    "branches": {"ok": true, "files": {"always": "always","debian": "debian"}},
+    "branches::case": {"ok": true, "files": {"debian": "debian","not_suse": "not_suse"}},
+    "branches::release": {"ok": true, "files": {"major13": "13"}},
+    "branches::ops": {"ok": true, "files": {"or": "or"}},
+    "branches::nested": {"ok": true, "files": {}},
+    "branches::values": {"ok": true, "files": {"name": "Debian 13","selector": "apache2"}}
+  }
+}

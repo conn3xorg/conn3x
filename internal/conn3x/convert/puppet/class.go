@@ -60,7 +60,11 @@ func relMeta(name string) (ok, out, refresh bool) {
 // environment directory, into a circuit: its resources and those of the
 // classes and defined types it declares, sorted as Puppet applies them.
 func ConvertClass(repo, name string) (convert.Result, error) {
-	c, err := compileClass(repo, name)
+	return convertClass(repo, name, "", nil)
+}
+
+func convertClass(repo, name, factsFile string, facts map[string]map[string]any) (convert.Result, error) {
+	c, err := compileClass(repo, name, factsFile, facts)
 	if err != nil {
 		return convert.Result{}, err
 	}
@@ -79,8 +83,9 @@ func ConvertClass(repo, name string) (convert.Result, error) {
 }
 
 // compileClass builds the catalog of class name as Puppet would, and
-// sorts it. The caller closes the catalog's root.
-func compileClass(repo, name string) (c *catalog, err error) {
+// sorts it, with the hosts' facts from factsFile when facts isn't nil.
+// The caller closes the catalog's root.
+func compileClass(repo, name, factsFile string, facts map[string]map[string]any) (c *catalog, err error) {
 	name = strings.ToLower(strings.TrimPrefix(name, "::"))
 	if !pp.ClassName(name) {
 		return nil, errors.New(strconv.Quote(name) + " isn't a class name, such as ntp or profile::base")
@@ -95,7 +100,8 @@ func compileClass(repo, name string) (c *catalog, err error) {
 		}
 	}()
 	c = &catalog{root: root, res: convert.Result{Unit: "resource"}, files: map[string]*pp.File{},
-		classes: map[string]*class{}, index: map[string]*resource{}, titled: map[string]*resource{}, defaults: map[string]string{}}
+		classes: map[string]*class{}, index: map[string]*resource{}, titled: map[string]*resource{}, defaults: map[string]string{},
+		facts: facts, factsFile: factsFile}
 	conf, err := envConf(root)
 	if err != nil {
 		return nil, err
@@ -127,6 +133,7 @@ func compileClass(repo, name string) (c *catalog, err error) {
 	if c.failed == "" {
 		c.distrust()
 		c.qualify()
+		c.joinBranches()
 	}
 	if c.failed == "" {
 		c.relate()
@@ -175,17 +182,22 @@ type catalog struct {
 	// defaults the main manifest sets, and then every resource may take
 	// some.
 	unknownDefaults string
-	hiera           *hiera                // the control repo's Hiera, or nil
-	hostReads       map[string]*hostRead  // by the text that stands for each
-	hostUsed        bool                  // a step reads host data
-	hostSteps       int                   // steps made for values hosts may get
-	whole           bool                  // the value settle is given may be a host read, or what a template renders
-	renders         map[string]*rendered  // what epp() renders, by the text that stands for each
-	eppStack        []string              // the templates being rendered, outermost first
-	tftpls          convert.Names[string] // the .tftpl files' names, by the template's path, of each text
-	eppWork         int                   // the work the class's templates took so far, as charge counts it
-	metering        bool                  // settle charges what it settles to eppWork: a template is being rendered
-	keyMaps         map[keysID]*keyMap    // the keys of each hash with many that indexKey has read
+	hiera           *hiera                    // the control repo's Hiera, or nil
+	hostReads       map[string]*hostRead      // by the text that stands for each
+	hostUsed        bool                      // a step reads host data
+	hostSteps       int                       // steps made for values hosts may get
+	whole           bool                      // the value settle is given may be a host read, or what a template renders
+	renders         map[string]*rendered      // what epp() renders, by the text that stands for each
+	eppStack        []string                  // the templates being rendered, outermost first
+	tftpls          convert.Names[string]     // the .tftpl files' names, by the template's path, of each text
+	eppWork         int                       // the work the class's templates took so far, as charge counts it
+	metering        bool                      // settle charges what it settles to eppWork: a template is being rendered
+	keyMaps         map[keysID]*keyMap        // the keys of each hash with many that indexKey has read
+	facts           map[string]map[string]any // each host's facts, by certname, from -facts, or nil
+	factsFile       string
+	factHost        string          // the host whose facts a fact read reads, when perHost asks
+	factNoted       map[string]bool // the fact reads noted as settled
+	whenUsed        bool            // a step has a when on the hosts' facts
 }
 
 const (
@@ -245,8 +257,9 @@ type resource struct {
 	notifies   bool        // it refreshes another resource
 	handler    *handler    // what a refresh of it runs, once step settles it
 	prio       int
-	secret     bool // its title holds a secret, so it's never shown
-	inBranch   bool // it's in a branch the converter can't settle
+	secret     bool   // its title holds a secret, so it's never shown
+	inBranch   bool   // it's in a branch the converter can't settle
+	when       string // the HCL for the hosts that take the branches on facts it's in, or ""
 	retry      []attr
 }
 
@@ -259,6 +272,7 @@ type rel struct {
 	src        *resource // the resource whose metaparameter it is, if any
 	fromC, toC *container
 	branch     string // why it's in a branch the converter can't settle
+	when       string // the when of the branches on facts it's in
 }
 
 type node struct {
@@ -780,6 +794,9 @@ type scope struct {
 	// keyDefaults are the resource defaults it sets for key attributes, by
 	// type and attribute, so far.
 	keyDefaults map[string]string
+	// when is the HCL for the hosts that take the branches on facts being
+	// evaluated, and whenWhy the branch reason the statements in them get.
+	when, whenWhy string
 }
 
 func newScope(c *catalog, class, file string, cond []string) *scope {
@@ -890,7 +907,16 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 			s.c.usedDefaults = nil
 			b, why := s.branch(st)
 			read := s.c.usedDefaults
-			if branch != "" {
+			inWhen := branch != "" && branch == s.whenWhy
+			if why != "" && (branch == "" || inWhen) {
+				if conds, ok := s.factBranches(st); ok {
+					if err := s.evalWhen(st, conds, k, why); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+			if branch != "" && !inWhen {
 				why = branch
 			}
 			if why != "" {
@@ -903,7 +929,7 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 				// What a branch declares depends on the defaults its test read.
 				outer := s.cond
 				s.cond = append(append([]string(nil), outer...), read...)
-				err := s.eval(st.Branches[b].Body, k, "")
+				err := s.eval(st.Branches[b].Body, k, branch)
 				s.cond = outer
 				if err != nil {
 					return err
@@ -919,8 +945,38 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 }
 
 // branch is the branch of an if or case Puppet takes, -1 for none, or why
-// the converter can't tell.
+// the converter can't tell; with -facts, the one every host takes.
 func (s *scope) branch(st *pp.Stmt) (int, string) {
+	b, why := s.branchOn(st)
+	if why != "" && s.c.facts != nil && s.c.factHost == "" {
+		return s.perHost(st, why)
+	}
+	return b, why
+}
+
+// evalWhen evaluates each branch of st that some host takes, with conds,
+// the HCL for those hosts: its resources' steps get them as when, and
+// anything else in it stays for review, as in a branch the converter
+// can't settle, for why.
+func (s *scope) evalWhen(st *pp.Stmt, conds []string, k *container, why string) error {
+	outer, outerWhy := s.when, s.whenWhy
+	defer func() { s.when, s.whenWhy = outer, outerWhy }()
+	for i, br := range st.Branches {
+		if conds[i] == "" {
+			continue
+		}
+		s.when, s.whenWhy = and(outer, conds[i]), why
+		if s.when == "true" {
+			s.when = ""
+		}
+		if err := s.eval(br.Body, k, why); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *scope) branchOn(st *pp.Stmt) (int, string) {
 	if st.Kind == pp.If {
 		for i, br := range st.Branches {
 			if br.Cond == nil {
@@ -1094,6 +1150,9 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 					continue
 				}
 				r := rel{refresh: refresh, file: s.file, line: a.Line, branch: branch}
+				if branch != "" && branch == s.whenWhy {
+					r.branch, r.when = "", s.when
+				}
 				if out {
 					r.to = v
 				} else {
@@ -1204,6 +1263,9 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 				r := s.c.add(typ, title, tv.Secret, s.file, b.Line, attrs, k, branch)
 				if r == nil || !s.unique(r, unsettled, undef) {
 					return nil, nil
+				}
+				if branch != "" && branch == s.whenWhy {
+					r.why, r.when = "", s.when
 				}
 				switch {
 				case r.why != "":
@@ -1426,7 +1488,11 @@ func (s *scope) chain(st *pp.Stmt, k *container, branch string) error {
 		// A relationship between arrays is one between every pair, which
 		// relate expands; it's kept whole here.
 		f, t := pp.Value{Kind: pp.Array, Items: from}, pp.Value{Kind: pp.Array, Items: to}
-		s.c.rels = append(s.c.rels, rel{from: f, to: t, refresh: a == "~>" || a == "<~", file: s.file, line: st.Line, branch: branch})
+		r := rel{from: f, to: t, refresh: a == "~>" || a == "<~", file: s.file, line: st.Line, branch: branch}
+		if branch != "" && branch == s.whenWhy {
+			r.branch, r.when = "", s.when
+		}
+		s.c.rels = append(s.c.rels, r)
 	}
 	return nil
 }
@@ -1536,6 +1602,10 @@ func (c *catalog) relate() {
 		r := &c.rels[i]
 		if r.branch != "" {
 			c.inBranch(r)
+			continue
+		}
+		if why := c.whenApart(r); why != "" {
+			c.reviewRel(r, why)
 			continue
 		}
 		var from, to []int
@@ -2073,9 +2143,7 @@ func (c *catalog) write(name string) {
 			c.module(cb.AppendNewBlock("handler", []string{it.label}).Body(), r, r.handler.block, r.handler.attrs)
 		}
 	}
-	if c.hostUsed {
-		c.hostBlocks(body, "var."+slug+"_hosts")
-	}
+	c.hostBlocks(body, "var."+slug+"_hosts")
 	c.res.NotesOnce = true
 	c.res.HCL = hclwrite.Format(f.Bytes())
 }
