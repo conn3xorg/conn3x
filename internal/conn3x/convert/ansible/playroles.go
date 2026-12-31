@@ -557,9 +557,17 @@ func (c *converter) prescanRole(name string) *prescan {
 func (c *converter) outerDirs() []string {
 	out := []string{c.dir}
 	for _, d := range append(append([]string{"roles"}, c.rolesPath()...), ".") {
+		// No link is followed, so nothing outside the repo is looked at;
+		// firstFile sends an include to review past a link it meets.
+		if st, err := os.Lstat(c.path(d)); err != nil || !st.IsDir() {
+			continue
+		}
 		entries, _ := os.ReadDir(c.path(d))
 		for _, e := range entries {
-			if st, err := os.Stat(filepath.Join(c.path(d), e.Name(), "tasks")); err == nil && st.IsDir() {
+			if !e.IsDir() {
+				continue
+			}
+			if st, err := os.Lstat(filepath.Join(c.path(d), e.Name(), "tasks")); err == nil && st.IsDir() {
 				out = append(out, filepath.Join(c.path(d), e.Name()))
 			}
 		}

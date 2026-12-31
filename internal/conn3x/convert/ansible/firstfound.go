@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -214,7 +215,12 @@ func (c *converter) firstFile(templates [][]namePart, dir, fam, d, v string) (st
 			return name, true
 		}
 		for _, p := range elsewhere {
-			if _, err := os.Stat(filepath.Join(p, name)); err == nil {
+			// A link may lead out of the repo, which isn't looked at: what
+			// it holds may be the file, so the include goes to review.
+			if st, err := os.Lstat(p); err == nil && st.Mode()&fs.ModeSymlink != 0 {
+				return "", false
+			}
+			if _, err := os.Lstat(filepath.Join(p, name)); err == nil {
 				return "", false
 			}
 		}
