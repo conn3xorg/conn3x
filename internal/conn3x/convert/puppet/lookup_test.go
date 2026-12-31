@@ -546,3 +546,24 @@ func TestDigValueList(t *testing.T) {
 		}
 	}
 }
+
+// Keys splitKey can't follow as Puppet does go to review: a NUL, which
+// Ruby's strip! takes from a part, and a first part Puppet reads as a
+// number, which fails its lookup (OpenVox 9.5.0: undefined method 'index'
+// for an instance of Integer). A lone number is a plain key.
+func TestSplitKeyOdd(t *testing.T) {
+	for key, review := range map[string]bool{
+		"k.a\x00.b": true,
+		"k.\x00a.b": true,
+		"1.a":       true,
+		"+1.a":      true,
+		"1":         false,
+		"k\x00":     false,
+		"k.1":       false,
+		"a1.b":      false,
+	} {
+		if _, _, why := splitKey(key); (why != "") != review {
+			t.Errorf("%q: %q", key, why)
+		}
+	}
+}
