@@ -42,6 +42,7 @@
     "branches::autoreq": {"ok": false, "files": {}, "order": ["File[/srv/conn3x-fixture/d/x]","Exec[/bin/cp /srv/conn3x-fixture/d/x /srv/conn3x-fixture/copied]"]},
     "branches::order_req": {"ok": false, "files": {}, "order": ["File[/srv/conn3x-fixture/d/x]","File[/srv/conn3x-fixture/y]","Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]"]},
     "branches::order_class": {"ok": true, "files": {"e": "y","y": "y"}, "order": ["File[/srv/conn3x-fixture/y]","Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]"]},
-    "branches::order_auto": {"ok": true, "files": {"e": "y","y": "y"}, "order": ["File[/srv/conn3x-fixture/y]","Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]"]}
+    "branches::order_auto": {"ok": true, "files": {"e": "y","y": "y"}, "order": ["File[/srv/conn3x-fixture/y]","Exec[/bin/cp /srv/conn3x-fixture/y /srv/conn3x-fixture/e]"]},
+    "branches::order_late": {"ok": false, "files": {}, "order": ["File[/srv/conn3x-fixture/d/x]","Exec[/bin/cp /srv/conn3x-fixture/d/x /srv/conn3x-fixture/e]"]}
   }
 }

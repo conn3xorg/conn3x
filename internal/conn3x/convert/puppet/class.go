@@ -311,6 +311,9 @@ func (c *catalog) newContainer(parent *container, typ, title string) *container 
 	c.nodes[k.start].typ, c.nodes[k.start].title = typ, title
 	c.nodes[k.end].typ, c.nodes[k.end].title = typ, title
 	c.nodes[k.end].end = true
+	// Both ends take the place it's declared at, as Puppet orders a
+	// container among the resources ready with it.
+	c.nodes[k.start].prio, c.nodes[k.end].prio = k.start, k.start
 	c.edge(k.start, k.end)
 	if parent != nil {
 		c.edge(parent.start, k.start)

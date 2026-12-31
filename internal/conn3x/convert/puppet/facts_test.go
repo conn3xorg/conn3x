@@ -441,7 +441,7 @@ func steps(t *testing.T, src []byte, host map[string]cty.Value) []string {
 func TestOrderAcrossBranches(t *testing.T) {
 	repo := filepath.Join("testdata", "branches")
 	recs := factsRecords(t)
-	for _, class := range []string{"branches::autoreq", "branches::order_req", "branches::order_class", "branches::order_auto"} {
+	for _, class := range []string{"branches::autoreq", "branches::order_req", "branches::order_class", "branches::order_auto", "branches::order_late"} {
 		orders := map[string]bool{}
 		res, err := ConvertClass(repo, class)
 		if err != nil {
@@ -491,5 +491,27 @@ func TestOrderWithout(t *testing.T) {
 	}
 	if want := factsRecords(t)["facts-debian"].Branches["branches::order_req"].Order; !reflect.DeepEqual(got, want) {
 		t.Errorf("order %v, OpenVox evaluated %v", got, want)
+	}
+}
+
+// Past maxWhens distinct whens, every resource stays for review, saying so.
+func TestTooManyWhens(t *testing.T) {
+	body := "class a {\n"
+	for i := range maxWhens + 1 {
+		body += fmt.Sprintf("  if $facts['os']['release']['major'] == '%d' { package { 'p%d': } }\n", i, i)
+	}
+	res, err := convertFiles(t, map[string]string{"a/manifests/init.pp": body + "  package { 'q': }\n}\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != maxWhens+2 || !strings.Contains(res.Review[0].Reason, "more than 8 distinct tests on facts") {
+		t.Errorf("review %v", res.Review)
+	}
+	res, err = convertFiles(t, map[string]string{"a/manifests/init.pp": strings.Replace(body, "  if $facts['os']['release']['major'] == '0' { package { 'p0': } }\n", "", 1) + "  package { 'q': }\n}\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 0 {
+		t.Errorf("with %d whens, review %v", maxWhens, res.Review)
 	}
 }

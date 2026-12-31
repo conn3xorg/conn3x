@@ -582,6 +582,7 @@ func (c *catalog) hostOrders() {
 		}
 	}
 	if len(whens) > maxWhens {
+		why = "is in a class with more than " + strconv.Itoa(maxWhens) + " distinct tests on facts around resources, more than the converter tries every set of to check the order Puppet applies them in on each host"
 		for _, r := range c.resources {
 			mark(r)
 		}

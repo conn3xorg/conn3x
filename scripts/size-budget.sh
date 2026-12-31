@@ -352,13 +352,13 @@ set -euo pipefail
 # converters from 5,427,095 to 5,445,953 bytes locally on main at
 # c764c8d8; the rest goes from 3,476,765 to 3,478,225. 5,047 bytes to
 # spare.
-# 5,510 KB (30 Dec 2026): convert puppet's facts (#541, PR 9): -facts,
+# 5,511 KB (30 Dec 2026): convert puppet's facts (#541, PR 9): -facts,
 # which settles fact reads, tests and Hiera's fact levels per host, tests
 # on facts made a step's when, and the fixes from its scans, the last
 # sorting the catalog again for each set of branches a host may take,
-# grow the converters from 5,451,991 to 5,504,215 bytes locally on main
-# at df6e64d3. 5,785 bytes to spare.
-converter_budget=5510000
+# grow the converters from 5,452,601 to 5,505,168 bytes locally on main
+# at 4d943cb6. 5,832 bytes to spare.
+converter_budget=5511000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -584,7 +584,7 @@ converter_budget=5510000
 # locally on main at f4f6a58d. 5,210 bytes to spare.
 # 3,489 KB (30 Dec 2026): the same facts (#541, PR 9), mostly the
 # command's help for -facts and branches on facts, grow the rest from
-# 3,479,556 to 3,484,171 bytes locally on main at df6e64d3. 4,829 bytes
+# 3,479,547 to 3,484,147 bytes locally on main at 4d943cb6. 4,853 bytes
 # to spare.
 rest_budget=3489000
 

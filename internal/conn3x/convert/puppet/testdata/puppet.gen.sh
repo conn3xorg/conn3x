@@ -210,7 +210,7 @@ order)
 	}
 	printf '{'
 	csep=''
-	for class in basic arrows includes contain defines defines_late auto failure cycle selfreq selfempty cyca; do
+	for class in basic arrows includes contain defines defines_late auto failure cycle selfreq selfempty cyca late; do
 		out=$("$puppet" apply --environmentpath "$PWD" --environment order --color=false \
 			--verbose --evaltrace -e "include order::$class" 2>&1) || true
 		printf '%s\n  "order::%s": {' "$csep" "$class"
@@ -604,7 +604,7 @@ facts)
 	fixture=/srv/conn3x-fixture
 	printf '  "branches": {'
 	sep=''
-	for class in branches branches::case branches::release branches::ops branches::nested branches::values branches::autoreq branches::order_req branches::order_class branches::order_auto; do
+	for class in branches branches::case branches::release branches::ops branches::nested branches::values branches::autoreq branches::order_req branches::order_class branches::order_auto branches::order_late; do
 		rm -rf "$fixture"
 		mkdir -p "$fixture"
 		ok=true
