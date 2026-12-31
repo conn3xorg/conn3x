@@ -49,8 +49,10 @@ var hostdataFunc = function.New(&function.Spec{
 // value set in common.yaml, per node, in the module's data, to ~, typed,
 // by a dotted key, or not at all; and that where OpenVox failed to
 // compile the catalog, a step fails the plan, or the converter refuses
-// the class, as it does lookup() with undef and no default. lookup.openvox.json is
-// written by puppet.gen.sh lookup.
+// the class, as it does lookup() with undef and no default, and an
+// assignment of a lookup() Puppet fails on that nothing reads; one the
+// converter doesn't read, which Puppet compiles, still converts.
+// lookup.openvox.json is written by puppet.gen.sh lookup.
 func TestLookupMatchesOpenVox(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "lookup.openvox.json"))
 	if err != nil {
@@ -63,7 +65,7 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	if len(want) != 21 {
+	if len(want) != 33 {
 		t.Fatalf("OpenVox applied %d classes and nodes", len(want))
 	}
 	repo := filepath.Join("testdata", "lookup")
@@ -93,6 +95,20 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 		if name, ok := strings.CutPrefix(class, "lookup::undef_"); ok {
 			if w.OK || len(res.Review) != 1 || res.Review[0].Task != "File[/srv/conn3x-fixture/undef_"+name+"]" ||
 				!strings.Contains(res.Review[0].Reason, "undef as the data type or the merge and no default") {
+				t.Errorf("%s: OpenVox succeeded %v, review %v", run, w.OK, res.Review)
+			}
+			continue
+		}
+		// Puppet evaluates every assignment, read or not.
+		if name, ok := strings.CutPrefix(class, "lookup::unread_"); ok {
+			why := map[string]string{"undef": "calls lookup with undef as the data type or the merge and no default", "unset": "looks up lookup::nowhere with no default",
+				"typed": "looks up lookup::shared as an Integer, and its value is text"}[name]
+			switch {
+			case why == "":
+				if !w.OK || w.Files["unread_"+name] != "k" || len(res.Review) != 0 || !strings.Contains(string(res.HCL), `content = "k"`) {
+					t.Errorf("%s: OpenVox succeeded %v, review %v", run, w.OK, res.Review)
+				}
+			case w.OK || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "assigns $v a value that "+why):
 				t.Errorf("%s: OpenVox succeeded %v, review %v", run, w.OK, res.Review)
 			}
 			continue
@@ -195,6 +211,30 @@ func TestConvertClassLookup(t *testing.T) {
 			pp:   "class a (Array $pkgs = []) {\n  package { $pkgs: }\n}\n",
 			data: map[string]string{"data/common.yaml": "a::pkgs: [x, y]\n"},
 			want: []string{`step "package_x"`, `step "package_y"`}, not: []string{"hostdata", "TODO(convert): takes"}},
+		// Psych reads these plain scalars as numbers and booleans, so a
+		// typed lookup of them isn't refused as text, and a String one
+		// isn't taken as text either: OpenVox applies the first three
+		// and fails the last.
+		{name: "Psych's comma number as an Integer",
+			pp:   "class a {\n  $v = lookup('a::n', Integer)\n  file { '/etc/x': content => 'k' }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::n: 1,000\n"},
+			not:  []string{"its value is text"}},
+		{name: "Psych's mixed-case boolean",
+			pp:   "class a {\n  $v = lookup('a::b', Boolean)\n  file { '/etc/x': content => 'k' }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::b: tRuE\n"},
+			not:  []string{"its value is text"}},
+		{name: "Psych's comma float",
+			pp:   "class a {\n  $v = lookup('a::f', Float)\n  file { '/etc/x': content => 'k' }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::f: 1,000.5\n"},
+			not:  []string{"its value is text"}},
+		{name: "Psych's comma hex and mixed-case infinity",
+			pp:   "class a {\n  $v = lookup('a::h', Integer)\n  $w = lookup('a::i', Float)\n  file { '/etc/x': content => 'k' }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::h: 0x1,F\na::i: .iNf\n"},
+			not:  []string{"its value is text"}},
+		{name: "Psych's comma number isn't text to a String lookup",
+			pp:   "class a {\n  file { '/etc/x': content => lookup('a::n', String) }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::n: 1,000\n"},
+			not:  []string{`content = "1,000"`}},
 		{name: "default when no level sets it, with no note",
 			pp:   "class a ($v = 'latest') {\n  package { 'x': ensure => $v }\n}\n",
 			want: []string{`state = "latest"`}, not: []string{"takes $a::v", "hostdata"}},

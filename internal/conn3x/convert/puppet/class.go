@@ -196,6 +196,10 @@ type catalog struct {
 	pending     []*instance
 	rels        []rel
 	defaults    map[string]string // a type whose resource defaults the converter doesn't apply: what, and where
+	// refusals counts the values settle said Puppet fails to evaluate,
+	// such as a lookup() it refuses: an assignment of one fails the
+	// catalog even when nothing reads the variable.
+	refusals int
 	// failed is why Puppet would refuse the catalog, and then nothing
 	// converts.
 	failed       string
@@ -998,8 +1002,12 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 					return nil
 				}
 				s.c.whole = true
+				mark := s.c.refusals
 				if v, why, read := s.reads(st.Value); branch != "" {
 					s.lam.why[st.Name] = "is set " + branch
+				} else if why != "" && s.c.refusals > mark {
+					s.c.fail(s.file, st.Line, "assigns $"+st.Name+" a value that "+why)
+					return nil
 				} else if why != "" {
 					s.lam.why[st.Name] = why
 				} else {
@@ -1018,8 +1026,13 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 				return nil
 			}
 			s.c.whole = true
+			mark := s.c.refusals
 			v, why, read := s.reads(st.Value)
-			if why != "" {
+			if why != "" && s.c.refusals > mark {
+				// Puppet evaluates every assignment, read or not.
+				s.c.fail(s.file, st.Line, "assigns $"+st.Name+" a value that "+why)
+				return nil
+			} else if why != "" {
 				s.why[st.Name] = why
 			} else {
 				s.vars[st.Name] = v
