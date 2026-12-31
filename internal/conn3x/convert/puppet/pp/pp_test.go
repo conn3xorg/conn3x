@@ -905,3 +905,20 @@ func TestPlain(t *testing.T) {
 		}
 	}
 }
+
+// A literal hash key written twice refuses the file, as Puppet does; keys
+// that differ in case, or that interpolate, never count as the same.
+func TestReadDuplicateKey(t *testing.T) {
+	for src, refused := range map[string]bool{
+		"$h = {'d' => 1, d => 2}":             true,
+		"$h = {1 => 'a', 0x1 => 'b'}":         true,
+		"$h = {'d' => 1, 'D' => 2}":           false,
+		"$h = {\"${x}\" => 1, \"${x}\" => 2}": false,
+		"$h = {'a' => 1, 'b' => {'a' => 2}}":  false,
+	} {
+		f := Read("f.pp", src)
+		if got := strings.Contains(dump(f), "more than once in a hash"); got != refused {
+			t.Errorf("%s: %s", src, dump(f))
+		}
+	}
+}
