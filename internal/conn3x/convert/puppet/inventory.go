@@ -443,24 +443,16 @@ func portOK(p string) bool {
 var uriScheme = regexp.MustCompile(`^[^:]+://`)
 
 // masked is s as the converter shows it: what may be a password, the text
-// from the first : that doesn't start :// up to each @, never shown, as
+// from the first : that doesn't start :// up to the last @, never shown, as
 // OpenBolt leaves a uri's password out of a target's safe_name.
 func masked(s string) string {
-	var b strings.Builder
-	for {
-		at := strings.IndexByte(s, '@')
-		if at < 0 {
-			b.WriteString(s)
-			return b.String()
+	// Everything from the first ':' that isn't '://' to the last '@' after
+	// it may be a password, and a password may hold '@' itself.
+	last := strings.LastIndexByte(s, '@')
+	for i := 0; i < last; i++ {
+		if s[i] == ':' && !strings.HasPrefix(s[i:], "://") {
+			return s[:i+1] + "(hidden)" + s[last:]
 		}
-		seg := s[:at]
-		for i := 0; i < len(seg); i++ {
-			if seg[i] == ':' && !strings.HasPrefix(seg[i:], "://") {
-				seg = seg[:i+1] + "(hidden)"
-				break
-			}
-		}
-		b.WriteString(seg + "@")
-		s = s[at+1:]
 	}
+	return s
 }

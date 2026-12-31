@@ -470,7 +470,7 @@ func TestConvertPuppetRepo(t *testing.T) {
 	dir := t.TempDir()
 	secret := filepath.Join(dir, "inventory.yaml")
 	if err := os.WriteFile(secret, []byte("targets:\n  - uri: ssh://root:S3cretPw@db1:2222\n  - deploy:0therPw@db2\n  - web1.example.com\n"+
-		"  - root:SEKRET01@db1/://\n  - root:SEKRET02@db2?x=://\n  - //root:SEKRET03@h\n  - ssh:/root:SEKRET04@h\n  - h/root:SEKRET05@x\n"+
+		"  - root:SEKRET01@db1/://\n  - root:SEKRET02@db2?x=://\n  - //root:SEKRET03@h\n  - ssh:/root:SEKRET04@h\n  - h/root:SEKRET05@x\n  - root:SEK@RETB9@h11\n"+
 		"  - name: root:SEKRET06@db9\n    uri: db9\n  - name: web2\n    uri: web2\n    alias: [root:SEKRET07@a]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +499,7 @@ func TestConvertPuppetRepo(t *testing.T) {
 		t.Fatalf("with -facts, exited %d: %s", code, errOut.String())
 	}
 	all += out.String() + errOut.String()
-	if strings.Contains(all, "S3cretPw") || strings.Contains(all, "0therPw") || regexp.MustCompile(`SEKRET0[1-8]`).MatchString(all) ||
+	if strings.Contains(all, "S3cretPw") || strings.Contains(all, "0therPw") || regexp.MustCompile(`SEKRET0[1-8]|RETB9`).MatchString(all) ||
 		!strings.Contains(all, "ssh://root:(hidden)@db1:2222") || !strings.Contains(all, "root:(hidden)@f") {
 		t.Errorf("a password is written:\n%s", all)
 	}
