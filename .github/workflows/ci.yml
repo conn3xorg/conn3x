@@ -644,7 +644,7 @@ jobs:
       fail-fast: false
       matrix:
         agent: ["off", "require"]
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     name: e2e (agent ${{ matrix.agent }}, ${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -698,9 +698,10 @@ jobs:
           export TF_PLUGIN_CACHE_DIR=~/.cache/conn3x-plugins
           # The tests run one at a time, and with 210 of them a third each
           # came to about 34 minutes, more when package mirrors are slow, near
-          # go test's 45-minute timeout. So each job takes every fourth test
-          # by name.
-          tests=$(sed -nE 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' test/e2e/*_test.go | sort | awk -v i=${{ matrix.shard }} '(NR - 1) % 4 == i' | paste -sd '|' -)
+          # go test's 45-minute timeout. At 285, a quarter came to 44 minutes
+          # when a new test moved the slow ones together (#2510). So each job
+          # takes every sixth test by name.
+          tests=$(sed -nE 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' test/e2e/*_test.go | sort | awk -v i=${{ matrix.shard }} '(NR - 1) % 6 == i' | paste -sd '|' -)
           echo "shard ${{ matrix.shard }}: ${tests//|/ }"
           go test -tags e2e -count=1 -timeout 45m -v -run "^(${tests})\$" ./test/e2e/...
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
