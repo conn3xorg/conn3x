@@ -422,7 +422,12 @@ set -euo pipefail
 # goes to review, the playbook's and the calling roles' places too
 # (#2275), growing the converters from 5,797,233 bytes on main at
 # d870384d to 5,803,446 bytes locally. 4,554 bytes to spare.
-converter_budget=5808000
+# 5,817 KB (31 Dec 2026): first_found's search looks through the repo's
+# os.Root, so a link out on the way, at roles_path, a globbed vars/ or the
+# role's own vars/, sends the include to review instead of being followed
+# (#2545), growing the converters to 5,812,448 bytes locally on the
+# fix's branch over e2fdb5b5 on main. 4,552 bytes to spare.
+converter_budget=5817000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

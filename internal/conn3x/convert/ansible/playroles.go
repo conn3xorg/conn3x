@@ -467,7 +467,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 		dep.file = filepath.ToSlash(filepath.Join(rel, metaFile))
 		deps = append(deps, dep)
 	}
-	res, err := convertRoleDir(c.path(rel), c.outerDirs(), root, true, entry, loopVar, c.hostModules, c.spent, c.unionOrEmpty())
+	res, err := convertRoleDir(c.path(rel), c.outerPlaces(), root, true, entry, loopVar, c.hostModules, c.spent, c.unionOrEmpty())
 	if err != nil {
 		return nil, fmt.Sprintf("runs the role %s, which can't be converted: %s", name, err)
 	}
@@ -533,7 +533,7 @@ func (c *converter) prescanRole(name string) *prescan {
 		return nil
 	}
 	defer root.Close()
-	res, err := convertRoleDir(c.path(rel), c.outerDirs(), root, true, nil, "", c.hostModules, c.spent, map[string]bool{})
+	res, err := convertRoleDir(c.path(rel), c.outerPlaces(), root, true, nil, "", c.hostModules, c.spent, map[string]bool{})
 	if err != nil {
 		return nil
 	}
@@ -556,23 +556,36 @@ func (c *converter) prescanRole(name string) *prescan {
 // findRole looks counts, which can only send more includes to review.
 func (c *converter) outerDirs() []string {
 	out := []string{c.dir}
+	root, rootDir := c.lookRoot()
 	for _, d := range append(append([]string{"roles"}, c.rolesPath()...), ".") {
-		// No link is followed, so nothing outside the repo is looked at;
-		// firstFile sends an include to review past a link it meets.
-		if st, err := os.Lstat(c.path(d)); err != nil || !st.IsDir() {
+		// Through root, so no link is followed out of the repo, on the
+		// way or at the end; firstFile sends an include to review past a
+		// link it meets, as here one on d's way out.
+		st, err := statIn(root, rootDir, c.path(d), true)
+		if convert.LinkOut(err) {
+			out = append(out, c.path(d))
+		}
+		if err != nil || !st.IsDir() {
 			continue
 		}
-		entries, _ := os.ReadDir(c.path(d))
+		entries, _ := readDirIn(root, rootDir, c.path(d))
 		for _, e := range entries {
 			if !e.IsDir() {
 				continue
 			}
-			if st, err := os.Lstat(filepath.Join(c.path(d), e.Name(), "tasks")); err == nil && st.IsDir() {
+			if st, err := statIn(root, rootDir, filepath.Join(c.path(d), e.Name(), "tasks"), true); err == nil && st.IsDir() {
 				out = append(out, filepath.Join(c.path(d), e.Name()))
 			}
 		}
 	}
 	return out
+}
+
+// outerPlaces is outerDirs, with the root first_found looks at them
+// through: this converter's.
+func (c *converter) outerPlaces() *outerPlaces {
+	root, rootDir := c.lookRoot()
+	return &outerPlaces{dirs: c.outerDirs(), root: root, rootDir: rootDir}
 }
 
 // unionOrEmpty is the play's union, empty but not nil outside a play scan,

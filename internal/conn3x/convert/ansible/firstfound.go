@@ -4,6 +4,7 @@
 package ansible
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"gopkg.in/yaml.v3"
 )
 
@@ -194,38 +196,149 @@ func firstFoundEntries(n *yaml.Node) ([][]namePart, bool, bool) {
 // it; the secret scan withholds every name for a candidate that could be
 // found there (matchIn), so its values don't reach the output.
 func (c *converter) firstFile(templates [][]namePart, dir, fam, d, v string) (string, bool) {
-	elsewhere := []string{c.dir, c.path(dir), c.path(path.Join(dir, "vars"))}
+	root, rootDir := c.lookRoot()
+	own := func(p string) place { return place{p, root, rootDir} }
+	elsewhere := []place{own(c.dir), own(c.path(dir)), own(c.path(path.Join(dir, "vars")))}
 	if path.Base(path.Dir(dir)) == "tasks" {
-		elsewhere = append(elsewhere, c.path(path.Dir(dir))) // a nested task file's tasks/, as Ansible adds it
+		elsewhere = append(elsewhere, own(c.path(path.Dir(dir)))) // a nested task file's tasks/, as Ansible adds it
 	}
-	for _, p := range c.outer {
-		elsewhere = append(elsewhere, p, filepath.Join(p, "vars"))
+	if c.outer != nil {
+		for _, p := range c.outer.dirs {
+			elsewhere = append(elsewhere, place{p, c.outer.root, c.outer.rootDir}, place{filepath.Join(p, "vars"), c.outer.root, c.outer.rootDir})
+		}
 	}
+	// Every look goes through a root, so a link out of the repo, on the
+	// way or at the end, fails instead of being followed; what it holds
+	// may be the file, so the include goes to review.
 	for _, segs := range templates {
 		name, pattern := fill(segs, fam, d, v)
 		if pattern {
-			for _, p := range append([]string{c.path("vars")}, elsewhere...) {
-				if matches, _ := filepath.Glob(filepath.Join(p, name)); len(matches) > 0 {
+			for _, p := range append([]place{own(c.path("vars"))}, elsewhere...) {
+				if found, out := globIn(p.root, p.rootDir, filepath.Join(p.dir, name)); found || out {
 					return "", false // whether it loads depends on a minor release the converter doesn't list
 				}
 			}
 			continue
 		}
-		if st, err := os.Stat(c.path("vars/" + name)); err == nil && !st.IsDir() {
+		st, err := statIn(root, rootDir, c.path("vars/"+name), false)
+		if err == nil && !st.IsDir() {
 			return name, true
+		} else if convert.LinkOut(err) {
+			return "", false
 		}
 		for _, p := range elsewhere {
-			// A link may lead out of the repo, which isn't looked at: what
-			// it holds may be the file, so the include goes to review.
-			if st, err := os.Lstat(p); err == nil && st.Mode()&fs.ModeSymlink != 0 {
+			if st, err := statIn(p.root, p.rootDir, p.dir, true); convert.LinkOut(err) || err == nil && st.Mode()&fs.ModeSymlink != 0 {
 				return "", false
 			}
-			if _, err := os.Lstat(filepath.Join(p, name)); err == nil {
+			if _, err := statIn(p.root, p.rootDir, filepath.Join(p.dir, name), true); err == nil || convert.LinkOut(err) {
 				return "", false
 			}
 		}
 	}
 	return "", true
+}
+
+// outerPlaces is converter.outer: dirs, each looked at through root, which
+// holds rootDir.
+type outerPlaces struct {
+	dirs    []string
+	root    *os.Root
+	rootDir string
+}
+
+// place is a directory firstFile looks in, and the root it looks through.
+type place struct {
+	dir     string
+	root    *os.Root
+	rootDir string
+}
+
+// lookRoot is the root this converter's lookups go through and the
+// directory it holds: c.dir, opened per look, when c.root is nil, as
+// readDir does.
+func (c *converter) lookRoot() (*os.Root, string) {
+	if c.root == nil {
+		return nil, c.dir
+	}
+	return c.root, c.rootDir
+}
+
+// inRoot runs look on p, relative to rootDir, through root, opening
+// rootDir when root is nil. p outside rootDir fails as a link out does.
+func inRoot[T any](root *os.Root, rootDir, p string, look func(*os.Root, string) (T, error)) (T, error) {
+	var zero T
+	rel, err := filepath.Rel(rootDir, p)
+	if err != nil || !filepath.IsLocal(rel) {
+		return zero, errEscapes
+	}
+	if root == nil {
+		if root, err = os.OpenRoot(rootDir); err != nil {
+			return zero, err
+		}
+		defer root.Close()
+	}
+	return look(root, rel)
+}
+
+// errEscapes is os.Root's error for a path that leaves it, which
+// convert.LinkOut knows.
+var errEscapes = errors.New("path escapes from parent")
+
+// statIn is os.Stat of p, or os.Lstat when lstat, through root.
+func statIn(root *os.Root, rootDir, p string, lstat bool) (fs.FileInfo, error) {
+	return inRoot(root, rootDir, p, func(r *os.Root, rel string) (fs.FileInfo, error) {
+		if lstat {
+			return r.Lstat(rel)
+		}
+		return r.Stat(rel)
+	})
+}
+
+// readDirIn is os.ReadDir of p, through root.
+func readDirIn(root *os.Root, rootDir, p string) ([]fs.DirEntry, error) {
+	return inRoot(root, rootDir, p, func(r *os.Root, rel string) ([]fs.DirEntry, error) {
+		return fs.ReadDir(r.FS(), filepath.ToSlash(rel))
+	})
+}
+
+// globIn is whether pattern, a path under rootDir as filepath.Glob takes,
+// matches anything, looked at through root; out when a link on the way
+// leads out of rootDir, which filepath.Glob would have followed.
+func globIn(root *os.Root, rootDir, pattern string) (found, out bool) {
+	rel, err := filepath.Rel(rootDir, pattern)
+	if err != nil || !filepath.IsLocal(rel) {
+		return false, true
+	}
+	cands := []string{rootDir}
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		var next []string
+		for _, d := range cands {
+			if !strings.ContainsAny(part, `*?[\`) {
+				next = append(next, filepath.Join(d, part))
+				continue
+			}
+			entries, err := readDirIn(root, rootDir, d)
+			if convert.LinkOut(err) {
+				return false, true
+			}
+			for _, e := range entries {
+				if ok, _ := path.Match(part, e.Name()); ok {
+					next = append(next, filepath.Join(d, e.Name()))
+				}
+			}
+		}
+		cands = next
+	}
+	for _, p := range cands {
+		_, err := statIn(root, rootDir, p, true)
+		if convert.LinkOut(err) {
+			return false, true
+		}
+		if err == nil {
+			return true, false
+		}
+	}
+	return false, false
 }
 
 // versionBlocks is what a circuit whose values come from more than one
