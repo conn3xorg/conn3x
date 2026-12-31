@@ -926,3 +926,79 @@ func TestReadDuplicateKey(t *testing.T) {
 		}
 	}
 }
+
+// Keys of every literal kind compare as OpenVox 9.5.0 compares them, each
+// case as puppet parser validate took or refused it.
+func TestReadDuplicateKeyKinds(t *testing.T) {
+	for _, c := range []struct {
+		src     string
+		refused bool
+	}{
+		{"$h = {1.0 => 1, 1.0 => 2}", true},
+		{"$h = {1.0 => 1, 1e0 => 2}", true},
+		{"$h = {1.5 => 1, 1.50 => 2}", true},
+		{"$h = {1 => 1, 1.0 => 2}", false},
+		{"$h = {0.1 => 1, 1e-1 => 2}", true},
+		{"$h = {true => 1, true => 2}", true},
+		{"$h = {true => 1, false => 2}", false},
+		{"$h = {true => 1, 'true' => 2}", false},
+		{"$h = {undef => 1, undef => 2}", true},
+		{"$h = {default => 1, default => 2}", true},
+		{"$h = {/a/ => 1, /a/ => 2}", true},
+		{"$h = {/a/ => 1, /b/ => 2}", false},
+		{"$h = {/a/ => 1, 'a' => 2}", false},
+		{"$h = {String => 1, String => 2}", true},
+		{"$h = {String => 1, 'string' => 2}", true},
+		{"$h = {String => 1, 'String' => 2}", false},
+		{"$h = {String => 1, string => 2}", true},
+		{"$h = {String => 1, Integer => 2}", false},
+		{"$h = {Foo::Bar => 1, 'foo::bar' => 2}", true},
+		{"$h = {[1] => 1, [1] => 2}", true},
+		{"$h = {[1] => 1, [2] => 2}", false},
+		{"$h = {[1] => 1, ['1'] => 2}", false},
+		{"$h = {['a', 1] => 1, [a, 1] => 2}", true},
+		{"$h = {[] => 1, [] => 2}", true},
+		{"$h = {{a => 1} => 1, {a => 1} => 2}", true},
+		{"$h = {{a => 1} => 1, {'a' => 1} => 2}", true},
+		{"$h = {{a => 1, b => 2} => 1, {b => 2, a => 1} => 2}", true},
+		{"$h = {{} => 1, {} => 2}", true},
+		{"$h = {[1.0] => 1, [1e0] => 2}", true},
+		{"$h = {-1.0 => 1, -1e0 => 2}", true},
+		{"$h = {0.0 => 1, 0.0 => 2}", true},
+		{"$h = {0.0 => 1, -0.0 => 2}", true},
+		{"$h = {[0.0] => 1, [-0.0] => 2}", true},
+		{"$h = {Array[String] => 1, Array[String] => 2}", true},
+		{"$h = {Array[String] => 1, Hash[String] => 2}", true},
+		{"$h = {Array[String] => 1, ['string'] => 2}", true},
+		{"$h = {File['/x'] => 1, ['/x'] => 2}", true},
+		{"$h = {Array[String] => 1, Array => 2}", false},
+		{"$h = {File[['/a', '/b']] => 1, File[['/a', '/b']] => 2}", false},
+		{"$h = {File[['/a', '/b']] => 1, [['/a', '/b']] => 2}", false},
+		{"$h = {Array[[1]] => 1, [[1]] => 2}", false},
+		{"$h = {Array[[]] => 1, Array[[]] => 2}", false},
+		{"$h = {Array[[1], 2] => 1, [[1], 2] => 2}", true},
+	} {
+		f := Read("f.pp", c.src)
+		if got := strings.Contains(dump(f), "more than once in a hash"); got != c.refused {
+			t.Errorf("%s: %s", c.src, dump(f))
+		}
+	}
+}
+
+// A key nested deep stays as long as its text, give or take a few bytes a
+// level: OpenVox takes {[[[...1...]]] => 1} 40 deep and a hash key 16 deep.
+func TestReadDuplicateKeyNested(t *testing.T) {
+	for _, src := range []string{
+		"$h = {" + strings.Repeat("[", 40) + "1" + strings.Repeat("]", 40) + " => 1}",
+		"$h = {" + strings.Repeat("{", 16) + "1 => 1" + strings.Repeat("} => 1", 15) + "} => 1}",
+	} {
+		f := Read("f.pp", src)
+		if strings.Contains(dump(f), "REFUSED") {
+			t.Fatalf("%s: %s", src, dump(f))
+		}
+		k, ok := literalKey(f.Stmts[0].Value.Keys[0])
+		if !ok || len(k) > 20*len(src) {
+			t.Errorf("%d-byte key for %d bytes of manifest", len(k), len(src))
+		}
+	}
+}

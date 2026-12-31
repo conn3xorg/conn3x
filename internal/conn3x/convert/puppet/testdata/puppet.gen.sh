@@ -222,7 +222,9 @@ parse)
 		if out=$("$puppet" parser validate --color=false "$f" 2>&1); then
 			v='"valid"'
 		else
-			v=$(printf '%s\n' "$out" | sed -n 's/^Error: Could not parse for environment [a-z]*: \(.*\) (file: [^,]*, line: \([0-9]*\), column: [0-9]*)$/{"line": \2, "error": "\1"}/p' | head -1)
+			# The error is escaped for JSON: a hash key's carries quotes.
+			v=$(printf '%s\n' "$out" | sed -n 's/^Error: Could not parse for environment [a-z]*: \(.*\) (file: [^,]*, line: \([0-9]*\), column: [0-9]*)$/\2 \1/p' | head -1 |
+				sed 's/\\/\\\\/g; s/"/\\"/g; s/^\([0-9]*\) \(.*\)$/{"line": \1, "error": "\2"}/')
 		fi
 		printf '%s\n  "%s": %s' "$sep" "$(basename "$f")" "$v"
 		sep=','

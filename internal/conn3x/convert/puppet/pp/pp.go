@@ -38,6 +38,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -1494,7 +1495,11 @@ func (p *parser) hash(open token) (Value, *refusal) {
 		// Puppet refuses the file for a literal key written twice.
 		if lit, ok := literalKey(k); ok {
 			if seen[lit] {
-				p.fail(k.Line, "declares the key "+k.Str+" more than once in a hash")
+				name := "a key"
+				if k.Kind == String || k.Kind == Int || k.Kind == Type && k.Items == nil {
+					name = "the key " + k.Str
+				}
+				p.fail(k.Line, "declares "+name+" more than once in a hash")
 			}
 			seen[lit] = true
 		}
@@ -1512,19 +1517,75 @@ func (p *parser) hash(open token) (Value, *refusal) {
 	return h, p.expect("}")
 }
 
-// literalKey is a hash key as Puppet compares literal ones: a bare word
-// and a quoted string are the same key, 1 and 0x1 too.
+// literalKey is a hash key as Puppet compares literal ones, or false
+// when it isn't one: a bare word and a quoted string are the same key,
+// 1 and 0x1 too, 1.0 and 1e0, 0.0 and -0.0, and a type and its name in
+// lower case (String and 'string'); a type with parameters is the list of
+// them (Array[String] and ['string']). 1 and 1.0 aren't the same, nor
+// true and 'true'. A hash key's own entries compare in any order.
+// Members are length-prefixed, so the key grows linearly with nesting.
 func literalKey(k Value) (string, bool) {
-	switch {
-	case k.paren: // Puppet doesn't count ('a') as literal
+	if k.paren { // Puppet doesn't count ('a') as literal
 		return "", false
-	case k.Kind == String && k.Items == nil:
-		return "s" + k.Str, true
-	case k.Kind == Int:
+	}
+	switch k.Kind {
+	case String:
+		return "s" + k.Str, k.Items == nil
+	case Int:
 		return "i" + strconv.FormatInt(k.Int, 10), true
+	case Float:
+		return "f" + strconv.FormatFloat(k.Float+0, 'g', -1, 64), true // +0 makes -0.0 0.0
+	case Bool:
+		return "b" + strconv.FormatBool(k.Bool), true
+	case Undef:
+		return "u", true
+	case Default:
+		return "d", true
+	case Regex:
+		return "r" + k.Str, true
+	case Type:
+		switch {
+		case k.Items == nil:
+			return "s" + strings.ToLower(k.Str), true
+		case len(k.Items) == 1 && k.Items[0].Kind == Array:
+			return "", false // OpenVox doesn't count File[['/a']] as literal
+		}
+		return listKey(k.Items)
+	case Array:
+		return listKey(k.Items)
+	case Hash:
+		parts := make([]string, 0, len(k.Items))
+		for i, it := range k.Items {
+			kk, ok := literalKey(k.Keys[i])
+			if !ok {
+				return "", false
+			}
+			v, ok := literalKey(it)
+			if !ok {
+				return "", false
+			}
+			parts = append(parts, lenPrefix(lenPrefix(kk)+lenPrefix(v)))
+		}
+		slices.Sort(parts)
+		return "h" + strings.Join(parts, ""), true
 	}
 	return "", false
 }
+
+func listKey(items []Value) (string, bool) {
+	var b strings.Builder
+	b.WriteString("a")
+	for _, it := range items {
+		v, ok := literalKey(it)
+		if !ok {
+			return "", false
+		}
+		b.WriteString(lenPrefix(v))
+	}
+	return b.String(), true
+}
+
+func lenPrefix(s string) string { return strconv.Itoa(len(s)) + ":" + s }
 
 // str reads a string token's parts. Each interpolation must be a variable,
 // with [] reads or not: ${x} and ${facts['os']} read $x and $facts.
