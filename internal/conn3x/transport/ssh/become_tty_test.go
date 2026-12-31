@@ -537,3 +537,21 @@ func TestBecomeTerminalOtherPasswordWaitsItsTurn(t *testing.T) {
 		t.Fatalf("after the refusal: %v, %d answers", err, answers(t, asked))
 	}
 }
+
+// A test's become records end with it: the next test's server may get the
+// same port, and a refusal left behind would answer for it (#2496).
+func TestBecomeRecordsEndWithTheTest(t *testing.T) {
+	var key string
+	t.Run("leaves a record", func(t *testing.T) {
+		_, cfg, _ := suServer(t)
+		c := dial(t, cfg)
+		(&Become{Client: c, Method: "su", Password: []byte(rootPass)}).hostAuth()
+		key = hostAuthKey(c.addr, c.conn.User(), "su")
+		if _, ok := hostAuths.Load(key); !ok {
+			t.Fatal("no record")
+		}
+	})
+	if _, ok := hostAuths.Load(key); ok {
+		t.Errorf("the record for %q outlived its test", key)
+	}
+}

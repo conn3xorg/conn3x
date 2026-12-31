@@ -308,6 +308,9 @@ func TestQuote(t *testing.T) {
 }
 
 func testConfig(t *testing.T, s *sshtest.Server) Config {
+	// The become records are keyed by address, and a later test's server can
+	// get the same port, so a refusal one test leaves must end with it.
+	t.Cleanup(hostAuths.Clear)
 	return Config{Host: s.Host, Port: s.Port, User: "test", PrivateKey: s.ClientKey, KnownHostsFile: s.KnownHosts(t)}
 }
 
