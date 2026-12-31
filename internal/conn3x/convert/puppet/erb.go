@@ -5,7 +5,9 @@ package puppet
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert/erb"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet/pp"
@@ -168,4 +170,94 @@ func (t *eppTmpl) sigil() string {
 		return ""
 	}
 	return "$"
+}
+
+// rubyPure are methods of the strings, numbers, lists and hashes Puppet
+// passes a template that call nothing of the template's, given no block;
+// rubyWords are the keywords plainRuby takes as they are.
+const (
+	rubyPure = " join split upcase downcase capitalize swapcase strip lstrip rstrip chomp chop chars lines " +
+		"to_s to_i to_f to_a to_h inspect length size count first last sort uniq compact flatten reverse keys values " +
+		"empty? nil? include? key? has_key? member? start_with? end_with? sub gsub tr delete squeeze center ljust rjust min max sum "
+	rubyWords = " true false nil and or not if unless then else "
+)
+
+// plainRuby is whether code, the Ruby in an ERB tag, can only read
+// values: variables by @x, scope['x'] or scope.lookupvar('x'), the loop
+// items named in loops, literals, operators, and the methods in
+// rubyPure. Any other name may call a function, as may any other method,
+// a constant, a global, a block, a symbol, a backtick or a string that
+// interpolates, so code with one isn't plain.
+func plainRuby(code string, loops []string) bool {
+	word := func(i int) int {
+		for i < len(code) && (code[i] == '_' || code[i] >= 'a' && code[i] <= 'z' || code[i] >= 'A' && code[i] <= 'Z' || code[i] >= '0' && code[i] <= '9') {
+			i++
+		}
+		return i
+	}
+	lower := func(i int) bool { return i < len(code) && (code[i] == '_' || code[i] >= 'a' && code[i] <= 'z') }
+	for i := 0; i < len(code); {
+		switch c := code[i]; {
+		case strings.IndexByte(" \t\n\v\f\r", c) >= 0:
+			i++
+		case c == '@':
+			if !lower(i + 1) {
+				return false
+			}
+			i = word(i + 1)
+		case c == '\'' || c == '"':
+			j := i + 1
+			for ; j < len(code) && code[j] != c; j++ {
+				if c == '"' && code[j] == '#' {
+					return false
+				}
+				if code[j] == '\\' {
+					j++
+				}
+			}
+			if j >= len(code) {
+				return false
+			}
+			i = j + 1
+		case c >= '0' && c <= '9':
+			for i++; i < len(code) && (code[i] >= '0' && code[i] <= '9' || code[i] == '_' || code[i] == '.' && i+1 < len(code) && code[i+1] >= '0' && code[i+1] <= '9'); i++ {
+			}
+		case c == '.' || c == '&' && strings.HasPrefix(code[i:], "&."):
+			j := i + 1
+			if c == '&' {
+				j++
+			}
+			for j < len(code) && (code[j] == ' ' || code[j] == '\t') {
+				j++
+			}
+			if !lower(j) {
+				return false
+			}
+			k := word(j)
+			if k < len(code) && code[k] == '?' {
+				k++
+			}
+			if !strings.Contains(rubyPure, " "+code[j:k]+" ") {
+				return false
+			}
+			i = k
+		case lower(i):
+			j := word(i)
+			w := code[i:j]
+			switch {
+			case w == "scope" && strings.HasPrefix(code[j:], "["):
+			case w == "scope" && strings.HasPrefix(code[j:], ".lookupvar("):
+				j += len(".lookupvar")
+			case strings.Contains(rubyWords, " "+w+" ") || slices.Contains(loops, w):
+			default:
+				return false
+			}
+			i = j
+		case strings.IndexByte("+-*/<>=!&|?:,()[]", c) >= 0:
+			i++
+		default:
+			return false
+		}
+	}
+	return true
 }

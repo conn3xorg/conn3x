@@ -221,6 +221,7 @@ type catalog struct {
 	whole           bool                      // the value settle is given may be a host read, or what a template renders
 	renders         map[string]*rendered      // what epp() renders, by the text that stands for each
 	eppStack        []string                  // the templates being rendered, outermost first
+	tmplRuns        map[string]bool           // whether a template, by its call and name, may run code that declares
 	tftpls          *convert.Names[string]    // the .tftpl files' names, by the template's path, of each text; ConvertRepo's circuits share one
 	eppWork         int                       // the work the class's templates took so far, as charge counts it
 	metering        bool                      // settle charges what it settles to eppWork: a template is being rendered

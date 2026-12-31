@@ -433,11 +433,11 @@ func (c *catalog) skipRuns(b *pp.Body, what string) {
 }
 
 // ran is skip for v, which settle couldn't settle for why, when it
-// renders a template, which may declare any class, as an EPP or ERB
-// template the converter reads in full can't.
+// renders a template that may run code, which may declare any class, as
+// an EPP or ERB template the converter reads in full can't.
 func (s *scope) ran(v pp.Value, why string) {
 	if why != "" {
-		if f := renders(v); f != "" {
+		if f := s.c.declaring(v); f != "" {
 			s.c.skip("the "+f+" at "+s.file+" line "+strconv.Itoa(v.Line)+", which the converter can't read,", nil)
 		}
 	}
