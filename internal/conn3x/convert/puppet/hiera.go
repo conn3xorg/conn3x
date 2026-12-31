@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -164,8 +165,39 @@ type hiera struct {
 	gapAt  int
 	gapWhy string
 	lineOf map[string]int // the line each raw value is at, by file and key
-	none   bool           // no hiera.yaml in the repo or its modules
+	// unread are the levels left for review whose files the converter
+	// could still find, with the keys those set; pending is the keys of
+	// the level being converted.
+	unread  []unreadLevel
+	pending *unreadLevel
+	// unreadMemo is each scan's answer, by its datadir, paths, backend
+	// and module; unreadFiles and unreadBytes what scans read, run-wide.
+	unreadMemo               map[string]*unreadLevel
+	unreadFiles, unreadBytes int
+	// optsLeft are keys lookup_options give a merge the converter didn't
+	// read, and patternOpts whether any lookup_options key is a pattern.
+	optsLeft    map[string]bool
+	patternOpts bool
+	none        bool // no hiera.yaml in the repo or its modules
 }
+
+// unreadLevel is a level left for review, at pos in lines: the first file
+// of it that sets each key, the keys its lookup_options name, and whether
+// every file it may name was read.
+type unreadLevel struct {
+	pos      int
+	name     string
+	keys     map[string]string
+	opts     map[string]bool
+	complete bool
+}
+
+// maxUnreadFiles and maxUnreadBytes bound what the run reads of levels
+// left for review; past them a level's keys aren't known.
+const (
+	maxUnreadFiles = 1000
+	maxUnreadBytes = 16 << 20
+)
 
 // setAt is a key's value in one data file.
 type setAt struct {
@@ -222,7 +254,8 @@ func ConvertHiera(repo string) (convert.Result, error) {
 func loadHiera(root *os.Root) (*hiera, error) {
 	h := &hiera{root: root, res: convert.Result{Unit: "Hiera key", Files: map[string][]byte{}}, vars: map[string]string{}, copied: map[string]bool{},
 		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}, mergeAt: map[string][]setAt{}, lists: map[string]string{}, pathsMemo: map[string]pathsMemo{}, unnamedFiles: map[string]bool{},
-		ctxs: map[string]*ictx{}, pats: map[string]*regexp.Regexp{}, raw: map[string][]setAt{}, plain: map[string][]setAt{}, hostWhy: map[string]string{}, outs: map[string]*outFile{}, lineOf: map[string]int{}}
+		ctxs: map[string]*ictx{}, pats: map[string]*regexp.Regexp{}, raw: map[string][]setAt{}, plain: map[string][]setAt{}, hostWhy: map[string]string{}, outs: map[string]*outFile{}, lineOf: map[string]int{},
+		unreadMemo: map[string]*unreadLevel{}, optsLeft: map[string]bool{}}
 	h.res.Notes = append(h.res.Notes, convert.Issue{Task: "global layer", File: "hiera.yaml", Reason: GlobalLayer})
 	mods, err := h.modules()
 	if err != nil {
@@ -250,6 +283,7 @@ func loadHiera(root *os.Root) (*hiera, error) {
 			h.res.Review = append(h.res.Review, convert.Issue{Task: unnamedFile, File: r, Reason: "is named only by an item of a mapped list that host data can't fill, letters, digits and _ . @ - alone, so it isn't copied"})
 		}
 	}
+	h.flagUnread()
 	h.fill()
 	for _, rel := range slices.Sorted(maps.Keys(h.outs)) {
 		if err := h.write(rel, h.outs[rel]); err != nil {
@@ -411,7 +445,16 @@ func (h *hiera) layer(base, mod string) error {
 
 // convertLevel converts one level, or leaves it for review.
 func (h *hiera) convertLevel(conf string, line int, base, mod string, defaults, l level) {
+	h.pending = nil
 	if why := h.level(base, mod, defaults, l); why != "" {
+		if u := h.pending; u != nil {
+			h.unread = append(h.unread, unreadLevel{pos: len(h.lines), name: l.Name, keys: u.keys, opts: u.opts, complete: u.complete})
+			why += "; the host data gives a host on this level each key from the levels it read, and each key its files set that may differ from Puppet's is flagged"
+			if !u.complete {
+				why += ", but the converter couldn't read every file it may name, so any other key may differ too"
+			}
+		}
+		h.pending = nil
 		h.res.Review = append(h.res.Review, convert.Issue{Task: "level " + strconv.Quote(l.Name), File: conf, Line: line, Reason: why})
 	}
 }
@@ -465,6 +508,7 @@ func (h *hiera) level(base, mod string, defaults, l level) string {
 		datadir = "data"
 	}
 	if strings.Contains(datadir, "%{") {
+		h.pending = &unreadLevel{}
 		return "interpolates in its datadir, which the converter doesn't convert"
 	}
 	dir := path.Join(base, filepath.ToSlash(datadir))
@@ -476,6 +520,7 @@ func (h *hiera) level(base, mod string, defaults, l level) string {
 	for _, p := range paths {
 		conv, v, why := placeholders(p)
 		if why != "" {
+			h.pending = h.unreadKeys(dir, paths, backend == "json_data", mod)
 			return fmt.Sprintf("names %s, %s", p, why)
 		}
 		if listVar != "" {
@@ -547,6 +592,141 @@ func mappedPaths(n yaml.Node, paths []string) ([]string, string, string, string)
 		return nil, "", "", "maps its list into a template, " + strconv.Quote(m[2]) + ", that doesn't interpolate %{" + m[1] + "}"
 	}
 	return []string{key.ReplaceAllLiteralString(m[2], mappedMark)}, "list_" + factVar(fact), fact, ""
+}
+
+// unreadKeys reads the data files under dir that paths, a level's the
+// converter can't fill, may name on some host, each interpolation in them
+// any text, a / too: the first file that sets each key, of module mod's
+// namespace when mod is given, and the keys lookup_options name. It's
+// incomplete when a file can't be read or the run's budget is spent.
+func (h *hiera) unreadKeys(dir string, paths []string, isJSON bool, mod string) *unreadLevel {
+	mk, _ := json.Marshal(append([]string{dir, strconv.FormatBool(isJSON), mod}, paths...))
+	memo := string(mk)
+	if u := h.unreadMemo[memo]; u != nil {
+		return u
+	}
+	// \x01 stands for each interpolation while the path is cleaned, as
+	// Hiera reads ./, // and .. in it; QuoteMeta leaves it as it is.
+	var alts []string
+	for _, p := range paths {
+		p = interp.ReplaceAllLiteralString(strings.ReplaceAll(p, mappedMark, "%{}"), "\x01")
+		alts = append(alts, strings.ReplaceAll(regexp.QuoteMeta(path.Join(dir, p)), "\x01", ".*"))
+	}
+	match := regexp.MustCompile("^(?:" + strings.Join(alts, "|") + ")$")
+	u := &unreadLevel{keys: map[string]string{}, opts: map[string]bool{}, complete: true}
+	err := fs.WalkDir(h.root.FS(), dir, func(r string, d fs.DirEntry, err error) error {
+		switch {
+		case errors.Is(err, fs.ErrNotExist) && r == dir:
+			return fs.SkipAll
+		case err != nil:
+			u.complete = false
+			return nil
+		case d.Type()&fs.ModeSymlink != 0:
+			// A link may lead to files the level names, which WalkDir
+			// doesn't follow.
+			u.complete = false
+			return nil
+		case d.IsDir() || !match.MatchString(r):
+			return nil
+		case !d.Type().IsRegular():
+			u.complete = false
+			return nil
+		}
+		if h.unreadFiles++; h.unreadFiles > maxUnreadFiles {
+			u.complete = false
+			return fs.SkipAll
+		}
+		b, err := h.readBounded(r, maxUnreadBytes-h.unreadBytes)
+		h.unreadBytes += len(b)
+		switch {
+		case errors.Is(err, errTooBig):
+			u.complete = false
+			return fs.SkipAll
+		case err != nil:
+			u.complete = false
+			return nil
+		}
+		entries, err := yamlEntries(b)
+		if isJSON {
+			entries, err = jsonEntries(b)
+		}
+		if err != nil {
+			u.complete = false
+			return nil
+		}
+		for _, e := range entries {
+			if mod != "" && e.key != "lookup_options" && !strings.HasPrefix(e.key, mod+"::") {
+				continue
+			}
+			if e.key == "lookup_options" {
+				m, ok := e.val.(map[string]any)
+				if !ok {
+					u.complete = false
+				}
+				for k := range m {
+					u.opts[k] = true
+				}
+				continue
+			}
+			if _, ok := u.keys[e.key]; !ok {
+				u.keys[e.key] = r
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		u.complete = false
+	}
+	h.unreadMemo[memo] = u
+	return u
+}
+
+// flagUnread says of each key a level left for review sets that the host
+// data has it from the levels it read, or not at all, where Puppet gives a
+// host on that level the level's value; and keeps -class from reading it.
+// A key is flagged once, at the first such level.
+func (h *hiera) flagUnread() {
+	opts := map[string]bool{}
+	pattern := h.patternOpts
+	for _, u := range h.unread {
+		maps.Copy(opts, u.opts)
+		for k := range u.opts {
+			pattern = pattern || strings.HasPrefix(k, "^")
+		}
+	}
+	flagged := map[string]bool{}
+	for _, u := range h.unread {
+		for _, key := range slices.Sorted(maps.Keys(u.keys)) {
+			if flagged[key] {
+				continue
+			}
+			file := u.keys[key]
+			set := append(slices.Clone(h.keys[key]), h.raw[key]...)
+			// A level above it that every host reads, one with no
+			// placeholder, gives every host its value first, unless
+			// lookup_options may merge it.
+			covered := false
+			for _, a := range set {
+				l := h.layerOf[a.file]
+				if i := slices.Index(h.lines, l); i >= 0 && i < u.pos && !strings.Contains(l, "{") {
+					covered = true
+				}
+			}
+			merges := h.merged[key] || opts[key] || h.optsLeft[key] || pattern
+			var why string
+			switch {
+			case len(set) > 0 && (merges || !covered):
+				why = fmt.Sprintf("is set in %s, at level %q, which the converter can't read, so the host data gives a host on that level the value from the levels it read, where Puppet gives it that file's", file, u.name)
+			case len(set) == 0 && h.left[key] == "":
+				why = fmt.Sprintf("is set in %s, at level %q, which the converter can't read, and at no level it read, so the host data doesn't have it", file, u.name)
+			default:
+				continue
+			}
+			flagged[key] = true
+			h.leave(key, why)
+			h.res.Review = append(h.res.Review, convert.Issue{Task: "key " + key, File: file, Reason: why})
+		}
+	}
 }
 
 // placeholders turns p's Hiera interpolations into hostdata placeholders,
@@ -657,6 +837,23 @@ func linePattern(rel string) *regexp.Regexp {
 // linkOut is why a path in the repo isn't read when it, or a directory on
 // its way, is a link out of the repo, or an absolute link.
 const linkOut = "is a link out of the control repo, or an absolute link, and the converter follows no link out of it, nor any absolute one"
+
+// errTooBig is readBounded's error past its limit.
+var errTooBig = errors.New("is past the size the converter reads")
+
+// readBounded reads a regular file in the repo, at most limit bytes of it.
+func (h *hiera) readBounded(rel string, limit int) ([]byte, error) {
+	f, err := convert.OpenRegular(h.root, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, int64(max(limit, 0))+1))
+	if err == nil && len(b) > limit {
+		return b, errTooBig
+	}
+	return b, err
+}
 
 // read reads a file in the repo.
 func (h *hiera) read(rel string) ([]byte, error) {
@@ -824,6 +1021,7 @@ func (h *hiera) lookupOptions(rel string, e entry, mod string) map[string]any {
 		why := ""
 		switch {
 		case strings.HasPrefix(k, "^"):
+			h.patternOpts = true
 			why = "is a pattern, which host data doesn't match keys against"
 		case mod != "" && !strings.HasPrefix(k, mod+"::"):
 			h.res.Notes = append(h.res.Notes, convert.Issue{Task: task, File: rel, Line: e.line, Reason: fmt.Sprintf("is left out: Hiera reads module %s's data only for keys that start with %s::", mod, mod)})
@@ -832,6 +1030,7 @@ func (h *hiera) lookupOptions(rel string, e entry, mod string) map[string]any {
 			why = mergeOnly(m[k])
 		}
 		if why != "" {
+			h.optsLeft[k] = true
 			h.leave(k, "has lookup_options the converter doesn't read")
 			h.res.Review = append(h.res.Review, convert.Issue{Task: task, File: rel, Line: e.line, Reason: why + "; it's left out, so the key merges as first"})
 			continue

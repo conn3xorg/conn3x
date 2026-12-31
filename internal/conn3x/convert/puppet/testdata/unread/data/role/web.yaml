@@ -1,0 +1,6 @@
+---
+domain: web.example
+ntp: role.ntp
+only_role: from the role
+merged:
+  - role

@@ -1,0 +1,13 @@
+---
+version: 5
+hierarchy:
+  - name: per node
+    path: "nodes/%{trusted.certname}.yaml"
+  - name: site
+    path: "site.yaml"
+  # facts.role isn't a fact the converter fills, so this level is left
+  # for review, and the keys it sets are flagged.
+  - name: role
+    path: "role/%{facts.role}.yaml"
+  - name: common
+    path: "common.yaml"
