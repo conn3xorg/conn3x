@@ -282,7 +282,7 @@
     "k_sp": {"error": "Function lookup() did not find a value for the name 'k_sp'"},
     "k_colon": {"error": "Function lookup() did not find a value for the name 'k_colon'"}
   },
-  "mapped2 nul": {
+  "mapped2 nulbyte": {
     "ord": {"error": "Error: Could not run: path name contains null byte"},
     "k_web": {"error": "Error: Could not run: path name contains null byte"},
     "k_db": {"error": "Error: Could not run: path name contains null byte"},
