@@ -1488,15 +1488,15 @@ func (p *parser) hash(open token) (Value, *refusal) {
 		if r != nil {
 			return h, r
 		}
+		if r := p.expect("=>"); r != nil {
+			return h, r
+		}
 		// Puppet refuses the file for a literal key written twice.
 		if lit, ok := literalKey(k); ok {
 			if seen[lit] {
 				p.fail(k.Line, "declares the key "+k.Str+" more than once in a hash")
 			}
 			seen[lit] = true
-		}
-		if r := p.expect("=>"); r != nil {
-			return h, r
 		}
 		v, r := p.expr()
 		if r != nil {
@@ -1516,6 +1516,8 @@ func (p *parser) hash(open token) (Value, *refusal) {
 // and a quoted string are the same key, 1 and 0x1 too.
 func literalKey(k Value) (string, bool) {
 	switch {
+	case k.paren: // Puppet doesn't count ('a') as literal
+		return "", false
 	case k.Kind == String && k.Items == nil:
 		return "s" + k.Str, true
 	case k.Kind == Int:
