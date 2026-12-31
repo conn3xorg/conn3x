@@ -1,0 +1,1 @@
+{"os": {"family": "Debian", "name": "Debian", "release": {"full": "13.0", "major": "13"}, "architecture": "amd64"}, "networking": {"hostname": "db1", "ip": "192.0.2.11"}, "processors": {"count": 4}, "pct": "%{literal(\"x\")}", "isb": true}

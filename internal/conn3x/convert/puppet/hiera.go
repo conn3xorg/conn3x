@@ -149,6 +149,7 @@ type hiera struct {
 	// hostWhy is why a key that interpolates differs by host, which host
 	// data can't hold, but a lookup with the host's facts can read.
 	raw     map[string][]setAt
+	plain   map[string][]setAt // each key's values that don't interpolate, as copied
 	hostWhy map[string]string
 	outs    map[string]*outFile // each data file's copy, written once interpolation is done
 	lineOf  map[string]int      // the line each raw value is at, by file and key
@@ -210,7 +211,7 @@ func ConvertHiera(repo string) (convert.Result, error) {
 func loadHiera(root *os.Root) (*hiera, error) {
 	h := &hiera{root: root, res: convert.Result{Unit: "Hiera key", Files: map[string][]byte{}}, vars: map[string]string{}, copied: map[string]bool{},
 		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}, mergeAt: map[string][]setAt{},
-		raw: map[string][]setAt{}, hostWhy: map[string]string{}, outs: map[string]*outFile{}, lineOf: map[string]int{}}
+		raw: map[string][]setAt{}, plain: map[string][]setAt{}, hostWhy: map[string]string{}, outs: map[string]*outFile{}, lineOf: map[string]int{}}
 	h.res.Notes = append(h.res.Notes, convert.Issue{Task: "global layer", File: "hiera.yaml", Reason: GlobalLayer})
 	mods, err := h.modules()
 	if err != nil {
@@ -612,12 +613,15 @@ func (h *hiera) data(rel string, isJSON bool, mod string) error {
 			}
 		case !inNS:
 			h.res.Notes = append(h.res.Notes, convert.Issue{Task: task, File: rel, Line: e.line, Reason: fmt.Sprintf("is left out: Hiera reads module %s's data only for keys that start with %s::", mod, mod)})
+		case interpolates(e.val) && !secretFree(e.key, e.val):
+			// Never filled, so no secret reaches a value that reads it.
+			h.keep(map[string]any{}, rel, e.line, e.key, e.val, false)
 		case interpolates(e.val):
 			// Filled once every file is read, as it may look up any key.
 			h.raw[e.key] = append(h.raw[e.key], setAt{rel, e.val})
 			h.lineOf[rel+"\x00"+e.key] = e.line
 		default:
-			if h.keep(out, rel, e.line, e.key, e.val) {
+			if h.keep(out, rel, e.line, e.key, e.val, true) {
 				keys++
 			}
 		}
@@ -635,13 +639,16 @@ type outFile struct {
 
 // keep copies key's value v from the data file rel into out, without what
 // looks like a secret, and says whether any of it is copied.
-func (h *hiera) keep(out map[string]any, rel string, line int, key string, v any) bool {
+func (h *hiera) keep(out map[string]any, rel string, line int, key string, v any, written bool) bool {
 	var left []string
 	kept, ok := convert.WithoutSecrets(map[string]any{key: v}, "", ".", &left)
 	copied := ok && len(kept.(map[string]any)) > 0
 	if copied {
 		out[key] = kept.(map[string]any)[key]
 		h.keys[key] = append(h.keys[key], setAt{rel, out[key]})
+		if written {
+			h.plain[key] = append(h.plain[key], setAt{rel, out[key]})
+		}
 	}
 	if len(left) > 0 {
 		h.leave(key, secretKept)
@@ -654,39 +661,50 @@ func (h *hiera) keep(out map[string]any, rel string, line int, key string, v any
 	return copied
 }
 
+// secretFree is whether nothing in key's value v, nor its name, looks
+// like a secret.
+func secretFree(key string, v any) bool {
+	var left []string
+	convert.WithoutSecrets(map[string]any{key: v}, "", ".", &left)
+	return len(left) == 0
+}
+
 // fill fills the interpolations every host's lookup comes to the same in,
 // and copies those values; it leaves out the rest, saying why, and keeps
-// why a value differs by host for lookups that know the host.
+// why a value differs by host for lookups that know the host. Every value
+// is filled from the data as written, before any is copied, so the order
+// of the keys doesn't matter.
 func (h *hiera) fill() {
-	filled := map[string]bool{}
+	type result struct {
+		key     string
+		at      setAt
+		v       any
+		why     string
+		refuses bool
+	}
+	var results []result
+	c := newCtx(true, "", nil, "")
 	for _, key := range slices.Sorted(maps.Keys(h.raw)) {
 		for _, a := range h.raw[key] {
-			line := h.lineOf[a.file+"\x00"+key]
-			v, why, refuses := h.interpolate(a.val, &ictx{every: true, stack: []string{key}})
-			switch {
-			case why == "":
-				if h.keep(h.outs[a.file].out, a.file, line, key, v) {
-					h.res.Converted++
-				}
-				filled[a.file+"\x00"+key] = true
-				continue
-			case refuses || !strings.Contains(why, "differs by host"):
-				h.leave(key, why)
-			case h.hostWhy[key] == "":
-				h.hostWhy[key] = why
-			}
-			h.res.Review = append(h.res.Review, convert.Issue{Task: "key " + key, File: a.file, Line: line, Reason: why + "; the key is left out of the host data"})
+			c.stack = []string{key}
+			v, why, refuses := h.interpolate(a.val, c)
+			results = append(results, result{key, a, v, why, refuses})
 		}
 	}
-	// What's filled is read as copied; the rest only a host's lookup fills.
-	for key, sets := range h.raw {
-		var left []setAt
-		for _, a := range sets {
-			if !filled[a.file+"\x00"+key] {
-				left = append(left, a)
+	for _, r := range results {
+		line := h.lineOf[r.at.file+"\x00"+r.key]
+		switch {
+		case r.why == "":
+			if h.keep(h.outs[r.at.file].out, r.at.file, line, r.key, r.v, false) {
+				h.res.Converted++
 			}
+			continue
+		case r.refuses || !strings.Contains(r.why, "differs by host"):
+			h.leave(r.key, r.why)
+		case h.hostWhy[r.key] == "":
+			h.hostWhy[r.key] = r.why
 		}
-		h.raw[key] = left
+		h.res.Review = append(h.res.Review, convert.Issue{Task: "key " + r.key, File: r.at.file, Line: line, Reason: r.why + "; the key is left out of the host data"})
 	}
 }
 

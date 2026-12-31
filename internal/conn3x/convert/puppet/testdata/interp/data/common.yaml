@@ -8,7 +8,7 @@ fact: "fam-%{facts.os.family}"
 topfact: "fam-%{::os.family}"
 var: "fam-%{os.family}"
 legacy: "fam-%{osfamily}"
-cert: "c-%{trusted.certname}"
+nodename: "c-%{trusted.certname}"
 unk: "u-%{facts.nope}"
 unkvar: "u-%{nope}"
 lk: "l-%{lookup('base')}"
@@ -29,7 +29,7 @@ scl: "s-%{scope('v')}"
 sclq: "s-%{scope('it::v')}"
 sclv: "s-%{v}"
 inlist: ["%{lookup('base')}", "%{facts.os.family}"]
-inkey:
+inhash:
   "%{facts.os.family}": 1
   plain: "%{lookup('base')}"
 db_password: s3cretZZinterp

@@ -474,7 +474,7 @@ var pathValue = regexp.MustCompile(`^[A-Za-z0-9_.@-]+$`)
 // host in the -facts file, the hierarchy filled with each one's certname
 // and facts, when it's the same on all of them; ok is false when it isn't,
 // or a placeholder can't be filled.
-func (s *scope) hieraOnHosts(key string, dig []string, sets []setAt, auto bool) (v pp.Value, why string, found, ok bool) {
+func (s *scope) hieraOnHosts(key string, dig []string, sets []setAt, auto, fill bool) (v pp.Value, why string, found, ok bool) {
 	c := s.c
 	at := map[string]any{}
 	for _, x := range sets {
@@ -486,10 +486,10 @@ func (s *scope) hieraOnHosts(key string, dig []string, sets []setAt, auto bool) 
 		if !filled {
 			return v, "", false, false
 		}
-		if f && interpolates(val) {
+		if f && fill && interpolates(val) {
 			var why string
 			var refuses bool
-			if val, why, refuses = c.hiera.interpolate(val, &ictx{cert: h, facts: c.facts[h], stack: []string{key}}); why != "" {
+			if val, why, refuses = c.hiera.interpolate(val, newCtx(false, h, c.facts[h], key)); why != "" {
 				if refuses {
 					why += ", so Puppet refuses the catalog on " + masked(h)
 				}

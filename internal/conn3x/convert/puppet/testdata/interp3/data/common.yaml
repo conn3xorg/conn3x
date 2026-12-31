@@ -1,0 +1,16 @@
+# Hiera values that interpolate, each a case puppet.gen.sh interp records.
+---
+base: B
+cfg: {user: u, password: "ZZS1-%{facts.os.family}"}
+it::db_password: "ZZS2-%{facts.os.family}"
+secret_key: "ZZS3-%{trusted.certname}"
+tok: {"%{facts.os.family}": {api_token: "ZZS4"}}
+password_hash: "ZZS6%{facts.os.family}"
+passwd_u: "ZZS7%{lookup('base')}"
+aa_lk_litesc: "%{lookup('lit_escape')}"
+lit_escape: "%{literal('%')}{facts.os.family}"
+aa_lk_litlk: "v-%{lookup('zz_lit_lk')}"
+zz_lit_lk: "%{literal('%')}{lookup('base')}"
+apache_fmt: "%{literal('%')}{User-agent}i %{literal('%')}h"
+al_lit_in_list: ["%{literal('%')}{facts.os.family}"]
+al_esc_list: ["%{alias('lit_escape')}", "%{facts.os.family}"]

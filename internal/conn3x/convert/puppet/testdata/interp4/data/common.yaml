@@ -1,0 +1,4 @@
+# Hiera values that interpolate, each a case puppet.gen.sh interp records.
+---
+domain: example.com
+url: "https://%{lookup('domain')}/"

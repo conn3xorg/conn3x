@@ -1,0 +1,99 @@
+# Hiera values that interpolate, each a case puppet.gen.sh interp records.
+---
+base: B
+num: 8080
+flt: 1.5
+bt: true
+nul: ~
+list: [a, b]
+dict: {k: v}
+dict2: {a: "1", b: "2"}
+ystr: "yes"
+multi_line: "l1\nl2: x"
+e_colons: "a%{::}b"
+e_dq: 'a%{""}b'
+e_sq: "a%{''}b"
+e_sp: "a%{  }b"
+lit_escape: "%{literal('%')}{facts.os.family}"
+lit_empty_expr: "a%{literal('%')}{}b"
+lit_lk: "%{literal('%')}{lookup('base')}"
+lk_lit: "x%{lookup('lit_empty_expr')}y"
+lk_litesc: "x%{lookup('lit_escape')}y"
+lk_litlk: "x%{lookup('lit_lk')}y"
+al_litesc: "%{alias('lit_escape')}"
+al_litlk: "%{alias('lit_lk')}"
+zz_lk_lit: "x%{lookup('lit_empty_expr')}y"
+aa_lk_lit: "x%{lookup('lit_empty_expr')}y"
+lit_emptyarg: "a%{literal('')}b"
+lk_emptyarg: "a%{lookup('')}b"
+lit_dq: 'a%{literal("q")}b'
+nested_brace: "a%{%{lookup('base')}}b"
+brace_in: "a%{x{lookup('base')}b"
+unclosed: "100%{ and"
+multi: "%{lookup('base')}-%{lookup('base')}/%{literal('%')}"
+lk_num: "p:%{lookup('num')}"
+lk_flt: "p:%{lookup('flt')}"
+lk_bool: "p:%{lookup('bt')}"
+lk_nul: "p:%{lookup('nul')}"
+al_num: "%{alias('num')}"
+al_bool: "%{alias('bt')}"
+al_nul: "%{alias('nul')}"
+al_missing: "%{alias('nothere')}"
+al_sp: "%{ alias('list') }"
+al_chain: "%{alias('al_sp')}"
+al_cyc1: "%{alias('al_cyc2')}"
+al_cyc2: "%{alias('al_cyc1')}"
+lk_dotted: "%{lookup('dict.k')}"
+hi_dotted: "%{hiera('dict.k')}"
+lk_dict2: "x-%{lookup('dict2')}"
+chain2: "c-%{facts.os.family}"
+chain1: "%{lookup('chain2')}"
+lk_chain: "%{lookup('chain1')}"
+al_chain_host: "%{alias('chain1')}"
+lk_nodeonly: "n-%{lookup('nodekey')}"
+over: common
+lk_over: "o-%{lookup('over')}"
+rawnode: plain
+lk_rawnode: "r-%{lookup('rawnode')}"
+arr: ["%{lookup('base')}", "x"]
+hk: {"%{lookup('base')}": "v", "k2": "%{lookup('base')}"}
+hk_alias: {"%{alias('list')}": 1}
+hk_coll: {"a": 2, "%{literal('a')}": 1}
+mlist: [c1]
+lk_m: "m-%{lookup('mlist')}"
+hi_m: "m-%{hiera('mlist')}"
+al_m: "%{alias('mlist')}"
+q: "%{literal('\"')}: x\n- y: '%{lookup('multi_line')}'"
+dollar: "%{literal('$')}{file(\"/etc/passwd\")}"
+tmpl: "%{literal('%')}{hostname} ${var.x} %%{a}"
+yes_val: "%{literal('yes')}"
+oct: "%{literal('0755')}"
+lk_ystr: "%{lookup('ystr')}"
+nullish: "%{literal('~')}"
+aws: "%{literal('AKIA')}IOSFODNN7EXAMPLE"
+ghp: "%{literal('ghp_')}abcdefghijklmnopqrstuvwxyz0123456789"
+pk: "-----BEGIN %{literal('RSA')} PRIVATE KEY-----\nMIIEowIBAAKCAQEAZZSECRET6\n-----END RSA PRIVATE KEY-----"
+pwkey: {"%{literal('pass')}word": "ZZSECRET7"}
+db_password: "pw-ZZSECRET1-%{facts.os.family}"
+conn: "postgres://u:ZZSECRET2@h/%{facts.os.family}"
+api_token: "ZZSECRET3%{lookup('base')}"
+db_pass2: ZZSECRET4
+ref: "%{alias('db_pass2')}"
+ref2: "%{hiera('db_pass2')}"
+ref3: "%{lookup('ref2')}"
+creds: {user: u, password: ZZSECRET5}
+lkc: "%{lookup('creds')}"
+alc: "%{alias('creds')}"
+conn_u: "postgres://u:ZZSECRET8@h/%{lookup('base')}"
+lk_conn: "x-%{lookup('conn')}"
+f_pct: "f-%{facts.pct}"
+f_int: "f-%{facts.processors.count}"
+f_hash: "f-%{facts.os}"
+f_bool: "f-%{facts.isb}"
+f_top: "f-%{::networking.hostname}"
+t_dom: "t-%{trusted.domain}"
+sf: "s-%{server_facts.serverversion}"
+envv: "e-%{environment}"
+lookup_options:
+  mlist:
+    merge: unique

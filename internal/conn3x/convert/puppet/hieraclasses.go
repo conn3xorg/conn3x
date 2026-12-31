@@ -144,7 +144,8 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 	sets, opts := h.keys[cl.key], h.mergeAt[cl.key]
 	if h.hostWhy[cl.key] != "" {
 		// Only the host's lookup fills it.
-		sets = append(slices.Clone(sets), h.raw[cl.key]...)
+		// The data as written: filled values are filled once already.
+		sets = append(slices.Clone(h.plain[cl.key]), h.raw[cl.key]...)
 	}
 	var vals []any
 	merge := cl.merge
@@ -166,10 +167,10 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 			merge, _ = o.(string)
 		}
 		if v, ok := at(sets, p); ok {
-			if interpolates(v) {
+			if h.hostWhy[cl.key] != "" && interpolates(v) {
 				var why string
 				var refuses bool
-				if v, why, refuses = h.interpolate(v, &ictx{cert: cert, facts: facts, stack: []string{cl.key}}); why != "" {
+				if v, why, refuses = h.interpolate(v, newCtx(false, cert, facts, cl.key)); why != "" {
 					return nil, as + why, refuses
 				}
 			}

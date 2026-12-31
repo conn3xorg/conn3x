@@ -15,17 +15,21 @@ import (
 )
 
 // What interp.openvox.json records of interpolation in Hiera values, on
-// OpenVox 9.5.0, which interp settles as Puppet does: %{} is empty,
-// %{literal('x')} is x, %{lookup('k')} and %{hiera('k')} are the host's
-// value of k as text, empty where no level sets it, a list or hash
-// written as Ruby inspects it, and %{alias('k')}, only as a whole value,
-// is that value, of any type. %{facts.x}, %{::x} and %{x} read the host's
-// facts, %{facts.x} empty where it has none, the other two refusing the
-// lookup; %{trusted.certname} is its certname. Lists and hash keys
-// interpolate too. A lookup that reaches itself is refused, and so is an
-// alias in a longer text. %{scope('x')} and a variable no fact names read
-// what the code around the lookup sets, which the converter doesn't
-// follow.
+// OpenVox 9.5.0, which interpolate follows as Puppet does. A value is
+// interpolated once: %{literal('%')}{x} stays %{x}. %{}, %{::}, %{''} and
+// %{""} are empty, %{literal('x')} is x, and %{lookup('k')} and
+// %{hiera('k')} are the host's value of k, by its lookup_options, as
+// text: a number or a boolean as written, undef and a key no level sets
+// as nothing, a list or hash as Ruby inspects it, and text interpolated
+// again, so a lookup of %{literal('%')}{x} reads x. %{alias('k')}, only
+// as the whole value, is k's value of any type, not interpolated again,
+// and nothing where no level sets k. %{facts.x}, %{::x} and %{x} read the
+// host's facts, %{facts.x} empty where it has none, the other two
+// refusing the lookup; %{trusted.certname} is its certname. Lists and
+// hash keys interpolate too, a key that isn't text as Ruby inspects it. A
+// lookup that reaches itself is refused, as are an alias in a longer text
+// and an expression with a ( or { that isn't one call with a quoted
+// argument, such as %{literal('')}.
 
 // ictx is whose values interpolation reads: every host's, where it must
 // come to the same on all, or the host cert's with its facts.
@@ -34,25 +38,53 @@ type ictx struct {
 	cert  string
 	facts map[string]any
 	stack []string // the keys being looked up, for cycles
+	// memo is each key's value, filled, as this context's lookups found
+	// it, and work what filling has cost, for maxInterpWork.
+	memo map[string]memoValue
+	work *int
 }
 
-// lookupArg is a function's quoted argument in an interpolation.
-var lookupArg = regexp.MustCompile(`^(lookup|hiera|alias|literal|scope)\((?:'([^']*)'|"([^"]*)")\)$`)
+type memoValue struct {
+	v       any
+	why     string
+	refuses bool
+}
+
+// maxInterpWork bounds the text and steps interpolation takes in one
+// context, which lookups of lookups could otherwise double at each level.
+const maxInterpWork = 4 << 20
+
+func newCtx(every bool, cert string, facts map[string]any, key string) *ictx {
+	return &ictx{every: every, cert: cert, facts: facts, stack: []string{key}, memo: map[string]memoValue{}, work: new(int)}
+}
+
+var (
+	// valueInterp is an interpolation in a Hiera value, as Puppet finds it.
+	valueInterp = regexp.MustCompile(`%\{([^}]*)\}`)
+	// callExpr is a function call with a quoted argument, Puppet's pattern.
+	callExpr = regexp.MustCompile(`^(\w+)\((?:'([^']+)'|"([^"]+)")\)$`)
+	// nameExpr is a variable, such as facts.os.family or ::fqdn.
+	nameExpr = regexp.MustCompile(`^(?:::)?[a-z_][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)*$`)
+)
 
 // interpolate is v with each interpolation in its text, keys of hashes
-// too, as Puppet fills them, or why the converter can't say; refuses is
-// set where Puppet refuses the lookup.
+// too, filled as Puppet fills them, or why the converter can't say;
+// refuses is set where Puppet refuses the lookup.
 func (h *hiera) interpolate(v any, c *ictx) (out any, why string, refuses bool) {
 	switch x := v.(type) {
 	case string:
-		if m := interp.FindStringSubmatch(x); m != nil && m[0] == x {
-			if f := lookupArg.FindStringSubmatch(strings.TrimSpace(m[1])); f != nil && f[1] == "alias" {
-				return h.valueOf(f[2]+f[3], c)
+		if m := valueInterp.FindStringSubmatch(x); m != nil && m[0] == x {
+			if f := callExpr.FindStringSubmatch(strings.TrimSpace(m[1])); f != nil && f[1] == "alias" {
+				v, why, refuses := h.valueOf(f[2]+f[3], c)
+				if v == notSet {
+					v = "" // as OpenVox gave for a key no level sets
+				}
+				return v, why, refuses
 			}
 		}
 		var b strings.Builder
 		last := 0
-		for _, loc := range interp.FindAllStringSubmatchIndex(x, -1) {
+		for _, loc := range valueInterp.FindAllStringSubmatchIndex(x, -1) {
 			b.WriteString(x[last:loc[0]])
 			last = loc[1]
 			t, why, refuses := h.expr(strings.TrimSpace(x[loc[2]:loc[3]]), c)
@@ -60,6 +92,9 @@ func (h *hiera) interpolate(v any, c *ictx) (out any, why string, refuses bool) 
 				return nil, why, refuses
 			}
 			b.WriteString(t)
+			if *c.work += len(t) + 1; *c.work > maxInterpWork {
+				return nil, "interpolates more than the converter fills, " + strconv.Itoa(maxInterpWork>>20) + " MB of text", false
+			}
 		}
 		b.WriteString(x[last:])
 		return b.String(), "", false
@@ -78,7 +113,16 @@ func (h *hiera) interpolate(v any, c *ictx) (out any, why string, refuses bool) 
 			if why != "" {
 				return nil, why, refuses
 			}
-			if m[kv.(string)], why, refuses = h.interpolate(x[k], c); why != "" {
+			ks, ok := inspect(kv)
+			if !ok {
+				return nil, "interpolates a hash key into something the converter doesn't write as Puppet does", false
+			}
+			if _, dup := m[ks]; dup {
+				// Puppet keeps the one written last, an order the converter's
+				// reading of the hash loses.
+				return nil, "interpolates two keys of a hash into one, " + strconv.Quote(ks) + ", where Puppet keeps the one written last", false
+			}
+			if m[ks], why, refuses = h.interpolate(x[k], c); why != "" {
 				return nil, why, refuses
 			}
 		}
@@ -90,30 +134,48 @@ func (h *hiera) interpolate(v any, c *ictx) (out any, why string, refuses bool) 
 // expr is what the interpolation %{e} writes into text.
 func (h *hiera) expr(e string, c *ictx) (string, string, bool) {
 	at := "interpolates %{" + e + "}, "
-	if e == "" {
+	switch e {
+	case "", "::", "''", `""`:
 		return "", "", false
 	}
-	if f := lookupArg.FindStringSubmatch(e); f != nil {
+	if f := callExpr.FindStringSubmatch(e); f != nil {
 		arg := f[2] + f[3]
 		switch f[1] {
 		case "literal":
 			return arg, "", false
 		case "alias":
 			return "", at + "an alias in a longer text, which Puppet refuses", true
-		case "scope":
-			return "", at + "which reads a variable of the code that looks the key up, which the converter doesn't follow", false
+		case "lookup", "hiera":
+		default:
+			return "", at + "which reads what the code that looks the key up sets, or a function the converter doesn't read", false
 		}
 		v, why, refuses := h.valueOf(arg, c)
 		if why != "" {
 			return "", why, refuses
 		}
+		if v == notSet {
+			return "", "", false
+		}
+		if s, ok := v.(string); ok {
+			// A lookup's text is interpolated again, as OpenVox did.
+			inner := *c
+			inner.stack = append(slices.Clone(c.stack), arg)
+			t, why, refuses := h.interpolate(s, &inner)
+			if why != "" {
+				return "", why, refuses
+			}
+			return t.(string), "", false
+		}
 		t, ok := inspect(v)
 		if !ok {
-			return "", at + "whose value isn't text, or a list or hash of it, which the converter doesn't write as Puppet does", false
+			return "", at + "whose value the converter doesn't write as text as Puppet does, such as a hash of several keys", false
 		}
 		return t, "", false
 	}
-	if strings.ContainsAny(e, "()'\"") {
+	if strings.ContainsAny(e, "({") {
+		return "", at + "which isn't one call with a quoted argument, which Puppet refuses as a syntax error", true
+	}
+	if !nameExpr.MatchString(e) {
 		return "", at + "which the converter doesn't read", false
 	}
 	if c.every {
@@ -131,7 +193,7 @@ func (h *hiera) expr(e string, c *ictx) (string, string, bool) {
 	} else {
 		name = strings.TrimPrefix(e, "::")
 	}
-	if c.facts == nil || strings.HasPrefix(name, "trusted.") || strings.HasPrefix(name, "server_facts.") {
+	if c.facts == nil || strings.HasPrefix(name, "trusted.") || strings.HasPrefix(name, "server_facts.") || name == "facts" {
 		return "", at + "which reads the host's facts, which -facts gives, or another variable the converter doesn't read", false
 	}
 	var keys []pp.Value
@@ -140,33 +202,52 @@ func (h *hiera) expr(e string, c *ictx) (string, string, bool) {
 	}
 	switch v, ok := dig(c.facts, keys); x := v.(type) {
 	case string:
-		return x, "", false
+		if !strings.Contains(x, "%{") {
+			return x, "", false
+		}
 	case int64:
 		return strconv.FormatInt(x, 10), "", false
+	case bool:
+		return strconv.FormatBool(x), "", false
 	case nil:
 		if !ok && !strict {
 			return "", "", false
 		}
 	}
-	return "", at + "which isn't a fact of the host that's text or a whole number; a variable the code sets, or a fact it lacks, which Puppet refuses, the converter doesn't follow", false
+	return "", at + "which isn't a fact of the host that's plain text, a whole number or a boolean; a variable the code sets, a fact that interpolates, or one the host lacks, which Puppet refuses, the converter doesn't follow", false
 }
 
-// valueOf is the value of key Puppet's lookup gives in context c, nil
-// where no level sets it, with its own interpolations filled.
+// notSet is the value of a key no level sets.
+var notSet any = struct{ notSet bool }{true}
+
+// valueOf is the value of key Puppet's lookup gives in context c, notSet
+// where no level sets it, interpolated once.
 func (h *hiera) valueOf(key string, c *ictx) (any, string, bool) {
-	as := "looks up " + key + ", which "
 	if slices.Contains(c.stack, key) {
-		return nil, as + "is already being looked up, a cycle Puppet refuses as recursive", true
+		return nil, "looks up " + key + ", which is already being looked up, a cycle Puppet refuses as recursive", true
 	}
+	if m, ok := c.memo[key]; ok {
+		return m.v, m.why, m.refuses
+	}
+	v, why, refuses := h.value(key, c)
+	c.memo[key] = memoValue{v, why, refuses}
+	return v, why, refuses
+}
+
+func (h *hiera) value(key string, c *ictx) (any, string, bool) {
+	as := "looks up " + key + ", which "
+	root, dig, why := splitKey(key)
 	switch {
-	case strings.Contains(key, "."):
-		return nil, as + "is a dotted key, which the converter doesn't dig into in an interpolation", false
-	case h.left[key] != "":
-		return nil, as + h.left[key], false
-	case h.merged[key]:
+	case why != "":
+		return nil, as + why, false
+	case h.left[root] != "":
+		return nil, as + h.left[root], false
+	case h.merged[root]:
 		return nil, as + "lookup_options merge, which the converter doesn't follow in an interpolation", false
+	case h.gap() != "":
+		return nil, as + h.gap(), false
 	}
-	sets := append(slices.Clone(h.keys[key]), h.raw[key]...)
+	sets := append(slices.Clone(h.plain[root]), h.raw[root]...)
 	var v any
 	found := false
 	if c.every {
@@ -196,28 +277,50 @@ func (h *hiera) valueOf(key string, c *ictx) (any, string, bool) {
 			}
 		}
 	}
-	if !found || !interpolates(v) {
-		return v, "", false
+	if found && interpolates(v) {
+		inner := *c
+		inner.stack = append(slices.Clone(c.stack), key)
+		var why string
+		var refuses bool
+		if v, why, refuses = h.interpolate(v, &inner); why != "" {
+			return nil, why, refuses
+		}
 	}
-	inner := *c
-	inner.stack = append(slices.Clone(c.stack), key)
-	return h.interpolate(v, &inner)
+	if found && len(dig) > 0 {
+		var why string
+		if v, found, why = digValue(v, dig); why != "" {
+			return nil, as + why, false
+		}
+	}
+	if !found {
+		return notSet, "", false
+	}
+	return v, "", false
 }
 
-// plainASCII is whether s needs no escape where Ruby inspects it: printable ASCII
-// without a quote or backslash.
+// plainASCII is whether s needs no escape where Ruby inspects it: printable
+// ASCII without a quote or backslash.
 func plainASCII(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r > '~' || r == '"' || r == '\\' })
 }
 
 // inspect writes v as Puppet interpolates it into text: text as it is,
-// nothing for undef, and a list or hash of text as Ruby inspects it.
+// nothing for undef, numbers and booleans as written, and a list, or a
+// hash of one key, of text as Ruby inspects it.
 func inspect(v any) (string, bool) {
 	switch x := v.(type) {
 	case nil:
 		return "", true
 	case string:
 		return x, true
+	case int64:
+		return strconv.FormatInt(x, 10), true
+	case bool:
+		return strconv.FormatBool(x), true
+	case float64:
+		// As Ruby writes it only where Go writes the same, such as 1.5.
+		t := strconv.FormatFloat(x, 'f', -1, 64)
+		return t, strings.Contains(t, ".") && len(t) < 16
 	case []any:
 		var parts []string
 		for _, e := range x {

@@ -165,8 +165,9 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 		if s.c.facts == nil || s.c.hieraGap() != "" || h.merged[key] {
 			return pp.Value{}, as + why, true
 		}
-		sets = append(slices.Clone(sets), h.raw[key]...)
-		if v, why, found, ok := s.hieraOnHosts(key, dig, sets, auto); ok {
+		// The data as written: filled values are filled once already.
+		sets = append(slices.Clone(h.plain[key]), h.raw[key]...)
+		if v, why, found, ok := s.hieraOnHosts(key, dig, sets, auto, true); ok {
 			return v, why, found
 		}
 		return pp.Value{}, as + "differs by host once interpolated, and the converter fills interpolations only at convert time", true
@@ -187,7 +188,7 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 		return pp.Value{}, as + "lookup_options merge across levels, which the converter doesn't follow at convert time", true
 	}
 	if s.c.facts != nil {
-		if v, why, found, ok := s.hieraOnHosts(key, dig, sets, auto); ok {
+		if v, why, found, ok := s.hieraOnHosts(key, dig, sets, auto, false); ok {
 			return v, why, found
 		}
 	}

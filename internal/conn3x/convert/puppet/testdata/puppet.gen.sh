@@ -217,9 +217,9 @@
 # the node's own includes, and what Puppet refuses. Like
 # order, it changes the host, so run it in a container.
 #
-# interp: for each node with facts in interp/facts, every key of
-# interp/data/common.yaml as puppet lookup gives it from the control repo
-# interp/, named with --certname, as hiera does, or the first error it
+# interp: for each of the control repos interp/ to interp4/, for each node
+# with facts in its facts/, every key its keys file names as puppet lookup
+# gives it, named with --certname, as hiera does, or the first error it
 # gives, files, lines and node left out: which settles what each
 # interpolation in a Hiera value comes to, %{facts.x}, %{::x}, %{x},
 # %{trusted.certname}, %{lookup('k')}, %{hiera('k')}, %{alias('k')},
@@ -787,29 +787,30 @@ ctlhiera)
 	printf '\n}\n'
 	;;
 interp)
-	keys=$(sed -n 's/^\([a-z_0-9]*\):.*/\1/p' interp/data/common.yaml | grep -v '^lookup_options$')
 	printf '{'
 	nsep=''
-	for f in interp/facts/*.json; do
-		node=$(basename "$f" .json)
-		printf '%s\n  "%s": {' "$nsep" "$node"
-		nsep=','
-		ksep=''
-		for key in $keys; do
-			if v=$("$puppet" lookup --environmentpath "$PWD" --environment interp \
-				--certname "$node" --facts "$f" --render-as json "$key" 2> /tmp/interp.err); then
-				printf '%s\n    "%s": {"value": %s}' "$ksep" "$key" "$v"
-			else
-				err=$(sed "s/$(printf '\033')\[[0-9;]*m//g" /tmp/interp.err | sed -n 's/^Error: //p' | head -1)
-				# Some errors puppet lookup prints only with --explain, last.
-				[ -n "$err" ] || err=$("$puppet" lookup --environmentpath "$PWD" --environment interp \
-					--certname "$node" --facts "$f" --explain "$key" 2>&1 | tail -1)
-				err=$(printf '%s\n' "$err" | sed 's/ (file: [^)]*)//g; s/ on node [^ ]*$//; s/\\/\\\\/g; s/"/\\"/g')
-				printf '%s\n    "%s": {"error": "%s"}' "$ksep" "$key" "$err"
-			fi
-			ksep=','
+	for env in interp interp2 interp3 interp4; do
+		for f in $env/facts/*.json; do
+			node=$(basename "$f" .json)
+			printf '%s\n  "%s %s": {' "$nsep" "$env" "$node"
+			nsep=','
+			ksep=''
+			while read -r key; do
+				if v=$("$puppet" lookup --environmentpath "$PWD" --environment $env \
+					--certname "$node" --facts "$f" --render-as json "$key" 2> /tmp/interp.err); then
+					printf '%s\n    "%s": {"value": %s}' "$ksep" "$key" "$(printf '%s' "$v" | tr '\n' ' ')"
+				else
+					err=$(sed "s/$(printf '\033')\[[0-9;]*m//g" /tmp/interp.err | sed -n 's/^Error: //p' | head -1)
+					# Some errors puppet lookup prints only with --explain, last.
+					[ -n "$err" ] || err=$("$puppet" lookup --environmentpath "$PWD" --environment $env \
+						--certname "$node" --facts "$f" --explain "$key" 2>&1 | tail -1)
+					err=$(printf '%s\n' "$err" | sed 's/ (file: [^)]*)//g; s/ on node [^ ]*$//; s/\\/\\\\/g; s/"/\\"/g')
+					printf '%s\n    "%s": {"error": "%s"}' "$ksep" "$key" "$err"
+				fi
+				ksep=','
+			done < $env/keys
+			printf '\n  }'
 		done
-		printf '\n  }'
 	done
 	fixture=/srv/conn3x-fixture
 	rm -rf "$fixture"

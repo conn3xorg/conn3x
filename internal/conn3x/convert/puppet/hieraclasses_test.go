@@ -154,6 +154,9 @@ func TestHieraClassesCases(t *testing.T) {
 			[]string{`circuit "a_b"`}},
 		{"interpolated", "node default { lookup('classes').include }\n", "classes: [\"%{lookup('first')}\", b]\nfirst: a\n", "",
 			[]string{`circuit "a_b"`}},
+		// Filled once, as OpenVox fills it: a class Puppet can't name.
+		{"interpolated once", "node default { lookup('classes').include }\n", "classes: [\"%{literal('%')}{lookup('first')}\"]\nfirst: a\n", "",
+			[]string{"isn't a name Puppet takes for a class"}},
 		{"interpolated per host", "node default { lookup('classes').include }\n", "classes: [\"%{facts.role}\"]\n", "",
 			[]string{"interpolates %{facts.role}, which reads the host's facts, which -facts gives"}},
 		{"a secret key", "node default { lookup('db_password').include }\n", "db_password: [zzsecretclass]\n", "",
