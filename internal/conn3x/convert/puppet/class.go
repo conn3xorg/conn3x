@@ -795,8 +795,10 @@ type scope struct {
 	// type and attribute, so far.
 	keyDefaults map[string]string
 	// when is the HCL for the hosts that take the branches on facts being
-	// evaluated, and whenWhy the branch reason the statements in them get.
-	when, whenWhy string
+	// evaluated, and inWhen whether the statements being evaluated are in
+	// them and no branch the converter can't settle.
+	when   string
+	inWhen bool
 }
 
 func newScope(c *catalog, class, file string, cond []string) *scope {
@@ -907,7 +909,7 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 			s.c.usedDefaults = nil
 			b, why := s.branch(st)
 			read := s.c.usedDefaults
-			inWhen := branch != "" && branch == s.whenWhy
+			inWhen := branch != "" && s.inWhen
 			if why != "" && (branch == "" || inWhen) {
 				if conds, ok := s.factBranches(st); ok {
 					if err := s.evalWhen(st, conds, k, why); err != nil {
@@ -920,11 +922,16 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 				why = branch
 			}
 			if why != "" {
+				// What's in it is in no when, as no host is sure to take it.
+				outer := s.inWhen
+				s.inWhen = false
 				for _, br := range st.Branches {
 					if err := s.eval(br.Body, k, why); err != nil {
+						s.inWhen = outer
 						return err
 					}
 				}
+				s.inWhen = outer
 			} else if b >= 0 {
 				// What a branch declares depends on the defaults its test read.
 				outer := s.cond
@@ -959,13 +966,13 @@ func (s *scope) branch(st *pp.Stmt) (int, string) {
 // anything else in it stays for review, as in a branch the converter
 // can't settle, for why.
 func (s *scope) evalWhen(st *pp.Stmt, conds []string, k *container, why string) error {
-	outer, outerWhy := s.when, s.whenWhy
-	defer func() { s.when, s.whenWhy = outer, outerWhy }()
+	outer, outerIn := s.when, s.inWhen
+	defer func() { s.when, s.inWhen = outer, outerIn }()
 	for i, br := range st.Branches {
 		if conds[i] == "" {
 			continue
 		}
-		s.when, s.whenWhy = and(outer, conds[i]), why
+		s.when, s.inWhen = and(outer, conds[i]), true
 		if s.when == "true" {
 			s.when = ""
 		}
@@ -1150,7 +1157,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 					continue
 				}
 				r := rel{refresh: refresh, file: s.file, line: a.Line, branch: branch}
-				if branch != "" && branch == s.whenWhy {
+				if branch != "" && s.inWhen {
 					r.branch, r.when = "", s.when
 				}
 				if out {
@@ -1264,7 +1271,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 				if r == nil || !s.unique(r, unsettled, undef) {
 					return nil, nil
 				}
-				if branch != "" && branch == s.whenWhy {
+				if branch != "" && s.inWhen {
 					r.why, r.when = "", s.when
 				}
 				switch {
@@ -1489,7 +1496,7 @@ func (s *scope) chain(st *pp.Stmt, k *container, branch string) error {
 		// relate expands; it's kept whole here.
 		f, t := pp.Value{Kind: pp.Array, Items: from}, pp.Value{Kind: pp.Array, Items: to}
 		r := rel{from: f, to: t, refresh: a == "~>" || a == "<~", file: s.file, line: st.Line, branch: branch}
-		if branch != "" && branch == s.whenWhy {
+		if branch != "" && s.inWhen {
 			r.branch, r.when = "", s.when
 		}
 		s.c.rels = append(s.c.rels, r)
@@ -1827,6 +1834,7 @@ func (c *catalog) autorequire() {
 		for _, n := range need {
 			if n != nil && n != r {
 				c.edge(n.node, r.node)
+				whenAcross(n, r)
 			}
 		}
 	}

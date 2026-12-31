@@ -167,7 +167,12 @@ func (s *scope) factRead(v pp.Value) (pp.Value, string) {
 		c.factNoted[shown] = true
 		c.res.Notes = append(c.res.Notes, convert.Issue{Task: shown, File: c.factsFile, Reason: factsNote})
 	}
-	return s.settle(toValue(got))
+	out, why := s.settle(toValue(got))
+	if slices.ContainsFunc(keys, func(k pp.Value) bool { return k.Kind == pp.String && convert.Secretish(k.Str) }) {
+		// As for Hiera: a value under a name like a secret's is one.
+		out.Secret = true
+	}
+	return out, why
 }
 
 // factsNote is the note on what -facts settles, and factsAgain its end.
@@ -426,18 +431,49 @@ func (c *catalog) direct(v pp.Value) []*resource {
 	return out
 }
 
+// whenAcross leaves both ends of an autorequire for review when they're
+// in different branches on facts: Puppet orders them only on the hosts
+// that declare both, and the circuit would order them on every host.
+func whenAcross(a, b *resource) {
+	if a.when == b.when {
+		return
+	}
+	for _, x := range []*resource{a, b} {
+		if x.why == "" {
+			x.why = "is ordered by an autorequire of " + a.ref() + " for " + b.ref() + ", which a branch on facts declares on some hosts only, and the converter doesn't order those yet"
+		}
+	}
+}
+
 // joinBranches leaves for review a resource in a branch on facts that
-// another resource has the title of, as a reference to either finds the
-// first.
+// another resource has the title or name of, and that other: a reference
+// to either finds the first, and on the hosts that take the branch Puppet
+// may refuse the catalog for a second resource of one name.
 func (c *catalog) joinBranches() {
-	n := map[string]int{}
+	by := map[string][]*resource{}
 	for _, r := range c.resources {
-		n[refKey(r.typ, r.title)]++
+		keys := []string{r.title}
+		if n, ok := r.attrs[namevar(r.typ)]; ok && n.Kind == pp.String && namevar(r.typ) != "" && n.Str != r.title {
+			keys = append(keys, n.Str)
+		}
+		for _, k := range keys {
+			if r.typ == "file" {
+				k = cleanPath(k)
+			}
+			by[refKey(r.typ, k)] = append(by[refKey(r.typ, k)], r)
+		}
+	}
+	for _, rs := range by {
+		if !slices.ContainsFunc(rs, func(r *resource) bool { return r.when != "" }) || len(slices.Compact(slices.Clone(rs))) < 2 {
+			continue
+		}
+		for _, r := range rs {
+			if r.why == "" {
+				r.why = "has the title or name of another resource, and one of them is in a branch on facts, which the converter doesn't join into one step yet"
+			}
+		}
 	}
 	for _, r := range c.resources {
-		if r.when != "" && r.why == "" && n[refKey(r.typ, r.title)] > 1 {
-			r.why = "is in a branch on facts, and another resource has its title, which the converter doesn't join into one step yet"
-		}
 		if r.when != "" {
 			c.whenUsed = true
 		}

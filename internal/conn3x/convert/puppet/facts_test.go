@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -34,6 +35,7 @@ type factsRecord struct {
 	Branches     map[string]struct {
 		OK    bool              `json:"ok"`
 		Files map[string]string `json:"files"`
+		Order []string          `json:"order"`
 	} `json:"branches"`
 }
 
@@ -173,6 +175,10 @@ func TestBranchesMatchOpenVox(t *testing.T) {
 		one := writeFacts(t, map[string]any{"h": map[string]any{"os": r.OS}})
 		host := r.host(t)
 		for class, w := range r.Branches {
+			if class == "branches::autoreq" {
+				// TestAutorequireAcrossBranches.
+				continue
+			}
 			if !w.OK {
 				t.Fatalf("%s %s: OpenVox failed", name, class)
 			}
@@ -370,5 +376,75 @@ func TestHieraFactsMatchOpenVox(t *testing.T) {
 	}
 	if perHost == 0 {
 		t.Error("no key differs by node")
+	}
+}
+
+// A fact named like a secret, or under one, is a secret, as a Hiera key
+// is: never written, and what reads it stays for review.
+func TestSecretFactsKept(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "modules", "a", "manifests"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := "class a {\n  file { '/srv/f/a': content => $facts['db_password'] }\n  file { '/srv/f/b': content => $facts['vault']['token'] }\n  file { '/srv/f/c': content => $facts['vault']['addr'] }\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, "modules", "a", "manifests", "init.pp"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	facts := writeFacts(t, map[string]any{"h": map[string]any{"db_password": "hunter2", "vault": map[string]any{"token": "s3cr3tvalue", "addr": "vault.example"}}})
+	res, err := ConvertClassFacts(dir, "a", facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := string(res.HCL)
+	for _, r := range res.Review {
+		shown += r.Reason
+	}
+	if strings.Contains(shown, "hunter2") || strings.Contains(shown, "s3cr3tvalue") || len(res.Review) != 2 || !strings.Contains(shown, "vault.example") {
+		t.Errorf("review %v in:\n%s", res.Review, res.HCL)
+	}
+}
+
+// puppetHeading is the comment above each step that names its resource.
+var puppetHeading = regexp.MustCompile(`(?m)^\s*# Puppet: \S+ line \d+, (.*)$`)
+
+// An autorequire between a resource in a branch on facts and one outside
+// it orders them on the hosts that take the branch only: OpenVox put
+// branches::autoreq's file before its exec on Debian, and after it on
+// Rocky Linux, where the branch declares the file's directory. Without
+// -facts both ends stay for review; with one host's facts, the steps go
+// in that host's order.
+func TestAutorequireAcrossBranches(t *testing.T) {
+	repo := filepath.Join("testdata", "branches")
+	orders := map[string]bool{}
+	for name, r := range factsRecords(t) {
+		w := r.Branches["branches::autoreq"]
+		orders[strings.Join(w.Order, ",")] = true
+		res, err := ConvertClass(repo, "branches::autoreq")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reviewed []string
+		for _, is := range res.Review {
+			if strings.Contains(is.Reason, "autorequire") {
+				reviewed = append(reviewed, is.Task)
+			}
+		}
+		if !reflect.DeepEqual(reviewed, []string{"File[/srv/conn3x-fixture/d]", "File[/srv/conn3x-fixture/d/x]"}) {
+			t.Errorf("%s: review %v", name, res.Review)
+		}
+		res, err = ConvertClassFacts(repo, "branches::autoreq", writeFacts(t, map[string]any{"h": map[string]any{"os": r.OS}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var steps []string
+		for _, m := range puppetHeading.FindAllStringSubmatch(string(res.HCL), -1) {
+			steps = append(steps, m[1])
+		}
+		if !reflect.DeepEqual(steps, w.Order) {
+			t.Errorf("%s with -facts: steps %v, OpenVox evaluated %v", name, steps, w.Order)
+		}
+	}
+	if len(orders) != 2 {
+		t.Errorf("OpenVox evaluated branches::autoreq in %d orders", len(orders))
 	}
 }

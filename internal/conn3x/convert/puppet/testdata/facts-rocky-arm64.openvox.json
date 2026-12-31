@@ -36,11 +36,12 @@
   "processors_count_is_nproc": true,
   "networking_ip_is_ipv4": true,
   "branches": {
-    "branches": {"ok": true, "files": {"always": "always","redhat": "redhat"}},
-    "branches::case": {"ok": true, "files": {"el": "el","not_suse": "not_suse"}},
-    "branches::release": {"ok": true, "files": {"major10": "10"}},
-    "branches::ops": {"ok": true, "files": {"and": "and","or": "or","unless": "unless"}},
-    "branches::nested": {"ok": true, "files": {"el10": "el10"}},
-    "branches::values": {"ok": true, "files": {"name": "Rocky 10","selector": "httpd"}}
+    "branches": {"ok": true, "files": {"always": "always","redhat": "redhat"}, "order": ["File[/srv/conn3x-fixture/redhat]","File[/srv/conn3x-fixture/always]"]},
+    "branches::case": {"ok": true, "files": {"el": "el","not_suse": "not_suse"}, "order": ["File[/srv/conn3x-fixture/el]","File[/srv/conn3x-fixture/not_suse]"]},
+    "branches::release": {"ok": true, "files": {"major10": "10"}, "order": ["File[/srv/conn3x-fixture/major10]"]},
+    "branches::ops": {"ok": true, "files": {"and": "and","or": "or","unless": "unless"}, "order": ["File[/srv/conn3x-fixture/and]","File[/srv/conn3x-fixture/or]","File[/srv/conn3x-fixture/unless]"]},
+    "branches::nested": {"ok": true, "files": {"el10": "el10"}, "order": ["File[/srv/conn3x-fixture/el10]"]},
+    "branches::values": {"ok": true, "files": {"name": "Rocky 10","selector": "httpd"}, "order": ["File[/srv/conn3x-fixture/selector]","File[/srv/conn3x-fixture/name]"]},
+    "branches::autoreq": {"ok": false, "files": {"d/x": "x"}, "order": ["Exec[/bin/cp /srv/conn3x-fixture/d/x /srv/conn3x-fixture/copied]","File[/srv/conn3x-fixture/d]","File[/srv/conn3x-fixture/d/x]"]}
   }
 }

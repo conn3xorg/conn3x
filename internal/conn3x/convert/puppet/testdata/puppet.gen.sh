@@ -153,8 +153,9 @@
 # prints, and whether its processors.count and networking.ip are the CPU
 # count and address conn3x_host reads, as those differ from host to host;
 # then each class of the control repo branches/, applied with
-# /srv/conn3x-fixture made afresh: whether the run succeeded and what each
-# file it left holds. Like order, it changes the host, so run it in a
+# /srv/conn3x-fixture made afresh: whether the run succeeded, what each
+# file it left holds, by its path there, and the order it evaluated its
+# files and execs in. Like order, it changes the host, so run it in a
 # container. Needs ip, from iproute2 or iproute.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
@@ -603,14 +604,15 @@ facts)
 	fixture=/srv/conn3x-fixture
 	printf '  "branches": {'
 	sep=''
-	for class in branches branches::case branches::release branches::ops branches::nested branches::values; do
+	for class in branches branches::case branches::release branches::ops branches::nested branches::values branches::autoreq; do
 		rm -rf "$fixture"
 		mkdir -p "$fixture"
 		ok=true
-		"$puppet" apply --environmentpath "$PWD" --environment branches --color=false \
-			--detailed-exitcodes -e "include $class" > /dev/null 2>&1 || case $? in 2) ;; *) ok=false ;; esac
-		files=$(for f in "$fixture"/*; do [ -f "$f" ] && printf '"%s": "%s"\n' "${f##*/}" "$(cat "$f")"; done | paste -sd, -)
-		printf '%s\n    "%s": {"ok": %s, "files": {%s}}' "$sep" "$class" "$ok" "$files"
+		out=$("$puppet" apply --environmentpath "$PWD" --environment branches --color=false \
+			--verbose --evaltrace --detailed-exitcodes -e "include $class" 2>&1) || case $? in 2) ;; *) ok=false ;; esac
+		files=$(cd "$fixture" && find . -type f | sort | while read -r f; do printf '"%s": "%s"\n' "${f#./}" "$(cat "$f")"; done | paste -sd, -)
+		order=$(printf '%s\n' "$out" | sed -n 's#^Info: .*/\(\(Exec\|File\)\[.*\]\): Starting to evaluate the resource.*#"\1"#p' | paste -sd, -)
+		printf '%s\n    "%s": {"ok": %s, "files": {%s}, "order": [%s]}' "$sep" "$class" "$ok" "$files" "$order"
 		sep=','
 	done
 	rm -rf "$fixture"
