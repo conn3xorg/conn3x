@@ -352,7 +352,12 @@ set -euo pipefail
 # converters from 5,427,095 to 5,445,953 bytes locally on main at
 # c764c8d8; the rest goes from 3,476,765 to 3,478,225. 5,047 bytes to
 # spare.
-converter_budget=5451000
+# 5,457 KB (31 Dec 2026): #2505 set 5,451 KB from 5,445,953 bytes on
+# c764c8d8, but #2506 (+1,248), #2507 (+476) and #2077 (+2,070) merged
+# first and #2505 itself landed at +21,102 on its final base, putting the
+# converters at 5,451,991 bytes locally on main at df6e64d3, 991 over.
+# 5,009 bytes to spare.
+converter_budget=5457000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
