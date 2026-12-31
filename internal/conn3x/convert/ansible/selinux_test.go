@@ -95,3 +95,19 @@ func TestConvertSELinuxPermissiveOmitsPermissiveAttribute(t *testing.T) {
 		t.Fatalf("unexpected HCL:\n%s", hcl)
 	}
 }
+
+// no_reload and store aren't mapped, so they go to review; a converted
+// step says it does nothing on a host without SELinux.
+func TestConvertSELinuxPermissiveReviewsReloadAndStore(t *testing.T) {
+	for _, arg := range []string{"no_reload: true", "store: targeted"} {
+		res := convertString(t, "- hosts: all\n  tasks:\n    - community.general.selinux_permissive: { domain: httpd_t, permissive: true, "+arg+" }\n")
+		key, _, _ := strings.Cut(arg, ":")
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, key) {
+			t.Errorf("%s: converted %d, review %+v", arg, res.Converted, res.Review)
+		}
+	}
+	res := convertString(t, "- hosts: all\n  tasks:\n    - community.general.selinux_permissive: { domain: httpd_t, permissive: true }\n")
+	if res.Converted != 1 || !strings.Contains(string(res.HCL), "without SELinux this step does nothing") {
+		t.Errorf("no note:\n%s", res.HCL)
+	}
+}
