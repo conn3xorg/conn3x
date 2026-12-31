@@ -5,6 +5,7 @@ package puppet
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclwrite"
@@ -95,7 +97,11 @@ func TestControlMatchesOpenVox(t *testing.T) {
 	}
 	for env, nodes := range envs {
 		inv := filepath.Join(t.TempDir(), "inventory.yaml")
-		if err := os.WriteFile(inv, []byte("targets: ["+strings.Join(nodes, ", ")+"]\n"), 0o600); err != nil {
+		var quoted []string
+		for _, n := range nodes {
+			quoted = append(quoted, strconv.Quote(n))
+		}
+		if err := os.WriteFile(inv, []byte("targets: ["+strings.Join(quoted, ", ")+"]\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		res, err := ConvertRepo(filepath.Join("testdata", env), inv, "")
@@ -114,24 +120,38 @@ func TestControlMatchesOpenVox(t *testing.T) {
 				}
 				var why []string
 				for _, is := range res.Review {
-					if is.Task == "target "+node || is.Task == "main manifest" {
+					if is.Task == "target "+node || is.Task == "main manifest" || len(in) == 1 && strings.HasPrefix(is.Task, "circuit "+in[0]+", circuit ") {
 						why = append(why, is.Reason)
 					}
 				}
-				if !w.OK || node == "db1.example.com" {
-					reason := map[string]string{
-						"Could not find node statement":        "matches no node definition, and there's no node default",
-						"Certificate names must be lower case": "has capitals in its name",
-						"is already defined; cannot redefine":  "and so refuses every catalog",
-						"":                                     "matches the regexes /^db/",
+				// What OpenVox refused, or why the converter leaves a node for
+				// review where it can't be sure Puppet does the same.
+				reason := map[string]string{
+					"Could not find node statement":        "matches no node definition, and there's no node default",
+					"Certificate names must be lower case": "has capitals in its name",
+					"is already defined; cannot redefine":  "and so refuses every catalog",
+					"contains illegal characters":          "which Puppet refuses, and so refuses every catalog",
+					"empty char-class":                     "or Puppet may refuse",
+					"Could not find class ::c::a c::b":     "isn't a name Puppet takes for a class",
+				}
+				found := ""
+				for k, r := range reason {
+					if !w.OK && strings.Contains(w.Error, k) {
+						found = r
 					}
-					found := ""
-					for k, r := range reason {
-						if k != "" && strings.Contains(w.Error, k) || k == "" && w.OK {
-							found = r
-						}
-					}
-					if len(in) > 0 || found == "" || !strings.Contains(strings.Join(why, "\n"), found) {
+				}
+				switch {
+				case node == "db1.example.com":
+					found = "matches the regexes /^db/"
+				case node == "n]":
+					found = "has characters other than letters"
+				case env == "ctlre":
+					found = "which Ruby, as Puppet, and the converter may read differently"
+				}
+				if !w.OK || found != "" {
+					// A catalog refused stays in its circuit, with the reason.
+					refused := len(in) == 1 && strings.Contains(circuits[in[0]].text, "TODO(convert): The catalog")
+					if len(in) > 0 && !refused || found == "" || !strings.Contains(strings.Join(why, "\n"), found) {
 						t.Errorf("OpenVox: %q; the converter put it in %v, for review %q", w.Error, in, why)
 					}
 					return
@@ -243,6 +263,24 @@ groups:
           ssh:
             run-as: deploy
             sudo-password: SECRETSUDO
+      - name: rem.example.com
+        uri: ssh://rem.example.com
+        config:
+          transport: remote
+      - name: plus.example.com
+        uri: plus.example.com
+        config:
+          ssh:
+            port: "+22"
+      - name: zero.example.com
+        uri: ssh://zero.example.com:022
+      - name: nokey.example.com
+        uri: nokey.example.com
+        config:
+          ssh:
+            private-key: ~
+            sudo-executable: doas
+      - ssh://u@urionly.example.com:2222
 `
 	if err := os.WriteFile(inv, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
@@ -256,18 +294,30 @@ groups:
 		got[tg.name] = strings.Join([]string{tg.host, tg.user, tg.port, tg.key, strconv.Itoa(len(tg.review))}, " ")
 	}
 	want := map[string]string{
-		"web1.example.com":   "10.0.0.1 root 22 /k/top 0",
-		"web3.example.com":   "web3.example.com guser 2200 /k/g 0",
-		"web4.example.com":   "web4.example.com inner 2300 /k/g 0",
-		"multi1.example.com": "10.0.0.5 u 2200 /k/top 1",
-		"app1":               "app1 admin 2200  1",
-		"app1.example.com":   "app1.example.com admin 2200 /k/top 1",
-		"other.example.com":  "    1",
-		"db1.example.com":    "db1.example.com admin 2200 /k/top 2",
-		"web2.example.com":   "10.0.0.2 admin 2200 /k/top 1",
+		"web1.example.com":                 "10.0.0.1 root 22 /k/top 0",
+		"web3.example.com":                 "web3.example.com guser 2200 /k/g 0",
+		"web4.example.com":                 "web4.example.com inner 2300 /k/g 0",
+		"multi1.example.com":               "10.0.0.5 u 2200 /k/top 1",
+		"app1":                             "app1 admin 2200  1",
+		"app1.example.com":                 "app1.example.com admin 2200 /k/top 1",
+		"other.example.com":                "    1",
+		"db1.example.com":                  "db1.example.com admin 2200 /k/top 2",
+		"rem.example.com":                  "    1",
+		"plus.example.com":                 "plus.example.com admin  /k/top 1",
+		"zero.example.com":                 "zero.example.com admin 2200 /k/top 1",
+		"nokey.example.com":                "nokey.example.com admin 2200  1",
+		"ssh://u@urionly.example.com:2222": "urionly.example.com u 2222 /k/top 0",
+		"web2.example.com":                 "10.0.0.2 admin 2200 /k/top 1",
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("targets\n%v, want\n%v", got, want)
+	}
+	for _, tg := range ts {
+		if tg.name == "nokey.example.com" && !slices.Contains(tg.notes, "sets sudo-executable, which isn't carried over; become runs sudo") ||
+			tg.name == "rem.example.com" && !slices.Contains(tg.review, "connects with OpenBolt's remote transport, not ssh") ||
+			strings.HasPrefix(tg.name, "ssh://") && len(tg.notes) != 2 {
+			t.Errorf("%s: review %q, notes %q", tg.name, tg.review, tg.notes)
+		}
 	}
 	res, err := ConvertRepo("testdata/control", inv, "")
 	if err != nil {
@@ -300,7 +350,7 @@ func TestConvertRepoWithoutInventory(t *testing.T) {
 	}
 	circuits := repoCircuits(t, res.HCL)
 	if len(circuits) != 7 || circuits["ctl_top_a_b_ctl_top_a_ctl_top_z_ctl_web"].hosts != "var.ctl_top_a_b_ctl_top_a_ctl_top_z_ctl_web_hosts" ||
-		!strings.Contains(string(res.HCL), `"Hosts the main manifest's node 'web1.example.com' and node 'WEB3.Example.com', 'web4.example.com' match, as certname = address."`) {
+		!strings.Contains(string(res.HCL), `"Hosts to apply what the main manifest gives node 'web1.example.com' and node 'WEB3.Example.com', 'web4.example.com' to, as certname = address."`) {
 		t.Errorf("%d circuits:\n%s", len(circuits), res.HCL)
 	}
 	if _, err := ConvertRepo("testdata/control", "", "facts.json"); err == nil || !strings.Contains(err.Error(), "-facts needs -inventory") {
@@ -320,6 +370,7 @@ func TestConvertRepoReview(t *testing.T) {
 		"node default {\n  class { 'a': p => 1 }\n}\n":                                      "class { } with parameters",
 		"node default { file { '/x': } }\n":                                                 "File declared at node scope",
 		"node 'a' {}\nnode 'b' inherits 'a' {}\n":                                           "has a node that inherits, which Puppet no longer takes",
+		"class { 'a': }\nnode default { include a }\n":                                      "declares classes with class { } at top scope",
 	} {
 		dir := t.TempDir()
 		files := map[string]string{"manifests/site.pp": site + "node 'a1' { include a1 }\n", "modules/a/manifests/init.pp": "class a {\n}\n",
@@ -340,7 +391,8 @@ func TestConvertRepoReview(t *testing.T) {
 			// Another node's code reaches nothing the node a1 gets.
 			other = other || strings.HasPrefix(is.Task, "circuit a1,")
 		}
-		if err != nil || !strings.Contains(strings.Join(why, "\n"), want) || other {
+		// A top-scope resource reaches every class, which is right.
+		if err != nil || !strings.Contains(strings.Join(why, "\n"), want) || other && !strings.HasPrefix(site, "class {") {
 			t.Errorf("%q: %v, for review %q", site, err, why)
 		}
 	}
@@ -363,13 +415,15 @@ func TestNodeNames(t *testing.T) {
 			t.Errorf("%v: %s, want %s", tc.v, got, tc.want)
 		}
 	}
-	r := &ctlRepo{exact: map[string]*nodeDef{}, nodes: []*nodeDef{{names: []pp.Value{{Kind: pp.Regex, Str: `(?i)web`}}}}}
+	r := &ctlRepo{exact: map[string]*nodeDef{}, nodes: []*nodeDef{{names: []pp.Value{{Kind: pp.Regex, Str: `(?i)web`}}, res: []*regexp.Regexp{nil}}}}
 	if n, why := r.match("web1"); n != nil || !strings.Contains(why, "may match the regex /(?i)web/") {
 		t.Errorf("a regex Ruby may read differently: %v, %q", n, why)
 	}
 	for p, want := range map[string]bool{
 		`^web\d+\.example\.com$`: true, `^(?:db|app)[0-9]{2,}`: true, `[a-z]+`: true,
 		`(?i)web`: false, `\h+`: false, `a{,3}`: false, `[a-z&&[^aeiou]]`: false, `[[:alpha:]]`: false, `\Z`: false, `é`: false,
+		`^web[0-9[a-f]]$`: false, `^q++r$`: false, `x{2}+`: false, `[]a]`: false, `[^]a]`: false, `[\b]`: false, `(?<n>a)`: false,
+		`\p{L}`: false, `^[^a-z]\b`: true, `\Aweb\z`: true, `[a-`: false,
 	} {
 		if got := rubySafe(p); got != want {
 			t.Errorf("rubySafe(%q) = %v", p, got)
@@ -387,7 +441,7 @@ func TestConvertRepoFacts(t *testing.T) {
 		"modules/a/manifests/init.pp": "class a {\n  if $facts['os']['family'] == 'RedHat' {\n    package { 'x': ensure => installed }\n  }\n}\n",
 		"modules/b/manifests/init.pp": "class b {\n}\n",
 		"inventory.yaml":              "targets: [a1, a2, b1]\n",
-		"facts.json":                  `{"a1": {"os": {"family": "RedHat"}}, "a2": {"os": {"family": "RedHat"}}}`,
+		"facts.json":                  `{"a1": {"os": {"family": "RedHat"}}, "a2": {"os": {"family": "RedHat"}}, "zz": {}}`,
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
 			t.Fatal(err)
@@ -416,7 +470,91 @@ func TestConvertRepoFacts(t *testing.T) {
 	}
 	// a1 and a2 are RedHat in facts.json, so the package needs no when;
 	// b1 has no facts there, so its circuit reads them at plan time.
-	if got := string(res.HCL); strings.Count(got, "when =") != 1 || !strings.Contains(strings.Join(notes, "\n"), "circuit a_b: has no facts for b1") {
+	if got := string(res.HCL); strings.Count(got, "when =") != 1 || !strings.Contains(strings.Join(notes, "\n"), "circuit a_b: has no facts for b1") ||
+		!strings.Contains(strings.Join(notes, "\n"), "facts: has facts for zz, which the inventory doesn't name") {
 		t.Errorf("with -facts, notes %q:\n%s", notes, got)
+	}
+}
+
+// writeRepo writes files, by path, under a new directory.
+func writeRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for p, s := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// One template rendered two ways in two circuits gets two files, as
+// they share templates/.
+func TestConvertRepoTemplates(t *testing.T) {
+	dir := writeRepo(t, map[string]string{
+		"manifests/site.pp":         "node 'n1' { include c::wa }\nnode 'n2' { include c::wb }\n",
+		"modules/c/templates/t.epp": "<% if $mode == 'a' { -%>\nfor a\n<% } else { -%>\nfor b\n<% } -%>\n",
+		"modules/c/manifests/wa.pp": "class c::wa {\n  class { 'c::t': mode => 'a' }\n}\n",
+		"modules/c/manifests/wb.pp": "class c::wb {\n  class { 'c::t': mode => 'b' }\n}\n",
+		"modules/c/manifests/t.pp":  "class c::t ($mode) {\n  file { '/srv/t':\n    ensure  => file,\n    content => epp('c/t.epp', { 'mode' => $mode }),\n  }\n}\n",
+		"inventory.yaml":            "targets: [n1, n2]\n",
+	})
+	res, err := ConvertRepo(dir, filepath.Join(dir, "inventory.yaml"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := res.Files["templates/c/t.tftpl"], res.Files["templates/c/t_2.tftpl"]
+	if len(res.Files) != 2 || string(a) == string(b) || !strings.Contains(string(res.HCL), "templates/c/t_2.tftpl") {
+		t.Errorf("files %q:\n%s", slices.Sorted(maps.Keys(res.Files)), res.HCL)
+	}
+}
+
+// A class list's key can't be mistaken for another's: include 'a b' names
+// one class Puppet can't find, not a and b.
+func TestConvertRepoClassKey(t *testing.T) {
+	dir := writeRepo(t, map[string]string{
+		"manifests/site.pp":           "node 'x' { include 'a b' }\nnode 'y' { include a, b }\n",
+		"modules/a/manifests/init.pp": "class a {\n}\n",
+		"modules/b/manifests/init.pp": "class b {\n}\n",
+		"inventory.yaml":              "targets: [x, y]\n",
+	})
+	res, err := ConvertRepo(dir, filepath.Join(dir, "inventory.yaml"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := repoCircuits(t, res.HCL); len(c) != 2 || !strings.Contains(c["a_b_2"].text+c["a_b"].text, "isn't a name Puppet takes for a class") {
+		t.Errorf("%d circuits:\n%s", len(c), res.HCL)
+	}
+}
+
+// Matching many targets against many regex nodes stays quick: each regex
+// is compiled once, and a group's targets are a set; and a note on them
+// all stays short.
+func TestConvertRepoScale(t *testing.T) {
+	if slowInstrumented() {
+		t.Skip("timing under -race or -cover")
+	}
+	var site, inv strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&site, "node /^r%03d-/ { include a }\n", i)
+	}
+	site.WriteString("node default { include a }\n")
+	inv.WriteString("groups:\n  - name: all_hosts\n    targets:\n")
+	for i := range 60_000 {
+		fmt.Fprintf(&inv, "      - h%06d.example.com\n", i)
+	}
+	dir := writeRepo(t, map[string]string{"manifests/site.pp": site.String(), "modules/a/manifests/init.pp": "class a {\n}\n", "inventory.yaml": inv.String()})
+	start := time.Now()
+	res, err := ConvertRepo(dir, filepath.Join(dir, "inventory.yaml"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A note on every target names the first ten.
+	if d := time.Since(start); d > 20*time.Second || !strings.Contains(string(res.HCL), "h059999.example.com") ||
+		!strings.Contains(string(res.HCL), "h000009.example.com and 59990 more") {
+		t.Errorf("took %s", d)
 	}
 }

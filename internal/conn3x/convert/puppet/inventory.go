@@ -51,7 +51,8 @@ type invTarget struct {
 type invGroup struct {
 	config  *yaml.Node
 	targets []string
-	strs    []*yaml.Node // targets listed by a string, resolved once every group is read
+	has     map[string]bool // targets, as a set
+	strs    []*yaml.Node    // targets listed by a string, resolved once every group is read
 	groups  []*invGroup
 }
 
@@ -149,7 +150,7 @@ func plugin(n *yaml.Node) bool {
 // group reads a group, the top-level one first, and its targets
 // (Group#initialize in lib/bolt/inventory/group.rb).
 func (inv *inventory) group(n *yaml.Node) (*invGroup, error) {
-	g := &invGroup{config: get(n, "config")}
+	g := &invGroup{config: get(n, "config"), has: map[string]bool{}}
 	if ts := get(n, "targets"); ts != nil {
 		if plugin(ts) && ts.Kind != yaml.SequenceNode {
 			inv.review = append(inv.review, fmt.Sprintf("line %d lists a group's targets with an OpenBolt plugin, which the converter doesn't run, so they aren't in any circuit", ts.Line))
@@ -168,7 +169,7 @@ func (inv *inventory) group(n *yaml.Node) (*invGroup, error) {
 					if name == "" {
 						return nil, fmt.Errorf("%s line %d: a target has no name or uri", inv.path, t.Line)
 					}
-					if slices.Contains(g.targets, name) {
+					if g.has[name] {
 						continue // OpenBolt ignores a duplicate in one group
 					}
 					it := inv.targets[name]
@@ -180,7 +181,7 @@ func (inv *inventory) group(n *yaml.Node) (*invGroup, error) {
 					for _, a := range strs(get(t, "alias")) {
 						inv.aliases[a] = name
 					}
-					g.targets = append(g.targets, name)
+					g.targets, g.has[name] = append(g.targets, name), true
 				default:
 					return nil, fmt.Errorf("%s line %d: a target isn't a string or a mapping", inv.path, t.Line)
 				}
@@ -222,8 +223,8 @@ func (inv *inventory) resolve(g *invGroup) {
 				inv.targets[name] = &invTarget{name: name, uri: name, line: s.Line}
 			}
 		}
-		if !slices.Contains(g.targets, name) {
-			g.targets = append(g.targets, name)
+		if !g.has[name] {
+			g.targets, g.has[name] = append(g.targets, name), true
 		}
 	}
 	for _, c := range g.groups {
@@ -250,7 +251,7 @@ func collect(g *invGroup, name string) map[string]*yaml.Node {
 			}
 		}
 	}
-	if kids == nil && !slices.Contains(g.targets, name) {
+	if kids == nil && !g.has[name] {
 		return nil
 	}
 	out := settings(g.config)
@@ -307,7 +308,7 @@ func strs(n *yaml.Node) []string {
 // #transport_config in lib/bolt/inventory/target.rb). A value that could
 // be a secret is never copied, nor written in a reason.
 func (inv *inventory) target(top *invGroup, it *invTarget) *target {
-	t := &target{name: it.name, line: it.line}
+	t := &target{name: safeName(it.name), line: it.line}
 	cfg := collect(top, it.name)
 	if cfg == nil {
 		cfg = map[string]*yaml.Node{}
@@ -325,7 +326,7 @@ func (inv *inventory) target(top *invGroup, it *invTarget) *target {
 	if transport == "" {
 		transport = "ssh"
 	}
-	if t.name == "localhost" {
+	if it.name == "localhost" {
 		transport = "local"
 	}
 	u := &url.URL{}
@@ -340,7 +341,9 @@ func (inv *inventory) target(top *invGroup, it *invTarget) *target {
 			return t
 		}
 	}
-	if u.Scheme != "" {
+	// OpenBolt's remote transport takes the remote scheme or config
+	// over any other scheme (Target#transport).
+	if u.Scheme != "" && transport != "remote" {
 		transport = u.Scheme
 	}
 	if transport != "ssh" {
@@ -350,11 +353,25 @@ func (inv *inventory) target(top *invGroup, it *invTarget) *target {
 	if _, ok := u.User.Password(); ok {
 		t.review = append(t.review, "has a password in its uri, which the converter never copies into a circuit; log in with a key")
 	}
-	t.host, t.user, t.port = u.Hostname(), u.User.Username(), u.Port()
+	t.host, t.user = u.Hostname(), u.User.Username()
+	if p := u.Port(); p != "" && !portOK(p) {
+		t.review = append(t.review, "has a port in its uri other than a number from 1 to 65535")
+	} else {
+		t.port = p
+	}
+	if it.name == it.uri && t.name != t.host {
+		t.notes = append(t.notes, "has no name, so OpenBolt names it, and Puppet takes its certname, by its whole uri; give it a name that's its certname")
+	}
 	for _, k := range slices.Sorted(maps.Keys(cfg)) {
 		v := cfg[k]
 		if plugin(v) {
 			t.review = append(t.review, "sets "+k+" with an OpenBolt plugin, which the converter doesn't run")
+			continue
+		}
+		if v.Tag == "!!null" {
+			// OpenBolt's validator takes no option without a value
+			// (valid_type? in lib/bolt/validator.rb).
+			t.review = append(t.review, "sets "+k+" to nothing, which OpenBolt refuses")
 			continue
 		}
 		switch k {
@@ -368,10 +385,9 @@ func (inv *inventory) target(top *invGroup, it *invTarget) *target {
 				t.user = scalar(v)
 			}
 		case "port":
-			n, err := strconv.Atoi(v.Value)
 			switch {
 			case t.port != "":
-			case v.Kind != yaml.ScalarNode || err != nil || n < 1 || n > 65535 || v.Value[0] == '0':
+			case v.Kind != yaml.ScalarNode || !portOK(v.Value):
 				t.review = append(t.review, "sets port to something other than a number from 1 to 65535")
 			default:
 				t.port = v.Value
@@ -392,8 +408,8 @@ func (inv *inventory) target(top *invGroup, it *invTarget) *target {
 			}
 		case "proxyjump", "native-ssh", "ssh-command", "copy-command", "ssh":
 			t.review = append(t.review, "sets "+k+", which changes how OpenBolt reaches the host, and isn't carried over")
-		case "run-as-command":
-			t.notes = append(t.notes, "sets run-as-command, which isn't carried over; become runs sudo")
+		case "run-as-command", "sudo-executable":
+			t.notes = append(t.notes, "sets "+k+", which isn't carried over; become runs sudo")
 		case "batch-mode", "cleanup", "connect-timeout", "disconnect-timeout", "encryption-algorithms", "extensions",
 			"host-key-algorithms", "host-key-check", "interpreters", "kex-algorithms", "load-config", "login-shell",
 			"mac-algorithms", "script-dir", "tmpdir", "tty":
@@ -406,4 +422,33 @@ func (inv *inventory) target(top *invGroup, it *invTarget) *target {
 		t.review = append(t.review, "has no uri or host, so OpenBolt can't reach it")
 	}
 	return t
+}
+
+// portOK is whether p is a port as written: digits, 1 to 65535, no
+// leading 0.
+func portOK(p string) bool {
+	n, err := strconv.Atoi(p)
+	return err == nil && p[0] >= '1' && p[0] <= '9' && strings.Trim(p, "0123456789") == "" && n <= 65535
+}
+
+// safeName is a target's name as the converter shows it: a password in
+// it, which OpenBolt leaves out of a target's safe_name (target.rb), is
+// never shown.
+func safeName(name string) string {
+	s := name
+	if !strings.Contains(s, "://") {
+		s = "//" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		if i := strings.LastIndex(name, "@"); i >= 0 {
+			return "(hidden)" + name[i:]
+		}
+		return name
+	}
+	if _, ok := u.User.Password(); !ok {
+		return name
+	}
+	u.User = url.User(u.User.Username())
+	return strings.TrimPrefix(u.String(), "//")
 }

@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -463,6 +464,32 @@ func TestConvertPuppetRepo(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := runConvertPuppet(repo, false, "", inv, "", "", &out, &errOut); code != 3 || !strings.HasPrefix(errOut.String(), "Converted 25 resources. 4 things need you") || !strings.Contains(out.String(), `circuit "ctl_top_a_b_ctl_top_a_ctl_top_z_ctl_web"`) {
 		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	// A password in a target's uri, and so its name, reaches no output.
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "inventory.yaml")
+	if err := os.WriteFile(secret, []byte("targets:\n  - uri: ssh://root:S3cretPw@db1:2222\n  - deploy:0therPw@db2\n  - web1.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	file := filepath.Join(dir, "out", "site.tf")
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code := runConvertPuppet(repo, false, "", secret, "", file, &out, &errOut); code != 3 {
+		t.Fatalf("exited %d: %s", code, errOut.String())
+	}
+	all := out.String() + errOut.String()
+	_ = filepath.WalkDir(filepath.Dir(file), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			b, _ := os.ReadFile(p)
+			all += string(b)
+		}
+		return err
+	})
+	if strings.Contains(all, "S3cretPw") || strings.Contains(all, "0therPw") || !strings.Contains(all, "root@db1:2222") {
+		t.Errorf("a password is written:\n%s", all)
 	}
 	for _, tc := range []struct{ class, inv, facts, want string }{
 		{"web", inv, "", "-inventory is for a whole control repo"},

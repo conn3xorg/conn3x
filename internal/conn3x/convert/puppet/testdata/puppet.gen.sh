@@ -171,21 +171,24 @@
 # scope that declared that class first. Like order, it
 # changes the host, so run it in a container.
 #
-# control: the control repos control/, ctlconf/, ctldup/ and
-# ctldupname/, each applied with no manifest of its own, so OpenVox
-# compiles the environment's main manifest, as the nodes named with
-# --certname, with /srv/conn3x-fixture made afresh: whether the run
-# succeeded, and if not the first error, files and node left out; the
-# order it evaluated its files in, by name; and each file it left, with
-# its mode and content. That settles the order of a main manifest
-# directory's files, which node definition a certname gets (an exact
-# name in any case, then a regex, then default, with strict hostname
-# checking, and a certname in capitals refused), two node definitions
-# of one name, in any case or as regexes with the same letters,
-# refusing every catalog, top-scope code coming before the node's, how
-# far a top-scope resource default reaches, and environment.conf's
-# manifest and modulepath. Like order, it changes the host, so run it
-# in a container.
+# control: the control repos control/ and those named ctl*/, each
+# applied with no manifest of its own, so OpenVox compiles the
+# environment's main manifest, as the nodes named with --certname, with
+# /srv/conn3x-fixture made afresh: whether the run succeeded, and if not
+# the first error, files and node left out; the order it evaluated its
+# files in, by name; and each file it left, with its mode and content.
+# That settles the order of a main manifest directory's files, and that
+# its dotfiles and dot directories are skipped; which node definition a
+# certname gets (an exact name in any case, then a regex, as Ruby reads
+# it, then default, with strict hostname checking, and a certname in
+# capitals refused); two node definitions of one name, in any case or as
+# regexes with the same letters, a node name with other characters than
+# letters, digits, _, - and ., and a regex Ruby refuses, each refusing
+# every catalog; a main manifest with no node definition applying its
+# top-scope code; a class name with a space refused; top-scope code
+# coming before the node's; how far a top-scope resource default
+# reaches; and environment.conf's manifest and modulepath. Like order, it
+# changes the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -688,7 +691,9 @@ control)
 	for run in control:web1.example.com control:web2.example.com control:web3.example.com \
 		control:web4.example.com control:db1.example.com control:dbx.example.com control:app1 \
 		control:app1.example.com control:multi1.example.com control:other.example.com \
-		control:DB2.example.com ctlconf:web1.example.com ctlconf:other.example.com ctldup:other ctldupname:other; do
+		control:DB2.example.com ctlconf:web1.example.com ctlconf:other.example.com ctldup:other ctldupname:other \
+		ctlnone:x ctlre:na 'ctlre:n]' ctlre:pab ctlre:up1 ctlre:qr ctlre:zz ctlbadname:x ctlbadre:x \
+		ctlbadclass:x; do
 		env=${run%%:*}
 		node=${run#*:}
 		rm -rf "$fixture"

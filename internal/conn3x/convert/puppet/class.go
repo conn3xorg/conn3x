@@ -115,7 +115,7 @@ func compileClasses(repo string, decls []decl, inRepo bool, factsFile string, fa
 	}()
 	c = &catalog{root: root, res: convert.Result{Unit: "resource"}, files: map[string]*pp.File{},
 		classes: map[string]*class{}, index: map[string]*resource{}, titled: map[string]*resource{}, defaults: map[string]string{},
-		facts: facts, factsFile: factsFile, inRepo: inRepo}
+		facts: facts, factsFile: factsFile, inRepo: inRepo, tftpls: &convert.Names[string]{}}
 	conf, err := envConf(root)
 	if err != nil {
 		return nil, err
@@ -206,7 +206,7 @@ type catalog struct {
 	whole           bool                      // the value settle is given may be a host read, or what a template renders
 	renders         map[string]*rendered      // what epp() renders, by the text that stands for each
 	eppStack        []string                  // the templates being rendered, outermost first
-	tftpls          convert.Names[string]     // the .tftpl files' names, by the template's path, of each text
+	tftpls          *convert.Names[string]    // the .tftpl files' names, by the template's path, of each text; ConvertRepo's circuits share one
 	eppWork         int                       // the work the class's templates took so far, as charge counts it
 	metering        bool                      // settle charges what it settles to eppWork: a template is being rendered
 	keyMaps         map[keysID]*keyMap        // the keys of each hash with many that indexKey has read
@@ -450,6 +450,14 @@ func mainFiles(root *os.Root, conf map[string]string) ([]string, string, error) 
 		err = fs.WalkDir(root.FS(), m, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+			// OpenVox's **/*.pp skips dotfiles and dot directories, as
+			// control.openvox.json records.
+			if p != m && strings.HasPrefix(d.Name(), ".") {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
 			}
 			if !d.IsDir() && strings.HasSuffix(p, ".pp") {
 				files = append(files, p)

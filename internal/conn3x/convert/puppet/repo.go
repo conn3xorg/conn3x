@@ -6,6 +6,7 @@ package puppet
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -28,9 +29,18 @@ type nodeDef struct {
 	why   string // why its nodes stay for review, or ""
 	used  bool   // a target gets it
 	empty bool   // it's noted as giving no classes
+	// res are its regexes, compiled, by the index of their name; nil for
+	// one the converter may read differently from Puppet.
+	res []*regexp.Regexp
+	// every is for a main manifest with no node definition, whose
+	// top-scope code every node gets.
+	every bool
 }
 
 func (n *nodeDef) show() string {
+	if n.every {
+		return "every node, as there's no node definition"
+	}
 	var names []string
 	for _, v := range n.names {
 		switch v.Kind {
@@ -64,6 +74,9 @@ type ctlRepo struct {
 	def            *nodeDef            // node default
 	everyWhy       string              // why every circuit may lack classes
 	stop           string              // why Puppet refuses every catalog, so nothing converts
+	// tftpls names the templates of every circuit, which share
+	// templates/, so one rendered two ways gets two names.
+	tftpls convert.Names[string]
 }
 
 // ConvertRepo converts the control repo at dir, an environment directory:
@@ -100,6 +113,19 @@ func ConvertRepo(dir, inventory, factsFile string) (convert.Result, error) {
 		var err error
 		if facts, err = readFacts(factsFile); err != nil {
 			return convert.Result{}, err
+		}
+		named := map[string]bool{}
+		for _, t := range targets {
+			named[t.name] = true
+		}
+		var extra []string
+		for _, h := range slices.Sorted(maps.Keys(facts)) {
+			if !named[h] {
+				extra = append(extra, h)
+			}
+		}
+		if len(extra) > 0 {
+			r.add(false, "facts", factsFile, 0, "has facts for "+some(extra)+", which the inventory doesn't name, so no circuit reads them")
 		}
 	}
 	return r.write(r.group(targets), facts, factsFile)
@@ -159,10 +185,18 @@ func (r *ctlRepo) read() error {
 			at := p + " line " + strconv.Itoa(s.Line)
 			switch s.Kind {
 			case pp.Node:
-				n := &nodeDef{names: s.Args, file: p, line: s.Line}
+				n := &nodeDef{names: s.Args, file: p, line: s.Line, res: make([]*regexp.Regexp, len(s.Args))}
 				n.decls, n.why = nodeClasses(s.Body, p)
 				r.nodes = append(r.nodes, n)
-				for _, v := range s.Args {
+				for j, v := range s.Args {
+					switch {
+					case v.Kind == pp.String && strings.Trim(strings.ToLower(v.Str), "abcdefghijklmnopqrstuvwxyz0123456789_-.") != "":
+						// As control.openvox.json records for ctlbadname.
+						r.stop = "the main manifest's " + at + " names the node '" + v.Str + "', with characters other than letters, digits, _, - and ., which Puppet refuses, and so refuses every catalog"
+						return nil
+					case v.Kind == pp.Regex && rubySafe(v.Str):
+						n.res[j], _ = regexp.Compile(v.Str)
+					}
 					key := nodeKey(v)
 					if old := seen[key]; old != nil {
 						// Puppet refuses every catalog, as control.openvox.json
@@ -201,8 +235,18 @@ func (r *ctlRepo) read() error {
 				if declares(s) {
 					r.every(at + " has an " + s.Name + " that may declare classes, which the converter doesn't settle for each node")
 				}
+			case pp.Resource:
+				if strings.EqualFold(s.Name, "class") {
+					r.every(at + " declares classes with class { } at top scope, which the converter doesn't follow, so no circuit has them")
+				}
 			}
 		}
+	}
+	if len(r.nodes) == 0 {
+		// Puppet gives every node the top-scope code then, as
+		// control.openvox.json records for ctlnone.
+		r.def = &nodeDef{every: true, file: files[0]}
+		r.nodes = []*nodeDef{r.def}
 	}
 	return nil
 }
@@ -319,24 +363,45 @@ func nodeClasses(body []pp.Stmt, file string) ([]decl, string) {
 }
 
 // rubySafe is whether the converter reads the regex p as Puppet does:
-// Ruby and RE2 read every construct in it the same, on a certname, which
-// is lower-case ASCII with no line breaks.
-// shortcut: only these escapes, and no (? but (?:, && or {, n}, POSIX
-// class or other than ASCII; widen it when a control repo needs more.
+// Ruby and RE2 read every construct in it the same, on a certname of
+// lower-case letters, digits, _, - and ., which match takes alone, so
+// Ruby's ^ and $ at line breaks never differ from RE2's.
+// shortcut: only these escapes, no (? but (?:, {,n}, possessive
+// quantifier, [ or && in a class, [] or [^] or other than ASCII; widen
+// it when a control repo needs more.
 func rubySafe(p string) bool {
+	in := false // in a character class
 	for i := 0; i < len(p); i++ {
-		switch c := p[i]; {
+		c := p[i]
+		switch {
 		case c == '\\':
-			if i+1 == len(p) || !strings.ContainsRune(`dDwWsSbBAz.\/^$[](){}*+?|-`, rune(p[i+1])) {
+			if i+1 == len(p) || !strings.ContainsRune(`dDwWsS.\/^$[](){}*+?|-`, rune(p[i+1])) && (in || !strings.ContainsRune("bBAz", rune(p[i+1]))) {
 				return false
 			}
 			i++
-		case c >= 0x80, strings.HasPrefix(p[i:], "(?") && !strings.HasPrefix(p[i:], "(?:"),
-			strings.HasPrefix(p[i:], "&&"), strings.HasPrefix(p[i:], "{,"), strings.HasPrefix(p[i:], "[:"):
+		case c >= 0x80:
+			return false
+		case in:
+			// Ruby reads [ in a class as a class within it, and && as an
+			// intersection, where RE2 reads them as characters.
+			if c == '[' || strings.HasPrefix(p[i:], "&&") {
+				return false
+			}
+			in = c != ']'
+		case c == '[':
+			if strings.HasPrefix(p[i:], "[]") || strings.HasPrefix(p[i:], "[^]") {
+				return false
+			}
+			in = true
+			if strings.HasPrefix(p[i:], "[^") {
+				i++
+			}
+		case strings.HasPrefix(p[i:], "(?") && !strings.HasPrefix(p[i:], "(?:"), strings.HasPrefix(p[i:], "{,"),
+			strings.ContainsRune("*+?}", rune(c)) && strings.HasPrefix(p[i+1:], "+"):
 			return false
 		}
 	}
-	return true
+	return !in
 }
 
 // match is the node definition Puppet gives certname, or why the converter
@@ -347,30 +412,31 @@ func (r *ctlRepo) match(certname string) (*nodeDef, string) {
 	if strings.ToLower(certname) != certname {
 		return nil, "has capitals in its name, which Puppet refuses in a certname"
 	}
+	if strings.Trim(certname, "abcdefghijklmnopqrstuvwxyz0123456789_-.") != "" {
+		return nil, "has characters other than letters, digits, _, - and . in its name, which the converter doesn't match node definitions on"
+	}
 	if n := r.exact[certname]; n != nil {
 		return n, ""
 	}
 	var hits, unsure []string
 	var hit *nodeDef
 	for _, n := range r.nodes {
-		for _, v := range n.names {
+		for i, v := range n.names {
 			if v.Kind != pp.Regex {
 				continue
 			}
-			re, err := regexp.Compile(v.Str)
-			if err != nil || !rubySafe(v.Str) {
-				unsure = append(unsure, "/"+v.Str+"/ ("+n.file+" line "+strconv.Itoa(n.line)+")")
-				continue
-			}
-			if re.MatchString(certname) {
-				hits = append(hits, "/"+v.Str+"/ ("+n.file+" line "+strconv.Itoa(n.line)+")")
-				hit = n
+			at := "/" + v.Str + "/ (" + n.file + " line " + strconv.Itoa(n.line) + ")"
+			switch re := n.res[i]; {
+			case re == nil:
+				unsure = append(unsure, at)
+			case re.MatchString(certname):
+				hits, hit = append(hits, at), n
 			}
 		}
 	}
 	switch {
 	case len(unsure) > 0:
-		return nil, "may match the regex " + convert.And(unsure) + ", which Ruby, as Puppet, and the converter may read differently"
+		return nil, "may match the regex " + convert.And(unsure) + ", which Ruby, as Puppet, and the converter may read differently, or Puppet may refuse"
 	case len(hits) > 1:
 		// OpenVox took the first it read, but Puppet's docs don't say which.
 		return nil, "matches the regexes " + convert.And(hits) + ", and Puppet doesn't promise which node definition it takes"
@@ -408,7 +474,7 @@ func (r *ctlRepo) group(targets []*target) []*repoGroup {
 			}
 			return
 		}
-		key := strings.Join(names, " ")
+		key := strings.Join(names, "\x00")
 		g := byList[key]
 		if g == nil {
 			g = &repoGroup{decls: ds}
@@ -470,7 +536,7 @@ func (r *ctlRepo) group(targets []*target) []*repoGroup {
 		if len(notes[n]) == 1 {
 			task = "target "
 		}
-		r.add(false, task+convert.And(notes[n]), r.inventory, 0, n)
+		r.add(false, task+some(notes[n]), r.inventory, 0, n)
 	}
 	if len(targets) > 0 {
 		for _, n := range r.nodes {
@@ -555,10 +621,10 @@ func (r *ctlRepo) write(groups []*repoGroup, facts map[string]map[string]any, fa
 	// net-ssh's own keys when it sets no private-key
 	// (lib/bolt/transport/ssh/connection.rb).
 	if len(unsetUser) > 0 {
-		r.add(false, "inventory", r.inventory, 0, "sets no user for "+convert.And(unsetUser)+", which OpenBolt then takes from your SSH config, or your local login name; the converter used var.ssh_user")
+		r.add(false, "inventory", r.inventory, 0, "sets no user for "+some(unsetUser)+", which OpenBolt then takes from your SSH config, or your local login name; the converter used var.ssh_user")
 	}
 	if len(unsetKey) > 0 {
-		r.add(false, "inventory", r.inventory, 0, "sets no private-key for "+convert.And(unsetKey)+", which OpenBolt then takes from your SSH config or agent; the converter used var.ssh_private_key_file")
+		r.add(false, "inventory", r.inventory, 0, "sets no private-key for "+some(unsetKey)+", which OpenBolt then takes from your SSH config or agent; the converter used var.ssh_private_key_file")
 	}
 	if r.everyWhy != "" && len(groups) > 0 {
 		r.add(true, "main manifest", r.dir, 0, r.everyWhy+"; each circuit may lack classes Puppet gives its nodes")
@@ -594,13 +660,13 @@ func (r *ctlRepo) write(groups []*repoGroup, facts map[string]map[string]any, fa
 			}
 			title = convert.And(shows)
 			lg = varLogin(ident("var." + g.name + "_hosts"))
-			vars = append(vars, g.name+"_hosts", "Hosts the main manifest's "+title+" match, as certname = address.")
+			vars = append(vars, g.name+"_hosts", "Hosts to apply what the main manifest gives "+title+" to, as certname = address.")
 		} else {
 			var names []string
 			for _, t := range g.targets {
 				names = append(names, t.name)
 			}
-			title = convert.And(names)
+			title = some(names)
 			lg, whyLogin = targetLogin(g.targets)
 			if facts != nil {
 				hostFacts = map[string]map[string]any{}
@@ -635,6 +701,7 @@ func (r *ctlRepo) write(groups []*repoGroup, facts map[string]map[string]any, fa
 			cb.AppendNewline()
 			convert.Comment(cb, "TODO(convert): targets "+title+" ("+r.inventory+") "+why+".")
 		}
+		c.tftpls = &r.tftpls
 		ok := c.circuit(cb, g.name, "circuit "+g.name, lg)
 		c.root.Close()
 		circuits.Write(cf.Bytes())
@@ -669,6 +736,9 @@ func (r *ctlRepo) write(groups []*repoGroup, facts map[string]map[string]any, fa
 		for p, b := range c.res.Files {
 			if r.res.Files == nil {
 				r.res.Files = map[string][]byte{}
+			}
+			if old, ok := r.res.Files[p]; ok && !bytes.Equal(old, b) {
+				return convert.Result{}, errors.New("two circuits would write different " + p + "; please report this")
 			}
 			r.res.Files[p] = b
 		}
@@ -719,4 +789,13 @@ func tokensBytes(ts []hclwrite.Tokens) [][]byte {
 
 func sameLogin(a, b sshLogin) bool {
 	return slices.EqualFunc(a.ssh, b.ssh, func(x, y loginAttr) bool { return x.k == y.k && bytes.Equal(x.v.Bytes(), y.v.Bytes()) })
+}
+
+// some lists names as a, b and c, the first 10 of a long list and how
+// many more.
+func some(names []string) string {
+	if len(names) > 10 {
+		return strings.Join(names[:10], ", ") + " and " + strconv.Itoa(len(names)-10) + " more"
+	}
+	return convert.And(names)
 }

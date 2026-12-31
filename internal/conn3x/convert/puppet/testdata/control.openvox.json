@@ -13,5 +13,15 @@
   "ctlconf web1.example.com": {"ok": true, "error": "", "order": ["early","top","web"], "files": {"early":{"mode":"644","content":"site-modules early\n"},"top":{"mode":"600","content":"top\n"},"web":{"mode":"600","content":"site-modules web\n"}}},
   "ctlconf other.example.com": {"ok": false, "error": "Could not find node statement with name 'default' or 'other.example.com'", "order": [], "files": {}},
   "ctldup other": {"ok": false, "error": "Node '__node_regexp__dbd' is already defined; cannot redefine", "order": [], "files": {}},
-  "ctldupname other": {"ok": false, "error": "Node 'web1' is already defined; cannot redefine", "order": [], "files": {}}
+  "ctldupname other": {"ok": false, "error": "Node 'web1' is already defined; cannot redefine", "order": [], "files": {}},
+  "ctlnone x": {"ok": true, "error": "", "order": ["none"], "files": {"none":{"mode":"644","content":"none\n"}}},
+  "ctlre na": {"ok": true, "error": "", "order": ["a"], "files": {"a":{"mode":"644","content":"a\n"}}},
+  "ctlre n]": {"ok": true, "error": "", "order": ["e"], "files": {"e":{"mode":"644","content":"e\n"}}},
+  "ctlre pab": {"ok": true, "error": "", "order": ["b"], "files": {"b":{"mode":"644","content":"b\n"}}},
+  "ctlre up1": {"ok": true, "error": "", "order": ["c"], "files": {"c":{"mode":"644","content":"c\n"}}},
+  "ctlre qr": {"ok": true, "error": "", "order": ["d"], "files": {"d":{"mode":"644","content":"d\n"}}},
+  "ctlre zz": {"ok": true, "error": "", "order": ["e"], "files": {"e":{"mode":"644","content":"e\n"}}},
+  "ctlbadname x": {"ok": false, "error": "Could not parse for environment ctlbadname: The hostname 'web 1!' contains illegal characters (only letters, digits, '_', '-', and '.' are allowed)", "order": [], "files": {}},
+  "ctlbadre x": {"ok": false, "error": "Could not parse for environment ctlbadre: empty char-class: /^[[]b$/", "order": [], "files": {}},
+  "ctlbadclass x": {"ok": false, "error": "Evaluation Error: Error while evaluating a Function Call, Could not find class ::c::a c::b for x", "order": [], "files": {}}
 }
