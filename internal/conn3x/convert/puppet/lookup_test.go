@@ -48,7 +48,8 @@ var hostdataFunc = function.New(&function.Spec{
 // the content OpenVox wrote there, from Hiera, a default or class { }: a
 // value set in common.yaml, per node, in the module's data, to ~, typed,
 // by a dotted key, or not at all; and that where OpenVox failed to
-// compile the catalog, a step fails the plan. lookup.openvox.json is
+// compile the catalog, a step fails the plan, or the converter refuses
+// the class, as it does lookup() with undef and no default. lookup.openvox.json is
 // written by puppet.gen.sh lookup.
 func TestLookupMatchesOpenVox(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "lookup.openvox.json"))
@@ -62,7 +63,7 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	if len(want) != 9 {
+	if len(want) != 21 {
 		t.Fatalf("OpenVox applied %d classes and nodes", len(want))
 	}
 	repo := filepath.Join("testdata", "lookup")
@@ -86,6 +87,15 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 		res, err := ConvertClass(repo, class)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// lookup() takes undef for the data type or the merge only with a
+		// default, so OpenVox refuses these classes, and the converter too.
+		if name, ok := strings.CutPrefix(class, "lookup::undef_"); ok {
+			if w.OK || len(res.Review) != 1 || res.Review[0].Task != "File[/srv/conn3x-fixture/undef_"+name+"]" ||
+				!strings.Contains(res.Review[0].Reason, "undef as the data type or the merge and no default") {
+				t.Errorf("%s: OpenVox succeeded %v, review %v", run, w.OK, res.Review)
+			}
+			continue
 		}
 		// Dotted keys Puppet reads apart from text: a part of digits, which
 		// it takes as a number even with a leading : or + or too big for an
@@ -413,7 +423,7 @@ func TestConvertClassLookup(t *testing.T) {
 			data: map[string]string{"data/common.yaml": "a::p: [x]\n"},
 			want: []string{"looks up a::p as a String, and its value isn't text"}},
 		{name: "lookup, merge",
-			pp:   "class a {\n  package { lookup('a::p', undef, 'unique'): }\n}\n",
+			pp:   "class a {\n  package { lookup('a::p', String, 'unique'): }\n}\n",
 			want: []string{"calls lookup with a merge other than first"}},
 		{name: "lookup, too many arguments",
 			pp:   "class a {\n  package { lookup('a::p', undef, undef, 'x', 'y'): }\n}\n",
