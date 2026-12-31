@@ -600,7 +600,7 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 // a play runs the role, is every name a role the play runs reads as a
 // secret, which this one withholds too; nil under -role. outer is
 // converter.outer.
-func convertRoleDir(dir string, outer []string, root *os.Root, depsCalled bool, entry map[string]string, loopVar string, hostModules bool, spent *spend, union map[string]bool) (Result, error) {
+func convertRoleDir(dir string, outer *outerPlaces, root *os.Root, depsCalled bool, entry map[string]string, loopVar string, hostModules bool, spent *spend, union map[string]bool) (Result, error) {
 	if st, err := os.Stat(filepath.Join(dir, "tasks")); err != nil || !st.IsDir() {
 		return Result{}, fmt.Errorf("%s has no tasks/ directory, so it isn't a role; point -role at the role's own directory", dir)
 	}
