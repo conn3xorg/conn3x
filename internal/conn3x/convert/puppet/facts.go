@@ -489,7 +489,7 @@ func (s *scope) hieraOnHosts(key string, dig []string, sets []setAt, auto, fill 
 		if f && fill && interpolates(val) {
 			var why string
 			var refuses bool
-			if val, why, refuses = c.hiera.interpolate(val, newCtx(false, h, c.facts[h], key)); why != "" {
+			if val, why, refuses = c.hiera.fillKey(key, val, c.hiera.ctxFor(false, h, c.facts[h])); why != "" {
 				if refuses {
 					why += ", so Puppet refuses the catalog on " + masked(h)
 				}

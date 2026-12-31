@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -192,7 +193,39 @@ func TestInterpMatchesOpenVox(t *testing.T) {
 			}
 		}
 		done()
+		// And what ConvertClass writes of each key, as a file's content.
+		for _, hosts := range []map[string]any{{"web1": hostFacts["web1"]}, same, hostFacts} {
+			res := renderLookups(t, repo, slices.Sorted(maps.Keys(nodes["web1"])), hosts)
+			shown("ConvertClass "+env, string(res.HCL))
+			for _, is := range append(res.Review, res.Notes...) {
+				shown("ConvertClass "+env+" "+is.Task, is.Task, is.Reason)
+			}
+		}
 	}
+}
+
+// renderLookups is what ConvertClass writes, with the facts of hosts, of
+// a class in a copy of repo whose files hold what lookup() gives of keys.
+func renderLookups(t *testing.T, repo string, keys []string, hosts map[string]any) convert.Result {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(repo)); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	b.WriteString("class a {\n")
+	for i, k := range keys {
+		fmt.Fprintf(&b, "  file { '/srv/f%d': content => lookup('%s') }\n", i, k)
+	}
+	b.WriteString("}\n")
+	if err := mkWrite(filepath.Join(dir, "modules", "a", "manifests", "init.pp"), b.String()); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ConvertClassFacts(dir, "a", writeFacts(t, hosts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
 }
 
 // probeScope is the scope of a class compiled in a copy of repo, with the
@@ -325,7 +358,7 @@ func FuzzInterp(f *testing.F) {
 		}
 		facts := map[string]any{"os": map[string]any{"family": "Debian"}}
 		for key := range h.raw {
-			h.valueOf(key, newCtx(false, "web1", facts, ""))
+			h.valueOf(key, h.ctxFor(false, "web1", facts))
 		}
 	})
 }
@@ -369,7 +402,7 @@ func mkWrite(p, s string) error {
 // Aliases that double a list or a hash at each of 40 levels, with text or
 // a fact at the bottom, and 3,000 aliases of one long text, stop at the
 // work bounds, quickly, in -hiera and with -facts, and write no more host
-// data than maxHostdataFill.
+// data than maxInterpWork.
 func TestInterpAliasBounded(t *testing.T) {
 	fan := "big: " + strings.Repeat("x", 1<<20) + "\n"
 	for i := range 3000 {
@@ -391,7 +424,7 @@ func TestInterpAliasBounded(t *testing.T) {
 		for _, b := range res.Files {
 			size += len(b)
 		}
-		if size > maxHostdataFill+2<<20 {
+		if size > maxInterpWork+2<<20 {
 			t.Errorf("%s: wrote %d bytes of host data", name, size)
 		}
 		s, done := probeScope(t, repo, map[string]any{"web1": map[string]any{"os": map[string]any{"family": "Debian"}}})
@@ -403,6 +436,116 @@ func TestInterpAliasBounded(t *testing.T) {
 			t.Errorf("%s: took %v", name, d)
 		}
 		t.Logf("%s: %v, %d bytes", name, time.Since(start), size)
+	}
+}
+
+// deepChain is n levels of one alias each in shape, k00000 the bottom.
+func deepChain(n int, shape, bottom string) string {
+	var b strings.Builder
+	b.WriteString("k00000: " + bottom + "\n")
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "k%05d: %s\n", i, fmt.Sprintf(shape, fmt.Sprintf("k%05d", i-1)))
+	}
+	return b.String()
+}
+
+// bounded runs f and fails past d or past mb megabytes allocated.
+func bounded(t *testing.T, name string, d time.Duration, mb uint64, f func()) {
+	t.Helper()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	f()
+	took := time.Since(start)
+	runtime.ReadMemStats(&after)
+	alloc := (after.TotalAlloc - before.TotalAlloc) >> 20
+	if !slowInstrumented() && (took > d || alloc > mb) {
+		t.Errorf("%s: took %v and allocated %d MB", name, took, alloc)
+	}
+	t.Logf("%s: %v, %d MB", name, took, alloc)
+}
+
+// A chain 10,000 or 20,000 levels deep, of lists, hashes or a fact at the
+// bottom, fills each key once, in about a second; 1,000 keys of three
+// lookups of a 1 MB key, and 300 lookups of it on 5 hosts with -facts,
+// stop at the run's budget, in a bounded time and memory.
+func TestInterpRunBounded(t *testing.T) {
+	big := "big: " + strings.Repeat("x", 1<<20) + "\n"
+	many := big
+	for i := range 1000 {
+		many += fmt.Sprintf("m%04d: \"%%{lookup('big')}%%{lookup('big')}%%{lookup('big')}\"\n", i)
+	}
+	for name, data := range map[string]string{
+		"deep list":           deepChain(10000, "[\"%%{alias('%s')}\"]", "x"),
+		"deep hash":           deepChain(10000, "{a: \"%%{alias('%s')}\"}", "x"),
+		"deep fact at bottom": deepChain(10000, "[\"%%{alias('%s')}\"]", "\"%{facts.os.family}\""),
+		"deep text":           deepChain(20000, "\"%%{lookup('%s')}\"", "x"),
+		"deep text with fact": deepChain(10000, "\"%%{lookup('%s')}\"", "\"%{facts.os.family}\""),
+		"many keys":           many,
+	} {
+		repo := writeHiera(t, data, false)
+		bounded(t, name+" -hiera", 3*time.Second, 600, func() {
+			if _, err := ConvertHiera(repo); err != nil {
+				t.Fatal(err)
+			}
+		})
+		bounded(t, name+" -facts", 3*time.Second, 600, func() {
+			s, done := probeScope(t, repo, map[string]any{"web1": map[string]any{"os": map[string]any{"family": "Debian"}}})
+			for _, k := range []string{"k10000", "k20000", "m0999"} {
+				s.fromHiera(k, nil, "", false)
+			}
+			// Many lookups on one host share what it filled, so each costs
+			// what it writes, not the chain below it again.
+			for i := range 300 {
+				k := fmt.Sprintf("k%05d", 9999-i)
+				if _, why, _ := s.fromHiera(k, nil, "", false); name == "deep text with fact" && why != "" {
+					t.Errorf("%s %s: %s", name, k, why)
+					break
+				}
+			}
+			done()
+		})
+	}
+	var pp strings.Builder
+	data := big
+	pp.WriteString("class a {\n")
+	for i := range 300 {
+		data += fmt.Sprintf("k%03d: \"%%{facts.os.family}%%{lookup('big')}\"\n", i)
+		fmt.Fprintf(&pp, "  file { '/srv/k%03d': content => lookup('k%03d') }\n", i, i)
+	}
+	pp.WriteString("}\n")
+	repo := writeHiera(t, data, true)
+	if err := mkWrite(filepath.Join(repo, "modules", "a", "manifests", "init.pp"), pp.String()); err != nil {
+		t.Fatal(err)
+	}
+	hosts := map[string]any{}
+	for i := range 5 {
+		hosts[fmt.Sprintf("h%d", i)] = map[string]any{"os": map[string]any{"family": []string{"Debian", "RedHat"}[i%2]}}
+	}
+	facts := writeFacts(t, hosts)
+	bounded(t, "300 lookups on 5 hosts", 3*time.Second, 600, func() {
+		res, err := ConvertClassFacts(repo, "a", facts)
+		if err == nil && len(res.HCL) > maxCircuit {
+			t.Errorf("wrote %d bytes", len(res.HCL))
+		}
+	})
+}
+
+// A circuit past maxCircuit, many resources reading one long Hiera value,
+// isn't written.
+func TestCircuitBounded(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("class a {\n")
+	for i := range 70 {
+		fmt.Fprintf(&b, "  file { '/srv/f%d': content => lookup('big') }\n", i)
+	}
+	b.WriteString("}\n")
+	repo := writeHiera(t, "big: "+strings.Repeat("x", 1<<20)+"\n", false)
+	if err := mkWrite(filepath.Join(repo, "modules", "a", "manifests", "init.pp"), b.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConvertClass(repo, "a"); err == nil || !strings.Contains(err.Error(), "more than the 64 MB the converter writes") {
+		t.Errorf("%v", err)
 	}
 }
 

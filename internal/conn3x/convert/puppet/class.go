@@ -80,7 +80,21 @@ func convertClass(repo, name, factsFile string, facts map[string]map[string]any)
 	if shown {
 		return convert.Result{}, errors.New("converting " + name + " would write a value Hiera sets per host where it doesn't read it; please report this")
 	}
+	if err := tooBig(c.res.HCL); err != nil {
+		return convert.Result{}, err
+	}
 	return c.res, nil
+}
+
+// maxCircuit bounds the circuit file the converter writes.
+const maxCircuit = 64 << 20
+
+// tooBig says, for a circuit file past maxCircuit, that it isn't written.
+func tooBig(hcl []byte) error {
+	if len(hcl) > maxCircuit {
+		return fmt.Errorf("the circuits would be %d MB, more than the %d MB the converter writes; convert fewer classes at a time, or look for a Hiera value many resources read", len(hcl)>>20, maxCircuit>>20)
+	}
+	return nil
 }
 
 // compileClass builds the catalog of class name as Puppet would, and

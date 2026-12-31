@@ -49,14 +49,15 @@ func (c *catalog) hieraGap() string {
 // gap is why a level or lookup_options the converter left for review may
 // set a key it read, or "".
 func (h *hiera) gap() string {
-	for _, r := range h.res.Review {
+	// Only what's been added since the last call is read.
+	for ; h.gapAt < len(h.res.Review) && h.gapWhy == ""; h.gapAt++ {
 		// Those are of one key, which fromHiera answers for; a pattern or
 		// a level may be of any.
-		if t := r.Task; t == "key lookup_options" || !strings.HasPrefix(t, "key ") && (!strings.HasPrefix(t, "lookup_options for ") || strings.HasPrefix(t, "lookup_options for ^")) {
-			return "no Hiera level the converter read sets it, though one it left for review may"
+		if t := h.res.Review[h.gapAt].Task; t == "key lookup_options" || !strings.HasPrefix(t, "key ") && (!strings.HasPrefix(t, "lookup_options for ") || strings.HasPrefix(t, "lookup_options for ^")) {
+			h.gapWhy = "no Hiera level the converter read sets it, though one it left for review may"
 		}
 	}
-	return ""
+	return h.gapWhy
 }
 
 // unsetWhy is why a value Puppet needs from Hiera, key, which no level the

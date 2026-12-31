@@ -152,8 +152,14 @@ type hiera struct {
 	plain   map[string][]setAt // each key's values that don't interpolate, as copied
 	hostWhy map[string]string
 	outs    map[string]*outFile // each data file's copy, written once interpolation is done
-	lineOf  map[string]int      // the line each raw value is at, by file and key
-	none    bool                // no hiera.yaml in the repo or its modules
+	ctxs    map[string]*ictx    // the run's interpolation contexts, by host
+	work    int                 // what interpolation has cost the run, for maxInterpWork
+	pats    map[string]*regexp.Regexp
+	// gapAt is how far gap has read the review, and gapWhy what it found.
+	gapAt  int
+	gapWhy string
+	lineOf map[string]int // the line each raw value is at, by file and key
+	none   bool           // no hiera.yaml in the repo or its modules
 }
 
 // setAt is a key's value in one data file.
@@ -211,7 +217,7 @@ func ConvertHiera(repo string) (convert.Result, error) {
 func loadHiera(root *os.Root) (*hiera, error) {
 	h := &hiera{root: root, res: convert.Result{Unit: "Hiera key", Files: map[string][]byte{}}, vars: map[string]string{}, copied: map[string]bool{},
 		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}, mergeAt: map[string][]setAt{},
-		raw: map[string][]setAt{}, plain: map[string][]setAt{}, hostWhy: map[string]string{}, outs: map[string]*outFile{}, lineOf: map[string]int{}}
+		ctxs: map[string]*ictx{}, pats: map[string]*regexp.Regexp{}, raw: map[string][]setAt{}, plain: map[string][]setAt{}, hostWhy: map[string]string{}, outs: map[string]*outFile{}, lineOf: map[string]int{}}
 	h.res.Notes = append(h.res.Notes, convert.Issue{Task: "global layer", File: "hiera.yaml", Reason: GlobalLayer})
 	mods, err := h.modules()
 	if err != nil {
@@ -546,6 +552,14 @@ func (h *hiera) copyMatching(dir, rel string, isJSON bool, mod string) error {
 	return err
 }
 
+// pattern is linePattern(line), made once.
+func (h *hiera) pattern(line string) *regexp.Regexp {
+	if h.pats[line] == nil {
+		h.pats[line] = linePattern(line)
+	}
+	return h.pats[line]
+}
+
 // linePattern matches the data files the layer rel may name, any value
 // hostdata takes filling each placeholder.
 func linePattern(rel string) *regexp.Regexp {
@@ -675,47 +689,26 @@ func secretFree(key string, v any) bool {
 // is filled from the data as written, before any is copied, so the order
 // of the keys doesn't matter.
 func (h *hiera) fill() {
-	type result struct {
-		key     string
-		at      setAt
-		v       any
-		why     string
-		refuses bool
-	}
-	var results []result
+	c := h.ctxFor(true, "", nil)
 	for _, key := range slices.Sorted(maps.Keys(h.raw)) {
 		for _, a := range h.raw[key] {
-			// Each value's own budget, so none is left out for another's.
-			v, why, refuses := h.interpolate(a.val, newCtx(true, "", nil, key))
-			results = append(results, result{key, a, v, why, refuses})
-		}
-	}
-	written := newCtx(true, "", nil, "")
-	*written.work = -maxHostdataFill + maxInterpWork
-	for _, r := range results {
-		line := h.lineOf[r.at.file+"\x00"+r.key]
-		if r.why == "" && !written.charge(r.v) {
-			// What the filled values write in all is bounded too.
-			r.why = "fills more than " + strconv.Itoa(maxHostdataFill>>20) + " MB of values in all, with the values before it, more than the converter writes"
-		}
-		switch {
-		case r.why == "":
-			if h.keep(h.outs[r.at.file].out, r.at.file, line, r.key, r.v, false) {
-				h.res.Converted++
+			line := h.lineOf[a.file+"\x00"+key]
+			v, why, refuses := h.fillKey(key, a.val, c)
+			switch {
+			case why == "":
+				if h.keep(h.outs[a.file].out, a.file, line, key, v, false) {
+					h.res.Converted++
+				}
+				continue
+			case refuses || !strings.Contains(why, "differs by host"):
+				h.leave(key, why)
+			case h.hostWhy[key] == "":
+				h.hostWhy[key] = why
 			}
-			continue
-		case r.refuses || !strings.Contains(r.why, "differs by host"):
-			h.leave(r.key, r.why)
-		case h.hostWhy[r.key] == "":
-			h.hostWhy[r.key] = r.why
+			h.res.Review = append(h.res.Review, convert.Issue{Task: "key " + key, File: a.file, Line: line, Reason: why + "; the key is left out of the host data"})
 		}
-		h.res.Review = append(h.res.Review, convert.Issue{Task: "key " + r.key, File: r.at.file, Line: line, Reason: r.why + "; the key is left out of the host data"})
 	}
 }
-
-// maxHostdataFill bounds what filled values write into the host data in
-// all, which many aliases of one long value could otherwise multiply.
-const maxHostdataFill = 16 << 20
 
 // write writes the copy of the data file rel.
 func (h *hiera) write(rel string, f *outFile) error {

@@ -170,7 +170,7 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 			if h.hostWhy[cl.key] != "" && interpolates(v) {
 				var why string
 				var refuses bool
-				if v, why, refuses = h.interpolate(v, newCtx(false, cert, facts, cl.key)); why != "" {
+				if v, why, refuses = h.fillKey(cl.key, v, h.ctxFor(false, cert, facts)); why != "" {
 					return nil, as + why, refuses
 				}
 			}

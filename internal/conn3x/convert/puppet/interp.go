@@ -37,9 +37,9 @@ type ictx struct {
 	every bool
 	cert  string
 	facts map[string]any
-	stack []string // the keys being looked up, for cycles
+	path  map[string]bool // the keys being looked up, for cycles
 	// memo is each key's value, filled, as this context's lookups found
-	// it, and work what filling has cost, for maxInterpWork.
+	// it, and work what filling has cost the run, for maxInterpWork.
 	memo map[string]memoValue
 	work *int
 }
@@ -50,12 +50,34 @@ type memoValue struct {
 	refuses bool
 }
 
-// maxInterpWork bounds the text and steps interpolation takes in one
-// context, which lookups of lookups could otherwise double at each level.
-const maxInterpWork = 4 << 20
+// maxInterpWork bounds the text and values interpolation makes in a run,
+// every value written each time it's used, which lookups of lookups could
+// otherwise double at each level.
+const maxInterpWork = 16 << 20
 
-func newCtx(every bool, cert string, facts map[string]any, key string) *ictx {
-	return &ictx{every: every, cert: cert, facts: facts, stack: []string{key}, memo: map[string]memoValue{}, work: new(int)}
+// ctxFor is the run's context for every host, or for the host cert with
+// its facts: one memo for all the keys it fills, and the run's one budget.
+func (h *hiera) ctxFor(every bool, cert string, facts map[string]any) *ictx {
+	id := "every"
+	if !every {
+		id = "host\x00" + cert
+	}
+	if c := h.ctxs[id]; c != nil {
+		return c
+	}
+	c := &ictx{every: every, cert: cert, facts: facts, path: map[string]bool{}, memo: map[string]memoValue{}, work: &h.work}
+	h.ctxs[id] = c
+	return c
+}
+
+// fillKey is v, a value of key, filled in context c.
+func (h *hiera) fillKey(key string, v any, c *ictx) (any, string, bool) {
+	if c.path[key] {
+		return nil, "looks up " + key + ", which is already being looked up, a cycle Puppet refuses as recursive", true
+	}
+	c.path[key] = true
+	defer delete(c.path, key)
+	return h.interpolate(v, c)
 }
 
 var (
@@ -73,6 +95,10 @@ var (
 // too, filled as Puppet fills them, or why the converter can't say;
 // refuses is set where Puppet refuses the lookup.
 func (h *hiera) interpolate(v any, c *ictx) (out any, why string, refuses bool) {
+	if *c.work > maxInterpWork {
+		// The run's budget is spent: nothing more is filled.
+		return nil, c.over(), false
+	}
 	switch x := v.(type) {
 	case string:
 		if m := valueInterp.FindStringSubmatch(x); m != nil && m[0] == x {
@@ -96,10 +122,10 @@ func (h *hiera) interpolate(v any, c *ictx) (out any, why string, refuses bool) 
 			if why != "" {
 				return nil, why, refuses
 			}
-			b.WriteString(t)
 			if *c.work += len(t) + 1; *c.work > maxInterpWork {
 				return nil, c.over(), false
 			}
+			b.WriteString(t)
 		}
 		b.WriteString(x[last:])
 		return b.String(), "", false
@@ -163,9 +189,7 @@ func (h *hiera) expr(e string, c *ictx) (string, string, bool) {
 		}
 		// What a lookup returns is interpolated again, text, lists and
 		// hashes alike, as OpenVox did.
-		inner := *c
-		inner.stack = append(slices.Clone(c.stack), arg)
-		if v, why, refuses = h.interpolate(v, &inner); why != "" {
+		if v, why, refuses = h.fillKey(arg, v, c); why != "" {
 			return "", why, refuses
 		}
 		t, ok := inspect(v)
@@ -259,7 +283,7 @@ func (c *ictx) over() string {
 // valueOf is the value of key Puppet's lookup gives in context c, notSet
 // where no level sets it, interpolated once.
 func (h *hiera) valueOf(key string, c *ictx) (any, string, bool) {
-	if slices.Contains(c.stack, key) {
+	if c.path[key] {
 		return nil, "looks up " + key + ", which is already being looked up, a cycle Puppet refuses as recursive", true
 	}
 	if m, ok := c.memo[key]; ok {
@@ -301,7 +325,7 @@ func (h *hiera) value(key string, c *ictx) (any, string, bool) {
 		for _, line := range h.lines {
 			p, ok := fillLine(line, c.cert, c.facts)
 			if !ok {
-				re := linePattern(line)
+				re := h.pattern(line)
 				if slices.ContainsFunc(sets, func(a setAt) bool { return re.MatchString(a.file) }) {
 					return nil, as + "the level " + line + " sets by the host's certname or facts, which -inventory and -facts give", false
 				}
@@ -314,11 +338,9 @@ func (h *hiera) value(key string, c *ictx) (any, string, bool) {
 		}
 	}
 	if found && interpolates(v) {
-		inner := *c
-		inner.stack = append(slices.Clone(c.stack), key)
 		var why string
 		var refuses bool
-		if v, why, refuses = h.interpolate(v, &inner); why != "" {
+		if v, why, refuses = h.fillKey(key, v, c); why != "" {
 			return nil, why, refuses
 		}
 	}

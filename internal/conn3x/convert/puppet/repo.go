@@ -824,6 +824,9 @@ func (r *ctlRepo) write(groups []*repoGroup, facts map[string]map[string]any, fa
 	if shown || strings.Contains(string(out), hostPrefix) {
 		return convert.Result{}, errors.New("converting the control repo would write a value Hiera sets per host where it doesn't read it; please report this")
 	}
+	if err := tooBig(out); err != nil {
+		return convert.Result{}, err
+	}
 	r.res.HCL = out
 	return r.res, nil
 }
