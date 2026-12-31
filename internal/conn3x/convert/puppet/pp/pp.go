@@ -1482,6 +1482,7 @@ func (p *parser) primary() (Value, *refusal) {
 
 func (p *parser) hash(open token) (Value, *refusal) {
 	h := Value{Kind: Hash, Line: open.line}
+	seen := map[string]bool{}
 	for !p.is(0, "}") {
 		k, r := p.expr()
 		if r != nil {
@@ -1489,6 +1490,13 @@ func (p *parser) hash(open token) (Value, *refusal) {
 		}
 		if r := p.expect("=>"); r != nil {
 			return h, r
+		}
+		// Puppet refuses the file for a literal key written twice.
+		if lit, ok := literalKey(k); ok {
+			if seen[lit] {
+				p.fail(k.Line, "declares the key "+k.Str+" more than once in a hash")
+			}
+			seen[lit] = true
 		}
 		v, r := p.expr()
 		if r != nil {
@@ -1502,6 +1510,20 @@ func (p *parser) hash(open token) (Value, *refusal) {
 		p.next()
 	}
 	return h, p.expect("}")
+}
+
+// literalKey is a hash key as Puppet compares literal ones: a bare word
+// and a quoted string are the same key, 1 and 0x1 too.
+func literalKey(k Value) (string, bool) {
+	switch {
+	case k.paren: // Puppet doesn't count ('a') as literal
+		return "", false
+	case k.Kind == String && k.Items == nil:
+		return "s" + k.Str, true
+	case k.Kind == Int:
+		return "i" + strconv.FormatInt(k.Int, 10), true
+	}
+	return "", false
 }
 
 // str reads a string token's parts. Each interpolation must be a variable,

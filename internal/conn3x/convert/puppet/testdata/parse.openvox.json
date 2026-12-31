@@ -1,5 +1,10 @@
 {
   "collector_override.pp": "valid",
+  "dup_key_body.pp": {"line": 4, "error": "The key 'd' is declared more than once"},
+  "dup_key_case.pp": "valid",
+  "dup_key_epp.pp": {"line": 6, "error": "The key 'n' is declared more than once"},
+  "dup_key_int.pp": {"line": 2, "error": "The key '1' is declared more than once"},
+  "dup_key_param.pp": {"line": 4, "error": "The key 'a' is declared more than once"},
   "var_default.pp": {"line": 3, "error": "Expression is not valid as a resource, resource-default, or resource-override"},
   "var_override.pp": {"line": 4, "error": "Expression is not valid as a resource, resource-default, or resource-override"}
 }
