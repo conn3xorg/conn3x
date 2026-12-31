@@ -1,0 +1,38 @@
+---
+base: B
+list: [a, b]
+dict: {k: v}
+lit: "100%{literal('%')}"
+empty: "a%{}b"
+fact: "fam-%{facts.os.family}"
+topfact: "fam-%{::os.family}"
+var: "fam-%{os.family}"
+legacy: "fam-%{osfamily}"
+nodename: "c-%{trusted.certname}"
+unk: "u-%{facts.nope}"
+unkvar: "u-%{nope}"
+lk: "l-%{lookup('base')}"
+hi: "h-%{hiera('base')}"
+lkmissing: "m-%{lookup('nothere')}"
+lkhost: "l-%{lookup('perhost')}"
+nested: "n-%{lookup('lk')}"
+al: "%{alias('list')}"
+ah: "%{alias('dict')}"
+as: "%{alias('base')}"
+ap: "x%{alias('base')}"
+ll: "x-%{lookup('list')}"
+lh: "x-%{lookup('dict')}"
+cyc1: "%{lookup('cyc2')}"
+cyc2: "%{lookup('cyc1')}"
+self: "%{lookup('self')}"
+scl: "s-%{scope('v')}"
+sclq: "s-%{scope('it::v')}"
+sclv: "s-%{v}"
+inlist: ["%{lookup('base')}", "%{facts.os.family}"]
+inhash:
+  "%{facts.os.family}": 1
+  plain: "%{lookup('base')}"
+db_password: s3cretZZinterp
+url: "pg://u:%{lookup('db_password')}@h"
+tokenref: "t-%{lookup('api_token')}"
+api_token: zztok3ninterp

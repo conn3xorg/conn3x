@@ -1,0 +1,4 @@
+---
+nodekey: NK
+rawnode: "%{lookup('base')}-n"
+mlist: [n1]

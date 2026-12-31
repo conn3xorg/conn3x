@@ -1,0 +1,7 @@
+---
+lookup_options:
+  k:
+    merge: "%{lookup('s')}"
+s: unique
+k: [a]
+plain: p

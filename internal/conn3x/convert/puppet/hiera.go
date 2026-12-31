@@ -145,7 +145,21 @@ type hiera struct {
 	merged  map[string]bool
 	// mergeAt is the merge each data file's lookup_options give a key.
 	mergeAt map[string][]setAt
-	none    bool // no hiera.yaml in the repo or its modules
+	// raw is each key's values that interpolate, by file, as written;
+	// hostWhy is why a key that interpolates differs by host, which host
+	// data can't hold, but a lookup with the host's facts can read.
+	raw     map[string][]setAt
+	plain   map[string][]setAt // each key's values that don't interpolate, as copied
+	hostWhy map[string]string
+	outs    map[string]*outFile // each data file's copy, written once interpolation is done
+	ctxs    map[string]*ictx    // the run's interpolation contexts, by host
+	work    int                 // what interpolation has cost the run, for maxInterpWork
+	pats    map[string]*regexp.Regexp
+	// gapAt is how far gap has read the review, and gapWhy what it found.
+	gapAt  int
+	gapWhy string
+	lineOf map[string]int // the line each raw value is at, by file and key
+	none   bool           // no hiera.yaml in the repo or its modules
 }
 
 // setAt is a key's value in one data file.
@@ -202,7 +216,8 @@ func ConvertHiera(repo string) (convert.Result, error) {
 // ConvertHiera describes, and keeps what convert puppet -class looks up.
 func loadHiera(root *os.Root) (*hiera, error) {
 	h := &hiera{root: root, res: convert.Result{Unit: "Hiera key", Files: map[string][]byte{}}, vars: map[string]string{}, copied: map[string]bool{},
-		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}, mergeAt: map[string][]setAt{}}
+		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}, mergeAt: map[string][]setAt{},
+		ctxs: map[string]*ictx{}, pats: map[string]*regexp.Regexp{}, raw: map[string][]setAt{}, plain: map[string][]setAt{}, hostWhy: map[string]string{}, outs: map[string]*outFile{}, lineOf: map[string]int{}}
 	h.res.Notes = append(h.res.Notes, convert.Issue{Task: "global layer", File: "hiera.yaml", Reason: GlobalLayer})
 	mods, err := h.modules()
 	if err != nil {
@@ -222,6 +237,12 @@ func loadHiera(root *os.Root) (*hiera, error) {
 	}
 	for _, m := range mods {
 		if err := h.layer(m, path.Base(m)); err != nil {
+			return nil, err
+		}
+	}
+	h.fill()
+	for _, rel := range slices.Sorted(maps.Keys(h.outs)) {
+		if err := h.write(rel, h.outs[rel]); err != nil {
 			return nil, err
 		}
 	}
@@ -531,6 +552,14 @@ func (h *hiera) copyMatching(dir, rel string, isJSON bool, mod string) error {
 	return err
 }
 
+// pattern is linePattern(line), made once.
+func (h *hiera) pattern(line string) *regexp.Regexp {
+	if h.pats[line] == nil {
+		h.pats[line] = linePattern(line)
+	}
+	return h.pats[line]
+}
+
 // linePattern matches the data files the layer rel may name, any value
 // hostdata takes filling each placeholder.
 func linePattern(rel string) *regexp.Regexp {
@@ -589,42 +618,110 @@ func (h *hiera) data(rel string, isJSON bool, mod string) error {
 		case e.why != "":
 			h.leave(e.key, "is left out of the host data: "+e.why)
 			h.res.Review = append(h.res.Review, convert.Issue{Task: task, File: rel, Line: e.line, Reason: e.why})
+		case e.key == "lookup_options" && interpolates(e.val):
+			// As interp.openvox.json records for interpopts.
+			h.res.Review = append(h.res.Review, convert.Issue{Task: "key lookup_options", File: rel, Line: e.line, Reason: "interpolates, where OpenVox refuses every lookup in the environment as recursive; it's left out"})
 		case e.key == "lookup_options":
 			if opts := h.lookupOptions(rel, e, mod); len(opts) > 0 {
 				out[e.key] = opts
 			}
 		case !inNS:
 			h.res.Notes = append(h.res.Notes, convert.Issue{Task: task, File: rel, Line: e.line, Reason: fmt.Sprintf("is left out: Hiera reads module %s's data only for keys that start with %s::", mod, mod)})
+		case interpolates(e.val) && !secretFree(e.key, e.val):
+			// Never filled, so no secret reaches a value that reads it.
+			h.keep(map[string]any{}, rel, e.line, e.key, e.val, false)
 		case interpolates(e.val):
-			h.leave(e.key, "interpolates with %{...}, which host data doesn't")
-			h.res.Review = append(h.res.Review, convert.Issue{Task: task, File: rel, Line: e.line, Reason: "interpolates with %{...}, which host data doesn't; the key is left out"})
+			// Filled once every file is read, as it may look up any key.
+			h.raw[e.key] = append(h.raw[e.key], setAt{rel, e.val})
+			h.lineOf[rel+"\x00"+e.key] = e.line
 		default:
-			var left []string
-			v, ok := convert.WithoutSecrets(map[string]any{e.key: e.val}, "", ".", &left)
-			if ok && len(v.(map[string]any)) > 0 {
-				out[e.key] = v.(map[string]any)[e.key]
+			if h.keep(out, rel, e.line, e.key, e.val, true) {
 				keys++
-				h.keys[e.key] = append(h.keys[e.key], setAt{rel, out[e.key]})
-			}
-			if len(left) > 0 {
-				h.leave(e.key, secretKept)
-				what := "looks like a secret, so it's left out"
-				if len(left) > 1 || left[0] != e.key {
-					what = fmt.Sprintf("has %s, which looks like a secret, left out", strings.Join(left, ", "))
-				}
-				h.res.Notes = append(h.res.Notes, convert.Issue{Task: task, File: rel, Line: e.line, Reason: what + "; put it in a SOPS-encrypted layer and read it through the ephemeral conn3x_hostdata into a write-only argument"})
 			}
 		}
 	}
 	h.res.Converted += keys
-	if isJSON {
-		b, err = json.MarshalIndent(out, "", "  ")
+	h.outs[rel] = &outFile{out: out, isJSON: isJSON}
+	return nil
+}
+
+// outFile is a data file's copy.
+type outFile struct {
+	out    map[string]any
+	isJSON bool
+}
+
+// keep copies key's value v from the data file rel into out, without what
+// looks like a secret, and says whether any of it is copied.
+func (h *hiera) keep(out map[string]any, rel string, line int, key string, v any, written bool) bool {
+	var left []string
+	kept, ok := convert.WithoutSecrets(map[string]any{key: v}, "", ".", &left)
+	copied := ok && len(kept.(map[string]any)) > 0
+	if copied {
+		out[key] = kept.(map[string]any)[key]
+		h.keys[key] = append(h.keys[key], setAt{rel, out[key]})
+		if written {
+			h.plain[key] = append(h.plain[key], setAt{rel, out[key]})
+		}
+	}
+	if len(left) > 0 {
+		h.leave(key, secretKept)
+		what := "looks like a secret, so it's left out"
+		if len(left) > 1 || left[0] != key {
+			what = fmt.Sprintf("has %s, which looks like a secret, left out", strings.Join(left, ", "))
+		}
+		h.res.Notes = append(h.res.Notes, convert.Issue{Task: "key " + key, File: rel, Line: line, Reason: what + "; put it in a SOPS-encrypted layer and read it through the ephemeral conn3x_hostdata into a write-only argument"})
+	}
+	return copied
+}
+
+// secretFree is whether nothing in key's value v, nor its name, looks
+// like a secret.
+func secretFree(key string, v any) bool {
+	var left []string
+	convert.WithoutSecrets(map[string]any{key: v}, "", ".", &left)
+	return len(left) == 0
+}
+
+// fill fills the interpolations every host's lookup comes to the same in,
+// and copies those values; it leaves out the rest, saying why, and keeps
+// why a value differs by host for lookups that know the host. Every value
+// is filled from the data as written, before any is copied, so the order
+// of the keys doesn't matter.
+func (h *hiera) fill() {
+	c := h.ctxFor(true, "", nil)
+	for _, key := range slices.Sorted(maps.Keys(h.raw)) {
+		for _, a := range h.raw[key] {
+			line := h.lineOf[a.file+"\x00"+key]
+			v, why, refuses := h.fillKey(key, a.val, c)
+			switch {
+			case why == "":
+				if h.keep(h.outs[a.file].out, a.file, line, key, v, false) {
+					h.res.Converted++
+				}
+				continue
+			case refuses || !strings.Contains(why, "differs by host"):
+				h.leave(key, why)
+			case h.hostWhy[key] == "":
+				h.hostWhy[key] = why
+			}
+			h.res.Review = append(h.res.Review, convert.Issue{Task: "key " + key, File: a.file, Line: line, Reason: why + "; the key is left out of the host data"})
+		}
+	}
+}
+
+// write writes the copy of the data file rel.
+func (h *hiera) write(rel string, f *outFile) error {
+	var b []byte
+	var err error
+	if f.isJSON {
+		b, err = json.MarshalIndent(f.out, "", "  ")
 		b = append(b, '\n')
 	} else {
 		var buf bytes.Buffer
 		enc := yaml.NewEncoder(&buf)
 		enc.SetIndent(2)
-		err = enc.Encode(convert.HostdataYAML(out))
+		err = enc.Encode(convert.HostdataYAML(f.out))
 		b = buf.Bytes()
 	}
 	if err != nil {

@@ -396,7 +396,13 @@ set -euo pipefail
 # hash merges as OpenVox folds them, dotted keys, nested lists, the
 # data type and default checks and a flat datadir's common.yaml, growing
 # the converters to 5,711,661 bytes. 5,339 bytes to spare.
-converter_budget=5717000
+# 5,749 KB (31 Dec 2026): interpolation in Hiera values (#541, PR 13
+# part c), filled once as Puppet fills it, at convert time where every
+# host gets the same and for each host with -facts, with its work
+# bounded, grows the converters from 5,711,677 bytes at a18fda14, PR
+# 13b's head, to 5,746,464 bytes locally on PR 13c's branch. 2,536 bytes
+# to spare.
+converter_budget=5749000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -632,7 +638,12 @@ converter_budget=5717000
 # PR 12), mostly the command's help for it and -inventory, grows the
 # rest from 3,491,863 to 3,503,275 bytes locally on main at 3aea29b4.
 # 5,725 bytes to spare.
-rest_budget=3509000
+# 3,515 KB (31 Dec 2026): interpolation in Hiera values (#541, PR 13
+# part c), mostly the command's help for it and the generic code its
+# sorts and filters instantiate, grows the rest from 3,506,838 bytes at
+# a18fda14, PR 13b's head, to 3,512,685 bytes locally on PR 13c's
+# branch. 2,315 bytes to spare.
+rest_budget=3515000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

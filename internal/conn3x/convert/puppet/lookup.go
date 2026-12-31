@@ -49,14 +49,15 @@ func (c *catalog) hieraGap() string {
 // gap is why a level or lookup_options the converter left for review may
 // set a key it read, or "".
 func (h *hiera) gap() string {
-	for _, r := range h.res.Review {
+	// Only what's been added since the last call is read.
+	for ; h.gapAt < len(h.res.Review) && h.gapWhy == ""; h.gapAt++ {
 		// Those are of one key, which fromHiera answers for; a pattern or
 		// a level may be of any.
-		if t := r.Task; t == "key lookup_options" || !strings.HasPrefix(t, "key ") && (!strings.HasPrefix(t, "lookup_options for ") || strings.HasPrefix(t, "lookup_options for ^")) {
-			return "no Hiera level the converter read sets it, though one it left for review may"
+		if t := h.res.Review[h.gapAt].Task; t == "key lookup_options" || !strings.HasPrefix(t, "key ") && (!strings.HasPrefix(t, "lookup_options for ") || strings.HasPrefix(t, "lookup_options for ^")) {
+			h.gapWhy = "no Hiera level the converter read sets it, though one it left for review may"
 		}
 	}
-	return ""
+	return h.gapWhy
 }
 
 // unsetWhy is why a value Puppet needs from Hiera, key, which no level the
@@ -160,6 +161,18 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 		return pp.Value{}, as + why, true
 	}
 	sets := h.keys[key]
+	if why := h.hostWhy[key]; why != "" {
+		// Only the host's lookup fills it, which needs its facts.
+		if s.c.facts == nil || s.c.hieraGap() != "" || h.merged[key] {
+			return pp.Value{}, as + why, true
+		}
+		// The data as written: filled values are filled once already.
+		sets = append(slices.Clone(h.plain[key]), h.raw[key]...)
+		if v, why, found, ok := s.hieraOnHosts(key, dig, sets, auto, true); ok {
+			return v, why, found
+		}
+		return pp.Value{}, as + "differs by host once interpolated, and the converter fills interpolations only at convert time", true
+	}
 	if len(sets) == 0 {
 		return pp.Value{}, "", false
 	}
@@ -176,7 +189,7 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 		return pp.Value{}, as + "lookup_options merge across levels, which the converter doesn't follow at convert time", true
 	}
 	if s.c.facts != nil {
-		if v, why, found, ok := s.hieraOnHosts(key, dig, sets, auto); ok {
+		if v, why, found, ok := s.hieraOnHosts(key, dig, sets, auto, false); ok {
 			return v, why, found
 		}
 	}
