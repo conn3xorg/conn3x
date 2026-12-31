@@ -427,7 +427,13 @@ set -euo pipefail
 # role's own vars/, sends the include to review instead of being followed
 # (#2545), growing the converters to 5,812,448 bytes locally on the
 # fix's branch over e2fdb5b5 on main. 4,552 bytes to spare.
-converter_budget=5817000
+# 5,824 KB (31 Dec 2026): first_found lists each place it looks in once
+# per play, through the same root, and answers every name from that, and
+# a role's main and entry files and the role itself are looked for
+# through the root too (#2547), growing the converters from 5,812,448
+# bytes on main at d56fdda4 to 5,819,318 bytes locally. 4,682 bytes to
+# spare.
+converter_budget=5824000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
@@ -672,7 +678,10 @@ converter_budget=5817000
 # command's help for it and hostdata's empty lists and . and .., grows
 # the rest from 3,512,685 bytes at 1d493e72, PR 13c's head, to
 # 3,515,040 bytes locally on PR 13d's branch. 3,960 bytes to spare.
-rest_budget=3519000
+# 3,525 KB (31 Dec 2026): the same first_found listing (#2547) grows the
+# rest from 3,518,458 bytes on main at d56fdda4 to 3,520,734 bytes
+# locally. 4,266 bytes to spare.
+rest_budget=3525000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
+	"syscall"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"gopkg.in/yaml.v3"
@@ -209,33 +211,144 @@ func (c *converter) firstFile(templates [][]namePart, dir, fam, d, v string) (st
 	}
 	// Every look goes through a root, so a link out of the repo, on the
 	// way or at the end, fails instead of being followed; what it holds
-	// may be the file, so the include goes to review.
+	// may be the file, so the include goes to review. Each place is
+	// listed once per play and the names answered from that (#2547).
+	looks := c.looks()
 	for _, segs := range templates {
 		name, pattern := fill(segs, fam, d, v)
 		if pattern {
 			for _, p := range append([]place{own(c.path("vars"))}, elsewhere...) {
-				if found, out := globIn(p.root, p.rootDir, filepath.Join(p.dir, name)); found || out {
+				if found, out := looks.glob(p, name); found || out {
 					return "", false // whether it loads depends on a minor release the converter doesn't list
 				}
 			}
 			continue
 		}
-		st, err := statIn(root, rootDir, c.path("vars/"+name), false)
-		if err == nil && !st.IsDir() {
+		if file, out := looks.file(own(c.path("vars")), name); file {
 			return name, true
-		} else if convert.LinkOut(err) {
+		} else if out {
 			return "", false
 		}
 		for _, p := range elsewhere {
-			if st, err := statIn(p.root, p.rootDir, p.dir, true); convert.LinkOut(err) || err == nil && st.Mode()&fs.ModeSymlink != 0 {
+			if st, err := looks.self(p); convert.LinkOut(err) || err == nil && st.Mode()&fs.ModeSymlink != 0 {
 				return "", false
 			}
-			if _, err := statIn(p.root, p.rootDir, filepath.Join(p.dir, name), true); err == nil || convert.LinkOut(err) {
+			if found, out := looks.has(p, name); found || out {
 				return "", false
 			}
 		}
 	}
 	return "", true
+}
+
+// lookMemo is what firstFile has seen of each place, so that a play's
+// many roles and names cost a look or two per place, not one per name.
+// The zero value is ready.
+type lookMemo struct {
+	seen map[string]*listing // by root and place
+}
+
+// listing is a place, listed once through its root: its own Lstat, and
+// its entries' types by name. odd is when the listing can't stand in for
+// a look per name, as for a directory that can't be read, so each name is
+// looked at as before; out when the way there leaves the root.
+type listing struct {
+	selfInfo fs.FileInfo
+	selfErr  error
+	names    map[string]fs.FileMode
+	out, odd bool
+}
+
+// looks is the play's lookMemo, or under -role this converter's.
+func (c *converter) looks() *lookMemo {
+	if c.outer != nil {
+		return &c.outer.looks
+	}
+	return &c.looksMemo
+}
+
+func (m *lookMemo) at(p place) *listing {
+	k := p.rootDir + "\x00" + p.dir
+	if l, ok := m.seen[k]; ok {
+		return l
+	}
+	l := &listing{}
+	l.selfInfo, l.selfErr = statIn(p.root, p.rootDir, p.dir, true)
+	entries, err := readDirIn(p.root, p.rootDir, p.dir)
+	switch {
+	case convert.LinkOut(err):
+		l.out = true
+	case err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
+		l.odd = true
+	}
+	l.names = map[string]fs.FileMode{}
+	for _, e := range entries {
+		l.names[e.Name()] = e.Type()
+	}
+	if m.seen == nil {
+		m.seen = map[string]*listing{}
+	}
+	m.seen[k] = l
+	return l
+}
+
+// self is statIn's Lstat of p itself.
+func (m *lookMemo) self(p place) (fs.FileInfo, error) {
+	l := m.at(p)
+	return l.selfInfo, l.selfErr
+}
+
+// plain is whether name is one entry of a directory, which a listing
+// answers; any other is looked at as before.
+func plain(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\`)
+}
+
+// has is whether the Lstat of name in p finds it, or leaves the root.
+func (m *lookMemo) has(p place, name string) (found, out bool) {
+	if l := m.at(p); plain(name) && !l.odd {
+		_, found = l.names[name]
+		return found && !l.out, l.out
+	}
+	_, err := statIn(p.root, p.rootDir, filepath.Join(p.dir, name), true)
+	return err == nil, convert.LinkOut(err)
+}
+
+// file is whether the Stat of name in p finds a file that isn't a
+// directory, or leaves the root. A link in the listing is followed with
+// a look of its own, through the root.
+func (m *lookMemo) file(p place, name string) (file, out bool) {
+	if l := m.at(p); plain(name) && !l.odd {
+		mode, ok := l.names[name]
+		switch {
+		case l.out:
+			return false, true
+		case !ok || mode.IsDir():
+			return false, false
+		case mode.IsRegular():
+			return true, false
+		}
+	}
+	st, err := statIn(p.root, p.rootDir, filepath.Join(p.dir, name), false)
+	return err == nil && !st.IsDir(), convert.LinkOut(err)
+}
+
+// glob is globIn of name in p: whether it matches an entry, or the way
+// there leaves the root.
+func (m *lookMemo) glob(p place, name string) (found, out bool) {
+	rel, err := filepath.Rel(p.rootDir, p.dir)
+	if l := m.at(p); plain(name) && !l.odd && err == nil && !strings.ContainsAny(filepath.ToSlash(rel), `*?[\`) {
+		if l.out {
+			return false, true
+		}
+		for n := range l.names {
+			if ok, _ := path.Match(name, n); ok {
+				return true, false
+			}
+		}
+		return false, false
+	}
+	return globIn(p.root, p.rootDir, filepath.Join(p.dir, name))
 }
 
 // outerPlaces is converter.outer: dirs, each looked at through root, which
@@ -244,6 +357,7 @@ type outerPlaces struct {
 	dirs    []string
 	root    *os.Root
 	rootDir string
+	looks   lookMemo
 }
 
 // place is a directory firstFile looks in, and the root it looks through.
@@ -266,6 +380,7 @@ func (c *converter) lookRoot() (*os.Root, string) {
 // inRoot runs look on p, relative to rootDir, through root, opening
 // rootDir when root is nil. p outside rootDir fails as a link out does.
 func inRoot[T any](root *os.Root, rootDir, p string, look func(*os.Root, string) (T, error)) (T, error) {
+	lookCount.Add(1)
 	var zero T
 	rel, err := filepath.Rel(rootDir, p)
 	if err != nil || !filepath.IsLocal(rel) {
@@ -279,6 +394,9 @@ func inRoot[T any](root *os.Root, rootDir, p string, look func(*os.Root, string)
 	}
 	return look(root, rel)
 }
+
+// lookCount counts inRoot's looks, for TestFirstFoundLooksScale.
+var lookCount atomic.Int64
 
 // errEscapes is os.Root's error for a path that leaves it, which
 // convert.LinkOut knows.

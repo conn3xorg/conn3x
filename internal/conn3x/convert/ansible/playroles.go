@@ -6,7 +6,6 @@ package ansible
 import (
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -435,7 +434,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 		if !ok {
 			continue
 		}
-		file := entryFile(c.path(rel), sub, f)
+		file := (&converter{dir: c.path(rel), root: root, rootDir: c.path(rel)}).entryFile(sub, f)
 		if file == "" {
 			return nil, fmt.Sprintf("runs the role %s from %s/%s, which isn't in the role", name, sub, f)
 		}
@@ -582,10 +581,14 @@ func (c *converter) outerDirs() []string {
 }
 
 // outerPlaces is outerDirs, with the root first_found looks at them
-// through: this converter's.
+// through: this converter's. It's worked out once, and every role the
+// play runs shares it and what's been seen there (#2547).
 func (c *converter) outerPlaces() *outerPlaces {
-	root, rootDir := c.lookRoot()
-	return &outerPlaces{dirs: c.outerDirs(), root: root, rootDir: rootDir}
+	if c.outerMemo == nil {
+		root, rootDir := c.lookRoot()
+		c.outerMemo = &outerPlaces{dirs: c.outerDirs(), root: root, rootDir: rootDir}
+	}
+	return c.outerMemo
 }
 
 // unionOrEmpty is the play's union, empty but not nil outside a play scan,
@@ -647,9 +650,12 @@ func (c *converter) findRole(name string) (string, string) {
 	if strings.Contains(name, "/") {
 		rel = filepath.Clean(name)
 	}
+	// Through the root, so no link out is followed (#2547): one there is
+	// where the role may be, so it's taken, and refused as outside.
+	root, rootDir := c.lookRoot()
 	isDir := func(p string) bool {
-		st, err := os.Stat(p)
-		return err == nil && st.IsDir()
+		st, err := statIn(root, rootDir, p, false)
+		return convert.LinkOut(err) || err == nil && st.IsDir()
 	}
 	isRole := func(rel string) bool { return isDir(filepath.Join(c.path(rel), "tasks")) }
 	// Ansible looks in roles/, then roles_path, then beside the playbook,
