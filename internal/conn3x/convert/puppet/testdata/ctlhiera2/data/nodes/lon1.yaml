@@ -1,0 +1,3 @@
+lookup_options:
+  optf: {merge: unique}
+optf: [m::d]

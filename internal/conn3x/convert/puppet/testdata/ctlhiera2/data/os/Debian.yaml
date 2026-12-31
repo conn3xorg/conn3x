@@ -1,0 +1,4 @@
+classes: [m::c]
+optd: [m::c]
+sdeep: m::c
+mixed: [m::c]

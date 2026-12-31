@@ -10,25 +10,33 @@ import (
 	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet/pp"
 )
 
-// What ctlhiera.openvox.json records of how Hiera classifies a node, on
-// OpenVox 9.5.0: lookup(key, type, merge, default).include, include of
-// such a lookup(), each over one that includes each item, and
-// hiera_include(key) declare the classes Hiera gives the certname, where
-// the statement stands among the node's own includes. first takes the
-// highest level's value, unique every level's from the highest down with
-// repeats dropped, and deep every level's from the lowest up; hash
-// refuses lists. Without a merge, lookup_options' applies, else first,
-// but hiera_include always merges unique. A value of one name is that
-// class. With no value, lookup takes the default, and without one Puppet
-// refuses the catalog, as it does for undef as the type.
+// What ctlhiera.openvox.json and ctlhiera2.openvox.json record of how
+// Hiera classifies a node, on OpenVox 9.5.0: lookup(key, type, merge,
+// default).include, include of such a lookup(), each over one that
+// includes each item, and hiera_include(key) declare the classes Hiera
+// gives the certname, where the statement stands among the node's own
+// includes. first takes the highest level's value; unique every level's
+// from the highest down, lists flattened, repeats dropped; deep folds from
+// the lowest level up, a list onto a list appending what it lacks, and
+// anything else taking the higher level's; hash takes a value only one
+// level sets, and refuses lists from two. Without a merge, lookup_options'
+// applies, else first, but hiera_include always merges unique. A nested
+// list flattens, and one name is that class, unless the type is Array,
+// which refuses it, as each does, which walks its characters. With no
+// value, lookup takes the default, which an Array type refuses unless
+// it's a list, and without one Puppet refuses the catalog. undef as the
+// type or the merge refuses the catalog with fewer than 4 arguments.
 
 // classLookup is a classification from Hiera.
 type classLookup struct {
 	key    string
-	merge  string // first, unique or deep, or "" for lookup_options' or first
-	def    []string
+	dig    []string // the keys and indexes a dotted key reads into the value
+	merge  string   // first, unique, deep or hash, or "" for lookup_options' or first
+	def    pp.Value
 	hasDef bool
-	list   bool // the type is Array, which one name isn't
+	list   bool // the type is Array or Array[String]
+	strict bool // the type is Array[String]
+	each   bool // each walks the value
 }
 
 // readClassLookup reads v, what an include declares, as a classification,
@@ -45,40 +53,53 @@ func readClassLookup(v pp.Value) (*classLookup, string) {
 		return nil, "looks up classes in Hiera by a key it computes, or with no key"
 	case v.Str == "hiera_include" && len(args) > 1:
 		return nil, "calls hiera_include with a default, which the converter doesn't read"
-	case v.Str == "hiera_include":
-		return &classLookup{key: args[0].Str, merge: "unique"}, ""
 	case len(args) > 4:
 		return nil, "calls lookup with more than 4 arguments, which Puppet refuses"
 	}
-	cl := &classLookup{key: args[0].Str}
+	cl := &classLookup{}
+	if k := args[0].Str; len(k) > 1 && strings.HasPrefix(k, `"`) && strings.HasSuffix(k, `"`) && !strings.Contains(k[1:len(k)-1], `"`) {
+		// Quoted whole, the key isn't split at its dots.
+		cl.key = k[1 : len(k)-1]
+	} else {
+		var why string
+		if cl.key, cl.dig, why = splitKey(k); why != "" {
+			return nil, "looks up classes in Hiera as " + k + ", which " + why
+		}
+	}
+	if v.Str == "hiera_include" {
+		cl.merge = "unique"
+		return cl, ""
+	}
+	undef := "calls lookup with undef as the data type or the merge and fewer than 4 arguments, which Puppet refuses, as ctlhiera2.openvox.json records"
 	if len(args) > 1 {
 		switch t := args[1]; {
-		case t.Kind == pp.Type && t.Str == "Array" && t.Items == nil,
-			t.Kind == pp.Type && t.Str == "Array" && len(t.Items) == 1 && t.Items[0].Kind == pp.Type && t.Items[0].Str == "String" && t.Items[0].Items == nil:
+		case t.Kind == pp.Type && t.Str == "Array" && t.Items == nil:
 			cl.list = true
+		case t.Kind == pp.Type && t.Str == "Array" && len(t.Items) == 1 && t.Items[0].Kind == pp.Type && t.Items[0].Str == "String" && t.Items[0].Items == nil:
+			cl.list, cl.strict = true, true
+		case t.Kind == pp.Undef && len(args) < 4:
+			return nil, undef
 		case t.Kind == pp.Undef:
-			return nil, "calls lookup with undef as the data type, which Puppet refuses, as ctlhiera.openvox.json records"
 		default:
 			return nil, "looks up classes in Hiera as a data type other than Array or Array[String], or with an options hash, which the converter doesn't read"
 		}
 	}
 	if len(args) > 2 {
 		switch m := args[2]; {
+		case m.Kind == pp.Undef && len(args) < 4:
+			return nil, undef
 		case m.Kind == pp.Undef:
-		case text(m) && (m.Str == "first" || m.Str == "unique" || m.Str == "deep"):
+		case text(m) && (m.Str == "first" || m.Str == "unique" || m.Str == "deep" || m.Str == "hash"):
 			cl.merge = m.Str
-		case text(m) && m.Str == "hash":
-			return nil, "merges the classes by hash, which Puppet refuses for a list, as ctlhiera.openvox.json records"
 		default:
-			return nil, "merges the classes in a way other than first, unique or deep, which the converter doesn't read"
+			return nil, "merges the classes in a way other than first, unique, deep or hash, which the converter doesn't read"
 		}
 	}
 	if len(args) > 3 {
-		names, ok := plainNames(args[3:])
-		if !ok {
-			return nil, "looks up classes in Hiera with a default that isn't text or a list of it"
+		if _, ok := plainNames(args[3:]); !ok && args[3].Kind != pp.Undef {
+			return nil, "looks up classes in Hiera with a default that isn't text, a list of it or undef"
 		}
-		cl.def, cl.hasDef = names, true
+		cl.def, cl.hasDef = args[3], true
 	}
 	return cl, ""
 }
@@ -94,6 +115,9 @@ func eachLookup(s *pp.Stmt) (*classLookup, string, bool) {
 		return nil, "", false
 	}
 	cl, why := readClassLookup(s.Value)
+	if cl != nil {
+		cl.each = true
+	}
 	return cl, why, cl != nil || why != ""
 }
 
@@ -110,9 +134,6 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 	case h.gap() != "":
 		return nil, as + h.gap(), false
 	}
-	in := func(sets []setAt, line string) bool {
-		return slices.ContainsFunc(sets, func(a setAt) bool { return h.layerOf[a.file] == line })
-	}
 	at := func(sets []setAt, p string) (any, bool) {
 		i := slices.IndexFunc(sets, func(a setAt) bool { return a.file == p })
 		if i < 0 {
@@ -124,16 +145,18 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 	var vals []any
 	merge := cl.merge
 	for _, line := range h.lines {
-		if !in(sets, line) && !in(opts, line) {
-			continue
-		}
 		p, ok := fillLine(line, cert, facts)
 		if !ok {
-			what := "the certname of each host, which -inventory names"
-			if cert != "" {
-				what = "a fact of the host, which -facts gives"
+			// A file sets the key that this level may name for the host.
+			re := linePattern(line)
+			if slices.ContainsFunc(append(slices.Clone(sets), opts...), func(a setAt) bool { return re.MatchString(a.file) }) {
+				what := "the certname of each host, which -inventory names"
+				if cert != "" {
+					what = "a fact of the host, which -facts gives"
+				}
+				return nil, as + "the level " + line + " sets by " + what, false
 			}
-			return nil, as + "the level " + line + " sets by " + what, false
+			continue
 		}
 		if o, ok := at(opts, p); ok && merge == "" {
 			merge, _ = o.(string)
@@ -145,48 +168,104 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 			}
 		}
 	}
-	if len(vals) == 0 {
-		if !cl.hasDef {
-			return nil, as + "no level sets for it, and lookup has no default, so Puppet refuses its catalog", true
-		}
-		return cl.def, "", false
+	if merge == "" {
+		merge = "first"
 	}
-	switch merge {
-	case "", "first":
-		vals = vals[:1]
-	case "deep":
-		slices.Reverse(vals)
-	case "unique":
+	if len(cl.dig) > 0 && merge != "first" {
+		return nil, as + "is a dotted key merged by " + merge + ", which the converter doesn't dig into", false
+	}
+	var v any
+	switch {
+	case len(vals) == 0 && !cl.hasDef:
+		return nil, as + "no level sets for it, and lookup has no default, so Puppet refuses its catalog", true
+	case len(vals) == 0:
+		if cl.list && cl.def.Kind != pp.Array {
+			return nil, as + "no level sets for it, and lookup's default isn't the Array its type asks for, so Puppet refuses its catalog", true
+		}
+		if cl.def.Kind == pp.Undef {
+			return nil, as + "no level sets for it, and lookup's default is undef, which the converter doesn't declare", false
+		}
+		v, _ = plainNames([]pp.Value{cl.def})
+		vs := []any{}
+		for _, n := range v.([]string) {
+			vs = append(vs, n)
+		}
+		v = vs
+	case merge == "first":
+		v = vals[0]
+		if len(cl.dig) > 0 {
+			var found bool
+			var why string
+			if v, found, why = digValue(v, cl.dig); why != "" {
+				return nil, as + why, false
+			} else if !found {
+				return nil, as + "has nothing at " + strings.Join(cl.dig, ".") + ", which the converter doesn't look for at lower levels", false
+			}
+		}
+	case merge == "unique":
+		var all []any
+		for _, x := range vals {
+			all = append(all, flatten(x)...)
+		}
+		v = all
+	case merge == "deep":
+		v = vals[len(vals)-1]
+		for i := len(vals) - 2; i >= 0; i-- {
+			l, ok1 := v.([]any)
+			r, ok2 := vals[i].([]any)
+			if ok1 && ok2 {
+				v = append(slices.Clone(l), r...)
+			} else {
+				v = vals[i]
+			}
+		}
+	case merge == "hash" && len(vals) > 1:
+		return nil, as + "is merged by hash from two levels, which Puppet refuses for a list", true
+	case merge == "hash":
+		v = vals[0]
 	default:
-		// Only first, unique, hash and deep are kept, and hash refuses a list.
-		return nil, as + "lookup_options merge by hash, which Puppet refuses for a list", true
+		return nil, as + "lookup_options merge by " + merge + ", which the converter doesn't read", false
 	}
-	for _, v := range vals {
-		switch x := v.(type) {
-		case string:
-			// As ctlhiera.openvox.json records for typed1 and single1: a
-			// unique merge makes one name a list.
-			switch {
-			case cl.list && len(vals) == 1 && merge == "deep":
-				return nil, as + "is one name, where the lookup asks for an Array, and the converter doesn't know whether a deep merge makes it one", false
-			case cl.list && len(vals) == 1 && merge != "unique":
-				return nil, as + "is one name, where the lookup asks for an Array, so Puppet refuses its catalog", true
-			}
-			names = append(names, x)
-		case []any:
-			for _, e := range x {
-				t, ok := e.(string)
-				if !ok {
-					return nil, as + "holds something other than class names", true
-				}
-				names = append(names, t)
-			}
-		default:
-			return nil, as + "is neither a class name nor a list of them", true
+	switch x := v.(type) {
+	case string:
+		switch {
+		case cl.list:
+			return nil, as + "is one name, where the lookup asks for an Array, so Puppet refuses its catalog", true
+		case cl.each && len(x) > 1:
+			return nil, as + "is one name, whose characters each walks, so Puppet refuses its catalog", true
 		}
+		return []string{x}, "", false
+	case []any:
+		for _, e := range x {
+			if _, ok := e.(string); cl.strict && !ok {
+				return nil, as + "holds something other than text, where the lookup asks for Array[String], so Puppet refuses its catalog", true
+			}
+		}
+		for _, e := range flatten(x) {
+			t, ok := e.(string)
+			if !ok {
+				return nil, as + "holds something other than class names, so Puppet refuses its catalog", true
+			}
+			names = append(names, t)
+		}
+		// The node's includes drop repeats, as Puppet declares a class once.
+		return names, "", false
 	}
-	// The node's includes drop repeats, as Puppet declares a class once.
-	return names, "", false
+	return nil, as + "is neither a class name nor a list of them, so Puppet refuses its catalog", true
+}
+
+// flatten is v as a list of what isn't a list, nested lists opened in
+// order.
+func flatten(v any) []any {
+	l, ok := v.([]any)
+	if !ok {
+		return []any{v}
+	}
+	var out []any
+	for _, e := range l {
+		out = append(out, flatten(e)...)
+	}
+	return out
 }
 
 // declsOf are the classes an include's args declare, by name or from

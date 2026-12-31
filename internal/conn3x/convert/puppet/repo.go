@@ -502,9 +502,11 @@ func (r *ctlRepo) group(targets []*target, facts map[string]map[string]any) []*r
 		}
 		var ds []decl
 		var names []string
+		seen := map[string]bool{}
 		for _, d := range all {
 			d.name = strings.ToLower(strings.TrimPrefix(d.name, "::"))
-			if !slices.Contains(names, d.name) {
+			if !seen[d.name] {
+				seen[d.name] = true
 				ds, names = append(ds, d), append(names, d.name)
 			}
 		}

@@ -204,14 +204,16 @@
 # what it may assign and see, and what Puppet refuses. Like order, it
 # changes the host, so run it in a container.
 #
-# ctlhiera: the control repo ctlhiera/, whose main manifest classifies
-# each node from Hiera, with lookup() and .include, hiera_include, each
-# and include, applied as each node named below with --certname, the way
-# control applies its repos and recorded the same way. Its Hiera has a
-# level per certname, one per os.family, which this host's facts fill,
-# and common.yaml, so that settles which classes each node gets, from
-# which levels, by which merge, lookup_options and default, in what
-# order against the node's own include, and what Puppet refuses. Like
+# ctlhiera: the control repos ctlhiera/, ctlhiera2/ and ctlhiera3/, whose
+# main manifests classify each node from Hiera, with lookup() and
+# .include, hiera_include, each and include, and ctlflat/, whose Hiera
+# keeps common.yaml beside the certnames' files, applied as each node
+# named below with --certname, the way control applies its repos and
+# recorded the same way. Their Hiera has a level per certname, one per
+# os.family, which this host's facts fill, and common.yaml, so that
+# settles which classes each node gets, from which levels, by which
+# merge, lookup_options, data type and default, in what order against
+# the node's own includes, and what Puppet refuses. Like
 # order, it changes the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
@@ -743,17 +745,31 @@ ctlhiera)
 	fixture=/srv/conn3x-fixture
 	printf '{'
 	sep=''
+	runs=''
 	for node in first1 first2 uniq1 deep1 hash1 opts1 optfirst1 hinc1 hopts1 each1 incl1 dflt1 nodef1 str1 \
 		notype1 typed1 single1 web1 plain2 bad1 unk1 dup1; do
+		runs="$runs ctlhiera:$node"
+	done
+	for node in u2 u3 u3u u4 u4u t3u t4u lon1 lon2 lon3 d1 d2 d3 d5 d7 n1 n2 n3 n4 c1 e1 e2 e3 e4 e5 k1 k2 g1 g2 g3 g4 \
+		i1 p1 p2 s1 s3 h1 h2 h3 h4 o1 o2 o3 o4 r1 r2 w1.example.com zz9 f1 x1 y1; do
+		runs="$runs ctlhiera2:$node"
+	done
+	for node in eh1 eh2 oh1 oh2 sd1 ld1 mx2 hs1 hs2 ty1 ty2 ty3 hi1 hi2 hi3 in1 in2 in3 in4 in5 in6 in7 in8 in9 \
+		in10 in11 in12 in13; do
+		runs="$runs ctlhiera3:$node"
+	done
+	for run in $runs ctlflat:web1 ctlflat:web2 ctlflat:web3; do
+		env=${run%%:*}
+		node=${run#*:}
 		rm -rf "$fixture"
 		mkdir -p "$fixture"
 		ok=true
-		out=$("$puppet" apply --environmentpath "$PWD" --environment ctlhiera --certname "$node" --color=false \
+		out=$("$puppet" apply --environmentpath "$PWD" --environment "$env" --certname "$node" --color=false \
 			--verbose --evaltrace --detailed-exitcodes < /dev/null 2>&1) || case $? in 2) ;; *) ok=false ;; esac
 		err=$(printf '%s\n' "$out" | sed -n 's/^Error: //p' | head -1 |
 			sed 's/ (file: [^)]*)//g; s/ on node [^ ]*$//; s/\\/\\\\/g; s/"/\\"/g')
 		order=$(printf '%s\n' "$out" | sed -n 's#^Info: .*/File\[/srv/conn3x-fixture/\(.*\)\]: Starting to evaluate the resource.*#"\1"#p' | paste -sd, -)
-		printf '%s\n  "ctlhiera %s": {"ok": %s, "error": "%s", "order": [%s]}' "$sep" "$node" "$ok" "$err" "$order"
+		printf '%s\n  "%s %s": {"ok": %s, "error": "%s", "order": [%s]}' "$sep" "$env" "$node" "$ok" "$err" "$order"
 		sep=','
 	done
 	rm -rf "$fixture"

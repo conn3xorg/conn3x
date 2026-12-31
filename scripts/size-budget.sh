@@ -392,7 +392,11 @@ set -euo pipefail
 # and facts, merged first, unique or deep as OpenVox merges them, growing
 # the converters to 5,706,539 bytes locally on PR 13's branch at
 # 88823979. 5,461 bytes to spare.
-converter_budget=5712000
+# 5,717 KB (31 Dec 2026): the fixes from PR 13 part b's scan: deep and
+# hash merges as OpenVox folds them, dotted keys, nested lists, the
+# data type and default checks and a flat datadir's common.yaml, growing
+# the converters to 5,711,661 bytes. 5,339 bytes to spare.
+converter_budget=5717000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

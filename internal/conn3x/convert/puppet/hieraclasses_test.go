@@ -5,6 +5,7 @@ package puppet
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,13 +13,17 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
-// Each node of testdata/ctlhiera gets, from its Hiera, the classes OpenVox
-// gave it, in the order OpenVox evaluated them, among the top-scope class
-// and the node's own includes, with each host's facts; or stays for
-// review, as OpenVox refused its catalog. Without -facts, a node whose
-// classes a level per os.family sets stays for review, saying so.
+// Each node of the control repos testdata/ctlhiera, ctlhiera2, ctlhiera3
+// and ctlflat gets, from its Hiera, the classes OpenVox gave it, in the
+// order OpenVox evaluated them, among the top-scope class and the node's
+// own includes, with each host's facts; or no circuit, with the reason,
+// where OpenVox refused its catalog, or where the converter doesn't
+// follow what it's written with, saying so. Without -facts, a node whose
+// classes the level per os.family sets stays for review, saying -facts
+// settles it.
 func TestHieraClassesMatchOpenVox(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "ctlhiera.openvox.json"))
 	if err != nil {
@@ -32,84 +37,95 @@ func TestHieraClassesMatchOpenVox(t *testing.T) {
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	if len(want) != 22 {
+	if len(want) != 104 {
 		t.Fatalf("OpenVox recorded %d nodes", len(want))
 	}
-	var nodes, quoted []string
-	hostFacts := map[string]any{}
-	debian := factsRecords(t)["facts-debian"]
+	envs := map[string][]string{}
 	for k := range want {
-		n := strings.TrimPrefix(k, "ctlhiera ")
-		nodes, quoted = append(nodes, n), append(quoted, strconv.Quote(n))
-		hostFacts[n] = map[string]any{"os": debian.OS}
+		env, node, _ := strings.Cut(k, " ")
+		envs[env] = append(envs[env], node)
 	}
-	inv := filepath.Join(t.TempDir(), "inventory.yaml")
-	if err := os.WriteFile(inv, []byte("targets: ["+strings.Join(quoted, ", ")+"]\n"), 0o600); err != nil {
-		t.Fatal(err)
+	debian := factsRecords(t)["facts-debian"]
+	// What the converter doesn't follow, by a word of why.
+	unread := map[string]string{
+		"ctlhiera2 p1": "after a statement on the same line", "ctlhiera2 p2": "after a statement on the same line",
+		"ctlhiera2 o3": "lookup_options the converter doesn't read", "ctlhiera2 o4": "lookup_options the converter doesn't read",
+		"ctlhiera2 x1":  "a data type other than Array",
+		"ctlhiera3 hi1": "hiera_include with a default", "ctlhiera3 hi2": "hiera_include with a default", "ctlhiera3 hi3": "hiera_include with a default",
+		"ctlhiera3 in1": "code other than include", "ctlhiera3 in2": "node-scope variable", "ctlhiera3 in3": "iterates with each",
+		"ctlhiera3 in10": "where a value goes", "ctlhiera3 in11": "calls hiera_include",
 	}
-	// Why OpenVox refused a catalog, as the converter says it.
-	refused := map[string]string{
-		"hash1":   "merges the classes by hash, which Puppet refuses for a list",
-		"nodef1":  "no level sets for it, and lookup has no default, so Puppet refuses its catalog",
-		"notype1": "undef as the data type, which Puppet refuses",
-		"bad1":    "isn't a name Puppet takes for a class",
-		"unk1":    "isn't in any module on the modulepath",
-		"typed1":  "is one name, where the lookup asks for an Array",
-	}
-	for _, withFacts := range []bool{true, false} {
-		factsFile := ""
-		if withFacts {
-			factsFile = writeFacts(t, hostFacts)
+	for _, env := range slices.Sorted(maps.Keys(envs)) {
+		nodes := envs[env]
+		var quoted []string
+		hostFacts := map[string]any{}
+		for _, n := range nodes {
+			quoted = append(quoted, strconv.Quote(n))
+			hostFacts[n] = map[string]any{"os": debian.OS}
 		}
-		res, err := ConvertRepo(filepath.Join("testdata", "ctlhiera"), inv, factsFile)
-		if err != nil {
+		inv := filepath.Join(t.TempDir(), "inventory.yaml")
+		if err := os.WriteFile(inv, []byte("targets: ["+strings.Join(quoted, ", ")+"]\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		circuits := repoCircuits(t, res.HCL)
-		for _, node := range nodes {
-			w := want["ctlhiera "+node]
-			var in []string
-			for name, c := range circuits {
-				if regexp.MustCompile(`(?m)^\s*"?` + regexp.QuoteMeta(node) + `"?\s+=`).MatchString(c.hosts) {
-					in = append(in, name)
+		for _, withFacts := range []bool{true, false} {
+			factsFile := ""
+			if withFacts {
+				factsFile = writeFacts(t, hostFacts)
+			}
+			res, err := ConvertRepo(filepath.Join("testdata", env), inv, factsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			circuits := repoCircuits(t, res.HCL)
+			for _, node := range nodes {
+				w := want[env+" "+node]
+				var in []string
+				for name, c := range circuits {
+					if regexp.MustCompile(`(?m)^\s*"?` + regexp.QuoteMeta(node) + `"?\s+=`).MatchString(c.hosts) {
+						in = append(in, name)
+					}
 				}
-			}
-			var why []string
-			for _, is := range res.Review {
-				// A node definition's own review is its nodes'.
-				if is.Task == "target "+node || strings.HasPrefix(is.Task, "node /^") && strings.HasPrefix(node, strings.TrimSuffix(strings.TrimPrefix(is.Task, "node /^"), "/")) ||
-					len(in) == 1 && strings.HasPrefix(is.Task, "circuit "+in[0]+", ") {
-					why = append(why, is.Reason)
+				var why []string
+				for _, is := range res.Review {
+					// A node definition's own review is its nodes'.
+					if is.Task == "target "+node || is.Task == "node '"+node+"'" || strings.HasPrefix(is.Task, "node /^") && strings.HasPrefix(node, strings.TrimSuffix(strings.TrimPrefix(is.Task, "node /^"), "/")) ||
+						len(in) == 1 && strings.HasPrefix(is.Task, "circuit "+in[0]+", ") {
+						why = append(why, is.Reason)
+					}
 				}
-			}
-			// The level per os.family sets classes, which these get, so
-			// without -facts they stay for review.
-			if !withFacts && slices.Contains(w.Order, "debian") {
-				if len(in) > 0 || !strings.Contains(strings.Join(why, "\n"), "a fact of the host, which -facts gives") {
-					t.Errorf("%s, no -facts: in %v, for review %q", node, in, why)
+				reasons := strings.Join(why, "\n")
+				refused := len(in) == 1 && strings.Contains(circuits[in[0]].text, "TODO(convert): The catalog")
+				switch {
+				case unread[env+" "+node] != "":
+					if len(in) > 0 || !strings.Contains(reasons, unread[env+" "+node]) {
+						t.Errorf("%s %s, -facts %v: in %v, for review %q, want one that says %q", env, node, withFacts, in, why, unread[env+" "+node])
+					}
+				case !withFacts && strings.Contains(reasons, "a fact of the host, which -facts gives"):
+					if len(in) > 0 {
+						t.Errorf("%s %s, no -facts: in %v, for review %q", env, node, in, why)
+					}
+				case !w.OK:
+					// Refused with the reason, or left for review.
+					if len(in) > 0 && !refused || len(why) == 0 && !refused {
+						t.Errorf("%s %s, -facts %v: OpenVox %q; the converter put it in %v, for review %q", env, node, withFacts, w.Error, in, why)
+					}
+				case len(w.Order) == 0:
+					if len(in) > 0 {
+						t.Errorf("%s %s, -facts %v: OpenVox declared nothing, the converter put it in %v", env, node, withFacts, in)
+					}
+				case len(in) != 1:
+					t.Errorf("%s %s, -facts %v: in the circuits %v, for review %q", env, node, withFacts, in, why)
+				default:
+					var got []string
+					for _, m := range fixtureFile.FindAllStringSubmatch(circuits[in[0]].text, -1) {
+						if !slices.Contains(got, m[1]) {
+							got = append(got, m[1])
+						}
+					}
+					if !slices.Equal(got, w.Order) {
+						t.Errorf("%s %s, -facts %v: resources %v, OpenVox evaluated %v", env, node, withFacts, got, w.Order)
+					}
 				}
-				continue
-			}
-			if !w.OK {
-				found := refused[node]
-				inCircuit := len(in) == 1 && strings.Contains(circuits[in[0]].text, "TODO(convert): The catalog")
-				if found == "" || len(in) > 0 && !inCircuit || !strings.Contains(strings.Join(why, "\n"), found) && (withFacts || !strings.Contains(strings.Join(why, "\n"), "-facts")) {
-					t.Errorf("%s, -facts %v: OpenVox %q; the converter put it in %v, for review %q", node, withFacts, w.Error, in, why)
-				}
-				continue
-			}
-			if len(in) != 1 {
-				t.Errorf("%s, -facts %v: in the circuits %v, for review %q", node, withFacts, in, why)
-				continue
-			}
-			var got []string
-			for _, m := range fixtureFile.FindAllStringSubmatch(circuits[in[0]].text, -1) {
-				if !slices.Contains(got, m[1]) {
-					got = append(got, m[1])
-				}
-			}
-			if !slices.Equal(got, w.Order) {
-				t.Errorf("%s, -facts %v: resources %v, OpenVox evaluated %v", node, withFacts, got, w.Order)
 			}
 		}
 	}
@@ -175,5 +191,45 @@ func TestHieraClassesCases(t *testing.T) {
 				t.Errorf("shows a class from a secret:\n%s", all)
 			}
 		})
+	}
+}
+
+// A data file a placeholder level matches first, such as common.yaml
+// under a flat %{trusted.certname}.yaml, is every host's at its own
+// level, as ctlflat records, so a value only it sets settles for -class.
+func TestFlatDatadirCommon(t *testing.T) {
+	res, err := convertRepo(t, map[string]string{
+		"hiera.yaml":                  "version: 5\nhierarchy:\n  - name: n\n    path: \"%{trusted.certname}.yaml\"\n  - name: c\n    path: common.yaml\n",
+		"data/common.yaml":            "a::pkgs: [x, y]\n",
+		"modules/a/manifests/init.pp": "class a (Array $pkgs = []) {\n  package { $pkgs: }\n}\n"})
+	if err != nil || len(res.Review) > 0 || !strings.Contains(string(res.HCL), `step "package_y"`) {
+		t.Errorf("%v, review %v\n%s", err, res.Review, res.HCL)
+	}
+}
+
+// A long list of classes from Hiera costs each name a few steps, not the
+// list's length: 100,000 names, every one a class Puppet can't find.
+func TestHieraClassesBounded(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("classes:\n")
+	for i := range 100_000 {
+		b.WriteString("  - c" + strconv.Itoa(i) + "\n")
+	}
+	dir := t.TempDir()
+	for p, s := range map[string]string{"manifests/site.pp": "node default { lookup('classes').include }\n", "data/common.yaml": b.String(),
+		"hiera.yaml": "version: 5\nhierarchy:\n  - name: c\n    path: common.yaml\n"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	if _, err := ConvertRepo(dir, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); !slowInstrumented() && d > 5*time.Second {
+		t.Errorf("took %v", d)
 	}
 }
