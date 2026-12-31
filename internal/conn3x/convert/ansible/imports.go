@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"gopkg.in/yaml.v3"
 )
 
@@ -369,7 +370,7 @@ func (c *converter) importFile(n *yaml.Node, args map[string]*yaml.Node, file st
 		if filepath.IsAbs(name) || !filepath.IsLocal(p) {
 			return "", nil, fmt.Sprintf("imports %s, outside the playbook's or role's directory, which the converter doesn't read; copy the file in if it belongs there", name)
 		}
-		if exactlyNamed(c.path(p)) && !slices.Contains(found, p) {
+		if c.exactlyNamed(c.path(p)) && !slices.Contains(found, p) {
 			found = append(found, p)
 		}
 	}
@@ -414,14 +415,17 @@ func (c *converter) path(rel string) string {
 // exactlyNamed reports whether path exists with exactly that name. On a
 // case-insensitive disk, as macOS and Windows have by default, Debian.yml
 // would also find debian.yml, which Ansible on a Linux controller wouldn't,
-// and the conversion would depend on where it ran.
-func exactlyNamed(path string) bool {
-	if _, err := os.Stat(path); err != nil {
-		return false
+// and the conversion would depend on where it ran. Each look goes through
+// the root: a link out on the way may be the file, so it's true, and the
+// read that follows refuses it, whatever is outside (#2549).
+func (c *converter) exactlyNamed(path string) bool {
+	if _, err := c.statRoot(path, false); err != nil {
+		return convert.LinkOut(err)
 	}
-	entries, err := os.ReadDir(filepath.Dir(path))
+	root, rootDir := c.lookRoot()
+	entries, err := readDirIn(root, rootDir, filepath.Dir(path))
 	if err != nil {
-		return false
+		return convert.LinkOut(err)
 	}
 	base := filepath.Base(path)
 	return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == base })

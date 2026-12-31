@@ -601,7 +601,10 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 // secret, which this one withholds too; nil under -role. outer is
 // converter.outer.
 func convertRoleDir(dir string, outer *outerPlaces, root *os.Root, depsCalled bool, entry map[string]string, loopVar string, hostModules bool, spent *spend, union map[string]bool) (Result, error) {
-	if st, err := os.Stat(filepath.Join(dir, "tasks")); err != nil || !st.IsDir() {
+	// Through the root: a tasks/ that links out is a role whose tasks
+	// can't be read, whatever is there, so its output can't depend on
+	// what's outside (#2549).
+	if st, err := statIn(root, dir, filepath.Join(dir, "tasks"), false); !convert.LinkOut(err) && (err != nil || !st.IsDir()) {
 		return Result{}, fmt.Errorf("%s has no tasks/ directory, so it isn't a role; point -role at the role's own directory", dir)
 	}
 	abs, err := filepath.Abs(dir)
@@ -1643,6 +1646,14 @@ func (c *converter) main(body *hclwrite.Body, sub string) (*yaml.Node, string) {
 		names = []string{strings.TrimPrefix(c.entryFile(sub, f), sub+"/")}
 	}
 	root, rootDir := c.lookRoot()
+	// A linked sub/ that leads out is named as the link, not as a file in
+	// it that may not be there (#2549).
+	if st, err := statIn(root, rootDir, c.path(sub), true); err == nil && st.Mode()&fs.ModeSymlink != 0 {
+		if _, err := statIn(root, rootDir, c.path(sub), false); convert.LinkOut(err) {
+			c.note(body, sub, sub+"/", 0, "can't be read: "+sub+"/ is a link out of the role's directory, or an absolute one, and the converter follows neither")
+			return nil, filepath.ToSlash(filepath.Join(sub, names[0]))
+		}
+	}
 	for _, n := range names {
 		rel := filepath.ToSlash(filepath.Join(sub, n))
 		// Through the root: a link out is read, and refused, whatever
@@ -1686,8 +1697,10 @@ func (c *converter) meta(body *hclwrite.Body) {
 	}
 	if n := t["argument_specs"]; n != nil {
 		c.note(body, "argument_specs", file, n.Line, "checks the role's arguments, which the converter doesn't carry over to variable types and validation yet")
-	} else if _, err := os.Stat(c.path("meta/argument_specs.yml")); err == nil {
+	} else if _, err := c.statRoot(c.path("meta/argument_specs.yml"), false); err == nil {
 		c.note(body, "argument_specs", "meta/argument_specs.yml", 0, "checks the role's arguments, which the converter doesn't carry over to variable types and validation yet")
+	} else if convert.LinkOut(err) {
+		c.note(body, "argument_specs", "meta/argument_specs.yml", 0, "may check the role's arguments, but can't be read: "+errLinkOut.Error())
 	}
 }
 

@@ -419,7 +419,7 @@ func (c *converter) loadFamilyFiles(axis []osFamily) (map[string]map[string]stri
 			path := c.path(rel)
 			src, err := c.readFile(path)
 			var doc yaml.Node
-			if err != nil || !exactlyNamed(path) || parse(src, &doc) != nil || len(doc.Content) == 0 {
+			if err != nil || !c.exactlyNamed(path) || parse(src, &doc) != nil || len(doc.Content) == 0 {
 				return nil, nil, false
 			}
 			for _, kv := range pairs(doc.Content[0]) {
