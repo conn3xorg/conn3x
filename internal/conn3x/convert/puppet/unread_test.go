@@ -5,6 +5,7 @@ package puppet
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func TestUnreadLevelMatchesOpenVox(t *testing.T) {
 	for _, is := range res.Review {
 		switch {
 		case is.Task == `level "role"`:
-			level = strings.Contains(is.Reason, "each key from the levels below")
+			level = strings.Contains(is.Reason, "each key its files set is flagged")
 		case strings.HasPrefix(is.Task, "key ") && strings.Contains(is.Reason, `level "role"`):
 			flagged[strings.TrimPrefix(is.Task, "key ")] = true
 			if is.File != "data/role/web.yaml" {
@@ -86,5 +87,137 @@ func TestUnreadLevelMatchesOpenVox(t *testing.T) {
 			}
 		}
 		done()
+	}
+}
+
+// TestUnreadLevelCases flags what a level left for review sets in each
+// path it names, under lookup_options in its own files or ones the
+// converter didn't read, in a file a fact with a / or a space names, and
+// says when it couldn't read every file the level may name.
+func TestUnreadLevelCases(t *testing.T) {
+	hier := func(levels string) string {
+		return "---\nversion: 5\nhierarchy:\n" + levels + "  - name: site\n    path: site.yaml\n  - name: common\n    path: common.yaml\n"
+	}
+	role := "  - name: role\n    path: \"role/%{facts.role}.yaml\"\n"
+	for _, c := range []struct {
+		name    string
+		files   map[string]string
+		flagged []string
+		partial bool
+	}{
+		{name: "every path of the level",
+			files: map[string]string{
+				"hiera.yaml":        hier("  - name: role\n    paths: [early.yaml, \"role/%{facts.role}.yaml\", late.yaml, \"env/%{facts.env}.yaml\"]\n"),
+				"data/early.yaml":   "e: early\neo: only\n",
+				"data/late.yaml":    "l: late\n",
+				"data/env/dev.yaml": "v: envdev\n",
+				"data/common.yaml":  "e: common\nl: common\nv: common\n",
+			},
+			flagged: []string{"e", "eo", "l", "v"}},
+		{name: "lookup_options in the level's own file",
+			files: map[string]string{
+				"hiera.yaml":         hier(role),
+				"data/site.yaml":     "lst: [site]\n",
+				"data/role/web.yaml": "lookup_options:\n  lst:\n    merge: unique\nlst: [role]\n",
+				"data/common.yaml":   "x: y\n",
+			},
+			flagged: []string{"lst"}},
+		{name: "a pattern in lookup_options",
+			files: map[string]string{
+				"hiera.yaml":         hier(role),
+				"data/site.yaml":     "ls: [site]\n",
+				"data/role/web.yaml": "ls: [role]\n",
+				"data/common.yaml":   "lookup_options:\n  '^ls':\n    merge: unique\n",
+			},
+			flagged: []string{"ls"}},
+		{name: "a fact value with a / or a space",
+			files: map[string]string{
+				"hiera.yaml":                  hier(role),
+				"data/role/web/front.yaml":    "a: x\n",
+				"data/role/Web Server+1.yaml": "b: x\n",
+				"data/common.yaml":            "c: y\n",
+			},
+			flagged: []string{"a", "b"}},
+		{name: "a file it can't read",
+			files: map[string]string{
+				"hiera.yaml":         hier(role),
+				"data/role/web.yaml": "a: [unclosed\n",
+				"data/common.yaml":   "a: y\n",
+			},
+			partial: true},
+		{name: "an interpolated datadir",
+			files: map[string]string{
+				"hiera.yaml":       hier("  - name: env\n    datadir: \"data/%{facts.env}\"\n    path: common.yaml\n"),
+				"data/common.yaml": "a: y\n",
+			},
+			partial: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for p, b := range c.files {
+				if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(p)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, p), []byte(b), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := ConvertHiera(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var flagged []string
+			partial := false
+			for _, is := range res.Review {
+				if strings.HasPrefix(is.Task, "key ") && strings.Contains(is.Reason, "which the converter can't read") {
+					flagged = append(flagged, strings.TrimPrefix(is.Task, "key "))
+				}
+				partial = partial || strings.HasPrefix(is.Task, "level ") && strings.Contains(is.Reason, "couldn't read every file it may name")
+			}
+			slices.Sort(flagged)
+			if !reflect.DeepEqual(flagged, c.flagged) || partial != c.partial {
+				t.Errorf("flagged %v, partial %v; want %v, %v\n%v", flagged, partial, c.flagged, c.partial, res.Review)
+			}
+		})
+	}
+}
+
+// TestUnreadLevelBounded reads at most maxUnreadFiles files a run for
+// levels left for review, saying so past it, and flags a key once however
+// many of those levels set it.
+func TestUnreadLevelBounded(t *testing.T) {
+	dir := t.TempDir()
+	write := func(p, b string) {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var levels strings.Builder
+	for i := range 20 {
+		fmt.Fprintf(&levels, "  - name: role%d\n    path: \"role/%%{facts.role}.yaml\"\n", i)
+	}
+	levels.WriteString("  - name: wide\n    path: \"wide/%{facts.w}.yaml\"\n  - name: common\n    path: common.yaml\n")
+	write("hiera.yaml", "---\nversion: 5\nhierarchy:\n"+levels.String())
+	write("data/role/web.yaml", "a: x\n")
+	for i := range maxUnreadFiles + 1 {
+		write(fmt.Sprintf("data/wide/f%04d.yaml", i), "w: x\n")
+	}
+	write("data/common.yaml", "a: y\nw: y\n")
+	res, err := ConvertHiera(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags, partial := 0, false
+	for _, is := range res.Review {
+		if is.Task == "key a" {
+			flags++
+		}
+		partial = partial || is.Task == `level "wide"` && strings.Contains(is.Reason, "couldn't read every file")
+	}
+	if flags != 1 || !partial {
+		t.Errorf("flagged a %d times, the wide level partial %v; want once and true", flags, partial)
 	}
 }
