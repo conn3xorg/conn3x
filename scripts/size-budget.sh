@@ -417,11 +417,12 @@ set -euo pipefail
 # plain one the converter can't render leaves only its own file for
 # review, grows the converters to 5,793,896 bytes locally on the fix's
 # branch over #2527 on main. 5,104 bytes to spare.
-# 5,804 KB (31 Dec 2026): a first_found candidate no file has is skipped,
+# 5,808 KB (31 Dec 2026): a first_found candidate no file has is skipped,
 # as Ansible skips it, and one found where first_found looks outside vars/
-# goes to review (#2275), growing the converters from 5,797,233 bytes on
-# main at d870384d to 5,799,379 bytes locally. 4,621 bytes to spare.
-converter_budget=5804000
+# goes to review, the playbook's and the calling roles' places too
+# (#2275), growing the converters from 5,797,233 bytes on main at
+# d870384d to 5,803,446 bytes locally. 4,554 bytes to spare.
+converter_budget=5808000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
