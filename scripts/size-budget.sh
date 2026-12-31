@@ -412,7 +412,12 @@ set -euo pipefail
 # (#2527), with the run's reads of those levels bounded and memoized,
 # growing the converters from 5,766,453 bytes on main to 5,778,994
 # bytes locally. 5,006 bytes to spare.
-converter_budget=5784000
+# 5,799 KB (31 Dec 2026): telling a puppet template that may declare a
+# class from one that can't (#2517), with an allow-list for ERB, so a
+# plain one the converter can't render leaves only its own file for
+# review, grows the converters to 5,793,896 bytes locally on the fix's
+# branch over #2527 on main. 5,104 bytes to spare.
+converter_budget=5799000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
