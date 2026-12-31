@@ -1041,3 +1041,52 @@ func TestRefusalRunsParams(t *testing.T) {
 		t.Errorf("runs %v, want %v", got, want)
 	}
 }
+
+// Reserved words OpenVox 9.5.0 takes as bare hash keys read as text; the
+// others it refuses, and so does the reader. Each case is as puppet parser
+// validate took it.
+func TestReadKeywordKeys(t *testing.T) {
+	for _, c := range []struct {
+		src string
+		ok  bool
+	}{
+		{"$h = {type => 1}", true},
+		{"$h = {function => 1}", true},
+		{"$h = {plan => 1}", true},
+		{"$h = {site => 1}", true},
+		{"$h = {unit => 1}", true},
+		{"$h = {environment => 1}", true},
+		{"$h = {regexp => 1}", true},
+		{"$h = {component => 1}", true},
+		{"$h = {import => 1}", true},
+		{"$h = {application => 1}", true},
+		{"$h = {consumes => 1}", true},
+		{"$h = {produces => 1}", true},
+		{"$h = {attr => 1}", false},
+		{"$h = {private => 1}", false},
+		{"$h = {and => 1}", false},
+		{"$h = {or => 1}", false},
+		{"$h = {in => 1}", false},
+		{"$h = {if => 1}", false},
+		{"$h = {else => 1}", false},
+		{"$h = {elsif => 1}", false},
+		{"$h = {unless => 1}", false},
+		{"$h = {case => 1}", false},
+		{"$h = {class => 1}", false},
+		{"$h = {define => 1}", false},
+		{"$h = {node => 1}", false},
+		{"$h = {inherits => 1}", false},
+		{"$h = {default => 1}", true},
+		{"$h = {undef => 1}", true},
+		{"$h = {true => 1}", true},
+		{"$h = {false => 1}", true},
+		{"$h = {type => 1, type => 2}", false},
+		{"$h = {type => 1, 'type' => 2}", false},
+		{"$h = {site => 1, plan => 2}", true},
+	} {
+		f := Read("f.pp", c.src)
+		if got := !strings.Contains(dump(f), "REFUSED"); got != c.ok {
+			t.Errorf("%s: %s", c.src, dump(f))
+		}
+	}
+}
