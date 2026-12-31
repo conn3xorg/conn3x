@@ -199,6 +199,12 @@ type catalog struct {
 	factHost        string          // the host whose facts a fact read reads, when perHost asks
 	factNoted       map[string]bool // the fact reads noted as settled
 	whenUsed        bool            // a step has a when on the hosts' facts
+	// skipped is the first code left for review that may declare a class,
+	// skippedTypes the types it may set resource defaults for, "*" for
+	// any, and seenDefaults those resource defaults are set for.
+	skipped      string
+	skippedTypes map[string]bool
+	seenDefaults map[string]bool
 }
 
 const (
@@ -263,6 +269,7 @@ type resource struct {
 	inBranch   bool   // it's in a branch the converter can't settle
 	when       string // the HCL for the hosts that take the branches on facts it's in, or ""
 	retry      []attr
+	afterSkip  *scope // a class whose scope it's in that was declared after code left for review, which may declare it first
 }
 
 // rel is a relationship, from the end of one to the start of the other.
@@ -577,6 +584,11 @@ func (c *catalog) distrust() {
 			}
 		}
 	}
+	for _, r := range c.resources {
+		if r.afterSkip != nil && (c.seenDefaults[r.typ] || c.skippedTypes[r.typ] || c.skippedTypes["*"]) {
+			mark([]*resource{r}, "may take resource defaults by dynamic scope from "+r.afterSkip.afterSkip+" which may declare "+r.afterSkip.class+" first; the converter can't say which")
+		}
+	}
 	if by, ok := c.defaults["class"]; ok && c.unknownDefaults == "" {
 		c.unknownDefaults = by + "; for Class, that can set metaparameters such as noop for every class"
 	}
@@ -756,7 +768,7 @@ func (c *catalog) declare(name string, params map[string]pp.Value, unsettled map
 		}
 	}
 	s := newScope(c, name, p, cond)
-	s.up, s.inherits = by, inherits
+	s.up, s.inherits, s.afterSkip = by, inherits, c.skipped
 	s.vars["title"] = pp.Value{Kind: pp.String, Str: name}
 	s.vars["name"] = s.vars["title"]
 	k.scope = s
@@ -771,6 +783,7 @@ func (c *catalog) declare(name string, params map[string]pp.Value, unsettled map
 func (c *catalog) reviewClass(k *class, file string, line int, why string, n int) {
 	k.review = why
 	c.reviewing = true
+	c.skipClass(k.name, "Class["+k.name+"], left for review,")
 	reason := why
 	if n > 0 {
 		reason += "; the reader can't say what the class declares, so its " + stay(n)
@@ -821,6 +834,11 @@ type scope struct {
 	define   bool
 	inherits *scope
 	rdefs    map[string]map[string]*rdefault // its resource defaults so far, by type and attribute
+	rdefVer  int                             // how many times rdefs grew
+	mdefs    map[string]*merged              // merged's answers, by type
+	// afterSkip is c.skipped when it was declared: code left for review
+	// before it, which may have declared it first.
+	afterSkip string
 }
 
 func newScope(c *catalog, class, file string, cond []string) *scope {
@@ -1088,11 +1106,13 @@ func (s *scope) include(st *pp.Stmt, k *container, branch string) error {
 		if why != "" {
 			s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: st.Name, File: s.file, Line: st.Line, Reason: st.Name + "s a class that " + why + ", so what it declares stays for review"})
 			s.c.reviewing = true
+			s.c.skip("the "+st.Name+" at "+s.file+" line "+strconv.Itoa(st.Line)+", left for review,", nil)
 			continue
 		}
 		if v.Secret {
 			s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: st.Name, File: s.file, Line: st.Line, Reason: st.Name + "s a class whose name holds a secret, which isn't shown, so what it declares stays for review"})
 			s.c.reviewing = true
+			s.c.skip("the "+st.Name+" at "+s.file+" line "+strconv.Itoa(st.Line)+", left for review,", nil)
 			continue
 		}
 		names = append(names, classNames(v)...)
@@ -1101,6 +1121,7 @@ func (s *scope) include(st *pp.Stmt, k *container, branch string) error {
 		if branch != "" {
 			s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: "Class[" + n + "]", File: s.file, Line: st.Line, Reason: "is declared " + branch + ", so what it declares stays for review"})
 			s.c.reviewing = true
+			s.c.skipClass(n, "Class["+n+"], declared at "+s.file+" line "+strconv.Itoa(st.Line)+" and left for review,")
 			continue
 		}
 		kc, err := s.c.declare(n, nil, nil, nil, cond, k, s.file, st.Line, st.Name == "contain", s)
@@ -1151,6 +1172,9 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 			// refers to.
 			s.c.reviewing = true
 			s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: refOf(typ, "?"), File: s.file, Line: b.Line, Reason: "has a title that " + why + ", so the converter can't say what it declares"})
+			if typ == "class" || !builtin[typ] && forge[typ] == "" {
+				s.c.skip(refOf(typ, "?")+" at "+s.file+" line "+strconv.Itoa(b.Line)+", left for review,", nil)
+			}
 			continue
 		}
 		// What declares it, and so whether it's there at all, read these.
@@ -1209,12 +1233,14 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 			secret = "has a title that holds a secret, which isn't shown"
 		}
 		var dwhy string
+		var afterSkip *scope
 		if builtin[typ] || forge[typ] != "" {
 			var read []string
 			var drels []rel
 			dwhy, read, drels = s.takeDefaults(typ, attrs, b.Attrs, branch)
 			rels = append(rels, drels...)
 			s.c.usedDefaults = append(s.c.usedDefaults, read...)
+			afterSkip = s.skippedClass()
 		}
 		used := s.c.usedDefaults
 		for _, title := range titles {
@@ -1229,11 +1255,13 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 			case typ == "class" && tv.Secret:
 				s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: "Class[" + hidden + "]", File: s.file, Line: b.Line, Reason: "is declared with a class { } whose name holds a secret, which isn't shown, so what it declares stays for review"})
 				s.c.reviewing = true
+				s.c.skip("the class { } at "+s.file+" line "+strconv.Itoa(b.Line)+", left for review,", nil)
 				continue
 			case typ == "class":
 				if branch != "" {
 					s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: "Class[" + title + "]", File: s.file, Line: b.Line, Reason: "is declared " + branch + ", so what it declares stays for review"})
 					s.c.reviewing = true
+					s.c.skipClass(title, "Class["+title+"], declared at "+s.file+" line "+strconv.Itoa(b.Line)+" and left for review,")
 					continue
 				}
 				if bwhy == "" {
@@ -1242,6 +1270,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 				if bwhy != "" {
 					s.c.classIssues = append(s.c.classIssues, convert.Issue{Task: "Class[" + title + "]", File: s.file, Line: b.Line, Reason: "is declared with a class { } that " + bwhy + ", so what it declares stays for review"})
 					s.c.reviewing = true
+					s.c.skipClass(title, "Class["+title+"], declared at "+s.file+" line "+strconv.Itoa(b.Line)+" and left for review,")
 					continue
 				}
 				kc, err := s.c.declare(title, attrs, unsettled, defs, cond, k, s.file, b.Line, false, s)
@@ -1305,6 +1334,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 				if r == nil || !s.unique(r, unsettled, undef) {
 					return nil, nil
 				}
+				r.afterSkip = afterSkip
 				if branch != "" && s.inWhen {
 					r.why, r.when = "", s.when
 				}
@@ -1471,6 +1501,7 @@ func (c *catalog) evalDefine(in *instance) error {
 	if in.review != "" {
 		_, n := unknown(def.Body)
 		c.reviewing = true
+		c.skip(in.ref()+", left for review,", def.Body)
 		reason := in.review + "; the converter can't say what it declares"
 		if n > 0 {
 			reason += ", so its " + stay(n)

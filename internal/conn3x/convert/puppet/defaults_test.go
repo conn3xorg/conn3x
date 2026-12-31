@@ -5,16 +5,20 @@ package puppet
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 )
 
 // defaultsRecord is what puppet.gen.sh defaults recorded for one class.
@@ -51,9 +55,12 @@ func TestDefaultsMatchOpenVox(t *testing.T) {
 	facts := writeFacts(t, map[string]any{"h": map[string]any{"os": debian.OS}})
 	// What stays for review, by a word of why, with -facts and without.
 	review := map[string]string{"defaults::reach": "by dynamic scope", "defaults::define_class": "by dynamic scope",
-		"inh::res": "only for a params class"}
+		"inh::res": "only for a params class", "inh::reach": "by dynamic scope", "inh::reach_late": "by dynamic scope",
+		"inh::reach_define": "by dynamic scope", "inh::reach_exec": "by dynamic scope",
+		"defaults::hidden": "by dynamic scope", "inh::hidden": "by dynamic scope"}
 	unsettled := map[string]string{"defaults::fact": "only on the hosts that take the branch", "inh": "only -facts settles it",
-		"inh::reader": "only -facts settles it", "inh::both": "only -facts settles it", "inh::first": "only -facts settles it"}
+		"inh::reader": "only -facts settles it", "inh::both": "only -facts settles it", "inh::first": "only -facts settles it",
+		"defaults::hidden": "which may declare defaults::inner first", "inh::hidden": "which may declare inh::kid first"}
 	repo := filepath.Join("testdata", "defaults")
 	for _, class := range slices.Sorted(maps.Keys(recs)) {
 		w := recs[class]
@@ -63,6 +70,15 @@ func TestDefaultsMatchOpenVox(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.root.Close()
+			if class == "defaults::dup_branches" {
+				// Without -facts the converter can't tell whether both
+				// branches hold, so what takes the default stays for review.
+				res, err := ConvertClass(repo, class)
+				if err != nil || c.failed != "" || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "refuses the catalog on the hosts that reach both") {
+					t.Errorf("%s: %v %q, review %v, where OpenVox refused it with %q", class, err, c.failed, res.Review, w.Error)
+				}
+				continue
+			}
 			if !strings.Contains(c.failed, "which Puppet refuses") {
 				t.Errorf("%s: took it, where OpenVox refused it with %q", class, w.Error)
 			}
@@ -70,9 +86,9 @@ func TestDefaultsMatchOpenVox(t *testing.T) {
 		}
 		for _, withFacts := range []bool{false, true} {
 			res, err := ConvertClass(repo, class)
-			why := review[class]
+			why := unsettled[class]
 			if why == "" {
-				why = unsettled[class]
+				why = review[class]
 			}
 			if withFacts {
 				res, err = ConvertClassFacts(repo, class, facts)
@@ -82,7 +98,7 @@ func TestDefaultsMatchOpenVox(t *testing.T) {
 				t.Fatal(err)
 			}
 			if why != "" {
-				if len(res.Review) == 0 || !strings.Contains(res.Review[0].Reason, why) {
+				if !slices.ContainsFunc(res.Review, func(is convert.Issue) bool { return strings.Contains(is.Reason, why) }) {
 					t.Errorf("%s, -facts %v: review %v, want one that says %q", class, withFacts, res.Review, why)
 				}
 				continue
@@ -169,4 +185,49 @@ func fileSteps(t *testing.T, src []byte, host map[string]cty.Value) map[string]f
 		}
 	}
 	return got
+}
+
+// Resource defaults through a deep chain of includes are merged once per
+// scope, not again for each resource: with 300 classes, each including
+// the next and setting a default of its own, and 2,000 files in the
+// last, the work grows with the classes, not the files.
+func TestDefaultsBounded(t *testing.T) {
+	for _, every := range []bool{true, false} {
+		boundDefaults(t, every)
+	}
+}
+
+// boundDefaults runs that, with a default in every class, or in the
+// first alone, whose reach the classes after it share.
+func boundDefaults(t *testing.T, every bool) {
+	const depth, nfiles = 300, 2000
+	files := map[string]string{}
+	for i := range depth {
+		def := ""
+		if every || i == 0 {
+			def = fmt.Sprintf("  File { a%d => 'x' }\n", i)
+		}
+		files[fmt.Sprintf("c%d/manifests/init.pp", i)] = fmt.Sprintf("class c%d {\n%s  include c%d\n}\n", i, def, i+1)
+	}
+	var last strings.Builder
+	fmt.Fprintf(&last, "class c%d {\n", depth)
+	for i := range nfiles {
+		fmt.Fprintf(&last, "  file { '/srv/f%d': content => 'x' }\n", i)
+	}
+	files[fmt.Sprintf("c%d/manifests/init.pp", depth)] = last.String() + "}\n"
+	files["a/manifests/init.pp"] = "class a {\n  include c0\n}\n"
+	work := 0
+	defaultWork = func(n int) { work += n }
+	defer func() { defaultWork = nil }()
+	start := time.Now()
+	res, err := convertFiles(t, files)
+	if err != nil || len(res.Review) != nfiles {
+		t.Fatalf("%v, %d for review", err, len(res.Review))
+	}
+	if bound := map[bool]int{true: depth * depth, false: 2}[every]; work > bound {
+		t.Errorf("merged %d defaults for %d classes and %d files, every %v", work, depth, nfiles, every)
+	}
+	if d := time.Since(start); !slowInstrumented() && d > 10*time.Second {
+		t.Errorf("took %v", d)
+	}
 }

@@ -1,5 +1,5 @@
-# Resource defaults reach the class's resources declared before them and
-# after them; an attribute a resource sets, even to undef, wins.
+# Resource defaults reach the class's resources declared after them, not
+# the one before; an attribute a resource sets, even to undef, wins.
 class defaults::same {
   $d = '/srv/conn3x-fixture'
   file { "${d}/before": content => 'before' }

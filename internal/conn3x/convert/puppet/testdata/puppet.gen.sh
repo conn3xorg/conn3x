@@ -166,7 +166,8 @@
 # mode, owner and content; the order it evaluated its files and execs
 # in; and what its execs wrote to the log. That settles which resources
 # a type's defaults and a default: body reach, by dynamic scope and
-# not, and what a class sees of the class it inherits. Like order, it
+# not, and what a class sees of the class it inherits and takes from the
+# scope that declared that class first. Like order, it
 # changes the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
@@ -637,7 +638,8 @@ defaults)
 	sep=''
 	for class in defaults::same defaults::multi defaults::multi_same defaults::define defaults::define_late defaults::define_class defaults::meta defaults::notify \
 		defaults::before defaults::fact defaults::reach defaults::reach_after defaults::block defaults::block_last \
-		defaults::block_both defaults::exec_path inh inh::reader inh::multi inh::res inh::both inh::first; do
+		defaults::block_both defaults::exec_path defaults::grow defaults::hidden defaults::dup_branches inh inh::reader inh::multi inh::res \
+		inh::both inh::first inh::reach inh::reach_late inh::reach_define inh::reach_exec inh::hidden; do
 		rm -rf "$fixture"
 		mkdir -p "$fixture"
 		ok=true

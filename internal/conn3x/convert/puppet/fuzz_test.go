@@ -22,7 +22,7 @@ import (
 var notified = regexp.MustCompile(`handler\.(\w+)`)
 
 func FuzzConvertClass(f *testing.F) {
-	for _, dir := range []string{"testdata/order/modules/order/manifests", "testdata/class/modules/web/manifests", "testdata/jobs/modules/jobs/manifests", "testdata/users/modules/users/manifests", "testdata/dupes/modules/dupes/manifests", "testdata/refresh/modules/refresh/manifests"} {
+	for _, dir := range []string{"testdata/order/modules/order/manifests", "testdata/class/modules/web/manifests", "testdata/jobs/modules/jobs/manifests", "testdata/users/modules/users/manifests", "testdata/dupes/modules/dupes/manifests", "testdata/refresh/modules/refresh/manifests", "testdata/defaults/modules/defaults/manifests", "testdata/defaults/modules/inh/manifests"} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			f.Fatal(err)
@@ -32,7 +32,7 @@ func FuzzConvertClass(f *testing.F) {
 			if err != nil {
 				f.Fatal(err)
 			}
-			src := strings.NewReplacer("order::", "a::", "jobs::", "a::", "users::", "a::", "dupes::", "a::", "refresh::", "a::", "modules/jobs/", "modules/a/", "class web ", "class a ", "web::", "a::").Replace(string(b))
+			src := strings.NewReplacer("order::", "a::", "jobs::", "a::", "users::", "a::", "dupes::", "a::", "refresh::", "a::", "defaults::", "a::", "inh::", "a::", "modules/jobs/", "modules/a/", "class web ", "class a ", "web::", "a::").Replace(string(b))
 			f.Add(strings.Replace(src, "class a::"+strings.TrimSuffix(e.Name(), ".pp")+" ", "class a ", 1))
 		}
 	}
