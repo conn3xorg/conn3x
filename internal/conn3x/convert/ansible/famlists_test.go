@@ -91,8 +91,10 @@ func TestFamilyListDefaultKeyValue(t *testing.T) {
 	noFreeTextRule(t)
 	dir := writeRole(t, map[string]string{
 		"vars/Debian.yml": "__app_packages:\n  - app\n  - app-doc\n",
-		"tasks/main.yml": strings.Replace(familyListInclude, "  package:\n    name: \"{{ app_packages }}\"\n",
-			"  apt: \"name={{ app_packages }} state=present\"\n", 1),
+		// No versioned candidate: one that matches no file in the role
+		// could be found outside it, which withholds every name (#2220).
+		"tasks/main.yml": strings.Replace(strings.Replace(familyListInclude, "  package:\n    name: \"{{ app_packages }}\"\n",
+			"  apt: \"name={{ app_packages }} state=present\"\n", 1), "        - \"vars/{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml\"\n", "", 1),
 	})
 	res, err := ConvertRole(dir)
 	if err != nil {

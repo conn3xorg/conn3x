@@ -323,7 +323,7 @@ func lookupFirstFound(arg string, vars *yaml.Node) (*yaml.Node, bool) {
 // for a value it can't use, such as a list, why; or nil includes when
 // there's none it can follow or a file is missing, and the includes then go
 // to review as before.
-func (c *converter) familyVars(tasks []*yaml.Node) ([]varsInclude, []osFamily, bool, map[string]map[string]string, map[string]map[string]string) {
+func (c *converter) familyVars(tasks []*yaml.Node, fileOf func(*yaml.Node) string) ([]varsInclude, []osFamily, bool, map[string]map[string]string, map[string]map[string]string) {
 	var incs []varsInclude
 	for _, n := range tasks {
 		if inc, _, ok := c.readInclude(n); ok {
@@ -350,7 +350,7 @@ func (c *converter) familyVars(tasks []*yaml.Node) ([]varsInclude, []osFamily, b
 					if !inc.applies(f.ansible, d) {
 						continue
 					}
-					file, ok := c.firstFile(inc.templates, f.ansible, d, v)
+					file, ok := c.firstFile(inc.templates, path.Dir(fileOf(inc.node)), f.ansible, d, v)
 					if !ok {
 						return nil, nil, false, nil, nil
 					}

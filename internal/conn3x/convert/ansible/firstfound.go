@@ -6,6 +6,7 @@ package ansible
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -180,21 +181,24 @@ func firstFoundEntries(n *yaml.Node) ([][]namePart, bool, bool) {
 }
 
 // firstFile is the first template that names an existing file under vars/
-// for release v of distribution d in family fam, or "" for none. false when
-// a name the converter can't fill in exactly could match a file, or the
-// name is found where else first_found looks: the role's own directory,
-// tasks/ and tasks/vars/, or the playbook's directory and its vars/
-// (testdata/role/setfactdef.ansible.json's search), which the converter
-// doesn't read values from.
+// for release v of distribution d in family fam, or "" for none, for an
+// include in a task file in dir. false when a name the converter can't
+// fill in exactly could match a file, or the name is found where else
+// first_found looks (testdata/role/setfactdef.ansible.json's search),
+// which the converter doesn't read values from: the role's own directory,
+// the task file's directory and its vars/, a nested task file's tasks/,
+// and c.outer's directories and their vars/.
 // vars/ comes first in Ansible's order, so a file there wins.
-// shortcut: a role converted alone doesn't know its playbook, a role run
-// as a meta dependency also searches the role that depends on it, and a
-// task file deeper under tasks/ has its own directory; upgrade if roles
-// with those layouts turn up.
-func (c *converter) firstFile(templates [][]namePart, fam, d, v string) (string, bool) {
-	elsewhere := []string{c.dir, c.path("tasks"), c.path("tasks/vars")}
-	if c.playDir != "" {
-		elsewhere = append(elsewhere, c.playDir, filepath.Join(c.playDir, "vars"))
+// shortcut: a role converted alone doesn't know its playbook or who runs
+// it; the secret scan withholds every name for a candidate that could be
+// found there (matchIn), so its values don't reach the output.
+func (c *converter) firstFile(templates [][]namePart, dir, fam, d, v string) (string, bool) {
+	elsewhere := []string{c.dir, c.path(dir), c.path(path.Join(dir, "vars"))}
+	if path.Base(path.Dir(dir)) == "tasks" {
+		elsewhere = append(elsewhere, c.path(path.Dir(dir))) // a nested task file's tasks/, as Ansible adds it
+	}
+	for _, p := range c.outer {
+		elsewhere = append(elsewhere, p, filepath.Join(p, "vars"))
 	}
 	for _, segs := range templates {
 		name, pattern := fill(segs, fam, d, v)

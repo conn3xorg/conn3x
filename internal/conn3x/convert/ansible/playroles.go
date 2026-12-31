@@ -467,7 +467,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 		dep.file = filepath.ToSlash(filepath.Join(rel, metaFile))
 		deps = append(deps, dep)
 	}
-	res, err := convertRoleDir(c.path(rel), c.dir, root, true, entry, loopVar, c.hostModules, c.spent, c.unionOrEmpty())
+	res, err := convertRoleDir(c.path(rel), c.outerDirs(), root, true, entry, loopVar, c.hostModules, c.spent, c.unionOrEmpty())
 	if err != nil {
 		return nil, fmt.Sprintf("runs the role %s, which can't be converted: %s", name, err)
 	}
@@ -533,7 +533,7 @@ func (c *converter) prescanRole(name string) *prescan {
 		return nil
 	}
 	defer root.Close()
-	res, err := convertRoleDir(c.path(rel), c.dir, root, true, nil, "", c.hostModules, c.spent, map[string]bool{})
+	res, err := convertRoleDir(c.path(rel), c.outerDirs(), root, true, nil, "", c.hostModules, c.spent, map[string]bool{})
 	if err != nil {
 		return nil
 	}
@@ -547,6 +547,24 @@ func (c *converter) prescanRole(name string) *prescan {
 	p := &prescan{reads: res.secretReads, hides: res.hides, ties: res.ties, calls: res.roleCalls, deps: seq(mapping(meta)["dependencies"]), readsVars: res.readsVars, factMods: res.factMods, factNamed: res.factNamed}
 	c.prescans[rel] = p
 	return p
+}
+
+// outerDirs are where first_found looks for a role a play runs once the
+// role's own places miss (testdata/role/setfactdef.ansible.json's search):
+// the playbook's directory, and each role that runs it by meta/ or
+// include_role. Rather than follow who runs whom, every role where
+// findRole looks counts, which can only send more includes to review.
+func (c *converter) outerDirs() []string {
+	out := []string{c.dir}
+	for _, d := range append(append([]string{"roles"}, c.rolesPath()...), ".") {
+		entries, _ := os.ReadDir(c.path(d))
+		for _, e := range entries {
+			if st, err := os.Stat(filepath.Join(c.path(d), e.Name(), "tasks")); err == nil && st.IsDir() {
+				out = append(out, filepath.Join(c.path(d), e.Name()))
+			}
+		}
+	}
+	return out
 }
 
 // unionOrEmpty is the play's union, empty but not nil outside a play scan,

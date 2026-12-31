@@ -21,7 +21,6 @@ import (
 
 const muninPackages = `- include_vars: "{{ item }}"
   with_first_found:
-    - "{{ ansible_facts.os_family }}-{{ ansible_facts.distribution_major_version }}.yml"
     - "{{ ansible_facts.os_family }}.yml"
 - name: gather required munin packages
   set_fact:
@@ -109,10 +108,9 @@ func TestSetFactDefaultMatchesAnsible(t *testing.T) {
 	// or a filter past the plain ones, would make the rule withhold the
 	// values it translates (#2220 rescan 56).
 	noFreeTextRule(t)
-	res, err := ConvertRole(filepath.Join("testdata", "role", "setfactdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// As a play runs it: under -role, its versioned candidate, which no
+	// file has, could be beside a playbook the converter can't see (#2275).
+	res := setfactdefPlay(t, "")
 	if len(res.Review) != 0 {
 		t.Fatalf("review %+v", res.Review)
 	}
@@ -136,7 +134,7 @@ func TestSetFactDefaultMatchesAnsible(t *testing.T) {
 		t.Fatalf("goldens: %s, %d cases", golden.Ansible, len(golden.Cases))
 	}
 	var forEach hcl.Expression
-	for _, cb := range parseHCL(t, res.Files["main.circuit.hcl"]).Blocks {
+	for _, cb := range parseHCL(t, res.Files["circuit-setfactdef/main.circuit.hcl"]).Blocks {
 		for _, s := range cb.Body.Blocks {
 			if s.Type == "step" && s.Labels[0] == "write_one_file_per_name" {
 				forEach = s.Body.Attributes["for_each"].Expr
@@ -144,7 +142,7 @@ func TestSetFactDefaultMatchesAnsible(t *testing.T) {
 		}
 	}
 	if forEach == nil {
-		t.Fatalf("no loop step:\n%s", res.Files["main.circuit.hcl"])
+		t.Fatalf("no loop step:\n%s", res.Files["circuit-setfactdef/main.circuit.hcl"])
 	}
 	for name, c := range golden.Cases {
 		vars := map[string]cty.Value{"setfactdef_files": cty.NullVal(cty.List(cty.String))}
@@ -177,12 +175,64 @@ func TestSetFactDefaultMatchesAnsible(t *testing.T) {
 	}
 }
 
+// setfactdefPlay converts a playbook that runs the setfactdef role, with
+// the role's Debian-12.yml put in place, a setfactdef.ansible.json search
+// entry, as setfactdef.gen.py sets it up; none for "".
+func setfactdefPlay(t *testing.T, place string) Result {
+	t.Helper()
+	dir := t.TempDir()
+	role := filepath.Join(dir, "roles", "setfactdef")
+	if err := os.CopyFS(role, os.DirFS(filepath.Join("testdata", "role", "setfactdef"))); err != nil {
+		t.Fatal(err)
+	}
+	top, sub, _ := strings.Cut(place+"/", "/")
+	run, at := "setfactdef", filepath.Join(role, sub)
+	switch top {
+	case "playbook":
+		at = filepath.Join(dir, sub)
+	case "parent", "includer":
+		run, at = top, filepath.Join(dir, "roles", top, sub)
+		files := map[string]string{"tasks/main.yml": "- include_role: {name: setfactdef}\n"}
+		if top == "parent" {
+			files = map[string]string{"meta/main.yml": "dependencies: [setfactdef]\n", "tasks/main.yml": "- meta: noop\n"}
+		}
+		for f, text := range files {
+			p := filepath.Join(dir, "roles", top, f)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, p, text)
+		}
+	case "nested":
+		tasks := filepath.Join(role, "tasks")
+		if err := os.MkdirAll(filepath.Join(tasks, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(tasks, "main.yml"), filepath.Join(tasks, "sub", "inc.yml")); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(tasks, "main.yml"), "- include_tasks: sub/inc.yml\n")
+	}
+	if place != "" {
+		if err := os.MkdirAll(at, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(at, "Debian-12.yml"), "__setfactdef_files: [versioned]\n")
+	}
+	writeFile(t, filepath.Join(dir, "site.yml"), "- hosts: all\n  roles: ["+run+"]\n")
+	res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
 // TestFirstFoundSearchMatchesAnsible puts the setfactdef role's missing
 // versioned file, Debian-12.yml, in each place setfactdef.ansible.json
-// tried. Where ansible-core 2.22.0 loaded it, the conversion must not give
-// Debian the family's list: it reads the file or withholds the list. A
-// role converted alone can't see the playbook's places, so those are
-// converted as a playbook (#2275).
+// tried, and converts a playbook that runs it. Where ansible-core 2.22.0
+// loaded it, the conversion must not give Debian the family's list: it
+// reads the file or sends the include to review. Where Ansible loaded the
+// family's file, so does the conversion (#2275).
 func TestFirstFoundSearchMatchesAnsible(t *testing.T) {
 	noFreeTextRule(t)
 	b, err := os.ReadFile(filepath.Join("testdata", "role", "setfactdef.ansible.json"))
@@ -193,35 +243,12 @@ func TestFirstFoundSearchMatchesAnsible(t *testing.T) {
 	if err := json.Unmarshal(b, &golden); err != nil {
 		t.Fatal(err)
 	}
-	if len(golden.Search) != 8 {
+	if len(golden.Search) != 17 {
 		t.Fatalf("%d search places", len(golden.Search))
 	}
 	for place, files := range golden.Search {
 		t.Run(place, func(t *testing.T) {
-			dir := t.TempDir()
-			role := filepath.Join(dir, "roles", "setfactdef")
-			if err := os.CopyFS(role, os.DirFS(filepath.Join("testdata", "role", "setfactdef"))); err != nil {
-				t.Fatal(err)
-			}
-			top, sub, _ := strings.Cut(place+"/", "/")
-			at := filepath.Join(dir, sub)
-			if top == "role" {
-				at = filepath.Join(role, sub)
-			}
-			if err := os.MkdirAll(at, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			writeFile(t, filepath.Join(at, "Debian-12.yml"), "__setfactdef_files: [versioned]\n")
-			writeFile(t, filepath.Join(dir, "site.yml"), "- hosts: all\n  roles: [setfactdef]\n")
-			var res Result
-			if top == "role" {
-				res, err = ConvertRole(role)
-			} else {
-				res, err = ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			res := setfactdefPlay(t, place)
 			var all strings.Builder
 			for _, f := range res.Files {
 				all.Write(f)
@@ -231,6 +258,9 @@ func TestFirstFoundSearchMatchesAnsible(t *testing.T) {
 			family := strings.Contains(out, `"debian" = ["deb-a", "deb-b"]`)
 			if slices.Equal(files, []string{"versioned"}) && family && !strings.Contains(out, "versioned") {
 				t.Errorf("Ansible loads %s/Debian-12.yml, the conversion gives Debian the family's list:\n%s", place, out)
+			}
+			if !slices.Equal(files, []string{"versioned"}) && !family {
+				t.Errorf("Ansible loads the family's list with %s/Debian-12.yml, the conversion doesn't:\n%s", place, out)
 			}
 		})
 	}

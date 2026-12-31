@@ -224,11 +224,11 @@ func (c *converter) foundIn(s *varsSink, from, name string, dir bool) bool {
 // matches must be one, as the Jinja could pick any of them, as
 // with_fileglob's glob does; a glob under {{ role_path }}/ may match none.
 // So may a first_found candidate, optional: Ansible goes on to the next
-// one (#2275). It must match no file at all, not just no vars file.
-// shortcut: in a role converted alone, the playbook's directory and its
-// vars/, where Ansible looks last, aren't in the tree; a playbook's
-// conversion ties every vars file under it. Upgrade if a role conversion
-// learns its playbook.
+// one (#2275). It must match no file at all, not just no vars file, and
+// be one that can't be found outside the tree: under {{ role_path }}/, in
+// a play's own tasks, or in a role a play runs, where the play's scan ties
+// every vars file under the playbook. A role converted alone can't see the playbook's
+// directory or the roles that run it, where Ansible also looks.
 func (c *converter) matchIn(s *varsSink, from, f string, glob, optional bool) bool {
 	ext := strings.ToLower(path.Ext(f))
 	anyExt := ext != ".yml" && ext != ".yaml" && ext != ".json" || strings.Contains(path.Ext(f), "}")
@@ -246,7 +246,7 @@ func (c *converter) matchIn(s *varsSink, from, f string, glob, optional bool) bo
 			}
 		}
 	}
-	return found || glob && from == "\x00root" || optional && !matched
+	return found || glob && from == "\x00root" || optional && !matched && (from == "\x00root" || !s.role || c.outer != nil)
 }
 
 // nameRegexp matches the paths base/f names, base ending in a NUL for
