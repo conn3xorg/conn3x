@@ -121,7 +121,7 @@ func ConvertRepo(dir, inventory, factsFile string) (convert.Result, error) {
 		var extra []string
 		for _, h := range slices.Sorted(maps.Keys(facts)) {
 			if !named[h] {
-				extra = append(extra, h)
+				extra = append(extra, masked(h))
 			}
 		}
 		if len(extra) > 0 {
@@ -366,9 +366,9 @@ func nodeClasses(body []pp.Stmt, file string) ([]decl, string) {
 // Ruby and RE2 read every construct in it the same, on a certname of
 // lower-case letters, digits, _, - and ., which match takes alone, so
 // Ruby's ^ and $ at line breaks never differ from RE2's.
-// shortcut: only these escapes, no (? but (?:, {,n}, possessive
-// quantifier, [ or && in a class, [] or [^] or other than ASCII; widen
-// it when a control repo needs more.
+// shortcut: only these escapes, no (? but (?:, {,n}, {n}?, possessive
+// quantifier, [, && or a range to or from an escape in a class, [] or
+// [^] or other than ASCII; widen it when a control repo needs more.
 func rubySafe(p string) bool {
 	in := false // in a character class
 	for i := 0; i < len(p); i++ {
@@ -378,13 +378,18 @@ func rubySafe(p string) bool {
 			if i+1 == len(p) || !strings.ContainsRune(`dDwWsS.\/^$[](){}*+?|-`, rune(p[i+1])) && (in || !strings.ContainsRune("bBAz", rune(p[i+1]))) {
 				return false
 			}
+			// Ruby refuses a range from an escape, such as [\w-z], which
+			// RE2 reads as three characters.
+			if in && strings.HasPrefix(p[i+2:], "-") && !strings.HasPrefix(p[i+2:], "-]") {
+				return false
+			}
 			i++
 		case c >= 0x80:
 			return false
 		case in:
 			// Ruby reads [ in a class as a class within it, and && as an
 			// intersection, where RE2 reads them as characters.
-			if c == '[' || strings.HasPrefix(p[i:], "&&") {
+			if c == '[' || strings.HasPrefix(p[i:], "&&") || strings.HasPrefix(p[i:], "-\\") {
 				return false
 			}
 			in = c != ']'
@@ -397,7 +402,9 @@ func rubySafe(p string) bool {
 				i++
 			}
 		case strings.HasPrefix(p[i:], "(?") && !strings.HasPrefix(p[i:], "(?:"), strings.HasPrefix(p[i:], "{,"),
-			strings.ContainsRune("*+?}", rune(c)) && strings.HasPrefix(p[i+1:], "+"):
+			strings.ContainsRune("*+?}", rune(c)) && strings.HasPrefix(p[i+1:], "+"),
+			// Ruby reads {n}? as {n} made optional, RE2 as lazy.
+			c == '}' && strings.HasPrefix(p[i+1:], "?"):
 			return false
 		}
 	}
@@ -474,7 +481,13 @@ func (r *ctlRepo) group(targets []*target) []*repoGroup {
 			}
 			return
 		}
-		key := strings.Join(names, "\x00")
+		var quoted []string
+		for _, n := range names {
+			quoted = append(quoted, strconv.Quote(n))
+		}
+		// Quoted, so no name, even one with a NUL, which Puppet refuses,
+		// reads as two.
+		key := strings.Join(quoted, ",")
 		g := byList[key]
 		if g == nil {
 			g = &repoGroup{decls: ds}
@@ -509,13 +522,13 @@ func (r *ctlRepo) group(targets []*target) []*repoGroup {
 	notes := map[string][]string{}
 	for _, t := range targets {
 		for _, why := range t.review {
-			r.add(true, "target "+t.name, r.inventory, t.line, why+"; it isn't in any circuit")
+			r.add(true, "target "+t.shown, r.inventory, t.line, why+"; it isn't in any circuit")
 		}
 		for _, n := range t.notes {
 			if notes[n] == nil {
 				noted = append(noted, n)
 			}
-			notes[n] = append(notes[n], t.name)
+			notes[n] = append(notes[n], t.shown)
 		}
 		if len(t.review) > 0 {
 			continue
@@ -523,7 +536,7 @@ func (r *ctlRepo) group(targets []*target) []*repoGroup {
 		n, why := r.match(t.name)
 		switch {
 		case why != "":
-			r.add(true, "target "+t.name, r.inventory, t.line, why+"; it isn't in any circuit")
+			r.add(true, "target "+t.shown, r.inventory, t.line, why+"; it isn't in any circuit")
 		case n.why != "":
 			n.used = true
 		default:
@@ -609,10 +622,10 @@ func (r *ctlRepo) write(groups []*repoGroup, facts map[string]map[string]any, fa
 	for _, g := range groups {
 		for _, t := range g.targets {
 			if t.user == "" {
-				unsetUser = append(unsetUser, t.name)
+				unsetUser = append(unsetUser, t.shown)
 			}
 			if t.key == "" {
-				unsetKey = append(unsetKey, t.name)
+				unsetKey = append(unsetKey, t.shown)
 			}
 		}
 	}
@@ -664,7 +677,7 @@ func (r *ctlRepo) write(groups []*repoGroup, facts map[string]map[string]any, fa
 		} else {
 			var names []string
 			for _, t := range g.targets {
-				names = append(names, t.name)
+				names = append(names, t.shown)
 			}
 			title = some(names)
 			lg, whyLogin = targetLogin(g.targets)
@@ -673,7 +686,7 @@ func (r *ctlRepo) write(groups []*repoGroup, facts map[string]map[string]any, fa
 				for _, t := range g.targets {
 					if facts[t.name] == nil {
 						hostFacts = nil
-						r.add(false, "circuit "+g.name, factsFile, 0, "has no facts for "+t.name+", so the circuit is converted without -facts")
+						r.add(false, "circuit "+g.name, factsFile, 0, "has no facts for "+t.shown+", so the circuit is converted without -facts")
 						break
 					}
 					hostFacts[t.name] = facts[t.name]

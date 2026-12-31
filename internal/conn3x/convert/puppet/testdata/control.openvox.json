@@ -21,7 +21,11 @@
   "ctlre up1": {"ok": true, "error": "", "order": ["c"], "files": {"c":{"mode":"644","content":"c\n"}}},
   "ctlre qr": {"ok": true, "error": "", "order": ["d"], "files": {"d":{"mode":"644","content":"d\n"}}},
   "ctlre zz": {"ok": true, "error": "", "order": ["e"], "files": {"e":{"mode":"644","content":"e\n"}}},
+  "ctlre web": {"ok": true, "error": "", "order": ["f"], "files": {"f":{"mode":"644","content":"f\n"}}},
+  "ctlre web12": {"ok": true, "error": "", "order": ["f"], "files": {"f":{"mode":"644","content":"f\n"}}},
   "ctlbadname x": {"ok": false, "error": "Could not parse for environment ctlbadname: The hostname 'web 1!' contains illegal characters (only letters, digits, '_', '-', and '.' are allowed)", "order": [], "files": {}},
   "ctlbadre x": {"ok": false, "error": "Could not parse for environment ctlbadre: empty char-class: /^[[]b$/", "order": [], "files": {}},
-  "ctlbadclass x": {"ok": false, "error": "Evaluation Error: Error while evaluating a Function Call, Could not find class ::c::a c::b for x", "order": [], "files": {}}
+  "ctlbadrange x": {"ok": false, "error": "Could not parse for environment ctlbadrange: unmatched range specifier in char-class: /^u[\\w-z]$/", "order": [], "files": {}},
+  "ctlbadclass x": {"ok": false, "error": "Evaluation Error: Error while evaluating a Function Call, Could not find class ::c::a c::b for x", "order": [], "files": {}},
+  "ctlnul x": {"ok": false, "error": "Evaluation Error: Error while evaluating a Function Call, string contains null byte", "order": [], "files": {}}
 }

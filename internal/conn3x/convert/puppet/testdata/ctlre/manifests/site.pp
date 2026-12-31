@@ -14,6 +14,10 @@ node /^q++r$/ {
   include re::d
 }
 
+node /^web\d{2}?$/ {
+  include re::f
+}
+
 node default {
   include re::e
 }

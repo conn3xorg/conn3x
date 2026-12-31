@@ -183,12 +183,13 @@
 # it, then default, with strict hostname checking, and a certname in
 # capitals refused); two node definitions of one name, in any case or as
 # regexes with the same letters, a node name with other characters than
-# letters, digits, _, - and ., and a regex Ruby refuses, each refusing
-# every catalog; a main manifest with no node definition applying its
-# top-scope code; a class name with a space refused; top-scope code
-# coming before the node's; how far a top-scope resource default
-# reaches; and environment.conf's manifest and modulepath. Like order, it
-# changes the host, so run it in a container.
+# letters, digits, _, - and ., and a regex Ruby refuses, such as a
+# range from \w, each refusing every catalog; a main manifest with no
+# node definition applying its top-scope code; a class name with a space
+# or a NUL refused; top-scope code coming before the node's; how far a
+# top-scope resource default reaches; and environment.conf's manifest
+# and modulepath. Like order, it changes the host, so run it in a
+# container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -692,8 +693,8 @@ control)
 		control:web4.example.com control:db1.example.com control:dbx.example.com control:app1 \
 		control:app1.example.com control:multi1.example.com control:other.example.com \
 		control:DB2.example.com ctlconf:web1.example.com ctlconf:other.example.com ctldup:other ctldupname:other \
-		ctlnone:x ctlre:na 'ctlre:n]' ctlre:pab ctlre:up1 ctlre:qr ctlre:zz ctlbadname:x ctlbadre:x \
-		ctlbadclass:x; do
+		ctlnone:x ctlre:na 'ctlre:n]' ctlre:pab ctlre:up1 ctlre:qr ctlre:zz ctlre:web ctlre:web12 ctlbadname:x ctlbadre:x \
+		ctlbadrange:x ctlbadclass:x ctlnul:x; do
 		env=${run%%:*}
 		node=${run#*:}
 		rm -rf "$fixture"

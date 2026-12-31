@@ -133,6 +133,8 @@ func TestControlMatchesOpenVox(t *testing.T) {
 					"contains illegal characters":          "which Puppet refuses, and so refuses every catalog",
 					"empty char-class":                     "or Puppet may refuse",
 					"Could not find class ::c::a c::b":     "isn't a name Puppet takes for a class",
+					"string contains null byte":            "isn't a name Puppet takes for a class",
+					"unmatched range specifier":            "or Puppet may refuse",
 				}
 				found := ""
 				for k, r := range reason {
@@ -281,6 +283,10 @@ groups:
             private-key: ~
             sudo-executable: doas
       - ssh://u@urionly.example.com:2222
+      - name: bolturi.example.com
+        uri: root:SECRETBOLT@bolt1/://
+      - name: root:SECRETNAME@db9
+        uri: db9
 `
 	if err := os.WriteFile(inv, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
@@ -307,6 +313,8 @@ groups:
 		"zero.example.com":                 "zero.example.com admin 2200 /k/top 1",
 		"nokey.example.com":                "nokey.example.com admin 2200  1",
 		"ssh://u@urionly.example.com:2222": "urionly.example.com u 2222 /k/top 0",
+		"bolturi.example.com":              "bolt1 root 2200 /k/top 1",
+		"root:SECRETNAME@db9":              "    1",
 		"web2.example.com":                 "10.0.0.2 admin 2200 /k/top 1",
 	}
 	if !maps.Equal(got, want) {
@@ -315,6 +323,9 @@ groups:
 	for _, tg := range ts {
 		if tg.name == "nokey.example.com" && !slices.Contains(tg.notes, "sets sudo-executable, which isn't carried over; become runs sudo") ||
 			tg.name == "rem.example.com" && !slices.Contains(tg.review, "connects with OpenBolt's remote transport, not ssh") ||
+			// OpenBolt reads a uri with a : before :// as having no scheme.
+			tg.name == "bolturi.example.com" && !slices.Contains(tg.review, "has a password in its uri, which the converter never copies into a circuit; log in with a key") ||
+			tg.name == "root:SECRETNAME@db9" && (tg.shown != "root:(hidden)@db9" || !slices.Contains(tg.review, "has what may be a password in its name, which the converter never shows or copies into a circuit")) ||
 			strings.HasPrefix(tg.name, "ssh://") && len(tg.notes) != 2 {
 			t.Errorf("%s: review %q, notes %q", tg.name, tg.review, tg.notes)
 		}
@@ -327,7 +338,7 @@ groups:
 	for _, is := range append(res.Review, res.Notes...) {
 		shown += is.Reason
 	}
-	for _, s := range []string{"PWINURI", "SECRETKEYDATA", "SECRETPW", "SECRETSUDO", "SECRETPLAIN"} {
+	for _, s := range []string{"PWINURI", "SECRETKEYDATA", "SECRETPW", "SECRETSUDO", "SECRETPLAIN", "SECRETBOLT", "SECRETNAME"} {
 		if strings.Contains(shown, s) {
 			t.Errorf("%s is written", s)
 		}
@@ -424,6 +435,7 @@ func TestNodeNames(t *testing.T) {
 		`(?i)web`: false, `\h+`: false, `a{,3}`: false, `[a-z&&[^aeiou]]`: false, `[[:alpha:]]`: false, `\Z`: false, `é`: false,
 		`^web[0-9[a-f]]$`: false, `^q++r$`: false, `x{2}+`: false, `[]a]`: false, `[^]a]`: false, `[\b]`: false, `(?<n>a)`: false,
 		`\p{L}`: false, `^[^a-z]\b`: true, `\Aweb\z`: true, `[a-`: false,
+		`^web\d{2}?$`: false, `^web\d{2}+$`: false, `^web\d{2}$`: true, `^u[\w-z]$`: false, `^u[a-\d]$`: false, `^u[\w-]$`: true, `[a-z-]`: true,
 	} {
 		if got := rubySafe(p); got != want {
 			t.Errorf("rubySafe(%q) = %v", p, got)
@@ -516,16 +528,16 @@ func TestConvertRepoTemplates(t *testing.T) {
 // one class Puppet can't find, not a and b.
 func TestConvertRepoClassKey(t *testing.T) {
 	dir := writeRepo(t, map[string]string{
-		"manifests/site.pp":           "node 'x' { include 'a b' }\nnode 'y' { include a, b }\n",
+		"manifests/site.pp":           "node 'x' { include 'a b' }\nnode 'y' { include a, b }\nnode 'z' { include \"a\\u{0}b\" }\n",
 		"modules/a/manifests/init.pp": "class a {\n}\n",
 		"modules/b/manifests/init.pp": "class b {\n}\n",
-		"inventory.yaml":              "targets: [x, y]\n",
+		"inventory.yaml":              "targets: [x, y, z]\n",
 	})
 	res, err := ConvertRepo(dir, filepath.Join(dir, "inventory.yaml"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := repoCircuits(t, res.HCL); len(c) != 2 || !strings.Contains(c["a_b_2"].text+c["a_b"].text, "isn't a name Puppet takes for a class") {
+	if c := repoCircuits(t, res.HCL); len(c) != 3 || !strings.Contains(c["a_b_2"].text+c["a_b"].text, "isn't a name Puppet takes for a class") {
 		t.Errorf("%d circuits:\n%s", len(c), res.HCL)
 	}
 }

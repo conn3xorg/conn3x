@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ const maxInventory = 16 << 20
 // target is one OpenBolt target, as the converter logs in to it.
 type target struct {
 	name, host      string
+	shown           string // name as reasons show it (masked)
 	user, port, key string // "" when unset
 	line            int
 	review, notes   []string
@@ -308,7 +310,11 @@ func strs(n *yaml.Node) []string {
 // #transport_config in lib/bolt/inventory/target.rb). A value that could
 // be a secret is never copied, nor written in a reason.
 func (inv *inventory) target(top *invGroup, it *invTarget) *target {
-	t := &target{name: safeName(it.name), line: it.line}
+	t := &target{name: it.name, shown: masked(it.name), line: it.line}
+	if t.shown != t.name {
+		t.review = append(t.review, "has what may be a password in its name, which the converter never shows or copies into a circuit")
+		return t
+	}
 	cfg := collect(top, it.name)
 	if cfg == nil {
 		cfg = map[string]*yaml.Node{}
@@ -332,7 +338,7 @@ func (inv *inventory) target(top *invGroup, it *invTarget) *target {
 	u := &url.URL{}
 	if it.uri != "" {
 		s := it.uri
-		if !strings.Contains(s, "://") {
+		if !uriScheme.MatchString(s) {
 			s = "//" + s
 		}
 		var err error
@@ -431,24 +437,30 @@ func portOK(p string) bool {
 	return err == nil && p[0] >= '1' && p[0] <= '9' && strings.Trim(p, "0123456789") == "" && n <= 65535
 }
 
-// safeName is a target's name as the converter shows it: a password in
-// it, which OpenBolt leaves out of a target's safe_name (target.rb), is
-// never shown.
-func safeName(name string) string {
-	s := name
-	if !strings.Contains(s, "://") {
-		s = "//" + s
-	}
-	u, err := url.Parse(s)
-	if err != nil {
-		if i := strings.LastIndex(name, "@"); i >= 0 {
-			return "(hidden)" + name[i:]
+// uriScheme is OpenBolt's test for a uri with a scheme
+// (Target.parse_uri in lib/bolt/inventory/target.rb): without one, it
+// reads the uri as //uri, so root:pw@db1/:// is user root, password pw.
+var uriScheme = regexp.MustCompile(`^[^:]+://`)
+
+// masked is s as the converter shows it: what may be a password, the text
+// from the first : that doesn't start :// up to each @, never shown, as
+// OpenBolt leaves a uri's password out of a target's safe_name.
+func masked(s string) string {
+	var b strings.Builder
+	for {
+		at := strings.IndexByte(s, '@')
+		if at < 0 {
+			b.WriteString(s)
+			return b.String()
 		}
-		return name
+		seg := s[:at]
+		for i := 0; i < len(seg); i++ {
+			if seg[i] == ':' && !strings.HasPrefix(seg[i:], "://") {
+				seg = seg[:i+1] + "(hidden)"
+				break
+			}
+		}
+		b.WriteString(seg + "@")
+		s = s[at+1:]
 	}
-	if _, ok := u.User.Password(); !ok {
-		return name
-	}
-	u.User = url.User(u.User.Username())
-	return strings.TrimPrefix(u.String(), "//")
 }
