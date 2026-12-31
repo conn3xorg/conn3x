@@ -3333,7 +3333,7 @@ func selinuxPermissiveModule(in *input) ([]step, string) {
 	}
 	return one("selinux_permissive", []attr{
 		s("domain", domain),
-	}, "On a host without SELinux this step does nothing, where Ansible's selinux_permissive fails without the policycoreutils Python bindings or a policy store it can read.")
+	}, "On a host where SELinux is off this step does nothing, and makes the domain permissive at the first apply after SELinux is on. Ansible's selinux_permissive writes it to the policy store even with SELinux off, and fails without the policycoreutils Python bindings or the store.")
 }
 
 // seportModule converts community.general.seport for one port or range.

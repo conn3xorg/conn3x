@@ -79,7 +79,7 @@ func TestConvertSELinuxPermissiveReviewsInvalidDomain(t *testing.T) {
 		"community.general.selinux_permissive: { name: permissive_httpd_t, permissive: true }",
 	} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - "+task+"\n")
-		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "permissive_") {
+		if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "Conn3x's selinux_permissive step refuses") {
 			t.Errorf("%s: conversion = %s; converted %d; review %+v", task, res.HCL, res.Converted, res.Review)
 		}
 	}
@@ -97,7 +97,7 @@ func TestConvertSELinuxPermissiveOmitsPermissiveAttribute(t *testing.T) {
 }
 
 // no_reload and store aren't mapped, so they go to review; a converted
-// step says it does nothing on a host without SELinux.
+// step says it does nothing on a host where SELinux is off.
 func TestConvertSELinuxPermissiveReviewsReloadAndStore(t *testing.T) {
 	for _, arg := range []string{"no_reload: true", "store: targeted"} {
 		res := convertString(t, "- hosts: all\n  tasks:\n    - community.general.selinux_permissive: { domain: httpd_t, permissive: true, "+arg+" }\n")
@@ -107,7 +107,7 @@ func TestConvertSELinuxPermissiveReviewsReloadAndStore(t *testing.T) {
 		}
 	}
 	res := convertString(t, "- hosts: all\n  tasks:\n    - community.general.selinux_permissive: { domain: httpd_t, permissive: true }\n")
-	if res.Converted != 1 || !strings.Contains(string(res.HCL), "without SELinux this step does nothing") {
+	if res.Converted != 1 || !strings.Contains(string(res.HCL), "where SELinux is off this step does nothing") {
 		t.Errorf("no note:\n%s", res.HCL)
 	}
 }
