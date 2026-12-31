@@ -449,7 +449,7 @@ func (h *hiera) convertLevel(conf string, line int, base, mod string, defaults, 
 	if why := h.level(base, mod, defaults, l); why != "" {
 		if u := h.pending; u != nil {
 			h.unread = append(h.unread, unreadLevel{pos: len(h.lines), name: l.Name, keys: u.keys, opts: u.opts, complete: u.complete})
-			why += "; the host data gives a host on this level each key from the levels it read, and each key its files set that may differ from Puppet's is flagged"
+			why += "; the host data gives a host on this level each key from the levels it read, and each key its files set that may differ from Puppet's is flagged; a fact value with ../ in it may name a file outside the level's directory, which isn't read"
 			if !u.complete {
 				why += ", but the converter couldn't read every file it may name, so any other key may differ too"
 			}
@@ -608,12 +608,16 @@ func (h *hiera) unreadKeys(dir string, paths []string, isJSON bool, mod string) 
 	// \x01 stands for each interpolation while the path is cleaned, as
 	// Hiera reads ./, // and .. in it; QuoteMeta leaves it as it is.
 	var alts []string
+	outside := false
 	for _, p := range paths {
-		p = interp.ReplaceAllLiteralString(strings.ReplaceAll(p, mappedMark, "%{}"), "\x01")
-		alts = append(alts, strings.ReplaceAll(regexp.QuoteMeta(path.Join(dir, p)), "\x01", ".*"))
+		p = path.Join(dir, interp.ReplaceAllLiteralString(strings.ReplaceAll(p, mappedMark, "%{}"), "\x01"))
+		// A path that leaves the datadir with .. names files the walk
+		// of it doesn't reach.
+		outside = outside || dir != "." && !strings.HasPrefix(p, dir+"/") || !filepath.IsLocal(p)
+		alts = append(alts, strings.ReplaceAll(regexp.QuoteMeta(p), "\x01", ".*"))
 	}
 	match := regexp.MustCompile("^(?:" + strings.Join(alts, "|") + ")$")
-	u := &unreadLevel{keys: map[string]string{}, opts: map[string]bool{}, complete: true}
+	u := &unreadLevel{keys: map[string]string{}, opts: map[string]bool{}, complete: !outside}
 	err := fs.WalkDir(h.root.FS(), dir, func(r string, d fs.DirEntry, err error) error {
 		switch {
 		case errors.Is(err, fs.ErrNotExist) && r == dir:

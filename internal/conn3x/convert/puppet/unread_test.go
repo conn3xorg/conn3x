@@ -147,6 +147,13 @@ func TestUnreadLevelCases(t *testing.T) {
 				"data/common.yaml":   "a: common\nc: common\nd: common\n",
 			},
 			flagged: []string{"a", "c", "d"}},
+		{name: "a path that leaves the datadir",
+			files: map[string]string{
+				"hiera.yaml":          hier("  - name: role\n    path: \"../other/role/%{facts.role}.yaml\"\n"),
+				"other/role/web.yaml": "a: role\nb: role\n",
+				"data/common.yaml":    "a: common\n",
+			},
+			partial: true},
 		{name: "a pattern in the level's own lookup_options",
 			files: map[string]string{
 				"hiera.yaml":         hier(role),
