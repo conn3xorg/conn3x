@@ -4,6 +4,8 @@
 package ansible
 
 import (
+	"maps"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -88,4 +90,68 @@ func TestUnfollowedIncludeTemplateReason(t *testing.T) {
 		}
 	}
 	t.Errorf("no %q in %+v", want, res.Review)
+}
+
+// Ansible's first_found skips a candidate no file has, so a versioned
+// name under {{ role_path }}/ that the role has no file for keeps the
+// role's defaults. Under -role a bare name still withholds them: Ansible
+// looks for it beside the playbook too, which the converter can't see.
+// So does one built from a variable the caller sets, or one that matches
+// a file the scan can't take as a vars file (#2275).
+func TestFirstFoundMissingCandidate(t *testing.T) {
+	ff := func(first string) string {
+		return "- include_vars: \"{{ item }}\"\n  with_first_found:\n    - \"" + first + "\"\n    - \"{{ ansible_os_family }}.yml\"\n" + plainLine("flag")
+	}
+	versioned := ff("{{ ansible_os_family }}-{{ ansible_distribution_major_version }}.yml")
+	for name, tc := range map[string]struct {
+		files map[string]string
+		keeps bool
+	}{
+		"missing":       {map[string]string{"tasks/main.yml": versioned}, false},
+		"lookup":        {map[string]string{"tasks/main.yml": "- include_vars: \"{{ lookup('first_found', ['{{ ansible_os_family }}-x.yml', 'Debian.yml']) }}\"\n" + plainLine("flag")}, false},
+		"role_path":     {map[string]string{"tasks/main.yml": ff("{{ role_path }}/vars/{{ ansible_os_family }}-{{ ansible_distribution_major_version }}.yml")}, true},
+		"present":       {map[string]string{"tasks/main.yml": versioned, "vars/Debian-12.yml": "x: 3\n"}, true},
+		"user variable": {map[string]string{"tasks/main.yml": ff("{{ site }}.yml")}, false},
+		"not a mapping": {map[string]string{"tasks/main.yml": versioned, "vars/Debian-12.yml": "- x\n"}, false},
+		"vault":         {map[string]string{"tasks/main.yml": versioned, "vars/Debian-12.yml": "$ANSIBLE_VAULT;1.1;AES256\n6162\n"}, false},
+		"other file":    {map[string]string{"tasks/main.yml": versioned, "templates/Debian-12.yml": "plain text\n"}, false},
+		"loop":          {map[string]string{"tasks/main.yml": "- include_vars: \"{{ item }}\"\n  loop: [\"{{ ansible_os_family }}-x.yml\", Debian.yml]\n" + plainLine("flag")}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"defaults/main.yml": "flag: \"on\"\nsite: s\n", "vars/Debian.yml": "x: 1\n"}
+			maps.Copy(files, tc.files)
+			res, err := ConvertRole(writeRole(t, files))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(res.Files["README.md"]), "`flag` | `\"on\"`"); got != tc.keeps {
+				t.Errorf("keeps flag's default: %v, want %v\n%s", got, tc.keeps, res.Files["README.md"])
+			}
+		})
+	}
+}
+
+// A candidate the role doesn't have can be in the playbook's vars/, where
+// Ansible looks last. Under -role the converter can't see it, so the
+// secret it builds stays out by withholding every name; converted as a
+// playbook, the play's scan ties every vars file there (#2275).
+func TestFirstFoundMissingCandidatePlaybookVars(t *testing.T) {
+	dir := writeRole(t, map[string]string{
+		"site.yml":                  "- hosts: all\n  roles: [a]\n",
+		"vars/Debian-12.yml":        "db_password: \"{{ seed }}\"\n",
+		"roles/a/defaults/main.yml": "seed: ZZS1\n",
+		"roles/a/vars/Debian.yml":   "x: 1\n",
+		"roles/a/tasks/main.yml": "- include_vars: \"{{ item }}\"\n  with_first_found:\n    - \"{{ ansible_os_family }}-{{ ansible_distribution_major_version }}.yml\"\n" +
+			"    - \"{{ ansible_os_family }}.yml\"\n" + plainLine("seed"),
+	})
+	res, err := ConvertRole(filepath.Join(dir, "roles", "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
+	res, err = ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaks(t, res, "ZZS")
 }

@@ -5,7 +5,9 @@ package ansible
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -180,19 +182,47 @@ func firstFoundEntries(n *yaml.Node) ([][]namePart, bool, bool) {
 }
 
 // firstFile is the first template that names an existing file under vars/
-// for release v of distribution d in family fam, or "" for none. false when
-// a name the converter can't fill in exactly could match a file.
-func (c *converter) firstFile(templates [][]namePart, fam, d, v string) (string, bool) {
+// for release v of distribution d in family fam, or "" for none, for an
+// include in a task file in dir. false when a name the converter can't
+// fill in exactly could match a file, or the name is found where else
+// first_found looks (testdata/role/setfactdef.ansible.json's search),
+// which the converter doesn't read values from: the role's own directory,
+// the task file's directory and its vars/, a nested task file's tasks/,
+// and c.outer's directories and their vars/.
+// vars/ comes first in Ansible's order, so a file there wins.
+// shortcut: a role converted alone doesn't know its playbook or who runs
+// it; the secret scan withholds every name for a candidate that could be
+// found there (matchIn), so its values don't reach the output.
+func (c *converter) firstFile(templates [][]namePart, dir, fam, d, v string) (string, bool) {
+	elsewhere := []string{c.dir, c.path(dir), c.path(path.Join(dir, "vars"))}
+	if path.Base(path.Dir(dir)) == "tasks" {
+		elsewhere = append(elsewhere, c.path(path.Dir(dir))) // a nested task file's tasks/, as Ansible adds it
+	}
+	for _, p := range c.outer {
+		elsewhere = append(elsewhere, p, filepath.Join(p, "vars"))
+	}
 	for _, segs := range templates {
 		name, pattern := fill(segs, fam, d, v)
 		if pattern {
-			if matches, _ := filepath.Glob(c.path("vars/" + name)); len(matches) > 0 {
-				return "", false // whether it loads depends on a minor release the converter doesn't list
+			for _, p := range append([]string{c.path("vars")}, elsewhere...) {
+				if matches, _ := filepath.Glob(filepath.Join(p, name)); len(matches) > 0 {
+					return "", false // whether it loads depends on a minor release the converter doesn't list
+				}
 			}
 			continue
 		}
 		if st, err := os.Stat(c.path("vars/" + name)); err == nil && !st.IsDir() {
 			return name, true
+		}
+		for _, p := range elsewhere {
+			// A link may lead out of the repo, which isn't looked at: what
+			// it holds may be the file, so the include goes to review.
+			if st, err := os.Lstat(p); err == nil && st.Mode()&fs.ModeSymlink != 0 {
+				return "", false
+			}
+			if _, err := os.Lstat(filepath.Join(p, name)); err == nil {
+				return "", false
+			}
 		}
 	}
 	return "", true

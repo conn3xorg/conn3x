@@ -505,8 +505,12 @@ type converter struct {
 	gateMemoNode  map[*yaml.Node]gates
 	// noLogMemo is the names noLogReads gave for a play's task lists.
 	noLogMemo map[noLogKey][]string
-	dir, file string              // file is the one being read, relative to dir
-	tripped   map[*yaml.Node]bool // tasks the gate tripped on (gateTrip)
+	dir, file string // file is the one being read, relative to dir
+	// outer is, for a role a play runs, where else Ansible's first_found
+	// looks once the role's own places miss: the playbook's directory and
+	// every role that could run this one; nil under -role.
+	outer   []string
+	tripped map[*yaml.Node]bool // tasks the gate tripped on (gateTrip)
 	// root is the first playbook's directory, or the role's, at rootDir,
 	// held open so that every file read under it stays in it (readFile);
 	// linksOut are the files that didn't, relative to it.

@@ -56,5 +56,61 @@
    ],
    "vars": {}
   }
+ },
+ "search": {
+  "includer": [
+   "versioned"
+  ],
+  "includer/vars": [
+   "versioned"
+  ],
+  "nested/tasks": [
+   "versioned"
+  ],
+  "nested/tasks/sub": [
+   "versioned"
+  ],
+  "nested/tasks/sub/vars": [
+   "versioned"
+  ],
+  "nested/tasks/vars": [
+   "deb-a",
+   "deb-b"
+  ],
+  "nested/vars": [
+   "versioned"
+  ],
+  "parent": [
+   "versioned"
+  ],
+  "parent/vars": [
+   "versioned"
+  ],
+  "playbook": [
+   "versioned"
+  ],
+  "playbook/vars": [
+   "versioned"
+  ],
+  "role": [
+   "versioned"
+  ],
+  "role/files": [
+   "deb-a",
+   "deb-b"
+  ],
+  "role/tasks": [
+   "versioned"
+  ],
+  "role/tasks/vars": [
+   "versioned"
+  ],
+  "role/templates": [
+   "deb-a",
+   "deb-b"
+  ],
+  "role/vars": [
+   "versioned"
+  ]
  }
 }

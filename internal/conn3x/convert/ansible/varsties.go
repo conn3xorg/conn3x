@@ -94,13 +94,13 @@ func (c *converter) includeVars(t, args map[string]*yaml.Node, s *varsSink, from
 		}
 		return
 	}
-	cands, glob, ok := varsCandidates(scalar(firstNode(args["file"], args["_raw"])), t)
+	cands, glob, found, ok := varsCandidates(scalar(firstNode(args["file"], args["_raw"])), t)
 	if !ok {
 		s.unread()
 		return
 	}
 	for _, f := range slices.Compact(slices.Sorted(slices.Values(cands))) {
-		if !c.trustedName(f, glob, s, from) {
+		if !c.trustedName(f, glob, found, s, from) {
 			s.unread()
 			return
 		}
@@ -108,8 +108,9 @@ func (c *converter) includeVars(t, args map[string]*yaml.Node, s *varsSink, from
 }
 
 // trustedName reports whether the file f names stays in the tree, which
-// walkTree has read.
-func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) bool {
+// walkTree has read. found is for a first_found candidate, which Ansible
+// skips when no file has its name.
+func (c *converter) trustedName(f string, glob, found bool, s *varsSink, from string) bool {
 	if m := rolePath.FindString(f); m != "" && s.role {
 		f, from = f[len(m):], "\x00root"
 	}
@@ -140,7 +141,7 @@ func (c *converter) trustedName(f string, glob bool, s *varsSink, from string) b
 			}
 		}
 		n := full.String()
-		return ok && filepath.IsLocal(n) && !dotDot(n) && !expands(n) && stays(f) && c.matchIn(s, from, f, glob)
+		return ok && filepath.IsLocal(n) && !dotDot(n) && !expands(n) && stays(f) && c.matchIn(s, from, f, glob, found)
 	case glob:
 		return !strings.Contains(path.Clean(f), "..") && c.globIn(s, from, f)
 	default:
@@ -222,23 +223,30 @@ func (c *converter) foundIn(s *varsSink, from, name string, dir bool) bool {
 // hold one. Unless f ends in a literal vars file extension, every file it
 // matches must be one, as the Jinja could pick any of them, as
 // with_fileglob's glob does; a glob under {{ role_path }}/ may match none.
-func (c *converter) matchIn(s *varsSink, from, f string, glob bool) bool {
+// So may a first_found candidate, optional: Ansible goes on to the next
+// one (#2275). It must match no file at all, not just no vars file, and
+// be one that can't be found outside the tree: under {{ role_path }}/, in
+// a play's own tasks, or in a role a play runs, where the play's scan ties
+// every vars file under the playbook. A role converted alone can't see the playbook's
+// directory or the roles that run it, where Ansible also looks.
+func (c *converter) matchIn(s *varsSink, from, f string, glob, optional bool) bool {
 	ext := strings.ToLower(path.Ext(f))
 	anyExt := ext != ".yml" && ext != ".yaml" && ext != ".json" || strings.Contains(path.Ext(f), "}")
-	found := false
+	found, matched := false, false
 	for _, b := range bases(from) {
 		re := nameRegexp(path.Join(b, "\x00"), f)
 		for rel := range s.files {
 			if !re.MatchString(rel) {
 				continue
-			} else if s.seen[rel] && !s.bad[rel] {
+			}
+			if matched = true; s.seen[rel] && !s.bad[rel] {
 				found = true
 			} else if anyExt || glob {
 				return false
 			}
 		}
 	}
-	return found || glob && from == "\x00root"
+	return found || glob && from == "\x00root" || optional && !matched && (from == "\x00root" || !s.role || c.outer != nil)
 }
 
 // nameRegexp matches the paths base/f names, base ending in a NUL for
@@ -409,15 +417,15 @@ func (c *converter) walk(dir string, s *varsSink, strict func(string) bool) {
 // as written, with t its task: those of a loop over literal items for
 // {{ item }} itself, with_fileglob's patterns, when glob, among them, or of
 // a first_found lookup's literal terms or task var, whose files go under
-// each of its paths. ok is false for one it can't tell.
-func varsCandidates(file string, t map[string]*yaml.Node) (cands []string, glob, ok bool) {
+// each of its paths. found is for first_found's terms. ok is false for one
+// it can't tell.
+func varsCandidates(file string, t map[string]*yaml.Node) (cands []string, glob, found, ok bool) {
 	if !jinjaIn(file) {
-		return []string{file}, false, true
+		return []string{file}, false, false, true
 	}
 	loopVar := firstOf(scalar(mapping(t["loop_control"])["loop_var"]), "item")
 	ff := firstFound.FindStringSubmatch(file)
 	var terms []*yaml.Node
-	found := false // first_found's terms
 	switch {
 	case regexp.MustCompile(`^\{\{\s*` + regexp.QuoteMeta(loopVar) + `\s*\}\}$`).MatchString(file):
 		loop := deref(firstNode(t["loop"], t["with_items"], t["with_list"], t["with_first_found"]))
@@ -425,11 +433,12 @@ func varsCandidates(file string, t map[string]*yaml.Node) (cands []string, glob,
 			loop, glob = deref(t["with_fileglob"]), true
 		}
 		if loop == nil || loop.Kind == yaml.ScalarNode {
-			return nil, false, false
+			return nil, false, false, false
 		}
-		terms, found = []*yaml.Node{loop}, t["with_first_found"] != nil
+		// Only first_found's own terms are candidates Ansible may skip.
+		terms, found = []*yaml.Node{loop}, firstNode(t["loop"], t["with_items"], t["with_list"]) == nil && t["with_first_found"] != nil
 	case reads(file, loopVar):
-		return nil, false, false
+		return nil, false, false, false
 	case ff != nil && identifier.MatchString(ff[1]):
 		terms, found = []*yaml.Node{mapping(t["vars"])[ff[1]]}, true
 	case ff != nil && litList.MatchString(ff[1]):
@@ -438,9 +447,9 @@ func varsCandidates(file string, t map[string]*yaml.Node) (cands []string, glob,
 		}
 		found = true
 	case ff != nil:
-		return nil, false, false
+		return nil, false, false, false
 	default:
-		return []string{file}, false, true
+		return []string{file}, false, false, true
 	}
 	ok = true
 	// A first_found string can hold several names, split on , ; or :.
@@ -484,7 +493,7 @@ func varsCandidates(file string, t map[string]*yaml.Node) (cands []string, glob,
 	for _, n := range terms {
 		add(n)
 	}
-	return cands, glob, ok
+	return cands, glob, found, ok
 }
 
 // nodesOf is a scalar as one item, or a sequence's items.
