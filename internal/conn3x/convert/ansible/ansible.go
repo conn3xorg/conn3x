@@ -506,6 +506,7 @@ type converter struct {
 	// noLogMemo is the names noLogReads gave for a play's task lists.
 	noLogMemo map[noLogKey][]string
 	dir, file string              // file is the one being read, relative to dir
+	playDir   string              // a role's: the directory of the playbook that runs it, if any
 	tripped   map[*yaml.Node]bool // tasks the gate tripped on (gateTrip)
 	// root is the first playbook's directory, or the role's, at rootDir,
 	// held open so that every file read under it stays in it (readFile);

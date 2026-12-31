@@ -559,7 +559,7 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 	// The same two passes as a playbook's, the role the only root: the
 	// first builds the tie graph, the second withholds all it marks.
 	sp := &spend{}
-	first, err := convertRoleDir(dir, root, false, nil, "", opts.HostModules, sp, nil)
+	first, err := convertRoleDir(dir, "", root, false, nil, "", opts.HostModules, sp, nil)
 	if err != nil || sp.full {
 		return first, err // past the budget, the role is too
 	}
@@ -582,12 +582,12 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 	if signal {
 		union["*"] = true
 	}
-	res, err := convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, union)
+	res, err := convertRoleDir(dir, "", root, false, nil, "", opts.HostModules, &spend{}, union)
 	// The gate on a step's filled-in text tripped where the scan saw no
 	// signal: convert again with every value withheld (#2220 rescan 47).
 	if err == nil && res.gateTripped && !union["*"] {
 		union["*"] = true
-		res, err = convertRoleDir(dir, root, false, nil, "", opts.HostModules, &spend{}, union)
+		res, err = convertRoleDir(dir, "", root, false, nil, "", opts.HostModules, &spend{}, union)
 	}
 	return withUnread(res, unread), err
 }
@@ -598,8 +598,9 @@ func ConvertRoleWith(dir string, opts Options) (Result, error) {
 // loopVar is the variable a looped call sets for each item, which the
 // circuit then requires. hostModules is Options.HostModules. union, when
 // a play runs the role, is every name a role the play runs reads as a
-// secret, which this one withholds too; nil under -role.
-func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string]string, loopVar string, hostModules bool, spent *spend, union map[string]bool) (Result, error) {
+// secret, which this one withholds too; nil under -role. playDir is the
+// playbook's directory when a play runs the role, "" under -role.
+func convertRoleDir(dir, playDir string, root *os.Root, depsCalled bool, entry map[string]string, loopVar string, hostModules bool, spent *spend, union map[string]bool) (Result, error) {
 	if st, err := os.Stat(filepath.Join(dir, "tasks")); err != nil || !st.IsDir() {
 		return Result{}, fmt.Errorf("%s has no tasks/ directory, so it isn't a role; point -role at the role's own directory", dir)
 	}
@@ -611,7 +612,7 @@ func convertRoleDir(dir string, root *os.Root, depsCalled bool, entry map[string
 	// A Galaxy role installs as namespace.name.
 	name := convert.Slug(base[strings.LastIndex(base, ".")+1:])
 	r := &role{defaults: map[string]*roleDefault{}, files: map[string][]byte{}, commaFree: map[string]bool{}, shadowed: map[string]bool{}, shadowDefault: map[string]string{}, defaultWhy: map[string]string{}, computed: map[string]string{}, computedRefs: map[string][]string{}, bigDefaults: map[string]bool{}, lists: map[string][]string{}, listUsed: map[string]bool{}, listLoop: map[string]bool{}, maps: map[string][]map[string]string{}, mapFields: map[string]map[string]*string{}, mapKeys: map[string][]string{}, mapNested: map[string][]map[string]*yaml.Node{}, mapTypes: map[string]map[string]string{}, mapLenUsed: map[string]bool{}, objects: map[string]*objectDefault{}, secretNames: map[string]bool{}, secretVia: map[string]bool{}, factDefaults: map[string]factDefault{}, factUsed: map[string]bool{}, probes: map[string]*probe{}, circuit: name, changedStep: map[string]changedSource{}, pathRules: map[string][]string{}, stateRules: map[string][]string{}, handlerState: map[string]bool{}}
-	c := &converter{dir: dir, root: root, rootDir: dir, role: r, depsCalled: depsCalled, entry: entry, notified: map[string]bool{}, hostModules: hostModules, spent: spent, union: union}
+	c := &converter{dir: dir, playDir: playDir, root: root, rootDir: dir, role: r, depsCalled: depsCalled, entry: entry, notified: map[string]bool{}, hostModules: hostModules, spent: spent, union: union}
 	spentRole := func() (Result, error) {
 		res := spentResult("the Ansible role "+base, cmp.Or(entryFile(dir, "tasks", cmp.Or(entry["tasks"], "main")), "tasks"))
 		res.Files, res.HCL = map[string][]byte{"main.circuit.hcl": res.HCL}, nil

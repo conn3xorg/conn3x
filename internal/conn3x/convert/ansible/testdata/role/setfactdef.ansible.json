@@ -56,5 +56,33 @@
    ],
    "vars": {}
   }
+ },
+ "search": {
+  "playbook": [
+   "versioned"
+  ],
+  "playbook/vars": [
+   "versioned"
+  ],
+  "role": [
+   "versioned"
+  ],
+  "role/files": [
+   "deb-a",
+   "deb-b"
+  ],
+  "role/tasks": [
+   "versioned"
+  ],
+  "role/tasks/vars": [
+   "versioned"
+  ],
+  "role/templates": [
+   "deb-a",
+   "deb-b"
+  ],
+  "role/vars": [
+   "versioned"
+  ]
  }
 }

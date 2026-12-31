@@ -181,18 +181,38 @@ func firstFoundEntries(n *yaml.Node) ([][]namePart, bool, bool) {
 
 // firstFile is the first template that names an existing file under vars/
 // for release v of distribution d in family fam, or "" for none. false when
-// a name the converter can't fill in exactly could match a file.
+// a name the converter can't fill in exactly could match a file, or the
+// name is found where else first_found looks: the role's own directory,
+// tasks/ and tasks/vars/, or the playbook's directory and its vars/
+// (testdata/role/setfactdef.ansible.json's search), which the converter
+// doesn't read values from.
+// vars/ comes first in Ansible's order, so a file there wins.
+// shortcut: a role converted alone doesn't know its playbook, a role run
+// as a meta dependency also searches the role that depends on it, and a
+// task file deeper under tasks/ has its own directory; upgrade if roles
+// with those layouts turn up.
 func (c *converter) firstFile(templates [][]namePart, fam, d, v string) (string, bool) {
+	elsewhere := []string{c.dir, c.path("tasks"), c.path("tasks/vars")}
+	if c.playDir != "" {
+		elsewhere = append(elsewhere, c.playDir, filepath.Join(c.playDir, "vars"))
+	}
 	for _, segs := range templates {
 		name, pattern := fill(segs, fam, d, v)
 		if pattern {
-			if matches, _ := filepath.Glob(c.path("vars/" + name)); len(matches) > 0 {
-				return "", false // whether it loads depends on a minor release the converter doesn't list
+			for _, p := range append([]string{c.path("vars")}, elsewhere...) {
+				if matches, _ := filepath.Glob(filepath.Join(p, name)); len(matches) > 0 {
+					return "", false // whether it loads depends on a minor release the converter doesn't list
+				}
 			}
 			continue
 		}
 		if st, err := os.Stat(c.path("vars/" + name)); err == nil && !st.IsDir() {
 			return name, true
+		}
+		for _, p := range elsewhere {
+			if _, err := os.Stat(filepath.Join(p, name)); err == nil {
+				return "", false
+			}
 		}
 	}
 	return "", true

@@ -467,7 +467,7 @@ func (c *converter) convertRole(name string, entry map[string]string, loopVar st
 		dep.file = filepath.ToSlash(filepath.Join(rel, metaFile))
 		deps = append(deps, dep)
 	}
-	res, err := convertRoleDir(c.path(rel), root, true, entry, loopVar, c.hostModules, c.spent, c.unionOrEmpty())
+	res, err := convertRoleDir(c.path(rel), c.dir, root, true, entry, loopVar, c.hostModules, c.spent, c.unionOrEmpty())
 	if err != nil {
 		return nil, fmt.Sprintf("runs the role %s, which can't be converted: %s", name, err)
 	}
@@ -533,7 +533,7 @@ func (c *converter) prescanRole(name string) *prescan {
 		return nil
 	}
 	defer root.Close()
-	res, err := convertRoleDir(c.path(rel), root, true, nil, "", c.hostModules, c.spent, map[string]bool{})
+	res, err := convertRoleDir(c.path(rel), c.dir, root, true, nil, "", c.hostModules, c.spent, map[string]bool{})
 	if err != nil {
 		return nil
 	}
