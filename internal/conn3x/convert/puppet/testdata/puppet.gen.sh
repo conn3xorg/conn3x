@@ -705,7 +705,7 @@ each)
 		local leak shadow reassign outer three empty numbers fact common per_node per_node:db1 secret \
 		default_param undef_item index_hash reassign_param reassign_twice nested_shadow when qual qual2 hash_after \
 		reserved_trusted reserved_facts reserved_server_facts reserved_title reserved_name hiera_hash \
-		secret_list secret_hash secret_param; do
+		secret_list secret_hash secret_param q_inh q_inh2 q_inh3 q_noown; do
 		class=each::${run%%:*}
 		node=web1
 		case $run in *:*) node=${run#*:} ;; esac

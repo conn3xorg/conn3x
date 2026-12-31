@@ -85,8 +85,15 @@ func (s *scope) each(st *pp.Stmt, k *container, branch string) error {
 	cond := append(append([]string(nil), s.cond...), read...)
 	s.c.eachWork += len(args) * weight(st.Body)
 	outer := s.lam
-	defer func() { s.lam = outer }()
+	s.c.lambdas++
+	defer func() { s.lam = outer; s.c.lambdas-- }()
 	for _, a := range args {
+		// What the body evaluates, such as a template or an in over a
+		// long list, is charged as it runs.
+		if s.c.eachWork > maxEachWork {
+			s.c.fail(s.file, st.Line, "has lambdas that take more work than the converter follows")
+			return nil
+		}
 		s.lam = &lambda{vars: map[string]pp.Value{}, why: map[string]string{}, defs: map[string][]string{}, up: outer}
 		for i, p := range st.Params {
 			switch {
@@ -158,6 +165,15 @@ func hasDefaults(ss []pp.Stmt) bool {
 		}
 	}
 	return false
+}
+
+// walked charges a lambda's comparison of vs, which walks them.
+func (c *catalog) walked(vs ...pp.Value) {
+	if c.lambdas > 0 {
+		for _, v := range vs {
+			c.eachWork += int(size(v)) + len(v.Str)
+		}
+	}
 }
 
 // weight is about how much work evaluating ss once takes: a statement

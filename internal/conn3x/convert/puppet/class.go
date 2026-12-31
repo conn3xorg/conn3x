@@ -225,6 +225,7 @@ type catalog struct {
 	defaultWork  int             // what takeDefaults walked, for maxDefaultWork
 	eachWork     int             // what lambdas evaluated, for maxEachWork
 	unseen       int             // resources whose titles the converter can't settle
+	lambdas      int             // lambdas running, which charge what they evaluate to eachWork
 	// firstDefaults counts, by type, the scopes that set defaults for it.
 	firstDefaults map[string]int
 	inRepo        bool // a node's catalog, which ConvertRepo reads node definitions for
@@ -1157,6 +1158,7 @@ func (s *scope) match(v, m pp.Value) (bool, string) {
 	if why != "" {
 		return false, why
 	}
+	s.c.walked(v, mv)
 	if mv.Kind == pp.Array {
 		return false, "is an array, which the converter doesn't match yet"
 	}

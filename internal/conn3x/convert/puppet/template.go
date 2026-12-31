@@ -144,6 +144,9 @@ func (c *catalog) enter(name, mod, rel string) (raw []byte, leave func(), why st
 	}
 	// Defaults that each render more templates multiply, so each render
 	// costs some work besides its text.
+	if c.lambdas > 0 {
+		c.eachWork += eppRenderCost + len(raw)
+	}
 	return raw, leave, c.charge(eppRenderCost + len(raw))
 }
 

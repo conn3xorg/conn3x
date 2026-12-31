@@ -213,6 +213,7 @@ func (s *scope) op(v pp.Value) (pp.Value, string) {
 	if why != "" {
 		return v, why
 	}
+	s.c.walked(l, r)
 	var ok bool
 	switch v.Str {
 	case "==", "!=":
@@ -261,25 +262,41 @@ func fromHost(name string) string {
 // local reads the variable name as code in this scope does: the running
 // lambdas' own first, innermost out, then the scope's.
 func (s *scope) local(name, written string) (pp.Value, string) {
-	for l := s.lam; l != nil; l = l.up {
-		if why := l.why[name]; why != "" {
-			return pp.Value{}, "reads $" + written + ", which " + why
-		}
-		if v, ok := l.vars[name]; ok {
-			s.c.usedDefaults = append(s.c.usedDefaults, l.defs[name]...)
-			v.Secret = v.Secret || convert.Secretish(name)
-			return v, ""
-		}
+	if v, why, ok := s.lamRead(name, written); ok {
+		return v, why
 	}
 	return s.own(name, written)
 }
 
-// own reads the variable name of this scope, or the class it inherits.
+// lamRead reads the variable name from the running lambdas, innermost
+// out, and says whether one holds it.
+func (s *scope) lamRead(name, written string) (pp.Value, string, bool) {
+	for l := s.lam; l != nil; l = l.up {
+		if why := l.why[name]; why != "" {
+			return pp.Value{}, "reads $" + written + ", which " + why, true
+		}
+		if v, ok := l.vars[name]; ok {
+			s.c.usedDefaults = append(s.c.usedDefaults, l.defs[name]...)
+			v.Secret = v.Secret || convert.Secretish(name)
+			return v, "", true
+		}
+	}
+	return pp.Value{}, "", false
+}
+
+// own reads the variable name of this scope, as a qualified name does:
+// its own, else one a running lambda of it holds, as each.openvox.json
+// records for each::q_inh and each::q_noown, else the class it inherits.
 func (s *scope) own(name, written string) (pp.Value, string) {
 	if why := s.why[name]; why != "" {
 		return pp.Value{}, "reads $" + written + ", which " + why
 	}
 	v, ok := s.vars[name]
+	if !ok {
+		if v, why, ok := s.lamRead(name, written); ok {
+			return v, why
+		}
+	}
 	if !ok && s.inherits != nil {
 		return s.inherits.own(name, written)
 	}

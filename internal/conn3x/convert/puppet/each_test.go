@@ -32,7 +32,7 @@ func TestEachMatchesOpenVox(t *testing.T) {
 	if err := json.Unmarshal(b, &recs); err != nil {
 		t.Fatal(err)
 	}
-	if len(recs) != 46 {
+	if len(recs) != 50 {
 		t.Fatalf("OpenVox applied %d classes and nodes", len(recs))
 	}
 	debian := factsRecords(t)["facts-debian"]
@@ -199,6 +199,35 @@ func TestEachBounded(t *testing.T) {
 		start := time.Now()
 		res, err := convertFiles(t, map[string]string{"a/manifests/init.pp": "class a {\n  $l = " + l + "\n  " + c.body + "\n  package { 'p': }\n}\n"})
 		if err != nil || len(res.Review) == 0 || !strings.Contains(res.Review[0].Reason, c.want) {
+			t.Errorf("%s: %v, %d for review: %v", name, err, len(res.Review), res.Review[:min(len(res.Review), 1)])
+		}
+		if d := time.Since(start); !slowInstrumented() && d > 10*time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
+	}
+}
+
+// What a lambda's body evaluates is charged as it runs: a template it
+// renders, the list an in walks and the text a case compares, so none
+// runs on for minutes.
+func TestEachEvalBounded(t *testing.T) {
+	list := func(n int, p string) string {
+		items := make([]string, n)
+		for i := range items {
+			items[i] = "'" + p + strconv.Itoa(i) + "'"
+		}
+		return "[" + strings.Join(items, ", ") + "]"
+	}
+	for name, c := range map[string]struct{ pp, tmpl string }{
+		"template": {"class a {\n  $l = " + list(1100, "i") + "\n  $m = " + list(450, "j") + "\n  $l.each |$x| {\n    $m.each |$y| {\n      $c = epp('a/big.epp')\n    }\n  }\n}\n",
+			strings.Repeat("x", 110_000)},
+		"template, one level": {"class a {\n  $l = " + list(45_000, "i") + "\n  $l.each |$x| { $c = epp('a/big.epp') }\n}\n", strings.Repeat("x", 110_000)},
+		"case":                {"class a {\n  $t = '" + strings.Repeat("t", 500_000) + "'\n  $m = " + list(550, "i") + "\n  $m.each |$x| {\n    $m.each |$y| {\n      case $t { 'a': { $q = 1 } default: { } }\n    }\n  }\n}\n", "x"},
+		"in":                  {"class a {\n  $big = " + list(45_000, "z") + "\n  $m = " + list(550, "i") + "\n  $m.each |$x| {\n    $m.each |$y| {\n      if $x in $big { $q = 1 }\n    }\n  }\n}\n", "x"},
+	} {
+		start := time.Now()
+		res, err := convertFiles(t, map[string]string{"a/manifests/init.pp": c.pp, "a/templates/big.epp": c.tmpl})
+		if err != nil || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "lambdas that take more work than the converter follows") {
 			t.Errorf("%s: %v, %d for review: %v", name, err, len(res.Review), res.Review[:min(len(res.Review), 1)])
 		}
 		if d := time.Since(start); !slowInstrumented() && d > 10*time.Second {
