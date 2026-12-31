@@ -1,0 +1,70 @@
+# Hiera values that interpolate, each a case puppet.gen.sh interp records.
+---
+base: B
+esc_list: ["%{literal('%')}{}", "%{literal('%')}{lookup('base')}"]
+lk_esc_list: "v-%{lookup('esc_list')}"
+esc_hash: {k: "%{literal('%')}{lookup('base')}"}
+lk_esc_hash: "v-%{lookup('esc_hash')}"
+al_esc_list: "%{alias('esc_list')}"
+lit1: "%{literal('%')}{literal('Z')}"
+lk_lit1: "a%{lookup('lit1')}b"
+lk_lk_lit1: "c%{lookup('lk_lit1')}d"
+al_lit1: "%{alias('lit1')}"
+lk_al_lit1: "e%{lookup('al_lit1')}f"
+hi_al: "%{hiera('al_lit1')}"
+al_lk: "%{alias('lk_lit1')}"
+dbl: "%{literal('%')}{literal('%')}{lookup('base')}"
+lk_dbl: "%{lookup('dbl')}"
+lk_lk_dbl: "%{lookup('lk_dbl')}"
+al_lk_dbl: "%{alias('lk_dbl')}"
+cyc_a: "%{alias('cyc_b')}"
+cyc_b: "x%{lookup('cyc_a')}"
+selfesc: "%{literal('%')}{lookup('lk_selfesc')}"
+lk_selfesc: "%{lookup('selfesc')}"
+selfesc2: "%{literal('%')}{lookup('selfesc2')}"
+lk_selfesc2: "q%{lookup('selfesc2')}"
+hostesc: "%{literal('%')}{facts.os.family}"
+lk_hostesc: "h-%{lookup('hostesc')}"
+lk2_hostesc: "g-%{lookup('lk_hostesc')}"
+al_lk_hostesc: "%{alias('lk_hostesc')}"
+list_host: ["%{alias('lk_hostesc')}", "p"]
+hash_hostkey: {"%{lookup('lk_hostesc')}": "1"}
+sec2a: "%{literal('%')}{literal('AKIA')}IOSFODNN7EXAMPLE"
+sec2b: "%{lookup('sec2a')}"
+sec2c: "%{lookup('sec2a')}-%{facts.os.family}"
+sec3: "%{literal('AKIA')}IOSFODNN7EXAMPL2-%{facts.os.family}"
+pfx: "ghp_"
+sec4: "%{lookup('pfx')}abcdefghijklmnopqrstuvwxyz0123456789"
+sec5: "%{lookup('pfx')}abcdefghijklmnopqrstuvwxyz012345678Z%{facts.nope}"
+sec6: "postgres://u:%{lookup('pwpart')}@h/%{facts.os.family}"
+pwpart: ZZSECRETE
+escpw: "%{literal('%')}{lookup('db_password')}"
+lk_escpw: "%{lookup('escpw')}"
+db_password: ZZSECRETA
+seckey3: {"%{literal('pass')}%{literal('word')}": "ZZSECRETD-%{facts.os.family}"}
+seckey4: {"%{literal('pass')}%{literal('word')}": "ZZSECRETF"}
+num: 8080
+lk_num: "p:%{lookup('num')}"
+big: 12345678901234567890
+lk_big: "%{lookup('big')}"
+flt2: 1.0
+lk_flt2: "%{lookup('flt2')}"
+flt3: 1.0e+20
+lk_flt3: "%{lookup('flt3')}"
+neg: -0.5
+lk_neg: "%{lookup('neg')}"
+flt4: 0.000001
+lk_flt4: "%{lookup('flt4')}"
+bf: false
+lk_bf: "%{lookup('bf')}"
+dict: {k: v, n: {m: "%{literal('%')}{lookup('base')}"}}
+lk_dot: "%{lookup('dict.k')}"
+lk_dot2: "%{lookup('dict.n.m')}"
+lk_dotmiss: "x%{lookup('dict.zz')}y"
+lk_listidx: "%{lookup('esc_list.1')}"
+al_dot: "%{alias('dict.n')}"
+colons: "a%{::}b"
+ml: "a%{x\nlookup('base')}b"
+unkfn: "a%{foo('x')}b"
+int_list: [1, 2]
+lk_int_list: "%{lookup('int_list')}"

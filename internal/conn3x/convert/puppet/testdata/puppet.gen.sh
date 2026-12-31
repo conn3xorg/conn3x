@@ -217,7 +217,7 @@
 # the node's own includes, and what Puppet refuses. Like
 # order, it changes the host, so run it in a container.
 #
-# interp: for each of the control repos interp/ to interp4/, for each node
+# interp: for each of the control repos interp/ to interp5/, for each node
 # with facts in its facts/, every key its keys file names as puppet lookup
 # gives it, named with --certname, as hiera does, or the first error it
 # gives, files, lines and node left out: which settles what each
@@ -789,7 +789,7 @@ ctlhiera)
 interp)
 	printf '{'
 	nsep=''
-	for env in interp interp2 interp3 interp4; do
+	for env in interp interp2 interp3 interp4 interp5; do
 		for f in $env/facts/*.json; do
 			node=$(basename "$f" .json)
 			printf '%s\n  "%s %s": {' "$nsep" "$env" "$node"

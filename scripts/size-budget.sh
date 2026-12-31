@@ -400,7 +400,7 @@ set -euo pipefail
 # part c), filled once as Puppet fills it, at convert time where every
 # host gets the same and for each host with -facts, with its work
 # bounded, grows the converters from 5,711,677 bytes at a18fda14, PR
-# 13b's head, to 5,743,105 bytes locally on PR 13c's branch. 5,895 bytes
+# 13b's head, to 5,746,432 bytes locally on PR 13c's branch. 2,568 bytes
 # to spare.
 converter_budget=5749000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
@@ -640,9 +640,9 @@ converter_budget=5749000
 # 5,725 bytes to spare.
 # 3,515 KB (31 Dec 2026): interpolation in Hiera values (#541, PR 13
 # part c), mostly the command's help for it and the generic code its
-# sorts and filters instantiate, grows the rest from 3,506,838 bytes at a18fda14, PR 13b's
-# head, to 3,512,043 bytes locally on PR 13c's branch. 2,957 bytes to
-# spare.
+# sorts and filters instantiate, grows the rest from 3,506,838 bytes at
+# a18fda14, PR 13b's head, to 3,512,086 bytes locally on PR 13c's
+# branch. 2,914 bytes to spare.
 rest_budget=3515000
 
 root=$(cd "$(dirname "$0")/.." && pwd)

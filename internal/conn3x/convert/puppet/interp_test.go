@@ -57,10 +57,14 @@ func TestInterpMatchesOpenVox(t *testing.T) {
 		}
 		want[env][node] = w
 	}
-	if len(want) != 4 {
+	if len(want) != 5 {
 		t.Fatalf("OpenVox looked up %d repos", len(want))
 	}
-	secrets := []string{"ZZS", "s3cretZZinterp", "zztok3ninterp", "AKIAIOSFODNN7", "ghp_abcdef", "MIIEowIBAAKC"}
+	// interp5's pwpart is plain text no reader could tell is a secret, so
+	// it's what a URL makes of it that must never show.
+	secrets := []string{"ZZS1", "ZZS2", "ZZS3", "ZZS4", "ZZS6", "ZZS7", "ZZSECRET1", "ZZSECRET2", "ZZSECRET3", "ZZSECRET4", "ZZSECRET5",
+		"ZZSECRET6", "ZZSECRET7", "ZZSECRET8", "ZZSECRETA", "ZZSECRETD", "ZZSECRETF", "u:ZZSECRETE", "s3cretZZinterp", "zztok3ninterp",
+		"AKIAIOSFODNN7", "ghp_abcdef", "MIIEowIBAAKC"}
 	shown := func(what string, parts ...string) {
 		for _, p := range parts {
 			for _, s := range secrets {
@@ -77,11 +81,14 @@ func TestInterpMatchesOpenVox(t *testing.T) {
 		"interp2": "lit_escape lk_lit multi lk_num lk_flt lk_bool lk_nul al_num al_bool al_missing al_sp al_chain lk_dotted hi_dotted arr hk hk_alias q dollar " +
 			"yes_val oct nullish e_colons e_dq e_sq e_sp lit_lk lk_litlk al_litesc al_litlk lk_ystr lit_empty_expr aa_lk_lit zz_lk_lit",
 		"interp3": "aa_lk_litlk zz_lit_lk lit_escape base apache_fmt al_lit_in_list",
+		"interp5": "lk_esc_list lk_esc_hash al_esc_list lit1 lk_lit1 lk_lk_lit1 al_lit1 lk_al_lit1 hi_al al_lk dbl lk_dbl lk_lk_dbl al_lk_dbl " +
+			"lk_num lk_flt2 lk_neg lk_flt4 lk_bf lk_dot lk_dot2 lk_dotmiss lk_listidx al_dot colons ml lk_int_list",
 	}
 	perHost := map[string]string{
 		"interp":  "fact topfact var nodename unk inlist inhash lkhost",
 		"interp2": "lk_litesc chain1 chain2 lk_chain al_chain_host lk_rawnode f_int f_bool f_top lk_over",
 		"interp3": "aa_lk_litesc al_esc_list",
+		"interp5": "lk_hostesc lk2_hostesc al_lk_hostesc list_host",
 	}
 	for env, nodes := range want {
 		repo := filepath.Join("testdata", env)
@@ -154,7 +161,11 @@ func TestInterpMatchesOpenVox(t *testing.T) {
 			s, done := probeScope(t, repo, hosts)
 			for k := range nodes["web1"] {
 				v, why, found := s.fromHiera(k, nil, "", false)
-				shown("-class "+env+" "+node+" "+k, why, v.Str, fmt.Sprint(asJSON(v)))
+				shown("-class "+env+" "+node+" "+k, why)
+				if !v.Secret {
+					// A value marked secret is never written, only its mark read.
+					shown("-class "+env+" "+node+" "+k, v.Str, fmt.Sprint(asJSON(v)))
+				}
 				for n := range hosts {
 					r := nodes[n][k]
 					switch {
@@ -175,7 +186,10 @@ func TestInterpMatchesOpenVox(t *testing.T) {
 		s, done := probeScope(t, repo, same)
 		for k := range nodes["web1"] {
 			v, why, _ := s.fromHiera(k, nil, "", false)
-			shown("-class "+env+" same-OS fleet "+k, why, v.Str, fmt.Sprint(asJSON(v)))
+			shown("-class "+env+" same-OS fleet "+k, why)
+			if !v.Secret {
+				shown("-class "+env+" same-OS fleet "+k, v.Str, fmt.Sprint(asJSON(v)))
+			}
 		}
 		done()
 	}
@@ -285,6 +299,10 @@ func FuzzInterp(f *testing.F) {
 	}
 	f.Add("list: [a, b]\nhk_alias: {\"%{alias('list')}\": 1}\n")
 	f.Add("k0: x\nk1: \"%{lookup('k0')}%{lookup('k0')}\"\nk2: \"%{lookup('k1')}%{lookup('k1')}\"\n")
+	f.Add(aliasChain(8, "[\"%%{alias('%s')}\", \"%%{alias('%s')}\"]", "x"))
+	f.Add(aliasChain(8, "{a: \"%%{alias('%s')}\", b: \"%%{alias('%s')}\"}", "x"))
+	f.Add(aliasChain(8, "[\"%%{alias('%s')}\", \"%%{alias('%s')}\"]", "\"%{facts.os.family}\""))
+	f.Add("big: " + strings.Repeat("x", 1000) + "\n" + strings.Repeat("f: \"%{alias('big')}\"\n", 1))
 	f.Fuzz(func(t *testing.T, data string) {
 		dir := t.TempDir()
 		for p, s := range map[string]string{"hiera.yaml": "version: 5\nhierarchy:\n  - name: n\n    path: nodes/%{trusted.certname}.yaml\n  - name: c\n    path: common.yaml\n",
@@ -310,6 +328,82 @@ func FuzzInterp(f *testing.F) {
 			h.valueOf(key, newCtx(false, "web1", facts, ""))
 		}
 	})
+}
+
+// aliasChain is Hiera data of n levels, k00 the bottom, each the shape
+// of two references to the one below.
+func aliasChain(n int, shape, bottom string) string {
+	var b strings.Builder
+	b.WriteString("k00: " + bottom + "\n")
+	for i := 1; i <= n; i++ {
+		prev := fmt.Sprintf("k%02d", i-1)
+		fmt.Fprintf(&b, "k%02d: %s\n", i, fmt.Sprintf(shape, prev, prev))
+	}
+	return b.String()
+}
+
+// writeHiera writes a control repo of hiera.yaml with one common level,
+// or a level per os.family above it, and data/common.yaml holding data.
+func writeHiera(t *testing.T, data string, os bool) string {
+	t.Helper()
+	repo := t.TempDir()
+	h := "version: 5\nhierarchy:\n  - name: c\n    path: common.yaml\n"
+	if os {
+		h = "version: 5\nhierarchy:\n  - name: o\n    path: \"os/%{facts.os.family}.yaml\"\n  - name: c\n    path: common.yaml\n"
+	}
+	for p, s := range map[string]string{"hiera.yaml": h, "data/common.yaml": data} {
+		if err := mkWrite(filepath.Join(repo, p), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return repo
+}
+
+func mkWrite(p, s string) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(p, []byte(s), 0o600)
+}
+
+// Aliases that double a list or a hash at each of 40 levels, with text or
+// a fact at the bottom, and 3,000 aliases of one long text, stop at the
+// work bounds, quickly, in -hiera and with -facts, and write no more host
+// data than maxHostdataFill.
+func TestInterpAliasBounded(t *testing.T) {
+	fan := "big: " + strings.Repeat("x", 1<<20) + "\n"
+	for i := range 3000 {
+		fan += fmt.Sprintf("f%04d: \"%%{alias('big')}\"\n", i)
+	}
+	for name, data := range map[string]string{
+		"list":           aliasChain(40, "[\"%%{alias('%s')}\", \"%%{alias('%s')}\"]", "xxxxxxxx"),
+		"hash":           aliasChain(40, "{a: \"%%{alias('%s')}\", b: \"%%{alias('%s')}\"}", "xxxxxxxx"),
+		"fact at bottom": aliasChain(40, "[\"%%{alias('%s')}\", \"%%{alias('%s')}\"]", "\"%{facts.os.family}\""),
+		"fan-out":        fan,
+	} {
+		start := time.Now()
+		repo := writeHiera(t, data, false)
+		res, err := ConvertHiera(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := 0
+		for _, b := range res.Files {
+			size += len(b)
+		}
+		if size > maxHostdataFill+2<<20 {
+			t.Errorf("%s: wrote %d bytes of host data", name, size)
+		}
+		s, done := probeScope(t, repo, map[string]any{"web1": map[string]any{"os": map[string]any{"family": "Debian"}}})
+		for _, k := range []string{"k40", "f2999"} {
+			s.fromHiera(k, nil, "", false)
+		}
+		done()
+		if d := time.Since(start); !slowInstrumented() && d > 10*time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
+		t.Logf("%s: %v, %d bytes", name, time.Since(start), size)
+	}
 }
 
 // Lookups of lookups that double the text at each of 40 levels stop at

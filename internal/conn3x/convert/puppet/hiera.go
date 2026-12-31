@@ -683,16 +683,21 @@ func (h *hiera) fill() {
 		refuses bool
 	}
 	var results []result
-	c := newCtx(true, "", nil, "")
 	for _, key := range slices.Sorted(maps.Keys(h.raw)) {
 		for _, a := range h.raw[key] {
-			c.stack = []string{key}
-			v, why, refuses := h.interpolate(a.val, c)
+			// Each value's own budget, so none is left out for another's.
+			v, why, refuses := h.interpolate(a.val, newCtx(true, "", nil, key))
 			results = append(results, result{key, a, v, why, refuses})
 		}
 	}
+	written := newCtx(true, "", nil, "")
+	*written.work = -maxHostdataFill + maxInterpWork
 	for _, r := range results {
 		line := h.lineOf[r.at.file+"\x00"+r.key]
+		if r.why == "" && !written.charge(r.v) {
+			// What the filled values write in all is bounded too.
+			r.why = "fills more than " + strconv.Itoa(maxHostdataFill>>20) + " MB of values in all, with the values before it, more than the converter writes"
+		}
 		switch {
 		case r.why == "":
 			if h.keep(h.outs[r.at.file].out, r.at.file, line, r.key, r.v, false) {
@@ -707,6 +712,10 @@ func (h *hiera) fill() {
 		h.res.Review = append(h.res.Review, convert.Issue{Task: "key " + r.key, File: r.at.file, Line: line, Reason: r.why + "; the key is left out of the host data"})
 	}
 }
+
+// maxHostdataFill bounds what filled values write into the host data in
+// all, which many aliases of one long value could otherwise multiply.
+const maxHostdataFill = 16 << 20
 
 // write writes the copy of the data file rel.
 func (h *hiera) write(rel string, f *outFile) error {

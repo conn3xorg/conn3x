@@ -62,7 +62,9 @@ var (
 	// valueInterp is an interpolation in a Hiera value, as Puppet finds it.
 	valueInterp = regexp.MustCompile(`%\{([^}]*)\}`)
 	// callExpr is a function call with a quoted argument, Puppet's pattern.
-	callExpr = regexp.MustCompile(`^(\w+)\((?:'([^']+)'|"([^"]+)")\)$`)
+	// Ruby's ^ and $ match at each line, so a call on any line of the
+	// expression is the expression, as OpenVox reads a%{x\nlookup('k')}b.
+	callExpr = regexp.MustCompile(`(?m)^(\w+)\((?:'([^']+)'|"([^"]+)")\)$`)
 	// nameExpr is a variable, such as facts.os.family or ::fqdn.
 	nameExpr = regexp.MustCompile(`^(?:::)?[a-z_][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)*$`)
 )
@@ -79,6 +81,9 @@ func (h *hiera) interpolate(v any, c *ictx) (out any, why string, refuses bool) 
 				if v == notSet {
 					v = "" // as OpenVox gave for a key no level sets
 				}
+				if why == "" && !c.charge(v) {
+					return nil, c.over(), false
+				}
 				return v, why, refuses
 			}
 		}
@@ -93,7 +98,7 @@ func (h *hiera) interpolate(v any, c *ictx) (out any, why string, refuses bool) 
 			}
 			b.WriteString(t)
 			if *c.work += len(t) + 1; *c.work > maxInterpWork {
-				return nil, "interpolates more than the converter fills, " + strconv.Itoa(maxInterpWork>>20) + " MB of text", false
+				return nil, c.over(), false
 			}
 		}
 		b.WriteString(x[last:])
@@ -156,15 +161,12 @@ func (h *hiera) expr(e string, c *ictx) (string, string, bool) {
 		if v == notSet {
 			return "", "", false
 		}
-		if s, ok := v.(string); ok {
-			// A lookup's text is interpolated again, as OpenVox did.
-			inner := *c
-			inner.stack = append(slices.Clone(c.stack), arg)
-			t, why, refuses := h.interpolate(s, &inner)
-			if why != "" {
-				return "", why, refuses
-			}
-			return t.(string), "", false
+		// What a lookup returns is interpolated again, text, lists and
+		// hashes alike, as OpenVox did.
+		inner := *c
+		inner.stack = append(slices.Clone(c.stack), arg)
+		if v, why, refuses = h.interpolate(v, &inner); why != "" {
+			return "", why, refuses
 		}
 		t, ok := inspect(v)
 		if !ok {
@@ -219,6 +221,40 @@ func (h *hiera) expr(e string, c *ictx) (string, string, bool) {
 
 // notSet is the value of a key no level sets.
 var notSet any = struct{ notSet bool }{true}
+
+// charge adds the size of v, text and items, to the work c takes, and
+// says whether that's within maxInterpWork. A memo's value counts each
+// time it's used, as what's written holds it each time.
+func (c *ictx) charge(v any) bool {
+	// Each item costs its depth too, as YAML indents it so.
+	var walk func(any, int) bool
+	walk = func(v any, depth int) bool {
+		*c.work += 1 + 2*depth
+		switch x := v.(type) {
+		case string:
+			*c.work += len(x)
+		case []any:
+			for _, e := range x {
+				if !walk(e, depth+1) {
+					return false
+				}
+			}
+		case map[string]any:
+			for k, e := range x {
+				if *c.work += len(k); !walk(e, depth+1) {
+					return false
+				}
+			}
+		}
+		return *c.work <= maxInterpWork
+	}
+	return walk(v, 0)
+}
+
+// over is why interpolation that took more than maxInterpWork stops.
+func (c *ictx) over() string {
+	return "interpolates more than the converter fills, " + strconv.Itoa(maxInterpWork>>20) + " MB of text and values"
+}
 
 // valueOf is the value of key Puppet's lookup gives in context c, notSet
 // where no level sets it, interpolated once.
@@ -298,6 +334,27 @@ func (h *hiera) value(key string, c *ictx) (any, string, bool) {
 	return v, "", false
 }
 
+// rubyFloat is x as Ruby's Float#to_s writes it: 1.0, 0.5, and with an
+// exponent below 1e-4 or from 1e16, 1.0e-06 and 1.0e+20.
+func rubyFloat(x float64) string {
+	a := x
+	if a < 0 {
+		a = -a
+	}
+	if a != 0 && (a < 1e-4 || a >= 1e16) {
+		t := strconv.FormatFloat(x, 'e', -1, 64)
+		if m, e, ok := strings.Cut(t, "e"); ok && !strings.Contains(m, ".") {
+			t = m + ".0e" + e
+		}
+		return t
+	}
+	t := strconv.FormatFloat(x, 'f', -1, 64)
+	if !strings.Contains(t, ".") {
+		t += ".0"
+	}
+	return t
+}
+
 // plainASCII is whether s needs no escape where Ruby inspects it: printable
 // ASCII without a quote or backslash.
 func plainASCII(s string) bool {
@@ -318,17 +375,22 @@ func inspect(v any) (string, bool) {
 	case bool:
 		return strconv.FormatBool(x), true
 	case float64:
-		// As Ruby writes it only where Go writes the same, such as 1.5.
-		t := strconv.FormatFloat(x, 'f', -1, 64)
-		return t, strings.Contains(t, ".") && len(t) < 16
+		return rubyFloat(x), true
 	case []any:
 		var parts []string
 		for _, e := range x {
-			s, ok := e.(string)
-			if !ok || !plainASCII(s) {
+			switch y := e.(type) {
+			case string:
+				if !plainASCII(y) {
+					return "", false
+				}
+				parts = append(parts, `"`+y+`"`)
+			case int64, float64, bool:
+				t, _ := inspect(y)
+				parts = append(parts, t)
+			default:
 				return "", false
 			}
-			parts = append(parts, `"`+s+`"`)
 		}
 		return "[" + strings.Join(parts, ", ") + "]", true
 	case map[string]any:
