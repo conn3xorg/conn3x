@@ -88,17 +88,18 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Dotted keys Puppet reads apart from text: a part of digits, which
-		// it takes as a number, and one with a space, which it strips.
+		// it takes as a number even with a leading : or + or too big for an
+		// int, and one with a space, which it strips.
 		reviewed := map[string]bool{}
 		for _, r := range res.Review {
 			name := strings.TrimSuffix(strings.TrimPrefix(r.Task, "File[/srv/conn3x-fixture/"), "]")
-			if class == "lookup::strict" || name != "numbered" && name != "spaced" {
+			if class == "lookup::strict" || !strings.HasPrefix(name, "numbered") && name != "spaced" {
 				t.Fatalf("%s: review %v", run, r)
 			}
 			reviewed[name] = true
 		}
-		if class != "lookup::strict" && len(reviewed) != 2 {
-			t.Errorf("%s: left %v for review, want numbered and spaced", run, reviewed)
+		if class != "lookup::strict" && len(reviewed) != 5 {
+			t.Errorf("%s: left %v for review, want the four numbered and spaced", run, reviewed)
 		}
 		f, diags := hclsyntax.ParseConfig(res.HCL, "lookup.tf", hcl.InitialPos)
 		if diags.HasErrors() {
@@ -515,5 +516,33 @@ func TestConvertClassNoHiera(t *testing.T) {
 	}
 	if _, err := convertRepo(t, map[string]string{"hiera.yaml": "version: [\n", "modules/a/manifests/init.pp": "class a { }\n"}); err == nil || !strings.Contains(err.Error(), "reading the control repo's Hiera") {
 		t.Errorf("a hiera.yaml YAML refuses: %v", err)
+	}
+}
+
+// A part of a dotted key Puppet reads as an Integer indexes a list: out of
+// range or below 0 it finds nothing; :1 (which Ruby reads as 0) and a number
+// too big for an int go to review; any other part is Puppet's type error.
+func TestDigValueList(t *testing.T) {
+	l := []any{"zero", "one"}
+	for k, want := range map[string]string{
+		"1":                    "one",
+		"+1":                   "one",
+		"2":                    "",
+		"-1":                   "",
+		":1":                   "review",
+		"99999999999999999999": "review",
+		"x":                    "review",
+	} {
+		v, ok, why := digValue(l, []string{k})
+		got := ""
+		switch {
+		case why != "":
+			got = "review"
+		case ok:
+			got = v.(string)
+		}
+		if got != want {
+			t.Errorf("%s: %q, %v, %q; want %s", k, v, ok, why, want)
+		}
 	}
 }

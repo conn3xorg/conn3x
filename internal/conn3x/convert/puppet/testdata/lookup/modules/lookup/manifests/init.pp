@@ -2,7 +2,8 @@
 # common.yaml, set per node, unset so the default is used, set to ~,
 # typed, from the module's own data, and looked up with lookup(), with
 # a default and without one, and by a dotted key, with a part of
-# digits and with a space after a dot.
+# digits (also with a leading : or +, and too big for an int) and with
+# a space after a dot.
 class lookup (
   String $common = 'default common',
   String $node = 'default node',
@@ -19,6 +20,9 @@ class lookup (
   $dotted = lookup('lookup::settings.colour', undef, undef, 'dotted default')
   $dotted_missing = lookup('lookup::settings.nope', undef, undef, 'dotted default')
   $numbered = lookup('lookup::numbered.1', undef, undef, 'numbered default')
+  $numbered_colon = lookup('lookup::numbered.:1', undef, undef, 'numbered default')
+  $numbered_plus = lookup('lookup::numbered.+1', undef, undef, 'numbered default')
+  $numbered_big = lookup('lookup::numbered.99999999999999999999', undef, undef, 'numbered default')
   $spaced = lookup('lookup::settings. colour', undef, undef, 'spaced default')
   file { '/srv/conn3x-fixture/common': content => $common }
   file { '/srv/conn3x-fixture/node': content => $node }
@@ -36,5 +40,8 @@ class lookup (
   file { '/srv/conn3x-fixture/dotted': content => $dotted }
   file { '/srv/conn3x-fixture/dotted_missing': content => $dotted_missing }
   file { '/srv/conn3x-fixture/numbered': content => $numbered }
+  file { '/srv/conn3x-fixture/numbered_colon': content => $numbered_colon }
+  file { '/srv/conn3x-fixture/numbered_plus': content => $numbered_plus }
+  file { '/srv/conn3x-fixture/numbered_big': content => $numbered_big }
   file { '/srv/conn3x-fixture/spaced': content => $spaced }
 }
