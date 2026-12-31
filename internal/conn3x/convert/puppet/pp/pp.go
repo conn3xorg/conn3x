@@ -119,7 +119,8 @@ const (
 	Node
 	// Resource is a resource declaration: Name is the type as written
 	// (package, apt::source, or class for a resource-like class), and
-	// Bodies are its titles and attributes, one per title or array of them.
+	// Bodies are its titles and attributes, one per title or array of them,
+	// each with the attributes of a default: body it doesn't set itself.
 	Resource
 	// Defaults are resource defaults, File { mode => '0644' }: Name is the
 	// type as written, and Bodies holds one Body with no Title.
@@ -201,11 +202,15 @@ type Branch struct {
 	Body    []Stmt
 }
 
-// Refusal is a line and what's on it the reader doesn't take.
+// Refusal is a line and what's on it the reader doesn't take. Runs is
+// whether what's refused may run code that declares classes or
+// resources: it isn't plain (see plain), or it calls include, contain or
+// require. It's set for a statement, an attribute and a parameter.
 type Refusal struct {
 	File string
 	Line int
 	Why  string
+	Runs bool
 }
 
 func (r Refusal) String() string { return r.File + ":" + strconv.Itoa(r.Line) + ": " + r.Why }
@@ -274,7 +279,7 @@ var valueFuncs = map[string]bool{"lookup": true, "epp": true, "template": true, 
 // Read reads src, a Puppet manifest, as the file name.
 func Read(name, src string) File {
 	whole := func(line int, why string) File {
-		return File{Name: name, Refused: []Refusal{{name, line, why}}}
+		return File{Name: name, Refused: []Refusal{{File: name, Line: line, Why: why}}}
 	}
 	if len(src) > maxSize {
 		return whole(1, "is larger than "+strconv.Itoa(maxSize)+" bytes")
@@ -298,7 +303,7 @@ func Read(name, src string) File {
 		p.fail(t.line, "has "+describe(t)+" with nothing open")
 	}
 	if p.more > 0 {
-		p.refused = append(p.refused, Refusal{name, p.moreLine, "has " + strconv.Itoa(p.more) + " more things the reader doesn't take"})
+		p.refused = append(p.refused, Refusal{File: name, Line: p.moreLine, Why: "has " + strconv.Itoa(p.more) + " more things the reader doesn't take"})
 	}
 	if p.fatal {
 		stmts = nil
@@ -346,7 +351,7 @@ func (p *parser) is(n int, text string) bool {
 }
 
 func (p *parser) refuse(line int, why string) Refusal {
-	r := Refusal{p.file, line, why}
+	r := Refusal{File: p.file, Line: line, Why: why}
 	if len(p.refused) < maxRefusals {
 		p.refused = append(p.refused, r)
 	} else {
@@ -361,7 +366,7 @@ func (p *parser) refuse(line int, why string) Refusal {
 // fail refuses the whole file: its one refusal is why.
 func (p *parser) fail(line int, why string) {
 	if !p.fatal {
-		p.refused = []Refusal{{p.file, line, why}}
+		p.refused = []Refusal{{File: p.file, Line: line, Why: why}}
 		p.more = 0
 	}
 	p.fatal = true
@@ -435,6 +440,9 @@ func (p *parser) stmts(top bool) []Stmt {
 			p.i = start
 			p.resync()
 			p.refuse(r.line, r.why)
+			if n := len(p.refused); n > refused {
+				p.refused[n-1].Runs = runs(p.toks[start:p.i])
+			}
 			out = append(out, Stmt{Kind: Unknown, Line: p.toks[start].line, Why: r.why, Plain: plain(p.toks[start:p.i])})
 			continue
 		}
@@ -477,6 +485,27 @@ func init() {
 		Struct Timespan Timestamp Tuple Undef Variant`) {
 		dataTypes[t] = true
 	}
+}
+
+// runs is whether toks, a value the reader skipped, may run code that
+// declares classes or resources, as a template does: they aren't plain,
+// or call include, contain, require or hiera_include, which plain lets
+// pass.
+func runs(toks []token) bool {
+	if !plain(toks) {
+		return true
+	}
+	for _, t := range toks {
+		if t.kind == tName && (t.text == "include" || t.text == "contain" || t.text == "require" || t.text == "hiera_include") {
+			return true
+		}
+		for _, p := range t.parts {
+			if p.interp && runs(p.toks) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // plain is whether every token of a statement the reader skipped is one
@@ -729,7 +758,9 @@ func (p *parser) definition(top bool, kind StmtKind) (Stmt, *refusal) {
 				if !p.is(0, ",") && !p.is(0, ")") {
 					return Stmt{}, r
 				}
-				s.Refused = append(s.Refused, p.refuse(r.line, r.why))
+				rf := p.refuse(r.line, r.why)
+				rf.Runs = runs(p.toks[start:p.i])
+				s.Refused = append(s.Refused, rf)
 			} else {
 				s.Params = append(s.Params, prm)
 			}
@@ -1106,6 +1137,7 @@ func isRef(v Value, arrays bool) bool {
 func (p *parser) resource() (Stmt, *refusal) {
 	t := p.next()
 	s := Stmt{Kind: Resource, Line: t.line, Name: strings.TrimPrefix(t.text, "::")}
+	var defaults *Body
 	open := p.next()
 	if r := p.enter(open.line); r != nil {
 		return Stmt{}, r
@@ -1117,12 +1149,18 @@ func (p *parser) resource() (Stmt, *refusal) {
 			p.fail(open.line, "has no } to close the { on line "+strconv.Itoa(open.line))
 			return Stmt{}, &refusal{open.line, "fatal"}
 		}
-		if tt.kind == tName && tt.text == "default" && p.is(1, ":") {
-			return Stmt{}, &refusal{tt.line, "sets defaults in the declaration with default:, which the reader doesn't take"}
+		isDefault := tt.kind == tName && tt.text == "default" && p.is(1, ":")
+		if isDefault && defaults != nil {
+			return Stmt{}, &refusal{tt.line, "has a second default: body"}
 		}
-		title, r := p.expr()
-		if r != nil {
-			return Stmt{}, &refusal{r.line, "has a title that " + r.why}
+		var title Value
+		if isDefault {
+			p.next()
+		} else {
+			var r *refusal
+			if title, r = p.expr(); r != nil {
+				return Stmt{}, &refusal{r.line, "has a title that " + r.why}
+			}
 		}
 		if r := p.expect(":"); r != nil {
 			return Stmt{}, r
@@ -1131,7 +1169,11 @@ func (p *parser) resource() (Stmt, *refusal) {
 		if r := p.attrs(&b); r != nil {
 			return Stmt{}, r
 		}
-		s.Bodies = append(s.Bodies, b)
+		if isDefault {
+			defaults = &b
+		} else {
+			s.Bodies = append(s.Bodies, b)
+		}
 		if p.is(0, ";") {
 			p.next()
 		} else if !p.is(0, "}") {
@@ -1141,6 +1183,23 @@ func (p *parser) resource() (Stmt, *refusal) {
 	p.next()
 	if len(s.Bodies) == 0 {
 		return Stmt{}, &refusal{t.line, "declares " + s.Name + " with no title"}
+	}
+	if defaults != nil {
+		// A default: body gives every other body of the declaration the
+		// attributes it doesn't set itself, wherever it's written.
+		for i := range s.Bodies {
+			b := &s.Bodies[i]
+			set := map[string]bool{}
+			for _, a := range b.Attrs {
+				set[a.Name] = true
+			}
+			for _, a := range defaults.Attrs {
+				if !set[a.Name] {
+					b.Attrs = append(b.Attrs, a)
+				}
+			}
+			b.Refused = append(b.Refused, defaults.Refused...)
+		}
 	}
 	return s, nil
 }
@@ -1192,7 +1251,9 @@ func (p *parser) attrs(b *Body) *refusal {
 		if why != "" {
 			p.i, p.depth = start, depth
 			p.skipTo(",", ";")
-			b.Refused = append(b.Refused, p.refuse(n.line, why))
+			r := p.refuse(n.line, why)
+			r.Runs = runs(p.toks[start:p.i])
+			b.Refused = append(b.Refused, r)
 		}
 		if p.is(0, ",") {
 			p.next()

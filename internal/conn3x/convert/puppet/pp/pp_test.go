@@ -5,6 +5,8 @@ package pp
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -519,8 +521,15 @@ REFUSED f.pp:1: overrides Package's attributes, which the reader doesn't take
 	{"unknown function in a title", "package { sprintf('%s', $x): }\n", `1: UNKNOWN has a title that calls sprintf, a function the reader doesn't take
 REFUSED f.pp:1: has a title that calls sprintf, a function the reader doesn't take
 `},
-	{"default body", "file { default: mode => '0644'; '/a': }\n", `1: UNKNOWN sets defaults in the declaration with default:, which the reader doesn't take
-REFUSED f.pp:1: sets defaults in the declaration with default:, which the reader doesn't take
+	{"default body", "file { default: mode => '0644', owner => 'a'; '/a': ; '/b': owner => 'b' }\n", `1: file { 1:"/a": mode => "0644", owner => "a"; 1:"/b": owner => "b", mode => "0644" }
+`},
+	{"default body last", "file { '/a': ; default: mode => '0644' }\n", `1: file { 1:"/a": mode => "0644" }
+`},
+	{"default body refused", "file { default: mode +> '0644'; '/a': }\n", `1: file { 1:"/a": [refused 1: adds to mode with +>, which the reader doesn't take] }
+REFUSED f.pp:1: adds to mode with +>, which the reader doesn't take
+`},
+	{"two default bodies", "file { default: mode => '0644'; default: owner => 'a'; '/a': }\n", `1: UNKNOWN has a second default: body
+REFUSED f.pp:1: has a second default: body
 `},
 	{"nested definition", "class a {\n  class b { }\n  package { 'c': }\n}\n", `1: class a() {
   2: UNKNOWN defines a class inside a block; the reader takes definitions at the top of a file
@@ -1000,5 +1009,35 @@ func TestReadDuplicateKeyNested(t *testing.T) {
 		if !ok || len(k) > 20*len(src) {
 			t.Errorf("%d-byte key for %d bytes of manifest", len(k), len(src))
 		}
+	}
+}
+
+// An attribute the reader doesn't take runs code when its value calls a
+// function that isn't pure, or include, contain or require, which may
+// declare classes, as a template does.
+func TestRefusalRuns(t *testing.T) {
+	f := Read("f.pp", "file { '/a':\n  content => inline_template('x'),\n  mode +> 'x',\n  owner => split('a', 'b'),\n  group => include('y'),\n  backup => \"${inline_epp('z')}\",\n}\n")
+	got := map[string]bool{}
+	for _, r := range f.Stmts[0].Bodies[0].Refused {
+		got[strings.Fields(r.Why)[0]] = r.Runs
+	}
+	want := map[string]bool{"content": true, "adds": false, "owner": false, "group": true, "backup": true}
+	if !maps.Equal(got, want) {
+		t.Errorf("runs %v, want %v", got, want)
+	}
+}
+
+// So does a parameter's default, and a statement, the same way.
+func TestRefusalRunsParams(t *testing.T) {
+	f := Read("f.pp", "class a ($x = m::f(), $y = split('a', 'b'), $v = hiera_include('c')) {\n  $z = m::g()\n  $w = split('a', 'b')\n}\n")
+	var got []bool
+	for _, r := range f.Stmts[0].Refused {
+		got = append(got, r.Runs)
+	}
+	for _, r := range f.Refused[len(f.Stmts[0].Refused):] {
+		got = append(got, r.Runs)
+	}
+	if want := []bool{true, false, true, true, false}; !slices.Equal(got, want) {
+		t.Errorf("runs %v, want %v", got, want)
 	}
 }

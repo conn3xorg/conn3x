@@ -28,6 +28,7 @@
 #   sh puppet.gen.sh facts > facts-debian.openvox.json (facts-rocky.openvox.json
 #     on Rocky Linux; facts-debian-arm64 and facts-rocky-arm64 are the
 #     same on an arm64 host, recorded by hand, as CI runs on x86_64)
+#   sh puppet.gen.sh defaults > defaults.openvox.json (Debian only)
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -157,6 +158,17 @@
 # file it left holds, by its path there, and the order it evaluated its
 # files and execs in. Like order, it changes the host, so run it in a
 # container. Needs ip, from iproute2 or iproute.
+#
+# defaults: each class of the fixture modules defaults/ and inh/ of the
+# control repo defaults/, applied alone with /srv/conn3x-fixture made
+# afresh: whether the run succeeded, and if not the first error, files,
+# lines and node left out; each file it left there, by name, with its
+# mode, owner and content; the order it evaluated its files and execs
+# in; and what its execs wrote to the log. That settles which resources
+# a type's defaults and a default: body reach, by dynamic scope and
+# not, and what a class sees of the class it inherits and takes from the
+# scope that declared that class first. Like order, it
+# changes the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -620,8 +632,40 @@ facts)
 	rm -rf "$fixture"
 	printf '\n  }\n}\n'
 	;;
+defaults)
+	fixture=/srv/conn3x-fixture
+	printf '{'
+	sep=''
+	for class in defaults::same defaults::multi defaults::multi_same defaults::define defaults::define_late \
+		defaults::define_class defaults::meta defaults::notify defaults::before defaults::fact \
+		defaults::reach defaults::reach_after defaults::block defaults::block_last defaults::block_both \
+		defaults::exec_path defaults::grow defaults::hidden defaults::deep defaults::deep_define \
+		defaults::deep_class defaults::deep_rd defaults::deep_pi defaults::late_reach defaults::dup_branches \
+		defaults::tmpl defaults::tmpl_epp defaults::tmpl_file defaults::tmpl_skip defaults::param defaults::param_fn \
+		defaults::param_define defaults::param_skip \
+		inh inh::reader inh::multi inh::res inh::both inh::first inh::reach inh::reach_late \
+		inh::reach_define inh::reach_exec inh::hidden inh::deep; do
+		rm -rf "$fixture"
+		mkdir -p "$fixture"
+		ok=true
+		out=$("$puppet" apply --environmentpath "$PWD" --environment defaults --color=false \
+			--verbose --evaltrace --detailed-exitcodes -e "include $class" 2>&1) || case $? in 2) ;; *) ok=false ;; esac
+		err=$(printf '%s\n' "$out" | sed -n 's/^Error: //p' | head -1 |
+			sed 's/ at (file: [^)]*)//g; s/ (file: [^)]*)//g; s/ on node [^ ]*$//; s/\\/\\\\/g; s/"/\\"/g')
+		files=$("$ruby" -rjson -retc -e 'puts JSON.generate(Dir[File.join(ARGV[0], "*")].sort.reject { |f| File.basename(f) == "log" }.to_h { |f|
+			s = File.stat(f)
+			[File.basename(f), {"mode" => format("%o", s.mode & 07777), "owner" => Etc.getpwuid(s.uid).name, "content" => File.read(f)}] })' "$fixture")
+		order=$(printf '%s\n' "$out" | sed -n 's#^Info: .*/\(\(Exec\|File\)\[.*\]\): Starting to evaluate the resource.*#"\1"#p' | paste -sd, -)
+		log=''
+		[ -f "$fixture/log" ] && log=$(sed 's/.*/"&"/' "$fixture/log" | paste -sd, -)
+		printf '%s\n  "%s": {"ok": %s, "error": "%s", "files": %s, "order": [%s], "log": [%s]}' "$sep" "$class" "$ok" "$err" "$files" "$order" "$log"
+		sep=','
+	done
+	rm -rf "$fixture"
+	printf '\n}\n'
+	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias|templates|templates_erb|facts" >&2
+	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias|templates|templates_erb|facts|defaults" >&2
 	exit 2
 	;;
 esac

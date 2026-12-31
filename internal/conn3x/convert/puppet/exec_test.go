@@ -119,7 +119,7 @@ func TestExecCases(t *testing.T) {
 		{"unqualified guard", "exec { 'x': command => '/bin/true', onlyif => 'test -d /x', unless => '/bin/false' }", "review Class[a] modules/a/manifests/init.pp:2 Exec[x] has \"test\" to run, which isn't fully qualified, and no path, so Puppet refuses the catalog\n"},
 		{"quoted program", "exec { 'x': command => '\"/opt/my app/run\" --now', creates => '/x' }", "step exec_x\n"},
 		{"shell provider", "exec { 'x': command => 'make', creates => '/x', provider => shell }", "step exec_x\n"},
-		{"defaults may set path", "Exec { path => '/bin' }\n  exec { 'x': command => 'make', creates => '/x' }", "review Exec[x] modules/a/manifests/init.pp:3 may be changed by"},
+		{"defaults may set path", "Exec { path => '/bin' }\n  exec { 'x': command => 'make', creates => '/x' }", "step exec_x\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := summary(t, map[string]string{"a/manifests/init.pp": "class a {\n  " + c.body + "\n}\n"})
