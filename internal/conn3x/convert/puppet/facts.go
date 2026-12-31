@@ -517,37 +517,47 @@ func (s *scope) hieraOnHosts(key string, dig []string, sets []setAt, auto bool) 
 // hierarchy's placeholders can't be filled from h's certname and facts.
 func (c *catalog) hieraFor(h string, at map[string]any) (val any, found, filled bool) {
 	for _, line := range c.hiera.lines {
-		p := line
-		for _, m := range placeholder.FindAllStringSubmatch(line, -1) {
-			fill := h
-			if m[1] != certname {
-				fill = ""
-				for fact := range factVars {
-					if factVar(fact) != m[1] {
-						continue
-					}
-					var keys []pp.Value
-					for _, k := range strings.Split(fact, ".") {
-						keys = append(keys, pp.Value{Kind: pp.String, Str: k})
-					}
-					switch x, _ := dig(c.facts[h], keys); x := x.(type) {
-					case string:
-						fill = x
-					case int64:
-						fill = strconv.FormatInt(x, 10)
-					}
-				}
-			}
-			if !pathValue.MatchString(fill) {
-				return nil, false, false
-			}
-			p = strings.ReplaceAll(p, m[0], fill)
+		p, ok := fillLine(line, h, c.facts[h])
+		if !ok {
+			return nil, false, false
 		}
 		if v, ok := at[p]; ok {
 			return v, true, true
 		}
 	}
 	return nil, false, true
+}
+
+// fillLine is the data file line names on the host certname, with facts,
+// or false when a placeholder can't be filled so.
+func fillLine(line, cert string, facts map[string]any) (string, bool) {
+	p := line
+	for _, m := range placeholder.FindAllStringSubmatch(line, -1) {
+		fill := cert
+		if m[1] != certname {
+			fill = ""
+			for fact := range factVars {
+				if factVar(fact) != m[1] {
+					continue
+				}
+				var keys []pp.Value
+				for _, k := range strings.Split(fact, ".") {
+					keys = append(keys, pp.Value{Kind: pp.String, Str: k})
+				}
+				switch x, _ := dig(facts, keys); x := x.(type) {
+				case string:
+					fill = x
+				case int64:
+					fill = strconv.FormatInt(x, 10)
+				}
+			}
+		}
+		if !pathValue.MatchString(fill) {
+			return "", false
+		}
+		p = strings.ReplaceAll(p, m[0], fill)
+	}
+	return p, true
 }
 
 // placeholder is a hostdata placeholder in a hierarchy line.

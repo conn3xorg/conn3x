@@ -43,7 +43,13 @@ func (c *catalog) hieraGap() string {
 	if c.hiera == nil {
 		return "the control repo has no hiera.yaml for the converter to read"
 	}
-	for _, r := range c.hiera.res.Review {
+	return c.hiera.gap()
+}
+
+// gap is why a level or lookup_options the converter left for review may
+// set a key it read, or "".
+func (h *hiera) gap() string {
+	for _, r := range h.res.Review {
 		// Those are of one key, which fromHiera answers for; a pattern or
 		// a level may be of any.
 		if t := r.Task; t == "key lookup_options" || !strings.HasPrefix(t, "key ") && (!strings.HasPrefix(t, "lookup_options for ") || strings.HasPrefix(t, "lookup_options for ^")) {

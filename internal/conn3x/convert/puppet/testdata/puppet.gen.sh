@@ -31,6 +31,7 @@
 #   sh puppet.gen.sh defaults > defaults.openvox.json (Debian only)
 #   sh puppet.gen.sh control > control.openvox.json (Debian only)
 #   sh puppet.gen.sh each > each.openvox.json (Debian only)
+#   sh puppet.gen.sh ctlhiera > ctlhiera.openvox.json (Debian only)
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -202,6 +203,16 @@
 # in what order, what its parameters take, by index and over a hash,
 # what it may assign and see, and what Puppet refuses. Like order, it
 # changes the host, so run it in a container.
+#
+# ctlhiera: the control repo ctlhiera/, whose main manifest classifies
+# each node from Hiera, with lookup() and .include, hiera_include, each
+# and include, applied as each node named below with --certname, the way
+# control applies its repos and recorded the same way. Its Hiera has a
+# level per certname, one per os.family, which this host's facts fill,
+# and common.yaml, so that settles which classes each node gets, from
+# which levels, by which merge, lookup_options and default, in what
+# order against the node's own include, and what Puppet refuses. Like
+# order, it changes the host, so run it in a container.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -723,6 +734,26 @@ each)
 		log=''
 		[ -f "$fixture/log" ] && log=$(sed 's/.*/"&"/' "$fixture/log" | paste -sd, -)
 		printf '%s\n  "%s %s": {"ok": %s, "error": "%s", "files": %s, "order": [%s], "log": [%s]}' "$sep" "$class" "$node" "$ok" "$err" "$files" "$order" "$log"
+		sep=','
+	done
+	rm -rf "$fixture"
+	printf '\n}\n'
+	;;
+ctlhiera)
+	fixture=/srv/conn3x-fixture
+	printf '{'
+	sep=''
+	for node in first1 first2 uniq1 deep1 hash1 opts1 optfirst1 hinc1 hopts1 each1 incl1 dflt1 nodef1 str1 \
+		notype1 typed1 single1 web1 plain2 bad1 unk1 dup1; do
+		rm -rf "$fixture"
+		mkdir -p "$fixture"
+		ok=true
+		out=$("$puppet" apply --environmentpath "$PWD" --environment ctlhiera --certname "$node" --color=false \
+			--verbose --evaltrace --detailed-exitcodes < /dev/null 2>&1) || case $? in 2) ;; *) ok=false ;; esac
+		err=$(printf '%s\n' "$out" | sed -n 's/^Error: //p' | head -1 |
+			sed 's/ (file: [^)]*)//g; s/ on node [^ ]*$//; s/\\/\\\\/g; s/"/\\"/g')
+		order=$(printf '%s\n' "$out" | sed -n 's#^Info: .*/File\[/srv/conn3x-fixture/\(.*\)\]: Starting to evaluate the resource.*#"\1"#p' | paste -sd, -)
+		printf '%s\n  "ctlhiera %s": {"ok": %s, "error": "%s", "order": [%s]}' "$sep" "$node" "$ok" "$err" "$order"
 		sep=','
 	done
 	rm -rf "$fixture"

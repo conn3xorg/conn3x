@@ -370,12 +370,13 @@ func TestConvertRepoWithoutInventory(t *testing.T) {
 }
 
 // Code the converter doesn't follow in the main manifest leaves what it may
-// change for review: Hiera-driven classification or an include in a
-// branch on every circuit, and node-scope code on that node's hosts.
+// change for review: Hiera-driven classification it can't settle or an
+// include in a branch on every circuit, and node-scope code on that
+// node's hosts.
 func TestConvertRepoReview(t *testing.T) {
 	for site, want := range map[string]string{
-		"hiera_include('classes')\nnode default { include a }\n":                            "calls hiera_include, a function the reader doesn't take, which may declare classes",
-		"lookup('classes', {merge => unique}).include\nnode default { include a }\n":        "calls lookup, a function the reader doesn't take, which may declare classes",
+		"hiera_include('classes')\nnode default { include a }\n":                            "gets its classes from Hiera, and the control repo has no hiera.yaml for the converter to read",
+		"lookup('classes', {merge => unique}).include\nnode default { include a }\n":        "or with an options hash, which the converter doesn't read",
 		"if $facts['os']['family'] == 'RedHat' { include a }\nnode default { include a }\n": "has an if that may declare classes",
 		"node default {\n  $x = 1\n  include a\n}\n":                                        "the node-scope variable $x",
 		"node default {\n  class { 'a': p => 1 }\n}\n":                                      "class { } with parameters",

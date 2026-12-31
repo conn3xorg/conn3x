@@ -98,6 +98,7 @@ func compileClass(repo, name, factsFile string, facts map[string]map[string]any)
 type decl struct {
 	name, file string
 	line       int
+	hiera      *classLookup // the classes Hiera gives each node, in place of name
 }
 
 // compileClasses is compileClass for the classes decls, in order, as a

@@ -516,6 +516,15 @@ REFUSED f.pp:1: $x's default calls sprintf, a function the reader doesn't take
 	// refuses the file.
 	{"hash after a statement", "class a {\n  { 'k' => 1 }.each |$k, $v| { }\n  $x = 1\n  { 'k' => 1 }.each |$k, $v| { }\n}\n",
 		"REFUSED f.pp:4: starts a statement with { after another statement, which Puppet refuses as a syntax error\n"},
+	// How Hiera classifies a node: an include of what lookup() or
+	// hiera_include gives.
+	{"classification", "lookup('classes', Array[String], 'unique', []).include\nhiera_include('classes')\ninclude lookup('c')\nlookup('c').include()\n",
+		`1: include(lookup("classes", Array[String], "unique", []))
+2: include(hiera_include("classes"))
+3: include(lookup("c"))
+4: UNKNOWN has '(' after a statement on the same line
+REFUSED f.pp:4: has '(' after a statement on the same line
+`},
 	// What the reader doesn't take about an each refuses it whole.
 	{"each refused", "$l.each |$x = 1| { }\neach($a, $b) |$x| { }\n$l.each\n$x = $l.each |$y| { }\n$l.each |$x| { } -> File['a']\n$l.map |$x| { }\neach($l) { }\n$l.each |$x = 1, $y| { }\n",
 		`1: UNKNOWN $x's default passes a lambda, which the reader doesn't take
@@ -709,7 +718,7 @@ REFUSED f.pp:1: has the bare word foo where a statement goes
   1: File { mode => "0644" }
 }
 2: node default {
-  2: UNKNOWN calls lookup, a function the reader doesn't take
+  2: include(lookup("classes", Array[String], "unique"))
 }
 3: each $c |$x| plain=true {
   3: include($x)
@@ -726,7 +735,6 @@ REFUSED f.pp:1: has the bare word foo where a statement goes
 8: each $m |$k| plain=true {
   8: UNKNOWN has a value where a statement goes
 }
-REFUSED f.pp:2: calls lookup, a function the reader doesn't take
 REFUSED f.pp:4: collects resources with <| |>, which the reader doesn't take
 REFUSED f.pp:5: collects resources with <| |>, which the reader doesn't take
 REFUSED f.pp:6: overrides Exec's attributes, which the reader doesn't take
@@ -917,9 +925,7 @@ func TestPlain(t *testing.T) {
 		src   string
 		plain bool
 	}{
-		{"lookup('classes', Array[String], 'unique').include\n", true},
 		{"$classes.each |$c| { include $c }\n", true},
-		{"hiera_include('classes')\n", true},
 		{"if versioncmp($facts['puppetversion'], '7') > 0 { $x.each |$y| { include $y } }\n", true},
 		{"$h.each |$k, $v| { if $v == 'x' { include $k } else { contain $k } }\n", true},
 		{"['b'].each |$p| { Package[$p] -> Package['a'] }\n", false},
@@ -948,7 +954,6 @@ func TestPlain(t *testing.T) {
 		{"$x = @(EOT)\n  ${create_resources('class', $h)}\n  | EOT\n", false},
 		{"Array[String] { a => 1 }\n", false},
 		{"$l.each |$c| { tag($c) }\n", false},
-		{"lookup('classes', {merge => unique}).include\n", true},
 		{"lookup('x', Hash, {'strategy' => 'deep'}).each |$k, $v| { include $k }\n", true},
 		{"$x = \"${upcase($y)}-${facts['os']['family']}\"\n", true},
 		{"notice('x')\n", true},

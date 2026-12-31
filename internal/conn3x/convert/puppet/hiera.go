@@ -143,6 +143,8 @@ type hiera struct {
 	layerOf map[string]string
 	left    map[string]string
 	merged  map[string]bool
+	// mergeAt is the merge each data file's lookup_options give a key.
+	mergeAt map[string][]setAt
 	none    bool // no hiera.yaml in the repo or its modules
 }
 
@@ -200,7 +202,7 @@ func ConvertHiera(repo string) (convert.Result, error) {
 // ConvertHiera describes, and keeps what convert puppet -class looks up.
 func loadHiera(root *os.Root) (*hiera, error) {
 	h := &hiera{root: root, res: convert.Result{Unit: "Hiera key", Files: map[string][]byte{}}, vars: map[string]string{}, copied: map[string]bool{},
-		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}}
+		keys: map[string][]setAt{}, layerOf: map[string]string{}, left: map[string]string{}, merged: map[string]bool{}, mergeAt: map[string][]setAt{}}
 	h.res.Notes = append(h.res.Notes, convert.Issue{Task: "global layer", File: "hiera.yaml", Reason: GlobalLayer})
 	mods, err := h.modules()
 	if err != nil {
@@ -649,11 +651,14 @@ func (h *hiera) lookupOptions(rel string, e entry, mod string) map[string]any {
 		}
 		out[k] = m[k]
 		// mergeOnly took it: { merge: NAME } or { merge: { strategy: NAME } }.
-		if o := m[k].(map[string]any)["merge"]; o != "first" {
-			if l, ok := o.(map[string]any); !ok || l["strategy"] != "first" {
-				h.merged[k] = true
-			}
+		o := m[k].(map[string]any)["merge"]
+		if l, ok := o.(map[string]any); ok {
+			o = l["strategy"]
 		}
+		if o != "first" {
+			h.merged[k] = true
+		}
+		h.mergeAt[k] = append(h.mergeAt[k], setAt{rel, o})
 	}
 	return out
 }
