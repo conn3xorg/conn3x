@@ -572,3 +572,83 @@ func TestConvertClassTemplateHashKeys(t *testing.T) {
 		t.Errorf("read %d keys", reads)
 	}
 }
+
+// A template's tags may run code that declares a class only when they do
+// more than read, print and test variables and walk lists; one the
+// readers refuse counts as one that may.
+func TestTagsRun(t *testing.T) {
+	for _, c := range []struct {
+		src  string
+		ruby bool
+		runs bool
+	}{
+		{"<%= @l.join(',') %>\n", true, false},
+		{"u<%= @nope %>", true, false},
+		{"<%= scope['a::b'] %><%= scope.lookupvar('x').upcase %>", true, false},
+		{"<% if @a == 'x' && !@b.empty? -%>y<% else %>n<% end %>", true, false},
+		{"<% @l.sort.each do |i| -%><%= i.strip %>, <%= i + ', ' + i.upcase %><% if i == 'a' || !i.empty? %>x<% end %><% end %>", true, false},
+		{"<%= @l.include?('x') && @h.keys.first.to_s.length != 2 %><%= @l[0] + scope['l'][1] %><%= (nil) %>", true, false},
+		{"<%= 'x' if @a %>", true, true},
+		{"<%= @l.size==1 %>", true, true},
+		{"<%= 1.to_s %>", true, true},
+		{"<%= @a\n %><%= @b\n+ @c %>", true, true},
+		{"<%= ?' + scope.call_function(\"include\", [\"b\"]).to_s + ?' %>", true, true},
+		{"<%= /'/ == scope.call_function(\"include\", [\"b\"]) || /'/ %>", true, true},
+		{"<%= ?\" + scope.call_function('include', ['b']).to_s + ?\" %>", true, true},
+		{"<%= <<'E' %>", true, true},
+		{"<% @l.each do |eval| %><%= eval('scope.call_function(\"include\", [\"b\"])') %><% end %>", true, true},
+		{"<% @l.each do |eval| %><%= eval 'x' %><%= eval +'x' %><% end %>", true, true},
+		{"<% @l.each do |eval| %><%= eval +'x' %><% end %>", true, true},
+		// The list is read before its item is a local: a call.
+		{"<% clear_environment.each do |clear_environment| %><% end %>t", true, true},
+		{"<% fork.to_s.each do |fork| %><% end %>", true, true},
+		{"<% @l.each do |i| %><% i.each do |j| %><%= j %><% end %><% end %>", true, false},
+		{"<% @l.each do |eval| %><%= eval ('x') %><% end %>", true, true},
+		{"<% @l.each do |instance_eval| %><%= 'x'::instance_eval('scope') %><% end %>", true, true},
+		{"<% @l.each do |i| %><%= @x.i %><% end %>", true, true},
+		{"<%= [C, C].max(&:'instance_eval') %>", true, true},
+		{"<%= @l.sort(&:\"instance_eval\") %>", true, true},
+		{"<%= @l.delete('x') %>", true, true},
+		{"<%= @l.sort! %>", true, true},
+		{"<%= @l.uniq! %>", true, true},
+		{"<%= @l << 'MUT' %>", true, true},
+		{"<% scope['newvar'] = 'y' %>", true, true},
+		{"<%= scope['newvar'] = 'y' %>", true, true},
+		{"<%= @x += 'y' %>", true, true},
+		{"<%= @x ||= 'y' %>", true, true},
+		{"<%= @x === 'y' %>", true, true},
+		{"<%= 'a\\'b' %>", true, true},
+		{"<%= \"a#@x\" %>", true, true},
+		{"<%= 'é' %>", true, true},
+		{"<%= @x; @y %>", true, true},
+		{"<%= @x & @y %>", true, true},
+		{"<%# scope.call_function('include', ['x']) %>", true, false},
+		{"<%= scope.call_function('include', ['x']) %>", true, true},
+		{"<% scope.call_function('include', ['x']) %>", true, true},
+		{"<%= scope.function_include(['x']) %>", true, true},
+		{"<%= scope ['x'] %>", true, true},
+		{"<%= include('x') %>", true, true},
+		{"<%= i %>", true, true},
+		{"<%= @l.send(:eval, 'x') %>", true, true},
+		{"<%= @l.map(&:to_s) %>", true, true},
+		{"<%= @l.each { |i| i } %>", true, true},
+		{"<%= Kernel.eval('x') %>", true, true},
+		{"<%= `id` %>", true, true},
+		{"<%= \"#{x}\" %>", true, true},
+		{"<%= $stdout %>", true, true},
+		{"<% x = 1 %>", true, true},
+		{"<% @l.each do |i| %><% end %><%= i %>", true, true},
+		{"a\r\n", true, true},
+		{"<% if $a { %>x<% } else { %><%= $b %><% } %>", false, false},
+		{"<%- | $a = 'x', Array $l = [] | -%><% $l.each |$i| { %><%= $i %><% } %>", false, false},
+		{"<%= $defaults::tmpl_ls::l %>", false, false},
+		{"<% include x %>", false, true},
+		{"<%= $l.join(',') %>", false, true},
+		{"<%= epp('m/x.epp') %>", false, true},
+		{"<%- | $a = template('m/x.erb') | -%>", false, true},
+	} {
+		if got := tagsRun(c.src, c.ruby); got != c.runs {
+			t.Errorf("tagsRun(%q, %v) = %v, want %v", c.src, c.ruby, got, c.runs)
+		}
+	}
+}

@@ -63,6 +63,8 @@ func TestDefaultsMatchOpenVox(t *testing.T) {
 		// A template the converter can't read may include any class.
 		"defaults::tmpl": "which may declare defaults::inner first", "defaults::tmpl_epp": "which may declare defaults::inner first",
 		"defaults::tmpl_file": "which may declare defaults::inner first", "defaults::tmpl_skip": "which may declare defaults::inner first",
+		"defaults::tmpl_call": "which may declare defaults::inner first", "defaults::tmpl_qmark": "which may declare defaults::inner first",
+		"defaults::tmpl_evalloop": "which may declare defaults::inner first",
 		// So may a function or a template in a parameter's default.
 		"defaults::param": "which may declare defaults::inner first", "defaults::param_fn": "which may declare defaults::inner first",
 		"defaults::param_define": "which may declare defaults::inner first", "defaults::param_skip": "which may declare defaults::inner first"}
@@ -76,6 +78,9 @@ func TestDefaultsMatchOpenVox(t *testing.T) {
 		// declares, as Puppet evaluates it once the classes are done, but
 		// the converter keeps it for review all the same.
 		"defaults::deep_rd": "which may declare defaults::inner first"}
+	// A template the converter can't read, but whose tags can't declare a
+	// class, leaves only its own file for review.
+	alone := map[string]string{"defaults::tmpl_join": "tmpl_join", "defaults::tmpl_unset": "tmpl_unset", "defaults::tmpl_list": "tmpl_list"}
 	repo := filepath.Join("testdata", "defaults")
 	for _, class := range slices.Sorted(maps.Keys(recs)) {
 		w := recs[class]
@@ -118,7 +123,11 @@ func TestDefaultsMatchOpenVox(t *testing.T) {
 				}
 				continue
 			}
-			if len(res.Review) > 0 {
+			if f := alone[class]; f != "" {
+				if len(res.Review) != 1 || res.Review[0].Task != "File[/srv/conn3x-fixture/"+f+"]" {
+					t.Errorf("%s, -facts %v: review %v, want only File[/srv/conn3x-fixture/%s]", class, withFacts, res.Review, f)
+				}
+			} else if len(res.Review) > 0 {
 				t.Errorf("%s, -facts %v: review %v", class, withFacts, res.Review)
 				continue
 			}
@@ -129,7 +138,7 @@ func TestDefaultsMatchOpenVox(t *testing.T) {
 				}
 			}
 			for name := range w.Files {
-				if _, ok := got[name]; !ok && class != "defaults::exec_path" {
+				if _, ok := got[name]; !ok && class != "defaults::exec_path" && name != alone[class] {
 					t.Errorf("%s, -facts %v: no step writes %s", class, withFacts, name)
 				}
 			}

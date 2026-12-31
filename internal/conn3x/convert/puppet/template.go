@@ -17,6 +17,7 @@ import (
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/epp"
+	"github.com/opentofu/opentofu/internal/conn3x/convert/erb"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/jinja"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet/pp"
 )
@@ -516,4 +517,114 @@ func (c *catalog) template(res *resource, r *rendered, attrs []attr) []attr {
 	res.notes = append(res.notes, r.notes...)
 	c.hostUsed = c.hostUsed || r.host
 	return attrs
+}
+
+// declaring is the first template or epp call in vs that may run code
+// that declares a class, or "". A template whose tags only read, print
+// and test variables and walk lists can't, so when the converter can't
+// render one, only what it's for stays for review.
+func (c *catalog) declaring(vs ...pp.Value) string {
+	for _, v := range vs {
+		if v.Kind == pp.Call && (v.Str == "template" || v.Str == "epp") && c.mayRun(v) {
+			return v.Str
+		}
+		if f := c.declaring(v.Items...); f != "" {
+			return f
+		}
+		if f := c.declaring(v.Keys...); f != "" {
+			return f
+		}
+		if v.Of != nil {
+			if f := c.declaring(*v.Of); f != "" {
+				return f
+			}
+		}
+	}
+	return ""
+}
+
+// mayRun is whether the template or epp call v may run code: a template
+// it can't name, find or read counts as one that may.
+func (c *catalog) mayRun(v pp.Value) bool {
+	files := v.Items
+	if v.Str == "epp" && len(files) > 0 {
+		// The parameters, declaring walks.
+		files = files[:1]
+	}
+	if len(files) == 0 {
+		return true
+	}
+	for _, f := range files {
+		if f.Kind != pp.String || f.Items != nil {
+			return true
+		}
+		key := v.Str + " " + f.Str
+		runs, ok := c.tmplRuns[key]
+		if !ok {
+			runs = true
+			if mod, rel, ok := tmplPath(f.Str); ok {
+				if raw, why := c.moduleFile(mod, "templates", rel, ""); why == "" && raw != nil {
+					runs = tagsRun(string(raw), v.Str == "template")
+				}
+			}
+			if c.tmplRuns == nil {
+				c.tmplRuns = map[string]bool{}
+			}
+			c.tmplRuns[key] = runs
+		}
+		if runs {
+			return true
+		}
+	}
+	return false
+}
+
+// tagsRun is whether src, an ERB template with ruby, or else an EPP one,
+// may run code: whether it has a tag other than a comment, an if, elsif,
+// else, unless, end or each, a print, or a parameter tag, or one whose
+// code may call a function. One the readers refuse counts as one that may.
+func tagsRun(src string, ruby bool) bool {
+	const runs = "runs"
+	if ruby {
+		var loops []string
+		plain := func(code string) string {
+			if !plainRuby(code, loops) {
+				return runs
+			}
+			return ""
+		}
+		_, why := erb.Parse("", src, erb.Handler{Ruby: true,
+			Print: func(code string, _ bool) (string, string) { return "", plain(code) },
+			Test:  func(code string, _ bool) (bool, string) { return false, plain(code) },
+			Each: func(list, name string, _ bool) (string, string, string) {
+				// Ruby reads the list outside the block, where its item
+				// isn't a local yet but a call.
+				why := plain(list)
+				loops = append(loops, name)
+				return name, "", why
+			},
+			EndEach: func() { loops = loops[:len(loops)-1] }})
+		return why != ""
+	}
+	plain := func(code string) string {
+		if v, why := pp.Expr(code); why != "" || renders(v) != "" {
+			return runs
+		}
+		return ""
+	}
+	_, why, _ := epp.Parse("", src, epp.Handler{
+		Params: func(code string) string {
+			ps, why := pp.Params(code)
+			for _, p := range ps {
+				if p.Default != nil && renders(*p.Default) != "" {
+					return runs
+				}
+			}
+			return why
+		},
+		Print:   func(code string, _ bool) (string, string) { return "", plain(code) },
+		Test:    func(code string, _ bool) (bool, string) { return false, plain(code) },
+		Each:    func(list, name string, _ bool) (string, string, string) { return name, "", plain(list) },
+		EndEach: func() {}})
+	return why != ""
 }

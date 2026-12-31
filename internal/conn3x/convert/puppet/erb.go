@@ -5,7 +5,9 @@ package puppet
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert/erb"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet/pp"
@@ -168,4 +170,124 @@ func (t *eppTmpl) sigil() string {
 		return ""
 	}
 	return "$"
+}
+
+// rubyPure are methods of the strings, lists and hashes Puppet passes a
+// template that change nothing and call nothing back without a block,
+// which plainRuby never lets a tag pass.
+const rubyPure = " join upcase downcase strip to_s to_i length size first last sort uniq include? empty? nil? keys values "
+
+// plainRuby is whether code, the Ruby in an ERB tag, can only read
+// values. It takes an allow-list and nothing else: @x, scope['x'] and
+// scope.lookupvar('x'), an item of loops as a whole value or a method's
+// receiver, true, false and nil, plain literals, a [] read of one,
+// .method of rubyPure, parentheses, commas, ==, !=, &&, ||, a prefix !
+// and +, with spaces and tabs between. Anything else, such as =, <<, ?,
+// :, /, %, $, a constant, a block or a line break, may call a function,
+// or change what Ruby reads after it, so code with it isn't plain.
+func plainRuby(code string, loops []string) bool {
+	wordAt := func(i int) bool {
+		return i < len(code) && (code[i] == '_' || code[i] >= 'a' && code[i] <= 'z' || code[i] >= 'A' && code[i] <= 'Z' || code[i] >= '0' && code[i] <= '9')
+	}
+	word := func(i int) int {
+		for wordAt(i) {
+			i++
+		}
+		return i
+	}
+	lower := func(i int) bool { return i < len(code) && (code[i] == '_' || code[i] >= 'a' && code[i] <= 'z') }
+	// lit is where the literal at i ends, or -1: ASCII 'text' with no '
+	// or \, "text" with no #, " or \, or digits not followed by a name or
+	// a dot.
+	lit := func(i int) int {
+		switch {
+		case i >= len(code):
+		case code[i] == '\'' || code[i] == '"':
+			for j := i + 1; j < len(code); j++ {
+				switch {
+				case code[j] == code[i]:
+					return j + 1
+				case code[j] == '\\' || code[j] >= 0x80 || code[i] == '"' && code[j] == '#':
+					return -1
+				}
+			}
+		case code[i] >= '0' && code[i] <= '9':
+			j := i
+			for j < len(code) && code[j] >= '0' && code[j] <= '9' {
+				j++
+			}
+			if !wordAt(j) && (j >= len(code) || code[j] != '.') {
+				return j
+			}
+		}
+		return -1
+	}
+	for i := 0; i < len(code); {
+		c := code[i]
+		switch {
+		case c == ' ' || c == '\t':
+			i++
+		case c == '@':
+			if !lower(i + 1) {
+				return false
+			}
+			i = word(i + 1)
+		case c == '\'' || c == '"' || c >= '0' && c <= '9':
+			if i = lit(i); i < 0 {
+				return false
+			}
+		case c == '[':
+			// A [] read, or a list, of one literal.
+			if i = lit(i + 1); i < 0 || i >= len(code) || code[i] != ']' {
+				return false
+			}
+			i++
+		case c == '.':
+			j := word(i + 1)
+			if j < len(code) && code[j] == '?' {
+				j++
+			}
+			if !lower(i+1) || !strings.Contains(rubyPure, " "+code[i+1:j]+" ") || j < len(code) && strings.IndexByte("!?=", code[j]) >= 0 {
+				return false
+			}
+			i = j
+		case lower(i):
+			j := word(i)
+			switch w := code[i:j]; {
+			case w == "scope" && strings.HasPrefix(code[j:], "["):
+			case w == "scope" && strings.HasPrefix(code[j:], ".lookupvar("):
+				if j = lit(j + len(".lookupvar(")); j < 0 || j >= len(code) || code[j] != ')' {
+					return false
+				}
+				j++
+			case w == "true" || w == "false" || w == "nil":
+			case slices.Contains(loops, w):
+				// Never in call position: Ruby reads eval 'x' or eval +'x'
+				// as a call even where eval is a block's variable.
+				k := j
+				for k < len(code) && (code[k] == ' ' || code[k] == '\t') {
+					k++
+				}
+				next := code[k:]
+				switch {
+				case k == j && (next == "" || strings.IndexByte(".)],[+", next[0]) >= 0):
+				case next == "" || strings.IndexByte("),", next[0]) >= 0:
+				case strings.HasPrefix(next, "==") || strings.HasPrefix(next, "!=") || strings.HasPrefix(next, "&&") || strings.HasPrefix(next, "||"):
+				case strings.HasPrefix(next, "+ ") || strings.HasPrefix(next, "+\t"):
+				default:
+					return false
+				}
+			default:
+				return false
+			}
+			i = j
+		case strings.HasPrefix(code[i:], "==") || strings.HasPrefix(code[i:], "!=") || strings.HasPrefix(code[i:], "&&") || strings.HasPrefix(code[i:], "||"):
+			i += 2
+		case strings.IndexByte("!+(),", c) >= 0:
+			i++
+		default:
+			return false
+		}
+	}
+	return true
 }

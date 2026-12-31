@@ -718,7 +718,8 @@ defaults)
 		defaults::exec_path defaults::grow defaults::hidden defaults::deep defaults::deep_define \
 		defaults::deep_class defaults::deep_rd defaults::deep_pi defaults::late_reach defaults::dup_branches \
 		defaults::tmpl defaults::tmpl_epp defaults::tmpl_file defaults::tmpl_skip defaults::param defaults::param_fn \
-		defaults::param_define defaults::param_skip \
+		defaults::param_define defaults::param_skip defaults::tmpl_join defaults::tmpl_unset defaults::tmpl_list \
+		defaults::tmpl_call defaults::tmpl_qmark defaults::tmpl_evalloop \
 		inh inh::reader inh::multi inh::res inh::both inh::first inh::reach inh::reach_late \
 		inh::reach_define inh::reach_exec inh::hidden inh::deep; do
 		rm -rf "$fixture"
