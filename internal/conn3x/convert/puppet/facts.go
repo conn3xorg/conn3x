@@ -527,15 +527,71 @@ func (s *scope) hieraOnHosts(key string, dig []string, sets []setAt, auto, fill 
 // hierarchy's placeholders can't be filled from h's certname and facts.
 func (c *catalog) hieraFor(h string, at map[string]any) (val any, found, filled bool) {
 	for _, line := range c.hiera.lines {
-		p, ok := fillLine(line, h, c.facts[h])
+		ps, ok := c.hiera.linePaths(line, h, c.facts[h])
 		if !ok {
 			return nil, false, false
 		}
-		if v, ok := at[p]; ok {
-			return v, true, true
+		for _, p := range ps {
+			if v, ok := at[p]; ok {
+				return v, true, true
+			}
 		}
 	}
 	return nil, false, true
+}
+
+// maxListItems bounds the items of a list fact a mapped_paths level walks.
+const maxListItems = 1000
+
+// linePaths are the data files line names on the host certname, with
+// facts, in order: one for each item of a list a mapped_paths level walks,
+// none where the host lacks the fact, as mapped.openvox.json records; or
+// false when a placeholder can't be filled so, or an item isn't text.
+func (h *hiera) linePaths(line, cert string, facts map[string]any) ([]string, bool) {
+	for _, m := range placeholder.FindAllStringSubmatch(line, -1) {
+		fact := h.lists[m[1]]
+		if fact == "" {
+			continue
+		}
+		if facts == nil {
+			return nil, false
+		}
+		var keys []pp.Value
+		for _, k := range strings.Split(fact, ".") {
+			keys = append(keys, pp.Value{Kind: pp.String, Str: k})
+		}
+		var items []any
+		switch x, _ := dig(facts, keys); x := x.(type) {
+		case nil:
+		case string:
+			items = []any{x}
+		case []any:
+			items = x
+		default:
+			return nil, false
+		}
+		if h.work += len(items); len(items) > maxListItems || h.work > maxInterpWork {
+			return nil, false
+		}
+		var out []string
+		for _, it := range items {
+			s, ok := it.(string)
+			if !ok || !pathValue.MatchString(s) {
+				// shortcut: an item that isn't plain text, such as a number
+				// or a list, stays for review; read it once OpenVox's reading
+				// of one is recorded past doubt.
+				return nil, false
+			}
+			p, ok := fillLine(strings.ReplaceAll(line, m[0], s), cert, facts)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, p)
+		}
+		return out, true
+	}
+	p, ok := fillLine(line, cert, facts)
+	return []string{p}, ok
 }
 
 // fillLine is the data file line names on the host certname, with facts,

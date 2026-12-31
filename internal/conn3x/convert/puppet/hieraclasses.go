@@ -150,7 +150,7 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 	var vals []any
 	merge := cl.merge
 	for _, line := range h.lines {
-		p, ok := fillLine(line, cert, facts)
+		ps, ok := h.linePaths(line, cert, facts)
 		if !ok {
 			// A file sets the key that this level may name for the host.
 			re := linePattern(line)
@@ -163,23 +163,26 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 			}
 			continue
 		}
-		if o, ok := at(opts, p); ok && merge == "" {
-			merge, _ = o.(string)
-		}
-		if v, ok := at(sets, p); ok {
-			if h.hostWhy[cl.key] != "" && interpolates(v) {
-				var why string
-				var refuses bool
-				if v, why, refuses = h.fillKey(cl.key, v, h.ctxFor(false, cert, facts)); why != "" {
-					return nil, as + why, refuses
+		for _, p := range ps {
+			if o, ok := at(opts, p); ok && merge == "" {
+				merge, _ = o.(string)
+			}
+			if v, ok := at(sets, p); ok {
+				if h.hostWhy[cl.key] != "" && interpolates(v) {
+					var why string
+					var refuses bool
+					if v, why, refuses = h.fillKey(cl.key, v, h.ctxFor(false, cert, facts)); why != "" {
+						return nil, as + why, refuses
+					}
 				}
+				vals = append(vals, v)
 			}
-			vals = append(vals, v)
-			if cl.merge == "first" {
-				break // what lower levels set doesn't matter
-			}
+		}
+		if cl.merge == "first" && len(vals) > 0 {
+			break // what lower levels set doesn't matter
 		}
 	}
+
 	if merge == "" {
 		merge = "first"
 	}

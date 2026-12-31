@@ -227,6 +227,10 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 			break
 		}
 	}
+	if len(h.lists) > 0 {
+		// Host data reads such a level only from a list passed by hand.
+		return pp.Value{}, as + "differs by host, and the hierarchy maps a list fact with mapped_paths, which conn3x_host doesn't read for host data at plan time; -facts settles it", true
+	}
 	keyHCL := string(hclwrite.TokensForValue(cty.StringVal(key)).Bytes())
 	values := `provider::conn3x::hostdata("${path.module}/` + hieraDir + `", ` + h.callVars() + `).values`
 	expr := values + "[" + keyHCL + "]"

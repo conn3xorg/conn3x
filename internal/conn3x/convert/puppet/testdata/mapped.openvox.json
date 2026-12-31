@@ -1,0 +1,82 @@
+{
+  "h1": {
+    "role": {"value": "node-h1"},
+    "osrole": {"value": "web-on-redhat"},
+    "ports": {"value": [80,443,5432,8080,22]},
+    "tuning": {"value": {"common":"c","db":"d","shared":"web","web":"w"}},
+    "classes": {"value": ["m::web"]},
+    "classes --merge unique": {"value": ["m::web","m::db","m::base"]},
+    "only_common": {"value": "c"},
+    "webonly": {"value": "w"}
+  },
+  "h2": {
+    "role": {"value": "db"},
+    "osrole": {"value": "db-on-debian"},
+    "ports": {"value": [5432,80,443,22]},
+    "tuning": {"value": {"common":"c","web":"w","shared":"db","db":"d"}},
+    "classes": {"value": ["m::db"]},
+    "classes --merge unique": {"value": ["m::db","m::web","m::base"]},
+    "only_common": {"value": "c"},
+    "webonly": {"value": "w"}
+  },
+  "h3": {
+    "role": {"value": "none"},
+    "osrole": {"error": "Function lookup() did not find a value for the name 'osrole'"},
+    "ports": {"value": [22]},
+    "tuning": {"value": {"common":"c"}},
+    "classes": {"value": ["m::base"]},
+    "classes --merge unique": {"value": ["m::base"]},
+    "only_common": {"value": "c"},
+    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"}
+  },
+  "h4": {
+    "role": {"value": "none"},
+    "osrole": {"error": "Function lookup() did not find a value for the name 'osrole'"},
+    "ports": {"value": [22]},
+    "tuning": {"value": {"common":"c"}},
+    "classes": {"value": ["m::base"]},
+    "classes --merge unique": {"value": ["m::base"]},
+    "only_common": {"value": "c"},
+    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"}
+  },
+  "h5": {
+    "role": {"value": "web"},
+    "osrole": {"value": "web-on-redhat"},
+    "ports": {"value": [80,443,8080,22]},
+    "tuning": {"value": {"common":"c","web":"w","shared":"web"}},
+    "classes": {"value": ["m::web"]},
+    "classes --merge unique": {"value": ["m::web","m::base"]},
+    "only_common": {"value": "c"},
+    "webonly": {"value": "w"}
+  },
+  "h6": {
+    "role": {"value": "web"},
+    "osrole": {"value": "db-on-debian"},
+    "ports": {"value": [80,443,5432,22]},
+    "tuning": {"value": {"common":"c","db":"d","shared":"web","web":"w"}},
+    "classes": {"value": ["m::web"]},
+    "classes --merge unique": {"value": ["m::web","m::db","m::base"]},
+    "only_common": {"value": "c"},
+    "webonly": {"value": "w"}
+  },
+  "h7": {
+    "role": {"value": "cache"},
+    "osrole": {"error": "Function lookup() did not find a value for the name 'osrole'"},
+    "ports": {"value": [6379,22]},
+    "tuning": {"value": {"common":"c"}},
+    "classes": {"value": ["m::base"]},
+    "classes --merge unique": {"value": ["m::base"]},
+    "only_common": {"value": "c"},
+    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"}
+  },
+  "h8": {
+    "role": {"value": "db"},
+    "osrole": {"value": "db-on-debian"},
+    "ports": {"value": [5432,22]},
+    "tuning": {"value": {"common":"c","db":"d","shared":"db"}},
+    "classes": {"value": ["m::db"]},
+    "classes --merge unique": {"value": ["m::db","m::base"]},
+    "only_common": {"value": "c"},
+    "webonly": {"error": "Function lookup() did not find a value for the name 'webonly'"}
+  }
+}

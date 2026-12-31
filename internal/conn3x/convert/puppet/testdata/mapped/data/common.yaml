@@ -1,0 +1,11 @@
+---
+lookup_options:
+  ports:
+    merge: unique
+  tuning:
+    merge: deep
+role: none
+ports: [22]
+tuning: {common: c}
+classes: [m::base]
+only_common: c

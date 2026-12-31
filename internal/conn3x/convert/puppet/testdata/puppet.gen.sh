@@ -33,6 +33,7 @@
 #   sh puppet.gen.sh each > each.openvox.json (Debian only)
 #   sh puppet.gen.sh ctlhiera > ctlhiera.openvox.json (Debian only)
 #   sh puppet.gen.sh interp > interp.openvox.json
+#   sh puppet.gen.sh mapped > mapped.openvox.json
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -226,6 +227,14 @@
 # %{literal('%')}, %{scope('x')} and %{}, in a list, a hash key and
 # lookup_options, and what Puppet refuses; then, applied with its class
 # it, what %{scope('v')} and %{v} read in a class that sets $v.
+#
+# mapped: for each node with facts in mapped/facts, every key mapped/keys
+# names as puppet lookup gives it from the control repo mapped/, whose
+# levels map a list fact, services, to one file each, and the classes
+# merged unique, as Hiera classification reads them, or the error
+# lookup gives: which settles the order of the files a list maps among
+# themselves and the other levels, and what a missing fact, an empty
+# list, one value, repeats, numbers, nested lists and lookup_options give.
 #
 # parse: for each manifest in parse/, whether puppet parser validate takes
 # it, or the line it refuses it at and why.
@@ -840,6 +849,33 @@ interp)
 		sep=', '
 	done
 	printf '}\n}\n'
+	;;
+mapped)
+	printf '{'
+	nsep=''
+	for f in mapped/facts/*.json; do
+		node=$(basename "$f" .json)
+		printf '%s\n  "%s": {' "$nsep" "$node"
+		nsep=','
+		ksep=''
+		while read -r key; do
+			for merge in '' unique; do
+				name=$key
+				[ -n "$merge" ] && { [ "$key" = classes ] || continue; name="$key --merge $merge"; }
+				if v=$("$puppet" lookup --environmentpath "$PWD" --environment mapped --certname "$node" --facts "$f" \
+					--render-as json ${merge:+--merge $merge} "$key" 2> /dev/null); then
+					printf '%s\n    "%s": {"value": %s}' "$ksep" "$name" "$(printf '%s' "$v" | tr '\n' ' ')"
+				else
+					err=$("$puppet" lookup --environmentpath "$PWD" --environment mapped --certname "$node" --facts "$f" \
+						${merge:+--merge $merge} --explain "$key" 2>&1 | tail -1 | sed 's/\\/\\\\/g; s/"/\\"/g')
+					printf '%s\n    "%s": {"error": "%s"}' "$ksep" "$name" "$err"
+				fi
+				ksep=','
+			done
+		done < mapped/keys
+		printf '\n  }'
+	done
+	printf '\n}\n'
 	;;
 control)
 	fixture=/srv/conn3x-fixture

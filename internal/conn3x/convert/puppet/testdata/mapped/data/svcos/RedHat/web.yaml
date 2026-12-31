@@ -1,0 +1,3 @@
+---
+osrole: web-on-redhat
+ports: [8080]

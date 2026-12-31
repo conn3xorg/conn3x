@@ -1,0 +1,7 @@
+---
+role: web
+ports: [80, 443]
+tuning: {web: w, shared: web}
+classes: [m::web]
+webonly: w
+db_password: zzMAPPEDsecret

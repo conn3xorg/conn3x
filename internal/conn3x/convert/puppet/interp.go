@@ -322,8 +322,9 @@ func (h *hiera) value(key string, c *ictx) (any, string, bool) {
 			v, found = sets[0].val, true
 		}
 	} else {
+	lines:
 		for _, line := range h.lines {
-			p, ok := fillLine(line, c.cert, c.facts)
+			ps, ok := h.linePaths(line, c.cert, c.facts)
 			if !ok {
 				re := h.pattern(line)
 				if slices.ContainsFunc(sets, func(a setAt) bool { return re.MatchString(a.file) }) {
@@ -331,9 +332,11 @@ func (h *hiera) value(key string, c *ictx) (any, string, bool) {
 				}
 				continue
 			}
-			if i := slices.IndexFunc(sets, func(a setAt) bool { return a.file == p }); i >= 0 {
-				v, found = sets[i].val, true
-				break
+			for _, p := range ps {
+				if i := slices.IndexFunc(sets, func(a setAt) bool { return a.file == p }); i >= 0 {
+					v, found = sets[i].val, true
+					break lines
+				}
 			}
 		}
 	}
