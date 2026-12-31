@@ -34,6 +34,7 @@
 #   sh puppet.gen.sh ctlhiera > ctlhiera.openvox.json (Debian only)
 #   sh puppet.gen.sh interp > interp.openvox.json
 #   sh puppet.gen.sh mapped > mapped.openvox.json
+#   sh puppet.gen.sh unread > unread.openvox.json (Debian only)
 #
 # hiera: for each node with facts in hiera/facts, every key below as
 # puppet lookup gives it from the control repo hiera/, with lookup_options
@@ -229,6 +230,12 @@
 # %{literal('%')}, %{scope('x')} and %{}, in a list, a hash key and
 # lookup_options, and what Puppet refuses; then, applied with its class
 # it, what %{scope('v')} and %{v} read in a class that sets $v.
+#
+# unread: for each node with facts in unread/facts/, every key unread/keys
+# names as puppet lookup gives it, named with --certname: what a host
+# gets from a level the converter can't fill, role/%{facts.role}.yaml,
+# against the levels around it, one per node and site.yaml above it,
+# common.yaml below, and a key lookup_options merges.
 #
 # mapped: for each of the control repos mapped/, mapped2/ and mapped_*/,
 # whose levels map a list fact to one file each, for each node with facts
@@ -798,6 +805,27 @@ ctlhiera)
 	rm -rf "$fixture"
 	printf '\n}\n'
 	;;
+unread)
+	printf '{'
+	nsep=''
+	for f in unread/facts/*.json; do
+		node=$(basename "$f" .json)
+		printf '%s\n  "%s": {' "$nsep" "$node"
+		nsep=','
+		ksep=''
+		while read -r key; do
+			if v=$("$puppet" lookup --environmentpath "$PWD" --environment unread \
+				--certname "$node" --facts "$f" --render-as json "$key" 2> /dev/null); then
+				printf '%s\n    "%s": {"value": %s}' "$ksep" "$key" "$(printf '%s' "$v" | tr '\n' ' ')"
+			else
+				printf '%s\n    "%s": {"error": "not found"}' "$ksep" "$key"
+			fi
+			ksep=','
+		done < unread/keys
+		printf '\n  }'
+	done
+	printf '\n}\n'
+	;;
 interp)
 	printf '{'
 	nsep=''
@@ -918,7 +946,7 @@ control)
 	printf '\n}\n'
 	;;
 *)
-	echo "usage: sh puppet.gen.sh hiera|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias|templates|templates_erb|facts|defaults|control" >&2
+	echo "usage: sh puppet.gen.sh hiera|unread|order|parse|written|guards|cron|hosts|apt|yum|git|lookup|users|dupes|dupes_forge|refresh|passes|alias|templates|templates_erb|facts|defaults|control" >&2
 	exit 2
 	;;
 esac

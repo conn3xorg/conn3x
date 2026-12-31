@@ -333,6 +333,8 @@ jobs:
           diff -u interp.openvox.json /tmp/interp.openvox.json
           sh puppet.gen.sh mapped > /tmp/mapped.openvox.json
           diff -u mapped.openvox.json /tmp/mapped.openvox.json
+          sh puppet.gen.sh unread > /tmp/unread.openvox.json
+          diff -u unread.openvox.json /tmp/unread.openvox.json
           mkdir -p /etc/puppetlabs/code/modules
           for m in apt-11.5.0 stdlib-10.2.0 vcsrepo-8.0.0; do
             f=puppetlabs-$m.tar.gz

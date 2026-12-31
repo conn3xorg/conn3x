@@ -407,7 +407,11 @@ set -euo pipefail
 # classification, with the fixes from its scan, grows the converters
 # from 5,746,464 bytes at 1d493e72, PR 13c's head, to 5,766,453 bytes
 # locally on PR 13d's branch. 5,547 bytes to spare.
-converter_budget=5772000
+# 5,779 KB (31 Dec 2026): keys a Hiera level the converter can't fill
+# sets are flagged where the host data gives a host on it another value
+# (#2527), growing the converters from 5,766,453 bytes on main to
+# 5,773,509 bytes locally. 5,491 bytes to spare.
+converter_budget=5779000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

@@ -164,8 +164,25 @@ type hiera struct {
 	gapAt  int
 	gapWhy string
 	lineOf map[string]int // the line each raw value is at, by file and key
-	none   bool           // no hiera.yaml in the repo or its modules
+	// unread are the levels left for review whose files the converter
+	// could still find, with the keys those set; pending is the keys of
+	// the level being converted.
+	unread  []unreadLevel
+	pending map[string]string
+	none    bool // no hiera.yaml in the repo or its modules
 }
+
+// unreadLevel is a level left for review, at pos in lines, and the first
+// file of it that sets each key.
+type unreadLevel struct {
+	pos        int
+	name, conf string
+	line       int
+	keys       map[string]string
+}
+
+// maxUnreadFiles bounds the files scanned for a level left for review.
+const maxUnreadFiles = 1000
 
 // setAt is a key's value in one data file.
 type setAt struct {
@@ -250,6 +267,7 @@ func loadHiera(root *os.Root) (*hiera, error) {
 			h.res.Review = append(h.res.Review, convert.Issue{Task: unnamedFile, File: r, Reason: "is named only by an item of a mapped list that host data can't fill, letters, digits and _ . @ - alone, so it isn't copied"})
 		}
 	}
+	h.flagUnread()
 	h.fill()
 	for _, rel := range slices.Sorted(maps.Keys(h.outs)) {
 		if err := h.write(rel, h.outs[rel]); err != nil {
@@ -411,7 +429,13 @@ func (h *hiera) layer(base, mod string) error {
 
 // convertLevel converts one level, or leaves it for review.
 func (h *hiera) convertLevel(conf string, line int, base, mod string, defaults, l level) {
+	h.pending = nil
 	if why := h.level(base, mod, defaults, l); why != "" {
+		if h.pending != nil {
+			h.unread = append(h.unread, unreadLevel{pos: len(h.lines), name: l.Name, conf: conf, line: line, keys: h.pending})
+			why += "; the host data gives a host on this level each key from the levels below"
+		}
+		h.pending = nil
 		h.res.Review = append(h.res.Review, convert.Issue{Task: "level " + strconv.Quote(l.Name), File: conf, Line: line, Reason: why})
 	}
 }
@@ -476,6 +500,7 @@ func (h *hiera) level(base, mod string, defaults, l level) string {
 	for _, p := range paths {
 		conv, v, why := placeholders(p)
 		if why != "" {
+			h.pending = h.unreadKeys(dir, p, backend == "json_data", mod)
 			return fmt.Sprintf("names %s, %s", p, why)
 		}
 		if listVar != "" {
@@ -547,6 +572,73 @@ func mappedPaths(n yaml.Node, paths []string) ([]string, string, string, string)
 		return nil, "", "", "maps its list into a template, " + strconv.Quote(m[2]) + ", that doesn't interpolate %{" + m[1] + "}"
 	}
 	return []string{key.ReplaceAllLiteralString(m[2], mappedMark)}, "list_" + factVar(fact), fact, ""
+}
+
+// unreadKeys reads the data files under dir that p, a level's path the
+// converter can't fill, may name on some host, and gives the first file
+// that sets each key, of module mod's namespace when mod is given.
+func (h *hiera) unreadKeys(dir, p string, isJSON bool, mod string) map[string]string {
+	match := linePattern(path.Join(dir, interp.ReplaceAllString(p, "{x}")))
+	keys := map[string]string{}
+	files := 0
+	_ = fs.WalkDir(h.root.FS(), dir, func(r string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !d.Type().IsRegular() || !match.MatchString(r) {
+			return nil
+		}
+		if files++; files > maxUnreadFiles {
+			return fs.SkipAll
+		}
+		b, err := h.read(r)
+		if err != nil {
+			return nil
+		}
+		entries, err := yamlEntries(b)
+		if isJSON {
+			entries, err = jsonEntries(b)
+		}
+		if err != nil {
+			return nil
+		}
+		for _, e := range entries {
+			if _, ok := keys[e.key]; !ok && e.key != "lookup_options" && (mod == "" || strings.HasPrefix(e.key, mod+"::")) {
+				keys[e.key] = r
+			}
+		}
+		return nil
+	})
+	return keys
+}
+
+// flagUnread says of each key a level left for review sets that the host
+// data has it from a level below, or not at all, where Puppet gives a
+// host on that level the level's value; and keeps -class from reading it.
+func (h *hiera) flagUnread() {
+	for _, u := range h.unread {
+		for _, key := range slices.Sorted(maps.Keys(u.keys)) {
+			file := u.keys[key]
+			set := append(slices.Clone(h.keys[key]), h.raw[key]...)
+			// A level above it that every host reads, one with no
+			// placeholder, gives every host its value first.
+			covered := false
+			for _, a := range set {
+				l := h.layerOf[a.file]
+				if i := slices.Index(h.lines, l); i >= 0 && i < u.pos && !strings.Contains(l, "{") {
+					covered = true
+				}
+			}
+			var why string
+			switch {
+			case len(set) > 0 && (h.merged[key] || !covered):
+				why = fmt.Sprintf("is set here, at level %q, which the converter can't read, so the host data gives a host on that level the value from the levels it read, where Puppet gives it this one", u.name)
+			case len(set) == 0 && h.left[key] == "":
+				why = fmt.Sprintf("is set here, at level %q, which the converter can't read, and at no level it read, so the host data doesn't have it", u.name)
+			default:
+				continue
+			}
+			h.leave(key, why)
+			h.res.Review = append(h.res.Review, convert.Issue{Task: "key " + key, File: file, Reason: why})
+		}
+	}
 }
 
 // placeholders turns p's Hiera interpolations into hostdata placeholders,

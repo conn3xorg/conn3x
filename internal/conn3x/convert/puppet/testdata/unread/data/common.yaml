@@ -1,0 +1,8 @@
+---
+lookup_options:
+  merged:
+    merge: unique
+domain: example.com
+merged:
+  - common
+plain: everywhere

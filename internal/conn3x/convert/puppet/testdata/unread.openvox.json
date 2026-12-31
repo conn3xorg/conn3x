@@ -1,0 +1,23 @@
+{
+  "app1": {
+    "domain": {"value": "example.com"},
+    "ntp": {"value": "site.ntp"},
+    "only_role": {"error": "not found"},
+    "merged": {"value": ["common"]},
+    "plain": {"value": "everywhere"}
+  },
+  "db1": {
+    "domain": {"value": "db1.example"},
+    "ntp": {"value": "site.ntp"},
+    "only_role": {"error": "not found"},
+    "merged": {"value": ["common"]},
+    "plain": {"value": "everywhere"}
+  },
+  "web1": {
+    "domain": {"value": "web.example"},
+    "ntp": {"value": "site.ntp"},
+    "only_role": {"value": "from the role"},
+    "merged": {"value": ["role","common"]},
+    "plain": {"value": "everywhere"}
+  }
+}
