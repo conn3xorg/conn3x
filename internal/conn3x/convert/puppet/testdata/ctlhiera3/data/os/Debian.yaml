@@ -2,3 +2,5 @@ oh2: [m::c]
 ld: [m::b, m::c]
 mixed2: m::c
 classes: [m::c]
+dm1: m::c
+dm2: {q: 1}

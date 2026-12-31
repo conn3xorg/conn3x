@@ -89,3 +89,15 @@ node 'in12' {
 node 'in13' {
   lookup('classes', Array[String], 'unique', []).include |$x| { }
 }
+# A deep merge with a non-list between two lists: Puppet folds from the
+# highest level down, so the node's list and common's both stay.
+node 'dm1' {
+  lookup('dm1').include
+}
+node 'dm2' {
+  lookup('dm2').include
+}
+# each over a text default walks its characters.
+node 'gd1' {
+  lookup('missing', undef, 'first', 'm::a').each |$c| { include $c }
+}

@@ -185,6 +185,10 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 		if cl.def.Kind == pp.Undef {
 			return nil, as + "no level sets for it, and lookup's default is undef, which the converter doesn't declare", false
 		}
+		if cl.def.Kind == pp.String && cl.def.Items == nil {
+			v = cl.def.Str // one name, so the checks below see it as Puppet does
+			break
+		}
 		v, _ = plainNames([]pp.Value{cl.def})
 		vs := []any{}
 		for _, n := range v.([]string) {
@@ -209,14 +213,14 @@ func (h *hiera) hostClasses(cl *classLookup, cert string, facts map[string]any) 
 		}
 		v = all
 	case merge == "deep":
-		v = vals[len(vals)-1]
-		for i := len(vals) - 2; i >= 0; i-- {
-			l, ok1 := v.([]any)
-			r, ok2 := vals[i].([]any)
+		// Puppet folds from the highest level down: a lower list goes in
+		// front of a list above it, and anything else leaves what's above.
+		v = vals[0]
+		for _, lower := range vals[1:] {
+			hi, ok1 := v.([]any)
+			lo, ok2 := lower.([]any)
 			if ok1 && ok2 {
-				v = append(slices.Clone(l), r...)
-			} else {
-				v = vals[i]
+				v = append(slices.Clone(lo), hi...)
 			}
 		}
 	case merge == "hash" && len(vals) > 1:

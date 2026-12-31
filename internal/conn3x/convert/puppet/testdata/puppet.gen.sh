@@ -755,7 +755,7 @@ ctlhiera)
 		runs="$runs ctlhiera2:$node"
 	done
 	for node in eh1 eh2 oh1 oh2 sd1 ld1 mx2 hs1 hs2 ty1 ty2 ty3 hi1 hi2 hi3 in1 in2 in3 in4 in5 in6 in7 in8 in9 \
-		in10 in11 in12 in13; do
+		in10 in11 in12 in13 dm1 dm2 gd1; do
 		runs="$runs ctlhiera3:$node"
 	done
 	for run in $runs ctlflat:web1 ctlflat:web2 ctlflat:web3; do

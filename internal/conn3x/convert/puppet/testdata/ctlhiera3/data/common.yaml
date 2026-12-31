@@ -1,4 +1,6 @@
 lookup_options:
+  dm1: {merge: deep}
+  dm2: {merge: deep}
   oh: {merge: hash}
   oh2: {merge: hash}
   sd1: {merge: deep}
@@ -11,3 +13,5 @@ ld: [m::a, m::b]
 mixed2: [m::a]
 classes: [m::a]
 hs: {m::a: {}}
+dm1: [m::a]
+dm2: [m::a]

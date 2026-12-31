@@ -100,6 +100,9 @@
   "ctlhiera3 in11": {"ok": true, "error": "", "order": ["c","a"]},
   "ctlhiera3 in12": {"ok": false, "error": "Evaluation Error: Resource type not found: Lookup", "order": []},
   "ctlhiera3 in13": {"ok": false, "error": "Evaluation Error: Error while evaluating a Method call, 'include' does not expect a block", "order": []},
+  "ctlhiera3 dm1": {"ok": true, "error": "", "order": ["a","d"]},
+  "ctlhiera3 dm2": {"ok": true, "error": "", "order": ["a","d"]},
+  "ctlhiera3 gd1": {"ok": false, "error": "Evaluation Error: Error while evaluating a Function Call, Could not find class ::m for gd1", "order": []},
   "ctlflat web1": {"ok": true, "error": "", "order": ["d","a","b"]},
   "ctlflat web2": {"ok": true, "error": "", "order": ["a","b"]},
   "ctlflat web3": {"ok": true, "error": "", "order": ["a","b"]}

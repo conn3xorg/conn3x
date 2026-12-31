@@ -37,7 +37,7 @@ func TestHieraClassesMatchOpenVox(t *testing.T) {
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	if len(want) != 104 {
+	if len(want) != 107 {
 		t.Fatalf("OpenVox recorded %d nodes", len(want))
 	}
 	envs := map[string][]string{}
