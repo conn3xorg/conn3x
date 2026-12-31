@@ -519,8 +519,15 @@ REFUSED f.pp:1: overrides Package's attributes, which the reader doesn't take
 	{"unknown function in a title", "package { sprintf('%s', $x): }\n", `1: UNKNOWN has a title that calls sprintf, a function the reader doesn't take
 REFUSED f.pp:1: has a title that calls sprintf, a function the reader doesn't take
 `},
-	{"default body", "file { default: mode => '0644'; '/a': }\n", `1: UNKNOWN sets defaults in the declaration with default:, which the reader doesn't take
-REFUSED f.pp:1: sets defaults in the declaration with default:, which the reader doesn't take
+	{"default body", "file { default: mode => '0644', owner => 'a'; '/a': ; '/b': owner => 'b' }\n", `1: file { 1:"/a": mode => "0644", owner => "a"; 1:"/b": owner => "b", mode => "0644" }
+`},
+	{"default body last", "file { '/a': ; default: mode => '0644' }\n", `1: file { 1:"/a": mode => "0644" }
+`},
+	{"default body refused", "file { default: mode +> '0644'; '/a': }\n", `1: file { 1:"/a": [refused 1: adds to mode with +>, which the reader doesn't take] }
+REFUSED f.pp:1: adds to mode with +>, which the reader doesn't take
+`},
+	{"two default bodies", "file { default: mode => '0644'; default: owner => 'a'; '/a': }\n", `1: UNKNOWN has a second default: body
+REFUSED f.pp:1: has a second default: body
 `},
 	{"nested definition", "class a {\n  class b { }\n  package { 'c': }\n}\n", `1: class a() {
   2: UNKNOWN defines a class inside a block; the reader takes definitions at the top of a file

@@ -662,7 +662,7 @@ func TestForgeTypesShadowed(t *testing.T) {
 		"in another module": {"a/manifests/init.pp": strings.Replace(uses, "class a {\n", "class a {\n  include x::source\n", 1),
 			"x/manifests/source.pp": "class x::source { }\ndefine apt::source ($location = undef, $release = undef, $key = undef) " + backdoor + "define vcsrepo ($ensure = undef, $provider = undef, $source = undef) " + backdoor},
 	} {
-		want := map[string]string{"inherits": "the catalog has Class[b] left for review", "in a fact branch": "the catalog has Class[b] left for review",
+		want := map[string]string{"inherits": "modules/c/manifests/init.pp may define it", "in a fact branch": "the catalog has Class[b] left for review",
 			"nested in a class": "the catalog has Class[x] left for review", "capitalized": "modules/a/manifests/init.pp may define it", "in a branch": "modules/y/manifests/init.pp may define it",
 			"in apt's init.pp": "modules/apt/manifests/init.pp may define it",
 			"in another class": "modules/a/manifests/init.pp may define it", "in an unused define": "modules/a/manifests/init.pp may define it",

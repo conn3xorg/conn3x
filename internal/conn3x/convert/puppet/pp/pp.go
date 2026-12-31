@@ -119,7 +119,8 @@ const (
 	Node
 	// Resource is a resource declaration: Name is the type as written
 	// (package, apt::source, or class for a resource-like class), and
-	// Bodies are its titles and attributes, one per title or array of them.
+	// Bodies are its titles and attributes, one per title or array of them,
+	// each with the attributes of a default: body it doesn't set itself.
 	Resource
 	// Defaults are resource defaults, File { mode => '0644' }: Name is the
 	// type as written, and Bodies holds one Body with no Title.
@@ -1106,6 +1107,7 @@ func isRef(v Value, arrays bool) bool {
 func (p *parser) resource() (Stmt, *refusal) {
 	t := p.next()
 	s := Stmt{Kind: Resource, Line: t.line, Name: strings.TrimPrefix(t.text, "::")}
+	var defaults *Body
 	open := p.next()
 	if r := p.enter(open.line); r != nil {
 		return Stmt{}, r
@@ -1117,12 +1119,18 @@ func (p *parser) resource() (Stmt, *refusal) {
 			p.fail(open.line, "has no } to close the { on line "+strconv.Itoa(open.line))
 			return Stmt{}, &refusal{open.line, "fatal"}
 		}
-		if tt.kind == tName && tt.text == "default" && p.is(1, ":") {
-			return Stmt{}, &refusal{tt.line, "sets defaults in the declaration with default:, which the reader doesn't take"}
+		isDefault := tt.kind == tName && tt.text == "default" && p.is(1, ":")
+		if isDefault && defaults != nil {
+			return Stmt{}, &refusal{tt.line, "has a second default: body"}
 		}
-		title, r := p.expr()
-		if r != nil {
-			return Stmt{}, &refusal{r.line, "has a title that " + r.why}
+		var title Value
+		if isDefault {
+			p.next()
+		} else {
+			var r *refusal
+			if title, r = p.expr(); r != nil {
+				return Stmt{}, &refusal{r.line, "has a title that " + r.why}
+			}
 		}
 		if r := p.expect(":"); r != nil {
 			return Stmt{}, r
@@ -1131,7 +1139,11 @@ func (p *parser) resource() (Stmt, *refusal) {
 		if r := p.attrs(&b); r != nil {
 			return Stmt{}, r
 		}
-		s.Bodies = append(s.Bodies, b)
+		if isDefault {
+			defaults = &b
+		} else {
+			s.Bodies = append(s.Bodies, b)
+		}
 		if p.is(0, ";") {
 			p.next()
 		} else if !p.is(0, "}") {
@@ -1141,6 +1153,23 @@ func (p *parser) resource() (Stmt, *refusal) {
 	p.next()
 	if len(s.Bodies) == 0 {
 		return Stmt{}, &refusal{t.line, "declares " + s.Name + " with no title"}
+	}
+	if defaults != nil {
+		// A default: body gives every other body of the declaration the
+		// attributes it doesn't set itself, wherever it's written.
+		for i := range s.Bodies {
+			b := &s.Bodies[i]
+			set := map[string]bool{}
+			for _, a := range b.Attrs {
+				set[a.Name] = true
+			}
+			for _, a := range defaults.Attrs {
+				if !set[a.Name] {
+					b.Attrs = append(b.Attrs, a)
+				}
+			}
+			b.Refused = append(b.Refused, defaults.Refused...)
+		}
 	}
 	return s, nil
 }

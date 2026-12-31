@@ -263,6 +263,9 @@ func (s *scope) local(name, written string) (pp.Value, string) {
 		return pp.Value{}, "reads $" + written + ", which " + why
 	}
 	v, ok := s.vars[name]
+	if !ok && s.inherits != nil {
+		return s.inherits.local(name, written)
+	}
 	if !ok {
 		return pp.Value{}, "reads $" + written + ", which isn't set in " + s.class + "; it may be a fact or set in site.pp, which convert puppet -class doesn't read"
 	}

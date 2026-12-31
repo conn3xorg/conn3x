@@ -363,7 +363,12 @@ set -euo pipefail
 # sorting the catalog again for each set of branches a host may take,
 # grow the converters from 5,452,601 to 5,505,168 bytes locally on main
 # at 4d943cb6. 5,832 bytes to spare.
-converter_budget=5511000
+# 5,530 KB (30 Dec 2026): convert puppet's resource defaults and params
+# classes (#541, PR 9b): defaults applied by dynamic scope as OpenVox
+# applies them, default: bodies and inherits, grow the converters from
+# 5,505,168 to 5,524,216 bytes locally on #2510's branch at 5bfe984b.
+# 5,784 bytes to spare.
+converter_budget=5530000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

@@ -118,7 +118,7 @@ func compileClass(repo, name, factsFile string, facts map[string]map[string]any)
 	if err := c.mainManifest(conf); err != nil {
 		return nil, err
 	}
-	if _, err := c.declare(name, nil, nil, nil, nil, nil, "", 0, false); err != nil {
+	if _, err := c.declare(name, nil, nil, nil, nil, nil, "", 0, false, nil); err != nil {
 		return nil, err
 	}
 	// Puppet evaluates defined types once the classes are done, in the
@@ -164,7 +164,7 @@ type catalog struct {
 	keyDefaults map[string]int
 	pending     []*instance
 	rels        []rel
-	defaults    map[string]string // a type with resource defaults, or what else may change it: what, and where
+	defaults    map[string]string // a type whose resource defaults the converter doesn't apply: what, and where
 	// failed is why Puppet would refuse the catalog, and then nothing
 	// converts.
 	failed       string
@@ -237,6 +237,7 @@ type instance struct {
 	unsettled  map[string]string
 	defs       map[string][]string // the class defaults each parameter's value read
 	cond       []string            // the defaults the branches it's declared in read
+	scope      *scope              // the scope that declares it
 	secret     bool                // its title holds a secret, so it's never shown
 	c          *container
 	parent     *container
@@ -692,9 +693,10 @@ func unknown(ss []pp.Stmt) (*pp.Stmt, int) {
 	return first, n
 }
 
-// declare declares class name, from container from, with params when
-// declared as a resource, and contains it in from when contain is set.
-func (c *catalog) declare(name string, params map[string]pp.Value, unsettled map[string]string, defs map[string][]string, cond []string, from *container, file string, line int, contain bool) (*class, error) {
+// declare declares class name, from container from and scope by, with
+// params when declared as a resource, and contains it in from when
+// contain is set.
+func (c *catalog) declare(name string, params map[string]pp.Value, unsettled map[string]string, defs map[string][]string, cond []string, from *container, file string, line int, contain bool, by *scope) (*class, error) {
 	name = strings.ToLower(strings.TrimPrefix(name, "::"))
 	if !pp.ClassName(name) {
 		c.fail(file, line, "declares the class "+strconv.Quote(name)+", which isn't a name Puppet takes for a class, so Puppet refuses the catalog")
@@ -741,12 +743,20 @@ func (c *catalog) declare(name string, params map[string]pp.Value, unsettled map
 		c.reviewClass(k, p, def.Refused[0].Line, "has a parameter the reader doesn't take: "+def.Refused[0].Why, n)
 		return k, nil
 	}
+	var inherits *scope
 	if def.Parent != "" {
-		_, n := unknown(def.Body)
-		c.reviewClass(k, p, def.Line, "inherits "+def.Parent+", which the converter doesn't follow yet", n)
-		return k, nil
+		var why string
+		if inherits, why, err = c.inherit(def, p, cond, from, by); err != nil || c.failed != "" {
+			return k, err
+		}
+		if why != "" {
+			_, n := unknown(def.Body)
+			c.reviewClass(k, p, def.Line, why, n)
+			return k, nil
+		}
 	}
 	s := newScope(c, name, p, cond)
+	s.up, s.inherits = by, inherits
 	s.vars["title"] = pp.Value{Kind: pp.String, Str: name}
 	s.vars["name"] = s.vars["title"]
 	k.scope = s
@@ -803,6 +813,14 @@ type scope struct {
 	// them and no branch the converter can't settle.
 	when   string
 	inWhen bool
+	// up is the scope that declared it, whose resource defaults reach it
+	// by dynamic scope; define is whether it's a defined type's instance;
+	// inherits is the scope of the class it inherits, whose variables it
+	// sees.
+	up       *scope
+	define   bool
+	inherits *scope
+	rdefs    map[string]map[string]*rdefault // its resource defaults so far, by type and attribute
 }
 
 func newScope(c *catalog, class, file string, cond []string) *scope {
@@ -902,8 +920,12 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 			}
 		case pp.Defaults:
 			s.c.typeDefaults(st, s)
-			if _, ok := s.c.defaults[strings.ToLower(st.Name)]; !ok {
-				s.c.defaults[strings.ToLower(st.Name)] = "the resource defaults for " + typeName(st.Name) + " at " + s.file + " line " + strconv.Itoa(st.Line)
+			if typ := strings.ToLower(st.Name); typ == "class" || !builtin[typ] && forge[typ] == "" {
+				if _, ok := s.c.defaults[typ]; !ok {
+					s.c.defaults[typ] = "the resource defaults for " + typeName(st.Name) + " at " + s.file + " line " + strconv.Itoa(st.Line)
+				}
+			} else {
+				s.setDefaults(st, typ, branch)
 			}
 		case pp.Include:
 			if err := s.include(st, k, branch); err != nil {
@@ -1081,7 +1103,7 @@ func (s *scope) include(st *pp.Stmt, k *container, branch string) error {
 			s.c.reviewing = true
 			continue
 		}
-		kc, err := s.c.declare(n, nil, nil, nil, cond, k, s.file, st.Line, st.Name == "contain")
+		kc, err := s.c.declare(n, nil, nil, nil, cond, k, s.file, st.Line, st.Name == "contain", s)
 		if err != nil {
 			return err
 		}
@@ -1186,6 +1208,14 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 		if tv.Secret {
 			secret = "has a title that holds a secret, which isn't shown"
 		}
+		var dwhy string
+		if builtin[typ] || forge[typ] != "" {
+			var read []string
+			var drels []rel
+			dwhy, read, drels = s.takeDefaults(typ, attrs, b.Attrs, branch)
+			rels = append(rels, drels...)
+			s.c.usedDefaults = append(s.c.usedDefaults, read...)
+		}
 		used := s.c.usedDefaults
 		for _, title := range titles {
 			ref := pp.Value{Kind: pp.Type, Str: st.Name, Items: []pp.Value{{Kind: pp.String, Str: title, Secret: tv.Secret}}, Secret: tv.Secret}
@@ -1214,7 +1244,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 					s.c.reviewing = true
 					continue
 				}
-				kc, err := s.c.declare(title, attrs, unsettled, defs, cond, k, s.file, b.Line, false)
+				kc, err := s.c.declare(title, attrs, unsettled, defs, cond, k, s.file, b.Line, false, s)
 				if err != nil {
 					return nil, err
 				}
@@ -1229,7 +1259,7 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 					if tv.Secret {
 						shown = hidden
 					}
-					in := &instance{typ: typ, title: title, secret: tv.Secret, def: def, defFile: p, params: attrs, unsettled: unsettled, defs: defs, cond: cond, parent: k, file: s.file, line: b.Line}
+					in := &instance{typ: typ, title: title, secret: tv.Secret, def: def, defFile: p, params: attrs, unsettled: unsettled, defs: defs, cond: cond, scope: s, parent: k, file: s.file, line: b.Line}
 					in.c = s.c.newContainer(k, typ, shown)
 					if bwhy == "" {
 						bwhy = metaparam(attrs, unsettled)
@@ -1284,6 +1314,8 @@ func (s *scope) resource(st *pp.Stmt, k *container, branch string) ([]pp.Value, 
 					r.why = secret
 				case bwhy != "":
 					r.why = bwhy
+				case dwhy != "":
+					r.why = dwhy
 				case len(unsettled) > 0:
 					for _, n := range sortedKeys(unsettled) {
 						r.why = "sets " + n + " to a value that " + unsettled[n]
@@ -1451,6 +1483,7 @@ func (c *catalog) evalDefine(in *instance) error {
 		return nil
 	}
 	s := newScope(c, in.typ, in.defFile, in.cond)
+	s.up, s.define = in.scope, true
 	s.vars["title"] = pp.Value{Kind: pp.String, Str: in.title, Secret: in.secret}
 	s.vars["name"] = s.vars["title"]
 	params := in.params
