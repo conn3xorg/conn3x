@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -219,11 +220,15 @@ type conv struct {
 	attr      attrs
 	facts     string
 	factsUsed bool
-	tmpls     *convert.Names[string] // the .tftpl files written, by path less .tftpl, of each text
-	srcs      map[string]source      // what bookFile found, by where it looked
-	charged   map[string]bool        // the srcs charged to the run in this pass
-	renders   map[string]*rendered   // the template renders charged in this pass, by source and variables
-	metas     map[string]ruby.File   // each cookbook's metadata.rb, by directory
+	// masks are the os_ids each when runs on, as mask reads them, and
+	// parses how many whens it has read.
+	masks   map[string]uint
+	parses  int
+	tmpls   *convert.Names[string] // the .tftpl files written, by path less .tftpl, of each text
+	srcs    map[string]source      // what bookFile found, by where it looked
+	charged map[string]bool        // the srcs charged to the run in this pass
+	renders map[string]*rendered   // the template renders charged in this pass, by source and variables
+	metas   map[string]ruby.File   // each cookbook's metadata.rb, by directory
 	// For a node of a chef-repo: base are the levels its roles,
 	// environment and normal attributes set before any cookbook, auto its
 	// automatic attributes, plat the platform facts every node of the
@@ -1377,6 +1382,7 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 // clashes.
 func (c *conv) claim(r *res) (string, claimant) {
 	kind, st, rel, line := r.s.Name, r.st, r.rel, r.s.Line
+	m := c.mask(r.when)
 	// A claim with no at is only checked, and one that doesn't check is
 	// only recorded.
 	type claim struct {
@@ -1466,7 +1472,7 @@ func (c *conv) claim(r *res) (string, claimant) {
 			first := cl.at
 			// Two modules' steps in platform branches no host runs both
 			// of don't meet.
-			if !x.check || (ownModule(r) || ownModule(cl.r)) && c.exclusive(r.when, cl.r.when) {
+			if !x.check || (ownModule(r) || ownModule(cl.r)) && m&cl.mask == 0 {
 				continue
 			}
 			if kindClash {
@@ -1489,7 +1495,7 @@ func (c *conv) claim(r *res) (string, claimant) {
 	}
 	for _, x := range cs {
 		if x.at != "" {
-			c.claimed[x.key] = append(c.claimed[x.key], claimant{x.at, r})
+			c.claimed[x.key] = append(c.claimed[x.key], claimant{x.at, r, m})
 		}
 	}
 	return "", claimant{}
@@ -1502,48 +1508,57 @@ func ownModule(r *res) bool {
 	return r.st.block == "cron" || r.st.block == "repository" || r.st.block == "git"
 }
 
-// exclusive is whether no host runs both of the platform branches whose
-// whens are a and b, read for each os_id ohaiFacts has. A when reads only
-// os_id, and one on a host with another os_id fails the plan; a when it
-// can't read counts as running everywhere.
+// mask is the set of os_ids, as bits in the order of osIDs, on which a
+// platform branch with when w runs, read once per when. A when reads only
+// os_id, and one on a host with another os_id fails the plan; no when,
+// or one it can't read, runs on all of them. Two branches whose masks
+// share no bit never run on one host.
 //
 // shortcut: it knows only the os_ids ohaiFacts has; grow it with them.
-func (c *conv) exclusive(a, b string) bool {
-	if a == "" || b == "" {
-		return false
+func (c *conv) mask(w string) uint {
+	all := uint(1)<<len(osIDs) - 1
+	if w == "" {
+		return all
 	}
-	for id := range ohaiFacts["platform"] {
-		host := cty.MapVal(map[string]cty.Value{"h": cty.ObjectVal(map[string]cty.Value{"os_id": cty.StringVal(id)})})
-		ctx := &hcl.EvalContext{
-			Variables: map[string]cty.Value{
-				"each": cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("h")}),
-				"data": cty.ObjectVal(map[string]cty.Value{"conn3x_host": cty.ObjectVal(map[string]cty.Value{c.facts: host})}),
-			},
-			Functions: map[string]function.Function{"contains": stdlib.ContainsFunc},
-		}
-		both := true
-		for _, w := range []string{a, b} {
-			e, diags := hclsyntax.ParseExpression([]byte(w), "when", hcl.InitialPos)
-			if diags.HasErrors() {
-				return false
+	if m, ok := c.masks[w]; ok {
+		return m
+	}
+	c.parses++
+	m := all
+	e, diags := hclsyntax.ParseExpression([]byte(w), "when", hcl.InitialPos)
+	if !diags.HasErrors() {
+		m = 0
+		for i, id := range osIDs {
+			host := cty.MapVal(map[string]cty.Value{"h": cty.ObjectVal(map[string]cty.Value{"os_id": cty.StringVal(id)})})
+			ctx := &hcl.EvalContext{
+				Variables: map[string]cty.Value{
+					"each": cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("h")}),
+					"data": cty.ObjectVal(map[string]cty.Value{"conn3x_host": cty.ObjectVal(map[string]cty.Value{c.facts: host})}),
+				},
+				Functions: map[string]function.Function{"contains": stdlib.ContainsFunc},
 			}
 			v, diags := e.Value(ctx)
-			if diags.HasErrors() || v.Type() != cty.Bool || !v.IsKnown() || v.IsNull() {
-				return false
+			if diags.HasErrors() || v.Type() != cty.Bool || !v.IsKnown() || v.IsNull() || v.True() {
+				m |= 1 << i
 			}
-			both = both && v.True()
-		}
-		if both {
-			return false
 		}
 	}
-	return true
+	if c.masks == nil {
+		c.masks = map[string]uint{}
+	}
+	c.masks[w] = m
+	return m
 }
 
-// claimant is the first resource to claim a key, described as at.
+// osIDs are the os_ids ohaiFacts has, in order.
+var osIDs = slices.Sorted(maps.Keys(ohaiFacts["platform"]))
+
+// claimant is a resource that claims a key, described as at, with the
+// mask of its platform branch.
 type claimant struct {
-	at string
-	r  *res
+	at   string
+	r    *res
+	mask uint
 }
 
 // claims claims, in order, what each resource of rs that still makes a

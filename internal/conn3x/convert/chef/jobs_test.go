@@ -1021,6 +1021,30 @@ func TestClaimPlatformBranches(t *testing.T) {
 	}
 }
 
+// Each when is read once, however many claimants share it: 300 cron_d
+// 'job' in branches no known host runs all clear each other, and the run
+// reads one when, not one per pair.
+func TestClaimWhenReadOnce(t *testing.T) {
+	dir := t.TempDir()
+	rb := strings.Repeat("if platform?('ubuntu')\n  cron_d 'job' do\n    command 'x'\n  end\nend\n", 300) +
+		"if platform_family?('rhel')\n  file '/etc/cron.d/job' do\n    content 'x'\n  end\nend\n"
+	for p, src := range map[string]string{"a/metadata.rb": "name 'a'\n", "a/recipes/default.rb": rb} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := convertRun(filepath.Join(dir, "a"), "", []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.res.Converted != 301 || len(c.res.Review) != 0 || c.parses != 2 {
+		t.Fatalf("converted %d, review %d, %d whens read", c.res.Converted, len(c.res.Review), c.parses)
+	}
+}
+
 // A cron_d left for review claims nothing, but a file after it on the
 // path of a directory before it still stays for review, as does the
 // directory the two name.
