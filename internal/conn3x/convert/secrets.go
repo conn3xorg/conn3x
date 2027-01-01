@@ -99,13 +99,22 @@ var SecretValue = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
 	`|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}` +
 	`|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|\bglpat-[A-Za-z0-9_-]{20,}` +
 	`|(?i:\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*)` +
-	`|` + secretSet)
+	`|` + secretSet + `|` + secretDirective)
+
+// secretDirective is a config line that sets a password with a space and
+// no = or :, as redis.conf's requirepass and masterauth and .netrc's
+// password do: the name, lower case, alone at the start of its line, and
+// a value of six characters or more that doesn't open a variable. So
+// "Password rotation" in prose, or a # password comment, doesn't count.
+const secretDirective = `(?m:^[ \t]*(?:requirepass|masterauth|password|passwd)[ \t]+` +
+	`(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#][^\s"']{5,})[ \t\r]*$)`
 
 // secretSet is a line that sets a secret, such as password = hunter2,
 // "api_key": "abc123" or X-Auth-Token: Bearer abc123. The name ends in one
 // of secretPart's words that name a value, pass, pwd, or a key word such
-// as api_key, with an s or a digit after it, so password_file = /etc/x
-// doesn't count. After =, => or :, and a YAML anchor, an auth scheme, or
+// as api_key, auth_key or secret_key_base, with an s or a digit after it,
+// so password_file = /etc/x and password_min_length = 8 don't count.
+// After =, =>, : or :=, and a YAML anchor, an auth scheme, or
 // both, the value is six characters or more, so true, false, none and null
 // don't count; nor does one that opens a template or variable, ${, $(,
 // {{, {%, <%, %( or %{, a YAML tag, !vault or !!, a YAML alias alone, or a
@@ -113,8 +122,8 @@ var SecretValue = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
 // spaces and all, and only {{, ${ and <% at its start leave it out. A
 // literal such as changeme counts: the converter can't tell a placeholder
 // from a weak password.
-const secretSet = `(?i:password|passwd|passwort|passphrase|pswd|pass|pwd|secret|token|credential|(?:api|access|secret|private)[_-]?key)(?i:s)?[0-9]?` +
-	`["']?[ \t]*(?:=>?|:)[ \t]*(?:&\w+[ \t]+)?` +
+const secretSet = `(?i:password|passwd|passwort|passphrase|pswd|pass|pwd|secret|token|credential|(?:api|access|secret|private|auth|encryption|signing|master)[_-]?key(?:[_-]base)?)(?i:s)?[0-9]?` +
+	`["']?[ \t]*(?:=>?|:=?)[ \t]*(?:&\w+[ \t]+)?` +
 	`(?:"` + authScheme + `(?:[^\s"{$<][^"\n]|\{[^{"\n]|\$[^{"\n]|<[^%"\n])[^"\n]{4,}` +
 	`|'` + authScheme + `(?:[^\s'{$<][^'\n]|\{[^{'\n]|\$[^{'\n]|<[^%'\n])[^'\n]{4,}` +
 	`|` + authScheme + `(?:(?:[^\s"'\x60$%{<!*&/.~][^\s"'\x60]` +
@@ -138,7 +147,7 @@ var secretHints = []string{"-----BEGIN ", "://", "$", "AKIA", "ASIA", "ghp_", "g
 
 // secretWords are the text, in any case, SecretValue's bearer form or its
 // name = value form always holds: each name it reads has one of them.
-var secretWords = []string{"bearer", "pass", "pswd", "pwd", "secret", "token", "credential", "api", "access", "private"}
+var secretWords = []string{"bearer", "pass", "pswd", "pwd", "secret", "token", "credential", "api", "access", "private", "auth", "encryption", "signing", "master"}
 
 // LooksSecret is SecretValue.MatchString(s), its regexp skipped where s
 // holds none of the text a match needs, as most large values don't.
@@ -236,4 +245,13 @@ func SecretQuery(raw string, query bool) bool {
 		}
 	}
 	return false
+}
+
+// SecretURL is whether raw's query or fragment, read from the text
+// whatever its scheme and whether or not url.Parse takes it, names a
+// secret, as SecretQuery reads them.
+func SecretURL(raw string) bool {
+	rest, frag, _ := strings.Cut(raw, "#")
+	_, query, _ := strings.Cut(rest, "?")
+	return SecretQuery(query, true) || SecretQuery(frag, false)
 }

@@ -1214,10 +1214,17 @@ var cmdSecret = regexp.MustCompile(`(?:^|[\s'"])(?:-[A-Za-z]*u['"]?\s*['"]?[^\s'
 // follows the last @ (#2220 rescan 48).
 var bareUserinfo = regexp.MustCompile(`(?:^|[\s'"=])([^\s:'"=]+):([^\s'"]+)@[^\s'"@]`)
 
-// urlSecret reports whether s has a URL with a password, or anything Jinja
-// builds, in its user information, as https://u:{{ pw }}@h/ or CIFS's
+// urlSecret reports whether s has a URL with a secret in its query or
+// fragment, or a password, or anything Jinja builds, in its user information, as https://u:{{ pw }}@h/ or CIFS's
 // //u:x@h/ do: a secret's place wherever it's written (#2220 rescan 43).
 func urlSecret(s string) bool {
+	// A query or fragment that names a secret, or a signed URL's signature,
+	// as convert.SecretURL reads one, in any word that's a URL.
+	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("'\"`", r) }) {
+		if strings.Contains(w, "://") && convert.SecretURL(w) {
+			return true
+		}
+	}
 	// Any user information, a token alone too, as https://TOKEN@h/ has
 	// (#2220 rescan 45), and user:password@host with no scheme, as an ssh
 	// target or a delegate_to can be written (#2220 rescan 46).

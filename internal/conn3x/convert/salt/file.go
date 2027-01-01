@@ -327,12 +327,16 @@ var hexDigits = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 func download(d *decl, s *step, src string) string {
 	u, err := url.Parse(src)
 	switch {
+	case convert.SecretURL(src):
+		return "has a secret in its source URL's query or fragment, such as a token or a signed URL's signature, and a download step would keep the URL in the plan and state; give the host the file another way, or fetch it with a credential the host already has"
 	case (err != nil || u.Host == "") && convert.SecretValue.MatchString(src):
 		return "has a source that looks like it holds a secret, such as a password in its URL"
 	case err != nil || u.Host == "":
 		return fmt.Sprintf("has the source %s, which isn't a URL the converter can read", src)
 	case u.User != nil:
 		return "has a login in its source URL, and a download step refuses one, since the URL is in the plan and state; give the host a netrc file instead"
+	case convert.LooksSecret(src):
+		return "has a source that looks like it holds a secret, such as a token in its URL, and a download step would keep the URL in the plan and state"
 	}
 	n := d.get("source_hash")
 	if null(n) {

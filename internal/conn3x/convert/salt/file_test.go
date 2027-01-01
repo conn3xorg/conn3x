@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/zclconf/go-cty/cty/function"
 	"gopkg.in/yaml.v3"
 
+	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/modules/edit"
 )
 
@@ -251,5 +253,47 @@ func TestSourceBackslashParent(t *testing.T) {
 	}
 	if len(res.Review) != 1 || strings.Contains(string(all), "hunter2") {
 		t.Errorf("review %+v\n%s", res.Review, all)
+	}
+}
+
+// An http or https source whose query or fragment names a secret, or a
+// signed URL's signature, or that holds a token, stays for review, since
+// a download step keeps its URL in the plan and state (#2051). Nothing
+// the converter prints holds the value; a plain query converts.
+func TestDownloadSourceSecret(t *testing.T) {
+	for q, review := range map[string]bool{
+		"a?token=S3NT1NEL1": true,
+		"a?X-Amz-Credential=AKID%2F2026&X-Amz-Signature=S3NT1NEL2": true,
+		"a?sv=2024-01-01&sig=S3NT1NEL3":                            true,
+		"a?X-Goog-Signature=S3NT1NEL4":                             true,
+		"a?access_token=S3NT1NEL5":                                 true,
+		"a?api_key=S3NT1NEL6":                                      true,
+		"a?password=S3NT1NEL7":                                     true,
+		"a#access_token=S3NT1NEL8":                                 true,
+		"ghp_S3NT1NEL9aaaaaaaaaaaaaaaaaaaa/a.tgz":                  true,
+		"a.tgz?version=1.2&arch=amd64":                             false,
+	} {
+		t.Run(q, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{"a.sls": "/opt/a:\n  file.managed:\n    - source: 'https://h.example/" + q + "'\n    - source_hash: " + strings.Repeat("a", 64) + "\n"})
+			res, err := Convert(dir, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(res.Review) == 1; got != review {
+				t.Fatalf("review %v, want %v: %+v", got, review, res.Review)
+			}
+			if !review {
+				return
+			}
+			var out strings.Builder
+			convert.Report(res, &out, true)
+			fmt.Fprintf(&out, "%+v %+v %v\n%s", res.Review, res.Notes, res.Variables, res.HCL)
+			for p, b := range res.Files {
+				fmt.Fprintf(&out, "%s\n%s", p, b)
+			}
+			if strings.Contains(out.String(), "S3NT1NEL") {
+				t.Errorf("the secret is shown:\n%s", out.String())
+			}
+		})
 	}
 }

@@ -47,3 +47,29 @@ func TestConvertGetURLHeaders(t *testing.T) {
 		t.Errorf("headers as an expression: %q", reasons(res))
 	}
 }
+
+// A get_url or uri url whose query or fragment names a secret, or carries
+// a signed URL's signature, stays for review with its arguments left out
+// of the echo, as a login in the URL does (#2051). A plain query converts.
+func TestGetURLQuerySecret(t *testing.T) {
+	for q, review := range map[string]bool{
+		"X-Amz-Date=20261231T000000Z&X-Amz-Signature=S3NT1NEL1": true,
+		"sv=2024-01-01&sig=S3NT1NEL2":                           true,
+		"X-Goog-Signature=S3NT1NEL3":                            true,
+		"hdnea=exp=1~hmac=S3NT1NEL4":                            true,
+		// A token= key went to review before #2051 too.
+		"token=S3NT1NEL5":        true,
+		"version=1.2&arch=amd64": false,
+	} {
+		t.Run(q, func(t *testing.T) {
+			res := convertString(t, "- hosts: all\n  tasks:\n    - get_url: {url: 'https://h.example/a?"+q+"', dest: /opt/a, checksum: 'sha256:"+strings.Repeat("a", 64)+"'}\n"+
+				"    - uri: {url: 'https://h.example/a?"+q+"'}\n      register: r\n      until: r.status == 200\n      retries: 5\n      delay: 2\n")
+			if got := len(res.Review) == 2; got != review || !review && len(res.Review) != 0 {
+				t.Fatalf("review %+v, want review %v", res.Review, review)
+			}
+			if review {
+				leaks(t, res, "S3NT1NEL")
+			}
+		})
+	}
+}
