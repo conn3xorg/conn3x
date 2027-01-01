@@ -980,6 +980,36 @@ func TestClaimPlatformBranches(t *testing.T) {
 			t.Errorf("%s: review %+v:\n%s", c.name, res.Review, res.HCL)
 		}
 	}
+	// Each resource is held against every one before it on the path, not
+	// only the first: one exclusive with the first can still clash with
+	// a later one. reviewed are the lines of those left for review.
+	in := func(cond, body string) string { return "if " + cond + "\n  " + body + "end\n" }
+	deb, rhel := "platform_family?('debian')", "platform_family?('rhel')"
+	for _, c := range []struct {
+		name, recipe string
+		reviewed     []int
+		converted    int
+	}{
+		// cron_d at 2; cron_d at 7 and file at 10, in one branch.
+		{"second branch", in(deb, cron) + "if " + rhel + "\n  " + cron + "  " + file + "end\n", []int{7, 10}, 1},
+		// platform?('ubuntu') holds on no host the converter knows, so
+		// only the two that both hold on Debian clash.
+		{"three branches", in("platform?('ubuntu')", cron) + in("platform?('debian')", cron) + in(deb, cron), []int{7, 12}, 1},
+		// Clear of the first, the file clashes with the second only.
+		{"four", in("platform?('ubuntu')", cron) + in("platform?('debian')", cron) + in(rhel, cron) + in(deb, file), []int{7, 17}, 2},
+	} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []int
+		for _, r := range res.Review {
+			lines = append(lines, r.Line)
+		}
+		if slices.Sort(lines); !slices.Equal(lines, c.reviewed) || res.Converted != c.converted {
+			t.Errorf("%s: converted %d, review %+v:\n%s", c.name, res.Converted, res.Review, c.recipe)
+		}
+	}
 	// Branches don't part a directory and a file, which claims ignored
 	// branches for before.
 	res, err := cookbook(t, map[string]string{"recipes/default.rb": "if platform_family?('debian')\n  directory '/srv/x'\nelse\n  file '/srv/x' do\n    content 'x'\n  end\nend\n"})

@@ -204,8 +204,8 @@ type conv struct {
 	// "path P", and file, link, download, directory, git and command
 	// creates steps, as "file P"; the directories above any step's files,
 	// as "dir D", and a link's or checkout's path, as "link D"; with where
-	// the first resource for each is.
-	claimed map[string]claimant
+	// every resource that claims each, in order.
+	claimed map[string][]claimant
 	body    *hclwrite.Body
 	heads   []string // TODO(convert) lines on files Chef loads before any recipe
 	// items are the resources of the run, in order; whole are the recipes
@@ -1460,34 +1460,36 @@ func (c *conv) claim(r *res) (string, claimant) {
 		// other way round: one resource won't fix that.
 		prefix, at, _ := strings.Cut(x.key, " ")
 		kindClash := prefix == "isdir" || prefix == "notdir" || prefix == "plain" || prefix == "dir" && fileLike && at == ws[0]
-		cl, ok := c.claimed[x.key]
-		first := cl.at
-		// Two modules' steps in platform branches no host runs both of
-		// don't meet.
-		if ok && x.check && (ownModule(r) || ownModule(cl.r)) && c.exclusive(r.when, cl.r.when) {
-			continue
-		}
-		if ok && x.check && kindClash {
-			want, other := "a directory", "a file"
-			if prefix == "isdir" || prefix == "dir" {
-				want, other = other, want
+		// Each claimant in turn: one in a branch exclusive with r's
+		// doesn't hide one after it that isn't.
+		for _, cl := range c.claimed[x.key] {
+			first := cl.at
+			// Two modules' steps in platform branches no host runs both
+			// of don't meet.
+			if !x.check || (ownModule(r) || ownModule(cl.r)) && c.exclusive(r.when, cl.r.when) {
+				continue
 			}
-			if want == "a file" && st.block == "link" {
-				want = "a link"
+			if kindClash {
+				want, other := "a directory", "a file"
+				if prefix == "isdir" || prefix == "dir" {
+					want, other = other, want
+				}
+				if want == "a file" && st.block == "link" {
+					want = "a link"
+				}
+				if other == "a file" && strings.HasPrefix(first, "the link resource") {
+					other = "a link"
+				}
+				return fmt.Sprintf("needs %s to be %s, but %s makes it %s; one path can't be both, so move one of them", quote(at), want, first, other), cl
+			} else if x.clone {
+				return fmt.Sprintf("checks out into %s, below which %s writes first, and git clones only into an empty directory; check it out into a directory nothing else writes", strings.TrimSuffix(strings.TrimPrefix(x.what, "directory, "), ","), first), cl
 			}
-			if other == "a file" && strings.HasPrefix(first, "the link resource") {
-				other = "a link"
-			}
-			return fmt.Sprintf("needs %s to be %s, but %s makes it %s; one path can't be both, so move one of them", quote(at), want, first, other), cl
-		} else if ok && x.check && x.clone {
-			return fmt.Sprintf("checks out into %s, below which %s writes first, and git clones only into an empty directory; check it out into a directory nothing else writes", strings.TrimSuffix(strings.TrimPrefix(x.what, "directory, "), ","), first), cl
-		} else if ok && x.check {
 			return fmt.Sprintf("writes the same %s as %s, and two steps for it would each undo what the other sets; make them one resource", x.what, first), cl
 		}
 	}
 	for _, x := range cs {
-		if _, ok := c.claimed[x.key]; !ok && x.at != "" {
-			c.claimed[x.key] = claimant{x.at, r}
+		if x.at != "" {
+			c.claimed[x.key] = append(c.claimed[x.key], claimant{x.at, r})
 		}
 	}
 	return "", claimant{}
@@ -1558,7 +1560,7 @@ type claimant struct {
 // is compared only as the step has it: fileStep leaves one it can't read
 // as a clean, absolute path for review anyway.
 func (c *conv) claims(rs []*res) bool {
-	c.claimed = map[string]claimant{}
+	c.claimed = map[string][]claimant{}
 	left := false
 	for _, r := range rs {
 		if r.why == "" {
