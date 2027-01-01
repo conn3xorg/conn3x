@@ -1087,6 +1087,13 @@ func TestReadDuplicateKeyAnywhere(t *testing.T) {
 		{"notice({a => 1, b => 2}, {a => 1})", false},
 		{"$s = $x ? {a => 1, a => 2}", false},
 		{"[1].each |$i| { notice($i) }", false},
+		// A lambda's |$k, $v| is skipped with its block, not stopped at.
+		{"$h = { b => 0, a => $x.map |$k, $v| { 1 }, b => 1 }", true},
+		{"$h = { b => 0, a => $x.map |$k, $v = [1, 2]| { 1 }, b => 1 }", true},
+		{"$h = { b => 0, a => $x.map || { 1 }, b => 1 }", true},
+		{"$h = { b => 0, a => $x.map |$k, $v| { 1 }, c => 1 }", false},
+		{"$h = { b => 0, a => $x.map |$k, $v| { {b => 1} }, c => 1 }", false},
+		{"$h = { a => $x.map |$k, $v| { 1 }, b => 1, b => 2 }", true},
 		// A value it can't read is skipped whole, so pairs inside it never
 		// count as the hash's own.
 		{"$h = { ensure => present, port => $ssl ? { true => String($p), ensure => 80 } }", false},
