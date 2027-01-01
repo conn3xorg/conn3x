@@ -166,7 +166,7 @@ func TestBecomeAgentWrongPassword(t *testing.T) {
 	}
 
 	// Attach says the same as the shell would.
-	_, err = Attach(ctx, c, Options{Version: testVersion, Payload: agentPayload(t), Become: &ssh.Become{Client: c, Password: []byte("wrong-pass")}})
+	_, err = Attach(wait, c, Options{Version: testVersion, Payload: agentPayload(t), Become: &ssh.Become{Client: c, Password: []byte("wrong-pass")}})
 	if !errors.Is(err, ssh.ErrBecome) || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "incorrect password") {
 		t.Fatalf("attach with a wrong password = %v, want ErrBecome and no fallback", err)
 	}
