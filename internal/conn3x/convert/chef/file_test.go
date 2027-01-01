@@ -204,6 +204,46 @@ func apply(t *testing.T, res convert.Result) map[string]entry {
 	return host
 }
 
+// A cookbook_file whose text sets a secret in a form SecretValue didn't
+// read before #2051 stays for review, and nothing the converter prints
+// holds the value.
+func TestCookbookFileSecretForms(t *testing.T) {
+	for name, text := range map[string]string{
+		"requirepass":     "bind 127.0.0.1\nrequirepass S3NT1NELa\n",
+		"masterauth":      "masterauth \"S3NT1NELb\"\n",
+		"netrc":           "machine h.example.com\nlogin bob\npassword S3NT1NELc\n",
+		"auth_key":        "auth_key = S3NT1NELd\n",
+		"secret_key_base": "SECRET_KEY_BASE=S3NT1NELe\n",
+		"colon equals":    "db_password := S3NT1NELf\n",
+		"encryption_key":  "[app]\nencryption_key: 'S3NT1NELg'\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := cookbook(t, map[string]string{"recipes/default.rb": "cookbook_file '/etc/app.conf'\n", "files/default/app.conf": text})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Converted != 0 || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "looks like it holds a secret") {
+				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
+			}
+			if out := printed(res); strings.Contains(out, "S3NT1NEL") {
+				t.Errorf("the secret is shown:\n%s", out)
+			}
+		})
+	}
+}
+
+// printed is everything the converter prints for res: the report, with
+// reviews and notes, the variables, the HCL and any file it writes.
+func printed(res convert.Result) string {
+	var out strings.Builder
+	convert.Report(res, &out, true)
+	fmt.Fprintf(&out, "%+v %+v %v\n%s", res.Review, res.Notes, res.Variables, res.HCL)
+	for p, b := range res.Files {
+		fmt.Fprintf(&out, "%s\n%s", p, b)
+	}
+	return out.String()
+}
+
 func or(s, def string) string {
 	if s == "" {
 		return def

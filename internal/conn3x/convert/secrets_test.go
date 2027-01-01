@@ -122,6 +122,27 @@ func TestSecretish(t *testing.T) {
 		`password: "${X}"`:                                        false,
 		"password = %{pw}":                                        false,
 		"password = {% x %}":                                      false,
+		// #2051: key names, := and space-separated config directives.
+		"auth_key = abcdefgh":           true,
+		"encryption_key: abcdefgh":      true,
+		"signing_key=abcdefgh":          true,
+		"master_key = abcdefgh":         true,
+		"SECRET_KEY_BASE=abcdefgh":      true,
+		"password := hunter2":           true,
+		"requirepass hunter2":           true,
+		"masterauth \"hunter two\"":     true,
+		"  password\thunter2\r":         true,
+		"machine h\npassword hunter2\n": true,
+		"password_min_length = 8":       false,
+		"password_min_length 12345678":  false,
+		"# password hunter2":            false,
+		"# password":                    false,
+		"Password rotation":             false,
+		"password reset for bob":        false,
+		"requirepass ${REDIS_PASS}":     false,
+		"requirepass abc":               false,
+		"password {{ pw }}":             false,
+		"author_key = abcdefgh":         false,
 	} {
 		if SecretValue.MatchString(v) != want || LooksSecret(v) != want {
 			t.Errorf("%q: %v", v, !want)
@@ -137,7 +158,7 @@ func TestLooksSecret(t *testing.T) {
 		"Bearer", "bEaReR", "bearer", "BEARER", "earer", " ", "\t", "\n", "=", "abcdefghij", "0123456789", "K", "\u212a", "ſ", "é", "\xff", ".",
 		"password", "pa\u017f\u017f", "PASSWD", "pswd", "Secret", "token", "to\u212aen", "credential", "s", "api", "access", "private",
 		"_key", "-\u212aey", "_file", ": ", " = ", "=>", "'", "\"", "{{", "${", "<%", "hunter2", "true", "/etc/x",
-		"pass", "pwd", "PWD", "1", "Bearer ", "basic ", "!v", "!vault", "!!", "&a ", "*a", "./", "../", "~/", "$(", "%{", "{%", "%(", "/x/", "#"}
+		"pass", "pwd", "PWD", "1", "Bearer ", "basic ", "auth", "encryption", "signing", "master", "requirepass", "masterauth", "_base", ":=", "\r", "!v", "!vault", "!!", "&a ", "*a", "./", "../", "~/", "$(", "%{", "{%", "%(", "/x/", "#"}
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 200000 {
 		var b strings.Builder
@@ -206,6 +227,14 @@ func TestSecretQuery(t *testing.T) {
 	} {
 		if got := SecretQuery(raw, true); got != want {
 			t.Errorf("%s: %v", raw, got)
+		}
+	}
+	for raw, want := range map[string]bool{
+		"https://b.s3.amazonaws.com/a?X-Amz-Signature=x": true, "https://h/a?sv=1&sig=x": true, "https://h/a#access_token=x": true,
+		"http:/h/a?token=x": true, "https://h/a?page=2": false, "https://h/a#md5=x": false, "https://h/token=x": false,
+	} {
+		if SecretURL(raw) != want {
+			t.Errorf("SecretURL(%s): %v", raw, !want)
 		}
 	}
 	if SecretQuery("md5=a", false) || !SecretQuery("sid=a", false) {

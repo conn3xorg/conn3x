@@ -263,7 +263,7 @@ func credentialSegment(seg string) bool {
 			(w == "-u" || w == "--user") && strings.Contains(next, ":"),
 			(strings.HasPrefix(w, "--user=") || len(w) > 2 && strings.HasPrefix(w, "-u")) && strings.Contains(w, ":"),
 			lw == "authorization:" || lw == "proxy-authorization:",
-			strings.Contains(w, "://") && urlSecret(w):
+			strings.Contains(w, "://") && convert.SecretURL(w):
 			return true
 		}
 		if k, _, ok := strings.Cut(w, "="); ok {
@@ -274,14 +274,6 @@ func credentialSegment(seg string) bool {
 		}
 	}
 	return false
-}
-
-// urlSecret is whether raw's query or fragment, read from the text
-// whatever its scheme, names a secret, as convert.SecretQuery reads them.
-func urlSecret(raw string) bool {
-	rest, frag, _ := strings.Cut(raw, "#")
-	_, query, _ := strings.Cut(rest, "?")
-	return convert.SecretQuery(query, true) || convert.SecretQuery(frag, false)
 }
 
 // dashHost is whether the user or host of raw, a URL or git's user@host:path,
@@ -709,7 +701,7 @@ func gitStep(dest string, actions []string, g given) (step, string) {
 	// An ssh URL's user, such as git@, is no secret; a password is.
 	case web && login, !web && (convert.LooksSecret(gr.Repo) || pass):
 		return step{}, "has a login in its repository URL, and a git step's repo is in plans and state; use an ssh key or a git credential helper on the host"
-	case urlSecret(gr.Repo):
+	case convert.SecretURL(gr.Repo):
 		return step{}, "has a secret in its repository URL's query or fragment, such as a token, and a git step's repo is in plans and state; use an ssh key or a git credential helper on the host"
 	case dashHost(gr.Repo):
 		return step{}, fmt.Sprintf("gives repository a URL whose user or host starts with - at line %d, which ssh would read as an option", line)
