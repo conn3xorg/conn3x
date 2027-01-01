@@ -132,7 +132,7 @@ func cmdState(d *decl, s *step, name string) (string, string) {
 // command line in ps on the host. It names where, never the value.
 func cmdSecret(d *decl, name string) string {
 	const wo = "; a command step's command, environment and guards are in plans and state, so pass the secret in stdin_wo, from an ephemeral variable, and have the command read it from standard input"
-	if convert.SecretValue.MatchString(name) {
+	if secretText(name) {
 		return "has a command line that looks like it holds a secret, such as a password in a URL or an API token" + wo
 	}
 	for _, k := range []string{"onlyif", "unless", "creates", "cwd"} {
@@ -165,10 +165,17 @@ func cmdSecret(d *decl, name string) string {
 	return ""
 }
 
-// secretIn says whether any text in n looks like a secret (convert.SecretValue).
+// secretText is whether s looks like a secret, as convert.SecretValue
+// reads one, or has a URL whose query or fragment names one, such as a
+// signed URL curl fetches (convert.CommandURLSecret).
+func secretText(s string) bool {
+	return convert.SecretValue.MatchString(s) || convert.CommandURLSecret(s)
+}
+
+// secretIn says whether any text in n looks like a secret (secretText).
 func secretIn(n *yaml.Node) bool {
 	if n.Kind == yaml.ScalarNode {
-		return convert.SecretValue.MatchString(n.Value)
+		return secretText(n.Value)
 	}
 	return slices.ContainsFunc(n.Content, secretIn)
 }

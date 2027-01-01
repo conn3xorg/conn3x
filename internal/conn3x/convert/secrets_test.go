@@ -143,6 +143,16 @@ func TestSecretish(t *testing.T) {
 		"requirepass abc":               false,
 		"password {{ pw }}":             false,
 		"author_key = abcdefgh":         false,
+		// #2555: .netrc on one line, after machine or login.
+		"machine h login bob password S3CRET":                  true,
+		"default login x password y":                           true,
+		"machine h password p login u":                         true,
+		"machine h login u account a password p":               true,
+		`echo "machine h login u password hunter2" > ~/.netrc`: true,
+		"the password is required":                             false,
+		"login as root, then the password prompt shows":        false,
+		"default password policy":                              false,
+		"machine h login u password ${PW}":                     false,
 	} {
 		if SecretValue.MatchString(v) != want || LooksSecret(v) != want {
 			t.Errorf("%q: %v", v, !want)
@@ -158,7 +168,7 @@ func TestLooksSecret(t *testing.T) {
 		"Bearer", "bEaReR", "bearer", "BEARER", "earer", " ", "\t", "\n", "=", "abcdefghij", "0123456789", "K", "\u212a", "ſ", "é", "\xff", ".",
 		"password", "pa\u017f\u017f", "PASSWD", "pswd", "Secret", "token", "to\u212aen", "credential", "s", "api", "access", "private",
 		"_key", "-\u212aey", "_file", ": ", " = ", "=>", "'", "\"", "{{", "${", "<%", "hunter2", "true", "/etc/x",
-		"pass", "pwd", "PWD", "1", "Bearer ", "basic ", "auth", "encryption", "signing", "master", "requirepass", "masterauth", "_base", ":=", "\r", "!v", "!vault", "!!", "&a ", "*a", "./", "../", "~/", "$(", "%{", "{%", "%(", "/x/", "#"}
+		"pass", "pwd", "PWD", "1", "Bearer ", "basic ", "auth", "encryption", "signing", "master", "requirepass", "masterauth", "_base", ":=", "\r", "!v", "!vault", "!!", "&a ", "*a", "./", "../", "~/", "$(", "%{", "{%", "%(", "/x/", "#", "machine", "login", "account", " password ", "default "}
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 200000 {
 		var b strings.Builder
@@ -235,6 +245,14 @@ func TestSecretQuery(t *testing.T) {
 	} {
 		if SecretURL(raw) != want {
 			t.Errorf("SecretURL(%s): %v", raw, !want)
+		}
+	}
+	for s, want := range map[string]bool{
+		"curl -fsSL 'https://h/a?X-Amz-Signature=x' -o a": true, "git clone https://h/r.git?sig=x": true, `wget "https://h/a#access_token=x"`: true,
+		"curl https://example.com/file.tgz": false, "git clone https://github.com/o/r.git": false, "echo a?sig=x": false,
+	} {
+		if CommandURLSecret(s) != want {
+			t.Errorf("CommandURLSecret(%s): %v", s, !want)
 		}
 	}
 	if SecretQuery("md5=a", false) || !SecretQuery("sid=a", false) {

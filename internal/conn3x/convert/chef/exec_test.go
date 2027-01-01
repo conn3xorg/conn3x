@@ -173,3 +173,38 @@ func TestCommandReview(t *testing.T) {
 		})
 	}
 }
+
+// A signed URL in an execute or bash command, or a .netrc line in a
+// cookbook_file, stays for review, with nothing the converter prints
+// holding the secret (#2555). The plain forms convert.
+func TestCommandURLAndNetrcSecrets(t *testing.T) {
+	for name, c := range map[string]struct {
+		files  map[string]string
+		review bool
+	}{
+		"execute title":         {map[string]string{"recipes/default.rb": "execute 'curl -fsSL https://h.example/a?sig=S3NT1NEL1 -o /tmp/a' do\n  creates '/tmp/a'\nend\n"}, true},
+		"execute command":       {map[string]string{"recipes/default.rb": "execute 'fetch' do\n  command \"curl -fsSL 'https://b.s3.amazonaws.com/a?X-Amz-Signature=S3NT1NEL2' -o /tmp/a\"\n  creates '/tmp/a'\nend\n"}, true},
+		"title only":            {map[string]string{"recipes/default.rb": "execute 'get https://h.example/a?sig=S3NT1NEL7' do\n  command 'true'\n  creates '/tmp/a'\nend\n"}, true},
+		"reviewed title":        {map[string]string{"recipes/default.rb": "package 'https://h.example/a.rpm?sig=S3NT1NEL8' do\n  action :reconfig\nend\n"}, true},
+		"package title":         {map[string]string{"recipes/default.rb": "package 'https://h.example/b.rpm?sig=S3NT1NEL9'\n"}, true},
+		"bash code":             {map[string]string{"recipes/default.rb": "bash 'fetch' do\n  code 'wget -q -O /tmp/a https://h.example/a#access_token=S3NT1NEL3'\n  creates '/tmp/a'\nend\n"}, true},
+		"execute netrc":         {map[string]string{"recipes/default.rb": "execute 'echo \"machine h login bob password S3NT1NEL4\" > /root/.netrc' do\n  creates '/root/.netrc'\nend\n"}, true},
+		"cookbook_file netrc":   {map[string]string{"recipes/default.rb": "cookbook_file '/root/.netrc'\n", "files/default/.netrc": "machine h.example login bob password S3NT1NEL5\n"}, true},
+		"cookbook_file default": {map[string]string{"recipes/default.rb": "cookbook_file '/root/.netrc'\n", "files/default/.netrc": "default login x password S3NT1NEL6\n"}, true},
+		"curl plain":            {map[string]string{"recipes/default.rb": "execute 'curl -fsSL https://example.com/file.tgz -o /tmp/file.tgz' do\n  creates '/tmp/file.tgz'\nend\n"}, false},
+		"password prose":        {map[string]string{"recipes/default.rb": "cookbook_file '/etc/motd'\n", "files/default/motd": "The password is required. Login as root, then the password prompt shows.\n"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := cookbook(t, c.files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.review != (len(res.Review) == 1 && res.Converted == 0) || !c.review && (len(res.Review) != 0 || res.Converted != 1) {
+				t.Fatalf("converted %d, review %+v, want review %v", res.Converted, res.Review, c.review)
+			}
+			if out := printed(res); strings.Contains(out, "S3NT1NEL") {
+				t.Errorf("the secret is shown:\n%s", out)
+			}
+		})
+	}
+}
