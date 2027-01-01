@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -145,11 +146,14 @@ func TestBecomeAgentWrongPassword(t *testing.T) {
 	h.FakeSudo(t, "password:s3cret")
 	c := dialServer(t, h.Server)
 
-	begin := time.Now()
-	_, err := start(ctx, c, dir, name, sum, &ssh.Become{Client: c, Password: []byte("wrong-pass")})
-	if took := time.Since(begin); took > 5*time.Second {
-		t.Fatalf("a wrong password took %v to fail", took)
-	}
+	// A wrong password fails on sudo's second prompt. With the hello
+	// timeout out of reach, a start that missed the prompt would run to the
+	// deadline instead, and fail with it: no wall-clock bound to flake.
+	defer func(old time.Duration) { helloTimeout = old }(helloTimeout)
+	helloTimeout = time.Hour
+	wait, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	_, err := start(wait, c, dir, name, sum, &ssh.Become{Client: c, Password: []byte("wrong-pass")})
 	if !errors.Is(err, ssh.ErrBecome) || !strings.Contains(err.Error(), "incorrect password") {
 		t.Fatalf("err = %v, want ErrBecome for an incorrect password", err)
 	}
@@ -162,7 +166,7 @@ func TestBecomeAgentWrongPassword(t *testing.T) {
 	}
 
 	// Attach says the same as the shell would.
-	_, err = Attach(ctx, c, Options{Version: testVersion, Payload: agentPayload(t), Become: &ssh.Become{Client: c, Password: []byte("wrong-pass")}})
+	_, err = Attach(wait, c, Options{Version: testVersion, Payload: agentPayload(t), Become: &ssh.Become{Client: c, Password: []byte("wrong-pass")}})
 	if !errors.Is(err, ssh.ErrBecome) || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "incorrect password") {
 		t.Fatalf("attach with a wrong password = %v, want ErrBecome and no fallback", err)
 	}

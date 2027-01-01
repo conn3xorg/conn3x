@@ -468,11 +468,16 @@ func TestAliasChainAndSetFactBounded(t *testing.T) {
 	}
 	b.WriteString("    - include_tasks: i.yml\n")
 	dir := writeRole(t, map[string]string{"site.yml": b.String(), "i.yml": sf.String()})
+	// Each link's terminals are worked out once, and each module's no_log
+	// arguments read once, where a walk per read takes millions of steps
+	// and a table read per set_fact 64,000; the time is a loose backstop.
+	done := workLimit(t, "alias chain and set_fact", 3*20_000)
 	start := time.Now()
 	if _, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{}); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); !slowInstrumented() && d > 30*time.Second {
+	done()
+	if d := time.Since(start); !slowInstrumented() && d > 60*time.Second {
 		t.Errorf("took %s", d)
 	}
 }

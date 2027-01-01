@@ -40,6 +40,22 @@ func filledIn(t *testing.T, files map[string]string) (Result, time.Duration) {
 	return res, time.Since(start)
 }
 
+// workLimit sets worked until the func it returns is called, and fails
+// the test as soon as the walks take more than limit steps, so a quadratic
+// fails fast on any machine, busy or not.
+func workLimit(t *testing.T, name string, limit int) (done func()) {
+	t.Helper()
+	n := 0
+	worked = func(k int) {
+		if n += k; n > limit {
+			worked = nil
+			t.Fatalf("%s: more than %d steps", name, limit)
+		}
+	}
+	t.Cleanup(func() { worked = nil })
+	return func() { worked = nil }
+}
+
 // Trees that made the fill this rule replaced slow convert in bounded
 // time (#2220 rescans 50 to 52). The bounds are loose, for a slow CI
 // machine.
@@ -88,9 +104,20 @@ func TestConvertBounded(t *testing.T) {
 	many.WriteString(spans.String())
 	spans.WriteString("  tasks:\n    - shell: \"" + strings.Repeat("{{ y }} ", 2000) + "\"\n")
 	many.WriteString("  tasks:\n    - shell: \"" + strings.Repeat("x", 1<<20) + " {{ y }}\"\n")
+	// The fill built each value into the text, gigabytes here, which the
+	// memory bound counts on any machine. The time is a loose backstop for
+	// a hang: the long text takes about 3 s, and over 25 s on a busy one.
 	for name, src := range map[string]string{"spans": spans.String(), "long text": many.String()} {
-		if _, took := filledIn(t, map[string]string{"site.yml": src}); !slowInstrumented() && took > 20*time.Second {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		_, took := filledIn(t, map[string]string{"site.yml": src})
+		runtime.ReadMemStats(&after)
+		if !slowInstrumented() && took > 120*time.Second {
 			t.Errorf("%s: took %v", name, took)
+		}
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !slowInstrumented() && mb > 1000 {
+			t.Errorf("%s: allocated %d MB", name, mb)
 		}
 	}
 
@@ -121,8 +148,12 @@ func TestConvertBounded(t *testing.T) {
 		fmt.Fprintf(&links, "d%d: \"{{ d%d }}\"\n", i, i+1)
 	}
 	links.WriteString("d20000: app\n")
+	// The walks take about five steps a default (100,000 here), where a
+	// pass each would try 200 million; the time is a loose backstop.
+	done := workLimit(t, "chain of 20,000 defaults", 10*20_000)
 	res, took := filledIn(t, map[string]string{"defaults/main.yml": links.String(), "tasks/main.yml": "- package: {name: \"{{ d1 }}\"}\n"})
-	if !slowInstrumented() && took > 20*time.Second {
+	done()
+	if !slowInstrumented() && took > 60*time.Second {
 		t.Errorf("chain of 20,000 defaults: took %v", took)
 	}
 	if v := string(res.Files["variables.tf"]); !strings.Contains(v, `variable "d1" {`) || strings.Contains(v, `Default "d1"`) {

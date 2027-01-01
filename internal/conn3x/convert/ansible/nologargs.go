@@ -115,6 +115,9 @@ func lookupNoLog(name, prefix string) (map[string]bool, bool) {
 	if done {
 		return r.args, r.ok
 	}
+	if worked != nil {
+		worked(1)
+	}
 	args, ok := lookupNoLogOnce(name, prefix)
 	noLogMu.Lock()
 	if len(noLogMemo) > 1<<14 {

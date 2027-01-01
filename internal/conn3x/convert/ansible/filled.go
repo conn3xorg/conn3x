@@ -21,6 +21,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// worked, when a test sets it, hears each step of the walks kept linear:
+// a pending default tried, an alias chain's terminals worked out, the
+// no_log table read for a module. It's nil outside tests.
+var worked func(n int)
+
 // jinjaSpans gives where each Jinja span in s starts and ends: {{ … }},
 // {% … %} or {# … #}, read past quoted strings and nested brackets, as
 // Jinja's lexer reads {{ {'a': {'b': x}} }} as one. A span with no end
@@ -612,6 +617,9 @@ func treeSignals(root *os.Root) (tripped bool, why string, reads []string) {
 			return chain{bad: true, cycle: true}
 		}
 		inProgress[root] = true
+		if worked != nil {
+			worked(1)
+		}
 		var c chain
 		if _, bound := vals[root]; !bound || runtime[root] || noAlias[root] {
 			c.bad = true // a name nothing binds, the run sets or a string only part names

@@ -5,6 +5,7 @@ package ansible
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -86,12 +87,22 @@ func TestPlainJinjaManyRefs(t *testing.T) {
 		refs[i] = fmt.Sprintf("{{ a%d }}", i)
 	}
 	s := "/" + strings.Join(refs, "/")
+	// A copy of the text once a part, as #2405 made, allocates gigabytes;
+	// a linear read takes about 30 ms, the time a loose backstop.
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
 	start := time.Now()
 	if !plainJinja(s) {
 		t.Errorf("20,000 references: not plain")
 	}
-	if took := time.Since(start); !slowInstrumented() && took > 200*time.Millisecond {
+	took := time.Since(start)
+	runtime.ReadMemStats(&after)
+	if !slowInstrumented() && took > 2*time.Second {
 		t.Errorf("20,000 references: took %v", took)
+	}
+	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !slowInstrumented() && mb > 64 {
+		t.Errorf("20,000 references: allocated %d MB", mb)
 	}
 	if _, took := filledIn(t, map[string]string{"tasks/main.yml": "- file: {path: \"" + s + "\", state: directory}\n"}); !slowInstrumented() && took > 20*time.Second {
 		t.Errorf("20,000 references in a task: took %v", took)
