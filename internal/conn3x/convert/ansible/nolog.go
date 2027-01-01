@@ -1220,10 +1220,8 @@ var bareUserinfo = regexp.MustCompile(`(?:^|[\s'"=])([^\s:'"=]+):([^\s'"]+)@[^\s
 func urlSecret(s string) bool {
 	// A query or fragment that names a secret, or a signed URL's signature,
 	// as convert.SecretURL reads one, in any word that's a URL.
-	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("'\"`", r) }) {
-		if strings.Contains(w, "://") && convert.SecretURL(w) {
-			return true
-		}
+	if convert.CommandURLSecret(s) {
+		return true
 	}
 	// Any user information, a token alone too, as https://TOKEN@h/ has
 	// (#2220 rescan 45), and user:password@host with no scheme, as an ssh

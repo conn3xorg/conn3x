@@ -66,7 +66,7 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 	switch {
 	case title == "":
 		return step{}, "has an empty name"
-	case convert.LooksSecret(title):
+	case convert.LooksSecret(title) || convert.CommandURLSecret(title):
 		return step{}, "has a name that looks like it holds a secret, such as a password in a URL; move the secret out of it"
 	}
 	cmd := title
@@ -92,7 +92,7 @@ func commandStep(kind, title string, actions []string, g given, guards []ruby.St
 		return step{}, "has an empty command"
 	case strings.ContainsRune(cmd, 0):
 		return step{}, "has a NUL byte in its command, which a command step can't pass to sh"
-	case convert.LooksSecret(cmd):
+	case convert.LooksSecret(cmd) || credentialCommand(cmd):
 		return step{}, "has a command that looks like it holds a secret, such as a password in a URL or an API token" + wo
 	}
 	if kind == "bash" {

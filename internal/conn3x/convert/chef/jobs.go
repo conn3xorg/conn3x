@@ -223,7 +223,8 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 // credentialCommand is whether cmd has a part shaped like a credential:
 // mysql's -pSECRET, --password, a user:password after -u or --user, an
 // Authorization header, NAME=value or --name=value where the name looks
-// like a secret's, or a URL with a secret in its query or fragment.
+// like a secret's, or a URL with a secret in its query or fragment,
+// read from the whole command (convert.CommandURLSecret).
 //
 // -p with a value glued on counts only when a MySQL or MariaDB client is
 // anywhere in the command, not only first, so that cd /x && mysqldump and
@@ -231,6 +232,10 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 // find -perm or -print, to be read as a password. A false match only
 // leaves the job for review.
 func credentialCommand(cmd string) bool {
+	// Whole, since splitting at & would cut a query short of its signature.
+	if convert.CommandURLSecret(cmd) {
+		return true
+	}
 	// Each command of a list or pipeline on its own, so a client's -p rule
 	// doesn't reach pigz -p4 after a |.
 	for _, seg := range strings.FieldsFunc(cmd, func(r rune) bool { return strings.ContainsRune(";&|\n", r) }) {

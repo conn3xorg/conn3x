@@ -439,7 +439,12 @@ set -euo pipefail
 # its root, and first_found matches each part of a name as it matches a
 # single name (#2549), growing the converters from 5,820,254 bytes on
 # main at a3dbb976 to 5,827,675 bytes locally. 4,325 bytes to spare.
-converter_budget=5832000
+# 5,838 KB (1 Jan 2027): SecretValue reads a one-line .netrc entry, and
+# convert.CommandURLSecret checks each URL in a Salt command, git name
+# and state ID, and a chef command and resource name, for a secret in its
+# query (#2555), growing the converters from 5,830,536 bytes on main at
+# 5993ec34 to 5,833,146 bytes locally. 4,854 bytes to spare.
+converter_budget=5838000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

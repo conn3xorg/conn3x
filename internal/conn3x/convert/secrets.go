@@ -99,7 +99,17 @@ var SecretValue = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
 	`|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}` +
 	`|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|\bglpat-[A-Za-z0-9_-]{20,}` +
 	`|(?i:\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*)` +
-	`|` + secretSet + `|` + secretDirective)
+	`|` + secretSet + `|` + secretDirective + `|` + netrcLine)
+
+// netrcLine is a .netrc entry on one line, as machine h login bob password
+// x or default login bob password x: a line, or a quoted string such as
+// echo writes to ~/.netrc, that opens with machine and its host, or
+// default and a login or account pair, then any such pairs, then password
+// and a value that doesn't open a variable. So prose such as "login
+// failed password incorrect" or "# Disable root login with password
+// authentication" doesn't count.
+const netrcLine = `(?m:(?:^|["'])[ \t]*(?:machine[ \t]+\S+|default[ \t]+(?:login|account)[ \t]+\S+)` +
+	`(?:[ \t]+(?:login|account)[ \t]+\S+)*[ \t]+password[ \t]+(?:"[^\s"$%{<][^"\n]*"|[^\s"'$%{<]\S*))`
 
 // secretDirective is a config line that sets a password with a space and
 // no = or :, as redis.conf's requirepass and masterauth and .netrc's
@@ -241,6 +251,18 @@ func SecretQuery(raw string, query bool) bool {
 			}
 		}
 		if Secretish(k) || CredentialName.MatchString(k) {
+			return true
+		}
+	}
+	return false
+}
+
+// CommandURLSecret is whether a word of s, split at spaces and quotes,
+// is a URL, with ://, whose query or fragment names a secret as SecretURL
+// reads it, such as a signed URL a command hands curl or wget.
+func CommandURLSecret(s string) bool {
+	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("'\"`", r) }) {
+		if strings.Contains(w, "://") && SecretURL(w) {
 			return true
 		}
 	}

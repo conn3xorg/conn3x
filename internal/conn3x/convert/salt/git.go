@@ -125,12 +125,23 @@ func gitState(d *decl, s *step, repo string) string {
 		return why
 	}
 	g.Submodules = sub
+	const login = "has a name that looks like it holds a secret, such as a password in its URL, and a git step's repo is in plans and state; use an ssh key or a git credential helper on the host"
+	// Before Validate, whose errors quote the repo and target.
+	switch {
+	case convert.SecretURL(repo) || convert.CommandURLSecret(repo):
+		return "has a secret in its name's query or fragment, such as a token or a signed URL's signature, and a git step's repo is in plans and state; use an ssh key or a git credential helper on the host"
+	case secretText(g.Dest) || convert.SecretURL(g.Dest):
+		return "has a target that looks like it holds a secret, and a git step's target is in plans and state; move the secret out of it"
+	}
 	if err := g.Validate(); err != nil {
+		if strings.Contains(err.Error(), fmt.Sprintf("%q", repo)) && convert.SecretValue.MatchString(repo) {
+			return login
+		}
 		return "can't be a git step: " + err.Error()
 	}
 	// Validate refuses any login in an http(s) URL; this catches the rest.
 	if convert.SecretValue.MatchString(repo) {
-		return "has a name that looks like it holds a secret, such as a password in its URL, and a git step's repo is in plans and state; use an ssh key or a git credential helper on the host"
+		return login
 	}
 	for _, a := range [][2]string{{"dest", g.Dest}, {"ref", g.Ref}, {"key_file", g.KeyFile}, {"user", g.User}} {
 		if a[1] != "" {

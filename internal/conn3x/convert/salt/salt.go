@@ -766,11 +766,11 @@ func show(n *yaml.Node) string {
 	return hide(n.Value)
 }
 
-// hide masks a state ID convert.SecretValue matches, so a reason, note or
+// hide masks a state ID secretText matches, so a reason, note or
 // comment can name the state: all of it, since a match can stop short of
 // the secret, as a name's does at Bearer in Token: Bearer x.
 func hide(id string) string {
-	if convert.SecretValue.MatchString(id) {
+	if secretText(id) {
 		return "…"
 	}
 	return id
@@ -1200,7 +1200,7 @@ func (t *tree) convertDecl(d *decl) (step, string) {
 	if d.why != "" {
 		return step{}, d.why
 	}
-	if convert.SecretValue.MatchString(d.id) {
+	if secretText(d.id) {
 		// The ID labels the step and its comments; review shows it masked.
 		return step{}, "has an ID that looks like it holds a secret, such as a password in a URL; move the secret out of it"
 	}

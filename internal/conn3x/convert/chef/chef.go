@@ -824,7 +824,7 @@ func does(s ruby.Stmt) string {
 // that matched would leave the rest, such as a crypt hash's salt and
 // digest, and cut short.
 func quote(s string) string {
-	if convert.LooksSecret(s) {
+	if convert.LooksSecret(s) || convert.CommandURLSecret(s) {
 		return "…"
 	}
 	if utf8.RuneCountInString(s) > 64 {
@@ -836,7 +836,7 @@ func quote(s string) string {
 // mask hides text from the cookbook that looks like it holds a secret: all
 // of it, as quote does.
 func mask(s string) string {
-	if convert.LooksSecret(s) {
+	if convert.LooksSecret(s) || convert.CommandURLSecret(s) {
 		return "…"
 	}
 	return s
@@ -1304,7 +1304,7 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 		return step{}, "has an empty name"
 	}
 	// The title labels the step, so it mustn't hold a secret either.
-	if convert.LooksSecret(name) || convert.LooksSecret(s.Args[0].Str) {
+	if convert.LooksSecret(name) || convert.LooksSecret(s.Args[0].Str) || convert.CommandURLSecret(name) || convert.CommandURLSecret(s.Args[0].Str) {
 		return step{}, "has a name that looks like it holds a secret, such as a password in a URL; move the secret out of it"
 	}
 	account := ""

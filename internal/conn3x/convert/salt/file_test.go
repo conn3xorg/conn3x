@@ -297,3 +297,54 @@ func TestDownloadSourceSecret(t *testing.T) {
 		})
 	}
 }
+
+// A .netrc line, a signed URL in a git name or target or a command, and a
+// source the converter can't read, each stay for review with nothing the
+// converter prints holding the secret (#2555). The plain forms convert.
+func TestSecretNetrcCommandURLs(t *testing.T) {
+	const hash = "    - source_hash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+	for name, c := range map[string]struct {
+		sls    string
+		review bool
+	}{
+		"netrc machine":   {"/root/.netrc:\n  file.managed:\n    - contents: 'machine h.example login bob password S3NT1NEL1'\n", true},
+		"netrc default":   {"/root/.netrc:\n  file.managed:\n    - contents: 'default login x password S3NT1NEL2'\n", true},
+		"netrc in echo":   {"netrc:\n  cmd.run:\n    - name: echo \"machine h login bob password S3NT1NEL3\" > /root/.netrc\n    - creates: /root/.netrc\n", true},
+		"git sig":         {"app:\n  git.latest:\n    - name: https://h.example/r.git?sv=1&sig=S3NT1NEL4\n    - target: /opt/r\n", true},
+		"git upper":       {"app:\n  git.latest:\n    - name: HTTPS://h.example/r.git?sig=S3NT1NEL5\n    - target: /opt/r\n", true},
+		"git target":      {"app:\n  git.latest:\n    - name: https://h.example/r.git\n    - target: /opt/r?token=S3NT1NEL6\n", true},
+		"git ftp login":   {"app:\n  git.latest:\n    - name: ftp://u:S3NT1NEL7@h.example/r.git\n    - target: /opt/r\n", true},
+		"curl name":       {"fetch:\n  cmd.run:\n    - name: curl -fsSL 'https://b.s3.amazonaws.com/a?X-Amz-Signature=S3NT1NEL8' -o /tmp/a\n    - creates: /tmp/a\n", true},
+		"curl id":         {"curl -fsSL https://h.example/a?sig=S3NT1NEL9 -o /tmp/a:\n  cmd.run:\n    - creates: /tmp/a\n", true},
+		"wget unless":     {"fetch:\n  cmd.run:\n    - name: /usr/local/bin/setup\n    - unless: wget -q https://h.example/ok?sig=S3NT1NELa\n", true},
+		"upper source":    {"/opt/a:\n  file.managed:\n    - source: HTTPS://h.example/a?sig=S3NT1NELb\n" + hash, true},
+		"salt source sig": {"/opt/a:\n  file.managed:\n    - source: salt://a?sig=S3NT1NELc\n", true},
+		"id sig":          {"https://h.example/a?sig=S3NT1NELd:\n  pkg.installed:\n    - name: nginx\n", true},
+		"git plain":       {"app:\n  git.latest:\n    - name: https://github.com/example/app.git\n    - target: /opt/app\n", false},
+		"curl plain":      {"fetch:\n  cmd.run:\n    - name: curl -fsSL https://example.com/file.tgz -o /tmp/file.tgz\n    - creates: /tmp/file.tgz\n", false},
+		"password prose":  {"/etc/motd:\n  file.managed:\n    - contents: 'the password is required; login as root, then the password prompt shows'\n", false},
+		"netrc prose 1":   {"/etc/motd:\n  file.managed:\n    - contents: '# Disable root login with password authentication'\n", false},
+		"netrc prose 2":   {"/etc/motd:\n  file.managed:\n    - contents: 'After login change password immediately'\n", false},
+		"netrc prose 3":   {"/etc/motd:\n  file.managed:\n    - contents: 'login failed password incorrect'\n", false},
+		"netrc prose 4":   {"/etc/motd:\n  file.managed:\n    - contents: 'the machine learning password manager'\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := Convert(writeTree(t, map[string]string{"a.sls": c.sls}), "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(res.Review) == 1 && res.Converted == 0; got != c.review || !c.review && (len(res.Review) != 0 || res.Converted != 1) {
+				t.Fatalf("converted %d, review %+v, want review %v", res.Converted, res.Review, c.review)
+			}
+			var out strings.Builder
+			convert.Report(res, &out, true)
+			fmt.Fprintf(&out, "%+v %+v %v\n%s", res.Review, res.Notes, res.Variables, res.HCL)
+			for p, b := range res.Files {
+				fmt.Fprintf(&out, "%s\n%s", p, b)
+			}
+			if strings.Contains(out.String(), "S3NT1NEL") {
+				t.Errorf("the secret is shown:\n%s", out.String())
+			}
+		})
+	}
+}

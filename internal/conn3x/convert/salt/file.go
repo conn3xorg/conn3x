@@ -250,6 +250,9 @@ func (t *tree) source(d *decl, s *step, n *yaml.Node) string {
 	switch {
 	case !ok:
 		return "has a source Salt's YAML reads as something other than text; quote it"
+	case strings.HasPrefix(src, "salt://") && convert.SecretURL(src):
+		// treeFile's reasons quote the source.
+		return "has a secret in its source's query or fragment, such as a token"
 	case strings.HasPrefix(src, "salt://"):
 		return t.treeSource(s, src)
 	case strings.HasPrefix(src, "http://"), strings.HasPrefix(src, "https://"):
@@ -257,7 +260,8 @@ func (t *tree) source(d *decl, s *step, n *yaml.Node) string {
 	case convert.SecretValue.MatchString(src):
 		return "has a source that looks like it holds a secret, such as a password in its URL"
 	}
-	return fmt.Sprintf("copies %s; only a salt:// source in the state tree, or an http or https one with a SHA-256 source_hash, converts", src)
+	// Not quoted: HTTPS://h/a?sig=x is none of these, and its query may be a secret.
+	return "copies a source that isn't salt:// or http(s); only a salt:// source in the state tree, or an http or https one with a SHA-256 source_hash, converts"
 }
 
 // treeSource reads a salt:// source from the state tree into the files the
