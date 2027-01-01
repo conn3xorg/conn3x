@@ -6,6 +6,7 @@ package windows
 import (
 	"context"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -192,6 +193,9 @@ func TestPackageValidateEXE(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// huge is past what an int32 holds, set at run time: on a 32-bit build
+	// no int is, so the case doesn't run there.
+	huge := int64(1) << 40
 	for name, p := range map[string]Package{
 		"backslash":        {ProductCode: `7-Zip\..\Other`, Type: "exe", Absent: true},
 		"lone backslash":   {ProductCode: `\`, Type: "exe", Absent: true},
@@ -209,8 +213,11 @@ func TestPackageValidateEXE(t *testing.T) {
 		"newline argument": {ProductCode: "x", URL: "https://e/a.exe", SHA256: goodSum, Arguments: []string{"/S\r\n/X"}},
 		"newline uninst":   {ProductCode: "x", Type: "exe", Absent: true, UninstallArguments: []string{"\n"}},
 		"exe no sha":       {ProductCode: "x", URL: "https://e/a.exe"},
-		"huge exit code":   {ProductCode: "x", Type: "exe", Absent: true, SuccessExitCodes: []int{1 << 40}},
+		"huge exit code":   {ProductCode: "x", Type: "exe", Absent: true, SuccessExitCodes: []int{int(huge)}},
 	} {
+		if name == "huge exit code" && strconv.IntSize < 64 {
+			continue
+		}
 		if p.Validate() == nil {
 			t.Errorf("%s: accepted", name)
 		}
