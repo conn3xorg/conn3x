@@ -865,3 +865,12 @@ func TestFileForDir(t *testing.T) {
 		})
 	}
 }
+
+// TestOSIDsFitMask fails when osIDs outgrows the bits of a uint on a
+// 32-bit build: past them, mask's 1 << i gives 0 and a when that holds
+// only on that os_id would read as exclusive with every other step.
+func TestOSIDsFitMask(t *testing.T) {
+	if len(osIDs) > 32 {
+		t.Fatalf("%d os_ids, but mask is a uint and holds only 32 on a 32-bit build: widen it", len(osIDs))
+	}
+}
