@@ -1515,6 +1515,7 @@ func ownModule(r *res) bool {
 // share no bit never run on one host.
 //
 // shortcut: it knows only the os_ids ohaiFacts has; grow it with them.
+// TestOSIDsFitMask fails once they pass the 32 bits a uint holds.
 func (c *conv) mask(w string) uint {
 	all := uint(1)<<len(osIDs) - 1
 	if w == "" {
