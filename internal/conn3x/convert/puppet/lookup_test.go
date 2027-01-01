@@ -50,8 +50,11 @@ var hostdataFunc = function.New(&function.Spec{
 // by a dotted key, or not at all; and that where OpenVox failed to
 // compile the catalog, a step fails the plan, or the converter refuses
 // the class, as it does lookup() with undef and no default, and an
-// assignment of a lookup() Puppet fails on that nothing reads; one the
-// converter doesn't read, which Puppet compiles, still converts.
+// assignment, a parameter default or an array value after a fact of a
+// lookup() Puppet fails on that nothing reads, of a value or a default
+// of another data type or none; one the converter doesn't read, which
+// Puppet compiles, still converts. An unread lookup() only some hosts'
+// levels set, with no default, fails the class too, as no step fails.
 // lookup.openvox.json is written by puppet.gen.sh lookup.
 func TestLookupMatchesOpenVox(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "lookup.openvox.json"))
@@ -65,7 +68,7 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
-	if len(want) != 33 {
+	if len(want) != 57 {
 		t.Fatalf("OpenVox applied %d classes and nodes", len(want))
 	}
 	repo := filepath.Join("testdata", "lookup")
@@ -99,16 +102,25 @@ func TestLookupMatchesOpenVox(t *testing.T) {
 			}
 			continue
 		}
-		// Puppet evaluates every assignment, read or not.
+		// Puppet evaluates every assignment and parameter default, read or
+		// not, and every value of an array; app1 is the one node whose
+		// levels don't set lookup::node.
 		if name, ok := strings.CutPrefix(class, "lookup::unread_"); ok {
-			why := map[string]string{"undef": "calls lookup with undef as the data type or the merge and no default", "unset": "looks up lookup::nowhere with no default",
-				"typed": "looks up lookup::shared as an Integer, and its value is text"}[name]
+			why := map[string]string{"undef": "assigns $v a value that calls lookup with undef as the data type or the merge and no default",
+				"unset":   "assigns $v a value that looks up lookup::nowhere with no default",
+				"typed":   "assigns $v a value that looks up lookup::shared as an Integer, and its value is text",
+				"param":   "defaults $q to a value that looks up lookup::nowhere with no default",
+				"float":   "assigns $v a value that looks up lookup::port as a Float, and its value is an Integer",
+				"nil":     "assigns $v a value that looks up lookup::undef_p as an Integer, and its value is undef",
+				"default": "assigns $v a value that looks up lookup::nowhere as an Integer, and its default is text",
+				"fact":    "assigns $v a value that looks up lookup::nowhere with no default",
+				"host":    "assigns $v a value that looks up lookup::node with no default, which only some hosts' Hiera levels set"}[name]
 			switch {
 			case why == "":
 				if !w.OK || w.Files["unread_"+name] != "k" || len(res.Review) != 0 || !strings.Contains(string(res.HCL), `content = "k"`) {
 					t.Errorf("%s: OpenVox succeeded %v, review %v", run, w.OK, res.Review)
 				}
-			case w.OK || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, "assigns $v a value that "+why):
+			case w.OK != (name == "host" && node != "app1") || len(res.Review) != 1 || !strings.Contains(res.Review[0].Reason, why):
 				t.Errorf("%s: OpenVox succeeded %v, review %v", run, w.OK, res.Review)
 			}
 			continue
@@ -462,6 +474,26 @@ func TestConvertClassLookup(t *testing.T) {
 			pp:   "class a {\n  package { lookup('a::p', String): }\n}\n",
 			data: map[string]string{"data/common.yaml": "a::p: [x]\n"},
 			want: []string{"looks up a::p as a String, and its value isn't text"}},
+		// A value one host's level sets, with no default, where a step
+		// or a template reads it: the step fails the plan on the others.
+		{name: "lookup one host sets, read by a step",
+			pp:   "class a {\n  $v = lookup('a::v')\n  $w = $v\n  file { '/etc/x': content => $w }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: one\n"},
+			want: []string{"hostdata"}, not: []string{"only some hosts"}},
+		{name: "lookup one host sets, read by a template",
+			pp:   "class a {\n  $v = lookup('a::v')\n  file { '/etc/x': content => epp('a/x.epp') }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: one\n", "modules/a/templates/x.epp": "<%= $a::v %>\n"},
+			want: []string{"hostdata"}, not: []string{"only some hosts"}},
+		{name: "lookup one host sets, set in a branch",
+			pp:   "class a {\n  if $facts['x'] { $v = lookup('a::v') }\n  file { '/etc/x': content => 'k' }\n}\n",
+			data: map[string]string{"data/nodes/web1.yaml": "a::v: one\n"},
+			not:  []string{"only some hosts"}},
+		// Puppet checks a default's type only where it takes the default,
+		// as OpenVox did with lookup::unread_found_default.
+		{name: "lookup, set, with a default of another type",
+			pp:   "class a {\n  $v = lookup('a::v', Boolean, 'first', 'x')\n  file { '/etc/x': content => 'k' }\n}\n",
+			data: map[string]string{"data/common.yaml": "a::v: true\n"},
+			want: []string{`content = "k"`}, not: []string{"its default is", "TODO(convert): The catalog"}},
 		{name: "lookup, merge",
 			pp:   "class a {\n  package { lookup('a::p', String, 'unique'): }\n}\n",
 			want: []string{"calls lookup with a merge other than first"}},

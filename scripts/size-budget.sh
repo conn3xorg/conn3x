@@ -448,7 +448,13 @@ set -euo pipefail
 # or 0644, the two a cron step writes, where it left any mode for review
 # (#2068), growing the converters from 5,836,408 bytes on main at
 # e0ba7fd4 to 5,838,047 bytes locally. 4,953 bytes to spare.
-converter_budget=5843000
+# 5,848 KB (1 Jan 2027): convert puppet fails a class for the unread
+# lookup()s OpenVox refuses: a parameter default, a value or a default of
+# another data type, one after a fact in an array, and one only some
+# hosts set with no default (#2542), growing the converters from
+# 5,838,218 bytes on main at 53e057f7 to 5,843,760 bytes locally. 4,240
+# bytes to spare.
+converter_budget=5848000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

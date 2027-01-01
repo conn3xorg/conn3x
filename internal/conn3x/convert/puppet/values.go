@@ -92,9 +92,10 @@ func (s *scope) settle(v pp.Value) (res pp.Value, resWhy string) {
 		out.Int = 1
 		out.Items = make([]pp.Value, len(v.Items))
 		for i, it := range v.Items {
+			mark := s.c.refusals
 			sv, why := s.settle(it)
 			if why != "" {
-				return v, why
+				return v, s.refused(why, mark, v.Items[i+1:], v.Keys)
 			}
 			out.Items[i] = sv
 			out.Int += size(sv)
@@ -103,9 +104,10 @@ func (s *scope) settle(v pp.Value) (res pp.Value, resWhy string) {
 		if v.Kind == pp.Hash {
 			out.Keys = make([]pp.Value, len(v.Keys))
 			for i := range v.Keys {
+				mark := s.c.refusals
 				k, why := s.settle(v.Keys[i])
 				if why != "" {
-					return v, why
+					return v, s.refused(why, mark, v.Keys[i+1:])
 				}
 				if k.Kind == pp.String && convert.Secretish(k.Str) {
 					out.Items[i].Secret = true
@@ -186,6 +188,23 @@ func (s *scope) settle(v pp.Value) (res pp.Value, resWhy string) {
 		return s.op(v)
 	}
 	return v, ""
+}
+
+// refused is why the converter stopped at a value of an array or a hash,
+// or, where Puppet evaluates rest, the values after it, and refuses one,
+// why it does. mark is the refusals counted before that value.
+func (s *scope) refused(why string, mark int, rest ...[]pp.Value) string {
+	for _, r := range rest {
+		for _, v := range r {
+			if s.c.refusals > mark {
+				return why
+			}
+			if _, w := s.settle(v); s.c.refusals > mark {
+				return w
+			}
+		}
+	}
+	return why
 }
 
 func (s *scope) op(v pp.Value) (pp.Value, string) {

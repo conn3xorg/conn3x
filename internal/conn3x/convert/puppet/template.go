@@ -376,6 +376,7 @@ func (t *eppTmpl) printHCL(code string, v pp.Value) (string, string) {
 		return "", "prints what another template renders, which the converter doesn't translate"
 	case c.hostReads[x.Str] != nil && x.Kind == pp.String:
 		hr := c.hostReads[x.Str]
+		hr.read = true
 		t.r.host = true
 		t.r.notes = append(t.r.notes, "renders "+t.name(code, hr.expr)+" from "+hr.key+" in the host data in "+hieraDir+"/ beside the circuit, as Puppet looks it up in Hiera on each host: write that with conn3x convert puppet -hiera -out "+hieraDir+" CONTROL_REPO")
 		return hr.expr, ""

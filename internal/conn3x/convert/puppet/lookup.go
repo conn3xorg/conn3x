@@ -34,6 +34,12 @@ type hostRead struct {
 	expr  string   // what reads it from host data, with the default
 	cands []string // each value a host may get
 	must  bool     // a host Hiera doesn't set it for has no default
+	// as is the variable an assignment outside any branch gave it to,
+	// and where, for unreadHost; read is whether a template printed it.
+	as   string
+	file string
+	line int
+	read bool
 }
 
 // hieraGap is what a step that takes a class default, or a lookup() of a
@@ -140,9 +146,15 @@ func (s *scope) lookupCall(v pp.Value) (pp.Value, string) {
 		out = *def
 	}
 	if len(args) > 1 && args[1].Kind == pp.Type && args[1].Str != "String" {
-		if found && out.Kind == pp.String && s.hostWhy(out, "it") == "" {
+		t, is := args[1].Str, kinds[out.Kind]
+		if is != "" && is != untextual[t] && (t != "Numeric" || out.Kind != pp.Int && out.Kind != pp.Float) && s.hostWhy(out, "it") == "" {
+			// Puppet converts neither, not even an Integer to a Float.
 			s.c.refusals++
-			return v, "looks up " + key + " as " + untextual[args[1].Str] + ", and its value is text, so Puppet fails to compile the catalog"
+			of := "its value"
+			if !found {
+				of = "its default"
+			}
+			return v, "looks up " + key + " as " + untextual[t] + ", and " + of + " is " + is + ", so Puppet fails to compile the catalog"
 		}
 		return v, untyped
 	}
@@ -160,6 +172,10 @@ const untyped = "calls lookup with a data type other than String, or an options 
 // untextual are the data types no text is of, so a lookup with one of
 // them fails where Hiera's value is text; with an article, to name them.
 var untextual = map[string]string{"Integer": "an Integer", "Float": "a Float", "Numeric": "a Numeric", "Boolean": "a Boolean"}
+
+// kinds name the kinds of value a lookup() with one of untextual's types
+// may get, each as untextual names the type it is of.
+var kinds = map[pp.Kind]string{pp.String: "text", pp.Int: "an Integer", pp.Float: "a Float", pp.Bool: "a Boolean", pp.Undef: "undef", pp.Array: "an array", pp.Hash: "a hash"}
 
 // maxHostValues bounds the levels and files a key is read from, each a
 // step to make per resource that reads it.
@@ -288,6 +304,25 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 	ph := hostPrefix + strconv.Itoa(len(s.c.hostReads)) + "X"
 	s.c.hostReads[ph] = &hostRead{key: key, expr: expr, cands: slices.Compact(cands), must: !every && def == nil}
 	return pp.Value{Kind: pp.String, Str: ph}, "", true
+}
+
+// unreadHost fails the catalog where an assignment outside any branch
+// takes a value Hiera sets for only some hosts, with no default, and
+// nothing reads it: Puppet fails to compile the catalog on the others,
+// and no step fails the plan there.
+func (c *catalog) unreadHost() {
+	read := map[string]bool{}
+	for _, r := range c.resources {
+		for _, v := range r.attrs {
+			read[v.Str] = read[v.Str] || v.Kind == pp.String
+		}
+	}
+	for _, ph := range slices.Sorted(maps.Keys(c.hostReads)) {
+		if hr := c.hostReads[ph]; hr.must && hr.as != "" && !hr.read && !read[ph] {
+			c.fail(hr.file, hr.line, "assigns $"+hr.as+" a value that looks up "+hr.key+" with no default, which only some hosts' Hiera levels set, so Puppet fails to compile the catalog on the others, and nothing reads $"+hr.as+" for a step to fail the plan there")
+			return
+		}
+	}
 }
 
 // splitKey splits a lookup key into the Hiera key and the keys and

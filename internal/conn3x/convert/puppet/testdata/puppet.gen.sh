@@ -90,7 +90,7 @@
 # a second time. Needs git installed.
 #
 # lookup: classes lookup, lookup::explicit, lookup::strict, the four
-# lookup::undef_* and the four lookup::unread_* of the control repo lookup/, each applied as the nodes app1, db1 and web1,
+# lookup::undef_* and the twelve lookup::unread_* of the control repo lookup/, each applied as the nodes app1, db1 and web1,
 # named with --certname, with /srv/conn3x-fixture made afresh: whether
 # the run succeeded and what each file it left holds, which is a class
 # parameter or a lookup() as Puppet resolved it from Hiera on that node,
@@ -98,9 +98,12 @@
 # lookup::strict fails to compile where Hiera doesn't set its parameter,
 # and each lookup::undef_* everywhere, as lookup() takes undef for the
 # data type or the merge only with a default. The lookup::unread_*
-# classes assign a lookup() to a variable nothing reads: Puppet fails
-# to compile unread_undef, unread_unset and unread_typed all the same,
-# and compiles unread_compiles.
+# classes assign a lookup() to a variable nothing reads, or a class
+# parameter's default: Puppet fails to compile unread_undef,
+# unread_unset, unread_typed, unread_param, unread_float, unread_nil,
+# unread_default and unread_fact all the same, and unread_host on app1,
+# whose levels don't set lookup::node, and compiles unread_compiles,
+# unread_found_default and unread_applies.
 # Like order, it changes the host, so run it in a container.
 #
 # users: for each class of the fixture module users/, applied alone on a
@@ -479,7 +482,7 @@ lookup)
 	fixture=/srv/conn3x-fixture
 	printf '{'
 	sep=''
-	for class in lookup lookup::explicit lookup::strict lookup::undef_type lookup::undef_type_first lookup::undef_both lookup::undef_merge lookup::unread_undef lookup::unread_unset lookup::unread_typed lookup::unread_compiles; do
+	for class in lookup lookup::explicit lookup::strict lookup::undef_type lookup::undef_type_first lookup::undef_both lookup::undef_merge lookup::unread_undef lookup::unread_unset lookup::unread_typed lookup::unread_compiles lookup::unread_param lookup::unread_float lookup::unread_nil lookup::unread_default lookup::unread_found_default lookup::unread_fact lookup::unread_host lookup::unread_applies; do
 		for node in app1 db1 web1; do
 			rm -rf "$fixture"
 			mkdir -p "$fixture"
