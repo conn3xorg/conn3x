@@ -1629,6 +1629,12 @@ func (c *converter) entryFile(sub, f string) string {
 	root, rootDir := c.lookRoot()
 	for _, n := range names {
 		rel := filepath.ToSlash(filepath.Join(sub, n))
+		// A name there only in another case isn't in the role, on any
+		// disk, nor is the next name (#2553). Only the name given is
+		// matched by case here, not sub, as main's fixed names aren't.
+		if _, folded := c.looks().exactlyNamed(place{c.path(sub), root, rootDir}, c.path(rel)); folded {
+			return ""
+		}
 		if st, err := statIn(root, rootDir, c.path(rel), false); err == nil && !st.IsDir() || convert.LinkOut(err) {
 			return rel
 		}

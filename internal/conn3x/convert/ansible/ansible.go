@@ -1116,6 +1116,10 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 						unread = true
 						continue
 					}
+					if _, folded := c.exactlyNamed(c.path(p)); folded {
+						unread = true // there only in another case: unread, whatever the disk (#2553)
+						continue
+					}
 					var doc yaml.Node
 					b, err := c.scan(c.path(p))
 					switch {

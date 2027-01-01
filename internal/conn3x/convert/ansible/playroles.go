@@ -646,9 +646,9 @@ func (c *converter) findRole(name string) (string, string) {
 		// Ansible looks in the collection first, which the converter doesn't read.
 		return "", fmt.Sprintf("runs the role %s from a collection, which the converter doesn't read; convert the role's directory with -role", name)
 	}
-	rel := filepath.Join("roles", name)
+	rel, base := filepath.Join("roles", name), "roles"
 	if strings.Contains(name, "/") {
-		rel = filepath.Clean(name)
+		rel, base = filepath.Clean(name), "."
 	}
 	// Through the root, so no link out is followed (#2547): one there is
 	// where the role may be, so it's taken, and refused as outside.
@@ -658,6 +658,13 @@ func (c *converter) findRole(name string) (string, string) {
 		return convert.LinkOut(err) || err == nil && st.IsDir()
 	}
 	isRole := func(rel string) bool { return isDir(filepath.Join(c.path(rel), "tasks")) }
+	// Whether the name, below the directory it's looked for in, is there
+	// only in another case: Ansible on Linux doesn't find that role, and
+	// on a case-insensitive disk does, so it's refused on any (#2553).
+	folded := func(d, rel string) bool {
+		_, f := c.looks().exactlyNamed(place{c.path(d), root, rootDir}, c.path(rel))
+		return f
+	}
 	// Ansible looks in roles/, then roles_path, then beside the playbook,
 	// and takes the first directory there, with tasks/ or not: one without
 	// isn't one the converter reads, so the play withholds every var.
@@ -669,8 +676,8 @@ func (c *converter) findRole(name string) (string, string) {
 	// roles path.
 	if filepath.IsLocal(filepath.Clean(name)) {
 		for _, d := range append(append([]string{"roles"}, c.rolesPath()...), ".") {
-			if p := filepath.Join(d, name); isDir(c.path(p)) {
-				rel = p
+			if p := filepath.Join(d, name); folded(d, p) || isDir(c.path(p)) {
+				rel, base = p, d
 				break
 			}
 		}
@@ -685,6 +692,9 @@ func (c *converter) findRole(name string) (string, string) {
 	}
 	if underTasks(filepath.Dir(c.path(rel)), 1) {
 		return "", fmt.Sprintf("runs the role %s, from a directory named tasks, where Ansible looks for files another way, which the converter doesn't follow", name)
+	}
+	if folded(base, rel) {
+		return "", fmt.Sprintf("runs the role %s, which is there only in another case; Ansible on a case-insensitive disk would run it", name)
 	}
 	if !isRole(rel) {
 		return "", fmt.Sprintf("runs the role %s, which isn't at %s beside the playbook; install it there, as with ansible-galaxy role install -p roles, and convert again", name, rel)

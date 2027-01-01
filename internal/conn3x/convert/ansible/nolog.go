@@ -255,6 +255,11 @@ func (c *converter) scanSecrets(defaults, vars *yaml.Node) {
 		// one it can't read.
 		text, ok := "", false
 		for _, d := range []string{"templates", ".", "tasks/templates", "tasks"} {
+			// One there only in another case is one Ansible on Linux
+			// doesn't find: unread, whatever the disk (#2553).
+			if _, folded := c.exactlyNamed(c.path(path.Join(d, src))); folded {
+				return "", false
+			}
 			b, err := c.scan(c.path(path.Join(d, src)))
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return "", false

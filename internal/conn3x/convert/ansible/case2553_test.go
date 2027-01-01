@@ -190,3 +190,86 @@ func TestNamedReadsCase(t *testing.T) {
 		t.Errorf("unfollowedInclude didn't read vars/x.yml")
 	}
 }
+
+// convertCase converts files, written under a directory named web, as a
+// role or as site.yml with roles on, and gives every output as one text.
+func convertCase(t *testing.T, files map[string]string, asRole bool) string {
+	t.Helper()
+	// The same name each time: a role's circuit is named for it.
+	dir := filepath.Join(writeRole(t, nil), "web")
+	for name, src := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var res Result
+	var err error
+	if asRole {
+		res, err = ConvertRole(dir)
+	} else {
+		res, err = ConvertWith(filepath.Join(dir, "site.yml"), Options{Roles: true})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(res.HCL) + fmt.Sprint(res.Review)
+	for _, k := range slices.Sorted(maps.Keys(res.Files)) {
+		s += "\n" + k + ":\n" + string(res.Files[k])
+	}
+	return s
+}
+
+// A template src, an include_vars file, or a role's tasks_from or
+// vars_from there only in another case is one Ansible on Linux doesn't
+// find: the secret scan and the role call treat it as absent, so the
+// output is the absent one's on any disk, and the file's never read
+// (#2553).
+func TestNamedFilesCase(t *testing.T) {
+	const role = "- include_role: {name: web, %s: %s}\n"
+	for name, tc := range map[string]struct {
+		files        map[string]string
+		folded, body string
+		asRole       bool
+	}{
+		"template src":           {map[string]string{"tasks/main.yml": "- template: {src: T.j2, dest: /etc/x, mode: '0644', owner: root}\n"}, "templates/t.j2", "canary\n", true},
+		"include_vars in a role": {map[string]string{"tasks/main.yml": "- include_vars: V.yml\n- package: {name: nginx}\n"}, "vars/v.yml", "pw: canary\n", true},
+		"include_vars in a play": {map[string]string{"site.yml": "- hosts: all\n  tasks:\n    - include_vars: V.yml\n    - package: {name: nginx}\n"}, "v.yml", "pw: canary\n", false},
+		"tasks_from":             {map[string]string{"site.yml": "- hosts: all\n  tasks:\n    " + fmt.Sprintf(role, "tasks_from", "Foo"), "roles/web/tasks/main.yml": "- package: {name: nginx}\n"}, "roles/web/tasks/foo.yml", "- package: {name: canary}\n", false},
+		"vars_from":              {map[string]string{"site.yml": "- hosts: all\n  tasks:\n    " + fmt.Sprintf(role, "vars_from", "Bar"), "roles/web/tasks/main.yml": "- package: {name: nginx}\n"}, "roles/web/vars/bar.yml", "x: canary\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			absent := convertCase(t, tc.files, tc.asRole)
+			with := maps.Clone(tc.files)
+			with[tc.folded] = tc.body
+			folded := convertCase(t, with, tc.asRole)
+			if strings.Contains(folded, "canary") {
+				t.Errorf("read the file in another case:\n%s", folded)
+			}
+			if folded != absent {
+				t.Errorf("output differs from the absent file's:\n%s\nwant:\n%s", folded, absent)
+			}
+		})
+	}
+}
+
+// A role a play names that's there only in another case goes to review
+// for the case, never read, whatever the disk: Ansible on Linux doesn't
+// find it, and on a case-insensitive disk runs it (#2553).
+func TestPlayRoleCase(t *testing.T) {
+	for _, tc := range []struct{ name, dir string }{{"A", "roles/a"}, {"lib/A", "lib/a"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := convertCase(t, map[string]string{"site.yml": "- hosts: all\n  roles: [" + tc.name + "]\n",
+				tc.dir + "/tasks/main.yml": "- package: {name: canary}\n"}, false)
+			if strings.Contains(s, "canary") {
+				t.Errorf("ran the role in another case:\n%s", s)
+			}
+			if !strings.Contains(s, "runs the role "+tc.name+", which is there only in another case") {
+				t.Errorf("not sent to review for the case:\n%s", s)
+			}
+		})
+	}
+}
