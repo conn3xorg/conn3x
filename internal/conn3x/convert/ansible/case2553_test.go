@@ -1,0 +1,192 @@
+// Copyright (c) The Conn3x Authors
+// SPDX-License-Identifier: MPL-2.0
+
+package ansible
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// A top-level vars_files name there only in another case goes to review
+// for the case, never read, whatever the disk: Ansible on a
+// case-insensitive disk would load it, on Linux it wouldn't (#2553).
+func TestVarsFilesTopLevelCase(t *testing.T) {
+	for name, tc := range map[string]struct{ file, want string }{
+		"the file":      {"x.yml", "X.yml"},
+		"the directory": {"os/X.yml", "OS/X.yml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file, want := tc.file, tc.want
+			dir := writeRole(t, map[string]string{file: "v: canary\n",
+				"site.yml": "- hosts: all\n  vars_files: [" + want + "]\n  tasks:\n    - copy: {dest: /a, content: \"{{ v }}\", mode: '0644'}\n"})
+			res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := string(res.HCL) + fmt.Sprint(res.Review)
+			if strings.Contains(s, "canary") {
+				t.Errorf("read the file in another case:\n%s", s)
+			}
+			if !strings.Contains(s, "to "+want+", which is there only in another case") {
+				t.Errorf("not sent to review for the case:\n%s", s)
+			}
+		})
+	}
+}
+
+// The secret scan resolves an import_tasks name by its listing too, so a
+// name there only in another case is one the scan can't read, as an
+// absent one is: the output is the absent one's on any disk, and the
+// file's never read (#2553).
+func TestSecretScanImportCase(t *testing.T) {
+	const canary = "- package: {name: canary}\n"
+	for name, tc := range map[string]struct {
+		files  map[string]string
+		folded string
+		role   bool
+	}{
+		"playbook, the directory": {map[string]string{"site.yml": "- hosts: all\n  tasks:\n    - import_tasks: Sub/t.yml\n"}, "sub/t.yml", false},
+		"playbook, the file":      {map[string]string{"site.yml": "- hosts: all\n  tasks:\n    - import_tasks: T.yml\n"}, "t.yml", false},
+		"role, the directory":     {map[string]string{"tasks/main.yml": "- import_tasks: Sub/t.yml\n"}, "tasks/sub/t.yml", true},
+		"role, the file":          {map[string]string{"tasks/main.yml": "- import_tasks: T.yml\n"}, "tasks/t.yml", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conv := func(files map[string]string) string {
+				// The same name each time: a role's circuit is named for it.
+				dir := filepath.Join(writeRole(t, nil), "web")
+				for name, src := range files {
+					p := filepath.Join(dir, filepath.FromSlash(name))
+					if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var res Result
+				var err error
+				if tc.role {
+					res, err = ConvertRole(dir)
+				} else {
+					res, err = ConvertWith(filepath.Join(dir, "site.yml"), Options{})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := string(res.HCL) + fmt.Sprint(res.Review)
+				for _, k := range slices.Sorted(maps.Keys(res.Files)) {
+					s += "\n" + k + ":\n" + string(res.Files[k])
+				}
+				return s
+			}
+			absent := conv(tc.files)
+			with := maps.Clone(tc.files)
+			with[tc.folded] = canary
+			folded := conv(with)
+			if strings.Contains(folded, "canary") {
+				t.Errorf("read the file in another case:\n%s", folded)
+			}
+			if folded != absent {
+				t.Errorf("output differs from the absent file's:\n%s\nwant:\n%s", folded, absent)
+			}
+		})
+	}
+}
+
+// An import_playbook name there only in another case goes to review for
+// the case, never read, whatever the disk (#2553).
+func TestImportPlaybookCase(t *testing.T) {
+	dir := writeRole(t, map[string]string{"site.yml": "- import_playbook: Other.yml\n",
+		"other.yml": "- hosts: all\n  tasks:\n    - package: {name: canary}\n"})
+	res, err := ConvertWith(filepath.Join(dir, "site.yml"), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(res.HCL) + fmt.Sprint(res.Review)
+	if strings.Contains(s, "canary") {
+		t.Errorf("read the file in another case:\n%s", s)
+	}
+	if !strings.Contains(s, "imports Other.yml, which is there only in another case") {
+		t.Errorf("not sent to review for the case:\n%s", s)
+	}
+}
+
+// A copy's src there only in another case, in files/ or beside the
+// playbook, isn't found, on any disk, and files/'s stops the look, so
+// the file beside the playbook isn't copied in its place (#2553).
+func TestLocalSrcCase(t *testing.T) {
+	const play = "- hosts: all\n  tasks:\n    - copy: {src: app.conf, dest: /etc/app.conf, mode: '0644'}\n"
+	for name, files := range map[string]map[string]string{
+		"in files/":                  {"files/App.conf": "canary\n"},
+		"beside the playbook":        {"App.conf": "canary\n"},
+		"in files/, exact beside it": {"files/App.conf": "canary\n", "app.conf": "canary\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files["site.yml"] = play
+			res, err := ConvertWith(filepath.Join(writeRole(t, files), "site.yml"), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := string(res.HCL) + fmt.Sprint(res.Review)
+			for _, b := range res.Files {
+				s += string(b)
+			}
+			if strings.Contains(s, "canary") {
+				t.Errorf("read the file in another case:\n%s", s)
+			}
+			if !strings.Contains(s, "app.conf was not found beside the playbook or in files/") {
+				t.Errorf("not sent to review as not found:\n%s", s)
+			}
+		})
+	}
+}
+
+// The lookups that read a file a task or a play names, to learn what
+// it sets or reads, pass over one there only in another case, as on a
+// case-sensitive disk (#2553).
+func TestNamedReadsCase(t *testing.T) {
+	dir := writeRole(t, map[string]string{"templates/t.j2": "{{ pkg }}\n", "vars/x.yml": "a: canary\n", "x.yml": "ansible_user: canary\n"})
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	c := &converter{dir: dir, root: root, rootDir: dir}
+	if f := c.walkFiles("X.yml"); len(f) != 0 {
+		t.Errorf("walkFiles(X.yml) = %v, want none", f)
+	}
+	include := func(file string) *yaml.Node {
+		var n yaml.Node
+		if err := yaml.Unmarshal([]byte("include_vars: "+file+"\n"), &n); err != nil {
+			t.Fatal(err)
+		}
+		return n.Content[0]
+	}
+	if u := c.unfollowedInclude(include("vars/X.yml")); u.knownFile {
+		t.Errorf("unfollowedInclude read vars/X.yml: %+v", u)
+	}
+	c.role = &role{familyVars: map[string]map[string]string{}, defaultOf: map[string]string{"pkg": "x"}}
+	src := &yaml.Node{Kind: yaml.ScalarNode, Value: "T.j2"}
+	if n := c.templateNames(nil, map[string]*yaml.Node{"src": src}, nil); len(n) != 0 {
+		t.Errorf("templateNames read templates/T.j2: %v", n)
+	}
+	// The exact names are read, so the checks above aren't empty.
+	src.Value = "t.j2"
+	if n := c.templateNames(nil, map[string]*yaml.Node{"src": src}, nil); !slices.Equal(n, []string{"pkg"}) {
+		t.Errorf("templateNames(t.j2) = %v, want [pkg]", n)
+	}
+	if f := c.walkFiles("x.yml"); len(f) != 1 {
+		t.Errorf("walkFiles(x.yml) = %v, want one", f)
+	}
+	if u := c.unfollowedInclude(include("vars/x.yml")); !u.knownFile {
+		t.Errorf("unfollowedInclude didn't read vars/x.yml")
+	}
+}

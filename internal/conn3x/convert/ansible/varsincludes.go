@@ -200,6 +200,9 @@ func (c *converter) unfollowedInclude(n *yaml.Node) unfollowedInclude {
 	if !ok {
 		return u
 	}
+	if _, folded := c.exactlyNamed(c.path(file)); folded {
+		return u // there only in another case: unread, whatever the disk (#2553)
+	}
 	src, err := c.readFile(c.path(file))
 	var doc yaml.Node
 	if err != nil || parse(src, &doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
