@@ -1686,6 +1686,7 @@ func (p *parser) hash(open token) (Value, *refusal) {
 	for !p.is(0, "}") {
 		var k Value
 		var r *refusal
+		at := p.i
 		if t := p.peek(0); t.kind == tName && keyWords[t.text] && p.is(1, "=>") {
 			p.next()
 			k = Value{Kind: String, Line: t.line, Str: t.text, Bare: true}
@@ -1694,6 +1695,8 @@ func (p *parser) hash(open token) (Value, *refusal) {
 				return h, r
 			}
 			k = Value{} // not literal
+			// Skip from the hash's own depth, not the bracket expr stopped in.
+			p.i = at
 			p.skipTo("=>")
 		}
 		if r := p.expect("=>"); r != nil {
@@ -1710,11 +1713,13 @@ func (p *parser) hash(open token) (Value, *refusal) {
 			}
 			seen[lit] = true
 		}
+		at = p.i
 		v, r := p.expr()
 		if r != nil {
 			if !p.keysOnly || p.fatal {
 				return h, r
 			}
+			p.i = at
 			p.skipTo(",")
 		}
 		h.Keys = append(h.Keys, k)
@@ -1747,7 +1752,8 @@ func (p *parser) dupKeys() {
 		}
 		// shortcut: stops after reading 16 times the file's tokens, which
 		// takes hashes nested deep in values the reader can't read; a key
-		// written twice after that point goes unchecked.
+		// written twice after that point goes unchecked, so stopping only
+		// ever misses a refusal, never adds one.
 		if spent += q.i - j; spent > 16*len(p.toks) {
 			return
 		}

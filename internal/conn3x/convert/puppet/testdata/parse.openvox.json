@@ -20,6 +20,7 @@
   "dup_key_ref.pp": {"line": 4, "error": "The key '[\"/a\"]' is declared more than once"},
   "dup_key_regex.pp": {"line": 4, "error": "The key '(?-mix:a)' is declared more than once"},
   "dup_key_selector.pp": "valid",
+  "dup_key_selector_value.pp": "valid",
   "dup_key_splat.pp": {"line": 5, "error": "The key 'mode' is declared more than once"},
   "dup_key_str_int.pp": "valid",
   "dup_key_true.pp": {"line": 4, "error": "The key 'true' is declared more than once"},
