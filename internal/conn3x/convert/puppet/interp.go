@@ -280,6 +280,10 @@ func (c *ictx) over() string {
 	return "interpolates more than the converter fills, " + strconv.Itoa(maxInterpWork>>20) + " MB of text and values"
 }
 
+// looked, when a test sets it, hears each key valueOf looks up past the
+// memo, so a test can hold a context to one lookup a key.
+var looked func(c *ictx, key string)
+
 // valueOf is the value of key Puppet's lookup gives in context c, notSet
 // where no level sets it, interpolated once.
 func (h *hiera) valueOf(key string, c *ictx) (any, string, bool) {
@@ -288,6 +292,9 @@ func (h *hiera) valueOf(key string, c *ictx) (any, string, bool) {
 	}
 	if m, ok := c.memo[key]; ok {
 		return m.v, m.why, m.refuses
+	}
+	if looked != nil {
+		looked(c, key)
 	}
 	v, why, refuses := h.value(key, c)
 	c.memo[key] = memoValue{v, why, refuses}

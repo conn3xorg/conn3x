@@ -449,9 +449,27 @@ func deepChain(n int, shape, bottom string) string {
 	return b.String()
 }
 
-// bounded runs f and fails past d or past mb megabytes allocated.
+// bounded runs f and fails as soon as a context looks a key up twice, or
+// past mb megabytes allocated; d is a loose backstop for a hang, as a busy
+// runner takes several times as long. The lookups are the exact check: a
+// context that fills a chain again for each key above it looks up
+// millions.
 func bounded(t *testing.T, name string, d time.Duration, mb uint64, f func()) {
 	t.Helper()
+	type at struct {
+		c   *ictx
+		key string
+	}
+	seen := map[at]bool{}
+	looked = func(c *ictx, key string) {
+		// Fail at once: a context that looks keys up again can take hours.
+		if seen[at{c, key}] {
+			looked = nil
+			t.Fatalf("%s: looked %s up twice in one context", name, key)
+		}
+		seen[at{c, key}] = true
+	}
+	defer func() { looked = nil }()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	start := time.Now()
@@ -459,6 +477,10 @@ func bounded(t *testing.T, name string, d time.Duration, mb uint64, f func()) {
 	took := time.Since(start)
 	runtime.ReadMemStats(&after)
 	alloc := (after.TotalAlloc - before.TotalAlloc) >> 20
+	looked = nil
+	if len(seen) == 0 {
+		t.Fatalf("%s: looked nothing up", name)
+	}
 	if !slowInstrumented() && (took > d || alloc > mb) {
 		t.Errorf("%s: took %v and allocated %d MB", name, took, alloc)
 	}
@@ -484,12 +506,12 @@ func TestInterpRunBounded(t *testing.T) {
 		"many keys":           many,
 	} {
 		repo := writeHiera(t, data, false)
-		bounded(t, name+" -hiera", 3*time.Second, 600, func() {
+		bounded(t, name+" -hiera", 30*time.Second, 600, func() {
 			if _, err := ConvertHiera(repo); err != nil {
 				t.Fatal(err)
 			}
 		})
-		bounded(t, name+" -facts", 3*time.Second, 600, func() {
+		bounded(t, name+" -facts", 30*time.Second, 600, func() {
 			s, done := probeScope(t, repo, map[string]any{"web1": map[string]any{"os": map[string]any{"family": "Debian"}}})
 			for _, k := range []string{"k10000", "k20000", "m0999"} {
 				s.fromHiera(k, nil, "", false)
@@ -523,7 +545,7 @@ func TestInterpRunBounded(t *testing.T) {
 		hosts[fmt.Sprintf("h%d", i)] = map[string]any{"os": map[string]any{"family": []string{"Debian", "RedHat"}[i%2]}}
 	}
 	facts := writeFacts(t, hosts)
-	bounded(t, "300 lookups on 5 hosts", 3*time.Second, 600, func() {
+	bounded(t, "300 lookups on 5 hosts", 30*time.Second, 600, func() {
 		res, err := ConvertClassFacts(repo, "a", facts)
 		if err == nil && len(res.HCL) > maxCircuit {
 			t.Errorf("wrote %d bytes", len(res.HCL))

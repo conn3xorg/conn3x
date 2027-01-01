@@ -880,6 +880,9 @@ func convertRoleDir(dir string, outer *outerPlaces, root *os.Root, depsCalled bo
 				continue
 			}
 			items, list := itemsOf(p), p.kv[1].Kind == yaml.SequenceNode
+			if worked != nil {
+				worked(1)
+			}
 			// The values kept may hold maxDefaultBytes in all: each can
 			// double what the next holds, so 32 defaults that each name
 			// every later one held 4 GiB (#2386).
