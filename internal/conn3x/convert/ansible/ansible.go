@@ -4865,7 +4865,10 @@ func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
 		// would read a file Ansible doesn't; the name must match exactly,
 		// as a case-blind disk would find another's.
 		if p := path.Join("vars", e.Value); filepath.IsLocal(p) && strings.Split(e.Value, "/")[0] != "vars" {
-			if c.exactlyNamed(c.path(p)) {
+			switch exact, folded := c.exactlyNamed(c.path(p)); {
+			case folded:
+				return nil, "to " + e.Value + ", and " + p + " is there only in another case, which Ansible on a case-insensitive disk would load instead"
+			case exact:
 				e = &yaml.Node{Kind: yaml.ScalarNode, Value: p, Line: e.Line}
 			}
 		}
