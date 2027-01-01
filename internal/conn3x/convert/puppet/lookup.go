@@ -34,12 +34,6 @@ type hostRead struct {
 	expr  string   // what reads it from host data, with the default
 	cands []string // each value a host may get
 	must  bool     // a host Hiera doesn't set it for has no default
-	// as is the variable an assignment outside any branch gave it to,
-	// and where, for unreadHost; read is whether a template printed it.
-	as   string
-	file string
-	line int
-	read bool
 }
 
 // hieraGap is what a step that takes a class default, or a lookup() of a
@@ -304,25 +298,6 @@ func (s *scope) fromHiera(key string, def *pp.Value, defWhy string, auto bool) (
 	ph := hostPrefix + strconv.Itoa(len(s.c.hostReads)) + "X"
 	s.c.hostReads[ph] = &hostRead{key: key, expr: expr, cands: slices.Compact(cands), must: !every && def == nil}
 	return pp.Value{Kind: pp.String, Str: ph}, "", true
-}
-
-// unreadHost fails the catalog where an assignment outside any branch
-// takes a value Hiera sets for only some hosts, with no default, and
-// nothing reads it: Puppet fails to compile the catalog on the others,
-// and no step fails the plan there.
-func (c *catalog) unreadHost() {
-	read := map[string]bool{}
-	for _, r := range c.resources {
-		for _, v := range r.attrs {
-			read[v.Str] = read[v.Str] || v.Kind == pp.String
-		}
-	}
-	for _, ph := range slices.Sorted(maps.Keys(c.hostReads)) {
-		if hr := c.hostReads[ph]; hr.must && hr.as != "" && !hr.read && !read[ph] {
-			c.fail(hr.file, hr.line, "assigns $"+hr.as+" a value that looks up "+hr.key+" with no default, which only some hosts' Hiera levels set, so Puppet fails to compile the catalog on the others, and nothing reads $"+hr.as+" for a step to fail the plan there")
-			return
-		}
-	}
 }
 
 // splitKey splits a lookup key into the Hiera key and the keys and

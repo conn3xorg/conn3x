@@ -50,9 +50,6 @@
   "lookup::unread_fact app1": {"ok": false, "files": {}},
   "lookup::unread_fact db1": {"ok": false, "files": {}},
   "lookup::unread_fact web1": {"ok": false, "files": {}},
-  "lookup::unread_host app1": {"ok": false, "files": {}},
-  "lookup::unread_host db1": {"ok": true, "files": {"unread_host": "k"}},
-  "lookup::unread_host web1": {"ok": true, "files": {"unread_host": "k"}},
   "lookup::unread_applies app1": {"ok": true, "files": {"unread_applies": "k"}},
   "lookup::unread_applies db1": {"ok": true, "files": {"unread_applies": "k"}},
   "lookup::unread_applies web1": {"ok": true, "files": {"unread_applies": "k"}}

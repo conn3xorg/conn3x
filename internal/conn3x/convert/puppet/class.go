@@ -162,9 +162,6 @@ func compileClasses(repo string, decls []decl, inRepo bool, factsFile string, fa
 		}
 	}
 	if c.failed == "" {
-		c.unreadHost()
-	}
-	if c.failed == "" {
 		c.distrust()
 		c.qualify()
 		c.joinBranches()
@@ -1045,9 +1042,6 @@ func (s *scope) eval(ss []pp.Stmt, k *container, branch string) error {
 			} else {
 				s.vars[st.Name] = v
 				s.defs[st.Name] = append(append([]string(nil), s.cond...), read...)
-				if hr := s.c.hostReads[v.Str]; hr != nil && v.Kind == pp.String && hr.as == "" && !s.inWhen && len(s.cond) == 0 {
-					hr.as, hr.file, hr.line = st.Name, s.file, st.Line
-				}
 			}
 		case pp.Resource:
 			if _, err := s.resource(st, k, branch); err != nil {
