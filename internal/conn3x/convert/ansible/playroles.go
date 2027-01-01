@@ -612,14 +612,16 @@ func (c *converter) rolesPath() []string {
 	}
 	// As Ansible's ConfigParser reads it: a key in any case, after = or :,
 	// an inline ; comment, and [defaults] by its exact name, which falls
-	// back to [DEFAULT]. A later line of either wins, where Ansible stops
-	// on the duplicate.
+	// back to [DEFAULT] only once a [defaults] header is there: with none,
+	// ConfigParser's get finds no section and Ansible reads no roles_path.
+	// A later line of either wins, where Ansible stops on the duplicate.
 	var val [2]*string
-	section := ""
+	section, hasDefaults := "", false
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(cfgUncomment(line))
 		if e := strings.LastIndex(line, "]"); strings.HasPrefix(line, "[") && e > 1 {
 			section = line[1:e]
+			hasDefaults = hasDefaults || section == "defaults"
 			continue
 		}
 		i := strings.IndexAny(line, "=:")
@@ -635,7 +637,7 @@ func (c *converter) rolesPath() []string {
 		}
 	}
 	v := val[0]
-	if v == nil {
+	if v == nil && hasDefaults {
 		v = val[1]
 	}
 	if v == nil {

@@ -353,14 +353,16 @@ func TestRolesPathOutside(t *testing.T) {
 
 // roles_path is read as Ansible's ConfigParser reads it: an inline ;
 // comment, a key in any case, : as well as =, and [defaults] by its exact
-// name, falling back to [DEFAULT].
+// name, falling back to [DEFAULT] only when a [defaults] header is
+// there, as ansible-config dump shows.
 func TestRolesPathParse(t *testing.T) {
 	for cfg, runs := range map[string]bool{
 		"[defaults]\nroles_path = vendor ; a comment\n":                    true,
 		"[defaults]\nROLES_PATH = vendor\n":                                true,
 		"[defaults]\nroles_path: vendor\n":                                 true,
 		"[defaults]\nRoles_Path : vendor\n":                                true,
-		"[DEFAULT]\nroles_path = vendor\n":                                 true,
+		"[DEFAULT]\nroles_path = vendor\n":                                 false,
+		"[DEFAULT]\nroles_path = vendor\n[defaults]\nforks = 5\n":          true,
 		"[DEFAULT]\nroles_path = other\n[defaults]\nroles_path = vendor\n": true,
 		"[Defaults]\nroles_path = vendor\n":                                false,
 		"[ defaults ]\nroles_path = vendor\n":                              false,
