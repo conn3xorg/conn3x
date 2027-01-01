@@ -195,6 +195,11 @@ func (c *converter) foundIn(s *varsSink, from, name string, dir bool) bool {
 		if !filepath.IsLocal(p) {
 			return false
 		}
+		// One there only in another case withholds, as Ansible on Linux
+		// wouldn't find it, whatever the disk (#2553).
+		if _, folded := c.exactlyNamed(c.path(p)); folded {
+			return false
+		}
 		st, err := c.statRoot(c.path(p), true) // a link out on the way withholds, as any link does
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
