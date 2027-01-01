@@ -291,6 +291,25 @@ func TestRolesPathCase(t *testing.T) {
 			}
 		})
 	}
+	// One with no role under it in any case is passed over, as on a
+	// case-sensitive disk, where Vendor isn't there: the role beside the
+	// playbook runs, as with no vendor at all.
+	for name, extra := range map[string]string{"vendor without the role": "vendor/README", "vendor a file": "vendor"} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"site.yml": "- hosts: all\n  roles: [a]\n",
+				"ansible.cfg": "[defaults]\nroles_path = Vendor\n", "a/tasks/main.yml": "- package: {name: canary}\n"}
+			absent := convertCase(t, files, false)
+			with := maps.Clone(files)
+			with[extra] = "x\n"
+			s := convertCase(t, with, false)
+			if !strings.Contains(s, "canary") {
+				t.Errorf("didn't run the role beside the playbook:\n%s", s)
+			}
+			if s != absent {
+				t.Errorf("output differs from no vendor's:\n%s\nwant:\n%s", s, absent)
+			}
+		})
+	}
 	// The exact name is read, so the checks above aren't empty.
 	s := convertCase(t, map[string]string{"site.yml": "- hosts: all\n  roles: [a]\n",
 		"ansible.cfg": "[defaults]\nroles_path = lib/vendor\n", "lib/vendor/a/tasks/main.yml": "- package: {name: canary}\n"}, false)

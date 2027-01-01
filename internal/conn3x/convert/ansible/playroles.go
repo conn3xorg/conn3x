@@ -683,7 +683,12 @@ func (c *converter) findRole(name string) (string, string) {
 			if d != "roles" {
 				b = "."
 			}
-			if p := filepath.Join(d, name); folded(b, p) || isDir(c.path(p)) {
+			p := filepath.Join(d, name)
+			f := folded(b, p)
+			if f && b == "." && !c.looks().dirAnyCase(place{c.dir, root, rootDir}, p) {
+				continue // no role there in any case: Linux looks on, and so does this
+			}
+			if f || isDir(c.path(p)) {
 				rel, base = p, b
 				break
 			}
