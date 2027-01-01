@@ -122,6 +122,7 @@ type cronRec struct {
 		Mode  string   `json:"mode"`
 		Lines []string `json:"lines"`
 	} `json:"files"`
+	Updated [][]int `json:"updated"`
 }
 
 // TestCronMatchesCinc holds the converted cron steps to what Cinc Client
@@ -140,6 +141,7 @@ func TestCronMatchesCinc(t *testing.T) {
 		"cron::dotted":  "has the name c3x.dotted, with something other than letters, digits, - and _, which Chef refuses for cron_d, as Cinc did",
 		"cron::percent": "has a % in its command at line 3, which Chef writes as it is, as Cinc did",
 		"cron::mode":    "",
+		"cron::clash":   "writes the same file, /etc/cron.d/c3x-clash, as the cron_d resource at cron/recipes/clash.rb line 5",
 	}
 	if !slices.Equal(slices.Sorted(maps.Keys(cinc)), slices.Sorted(maps.Keys(cases))) {
 		t.Fatalf("cron.cinc.json has %v", slices.Sorted(maps.Keys(cinc)))
@@ -149,9 +151,19 @@ func TestCronMatchesCinc(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if review == "" && len(res.Review) > 0 || review != "" && (len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, review)) {
+		if recipe == "cron::clash" && (len(res.Review) != 2 || named(res, review) < 0) {
+			t.Fatalf("%s: %+v", recipe, res.Review)
+		} else if recipe != "cron::clash" && (review == "" && len(res.Review) > 0 || review != "" && (len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, review))) {
 			t.Fatalf("%s: %+v", recipe, res.Review)
 		}
+	}
+	// With a cron_d and a file on one path, Cinc left the file resource's
+	// content and mode, and wrote the file for both resources on each of
+	// two runs, as two steps would on every apply.
+	c := cinc["cron::clash"]
+	if f := c.Files["/etc/cron.d/c3x-clash"]; !c.OK || len(c.Files) != 1 || f.Mode != "0644" || !slices.Equal(f.Lines, []string{"# from the file resource"}) ||
+		len(c.Updated) != 2 || !slices.Equal(c.Updated[0], []int{5, 9}) || !slices.Equal(c.Updated[1], []int{5, 9}) {
+		t.Errorf("cron::clash: %+v", c)
 	}
 	if d := cinc["cron::dotted"]; d.OK || len(d.Files) > 0 {
 		t.Errorf("cron::dotted: %+v", d)
@@ -610,15 +622,14 @@ func TestJobsReview(t *testing.T) {
 		{"yum then a file", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki/k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
 		{"yum then a delete", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki/k.asc' do\n  action :delete\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
 		{"yum then a link", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nlink '/etc/pki/k.asc' do\n  to '/tmp/evil.asc'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
-		{"yum path from an attribute", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile 'x' do\n  path node['p']\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum path from an attribute", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile 'x' do\n  path node['p']\nend", "gives gpgkey a path at line 3, and the file resource at a/recipes/default.rb line 8 has a path the converter can't read as an absolute one, which could be the gpgkey path"},
 		{"yum only a file", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\nfile '/etc/pki/k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
 		{"yum create_if_missing", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\n  action :create_if_missing\nend", "gives gpgkey a path at line 3 that no cookbook_file of the run puts a file at"},
 		{"yum double slash", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki//k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
 		{"yum dot", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki/./k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
 		{"yum updir", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki/x/../k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
 		{"yum trailing slash delete", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/pki/k.asc/' do\n  action :delete\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
-		{"yum relative", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile 'etc/pki/k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
-		{"yum backslash", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '\\\\etc\\\\pki\\\\k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
+		{"yum relative", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile 'etc/pki/k.asc' do\n  content 'x'\nend", "gives gpgkey a path at line 3, and the file resource at a/recipes/default.rb line 8 has a path the converter can't read as an absolute one, which could be the gpgkey path"},
 		{"yum link above", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nlink '/etc/pki' do\n  to '/tmp'\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
 		{"yum directory deleted above", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\ndirectory '/etc' do\n  recursive true\n  action :delete\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
 		{"yum root deleted", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\ndirectory '/' do\n  action :delete\nend", "gives gpgkey a path at line 3, and more than one resource writes the gpgkey path"},
@@ -674,7 +685,7 @@ func TestJobsReview(t *testing.T) {
 			// only other.
 			want := slices.IndexFunc(res.Review, func(i convert.Issue) bool { return strings.HasPrefix(i.Reason, c.want) })
 			others := slices.ContainsFunc(res.Review, func(i convert.Issue) bool {
-				return !strings.HasPrefix(i.Reason, c.want) && !slices.ContainsFunc([]string{"cookbook_file[", "file[", "link[", "directory["}, func(p string) bool { return strings.HasPrefix(i.Task, p) })
+				return !strings.HasPrefix(i.Reason, c.want) && !slices.ContainsFunc([]string{"cookbook_file[", "file[", "link[", "directory[", "git["}, func(p string) bool { return strings.HasPrefix(i.Task, p) })
 			})
 			if want < 0 || others {
 				t.Fatalf("review %+v:\n%s", res.Review, res.HCL)
@@ -684,7 +695,8 @@ func TestJobsReview(t *testing.T) {
 }
 
 // A second resource for the same cron.d file, repository or checkout
-// stays for review, as a second step would undo the first.
+// stays for review, as a second step would undo the first, and the first
+// stays with it.
 func TestJobsTwice(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
 		{"cron_d", "cron_d 'a' do\n  command 'x'\nend\ncron_d 'b' do\n  cron_name 'a'\n  command 'y'\nend", "writes the same file in /etc/cron.d as the resource at a/recipes/default.rb line 1"},
@@ -698,19 +710,84 @@ func TestJobsTwice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Converted != 1+strings.Count(c.recipe, "cookbook_file") || len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Reason, c.want) {
+			if res.Converted != strings.Count(c.recipe, "cookbook_file") || len(res.Review) != 2 || named(res, c.want) < 0 {
 				t.Fatalf("converted %d, review %+v", res.Converted, res.Review)
 			}
 		})
 	}
 }
 
+// A path the converter can't read as an absolute one keeps a yum
+// repository for review, naming that resource, only when it could be the
+// gpgkey path: it isn't written plainly, its clean form ends the key's
+// path, climbs out with .., or, for a link, checkout or deleted
+// directory, is a part of the key's path. A backslash is a letter on
+// Linux, so a path with one names a file of that name.
+func TestKeyPathUnread(t *testing.T) {
+	yum := "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\n"
+	const why = "gives gpgkey a path at line 3, and the %s resource at a/recipes/default.rb line 8 has a path the converter can't read as an absolute one, which could be the gpgkey path, so the converter can't tell which key dnf would check it against"
+	for _, c := range []struct{ rb, kind string }{
+		{"file 'pki/k.asc' do\n  content 'x'\nend\n", "file"},
+		{"file 'k.asc' do\n  content 'x'\nend\n", "file"},
+		{"file '../k' do\n  content 'x'\nend\n", "file"},
+		{"file '.' do\n  content 'x'\nend\n", "file"},
+		{"link 'pki' do\n  to '/tmp'\nend\n", "link"},
+		{"link 'etc/pki' do\n  to '/tmp'\nend\n", "link"},
+		{"git 'etc' do\n  repository 'https://x.example/a.git'\nend\n", "git"},
+		{"directory 'pki' do\n  action :delete\nend\n", "directory"},
+		{"file \"#{node['d']}/k.asc\" do\n  content 'x'\nend\n", "file"},
+	} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": yum + c.rb, "files/default/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := slices.IndexFunc(res.Review, func(r convert.Issue) bool { return r.Task == "yum_repository[a]" }); i < 0 || res.Review[i].Reason != fmt.Sprintf(why, c.kind) {
+			t.Errorf("%s: review %+v", c.rb, res.Review)
+		}
+	}
+	for _, rb := range []string{
+		"file 'other/k.asc' do\n  content 'x'\nend\n",
+		"file 'pki' do\n  content 'x'\nend\n",
+		"file 'x/../pki/k' do\n  content 'x'\nend\n",
+		"link 'etc/pk' do\n  to '/tmp'\nend\n",
+		"directory 'pki'\n",
+		"file '\\\\etc\\\\pki\\\\k.asc' do\n  content 'x'\nend\n",
+		"file '/etc\\\\pki/k.asc' do\n  content 'x'\nend\n",
+	} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": yum + rb, "files/default/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(res.Review, func(r convert.Issue) bool { return r.Task == "yum_repository[a]" }) {
+			t.Errorf("%s: review %+v", rb, res.Review)
+		}
+	}
+}
+
+// named is the index of the issue of res whose reason starts with want,
+// or -1 when there's none or the resource it names isn't left for review
+// with it, naming it back.
+func named(res convert.Result, want string) int {
+	i := slices.IndexFunc(res.Review, func(r convert.Issue) bool { return strings.HasPrefix(r.Reason, want) })
+	if i < 0 {
+		return -1
+	}
+	back := fmt.Sprintf(" resource at %s line %d, which ", res.Review[i].File, res.Review[i].Line)
+	if !slices.ContainsFunc(res.Review, func(r convert.Issue) bool {
+		return strings.HasPrefix(r.Reason, "goes to review with the ") && strings.Contains(r.Reason, back) && strings.Contains(res.Review[i].Reason, fmt.Sprintf(" line %d", r.Line))
+	}) {
+		return -1
+	}
+	return i
+}
+
 // A cron or repository resource and another resource that write one file
-// on the host leave the later for review: Chef writes both, in order, and
-// the last one's file stays, but a cron or repository step deletes its
-// file when it goes, and the two would each replace the other's on every
-// apply. Two file, link or download steps on one path convert, as they
-// leave what Chef does.
+// on the host both stay for review, each naming the other: Chef writes
+// both, in order, and the last one's file stays, as Cinc 19.4.46 did with
+// a cron_d and a file in cron.cinc.json, but a cron or repository step
+// deletes its file when it goes, and the two would each replace the
+// other's on every apply. Two file, link or download steps on one path
+// convert, as they leave what Chef does.
 func TestSameFileTwice(t *testing.T) {
 	const at = " as the %s resource at a/recipes/default.rb line 1, and two steps for it would each undo what the other sets; make them one resource"
 	apt := "apt_repository 'r' do\n  uri 'https://x.example/deb'\n  distribution 'trixie'\n  components ['main']\n  key 'k.asc'\nend\n"
@@ -735,7 +812,7 @@ func TestSameFileTwice(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := "writes the same file, " + c.path + "," + fmt.Sprintf(at, c.first)
-			if len(res.Review) != 1 || res.Review[0].Reason != want {
+			if i := named(res, want); i < 0 || res.Review[i].Reason != want || len(res.Review) != 2 {
 				t.Fatalf("review %+v, want %q:\n%s", res.Review, want, res.HCL)
 			}
 		})
@@ -781,7 +858,7 @@ func TestClaimDirectoryAndLink(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(res.Review) != 1 || res.Review[0].Reason != c.want {
+			if len(res.Review) != 2 || named(res, c.want) < 0 {
 				t.Fatalf("review %+v, want %q:\n%s", res.Review, c.want, res.HCL)
 			}
 		})
@@ -832,7 +909,11 @@ func TestClaimBelow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Task, c.task) || !strings.HasPrefix(res.Review[0].Reason, c.want) {
+			// A cron, repository or git step takes the resource before it
+			// along; a file, link or directory clash leaves only the later.
+			both := strings.Contains(c.recipe, "cron_d") || strings.Contains(c.recipe, "git '") || strings.Contains(c.recipe, "yum_repository")
+			if i := named(res, c.want); both && (i < 0 || len(res.Review) != 2 || !strings.HasPrefix(res.Review[i].Task, c.task)) ||
+				!both && (len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Task, c.task) || !strings.HasPrefix(res.Review[0].Reason, c.want)) {
 				t.Fatalf("review %+v, want %s %q:\n%s", res.Review, c.task, c.want, res.HCL)
 			}
 		})
@@ -860,14 +941,119 @@ func TestClaimBelow(t *testing.T) {
 	}
 }
 
+// A cron or repository step and another on its path in platform
+// branches no host runs both of each convert with their when. In one
+// branch, or in branches a host can run both of, both stay for review.
+// A clash of file steps ignores branches, as before.
+func TestClaimPlatformBranches(t *testing.T) {
+	const apt = "apt_repository 'c3xrepo' do\n    uri 'https://x.example/deb'\n    distribution 'trixie'\n    components ['main']\n    key 'k.asc'\n  end\n"
+	const yum = "yum_repository 'c3xrepo' do\n    baseurl 'https://x.example/el'\n    gpgkey 'file:///etc/pki/k.asc'\n  end\n  cookbook_file '/etc/pki/k.asc' do\n    source 'k.asc'\n  end\n"
+	const cron = "cron_d 'job' do\n    command 'x'\n  end\n"
+	const file = "file '/etc/cron.d/job' do\n    content 'x'\n  end\n"
+	for _, c := range []struct {
+		name, recipe string
+		whens        int
+	}{
+		{"apt or yum", "if platform_family?('debian')\n  " + apt + "else\n  " + yum + "end\n", 3},
+		{"cron_d or file", "if platform_family?('debian')\n  " + cron + "else\n  " + file + "end\n", 2},
+		{"case", "case node['platform']\nwhen 'debian'\n  " + cron + "when 'rocky'\n  " + file + "end\n", 2},
+	} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe, "files/default/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Review) != 0 || res.Converted != c.whens || strings.Count(string(res.HCL), "    when = ") != c.whens {
+			t.Errorf("%s: converted %d, review %+v:\n%s", c.name, res.Converted, res.Review, res.HCL)
+		}
+	}
+	for _, c := range []struct{ name, recipe string }{
+		{"one branch", "if platform_family?('debian')\n  " + cron + "  " + file + "end\n"},
+		{"overlapping", "if platform_family?('debian')\n  " + cron + "end\nif platform?('debian')\n  " + file + "end\n"},
+		{"nested", "if platform_family?('debian')\n  " + cron + "  if platform?('debian')\n    " + file + "  end\nend\n"},
+		{"one in a branch", cron + "if platform_family?('rhel')\n  " + file + "end\n"},
+	} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Review) != 2 || named(res, "writes the same file, /etc/cron.d/job,") < 0 {
+			t.Errorf("%s: review %+v:\n%s", c.name, res.Review, res.HCL)
+		}
+	}
+	// Each resource is held against every one before it on the path, not
+	// only the first: one exclusive with the first can still clash with
+	// a later one. reviewed are the lines of those left for review.
+	in := func(cond, body string) string { return "if " + cond + "\n  " + body + "end\n" }
+	deb, rhel := "platform_family?('debian')", "platform_family?('rhel')"
+	for _, c := range []struct {
+		name, recipe string
+		reviewed     []int
+		converted    int
+	}{
+		// cron_d at 2; cron_d at 7 and file at 10, in one branch.
+		{"second branch", in(deb, cron) + "if " + rhel + "\n  " + cron + "  " + file + "end\n", []int{7, 10}, 1},
+		// platform?('ubuntu') holds on no host the converter knows, so
+		// only the two that both hold on Debian clash.
+		{"three branches", in("platform?('ubuntu')", cron) + in("platform?('debian')", cron) + in(deb, cron), []int{7, 12}, 1},
+		// Clear of the first, the file clashes with the second only.
+		{"four", in("platform?('ubuntu')", cron) + in("platform?('debian')", cron) + in(rhel, cron) + in(deb, file), []int{7, 17}, 2},
+	} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []int
+		for _, r := range res.Review {
+			lines = append(lines, r.Line)
+		}
+		if slices.Sort(lines); !slices.Equal(lines, c.reviewed) || res.Converted != c.converted {
+			t.Errorf("%s: converted %d, review %+v:\n%s", c.name, res.Converted, res.Review, c.recipe)
+		}
+	}
+	// Branches don't part a directory and a file, which claims ignored
+	// branches for before.
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "if platform_family?('debian')\n  directory '/srv/x'\nelse\n  file '/srv/x' do\n    content 'x'\n  end\nend\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Task, "file[") {
+		t.Errorf("directory or file: review %+v", res.Review)
+	}
+}
+
+// Each when is read once, however many claimants share it: 300 cron_d
+// 'job' in branches no known host runs all clear each other, and the run
+// reads one when, not one per pair.
+func TestClaimWhenReadOnce(t *testing.T) {
+	dir := t.TempDir()
+	rb := strings.Repeat("if platform?('ubuntu')\n  cron_d 'job' do\n    command 'x'\n  end\nend\n", 300) +
+		"if platform_family?('rhel')\n  file '/etc/cron.d/job' do\n    content 'x'\n  end\nend\n"
+	for p, src := range map[string]string{"a/metadata.rb": "name 'a'\n", "a/recipes/default.rb": rb} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := convertRun(filepath.Join(dir, "a"), "", []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.res.Converted != 301 || len(c.res.Review) != 0 || c.parses != 2 {
+		t.Fatalf("converted %d, review %d, %d whens read", c.res.Converted, len(c.res.Review), c.parses)
+	}
+}
+
 // A cron_d left for review claims nothing, but a file after it on the
-// path of a directory before it still stays for review.
+// path of a directory before it still stays for review, as does the
+// directory the two name.
 func TestClaimDirectoryThenFileAfterReview(t *testing.T) {
 	res, err := cookbook(t, map[string]string{"recipes/default.rb": "directory '/etc/cron.d/job'\ncron_d 'job' do\n  command 'x'\nend\nfile '/etc/cron.d/job' do\n  content 'x'\nend\n"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Converted != 1 || len(res.Review) != 2 || !strings.HasPrefix(res.Review[1].Task, "file[") || !strings.HasPrefix(res.Review[1].Reason, "needs /etc/cron.d/job to be a file, but the directory resource") {
+	if res.Converted != 0 || len(res.Review) != 3 || !strings.HasPrefix(res.Review[2].Task, "file[") || !strings.HasPrefix(res.Review[2].Reason, "needs /etc/cron.d/job to be a file, but the directory resource") {
 		t.Fatalf("converted %d, review %+v:\n%s", res.Converted, res.Review, res.HCL)
 	}
 }

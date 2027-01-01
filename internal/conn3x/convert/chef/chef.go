@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,9 +27,12 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
+	"github.com/zclconf/go-cty/cty/function/stdlib"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/chef/ruby"
@@ -201,8 +205,8 @@ type conv struct {
 	// "path P", and file, link, download, directory, git and command
 	// creates steps, as "file P"; the directories above any step's files,
 	// as "dir D", and a link's or checkout's path, as "link D"; with where
-	// the first resource for each is.
-	claimed map[string]string
+	// every resource that claims each, in order.
+	claimed map[string][]claimant
 	body    *hclwrite.Body
 	heads   []string // TODO(convert) lines on files Chef loads before any recipe
 	// items are the resources of the run, in order; whole are the recipes
@@ -216,11 +220,15 @@ type conv struct {
 	attr      attrs
 	facts     string
 	factsUsed bool
-	tmpls     *convert.Names[string] // the .tftpl files written, by path less .tftpl, of each text
-	srcs      map[string]source      // what bookFile found, by where it looked
-	charged   map[string]bool        // the srcs charged to the run in this pass
-	renders   map[string]*rendered   // the template renders charged in this pass, by source and variables
-	metas     map[string]ruby.File   // each cookbook's metadata.rb, by directory
+	// masks are the os_ids each when runs on, as mask reads them, and
+	// parses how many whens it has read.
+	masks   map[string]uint
+	parses  int
+	tmpls   *convert.Names[string] // the .tftpl files written, by path less .tftpl, of each text
+	srcs    map[string]source      // what bookFile found, by where it looked
+	charged map[string]bool        // the srcs charged to the run in this pass
+	renders map[string]*rendered   // the template renders charged in this pass, by source and variables
+	metas   map[string]ruby.File   // each cookbook's metadata.rb, by directory
 	// For a node of a chef-repo: base are the levels its roles,
 	// environment and normal attributes set before any cookbook, auto its
 	// automatic attributes, plat the platform facts every node of the
@@ -1367,11 +1375,14 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	return st, why
 }
 
-// claim records that st, of the resource kind at line, writes what its
-// claimBy attribute names and the files on the host it writes, or says
-// why it can't: a step before it writes the same. It's claimed only once
-// the step is final, in claims, and only when nothing clashes.
-func (c *conv) claim(kind string, st step, rel string, line int) string {
+// claim records that r's step writes what its claimBy attribute names
+// and the files on the host it writes, or says why it can't, with the
+// first claimant it clashes with: a step before it writes the same. It's
+// claimed only once the step is final, in claims, and only when nothing
+// clashes.
+func (c *conv) claim(r *res) (string, claimant) {
+	kind, st, rel, line := r.s.Name, r.st, r.rel, r.s.Line
+	m := c.mask(r.when)
 	// A claim with no at is only checked, and one that doesn't check is
 	// only recorded.
 	type claim struct {
@@ -1455,42 +1466,125 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 		// other way round: one resource won't fix that.
 		prefix, at, _ := strings.Cut(x.key, " ")
 		kindClash := prefix == "isdir" || prefix == "notdir" || prefix == "plain" || prefix == "dir" && fileLike && at == ws[0]
-		if first, ok := c.claimed[x.key]; ok && x.check && kindClash {
-			want, other := "a directory", "a file"
-			if prefix == "isdir" || prefix == "dir" {
-				want, other = other, want
+		// Each claimant in turn: one in a branch exclusive with r's
+		// doesn't hide one after it that isn't.
+		for _, cl := range c.claimed[x.key] {
+			first := cl.at
+			// Two modules' steps in platform branches no host runs both
+			// of don't meet.
+			if !x.check || (ownModule(r) || ownModule(cl.r)) && m&cl.mask == 0 {
+				continue
 			}
-			if want == "a file" && st.block == "link" {
-				want = "a link"
+			if kindClash {
+				want, other := "a directory", "a file"
+				if prefix == "isdir" || prefix == "dir" {
+					want, other = other, want
+				}
+				if want == "a file" && st.block == "link" {
+					want = "a link"
+				}
+				if other == "a file" && strings.HasPrefix(first, "the link resource") {
+					other = "a link"
+				}
+				return fmt.Sprintf("needs %s to be %s, but %s makes it %s; one path can't be both, so move one of them", quote(at), want, first, other), cl
+			} else if x.clone {
+				return fmt.Sprintf("checks out into %s, below which %s writes first, and git clones only into an empty directory; check it out into a directory nothing else writes", strings.TrimSuffix(strings.TrimPrefix(x.what, "directory, "), ","), first), cl
 			}
-			if other == "a file" && strings.HasPrefix(first, "the link resource") {
-				other = "a link"
-			}
-			return fmt.Sprintf("needs %s to be %s, but %s makes it %s; one path can't be both, so move one of them", quote(at), want, first, other)
-		} else if ok && x.check && x.clone {
-			return fmt.Sprintf("checks out into %s, below which %s writes first, and git clones only into an empty directory; check it out into a directory nothing else writes", strings.TrimSuffix(strings.TrimPrefix(x.what, "directory, "), ","), first)
-		} else if ok && x.check {
-			return fmt.Sprintf("writes the same %s as %s, and two steps for it would each undo what the other sets; make them one resource", x.what, first)
+			return fmt.Sprintf("writes the same %s as %s, and two steps for it would each undo what the other sets; make them one resource", x.what, first), cl
 		}
 	}
 	for _, x := range cs {
-		if _, ok := c.claimed[x.key]; !ok && x.at != "" {
-			c.claimed[x.key] = x.at
+		if x.at != "" {
+			c.claimed[x.key] = append(c.claimed[x.key], claimant{x.at, r, m})
 		}
 	}
-	return ""
+	return "", claimant{}
+}
+
+// ownModule is whether r's step writes its path through a module other
+// than a file, link, download or directory step. A command's creates
+// clashes only with a cron or repository step, which is one.
+func ownModule(r *res) bool {
+	return r.st.block == "cron" || r.st.block == "repository" || r.st.block == "git"
+}
+
+// mask is the set of os_ids, as bits in the order of osIDs, on which a
+// platform branch with when w runs, read once per when. A when reads only
+// os_id, and one on a host with another os_id fails the plan; no when,
+// or one it can't read, runs on all of them. Two branches whose masks
+// share no bit never run on one host.
+//
+// shortcut: it knows only the os_ids ohaiFacts has; grow it with them.
+func (c *conv) mask(w string) uint {
+	all := uint(1)<<len(osIDs) - 1
+	if w == "" {
+		return all
+	}
+	if m, ok := c.masks[w]; ok {
+		return m
+	}
+	c.parses++
+	m := all
+	e, diags := hclsyntax.ParseExpression([]byte(w), "when", hcl.InitialPos)
+	if !diags.HasErrors() {
+		m = 0
+		for i, id := range osIDs {
+			host := cty.MapVal(map[string]cty.Value{"h": cty.ObjectVal(map[string]cty.Value{"os_id": cty.StringVal(id)})})
+			ctx := &hcl.EvalContext{
+				Variables: map[string]cty.Value{
+					"each": cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("h")}),
+					"data": cty.ObjectVal(map[string]cty.Value{"conn3x_host": cty.ObjectVal(map[string]cty.Value{c.facts: host})}),
+				},
+				Functions: map[string]function.Function{"contains": stdlib.ContainsFunc},
+			}
+			v, diags := e.Value(ctx)
+			if diags.HasErrors() || v.Type() != cty.Bool || !v.IsKnown() || v.IsNull() || v.True() {
+				m |= 1 << i
+			}
+		}
+	}
+	if c.masks == nil {
+		c.masks = map[string]uint{}
+	}
+	c.masks[w] = m
+	return m
+}
+
+// osIDs are the os_ids ohaiFacts has, in order.
+var osIDs = slices.Sorted(maps.Keys(ohaiFacts["platform"]))
+
+// claimant is a resource that claims a key, described as at, with the
+// mask of its platform branch.
+type claimant struct {
+	at   string
+	r    *res
+	mask uint
 }
 
 // claims claims, in order, what each resource of rs that still makes a
 // step writes, leaving for review each one a step before it writes the
-// same, and says whether it left any. A resource left for review claims
-// nothing, so no later one is said to undo a step that was never written.
+// same, and says whether it left any. When either of the two is managed
+// by a module of its own, a cron, repository or git step, the
+// earlier one goes to review with it, naming the other: two modules
+// would manage one file against each other, where two file steps apply
+// in order, as Chef's resources do. A resource left for review claims
+// nothing in the passes after, but one sent to review with a later one
+// keeps what it claimed for the rest of the pass, so a resource after
+// that clashes with it goes to review too, naming it: dropping its
+// claims could let a clash with the later one through unnamed. A path
+// is compared only as the step has it: fileStep leaves one it can't read
+// as a clean, absolute path for review anyway.
 func (c *conv) claims(rs []*res) bool {
-	c.claimed = map[string]string{}
+	c.claimed = map[string][]claimant{}
 	left := false
 	for _, r := range rs {
 		if r.why == "" {
-			r.why = c.claim(r.s.Name, r.st, r.rel, r.s.Line)
+			var first claimant
+			r.why, first = c.claim(r)
+			if first.r != nil && first.r.why == "" && (ownModule(r) || ownModule(first.r)) {
+				at := fmt.Sprintf("the %s resource at %s line %d", r.s.Name, r.rel, r.s.Line)
+				first.r.why = "goes to review with " + at + ", which " + strings.Replace(r.why, first.at, "this one", 1)
+			}
 			left = left || r.why != ""
 		}
 	}

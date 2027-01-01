@@ -239,8 +239,10 @@ func TestLoopsMatchCinc(t *testing.T) {
 				// Only what the converted steps make is compared.
 				wantFiles, wantOrder = map[string]string{}, nil
 				for _, p := range order {
-					n := strings.TrimPrefix(p, "/srv/c3x-loops/")
-					wantFiles[n], wantOrder = cinc.Files[n], append(wantOrder, p)
+					wantOrder = append(wantOrder, p)
+					if n, ok := strings.CutPrefix(p, "/srv/c3x-loops/"); ok {
+						wantFiles[n] = cinc.Files[n]
+					}
 				}
 				for n := range c.pre {
 					wantFiles[n] = cinc.Files[n]
