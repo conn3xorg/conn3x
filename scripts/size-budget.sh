@@ -448,7 +448,14 @@ set -euo pipefail
 # or 0644, the two a cron step writes, where it left any mode for review
 # (#2068), growing the converters from 5,836,408 bytes on main at
 # e0ba7fd4 to 5,838,047 bytes locally. 4,953 bytes to spare.
-converter_budget=5843000
+# 5,851 KB (1 Jan 2027): convert chef sends both resources to review when
+# a cron, repository or git step shares a path with another, unless
+# their platform branches exclude each other, read by evaluating each
+# when for each os_id, and a relative path counts against a gpgkey path
+# only when it could name it (#2068), growing the converters from
+# 5,838,047 bytes on main at 83431494 to 5,845,908 bytes locally. 5,092
+# bytes to spare.
+converter_budget=5851000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and
