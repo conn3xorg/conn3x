@@ -444,7 +444,11 @@ set -euo pipefail
 # and state ID, and a chef command and resource name, for a secret in its
 # query (#2555), growing the converters from 5,830,536 bytes on main at
 # 5993ec34 to 5,833,146 bytes locally. 4,854 bytes to spare.
-converter_budget=5838000
+# 5,843 KB (1 Jan 2027): convert chef takes cron_d's mode when it's 0600
+# or 0644, the two a cron step writes, where it left any mode for review
+# (#2068), growing the converters from 5,836,408 bytes on main at
+# e0ba7fd4 to 5,838,047 bytes locally. 4,953 bytes to spare.
+converter_budget=5843000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

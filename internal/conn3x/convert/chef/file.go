@@ -108,24 +108,32 @@ var octalMode = regexp.MustCompile(`^0?[0-7]{3}$`)
 // def, with a note.
 func modeOf(st *step, g given, what, def string) string {
 	v, line, ok := g.take("mode")
-	switch {
-	case !ok:
+	if !ok {
 		st.notes = append(st.notes, fmt.Sprintf("Set mode if this %s isn't meant to be %s. The resource sets none, so Chef leaves the mode of one that's already there, and Cinc created a new one %s under the umask 022 it ran with; this step sets %s.", what, def, def, def))
 		// content_wo's own default is 0600, and write_only renders to it.
 		if k := st.attrs[len(st.attrs)-1].k; k == "content_wo" || k == "write_only" {
 			st.attrs = append(st.attrs, attr{k: "mode", v: cty.StringVal(def)})
 		}
 		return ""
-	// Chef takes an Integer as the mode it is, so 0640 is 0640, and a
-	// String as octal, so '640' is 0640 too.
-	case v.Kind == ruby.Int && v.Int >= 0 && v.Int <= 0o777:
-		st.attrs = append(st.attrs, attr{k: "mode", v: cty.StringVal(fmt.Sprintf("%04o", v.Int))})
-	case plain(v) && octalMode.MatchString(v.Str):
-		st.attrs = append(st.attrs, attr{k: "mode", v: cty.StringVal("0" + v.Str[len(v.Str)-3:])})
-	default:
+	}
+	m, ok := octal(v)
+	if !ok {
 		return fmt.Sprintf("gives mode something other than three octal digits at line %d, such as '0644' or 0644, which the converter reads", line)
 	}
+	st.attrs = append(st.attrs, attr{k: "mode", v: cty.StringVal(m)})
 	return ""
+}
+
+// octal is mode v as four octal digits. Chef takes an Integer as the mode
+// it is, so 0640 is 0640, and a String as octal, so '640' is 0640 too.
+func octal(v ruby.Value) (string, bool) {
+	switch {
+	case v.Kind == ruby.Int && v.Int >= 0 && v.Int <= 0o777:
+		return fmt.Sprintf("%04o", v.Int), true
+	case plain(v) && octalMode.MatchString(v.Str):
+		return "0" + v.Str[len(v.Str)-3:], true
+	}
+	return "", false
 }
 
 const notNFC = "text that isn't in Unicode NFC, such as e followed by U+0301, which OpenTofu would write composed, as U+00E9, where Chef writes it as given; compose it and convert again"

@@ -270,7 +270,7 @@ cron)
 	}
 	printf '{'
 	sep=''
-	for recipe in default dotted percent; do
+	for recipe in default dotted percent mode; do
 		clean
 		ok=$(run "cron::$recipe")
 		printf '%s\n  "cron::%s": %s' "$sep" "$recipe" "$("$ruby" jobs.rb cron "$ok")"
