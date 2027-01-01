@@ -195,7 +195,7 @@ func (c *converter) foundIn(s *varsSink, from, name string, dir bool) bool {
 		if !filepath.IsLocal(p) {
 			return false
 		}
-		st, err := os.Lstat(c.path(p))
+		st, err := c.statRoot(c.path(p), true) // a link out on the way withholds, as any link does
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			continue

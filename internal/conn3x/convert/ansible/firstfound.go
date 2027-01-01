@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -319,6 +320,16 @@ func plain(name string) bool {
 
 // has is whether the Lstat of name in p finds it, or leaves the root.
 func (m *lookMemo) has(p place, name string) (found, out bool) {
+	switch q, last, at := m.under(p, name); at {
+	case partGone:
+		return false, false
+	case partFolded:
+		return true, false // may be there, on a case-insensitive disk
+	case partOut:
+		return false, true
+	case partFound:
+		p, name = q, last
+	}
 	if l := m.at(p); plain(name) && !l.odd {
 		_, found = l.names[name]
 		return (found || l.folded(name)) && !l.out, l.out
@@ -331,6 +342,14 @@ func (m *lookMemo) has(p place, name string) (found, out bool) {
 // directory, or leaves the root. A link in the listing is followed with
 // a look of its own, through the root.
 func (m *lookMemo) file(p place, name string) (file, out bool) {
+	switch q, last, at := m.under(p, name); at {
+	case partGone:
+		return false, false
+	case partFolded, partOut:
+		return false, true // a folded part may be the way, as for folded
+	case partFound:
+		p, name = q, last
+	}
 	if l := m.at(p); plain(name) && !l.odd {
 		mode, ok := l.names[name]
 		switch {
@@ -346,6 +365,43 @@ func (m *lookMemo) file(p place, name string) (file, out bool) {
 	}
 	st, err := statIn(p.root, p.rootDir, filepath.Join(p.dir, name), false)
 	return err == nil && !st.IsDir(), convert.LinkOut(err)
+}
+
+// What under finds of the parts of a name before its last.
+const (
+	partUnread = iota // one name, or parts a listing can't answer
+	partFound
+	partGone
+	partFolded
+	partOut
+)
+
+// under is the place that holds the last part of name, a name of more
+// than one part such as os/Debian-12.yml, and that part, each part before
+// it matched in its listing as a plain name is, so that the disk's case
+// rules don't decide what matches (#2549): partFolded when a part is
+// there only in another case, partGone when one isn't there, partOut
+// when the way leaves the root.
+func (m *lookMemo) under(p place, name string) (place, string, int) {
+	parts := strings.Split(name, "/")
+	if len(parts) < 2 || slices.ContainsFunc(parts, func(s string) bool { return !plain(s) }) {
+		return p, name, partUnread
+	}
+	for _, part := range parts[:len(parts)-1] {
+		l := m.at(p)
+		switch _, ok := l.names[part]; {
+		case l.odd:
+			return p, name, partUnread
+		case l.out:
+			return p, name, partOut
+		case !ok && l.folded(part):
+			return p, name, partFolded
+		case !ok:
+			return p, name, partGone
+		}
+		p = place{filepath.Join(p.dir, part), p.root, p.rootDir}
+	}
+	return p, parts[len(parts)-1], partFound
 }
 
 // glob is globIn of name in p: whether it matches an entry, or the way
@@ -393,6 +449,12 @@ func (c *converter) lookRoot() (*os.Root, string) {
 		return nil, c.dir
 	}
 	return c.root, c.rootDir
+}
+
+// statRoot is statIn of p, a path under c.dir, through c.lookRoot.
+func (c *converter) statRoot(p string, lstat bool) (fs.FileInfo, error) {
+	root, rootDir := c.lookRoot()
+	return statIn(root, rootDir, p, lstat)
 }
 
 // inRoot runs look on p, relative to rootDir, through root, opening

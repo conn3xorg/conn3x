@@ -351,7 +351,7 @@ func (c *converter) playTaskFiles(name, file string, _ map[string]*yaml.Node) ([
 // taskFileAt reads the task file at rel: whether it's there, and false
 // for a link, one not a regular file, or one it can't read or parse.
 func (c *converter) taskFileAt(rel string) (*yaml.Node, bool, bool) {
-	st, err := os.Lstat(c.path(rel))
+	st, err := c.statRoot(c.path(rel), true) // a link out is there, and unread
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, true
 	} else if err != nil || !st.Mode().IsRegular() {
@@ -1148,7 +1148,7 @@ func (c *converter) play(name, hosts, hostsKey string, p map[string]*yaml.Node, 
 			}
 			if why == "" {
 				all = append(all, nodes...)
-			} else if _, err := os.Lstat(c.path(f.Value)); err == nil || jinjaIn(f.Value) {
+			} else if _, err := c.statRoot(c.path(f.Value), true); err == nil || convert.LinkOut(err) || jinjaIn(f.Value) {
 				unread = true // one it can't read could tie anything
 			}
 		}
@@ -2219,7 +2219,7 @@ func (c *converter) roleDefault(name string) *roleDefault {
 
 // input is what a module reads a task's arguments through.
 func (c *converter) input(mod string, args map[string]*yaml.Node, vars map[string]string, items []string) *input {
-	in := &input{mod: mod, role: c.role, args: args, vars: vars, dir: c.dir, read: c.source, spent: c.spent, used: map[string]bool{}, loop: items != nil, runAs: c.runAs, retypedVars: c.retypedVars}
+	in := &input{mod: mod, role: c.role, args: args, vars: vars, dir: c.dir, root: c.root, rootDir: c.rootDir, read: c.source, spent: c.spent, used: map[string]bool{}, loop: items != nil, runAs: c.runAs, retypedVars: c.retypedVars}
 	if !c.spent.charge(1, 0) {
 		in.fail(spentWhy())
 	}
@@ -2247,8 +2247,9 @@ func (c *converter) effectiveUser(p map[string]*yaml.Node, group *Group, become 
 	for _, name := range []string{"ansible.cfg", "group_vars", "host_vars"} {
 		there, ok := c.statMemo[name]
 		if !ok {
-			_, err := os.Stat(filepath.Join(c.dir, name))
-			there = err == nil
+			// Through the root: one linked out may be there (#2549).
+			_, err := c.statRoot(c.path(name), false)
+			there = err == nil || convert.LinkOut(err)
 			if c.statMemo == nil {
 				c.statMemo = map[string]bool{}
 			}
@@ -4805,8 +4806,8 @@ func (c *converter) expandPlays(body *hclwrite.Body, plays *yaml.Node, top strin
 		if why == "" {
 			// Every link on the way, a directory's too, must lead inside the
 			// first playbook's directory, as for a copy's src.
-			if _, err := os.Lstat(path); err == nil && !linksStayInside(top, rel) {
-				why = "imports " + target + ", which leads outside the playbook's directory through a link, which the converter doesn't follow"
+			if c.linkedOut(path, top, rel) {
+				why = "imports " + target + ", " + linkOutReason
 			} else if src, err := c.readFile(path); err != nil {
 				why = "imports " + target + ", which can't be read" + linkOutWhy(err)
 			} else if err := parse(src, &doc); err != nil {
@@ -4864,7 +4865,7 @@ func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
 		// would read a file Ansible doesn't; the name must match exactly,
 		// as a case-blind disk would find another's.
 		if p := path.Join("vars", e.Value); filepath.IsLocal(p) && strings.Split(e.Value, "/")[0] != "vars" {
-			if exactlyNamed(c.path(p)) {
+			if c.exactlyNamed(c.path(p)) {
 				e = &yaml.Node{Kind: yaml.ScalarNode, Value: p, Line: e.Line}
 			}
 		}
@@ -4872,8 +4873,8 @@ func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
 		// the playbook's directory, as for a copy's src: a playbook from
 		// someone else could otherwise read any file on this machine into
 		// a step.
-		if _, err := os.Lstat(c.path(e.Value)); err == nil && !linksStayInside(c.dir, e.Value) {
-			return nil, "to " + e.Value + ", which leads outside the playbook's directory through a link, which the converter doesn't follow"
+		if c.linkedOut(c.path(e.Value), c.dir, e.Value) {
+			return nil, "to " + e.Value + ", " + linkOutReason
 		}
 		src, err := c.readFile(c.path(e.Value))
 		switch {

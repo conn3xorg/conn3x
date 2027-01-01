@@ -433,7 +433,13 @@ set -euo pipefail
 # through the root too (#2547), growing the converters from 5,812,448
 # bytes on main at d56fdda4 to 5,820,254 bytes locally. 3,746 bytes to
 # spare.
-converter_budget=5824000
+# 5,832 KB (31 Dec 2026): the last stats that followed a link out of
+# the repo, a role's tasks/ and meta/argument_specs.yml, group_vars, a
+# module's src, vars_files, import_playbook and import_tasks, go through
+# its root, and first_found matches each part of a name as it matches a
+# single name (#2549), growing the converters from 5,820,254 bytes on
+# main at a3dbb976 to 5,827,675 bytes locally. 4,325 bytes to spare.
+converter_budget=5832000
 # 2,740 KB: room for ssh_certificate (#1966), about 67 KB, and
 # tls_locally_signed_cert (#1965), about 40 KB. The rest was 2,623 KB on
 # main before either, 2,690 KB with ssh_certificate at 592731a9, and

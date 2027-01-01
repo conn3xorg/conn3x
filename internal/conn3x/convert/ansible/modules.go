@@ -92,6 +92,8 @@ type input struct {
 	args     map[string]*yaml.Node
 	vars     map[string]string
 	dir      string
+	root     *os.Root // what dir's files are looked at through; nil opens rootDir, or dir
+	rootDir  string
 	read     func(p string) ([]byte, error) // the converter's source
 	spent    *spend                         // the run's budget, nil for none
 	work     *int                           // set for a loop item's check: its task's bytes so far
@@ -893,11 +895,13 @@ func (in *input) local(sub, name string) string {
 		places = places[:1]
 	}
 	for _, p := range places {
-		if _, err := os.Stat(filepath.Join(in.dir, p)); err == nil {
+		// Through the root, so a link out fails whatever is outside (#2549).
+		_, err := statIn(in.root, cmp.Or(in.rootDir, in.dir), filepath.Join(in.dir, p), false)
+		if err == nil || convert.LinkOut(err) {
 			// A playbook or role from someone else could link to any file
 			// on this machine, to be read into a step or copied to a circuit.
-			if !linksStayInside(in.dir, p) {
-				in.fail(fmt.Sprintf("%s is outside the playbook's or role's own directory, or is a link to a file that is; copy the file in if it belongs there", p))
+			if err != nil || !linksStayInside(in.dir, p) {
+				in.fail(p + localOutside)
 				return ""
 			}
 			return filepath.ToSlash(p)
@@ -916,6 +920,9 @@ func (in *input) local(sub, name string) string {
 	return ""
 }
 
+// localOutside is why local refuses a file, after its path.
+const localOutside = " is outside the playbook's or role's own directory, or is a link to a file that is, or an absolute link, and the converter follows no link out of the directory, nor any absolute one; copy the file in if it belongs there"
+
 // linksStayInside reports whether dir/p, with every link followed, is still
 // under dir.
 func linksStayInside(dir, p string) bool {
@@ -930,6 +937,22 @@ func linksStayInside(dir, p string) bool {
 	rel, err := filepath.Rel(root, real)
 	return err == nil && filepath.IsLocal(rel)
 }
+
+// linkedOut is whether p, rel under dir, leads out through a link: one
+// out of c.root, on the way or at the end, or an absolute one, which
+// os.Root refuses whatever is outside (#2549); one that ends nowhere; or
+// one that leaves dir, which linksStayInside finds by following only
+// links the root has found inside.
+func (c *converter) linkedOut(p, dir, rel string) bool {
+	if _, err := c.statRoot(p, false); err != nil {
+		st, lerr := c.statRoot(p, true)
+		return convert.LinkOut(err) || lerr == nil && st.Mode()&fs.ModeSymlink != 0
+	}
+	return !linksStayInside(dir, rel)
+}
+
+// linkOutReason is why a path linkedOut finds isn't read.
+const linkOutReason = "which leads outside the playbook's directory through a link, or is an absolute link, and the converter follows no link out of the directory, nor any absolute one"
 
 // errLinkOut is why a file isn't read when it's outside the directory
 // read from, or it or a directory on its way is a link out of it, or an
@@ -5107,7 +5130,9 @@ func (in *input) repoKey(from, base string) (key, file, reason string) {
 		return "", "", fmt.Sprintf("names the signing key %q, which has no usable file name", from)
 	}
 	file = in.local("files", base)
-	if file == "" {
+	if file == "" && strings.HasSuffix(in.problem, localOutside) {
+		return "", "", in.problem // a link out, which saving the key won't mend
+	} else if file == "" {
 		return "", "", fmt.Sprintf("needs the signing key itself, which Conn3x stores on the host; save %s as files/%s beside the playbook and convert again", from, base)
 	}
 	data, err := in.readFile(file)
