@@ -781,12 +781,13 @@ func named(res convert.Result, want string) int {
 	return i
 }
 
-// Two resources that write one file on the host both stay for review,
-// each naming the other. Chef writes both, in order, on every converge,
-// and the last one's file stays; two steps would do the same and never
-// settle, and a cron or repository step deletes its file when it goes.
-// Cinc 19.4.46 did so with a cron_d and a file, as cron.cinc.json shows.
-// Two in different platform branches convert.
+// A cron or repository resource and another resource that write one file
+// on the host both stay for review, each naming the other: Chef writes
+// both, in order, and the last one's file stays, as Cinc 19.4.46 did with
+// a cron_d and a file in cron.cinc.json, but a cron or repository step
+// deletes its file when it goes, and the two would each replace the
+// other's on every apply. Two file, link or download steps on one path
+// convert, as they leave what Chef does.
 func TestSameFileTwice(t *testing.T) {
 	const at = " as the %s resource at a/recipes/default.rb line 1, and two steps for it would each undo what the other sets; make them one resource"
 	apt := "apt_repository 'r' do\n  uri 'https://x.example/deb'\n  distribution 'trixie'\n  components ['main']\n  key 'k.asc'\nend\n"
@@ -804,12 +805,6 @@ func TestSameFileTwice(t *testing.T) {
 		{"yum_repository and file", yum + "file '/etc/yum.repos.d/r.repo' do\n  content 'x'\nend", "/etc/yum.repos.d/r.repo", "yum_repository"},
 		{"directory and cron_d", "directory '/etc/cron.d/job'\ncron_d 'job' do\n  command 'x'\nend", "/etc/cron.d/job", "directory"},
 		{"execute creates and cron_d", "execute 'x' do\n  creates '/etc/cron.d/job'\nend\ncron_d 'job' do\n  command 'x'\nend", "/etc/cron.d/job", "execute"},
-		{"two files", "file '/etc/a' do\n  content 'x'\nend\nfile 'b' do\n  path '/etc/a'\n  content 'y'\nend", "/etc/a", "file"},
-		{"file and cookbook_file", "file '/etc/a' do\n  content 'x'\nend\ncookbook_file '/etc/a' do\n  source 'plain.txt'\nend", "/etc/a", "file"},
-		{"file and template", "file '/etc/a' do\n  content 'x'\nend\ntemplate '/etc/a' do\n  source 'plain.txt'\nend", "/etc/a", "file"},
-		{"file and remote_file", "file '/etc/a' do\n  content 'x'\nend\nremote_file '/etc/a' do\n  source 'https://x.example/a'\n  checksum '" + strings.Repeat("a", 64) + "'\nend", "/etc/a", "file"},
-		{"file and link", "file '/etc/a' do\n  content 'x'\nend\nlink '/etc/a' do\n  to '/etc/b'\nend", "/etc/a", "file"},
-		{"file and its delete", "file '/etc/a' do\n  content 'x'\nend\nfile '/etc/a' do\n  action :delete\nend", "/etc/a", "file"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe + "\n", "files/default/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n", "files/default/plain.txt": "x\n", "templates/plain.txt": "x\n"})
@@ -817,18 +812,23 @@ func TestSameFileTwice(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := "writes the same file, " + c.path + "," + fmt.Sprintf(at, c.first)
-			if i := named(res, want); i < 0 || res.Review[i].Reason != want || res.Converted != strings.Count(c.recipe, "cookbook_file '/k.asc'") {
+			if i := named(res, want); i < 0 || res.Review[i].Reason != want || len(res.Review) != 2 {
 				t.Fatalf("review %+v, want %q:\n%s", res.Review, want, res.HCL)
 			}
 		})
 	}
-	// Paths that differ, by case or by a file in a directory, and two files
-	// on one path in different platform branches, both convert.
+	// Paths that differ, by case or by a file in a directory, and two file,
+	// link or download steps on one path, both convert.
 	for _, recipe := range []string{
 		"file '/etc/a' do\n  content 'x'\nend\nfile '/etc/A' do\n  content 'y'\nend",
 		"cron_d 'job' do\n  command 'x'\nend\nfile '/etc/cron.d/Job' do\n  content 'x'\nend",
 		"directory '/etc/a'\nfile '/etc/a/b' do\n  content 'x'\nend",
-		"if platform_family?('debian')\n  file '/etc/a' do\n    content 'x'\n  end\nelse\n  file '/etc/a' do\n    content 'y'\n  end\nend",
+		"file '/etc/a' do\n  content 'x'\nend\nfile 'b' do\n  path '/etc/a'\n  content 'y'\nend",
+		"file '/etc/a' do\n  content 'x'\nend\ncookbook_file '/etc/a' do\n  source 'plain.txt'\nend",
+		"file '/etc/a' do\n  content 'x'\nend\ntemplate '/etc/a' do\n  source 'plain.txt'\nend",
+		"file '/etc/a' do\n  content 'x'\nend\nremote_file '/etc/a' do\n  source 'https://x.example/a'\n  checksum '" + strings.Repeat("a", 64) + "'\nend",
+		"file '/etc/a' do\n  content 'x'\nend\nlink '/etc/a' do\n  to '/etc/b'\nend",
+		"file '/etc/a' do\n  content 'x'\nend\nfile '/etc/a' do\n  action :delete\nend",
 		"apt_repository 'r' do\n  uri 'https://x.example/deb'\n  distribution 'trixie'\n  components ['main']\n  key 'k.asc'\nend\nfile '/etc/apt/sources.list.d/r.list' do\n  action :delete\nend",
 	} {
 		res, err := cookbook(t, map[string]string{"recipes/default.rb": recipe + "\n", "files/default/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n", "files/default/plain.txt": "x\n", "templates/plain.txt": "x\n"})
@@ -879,8 +879,7 @@ func TestClaimDirectoryAndLink(t *testing.T) {
 }
 
 // A step below a cron file, a checkout over /etc/cron.d, and a link or
-// checkout over a file a step before it writes each stay for review, as
-// do two files on one path, in a loop or one platform branch. A
+// checkout over a file a step before it writes each stay for review. A
 // file written through a link or checkout made before it converts.
 func TestClaimBelow(t *testing.T) {
 	cron := "cron_d 'job' do\n  command 'x'\nend\n"
@@ -904,16 +903,17 @@ func TestClaimBelow(t *testing.T) {
 		{"file below yum repo", "yum_repository 'a' do\n  baseurl 'https://x.example/el'\n  gpgkey 'file:///etc/pki/k.asc'\nend\ncookbook_file '/etc/pki/k.asc' do\n  source 'k.asc'\nend\nfile '/etc/yum.repos.d/a.repo/x' do\n  content 'x'\nend\n", "file[", "writes the same path, /etc/yum.repos.d/a.repo,"},
 		{"git at / and cron_d", "git '/' do\n  repository 'https://x.example/a.git'\nend\n" + cron, "cron_d[", "writes the same directory, /,"},
 		{"file and link at /", "file '/a/b' do\n  content 'x'\nend\nlink '/' do\n  to '/srv/a'\nend\n", "link[", "writes the same directory, /,"},
-		{"two files", "file '/srv/x' do\n  content 'x'\nend\nfile '/srv/x' do\n  content 'y'\nend\n", "file[", "writes the same file, /srv/x, as the file resource at a/recipes/default.rb line 1"},
-		{"one path in a loop", "%w(first last).each do |c|\n  file '/etc/motd' do\n    content c\n  end\nend", "file[", "writes the same file, /etc/motd, as the file resource at a/recipes/default.rb line 2"},
-		{"same platform branch", "if platform_family?('debian')\n  file '/etc/a' do\n    content 'x'\n  end\n  file '/etc/a' do\n    content 'y'\n  end\nend", "file[", "writes the same file, /etc/a, as the file resource at a/recipes/default.rb line 2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe, "files/default/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if i := named(res, c.want); i < 0 || len(res.Review) != 2 || !strings.HasPrefix(res.Review[i].Task, c.task) {
+			// A cron, repository or git step takes the resource before it
+			// along; a file, link or directory clash leaves only the later.
+			both := strings.Contains(c.recipe, "cron_d") || strings.Contains(c.recipe, "git '") || strings.Contains(c.recipe, "yum_repository")
+			if i := named(res, c.want); both && (i < 0 || len(res.Review) != 2 || !strings.HasPrefix(res.Review[i].Task, c.task)) ||
+				!both && (len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Task, c.task) || !strings.HasPrefix(res.Review[0].Reason, c.want)) {
 				t.Fatalf("review %+v, want %s %q:\n%s", res.Review, c.task, c.want, res.HCL)
 			}
 		})
@@ -922,6 +922,7 @@ func TestClaimBelow(t *testing.T) {
 		"link '/a' do\n  to '/srv/a'\nend\nfile '/a/b' do\n  content 'x'\nend\n",
 		"git '/srv/app' do\n  repository 'https://x.example/a.git'\nend\nfile '/srv/app/config' do\n  content 'x'\nend\n",
 		"directory '/a'\nfile '/a/b' do\n  content 'x'\nend\n",
+		"file '/srv/x' do\n  content 'x'\nend\nfile '/srv/x' do\n  content 'y'\nend\n",
 		"file '/srv/x' do\n  action :delete\nend\ndirectory '/srv/x'\n",
 		"directory '/srv/app'\ngit '/srv/app' do\n  repository 'https://x.example/a.git'\nend\n",
 		"link '/srv/x' do\n  to '/srv/y'\nend\nfile '/srv/x/z' do\n  content 'x'\nend\n",
