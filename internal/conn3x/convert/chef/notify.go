@@ -74,7 +74,7 @@ type notif struct {
 //
 // shortcut: a run of 1<<20 resources or more would sort wrong; no run
 // comes near.
-func (n notif) pos() int { return n.from<<40 | n.by<<20 | n.n }
+func (n notif) pos() int64 { return int64(n.from)<<40 | int64(n.by)<<20 | int64(n.n) }
 
 // key is n's entry among the notifications pending: its handler, and
 // whether it's :immediately.

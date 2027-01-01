@@ -27,9 +27,10 @@ import (
 // keep: about a second of copying. maxRunWork bounds the same across the
 // run, about eight seconds.
 var (
-	maxSource               int64 = 10 << 20
-	maxTasks, maxTaskBytes        = 250000, 64 << 20
-	maxTaskWork, maxRunWork       = 1 << 30, 8 << 30
+	maxSource              int64 = 10 << 20
+	maxTasks, maxTaskBytes       = 250000, 64 << 20
+	maxTaskWork                  = 1 << 30
+	maxRunWork             int64 = 8 << 30
 	// maxDefaultBytes bounds the values of a role's defaults built from
 	// others, all told (#2386).
 	maxDefaultBytes = 64 << 20
@@ -41,8 +42,9 @@ var (
 // spend is what the tasks of a run hold so far, and whether that's more
 // than the budget.
 type spend struct {
-	n, b, w int // w is what loop items' checks fill in
-	full    bool
+	n, b int
+	w    int64 // what loop items' checks fill in
+	full bool
 	// git is whether the run read a file under a .git directory, which
 	// the no_log gate skips, so it can't vouch for the run (#2220).
 	git bool
@@ -65,7 +67,7 @@ func (s *spend) work(b int) bool {
 	if s == nil {
 		return true
 	}
-	s.w += b
+	s.w += int64(b)
 	s.full = s.full || s.w > maxRunWork
 	return !s.full
 }

@@ -281,7 +281,7 @@ func (h *fakeParted) Run(_ context.Context, cmd string, _ []byte) (ssh.Result, e
 		if table == "" {
 			table = "unknown"
 		}
-		out := fmt.Sprintf("BYT;\n/dev/vdb:%dB:virtblk:512:512:%s:Virtio Block Device:;\n", disk, table)
+		out := fmt.Sprintf("BYT;\n/dev/vdb:%dB:virtblk:512:512:%s:Virtio Block Device:;\n", int64(disk), table)
 		for n, p := range h.parts {
 			out += fmt.Sprintf("%d:%dB:%dB:%dB::primary:%s;\n", n, p[0], p[1], p[1]-p[0]+1, strings.Join(h.flags[n], ", "))
 		}

@@ -19,6 +19,9 @@ func TestArchiveValidate(t *testing.T) {
 	if err := (Archive{Src: `C:\a.zip`, Dest: `C:\LONGFO~1\out`, Creates: `C:\x`}).Validate(); err == nil || !strings.Contains(err.Error(), "Use the long name") {
 		t.Errorf("8.3 dest: %v", err)
 	}
+	// hugeN is one past maxArchiveEntries, as an int at run time: no int
+	// holds it on a 32-bit build, where it wraps negative and still fails.
+	hugeN := int64(maxArchiveEntries) + 1
 	for name, a := range map[string]Archive{
 		"relative src":  {Src: `a.zip`, Dest: `C:\Tools`, Creates: `C:\Tools\x`},
 		"unc src":       {Src: `\\srv\s\a.zip`, Dest: `C:\Tools`, Creates: `C:\Tools\x`},
@@ -31,7 +34,7 @@ func TestArchiveValidate(t *testing.T) {
 		"negative size": {Src: `C:\a.zip`, Dest: `C:\Tools`, Creates: `C:\Tools\x`, MaxSizeMB: -1},
 		"negative n":    {Src: `C:\a.zip`, Dest: `C:\Tools`, Creates: `C:\Tools\x`, MaxEntries: -1},
 		"huge size":     {Src: `C:\a.zip`, Dest: `C:\Tools`, Creates: `C:\Tools\x`, MaxSizeMB: 1<<30 + 1},
-		"huge n":        {Src: `C:\a.zip`, Dest: `C:\Tools`, Creates: `C:\Tools\x`, MaxEntries: 1 << 31},
+		"huge n":        {Src: `C:\a.zip`, Dest: `C:\Tools`, Creates: `C:\Tools\x`, MaxEntries: int(hugeN)},
 		"short sha":     {Src: `C:\a.zip`, Dest: `C:\Tools`, Creates: `C:\Tools\x`, SHA256: "abc"},
 		"8.3 dest":      {Src: `C:\a.zip`, Dest: `C:\LONGFO~1\out`, Creates: `C:\Tools\x`},
 	} {
