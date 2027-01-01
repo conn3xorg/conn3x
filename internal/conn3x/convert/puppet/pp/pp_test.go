@@ -1042,6 +1042,50 @@ func TestReadDuplicateKeyKinds(t *testing.T) {
 		{"$h = {Array[[1]] => 1, [[1]] => 2}", false},
 		{"$h = {Array[[]] => 1, Array[[]] => 2}", false},
 		{"$h = {Array[[1], 2] => 1, [[1], 2] => 2}", true},
+		{"$h = {'1' => 1, 1 => 2}", false},
+		{"$h = {[1] => 1, [1.0] => 2}", false},
+		{"$h = {$x[a] => 1, $x[a] => 2}", true},
+		{"$h = {$x[a] => 1, $y[a] => 2}", true},
+		{"$h = {$x[a] => 1, [a] => 2}", true},
+		{"$h = {$x[a] => 1, File[a] => 2}", true},
+		{"$h = {$x[a][b] => 1, [b] => 2}", true},
+		{"$h = {$x[a] => 1, $x[b] => 2}", false},
+		{"$h = {$x[a] => 1, a => 2}", false},
+		{"$h = {$x => 1, $x => 2}", false},
+		{"$h = {$x[[1]] => 1, $x[[1]] => 2}", false},
+	} {
+		f := Read("f.pp", c.src)
+		if got := strings.Contains(dump(f), "more than once in a hash"); got != c.refused {
+			t.Errorf("%s: %s", c.src, dump(f))
+		}
+	}
+}
+
+// A key written twice refuses the file wherever the hash sits, in a
+// statement the reader refuses too, as OpenVox 9.5.0 refuses each of these;
+// a selector isn't a hash, and OpenVox takes its cases twice.
+func TestReadDuplicateKeyAnywhere(t *testing.T) {
+	for _, c := range []struct {
+		src     string
+		refused bool
+	}{
+		{"notice({a => 1, a => 2})", true},
+		{"$m = merge({a => 1, a => 2}, {})", true},
+		{"$s = inline_epp('x', {a => 1, a => 2})", true},
+		{"[1].each |$i| { $h = {a => 1, a => 2} }", true},
+		{"$y = [1].map |$i| { {a => 1, a => 2} }", true},
+		{"function f() { $h = {a => 1, a => 2} }", true},
+		{"type T = Struct[{a => String, a => Integer}]", true},
+		{"file { '/a': * => {mode => '1', mode => '2'} }", true},
+		{"File <| |> { content => {a => 1, a => 2} }", true},
+		{"$h = {} + {a => 1, a => 2}", true},
+		{"notice({a => {b => 1, b => 2}})", true},
+		{"notice({a => $x.foo, a => 2})", true},
+		{"notice({$x.foo => 1, a => 2, a => 3})", true},
+		{"notice({$x.foo => 1, $x.foo => 2})", false},
+		{"notice({a => 1, b => 2}, {a => 1})", false},
+		{"$s = $x ? {a => 1, a => 2}", false},
+		{"[1].each |$i| { notice($i) }", false},
 	} {
 		f := Read("f.pp", c.src)
 		if got := strings.Contains(dump(f), "more than once in a hash"); got != c.refused {
