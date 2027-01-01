@@ -176,7 +176,8 @@ func TestCommandReview(t *testing.T) {
 
 // A signed URL in an execute or bash command, or a .netrc line in a
 // cookbook_file, stays for review, with nothing the converter prints
-// holding the secret (#2555). The plain forms convert.
+// holding the secret, S3NT1NEL or Q7zK, a value too short for
+// secretDirective (#2555). The plain forms convert.
 func TestCommandURLAndNetrcSecrets(t *testing.T) {
 	for name, c := range map[string]struct {
 		files  map[string]string
@@ -199,6 +200,12 @@ func TestCommandURLAndNetrcSecrets(t *testing.T) {
 		"execute netrc":         {map[string]string{"recipes/default.rb": "execute 'echo \"machine h login bob password S3NT1NEL4\" > /root/.netrc' do\n  creates '/root/.netrc'\nend\n"}, true},
 		"cookbook_file netrc":   {map[string]string{"recipes/default.rb": "cookbook_file '/root/.netrc'\n", "files/default/.netrc": "machine h.example login bob password S3NT1NEL5\n"}, true},
 		"cookbook_file default": {map[string]string{"recipes/default.rb": "cookbook_file '/root/.netrc'\n", "files/default/.netrc": "default login x password S3NT1NEL6\n"}, true},
+		"netrc two lines":       {map[string]string{"recipes/default.rb": "cookbook_file '/root/.netrc'\n", "files/default/.netrc": "machine h.example\n  login bob password S3NT1NELf\n"}, true},
+		"netrc crlf":            {map[string]string{"recipes/default.rb": "cookbook_file '/root/.netrc'\n", "files/default/.netrc": "machine h.example\r\nlogin bob password S3NT1NELg\r\n"}, true},
+		"netrc three lines":     {map[string]string{"recipes/default.rb": "cookbook_file '/root/.netrc'\n", "files/default/.netrc": "machine h.example\nlogin bob\npassword Q7zK\n"}, true},
+		"netrc second machine":  {map[string]string{"recipes/default.rb": "cookbook_file '/root/.netrc'\n", "files/default/.netrc": "machine a login u machine b login v password S3NT1NELi\n"}, true},
+		"netrc port":            {map[string]string{"recipes/default.rb": "cookbook_file '/root/.netrc'\n", "files/default/.netrc": "machine h.example port 21 login bob password S3NT1NELj\n"}, true},
+		"netrc prose 5":         {map[string]string{"recipes/default.rb": "cookbook_file '/etc/motd'\n", "files/default/motd": "login bob password x\nmachine h\n"}, false},
 		"curl plain":            {map[string]string{"recipes/default.rb": "execute 'curl -fsSL https://example.com/file.tgz -o /tmp/file.tgz' do\n  creates '/tmp/file.tgz'\nend\n"}, false},
 		"password prose":        {map[string]string{"recipes/default.rb": "cookbook_file '/etc/motd'\n", "files/default/motd": "The password is required. Login as root, then the password prompt shows.\n"}, false},
 	} {
@@ -210,7 +217,7 @@ func TestCommandURLAndNetrcSecrets(t *testing.T) {
 			if c.review != (len(res.Review) == 1 && res.Converted == 0) || !c.review && (len(res.Review) != 0 || res.Converted != 1) {
 				t.Fatalf("converted %d, review %+v, want review %v", res.Converted, res.Review, c.review)
 			}
-			if out := printed(res); strings.Contains(out, "S3NT1NEL") {
+			if out := printed(res); strings.Contains(out, "S3NT1NEL") || strings.Contains(out, "Q7zK") {
 				t.Errorf("the secret is shown:\n%s", out)
 			}
 		})
