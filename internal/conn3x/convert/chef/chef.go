@@ -26,9 +26,12 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
+	"github.com/zclconf/go-cty/cty/function/stdlib"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert"
 	"github.com/opentofu/opentofu/internal/conn3x/convert/chef/ruby"
@@ -1459,6 +1462,11 @@ func (c *conv) claim(r *res) (string, claimant) {
 		kindClash := prefix == "isdir" || prefix == "notdir" || prefix == "plain" || prefix == "dir" && fileLike && at == ws[0]
 		cl, ok := c.claimed[x.key]
 		first := cl.at
+		// Two modules' steps in platform branches no host runs both of
+		// don't meet.
+		if ok && x.check && (ownModule(r) || ownModule(cl.r)) && c.exclusive(r.when, cl.r.when) {
+			continue
+		}
 		if ok && x.check && kindClash {
 			want, other := "a directory", "a file"
 			if prefix == "isdir" || prefix == "dir" {
@@ -1492,6 +1500,44 @@ func ownModule(r *res) bool {
 	return r.st.block == "cron" || r.st.block == "repository" || r.st.block == "git"
 }
 
+// exclusive is whether no host runs both of the platform branches whose
+// whens are a and b, read for each os_id ohaiFacts has. A when reads only
+// os_id, and one on a host with another os_id fails the plan; a when it
+// can't read counts as running everywhere.
+//
+// shortcut: it knows only the os_ids ohaiFacts has; grow it with them.
+func (c *conv) exclusive(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	for id := range ohaiFacts["platform"] {
+		host := cty.MapVal(map[string]cty.Value{"h": cty.ObjectVal(map[string]cty.Value{"os_id": cty.StringVal(id)})})
+		ctx := &hcl.EvalContext{
+			Variables: map[string]cty.Value{
+				"each": cty.ObjectVal(map[string]cty.Value{"key": cty.StringVal("h")}),
+				"data": cty.ObjectVal(map[string]cty.Value{"conn3x_host": cty.ObjectVal(map[string]cty.Value{c.facts: host})}),
+			},
+			Functions: map[string]function.Function{"contains": stdlib.ContainsFunc},
+		}
+		both := true
+		for _, w := range []string{a, b} {
+			e, diags := hclsyntax.ParseExpression([]byte(w), "when", hcl.InitialPos)
+			if diags.HasErrors() {
+				return false
+			}
+			v, diags := e.Value(ctx)
+			if diags.HasErrors() || v.Type() != cty.Bool || !v.IsKnown() || v.IsNull() {
+				return false
+			}
+			both = both && v.True()
+		}
+		if both {
+			return false
+		}
+	}
+	return true
+}
+
 // claimant is the first resource to claim a key, described as at.
 type claimant struct {
 	at string
@@ -1505,8 +1551,12 @@ type claimant struct {
 // earlier one goes to review with it, naming the other: two modules
 // would manage one file against each other, where two file steps apply
 // in order, as Chef's resources do. A resource left for review claims
-// nothing. A path is compared only as the step has it: fileStep leaves
-// one it can't read as a clean, absolute path for review anyway.
+// nothing in the passes after, but one sent to review with a later one
+// keeps what it claimed for the rest of the pass, so a resource after
+// that clashes with it goes to review too, naming it: dropping its
+// claims could let a clash with the later one through unnamed. A path
+// is compared only as the step has it: fileStep leaves one it can't read
+// as a clean, absolute path for review anyway.
 func (c *conv) claims(rs []*res) bool {
 	c.claimed = map[string]claimant{}
 	left := false

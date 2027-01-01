@@ -941,6 +941,56 @@ func TestClaimBelow(t *testing.T) {
 	}
 }
 
+// A cron or repository step and another on its path in platform
+// branches no host runs both of each convert with their when. In one
+// branch, or in branches a host can run both of, both stay for review.
+// A clash of file steps ignores branches, as before.
+func TestClaimPlatformBranches(t *testing.T) {
+	const apt = "apt_repository 'c3xrepo' do\n    uri 'https://x.example/deb'\n    distribution 'trixie'\n    components ['main']\n    key 'k.asc'\n  end\n"
+	const yum = "yum_repository 'c3xrepo' do\n    baseurl 'https://x.example/el'\n    gpgkey 'file:///etc/pki/k.asc'\n  end\n  cookbook_file '/etc/pki/k.asc' do\n    source 'k.asc'\n  end\n"
+	const cron = "cron_d 'job' do\n    command 'x'\n  end\n"
+	const file = "file '/etc/cron.d/job' do\n    content 'x'\n  end\n"
+	for _, c := range []struct {
+		name, recipe string
+		whens        int
+	}{
+		{"apt or yum", "if platform_family?('debian')\n  " + apt + "else\n  " + yum + "end\n", 3},
+		{"cron_d or file", "if platform_family?('debian')\n  " + cron + "else\n  " + file + "end\n", 2},
+		{"case", "case node['platform']\nwhen 'debian'\n  " + cron + "when 'rocky'\n  " + file + "end\n", 2},
+	} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe, "files/default/k.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Review) != 0 || res.Converted != c.whens || strings.Count(string(res.HCL), "    when = ") != c.whens {
+			t.Errorf("%s: converted %d, review %+v:\n%s", c.name, res.Converted, res.Review, res.HCL)
+		}
+	}
+	for _, c := range []struct{ name, recipe string }{
+		{"one branch", "if platform_family?('debian')\n  " + cron + "  " + file + "end\n"},
+		{"overlapping", "if platform_family?('debian')\n  " + cron + "end\nif platform?('debian')\n  " + file + "end\n"},
+		{"nested", "if platform_family?('debian')\n  " + cron + "  if platform?('debian')\n    " + file + "  end\nend\n"},
+		{"one in a branch", cron + "if platform_family?('rhel')\n  " + file + "end\n"},
+	} {
+		res, err := cookbook(t, map[string]string{"recipes/default.rb": c.recipe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Review) != 2 || named(res, "writes the same file, /etc/cron.d/job,") < 0 {
+			t.Errorf("%s: review %+v:\n%s", c.name, res.Review, res.HCL)
+		}
+	}
+	// Branches don't part a directory and a file, which claims ignored
+	// branches for before.
+	res, err := cookbook(t, map[string]string{"recipes/default.rb": "if platform_family?('debian')\n  directory '/srv/x'\nelse\n  file '/srv/x' do\n    content 'x'\n  end\nend\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Review) != 1 || !strings.HasPrefix(res.Review[0].Task, "file[") {
+		t.Errorf("directory or file: review %+v", res.Review)
+	}
+}
+
 // A cron_d left for review claims nothing, but a file after it on the
 // path of a directory before it still stays for review, as does the
 // directory the two name.
