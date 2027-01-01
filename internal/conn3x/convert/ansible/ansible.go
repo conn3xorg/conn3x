@@ -334,6 +334,11 @@ func (c *converter) playTaskFiles(name, file string, _ map[string]*yaml.Node) ([
 		if !filepath.IsLocal(p) {
 			return nil, false
 		}
+		// One there only in another case is a file Ansible on a
+		// case-blind disk reads: unread, whatever the disk (#2553).
+		if _, folded := c.exactlyNamed(c.path(p)); folded {
+			return nil, false
+		}
 		b, err := c.scan(c.path(p))
 		var doc yaml.Node
 		switch {
@@ -349,8 +354,12 @@ func (c *converter) playTaskFiles(name, file string, _ map[string]*yaml.Node) ([
 }
 
 // taskFileAt reads the task file at rel: whether it's there, and false
-// for a link, one not a regular file, or one it can't read or parse.
+// for a link, one not a regular file, one there only in another case, or
+// one it can't read or parse.
 func (c *converter) taskFileAt(rel string) (*yaml.Node, bool, bool) {
+	if _, folded := c.exactlyNamed(c.path(rel)); folded {
+		return nil, true, false // there in another case: unread, whatever the disk (#2553)
+	}
 	st, err := c.statRoot(c.path(rel), true) // a link out is there, and unread
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, true
@@ -4806,7 +4815,9 @@ func (c *converter) expandPlays(body *hclwrite.Body, plays *yaml.Node, top strin
 		if why == "" {
 			// Every link on the way, a directory's too, must lead inside the
 			// first playbook's directory, as for a copy's src.
-			if c.linkedOut(path, top, rel) {
+			if _, folded := c.exactlyNamed(path); folded {
+				why = "imports " + target + ", which is there only in another case; Ansible on a case-insensitive disk would read it"
+			} else if c.linkedOut(path, top, rel) {
 				why = "imports " + target + ", " + linkOutReason
 			} else if src, err := c.readFile(path); err != nil {
 				why = "imports " + target + ", which can't be read" + linkOutWhy(err)
@@ -4835,7 +4846,8 @@ func (c *converter) expandPlays(body *hclwrite.Body, plays *yaml.Node, top strin
 // varsFiles reads a play's vars_files: each entry a plain path relative to
 // the playbook, in order. It gives the reason it can't when an entry is
 // named by Jinja, is a list (Ansible's first-found form), leaves the
-// playbook's directory, is missing, is encrypted, or isn't a mapping.
+// playbook's directory, is missing, is there only in another case, is
+// encrypted, or isn't a mapping.
 func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
 	// A single file is a list of one, as Ansible reads it.
 	if n != nil && n.Kind == yaml.ScalarNode && n.Value != "" {
@@ -4871,6 +4883,11 @@ func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
 			case exact:
 				e = &yaml.Node{Kind: yaml.ScalarNode, Value: p, Line: e.Line}
 			}
+		}
+		// The file beside the playbook must match exactly too, or a
+		// case-blind disk would read another's (#2553).
+		if _, folded := c.exactlyNamed(c.path(e.Value)); folded {
+			return nil, "to " + e.Value + ", which is there only in another case; Ansible on a case-insensitive disk would load it"
 		}
 		// A link anywhere in the path, a directory's too, must lead inside
 		// the playbook's directory, as for a copy's src: a playbook from

@@ -894,7 +894,14 @@ func (in *input) local(sub, name string) string {
 		}
 		places = places[:1]
 	}
+	names := &converter{dir: in.dir, root: in.root, rootDir: cmp.Or(in.rootDir, in.dir)}
 	for _, p := range places {
+		// One there only in another case is the file Ansible on a
+		// case-insensitive disk finds: not found on any disk, and not the
+		// next place's either (#2553).
+		if _, folded := names.exactlyNamed(filepath.Join(in.dir, p)); folded {
+			break
+		}
 		// Through the root, so a link out fails whatever is outside (#2549).
 		_, err := statIn(in.root, cmp.Or(in.rootDir, in.dir), filepath.Join(in.dir, p), false)
 		if err == nil || convert.LinkOut(err) {
@@ -1100,6 +1107,11 @@ func (c *converter) walkFilesOnce(rel string) []string {
 	}
 	r, err := filepath.Rel(dir, c.path(rel))
 	if err != nil {
+		return nil
+	}
+	// rel is a name the playbook gives: one there only in another case
+	// isn't walked, whatever the disk (#2553).
+	if _, folded := c.exactlyNamed(c.path(rel)); folded {
 		return nil
 	}
 	var out []string

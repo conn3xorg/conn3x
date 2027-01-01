@@ -172,7 +172,11 @@ func (c *converter) templateNames(names []string, args map[string]*yaml.Node, va
 		if strings.Contains(src, "{") || !filepath.IsLocal(src) {
 			return names
 		}
-		b, err := c.readFile(filepath.Join(c.dir, "templates", src))
+		p := filepath.Join(c.dir, "templates", src)
+		if _, folded := c.exactlyNamed(p); folded {
+			return names // there only in another case: unread, as the template step leaves it (#2553)
+		}
+		b, err := c.readFile(p)
 		if err != nil {
 			return names // the template step says why
 		}
