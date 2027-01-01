@@ -5,7 +5,6 @@ package ansible
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -429,24 +428,33 @@ func (c *converter) path(rel string) string {
 // read that follows refuses it, whatever is outside (#2549).
 func (c *converter) exactlyNamed(path string) (exact, folded bool) {
 	root, rootDir := c.lookRoot()
+	return c.looks().exactlyNamed(place{c.dir, root, rootDir}, path)
+}
+
+// exactlyNamed is converter.exactlyNamed of path under at.dir, each
+// directory's listing taken from m, so that a play's many copy tasks
+// list each directory once, not once per task (#2553).
+func (m *lookMemo) exactlyNamed(at place, path string) (exact, folded bool) {
 	dir, parts := filepath.Dir(path), []string{filepath.Base(path)}
-	if rel, err := filepath.Rel(c.dir, path); err == nil && filepath.IsLocal(rel) {
-		dir, parts = c.dir, strings.Split(rel, string(filepath.Separator))
+	if rel, err := filepath.Rel(at.dir, path); err == nil && filepath.IsLocal(rel) {
+		dir, parts = at.dir, strings.Split(rel, string(filepath.Separator))
 	}
 	for _, part := range parts {
-		entries, err := readDirIn(root, rootDir, dir)
-		if err != nil {
-			return convert.LinkOut(err), false
-		}
+		l := m.at(place{dir, at.root, at.rootDir})
+		_, ok := l.names[part]
 		switch {
-		case slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == part }):
-		case slices.ContainsFunc(entries, func(e os.DirEntry) bool { return strings.EqualFold(e.Name(), part) }):
+		case l.out:
+			return true, false
+		case l.odd:
+			return false, false
+		case ok:
+		case l.folded(part):
 			return false, true
 		default:
 			return false, false
 		}
 		dir = filepath.Join(dir, part)
 	}
-	_, err := c.statRoot(path, false)
+	_, err := statIn(at.root, at.rootDir, path, false)
 	return err == nil || convert.LinkOut(err), false
 }

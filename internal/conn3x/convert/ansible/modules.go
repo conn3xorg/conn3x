@@ -94,6 +94,7 @@ type input struct {
 	dir      string
 	root     *os.Root // what dir's files are looked at through; nil opens rootDir, or dir
 	rootDir  string
+	looks    *lookMemo                      // the converter's looks(); nil for one of local's own
 	read     func(p string) ([]byte, error) // the converter's source
 	spent    *spend                         // the run's budget, nil for none
 	work     *int                           // set for a loop item's check: its task's bytes so far
@@ -895,11 +896,13 @@ func (in *input) local(sub, name string) string {
 		places = places[:1]
 	}
 	names := &converter{dir: in.dir, root: in.root, rootDir: cmp.Or(in.rootDir, in.dir)}
+	looks := cmp.Or(in.looks, names.looks())
+	root, rootDir := names.lookRoot()
 	for _, p := range places {
 		// One there only in another case is the file Ansible on a
 		// case-insensitive disk finds: not found on any disk, and not the
 		// next place's either (#2553).
-		if _, folded := names.exactlyNamed(filepath.Join(in.dir, p)); folded {
+		if _, folded := looks.exactlyNamed(place{in.dir, root, rootDir}, filepath.Join(in.dir, p)); folded {
 			break
 		}
 		// Through the root, so a link out fails whatever is outside (#2549).

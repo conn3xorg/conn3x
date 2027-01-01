@@ -2228,7 +2228,7 @@ func (c *converter) roleDefault(name string) *roleDefault {
 
 // input is what a module reads a task's arguments through.
 func (c *converter) input(mod string, args map[string]*yaml.Node, vars map[string]string, items []string) *input {
-	in := &input{mod: mod, role: c.role, args: args, vars: vars, dir: c.dir, root: c.root, rootDir: c.rootDir, read: c.source, spent: c.spent, used: map[string]bool{}, loop: items != nil, runAs: c.runAs, retypedVars: c.retypedVars}
+	in := &input{mod: mod, role: c.role, args: args, vars: vars, dir: c.dir, root: c.root, rootDir: c.rootDir, looks: c.looks(), read: c.source, spent: c.spent, used: map[string]bool{}, loop: items != nil, runAs: c.runAs, retypedVars: c.retypedVars}
 	if !c.spent.charge(1, 0) {
 		in.fail(spentWhy())
 	}
