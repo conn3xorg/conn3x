@@ -881,19 +881,26 @@ func (p *parser) param() (Param, *refusal) {
 }
 
 // skipTo skips a value the reader can't read, to the first of stops
-// outside any brackets it opens, or a } that closes one it didn't.
+// outside any brackets or lambda |parameters| it opens, or a } that
+// closes one it didn't.
 func (p *parser) skipTo(stops ...string) {
-	depth := 0
+	depth, pipes := 0, -1 // pipes is the depth a lambda's | opened at
 	for {
 		t := p.peek(0)
 		if t.kind == tEOF {
 			return
 		}
 		if t.kind == tPunct {
-			if depth == 0 && (stopsAt(stops, t.text) || t.text == "}" || t.text == ")" || t.text == "]") {
+			if depth == 0 && ((pipes < 0 && stopsAt(stops, t.text)) || t.text == "}" || t.text == ")" || t.text == "]") {
 				return
 			}
 			switch t.text {
+			case "|":
+				if pipes < 0 {
+					pipes = depth
+				} else if pipes == depth {
+					pipes = -1
+				}
 			case "{", "[", "(", "<|", "<<|":
 				depth++
 			case "}", "]", ")", "|>", "|>>":
