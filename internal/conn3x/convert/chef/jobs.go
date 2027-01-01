@@ -32,8 +32,8 @@ import (
 // Chef does:
 //
 //   - cron writes the job into the user's crontab, below the line
-//     "# Chef Name: NAME". cron_d writes /etc/cron.d/NAME, mode 0600, as the
-//     step does with mode = "0600", with
+//     "# Chef Name: NAME". cron_d writes /etc/cron.d/NAME, mode 0600 or
+//     the mode it sets, as the step does with mode = "0600", with
 //     a comment and a blank line above the job line a cron step writes,
 //     and fails on a name with anything but letters, digits, - and _.
 //     Neither sets PATH, and neither escapes a %.
@@ -200,9 +200,15 @@ func cronStep(kind, name string, actions []string, g given) (step, string) {
 	if job.Validate() != nil {
 		return step{}, "can't be a cron step"
 	}
-	// 0600, as Chef's cron_d writes and a crontab is, so only root can read
-	// the command.
-	st := step{block: "cron", attrs: []attr{{k: "name", v: cty.StringVal(file)}, {k: "schedule", v: cty.StringVal(when)}, {k: "command", v: cty.StringVal(v.Str)}, {k: "mode", v: cty.StringVal("0600")}}}
+	// 0600, as Chef's cron_d writes by default and a crontab is, so only
+	// root can read the command; or cron_d's own mode.
+	mode := "0600"
+	if m, line, ok := g.take("mode"); ok {
+		if mode, ok = octal(m); !ok || mode != "0600" && mode != "0644" {
+			return step{}, fmt.Sprintf("gives mode something other than 0600 or 0644 at line %d, the two a cron step writes", line)
+		}
+	}
+	st := step{block: "cron", attrs: []attr{{k: "name", v: cty.StringVal(file)}, {k: "schedule", v: cty.StringVal(when)}, {k: "command", v: cty.StringVal(v.Str)}, {k: "mode", v: cty.StringVal(mode)}}}
 	if user != "root" {
 		st.attrs = append(st.attrs, attr{k: "user", v: cty.StringVal(user)})
 	}

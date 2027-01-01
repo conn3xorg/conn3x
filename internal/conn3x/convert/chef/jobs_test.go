@@ -139,6 +139,7 @@ func TestCronMatchesCinc(t *testing.T) {
 		"cron::default": "",
 		"cron::dotted":  "has the name c3x.dotted, with something other than letters, digits, - and _, which Chef refuses for cron_d, as Cinc did",
 		"cron::percent": "has a % in its command at line 3, which Chef writes as it is, as Cinc did",
+		"cron::mode":    "",
 	}
 	if !slices.Equal(slices.Sorted(maps.Keys(cinc)), slices.Sorted(maps.Keys(cases))) {
 		t.Fatalf("cron.cinc.json has %v", slices.Sorted(maps.Keys(cinc)))
@@ -158,14 +159,32 @@ func TestCronMatchesCinc(t *testing.T) {
 	if p := cinc["cron::percent"].Files["/etc/cron.d/c3x-percent"]; !slices.Contains(p.Lines, "* * * * * root date +%s > /dev/null") {
 		t.Errorf("cron::percent: %+v", p)
 	}
+	// A cron_d that sets mode gets the mode Cinc wrote for it.
+	res, err := Convert(filepath.Join(cookbooks, "cron"), "cron::mode", []string{cookbooks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	modes := map[string]string{}
+	for _, s := range stepsOf(t, res) {
+		modes["/etc/cron.d/"+s.str("name")] = s.str("mode")
+	}
+	m := cinc["cron::mode"].Files
+	if len(m) != 2 || m["/etc/cron.d/c3x-open"].Mode != "0644" || len(modes) != len(m) {
+		t.Fatalf("cron::mode: Cinc left %+v, steps %v", m, modes)
+	}
+	for path, f := range m {
+		if modes[path] != f.Mode {
+			t.Errorf("%s: Cinc's mode %s, the step's %q", path, f.Mode, modes[path])
+		}
+	}
 
-	res, err := Convert(filepath.Join(cookbooks, "cron"), "cron::default", []string{cookbooks})
+	res, err = Convert(filepath.Join(cookbooks, "cron"), "cron::default", []string{cookbooks})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rec := cinc["cron::default"]
 	jobs := map[string]schedule.Cron{}
-	modes := map[string]string{}
+	modes = map[string]string{}
 	for _, s := range stepsOf(t, res) {
 		if s.typ != "cron" {
 			t.Fatalf("a %s step", s.typ)
@@ -195,7 +214,7 @@ func TestCronMatchesCinc(t *testing.T) {
 			t.Errorf("%s: Cinc wrote\n%s\nthe step writes\n%s", path, chef, content)
 		}
 		// The step writes the mode Cinc left, so only root can read it.
-		if f.Mode != "0600" || modes[job.Name] != f.Mode || !noted(res, "cron_d["+job.Name+"]", cronPath) {
+		if f.Mode != "0600" || modes[job.Name] != f.Mode || !noted(res, "cron_d["+job.Name+"]", cronPath) || noted(res, "cron_d["+job.Name+"]", "every user") {
 			t.Errorf("%s: Cinc's mode %s, the step's %q, notes %+v", path, f.Mode, modes[job.Name], res.Notes)
 		}
 	}
@@ -216,6 +235,10 @@ func TestCronMatchesCinc(t *testing.T) {
 			}
 			if !noted(res, "cron["+name+"]", "in "+user+"'s crontab, below the line "+lines[i]+", as Cinc did") || !noted(res, "cron["+name+"]", "crontab -e -u "+user) {
 				t.Errorf("%s: notes %+v", name, res.Notes)
+			}
+			// 0600, as a crontab is, so only root can read the command.
+			if modes[name] != "0600" || noted(res, "cron["+name+"]", "every user") {
+				t.Errorf("%s: mode %q, notes %+v", name, modes[name], res.Notes)
 			}
 		}
 	}
@@ -463,7 +486,11 @@ func TestJobs(t *testing.T) {
       mode     = "0600"
       user     = "nobody"`},
 		{"cron time", "cron 'a b' do\n  time :reboot\n  command 'x'\nend", `name     = "a_b"
-      schedule = "@reboot"`},
+      schedule = "@reboot"
+      command  = "x"
+      mode     = "0600"`},
+		{"cron_d mode", "cron_d 'a' do\n  mode 0644\n  command 'x'\nend", `mode     = "0644"`},
+		{"cron_d mode string", "cron_d 'a' do\n  mode '600'\n  command 'x'\nend", `mode     = "0600"`},
 		{"cron escapes", "cron_d 'a' do\n  command 'echo ${HOME} \"q\" \\\\'\nend", `command  = "echo $${HOME} \"q\" \\"`},
 		{"cron nothing", "cron_d 'a' do\n  action :nothing\nend", "does nothing unless notified"},
 		{"apt flat", "apt_repository 'a' do\n  uri 'https://x.example/deb'\n  distribution './'\n  key 'k.asc'\n  signed_by true\n  cache_rebuild true\n  cookbook 'a'\nend", `suites = ["./"]`},
@@ -530,7 +557,9 @@ func TestJobsReview(t *testing.T) {
 		{"cron name line break", "cron \"a\\nb\" do\n  command 'x'\nend", "has a name with a line break or other control character"},
 		{"cron mailto", cron("  mailto 'root'\n"), "sets mailto at line 3, which the converter doesn't convert yet"},
 		{"cron environment", cron("  environment({'A' => 'b'})\n"), "sets environment at line 3"},
-		{"cron mode", cron("  mode '0644'\n"), "sets mode at line 3"},
+		{"cron mode 0640", cron("  mode '0640'\n"), "gives mode something other than 0600 or 0644 at line 3, the two a cron step writes"},
+		{"cron mode 0755", cron("  mode 0755\n"), "gives mode something other than 0600 or 0644 at line 3"},
+		{"cron mode word", cron("  mode 'rw'\n"), "gives mode something other than 0600 or 0644 at line 3"},
 		{"cron guard environment", cron("  not_if 'true', environment: { 'A' => 'b' }\n"), "has a not_if at line 3 that Chef runs with an environment other than the resource's"},
 
 		{"apt remove", apt("  action :remove\n"), "has action :remove, which a repository step has no form for"},
