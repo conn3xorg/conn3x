@@ -658,12 +658,24 @@ func (c *converter) findRole(name string) (string, string) {
 		return convert.LinkOut(err) || err == nil && st.IsDir()
 	}
 	isRole := func(rel string) bool { return isDir(filepath.Join(c.path(rel), "tasks")) }
+	// A name that's inexact is never looked at by a stat, which would
+	// take the disk's case, or its Unicode form, as APFS does.
+	inexact := func(d, rel string) bool {
+		_, f := c.looks().exactlyNamed(place{c.path(d), root, rootDir}, c.path(rel))
+		return f
+	}
 	// Whether the name, below the directory it's looked for in, is there
 	// only in another case: Ansible on Linux doesn't find that role, and
 	// on a case-insensitive disk does, so it's refused on any (#2553).
+	// Only when the role is a directory there in some case, by the
+	// listings: with none, as for a plain file, Linux looks on, and so
+	// does this, whatever the disk.
 	folded := func(d, rel string) bool {
-		_, f := c.looks().exactlyNamed(place{c.path(d), root, rootDir}, c.path(rel))
-		return f
+		if !inexact(d, rel) {
+			return false
+		}
+		q, _ := filepath.Rel(d, rel)
+		return c.looks().dirAnyCase(place{c.path(d), root, rootDir}, q)
 	}
 	// Ansible looks in roles/, then roles_path, then beside the playbook,
 	// and takes the first directory there, with tasks/ or not: one without
@@ -684,11 +696,7 @@ func (c *converter) findRole(name string) (string, string) {
 				b = "."
 			}
 			p := filepath.Join(d, name)
-			f := folded(b, p)
-			if f && b == "." && !c.looks().dirAnyCase(place{c.dir, root, rootDir}, p) {
-				continue // no role there in any case: Linux looks on, and so does this
-			}
-			if f || isDir(c.path(p)) {
+			if folded(b, p) || !inexact(b, p) && isDir(c.path(p)) {
 				rel, base = p, b
 				break
 			}
@@ -708,7 +716,7 @@ func (c *converter) findRole(name string) (string, string) {
 	if folded(base, rel) {
 		return "", fmt.Sprintf("runs the role %s, which is there only in another case; Ansible on a case-insensitive disk would run it", name)
 	}
-	if !isRole(rel) {
+	if inexact(base, rel) || !isRole(rel) {
 		return "", fmt.Sprintf("runs the role %s, which isn't at %s beside the playbook; install it there, as with ansible-galaxy role install -p roles, and convert again", name, rel)
 	}
 	return rel, ""
