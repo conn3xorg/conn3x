@@ -193,7 +193,8 @@ func TestNamedReadsCase(t *testing.T) {
 
 // convertCase converts files, written under a directory named web, as a
 // role or as site.yml with roles on, and gives every output as one text.
-func convertCase(t *testing.T, files map[string]string, asRole bool) string {
+// Each setup runs on the directory before the conversion.
+func convertCase(t *testing.T, files map[string]string, asRole bool, setup ...func(dir string)) string {
 	t.Helper()
 	// The same name each time: a role's circuit is named for it.
 	dir := filepath.Join(writeRole(t, nil), "web")
@@ -205,6 +206,9 @@ func convertCase(t *testing.T, files map[string]string, asRole bool) string {
 		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, f := range setup {
+		f(dir)
 	}
 	var res Result
 	var err error
@@ -315,5 +319,79 @@ func TestRolesPathCase(t *testing.T) {
 		"ansible.cfg": "[defaults]\nroles_path = lib/vendor\n", "lib/vendor/a/tasks/main.yml": "- package: {name: canary}\n"}, false)
 	if !strings.Contains(s, "canary") {
 		t.Errorf("didn't run the role at its exact roles_path:\n%s", s)
+	}
+}
+
+// A role name there only in another case that isn't a directory in any
+// case, as a plain file, is passed over as on Linux, under the fixed
+// roles/ too: the output is the absent file's on any disk (#2553).
+func TestRoleNameFileCase(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files map[string]string
+		extra string
+	}{
+		// The role beside the playbook runs, as on Linux.
+		"roles/A a file": {map[string]string{"site.yml": "- hosts: all\n  roles: [a]\n", "a/tasks/main.yml": "- package: {name: canary}\n"}, "roles/A"},
+		// The reason is "isn't at", as for a plain name.
+		"lib/a a file": {map[string]string{"site.yml": "- hosts: all\n  roles: [lib/A]\n"}, "lib/a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			absent := convertCase(t, tc.files, false)
+			with := maps.Clone(tc.files)
+			with[tc.extra] = "x\n"
+			if s := convertCase(t, with, false); s != absent {
+				t.Errorf("output differs from the absent file's:\n%s\nwant:\n%s", s, absent)
+			}
+		})
+	}
+}
+
+// What dirAnyCase can't tell from a listing counts as the role being
+// there, so a folded name over one is refused on any disk, and the role
+// beside the playbook isn't run in its place (#2553).
+func TestRoleCaseFailsClosed(t *testing.T) {
+	link := func(target, name string) func(string) {
+		return func(dir string) {
+			if err := os.MkdirAll(filepath.Join(dir, "roles"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const vendor = "[defaults]\nroles_path = Vendor\n"
+	for name, tc := range map[string]struct {
+		cfg   string
+		setup func(string)
+	}{
+		"a link to a dir in the tree": {"", link("../lib", "roles/A")},
+		"a link to a file":            {"", link("../lib/x", "roles/A")},
+		"a link out of the tree":      {vendor, link(t.TempDir(), "vendor")},
+		"an unreadable dir": {vendor, func(dir string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads any directory")
+			}
+			v := filepath.Join(dir, "vendor")
+			if err := os.Mkdir(v, 0o111); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(v, 0o755) })
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"site.yml": "- hosts: all\n  roles: [a]\n",
+				"a/tasks/main.yml": "- package: {name: canary}\n", "lib/x": "x\n"}
+			if tc.cfg != "" {
+				files["ansible.cfg"] = tc.cfg
+			}
+			s := convertCase(t, files, false, tc.setup)
+			if strings.Contains(s, "canary") {
+				t.Errorf("ran the role beside the playbook:\n%s", s)
+			}
+			if !strings.Contains(s, "runs the role a, which is there only in another case") {
+				t.Errorf("not sent to review for the case:\n%s", s)
+			}
+		})
 	}
 }
