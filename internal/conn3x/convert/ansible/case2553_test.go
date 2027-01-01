@@ -273,3 +273,28 @@ func TestPlayRoleCase(t *testing.T) {
 		})
 	}
 }
+
+// A roles_path directory from ansible.cfg there only in another case is
+// matched part by part, as the role's name is: the role in it goes to
+// review for the case, never read, whatever the disk (#2553).
+func TestRolesPathCase(t *testing.T) {
+	for _, tc := range []struct{ path, dir string }{{"Vendor", "vendor"}, {"lib/Vendor", "lib/vendor"}, {"Lib/vendor", "lib/vendor"}} {
+		t.Run(tc.path, func(t *testing.T) {
+			s := convertCase(t, map[string]string{"site.yml": "- hosts: all\n  roles: [a]\n",
+				"ansible.cfg":                "[defaults]\nroles_path = " + tc.path + "\n",
+				tc.dir + "/a/tasks/main.yml": "- package: {name: canary}\n"}, false)
+			if strings.Contains(s, "canary") {
+				t.Errorf("ran the role in another case:\n%s", s)
+			}
+			if !strings.Contains(s, "runs the role a, which is there only in another case") {
+				t.Errorf("not sent to review for the case:\n%s", s)
+			}
+		})
+	}
+	// The exact name is read, so the checks above aren't empty.
+	s := convertCase(t, map[string]string{"site.yml": "- hosts: all\n  roles: [a]\n",
+		"ansible.cfg": "[defaults]\nroles_path = lib/vendor\n", "lib/vendor/a/tasks/main.yml": "- package: {name: canary}\n"}, false)
+	if !strings.Contains(s, "canary") {
+		t.Errorf("didn't run the role at its exact roles_path:\n%s", s)
+	}
+}

@@ -676,8 +676,15 @@ func (c *converter) findRole(name string) (string, string) {
 	// roles path.
 	if filepath.IsLocal(filepath.Clean(name)) {
 		for _, d := range append(append([]string{"roles"}, c.rolesPath()...), ".") {
-			if p := filepath.Join(d, name); folded(d, p) || isDir(c.path(p)) {
-				rel, base = p, d
+			// A roles_path entry is a name the user gives, matched part by
+			// part from the playbook's directory; the fixed roles/ keeps
+			// the disk's case, an open question in #2553.
+			b := d
+			if d != "roles" {
+				b = "."
+			}
+			if p := filepath.Join(d, name); folded(b, p) || isDir(c.path(p)) {
+				rel, base = p, b
 				break
 			}
 		}
