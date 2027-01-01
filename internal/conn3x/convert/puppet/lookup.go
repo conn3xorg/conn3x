@@ -140,9 +140,15 @@ func (s *scope) lookupCall(v pp.Value) (pp.Value, string) {
 		out = *def
 	}
 	if len(args) > 1 && args[1].Kind == pp.Type && args[1].Str != "String" {
-		if found && out.Kind == pp.String && s.hostWhy(out, "it") == "" {
+		t, is := args[1].Str, kinds[out.Kind]
+		if is != "" && is != untextual[t] && (t != "Numeric" || out.Kind != pp.Int && out.Kind != pp.Float) && s.hostWhy(out, "it") == "" {
+			// Puppet converts neither, not even an Integer to a Float.
 			s.c.refusals++
-			return v, "looks up " + key + " as " + untextual[args[1].Str] + ", and its value is text, so Puppet fails to compile the catalog"
+			of := "its value"
+			if !found {
+				of = "its default"
+			}
+			return v, "looks up " + key + " as " + untextual[t] + ", and " + of + " is " + is + ", so Puppet fails to compile the catalog"
 		}
 		return v, untyped
 	}
@@ -160,6 +166,10 @@ const untyped = "calls lookup with a data type other than String, or an options 
 // untextual are the data types no text is of, so a lookup with one of
 // them fails where Hiera's value is text; with an article, to name them.
 var untextual = map[string]string{"Integer": "an Integer", "Float": "a Float", "Numeric": "a Numeric", "Boolean": "a Boolean"}
+
+// kinds name the kinds of value a lookup() with one of untextual's types
+// may get, each as untextual names the type it is of.
+var kinds = map[pp.Kind]string{pp.String: "text", pp.Int: "an Integer", pp.Float: "a Float", pp.Bool: "a Boolean", pp.Undef: "undef", pp.Array: "an array", pp.Hash: "a hash"}
 
 // maxHostValues bounds the levels and files a key is read from, each a
 // step to make per resource that reads it.

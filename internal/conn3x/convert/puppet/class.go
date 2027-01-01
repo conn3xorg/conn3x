@@ -954,8 +954,13 @@ func (s *scope) bind(params []pp.Param, given map[string]pp.Value, unsettled map
 			s.why[p.Name] = unsettled[p.Name]
 		case p.Default != nil:
 			s.c.whole = true
+			mark := s.c.refusals
 			v, why, read := s.reads(*p.Default)
-			if why != "" {
+			if why != "" && s.c.refusals > mark {
+				// Puppet evaluates the default, read or not.
+				s.c.fail(s.file, p.Line, "defaults $"+p.Name+" to a value that "+why)
+				return false
+			} else if why != "" {
 				s.why[p.Name] = why
 				continue
 			}
