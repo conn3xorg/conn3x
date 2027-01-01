@@ -1042,6 +1042,70 @@ func TestReadDuplicateKeyKinds(t *testing.T) {
 		{"$h = {Array[[1]] => 1, [[1]] => 2}", false},
 		{"$h = {Array[[]] => 1, Array[[]] => 2}", false},
 		{"$h = {Array[[1], 2] => 1, [[1], 2] => 2}", true},
+		{"$h = {'1' => 1, 1 => 2}", false},
+		{"$h = {[1] => 1, [1.0] => 2}", false},
+		{"$h = {$x[a] => 1, $x[a] => 2}", true},
+		{"$h = {$x[a] => 1, $y[a] => 2}", true},
+		{"$h = {$x[a] => 1, [a] => 2}", true},
+		{"$h = {$x[a] => 1, File[a] => 2}", true},
+		{"$h = {$x[a][b] => 1, [b] => 2}", true},
+		{"$h = {$x[a] => 1, $x[b] => 2}", false},
+		{"$h = {$x[a] => 1, a => 2}", false},
+		{"$h = {$x => 1, $x => 2}", false},
+		{"$h = {$x[[1]] => 1, $x[[1]] => 2}", false},
+	} {
+		f := Read("f.pp", c.src)
+		if got := strings.Contains(dump(f), "more than once in a hash"); got != c.refused {
+			t.Errorf("%s: %s", c.src, dump(f))
+		}
+	}
+}
+
+// A key written twice refuses the file wherever the hash sits, in a
+// statement the reader refuses too, as OpenVox 9.5.0 refuses each of these;
+// a selector isn't a hash, and OpenVox takes its cases twice. Each case
+// is as puppet parser validate took or refused it.
+func TestReadDuplicateKeyAnywhere(t *testing.T) {
+	for _, c := range []struct {
+		src     string
+		refused bool
+	}{
+		{"notice({a => 1, a => 2})", true},
+		{"$m = merge({a => 1, a => 2}, {})", true},
+		{"$s = inline_epp('x', {a => 1, a => 2})", true},
+		{"[1].each |$i| { $h = {a => 1, a => 2} }", true},
+		{"$y = [1].map |$i| { {a => 1, a => 2} }", true},
+		{"function f() { $h = {a => 1, a => 2} }", true},
+		{"type T = Struct[{a => String, a => Integer}]", true},
+		{"file { '/a': * => {mode => '1', mode => '2'} }", true},
+		{"File <| |> { content => {a => 1, a => 2} }", true},
+		{"$h = {} + {a => 1, a => 2}", true},
+		{"notice({a => {b => 1, b => 2}})", true},
+		{"notice({a => $x.foo, a => 2})", true},
+		{"notice({$x.foo => 1, a => 2, a => 3})", true},
+		{"notice({$x.foo => 1, $x.foo => 2})", false},
+		{"notice({a => 1, b => 2}, {a => 1})", false},
+		{"$s = $x ? {a => 1, a => 2}", false},
+		{"[1].each |$i| { notice($i) }", false},
+		// A value it can't read is skipped whole, so pairs inside it never
+		// count as the hash's own.
+		{"$h = { ensure => present, port => $ssl ? { true => String($p), ensure => 80 } }", false},
+		{"$h = { default => 1, c => $x ? { a => foo(1), default => 2 } }", false},
+		{"$h = { b => 1, c => $x ? { a => $y.upcase, b => 2 } }", false},
+		{"$h = { c => $x ? { a => foo(1), b => 1, b => 2 } }", false},
+		{"foo::bar { \"x\": opts => { a => 1, b => $x ? { c => foo(), a => 2 } } }", false},
+		{"file { \"/a\": * => { mode => \"1\", owner => $x ? { a => $y.foo, mode => \"2\" } } }", false},
+		{"$h = { b => 1, c => [foo(1), b => 2] }", false},
+		{"$h = { b => 1, c => lookup(foo(1), b => 2) }", false},
+		{"$h = { a => 1, b => Foo[bar(1), a => 2] }", false},
+		{"$h = { x => 0, a => [ $y ? { 1 => foo(), x => 1 } ] }", false},
+		{"$h = { a => 1, b => [\"${foo(1)}\", a => 2] }", false},
+		{"$h = { a => 1, b => [$y + 1, a => 2] }", false},
+		{"$h = { a => 1, b => [$y[1, 2], a => 2] }", false},
+		{"$h = { a => 1, b => [*$y, a => 2] }", false},
+		{"notice({ a => 1, b => [if true { 1 } else { 2 }, a => 2] })", false},
+		{"$h = { a => 1, $x ? { b => foo(1), c => 2, a => 3 } => 4 }", false},
+		{"$h = { a => 1, b => [@(EOT), a => 2] }\n  x\n  | EOT", false},
 	} {
 		f := Read("f.pp", c.src)
 		if got := strings.Contains(dump(f), "more than once in a hash"); got != c.refused {

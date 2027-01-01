@@ -315,6 +315,9 @@ func Read(name, src string) File {
 	if t := p.peek(0); !p.fatal && t.kind != tEOF {
 		p.fail(t.line, "has "+describe(t)+" with nothing open")
 	}
+	if !p.fatal {
+		p.dupKeys()
+	}
 	if p.more > 0 {
 		p.refused = append(p.refused, Refusal{File: name, Line: p.moreLine, Why: "has " + strconv.Itoa(p.more) + " more things the reader doesn't take"})
 	}
@@ -338,6 +341,8 @@ type parser struct {
 	// eachAt is the token a statement's value starts at, where postfix
 	// leaves a .each for operand to read with its lambda.
 	eachAt int
+	// keysOnly is for dupKeys: a hash skips a key or value it can't read.
+	keysOnly bool
 }
 
 // refusal is why a statement or value can't be read.
@@ -1681,11 +1686,18 @@ func (p *parser) hash(open token) (Value, *refusal) {
 	for !p.is(0, "}") {
 		var k Value
 		var r *refusal
+		at := p.i
 		if t := p.peek(0); t.kind == tName && keyWords[t.text] && p.is(1, "=>") {
 			p.next()
 			k = Value{Kind: String, Line: t.line, Str: t.text, Bare: true}
 		} else if k, r = p.expr(); r != nil {
-			return h, r
+			if !p.keysOnly || p.fatal {
+				return h, r
+			}
+			k = Value{} // not literal
+			// Skip from the hash's own depth, not the bracket expr stopped in.
+			p.i = at
+			p.skipTo("=>")
 		}
 		if r := p.expect("=>"); r != nil {
 			return h, r
@@ -1701,9 +1713,14 @@ func (p *parser) hash(open token) (Value, *refusal) {
 			}
 			seen[lit] = true
 		}
+		at = p.i
 		v, r := p.expr()
 		if r != nil {
-			return h, r
+			if !p.keysOnly || p.fatal {
+				return h, r
+			}
+			p.i = at
+			p.skipTo(",")
 		}
 		h.Keys = append(h.Keys, k)
 		h.Items = append(h.Items, v)
@@ -1715,11 +1732,43 @@ func (p *parser) hash(open token) (Value, *refusal) {
 	return h, p.expect("}")
 }
 
+// hashAfter are the tokens a { after which starts a hash, not a block.
+var hashAfter = map[string]bool{"{": true, "(": true, ",": true, "=>": true, "=": true, "[": true, "+": true}
+
+// dupKeys refuses the file for a key written twice in any hash, as
+// OpenVox does, in the values the reader refused too, such as a call it
+// doesn't take, a lambda, a function or a type alias.
+func (p *parser) dupKeys() {
+	spent := 0
+	for j := 1; j < len(p.toks); j++ {
+		if t, b := p.toks[j], p.toks[j-1]; t.kind != tPunct || t.text != "{" || b.kind != tPunct || !hashAfter[b.text] {
+			continue
+		}
+		q := &parser{file: p.file, toks: p.toks, i: j + 1, eachAt: -1, keysOnly: true}
+		_, r := q.hash(p.toks[j])
+		if q.fatal && strings.HasSuffix(q.refused[0].Why, " more than once in a hash") {
+			p.fail(q.refused[0].Line, q.refused[0].Why)
+			return
+		}
+		// shortcut: stops after reading 16 times the file's tokens, which
+		// takes hashes nested deep in values the reader can't read; a key
+		// written twice after that point goes unchecked, so stopping only
+		// ever misses a refusal, never adds one.
+		if spent += q.i - j; spent > 16*len(p.toks) {
+			return
+		}
+		if r == nil && !q.fatal {
+			j = q.i - 1 // the hashes inside it are checked
+		}
+	}
+}
+
 // literalKey is a hash key as Puppet compares literal ones, or false
 // when it isn't one: a bare word and a quoted string are the same key,
 // 1 and 0x1 too, 1.0 and 1e0, 0.0 and -0.0, and a type and its name in
 // lower case (String and 'string'); a type with parameters is the list of
-// them (Array[String] and ['string']). 1 and 1.0 aren't the same, nor
+// them (Array[String] and ['string']), and so is a variable's last []
+// read ($x[a] and ['a']). 1 and 1.0 aren't the same, nor
 // true and 'true'. A hash key's own entries compare in any order.
 // Members are length-prefixed, so the key grows linearly with nesting.
 func literalKey(k Value) (string, bool) {
@@ -1749,6 +1798,11 @@ func literalKey(k Value) (string, bool) {
 			return "", false // OpenVox doesn't count File[['/a']] as literal
 		}
 		return listKey(k.Items)
+	case Var:
+		// OpenVox counts $x[a][b] as its last read, ['b'], whatever it reads.
+		if n := len(k.Items); n > 0 && k.Items[n-1].Kind != Array {
+			return listKey(k.Items[n-1:])
+		}
 	case Array:
 		return listKey(k.Items)
 	case Hash:

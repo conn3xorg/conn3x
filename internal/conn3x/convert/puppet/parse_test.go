@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/opentofu/opentofu/internal/conn3x/convert/puppet/pp"
@@ -30,15 +31,22 @@ func TestParseMatchesOpenVox(t *testing.T) {
 		t.Fatalf("OpenVox recorded %d manifests", len(want))
 	}
 	for name, raw := range want {
-		var refused struct{ Line int }
-		if json.Unmarshal(raw, &refused) != nil {
-			continue // "valid": the reader may still refuse what it doesn't take
-		}
 		src, err := os.ReadFile(filepath.Join("testdata/parse", name))
 		if err != nil {
 			t.Fatal(err)
 		}
 		f := pp.Read(name, string(src))
+		var refused struct{ Line int }
+		if json.Unmarshal(raw, &refused) != nil {
+			// "valid": the reader may still refuse what it doesn't take,
+			// but never for a key OpenVox took once.
+			for _, r := range f.Refused {
+				if strings.HasSuffix(r.Why, " more than once in a hash") {
+					t.Errorf("%s: OpenVox takes it, the reader refused %v", name, r)
+				}
+			}
+			continue
+		}
 		found := false
 		for _, r := range f.Refused {
 			found = found || r.Line == refused.Line
