@@ -118,11 +118,18 @@ const netrcLine = `(?m:(?:^|["'])[ \t]*(?:(?:machine[ \t]+\S+|default[ \t]+(?:lo
 
 // secretDirective is a config line that sets a password with a space and
 // no = or :, as redis.conf's requirepass and masterauth and .netrc's
-// password do: the name, lower case, alone at the start of its line, and
-// a value of six characters or more that doesn't open a variable. So
-// "Password rotation" in prose, or a # password comment, doesn't count.
-const secretDirective = `(?m:^[ \t]*(?:requirepass|masterauth|password|passwd)[ \t]+` +
-	`(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#][^\s"']{5,})[ \t\r]*$)`
+// password do: the name alone at the start of its line, and a value of
+// six characters or more that doesn't open a variable. password and
+// passwd are lower case only, so "Password rotation" in prose, or a #
+// password comment, doesn't count. Redis reads its directives in any
+// case, so requirepass, masterauth and sentinel's auth-pass, after its
+// master's name, count in any; as do Cisco's enable secret and username
+// u secret, or password, with a type digit before the value. So does
+// redis-cli's config set requirepass or masterauth, anywhere in a line.
+const secretDirective = `(?m:^[ \t]*(?:(?i:requirepass|masterauth|sentinel[ \t]+auth-pass[ \t]+\S+` +
+	`|(?:enable|username[ \t]+\S+(?:[ \t]+privilege[ \t]+[0-9]+)?)[ \t]+(?:secret|password)(?:[ \t]+[0-9])?)|password|passwd)[ \t]+` +
+	`(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#][^\s"']{5,})[ \t\r]*$)` +
+	`|(?i:\bconfig[ \t]+set[ \t]+(?:requirepass|masterauth)[ \t]+(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#][^\s"';&|]{5,}))`
 
 // secretSet is a line that sets a secret, such as password = hunter2,
 // "api_key": "abc123" or X-Auth-Token: Bearer abc123. The name ends in one
@@ -137,7 +144,7 @@ const secretDirective = `(?m:^[ \t]*(?:requirepass|masterauth|password|passwd)[ 
 // spaces and all, and only {{, ${ and <% at its start leave it out. A
 // literal such as changeme counts: the converter can't tell a placeholder
 // from a weak password.
-const secretSet = `(?i:password|passwd|passwort|passphrase|pswd|pass|pwd|secret|token|credential|(?:api|access|secret|private|auth|encryption|signing|master)[_-]?key(?:[_-]base)?)(?i:s)?[0-9]?` +
+const secretSet = `(?i:password|passwd|passwort|passphrase|pswd|pass|pwd|secret|token|credential|(?:api|access|secret|private|auth|encryption|signing|master|hmac)[_-]?key(?:[_-]base)?)(?i:s)?[0-9]?` +
 	`["']?[ \t]*(?:=>?|:=?)[ \t]*(?:&\w+[ \t]+)?` +
 	`(?:"` + authScheme + `(?:[^\s"{$<][^"\n]|\{[^{"\n]|\$[^{"\n]|<[^%"\n])[^"\n]{4,}` +
 	`|'` + authScheme + `(?:[^\s'{$<][^'\n]|\{[^{'\n]|\$[^{'\n]|<[^%'\n])[^'\n]{4,}` +
@@ -162,7 +169,7 @@ var secretHints = []string{"-----BEGIN ", "://", "$", "AKIA", "ASIA", "ghp_", "g
 
 // secretWords are the text, in any case, SecretValue's bearer form or its
 // name = value form always holds: each name it reads has one of them.
-var secretWords = []string{"bearer", "pass", "pswd", "pwd", "secret", "token", "credential", "api", "access", "private", "auth", "encryption", "signing", "master"}
+var secretWords = []string{"bearer", "pass", "pswd", "pwd", "secret", "token", "credential", "api", "access", "private", "auth", "encryption", "signing", "master", "hmac"}
 
 // LooksSecret is SecretValue.MatchString(s), its regexp skipped where s
 // holds none of the text a match needs, as most large values don't.

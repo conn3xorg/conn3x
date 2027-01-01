@@ -175,6 +175,26 @@ func TestSecretish(t *testing.T) {
 		"login failed password incorrect\nmachine h":                   false,
 		"login bob password x\nmachine h login bob":                    false,
 		"machine h\nlogin bob password ${PW}":                          false,
+		// #2555: directives in any case, and other directive forms.
+		"REQUIREPASS hunter2":                        true,
+		"Requirepass hunter2":                        true,
+		"MasterAuth hunter2":                         true,
+		"sentinel auth-pass mymaster hunter2":        true,
+		"enable secret hunter2":                      true,
+		"enable secret 0 hunter2":                    true,
+		"enable password 7 0822455D0A16":             true,
+		"username admin privilege 15 secret hunter2": true,
+		"username admin password 0 hunter2":          true,
+		"hmac_key = abcdefgh":                        true,
+		"redis-cli config set requirepass hunter2":   true,
+		"redis-cli CONFIG SET masterauth 'hunter 2'": true,
+		// A crypt hash counts as its own form, as it did before.
+		"enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0": true,
+		"Password hunter2":                  false,
+		"sentinel auth-pass mymaster ${PW}": false,
+		"config set requirepass $PW":        false,
+		"hmac_key_file = /etc/k":            false,
+		"enable secret":                     false,
 	} {
 		if SecretValue.MatchString(v) != want || LooksSecret(v) != want {
 			t.Errorf("%q: %v", v, !want)
@@ -190,7 +210,7 @@ func TestLooksSecret(t *testing.T) {
 		"Bearer", "bEaReR", "bearer", "BEARER", "earer", " ", "\t", "\n", "=", "abcdefghij", "0123456789", "K", "\u212a", "ſ", "é", "\xff", ".",
 		"password", "pa\u017f\u017f", "PASSWD", "pswd", "Secret", "token", "to\u212aen", "credential", "s", "api", "access", "private",
 		"_key", "-\u212aey", "_file", ": ", " = ", "=>", "'", "\"", "{{", "${", "<%", "hunter2", "true", "/etc/x",
-		"pass", "pwd", "PWD", "1", "Bearer ", "basic ", "auth", "encryption", "signing", "master", "requirepass", "masterauth", "_base", ":=", "\r", "!v", "!vault", "!!", "&a ", "*a", "./", "../", "~/", "$(", "%{", "{%", "%(", "/x/", "#", "machine", "login", "account", " password ", "default ", "port "}
+		"pass", "pwd", "PWD", "1", "Bearer ", "basic ", "auth", "encryption", "signing", "master", "requirepass", "masterauth", "REQUIREPASS", "sentinel auth-pass m ", "enable secret ", "username u ", " 0 ", "config set ", "hmac", "_base", ":=", "\r", "!v", "!vault", "!!", "&a ", "*a", "./", "../", "~/", "$(", "%{", "{%", "%(", "/x/", "#", "machine", "login", "account", " password ", "default ", "port "}
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 200000 {
 		var b strings.Builder
