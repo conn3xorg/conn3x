@@ -306,6 +306,32 @@ func (l *listing) folded(name string) bool {
 	return false
 }
 
+// dirAnyCase reports whether rel, below at.dir, is a directory with each
+// part in some case, taken from the listings so every disk answers the
+// same. A link, or a listing that can't be read, may be one, so counts.
+func (m *lookMemo) dirAnyCase(at place, rel string) bool {
+	var walk func(dir string, parts []string) bool
+	walk = func(dir string, parts []string) bool {
+		l := m.at(place{dir, at.root, at.rootDir})
+		if l.out || l.odd {
+			return true
+		}
+		for n, mode := range l.names {
+			switch {
+			case !strings.EqualFold(n, parts[0]):
+			case len(parts) == 1:
+				if mode.IsDir() || mode&fs.ModeSymlink != 0 {
+					return true
+				}
+			case walk(filepath.Join(dir, n), parts[1:]):
+				return true
+			}
+		}
+		return false
+	}
+	return walk(at.dir, strings.Split(rel, string(filepath.Separator)))
+}
+
 // self is statIn's Lstat of p itself.
 func (m *lookMemo) self(p place) (fs.FileInfo, error) {
 	l := m.at(p)
