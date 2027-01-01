@@ -323,6 +323,10 @@ func TestSecretNetrcCommandURLs(t *testing.T) {
 		"git plain":       {"app:\n  git.latest:\n    - name: https://github.com/example/app.git\n    - target: /opt/app\n", false},
 		"curl plain":      {"fetch:\n  cmd.run:\n    - name: curl -fsSL https://example.com/file.tgz -o /tmp/file.tgz\n    - creates: /tmp/file.tgz\n", false},
 		"password prose":  {"/etc/motd:\n  file.managed:\n    - contents: 'the password is required; login as root, then the password prompt shows'\n", false},
+		"netrc prose 1":   {"/etc/motd:\n  file.managed:\n    - contents: '# Disable root login with password authentication'\n", false},
+		"netrc prose 2":   {"/etc/motd:\n  file.managed:\n    - contents: 'After login change password immediately'\n", false},
+		"netrc prose 3":   {"/etc/motd:\n  file.managed:\n    - contents: 'login failed password incorrect'\n", false},
+		"netrc prose 4":   {"/etc/motd:\n  file.managed:\n    - contents: 'the machine learning password manager'\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			res, err := Convert(writeTree(t, map[string]string{"a.sls": c.sls}), "a")

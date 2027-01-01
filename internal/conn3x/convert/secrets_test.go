@@ -144,7 +144,14 @@ func TestSecretish(t *testing.T) {
 		"password {{ pw }}":             false,
 		"author_key = abcdefgh":         false,
 		// #2555: .netrc on one line, after machine or login.
-		"machine h login bob password S3CRET":                  true,
+		"machine h login bob password S3CRET":               true,
+		"# Disable root login with password authentication": false,
+		"After login change password immediately":           false,
+		"login failed password incorrect":                   false,
+		"the machine learning password manager":             false,
+		// A line that opens with machine and a word is read as an entry, prose or not.
+		"machine learning password manager":                    true,
+		"default password policy x":                            false,
 		"default login x password y":                           true,
 		"machine h password p login u":                         true,
 		"machine h login u account a password p":               true,

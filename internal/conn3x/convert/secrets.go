@@ -102,12 +102,14 @@ var SecretValue = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
 	`|` + secretSet + `|` + secretDirective + `|` + netrcLine)
 
 // netrcLine is a .netrc entry on one line, as machine h login bob password
-// x or default login bob password x: password and its value, anywhere on
-// the line, after a machine or login token and its value, with any login
-// or account pairs between. So "login as root, the password is set" in
-// prose doesn't count, nor a value that opens a variable.
-const netrcLine = `\b(?:machine|login)[ \t]+\S+[ \t]+(?:(?:login|account)[ \t]+\S+[ \t]+)*password[ \t]+` +
-	`(?:"[^\s"$%{<][^"\n]*"|[^\s"'$%{<]\S*)`
+// x or default login bob password x: a line, or a quoted string such as
+// echo writes to ~/.netrc, that opens with machine and its host, or
+// default and a login or account pair, then any such pairs, then password
+// and a value that doesn't open a variable. So prose such as "login
+// failed password incorrect" or "# Disable root login with password
+// authentication" doesn't count.
+const netrcLine = `(?m:(?:^|["'])[ \t]*(?:machine[ \t]+\S+|default[ \t]+(?:login|account)[ \t]+\S+)` +
+	`(?:[ \t]+(?:login|account)[ \t]+\S+)*[ \t]+password[ \t]+(?:"[^\s"$%{<][^"\n]*"|[^\s"'$%{<]\S*))`
 
 // secretDirective is a config line that sets a password with a space and
 // no = or :, as redis.conf's requirepass and masterauth and .netrc's
