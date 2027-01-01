@@ -189,7 +189,12 @@ func TestSecretish(t *testing.T) {
 		"redis-cli config set requirepass hunter2":   true,
 		"redis-cli CONFIG SET masterauth 'hunter 2'": true,
 		// A crypt hash counts as its own form, as it did before.
-		"enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0": true,
+		"enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0":                                        true,
+		"enable secret 8 $8$dsYGNam3K1SIJO$7nv/35M/qr6t.dVc7UY9zrJDWRVqncHub1PE9UlMQFs":         true,
+		"enable secret 9 $9$nhEmQVczB7dqsO$X.HsgL6x1il0RxkOSSvyQYwucySCt7qFm4v7pqCxkKM":         true,
+		"username admin secret 9 $9$nhEmQVczB7dqsO$X.HsgL6x1il0RxkOSSvyQYwucySCt7qFm4v7pqCxkKM": true,
+		"echo $8$9":                                                     false,
+		"printf '%s' \"$8$HOME\"":                                       false,
 		"Password hunter2":                                              false,
 		"sentinel auth-pass mymaster ${PW}":                             false,
 		"config set requirepass $PW":                                    false,
