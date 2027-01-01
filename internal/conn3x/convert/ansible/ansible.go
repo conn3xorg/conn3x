@@ -452,7 +452,7 @@ func ConvertWith(path string, opts Options) (Result, error) {
 	// could set anything.
 	// Any inventory in play is a signal too, read or not: with one, every
 	// name is withheld (#2220, the blunt rule).
-	inv := opts.Inventory != nil || cfgNamesInventory(filepath.Dir(path))
+	inv := opts.Inventory != nil || cfgNamesInventory(root, filepath.Dir(path))
 	if first.spent.full || first.spent.git || inv || underTasks(filepath.Dir(path), 2) || noLogAnywhere(root, filepath.Dir(path)) {
 		c.union["*"] = true // what it didn't read could hold any, as could no_log anywhere
 	}
@@ -4865,7 +4865,10 @@ func (c *converter) varsFiles(n *yaml.Node) ([]*yaml.Node, string) {
 		// would read a file Ansible doesn't; the name must match exactly,
 		// as a case-blind disk would find another's.
 		if p := path.Join("vars", e.Value); filepath.IsLocal(p) && strings.Split(e.Value, "/")[0] != "vars" {
-			if c.exactlyNamed(c.path(p)) {
+			switch exact, folded := c.exactlyNamed(c.path(p)); {
+			case folded:
+				return nil, "to " + e.Value + ", and " + p + " is there only in another case, which Ansible on a case-insensitive disk would load instead"
+			case exact:
 				e = &yaml.Node{Kind: yaml.ScalarNode, Value: p, Line: e.Line}
 			}
 		}

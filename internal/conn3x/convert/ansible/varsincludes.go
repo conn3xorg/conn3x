@@ -417,9 +417,14 @@ func (c *converter) loadFamilyFiles(axis []osFamily) (map[string]map[string]stri
 		vals[f.id()], whys[f.id()] = map[string]string{}, map[string]string{}
 		for _, rel := range f.files {
 			path := c.path(rel)
+			// One there only in another case isn't read, and is false as
+			// an absent one is.
+			if exact, _ := c.exactlyNamed(path); !exact {
+				return nil, nil, false
+			}
 			src, err := c.readFile(path)
 			var doc yaml.Node
-			if err != nil || !c.exactlyNamed(path) || parse(src, &doc) != nil || len(doc.Content) == 0 {
+			if err != nil || parse(src, &doc) != nil || len(doc.Content) == 0 {
 				return nil, nil, false
 			}
 			for _, kv := range pairs(doc.Content[0]) {

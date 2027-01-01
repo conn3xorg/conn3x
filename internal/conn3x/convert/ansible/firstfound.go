@@ -501,7 +501,11 @@ func readDirIn(root *os.Root, rootDir, p string) ([]fs.DirEntry, error) {
 
 // globIn is whether pattern, a path under rootDir as filepath.Glob takes,
 // matches anything, looked at through root; out when a link on the way
-// leads out of rootDir, which filepath.Glob would have followed.
+// leads out of rootDir, which filepath.Glob would have followed. Each
+// part, a literal one too, is matched in its directory's listing in any
+// case, so that the disk's case rules don't decide what matches: a match
+// only in another case may be the file, as for folded (#2551). A
+// directory that can't be listed may hold it too.
 func globIn(root *os.Root, rootDir, pattern string) (found, out bool) {
 	rel, err := filepath.Rel(rootDir, pattern)
 	if err != nil || !filepath.IsLocal(rel) {
@@ -511,16 +515,15 @@ func globIn(root *os.Root, rootDir, pattern string) (found, out bool) {
 	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
 		var next []string
 		for _, d := range cands {
-			if !strings.ContainsAny(part, `*?[\`) {
-				next = append(next, filepath.Join(d, part))
-				continue
-			}
 			entries, err := readDirIn(root, rootDir, d)
-			if convert.LinkOut(err) {
+			switch {
+			case convert.LinkOut(err):
 				return false, true
+			case err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
+				return true, false
 			}
 			for _, e := range entries {
-				if ok, _ := path.Match(part, e.Name()); ok {
+				if ok, _ := path.Match(strings.ToLower(part), strings.ToLower(e.Name())); ok {
 					next = append(next, filepath.Join(d, e.Name()))
 				}
 			}

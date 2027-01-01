@@ -370,7 +370,12 @@ func (c *converter) importFile(n *yaml.Node, args map[string]*yaml.Node, file st
 		if filepath.IsAbs(name) || !filepath.IsLocal(p) {
 			return "", nil, fmt.Sprintf("imports %s, outside the playbook's or role's directory, which the converter doesn't read; copy the file in if it belongs there", name)
 		}
-		if c.exactlyNamed(c.path(p)) && !slices.Contains(found, p) {
+		switch exact, folded := c.exactlyNamed(c.path(p)); {
+		case folded:
+			// Ansible on a case-insensitive disk would read it: not the
+			// next place's file either (#2551).
+			return "", nil, fmt.Sprintf("imports %s, which wasn't found beside %s", name, file)
+		case exact && !slices.Contains(found, p):
 			found = append(found, p)
 		}
 	}
@@ -412,21 +417,36 @@ func (c *converter) path(rel string) string {
 	return filepath.Join(c.dir, rel)
 }
 
-// exactlyNamed reports whether path exists with exactly that name. On a
-// case-insensitive disk, as macOS and Windows have by default, Debian.yml
-// would also find debian.yml, which Ansible on a Linux controller wouldn't,
-// and the conversion would depend on where it ran. Each look goes through
-// the root: a link out on the way may be the file, so it's true, and the
+// exactlyNamed reports whether path exists with exactly that name, or
+// folded, only in another case. On a case-insensitive disk, as macOS and
+// Windows have by default, Debian.yml would also find debian.yml, and
+// Ansible there would read it, where on a Linux controller it wouldn't:
+// folded is a file Ansible may read, so the include goes to review, never
+// read and never passed over for another (#2551). Each part below c.dir,
+// the directories too, is matched in its parent's listing, so the answer
+// doesn't depend on the disk the converter runs on. Each look goes through
+// the root: a link out on the way may be the file, so it's exact, and the
 // read that follows refuses it, whatever is outside (#2549).
-func (c *converter) exactlyNamed(path string) bool {
-	if _, err := c.statRoot(path, false); err != nil {
-		return convert.LinkOut(err)
-	}
+func (c *converter) exactlyNamed(path string) (exact, folded bool) {
 	root, rootDir := c.lookRoot()
-	entries, err := readDirIn(root, rootDir, filepath.Dir(path))
-	if err != nil {
-		return convert.LinkOut(err)
+	dir, parts := filepath.Dir(path), []string{filepath.Base(path)}
+	if rel, err := filepath.Rel(c.dir, path); err == nil && filepath.IsLocal(rel) {
+		dir, parts = c.dir, strings.Split(rel, string(filepath.Separator))
 	}
-	base := filepath.Base(path)
-	return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == base })
+	for _, part := range parts {
+		entries, err := readDirIn(root, rootDir, dir)
+		if err != nil {
+			return convert.LinkOut(err), false
+		}
+		switch {
+		case slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == part }):
+		case slices.ContainsFunc(entries, func(e os.DirEntry) bool { return strings.EqualFold(e.Name(), part) }):
+			return false, true
+		default:
+			return false, false
+		}
+		dir = filepath.Join(dir, part)
+	}
+	_, err := c.statRoot(path, false)
+	return err == nil || convert.LinkOut(err), false
 }
