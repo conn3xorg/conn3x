@@ -417,16 +417,25 @@ func (c *converter) path(rel string) string {
 // would also find debian.yml, which Ansible on a Linux controller wouldn't,
 // and the conversion would depend on where it ran. Each look goes through
 // the root: a link out on the way may be the file, so it's true, and the
-// read that follows refuses it, whatever is outside (#2549).
+// read that follows refuses it, whatever is outside (#2549). Each
+// directory of a name of more than one part, below c.dir, must be in its
+// parent's listing with exactly that name too (#2551).
 func (c *converter) exactlyNamed(path string) bool {
 	if _, err := c.statRoot(path, false); err != nil {
 		return convert.LinkOut(err)
 	}
 	root, rootDir := c.lookRoot()
-	entries, err := readDirIn(root, rootDir, filepath.Dir(path))
-	if err != nil {
-		return convert.LinkOut(err)
+	for p := path; ; p = filepath.Dir(p) {
+		entries, err := readDirIn(root, rootDir, filepath.Dir(p))
+		if err != nil {
+			return convert.LinkOut(err)
+		}
+		base := filepath.Base(p)
+		if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == base }) {
+			return false
+		}
+		if rel, err := filepath.Rel(c.dir, filepath.Dir(p)); err != nil || !filepath.IsLocal(rel) || rel == "." {
+			return true
+		}
 	}
-	base := filepath.Base(path)
-	return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == base })
 }

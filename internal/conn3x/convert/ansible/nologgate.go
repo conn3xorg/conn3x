@@ -32,7 +32,7 @@ import (
 // withheld (#2220 rescan 15). So is a library/, plugins/ or other
 // directory of code or a collection, or a .py or .ps1 file (rescan 17).
 func noLogAnywhere(root *os.Root, dir string) bool {
-	if os.Getenv("ANSIBLE_NO_LOG") != "" || os.Getenv("ANSIBLE_CONFIG") != "" || os.Getenv("ANSIBLE_FACTS_MODULES") != "" || cfgNoLog(dir) {
+	if os.Getenv("ANSIBLE_NO_LOG") != "" || os.Getenv("ANSIBLE_CONFIG") != "" || os.Getenv("ANSIBLE_FACTS_MODULES") != "" || cfgNoLog(root, dir) {
 		return true
 	}
 	found := false
@@ -238,13 +238,13 @@ func dropSpace(r rune) rune {
 // dir, any directory above it or the converter's own, holds no_log, sets
 // a path to modules, plugins or collections, or can't be read, or whether
 // the environment sets such a path.
-func cfgNoLog(dir string) bool {
+func cfgNoLog(root *os.Root, dir string) bool {
 	for _, e := range os.Environ() {
 		if k, v, _ := strings.Cut(e, "="); envCode.MatchString(k) && v != "" {
 			return true
 		}
 	}
-	return cfgMatch(dir, func(b []byte) bool {
+	return cfgMatch(root, dir, func(b []byte) bool {
 		return fileNoLog(bytes.NewReader(b), "ansible.cfg") || cfgCode.MatchString(strings.Map(dropSpace, string(b)))
 	})
 }
@@ -252,21 +252,37 @@ func cfgNoLog(dir string) bool {
 // cfgNamesInventory reports whether an ansible.cfg Ansible could read, run
 // from dir, or ANSIBLE_INVENTORY names an inventory, or a cfg can't be
 // read.
-func cfgNamesInventory(dir string) bool {
-	return os.Getenv("ANSIBLE_INVENTORY") != "" || cfgMatch(dir, func(b []byte) bool { return cfgInventory.MatchString(strings.Map(dropSpace, string(b))) })
+func cfgNamesInventory(root *os.Root, dir string) bool {
+	return os.Getenv("ANSIBLE_INVENTORY") != "" || cfgMatch(root, dir, func(b []byte) bool { return cfgInventory.MatchString(strings.Map(dropSpace, string(b))) })
 }
 
 // cfgMatch reports whether match holds for an ansible.cfg Ansible could
 // read, run from dir, any directory above it or the converter's own, or
-// one of them can't be read.
-func cfgMatch(dir string, match func([]byte) bool) bool {
+// one of them can't be read. dir's own, the repo's, is read through root,
+// which holds dir, so a link out of it counts as one that can't be read,
+// whatever is outside (#2551). The others, the directories above, the
+// working directory, home and /etc/ansible, are outside the repo on
+// purpose: Ansible reads them, so the converter does too.
+func cfgMatch(root *os.Root, dir string, match func([]byte) bool) bool {
+	hit := func(root *os.Root, f string) bool {
+		r, err := convert.OpenRegular(root, f)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false
+		} else if err != nil {
+			return true
+		}
+		b, err := io.ReadAll(io.LimitReader(r, maxGateFile+1))
+		r.Close()
+		return err != nil || match(b)
+	}
+	if hit(root, "ansible.cfg") {
+		return true
+	}
 	var files []string
 	if d, err := filepath.Abs(dir); err == nil {
-		for ; ; d = filepath.Dir(d) {
+		for d != filepath.Dir(d) {
+			d = filepath.Dir(d)
 			files = append(files, filepath.Join(d, "ansible.cfg"))
-			if filepath.Dir(d) == d {
-				break
-			}
 		}
 	}
 	if wd, err := os.Getwd(); err == nil {
@@ -276,15 +292,7 @@ func cfgMatch(dir string, match func([]byte) bool) bool {
 		files = append(files, filepath.Join(home, ".ansible.cfg"))
 	}
 	for _, f := range append(files, "/etc/ansible/ansible.cfg") {
-		r, err := convert.OpenRegular(nil, f)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return true
-		}
-		b, err := io.ReadAll(io.LimitReader(r, maxGateFile+1))
-		r.Close()
-		if err != nil || match(b) {
+		if hit(nil, f) {
 			return true
 		}
 	}
