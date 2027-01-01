@@ -123,12 +123,17 @@ const netrcLine = `(?m:(?:^|["'])[ \t]*(?:(?:machine[ \t]+\S+|default[ \t]+(?:lo
 // passwd are lower case only, so "Password rotation" in prose, or a #
 // password comment, doesn't count. Redis reads its directives in any
 // case, so requirepass, masterauth and sentinel's auth-pass, after its
-// master's name, count in any; as do Cisco's enable secret and username
-// u secret, or password, with a type digit before the value. So does
-// redis-cli's config set requirepass or masterauth, anywhere in a line.
-const secretDirective = `(?m:^[ \t]*(?:(?i:requirepass|masterauth|sentinel[ \t]+auth-pass[ \t]+\S+` +
-	`|(?:enable|username[ \t]+\S+(?:[ \t]+privilege[ \t]+[0-9]+)?)[ \t]+(?:secret|password)(?:[ \t]+[0-9])?)|password|passwd)[ \t]+` +
+// master's name, count in any. So does redis-cli's config set
+// requirepass or masterauth, anywhere in a line. Cisco's enable secret
+// and username u secret, or password, count in lower case, as IOS writes
+// them: after a type digit, with any such value; with none, only with a
+// value that holds a character other than a lower-case letter, so task
+// names such as "enable password authentication" don't count.
+const secretDirective = `(?m:^[ \t]*(?:(?i:requirepass|masterauth|sentinel[ \t]+auth-pass[ \t]+\S+)|password|passwd)[ \t]+` +
 	`(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#][^\s"']{5,})[ \t\r]*$)` +
+	`|(?m:^[ \t]*(?:enable|username[ \t]+\S+(?:[ \t]+privilege[ \t]+[0-9]+)?)[ \t]+(?:secret|password)[ \t]+` +
+	`(?:[0-9][ \t]+(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#][^\s"']{5,})` +
+	`|"[^\s"$%{<][^"\n]*"|'[^\s'$%{<][^'\n]*'|[a-z]*[^\sa-z"'$%{<#][^\s"']*)[ \t\r]*$)` +
 	`|(?i:\bconfig[ \t]+set[ \t]+(?:requirepass|masterauth)[ \t]+(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#][^\s"';&|]{5,}))`
 
 // secretSet is a line that sets a secret, such as password = hunter2,

@@ -195,6 +195,14 @@ func TestSecretish(t *testing.T) {
 		"config set requirepass $PW":        false,
 		"hmac_key_file = /etc/k":            false,
 		"enable secret":                     false,
+		// Prose and task names that open like Cisco's forms.
+		"enable password authentication": false,
+		"Enable password authentication": false,
+		"Enable secret scanning":         false,
+		"username and password required": false,
+		"Username bob password changed":  false,
+		"enable secret C1sco":            true,
+		"enable secret 0 cisco12":        true,
 	} {
 		if SecretValue.MatchString(v) != want || LooksSecret(v) != want {
 			t.Errorf("%q: %v", v, !want)
