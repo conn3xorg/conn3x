@@ -322,6 +322,61 @@ func TestRolesPathCase(t *testing.T) {
 	}
 }
 
+// A roles_path entry Ansible resolves outside the playbook's directory,
+// from ~, an environment variable, Jinja, .. or an absolute path, comes
+// before the later entry that has the role: the role goes to review as
+// outside, rather than one read from a directory named ~ or from the
+// later entry. One in roles/, where Ansible looks first, still runs.
+func TestRolesPathOutside(t *testing.T) {
+	for _, entry := range []string{"~/r", "~", "$HOME/r", "${HOME}/r", "{{ x }}/r", "../x", "/abs"} {
+		t.Run(entry, func(t *testing.T) {
+			files := map[string]string{"site.yml": "- hosts: all\n  roles: [a]\n",
+				"ansible.cfg":             "[defaults]\nroles_path = " + entry + ":vendor\n",
+				"vendor/a/tasks/main.yml": "- package: {name: canary}\n"}
+			if filepath.IsLocal(entry) {
+				files[entry+"/a/tasks/main.yml"] = "- package: {name: canary}\n"
+			}
+			s := convertCase(t, files, false)
+			if strings.Contains(s, "canary") {
+				t.Errorf("ran a role Ansible may not:\n%s", s)
+			}
+			if !strings.Contains(s, "runs the role a, which is outside the playbook's directory") {
+				t.Errorf("not sent to review as outside:\n%s", s)
+			}
+			files["roles/a/tasks/main.yml"] = "- package: {name: first}\n"
+			if s := convertCase(t, files, false); !strings.Contains(s, "first") {
+				t.Errorf("didn't run the role in roles/:\n%s", s)
+			}
+		})
+	}
+}
+
+// roles_path is read as Ansible's ConfigParser reads it: an inline ;
+// comment, a key in any case, : as well as =, and [defaults] by its exact
+// name, falling back to [DEFAULT] only when a [defaults] header is
+// there, as ansible-config dump shows.
+func TestRolesPathParse(t *testing.T) {
+	for cfg, runs := range map[string]bool{
+		"[defaults]\nroles_path = vendor ; a comment\n":                    true,
+		"[defaults]\nROLES_PATH = vendor\n":                                true,
+		"[defaults]\nroles_path: vendor\n":                                 true,
+		"[defaults]\nRoles_Path : vendor\n":                                true,
+		"[DEFAULT]\nroles_path = vendor\n":                                 false,
+		"[DEFAULT]\nroles_path = vendor\n[defaults]\nforks = 5\n":          true,
+		"[DEFAULT]\nroles_path = other\n[defaults]\nroles_path = vendor\n": true,
+		"[Defaults]\nroles_path = vendor\n":                                false,
+		"[ defaults ]\nroles_path = vendor\n":                              false,
+	} {
+		t.Run(cfg, func(t *testing.T) {
+			s := convertCase(t, map[string]string{"site.yml": "- hosts: all\n  roles: [a]\n", "ansible.cfg": cfg,
+				"vendor/a/tasks/main.yml": "- package: {name: canary}\n"}, false)
+			if strings.Contains(s, "canary") != runs {
+				t.Errorf("ran the role in vendor: %v, want %v:\n%s", !runs, runs, s)
+			}
+		})
+	}
+}
+
 // A role name there only in another case that isn't a directory in any
 // case, as a plain file, is passed over as on Linux, under the fixed
 // roles/ too: the output is the absent file's on any disk (#2553).

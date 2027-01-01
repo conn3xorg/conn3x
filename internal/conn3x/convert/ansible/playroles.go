@@ -601,29 +601,56 @@ func (c *converter) unionOrEmpty() map[string]bool {
 }
 
 // rolesPath is ansible.cfg's roles_path, beside the playbook: each entry
-// inside the playbook's directory, as the converter reads no other.
+// inside the playbook's directory, as the converter reads no other. An
+// entry Ansible may resolve outside it, absolute, through .., or from ~,
+// an environment variable or Jinja, is "..", so findRole refuses a role
+// it would look for there first, rather than read a later one.
 func (c *converter) rolesPath() []string {
 	b, err := c.readFile(c.path("ansible.cfg"))
 	if err != nil {
 		return nil
 	}
-	var out []string
-	section := ""
+	// As Ansible's ConfigParser reads it: a key in any case, after = or :,
+	// an inline ; comment, and [defaults] by its exact name, which falls
+	// back to [DEFAULT] only once a [defaults] header is there: with none,
+	// ConfigParser's get finds no section and Ansible reads no roles_path.
+	// A later line of either wins, where Ansible stops on the duplicate.
+	var val [2]*string
+	section, hasDefaults := "", false
 	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			section = strings.Trim(line, "[] ")
+		line = strings.TrimSpace(cfgUncomment(line))
+		if e := strings.LastIndex(line, "]"); strings.HasPrefix(line, "[") && e > 1 {
+			section = line[1:e]
+			hasDefaults = hasDefaults || section == "defaults"
 			continue
 		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok || section != "defaults" || strings.TrimSpace(k) != "roles_path" {
+		i := strings.IndexAny(line, "=:")
+		if i < 0 || !strings.EqualFold(strings.TrimSpace(line[:i]), "roles_path") {
 			continue
 		}
-		for _, d := range strings.Split(strings.TrimSpace(v), ":") {
-			if d = filepath.Clean(strings.TrimSpace(d)); d != "" && filepath.IsLocal(d) {
-				out = append(out, d)
-			}
+		v := strings.TrimSpace(line[i+1:])
+		switch section {
+		case "defaults":
+			val[0] = &v
+		case "DEFAULT":
+			val[1] = &v
 		}
+	}
+	v := val[0]
+	if v == nil && hasDefaults {
+		v = val[1]
+	}
+	if v == nil {
+		return nil
+	}
+	var out []string
+	for _, d := range strings.Split(*v, ":") {
+		d = strings.TrimSpace(d)
+		// Ansible expands ~ and $VAR, then Jinja, in each entry.
+		if strings.HasPrefix(d, "~") || strings.Contains(d, "$") || jinjaIn(d) || !filepath.IsLocal(filepath.Clean(d)) {
+			d = ".."
+		}
+		out = append(out, filepath.Clean(d))
 	}
 	return out
 }
@@ -696,6 +723,11 @@ func (c *converter) findRole(name string) (string, string) {
 				b = "."
 			}
 			p := filepath.Join(d, name)
+			if d == ".." {
+				// Where Ansible looks first, which may hold the role.
+				rel = p
+				break
+			}
 			if folded(b, p) || !inexact(b, p) && isDir(c.path(p)) {
 				rel, base = p, b
 				break
