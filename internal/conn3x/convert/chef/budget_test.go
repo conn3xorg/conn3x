@@ -127,7 +127,11 @@ func TestHeldBudget(t *testing.T) {
 	lowHeld(t)
 	big := map[string]string{"attributes/default.rb": "default['big'] = '" + strings.Repeat("x", 100) + "'\n"}
 	files := func(n int) string {
-		return strings.Repeat("file '/f' do\n  content node['big']\nend\n", n)
+		s := ""
+		for i := range n {
+			s += fmt.Sprintf("file '/f%d' do\n  content node['big']\nend\n", i)
+		}
+		return s
 	}
 	tmpl := map[string]string{"templates/t.erb": strings.Repeat("t", 100)}
 	src := map[string]string{"files/a.txt": strings.Repeat("f", 200), "files/b.txt": strings.Repeat("f", 200)}

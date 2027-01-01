@@ -201,8 +201,9 @@ type conv struct {
 	// "path P", and file, link, download, directory, git and command
 	// creates steps, as "file P"; the directories above any step's files,
 	// as "dir D", and a link's or checkout's path, as "link D"; with where
-	// the first resource for each is.
-	claimed map[string]string
+	// the first resource for each is. File, template, download and link
+	// steps also claim their path as "write P", so two on one path clash.
+	claimed map[string]claimant
 	body    *hclwrite.Body
 	heads   []string // TODO(convert) lines on files Chef loads before any recipe
 	// items are the resources of the run, in order; whole are the recipes
@@ -1367,11 +1368,13 @@ func (c *conv) stepOf(rel string, s ruby.Stmt) (step, string) {
 	return st, why
 }
 
-// claim records that st, of the resource kind at line, writes what its
-// claimBy attribute names and the files on the host it writes, or says
-// why it can't: a step before it writes the same. It's claimed only once
-// the step is final, in claims, and only when nothing clashes.
-func (c *conv) claim(kind string, st step, rel string, line int) string {
+// claim records that r's step writes what its claimBy attribute names
+// and the files on the host it writes, or says why it can't, with the
+// first claimant it clashes with: a step before it writes the same. It's
+// claimed only once the step is final, in claims, and only when nothing
+// clashes.
+func (c *conv) claim(r *res) (string, claimant) {
+	kind, st, rel, line := r.s.Name, r.st, r.rel, r.s.Line
 	// A claim with no at is only checked, and one that doesn't check is
 	// only recorded.
 	type claim struct {
@@ -1390,9 +1393,8 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 		}
 	}
 	// A cron or repository step owns its files, deleting them when it
-	// goes, so no other step may write one. Two file, link or download
-	// steps on one path stay: in order, they leave what Chef's resources
-	// do, as Cinc's records of the written cookbook show. Paths are clean
+	// goes, so no other step may write one, and two file, template,
+	// download or link steps may not share a path either. Paths are clean
 	// and absolute here, and Linux keeps case.
 	// A link step refuses a real directory at its path, and git clones
 	// only into an empty directory, so either clashes with a step before
@@ -1418,6 +1420,12 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 			}
 		} else {
 			cs = append(cs, claim{"file " + p, at, what, false, false}, claim{"path " + p, "", what, true, false})
+			// Chef rewrites a path two of these write on every converge,
+			// the last one's content staying; two steps would do the same
+			// and never settle.
+			if st.block == "file" || st.block == "template" || st.block == "download" || st.block == "link" {
+				cs = append(cs, claim{"write " + p, at, what, true, false})
+			}
 			if gone {
 				continue
 			}
@@ -1455,7 +1463,16 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 		// other way round: one resource won't fix that.
 		prefix, at, _ := strings.Cut(x.key, " ")
 		kindClash := prefix == "isdir" || prefix == "notdir" || prefix == "plain" || prefix == "dir" && fileLike && at == ws[0]
-		if first, ok := c.claimed[x.key]; ok && x.check && kindClash {
+		cl, ok := c.claimed[x.key]
+		first := cl.at
+		// shortcut: two writes in different platform branches are taken
+		// as exclusive, as Chef runs them on a host whose branches both
+		// hold in the same order the steps do; tell the branches apart to
+		// do better.
+		if ok && prefix == "write" && r.when != "" && cl.r.when != "" && r.when != cl.r.when {
+			continue
+		}
+		if ok && x.check && kindClash {
 			want, other := "a directory", "a file"
 			if prefix == "isdir" || prefix == "dir" {
 				want, other = other, want
@@ -1466,31 +1483,44 @@ func (c *conv) claim(kind string, st step, rel string, line int) string {
 			if other == "a file" && strings.HasPrefix(first, "the link resource") {
 				other = "a link"
 			}
-			return fmt.Sprintf("needs %s to be %s, but %s makes it %s; one path can't be both, so move one of them", quote(at), want, first, other)
+			return fmt.Sprintf("needs %s to be %s, but %s makes it %s; one path can't be both, so move one of them", quote(at), want, first, other), cl
 		} else if ok && x.check && x.clone {
-			return fmt.Sprintf("checks out into %s, below which %s writes first, and git clones only into an empty directory; check it out into a directory nothing else writes", strings.TrimSuffix(strings.TrimPrefix(x.what, "directory, "), ","), first)
+			return fmt.Sprintf("checks out into %s, below which %s writes first, and git clones only into an empty directory; check it out into a directory nothing else writes", strings.TrimSuffix(strings.TrimPrefix(x.what, "directory, "), ","), first), cl
 		} else if ok && x.check {
-			return fmt.Sprintf("writes the same %s as %s, and two steps for it would each undo what the other sets; make them one resource", x.what, first)
+			return fmt.Sprintf("writes the same %s as %s, and two steps for it would each undo what the other sets; make them one resource", x.what, first), cl
 		}
 	}
 	for _, x := range cs {
 		if _, ok := c.claimed[x.key]; !ok && x.at != "" {
-			c.claimed[x.key] = x.at
+			c.claimed[x.key] = claimant{x.at, r}
 		}
 	}
-	return ""
+	return "", claimant{}
+}
+
+// claimant is the first resource to claim a key, described as at.
+type claimant struct {
+	at string
+	r  *res
 }
 
 // claims claims, in order, what each resource of rs that still makes a
 // step writes, leaving for review each one a step before it writes the
-// same, and says whether it left any. A resource left for review claims
-// nothing, so no later one is said to undo a step that was never written.
+// same, and that step's resource with it, naming the other, and says
+// whether it left any. A resource left for review claims nothing. A path
+// is compared only as the step has it: fileStep leaves one it can't read
+// as a clean, absolute path for review anyway.
 func (c *conv) claims(rs []*res) bool {
-	c.claimed = map[string]string{}
+	c.claimed = map[string]claimant{}
 	left := false
 	for _, r := range rs {
 		if r.why == "" {
-			r.why = c.claim(r.s.Name, r.st, r.rel, r.s.Line)
+			var first claimant
+			r.why, first = c.claim(r)
+			if first.r != nil && first.r.why == "" {
+				at := fmt.Sprintf("the %s resource at %s line %d", r.s.Name, r.rel, r.s.Line)
+				first.r.why = "goes to review with " + at + ", which " + strings.Replace(r.why, first.at, "this one", 1)
+			}
 			left = left || r.why != ""
 		}
 	}

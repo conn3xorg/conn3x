@@ -6,6 +6,8 @@
 #
 #   cron: the crontabs of root and nobody, and each file in /etc/cron.d
 #     whose name starts with c3x, with its mode, line by line.
+#     With a third argument, a JSON array of the lines each run changed,
+#     as "updated".
 #   apt: each file in /etc/apt/sources.list.d whose name starts with c3x,
 #     line by line, and each in /etc/apt/keyrings, with the fingerprint of
 #     the key it holds; the fingerprint of the cookbook's files/default/
@@ -48,6 +50,7 @@ when 'cron'
     [u, st.success? ? o.lines(chomp: true) : nil]
   end
   out['files'] = Dir.glob('/etc/cron.d/c3x*').sort.to_h { |p| [p, { 'mode' => mode_of(p), 'lines' => lines(p) }] }
+  out['updated'] = JSON.parse(ARGV[2]) if ARGV[2]
 when 'apt'
   out['files'] = files('/etc/apt/sources.list.d/c3x*')
   out['keyrings'] = Dir.glob('/etc/apt/keyrings/c3x*').sort.to_h { |p| [p, { 'size' => File.size(p), 'fingerprint' => fingerprint(p) }] }
@@ -66,6 +69,6 @@ when 'checkout'
           'shallow' => File.exist?(File.join(g, 'shallow')), 'commits' => git(d, 'rev-list', '--count', 'HEAD').to_i }]
   end
 else
-  abort "usage: ruby jobs.rb cron|apt|yum|checkout ok|failed [conflict]"
+  abort "usage: ruby jobs.rb cron|apt|yum|checkout ok|failed [conflict|updated]"
 end
 puts JSON.generate(out)

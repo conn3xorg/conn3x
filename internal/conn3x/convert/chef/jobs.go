@@ -523,10 +523,12 @@ func (c *conv) yumStep(name string, actions []string, g given) (step, string) {
 	}
 	// Chef only writes gpgkey into the .repo file, so the key is the file
 	// a cookbook_file of the run puts at that path.
-	book, src, writers := c.placedAt(keyPath)
+	book, src, writers, maybe := c.placedAt(keyPath)
 	switch {
 	case writers > 1:
 		return step{}, fmt.Sprintf("gives gpgkey a path at line %d, and more than one resource writes the gpgkey path, so the converter can't tell which key dnf would check it against", line)
+	case maybe != "":
+		return step{}, fmt.Sprintf("gives gpgkey a path at line %d, and %s has a path the converter can't read as an absolute one, which could be the gpgkey path, so the converter can't tell which key dnf would check it against", line, maybe)
 	case book == "":
 		return step{}, fmt.Sprintf("gives gpgkey a path at line %d that no cookbook_file of the run puts a file at, from its cookbook's files/, so the converter can't tell which key dnf would check it against", line)
 	}
@@ -612,9 +614,13 @@ var pathBy = map[string]string{"file": "path", "cookbook_file": "path", "remote_
 // and with any action, by any spelling of it, or move or remove it with a
 // link or a deleted directory above it: with more than one, which one's
 // file is there depends on the order they run in and what they do, so
-// none counts. A path the converter can't read as an absolute one counts
-// as p.
-func (c *conv) placedAt(p string) (book, src string, writers int) {
+// none counts. maybe is the first resource with a path the converter
+// can't read as an absolute one that could still be p: one not written
+// plainly, or a relative one, which Chef reads from wherever it runs,
+// whose clean form could end p, or for a link, checkout or deleted
+// directory, be a part of it. A backslash is a letter on Linux, as Ruby
+// has no other separator there.
+func (c *conv) placedAt(p string) (book, src string, writers int, maybe string) {
 	for _, it := range c.items {
 		s := it.s
 		prop, ok := pathBy[s.Name]
@@ -647,18 +653,24 @@ func (c *conv) placedAt(p string) (book, src string, writers int) {
 				places = false
 			}
 		}
-		// A path the converter can't read as an absolute one might be p.
-		if known && path.IsAbs(dest) && !strings.Contains(dest, `\`) {
+		// A link, a checkout or a directory deleted above p moves,
+		// replaces or removes it too.
+		moves := s.Name == "link" || s.Name == "git" || s.Name == "directory" && deletes
+		if known && path.IsAbs(dest) {
 			d := path.Clean(dest)
-			// A link, a checkout or a directory deleted above p moves,
-			// replaces or removes it too.
-			above := (d == "/" || strings.HasPrefix(p, d+"/")) && (s.Name == "link" || s.Name == "git" || s.Name == "directory" && deletes)
+			above := (d == "/" || strings.HasPrefix(p, d+"/")) && moves
 			if d != p && !above {
 				continue
 			}
 			places = places && d == dest && d == p
 		} else {
-			places = false
+			r := path.Clean(dest)
+			could := !known || r == "." || r == ".." || strings.HasPrefix(r, "../") ||
+				strings.HasSuffix(p, "/"+r) || moves && strings.Contains(p+"/", "/"+r+"/")
+			if could && maybe == "" {
+				maybe = fmt.Sprintf("the %s resource at %s line %d", s.Name, it.rel, s.Line)
+			}
+			continue
 		}
 		writers++
 		if places {
@@ -666,9 +678,9 @@ func (c *conv) placedAt(p string) (book, src string, writers int) {
 		}
 	}
 	if writers != 1 {
-		return "", "", writers
+		return "", "", writers, maybe
 	}
-	return book, src, writers
+	return book, src, writers, maybe
 }
 
 // gitStep converts a git resource checking out into dest to a git step.

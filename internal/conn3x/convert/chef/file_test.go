@@ -43,7 +43,8 @@ const fixtureDir = "/srv/conn3x-fixture"
 // the converter has to say so in a note, or leave the resource for review,
 // and the record shows why: Cinc failed on a missing parent, replaced a
 // regular file with a link, kept the mode of a file already there, or
-// refused a short checksum.
+// refused a short checksum. Two resources on one path stay for review, so
+// what's compared is what the steps around them leave.
 func TestWrittenMatchesCinc(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "written.cinc.json"))
 	if err != nil {
@@ -58,23 +59,26 @@ func TestWrittenMatchesCinc(t *testing.T) {
 	}
 	const short = "has a checksum shorter than a SHA-256's 64 hex digits at line 5, which Chef refuses as a mismatch even when it's the start of the right one"
 	cases := map[string]struct {
-		ok             bool
-		differ, review string
-		note           string
+		ok     bool
+		differ string
+		review []string
+		note   string
 	}{
 		// Each path Cinc made, the default modes and the parents of a
 		// recursive directory among them, the steps make the same.
 		"written::default":        {ok: true},
 		"written::missing_parent": {differ: fixtureDir + "/no", note: "Without recursive true, Chef fails when the parent directory is missing"},
-		"written::link_over_file": {ok: true, differ: fixtureDir + "/link", note: "Chef replaces a regular file at the path with the link, and this step stops with an error there instead"},
+		// Cinc replaced the regular file with the link.
+		"written::link_over_file": {ok: true, differ: fixtureDir + "/link", review: twice("link_over_file", "link", "link", 7, 11)},
 		// Cinc refused to delete a regular file at a link's path ("Not a
-		// symbolic link") and stopped, as a link step does, so no note.
-		"written::link_delete_file": {},
-		"written::keep_mode":        {ok: true, differ: fixtureDir + "/f", note: "Chef leaves the mode of one that's already there"},
+		// symbolic link") and stopped.
+		"written::link_delete_file": {differ: fixtureDir + "/link", review: twice("link_delete_file", "link", "link", 3, 7)},
+		// Cinc kept the first one's mode 0600 for the second's content.
+		"written::keep_mode": {ok: true, differ: fixtureDir + "/f", review: twice("keep_mode", "f", "file", 3, 8)},
 		// Cinc refused the right SHA-256's first 8 digits as it did 8 wrong
 		// ones, downloading nothing.
-		"written::short_checksum":       {review: short},
-		"written::short_checksum_wrong": {review: short},
+		"written::short_checksum":       {review: []string{short}},
+		"written::short_checksum_wrong": {review: []string{short}},
 	}
 	if !slices.Equal(slices.Sorted(maps.Keys(cinc)), slices.Sorted(maps.Keys(cases))) {
 		t.Fatalf("written.cinc.json has %v", slices.Sorted(maps.Keys(cinc)))
@@ -87,9 +91,7 @@ func TestWrittenMatchesCinc(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch {
-			case c.review == "" && len(res.Review) > 0:
-				t.Fatalf("%+v", res.Review)
-			case c.review != "" && (len(res.Review) != 1 || res.Review[0].Reason != c.review):
+			case len(res.Review) != len(c.review) || !slices.EqualFunc(res.Review, c.review, func(i convert.Issue, want string) bool { return strings.HasPrefix(i.Reason, want) }):
 				t.Fatalf("%+v", res.Review)
 			case rec.OK != c.ok:
 				t.Fatalf("Cinc's run ok: %v", rec.OK)
@@ -115,6 +117,17 @@ func TestWrittenMatchesCinc(t *testing.T) {
 				t.Errorf("steps and Cinc differ at %v, not %s", differ, c.differ)
 			}
 		})
+	}
+}
+
+// twice is what the written cookbook's recipe leaves for review when the
+// file resource at line first and the kind resource at line then both
+// write fixtureDir/name.
+func twice(recipe, name, kind string, first, then int) []string {
+	at := "written/recipes/" + recipe + ".rb line "
+	return []string{
+		fmt.Sprintf("goes to review with the %s resource at %s%d, which writes the same file, %s/%s, as this one", kind, at, then, fixtureDir, name),
+		fmt.Sprintf("writes the same file, %s/%s, as the file resource at %s%d", fixtureDir, name, at, first),
 	}
 }
 

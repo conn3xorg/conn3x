@@ -207,7 +207,11 @@ func TestLoopsMatchCinc(t *testing.T) {
 		review []string
 		log    []string
 	}{
-		{recipe: "each"},
+		// The loop's two files on one path stay for review.
+		{recipe: "each", review: []string{
+			"file[/srv/c3x-loops/same]: goes to review with the file resource at loops/recipes/each.rb line 24, which writes the same file, /srv/c3x-loops/same, as this one, and two steps for it would each undo what the other sets; make them one resource",
+			"file[/srv/c3x-loops/same]: writes the same file, /srv/c3x-loops/same, as the file resource at loops/recipes/each.rb line 24, and two steps for it would each undo what the other sets; make them one resource",
+		}},
 		{recipe: "guards"},
 		{recipe: "before", pre: map[string]string{"same": "same\n"},
 			review: []string{
@@ -239,8 +243,10 @@ func TestLoopsMatchCinc(t *testing.T) {
 				// Only what the converted steps make is compared.
 				wantFiles, wantOrder = map[string]string{}, nil
 				for _, p := range order {
-					n := strings.TrimPrefix(p, "/srv/c3x-loops/")
-					wantFiles[n], wantOrder = cinc.Files[n], append(wantOrder, p)
+					wantOrder = append(wantOrder, p)
+					if n, ok := strings.CutPrefix(p, "/srv/c3x-loops/"); ok {
+						wantFiles[n] = cinc.Files[n]
+					}
 				}
 				for n := range c.pre {
 					wantFiles[n] = cinc.Files[n]
@@ -280,7 +286,6 @@ func TestLoopsMatchCinc(t *testing.T) {
 func TestLoopsWrittenOut(t *testing.T) {
 	for _, c := range []struct{ name, recipe, want string }{
 		{"package", "%w(epel-release nginx).each do |p|\n  package p\nend", "step \"epel_release_package\" {\n    package {\n      name = \"epel-release\"\n    }\n  }\n\n  # Chef: a/recipes/default.rb line 2, package[nginx]\n  step \"nginx_package\""},
-		{"one path", "%w(first last).each do |c|\n  file '/etc/motd' do\n    content c\n  end\nend", "content = \"first\"\n    }\n  }\n\n  # Chef: a/recipes/default.rb line 2, file[/etc/motd]\n  # TODO(convert): Set mode if this file isn't meant to be 0644. The resource sets none, so Chef leaves the mode of one that's already there, and Cinc created a new one 0644 under the umask 022 it ran with; this step sets 0644.\n  step \"etc_motd_file_2\" {\n    file {\n      path    = \"/etc/motd\"\n      content = \"last\""},
 		// An item is text, never a template.
 		{"template text", "['${a}', '%{b}'].each do |p|\n  package p\nend", "name = \"$${a}\""},
 		{"twice", "%w(git git).each do |p|\n  package p\nend", "step \"git_package_2\""},

@@ -48,6 +48,8 @@
 # succeeded and the jobs it left, as jobs.rb writes them: the marker cron
 # writes above a crontab line, and cron_d's file, mode and name. Needs
 # cron (Debian) or cronie (Rocky Linux) installed.
+# cron::clash, a cron_d and a file on one path, runs twice, recording
+# also the lines of the resources each run changed.
 #
 # apt (Debian only): the apt recipe of the repos cookbook, as for cron,
 # with what it left in sources.list.d and keyrings; then whether apt takes
@@ -276,6 +278,18 @@ cron)
 		printf '%s\n  "cron::%s": %s' "$sep" "$recipe" "$("$ruby" jobs.rb cron "$ok")"
 		sep=','
 	done
+	# Twice, with the lines of the resources each run changed.
+	clean
+	ok=ok
+	updated=''
+	for _ in 1 2; do
+		dir=$(mktemp -d)
+		CONN3X_CINC_DIR=$dir CONN3X_CINC_OUT=$dir/order.json CONN3X_CINC_UPDATED=$dir/updated.json \
+			"$cinc" --local-mode --config client.rb --override-runlist "recipe[cron::clash]" --log_level error > "$dir/log" 2>&1 || ok=failed
+		updated="$updated${updated:+,}$(cat "$dir/updated.json")"
+		rm -rf "$dir"
+	done
+	printf ',\n  "cron::clash": %s' "$("$ruby" jobs.rb cron "$ok" "[$updated]")"
 	clean
 	printf '\n}\n'
 	;;
