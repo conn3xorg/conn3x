@@ -190,17 +190,25 @@ func TestSecretish(t *testing.T) {
 		"redis-cli CONFIG SET masterauth 'hunter 2'": true,
 		// A crypt hash counts as its own form, as it did before.
 		"enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0": true,
-		"Password hunter2":                                  false,
-		"sentinel auth-pass mymaster ${PW}":                 false,
-		"config set requirepass $PW":                        false,
-		"hmac_key_file = /etc/k":                            false,
-		"redis-server --requirepass hunter2":                true,
-		"command: redis-server --masterauth hunter2 --x":    true,
-		"redis-cli sentinel set mymaster auth-pass hunter2": true,
-		"redis-server --requirepass \"$REDIS_PASSWORD\"":    false,
-		"redis-server --requirepass ${PW}":                  false,
-		"--requirepass-file /run/secrets/x":                 false,
-		"enable secret":                                     false,
+		"Password hunter2":                                              false,
+		"sentinel auth-pass mymaster ${PW}":                             false,
+		"config set requirepass $PW":                                    false,
+		"hmac_key_file = /etc/k":                                        false,
+		"redis-server --requirepass hunter2":                            true,
+		"command: redis-server --masterauth hunter2 --x":                true,
+		"redis-cli sentinel set mymaster auth-pass hunter2":             true,
+		"redis-server --requirepass \"$REDIS_PASSWORD\"":                false,
+		"redis-server --requirepass ${PW}":                              false,
+		"--requirepass-file /run/secrets/x":                             false,
+		"sentinel set m down-after-milliseconds 1000 auth-pass hunter2": true,
+		"redis-cli -h db -a hunter2 ping":                               true,
+		"redis-cli --pass 'hunter 2' info":                              true,
+		"valkey-cli -a hunter2":                                         true,
+		"redis-cli -a \"$REDIS_PASSWORD\" ping":                         false,
+		"redis-cli -a ${PW} ping":                                       false,
+		"redis-cli -h db ping; tar -a archive.tar":                      false,
+		"redis-cli --askpass ping":                                      false,
+		"enable secret":                                                 false,
 		// Prose and task names that open like Cisco's forms.
 		"enable password authentication": false,
 		"Enable password authentication": false,
@@ -224,7 +232,7 @@ func TestLooksSecret(t *testing.T) {
 		"Bearer", "bEaReR", "bearer", "BEARER", "earer", " ", "\t", "\n", "=", "abcdefghij", "0123456789", "K", "\u212a", "ſ", "é", "\xff", ".",
 		"password", "pa\u017f\u017f", "PASSWD", "pswd", "Secret", "token", "to\u212aen", "credential", "s", "api", "access", "private",
 		"_key", "-\u212aey", "_file", ": ", " = ", "=>", "'", "\"", "{{", "${", "<%", "hunter2", "true", "/etc/x",
-		"pass", "pwd", "PWD", "1", "Bearer ", "basic ", "auth", "encryption", "signing", "master", "requirepass", "masterauth", "REQUIREPASS", "sentinel auth-pass m ", "enable secret ", "username u ", " 0 ", "config set ", "hmac", "_base", ":=", "\r", "!v", "!vault", "!!", "&a ", "*a", "./", "../", "~/", "$(", "%{", "{%", "%(", "/x/", "#", "machine", "login", "account", " password ", "default ", "port "}
+		"pass", "pwd", "PWD", "1", "Bearer ", "basic ", "auth", "encryption", "signing", "master", "requirepass", "masterauth", "REQUIREPASS", "sentinel auth-pass m ", "enable secret ", "username u ", " 0 ", "config set ", "hmac", "redis-cli ", "REDIS-CLI ", " -a ", "--pass ", "_base", ":=", "\r", "!v", "!vault", "!!", "&a ", "*a", "./", "../", "~/", "$(", "%{", "{%", "%(", "/x/", "#", "machine", "login", "account", " password ", "default ", "port "}
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 200000 {
 		var b strings.Builder
