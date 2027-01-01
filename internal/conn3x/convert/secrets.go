@@ -125,17 +125,20 @@ const netrcLine = `(?m:(?:^|["'])[ \t]*(?:(?:machine[ \t]+\S+|default[ \t]+(?:lo
 // case, so requirepass, masterauth and sentinel's auth-pass, after its
 // master's name, count in any. So do redis-cli's config set requirepass
 // or masterauth, redis-server's --requirepass and --masterauth, and
-// sentinel set's auth-pass, anywhere in a line. Cisco's enable secret
-// and username u secret, or password, count in lower case, as IOS writes
-// them: after a type digit, with any such value; with none, only with a
-// value that holds a character other than a lower-case letter, so task
-// names such as "enable password authentication" don't count.
+// sentinel set's auth-pass, after any other options, anywhere in a line;
+// as do redis-cli's -a and --pass, or valkey-cli's or keydb-cli's.
+// Cisco's enable secret and username u secret, or password, count in
+// lower case, as IOS writes them: after a type digit, with any such
+// value; with none, only with a value that holds a character other than
+// a lower-case letter, so task names such as "enable password
+// authentication" don't count.
 const secretDirective = `(?m:^[ \t]*(?:(?i:requirepass|masterauth|sentinel[ \t]+auth-pass[ \t]+\S+)|password|passwd)[ \t]+` +
 	`(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#][^\s"']{5,})[ \t\r]*$)` +
 	`|(?m:^[ \t]*(?:enable|username[ \t]+\S+(?:[ \t]+privilege[ \t]+[0-9]+)?)[ \t]+(?:secret|password)[ \t]+` +
 	`(?:[0-9][ \t]+(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#][^\s"']{5,})` +
 	`|"[^\s"$%{<][^"\n]*"|'[^\s'$%{<][^'\n]*'|[a-z]*[^\sa-z"'$%{<#][^\s"']*)[ \t\r]*$)` +
-	`|(?i:(?:\bconfig[ \t]+set[ \t]+|--|\bsentinel[ \t]+set[ \t]+\S+[ \t]+)(?:requirepass|masterauth|auth-pass)[ \t]+(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#][^\s"';&|]{5,}))`
+	`|(?i:(?:\bconfig[ \t]+set[ \t]+|--|\bsentinel[ \t]+set[ \t]+\S+[ \t]+(?:[\w-]+[ \t]+[^\s"']+[ \t]+)*)(?:requirepass|masterauth|auth-pass)[ \t]+(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#][^\s"';&|]{5,}))` +
+	`|(?i:\b(?:redis|valkey|keydb)-cli\b[^\n;&|]*?[ \t](?:-a|--pass)[ \t]+(?:"[^\s"$%{<][^"\n]{5,}"|'[^\s'$%{<][^'\n]{5,}'|[^\s"'$%{<#-][^\s"';&|]{5,}))`
 
 // secretSet is a line that sets a secret, such as password = hunter2,
 // "api_key": "abc123" or X-Auth-Token: Bearer abc123. The name ends in one
@@ -174,8 +177,9 @@ var secretHints = []string{"-----BEGIN ", "://", "$", "AKIA", "ASIA", "ghp_", "g
 	"xox", "sk-", "glpat-"}
 
 // secretWords are the text, in any case, SecretValue's bearer form or its
-// name = value form always holds: each name it reads has one of them.
-var secretWords = []string{"bearer", "pass", "pswd", "pwd", "secret", "token", "credential", "api", "access", "private", "auth", "encryption", "signing", "master", "hmac"}
+// name = value form always holds: each name it reads has one of them,
+// and -cli for redis-cli -a and its kin.
+var secretWords = []string{"bearer", "pass", "pswd", "pwd", "secret", "token", "credential", "api", "access", "private", "auth", "encryption", "signing", "master", "hmac", "-cli"}
 
 // LooksSecret is SecretValue.MatchString(s), its regexp skipped where s
 // holds none of the text a match needs, as most large values don't.
