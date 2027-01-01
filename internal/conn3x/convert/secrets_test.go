@@ -160,6 +160,21 @@ func TestSecretish(t *testing.T) {
 		"login as root, then the password prompt shows":        false,
 		"default password policy":                              false,
 		"machine h login u password ${PW}":                     false,
+		// #2555: .netrc over lines, or with other tokens before login.
+		"machine h\nlogin bob password x":                              true,
+		"machine h\n  login bob password x\n":                          true,
+		"machine h\r\n\tlogin bob password x\r\n":                      true,
+		"machine h\nlogin bob\npassword x\n":                           true,
+		"machine h\r\n  login bob\r\n  password x\r\n":                 true,
+		"default\n  login bob password x":                              true,
+		"machine a login u machine b login v password x":               true,
+		"machine h port 21 login bob password x":                       true,
+		"machine h\n  port 21 login bob password x":                    true,
+		"machine h\n# Disable root login with password authentication": false,
+		"machine h\nAfter login change password immediately":           false,
+		"login failed password incorrect\nmachine h":                   false,
+		"login bob password x\nmachine h login bob":                    false,
+		"machine h\nlogin bob password ${PW}":                          false,
 	} {
 		if SecretValue.MatchString(v) != want || LooksSecret(v) != want {
 			t.Errorf("%q: %v", v, !want)
@@ -175,7 +190,7 @@ func TestLooksSecret(t *testing.T) {
 		"Bearer", "bEaReR", "bearer", "BEARER", "earer", " ", "\t", "\n", "=", "abcdefghij", "0123456789", "K", "\u212a", "ſ", "é", "\xff", ".",
 		"password", "pa\u017f\u017f", "PASSWD", "pswd", "Secret", "token", "to\u212aen", "credential", "s", "api", "access", "private",
 		"_key", "-\u212aey", "_file", ": ", " = ", "=>", "'", "\"", "{{", "${", "<%", "hunter2", "true", "/etc/x",
-		"pass", "pwd", "PWD", "1", "Bearer ", "basic ", "auth", "encryption", "signing", "master", "requirepass", "masterauth", "_base", ":=", "\r", "!v", "!vault", "!!", "&a ", "*a", "./", "../", "~/", "$(", "%{", "{%", "%(", "/x/", "#", "machine", "login", "account", " password ", "default "}
+		"pass", "pwd", "PWD", "1", "Bearer ", "basic ", "auth", "encryption", "signing", "master", "requirepass", "masterauth", "_base", ":=", "\r", "!v", "!vault", "!!", "&a ", "*a", "./", "../", "~/", "$(", "%{", "{%", "%(", "/x/", "#", "machine", "login", "account", " password ", "default ", "port "}
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 200000 {
 		var b strings.Builder

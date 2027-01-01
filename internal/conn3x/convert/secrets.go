@@ -101,15 +101,20 @@ var SecretValue = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY` +
 	`|(?i:\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*)` +
 	`|` + secretSet + `|` + secretDirective + `|` + netrcLine)
 
-// netrcLine is a .netrc entry on one line, as machine h login bob password
-// x or default login bob password x: a line, or a quoted string such as
-// echo writes to ~/.netrc, that opens with machine and its host, or
-// default and a login or account pair, then any such pairs, then password
-// and a value that doesn't open a variable. So prose such as "login
-// failed password incorrect" or "# Disable root login with password
-// authentication" doesn't count.
-const netrcLine = `(?m:(?:^|["'])[ \t]*(?:machine[ \t]+\S+|default[ \t]+(?:login|account)[ \t]+\S+)` +
-	`(?:[ \t]+(?:login|account)[ \t]+\S+)*[ \t]+password[ \t]+(?:"[^\s"$%{<][^"\n]*"|[^\s"'$%{<]\S*))`
+// netrcLine is a .netrc entry, as machine h login bob password x or
+// default login bob password x: a line, or a quoted string such as echo
+// writes to ~/.netrc, that opens with machine and its host, or default
+// and a login or account pair, then any .netrc tokens, login, account,
+// port or machine with a value, or default, then password and a value
+// that doesn't open a variable. An entry may also run over lines: a line
+// that opens with machine and its host, or default, then, on any line
+// after it, one that opens with those tokens or password itself. So prose
+// such as "login failed password incorrect" or "# Disable root login with
+// password authentication" doesn't count, unless a machine line is above.
+const netrcLine = `(?m:(?:^|["'])[ \t]*(?:(?:machine[ \t]+\S+|default[ \t]+(?:login|account)[ \t]+\S+)[ \t]+` +
+	`|(?:machine[ \t]+\S+|default\b)(?s:.*)\n[ \t]*)` +
+	`(?:(?:login|account|port|machine)[ \t]+\S+[ \t]+|default[ \t]+)*` +
+	`password[ \t]+(?:"[^\s"$%{<][^"\n]*"|[^\s"'$%{<]\S*))`
 
 // secretDirective is a config line that sets a password with a space and
 // no = or :, as redis.conf's requirepass and masterauth and .netrc's
