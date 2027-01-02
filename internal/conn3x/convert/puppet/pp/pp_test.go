@@ -1094,6 +1094,12 @@ func TestReadDuplicateKeyAnywhere(t *testing.T) {
 		{"$h = { b => 0, a => $x.map |$k, $v| { 1 }, c => 1 }", false},
 		{"$h = { b => 0, a => $x.map |$k, $v| { {b => 1} }, c => 1 }", false},
 		{"$h = { a => $x.map |$k, $v| { 1 }, b => 1, b => 2 }", true},
+		// A lambda in a parameter's default nests its |$q, $r| inside.
+		{"$h = { b => 0, a => $x.map |$k = $y.map |$q, $r| { 1 }, $v| { 1 }, b => 1 }", true},
+		{"$h = { b => 0, a => $x.map |$k = $y.map || { 1 }, $v| { 1 }, b => 1 }", true},
+		{"$h = { b => 0, a => $x.map |$k, $v| >> Integer { 1 }, b => 1 }", true},
+		{"$h = { b => 0, a => $x.map |$k = $y.map |$q, $r| { 1 }, $v| { 1 }, c => 1 }", false},
+		{"$h = { b => 0, a => $x.map |$k = $y.map |$q, $r| { {b => 1} }, $v| { 1 }, c => 1 }", false},
 		// A value it can't read is skipped whole, so pairs inside it never
 		// count as the hash's own.
 		{"$h = { ensure => present, port => $ssl ? { true => String($p), ensure => 80 } }", false},
